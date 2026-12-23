@@ -3,9 +3,9 @@
 //! `kinds.yo`, and the counts of what was lowered, skipped and not lowered
 //! (plans/backlog/LOAN_FACTS_PASS.md §2, plans/backlog/LOWERED_IR.md §14.4).
 //!
-//! **The knob.** `YO_LIR=loans|all|dump|dump:<name>`, read once.
+//! **The knob.** `YO_YIR=loans|all|dump|dump:<name>`, read once.
 //! `YO_BORROW_FACTS` implies `loans`. With neither set nothing here runs:
-//! the hook is one test of `lir_on()`.
+//! the hook is one test of `yir_on()`.
 //!
 //! **The dispatch** (`lower_node`) asks of a node, in this order, which is
 //! the order of `generate_func_call` (src/codegen/exprs/generation.yo):
@@ -21,7 +21,7 @@
 //! 5. A value the evaluator knows (`node_is_constant`): a constant, or the
 //!    `roots` family's `fn` and `static` operands.
 //! 6. `io.await(f)` and a join handle's await: the `suspend` family.
-//! 7. The head's class (`lir_kind_of_head`): its family. A head the table
+//! 7. The head's class (`yir_kind_of_head`): its family. A head the table
 //!    does not have, and a callee that is itself a call: `aggregates` when
 //!    the callee evaluated to a type, `calls` otherwise.
 //!
@@ -41,10 +41,10 @@
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def } :: import("../context.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call } :: import("../async/await-analysis.yo");
-{ Body, BodyKind, LocalKind, Phase, Reason, body_key, token_position } :: import("../../lir/body.yo");
-{ validate, report_v8, rule_name } :: import("../../lir/validate.yo");
-{ dump_body } :: import("../../lir/dump.yo");
-{ LirKind, StmtForm, ConstForm, lir_kind_of_head } :: import("./kinds.yo");
+{ Body, BodyKind, LocalKind, Phase, Reason, body_key, token_position } :: import("../../yir/body.yo");
+{ validate, report_v8, rule_name } :: import("../../yir/validate.yo");
+{ dump_body } :: import("../../yir/dump.yo");
+{ YirKind, StmtForm, ConstForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn } :: import("./walk.yo");
 { lower_const, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
@@ -62,25 +62,25 @@
 // ---------------------------------------------------------------------------
 /// Which bodies are lowered. `Loans`: those that hold a `ref` statement or a
 /// local whose type has an origin position. `All`: every body.
-LirMode :: enum(Off, Loans, All);
-derive(LirMode, Copy, Clone, Eq(LirMode));
-/// The level `YO_LIR` and `YO_BORROW_FACTS` ask for: 0 for off, 1 for
-/// `Loans` (`YO_LIR=loans`, or `YO_BORROW_FACTS` alone), 2 for `All`
-/// (`dump`, `dump:<name>`, `all` and any other value of `YO_LIR`, so that a
+YirMode :: enum(Off, Loans, All);
+derive(YirMode, Copy, Clone, Eq(YirMode));
+/// The level `YO_YIR` and `YO_BORROW_FACTS` ask for: 0 for off, 1 for
+/// `Loans` (`YO_YIR=loans`, or `YO_BORROW_FACTS` alone), 2 for `All`
+/// (`dump`, `dump:<name>`, `all` and any other value of `YO_YIR`, so that a
 /// typing mistake does not pass for a clean run).
 _level_at_start :: (fn(ensures(level <= u8(2))) -> (level : u8))(
   match(
-    debug_knob(`YO_LIR`),
+    debug_knob(`YO_YIR`),
     .Some(v) => if(v == "loans", u8(1), u8(2)),
     .None => if(debug_knob(`YO_BORROW_FACTS`).is_some(), u8(1), u8(0))
   )
 );
-/// What `YO_LIR=dump` and `YO_LIR=dump:<name>` print: `.None` for nothing,
+/// What `YO_YIR=dump` and `YO_YIR=dump:<name>` print: `.None` for nothing,
 /// `.Some("")` for every lowered body, `.Some(name)` for the bodies whose
 /// name contains `name`.
-_dump_at_start :: (fn(ensures(dump.is_none() || debug_knob(`YO_LIR`).is_some())) -> (dump : Option(String)))(
+_dump_at_start :: (fn(ensures(dump.is_none() || debug_knob(`YO_YIR`).is_some())) -> (dump : Option(String)))(
   match(
-    debug_knob(`YO_LIR`),
+    debug_knob(`YO_YIR`),
     .Some(v) => cond(
       (v == "dump") => .Some(String.new()),
       v.starts_with("dump:") => .Some(v.substring(usize(5), v.len())),
@@ -90,11 +90,11 @@ _dump_at_start :: (fn(ensures(dump.is_none() || debug_knob(`YO_LIR`).is_some()))
   )
 );
 /// The level in force (`_level_at_start`): the knob's, read once, until a
-/// test sets another. A number and not a `LirMode`, so that reading it
+/// test sets another. A number and not a `YirMode`, so that reading it
 /// lends no mutable module-level binding.
 (mut(g_level) : u8) = _level_at_start();
 (g_dump : Option(String)) = _dump_at_start();
-/// Whether lowered bodies are kept for `lir_take_bodies`.
+/// Whether lowered bodies are kept for `yir_take_bodies`.
 (mut(g_keep) : bool) = false;
 (mut(g_registered) : bool) = false;
 /// One count of the report: how many bodies, or events of a walk, fell
@@ -113,36 +113,36 @@ derive(CountRow, Clone);
 (mut(g_counted) : usize) = usize(0);
 /// Whether bodies are lowered in this run. With no knob and no test asking,
 /// the hook does nothing more than read this.
-lir_on :: (fn(ensures(on == (g_level > u8(0)))) -> (on : bool))(g_level > u8(0));
+yir_on :: (fn(ensures(on == (g_level > u8(0)))) -> (on : bool))(g_level > u8(0));
 /// Set the mode from inside the process: a test of the builder lowers the
 /// bodies of the program it evaluates without the environment's knob.
-lir_set_mode :: (fn(mode : LirMode, ensures(g_level <= u8(2))) -> unit)({
+yir_set_mode :: (fn(mode : YirMode, ensures(g_level <= u8(2))) -> unit)({
   g_level = match(mode, .Off => u8(0), .Loans => u8(1), .All => u8(2));
 });
 /// The mode in force.
-lir_mode :: (fn(ensures(mode == LirMode.Off == (g_level == u8(0)))) -> (mode : LirMode))(
+yir_mode :: (fn(ensures(mode == YirMode.Off == (g_level == u8(0)))) -> (mode : YirMode))(
   cond(
-    (g_level == u8(0)) => LirMode.Off,
-    (g_level == u8(1)) => LirMode.Loans,
-    true => LirMode.All
+    (g_level == u8(0)) => YirMode.Off,
+    (g_level == u8(1)) => YirMode.Loans,
+    true => YirMode.All
   )
 );
 /// Keep every body lowered from now on, for a test that compares a body's
-/// dump with its golden (`lir_take_bodies` returns them). While bodies are
+/// dump with its golden (`yir_take_bodies` returns them). While bodies are
 /// kept a fault does not end the process: its line is kept too
-/// (`lir_take_faults`), and the body is counted "refused".
-lir_keep_bodies :: (fn(keep : bool, ensures(g_keep == keep)) -> unit)({
+/// (`yir_take_faults`), and the body is counted "refused".
+yir_keep_bodies :: (fn(keep : bool, ensures(g_keep == keep)) -> unit)({
   g_keep = keep;
 });
 /// The bodies kept since the last call, in the order they were lowered.
-lir_take_bodies :: (fn(ensures((g_kept_n == usize(0)) && (bodies.len() == old(g_kept_n)))) -> (bodies : ArrayList(Body)))({
+yir_take_bodies :: (fn(ensures((g_kept_n == usize(0)) && (bodies.len() == old(g_kept_n)))) -> (bodies : ArrayList(Body)))({
   bodies := g_kept.with(_kept_clone);
   g_kept.with_mut(kept => kept.clear());
   g_kept_n = usize(0);
   bodies
 });
 _kept_clone :: (fn(kept : &ArrayList(Body), ensures(copy.len() == kept.len())) -> (copy : ArrayList(Body)))(kept.clone());
-/// Keep `body` for `lir_take_bodies`.
+/// Keep `body` for `yir_take_bodies`.
 _keep :: (fn(body : Body, ensures(g_kept_n == (old(g_kept_n) + usize(1)))) -> unit)({
   g_kept.with_mut({ body }(kept) => kept.push(body));
   g_kept_n = (g_kept_n + usize(1));
@@ -171,15 +171,15 @@ _count :: (fn(reason : String, ensures(g_counted == (old(g_counted) + usize(1)))
 });
 _counts_clone :: (fn(rows : &ArrayList(CountRow), ensures(copy.len() == rows.len())) -> (copy : ArrayList(CountRow)))(rows.clone());
 /// The counts of the run, in the order their reasons were first met.
-lir_counts :: (fn(ensures(rows.len() == g_count_rows)) -> (rows : ArrayList(CountRow)))(g_counts.with(_counts_clone));
-/// The counts as lines `[lir] <reason>: <n>`: the report
-/// `scripts/lir-lower-all.sh` reads.
-lir_report :: (fn(ensures(text.len() == usize(0) == (g_count_rows == usize(0)))) -> (text : String))({
-  rows := lir_counts();
+yir_counts :: (fn(ensures(rows.len() == g_count_rows)) -> (rows : ArrayList(CountRow)))(g_counts.with(_counts_clone));
+/// The counts as lines `[yir] <reason>: <n>`: the report
+/// `scripts/yir-lower-all.sh` reads.
+yir_report :: (fn(ensures(text.len() == usize(0) == (g_count_rows == usize(0)))) -> (text : String))({
+  rows := yir_counts();
   mut(text) := String.new();
   (mut(i) : usize) = usize(0);
   while(i < rows.len(), i = (i + usize(1)), {
-    text.push_str(`[lir] ${rows(i).reason}: ${rows(i).n}\n`.as_str());
+    text.push_str(`[yir] ${rows(i).reason}: ${rows(i).n}\n`.as_str());
   });
   text
 });
@@ -219,7 +219,7 @@ _lower_known :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want
 /// Whether a head of class `kind` runs even when the evaluator knows the
 /// node's value: the heads `generate_func_call` routes before its
 /// known-value test.
-_runs_when_known :: (fn(kind : LirKind, ensures(runs || (kind != LirKind.Asm))) -> (runs : bool))(
+_runs_when_known :: (fn(kind : YirKind, ensures(runs || (kind != YirKind.Asm))) -> (runs : bool))(
   match(
     kind,
     .Stmt(form) => match(
@@ -262,7 +262,7 @@ _runs_when_known :: (fn(kind : LirKind, ensures(runs || (kind != LirKind.Asm))) 
   )
 );
 /// Route a node by the class of its head to its family's entry.
-_route :: (fn(lx : &mut Lower, node : &AstExpr, kind : LirKind, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
+_route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
   reach := Reach.Head(kind : kind);
   match(
     kind,
@@ -340,7 +340,7 @@ lower_node :: (
   match(
     node,
     Rc(.Atom(_, tok)) => {
-      bare := match(lir_kind_of_head(&tok.*.*.value.*, usize(0), false), .Ok(kind) => match(kind, .Stmt(_) => Option(LirKind).Some(kind), _ => Option(LirKind).None), .Err(_) => Option(LirKind).None);
+      bare := match(yir_kind_of_head(&tok.*.*.value.*, usize(0), false), .Ok(kind) => match(kind, .Stmt(_) => Option(YirKind).Some(kind), _ => Option(YirKind).None), .Err(_) => Option(YirKind).None);
       return(match(bare, .Some(kind) => _route(lx, node, kind, want), .None => _lower_atom(lx, node, want)));
     },
     Rc(.FnCall(_, _, _, _, _)) => ()
@@ -349,10 +349,10 @@ lower_node :: (
     node,
     Rc(.FnCall(_, func, Rc(args), infix, _)) => match(
       func,
-      Rc(.Atom(_, htok)) => lir_kind_of_head(&htok.*.*.value.*, args.len(), infix.*).ok(),
-      Rc(.FnCall(_, _, _, _, _)) => Option(LirKind).None
+      Rc(.Atom(_, htok)) => yir_kind_of_head(&htok.*.*.value.*, args.len(), infix.*).ok(),
+      Rc(.FnCall(_, _, _, _, _)) => Option(YirKind).None
     ),
-    Rc(.Atom(_, _)) => Option(LirKind).None
+    Rc(.Atom(_, _)) => Option(YirKind).None
   );
   // 1. Forms that need no record.
   match(
@@ -370,8 +370,8 @@ lower_node :: (
   );
   info := try(lx.info(node));
   // 2. `__yo_drop` is never read through a record.
-  if(match(kind_opt, .Some(kind) => (kind == LirKind.Stmt(StmtForm.Drop)), .None => false), {
-    return(lower_builtin(lx, node, Reach.Head(kind : LirKind.Stmt(StmtForm.Drop)), want));
+  if(match(kind_opt, .Some(kind) => (kind == YirKind.Stmt(StmtForm.Drop)), .None => false), {
+    return(lower_builtin(lx, node, Reach.Head(kind : YirKind.Stmt(StmtForm.Drop)), want));
   });
   // 3. A recorded lowering.
   match(
@@ -485,7 +485,7 @@ _build :: (
 });
 /// Lower the body `spec` describes: `walk.yo`'s `build`, for the `roots`
 /// family. The literal bodies its walk reached are not returned: the hook
-/// lowers them (`lir_body_evaluated`).
+/// lowers them (`yir_body_evaluated`).
 build_body :: (
   fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(match(&r, .Ok(body) => (body.provenance.len() == body.stmts.len()), .Err(_) => true))) -> (r : Result(Body, Stop))
 )(
@@ -504,7 +504,7 @@ _register :: (fn(ensures(g_registered)) -> unit)({
   });
 });
 /// Whether a body holds what the loans pass reads: a `ref` statement, or a
-/// local whose type has an origin position. Under `YO_LIR=loans` a body
+/// local whose type has an origin position. Under `YO_YIR=loans` a body
 /// with neither is counted "skipped: no loan".
 _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(0)))) -> (holds : bool))({
   (mut(i) : usize) = usize(0);
@@ -564,7 +564,7 @@ _name_in :: (fn(e : &AstExpr, target : ExprId, prefix : &String, ensures(match(&
     }
   )
 });
-/// The name the dump gives the body rooted at `root`, and `YO_LIR=dump:<name>`
+/// The name the dump gives the body rooted at `root`, and `YO_YIR=dump:<name>`
 /// matches: where the definition being evaluated writes it (`pick`,
 /// `Lower.declare`, `main.step` for a function bound in `main`), and its
 /// position when the node is not in that definition (an instance of a
@@ -590,8 +590,8 @@ _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : St
 /// "unlowered: <head>". A built body is validated (`_validated`). A fault
 /// of the builder or of the validator ends the process: it prints the rule,
 /// the body's key, what was met and where (`_fault`).
-lir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted >= old(g_counted))) -> unit)({
-  if(!lir_on(), {
+yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted >= old(g_counted))) -> unit)({
+  if(!yir_on(), {
     return(());
   });
   if(ctx.ctfe_depth > usize(0), {
@@ -620,18 +620,18 @@ lir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
 /// A fault of the builder or a violation of a validator rule in the body
 /// rooted at `root`: one line that names the rule, the body's key, what was
 /// met and where. It ends the process, unless a test keeps bodies
-/// (`lir_keep_bodies`): then the line is kept for `lir_take_faults`.
+/// (`yir_keep_bodies`): then the line is kept for `yir_take_faults`.
 _fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep)) -> unit)({
-  line := `[lir] fault ${rule}: body ${body_key(root)}: ${what} at ${at}`;
+  line := `[yir] fault ${rule}: body ${body_key(root)}: ${what} at ${at}`;
   if(!g_keep, {
     eprintln(line);
-    __yo_panic("the LIR builder met what the evaluator's records do not explain");
+    __yo_panic("the YIR builder met what the evaluator's records do not explain");
   });
   g_faults.with_mut({ line }(faults) => faults.push(line));
   g_faults_n = (g_faults_n + usize(1));
 });
 /// The faults kept since the last call (`_fault`), one line each.
-lir_take_faults :: (fn(ensures((g_faults_n == usize(0)) && (lines.len() == old(g_faults_n)))) -> (lines : ArrayList(String)))({
+yir_take_faults :: (fn(ensures((g_faults_n == usize(0)) && (lines.len() == old(g_faults_n)))) -> (lines : ArrayList(String)))({
   lines := g_faults.with(_lines_clone);
   g_faults.with_mut(faults => faults.clear());
   g_faults_n = usize(0);
@@ -704,5 +704,5 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
     )
   )
 );
-export(LirMode, CountRow, lir_on, lir_set_mode, lir_mode, lir_keep_bodies, lir_take_bodies, lir_take_faults, lir_counts, lir_report);
-export(node_is_constant, lower_node, build_body, lir_body_evaluated);
+export(YirMode, CountRow, yir_on, yir_set_mode, yir_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_counts, yir_report);
+export(node_is_constant, lower_node, build_body, yir_body_evaluated);

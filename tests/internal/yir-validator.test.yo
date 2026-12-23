@@ -8,7 +8,7 @@
 //! drop and an early return.
 //!
 //! No builder lowers a program yet, so every body is built through the
-//! constructors of `src/lir/body.yo`. The accepted body is `walk`:
+//! constructors of `src/yir/body.yo`. The accepted body is `walk`:
 //!
 //! ```yo ignore
 //! walk :: (fn(xs : &mut List, o : Opt, n : usize) -> usize)({
@@ -57,8 +57,8 @@
   prov,
   prov_synth
 }
-:: import("../../src/lir/body.yo");
-{ Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, report_v8, report_v12 } :: import("../../src/lir/validate.yo");
+:: import("../../src/yir/body.yo");
+{ Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, report_v8, report_v12 } :: import("../../src/yir/validate.yo");
 // ---------------------------------------------------------------------------
 // Tokens and types
 // ---------------------------------------------------------------------------
@@ -92,7 +92,7 @@ _struct :: (fn(id : &(str, static), name : &(str, static), fields : ArrayList(Ty
 _cell :: (fn() -> TypeValue)({
   mut(fields) := ArrayList(TypeValue).new();
   fields.push(t_usize());
-  _struct("lir_v_cell", "Cell", fields, true)
+  _struct("yir_v_cell", "Cell", fields, true)
 });
 /// `Opt :: enum(None, Some(payload))`.
 _opt :: (fn(payload : &TypeValue) -> TypeValue)({
@@ -104,7 +104,7 @@ _opt :: (fn(payload : &TypeValue) -> TypeValue)({
   mut(variants) := ArrayList(SharedList(TypeValue)).new();
   variants.push(shared_list(ArrayList(TypeValue).new()));
   variants.push(shared_list(some_fields));
-  Rc.new(TypeValueNode.EnumT(String.from("lir_v_opt"), String.from("Opt"), shared_list(names), shared_list(variants), Option(String).None, no_label_lists(), no_discriminants(), false, false, no_types()))
+  Rc.new(TypeValueNode.EnumT(String.from("yir_v_opt"), String.from("Opt"), shared_list(names), shared_list(variants), Option(String).None, no_label_lists(), no_discriminants(), false, false, no_types()))
 });
 /// `fn(label : slot, ...) -> result`, with the slots as given.
 _fn_type :: (fn(labels : ArrayList(String), slots : ArrayList(TypeValue), result : &TypeValue) -> TypeValue)(
@@ -180,7 +180,7 @@ derive(Break, Copy, Clone, Eq(Break));
 /// The body of `walk` (the head of this file), built right or, with `how`,
 /// wrong in one way.
 _walk :: (fn(how : Break) -> Body)({
-  list := _struct("lir_v_list", "List", ArrayList(TypeValue).new(), false);
+  list := _struct("yir_v_list", "List", ArrayList(TypeValue).new(), false);
   list_mut := t_reference(&list, true);
   cell := _cell();
   opt := _opt(&cell);
@@ -419,7 +419,7 @@ _only :: (fn(found : &ArrayList(Violation), name : &(str, static)) -> bool)({
 // ---------------------------------------------------------------------------
 // The tests
 // ---------------------------------------------------------------------------
-test("lir validator: every rule accepts `walk` (a loop, a match-shaped branch, a two-phase call, a drop, an early return)", {
+test("yir validator: every rule accepts `walk` (a loop, a match-shaped branch, a two-phase call, a drop, an early return)", {
   body := _walk(Break.Nothing);
   found := validate(&body, Phase.Built);
   _print(&found);
@@ -433,7 +433,7 @@ test("lir validator: every rule accepts `walk` (a loop, a match-shaped branch, a
   _print(&unresolved);
   assert(unresolved.len() == usize(0), "rule V12 has a finding in the accepted body");
 });
-test("lir validator: each refused body is refused under its rule's name and under no other", {
+test("yir validator: each refused body is refused under its rule's name and under no other", {
   cases := _cases();
   no_instances := HashSet(String).new();
   (mut(failed) : usize) = usize(0);
@@ -456,7 +456,7 @@ test("lir validator: each refused body is refused under its rule's name and unde
   });
   assert(failed == usize(0), "a refused body is accepted, or refused under another rule's name");
 });
-test("lir validator: every rule has a refused body", {
+test("yir validator: every rule has a refused body", {
   cases := _cases();
   rules := all_rules();
   assert(rules.len() == RULE_COUNT, "all_rules() and RULE_COUNT disagree");
@@ -478,19 +478,19 @@ test("lir validator: every rule has a refused body", {
   });
   assert(with_a_body == RULE_COUNT, "a rule has no refused body in this file");
 });
-test("lir validator: V8 names a leak and an enum whose variant nothing states as two classes", {
+test("yir validator: V8 names a leak and an enum whose variant nothing states as two classes", {
   leak := report_v8(&_walk(Break.Leak));
   assert((leak.len() == usize(1)) && (leak(usize(0)).class == "leak"), "the payload that is not dropped is one finding of class `leak`");
   kept := report_v8(&_keep());
   assert((kept.len() == usize(1)) && (kept(usize(0)).class == "variant-not-stated"), "the enum parameter is one finding of class `variant-not-stated`");
 });
-test("lir validator: V10 accepts what the frames pass leaves", {
+test("yir validator: V10 accepts what the frames pass leaves", {
   body := _counter(true);
   found := validate(&body, Phase.Emit);
   _print(&found);
   assert(found.len() == usize(0), "a suspend with its state number and a frame local across it is refused");
 });
-test("lir validator: V12 accepts an instance that exists", {
+test("yir validator: V12 accepts an instance that exists", {
   body := _walk(Break.Nothing);
   none := HashSet(String).new();
   missing := report_v12(&body, &none);

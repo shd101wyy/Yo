@@ -1,16 +1,16 @@
-//! The spine of the LIR builder (plans/backlog/LOWERED_IR.md §14.4, lane
+//! The spine of the YIR builder (plans/backlog/LOWERED_IR.md §14.4, lane
 //! `spine`): the hook, the knob, the walk, places, blocks with their drops
 //! and storage ends, an identifier's three readings, the origin table.
 //!
 //! Each test evaluates a program held in a string, in this process, with
-//! every body lowered (`LirMode.All`) and kept, and compares the dumps of the
-//! program's bodies with a golden under `tests/lir/dump/spine/`. A dump that
+//! every body lowered (`YirMode.All`) and kept, and compares the dumps of the
+//! program's bodies with a golden under `tests/yir/dump/spine/`. A dump that
 //! differs is printed between two marker lines, so that a golden is
 //! reviewed and written from the test's own output.
 //!
 //! The programs use only what the spine lowers by itself: blocks,
 //! identifiers, constants, `e.f`, `e.*`, `&p` and `&mut p`. The other heads
-//! have their own files (`lir-build-<family>.test.yo`).
+//! have their own files (`yir-build-<family>.test.yo`).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
@@ -19,40 +19,40 @@ fs_file :: import("std/fs/file");
 { assert } :: import("std/assert");
 { analyze_document, AnalyzeOutcome } :: import("../../src/lsp/diagnostics.yo");
 { mm_set_open_document, mm_invalidate_document, resolve_std_path } :: import("../../src/module-manager.yo");
-{ token_position } :: import("../../src/lir/body.yo");
-{ dump_body } :: import("../../src/lir/dump.yo");
-{ LirMode, lir_set_mode, lir_keep_bodies, lir_take_bodies, lir_take_faults, lir_counts } :: import("../../src/evaluator/lir-build/build.yo");
+{ token_position } :: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_counts } :: import("../../src/evaluator/yir-build/build.yo");
 
 /// What one lowered program left: whether its evaluation was clean, the
 /// dumps of its own bodies in the order they were lowered, how many bodies
 /// those are, and every fault line of the run.
 _Run :: struct(ok : bool, dumps : String, bodies : usize, faults : ArrayList(String));
 
-/// Evaluate `text` as the module `tests/lir/dump/spine/<name>.yo` under
+/// Evaluate `text` as the module `tests/yir/dump/spine/<name>.yo` under
 /// `mode`. The prelude is evaluated first with the knob off: its bodies are
 /// not the program's.
-_lower :: (fn(name : &(str, static), text : &(str, static), mode : LirMode, io : Io) -> _Run)({
+_lower :: (fn(name : &(str, static), text : &(str, static), mode : YirMode, io : Io) -> _Run)({
   std_path := resolve_std_path();
-  lir_set_mode(LirMode.Off);
-  warm_path := String.from("tests/lir/dump/spine/warm.yo");
+  yir_set_mode(YirMode.Off);
+  warm_path := String.from("tests/yir/dump/spine/warm.yo");
   warm_text := String.from("warm :: i32(0);\n");
   mm_set_open_document(warm_path.clone(), warm_text.clone());
   _i0 := mm_invalidate_document(warm_path.clone());
   mut(warm) := ArrayList(AnalyzeOutcome).new();
   _d0 := analyze_document(&warm_path, &warm_text, &std_path, io, &mut warm);
-  path := `tests/lir/dump/spine/${name}.yo`;
+  path := `tests/yir/dump/spine/${name}.yo`;
   source := String.from(text);
   mm_set_open_document(path.clone(), source.clone());
   _i1 := mm_invalidate_document(path.clone());
-  _b0 := lir_take_bodies();
-  _f0 := lir_take_faults();
-  lir_keep_bodies(true);
-  lir_set_mode(mode);
+  _b0 := yir_take_bodies();
+  _f0 := yir_take_faults();
+  yir_keep_bodies(true);
+  yir_set_mode(mode);
   mut(out) := ArrayList(AnalyzeOutcome).new();
   _d1 := analyze_document(&path, &source, &std_path, io, &mut out);
-  lir_set_mode(LirMode.Off);
-  lir_keep_bodies(false);
-  bodies := lir_take_bodies();
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  bodies := yir_take_bodies();
   mut(dumps) := String.new();
   (mut(n) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
@@ -62,7 +62,7 @@ _lower :: (fn(name : &(str, static), text : &(str, static), mode : LirMode, io :
       n = (n + usize(1));
     });
   });
-  _Run(ok : match(out.get(usize(0)).cloned(), .Some(oc) => oc.ok, .None => false), dumps : dumps, bodies : n, faults : lir_take_faults())
+  _Run(ok : match(out.get(usize(0)).cloned(), .Some(oc) => oc.ok, .None => false), dumps : dumps, bodies : n, faults : yir_take_faults())
 });
 /// Print the fault lines of a run and say whether it had none.
 _no_fault :: (fn(run : &_Run) -> bool)({
@@ -72,9 +72,9 @@ _no_fault :: (fn(run : &_Run) -> bool)({
   });
   run.faults.is_empty()
 });
-/// Compare the dumps of a run with `tests/lir/dump/spine/<name>.lir`.
+/// Compare the dumps of a run with `tests/yir/dump/spine/<name>.yir`.
 _matches_golden :: (fn(name : &(str, static), run : &_Run, io : Io) -> bool)({
-  golden_path := `tests/lir/dump/spine/${name}.lir`;
+  golden_path := `tests/yir/dump/spine/${name}.yir`;
   golden := io.await(fs_file.read_to_string(Path.new(golden_path.as_str()), io)).unwrap_or(String.new());
   if(run.dumps != golden, {
     println(`---- the dumps of ${name} (${run.bodies} bodies) ----`);
@@ -98,39 +98,39 @@ _ORIGINS :: "Pair :: struct(a : i32, b : i32);\neither :: (fn(p : &Pair, q : &Pa
 /// Heads of the other families.
 _OTHERS :: "total :: (fn(n : i32) -> i32)({\n  (mut(sum) : i32) = i32(0);\n  (mut(i) : i32) = i32(0);\n  while(i < n, i = (i + i32(1)), {\n    sum = (sum + i);\n  });\n  sum\n});\ntwice :: (fn(n : i32) -> i32)({\n  total(n) + total(n)\n});\n";
 
-test("lir build, spine: blocks, constants and identifiers lower and validate", {
-  run := _lower("blocks", _BLOCKS, LirMode.All, io);
+test("yir build, spine: blocks, constants and identifiers lower and validate", {
+  run := _lower("blocks", _BLOCKS, YirMode.All, io);
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
   assert(run.bodies == usize(5), "a body of the program was not lowered");
-  assert(_matches_golden("blocks", &run, io), "the dumps differ from tests/lir/dump/spine/blocks.lir");
+  assert(_matches_golden("blocks", &run, io), "the dumps differ from tests/yir/dump/spine/blocks.yir");
 });
-test("lir build, spine: `e.f`, `e.*`, `&p`, `&mut p` and a module-level binding are places", {
-  run := _lower("places", _PLACES, LirMode.All, io);
+test("yir build, spine: `e.f`, `e.*`, `&p`, `&mut p` and a module-level binding are places", {
+  run := _lower("places", _PLACES, YirMode.All, io);
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
   assert(run.bodies == usize(8), "a body of the program was not lowered");
-  assert(_matches_golden("places", &run, io), "the dumps differ from tests/lir/dump/spine/places.lir");
+  assert(_matches_golden("places", &run, io), "the dumps differ from tests/yir/dump/spine/places.yir");
 });
-test("lir build, spine: a signature's origins are named and the result's are known", {
-  run := _lower("origins", _ORIGINS, LirMode.All, io);
+test("yir build, spine: a signature's origins are named and the result's are known", {
+  run := _lower("origins", _ORIGINS, YirMode.All, io);
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
   assert(run.bodies == usize(4), "a body of the program was not lowered");
-  assert(_matches_golden("origins", &run, io), "the dumps differ from tests/lir/dump/spine/origins.lir");
+  assert(_matches_golden("origins", &run, io), "the dumps differ from tests/yir/dump/spine/origins.yir");
 });
-test("lir build, spine: a program lowers to the same bytes twice", {
-  first := _lower("blocks", _BLOCKS, LirMode.All, io);
-  second := _lower("blocks", _BLOCKS, LirMode.All, io);
+test("yir build, spine: a program lowers to the same bytes twice", {
+  first := _lower("blocks", _BLOCKS, YirMode.All, io);
+  second := _lower("blocks", _BLOCKS, YirMode.All, io);
   assert(first.bodies > usize(0), "nothing was lowered");
   assert(first.dumps == second.dumps, "the second run's dumps differ");
 });
-test("lir build, spine: a head no family lowers yet is counted and its body skipped, without a fault", {
-  before := lir_counts().len();
-  run := _lower("others", _OTHERS, LirMode.All, io);
+test("yir build, spine: a head no family lowers yet is counted and its body skipped, without a fault", {
+  before := yir_counts().len();
+  run := _lower("others", _OTHERS, YirMode.All, io);
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
-  rows := lir_counts();
+  rows := yir_counts();
   (mut(counted) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
   while(i < rows.len(), i = (i + usize(1)), {
@@ -141,25 +141,25 @@ test("lir build, spine: a head no family lowers yet is counted and its body skip
   assert(rows.len() >= before, "a count was lost");
   assert(counted >= usize(2), "the two bodies are neither lowered nor counted as unlowered");
 });
-test("lir build, spine: under `YO_LIR=loans` a body that holds no loan is skipped and counted", {
-  run := _lower("places", _PLACES, LirMode.Loans, io);
+test("yir build, spine: under `YO_YIR=loans` a body that holds no loan is skipped and counted", {
+  run := _lower("places", _PLACES, YirMode.Loans, io);
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
   // `field`, `second` and `count` have neither a reference nor a `ref`.
   assert(run.bodies == usize(5), "the bodies kept are not the five that hold a loan");
 });
-test("lir build, spine: with the knob off nothing is lowered or counted", {
-  before := lir_counts().len();
+test("yir build, spine: with the knob off nothing is lowered or counted", {
+  before := yir_counts().len();
   (mut(total) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
-  rows := lir_counts();
+  rows := yir_counts();
   while(i < rows.len(), i = (i + usize(1)), {
     total = (total + rows(i).n);
   });
-  run := _lower("blocks", _BLOCKS, LirMode.Off, io);
+  run := _lower("blocks", _BLOCKS, YirMode.Off, io);
   assert(run.ok, "the program has a diagnostic");
   assert(run.bodies == usize(0), "a body was lowered with the knob off");
-  after := lir_counts();
+  after := yir_counts();
   (mut(now) : usize) = usize(0);
   i = usize(0);
   while(i < after.len(), i = (i + usize(1)), {

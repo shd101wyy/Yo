@@ -2,8 +2,8 @@
 //!
 //! No builder lowers a program yet, so the body of `pick`
 //! (plans/backlog/LOAN_FACTS_PASS.md §5.7) is built here through the
-//! constructors of `src/lir/body.yo`, and its dump is compared with the
-//! golden `tests/lir/dump/pick.lir`. The dump is a function of the body
+//! constructors of `src/yir/body.yo`, and its dump is compared with the
+//! golden `tests/yir/dump/pick.yir`. The dump is a function of the body
 //! alone: two dumps, and the dumps of two builds, are the same bytes.
 //!
 //! ```yo ignore
@@ -44,9 +44,9 @@ fs_file :: import("std/fs/file");
   prov,
   prov_synth
 }
-:: import("../../src/lir/body.yo");
-{ dump_body } :: import("../../src/lir/dump.yo");
-{ validate, report_v8 } :: import("../../src/lir/validate.yo");
+:: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ validate, report_v8 } :: import("../../src/yir/validate.yo");
 /// The token at `row`:`column` (both from 1, as an editor counts) of `t.yo`.
 _tok :: (fn(row : u32, column : u32) -> Token)(
   Rc.new(
@@ -103,7 +103,7 @@ _operands :: (fn(first : Operand, second : Option(Operand)) -> ArrayList(Operand
 });
 /// The body of `pick`, statement by statement as LOWERED_IR §6 lists it.
 _pick :: (fn() -> Body)({
-  list := Rc.new(TypeValueNode.Struct(String.from("lir_dump_list"), String.from("ArrayList(i32)"), no_labels(), no_types(), false, false, false, String.from(""), no_types(), false));
+  list := Rc.new(TypeValueNode.Struct(String.from("yir_dump_list"), String.from("ArrayList(i32)"), no_labels(), no_types(), false, false, false, String.from(""), no_types(), false));
   list_mut := t_reference(&list, true);
   i32_mut := t_reference(&t_i32(), true);
   mut(b) := BodyBuilder.new(BodyKey(root : usize(1), at : _tok(u32(1), u32(1)), instance : String.from("")), String.from("pick"), BodyKind.Function, &i32_mut, &_tok(u32(1), u32(52)));
@@ -182,10 +182,10 @@ _pick :: (fn() -> Body)({
   b.push(Stmt.Return, prov(usize(18), &_tok(u32(8), u32(1))));
   b.finish()
 });
-test("lir dump: the body of `pick` prints as tests/lir/dump/pick.lir", {
+test("yir dump: the body of `pick` prints as tests/yir/dump/pick.yir", {
   body := _pick();
   text := dump_body(&body);
-  golden := io.await(fs_file.read_to_string(Path.new("tests/lir/dump/pick.lir"), io)).expect("tests/lir/dump/pick.lir is not readable (the cwd must be the repo root)");
+  golden := io.await(fs_file.read_to_string(Path.new("tests/yir/dump/pick.yir"), io)).expect("tests/yir/dump/pick.yir is not readable (the cwd must be the repo root)");
   if(text != golden, {
     println("---- the dump ----");
     println(&text);
@@ -193,14 +193,14 @@ test("lir dump: the body of `pick` prints as tests/lir/dump/pick.lir", {
   });
   assert(text == golden, "the dump of `pick` differs from its golden");
 });
-test("lir dump: two dumps of a body, and the dumps of two builds of it, are the same bytes", {
+test("yir dump: two dumps of a body, and the dumps of two builds of it, are the same bytes", {
   first := _pick();
   second := _pick();
   once := dump_body(&first);
   assert(once == dump_body(&first), "a second dump of the same body differs");
   assert(once == dump_body(&second), "the dump of a second build differs");
 });
-test("lir dump: the validator accepts the body the golden shows", {
+test("yir dump: the validator accepts the body the golden shows", {
   body := _pick();
   found := validate(&body, Phase.Built);
   (mut(i) : usize) = usize(0);

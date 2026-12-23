@@ -4,7 +4,7 @@
 //! locals, statements, regions and jump targets
 //! (plans/backlog/LOWERED_IR.md §14.4, the `spine` lane).
 //!
-//! The files of `src/evaluator/lir-build/` and who imports whom:
+//! The files of `src/evaluator/yir-build/` and who imports whom:
 //!
 //! - `kinds.yo`: the class of each call head. Imports nothing of the builder.
 //! - `walk.yo` (this file): the context and the indirection. Every family
@@ -101,8 +101,8 @@
   prov,
   prov_synth,
   token_position
-} :: import("../../lir/body.yo");
-{ LirKind } :: import("./kinds.yo");
+} :: import("../../yir/body.yo");
+{ YirKind } :: import("./kinds.yo");
 // ---------------------------------------------------------------------------
 // What a lowering is asked and what it answers
 // ---------------------------------------------------------------------------
@@ -142,7 +142,7 @@ Lowered :: enum(Value(operand : Operand), At(place : PlaceId), Done, Never);
 derive(Lowered, Copy, Clone, Eq(Lowered));
 /// How the dispatch reached a family's entry.
 ///
-/// `Head(kind)`: by the class of the node's head (`lir_kind_of_head`).
+/// `Head(kind)`: by the class of the node's head (`yir_kind_of_head`).
 /// `Atom`: the node is an identifier. `TypeCallee`: a call whose callee
 /// evaluated to a type (a constructor, `Array(T, N)(a, b)`, `u32(x)` before
 /// its recorded cast). `ValueCallee`: a call whose head the table does not
@@ -150,7 +150,7 @@ derive(Lowered, Copy, Clone, Eq(Lowered));
 /// (a function that is not a builtin, a closure, a function value, a `Dyn`
 /// member, `xs(i)` through `Index`, `__yo_cell(V)(v, alloc)`). `Await`:
 /// `io.await(f)` or a join handle's await, which have no head of their own.
-Reach :: enum(Head(kind : LirKind), Atom, TypeCallee, ValueCallee, Await);
+Reach :: enum(Head(kind : YirKind), Atom, TypeCallee, ValueCallee, Await);
 derive(Reach, Copy, Clone, Eq(Reach));
 /// A family's entry function: `build.yo`'s dispatch calls it for each node
 /// of the family's forms.
@@ -1160,7 +1160,7 @@ impl(
     self.literals.push(literal);
   }),
   /// Record one event for the run's report: the builder counts it under
-  /// `what` when the body is built (`[lir] <what>: <n>`).
+  /// `what` when the body is built (`[yir] <what>: <n>`).
   note : (fn(self : &mut Self, what : &(str, static), ensures(self.events.len() == (old(self.events.len()) + usize(1)))) -> unit)({
     self.events.push(String.from(what));
   }),
