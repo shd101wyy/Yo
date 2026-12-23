@@ -59,9 +59,16 @@ file system has no POSIX form (FAT, some network shares). The raw answers of bot
 
 So only the POSIX form behaves like `rename(2)`. What still differs from it: a target that is open without delete
 sharing, or a program that is running, is refused (`PermissionDenied`). A file over a directory is reported as
-`IsADirectory`, and a rename to another volume as `CrossDeviceLink`; `_wrename` copied a file across volumes, which
-is not one step.
+`IsADirectory`, and a rename to another volume as `CrossDeviceLink`; `_wrename` moved a file from `D:` to `C:`
+(measured on both runners), which is a copy and a delete, not one step.
 
-Tests: "rename replaces an existing file, also while it is open", "rename replaces a read-only file" and "rename
-keeps files and directories apart" (`tests/fs/dir.test.yo`), the runtime text in
+The new name is read as `_wrename` reads it (measured on both runners, with the source in another directory than the
+working directory, to a new name and over an existing file): `sub/new.txt`, `sub\new.txt`, `./sub/../new.txt`,
+`../up.txt`, an absolute path with `..` and forward slashes, `\dir\new.txt` and `C:sub\new.txt` all name the file they name
+elsewhere; the relative ones count from the working directory, never from the directory of the file that moves. A new name of 363 characters is taken with the `\\?\`
+prefix and refused without it, by both. That refusal is error 206, now `NameTooLong`.
+
+Tests: "rename replaces an existing file, also while it is open", "rename replaces a read-only file", "rename
+keeps files and directories apart", "rename reads a relative new name from the working directory" and "rename to a name
+that is too long is NameTooLong" (`tests/fs/dir.test.yo`), the runtime text in
 `tests/internal/uring-runtime.test.yo`, and the CLI case `add-a-second-dependency`.
