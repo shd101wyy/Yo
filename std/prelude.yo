@@ -14824,8 +14824,7 @@ export(__yo_io_future_t);
 /// It resolves to a raw `i32`: a non-negative syscall result (an fd, a byte
 /// count, or 0) or a NEGATIVE errno, on every platform (the Windows runtime
 /// maps Winsock's codes to errno). `sys/dns` resolves to its own `DNS_ERR_*`
-/// codes. `io.state` reads an in-flight operation as `Running`: it was
-/// submitted when its entry was called, so it is never `Cold`. `std/sys`
+/// codes. An operation is submitted when its entry is called. `std/sys`
 /// wraps each operation in a cold future that starts it when it is awaited,
 /// so std code never holds one that is running.
 ///
@@ -14962,7 +14961,6 @@ extern(
   "Yo",
   __yo_io_async : (fn(generic(T : Type), action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))),
   __yo_io_await : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io) -> T),
-  __yo_io_state : (fn(generic(T : Type), fut : &Impl(Future(T))) -> FutureState),
   __yo_io_spawn : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io, (alloc : Option(Allocator)) ?= .None) -> JoinHandle(T)),
   __yo_io_spawn_scoped : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io) -> ScopedJoinHandle(T)),
   __yo_io_native : (fn() -> Io)
@@ -14977,8 +14975,6 @@ impl(
   /// `main` or a plain function it drives this `Io`'s loop until the future
   /// is terminal (`IoVTable.run_until`).
   await : __yo_io_await,
-  /// Inspect the current state of a `Future` without blocking.
-  state : __yo_io_state,
   /// Spawn a `Future` as an independent task on this `Io`'s loop
   /// (`IoVTable.spawn`), returning a `JoinHandle`. The task is started, run
   /// and released on the calling thread, on every `Io`: `fut` is never
@@ -15038,8 +15034,8 @@ impl(
 );
 /// JoinHandle introspection + cancellation. The raw helpers read/write the
 /// prefix every future shares (`__yo_future_header_t`: header, state, abort
-/// hook, waiter slot) emitted by the async runtime; state mapping follows
-/// `io.state`: any positive step index reads as Running.
+/// hook, waiter slot) emitted by the async runtime; any positive
+/// step index reads as Running.
 extern(
   "Yo",
   __yo_join_handle_state_raw : (fn(fut : *void) -> FutureState),
