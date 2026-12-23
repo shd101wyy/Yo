@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a full disk (or a quota, or a file-size limit) turns a source file into an empty one; the text is lost unless it was committed
 
-**Status: OPEN.** Found 2026-12-24: the disk filled up during `yo fix ... --unsafe-wraps`, and `tests/asm-operands.test.yo` was left with 0 bytes.
+**Status: FIXED** in v0.2.94. Found 2026-12-24: the disk filled up during `yo fix ... --unsafe-wraps`, and `tests/asm-operands.test.yo` was left with 0 bytes.
 
 ## Reproducer
 
@@ -25,4 +25,10 @@ Both commands rewrite a file with `write_string` (`std/fs/file.yo`), which opens
 
 ## Fix
 
-Write the new text to a temporary file in the same directory, with the old file's permissions, and rename it over the original after `write_all` and `close` succeed; on a failure remove the temporary file and report the path. One helper in `src/`, used by every command that rewrites a file of the user's.
+`rewrite_file` (`src/rewrite-file.yo`) writes the new text to a temporary file in the same directory, flushes it, gives it the old file's permission bits and renames it over the old one. When a step fails it removes the temporary file, and the error names the file: ``cannot write `a.yo`: file too large; the file is as it was``. A symbolic link is written through, and a file that may not be written is not replaced.
+
+Every command that rewrites a file of the user's uses it: `yo fmt`, `yo fix`, `yo add`, `yo remove`, `yo install` and `yo update` (`yo.toml`, `yo.lock`), and `yo version pin`.
+
+## Test
+
+`tests/cli-cases/a-failed-write-keeps-the-old-file`, under a file-size limit of 0.
