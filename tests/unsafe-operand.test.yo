@@ -1,0 +1,172 @@
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ Display } :: import("std/fmt");
+/// `unsafe(e)` is `e`: the same value, place, reference and temporaries. Each
+/// test below holds with the wrap taken away.
+W :: struct(n : i32, s : ArrayList(i32), t : String, _p : *i32);
+_x := i32(3);
+impl(
+  W,
+  new : (fn() -> Self)(Self(n : i32(1), s : ArrayList(i32).new(), t : String.from("abc"), _p : unsafe(addr_of(_x)))),
+  _raw : (fn(self : &mut Self, p : *i32) -> &mut i32)(&mut self.n),
+  _mut : (fn(self : &mut Self) -> &mut i32)(&mut self.n),
+  _shr : (fn(self : &Self, p : *i32) -> &i32)(&self.n),
+  _lst : (fn(self : &mut Self, p : *i32) -> &mut ArrayList(i32))(&mut self.s),
+  _str : (fn(self : &Self, p : *i32) -> &str)(self.t.as_str())
+);
+_opt :: (fn(w : &mut W) -> Option(&mut i32))(.Some(unsafe(w._raw(w._p))));
+_opt_s :: (fn(w : &W) -> Option(&i32))(.Some(unsafe(w._shr(w._p))));
+_opt_str :: (fn(w : &W) -> Option(&str))(.Some(unsafe(w._str(w._p))));
+_tail :: (fn(w : &mut W) -> &mut i32)(unsafe(w._raw(w._p)));
+_tail_c :: (fn(w : &mut W, b : bool) -> &mut i32)(cond(b => unsafe(w._raw(w._p)), true => &mut w.n));
+_tail_b :: (fn(w : &mut W) -> &mut i32)({
+  unsafe(w._raw(w._p))
+});
+_tail_str :: (fn(w : &W) -> &str)(unsafe(w._str(w._p)));
+_bump :: (fn(r : &mut i32) -> unit)({
+  r.* = (r.* + i32(1));
+});
+_get :: (fn(r : &i32) -> i32)(r.*);
+test("an Option payload", {
+  mut(w) := W.new();
+  match(
+    _opt(&mut w),
+    .Some(r) => {
+      r.* = i32(5);
+    },
+    .None => ()
+  );
+  assert(w.n == i32(5), "written through");
+  assert(match(_opt_s(&w), .Some(r) => r.*, .None => i32(0)) == i32(5), "read through");
+  assert(match(_opt_str(&w), .Some(r) => r.len(), .None => usize(0)) == usize(3), "a str");
+});
+test("a tail", {
+  mut(w) := W.new();
+  _tail(&mut w) = i32(7);
+  assert(w.n == i32(7), "tail");
+  _tail_c(&mut w, true) = i32(8);
+  assert(w.n == i32(8), "cond tail");
+  _tail_b(&mut w) = i32(9);
+  assert(w.n == i32(9), "block tail");
+  assert(_tail_str(&w).len() == usize(3), "a str");
+});
+test("a binding", {
+  mut(w) := W.new();
+  r := unsafe(w._raw(w._p));
+  r.* = i32(4);
+  assert(w.n == i32(4), "bound");
+  s := unsafe(w._str(w._p));
+  assert(s.len() == usize(3), "bound str");
+});
+test("a value read", {
+  mut(w) := W.new();
+  v := unsafe(w._shr(w._p)).*;
+  k := (unsafe(w._shr(w._p)) + i32(1));
+  assert(v == i32(1), "read");
+  assert(k == i32(2), "read in an operator");
+});
+test("an argument", {
+  mut(w) := W.new();
+  _bump(unsafe(w._raw(w._p)));
+  _bump(&mut unsafe(w._raw(w._p)));
+  assert(_get(unsafe(w._shr(w._p))) == i32(3), "lent");
+  assert(_get(&unsafe(w._shr(w._p))) == i32(3), "lent with the marker");
+});
+test("a receiver and a target", {
+  mut(w) := W.new();
+  unsafe(w._lst(w._p)).push(i32(6));
+  unsafe(w._raw(w._p)) = i32(2);
+  assert(w.n == i32(2), "assigned");
+  assert(unsafe(w._lst(w._p)).len() == usize(1), "pushed");
+  assert(unsafe(w._lst(w._p))(usize(0)) == i32(6), "indexed");
+});
+test("a struct field and a tuple", {
+  mut(w) := W.new();
+  t := (unsafe(w._shr(w._p)), i32(1));
+  assert(t.1 == i32(1), "a tuple");
+});
+/// The tails: a temporary the wrapped call borrows is dropped at the exit, as
+/// a bare call's is (the leak check of the test run judges it).
+_len :: (fn(s : &str, _p : *i32) -> usize)(s.len());
+_seen :: (fn(s : &str, _p : *i32) -> unit)(assert(s.len() > usize(20), "a heap string"));
+_tail_temp :: (fn(n : i32) -> usize)(unsafe(_len(`value ${n} of the whole list`.as_str(), addr_of(_x))));
+_tail_temp_unit :: (fn(n : i32) -> unit)(unsafe(_seen(`value ${n} of the whole list`.as_str(), addr_of(_x))));
+_tail_temp_nested :: (fn(n : i32) -> unit)(unsafe(unsafe(_seen(`value ${n} of the whole list`.as_str(), addr_of(_x)))));
+_tail_temp_generic :: (fn(generic(T : Type), v : &T, where(T <: Display)) -> unit)(unsafe(_seen(`value ${v} of the whole list`.as_str(), addr_of(_x))));
+test("a tail over a temporary", {
+  assert(_tail_temp(i32(3)) == usize(25), "a value tail");
+  _tail_temp_unit(i32(3));
+  _tail_temp_nested(i32(3));
+  _tail_temp_generic(&i32(3));
+});
+_ret :: (fn(w : &mut W) -> &mut i32)({
+  return(unsafe(w._raw(w._p)));
+});
+_ret_temp :: (fn(n : i32) -> usize)({
+  return(unsafe(_len(`value ${n} of the whole list`.as_str(), addr_of(_x))));
+});
+test("a return", {
+  mut(w) := W.new();
+  _ret(&mut w).* = i32(6);
+  assert(w.n == i32(6), "the place itself");
+  assert(_ret_temp(i32(3)) == usize(25), "a temporary");
+});
+_checked :: (fn(ok : bool, _p : *i32) -> Result(i32, String))(cond(ok => .Ok(i32(4)), true => .Err(String.from("a failure that owns its text"))));
+_try :: (fn(ok : bool) -> Result(i32, String))({
+  a := try(unsafe(_checked(true, addr_of(_x))));
+  b := try(unsafe(_checked(ok, addr_of(_x))));
+  .Ok(a + b)
+});
+test("a try", {
+  assert(match(_try(true), .Ok(v) => (v == i32(8)), .Err(_) => false), "both");
+  assert(match(_try(false), .Ok(_) => false, .Err(e) => (e.len() == usize(28))), "the error moves out");
+});
+test("a match scrutinee", {
+  mut(w) := W.new();
+  assert(match(unsafe(_checked(false, addr_of(_x))), .Ok(_) => usize(0), .Err(e) => e.len()) == usize(28), "an owned value");
+  assert(match(unsafe(w._raw(w._p)).*, i32(1) => true, _ => false), "a place");
+});
+test("a raw place as a target", {
+  mut(n) := i32(1);
+  p := unsafe(addr_of(n));
+  unsafe(p.*) = i32(5);
+  assert(n == i32(5), "assigned");
+  _bump(&mut unsafe(p.*));
+  assert(n == i32(6), "lent");
+});
+test("the leaves of a chain", {
+  mut(w) := W.new();
+  _raw_first := (w.n == i32(1));
+  (r : &mut i32) = cond(_raw_first => unsafe(w._raw(w._p)), true => w._mut());
+  r.* = i32(12);
+  assert(w.n == i32(12), "a cond of wrapped calls binds the reference");
+});
+test("a re-point", {
+  mut(a) := W.new();
+  mut(b) := W.new();
+  mut(r) := unsafe(a._raw(a._p));
+  r = unsafe(b._raw(b._p));
+  r.* = i32(8);
+  assert((a.n == i32(1)) && (b.n == i32(8)), "the second place");
+});
+_n_of :: (fn(w : &mut W, _p : *i32) -> &mut i32)(&mut w.n);
+_Holder :: (fn(comptime(o) : Origin) -> comptime(Type))(struct(r : &(i32, o)));
+test("a binding judged before it is evaluated", {
+  mut(w) := W.new();
+  p := w._p;
+  yes := (w.n == i32(1));
+  r := cond(yes => unsafe(_n_of(&mut w, p)), true => unsafe(_n_of(&mut w, p)));
+  r.* = i32(3);
+  assert(w.n == i32(3), "each leaf of the chain is wrapped");
+  s := unsafe(cond(yes => _n_of(&mut w, p), true => _n_of(&mut w, p)));
+  s.* = i32(4);
+  assert(w.n == i32(4), "the chain is wrapped");
+});
+test("a reference field", {
+  n := i32(7);
+  h := _Holder(n)(r : &n);
+  a := unsafe(h.r);
+  assert(a.* == i32(7), "the reference the field holds");
+});
