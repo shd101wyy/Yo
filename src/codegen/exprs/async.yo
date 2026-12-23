@@ -1813,6 +1813,8 @@ _sm_capture_moved_out :: (fn(sm_code : &String, context : &mut FunctionGeneratio
   context.base.emitter.defer_move_zero(marker.clone(), &stmts);
   `${sm_code} ${marker}`
 });
+/// An entry of the capture list and the C of its initializer.
+_CaptureListEntry :: struct(init : CaptureFieldInit, code : String);
 /// Build the capture-struct initializer literal for an io.async block:
 /// effect-param fields are zero-initialized (populated at io.await/io.spawn);
 /// a capture list's entries are their evaluated initializers; an implicit
@@ -1858,7 +1860,7 @@ _build_async_capture_struct_literal :: (
         label_c := sanitize_for_c_identifier(label.clone(), false);
         // A unit field is erased from the capture struct, so it takes no
         // initializer (issues/fixed/a-unit-parameter-captured-by-an-io-async-body-emits-an-initializer-for-an-erased-field.md).
-        (mut(list_init) : Option((CaptureFieldInit, String))) = .None;
+        (mut(list_init) : Option(_CaptureListEntry)) = .None;
         match(
           field_inits,
           .Some(inits) => {
@@ -1867,7 +1869,7 @@ _build_async_capture_struct_literal :: (
               match(
                 inits.get(fi).cloned(),
                 .Some(cfi) => if(cfi.label == label, {
-                  list_init = .Some((cfi, entry_codes(fi).clone()));
+                  list_init = .Some(_CaptureListEntry(init : cfi, code : entry_codes(fi).clone()));
                 }),
                 .None => ()
               );
@@ -1881,18 +1883,18 @@ _build_async_capture_struct_literal :: (
           parts.push(`.${label_c} = NULL`);
         }, match(
           list_init,
-          .Some((cfi, init_code)) => {
-            if(cfi.is_borrow, {
+          .Some(entry) => {
+            if(entry.init.is_borrow, {
               // A borrow of an unsized place (`{ s : &s.* }` or `{ s }` of a
               // `&str` parameter) stores the fat pair the place was read
               // through, the field's own C type, never its C address.
-              fat := match(context.base.get_expr_info(&cfi.init), .Some(bi) => borrow_capture_stores_pair(&bi.ty(), &field.ty), .None => false);
-              parts.push(if(fat, `.${label_c} = ${unsized_place_fat_code(&init_code)}`, `.${label_c} = (&(${init_code}))`));
+              fat := match(context.base.get_expr_info(&entry.init.init), .Some(bi) => borrow_capture_stores_pair(&bi.ty(), &field.ty), .None => false);
+              parts.push(if(fat, `.${label_c} = ${unsized_place_fat_code(&entry.code)}`, `.${label_c} = (&(${entry.code}))`));
             }, {
               // A by-value entry, under its own name or a new one
               // (`{ m : k }`, which has no variable of the field's name to
               // read: issues/fixed/a-renamed-by-value-capture-of-an-awaiting-io-async-body-reads-an-undeclared-name.md).
-              parts.push(`.${label_c} = ${init_code.clone()}`);
+              parts.push(`.${label_c} = ${entry.code.clone()}`);
             });
           },
           .None => {
