@@ -11,9 +11,9 @@
 { String } :: import("std/string");
 { KernelError, Verdict } :: import("./error.yo");
 { NONE } :: import("./tables.yo");
-{ Store, ANONYMOUS, ZERO, EMPTY, T_LAM, T_PI } :: import("./store.yo");
+{ Store, ANONYMOUS, ZERO, EMPTY, T_CONST, T_LAM, T_PI } :: import("./store.yo");
 { mk_max } :: import("./level.yo");
-{ bind } :: import("./subst.yo");
+{ bind, spine } :: import("./subst.yo");
 { C_INDUCTIVE } :: import("./env.yo");
 {
   OP_ADD,
@@ -22,6 +22,10 @@
   OP_POW,
   OP_DIV,
   OP_MOD,
+  OP_GCD,
+  OP_LAND,
+  OP_LOR,
+  OP_XOR,
   OP_SHL,
   OP_SHR,
   OP_BEQ,
@@ -90,7 +94,14 @@ dotted :: (fn(st : &mut Store, text : &str, ensures((r != ANONYMOUS) || (text.le
 _parse :: (fn(ck : &mut Checker, sc : &mut _Scope, t : &mut _Text, ensures(ck.st.term(r).lbr == u32(0))) -> (r : u32))({
   if(_peek(t) != u8(40), {
     w := _word(t);
-    match(sc.names.index_of(&w), .Some(i) => return(sc.vars(i)), .None => ());
+    // The innermost binder of a name is the one it means.
+    (mut(i) : usize) = sc.names.len();
+    while(i > usize(0), {
+      i = (i - usize(1));
+      if(sc.names(i) == w, {
+        return(sc.vars(i));
+      });
+    });
     mut(ls) := ArrayList(u32).new();
     if((t.at < t.src.len()) && (t.src(t.at) == u8(123)), {
       while(t.src(t.at) != u8(125), {
@@ -176,8 +187,12 @@ read_term :: (fn(ck : &mut Checker, text : &str, ensures(ck.st.term(r).lbr == u3
 /// Whether the equation `lhs = rhs` holds by definition for every value of the
 /// variables `vars`, written `x : type; y : type`. Both sides and the types of
 /// the variables are checked first.
-_holds :: (fn(ck : &mut Checker, vars : &str, lhs : &str, rhs : &str, ensures(match(&r, .Ok(b_out) => (!b_out.* || (lhs.len() > usize(0))), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
-  mut(sc) := _Scope(names : ArrayList(String).new(), vars : ArrayList(u32).new());
+_holds :: (fn(ck : &mut Checker, vars : &str, lhs : &str, rhs : &str, ensures(match(&r, .Ok(b_out) => (!b_out.* || (lhs.len() > usize(0))), .Err(_) => true))) -> (r : Result(bool, KernelError)))(
+  _holds_in(ck, &_Scope(names : ArrayList(String).new(), vars : ArrayList(u32).new()), vars, lhs, rhs)
+);
+/// `_holds` where the names in `outer` stand for the terms beside them.
+_holds_in :: (fn(ck : &mut Checker, outer : &_Scope, vars : &str, lhs : &str, rhs : &str, ensures(match(&r, .Ok(b_out) => (!b_out.* || (lhs.len() > usize(0))), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+  mut(sc) := _Scope(names : outer.names.clone(), vars : outer.vars.clone());
   ck.start(EMPTY);
   for(vars.split("; "), v => {
     match(
@@ -302,6 +317,167 @@ _decides_ite :: (fn(ck : &mut Checker, ensures(match(&r, .Ok(b_out) => (!b_out.*
     )
   )
 );
+// ── Operations defined by well-founded recursion ───────────────────────────
+//
+// `Nat.gcd m n` and `Nat.bitwise f m n`, which `Nat.land`, `Nat.lor` and
+// `Nat.xor` are, recurse on a pair whose first component decreases. Lean makes
+// them `WellFounded.Nat.fix h F (m, n)`: `h` measures the pair, `F` is the body
+// with the recursive call as an argument, and the recursion runs on a number
+// above the measure, `Nat.succ m`. In the texts below `#h` and `#F` are those
+// two, and `#f` is the function on bits.
+/// The pairs, one pair, and the reason the call at `w` may be made from `z`.
+_PAIR :: "(PSigma{1,1} Nat (fun x Nat Nat))";
+_pair :: (fn(a : &str, b : &str, ensures(r.len() > (a.len() + b.len()))) -> (r : String))(`(PSigma.mk{1,1} Nat (fun x Nat Nat) ${a} ${b})`);
+_below :: (fn(w : &str, z : &str, ensures(r.len() > (w.len() + z.len()))) -> (r : String))(
+  `(InvImage{1,1} ${_PAIR} Nat (fun u Nat (fun v Nat (LT.lt{0} Nat instLTNat u v))) #h ${w} ${z})`
+);
+/// What `op` is when it is defined that way: `#h`, `#F`, for the operations on
+/// bits `#f`, and `#e`, which is `op x y` for the variables `x` and `y`.
+_fix_of :: (fn(ck : &mut Checker, op : u32, c : u32, ensures(match(&r, .Ok(.Some(sc_out)) => (sc_out.names.len() == sc_out.vars.len()), _ => true))) -> (r : Result(Option(_Scope), KernelError)))({
+  ck.start(EMPTY);
+  fix := dotted(&mut ck.st, "WellFounded.Nat.fix");
+  bitwise := dotted(&mut ck.st, "Nat.bitwise");
+  nat := ck.st.constant(ck.known.nat, EMPTY);
+  x := ck.st.fvar(ANONYMOUS, u8(0), nat, NONE);
+  y := ck.st.fvar(ANONYMOUS, u8(0), nat, NONE);
+  cx := ck.st.app(c, x);
+  (mut(e) : u32) = ck.st.app(cx, y);
+  (mut(f) : u32) = NONE;
+  mut(args) := ArrayList(u32).new();
+  (mut(h) : u32) = ck.st.term(c).a;
+  // `Nat.land`, `Nat.bitwise`, `Nat.bitwise._unary` and `WellFounded.Nat.fix`.
+  (mut(i) : usize) = usize(0);
+  while((i < usize(4)) && (h != fix), i = (i + usize(1)), {
+    if((h == bitwise) && (args.len() == usize(3)), {
+      f = args(usize(0));
+    });
+    e = try(ck.unfold(e));
+    if(e == NONE, {
+      return(.Ok(.None));
+    });
+    args.clear();
+    n := ck.st.term(spine(&ck.st, e, &mut args));
+    if(n.kind != T_CONST, {
+      return(.Ok(.None));
+    });
+    h = n.a;
+  });
+  if((h != fix) || (args.len() != usize(5)) || ((op != OP_GCD) && (f == NONE)), {
+    return(.Ok(.None));
+  });
+  if(ck.st.term(args(usize(2))).has_fvar || ck.st.term(args(usize(3))).has_fvar, {
+    return(.Ok(.None));
+  });
+  mut(sc) := _Scope(
+    names : ArrayList(String).from([`x`, `y`, `#e`, `#h`, `#F`]),
+    vars : ArrayList(u32).from([x, y, e, args(usize(2)), args(usize(3))])
+  );
+  if(f != NONE, {
+    sc.names.push(`#f`);
+    sc.vars.push(f);
+  });
+  .Ok(.Some(sc))
+});
+/// Whether the recursion `#e` unrolls: it runs `#F` with itself for the
+/// recursive call, and at a numeral `x` it may do so at least `x + 1` times.
+_unrolls :: (fn(ck : &mut Checker, sc : &_Scope, ensures(match(&r, .Ok(b_out) => (!b_out.* || !sc.names.is_empty()), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+  xy := _pair("x", "y");
+  fixed := `WellFounded.Nat.fix{1,1} ${_PAIR} (fun z ${_PAIR} Nat) #h #F`;
+  go := `WellFounded.Nat.fix.go{1,1} ${_PAIR} (fun z ${_PAIR} Nat) #h #F`;
+  wz := _below("w", "z");
+  .Ok(
+    try(_holds_in(ck, sc, "", "#e", `(${fixed} ${xy})`.as_str())) && try(_holds_in(ck, sc, "", `(#h ${xy})`.as_str(), "x")) && try(
+      _holds_in(
+        ck,
+        sc,
+        `p : (LT.lt{0} Nat instLTNat (#h ${xy}) (WellFounded.Nat.eager (Nat.succ x)))`.as_str(),
+        `(${fixed} ${xy})`.as_str(),
+        `(${go} (WellFounded.Nat.eager (Nat.succ x)) ${xy} p)`.as_str()
+      )
+    ) && try(
+      // `Nat.beq x x` is `true` at a numeral.
+      _holds_in(
+        ck,
+        sc,
+        "",
+        "(WellFounded.Nat.eager x)",
+        "(ite{1} Nat (Eq{1} Bool (Nat.beq x x) Bool.true) (instDecidableEqBool (Nat.beq x x) Bool.true) x x)"
+      )
+    ) && try(
+      _holds_in(ck, sc, "", "(ite{1} Nat (Eq{1} Bool Bool.true Bool.true) (instDecidableEqBool Bool.true Bool.true) x y)", "x")
+    ) && try(
+      _holds_in(
+        ck,
+        sc,
+        `k : Nat; z : ${_PAIR}; p : (LT.lt{0} Nat instLTNat (#h z) (Nat.succ k)); q : (all w ${_PAIR} (-> ${wz} (LT.lt{0} Nat instLTNat (#h w) k)))`.as_str(),
+        `(${go} (Nat.succ k) z p)`.as_str(),
+        `(#F z (fun w ${_PAIR} (fun s ${wz} (${go} k w (q w s)))))`.as_str()
+      )
+    )
+  )
+});
+/// Whether the body `#F` is the one of `Nat.gcd`: `gcd 0 b = b` and
+/// `gcd (a + 1) b = gcd (b % (a + 1)) (a + 1)`. `g` is the recursive call.
+_is_gcd :: (fn(ck : &mut Checker, sc : &_Scope, ensures(match(&r, .Ok(b_out) => (!b_out.* || !sc.names.is_empty()), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+  zero := _pair("Nat.zero", "b");
+  z0 := _below("w", zero.as_str());
+  from := _pair("(Nat.succ a)", "b");
+  to := _pair("(Nat.mod b (Nat.succ a))", "(Nat.succ a)");
+  z1 := _below("w", from.as_str());
+  why := _below(to.as_str(), from.as_str());
+  .Ok(
+    try(_holds_in(ck, sc, `b : Nat; g : (all w ${_PAIR} (-> ${z0} Nat))`.as_str(), `(#F ${zero} g)`.as_str(), "b")) && try(
+      _holds_in(ck, sc, `a : Nat; b : Nat; g : (all w ${_PAIR} (-> ${z1} Nat)); p : ${why}`.as_str(), `(#F ${from} g)`.as_str(), `(g ${to} p)`.as_str())
+    )
+  )
+});
+_bit :: (fn(b : bool, ensures(r.len() > usize(8))) -> (r : String))(if(b, `Bool.true`, `Bool.false`));
+/// Whether the body `#F` is the one of the operation `op` on bits: at a zero it
+/// is what the operation is there, and elsewhere it is twice the operation at
+/// the halves, plus one when `#f` of the last bits is `true`.
+_is_bitwise :: (fn(ck : &mut Checker, sc : &_Scope, op : u32, ensures(match(&r, .Ok(b_out) => (!b_out.* || (op != OP_GCD)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+  tt := (op != OP_XOR);
+  tf := (op != OP_LAND);
+  zero := _pair("Nat.zero", "b");
+  z0 := _below("w", zero.as_str());
+  left := _pair("(Nat.succ a)", "Nat.zero");
+  z1 := _below("w", left.as_str());
+  from := _pair("(Nat.succ a)", "(Nat.succ b)");
+  z2 := _below("w", from.as_str());
+  two := "(Nat.succ (Nat.succ Nat.zero))";
+  one := "(Nat.succ Nat.zero)";
+  to := _pair(`(Nat.div (Nat.succ a) ${two})`.as_str(), `(Nat.div (Nat.succ b) ${two})`.as_str());
+  why := _below(to.as_str(), from.as_str());
+  c := `(#f (Nat.beq (Nat.mod (Nat.succ a) ${two}) ${one}) (Nat.beq (Nat.mod (Nat.succ b) ${two}) ${one}))`;
+  is := `(Eq{1} Bool ${c} Bool.true)`;
+  half := `(g ${to} p)`;
+  .Ok(
+    try(_holds_in(ck, sc, "", "(#f Bool.true Bool.true)", _bit(tt).as_str())) && try(_holds_in(ck, sc, "", "(#f Bool.true Bool.false)", _bit(tf).as_str())) && try(_holds_in(ck, sc, "", "(#f Bool.false Bool.true)", _bit(tf).as_str())) && try(_holds_in(ck, sc, "", "(#f Bool.false Bool.false)", "Bool.false")) && try(
+      _holds_in(ck, sc, "", "(dite{1} Nat (Eq{1} Bool Bool.true Bool.true) (instDecidableEqBool Bool.true Bool.true) (fun e (Eq{1} Bool Bool.true Bool.true) x) (fun e (Not (Eq{1} Bool Bool.true Bool.true)) y))", "x")
+    ) && try(
+      _holds_in(ck, sc, "", "(dite{1} Nat (Eq{1} Bool Bool.false Bool.true) (instDecidableEqBool Bool.false Bool.true) (fun e (Eq{1} Bool Bool.false Bool.true) x) (fun e (Not (Eq{1} Bool Bool.false Bool.true)) y))", "y")
+    ) && try(_holds_in(ck, sc, `b : Nat; g : (all w ${_PAIR} (-> ${z0} Nat))`.as_str(), `(#F ${zero} g)`.as_str(), if(tf, "b", "Nat.zero"))) && try(
+      _holds_in(ck, sc, `a : Nat; g : (all w ${_PAIR} (-> ${z1} Nat))`.as_str(), `(#F ${left} g)`.as_str(), if(tf, "(Nat.succ a)", "Nat.zero"))
+    ) && try(
+      _holds_in(
+        ck,
+        sc,
+        `a : Nat; b : Nat; g : (all w ${_PAIR} (-> ${z2} Nat)); p : ${why}`.as_str(),
+        `(#F ${from} g)`.as_str(),
+        `(dite{1} Nat ${is} (instDecidableEqBool ${c} Bool.true) (fun e ${is} (Nat.succ (Nat.add ${half} ${half}))) (fun e (Not ${is}) (Nat.add ${half} ${half})))`.as_str()
+      )
+    )
+  )
+});
+/// Whether the constant `c` of the operation `op`, one of the four above,
+/// satisfies the operation's equations.
+_recurses_as :: (fn(ck : &mut Checker, op : u32, c : u32, ensures(match(&r, .Ok(b_out) => (!b_out.* || (op != OP_ADD)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+  sc := match(try(_fix_of(ck, op, c)), .Some(x) => x, .None => return(.Ok(false)));
+  if(!try(_unrolls(ck, &sc)), {
+    return(.Ok(false));
+  });
+  if(op == OP_GCD, _is_gcd(ck, &sc), _is_bitwise(ck, &sc, op))
+});
 /// The operations that can be granted, and the constants they are.
 Native :: struct(_consts : ArrayList(u32));
 _NAMES :: ["Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.div", "Nat.mod", "Nat.gcd", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft", "Nat.shiftRight", "Nat.beq", "Nat.ble"];
@@ -316,6 +492,8 @@ _needs :: (fn(ck : &Checker, n : &Native, op : u32, ensures(!r || ck.nat_ok)) ->
     (op == OP_SHL) => _granted(ck, n, OP_MUL),
     (op == OP_SHR) => _granted(ck, n, OP_DIV),
     ((op == OP_DIV) || (op == OP_MOD)) => (_granted(ck, n, OP_SUB) && _granted(ck, n, OP_BLE)),
+    (op == OP_GCD) => (_granted(ck, n, OP_MOD) && _granted(ck, n, OP_BEQ)),
+    ((op == OP_LAND) || (op == OP_LOR) || (op == OP_XOR)) => (_granted(ck, n, OP_ADD) && _granted(ck, n, OP_DIV) && _granted(ck, n, OP_MOD) && _granted(ck, n, OP_BEQ)),
     true => true
   )
 });
@@ -355,8 +533,9 @@ impl(
     if((op > OP_BLE) || !_needs(&ck.*, self, op), {
       return(.Ok(()));
     });
+    recursive := ((op == OP_GCD) || (op == OP_LAND) || (op == OP_LOR) || (op == OP_XOR));
     match(
-      _defines(ck, op),
+      if(recursive, _recurses_as(ck, op, self._consts(usize(op))), _defines(ck, op)),
       .Ok(b) => {
         if(b, ck.ops.put(self._consts(usize(op)), u32(0), op));
         .Ok(())

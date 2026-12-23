@@ -88,7 +88,7 @@ rune columns; `col == end_col` is an insertion) — the same edit `yo fix <path>
 applies, formatting each file it rewrites and re-running until a pass changes
 nothing. `yo fix --dry-run` prints the repairs without writing.
 
-The repairs the compiler computes today:
+The repairs the compiler computes:
 
 | diagnostic | repair |
 | --- | --- |
@@ -225,8 +225,7 @@ included. An integer literal of type `T` is
 help writes it. `yo fix <path> --generic-bounds` (above) writes the bounds it
 can name. A binder whose uses only an instantiation can judge goes in the
 signature's `duck(...)` clause, and its uses are then checked at each
-instantiation (`FUNCTIONS.md`, "Generic function";
-`plans/reference/GENERIC_CONTRACT_MODEL.md`).
+instantiation ([FUNCTIONS.md](./FUNCTIONS.md#generic-function)).
 
 ## Warnings
 

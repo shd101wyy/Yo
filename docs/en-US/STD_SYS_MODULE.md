@@ -9,15 +9,14 @@ Yo integrates platform-native async I/O APIs with the single-threaded async/awai
 | **Linux**   | io_uring | ✅ Complete | True async I/O with kernel-performed operations (kernel 5.6+; ring layer vendored, no library) |
 | **macOS**   | kqueue   | ✅ Complete | kqueue event loop with non-blocking I/O for sockets/pipes, sync pread/pwrite for regular files |
 | **Windows** | IOCP     | ✅ Complete | I/O Completion Ports with overlapped I/O                                                       |
-| **FreeBSD** | kqueue   | 🔜 Planned  | Event notification + non-blocking I/O                                                          |
 
 All async I/O operations run on the **same thread** as other async tasks — no worker threads involved.
 
-### Why Not libuv?
+### Why Native Backends?
 
-We considered using **libuv** (Node.js's cross-platform async I/O library) but chose manual platform-specific implementations:
+Each platform's own API is used directly, without a portability library such as **libuv** (Node.js's cross-platform async I/O library) in between:
 
-| Factor           | libuv                             | Manual Approach (Yo)                        |
+| Factor           | libuv                             | Native backends (Yo)                        |
 | ---------------- | --------------------------------- | ------------------------------------------- |
 | **Event Loop**   | Has its own event loop            | Integrates with Yo's async/await scheduler  |
 | **Dependencies** | Requires libuv runtime            | No runtime dependencies (statically linked) |
@@ -30,7 +29,7 @@ We considered using **libuv** (Node.js's cross-platform async I/O library) but c
 ## Design Goals
 
 1. **Single-threaded**: All async I/O runs on the event loop thread
-2. **Non-atomic RC**: No synchronization overhead (single thread)
+2. **No synchronization**: the event loop's state is touched by one thread, so it needs no atomics or locks
 3. **Cross-platform**: Unified API across Linux/macOS/Windows
 4. **Efficient**: Platform-native backends (io_uring/kqueue/IOCP)
 5. **Simple API**: async/await syntax, no callbacks
@@ -60,6 +59,7 @@ std/sys/
 ├── iov.yo          — readv/writev/preadv/pwritev + iovec helpers
 ├── lock.yo         — flock advisory locking
 ├── mmap.yo         — mmap, munmap, mprotect, msync
+├── pages.yo        — page size; map and unmap whole zero-filled pages
 ├── path.yo         — realpath
 ├── perm.yo         — fchmod, chmodat, fchown, chownat, access
 ├── pipe.yo         — pipe, dup, dup2
@@ -154,6 +154,7 @@ accessors) are blocking calls and take no `Io`.
 | Statfs           | `statfs.yo`     | ✅ Complete | statfs + accessors (sync)                                |
 | Fcntl            | `fcntl.yo`      | ✅ Complete | getfl/setfl/getfd/setfd + tests                          |
 | Mmap             | `mmap.yo`       | ✅ Complete | mmap, munmap, mprotect, msync + tests                    |
+| Pages            | `pages.yo`      | ✅ Complete | page size, map and unmap whole pages + tests             |
 | Lock             | `lock.yo`       | ✅ Complete | flock advisory locking + tests                           |
 | SockInfo         | `sockinfo.yo`   | ✅ Complete | getsockname, getpeername, getsockopt, setsockopt + tests |
 | SocketPair       | `socketpair.yo` | ✅ Complete | Connected socket pair + tests                            |
@@ -222,7 +223,7 @@ The C runtime is split into focused modules under `src/codegen/async/`:
 | **readlink**                | ✅ (sync)             | ✅ (sync)              | ✅ (sync, FSCTL_GET_REPARSE_POINT)                    |
 | **dup/dup2/pipe**           | ✅ (sync)             | ✅ (sync)              | ✅ (sync)                                             |
 | **Socket ops**              | ✅                    | ✅ (kqueue readiness)  | ✅ (IOCP WSASend/WSARecv)                             |
-| **Timer (sleep)**           | ✅ (per-thread timer heap bounding the io_uring/epoll wait) | ✅ (EVFILT_TIMER)      | ✅ (IOCP wait timeout)                                |
+| **Timer (sleep)**           | ✅ (per-thread timer heap bounding the io_uring/epoll wait) | ✅ (per-thread timer heap bounding `kevent()`)      | ✅ (IOCP wait timeout)                                |
 | **getdents/readdir**        | ✅ (getdents64)       | ✅ (readdir emulation) | ✅ (FindFirstFileW/FindNextFileW)                     |
 | **access/realpath**         | ✅ (sync)             | ✅ (sync)              | ✅ (sync)                                             |
 | **utime**                   | ✅ (sync)             | ✅ (sync)              | ✅ (sync, FILE_WRITE_ATTRIBUTES reopen)               |
@@ -355,8 +356,8 @@ IOCP is Windows' native async I/O mechanism:
 - TCP send/recv use `WSASend`/`WSARecv` with OVERLAPPED
 - File handles are associated via `CreateIoCompletionPort` at open time; duplicate association is tolerated (`ERROR_INVALID_PARAMETER` on second call is ignored)
 - Winsock is initialized lazily via `WSAStartup` in `__yo_io_init()`
-- Winsock error codes are translated to errno at every socket-error site (`__yo_wsa_to_errno`), so `IoError.from_errno` classifies them on Windows like everywhere else: `WSAEADDRINUSE` surfaces as `AddressInUse`, would-block as `WouldBlock`, a code with no errno counterpart as `EIO` (2026-10; before, socket failures came back as raw `os error 10048`-style "unknown I/O error")
-- `readlink` reads the reparse point (`FSCTL_GET_REPARSE_POINT`): a symlink/junction answers its substitute name with the object-manager prefix stripped, and a non-link fails with `EINVAL` — the POSIX `readlink` contract (2026-10; the previous `GetFinalPathNameByHandleW` shim answered the link's own path and never threw)
+- Winsock error codes are translated to errno at every socket-error site (`__yo_wsa_to_errno`), so `IoError.from_errno` classifies them on Windows like everywhere else: `WSAEADDRINUSE` surfaces as `AddressInUse`, would-block as `WouldBlock`, a code with no errno counterpart as `EIO`
+- `readlink` reads the reparse point (`FSCTL_GET_REPARSE_POINT`): a symlink/junction answers its substitute name with the object-manager prefix stripped, and a non-link fails with `EINVAL` — the POSIX `readlink` contract
 
 **Header conflict guard**: Every generated C file on Windows emits `WIN32_LEAN_AND_MEAN` and `_WINSOCKAPI_` to prevent `winsock.h`/`winsock2.h` redefinition errors.
 

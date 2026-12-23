@@ -553,6 +553,9 @@ export(main);
 E0916；请把它拷贝到局部变量，借出局部变量，再写回去。指向模块级位置的局部引用不能跨调用存活，
 穿过模块级位置或引用单元的引用不能跨 `await` 存活。
 
+用 `&` 借出的 `::` 常量或 `comptime` 参数（`f(&C)`、`.Some(&C)`）是在整个程序期间存活的对象，
+因此该引用可以返回或存储到任何地方。`f(&mut C)` 是 E0917。
+
 ## 返回与存储引用：来源
 
 **来源（origin）** 是引用可能指向的位置集合。每个引用类型都带有一个来源：`&(T, p)` 与 `&mut(T, p)`
@@ -678,10 +681,13 @@ impl(
   Iterator(
     Item : &(i32, p),
     next : (fn(self : &mut Self) -> Option(&(i32, p)))(
-      cond(self.done => .None, true => {
-        self.done = true;
-        .Some(self.first)
-      })
+      cond(
+        self.done => .None,
+        true => {
+          self.done = true;
+          .Some(self.first)
+        }
+      )
     )
   )
 );
@@ -1088,13 +1094,11 @@ export(main);
 
 ## 已知限制
 
-检查器在少数地方是保守的：它会拒绝一些安全的程序。每一处都是一个未关闭的 issue：
+检查器在少数地方是保守的：它会拒绝一些安全的程序：
 
 - 通过 `match` 绑定的重新指向让绑定和游标保持独占的时间比需要的更长：在重新指向之前使用该绑定，
-  或把写它的分支放在重新指向的分支之前
-  （`issues/2026-11-21-a-re-point-through-a-match-binding-keeps-the-binding-and-the-cursor-exclusive-longer-than-needed.md`）。
-- 指向不可变模块级绑定的局部引用在跨调用时被拒绝
-  （`issues/2026-11-11-decision-18-rule-3-rejects-a-call-while-a-local-borrows-an-unmarked-module-level-binding.md`）。
+  或把写它的分支放在重新指向的分支之前。
+- 指向不可变模块级绑定的局部引用在跨调用时被拒绝。
 
 检查器也有已知的漏洞：它会接受一些误用内存的安全程序。这些是编译器 bug，作为最高严重度的未关闭 issue 跟踪
 （[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#这个模型不保证什么)）。当改动依赖借用规则时，请在

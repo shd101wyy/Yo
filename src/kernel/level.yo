@@ -2,17 +2,10 @@
 //! parameters, and the order `u <= v`.
 //!
 //! A level denotes a natural for every assignment of its parameters, and
-//! `level_le` decides the order at every assignment. An `imax u v` is `0` when
-//! `v` is `0` and `max u v` otherwise, so the parameters under the right side of
-//! an `imax` are split into the two cases `0` and `succ`; what is left is built
-//! from `0`, `succ`, `max` and parameters, and such a level is the maximum of a
-//! constant and of terms `p + k`. There `u <= v` holds at every assignment
-//! exactly when each term of `u` is below one term of `v`: `p + k` needs a
-//! `p + j` with `k <= j`, because `p` is unbounded, and a constant `c` needs a
-//! constant or an offset that is at least `c`, because `p` may be `0`.
+//! `level_le` decides the order at every assignment.
 { ArrayList } :: import("std/collections/array-list");
 { NONE } :: import("./tables.yo");
-{ Store, ZERO, L_ZERO, L_SUCC, L_MAX, L_IMAX, L_PARAM } :: import("./store.yo");
+{ Store, EMPTY, ZERO, L_ZERO, L_SUCC, L_MAX, L_IMAX, L_PARAM } :: import("./store.yo");
 { KernelError } :: import("./error.yo");
 /// Whether `l` is a numeral.
 is_explicit :: (fn(st : &Store, l : u32, ensures(!r || !st.level(l).has_param)) -> (r : bool))({
@@ -133,169 +126,190 @@ undeclared_param :: (fn(st : &Store, l : u32, params : u32, ensures((r == NONE) 
     }
   )
 });
-/// A parameter that occurs under the right side of an `imax`, or `NONE`.
-_split_param :: (fn(st : &Store, l : u32, under : bool, ensures((r == NONE) || st.level(l).has_param)) -> (r : u32))({
-  n := st.level(l);
-  cond(
-    !n.has_param => NONE,
-    (n.kind == L_PARAM) => if(under, n.a, NONE),
-    (n.kind == L_SUCC) => _split_param(st, n.a, under),
-    true => {
-      x := _split_param(st, n.b, under || (n.kind == L_IMAX));
-      if(x != NONE, x, _split_param(st, n.a, under))
-    }
-  )
-});
-/// The value of a level without `imax`, `l + off`: `const` and one entry of
-/// `(names, offs)` for each `p + k`.
-_MaxPlus :: struct(constant : u32, names : ArrayList(u32), offs : ArrayList(u32));
-_max_plus :: (fn(st : &Store, l : u32, off : u32, out : &mut _MaxPlus, ensures((out.constant >= off) || (out.names.len() > usize(0)))) -> unit)({
-  n := st.level(l);
-  cond(
-    (n.kind == L_ZERO) => {
-      if(off > out.constant, {
-        out.constant = off;
-      });
-    },
-    (n.kind == L_SUCC) => _max_plus(st, n.a, off + u32(1), out),
-    (n.kind == L_PARAM) => {
-      match(
-        out.names.index_of(&n.a),
-        .Some(i) => {
-          if(off > out.offs(i), {
-            out.offs(i) = off;
-          });
-        },
-        .None => {
-          out.names.push(n.a);
-          out.offs.push(off);
-        }
-      );
-    },
-    true => {
-      // A `max`, or an `imax` whose right side the caller has made nonzero.
-      _max_plus(st, n.a, off, out);
-      _max_plus(st, n.b, off, out);
-    }
-  );
-});
-/// Whether every term of `u` is below a term of `v`.
-_dominated :: (fn(u : &_MaxPlus, v : &_MaxPlus, ensures(!r || (u.names.len() <= v.names.len()))) -> (r : bool))({
-  (mut(top) : u32) = v.constant;
-  for(&v.offs, k => {
-    if(k.* > top, {
-      top = k.*;
-    });
-  });
-  if(u.constant > top, {
-    return(false);
-  });
-  (mut(i) : usize) = usize(0);
-  while(i < u.names.len(), i = (i + usize(1)), {
-    ok := match(
-      v.names.index_of(&u.names(i)),
-      .Some(j) => (u.offs(i) <= v.offs(j)),
-      .None => false
-    );
-    if(!ok, {
-      return(false);
-    });
-  });
-  true
-});
-/// Reduces every `imax` whose right side is known to be zero or nonzero. An
-/// `imax a (imax b c)` is `imax (max a b) c` and `imax a (max b c)` is
-/// `max (imax a b) (imax a c)`, so after a split the parameter under it decides.
-_push_imax :: (fn(st : &mut Store, l : u32, ensures(st.level(l).has_param || !st.level(r).has_param)) -> (r : u32))({
-  n := st.level(l);
-  cond(
-    ((n.kind == L_ZERO) || (n.kind == L_PARAM)) => l,
-    (n.kind == L_SUCC) => {
-      a := _push_imax(st, n.a);
-      st.level_succ(a)
-    },
-    (n.kind == L_MAX) => {
-      a := _push_imax(st, n.a);
-      b := _push_imax(st, n.b);
-      mk_max(st, a, b)
-    },
-    true => {
-      a := _push_imax(st, n.a);
-      b := _push_imax(st, n.b);
-      _imax_over(st, a, b)
-    }
-  )
-});
-/// `imax a b` for an `a` and a `b` in which `_push_imax` has nothing to do.
-_imax_over :: (fn(st : &mut Store, a : u32, b : u32, ensures((b != ZERO) || (r == ZERO))) -> (r : u32))({
-  n := st.level(b);
-  cond(
-    (n.kind == L_ZERO) => ZERO,
-    (n.kind == L_SUCC) => mk_max(st, a, b),
-    (n.kind == L_MAX) => {
-      x := _imax_over(st, a, n.a);
-      y := _imax_over(st, a, n.b);
-      mk_max(st, x, y)
-    },
-    (n.kind == L_IMAX) => {
-      // imax a (imax c d) = max (imax a d) (imax c d)
-      x := _imax_over(st, a, n.b);
-      mk_max(st, x, b)
-    },
-    true => st.level_raw(L_IMAX, a, b)
-  )
-});
-/// How many case splits one comparison may make.
-_SPLIT_LIMIT :: u32(65536);
-_le :: (fn(st : &mut Store, u0 : u32, v0 : u32, budget : &mut u32, ensures(budget.* <= old(budget.*))) -> (r : Result(bool, KernelError)))({
+// ── The order ─────────────────────────────────────────────────────────────
+// A level is the largest of finitely many entries, each of which counts only
+// when some parameters are nonzero: `imax u v` is `v`, and `u` when `v` is
+// nonzero. With `max` and `imax` gone into that form, `u <= v` asks of each
+// entry of `u` whether `v` is as large wherever the entry counts. A level never
+// falls when a parameter grows, so one assignment decides: the entry's
+// parameters at 1 and all others at 0. Only the parameter an entry adds to has no
+// largest value, and there `v` needs an entry that adds as much to the same one.
+/// `name + off`, or the constant `off` when `name` is `NONE`, wherever each
+/// parameter in the list `when` is nonzero. The list is in the order of the ids.
+_Entry :: struct(when : u32, name : u32, off : u32);
+derive(_Entry, Copy, Clone);
+/// How many steps one comparison may take.
+_WORK_LIMIT :: u32(16777216);
+_spend :: (fn(budget : &mut u32, ensures(budget.* <= old(budget.*))) -> (r : Result(unit, KernelError)))({
   if(budget.* == u32(0), {
     return(.Err(.LevelTooComplex));
   });
   budget.* = (budget.* - u32(1));
-  u := _push_imax(st, u0);
-  v := _push_imax(st, v0);
-  if((u == v) || (u == ZERO), {
-    return(.Ok(true));
+  .Ok(())
+});
+/// Whether the ordered list `a` is part of the ordered list `b`.
+_within :: (fn(st : &Store, a : u32, b : u32, ensures((a != EMPTY) || r)) -> (r : bool))({
+  if((a == b) || (a == EMPTY), {
+    return(true);
   });
-  x := _split_param(&st.*, u, false);
-  p := if(x != NONE, x, _split_param(&st.*, v, false));
-  if(p == NONE, {
-    mut(a) := _MaxPlus(constant : u32(0), names : ArrayList(u32).new(), offs : ArrayList(u32).new());
-    mut(b) := _MaxPlus(constant : u32(0), names : ArrayList(u32).new(), offs : ArrayList(u32).new());
-    _max_plus(&st.*, u, u32(0), &mut a);
-    _max_plus(&st.*, v, u32(0), &mut b);
-    return(.Ok(_dominated(&a, &b)));
+  n := st.list_len(a);
+  m := st.list_len(b);
+  (mut(i) : usize) = usize(0);
+  (mut(j) : usize) = usize(0);
+  while((i < n) && (j < m), j = (j + usize(1)), {
+    if(st.list_at(a, i) == st.list_at(b, j), {
+      i = (i + usize(1));
+    });
   });
-  params := st.list1(p);
-  zero := st.list1(ZERO);
-  uz := subst_level(st, u, params, zero);
-  vz := subst_level(st, v, params, zero);
-  if(!try(_le(st, uz, vz, budget)), {
-    return(.Ok(false));
+  i == n
+});
+/// The ordered list of what is in `a` or in `b`, which are ordered.
+_join :: (fn(st : &mut Store, a : u32, b : u32, ensures((a != EMPTY) || (r == b))) -> (r : u32))({
+  if(a == EMPTY, {
+    return(b);
   });
-  q := st.level_param(p);
-  q1 := st.level_succ(q);
-  succ := st.list1(q1);
-  us := subst_level(st, u, params, succ);
-  vs := subst_level(st, v, params, succ);
-  _le(st, us, vs, budget)
+  if((b == EMPTY) || (a == b), {
+    return(a);
+  });
+  mut(xs) := ArrayList(u32).new();
+  n := st.list_len(a);
+  m := st.list_len(b);
+  (mut(i) : usize) = usize(0);
+  (mut(j) : usize) = usize(0);
+  while((i < n) || (j < m), {
+    // `NONE` is above every id.
+    x := if(i < n, st.list_at(a, i), NONE);
+    y := if(j < m, st.list_at(b, j), NONE);
+    if(x <= y, {
+      i = (i + usize(1));
+    });
+    if(y <= x, {
+      j = (j + usize(1));
+    });
+    xs.push(if(x < y, x, y));
+  });
+  st.list(&xs)
+});
+/// The least value of `e` where the parameters in `when` are nonzero, if `e`
+/// counts at all there.
+_least :: (fn(st : &Store, e : _Entry, when : u32, ensures(r >= e.off)) -> (r : u32))(
+  if((e.name != NONE) && st.list_has(when, e.name), e.off + u32(1), e.off)
+);
+/// Whether `e` is nowhere above `f`.
+_below :: (fn(st : &Store, e : _Entry, f : _Entry, ensures(!r || (e.name == NONE) || (e.name == f.name))) -> (r : bool))(
+  _within(st, f.when, e.when) && if(e.name == NONE, e.off <= _least(st, f, e.when), (e.name == f.name) && (e.off <= f.off))
+);
+/// Adds `e` to `to`, in which no entry is below another.
+_enter :: (fn(st : &Store, to : &mut ArrayList(_Entry), e : _Entry, budget : &mut u32, ensures(r.is_err() || !to.is_empty())) -> (r : Result(unit, KernelError)))({
+  (mut(kept) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < to.len(), i = (i + usize(1)), {
+    try(_spend(budget));
+    f := to(i);
+    if(_below(st, e, f), {
+      return(.Ok(()));
+    });
+    if(!_below(st, f, e), {
+      to(kept) = f;
+      kept = (kept + usize(1));
+    });
+  });
+  to.truncate(kept);
+  to.push(e);
+  .Ok(())
+});
+/// The entries of `l`. There is none when `l` is zero everywhere.
+_entries :: (fn(st : &mut Store, l : u32, budget : &mut u32, ensures(budget.* <= old(budget.*))) -> (r : Result(ArrayList(_Entry), KernelError)))({
+  try(_spend(budget));
+  mut(out) := ArrayList(_Entry).new();
+  n := st.level(l);
+  cond(
+    (n.kind == L_ZERO) => (),
+    (n.kind == L_PARAM) => out.push(_Entry(when : EMPTY, name : n.a, off : u32(0))),
+    (n.kind == L_SUCC) => {
+      (mut(k) : u32) = u32(0);
+      (mut(a) : u32) = l;
+      while(st.level(a).kind == L_SUCC, {
+        a = st.level(a).a;
+        k = (k + u32(1));
+      });
+      // `k` more than each entry, and `k` where none counts.
+      below := try(_entries(st, a, budget));
+      try(_enter(&st.*, &mut out, _Entry(when : EMPTY, name : NONE, off : k), budget));
+      for(&below, e => {
+        try(_enter(&st.*, &mut out, _Entry(when : e.when, name : e.name, off : (e.off + k)), budget));
+      });
+    },
+    true => {
+      a := try(_entries(st, n.a, budget));
+      out = try(_entries(st, n.b, budget));
+      if(n.kind == L_MAX, {
+        for(&a, e => {
+          try(_enter(&st.*, &mut out, e.*, budget));
+        });
+      }, {
+        // The left side counts where some entry of the right side is nonzero:
+        // `p + 0` where `p` is, `p + k` and `k` wherever they count.
+        right := out.clone();
+        for(&right, f => {
+          when := if((f.name != NONE) && (f.off == u32(0)), {
+            one := st.list1(f.name);
+            _join(st, f.when, one)
+          }, f.when);
+          for(&a, e => {
+            both := _join(st, e.when, when);
+            try(_enter(&st.*, &mut out, _Entry(when : both, name : e.name, off : e.off), budget));
+          });
+        });
+      });
+    }
+  );
+  .Ok(out)
+});
+/// Whether each entry of `u` is nowhere above the largest entry of `v`.
+_covered :: (fn(st : &mut Store, u : &ArrayList(_Entry), v : &ArrayList(_Entry), budget : &mut u32, ensures(match(&r, .Ok(b_out) => (b_out.* || !u.is_empty()), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+  for(u, e => {
+    free := ((e.name != NONE) && !st.list_has(e.when, e.name));
+    // Where the entry's parameter is 0, or it has none: a constant to reach.
+    (mut(floor) : bool) = (e.off == u32(0));
+    // Where the parameter is large only the same one is as large.
+    (mut(tall) : bool) = (e.name == NONE);
+    own := if(free, {
+      one := st.list1(e.name);
+      _join(st, e.when, one)
+    }, e.when);
+    for(v, f => {
+      try(_spend(budget));
+      floor = (floor || (_within(&st.*, f.when, e.when) && (e.off <= _least(&st.*, f.*, e.when))));
+      tall = (tall || ((f.name == e.name) && (e.off <= f.off) && _within(&st.*, f.when, own)));
+    });
+    if(!tall || ((free || (e.name == NONE)) && !floor), {
+      return(.Ok(false));
+    });
+  });
+  .Ok(true)
 });
 /// Whether `u <= v` at every assignment.
 level_le :: (fn(st : &mut Store, u : u32, v : u32, ensures(match(&r, .Ok(b_out) => (b_out.* || (u != v)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
   if((u == v) || (u == ZERO), {
     return(.Ok(true));
   });
-  (mut(budget) : u32) = _SPLIT_LIMIT;
-  _le(st, u, v, &mut budget)
+  (mut(budget) : u32) = _WORK_LIMIT;
+  a := try(_entries(st, u, &mut budget));
+  b := try(_entries(st, v, &mut budget));
+  _covered(st, &a, &b, &mut budget)
 });
 /// Whether `u` and `v` are the same at every assignment.
 level_eq :: (fn(st : &mut Store, u : u32, v : u32, ensures(match(&r, .Ok(b_out) => (b_out.* || (u != v)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
   if(u == v, {
     return(.Ok(true));
   });
-  if(!try(level_le(st, u, v)), {
+  (mut(budget) : u32) = _WORK_LIMIT;
+  a := try(_entries(st, u, &mut budget));
+  b := try(_entries(st, v, &mut budget));
+  if(!try(_covered(st, &a, &b, &mut budget)), {
     return(.Ok(false));
   });
-  level_le(st, v, u)
+  _covered(st, &b, &a, &mut budget)
 });
 export(is_explicit, level_never_zero, level_is_zero, mk_max, mk_imax, subst_level, undeclared_param, level_le, level_eq);
