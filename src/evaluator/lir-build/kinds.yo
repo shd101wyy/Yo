@@ -310,7 +310,8 @@ LirPrimOp :: enum(
   Rem,
   /// Unary `-` modulo 2^N on an integer; IEEE on a float.
   Neg,
-  /// `==` of two primitives or two thin pointers.
+  /// `==` of two primitives or two thin pointers. The builtins of the six
+  /// comparisons take references; the operands here are the values.
   Eq,
   /// `!=`, as `Eq`.
   Ne,
@@ -395,8 +396,9 @@ NotSeenWhy :: enum(
   Binder
 );
 derive(NotSeenWhy, Copy, Clone, Eq(NotSeenWhy));
-/// A constant that is no operand of the body, with no value the compiler
-/// knows for the last three: the C compiler or the linker has it.
+/// A constant the evaluator leaves no value for: `()`, whose node at the end
+/// of a block has no `ExprInfo`, and three that the C compiler or the linker
+/// computes.
 ConstForm :: enum(Unit, SizeOf, AlignOf, TypeId);
 derive(ConstForm, Copy, Clone, Eq(ConstForm));
 /// How a node names a place.
@@ -493,10 +495,13 @@ derive(RuntimeFn, Copy, Clone, Eq(RuntimeFn));
 /// A form that is statements and regions of its own.
 StmtForm :: enum(
   Block,
-  /// `:=`, and `=` on an annotated binder.
+  /// `:=`, in each of its forms: a local, a borrow (`y := &p`), a
+  /// destructuring.
   Bind,
   /// `(x : T);`, a local with no value yet.
   Declare,
+  /// `=`, in each of its forms: a store, `(x : T) = e`, a re-point. The left
+  /// operand tells them apart.
   Assign,
   Return,
   Cond,
@@ -613,7 +618,7 @@ _build_rows :: (fn(ensures(rows.len() > usize(0))) -> (rows : HashMap(String, Li
   _row(&mut t, BF_SIZE_OF, LirKind.Const(ConstForm.SizeOf)); // sizeof.yo generate_sizeof
   _row(&mut t, BF_ALIGN_OF, LirKind.Const(ConstForm.AlignOf)); // sizeof.yo generate_alignof
   _row(&mut t, BF_TYPE_ID, LirKind.Const(ConstForm.TypeId)); // typeid.yo generate_typeid
-  // Primitives. An operator with a `check` spells the check and the operation in one function.
+  // Primitives. One function spells an operator's `check` and the operator.
   _row(&mut t, BF_YO_OP_ADD, LirKind.Prim(LirPrimOp.Add, TrapGuard.Overflow)); // inline-fns.yo _arith_checked_expr
   _row(&mut t, BF_YO_OP_SUB, LirKind.Prim(LirPrimOp.Sub, TrapGuard.Overflow)); // inline-fns.yo _arith_checked_expr
   _row(&mut t, BF_YO_OP_MUL, LirKind.Prim(LirPrimOp.Mul, TrapGuard.Overflow)); // inline-fns.yo _arith_checked_expr
@@ -687,7 +692,8 @@ _build_rows :: (fn(ensures(rows.len() > usize(0))) -> (rows : HashMap(String, Li
   _row(&mut t, BF_THE, LirKind.Transparent);
   _row(&mut t, BF_ASM, LirKind.Asm);
   _row(&mut t, BF_RECUR, LirKind.OrdinaryCall);
-  // A quantifier only in ghost code, which has no step; elsewhere a user's function (`std/fs` exports one).
+  // A quantifier only in ghost code, which has no step; elsewhere a user's
+  // function (std/fs exports one).
   _row(&mut t, BF_EXISTS, LirKind.OrdinaryCall);
   _row(&mut t, "assert", LirKind.OrdinaryCall);
   // Rewritten before the builder, refused, or read by the form around them.
@@ -747,7 +753,7 @@ _build_rows :: (fn(ensures(rows.len() > usize(0))) -> (rows : HashMap(String, Li
   _row(&mut t, BF_TYPE_OF, LirKind.NoStep(NoStepWhy.Type));
   _row(&mut t, BF_YO_STEP_TYPE, LirKind.NoStep(NoStepWhy.Type));
   _row(&mut t, BF_REFINE, LirKind.NoStep(NoStepWhy.Type));
-  // Specifications. A clause that runs is the `cond` the evaluator recorded for it.
+  // Specifications. A clause that runs is the `cond` recorded for it.
   _row(&mut t, BF_REQUIRES, LirKind.NoStep(NoStepWhy.Specification));
   _row(&mut t, BF_ENSURES, LirKind.NoStep(NoStepWhy.Specification));
   _row(&mut t, BF_INVARIANT, LirKind.NoStep(NoStepWhy.Specification));
