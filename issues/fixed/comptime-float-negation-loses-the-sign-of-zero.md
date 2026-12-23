@@ -2,7 +2,7 @@
 
 **Severity:** S2 — comptime `-0.0` folds to `+0.0` — sign-sensitive results silently differ from the runtime spelling
 
-**Status:** OPEN
+**Status:** fixed 2026-12-23 on `v0293/comptime-slots`: the folder negates (`-v`), and a negative float literal is read whole from its digits. Tests: `tests/comptime-slots.test.yo`, `tests/math.test.yo`.
 **Found:** 2026-09-08, writing `tests/math.test.yo` for the new `std/math`.
 
 ## Symptom

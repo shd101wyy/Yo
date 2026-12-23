@@ -1,6 +1,6 @@
 # A generic `&H(T)` parameter at `T = &X` is passed on with one pointer too many
 
-**Severity:** S2 — a valid program passes `yo check` and its C does not compile.
+**Severity:** S2 — **fixed** 2026-12-23. A valid program passes `yo check` and its C does not compile.
 
 Found 2026-12-22 by lane `v92-v122q2`. The v0.2.91 seed and the lane's stage 1 fail the same way.
 
@@ -35,12 +35,14 @@ At `T = i32` (`H(i32)(v : a)`) the program compiles and prints 3. Other shapes t
 
 The same bodies compile when the parameter is by value, or is the `self` of a method.
 
-`issues/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md` has the same symptom from another shape: it needs a `where(T <: Trait)` dispatch and an impl generic over an origin. This one has neither.
+`issues/fixed/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md` has the same symptom from another shape: it needs a `where(T <: Trait)` dispatch and an impl generic over an origin. This one has neither.
 
 ## Root cause
 
-Not traced. In the emitted C the parameter is a pointer, and the specialized body treats it as a value. The next step is to see how the specialization binds the parameter when its type argument is a reference.
+The same as `issues/fixed/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md`: the prototype takes the parameter by pointer because `H(&i32)` holds a reference, and the body was bound by the generic signature, where `T` holds nothing. Neither `where` nor an impl's origin parameter is needed.
 
 ## Fix
 
-Open. Test: the reproducer and the other forms, compiled and run.
+`_specialized_pointer_borrows` in `src/evaluator/calls/helper.yo`; see that doc. Test: `tests/generic-ref-instance-param.test.yo`, which compiles and runs each form above.
+
+A generic body whose result is a reference field (`-> T` with body `x.v`, at `T = &X`) fails in the C compiler for another reason, with `x` by value too: `issues/2026-12-23-a-generic-result-that-is-a-reference-field-returns-its-referent-in-c.md`.

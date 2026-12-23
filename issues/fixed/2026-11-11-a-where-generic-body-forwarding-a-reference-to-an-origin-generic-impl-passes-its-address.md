@@ -1,6 +1,6 @@
 # A `where`-generic body forwarding a reference to an origin-generic impl passes its address
 
-**Severity:** S2. `via(generic(T), t : &mut T, v : &Rc(X), where(T <: Store))` whose body is `t.put(v)`, called at
+**Severity:** S2. **Fixed** 2026-12-23. `via(generic(T), t : &mut T, v : &Rc(X), where(T <: Store))` whose body is `t.put(v)`, called at
 `T := Slot(x)` where the impl is `impl(generic(p : Origin), Slot(p), Store(…))`, passes `yo check`, and the C
 compiler rejects the specialization: the forwarded `v` is emitted as `&v`, one indirection too many. The same
 `via` at a plain struct, and the same forward through a `generic(p : Origin)` function, compile and run.
@@ -12,7 +12,7 @@ Found 2026-11-11 by the ownership / borrowing / origin audit
 ## Reproducers
 
 `issues/repros/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.yo`
-(expects accept, exit 0; replaced 2026-12-23, the first program stopped at E0623 once `.` no longer read through `Rc`):
+(expects accept, exit 0; failed in the C compiler before the fix; replaced 2026-12-23, the first program stopped at E0623 once `.` no longer read through `Rc`):
 
 ```yo
 { assert } :: import("std/assert");
@@ -117,27 +117,12 @@ export(main);
 
 ## Root cause
 
-Measured boundary: the failure needs both a `where(T <: Trait)` dispatch inside a generic body AND an impl that is
-itself generic over an origin parameter. In the emitted C the callee's parameter and the forwarder's parameter
-have the same type (`Rc(X)*`), and the call site still applies `&`, so the argument-lowering step judged `v` a value
-the parameter must lend, not a reference passed on. Hypothesis: on the trait-dispatch route of a specialized
-generic body, the impl method is specialized over `p` (its `FuncVal` comes from the generic impl), and the
-argument's recorded type or the parameter slot read for the auto-borrow decision is not the one the emitted
-signature uses. Not located further.
+The C prototype and the body disagreed on how the parameter is passed. `fn_param_is_ptr_borrow` passes a `&T` parameter by pointer when a parameter's type may hold a reference. The specialization's prototype asks it of the specialized types (`s : &W(x)`: a pointer). The body's binding asked it of the generic signature, where `S` is a type variable that shows no origin (a value), so codegen read `s` as the struct and took its address to lend it again.
 
-This is not the R3 family (`issues/fixed/2026-11-06-a-generic-result-at-t-reference-is-lowered-as-a-projection.md`):
-no type parameter is bound to a reference here (`T := Slot(x)`), the result is `unit`, and `v`'s type is a spelled
-`&Rc(X)` in both signatures.
+The first analysis looked for the cause in the impl method's own specialization over `p`. It is not there: the same C error appears with no trait in the program (`issues/fixed/2026-12-22-a-generic-reference-parameter-over-a-reference-instance-is-lent-one-pointer-too-many.md`).
 
-## Expected
+## Fix
 
-Accept; `OUT: 3`. A reference parameter forwarded to a reference parameter of the same type is passed as is,
-whatever route resolves the callee — as the other three rows already do. (Under `plans/VALUES_BY_DEFAULT.md`
-decision 42 `v : &Rc(X)` is a `&`-mode parameter; naming it as the argument of another `&` parameter passes the
-same reference on.)
+`create_specialized_function_inline` (`src/evaluator/calls/helper.yo`) asks `_specialized_pointer_borrows` which `&T` parameters the specialized prototype passes by pointer and the generic one does not, and binds those as references. The body then reads `(*s)`.
 
-## Test
-
-With the fix: the program and its positive control as cases in a trait-dispatch test (`tests/impl.test.yo`, beside
-the `where(T <: Trait)` cases), each compiled and run to `OUT: 3`; add the `generic(p : Origin)` forwarder as a third
-case.
+Test: `tests/generic-ref-instance-param.test.yo`, which has the forward of `v : &Rc(X)` at `T := Slot(x)` too.

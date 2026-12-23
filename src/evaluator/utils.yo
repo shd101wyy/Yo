@@ -140,7 +140,7 @@ pragma(Pragma.AllowUnsafe);
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../types/env-lookup.yo");
 { Token, TokenKind, TokenData } :: import("../token.yo");
 { EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, FuncOrAsyncBlockKind, copy_trait_blockers_via_hook, type_head_name_for_impl_forcing, in_ghost_context } :: import("./context.yo");
-{ atof } :: import("std/libc/stdlib");
+{ atof, strtof } :: import("std/libc/stdlib");
 {
   format_error_message,
   format_error_message_with_help,
@@ -162,7 +162,7 @@ pragma(Pragma.AllowUnsafe);
 { EvalValue, EvalValueNode, is_unknown_val, is_type_value, is_var_ref, is_func_val, lookup_type_ctor_value, lookup_enum_cfid } :: import("../value.yo");
 { struct_final_type_arguments, enum_final_recorded_args } :: import("../types/creators.yo");
 { is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_result_elides_origin, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain, TYPE_WALK_MAX_DEPTH } :: import("../types/definitions.yo");
-{ is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_unique_box_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type, is_unsafe_cell_type } :: import("../types/guards.yo");
+{ is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_unique_box_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type, is_unsafe_cell_type, is_f32_type } :: import("../types/guards.yo");
 { specialized_base_of } :: import("./builtins/contracts.yo");
 { get_func_type, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
@@ -501,6 +501,13 @@ attach_temp_variable_to_expr :: (
           existing_vars := get_variables_from_env(&info.env(), &existing_name.*);
           if(existing_vars.len() > usize(0), {
             existing_var := match(existing_vars.last().cloned(), .Some(v) => v, .None => make_err_variable(&info.env()));
+            // A read of a compile-time constant changes nothing about it: the
+            // type and value the read took from its slot (`return(K)` as a
+            // `u8`, values/integer.yo `adopt_comptime_slot_type`) are the
+            // read's own.
+            if(existing_var.*.is_compile_time_only() && match(expr, Rc(.Atom(_, read_tok)) => (read_tok.*.*.value.* == existing_name.*), _ => false), {
+              return(());
+            });
             // Preserve borrowing: if variable was not owning, keep it not-owning.
             preserved_rc := cond(
               !existing_var.*.is_owning_the_rc_value() => false,
@@ -8486,7 +8493,31 @@ f64_raw_roundtrip :: (fn(v : f64) -> String)({
   _n := unsafe(snprintf((*char)(buffer_ptr), usize(40), "%.17g", v));
   String.from_cstr(buffer_ptr).unwrap()
 });
-export(parse_raw_float, f64_raw_roundtrip);
+/// The `FloatLit` text of the `f64` `v` as a value of the float type `ty`: an
+/// `f32` holds `v` rounded to `f32`, as C's conversion rounds it at run time
+/// (issues/fixed/2026-12-21-a-compile-time-f32-is-not-rounded-to-f32.md).
+/// The text is always the exact value read back through `f64`.
+float_raw_at_type :: (fn(v : f64, ty : &TypeValue, ensures(r.len() > usize(0))) -> (r : String))(
+  f64_raw_roundtrip(if(is_f32_type(ty), f64(f32(v)), v))
+);
+/// The `FloatLit` text of the decimal number `digits` (a float literal's
+/// token, a `comptime_int`'s exact value) as a value of the float type `ty`,
+/// rounded ONCE from the digits. Reading them as an `f64` first and narrowing
+/// that can round twice: 1152921573326323713 is 1152921642045800448 as an
+/// `f32`, and 1152921504606846976 through `f64`.
+float_digits_at_type :: (fn(digits : &String, ty : &TypeValue, ensures(match(&r, .Some(t) => (t.len() > usize(0)), .None => true))) -> (r : Option(String)))({
+  if(!is_f32_type(ty), {
+    return(match(parse_raw_float(digits), .Some(v) => Option(String).Some(f64_raw_roundtrip(v)), .None => Option(String).None));
+  });
+  // `_` separators: see `parse_raw_float`.
+  cs := digits.replace(`_`, "").to_cstr();
+  match(
+    cs.ptr(),
+    .Some(ptr) => Option(String).Some(f64_raw_roundtrip(f64(unsafe(strtof((*char)(ptr), .None))))),
+    .None => Option(String).None
+  )
+});
+export(parse_raw_float, f64_raw_roundtrip, float_raw_at_type, float_digits_at_type);
 // ---------------------------------------------------------------------------
 // Local borrows (plans/reference/VALUES_AND_OWNERSHIP.md decisions 18, 25 and 38 A)
 // ---------------------------------------------------------------------------

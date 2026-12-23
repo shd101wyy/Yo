@@ -8,12 +8,12 @@
 { profile_record_phase, profile_record_function_census, profile_memory_mark, debug_knob } :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { raise_codegen_error, clear_codegen_error, codegen_user_error } :: import("./constants.yo");
-{ generate_comptime_value } :: import("./exprs/comptime-value.yo");
+{ generate_comptime_value, _c_string_literal } :: import("./exprs/comptime-value.yo");
 { TypeValue } :: import("../types/definitions.yo");
 { type_key } :: import("../types/type-key.yo");
 { EvalValue } :: import("../value.yo");
-{ TargetInfo } :: import("../target.yo");
-{ scope_release_report, ExprInfoTable, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, global_allocator_decl } :: import("../expr-info.yo");
+{ TargetInfo, Os, is_target_wasm } :: import("../target.yo");
+{ scope_release_report, ExprInfoTable, get_global_asm_texts, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, global_allocator_decl } :: import("../expr-info.yo");
 { HashSet } :: import("std/collections/hash-set");
 { read_file_sync } :: import("../manifest.yo");
 { Emitter } :: import("../emitter.yo");
@@ -49,6 +49,25 @@
 /// `SEED_VERSION` carries the ref-spill fix.
 /// `HashMap(ExprId, ExprInfo)` (1 use)
 _c_len_1 :: (fn(m : &HashMap(ExprId, ExprInfo)) -> usize)(m.len());
+/// File-scope `__asm__` declarations for the program's `global_asm(...)` calls.
+/// Each text starts in the text section. GCC at -O0 emits the file in its
+/// written order and does not see a section that an `__asm__` switches to, so on
+/// ELF the section in force is restored after it; the other targets have no such
+/// directive in every assembler. A chunked emission defines the texts in chunk
+/// 0: in the shared header each translation unit would define their symbols.
+/// WebAssembly has none.
+emit_global_asms :: (fn(context : &mut CodeGenContext, ensures(context.chunk_globals.len() >= old(context.chunk_globals.len()))) -> unit)(
+  if(!is_target_wasm(&context.target_info), {
+    is_elf := ((context.target_info.os == Os.Linux) || (context.target_info.os == Os.FreeBSD));
+    for(get_global_asm_texts(), text => {
+      sectioned := if(is_elf, `.pushsection .text\n${text}\n.popsection`, `.text\n${text}`);
+      decl := `__asm__(${_c_string_literal(&sectioned)});`;
+      if(context.chunk_mode, {
+        context.chunk_globals.push_str(`${decl}\n`.as_str());
+      }, context.emitter.emit_declaration_string_line(&decl));
+    });
+  })
+);
 /// True if any field of the struct contains a SomeType (generic).
 /// On-demand recovery for a type first seen DURING emission (a lazily-minted
 /// call-site specialization's param/local type — see the hook comment in
@@ -647,6 +666,7 @@ static Slice_uint8_t_u42_ __yo_args;
     ctx.base.emitter.emit_declaration_string(&ctx.base.value_enum_rc_defs);
   });
   profile_memory_mark("emit: dispose dispatch");
+  emit_global_asms(&mut ctx.base);
   // Chunked emission (plans/reference/CHUNKED_C_EMISSION.md step 2): assemble the
   // shared header + N linkable translation units from the recorded ranges;
   // hand them to the driver as parts[0] = header, parts[1..] = chunk bodies

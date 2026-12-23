@@ -297,7 +297,7 @@ Questions for the maintainer or a verdict:
 | 2 | **H5. Empty and refill a borrowed place** | The one Hylo permission Yo can grant soundly and Rust cannot; removes the dummy-value idiom; no new spelling | question now; 0.3.x or 0.4 |
 | 3 | **H1, step 1. A guard for the async `Mutex`** | The only place std lacks an accessor; no surface; decides whether a block form is ever needed | 0.3.x |
 | 4 | **H7. The redundant-clone lint** | Decision 27's unbuilt half; aimed at what an agent does to quiet E0901 | 0.3.x, after a census |
-| 5 | **H12. The ownership checks on one IR** | The only idea aimed at where this cycle's holes were; large, and only as a rider | with the LIR, later |
+| 5 | **H12. The ownership checks on one IR** | The only idea aimed at where this cycle's holes were; large, and only as a rider | with the YIR, later |
 
 H9 is a sentence for N3, not an item.
 
