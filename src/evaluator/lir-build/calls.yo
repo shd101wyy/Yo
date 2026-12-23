@@ -1,0 +1,24 @@
+//! Calls (the `calls` lane): a call, a method call, an operator that is a trait method's call, defaults, a
+//! two-phase `&mut` operand, an index through `Index` or `IndexMut`, a closure
+//! call, a `dyn` call, a call through a function value (LOAN_FACTS_PASS §4.1,
+//! §4.6).
+//!
+//! Not written yet: every node answers "unlowered", which skips its body and
+//! counts its head.
+{ AstExpr } :: import("../../expr.yo");
+{ Lower, Lowered, Reach, Stop, Want } :: import("./walk.yo");
+/// The family's entry (`walk.yo`'s `FamilyFn`). The dispatch calls it with
+/// `Reach.Head(LirKind.OrdinaryCall)` (a head the table classes as a call:
+/// `recur`, `assert`, an infix `&` or `*`) or `Reach.ValueCallee` (a head the
+/// table does not have, or a callee that is itself a call, whose callee
+/// evaluated to a value that is called or indexed).
+lower_call :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    _reach : Reach,
+    _want : Want,
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)(.Err(lx.unlowered(node)));
+export(lower_call);

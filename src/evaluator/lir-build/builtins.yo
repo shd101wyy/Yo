@@ -1,0 +1,24 @@
+//! Builtins (the `builtins` lane): every `BF_*` head `kinds.yo` classes as a `prim`, a cast, a run-time call, a
+//! pointer operation, a constant only the C compiler knows, `asm`, `drop` and
+//! `consume`, and the transparent wrappers (LOAN_FACTS_PASS §4.1).
+//!
+//! Not written yet: every node answers "unlowered", which skips its body and
+//! counts its head.
+{ AstExpr } :: import("../../expr.yo");
+{ Lower, Lowered, Reach, Stop, Want } :: import("./walk.yo");
+/// The family's entry (`walk.yo`'s `FamilyFn`). The dispatch calls it with
+/// `Reach.Head(kind)` with `kind` one of `Const(SizeOf | AlignOf | TypeId)`,
+/// `Place(StrByte | PtrRead)`, `Stmt(Drop | DropInPlace | Consume | PtrWrite)`,
+/// `AddrOf(_)`, `Prim(_, _)`, `Len`, `Cast(_)` but the three `Dyn` casts, `As`,
+/// `Runtime(_)`, `Transparent` and `Asm`. A transparent wrapper forwards its
+/// own `want` to its operand with `lower`.
+lower_builtin :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    _reach : Reach,
+    _want : Want,
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)(.Err(lx.unlowered(node)));
+export(lower_builtin);

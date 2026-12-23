@@ -1,0 +1,1036 @@
+//! The walk every family of the lowering hangs from: the lowering context
+//! (`Lower`), the four ways to lower a node (`lower_value`, `lower_place`,
+//! `lower_into`, `lower_effect`) and what no family does alone, which is
+//! locals, statements, regions and jump targets
+//! (plans/backlog/LOWERED_IR.md §14.4, the `spine` lane).
+//!
+//! The files of `src/evaluator/lir-build/` and who imports whom:
+//!
+//! - `kinds.yo`: the class of each call head. Imports nothing of the builder.
+//! - `walk.yo` (this file): the context and the indirection. Every family
+//!   file imports it, and it imports no family, `places.yo`, `drops.yo` or
+//!   `build.yo`: the dispatch is reached through a registered function
+//!   (`set_lower_fn`), as codegen reaches `_generate_expr` through
+//!   `src/codegen/exprs/dispatch.yo`.
+//! - `places.yo`: identifiers with their three readings, `e.f`, `e.*`, `&p`.
+//! - `drops.yo`: a block with its drops and storage ends, a one-expression
+//!   block, the drops of an exit, a statement's lent temporaries.
+//! - `bindings.yo`, `control.yo`, `match.yo`, `calls.yo`, `aggregates.yo`,
+//!   `builtins.yo`, `lowered.yo`, `roots.yo`, `suspend.yo`: one family each.
+//!   A family imports `walk.yo`, `kinds.yo`, `places.yo` and `drops.yo`, and
+//!   no other family: a node of another family is lowered through
+//!   `lower_value` and its three siblings.
+//! - `build.yo`: the hook, the knob, the dispatch (one `match` over
+//!   `kinds.yo`'s classes), the checks after a body is built. It imports
+//!   every file above and nothing imports it.
+//!
+//! What a family's entry function is given and gives back:
+//!
+//! ```yo ignore
+//! lower_bind :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want) -> Result(Lowered, Stop))
+//! ```
+//!
+//! `reach` says how the dispatch came to the family (`Reach`). `want` says what the caller will do with the node's value, and the entry
+//! may ignore it: it returns what the form naturally gives (`Lowered.Value`
+//! for an operand, `Lowered.At` for a place) and the walk adapts it, with a
+//! `copy` or `move`, a temporary or a store (`deliver`). It reads `want` to
+//! save a temporary: a call lowered for `Want.Into(dest)` writes
+//! `dest = call(…)` and returns `Lowered.Done`.
+//!
+//! The rules a family keeps:
+//!
+//! 1. Statements, locals, regions and jump targets are made through `Lower`
+//!    and never through `lx.b` directly: the walk tracks which locals a
+//!    region owns and whether the next statement can be reached. Places,
+//!    operand lists, constants, functions, statics and members are interned
+//!    through `lx.b` (`project`, `operand_list`, `add_const`, `add_fn`, …).
+//! 2. A sub-node is lowered with `lower_value`, `lower_place`, `lower_into`
+//!    or `lower_effect`, in evaluation order, each exactly once. The operands
+//!    of ONE statement (a call's, an aggregate's, a capture list's entries)
+//!    are lowered with `lower_operands` or `lower_operand_before`, and no
+//!    family bypasses them: an operand read from a place gets a temporary at
+//!    its own position when a later operand lowers to a statement
+//!    (`f(x, { x = 1; 2 })`, LOWERED_IR §14.12 item 9).
+//! 3. A local of the program is added with `Lower.declare`, which takes its
+//!    type and its origins from the declaration; a temporary with
+//!    `Lower.temp_for(node)` when it holds a node's value (the evaluator's
+//!    drop lists find it then) and with `Lower.temp` otherwise.
+//! 4. A region that gives a value assigns it to a place of an enclosing
+//!    region before it closes: a temporary made inside dies with it.
+//! 5. A form not reached yet returns `.Err(lx.unlowered(node))`. The body is
+//!    skipped and counted "unlowered: <head>"; nothing aborts.
+//! 6. What the records cannot explain is `.Err(lx.fault(rule, what, node))`:
+//!    the run aborts and names the rule, the body's key and the node.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ Token } :: import("../../token.yo");
+{ AstExpr, ast_expr_id, ast_expr_token, BF_DOT } :: import("../../expr.yo");
+{ ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
+{ is_unknown_val } :: import("../../value.yo");
+{ Variable, variable_slot_type } :: import("../../env.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ t_unit } :: import("../../types/creators.yo");
+{ is_unit_type, is_never_type } :: import("../../types/guards.yo");
+{ type_requires_explicit_copy } :: import("../../types/utils.yo");
+{
+  LocalId,
+  PlaceId,
+  StmtId,
+  RegionId,
+  Label,
+  NO_STMT,
+  BodyKey,
+  BodyKind,
+  LocalKind,
+  Operand,
+  Rvalue,
+  Stmt,
+  Reason,
+  Provenance,
+  RegionKind,
+  Body,
+  BodyBuilder,
+  Access,
+  stmt_accesses,
+  prov,
+  prov_synth,
+  token_position
+} :: import("../../lir/body.yo");
+{ LirKind } :: import("./kinds.yo");
+// ---------------------------------------------------------------------------
+// What a lowering is asked and what it answers
+// ---------------------------------------------------------------------------
+/// Why a walk ends before its body is built.
+///
+/// `Unlowered`: a head no family lowers yet. The body is skipped and counted
+/// "unlowered: <head>". `Fault`: the builder met what the evaluator's records
+/// do not explain (a variable with no local, a node with no `ExprInfo`, a
+/// place whose type is not the node's). The run aborts and prints `rule`,
+/// the body's key, `what` and `at`.
+Stop :: enum(Unlowered(head : String), Fault(rule : String, what : String, at : Token));
+derive(Stop, Clone);
+/// Whether `stop` is a fault, which aborts the run, and not a form that is
+/// only counted.
+stop_is_fault :: (fn(stop : &Stop, ensures(is_fault != match(stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (is_fault : bool))(
+  match(stop, .Unlowered(_) => false, .Fault(_, _, _) => true)
+);
+/// What the caller will do with a node's value.
+///
+/// `Value`: read it as an operand of a statement. `Place`: name it as a
+/// place, to lend it, to project from it or to assign to it. `Into(dest)`:
+/// store it in `dest`, with no temporary between. `Effect`: nothing; the node
+/// is evaluated for what it does.
+Want :: enum(Value, Place, Into(dest : PlaceId), Effect);
+derive(Want, Copy, Clone, Eq(Want));
+/// What a lowering gives back.
+///
+/// `Value(operand)`: the node's value is this operand; nothing has stored it.
+/// `At(place)`: the node names this place; nothing has read it, and the
+/// reader chooses `copy` or `move` (`Lower.read`). `Done`: the want is
+/// satisfied: for `Want.Into` the value is in `dest`, for `Want.Effect`
+/// nothing is owed. A form may return `Done` only for those two wants.
+/// `Never`: control does not come back from the node (a `return`, a `break`,
+/// a `panic`, a value of type `never`); the statements after it are not
+/// emitted until a jump target is bound.
+Lowered :: enum(Value(operand : Operand), At(place : PlaceId), Done, Never);
+derive(Lowered, Copy, Clone, Eq(Lowered));
+/// How the dispatch reached a family's entry.
+///
+/// `Head(kind)`: by the class of the node's head (`lir_kind_of_head`).
+/// `Atom`: the node is an identifier. `TypeCallee`: a call whose callee
+/// evaluated to a type (a constructor, `Array(T, N)(a, b)`, `u32(x)` before
+/// its recorded cast). `ValueCallee`: a call whose head the table does not
+/// have and whose callee evaluated to a value that can be called or indexed
+/// (a function that is not a builtin, a closure, a function value, a `Dyn`
+/// member, `xs(i)` through `Index`, `__yo_cell(V)(v, alloc)`). `Await`:
+/// `io.await(f)` or a join handle's await, which have no head of their own.
+Reach :: enum(Head(kind : LirKind), Atom, TypeCallee, ValueCallee, Await);
+derive(Reach, Copy, Clone, Eq(Reach));
+/// A family's entry function: `build.yo`'s dispatch calls it for each node
+/// of the family's forms.
+FamilyFn :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want) -> Result(Lowered, Stop));
+/// The dispatch itself (`build.yo`'s `lower_node`).
+LowerFn :: (fn(lx : &mut Lower, node : &AstExpr, want : Want) -> Result(Lowered, Stop));
+/// What lowers a body: `build.yo`'s builder, reached by the `roots` family
+/// and by the walk of a literal's body.
+BuildFn :: (fn(spec : &BodySpec, infos : &ExprInfoTable) -> Result(Body, Stop));
+// ---------------------------------------------------------------------------
+// The lowering context
+// ---------------------------------------------------------------------------
+/// One open region of the walk and the locals whose storage it owns that are
+/// still live, in declaration order. `node` is the node the region lowers:
+/// its token is where the region's end is reported, and for a block its
+/// record carries the drops an exit through the region owes.
+Scope :: struct(region : RegionId, kind : RegionKind, node : AstExpr, locals : ArrayList(LocalId));
+derive(Scope, Clone);
+/// An enclosing loop: `depth` is the number of open scopes outside the
+/// loop's body arm (`Lower.depth` when the body arm was about to open), so
+/// that `break` and `continue` leave every scope deeper than it. `break_to`
+/// is bound after the loop region, `continue_to` at the loop's step.
+LoopFrame :: struct(depth : usize, break_to : Label, continue_to : Label);
+derive(LoopFrame, Copy, Clone, Eq(LoopFrame));
+/// A body to lower: its root node, what it is the body of, the name the dump
+/// prints, the instance (`BodyKey.instance`), the function type it was
+/// evaluated under (parameters, result, origins), and for a literal's body
+/// the type of its capture record.
+BodySpec :: struct(
+  root : AstExpr,
+  kind : BodyKind,
+  name : String,
+  instance : String,
+  fn_ty : TypeValue,
+  captures_ty : Option(TypeValue)
+);
+derive(BodySpec, Clone);
+/// The lowering context of one body.
+///
+/// - `b` is the body under construction. A family interns through it and
+///   emits through the methods below.
+/// - `infos` is the table the evaluator filled for the body's nodes.
+/// - `scopes` is the region stack, outermost first; `scopes(0)` is the body.
+/// - `vars` maps a variable of the environment (its name and declaration
+///   token, `var_key`) to its local.
+/// - `loops` are the enclosing loops, outermost first.
+/// - `reachable`: the next statement emitted can be reached. False after a
+///   `return`, a `diverge`, a `jump` or a `branch`, until a target that some
+///   jump names is bound.
+/// - `init`, per local: it holds a value on every path to the next
+///   statement (assigned whole and not moved, dropped or dead since). An
+///   exit's drops are filtered by it (`drops.yo`).
+/// - `literals` are the literal bodies the walk reached (`note_literal`):
+///   the hook lowers each after this body is built.
+Lower :: struct(
+  b : BodyBuilder,
+  infos : ExprInfoTable,
+  spec : BodySpec,
+  scopes : ArrayList(Scope),
+  vars : HashMap(String, LocalId),
+  loops : ArrayList(LoopFrame),
+  reachable : bool,
+  init : ArrayList(bool),
+  /// Per label: `init` as the reachable `jump`s and `branch`es that name it
+  /// left it, met over them; `.None` while none names it.
+  label_init : ArrayList(Option(ArrayList(bool))),
+  literals : ArrayList(BodySpec)
+);
+/// The key of a variable in `Lower.vars`: its name and where it was
+/// declared. Not its `id`, which a branch that reassigns it changes.
+var_key :: (fn(v : &Variable, ensures(key.len() > v.*.*.name.len())) -> (key : String))(
+  `${v.*.*.name}@${token_position(&v.*.*.token)}/${v.*.*.token.*.character}`
+);
+/// The name the counts give a node: its head (`=`, `cond`, `__yo_op_add`),
+/// the text of an atom, or `(call)` for a call whose callee is itself a call.
+head_of :: (fn(node : &AstExpr, ensures(head.len() > usize(0))) -> (head : String))(
+  match(
+    node,
+    Rc(.Atom(_, tok)) => if(tok.*.*.value.*.len() > usize(0), tok.*.*.value.*.clone(), String.from("(atom)")),
+    Rc(.FnCall(_, func, _, _, _)) => match(
+      func,
+      Rc(.Atom(_, tok)) => if(tok.*.*.value.*.len() > usize(0), tok.*.*.value.*.clone(), String.from("(call)")),
+      Rc(.FnCall(_, _, _, _, _)) => String.from("(call)")
+    )
+  )
+);
+impl(
+  Lower,
+  /// Start the body `spec` describes: region `r0` and its scope are open,
+  /// local `_0` is the result (of type `result_ty`), and the next statement
+  /// is reachable. The parameters and the capture record are added by the
+  /// builder (`build.yo`) with `declare`.
+  new : (
+    fn(
+      spec : BodySpec,
+      infos : &ExprInfoTable,
+      result_ty : &TypeValue,
+      ensures((lx.scopes.len() == usize(1)) && lx.reachable && (lx.b.body.locals.len() == usize(1)) && (lx.init.len() == usize(1)))
+    ) -> (lx : Self)
+  )({
+    at := ast_expr_token(&spec.root);
+    key := BodyKey(root : ast_expr_id(&spec.root), at : at.clone(), instance : spec.instance.clone());
+    b := BodyBuilder.new(key, spec.name.clone(), spec.kind, result_ty, &at);
+    mut(scopes) := ArrayList(Scope).new();
+    scopes.push(Scope(region : u32(0), kind : RegionKind.Body, node : Rc.clone(spec.root), locals : ArrayList(LocalId).new()));
+    mut(init) := ArrayList(bool).new();
+    init.push(false);
+    Self(
+      b : b,
+      infos : infos.clone(),
+      spec : spec,
+      scopes : scopes,
+      vars : HashMap(String, LocalId).new(),
+      loops : ArrayList(LoopFrame).new(),
+      reachable : true,
+      init : init,
+      label_init : ArrayList(Option(ArrayList(bool))).new(),
+      literals : ArrayList(BodySpec).new()
+    )
+  }),
+  // -------------------------------------------------------------------------
+  // The records of a node
+  // -------------------------------------------------------------------------
+  /// The evaluator's record of `node`, if it has one. `()` at the end of a
+  /// block and a node the evaluator never reached have none.
+  info_opt : (fn(self : &Self, node : &AstExpr, ensures(r.is_some() == expr_info_table_get(&self.infos, ast_expr_id(node)).is_some())) -> (r : Option(ExprInfo)))(
+    expr_info_table_get(&self.infos, ast_expr_id(node))
+  ),
+  /// The evaluator's record of `node`; a fault when it has none.
+  info : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(ExprInfo, Stop)))(
+    match(
+      expr_info_table_get(&self.infos, ast_expr_id(node)),
+      .Some(i) => .Ok(i),
+      .None => .Err(self.fault("no-record", `the node \`${head_of(node)}\` has no ExprInfo`, node))
+    )
+  ),
+  /// The type the evaluator gave `node` (`ExprInfo.ty`).
+  type_of : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop)))(
+    match(
+      expr_info_table_get(&self.infos, ast_expr_id(node)),
+      .Some(i) => .Ok(i.ty()),
+      .None => .Err(self.fault("no-record", `the node \`${head_of(node)}\` has no ExprInfo`, node))
+    )
+  ),
+  /// The stop of a form no family lowers yet, named by `node`'s head.
+  unlowered : (fn(self : &Self, node : &AstExpr, ensures(match(&stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (stop : Stop))(
+    Stop.Unlowered(head : head_of(node))
+  ),
+  /// The stop of a walk that met what the records do not explain. `rule`
+  /// is a short stable name (`no-record`, `no-local`, `place-type`,
+  /// `move-copy`, a validator rule), `what` the sentence for the reader.
+  fault : (
+    fn(self : &Self, rule : &(str, static), what : String, node : &AstExpr, ensures(match(&stop, .Unlowered(_) => false, .Fault(_, _, _) => true))) -> (stop : Stop)
+  )(
+    Stop.Fault(rule : String.from(rule), what : what, at : ast_expr_token(node))
+  ),
+  /// The provenance of a statement that lowers `node`.
+  prov : (fn(self : &Self, node : &AstExpr, ensures(p.reason.is_none())) -> (p : Provenance))(
+    prov(ast_expr_id(node), &ast_expr_token(node))
+  ),
+  /// The provenance of a statement no node asked for, where `node` gave
+  /// rise to it (the block that ends, the exit, the assignment).
+  prov_synth : (fn(self : &Self, node : &AstExpr, reason : Reason, ensures(p.reason.is_some())) -> (p : Provenance))(
+    prov_synth(&ast_expr_token(node), reason)
+  ),
+  // -------------------------------------------------------------------------
+  // Locals
+  // -------------------------------------------------------------------------
+  /// The number of open scopes. A loop frame and an exit name a depth.
+  depth : (fn(self : &Self, ensures(d == self.scopes.len())) -> (d : usize))(self.scopes.len()),
+  /// Add a local to the body and, when the body owns its storage, to the
+  /// innermost scope's list, which is where its `storage_dead` comes from.
+  _add : (
+    fn(
+      self : &mut Self,
+      kind : LocalKind,
+      ty : &TypeValue,
+      name : Option(String),
+      decl : &Token,
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame), self.scopes.len() > usize(0)),
+      ensures((usize(l) == old(self.b.body.locals.len())) && (self.init.len() == self.b.body.locals.len()))
+    ) -> (l : LocalId)
+  )({
+    l := self.b.add_local(kind, ty, name, decl);
+    owned := match(
+      kind,
+      .Param => false,
+      .Captures => false,
+      .Global => false,
+      .GlobalMut => false,
+      .Result => false,
+      .Frame => false,
+      .Named => true,
+      .Temp => true,
+      .Hidden => true,
+      .Old => true
+    );
+    if(owned, {
+      top := (self.scopes.len() - usize(1));
+      self.scopes(top).locals.push(l);
+    });
+    // A parameter, the capture record and a global hold a value on entry.
+    self.init.push(!owned);
+    l
+  }),
+  /// Add the local of a declaration: a parameter, a `:=` or typed binding, a
+  /// pattern binding, a module-level binding the body names, the capture
+  /// record. The type is the variable's slot type (`&T` for a reference
+  /// binding, never the pointee), the name and the declaration token are the
+  /// variable's, the storage is the innermost open region's (the body's for
+  /// a parameter, the capture record and a global), and the origins its type
+  /// spells or elides are entered in the body's origin table: no family
+  /// fills that table itself. The variable is then found by `local_of`.
+  ///
+  /// A variable declared twice is a fault: a loop body lowered once declares
+  /// each of its locals once.
+  declare : (
+    fn(
+      self : &mut Self,
+      v : &Variable,
+      kind : LocalKind,
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (kind != LocalKind.Temp), self.scopes.len() > usize(0)),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
+    ) -> (r : Result(LocalId, Stop))
+  )({
+    key := var_key(v);
+    if(self.vars.get(&key).is_some(), {
+      return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
+    });
+    ty := variable_slot_type(v);
+    l := self._add(kind, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    _old := self.vars.insert(key, l);
+    .Ok(l)
+  }),
+  /// The local of a variable `declare` or `bind_temp` entered; a fault when
+  /// it has none. A module-level binding is entered by `places.yo` the first
+  /// time the body names it.
+  local_of : (fn(self : &Self, v : &Variable, ensures(match(&r, .Ok(l) => (usize(l.*) < self.b.body.locals.len()), .Err(_) => true))) -> (r : Result(LocalId, Stop)))(
+    match(
+      self.vars.get(&var_key(v)).copied(),
+      .Some(l) => .Ok(l),
+      .None => .Err(Stop.Fault(rule : String.from("no-local"), what : `the variable \`${v.*.*.name}\` has no local`, at : Rc.clone(v.*.*.token)))
+    )
+  ),
+  /// Whether `v` has a local in this body.
+  has_local : (fn(self : &Self, v : &Variable, ensures(!has || (self.vars.len() > usize(0)))) -> (has : bool))(self.vars.get(&var_key(v)).is_some()),
+  /// A temporary of type `ty` for the sub-expression at `token`, owned by
+  /// the innermost open region. Use `temp_for` when it holds a node's value.
+  temp : (
+    fn(self : &mut Self, ty : &TypeValue, token : &Token, requires(self.scopes.len() > usize(0)), ensures(usize(l) == old(self.b.body.locals.len()))) -> (l : LocalId)
+  )(self._add(LocalKind.Temp, ty, .None, token)),
+  /// A local no source name has (`LocalKind.Hidden`: a `for` cursor, a step
+  /// pin, a scrutinee, a `keeps` or `unbound` part, a `try` payload) or the
+  /// value an assignment replaced (`LocalKind.Old`), owned by the innermost
+  /// open region.
+  hidden : (
+    fn(
+      self : &mut Self,
+      kind : LocalKind,
+      ty : &TypeValue,
+      token : &Token,
+      requires((kind == LocalKind.Hidden) || (kind == LocalKind.Old), self.scopes.len() > usize(0)),
+      ensures(usize(l) == old(self.b.body.locals.len()))
+    ) -> (l : LocalId)
+  )(self._add(kind, ty, .None, token)),
+  /// The temporary that holds `node`'s value: its type is `ExprInfo.ty`, its
+  /// token the node's. When the evaluator minted a temporary for the node
+  /// (`ExprInfo.variable_name`), that variable is bound to the local, so the
+  /// drop the evaluator scheduled for it finds the local.
+  temp_for : (
+    fn(self : &mut Self, node : &AstExpr, requires(self.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop))
+  )({
+    ty := try(self.type_of(node));
+    l := self._add(LocalKind.Temp, &ty, .None, &ast_expr_token(node));
+    self._bind_minted(node, l);
+    .Ok(l)
+  }),
+  /// Bind the temporary the evaluator minted for `node`, if any, to `l`:
+  /// the variable `ExprInfo.variable_name` names in the node's own scope,
+  /// when it has no local yet (an identifier's record names the identifier's
+  /// own variable, which has one).
+  _bind_minted : (fn(self : &mut Self, node : &AstExpr, l : LocalId, ensures(self.b.body.locals.len() == old(self.b.body.locals.len()))) -> unit)({
+    match(
+      expr_info_table_get(&self.infos, ast_expr_id(node)),
+      .Some(i) => match(
+        i.variable_name(),
+        .Some(name) => match(
+          scope_variables(ast_expr_id(node), &i.env(), &name).last().cloned(),
+          .Some(v) => {
+            key := var_key(&v);
+            if(self.vars.get(&key).is_none(), {
+              _old := self.vars.insert(key, l);
+            });
+          },
+          .None => ()
+        ),
+        .None => ()
+      ),
+      .None => ()
+    );
+  }),
+  /// Bind the variable `v` to the existing local `l`: a temporary the
+  /// evaluator minted whose value a family stored in a local of its own.
+  bind_temp : (
+    fn(self : &mut Self, v : &Variable, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(self.vars.len() >= old(self.vars.len()))) -> unit
+  )({
+    _old := self.vars.insert(var_key(v), l);
+  }),
+  /// The place of the body's result, local `_0`.
+  result_place : (fn(self : &Self, ensures(usize(p) < self.b.body.places.len())) -> (p : PlaceId))(self.b.place_of(u32(0))),
+  /// The constant `()` at `node`.
+  unit : (fn(self : &mut Self, node : &AstExpr, ensures(match(operand, .Const(_) => true, _ => false))) -> (operand : Operand))(
+    Operand.Const(id : self.b.add_const(ast_expr_id(node), &t_unit(), String.from("()")))
+  ),
+  /// The operand that reads the whole of `place` for `node`: `copy` where
+  /// the node's type is `Copy`, `move` otherwise. A value is never copied
+  /// implicitly, so this is the evaluator's decision; the builder checks
+  /// each `move` of a whole local against `consumed_at_token` after the
+  /// body is built.
+  read : (
+    fn(
+      self : &Self,
+      place : PlaceId,
+      node : &AstExpr,
+      requires(usize(place) < self.b.body.places.len()),
+      ensures(match(&r, .Ok(operand) => match(operand, .Copy(p) => (p.* == place), .Move(p) => (p.* == place), _ => false), .Err(_) => true))
+    ) -> (r : Result(Operand, Stop))
+  )({
+    ty := try(self.type_of(node));
+    .Ok(if(type_requires_explicit_copy(&ty), Operand.Move(place : place), Operand.Copy(place : place)))
+  }),
+  // -------------------------------------------------------------------------
+  // Statements
+  // -------------------------------------------------------------------------
+  /// Emit a statement with its provenance and return its id. Where the next
+  /// statement cannot be reached (after a `return`, a `diverge`, a `jump`)
+  /// nothing is emitted and the id is `NO_STMT`.
+  ///
+  /// A `Jump`, a `Branch`, a `Return` and a `Diverge` go through `jump`,
+  /// `branch`, `ret` and `diverge`, which keep `reachable` right.
+  emit : (
+    fn(
+      self : &mut Self,
+      stmt : Stmt,
+      provenance : Provenance,
+      requires(self.scopes.len() > usize(0)),
+      ensures((s == NO_STMT) || (usize(s) == old(self.b.body.stmts.len())))
+    ) -> (s : StmtId)
+  )({
+    if(!self.reachable, {
+      return(NO_STMT);
+    });
+    s := self.b.push(stmt, provenance);
+    self._note_accesses(s);
+    s
+  }),
+  /// Follow statement `s` in `init`: a store to a whole local gives it a
+  /// value; a move, a drop and a `storage_dead` of a whole local take it.
+  _note_accesses : (fn(self : &mut Self, s : StmtId, requires(usize(s) < self.b.body.stmts.len()), ensures(self.init.len() == old(self.init.len()))) -> unit)({
+    mut(accesses) := ArrayList(Access).new();
+    stmt_accesses(&self.b.body, s, &mut accesses);
+    (mut(i) : usize) = usize(0);
+    while(i < accesses.len(), i = (i + usize(1)), {
+      pl := self.b.body.places(usize(accesses(i).place));
+      if((pl.step_count == u32(0)) && (usize(pl.local) < self.init.len()), {
+        match(
+          accesses(i).kind,
+          .Assign => {
+            self.init(usize(pl.local)) = true;
+          },
+          .Move => {
+            self.init(usize(pl.local)) = false;
+          },
+          .Drop(_) => {
+            self.init(usize(pl.local)) = false;
+          },
+          .StorageDead => {
+            self.init(usize(pl.local)) = false;
+          },
+          .Copy => (),
+          .Read => (),
+          .Index => (),
+          .Ref(_) => (),
+          .AddrOf => ()
+        );
+      });
+    });
+  }),
+  /// Whether local `l` holds a value on every path to the next statement.
+  is_init : (fn(self : &Self, l : LocalId, ensures(!holds || (usize(l) < self.init.len()))) -> (holds : bool))(
+    (usize(l) < self.init.len()) && self.init(usize(l))
+  ),
+  /// Emit `dest = rv`.
+  assign : (
+    fn(self : &mut Self, dest : PlaceId, rv : Rvalue, provenance : Provenance, requires(self.scopes.len() > usize(0)), ensures((s == NO_STMT) || (usize(s) == old(self.b.body.stmts.len())))) -> (s : StmtId)
+  )(self.emit(Stmt.Assign(dest : .Some(dest), rv : rv), provenance)),
+  /// Emit an rvalue evaluated for its effect. Its type is `unit` or `never`.
+  eval : (fn(self : &mut Self, rv : Rvalue, provenance : Provenance, requires(self.scopes.len() > usize(0)), ensures((s == NO_STMT) || (usize(s) == old(self.b.body.stmts.len())))) -> (s : StmtId))(
+    self.emit(Stmt.Assign(dest : .None, rv : rv), provenance)
+  ),
+  /// The rvalue `rv` is `node`'s value: deliver it as `want` asks.
+  /// `Into(dest)` stores it in `dest`. `Value` and `Place` store it in
+  /// `temp_for(node)` and give the temporary. `Effect` evaluates it without
+  /// a destination when the node's type is `unit` or `never`, and otherwise
+  /// stores it in `temp_for(node)`, whose drop the evaluator scheduled.
+  deliver_rvalue : (
+    fn(self : &mut Self, node : &AstExpr, rv : Rvalue, want : Want, requires(self.scopes.len() > usize(0)), ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))) -> Result(Lowered, Stop)
+  )({
+    ty := try(self.type_of(node));
+    p := self.prov(node);
+    match(
+      want,
+      .Into(dest) => {
+        _s := self.assign(dest, rv, p);
+        .Ok(Lowered.Done)
+      },
+      .Effect => {
+        if(is_unit_type(&ty) || is_never_type(&ty), {
+          _s := self.eval(rv, p);
+          return(.Ok(Lowered.Done));
+        });
+        t := try(self.temp_for(node));
+        _s := self.assign(self.b.place_of(t), rv, p);
+        .Ok(Lowered.Done)
+      },
+      .Value => {
+        t := try(self.temp_for(node));
+        at := self.b.place_of(t);
+        _s := self.assign(at, rv, p);
+        .Ok(Lowered.Value(operand : try(self.read(at, node))))
+      },
+      .Place => {
+        t := try(self.temp_for(node));
+        at := self.b.place_of(t);
+        _s := self.assign(at, rv, p);
+        .Ok(Lowered.At(place : at))
+      }
+    )
+  }),
+  /// A form whose value is `()` has finished: for `Into(dest)` the unit is
+  /// stored in `dest`, and otherwise the value is the constant.
+  deliver_unit : (
+    fn(self : &mut Self, node : &AstExpr, want : Want, requires(self.scopes.len() > usize(0)), ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))) -> (r : Lowered)
+  )({
+    u := self.unit(node);
+    match(
+      want,
+      .Into(dest) => {
+        _s := self.assign(dest, Rvalue.Use(operand : u), self.prov(node));
+        Lowered.Done
+      },
+      .Effect => Lowered.Done,
+      .Value => Lowered.Value(operand : u),
+      .Place => Lowered.Value(operand : u)
+    )
+  }),
+  /// Adapt what a lowering of `node` gave (`got`) to what was wanted: a
+  /// place read as an operand (`read`), an operand stored in a temporary to
+  /// be a place, either stored in `dest`, a place evaluated for its effect
+  /// as a `read` statement. `Never` stays `Never`.
+  deliver : (
+    fn(self : &mut Self, node : &AstExpr, got : Lowered, want : Want, requires(self.scopes.len() > usize(0)), ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))) -> Result(Lowered, Stop)
+  )(
+    match(
+      got,
+      .Never => .Ok(Lowered.Never),
+      .Done => match(
+        want,
+        .Into(_) => .Ok(Lowered.Done),
+        .Effect => .Ok(Lowered.Done),
+        .Value => .Err(self.fault("deliver", `\`${head_of(node)}\` answered Done where a value was wanted`, node)),
+        .Place => .Err(self.fault("deliver", `\`${head_of(node)}\` answered Done where a place was wanted`, node))
+      ),
+      .Value(operand) => match(
+        want,
+        .Value => .Ok(got),
+        .Effect => .Ok(Lowered.Done),
+        .Into(dest) => {
+          _s := self.assign(dest, Rvalue.Use(operand : operand), self.prov(node));
+          .Ok(Lowered.Done)
+        },
+        .Place => {
+          t := try(self.temp_for(node));
+          at := self.b.place_of(t);
+          _s := self.assign(at, Rvalue.Use(operand : operand), self.prov(node));
+          .Ok(Lowered.At(place : at))
+        }
+      ),
+      .At(place) => match(
+        want,
+        .Place => .Ok(got),
+        .Value => .Ok(Lowered.Value(operand : try(self.read(place, node)))),
+        .Into(dest) => {
+          operand := try(self.read(place, node));
+          _s := self.assign(dest, Rvalue.Use(operand : operand), self.prov(node));
+          .Ok(Lowered.Done)
+        },
+        .Effect => {
+          _s := self.emit(Stmt.Read(place : place), self.prov(node));
+          .Ok(Lowered.Done)
+        }
+      )
+    )
+  ),
+  // -------------------------------------------------------------------------
+  // Regions
+  // -------------------------------------------------------------------------
+  /// Open a region of kind `kind` inside the innermost open one, for the
+  /// node `at`. The locals added until it closes are its own.
+  open_region : (
+    fn(
+      self : &mut Self,
+      kind : RegionKind,
+      at : &AstExpr,
+      requires(kind != RegionKind.Body, self.scopes.len() > usize(0)),
+      ensures(self.scopes.len() == (old(self.scopes.len()) + usize(1)))
+    ) -> (r : RegionId)
+  )({
+    r := self.b.open_region(kind);
+    self.scopes.push(Scope(region : r, kind : kind, node : Rc.clone(at.*), locals : ArrayList(LocalId).new()));
+    r
+  }),
+  /// Close the innermost open region. Where its end can be reached, a
+  /// `storage_dead` is emitted first for each of its locals that is still
+  /// live, the last declared first. The region's drops come before: a block
+  /// emits them with `drops.yo`'s `scope_end_drops` and then closes.
+  close_region : (
+    fn(self : &mut Self, requires(self.scopes.len() > usize(1)), ensures(self.scopes.len() == (old(self.scopes.len()) - usize(1)))) -> (r : RegionId)
+  )({
+    top := (self.scopes.len() - usize(1));
+    self._storage_ends(top, Reason.DropScope);
+    self.scopes.pop();
+    self.b.close_region()
+  }),
+  /// Emit the `storage_dead` of each live local of scope `i`, the last
+  /// declared first, at the scope's token. The scope keeps its list: an
+  /// exit leaves the scope on one path only.
+  _storage_ends : (
+    fn(self : &mut Self, i : usize, reason : Reason, requires(i < self.scopes.len()), ensures(self.scopes.len() == old(self.scopes.len()))) -> unit
+  )({
+    at := ast_expr_token(&self.scopes(i).node);
+    (mut(k) : usize) = self.scopes(i).locals.len();
+    while(k > usize(0), k = (k - usize(1)), {
+      l := self.scopes(i).locals(k - usize(1));
+      _s := self.emit(Stmt.StorageDead(local : l), prov_synth(&at, reason));
+    });
+  }),
+  /// An exit leaves every scope deeper than `depth` (`0`: a `return`, which
+  /// leaves the body too; a loop frame's `depth`: a `break` or `continue`).
+  /// Emits the `storage_dead` of each live local of those scopes, innermost
+  /// scope first, and closes none of them. The exit's drops come before
+  /// (`drops.yo`'s `exit_drops`), its `jump` or `return` after.
+  leave_scopes : (
+    fn(self : &mut Self, depth : usize, requires(depth <= self.scopes.len()), ensures(self.scopes.len() == old(self.scopes.len()))) -> unit
+  )({
+    (mut(i) : usize) = self.scopes.len();
+    while(i > depth, i = (i - usize(1)), {
+      self._storage_ends(i - usize(1), Reason.DropExit);
+    });
+  }),
+  /// End the storage of `l` now, before its region's end: a temporary the
+  /// statement lent dies right after its statement. The region's end and
+  /// every later exit leave it out.
+  end_storage : (
+    fn(self : &mut Self, l : LocalId, provenance : Provenance, requires(usize(l) < self.b.body.locals.len(), self.scopes.len() > usize(0)), ensures(self.scopes.len() == old(self.scopes.len()))) -> unit
+  )({
+    (mut(i) : usize) = self.scopes.len();
+    while(i > usize(0), i = (i - usize(1)), {
+      (mut(k) : usize) = usize(0);
+      while(k < self.scopes(i - usize(1)).locals.len(), k = (k + usize(1)), {
+        if(self.scopes(i - usize(1)).locals(k) == l, {
+          _removed := self.scopes(i - usize(1)).locals.remove(k);
+          _s := self.emit(Stmt.StorageDead(local : l), provenance);
+          return(());
+        });
+      });
+    });
+  }),
+  // -------------------------------------------------------------------------
+  // Jump targets
+  // -------------------------------------------------------------------------
+  /// A jump target that is not emitted yet. `patch` binds it. It must end
+  /// as one of the three kinds of target of LOWERED_IR §5.4: the first
+  /// statement of an arm nested directly in the current region or the
+  /// statement after that arm, or the statement after an enclosing region.
+  forward_target : (fn(self : &mut Self, ensures(self.label_init.len() > usize(l))) -> (l : Label))({
+    l := self.b.new_label();
+    while(self.label_init.len() <= usize(l), {
+      self.label_init.push(Option(ArrayList(bool)).None);
+    });
+    l
+  }),
+  /// A `jump` or `branch` that can be reached names `label`: meet `init`
+  /// into what the label has seen.
+  _reach : (fn(self : &mut Self, label : Label, requires(usize(label) < self.label_init.len()), ensures(self.label_init(usize(label)).is_some())) -> unit)({
+    met := match(
+      &self.label_init(usize(label)),
+      .Some(seen) => {
+        mut(m) := ArrayList(bool).with_capacity(self.init.len());
+        (mut(i) : usize) = usize(0);
+        while(i < self.init.len(), i = (i + usize(1)), {
+          m.push(self.init(i) && (i < seen.len()) && seen(i));
+        });
+        m
+      },
+      .None => self.init.clone()
+    );
+    self.label_init(usize(label)) = .Some(met);
+  }),
+  /// Bind `label` to the next statement emitted. That statement is reachable
+  /// when the statement before it falls through or some reachable `jump` or
+  /// `branch` names the label, and a local holds a value there when it does
+  /// on each of those paths.
+  patch : (fn(self : &mut Self, label : Label, requires(usize(label) < self.label_init.len()), ensures(self.reachable || !old(self.reachable))) -> unit)({
+    self.b.bind(label);
+    seen := self.label_init(usize(label)).clone();
+    match(
+      seen,
+      .Some(at_jumps) => {
+        (mut(i) : usize) = usize(0);
+        while(i < self.init.len(), i = (i + usize(1)), {
+          from_jumps := ((i < at_jumps.len()) && at_jumps(i));
+          self.init(i) = if(self.reachable, self.init(i) && from_jumps, from_jumps);
+        });
+        self.reachable = true;
+      },
+      .None => ()
+    );
+  }),
+  /// A target bound to the next statement emitted: a loop's head, which the
+  /// back edge names. The only backward target a body has. What holds a
+  /// value at the head is what does on entry: the evaluator refuses a loop
+  /// whose body takes a value the next iteration reads.
+  loop_head : (fn(self : &mut Self, ensures(self.label_init.len() > usize(l))) -> (l : Label))({
+    l := self.forward_target();
+    self.b.bind(l);
+    l
+  }),
+  /// Emit `jump label`. The next statement is not reachable.
+  jump : (fn(self : &mut Self, label : Label, provenance : Provenance, requires(usize(label) < self.label_init.len(), self.scopes.len() > usize(0)), ensures(!self.reachable)) -> (s : StmtId))({
+    if(!self.reachable, {
+      return(NO_STMT);
+    });
+    self._reach(label);
+    s := self.b.jump(label, provenance);
+    self.reachable = false;
+    s
+  }),
+  /// Emit `branch operand -> labels`: two targets on a `bool` (true, then
+  /// false), one a variant on a temporary a `discriminant` assigned. The
+  /// next statement is reachable only as a target.
+  branch : (
+    fn(self : &mut Self, operand : Operand, labels : &ArrayList(Label), provenance : Provenance, requires(self.scopes.len() > usize(0)), ensures(!self.reachable)) -> (s : StmtId)
+  )({
+    if(!self.reachable, {
+      return(NO_STMT);
+    });
+    s := self.b.branch(operand, labels, provenance);
+    self._note_accesses(s);
+    (mut(i) : usize) = usize(0);
+    while(i < labels.len(), i = (i + usize(1)), {
+      if(usize(labels(i)) < self.label_init.len(), {
+        self._reach(labels(i));
+      });
+    });
+    self.reachable = false;
+    s
+  }),
+  /// Emit `return`. The result is assigned and the exit's drops and storage
+  /// ends are emitted before it (`drops.yo`'s `exit_drops`, `leave_scopes`).
+  ret : (fn(self : &mut Self, provenance : Provenance, requires(self.scopes.len() > usize(0)), ensures(!self.reachable)) -> (s : StmtId))({
+    s := self.emit(Stmt.Return, provenance);
+    self.reachable = false;
+    s
+  }),
+  /// Emit `diverge`: the process ends here and no drop runs.
+  diverge : (fn(self : &mut Self, provenance : Provenance, requires(self.scopes.len() > usize(0)), ensures(!self.reachable)) -> (s : StmtId))({
+    s := self.emit(Stmt.Diverge, provenance);
+    self.reachable = false;
+    s
+  }),
+  // -------------------------------------------------------------------------
+  // Loops and literals
+  // -------------------------------------------------------------------------
+  /// Enter a loop whose body arm is about to open: `break` goes to
+  /// `break_to`, `continue` to `continue_to`, and both leave every scope
+  /// deeper than the current depth.
+  push_loop : (fn(self : &mut Self, break_to : Label, continue_to : Label, ensures(self.loops.len() == (old(self.loops.len()) + usize(1)))) -> unit)({
+    self.loops.push(LoopFrame(depth : self.scopes.len(), break_to : break_to, continue_to : continue_to));
+  }),
+  /// Leave the innermost loop.
+  pop_loop : (fn(self : &mut Self, requires(self.loops.len() > usize(0)), ensures(self.loops.len() == (old(self.loops.len()) - usize(1)))) -> unit)({
+    _f := self.loops.pop();
+  }),
+  /// The innermost enclosing loop, if the walk is inside one.
+  innermost_loop : (fn(self : &Self, ensures(r.is_some() == (self.loops.len() > usize(0)))) -> (r : Option(LoopFrame)))(
+    cond(
+      (self.loops.len() > usize(0)) => .Some(self.loops(self.loops.len() - usize(1))),
+      true => .None
+    )
+  ),
+  /// The walk reached a closure, `io.async`, `gen` or `coro` literal whose
+  /// capture record is the aggregate the caller just built: its body is
+  /// lowered as a body of its own, with a `captures` local of type
+  /// `captures_ty`, once this body is built.
+  note_literal : (fn(self : &mut Self, literal : BodySpec, ensures(self.literals.len() == (old(self.literals.len()) + usize(1)))) -> unit)({
+    self.literals.push(literal);
+  }),
+  /// Finish the body: every region still open is closed and every target
+  /// resolved (`BodyBuilder.finish`). Returns the body and the literal
+  /// bodies the walk reached.
+  finish : (fn(self : Self, ensures(done.0.provenance.len() == done.0.stmts.len())) -> (done : Tuple(Body, ArrayList(BodySpec))))(
+    match(
+      self,
+      { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, label_init : _, literals : lits } => (bb.finish(), lits)
+    )
+  )
+);
+// ---------------------------------------------------------------------------
+// The four ways to lower a node
+// ---------------------------------------------------------------------------
+(mut(g_lower) : Option(LowerFn)) = Option(LowerFn).None;
+(mut(g_build) : Option(BuildFn)) = Option(BuildFn).None;
+/// Register the dispatch (`build.yo`'s `lower_node`). Called once, before
+/// the first body is lowered.
+set_lower_fn :: (fn(f : LowerFn, ensures(g_lower.is_some())) -> unit)({
+  g_lower = Option(LowerFn).Some(f);
+});
+/// Register the builder of a body (`build.yo`'s `build_body`).
+set_build_fn :: (fn(f : BuildFn, ensures(g_build.is_some())) -> unit)({
+  g_build = Option(BuildFn).Some(f);
+});
+/// Lower `node` through the dispatch and give back what its form gave,
+/// adapted to `want`. A family that forwards its own want (a transparent
+/// wrapper, a block's tail, an arm) calls this; every other caller uses one
+/// of the four functions below.
+lower :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  got := try(match(g_lower, .Some(f) => f(lx, node, want), .None => __yo_panic("lower called before set_lower_fn")));
+  lx.deliver(node, got, want)
+});
+/// Lower `node` and give its value as an operand: a constant, a `copy` or a
+/// `move` of a place, or of the temporary its statement assigned. Where
+/// control does not come back from the node the operand is a `()` that no
+/// statement will read, since nothing after it is emitted.
+lower_value :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Operand, Stop)
+)(
+  match(
+    try(lower(lx, node, Want.Value)),
+    .Value(operand) => .Ok(operand),
+    .Never => .Ok(lx.unit(node)),
+    .At(_) => .Err(lx.fault("deliver", "a place was left where a value was wanted", node)),
+    .Done => .Err(lx.fault("deliver", "nothing was left where a value was wanted", node))
+  )
+);
+/// Lower `node` and give the place it names, through a temporary when the
+/// node is not a place (R-TEMP). Where control does not come back the place
+/// is the result's, which no statement will touch.
+lower_place :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(PlaceId, Stop)
+)(
+  match(
+    try(lower(lx, node, Want.Place)),
+    .At(place) => .Ok(place),
+    .Never => .Ok(lx.result_place()),
+    .Value(_) => .Err(lx.fault("deliver", "a value was left where a place was wanted", node)),
+    .Done => .Err(lx.fault("deliver", "nothing was left where a place was wanted", node))
+  )
+);
+/// Lower `node` and assign its value to `dest`, with no temporary between
+/// when the node's form can write its destination.
+lower_into :: (
+  fn(
+    lx : &mut Lower,
+    dest : PlaceId,
+    node : &AstExpr,
+    requires(lx.scopes.len() > usize(0), usize(dest) < lx.b.body.places.len()),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(unit, Stop)
+)({
+  _got := try(lower(lx, node, Want.Into(dest : dest)));
+  .Ok(())
+});
+/// Lower `node` for what it does: its value is used by nothing. A place is
+/// a `read`, a value with drop glue goes to its temporary, a `unit` leaves
+/// no statement of its own.
+lower_effect :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+)({
+  _got := try(lower(lx, node, Want.Effect));
+  .Ok(())
+});
+/// Whether `node` lowers to no statement: a constant, an identifier, or a
+/// path of fields and dereferences from one that no record rewrote. Any
+/// other node is taken to lower to a statement. The answer is given before
+/// the node is lowered and never asks what the node may change.
+lowers_to_no_statement :: (fn(lx : &Lower, node : &AstExpr, ensures(!free || expr_info_table_get(&lx.infos, ast_expr_id(node)).is_some())) -> (free : bool))(
+  match(
+    expr_info_table_get(&lx.infos, ast_expr_id(node)),
+    .Some(i) => cond(
+      (expr_info_lowered_to(&i).is_some() || lookup_lowering(ast_expr_id(node)).is_some()) => false,
+      match(i.value(), .Some(v) => !is_unknown_val(&v), .None => false) => true,
+      true => match(
+        node,
+        Rc(.Atom(_, _)) => true,
+        Rc(.FnCall(_, func, Rc(args), is_infix, _)) => cond(
+          (!is_infix.* && (args.len() == usize(2)) && match(func, Rc(.Atom(_, tok)) => (tok.*.*.value.* == BF_DOT), Rc(.FnCall(_, _, _, _, _)) => false)) => match(
+            args.get(usize(0)).cloned(),
+            .Some(object) => lowers_to_no_statement(lx, &object),
+            .None => false
+          ),
+          true => false
+        )
+      )
+    ),
+    .None => false
+  )
+);
+/// Lower `node` as one operand of a statement whose later operands are
+/// `later(from)`, `later(from + 1)`, …: the value is settled at the node's
+/// own position. An operand read from a place of the program is copied or
+/// moved into a temporary here when any of those later operands lowers to a
+/// statement (`lowers_to_no_statement` is false for it), so that the
+/// statement reads what the place held before they ran.
+lower_operand_before :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    later : &ArrayList(AstExpr),
+    from : usize,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Operand, Stop)
+)({
+  operand := try(lower_value(lx, node));
+  (mut(settle) : bool) = false;
+  (mut(j) : usize) = from;
+  while(j < later.len(), j = (j + usize(1)), {
+    if(!lowers_to_no_statement(lx, &later(j)), {
+      settle = true;
+    });
+  });
+  if(!settle, {
+    return(.Ok(operand));
+  });
+  place := match(operand, .Copy(p) => p, .Move(p) => p, .Const(_) => return(.Ok(operand)), .Func(_) => return(.Ok(operand)), .Static(_) => return(.Ok(operand)));
+  pl := lx.b.body.places(usize(place));
+  // A temporary read whole is settled already: nothing else names it.
+  if((pl.step_count == u32(0)) && (lx.b.body.locals(usize(pl.local)).kind == LocalKind.Temp), {
+    return(.Ok(operand));
+  });
+  ty := try(lx.type_of(node));
+  t := lx.temp(&ty, &ast_expr_token(node));
+  at := lx.b.place_of(t);
+  _s := lx.assign(at, Rvalue.Use(operand : operand), lx.prov(node));
+  lx.read(at, node)
+});
+/// Lower the operands of one statement in order (a call's, an aggregate's,
+/// a capture list's entries), each settled against the ones after it
+/// (`lower_operand_before`).
+lower_operands :: (
+  fn(
+    lx : &mut Lower,
+    nodes : &ArrayList(AstExpr),
+    requires(lx.scopes.len() > usize(0)),
+    ensures(match(&r, .Ok(operands) => (operands.len() == nodes.len()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(Operand), Stop))
+)({
+  mut(operands) := ArrayList(Operand).with_capacity(nodes.len());
+  (mut(i) : usize) = usize(0);
+  while(i < nodes.len(), i = (i + usize(1)), {
+    operands.push(try(lower_operand_before(lx, &nodes(i), nodes, i + usize(1))));
+  });
+  .Ok(operands)
+});
+/// Lower the body `spec` describes, from the records in `infos`: the
+/// `roots` family's way to the builder, for a module-level initializer, a
+/// test body and the harness's `main`.
+build :: (
+  fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(match(&r, .Ok(body) => (body.provenance.len() == body.stmts.len()), .Err(_) => true))) -> (r : Result(Body, Stop))
+)(
+  match(g_build, .Some(f) => f(spec, infos), .None => __yo_panic("build called before set_build_fn"))
+);
+export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of);
+export(set_lower_fn, set_build_fn, lower, lower_value, lower_place, lower_into, lower_effect, build);
+export(lowers_to_no_statement, lower_operand_before, lower_operands);
