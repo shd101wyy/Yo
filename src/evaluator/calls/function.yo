@@ -11033,6 +11033,39 @@ _evaluate_funcval_runtime_call :: (
           .None => ()
         );
       });
+      // A `&str` value lent to a `v : &T` slot bound `T := str`
+      // (`_funcval_infer_forall_ty`): the parameter lends that `str`, so the
+      // specialization takes the pair itself, not a pointer to it.
+      if(!sra_is_ct && is_str_reference_type(&arg_ty_spec), {
+        match(
+          &spec_ct,
+          Rc(.Func({ param_types : srs_pts })) => match(
+            srs_pts.get(sra_i),
+            .Some(srs_slot) => if(t_slot_is_borrow(&srs_slot), {
+              match(
+                t_slot_pointee(&srs_slot),
+                Rc(.SomeT({ name : srs_n })) => {
+                  (srs_k : usize) = usize(0);
+                  while(srs_k < fa_bound_names.len(), srs_k = (srs_k + usize(1)), {
+                    if(fa_bound_names(srs_k) == srs_n.*, {
+                      match(
+                        fa_bound_types.get(srs_k),
+                        .Some(srs_t) => if(is_unsized_str_type(srs_t), {
+                          arg_ty_spec = Rc.clone(srs_t.*);
+                        }),
+                        .None => ()
+                      );
+                    });
+                  });
+                },
+                _ => ()
+              );
+            }),
+            .None => ()
+          ),
+          _ => ()
+        );
+      });
       spec_reg_args.push(
         ArgEntry(value : ainfo.value(), parameter_type : Rc.clone(ainfo.ty()), arg_type : arg_ty_spec)
       );
@@ -18396,6 +18429,12 @@ Fix: wrap the call:
           // The receiver was evaluated when the DOT callee was resolved; as
           // `self` it must not be evaluated again (the exponential chain cost).
           recv_node_id := ast_expr_id(&method_info.receiver_expr);
+          // The call rules of erased code, as for a callee named directly.
+          match(
+            &method_info.method_val_opt,
+            .Some(Rc(.FuncVal(m_fv, _))) => try(check_spec_context_call(&m_fv.*.*.func_id, ast_expr_id(&m_fv.*.*.body), expr, ctx)),
+            _ => ()
+          );
           mark_node_preevaluated(recv_node_id);
           (uc_pi : usize) = usize(0);
           while(uc_pi < uc_inf.preevaluated.len(), uc_pi = (uc_pi + usize(1)), {

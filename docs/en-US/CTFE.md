@@ -185,6 +185,16 @@ cache exactly like editing a `.yo` source.
 Byte content is fine: the value is a byte string, so a file with quotes,
 newlines or non-UTF-8 bytes travels verbatim.
 
+That includes line ends, on every OS. A text file holds the ones the checkout
+wrote, and Git may write CR LF on Windows, so a project that embeds text pins
+them in its `.gitattributes`:
+
+```text
+* text=auto eol=lf
+```
+
+A template in a `.yo` file needs no such care: a CR LF in source text is one LF.
+
 ### Parsing data at compile time: `comptime_json_parse` / `comptime_toml_parse`
 
 Both take a compile-time string and return a `ComptimeValue` — a document tree

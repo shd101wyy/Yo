@@ -9002,6 +9002,30 @@ result_chain_leaves_into :: (fn(e : &AstExpr, out : &mut ArrayList(AstExpr), ato
   );
   out.push(e.clone());
 });
+/// The bare names among the result-chain leaves of `e`, evaluated where a
+/// reference is expected: each reads as the reference it holds, and codegen
+/// emits it as that pointer once it is noted (`note_chain_ref_leaves`). A
+/// `match` payload's name is one that no walk before the evaluation can know
+/// to be a reference (`ref_chain_leaves_of`).
+result_chain_names :: (fn(e : &AstExpr, ctx : &EvalContext, ensures(!ast_expr_is_atom(e) || (r.len() == usize(1)))) -> (r : ArrayList(AstExpr)))({
+  leaves := ArrayList(AstExpr).new();
+  result_chain_leaves_into(e, &mut leaves, true, ctx);
+  names := ArrayList(AstExpr).new();
+  for(&leaves, leaf => {
+    if(ast_expr_is_atom(leaf), {
+      names.push(Rc.clone(leaf.*));
+    });
+    // A block whose tail names one of its own bindings is a leaf itself.
+    if(ast_expr_is_fn_call_of(leaf, BK_BEGIN, .None), {
+      match(
+        leaf,
+        Rc(.FnCall(_, _, Rc(b_args), _, _)) => match(b_args.last(), .Some(tail) => if(ast_expr_is_atom(tail), names.push(Rc.clone(tail.*))), .None => ()),
+        Rc(.Atom(_, _)) => ()
+      );
+    });
+  });
+  names
+});
 /// The variable of the result-chain leaf `leaf` when it is a `&mut`
 /// reference binding read as the reference itself (`m`, not `m.*`): binding
 /// it MOVES it (VERDICTS-76 Q1). The destination is the same reference, so it
@@ -11382,6 +11406,17 @@ local_borrow_register_match_place :: (fn(name : &String, decl : &Token, place : 
   arm_range := _lb_arm_range(name, decl, body, &guard);
   _info := local_borrow_register(name, decl, is_mut, place, &arm_range, Option(Variable).None);
 });
+/// The binding `name` of the arm `body` is a value that holds the references
+/// `held` (`p : Tuple(&str, &str)`): their places are frozen while it is live, as
+/// the place of a payload that is itself a reference is, each in its own mode.
+local_borrow_register_match_held :: (
+  fn(name : &String, decl : &Token, held : &ArrayList(OriginRootPlace), body : &AstExpr, guard : &Option(AstExpr), ensures((held.len() == usize(0)) || local_borrows_active())) -> unit
+)({
+  (i : usize) = usize(0);
+  while(i < held.len(), i = (i + usize(1)), {
+    local_borrow_register_match_place(name, decl, &held(i).place, body, held(i).is_mut, guard : guard.*.clone());
+  });
+});
 /// The live range of the arm binding `name` (declared at `decl`): its last
 /// mention in the arm's `body`, else in its `guard`, else the binding
 /// itself; the region end likewise. The guard lies between the pattern and
@@ -11468,19 +11503,30 @@ projection_body_mismatch_message :: (fn(result_ty : &TypeValue, is_mut : bool, b
 /// origin and its value borrows what the call lends
 /// (issues/fixed/2026-12-22-a-str-projection-in-an-untyped-literal-loses-its-borrow.md).
 /// Any other unsized place (`r.*`, `s(a .. b)`) is E0619, as in a `:=`.
-/// `position` names the component in that error.
+/// `position` names the component in that error. `true` when the component is
+/// a call's reference, which the literal holds as it holds a lend: no owner
+/// gives a value up to it (`transfer_value_into`).
 settle_literal_component :: (
   fn(
     e : &AstExpr,
     position : &str,
     ctx : &EvalContext,
     ensures(r.is_err() || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => type_is_sized(&i.ty()), .None => true))
-  ) -> (r : Result(unit, AnyError))
+  ) -> (r : Result(bool, AnyError))
 )({
-  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => i, .None => return(.Ok(())));
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => i, .None => return(.Ok(false)));
   place_ty := Rc.clone(info.ty());
   if(type_is_sized(&place_ty), {
-    return(.Ok(()));
+    // A call read as the `&U` it returns, at an element of that type
+    // (`(t : Tuple(&Foo, usize)) = (first(x), n)`), is the place it refers to
+    // in C: the element takes that place's address, as a parameter does
+    // (issues/fixed/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md).
+    if(t_slot_is_borrow(&place_ty) && ast_expr_is_fn_call(e) && is_reference_read(ast_expr_id(e)), {
+      expr_info_set_converted_runtime_type(&info, &Option(TypeValue).Some(place_ty));
+      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(e), &info);
+      return(.Ok(true));
+    });
+    return(.Ok(false));
   });
   match(
     projection_call_mode_of(e, ctx),
@@ -11489,7 +11535,7 @@ settle_literal_component :: (
       info.set_ty(t_reference(&place_ty, lc_mut));
       info.set_value(Option(EvalValue).None);
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(e), &info);
-      .Ok(())
+      .Ok(true)
     },
     .None => .Err(dyn(Box.new(unsized_by_value_error(&place_ty, &String.from(position), &Option(String).None, ast_expr_token(e)))))
   )
@@ -19581,7 +19627,7 @@ _ref_payload_held_of :: (fn(a : &AstExpr, env : &Environment) -> Option(ArrayLis
     .None => Option(ArrayList(OriginRootPlace)).None
   )
 );
-export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, chain_ref_leaf_at, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding, result_chain_leaves_into, chain_leaf_moved_variable, consume_moved_chain_leaf_list, consume_moved_chain_leaves);
+export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, chain_ref_leaf_at, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding, result_chain_leaves_into, result_chain_names, chain_leaf_moved_variable, consume_moved_chain_leaf_list, consume_moved_chain_leaves);
 /// A binding of a borrowed `match` (`match(&self.v, .Some(x) => …)`, or a
 /// reference binding matched bare, VERDICTS-13 §14): the binding's variable
 /// id and the scrutinee place it is a place inside. The projection root rule
@@ -19684,7 +19730,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
 });
 export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, settle_literal_component, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary);
 export(type_argument_is_invariant);
-export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper);
+export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_register_match_held, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper);
 export(
   LocalBorrowPlace,
   LocalBorrowInfo,
