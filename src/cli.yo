@@ -86,7 +86,7 @@ pragma(Pragma.AllowUnsafe);
 { parse, Parser, generate_expr_from_code } :: import("./parser.yo");
 { set_test_harness_module, is_std_module_path } :: import("./evaluator/memory-safety.yo");
 { is_fn_unemittable } :: import("./function-value.yo");
-{ tokenize } :: import("./lexer.yo");
+{ source_text, tokenize } :: import("./lexer.yo");
 { InitOptions, init_project, install_agent_files } :: import("./init.yo");
 {
   get_global_cache_dir,
@@ -505,7 +505,7 @@ collect_module_deps :: (
   );
   // Read and parse the imported module
   src_bytes := try(io.await(read(Path.new(abs_path.as_str()), io)));
-  src := String.from_bytes(src_bytes);
+  src := source_text(src_bytes);
   mod_exprs := try(parse(&src, mod_base_dir.clone()));
   // Recursively collect dependencies of this module first (post-order DFS)
   nm := mod_exprs.len();
@@ -661,7 +661,7 @@ _index_std_dir :: (
     if(spec == "std/prelude", {
       continue;
     });
-    text := String.from_bytes(try(read_file_sync(full.clone())));
+    text := source_text(try(read_file_sync(full.clone())));
     lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
     (buf : String) = String.new();
     (collecting : bool) = false;
@@ -1016,7 +1016,7 @@ _apply_fixes_to_file :: (
   if(fixes.len() == usize(0), {
     return(.Ok(usize(0)));
   });
-  src := String.from_bytes(try(io.await(read(Path.new(path.as_str()), io))));
+  src := source_text(try(io.await(read(Path.new(path.as_str()), io))));
   lines := src.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   // Descending by (row, col): a later edit on the same line must be applied
   // before an earlier one, or its column would have shifted.
@@ -1070,7 +1070,7 @@ _run_fix_sink :: (fn(files : &ArrayList(String), dry_run : bool, io : Io) -> Res
   (fi : usize) = usize(0);
   while(fi < files.len(), fi = (fi + usize(1)), {
     file := files(fi).clone();
-    src := String.from_bytes(try(io.await(read(Path.new(file.as_str()), io))));
+    src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
     all := match(
       tokenize(&src, &file),
       .Ok(v) => v,
@@ -1351,7 +1351,7 @@ _run_fix_loop_clauses :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
   (fi : usize) = usize(0);
   while(fi < files.len(), fi = (fi + usize(1)), {
     file := files(fi).clone();
-    src := String.from_bytes(try(io.await(read(Path.new(file.as_str()), io))));
+    src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
     toks := match(
       _gb_lex(&src, &file),
       .Some(v) => v,
@@ -1952,7 +1952,7 @@ _run_module_names :: (
   while(fk < files.len(), fk = (fk + usize(1)), {
     file := files(fk).clone();
     fixes := ArrayList(_PendingFix).new();
-    src := String.from_bytes(try(io.await(read(Path.new(file.as_str()), io))));
+    src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
     match(
       _parse_or_none(&src, &file),
       .None => {
@@ -2467,7 +2467,7 @@ run_fix :: (
           // the next one (two compound assignments, E0010), and `fmt` exits
           // the process on a file it cannot parse: the pass whose repair
           // makes the file parse formats it.
-          fixed_src := String.from_bytes(try(io.await(read(Path.new(file.as_str()), io))));
+          fixed_src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
           if(_parse_or_none(&fixed_src, &file).is_some(), {
             fmt_argv := ArrayList(String).new();
             fmt_argv.push(String.from("yo"));
@@ -5134,7 +5134,7 @@ run_compile :: (
         true => String.new()
       )
     );
-    src := String.from_bytes(src_bytes);
+    src := source_text(src_bytes);
     // A batch's whole file is a test file, whatever its name (the class-1
     // exemption); any other compile clears the mark an in-process runner left.
     set_test_harness_module(&match(&test_harness, .Some(_) => input_path.clone(), .None => String.new()));
@@ -6039,7 +6039,7 @@ _collect_test_files :: (
 /// the parse behind it is what decides, so a `test(` inside a multi-line
 /// string literal cannot turn a fixture into a test file.
 _module_has_inline_tests :: (fn(path : &String, io : Io) -> Result(bool, AnyError))({
-  src := String.from_bytes(try(io.await(read(Path.new(path.as_str()), io))));
+  src := source_text(try(io.await(read(Path.new(path.as_str()), io))));
   if(!(src.starts_with(String.from("test(")) || src.contains(String.from("\ntest("))), {
     return(.Ok(false));
   });
@@ -7383,7 +7383,7 @@ run_test :: (
       println(`${file}`);
     });
     src_bytes := try(io.await(read(Path.new(file.as_str()), io)));
-    src := String.from_bytes(src_bytes);
+    src := source_text(src_bytes);
     // The selection is by ordinal among the top-level `test(...)` forms, which
     // the batch compile counts the same way (`test_harness_program`).
     batch_parser := try(Parser.new(&src, &file));
@@ -11303,8 +11303,9 @@ Examples:
       tr(
         `Usage: yo init [dir] [options]
 
-Initialize a new Yo project (build.yo, src/, .gitignore, README.md), then
-write AGENTS.md and a one-line CLAUDE.md (@AGENTS.md) for AI coding agents.
+Initialize a new Yo project (build.yo, src/, .gitignore, .gitattributes,
+README.md), then write AGENTS.md and a one-line CLAUDE.md (@AGENTS.md) for AI
+coding agents.
 
 Options:
   --name <s>                Project name (default: directory name), written
@@ -11315,7 +11316,7 @@ Examples:
   $ yo init my-project --name my-project`,
         `用法：yo init [dir] [options]
 
-初始化一个新的 Yo 项目（build.yo、src/、.gitignore、README.md），然后为 AI
+初始化一个新的 Yo 项目（build.yo、src/、.gitignore、.gitattributes、README.md），然后为 AI
 编码代理生成 AGENTS.md 和只有一行的 CLAUDE.md（@AGENTS.md）。
 
 选项：

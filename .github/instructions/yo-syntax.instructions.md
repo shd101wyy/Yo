@@ -1171,6 +1171,9 @@ forced on the first lookup that would miss.
 - **An interpolation body is code**: inside `${...}` a string literal keeps its own escapes and braces or
   backticks in it are not delimiters (`` `${s.concat("\n")}` ``, `` `${f("}")}` ``, nested
   `` `${`in${x}`}` ``).
+- **Line ends:** a source file's text is its bytes with each CR LF read as LF (`source_text`, `src/lexer.yo`), so a
+  template that spans lines holds LF on every checkout; any other CR is E0013, and `\r` is how to write one. New
+  code that reads a `.yo` file calls `source_text` (`plans/reference/SOURCE_TEXT.md`).
 - **Escapes:** `\n \t \r \\ \" \' \0 \b \f \v` in both forms; `` \` `` and `\$` only in templates; `\uXXXX`
   (exactly four hex digits) and `\u{...}` (one to six, max 10FFFF, no surrogates) in both, a high+low
   `\uXXXX` pair combines (shared `scan_unicode_escape`, `src/utils.yo`; a malformed `\u` is a lex error).
