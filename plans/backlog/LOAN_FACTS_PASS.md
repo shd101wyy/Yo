@@ -120,7 +120,8 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
 - **Test bodies are evaluated by `yo test` only**, so B1's coverage gate and B3's job run the language tests with
   `yo test`, not `yo check`.
 - **Knobs.** `YO_BORROW_FACTS=1`: build, solve, and print one line per body,
-  `[loan-facts] <key> checker=<ACCEPT|code> pass=<ACCEPT|code> at <token>`. `YO_BORROW_FACTS=dump`: the facts too,
+  `[loan-facts] <key> instance=<i|-> checker=<ACCEPT|code@token> then=<code@token> … pass=<ACCEPT|code@token:rule>
+  pass-then=<code@token:rule> … [skip=<reason>]`, and no line when both sides accept (§8.1). `YO_BORROW_FACTS=dump`: the facts too,
   as YIR's dump ([`LOWERED_IR`](LOWERED_IR.md) §6) followed by the pass's tables. `YO_DROP_TRACE=1` (codegen): one
   line per emitted drop and per temporary's end (§8.2). With no knob the pass does not run and costs nothing.
 - **Files.** `src/yir/`: `body.yo` (the tables `local`, `place`, `step` and the regions), `dump.yo`, `validate.yo`.
@@ -697,26 +698,27 @@ pass's verdict differs from the checker's. A verdict is ACCEPT or the first code
   never by hand. The body's evaluation ends at that error, so the pass has no verdict for it. At 54e6b7555f: 117 of
   the 820 rejecting files of `tests/origins/unsound/` (E0901 39, E0926 26, E0909 25, E0908 9, eight other codes 18).
   The rows of `corpus.tsv` were 13 when this was written and were not counted again.
-- `signature` (*2026-12-24, the adviser's ruling*): an owned code raised where no body is open (an impl member's
-  signature against its trait's, O7, which the pass does not own, §6.6). Decided by the knob's line
-  `[loan-facts] signature checker=<code> at <token>`, which the routing function prints when it is called with no
-  body open. An owned code with no `[loan-facts]` line at all is a raise site that was not routed, and fails the
-  job.
+- `signature` (*2026-12-24, the adviser's ruling*): an owned code raised by the check of an impl member's signature
+  against its trait's (O7), which the pass does not own (§6.6). Decided by the knob's line
+  `[loan-facts] signature checker=<code> at <token>`, which the check prints itself, inside a body too. The check of a
+  function's own result origin (`_result_origin_names_into`, E0912) prints it as well, and so does the routing
+  function when no body is open. An owned code with no `[loan-facts]` line at all is a raise site that was not routed,
+  and fails the job. A rejection in a compile-time execution has the line `[loan-facts] executed checker=<code> at
+  <token>`: none occurs today, and one fails the job until it has a ruling.
 - `cut-short` (*2026-12-24, the adviser's ruling*): a body recorded an owned code, and a rule the pass does not own
   then ended its evaluation, so the pass has no facts for it. Decided by the line's `skip=failed:<code>`. It does
   not block B2 and is never counted as agreement; B2 reports the number. Each `cut-short` file is a row by name,
   with its second code; a new one fails the job until it has its row. B4 waits until there is no `cut-short` row.
   The way there: under the knob, at a site of a rule the pass does not own that fires in a body which has already
   recorded an owned rejection, record that second rejection too and go on, so that the body reaches its end and the
-  pass has a verdict. Today that is three sites of E0909 (`reject_second_class_result_outliving`,
+  pass has a verdict. Done for the three sites of E0909 that needed it (`reject_second_class_result_outliving`,
   `_wall_value_slot_outside_container`, `note_second_class_binding`).
 
 A disagreement with no row fails the job, and so does a row whose verdicts now agree.
 
 **What is compared when a body breaks more than one owned rule** (*2026-12-24, the adviser's ruling*). The checker
 used to stop at its first rejection. Under the knob a body goes on, and the line lists every rejection the checker
-recorded, in its order, one entry for a code on a line: `checker=<first> pass=<code> at <token> instance=<..>
-then=<code>@<token> …`. The pass reports every rejection it finds in the body too, not its first alone. Two
+recorded, in its order, one entry for a code on a line: `checker=<code>@<token> then=<code>@<token> …`. The pass reports every rejection it finds in the body too, not its first alone. Two
 comparisons are made and both must hold.
 
 1. Entry by entry. An entry of one side agrees with an entry of the other that has the same code on the same line.
@@ -730,30 +732,50 @@ comparisons are made and both must hold.
 No row is closed because the pass's first verdict equals a later entry of the checker: that says nothing of the
 checker's first.
 
-**Measured 2026-12-24** (branch `v0294/ir-routing` at bccf586ab9, on develop 177afb9393; `YO_BORROW_FACTS=1 yo
+**Left-over entries, after the pairing of (1)** (*2026-12-24, the adviser's second ruling*).
+
+- **The same line.** A left-over entry on a line where another entry of its own side is paired needs no row: both
+  sides reject that line. The report lists each such line with both sides' codes. Each is read once; where a line
+  holds two separate violations, the fixture is split so that each has its own line. Such an entry may still be paired
+  by hand with a left-over entry of the other side in a `site` row (the pass reports a storage's end where the checker
+  reported the call).
+- **`follow-on`, another line.** A left-over entry that exists only because its side went on after an earlier
+  rejection. Evidence, run by the job: a twin of the file with the earlier violation repaired, `<name>.repaired.yo`,
+  which that side accepts. With no twin, or a twin that still has the entry, it is judged as (1) says: `precision` or
+  `pass-bug` for the checker's, `hole` or `pass-bug` for the pass's. A `follow-on` row with its twin is closed and does
+  not block B2. When both sides report the later line there is nothing left over and no row.
+- **A `precision` row is for the body**: the rustc twin accepts the whole program, so it covers every entry of the
+  checker in that body.
+- **The checker's first entry always has a pair or a row.** When the pass reports its line under another code of the
+  checker's, that is the `code` row of (2), with a written reason; on any other line it is an open row until judged.
+
+**Measured 2026-12-24** (branch `v0294/ir-routing` at 33a2f0ed6f, on develop 177afb9393; `YO_BORROW_FACTS=1 yo
 check`, one process a file, over the 695 files of `tests/origins/unsound/` whose `expect` is an owned code):
 
 | Outcome | Files |
 | --- | --- |
-| the expected code is recorded and evaluation reaches the end | 631 |
-| it is recorded, then the check fails with another code | 28 |
-| the compiler aborts | 0 |
-| it is raised outside every body (`signature`) | 36 |
+| the expected code is recorded and the check ends without an error | 636 |
+| it is recorded, then the check fails with another code | 23 |
+| it is raised by a check of a signature (`signature`) | 36 |
+| the compiler aborts, or an owned code has no line | 0 |
 
-So 631 of the 659 files whose rejection is in a body can be judged. The 28 were run one by one:
+The 23 are of two kinds:
 
-- **19 hold a second error of their own**, which the first one hid. 17 read through an `Rc` or a `Box` without its
-  `.*` (E0623); 2 bind the result of a call that borrows no argument (E0951: `p4-0-root-moved-while-call-result-lives`,
-  `try-ref-returned`). With only that second error corrected, all 19 record the expected code and reach the end.
-  The fixtures are to be corrected, not given rows: as they are, they would not compile if the checker missed the
-  bug they hold, so the sanitizer leg of `scripts/origins-unsound.sh` could not show it either.
-- **9 are `cut-short` by E0909**, a type rule that stays in the evaluator (§6.6): five through
-  `reject_second_class_result_outliving` (`async-ref-capture-local-returned`, `closure-holder-capture-returned-over-local`,
-  `closure-ref-capture-returned-over-local`, `p4-1-returned-over-local`, `p4-1-wrapped-in-returned-closure`), three
-  through `_wall_value_slot_outside_container` (`fn-value-`, `method-` and `qualified-method-store-widen-named-holder`),
-  one through `note_second_class_binding` (`static-future-origin`). By reading, each judges the value's type, its
-  origins and its scope, and nothing the recorded rejection left half-made. No program was run that shows the E0909
-  without the owned rejection.
+- **19 hold a second error of their own**, which the first one hid: 17 read through an `Rc` or a `Box` without its
+  `.*` (E0623), 2 bind the result of a call that borrows no argument (E0951). They are corrected on their own branch.
+  As they were, they would not compile if the checker missed the bug they hold, so the sanitizer leg of
+  `scripts/origins-unsound.sh` could not show it either.
+- **In 4 the caller of the rejected body fails** (`closure-holder-capture-returned-over-local`,
+  `closure-ref-capture-returned-over-local`, `p4-1-returned-over-local`, `p4-1-wrapped-in-returned-closure`): it
+  binds a value whose type borrows the rejected body's local, which is E0909, and it has no owned rejection of its
+  own. The rejected body reached its end and has its verdict. A later body that fails with a code the pass does not
+  own, because of the rejected body, is that body's skip. The report counts these files by name.
+
+With the three sites of E0909 going on, no row is `cut-short`. Before that there were 9.
+
+41 files have a `then=` entry, 44 entries in all: 35 with an owned code and 9 of E0909. 32 bodies hold more than one
+owned entry: in 21 the second is another code on the same line (E0923 where a spelled origin is widened, then E0911
+where the referent dies first), in 10 the same code on later lines, in one another code on the next line.
 
 A run of B2 checks one file a process. Checked together in one process, 11 of these files got another first code,
 with the knob and without it: a file's verdict depended on the files checked before it
@@ -839,7 +861,7 @@ freed memory; this lane did not repeat the sanitizer runs); every program of row
   program where a class is emptied while a dead member's view is read later, equalities lose the kill, and
   `a7`-shaped programs with a `&mut`-lent holder stay rejected: a loss of precision, not a reason to stop.
 - **Evaluation after a muted rejection** (§2) was untested; *measured 2026-12-24 over the rejecting fixtures
-  (§8.1): no abort, and 9 bodies cut short after the fixtures' own errors are corrected. `./src` and `./std`
+  (§8.1): no abort, and no body cut short by a rule the pass does not own once the three sites of E0909 go on. `./src` and `./std`
   compile, so no concrete body there is rejected and they say nothing about it.* The checker's code after a raise site was written
   knowing the body had ended; some of it may read state the rejection left half-made. A body that fails then is a
   skip, and too many skips make B2's gate say little. This is the main risk the review's corrections add.
