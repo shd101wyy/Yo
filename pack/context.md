@@ -178,9 +178,9 @@ export(main);
 Account :: struct(name : String, balance : i64);
 derive(Account, Clone); // String is Clone, not Copy
 
-balance_of :: (fn(a : &Account) -> i64)(a.balance); // reads
+balance_of :: (fn(a : &Account) -> i64)(a.balance);
 deposit :: (fn(a : &mut Account, amount : i64) -> unit)({
-  a.balance = (a.balance + amount); // writes the caller's value
+  a.balance = (a.balance + amount);
 });
 // Takes ownership; the pattern moves the field out.
 close :: (fn(a : Account) -> String)(
@@ -467,7 +467,7 @@ export(main);
 
 double_later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    io.await(yield_now(io)); // suspends this task; others run
+    io.await(yield_now(io));
     n * i32(2)
   })
 );
@@ -475,7 +475,7 @@ double_later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
 main :: (fn(io : Io) -> unit)({
   a := io.spawn(double_later(i32(1), io)); // a JoinHandle
   b := io.await(double_later(i32(5), io));
-  ra := match(a.await(), .Some(v) => v, .None => i32(0)); // .None: aborted
+  ra := match(a.await(), .Some(v) => v, .None => i32(0));
   assert((ra == i32(2)) && (b == i32(10)), "both tasks ran");
 });
 export(main);
@@ -496,7 +496,7 @@ export(main);
   then panics. Park one as `Option(type_of(c))`.
 - `yield` is in the body itself (E0941); no borrow of a local or by-value
   capture lives across it (E0942): consume with `for(xs, ..)`. A
-  recursive `gen` boxes its call (E0944), borrowing or not; no `io.await`.
+  recursive `gen` boxes its call (E0944); no `io.await`.
 - `R = &T` is lent for one resume: `w = yield(v)`. `accepts`/`yields`/
   `completes` in `ensures` run as asserts.
 

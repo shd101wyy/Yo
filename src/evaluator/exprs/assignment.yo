@@ -73,7 +73,7 @@ pragma(Pragma.AllowUnsafe);
   value_cell_new,
   shared_values
 } :: import("../../value.yo");
-{ t_unit } :: import("../../types/creators.yo");
+{ t_unit, resolve_struct_shell } :: import("../../types/creators.yo");
 { TypeValue, t_refine_inner, no_labels, t_reference, t_reference_with_origin, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
 { are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 {
@@ -1034,9 +1034,49 @@ _raw_store_unlabeled :: (fn(a : &AstExpr) -> AstExpr)(
     true => a.clone()
   )
 );
-/// The place the argument `a` lends is a number, a `bool` or a `unit`: no value
-/// that holds an `Allocator` or an `Io` fits in it, so nothing is stored there.
-_raw_store_is_primitive_place :: (
+/// Is `ty` a number, a `bool` or a `unit`, or a struct, a tuple, an array
+/// or a slice of them, by value? No value that holds an `Allocator` or an `Io` fits in one.
+_raw_store_is_plain_type :: (
+  fn(
+    ty : &TypeValue,
+    depth : usize,
+    // A type nested deeper than the walk goes may hold anything.
+    ensures(!r || (depth > usize(0)))
+  ) -> (r : bool)
+)({
+  if(depth == usize(0), {
+    return(false);
+  });
+  if(is_primitive_type(ty), {
+    return(true);
+  });
+  if(is_reference_struct_type(ty), {
+    return(false);
+  });
+  full := resolve_struct_shell(ty);
+  fields := match(
+    &full,
+    Rc(.Struct({ field_types : fs })) => Rc.clone(fs),
+    Rc(.Tuple({ field_types : fs })) => Rc.clone(fs),
+    Rc(.Array(element : e)) => {
+      return(recur(&e.*, depth - usize(1)));
+    },
+    Rc(.SliceT(e)) => {
+      return(recur(&e.*, depth - usize(1)));
+    },
+    _ => return(false)
+  );
+  (i : usize) = usize(0);
+  while(i < fields.len(), i = (i + usize(1)), {
+    if(!match(fields.get(i), .Some(f) => recur(&f, depth - usize(1)), .None => false), {
+      return(false);
+    });
+  });
+  fields.len() > usize(0)
+});
+/// The place the argument `a` lends can hold no `Allocator` and no `Io`
+/// (`_raw_store_is_plain_type`), so nothing is stored there.
+_raw_store_is_plain_place :: (
   fn(
     a : &AstExpr,
     ctx : &EvalContext,
@@ -1046,7 +1086,7 @@ _raw_store_is_primitive_place :: (
 )(
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(a))),
-    .Some(info) => is_primitive_type(&t_slot_pointee(&info.ty())),
+    .Some(info) => _raw_store_is_plain_type(&t_slot_pointee(&info.ty()), usize(16)),
     .None => false
   )
 );
@@ -1101,7 +1141,7 @@ require_raw_ptr_arguments_outlive_written_places :: (
   (di : usize) = usize(0);
   while(di < args.len(), {
     da := _raw_store_unlabeled(&args(di));
-    if(match(param_is_ref.get(di).copied(), .Some(b) => b, .None => false) && (!_raw_store_is_primitive_place(&da, ctx) && !_raw_store_is_temporary(&da, env, ctx)), {
+    if(match(param_is_ref.get(di).copied(), .Some(b) => b, .None => false) && (!_raw_store_is_plain_place(&da, ctx) && !_raw_store_is_temporary(&da, env, ctx)), {
       dest_at.push(di);
       dest_opts.push(_raw_store_place_options(&da, env, ctx));
       dest_text.push(ast_expr_to_string(&ast_expr_strip_borrow_marker(&da)));

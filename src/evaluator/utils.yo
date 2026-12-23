@@ -54,6 +54,9 @@ pragma(Pragma.AllowUnsafe);
   BF_ADDRESS_OF,
   is_mut_binding,
   ast_rewritten_node,
+  ast_expr_strip_unsafe,
+  ast_transparent_node,
+  transparent_operand_id,
   for_desugar_site_of,
   value_tail_mode,
   projection_tail_mode,
@@ -8630,12 +8633,14 @@ local_borrow_joins_truncate :: (fn(mark : LocalBorrowMark) -> unit)({
 });
 /// Before a `.` access evaluates its receiver `recv`: `recv` is a prefix of
 /// the place the access names.
-local_borrow_mark_receiver :: (fn(recv : &AstExpr) -> unit)(
+local_borrow_mark_receiver :: (fn(written : &AstExpr) -> unit)({
+  operand := ast_expr_strip_unsafe(written);
+  recv := &operand;
   if(local_borrows_active() && (ast_expr_is_atom(recv) || ast_expr_is_fn_call_of(recv, BF_DOT, Option(usize).Some(usize(2)))), {
     g_lb_receiver_id = ast_expr_id(recv);
     g_lb_receiver_armed = true;
-  })
-);
+  });
+});
 /// After the receiver was evaluated.
 local_borrow_clear_receiver :: (fn() -> unit)({
   g_lb_receiver_armed = false;
@@ -8655,7 +8660,7 @@ local_borrow_take_receiver :: (fn(e : &AstExpr) -> bool)({
 /// Before evaluating `e`, a generic call's argument whose parameter is an
 /// unbound type binder (`g_binder_read_id`).
 binder_read_mark :: (fn(e : &AstExpr) -> unit)({
-  g_binder_read_id = ast_expr_id(e);
+  g_binder_read_id = ast_expr_id(&ast_expr_strip_unsafe(e));
   g_binder_read_armed = true;
 });
 binder_read_clear :: (fn() -> unit)({
@@ -8776,13 +8781,15 @@ chain_ref_leaf_forget_node :: (fn(id : ExprId) -> unit)({
 /// `a := s.r` copies the `&T`, as `(a : &T) = s.r` does), so the caller
 /// registers it as a reference-reading leaf (`chain_ref_leaf_register_node`)
 /// for its evaluation. A field of any other type reads as before.
-field_read_binds_reference :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
+field_read_binds_reference :: (fn(written : &AstExpr, ctx : &EvalContext) -> bool)({
+  operand := ast_expr_strip_unsafe(written);
+  e := &operand;
   ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) && !_is_deref_place(e) && deref_rule_applies(ast_expr_token(e), ctx) && match(
     e,
     Rc(.FnCall(_, _, Rc(f_args), _, _)) => match(f_args.get(usize(1)).cloned(), .Some(lbl) => (ast_expr_is_atom(&lbl) && !is_reference_deref_site(ast_expr_token(&lbl))), .None => false),
     Rc(.Atom(_, _)) => false
   )
-);
+});
 /// The leaf at `tok` (`chain_ref_leaf_register`) or the node `id`
 /// (`chain_ref_leaf_register_node`) reads as a reference.
 chain_ref_leaf_at :: (fn(tok : &Token, id : ExprId) -> bool)(
@@ -8791,9 +8798,11 @@ chain_ref_leaf_at :: (fn(tok : &Token, id : ExprId) -> bool)(
   )
 );
 /// `e` is a `begin`, `cond` or `match`: a node a result chain passes through.
-is_result_chain_node :: (fn(e : &AstExpr) -> bool)(
+is_result_chain_node :: (fn(written : &AstExpr) -> bool)({
+  operand := ast_expr_strip_unsafe(written);
+  e := &operand;
   ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None)
-);
+});
 /// R-TAIL (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7 P2, VERDICTS-41
 /// Q1): the leaves of the result chain of `rhs` — the tail of a `begin`, each
 /// arm value of a `cond`/`match`, recursively — when EVERY leaf is certainly
@@ -8803,7 +8812,9 @@ is_result_chain_node :: (fn(e : &AstExpr) -> bool)(
 /// `.None` for any other chain, which keeps today's value reading: a leaf
 /// whose callee is not yet known (a method) is a value here, the mixed chain
 /// of Q1 item 2.
-ref_chain_leaves_of :: (fn(rhs : &AstExpr, env : &Environment, atoms_ok : bool) -> Option(ArrayList(AstExpr)))({
+ref_chain_leaves_of :: (fn(written : &AstExpr, env : &Environment, atoms_ok : bool) -> Option(ArrayList(AstExpr)))({
+  operand := ast_expr_strip_unsafe(written);
+  rhs := &operand;
   out := ArrayList(AstExpr).new();
   // An untyped tuple literal's component that is a reference binding reads
   // as the reference (VERDICTS-23 R1: `(y, i32(1))` is a `(&i32, i32)`).
@@ -8840,7 +8851,10 @@ ref_chain_leaves_of :: (fn(rhs : &AstExpr, env : &Environment, atoms_ok : bool) 
   });
   Option(ArrayList(AstExpr)).None
 });
-_ref_chain_collect :: (fn(e : &AstExpr, env : &Environment, out : &mut ArrayList(AstExpr), atoms_ok : bool) -> bool)({
+_ref_chain_collect :: (fn(written : &AstExpr, env : &Environment, out : &mut ArrayList(AstExpr), atoms_ok : bool) -> bool)({
+  // A wrapped leaf (`cond(c => unsafe(f(x)), …)`) is the leaf it wraps.
+  operand := ast_expr_strip_unsafe(written);
+  e := &operand;
   cond(
     (ast_expr_is_fn_call_of(e, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1)))) => {
       out.push(e.clone());
@@ -9125,9 +9139,10 @@ reference_binding_read_type :: (fn(v : &Variable) -> TypeValue)(
 );
 /// Before evaluating `e` where a bare reference (a binding, or a field read
 /// of a reference field, N1e-2) is not a whole-value read
-/// (`g_deref_exempt_id`).
+/// (`g_deref_exempt_id`). The mark goes to the node that reads the name:
+/// a wrap's operand (`unsafe(r)`), here and in `binder_read_mark`.
 deref_exempt_mark :: (fn(e : &AstExpr) -> unit)({
-  g_deref_exempt_id = ast_expr_id(e);
+  g_deref_exempt_id = ast_expr_id(&ast_expr_strip_unsafe(e));
   g_deref_exempt_armed = true;
 });
 /// The ids of field reads whose field is a reference (decision 43 step 2,
@@ -10405,8 +10420,7 @@ is_projection_result_value :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
     // check's binding never reaches here with such a value: the exit
     // standing for it is lowered first (`lower_unreached_contract_exit`).
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(cf_info) => has_any_control_flow(cf_info.control_flow()), .None => false) => true,
-    // A block yields its last statement; `unsafe(&p.*)` yields the place it
-    // wraps (VERDICTS-112).
+    // A block yields its last statement, a wrap (`unsafe(e)`) its operand.
     (ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1)))) => match(
       e,
       Rc(.FnCall(_, _, Rc(pr_args), _, _)) => match(pr_args.last().cloned(), .Some(t) => is_projection_result_value(&t, ctx), .None => false),
@@ -11423,6 +11437,8 @@ projection_call_mode_of :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(bool)
     e,
     Rc(.FnCall(_, _, _, pc_infix, _)) => cond(
       pc_infix.* => Option(bool).None,
+      // `unsafe(f(x))` is the call it wraps.
+      transparent_operand_id(ast_expr_id(e)).is_some() => projection_call_mode_of(&ast_transparent_node(e), ctx),
       // `unsize(&a)` / `unsize(&mut a)` (decision 49) projects `a`'s place.
       unsize_reference_mode(ast_expr_id(e)).is_some() => unsize_reference_mode(ast_expr_id(e)),
       // A coroutine's `yield` at a reference resume type projects the next
@@ -11486,7 +11502,9 @@ settle_literal_component :: (
 /// method, `xs.index(i)` on `ArrayList(T)`), whose `.` callee node carries
 /// no function type, the method type that dispatch records under the call's
 /// id (`record_method_callee_type`).
-projection_call_callee_type :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(TypeValue))(
+projection_call_callee_type :: (fn(written : &AstExpr, ctx : &EvalContext) -> Option(TypeValue))({
+  operand := ast_transparent_node(written);
+  e := &operand;
   match(
     e,
     Rc(.FnCall(_, pt_callee, _, _, _)) => match(
@@ -11498,7 +11516,7 @@ projection_call_callee_type :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(T
     ),
     Rc(.Atom(_, _)) => Option(TypeValue).None
   )
-);
+});
 /// The call type of a closure-typed callee whose trait returns a reference
 /// (`Fn(...) -> &T`); `.None` otherwise, so every other call keeps its path.
 _fn_trait_projection_type :: (fn(ty : &TypeValue) -> Option(TypeValue))(
@@ -11654,7 +11672,9 @@ _strip_lend :: (fn(e : &AstExpr) -> AstExpr)(
 /// arguments are roots — O3's substitution at the call, which leaves the
 /// other arguments unfrozen.
 
-projection_call_root_args :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(ProjectionRootArg))({
+projection_call_root_args :: (fn(written : &AstExpr, ctx : &EvalContext) -> ArrayList(ProjectionRootArg))({
+  operand := ast_transparent_node(written);
+  call := &operand;
   match(unsize_reference_mode(ast_expr_id(call)), .Some(ur_mut) => return(unsize_root_args(call, ur_mut)), .None => ());
   out := ArrayList(ProjectionRootArg).new();
   // A coroutine's `yield` borrows the next resume's argument, which no
