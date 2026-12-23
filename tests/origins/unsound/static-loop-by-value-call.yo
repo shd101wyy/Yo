@@ -1,0 +1,30 @@
+// expect: E0923
+// The call takes `z` as a static value, and gets the borrow of `xs` at the second iteration.
+T :: struct(n : i32, m : i32);
+g0 := T(n : i32(7), m : i32(4));
+_see :: (fn(t : &T) -> unit)(
+  if(t.n != i32(7), {
+    __yo_panic("x");
+  })
+);
+keepv :: (fn(s : Option(&(T, static)), h : &mut Option(&(T, static))) -> unit)({
+  h.* = s;
+});
+_run :: (fn(g : &(T, static)) -> unit)({
+  (mut(h) : Option(&(T, static))) = .None;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    if(xs.m != i32(0), {
+      _see(g);
+    });
+    (mut(i) : i32) = i32(0);
+    (mut(z) : Option(&T)) = .Some(g);
+    while(i < i32(2), i = (i + i32(1)), {
+      keepv(z, &mut h);
+      z = .Some(&xs);
+    });
+  };
+  match(h, .Some(v) => _see(v), .None => __yo_panic("none"));
+});
+main :: (fn() -> unit)(_run(&g0));
+export(main);

@@ -258,6 +258,9 @@ derive(BorrowMatchSourceDecl, Clone);
 (g_local_borrow_joins : RefCell(ArrayList(LocalBorrowInfo))) = RefCell(ArrayList(LocalBorrowInfo)).new(ArrayList(LocalBorrowInfo).new());
 /// Cluster 4's flow state (`local_borrow_flow_region_begin`, `local_borrow_loop_begin`).
 (mut(g_lb_flow_seq) : usize) = usize(0);
+/// How many `static` checks (VERDICTS-74 rule 2) are walking a value: a holder
+/// they read is judged again at the loop's end (`LbLoopRead.is_static`).
+(mut(g_static_walks) : usize) = usize(0);
 (mut(g_lb_flow_exits) : usize) = usize(0);
 (g_lb_flow_regions : RefCell(ArrayList(usize))) = RefCell(ArrayList(usize)).new(ArrayList(usize).new());
 /// The last token of each function body being evaluated, innermost last
@@ -16456,6 +16459,11 @@ _svr_unlabeled :: (fn(arg : &AstExpr) -> AstExpr)(
   )
 );
 _static_value_roots :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace)) -> unit)({
+  g_static_walks = (g_static_walks + usize(1));
+  _static_value_roots_into(e, env, ctx, out);
+  g_static_walks = (g_static_walks - usize(1));
+});
+_static_value_roots_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace), ensures(out.len() >= old(out.len()))) -> unit)({
   // Rule 3: a read of a place whose type spells only `static` holds no
   // place, whatever place it is read through.
   if(_static_place_read(e, ctx) || _static_parameter_part(e, env, ctx), {
@@ -16463,7 +16471,7 @@ _static_value_roots :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext,
   });
   // An element read `l(i)` holds what `l` holds.
   if(_is_subscript_place(e, ctx), {
-    match(e, Rc(.FnCall(_, sub_callee, _, _, _)) => _static_value_roots(&sub_callee.*, env, ctx, out), Rc(.Atom(_, _)) => ());
+    match(e, Rc(.FnCall(_, sub_callee, _, _, _)) => _static_value_roots_into(&sub_callee.*, env, ctx, out), Rc(.Atom(_, _)) => ());
     return(());
   });
   // A lowered call (`try`, a shape form) holds what the code it lowers to
@@ -16473,7 +16481,7 @@ _static_value_roots :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext,
     lookup_lowering(ast_expr_id(e)),
     .Some(svr_lowered) => {
       if(_origin_lowering_enter(e), {
-        _static_value_roots(&svr_lowered, env, ctx, out);
+        _static_value_roots_into(&svr_lowered, env, ctx, out);
         _origin_lowering_leave();
       }, {
         _origin_push(_origin_lost_entry(e), out);
@@ -16514,7 +16522,7 @@ _static_value_roots :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext,
               match(
                 expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&svr_ca)),
                 .Some(svr_cari) => if(type_carries_origin(&svr_cari.ty()) || type_spells_checked_static(&svr_cari.ty()), {
-                  _static_value_roots(&svr_ca, env, ctx, out);
+                  _static_value_roots_into(&svr_ca, env, ctx, out);
                 }),
                 .None => ()
               );
@@ -16540,13 +16548,13 @@ _static_value_roots :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext,
                 // checked position is itself a constructed static holder
                 // whose payload must be walked too (a `H(r : &b)` field).
                 .Some(svr_ari) => if(type_carries_origin(&svr_ari.ty()) || type_spells_checked_static(&svr_ari.ty()), {
-                  _static_value_roots(&svr_a, env, ctx, out);
+                  _static_value_roots_into(&svr_a, env, ctx, out);
                 }),
                 // A lend argument carries no ExprInfo of its own (the
                 // comptime trial evaluates the call, not the arg nodes);
                 // a syntactic lend borrows a place, so walk it.
                 .None => if(ast_expr_is_fn_call_of(&svr_a, BF_ADDRESS_OF, .Some(usize(1))) || ast_expr_is_fn_call_of(&svr_a, BK_BORROW_MUT, .Some(usize(1))), {
-                  _static_value_roots(&svr_a, env, ctx, out);
+                  _static_value_roots_into(&svr_a, env, ctx, out);
                 })
               );
             },
@@ -16873,7 +16881,7 @@ _static_part_differs :: (fn(slot : &TypeValue, ty : &TypeValue, ensures(match(sl
 /// by what it was given. `own_slot`: the value is read out of `v`'s own slot,
 /// not out of what a reference `v` refers to.
 _variable_part_offense :: (
-  fn(v : &Variable, own_slot : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(what) => ((what.* == v.*.*.name) || !v.*.*.is_parameter()), .None => true))) -> (r : Option(String))
+  fn(v : &Variable, own_slot : bool, at : &Token, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(what) => ((what.* == v.*.*.name) || !v.*.*.is_parameter()), .None => true))) -> (r : Option(String))
 )({
   if(v.*.*.is_parameter(), {
     slot := _pos_unslot(&match(_param_declared_slot(v, env, ctx), .Some(ds) => ds, .None => variable_slot_type(v)));
@@ -16889,18 +16897,19 @@ _variable_part_offense :: (
   if(named.is_some(), {
     return(named);
   });
+  _lb_loop_note_read(&v.*.*.name, &v.*.*.token, at);
   match(_static_offending_root(&variable_holder_roots(v), &String.new(), env, ctx), .Some(off) => Option(String).Some(off.place.text.clone()), .None => Option(String).None)
 });
 /// `_variable_part_offense` of the first of `places` that has one. A hidden
 /// temporary or a lost place is one: this walk cannot read what it holds.
 _places_part_offense :: (
-  fn(places : &ArrayList(OriginRootPlace), env : &Environment, ctx : &EvalContext, ensures((places.len() > usize(0)) || r.is_none())) -> (r : Option(String))
+  fn(places : &ArrayList(OriginRootPlace), at : &Token, env : &Environment, ctx : &EvalContext, ensures((places.len() > usize(0)) || r.is_none())) -> (r : Option(String))
 )({
   (i : usize) = usize(0);
   while(i < places.len(), i = (i + usize(1)), {
     off := match(
       get_variables_from_env(env, places(i).place.root_name.clone()).last().cloned(),
-      .Some(v) => _variable_part_offense(&v, places(i).place.own_storage, env, ctx),
+      .Some(v) => _variable_part_offense(&v, places(i).place.own_storage, at, env, ctx),
       .None => Option(String).Some(places(i).place.text.clone())
     );
     if(off.is_some(), {
@@ -16952,7 +16961,7 @@ _lent_part_offense :: (
       get_variables_from_env(env, ast_expr_token(n).*.value.*.clone()).last().cloned(),
       .Some(v) => {
         if(v.*.is_parameter() || !variable_is_reference_binding(&v), {
-          return(_variable_part_offense(&v, false, env, ctx));
+          return(_variable_part_offense(&v, false, &ast_expr_token(n), env, ctx));
         });
         referents := match(
           _ref_payload_held_of(n, env),
@@ -16964,7 +16973,7 @@ _lent_part_offense :: (
           }
         );
         if(referents.len() > usize(0), {
-          return(_places_part_offense(&referents, env, ctx));
+          return(_places_part_offense(&referents, &ast_expr_token(n), env, ctx));
         });
       },
       .None => ()
@@ -16991,6 +17000,14 @@ _lent_part_offense :: (
 _static_part_offense :: (
   fn(slot : &TypeValue, value : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(match(slot, Rc(.Reference(_, _, o)) => (!is_static_origin(&o.*) || r.is_none()), _ => true))) -> (r : Option(String))
 )({
+  g_static_walks = (g_static_walks + usize(1));
+  off := _static_part_offense_of(slot, value, env, ctx);
+  g_static_walks = (g_static_walks - usize(1));
+  off
+});
+_static_part_offense_of :: (
+  fn(slot : &TypeValue, value : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(match(slot, Rc(.Reference(_, _, o)) => (!is_static_origin(&o.*) || r.is_none()), _ => true))) -> (r : Option(String))
+)({
   bare := _pos_unslot(slot);
   mixed := (!t_slot_is_borrow(&bare) && (type_carries_origin(&bare) && _spells_static_part(&bare, true, u32(0))));
   if(!(mixed || _spells_static_part(&bare, false, u32(0))), {
@@ -17010,9 +17027,9 @@ _static_part_offense :: (
         Rc(.Reference(_, _, o)) => if(
           is_static_origin(&o.*),
           match(_static_offending_root(&held, &String.new(), env, ctx), .Some(off) => Option(String).Some(off.place.text.clone()), .None => Option(String).None),
-          _places_part_offense(&held, env, ctx)
+          _places_part_offense(&held, &ast_expr_token(&place), env, ctx)
         ),
-        _ => _places_part_offense(&held, env, ctx)
+        _ => _places_part_offense(&held, &ast_expr_token(&place), env, ctx)
       )
     );
   });
@@ -17066,7 +17083,7 @@ _static_part_offense :: (
     });
     match(_static_offending_root(&held, &String.new(), env, ctx), .Some(off) => return(Option(String).Some(off.place.text.clone())), .None => ());
   });
-  if(_spells_static_part(&bare, false, u32(0)), _places_part_offense(&held, env, ctx), Option(String).None)
+  if(_spells_static_part(&bare, false, u32(0)), _places_part_offense(&held, &ast_expr_token(&place), env, ctx), Option(String).None)
 });
 /// `_static_part_offense` as the E0923 of the place `holder`.
 static_part_check :: (
@@ -17126,7 +17143,9 @@ static_member_check :: (
 /// through) what that reference holds.
 _static_lend_offense :: (fn(operand : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(String))({
   sl_roots := ArrayList(OriginRootPlace).new();
+  g_static_walks = (g_static_walks + usize(1));
   _origin_push_lend(operand, false, env, ctx, &mut sl_roots);
+  g_static_walks = (g_static_walks - usize(1));
   match(_static_offending_root(&sl_roots, &String.new(), env, ctx), .Some(sl_off) => Option(String).Some(sl_off.place.text.clone()), .None => Option(String).None)
 });
 /// The E0923 of the static subset check (VERDICTS-74 rule 2): a holder, a
@@ -18171,8 +18190,9 @@ LbLoopAccess :: struct(place : LocalBorrowPlace, kind : u8, tok : Token);
 derive(LbLoopAccess, Clone);
 /// A holder read while a runtime loop evaluates: an origin computation
 /// (`_holder_roots_into`) read what the holder `name`, declared at `decl`,
-/// holds, at the token `at`.
-LbLoopRead :: struct(name : String, decl : Token, at : Token);
+/// holds, at the token `at`. `is_static`: a `static` check read it, and found
+/// what it held then static; `seq` is the flow sequence at the read.
+LbLoopRead :: struct(name : String, decl : Token, at : Token, (is_static : bool) ?= false, (seq : usize) ?= usize(0));
 derive(LbLoopRead, Clone);
 /// A sink a runtime loop's evaluation passed: the holder `name`, declared at
 /// `decl`, took what `value` holds (a `:=` binding, an `=` join, a place
@@ -18204,7 +18224,7 @@ _lb_loop_note_access :: (fn(place : &LocalBorrowPlace, kind : &LocalBorrowAccess
 /// `at` took what the holder held there (`local_borrow_loop_end`).
 _lb_loop_note_read :: (fn(name : &String, decl : &Token, at : &Token) -> unit)({
   if(g_lb_loops.with(_c_len_lb_loops) > usize(0), {
-    rec := LbLoopRead(name : name.clone(), decl : Rc.clone(decl.*), at : Rc.clone(at.*));
+    rec := LbLoopRead(name : name.clone(), decl : Rc.clone(decl.*), at : Rc.clone(at.*), is_static : (g_static_walks > usize(0)), seq : g_lb_flow_seq);
     g_lb_loop_reads.with_mut({ rec }(xs) => xs.push(rec));
   });
 });
@@ -18410,7 +18430,10 @@ _lb_in_loop :: (fn(tok : &Token, first : &Token, last : &Token, ensures(!r || (t
 /// `decl`, took at `at` what the holder `src_name` (declared at `src_decl`)
 /// held. `end` is the end of the holder's live range when its sink knew it;
 /// `outside`: the holder is declared before the loop.
-LbLoopCopy :: struct(name : String, decl : Token, src_name : String, src_decl : Token, at : Token, end : Option(Token), outside : bool);
+///
+/// `static_seq`: the copy is a `static` check's read, made at that flow sequence:
+/// the holder's later entries reach it, and each must be static.
+LbLoopCopy :: struct(name : String, decl : Token, src_name : String, src_decl : Token, at : Token, end : Option(Token), outside : bool, (static_seq : Option(usize)) ?= Option(usize).None);
 derive(LbLoopCopy, Clone);
 /// The back edge into a copy (issues/fixed/2026-12-21-a-holder-copied-at-a-loop-head-misses-the-loan-its-source-takes-on-the-back-edge.md).
 /// The evaluator walks a loop's body once, so a holder that took what the
@@ -18426,12 +18449,19 @@ derive(LbLoopCopy, Clone);
 /// `_lb_live_via_back_edge`, a body local from the copy to the end of its
 /// live range).
 _lb_loop_check_copies :: (
-  fn(entries : &ArrayList(LocalBorrowInfo), reads : &ArrayList(LbLoopRead), sinks : &ArrayList(LbLoopSink), accesses : &ArrayList(LbLoopAccess), loop_first : &Token, loop_last : &Token, head : &ArrayList(AstExpr), stmts : &ArrayList(AstExpr), loop_tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError)
+  fn(entries : &ArrayList(LocalBorrowInfo), reads : &ArrayList(LbLoopRead), sinks : &ArrayList(LbLoopSink), accesses : &ArrayList(LbLoopAccess), loop_first : &Token, loop_last : &Token, head : &ArrayList(AstExpr), stmts : &ArrayList(AstExpr), loop_tok : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
-  if((entries.len() == usize(0)) || (sinks.len() == usize(0)), {
+  if(entries.len() == usize(0), {
     return(.Ok(()));
   });
   copies := ArrayList(LbLoopCopy).new();
+  (ki : usize) = usize(0);
+  while(ki < reads.len(), ki = (ki + usize(1)), {
+    r := reads(ki).clone();
+    if(r.is_static && _lb_in_loop(&r.at, loop_first, loop_last), {
+      copies.push(LbLoopCopy(name : String.new(), decl : Rc.clone(r.at), src_name : r.name.clone(), src_decl : Rc.clone(r.decl), at : Rc.clone(r.at), end : Option(Token).None, outside : false, static_seq : Option(usize).Some(r.seq)));
+    });
+  });
   (si : usize) = usize(0);
   while(si < sinks.len(), si = (si + usize(1)), {
     sk := sinks(si).clone();
@@ -18480,7 +18510,8 @@ _lb_loop_check_copies :: (
       (ci : usize) = usize(0);
       while(ci < copies.len(), ci = (ci + usize(1)), {
         c := copies(ci).clone();
-        if(_lb_same_decl(&c.src_name, &c.src_decl, &e.name, &e.decl) && _lb_tok_after(&gen_tok, &c.at), {
+        later := match(c.static_seq, .Some(seq) => (e.gen_seq >= seq), .None => _lb_tok_after(&gen_tok, &c.at));
+        if(_lb_same_decl(&c.src_name, &c.src_decl, &e.name, &e.decl) && later, {
           taken(ci) = true;
           work.push(ci);
         });
@@ -18488,7 +18519,7 @@ _lb_loop_check_copies :: (
       (wi : usize) = usize(0);
       while(wi < work.len(), wi = (wi + usize(1)), {
         c := copies(work(wi)).clone();
-        try(_lb_loop_judge_copy(&e, &gen_tok, &c, accesses, loop_first, loop_last, head, stmts, ctx));
+        if(c.static_seq.is_some(), try(_lb_loop_judge_static(&e, &gen_tok, &c, env, ctx)), try(_lb_loop_judge_copy(&e, &gen_tok, &c, accesses, loop_first, loop_last, head, stmts, ctx)));
         (cj : usize) = usize(0);
         while(cj < copies.len(), cj = (cj + usize(1)), {
           c2 := copies(cj).clone();
@@ -18501,6 +18532,40 @@ _lb_loop_check_copies :: (
     });
   });
   .Ok(())
+});
+/// The `static` check's read `c` finds the loop's entry `e` (stored at
+/// `gen_tok`) from the second iteration on: E0923 where `e` holds a place that is
+/// not static.
+_lb_loop_judge_static :: (
+  fn(e : &LocalBorrowInfo, gen_tok : &Token, c : &LbLoopCopy, env : &Environment, ctx : &EvalContext, ensures(r.is_ok() || (e.places.len() > usize(0)))) -> (r : Result(unit, AnyError))
+)({
+  roots := ArrayList(OriginRootPlace).new();
+  (pi : usize) = usize(0);
+  while(pi < e.places.len(), pi = (pi + usize(1)), {
+    roots.push(OriginRootPlace(place : e.places(pi).clone(), is_mut : e.is_mut));
+  });
+  match(
+    _static_offending_root(&roots, &String.new(), env, ctx),
+    .Some(off) => {
+      what := off.place.text.clone();
+      entries := ArrayList(TokenAndError).new();
+      entries.push(
+        TokenAndError(
+          token : Rc.clone(c.at),
+          error_message : `Cannot keep what \`${c.src_name}\` holds as a \`static\` value here: from the loop's second iteration on it includes the borrow of \`${what}\` that the body stores into \`${e.name}\`, and a type over the empty origin \`static\` holds only values that borrow no place.`
+        )
+      );
+      entries.push(TokenAndError(token : Rc.clone(gen_tok.*), error_message : `\`${e.name}\` stores the borrow of \`${what}\` here, and the loop's back edge carries it to the next iteration:`));
+      raise_flow_violation(
+        with_code(
+          format_error_messages_with_help(&entries, Option(String).Some(`declare \`${e.name}\` over \`static\`, so that it takes only static values, or give it a static value again before the end of the body`)),
+          E_ORIGIN_MISMATCH
+        ),
+        ctx
+      )
+    },
+    .None => .Ok(())
+  )
 });
 /// One copy `c` holding the loop's entry `e` (stored at `gen_tok`): each
 /// access the loop made that conflicts with `e`'s places where `c` is live is
@@ -18570,7 +18635,7 @@ _lb_raise_copy_conflict :: (
 ///
 /// `check` is false for a loop that is not a runtime loop (unrolled at compile
 /// time, or never entered): its record is dropped unjudged.
-local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayList(AstExpr), body : &AstExpr, ctx : &EvalContext, (check : bool) ?= true) -> Result(unit, AnyError))({
+local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayList(AstExpr), body : &AstExpr, env : &Environment, ctx : &EvalContext, (check : bool) ?= true) -> Result(unit, AnyError))({
   rec := match(
     g_lb_loops.with(xs => xs.get(depth).cloned()),
     .Some(r) => r,
@@ -18643,7 +18708,7 @@ local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayL
     });
     _lb_loop_logs_truncate(rec.read_start, rec.sink_start);
   });
-  try(_lb_loop_check_copies(&entries, &reads, &sinks, &accesses, &loop_first, &loop_last, head, &stmts, &loop_tok, ctx));
+  try(_lb_loop_check_copies(&entries, &reads, &sinks, &accesses, &loop_first, &loop_last, head, &stmts, &loop_tok, env, ctx));
   (ei : usize) = usize(0);
   while(ei < entries.len(), {
     e := entries(ei).clone();

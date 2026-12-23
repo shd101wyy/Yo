@@ -2,7 +2,9 @@
 
 **Severity:** S1: safe code that `yo check` accepts reads a dead local (stack-use-after-scope).
 
-**Found:** 2026-12-23, by lane `array-origins`, while judging copies of a static reference. v0.2.92 accepts it, and so does the tree.
+**Found:** 2026-12-23, by lane `array-origins`, while judging copies of a static reference. v0.2.92 accepts it.
+
+**Fixed:** 2026-12-23.
 
 ## Reproducer
 
@@ -33,13 +35,15 @@ READ of size 8
 
 A by-value call, `keepv(z, &mut h)` with `s : Option(&(T, static))`, and a list, `h = .Some(z(usize(0))); z.push(&xs);`, are accepted too, and the list form also reads the dead local under ASan. The same assignment after an `if` that stores `&xs` is E0923, so only the back edge is missed.
 
-## Root cause (read, not traced)
+## Root cause
 
 `_static_offending_root` (`src/evaluator/utils.yo`) judges `h = z` by what `z` was given up to that point of the text. The loop's end judges the copies made in the body again (`_lb_loop_check_copies`), but only against lifetimes. `h` is declared over `static`, so it is no holder there, and nothing asks the `static` question again.
 
 ## Fix
 
-Record each `static` check that a loop body passes as a sink (`LbLoopSink`), and repeat it at the loop's end with what the body gave the holder after it.
+A `static` check marks the holders it reads in the loop's read log (`LbLoopRead.is_static`). At the loop's end `_lb_loop_check_copies` treats such a read as one more copy: each entry that the body gave the holder after the read, or gave a holder it was copied from, must be static too (`_lb_loop_judge_static`), else E0923 at the read. The order is the order of evaluation, since a loop's step runs after the body and stands before it in the text.
+
+Rows: `tests/origins/unsound/static-loop-*.yo`.
 
 ## Related
 
