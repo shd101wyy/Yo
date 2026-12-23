@@ -49,7 +49,9 @@
   RegionKind,
   AccessKind,
   Access,
-  stmt_accesses
+  stmt_accesses,
+  LocalRole,
+  local_role
 }
 :: import("../../yir/body.yo");
 { Bits, Graph } :: import("../../yir/graph.yo");
@@ -349,7 +351,8 @@ _NONE :: u32(4294967295);
 /// Per place: `nf`, the length of its normal form (§5.3: the path up to and
 /// with its first `index` step, and without its first `deref-own` or
 /// `deref-raw` step and what follows); `raw`, its path goes through a raw
-/// pointer.
+/// pointer. Per step of `Body.steps`: `union_step`, it is a field of a
+/// union.
 ///
 /// Per loan, of its whole path: `through_ref`, it crosses a `deref-ref`;
 /// `shared_first`, the first one it crosses is a `&`; `shared_cell`, it
@@ -375,6 +378,7 @@ _Tables :: struct(
   bounds : ArrayList(ArrayList(VarId)),
   nf : ArrayList(u32),
   raw : Bits,
+  union_step : Bits,
   through_ref : Bits,
   shared_first : Bits,
   shared_cell : Bits,
@@ -456,6 +460,12 @@ _misfit :: (
     equality := facts.equalities(i);
     if((usize(equality.stmt) >= n) || (usize(equality.a) >= vars) || (usize(equality.b) >= vars), {
       return(.Some(`equality ${i} names a statement or a variable the body does not have`));
+    });
+  });
+  i = usize(0);
+  while(i < facts.union_steps.len(), i = (i + usize(1)), {
+    if(usize(facts.union_steps(i)) >= body.steps.len(), {
+      return(.Some(`union step ${i} is step ${facts.union_steps(i)} of ${body.steps.len()}`));
     });
   });
   i = usize(0);
@@ -661,6 +671,11 @@ _tables :: (
     });
     nf.push(cut);
   });
+  mut(union_step) := Bits.new(body.steps.len());
+  i = usize(0);
+  while(i < facts.union_steps.len(), i = (i + usize(1)), {
+    union_step.set(usize(facts.union_steps(i)));
+  });
   // The loans.
   mut(through_ref) := Bits.new(loan_count);
   mut(shared_first) := Bits.new(loan_count);
@@ -769,6 +784,7 @@ _tables :: (
     bounds : bounds,
     nf : nf,
     raw : raw,
+    union_step : union_step,
     through_ref : through_ref,
     shared_first : shared_first,
     shared_cell : shared_cell,
@@ -846,7 +862,10 @@ _live_loans :: (fn(t : &_Tables, held : &Held, classes : &ArrayList(u32), ensure
 /// (§5.3). When the loan's place is a prefix of the access's: always. When
 /// the access's is a proper prefix of the loan's, with `rest` the loan's
 /// steps after it: a storage access overlaps unless `rest` has a
-/// `deref-ref`, and a deep one unless `rest` has a `deref-ref(&)`.
+/// `deref-ref`, and a deep one unless `rest` has a `deref-ref(&)`. Two
+/// paths that part at two fields of one union overlap as well: the access
+/// is judged as an access of the union, with `rest` the loan's steps after
+/// the union.
 _overlaps :: (
   fn(
     body : &Body,
@@ -866,13 +885,21 @@ _overlaps :: (
   a := t.nf(usize(access));
   b := t.nf(usize(loan));
   common := if(a < b, a, b);
+  // Where `rest` starts: at the end of the access's path, or at the union
+  // the two paths part in.
+  (mut(rest) : u32) = a;
+  (mut(parted) : bool) = false;
   (mut(i) : u32) = u32(0);
-  while(i < common, i = (i + u32(1)), {
+  while(!parted && (i < common), i = (i + u32(1)), {
     if(!_same_step(body.steps(usize(p.first_step + i)), body.steps(usize(q.first_step + i))), {
-      return(false);
+      if(!(t.union_step.get(usize(p.first_step + i)) && t.union_step.get(usize(q.first_step + i))), {
+        return(false);
+      });
+      rest = i;
+      parted = true;
     });
   });
-  i = a;
+  i = rest;
   while(i < b, i = (i + u32(1)), {
     apart := match(
       body.steps(usize(q.first_step + i)),
@@ -926,9 +953,21 @@ _is_ref :: (fn(kind : AccessKind, ensures(!yes || (kind != AccessKind.Assign))) 
     .StorageDead => false
   )
 );
-_ends_storage :: (fn(kind : AccessKind, ensures(!yes || (kind != AccessKind.Assign))) -> (yes : bool))(
-  match(
-    kind,
+/// The access ends its local's storage: it is the local's `storage_dead`,
+/// or the `drop` of the whole local with nothing but `drop`s and
+/// `storage_dead`s between it and that `storage_dead`. A by-value
+/// parameter has no `storage_dead` (its storage ends with the frame): for
+/// it, nothing but those up to the `return`. The drop and the storage's end
+/// are one event to a reader.
+_ends_storage :: (
+  fn(body : &Body, s : StmtId, access : Access, requires(usize(s) < body.stmts.len(), usize(access.place) < body.places.len()), ensures(!ends || (body.places(usize(access.place)).step_count == u32(0)))) -> (ends : bool)
+)({
+  place := body.places(usize(access.place));
+  if(place.step_count != u32(0), {
+    return(false);
+  });
+  dropped := match(
+    access.kind,
     .Copy => false,
     .Move => false,
     .Read => false,
@@ -937,9 +976,38 @@ _ends_storage :: (fn(kind : AccessKind, ensures(!yes || (kind != AccessKind.Assi
     .AddrOf => false,
     .Assign => false,
     .Drop(_) => true,
-    .StorageDead => true
-  )
-);
+    .StorageDead => false
+  );
+  if(access.kind == AccessKind.StorageDead, {
+    return(true);
+  });
+  if(!dropped, {
+    return(false);
+  });
+  (mut(next) : usize) = (usize(s) + usize(1));
+  while(next < body.stmts.len(), next = (next + usize(1)), {
+    // 0: another drop or storage end; 1: this local's storage end, or the
+    // return of a parameter's body; 2: anything else.
+    what := match(
+      &body.stmts(next),
+      .Assign(_, _) => usize(2),
+      .Read(_) => usize(2),
+      .Drop(_, _, _) => usize(0),
+      .StorageDead(local) => if(local.* == place.local, usize(1), usize(0)),
+      .Check(_, _, _) => usize(2),
+      .Suspend(_, _, _, _) => usize(2),
+      .Asm(_, _, _, _) => usize(2),
+      .Branch(_, _) => usize(2),
+      .Jump(_) => usize(2),
+      .Return => if(local_role(body, place.local) == LocalRole.Param, usize(1), usize(2)),
+      .Diverge => usize(2)
+    );
+    if(what != usize(0), {
+      return(what == usize(1));
+    });
+  });
+  false
+});
 /// A two-phase `&mut` loan between its `ref` and its activation: it counts
 /// as a `&` loan there (C2). On entry to its own `ref` statement a loan that
 /// is held was made by an earlier turn of a loop, and is active.
@@ -1048,6 +1116,47 @@ _operand_locals :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.
   });
   locals
 });
+/// The temporary `temp` is lent to an operand of a call: every statement
+/// that reads it is a `ref` that fills a temporary among `operands`, and
+/// there is one. Its assignment, its `drop` and its `storage_dead` are no
+/// reads.
+_lent_to :: (fn(body : &Body, temp : LocalId, operands : &ArrayList(LocalId), ensures(!lent || !operands.is_empty())) -> (lent : bool))({
+  (mut(lent) : bool) = false;
+  mut(accesses) := ArrayList(Access).new();
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    accesses.clear();
+    stmt_accesses(body, u32(s), &mut accesses);
+    (mut(a) : usize) = usize(0);
+    while(a < accesses.len(), a = (a + usize(1)), {
+      if(body.places(usize(accesses(a).place)).local == temp, {
+        reads := match(
+          accesses(a).kind,
+          .Copy => true,
+          .Move => true,
+          .Read => true,
+          .Index => true,
+          .Ref(_) => false,
+          .AddrOf => true,
+          .Assign => false,
+          .Drop(_) => false,
+          .StorageDead => false
+        );
+        if(reads, {
+          return(false);
+        });
+        if(_is_ref(accesses(a).kind), {
+          fills := match(_shape(body, u32(s)).fills, .Some(filled) => operands.contains(&filled), .None => false);
+          if(!fills, {
+            return(false);
+          });
+          lent = true;
+        });
+      });
+    });
+  });
+  lent
+});
 /// The first statement after `s` that has an operand rooted at `temp`.
 _reader_of :: (
   fn(body : &Body, temp : LocalId, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(reader, .Some(r) => ((r > s) && (usize(r) < body.stmts.len())), .None => true))) -> (reader : Option(StmtId))
@@ -1065,7 +1174,8 @@ _reader_of :: (
 /// to an operand temporary of the `call` or `aggregate` being evaluated.
 /// That is `s` itself, or the statement that reads the temporary `s` fills,
 /// and so on: each is after the one before. A class belongs to an operand
-/// temporary when each of its locals that is live is one.
+/// temporary when each of its locals that is live is one, or is a
+/// temporary that only a `ref` filling one reads (a literal lent by `&`).
 _conflict_code :: (
   fn(
     body : &Body,
@@ -1104,7 +1214,7 @@ _conflict_code :: (
         while(every && (m < members.len()), m = (m + usize(1)), {
           local := members(m);
           if(locals.get(usize(local)), {
-            every = ((body.locals(usize(local)).kind == LocalKind.Temp) && operands.contains(&local));
+            every = ((body.locals(usize(local)).kind == LocalKind.Temp) && (operands.contains(&local) || _lent_to(body, local, &operands)));
           });
         });
       });
@@ -1248,9 +1358,7 @@ _judge_before :: (
         // lazy pass, where every loan is held everywhere, must not judge it
         // there. In a loop an earlier turn made it.
         own_ref := (_is_ref(access.kind) && !t.in_loop.get(usize(s)));
-        // The end of a local's storage: its `storage_dead`, and the `drop`
-        // of the whole local before it.
-        ends := (_ends_storage(access.kind) && (body.places(usize(access.place)).step_count == u32(0)));
+        ends := _ends_storage(body, s, access);
         (mut(k) : usize) = usize(0);
         while(k < loans.len(), k = (k + usize(1)), {
           loan := facts.loans(usize(loans(k)));

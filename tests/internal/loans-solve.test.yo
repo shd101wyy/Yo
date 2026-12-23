@@ -178,6 +178,10 @@ impl(
     place := self.b.place_of(l);
     self.b.push(Stmt.Drop(place : place, why : DropWhy.Scope, uses_origins : uses_origins), mark)
   }),
+  drop_at : (fn(self : &mut Self, place : PlaceId) -> StmtId)({
+    mark := self.here();
+    self.b.push(Stmt.Drop(place : place, why : DropWhy.Scope, uses_origins : false), mark)
+  }),
   suspend : (fn(self : &mut Self, kind : SuspendKind, value : Option(Operand), dest : Option(PlaceId)) -> StmtId)({
     mark := self.here();
     self.b.push(Stmt.Suspend(kind : kind, state : .None, value : value, dest : dest), mark)
@@ -1626,22 +1630,24 @@ _lent_then_moved :: (fn() -> _Built)({
   c.ret();
   c.done()
 });
-/// `f(&{ z : &mut z }() => …, &mut z)` with a closure whose drop reads its
-/// origins: the literal is a temporary that a `ref` reads, live to its
-/// drop, so the loan of `z` is held by a local that is no operand.
+/// `f(&({ z : &z }() => …), &mut z)`: a closure literal lent by `&`
+/// beside a `&mut` of what it captures. The literal is a temporary that a
+/// `ref` reads; when its drop reads its origins it is live to that drop.
+/// With `kept` the reference to it is a named local, read after the call.
 ///
 /// ```text
-/// 2  t0 = ref(&mut, z); lit = aggregate(move t0); t1 = ref(&, lit)
+/// 2  t0 = ref(&, z); lit = aggregate(move t0); t1 = ref(&, lit)       kept: k = ref(&, lit)
 /// 2  t2 = ref(&mut, z)  two-phase
-/// 2  call(f, move t1, move t2)
-/// 2  drop(lit, uses-origins)
+/// 2  call(f, move t1, move t2)                                         kept: copy k
+/// 3  read k                              kept
+/// 2  drop(lit, uses-origins)             or `storage_dead lit`; 3 when kept
 /// ```
-_lent_literal :: (fn() -> _Built)({
+_lent_literal :: (fn(drops : bool, kept : bool) -> _Built)({
   mut(c) := _C.new("lent_literal", BodyKind.Function, u32(0));
   z := c.local(LocalKind.Named, "z", u32(0));
   t0 := c.local(LocalKind.Temp, "t0", u32(1));
   lit := c.local(LocalKind.Temp, "lit", u32(1));
-  t1 := c.local(LocalKind.Temp, "t1", u32(2));
+  t1 := c.local(if(kept, LocalKind.Named, LocalKind.Temp), "t1", u32(2));
   t2 := c.local(LocalKind.Temp, "t2", u32(1));
   z_ := c.whole(z);
   t0_ := c.whole(t0);
@@ -1652,16 +1658,158 @@ _lent_literal :: (fn() -> _Built)({
   c.at(u32(1));
   c.set(z);
   c.at(u32(2));
-  c.ref_(t0, true, z_);
+  c.ref_(t0, false, z_);
   literal := c.tuple(lit_, &_l1(_mv(t0_)));
   c.flow(literal, _p(t0, u32(0)), _p(lit, u32(0)));
   lend := c.ref_(t1, false, lit_);
   c.flow(lend, _p(lit, u32(0)), _p(t1, u32(1)));
   c.ref2(t2, z_, call);
   c.bind(call);
-  c.call(.None, &_l2(_mv(t1_), _mv(t2_)));
-  c.drop_(lit, true);
+  c.call(.None, &_l2(if(kept, Operand.Copy(place : t1_), _mv(t1_)), _mv(t2_)));
+  if(kept, {
+    c.at(u32(3));
+    c.read(t1_);
+  });
+  if(drops, {
+    c.drop_(lit, true);
+  }, {
+    c.dead(lit);
+  });
+  c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// An access through a raw pointer is a read of the pointer (§5.3).
+///
+/// ```text
+/// 2  r = ref(mode, ptr)
+/// 3  ptr.* = 1                through the raw pointer `ptr`
+/// 4  read r.*
+/// ```
+_raw :: (fn(is_mut : bool) -> _Built)({
+  mut(c) := _C.new("raw", BodyKind.Function, u32(0));
+  ptr := c.local(LocalKind.Named, "ptr", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  ptr_ := c.whole(ptr);
+  behind := c.project(ptr_, Step.DerefRaw);
+  r_star := c.deref(r, is_mut);
+  c.at(u32(1));
+  c.set(ptr);
+  c.at(u32(2));
+  c.ref_(r, is_mut, ptr_);
   c.at(u32(3));
+  c.set_at(behind);
+  c.at(u32(4));
+  c.read(r_star);
+  c.ret();
+  c.done()
+});
+/// A union (§5.3): a loan of one place of `u` and a store to another,
+/// with the first step of each marked as a union's field or not.
+/// `shape` 0: `u.f0` and `u.f1`; 1: `u.f0.f0` and `u.f1.f1`; 2: `u.f0.f0`
+/// and `u.f0.f1`, one field of the union; 3: a loan of `u.f0.*.f0`, behind
+/// a reference the union holds, and a store to `u.f1`.
+///
+/// ```text
+/// 2  p = ref(&, one)
+/// 3  other = 1
+/// 4  read p.*
+/// ```
+_union :: (fn(shape : u32, marked : bool) -> _Built)({
+  mut(c) := _C.new("union", BodyKind.Function, u32(0));
+  u := c.local(LocalKind.Named, "u", u32(0));
+  p := c.local(LocalKind.Named, "p", u32(1));
+  u_ := c.whole(u);
+  first := c.field(u_, u32(0));
+  second := c.field(u_, u32(1));
+  first_first := c.field(first, u32(0));
+  first_second := c.field(first, u32(1));
+  second_second := c.field(second, u32(1));
+  behind := c.project(first, Step.DerefRef(is_mut : false));
+  behind_first := c.field(behind, u32(0));
+  one := cond((shape == u32(0)) => first, (shape == u32(3)) => behind_first, true => first_first);
+  other := cond((shape == u32(0)) => second, (shape == u32(1)) => second_second, (shape == u32(2)) => first_second, true => second);
+  p_star := c.deref(p, false);
+  c.at(u32(1));
+  c.set(u);
+  c.at(u32(2));
+  c.ref_(p, false, one);
+  c.at(u32(3));
+  c.set_at(other);
+  c.at(u32(4));
+  c.read(p_star);
+  c.ret();
+  mut(built) := c.done();
+  if(marked, {
+    // The first step of every place rooted at `u` is a field of the union.
+    (mut(i) : usize) = usize(0);
+    while(i < built.body.places.len(), i = (i + usize(1)), {
+      place := built.body.places(i);
+      if((place.local == u) && (place.step_count > u32(0)), {
+        built.facts.union_steps.push(place.first_step);
+      });
+    });
+    built.facts.union_steps.sort();
+  });
+  built
+});
+/// The end of a local's storage after a reference to it was returned
+/// (§5.4). `shape` 0: `x` is dropped, another local's drop and storage end
+/// come between, and `x`'s storage ends; 1: only a field of `x` is dropped
+/// before its storage ends; 2: a local `r` holds the loan as well and is
+/// read afterwards; 3: `x` is a by-value parameter, dropped before the
+/// `return`.
+///
+/// ```text
+/// 2  _0 = ref(&, x)                      shape 2: r = ref(&, x); _0 = use(copy r)
+/// 3  drop(x); storage_dead x             shape 1: drop(x.f0)
+/// 4  read r.*                            shape 2
+/// ```
+_ends :: (fn(shape : u32) -> _Built)({
+  mut(c) := _C.new("ends", BodyKind.Function, u32(1));
+  x := c.local(if(shape == u32(3), LocalKind.Param, LocalKind.Named), "x", u32(0));
+  y := c.local(LocalKind.Named, "y", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  c.origin("ret", OriginKind.Result, u32(0), u32(0));
+  x_ := c.whole(x);
+  part := c.field(x_, u32(0));
+  r_ := c.whole(r);
+  r_star := c.deref(r, false);
+  c.at(u32(1));
+  if(shape != u32(3), {
+    c.set(x);
+  });
+  c.set(y);
+  c.at(u32(2));
+  if(shape == u32(2), {
+    c.ref_(r, false, x_);
+    s := c.cp(u32(0), r_);
+    c.flow(s, _p(r, u32(0)), _p(u32(0), u32(0)));
+  }, {
+    c.ref_(u32(0), false, x_);
+  });
+  c.at(u32(3));
+  cond(
+    (shape == u32(1)) => {
+      c.drop_at(part);
+      c.dead(x);
+    },
+    (shape == u32(3)) => {
+      c.drop_(y, false);
+      c.dead(y);
+      c.drop_(x, false);
+    },
+    true => {
+      c.drop_(x, false);
+      c.drop_(y, false);
+      c.dead(y);
+      c.dead(x);
+    }
+  );
+  c.at(u32(4));
+  if(shape == u32(2), {
+    c.read(r_star);
+  });
   c.ret();
   c.done()
 });
@@ -1842,6 +1990,24 @@ test("loans solve: the normal form of a path and the two depths", {
   assert(_accepted(&_through(false, true)), "a move of a shared reference reaches a loan behind it");
   assert(_accepted(&_through(true, false)), "the end of a reference's storage reaches a loan behind it");
 });
+test("loans solve: two fields of one union overlap", {
+  assert(_is(&_union(u32(0), true), Switches.all(), "E0911@3:C1"), "two fields of one union do not overlap");
+  assert(_accepted(&_union(u32(0), false)), "two fields of one struct overlap");
+  assert(_is(&_union(u32(1), true), Switches.all(), "E0911@3:C1"), "places under two fields of one union do not overlap");
+  assert(_accepted(&_union(u32(2), true)), "two fields under one field of a union overlap");
+  assert(_accepted(&_union(u32(3), true)), "a store to a union's field reaches a loan behind a reference in another field");
+});
+test("loans solve: the end of a local's storage is not a second entry for a loan N2 refused", {
+  assert(_is(&_ends(u32(0)), Switches.all(), "E0912@2:N2"), "the drop of a whole local and its storage's end are a second entry");
+  assert(_is(&_ends(u32(0)), Switches.all().without(Rule.N2), "E0911@3:C1"), "with N2 off the storage's end is not judged by C1");
+  assert(_is(&_ends(u32(1)), Switches.all(), "E0912@2:N2 E0911@3:C1"), "the drop of a field is taken for the end of the local's storage");
+  assert(_is(&_ends(u32(2)), Switches.all(), "E0912@2:N2 E0911@3:C1"), "a loan that another class holds live is not judged at the storage's end");
+  assert(_is(&_ends(u32(3)), Switches.all(), "E0912@2:N2"), "the exit drop of a by-value parameter is a second entry");
+});
+test("loans solve: an access through a raw pointer reads the pointer", {
+  assert(_accepted(&_raw(false)), "a store through a raw pointer is a write of the pointer");
+  assert(_is(&_raw(true), Switches.all(), "E0911@3:C1"), "a store through a raw pointer is not a read of the pointer");
+});
 test("loans solve: C2, a two-phase operand is a shared loan until its call", {
   assert(_is(&_two_phase(false), Switches.all(), "E0910@2:C2"), "`f(&mut x, &x)` is not E0910 at the call");
   assert(_accepted(&_two_phase(true)), "`x.push(x.len())` is refused");
@@ -1850,9 +2016,11 @@ test("loans solve: C2, a two-phase operand is a shared loan until its call", {
 test("loans solve: E0910 when only operand temporaries of the call or aggregate hold the loan", {
   assert(_is(&_aggregate(), Switches.all(), "E0910@3:C1"), "two operands of one aggregate are not E0910");
   assert(_is(&_lent_then_moved(), Switches.all(), "E0910@2:C1"), "an argument lent and then moved by a later argument is not E0910 (row 9)");
-  // The literal's temporary is read by a `ref` and is live to its drop: a
-  // local that is no operand holds the loan, so the code is E0911.
-  assert(_is(&_lent_literal(), Switches.all(), "E0911@2:C1"), "a closure literal lent by `&` beside a `&mut` of its capture is not E0911");
+  // A temporary that only a `ref` filling an operand reads counts as an
+  // operand: a literal lent by `&`, whether or not it is live to its drop.
+  assert(_is(&_lent_literal(false, false), Switches.all(), "E0910@2:C2"), "a closure literal lent by `&` beside a `&mut` of its capture is not E0910");
+  assert(_is(&_lent_literal(true, false), Switches.all(), "E0910@2:C2"), "a closure literal that is live to its drop, lent beside a `&mut` of its capture, is not E0910");
+  assert(_is(&_lent_literal(true, true), Switches.all(), "E0911@2:C2"), "a reference to a literal that is kept after the call is an operand temporary");
 });
 test("loans solve: N1, a placeholder into a named origin needs known", {
   assert(_is(&_returns_param(false), Switches.all(), "E0923@2:N1"), "a parameter returned under an origin it is not inside is accepted");
