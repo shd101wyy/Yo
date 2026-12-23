@@ -1341,14 +1341,13 @@ See [THREAD_SAFETY.md](./THREAD_SAFETY.md) and
 ## Known limits
 
 The checker is conservative in a few places: it rejects some programs that
-are safe. Each is an open issue:
+are safe:
 
 - A re-point through a `match` binding keeps the binding and the cursor
   exclusive longer than needed: use the binding before the re-point, or put
-  the arm that writes it before the arm that re-points
-  (`issues/2026-11-21-a-re-point-through-a-match-binding-keeps-the-binding-and-the-cursor-exclusive-longer-than-needed.md`).
+  the arm that writes it before the arm that re-points.
 - A local reference to an immutable module-level binding is rejected across a
-  call (`issues/2026-11-11-decision-18-rule-3-rejects-a-call-while-a-local-borrows-an-unmarked-module-level-binding.md`).
+  call.
 
 The checker also has known holes: safe programs it accepts that misuse
 memory. They are compiler bugs, tracked as open issues with the highest
