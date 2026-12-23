@@ -1,5 +1,7 @@
 # What Yo could take from Dafny
 
+> **Trued 2026-12-22 (with the 0.3.x plan, against `origin/develop` `3a4b8df9ab`):** Nothing here has landed. DA1 and DA7 were slotted for v0.2.89 and are not built. DA3 (trap-freedom in every mode) lost the modes; its question is open (`issues/questions/2026-10-14-overflow-trap-freedom-as-a-default-obligation.md`) and [`ROADMAP`](../ROADMAP.md) places it at K6. DA5 (one list of every assumption) is the assumptions manifest of v0.3.1. DA4's page has nothing to run until K6.
+
 **Status: BACKLOG — research (2026-12-15); nothing adopted until the maintainer decides each item.** Written at
 the maintainer's request of 2026-12-14: "i think Yo's formal verification design pretty much copied Dafny. Have we
 already did audit on what we could adopt from Dafny?" The same request asked that the examples of the Dafny
@@ -16,9 +18,9 @@ Companions, which this document builds on and does not repeat: [`FORMAL_VERIFICA
 (FV; D6, D7, D12), [`SPEC_AND_PROOF.md`](../reference/SPEC_AND_PROOF.md) (the mode split against Dafny's),
 [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (T1 to T4),
 [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) (TPD; E2, E6, E7),
-[`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md) (F7, F15),
+[`FSTAR_ADOPTION_CANDIDATES.md`](../archive/FSTAR_ADOPTION_CANDIDATES.md) (F7, F15),
 [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](AENEAS_VERUS_ADOPTION_CANDIDATES.md) (AV1, AV8, AV11),
-[`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) (the definitional axiom),
+[`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) (the definitional axiom),
 [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md), `docs/en-US/FORMAL_VERIFICATION.md` (the manual), and the format
 precedents [`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.md) and
 [`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md).
@@ -60,8 +62,8 @@ precedents [`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.m
 | FV | "Dafny-style" (:1); D6 keeps bitvectors; D12 took partial correctness as "Dafny's stance" until this PR corrected it (:393, :1980, :2136) | Dafny has no such default (§8) |
 | [`SPEC_AND_PROOF.md`](../reference/SPEC_AND_PROOF.md) §2 | The modes against Dafny's `function`, `ghost function`, `lemma` and `method` (:87); a contracted executable function is not callable from a specification, "Dafny's rule for a `method`" (:238); `requires` on a spec function, Dafny's rule, tried and dropped (:260, :363) | The mode split, decided. Nothing on loops, integers or operators |
 | [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) §3, §4 | Dafny 82.2% in Vericoding and 49.4% in AlgoVeri; E2 `assert_by` "following Dafny §8.17"; E6, lemmas "on the Dafny `Std/Arithmetic` layout"; T2-lite, auto-induction "as Dafny does by default" | The numbers and three items. The tool was not read |
-| [`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md) F7, F10 | Fuel and `calc`, as F\* has them | F\*'s Dafny, one line each |
-| [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) :209-221 | "Dafny's answer, adopted here": a spec function gets a symbol and a definitional axiom "with fuel 1" | The axiom landed; the bound did not (§4.3) |
+| [`FSTAR_ADOPTION_CANDIDATES.md`](../archive/FSTAR_ADOPTION_CANDIDATES.md) F7, F10 | Fuel and `calc`, as F\* has them | F\*'s Dafny, one line each |
+| [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) :209-221 | "Dafny's answer, adopted here": a spec function gets a symbol and a definitional axiom "with fuel 1" | The axiom landed; the bound did not (§4.3) |
 | [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) :101-111 | Dafny's compiler as the precedent for "no SMT-contract language has verified its own compiler" | One backend is now in Dafny (§8) |
 | `docs/en-US/FORMAL_VERIFICATION.md` | "in the Dafny/SPARK tradition"; "Dafny modular model" | The manual does not say where Yo differs |
 
@@ -1487,7 +1489,7 @@ Made in this PR, each dated where it stands.
    any compiled code because they only proves properties about DCOMP". The claim the paragraph calibrates stands:
    those proofs are lemmas about the backend's identifier escaping (that it is invertible), and the resolver, the
    Boogie translation and Z3 are not verified.
-4. **FSTAR F7's measurement** ([`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md) F7). "(iii) on
+4. **FSTAR F7's measurement** ([`FSTAR_ADOPTION_CANDIDATES.md`](../archive/FSTAR_ADOPTION_CANDIDATES.md) F7). "(iii) on
    measurement" now has one: §4.3 item 3.
 
 ## 9. Open questions, with recommendations

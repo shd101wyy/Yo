@@ -158,7 +158,7 @@ fixed shape, so rest patterns are `Array(T, N)`-only by exactness.
 carries trait-method contract tables with a named hook
 (`register_trait_method_contracts`,
 `src/evaluator/values/type_trait_methods.yo`), and type-level laws already
-landed (B0–B1, `plans/backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`). **The
+landed (B0–B1, `plans/archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`). **The
 candidate recorded here is only sequencing**: pull V6 forward in the FV
 queue relative to later phases, because it is the roadmap's own stated
 differentiator ("humane verified systems programming",
@@ -244,6 +244,8 @@ the tree moves fast (item 5's "gap" was already a designed phase when
 checked — the reason every claim here carries its citation).
 
 ## 8. 2026-12-16 gap audit (Fable)
+
+**Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot in §8.1 written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change. [`ROADMAP`](../ROADMAP.md) says where each of N1 to N16 is placed, and which are unscheduled.
 
 **Status: BACKLOG — sixteen candidates, none adopted.** The design advisor's answer to the maintainer's 2026-12-16 question, "what other language feature not in backlog would you suggest to bring to Yo?", as an audit of the tree at `92858b5c8` (v0.2.90 release candidate): `~/Workspace/Yo-wt/v0273/fable/AUDIT-2026-12-16-language-feature-gaps.md` (the probes were `yo check` runs, not committed). Labels in that audit: *measured* (a probe or a count), *read* (a tree path), *Judgment*. Nothing here drives a phase; a candidate leaves this file only by becoming its own plan, and no separate plan doc is written for N1 to N3 until the maintainer adopts them.
 
