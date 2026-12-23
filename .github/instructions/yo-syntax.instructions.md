@@ -885,8 +885,10 @@ main :: (fn() -> unit)({
   move-only; `&` captures keep it `Copy`. A non-`Copy` by-value capture makes it explicit-copy. Its borrow
   captures are ordinary loans of the binding: each lasts from the binding to the closure's last use (its last
   call), or to the scope end when the capture record's type reaches a user `Drop` (E0911).
-- `&f` to an `f : &Impl(Fn(...))` parameter lends the closure; to a by-value one it is an error naming `f`
-  (a closure argument always moves). Passing a closure bare, `apply(f, 1)`, is legal.
+- `&f` to an `f : &Impl(Fn(...))` parameter lends the closure; to a by-value callable one (`Impl(Fn*(...))`, or
+  `F` bounded by a call trait) `&f`/`&mut f` is E0914: a reference to a closure has no call trait (Rust's `&mut F: FnMut` has no
+  counterpart), and a closure argument always moves, a `Copy` one too. Pass `f` at its last use (`yo fix`
+  writes it there); to use `f` again afterwards, pass `{ &mut f }(v) => f.*(v)`. Passing a closure bare, `apply(f, 1)`, is legal.
 - A capture list on an `io.async` body is not supported yet.
 
 ```yo
@@ -946,8 +948,11 @@ slot, is E0913. A closure literal takes the trait of its slot.
   E0913.
 - An `FnMut` closure (and `Dyn(FnMut(...))`) is move-only. A `Sync` slot (`Impl(Fn(...), Sync)`) rejects a
   closure that writes a `&mut` capture or its state.
-- Every std non-escaping callback takes `&mut Impl(FnMut(...))` (the `Option`/`Result` combinators,
-  `for_each`, `fold`, `RefCell.with`, `with_lock` bodies, `Once.call_once`, the `*_lazy` loggers). A closure
+- The `Option`/`Result` combinators take `f : Impl(FnOnce(...))` by value, and the `Iterator` consumers
+  (`for_each`, `fold`, `any`, `reduce`, …) `f : F` with `F <: FnMut(...)`: a named closure is passed bare
+  (`opt.map(g)`, `it.for_each(g)`; `&mut g` is an error), and an `FnOnce` one may move a capture out. std's
+  other non-escaping callbacks take `&mut Impl(FnMut(...))` (`retain`, `sort_by`, `RefCell.with`, `with_lock`
+  bodies, `Once.call_once`, the `*_lazy` loggers), where a named closure is `&mut g`. A closure
   that holds a reference fills a by-value `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot; a slot
   carrying `Escapable` or `Send` keeps E0909 at the call. `Fn` remains only where the callback is shared,
   stored, or called from another thread (`thread.spawn_blocking`'s `cb`, the http `handler`).
@@ -1205,11 +1210,13 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   takes a fixed-width type only in a slot of that type (binding, assignment, argument, field, return, joined
   arm, `T(x)`): `(y : u8) = 300`, `f(200 + 100)` for `a : u8`, `u8(300)` are errors; `(y : i8) = -128` and
   `k :: 3; (y : u8) = k` are fine. A conversion between two TYPED integers (`u8(some_i32)`) truncates
-  unchecked. `1 << 40` fails because a bare literal receiver defaults to `i32`: write `u64(1) << u64(40)`.
-  A `comptime_int` is exact at any size (true value and sign, folded on `BigNat`, VERDICTS-126), so
+  unchecked. A `comptime_int` is exact at any size (true value and sign, folded on `BigNat`, VERDICTS-126),
+  its `<<`, `>>`, `&`, `|`, `^` and `~` included (two's complement with no width: `1 << 40` is 1099511627776,
+  `~x` is `-x - 1`), so `(x : i32) = (1 << 31)` and `(x : u8) = ~0` are E1102: write `i32(1) << 31`, `~u8(0)`;
   `u64(0 - 1)`, `i64(10000000000000000000)` and a 25-digit value into any integer type are E1102, and one above
   a float's largest finite value into that float is E1102. A magnitude of `2^65536` or more is E0952. `src/`
-  and `std/` spell no literal above `u64.MAX` until `SEED_VERSION` carries v0.2.92 (the seed refuses it).
+  and `std/` spell no literal above `u64.MAX` and shift no untyped constant past bit 63 until `SEED_VERSION`
+  carries v0.2.92 (the seed refuses both).
 
 ## `unsafe`, raw pointers and FFI
 

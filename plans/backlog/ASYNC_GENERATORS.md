@@ -1,8 +1,10 @@
 # Async generators: a `gen` block with an `io` parameter, a movable value that implements `Stream`
 
-**Status: BACKLOG, designed 2026-12-08 (VERDICTS-101, Fable 5.2) at the maintainer's request; the first item after v0.3.0 (AG-1 in v0.3.1). AG-0b is built (v0.2.89, #2487: the model, the `agen-*` corpus rows, the twins; v0.2.91: the C model of §8's benchmarks and the eval kit, §8.1). Nothing else is built.** One part is due now: §5, the constraints on [`GENERATORS`](GENERATORS.md) G-1a (v0.2.87). AG-1 has three gates on its own build (§8). Nothing here moves the 0.3 freeze.
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** The status below holds: AG-0b is built, and AG-1 (the lowering, `Stream` in the prelude, `tests/async-generators*`), AG-2 and AG-3 are not. One wording is old: §6 and AG-2 say a `yields` clause is an assert "without a verify pragma". The verification pragmas are deleted (DEFAULT_ON_VERIFICATION S6a), so the clause is a run-time assert in every build. AG-4's verifier tier waits for PROOF_KERNEL K6.
 
-The fact base is `origin/develop` `222ebd066`. Every rule is stated as a difference from a `G` rule of GENERATORS.md §2; the abort protocol is [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) §3–§4; the trait is [`ASYNC_ITERATION_STREAM`](../reference/ASYNC_ITERATION_STREAM.md). The reasoning and the probes are `plans/verdicts/VERDICTS-101.md`. *Judgment* marks an assessment.
+**Status: BACKLOG, designed 2026-12-08 (VERDICTS-101, Fable 5.2) at the maintainer's request; the first item after v0.3.0 (AG-1 in v0.3.1). AG-0b is built (v0.2.89, #2487: the model, the `agen-*` corpus rows, the twins; v0.2.91: the C model of §8's benchmarks and the eval kit, §8.1). Nothing else is built.** One part is due now: §5, the constraints on [`GENERATORS`](../reference/GENERATORS.md) G-1a (v0.2.87). AG-1 has three gates on its own build (§8). Nothing here moves the 0.3 freeze.
+
+The fact base is `origin/develop` `222ebd066`. Every rule is stated as a difference from a `G` rule of GENERATORS.md §2; the abort protocol is [`ALLOCATION_FREE_ASYNC`](../reference/ALLOCATION_FREE_ASYNC.md) §3–§4; the trait is [`ASYNC_ITERATION_STREAM`](../reference/ASYNC_ITERATION_STREAM.md). The reasoning and the probes are `plans/verdicts/VERDICTS-101.md`. *Judgment* marks an assessment.
 
 ## 0. Scope
 

@@ -1,0 +1,15 @@
+// expect: accept
+// VERDICTS-127 rule O, O4: a generic `-> Option(T)` at `T := &Foo` holds the inner reference, never the slot it was read through, so
+// a local's slot may be lent to it.
+{ println } :: import("std/fmt");
+Foo :: struct(n : i32);
+some_of :: (fn(generic(T : Type), x : &T, where(T <: Clone)) -> Option(T))(.Some(x.clone()));
+esc :: (fn(generic(q : Origin), f : &(Foo, q)) -> Option(&(Foo, q)))({
+  r := f;
+  some_of(&r)
+});
+main :: (fn() -> unit)({
+  a := Foo(n : i32(41));
+  println(match(esc(&a), .Some(z) => z.n, .None => i32(0)).to_string());
+});
+export(main);

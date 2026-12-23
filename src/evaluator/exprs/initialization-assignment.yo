@@ -188,7 +188,8 @@
   projection_call_root_args,
   cell_lend_argument,
   ProjectionRootArg,
-  is_temporary_operand,
+  slot_lend_roots,
+  root_arg_is_temporary,
   is_computed_reference_operand,
   projection_call_callee_type,
   bind,
@@ -1046,7 +1047,7 @@ _push_projection_call_roots :: (fn(e : &AstExpr, label : &String, roots : &mut A
   (i : usize) = usize(0);
   while(i < inner.len(), i = (i + usize(1)), {
     ra := inner(i).clone();
-    roots.push(ProjectionRootArg(arg : ra.arg.clone(), is_mut : ra.is_mut, label : label.clone(), by_value : ra.by_value, stored : ra.stored));
+    roots.push(ProjectionRootArg(arg : ra.arg.clone(), is_mut : ra.is_mut, label : label.clone(), by_value : ra.by_value, stored : ra.stored, lends_slot : ra.lends_slot));
   });
 });
 /// The run-time `ensures` check's binding of a projection's result
@@ -1321,7 +1322,7 @@ _bind_projection_result :: (
     // R-TEMP (O-5): a temporary lent to a reference parameter — a holder
     // too (`c.borrow().get()`: the result is rooted at the guard itself) —
     // ends with this statement.
-    if(!root.by_value && is_temporary_operand(&root.arg, env, ctx), {
+    if(root_arg_is_temporary(&root, env, ctx), {
       return(.Err(dyn(Box.new(with_code(format_error_message(ast_expr_token(&root.arg), _projection_temporary_message(&var_name, &call_text, &root.arg)), E_LOCAL_BORROW_CONFLICT)))));
     });
     // Rule U (ZIG_STYLE_ALLOCATORS.A4-lend): an argument a cell-lend call
@@ -1339,6 +1340,33 @@ _bind_projection_result :: (
           return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(&root.arg), `Cannot ${verb} \`${shown}\` to \`${call_text}\`: the call may store \`${ast_expr_to_string(&root.arg)}\` where \`${shown}\` points, and it holds a reference into \`${sr_roots(sri).place.text}\`, a temporary that ends with this statement, while \`${shown}\` lives on.`, Option(String).Some(`bind \`${sr_roots(sri).place.text}\` to a local first and lend the local`)), E_LOCAL_BORROW_CONFLICT)))));
         });
         stored_roots.push(sr_roots(sri).clone());
+      });
+      ri = (ri + usize(1));
+      continue;
+    });
+    // An argument lent as storage (`idr(&r)` with `r : &Foo`, a field that
+    // holds a reference; VERDICTS-127 rule O): the result points into that
+    // slot, which is borrowed here, and holds what the slot holds, which the
+    // slot's own reference borrows already.
+    if(root.lends_slot, {
+      sl_roots := slot_lend_roots(&root, env, ctx);
+      (sli : usize) = usize(0);
+      while(sli < sl_roots.len(), sli = (sli + usize(1)), {
+        slr := sl_roots(sli).clone();
+        if(!is_mut || slr.is_mut, {
+          match(get_variables_from_env(env, slr.place.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
+          root_labels.push(root.label.clone());
+          root_names.push(slr.place.root_name.clone());
+          places.push(slr.place.clone());
+          held_places.push(root.by_value || (sli > usize(0)));
+          if(sli > usize(0), {
+            holder_self_roots = (holder_self_roots + usize(1));
+          });
+        });
+      });
+      // Only references the slot holds, none of them into this function.
+      if(root.by_value, {
+        reads_through_reference = true;
       });
       ri = (ri + usize(1));
       continue;

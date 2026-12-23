@@ -1,5 +1,7 @@
 # Zig's allocator catalog in Yo: `std/heap`, and the real arena
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Built: C0, A0 to A3, A6, and A4 in full (`std/heap/bump.yo`: #2578, #2596). Three sentences below are false today: "std/heap is not started" (the 2026-11-07 note), "The other std/heap allocators and the rest of the plan are not started", and "Nothing here is started". Every allocator of §3's catalog exists. Not built: A5 (`SmpAllocator`, a go/no-go decision), `ThreadSafeAllocator` (§3.8), per-block allocation sites in the debug allocator (§3.5; the `caller_location` it waited for has landed), `alloc_with` (§4.3), `noalloc` (§7.6), and §8's `IoOps`/`Io.from` (USER_DEFINED_IO_EXECUTORS EX-3). One A4 bug is open: `issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`. §1's "Yo today" column and §4.4's `new_in(arena.allocator())` describe the tree before A1.
+>
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG (2026-10-21), updated 2026-11-07. A0 (interface v2: alignment, sized free) landed, and A2's `--allocator debug` landed as #1580. std/heap is not started and begins with phase C0 (§7), the root `global_allocator` declaration, moved here from ALLOCATOR_PLACEMENT step C when that plan landed (`plans/reference/ALLOCATOR_PLACEMENT.md`). The collector is deleted (decision 48 W6b). Read `with_allocator`/`new_in` as `alloc : .Some(a)`.
 
 **A6 built 2026-12-04 (v0.2.85):** `std/heap/pool.yo`'s `MemoryPool(T)`, as

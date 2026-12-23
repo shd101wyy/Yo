@@ -345,6 +345,12 @@ y := peek(x); // error[E0914]: Parameter "n" is a `&` borrow (`n : &T`): lend `x
 `Option(&T)` 的泛型 `get` 在 `T := &str` 时给出 `Option(&&str)`。借出被引用者写作
 `&h.r.*`，在需要 `&T` 的地方也可以直接传 `h.r`。
 
+`&&T` 借用的是存放引用的那个位置，同时也借用该引用所借用的东西。因此当 `r : &Foo` 时，
+持有 `&r` 的值会冻结 `r`：在持有者存活期间让 `r` 重新指向或移动 `r` 是 E0911，让持有者活过
+`r` 的作用域同样是 E0911。从 `r` 所在的函数返回该持有者是 E0912，参数 `r : &(Foo, p)` 也不例外，
+因为参数自己的存储随调用结束。穿过它读取时，`x : &&Foo` 的 `x.*` 得到内层引用，
+它只借用原来所借用的东西。
+
 `r : &T` 时的 `r.clone()` 是 `T` 的 `clone`，返回一个 `T`：引用就是方法的 `&Self` 参数，等同于简写的
 `r.*.clone()`。引用本身通过写出它的名字来拷贝，`q := r`；`T` 不是 `Clone` 时，`r.clone()` 是 E0610。
 
@@ -876,8 +882,8 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- std 中不逃逸的回调（`for_each`、`retain`、`RefCell.with`、`Mutex.with_lock`、`Option` 与 `Result`
-  的组合子）接受 `&mut Impl(FnMut(…))`，因此可以接受持有引用的闭包。闭包会逃逸进去的 API
+- std 中不逃逸的回调可以接受持有引用的闭包。`Option` 与 `Result` 的组合子按值接受 `Impl(FnOnce(…))`，
+  `Iterator` 的消费方法（`for_each`、`fold`、`any` 等）按值接受 `FnMut` 闭包；`retain`、`RefCell.with` 与 `Mutex.with_lock` 接受 `&mut Impl(FnMut(…))`。闭包会逃逸进去的 API
   （`Thread.spawn`、`io.async` 的函数体）按值接受 `FnOnce`；持有引用的闭包可以填入按值的
   `Impl(FnOnce(...))`、`Impl(Fn(...))` 或泛型 `F` 形参，调用持有该借用（只有带 `Escapable` 或
   `Send` 约束的形参才拒绝它）。
