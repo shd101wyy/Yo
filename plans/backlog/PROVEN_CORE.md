@@ -287,7 +287,8 @@ exit gate. All rungs are after VBD.
   is worth it by counting the disagreements the differential finds. *Since 2026-12-23
   that refactor is [`LOWERED_IR.md`](LOWERED_IR.md)'s stages L4 to L9, and its go or
   no-go is that plan's gate (§8.3), read from the loan-facts pass's nightly data. The
-  differential's count is one more input to it when P1 exists.*
+  differential's count is one more input to it when P1 exists. The maintainer then
+  decided the go: L1 to L7 are v0.2.95 to v0.2.99 (LOWERED_IR §14).*
 - **Exit:** the differential is a CI job; the fragment's coverage of `tests/` is a
   re-derived number.
 
@@ -429,7 +430,8 @@ exist ([`SELF_VERIFICATION.md`](SELF_VERIFICATION.md), "The vacuity gate" and "T
 1. **How large is the first Core fragment?** The verifier's subset is the proposal. P1
    measures what share of `tests/` it covers.
 2. **Does codegen move onto Core?** *Answered 2026-12-23:* onto LIR, of which Core is a
-   fragment, through the gate of [`LOWERED_IR.md`](LOWERED_IR.md) §8.3.
+   fragment, through the gate of [`LOWERED_IR.md`](LOWERED_IR.md) §8.3 (since the second
+   decision of that day: scheduled before v0.3.0, through the gates of its §14.5).
    [`DIRECT_WASM_BACKEND.md`](DIRECT_WASM_BACKEND.md) W2 was the other plan that moved it.
    *It read "Decided by P1's disagreement count, not now."*
 3. **Effects and async in Core.** A handler that resumes needs a monadic encoding.

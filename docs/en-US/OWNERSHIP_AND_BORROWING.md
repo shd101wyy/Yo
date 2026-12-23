@@ -218,7 +218,8 @@ runs a `Drop` impl, or decrements an `Rc`/`Arc` count.
 - **Early exit.** `return`, `try` and `break` drop what the exited scopes
   still own.
 - **Reassignment.** `x = v` drops the old value of `x` right after the store.
-  `previous := (x = v)` keeps it instead.
+  `previous := (x = v)` keeps it instead. When the type can hold a reference,
+  reading the value of the assignment is E0923: use `replace(&mut x, v)`.
 - **Moved in some arms.** A value moved in some arms of a `cond` or `match`
   is dropped at the end of the others, so it is gone on every path. There is
   no run-time drop flag.
@@ -892,6 +893,12 @@ export(main);
 - A member that lends its receiver's own storage needs a trait whose member
   writes the reference itself, as `Index.index(self : &Self, i) -> &Output`
   does. Otherwise return a value.
+- A member that returns `Self` needs every origin of `Self` named in the header.
+  For `H :: struct(r : &i32)`, `impl(H, Dup(dup : (fn(self : &Self) -> Self)(…)))`
+  is E0923: a caller through the trait reads the result as one that borrows
+  nothing of the call. Declare the origin, `H(p)`, and write
+  `impl(generic(p : Origin), H(p), Dup(…))`. A `derive`, an inherent member, and
+  a member with nothing to lend (`fn(self : Self) -> Self`) are accepted.
 
 ### Where a reference may not go
 

@@ -283,6 +283,19 @@ f := u8(300); // error[E1102]
 g := u8(i32(300)); // OK: a conversion between TYPED integers truncates (g == 44)
 ```
 
+An array constant takes its slot's type the same way, and every element must fit the element type:
+
+```yo
+sizes :: [200, 300];
+(h : Array(u16, 2)) = sizes; // OK
+(i : Array(u8, 2)) = sizes; // error[E1102]: the compile-time value 300 does not fit in u8
+```
+
+A compile-time `f32` is the `f32` the same expression has at run time: an integer or a float
+literal is rounded to `f32` once, from its digits, and so is the result of each operation
+(`f32(16777217) == f32(16777216.0)`). A `comptime_float` constant is held as an `f64`, so in an
+`f32` slot that `f64` is rounded.
+
 With no slot, a `comptime_int` defaults to `i32` (and a `comptime_float` to `f64`) when it becomes
 a runtime value, and it must fit that type as it must fit a written one: `x := 5000000000` is
 `error[E1102]`, and `(x : i64) = 5000000000` is the fix. In a `cond` or `match`, a comptime arm joins at its concrete sibling's type in

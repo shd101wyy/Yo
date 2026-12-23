@@ -261,6 +261,9 @@ test("windows runtime: a pipe read, a pipe write, an operation's path and a sock
     i = (i + usize(1));
   });
   assert(c.contains(String.from("  __yo_win_path_bufs_release();\n  if (!__yo_io_initialized) return;")), String.from("the cleanup keeps the path buffers"));
+  // rename replaces its target: _wrename does not.
+  assert(!c.contains(String.from("_wrename(wold")), String.from("a rename refuses an existing target"));
+  assert(_win_op_body(&c, &String.from("__yo_async_renameat_op")).contains(String.from("future->result = __yo_win_rename(wold, wnew);")), String.from("renameat does not go through __yo_win_rename"));
   mut(sem) := Emitter.new();
   generate_platform_sys_runtime_windows(&mut sem);
   sys := sem.print();
@@ -333,7 +336,7 @@ test("windows runtime: every thread-local is spelled _Thread_local, which the Mi
   c := em.print();
   assert(!c.contains(String.from("__declspec(thread)")), String.from("a Windows thread-local is still spelled __declspec(thread)"));
   assert(c.contains(String.from("static _Thread_local __yo_async_task_queue_t __yo_thread_async_queue = {NULL, NULL, 0};")), String.from("the ready queue is not thread-local"));
-  assert(c.contains(String.from("static _Thread_local wchar_t* __yo_win_path_bufs[2] = { NULL, NULL };")), String.from("the path buffers are not thread-local"));
+  assert(c.contains(String.from("static _Thread_local wchar_t* __yo_win_path_bufs[3] = { NULL, NULL, NULL };")), String.from("the path buffers are not thread-local"));
   assert(c.contains(String.from("static _Thread_local __yo_win_pipe_read_t* __yo_win_pipe_read_free = NULL;")), String.from("the pipe-read free list is not thread-local"));
   assert(c.contains(String.from("static _Thread_local __yo_win_pipe_writer_t* __yo_win_pipe_writer_free = NULL;")), String.from("the pipe-writer free list is not thread-local"));
   assert(c.contains(String.from("static _Thread_local char __yo_tls_errbuf[512];")), String.from("the TLS error slot is not thread-local"));
