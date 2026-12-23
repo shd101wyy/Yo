@@ -37,7 +37,7 @@
 } :: import("../../types/guards.yo");
 { type_contains_some_type, type_needs_drop, fn_trait_call_func_type, type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle, type_is_sized } :: import("../../types/utils.yo");
 { io_call_operands } :: import("./await.yo");
-{ capture_list_entry_codes, sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
+{ capture_list_entry_codes, _names_assignable_function, sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
 {
   CapturedVariable,
   CapturedVariableKind,
@@ -61,7 +61,7 @@
 { generate_drop_code_for_value, generate_deferred_drop_expressions } :: import("./drop-dup.yo");
 { Emitter } :: import("../../emitter.yo");
 { _generate_sm_atom } :: import("./atom.yo");
-{ _call_generate_expr, call_projection_mode } :: import("./dispatch.yo");
+{ _call_generate_expr, _place_evaluation_runs_a_call, call_projection_mode } :: import("./dispatch.yo");
 { is_reference_read } :: import("../../evaluator/utils.yo");
 {
   declare_c_var_name,
@@ -434,7 +434,22 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
               // call's receiver leads them).
               match(
                 context.base.get_expr_info(expr),
-                .Some(ei) => match(&ei.runtime_arg_exprs_in_order(), .Some(ra) => _collect_operand_holds_list(ra, out, seen, context), .None => ()),
+                .Some(ei) => match(
+                  &ei.runtime_arg_exprs_in_order(),
+                  .Some(ra) => {
+                    _collect_operand_holds_list(ra, out, seen, context);
+                    // A callee that is a value a call produces, or a function
+                    // variable, is the call's first operand
+                    // (`_callee_value_before_args`).
+                    if((_place_evaluation_runs_a_call(&fn_box.*, context) || _names_assignable_function(&fn_box.*, context)) && lookup_method_callee_type(ast_expr_id(expr)).is_none() && match(context.base.get_expr_info(&fn_box.*), .Some(cf_ei) => match(cf_ei.value(), .Some(Rc(.TypeVal(_))) => false, .Some(Rc(.FuncVal(_, _))) => !is_function_type(&cf_ei.ty()), _ => true), .None => false), {
+                      mut(with_callee) := ArrayList(AstExpr).new();
+                      with_callee.push(Rc.clone(fn_box.*));
+                      with_callee.extend(ra.clone());
+                      _collect_operand_holds_list(&with_callee, out, seen, context);
+                    });
+                  },
+                  .None => ()
+                ),
                 .None => ()
               );
               _collect_operand_holds_walk(&fn_box.*, out, seen, context);
