@@ -251,27 +251,24 @@ test("the old value of an assignment is what the assignment is", {
   log := _take_log();
   assert(log == i64(132), "each value is dropped once, in order");
 });
-test(
-  "the old value of an assignment in a task, across an await",
-  (io : Io) => {
-    _ := _take_log();
-    t := io.async((io : Io) => {
-      mut(s) := _mk(i64(1));
+test("the old value of an assignment in a task, across an await", {
+  _ := _take_log();
+  t := io.async((io : Io) => {
+    mut(s) := _mk(i64(1));
+    io.await(yield_now(io));
+    s = {
+      s = _mk(i64(2));
       io.await(yield_now(io));
-      s = {
-        s = _mk(i64(2));
-        io.await(yield_now(io));
-        _mk(i64(3))
-      };
-      io.await(yield_now(io));
-      s.n
-    });
-    n := io.await(t);
-    assert(n == i64(3), "the last value");
-    log := _take_log();
-    assert(log == i64(123), "each value is dropped once, in order");
-  }
-);
+      _mk(i64(3))
+    };
+    io.await(yield_now(io));
+    s.n
+  });
+  n := io.await(t);
+  assert(n == i64(3), "the last value");
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
 _counting :: (fn() -> Impl(Iterator(Item := i64)))(
   gen(() => {
     mut(s) := _mk(i64(1));
