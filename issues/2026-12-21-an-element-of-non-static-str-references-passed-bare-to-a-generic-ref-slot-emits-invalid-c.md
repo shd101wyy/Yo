@@ -29,6 +29,21 @@ With `arr := Array(&str, 1)(s.as_str()); show(arr(usize(0)))` (`show :: (fn(gene
 h3.c:2452:129: error: operand of type '__yo_str' where arithmetic or pointer type is required
 ```
 
+A `&str` field of a generic holder fails the same way, 2026-12-23, on a stage 1 of `5610f18a58`. It needs no list, and a local bound from the field fails like the field itself:
+
+```yo
+{ println } :: import("std/fmt");
+H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+main :: (fn() -> unit)({
+  h := H(&str)(v : "abc");
+  r := h.v;
+  println(r);
+});
+export(main);
+```
+
+A holder over an origin (`H(static)` with `v : &(str, p)`) fails too. A plain `struct(v : &(str, static))` compiles.
+
 Workarounds that compile and run under ASan: `println(&parts(usize(0)))` (T := `&str`), `v := parts(usize(0)); println(v)`, and the read walk `for(&parts, p => println(p.*))`.
 
 ## What the C shows
