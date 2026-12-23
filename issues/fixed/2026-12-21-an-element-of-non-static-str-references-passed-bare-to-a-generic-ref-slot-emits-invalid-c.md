@@ -1,5 +1,7 @@
 # An element of a list or array of non-static `&str` passed bare to a generic `&T` slot emits invalid C
 
+**Fixed** 2026-12-23 (v0.2.93).
+
 **Severity:** S2 — `println(parts(usize(0)))` on an `ArrayList(&str)` (the list `s.split(",").collect(ArrayList(&str))` builds), or `show(arr(usize(0)))` on an `Array(&str, N)`, passes the type check and fails in the C compiler.
 
 - Found 2026-12-21 by lane `v91-strings-collect`. The `Array` form fails on develop `d24d007546` (`coord-logs/v91/is2land/stage1-24609835f6`). The `ArrayList` form needs C1's allow-list (the lane's `stage1-b2`). The same element type spelled `&(str, static)` compiles and runs.
@@ -74,3 +76,9 @@ error: passing '__yo_str *' to parameter of incompatible type '__yo_str'; derefe
 ```
 
 `ck(true, "a")`, with the literal at the call, compiles. Workaround: pass `String.from(name)`.
+
+## Fix
+
+A parameter over a reference is always passed as a pointer now (`slot_is_over_a_reference`, `src/types/utils.yo`; `issues/fixed/2026-12-23-a-parameter-over-a-reference-to-a-static-reference-loses-a-pointer-level-in-c.md`), and a string literal at a type parameter mints the slot `&str` (`_ref_value_arg_pointee`, `src/evaluator/calls/helper.yo`). Every shape above compiles and runs on the build with both. Which of the two closes which shape was not measured.
+
+Test: `tests/generic-ref-instance-param.test.yo`, "a &str that is not static, at a parameter over a type parameter" and "a string literal at a parameter over a type parameter".

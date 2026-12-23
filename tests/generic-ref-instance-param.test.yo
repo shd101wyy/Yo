@@ -4,6 +4,7 @@
 // issues/fixed/2026-12-22-a-generic-reference-parameter-over-a-reference-instance-…).
 { assert } :: import("std/assert");
 { String } :: import("std/string");
+{ Display } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
 Pull :: trait(pull : (fn(self : &Self) -> i32));
@@ -36,6 +37,13 @@ _field :: (fn(generic(T : Type), x : &H(T), where(T <: Copy)) -> T)({
 _is_some :: (fn(generic(T : Type), o : &Option(T), where(T <: Copy)) -> bool)(match(o.*, .Some(_) => true, .None => false));
 _beside :: (fn(generic(T : Type, U : Type), a : &T, h : &H(U), where(T <: Copy)) -> T)(a.*);
 _copy :: (fn(generic(T : Type), v : &T, where(T <: Copy)) -> T)(v.*);
+// A string literal binds `T` to `str`: the parameter is the `&str`, beside a reference holder and as the result too.
+_text_beside :: (fn(generic(T : ?Sized, U : Type), v : &T, h : &H(U), where(T <: Display)) -> usize)(v.to_string().len() + h.len());
+_text_back :: (fn(generic(T : ?Sized), v : &T, where(T <: Display)) -> &T)(v);
+// The type parameter is a `&str`: the slot is over a reference.
+_show :: (fn(generic(T : ?Sized), v : &T, where(T <: Display)) -> String)(v.to_string());
+_lends :: (fn(generic(M : Type), what : M, where(M <: Display)) -> String)(_show(&what));
+_via_name :: (fn(name : &str) -> String)(_lends(name));
 test("a where-bound method on the parameter", {
   a := i32(7);
   w := W(a)(r : &a);
@@ -86,4 +94,26 @@ test("the type parameter is itself a reference", {
   r := &a;
   c := _copy(&r);
   assert(c.* == i32(7), "v.* is r");
+});
+test("a string literal at a parameter over a type parameter", {
+  a := i32(7);
+  h := H(&i32)(v : &a);
+  assert(_text_beside("four", &h) == usize(7), "beside a parameter that holds a reference");
+  assert(_text_back("back").to_string() == `back`, "returned as the parameter's reference");
+});
+test("a &str that is not static, at a parameter over a type parameter", {
+  a := i32(7);
+  owner := String.from("four");
+  s := owner.as_str();
+  assert(_text_beside(&s, &H(&i32)(v : &a)) == usize(7), "beside a parameter that holds a reference");
+  mut(parts) := ArrayList(&str).new();
+  parts.push(owner.as_str());
+  assert(_show(parts(usize(0))) == `four`, "a list's element");
+  arr := Array(&str, 1)(owner.as_str());
+  assert(_show(arr(usize(0))) == `four`, "an array's element");
+  h := H(&str)(v : owner.as_str());
+  assert(_show(h.v) == `four`, "a field");
+  r := h.v;
+  assert(_show(r) == `four`, "a local bound from the field");
+  assert(_via_name(s) == `four`, "passed by value and lent there");
 });

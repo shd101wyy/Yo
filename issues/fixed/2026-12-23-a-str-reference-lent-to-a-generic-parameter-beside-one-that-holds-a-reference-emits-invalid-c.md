@@ -1,5 +1,7 @@
 # A `&str` lent to a generic `&T` parameter beside one that holds a reference emits invalid C
 
+**Fixed** 2026-12-23 (v0.2.93).
+
 **Severity:** S2 — a valid program passes `yo check` and its C does not compile.
 
 Found 2026-12-23 by lane `v93-ref-instance-param`, on develop's merge in `5610f18a58` and with that lane's fix.
@@ -34,4 +36,6 @@ For a thin `T` the same disagreement was `issues/fixed/2026-12-22-a-generic-refe
 
 ## Fix
 
-Open. The binding's slot must be `&(&str)` there, so that the read takes the pair through the pointer. Test: the reproducer, compiled and run, in `tests/generic-ref-instance-param.test.yo`.
+A parameter over a reference is always passed as a pointer now (`slot_is_over_a_reference`, `src/types/utils.yo`; `issues/fixed/2026-12-23-a-parameter-over-a-reference-to-a-static-reference-loses-a-pointer-level-in-c.md`), and a string literal at a type parameter mints the slot `&str` (`_ref_value_arg_pointee`, `src/evaluator/calls/helper.yo`). Every shape above compiles and runs on the build with both. Which of the two closes which shape was not measured.
+
+Test: `tests/generic-ref-instance-param.test.yo`, "a &str that is not static, at a parameter over a type parameter" and "a string literal at a parameter over a type parameter".
