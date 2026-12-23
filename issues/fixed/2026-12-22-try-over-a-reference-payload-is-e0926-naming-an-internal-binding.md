@@ -34,7 +34,7 @@ The same error came from a typed binding, a receiver (`try(xs.get(i)).len()`) an
 
 When the scrutinee's payload is a reference, `evaluate_try_match` notes the arm's name as a chain leaf (the rule R-TAIL uses for a tail `match`) and evaluates the `match` at the payload's type. The `try` is then the payload itself: its borrow stays tracked through the binding, the receiver and the argument.
 
-A name bound to it, `r := try(e)` or `(r : &T) = try(e)`, is a reference binding, as one over a `cond` of references is (`_bind_projection_result`). So `m := try(xs.get_mut(i)); m.push_str("!")` needs no `mut(m)`, and `.Some(r)` may be returned when what `r` borrows may.
+A name bound to it, `r := try(e)` or `(r : &T) = try(e)`, is a reference binding, as one over a `cond` of references is (`_bind_projection_result`). So `m := try(xs.get_mut(i)); m.push_str("!")` needs no `mut(m)`. Storing `r` in a returned value is E0912, as for every local that holds a reference (`issues/2026-12-23-a-local-reference-stored-in-a-returned-value-is-e0912.md`); `.Some(try(e))` passes.
 
 ## Tests
 
