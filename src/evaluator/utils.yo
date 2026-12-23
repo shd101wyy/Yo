@@ -15869,7 +15869,7 @@ _byvalue_param_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : 
     .Some(bi) => (type_carries_origin(&bi.ty()) || reference_field_read_type(ast_expr_id(e)).is_some()),
     .None => false
   );
-  if(!carries, {
+  if(!carries || _static_parameter_part(e, env, ctx), {
     return(());
   });
   match(
@@ -16010,7 +16010,7 @@ _svr_unlabeled :: (fn(arg : &AstExpr) -> AstExpr)(
 _static_value_roots :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace)) -> unit)({
   // Rule 3: a read of a place whose type spells only `static` holds no
   // place, whatever place it is read through.
-  if(_static_place_read(e, ctx), {
+  if(_static_place_read(e, ctx) || _static_parameter_part(e, env, ctx), {
     return(());
   });
   // A lowered call (`try`, a shape form) holds what the code it lowers to
@@ -16112,51 +16112,79 @@ _static_offending_root_of :: (fn(e : &AstExpr, skip : &String, env : &Environmen
   _static_value_roots(e, env, ctx, &mut svr_out);
   _static_offending_root(&svr_out, skip, env, ctx)
 });
-/// `t` mentions the origin parameter `origin`, or any type variable where that
-/// is `.None`; a type deeper than the walk counts. An origin parameter is no
-/// type variable: no body is specialized for one.
-_mentions_variable :: (
+/// `t` mentions the origin parameter `name`; a type deeper than the walk counts.
+_mentions_origin :: (
   fn(
     t : &TypeValue,
-    origin : &Option(String),
+    name : &String,
     depth : u32,
-    ensures(match(t, Rc(.SomeT({ parent_type : k })) => (origin.is_some() || (r == !is_origin_kind(&k.*))), _ => true))
+    ensures(match(t, Rc(.SomeT({ name : n })) => (r == (n.* == name.*)), _ => true))
   ) -> (r : bool)
 )(
   match(
     t,
-    Rc(.SomeT({ name : mv_n, parent_type : mv_k })) => match(origin, .Some(n) => (n.* == mv_n.*), .None => !is_origin_kind(&mv_k.*)),
-    Rc(.OriginSet(mv_ns, _)) => match(origin, .Some(n) => origin_names_contain(&mv_ns.*, n), .None => false),
-    Rc(.Reference(mv_p, _, mv_o)) => ((depth > u32(24)) || (recur(&mv_o.*, origin, depth + u32(1)) || recur(&mv_p.*, origin, depth + u32(1)))),
-    Rc(.ValueSlot(mv_v)) => ((depth > u32(24)) || recur(&mv_v.*, origin, depth + u32(1))),
-    _ => ((depth > u32(24)) || _any_mentions_variable(&origin_parts(t), origin, depth))
+    Rc(.SomeT({ name : mo_n })) => (mo_n.* == name.*),
+    Rc(.OriginSet(mo_ns, _)) => origin_names_contain(&mo_ns.*, name),
+    Rc(.Reference(mo_p, _, mo_o)) => ((depth > u32(24)) || (recur(&mo_o.*, name, depth + u32(1)) || recur(&mo_p.*, name, depth + u32(1)))),
+    Rc(.ValueSlot(mo_v)) => ((depth > u32(24)) || recur(&mo_v.*, name, depth + u32(1))),
+    _ => ((depth > u32(24)) || _any_mentions_origin(&origin_parts(t), name, depth))
   )
 );
-_any_mentions_variable :: (fn(ts : &SharedList(TypeValue), origin : &Option(String), depth : u32, ensures(!r || (ts.len() > usize(0)))) -> (r : bool))({
+_any_mentions_origin :: (fn(ts : &SharedList(TypeValue), name : &String, depth : u32, ensures(!r || (ts.len() > usize(0)))) -> (r : bool))({
   (i : usize) = usize(0);
   while(i < ts.len(), i = (i + usize(1)), {
-    if(match(ts.get(i), .Some(t) => _mentions_variable(&t, origin, depth + u32(1)), .None => false), {
+    if(match(ts.get(i), .Some(t) => _mentions_origin(&t, name, depth + u32(1)), .None => false), {
       return(true);
     });
   });
   false
 });
+/// The type of the parameter place `e` (`m`, `m.k`, `m.*.k`) as the function's
+/// definition writes it. An expression's own type does not keep it: an argument
+/// is typed with the origins of the parameter it is read from, and a generic
+/// body with the types of the instance that evaluated it first. `.None` for any
+/// other place, and where a step leaves structs and references.
+_declared_place_type :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(r.is_none() || (ast_expr_is_atom(e) || ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2)))))) -> (r : Option(TypeValue)))(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => match(
+      get_variables_from_env(env, tok.*.*.value.*.clone()).last().cloned(),
+      .Some(v) => match(_param_declared_slot(&v, env, ctx), .Some(slot) => Option(TypeValue).Some(_pos_unslot(&slot)), .None => Option(TypeValue).None),
+      .None => Option(TypeValue).None
+    ),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      if(!ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), {
+        return(Option(TypeValue).None);
+      });
+      (receiver : TypeValue) = match(recur(&args(usize(0)), env, ctx), .Some(t) => t, .None => return(Option(TypeValue).None));
+      label := ast_expr_token(&args(usize(1))).*.value.*.clone();
+      if(label == "*", {
+        return(if(t_slot_is_borrow(&receiver), Option(TypeValue).Some(t_slot_pointee(&receiver)), Option(TypeValue).None));
+      });
+      if(t_slot_is_borrow(&receiver), {
+        receiver = t_slot_pointee(&receiver);
+      });
+      match(
+        &receiver,
+        Rc(.Struct({ field_labels : fl, field_types : ft })) => {
+          (i : usize) = usize(0);
+          while(i < fl.len(), i = (i + usize(1)), {
+            if(match(fl.get_cloned(i), .Some(l) => (l == label), .None => false), {
+              return(ft.get(i));
+            });
+          });
+          Option(TypeValue).None
+        },
+        _ => Option(TypeValue).None
+      )
+    }
+  )
+);
 /// `e` reads a part of a parameter that the parameter's declared type puts over
 /// `static` alone (`m.k` of `m : Mix(p)`): it holds nothing, whatever the other
-/// parts do. A type variable in the declared type leaves the part unknown: the
-/// body is shared by instances that `static` alone tells apart.
+/// parts do.
 _static_parameter_part :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
-  !ast_expr_is_atom(e) && (
-    _static_place_read(e, ctx) && match(
-      local_borrow_place_of(e, env, ctx),
-      .Some(p) => match(
-        get_variables_from_env(env, p.root_name.clone()).last().cloned(),
-        .Some(v) => (v.*.is_parameter() && match(_param_declared_slot(&v, env, ctx), .Some(slot) => !_mentions_variable(&slot, &Option(String).None, u32(0)), .None => false)),
-        .None => false
-      ),
-      .None => false
-    )
-  )
+  !ast_expr_is_atom(e) && match(_declared_place_type(e, env, ctx), .Some(t) => type_holds_only_static(&t), .None => false)
 );
 /// What a value that meets a slot spelled over the empty origin holds that
 /// is not static (VERDICTS-74 rule 2), or `.None` for a static value: an
@@ -16587,7 +16615,7 @@ static_member_check :: (
     is_static := match(args.get(i), .Some(a) => match(&a, Rc(.OriginSet(_, _)) => is_static_origin(&a), _ => false), .None => false);
     if(is_static, {
       name := _ctor_param_name_at(built, i);
-      takes_static = (takes_static || if(name.is_some(), _mentions_variable(slot, &name, u32(0)), type_carries_origin(slot)));
+      takes_static = (takes_static || match(&name, .Some(n) => _mentions_origin(slot, n, u32(0)), .None => type_carries_origin(slot)));
     });
   });
   if(takes_static || type_holds_only_static(slot), {
