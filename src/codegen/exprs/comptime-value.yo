@@ -10,8 +10,9 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { EvalValue, EvalValueNode, ValueCell } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, get_struct_field_comptime_flags, no_types, no_labels } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, get_struct_field_comptime_flags, no_types, no_labels, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_unit_type, is_str_type, is_primitive_type, is_some_type, is_comptime_int_type, is_reference_enum_type, is_array_type, is_cell_primitive_type } :: import("../../types/guards.yo");
+{ type_is_sized } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { parse_raw_int } :: import("../../utils.yo");
 {
@@ -220,13 +221,44 @@ _static_address :: (fn(value : &EvalValue, ty : &TypeValue, path : &String, cont
     true => {
       init := generate_comptime_value(value, ty, context);
       cond(
-        init.contains(String.from("/* skip generating value */")) => init,
+        init.contains("/* skip generating") => init,
         true => {
           c_type := get_type_string(ty, context);
           `(&${context.comptime_pointer_static(&c_type, &init)}${path})`
         }
       )
     }
+  )
+);
+/// The address of a static object that holds the compile-time `value` of
+/// type `ty`, or `.None` when the value has no static initializer.
+comptime_value_static_address :: (
+  fn(
+    value : &EvalValue,
+    ty : &TypeValue,
+    context : &mut CodeGenContext,
+    ensures(match(&r, .Some(a) => a.starts_with("(&"), .None => true))
+  ) -> (r : Option(String))
+)({
+  addr := _static_address(value, ty, String.new(), context);
+  if(addr.starts_with("(&"), .Some(addr), .None)
+});
+/// The C code of `value` as a part (a payload, a field, an element) of a
+/// compile-time aggregate, in a slot of type `ty`. A slot that holds a
+/// reference (`.Some(&C)` with `C :: i32(7)`) takes the address of a static
+/// object with the value it refers to. A reference to an unsized pointee
+/// (`&str`) is the fat pair, which the value renders itself.
+_component_code :: (
+  fn(
+    value : &EvalValue,
+    ty : &TypeValue,
+    context : &mut CodeGenContext,
+    ensures(!t_slot_is_borrow(ty) || !type_is_sized(&t_slot_pointee(ty)) || r.starts_with("(&") || r.contains("/* skip generating"))
+  ) -> (r : String)
+)(
+  cond(
+    (t_slot_is_borrow(ty) && type_is_sized(&t_slot_pointee(ty))) => _static_address(value, &t_slot_pointee(ty), String.new(), context),
+    true => generate_comptime_value(value, ty, context)
   )
 );
 generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &mut CodeGenContext) -> String)(
@@ -364,7 +396,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
         (ptr_opt.is_some() && (fields.len() == usize(0))) => String.from("NULL"),
         (ptr_opt.is_some() && (fields.len() == usize(1))) => match(
           ptr_opt,
-          .Some(pt) => recur(match(fields.get(usize(0)), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal)), &pt, context),
+          .Some(pt) => _component_code(match(fields.get(usize(0)), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal)), &pt, context),
           .None => String.from("NULL")
         ),
         can_optimize_as_simple_enum(ty) => get_enum_variant_c_name(ty, variant.clone(), context),
@@ -391,7 +423,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
                 while(fi < nf, {
                   fty := match(vftys.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
                   if(!is_unit_type(&fty), {
-                    fcode := match(fields.get(fi), .Some(fv) => recur(&fv, &fty, context), .None => String.from(""));
+                    fcode := match(fields.get(fi), .Some(fv) => _component_code(&fv, &fty, context), .None => String.from(""));
                     if(any_field, {
                       inits.push_str(", ");
                       positional.push_str(", ");
@@ -462,7 +494,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
             out.push_str("._");
             out.push_str(i.to_string().as_str());
             out.push_str(" = ");
-            match(fields.get(i), .Some(fv) => out.push_str(recur(&fv, &fty, context).as_str()), .None => ());
+            match(fields.get(i), .Some(fv) => out.push_str(_component_code(&fv, &fty, context).as_str()), .None => ());
           });
           i = (i + usize(1));
         });
@@ -490,7 +522,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
           if(i > usize(0), {
             out.push_str(", ");
           });
-          match(elements.get(i), .Some(ev) => out.push_str(recur(&ev, &element.*, context).as_str()), .None => ());
+          match(elements.get(i), .Some(ev) => out.push_str(_component_code(&ev, &element.*, context).as_str()), .None => ());
           i = (i + usize(1));
         });
         out.push_str(" } }");
@@ -521,7 +553,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
             out := String.from("((");
             out.push_str(c_name.as_str());
             out.push_str(")(");
-            out.push_str(recur(&uval, &uty, context).as_str());
+            out.push_str(_component_code(&uval, &uty, context).as_str());
             out.push_str("))");
             out
           },
@@ -553,7 +585,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
                   out.push_str(", ");
                 });
                 any_arg = true;
-                match(field_values.get(i), .Some(fv) => out.push_str(recur(&fv, &fty, context).as_str()), .None => ());
+                match(field_values.get(i), .Some(fv) => out.push_str(_component_code(&fv, &fty, context).as_str()), .None => ());
               });
               i = (i + usize(1));
             });
@@ -583,7 +615,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
                 out.push_str(".");
                 out.push_str(c_field_name(ty, &flabel).as_str());
                 out.push_str(" = ");
-                match(field_values.get(i), .Some(fv) => out.push_str(recur(&fv, &fty, context).as_str()), .None => ());
+                match(field_values.get(i), .Some(fv) => out.push_str(_component_code(&fv, &fty, context).as_str()), .None => ());
               });
               i = (i + usize(1));
             });
@@ -699,4 +731,4 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
     _ => if(_is_io_builtin_fn_type(ty), String.from("NULL"), String.from("/* skip generating value */"))
   )
 );
-export(generate_comptime_value, comptime_value_allocates_rc_object, _c_string_literal, _strip_str_delims);
+export(generate_comptime_value, comptime_value_static_address, comptime_value_allocates_rc_object, _c_string_literal, _strip_str_delims);

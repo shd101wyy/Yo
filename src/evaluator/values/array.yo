@@ -35,6 +35,8 @@ import("std/fmt");
 {
   transfer_value_into,
   settle_literal_component,
+  note_literal_name,
+  clear_literal_name,
   attach_temp_variable_to_expr
 } :: import("../utils.yo");
 evaluate_array_value :: (
@@ -94,12 +96,14 @@ evaluate_array_value :: (
       .Some(et) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(et), env : Rc.clone(env_loop))),
       .None => Option(ExpectedTypeCtx).None
     );
+    if(expected_elem_type_opt.is_none(), note_literal_name(&arg, true));
     evaluated_elem_gout := ArrayList(AstExpr).new();
     evaluated_elem_gerr := evaluate_expression_guarded(&arg, &env_loop, ctx, &mut evaluated_elem_gout);
+    clear_literal_name();
     ctx.expected_type = old_expected;
     match(evaluated_elem_gerr, .Some(evaluated_elem_ge) => return(.Err(evaluated_elem_ge)), .None => ());
     evaluated_elem := match(evaluated_elem_gout.get(usize(0)).cloned(), .Some(evaluated_elem_g) => evaluated_elem_g, .None => make_err_expr());
-    if(!try(settle_literal_component(&evaluated_elem, "the array element", ctx)), {
+    if(!try(settle_literal_component(&evaluated_elem, "the array element", &expected_elem_type_opt, ctx)), {
       try(transfer_value_into(&evaluated_elem, ctx, "element"));
     });
     elem_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_elem));

@@ -10,7 +10,7 @@
 
 | 形式 | 拥有对象 | 构造方式 |
 | --- | --- | --- |
-| `Box(Dyn(T))` | 独占：销毁 box 就销毁载荷 | `dyn(Box.new(v))`、`dyn(Box.new(v, alloc : a))` |
+| `Box(Dyn(T))` | 独占：销毁 box 就销毁载荷 | `dyn(Box.new(v))`、`dyn(Box.new(v, alloc : .Some(a)))` |
 | `Rc(Dyn(T))` | 共享，通过句柄只读 | `dyn(Rc.new(v))` |
 | `Arc(Dyn(T, Send, Sync))` | 跨线程共享，只读 | `dyn(Arc.new(v))` |
 | `&Dyn(T)` / `&mut Dyn(T)` | 不拥有：借用一个留在原处的位置 | `dyn(&v)` / `dyn(&mut v)`；`&b.*` / `&mut b.*` |
@@ -134,7 +134,7 @@ d.*.me(); // error[E0614]: Method "me" of trait Sp cannot be called through a Dy
 
 | 写法 | 类型 | 说明 |
 | --- | --- | --- |
-| `dyn(Box.new(v))` | `Box(Dyn(T))` | `v` 移入一个新的 box；`alloc : a` 把它放进 `a` |
+| `dyn(Box.new(v))` | `Box(Dyn(T))` | `v` 移入一个新的 box；`alloc : .Some(a)` 把它放进 `a` |
 | `dyn(Rc.new(v))` | `Rc(Dyn(T))` | 一个新的共享单元 |
 | `dyn(Arc.new(v))` | `Arc(Dyn(T, Send, Sync))` | 一个新的原子单元；载荷必须是 `Send` 和 `Sync` |
 | `dyn(&v)` | `&Dyn(T)` | `v` 被只读借出，调用之后仍可使用 |
@@ -265,7 +265,7 @@ e := d; // value moved here
 d.*.speak(); // error[E0901]: use of moved value: `d`
 ```
 
-从无法交出值的存储中复制，会在复制处直接被拒绝。这类存储包括字段或元素、解引用、模块级绑定、`&mut` 借用、`&T` 参数以及闭包的捕获。附注会说明适用的修复：若 `Dyn` 列出了 `Clone`，就用 `d.clone()`；否则建议移动该值、借出它、在 trait 列表中加入 `Clone`，或通过 `Rc(Dyn(...))` 共享。不含 `Clone` 的拥有型 `Dyn` 集合借出元素（`xs.get(i)`、`xs.last()` 返回 `Option(&Dyn(...))`），对其调用 `.cloned()` 会报 E0601（没有 `Clone`）：请通过下标或借用读取元素（`xs(i).m()`），或把它移出（`xs.pop()`）。
+从无法交出值的存储中复制，会在复制处直接被拒绝。这类存储包括字段或元素、解引用、模块级绑定、`&mut` 借用、`&T` 参数以及闭包的捕获。附注会说明适用的修复：若 `Dyn` 列出了 `Clone`，就用 `d.clone()`；否则建议移动该值、借出它、在 trait 列表中加入 `Clone`，或通过 `Rc(Dyn(...))` 共享。不含 `Clone` 的拥有型 `Dyn` 集合借出元素（`xs.get(i)`、`xs.last()` 返回 `Option(&Box(Dyn(...)))`），对其调用 `.cloned()` 会报 E0601（没有 `Clone`）：请通过下标（`xs(i).*.m()`）或借用（`b.*.*.m()`）读取元素，或把它移出（`xs.pop()`）。
 
 **`Send` 和 `Sync` 来自 trait 列表。** `Box(Dyn(T, Send))` 可以移动到另一个线程。`Arc(Dyn(...))` 需要写明 `Send, Sync` 的列表。`Rc(Dyn(...))` 两者都不是。
 

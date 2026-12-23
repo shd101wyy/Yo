@@ -212,7 +212,7 @@ x := 1;
 };
 ```
 
-Variables can be shadowed in different block scopes:
+Blocks that do not contain one another may reuse a name:
 
 ```yo
 {
@@ -420,8 +420,8 @@ main :: (fn() -> unit)({
 
 ```yo
 factorial :: (fn(n : i32) -> i32)({
-  result := 1;
-  i := 1;
+  mut(result) := 1;
+  mut(i) := 1;
   while(i <= n, {
     result = (result * i);
     i = (i + 1);
@@ -430,8 +430,8 @@ factorial :: (fn(n : i32) -> i32)({
 });
 
 factorial2 :: (fn(n : i32) -> i32)({
-  result := 1;
-  i := 1;
+  mut(result) := 1;
+  mut(i) := 1;
   while(i <= n, i = (i + 1), {
     result = (result * i);
   });
@@ -499,7 +499,7 @@ for(iter_expr, variable => {
 });
 ```
 
-`for` iterates **by value** — `for(coll, (x) => body)` lowers to `coll.into_iter()` followed by a standard `next()`-loop. `into_iter` takes the collection by value, so the value form **consumes** `coll`: the iterator owns it. A collection that is read again after the loop is walked in place with `for(&coll, x => body)` (below), or iterated as a copy, `for(coll.clone(), x => body)`. The same holds for the other iterators that hold their source: `into_keys()` and `into_values()` on a map, `chunks(n)` and `windows(n)` on a list. `chars()`, `bytes()`, `char_indices()` and `lines()` on a `String` or a `str` lend instead: the iterator borrows the string, which stays frozen while it lives. The collections and `String` are values, so a later use of one the loop consumed is E0901. A collection's `iter()` lends instead: it is the read walk below as an iterator, each element a `&T` (a map's a `Tuple(&K, &V)`; `keys()` and `values()` lend the keys or the values), and `iter_mut()` (`values_mut()` on a map) is the write walk; the collection is frozen while the iterator lives. `iter().cloned()` and `iter().copied()` turn the references into values. `iter_raw()` yields raw pointers into the storage and holds the storage, not the collection: it is for `pragma(Pragma.AllowUnsafe)` code, and the collection must outlive the walk. A value element is borrowed: writing its data through `x` (a `String` element, a struct element's `String` field) is E0908. In-place mutation of value elements uses the borrow form `for(&mut coll, x => body)` below, or an index loop with index writes:
+`for` iterates **by value** — `for(coll, (x) => body)` lowers to `coll.into_iter()` followed by a standard `next()`-loop. `into_iter` takes the collection by value, so the value form **consumes** `coll`: the iterator owns it. A collection that is read again after the loop is walked in place with `for(&coll, x => body)` (below), or iterated as a copy, `for(coll.clone(), x => body)`. The same holds for the other iterators that hold their source: `into_keys()` and `into_values()` on a map, `chunks(n)` and `windows(n)` on a list. `chars()`, `bytes()`, `char_indices()` and `lines()` on a `String` or a `str` lend instead: the iterator borrows the string, which stays frozen while it lives. The collections and `String` are values, so a later use of one the loop consumed is E0901. A collection's `iter()` lends instead: it is the read walk below as an iterator, each element a `&T` (a map's a `Tuple(&K, &V)`; `keys()` and `values()` lend the keys or the values), and `iter_mut()` (`values_mut()` on a map) is the write walk; the collection is frozen while the iterator lives. `iter().cloned()` and `iter().copied()` turn the references into values. `iter_raw()` yields raw pointers into the storage and holds the storage, not the collection: it is for `pragma(Pragma.AllowUnsafe)` code, and the collection must outlive the walk. The body owns each element, and the element's binding is immutable, so changing one starts with `mut(y) := x;`. In-place mutation of the elements uses the borrow form `for(&mut coll, x => body)` below, or an index loop with index writes:
 
 ```yo
 // Value form — each `x` is yielded by value.
@@ -510,7 +510,7 @@ for(list, value => {
   println(&value);
 });
 
-// A borrowed `for` lends each element `&mut` — mutation lands in the collection.
+// A borrowed `for` lends each element `&mut`: a write lands in the collection.
 Counter :: struct(n : i32);
 mut(counters) := ArrayList(Counter).new();
 counters.push(Counter(n : i32(1)));
@@ -520,7 +520,7 @@ for(&mut counters, c => {
 
 // Struct/scalar elements: index writes mutate in place.
 mut(arr) := Array(i32, 3)(1, 2, 3);
-i := usize(0);
+mut(i) := usize(0);
 while(i < usize(3), {
   arr(i) = (arr(i) * i32(10));
   i = (i + usize(1));
@@ -538,7 +538,7 @@ The borrow form `for(&mut coll, x => body)` hands the body each element in place
 mut(xs) := ArrayList(i32).new();
 xs.push(i32(1));
 for(&mut xs, x => {
-  x = (x + i32(10));
+  x.* = (x.* + i32(10));
 });
 // xs(usize(0)) is now 11.
 ```
