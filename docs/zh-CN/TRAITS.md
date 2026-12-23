@@ -177,7 +177,7 @@ Pullable :: trait(
 - 被导入的模块或 prelude 已经为该类型实现过的 trait，再写一个 impl，例如 `impl(i32, Display(...))`；
 - 一揽子 impl（`impl(generic(T : Type), where(T <: Bound), T, Summary(...))`）与某个满足 `Bound` 的类型的 `Summary` 具体 impl 同时存在，无论注册顺序。
 
-Yo 没有特化，更具体的 impl 不会覆盖更一般的 impl；在此规则之前，先注册的 impl 会静默胜出，另一个成为死代码。泛型 trait 的两个实例是不同的 trait（`Eq(String)` 与 `Eq(str)`），约束互不重叠的一揽子 impl 也没有问题。
+Yo 没有特化，更具体的 impl 不会覆盖更一般的 impl。泛型 trait 的两个实例是不同的 trait（`Eq(String)` 与 `Eq(str)`），约束互不重叠的一揽子 impl 也没有问题。
 
 固有的一揽子 impl，即接收者是裸类型变量的 impl（`impl(generic(T : Type), where(T <: Bound), T, m : ...)`），在每个满足 `Bound` 的类型上定义 `m`，约束蕴含 `Bound` 的泛型函数体会调用它。以下情况同样是 E0612，无论注册顺序：
 
@@ -196,6 +196,7 @@ T1 :: trait(get_number : (fn(self : Self) -> i32));
 T2 :: trait(get_number : (fn(self : Self) -> i32));
 
 Point :: struct(x : i32, y : i32);
+derive(Point, Copy, Clone);
 impl(Point, T1(get_number : (self -> self.x)));
 impl(Point, T2(get_number : (self -> self.y)));
 
@@ -294,7 +295,7 @@ impl(
   Id(
     id : (
       self -> {
-        printf("i32: %d\n", self);
+        println(`i32: ${self}`);
         return(self);
       }
     )
@@ -568,24 +569,26 @@ assert(list(usize(0)) == i32(999), "应该是 999");
 
 ### 范围切片
 
-数组和切片支持基于范围的切片操作，使用 `..`（不包含结尾）和 `..=`（包含结尾）：
+数组可以用 `..`（不包含结尾）或 `..=`（包含结尾）的范围作为索引。范围是一个类型为 `[T]` 的位置，所以 `&arr(a .. b)` 是数组自身元素上的 `&[T]`，从数组借用。超出长度的端点收敛到长度：
 
 ```yo
 (arr : [i32 ; 5]) = [i32(10), i32(20), i32(30), i32(40), i32(50)];
 
 // 不包含结尾的范围：索引 1, 2, 3 处的元素
-s := arr(usize(1) .. usize(4));
+s := &arr(usize(1) .. usize(4));
 assert(s.len() == usize(3), "长度为 3");
 assert(s(usize(0)) == i32(20), "第一个元素是 20");
 
 // 包含结尾的范围：索引 1, 2, 3 处的元素
-s2 := arr(usize(1) ..= usize(3));
+s2 := &arr(usize(1) ..= usize(3));
 assert(s2.len() == usize(3), "长度为 3");
 assert(s2(usize(0)) == i32(20), "第一个元素是 20");
 
-// 对切片再切片
-sub := s(usize(0) .. usize(2));
-assert(sub.len() == usize(2), "子切片长度为 2");
+// 对视图取范围得到同一批元素上的视图；`to_owned` 把它们拷贝出来
+sub := &s(usize(0) .. usize(2));
+assert(sub.len() == usize(2), "两个元素");
+(owned : ArrayList(i32)) = sub.to_owned();
+assert(owned(usize(1)) == i32(30), "一份拷贝");
 ```
 
 `..` 和 `..=` 运算符产生 `Range(usize)` 和 `RangeInclusive(usize)` 类型，这些类型在 prelude 中定义：
@@ -600,18 +603,24 @@ RangeInclusive :: (fn(comptime(T) : Type) -> comptime(Type))(
 );
 ```
 
-范围切片创建一个**切片视图**——它不复制数据。切片与原始数组或切片共享内存。
+`unsize(&arr)` 是整个数组的视图，对它取范围也是同样的方式：
+
+```yo
+(arr : [i32 ; 5]) = [i32(10), i32(20), i32(30), i32(40), i32(50)];
+whole := unsize(&arr); // &[i32]
+middle := &whole(usize(1) .. usize(4)); // &[i32]：`arr` 的元素 1、2、3
+assert(middle.len() == usize(3), "三个元素，没有复制");
+```
 
 ### 内置索引与特征索引
 
-内置数组和切片类型（`[T; N]` 和 `[T]`）使用内置索引，生成直接的 C 数组访问（`arr.data[idx]`）。这比通过 Index 特征更高效，也避免了递归问题。
+数组（`[T; N]`）的元素使用内置索引，生成直接的 C 数组访问（`arr.data[idx]`）。
 
-自定义类型和标准库集合（如 `ArrayList`）使用 Index 特征。调度顺序为：
+其余的都使用 Index 特征：数组的范围、`[T]`，以及 `ArrayList` 这样的集合。调度顺序为：
 
-1. 内置数组/切片索引（如果被调用者是 `[T; N]` 或 `[T]`）
-2. 范围切片 `..` 或 `..=`（如果参数是范围表达式）
-3. Index 特征分派（在被调用者类型上查找 `Index(type_of(arg))` 实现）
-4. 普通函数调用
+1. 内置数组索引（如果被调用者是 `[T; N]` 且参数不是范围）
+2. Index 特征分派（在被调用者类型上查找 `Index(type_of(arg))` 实现）
+3. 普通函数调用
 
 ### 与运算符内联使用
 
@@ -688,7 +697,7 @@ b := s(usize(0)); // u8(72) — 该字节（'H'）；越界时 panic
 c := s.get_byte(usize(9)); // .None — 带检查的形式
 ```
 
-`s(i) = b` 是编译错误，并指出缺少 `IndexMut`：写入会改变所有共享该缓冲区的字符串，还可能留下非法的 UTF-8。Rust 的 `String` 同样没有可写的字节索引。如需字符级访问，请使用 `chars()` 迭代器。区间 `&s(a..b)` 是借用该字符串的 `&str`；它和其余所有字符串索引（`substring`、`find` 等）都是字节偏移 —— 完整契约见 [STRINGS.md](./STRINGS.md)。
+`s(i) = b` 是编译错误，并指出缺少 `IndexMut`：写入单个字节可能留下非法的 UTF-8。Rust 的 `String` 同样没有可写的字节索引。如需字符级访问，请使用 `chars()` 迭代器。区间 `&s(a..b)` 是借用该字符串的 `&str`；它和其余所有字符串索引（`substring`、`find` 等）都是字节偏移 —— 完整契约见 [STRINGS.md](./STRINGS.md)。
 
 ### 错误处理
 
@@ -753,9 +762,7 @@ impl(Point, norm1 : (fn(self : &Self) -> i32)(self.x + self.y));
 p := Rc.new(Point(x : 3, y : 4));
 assert(p.*.x == 3);
 assert(p.*.norm1() == 7);
-assert(p.*.norm1() == 7);
 pp := Rc.new(Rc.new(Point(x : 1, y : 2)));
-assert(pp.*.*.y == 2); // 每个句柄一个星号
 assert(pp.*.*.y == 2); // 每个句柄一个星号
 mut(b) := Box.new(Point(x : 3, y : 4));
 b.*.x = 5; // 是一个位置：只有 Box 有 DerefMut
@@ -852,7 +859,6 @@ main :: (fn() -> unit)({
   mut(r) := Ring(items : Array(i32, 3)(1, 2, 3));
   v := &r.*; // r.deref()：以 r 为根的视图
   assert(count(v) == usize(3));
-  assert(r.len() == usize(30)); // Ring 的 len
   assert(r.len() == usize(30)); // Ring 的 len
   assert(r.*.len() == usize(3)); // 视图的 len
   assert(!r.*.is_empty()); // 只有视图拥有的成员

@@ -1340,6 +1340,16 @@ _lent_constant_address :: (
   });
   comptime_value_static_address(&value, &ty, &mut context.base)
 });
+/// Whether argument `i` is a value of fat reference type (`&str`, `&[T]`) at a
+/// slot that takes the pair itself. At a `&&str` slot it is the place that
+/// holds the pair.
+_is_fat_reference_at_own_slot :: (
+  fn(slots : &SharedList(TypeValue), i : usize, runtime_args : &ArrayList(AstExpr), context : &FunctionGenerationContext, ensures(!r || (i < runtime_args.len()))) -> (r : bool)
+)({
+  ty := match(runtime_args.get(i).cloned(), .Some(a) => match(context.base.get_expr_info(&a), .Some(ei) => ei.ty(), .None => return(false)), .None => return(false));
+  at_reference_place := match(slots.get(i), .Some(s) => (t_slot_is_borrow(&s) && t_slot_is_borrow(&t_slot_pointee(&s))), .None => false);
+  t_slot_is_borrow(&ty) && !type_is_sized(&t_slot_pointee(&ty)) && !at_reference_place
+});
 /// Apply the auto-`&` wrap to ref-parameter arguments (fold `(*x)`→`x`, wrap
 /// bare literals in a compound literal, address-of addressable exprs, else
 /// spill to a temp). `slots` are the callee's parameter slots.
@@ -1413,8 +1423,9 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
     }, {
       // A shared lend of a constant is the place `(*(&S))` of its static
       // object `S`, whose address the fold below takes. An exclusive lend
-      // names no constant (E0917).
-      shared_lend := (pref && !match(slots.get(i), .Some(sl) => t_slot_is_mut_ref(&sl), .None => false));
+      // names no constant (E0917). A `&str` constant at a slot that is no
+      // `&&str` is lent as the fat pair it is.
+      shared_lend := (pref && !match(slots.get(i), .Some(sl) => t_slot_is_mut_ref(&sl), .None => false) && !_is_fat_reference_at_own_slot(slots, i, runtime_args, context));
       match(
         runtime_args.get(i).cloned(),
         .Some(ca) => match(if(shared_lend, _lent_constant_address(&ca, context), Option(String).None), .Some(addr) => `(*${addr})`, .None => c0),
