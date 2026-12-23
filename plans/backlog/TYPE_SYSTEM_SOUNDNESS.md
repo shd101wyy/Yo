@@ -1,6 +1,8 @@
 # Type system soundness: make `yo check` a gate, not a filter
 
-> **Trued 2026-12-16:** no longer paused for VBD, which closed in v0.2.82. Phase 6's kept `dg`/`dgc` deferrals moved to [`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md) (GCM-1 to GCM-3 landed in v0.2.85–v0.2.87; see Phase 6 below). The other open items of the 2026-11-07 note were not re-verified; no commit since then names this plan.
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** This is a backlog doc with an open tail; the "ACTIVE" in the lines below is old. Open: Phase 3 step 9 (ArrayLen is not built: `Array` still carries `length_var : String`, `src/types/definitions.yo`); Phase 6 step 4 and 4.2, in part (a live FTT stub aborts at run time, and is a build error only where the `error` attribute fires; no branch `tss/phase6-step4` exists); and trial fidelity (`issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`). The exit criteria of Phases 4 and 6 (the swallow census at zero, `codegen_fatal` falling) were not re-run: unverified. Phase 7's `DESIGN.md` and `inout(x)` wording is old; Phase 7 has nothing open.
+>
+> **Trued 2026-12-16:** no longer paused for VBD, which closed in v0.2.82. Phase 6's kept `dg`/`dgc` deferrals moved to [`GENERIC_CONTRACT_MODEL`](../reference/GENERIC_CONTRACT_MODEL.md) (GCM-1 to GCM-3 landed in v0.2.85–v0.2.87; see Phase 6 below). The other open items of the 2026-11-07 note were not re-verified; no commit since then names this plan.
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: ACTIVE, paused since 2026-10-04 for VBD (updated 2026-11-07). Phases 0–2, 3 (through step 8), 4 (except 4.2), 5, 6 (steps 1–3) and 7 have landed. Open: Phase 6 step 4/4.2 (branch `tss/phase6-step4` is a month stale: redo it on develop), Phase 3 step 9 (ArrayLen; re-check against decisions 43/49) and the kept-swallow kinds. Read `inout(x)` as `x : &mut T`.
 
@@ -882,7 +884,7 @@ is clean for the accepted variants.
 
 The largest and last phase, because Phases 1–5 shrink it.
 
-**Under [`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md) (adopted 2026-12-04) each kept `dg`/`dgc` error stops being a legitimate deferral and becomes a bound, a trial fix or a `duck(T)` binder** (that plan's risk 1; its GCM-1 takes over this part of the kept-swallow kinds).
+**Under [`GENERIC_CONTRACT_MODEL`](../reference/GENERIC_CONTRACT_MODEL.md) (adopted 2026-12-04) each kept `dg`/`dgc` error stops being a legitimate deferral and becomes a bound, a trial fix or a `duck(T)` binder** (that plan's risk 1; its GCM-1 takes over this part of the kept-swallow kinds).
 
 1. Classify every trial-evaluation swallow site (`_trial_eval_anon_body`, the named-fn def-eval
    trial, the anonymous-module trial, the derive guard) by why it swallows. Legitimate reason: a

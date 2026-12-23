@@ -1,0 +1,31 @@
+// expect: accept
+// The control: the slots hold static references.
+T :: struct(n : i32, m : i32);
+g0 := T(n : i32(7), m : i32(4));
+_keep :: (fn(s : & &(T, static), h : &mut Option(&(T, static))) -> unit)({
+  h.* = .Some(s.*);
+});
+_pass :: (fn(r : &(T, static), h : &mut Option(&(T, static))) -> unit)({
+  _keep(&r, h);
+});
+_run :: (fn(g : &(T, static)) -> unit)({
+  (mut(h) : Option(&(T, static))) = .None;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    r := g;
+    _keep(&r, &mut h);
+    _pass(g, &mut h);
+    if(xs.m != i32(0), {
+      __yo_panic("m");
+    });
+  };
+  match(
+    h,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+main :: (fn() -> unit)(_run(&g0));
+export(main);

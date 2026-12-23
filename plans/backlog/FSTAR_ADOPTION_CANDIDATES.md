@@ -21,8 +21,8 @@ below are amendments to it, written here with evidence and pointed to from
 there), [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) (the verifier),
 [`K_FRAMEWORK_ENGINEERING_LESSONS.md`](K_FRAMEWORK_ENGINEERING_LESSONS.md)
 (L1 stable obligation ids, which F4 builds on), and the format precedents
-[`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md) /
-[`ZIG_ADOPTION_CANDIDATES.md`](ZIG_ADOPTION_CANDIDATES.md).
+[`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.md) /
+[`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md).
 
 ## Table of contents
 

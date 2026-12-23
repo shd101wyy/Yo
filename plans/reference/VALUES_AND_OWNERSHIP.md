@@ -192,6 +192,9 @@ There are three kinds of type:
   `&T`, a `&&T` (`&mut` likewise a `&mut &T`); the referent is `&h.r.*`, and nothing coerces `&&T` to `&T`. So a
   generic `&T` result at `T := &U` is a `&&U`: `ArrayList(&str).get(i)` is `Option(&&str)`. This supersedes the
   reading of a lend of a reference field as a lend of its referent (decision 43 step 2, N1e-2).
+  Its origin is that place (or the statement's temporary) in the lend's mode, beside what the place holds, and no
+  store, join or return reads the place as what it holds: `o = .Some(&r)` freezes `r` and cannot outlive it
+  (VERDICTS-127 rule O). `x.*` on a `&&T` is the inner reference, with the inner origin alone.
 - **A reference binding is a value** (VERDICTS-76). `a := m` with `m : &mut T` moves `m` into `a`: a later use of `m`
   is E0901, and `a` inherits `m`'s loan. A reborrow is spelled `a := &mut m.*`. A shared reference is `Copy`.
 - **Re-pointing** (decision 25): `cur = &place` and `cur = &mut place` re-point a `mut(cur)` reference binding to any

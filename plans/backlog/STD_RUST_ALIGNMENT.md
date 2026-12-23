@@ -7,7 +7,7 @@ string, fmt, io, fs, path, env, time, sync, thread, process, net, error, hash an
 exported names) and ran probes against a v0.2.79 + 40 commits binary whose std matches develop. Probe ids (`a1`..`d5`) below
 name that probe set, kept with the audit and not in this repository; every claim a probe backs also holds on the tree.
 Inputs: `VALUES_BY_DEFAULT.md` decisions 20, 39, 43, 49; [`REFERENCES_AND_ORIGINS`](REFERENCES_AND_ORIGINS.md) §3 and §8;
-VERDICTS-70, -73, -74, -78; [`RUST_ADOPTION_CANDIDATES`](RUST_ADOPTION_CANDIDATES.md).
+VERDICTS-70, -73, -74, -78; [`RUST_ADOPTION_CANDIDATES`](../archive/RUST_ADOPTION_CANDIDATES.md).
 
 **Decided by the maintainer: `ArrayList` is not renamed to `Vec`** (a mathematical vector has a fixed size; this type grows).
 It is recorded in class D (§4) and applied to the names that follow it (`Deque`, `PriorityQueue`).
@@ -164,7 +164,7 @@ One table in the compiler, read by E0401, E0610 and the module-not-found path, a
 
 ### 3.8 `Stream`'s combinators live on `StreamExt` (row 15)
 
-Filed 2026-12-10 by GCM-3 (`plans/backlog/GENERIC_CONTRACT_MODEL.md`, "The error"); no release.
+Filed 2026-12-10 by GCM-3 (`plans/reference/GENERIC_CONTRACT_MODEL.md`, "The error"); no release.
 `Stream`'s combinators are an inherent blanket impl over `S <: Stream`, and `Iterator`'s are another
 that defines the same names. The coherence rule for inherent blanket impls was narrowed for them
 (the Fable consult `BLANKET_IMPL_BOUNDS` §3, amended 2026-12-10): two such impls over unrelated bounds may share
@@ -250,7 +250,7 @@ Order inside a release is top to bottom. Every PR: `check ./src`, `check ./std`,
 | P-2 | v0.2.85–v0.2.87 (census and order: §5.1) | §3.3: `&str` parameters by module group (string, encoding, http/url, regex, cli/log, process/env), `Borrow`, `ToPath`; `push_string` deleted | S-0's repair, S-5 | per group |
 | P-3 | v0.2.91, if N2 landed (slipped from v0.2.90, where N2 did not land) | §3.2 stage 2 and the slice views of §3.5 | N2 (collections of references) | origins corpus rows for views |
 | P-4 | built: rows 14 (v0.2.88), 13 and 8 (v0.2.91) | row 13 with IO-1c (§3.9); row 14; row 8 when a consumed holder can return its origin | IO-1c; the parity item | — |
-| P-5 | v0.2.92 (moved from v0.2.91: the seed must carry P4-1, and v0.2.91 is the first release that does) | the `Option`/`Result` callback slots become `f : Impl(FnOnce(...))` by value (§3.1; VERDICTS-93 §4.4); the class-D row of §4 is deleted; decide by-value `F` for the iterator consumers | `BORROW_CHECKER_COMPLETENESS.md` §7 P4-1 in the seed | the S-1 pins flip; `closure-fnonce-by-value` and its negative rows; `option-result-combinators`, `iterator-combinators`, `prelude` |
+| P-5 | v0.2.93 (moved from v0.2.92, which was cut early; the seed must carry P4-1, and v0.2.91 is the first release that does) | the `Option`/`Result` callback slots become `f : Impl(FnOnce(...))` by value (§3.1; VERDICTS-93 §4.4); the class-D row of §4 is deleted; decide by-value `F` for the iterator consumers | `BORROW_CHECKER_COMPLETENESS.md` §7 P4-1 in the seed | the S-1 pins flip; `closure-fnonce-by-value` and its negative rows; `option-result-combinators`, `iterator-combinators`, `prelude` |
 | L-1 | first post-VBD language item (v0.2.83); the keystone of [`ERRORS_AS_VALUES`](../reference/ERRORS_AS_VALUES.md) (its E-1) | Q1: the `try(expr)` builtin (`.Err(e)` returns `.Err(From.from(e))` from the enclosing `fn`, `.None` returns `.None`); not a macro, not `?`. Scope added by ERRORS_AS_VALUES (VERDICTS-94 §6): inside a closure or an `io.async` body `try` returns from that body; `try` on `Option`; the error conversion through `From` by value | S-1 (`From` by value) | seed split: the builtin lands first, the std and `src/` uses after the seed carries it; `option-result-combinators`, an error-propagation test file, `yo explain` |
 
 Why S-1 to S-4 go into v0.2.81 and not later: they are small (under 100 `src` sites each except the renames), they are what the pack and the docs teach, and v0.2.81 already rewrites the same pages for `Display`/`Debug`. Why P-1 and P-2 wait: each is a tree-wide call-site sweep, and v0.2.81–82 need quiet call sites while implicit dup and drop are deleted.

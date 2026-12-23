@@ -1,0 +1,33 @@
+// expect: E0923
+// `s.as_slice()` of `s : &ArrayList(A)` is a slice of what the caller bound `A` to.
+{ ArrayList } :: import("std/collections/array-list");
+pragma(Pragma.AllowUnsafe);
+T :: struct(n : i32, m : i32);
+g0 := T(n : i32(7), m : i32(4));
+_keep :: (fn(s : &[&(T, static)], h : &mut Option(&(T, static))) -> unit)({
+  h.* = .Some(unsafe(__yo_slice_ptr(s).*));
+});
+_pass :: (fn(generic(A : Type), s : &ArrayList(A), h : &mut Option(&(T, static)), where(A <: Copy)) -> unit)({
+  _keep(s.as_slice(), h);
+});
+_run :: (fn(g : &(T, static)) -> unit)({
+  (mut(h) : Option(&(T, static))) = .None;
+  (mut(k) : ArrayList(&(T, static))) = ArrayList(&(T, static)).new();
+  k.push(g);
+  _pass(&k, &mut h);
+  {
+    xs := T(n : i32(7), m : i32(0));
+    mut(z) := ArrayList(&T).new();
+    z.push(&xs);
+    _pass(&z, &mut h);
+  };
+  match(
+    h,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+main :: (fn() -> unit)(_run(&g0));
+export(main);
