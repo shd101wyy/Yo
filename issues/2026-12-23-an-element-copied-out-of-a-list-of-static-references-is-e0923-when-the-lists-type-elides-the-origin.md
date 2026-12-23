@@ -14,9 +14,13 @@ _run :: (fn(g : &(T, static)) -> unit)({
   mut(l) := ArrayList(&T).new();
   l.push(g);
   h = l.get(usize(0)).copied();
-  match(h, .Some(v) => if(v.n != i32(7), {
-    __yo_panic("x");
-  }), .None => ());
+  match(
+    h,
+    .Some(v) => if(v.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => ()
+  );
 });
 main :: (fn() -> unit)(_run(&g0));
 export(main);
