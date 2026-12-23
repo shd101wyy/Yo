@@ -1,9 +1,9 @@
 //! The lowering of bindings and assignments
-//! (`src/evaluator/lir-build/bindings.yo`).
+//! (`src/evaluator/yir-build/bindings.yo`).
 //!
-//! Each program of `tests/lir/dump/bind/` is evaluated in this process with
+//! Each program of `tests/yir/dump/bind/` is evaluated in this process with
 //! the builder on, and the dump of its last function is compared with the
-//! golden beside it (`<name>.lir`). A golden is changed by hand from what a
+//! golden beside it (`<name>.yir`). A golden is changed by hand from what a
 //! failing run prints, after reading it against
 //! plans/backlog/LOAN_FACTS_PASS.md §4.1.
 //!
@@ -18,10 +18,10 @@
 { assert } :: import("std/assert");
 { AstExpr, ast_expr_id } :: import("../../src/expr.yo");
 { mm_load_file, mm_preload_prelude, mm_invalidate_document, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
-{ Body, Rvalue } :: import("../../src/lir/body.yo");
-{ dump_body } :: import("../../src/lir/dump.yo");
-{ LirMode, lir_set_mode, lir_keep_bodies, lir_take_bodies, lower_node } :: import("../../src/evaluator/lir-build/build.yo");
-{ Lower, Lowered, Stop, Want, set_lower_fn } :: import("../../src/evaluator/lir-build/walk.yo");
+{ Body, Rvalue } :: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, lower_node } :: import("../../src/evaluator/yir-build/build.yo");
+{ Lower, Lowered, Stop, Want, set_lower_fn } :: import("../../src/evaluator/yir-build/walk.yo");
 /// The dispatch, with `opaque` for a head no family lowers yet.
 _lower_or_opaque :: (fn(lx : &mut Lower, node : &AstExpr, want : Want) -> Result(Lowered, Stop))(
   match(
@@ -43,18 +43,18 @@ _lower_or_opaque :: (fn(lx : &mut Lower, node : &AstExpr, want : Want) -> Result
 /// it lowered.
 _lower_program :: (fn(path : &String, std_path : &String, io : Io) -> ArrayList(Body))({
   _inv := mm_invalidate_document(path.clone());
-  lir_set_mode(LirMode.All);
-  lir_keep_bodies(true);
+  yir_set_mode(YirMode.All);
+  yir_keep_bodies(true);
   outcome := mm_load_file(path, std_path, false, io).expect("the program is not readable (the cwd must be the repo root)");
-  lir_set_mode(LirMode.Off);
+  yir_set_mode(YirMode.Off);
   why := match(_take_load_error(), .Some(rendered) => rendered, .None => String.new());
   assert(outcome.ok, `${path} does not evaluate: ${why}`);
-  lir_take_bodies()
+  yir_take_bodies()
 });
 /// The dump of the last function of the program `name`: the body that
 /// starts furthest down its file.
 _dump_of :: (fn(name : &str, std_path : &String, io : Io) -> String)({
-  path := `tests/lir/dump/bind/${name}.yo`;
+  path := `tests/yir/dump/bind/${name}.yo`;
   bodies := _lower_program(&path, std_path, io);
   (mut(text) : String) = String.new();
   (mut(row) : u32) = u32(0);
@@ -90,10 +90,10 @@ test("each binding and assignment form lowers as its golden shows", {
   while(i < names.len(), i = (i + usize(1)), {
     name := names(i);
     text := _dump_of(name, &std_path, io);
-    golden := match(io.await(read_to_string(Path.new(`tests/lir/dump/bind/${name}.lir`.as_str()), io)), .Ok(g) => g, .Err(_) => String.new());
+    golden := match(io.await(read_to_string(Path.new(`tests/yir/dump/bind/${name}.yir`.as_str()), io)), .Ok(g) => g, .Err(_) => String.new());
     if(text != golden, {
       wrong = (wrong + usize(1));
-      println(`---- ${name}.lir ----\n${text}---- end ----`);
+      println(`---- ${name}.yir ----\n${text}---- end ----`);
     });
   });
   assert(wrong == usize(0), `${wrong} dump(s) differ from their goldens`);
