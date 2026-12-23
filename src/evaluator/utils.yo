@@ -12710,6 +12710,14 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
     if(is_reference_deref_site(ast_expr_token(&stripped)) && _deref_read_held_into(&stripped, env, ctx, out), {
       return(());
     });
+    // A copy of what a reference parameter refers to, `x.*` of `x : &H(q)`,
+    // holds what the copied type names, `q`, which is the caller's, and never
+    // `x`'s referent. Its names are the store checks'
+    // (`byvalue_param_origin_names`) and the result type's to compare
+    // (issues/fixed/2026-12-23-a-copy-of-a-holder-read-through-a-reference-cannot-be-returned-under-its-declared-origin.md).
+    if(_param_copy_origin_names(&stripped, env, ctx).len() > usize(0), {
+      return(());
+    });
     // A by-value binding of a consuming `match` (C13): a part of the
     // scrutinee's value, holding what the scrutinee held, never its own place.
     match(
@@ -13133,6 +13141,38 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
     ),
     Rc(.Atom(_, _)) => ()
   );
+});
+/// The origins the type of `e` names, when `e` copies what a reference
+/// parameter of this body refers to (`x.*`, the atom `x` at a deref site) and
+/// that type names every origin it holds. Empty for anything else, a `&mut`
+/// read through the parameter included: that reborrows, it does not copy.
+_param_copy_origin_names :: (
+  fn(
+    e : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    ensures((names.len() == usize(0)) || ast_expr_is_atom(e))
+  ) -> (names : ArrayList(String))
+)({
+  names := ArrayList(String).new();
+  if(!ast_expr_is_atom(e) || !is_reference_deref_site(ast_expr_token(e)), {
+    return(names);
+  });
+  (copied : bool) = match(
+    get_variables_from_env(env, ast_expr_token(e).*.value.*.clone()).last().cloned(),
+    .Some(v) => (is_body_parameter(&v, env) && variable_is_reference_binding(&v)),
+    .None => false
+  );
+  if(copied, {
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
+      .Some(info) => if(!t_slot_is_mut_ref(&info.ty()) && !_type_has_elided_origin(&info.ty(), u32(0)), {
+        origin_param_names_of(&info.ty(), &mut names, u32(0));
+      }),
+      .None => ()
+    );
+  });
+  names
 });
 /// What the value read through the reference binding `r` (`r.*`, the atom
 /// `r` at a deref site) holds, when its referents are known: the entries of
@@ -15942,11 +15982,42 @@ elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalConte
     },
     _ => return(())
   );
+  _impl_header_origin_names_into(call, &ft, ctx, &mut scope);
   (changed : bool) = false;
   new_ty := _elide_origin_names(&ri.ty(), &scope, &mut changed, u32(0));
   if(changed, {
     ri.set_ty(new_ty);
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(r), &ri);
+  });
+});
+/// The origins of the impl header that the type `ft` of the method `call`
+/// calls names (`dup : fn(self : &Self) -> Self` of `impl(generic(q : Origin),
+/// H(q), ...)` names `q`). They are the callee's, as its own binders are, and
+/// `ft` declares them nowhere. An origin the receiver's type names too is the
+/// caller's, which a type parameter of the impl brought in.
+_impl_header_origin_names_into :: (fn(call : &AstExpr, ft : &TypeValue, ctx : &EvalContext, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit)({
+  receiver := match(_method_call_receiver(call, ctx), .Some(r) => r, .None => return(()));
+  callers := ArrayList(String).new();
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&receiver)),
+    .Some(ri) => {
+      origin_param_names_of(&ri.ty(), &mut callers, u32(0));
+      match(ri.value(), .Some(rv) => match(rv, Rc(.TypeVal(rt)) => origin_param_names_of(&rt, &mut callers, u32(0)), _ => ()), .None => ());
+    },
+    .None => ()
+  );
+  names := ArrayList(String).new();
+  slots := fn_param_slots(ft);
+  (si : usize) = usize(0);
+  while(si < slots.len(), si = (si + usize(1)), {
+    match(slots.get(si), .Some(slot) => origin_param_names_of(&slot, &mut names, u32(0)), .None => ());
+  });
+  origin_param_names_of(&fn_result_slot(ft), &mut names, u32(0));
+  (ni : usize) = usize(0);
+  while(ni < names.len(), ni = (ni + usize(1)), {
+    if(!callers.contains(&names(ni)) && !out.contains(&names(ni)), {
+      out.push(names(ni).clone());
+    });
   });
 });
 /// `ty` with every origin naming one of `names` elided (`changed` records it).
@@ -16343,6 +16414,14 @@ _byvalue_param_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : 
           .Some(bp_ds) => origin_param_names_of(&bp_ds, out, u32(0)),
           .None => ()
         );
+      }, {
+        copied := _param_copy_origin_names(e, env, ctx);
+        (ci : usize) = usize(0);
+        while(ci < copied.len(), ci = (ci + usize(1)), {
+          if(!out.contains(&copied(ci)), {
+            out.push(copied(ci).clone());
+          });
+        });
       }),
       .None => ()
     ),
