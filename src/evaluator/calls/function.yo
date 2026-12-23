@@ -68,6 +68,7 @@ pragma(Pragma.AllowUnsafe);
   make_err_variable,
   get_receiver_methods_by_name_from_env,
   get_receiver_methods_of_bounds_from_env,
+  methods_of_traits,
   get_type_trait_methods_by_name_from_env,
   snapshot_env,
   capture_env_for,
@@ -283,9 +284,9 @@ _is_dyn_receiver :: (fn(t : &TypeValue) -> bool)({
   });
   is_dyn_type(&cur)
 });
-/// Record the traits of `hits` (each trait's id and, for a parameterized
-/// trait, its constructor's, the key of the generic registry) at `site`.
-_record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
+/// The traits of `hits`: each trait's id and, for a parameterized trait, its
+/// constructor's, the key of the generic registry.
+_traits_of_hits :: (fn(hits : &ArrayList(MethodEntry), ensures(tids.len() <= (hits.len() * usize(2)))) -> (tids : ArrayList(String)))({
   tids := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < hits.len(), {
@@ -299,6 +300,108 @@ _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry))
     );
     i = (i + usize(1));
   });
+  tids
+});
+/// `tids`, the traits a bound names, as the ids the methods `entries` of one
+/// type carry. Each evaluation of `Get(U)` mints a trait of its own, so the
+/// bound `Get(U)` of a call at `U := i32` and the type's `impl(C, Get(i32)(…))`
+/// have two ids. Where no entry has one of `tids`, the entries of an instance
+/// of the same constructor answer the bound.
+_trait_ids_of_entries :: (
+  fn(
+    tids : &ArrayList(String),
+    entries : &ArrayList(MethodEntry),
+    ensures(out.len() >= tids.len())
+  ) -> (out : ArrayList(String))
+)({
+  out := tids.clone();
+  (exact : bool) = false;
+  (i : usize) = usize(0);
+  while((i < entries.len()) && !exact, i = (i + usize(1)), {
+    exact = match(entries.get(i).cloned(), .Some(e) => ((e.source_trait_id.len() > usize(0)) && tids.contains(&e.source_trait_id)), .None => false);
+  });
+  if(!exact, {
+    (j : usize) = usize(0);
+    while(j < entries.len(), j = (j + usize(1)), {
+      match(
+        entries.get(j).cloned(),
+        .Some(e) => match(
+          lookup_trait_ctor_fid(&e.source_trait_id),
+          .Some(ctor) => if(tids.contains(&ctor), {
+            out.push(e.source_trait_id.clone());
+          }),
+          .None => ()
+        ),
+        .None => ()
+      );
+    });
+  });
+  out
+});
+/// The member a call on a value of the opaque type `Impl(Tr)` runs: the
+/// concrete type's implementation of the bound's member `name`. `chosen_ty` is
+/// the type of the member the call was resolved to and `hits` the lookup's
+/// candidates, each a trait's declaration without a value. Only the traits the
+/// bound names, and their supertraits, are visible through the value, as
+/// through a bounded type parameter: never the type's own member of that name
+/// or another trait's
+/// (issues/fixed/2026-12-23-a-method-on-an-opaque-value-runs-the-types-first-member-of-that-name.md).
+/// `.None` when the receiver has no known resolution. The entry's type is the
+/// member's own: codegen casts the operands of an operator to it.
+_opaque_receiver_member :: (
+  fn(
+    receiver_ty : &TypeValue,
+    name : &String,
+    chosen_ty : &TypeValue,
+    hits : &ArrayList(MethodEntry),
+    ensures((name.len() > usize(0)) || member.is_none())
+  ) -> (member : Option(MethodEntry))
+)({
+  if(name.len() == usize(0), {
+    return(Option(MethodEntry).None);
+  });
+  // An explicitly borrowed receiver (`(&r).m()`) carries `&Impl(...)`.
+  opaque := match(
+    receiver_ty,
+    Rc(.Pointer(inner)) => Rc.clone(inner),
+    _ => Rc.clone(receiver_ty)
+  );
+  concrete_id := match(some_resolution(&opaque), .Some(concrete) => type_id_or_empty(&concrete), .None => String.new());
+  if(concrete_id.len() == usize(0), {
+    return(Option(MethodEntry).None);
+  });
+  chosen_key := type_key(chosen_ty);
+  chosen := ArrayList(MethodEntry).new();
+  (i : usize) = usize(0);
+  while(i < hits.len(), i = (i + usize(1)), {
+    match(
+      hits.get(i).cloned(),
+      .Some(h) => if(type_key(&h.ty) == chosen_key, {
+        chosen.push(h);
+      }),
+      .None => ()
+    );
+  });
+  of_type := get_type_trait_methods_by_name(&concrete_id, name);
+  entries := methods_of_traits(&of_type, &_trait_ids_of_entries(&_traits_of_hits(&chosen), &of_type));
+  (member : Option(MethodEntry)) = Option(MethodEntry).None;
+  (j : usize) = usize(0);
+  while((j < entries.len()) && member.is_none(), j = (j + usize(1)), {
+    match(
+      entries.get(j).cloned(),
+      // Of several instances of one constructor (`Get(i32)`, `Get(bool)`), the
+      // one whose member has the chosen member's type.
+      .Some(e) => if(e.value.is_some() && ((entries.len() == usize(1)) || are_types_compatible(&e.ty, chosen_ty)), {
+        member = Option(MethodEntry).Some(e);
+      }),
+      .None => ()
+    );
+  });
+  member
+});
+/// Record the traits of `hits` at `site`.
+_record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
+  tids := _traits_of_hits(hits);
   if(tids.len() > usize(0), {
     site_owned := site.clone();
     g_bound_method_sites.with_mut({ site_owned, tids }(m) => m.insert(site_owned.clone(), tids.clone()));
@@ -1958,7 +2061,10 @@ _find_receiver_method_of :: (
   recv_is_type_param := (!is_static && _is_type_parameter_receiver(&receiver_type));
   (bound_traits : ArrayList(String)) = cond(
     (is_static || recv_is_type_param) => ArrayList(String).new(),
-    true => _bound_method_site_traits(&bound_site)
+    true => {
+      site_traits := _bound_method_site_traits(&bound_site);
+      if(site_traits.is_empty(), site_traits, _trait_ids_of_entries(&site_traits, &get_type_trait_methods_by_name_from_env(env, method_name.clone(), &lookup_ty)))
+    }
   );
   (hits : ArrayList(MethodEntry)) = cond(
     is_static => get_type_trait_methods_by_name_from_env(env, method_name.clone(), &lookup_ty),
@@ -10502,7 +10608,9 @@ _evaluate_funcval_runtime_call :: (
           ou_sg_pt := match(slot_pointee_at(&ou_sg_pts, ou_sg_i), .Some(t) => t, .None => t_unit());
           if(get_all_some_types(&ou_sg_pt).len() > usize(0), {
             ou_sg_aty := match(evaled_arg_infos.get(ou_sg_i).cloned(), .Some(ai) => Rc.clone(ai.ty()), .None => t_unit());
-            if(get_all_some_types(&ou_sg_aty).len() > usize(0), {
+            // An opaque `Impl(Trait)` value whose resolution ends in a concrete
+            // type (`x := make()` over `-> Impl(Trait)`) is concrete.
+            if((get_all_some_types(&ou_sg_aty).len() > usize(0)) && !type_somes_all_resolve_concrete(&ou_sg_aty), {
               ou_sg_all_concrete = false;
             });
           });
@@ -14338,11 +14446,19 @@ _evaluate_function_call_unanchored :: (
       //       specialized (monomorphized) FuncVal; fall back to the resolved one.
       if(op_result_is_runtime, {
         attach_temp_variable_to_expr(expr, true, ctx);
-        op_callee_fv := match(call_result_op.specialized_function_value.clone(), .Some(sfv) => Option(EvalValue).Some(Rc.clone(sfv)), .None => first_m.value.clone());
+        // An operand of an opaque type (`a == b` with `a : Impl(Eq(T))`), as at
+        // a method call: the chosen entry is the trait's declaration.
+        op_opaque_m := if(
+          call_result_op.specialized_function_value.is_none() && first_m.value.is_none(),
+          _opaque_receiver_member(&receiver_ty, &op_name, &first_m.ty, &op_methods),
+          Option(MethodEntry).None
+        );
+        op_callee_m := match(op_opaque_m, .Some(om) => om, .None => first_m.clone());
+        op_callee_fv := match(call_result_op.specialized_function_value.clone(), .Some(sfv) => Option(EvalValue).Some(Rc.clone(sfv)), .None => op_callee_m.value.clone());
         match(
           op_callee_fv.clone(),
           .Some(_) => {
-            op_callee_info := new_expr_info(&call_result_op.callee_env, &first_m.ty);
+            op_callee_info := new_expr_info(&call_result_op.callee_env, &op_callee_m.ty);
             op_callee_info.set_value(op_callee_fv);
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&func_expr), &op_callee_info);
           },
@@ -18189,49 +18305,19 @@ Fix: wrap the call:
                 // impl.test.yo 9a). Resolve the CONCRETE impl's method
                 // value through the receiver's SomeT resolution
                 // (its own resolution / the registry) and record THAT.
-                rm_recv_ty0 := match(
+                rm_recv_ty := match(
                   expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&method_info.receiver_expr)),
                   .Some(rm_ri) => Rc.clone(rm_ri.ty()),
                   .None => t_unit()
                 );
-                // An explicitly-&'d receiver (`&(r).return_i32()`) carries
-                // `*(Impl(...))` — unwrap the pointer before the SomeT deref.
-                rm_recv_ty := match(
-                  &rm_recv_ty0,
-                  Rc(.Pointer(rm_ptr_inner)) => Rc.clone(rm_ptr_inner),
-                  _ => Rc.clone(rm_recv_ty0)
+                rm_name := match(
+                  Rc.clone(func_expr),
+                  Rc(.FnCall(_, _, Rc(rm_dargs), _, _)) => match(rm_dargs.get(usize(1)).cloned(), .Some(rm_ne) => ast_expr_token(&rm_ne).*.value.*.clone(), .None => String.from("")),
+                  Rc(.Atom(_, _)) => String.from("")
                 );
-                rm_res := some_resolution(&rm_recv_ty);
                 match(
-                  rm_res,
-                  .Some(rm_conc) => {
-                    rm_rid := type_id_or_empty(&rm_conc);
-                    rm_name := match(
-                      Rc.clone(func_expr),
-                      Rc(.FnCall(_, _, Rc(rm_dargs), _, _)) => match(rm_dargs.get(usize(1)).cloned(), .Some(rm_ne) => ast_expr_token(&rm_ne).*.value.*.clone(), .None => String.from("")),
-                      Rc(.Atom(_, _)) => String.from("")
-                    );
-                    if((rm_rid != "") && (rm_name != ""), {
-                      rm_entries := get_type_trait_methods_by_name(&rm_rid, &rm_name);
-                      (rm_ei : usize) = usize(0);
-                      (rm_done : bool) = false;
-                      while((rm_ei < rm_entries.len()) && !rm_done, {
-                        match(
-                          rm_entries.get(rm_ei).cloned(),
-                          .Some(rm_e) => match(
-                            rm_e.value.clone(),
-                            .Some(rm_ev) => {
-                              record_method_callee_value(ast_expr_id(expr), &rm_ev);
-                              rm_done = true;
-                            },
-                            .None => ()
-                          ),
-                          .None => ()
-                        );
-                        rm_ei = (rm_ei + usize(1));
-                      });
-                    });
-                  },
+                  _opaque_receiver_member(&rm_recv_ty, &rm_name, &method_info.method_ty, &method_info.all_hits),
+                  .Some(rm_m) => match(rm_m.value.clone(), .Some(rm_ev) => record_method_callee_value(ast_expr_id(expr), &rm_ev), .None => ()),
                   .None => ()
                 );
               }
