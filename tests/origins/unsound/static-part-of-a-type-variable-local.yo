@@ -1,0 +1,29 @@
+// expect: E0923
+// A local bound to the part holds what the part does.
+X :: struct(n : i32);
+G := X(n : i32(7));
+Mix :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(k : &(X, static), r : &(X, p)));
+_take :: (fn(r : &(X, static), h : &mut Option(&(X, static))) -> unit)({
+  h.* = .Some(r);
+});
+Pair :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type))(struct(k : K, v : V));
+_f :: (fn(generic(A : Type), m : Pair(A, i32), h : &mut Option(&(X, static)), where(A <: Copy)) -> unit)({
+  k := m.k;
+  _take(k, h);
+});
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(X, static))) = .None;
+  _f(Pair(&(X, static), i32)(k : &G, v : i32(0)), &mut h);
+  {
+    y := X(n : i32(7));
+    _f(Pair(&X, i32)(k : &y, v : i32(0)), &mut h);
+  };
+  match(
+    h,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+export(main);
