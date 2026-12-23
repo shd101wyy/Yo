@@ -237,6 +237,55 @@ the name `BigNat`, the two traps, the exponent `u32` with no cap, radix 2..=36, 
 its own, and no `FromIntLiteral` (registry row `PROOF_KERNEL.K1-bignat-surface`). The E0401 hint for `BigUint`,
 `BigInt` and `BigInteger` is a small lane of its own after K1 lands, because it changes `src/`.
 
+**K2 as built so far (branch `v0293/k2`, 2026-12-22).** `yo kernel check <export>` (exit 0 accepted, 1 refused, 2
+not judged, 3 accepted in part) judges every kind of declaration of format 3.2.0: definitions, theorems, axioms,
+opaque constants, the quotient, and inductive types (mutual and nested too), whose flags, recursors and computation rules are derived and
+compared with the exported ones. `scripts/kernel-arena.py` is the gate over the arena's suite, pinned by hash. It is
+not a CI job yet: the arena replaces its tarball under one name, so CI needs a copy that does not move. Not done
+either: the nightly job, and `good/perf/gf3-matrix-product`, which is not judged because `Nat.land`, `Nat.lor`,
+`Nat.xor` and `Nat.gcd` unfold (they are defined by well-founded recursion, and their equations are not checked yet).
+
+**Computing on naturals is earned (row `PROOF_KERNEL.K2-earned-nat`).** Lean's kernel computes `Nat.add` and the
+others by name and trusts the file for what they mean. This kernel first shows, by conversion and with nothing
+computed, that the definition in the file satisfies the equations that determine the operation. An operation that does
+not is an ordinary definition, so a forged prelude is checked as it is written. A byte-array literal has a type only
+when `List.nil`, `List.cons`, `Array.mk`, `UInt8.ofNat` and `ByteArray`'s constructor have the types they have in
+Lean, compared exactly: none depends on a value, so the data of every literal has its type. A string literal also
+needs `String.ofList` of its characters to give its bytes. With `--axioms`, `propext`, `Classical.choice` and
+`Quot.sound` are compared with what they state in Lean, and so are `Eq`, `Iff`, `Nonempty` and `Quot` under them.
+
+**No constant gets a meaning from its name (row `PROOF_KERNEL.K2-no-meaning-from-a-name`).** Where the kernel treats a
+name specially (`Nat` and its operations, the constants under a byte-array or string literal, `Eq` under the quotient,
+and `propext`, `Classical.choice`, `Quot.sound` under `--axioms`), it first compares the file's declaration with the
+one meant. Otherwise the constant is an ordinary declaration, or the literal or the axiom is refused. Any other name
+in an `--axioms` list bounds the name, not the statement.
+
+*How this was tested.* A soundness review on 2026-12-23, in two rounds with 266 hand-made exports, found that the
+first form of the byte-array rule, which checked one sample literal, accepted two proofs of `False` with no axiom over
+a forged prelude; a third, through a string literal, was found while fixing it. All three are refused now and are CLI
+cases, with the forged axioms and the review's other useful exports (`kernel-check-forged-prelude`,
+`kernel-check-axiom-names`). With that fixed, the kernel refused every export we built that proves something false,
+and every export Lean's kernel refuses except three kinds we accept on purpose, none of which proves anything false:
+
+- *A file with only some of the four quotient constants.* Lean adds them together and needs `Eq` first; here each is
+  judged on its own, and `Quot.lift` needs `Eq`. A subset states nothing false: each constant has exactly the type
+  Lean gives it, and the reduction of `Quot.lift` needs `Quot.mk` and `Quot.lift` themselves.
+- *An annotation (`mdata`) around a constructor's result type.* Lean wants the type itself there. The reader removes
+  every annotation, so the constructor that is judged is the one without it.
+- *A true statement about a forged operation on naturals.* With `Nat.add := fun a b => a`, `2 + 2 = 2` holds as the
+  file is written. Lean computes 4 by name and refuses it, and accepts `2 + 2 = 4`, which is refused here.
+
+Ill-typed `unsafe` and `partial` declarations are not looked at, and such a file exits 3, never 0; nothing safe may
+refer to one. No Lean binary was run at any point: what Lean's kernel does is read from its source.
+
+Two facts differ from the row above, read from the arena on 2026-12-22. The suite and `lean4export` moved to format
+3.2.0 and to the theory of Lean v4.38.0-rc1 (Lean issue #14977): each inductive type carries five flags that a kernel
+validates, byte arrays have literals, two unit-like values are equal, and `Acc` no longer eliminates into `Type`.
+The tarball of 2026-12-21 (sha256 `c409eb8119054fc76bf4bd2606f20fc73f775c7c2a560e8783a2836644555d8f`, 12,435,985
+bytes) holds 248 valid and 218 invalid exports, and not the 11 corner cases. The rule book is `src/kernel/*.cpp` at
+that Lean tag. Only that theory is implemented: a 3.1.0 file is read, and an inductive type in it, which has no
+flags, is not judged (row `PROOF_KERNEL.K2-dialect`). A limit of this kernel (depth, steps, the size of a numeral) is "not judged" and never a yes.
+
 **Before v0.3.0 (maintainer, 2026-12-19: "Can we plan the checker to be implemented and verified before
 v0.3.0").** K1, K2, KS and K3 are placed in the three releases before it. At the tree's pace of a release every
 two days or so, that is about two weeks for some 13,000 lines of Yo. *Judgment:* K2 is likely. KS and K3 do not

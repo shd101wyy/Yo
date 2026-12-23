@@ -498,7 +498,7 @@ YO_TEST_Z3=1 YO_TEST_LEAK_VERDICT=0 yo test tests/internal/verifier-fixtures.tes
 `verifier-fixtures.test.yo` sweeps `tests/spec/fixtures/valid/`: every function proves, or reports the
 outcome its fixture's `// expect-outcome: <row> <outcome>` header names; a miss fails unless
 `tests/spec/verify-fixtures-known.tsv` names its open issue. `verifier-std.test.yo` runs the harness
-self-test, `std/spec`, `std/collections` (every outcome a passing one) and
+self-test, `std/spec`, `std/collections` (every outcome a passing one), `src/kernel` (no function fails) and
 `tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
 
 ## Decision 43's origins corpus: `tests/origins/` is not run by `yo test`
