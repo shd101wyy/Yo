@@ -16293,9 +16293,9 @@ _static_slot_param :: (fn(v : &Variable, env : &Environment, ctx : &EvalContext)
 });
 /// The local `v`, declared at `decl`, is a reference bound once to static places
 /// (`a := g` for `g : &(T, static)`): a place read through `a` lies in what `g`
-/// refers to. A `mut` binding, whose later stores a loop carries back, a
-/// same-named local that shadows `v`, and a name that a `&` match gave a place of
-/// its scrutinee are not told apart here, and are not static.
+/// refers to. A `mut` binding, whose later stores a loop
+/// carries back, and a name that a `&` match gave a place of its scrutinee are
+/// not judged here and count as not static.
 _refers_to_static :: (
   fn(v : &Variable, decl : &Token, env : &Environment, ctx : &EvalContext, ensures(!r || !(v.*.*.is_parameter() || v.*.*.is_reassignable()))) -> (r : bool)
 )({
@@ -16307,6 +16307,25 @@ _refers_to_static :: (
   });
   held := variable_holder_roots(v);
   (held.len() > usize(0)) && _static_offending_root(&held, &String.new(), env, ctx).is_none()
+});
+/// The first origin the type `t` names that is not known static: a place whose
+/// reference is static (`&(T, g)` for `g : &(T, static)`) borrows none.
+_non_static_origin_name :: (
+  fn(t : &TypeValue, env : &Environment, ctx : &EvalContext, ensures(match(t, Rc(.OriginSet(_, _)) => (!is_static_origin(t) || r.is_none()), Rc(.Unit) => r.is_none(), _ => true))) -> (r : Option(String))
+)({
+  names := ArrayList(String).new();
+  origin_param_names_of(t, &mut names, u32(0));
+  (i : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    if(!match(
+      get_variables_from_env(env, names(i).clone()).last().cloned(),
+      .Some(v) => ((v.*.is_parameter() && _static_slot_param(&v, env, ctx)) || _refers_to_static(&v, &v.*.token, env, ctx)),
+      .None => false
+    ), {
+      return(Option(String).Some(names(i).clone()));
+    });
+  });
+  Option(String).None
 });
 /// VERDICTS-74 rule 2's static arm, shared by every expected-type site: a
 /// holder declared over the empty origin `static` at a checked position
@@ -16391,6 +16410,11 @@ _static_value_roots :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext,
   // Rule 3: a read of a place whose type spells only `static` holds no
   // place, whatever place it is read through.
   if(_static_place_read(e, ctx) || _static_parameter_part(e, env, ctx), {
+    return(());
+  });
+  // An element read `l(i)` holds what `l` holds.
+  if(_is_subscript_place(e, ctx), {
+    match(e, Rc(.FnCall(_, sub_callee, _, _, _)) => _static_value_roots(&sub_callee.*, env, ctx, out), Rc(.Atom(_, _)) => ());
     return(());
   });
   // A lowered call (`try`, a shape form) holds what the code it lowers to
@@ -16592,11 +16616,7 @@ _static_value_offense :: (fn(value : &AstExpr, env : &Environment, ctx : &EvalCo
   });
   named := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(value)),
-    .Some(svo_info) => {
-      svo_names := ArrayList(String).new();
-      origin_param_names_of(&svo_info.ty(), &mut svo_names, u32(0));
-      svo_names.get(usize(0)).cloned()
-    },
+    .Some(svo_info) => _non_static_origin_name(&svo_info.ty(), env, ctx),
     .None => Option(String).None
   );
   if(named.is_some(), {
@@ -16816,10 +16836,9 @@ _variable_part_offense :: (
   if(type_holds_only_static(&ty), {
     return(Option(String).None);
   });
-  names := ArrayList(String).new();
-  origin_param_names_of(&ty, &mut names, u32(0));
-  if(names.len() > usize(0), {
-    return(Option(String).Some(names(0).clone()));
+  named := _non_static_origin_name(&ty, env, ctx);
+  if(named.is_some(), {
+    return(named);
   });
   match(_static_offending_root(&variable_holder_roots(v), &String.new(), env, ctx), .Some(off) => Option(String).Some(off.place.text.clone()), .None => Option(String).None)
 });
