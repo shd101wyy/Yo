@@ -6129,6 +6129,28 @@ _dyn_pointee :: (fn(s : &TypeValue) -> bool)(
 /// `& &(T, static)` was passed as a copy that the body read as a pointer
 /// (issues/fixed/2026-12-23-a-parameter-over-a-reference-to-a-static-reference-loses-a-pointer-level-in-c.md).
 slot_is_over_a_reference :: (fn(s : &TypeValue, ensures(!r || t_slot_is_borrow(s))) -> (r : bool))(t_slot_is_borrow(s) && t_slot_is_borrow(&t_slot_pointee(s)));
+/// What a borrow slot takes in C.
+SlotTakes :: enum(
+  /// The fat pair itself: `&str`, `&[T]`, `&Dyn(T)`.
+  Pair,
+  /// The address of a place that holds a reference (`&(&U)`): of the fat pair
+  /// when `U` is unsized, of the pointer otherwise.
+  ReferencePlace,
+  /// The address of any other place.
+  Place
+);
+/// What the slot `s` takes, `.None` for one that is no borrow. It is asked of
+/// the signature the callee was emitted with, where a type variable stands for
+/// the type it is bound to: `&T` is `.Pair` at `T := str` and
+/// `.ReferencePlace` at `T := &str`.
+slot_takes :: (fn(s : &TypeValue, ensures(r.is_some() == t_slot_is_borrow(s))) -> (r : Option(SlotTakes)))(
+  cond(
+    !t_slot_is_borrow(s) => .None,
+    slot_is_over_a_reference(s) => .Some(.ReferencePlace),
+    !type_is_sized(&t_slot_pointee(s)) => .Some(.Pair),
+    true => .Some(.Place)
+  )
+);
 /// The borrow slot `s` is a reference over the empty origin (`&(T, static)`).
 _slot_spells_static :: (fn(s : &TypeValue) -> bool)(match(s, Rc(.Reference(_, _, sss_o)) => is_static_origin(&sss_o.*), _ => false));
 fn_param_is_ptr_borrow :: (fn(fn_ty : &TypeValue, i : usize) -> bool)(
@@ -6182,7 +6204,7 @@ fn_abi_param_is_ptr :: (fn(fn_ty : &TypeValue) -> ArrayList(bool))({
   );
   out
 });
-export(slot_is_over_a_reference, fn_param_is_ptr_borrow, fn_abi_param_is_ptr, pointee_is_unsized_box);
+export(slot_is_over_a_reference, SlotTakes, slot_takes, fn_param_is_ptr_borrow, fn_abi_param_is_ptr, pointee_is_unsized_box);
 /// The `Fn(...)` trait a closure-typed value carries: the trait itself, the
 /// `Fn` a `Dyn` lists (also through a `Box(Dyn(...))`, which is called
 /// through its payload, decision 49 S2), or a type variable's `Fn` bound,

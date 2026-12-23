@@ -107,6 +107,8 @@ pragma(Pragma.AllowUnsafe);
   resolve_cell_chain,
   resolution_chain_end,
   fn_param_is_ptr_borrow,
+  SlotTakes,
+  slot_takes,
   is_future_value_type,
   escapable_bound_error,
   trivial_drop_bound_error,
@@ -2378,7 +2380,7 @@ check_if_function_parameter_matches_argument :: (
   // type binder is the `str` it refers to, so `P := str` (decision 49 S2), as
   // a `&str` binding's place binds it: `s.contains("x")` is `Pattern` on
   // `str`, and a `P : Type` binder is E0619's `?Sized` question.
-  str_place_at_binder := (t9_lend_ty.is_none() && !is_ct_only && !param_is_owning && !param_is_ref && !slot_of_reference && is_some_type(&resolved_pt) && (is_comptime_string_type(&arg_info.ty()) || (is_str_reference_type(&arg_info.ty()) && !written_lend_of_place(&actual_arg, ctx))));
+  str_place_at_binder := (t9_lend_ty.is_none() && !is_ct_only && !param_is_owning && !param_is_ref && !slot_of_reference && is_some_type(&resolved_pt) && (is_comptime_string_type(&arg_info.ty()) || is_str_reference_type(&arg_info.ty())) && !written_lend_of_place(&actual_arg, ctx));
   // The argument is a lend of the place, so it transfers nothing (4b).
   arg_is_t9_lend := t9_lend_ty.is_some();
   (arg_type : TypeValue) = match(
@@ -3622,17 +3624,27 @@ _specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &St
 /// reference deeper than the prototype it fills
 /// (issues/fixed/2026-12-12-a-str-argument-of-a-generic-call-that-returns-a-reference-is-cast-to-a-pointer.md).
 /// Under a pointee that is a reference (`self : &Self` at `Self = &str`)
-/// the argument is a place of that type, lent. A string literal at a type
-/// variable (`msg : &T`) binds it to `str` (`str_place_at_binder`), so the
-/// parameter's type is `&str` there too. `.None`: the argument's own type.
-/// Both the mint and the in-progress signature of a recursive call read it.
-_ref_value_arg_pointee :: (fn(arg_ty : &TypeValue, declared_pt : &TypeValue, ensures(match(&r, .Some(t) => (!is_comptime_string_type(t) || is_comptime_string_type(declared_pt)), .None => true))) -> (r : Option(TypeValue)))(
-  cond(
-    (is_comptime_string_type(arg_ty) && is_some_type(declared_pt)) => Option(TypeValue).Some(t_str()),
-    ((is_comptime_string_type(arg_ty) || match(t_refine_inner(arg_ty), Rc(.Reference(_, _, _)) => true, _ => false)) && !type_contains_some_type(declared_pt) && !match(t_refine_inner(declared_pt), Rc(.Reference(_, _, _)) => true, _ => false)) => Option(TypeValue).Some(Rc.clone(declared_pt)),
-    true => Option(TypeValue).None
-  )
+/// the argument is a place of that type, lent. Both the mint and the
+/// in-progress signature of a recursive call read it.
+_ref_value_arg_takes_declared_pointee :: (fn(arg_ty : &TypeValue, declared_pt : &TypeValue) -> bool)(
+  (is_comptime_string_type(arg_ty) || match(t_refine_inner(arg_ty), Rc(.Reference(_, _, _)) => true, _ => false)) && !type_contains_some_type(declared_pt) && !match(t_refine_inner(declared_pt), Rc(.Reference(_, _, _)) => true, _ => false)
 );
+/// The type an instantiation's parameter lends for argument `arg_ty`. A string
+/// literal, or a `&str` value, at a slot over a type variable (`msg : &T`) is
+/// what the call bound the variable to: `str` when the slot takes the string
+/// itself (`f("x")`, `f(s)`), `&str` when it takes the place that holds it
+/// (`f(&s)`). The literal's own type says neither, and the prototype, the body
+/// and the call read this one. Any other argument is its own type.
+_lent_argument_type :: (
+  fn(func_type : &TypeValue, i : usize, arg_ty : &TypeValue, callee_env : &Environment, ctx : &EvalContext, ensures(is_comptime_string_type(arg_ty) || !is_comptime_string_type(&r))) -> (r : TypeValue)
+)({
+  binder := match(fn_param_slots(func_type).get(i), .Some(slot) => if(t_slot_is_borrow(&slot), t_slot_pointee(&slot), t_unit()), .None => t_unit());
+  if(!is_some_type(&binder) || !(is_comptime_string_type(arg_ty) || is_str_reference_type(arg_ty)), {
+    return(arg_ty.clone());
+  });
+  bound := evaluate_function_parameter_type_again(&binder, callee_env, ctx);
+  if(is_unsized_str_type(&bound) || is_str_reference_type(&bound), bound, arg_ty.clone())
+});
 /// The signature of a specialization whose body is still being evaluated:
 /// `func_type` with its binders dropped, each parameter slot over the
 /// argument type the specialization is keyed on, and the in-progress return
@@ -3655,7 +3667,7 @@ _in_progress_specialization_type :: (fn(func_type : &TypeValue, runtime_param_ty
             // itself (issues/fixed/2026-12-14-a-recursive-generic-call-passing-a-str-literal-is-cast-to-a-pointer.md).
             ip_arg := match(
               runtime_param_tys.get(ip_i).cloned(),
-              .Some(ip_t) => if(t_slot_is_borrow(&ip_slot), _ref_value_arg_pointee(&ip_t, &ip_decl).unwrap_or(ip_t), ip_t),
+              .Some(ip_t) => cond((t_slot_is_borrow(&ip_slot) && _ref_value_arg_takes_declared_pointee(&ip_t, &ip_decl)) => ip_decl, true => ip_t),
               .None => ip_decl
             );
             ip_slots.push(t_slot_with_pointee(&ip_slot, &ip_arg));
@@ -3687,7 +3699,7 @@ _specialized_pointer_borrows :: (fn(func_type : &TypeValue, runtime_param_tys : 
   (i : usize) = usize(0);
   while(i < slots.len(), i = (i + usize(1)), {
     pointee := match(slots.get(i), .Some(s) => t_slot_pointee(&s), .None => t_unit());
-    fat := (!type_is_sized(&pointee) || (t_slot_is_borrow(&pointee) && !type_is_sized(&t_slot_pointee(&pointee))));
+    fat := match(slots.get(i), .Some(s) => match(slot_takes(&s), .Some(.Pair) => true, .Some(.ReferencePlace) => !type_is_sized(&t_slot_pointee(&pointee)), _ => false), .None => false);
     out.push(fn_param_is_ptr_borrow(&spec_type, i) && !fn_param_is_ptr_borrow(func_type, i) && !fat && !is_function_type(&pointee));
   });
   out
@@ -4226,7 +4238,7 @@ create_specialized_function_inline :: (
             // Resolve through the SomeT chain so the cache lookup, the sig,
             // and the spec's registered param types all see the CONCRETE
             // identity (see _spec_resolve_arg_ty).
-            runtime_param_tys.push(_spec_resolve_arg_ty(&ae.arg_type));
+            runtime_param_tys.push(_lent_argument_type(func_type, ai, &_spec_resolve_arg_ty(&ae.arg_type), callee_env, ctx));
           },
           .None => ()
         );
@@ -6401,13 +6413,16 @@ create_specialized_function_inline :: (
                   ),
                   .None => ()
                 );
-                // A reference VALUE at a borrow slot is the slot's reference.
-                ref_value_pointee := match(sp_pt.get(spi), .Some(rv_slot) => if(t_slot_is_borrow(&rv_slot), _ref_value_arg_pointee(&rpt, &declared_pt), Option(TypeValue).None), .None => Option(TypeValue).None);
+                // A reference VALUE at a borrow slot of a concrete pointee
+                // takes the declared pointee (`_ref_value_arg_takes_declared_pointee`).
+                ref_value_arg := (
+                  match(sp_pt.get(spi), .Some(rv_slot) => t_slot_is_borrow(&rv_slot), .None => false) && _ref_value_arg_takes_declared_pointee(&rpt, &declared_pt)
+                );
                 use_ty := match(
                   closure_cap_ty,
                   .Some(cc_t) => Rc.clone(cc_t),
                   .None => cond(
-                    ref_value_pointee.is_some() => ref_value_pointee.unwrap_or(t_unit()),
+                    ref_value_arg => Rc.clone(declared_pt),
                     (is_unit_type(&rpt) && !is_unit_type(&declared_pt)) => {
                       resolved_decl := evaluate_function_parameter_type_again(&declared_pt, callee_env, ctx);
                       if(type_contains_some_type(&resolved_decl) || is_unit_type(&resolved_decl), rpt, resolved_decl)
