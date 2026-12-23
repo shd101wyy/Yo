@@ -213,7 +213,7 @@ _binds :: (fn(p : &Pattern, ensures(!binds || !pattern_is_wild(p))) -> (binds : 
 });
 /// How many or-patterns inside `p`, at any depth and in every alternative,
 /// bind a name: each needs a selector (`_Try.selectors`).
-_binding_ors :: (fn(p : &Pattern, ensures((n == usize(0)) || _binds(p))) -> (n : usize))(
+_binding_ors :: (fn(p : &Pattern, ensures((n == usize(0)) || !pattern_is_wild(p))) -> (n : usize))(
   match(
     p,
     .Or(alts) => {
@@ -445,7 +445,8 @@ _or_tests :: (
     try(_tests(lx, t, &alts(i), place, !is_final));
     if(binds && (i > usize(0)), {
       chosen := lx.b.place_of(t.selectors(mine));
-      which := Operand.Const(id : lx.b.add_const(ast_expr_id(&at_node), &t_usize(), i.to_string()));
+      number := lx.b.add_const(ast_expr_id(&at_node), &t_usize(), i.to_string());
+      which := Operand.Const(id : number);
       noted := lx.node_prov(&at_node);
       _s := lx.assign(chosen, Rvalue.Use(operand : which), noted);
     });
@@ -521,7 +522,8 @@ _store_part :: (
   fn(lx : &mut Lower, v : &Variable, part : PlaceId, node : &AstExpr, back : bool, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   how := try(_how(&lx.*, v, part, node));
-  held := lx.b.place_of(try(lx.local_of(v)));
+  mine := try(lx.local_of(v));
+  held := lx.b.place_of(mine);
   if(back, {
     if(how == _How.Move, {
       p := lx.synth_prov(node, Reason.GuardRebind);
@@ -529,10 +531,11 @@ _store_part :: (
     });
     return(.Ok(()));
   });
+  target := if(how == _How.Reborrow, lx.b.project(part, Step.DerefRef(is_mut : true)), part);
   rv := match(
     how,
     .Ref(is_mut) => Rvalue.Ref(is_mut : is_mut, place : part, activation : .None),
-    .Reborrow => Rvalue.Ref(is_mut : false, place : lx.b.project(part, Step.DerefRef(is_mut : true)), activation : .None),
+    .Reborrow => Rvalue.Ref(is_mut : false, place : target, activation : .None),
     .Copy => Rvalue.Use(operand : Operand.Copy(place : part)),
     .Move => Rvalue.Use(operand : Operand.Move(place : part)),
     .Lent => Rvalue.Ref(is_mut : false, place : part, activation : .None),
@@ -559,7 +562,7 @@ _name :: (
   });
   v := match(t.vars.get(name).cloned(), .Some(found) => found, .None => return(.Err(lx.fault("no-record", `the binding \`${name.*}\` names no variable`, atom))));
   // A payload that is known and has no run-time form: each use is its value.
-  if(v.*.*.is_compile_time_only(), {
+  if(v.*.is_compile_time_only(), {
     return(.Ok(part));
   });
   is_unbound := t.unbound.contains(name);
@@ -572,7 +575,11 @@ _name :: (
     .GiveBack => if(!is_unbound, try(_store_part(lx, &v, part, atom, true)))
   );
   how := try(_how(&lx.*, &v, part, atom));
-  .Ok(if(how == _How.Move, lx.b.place_of(try(lx.local_of(&v))), part))
+  if(how != _How.Move, {
+    return(.Ok(part));
+  });
+  mine := try(lx.local_of(&v));
+  .Ok(lx.b.place_of(mine))
 });
 /// Walk `p` at `place` for its names, in the pass `pass`. A name comes before
 /// what is inside it.
@@ -637,7 +644,8 @@ _or_names :: (
       held := lx.b.place_of(is_it);
       mut(operands) := ArrayList(Operand).new();
       operands.push(Operand.Copy(place : chosen));
-      operands.push(Operand.Const(id : lx.b.add_const(ast_expr_id(&at_node), &t_usize(), i.to_string())));
+      number := lx.b.add_const(ast_expr_id(&at_node), &t_usize(), i.to_string());
+      operands.push(Operand.Const(id : number));
       list := lx.b.operand_list(&operands);
       p := lx.node_prov(&at_node);
       _s := lx.assign(held, Rvalue.Prim(op : PrimOp.Eq, ty : t_bool(), operands : list), p);
@@ -669,7 +677,7 @@ _try_of :: (fn(lx : &mut Lower, arm : &Arm, depth : usize, fail : Label, require
     .Some(drops) => {
       (mut(i) : usize) = usize(0);
       while(i < drops.len(), i = (i + usize(1)), {
-        match(drop_target(&lx.*, &drops(i)), .Some(v) => unbound.push(v.*.*.name.clone()), .None => return(.Err(lx.fault("drop-target", `a part dropped when the arm is entered names no variable`, &arm.arm_expr))));
+        match(drop_target(&lx.*, &drops(i)), .Some(v) => unbound.push(v.*.name.clone()), .None => return(.Err(lx.fault("drop-target", `a part dropped when the arm is entered names no variable`, &arm.arm_expr))));
       });
     },
     .None => ()
@@ -679,7 +687,8 @@ _try_of :: (fn(lx : &mut Lower, arm : &Arm, depth : usize, fail : Label, require
   (mut(k) : usize) = usize(0);
   while(k < n, k = (k + usize(1)), {
     chosen := lx.hidden(LocalKind.Hidden, &t_usize(), &ast_expr_token(&arm.arm_expr));
-    first := Operand.Const(id : lx.b.add_const(ast_expr_id(&arm.arm_expr), &t_usize(), String.from("0")));
+    zero := lx.b.add_const(ast_expr_id(&arm.arm_expr), &t_usize(), String.from("0"));
+    first := Operand.Const(id : zero);
     p := lx.node_prov(&arm.arm_expr);
     held := lx.b.place_of(chosen);
     _s := lx.assign(held, Rvalue.Use(operand : first), p);
