@@ -44,7 +44,7 @@
 { synthesized_drop_expr } :: import("../../parser.yo");
 { type_needs_drop } :: import("../../types/utils.yo");
 { Variable } :: import("../../env.yo");
-{ EvalContext, SpecContext, LoopBodyCtx, LoopKind, LoopFlowSnapshot, resolve_pending_definition } :: import("../context.yo");
+{ EvalContext, SpecContext, LoopBodyCtx, LoopKind, LoopFlowSnapshot, resolve_pending_definition, in_def_time_trial } :: import("../context.yo");
 { EvalValue, EvalValueNode, is_unknown_val } :: import("../../value.yo");
 { TypeValue } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
@@ -662,6 +662,14 @@ _unroll_comptime_loop :: (
     // after the other: the region closes with the first one.
     if(bodies.len() == usize(1), {
       try(_end_loop_borrows(borrow_depth, borrow_region, expr, borrow_head, &body, ctx, false));
+    });
+    // A generic function's body is tried at its definition, before its
+    // compile-time parameters have values, and an exit that asks one is on
+    // some path of every copy: a literal `true` would be unrolled to the
+    // limit. The call unrolls the loop, so one copy is tried here.
+    if(open && in_def_time_trial() && _is_literal_true(cond_expr), {
+      test_fails = true;
+      open = false;
     });
     if(open, {
       next_cond := clone_expr_fresh_ids(cond_expr);
