@@ -15,7 +15,13 @@ Speak :: trait(speak : (fn(self : &Self) -> unit));
 D :: struct(n : i32);
 impl(D, Speak(speak : (fn(self : &Self) -> unit)(println(`speak ${self.n}`))));
 H :: struct(b : Box(Dyn(Speak)));
-impl(H, view : (fn(self : &Self, key : String) -> &Dyn(Speak))({ println(&key); &self.b.* }));
+impl(
+  H,
+  view : (fn(self : &Self, key : String) -> &Dyn(Speak))({
+    println(&key);
+    &self.b.*
+  })
+);
 main :: (fn() -> unit)({
   h := H(b : dyn(Box(D).new(D(n : i32(7)))));
   k := String.from("a-key-that-is-on-the-heap");
