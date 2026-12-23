@@ -218,7 +218,8 @@ runs a `Drop` impl, or decrements an `Rc`/`Arc` count.
 - **Early exit.** `return`, `try` and `break` drop what the exited scopes
   still own.
 - **Reassignment.** `x = v` drops the old value of `x` right after the store.
-  `previous := (x = v)` keeps it instead.
+  `previous := (x = v)` keeps it instead. When the type can hold a reference,
+  reading the value of the assignment is E0923: use `replace(&mut x, v)`.
 - **Moved in some arms.** A value moved in some arms of a `cond` or `match`
   is dropped at the end of the others, so it is gone on every path. There is
   no run-time drop flag.
