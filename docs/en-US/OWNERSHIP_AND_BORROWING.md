@@ -812,6 +812,71 @@ export(main);
   contain a reference into itself, so moving a value never leaves a reference
   dangling and no pinning is needed. Store an index or an offset instead.
 
+### What a reference read out of a parameter may flow into
+
+A reference that a function reads out of a parameter (its referent, a field, a
+`match` payload, an element, a captured parameter) keeps the origin that the
+parameter's type writes there. The body may store it, return it or pass it on
+only where the signature writes the same origin.
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+
+// `out` and the elements of `xs` share the origin `p`, so an element may be kept.
+keep_first :: (fn(generic(p : Origin), out : &mut Option(&(i32, p)), xs : &ArrayList(&(i32, p))) -> unit)({
+  match(
+    xs.get(usize(0)),
+    .Some(r) => {
+      out.* = .Some(r.*);
+    },
+    .None => ()
+  );
+});
+// A type parameter in both places relates them the same way.
+put :: (fn(generic(E : Type), out : &mut Option(E), v : E) -> unit)({
+  out.* = .Some(v);
+});
+
+main :: (fn() -> unit)({
+  a := i32(1);
+  b := i32(2);
+  mut(slot) := Option(&i32).None;
+  mut(xs) := ArrayList(&i32).new();
+  xs.push(&a);
+  keep_first(&mut slot, &xs);
+  assert(match(slot, .Some(r) => (r.* == i32(1)), .None => false), "slot holds a");
+  put(&mut slot, &b);
+  assert(match(slot, .Some(r) => (r.* == i32(2)), .None => false), "slot holds b");
+});
+export(main);
+```
+
+- Storing a `&(i32, q)` where the signature writes `&(i32, p)` is E0923, however
+  the value travels there: through a local, a wrapper, a call or a closure.
+- What a value of a type parameter holds has no name in the body. It may go
+  wherever the definition writes a type parameter, into a local, and into a
+  result whose origin is elided; not where the signature writes an origin or
+  `static`. That holds also when this call's type argument is `static`, because
+  the body serves every call:
+
+```yo expect=E0923
+Named :: (fn(comptime(A) : Type) -> comptime(Type))(struct(name : A, n : i32));
+// `name` is some `A`, and nothing says that an `A` lives forever.
+keep :: (fn(generic(A : Type), out : &mut Option(&(str, static)), v : Named(A)) -> unit)({
+  out.* = .Some(v.name);
+});
+main :: (fn() -> unit)({
+  mut(slot) := Option(&(str, static)).None;
+  keep(&mut slot, Named(&(str, static))(name : "x", n : i32(0)));
+});
+export(main);
+```
+
+  Write the origin in the signature instead: `v : Named(&(str, static))`.
+- An element of an `Array` of references has no name either. Take an
+  `ArrayList` and read it with `get`, as above.
+
 ### What an impl may lend
 
 A trait's associated types and type arguments belong to the impl, not to one
@@ -829,10 +894,13 @@ impl(
   Iterator(
     Item : &(i32, p),
     next : (fn(self : &mut Self) -> Option(&(i32, p)))(
-      cond(self.done => .None, true => {
-        self.done = true;
-        .Some(self.first)
-      })
+      cond(
+        self.done => .None,
+        true => {
+          self.done = true;
+          .Some(self.first)
+        }
+      )
     )
   )
 );

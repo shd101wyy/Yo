@@ -17,17 +17,19 @@ take :: (fn(generic(E : Type, S : Type), a : &mut Bx(E), s : &S, where(E <: Copy
 
 `yo check`: `error[E0923]: Cannot store "(s.pull)()" through "a": the value holds the origin of "s", and the place is declared as "E : (Copy)", a type parameter`.
 
+A second shape, in std: `xs.get(usize(0)).cloned()` over an `ArrayList(&i32)` (`tests/origins/unsound/cloned-element-that-is-a-reference.yo`). `Option(&A).cloned` returns `Option(A).Some(r.clone())`, and the `clone` of `&T` is written `-> Self`, which at a reference type reads as an elided reference that may point into any parameter. `copied` on the same value compiles.
+
 ## Root cause
 
 A call whose written result is a type variable is read as a result that may lend its reference arguments, so `s.pull()` holds the place `s` refers to. `pull` writes `E`, which holds what its argument holds and lends nothing of `self`; every impl is held to that since rule O7-c (`plans/backlog/REFERENCES_AND_ORIGINS.md`), but the call does not use it yet (point 4 of the rule).
 
 ## Fix direction
 
-O7-c point 4: through a bound, a result position typed by a type variable or an associated type holds what the variable stands for and nothing of the call. The row's header then becomes `accept`. A free generic function's result needs O3-tv first (VERDICTS-135 §5, not built), because its body can still return its parameter's place there.
+O7-c point 4: through a bound, a result position typed by a type variable or an associated type holds what the variable stands for and nothing of the call. The row's header then becomes `accept`. A result written `Self` can be read so only once no impl may lend its receiver's own storage there (VERDICTS-135, lane `self-result`). A free generic function's result needs O3-tv first (VERDICTS-135 §5, not built), because its body can still return its parameter's place there.
 
 ## What to write until then
 
-Take the holder by its own type and read the field:
+For the element, `xs.get(i).copied()`. For the trait's result, take the holder by its own type and read the field:
 
 ```yo ignore
 take :: (fn(generic(E : Type), a : &mut Bx(E), s : &Bx(E), where(E <: Copy)) -> unit)({

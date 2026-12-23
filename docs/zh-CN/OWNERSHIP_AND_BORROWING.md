@@ -662,6 +662,62 @@ export(main);
 - 类型永远不能把自己的字段作为来源（E0924）：值不能包含指向自身的引用，因此移动一个值永远不会让引用悬空，
   也不需要固定（pinning）。请改为存储索引或偏移量。
 
+### 从参数中读出的引用可以流向哪里
+
+函数从参数中读出的引用（参数所指的值、字段、`match` 的载荷、元素、被捕获的参数）保留参数类型在该处写出的来源。函数体只能在签名写有同一来源的位置存放、返回或传递它。
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+
+// `out` 与 `xs` 的元素同为来源 `p`，因此可以保留一个元素。
+keep_first :: (fn(generic(p : Origin), out : &mut Option(&(i32, p)), xs : &ArrayList(&(i32, p))) -> unit)({
+  match(
+    xs.get(usize(0)),
+    .Some(r) => {
+      out.* = .Some(r.*);
+    },
+    .None => ()
+  );
+});
+// 两处写同一个类型参数，关系相同。
+put :: (fn(generic(E : Type), out : &mut Option(E), v : E) -> unit)({
+  out.* = .Some(v);
+});
+
+main :: (fn() -> unit)({
+  a := i32(1);
+  b := i32(2);
+  mut(slot) := Option(&i32).None;
+  mut(xs) := ArrayList(&i32).new();
+  xs.push(&a);
+  keep_first(&mut slot, &xs);
+  assert(match(slot, .Some(r) => (r.* == i32(1)), .None => false), "slot holds a");
+  put(&mut slot, &b);
+  assert(match(slot, .Some(r) => (r.* == i32(2)), .None => false), "slot holds b");
+});
+export(main);
+```
+
+- 把 `&(i32, q)` 存入签名写作 `&(i32, p)` 的位置是 E0923，无论该值经由局部变量、包装、调用还是闭包到达那里。
+- 类型参数的值所持有的来源在函数体中没有名字。它可以流入定义中写有类型参数的位置、局部变量，以及来源被省略的结果；不能流入签名写出来源或 `static` 的位置。即使本次调用的类型实参是 `static` 也一样，因为同一个函数体服务于每一次调用：
+
+```yo expect=E0923
+Named :: (fn(comptime(A) : Type) -> comptime(Type))(struct(name : A, n : i32));
+// `name` 是某个 `A`，没有任何东西说明 `A` 永远有效。
+keep :: (fn(generic(A : Type), out : &mut Option(&(str, static)), v : Named(A)) -> unit)({
+  out.* = .Some(v.name);
+});
+main :: (fn() -> unit)({
+  mut(slot) := Option(&(str, static)).None;
+  keep(&mut slot, Named(&(str, static))(name : "x", n : i32(0)));
+});
+export(main);
+```
+
+  改为在签名中写出来源：`v : Named(&(str, static))`。
+- 引用数组（`Array`）的元素同样没有名字。请使用 `ArrayList` 并像上面那样用 `get` 读取。
+
 ### impl 可以借出什么
 
 trait 的关联类型与类型实参属于 impl，而不属于某一次成员调用。写在那里的引用指名 impl 头部的一个来源：
@@ -678,10 +734,13 @@ impl(
   Iterator(
     Item : &(i32, p),
     next : (fn(self : &mut Self) -> Option(&(i32, p)))(
-      cond(self.done => .None, true => {
-        self.done = true;
-        .Some(self.first)
-      })
+      cond(
+        self.done => .None,
+        true => {
+          self.done = true;
+          .Some(self.first)
+        }
+      )
     )
   )
 );
