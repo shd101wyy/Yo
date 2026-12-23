@@ -2,7 +2,10 @@
 
 Status: **Adopted 2026-12-23 by the coordinator, under the maintainer's standing delegation to Fable.** O7-d (§4) lands in v0.2.93 with this file. O2-d (§3) lands in v0.2.94 on the entry conditions of §6. The rules are in [`REFERENCES_AND_ORIGINS`](../backlog/REFERENCES_AND_ORIGINS.md) §2; the registry rows are `REFERENCES_AND_ORIGINS.O7-d` and `REFERENCES_AND_ORIGINS.O2-d`. The issue it answers is `issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md`; the wider fault of §0 and §5 is `issues/2026-12-23-a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin.md`.
 
-**Note, 2026-12-23, on §4 (what can lend).** "Any parameter whose type is or holds a reference" includes a parameter typed by a type variable of the member's own, or by an `Impl(…)`: `make : fn(self : Self, f : Impl(Fn() -> Self)) -> Self` can return what the closure lends. A type variable that the impl's `Self` mentions is not one of these: what it holds, `Self` names. @@COUNT@@
+**Note, 2026-12-23, on §4 (what can lend).** "Any parameter whose type is or holds a reference" includes a parameter typed by a type variable of the member's own, or by an `Impl(…)`: `make : fn(self : Self, f : Impl(Fn() -> Self)) -> Self` can return what the closure lends. A type variable that the impl's `Self` mentions is not one of these: what it holds, `Self` names. Counted with the built rule (2026-12-23): `std`, `src` and markdown-yo have no refusal, and `tests/` has none
+outside this rule's own rows, once the five sites it counts below are respelled. So this reading refuses nothing in them. One of
+the five, the `Clone` in `tests/shape-forms.test.yo`, became a free function over the elided form, because the declared
+form meets `issues/2026-12-23-a-copy-of-a-holder-read-through-a-reference-cannot-be-returned-under-its-declared-origin.md`.
 
 The ruling follows as delivered, except for two codes: E0953 was taken (`E_NO_WRITTEN_SPEC`), so O2-d's error is E0954 and the bare type constructor's is E0955. The probes it names (`p/a1-repro`, `p2/b1-header-elided`, …) and their scripts are outside the tree; the ones §7 lists are rows in `tests/origins/unsound/` or repros of the two issues.
 
