@@ -47,4 +47,6 @@ have. A change that renames or deletes something the records use adds its row he
 | `TypeInfo.Module(...)`                                                                                   | `TypeInfo.Struct(...)`: a module is a source-namespace struct and has no `TypeInfo` variant of its own                    |
 | `docs/en-US/DESIGN.md`                                                                                   | gone: each section is in the manual page for its topic (`FUNCTIONS.md`, `TRAITS.md`, `DATA_TYPES.md`, …); `ls docs/en-US` |
 | `pragma(Pragma.Verify);`, `pragma(Pragma.VerifyOrAssert);`, "`verify+`", "the strict pragma" | gone (DEFAULT_ON_VERIFICATION S6a): no module opts in or out of its contracts; writing the pragma is E0402 and `yo fix` deletes it |
+| `LIR`, "the lowered IR" as `LIR`, `src/lir/`, `YO_LIR`, `--emit-lir` (records of 2026-12)               | **YIR**, the Yo Intermediate Representation: `src/yir/`, `src/evaluator/yir-build/`, `YO_YIR`, `--emit-yir` (`plans/backlog/LOWERED_IR.md`) |
 | `__yo_noop`, `__yo_return_self`, `__yo_drop_array_element`, `__yo_drop_tuple_element`, `__yo_dyn_drop`, `__yo_sometype_drop` and their `BF_*` constants | deleted (v0.2.94): builtins no code wrote. A copy is `r.*`; a drop is the type's drop glue (`__yo_drop(x)`, which the compiler schedules) or `drop_in_place(p)` |
+||||||| b603d02876

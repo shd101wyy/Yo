@@ -1,10 +1,10 @@
-# One lowered form (LIR): what every reader after the evaluator reads
+# One lowered form (YIR): what every reader after the evaluator reads
 
 **Status: DECIDED 2026-12-23, not built, and SCHEDULED BEFORE v0.3.0 by the amendment of the same day (§14).
 The first decision is the design audit's that the maintainer asked for on issue #2681 ("adding IR to Yo"), adopted
 with the PR that added this file, under the standing instruction to take the adviser's recommendation on a design
 matter. The maintainer then asked for the whole form before v0.3.x, and §14 is that plan: the lowering, the loans
-pass as the checker (B1 to B4), the C emitter printing LIR and the tree emitter deleted, in v0.2.95 to v0.2.99,
+pass as the checker (B1 to B4), the C emitter printing YIR and the tree emitter deleted, in v0.2.95 to v0.2.99,
 with v0.3.0 cut after them.** Registry rows: `LOWERED_IR.L-D1` to `L-D8` (§13); L-D5 is superseded by L-D6.
 
 > **Amended 2026-12-23, second decision (§14).** Where §14 and an earlier section differ, §14 holds. It replaces
@@ -25,13 +25,13 @@ Nothing was built or run. *Judgment* marks an assessment, and every size and eve
 
 | # | Question | Decision |
 | --- | --- | --- |
-| L-D1 | Does Yo get an IR? | **Yes, one.** LIR is the evaluated body made explicit: typed, with every place, move, copy, borrow, drop, storage end, run-time check and jump spelled. It is built once per evaluated body, and the borrow facts, the C emitter, a later WebAssembly emitter, the analyses and the proved core read it. No reader lowers the tree again |
-| L-D2 | One form or several? | **One data structure with three phases** (`built`, `checked`, `emit`). A body is *open* (its types name type variables: a generic body's definition-time trial) or *closed* (one instantiation). Loans, liveness and the control-flow graph are tables derived from it, not forms of their own. Core Yo ([`PROVEN_CORE`](PROVEN_CORE.md)) is the fragment of LIR that has a Lean specification, and the LIR of [`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md) D3 is this one |
-| L-D3 | In which order? | **B1 builds LIR's first slice.** The loan-facts builder writes LIR's body tables (`src/lir/`), and the pass derives its loans and flows from them. Nothing waits: B1 to B3 stay in v0.3.1 with their gates. The ruling's limit of 8,000 lines on the builder no longer sends the facts to codegen's emission points (§4.3) |
+| L-D1 | Does Yo get an IR? | **Yes, one.** YIR is the evaluated body made explicit: typed, with every place, move, copy, borrow, drop, storage end, run-time check and jump spelled. It is built once per evaluated body, and the borrow facts, the C emitter, a later WebAssembly emitter, the analyses and the proved core read it. No reader lowers the tree again |
+| L-D2 | One form or several? | **One data structure with three phases** (`built`, `checked`, `emit`). A body is *open* (its types name type variables: a generic body's definition-time trial) or *closed* (one instantiation). Loans, liveness and the control-flow graph are tables derived from it, not forms of their own. Core Yo ([`PROVEN_CORE`](PROVEN_CORE.md)) is the fragment of YIR that has a Lean specification, and the YIR of [`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md) D3 is this one |
+| L-D3 | In which order? | **B1 builds YIR's first slice.** The loan-facts builder writes YIR's body tables (`src/yir/`), and the pass derives its loans and flows from them. Nothing waits: B1 to B3 stay in v0.3.1 with their gates. The ruling's limit of 8,000 lines on the builder no longer sends the facts to codegen's emission points (§4.3) |
 | L-D4 | What guards the form? | **A validator after the lowering and after every pass**, with a rule per invariant and a refused body per rule (§7), and **a deterministic text dump** (§6). From L7 the C emitter prints only a body the validator passed |
-| L-D5 | When does the C emitter move? | *Superseded by L-D6 on 2026-12-23.* It read: "Only through a gate read from B3's data (§8.3). Until it passes, LIR is the form of the analyses and the tree emitter stays." The switch function by function, the comparison of both emitters on every test and the deletion at the flip (§8.2) stand |
+| L-D5 | When does the C emitter move? | *Superseded by L-D6 on 2026-12-23.* It read: "Only through a gate read from B3's data (§8.3). Until it passes, YIR is the form of the analyses and the tree emitter stays." The switch function by function, the comparison of both emitters on every test and the deletion at the flip (§8.2) stand |
 | L-D6 | When, after the maintainer's request? | **Before v0.3.0** (§14). "Needed" is decided. The lowering's faithfulness is a state measured on a commit, not 14 nights (§14.5). The flip is two releases: the default changes, then the tree emitter is deleted. v0.3.0 is cut after the deletion |
-| L-D7 | What is frozen meanwhile? | **The tree emitter takes fixes only, and each fix has its twin** (§14.7): its test passes under `YO_EMIT_VIA=lir`, or a row of `tests/lir/known-failing.tsv` says why not, and the flip needs that file empty. `src/lir/` has one owner. No head, recorded lowering or emitted form lands without its lowering |
+| L-D7 | What is frozen meanwhile? | **The tree emitter takes fixes only, and each fix has its twin** (§14.7): its test passes under `YO_EMIT_VIA=yir`, or a row of `tests/yir/known-failing.tsv` says why not, and the flip needs that file empty. `src/yir/` has one owner. No head, recorded lowering or emitted form lands without its lowering |
 | L-D8 | And the borrow checker? | **B1 to B4 come before v0.3.0 too** (§14.6), a release ahead of the flip. Until the pass decides, an S1 that needs a new rule in the tree checker waits for the pass with its issue doc and its corpus row; a wall that fails closed and a fix already in its gate land; what the pass never owns is fixed where it is |
 
 Not decided here: [`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md) §3 (the backend itself) and any rung of
@@ -63,7 +63,7 @@ lowering too: it writes `__yo_drop` call nodes into per-block lists.
 
 Three more lowerings of the same tree are planned, each as its own walk: the loan-facts builder (B1, v0.3.1,
 estimated at 6,400 to 8,550 lines by its own design, `LOAN_FACTS_PASS.md` §8.4), the Core printer of PROVEN_CORE
-P1, and the LIR of DIRECT_WASM_BACKEND W2. Issue #2681 found that the last two do not cite each other. The first
+P1, and the YIR of DIRECT_WASM_BACKEND W2. Issue #2681 found that the last two do not cite each other. The first
 was not in its reading list, and it is the one with a release.
 
 ### 2.2 Which bugs come from readers that disagree
@@ -108,20 +108,20 @@ invariant. A missed case in one lowering is still a bug.
 | Optimization (CODEGEN_PERFORMANCE CP2f) | the `check` statements and the control-flow graph: its range pass removes a guard it proves | `checked` | no |
 | A WebAssembly emitter (W3) | structured regions, typed indirect calls, frames for `await` and `yield` | `emit` | no |
 | The proved core (P1, P2, P4) | a small closed fragment with a written semantics; the validator's rules as the start of the Core checker | `checked` | no |
-| A cache across processes | a body as flat tables with no environment graph, keyed and hashed | any | not planned here (*judgment*: LIR is the first artefact of a body that could be stored; INCREMENTAL_COMPILATION's cross-process phase stopped at the environment graph) |
+| A cache across processes | a body as flat tables with no environment graph, keyed and hashed | any | not planned here (*judgment*: YIR is the first artefact of a body that could be stored; INCREMENTAL_COMPILATION's cross-process phase stopped at the environment graph) |
 
 One form serves them because of three facts about Yo.
 
 - **A body is evaluated per instantiation.** A generic body gets a definition-time trial with its type variables
   abstract, and each specialization is a clone of the body evaluated again (`calls/comptime-fn.yo`; 23.3% of
   `check`'s CPU, EVALUATOR_PERFORMANCE §2). The checker checks each of those evaluations today. So one hook serves
-  both sides of the split that Rust has to bridge: the body's end, where the trial gives an open LIR body and a
-  specialization a closed one. LIR is not instantiated by substitution: a compile-time `cond` or `match` on a type
+  both sides of the split that Rust has to bridge: the body's end, where the trial gives an open YIR body and a
+  specialization a closed one. YIR is not instantiated by substitution: a compile-time `cond` or `match` on a type
   and an unrolled loop give two instantiations different statements. If EVALUATOR_PERFORMANCE D3 stops `check`
   from evaluating a bounds-checked body per instantiation, the loans pass reads the open body, and `compile` still
   evaluates each instantiation that is emitted.
 - **Compile-time execution is not a consumer.** The evaluator is the interpreter, and it makes the types the IR
-  needs. LIR starts where no compile-time value is left.
+  needs. YIR starts where no compile-time value is left.
 - **The contracts stay source.** A clause that runs is a `check` over places. A clause that cannot run (`logic`,
   a quantifier, `ghost`) has no statement, and its text stays with the function's signature, where the verifier's
   walk finds it.
@@ -181,7 +181,7 @@ nothing without the knob, and every option below needs it.
 
 | Option | Cost now | Thrown away later | Effect on v0.3.1 |
 | --- | --- | --- | --- |
-| **(a) B1 builds LIR's first slice** (chosen) | The tables are named and placed as LIR's; the dump and the structural validator rules come with B1: 1,000 to 1,800 lines outside the builder and about three lane-days (*judgment*) | Nothing if the form holds. If the emitter never moves (§8.3 says no), the regret is those three days: the dump and the checks serve the pass anyway | B1 to B3 keep their release and gates |
+| **(a) B1 builds YIR's first slice** (chosen) | The tables are named and placed as YIR's; the dump and the structural validator rules come with B1: 1,000 to 1,800 lines outside the builder and about three lane-days (*judgment*) | Nothing if the form holds. If the emitter never moves (§8.3 says no), the regret is those three days: the dump and the checks serve the pass anyway | B1 to B3 keep their release and gates |
 | (b) The complete IR first, the emitter moved, then the pass on it | 11 to 15 lane-weeks before any second opinion exists | Nothing | B3 leaves v0.3.1 by two to three months. Claim (S) keeps one instrument fewer, and "no new accepted origin surface until B3" holds theme 1 for as long |
 | (c) B1 as designed, re-based on an IR later | Nothing | The builder's tables and its in-line `relate` calls are rewritten (1,500 to 3,000 lines), B2's corpus gate and ablation run again and B3's 14 nights again (three weeks at least). If B4 has landed by then, the checker the builder was compared with is deleted, and a re-based builder has no second opinion | None now. One more independent reader until then, which is the fault issue #2681 names |
 | (d) The facts from the emitter's emission points (the ruling's fallback) | The emitter prints facts as it emits. It removes `LOAN_FACTS_PASS` §4.4 and the state-machine row (at most 1,000 to 1,400 lines of the builder) "and nothing else that is certain" | Everything, when the tree emitter is replaced | `yo check` must run the emitter's walk on every body, rejected ones included. Emission is 29.3% of a self-compile (PARALLEL_COMPILATION §1, measured 2026-10-16), so the pass stays a CI job |
@@ -191,20 +191,20 @@ then the checker is deleted. The builder's output must have its final shape befo
 
 ### 4.3 What L-D3 changes in B1, exactly
 
-1. **The tables `local`, `place` and `step` are LIR's** (§5), in `src/lir/`, and the builder is
-   `src/evaluator/lir-build.yo`. `loan`, `origin variable`, `flow`, `equality`, `known`, `bound` and `recorded
-   rejection` stay the pass's, in `src/evaluator/loans/`, keyed by LIR's ids.
-2. **The pass derives its facts from the body.** `relate` is called by a function over a finished LIR body
+1. **The tables `local`, `place` and `step` are YIR's** (§5), in `src/yir/`, and the builder is
+   `src/evaluator/yir-build.yo`. `loan`, `origin variable`, `flow`, `equality`, `known`, `bound` and `recorded
+   rejection` stay the pass's, in `src/evaluator/loans/`, keyed by YIR's ids.
+2. **The pass derives its facts from the body.** `relate` is called by a function over a finished YIR body
    (`loans/derive.yo`), not by the builder. So a `call` statement carries the definition's id and the type
    arguments it was instantiated with, and "two types of different shapes" is validator rule V4. The loans
-   directory imports `src/lir/` and `src/types/` and nothing of the evaluator; `scripts/check-origin-sinks.sh`
+   directory imports `src/yir/` and `src/types/` and nothing of the evaluator; `scripts/check-origin-sinks.sh`
    gains that line in place of the one LOAN_FACTS_PASS §2 planned.
 3. **The builder lowers any body.** "No facts for a body that holds no loan" becomes a value of the knob
-   (`YO_LIR=loans`, the default under `YO_BORROW_FACTS`), not a property of the builder. `YO_LIR=all` lowers every
+   (`YO_YIR=loans`, the default under `YO_BORROW_FACTS`), not a property of the builder. `YO_YIR=all` lowers every
    body, for the drop comparison and for L2's coverage number. B1's CPU gate (at most 5% on `check ./src`) is
    measured under `loans`.
 4. **A temporary per effect.** B1 gives a temporary to a sub-expression whose type has an origin position or that
-   is lent. LIR adds: one that owns a value with drop glue, and one whose evaluation calls or can trap. The value
+   is lent. YIR adds: one that owns a value with drop glue, and one whose evaluation calls or can trap. The value
    of a sub-expression with none of these stays an operand of its statement (§5.3).
 5. **The place-type check and the `move`/`copy` check of B1's gate are validator rules V3 and V7.**
    `YO_BORROW_FACTS=dump` prints the dump of §6 and then the pass's tables.
@@ -220,7 +220,7 @@ then the checker is deleted. The builder's output must have its final shape befo
 7. **The routed rejections may land first**, as their own PR, before the builder.
 
 The line count of `LOAN_FACTS_PASS.md` §8.4 is unchanged by 1 to 5 (*judgment*: `facts.yo`'s 500 to 700 lines
-become `src/lir/body.yo` and `dump.yo`, and the `relate` glue leaves the builder for `derive.yo`).
+become `src/yir/body.yo` and `dump.yo`, and the `relate` glue leaves the builder for `derive.yo`).
 
 ## 5. The form
 
@@ -230,12 +230,12 @@ Per body. Every id is a dense index of its body, as B1 has it.
 
 | Field | Content |
 | --- | --- |
-| `key` | the body's root node, printed `<module>:<row>:<col>#<node>`, and beside it the instance: the specialization and the impl's generic bindings (`LOAN_FACTS_PASS` §2, corrected 2026-12-23: it was "the function's id", which the evaluator's hook and codegen do not share). `body_key` in `src/lir/body.yo` is the one function that makes and prints it |
+| `key` | the body's root node, printed `<module>:<row>:<col>#<node>`, and beside it the instance: the specialization and the impl's generic bindings (`LOAN_FACTS_PASS` §2, corrected 2026-12-23: it was "the function's id", which the evaluator's hook and codegen do not share). `body_key` in `src/yir/body.yo` is the one function that makes and prints it |
 | `kind` | `fn`, `closure`, `async`, `gen`, `coro`, `init` (a module-level initializer), `test` |
 | `phase` | `built`, `checked`, `emit` |
 | `closed` | no type of a local names a type variable |
 | `complete` | no `opaque` rvalue (§5.3) is left |
-| `signature` | the parameter locals in order, the result local, the named origins and what is `known` between them |
+| `signature` | the parameter locals in order, the result local, the capture record's local when the body is a literal's, the named origins and what is `known` between them. What a local is to its body (a parameter, the result, the capture record, a global, or a local whose storage the body owns) is read from here, also after the frames pass has made the local a `frame` one |
 | `locals`, `places`, `stmts`, `regions` | the tables below |
 | `rejections` | what the checker rejected in this body under the knob. A body with one is never emitted |
 
@@ -255,29 +255,49 @@ Per body. Every id is a dense index of its body, as B1 has it.
 ### 5.3 Operands, rvalues and statements
 
 ```text
-operand    copy(place) | move(place) | const(node)
-           from L3:  fn(instance) | static(id)
+operand    copy(place) | move(place) | const(id) | fn(id) | static(id)
 
 rvalue     use(operand)
            ref(mode, place)                  mode: & | &mut; a two-phase &mut names its activation statement
            addr_of(place)                    a raw pointer; no loan
-           aggregate(kind, type, operands)   kind: struct | variant(v) | tuple | array | captures
-           call(callee, operands)            callee: the definition's id and type arguments; from L3 the instance;
-                                             or indirect(operand) | dyn(member, operand) | closure(Fn|FnMut|FnOnce)
-           discriminant(place) | len(place)
-           from L3:  prim(op, operands)      total operators only; a trapping one is a check, then a prim
-                     cast(kind, operand, type)
-           until L3: opaque(node, operands)  "the value this node computes from these operands"
+           aggregate(kind, type, operands)   kind: struct | variant(v) | tuple | array | array-fill | captures
+           call(callee, operands)            callee: direct(fn) | indirect(operand) | dyn(member, operand) |
+                                             closure(Fn|FnMut|FnOnce, operand) | runtime(f)
+           discriminant(place)               the variant's index in declaration order, a usize
+           len(place)
+           prim(op, type, operands)          total operators only; a trapping one is a check, then a prim
+           cast(kind, operand, type)
+           opaque(node, type, operands)      "the value this node computes from these operands"; the body is
+                                             then not complete
 
-statement  assign(place, rvalue)
+statement  assign(place?, rvalue)            with no place: evaluated for its effect, of type unit or never
            read(place)                       an access whose value no statement uses
            drop(place, why, uses-origins)    why: scope | exit | old-value | arm | statement | consume
-           storage_dead(local)
+           storage_dead(local)               not for a parameter, the result, the capture record or a global
            check(kind, operand, clause)      kind: requires | ensures | invariant | assert | bounds | overflow |
                                              div-zero | shift | narrow; false ends the process
-           suspend(await | yield)
-           branch(operand, targets) | jump(target) | return | diverge
+           suspend(kind, state?, value?, place?)
+                                             kind: await | yield. value: the future, moved, or the item.
+                                             place: the await's result, or the next resume's argument.
+                                             The state number is the frames pass's
+           asm(template, ins, outs, noreturn)
+           branch(operand, targets)          two-way on a bool, or n-way on a discriminant's index
+           jump(target) | return | diverge
 ```
+
+**As built, 2026-12-23.** The block above is `src/yir/body.yo` as the interface lane drafted it, and that file is
+the authority from here on. It differs from the first decision's block in these places: nothing is "from L3"
+(§14.12); `const` names an entry of a per-body table that says what the constant is (a value, or the size, the
+alignment or the type id of a type, which only the C compiler may know); a callee may be a function of the run
+time (the counts of a counted cell, a cell's allocation, a generator's steps, `Panic`, the C library calls of the
+builtins), and a `panic` is that call followed by `diverge`; `fn(id)` names a table entry with the definition's
+id and signature, the type arguments, the instantiated signature and the instance; `discriminant` is the index
+and `branch` may be n-way (its operand is then a temporary that a `discriminant` assigned, with one target a
+variant, which the validator checks); `suspend` carries the value it hands over and the place that takes what
+comes back, so that an emitter and the loans pass read one statement and no pair; a table gives, for a local
+and a position of its type, the named origin or the bound that position has, so that no reader redoes the
+elision of a signature or resolves an origin by its name; `assign` may have no destination; `asm` is a statement; `array-fill` is an aggregate
+of N elements from one operand.
 
 - **Evaluation order is the statement order.** An operand is a place read, a constant or, until L3, an `opaque`
   value of other operands. Whatever calls, can trap, owns a value with drop glue or carries an origin is a statement
@@ -318,10 +338,11 @@ makes the frame.
 
 - Every statement has the id of the node it lowers and that node's token (module, row, column). For a recorded
   lowering it has both ids: the node as written and the node it became.
-- A statement no source node asked for names its reason: `drop-scope`, `drop-exit`, `drop-arm`, `old-value`,
-  `try`, `contract`, `clone-expansion`, `step-pin`, `guard-rebind`, `frame` (L6).
+- A statement no source node asked for names its reason: `drop-scope`, `drop-exit`, `drop-arm`, `drop-stmt` (the
+  drop of a temporary right after the statement that lent it), `old-value`, `try`, `contract`,
+  `clone-expansion`, `step-pin`, `guard-rebind`, `frame` (L6).
 - A local has its declaration token. A temporary has the token of the sub-expression it holds.
-- A diagnostic of a pass over LIR is reported at the token. From L4 the C carries `#line` from the same tokens.
+- A diagnostic of a pass over YIR is reported at the token. From L4 the C carries `#line` from the same tokens.
 
 ### 5.6 Phases
 
@@ -333,7 +354,8 @@ makes the frame.
 
 ### 5.7 The tables, as Yo
 
-For the engineer who starts L1. The names are a proposal; the fields are the design.
+For the engineer who starts L1. The names are a proposal; the fields are the design. *Since 2026-12-23
+`src/yir/body.yo` is the authority for both; the sketch below is the first decision's.*
 
 ```yo
 LocalId :: u32;
@@ -365,7 +387,7 @@ body, as a path is a range of one `steps` array, so a body is a handful of array
 
 ## 6. The dump
 
-`YO_LIR=dump` (and `YO_BORROW_FACTS=dump`) prints each lowered body. `YO_LIR=dump:<name>` prints the bodies whose
+`YO_YIR=dump` (and `YO_BORROW_FACTS=dump`) prints each lowered body. `YO_YIR=dump:<name>` prints the bodies whose
 function name matches. The text is a function of the body alone: ids are printed as stored, a type through the
 type printer the diagnostics use, a token as `file:row:col`. Two runs give the same bytes, and a golden file is a
 test. For `pick` of `LOAN_FACTS_PASS.md` §5.7:
@@ -403,12 +425,12 @@ The statements are written by hand from the design, as an example of the format:
 
 A path prints as `.f0` (a field), `.v1.0` (a payload), `[_7]`, `.*` and `.*mut` (`deref-ref`), `.*own`, `.*raw`.
 The dump has no reader in L1: a test that needs a body no program lowers to builds it through the constructors of
-`src/lir/body.yo`. From L3 the same text is `yo check --emit-lir <function>`, a flag of the compiler and not of
+`src/yir/body.yo`. From L3 the same text is `yo check --emit-yir <function>`, a flag of the compiler and not of
 the language, and PROVEN_CORE P1's `--emit-core` is that flag restricted to the Core fragment (§10).
 
 ## 7. The validator
 
-`src/lir/validate.yo`. It runs on every body the builder returns and again after every pass that changes a body.
+`src/yir/validate.yo`. It runs on every body the builder returns and again after every pass that changes a body.
 A failure is an internal compiler error that names the rule, the body's key and the statement. Under the knobs of
 L1 and L2 it aborts the run as B1's builder aborts today. From L7, when the emitter depends on it, a body that
 fails is not emitted.
@@ -420,7 +442,7 @@ fails is not emitted.
 | V3 | Each step of a path fits the type it is applied to: `field(i)` exists, `payload` names a variant of an enum, `deref-ref(&mut)` goes through a `&mut`, `deref-own` through that handle, `index` over an array or slice with an integer local. B1's place-type check is this rule, compared with the node's `ExprInfo.ty` while the tree exists | L1 |
 | V4 | Each statement is typed: the rvalue's type is the place's (origins aside: they are the pass's subject); `ref(m, p)` is a reference of mode `m` to `p`'s type; an aggregate has one operand per field, each of its type; a call's operands have the instantiated parameter types and its result the result type; a `branch` operand is a `bool` or a discriminant; a `check` operand is a `bool`; a `drop` place has drop glue | L1 |
 | V5 | Every statement has a token, and a synthesized one its reason | L1 |
-| V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge` | L1 |
+| V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge`. A parameter, the result, the capture record and a global are initialized on entry (the result: assigned before `return`) and have no `storage_dead` (as built, 2026-12-23) | L1 |
 | V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
 | V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once | L2, reported; L3, enforced |
 | V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them | L1 |
@@ -428,14 +450,17 @@ fails is not emitted.
 | V11 | The flags are true: `complete` has no `opaque`, `closed` no type variable, and phase `emit` is closed, complete and without a rejection | L1 |
 | V12 | In a complete body every `call` names an instance that exists or an `extern`, and every indirect call has its exact function type (DIRECT_WASM_BACKEND D9) | L3 |
 
-- **Each rule has a refused body.** `tests/internal/lir-validator.test.yo` builds, for each rule, a body that
+- **Each rule has a refused body.** `tests/internal/yir-validator.test.yo` builds, for each rule, a body that
   breaks it and nothing else, and the validator must refuse it under that rule's name. A rule with no refused body
   fails the test file's own count. This is PROVEN_CORE §8 item 2 ("every gate has a registered mutation that makes
   it fail") applied from the first line.
 - **V8 is the rule with the most to find.** A leak and a double drop are today found by a sanitizer on a test
   that happens to take the path. V8 looks at every path of every body. It starts as a report because its exact
   statement has to be confirmed against the evaluator's drop elaboration (§12), and each finding is a row of
-  `DROPS.tsv`: a builder fault, or a leak or double drop of the compiler, which is filed.
+  `DROPS.tsv`: a builder fault, or a leak or double drop of the compiler, which is filed. *Confirmed 2026-12-23
+  by the interface lane: the evaluator places no drop under a run-time flag and no path drops twice
+  (`merge_and_check_envs`, case 3, `src/evaluator/utils.yo`), so V8 holds as written. It still reports before it
+  is enforced, because its first findings will be the builder's faults.*
 - **The Core checker of PROVEN_CORE P2 grows from this file**: V3, V4, V6, V7 and V8 over the Core fragment are
   its typing and ownership rules, and the loans solver its borrow rules.
 
@@ -453,16 +478,16 @@ Sizes are lines of new code, *judgment*, with the anchors in §8.4.
 | Stage | What is built | Deleted | Gate | Size | Release |
 | --- | --- | --- | --- | --- | --- |
 | **L0** | This document; `LOAN_FACTS_PASS.md` amended (§4.3) | | the coordinator's adoption | docs | v0.2.94, beside B0 |
-| **L1** = B1 | `src/lir/` (`body.yo`, `dump.yo`, `validate.yo` with V1 to V7 and V9 to V11); the builder (`src/evaluator/lir-build.yo`) writes LIR; `loans/derive.yo`; the routed rejections; `YO_DROP_TRACE` at the checkpoint | | B1's gate (`LOAN_FACTS_PASS` §8.3) with V1 to V7 in it; `lir-validator.test.yo` refuses a body per rule; the dump of a fixed set of bodies is byte-equal across two runs | B1's 6,400 to 8,550, plus 1,000 to 1,800 | v0.3.1 |
-| **L2** = B2, B3 | The solver reads the loans tables and LIR's graph; the nightly job also runs `YO_LIR=all` over `./src`, `./std` and the language tests, with V8 as a report | | B2's and B3's gates; under `all`, every body lowers or is counted under a reason, and the share is published; every V8 finding and every drop difference has a row | B2's 3,000 to 4,000 | v0.3.1 |
-| **L3** | The lowering is complete for bodies without `suspend`: `prim`, `cast`, resolved callees, `check` statements for clauses and guards, constants, statics, module-level initializers. `yo check --emit-lir`. Goldens in `tests/lir/` | | no `opaque` in any body of `./src`, `./std` and the tests but the suspending ones, which are counted; V8 enforced and V12 on, clean for a week of nights; PROVEN_CORE P1's fragment coverage of `tests/` published | 4,000 to 6,000 | v0.3.2, beside the theme |
+| **L1** = B1 | `src/yir/` (`body.yo`, `dump.yo`, `validate.yo` with V1 to V7 and V9 to V11); the builder (`src/evaluator/yir-build.yo`) writes YIR; `loans/derive.yo`; the routed rejections; `YO_DROP_TRACE` at the checkpoint | | B1's gate (`LOAN_FACTS_PASS` §8.3) with V1 to V7 in it; `yir-validator.test.yo` refuses a body per rule; the dump of a fixed set of bodies is byte-equal across two runs | B1's 6,400 to 8,550, plus 1,000 to 1,800 | v0.3.1 |
+| **L2** = B2, B3 | The solver reads the loans tables and YIR's graph; the nightly job also runs `YO_YIR=all` over `./src`, `./std` and the language tests, with V8 as a report | | B2's and B3's gates; under `all`, every body lowers or is counted under a reason, and the share is published; every V8 finding and every drop difference has a row | B2's 3,000 to 4,000 | v0.3.1 |
+| **L3** | The lowering is complete for bodies without `suspend`: `prim`, `cast`, resolved callees, `check` statements for clauses and guards, constants, statics, module-level initializers. `yo check --emit-yir`. Goldens in `tests/yir/` | | no `opaque` in any body of `./src`, `./std` and the tests but the suspending ones, which are counted; V8 enforced and V12 on, clean for a week of nights; PROVEN_CORE P1's fragment coverage of `tests/` published | 4,000 to 6,000 | v0.3.2, beside the theme |
 | **G** | The go or no-go of §8.3 | | B3's 14 nights | a decision | when B3's nights end |
-| **L4** | The C printer for closed bodies without `suspend`, closures or `dyn`; the function-by-function switch (`YO_EMIT_VIA=tree\|auto\|lir`); a CI leg under `auto` | | oracles O2 to O4 on that leg; the share of functions printed from LIR published and never falling | 6,000 to 9,000 | v0.3.3, behind the knob |
-| **L5** | Closures, `dyn`, `FnOnce` captures, the test harness's `main`, the parallelism entry points | | `lir` mode (no fallback) compiles every non-suspending function of the corpus; O4 | 2,000 to 3,000 | theme "One lowering" |
-| **L6** | Frames: `async`, `gen` and `coro` as a pass from LIR to LIR. Liveness across a `suspend` is the solver's; the resume dispatch is regions | | `lir` mode on the whole suite, std and the compiler; O5; the sanitizer and thread batteries | 5,000 to 7,000 | theme |
-| **L7** | The flip: `lir` is the only emitter | `src/codegen/exprs/` (27,183 lines), `async/state-machine.yo` and its three helpers (2,958), the two collectors (2,514), the suspension analyses (2,666), and the bridge tables of `expr-info.yo` that only the emitter read | O2 to O5 green for 14 nights before; the published numbers of §8.5 | a deletion | theme |
-| **L8** | The analyses read LIR: mutation summaries, the generator's liveness, the move checker's E0901 and E0907 as V7 | `mutation-summary.yo`'s walk (4,654), `_live_before` | each analysis's corpus gives the same verdicts before and after | 2,000 to 3,000 | theme, any time after L3 |
-| **L9** | The verifier's walk reads LIR | `vc.yo`'s tree walk | the parity table of PROOF_KERNEL K5 is equal before and after | not sized | after PROOF_KERNEL K6 |
+| **L4** | The C printer for closed bodies without `suspend`, closures or `dyn`; the function-by-function switch (`YO_EMIT_VIA=tree\|auto\|yir`); a CI leg under `auto` | | oracles O2 to O4 on that leg; the share of functions printed from YIR published and never falling | 6,000 to 9,000 | v0.3.3, behind the knob |
+| **L5** | Closures, `dyn`, `FnOnce` captures, the test harness's `main`, the parallelism entry points | | `yir` mode (no fallback) compiles every non-suspending function of the corpus; O4 | 2,000 to 3,000 | theme "One lowering" |
+| **L6** | Frames: `async`, `gen` and `coro` as a pass from YIR to YIR. Liveness across a `suspend` is the solver's; the resume dispatch is regions | | `yir` mode on the whole suite, std and the compiler; O5; the sanitizer and thread batteries | 5,000 to 7,000 | theme |
+| **L7** | The flip: `yir` is the only emitter | `src/codegen/exprs/` (27,183 lines), `async/state-machine.yo` and its three helpers (2,958), the two collectors (2,514), the suspension analyses (2,666), and the bridge tables of `expr-info.yo` that only the emitter read | O2 to O5 green for 14 nights before; the published numbers of §8.5 | a deletion | theme |
+| **L8** | The analyses read YIR: mutation summaries, the generator's liveness, the move checker's E0901 and E0907 as V7 | `mutation-summary.yo`'s walk (4,654), `_live_before` | each analysis's corpus gives the same verdicts before and after | 2,000 to 3,000 | theme, any time after L3 |
+| **L9** | The verifier's walk reads YIR | `vc.yo`'s tree walk | the parity table of PROOF_KERNEL K5 is equal before and after | not sized | after PROOF_KERNEL K6 |
 
 Consumers, each in its own plan and none a stage here: B4 (the pass decides; theme 1), CP2f (a range pass over
 `check` statements; "Fast programs", after L7), W3 (a WebAssembly printer), P2 (the Core checker).
@@ -474,17 +499,17 @@ deletion. L8 and L9 remove walks.
 
 ### 8.2 How the two emitters are compared
 
-Byte-equal C between the tree emitter and the LIR printer is not a goal: LIR names every effectful temporary and
+Byte-equal C between the tree emitter and the YIR printer is not a goal: YIR names every effectful temporary and
 the tree emitter nests them. What is compared:
 
 | | Oracle | From |
 | --- | --- | --- |
-| O1 | Per body, the tree emitter's drop trace equals LIR's `drop` and `storage_dead` statements (`DROPS.tsv`) | L1's checkpoint |
+| O1 | Per body, the tree emitter's drop trace equals YIR's `drop` and `storage_dead` statements (`DROPS.tsv`) | L1's checkpoint |
 | O2 | Every test file runs under both emitters and gives the same verdict per test | L4 |
 | O3 | The generated-program job (v0.3.1's step 5) compiles each program under both and compares output and exit code | L4 |
-| O4 | **Twin compilers.** The compiler built through the tree emitter and the one built through LIR are the same program, so for the same input and the same mode they must print byte-identical C. A difference is a miscompilation by one of the two | L5 |
-| O5 | The fixpoint under `lir`: stage 2 and stage 3 emit identical C | L6 |
-| O6 | The switch is per function. Under `auto` a body that is incomplete, fails the validator or holds a kind the printer lacks goes to the tree emitter and is counted; under `lir` it is an error | L4 |
+| O4 | **Twin compilers.** The compiler built through the tree emitter and the one built through YIR are the same program, so for the same input and the same mode they must print byte-identical C. A difference is a miscompilation by one of the two | L5 |
+| O5 | The fixpoint under `yir`: stage 2 and stage 3 emit identical C | L6 |
+| O6 | The switch is per function. Under `auto` a body that is incomplete, fails the validator or holds a kind the printer lacks goes to the tree emitter and is counted; under `yir` it is an error | L4 |
 
 **Where the lowering and the emitter differ, the emitter can be the wrong one** (added 2026-12-23). O1 to O3
 compare with the incumbent, and the incumbent has open S1s. So a difference is classed before anything is
@@ -496,14 +521,14 @@ assignment's old value before the right side for a plain place, which frees twic
 verdict as the tree emitter" in a gate therefore reads "or the difference is a filed fault of the tree emitter".
 
 Both emitters share declarations, type definitions and names (`functions/declarations.yo`, `types/generation.yo`),
-so a program may mix them function by function. The compiler never needs LIR to build itself before L7: the new
+so a program may mix them function by function. The compiler never needs YIR to build itself before L7: the new
 code is ordinary Yo that the seed compiles through the tree emitter.
 
 **Two emitters cost twice.** From L4 to L7 a fix in the tree emitter needs its twin in the lowering, and 215
 fixes cited `src/codegen/` in nine weeks. So: L4 does not start before L3's gate (*amended 2026-12-23, §14.5: the printer's code is written from the
 interface's merge, and what waits for the lowering's gate is its CI leg*), L4 to L7 run as one campaign
 with no other emitter feature beside it (DIRECT_WASM_BACKEND §4 says the same of W2), and a PR that fixes the
-tree emitter in that window adds the `tests/lir` row that fails under `lir` without its twin.
+tree emitter in that window adds the `tests/yir` row that fails under `yir` without its twin.
 
 ### 8.3 The gate before the emitter moves (G)
 
@@ -521,7 +546,7 @@ VERDICTS-130 put the shared form at "its own decision, from B3's data". These ar
   four weeks: 4, 8, 7 and 10).
 
 Faithful and needed: L4 starts. Faithful and not needed (no such row, and under one S1 a week): the emitter has
-converged, L4 to L7 stay unscheduled, and LIR remains the form of the pass, the validator, the dump and Core.
+converged, L4 to L7 stay unscheduled, and YIR remains the form of the pass, the validator, the dump and Core.
 Not faithful: §9.2.
 
 *Judgment:* the gate will pass. It is written so that the months of L4 to L7 are spent on evidence from the
@@ -535,7 +560,7 @@ Hylo's three ownership passes at 1,802 lines and Blood's verifier at 10,844 (the
 | | New | Deleted |
 | --- | --- | --- |
 | The complete lowering (B1's builder, then L3 and L5) | 12,000 to 18,000 | |
-| `src/lir/` (tables, dump, validator, graph and liveness) | 2,000 to 3,000 | |
+| `src/yir/` (tables, dump, validator, graph and liveness) | 2,000 to 3,000 | |
 | The frames pass (L6) | 5,000 to 7,000 | |
 | The C printer and its layout and calling-convention preparation (L4) | 6,000 to 9,000 | |
 | The tree emitter, its collectors and analyses (L7, L8) | | about 40,000 |
@@ -551,13 +576,13 @@ L3 to L8 are 11 to 15 lane-weeks, about two calendar months with two lanes on se
 - **L4 to L6** add a walk and a table per emitted body while the tree and its `ExprInfo` are still held. Not
   measured. The anchors: emission was 29.3% of a self-compile on 2026-10-16, and the compile's peak is 5,945,536 kB
   (`scripts/bootstrap/memory-ratchet.tsv`). L3 publishes the peak and the time of `compile src/main.yo` under
-  `YO_LIR=all` beside the plain run.
+  `YO_YIR=all` beside the plain run.
 - **From L7** a body's tree and `ExprInfo` can be released when it is lowered. That is the lever
   CODEGEN_MEMORY_REDUCTION §6 measured and rejected in the form "drop the environments, keep records", because the
-  records cost more than they freed. LIR is a set of such records, so this is a question to measure, not a promised
+  records cost more than they freed. YIR is a set of such records, so this is a question to measure, not a promised
   gain.
 - **No release waits for any of it.** A stage whose numbers are bad stays behind its knob and the release is cut
-  with the tree emitter. The flip itself waits until `compile src/main.yo` under `lir` is within 10% of the tree
+  with the tree emitter. The flip itself waits until `compile src/main.yo` under `yir` is within 10% of the tree
   emitter in time and in peak, measured on one commit. *Amended 2026-12-23 (§14.5): the two numbers are published
   and do not gate; the flip waits only if the compile does not fit the smallest machine that builds the compiler.*
 
@@ -570,7 +595,7 @@ L3 to L8 are 11 to 15 lane-weeks, about two calendar months with two lanes on se
 - **A rewrite of the part with the most history.** The emitter's rules for drop order across `match`, for state
   machines and for closures were each paid for with an S1. `LOAN_FACTS_PASS.md` shows what re-deriving by reading
   costs: five wrong rules in a text a reviewer had read.
-- **Flatter C.** "Compiles to readable C11" is in the positioning. C printed from LIR has a named temporary per
+- **Flatter C.** "Compiles to readable C11" is in the positioning. C printed from YIR has a named temporary per
   call. L4 publishes the C of DIRECT_WASM_BACKEND §1's probe program under both emitters.
 - **A window with two emitters** (§8.2).
 - **Memory before it is recovered**, if it is (§8.5).
@@ -580,7 +605,7 @@ L3 to L8 are 11 to 15 lane-weeks, about two calendar months with two lanes on se
 - **G says not needed** (§8.3).
 - **The lowering is not faithful.** `DROPS.tsv` keeps gaining `facts-wrong` rows after 14 nights, or B1's
   checkpoint finds decisions that only the emitter knows. Then the evaluator's records do not determine the C. The
-  remedy is to move each such decision into a record first (the tree emitter reads its drop points from LIR,
+  remedy is to move each such decision into a record first (the tree emitter reads its drop points from YIR,
   VERDICTS-130's "drop elaboration"), one decision at a time, and L4 waits for it.
 - **B1 misses v0.3.1 by more than a release because of §4.3.** Then items 3 and 4 of §4.3 move to L3 and B1 goes
   on as its own design has it; items 1 and 2 cost nothing to keep.
@@ -619,12 +644,12 @@ already planned.
   not edited. Its B5 ("codegen's drops, the await slots, the mutation summary and K4's walk read the same form",
   "its own decision, from B3's data") is this plan's L4 to L9 with G as that decision. Its second reason to stop
   is re-read as §4.3 item 6. The ROADMAP rows say both.
-- **[`PROVEN_CORE`](PROVEN_CORE.md)**: Core Yo is LIR's fragment with a Lean specification; P1 builds no printer
-  (`--emit-core` is `--emit-lir` restricted to the fragment); P2's checker grows from the validator; P4 has two
+- **[`PROVEN_CORE`](PROVEN_CORE.md)**: Core Yo is YIR's fragment with a Lean specification; P1 builds no printer
+  (`--emit-core` is `--emit-yir` restricted to the fragment); P2's checker grows from the validator; P4 has two
   preconditions and says that it is outside 0.3.x; three references; registry rows for V1, V2 and V4 (§11).
-- **[`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md)**: D3's LIR is this form and W2 is L3 to L7, so Q5 is
+- **[`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md)**: D3's YIR is this form and W2 is L3 to L7, so Q5 is
   answered yes; D14 says what validating a module does not show.
-- **[`CODEGEN_PERFORMANCE`](CODEGEN_PERFORMANCE.md)**: CP2f is a pass over LIR's `check` statements, after L7.
+- **[`CODEGEN_PERFORMANCE`](CODEGEN_PERFORMANCE.md)**: CP2f is a pass over YIR's `check` statements, after L7.
 - **[`ROADMAP`](../ROADMAP.md)**: v0.3.1's B1 to B3 name L1 and L2; L3 beside v0.3.2; L4 beside v0.3.3; the theme
   "One lowering"; "Fast programs" after it; DIRECT_WASM_BACKEND's row. *Amended 2026-12-23: the rows v0.2.95 to
   v0.2.99 carry B1 to B4 and L1 to L7, v0.3.0 follows them, and the v0.3.x rows and themes lose what moved.*
@@ -638,7 +663,7 @@ a release.
 
 | # | Finding | Verdict | Applied |
 | --- | --- | --- | --- |
-| 1 | Core and LIR are two lowered forms and neither plan cites the other | **Confirmed, and it is three.** High stands | L-D2; both plans amended. "Whichever is built first" is known: the builder of B1 |
+| 1 | Core and YIR are two lowered forms and neither plan cites the other | **Confirmed, and it is three.** High stands | L-D2; both plans amended. "Whichever is built first" is known: the builder of B1 |
 | 2 | P4 would compare C with a Core the emitter does not consume | **Confirmed, with one correction.** The plan has a bridge, P1's differential (the reference evaluator against the binary on observed results); it is a test, and P4 needs the emitter to print the form. P2's sentence needs the same: a checker that validates a Core the binary was not made from says nothing of the binary | P4's precondition "after LOWERED_IR L7"; P1 and P2 reworded |
 | 3 | PROVEN_CORE does not say P4 is outside 0.3.x | **Confirmed.** Low | one sentence in P4 |
 | 4 | A verified form adds a trusted statement-maker, and may put kernel evaluation on the build path | **Half.** (a) is right and is now P4's second precondition. (b), a validator-shaped workload in K3's measurement, is declined: P4 is research-grade with no release and K3 is in flight. P4 records that the route is decided at its trigger | P4 |
@@ -663,11 +688,11 @@ Its six questions:
 
 ## 12. Not verified
 
-- Nothing was built or run. No line of LIR exists.
+- Nothing was built or run. No line of YIR exists.
 - **The classing of §2.2 is one reader's**, over a sample of 48. The interval is the sample's, not the classing's.
 - **Whether the evaluator ever places a drop under a run-time flag** (a value moved on one path only) was not
   read. If it does, V8 reads the flag's `branch` as paths; if a path can drop twice by design, V8 as written is
-  wrong. That is why it starts as a report.
+  wrong. That is why it starts as a report. *Answered 2026-12-23 (§7): it does not, and no path drops twice.*
 - **That the loans tables can be derived from a body alone** (§4.3 item 2) is by reading `LOAN_FACTS_PASS.md` §3
   to §5: each input of `relate` is a type, a signature or a statement. It was not tried.
 - **That both emitters can share declarations function by function** (§8.2) is by reading the module list of
@@ -683,8 +708,8 @@ Its six questions:
 
 `LOWERED_IR.L-D1` to `L-D8`, and `PROVEN_CORE.V1`, `V2` and `V4`, in [`DECISIONS.tsv`](../DECISIONS.tsv). L-D5
 is superseded by L-D6. The rows of this plan have the check `none` until the code exists: L-D4's becomes
-`tests/internal/lir-validator.test.yo` with step 0 (§14.4), and L-D7's becomes `scripts/check-lir-kinds.sh` and
-`tests/lir/known-failing.tsv` with step 1.
+`tests/internal/yir-validator.test.yo` with step 0 (§14.4), and L-D7's becomes `scripts/check-yir-kinds.sh` and
+`tests/yir/known-failing.tsv` with step 1.
 
 To re-derive §2's counts, from a checkout of `f61a86e46a`:
 
@@ -727,7 +752,7 @@ If yes lets do it before v0.3.x. Feel free to plan more v0.2.9x". This section i
 coordinator adopted it on 2026-12-23, with the maintainer's message as the authority for moving v0.3.0 and adding
 v0.2.95 to v0.2.99; §14.14 lists what the maintainer may want to overturn.
 
-"The whole IR" is L1 to L7: the lowering complete, the C emitter printing LIR, the tree emitter deleted. B1 to B4
+"The whole IR" is L1 to L7: the lowering complete, the C emitter printing YIR, the tree emitter deleted. B1 to B4
 of VERDICTS-130 come with it (§14.6). L8 and L9 stay after v0.3.0. Nothing was built or run for this section
 either; every number of days is *judgment*, and §14.2 says what it rests on.
 
@@ -742,8 +767,8 @@ waits only for the chain of §14.2, where each link needs the one before it *ver
 
 | | v0.3.0 holds | v0.3.0 moves by | What the release that starts the 0.3 surface carries |
 | --- | --- | --- | --- |
-| **A** (chosen) | the loans pass as the checker (B4), one lowering, the C printed from LIR, the tree emitter and the tree checker deleted | 4 to 8 weeks | a checker that has decided for about three weeks and an emitter that has been the default for about one |
-| B | the loans pass as the checker; LIR is the form of the analyses; the tree emitter | 3 to 4 weeks | the new checker only. Class C stays, compared by O1 on every battery |
+| **A** (chosen) | the loans pass as the checker (B4), one lowering, the C printed from YIR, the tree emitter and the tree checker deleted | 4 to 8 weeks | a checker that has decided for about three weeks and an emitter that has been the default for about one |
+| B | the loans pass as the checker; YIR is the form of the analyses; the tree emitter | 3 to 4 weeks | the new checker only. Class C stays, compared by O1 on every battery |
 | C | what was planned on 2026-12-22 | nothing | nothing new. B4's change of which programs are accepted, and the window with two emitters, fall inside 0.3.x |
 
 **The choice between A and B is made at the checkpoint CK1** (§14.4, about 8 to 12 days in), on data: whether the
@@ -767,12 +792,12 @@ than that in four days. The limit is this chain, which more lanes do not shorten
 
 | Link | Why it is serial | Days |
 | --- | --- | --- |
-| 1. The interface: `src/lir/` with its constructors, dump and validator | one author; every other lane codes against it | 1 to 2 |
+| 1. The interface: `src/yir/` with its constructors, dump and validator | one author; every other lane codes against it | 1 to 2 |
 | 2. The builder's spine, then the lowering converged over `./src`, `./std` and the tests | the spine is one author's (2 to 3 days); convergence is rounds of build, run, read the differences, and each round costs a compiler build | 6 to 12 |
-| 3. The printer converged: every non-suspending function printed from LIR, twin compilers equal | the printer is written beside link 2, but only a body the builder lowers complete can be compared | 5 to 10 |
-| 4. Frames: `lir` with no fallback on the suite and on the compiler, the fixpoint | needs link 3. `src/cli.yo` alone has 131 `io.async` and `io.await` sites, so the compiler is not its own test before this | 5 to 12 |
+| 3. The printer converged: every non-suspending function printed from YIR, twin compilers equal | the printer is written beside link 2, but only a body the builder lowers complete can be compared | 5 to 10 |
+| 4. Frames: `yir` with no fallback on the suite and on the compiler, the fixpoint | needs link 3. `src/cli.yo` alone has 131 `io.async` and `io.await` sites, so the compiler is not its own test before this | 5 to 12 |
 | 5. The window before the default flips (§14.5) | evidence | 4 to 6 |
-| 6. One release with LIR as the default, then the deletion | a soak with the fallback still in the tree | 4 to 7 |
+| 6. One release with YIR as the default, then the deletion | a soak with the fallback still in the tree | 4 to 7 |
 
 That is 25 to 49 days. "4 to 8 weeks" adds the S1 work that goes on beside it and the machines (§14.10). The
 ranges of links 2 to 4 have no measurement behind them. What speaks for the short side: a replacement has the
@@ -788,11 +813,11 @@ the next number and the rows below move by one; after v0.2.99 comes v0.2.100.
 | Release | Scope | Cut when |
 | --- | --- | --- |
 | v0.2.93 | unchanged. Nothing of this plan merges before its tag, except documents | as planned |
-| v0.2.94 | unchanged (S6c, UA-B, O2-d with O2-e, static in holders, the 0.3 feature freeze). Beside it, **step 0**, all off by default: `src/lir/`, the routed rejections, `YO_DROP_TRACE`, the head census, `relate`. Its notes list, as known issues, the S1s that wait for the pass (§14.6) | as planned |
-| v0.2.95 | **Lowered** (step 1: L1 with L3, B1, B2). Every body that does not suspend lowers complete; the validator with V8 enforced; `yo check --emit-lir`; the solver passes B2's gate; the second opinion and the drop comparison run on every develop battery (B3). The waiting S1s are still known issues in its notes, each now with the pass's verdict on its corpus row | CK1 |
-| v0.2.96 | **The pass decides** (B4): the tree checker's tables, look-ahead, loop replay and pins are deleted, and each waiting S1 is closed by a row the pass rejects. **Printed, behind the knob** (step 2: L4, L5): `YO_EMIT_VIA=auto` prints every non-suspending function from LIR, closures and `dyn` included, and the twin compilers agree | B4's gate (§14.6); step 2's exit |
-| v0.2.97 | **Frames, behind the knob** (step 3: L6). `YO_EMIT_VIA=lir` with no fallback compiles the suite, std, the example projects and the compiler; the fixpoint holds under it | step 3's exit |
-| v0.2.98 | **The default flips** (step 4a): LIR is the emitter; the tree emitter stays behind `YO_EMIT_VIA=tree` for this one release | gate G-b |
+| v0.2.94 | unchanged (S6c, UA-B, O2-d with O2-e, static in holders, the 0.3 feature freeze). Beside it, **step 0**, all off by default: `src/yir/`, the routed rejections, `YO_DROP_TRACE`, the head census, `relate`. Its notes list, as known issues, the S1s that wait for the pass (§14.6) | as planned |
+| v0.2.95 | **Lowered** (step 1: L1 with L3, B1, B2). Every body that does not suspend lowers complete; the validator with V8 enforced; `yo check --emit-yir`; the solver passes B2's gate; the second opinion and the drop comparison run on every develop battery (B3). The waiting S1s are still known issues in its notes, each now with the pass's verdict on its corpus row | CK1 |
+| v0.2.96 | **The pass decides** (B4): the tree checker's tables, look-ahead, loop replay and pins are deleted, and each waiting S1 is closed by a row the pass rejects. **Printed, behind the knob** (step 2: L4, L5): `YO_EMIT_VIA=auto` prints every non-suspending function from YIR, closures and `dyn` included, and the twin compilers agree | B4's gate (§14.6); step 2's exit |
+| v0.2.97 | **Frames, behind the knob** (step 3: L6). `YO_EMIT_VIA=yir` with no fallback compiles the suite, std, the example projects and the compiler; the fixpoint holds under it | step 3's exit |
+| v0.2.98 | **The default flips** (step 4a): YIR is the emitter; the tree emitter stays behind `YO_EMIT_VIA=tree` for this one release | gate G-b |
 | v0.2.99 | **The tree emitter is deleted** (step 4b: L7), with its collectors and the suspension analyses | gate G-c |
 | v0.3.0 | The notes and the docs pass, as the roadmap has them, on v0.2.99's compiler | after v0.2.99 |
 
@@ -804,18 +829,19 @@ both.
 A lane owns files, and no two lanes of a step write one file. "The interface" of a step is written and merged by
 one author before the other lanes of that step merge anything.
 
-**Step 0, the base.** Starts 2026-12-23 on branches. Interface: `src/lir/`.
+**Step 0, the base.** Starts 2026-12-23 on branches. Interface: `src/yir/`.
 
 | Lane | Builds | Owns |
 | --- | --- | --- |
-| `lir-iface` (one author; the hardest piece of the step) | the tables of §5.7 complete from the start (`prim`, `cast`, `check`, `fn`, `static` beside `opaque`), the constructors a test builds a body with, the type of a place, the dump, the validator with V1 to V7 and V9 to V11 enforced and V8 and V12 as reports, one refused body per rule | `src/lir/`, `tests/internal/lir-validator.test.yo`, `tests/internal/lir-dump.test.yo`, `tests/lir/` |
-| `lir-kinds` | each of the 266 head constants classed (61 `BK_*`, 205 `BF_*` on `177afb9393`; the first count here was 265), with the three heads the dispatch names by a literal (`->`, `=>`, `assert`) (no step, a place, a statement, a `prim`, a call, a builtin with the function that spells its C today), and the script that fails on a head in no list | `src/evaluator/lir-build/kinds.yo`, `scripts/check-lir-kinds.sh` |
+| `yir-iface` (one author; the hardest piece of the step) | the tables of §5.7 complete from the start (`prim`, `cast`, `check`, `fn`, `static` beside `opaque`), the constructors a test builds a body with, the type of a place, the dump, the validator with V1 to V7 and V9 to V11 enforced and V8 and V12 as reports, one refused body per rule | `src/yir/`, `tests/internal/yir-validator.test.yo`, `tests/internal/yir-dump.test.yo`, `tests/yir/` |
+| `yir-kinds` | each of the 266 head constants classed (61 `BK_*`, 205 `BF_*` on `177afb9393`; the first count here was 265), with the three heads the dispatch names by a literal (`->`, `=>`, `assert`) (no step, a place, a statement, a `prim`, a call, a builtin with the function that spells its C today), and the script that fails on a head in no list | `src/evaluator/yir-build/kinds.yo`, `scripts/check-yir-kinds.sh` |
 | `ir-decisions` | by reading: every choice the tree emitter makes from state the evaluator does not record (an order, a temporary, a drop point, a calling convention), each with the record it would need | an appendix of this file, §15, by its own PR |
 | `ir-drop-trace` | `YO_DROP_TRACE=1` (`LOAN_FACTS_PASS.md` §8.2) | one helper in `src/codegen/utils/` and its calls in `src/codegen/` |
 | `ir-routing` | under `YO_BORROW_FACTS`, a rejection of an owned code is recorded and evaluation goes on (`LOAN_FACTS_PASS.md` §2) | one mechanical PR over the 16 files of `src/evaluator` and `src/types` that raise E0910, E0911, E0912, E0923 or E0942, merged at an announced hour |
 | `loans-relate` | `positions(T)` and `relate(A, B, variance)` over types alone | `src/evaluator/loans/relate.yo`, `facts.yo`, their internal test |
+| `ir-records` (added 2026-12-23, §14.15) | the two facts the census found that only the emitter knows: a temporary whose scheduled drop must not run, and the concrete type of a specialization's opaque result | one new file for the two records, and the lines that write them in `evaluator/utils.yo`, `exprs/begin.yo`, `calls/comptime-fn.yo` and `calls/function.yo` |
 
-Rule for the interface: `src/lir/` imports `src/expr.yo`, `src/token.yo` and `src/types/` and nothing of the
+Rule for the interface: `src/yir/` imports `src/expr.yo`, `src/token.yo` and `src/types/` and nothing of the
 evaluator or of codegen. Two files of `src/types/` are excepted, because they reach `env.yo`, `value.yo`,
 `expr-info.yo` and the evaluator: `env-lookup.yo` and `flowability.yo` (the coordinator checked every file of
 `src/types/` on `177afb9393`; the others are clean). The same holds for `src/evaluator/loans/`. A body no program
@@ -828,34 +854,34 @@ verdicts of `tests/origins/unsound` and the two corpora are unchanged after the 
 the share of rejected bodies whose evaluation completes after the recorded rejection is published
 (`LOAN_FACTS_PASS.md` §9 names it as the risk).
 
-**Step 1, lowered.** Interface: the builder's spine. The builder is a directory, `src/evaluator/lir-build/`, not
+**Step 1, lowered.** Interface: the builder's spine. The builder is a directory, `src/evaluator/yir-build/`, not
 the one file §4.3 named, so that each family of forms has an owner.
 
 | Lane | Lowers | Owns |
 | --- | --- | --- |
-| `spine` (one author; the second interface) | the hook and the knob `YO_LIR`; the walk and its dispatch over `kinds.yo`; regions, temporaries, provenance; a block with its drops and storage ends; identifiers with their three readings; places; a literal's body when its capture record exists | `lir-build/walk.yo`, `places.yo`, `drops.yo`; the hook lines in `exprs/begin.yo` and `values/anonymous-function.yo` |
-| `bind` | `:=`, typed bindings, destructuring, `p = e` with its old value, re-points, a reference assignment | `lir-build/bindings.yo` |
-| `control` | `cond`, `while` and unrolled loops, `&&` and `\|\|`, `return`, `break`, `continue`, `panic` and `never` | `lir-build/control.yo` |
-| `match` | the scrutinee; per arm the test, the bindings, the guard, the `branch`; the arm's drops; a scrutinee known at compile time | `lir-build/match.yo` |
-| `calls` | calls, methods, operators, defaults, two-phase operands, indirect, `dyn` and closure calls, each with the definition's id, its type arguments and the instance | `lir-build/calls.yo` |
-| `aggregates` | constructors, tuples, arrays; closure, `io.async`, `gen` and `coro` literals as capture records; `dyn`, the casts | `lir-build/aggregates.yo` |
-| `builtins` | the `BF_*` builtins as `prim`, `cast`, calls of the runtime, `asm`, the parallelism entries | `lir-build/builtins.yo` |
-| `lowered` | the recorded lowerings (`LOAN_FACTS_PASS.md` §4.2): `try`, the clone expansion, the rewritten assignments, a run-time clause as `check`, the step pin | `lir-build/lowered.yo` |
-| `roots` | module-level initializers, statics, test bodies and the harness's `main` | `lir-build/roots.yo` |
-| `suspend` | `await` and `yield` as `suspend` statements. No frame. (An assignment has one order everywhere since `LOAN_FACTS_PASS.md` §4.1 was corrected, so a state machine has no save order of its own) | `lir-build/suspend.yo` |
+| `spine` (one author; the second interface) | the hook and the knob `YO_YIR`; the walk and its dispatch over `kinds.yo`; regions, temporaries, provenance; a block with its drops and storage ends; identifiers with their three readings; places; a literal's body when its capture record exists | `yir-build/walk.yo`, `places.yo`, `drops.yo`; the hook lines in `exprs/begin.yo` and `values/anonymous-function.yo` |
+| `bind` | `:=`, typed bindings, destructuring, `p = e` with its old value, re-points, a reference assignment | `yir-build/bindings.yo` |
+| `control` | `cond`, `while` and unrolled loops, `&&` and `\|\|`, `return`, `break`, `continue`, `panic` and `never` | `yir-build/control.yo` |
+| `match` | the scrutinee; per arm the test, the bindings, the guard, the `branch`; the arm's drops; a scrutinee known at compile time | `yir-build/match.yo` |
+| `calls` | calls, methods, operators, defaults, two-phase operands, indirect, `dyn` and closure calls, each with the definition's id, its type arguments and the instance | `yir-build/calls.yo` |
+| `aggregates` | constructors, tuples, arrays; closure, `io.async`, `gen` and `coro` literals as capture records; `dyn`, the casts | `yir-build/aggregates.yo` |
+| `builtins` | the `BF_*` builtins as `prim`, `cast`, calls of the runtime, `asm`, the parallelism entries | `yir-build/builtins.yo` |
+| `lowered` | the recorded lowerings (`LOAN_FACTS_PASS.md` §4.2): `try`, the clone expansion, the rewritten assignments, a run-time clause as `check`, the step pin | `yir-build/lowered.yo` |
+| `roots` | module-level initializers, statics, test bodies and the harness's `main` | `yir-build/roots.yo` |
+| `suspend` | `await` and `yield` as `suspend` statements. No frame. (An assignment has one order everywhere since `LOAN_FACTS_PASS.md` §4.1 was corrected, so a state machine has no save order of its own) | `yir-build/suspend.yo` |
 | `derive`, `solve` | the pass's tables from a finished body; the solver, a port of `tests/origins/model.yo` to §5 of `LOAN_FACTS_PASS.md` | `src/evaluator/loans/derive.yo`, `solve.yo` |
-| `ledger` | the knob's lines, `report.yo`, `DISAGREEMENTS.tsv` and `DROPS.tsv` with their compare scripts, B2's corpus gate and its ablation run, the CI jobs | `src/evaluator/loans/report.yo`, `tests/origins/facts/`, `scripts/lir-*.sh`, the jobs in `.github/workflows/` |
-| `mirror` | `scripts/lir-gate.sh`, `tests/lir/known-failing.tsv`, and the twin of every fix that lands in the tree emitter or the drop elaboration (§14.7) | those two files |
+| `ledger` | the knob's lines, `report.yo`, `DISAGREEMENTS.tsv` and `DROPS.tsv` with their compare scripts, B2's corpus gate and its ablation run, the CI jobs | `src/evaluator/loans/report.yo`, `tests/origins/facts/`, `scripts/yir-*.sh`, the jobs in `.github/workflows/` |
+| `mirror` | `scripts/yir-gate.sh`, `tests/yir/known-failing.tsv`, and the twin of every fix that lands in the tree emitter or the drop elaboration (§14.7) | those two files |
 
-A family lane owns three things beside its file: the dump goldens of its forms in `tests/lir/`, the validator
+A family lane owns three things beside its file: the dump goldens of its forms in `tests/yir/`, the validator
 failures and the drop differences of its forms over the corpora, and the rows of `LOAN_FACTS_PASS.md` §4.1 that
 describe them (a row found wrong is corrected in the same PR).
 
-Entry: step 0's `lir-iface` merged. Family lanes merge after `spine`.
+Entry: step 0's `yir-iface` merged. Family lanes merge after `spine`.
 
 **Exit, which is CK1.** On one develop commit:
 
-1. `YO_LIR=all` over `./src` and `./std` (`check`) and over the language tests and `tests/origins` (`yo test`):
+1. `YO_YIR=all` over `./src` and `./std` (`check`) and over the language tests and `tests/origins` (`yo test`):
    every body lowers or is counted under a reason of `LOAN_FACTS_PASS.md` §2, and no body of `./src` or `./std`
    that does not suspend holds an `opaque`.
 2. V1 to V12 pass, V8 enforced. Every V8 finding was classed: a fault of the builder is fixed, a leak or a double
@@ -864,35 +890,35 @@ Entry: step 0's `lir-iface` merged. Family lanes merge after `spine`.
    `facts-wrong` row is open. **No row says that the emitter decided from state the evaluator does not record.**
 4. B2's gate with its ablation (`LOAN_FACTS_PASS.md` §8.3).
 5. Published, not gating: the builder's line count; the time and the peak of `compile src/main.yo` under
-   `YO_LIR=all` beside the plain run.
+   `YO_YIR=all` beside the plain run.
 
 If item 3's bold sentence fails for more than a few decisions, each needing a new record in the drop elaboration,
 choice A becomes choice B: the printer waits, the records are added one at a time (§9.2), and v0.3.0 is cut after
 B4. The `ir-decisions` lane of step 0 exists to know this by reading, days before the trace shows it.
 
-**Step 2, printed.** Interface: the printer's spine. Its code may be written from `lir-iface`'s merge, against
+**Step 2, printed.** Interface: the printer's spine. Its code may be written from `yir-iface`'s merge, against
 bodies built by hand; its CI leg turns on at gate G-a.
 
 | Lane | Prints | Owns |
 | --- | --- | --- |
-| `p-spine` (one author; the third interface) | a function from its body: the prologue (from `functions/declarations.yo`, shared), locals, statements, regions as nested blocks, `#line`; the switch `YO_EMIT_VIA=tree\|auto\|lir` per function and its count of fallbacks by reason | `src/codegen/lir/printer.yo`, `switch.yo`; the switch lines in `functions/generation.yo` |
-| `p-places` | a place as a C lvalue: fat references, slices, owning handles, indices | `codegen/lir/places.yo` |
-| `p-calls` | the calling conventions: a parameter passed by pointer, `Fn`, `FnMut` and `FnOnce`, `dyn` tables, indirect calls, `extern` | `codegen/lir/calls.yo` |
-| `p-ops` | `prim`, `cast` and the builtins. The functions of `codegen/exprs/` that spell one operator's C are changed to take operand text, and both emitters call them; they move to `codegen/lir/` at the deletion | `codegen/lir/ops.yo`; those leaf functions |
-| `p-values` | aggregates, constants (through `exprs/comptime-value.yo`, shared), `check`, `drop` through the drop glue of `functions/` | `codegen/lir/values.yo` |
-| `p-reach` | reachable functions and types from LIR, beside the two collectors | `codegen/lir/collect.yo` |
+| `p-spine` (one author; the third interface) | a function from its body: the prologue (from `functions/declarations.yo`, shared), locals, statements, regions as nested blocks, `#line`; the switch `YO_EMIT_VIA=tree\|auto\|yir` per function and its count of fallbacks by reason | `src/codegen/yir/printer.yo`, `switch.yo`; the switch lines in `functions/generation.yo` |
+| `p-places` | a place as a C lvalue: fat references, slices, owning handles, indices | `codegen/yir/places.yo` |
+| `p-calls` | the calling conventions: a parameter passed by pointer, `Fn`, `FnMut` and `FnOnce`, `dyn` tables, indirect calls, `extern` | `codegen/yir/calls.yo` |
+| `p-ops` | `prim`, `cast` and the builtins. The functions of `codegen/exprs/` that spell one operator's C are changed to take operand text, and both emitters call them; they move to `codegen/yir/` at the deletion | `codegen/yir/ops.yo`; those leaf functions |
+| `p-values` | aggregates, constants (through `exprs/comptime-value.yo`, shared), `check`, `drop` through the drop glue of `functions/` | `codegen/yir/values.yo` |
+| `p-reach` | reachable functions and types from YIR, beside the two collectors | `codegen/yir/collect.yo` |
 | `b4` (three lanes at most) | the pass's verdicts become the errors, with the notes the CLI goldens have; then the deletion in `evaluator/utils.yo`, `calls/function.yo`, `exprs/match.yo`, `builtins/gen.yo` | the tree checker's functions, by a list the `ledger` lane writes |
 
 Exit: under `auto` the only fallback reason left in `./src`, `./std` and the tests is "the body suspends"; O2 on
 the language suite and std, with a sanitizer leg; O3 (§14.5); O4 under `auto` on Linux and macOS.
 
-**Step 3, frames.** Three lanes: the frame layout as a pass from LIR to LIR over the solver's liveness
-(`src/lir/frames.yo`, `liveness.yo`); the printer of a step function, its resume dispatch and an embedded child
-frame (`codegen/lir/suspend.yo`); `gen` and `coro` (`codegen/lir/gen.yo`). §14.12 says what L6 no longer has to
-do for C. Exit: `lir` with no fallback on the language suite, std, the `tests/internal` files in CI, the CLI
-cases and the example projects; O5; O4 under `lir` on every native leg; the sanitizer and thread batteries.
+**Step 3, frames.** Three lanes: the frame layout as a pass from YIR to YIR over the solver's liveness
+(`src/yir/frames.yo`, `liveness.yo`); the printer of a step function, its resume dispatch and an embedded child
+frame (`codegen/yir/suspend.yo`); `gen` and `coro` (`codegen/yir/gen.yo`). §14.12 says what L6 no longer has to
+do for C. Exit: `yir` with no fallback on the language suite, std, the `tests/internal` files in CI, the CLI
+cases and the example projects; O5; O4 under `yir` on every native leg; the sanitizer and thread batteries.
 
-**Step 4, the flip.** 4a: one PR makes `lir` the default (gate G-b). 4b: one PR deletes what §8.1's L7 row lists
+**Step 4, the flip.** 4a: one PR makes `yir` the default (gate G-b). 4b: one PR deletes what §8.1's L7 row lists
 and moves the shared leaf functions (gate G-c). Each is one commit, so each can be reverted as one.
 
 ### 14.5 The gates that replace G
@@ -906,7 +932,7 @@ the tree.
 | Gate | Before | What must hold |
 | --- | --- | --- |
 | **G-a** | the printer's CI leg (`auto`) turns on | CK1's items 1 to 3 on one develop commit. A state, with no waiting period |
-| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=lir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `lir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `lir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/lir/known-failing.tsv` is empty. (6) All of it green on **20 consecutive develop batteries that span at least 4 days**; a fix on the LIR side that changes the C of a function already printed, for correctness, starts the count again. (7) `compile src/main.yo` under `lir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published |
+| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on **20 consecutive develop batteries that span at least 4 days**; a fix on the YIR side that changes the C of a function already printed, for correctness, starts the count again. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published |
 | **G-c** | the tree emitter is deleted (v0.2.99) | v0.2.98 is published and is the seed; develop has built with it for at least 3 days and 15 batteries; nobody had to set `YO_EMIT_VIA=tree` to get work done (the `mirror` lane logs each use, and one use for a miscompile starts the 3 days again); the example projects are pinned on it |
 
 The loans pass has the same shape of gate (§14.6): a state for B2, a count of batteries for B4.
@@ -961,16 +987,16 @@ costs a corpus row and no fix.
 
 | Zone | Files | From | Rule |
 | --- | --- | --- | --- |
-| Z1, the form | `src/lir/` | `lir-iface`'s merge | one owner. A lane asks the owner for a change; the owner's PR carries the new goldens |
-| Z2, the builder and the printer | `src/evaluator/lir-build/`, `src/codegen/lir/` | their spines' merges | one lane a file; the spines are their authors' |
+| Z1, the form | `src/yir/` | `yir-iface`'s merge | one owner. A lane asks the owner for a change; the owner's PR carries the new goldens |
+| Z2, the builder and the printer | `src/evaluator/yir-build/`, `src/codegen/yir/` | their spines' merges | one lane a file; the spines are their authors' |
 | Z3, the tree emitter | `src/codegen/exprs/`, `src/codegen/async/state-machine*.yo`, `state-code-gen.yo`, `fsm.yo`, `functions/collection.yo`, `generation.yo`, `types/collection.yo`, `evaluator/shared/suspension-analysis.yo`, `evaluator/async/await-analysis*.yo` | the v0.2.95 tag, until the deletion | **fixes only**: no feature, no refactor, no performance work. A fix has its twin (below) |
-| Z4, what the builder reads | the drop elaboration (`_schedule_scope_end_drops` and the lists of `LOAN_FACTS_PASS.md` §4.4), the lowering records and the marks of `src/expr-info.yo` | the `spine`'s merge | a new record, list or head lands with its lowering; `scripts/check-lir-kinds.sh` fails a head in no list |
+| Z4, what the builder reads | the drop elaboration (`_schedule_scope_end_drops` and the lists of `LOAN_FACTS_PASS.md` §4.4), the lowering records and the marks of `src/expr-info.yo` | the `spine`'s merge | a new record, list or head lands with its lowering; `scripts/check-yir-kinds.sh` fails a head in no list |
 | Z5, the tree checker | the borrow half of `evaluator/utils.yo`, `lend_through` in `calls/function.yo`, the registrations of `exprs/match.yo`, the E0942 sites of `builtins/gen.yo` | the v0.2.93 tag, until B4 deletes it | the table of §14.6. The routing lands in one PR at an announced hour and the lanes rebase on it |
 
-**The twin of a fix.** From the v0.2.95 tag a PR that touches Z3 or Z4 runs `scripts/lir-gate.sh` in its Tier 1:
-the PR's own tests under the knob (the drop comparison in step 1, `YO_EMIT_VIA=auto` from step 2, `lir` from step
+**The twin of a fix.** From the v0.2.95 tag a PR that touches Z3 or Z4 runs `scripts/yir-gate.sh` in its Tier 1:
+the PR's own tests under the knob (the drop comparison in step 1, `YO_EMIT_VIA=auto` from step 2, `yir` from step
 3). If they pass, there is nothing to mirror. If they do not, the PR carries the change to the builder or the
-printer, or adds a row to `tests/lir/known-failing.tsv` naming the test and its issue doc, and the `mirror` lane
+printer, or adds a row to `tests/yir/known-failing.tsv` naming the test and its issue doc, and the `mirror` lane
 closes the row within two days. G-b needs the file empty. Develop's battery runs the same comparison on every
 test, so a twin that Tier 1 missed is a red job there and is fixed forward like any other.
 
@@ -1016,17 +1042,17 @@ here better than inside 0.3.x.
 
 ### 14.9 The seed
 
-- **Every step is ordinary Yo.** `src/lir/`, the builder, the solver and the printer are compiled by the last
+- **Every step is ordinary Yo.** `src/yir/`, the builder, the solver and the printer are compiled by the last
   release through its tree emitter. They use no builtin, no std function and no syntax the seed lacks, and they
   add nothing to `std/`. The knobs are environment variables, so no CLI case or std wrapper changes.
 - **v0.2.98 is built by v0.2.97's seed.** Its stage 1 is C from the tree emitter of the seed; stage 1 prints
-  stage 2 from LIR; the published binary is the first one whose C came from LIR. O5 is exactly this chain, and
+  stage 2 from YIR; the published binary is the first one whose C came from YIR. O5 is exactly this chain, and
   G-b has it green on every release platform before the tag.
-- **v0.2.99 is built by v0.2.98**, a binary printed from LIR, compiling a tree that has no tree emitter. Until
+- **v0.2.99 is built by v0.2.98**, a binary printed from YIR, compiling a tree that has no tree emitter. Until
   v0.2.99 is tagged a miscompile of the seed has a remedy in the tree: a v0.2.98 patch release with `tree` as the
   default again. After the deletion the remedy is the revert of one commit, which stays mechanical while Z3 is
   frozen.
-- **The portable `yo.c`** is printed from LIR from v0.2.98. It must compile under every C compiler the release
+- **The portable `yo.c`** is printed from YIR from v0.2.98. It must compile under every C compiler the release
   and `native.yml` use; G-b item 2 covers them.
 - **B4 and the seed.** The pass decides from v0.2.96. The tree at that tag must be accepted by v0.2.95's checker
   (the seed) and by the pass (stage 1), so a program the pass newly accepts is not written in `src/` or `std/`
@@ -1038,15 +1064,15 @@ They are the limit today. On 2026-12-23 the Linux box ran at load 57 with 16 hea
 from the Mac mini, which builds one compiler at a time in 13 to 16 minutes, and the Mac's one big test slot had
 55 jobs queued. At a build every quarter of an hour the Mac gives about 90 compilers a day to all lanes together.
 
-- **Most of step 0 and of the solver needs no stage 1.** `src/lir/`, `kinds.yo`, `relate.yo` and the solver
+- **Most of step 0 and of the solver needs no stage 1.** `src/yir/`, `kinds.yo`, `relate.yo` and the solver
   import no evaluator, so their tests run on the seed on the Linux box. That is why the interface's import rule
   is a rule (§14.4).
 - **A family lane's inner loop is one internal test file of its family**, which evaluates programs in-process
   through the evaluator and the builder (4 to 7 minutes, up to 6.5 GB, on the seed). It asks for a stage 1 for the
   gate of the head it hands over, not for a trial.
-- **The runs over a whole corpus are not a lane's.** `YO_LIR=all` over `./src`, `./std` and the suite, the drop
-  comparison, the suite under `auto` or `lir` (about 30 more minutes a run), the twin compile and the fixpoint
-  under `lir` are jobs of develop's battery, about eight more on a battery of about 70, and one train a day that
+- **The runs over a whole corpus are not a lane's.** `YO_YIR=all` over `./src`, `./std` and the suite, the drop
+  comparison, the suite under `auto` or `yir` (about 30 more minutes a run), the twin compile and the fixpoint
+  under `yir` are jobs of develop's battery, about eight more on a battery of about 70, and one train a day that
   the coordinator runs. With 20 concurrent jobs at GitHub the battery's wall time grows by a tenth to a seventh
   (*judgment*).
 - **Lanes are capped by build slots, not by work.** Step 1 has 15 lanes. With the lanes of v0.2.94, the kernel
@@ -1054,7 +1080,7 @@ from the Mac mini, which builds one compiler at a time in 13 to 16 minutes, and 
   retires most of the 15 lanes on the tree checker.
 - **The Mac mini** also has what only it can do: the macOS leg of O4 and O5, and the C for Windows.
 - **Memory is a question of feasibility, not of performance.** From step 2 a compile holds the tree, its
-  `ExprInfo` and the LIR of every body. CK1 publishes the peak. If `compile src/main.yo` under `lir` does not fit
+  `ExprInfo` and the YIR of every body. CK1 publishes the peak. If `compile src/main.yo` under `yir` does not fit
   16 GB, the body's tree is released when it is lowered (§8.5) before step 3, not after the flip.
 
 ### 14.11 The case against doing it now, and where to stop
@@ -1078,20 +1104,20 @@ away; and the oracles are the strongest the project will ever have for this, bec
 | step 0 | the form, its validator, the trace, the routing; nothing on | v0.3.0 at once, and this plan returns to the first decision's releases |
 | step 1 (CK1) | the second opinion on every battery; "dropped once" checked on every body | v0.3.0 at once: v0.3.1's soundness half is already in |
 | B4 | the pass is the checker | v0.3.0 as choice B |
-| step 2 or step 3 | two emitters, the new one behind a knob | **not a place to rest.** One release at most; then go on, or delete `src/codegen/lir/` and stay at choice B. The lowering, the validator and the pass lose nothing |
-| step 4a | LIR is the default, the tree emitter is the fallback | v0.2.98; the default goes back in a patch release if needed |
+| step 2 or step 3 | two emitters, the new one behind a knob | **not a place to rest.** One release at most; then go on, or delete `src/codegen/yir/` and stay at choice B. The lowering, the validator and the pass lose nothing |
+| step 4a | YIR is the default, the tree emitter is the fallback | v0.2.98; the default goes back in a patch release if needed |
 | step 4b | one emitter | v0.3.0 |
 
 **What would make me stop halfway.**
 
 - **At CK1**, the emitter's own decisions (item 3): more than a few, each needing a record in the drop
   elaboration. Then choice B.
-- **At CK1 or later**, the compile under `lir` does not fit 16 GB after the trees are released as bodies are
+- **At CK1 or later**, the compile under `yir` does not fit 16 GB after the trees are released as bodies are
   lowered.
 - **B2 fails for a structural reason** (`LOAN_FACTS_PASS.md` §9: the kill with equalities), or step 0 shows that
   most rejected bodies do not evaluate to their end after a recorded rejection and no second way to see them is
   found. B4 leaves the plan; the flip goes on.
-- **Frames.** Twelve days after the printer's spine merged, `lir` does not pass the async, `gen` and `coro`
+- **Frames.** Twelve days after the printer's spine merged, `yir` does not pass the async, `gen` and `coro`
   tests. The choice returns to the maintainer: wait, or cut v0.3.0 as choice B with the printer's leg removed.
 - **After B4**, the probing lanes find holes in the pass at the rate they found them in the tree checker, for a
   week. Then the missing part is in the rules and not in where they run, claim (S) is not made at v0.3.0, and the
@@ -1105,8 +1131,8 @@ away; and the oracles are the strongest the project will ever have for this, bec
    operators, and `opaque` is an allowance inside step 1 that CK1 brings to zero for bodies that do not suspend.
    The loans pass loses nothing: it reads places, `ref`s, calls and drops, which the `spine`, `bind` and `calls`
    lanes write first.
-2. **The builder is a directory** (`src/evaluator/lir-build/`), and the head lists are its `kinds.yo`.
-   `scripts/check-loan-facts-kinds.sh` of `LOAN_FACTS_PASS.md` §4 is `scripts/check-lir-kinds.sh`.
+2. **The builder is a directory** (`src/evaluator/yir-build/`), and the head lists are its `kinds.yo`.
+   `scripts/check-loan-facts-kinds.sh` of `LOAN_FACTS_PASS.md` §4 is `scripts/check-yir-kinds.sh`.
 3. **L6 for C is the frame's layout, not the resume dispatch.** The tree emitter resumes by
    `switch (sm->__yo_fs) { case k: goto __yo_resume_k; }` (`codegen/async/state-machine.yo`), and C can jump to a
    label inside nested blocks. So in phase `emit` a `suspend` stays a statement, numbered by the frames pass, and
@@ -1118,14 +1144,20 @@ away; and the oracles are the strongest the project will ever have for this, bec
 4. **The printer shares the tree emitter's leaves** (the C of one operator, of a constant, of the drop glue,
    declarations and types). What the flip deletes is the walk: the order, the temporaries, the drop points and
    the control flow.
-5. **Liveness is `src/lir/liveness.yo`**, read by the solver and by the frames pass.
+5. **Liveness is `src/yir/liveness.yo`**, read by the solver and by the frames pass.
 6. **The second opinion and the drop comparison run on every develop battery**, not nightly.
 7. **`YO_DROP_TRACE` and the routed rejections are step 0**, before the builder exists.
 8. **A body's key is its root node and its instance**, not a function id (§5.1, corrected): the hook evaluates a
    concrete body under a throwaway function value, so an id does not join the lowering with the emitter's trace.
-9. **The lowering does not copy a fault of the emitter** (§8.2). An assignment is the right side, then the save
+9. **An operand read from a place is copied or moved into a temporary at its own position when a later operand
+   of the same statement lowers to a statement** (added 2026-12-23, from the census, §14.15). §4.3 item 4 gave a
+   temporary only to what calls, traps, owns or carries an origin, so in `f(x, { x = 1; 2 })` the plain `copy(x)`
+   would have been read at the `call`, after the second operand wrote `x`. The tree emitter decides the same
+   thing from the C text (`sequence_operand`). The rule here needs no "may it change" analysis: a later operand
+   with any statement is enough.
+10. **The lowering does not copy a fault of the emitter** (§8.2). An assignment is the right side, then the save
    of the old value, then the store, for every kind of place (`LOAN_FACTS_PASS.md` §4.1, corrected).
-10. **A constant prints from the body alone**: `const` names an entry of a per-body table with the node's id, the
+11. **A constant prints from the body alone**: `const` names an entry of a per-body table with the node's id, the
    type and the text, so that §6's "a function of the body alone" holds. And a callee is ids, never a value of the
    evaluator.
 
@@ -1138,7 +1170,7 @@ away; and the oracles are the strongest the project will ever have for this, bec
 - **That the two emitters can be mixed function by function** (§12's bullet stands): a state machine's frame type
   is named by its callers.
 - **How many programs the generator G-D yields**, and how long gate G-b's item 4 takes.
-- **The peak of a compile that holds LIR beside the tree.**
+- **The peak of a compile that holds YIR beside the tree.**
 - **The count of jobs and the battery's growth** (§14.10) are read from the workflow's job list, not measured, and
   "90 compilers a day" is 24 hours divided by the build time.
 - **The classing of the 23 open S1s** is by their titles, severity lines and root-cause sections, not by running
@@ -1151,8 +1183,56 @@ away; and the oracles are the strongest the project will ever have for this, bec
 1. **v0.3.0 moves by one to two months.** §14.1's table has the two other choices.
 2. **B4 before v0.3.0**, and with it v0.2.94 and v0.2.95 ship with S1s that wait for the pass (§14.6).
 3. **20 batteries over 4 days in place of 14 nights**, twice, and the deletion one release after the default.
-4. **The 10% bound on the compile under `lir` is published and does not gate** (§8.5), by the rule that no
+4. **The 10% bound on the compile under `yir` is published and does not gate** (§8.5), by the rule that no
    performance gate delays a release.
 5. **Nothing else of the emitter or the drop elaboration changes for the length of the campaign** (§14.7, §14.8),
    which holds back the performance items of the roadmap's "Fast check" that touch them.
 6. **The dispatch as regions is left to the WebAssembly emitter** (§14.12, item 3).
+
+### 14.15 The census of the emitter's own decisions (added 2026-12-23)
+
+The `ir-decisions` lane read the 14 files of the tree emitter that place drops, order operands and build frames,
+at `177afb9393`, and listed every choice with what it reads: 176 rows. Its table becomes §15 by its own PR. Five
+files were read only around their drop lists (`functions/generation.yo`, `exprs/generation.yo`,
+`functions/context.yo`, `functions/collection.yo`, `utils/index.yo`), so rows can be missing there. Nearly every
+row is by reading, and no substitute below was tried in a builder.
+
+| Class | Rows | What it means for the lowering |
+| --- | --- | --- |
+| recorded | 48 | the builder reads the same record |
+| derived | 98 | the builder computes it from the body it walks. 17 need the walk's own set of what it has already placed (one drop a node, one flush a list); 29 are the frames stage's (L6) and not step 1's |
+| emitter-only | 30 rows, 22 distinct facts | 20 have a substitute the builder can compute; **2 need a new record of the evaluator** |
+
+**The two records** (lane `ir-records`, step 0):
+
+1. **A scheduled drop that must not run.** The evaluator schedules a drop when it mints a temporary; the emitter
+   leaves the drop out when the temporary never got a C declaration, which it knows by parsing its own output.
+   The fact is "the consumer took this temporary's value, or the temporary was never made". Either the drop is
+   not scheduled, or the temporary's variable says so. Three gates of the emitter read it (the census rows DD3,
+   BE5, RE5, WL3).
+2. **The concrete type of a specialization's opaque result.** The C type of a returned future comes from the
+   callee's emitted return type; the call's own type can name the state machine of a trial that is never
+   emitted (row OF11). The record is written once, when the specialization's body has been evaluated.
+
+**The substitutes**, which the builder owes and the drop comparison checks. They are where CK1's risk now sits.
+
+- **An exit's drops are the evaluator's list, less what is not initialized on that path or whose region has
+  closed.** The evaluator attaches an exit's drops by source position, and the emitter filters them by which C
+  declarations are open. The builder filters by definite assignment over its own statements, which is rule V7's
+  dataflow (six rows).
+- **A temporary's storage belongs to the region of the construct that made it**, not to the block the evaluator
+  lists it on (a `while` step's old value, an inner operand of `&&`).
+- **One drop for a variable on the path that made it.** One temporary's drop can reach the emitter through
+  several drop nodes, and the emitter suppresses all but the first by name.
+- **"The arm's end is reachable"** is the evaluator's `control_flow` record. The emitter reads the arm's C text
+  for the word `return`.
+- **Operands**: §14.12 item 9. And a capture is the variable it names, by its declaration, never by its label.
+
+**What it does to CK1.** The sentence CK1 turns on, "no row says that the emitter decided from state the
+evaluator does not record", was the plan's largest unknown. By reading it fails for two facts, one of them in
+the drop elaboration, and both get their record in step 0. So the reason to fall back to choice B at CK1 is now
+unlikely, and what remains is ordinary work: the five substitutes, each of which the drop comparison either
+confirms on the three corpora or does not. The range of §14.2 does not move. The census also found faults of the
+emitter while reading (the save of an assignment's old value, a call run twice as a receiver, a capture read
+after a later entry wrote it, a drop decided by the C text of a task's `return`), which is §8.2's point: at each
+of these the lowering does what is right and the difference is a filed fault.
