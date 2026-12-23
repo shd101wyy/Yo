@@ -183,6 +183,26 @@ _has_abstract_some :: (fn(ty : &TypeValue) -> bool)({
   });
   found
 });
+/// The ids of the unresolved type variables `ty` mentions, in the order they
+/// occur.
+_abstract_some_ids :: (fn(ty : &TypeValue, ensures((r.len() == usize(0)) || _has_abstract_some(ty))) -> (r : ArrayList(String)))({
+  ids := ArrayList(String).new();
+  for(
+    get_all_some_types(ty),
+    s => match(
+      s,
+      Rc(.SomeT({ id : as_id, resolution : as_rc })) => if(as_rc.is_none(), {
+        ids.push(as_id.clone());
+      }),
+      _ => ()
+    )
+  );
+  ids
+});
+/// Whether two types mention different unresolved type variables.
+_ctfe_type_variables_differ :: (fn(aty : &TypeValue, bty : &TypeValue, ensures(!r || _has_abstract_some(aty) || _has_abstract_some(bty))) -> (r : bool))(
+  _abstract_some_ids(aty) != _abstract_some_ids(bty)
+);
 /// ERA-equivalence for CTFE cache identity (depth-bounded): two type values
 /// are the SAME instantiation when their ids match — or when they are ERA
 /// INSTANCES of one instantiation: same constructor fid AND (for structs)
@@ -472,6 +492,10 @@ _ctfe_args_equal_with :: (
           // SomeTs at all — which is the whole distinction.
           // issues/fixed/an-extern-opaque-type-unifies-with-every-dyn.md
           _ctfe_abstract_differ(&aty, &bty, pre) => false,
+          // Two type variables are one only by id, inside a type as at its top:
+          // `are_types_compatible_exact` takes two of one name for one, so the
+          // first module to write `Option(*T)` gave every other `T` its own.
+          _ctfe_type_variables_differ(&aty, &bty) => false,
           // Either side contains a SomeT inside: require exact structural match
           (type_contains_some_type(&aty) || type_contains_some_type(&bty)) =>
             are_types_compatible_exact(&aty, &bty),
