@@ -278,6 +278,9 @@ param_capture_slot :: (
 )(
   g_param_capture_slots.with({ &cap_id }(m) => m.get(cap_id).cloned())
 );
+/// What a capture-list entry holds that has no name (VERDICTS-134), by capture
+/// binding id (`note_capture_unnamed`).
+(g_capture_unnamed : RefCell(HashMap(usize, OriginRootPlace))) = RefCell(HashMap(usize, OriginRootPlace)).new(HashMap(usize, OriginRootPlace).new());
 /// O-3 (VERDICTS-37 Q3): `BorrowCaptureOuter` by capture binding id, and
 /// the capture stores waiting for their literal's end.
 (g_borrow_capture_outer : RefCell(HashMap(usize, BorrowCaptureOuter))) = RefCell(HashMap(usize, BorrowCaptureOuter)).new(HashMap(usize, BorrowCaptureOuter).new());
@@ -13597,7 +13600,7 @@ _deref_read_held_into :: (
     get_variables_from_env(env, ast_expr_token(r).*.value.*.clone()).last().cloned(),
     .Some(pv) => if(is_body_parameter(&pv, env) && variable_is_reference_binding(&pv), {
       behind := t_slot_pointee(&variable_slot_type(&pv));
-      if(_type_hands_origin(&behind) && !t_slot_is_mut_ref(&behind), {
+      if(_hands_origin_or_static(&behind) && !t_slot_is_mut_ref(&behind), {
         _holder_roots_into(r, env, ctx, out);
         _param_held_into(&pv, &ArrayList(String).new(), &_place_text(r), env, ctx, out);
         return(true);
@@ -16699,13 +16702,7 @@ _held_wall_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
     // A local's are the entries its binding was given.
     before := out.len();
     if(m.unnamed == "local", {
-      held := variable_holder_roots(&m.param);
-      (hi : usize) = usize(0);
-      while(hi < held.len(), hi = (hi + usize(1)), {
-        if(is_unnamed_held_root(&held(hi).place.root_name), {
-          _origin_push(held(hi).clone(), out);
-        });
-      });
+      _local_unnamed_into(&m.param, out);
     });
     if(out.len() > before, {
       continue;
@@ -18425,24 +18422,44 @@ _place_holds_unnamed :: (
     .Some(v) => (_held_part(&v, &steps, false, env, ctx).unnamed.len() > usize(0)),
     .None => {
       held := ArrayList(OriginRootPlace).new();
-      match(
-        written_root_binding(e, env, ctx),
-        .Some(v) => if(!_local_place_is_declared(&v, e, ctx), {
-          _holder_roots_of_name(v.*.name.clone(), &v.*.token, &mut held);
-          _is_payload := _payload_gen_held_into(v.*.id(), &mut held);
-        }),
-        .None => ()
-      );
-      (i : usize) = usize(0);
-      while(i < held.len(), i = (i + usize(1)), {
-        if(is_unnamed_held_root(&held(i).place.root_name), {
-          return(true);
-        });
-      });
-      false
+      match(written_root_binding(e, env, ctx), .Some(v) => if(!_local_place_is_declared(&v, e, ctx), _local_unnamed_into(&v, &mut held)), .None => ());
+      held.len() > usize(0)
     }
   )
 });
+/// Push what the local or the capture `v` holds that has no name.
+_local_unnamed_into :: (fn(v : &Variable, out : &mut ArrayList(OriginRootPlace), ensures(out.len() >= old(out.len()))) -> unit)({
+  held := variable_holder_roots(v);
+  (i : usize) = usize(0);
+  while(i < held.len(), i = (i + usize(1)), {
+    if(is_unnamed_held_root(&held(i).place.root_name), {
+      _origin_push(held(i).clone(), out);
+    });
+  });
+  match(g_capture_unnamed.with({ id : v.*.*.id() }(m) => m.get(&id).cloned()), .Some(u) => _origin_push(u, out), .None => ());
+});
+/// What the value or the lent place `e` of a capture-list entry holds that has
+/// no name.
+unnamed_held_by :: (
+  fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(u) => u.place.root_name.starts_with(HELD_ORIGIN_ROOT_PREFIX), .None => true))) -> (r : Option(OriginRootPlace))
+)({
+  roots := ArrayList(OriginRootPlace).new();
+  _static_value_roots(e, env, ctx, &mut roots);
+  (i : usize) = usize(0);
+  while(i < roots.len(), i = (i + usize(1)), {
+    if(is_unnamed_held_root(&roots(i).place.root_name), {
+      return(Option(OriginRootPlace).Some(roots(i).clone()));
+    });
+  });
+  Option(OriginRootPlace).None
+});
+/// The capture binding `cap_id` holds `u`, which has no name.
+note_capture_unnamed :: (fn(cap_id : usize, u : &OriginRootPlace) -> unit)(
+  g_capture_unnamed.with_mut({ cap_id, u : u.clone() }(m) => {
+    _prev := m.insert(cap_id, u.clone());
+    ()
+  })
+);
 /// VERDICTS-74 rule 2's value-side roots: `origin_of` of `e`, plus — for a
 /// CONSTRUCTOR call (a variant payload or a struct-literal field, whose
 /// comptime constructor has no runtime scope `origin_of` could map) — the
@@ -22299,7 +22316,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(note_referent_argument, settle_literal_component, HELD_ORIGIN_ROOT_PREFIX, written_holder_slot, is_held_origin_root, held_origin_name, any_named_root, is_unnamed_held_root, unnamed_held_text, unnamed_held_in_result, param_part_slot, held_origin_in_result, origins_without_held, origin_held_by_payload_into, lent_value_held_into, body_definition_type, callee_definition_id, callee_written_type, RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, note_param_capture, param_held_slot, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, written_root_binding, written_place_takes_unnamed, writes_open_variable, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary);
+export(note_referent_argument, settle_literal_component, HELD_ORIGIN_ROOT_PREFIX, written_holder_slot, is_held_origin_root, held_origin_name, any_named_root, is_unnamed_held_root, unnamed_held_text, unnamed_held_in_result, param_part_slot, held_origin_in_result, origins_without_held, origin_held_by_payload_into, lent_value_held_into, body_definition_type, callee_definition_id, callee_written_type, RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, note_param_capture, note_capture_unnamed, unnamed_held_by, param_held_slot, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, written_root_binding, written_place_takes_unnamed, writes_open_variable, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions, local_borrow_register_match_held, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper, reject_ambiguous_reference, note_literal_name, clear_literal_name);
 export(type_argument_is_invariant);
 export(
