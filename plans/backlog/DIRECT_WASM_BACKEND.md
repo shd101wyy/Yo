@@ -9,6 +9,11 @@ rules on §3.**
 > that plan's gate (its L4 to L7), which is W2. So W2 is no longer this plan's to schedule and Q5 is answered.
 > The verified fragment of that form is Core Yo ([`PROVEN_CORE.md`](PROVEN_CORE.md)). D14 says what validating a
 > module does not show. Everything else here is as it was: BACKLOG, and nothing of §3 adopted.
+>
+> **Amended 2026-12-23, second time (LOWERED_IR §14):** the form and the C emitter's move onto it are scheduled
+> before v0.3.0 (v0.2.95 to v0.2.99). One thing of D7 is left to W3 by that plan (§14.12, item 3): for C a
+> `suspend` stays a numbered statement and the printer jumps to its label, so the resume dispatch as regions is a
+> pass this backend writes when it is built.
 
 Touches: TARGET_TRIPLES.rust-triple
 

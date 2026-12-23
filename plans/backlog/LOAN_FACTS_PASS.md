@@ -2,9 +2,11 @@
 
 **Status: DESIGN, 2026-12-23, not built. This is step B0 of
 [`VERDICTS-130`](../verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5 (v0.2.94). B1 (the fact
-builder, behind a knob) and B2 (the solver) build it in v0.3.1, B3 runs it nightly beside the checker, and it decides
-nothing before B4. B0's gate, the adviser's verdict, was passed on 2026-12-23: accept with twelve corrections, all
-applied in this text (§10 says where).** Registry row: `LOAN_FACTS_PASS.B0`.
+builder, behind a knob) and B2 (the solver) build it in v0.2.95, B3 runs it beside the checker on every develop
+battery, and it decides nothing before B4, which is v0.2.96 (the second amendment below; until 2026-12-23 these were
+v0.3.1, nightly, and the first theme after v0.3.3). B0's gate, the adviser's verdict, was passed on 2026-12-23:
+accept with twelve corrections, all applied in this text (§10 says where).** Registry rows: `LOAN_FACTS_PASS.B0`,
+and `LOWERED_IR.L-D8` for the schedule.
 
 > **Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) L-D3, §4.3):** B1's builder writes the body tables of the
 > lowered form LIR, and the pass derives its facts from them. Seven things change here, and no rule of §5 or §6:
@@ -17,6 +19,20 @@ applied in this text (§10 says where).** Registry row: `LOAN_FACTS_PASS.B0`.
 > and the checkpoint reports the drop comparison with the line count, for which `YO_DROP_TRACE` lands before it
 > (§8.4); the routed rejections may land first, as their own PR. The step kinds of §3 are a subset of LIR's
 > statements; `check` and the rvalues `prim`, `cast` and `opaque` are LIR's own and the solver reads none of them.
+
+> **Amended 2026-12-23, second time ([`LOWERED_IR`](LOWERED_IR.md) §14, L-D8): the pass comes before v0.3.0.** The
+> maintainer asked for the whole lowered form before v0.3.x. For this file that means, and no rule of §5 or §6
+> changes: B1 and B2 are v0.2.95; B3 is a job of every develop battery, not a nightly one; **B4 is v0.2.96**, with
+> the gate of §8.3's new row; the builder is the directory `src/evaluator/lir-build/` with one file a family of
+> forms, and it lowers each form complete (LIR's `opaque` is not used for a body that does not suspend), so "`build.yo`"
+> below reads as that directory; `scripts/check-loan-facts-kinds.sh` (§4) is `scripts/check-lir-kinds.sh` over
+> `lir-build/kinds.yo`; the routed rejections (§2) and `YO_DROP_TRACE` (§8.2) land first, in v0.2.94, before the
+> builder exists; `src/evaluator/loans/` may import every file of `src/types/` but `env-lookup.yo` and
+> `flowability.yo`, which reach the evaluator. A body's key is its root node with the instance beside it, not a
+> function id (§2, corrected). The row `p = e` of §4.1 no longer takes the emitter's order, which was an S1: the
+> right side is evaluated, then the old value is saved, then the store, for every kind of place (§4.1, §5.1,
+> §5.3, corrected). §12 is new: what happens to an open S1 until B4, and the open S1
+> docs classed.
 
 Touches: VALUES_AND_OWNERSHIP.50, VALUES_AND_OWNERSHIP.25
 
@@ -47,8 +63,9 @@ what was read and not run.
    capture-store join of VERDICTS-37, and no fact crosses two bodies (§5.6). *New in this document.*
 6. **Two access depths** (storage and deep), after rustc's three. They are what tells `r` from `r.*` (class P) and
    what a kill rests on (§5.3).
-7. **An assignment's old value is a local**, saved where the C saves it, and it is the assignment expression's
-   value (§4.1). *New in this document, from the review.*
+7. **An assignment's old value is a local**, saved after the right side is evaluated, and it is the assignment
+   expression's value (§4.1). *New in this document, from the review. It read "saved where the C saves it" until
+   the correction of 2026-12-23 in §4.1.*
 8. **The pass keeps Yo's present place precision** (a path is cut at an index and at an owning handle's `.*`), so
    that B2's gate compares rules, not precision. Kills and liveness along the paths are the two places where it is
    more precise on purpose (`a2`, `a3`, `a7`, `e1` of the ruling).
@@ -82,6 +99,14 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   instantiation, as the checker checks today. The instantiations of a generic impl's method share one function id
   (`SpecializingFunctionInfo.impl_bindings_sig`, `context.yo`). Origins are not part of a specialization's
   identity. A body evaluated twice replaces its facts.
+  **Corrected 2026-12-23 (found by the drop-trace lane, by reading; the coordinator's decision):** a function id
+  cannot join the evaluator's hook with codegen. A concrete body is evaluated under a throwaway function value
+  with a fresh id (`flow_fv` in `calls/function-type.yo`; `dg_fv` and `dgc_fv` in the trials), and a
+  specialization's context holds the original's id. So **the key is the body's root node**, printed
+  `<module>:<row>:<col>#<node>`, **with the instance as a separate field** (the specialization and the impl's
+  generic bindings). `#<node>` is a number of one process, so a row of a ledger names the position and the
+  instance and not the node. `body_key` is a function of `src/lir/body.yo`, and the knob's lines, the drop trace
+  and both ledgers print what it returns. The join over a corpus has not been run yet.
 - **Skipped, and counted in the report:** a compile-time execution (`ctx.ctfe_depth > 0`); a definition-time trial
   of a generic body whose type variables are abstract (its specializations are lowered; checking it uninstantiated
   is the v0.3.1 item `issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`, a
@@ -180,7 +205,7 @@ of `src/expr.yo` is in none of the builder's lists. `if` and `for` are gone befo
 | `x := e`, `mut(x) := e`, `(x : T) = e` | `exprs/initialization-assignment.yo`, `evaluate_annotated_reference_binding` | `x = use(e)`. A spelled origin in `T` is a `bound` |
 | `y := &p`, `y := &mut p` | `_evaluate_inout_local_binding` | `y = ref(mode, p)`. A re-point's step pin is a `hidden` owning local declared beside `y` (`record_local_borrow_step_pin`); the pinned handle is the `lowered_to` of the binder node |
 | `{ a, b } := e`, `(a, b) := e` | `runtime_destructurings`; `_evaluate_lending_destructuring` | one `assign` per name from the source temp's `field` or `payload` path: a move or copy, or a `ref` in the lending form |
-| `p = e` | `exprs/assignment.yo` | `old = use(move p)`; `t = e`; `p = use(move t)`; then `drop(old, old-value, uses-origins)`. `old` is a local: the temp the `=` node names (`ExprInfo.variable_name`), and it is the assignment expression's value. It is dropped right after the store when the statement's value is unused (`_drop_unused_old_value_now`, `lookup_immediate_old_value_drop`), else with its block. The save stands where the C makes it: before the right side for a plain place, after it in a state machine and for a place whose evaluation runs a call (`codegen/exprs/assignment.yo`). The depth of the save and of the store is in §5.3. `old` is left out only when the type has no drop glue and the value is unused |
+| `p = e` | `exprs/assignment.yo` | `t = e`; `old = use(move p)`; `p = use(move t)`; then `drop(old, old-value, uses-origins)`. **One order for every kind of place: the right side, then the save, then the store.** `old` is a local: the temp the `=` node names (`ExprInfo.variable_name`), and it is the assignment expression's value. It is dropped right after the store when the statement's value is unused (`_drop_unused_old_value_now`, `lookup_immediate_old_value_drop`), else with its block. The depth of the save is in §5.3. `old` is left out only when the type has no drop glue and the value is unused. **Corrected 2026-12-23 (the coordinator's ruling).** This row read `old = use(move p)` first, "where the C makes it: before the right side for a plain place, after it in a state machine and for a place whose evaluation runs a call". That order of the emitter is an S1: in `s = { s = String.from("b"); String.from("c") }` the value saved first is freed by the inner assignment and again by the outer one. The emitter is being fixed to this row's order, in a lane. The row no longer describes the C as it was, so until that fix lands a difference here is a `codegen-bug` row of `DROPS.tsv`, not a `facts-wrong` one. The place's own operands (an index, a call that yields the place) are evaluated where the evaluator's recorded order has them; the row fixes the three steps |
 | `cur = &p`, `cur = &mut p` | `evaluate_local_borrow_repoint` | with a step pin, in codegen's order (`generate_local_borrow_repoint`): `t = call(clone, ref(&, handle))`, `drop(pin)`, `pin = use(move t)`; then `cur = ref(mode, p)` |
 | `a = m`, `r = e` on a reference binding | `evaluate_reference_repoint_by_move`, `evaluate_reference_assign` | `a = use(move m)`. R-ASSIGN's `r = e` is recorded as the block `{ t := e; r = t; }` (`lowered_to`) |
 | `{ … }` | `exprs/begin.yo` | the statements in order; the tail is assigned to the block's result temp; then the block's drops and `storage_dead`s (§4.4). A one-expression block shares its node id with its tail, so the two drop lists are concatenated |
@@ -315,7 +340,9 @@ It reads the tables of §3 and nothing else.
   (O-4: a holder that reaches a user `Drop` is live to its drop); and an `assign` or a `drop` of any kind at a
   place whose path crosses a `deref-ref`, since the reference is read to reach the place (`r.* = v` uses `r`, as
   `WriteThrough` does in `tests/origins/model.yo`). Only a store to a path of `field` and `payload` steps is not a
-  use.
+  use. **The save of an assignment's old value (`old = use(move p)`) is a use of `p`'s local only when the save
+  is deep** (§5.3). The save now stands after the right side (§4.1, corrected 2026-12-23), so a save that always
+  counted would keep `p` live across every right side, and `a2`, `a3`, `a7` and `e1` would stay rejected.
 - **V2, a class is live** at a step when a member's local is live there. A class with a named member is live at
   every step: the caller may use it after the body returns.
 
@@ -356,10 +383,20 @@ above. The first pass may only accept.
 
   The save of an assignment's old value (`old = use(move p)`, §4.1) is deep when `old` is used afterwards or its
   drop has `uses-origins`, and a storage access otherwise: a value nobody reads and no destructor reads is only
-  overwritten. **When the save is deep, the store `p = use(move t)` is a deep access of `p` too, checked before
-  H4.** The save stands before the right side, so a loan the right side takes through `p` (`w = { q =
-  w.t.get(0); … }`) is made after it, and without this H4 removes that loan one step before `old`'s `Drop` writes
-  what it points into. rustc has one order, `drop(p); p = t` after the right side, and this is its check.
+  overwritten. **The save stands after the right side** (§4.1, corrected 2026-12-23), which is rustc's one order,
+  `drop(p); p = t` after the right side. Two things follow, both by hand:
+
+  - A deep save is a use of `p`'s local (V1), so `p` is live across the right side, and what `p` holds stays
+    live there. A right side that frees what the old value's `Drop` reads (`w = { a = String.from("q"); … }`
+    with `w` holding `a.as_str()`) meets a live loan at `a = …`: C1.
+  - A loan the right side takes through `p` (`w = { q = w.t.get(0); … }`) exists when the save runs, and a deep
+    save of `p` overlaps it: C1 at the save, which comes before the store and its H4.
+
+  The clause this paragraph had until then, "when the save is deep, the store `p = use(move t)` is a deep access
+  of `p` too, checked before H4", made up for a save that stood before the right side. With the save after it the
+  clause has nothing left to find and is removed; the ablation run of §8.3 switches off "the old value's save" and
+  no longer "its deep store". The rows that must still come out as before are the review's `a1` to `a4`, `b4` to
+  `b7` and this lane's `rhs_reborrow`: B2's gate shows it.
 
   A reference does not own its referent: ending `r`'s storage does not touch a loan of `r.*`, and it does touch a
   loan of `r` itself, which `&r` makes (class P). A user `Drop` may write through a `&mut` it holds, so its drop is
@@ -561,7 +598,7 @@ stem is the file name without its date). "Alone" means the facts and rules above
 | 19 | fixed: `a-call-returning-a-reference-lent-to-a-spelled-reference-to-a-reference-slot…`, `a-lent-capture-list-closure-fills-a-by-value-callable-slot…` | an address and a calling convention | not found: §6.6 |
 | 20 | found by the review, open, not filed when this was written: **the value of an assignment expression holds no loan** (`h = .Some(a.as_str()); prev := (h = .Some(b.as_str())); a = String.from("q");` then `prev` is read) | `old = use(move h)` relates `h`'s type to `old`'s, so what `h` held flows to `old`, and `prev = use(move old)` carries it on. `a = …` drops `a`'s old value while the loan of `a` is live through `prev`: C1, E0911 | alone, by the lowering of `p = e` (§4.1). The first text had no step for the old value and accepted it too |
 | 21 | found by the review, open, not filed when this was written: **a closure's capture-store join runs once, at the literal** (`(c : Impl(Fn() -> unit)) = ({ o : &out, k : &cell }() => { o.set(k.get()); })`, then `cell.set(.Some(y.as_str()))`, `c()`, `y` ends, `out` is read) | both captures are under a cell, so `out`'s position, `cell`'s and the slot's `π` are one class (§5.6). `cell.set(…)` puts the loan of `y` in it, and the class is live through `out` at `y`'s end: C1, E0911 | alone: there is no join to run. The first text's summary missed the form where an argument of `c(…)` writes the cell |
-| 22 | accepted by this document's first text only (the checker rejects them; review probes `e1`, `a2`, `a4`, `d1` to `d3`, `f1` to `f4`): a store through `r := &mut x` after a reference into `x` was taken; a right side that frees what the old value's `Drop` reads; a guard that copies a binding; `r := c(); drop(c); r` over a by-value capture. And one found while the corrections were applied, which the checker rejects too (E0911, this lane's probe `rhs_reborrow`): a right side that borrows through the value being replaced, whose `Drop` then clears what the borrow points into | V1 (`r.* = v` uses `r`); the old value's `drop` with `uses-origins` keeps `old` live across the right side; the bindings come before the guard (§4.5); the result holds the receiver's loan, and the body is N2 (§6.3); the store is deep when the save is (§5.3) | by the corrected rules |
+| 22 | accepted by this document's first text only (the checker rejects them; review probes `e1`, `a2`, `a4`, `d1` to `d3`, `f1` to `f4`): a store through `r := &mut x` after a reference into `x` was taken; a right side that frees what the old value's `Drop` reads; a guard that copies a binding; `r := c(); drop(c); r` over a by-value capture. And one found while the corrections were applied, which the checker rejects too (E0911, this lane's probe `rhs_reborrow`): a right side that borrows through the value being replaced, whose `Drop` then clears what the borrow points into | V1 (`r.* = v` uses `r`); the old value's `drop` with `uses-origins` makes the save deep, which keeps the place's local live across the right side (it read "keeps `old` live across the right side" while the save stood before it); the bindings come before the guard (§4.5); the result holds the receiver's loan, and the body is N2 (§6.3); a deep save after the right side overlaps a loan taken through the place (§5.3; it read "the store is deep when the save is") | by the corrected rules |
 
 Of the thirteen checker holes (rows 1 to 12 without 8, and rows 20 and 21): twelve are found alone or cannot be
 written and one needs a signature rule first. Row 8 surfaces as an abort. Row 22 is the other lesson: four rules
@@ -617,8 +654,9 @@ row fails the job.
 | Step | Gate |
 | --- | --- |
 | B1 | The rejections of the five owned codes are routed (§2). `YO_BORROW_FACTS=1` over `./src`, `./std` (`check`), `tests/origins/**` and the language tests (`yo test`): every body lowers or is counted under a skip reason of §2; no abort of the builder or of LIR's validator (rules V1 to V7 and V9 to V11 of [`LOWERED_IR`](LOWERED_IR.md) §7: V3 is the place-type check of §4.2, and V7 holds that every `move` or `copy` the builder decides equals the evaluator's own decision for that variable, `consumed_at_token`); `tests/internal/lir-validator.test.yo` refuses one body per rule. `scripts/check-loan-facts-kinds.sh` green. At most 5% of user CPU on `check ./src` with the knob on; nothing measurable with it off. The line count of §8.4 |
-| B2 | Over every file of `tests/origins/unsound/` (1,237 today: 461 accepted, 691 rejected with an owned code, 85 `not-owned`), the rows of `tests/origins/corpus.tsv` (158), the rustc twins (86) and the G6, G7, C6 and C16 rows of `tests/generators/corpus.tsv`: for an accepted row and a row with an owned code the pass's verdict equals the row's `expect`, **or the row is in `DISAGREEMENTS.tsv` as `precision`, `code` or `site`**. The ruling's gate said "equals `expect`" alone; the rows it wants accepted (`a2`, `a3`, `a7`, `e1`) expect a rejection today, and 85 files expect a code the pass does not own. No row of another kind is open. **The ablation run:** with each of H1 to H4, R1, C2, N1 to N4, rules 3 and 4, G6, the old value's save, its deep store and the slot's merge (§5.6) switched off in turn, at least one row changes verdict; a rule no row needs is reported and gets a row before B3 (`tests/generators/model.yo` does this for three rules already) |
-| B3 | As the ruling has it: 14 nights over `./src`, `./std`, the language tests and G-D's programs; both ledgers with no unexplained line |
+| B2 | Over every file of `tests/origins/unsound/` (1,237 today: 461 accepted, 691 rejected with an owned code, 85 `not-owned`), the rows of `tests/origins/corpus.tsv` (158), the rustc twins (86) and the G6, G7, C6 and C16 rows of `tests/generators/corpus.tsv`: for an accepted row and a row with an owned code the pass's verdict equals the row's `expect`, **or the row is in `DISAGREEMENTS.tsv` as `precision`, `code` or `site`**. The ruling's gate said "equals `expect`" alone; the rows it wants accepted (`a2`, `a3`, `a7`, `e1`) expect a rejection today, and 85 files expect a code the pass does not own. No row of another kind is open. **The ablation run:** with each of H1 to H4, R1, C2, N1 to N4, rules 3 and 4, G6, the old value's save and the slot's merge (§5.6) switched off in turn, at least one row changes verdict; a rule no row needs is reported and gets a row before B3 (`tests/generators/model.yo` does this for three rules already) |
+| B3 | As the ruling has it: 14 nights over `./src`, `./std`, the language tests and G-D's programs; both ledgers with no unexplained line. *Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) §14.5, §14.6):* the second opinion and the drop comparison are jobs of every develop battery from v0.2.95, and what B4 reads is 20 consecutive batteries that span at least 4 days. Develop takes 15 to 40 merges a day, so the batteries see more different inputs than 14 nights of one tree did |
+| B4 (added 2026-12-23) | The pass decides and the checker's tables, look-ahead, loop replay and pins are deleted, in v0.2.96. B2's gate and its ablation hold. `DISAGREEMENTS.tsv` has no open row of kind `hole`, `pass-bug`, `facts-wrong` or `design`, and no `code` or `site` row. Every S1 that §12 made wait has its row in `tests/origins/unsound/` and the pass rejects it. G-A to G-D are green, `a2`, `a3`, `a7` and `e1` are accepted, the `polonius` rows still are. All of that on 20 consecutive develop batteries over at least 4 days. The pass's errors carry the notes the CLI goldens have today (the `site` rows being empty is what shows it). The ruling's cost rule stands: above 10% of `check ./src` the pass stays a CI job. `src/` and `std/` hold no program that only the pass accepts until v0.2.96 is the seed |
 
 ### 8.4 B1's size against the ruling's limit
 
@@ -635,7 +673,7 @@ place in 4,654 lines, and the two toy solvers (`tests/origins/model.yo` 1,454, `
 | `match` (§4.5) | 400 to 600 |
 | signatures and calls (§4.6) | 500 to 700 |
 | the three readings of a reference binding and the place-type check | 300 to 500 |
-| state machines: `suspend`, the slots, the other save order of an assignment | 400 to 600 |
+| state machines: `suspend`, the slots, the other save order of an assignment (*no longer a second order since the correction of §4.1*) | 400 to 600 |
 | literals lowered at their capture record, the keys, the `move`/`copy` check | 250 to 400 |
 | `report.yo` and the knob | 150 to 250 |
 | **the builder** | **6,400 to 8,550** |
@@ -668,7 +706,7 @@ does not record. A list the builder misread is a bug of the builder and stops no
 Read and not run: every rule of §5; no line of the pass exists. Every "found" of §7 is the rules applied by hand.
 Run with `yo check`, on stage 1 binaries built from develop (the probes are in the coordinator's working
 directory, not in the tree): `a2` and `a3` of the ruling are still E0911; the emitted C of an assignment saves the
-old value before the right side, stores, then drops it, and drops a lent temporary after its statement and the
+old value before the right side (an S1 of the emitter, as §4.1's correction of 2026-12-23 says), stores, then drops it, and drops a lent temporary after its statement and the
 others at the block's end; rows 20 and 21 of §7 are accepted (the review ran them under the sanitizer: both read
 freed memory; this lane did not repeat the sanitizer runs); every program of row 22 is rejected by the checker.
 
@@ -706,7 +744,7 @@ The adviser's review accepted this design with twelve corrections. Each was chec
 | # | Correction | Where |
 | --- | --- | --- |
 | 1 | a store or a drop through a reference is a use of the reference | V1, §5.1 |
-| 2 | an assignment's old value is a local, saved where the C saves it, and is the expression's value | `p = e` in §4.1; the depths in §5.3. Refined: the review made the save deep; the store is deep with it, or a loan the right side takes through the place being assigned is lost (row 22 of §7) |
+| 2 | an assignment's old value is a local, saved where the C saves it, and is the expression's value | `p = e` in §4.1; the depths in §5.3. Refined: the review made the save deep; the store is deep with it, or a loan the right side takes through the place being assigned is lost (row 22 of §7). *Corrected 2026-12-23: the C's place for the save was itself wrong. The save is after the right side, and the deep store is removed (§4.1, §5.3)* |
 | 3 | a closure call's result holds the receiver's loan for `Fn` too | §6.3. Refined: both halves the review offered are taken (the call rule, and today's E0912 in the body), and the result's origin is whatever the slot's `Fn` type names, because the corpus row `closure-returns-capture` shows a slot that ties it to a parameter alone |
 | 4 | every carrier of a literal is an opaque slot; the summary is never read by an enclosing body | §5.6, choice 5 of §1. Evidence beside the review's: the issue cited in §5.6, and a `h := ({ x, y : &y }(m : i32) => …)` of this lane's own, which is the same error |
 | 5 | G6 also forbids a reborrow through a `&mut` capture; the lazy pass checks every rule | §5.5, §5.2 |
@@ -722,4 +760,58 @@ Counts corrected with it: 1,237 files in `tests/origins/unsound/`, 86 twins.
 
 ## 11. The registry row
 
-`LOAN_FACTS_PASS.B0` in [`DECISIONS.tsv`](../DECISIONS.tsv), check `none` until B2's gate script exists.
+`LOAN_FACTS_PASS.B0` in [`DECISIONS.tsv`](../DECISIONS.tsv), check `none` until B2's gate script exists. The
+schedule and §12's rule are `LOWERED_IR.L-D8`.
+
+## 12. Until the pass decides: what happens to an open S1 (added 2026-12-23)
+
+From the v0.2.93 tag to B4. The rule is `VERDICTS-130.no-new-origin-surface-until-b3` made specific
+([`LOWERED_IR`](LOWERED_IR.md) §14.6). It exists because a fix in the tree checker is code B4 deletes, and
+because the lanes and the build slots it takes are the ones the builder and the solver need.
+
+| Class | The S1 | What is done |
+| --- | --- | --- |
+| **now** | the pass never owns it (§6.6): method resolution, a compile-time value, a contract, `asm`, an internal error; a rule about a signature, a trait or a type | fixed where it is |
+| **wall** | the pass will own it, and a wall that fails closed is a few lines with no new rule | the wall now; B4 lifts it |
+| **lands** | the pass will own it, and a fix is written and READY before the v0.2.94 freeze | it lands; no successor is started. One that misses the freeze waits |
+| **waits** | the pass will own it, and the fix would be a new rule in `origin_of`, `return_check`, the look-ahead, the loop replay, the join table or the capture join | the issue doc, and a row in `tests/origins/unsound/` with its `expect`. It is a known issue in the notes of every release until B4 closes it |
+
+A waiting S1 costs a row, and the row is B2's gate: the pass must reject it, at the line the doc names. A
+`hole` row of `DISAGREEMENTS.tsv` for it is expected, not a finding.
+
+The S1 docs open on develop at `177afb9393` (23; the stem is the file name without its date). "By" is the rule of
+this file that finds it, applied by hand as in §7.
+
+| Stem | Class | By, or why not the pass's |
+| --- | --- | --- |
+| `a-receiver-typed-by-a-type-parameter-is-probed-through-its-instantiation` | now | method resolution |
+| `a-field-or-element-typed-by-a-type-parameter-runs-the-referents-impl` | now | method resolution |
+| `a-compile-time-f32-is-not-rounded-to-f32` | now | a compile-time value |
+| `an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot` | now | a compile-time value and its slot |
+| `a-recursive-generator-with-a-type-parameter-does-not-compile` | now | an internal error and invalid C |
+| `next-on-a-mut-impl-iterator-parameter-is-e1301` | now | an internal error |
+| `self-in-a-struct-fields-default-is-an-empty-type` | now | a compile-time value |
+| `an-asm-out-may-share-an-input-register-and-positions-count-inputs-first` | now | `asm` |
+| `a-member-that-returns-self-may-lend-its-receivers-own-storage` | now | a signature rule (§7 row 2; O7-d of VERDICTS-135) |
+| `an-impls-associated-type-is-not-checked-against-the-traits-bound-on-it` | now | a trait rule (§6.6) |
+| `the-value-of-an-assignment-holds-no-loan` | wall | §7 row 20: `old` is a local (§4.1) |
+| `a-store-through-a-capture-reads-what-a-captured-cell-holds-at-the-literal` | wall | §7 row 21: the slot's class (§5.6) |
+| `a-match-payload-bound-through-a-box-freezes-nothing-in-its-arm` | lands | §7 row 4 |
+| `a-copy-made-in-a-loop-loses-the-back-edges-loan-after-the-loop` | lands | §6.4: the fixpoint over the back edge |
+| `a-reference-to-a-holder-over-static-accepts-a-holder-of-local-references` | lands | `relate` at the call and N3 |
+| `an-element-read-out-of-a-list-is-taken-for-a-static-value` | lands | the call's result position and N3: no root set that can be empty |
+| `a-static-holder-in-a-loop-takes-what-its-source-is-given-later-in-the-loop` | lands | §6.4 and N3 |
+| `a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin` | lands | §7 row 3 |
+| `a-by-value-holder-parameter-is-returned-under-an-origin-it-does-not-have` | waits, unless a fix is READY by the freeze | §7 row 1: N1 |
+| `a-value-of-one-type-parameter-stored-as-another-is-no-flow-at-the-call` | waits | in the instance's body the positions of `T` and of `U` are two named origins (§4.6), and the store is N1 |
+| `a-closure-called-twice-moves-a-loan-between-its-captures-unseen` | waits | §5.6: the captures' positions are one class with the slot's, so there is no join to repeat |
+| `a-loan-stored-into-a-borrowed-cell-ends-at-the-cells-own-last-use` | waits | §5.1 V2: a class is live while any member's local is, and a `&` to a cell is an equality (§6.2) |
+| `a-mut-in-a-tuple-lent-to-a-call-keeps-the-store-from-its-target` | waits | `relate` on the tuple's type at the call: the `&mut` field's pointee is an equality with the target's position |
+
+Ten are fixed now, two get a wall, six land if READY by the freeze, five wait. The four rows marked "waits"
+with no condition have no test of this file's rules yet: each needs its `unsound/` row, and the last three are
+candidates for a row of the ablation run (§8.3), because the rule that finds each is one this file states and
+nothing has executed.
+
+Not classed: the S1s whose docs are on a lane's branch and not on develop. The coordinator classes each by the
+table when its doc arrives.
