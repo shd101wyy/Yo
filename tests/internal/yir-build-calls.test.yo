@@ -88,12 +88,12 @@ _METHODS :: "Counter :: struct(n : i32);\nimpl(\n  Counter,\n  peek : (fn(self :
 _VALUES :: "echo :: (fn(x : i32) -> i32)({\n  x\n});\nthrough_value :: (fn(f : (fn(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nuse_value :: (fn(n : i32) -> i32)({\n  through_value(echo, n)\n});\nshared :: (fn(f : Impl(Fn(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nexclusive :: (fn(f : &mut Impl(FnMut(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nonce :: (fn(f : Impl(FnOnce(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nuse_shared :: (fn(n : i32) -> i32)({\n  shared((x) => x, n)\n});\nuse_exclusive :: (fn(n : i32) -> i32)({\n  (mut(c) : Impl(FnMut(x : i32) -> i32)) = ((x) => x);\n  exclusive(&mut c, n)\n});\nuse_once :: (fn(n : i32) -> i32)({\n  once((x) => x, n)\n});\n";
 /// A method through a `Dyn`'s vtable, `&` and `&mut`, and a `Box(Dyn(Fn(...)))`.
 _DYNS :: "Shape :: trait(\n  area : (fn(self : &Self, scale : i32) -> i32),\n  grow : (fn(self : &mut Self, by : i32) -> i32)\n);\narea_of :: (fn(s : &Dyn(Shape), k : i32) -> i32)({\n  s.area(k)\n});\ngrow_it :: (fn(s : &mut Dyn(Shape), k : i32) -> i32)({\n  s.grow(k)\n});\nboxed :: (fn(f : &Box(Dyn(Fn(x : i32) -> i32)), n : i32) -> i32)({\n  f(n)\n});\n";
-/// A read and a borrow through `Index`, on a list.
-_INDEX :: "{ ArrayList } :: import(\"std/collections/array-list\");\nread_at :: (fn(xs : &ArrayList(i32), i : usize) -> i32)({\n  xs(i)\n});\nlend_at :: (fn(xs : &ArrayList(i32), i : usize) -> &i32)({\n  &xs(i)\n});\n";
-/// A wrapper of a builtin operator, and arrays and lists read and stored by index.
-_WRAPPERS :: "{ ArrayList } :: import(\"std/collections/array-list\");\nplus :: (fn(a : i32, b : i32) -> i32)({\n  a + b\n});\nless :: (fn(a : &i32, b : i32) -> bool)({\n  a.* < b\n});\nelement :: (fn(xs : &Array(i32, usize(4)), i : usize) -> i32)({\n  xs(i)\n});\nstore_element :: (fn(xs : &mut Array(i32, usize(4)), i : usize, v : i32) -> unit)({\n  xs(i) = v;\n});\nstore_at :: (fn(xs : &mut ArrayList(i32), i : usize, v : i32) -> unit)({\n  xs(i) = v;\n});\n";
+/// A read and the two borrows through `Index` and `IndexMut`, on a list.
+_INDEX :: "{ ArrayList } :: import(\"std/collections/array-list\");\nread_at :: (fn(xs : &ArrayList(i32), i : usize) -> i32)({\n  xs(i)\n});\nlend_at :: (fn(xs : &ArrayList(i32), i : usize) -> &i32)({\n  &xs(i)\n});\nlend_mut_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> &mut i32)({\n  &mut xs(i)\n});\n";
+/// A wrapper of a builtin operator, an array's element, a cast by another name.
+_WRAPPERS :: "pragma(Pragma.AllowUnsafe);\nplus :: (fn(a : i32, b : i32) -> i32)({\n  a + b\n});\nless :: (fn(a : &i32, b : i32) -> bool)({\n  a.* < b\n});\nelement :: (fn(xs : &Array(i32, usize(4)), i : usize) -> i32)({\n  xs(i)\n});\nthrough_cast :: (fn(p : *u8) -> *i32)({\n  unsafe(unsafe.cast(&p, *i32))\n});\n";
 /// A compile-time string, a `::` constant and a number at `&T` slots.
-_CONSTANTS :: "LIMIT :: i32(7);\npeek :: (fn(n : &i32) -> i32)({\n  n.*\n});\nsize :: (fn(s : &str) -> usize)({\n  usize(1)\n});\ntext :: (fn() -> usize)({\n  size(\"abc\")\n});\nnamed :: (fn() -> i32)({\n  peek(LIMIT)\n});\nborrowed :: (fn() -> i32)({\n  peek(&LIMIT)\n});\nliteral :: (fn() -> i32)({\n  peek(3)\n});\nchosen :: (fn(b : bool) -> usize)({\n  size(if(b, \"+\", \"\"))\n});\nmatched :: (fn(o : Option(i32)) -> usize)({\n  size(match(o, .Some(_) => \"x\", .None => \"\"))\n});\nmeasured :: (fn(generic(T : ?Sized), v : &T) -> usize)({\n  usize(1)\n});\nliteral_at_binder :: (fn() -> usize)({\n  measured(\"abc\")\n});\nreference_at_binder :: (fn(s : &str) -> usize)({\n  measured(s)\n});\n";
+_CONSTANTS :: "LIMIT :: i32(7);\npeek :: (fn(n : &i32) -> i32)({\n  n.*\n});\nsize :: (fn(s : &str) -> usize)({\n  usize(1)\n});\ntext :: (fn() -> usize)({\n  size(\"abc\")\n});\nnamed :: (fn() -> i32)({\n  peek(LIMIT)\n});\nborrowed :: (fn() -> i32)({\n  peek(&LIMIT)\n});\nliteral :: (fn() -> i32)({\n  peek(3)\n});\nmeasured :: (fn(generic(T : ?Sized), v : &T) -> usize)({\n  usize(1)\n});\nliteral_at_binder :: (fn() -> usize)({\n  measured(\"abc\")\n});\nreference_at_binder :: (fn(s : &str) -> usize)({\n  measured(s)\n});\n";
 /// A generic callee names its type arguments, a static method, a method of a std generic with a default.
 _INSTANCES :: "same :: (fn(generic(T : Type), x : T) -> T)({\n  x\n});\nuse_same :: (fn(n : i32) -> i32)({\n  same(n)\n});\nCounter :: struct(n : i32);\nimpl(\n  Counter,\n  twice : (fn(n : i32) -> i32)({\n    n\n  })\n);\nuse_static :: (fn(n : i32) -> i32)({\n  Counter.twice(n)\n});\ncell :: (fn(n : i32) -> Rc(i32))({\n  Rc.new(n)\n});\nspin :: (fn(generic(T : Type), x : T) -> T)({\n  recur(x)\n});\nuse_spin :: (fn(n : i32) -> i32)({\n  spin(n)\n});\nshown :: (fn(comptime(name) : comptime_str, comptime(U) : Type, v : &U) -> usize)({\n  usize(1)\n});\nuse_shown :: (fn(n : i32) -> usize)({\n  shown(\"a\", i32, &n)\n});\nflip :: (fn(n : u32) -> u32)({\n  ~n\n});\n";
 
@@ -141,22 +141,22 @@ test("yir build, calls: a method through a `Dyn`'s vtable, `&` and `&mut`, and a
   assert(run.bodies == usize(3), "a body of the program was not lowered");
   assert(same, "the dumps differ from tests/yir/dump/calls/dyns.yir");
 });
-test("yir build, calls: a read and a borrow through `Index`, on a list", {
+test("yir build, calls: a read and the two borrows through `Index` and `IndexMut`, on a list", {
   run := _lower("index", _INDEX, YirMode.All, io);
   same := _matches_golden("index", &run, io);
   clean := _no_fault(&run);
   assert(run.ok, "the program has a diagnostic");
   assert(clean, "a body was refused");
-  assert(run.bodies == usize(2), "a body of the program was not lowered");
+  assert(run.bodies == usize(3), "a body of the program was not lowered");
   assert(same, "the dumps differ from tests/yir/dump/calls/index.yir");
 });
-test("yir build, calls: a wrapper of a builtin operator, and arrays and lists read and stored by index", {
+test("yir build, calls: a wrapper of a builtin operator, an array's element, a cast by another name", {
   run := _lower("wrappers", _WRAPPERS, YirMode.All, io);
   same := _matches_golden("wrappers", &run, io);
   clean := _no_fault(&run);
   assert(run.ok, "the program has a diagnostic");
   assert(clean, "a body was refused");
-  assert(run.bodies == usize(5), "a body of the program was not lowered");
+  assert(run.bodies == usize(4), "a body of the program was not lowered");
   assert(same, "the dumps differ from tests/yir/dump/calls/wrappers.yir");
 });
 test("yir build, calls: a compile-time string, a `::` constant and a number at `&T` slots", {
@@ -165,7 +165,7 @@ test("yir build, calls: a compile-time string, a `::` constant and a number at `
   clean := _no_fault(&run);
   assert(run.ok, "the program has a diagnostic");
   assert(clean, "a body was refused");
-  assert(run.bodies == usize(11), "a body of the program was not lowered");
+  assert(run.bodies == usize(10), "a body of the program was not lowered");
   assert(same, "the dumps differ from tests/yir/dump/calls/constants.yir");
 });
 test("yir build, calls: a generic callee names its type arguments, a static method, a method of a std generic with a default", {
