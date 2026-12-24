@@ -98,6 +98,8 @@ pragma(Pragma.AllowUnsafe);
 { AnyError } :: import("std/error");
 { reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
+{ clause_predicates } :: import("../clause-message.yo");
+{ bind_clause_name, single1 } :: import("../builtins/contracts.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { Token, TokenKind, empty_token_text, TokenData } :: import("../../token.yo");
@@ -4698,17 +4700,7 @@ evaluate_function_parameters :: (
         );
       });
       seen_requires = true;
-      (cri : usize) = usize(0);
-      while(cri < c_args.len(), {
-        match(
-          c_args.get(cri).cloned(),
-          .Some(p) => {
-            requires_exprs.push(p);
-          },
-          .None => ()
-        );
-        cri = (cri + usize(1));
-      });
+      requires_exprs = c_args;
       continue;
     });
     if(ast_expr_is_fn_call_of(&c_expr, BF_ENSURES, Option(usize).None), {
@@ -4742,17 +4734,7 @@ evaluate_function_parameters :: (
         );
       });
       seen_ensures = true;
-      (cei : usize) = usize(0);
-      while(cei < e_args.len(), {
-        match(
-          e_args.get(cei).cloned(),
-          .Some(p) => {
-            ensures_exprs.push(p);
-          },
-          .None => ()
-        );
-        cei = (cei + usize(1));
-      });
+      ensures_exprs = e_args;
       continue;
     });
     if(ast_expr_is_fn_call_of(&c_expr, BF_DECREASES, Option(usize).None), {
@@ -5268,6 +5250,17 @@ evaluate_function_parameters :: (
       _retry_errors := try(parse_where_clause_constraints(&one_failed, env_mut, ctx, false));
     });
   });
+  // The parameters are known now, so the messages among the clauses are too.
+  requires_exprs = try(clause_predicates(&requires_exprs, BF_REQUIRES, &_clause_env(env_mut, &params, &requires_exprs), ctx));
+  ensures_exprs = try(clause_predicates(&ensures_exprs, BF_ENSURES, &_clause_env(env_mut, &params, &ensures_exprs), ctx));
+  match(
+    &decreases_expr,
+    .Some(m) => {
+      measures := if(ast_expr_is_fn_call_of(m, BF_DECREASES, Option(usize).None), _fn_call_args(m), single1(m));
+      _ := try(clause_predicates(&measures, BF_DECREASES, &_clause_env(env_mut, &params, &measures), ctx));
+    },
+    .None => ()
+  );
   .Ok(
     FuncParamsResult(
       params,
@@ -5286,6 +5279,19 @@ evaluate_function_parameters :: (
       )
     )
   )
+});
+/// The environment the clause arguments `args` of a signature are read in: `env`
+/// with the parameters `params` bound as a clause sees them. One argument is
+/// a condition, whose type nothing asks for here: `env` itself.
+_clause_env :: (fn(env : &Environment, params : &ArrayList(FuncParam), args : &ArrayList(AstExpr), ensures((args.len() < usize(2)) || (r.frames_len() == (env.frames_len() + usize(1))))) -> (r : Environment))({
+  if(args.len() < usize(2), {
+    return(Rc.clone(env));
+  });
+  out := snapshot_env(env);
+  out.push_frame(false);
+  tok := ast_expr_token(&args(usize(0)));
+  for(params, p => bind_clause_name(&out, &p.label, &t_slot_pointee(&p.ty), &p.ty, &tok));
+  out
 });
 // Helper to get a param expr for error reporting
 param_exprs_for_error :: (fn(arg_list : &ArrayList(AstExpr), idx : usize) -> Option(AstExpr))(
