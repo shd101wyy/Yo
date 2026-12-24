@@ -24,6 +24,7 @@
 { CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
 { generate_comptime_value, comptime_value_static_address } :: import("./comptime-value.yo");
 { generate_deferred_drop_expressions, _looks_like_minted_temp } :: import("./drop-dup.yo");
+{ check_opaque_result_record } :: import("../utils/record-check.yo");
 { expr_contains_await, expr_contains_yield } :: import("../../expr-traversal.yo");
 { TokenKind } :: import("../../token.yo");
 { generate_yo_inline_function_call } :: import("./inline-fns.yo");
@@ -3597,33 +3598,33 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 .Some(ot_ovr0) => {
                   c_type = ot_ovr0;
                 },
-                .None => match(
-                  _async_override_return_type(
-                    &function_type,
-                    match(fv, Rc(.FuncVal(__ofnb, _)) => Option(AstExpr).Some(Rc.clone(__ofnb.*.body)), _ => Option(AstExpr).None),
-                    &mut context.base
-                  ),
-                  .Some(ot_ovr) => {
-                    c_type = ot_ovr;
-                  },
-                  // A result the site holds as an UNRESOLVED SomeT spells the
-                  // erasure `void*`, while the callee's prototype returns the
-                  // opaque `Impl(...)`'s hidden type by value: a function's
-                  // call of ITSELF, typed while its own body (the thing that
-                  // resolves the `Impl`) is evaluated
-                  // (issues/fixed/2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c.md).
-                  // The callee's emitted spelling is the C truth
-                  // (`emitted_return_type_string`).
-                  .None => if(is_some_type(&result_type) && is_some_type(&resolution_chain_end(&result_type)), {
-                    match(
-                      emitted_return_type_string(&fid, &mut context.base),
-                      .Some(ot_emitted) => if(!ot_emitted.is_empty(), {
-                        c_type = ot_emitted;
-                      }),
-                      .None => ()
-                    );
-                  })
-                )
+                .None => {
+                  ot_body := match(fv, Rc(.FuncVal(__ofnb, _)) => Option(AstExpr).Some(Rc.clone(__ofnb.*.body)), _ => Option(AstExpr).None);
+                  match(
+                    _async_override_return_type(&function_type, &ot_body, &mut context.base),
+                    .Some(ot_ovr) => {
+                      check_opaque_result_record(&fid, &function_type, &ot_body, &Option(String).Some(ot_ovr.clone()), &mut context.base);
+                      c_type = ot_ovr;
+                    },
+                    // A result the site holds as an UNRESOLVED SomeT spells the
+                    // erasure `void*`, while the callee's prototype returns the
+                    // opaque `Impl(...)`'s hidden type by value: a function's
+                    // call of ITSELF, typed while its own body (the thing that
+                    // resolves the `Impl`) is evaluated
+                    // (issues/fixed/2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c.md).
+                    // The callee's emitted spelling is the C truth
+                    // (`emitted_return_type_string`).
+                    .None => if(is_some_type(&result_type) && is_some_type(&resolution_chain_end(&result_type)), {
+                      match(
+                        emitted_return_type_string(&fid, &mut context.base),
+                        .Some(ot_emitted) => if(!ot_emitted.is_empty(), {
+                          c_type = ot_emitted;
+                        }),
+                        .None => ()
+                      );
+                    })
+                  );
+                }
               );
               already := match(&context.declared_temp_vars, .Some(s) => s.contains(tv.clone()), .None => false);
               if(!already, {
