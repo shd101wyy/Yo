@@ -1,0 +1,133 @@
+//! The pass's half of a body's `[loan-facts]` line
+//! (plans/backlog/LOAN_FACTS_PASS.md §8.1; `src/evaluator/loans/report.yo`).
+//!
+//! No program is lowered here: each body is built through the constructors
+//! of `src/yir/body.yo`, and `judge` runs the derivation and the solver over
+//! it, as the hook does under `YO_BORROW_FACTS`.
+//!
+//! ```yo ignore
+//! two :: (fn() -> unit)({
+//!   mut(x) := usize(0);
+//!   p := &mut x;
+//!   q := &mut x;   // E0911: `p` is read below
+//!   read(p.*);
+//! });
+//! ```
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
+{ t_reference } :: import("../../src/types/definitions.yo");
+{ t_usize, t_unit, t_some_t } :: import("../../src/types/creators.yo");
+{ Body, BodyKey, BodyKind, BodyBuilder, LocalKind, Step, Operand, Rvalue, Stmt, prov } :: import("../../src/yir/body.yo");
+{ OriginParamsFn } :: import("../../src/evaluator/loans/relate.yo");
+{ Rule, Switches, Code, Entry } :: import("../../src/evaluator/loans/solve.yo");
+{ Judgement, PassHalf, judge, pass_half, switches_without } :: import("../../src/evaluator/loans/report.yo");
+/// The token at `row`:`column` (both from 1) of `t.yo`.
+_tok :: (fn(row : u32, column : u32) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : empty_token_text(),
+      row : (row - u32(1)),
+      column : (column - u32(1)),
+      character : u32(0),
+      module_path : Rc.new(String.from("t.yo")),
+      input : empty_token_text()
+    )
+  )
+);
+/// How `two` is built.
+Shape :: enum(
+  /// As the head of this file has it: the second `&mut x` conflicts.
+  Conflict,
+  /// Without the read of `p`: accepted.
+  Accepted,
+  /// Accepted, with a read after the `return`.
+  DeadCode,
+  /// A local whose type is a type variable.
+  OpenType,
+  /// The first statement is an `opaque` rvalue.
+  NotLowered
+);
+derive(Shape, Copy, Clone, Eq(Shape));
+_two :: (fn(shape : Shape) -> Body)({
+  usize_mut := t_reference(&t_usize(), true);
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(1), at : _tok(u32(1), u32(1)), instance : String.from("")), String.from("two"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(18)));
+  x := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("x")), &_tok(u32(2), u32(7)));
+  p := b.add_local(LocalKind.Named, &usize_mut, .Some(String.from("p")), &_tok(u32(3), u32(3)));
+  q := b.add_local(LocalKind.Named, &usize_mut, .Some(String.from("q")), &_tok(u32(4), u32(3)));
+  if(shape == Shape.OpenType, {
+    _open := b.add_local(LocalKind.Named, &t_some_t(&String.from("T"), usize(0)), .Some(String.from("t")), &_tok(u32(2), u32(3)));
+  });
+  zero := b.add_const(usize(20), &t_usize(), String.from("0"));
+  x_place := b.place_of(x);
+  p_place := b.place_of(p);
+  q_place := b.place_of(q);
+  p_target := b.project(p_place, Step.DerefRef(is_mut : true));
+  no_operands := b.operand_list(&ArrayList(Operand).new());
+  b.assign(
+    x_place,
+    cond(
+      (shape == Shape.NotLowered) => Rvalue.Opaque(node : usize(10), ty : t_usize(), operands : no_operands),
+      true => Rvalue.Use(operand : Operand.Const(id : zero))
+    ),
+    prov(usize(10), &_tok(u32(2), u32(3)))
+  );
+  b.assign(p_place, Rvalue.Ref(is_mut : true, place : x_place, activation : .None), prov(usize(11), &_tok(u32(3), u32(8))));
+  b.assign(q_place, Rvalue.Ref(is_mut : true, place : x_place, activation : .None), prov(usize(12), &_tok(u32(4), u32(8))));
+  if(shape == Shape.Conflict, {
+    b.push(Stmt.Read(place : p_target), prov(usize(13), &_tok(u32(5), u32(3))));
+  });
+  b.push(Stmt.StorageDead(local : q), prov(usize(14), &_tok(u32(6), u32(1))));
+  b.push(Stmt.StorageDead(local : p), prov(usize(14), &_tok(u32(6), u32(1))));
+  b.push(Stmt.StorageDead(local : x), prov(usize(14), &_tok(u32(6), u32(1))));
+  b.push(Stmt.Return, prov(usize(14), &_tok(u32(6), u32(1))));
+  if(shape == Shape.DeadCode, {
+    b.push(Stmt.Read(place : x_place), prov(usize(15), &_tok(u32(9), u32(3))));
+    b.push(Stmt.Return, prov(usize(15), &_tok(u32(9), u32(3))));
+  });
+  b.finish()
+});
+_half :: (fn(shape : Shape, switches : Switches) -> PassHalf)({
+  body := _two(shape);
+  pass_half(&judge(&body, Option(OriginParamsFn).None, switches))
+});
+_is :: (fn(half : &PassHalf, text : &(str, static), rejects : bool, what : &(str, static)) -> unit)({
+  if(half.text != text, {
+    println(&half.text);
+  });
+  assert(half.text == text, what);
+  assert(half.rejects == rejects, what);
+});
+test("loans report: an accepted body is `pass=ACCEPT`, and a rejected one lists its entries with their rule", {
+  _is(&_half(Shape.Accepted, Switches.all()), "pass=ACCEPT", false, "a body with no conflict");
+  _is(&_half(Shape.Conflict, Switches.all()), "pass=E0911@t.yo:4:8:C1", true, "a second `&mut` while the first is read later");
+});
+test("loans report: an ablation run names its rules, and a name that is no rule is an error", {
+  off := match(switches_without(&String.from("C1, rule-3")), .Ok(s) => s, .Err(_) => Switches.all());
+  assert(!off.has(Rule.C1) && !off.has(Rule.Rule3) && off.has(Rule.C2), "`C1, rule-3` switches off those two rules alone");
+  _is(&_half(Shape.Conflict, off), "pass=ACCEPT", false, "the conflict with C1 off");
+  assert(match(switches_without(&String.new()), .Ok(s) => (s == Switches.all()), .Err(_) => false), "no name: every rule on");
+  assert(switches_without(&String.from("C1,c9")).is_err(), "`c9` is no rule");
+});
+test("loans report: the lines no path reaches are listed, since the solver did not judge them", {
+  _is(&_half(Shape.DeadCode, Switches.all()), "pass=ACCEPT unreached=t.yo:9", false, "a read after the return");
+});
+test("loans report: a body the pass cannot judge says why in one word, and keeps the whole reason", {
+  open := _half(Shape.OpenType, Switches.all());
+  _is(&open, "pass=skip:open", false, "a body with a type variable");
+  assert(open.detail.is_none(), "an open body needs no further reason");
+  opaque := _half(Shape.NotLowered, Switches.all());
+  _is(&opaque, "pass=skip:facts:unlowered", false, "a body with an opaque rvalue");
+  assert(opaque.detail.is_some(), "a body with no facts keeps the derivation's reason");
+});
+test("loans report: an N1 entry after the first is marked as a possible repeat", {
+  mut(entries) := ArrayList(Entry).new();
+  entries.push(Entry(code : Code.E0923, token : _tok(u32(3), u32(5)), rule : Rule.N1, stmt : u32(2)));
+  entries.push(Entry(code : Code.E0911, token : _tok(u32(4), u32(5)), rule : Rule.C1, stmt : u32(3)));
+  entries.push(Entry(code : Code.E0923, token : _tok(u32(7), u32(5)), rule : Rule.N1, stmt : u32(6)));
+  half := pass_half(&Judgement.Judged(entries : entries, unreached : ArrayList(String).new()));
+  _is(&half, "pass=E0923@t.yo:3:5:N1 pass-then=E0911@t.yo:4:5:C1 pass-then=E0923@t.yo:7:5:N1+", true, "three entries, the last a second N1");
+});

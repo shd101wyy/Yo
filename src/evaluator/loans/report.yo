@@ -1,0 +1,216 @@
+//! The pass's half of a body's `[loan-facts]` line
+//! (plans/backlog/LOAN_FACTS_PASS.md §8.1).
+//!
+//! Under `YO_BORROW_FACTS` the checker's rejections of a body are recorded
+//! (`rejections.yo`) and printed on one line with what the pass says of the
+//! same body:
+//!
+//! ```text
+//! [loan-facts] <key> instance=<i|-> checker=<code>@<token> then=<code>@<token> … <half> [skip=…]
+//! ```
+//!
+//! `judge` runs the pass over one built body: its graph, its facts
+//! (`derive.yo`) and the solver (`solve.yo`). `pass_half` writes `<half>`,
+//! the text from `pass=` on, which the hook hands to `loan_body_set_pass`:
+//!
+//! ```text
+//! pass=ACCEPT
+//! pass=<code>@<token>:<rule> pass-then=<code>@<token>:<rule> …
+//! pass=skip:<why>
+//! ```
+//!
+//! and after any of them ` unreached=<module>:<row>;…` when the body has
+//! statements that no path from its entry reaches. `<token>` is
+//! `token_position`'s text, which is the text the checker's entries have, so
+//! the two sides compare as text. The entries are in program order, one for
+//! a code on a line. `<rule>` is the solver's rule and is not compared.
+//!
+//! Two differences from the checker are known and are written into the half
+//! so that the comparison can tell them from a finding
+//! (`tests/origins/facts/README.md`):
+//!
+//! - A placeholder that N1 refused stays in the class it entered, so a later
+//!   flow out of that class is refused again. An N1 entry after the body's
+//!   first N1 entry is written `:N1+`.
+//! - The solver judges the statements a path reaches. The checker also
+//!   judges code after a `return` or a `panic`. `unreached=` lists the lines
+//!   the solver did not judge.
+//!
+//! This file reads `src/yir/` and this directory and nothing of the
+//! evaluator.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, Phase, token_position } :: import("../../yir/body.yo");
+{ build_graph } :: import("../../yir/graph.yo");
+{ OriginParamsFn } :: import("./relate.yo");
+{ DeriveFault, DeriveError, derive_error_text, derive_facts } :: import("./derive.yo");
+{ Rule, rule_name, all_rules, Switches, code_text, Entry, solve } :: import("./solve.yo");
+/// Why the pass has no verdict on a body.
+Skip :: enum(
+  /// A type of the body names an open type variable: a definition-time
+  /// trial. The pass judges the specializations.
+  Open,
+  /// The body is not in phase `built`: the facts are derived from what the
+  /// builder made.
+  NotBuilt,
+  /// The body has no facts (`derive_facts`).
+  Facts(why : DeriveError),
+  /// The facts are not the body's (`solve`): a fault of the pass.
+  Misfit(why : String)
+);
+derive(Skip, Clone);
+/// What the pass says of one body: its rejections in program order (none:
+/// it is accepted) and the lines of the statements no path reaches, or why
+/// it has no verdict.
+Judgement :: enum(
+  Judged(entries : ArrayList(Entry), unreached : ArrayList(String)),
+  Skipped(why : Skip)
+);
+derive(Judgement, Clone);
+/// The lines, `<module>:<row>`, of the statements of `body` that no path
+/// from its entry reaches: each once, in statement order.
+_unreached :: (fn(body : &Body, ensures(lines.len() <= body.stmts.len())) -> (lines : ArrayList(String)))({
+  mut(lines) := ArrayList(String).new();
+  if(body.stmts.is_empty(), {
+    return(lines);
+  });
+  graph := build_graph(body);
+  (mut(s) : usize) = usize(0);
+  while((s < body.stmts.len()) && (s < body.provenance.len()), s = (s + usize(1)), {
+    if(!graph.reachable.get(s), {
+      line := _line_of(&token_position(&body.provenance(s).token));
+      if(!lines.contains(&line), {
+        lines.push(line);
+      });
+    });
+  });
+  lines
+});
+/// `<module>:<row>` of the position `<module>:<row>:<column>`.
+_line_of :: (fn(position : &String, ensures(line.len() <= position.len())) -> (line : String))(
+  match(position.rfind(":"), .Some(colon) => position.substring(usize(0), colon), .None => position.clone())
+);
+/// Run the pass over `body` with `switches`: every rule on in a normal
+/// run, one rule off in an ablation run (§8.3).
+judge :: (
+  fn(body : &Body, origin_params : Option(OriginParamsFn), switches : Switches, ensures(match(&j, .Judged(entries, _) => (entries.is_empty() || (body.stmts.len() > usize(0))), .Skipped(_) => true))) -> (j : Judgement)
+)({
+  if(!body.closed, {
+    return(.Skipped(why : Skip.Open));
+  });
+  if(body.phase != Phase.Built, {
+    return(.Skipped(why : Skip.NotBuilt));
+  });
+  facts := match(
+    derive_facts(body, origin_params),
+    .Ok(found) => found,
+    .Err(e) => {
+      return(.Skipped(why : Skip.Facts(why : e)));
+    }
+  );
+  graph := build_graph(body);
+  match(
+    solve(body, &graph, &facts, switches),
+    .Ok(verdict) => .Judged(entries : verdict.entries, unreached : _unreached(body)),
+    .Err(why) => .Skipped(why : Skip.Misfit(why : why))
+  )
+});
+/// A fault of the derivation as one word of the line.
+_fault_word :: (fn(fault : &DeriveFault) -> &(str, static))(
+  match(
+    fault,
+    .Rows(_) => "rows",
+    .Shape(_) => "shape",
+    .Unlowered => "unlowered",
+    .NoStep(_) => "no-step",
+    .RawCapture => "raw-capture",
+    .HiddenBorrow => "hidden-borrow",
+    .OperandCount(_, _) => "operand-count",
+    .NoTypeFor(_) => "no-type-for",
+    .NoSignature => "no-signature",
+    .UnknownOrigin(_) => "unknown-origin",
+    .UnnamedYield => "unnamed-yield"
+  )
+);
+/// The pass's half of a line. `rejects`: the pass has an entry, so the line
+/// is printed even when the checker recorded nothing. `detail`: the whole
+/// reason of a skip, which does not fit a word of the line.
+PassHalf :: struct(text : String, rejects : bool, detail : Option(String));
+derive(PassHalf, Clone);
+/// Write the half of `j`.
+pass_half :: (fn(j : &Judgement, ensures(half.text.starts_with("pass=") && (!half.rejects || half.detail.is_none()))) -> (half : PassHalf))(
+  match(
+    j,
+    .Judged(entries, unreached) => {
+      mut(text) := String.from("pass=");
+      if(entries.is_empty(), {
+        text.push_str("ACCEPT");
+      });
+      (mut(n1_seen) : bool) = false;
+      (mut(i) : usize) = usize(0);
+      while(i < entries.len(), i = (i + usize(1)), {
+        entry := entries.index(i);
+        if(i > usize(0), {
+          text.push_str(" pass-then=");
+        });
+        text.push_str(code_text(entry.code));
+        text.push_str("@");
+        text.push_str(token_position(&entry.token).as_str());
+        text.push_str(":");
+        text.push_str(rule_name(entry.rule));
+        if(entry.rule == Rule.N1, {
+          if(n1_seen, {
+            text.push_str("+");
+          });
+          n1_seen = true;
+        });
+      });
+      if(!unreached.is_empty(), {
+        text.push_str(" unreached=");
+        (mut(k) : usize) = usize(0);
+        while(k < unreached.len(), k = (k + usize(1)), {
+          if(k > usize(0), {
+            text.push_str(";");
+          });
+          text.push_str(unreached(k).as_str());
+        });
+      });
+      PassHalf(text : text, rejects : !entries.is_empty(), detail : .None)
+    },
+    .Skipped(why) => match(
+      why,
+      .Open => PassHalf(text : String.from("pass=skip:open"), rejects : false, detail : .None),
+      .NotBuilt => PassHalf(text : String.from("pass=skip:phase"), rejects : false, detail : .None),
+      .Facts(e) => PassHalf(text : `pass=skip:facts:${_fault_word(&e.why)}`, rejects : false, detail : .Some(derive_error_text(e))),
+      .Misfit(text) => PassHalf(text : String.from("pass=skip:misfit"), rejects : false, detail : .Some(text.clone()))
+    )
+  )
+);
+/// The switches of an ablation run: every rule on but those `names` lists,
+/// by the solver's names and separated by commas (`H3,rule-3`). A name that
+/// is no rule is an error, so a misspelled run is not a run with every rule
+/// on.
+switches_without :: (fn(names : &String, ensures(match(&r, .Ok(s) => (names.len() > usize(0)) || (s.off == u32(0)), .Err(why) => (why.len() > usize(0))))) -> (r : Result(Switches, String)))({
+  mut(switches) := Switches.all();
+  rules := all_rules();
+  parts := names.split(",").map(piece => piece.to_string()).collect(ArrayList(String));
+  (mut(i) : usize) = usize(0);
+  while(i < parts.len(), i = (i + usize(1)), {
+    name := parts(i).trim().to_string();
+    if(!name.is_empty(), {
+      (mut(found) : bool) = false;
+      (mut(k) : usize) = usize(0);
+      while(k < rules.len(), k = (k + usize(1)), {
+        if(name == String.from(rule_name(rules(k))), {
+          switches = switches.without(rules(k));
+          found = true;
+        });
+      });
+      if(!found, {
+        return(.Err(`no rule of the loans pass is named ${name}`));
+      });
+    });
+  });
+  .Ok(switches)
+});
+export(Skip, Judgement, PassHalf, judge, pass_half, switches_without);
