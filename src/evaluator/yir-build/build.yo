@@ -6,7 +6,11 @@
 //! **The knob.** `YO_YIR=loans|all|dump|dump:<name>|survey`, read once.
 //! `YO_BORROW_FACTS` implies `loans`. With neither set nothing here runs:
 //! the hook is one test of `yir_on()`. `survey` is `all` with every fault
-//! printed and its body counted "refused" instead of ending the process.
+//! printed and its body counted "refused" instead of ending the process,
+//! and with one line for each body that was not lowered and for each
+//! finding of rule V8. `dump` and `dump:<name>` go on past a fault too, so
+//! that a program's bodies can be read while another body is refused; a
+//! gate runs `all`, which ends at the first fault.
 //!
 //! **The dispatch** (`lower_node`) asks of a node, in this order, which is
 //! the order of `generate_func_call` (src/codegen/exprs/generation.yo):
@@ -50,7 +54,7 @@
 { validate, report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
 { YirKind, StmtForm, ConstForm, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, unlowered_at_take } :: import("./walk.yo");
 { lower_const, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind } :: import("./bindings.yo");
@@ -101,8 +105,14 @@ _dump_at_start :: (fn(ensures(dump.is_none() || debug_knob(`YO_YIR`).is_some()))
 (g_dump : Option(String)) = _dump_at_start();
 /// `YO_YIR=survey`: every body is lowered, and a fault is printed and its
 /// body counted "refused" instead of ending the process. It is how the
-/// ledger of a whole tree is read in one run; a gate runs `all`.
+/// ledger of a whole tree is read in one run: each body that was not
+/// lowered and each finding of rule V8 has a line of its own. A gate runs
+/// `all`.
 (g_survey : bool) = match(debug_knob(`YO_YIR`), .Some(v) => (v == "survey"), .None => false);
+/// Whether a fault is printed and the run goes on: under `survey`, and
+/// under `dump` and `dump:<name>`, whose reader wants the bodies of one
+/// program and not the first refused body of the prelude.
+(g_past_faults : bool) = match(debug_knob(`YO_YIR`), .Some(v) => ((v == "survey") || (v == "dump") || v.starts_with("dump:")), .None => false);
 /// Whether lowered bodies are kept for `yir_take_bodies`.
 (mut(g_keep) : bool) = false;
 (mut(g_registered) : bool) = false;
@@ -605,12 +615,13 @@ _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(
 /// rooted at `root`: one line that names the rule, the body's key, what was
 /// met and where. It ends the process, unless a test keeps bodies
 /// (`yir_keep_bodies`): then the line is kept for `yir_take_faults`. Under
-/// `YO_YIR=survey` it is printed and the run goes on.
-_fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep || g_survey)) -> unit)({
+/// `YO_YIR=survey` and `dump` it is printed and the run goes on
+/// (`g_past_faults`).
+_fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep || g_past_faults)) -> unit)({
   line := `[yir] fault ${rule}: body ${body_key(root)}: ${what} at ${at}`;
   if(!g_keep, {
     eprintln(&line);
-    if(!g_survey, {
+    if(!g_past_faults, {
       __yo_panic("the YIR builder met what the evaluator's records do not explain");
     });
     return(());
@@ -628,9 +639,10 @@ yir_take_faults :: (fn(ensures((g_faults_n == usize(0)) && (lines.len() == old(g
 _lines_clone :: (fn(lines : &ArrayList(String), ensures(copy.len() == lines.len())) -> (copy : ArrayList(String)))(lines.clone());
 /// Validate a built body (rules V1 to V7 and V9 to V11 of LOWERED_IR §7):
 /// each violation is a fault that names its rule and its statement. Then
-/// rule V8's report, counted by class (`V8 leak`, …) and not enforced yet.
+/// rule V8's report, counted by class (`V8 leak`, …) and not enforced yet;
+/// under `survey` each finding is printed with its body and its place.
 /// Returns whether the body broke no enforced rule.
-_validated :: (fn(body : &Body, root : &AstExpr, ensures(ok || g_keep || g_survey)) -> (ok : bool))({
+_validated :: (fn(body : &Body, root : &AstExpr, ensures(ok || g_keep || g_past_faults)) -> (ok : bool))({
   violations := validate(body, Phase.Built);
   (mut(i) : usize) = usize(0);
   while(i < violations.len(), i = (i + usize(1)), {
@@ -644,6 +656,10 @@ _validated :: (fn(body : &Body, root : &AstExpr, ensures(ok || g_keep || g_surve
   (mut(k) : usize) = usize(0);
   while(k < findings.len(), k = (k + usize(1)), {
     _count(`V8 ${findings(k).class}`);
+    if(g_survey, {
+      where := match(findings(k).stmt, .Some(st) => `s${st}`, .None => match(findings(k).local, .Some(l) => `_${l}`, .None => String.from("the body")));
+      eprintln(`[yir] V8 ${findings(k).class}: body ${body_key(root)}: ${findings(k).message} at ${where}`);
+    });
   });
   true
 });
@@ -667,7 +683,9 @@ _holds_opaque :: (fn(body : &Body, ensures(!holds || (body.stmts.len() > usize(0
 });
 /// Lower the body `spec` describes, validate it and count it; then the
 /// literal bodies its walk reached, each as a body of its own.
-_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_counted >= old(g_counted))) -> unit)(
+_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_counted >= old(g_counted))) -> unit)({
+  // No position of an earlier body's stop is read as this one's.
+  _stale := unlowered_at_take();
   match(
     _build(spec, infos),
     .Ok(built) => {
@@ -709,14 +727,20 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
     },
     .Err(stop) => match(
       stop,
-      .Unlowered(head) => _count(`unlowered: ${head}`),
+      .Unlowered(head) => {
+        met := unlowered_at_take();
+        if(g_survey, {
+          eprintln(`[yir] unlowered ${head}: body ${body_key(&spec.root)} at ${match(met, .Some(at) => at, .None => String.from("(no position)"))}`);
+        });
+        _count(`unlowered: ${head}`);
+      },
       .Fault(rule, what, at) => {
         _fault(&rule, &spec.root, &what, &token_position(&at));
         _count(String.from("refused"));
       }
     )
-  )
-);
+  );
+});
 /// The dotted names under which the node `target` is written inside `e`,
 /// after `prefix`: the name a `::`, `:=` or `name : value` gives what it
 /// binds, and the type an `impl(T, …)` is for. `.None` when `target` is not

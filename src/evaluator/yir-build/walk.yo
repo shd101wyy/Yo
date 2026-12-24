@@ -64,6 +64,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
 { Token } :: import("../../token.yo");
 { AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_transparent_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
@@ -413,9 +414,10 @@ impl(
     )
   ),
   /// The stop of a form no family lowers yet, named by `node`'s head.
-  unlowered : (fn(self : &Self, node : &AstExpr, ensures(match(&stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (stop : Stop))(
+  unlowered : (fn(self : &Self, node : &AstExpr, ensures(match(&stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (stop : Stop))({
+    _note_unlowered(token_position(&ast_expr_token(node)));
     Stop.Unlowered(head : head_of(node))
-  ),
+  }),
   /// The stop of a walk that met what the records do not explain. `rule`
   /// is a short stable name (`no-record`, `no-local`, `place-type`,
   /// `move-copy`, a validator rule), `what` the sentence for the reader.
@@ -1513,6 +1515,27 @@ impl(
 // ---------------------------------------------------------------------------
 // The four ways to lower a node
 // ---------------------------------------------------------------------------
+/// Where the last stop of `Lower.unlowered` was made, for the survey's
+/// listing (`unlowered_at_take`): at most one position.
+(g_unlowered_at : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+(mut(g_unlowered_n) : usize) = usize(0);
+_note_unlowered :: (fn(at : String, ensures(g_unlowered_n == usize(1))) -> unit)({
+  g_unlowered_at.with_mut({ at }(spots) => {
+    spots.clear();
+    spots.push(at.clone());
+  });
+  g_unlowered_n = usize(1);
+});
+_first_spot :: (fn(spots : &ArrayList(String), ensures(found.is_some() == (spots.len() > usize(0)))) -> (found : Option(String)))(spots.get(usize(0)).cloned());
+/// The position of the node the last `Lower.unlowered` stop names, taken:
+/// the next call answers `.None` until another stop is made. A family that
+/// builds its `Stop.Unlowered` itself leaves none.
+unlowered_at_take :: (fn(ensures(g_unlowered_n == usize(0))) -> (at : Option(String)))({
+  at := g_unlowered_at.with(_first_spot);
+  g_unlowered_at.with_mut(spots => spots.clear());
+  g_unlowered_n = usize(0);
+  at
+});
 (mut(g_lower) : Option(LowerFn)) = Option(LowerFn).None;
 (mut(g_build) : Option(BuildFn)) = Option(BuildFn).None;
 /// Register the dispatch (`build.yo`'s `lower_node`). Called once, before
@@ -1725,6 +1748,6 @@ build :: (
 )(
   match(g_build, .Some(f) => f(spec, infos), .None => __yo_panic("build called before set_build_fn"))
 );
-export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, future_start_due);
+export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, future_start_due, unlowered_at_take);
 export(set_lower_fn, set_build_fn, lower, lower_value, lower_place, lower_into, lower_effect, build);
 export(lowers_to_no_statement, lower_operand_before, lower_operands);
