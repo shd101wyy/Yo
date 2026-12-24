@@ -1,0 +1,17 @@
+// expect: E0911
+// A RIGHT program, refused: the closure gives out what `h.b` holds, but what a function value gives out counts as a lend
+// of every argument (issues/2026-12-24-what-a-function-value-gives-out-at-a-type-parameter-counts-as-a-lend-of-every-argument.md).
+// When the slot is checked as its definition writes it, this becomes `accept`. Until then: `keep = .Some(h.b)`.
+{ assert } :: import("std/assert");
+Pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));
+apply :: (fn(generic(T : Type), t : &Pair(i32, T), f : Impl(Fn(x : &Pair(i32, T)) -> Option(T))) -> Option(T))(f(t));
+main :: (fn() -> unit)({
+  n := i32(1);
+  mut(keep) := Option(&i32).None;
+  {
+    h := Pair(i32, &i32)(a : i32(2), b : &n);
+    keep = apply(&h, x => .Some(x.b));
+  };
+  assert(match(keep, .Some(r) => r.*, .None => i32(0)) == i32(1), "value");
+});
+export(main);

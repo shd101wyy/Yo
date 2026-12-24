@@ -1,0 +1,17 @@
+// expect: E0923
+// Inside the body too: `f(t)` may point into `t`, so it may not be stored at `out : &mut Option(T)`.
+{ assert } :: import("std/assert");
+Pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));
+apply :: (fn(generic(T : Type), out : &mut Option(T), t : &Pair(i32, T), f : Impl(Fn(x : &Pair(i32, T)) -> Option(T))) -> unit)({
+  out.* = f(t);
+});
+main :: (fn() -> unit)({
+  n := i32(1);
+  mut(keep) := Option(&i32).None;
+  {
+    h := Pair(i32, &i32)(a : i32(2), b : &n);
+    apply(&mut keep, &h, x => .Some(&x.a));
+  };
+  assert(match(keep, .Some(r) => r.*, .None => i32(0)) == i32(2), "value");
+});
+export(main);

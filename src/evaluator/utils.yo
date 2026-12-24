@@ -10077,6 +10077,35 @@ local_borrow_info_of :: (fn(name : &String, decl : &Token) -> Option(LocalBorrow
   });
   Option(LocalBorrowInfo).None
 });
+/// `local_borrow_info_of`, without the records whose every place is a held
+/// origin (`is_held_origin_root`).
+_lb_info_over_a_place :: (
+  fn(name : &String, decl : &Token, ensures(match(&r, .Some(info) => (info.name == name.*), .None => true))) -> (r : Option(LocalBorrowInfo))
+)({
+  (i : usize) = g_local_borrows.with(_c_len_5);
+  while(i > usize(0), {
+    i = (i - usize(1));
+    match(
+      g_local_borrows.with(xs => xs.get(i).cloned()),
+      .Some(info) => if(_lb_same_decl(info.name.clone(), &info.decl, name.clone(), decl) && ((info.places.len() == usize(0)) || !_all_held_origins(&info.places)), {
+        return(Option(LocalBorrowInfo).Some(info));
+      }),
+      .None => ()
+    );
+  });
+  Option(LocalBorrowInfo).None
+});
+_all_held_origins :: (
+  fn(places : &ArrayList(LocalBorrowPlace), ensures(r || (places.len() > usize(0)))) -> (r : bool)
+)({
+  (i : usize) = usize(0);
+  while(i < places.len(), i = (i + usize(1)), {
+    if(!is_held_origin_root(&places(i).root_name), {
+      return(false);
+    });
+  });
+  true
+});
 /// A value for the unreachable arm after a throw.
 local_borrow_info_placeholder :: (fn(name : &String, tok : &Token) -> LocalBorrowInfo)(
   LocalBorrowInfo(
@@ -10461,10 +10490,11 @@ local_borrow_root_is_shared_reference :: (fn(place : &LocalBorrowPlace, env : &E
 /// the holder, which its own `mut(...)` governs
 /// (issues/fixed/2026-11-05-a-mut-holder-of-a-shared-lend-is-read-only.md).
 /// `root_read_only` is `local_borrow_root_is_shared_reference` of `place`,
-/// taken where the write is found.
+/// taken where the write is found. A record of held origins alone (`mut(q) := e`
+/// with `e : E`, at `E := &T`) borrows no place, so `q = e` is no write through it.
 local_borrow_require_writable :: (fn(place : &LocalBorrowPlace, root_read_only : bool, what : &String, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))(
   match(
-    local_borrow_info_of(place.root_name.clone(), &place.root_decl),
+    _lb_info_over_a_place(&place.root_name, &place.root_decl),
     .Some(info) => {
       if(root_read_only, {
         entries := ArrayList(TokenAndError).new();
