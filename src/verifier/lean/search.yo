@@ -1,7 +1,7 @@
 //! The search for a proof: it decides comparisons and truth variables one at a
 //! time, evaluates the premises and the goal, and gives the rest to `simplex.yo`.
 //! A wrap is an integer unknown, the quotient, so a sum that wraps is a linear
-//! equation; an unknown that comes out as a fraction is cut in two.
+//! equation; a sum of unknowns that comes out as a fraction is cut in two.
 //!
 //! What it finds is a `Cert`, the certificate that `Yo.Lia.check` of
 //! `scripts/lean-slice/Yo/Lia.lean` reads. The forms built here must be the ones
@@ -13,7 +13,7 @@
 { BigNat } :: import("std/big-nat");
 { replace } :: import("std/mem");
 { Z, Q } :: import("./num.yo");
-{ Mono, Lin, Part, Answer, Simplex } :: import("./simplex.yo");
+{ Mono, Lin, Part, Answer, Fraction, Simplex } :: import("./simplex.yo");
 {
   Graph,
   Node,
@@ -490,7 +490,7 @@ impl(
     );
     match(
       self._lp.fraction(),
-      .Some(atom) => self._cut(atom),
+      .Some(f) => self._cut(&f),
       .None => {
         self.why = `no refutation`;
         .None
@@ -535,15 +535,17 @@ impl(
     self._next_case = (self._next_case + u32(1));
     self._next_case - u32(1)
   }),
-  /// `atom` is above its value, or below it.
-  _cut : (fn(self : &mut Self, atom : u32, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+  /// The sum `f` is above its value, or below it.
+  _cut : (fn(self : &mut Self, f : &Fraction, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
     id := self._case_id();
-    low := match(self._lp.value_of(atom), .Some(v) => v.floor(), .None => Z.zero());
-    // `atom - low - 1 >= 0`, or `low - atom >= 0`.
+    low := f.at.floor();
+    // `f - low - 1 >= 0`, or `low - f >= 0`.
     mut(above) := _lin(low.negate().add(&_z(i64(-1))));
-    _with(&mut above, _z(i64(1)), atom);
     mut(below) := _lin(low);
-    _with(&mut below, _z(i64(-1)), atom);
+    for(&f.terms, t => {
+      _with(&mut above, t.k.clone(), t.atom);
+      _with(&mut below, t.k.negate(), t.atom);
+    });
     match(
       self._join(id, &above, &below),
       .None => .None,

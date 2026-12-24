@@ -36,6 +36,10 @@ Answer :: enum(
   /// The step limit was reached.
   Limit
 );
+/// A sum of atoms, and its value, which is no integer.
+Fraction :: struct(terms : ArrayList(Mono), at : Q);
+derive(Fraction, Clone);
+_Step :: struct(y : Q, by : ArrayList(Q));
 Simplex :: struct(
   /// The value of each variable.
   value : ArrayList(Q),
@@ -43,6 +47,8 @@ Simplex :: struct(
   /// sum of atoms).
   _of_atom : HashMap(u32, u32),
   atoms : ArrayList(u32),
+  /// What each variable is a sum of.
+  _terms : ArrayList(ArrayList(Mono)),
   _sums : HashMap(String, u32),
   _low : ArrayList(Option(_Bound)),
   _high : ArrayList(Option(_Bound)),
@@ -81,6 +87,44 @@ _plus :: (fn(x : &_Row, k : &Q, y : &_Row, ensures(r.basic == x.basic)) -> (r : 
   });
   _Row(basic : x.basic, vars : vars, coefs : coefs)
 });
+/// Clears the entries of row `i` in the columns after `r`, by steps that keep the
+/// integer sums of the columns, and answers whether column `r` has an entry there.
+_reduce :: (fn(cols : &mut ArrayList(ArrayList(Z)), i : usize, r : usize, ensures(cols.len() == old(cols.len()))) -> (some : bool))({
+  while(true, {
+    // The smallest entry.
+    (mut(at) : usize) = cols.len();
+    (mut(more) : bool) = false;
+    (mut(j) : usize) = r;
+    while(j < cols.len(), j = (j + usize(1)), {
+      if(!cols(j)(i).is_zero(), {
+        if(at < cols.len(), {
+          more = true;
+        });
+        if((at == cols.len()) || (cols(j)(i).mag < cols(at)(i).mag), {
+          at = j;
+        });
+      });
+    });
+    if(at == cols.len(), {
+      return(false);
+    });
+    if(!more, {
+      cols.swap(at, r);
+      return(true);
+    });
+    j = r;
+    while(j < cols.len(), j = (j + usize(1)), {
+      if((j != at) && !cols(j)(i).is_zero(), {
+        q := Q.int(cols(j)(i).clone()).mul(&Q.int(cols(at)(i).clone()).invert()).floor().negate();
+        for(cols(at).indices(), k => {
+          next := cols(j)(k).add(&q.mul(&cols(at)(k)));
+          cols(j)(k) = next;
+        });
+      });
+    });
+  });
+  false
+});
 /// The factor of `v` in `r0`, or 0.
 _coef :: (fn(r0 : &_Row, v : u32, ensures(r.is_zero() || r0.vars.contains(&v))) -> (r : Q))(
   match(r0.vars.index_of(&v), .Some(i) => r0.coefs(i).clone(), .None => Q.zero())
@@ -92,6 +136,7 @@ impl(
       value : ArrayList(Q).new(),
       _of_atom : HashMap(u32, u32).new(),
       atoms : ArrayList(u32).new(),
+      _terms : ArrayList(ArrayList(Mono)).new(),
       _sums : HashMap(String, u32).new(),
       _low : ArrayList(Option(_Bound)).new(),
       _high : ArrayList(Option(_Bound)).new(),
@@ -102,9 +147,10 @@ impl(
       max_pivots : max_pivots
     )
   ),
-  _variable : (fn(self : &mut Self, atom : u32, value : Q, ensures(usize(r) == (self.value.len() - usize(1)))) -> (r : u32))({
+  _variable : (fn(self : &mut Self, atom : u32, terms : ArrayList(Mono), value : Q, ensures(usize(r) == (self.value.len() - usize(1)))) -> (r : u32))({
     self.value.push(value);
     self.atoms.push(atom);
+    self._terms.push(terms);
     self._low.push(.None);
     self._high.push(.None);
     self._row_of.push(_NONE);
@@ -116,7 +162,9 @@ impl(
       known,
       .Some(v) => v,
       .None => {
-        v := self._variable(atom, Q.zero());
+        mut(one) := ArrayList(Mono).new();
+        one.push(Mono(atom : atom, k : Z.of(i64(1))));
+        v := self._variable(atom, one, Q.zero());
         _ := self._of_atom.insert(atom, v);
         v
       }
@@ -153,7 +201,7 @@ impl(
         row = _plus(&row, &k, &self._rows(usize(j)));
       });
     });
-    s := self._variable(_NONE, at);
+    s := self._variable(_NONE, terms.clone(), at);
     row.basic = s;
     self._row_of(usize(s)) = u32(self._rows.len());
     self._rows.push(row);
@@ -253,14 +301,122 @@ impl(
   value_of : (fn(self : &Self, atom : u32, ensures(r.is_none() || self._of_atom.contains_key(&atom))) -> (r : Option(Q)))(
     match(self._of_atom.get(&atom), .Some(v) => .Some(self.value(usize(v.*)).clone()), .None => .None)
   ),
-  /// The first atom whose value is no integer.
-  fraction : (fn(self : &Self, ensures(match(&r, .Some(a) => self._of_atom.contains_key(a), .None => true))) -> (r : Option(u32)))({
+  /// Whether every atom has an integer for its value.
+  is_int : (fn(self : &Self, ensures(r || !self.value.is_empty())) -> (r : bool))({
     for(self.atoms.indices(), i => {
       if((self.atoms(i) != _NONE) && !self.value(i).is_int(), {
-        return(.Some(self.atoms(i)));
+        return(false);
+      });
+    });
+    true
+  }),
+  /// A sum of atoms that is no integer in the last solution. First one that is
+  /// the same fraction wherever the bounds that the solution meets are met: no
+  /// integers meet these bounds at once, so both sides of a cut there leave the
+  /// solution's face. Else one atom.
+  fraction : (fn(self : &Self, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
+    if(self.is_int(), {
+      return(.None);
+    });
+    mut(rows) := ArrayList(u32).new();
+    // The variables with one possible value first: a fraction among them alone
+    // closes both sides.
+    for([true, false], fixed => {
+      for(self.value.indices(), v => {
+        low := match(&self._low(v), .Some(b) => (b.at == self.value(v)), .None => false);
+        high := match(&self._high(v), .Some(b) => (b.at == self.value(v)), .None => false);
+        if((low || high) && ((low && high) == fixed), rows.push(u32(v)));
+      });
+    });
+    match(
+      self._lattice(&rows),
+      .Some(c) => {
+        return(.Some(c));
+      },
+      .None => ()
+    );
+    for(self.atoms.indices(), i => {
+      if((self.atoms(i) != _NONE) && !self.value(i).is_int(), {
+        return(.Some(Fraction(terms : self._terms(i).clone(), at : self.value(i).clone())));
       });
     });
     .None
+  }),
+  /// The equations "variable = its value" of `rows` over the atoms, `A x = b`. By
+  /// steps on its columns `A` becomes a triangle `H`, and the integer solutions
+  /// are those with `y = H^-1 b` an integer: a `y` that is a fraction is a sum of
+  /// the equations with integer factors for the atoms.
+  _lattice : (fn(self : &Self, rows : &ArrayList(u32), ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
+    mut(place) := HashMap(u32, usize).new();
+    mut(names) := ArrayList(u32).new();
+    for(rows, v => for(self._terms(usize(v.*)).iter(), t => {
+      if(!place.contains_key(&t.atom), {
+        _ := place.insert(t.atom, names.len());
+        names.push(t.atom);
+      });
+    }));
+    m := rows.len();
+    mut(cols) := ArrayList(ArrayList(Z)).new();
+    for(&names, _ => {
+      mut(c) := ArrayList(Z).new();
+      c.resize(m, &Z.zero());
+      cols.push(c);
+    });
+    for(rows.indices(), i => for(self._terms(usize(rows(i))).iter(), t => {
+      match(place.get(&t.atom).copied(), .Some(j) => {
+        cols(j)(i) = t.k.clone();
+      }, .None => ());
+    }));
+    // For each step: its row, `y`, and the factors of the equations in it.
+    mut(steps) := ArrayList(_Step).new();
+    for(rows.indices(), i => {
+      r := steps.len();
+      if(_reduce(&mut cols, i, r), {
+        inv := Q.int(cols(r)(i).clone()).invert();
+        (mut(y) : Q) = self.value(usize(rows(i))).clone();
+        mut(by) := ArrayList(Q).new();
+        by.resize(m, &Q.zero());
+        by(i) = Q.int(Z.of(i64(1)));
+        for(steps.indices(), k => {
+          h := Q.int(cols(k)(i).negate());
+          if(!h.is_zero(), {
+            y = y.add(&h.mul(&steps(k).y));
+            for(by.indices(), j => {
+              next := by(j).add(&h.mul(&steps(k).by(j)));
+              by(j) = next;
+            });
+          });
+        });
+        y = y.mul(&inv);
+        for(by.indices(), j => {
+          next := by(j).mul(&inv);
+          by(j) = next;
+        });
+        if(!y.is_int(), {
+          return(.Some(self._combine(rows, &names, &by, y)));
+        });
+        steps.push(_Step(y : y, by : by));
+      });
+    });
+    .None
+  }),
+  /// The sum of `by(j)` times the terms of `rows(j)`, whose value is `at`.
+  _combine : (fn(self : &Self, rows : &ArrayList(u32), names : &ArrayList(u32), by : &ArrayList(Q), at : Q, ensures(r.terms.len() <= names.len())) -> (r : Fraction))({
+    mut(terms) := ArrayList(Mono).new();
+    mut(atoms) := names.clone();
+    atoms.sort();
+    for(&atoms, a => {
+      (mut(k) : Q) = Q.zero();
+      for(rows.indices(), j => {
+        if(!by(j).is_zero(), for(self._terms(usize(rows(j))).iter(), t => {
+          if(t.atom == a.*, {
+            k = k.add(&by(j).mul(&Q.int(t.k.clone())));
+          });
+        }));
+      });
+      if(!k.is_zero(), terms.push(Mono(atom : a.*, k : k.num.clone())));
+    });
+    Fraction(terms : terms, at : at)
   }),
   /// The place in the trail, for `undo`.
   mark : (fn(self : &Self, ensures(r == self._trail.len())) -> (r : usize))(self._trail.len()),
@@ -405,4 +561,4 @@ _without_q :: (fn(xs : &ArrayList(Q), at : usize, ensures(r.len() <= xs.len())) 
   });
   out
 });
-export(Mono, Lin, Part, Answer, Simplex);
+export(Mono, Lin, Part, Answer, Fraction, Simplex);
