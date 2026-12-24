@@ -490,7 +490,7 @@ The rules a projection follows:
 
 - **The place is reached from a borrow parameter.** The place is rooted at one of the projection's own `&`/`&mut` parameters, through field steps and element accesses. A local, a temporary, a by-value parameter or a module-level binding is rejected, because its storage ends with the call. A `-> &mut T` projection's place is rooted at a `&mut` parameter.
 - **The sigil matches the result.** A `-> &T` projection writes `&place`, and a `-> &mut T` one writes `&mut place`. A reference binding is also a result: `x` for a parameter `x : &T` is the reference itself (the result is a reference slot, so the bare read is the reference, exactly as `&x.*` is), with the same root and origin checks. A call of another projection is a result too: `r.get()` or `bump(h)` is the reference that call returns, lent on exactly as `&r.get()` is, so its arguments must be rooted at this projection's borrow parameters. A `&mut` binding may be returned as `&T`; a `&` binding cannot be returned as `&mut T`.
-- **Raw-pointer places.** In a `pragma(Pragma.AllowUnsafe)` file the place may be a raw-pointer dereference (`&(p &+ i).*`), and the result may be the raw pointer `*T` itself. This is the form std's buffers use.
+- **Raw-pointer places.** Inside `unsafe(...)` the place may be a raw-pointer dereference (`unsafe(&p.add(i).*)`), and the result may be the raw pointer `*T` itself. This is the form std's buffers use.
 - **ABI.** A projection's `&T` parameters are passed by pointer (a `&T` parameter is passed by value elsewhere), so the place it returns is the caller's.
 - **Calling a projection directly.** A projection is also an ordinary function or method, called by name: `t.index(i)`, `Trio.index(&t, i)`, `first(&t)`. A function value of a projection type is called the same way: a `fn(s : &T) -> &U` parameter or field, or an `Impl(Fn(s : &T) -> &U)` or `Dyn(Fn(s : &T) -> &U)` holding a named projection or a closure whose body yields `&place`. The call's result is the place itself, never a copy:
   - as an operand it is read through (`t.index(i) + 1`);
@@ -547,7 +547,7 @@ assert(arr(usize(1)) == i32(20), "should be 20");
 
 #### Generic Implementation
 
-For generic types like `ArrayList(T)`, use `generic` in the impl. std's buffers yield a raw pointer into the buffer (a `pragma(Pragma.AllowUnsafe)` file), and the `IndexMut` impl repeats the body with `self : &mut Self` and `-> &mut Self.Output`:
+For generic types like `ArrayList(T)`, use `generic` in the impl. std's buffers yield a raw pointer into the buffer, and the `IndexMut` impl repeats the body with `self : &mut Self` and `-> &mut Self.Output`:
 
 ```yo
 impl(
@@ -866,13 +866,12 @@ assert(b.*.norm1() == 9);
   binding, reaches the payload as `x.*.*.value`: the first star is the
   reference's, the second the handle's. The idiomatic forms are the `Box(n)`
   pattern (`.Some(Box(n)) => n.total()`) and `x.as_ref().value`.
-- **Raw pointers.** `q.*.x` reads a field of the pointee of `q : *P` in
-  unsafe code; `q.add(1)` is the pointer's own method.
+- **Raw pointers.** `q.*.x` reads a field of the pointee of `q : *P`,
+  inside `unsafe(...)`; `q.add(1)` is the pointer's own method.
 - **Places.** On a `Box`, a payload member is a place: `b.*.x = v` and a
   `&mut self` call such as `b.*.items.push(v)` write the payload. Through an
   `Rc` the same spellings are E0919 (below): an `Rc` has no `DerefMut`, so
-  its payload is read-only through the handle. In a file without
-  `pragma(Pragma.AllowUnsafe)`, a write through an `Arc` is likewise
+  its payload is read-only through the handle. Outside `unsafe(...)`, a write through an `Arc` is likewise
   rejected (`a.*.n = v`, `a.*.bump()` with `self : &mut Self`): mutate an
   `Arc`'s payload through a `Mutex` or an atomic.
 - **Outside the prelude, `Deref` needs an unsized `Target`.** A `Deref` or

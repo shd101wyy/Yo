@@ -34,7 +34,7 @@ extern(
   __yo_debug_alloc_on :
     (fn() -> bool)
 );
-_debug_on :: (fn() -> bool)(unsafe(__yo_debug_alloc_on()));
+_debug_on :: (fn() -> bool)(__yo_debug_alloc_on());
 /// The fault this process should commit, when it is a child.
 _child_mode :: (fn() -> Option(String))(env.var("YO_DEBUG_ALLOC_CHILD").ok());
 /// Run this test binary again as a child in `mode`, and return its output.
@@ -50,7 +50,7 @@ _run_child_with_verdict :: (fn(mode : &str, verdict : &str, io : Io) -> Output)(
 /// `malloc` that cannot fail in these tests.
 _alloc :: (fn(size : usize) -> *void)(
   match(
-    unsafe(GlobalAllocator.malloc(size)),
+    GlobalAllocator.malloc(size),
     .Some(p) => p,
     .None => __yo_panic("debug_allocator test: out of memory")
   )
@@ -60,7 +60,7 @@ test("a block freed through every entry point leaves nothing live", {
   // process is the assertion.
   p := _alloc(usize(24));
   unsafe(GlobalAllocator.free(.Some(p)));
-  z := match(unsafe(GlobalAllocator.calloc(usize(4), usize(8))), .Some(b) => b, .None => __yo_panic("calloc"));
+  z := match(GlobalAllocator.calloc(usize(4), usize(8)), .Some(b) => b, .None => __yo_panic("calloc"));
   (mut(zi) : usize) = usize(0);
   while(zi < usize(32), {
     assert(unsafe((*u8)(z).add(zi).*) == u8(0), "calloc zero-fills");
