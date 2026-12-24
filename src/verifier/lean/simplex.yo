@@ -313,55 +313,46 @@ impl(
     true
   }),
   /// Moves the solution to a corner: each variable that no row defines goes to one
-  /// of its bounds, or as far as a row's variable lets it. A bound that was
-  /// forgotten leaves variables between their bounds, where `face` sees nothing.
+  /// of its bounds, or as far as a row's variable lets it; to an integer when
+  /// nothing stops it. A bound that was forgotten leaves variables between their
+  /// bounds, where `face` sees nothing.
   settle : (fn(self : &mut Self, ensures(self.pivots >= old(self.pivots))) -> unit)({
     for(self.value.indices(), v => {
       x := u32(v);
-      if(self._row_of(v) == _NONE, {
-        here := self.value(v).clone();
-        (mut(there) : Option(Q)) = .None;
-        for([false, true], upper => {
-          match(
-            if(upper, self._high(v).clone(), self._low(v).clone()),
-            .Some(b) => if(there.is_none() || (b.at == here), {
-              there = .Some(b.at.clone());
-            }),
-            .None => ()
-          );
+      here := self.value(v).clone();
+      low := self._low(v).clone();
+      high := self._high(v).clone();
+      met := (match(&low, .Some(b) => (b.at == here), .None => false) || match(&high, .Some(b) => (b.at == here), .None => false));
+      if((self._row_of(v) == _NONE) && !met && (self.pivots < self.max_pivots), {
+        // Down to the lower bound, or up to the upper one when there is no other.
+        up := (low.is_none() && high.is_some());
+        (mut(d) : Option(Q)) = match(if(up, high, low), .Some(b) => .Some(b.at.sub(&here)), .None => .None);
+        (mut(stop) : usize) = self._rows.len();
+        for(self._rows.indices(), j => {
+          c := _coef(&self._rows(j), x);
+          if(!c.is_zero(), {
+            b := usize(self._rows(j).basic);
+            rise := ((c.sign() > i32(0)) == up);
+            match(
+              if(rise, self._high(b).clone(), self._low(b).clone()),
+              .Some(e) => {
+                most := e.at.sub(&self.value(b)).mul(&c.invert());
+                nearer := match(&d, .Some(o) => if(up, most.less(o), o.less(&most)), .None => true);
+                if(nearer, {
+                  d = .Some(most);
+                  stop = j;
+                });
+              },
+              .None => ()
+            );
+          });
         });
-        match(
-          there,
-          .Some(to) => if(to != here, {
-            (mut(d) : Q) = to.sub(&here);
-            (mut(stop) : usize) = self._rows.len();
-            for(self._rows.indices(), j => {
-              c := _coef(&self._rows(j), x);
-              if(!c.is_zero(), {
-                b := usize(self._rows(j).basic);
-                rise := (c.sign() == d.sign());
-                match(
-                  if(rise, self._high(b).clone(), self._low(b).clone()),
-                  .Some(e) => {
-                    most := e.at.sub(&self.value(b)).mul(&c.invert());
-                    shorter := if(d.sign() > i32(0), most.less(&d), d.less(&most));
-                    if(shorter, {
-                      d = most;
-                      stop = j;
-                    });
-                  },
-                  .None => ()
-                );
-              });
-            });
-            self._move(x, here.add(&d));
-            if((stop < self._rows.len()) && (self.pivots < self.max_pivots), {
-              self.pivots = (self.pivots + usize(1));
-              self._pivot(stop, x);
-            });
-          }),
-          .None => ()
-        );
+        to := match(&d, .Some(o) => here.add(o), .None => Q.int(here.floor()));
+        self._move(x, to);
+        if(stop < self._rows.len(), {
+          self.pivots = (self.pivots + usize(1));
+          self._pivot(stop, x);
+        });
       });
     });
   }),
@@ -371,12 +362,15 @@ impl(
   /// possible value count, and both sides are closed.
   face : (fn(self : &Self, fixed : bool, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
     mut(rows) := ArrayList(u32).new();
-    // The variables with one possible value first.
-    for([true, false], both => {
+    // The variables with one possible value first, and the bounds of one atom
+    // last: most of these are earlier cuts, and a cut that rests on one moves with
+    // it.
+    for([u8(0), u8(1), u8(2)], turn => {
       for(self.value.indices(), v => {
         low := match(&self._low(v), .Some(b) => (b.at == self.value(v)), .None => false);
         high := match(&self._high(v), .Some(b) => (b.at == self.value(v)), .None => false);
-        if((low || high) && ((low && high) == both) && (both || !fixed), rows.push(u32(v)));
+        mine := cond((low && high) => u8(0), (self.atoms(v) == _NONE) => u8(1), true => u8(2));
+        if((low || high) && (mine == turn) && ((mine == u8(0)) || !fixed), rows.push(u32(v)));
       });
     });
     self._lattice(&rows)

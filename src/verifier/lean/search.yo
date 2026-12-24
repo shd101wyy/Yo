@@ -124,6 +124,8 @@ Search :: struct(
   _conflict : Option(ArrayList(Part)),
   /// Conditions that stop the reading of an `N_ITE`.
   _waiting : ArrayList(u32),
+  /// The false equalities that are split on this path.
+  _apart : ArrayList(u32),
   _next_case : u32
 );
 /// The two views of a node's value.
@@ -186,6 +188,7 @@ impl(
       _wanted : ArrayList(u32).new(),
       _conflict : .None,
       _waiting : ArrayList(u32).new(),
+      _apart : ArrayList(u32).new(),
       _next_case : u32(0)
     )
   }),
@@ -445,18 +448,13 @@ impl(
       self._lp.settle();
     });
     // Two values that must differ and do not.
-    for(self.g.nodes.indices(), i => {
-      n := self.g.nodes(i);
-      if((n.op == N_EQ) && (self._decided(i) == T_NO), {
-        view := self._view_of_ne(n);
-        a := self._lp.value_of(_key(n.a, view));
-        b := self._lp.value_of(_key(n.b, view));
-        same := match(&a, .Some(x) => match(&b, .Some(y) => (x == y), .None => false), .None => false);
-        if(same, {
-          return(self._differ(u32(i), n, view));
-        });
-      });
-    });
+    match(
+      self._unequal(true),
+      .Some(i) => {
+        return(self._differ(i));
+      },
+      .None => ()
+    );
     // A condition or a clause that is still open.
     (mut(open) : Option(u32)) = .None;
     if(!self._waiting.is_empty(), {
@@ -492,8 +490,32 @@ impl(
       },
       .None => ()
     );
+    if(self._lp.is_int(), {
+      self.why = `no refutation`;
+      return(.None);
+    });
+    // What to cut: a contradiction between fixed values, then a wrap, a sign or a
+    // zero, which have few values each, then two values that must differ, then the
+    // solution's face, then any atom. The last two may have no end.
+    (mut(cut) : Option(Fraction)) = self._lp.face(true);
+    if(cut.is_none(), {
+      cut = self._lp.atom(&self._small(), false);
+    });
+    if(cut.is_none(), {
+      match(
+        self._unequal(false),
+        .Some(i) => {
+          return(self._differ(i));
+        },
+        .None => ()
+      );
+      cut = self._lp.face(false);
+    });
+    if(cut.is_none(), {
+      cut = self._lp.atom(&ArrayList(u32).new(), true);
+    });
     match(
-      self._fraction(),
+      cut,
       .Some(f) => self._cut(&f),
       .None => {
         self.why = `no refutation`;
@@ -501,36 +523,37 @@ impl(
       }
     )
   }),
-  /// What to cut: a contradiction between fixed values, then a wrap, a sign or a
-  /// zero, which have few values each, then the solution's face, then any atom.
-  _fraction : (fn(self : &Self, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
-    if(self._lp.is_int(), {
-      return(.None);
+  /// The first equality that is false and not split yet: with `met`, one whose
+  /// sides are equal in the solution.
+  _unequal : (fn(self : &Self, met : bool, ensures(match(&r, .Some(i) => (self.g.nodes(usize(i.*)).op == N_EQ), .None => true))) -> (r : Option(u32)))({
+    for(self.g.nodes.indices(), i => {
+      n := self.g.nodes(i);
+      if((n.op == N_EQ) && (self._decided(i) == T_NO) && !self._apart.contains(&u32(i)), {
+        view := self._view_of_ne(n);
+        a := self._lp.value_of(_key(n.a, view));
+        b := self._lp.value_of(_key(n.b, view));
+        if(!met || (a.is_some() && (a == b)), {
+          return(.Some(u32(i)));
+        });
+      });
     });
+    .None
+  }),
+  /// The atoms that have few values.
+  _small : (fn(self : &Self, ensures(r.len() <= (self.g.nodes.len() * usize(4)))) -> (r : ArrayList(u32)))({
     mut(small) := ArrayList(u32).new();
     for(self.g.nodes.indices(), i => {
       op := self.g.nodes(i).op;
-      wraps := (((op >= N_ADD) && (op <= N_NEG)) || (op == N_SHL) || (op == N_EXT));
       if(op >= N_VAR, {
         small.push(_key(u32(i), K_SIGN));
         small.push(_key(u32(i), K_ZERO));
       });
-      if(wraps, {
+      if(((op >= N_ADD) && (op <= N_NEG)) || (op == N_SHL) || (op == N_EXT), {
         small.push(_key(u32(i), K_QUOT));
         small.push(_key(u32(i), K_QUOT_SIGNED));
       });
     });
-    (mut(out) : Option(Fraction)) = self._lp.face(true);
-    if(out.is_none(), {
-      out = self._lp.atom(&small, false);
-    });
-    if(out.is_none(), {
-      out = self._lp.face(false);
-    });
-    if(out.is_none(), {
-      out = self._lp.atom(&small, true);
-    });
-    out
+    small
   }),
   _join : (fn(self : &mut Self, id : u32, yes : &Lin, no : &Lin, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(Tuple(_Closed, Option(_Closed)))))({
     match(
@@ -545,16 +568,22 @@ impl(
       })
     )
   }),
-  _differ : (fn(self : &mut Self, i : u32, n : Node, view : u32, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+  /// The two orders of the sides of node `i`, an equality that is false.
+  _differ : (fn(self : &mut Self, i : u32, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+    n := self._at(i);
+    view := self._view_of_ne(n);
     id := self._case_id();
+    self._apart.push(i);
     mut(gt) := _lin(_z(i64(-1)));
     _with(&mut gt, _z(i64(1)), _key(n.a, view));
     _with(&mut gt, _z(i64(-1)), _key(n.b, view));
     mut(lt) := _lin(_z(i64(-1)));
     _with(&mut lt, _z(i64(-1)), _key(n.a, view));
     _with(&mut lt, _z(i64(1)), _key(n.b, view));
+    both := self._join(id, &gt, &lt);
+    _ := self._apart.pop();
     match(
-      self._join(id, &gt, &lt),
+      both,
       .None => .None,
       .Some((y, .None)) => .Some(y),
       .Some((y, .Some(l))) => {
