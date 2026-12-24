@@ -487,7 +487,7 @@ Sizes are lines of new code, *judgment*, with the anchors in §8.4.
 | **L6** | Frames: `async`, `gen` and `coro` as a pass from YIR to YIR. Liveness across a `suspend` is the solver's; the resume dispatch is regions | | `yir` mode on the whole suite, std and the compiler; O5; the sanitizer and thread batteries | 5,000 to 7,000 | theme |
 | **L7** | The flip: `yir` is the only emitter | `src/codegen/exprs/` (27,183 lines), `async/state-machine.yo` and its three helpers (2,958), the two collectors (2,514), the suspension analyses (2,666), and the bridge tables of `expr-info.yo` that only the emitter read | O2 to O5 green for 14 nights before; the published numbers of §8.5 | a deletion | theme |
 | **L8** | The analyses read YIR: mutation summaries, the generator's liveness, the move checker's E0901 and E0907 as V7 | `mutation-summary.yo`'s walk (4,654), `_live_before` | each analysis's corpus gives the same verdicts before and after | 2,000 to 3,000 | theme, any time after L3 |
-| **L9** | The verifier's walk reads YIR | `vc.yo`'s tree walk | the parity table of PROOF_KERNEL K5 is equal before and after | not sized | after PROOF_KERNEL K6 |
+| **L9** | The verifier's walk reads YIR. *Amended 2026-12-24 ([`VERDICTS-136`](../verdicts/VERDICTS-136-prove-and-erase-in-stages.md)):* it is PROOF_KERNEL's step KY, a new generator of obligations over the `check` statements, written beside the campaign and not a port of the walk | `vc.yo`'s tree walk of bodies; its translation of a clause that cannot run stays | under Z3, KY gives the recorded outcome for every fixture function the walk judges (PROOF_KERNEL §11.2) | *estimate:* 3,000 to 4,500 lines | started 2026-12-24 on the kernel track (it read "after PROOF_KERNEL K6") |
 
 Consumers, each in its own plan and none a stage here: B4 (the pass decides; theme 1), CP2f (a range pass over
 `check` statements; "Fast programs", after L7), W3 (a WebAssembly printer), P2 (the Core checker).
@@ -1032,8 +1032,13 @@ here better than inside 0.3.x.
   contract lowering S6c leaves (`cond({ P } => (), true => panic)`) and writes a `check`. Every function the
   campaign adds to `src/` has its written `ensures`, like any other.
 - **The kernel track** (KS, K3, then K4 onward) goes on with the lanes it has. `src/kernel/` and `src/verifier/`
-  are outside every zone, and K4 keeps the verifier's walk of the tree (L9 moves it, after K6). It may not add a
-  lowering record or change one (Z4) without the builder's lane. It does not wait for the campaign, and the
+  are outside every zone, and K4 keeps the verifier's walk of the tree (L9 moves it, after K6). *Amended
+  2026-12-24 (VERDICTS-136):* L9 starts now as PROOF_KERNEL's step KY, which reads YIR bodies and writes none, and
+  it asks this campaign for six additions to the body record (PROOF_KERNEL §11.4, Y1 to Y6: a stable id on a
+  `check`, the clause range and its validator rule, the `old` snapshot's kind, the function and its clause table on
+  the body, the loop's clauses, a content hash). They belong to the `lowered` lane and the interface's author, none
+  is needed for v0.2.95's cut, and two steps of the kernel track may ride a release of this window (K-D13: the
+  report KR and the setting KE). It may not add a lowering record or change one (Z4) without the builder's lane. It does not wait for the campaign, and the
   campaign does not wait for it.
 - **v0.3.1 to v0.3.3's theme items** (`yo audit`, `--props`, `--strength`) are tools over the CLI and std. One
   may start when a lane is free and its files are outside the zones; none is owed before v0.3.0.

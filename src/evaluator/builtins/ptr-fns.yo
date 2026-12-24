@@ -27,7 +27,7 @@ pragma(Pragma.AllowUnsafe);
   is_global_allocator_variable,
   is_contract_exit_name
 } :: import("../../expr-info.yo");
-{ note_rewritten_node } :: import("../../expr.yo");
+{ note_rewritten_node, ast_expr_is_atom } :: import("../../expr.yo");
 { Variable, Environment, get_variables_from_env, find_variable_in_env_at, variable_value_type, variable_slot_type } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 {
@@ -295,6 +295,34 @@ _projection_root_name_error :: (fn(name : &String, is_mut : bool, env : &Environ
     .None => if(is_yield_origin_root(name), _proj_err(String.from("This value carries the resume argument's origin and cannot be returned: the consumer's borrow ends when `resume` returns."), Option(&(str, static)).Some(E_ORIGIN_MISMATCH)), _proj_err(`A projection yields a place reached from one of its \`&\`/\`&mut\` parameters; \`${name}\` is not one.`, Option(&(str, static)).None))
   )
 );
+/// The root rule for `e.*`, `e` a reference that is no owning handle. An
+/// element of a collection (`xs(i).*`) points into the places that the
+/// collection holds, each judged by its name. `.None` for any other `e`: a raw
+/// pointer's place is wherever it points.
+_element_referent_root_error :: (
+  fn(
+    e : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    // A name is no element.
+    ensures(r.is_none() || !ast_expr_is_atom(e))
+  ) -> (r : Option(_ProjRootError))
+)({
+  is_element := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(ei) => expr_info_index_trait_ptr_type(&ei).is_some(), .None => false);
+  if(ast_expr_is_atom(e) || !is_element, {
+    return(Option(_ProjRootError).None);
+  });
+  roots := origin_of(e, env, ctx);
+  (i : usize) = usize(0);
+  while(i < roots.len(), i = (i + usize(1)), {
+    match(
+      _projection_root_name_error(&roots(i).place.root_name, false, env, ctx),
+      .Some(err) => return(Option(_ProjRootError).Some(err)),
+      .None => ()
+    );
+  });
+  Option(_ProjRootError).None
+});
 /// The root rule through the reference stored at `base`, itself a place behind
 /// a reference (`&mut x.*.*` through `x : &mut &mut(T, q)`). A reborrow
 /// through a `&mut` reference lives no longer than the borrow `base` is
@@ -367,7 +395,7 @@ _projection_root_error :: (fn(place : &AstExpr, is_mut : bool, env : &Environmen
           cond(
             deref_is_owning_handle_step(&star_base, ctx) => _projection_root_error(&star_base, is_mut, env, ctx),
             place_is_behind_reference(&star_base, env, ctx) => _reborrow_root_error(&star_base, is_mut, env, ctx),
-            true => Option(_ProjRootError).None
+            true => _element_referent_root_error(&star_base, env, ctx)
           )
         }, {
           base := match(pr_args.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr());

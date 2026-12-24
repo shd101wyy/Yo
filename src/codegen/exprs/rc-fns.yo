@@ -22,6 +22,7 @@
 { parse_raw_int } :: import("../../utils.yo");
 { FunctionGenerationContext, sm_owns_fnonce_captures, sm_lowering_set_rc_operand, shadow_bindings_of } :: import("../functions/context.yo");
 { sm_move_flag_of } :: import("../async/state-machine-naming.yo");
+{ note_emitted_drop } :: import("../utils/record-check.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { get_type_string, fresh_local_name, sanitize_for_c_identifier, c_field_name, future_value_info } :: import("../utils/index.yo");
 { generate_drop_code_for_value, resolve_some_type_param_type } :: import("./drop-dup.yo");
@@ -197,7 +198,8 @@ generate_yo_dyn_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut Fu
 /// joined on every path, and only the abort walk drops it (the AFA-4c
 /// ruling's rule 4, D3). A drop of one reaching codegen would abort the child
 /// without waiting for it, so it is an internal error.
-generate_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
+generate_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  note_emitted_drop(expr, &context.base);
   match(
     _arg(expr, usize(0)),
     .Some(value_arg) => if(
@@ -207,7 +209,7 @@ generate_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionG
     ),
     .None => codegen_fatal_expr(`${BF_DROP} requires exactly 1 argument`)
   )
-);
+});
 /// `__yo_drop_in_place(p)`, `drop_in_place`'s intrinsic: the drop glue of the
 /// value `p : *T` addresses, emitted as statements; the bytes stay. A sized
 /// pointee drops as the place `(*p)`, an unsized one (decision 49) through

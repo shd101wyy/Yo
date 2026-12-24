@@ -64,8 +64,11 @@ pragma(Pragma.AllowUnsafe);
   projection_call_tail_mode,
   BK_DYN_LOWER,
   BF_UPCAST,
-  is_try_return
+  is_try_return,
+  BK_WHERE,
+  BK_DUCK
 } :: import("../expr.yo");
+{ second_item_error } :: import("./clause-message.yo");
 {
   ExprInfo,
   ExprInfoTable,
@@ -138,7 +141,7 @@ pragma(Pragma.AllowUnsafe);
   get_where_clause_constraints_for_some_type
 } :: import("../env.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../types/env-lookup.yo");
-{ Token, TokenKind, TokenData } :: import("../token.yo");
+{ Token, TokenKind, TokenData, tokens_of_one_source } :: import("../token.yo");
 { EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, FuncOrAsyncBlockKind, copy_trait_blockers_via_hook, type_head_name_for_impl_forcing, in_ghost_context } :: import("./context.yo");
 { atof, strtof } :: import("std/libc/stdlib");
 {
@@ -156,7 +159,8 @@ pragma(Pragma.AllowUnsafe);
 { raise_flow_violation } :: import("../types/flowability.yo");
 { suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
-{ generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, debug_knob, display_module_path, canonical_module_path }
+{ note_temporary_node } :: import("../lowering-records.yo");
+{ generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, is_discard_binding_name, debug_knob, display_module_path, canonical_module_path }
 :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { EvalValue, EvalValueNode, is_unknown_val, is_type_value, is_var_ref, is_func_val, lookup_type_ctor_value, lookup_enum_cfid } :: import("../value.yo");
@@ -504,7 +508,7 @@ attach_temp_variable_to_expr :: (
             );
           }, {
             // Variable name exists but not in env: add it to begin-block frame.
-            add_variable_to_begin_block_frame(
+            made := add_variable_to_begin_block_frame(
               &info.env(),
               &existing_name.*,
               &effective_ty,
@@ -513,6 +517,7 @@ attach_temp_variable_to_expr :: (
               _is_owning_rc,
               &expr_tok
             );
+            if(_is_owning_rc, match(&made, .Some(mv) => note_temporary_node(mv.*.*.id(), ast_expr_id(expr)), .None => ()));
             match(
               expr_info_origin_type(&info),
               .None => {
@@ -534,7 +539,7 @@ attach_temp_variable_to_expr :: (
             .None,
             .Some(temp_tok.*.module_path.*.clone())
           );
-          add_variable_to_begin_block_frame(
+          made := add_variable_to_begin_block_frame(
             &info.env(),
             &temp_name,
             &effective_ty,
@@ -543,6 +548,7 @@ attach_temp_variable_to_expr :: (
             _is_owning_rc,
             &expr_tok
           );
+          if(_is_owning_rc, match(&made, .Some(mv) => note_temporary_node(mv.*.*.id(), ast_expr_id(expr)), .None => ()));
           info.set_variable_name(Option(String).Some(temp_name));
           match(
             expr_info_origin_type(&info),
@@ -1790,8 +1796,8 @@ _gbc_error :: (
     .Some(h) => h,
     .None => match(
       &bound,
-      .Some(b) => `add \`${t} <: ${b.*}\` to the \`where(...)\` of the signature that declares \`${t}\`, or list \`${t}\` in its \`duck(...)\` clause to check this use at each instantiation instead`,
-      .None => `bound \`${t}\` by a trait that provides it, or list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\` to check this use at each instantiation instead`
+      .Some(b) => `add \`where(${t} <: ${b.*})\` to the signature that declares \`${t}\`, or \`duck(${t})\` to check this use at each instantiation instead`,
+      .None => `bound \`${t}\` by a trait that provides it, or add \`duck(${t})\` to the signature that declares \`${t}\` to check this use at each instantiation instead`
     )
   );
   g_gbc_raised = (g_gbc_raised + usize(1));
@@ -1825,7 +1831,7 @@ _gbc_error :: (
 _gbc_error_ambiguous :: (fn(member : &String, some : &TypeValue, providers : &ArrayList(String), tok : &Token) -> unit)({
   t := _gbc_some_name(some);
   message := `\`${member.*}\` on \`${t}\` is provided by ${providers.len().to_string()} blanket impls (${providers.join(", ")}): the use is ambiguous`;
-  help := `call a trait member through its trait, \`(${t} <: Tr).${member.*}(...)\` (an inherent member has no qualified form: give one impl's member another name), or list \`${t}\` in the \`duck(...)\` clause of the signature that declares it`;
+  help := `call a trait member through its trait, \`(${t} <: Tr).${member.*}(...)\` (an inherent member has no qualified form: give one impl's member another name), or add \`duck(${t})\` to the signature that declares it`;
   _gbc_error(tok, some, message, Option(String).None, Option(String).Some(help), false, String.new(), u32(0));
 });
 /// E0634 for a `missing` operator, method, field or `T.member` site on the
@@ -1960,8 +1966,8 @@ gbc_unprovided_site :: (
       true => `\`${member.*}\` converts a value of the type variable \`${t}\`, and no bound of \`${t}\` provides the conversion`
     );
     help := cond(
-      literal => Option(String).Some(`write \`${t}.from_int_literal(...)\` and add \`${t} <: FromIntLiteral\` to the \`where(...)\` of the signature that declares \`${t}\``),
-      is_shape => Option(String).Some(`write the form where the fields are known: a concrete type, or a generic type such as \`Wrapper(${t})\` in its own \`impl\`; or list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\` to fold it at each instantiation instead`),
+      literal => Option(String).Some(`write \`${t}.from_int_literal(...)\` and add \`where(${t} <: FromIntLiteral)\` to the signature that declares \`${t}\``),
+      is_shape => Option(String).Some(`write the form where the fields are known: a concrete type, or a generic type such as \`Wrapper(${t})\` in its own \`impl\`; or add \`duck(${t})\` to the signature that declares \`${t}\` to fold it at each instantiation instead`),
       true => Option(String).None
     );
     bound := cond(
@@ -2155,7 +2161,7 @@ gbc_duck_site :: (fn(label : &String, bound_ty : &TypeValue, tok : &Token, ctx :
   });
   t := _gbc_some_name(bound_ty);
   message := `\`${t}\` is checked against its bounds, and this call passes it to the callee's \`duck(${label.*})\` binder, whose uses are checked only at each instantiation`;
-  help := `list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\`: \`duck\` is contagious`;
+  help := `add \`duck(${t})\` to the signature that declares \`${t}\`: \`duck\` is contagious`;
   _gbc_error(tok, bound_ty, message, Option(String).None, Option(String).Some(help), true, String.new(), u32(0));
 });
 export(trait_written_text, dyn_written_text);
@@ -2174,10 +2180,11 @@ _duck_entry_name :: (fn(entry : &AstExpr) -> Option(String))({
     true => Option(String).None
   )
 });
-/// E0629 unless every entry of the `duck(...)` clause `duck_expr` is the name
-/// of one of `type_binders`, the type binders its signature declares
+/// E0957 for a second entry of the `duck(...)` clause `duck_expr`, which names
+/// one binder, and E0629 unless its entry is the name of one of
+/// `type_binders`, the type binders its signature declares
 /// (`generic(T : Type)`, `comptime(T) : Type`, an impl's `generic(...)`
-/// type binder). An empty `duck()` is the same error
+/// type binder). An empty `duck()` is E0629 too
 /// (plans/backlog/GENERIC_CONTRACT_MODEL.md GCM-0c).
 check_duck_clause :: (fn(duck_expr : &AstExpr, type_binders : &ArrayList(String)) -> Result(unit, AnyError))({
   entries := match(
@@ -2192,6 +2199,7 @@ check_duck_clause :: (fn(duck_expr : &AstExpr, type_binders : &ArrayList(String)
   if(entries.len() == usize(0), {
     return(.Err(dyn(Box.new(with_code(format_error_message(ast_expr_token(duck_expr), `\`duck()\` lists no binder: it names type binders of its signature, as in \`duck(T)\` (${shown}).`), E_DUCK_NOT_A_TYPE_BINDER)))));
   });
+  match(entries.get(usize(1)), .Some(second) => return(.Err(second_item_error(second, BK_DUCK, "type binder"))), .None => ());
   (i : usize) = usize(0);
   while(i < entries.len(), i = (i + usize(1)), {
     entry := match(entries.get(i).cloned(), .Some(e) => e, .None => make_err_expr());
@@ -2221,17 +2229,26 @@ check_duck_clause :: (fn(duck_expr : &AstExpr, type_binders : &ArrayList(String)
 // ---------------------------------------------------------------------------
 /// The form of a `where(...)` clause, checked where the clause is first read
 /// (a function or type constructor's signature, a trait, an impl header, a
-/// derive) before any reader filters its entries (VERDICTS-84 §4): every
-/// entry is a bound `L <: R`. An `L : R` entry is E0624 with the repair
-/// `:` -> `<:` (`where` takes no labels, so the rewrite is the only reading);
-/// any other entry is the form error. The impl and derive readers used to skip
+/// derive) before any reader filters its entries (VERDICTS-84 §4): it holds
+/// one bound `L <: R`, and a second one is E0957. A trait and a derive read a
+/// list too (`lists`) while the seed reads one `where(...)` there: std writes
+/// theirs so until v0.2.95. An `L : R` entry is E0624
+/// with the repair `:` -> `<:` (`where` takes no labels, so the rewrite is the
+/// only reading); any other entry is the form error. The impl and derive readers used to skip
 /// such an entry, which registered the impl without the bound
 /// (issues/fixed/2026-11-25-a-colon-spelled-where-bound-on-an-impl-or-derive-is-silently-dropped.md).
-check_where_clause_form :: (fn(where_expr : &AstExpr) -> Result(unit, AnyError))({
+check_where_clause_form :: (fn(where_expr : &AstExpr, lists : bool) -> Result(unit, AnyError))({
   entries := match(
     where_expr,
     Rc(.FnCall(_, _, Rc(wa), _, _)) => wa.clone(),
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+  );
+  match(
+    entries.get(usize(1)),
+    .Some(second) => if(!lists, {
+      return(.Err(second_item_error(second, BK_WHERE, "bound")));
+    }),
+    .None => ()
   );
   (i : usize) = usize(0);
   while(i < entries.len(), i = (i + usize(1)), {
@@ -3790,6 +3807,10 @@ reject_unjoined_scoped_handle :: (fn(v : &Variable, exit : &String, at : &Token,
       msg = `The future \`${name}\` holds a scoped task's handle and is dropped here without being awaited`;
       help = `await it: \`io.await(${name})\``;
     },
+    is_discard_binding_name(&name) => {
+      msg = `The scoped task that \`_ := ...\` discards is not joined on this path: it is still live at ${exit.*}`;
+      help = String.from("give the handle a name and join it on every path out of its block: `h := io.spawn_scoped(...); r := io.await(h.join(io));`");
+    },
     true => {
       msg = `The scoped task \`${name}\` is not joined on this path: \`${name}\` is still live at ${exit.*}`;
       help = `join it on every path out of its block: \`r := io.await(${name}.join(io));\`. To stop it first, call \`${name}.abort();\` and then join: the join waits until the task's I/O can no longer touch what it borrows`;
@@ -4230,8 +4251,8 @@ note_second_class_binding :: (
   // local, it would hold its borrow across whatever runs before the await.
   if(is_future_value_type(ty), {
     b0 := match(bs.get(usize(0)).cloned(), .Some(x) => x, .None => return(.Ok(())));
-    // `_ := f(&mut x, io)` binds a hidden temporary: name the discard.
-    if(is_any_temp_variable_name(holder.*.*.name.clone()), {
+    // `_ := f(&mut x, io)` binds no name: name the discard.
+    if(is_discard_binding_name(&holder.*.*.name), {
       try(
         raise_flow_violation(
           with_code(
@@ -6194,7 +6215,7 @@ _atom_named_in :: (fn(e : &AstExpr, name : &String) -> bool)(
 _first_token_of :: (fn(e : &AstExpr, root : &Token) -> Token)({
   (best : Token) = Rc.clone(root.*);
   tok := ast_expr_token(e);
-  if((tok.*.module_path == root.*.*.module_path) && (tok.*.character < best.*.character), {
+  if(tokens_of_one_source(&tok, root) && (tok.*.character < best.*.character), {
     best = tok;
   });
   match(
@@ -6368,7 +6389,7 @@ _type_hands_origin :: (fn(ty : &TypeValue) -> bool)(t_slot_is_borrow(ty) || type
 _last_token_of :: (fn(e : &AstExpr, root : &Token) -> Token)({
   (best : Token) = Rc.clone(root.*);
   tok := ast_expr_token(e);
-  if((tok.*.module_path == root.*.*.module_path) && (tok.*.character > best.*.character), {
+  if(tokens_of_one_source(&tok, root) && (tok.*.character > best.*.character), {
     best = tok;
   });
   match(
@@ -6506,7 +6527,7 @@ _outer_branch_holding :: (fn(e : &AstExpr, t : &Token) -> Option(AstExpr))(
 /// Does `node`'s source span hold the token `t`?
 _span_holds :: (fn(node : &AstExpr, t : &Token) -> bool)({
   nt := ast_expr_token(node);
-  if(nt.*.module_path != t.*.*.module_path, {
+  if(!tokens_of_one_source(&nt, t), {
     return(false);
   });
   lo := _first_token_of(node, &nt);
@@ -10166,14 +10187,20 @@ local_borrow_note_pattern_binding :: (fn(name : &String, decl : &Token, borrow :
   lbp_borrow := borrow.clone();
   g_local_borrow_patterns.with_mut({ name_owned, lbp_decl, lbp_borrow }(xs) => xs.push(LocalBorrowPatternBinding(name : name_owned.clone(), decl : lbp_decl, borrow : lbp_borrow)));
 });
+/// The name of a binding in a message: `_` for `_ := v`, whose own name
+/// (`hidden_local_name`) is not in the program.
+binding_name_text :: (fn(name : &String, ensures((r.len() == usize(1)) || (r.len() == name.len()))) -> (r : String))(
+  if(is_discard_binding_name(name), String.from("_"), name.clone())
+);
 /// E0911: the access `kind` of `place` at `tok` conflicts with the live
 /// borrow `info`, which freezes `frozen`.
 _lb_raise_conflict :: (
   fn(info : &LocalBorrowInfo, frozen : &LocalBorrowPlace, place : &LocalBorrowPlace, kind : &LocalBorrowAccess, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   ftext := _lb_place_text(frozen);
+  name := binding_name_text(&info.name);
   rule := cond(
-    local_borrow_loan_is_exclusive(info) => `a \`&mut\` borrow is exclusive: while it is live, \`${ftext}\`, the places inside it and the places containing it are reached only through \`${info.name}\``,
+    local_borrow_loan_is_exclusive(info) => `a \`&mut\` borrow is exclusive: while it is live, \`${ftext}\`, the places inside it and the places containing it are reached only through \`${name}\``,
     true => `a \`&\` borrow freezes its place: while it is live, \`${ftext}\`, the places inside it and the places containing it are not written or moved`
   );
   cell_note := cond(frozen.through_cell => " (below a reference cell the cell is the unit, so every place in it overlaps)", true => "");
@@ -10194,7 +10221,7 @@ _lb_raise_conflict :: (
   entries.push(
     TokenAndError(
       token : Rc.clone(tok.*),
-      error_message : `Cannot ${_lb_verb(kind)} \`${_lb_place_text(place)}\` here: \`${info.name}\` borrows \`${ftext}\` with \`${_lb_mode(info)}\` and is still live, and ${rule}${cell_note}.`
+      error_message : `Cannot ${_lb_verb(kind)} \`${_lb_place_text(place)}\` here: \`${name}\` borrows \`${ftext}\` with \`${_lb_mode(info)}\` and is still live, and ${rule}${cell_note}.`
     )
   );
   // The borrowed `for`'s hidden `c := &mut coll`, which the desugared loop
@@ -10207,12 +10234,12 @@ _lb_raise_conflict :: (
       entries.push(
         TokenAndError(
           token : Rc.clone(site),
-          error_message : `this \`for\` loop borrows \`${ftext}\` for its whole extent (its hidden local \`${info.name}\`):`
+          error_message : `this \`for\` loop borrows \`${ftext}\` for its whole extent (its hidden local \`${name}\`):`
         )
       );
     },
     .None => {
-      entries.push(TokenAndError(token : Rc.clone(info.decl), error_message : `\`${info.name}\` borrows \`${ftext}\` here:`));
+      entries.push(TokenAndError(token : Rc.clone(info.decl), error_message : `\`${name}\` borrows \`${ftext}\` here:`));
       entries.push(
         TokenAndError(
           token : Rc.clone(info.last_use),
@@ -10249,7 +10276,7 @@ _lb_raise_conflict :: (
           entries.push(
             TokenAndError(
               token : Rc.clone(info.decl),
-              error_message : `\`${info.name}\` is the result of \`${eo.call_text}\`, whose result origin is elided, so it borrows every reference argument — \`${frozen_label}\` = \`${ftext}\` among them. If the result points only into ${if(keep.len() > usize(0), `\`${keep}\``, String.from("the other parameters"))}, spell that in the callee's signature, \`-> &(T, ${if(keep.len() > usize(0), keep, String.from("..."))})\`, which releases \`${ftext}\`:`
+              error_message : `\`${name}\` is the result of \`${eo.call_text}\`, whose result origin is elided, so it borrows every reference argument — \`${frozen_label}\` = \`${ftext}\` among them. If the result points only into ${if(keep.len() > usize(0), `\`${keep}\``, String.from("the other parameters"))}, spell that in the callee's signature, \`-> &(T, ${if(keep.len() > usize(0), keep, String.from("..."))})\`, which releases \`${ftext}\`:`
             )
           );
           ek = eo.roots.len();
@@ -10261,8 +10288,9 @@ _lb_raise_conflict :: (
   );
   help := cond(
     is_for_site => `the borrow lasts for the whole \`for\` loop: make the access after the loop, or through the element the loop binds (\`x\` in a borrowed \`for(&mut coll, x => ...)\`; to read or grow an \`ArrayList\` or a \`Deque\` in the body, walk \`for(coll.indices(), i => ...)\` with \`coll(i)\` instead)`,
-    info.is_mut => `make the access after \`${info.name}\`'s last use, or make it through \`${info.name}\``,
-    true => `make the access after \`${info.name}\`'s last use, or borrow with \`${info.name} := &mut ...\` to write through the borrow`
+    is_discard_binding_name(&info.name) => String.from("`_ := v` drops its value at the end of the block: make the access after the block, or give the value a name and consume it before the access"),
+    info.is_mut => `make the access after \`${name}\`'s last use, or make it through \`${name}\``,
+    true => `make the access after \`${name}\`'s last use, or borrow with \`${name} := &mut ...\` to write through the borrow`
   );
   try(raise_flow_violation(with_code(format_error_messages_with_help(&entries, Option(String).Some(help)), E_LOCAL_BORROW_CONFLICT), ctx));
   .Ok(())
@@ -10723,11 +10751,11 @@ local_borrow_note_call :: (fn(tok : &Token, callee_text : &String, ctx : &EvalCo
             token : Rc.clone(tok.*),
             error_message : cond(
               (info.desugar_site.is_some() && for_desugar_site_of(tok).is_some()) => `Cannot walk \`${root_text}\` with a borrowed \`for\`: the loop's cursor \`${info.name}\` holds a lend of \`${root_text}\`, a module-level place, which has no run-time borrow flag, and a callee can reach a module-level place by name.`,
-              true => `Cannot call \`${shown}\` while \`${info.name}\` is live: \`${info.name}\` borrows \`${root_text}\`, a module-level place, which has no run-time borrow flag, and a callee can reach a module-level place by name.`
+              true => `Cannot call \`${shown}\` while \`${binding_name_text(&info.name)}\` is live: \`${binding_name_text(&info.name)}\` borrows \`${root_text}\`, a module-level place, which has no run-time borrow flag, and a callee can reach a module-level place by name.`
             )
           )
         );
-        entries.push(TokenAndError(token : Rc.clone(info.decl), error_message : `\`${info.name}\` borrows \`${root_text}\` here:`));
+        entries.push(TokenAndError(token : Rc.clone(info.decl), error_message : `\`${binding_name_text(&info.name)}\` borrows \`${root_text}\` here:`));
         entries.push(TokenAndError(token : Rc.clone(info.last_use), error_message : String.from("and is live until here:")));
         try(
           raise_flow_violation(
@@ -11439,15 +11467,15 @@ local_borrow_require_no_live_derived :: (fn(info : &LocalBorrowInfo, tok : &Toke
         entries.push(
           TokenAndError(
             token : Rc.clone(tok.*),
-            error_message : `Cannot re-point \`${info.name}\` here: \`${d.name}\` borrows from \`${info.name}\`'s current target and is still live, and re-pointing would leave \`${d.name}\` borrowing a place \`${info.name}\` no longer holds.`
+            error_message : `Cannot re-point \`${info.name}\` here: \`${binding_name_text(&d.name)}\` borrows from \`${info.name}\`'s current target and is still live, and re-pointing would leave \`${binding_name_text(&d.name)}\` borrowing a place \`${info.name}\` no longer holds.`
           )
         );
-        entries.push(TokenAndError(token : Rc.clone(d.decl), error_message : `\`${d.name}\` borrows from \`${info.name}\` here:`));
+        entries.push(TokenAndError(token : Rc.clone(d.decl), error_message : `\`${binding_name_text(&d.name)}\` borrows from \`${info.name}\` here:`));
         entries.push(TokenAndError(token : Rc.clone(d.last_use), error_message : String.from("and is used again here:")));
         try(
           raise_flow_violation(
             with_code(
-              format_error_messages_with_help(&entries, Option(String).Some(`end \`${d.name}\` (its last use) before the re-point`)),
+              format_error_messages_with_help(&entries, Option(String).Some(`end \`${binding_name_text(&d.name)}\` (its last use) before the re-point`)),
               E_LOCAL_BORROW_CONFLICT
             ),
             ctx
@@ -12845,6 +12873,19 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
     },
     _ => ()
   );
+  // R-INDEX: an element read out of a collection (`xs(i)`) holds what the
+  // collection's elements hold, whether the element is a reference, read at
+  // its pointee's type or its own, or a value that holds one.
+  if(_is_subscript_place(&stripped, ctx), {
+    match(
+      &stripped,
+      Rc(.FnCall(_, ix_base, _, _, _)) => if(_type_holds_storable_loan(&fi.ty()) || match(&expr_info_index_trait_ptr_type(&fi), .Some(Rc(.Pointer(ix_elem))) => _type_holds_storable_loan(ix_elem), _ => false), {
+        _element_held_into(&ix_base.*, env, ctx, out);
+      }),
+      Rc(.Atom(_, _)) => ()
+    );
+    return(());
+  });
   // R-NONE: an expression whose type carries no origin has no set — EXCEPT a
   // call whose callee's result IS a reference: a reference VALUE in an
   // argument or binding position (a call's result passed bare to a `&`
@@ -13123,7 +13164,8 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
 /// What the result of a shared projection call is rooted at when its root
 /// argument `arg` is a shared reference VALUE the call reads through, not a
 /// place it lends: a read of a `&` reference field (`self.xs`, or `self.xs.*`,
-/// with `xs : &(ArrayList(T), p)`), or a shared reference binding whose held
+/// with `xs : &(ArrayList(T), p)`), of an element that is one (`k(i)`), or a
+/// shared reference binding whose held
 /// set is recorded (`g_ref_payload_held`: a `&` payload of a `match`, a
 /// binding of such a call's result). A `&` reference is copied by the read,
 /// so the result points where it points (`origin_of`'s R-FIELD and R-READ:
@@ -13174,6 +13216,21 @@ reference_value_root_held :: (fn(arg : &AstExpr, env : &Environment, ctx : &Eval
       Rc(.Atom(_, _)) => false
     )
   );
+  // An element that is a shared reference (`k(i)`, `k : ArrayList(&str)`) is
+  // a value read out of the collection too (`origin_of`'s R-INDEX).
+  if(_is_subscript_place(&a, ctx), {
+    return(
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&a)),
+        .Some(ei) => match(
+          expr_info_index_trait_ptr_type(&ei),
+          .Some(Rc(.Pointer(e_ty))) => match(t_refine_inner(&e_ty), Rc(.Reference(_, false, _)) => Option(ArrayList(OriginRootPlace)).Some(origin_of(&a, env, ctx)), _ => Option(ArrayList(OriginRootPlace)).None),
+          _ => Option(ArrayList(OriginRootPlace)).None
+        ),
+        .None => Option(ArrayList(OriginRootPlace)).None
+      )
+    );
+  });
   if(!is_field_read, {
     return(Option(ArrayList(OriginRootPlace)).None);
   });
@@ -13400,13 +13457,19 @@ _deref_read_held_into :: (
     match(
       referents.get(ri).cloned(),
       .Some(rp) => {
-        before := out.len();
-        _holder_roots_named_into(rp.place.root_name.clone(), &rp.place.root_decl, out);
-        _holder_live_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &ast_expr_token(r), out);
+        in_referent := ArrayList(OriginRootPlace).new();
+        _holder_roots_named_into(rp.place.root_name.clone(), &rp.place.root_decl, &mut in_referent);
+        _holder_live_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &ast_expr_token(r), &mut in_referent);
+        // A referent last named before this read ended its joins' ranges
+        // there, and still holds what they stored.
+        if(in_referent.len() == usize(0), {
+          _holder_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &mut in_referent);
+        });
+        for(&in_referent, held => _origin_push(held.clone(), out));
         rp_param := match(get_variables_from_env(env, rp.place.root_name.clone()).last().cloned(), .Some(pv) => pv.*.is_parameter(), .None => false);
         // A parameter's own slot (rule O) holds the caller's reference, which
         // the parameter's name stands for.
-        if((out.len() == before) && (!rp_param || rp.place.own_storage), {
+        if((in_referent.len() == usize(0)) && (!rp_param || rp.place.own_storage), {
           mut(held) := rp.clone();
           held.place.own_storage = (rp.place.own_storage && !rp_param);
           _origin_push(held, out);
@@ -13880,10 +13943,40 @@ _slot_held_into :: (
       .Some(si) => _origin_field_into(s, &si, env, ctx, out),
       .None => ()
     ),
-    _is_subscript_place(s, ctx) => match(s, Rc(.FnCall(_, sub_callee, _, _, _)) => _origin_held_into(&sub_callee.*, env, ctx, out), Rc(.Atom(_, _)) => ()),
+    _is_subscript_place(s, ctx) => match(s, Rc(.FnCall(_, sub_callee, _, _, _)) => _element_held_into(&sub_callee.*, env, ctx, out), Rc(.Atom(_, _)) => ()),
     true => _origin_of_into(s, env, ctx, out)
   )
 );
+/// What an element of the collection `base` holds: what `base` holds, never
+/// `base` itself. Through a local reference to the collection (`r := &xs`,
+/// `r(i)`) it is what the collection it refers to holds.
+_element_held_into :: (
+  fn(
+    base : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    out : &mut ArrayList(OriginRootPlace),
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)({
+  written := ast_rewritten_node(&ast_expr_strip_borrow_marker(base));
+  // `v.*` with `v := &k(a..b)`, a reference to an unsized view, keeps its star
+  // in the tree; one to a sized collection is rewritten to the atom.
+  node := match(
+    &written,
+    Rc(.FnCall(_, _, Rc(eh_args), _, _)) => match(
+      eh_args.get(usize(0)),
+      .Some(eh_ref) => if(ast_expr_is_atom(eh_ref) && (ast_expr_is_fn_call_of(&written, BF_DOT, Option(usize).Some(usize(2))) && match(eh_args.get(usize(1)), .Some(eh_star) => ast_expr_is_atom_of(eh_star, "*"), .None => false)), eh_ref.clone(), written.clone()),
+      .None => written.clone()
+    ),
+    Rc(.Atom(_, _)) => written.clone()
+  );
+  base_var := match(&node, Rc(.Atom(_, eh_tok)) => get_variables_from_env(env, eh_tok.*.*.value.*.clone()).last().cloned(), Rc(.FnCall(_, _, _, _, _)) => Option(Variable).None);
+  is_local_reference := match(&base_var, .Some(v) => (variable_is_reference_binding(v) && !v.*.*.is_parameter()), .None => false);
+  if(!is_local_reference || !_deref_read_held_into(&node, env, ctx, out), {
+    _origin_held_into(&node, env, ctx, out);
+  });
+});
 /// The operand `s` of a lend of its own slot is no place, so the lend is of a
 /// hidden statement local (rule O5): any call but a subscript, one that
 /// returns a reference included, or a field of such a value.
@@ -16916,6 +17009,11 @@ _static_value_roots :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext,
   if(_static_place_read(e, ctx), {
     return(());
   });
+  // An element read `l(i)` holds what `l` holds, a parameter's included.
+  if(_is_subscript_place(e, ctx), {
+    match(e, Rc(.FnCall(_, sub_base, _, _, _)) => _static_value_roots(&sub_base.*, env, ctx, out), Rc(.Atom(_, _)) => ());
+    return(());
+  });
   // A lowered call (`try`, a shape form) holds what the code it lowers to
   // holds, as `origin_of` reads it: its own arguments are the lowering's
   // operands, not values the result keeps.
@@ -18375,7 +18473,7 @@ derive(LbLoopCopy, Clone);
 /// live range). A holder that outlives the loop keeps the entry
 /// (`_lb_loop_keep_copy`).
 _lb_loop_check_copies :: (
-  fn(entries : &ArrayList(LocalBorrowInfo), reads : &ArrayList(LbLoopRead), sinks : &ArrayList(LbLoopSink), accesses : &ArrayList(LbLoopAccess), loop_first : &Token, loop_last : &Token, head : &ArrayList(AstExpr), stmts : &ArrayList(AstExpr), loop_tok : &Token, body_first : &Token, ctx : &EvalContext) -> Result(unit, AnyError)
+  fn(entries : &ArrayList(LocalBorrowInfo), reads : &ArrayList(LbLoopRead), sinks : &ArrayList(LbLoopSink), accesses : &ArrayList(LbLoopAccess), loop_first : &Token, loop_last : &Token, head : &ArrayList(AstExpr), stmts : &ArrayList(AstExpr), loop_tok : &Token, body_first : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   if((entries.len() == usize(0)) || (sinks.len() == usize(0)), {
     return(.Ok(()));
@@ -18438,7 +18536,7 @@ _lb_loop_check_copies :: (
       while(wi < work.len(), wi = (wi + usize(1)), {
         c := copies(work(wi)).clone();
         try(_lb_loop_judge_copy(&e, &gen_tok, &c, accesses, loop_first, loop_last, head, stmts, ctx));
-        _lb_loop_keep_copy(&e, &gen_tok, &c, loop_last);
+        try(_lb_loop_keep_copy(&e, &gen_tok, &c, loop_last, env, ctx));
         (cj : usize) = usize(0);
         while(cj < copies.len(), cj = (cj + usize(1)), {
           c2 := copies(cj).clone();
@@ -18458,16 +18556,29 @@ _lb_loop_check_copies :: (
 /// (issues/fixed/2026-12-23-a-copy-made-in-a-loop-loses-the-back-edges-loan-after-the-loop.md).
 /// A holder with no binding site is a parameter's storage or a captured place,
 /// which outlives the body; an entry that ends at its own store
-/// (`_lb_unsited_end`) says that the loan is no reborrow, and stays so.
-_lb_loop_keep_copy :: (fn(e : &LocalBorrowInfo, gen_tok : &Token, c : &LbLoopCopy, loop_last : &Token, ensures(c.outside || (g_lb_flow_seq == old(g_lb_flow_seq)))) -> unit)({
+/// (`_lb_unsited_end`) says that the loan is no reborrow, and stays so. A place
+/// whose block ends while the holder is live is E0911, as at any other join
+/// (`bind_join_roots_for`).
+_lb_loop_keep_copy :: (
+  fn(
+    e : &LocalBorrowInfo,
+    gen_tok : &Token,
+    c : &LbLoopCopy,
+    loop_last : &Token,
+    env : &Environment,
+    ctx : &EvalContext,
+    ensures(c.outside || (g_lb_flow_seq == old(g_lb_flow_seq)))
+  ) -> Result(unit, AnyError)
+)({
   end := match(
     c.end.clone(),
     .Some(t) => t,
     .None => match(g_lb_body_ends.with(_c_last_body_end), .Some(be) => if(_lb_tok_after(&e.end, gen_tok), be, Rc.clone(loop_last.*)), .None => Rc.clone(loop_last.*))
   );
   if(!c.outside || !_lb_tok_after(&end, loop_last), {
-    return(());
+    return(.Ok(()));
   });
+  for(&e.places, kept_place => try(_lb_loop_judge_scope(c, kept_place, &end, loop_last, env, ctx)));
   // What the holder has at the loop's end already is not registered again.
   mode := local_borrow_loan_is_exclusive(e);
   held := ArrayList(OriginRootPlace).new();
@@ -18475,7 +18586,7 @@ _lb_loop_keep_copy :: (fn(e : &LocalBorrowInfo, gen_tok : &Token, c : &LbLoopCop
   known := held.len();
   for(e.places.clone(), place => _origin_push(OriginRootPlace(place : place, is_mut : mode), &mut held));
   if(held.len() == known, {
-    return(());
+    return(.Ok(()));
   });
   kept := LocalBorrowInfo(
     name : c.name.clone(),
@@ -18495,6 +18606,45 @@ _lb_loop_keep_copy :: (fn(e : &LocalBorrowInfo, gen_tok : &Token, c : &LbLoopCop
     gen_tok : Option(Token).Some(Rc.clone(c.at))
   );
   g_local_borrow_joins.with_mut({ kept }(xs) => xs.push(kept));
+  .Ok(())
+});
+/// The holder of the copy `c`, declared before the loop and live to `end`,
+/// keeps the loan of `place` that the loop's back edge brought: E0911 when the
+/// block of the place's binding ends first.
+_lb_loop_judge_scope :: (
+  fn(
+    c : &LbLoopCopy,
+    place : &LocalBorrowPlace,
+    end : &Token,
+    loop_last : &Token,
+    env : &Environment,
+    ctx : &EvalContext,
+    // A place that outlives the body is never refused.
+    ensures(!place.module_root || r.is_ok())
+  ) -> (r : Result(unit, AnyError))
+)({
+  if(place.module_root, {
+    return(.Ok(()));
+  });
+  holder := match(get_variables_from_env(env, c.name.clone()).last().cloned(), .Some(v) => v, .None => return(.Ok(())));
+  root := match(get_variables_from_env(env, place.root_name.clone()).last().cloned(), .Some(v) => v, .None => return(.Ok(())));
+  root_site := match(_lb_binding_site_of(&root), .Some(site) => site, .None => return(.Ok(())));
+  if(_lb_tok_after(&_lb_join_root_end(&holder, &place.root_name, end, loop_last, env), &root_site.scope_end), {
+    try(
+      raise_flow_violation(
+        with_code(
+          format_error_message_with_help(
+            &c.at,
+            `Cannot keep in \`${c.name}\` what \`${c.src_name}\` holds here: from the loop's second iteration on that includes a reference to \`${place.root_name}\`, whose scope ends with its block, while \`${c.name}\` is live to its last use, so the reference would outlive the storage it points into.`,
+            Option(String).Some(`bind what \`${c.name}\` holds inside \`${place.root_name}\`'s block (and end its use there), or point it at a place that outlives it`)
+          ),
+          E_LOCAL_BORROW_CONFLICT
+        ),
+        ctx
+      )
+    );
+  });
+  .Ok(())
 });
 /// One copy `c` holding the loop's entry `e` (stored at `gen_tok`): each
 /// access the loop made that conflicts with `e`'s places where `c` is live is
@@ -18564,7 +18714,7 @@ _lb_raise_copy_conflict :: (
 ///
 /// `check` is false for a loop that is not a runtime loop (unrolled at compile
 /// time, or never entered): its record is dropped unjudged.
-local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayList(AstExpr), body : &AstExpr, ctx : &EvalContext, (check : bool) ?= true) -> Result(unit, AnyError))({
+local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayList(AstExpr), body : &AstExpr, env : &Environment, ctx : &EvalContext, (check : bool) ?= true) -> Result(unit, AnyError))({
   rec := match(
     g_lb_loops.with(xs => xs.get(depth).cloned()),
     .Some(r) => r,
@@ -18639,7 +18789,7 @@ local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayL
     });
     _lb_loop_logs_truncate(rec.read_start, rec.sink_start);
   });
-  try(_lb_loop_check_copies(&entries, &reads, &sinks, &accesses, &loop_first, &loop_last, head, &stmts, &loop_tok, &body_first, ctx));
+  try(_lb_loop_check_copies(&entries, &reads, &sinks, &accesses, &loop_first, &loop_last, head, &stmts, &loop_tok, &body_first, env, ctx));
   (ei : usize) = usize(0);
   while(ei < entries.len(), {
     e := entries(ei).clone();

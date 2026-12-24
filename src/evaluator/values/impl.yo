@@ -109,6 +109,7 @@ pragma(Pragma.AllowUnsafe);
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
+{ note_opaque_result } :: import("../../lowering-records.yo");
 { EvalValue, EvalValueNode, FuncValData, is_func_val, create_type_value, create_unknown_val, lookup_enum_cfid, no_values, shared_values, lookup_type_ctor_value } :: import("../../value.yo");
 {
   EvalContext,
@@ -4934,7 +4935,6 @@ _format_generic_impl_signature :: (fn(entry : &GenericImplEntry) -> String)({
     parts.push(`generic(${fa_parts.join(", ")})`);
   });
   if(entry.where_constraint_some_types.len() > usize(0), {
-    w_parts := ArrayList(String).new();
     (wi : usize) = usize(0);
     while(wi < entry.where_constraint_some_types.len(), {
       w_name := match(
@@ -4947,10 +4947,9 @@ _format_generic_impl_signature :: (fn(entry : &GenericImplEntry) -> String)({
         .Some(wt) => type_to_string(&wt),
         .None => String.from("")
       );
-      w_parts.push(`${w_name} <: ${w_trait}`);
+      parts.push(`where(${w_name} <: ${w_trait})`);
       wi = (wi + usize(1));
     });
-    parts.push(`where(${w_parts.join(", ")})`);
   });
   parts.push(type_to_string(&entry.receiver_type_pattern));
   if(_type_name_for_doc(&entry.trait_type).len() > usize(0), {
@@ -8261,7 +8260,7 @@ _collect_impl_where_constraints :: (
     out_traits : &mut ArrayList(TypeValue)
   ) -> Result(unit, AnyError)
 )({
-  try(check_where_clause_form(where_expr));
+  try(check_where_clause_form(where_expr, false));
   where_args := match(
     where_expr,
     Rc(.FnCall(_, _, Rc(wa), _, _)) => wa.clone(),
@@ -9909,6 +9908,11 @@ evaluate_module_value :: (
                     g_mat_default_err.with_mut(xs => xs.clear());
                     _materialize_default_body(&d_body_clone, d_sub_ty.clone(), d_fresh_id.clone(), &d_env, ctx, &mut d_out);
                     truncate_forcing_depths(d_depths);
+                          match(
+                            d_out.get(usize(0)),
+                            .Some(d_eval_body) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(d_eval_body)), .Some(d_bi) => note_opaque_result(ast_expr_id(&d_body_clone), &t_slot_pointee(&fn_result_slot(&d_sub_ty)), &d_bi.ty()), .None => ()),
+                            .None => ()
+                          );
                     d_env.pop_frame();
                     ctx.self_type = d_saved_self;
                     // Phase 6 step 2 (census site #14): with `Self` this

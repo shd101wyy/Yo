@@ -25,4 +25,4 @@ Passing `l(usize(0))` to a by-value parameter `s : Option(&(T, static))`, and le
 
 ## Fix
 
-Not on develop yet. Written on `v0293/static-in-holder`, planned for v0.2.94. A subscript holds what the indexed place holds.
+Half of it: `issues/fixed/2026-12-24-a-reference-read-out-of-a-list-by-index-holds-no-loan.md` lets a subscript hold what the indexed place holds, so the store and the by-value argument are refused. The lent form (`&l(usize(0))` at `s : &Option(&(T, static))`) is still accepted. Its fix is on `v0293/static-in-holder`, planned for v0.2.94.

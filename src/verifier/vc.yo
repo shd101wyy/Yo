@@ -33,6 +33,7 @@ pragma(Pragma.AllowUnsafe);
   BK_DYN_LOWER,
   BK_IMM,
   BF_DECREASES,
+  BF_OLD,
   BF_CORO,
   BF_YO_CORO_RESUME,
   BF_GEN,
@@ -5954,8 +5955,8 @@ _call_written_names :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut Arra
   });
 });
 /// The clauses of the `while` call `wl`, read from its head
-/// (`while(cond, [step,] [invariant(p, …),] [decreases(m),] body)`,
-/// VERDICTS-123): the invariant's predicates, the measure of a one-argument
+/// (`while(cond, [step,] [invariant(p),]... [decreases(m),] body)`,
+/// VERDICTS-123): the invariants, the measure of a one-argument
 /// `decreases`, and the statements of the body. `.None` when the head has no
 /// `invariant(...)`, or is not one `while_parts` reads.
 _loop_annotations :: (
@@ -5963,9 +5964,8 @@ _loop_annotations :: (
 )(
   match(
     while_parts(wl),
-    .Ok(parts) => match(
-      parts.invariant.clone(),
-      .Some(inv) => {
+    .Ok(parts) => cond(
+      !parts.invariants.is_empty() => {
         measure := match(
           parts.decreases.clone(),
           .Some(dec) => {
@@ -5974,13 +5974,21 @@ _loop_annotations :: (
           },
           .None => Option(AstExpr).None
         );
-        Option(LoopAnnotations).Some(LoopAnnotations(invariants : _loop_body_statements(&inv), decreases : measure, body : _loop_body_statements(&parts.body)))
+        Option(LoopAnnotations).Some(LoopAnnotations(invariants : _invariant_conditions(&parts.invariants), decreases : measure, body : _loop_body_statements(&parts.body)))
       },
-      .None => Option(LoopAnnotations).None
+      true => Option(LoopAnnotations).None
     ),
     .Err(_) => Option(LoopAnnotations).None
   )
 );
+/// The conditions of the `invariant(...)` clauses `clauses`, in written order.
+_invariant_conditions :: (fn(clauses : &ArrayList(AstExpr), ensures(!clauses.is_empty() || r.is_empty())) -> (r : ArrayList(AstExpr)))({
+  out := ArrayList(AstExpr).new();
+  for(clauses, c => {
+    for(_loop_body_statements(c), p => out.push(p));
+  });
+  out
+});
 /// The statements of a loop's body: a block's, or the one expression. (Also
 /// the arguments of a clause, as written.)
 _loop_body_statements :: (
@@ -6289,7 +6297,7 @@ _for_expansion :: (fn(xp : &AstExpr) -> Option(ForExpansion))({
     return(Option(ForExpansion).None);
   });
   wl := wl_opt.unwrap();
-  // The loop the desugar built: `while(true, [invariant(...),] { ... })`.
+  // The loop the desugar built: `while(true, [invariant(...),]... { ... })`.
   wparts := match(
     while_parts(&wl),
     .Ok(wp) => wp,
@@ -6297,7 +6305,7 @@ _for_expansion :: (fn(xp : &AstExpr) -> Option(ForExpansion))({
       return(Option(ForExpansion).None);
     }
   );
-  (invs : ArrayList(AstExpr)) = match(wparts.invariant.clone(), .Some(inv) => _loop_body_statements(&inv), .None => ArrayList(AstExpr).new());
+  (invs : ArrayList(AstExpr)) = _invariant_conditions(&wparts.invariants);
   (stmts : ArrayList(AstExpr)) = _fn_call_args(&wparts.body);
   if(stmts.len() == usize(0), {
     return(Option(ForExpansion).None);
@@ -6369,7 +6377,7 @@ _desugared_for_call :: (fn(e : &AstExpr) -> Option(AstExpr))(
 /// and `produced(xs)` naming `xs[0..idx)`. The body may not change xs (the
 /// model reads its elements by index), and the invariant is optional.
 _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> Option(VcTerm))({
-  // `for(collection, [invariant(...),] x => body)`: the handle is last, and
+  // `for(collection, [invariant(...),]... x => body)`: the handle is last, and
   // the clause is read from the loop the call desugared to.
   if(args.len() < usize(2), {
     _fail_subset(ctx, String.from("for with other than (collection, x => body)"), e);
@@ -6432,7 +6440,7 @@ _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> 
   // The body is walked in the loop the call was desugared to, or in the
   // lowering the evaluator typed (the
   // source-form arguments carry no types): `{ it := xs.into_iter();
-  // while(true, [invariant(...),] { tmp := it.next();
+  // while(true, [invariant(...),]... { tmp := it.next();
   // match(tmp, .Some(x) => body, .None => { break; }) }) }`, or the read
   // walk's cursor loop (`_for_read_walk_loop`).
   a_opt := cond(
@@ -6663,7 +6671,7 @@ _gen_next_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, info : &ExprInfo) -> Optio
   Option(Option(VcTerm)).Some(Option(VcTerm).Some(scrut))
 });
 _while_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> Option(VcTerm))({
-  // The walk covers `while(cond, [invariant(...),] [decreases(...),] body)`:
+  // The walk covers `while(cond, [invariant(...),]... [decreases(...),] body)`:
   // a loop with a step is outside the subset, whatever clauses it has
   // (VERDICTS-123 ruling 7).
   parts := match(
@@ -11941,11 +11949,34 @@ _output_names :: (fn(input : &VerifyFnInput) -> ArrayList(String))({
   });
   out
 });
-/// S2b's shape rule (§2.4 item 4): an `ensures` clause that names neither the
+/// The shape rule (§2.4 item 4): an `ensures` clause that names neither the
 /// result nor a `&mut` parameter states nothing about what the function does,
-/// so it is `trivial` with no solver.
+/// so it does not count as a spec. A name inside `old(...)` is an input.
 ensures_clause_names_an_output :: (fn(input : &VerifyFnInput, clause : &AstExpr) -> bool)(
-  _names_any_atom(clause, &_output_names(input))
+  _names_any_after(clause, &_output_names(input))
+);
+/// `_names_any_atom` outside `old(...)`: does `e` read one of `names` as it is
+/// after the call?
+_names_any_after :: (fn(e : &AstExpr, names : &ArrayList(String), ensures(!r || _names_any_atom(e, names))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => _names_any_atom(e, names),
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BF_OLD, Option(usize).None), {
+        return(false);
+      });
+      if(recur(&head.*, names), {
+        return(true);
+      });
+      for(
+        args,
+        a => if(_names_any_after(a, names), {
+          return(true);
+        })
+      );
+      false
+    }
+  )
 );
 /// The expression a body yields: the last statement of a block, else the body.
 _body_tail :: (fn(body : &AstExpr) -> AstExpr)(
@@ -12281,5 +12312,6 @@ export(
   ensures_clause_restates_body,
   register_recursion_cliques,
   unwalked_call_without_check,
-  _calls_without_check_into
+  _calls_without_check_into,
+  _names_any_atom
 );
