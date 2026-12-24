@@ -123,6 +123,7 @@ json :: import("std/encoding/json");
   E_COMPTIME_INT_TOO_LARGE,
   E_NO_WRITTEN_SPEC,
   E_CLAUSE_MESSAGE,
+  E_CLAUSE_STATES_ONE_THING,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -1346,14 +1347,29 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       E_CLAUSE_MESSAGE,
       "a misplaced message in a contract clause",
       "契约子句中的消息放错了位置",
-      "A `&str` argument stands in an `ensures`, or in a `requires` where no condition comes before it, or its condition cannot run, or the argument is a `String`; or it stands in an `invariant` or a `decreases`.",
-      "`ensures` 中出现了 `&str` 参数；或者 `requires` 中的消息前面没有条件，或它的条件无法运行；或者该参数是 `String`；或者它出现在 `invariant` 或 `decreases` 中。",
-      "In `requires(cond, msg)` the `&str` after a condition is the message its failed check reports, as in `assert(cond, msg)`: `requires failed: b != i32(0): the divisor is zero (at main.yo:3:9)`. It may read the parameters, and it is evaluated only when the check fails. With several conditions each may carry its own: `requires(a, \"why a\", b, \"why b\")`. Only a `requires` carries one, because a `requires` that fails is the caller's mistake and the message tells the caller what was asked. An `ensures`, an `invariant` or a `decreases` that fails is a bug of the function itself, and the report shows the clause. A condition that only a proof reads, such as a `lemma`'s, is never checked, so its message would never be printed. The body runs after the check and owns the parameters, so a message may borrow them and may not move them.",
-      "在 `requires(cond, msg)` 中，条件之后的 `&str` 是该检查失败时报告的消息，与 `assert(cond, msg)` 相同：`requires failed: b != i32(0): the divisor is zero (at main.yo:3:9)`。它可以读取参数，并且只在检查失败时求值。有多个条件时，每个条件都可以带自己的消息：`requires(a, \"why a\", b, \"why b\")`。只有 `requires` 能带消息，因为 `requires` 失败是调用方的错误，消息告诉调用方要求是什么。`ensures`、`invariant` 或 `decreases` 失败是函数自身的缺陷，报告会显示子句本身。只有证明才读取的条件（例如 `lemma` 的条件）从不被检查，因此它的消息永远不会被打印。函数体在检查之后运行并拥有参数，所以消息可以借用参数，但不能移走参数。",
+      "A string literal stands after the condition of an `ensures` or an `invariant`, or in a `decreases`; or a `requires` carries a message and its condition cannot run.",
+      "`ensures` 或 `invariant` 的条件之后，或 `decreases` 中，出现了字符串字面量；或者 `requires` 带有消息，而它的条件无法运行。",
+      "The second argument of `requires(cond, msg)` is the message its failed check reports, a `&str`, as in `assert(cond, msg)`: `requires failed: b != i32(0): the divisor is zero (at main.yo:3:9)`. It may read the parameters, and it is evaluated only when the check fails. Only a `requires` carries one, because a `requires` that fails is the caller's mistake and the message tells the caller what was asked. An `ensures`, an `invariant` or a `decreases` that fails is a bug of the function itself, and the report shows the clause. A condition that only a proof reads, such as a `lemma`'s, is never checked, so its message would never be printed. The body runs after the check and owns the parameters, so a message may borrow them and may not move them.",
+      "`requires(cond, msg)` 的第二个参数是该检查失败时报告的消息，类型为 `&str`，与 `assert(cond, msg)` 相同：`requires failed: b != i32(0): the divisor is zero (at main.yo:3:9)`。它可以读取参数，并且只在检查失败时求值。只有 `requires` 能带消息，因为 `requires` 失败是调用方的错误，消息告诉调用方要求是什么。`ensures`、`invariant` 或 `decreases` 失败是函数自身的缺陷，报告会显示子句本身。只有证明才读取的条件（例如 `lemma` 的条件）从不被检查，因此它的消息永远不会被打印。函数体在检查之后运行并拥有参数，所以消息可以借用参数，但不能移走参数。",
       "div :: (fn(a : i32, b : i32, ensures(r <= a, \"the quotient is no larger\")) -> (r : i32))(a / b);\nmain :: (fn() -> unit)({\n  _q := div(i32(6), i32(2));\n});\nexport(main);\n",
       "div :: (fn(a : i32, b : i32, requires(b != i32(0), \"the divisor is zero\"), ensures(r <= a)) -> (r : i32))(a / b);\nmain :: (fn() -> unit)({\n  _q := div(i32(6), i32(2));\n});\nexport(main);\n",
       "The message moves to the `requires` that the caller can break; the `ensures` states its condition alone.",
       "消息移到了调用方可能违反的 `requires` 上；`ensures` 只写它的条件。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_CLAUSE_STATES_ONE_THING,
+      "a clause states one thing, and this one holds a second",
+      "一个子句只陈述一件事，而这里出现了第二件",
+      "A clause of a signature or of a loop holds a second item: a second condition in a `requires`, a second bound in a `where`, a second type binder in a `duck`.",
+      "签名或循环的子句含有第二项：`requires` 中的第二个条件、`where` 中的第二个约束，或 `duck` 中的第二个类型参数。",
+      "Each clause states one thing: `requires(cond)`, `ensures(cond)`, `invariant(cond)`, `where(bound)`, `duck(T)`. Write a clause for each item, one after the other: they are a conjunction, read in the order they are written, and a failed check names the one that failed. A comma inside a clause never means \"and\". The second argument of a `requires` is its message, a `&str`, `requires(cond, msg)`, so a condition there is a second clause, which may carry a message of its own: `requires(a, \"why a\"), requires(b, \"why b\")`. Several bounds on one type may stay one bound, a tuple: `where(T <: (Clone, Hash))`. `decreases(m1, m2)` is one lexicographic measure and is written once. `yo fix <path> --one-clause` splits a clause that lists several.",
+      "每个子句只陈述一件事：`requires(cond)`、`ensures(cond)`、`invariant(cond)`、`where(bound)`、`duck(T)`。请为每一项各写一个子句，依次排列：它们构成合取，按书写顺序读取，失败的检查会指出是哪一个失败。子句内的逗号从不表示“并且”。`requires` 的第二个参数是它的消息，类型为 `&str`，写作 `requires(cond, msg)`，因此那里的条件应写成第二个子句，它可以带自己的消息：`requires(a, \"why a\"), requires(b, \"why b\")`。同一类型上的多个约束可以保持为一个约束，写成元组：`where(T <: (Clone, Hash))`。`decreases(m1, m2)` 是一个字典序度量，只写一次。`yo fix <path> --one-clause` 会拆分列出多项的子句。",
+      "clamp :: (fn(x : i32, lo : i32, hi : i32, requires(lo <= hi, lo >= i32(0))) -> i32)(cond((x < lo) => lo, (x > hi) => hi, true => x));\nmain :: (fn() -> unit)({\n  _c := clamp(i32(5), i32(0), i32(3));\n});\nexport(main);\n",
+      "clamp :: (fn(x : i32, lo : i32, hi : i32, requires(lo <= hi), requires(lo >= i32(0))) -> i32)(cond((x < lo) => lo, (x > hi) => hi, true => x));\nmain :: (fn() -> unit)({\n  _c := clamp(i32(5), i32(0), i32(3));\n});\nexport(main);\n",
+      "Each condition has a clause of its own.",
+      "每个条件各有一个子句。"
     )
   );
   out.push(
@@ -1945,11 +1961,11 @@ registry_entries :: (fn() -> ArrayList(Explain))({
     _mk_explain(
       E_DUCK_NOT_A_TYPE_BINDER,
       "`duck(...)` names something that is not a type binder of its signature",
-      "`duck(...)` 列出的不是其签名的类型参数",
-      "A `duck(...)` clause lists type binders the same signature declares, and one of its entries is not one, or the clause is empty.",
-      "`duck(...)` 子句列出同一签名声明的类型参数，而它的某一项不是，或者子句为空。",
-      "`duck(T)` is a signature clause of a function, of a type constructor and of an `impl` header. Each entry names a type binder that signature declares: a `generic(T : Type)` binder, a `comptime(T) : Type` parameter, or an impl's `generic(...)` type binder. A value parameter, a value binder such as `generic(n : usize)`, an origin, a name the signature does not declare and an empty `duck()` are rejected. The body's use of a `duck` binder is checked at each instantiation, which is how every generic body is checked, so the clause has no other effect.",
-      "`duck(T)` 是函数、类型构造器和 `impl` 头部的签名子句。每一项都指向该签名声明的类型参数：`generic(T : Type)` 参数、`comptime(T) : Type` 参数，或 impl 的 `generic(...)` 类型参数。值参数、`generic(n : usize)` 这样的值参数、origin、签名未声明的名字以及空的 `duck()` 都会被拒绝。函数体对 `duck` 参数的使用在每次实例化时检查，这正是每个泛型函数体的检查方式，因此该子句没有其他效果。",
+      "`duck(...)` 指出的不是其签名的类型参数",
+      "A `duck(T)` clause names a type binder the same signature declares, and what it names is not one, or the clause is empty.",
+      "`duck(T)` 子句指出同一签名声明的一个类型参数，而它所指的不是，或者子句为空。",
+      "`duck(T)` is a signature clause of a function, of a type constructor and of an `impl` header. It names a type binder that signature declares: a `generic(T : Type)` binder, a `comptime(T) : Type` parameter, or an impl's `generic(...)` type binder. A value parameter, a value binder such as `generic(n : usize)`, an origin, a name the signature does not declare and an empty `duck()` are rejected. The body's use of a `duck` binder is checked at each instantiation, which is how every generic body is checked, so the clause has no other effect.",
+      "`duck(T)` 是函数、类型构造器和 `impl` 头部的签名子句。它指向该签名声明的一个类型参数：`generic(T : Type)` 参数、`comptime(T) : Type` 参数，或 impl 的 `generic(...)` 类型参数。值参数、`generic(n : usize)` 这样的值参数、origin、签名未声明的名字以及空的 `duck()` 都会被拒绝。函数体对 `duck` 参数的使用在每次实例化时检查，这正是每个泛型函数体的检查方式，因此该子句没有其他效果。",
       "show :: (fn(generic(T : Type), x : &T, duck(x)) -> usize)(size_of(T));\nexport(show);\n",
       "show :: (fn(generic(T : Type), x : &T, duck(T)) -> usize)(size_of(T));\nexport(show);\n",
       "`T` is the type binder `generic(T : Type)` declares; `x` is a value parameter.",
@@ -2038,8 +2054,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "泛型函数体以没有任何已声明约束提供的方式使用类型变量",
       "A type variable provides only what its `where(...)` bounds declare; this use is not among them.",
       "类型变量只提供其 `where(...)` 约束所声明的东西；这里的用法不在其中。",
-      "A generic body is checked once, at its definition, against its signature (the contract model, `plans/backlog/GENERIC_CONTRACT_MODEL.md`). In it, a type variable `T` provides exactly what its bounds declare, and their supertraits: an operator (`x + y` needs `Add(T)`), a method (`x.clone()` needs `Clone`), `T.member` (`T.default()` needs `Default`), and a call of a function whose `where` requires a bound of `T` (the caller's bounds must entail the callee's). No trait provides a field of `T`, a numeric conversion of a `T` value, or `T(...)`: an integer literal of type `T` is `T.from_int_literal(0)` under `T <: FromIntLiteral`. Each such use without the bound is this diagnostic, whether or not the function is ever called. Add the bound to the `where(...)` of the signature that declares `T`; `yo fix --generic-bounds` writes the bounds it can name. A binder listed in a `duck(T)` clause is checked at each instantiation instead, as every generic body was before; `duck` is contagious, so passing a checked type variable to a callee's `duck` binder is this diagnostic too (list it in the caller's `duck(...)`). The check runs in `check`, `compile`, `build`, `test` and the LSP, over every module a program reaches, a dependency's included. It does not stop at a body's first such use: every site is reported, and the file fails.",
-      "泛型函数体在定义处、依照其签名只检查一次（契约模型，`plans/backlog/GENERIC_CONTRACT_MODEL.md`）。在函数体中，类型变量 `T` 恰好提供其约束及这些约束的父 trait 所声明的东西：运算符（`x + y` 需要 `Add(T)`）、方法（`x.clone()` 需要 `Clone`）、`T.member`（`T.default()` 需要 `Default`），以及调用 `where` 要求 `T` 满足某约束的函数（调用方的约束必须蕴含被调用方的约束）。没有任何 trait 提供 `T` 的字段、`T` 值的数值转换或 `T(...)`：类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`。每一处缺少约束的这类用法都会产生此诊断，无论该函数是否被调用。请把约束加到声明 `T` 的签名的 `where(...)` 中；`yo fix --generic-bounds` 会写出它能确定的约束。列在 `duck(T)` 子句中的参数改为在每次实例化时检查，正如此前所有泛型函数体那样；`duck` 具有传染性，因此把受检的类型变量传给被调用方的 `duck` 参数同样产生此诊断（把它列入调用方的 `duck(...)`）。该检查在 `check`、`compile`、`build`、`test` 和 LSP 中运行，覆盖程序到达的每个模块，依赖也包括在内。它不会停在函数体的第一处这类用法：每个位置都会报告，该文件失败。",
+      "A generic body is checked once, at its definition, against its signature (the contract model, `plans/backlog/GENERIC_CONTRACT_MODEL.md`). In it, a type variable `T` provides exactly what its bounds declare, and their supertraits: an operator (`x + y` needs `Add(T)`), a method (`x.clone()` needs `Clone`), `T.member` (`T.default()` needs `Default`), and a call of a function whose `where` requires a bound of `T` (the caller's bounds must entail the callee's). No trait provides a field of `T`, a numeric conversion of a `T` value, or `T(...)`: an integer literal of type `T` is `T.from_int_literal(0)` under `T <: FromIntLiteral`. Each such use without the bound is this diagnostic, whether or not the function is ever called. Add the bound to the signature that declares `T`, in a `where(...)` of its own; `yo fix --generic-bounds` writes the bounds it can name. A binder named in a `duck(T)` clause is checked at each instantiation instead, as every generic body was before; `duck` is contagious, so passing a checked type variable to a callee's `duck` binder is this diagnostic too (give the caller a `duck(T)` too). The check runs in `check`, `compile`, `build`, `test` and the LSP, over every module a program reaches, a dependency's included. It does not stop at a body's first such use: every site is reported, and the file fails.",
+      "泛型函数体在定义处、依照其签名只检查一次（契约模型，`plans/backlog/GENERIC_CONTRACT_MODEL.md`）。在函数体中，类型变量 `T` 恰好提供其约束及这些约束的父 trait 所声明的东西：运算符（`x + y` 需要 `Add(T)`）、方法（`x.clone()` 需要 `Clone`）、`T.member`（`T.default()` 需要 `Default`），以及调用 `where` 要求 `T` 满足某约束的函数（调用方的约束必须蕴含被调用方的约束）。没有任何 trait 提供 `T` 的字段、`T` 值的数值转换或 `T(...)`：类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`。每一处缺少约束的这类用法都会产生此诊断，无论该函数是否被调用。请把约束作为单独的 `where(...)` 加到声明 `T` 的签名中；`yo fix --generic-bounds` 会写出它能确定的约束。由 `duck(T)` 子句指出的参数改为在每次实例化时检查，正如此前所有泛型函数体那样；`duck` 具有传染性，因此把受检的类型变量传给被调用方的 `duck` 参数同样产生此诊断（给调用方也写上 `duck(T)`）。该检查在 `check`、`compile`、`build`、`test` 和 LSP 中运行，覆盖程序到达的每个模块，依赖也包括在内。它不会停在函数体的第一处这类用法：每个位置都会报告，该文件失败。",
       "add :: (fn(generic(T : Type), x : T, y : T, where(T <: Eq(T))) -> T)(x + y);\n",
       "add :: (fn(generic(T : Type), x : T, y : T, where(T <: (Eq(T), Add(T)(Output := T)))) -> T)(x + y);\n",
       "`Add(T)(Output := T)` declares `+` on `T` with a `T` result, so the body type-checks against the signature alone.",

@@ -332,6 +332,8 @@ ones := ~u8(0); // 正确：255
 
 该行为在所有 `--optimize` 级别下完全一致。它也与编译期保持一致：对常量的同样表达式是编译错误，而到达 panic 的编译期函数也是编译错误，并携带其消息。按设计需要回绕的算术请调用 `wrapping_add`、`wrapping_sub` 或 `wrapping_mul`。完整规则（包括 `unwrap` 的前置条件）见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md)。
 
+C 互操作类型（`char`、`short`、`int`、`long`、`uint` 等）在上表中同样算作整数，宽度与符号性以目标平台的 C 编译器为准：它们的 `+`、`-`、`*`、`/`、`%` 和取负按上述规则中止，浮点数转换到这些类型时饱和，超出范围的编译期数值是编译错误（E1102）。它们没有回绕方法：需要回绕时先转换为同宽度的定宽类型（`u32(a).wrapping_add(u32(b))`）。
+
 `<<` 与 `>>` 的移位位数可以是左操作数自身的类型，也可以是 `u32`（与 Rust 相同）：`i8(1) << i8(3)` 与 `i8(1) << u32(3)` 都得到 `8`。`where(T <: Integer)` 的函数体用 `u32` 作位数，这是所有整数类型都接受的位数类型。
 
 ## 控制流
@@ -411,8 +413,9 @@ factorial2 :: (fn(n : i32) -> i32)({
 `break`、`continue` 属于外层循环；没有外层循环时是错误。
 
 循环的证明子句是循环头部的参数，写在步进之后、循环体之前：
-`while(condition, [step,] [invariant(...),] [decreases(m),] body)`；`for` 循环写作
-`for(source, [invariant(...),] x => body)`。每个子句至多写一次，并按这个顺序书写
+`while(condition, [step,] [invariant(p),]... [decreases(m),] body)`；`for` 循环写作
+`for(source, [invariant(p),]... x => body)`。子句按这个顺序书写：每个条件一个 `invariant`，
+`decreases` 至多写一次
 （[形式化验证](./FORMAL_VERIFICATION.md#循环不变式)）。
 
 ### 迭代器与 for 循环
