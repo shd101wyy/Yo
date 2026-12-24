@@ -14,7 +14,7 @@
 //! `check_place_type` compares each lowered place with the node's
 //! `ExprInfo.ty`: a wrong reading fails closed.
 { String } :: import("std/string");
-{ is_function_type, is_module_type } :: import("../../types/guards.yo");
+{ is_function_type, is_module_type, cell_handle_view } :: import("../../types/guards.yo");
 { AstExpr, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
 { is_reference_self_place, is_mut_global, expr_info_converted_runtime_type, expr_info_index_trait_ptr_type, lookup_method_callee_type } :: import("../../expr-info.yo");
 { Variable, variable_slot_type } :: import("../../env.yo");
@@ -22,9 +22,9 @@
 { fn_trait_call_func_type } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_unknown_val, value_to_string } :: import("../../value.yo");
+{ is_unknown_val, is_type_value, value_to_string } :: import("../../value.yo");
 { is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
-{ LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue } :: import("../../yir/body.yo");
+{ LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, body_is_closed } :: import("../../yir/body.yo");
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { YirKind, RefForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, head_of } :: import("./walk.yo");
@@ -127,6 +127,23 @@ lower_identifier :: (
     storage
   );
   id := ast_expr_id(node);
+  // A reference binding captured by value: the capture record holds a copy
+  // of what the binding refers to (`keep(() => r.*)` with `r : &i32` has a
+  // field `r : i32`), one `&` less than the variable's slot. The field is
+  // the referent, and where the node is the reference's value it is a
+  // borrow of the field.
+  is_referent := ((ref_depth(&held) + usize(1)) == ref_depth(&slot));
+  if(is_referent && variable_is_reference_binding(&v) && !is_reference_self_place(id), {
+    if(!is_reference_read(id), {
+      try(check_place_type(lx, whole, node));
+      return(.Ok(Lowered.At(place : whole)));
+    });
+    t := lx.temp(&slot, &ast_expr_token(node));
+    at := lx.b.place_of(t);
+    _s := lx.assign(at, Rvalue.Ref(is_mut : false, place : whole, activation : .None), lx.node_prov(node));
+    try(check_place_type(lx, at, node));
+    return(.Ok(Lowered.At(place : at)));
+  });
   place := cond(
     is_reference_self_place(id) => whole,
     !variable_is_reference_binding(&v) => whole,
@@ -228,6 +245,55 @@ lower_path :: (
     return(lower_identifier(lx, node));
   });
   label := match(args.get(usize(1)).cloned(), .Some(l) => ast_expr_token(&l).*.value.*.clone(), .None => return(.Err(lx.fault("shape", `a path has no label`, node))));
+  // `T.BITS` with a value the evaluator does not know: a member of a type
+  // variable in a body that is tried at its definition. Such a body is a
+  // trial (`build.yo`'s `_build`); in a closed one the form is counted.
+  of_type := match(lx.info_opt(&object), .Some(oi) => is_type_value(&oi.value()), .None => false);
+  if(of_type, {
+    if(!body_is_closed(&lx.b.body), {
+      return(.Err(lx.fault("type-member", `\`${label}\` is a member of a type the body does not know`, node)));
+    });
+    return(.Err(lx.unlowered_as(node, "(member of a type)")));
+  });
+  // `H._cell.*` on a counted handle `H` (the prelude's own `Rc` and `Arc`
+  // read their cell so): the handle's payload, which has ONE spelling as a
+  // place, `H.deref-own`; a second path to it through the cell's field
+  // would hide a conflict with an `rc.*` elsewhere.
+  if(label == "*", {
+    owner := match(
+      &object,
+      Rc(.FnCall(_, _, Rc(inner), _, _)) => cond(
+        ((head_of(&object) == ".") && (inner.len() == usize(2)) && (ast_expr_token(&inner(usize(1))).*.value.*.clone() == "_cell")) => inner.get(usize(0)).cloned(),
+        true => Option(AstExpr).None
+      ),
+      Rc(.Atom(_, _)) => Option(AstExpr).None
+    );
+    match(
+      owner,
+      .Some(handle) => {
+        (mut(seen) : TypeValue) = try(lx.type_of(&handle));
+        while(ref_depth(&seen) > usize(0), {
+          seen = match(&seen, Rc(.Reference(pointee, _, _)) => Rc.clone(pointee.*), _ => return(.Err(lx.unlowered(node))));
+        });
+        match(
+          cell_handle_view(&seen),
+          .Some(view) => {
+            (mut(at) : PlaceId) = try(lower_place(lx, &handle));
+            (mut(holder) : TypeValue) = try(_base_of(lx, at, node));
+            while(ref_depth(&holder) > usize(0), {
+              is_mut := match(&holder, Rc(.Reference(_, mutable, _)) => mutable.*, _ => false);
+              at = lx.b.project(at, Step.DerefRef(is_mut : is_mut));
+              holder = try(_base_of(lx, at, node));
+            });
+            payload := lx.b.project(at, Step.DerefOwn(handle : if(view.is_atomic, OwnKind.Arc, OwnKind.Rc)));
+            return(match(check_place_type(lx, payload, node), .Ok(_) => .Ok(Lowered.At(place : payload)), .Err(_) => .Err(lx.unlowered(node))));
+          },
+          .None => ()
+        );
+      },
+      .None => ()
+    );
+  });
   (mut(place) : PlaceId) = try(lower_place(lx, &object));
   (mut(base) : TypeValue) = try(_base_of(lx, place, node));
   cond(

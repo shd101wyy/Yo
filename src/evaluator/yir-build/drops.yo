@@ -31,6 +31,7 @@
   scope_variables
 } :: import("../../expr-info.yo");
 { Variable } :: import("../../env.yo");
+{ Token } :: import("../../token.yo");
 { is_unit_type, is_never_type } :: import("../../types/guards.yo");
 { type_reaches_user_drop } :: import("../../types/utils.yo");
 { has_drop_glue } :: import("../../yir/place-type.yo");
@@ -154,34 +155,60 @@ exit_drops :: (
   });
   .Ok(())
 });
-/// The end of a statement of the block `block` that is not the block's
-/// last: a temporary the statement lent (a call argument at a reference
+/// Whether a temporary declared at `at` is the statement's whose token is
+/// `stmt`: in the same module and at or after it, as the emitter asks
+/// (`_flush_stmt_lent_temp_drops`). A statement the evaluator made has the
+/// token of the form it came from, which stands after what the form holds
+/// (`{ s := e; __yo_try_match(s) }` for `try(e)`): a temporary of `e` is not
+/// that statement's and ends with the block. A statement with no written
+/// token has none.
+_in_statement :: (fn(stmt : &Token, at : &Token, ensures(!inside || !stmt.*.*.module_path.*.starts_with("auto-generated://"))) -> (inside : bool))(
+  !stmt.*.*.module_path.*.starts_with("auto-generated://") && (stmt.*.*.module_path.* == at.*.*.module_path.*) && (
+    (at.*.*.row > stmt.*.*.row) || ((at.*.*.row == stmt.*.*.row) && (at.*.*.column >= stmt.*.*.column))
+  )
+);
+/// The end of the statement `stmt` of the block `block` that is not the
+/// block's last (the statement is the node the drop and the storage end are
+/// reported at, as the emitter has it): a temporary the statement lent (a call argument at a reference
 /// slot, a receiver, a borrowed `match`'s scrutinee: `is_lent_temp_token`)
 /// is dropped and dead here, not at the block's end. `first` is the first
 /// local the statement made (`lx.b.body.locals.len()` before it was
 /// lowered): only a temporary of the statement is a candidate, and only a
-/// drop on the block's own list. A block's last statement ends where the
-/// block does.
+/// drop on the block's own list. A lent temporary the list does not name
+/// (its type has no drop glue, or its value was moved) is dead here all the
+/// same: what borrowed it must not outlive the statement. A block's last
+/// statement ends where the block does.
 statement_end :: (
-  fn(lx : &mut Lower, block : &AstExpr, first : LocalId, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, block : &AstExpr, stmt : &AstExpr, first : LocalId, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
 )({
-  drops := match(lx.info_opt(block), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => return(.Ok(()))), .None => return(.Ok(())));
+  drops := match(lx.info_opt(block), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
+  from := ast_expr_token(stmt);
   (mut(i) : usize) = usize(0);
   while(i < drops.len(), i = (i + usize(1)), {
     match(
       drop_target(lx, &drops(i)),
       .Some(v) => {
-        if(lx.has_local(&v) && is_lent_temp_token(&v.*.token), {
+        if(lx.has_local(&v) && is_lent_temp_token(&v.*.token) && _in_statement(&from, &v.*.token), {
           l := try(lx.local_of(&v));
           if((l >= first) && (lx.b.body.locals(usize(l)).kind == LocalKind.Temp), {
-            _placed := try(place_drop(lx, &drops(i), DropWhy.Statement, Reason.DropStmt, block));
-            at_end := lx.synth_prov(block, Reason.DropStmt);
+            _placed := try(place_drop(lx, &drops(i), DropWhy.Statement, Reason.DropStmt, stmt));
+            at_end := lx.synth_prov(stmt, Reason.DropStmt);
             lx.end_storage(l, at_end);
           });
         });
       },
       .None => ()
     );
+  });
+  owned := lx.scopes(lx.scopes.len() - usize(1)).locals.clone();
+  (mut(k) : usize) = usize(0);
+  while(k < owned.len(), k = (k + usize(1)), {
+    l := owned(k);
+    made := lx.b.body.locals(usize(l)).clone();
+    if((l >= first) && (made.kind == LocalKind.Temp) && is_lent_temp_token(&made.decl) && _in_statement(&from, &made.decl) && !(lx.is_init(l) && has_drop_glue(&made.ty)), {
+      at_end := lx.synth_prov(stmt, Reason.DropStmt);
+      lx.end_storage(l, at_end);
+    });
   });
   .Ok(())
 });
@@ -384,7 +411,7 @@ lower_block :: (
       },
       true => {
         try(lower_effect(lx, &stmt));
-        try(statement_end(lx, node, first));
+        try(statement_end(lx, node, &stmt, first));
       }
     );
     stop = exits;
