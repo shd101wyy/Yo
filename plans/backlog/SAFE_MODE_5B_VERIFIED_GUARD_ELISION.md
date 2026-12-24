@@ -1,5 +1,7 @@
 # Safe mode 5b — verifier-driven elision of runtime guards
 
+> **Amended 2026-12-24 ([`VERDICTS-136`](../verdicts/VERDICTS-136-prove-and-erase-in-stages.md); PROOF_KERNEL §11.5):** erasure returns as a pass over YIR's `check` statements (step KE), on proofs the kernel accepted. §5.1's rule 2 (a function is all or nothing) is replaced by a rule per check: every premise of the proof is enforced. Rules 1, 3, 4 and 5 stand, and §5.3's oracle runs on the YIR dump.
+
 > **Trued 2026-12-16:** Phase 3 is still not started. §5.1's rule is the one [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D14 uses for both erasures (`--proved-checks keep|erase`, SE Generation A in v0.2.89), and that plan's S6b needs Phase 3 for erasure inside an imported module.
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: PHASES 0–2 LANDED 2026-09-30 (#983, #987, #998, #1009); the container hook landed 2026-10-02 (#1131). Phase 3, imported verified modules, is not started and needs std bodies the verifier walks instead of assuming. SAFE_MODE Phase 6 (strict mode) builds on it. Updated 2026-11-07.
