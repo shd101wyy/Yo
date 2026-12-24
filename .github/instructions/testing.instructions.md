@@ -506,6 +506,12 @@ outcome its fixture's `// expect-outcome: <row> <outcome>` header names; a miss 
 self-test, `std/spec`, `std/collections` (every outcome a passing one), `src/kernel` (no function fails) and
 `tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
 
+`verifier-lean*.test.yo` prove obligations with Yo's own kernel instead (`src/verifier/lean/`, PROOF_KERNEL KS).
+They need the slice of Lean core that `scripts/lean-slice/export.sh <file>` writes (it fetches a 685 MB Lean
+toolchain, or takes an unpacked one from `LEAN_HOME`), named by `YO_LEAN_SLICE`; without it they say that they
+proved nothing. After an edit of `scripts/lean-slice/Yo/Lia.lean`, `export.sh --record <file>` writes the new
+sha256.
+
 **What the prover reaches is listed in `plans/reference/VERIFICATION_COVERAGE.md`, one row per construct.** A PR that
 changes it edits the row: a construct newly proved or no longer refused, a clause that starts or stops running, a
 prover step that lands. A row says `proved` only with a fixture of `tests/spec/fixtures/valid/` that proves; a PR that
