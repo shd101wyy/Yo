@@ -51,18 +51,14 @@
   expr_info_is_anonymous_function_definition,
   expr_info_lowered_to,
   scope_variables,
-  is_mut_lend_value,
-  some_resolution,
-  note_function_body_result,
-  purge_function_body_results,
-  function_body_result_count
+  is_mut_lend_value
 } :: import("../../expr-info.yo");
 { EvalValue, value_contains_unknown, is_module_val, is_type_value } :: import("../../value.yo");
-{ TypeValue, no_labels, SharedList, no_types, slot_pointee_at, t_slot_is_mut_ref, fn_param_mut_ref_flags, t_refine_inner, fn_param_slots, t_slot_pointee, fn_result_slot } :: import("../../types/definitions.yo");
+{ TypeValue, no_labels, SharedList, no_types, slot_pointee_at, t_slot_is_mut_ref, fn_param_mut_ref_flags, t_refine_inner, fn_param_slots, t_slot_pointee } :: import("../../types/definitions.yo");
 { get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
 { nominal_drop_function, d1_drop_accounting_needed, find_methods_from_generic_impls, type_send_is_claimed } :: import("../values/impl.yo");
 { get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
-{ is_function_type, is_some_type, is_pointer_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, cell_handle_view, is_atomic_counted_handle_type, is_prelude_allocator_struct, is_prelude_io_struct } :: import("../../types/guards.yo");
+{ is_function_type, is_pointer_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, cell_handle_view, is_atomic_counted_handle_type, is_prelude_allocator_struct, is_prelude_io_struct } :: import("../../types/guards.yo");
 { type_needs_drop, trait_impl_epoch, type_identity_slot, type_identity_slot_holds, first_type_visit } :: import("../../types/utils.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { is_std_module, in_unsafe_region } :: import("../memory-safety.yo");
@@ -4609,7 +4605,6 @@ summarize_function_bodies :: (fn(values : &ArrayList(EvalValue), table : &ExprIn
           if(!is_extern && expr_info_table_get(table, ast_expr_id(&fvd.*.body)).is_some(), {
             _r := function_reaches_non_send_global(fid.clone(), &fvd.*.body, table, env);
             _m := function_param_mutation_mask(&fid, &fvd.*.body, table);
-            _keep_body_result(&fid, &fvd.*.body, table);
             summarized = (summarized + usize(1));
           });
         },
@@ -4621,27 +4616,7 @@ summarize_function_bodies :: (fn(values : &ArrayList(EvalValue), table : &ExprIn
   });
   // `YO_DEBUG_BODY_SUMMARY=1`: per module, the functions offered and summarized.
   if(match(debug_knob(`YO_DEBUG_BODY_SUMMARY`), .Some(d) => (d.len() > usize(0)), .None => false), {
-    eprintln(`[body-summary] ${env.module_path().*} offered=${values.len().to_string()} summarized=${summarized.to_string()} body-results-kept=${function_body_result_count().to_string()}`);
-  });
-});
-/// Keep what the body of function `fid` evaluated to, for a call of it that a
-/// later module evaluates (`function_body_result`): the type of the body's
-/// stamp in `table`, one resolved `Impl(...)` level opened, which is what a
-/// call reads from the stamp itself while the table is alive
-/// (calls/function.yo). Only a function that declares an `Impl(...)` result is
-/// kept: no other call reads its body.
-_keep_body_result :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable, ensures(function_body_result_count() >= old(function_body_result_count()))) -> unit)({
-  declared := get_func_type(fid.clone());
-  if(is_function_type(&declared) && is_some_type(&t_slot_pointee(&fn_result_slot(&declared))), {
-    match(
-      expr_info_table_get(table, ast_expr_id(body)),
-      .Some(stamp) => {
-        gave := Rc.clone(stamp.ty());
-        opened := match(some_resolution(&gave), .Some(hidden) => hidden, .None => gave);
-        note_function_body_result(fid, &opened);
-      },
-      .None => ()
-    );
+    eprintln(`[body-summary] ${env.module_path().*} offered=${values.len().to_string()} summarized=${summarized.to_string()}`);
   });
 });
 /// Drop every memo keyed by one of `fids` (`mm_invalidate_document`: the
@@ -4661,11 +4636,10 @@ purge_mutation_summaries :: (fn(fids : &ArrayList(String)) -> unit)({
     );
     i = (i + usize(1));
   });
-  purge_function_body_results(fids);
 });
 /// Total memo entries (the LSP plateau probe).
 mutation_summary_entry_count :: (fn() -> usize)(
-  g_msp_by_fid.with(_c_len_3) + g_gr_by_fid.with(_c_len_4) + g_gr_reads_by_fid.with(_c_len_5) + g_gr_callees_by_fid.with(_c_len_6) + function_body_result_count()
+  g_msp_by_fid.with(_c_len_3) + g_gr_by_fid.with(_c_len_4) + g_gr_reads_by_fid.with(_c_len_5) + g_gr_callees_by_fid.with(_c_len_6)
 );
 /// The memoized reach verdict of function `fid`, if one was computed: the
 /// closure's own, taken with its DEFINING env (a closure literal is walked
