@@ -1,10 +1,11 @@
 //! Regression tests for where-clause associated-type inference.
 //!
-//! When a function has `where(Self <: Iterator(Item := A), F <: Fn(a : A) -> B)`
-//! and Self / F are bound to concrete types at the call site, the
-//! associated-type SomeTypes (A, B) inside the where-clauses must be unified
-//! and bound to concrete types as well — otherwise, the function body
-//! produces a separate "shadow" specialization with A,B left as SomeTypes.
+//! When a function has `where(Self <: Iterator(Item := A))` and
+//! `where(F <: Fn(a : A) -> B)`, and Self / F are bound to concrete types at
+//! the call site, the associated-type SomeTypes (A, B) inside the
+//! where-clauses must be unified and bound to concrete types as well —
+//! otherwise, the function body produces a separate "shadow" specialization
+//! with A,B left as SomeTypes.
 //!
 //! Root cause: `typeImplementsTrait` returned only a boolean, discarding the
 //! unification env produced while matching constraint traits against impl
@@ -36,7 +37,8 @@ impl(
       generic(A : Type, B : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (Fn(a : &A) -> B))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (Fn(a : &A) -> B))
     ) -> LocalMapIter(Self, A, B, F)
   )(
     LocalMapIter(Self, A, B, F)(_inner : self, _f : f)
@@ -276,7 +278,7 @@ comptime_expect_error({
 // at each instantiation.
 _dk_size :: (fn(generic(T : Type), x : &T, duck(T)) -> usize)(size_of(T));
 _dk_unsized :: (fn(generic(T : ?Sized), x : &T, duck(T)) -> bool)(true);
-_dk_two :: (fn(generic(T : Type, U : Type), x : &T, y : &U, duck(T, U), where(T <: Clone)) -> usize)(size_of(T) + size_of(U));
+_dk_two :: (fn(generic(T : Type, U : Type), x : &T, y : &U, duck(T), duck(U), where(T <: Clone)) -> usize)(size_of(T) + size_of(U));
 _dk_where_first :: (fn(generic(T : Type), x : &T, where(T <: Clone), duck(T)) -> usize)(size_of(T));
 _dk_contract :: (fn(generic(T : Type), x : &T, n : i32, duck(T), requires(n > i32(0))) -> i32)(n);
 _DkSoa :: (fn(comptime(T) : Type, duck(T)) -> comptime(Type))(struct(a : T, b : T));

@@ -2006,8 +2006,9 @@ _oc_split_clause :: (
 /// `requires` message stays with its condition, and a `decreases` is one
 /// measure and is not touched. It reads tokens and evaluates nothing, as
 /// `--loop-clauses` does, so it rewrites a file that does not evaluate; a
-/// clause inside a string or a comment is not one. Every rewritten file is
-/// formatted. Fails when it leaves a clause that is not valid as it stands.
+/// clause inside a string or a comment is not one, nor is a call that is no
+/// argument (a statement of a block). Every rewritten file is formatted.
+/// Fails when it leaves a clause that is not valid as it stands.
 _run_fix_one_clause :: (fn(files : &ArrayList(String), dry_run : bool, io : Io) -> Result(unit, AnyError))({
   (total : usize) = usize(0);
   (n_files : usize) = usize(0);
@@ -2028,7 +2029,7 @@ _run_fix_one_clause :: (fn(files : &ArrayList(String), dry_run : bool, io : Io) 
               (toks(ti).close != _GB_NONE) &&
                 (head.kind == TokenKind.Identifier) &&
                   ((head.text == "requires") || (head.text == "ensures") || (head.text == "invariant") || (head.text == "where") || (head.text == "duck")) &&
-                    ((ti < usize(2)) || (toks(ti - usize(2)).kind != TokenKind.Dot))
+                    ((ti >= usize(2)) && ((toks(ti - usize(2)).kind == TokenKind.LParen) || (toks(ti - usize(2)).kind == TokenKind.Comma)))
           );
           if(is_clause, {
             _oc_split_clause(&toks, ti, &file, &mut found);

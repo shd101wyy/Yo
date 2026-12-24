@@ -397,7 +397,7 @@ argument's `Iterator` impl, so the body can use it, and the blanket combinators 
 (`A <: Add(A)`); it is checked once `A` is bound:
 
 ```yo
-sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item := A), A <: Add(A))) -> A)(
+sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item := A)), where(A <: Add(A))) -> A)(
   it.fold(zero, (acc, x) => (acc + x))
 );
 total := sum(list.into_iter(), i32(0)); // A = i32

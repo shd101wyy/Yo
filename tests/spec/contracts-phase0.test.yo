@@ -35,8 +35,10 @@ test("multiple predicates inside a single requires/ensures", {
       x : i32,
       lo : i32,
       hi : i32,
-      requires(lo <= hi, x >= i32(-1000)),
-      ensures(result >= lo, result <= hi)
+      requires(lo <= hi),
+      requires(x >= i32(-1000)),
+      ensures(result >= lo),
+      ensures(result <= hi)
     ) -> (result : i32)
   )(
     cond(
@@ -69,7 +71,7 @@ test("invariant referencing loop counters does not corrupt iteration", {
   mut(i) := i32(0);
   mut(acc) := i32(0);
   n := i32(5);
-  while(i < n, invariant((i >= i32(0)) && (i <= n), acc >= i32(0)), {
+  while(i < n, invariant((i >= i32(0)) && (i <= n)), invariant(acc >= i32(0)), {
     i = (i + i32(1));
     acc = (acc + i);
   });
@@ -86,7 +88,7 @@ test("a while head takes decreases alone, and invariant with decreases", {
   assert(i == i32(4), "the loop with a measure alone ran to its bound");
   mut(j) := i32(0);
   mut(acc) := i32(0);
-  while(j < n, invariant(j <= n, acc >= i32(0)), decreases(n - j), {
+  while(j < n, invariant(j <= n), invariant(acc >= i32(0)), decreases(n - j), {
     j = (j + i32(1));
     acc = (acc + j);
   });
@@ -109,7 +111,7 @@ test("a while head with a step takes its clauses after the step", {
   assert(count == i32(4), "step + decreases: four turns");
   mut(evens) := i32(0);
   (mut(c) : i32) = i32(0);
-  while(c < n, c = (c + i32(1)), invariant(evens >= i32(0), c <= n), decreases(n - c), {
+  while(c < n, c = (c + i32(1)), invariant(evens >= i32(0)), invariant(c <= n), decreases(n - c), {
     // The step still runs on a `continue`.
     if((c % i32(2)) == i32(1), {
       continue;
@@ -304,7 +306,7 @@ test("a for clause is written between the source and the binder", {
 test("a for clause may name what the binder binds", {
   // A range: the clause reads `k` before `k =>` binds it.
   (mut(sum) : usize) = usize(0);
-  for(usize(0) .. usize(4), invariant(sum >= k, (k * usize(2)) >= k), k => {
+  for(usize(0) .. usize(4), invariant(sum >= k), invariant((k * usize(2)) >= k), k => {
     sum = (sum + k);
   });
   assert(sum == usize(6), "0+1+2+3");
@@ -313,7 +315,7 @@ test("a for clause may name what the binder binds", {
   xs.push(i32(4));
   xs.push(i32(5));
   (mut(total) : i32) = i32(0);
-  for(&xs, invariant(total >= i32(0), (x.* + i32(1)) > x.*), x => {
+  for(&xs, invariant(total >= i32(0)), invariant((x.* + i32(1)) > x.*), x => {
     total = (total + x.*);
   });
   assert(total == i32(9), "4+5");
@@ -321,7 +323,7 @@ test("a for clause may name what the binder binds", {
   mut(ages) := HashMap(i32, i32).new();
   _old := ages.insert(i32(1), i32(10));
   (mut(seen) : i32) = i32(0);
-  for(&ages, invariant(seen >= i32(0), (k.* + v.*) >= k.*), (k, v) => {
+  for(&ages, invariant(seen >= i32(0)), invariant((k.* + v.*) >= k.*), (k, v) => {
     seen = (seen + v.*);
   });
   assert(seen == i32(10), "the one entry");
@@ -375,7 +377,7 @@ test("a for clause that does not read the shadowed name is not E0949", {
   mut(xs) := ArrayList(usize).new();
   xs.push(usize(1));
   (mut(m) : usize) = usize(0);
-  for(usize(0) .. len, invariant(xs.len() == usize(1), forall(len : usize, len >= usize(0))), len => {
+  for(usize(0) .. len, invariant(xs.len() == usize(1)), invariant(forall(len : usize, len >= usize(0))), len => {
     m = (m + len);
   });
   assert(m == usize(1), "0+1");
@@ -386,7 +388,7 @@ test("a for clause that does not read the shadowed name is not E0949", {
 _clauses_across_awaits :: (fn(io : Io) -> Impl(Future(i64)))(
   io.async(e => {
     (mut(n) : i64) = i64(0);
-    while(n < i64(3), invariant(n >= i64(0), n <= i64(3)), decreases(i64(3) - n), {
+    while(n < i64(3), invariant(n >= i64(0)), invariant(n <= i64(3)), decreases(i64(3) - n), {
       e.await(yield_now(e));
       n = (n + i64(1));
     });
@@ -394,7 +396,7 @@ _clauses_across_awaits :: (fn(io : Io) -> Impl(Future(i64)))(
     while(m < i64(2), m = (m + i64(1)), invariant(m >= i64(0)), {
       e.await(yield_now(e));
     });
-    for(i64(0) .. i64(2), invariant(n >= i64(3), k >= i64(0)), k => {
+    for(i64(0) .. i64(2), invariant(n >= i64(3)), invariant(k >= i64(0)), k => {
       e.await(yield_now(e));
       n = (n + k);
     });
@@ -582,7 +584,7 @@ test("ensures(...) is lowered and PASSES on a valid runtime postcondition", {
 
 test("ensures(...) with multiple postconditions in a single call", {
   abs :: (
-    fn(x : i32, ensures(result >= i32(0), (result == x) || (result == -x))) -> (result : i32)
+    fn(x : i32, ensures(result >= i32(0)), ensures((result == x) || (result == -x))) -> (result : i32)
   )(
     cond((x >= i32(0)) => x, true => -x)
   );
@@ -612,7 +614,7 @@ test("invariant(...) inside a comptime-unrolled while loop in a comptime functio
   count_down :: (fn(comptime(n) : i32) -> comptime(i32))({
     mut(acc) :: i32(0);
     mut(i) :: n;
-    while(comptime(i > i32(0)), invariant(i >= i32(0), acc >= i32(0)), {
+    while(comptime(i > i32(0)), invariant(i >= i32(0)), invariant(acc >= i32(0)), {
       i = (i - i32(1));
       acc = (acc + i32(1));
     });
@@ -658,7 +660,8 @@ test("requires + ensures + old() together on a non-unit return", {
     fn(
       n : &mut i32,
       requires(n.* >= i32(0)),
-      ensures(n.* == (old(n.*) + i32(1)), result == old(n.*))
+      ensures(n.* == (old(n.*) + i32(1))),
+      ensures(result == old(n.*))
     ) -> (result : i32)
   )({
     prev := n.*;
@@ -674,7 +677,7 @@ test("requires + ensures + old() together on a non-unit return", {
 test("ensures(...) with multiple old(...) snapshots", {
   // Two distinct old() expressions in one ensures clause — both must
   // be hoisted to separate entry snapshots.
-  swap_check :: (fn(a : &mut i32, b : &mut i32, ensures(a.* == old(b.*), b.* == old(a.*))) -> unit)({
+  swap_check :: (fn(a : &mut i32, b : &mut i32, ensures(a.* == old(b.*)), ensures(b.* == old(a.*))) -> unit)({
     tmp := a.*;
     a.* = b.*;
     b.* = tmp;
@@ -700,7 +703,8 @@ test("V1: the label resolves alongside old(...) and requires(...)", {
     fn(
       n : &mut i32,
       requires(n.* >= i32(0)),
-      ensures(n.* == (old(n.*) + i32(1)), result == old(n.*))
+      ensures(n.* == (old(n.*) + i32(1))),
+      ensures(result == old(n.*))
     ) -> (result : i32)
   )({
     prev := n.*;
@@ -738,7 +742,7 @@ test("V1: unbound name in ensures(...) with an unlabeled return gets the label h
 
 test("V1: referencing the unit return label inside ensures(...) is rejected", {
   comptime_expect_error({
-    f :: (fn(n : &mut i32, ensures(n == i32(1), nothing == i32(0))) -> (nothing : unit))({
+    f :: (fn(n : &mut i32, ensures(n == i32(1)), ensures(nothing == i32(0))) -> (nothing : unit))({
       n = i32(1);
     });
     x := i32(0);
@@ -779,7 +783,7 @@ test("V1: labeled comptime return binds in comptime ensures(...)", {
 // runtime-checkable clause beside it is still asserted.
 test("a quantified ensures is proof-only; a checkable ensures beside it still asserts", {
   floor_of :: (
-    fn(x : i32, requires(x > i32(0)), ensures(r == x, forall(k : i32, (k <= i32(0)) ==> (k < r)))) -> (r : i32)
+    fn(x : i32, requires(x > i32(0)), ensures(r == x), ensures(forall(k : i32, (k <= i32(0)) ==> (k < r)))) -> (r : i32)
   )(x);
   assert(floor_of(i32(3)) == i32(3), "floor_of(3) == 3");
 });
@@ -793,13 +797,13 @@ proof_only_within :: logic((fn(x : i32, lo : i32) -> bool)((x >= lo) && (x <= (l
 
 proof_only_quant_req :: (fn(n : i64, requires(exists(x : i64, (x + x) == n))) -> i64)(n);
 
-proof_only_ghost_req :: (fn(x : i32, requires(proof_only_within(x, i32(0)), x < i32(1000))) -> i32)({
+proof_only_ghost_req :: (fn(x : i32, requires(proof_only_within(x, i32(0))), requires(x < i32(1000))) -> i32)({
   y := x;
   y
 });
 
 proof_only_seq_ens :: (
-  fn(x : i32, y : i32, ensures(seq_len(seq_append(seq_unit(x), seq_unit(y))) == i64(2), r == (x + y))) -> (r : i32)
+  fn(x : i32, y : i32, ensures(seq_len(seq_append(seq_unit(x), seq_unit(y))) == i64(2)), ensures(r == (x + y))) -> (r : i32)
 )({
   z := (x + y);
   z

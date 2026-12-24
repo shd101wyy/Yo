@@ -215,7 +215,7 @@ total :: (fn() -> Impl(Coroutine(i64)(Yield := String, Return := i64)))(
 
 // 驱动方持有协程和处理器，并带着每个答案恢复。
 run :: (
-  fn(generic(C : Type, H : Type), c : &mut C, env : &mut H, where(C <: Coroutine(i64)(Yield := String, Return := i64), H <: Lookup)) -> i64
+  fn(generic(C : Type, H : Type), c : &mut C, env : &mut H, where(C <: Coroutine(i64)(Yield := String, Return := i64)), where(H <: Lookup)) -> i64
 )({
   mut(answer) := i64(0);
   while(true, {

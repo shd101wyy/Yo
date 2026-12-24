@@ -475,7 +475,9 @@ test("two answers bound in one scope", {
 /// `completes` at the body's end.
 cv_mean :: (
   fn(
-    ensures(accepts(c, a => (a < i64(1000000))), yields(c, (a, v) => (v >= i64(0))), completes(c, (a, n) => ((n >= i64(0)) && (n <= i64(1000000)))))
+    ensures(accepts(c, a => (a < i64(1000000)))),
+    ensures(yields(c, (a, v) => (v >= i64(0)))),
+    ensures(completes(c, (a, n) => ((n >= i64(0)) && (n <= i64(1000000)))))
   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 )(
   coro((first : i64) => {
@@ -499,7 +501,9 @@ test("running_mean's clauses hold at each resume (CV-1a)", {
 /// §6's script: each clause reads the argument of the resume it is about.
 cv_exchange :: (
   fn(
-    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
+    ensures(yields(c, (a, v) => (v == (a * i64(2))))),
+    ensures(completes(c, (a, r) => (r >= a)))
   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 )(
   coro((first : i64) => {
@@ -516,7 +520,8 @@ test("a clause reads the argument of the resume in progress (CV-1a)", {
 /// began.
 cv_fill :: (
   fn(
-    ensures(accepts(c, buf => (buf.len() < usize(4096))), yields(c, (buf, n) => (n == (old(buf.len()) + usize(1)))))
+    ensures(accepts(c, buf => (buf.len() < usize(4096)))),
+    ensures(yields(c, (buf, n) => (n == (old(buf.len()) + usize(1)))))
   ) -> (c : Impl(Coroutine(&mut ArrayList(u8))(Yield := usize, Return := unit)))
 )(
   coro((first : &mut ArrayList(u8)) => {
@@ -543,7 +548,9 @@ test("old(...) of a &mut argument is taken where each resume enters (CV-1a)", {
 /// states through `old(line.len())`, taken before the body owns the line.
 cv_lengths :: (
   fn(
-    ensures(accepts(c, line => (line.len() < usize(80))), yields(c, (line, v) => (v == old(line.len()))), completes(c, (line, n) => (n == old(line.len()))))
+    ensures(accepts(c, line => (line.len() < usize(80)))),
+    ensures(yields(c, (line, v) => (v == old(line.len())))),
+    ensures(completes(c, (line, n) => (n == old(line.len()))))
   ) -> (c : Impl(Coroutine(String)(Yield := usize, Return := usize)))
 )(
   coro((first : String) => {
@@ -586,7 +593,8 @@ test("a failed try completes through the completes check (C14, CV-1a)", {
 cv_controller :: (
   fn(
     limit : i64,
-    ensures(accepts(c, w => (w.load >= i64(0))), yields(c, (w, over) => (over == (w.load > limit))))
+    ensures(accepts(c, w => (w.load >= i64(0)))),
+    ensures(yields(c, (w, over) => (over == (w.load > limit))))
   ) -> (c : Impl(Coroutine(&World)(Yield := bool, Return := unit)))
 )(
   coro({ limit }(first : &World) => {
@@ -614,7 +622,7 @@ test("a coroutine whose clauses read a borrowed argument stays Send (CV-1a)", {
 /// `yields` check runs, and the resume that enters there binds the `a` the
 /// next check reads.
 cv_gate :: (
-  fn(ensures(accepts(c, a => (a >= i64(0))), yields(c, (a, v) => (v == a)))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit)))
+  fn(ensures(accepts(c, a => (a >= i64(0)))), ensures(yields(c, (a, v) => (v == a)))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit)))
 )(
   coro((first : i64) => {
     mut(x) := first;
@@ -656,7 +664,7 @@ cv_some_owned :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .Non
 /// A field read on a `&mut` argument, directly in `accepts` and inside
 /// `old(...)`, reads its referent as `w.load` does in the body.
 cv_load :: (
-  fn(ensures(accepts(c, w => (w.load >= i64(0))), yields(c, (w, v) => (v == old(w.load))))) -> (c : Impl(Coroutine(&mut World)(Yield := i64, Return := unit)))
+  fn(ensures(accepts(c, w => (w.load >= i64(0)))), ensures(yields(c, (w, v) => (v == old(w.load))))) -> (c : Impl(Coroutine(&mut World)(Yield := i64, Return := unit)))
 )(
   coro((first : &mut World) => {
     mut(l) := first.load;
@@ -861,7 +869,7 @@ test("a generic coroutine reads an open argument type only inside old(...) (CV-1
 });
 /// Under `T <: Copy` the argument is read directly, as at a concrete `Copy` type.
 cv_last_equals :: (
-  fn(generic(T : Type), _k : &T, where(T <: Copy, T <: Eq(T)), ensures(completes(c, (a, r) => (r == a)))) -> (c : Impl(Coroutine(T)(Yield := unit, Return := T)))
+  fn(generic(T : Type), _k : &T, where(T <: Copy), where(T <: Eq(T)), ensures(completes(c, (a, r) => (r == a)))) -> (c : Impl(Coroutine(T)(Yield := unit, Return := T)))
 )(
   coro((first : T) => {
     mut(last) := first;

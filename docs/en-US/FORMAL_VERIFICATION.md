@@ -300,7 +300,8 @@ for each condition, and `decreases(M)` may follow them with one measure:
 sum_to :: (
   fn(
     n : i32,
-    requires(n >= i32(0), n <= i32(1000)),
+    requires(n >= i32(0)),
+    requires(n <= i32(1000)),
     ensures(r == ((n * (n + i32(1))) / i32(2)))
   ) -> (r : i32)
 )({
@@ -308,7 +309,9 @@ sum_to :: (
   mut(acc) := i32(0);
   while(
     i < n,
-    invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2))),
+    invariant(i >= i32(0)),
+    invariant(i <= n),
+    invariant(acc == ((i * (i + i32(1))) / i32(2))),
     decreases(n - i),
     {
       i = (i + i32(1));
@@ -401,7 +404,9 @@ member_frame :: lemma(
       b : ArrayList(i32),
       n : usize,
       v : i32,
-      requires(n <= a.len(), n <= b.len(), forall(i : usize, (i < n) ==> (a(i) == b(i)))),
+      requires(n <= a.len()),
+      requires(n <= b.len()),
+      requires(forall(i : usize, (i < n) ==> (a(i) == b(i)))),
       ensures(member(a, n, v) == member(b, n, v)),
       decreases(n)
     ) -> unit
@@ -526,12 +531,13 @@ append_all :: (
   fn(
     src : &ArrayList(i32),
     dst : &mut ArrayList(i32),
-    requires(distinct(src.*, dst.*), (dst.len() + src.len()) >= dst.len()),
+    requires(distinct(src.*, dst.*)),
+    requires((dst.len() + src.len()) >= dst.len()),
     ensures(dst.len() == (old(dst.len()) + src.len()))
   ) -> unit
 )({
   mut(j) := usize(0);
-  while(j < src.len(), invariant(j <= src.len(), dst.len() == (old(dst.len()) + j)), {
+  while(j < src.len(), invariant(j <= src.len()), invariant(dst.len() == (old(dst.len()) + j)), {
     dst.push(src(j));
     j = (j + usize(1));
   });
@@ -592,7 +598,9 @@ argument of the resume the step belongs to
 ```yo
 exchange :: (
   fn(
-    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
+    ensures(yields(c, (a, v) => (v == (a * i64(2))))),
+    ensures(completes(c, (a, r) => (r >= a)))
   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 )(
   coro((first : i64) => {
@@ -900,7 +908,8 @@ same_members :: law(fn(
   a : &ArrayList(i32),
   b : &ArrayList(i32),
   v : i32,
-  requires(a.len() == b.len(), forall(i : usize, (i < a.len()) ==> (a(i) == b(i)))),
+  requires(a.len() == b.len()),
+  requires(forall(i : usize, (i < a.len()) ==> (a(i) == b(i)))),
   ensures(member(a, a.len(), v) == member(b, b.len(), v))
 ) -> unit, {
   member_frame(a, b, a.len(), v);
