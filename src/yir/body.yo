@@ -178,12 +178,16 @@ derive(TargetList, Copy, Clone, Eq(TargetList));
 PlaceList :: struct(first : u32, count : u32);
 derive(PlaceList, Copy, Clone, Eq(PlaceList));
 /// What a constant is. `Value` is a compile-time value of the node (a
-/// literal, a folded expression, a `::` constant). `SizeOf`, `AlignOf` and
-/// `TypeId` are `size_of(T)`, `align_of(T)` and `type_id(T)` of the type
-/// `of`: an emitter spells them from the type (`sizeof(opaque_t)`, the
-/// address of the type's id), since the evaluator does not always know
-/// their value.
-ConstKind :: enum(Value, SizeOf(of : TypeValue), AlignOf(of : TypeValue), TypeId(of : TypeValue));
+/// literal, a folded expression, a `::` constant). `Made` is a constant the
+/// lowering made, which no node of the program has (the `0` and `-1` of a
+/// guard, a shift's width, a check's message): its value is the constant's
+/// `text` read in its type, an integer in decimal or a string's bytes as
+/// they are, and its `node` is only the node it was made for, which an
+/// emitter never evaluates. `SizeOf`, `AlignOf` and `TypeId` are
+/// `size_of(T)`, `align_of(T)` and `type_id(T)` of the type `of`: an emitter
+/// spells them from the type (`sizeof(opaque_t)`, the address of the type's
+/// id), since the evaluator does not always know their value.
+ConstKind :: enum(Value, Made, SizeOf(of : TypeValue), AlignOf(of : TypeValue), TypeId(of : TypeValue));
 derive(ConstKind, Clone);
 /// A constant: what it is, the node it came from, its type and the text the
 /// dump prints after the type (`const i32 0` has the text `0`). The builder
@@ -259,10 +263,12 @@ derive(ClosureTrait, Copy, Clone, Eq(ClosureTrait));
 ///
 /// `FutureStart` makes the cell of an `io.async` instance's future: its
 /// operands are the future's value, moved, and the allocator when the start
-/// is placed, and its `sig` goes from the value's type to the type of the
-/// slot that erases the future. A store, a `return`, an argument or an
-/// `io.spawn` that puts such a value where a cell is held is this call into
-/// a temporary and then an ordinary `use(move t)`: no store starts a future
+/// is placed (`alloc : a`), and its `sig` goes from the value's type to the
+/// type that holds the cell. `BoxFuture.new(f)` is this call, with the
+/// result `BoxFuture(T)`; `io.spawn(f)` of a value is this call into a
+/// temporary of type `BoxFuture(T)`, which the spawn then takes. A store or
+/// a `return` that puts a value where a cell is held is this call into a
+/// temporary and then an ordinary `use(move t)`: no store starts a future
 /// by itself. Only `suspend(await)` takes a value that is not started, and
 /// starts it as part of the await.
 RuntimeFn :: enum(
@@ -436,15 +442,23 @@ derive(DropWhy, Copy, Clone, Eq(DropWhy));
 /// Its operand is a `bool`; false ends the process.
 CheckKind :: enum(Requires, Ensures, Invariant, Assert, Bounds, Overflow, DivZero, Shift, Narrow);
 derive(CheckKind, Copy, Clone, Eq(CheckKind));
+/// The value a `bounds` or a `shift` check tested and the limit it tested
+/// it against, two integers of one type: an index and the length, a shift
+/// count and the width.
+CheckShown :: struct(found : Operand, limit : Operand);
+derive(CheckShown, Copy, Clone, Eq(CheckShown));
 /// What a `check` does when its operand is false: it panics, and this is
 /// what the panic says. `clause` is the clause's or the guarded node's id.
 /// `message` is a string constant, the panic's message. `location` is the
 /// site the panic reports when that is not the check's own token: a
 /// `requires` is the caller's to keep, so its panic reports the call's site,
 /// which the function receives in a parameter (the operand is a read of
-/// it). The operand is read only on the failing path, and it counts as a
-/// read of its place all the same (`stmt_accesses`).
-CheckFail :: struct(clause : ExprId, message : ConstId, location : Option(Operand));
+/// it). `shown` is what a `bounds` or a `shift` check prints after its
+/// message, `<message>: <found> not in [0, <limit>)`; no other kind has it.
+/// The operands of `location` and `shown` are read only on the failing
+/// path, and they count as reads of their places all the same
+/// (`stmt_accesses`).
+CheckFail :: struct(clause : ExprId, message : ConstId, location : Option(Operand), shown : Option(CheckShown));
 derive(CheckFail, Copy, Clone, Eq(CheckFail));
 /// Where a body gives control back and is entered again.
 SuspendKind :: enum(Await, Yield);
@@ -774,6 +788,14 @@ stmt_accesses :: (
     .Check(_, operand, fail) => {
       _push_operand_access(body, operand.*, out);
       match(fail.location, .Some(site) => _push_operand_access(body, site, out), .None => ());
+      match(
+        fail.shown,
+        .Some(shown) => {
+          _push_operand_access(body, shown.found, out);
+          _push_operand_access(body, shown.limit, out);
+        },
+        .None => ()
+      );
     },
     .Suspend(_, _, value, dest) => {
       match(value, .Some(operand) => _push_operand_access(body, operand.*, out), .None => ());
@@ -1079,6 +1101,12 @@ impl(
   /// Add a constant value: the node, its type and the text the dump prints.
   add_const : (fn(self : &mut Self, node : ExprId, ty : &TypeValue, text : String, ensures(usize(id) == old(self.body.consts.len()))) -> (id : ConstId))({
     self.body.consts.push(Const(kind : ConstKind.Value, node : node, ty : Rc.clone(ty), text : text));
+    u32(self.body.consts.len() - usize(1))
+  }),
+  /// Add a constant the lowering made (`ConstKind.Made`): `text` is its
+  /// value, read in `ty`, and `node` the node it was made for.
+  add_made_const : (fn(self : &mut Self, node : ExprId, ty : &TypeValue, text : String, ensures(usize(id) == old(self.body.consts.len()))) -> (id : ConstId))({
+    self.body.consts.push(Const(kind : ConstKind.Made, node : node, ty : Rc.clone(ty), text : text));
     u32(self.body.consts.len() - usize(1))
   }),
   /// Add a constant of a kind with a meaning (`ConstKind`): `size_of(T)`,
@@ -1434,7 +1462,7 @@ export(BodyKey, token_position, body_key, body_key_of);
 export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
-export(DropWhy, CheckKind, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
+export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
 export(prov, prov_lowered, prov_synth, BodyBuilder, body_is_closed, body_is_complete);
