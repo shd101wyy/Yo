@@ -51,11 +51,11 @@
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def } :: import("../context.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
-{ Body, BodyKind, LocalKind, Phase, body_key, body_is_closed, token_position } :: import("../../yir/body.yo");
+{ Body, BodyKind, LocalKind, Phase, body_is_closed, token_position } :: import("../../yir/body.yo");
 { validate, report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
 { YirKind, StmtForm, ConstForm, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
 { lower_const, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind } :: import("./bindings.yo");
@@ -679,6 +679,10 @@ _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(
   });
   false
 });
+/// The key of the body rooted at `root` as the knob's lines print it:
+/// `<module>:<row>:<column>#<node>` as `body_key` (src/yir/body.yo) writes
+/// it, with the position of `site_token`.
+_key_text :: (fn(root : &AstExpr, ensures(r.len() >= usize(2))) -> (r : String))(`${token_position(&site_token(root))}#${ast_expr_id(root)}`);
 /// A fault of the builder or a violation of a validator rule in the body
 /// rooted at `root`: one line that names the rule, the body's key, what was
 /// met and where. It ends the process, unless a test keeps bodies
@@ -686,7 +690,7 @@ _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(
 /// `YO_YIR=survey` and `dump` it is printed and the run goes on
 /// (`g_past_faults`).
 _fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep || g_past_faults)) -> unit)({
-  line := `[yir] fault ${rule}: body ${body_key(root)}: ${what} at ${at}`;
+  line := `[yir] fault ${rule}: body ${_key_text(root)}: ${what} at ${at}`;
   if(!g_keep, {
     eprintln(&line);
     if(!g_past_faults, {
@@ -726,7 +730,7 @@ _validated :: (fn(body : &Body, root : &AstExpr, ensures(ok || g_keep || g_past_
     _count(`V8 ${findings(k).class}`);
     if(g_survey, {
       where := match(findings(k).stmt, .Some(st) => `s${st}`, .None => match(findings(k).local, .Some(l) => `_${l}`, .None => String.from("the body")));
-      eprintln(`[yir] V8 ${findings(k).class}: body ${body_key(root)}: ${findings(k).message} at ${where}`);
+      eprintln(`[yir] V8 ${findings(k).class}: body ${_key_text(root)}: ${findings(k).message} at ${where}`);
     });
   });
   true
@@ -772,7 +776,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
       (mut(e) : usize) = usize(0);
       while(e < built.events.len(), e = (e + usize(1)), {
         if(g_survey, {
-          eprintln(`[yir] noted ${built.events(e)}: body ${body_key(&spec.root)}`);
+          eprintln(`[yir] noted ${built.events(e)}: body ${_key_text(&spec.root)}`);
         });
         _count(built.events(e).clone());
       });
@@ -809,7 +813,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
       .Unlowered(head) => {
         met := unlowered_at_take();
         if(g_survey, {
-          eprintln(`[yir] unlowered ${head}: body ${body_key(&spec.root)} at ${match(met, .Some(at) => at, .None => String.from("(no position)"))}`);
+          eprintln(`[yir] unlowered ${head}: body ${_key_text(&spec.root)} at ${match(met, .Some(at) => at, .None => String.from("(no position)"))}`);
         });
         _count(`unlowered: ${head}`);
       },
@@ -922,7 +926,7 @@ _remembered_name :: (fn(at : &String, ensures(match(&found, .Some(n) => (n.len()
 /// function or method is named `<file>:<row>:<column>`, which
 /// `dump:<file>` matches.
 _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : String))({
-  at := token_position(&ast_expr_token(root));
+  at := token_position(&site_token(root));
   written := match(current_forcing_def(), .Some(def) => _name_in(&def.*.expr(), ast_expr_id(root), &String.new()), .None => Option(String).None);
   match(
     written,

@@ -145,6 +145,50 @@ unlowered_at_take :: (fn(ensures(g_unlowered_n == usize(0))) -> (at : Option(Str
   g_unlowered_n = usize(0);
   at
 });
+/// The token a body rooted at `root` is keyed and named by: the root's own,
+/// and for a root the evaluator made (the wrapper of a body that is one
+/// expression, whose token is in `auto-generated`) the first token below it
+/// that is written in a file, so that the key carries the file of the
+/// expression the wrapper was made for.
+site_token :: (
+  fn(root : &AstExpr, ensures(!at.*.module_path.*.starts_with("auto-generated") || ast_expr_token(root).*.module_path.*.starts_with("auto-generated"))) -> (at : Token)
+)({
+  own := ast_expr_token(root);
+  if(!own.*.module_path.*.starts_with("auto-generated"), {
+    return(own);
+  });
+  match(_written_token(root), .Some(found) => found, .None => own)
+});
+_written_token :: (fn(e : &AstExpr, ensures(match(&r, .Some(t) => !t.*.module_path.*.starts_with("auto-generated"), .None => true))) -> (r : Option(Token)))({
+  own := ast_expr_token(e);
+  if(!own.*.module_path.*.starts_with("auto-generated"), {
+    return(.Some(own));
+  });
+  match(
+    e,
+    Rc(.Atom(_, _)) => .None,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      match(
+        _written_token(func),
+        .Some(found) => {
+          return(.Some(found));
+        },
+        .None => ()
+      );
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        match(
+          _written_token(&args(i)),
+          .Some(found) => {
+            return(.Some(found));
+          },
+          .None => ()
+        );
+      });
+      .None
+    }
+  )
+});
 /// Whether `stop` is a fault, which aborts the run, and not a form that is
 /// only counted.
 stop_is_fault :: (fn(stop : &Stop, ensures(is_fault != match(stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (is_fault : bool))(
@@ -392,7 +436,7 @@ impl(
       ensures((lx.scopes.len() == usize(1)) && lx.reachable && (lx.b.body.locals.len() == usize(1)) && (lx.init.len() == usize(1)))
     ) -> (lx : Self)
   )({
-    at := ast_expr_token(&spec.root);
+    at := site_token(&spec.root);
     key := BodyKey(root : ast_expr_id(&spec.root), at : at.clone(), instance : spec.instance.clone());
     b := BodyBuilder.new(key, spec.name.clone(), spec.kind, result_ty, &at);
     mut(scopes) := ArrayList(Scope).new();
@@ -1923,6 +1967,6 @@ build :: (
 )(
   match(g_build, .Some(f) => f(spec, infos), .None => __yo_panic("build called before set_build_fn"))
 );
-export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, future_start_due, unlowered_at_take);
+export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, future_start_due, unlowered_at_take, site_token);
 export(set_lower_fn, set_build_fn, lower, lower_value, lower_place, lower_into, lower_effect, build);
 export(lowers_to_no_statement, lower_operand_before, lower_operands);
