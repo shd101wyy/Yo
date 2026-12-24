@@ -22,8 +22,8 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, SharedList } :: import("../types/definitions.yo");
-{ is_integer_type, is_float_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
-{ type_needs_drop, type_requires_explicit_copy, is_gen_struct_type } :: import("../types/utils.yo");
+{ is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
+{ type_requires_explicit_copy, is_gen_struct_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 {
@@ -37,6 +37,8 @@
   Operand,
   OperandList,
   Callee,
+  ClosureTrait,
+  RuntimeFn,
   AggregateKind,
   PrimOp,
   CastKind,
@@ -53,7 +55,7 @@
   body_is_complete
 }
 :: import("./body.yo");
-{ step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_is_callable, sig_is_variadic, prim_arity } :: import("./place-type.yo");
+{ step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
 { Bits, Graph, build_graph } :: import("./graph.yo");
 { LiveMode, liveness, live_across } :: import("./liveness.yo");
 { place_text, prim_op_name, cast_kind_name, check_kind_name } :: import("./dump.yo");
@@ -818,6 +820,11 @@ _is_int :: (fn(t : &TypeValue, ensures(!int || !is_float_type(t))) -> (int : boo
     _ => false
   )
 });
+/// A floating-point type: `f32`, `f64` or C's `long double`.
+_is_float :: (fn(t : &TypeValue, ensures(!float || !is_bool_type(t))) -> (float : bool))({
+  base := step_base(t);
+  is_float_type(&base) || is_long_double_type(&base)
+});
 /// A reference.
 _is_ref :: (fn(t : &TypeValue, ensures(!reference || !is_bool_type(t))) -> (reference : bool))({
   base := step_base(t);
@@ -911,7 +918,7 @@ _v4_prim :: (
   a := operands.index(usize(0));
   two := (operands.len() == usize(2));
   same_pair := (!two || _same_type(a, operands.index(usize(1))));
-  numeric := (_is_int(a) || is_float_type(a));
+  numeric := (_is_int(a) || _is_float(a));
   match(
     op,
     .Add => cond((numeric && same_pair && _same_type(ty, a)) => .None, true => .Some(`prim(${name}) wants two operands of one numeric type and that type as its result`)),
@@ -953,9 +960,9 @@ _v4_cast :: (fn(kind : CastKind, from : &TypeValue, to : &TypeValue, ensures(mat
   ok := match(
     kind,
     .IntToInt => (_is_int(from) && _is_int(to)),
-    .IntToFloat => (_is_int(from) && is_float_type(to)),
-    .FloatToInt => (is_float_type(from) && _is_int(to)),
-    .FloatToFloat => (is_float_type(from) && is_float_type(to)),
+    .IntToFloat => (_is_int(from) && _is_float(to)),
+    .FloatToInt => (_is_float(from) && _is_int(to)),
+    .FloatToFloat => (_is_float(from) && _is_float(to)),
     .BoolToInt => (is_bool_type(from) && _is_int(to)),
     .PtrToPtr => (_is_ptr(from) && _is_ptr(to)),
     .PtrToInt => (_is_ptr(from) && _is_int(to)),
@@ -1173,7 +1180,7 @@ _v4_stmt :: (
     .Read(_) => .None,
     .Drop(place, _, _) => match(
       &cx.types(usize(place.*)),
-      .Some(t) => cond(type_needs_drop(t) => .None, true => .Some(`drop(${place_text(body, place.*)}) drops a place of type ${type_to_string_for_message(t)}, which has no drop glue`)),
+      .Some(t) => cond(has_drop_glue(t) => .None, true => .Some(`drop(${place_text(body, place.*)}) drops a place of type ${type_to_string_for_message(t)}, which has no drop glue`)),
       .None => .None
     ),
     .StorageDead(_) => .None,
@@ -1729,16 +1736,105 @@ _v7_transfer :: (
     );
   });
 });
+/// Report statement `s` when `operand` is a `copy`; `position` names what
+/// takes the operand away whatever its type.
+_v7_must_move :: (
+  fn(
+    body : &Body,
+    s : usize,
+    operand : Operand,
+    position : &(str, static),
+    out : &mut ArrayList(Violation),
+    ensures((out.len() >= old(out.len())) && (out.len() <= (old(out.len()) + usize(1))))
+  ) -> unit
+)({
+  match(
+    operand,
+    .Copy(place) => _report(
+      out,
+      Rule.V7,
+      .Some(u32(s)),
+      .Some(body.places(usize(place)).local),
+      `s${s} copies ${place_text(body, place)} as ${position}, which is taken whatever its type: the operand is a move`
+    ),
+    .Move(_) => (),
+    .Const(_) => (),
+    .Func(_) => (),
+    .Static(_) => ()
+  );
+});
+/// The half of rule V7's `copy` that no type decides. Three statements take
+/// an operand away whatever its type, so that operand is a `move`: a
+/// closure call through `FnOnce` takes its receiver (decision 37: the
+/// evaluator marks the binding moved, and a second call is E0901),
+/// `FutureStart` takes the value it starts, and an `await` takes the future
+/// it polls. `type_requires_explicit_copy` answers false for a closure
+/// whose captures are all `Copy` and for a type that mentions an open type
+/// variable, so the type check of `_v7_transfer` accepts a `copy` there.
+/// Every other operand is taken or left as its type says.
+_v7_taken :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    match(
+      &body.stmts(s),
+      .Assign(_, rv) => match(
+        rv,
+        .Use(_) => (),
+        .Ref(_, _, _) => (),
+        .AddrOf(_) => (),
+        .Aggregate(_, _, _) => (),
+        .Call(callee, args) => match(
+          callee,
+          .Direct(_) => (),
+          .Indirect(_) => (),
+          .Dyn(_, _) => (),
+          .Closure(trait_, recv, _) => match(
+            trait_.*,
+            .Fn => (),
+            .FnMut => (),
+            .FnOnce => _v7_must_move(body, s, recv.*, "the receiver of a call through FnOnce", out)
+          ),
+          .Runtime(f, _) => if((f.* == RuntimeFn.FutureStart) && (args.count > u32(0)), {
+            _v7_must_move(body, s, body.operands(usize(args.first)), "the value of a future that is started", out);
+          })
+        ),
+        .Discriminant(_) => (),
+        .Len(_) => (),
+        .Prim(_, _, _) => (),
+        .Cast(_, _, _) => (),
+        .Opaque(_, _, _) => ()
+      ),
+      .Read(_) => (),
+      .Drop(_, _, _) => (),
+      .StorageDead(_) => (),
+      .Check(_, _, _) => (),
+      .Suspend(kind, _, value, _) => match(
+        value,
+        .Some(operand) => if(kind.* == SuspendKind.Await, {
+          _v7_must_move(body, s, operand.*, "the future an await polls", out);
+        }),
+        .None => ()
+      ),
+      .Asm(_, _, _, _) => (),
+      .Branch(_, _) => (),
+      .Jump(_) => (),
+      .Return => (),
+      .Diverge => ()
+    );
+  });
+});
 /// Rule V7. A place is read, moved, lent or dropped only where it is
 /// initialized on every path: after a `move` or a `drop` of a place, no
 /// place that overlaps it is used until a store assigns the moved place or
 /// one that holds it. `copy` only at a `Copy` type
-/// (`type_requires_explicit_copy`, the evaluator's own predicate). A path
+/// (`type_requires_explicit_copy`, the evaluator's own predicate), and
+/// never where the statement's form takes the operand (`_v7_taken`). A path
 /// that crosses a `deref-raw` is not followed: what lies behind a raw
 /// pointer is outside the model.
 _v7 :: (fn(body : &Body, cx : &_Cx, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   init := Bits.new(body.places.len());
   _solve_forward(body, cx, &init, true, _v7_transfer, _no_edge, out);
+  _v7_taken(body, out);
 });
 // ---------------------------------------------------------------------------
 // V9: two-phase references
@@ -2093,7 +2189,7 @@ _v8_cover :: (
       return(usize(0));
     }
   );
-  if(!type_needs_drop(&ty), {
+  if(!has_drop_glue(&ty), {
     return(usize(0));
   });
   match(
@@ -2170,7 +2266,7 @@ _v8_cover_fields :: (
     verdict := match(
       child,
       .Some(c) => _v8_cover(body, cx, state, c),
-      .None => cond(type_needs_drop(fields.index(f)) => usize(1), true => usize(0))
+      .None => cond(has_drop_glue(fields.index(f)) => usize(1), true => usize(0))
     );
     if(verdict == usize(1), {
       return(usize(1));

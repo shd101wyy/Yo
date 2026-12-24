@@ -64,6 +64,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
 { Token } :: import("../../token.yo");
 { AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_transparent_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
@@ -74,10 +75,11 @@
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, t_origin_spelled_names, t_reference } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, Position, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ TypeWalk, TypePositions, Position, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
-{ type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ type_requires_explicit_copy, get_all_some_types, resolution_chain_end } :: import("../../types/utils.yo");
 {
   LocalId,
   PlaceId,
@@ -122,6 +124,27 @@
 /// the body's key, `what` and `at`.
 Stop :: enum(Unlowered(head : String), Fault(rule : String, what : String, at : Token));
 derive(Stop, Clone);
+/// Where the last stop of `Lower.unlowered` was made, for the survey's
+/// listing (`unlowered_at_take`): at most one position.
+(g_unlowered_at : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+(mut(g_unlowered_n) : usize) = usize(0);
+_note_unlowered :: (fn(at : String, ensures(g_unlowered_n == usize(1))) -> unit)({
+  g_unlowered_at.with_mut({ at }(spots) => {
+    spots.clear();
+    spots.push(at.clone());
+  });
+  g_unlowered_n = usize(1);
+});
+_first_spot :: (fn(spots : &ArrayList(String), ensures(found.is_some() == (spots.len() > usize(0)))) -> (found : Option(String)))(spots.get(usize(0)).cloned());
+/// The position of the node the last `Lower.unlowered` stop names, taken:
+/// the next call answers `.None` until another stop is made. A family that
+/// builds its `Stop.Unlowered` itself leaves none.
+unlowered_at_take :: (fn(ensures(g_unlowered_n == usize(0))) -> (at : Option(String)))({
+  at := g_unlowered_at.with(_first_spot);
+  g_unlowered_at.with_mut(spots => spots.clear());
+  g_unlowered_n = usize(0);
+  at
+});
 /// Whether `stop` is a fault, which aborts the run, and not a form that is
 /// only counted.
 stop_is_fault :: (fn(stop : &Stop, ensures(is_fault != match(stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (is_fault : bool))(
@@ -208,9 +231,14 @@ BodySpec :: struct(
   /// label of `fn_ty` and in its order (a literal checked against a declared
   /// type has the type's labels in `fn_ty` and its own names in its scope:
   /// `impl(rune, Eq(rune)((==) : ((a, b) -> (a.char == b.char))))` binds `a`
-  /// and `b` under the labels `lhs` and `rhs`), and its function id, which
-  /// `recur` calls.
-  (func_value : Option(EvalValue)) ?= .None
+  /// and `b` under the labels `lhs` and `rhs`). In the body of a
+  /// specialization it is the ORIGINAL generic function: its id is the
+  /// definition's.
+  (func_value : Option(EvalValue)) ?= .None,
+  /// The function id of this body as a caller's `FnRef.instance` names it:
+  /// the specialization's in an instance of a generic function, the
+  /// function value's own otherwise. `recur` calls it.
+  (instance_fn : Option(String)) ?= .None
 );
 derive(BodySpec, Clone);
 /// The lowering context of one body.
@@ -408,9 +436,10 @@ impl(
     )
   ),
   /// The stop of a form no family lowers yet, named by `node`'s head.
-  unlowered : (fn(self : &Self, node : &AstExpr, ensures(match(&stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (stop : Stop))(
+  unlowered : (fn(self : &Self, node : &AstExpr, ensures(match(&stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (stop : Stop))({
+    _note_unlowered(token_position(&ast_expr_token(node)));
     Stop.Unlowered(head : head_of(node))
-  ),
+  }),
   /// The stop of a walk that met what the records do not explain. `rule`
   /// is a short stable name (`no-record`, `no-local`, `place-type`,
   /// `move-copy`, a validator rule), `what` the sentence for the reader.
@@ -496,6 +525,28 @@ impl(
     l := self._add(kind, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
     _old := self.vars.insert(key, l);
     try(self.enter_origins(l));
+    .Ok(l)
+  }),
+  /// Add the local of a parameter: as `declare` with `LocalKind.Param`, and
+  /// its origin rows are read from `sig`, the parameter's slot in the body's
+  /// function type (`enter_param_origins`).
+  declare_param : (
+    fn(
+      self : &mut Self,
+      v : &Variable,
+      sig : &TypeValue,
+      requires(self.scopes.len() > usize(0)),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
+    ) -> (r : Result(LocalId, Stop))
+  )({
+    key := var_key(v);
+    if(self.vars.get(&key).is_some(), {
+      return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
+    });
+    ty := variable_slot_type(v);
+    l := self._add(LocalKind.Param, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    _old := self.vars.insert(key, l);
+    try(self.enter_param_origins(l, sig));
     .Ok(l)
   }),
   /// Add the local of a declaration that the evaluator gives the slot type
@@ -663,9 +714,12 @@ impl(
   ///
   /// A position bound at each call of a function type has no row. A spelled
   /// name that is neither an origin parameter of this body's function nor a
-  /// live local, and a bound that names an origin parameter beside a local,
-  /// leave the position without a row and are counted
-  /// (`origin row left out: …`).
+  /// live local is an origin of the place the instance was made in, which
+  /// reached the body through a type argument: a declared origin of that
+  /// name, with no known relation, counted
+  /// (`origin named from outside the body: …`). A bound that names an
+  /// origin parameter beside a local leaves the position without a row and
+  /// is counted (`origin row left out: …`).
   enter_origins : (
     fn(self : &mut Self, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
   )({
@@ -675,6 +729,45 @@ impl(
       .Ok(t) => t,
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl))))
     );
+    self._enter_table(l, &table);
+    .Ok(())
+  }),
+  /// `enter_origins` for a parameter: the positions are those of the local's
+  /// type, and what stands at each is read from `sig`, the parameter's slot
+  /// in the body's function type. The evaluator keeps a declared origin
+  /// there (`p : &(Pair, o)`) and binds the parameter's variable with an
+  /// elided one. A slot with another number of positions than the local's
+  /// type is not read: the local's own type is, and it is counted.
+  enter_param_origins : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      sig : &TypeValue,
+      requires(usize(l) < self.b.body.locals.len()),
+      ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))
+    ) -> (r : Result(unit, Stop))
+  )({
+    local := self.b.body.locals(usize(l)).clone();
+    own := match(
+      positions(&mut self.types, &type_view(&local.ty)),
+      .Ok(t) => t,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl))))
+    );
+    same_shape := match(positions(&mut self.types, &type_view(sig)), .Ok(declared) => (declared.positions.len() == own.positions.len()), .Err(_) => false);
+    if(!same_shape, {
+      self.note("origin rows read from the variable: the parameter's slot in the function type has another shape");
+      self._enter_table(l, &own);
+      return(.Ok(()));
+    });
+    declared := match(positions(&mut self.types, &type_view(sig)), .Ok(t) => t, .Err(_) => own);
+    self._enter_table(l, &declared);
+    .Ok(())
+  }),
+  /// Enter the rows of the local `l` for the positions of `table`.
+  _enter_table : (
+    fn(self : &mut Self, l : LocalId, table : &TypePositions, requires(usize(l) < self.b.body.locals.len()), ensures(self.b.body.positions.len() >= old(self.b.body.positions.len()))) -> unit
+  )({
+    local := self.b.body.locals(usize(l)).clone();
     label := match(&local.name, .Some(n) => n.clone(), .None => match(local.kind, .Result => String.from("result"), .Captures => String.from("captures"), _ => `_${l}`));
     (mut(k) : usize) = usize(0);
     while(k < table.positions.len(), k = (k + usize(1)), {
@@ -683,7 +776,6 @@ impl(
         self._enter_position(l, local.kind, &label, k, &p);
       });
     });
-    .Ok(())
   }),
   /// The parameters are declared: enter the result's origin positions, whose
   /// elided ones are known to hold every named origin of the parameters.
@@ -766,9 +858,13 @@ impl(
         match(
           self._local_named(&name),
           .Some(x) => named.push(x),
+          // An origin of the place an instance was made in, which reached
+          // this body through a type argument (`IterMap(I, B, F).next`
+          // with an item `&(str, p)`): rigid here, with no known relation.
           .None => {
-            self.note("origin row left out: a spelled name is neither an origin parameter of the body nor a live local");
-            return(());
+            self.note("origin named from outside the body: a spelled name is neither an origin parameter of the body nor a live local");
+            o := self._named_origin(name, OriginKind.Declared);
+            declared.push(o);
           }
         );
       });
@@ -1001,6 +1097,46 @@ impl(
   eval : (fn(self : &mut Self, rv : Rvalue, provenance : Provenance, requires(self.scopes.len() > usize(0)), ensures((s == NO_STMT) || (usize(s) == old(self.b.body.stmts.len())))) -> (s : StmtId))(
     self.emit(Stmt.Assign(dest : .None, rv : rv), provenance)
   ),
+  /// Whether a value of type `from` stored in `dest` is a raw pointer in a
+  /// reference's slot, and the reference's mode: `.Some(is_mut)` for a
+  /// `*(T)` stored in a `&T` or a `&mut T`. The evaluator takes the pointer
+  /// as the reference there (the body of `ArrayList.index` answers
+  /// `_ptr.add(idx)` for its `-> &T`) and no node records the step:
+  /// `reborrow_raw` writes it.
+  pointer_as_reference : (
+    fn(
+      self : &Self,
+      from : &TypeValue,
+      dest : PlaceId,
+      requires(usize(dest) < self.b.body.places.len()),
+      ensures(match(&mode, .Some(_) => match(from, Rc(.Pointer(_)) => true, _ => false), .None => true))
+    ) -> (mode : Option(bool))
+  )({
+    pointee := match(from, Rc(.Pointer(inner)) => Rc.clone(inner), _ => return(.None));
+    match(
+      place_type(&self.b.body, dest),
+      .Ok(slot) => match(&slot, Rc(.Reference(referent, is_mut, _)) => if(are_types_compatible(&pointee, referent), Option(bool).Some(is_mut.*), Option(bool).None), _ => Option(bool).None),
+      .Err(_) => .None
+    )
+  }),
+  /// Store in `dest` the reference to what the raw pointer in `at` points
+  /// at: `dest = ref(at.*raw)` (`pointer_as_reference`). Noted "a raw
+  /// pointer stored as a reference".
+  reborrow_raw : (
+    fn(
+      self : &mut Self,
+      at : PlaceId,
+      is_mut : bool,
+      dest : PlaceId,
+      node : &AstExpr,
+      requires(self.scopes.len() > usize(0)),
+      ensures(self.events.len() == (old(self.events.len()) + usize(1)))
+    ) -> unit
+  )({
+    pointee := self.b.project(at, Step.DerefRaw);
+    _s := self.assign(dest, Rvalue.Ref(is_mut : is_mut, place : pointee, activation : .None), self.node_prov(node));
+    self.note("a raw pointer stored as a reference");
+  }),
   /// The rvalue `rv` is `node`'s value: deliver it as `want` asks.
   /// `Into(dest)` stores it in `dest`. `Value` and `Place` store it in
   /// `temp_for(node)` and give the temporary. `Effect` evaluates it without
@@ -1025,6 +1161,18 @@ impl(
           _stored := self.assign(dest, Rvalue.Use(operand : started), p);
           return(.Ok(Lowered.Done));
         });
+        // A raw pointer in a reference's slot is borrowed through.
+        match(
+          self.pointer_as_reference(&ty, dest),
+          .Some(is_mut) => {
+            t := try(self.temp_for(node));
+            at := self.b.place_of(t);
+            _made := self.assign(at, rv, self.node_prov(node));
+            self.reborrow_raw(at, is_mut, dest, node);
+            return(.Ok(Lowered.Done));
+          },
+          .None => ()
+        );
         _s := self.assign(dest, rv, p);
         .Ok(Lowered.Done)
       },
@@ -1198,6 +1346,19 @@ impl(
         .Value => .Ok(got),
         .Effect => .Ok(Lowered.Done),
         .Into(dest) => {
+          // A raw pointer in a reference's slot is borrowed through.
+          as_ref := match(self.info_opt(node), .Some(i) => self.pointer_as_reference(&i.ty(), dest), .None => Option(bool).None);
+          match(
+            as_ref,
+            .Some(is_mut) => {
+              t := try(self.temp_for(node));
+              at := self.b.place_of(t);
+              _made := self.assign(at, Rvalue.Use(operand : operand), self.node_prov(node));
+              self.reborrow_raw(at, is_mut, dest, node);
+              return(.Ok(Lowered.Done));
+            },
+            .None => ()
+          );
           self._type_const_as(operand, dest);
           stored := try(self._started_for(operand, dest, node));
           _s := self.assign(dest, Rvalue.Use(operand : stored), self.node_prov(node));
@@ -1215,6 +1376,16 @@ impl(
         .Place => .Ok(got),
         .Value => .Ok(Lowered.Value(operand : try(self.read(place, node)))),
         .Into(dest) => {
+          // A raw pointer in a reference's slot is borrowed through.
+          as_ref := match(place_type(&self.b.body, place), .Ok(held) => self.pointer_as_reference(&held, dest), .Err(_) => Option(bool).None);
+          match(
+            as_ref,
+            .Some(is_mut) => {
+              self.reborrow_raw(place, is_mut, dest, node);
+              return(.Ok(Lowered.Done));
+            },
+            .None => ()
+          );
           // A slot for the reference itself takes it, not what it refers to.
           from := if(self.wants_reference(node, dest), match(self.reference_of(place), .Some(seen_through) => seen_through, .None => place), place);
           operand := try(self.read(from, node));
@@ -1438,6 +1609,50 @@ impl(
   note : (fn(self : &mut Self, what : &(str, static), ensures(self.events.len() == (old(self.events.len()) + usize(1)))) -> unit)({
     self.events.push(String.from(what));
   }),
+  /// Name, for `Body.closed`, each type variable of a local's type that is
+  /// the future of an `io.async` instance itself
+  /// (`BodyBuilder.name_future_instance`): an opaque type with no chain_end
+  /// type that the await graph names. A chain_end type is read for the
+  /// variables it names in turn, as `body_is_closed` reads it. Called
+  /// before `finish` and before a walk that stopped is asked whether its
+  /// locals are closed.
+  name_future_instances : (fn(self : &mut Self, ensures(self.b.body.future_instances.len() >= old(self.b.body.future_instances.len()))) -> unit)({
+    mut(work) := ArrayList(TypeValue).new();
+    (mut(l) : usize) = usize(0);
+    while(l < self.b.body.locals.len(), l = (l + usize(1)), {
+      work.push(Rc.clone(self.b.body.locals(l).ty));
+    });
+    // The variables whose hidden type is read already: it may name them.
+    mut(seen) := ArrayList(String).new();
+    while(work.len() > usize(0), {
+      match(
+        work.pop(),
+        .Some(part) => {
+          somes := get_all_some_types(&part);
+          (mut(i) : usize) = usize(0);
+          while(i < somes.len(), i = (i + usize(1)), {
+            chain_end := resolution_chain_end(&somes(i));
+            match(
+              &chain_end,
+              Rc(.SomeT({ id : end })) => if(await_graph_instance_of(&chain_end).is_some(), {
+                self.b.name_future_instance(end.clone());
+              }),
+              _ => ()
+            );
+            match(
+              &somes(i),
+              Rc(.SomeT({ id : id })) => if(!seen.contains(id), {
+                seen.push(id.clone());
+                work.push(chain_end);
+              }),
+              _ => ()
+            );
+          });
+        },
+        .None => ()
+      );
+    });
+  }),
   /// Finish the body: every region still open is closed and every target
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
@@ -1660,6 +1875,6 @@ build :: (
 )(
   match(g_build, .Some(f) => f(spec, infos), .None => __yo_panic("build called before set_build_fn"))
 );
-export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, future_start_due);
+export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, future_start_due, unlowered_at_take);
 export(set_lower_fn, set_build_fn, lower, lower_value, lower_place, lower_into, lower_effect, build);
 export(lowers_to_no_statement, lower_operand_before, lower_operands);
