@@ -105,7 +105,7 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { unsafe_claim_gate, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
-{ type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer } :: import("../../types/utils.yo");
+{ type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, is_type_variable, somes_all_opaque_values, opaque_types_text, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer } :: import("../../types/utils.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
@@ -549,7 +549,7 @@ _generic_impl_could_match :: (fn(concrete_type : &TypeValue, bi : usize, ei : us
   (gicm_concrete : TypeValue) = Rc.clone(concrete_type);
   if(is_some_type(concrete_type), {
     gicm_resolved := get_value_of_some_type_from_env(env, concrete_type);
-    if(is_some_type(&gicm_resolved) && !is_opaque_value_type(&gicm_resolved), {
+    if(is_type_variable(&gicm_resolved), {
       return(false);
     });
     gicm_concrete = gicm_resolved;
@@ -1054,7 +1054,7 @@ _resolve_one_forall_binding :: (
   // issues/fixed/def-eval-swallow-remaining-roots.md).
   fa_some_id := match(fa_some, Rc(.SomeT({ id : __fsi })) => __fsi.clone(), _ => String.from(""));
   bound_type := get_value_of_some_type_from_env(expected_env, fa_some);
-  if(!is_some_type(&bound_type), {
+  if(!is_type_variable(&bound_type), {
     if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
       eprintln(`[rfb-bound] name=${fa_name} via=id-concrete ty=${type_to_string(&bound_type)} trial=${in_def_time_trial().to_string()}`);
     });
@@ -1089,7 +1089,7 @@ _resolve_one_forall_binding :: (
     .Some(ev) => match(
       ev,
       Rc(.TypeVal(b)) => cond(
-        !is_some_type(&b) => {
+        !is_type_variable(&b) => {
           if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
             eprintln(`[rfb-bound] name=${fa_name} via=name-concrete ty=${type_to_string(&b)} trial=${in_def_time_trial().to_string()}`);
           });
@@ -1163,7 +1163,12 @@ _resolve_one_forall_binding_from :: (
                     match(
                       ev,
                       Rc(.TypeVal(b)) => {
-                        if(!is_some_type(&b), {
+                        // An opaque value type is a type of its own: `T` of
+                        // `impl(generic(T : Type), H(T), ...)` is `Impl(Num)`
+                        // for an `H(Impl(Num))`, so what a member returns
+                        // names `Impl(Num)` and not the type it hides
+                        // (issues/fixed/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
+                        if(!is_type_variable(&b), {
                           if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
                             eprintln(`[rfb-bound] name=${fa_name} via=scoped-concrete ty=${type_to_string(&b)} trial=${in_def_time_trial().to_string()}`);
                           });
@@ -1174,14 +1179,6 @@ _resolve_one_forall_binding_from :: (
                         // struct, so the marker rules judge `T` as a concrete
                         // type; what the closure's code reaches was judged by
                         // value where it flowed (rule D9).
-                        // An opaque value type is a type of its own: `T` of
-                        // `impl(generic(T : Type), H(T), ...)` is `Impl(Num)`
-                        // for an `H(Impl(Num))`, so what a member returns
-                        // names `Impl(Num)` and not the type it hides
-                        // (issues/fixed/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
-                        if(is_opaque_value_type(&b), {
-                          return(Option(TypeValue).Some(Rc.clone(b)));
-                        });
                         if(is_bound_closure_identity(&b), {
                           return(Option(TypeValue).Some(resolve_cell_chain(&b)));
                         });
@@ -1407,7 +1404,7 @@ _bind_forall_from_type_args :: (
         // specialized `_find_bucket` with `key : unit` under the HashMap
         // Clone-impl trial and the sibling `set` re-eval swallowed
         // ("Cannot unify u64 and unit", hash_map:714 of the corpus family).
-        .Some(ct) => if(!is_some_type(&ct) && !match(
+        .Some(ct) => if(!is_type_variable(&ct) && !match(
           &ct,
           Rc(.Unit) => true,
           _ => false
@@ -1675,7 +1672,7 @@ _bind_var_beside :: (fn(pattern : &TypeValue, given : &TypeValue, name : &String
   match(
     pattern,
     Rc(.SomeT({ name : pn })) => {
-      return(if((pn.* == name.*) && !is_some_type(given), Option(TypeValue).Some(Rc.clone(given)), Option(TypeValue).None));
+      return(if((pn.* == name.*) && !is_type_variable(given), Option(TypeValue).Some(Rc.clone(given)), Option(TypeValue).None));
     },
     Rc(.ValueSlot(pi)) => match(given, Rc(.ValueSlot(gi)) => pairs.push((Rc.clone(pi.*), Rc.clone(gi.*))), _ => pairs.push((Rc.clone(pi.*), Rc.clone(given)))),
     Rc(.Reference(pp, _, _)) => match(given, Rc(.Reference(gp, _, _)) => pairs.push((Rc.clone(pp.*), Rc.clone(gp.*))), _ => ()),
@@ -1863,7 +1860,7 @@ _bind_forall_from_trait_args :: (
     if((ws_name.len() > usize(0)) && (ws_name != name.*) && !base.is_empty(), {
       match(
         _pre_where_or_resolve(&entry.forall_some_types, pre_where, match_env, &ws, &ws_name, min_frame),
-        .Some(sb) => if(!is_some_type(&sb) || is_opaque_value_type(&sb), {
+        .Some(sb) => if(!is_type_variable(&sb), {
           insts := _trait_instances_of(&sb, &base, env);
           (i : usize) = usize(0);
           while(i < insts.len(), i = (i + usize(1)), {
@@ -1915,7 +1912,7 @@ _trait_arg_clauses_hold :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(
     ws := match(entry.where_constraint_some_types.get(j).cloned(), .Some(t) => t, .None => t_unit());
     ws_name := match(&ws, Rc(.SomeT({ name : n })) => n.clone(), _ => String.new());
     subject := substitute(&mut s, &ws);
-    if(!is_some_type(&subject) || is_opaque_value_type(&subject), {
+    if(!is_type_variable(&subject), {
       holds := cond(
         !_where_trait_mentions_no_forall(&wt, &rec_somes) => _param_clause_holds(&subject, &wt, &s, env),
         recovered.contains(&ws_name) => match(
@@ -1964,7 +1961,7 @@ try_match_generic_impl :: (
   (resolved_concrete : TypeValue) = Rc.clone(concrete_type);
   if(is_some_type(concrete_type), {
     resolved := get_value_of_some_type_from_env(env, concrete_type);
-    if(is_some_type(&resolved) && !is_opaque_value_type(&resolved), {
+    if(is_type_variable(&resolved), {
       return(Option(ArrayList(TypeValue)).None); // Unresolved type param — cannot match.
     });
     resolved_concrete = resolved;
@@ -2192,7 +2189,7 @@ try_match_generic_impl :: (
       pre_where_bindings.push(
         match(
           _resolve_one_forall_binding_from(&match_env, &pw_some, &pw_name, unify_base - usize(1)),
-          .Some(pw_b) => if(is_some_type(&pw_b) && !is_opaque_value_type(&pw_b), Option(TypeValue).None, Option(TypeValue).Some(pw_b)),
+          .Some(pw_b) => if(is_type_variable(&pw_b), Option(TypeValue).None, Option(TypeValue).Some(pw_b)),
           .None => Option(TypeValue).None
         )
       );
@@ -2356,7 +2353,7 @@ try_match_generic_impl :: (
                                     wcr_regs.get(wcr_ri).cloned(),
                                     .Some(wcr_re) => match(
                                       wcr_re.value.clone(),
-                                      .Some(Rc(.TypeVal(wcr_ret))) => if(!is_some_type(&wcr_ret), {
+                                      .Some(Rc(.TypeVal(wcr_ret))) => if(!is_type_variable(&wcr_ret), {
                                         wcr_bound = Option(TypeValue).Some(Rc.clone(wcr_ret));
                                       }),
                                       .Some(_) => (),
@@ -2373,7 +2370,7 @@ try_match_generic_impl :: (
                               .Some(wcr_f) => if(wcr_bound.is_none(), {
                                 match(
                                   &wcr_f(&wcr_subj_bound, &wcr_lbl, &match_env),
-                                  .Some(wcr_res) => if(!is_some_type(&wcr_res.*), {
+                                  .Some(wcr_res) => if(!is_type_variable(wcr_res), {
                                     wcr_bound = Option(TypeValue).Some(Rc.clone(wcr_res));
                                   }),
                                   .None => ()
@@ -2488,7 +2485,7 @@ try_match_generic_impl :: (
               dar_fv,
               Rc(.TypeVal(dar_tvb)) => {
                 dar_res := substitute(&mut dar_s, &dar_tvb);
-                if((get_all_some_types(&dar_res).len() == usize(0)) && !is_some_type(&dar_res), {
+                if(somes_all_opaque_values(&dar_res) && !is_type_variable(&dar_res), {
                   if(get_type_trait_methods_by_name(dar_tid.clone(), dar_lbl.clone()).len() == usize(0), {
                     register_type_trait_method(
                       dar_tid.clone(),
@@ -3386,7 +3383,7 @@ _forall_substitution :: (fn(entry : &GenericImplEntry, pre_where : &ArrayList(Op
       &fs,
       Rc(.SomeT({ name : fs_n, frame_level : fs_l })) => match(
         _pre_where_or_resolve(&entry.forall_some_types, pre_where, env, &fs, &fs_name, min_frame),
-        .Some(fs_b) => if(!is_some_type(&fs_b), {
+        .Some(fs_b) => if(!is_type_variable(&fs_b), {
           subst_add(&mut out, &fs_n.*, fs_l.*, &fs_b);
         }),
         .None => ()
@@ -3967,7 +3964,9 @@ _inject_forall_captures :: (
           (mk_i : usize) = usize(0);
           while(mk_i < bindings.len(), {
             memo_key.push_str("|");
-            memo_key.push_str(type_key(match(bindings.get(mk_i).cloned(), .Some(t) => t, .None => t_unit())).as_str());
+            mk_t := match(bindings.get(mk_i).cloned(), .Some(t) => t, .None => t_unit());
+            memo_key.push_str(type_key(&mk_t).as_str());
+            memo_key.push_str(opaque_types_text(&mk_t).as_str());
             mk_i = (mk_i + usize(1));
           });
           (mk_v : usize) = usize(0);
@@ -3992,6 +3991,7 @@ _inject_forall_captures :: (
             .Some(sr) => {
               memo_key.push_str("|S=");
               memo_key.push_str(type_key(&sr.*).as_str());
+              memo_key.push_str(opaque_types_text(&sr.*).as_str());
             },
             .None => ()
           );
@@ -4500,10 +4500,14 @@ _fmg_cache_usable :: (fn() -> bool)(
 /// results: sharing one entry typed `Box1(&X).get()` as the static instance's
 /// `Option(&(X, static))`
 /// (issues/fixed/2026-11-25-a-generic-containers-method-result-is-typed-by-whichever-instance-looked-it-up-first.md).
+/// So are an instance over an opaque type and the one over the type it hides
+/// (`opaque_types_text`).
 _fmg_cache_key :: (fn(resolved : &TypeValue, method_name : &String, owner : &String) -> String)({
   key := type_key(resolved);
   key.push_byte(u8(1));
   key.push_str(static_origin_marks_text(resolved).as_str());
+  key.push_byte(u8(1));
+  key.push_str(opaque_types_text(resolved).as_str());
   key.push_byte(u8(1));
   key.push_str(method_name.as_str());
   key.push_byte(u8(1));
@@ -10966,7 +10970,7 @@ synthesize_impl_binders :: (fn(names : &ArrayList(String), somes : &ArrayList(Ty
         // `Rc.new(f)` is `Rc(type_of(f)).new(f)`.
         .Some(b) => {
           rb := _binding_through_resolution(&b);
-          if(is_some_type(&rb) && !_is_open_fn_param_slot(&rb), Option(TypeValue).None, Option(TypeValue).Some(rb))
+          if(is_type_variable(&rb) && !_is_open_fn_param_slot(&rb), Option(TypeValue).None, Option(TypeValue).Some(rb))
         },
         .None => Option(TypeValue).None
       )

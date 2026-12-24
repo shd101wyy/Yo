@@ -70,6 +70,7 @@ pragma(Pragma.AllowUnsafe);
   enum_phantom_type_arg_somes,
   is_bound_closure_identity,
   is_opaque_value_type,
+  is_type_variable,
   resolve_cell_chain,
   type_mentions_some_type,
   fn_type_unrepresentable_impl,
@@ -6479,7 +6480,7 @@ _resolve_wrapper_carriers_from_env :: (fn(wrapper : &TypeValue, env : &Environme
           // The env may bind the slot to ANOTHER SomeT (a per-spec rebuild or
           // a per-call output): read the resolution that VALUE carries — the
           // `_env_rebound_to_another_some` rule in `_resolve_some_types_deep`.
-          if(_env_rebound_to_another_some(&c, &r), {
+          if(_env_rebound_to_another_some(&c, &r) && !is_opaque_value_type(&r), {
             match(
               some_resolution(&r),
               .Some(r_res) => {
@@ -6492,7 +6493,7 @@ _resolve_wrapper_carriers_from_env :: (fn(wrapper : &TypeValue, env : &Environme
           // pipeline's unresolved-SomeT registrations) or soft-failed to unit
           // keeps its occurrence: substituting it would clobber the identity
           // async codegen registered.
-          if(!is_some_type(&r) && !is_unit_type(&r), {
+          if(!is_type_variable(&r) && !is_unit_type(&r), {
             subst_add(&mut ns, &c_name.*, c_lvl.*, &r);
             any = true;
           });
@@ -6569,7 +6570,7 @@ _resolve_some_types_deep :: (
     while(nti < nested.len(), {
       nst := match(nested.get(nti).cloned(), .Some(t) => t, .None => t_unit());
       (nres : TypeValue) = get_value_of_some_type_from_env(env, &nst);
-      if(_env_rebound_to_another_some(&nst, &nres), {
+      if(_env_rebound_to_another_some(&nst, &nres) && !is_opaque_value_type(&nres), {
         // The env bound the slot to ANOTHER SomeType (a per-spec rebuild or
         // a per-call output): read the resolution that VALUE carries. The
         // old "skip E" guard existed only because the id-keyed registry was
@@ -6583,7 +6584,7 @@ _resolve_some_types_deep :: (
           .None => ()
         );
       });
-      if(!is_some_type(&nres), {
+      if(!is_type_variable(&nres), {
         match(
           nst,
           Rc(.SomeT(_, nst_name, nst_lvl, _, _, _, _)) => {
@@ -6614,8 +6615,13 @@ _resolve_some_types_deep :: (
     // return type concretize `T` to the spawned future's actual output so the
     // `handle.await` generic-impl match can bind it. See
     // issues/fixed/yo-self-async-await-struct-result-eval.md.
+    // An opaque value type is a type of its own, whose hidden type stays out:
+    // `H(T)` with `T := Impl(Num)` is `H(Impl(Num))`, as a bare `T` is
+    // `Impl(Num)`
+    // (issues/fixed/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
     (rebound_to_some : bool) = _env_rebound_to_another_some(&st, &resolved);
-    if(rebound_to_some, {
+    resolved_opaque := is_opaque_value_type(&resolved);
+    if(rebound_to_some && !resolved_opaque, {
       match(
         some_resolution(&resolved),
         .Some(c) => {
@@ -6627,7 +6633,7 @@ _resolve_some_types_deep :: (
     // A closure identity is its capture struct: `*(T)` with
     // `T := <k's Impl>` is `*(<k's capture>)`, not the unbound `*(T)`
     // (issues/fixed/a-container-of-a-closure-type-does-not-compile.md).
-    if(is_bound_closure_identity(&resolved), {
+    if(!resolved_opaque && is_bound_closure_identity(&resolved), {
       resolved = resolve_cell_chain(&resolved);
     });
     // A slot the env rebound to ANOTHER SomeType with no concrete resolution
@@ -6639,7 +6645,7 @@ _resolve_some_types_deep :: (
     // then rejected `*(T)` against `*(U)` — the prelude's `GcTracer.visit`
     // failed its definition-time trial on every `check`
     // (issues/fixed/a-generic-extern-called-from-a-generic-impl-member-fails-its-trial.md).
-    if(!is_some_type(&resolved) || rebound_to_some, {
+    if((!is_some_type(&resolved) || rebound_to_some) && !is_opaque_value_type(&st), {
       match(
         st,
         Rc(.SomeT(_, st_name, st_lvl, _, _, _, _)) => {
@@ -6837,7 +6843,8 @@ _resolve_type_arg_somes :: (fn(ty : &TypeValue, env : &Environment) -> TypeValue
         // in `Self`'s type arguments) rewrote the outer one too, so
         // `ch.map(f).filter(g)` returned `StreamFilter(_, <f's capture>)`.
         (tas_own : bool) = false;
-        if(is_some_type(&tas_r), {
+        // An opaque value type in an argument slot is the argument.
+        if(is_type_variable(&tas_r), {
           match(
             &tas_st,
             Rc(.SomeT({ resolution : tas_cell })) => match(
@@ -6851,7 +6858,7 @@ _resolve_type_arg_somes :: (fn(ty : &TypeValue, env : &Environment) -> TypeValue
             _ => ()
           );
         });
-        if(is_some_type(&tas_r), {
+        if(is_type_variable(&tas_r), {
           match(
             some_resolution(&tas_r),
             .Some(tas_g) => {
@@ -6864,7 +6871,7 @@ _resolve_type_arg_somes :: (fn(ty : &TypeValue, env : &Environment) -> TypeValue
             .None => ()
           );
         });
-        if(!is_some_type(&tas_r), {
+        if(!is_type_variable(&tas_r) && !is_opaque_value_type(&tas_st), {
           match(
             tas_st,
             Rc(.SomeT(tas_id, tas_name, tas_lvl, _, _, _, _)) => {

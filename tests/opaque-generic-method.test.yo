@@ -43,6 +43,8 @@ impl(
   generic(T : Type),
   H(T),
   peek : (fn(self : &Self) -> &T)(&self.v),
+  same : (fn(self : Self) -> H(T))(self),
+  itself : (fn(self : Self) -> Self)(self),
   peek_mut : (fn(self : &mut Self) -> &mut T)(&mut self.v),
   take : (fn(self : Self) -> T)({
     { v } := self;
@@ -64,6 +66,23 @@ impl(
     index : (fn(self : &Self, i : usize) -> &Self.Output)(self.xs.index(i))
   )
 );
+// An iterator of one's own over a borrowed list.
+Walk :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(xs : &(ArrayList(T), p), i : usize));
+impl(
+  generic(T : Type, p : Origin),
+  Walk(T, p),
+  Iterator(
+    Item : &(T, p),
+    next : (fn(self : &mut Self) -> Option(&(T, p)))({
+      i := self.i;
+      self.i = (i + usize(1));
+      if(i < self.xs.len(), .Some(self.xs.index(i)), .None)
+    })
+  )
+);
+walk :: (fn(generic(T : Type), xs : &ArrayList(T)) -> Walk(T, xs))(Walk(T, xs)(xs : xs, i : usize(0)));
+// A type parameter that is written out.
+given :: (fn(comptime(T) : Type, v : T) -> H(T))(H(T)(v : v));
 hold :: (fn(generic(T : Type), v : T) -> H(T))(H(T)(v : v));
 list :: (fn(generic(T : Type), a : T, b : T) -> ArrayList(T))({
   mut(xs) := ArrayList(T).new();
@@ -108,6 +127,7 @@ test("a method that returns `&T`, `&mut T` or `T`", {
 });
 test("a method whose result is built over `T`", {
   w := hold(mk(i32(3))).wrap();
+  assert((hold(mk(i32(2))).same().v.get() == i32(2)) && (hold(mk(i32(2))).itself().v.get() == i32(2)), "`H(T)` and `Self`");
   assert((w.v.v.get() == i32(3)) && (w.peek().peek().get() == i32(3)), "`H(H(T))`");
   assert(hold(mk(i32(4))).maybe().unwrap().get() == i32(4), "`Option(T)`");
   p := hold(mk(i32(5))).both(i32(6));
@@ -152,6 +172,26 @@ test("adapters of an iterator", {
   assert(sum == i32(6), "filter");
   assert(xs.into_iter().map(x => x.get()).sum() == i32(11), "map");
 });
+test("an iterator of one's own", {
+  xs := list(mk(i32(5)), mk(i32(6)));
+  mut(w) := walk(&xs);
+  assert(w.xs(usize(1)).get() == i32(6), "through its field");
+  assert(w.next().unwrap().get() == i32(5), "`next`");
+  (mut(sum) : i32) = i32(0);
+  for(w, x => {
+    sum = (sum + x.get());
+  });
+  assert(sum == i32(6), "the rest");
+  assert(xs.iter().next().unwrap().get() == i32(5), "the list's own");
+});
+test("a type parameter that is written out", {
+  c := given(C, C(n : i32(1)));
+  h := given(type_of(mk(i32(0))), mk(i32(1)));
+  assert((c.v.get() == i32(1001)) && (h.v.get() == i32(1)), "after the named type");
+  mut(xs) := ArrayList(type_of(mk(i32(0)))).new();
+  xs.push(mk(i32(4)));
+  assert(xs(usize(0)).get() == i32(4), "a list");
+});
 test("in a generic caller", {
   xs := list(mk(i32(5)), mk(i32(6)));
   assert(first(&xs).get() == i32(5), "its result");
@@ -182,6 +222,15 @@ test("the same methods over the named type, beside it", {
   ys := list(mk(i32(1)), mk(i32(2)));
   assert((xs(usize(0)).get() == i32(1001)) && (ys(usize(0)).get() == i32(1)), "by index");
   assert((hold(C(n : i32(1))).peek().get() == i32(1001)) && (hold(mk(i32(1))).peek().get() == i32(1)), "`peek`");
+  assert((xs.iter().next().unwrap().get() == i32(1001)) && (ys.iter().next().unwrap().get() == i32(1)), "`iter`");
+  (mut(sum) : i32) = i32(0);
+  for(&xs, x => {
+    sum = (sum + x.get());
+  });
+  for(&ys, y => {
+    sum = (sum + y.get());
+  });
+  assert(sum == i32(2006), "walks");
   assert(xs(usize(0)).only() == i32(77), "a named type shows all of its own");
 });
 test("across an await", {

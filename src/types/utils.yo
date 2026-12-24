@@ -4404,6 +4404,30 @@ is_opaque_value_type :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// A type variable: a `SomeT` that is no type of its own, which an opaque value
+/// type is (`is_opaque_value_type`).
+is_type_variable :: (fn(t : &TypeValue, ensures(!r || is_some_type(t))) -> (r : bool))(is_some_type(t) && !is_opaque_value_type(t));
+/// Every type variable in `t` is an opaque value type (`Impl(Num)` with its
+/// hidden type known); true of a type without type variables.
+somes_all_opaque_values :: (fn(t : &TypeValue, ensures(all || (get_all_some_types(t).len() > usize(0)))) -> (all : bool))({
+  somes := get_all_some_types(t);
+  (all : bool) = true;
+  (i : usize) = usize(0);
+  while((i < somes.len()) && all, i = (i + usize(1)), {
+    all = match(somes.get(i).cloned(), .Some(s) => is_opaque_value_type(&s), .None => true);
+  });
+  all
+});
+/// The opaque value types among `t` and its type arguments, as text: `H(C)` and
+/// `H(Impl(Num))` over a hidden `C` are one C type (`type_key`) and two Yo
+/// types. A memo keyed by `type_key` whose answer names types appends it. Empty
+/// for a type without one.
+opaque_types_text :: (fn(t : &TypeValue) -> String)({
+  ids := ArrayList(String).new();
+  met := ArrayList(TypeValue).new();
+  _opaque_result_ids(t, false, &mut ids, &mut met, u32(0));
+  ids.join(",")
+});
 /// The chain ends at a non-SomeT type with no open type variable inside
 /// (`type_has_no_open_some`): a captured `AtomicI32`'s extern `atomic_int`
 /// needs no resolution.
@@ -5603,7 +5627,7 @@ export(func_params_have_raw_some_type);
 export(fields_have_incompatible_contexts);
 export(type_somes_all_resolve_concrete);
 export(type_has_no_open_some);
-export(is_bound_closure_identity, is_opaque_value_type);
+export(is_bound_closure_identity, is_opaque_value_type, is_type_variable, somes_all_opaque_values, opaque_types_text);
 export(is_closure_capture_struct, mark_fnmut_capture_struct, capture_struct_typed_fnmut, capture_struct_is_fnmut);
 export(resolve_cell_chain, resolution_chain_end);
 export(type_contains_some_type_deep);

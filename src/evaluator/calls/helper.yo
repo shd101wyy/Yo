@@ -96,6 +96,8 @@ pragma(Pragma.AllowUnsafe);
   get_all_some_types,
   type_contains_some_type,
   type_somes_all_resolve_concrete,
+  is_opaque_value_type,
+  somes_all_opaque_values,
   type_requires_comptime_modifier,
   dyn_upcast_note,
   same_name_note,
@@ -8300,7 +8302,7 @@ _forall_binding_now :: (fn(env : &Environment, label : &String) -> Option(TypeVa
         ev,
         Rc(.TypeVal(t)) => match(
           t,
-          Rc(.SomeT({ id : _ })) => some_resolution(&t),
+          Rc(.SomeT({ id : _ })) => if(is_opaque_value_type(&t), Option(TypeValue).Some(Rc.clone(t)), some_resolution(&t)),
           _ => Option(TypeValue).Some(Rc.clone(t))
         ),
         _ => Option(TypeValue).None
@@ -8312,7 +8314,7 @@ _forall_binding_now :: (fn(env : &Environment, label : &String) -> Option(TypeVa
   match(
     bound,
     .Some(b) => cond(
-      (get_all_some_types(&b).len() > usize(0)) => Option(TypeValue).None,
+      !somes_all_opaque_values(&b) => Option(TypeValue).None,
       true => Option(TypeValue).Some(Rc.clone(b))
     ),
     .None => Option(TypeValue).None
