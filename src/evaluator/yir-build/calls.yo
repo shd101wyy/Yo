@@ -950,6 +950,37 @@ function_ref :: (
   name := match(_member_of(node), .Some(member) => member.label.clone(), .None => head_of(node));
   _enter_function(lx, node, value, &declared, &sig, name)
 });
+/// The run-time signature `sig` of the instance `value`, with each slot the
+/// definition writes `&T` for a binder `T` bound to an unsized type over that
+/// type. An instance made for a string literal or a `&str` at such a slot has
+/// `T := str` and is called with the `&str` itself, while the type registered
+/// for it is over the argument's own type and one `&` deeper.
+_over_unsized_binders :: (fn(value : &EvalValue, sig : &TypeValue, ensures(is_function_type(&fixed) || !is_function_type(sig))) -> (fixed : TypeValue))({
+  base := match(specialized_base_of(&_func_id_of(value)), .Some(b) => b, .None => return(Rc.clone(sig.*)));
+  written := sig_params(&_runtime_sig(&get_func_type(&base), &get_func_param_comptime(&base)));
+  mut(slots) := sig_params(sig);
+  if(written.len() != slots.len(), {
+    return(Rc.clone(sig.*));
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    name := match(&t_slot_pointee(&written(i)), Rc(.SomeT({ name : n })) => n.clone(), _ => String.new());
+    if(t_slot_is_borrow(&written(i)) && (name.len() > usize(0)), {
+      match(
+        _captured(value, &name),
+        .Some(Rc(.TypeVal(bound))) => if(!type_is_sized(&bound), {
+          slots(i) = t_slot_with_pointee(&slots(i), &bound);
+        }),
+        _ => ()
+      );
+    });
+  });
+  match(
+    sig,
+    Rc(.Func(foralls, _, implicits, wheres, result, meta, variadic)) => Rc.new(TypeValueNode.Func(Rc.clone(foralls), shared_list(slots), Rc.clone(implicits), Rc.clone(wheres), Rc.clone(result), Rc.clone(meta), Rc.clone(variadic))),
+    _ => Rc.clone(sig.*)
+  )
+});
 /// The call `node` of the function `value` with the run-time arguments
 /// `args`. `recorded` is the callee's type where the evaluator recorded one
 /// for the node; the function's own registered type is preferred. `name` is
@@ -973,7 +1004,8 @@ _call_function :: (
     is_function_type(&registered) => registered,
     true => match(recorded, .Some(t) => t, .None => return(.Err(lx.fault("call-sig", `the callee has no recorded function type`, node))))
   );
-  sig := try(_sig_at(lx, node, &_runtime_sig(&declared, &get_func_param_comptime(&fid)), args));
+  run_time := _over_unsized_binders(value, &_runtime_sig(&declared, &get_func_param_comptime(&fid)));
+  sig := try(_sig_at(lx, node, &run_time, args));
   match(
     _alias_of(value),
     .Some(call) => {
