@@ -75,7 +75,6 @@ pragma(Pragma.AllowUnsafe);
   is_weak_handle_type,
   is_prelude_allocator_struct,
   is_prelude_io_struct,
-  is_prelude_join_handle_struct,
   is_counted_handle_value_type,
   is_fn_trait_type,
   is_box_future_type
@@ -1867,7 +1866,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
         jsb_inner := join_static_bit(&jsb_p.*, &jsb_bp.*, depth + u32(1));
         jsb_origin := if(is_static_origin(&jsb_o.*) && !is_static_origin(&jsb_o2.*), t_origin_elided(), Rc.clone(jsb_o));
         cond(
-          (__yo_ptr_eq(&jsb_inner, &jsb_p.*) && __yo_ptr_eq(&jsb_origin, &jsb_o.*)) => a.clone(),
+          (unsafe(__yo_ptr_eq(&jsb_inner, &jsb_p.*)) && unsafe(__yo_ptr_eq(&jsb_origin, &jsb_o.*))) => a.clone(),
           true => Rc.new(TypeValueNode.Reference(pointee : jsb_inner, mutable : jsb_m.*, origin : jsb_origin))
         )
       },
@@ -1877,7 +1876,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.ValueSlot(jsb_bvs)) => {
         jsb_inner := join_static_bit(&jsb_vs.*, &jsb_bvs.*, depth + u32(1));
-        cond(__yo_ptr_eq(&jsb_inner, &jsb_vs.*) => a.clone(), true => Rc.new(TypeValueNode.ValueSlot(jsb_inner)))
+        cond(unsafe(__yo_ptr_eq(&jsb_inner, &jsb_vs.*)) => a.clone(), true => Rc.new(TypeValueNode.ValueSlot(jsb_inner)))
       },
       _ => a.clone()
     ),
@@ -1886,7 +1885,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.Pointer(jsb_bi)) => {
         jsb_j := join_static_bit(&jsb_inner.*, &jsb_bi.*, depth + u32(1));
-        cond(__yo_ptr_eq(&jsb_j, &jsb_inner.*) => a.clone(), true => Rc.new(TypeValueNode.Pointer(jsb_j)))
+        cond(unsafe(__yo_ptr_eq(&jsb_j, &jsb_inner.*)) => a.clone(), true => Rc.new(TypeValueNode.Pointer(jsb_j)))
       },
       _ => a.clone()
     ),
@@ -1894,7 +1893,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.SliceT(jsb_bi)) => {
         jsb_j := join_static_bit(&jsb_inner.*, &jsb_bi.*, depth + u32(1));
-        cond(__yo_ptr_eq(&jsb_j, &jsb_inner.*) => a.clone(), true => Rc.new(TypeValueNode.SliceT(jsb_j)))
+        cond(unsafe(__yo_ptr_eq(&jsb_j, &jsb_inner.*)) => a.clone(), true => Rc.new(TypeValueNode.SliceT(jsb_j)))
       },
       _ => a.clone()
     ),
@@ -1902,7 +1901,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.Array(element : jsb_bi, _, _)) => {
         jsb_j := join_static_bit(&jsb_inner.*, &jsb_bi.*, depth + u32(1));
-        cond(__yo_ptr_eq(&jsb_j, &jsb_inner.*) => a.clone(), true => Rc.new(TypeValueNode.Array(element : jsb_j, length : jsb_len.*, length_var : jsb_lv.clone())))
+        cond(unsafe(__yo_ptr_eq(&jsb_j, &jsb_inner.*)) => a.clone(), true => Rc.new(TypeValueNode.Array(element : jsb_j, length : jsb_len.*, length_var : jsb_lv.clone())))
       },
       _ => a.clone()
     ),
@@ -1910,7 +1909,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.RefineT(jsb_bi, _)) => {
         jsb_j := join_static_bit(&jsb_inner.*, &jsb_bi.*, depth + u32(1));
-        cond(__yo_ptr_eq(&jsb_j, &jsb_inner.*) => a.clone(), true => Rc.new(TypeValueNode.RefineT(jsb_j, jsb_pred.clone())))
+        cond(unsafe(__yo_ptr_eq(&jsb_j, &jsb_inner.*)) => a.clone(), true => Rc.new(TypeValueNode.RefineT(jsb_j, jsb_pred.clone())))
       },
       _ => a.clone()
     ),
@@ -1924,7 +1923,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
           jsb_ai := match(jsb_fs.get(jsb_i), .Some(t) => Rc.clone(t), .None => Rc.new(TypeValueNode.Unit));
           jsb_bi2 := match(jsb_bfs.get(jsb_i), .Some(t) => Rc.clone(t), .None => Rc.new(TypeValueNode.Unit));
           jsb_j := join_static_bit(&jsb_ai, &jsb_bi2, depth + u32(1));
-          if(!__yo_ptr_eq(&jsb_j, &jsb_ai), {
+          if(!unsafe(__yo_ptr_eq(&jsb_j, &jsb_ai)), {
             jsb_changed = true;
           });
           jsb_out.push(jsb_j);
@@ -1942,7 +1941,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
         jsb_o2 := if(is_static_origin(&jsb_fo.*) && !is_static_origin(&jsb_bfo.*), t_origin_elided(), Rc.clone(jsb_fo));
         jsb_inner := join_static_bit(&jsb_out.*, &jsb_bo.*, depth + u32(1));
         cond(
-          (__yo_ptr_eq(&jsb_o2, &jsb_fo.*) && __yo_ptr_eq(&jsb_inner, &jsb_out.*)) => a.clone(),
+          (unsafe(__yo_ptr_eq(&jsb_o2, &jsb_fo.*)) && unsafe(__yo_ptr_eq(&jsb_inner, &jsb_out.*))) => a.clone(),
           true => Rc.new(TypeValueNode.FutureTraitT(base_name : jsb_bn.clone(), output : jsb_inner, origin : jsb_o2))
         )
       },
@@ -1952,7 +1951,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.Struct({ id : jsb_bsid, type_arguments : jsb_btas })) => if((jsb_sid == jsb_bsid) && (jsb_tas.len() == jsb_btas.len()), {
         jsb_args := _join_static_bit_list(&jsb_tas.*, &jsb_btas.*, depth);
-        cond(__yo_ptr_eq(&jsb_args, &jsb_tas.*) => a.clone(), true => _rebuild_struct_args(a, &jsb_args))
+        cond(unsafe(__yo_ptr_eq(&jsb_args, &jsb_tas.*)) => a.clone(), true => _rebuild_struct_args(a, &jsb_args))
       }, {
         a.clone()
       }),
@@ -1962,7 +1961,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.EnumT({ id : jsb_beid, type_arguments : jsb_betas })) => if((jsb_eid == jsb_beid) && (jsb_etas.len() == jsb_betas.len()), {
         jsb_args := _join_static_bit_list(&jsb_etas.*, &jsb_betas.*, depth);
-        cond(__yo_ptr_eq(&jsb_args, &jsb_etas.*) => a.clone(), true => _rebuild_enum_args(a, &jsb_args))
+        cond(unsafe(__yo_ptr_eq(&jsb_args, &jsb_etas.*)) => a.clone(), true => _rebuild_enum_args(a, &jsb_args))
       }, {
         a.clone()
       }),
@@ -2770,7 +2769,7 @@ _type_walk_enter :: (fn(w : &mut _TypeWalk, ty : &TypeValue, depth : u32) -> Opt
   while(i < w.memo.len(), {
     match(
       w.memo.get(i).cloned(),
-      .Some(e) => if(__yo_ptr_eq(&e.ty, ty), {
+      .Some(e) => if(unsafe(__yo_ptr_eq(&e.ty, ty)), {
         return(Option(bool).Some(e.answer));
       }),
       .None => ()
@@ -2781,7 +2780,7 @@ _type_walk_enter :: (fn(w : &mut _TypeWalk, ty : &TypeValue, depth : u32) -> Opt
   while(pi < w.path.len(), {
     match(
       w.path.get(pi).cloned(),
-      .Some(f) => if(__yo_ptr_eq(&f.ty, ty), {
+      .Some(f) => if(unsafe(__yo_ptr_eq(&f.ty, ty)), {
         w.cut = true;
         return(Option(bool).Some(false));
       }),
@@ -5011,14 +5010,13 @@ derive(_ReprMemoEntry, Clone);
 /// computed under a cut depends on the path, so it is not memoized. A `true`
 /// is exact either way.
 (mut(g_repr_cut) : bool) = false;
-/// Set by `parameter_type_contains_raw_ptr` for one walk: the prelude's
-/// `Allocator` and `Io` are opaque handles there, not raw views, and so are
-/// the task handles (`is_prelude_join_handle_struct`).
-(mut(g_repr_allocator_opaque) : bool) = false;
+/// Set during `flow_rule_judges`: the walk looks for the prelude's `Allocator`
+/// and `Io`, and any other raw pointer counts for nothing.
+(mut(g_repr_handles_only) : bool) = false;
 _repr_path_contains :: (fn(ty : &TypeValue) -> bool)({
   (i : usize) = usize(0);
   while(i < g_repr_path.with(_c_len_4), {
-    if(match(g_repr_path.with({ i }(xs) => xs.get(i).cloned()), .Some(p) => __yo_ptr_eq(&p, ty), .None => false), {
+    if(match(g_repr_path.with({ i }(xs) => xs.get(i).cloned()), .Some(p) => unsafe(__yo_ptr_eq(&p, ty)), .None => false), {
       return(true);
     });
     i = (i + usize(1));
@@ -5031,7 +5029,7 @@ _repr_memo_lookup :: (fn(key : &String, ty : &TypeValue) -> Option(bool))({
   while(i < bucket.len(), {
     match(
       bucket.get(i).cloned(),
-      .Some(e) => if(__yo_ptr_eq(&e.ty, ty), {
+      .Some(e) => if(unsafe(__yo_ptr_eq(&e.ty, ty)), {
         return(Option(bool).Some(e.answer));
       }),
       .None => ()
@@ -5047,16 +5045,11 @@ _repr_memo_store :: (fn(key : &String, ty : &TypeValue, answer : bool) -> unit)(
   bucket_owned := bucket.clone();
   _ := g_repr_memo.with_mut({ key_owned, bucket_owned }(m) => m.insert(key_owned.clone(), bucket_owned));
 });
-/// Start a top-level predicate call: an empty memo, no cut, no opaque
-/// handle. Clearing `g_repr_allocator_opaque` here (not only in the wrapper's
-/// epilogue) keeps a walk that died mid-flight from leaking the flag into the
-/// next plain-predicate call — the resident `check --watch` evaluator relies
-/// on that.
+/// Start a top-level predicate call: an empty memo, no cut.
 _repr_memo_reset :: (fn() -> unit)({
   g_repr_memo.with_mut(m => m.clear());
   g_repr_path.with_mut(xs => xs.clear());
   g_repr_cut = false;
-  g_repr_allocator_opaque = false;
 });
 /// Internal: does `ty`'s representation transitively contain a raw pointer
 /// (`Ptr`)? `object`/`Dyn` short-circuit to `false` (Rc keeps their
@@ -5071,31 +5064,9 @@ _type_repr_contains_raw_ptr :: (fn(ty : &TypeValue, depth : usize) -> bool)(
       g_repr_cut = true;
       false
     },
+    (g_repr_handles_only && (is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty))) => true,
     is_reference_struct_type(ty) => false,
     is_dyn_type(ty) => false,
-    // The parameter gate's opaque handles: safe code can hold and pass on an
-    // `Allocator` or an `Io` but not dereference their words (`a.alloc(n)`,
-    // `io.vtable`, stay gated by the raw-value rule). The interface-shaped
-    // `Io` is two raw words like `Allocator`
-    // (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2), and every async
-    // signature takes one.
-    (g_repr_allocator_opaque && (is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty))) => false,
-    // A task handle (`JoinHandle(T)`, `ScopedJoinHandle(T)`) holds one
-    // reference to a task block its own methods manage: safe code holds it,
-    // passes it on and awaits it, but cannot reach the pointer. What the task
-    // returns (`T`) is the only thing it can expose.
-    (g_repr_allocator_opaque && is_prelude_join_handle_struct(ty)) => match(
-      ty,
-      Rc(.Struct({ type_arguments : jh_tas })) => {
-        (jh_i : usize) = usize(0);
-        (jh_found : bool) = false;
-        while((jh_i < jh_tas.len()) && !jh_found, jh_i = (jh_i + usize(1)), {
-          jh_found = match(jh_tas.get(jh_i), .Some(ta) => recur(&ta, depth - usize(1)), .None => false);
-        });
-        jh_found
-      },
-      _ => false
-    ),
     // The unique `Box`'s cell pointer is an owned cell, not a raw view: it
     // carries what its payload carries.
     unique_box_payload_type(ty).is_some() => match(unique_box_payload_type(ty), .Some(payload) => recur(&payload, depth - usize(1)), .None => false),
@@ -5119,7 +5090,7 @@ _type_repr_contains_raw_ptr :: (fn(ty : &TypeValue, depth : usize) -> bool)(
     ),
     true => match(
       ty,
-      Rc(.Pointer(_)) => true,
+      Rc(.Pointer(_)) => !g_repr_handles_only,
       // str is the builtin view of STATIC string bytes (immortal backing) —
       // it carries a pointer, but never a dangling one.
       Rc(.Str) => false,
@@ -5226,17 +5197,136 @@ type_representation_contains_raw_ptr :: (fn(ty : &TypeValue) -> bool)({
   _repr_memo_reset();
   _type_repr_contains_raw_ptr(ty, usize(1024))
 });
-/// The safe-code parameter gate's question: `type_representation_contains_raw_ptr`
-/// with the prelude's `Allocator` as an opaque handle, so `Allocator`,
-/// `Option(Allocator)` and a struct holding one may be parameter types in a
-/// safe file (plans/reference/ALLOCATOR_PLACEMENT.md, step A2). Every other
-/// caller keeps the plain predicate.
-parameter_type_contains_raw_ptr :: (fn(ty : &TypeValue) -> bool)({
+/// The types the flow rule judges (VERDICTS-133): the prelude's `Allocator` and
+/// `Io`, and a value holding one in its own storage. Each names state it does
+/// not own and carries no origin, and code outside `unsafe(...)` builds one
+/// through its owner's method, so storing or returning one is accepted only
+/// into a place its source outlives. Every other type with a private pointer
+/// is answered for by the author who wrote `unsafe(...)`. The two names, and
+/// this rule with them, go when `from_raw` is the one door (UA-B).
+flow_rule_judges :: (fn(ty : &TypeValue, ensures(cond((is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty)) => r, true => true))) -> (r : bool))({
   _repr_memo_reset();
-  g_repr_allocator_opaque = true;
-  found := _type_repr_contains_raw_ptr(ty, usize(1024));
-  g_repr_allocator_opaque = false;
-  found
+  g_repr_handles_only = true;
+  judged := _type_repr_contains_raw_ptr(ty, usize(1024));
+  g_repr_handles_only = false;
+  _repr_memo_reset();
+  judged
+});
+/// Rule P of VERDICTS-112: does a caller holding a `ty` name a raw pointer?
+/// A pointer does, and so does a reference, `Option`, tuple, array, slice,
+/// union or enum payload of one, and a struct with such a field that is not
+/// `_`-private. It is decided by what a caller can name, never by layout: a
+/// struct whose pointer fields are all private (`ArrayList(T)`,
+/// `JoinHandle(T)`) exposes nothing, and the unique `Box` exposes what its
+/// payload exposes. A component whose type is one of `opaque`, the type
+/// arguments a signature spelled as type parameters, exposes nothing:
+/// generic code exposes nothing, whatever it is instantiated with. The
+/// prelude's `Io` and `Allocator` expose nothing for one release (UA-A); UA-B
+/// makes their fields private behind `from_raw`.
+type_exposes_raw_pointer :: (
+  fn(
+    ty : &TypeValue,
+    opaque : &ArrayList(TypeValue),
+    // A pointer the signature did not spell as a type parameter is exposed.
+    ensures(r || ((opaque.len() > usize(0)) || match(ty, Rc(.Pointer(_)) => false, _ => true)))
+  ) -> (r : bool)
+)({
+  seen := HashSet(String).new();
+  opaque_keys := HashSet(String).new();
+  for(opaque, o => {
+    _ := opaque_keys.insert(type_to_string(o));
+  });
+  _type_exposes_raw_pointer(ty, &opaque_keys, &mut seen, usize(16))
+});
+_type_exposes_raw_pointer :: (
+  fn(
+    ty : &TypeValue,
+    opaque : &HashSet(String),
+    seen : &mut HashSet(String),
+    depth : usize,
+    // `seen` only grows; nothing is exposed at depth 0.
+    ensures(seen.len() >= old(seen.len()), !r || (depth > usize(0)))
+  ) -> (r : bool)
+)({
+  if(depth == usize(0), {
+    return(false);
+  });
+  if((opaque.len() > usize(0)) && opaque.contains(&type_to_string(ty)), {
+    return(false);
+  });
+  if(is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty), {
+    return(false);
+  });
+  match(
+    unique_box_payload_type(ty),
+    .Some(payload) => {
+      return(recur(&payload, opaque, seen, depth - usize(1)));
+    },
+    .None => ()
+  );
+  match(
+    &t_refine_inner(ty),
+    Rc(.Pointer(_)) => true,
+    Rc(.Reference(rp, _, _)) => recur(rp, opaque, seen, depth - usize(1)),
+    Rc(.Struct({ id : sid, field_labels : fls, field_types : fts, is_source_namespace : ns })) => {
+      if(ns.* || seen.contains(&`s:${sid}`), {
+        return(false);
+      });
+      _ := seen.insert(`s:${sid}`);
+      (i : usize) = usize(0);
+      while(i < fts.len(), i = (i + usize(1)), {
+        label := match(fls.get(i), .Some(l) => l, .None => String.new());
+        if(!label.starts_with("_"), {
+          ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+          if(recur(&ft, opaque, seen, depth - usize(1)), {
+            return(true);
+          });
+        });
+      });
+      false
+    },
+    Rc(.EnumT({ id : eid, variant_fields : vfs })) => {
+      if(seen.contains(&`e:${eid}`), {
+        return(false);
+      });
+      _ := seen.insert(`e:${eid}`);
+      (vi : usize) = usize(0);
+      while(vi < vfs.len(), vi = (vi + usize(1)), {
+        vf := match(vfs.get(vi), .Some(f) => f, .None => no_types());
+        (fi : usize) = usize(0);
+        while(fi < vf.len(), fi = (fi + usize(1)), {
+          ft := match(vf.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+          if(recur(&ft, opaque, seen, depth - usize(1)), {
+            return(true);
+          });
+        });
+      });
+      false
+    },
+    Rc(.Tuple({ field_types : fts })) => {
+      (i : usize) = usize(0);
+      while(i < fts.len(), i = (i + usize(1)), {
+        ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        if(recur(&ft, opaque, seen, depth - usize(1)), {
+          return(true);
+        });
+      });
+      false
+    },
+    Rc(.Union({ field_types : fts })) => {
+      (i : usize) = usize(0);
+      while(i < fts.len(), i = (i + usize(1)), {
+        ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        if(recur(&ft, opaque, seen, depth - usize(1)), {
+          return(true);
+        });
+      });
+      false
+    },
+    Rc(.SliceT(el)) => recur(&el.*, opaque, seen, depth - usize(1)),
+    Rc(.Array({ element : el })) => recur(&el.*, opaque, seen, depth - usize(1)),
+    _ => false
+  )
 });
 /// Internal: sibling of `_type_repr_contains_raw_ptr` that ALSO treats
 /// `object`/`Dyn` as a "yes" leaf — used by the slice-flowability arg-source
@@ -5423,7 +5513,7 @@ export(type_contains_some_type_deep);
 export(type_mentions_impl_fn_or_future, is_future_value_type);
 export(fn_type_unrepresentable_impl, fn_type_unrepresentable_impl_message, fn_type_unrepresentable_impl_help);
 export(get_size_of_type, get_alignment_of_type);
-export(type_representation_contains_raw_ptr, parameter_type_contains_raw_ptr, type_may_provide_slice_source);
+export(flow_rule_judges, type_representation_contains_raw_ptr, type_exposes_raw_pointer, type_may_provide_slice_source);
 /// Does `ty` mention a trait's `Self` (a SomeT named `Self`)?
 _mentions_trait_self :: (fn(ty : &TypeValue) -> bool)({
   somes := get_all_some_types(ty);

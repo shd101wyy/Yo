@@ -102,14 +102,14 @@ extern(
 /// This blocks only for as long as the OS needs; it is not async, so
 /// filling a very large buffer on the event-loop thread stalls it.
 random_bytes :: (fn(buf : &mut [u8]) -> Result(unit, CryptoError))({
-  buf_ptr := unsafe(__yo_slice_ptr(buf));
+  buf_ptr := __yo_slice_ptr(buf);
   size := __yo_slice_len(buf);
   cond(
     (platform == Platform.Macos) => {
-      __yo_arc4random_buf(buf_ptr, size);
+      unsafe(__yo_arc4random_buf(buf_ptr, size));
     },
     (platform == Platform.Windows) => {
-      r := __yo_bcrypt_gen_random(buf_ptr, u32(size));
+      r := unsafe(__yo_bcrypt_gen_random(buf_ptr, u32(size)));
       cond(
         (r == i32(0)) => (),
         true => {
@@ -129,7 +129,7 @@ random_bytes :: (fn(buf : &mut [u8]) -> Result(unit, CryptoError))({
           (remaining > usize(256)) => usize(256),
           true => remaining
         );
-        ret := __yo_getentropy(buf_ptr.add(offset), chunk);
+        ret := unsafe(__yo_getentropy(buf_ptr.add(offset), chunk));
         cond(
           (ret < i32(0)) => {
             e_ent := __yo_errno();
@@ -150,7 +150,7 @@ random_bytes :: (fn(buf : &mut [u8]) -> Result(unit, CryptoError))({
       // a "successful" call) — and threw Unavailable on a transient EINTR.
       (mut(filled) : usize) = usize(0);
       while(filled < size, {
-        ret := __yo_getrandom(buf_ptr.add(filled), size - filled, u32(0));
+        ret := unsafe(__yo_getrandom(buf_ptr.add(filled), size - filled, u32(0)));
         cond(
           (ret < isize(0)) => {
             e_now := __yo_errno();

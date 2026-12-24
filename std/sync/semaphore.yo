@@ -58,8 +58,8 @@ _SemaphoreState :: struct(
 Semaphore :: struct(_state : Box(_SemaphoreState));
 // SAFETY: every read and write of `_permits` happens under `_mutex`, so
 // threads may share the semaphore.
-impl(Semaphore, Send());
-impl(Semaphore, Sync());
+unsafe(impl(Semaphore, Send()));
+unsafe(impl(Semaphore, Sync()));
 // Return one permit to the state `st` points at: `Semaphore.release` and the
 // releaser below.
 _semaphore_release :: (fn(st : *_SemaphoreState) -> unit)(
@@ -81,7 +81,7 @@ impl(
   __SemaphoreReleaser,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      _semaphore_release(self._st);
+      unsafe(_semaphore_release(self._st));
     })
   )
 );
@@ -104,7 +104,7 @@ impl(
     )
   ),
   // The state in the box: writes go through it, under `_mutex`.
-  _st : (fn(self : &Self) -> *_SemaphoreState)(addr_of(self._state.*)),
+  _st : (fn(self : &Self) -> *_SemaphoreState)(unsafe(addr_of(self._state.*))),
   /// Take one permit, blocking until one is available.
   acquire : (fn(self : &Self) -> unit)({
     self._state.*._mutex._raw_lock();
@@ -136,7 +136,7 @@ impl(
   /// the race to a thread that never blocked is harmless — the loser re-tests
   /// `_permits` in its `while` loop and parks again, and the permit it lost
   /// was consumed by the winner, so no release goes unmatched.
-  release : (fn(self : &Self) -> unit)(_semaphore_release(self._st())),
+  release : (fn(self : &Self) -> unit)(unsafe(_semaphore_release(self._st()))),
   /// Hold one permit for the duration of `body`, releasing it on the way out.
   ///
   /// The manual `acquire()` / `release()` pair is the one that leaks a permit
