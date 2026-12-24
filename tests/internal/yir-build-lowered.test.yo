@@ -10,6 +10,16 @@
 //! The bodies of the std files a program imports are lowered too and are not
 //! judged here: `YO_YIR=all` over `./std` is their gate.
 //!
+//! Two spellings in a dump differ between two machines and are left out
+//! (`_steady`): the name of an instance, which holds the ids of std's
+//! declarations and so std's absolute path, and the number of a template
+//! string's builder, a node id.
+//!
+//! The dump of the command line (`YO_YIR=dump yo check <name>.yo`) is not the
+//! golden to the letter: there the file is a target of the verifier, whose
+//! `requires` clauses leave a `{ … }` body a block of its own
+//! (`flatten_body`, builtins/contracts.yo).
+//!
 //! To write the goldens again: `YO_YIR_RECORD=1 yo test <this file>`, then
 //! read the difference.
 { String } :: import("std/string");
@@ -30,6 +40,23 @@ _DIR :: "tests/yir/dump/lowered";
 /// lowered, how many there are, and what is wrong with them: a fault of the
 /// builder or the validator, or a finding of rule V8.
 _Run :: struct(dumps : String, bodies : usize, wrong : ArrayList(String));
+/// `text` without the bytes `gone` accepts that follow each `mark`.
+_without_after :: (fn(text : &String, mark : &(str, static), gone : (fn(b : u8) -> bool)) -> String)({
+  mut(out) := String.new();
+  (mut(at) : usize) = usize(0);
+  while(at < text.len(), {
+    next := match(text.find(mark, at), .Some(found) => (found + mark.len()), .None => text.len());
+    out.push_str(text.substring(at, next).as_str());
+    at = next;
+    while((at < text.len()) && gone(text.byte_at(at)), at = (at + usize(1)), {});
+  });
+  out
+});
+_is_digit :: (fn(b : u8) -> bool)((b >= u8(48)) && (b <= u8(57)));
+_is_not_space :: (fn(b : u8) -> bool)(b != u8(32));
+/// A dump without the names of its instances and the numbers of its template
+/// strings' builders.
+_steady :: (fn(text : &String) -> String)(_without_after(&_without_after(text, "  instance ", _is_not_space), "__yo_tpl_", _is_digit));
 /// Evaluate `<name>.yo` with the builder on. The prelude is evaluated first
 /// with it off: its bodies are not the program's.
 _lower :: (fn(name : &(str, static), io : Io) -> Result(_Run, String))({
@@ -74,7 +101,7 @@ _lower :: (fn(name : &(str, static), io : Io) -> Result(_Run, String))({
       while(k < found.len(), k = (k + usize(1)), {
         wrong.push(`${bodies(i).name}: V8 ${found(k).class}: ${found(k).message}`);
       });
-      dumps.push_str(dump_body(&bodies(i)).as_str());
+      dumps.push_str(_steady(&dump_body(&bodies(i))).as_str());
       dumps.push_str("\n");
       n = (n + usize(1));
     });
