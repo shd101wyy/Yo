@@ -59,7 +59,7 @@ _move :: (fn(p : *void, old_size : usize, new_size : usize, align : usize) -> ?*
       // SAFETY: `p` holds `old_size` bytes and `q` `new_size`; they are
       // distinct mappings.
       unsafe(memcpy(q, p, cond((old_size < new_size) => old_size, true => new_size)));
-      pages.unmap((*u8)(p), pages.round_up(old_size).unwrap());
+      unsafe(pages.unmap((*u8)(p), pages.round_up(old_size).unwrap()));
       Option(*void).Some(q)
     },
     .None => Option(*void).None
@@ -80,17 +80,17 @@ _page_realloc :: (fn(ptr : ?*void, old_size : usize, new_size : usize, align : u
           (new_len == old_len) => Option(*void).Some(p),
           // A shrink gives the pages above back.
           (new_len < old_len) => {
-            pages.unmap_tail((*u8)(p), old_len, new_len);
+            unsafe(pages.unmap_tail((*u8)(p), old_len, new_len));
             Option(*void).Some(p)
           },
           // Linux re-maps in place or moves the mapping, without a copy,
           // for a block that needs no alignment above the page's.
           ((platform == Platform.Linux) && (align <= page)) => match(
-            pages.remap((*u8)(p), old_len, new_len),
+            unsafe(pages.remap((*u8)(p), old_len, new_len)),
             .Some(q) => Option(*void).Some((*void)(q)),
-            .None => _move(p, old_size, new_size, align)
+            .None => unsafe(_move(p, old_size, new_size, align))
           ),
-          true => _move(p, old_size, new_size, align)
+          true => unsafe(_move(p, old_size, new_size, align))
         )
       }
     )
@@ -99,7 +99,7 @@ _page_realloc :: (fn(ptr : ?*void, old_size : usize, new_size : usize, align : u
 _page_free :: (fn(ptr : ?*void, size : usize, align : usize) -> unit)(
   match(
     ptr,
-    .Some(p) => pages.unmap((*u8)(p), pages.round_up(size).unwrap()),
+    .Some(p) => unsafe(pages.unmap((*u8)(p), pages.round_up(size).unwrap())),
     .None => ()
   )
 );
@@ -111,15 +111,15 @@ impl(
   AllocOps(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_page_alloc(size, align)),
     realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
-      _page_realloc(ptr, old_size, new_size, align)
+      unsafe(_page_realloc(ptr, old_size, new_size, align))
     ),
-    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(_page_free(ptr, size, align))
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(unsafe(_page_free(ptr, size, align)))
   )
 );
 // SAFETY: every block is a mapping of its own, so a release on any thread
 // touches what no other thread holds. This is what lets the safe door build
 // the value (T7, plans/backlog/ZIG_STYLE_ALLOCATORS.md §8.3).
-impl(PageAllocator, Sync());
+unsafe(impl(PageAllocator, Sync()));
 // The state the value is built over: a module-level binding, so it lives as
 // long as the program and the compiler can check that at `Allocator.from`.
 _STATE := PageAllocator();

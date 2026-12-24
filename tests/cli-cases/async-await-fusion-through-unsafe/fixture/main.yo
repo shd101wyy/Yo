@@ -1,0 +1,22 @@
+{ println } :: import("std/fmt");
+leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async((e : Io) => (n + i32(1))));
+// A single-await wrapper over a raw pointer: its callers write the wrap.
+read_through :: (fn(p : *i32, io : Io) -> Impl(Future(i32)))({
+  n := unsafe(p.*);
+  io.async((e : Io) => {
+    r := e.await(leaf(n, e));
+    r + i32(1)
+  })
+});
+driver :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    x := i32(40);
+    a := e.await(unsafe(read_through(unsafe(addr_of(x)), e)));
+    a
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  v := io.await(driver(io));
+  println(`result: ${v}`);
+});
+export(main);

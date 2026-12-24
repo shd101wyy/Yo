@@ -29,7 +29,7 @@ pragma(Pragma.AllowUnsafe);
   attach_temp_variable_to_expr
 } :: import("../utils.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
-{ check_comptime_int_expr_fits } :: import("../values/integer.yo");
+{ comptime_value_at_type } :: import("../values/integer.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { AnyError } :: import("std/error");
 /// Construct an array value from `array_type` and the provided `arg_exprs`.
@@ -168,7 +168,11 @@ try_to_implement_array_by_array_type :: (
     });
     // A `comptime_int` element must fit the element type, as in the array
     // literal (values/array.yo): the check above is value-blind.
-    try(check_comptime_int_expr_fits(&evaluated_arg, &expected_element_type, ctx));
+    elem_value := match(
+      arg_info.value(),
+      .Some(av) => Option(EvalValue).Some(try(comptime_value_at_type(&av, &arg_info.ty(), &expected_element_type, ast_expr_token(&evaluated_arg)))),
+      .None => Option(EvalValue).None
+    );
     // Record the element for codegen either way; whether the ARRAY as a whole
     // is a compile-time constant is decided after the loop.
     runtime_arg_exprs.push(evaluated_arg);
@@ -176,7 +180,7 @@ try_to_implement_array_by_array_type :: (
     // known, value not" — a RUNTIME element — so an array containing one is
     // not a constant.
     match(
-      arg_info.value(),
+      elem_value,
       // A struct or enum literal with a run-time field is a value that HOLDS an
       // unknown one, which no constant initializer can spell.
       .Some(v) => if(value_contains_unknown(&v), {

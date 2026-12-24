@@ -28,6 +28,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_fn_call_of,
   ast_call_args_unmarked,
   is_function_boundary_arrow,
+  nested_body_capture_list,
   make_err_expr,
   BK_BREAK,
   BK_RETURN,
@@ -250,7 +251,8 @@ expr_contains_loop_terminator :: (fn(expr : &AstExpr) -> bool)(
   )
 );
 /// Whether `expr` holds a `yield` of the body it is in: a nested `gen` or
-/// `coro` body is a body of its own (and a closure cannot yield, E0941).
+/// `coro` body is a body of its own (and a closure cannot yield, E0941), but
+/// its capture list is evaluated here (`nested_body_capture_list`).
 /// A lowered call is read through its lowering.
 expr_contains_yield :: (fn(expr : &AstExpr) -> bool)({
   match(lookup_lowering(ast_expr_id(expr)), .Some(me) => return(recur(&me)), .None => ());
@@ -259,7 +261,7 @@ expr_contains_yield :: (fn(expr : &AstExpr) -> bool)({
     Rc(.Atom(_, _)) => false,
     Rc(.FnCall(_, fn_box, Rc(args), _, _)) => cond(
       ast_expr_is_fn_call_of(expr, BF_YIELD, Option(usize).None) => true,
-      (ast_expr_is_fn_call_of(expr, BF_GEN, Option(usize).None) || ast_expr_is_fn_call_of(expr, BF_CORO, Option(usize).None)) => false,
+      (ast_expr_is_fn_call_of(expr, BF_GEN, Option(usize).None) || ast_expr_is_fn_call_of(expr, BF_CORO, Option(usize).None)) => match(nested_body_capture_list(expr), .Some(cl) => recur(&cl), .None => false),
       true => {
         (found : bool) = recur(&fn_box.*);
         (i : usize) = usize(0);
@@ -342,9 +344,10 @@ expr_contains_await :: (fn(expr : &AstExpr) -> bool)(
         });
         return(false);
       });
-      // Skip nested io.async scopes and function/closure boundaries.
+      // Skip nested io.async scopes and function/closure boundaries, except
+      // the capture list, which is evaluated here.
       if(is_io_async_call(expr) || is_function_boundary_arrow(expr), {
-        return(false);
+        return(match(nested_body_capture_list(expr), .Some(cl) => recur(&cl), .None => false));
       });
       // General case: recurse into func and all args.
       if(recur(&fn_box.*), {
@@ -431,8 +434,9 @@ expr_contains_while_with_await :: (fn(expr : &AstExpr) -> bool)(
       });
       // Skip nested io.async scopes and function/closure boundaries — a loop
       // inside one gets its own state machine, so it is not OUR nested loop.
+      // One inside its capture list is.
       if(is_io_async_call(expr) || is_function_boundary_arrow(expr), {
-        return(false);
+        return(match(nested_body_capture_list(expr), .Some(cl) => recur(&cl), .None => false));
       });
       if(recur(&fn_box.*), {
         return(true);

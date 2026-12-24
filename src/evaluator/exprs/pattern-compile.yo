@@ -51,7 +51,8 @@
 { EvalValue, is_unknown_val, ValueCell } :: import("../../value.yo");
 { TypeValue, TypeValueNode, no_labels, SharedList } :: import("../../types/definitions.yo");
 { t_bool, resolve_enum_shell } :: import("../../types/creators.yo");
-{ is_enum_type, is_pointer_type, is_tuple_type, is_unique_box_type, is_struct_type, cell_handle_view } :: import("../../types/guards.yo");
+{ is_enum_type, is_pointer_type, is_tuple_type, is_unique_box_type, is_struct_type, is_float_type, cell_handle_view } :: import("../../types/guards.yo");
+{ comptime_value_at_type } :: import("../values/integer.yo");
 { type_to_string } :: import("../../types/string.yo");
 { debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -753,8 +754,11 @@ _compile_const_expr :: (
       .None => ()
     );
     const_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)), .Some(i) => Rc.clone(i.ty()), .None => Rc.clone(position_ty));
+    // `K :: 0.1` against an `f32` scrutinee is the `f32` 0.1, which a literal
+    // pattern already is.
+    at_position := cond(is_float_type(norm_position_type(position_ty)) => try(comptime_value_at_type(&value, &const_ty, norm_position_type(position_ty), ast_expr_token(e))), true => value);
     test_ := try(_make_const_test(e, position_ty, value_opt, pc, env, ctx));
-    return(.Ok(Pattern.Const(value : value, ty : const_ty, src : Rc.clone(e.*), subject : _test_subject(&test_), test : test_)));
+    return(.Ok(Pattern.Const(value : at_position, ty : const_ty, src : Rc.clone(e.*), subject : _test_subject(&test_), test : test_)));
   });
   test_ := try(_make_const_test(e, position_ty, value_opt, pc, env, ctx));
   value := try(_const_value_of(e, e, ctx));
@@ -806,7 +810,17 @@ _compile_range :: (
         )
       )
     });
-    bound_vals.push(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(bv_info) => bv_info.value(), .None => Option(EvalValue).None));
+    bound_vals.push(
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)),
+        .Some(bv_info) => match(
+          bv_info.value(),
+          .Some(bv) => Option(EvalValue).Some(if(is_float_type(norm_position_type(position_ty)), try(comptime_value_at_type(&bv, &bv_info.ty(), norm_position_type(position_ty), ast_expr_token(&b))), bv)),
+          .None => Option(EvalValue).None
+        ),
+        .None => Option(EvalValue).None
+      )
+    );
     bi = (bi + usize(1));
   });
   subject := _next_subject(pc);

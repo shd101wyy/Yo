@@ -500,17 +500,13 @@ EvalContext :: (
     current_module_path : Option(String),
     /// Whether the function type being evaluated is marked unsafe.
     is_unsafe_function_type : bool,
-    /// Whether the expression currently being evaluated is inside an
-    /// `unsafe(...)` block. Set by `evaluate_unsafe`; permits raw-pointer
-    /// operations (deref/arith) within.
-    unsafe_context : bool,
     /// Whether we are inside a where-clause constraint expression.
     is_inside_where_clause : bool,
     /// Whether we are evaluating the LHS of an assignment.
     is_lhs_of_assignment : bool,
     /// ExprId of the RECEIVER expression of the synthetic call the
     /// index-method specialization trial is replaying
-    /// (`_specialize_index_method_trial` builds args = [receiver, index] and
+    /// (`_specialize_method_trial` gets args = [receiver, index] and
     /// runs the whole user-call machinery on them). The flowability ref-place
     /// rules judge that synthetic call by the user-call contract — the nested
     /// write `mm(i)(k) = v` desugars to `index_mut(mm(i), k)`, whose receiver
@@ -631,7 +627,6 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     std_path : std_path.clone(),
     current_module_path : Option(String).Some(module_path.clone()),
     is_unsafe_function_type : false,
-    unsafe_context : false,
     is_inside_where_clause : false,
     is_lhs_of_assignment : false,
     function_return_impl_concrete_type : Option(ArrayList(ImplConcreteTypeInfo)).None,
@@ -2222,7 +2217,6 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     std_path : ctx.std_path.clone(),
     current_module_path : ctx.current_module_path.clone(),
     is_unsafe_function_type : ctx.is_unsafe_function_type,
-    unsafe_context : ctx.unsafe_context,
     is_inside_where_clause : ctx.is_inside_where_clause,
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
     spec_context : ctx.spec_context,
@@ -3431,6 +3425,22 @@ adopt_resolved_definition :: (fn(env : &Environment, var : &Variable, module_fra
   );
   idx
 });
+/// The right-hand side of `name`'s module-level definition while nothing has
+/// forced it. Reading it forces nothing.
+unforced_definition_rhs :: (fn(name : &String, module_path : &String, ensures(r.is_none() || _active_walk_for(module_path).is_some())) -> (r : Option(AstExpr)))(
+  match(
+    _active_walk_for(module_path),
+    .Some(walk) => match(
+      _find_def_by_name(&walk.*.defs, name, false),
+      .Some(def) => cond(
+        match(def.*.state(), .Unforced => true, _ => false) => match(def.*.expr(), Rc(.FnCall(_, _, Rc(pair), _, _)) => pair.get(usize(1)).cloned(), Rc(.Atom(_, _)) => .None),
+        true => .None
+      ),
+      .None => .None
+    ),
+    .None => .None
+  )
+);
 /// The identifier-miss hook (§4.2). `module_path` is the identifier TOKEN's
 /// module path — the module whose definitions the name can refer to (a macro
 /// expanded elsewhere still names its definition site's module).
@@ -3842,6 +3852,19 @@ ImplPendingField :: struct(
   phase_a_registered : bool
 );
 derive(ImplPendingField, Clone);
+/// The `impl(...)` nodes `derive` generated, by id. An impl that is forced
+/// while one of them is evaluated is not among them.
+(g_derived_impl_ids : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
+note_derived_impl :: (fn(impl_expr : &AstExpr, ensures(ast_expr_is_fn_call(impl_expr))) -> unit)({
+  id := ast_expr_id(impl_expr);
+  g_derived_impl_ids.with_mut({ id }(s) => {
+    s.insert(id);
+  });
+});
+is_derived_impl :: (fn(impl_expr : &AstExpr, ensures(!r || ast_expr_is_fn_call(impl_expr))) -> (r : bool))({
+  id := ast_expr_id(impl_expr);
+  g_derived_impl_ids.with({ id }(s) => s.contains(&id))
+});
 ImplInFlight :: struct(
   recv_id : String,
   is_generic : bool,
@@ -3863,6 +3886,8 @@ ImplInFlight :: struct(
   /// arguments: what a member's origins are checked against (O7-c).
   trait_at_impl : Option(TypeValue),
   trait_at_impl_args : ArrayList(TypeValue),
+  /// A `derive` wrote the impl (`is_derived_impl`).
+  is_derived : bool,
   forall_names : ArrayList(String)
 );
 /// A full working copy — the ctx via `copy_eval_context`, the counted fields
@@ -3886,6 +3911,7 @@ impl(
         current_trait_ty : self.current_trait_ty.clone(),
         trait_at_impl : self.trait_at_impl.clone(),
         trait_at_impl_args : self.trait_at_impl_args.clone(),
+        is_derived : self.is_derived,
         forall_names : self.forall_names.clone()
       )
     )
@@ -4196,6 +4222,27 @@ impl_forcible_field_at :: (fn(index : usize, label : &String) -> Option(ImplPend
     found
   })
 );
+/// The value written for the member `label` of the innermost impl in flight,
+/// when that impl is on a type with the head `head` and nothing has forced the
+/// member. Reading it forces nothing.
+unforced_sibling_member_value :: (fn(head : &String, label : &String, ensures(r.is_none() || (impl_in_flight_len() > usize(0)))) -> (r : Option(AstExpr)))({
+  depth := impl_in_flight_len();
+  if(depth == usize(0), {
+    return(.None);
+  });
+  index := (depth - usize(1));
+  if(!g_impls_in_flight.with({ index, head : &head.* }(xs) => ((index < xs.len()) && (type_head_name_for_impl_forcing(&xs(index).receiver_ty) == head.*))), {
+    return(.None);
+  });
+  match(
+    impl_forcible_field_at(index, label),
+    .Some(field) => cond(
+      match(field.state, .Unforced => true, _ => false) => match(&field.colon_expr, Rc(.FnCall(_, _, Rc(pair), _, _)) => pair.get(usize(1)).cloned(), Rc(.Atom(_, _)) => .None),
+      true => .None
+    ),
+    .None => .None
+  )
+});
 /// The DIRECT field at impl argument `top_index`, if that argument is a
 /// pending colon pair — `impl_direct_field_at`'s INDEX.
 impl_direct_field_index_at :: (fn(index : usize, top_index : usize) -> Option(usize))(
@@ -4265,6 +4312,14 @@ take_pending_impl_force_error :: (fn() -> Option(String))({
 /// import cycle; these accessors remain the public API.
 in_def_time_trial :: (fn() -> bool)(trial_flag_get());
 set_in_def_time_trial :: (fn(v : bool) -> bool)(trial_flag_set(v));
+/// The innermost anonymous function body being evaluated is a `gen` or a
+/// `coro` body. builtins/gen.yo sets it where it pushes and pops a body; it is
+/// here because exprs/begin.yo, which gen.yo imports, reads it too.
+(mut(g_in_suspendable_body) : bool) = false;
+in_suspendable_body :: (fn(ensures(r == g_in_suspendable_body)) -> (r : bool))(g_in_suspendable_body);
+set_in_suspendable_body :: (fn(v : bool, ensures(g_in_suspendable_body == v)) -> unit)({
+  g_in_suspendable_body = v;
+});
 /// The id of the instance being evaluated, `""` outside one: the innermost
 /// function specialization, or an `impl`'s copy of a trait default. A body may
 /// depend on a type or `comptime` parameter, or in a default on `Self`, that
@@ -4455,7 +4510,6 @@ create_function_body_evaluation_context :: (
     std_path : ctx.std_path.clone(),
     current_module_path : ctx.current_module_path.clone(),
     is_unsafe_function_type : ctx.is_unsafe_function_type,
-    unsafe_context : ctx.unsafe_context,
     is_inside_where_clause : ctx.is_inside_where_clause,
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
     spec_context : ctx.spec_context,
@@ -4576,6 +4630,8 @@ export(
   call_is_index_place,
   in_def_time_trial,
   set_in_def_time_trial,
+  in_suspendable_body,
+  set_in_suspendable_body,
   set_module_walk,
   set_module_walk_index,
   restore_module_walk,
@@ -4642,6 +4698,7 @@ export(
   truncate_module_walks,
   truncate_forcing_stack,
   resolve_pending_definition,
+  unforced_definition_rhs,
   adopt_resolved_definition,
   ImplFieldState,
   ImplPendingField,
@@ -4659,6 +4716,7 @@ export(
   impl_in_flight_field_phase_a_at,
   impl_in_flight_ctx_copy_at,
   impl_in_flight_len,
+  unforced_sibling_member_value,
   sync_in_flight_ctx_at,
   _mutate_impl_in_flight_at,
   _in_flight_env_at,
@@ -4692,5 +4750,7 @@ export(
   copy_trait_blockers_via_hook,
   type_head_name_for_impl_forcing,
   note_unlabeled_ensures_atom,
-  is_unlabeled_ensures_atom
+  is_unlabeled_ensures_atom,
+  note_derived_impl,
+  is_derived_impl
 );

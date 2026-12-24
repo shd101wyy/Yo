@@ -1,0 +1,35 @@
+// expect: accept
+// A holder of two type arguments whose method takes another parameter.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Ent :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin) -> comptime(Type))(struct(_m : &mut(ArrayList(V), p), _k : K));
+impl(
+  generic(K : Type, V : Type, p : Origin),
+  where(K <: Eq(K)),
+  Ent(K, V, p),
+  first_or : (fn(self : Self, default : V) -> &mut(V, p))({
+    { _m, _k } := self;
+    if(_m.*.len() == usize(0), {
+      _m.*.push(default);
+    });
+    &mut _m.*.index_mut(usize(0)).*
+  }),
+  field_or : (fn(self : Self, default : V) -> &mut(V, p))({
+    if(self._m.*.len() == usize(0), {
+      self._m.*.push(default);
+    });
+    &mut self._m.*.index_mut(usize(0)).*
+  })
+);
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  e := Ent(i32, i32, xs)(_m : &mut xs, _k : i32(1));
+  r := e.first_or(i32(3));
+  r.* = (r.* + i32(1));
+  f := Ent(i32, i32, xs)(_m : &mut xs, _k : i32(1));
+  s := f.field_or(i32(9));
+  s.* = (s.* + i32(1));
+  println(&xs(usize(0)));
+});
+export(main);

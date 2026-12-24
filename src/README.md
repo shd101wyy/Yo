@@ -51,7 +51,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | Path | Role |
 | --- | --- |
 | `build-runner.yo`, `input-record.yo` | `yo build`: the build DAG, its scheduler, and what a compile read |
-| `manifest.yo`, `resolver.yo`, `fetch.yo`, `lock-file.yo`, `cache.yo`, `install-command.yo`, `toml-edit.yo` | `yo.toml`, `yo.lock` v3, the content-addressed store; `yo add`, `remove`, `install`, `update`, `cache` |
+| `manifest.yo`, `resolver.yo`, `fetch.yo`, `lock-file.yo`, `cache.yo`, `install-command.yo`, `toml-edit.yo`, `rewrite-file.yo` | `yo.toml`, `yo.lock` v3, the content-addressed store; `yo add`, `remove`, `install`, `update`, `cache`; replacing a file of the user's without losing it |
 | `check-watch.yo` | `yo check --watch` |
 | `formatter.yo` | `yo fmt` |
 | `lsp/` | `yo lsp` |

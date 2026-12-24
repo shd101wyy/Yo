@@ -1,0 +1,36 @@
+/// `type_parameter_self_of` (`src/evaluator/calls/function.yo`): what `Self` is
+/// for a receiver typed by a type parameter, at a specialization (VERDICTS-127
+/// rule R). A receiver whose type disagrees with the parameter's is a compiler
+/// bug that the call reports, never a call to another impl.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ TypeValue, t_reference } :: import("../../src/types/definitions.yo");
+{ t_i32, t_bool, t_some_t } :: import("../../src/types/creators.yo");
+{ type_key } :: import("../../src/types/type-key.yo");
+{ TypeParameterReceiver, TypeParameterSelf, type_parameter_self_of } :: import("../../src/evaluator/calls/function.yo");
+_rec :: (fn(depth : usize, exact : bool) -> TypeParameterReceiver)(TypeParameterReceiver(depth : depth, binder : .Some(String.from("F")), exact : exact));
+_bound :: (fn(t : TypeValue) -> Option(TypeValue))(.Some(t));
+_is_self :: (fn(s : &TypeParameterSelf, want : &TypeValue) -> bool)(match(s, .Is(t) => (type_key(t) == type_key(want)), _ => false));
+_disagrees :: (fn(s : &TypeParameterSelf) -> bool)(match(s, .Disagrees(_) => true, _ => false));
+_is_none :: (fn(s : &TypeParameterSelf) -> bool)(match(s, .NotAParameter => true, _ => false));
+test("Self is what the parameter is bound to, a reference included", {
+  ref_i32 := t_reference(t_i32(), false);
+  at_ref := Option(TypeValue).Some(ref_i32.clone());
+  assert(_is_self(&type_parameter_self_of(&_rec(usize(0), true), &at_ref, &ref_i32), &ref_i32), "v : F at F = &i32");
+  assert(_is_self(&type_parameter_self_of(&_rec(usize(1), true), &at_ref, &t_reference(ref_i32.clone(), false)), &ref_i32), "f : &F at F = &i32");
+  assert(_is_self(&type_parameter_self_of(&_rec(usize(1), true), &_bound(t_i32()), &ref_i32), &t_i32()), "f : &F at F = i32");
+  assert(_is_self(&type_parameter_self_of(&_rec(usize(1), true), &at_ref, &ref_i32), &ref_i32), "a `&` match's binding of a payload F at F = &i32 is the payload");
+  assert(_is_self(&type_parameter_self_of(&_rec(usize(1), true), &Option(TypeValue).None, &ref_i32), &t_i32()), "no binding in reach: the receiver's type alone");
+});
+test("a receiver whose type is not the parameter's is reported", {
+  ref_i32 := t_reference(t_i32(), false);
+  at_ref := Option(TypeValue).Some(ref_i32.clone());
+  assert(_disagrees(&type_parameter_self_of(&_rec(usize(0), true), &at_ref, &t_i32())), "the referent for a reference");
+  assert(_disagrees(&type_parameter_self_of(&_rec(usize(1), true), &_bound(t_i32()), &t_i32())), "fewer references than recorded");
+  assert(_disagrees(&type_parameter_self_of(&_rec(usize(0), true), &_bound(t_bool()), &t_i32())), "another type");
+});
+test("a variable that only shares the parameter's name decides nothing, nor does an abstract receiver", {
+  ref_i32 := t_reference(t_i32(), false);
+  assert(_is_none(&type_parameter_self_of(&_rec(usize(0), false), &_bound(ref_i32), &t_i32())), "not the parameter's own variable");
+  assert(_is_none(&type_parameter_self_of(&_rec(usize(0), true), &_bound(t_i32()), &t_some_t(String.from("F"), usize(0)))), "still a type variable");
+});
