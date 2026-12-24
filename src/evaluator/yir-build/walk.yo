@@ -76,7 +76,7 @@
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, TypePositions, TypeBinding, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, result_unions, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ TypeWalk, TypePositions, TypeBinding, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, result_unions, capture_stores, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
@@ -105,6 +105,7 @@
   BodyBuilder,
   OriginId,
   OriginKind,
+  Known,
   PositionOrigin,
   Access,
   stmt_accesses,
@@ -1187,9 +1188,49 @@ impl(
         match(own_union, .Some(found) => self._enter_union(l, k, &p, &found), .None => self._enter_position(l, local.kind, &label, k, &p));
       });
     });
+    if(local.kind == LocalKind.Captures, {
+      self._enter_capture_stores(l, table);
+    });
     if((local.kind == LocalKind.Param) || (local.kind == LocalKind.Captures), {
       self.param_tables.push(table.clone());
       self.param_locals.push(l);
+    });
+  }),
+  /// What the body of a literal may put from one of its captures into
+  /// another (LOAN_FACTS_PASS §5.6): for each pair relate.yo's
+  /// `capture_stores` gives over the capture record's table, the origin at
+  /// the first position is known to be held at the second, `sub ⊆ sup`.
+  /// `{ s : &mut slot, rx : &x }() => { s.* = .Some(rx); }` stores `rx` in
+  /// what `s` leads to, and the literal makes that true where it is made.
+  /// A pair grants nothing where a position has no named row, where the
+  /// second origin is `'static` (it holds everything already), or where the
+  /// two origins are one; a relation is entered once.
+  _enter_capture_stores : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      table : &TypePositions,
+      requires(usize(l) < self.b.body.locals.len()),
+      ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()), self.b.body.positions.len() == old(self.b.body.positions.len()))
+    ) -> unit
+  )({
+    pairs := capture_stores(table);
+    (mut(i) : usize) = usize(0);
+    while(i < pairs.len(), i = (i + usize(1)), {
+      match(
+        self._row_of(l, pairs(i).a),
+        .Some(.Named(sub)) => match(
+          self._row_of(l, pairs(i).b),
+          .Some(.Named(sup)) => {
+            granted := Known(sub : sub, sup : sup);
+            if((sub != sup) && (self.b.body.signature.origins(usize(sup)).kind != OriginKind.Static) && !self.b.body.signature.known.contains(&granted), {
+              self.b.add_known(sub, sup);
+            });
+          },
+          _ => ()
+        ),
+        _ => ()
+      );
     });
   }),
   /// The parameters are declared: enter the result's origin positions,
