@@ -64,6 +64,9 @@ A difference with no row fails the job. So does a row that explains nothing any 
   the report (`same-line`) and needs no row. The checker's first entry is never excused this way.
 - `signature` lines (an owned code raised by the check of an impl member's signature against its trait's) and
   units whose expected code the pass does not own (`not-owned`) are counted by the line and by the code.
+- **A pass entry at `auto-generated:<row>:<column>`** in a body of another module is read as that module's
+  `<row>`: a statement made from a node the evaluator rewrote (a projection tail's `&mut place`) carries a
+  generated token with the source's row and column, and the checker reports the line in the body's module.
 
 ## Two marks the pass writes, and the evidence each gives its row
 

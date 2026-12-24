@@ -143,12 +143,27 @@ class Entry:
         return f"{self.code}@{self.line}"
 
 
-def parse_entry(text, has_rule):
+GENERATED = "auto-generated"
+
+
+def parse_entry(text, has_rule, key=""):
+    """An entry of a body whose key is `key`.
+
+    A statement made from a node the evaluator rewrote (a projection tail's
+    `&mut place`) carries a generated token: the module is `auto-generated`,
+    the row and column are the source's. The pass's entry there is paired by
+    the body's own module, which is where the checker reports the line.
+    """
     code, _, position = text.partition("@")
     mark = ""
     if has_rule:
         position, _, mark = position.rpartition(":")
-    return Entry(code, line_of(position), mark)
+    line = line_of(position)
+    module, _, row = line.rpartition(":")
+    own = key.rsplit(":", 2)[0] if key.count(":") >= 2 else ""
+    if module == GENERATED and own and own != GENERATED:
+        line = f"{own}:{row}"
+    return Entry(code, line, mark)
 
 
 class Body:
@@ -194,7 +209,7 @@ def parse_line(line):
                 body.pass_state = value
             else:
                 body.pass_state = "reject"
-                body.passed.append(parse_entry(value, True))
+                body.passed.append(parse_entry(value, True, body.key))
         elif name == "unreached":
             body.unreached = set(value.split(";"))
         elif name == "needs":
@@ -575,6 +590,7 @@ def self_test():
         ("dead-outside", "E0911", "[loan-facts] dead.yo:1:1#9 instance=- checker=E0911@dead.yo:2:3 then=E0911@dead.yo:8:3 pass=E0911@dead.yo:2:3:C1 unreached=dead.yo:8"),
         ("dead-not-listed", "E0911", "[loan-facts] dead.yo:1:1#11 instance=- checker=E0911@dead.yo:2:3 then=E0911@dead.yo:5:5 pass=E0911@dead.yo:2:3:C1"),
         ("last-line", "E0911", "[loan-facts] o.yo:1:1#7 instance=- checker=E0911@o.yo:4:8 pass=-\n[loan-facts] o.yo:1:1#9 instance=- checker=E0911@o.yo:4:8 pass=E0911@o.yo:4:1:C1"),
+        ("generated", "E0923", "[loan-facts] r.yo:1:1#7 instance=- checker=E0923@r.yo:14:11 pass=E0923@auto-generated:14:5:N1"),
     ]
     ledger = "\n".join([
         "id\tchecker\tpass\tkind\tevidence\tissue",
@@ -658,7 +674,7 @@ def self_test():
         print(f"self-test: a failure that did not come: {failure}")
         ok = False
     wanted_counts = {
-        "agree:accept": 2, "agree:reject": 6, "explained": 7, "same-line": 1, "marked:n-follow-on": 2,
+        "agree:accept": 2, "agree:reject": 7, "explained": 7, "same-line": 1, "marked:n-follow-on": 2,
         "excused:n-follow-on": 1, "marked:unreached": 3, "excused:unreached": 1, "cut-short": 1, "signature": 1, "not-owned": 1,
         "no-verdict:skip:facts:unlowered": 1,
     }
