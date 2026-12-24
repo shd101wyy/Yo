@@ -45,7 +45,7 @@
 { type_carries_origin } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def } :: import("../context.yo");
-{ is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
 { Body, BodyKind, LocalKind, Phase, body_key, token_position } :: import("../../yir/body.yo");
 { validate, report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
@@ -503,15 +503,26 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
 _Built :: struct(body : Body, literals : ArrayList(BodySpec), events : ArrayList(String));
 /// The type `slot` of a function's result; when it is an opaque `Impl(...)`
 /// whose hidden type is not known yet, the same type carrying it: the type of
-/// the function's body `root`, or what that one hides. The evaluator gives
-/// the function's own type the resolution by this rule after the body is
-/// evaluated (calls/function-type.yo), which is after the hook.
+/// the function's body `root`, or what that one hides, or that type itself
+/// when it is an `io.async` instance. The evaluator gives the function's own
+/// type the resolution by the first two after the body is evaluated
+/// (calls/function-type.yo), which is after the hook.
 _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(is_some_type(&opened) == is_some_type(slot))) -> (opened : TypeValue))({
   if(!is_some_type(slot) || some_resolution(slot).is_some(), {
     return(Rc.clone(slot));
   });
   given := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(Rc.clone(slot)));
-  hidden := if(is_some_type(&given), some_resolution(&given), Option(TypeValue).Some(given));
+  // An `io.async(...)` value's type is the instance itself: an opaque type
+  // with no resolution that the await graph names. The evaluator leaves
+  // such a result unresolved (a caller reads the body's type), and the
+  // result local has to name the instance: `future_start_due` asks it.
+  resolved := if(is_some_type(&given), some_resolution(&given), Option(TypeValue).None);
+  hidden := cond(
+    !is_some_type(&given) => Option(TypeValue).Some(given),
+    resolved.is_some() => resolved,
+    await_graph_instance_of(&given).is_some() => Option(TypeValue).Some(given),
+    true => Option(TypeValue).None
+  );
   match(hidden, .Some(h) => t_with_resolution(slot, &h), .None => Rc.clone(slot))
 });
 /// Lower one body: the result local, the parameters, the root assigned to
