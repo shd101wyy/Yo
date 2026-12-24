@@ -131,16 +131,10 @@ test("yir build, roots: a module of declarations has no initializer and no fault
   assert(run.faults.is_empty(), "a declaration was taken for a statement that runs");
   assert(run.dumps.find("kind=init").is_none(), "a declaration was lowered as an initializer");
 });
-test("yir build, roots: a top-level statement that never runs is a fault", {
+// The builder's own fault for such a statement (`module-statement`) stays as a
+// check on the evaluator, which refuses the program first (E0410).
+test("yir build, roots: a top-level statement that never runs is refused before the builder sees it", {
   run := _run("lost", io);
-  assert(run.ok, "the program does not evaluate");
-  (mut(lost) : usize) = usize(0);
-  (mut(i) : usize) = usize(0);
-  while(i < run.faults.len(), i = (i + usize(1)), {
-    if(run.faults(i).find("fault module-statement").is_some(), {
-      lost = (lost + usize(1));
-    });
-  });
-  assert(lost == usize(5), "a statement that never runs was not reported");
-  assert(run.faults.len() == usize(5), "the five statements are not the program's only faults");
+  assert(!run.ok, "the program evaluates");
+  assert(run.faults.is_empty(), "the builder saw a statement the evaluator refuses");
 });
