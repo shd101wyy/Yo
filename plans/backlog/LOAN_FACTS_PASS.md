@@ -688,8 +688,16 @@ freed memory; this lane did not repeat the sanitizer runs); every program of row
   rules of its own (`lookup_skipped_operand_drops`, `lookup_immediate_old_value_drop`, the lent-temporary flush,
   the arm-end and exit lists). The step pin's order, the `&&`/`||` drops, the contract lowerings and `try` were
   read at their recording sites and not traced through codegen.
-- **Module-level initializers** are not function bodies and do not come through the hook. Whether one can hold a
-  loan the checker judges today was not read; B1's coverage gate decides it.
+- **Module-level initializers** (settled 2026-12-24). Each statement the module walk records for the module's
+  initialization (`x := e`, `(x : T) = e`, `x = e` on a global) is one body of kind `init`, lowered by a hook of its
+  own in the module walk (`yir_module_statement`), and the pass runs on it as on any body. Today it can hold few
+  loans: a global's type carries no origin but `static` (E0909), a named borrow (`y := &p`) is refused outside a
+  function body, and a binding inside an initializer's block is judged as a global, so it can hold no reference,
+  cannot be moved, and cannot be lent when it is `mut` (E0916). What is left are the borrows lent to calls, which the
+  checker judges there (E0910), and the references a `match` binds. No program was found that the checker accepts
+  there and that is unsound. When a block's bindings become locals
+  (`issues/2026-12-24-a-local-of-a-module-level-initializers-block-is-undeclared-in-the-c.md`), an initializer holds
+  the loans a function body does, and the pass needs no change.
 - **The codes and sites.** E0910 against E0911 and E0912 against E0911 are decided by different facts than
   today. Hence the `code` and `site` kinds.
 - **Reasons to stop.** The ruling's first, a rule of the design with no fact: §6 found none by reading, and the
