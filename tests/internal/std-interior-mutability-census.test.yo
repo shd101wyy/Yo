@@ -58,8 +58,8 @@
 //! - P-1: `.Some(x)` is a constructor head. P-2: `X(T, …)(…)` is one. P-3:
 //!   `(*void)(x)` and `(?*T)(x)` are casts. P-4: the scalar type names are
 //!   read-only heads. P-5: `..`, `..=`, `<<`, `>>`, `<:` are read-only and
-//!   `:`, `->` are forms. P-6: a call of a rooted head, of a field label or
-//!   of an undeclared member name is an index read. P-7: a call of the
+//!   `:`, `->` are forms. P-6: a call of a rooted head, of a field label, of
+//!   a dereferenced place or of an undeclared member name is an index read. P-7: a call of the
 //!   member's other parameters is exempt. P-8: the three reviewed head lists
 //!   (read-only, form, runtime-header).
 //! - V-1: reviewed local helpers (`_census_local_helpers`). V-2: reviewed
@@ -164,7 +164,7 @@ pragma(Pragma.AllowUnsafe);
 { type_trait_methods_snapshot, TraitMethodSite } :: import("../../src/evaluator/values/type-trait-methods.yo");
 { generic_impls_snapshot, GenericImplSite } :: import("../../src/evaluator/values/impl.yo");
 { mm_load_file, mm_preload_prelude, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
-{ AstExpr, AstExprNode, BF_DOT, BF_ADDRESS_OF, BF_ADDR_OF, BF_SIZE_OF, BF_ALIGN_OF, BF_SIZE_OF_VAL, BF_ALIGN_OF_VAL, BF_TYPE_OF, BF_TYPE_ID, BF_SLICE_LEN, BF_SLICE_PTR, BF_YO_AS, BF_YO_ARRAY_INDEX, BF_YO_MAYBE_UNINIT_ASSUME_INIT, BF_YO_MAYBE_UNINIT_AS_PTR, BF_UNSAFE, BF_CONSUME, BF_YO_STR_LEN, BF_YO_STR_PTR, BF_YO_STR_BYTE, BF_YO_STR_FROM_RAW_PARTS, BF_YO_PTR_ADD, BF_YO_PTR_SUB, BF_YO_PTR_DIFF, BF_YO_PTR_EQ, BF_YO_PTR_NEQ, BF_YO_PTR_LT, BF_YO_PTR_LTE, BF_YO_PTR_GT, BF_YO_PTR_GTE, BF_PANIC, BF_YO_NOOP, BF_YO_RETURN_SELF, BF_DOWNCAST, BF_UPCAST, BF_YO_INCR_RC, BF_YO_RC_FORGET_PAYLOAD, BF_YO_CAPTURE_FIELD, BK_ASSIGN, BK_BORROW_MUT, BK_INIT_ASSIGN, BK_MATCH, BK_FOR, BK_ANON_STRUCT, BK_RETURN, BK_BEGIN, BK_COND, BK_WHILE, BF_SLICE_FROM_RAW_PARTS, BF_GEN, BF_YIELD, BK_COLON, BK_IMPLEMENTS, BK_IMM, BK_TUPLE, BF_YO_OP_EQ, BF_YO_OP_NEQ, BF_YO_OP_LT, BF_YO_OP_LTE, BF_YO_OP_GT, BF_YO_OP_GTE, BF_UNSIZE, BF_YO_ARE_TYPES_EQUAL, BF_TRY, BK_CONST } :: import("../../src/expr.yo");
+{ AstExpr, AstExprNode, BF_DOT, BF_ADDRESS_OF, BF_ADDR_OF, BF_SIZE_OF, BF_ALIGN_OF, BF_SIZE_OF_VAL, BF_ALIGN_OF_VAL, BF_TYPE_OF, BF_TYPE_ID, BF_SLICE_LEN, BF_SLICE_PTR, BF_YO_AS, BF_YO_ARRAY_INDEX, BF_YO_MAYBE_UNINIT_ASSUME_INIT, BF_YO_MAYBE_UNINIT_AS_PTR, BF_UNSAFE, BF_CONSUME, BF_YO_STR_LEN, BF_YO_STR_PTR, BF_YO_STR_BYTE, BF_YO_STR_FROM_RAW_PARTS, BF_YO_PTR_ADD, BF_YO_PTR_SUB, BF_YO_PTR_DIFF, BF_YO_PTR_EQ, BF_YO_PTR_NEQ, BF_YO_PTR_LT, BF_YO_PTR_LTE, BF_YO_PTR_GT, BF_YO_PTR_GTE, BF_PANIC, BF_YO_NOOP, BF_YO_RETURN_SELF, BF_DOWNCAST, BF_UPCAST, BF_YO_INCR_RC, BF_YO_RC_FORGET_PAYLOAD, BF_YO_CAPTURE_FIELD, BK_ASSIGN, BK_BORROW_MUT, BK_INIT_ASSIGN, BK_MATCH, BK_FOR, BK_ANON_STRUCT, BK_RETURN, BK_BEGIN, BK_COND, BK_WHILE, BF_SLICE_FROM_RAW_PARTS, BF_GEN, BF_YIELD, BK_COLON, BK_IMPLEMENTS, BK_IMM, BK_TUPLE, BF_YO_OP_EQ, BF_YO_OP_NEQ, BF_YO_OP_LT, BF_YO_OP_LTE, BF_YO_OP_GT, BF_YO_OP_GTE, BF_UNSIZE, BF_YO_ARE_TYPES_EQUAL, BF_TRY, BK_CONST, BF_RUNTIME, BF_YO_CLAUSE_SCOPE } :: import("../../src/expr.yo");
 { TokenKind, Token, TokenData, empty_token_text } :: import("../../src/token.yo");
 
 /// The two AST shape predicates the certificate needs, spelled here (no
@@ -222,15 +222,19 @@ _census_is_rooted :: (fn(text : &String, rooted : &ArrayList(String)) -> bool)(
 /// `gen`/`yield` (expr.yo BF_GEN/BF_YIELD: a generator literal and its
 /// suspension, P-8), `try` (expr.yo BF_TRY: a binding and a `match` whose
 /// failure arm is a `return`) and the `::` binding (expr.yo BK_CONST, read
-/// by pass 1 as `:=` is; both added by the addendum, A1.6). No user call can
-/// have one of these heads: each is a keyword form the parser mints.
+/// by pass 1 as `:=` is; both added by the addendum, A1.6), and the two forms
+/// a clause's run-time check is written with, `runtime(pred)` and
+/// `__yo_clause_scope("id", pred)` (expr.yo BF_RUNTIME/BF_YO_CLAUSE_SCOPE:
+/// `Option.unwrap`'s `requires(self.is_some())`): each is its operand, which
+/// is walked. No std function has one of these names: each is a keyword form
+/// the parser mints, or a builtin.
 _census_is_form_head :: (fn(head : &String) -> bool)(
   (head.* == BK_INIT_ASSIGN) || (head.* == BK_ASSIGN) || (head.* == "=>") ||
     (head.* == BK_RETURN) || (head.* == BK_BEGIN) || (head.* == BK_COND) ||
       (head.* == BK_MATCH) || (head.* == BK_WHILE) || (head.* == BK_FOR) ||
         (head.* == BF_UNSAFE) || (head.* == BF_CONSUME) || (head.* == BK_ANON_STRUCT) ||
           (head.* == BK_COLON) || (head.* == "->") || (head.* == BF_GEN) || (head.* == BF_YIELD) ||
-            (head.* == BF_TRY) || (head.* == BK_CONST)
+            (head.* == BF_TRY) || (head.* == BK_CONST) || (head.* == BF_RUNTIME) || (head.* == BF_YO_CLAUSE_SCOPE)
 );
 
 /// The member's SELF NAME (S-3 in the header): pass 1 seeds the
@@ -1172,7 +1176,9 @@ _census_certified_exempts :: (fn(mn : &String, recv : &AstExpr, rooted : &ArrayL
 ///   stripped.
 /// - P-6: a call of a field label of the judged nominal, or of a name no std
 ///   member declares (`self._entries(mid)`), is an index read: a call of
-///   `index` on the called place.
+///   `index` on the called place. So is a call of a dereferenced place
+///   (`(self.*.*)(r)`): its member text `*` is the deref, not the operator
+///   method of that name.
 /// - Otherwise the receiver is the dot's left side. A certified name exempts
 ///   (subject to S-4); else the call writes when the receiver is `self`'s
 ///   storage (`_census_receiver_writes_self`).
@@ -1202,7 +1208,7 @@ _census_method_writes :: (fn(e : &AstExpr, rooted : &ArrayList(String), names : 
             },
             .None => false
           ),
-          (member.labels.contains(&mn) || !names.declared.contains(&mn)) => cond(
+          ((mn == "*") || member.labels.contains(&mn) || !names.declared.contains(&mn)) => cond(
             names.certified.contains(&String.from("index")) => false,
             true => _census_receiver_writes_self(mw_func, rooted)
           ),
@@ -2572,6 +2578,7 @@ _pt_pin :: (fn(body : AstExpr, certified : &ArrayList(String), own_name : &Strin
   names.declared.insert(String.from("_set"));
   names.declared.insert(String.from("hash"));
   names.declared.insert(String.from("finish"));
+  names.declared.insert(String.from("*"));
   mut(params) := ArrayList(String).new();
   params.push(String.from("self"));
   member := _CensusMember(own_name : own_name.clone(), params : params, labels : ArrayList(String).new(), owner : String.from(""));
@@ -2606,6 +2613,29 @@ test("the census reader certificate pins", {
   d_args.push(_pt_method(_pt_ident(&String.from("self")), &String.from("clone"), ArrayList(AstExpr).new()));
   d := _pt_call(&String.from("Self"), d_args);
   _pt_pin(d, &empty_names, &String.from("clone"), true, String.from("a constructor and the method's own name are exempt"), &mut failed);
+  // (d2) a clause's run-time check is its operand, which is walked:
+  // `runtime(__yo_clause_scope(id, <pred>))`
+  clause_check :: (fn(pred : AstExpr) -> AstExpr)({
+    mut(cc_scope) := ArrayList(AstExpr).new();
+    cc_scope.push(_pt_ident(&String.from("id")));
+    cc_scope.push(pred);
+    mut(cc_run) := ArrayList(AstExpr).new();
+    cc_run.push(_pt_call(&String.from(BF_YO_CLAUSE_SCOPE), cc_scope));
+    _pt_call(&String.from(BF_RUNTIME), cc_run)
+  });
+  d2_reads := clause_check(_pt_dot(_pt_ident(&String.from("self")), &String.from("_n")));
+  _pt_pin(d2_reads, &empty_names, &String.from("unwrap"), true, String.from("a checked clause that reads self is writer-free"), &mut failed);
+  d2_writes := clause_check(_pt_infix(&String.from("="), _pt_dot(_pt_ident(&String.from("self")), &String.from("_v")), _pt_ident(&String.from("v"))));
+  _pt_pin(d2_writes, &empty_names, &String.from("unwrap"), false, String.from("a write inside a checked clause is a write"), &mut failed);
+  // (d3) P-6: a call of a dereferenced place is a call of `index`, though
+  // the operator trait declares a member named `*`: `(self.*.*)(r)`
+  mut(index_names) := ArrayList(String).new();
+  index_names.push(String.from("index"));
+  mut(d3_args) := ArrayList(AstExpr).new();
+  d3_args.push(_pt_ident(&String.from("r")));
+  d3 := _pt_method(_pt_dot(_pt_ident(&String.from("self")), &String.from("*")), &String.from("*"), d3_args);
+  _pt_pin(d3.clone(), &index_names, &String.from("iter"), true, String.from("an index of a dereferenced place is a read where index is certified"), &mut failed);
+  _pt_pin(d3, &empty_names, &String.from("iter"), false, String.from("an index of a dereferenced place is a write where index is not certified"), &mut failed);
   // (e) W1: an assignment of a rooted compound place is a write
   e := _pt_infix(&String.from("="), _pt_dot(_pt_ident(&String.from("self")), &String.from("_v")), _pt_ident(&String.from("v")));
   _pt_pin(e, &empty_names, &String.from("set"), false, String.from("an assignment of self._v is a write"), &mut failed);

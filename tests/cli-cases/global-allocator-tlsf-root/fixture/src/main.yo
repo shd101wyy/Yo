@@ -6,7 +6,7 @@
 pragma(Pragma.AllowUnsafe);
 { Tlsf } :: import("std/heap/tlsf");
 _HEAP :: Array(u8, usize(1048576)).comptime_fill(u8(0));
-global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : false);
+global_allocator :: unsafe(Tlsf(addr_of(_HEAP), report_at_exit : false));
 { GlobalAllocator } :: import("std/allocator");
 { malloc, calloc, realloc, free, aligned_alloc, aligned_free } :: GlobalAllocator;
 { ArrayList } :: import("std/collections/array-list");
@@ -39,15 +39,15 @@ _sum_block :: (fn(p : ?*void, n : usize, seed : u8) -> usize)(
 main :: (fn() -> unit)({
   (mut(sum) : usize) = usize(0);
   // grow/shrink realloc: contents must survive both directions.
-  (mut(a) : ?*void) = malloc(usize(64));
-  sum = sum.wrapping_add(_sum_block(a, usize(64), u8(1)));
-  a = realloc(a, usize(512));
-  sum = sum.wrapping_add(_sum_block(a, usize(512), u8(2)));
-  a = realloc(a, usize(32));
-  sum = sum.wrapping_add(_sum_block(a, usize(32), u8(3)));
-  free(a);
+  (mut(a) : ?*void) = unsafe(malloc(usize(64)));
+  sum = sum.wrapping_add(unsafe(_sum_block(a, usize(64), u8(1))));
+  a = unsafe(realloc(a, usize(512)));
+  sum = sum.wrapping_add(unsafe(_sum_block(a, usize(512), u8(2))));
+  a = unsafe(realloc(a, usize(32)));
+  sum = sum.wrapping_add(unsafe(_sum_block(a, usize(32), u8(3))));
+  unsafe(free(a));
   // calloc zeroes every byte.
-  b := calloc(usize(16), usize(8));
+  b := unsafe(calloc(usize(16), usize(8)));
   match(
     b,
     .Some(raw) => {
@@ -63,7 +63,7 @@ main :: (fn() -> unit)({
       if(zeroed, {
         sum = (sum + usize(7));
       });
-      free(b);
+      unsafe(free(b));
     },
     .None => ()
   );
@@ -73,23 +73,23 @@ main :: (fn() -> unit)({
   match(
     d,
     .Some(raw) => {
-      addr := unsafe.cast(&raw, usize);
+      addr := unsafe(unsafe.cast(&raw, usize));
       if((addr % usize(4096)) == usize(0), {
-        sum = sum.wrapping_add(_sum_block(d, usize(100), u8(4)));
+        sum = sum.wrapping_add(unsafe(_sum_block(d, usize(100), u8(4))));
       });
-      aligned_free(d, usize(4096));
+      unsafe(aligned_free(d, usize(4096)));
     },
     .None => ()
   );
   // free-then-malloc reuse + one block held across another's lifetime.
-  e := malloc(usize(48));
-  free(e);
-  f := malloc(usize(2048));
-  e2 := malloc(usize(48));
-  sum = sum.wrapping_add(_sum_block(e2, usize(48), u8(5)));
-  sum = sum.wrapping_add(_sum_block(f, usize(2048), u8(6)));
-  free(f);
-  free(e2);
+  e := unsafe(malloc(usize(48)));
+  unsafe(free(e));
+  f := unsafe(malloc(usize(2048)));
+  e2 := unsafe(malloc(usize(48)));
+  sum = sum.wrapping_add(unsafe(_sum_block(e2, usize(48), u8(5))));
+  sum = sum.wrapping_add(unsafe(_sum_block(f, usize(2048), u8(6))));
+  unsafe(free(f));
+  unsafe(free(e2));
   // RC objects: String/ArrayList headers ride __yo_rc_alloc on the region.
   mut(words) := ArrayList(String).new();
   (mut(i) : usize) = usize(0);

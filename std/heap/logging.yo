@@ -50,21 +50,23 @@ _Record :: struct(child : Allocator, level : log.Level);
 _STALE_ALLOC :: "allocation through a LoggingAllocator that was dropped: this Allocator value outlived the allocator it came from";
 _STALE_REALLOC :: "realloc routed to a LoggingAllocator that was dropped";
 _STALE_FREE :: "free routed to a LoggingAllocator that was dropped";
-_record :: (fn(s : *registry.Slot) -> *_Record)((*_Record)(registry.state_of(s)));
+_record :: (fn(s : *registry.Slot) -> *_Record)((*_Record)(unsafe(registry.state_of(s))));
 _logging_alloc :: (fn(ticket : usize, size : usize, align : usize) -> ?*void)({
   s := registry.enter(ticket, _STALE_ALLOC);
-  r := _record(s);
+  r := unsafe(_record(s));
   child := unsafe(r.*.child);
   level := unsafe(r.*.level);
-  p := match(
-    child.vtable.*.alloc(child.ctx, size, align),
-    .Some(q) => {
-      registry.count_alloc(s, size);
-      Option(*void).Some(q)
-    },
-    .None => Option(*void).None
+  p := unsafe(
+    match(
+      child.vtable.*.alloc(child.ctx, size, align),
+      .Some(q) => {
+        registry.count_alloc(s, size);
+        Option(*void).Some(q)
+      },
+      .None => Option(*void).None
+    )
   );
-  registry.leave(s);
+  unsafe(registry.leave(s));
   // Nothing is built for a line the log's filter drops.
   cond(
     !log.enabled(level) => (),
@@ -80,9 +82,9 @@ _logging_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) 
       s := registry.enter(ticket, _STALE_FREE);
       child := unsafe(_record(s).*.child);
       level := unsafe(_record(s).*.level);
-      child.vtable.*.free(child.ctx, .Some(p), size, align);
-      registry.count_free(s, size);
-      registry.leave(s);
+      unsafe(child.vtable.*.free(child.ctx, .Some(p), size, align));
+      unsafe(registry.count_free(s, size));
+      unsafe(registry.leave(s));
       cond(
         log.enabled(level) => log.log_target(level, "heap", `free ${size} bytes, alignment ${align}`),
         true => ()
@@ -97,18 +99,20 @@ _logging_realloc :: (fn(ticket : usize, ptr : ?*void, old_size : usize, new_size
     .None => _logging_alloc(ticket, new_size, align),
     .Some(p) => {
       s := registry.enter(ticket, _STALE_REALLOC);
-      r := _record(s);
+      r := unsafe(_record(s));
       child := unsafe(r.*.child);
       level := unsafe(r.*.level);
-      q := match(
-        child.vtable.*.realloc(child.ctx, .Some(p), old_size, new_size, align),
-        .Some(m) => {
-          registry.count_resize(s, old_size, new_size);
-          Option(*void).Some(m)
-        },
-        .None => Option(*void).None
+      q := unsafe(
+        match(
+          child.vtable.*.realloc(child.ctx, .Some(p), old_size, new_size, align),
+          .Some(m) => {
+            registry.count_resize(s, old_size, new_size);
+            Option(*void).Some(m)
+          },
+          .None => Option(*void).None
+        )
       );
-      registry.leave(s);
+      unsafe(registry.leave(s));
       cond(
         !log.enabled(level) => (),
         q.is_some() => log.log_target(level, "heap", `realloc ${old_size} bytes to ${new_size} bytes, alignment ${align}`),
@@ -126,18 +130,18 @@ _LoggingKind :: struct();
 impl(
   _LoggingKind,
   AllocOps(
-    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_logging_alloc(registry.ticket_of(.Some((*void)(state))), size, align)),
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_logging_alloc(unsafe(registry.ticket_of(.Some((*void)(state)))), size, align)),
     realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
-      _logging_realloc(registry.ticket_of(.Some((*void)(state))), ptr, old_size, new_size, align)
+      unsafe(_logging_realloc(registry.ticket_of(.Some((*void)(state))), ptr, old_size, new_size, align))
     ),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(
-      _logging_free(registry.ticket_of(.Some((*void)(state))), ptr, size, align)
+      unsafe(_logging_free(registry.ticket_of(.Some((*void)(state))), ptr, size, align))
     )
   )
 );
 // SAFETY: the kind has no state of its own; the slot it names is locked on
 // every call.
-impl(_LoggingKind, Sync());
+unsafe(impl(_LoggingKind, Sync()));
 /// A wrapper over another allocator that logs its calls. See the module
 /// notes.
 LoggingAllocator :: struct(ticket : usize);
@@ -153,7 +157,7 @@ impl(
     );
     // SAFETY: `r` is a fresh block of `size_of(_Record)` bytes.
     unsafe(r.* = _Record(child : child, level : level));
-    t := registry.open((*void)(r));
+    t := unsafe(registry.open((*void)(r)));
     LoggingAllocator(ticket : t)
   }),
   /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
@@ -161,14 +165,14 @@ impl(
   allocator : (fn(self : &Self) -> Allocator)(
     // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
     // read it back as a number, never through the pointer.
-    Allocator.from_raw((*_LoggingKind)(registry.ctx_of(self.ticket).unwrap()))
+    unsafe(Allocator.from_raw((*_LoggingKind)(registry.ctx_of(self.ticket).unwrap())))
   ),
   /// Panics if a block placed through this allocator is live. Afterwards
   /// every `Allocator` value made from this allocator is stale.
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
       r := registry.close(self.ticket, "LoggingAllocator dropped");
-      GlobalAllocator.free(.Some(r));
+      unsafe(GlobalAllocator.free(.Some(r)));
     })
   )
 );
