@@ -42,7 +42,7 @@
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, shared_list } :: import("../../types/definitions.yo");
 { t_bool, t_never } :: import("../../types/creators.yo");
 { is_never_type } :: import("../../types/guards.yo");
-{ PlaceId, Label, LocalKind, Operand, Callee, RuntimeFn, Rvalue, DropWhy, Reason, RegionKind, RegionId, ClauseKind } :: import("../../yir/body.yo");
+{ PlaceId, Label, LocalKind, Operand, Callee, RuntimeFn, Rvalue, DropWhy, Reason, RegionKind, RegionId } :: import("../../yir/body.yo");
 { operand_type } :: import("../../yir/place-type.yo");
 { StmtForm } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, head_of, lower, lower_value, lower_into, lower_effect, lower_operands, lowers_to_no_statement } :: import("./walk.yo");
@@ -258,15 +258,15 @@ _declare_loop :: (
     ensures(match(&r, .Ok(_) => (lx.b.body.loops.len() == (old(lx.b.body.loops.len()) + usize(1))), .Err(_) => true))
   ) -> (r : Result(unit, Stop))
 )({
-  parts := match(while_parts(node), .Ok(p) => p, .Err(e) => return(.Err(lx.fault("shape", e.message, node))));
+  parts := match(while_parts(node), .Ok(p) => p, .Err(e) => return(.Err(lx.fault("shape", e.message.clone(), node))));
   lx.b.add_loop(region, ast_expr_id(node), &ast_expr_token(node));
   invariants := match(&parts.invariant, .Some(clause) => _args_of(clause), .None => ArrayList(AstExpr).new());
   for(invariants, p => {
-    _c := lx.b.add_loop_clause(region, .Invariant, ast_expr_id(p), &ast_expr_token(p), false);
+    _c := lx.b.add_loop_clause(region, .Invariant, ast_expr_id(&p), &ast_expr_token(&p), false);
   });
   measures := match(&parts.decreases, .Some(clause) => _args_of(clause), .None => ArrayList(AstExpr).new());
   for(measures, m => {
-    _c := lx.b.add_loop_clause(region, .Decreases, ast_expr_id(m), &ast_expr_token(m), false);
+    _c := lx.b.add_loop_clause(region, .Decreases, ast_expr_id(&m), &ast_expr_token(&m), false);
   });
   .Ok(())
 });
