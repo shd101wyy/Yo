@@ -194,7 +194,14 @@ FuncOrAsyncBlockCtx :: struct(
   (ctfe_arm_depth : usize) ?= usize(0),
   /// Set while the body of a `fn` definition written in a function body is
   /// evaluated, and inherited by the closures and blocks inside it (E0408).
-  (fn_def_site : Option(FnDefSite)) ?= Option(FnDefSite).None
+  (fn_def_site : Option(FnDefSite)) ?= Option(FnDefSite).None,
+  /// The id under which the function whose body this is was published,
+  /// where `func_value` is a stand-in with an id of its own: a function
+  /// written with its type first (`(fn(…) -> R)(body)`,
+  /// calls/function-type.yo) is evaluated under a throwaway value, and its
+  /// callers name the published one. The YIR builder keys the body by it
+  /// (`yir_body_evaluated`).
+  (published_fn_id : Option(String)) ?= Option(String).None
 );
 derive(FuncOrAsyncBlockCtx, Clone);
 // ---------------------------------------------------------------------------
@@ -4379,6 +4386,19 @@ fn_def_site_at :: (fn(caller_env : &Environment, ctx : &EvalContext, fn_id : &St
 fn_def_site_applies :: (fn(site : &FnDefSite, env : &Environment) -> bool)(
   (site.frame_count > usize(0)) && (env.frames_len() >= site.frame_count) && match(env.frame_at(site.frame_count - usize(1)), .Some(f) => (f.id() == site.top_frame_id), .None => false)
 );
+/// Record the id the function whose body `ctx` evaluates is published under
+/// (`FuncOrAsyncBlockCtx.published_fn_id`).
+set_published_fn_id :: (fn(ctx : &mut EvalContext, fn_id : &String) -> unit)({
+  match(
+    ctx.is_evaluating_function_body_or_async_block.clone(),
+    .Some(fb) => {
+      nfb := fb.clone();
+      nfb.published_fn_id = Option(String).Some(fn_id.clone());
+      ctx.is_evaluating_function_body_or_async_block = Option(FuncOrAsyncBlockCtx).Some(nfb);
+    },
+    .None => ()
+  );
+});
 /// Replace the `FnDefSite` of the body `ctx` evaluates.
 set_fn_def_site :: (fn(ctx : &mut EvalContext, site : Option(FnDefSite)) -> unit)({
   match(
@@ -4557,6 +4577,7 @@ export(
   fn_def_site_at,
   fn_def_site_applies,
   set_fn_def_site,
+  set_published_fn_id,
   fn_definition_capture,
   SpecContext,
   in_ghost_context,

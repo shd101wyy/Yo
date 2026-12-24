@@ -14,13 +14,13 @@
 //! `check_place_type` compares each lowered place with the node's
 //! `ExprInfo.ty`: a wrong reading fails closed.
 { String } :: import("std/string");
-{ is_function_type, is_module_type, cell_handle_view } :: import("../../types/guards.yo");
+{ is_function_type, is_module_type, cell_handle_view, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
 { AstExpr, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
 { is_reference_self_place, is_mut_global, expr_info_converted_runtime_type, expr_info_index_trait_ptr_type, lookup_method_callee_type, get_extern_c_global_types } :: import("../../expr-info.yo");
 { Variable, variable_slot_type, variable_value_type } :: import("../../env.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ TypeValue, t_slot_is_mut_ref, fn_result_is_ref, fn_result_is_mut_ref } :: import("../../types/definitions.yo");
-{ fn_trait_call_func_type } :: import("../../types/utils.yo");
+{ TypeValue, t_reference, t_slot_is_mut_ref, fn_result_is_ref, fn_result_is_mut_ref } :: import("../../types/definitions.yo");
+{ fn_trait_call_func_type, type_needs_drop } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
 { is_unknown_val, is_runtime_only_unknown_val, is_type_value, value_to_string } :: import("../../value.yo");
@@ -28,7 +28,7 @@
 { LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, body_is_closed } :: import("../../yir/body.yo");
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { YirKind, RefForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, head_of } :: import("./walk.yo");
+{ Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, head_of, var_key } :: import("./walk.yo");
 /// Whether a binding named `name` of type `ty` is a C object that a
 /// `c_include` declared (`stdout`, `errno`, `SIZE_MAX`,
 /// `memory_order_release`): the registry holds every type declared under
@@ -58,10 +58,11 @@ _is_extern_object :: (fn(name : &String, ty : &TypeValue, ensures(!is_extern || 
 /// entry and the body never ends it. A C function named as a value stops the
 /// body as "unlowered: (extern function value)".
 ///
-/// A compile-time binding whose value is a compile-time unknown
-/// (`type_size :: size_of(T)` or the binder `U` of `impl(generic(T : Type,
-/// U : usize), Array(T, U), …)`, while `T` and `U` are bound to nothing) is
-/// the fault `open-constant`: only the definition-time trial of a generic
+/// A compile-time binding with no value where the body stands
+/// (`type_size :: size_of(T)`, a compile-time unknown while `T` is bound to
+/// nothing; the binder `U` of `impl(generic(T : Type, U : usize), Array(T,
+/// U), …)`, which holds the type variable that stands for it) is the fault
+/// `open-constant`: only the definition-time trial of a generic
 /// body reads one, since in an instance the value is known and the node is
 /// a constant. `build` does not walk such a body further.
 ///
@@ -81,7 +82,10 @@ local_of_variable :: (
     if(match(&ty, Rc(.Func({ meta : m })) => m.*.*.is_extern.is_some(), _ => false), {
       return(.Err(lx.unlowered_as(node, "(extern function value)")));
     });
-    open := match(v.*.*.value().get(usize(0)), .Some(value) => (is_unknown_val(&value) && !is_runtime_only_unknown_val(&value)), .None => false);
+    // The node has no known value (`lower_identifier` asked): what the
+    // binding holds is a compile-time unknown, or the type variable that
+    // stands for an impl's value binder (`U : usize`), or nothing.
+    open := match(v.*.*.value().get(usize(0)), .Some(value) => !is_runtime_only_unknown_val(&value), .None => true);
     if(open, {
       return(.Err(lx.fault("open-constant", `the compile-time binding \`${v.*.*.name}\` has no value where the body stands`, node)));
     });
@@ -146,6 +150,33 @@ lower_const :: (
   text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `a constant was asked of a node with no known value`, node))));
   ty := match(expr_info_converted_runtime_type(&info), .Some(converted) => converted, .None => info.ty());
   .Ok(Lowered.Value(operand : Operand.Const(id : lx.b.add_const(ast_expr_id(node), &ty, text))))
+});
+/// The place of the `::` constant `node` names: a constant has one object,
+/// of static storage, and where a place is asked of it (the collection of
+/// `&C(i)`, the scrutinee of `match(&C, …)`, a receiver that is lent) that
+/// object is the place, as the calls and aggregates families write
+/// `static C` for a bare `&C` at a reference slot. A copy of the constant
+/// in a temporary would make each loan of it the frame's. The place is
+/// `t.*` with `t = use(static C)`. `.None` for a constant still typed at
+/// compile time (an untyped number takes its slot's type, which a place
+/// does not have), a function, a type, and a type with drop glue: those
+/// stay values (`_lower_known`).
+static_place :: (
+  fn(lx : &mut Lower, node : &AstExpr, v : &Variable, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Option(PlaceId), Stop)
+)({
+  info := try(lx.info(node));
+  ty := info.ty();
+  value := match(info.value(), .Some(known) => known, .None => return(.Ok(.None)));
+  if(is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || is_comptime_string_type(&ty) || is_type_value(&info.value()) || is_function_type(&ty) || type_needs_drop(&ty), {
+    return(.Ok(.None));
+  });
+  ref_ty := t_reference(&ty, false);
+  object := Operand.Static(id : lx.b.add_static(var_key(v), &ref_ty, value_to_string(&value)));
+  t := lx.temp(&ref_ty, &ast_expr_token(node));
+  _s := lx.assign(lx.b.place_of(t), Rvalue.Use(operand : object), lx.node_prov(node));
+  place := lx.b.project(lx.b.place_of(t), Step.DerefRef(is_mut : false));
+  try(check_place_type(lx, place, node));
+  .Ok(.Some(place))
 });
 /// An identifier: the place of its local, in the reading the records give
 /// the node (the module's head). An identifier whose variable has no local
@@ -489,4 +520,4 @@ lower_ref :: (
   place := try(lower_place(lx, &operand));
   lx.deliver_rvalue(node, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), want)
 });
-export(local_of_variable, place_of_variable, holds_capture, lower_const, lower_identifier, check_place_type, field_index, lower_path, lower_capture_field, lower_ref);
+export(local_of_variable, place_of_variable, holds_capture, lower_const, static_place, lower_identifier, check_place_type, field_index, lower_path, lower_capture_field, lower_ref);

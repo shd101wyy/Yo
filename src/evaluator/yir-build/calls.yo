@@ -62,6 +62,8 @@
   BF_UNSAFE,
   BF_YO_ARRAY_INDEX,
   BF_YO_AS,
+  BF_YO_OP_BIT_COMPLEMENT,
+  BF_YO_OP_NEG,
   BF_YO_OP_NOT,
   BK_BEGIN,
   BK_BORROW_MUT,
@@ -89,7 +91,7 @@
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
-{ is_bool_type, is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, is_unit_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, is_unit_type, unique_box_payload_type } :: import("../../types/guards.yo");
 {
   closure_fn_trait_of,
   dyn_dispatch_receiver_type,
@@ -108,9 +110,12 @@
 // The one list of the builtins codegen emits inline: what makes a wrapper.
 { is_builtin_yo_inline_function } :: import("../../codegen/constants.yo");
 { specialized_base_of } :: import("../builtins/contracts.yo");
+{ bound_member_sig, get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
+{ impl_member_trait } :: import("../values/impl.yo");
 { Callee, ClosureTrait, DropWhy, FnRefId, Label, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed } :: import("../../yir/body.yo");
+{ open_variables } :: import("../loans/relate.yo");
 { place_type, sig_is_variadic, sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
@@ -699,13 +704,61 @@ _in_scope :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(found.is_
     .None => .None
   )
 );
+/// The type variables the slots of the function type `sig` name. Two walks
+/// find them: `get_all_some_types` reads the fields of a struct and not its
+/// type arguments, `open_variables` the arguments and not the fields, and
+/// `MemoryPool(T)` has no field of type `T`.
+_variables_of :: (fn(sig : &TypeValue, ensures(vars.is_empty() || is_function_type(sig))) -> (vars : ArrayList(TypeValue)))({
+  if(!is_function_type(sig), {
+    return(ArrayList(TypeValue).new());
+  });
+  mut(vars) := get_all_some_types(sig);
+  mut(slots) := sig_params(sig);
+  slots.push(fn_result_slot(sig));
+  (mut(s) : usize) = usize(0);
+  while(s < slots.len(), s = (s + usize(1)), {
+    // A type `relate` cannot read has no more variables here; its own pass
+    // says so.
+    match(
+      open_variables(&slots(s)),
+      .Ok(open) => {
+        (mut(v) : usize) = usize(0);
+        while(v < open.len(), v = (v + usize(1)), {
+          vars.push(Rc.clone(&open(v)));
+        });
+      },
+      .Err(_) => ()
+    );
+  });
+  vars
+});
+/// Whether a slot of the function type `sig` spells the type variable `name`,
+/// a struct or an enum being read through its type arguments.
+_is_spelled :: (fn(sig : &TypeValue, name : &String, ensures(!spelled || is_function_type(sig))) -> (spelled : bool))({
+  if(!is_function_type(sig), {
+    return(false);
+  });
+  mut(slots) := sig_params(sig);
+  slots.push(fn_result_slot(sig));
+  (mut(s) : usize) = usize(0);
+  while(s < slots.len(), s = (s + usize(1)), {
+    open := match(open_variables(&slots(s)), .Ok(vs) => vs, .Err(_) => return(true));
+    (mut(v) : usize) = usize(0);
+    while(v < open.len(), v = (v + usize(1)), {
+      if(match(&open(v), Rc(.SomeT({ name : n })) => (n.* == name.*), _ => false), {
+        return(true);
+      });
+    });
+  });
+  false
+});
 /// The binders of a definition that `def_sig` names, in the order of
 /// `FnRef.type_args`: the ones of the impl it is in, which are type
 /// variables of the signature and no `forall` label of it, then its own.
 _binders_of :: (fn(def_sig : &TypeValue, ensures((names.len() == usize(0)) || is_function_type(def_sig))) -> (names : ArrayList(String)))({
   mut(names) := ArrayList(String).new();
   own := match(def_sig, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => return(names));
-  somes := get_all_some_types(def_sig);
+  somes := _variables_of(def_sig);
   (mut(i) : usize) = usize(0);
   while(i < somes.len(), i = (i + usize(1)), {
     match(
@@ -733,8 +786,8 @@ _has_label :: (fn(labels : &SharedList(String), name : &String, ensures(!has || 
   false
 });
 /// The type variable `name` of `sig`, if it has one.
-_open_type :: (fn(sig : &TypeValue, name : &String, ensures(ty.is_none() || (get_all_some_types(sig).len() > usize(0)))) -> (ty : Option(TypeValue)))({
-  somes := get_all_some_types(sig);
+_open_type :: (fn(sig : &TypeValue, name : &String, ensures(ty.is_none() || is_function_type(sig))) -> (ty : Option(TypeValue)))({
+  somes := _variables_of(sig);
   (mut(i) : usize) = usize(0);
   while(i < somes.len(), i = (i + usize(1)), {
     if(match(&somes(i), Rc(.SomeT({ name : n })) => (n.* == name.*), _ => false), {
@@ -789,8 +842,8 @@ _is_comptime_label :: (fn(labels : &SharedList(String), flags : &ArrayList(bool)
 });
 /// Whether `name` is an associated type of a trait that bounds a type
 /// variable of `sig`, and no binder of its own.
-_is_associated :: (fn(sig : &TypeValue, name : &String, ensures(!found || (get_all_some_types(sig).len() > usize(0)))) -> (found : bool))({
-  somes := get_all_some_types(sig);
+_is_associated :: (fn(sig : &TypeValue, name : &String, ensures(!found || is_function_type(sig))) -> (found : bool))({
+  somes := _variables_of(sig);
   (mut(i) : usize) = usize(0);
   while(i < somes.len(), i = (i + usize(1)), {
     bounds := match(&somes(i), Rc(.SomeT({ bounds : b })) => b.required(), _ => ArrayList(TypeValue).new());
@@ -1015,6 +1068,30 @@ _alias_of :: (fn(value : &EvalValue, ensures(alias.is_none() || is_func_val(valu
   });
   cond((next == data.*.params.len()) => .Some(call), true => .None)
 });
+/// The builtin that the prefix operator `op` runs on an operand of type
+/// `operand`: the operand's own method under the name the prelude's wrapper
+/// calls (`self.(!)()`, `self.(~)()`, `self.neg()`), when it only wraps that
+/// builtin. Codegen's test is the same (`_operand_type_runs_builtin`). A user
+/// type's method is no such wrapper, and a primitive type has one of each (a
+/// second impl is E0612).
+_prefix_builtin :: (fn(op : &String, operand : &TypeValue, ensures(match(&builtin, .Some(h) => is_builtin_yo_inline_function(h), .None => true))) -> (builtin : Option(String)))({
+  (member, head) := cond(
+    (op.* == "!") => (op.clone(), String.from(BF_YO_OP_NOT)),
+    (op.* == "~") => (op.clone(), String.from(BF_YO_OP_BIT_COMPLEMENT)),
+    (op.* == "-") => (String.from("neg"), String.from(BF_YO_OP_NEG)),
+    true => return(.None)
+  );
+  entries := get_type_trait_methods_by_name(&type_id_or_empty(operand), &member);
+  (mut(i) : usize) = usize(0);
+  while(i < entries.len(), i = (i + usize(1)), {
+    match(
+      entries(i).value.as_ref(),
+      .Some(method) => match(_alias_of(method), .Some(call) => if(head_of(&call) == head, return(.Some(head))), .None => ()),
+      .None => ()
+    );
+  });
+  .None
+});
 /// The call `node` of a function that only wraps the builtin `head`, whose
 /// `head_args` arguments its body writes: the operands as the wrapper takes
 /// them, then what `builtins` makes of them (`apply_builtin`). `slots` are
@@ -1096,10 +1173,184 @@ _lower_array_index :: (
     true => .Ok(Lowered.At(place : element))
   )
 });
+/// A callee's signature as its caller may rely on it, over the run-time
+/// parameters, with the types its binders are bound to at the call.
+_Written :: struct(sig : TypeValue, type_args : ArrayList(TypeArg));
+/// The type of the member `label` of the trait `of`, as the trait writes it.
+_trait_member :: (fn(of : &TypeValue, label : &String, ensures(match(&ty, .Some(t) => is_function_type(t), .None => true))) -> (ty : Option(TypeValue)))({
+  body := match(of, Rc(.TraitT({ body : b })) => b.clone(), _ => return(.None));
+  labels := body.field_labels();
+  types := body.field_types();
+  (mut(i) : usize) = usize(0);
+  while((i < labels.len()) && (i < types.len()), i = (i + usize(1)), {
+    if((labels(i) == label.*) && is_function_type(&types(i)), {
+      ty := trait_member_type_under_bindings(of, &types(i));
+      return(if(is_function_type(&ty), Option(TypeValue).Some(ty), Option(TypeValue).None));
+    });
+  });
+  .None
+});
+/// Whether a binder of `sig`'s own (`own`) has the name of another variable of
+/// it: a trait's member may name a parameter of its own as the caller names
+/// one of its own, and a bound puts both in one signature.
+_own_binder_is_shadowed :: (fn(sig : &TypeValue, own : &SharedList(String), ensures(!clash || (own.len() > usize(0)))) -> (clash : bool))({
+  if(own.len() == usize(0), {
+    return(false);
+  });
+  vars := _variables_of(sig);
+  (mut(i) : usize) = usize(0);
+  while(i < vars.len(), i = (i + usize(1)), {
+    (mut(k) : usize) = usize(0);
+    while(k < i, k = (k + usize(1)), {
+      clash := match(
+        &vars(i),
+        Rc(.SomeT({ id : a, name : an })) => match(&vars(k), Rc(.SomeT({ id : b, name : bn })) => ((an.* == bn.*) && (a.* != b.*) && _has_label(own, an)), _ => false),
+        _ => false
+      );
+      if(clash, {
+        return(true);
+      });
+    });
+  });
+  false
+});
+/// Whether each origin `written` spells is a parameter of its own or has an
+/// entry.
+_origins_are_bound :: (fn(written : &TypeValue, labels : &SharedList(String), entries : &ArrayList(TypeArg), ensures(all || is_function_type(written))) -> (all : bool))({
+  own := match(written, Rc(.Func({ meta : m })) => match(&m.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels()), _ => return(true));
+  mut(slots) := sig_params(written);
+  slots.push(fn_result_slot(written));
+  (mut(s) : usize) = usize(0);
+  while(s < slots.len(), s = (s + usize(1)), {
+    names := spelled_origin_names(&slots(s));
+    (mut(n) : usize) = usize(0);
+    while(n < names.len(), n = (n + usize(1)), {
+      (mut(known) : bool) = (_has_label(&own, &names(n)) || _has_label(labels, &names(n)));
+      (mut(k) : usize) = usize(0);
+      while((k < entries.len()) && !known, k = (k + usize(1)), {
+        known = (entries(k).name == names(n));
+      });
+      if(!known, {
+        return(false);
+      });
+    });
+  });
+  true
+});
+/// Whether the slot `inst` of an impl's member is a reference where the
+/// trait's slot `written` is one, and none where the trait writes `Self`.
+_is_taken_as :: (fn(written : &TypeValue, inst : &TypeValue, ensures(!same || !t_slot_is_borrow(written) || t_slot_is_borrow(inst))) -> (same : bool))(
+  cond(
+    t_slot_is_borrow(written) => (t_slot_is_borrow(inst) && (t_slot_is_mut_ref(written) == t_slot_is_mut_ref(inst))),
+    match(&step_base(written), Rc(.SomeT({ name : n })) => (n.* == "Self"), _ => false) => !t_slot_is_borrow(inst),
+    true => true
+  )
+);
+/// The signature the caller at `node` reads the method `value` by, when the
+/// method is a trait's: the member as the bound writes it where the receiver
+/// is typed by a type parameter (`v.nxt()` with `where(S <: Src(T))` is `->
+/// Option(T)`), and as the trait writes it otherwise (`Clone.clone` is `->
+/// Self`, whatever the impl spells). An impl's own signature says less: its
+/// elided result holds all that its parameters hold. `sig` is the call's
+/// instantiated signature and `label` the member's name.
+///
+/// `.None` keeps the impl's signature: the method is no trait's, the impl
+/// takes a parameter another way than the trait writes it, or a name the
+/// member uses has no binding here.
+_trait_signature :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    value : &EvalValue,
+    def : &String,
+    sig : &TypeValue,
+    label : &String,
+    ensures(match(&found, .Some(w) => is_function_type(&w.sig), .None => true))
+  ) -> (found : Option(_Written))
+)({
+  callee := match(node, Rc(.FnCall(_, func, _, _, _)) => ast_rewritten_node(func), Rc(.Atom(_, _)) => return(.None));
+  at_bound := match(
+    &callee,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => cond(
+      _member_of(&callee).is_some() => bound_member_sig(&ast_expr_token(&parts(usize(1)))),
+      true => Option(TypeValue).None
+    ),
+    Rc(.Atom(_, _)) => Option(TypeValue).None
+  );
+  through_bound := at_bound.is_some();
+  written := match(at_bound, .Some(t) => t, .None => match(impl_member_trait(def), .Some(of) => match(_trait_member(&of, label), .Some(t) => t, .None => return(.None)), .None => return(.None)));
+  flags := get_func_param_comptime(def);
+  // A compile-time parameter is bound by what the call writes for the
+  // impl's own: the impl's signature is read.
+  own := match(&written, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
+  if(flags.contains(&true) || _own_binder_is_shadowed(&written, &own), {
+    return(.None);
+  });
+  slots := sig_params(&written);
+  insts := sig_params(sig);
+  if((slots.len() != insts.len()) || (slots.len() == usize(0)), {
+    return(.None);
+  });
+  // `Self` is what the receiver's slot holds. A member with no receiver
+  // says it nowhere.
+  if(match(&step_base(&t_slot_pointee(&slots(usize(0)))), Rc(.SomeT({ name : n })) => (n.* != "Self"), _ => true), {
+    return(.None);
+  });
+  // An impl on a `Copy` type may take by value what the trait writes `&Self`:
+  // its own signature is what the operands meet.
+  (mut(p) : usize) = usize(0);
+  while(p < slots.len(), p = (p + usize(1)), {
+    if(!_is_taken_as(&slots(p), &insts(p)), {
+      return(.None);
+    });
+  });
+  self_ty := step_base(&t_slot_pointee(&insts(usize(0))));
+  labels := match(&written, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
+  impl_own := match(&get_func_type(def), Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
+  scope := if(through_bound, Option(EvalValue).None, Option(EvalValue).Some(Rc.clone(value)));
+  mut(entries) := ArrayList(TypeArg).new();
+  _push_impl_origins(lx, node, &scope, &written, &labels, &mut entries);
+  if(!_origins_are_bound(&written, &labels, &entries), {
+    return(.None);
+  });
+  binders := _binders_of(&written);
+  (mut(i) : usize) = usize(0);
+  while(i < binders.len(), i = (i + usize(1)), {
+    name := binders(i).clone();
+    // The member's own binders are the impl member's, one for one.
+    (mut(mine) : Option(usize)) = Option(usize).None;
+    (mut(k) : usize) = usize(0);
+    while(k < own.len(), k = (k + usize(1)), {
+      if(match(own.get(k), .Some(l) => (l == name), .None => false), {
+        mine = Option(usize).Some(k);
+      });
+    });
+    bound := match(
+      mine,
+      .Some(at) => match(impl_own.get(at), .Some(theirs) => _captured(value, &theirs), .None => Option(EvalValue).None),
+      .None => match(&scope, .Some(v) => _captured(v, &name), .None => _in_scope(lx, node, &name))
+    );
+    known := cond(
+      (name == "Self") => Option(TypeValue).Some(Rc.clone(self_ty)),
+      true => match(&bound, .Some(Rc(.TypeVal(t))) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None)
+    );
+    match(
+      known,
+      .Some(ty) => entries.push(TypeArg(name : name, ty : ty)),
+      // A variable that only a struct's fields have is its declaration's.
+      .None => if(_is_spelled(&written, &name), {
+        return(.None);
+      })
+    );
+  });
+  .Some(_Written(sig : written, type_args : entries))
+});
 /// Enter the function `value`, used at `node` with the instantiated
 /// signature `sig`, in the body's table: its definition and the
 /// definition's signature, what its binders are bound to, its instance.
-/// `declared` is its own type, for a definition that registered none.
+/// `declared` is its own type, for a definition that registered none. A
+/// method of a trait is entered with the trait's signature
+/// (`_trait_signature`); `def` stays the impl's.
 _enter_function :: (
   fn(
     lx : &mut Lower,
@@ -1114,6 +1365,11 @@ _enter_function :: (
   fid := _func_id_of(value);
   base := specialized_base_of(&fid);
   def := match(&base, .Some(b) => b.clone(), .None => fid.clone());
+  match(
+    _trait_signature(lx, node, value, &def, sig, &name),
+    .Some(w) => return(.Ok(lx.b.add_fn(name, def, &w.sig, sig, &w.type_args, Option(String).Some(fid)))),
+    .None => ()
+  );
   def_registered := get_func_type(&def);
   def_ty := if(is_function_type(&def_registered), def_registered, Rc.clone(declared));
   def_flags := get_func_param_comptime(&def);
@@ -1200,7 +1456,7 @@ _call_function :: (
     true => match(recorded, .Some(t) => t, .None => return(.Err(lx.fault("call-sig", `the callee has no recorded function type`, node))))
   );
   run_time := _over_unsized_binders(value, &_runtime_sig(&declared, &get_func_param_comptime(&fid)));
-  is_own := match(lx.spec.instance_fn.as_ref(), .Some(id) => (id.* == fid), .None => match(lx.spec.func_value.as_ref(), .Some(own) => (_func_id_of(own) == fid), .None => false));
+  is_own := match(lx.spec.instance_fn.as_ref(), .Some(id) => (id.* == fid), .None => false);
   sig := try(_sig_at(lx, node, &_with_body_result(lx, node, value, is_own, &run_time), args));
   match(
     _alias_of(value),
@@ -1234,12 +1490,11 @@ _call_self :: (
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({
-  own := match(lx.spec.func_value.clone(), .Some(value) => _func_id_of(&value), .None => String.new());
-  if((own.len() == usize(0)) || is_closure_fn(&own), {
+  instance := match(lx.spec.instance_fn.clone(), .Some(id) => id, .None => String.new());
+  if(instance.is_empty() || is_closure_fn(&instance), {
     return(.Err(lx.unlowered_as(node, "recur of a literal")));
   });
-  def := match(specialized_base_of(&own), .Some(base) => base, .None => own.clone());
-  instance := match(lx.spec.instance_fn.clone(), .Some(id) => id, .None => own.clone());
+  def := match(specialized_base_of(&instance), .Some(base) => base, .None => instance.clone());
   registered := get_func_type(&def);
   def_ty := cond(
     is_function_type(&registered) => registered,
@@ -1458,6 +1713,41 @@ _closure_sig_of :: (fn(lx : &Lower, callee : &AstExpr, ty : &TypeValue, ensures(
     .None => .Some(declared)
   )
 });
+/// The closure trait `sig` as the definition of the body writes it: the slot
+/// of the parameter that `at` is (or that `at` is reached through, for a `&`
+/// slot), and `sig` itself for any other closure. An instance's own slot has
+/// the types of the call that made it and no longer says that a result is at
+/// a parameter's `T`.
+_definition_closure_sig :: (fn(lx : &Lower, at : PlaceId, sig : &TypeValue, requires(usize(at) < lx.b.body.places.len()), ensures(sig_params(&written).len() == sig_params(sig).len())) -> (written : TypeValue))({
+  place := lx.b.body.places(usize(at));
+  local := lx.b.body.locals(usize(place.local)).clone();
+  if((local.kind != LocalKind.Param) || (place.step_count > u32(1)), {
+    return(Rc.clone(sig.*));
+  });
+  (labels, slots) := match(
+    &lx.spec.def_fn_ty,
+    .Some(definition) => match(definition, Rc(.Func({ meta : m })) => (Rc.clone(m.*.*.param_labels), fn_param_slots(definition)), _ => return(Rc.clone(sig.*))),
+    .None => return(Rc.clone(sig.*))
+  );
+  (mut(i) : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    if(match(&local.name, .Some(name) => match(labels.get(i), .Some(l) => (l == name.*), .None => false), .None => false), {
+      declared := match(slots.get(i), .Some(slot) => closure_fn_trait_of(&step_base(&t_slot_pointee(&step_base(&slot)))), .None => Option(TypeValue).None);
+      base := match(sig, Rc(.FnTraitT({ base_name : n })) => n.clone(), _ => return(Rc.clone(sig.*)));
+      match(
+        &declared,
+        .Some(Rc(.FnTraitT({ call_param_labels : names, call_param_types : params, call_result : result }))) => {
+          written := Rc.new(TypeValueNode.FnTraitT(base, Rc.clone(names), Rc.clone(params), Rc.clone(result), no_labels(), no_types()));
+          if(sig_params(&written).len() == sig_params(sig).len(), {
+            return(written);
+          });
+        },
+        _ => ()
+      );
+    });
+  });
+  Rc.clone(sig.*)
+});
 /// The call `node` of the closure the node `callee` names, through the trait
 /// `declared`: the receiver is lent `&` for `Fn` and `&mut` for `FnMut`, and
 /// moved for `FnOnce`. An `FnOnce` the evaluator releases after the call
@@ -1499,12 +1789,13 @@ _call_closure :: (
   mut(lends) := _no_lends();
   released := _is_released(lx, node);
   moved := ((name == "FnOnce") && !released);
-  (trait_, recv) := cond(
+  (trait_, recv, written) := cond(
     // The call consumes the closure even where its type is `Copy` (one that
     // captures nothing): the evaluator marks it moved, and so does the row.
     moved => {
       taken := try(lower_operand_before(lx, callee, args, usize(0)));
-      (ClosureTrait.FnOnce, match(taken, .Copy(place) => Operand.Move(place : place), other => other))
+      written := match(&taken, .Copy(place) => _definition_closure_sig(lx, place.*, &sig.ty), .Move(place) => _definition_closure_sig(lx, place.*, &sig.ty), _ => Rc.clone(sig.ty));
+      (ClosureTrait.FnOnce, match(taken, .Copy(place) => Operand.Move(place : place), other => other), written)
     },
     true => {
       is_mut := (name != "Fn");
@@ -1513,12 +1804,13 @@ _call_closure :: (
       if(t_slot_is_borrow(&ty), {
         place = lx.b.project(place, Step.DerefRef(is_mut : t_slot_is_mut_ref(&ty)));
       });
+      written := _definition_closure_sig(lx, place, &sig.ty);
       operand := try(_lend(lx, place, is_mut, callee, &mut lends));
-      (if(is_mut, ClosureTrait.FnMut, ClosureTrait.Fn), operand)
+      (if(is_mut, ClosureTrait.FnMut, ClosureTrait.Fn), operand, written)
     }
   );
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
-  got := try(_emit_call(lx, node, Callee.Closure(trait_ : trait_, recv : recv, sig : Rc.clone(sig.ty)), &operands, &sig.result, &lends, want));
+  got := try(_emit_call(lx, node, Callee.Closure(trait_ : trait_, recv : recv, sig : Rc.clone(sig.ty), def_sig : written), &operands, &sig.result, &lends, want));
   try(_release_callee(lx, node));
   .Ok(got)
 });
@@ -1632,17 +1924,21 @@ lower_call :: (
     match(written.get(usize(0)).cloned(), .Some(at) => nodes.push(at), .None => return(.Err(lx.fault("shape", `an index has no argument`, node))));
     return(_lower_array_index(lx, node, &nodes, &t_reference(&step_base(&info.ty()), false), want));
   });
-  // `!b` on a `bool` in a specialized body may be recorded with no arguments
-  // and with the operator's compile-time twin. `bool` has one `!`, the
-  // builtin's (a second impl is E0612), and codegen lowers it by the
-  // operand's type too (`_operand_type_runs_builtin`).
-  if(info.runtime_arg_exprs_in_order().is_none() && ast_expr_is_fn_call_of(node, "!", Option(usize).Some(usize(1))), {
+  // `!`, `~` and `-` on a primitive operand run the builtin: the evaluator
+  // records the prelude's wrapper for them (`not`, `bit_not`, `neg`), or, in
+  // a specialized body, no arguments and the operator's compile-time twin.
+  one := Option(usize).Some(usize(1));
+  if(ast_expr_is_fn_call_of(node, "!", one) || ast_expr_is_fn_call_of(node, "~", one) || ast_expr_is_fn_call_of(node, "-", one), {
     operand_ty := step_base(&try(lx.type_of(&written(usize(0)))));
-    if(is_bool_type(&operand_ty), {
-      mut(slots) := ArrayList(TypeValue).new();
-      slots.push(operand_ty);
-      return(_lower_alias(lx, node, &String.from(BF_YO_OP_NOT), usize(1), &slots, &written, want));
-    });
+    match(
+      _prefix_builtin(&head_of(node), &operand_ty),
+      .Some(builtin) => {
+        mut(slots) := ArrayList(TypeValue).new();
+        slots.push(operand_ty);
+        return(_lower_alias(lx, node, &builtin, usize(1), &slots, &written, want));
+      },
+      .None => ()
+    );
   });
   // An operator in a specialized body may have no recorded arguments: they
   // are the written ones, as codegen takes them (`_generate_inline_call`).

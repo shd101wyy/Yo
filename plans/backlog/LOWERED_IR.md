@@ -235,7 +235,8 @@ Per body. Every id is a dense index of its body, as B1 has it.
 | `phase` | `built`, `checked`, `emit` |
 | `closed` | no type of a local names a type variable |
 | `complete` | no `opaque` rvalue (§5.3) is left |
-| `signature` | the parameter locals in order, the result local, the capture record's local when the body is a literal's, the named origins and what is `known` between them. What a local is to its body (a parameter, the result, the capture record, a global, or a local whose storage the body owns) is read from here, also after the frames pass has made the local a `frame` one |
+| `signature` | the parameter locals in order, the result local, the capture record's local when the body is a literal's, the named origins and what is `known` between them. What a local is to its body (a parameter, the result, the capture record, a global, or a local whose storage the body owns) is read from here, also after the frames pass has made the local a `frame` one. Further the written clauses (`clauses`: kind, index among its owner's clauses, token, whether it runs, the loop's region for a loop's clause) and `assumed` (PROOF_KERNEL §11.4, Y4). Two kinds are not clauses the program wrote as such and are rows for one reason, that a body uses them without checking them: `refinement`, the promise of a refined parameter (`about` names the parameter's local), and `lemma`, the fact of a lemma the body cites with `ghost(lem(…))`. With a `requires` that cannot run they are all a body assumes, so a reader answers "refuted" only for a body in which it used every such row (ruling of 2026-12-25). Rows that are missing say nothing: `clauses_recorded` is set by the builder once every clause, refined parameter and cited lemma of the body has its row, and the dump prints `clauses not recorded` for a body that does not say so (a body with a loop unrolled at compile time that wrote an `invariant`) |
+| `loops` | one row for a `loop` region whose loop is named: the region, the loop's node and token (Y5). Its `invariant` and `decreases` clauses are the signature's clauses whose region it is |
 | `locals`, `places`, `stmts`, `regions` | the tables below |
 | `rejections` | what the checker rejected in this body under the knob. A body with one is never emitted |
 
@@ -475,12 +476,25 @@ The layout, top to bottom (`src/lir/dump.yo`):
 - `params`, `result` and `captures`: the signature's locals; `captures _N owned` when the body owns its capture
   record (an `FnOnce` literal's body; every other literal's body is lent the record of the closure it is called on);
 - `named`: the signature's origins, each with its kind; `known`: what the signature grants between them;
-  `rejected <code> <position>` for each rejection the evaluator recorded;
+  `assumed` for an `assumed()` function; `clause c1  ensures 1  runs  <position>` for each written clause, with
+  `cannot-run` for one nothing runs and `loop r3` before the position for a loop's; `loop r3  <position>` for each
+  named loop; `rejected <code> <position>` for each rejection the evaluator recorded;
 - one line a local: its id, kind, name, type, the region that owns its storage and where it is declared, then
   one row for each reference position of its type that the signature names (`position 0 = 'xs`) or bounds
   (`position 0 bound <places>`);
 - the regions, nested: `r1 arm s4..s6` is the range of its statements, both ends included (`(empty)` for none),
-  and under it one line a statement: its id, its text, its reason in brackets when it has one, its position.
+  and under it one line a statement: its id, its text, its reason in brackets when it has one, its position. A
+  contract's check that names its clause prints it after the kind: `check(ensures c1, copy _8, "…")`.
+
+Three names are the same in every process (`src/yir/dump.yo`; PROOF_KERNEL §11.4, Y1 and Y4). `function_id` is
+`<position of the body>:<name>`, then `[<instance>]` for an instance. `clause_name` is `<kind>#<index>` for a
+clause of the signature and `<kind>#<index>@<the loop's position>` for a loop's. `check_ids` gives each `check`
+`<function_id>/<clause_name>` when it names its clause and `<function_id>/<kind>@<position>` otherwise (a guard,
+or a contract's check no clause was recorded for), with `.1`, `.2` for a second and a third check of one clause or
+of one kind at one position, in statement order. `body_hash` is the SHA-256 of the dump (Y6): the dump prints no
+node id and no function id, so the hash is the same in two processes. A position spells its module relative to
+the working directory, as diagnostics do, so two machines agree on the modules under it; a module outside it (an
+installed std) carries its absolute path, and a name for it that is the same on every machine is not designed.
 
 A path prints as `.f0` (a field), `.v1.0` (a payload), `[_7]`, `.*` and `.*mut` (`deref-ref`), `.*box`, `.*rc` and
 `.*arc` (`deref-own`), `.*raw`. A target no statement answers to (a label that was never bound) prints as `s?`.
@@ -497,10 +511,10 @@ fails is not emitted.
 
 | Rule | Invariant | From |
 | --- | --- | --- |
-| V1 | Every id is in range. Regions are nested or disjoint, each child inside its parent, and the `body` region covers every statement | L1 |
+| V1 | Every id is in range. Regions are nested or disjoint, each child inside its parent, and the `body` region covers every statement. A loop row names a `loop` region, one row a region; a clause is the signature's or a named loop's, its index is its place among its owner's clauses, and a `decreases`, a `refinement` and a `lemma` do not run; a `refinement` is the function's and is about a parameter local, a `lemma` is the function's, and no other kind is about a local | L1 |
 | V2 | Every `branch` and `jump` target is one of the three kinds of §5.4. Every path ends in `return` or `diverge` | L1 |
 | V3 | Each step of a path fits the type it is applied to: `field(i)` exists, `payload` names a variant of an enum, `deref-ref(&mut)` goes through a `&mut`, `deref-own` through that handle, `index` over an array or slice with an integer local. B1's place-type check is this rule, compared with the node's `ExprInfo.ty` while the tree exists | L1 |
-| V4 | Each statement is typed: the rvalue's type is the place's (origins aside: they are the pass's subject); `ref(m, p)` is a reference of mode `m` to `p`'s type; an aggregate has one operand per field, each of its type; a call's operands have the instantiated parameter types and its result the result type; a `branch` operand is a `bool` or a discriminant; a `check` operand is a `bool`; a `drop` place has drop glue | L1 |
+| V4 | Each statement is typed: the rvalue's type is the place's (origins aside: they are the pass's subject; a refinement is what it refines, also behind a reference); `ref(m, p)` is a reference of mode `m` to `p`'s type; an aggregate has one operand per field, each of its type; a call's operands have the instantiated parameter types and its result the result type, and a closure call's slot as the definition writes it (`def_sig`) has the parameters of the instantiated one; a `branch` operand is a `bool` or a discriminant; a `check` operand is a `bool`, and the clause it names is one of its kind that runs; a `drop` place has drop glue | L1 |
 | V5 | Every statement has a token, and a synthesized one its reason | L1 |
 | V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge`. A parameter, the result, the capture record and a global are initialized on entry (the result: assigned before `return`) and have no `storage_dead` (as built, 2026-12-23) | L1 |
 | V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type, and never where the statement's form takes the operand whatever its type: the receiver of `closure(FnOnce, …)` (decision 37), the value `runtime(future-start)` starts, the future `suspend(await)` polls. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
