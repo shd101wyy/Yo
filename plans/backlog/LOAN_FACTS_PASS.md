@@ -196,7 +196,8 @@ dropped type (O3, "Drops that use no root"): only then does the drop read what t
 **From a type to its origin positions** (`relate.yo`). `positions(T)` lists the origin positions of `T` in one fixed
 order, by one `match` over the type constructors with no `_` arm: a reference has its own position and then its
 pointee's; a struct, enum, tuple, array, `Box`, cell and container have their arguments' and fields' (corrected
-2026-12-24: a struct's or an enum's are its arguments' and one for what it holds and names nowhere, and a field's
+2026-12-24: a struct's or an enum's are its arguments', then one for each thing it holds and names nowhere, an
+elided `&` of a field or what a closure in a field holds, since O2 gives each its own origin; a field's
 positions *are* some of these, so the type of a place is read with `part`, which says which); a type
 variable and `Self` have the positions of what they are bound to, and in a signature they are opaque (one set of
 positions for all occurrences of the variable); a literal's capture record has its captures' positions; a value
@@ -382,6 +383,16 @@ once, by `relate`. There is no table of "what a payload holds".
   be that `&x`; without `known(T's position ⊆ R)` the body is E0923, and without the flow at the call `x` could be
   written while the result lives, which the checker refuses today (E0911) and Rust does too (a well-formed `&'a T`
   gives `T: 'a`). Both halves are rows: `tests/origins/unsound/elided-result-of-a-type-variable.yo` and `-pos.yo`.
+- **A result under a reference (added 2026-12-24).** An elided position of the result that is invariant and stands
+  below a reference is not `R`. In `slot :: (fn(p : &mut Option(&i32)) -> &mut Option(&i32))(p)` it types a place of
+  the caller's, and `put(slot(&mut s), &y)` stores into `s`. It is one origin of its own, with `known` both ways
+  between it and each invariant position of the parameters, so what is stored through the result reaches the
+  argument. When the parameters have no such position it is `R`.
+- **A type variable that only the result has (added 2026-12-24)**: `C` of `collect`, `R` of a `Fn() -> R`. Each of its
+  positions holds what every parameter's do: `known(N ⊆ C's position)` in the body, a flow at the call. As first
+  written it got a fresh variable and nothing else, and `s.split_whitespace().collect(ArrayList(&str))` held no loan
+  of `s`. `result_unions` (`relate.yo`) is the one answer to both rows, for the body and for the call. A closure's
+  capture record counts as one parameter.
 - **At a call.** The signature read is the **definition's** (`original_func_value`), never a specialization's
   slots (class S). Each declared origin parameter, each elided position and each position of a type argument gets
   one fresh variable for the call; every operand's type is related to its instantiated parameter type and the
@@ -593,7 +604,11 @@ mode from its holder. **Expressed by choice 3, with no rule of its own.**
 
 An origin under a cell is invariant (K1): `relate` emits an equality, so a holder lent `&` to a callee that may
 store through the cell is in one class with the callee's instantiated position, and what the other operands carry
-reaches the holder at the `call` step. That is `lend_through`'s write-back.
+reaches the holder at the `call` step. That is `lend_through`'s write-back. Where the signature elides both, nothing
+relates the operand to the cell (`set :: (fn(self : &Uc, v : Option(&i32)) -> unit)` with an `UnsafeCell` in `Uc`), and
+the store is in unsafe code, which no body shows. So a call adds the flows (2026-12-24): through a `&` to a type with an
+`UnsafeCell` in it, each position of another parameter flows into each invariant position of the pointee that has its
+type (`_cell_stores`, `derive.yo`; `_slot_may_store_through` is the checker's).
 
 ### 6.3 The capture rules
 
@@ -632,7 +647,10 @@ scanned, and a pattern binding, a destructured name and an operator's result are
 
 - Origins in types and signatures: O1 well-formedness, O2 elision, whether an impl member's origins fit its trait
   member's (O7-c, [`VERDICTS-131`](../verdicts/VERDICTS-131-what-an-impl-member-may-return.md)). The pass checks a
-  body against the named origins it is handed. A wrong signature is not found by it (§7, rows 2 and 13).
+  body against the named origins it is handed. A wrong signature is not found by it (§7, rows 2 and 13). A function
+  value at a slot of a function type is the same question, one signature against another (`fn-value-static-param-at-slot`,
+  `-static-result-at-slot`, `-related-params-at-slot` in `tests/origins/unsound/`): the evaluator compares them, and the
+  operand's type in the body is the slot's (added 2026-12-24).
 - `Escapable`, `Send`, `Sync` (E0909); a write through a `&` borrow (E0908) or an `Rc` (E0919); the `mut` markers
   (E0917); a `mut(G)` lent to a call (E0916); moves (E0901, E0907); the reference read rule (E0926). **The codes
   the pass owns are E0910, E0911, E0912, E0923 and E0942**, and no other.
