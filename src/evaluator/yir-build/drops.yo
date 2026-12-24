@@ -32,7 +32,8 @@
 } :: import("../../expr-info.yo");
 { Variable } :: import("../../env.yo");
 { is_unit_type, is_never_type } :: import("../../types/guards.yo");
-{ type_needs_drop, type_reaches_user_drop } :: import("../../types/utils.yo");
+{ type_reaches_user_drop } :: import("../../types/utils.yo");
+{ has_drop_glue } :: import("../../yir/place-type.yo");
 { LocalId, PlaceId, Label, LocalKind, Operand, DropWhy, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
 { Lower, Lowered, Stop, Want, lower, lower_into, lower_effect } :: import("./walk.yo");
 /// The variable a scheduled drop `__yo_drop(name)` releases: the innermost
@@ -81,7 +82,10 @@ place_drop :: (
     return(.Ok(false));
   });
   ty := Rc.clone(lx.b.body.locals(usize(l)).ty);
-  if(!type_needs_drop(&ty), {
+  // The evaluator schedules a drop for every value that is not `Copy`; the
+  // statement is for one with drop glue (`has_drop_glue`, what the emitter
+  // asks before it writes anything).
+  if(!has_drop_glue(&ty), {
     return(.Ok(false));
   });
   uses := type_reaches_user_drop(&ty, &lx.spec.std_path);
@@ -189,7 +193,7 @@ drop_own_temporaries :: (
   (mut(owing) : usize) = usize(0);
   (mut(k) : usize) = usize(0);
   while(k < owned.len(), k = (k + usize(1)), {
-    if(lx.is_init(owned(k)) && type_needs_drop(&lx.b.body.locals(usize(owned(k))).ty), {
+    if(lx.is_init(owned(k)) && has_drop_glue(&lx.b.body.locals(usize(owned(k))).ty), {
       owing = (owing + usize(1));
     });
   });
@@ -226,7 +230,7 @@ drop_own_temporaries :: (
 home_of :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Option(PlaceId), Stop))({
   match(want, .Into(dest) => return(.Ok(Option(PlaceId).Some(dest))), _ => ());
   ty := try(lx.type_of(node));
-  unused := ((want == Want.Effect) && !type_needs_drop(&ty));
+  unused := ((want == Want.Effect) && !has_drop_glue(&ty));
   if(unused || is_unit_type(&ty) || is_never_type(&ty), {
     return(.Ok(Option(PlaceId).None));
   });
