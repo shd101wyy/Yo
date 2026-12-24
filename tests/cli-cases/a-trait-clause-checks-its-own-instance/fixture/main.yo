@@ -1,0 +1,56 @@
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ args } :: import("std/env");
+Look :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    (has : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    at : (fn(self : &Self, idx : Idx, requires(self.has(&idx), "no such element")) -> i32)
+  )
+);
+Gate :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    (open : (fn(self : &Self) -> bool)) ?= (self -> true),
+    pass : (fn(self : &Self, idx : Idx, requires(self.open(), "the gate is closed")) -> i32)
+  )
+);
+Named :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    (ok : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    get : (fn(self : &Self, idx : Idx, requires((Self <: Named(Idx)).ok(self, &idx), "not ok")) -> i32)
+  )
+);
+Both :: struct(v : i32);
+impl(Both, Look(bool)(at : (fn(self : &Self, idx : bool) -> i32)(self.v)));
+impl(
+  Both,
+  Look(usize)(
+    at : (fn(self : &Self, idx : usize) -> i32)(self.v + i32(idx)),
+    has : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(3))
+  )
+);
+impl(Both, Gate(bool)(pass : (fn(self : &Self, idx : bool) -> i32)(self.v)));
+impl(Both, Gate(usize)(open : (fn(self : &Self) -> bool)(false), pass : (fn(self : &Self, idx : usize) -> i32)(self.v)));
+impl(Both, Named(bool)(get : (fn(self : &Self, idx : bool) -> i32)(self.v)));
+impl(
+  Both,
+  Named(usize)(
+    get : (fn(self : &Self, idx : usize) -> i32)(self.v + i32(idx)),
+    ok : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(3))
+  )
+);
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("ok"));
+  b := Both(v : i32(7));
+  println(b.at(true));
+  println(b.at(usize(2)));
+  println(b.pass(true));
+  println(b.get(false));
+  println(b.get(usize(1)));
+  cond(
+    (which == "written") => println(b.at(usize(3))),
+    (which == "same-signature") => println(b.pass(usize(0))),
+    (which == "named") => println(b.get(usize(3))),
+    true => ()
+  );
+});
+export(main);
