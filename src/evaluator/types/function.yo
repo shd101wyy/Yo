@@ -98,8 +98,7 @@ pragma(Pragma.AllowUnsafe);
 { AnyError } :: import("std/error");
 { reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ clause_predicates } :: import("../clause-message.yo");
-{ bind_clause_name, single1 } :: import("../builtins/contracts.yo");
+{ requires_condition, reject_literal_message } :: import("../clause-message.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { Token, TokenKind, empty_token_text, TokenData } :: import("../../token.yo");
@@ -2199,35 +2198,16 @@ _signature_has_bound :: (fn(sig : &SignatureSource, label : &String, rhs : &AstE
   });
   false
 });
-/// The edit that writes the bound `bound` (`T <: Clone`) into `sig`: inside
-/// its first `where(`, else as a new clause before its first contract clause
-/// (`requires`, `ensures`, `decreases`, `assumed`), else after its last
-/// parameter, where the clause order puts `where(...)`. `.None` when that
-/// place does not read back from the source.
+/// The edit that writes the bound `bound` (`T <: Clone`) into `sig`, as a
+/// `where(...)` clause before its first clause (`where`, `duck`, `requires`,
+/// `ensures`, `decreases`, `assumed`), else after its last parameter, where
+/// the clause order puts `where(...)`. `.None` when that place does not read
+/// back from the source.
 _bound_insertion_repair :: (fn(sig : &SignatureSource, bound : &String) -> Option(Tuple(Span, String)))({
-  (i : usize) = usize(0);
-  while(i < sig.params.len(), i = (i + usize(1)), {
-    p := sig.params(i).clone();
-    if(ast_expr_is_fn_call_of(&p, BK_WHERE, Option(usize).None), {
-      wt := ast_expr_token(&p);
-      w_input := wt.*.input.*.clone();
-      w_open := (usize(wt.*.byte_offset) + wt.*.value.*.len());
-      if((w_open >= w_input.len()) || (w_input.byte_at(w_open) != u8(40)), {
-        return(Option(Tuple(Span, String)).None);
-      });
-      return(
-        match(
-          source_span_from_anchor(&wt, w_open + usize(1), w_open + usize(1)),
-          .Some(sp) => Option(Tuple(Span, String)).Some((sp, `${bound}, `)),
-          .None => Option(Tuple(Span, String)).None
-        )
-      );
-    });
-  });
   (ci : usize) = usize(0);
   while(ci < sig.params.len(), ci = (ci + usize(1)), {
     cp := sig.params(ci).clone();
-    if(_clause_zone(&cp) >= usize(3), {
+    if(_clause_zone(&cp) >= usize(2), {
       ct := ast_expr_token(&cp);
       return(
         match(
@@ -4713,8 +4693,10 @@ evaluate_function_parameters :: (
       max_name = z_name;
     });
   });
-  // Each contract builtin may appear at most once in a signature (single-call
-  // rule: `requires(P1, P2, ...)`). Zero-argument forms are rejected.
+  // `requires` and `ensures` state one condition each and may be repeated: the
+  // repeats are a conjunction, in written order (`clause-message.yo`).
+  // `decreases` and `assumed` are written once. Zero-argument forms are
+  // rejected.
   (requires_exprs : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
   (ensures_exprs : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
   (decreases_expr : Option(AstExpr)) = Option(AstExpr).None;
@@ -4743,22 +4725,8 @@ evaluate_function_parameters :: (
           )
         );
       });
-      if(seen_requires, {
-        return(
-          .Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&c_expr),
-                  String.from("Multiple 'requires(...)' clauses in the same signature are a syntax error. Combine the predicates into one call: 'requires(P1, P2, ...)'.")
-                )
-              )
-            )
-          )
-        );
-      });
       seen_requires = true;
-      requires_exprs = c_args;
+      requires_exprs.push(try(requires_condition(&c_args)));
       continue;
     });
     if(ast_expr_is_fn_call_of(&c_expr, BF_ENSURES, Option(usize).None), {
@@ -4777,22 +4745,9 @@ evaluate_function_parameters :: (
           )
         );
       });
-      if(seen_ensures, {
-        return(
-          .Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&c_expr),
-                  String.from("Multiple 'ensures(...)' clauses in the same signature are a syntax error. Combine the predicates into one call: 'ensures(Q1, Q2, ...)'.")
-                )
-              )
-            )
-          )
-        );
-      });
       seen_ensures = true;
-      ensures_exprs = e_args;
+      try(reject_literal_message(&e_args, usize(1), &String.from(BF_ENSURES)));
+      for(&e_args, e_arg => ensures_exprs.push(e_arg.clone()));
       continue;
     });
     if(ast_expr_is_fn_call_of(&c_expr, BF_DECREASES, Option(usize).None), {
@@ -4826,6 +4781,7 @@ evaluate_function_parameters :: (
         );
       });
       seen_decreases = true;
+      try(reject_literal_message(&d_args, usize(0), &String.from(BF_DECREASES)));
       // One component is the measure itself; several are a LEXICOGRAPHIC
       // measure, stored as the decreases(...) call, whose components the
       // verifier reads back (A5 of plans/archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md).
@@ -5013,7 +4969,7 @@ evaluate_function_parameters :: (
           )
         );
       });
-      try(check_where_clause_form(&where_param));
+      try(check_where_clause_form(&where_param, false));
       (wai : usize) = usize(0);
       while(wai < where_args.len(), wai = (wai + usize(1)), {
         match(where_args.get(wai).cloned(), .Some(we) => where_clause_exprs.push(we), .None => ());
@@ -5308,17 +5264,6 @@ evaluate_function_parameters :: (
       _retry_errors := try(parse_where_clause_constraints(&one_failed, env_mut, ctx, false));
     });
   });
-  // The parameters are known now, so the messages among the clauses are too.
-  requires_exprs = try(clause_predicates(&requires_exprs, BF_REQUIRES, &_clause_env(env_mut, &params, &requires_exprs), ctx));
-  ensures_exprs = try(clause_predicates(&ensures_exprs, BF_ENSURES, &_clause_env(env_mut, &params, &ensures_exprs), ctx));
-  match(
-    &decreases_expr,
-    .Some(m) => {
-      measures := if(ast_expr_is_fn_call_of(m, BF_DECREASES, Option(usize).None), _fn_call_args(m), single1(m));
-      _ := try(clause_predicates(&measures, BF_DECREASES, &_clause_env(env_mut, &params, &measures), ctx));
-    },
-    .None => ()
-  );
   .Ok(
     FuncParamsResult(
       params,
@@ -5337,19 +5282,6 @@ evaluate_function_parameters :: (
       )
     )
   )
-});
-/// The environment the clause arguments `args` of a signature are read in: `env`
-/// with the parameters `params` bound as a clause sees them. One argument is
-/// a condition, whose type nothing asks for here: `env` itself.
-_clause_env :: (fn(env : &Environment, params : &ArrayList(FuncParam), args : &ArrayList(AstExpr), ensures((args.len() < usize(2)) || (r.frames_len() == (env.frames_len() + usize(1))))) -> (r : Environment))({
-  if(args.len() < usize(2), {
-    return(Rc.clone(env));
-  });
-  out := snapshot_env(env);
-  out.push_frame(false);
-  tok := ast_expr_token(&args(usize(0)));
-  for(params, p => bind_clause_name(&out, &p.label, &t_slot_pointee(&p.ty), &p.ty, &tok));
-  out
 });
 // Helper to get a param expr for error reporting
 param_exprs_for_error :: (fn(arg_list : &ArrayList(AstExpr), idx : usize) -> Option(AstExpr))(
