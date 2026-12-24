@@ -34,7 +34,7 @@
 { assert } :: import("std/assert");
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference, some_t_bounds_empty } :: import("../../src/types/definitions.yo");
-{ t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, generate_some_type_id } :: import("../../src/types/creators.yo");
+{ t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, t_extern_opaque, generate_some_type_id } :: import("../../src/types/creators.yo");
 { note_gen_struct, type_needs_drop, set_type_lacks_copy_fn } :: import("../../src/types/utils.yo");
 {
   Body,
@@ -54,6 +54,7 @@
   RuntimeFn,
   Rvalue,
   PrimOp,
+  CastKind,
   DropWhy,
   CheckKind,
   CheckFail,
@@ -1094,6 +1095,31 @@ test("yir validator: V4 takes C's long double as a floating-point number", {
     _print(&found);
     assert(found.len() == usize(0), "an operator over two long doubles is refused");
   });
+});
+/// `of :: (fn(a : From) -> To)(cast(kind, copy a))`.
+_cast_of :: (fn(kind : CastKind, from : &TypeValue, to : &TypeValue) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("of"), BodyKind.Function, to, &_tok(u32(1), u32(30)));
+  x := b.add_local(LocalKind.Param, from, .Some(String.from("a")), &_tok(u32(1), u32(9)));
+  b.assign(b.place_of(u32(0)), Rvalue.Cast(kind : kind, operand : Operand.Copy(place : b.place_of(x)), ty : Rc.clone(to)), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(11), &_tok(u32(3), u32(1))));
+  b.finish()
+});
+test("yir validator: V4 takes C's conversion between a scalar and an extern C type, and nothing else, as a foreign cast", {
+  pid := t_extern_opaque(&String.from("pid_t"), &String.from("pid_t"));
+  flag := t_extern_opaque(&String.from("atomic_bool"), &String.from("atomic_bool"));
+  mut(taken) := ArrayList(Body).new();
+  taken.push(_cast_of(CastKind.Foreign, &pid, &t_usize()));
+  taken.push(_cast_of(CastKind.Foreign, &t_bool(), &flag));
+  taken.push(_cast_of(CastKind.Foreign, &pid, &flag));
+  (mut(i) : usize) = usize(0);
+  while(i < taken.len(), i = (i + usize(1)), {
+    found := validate(taken.index(i), Phase.Built);
+    _print(&found);
+    assert(found.len() == usize(0), "a foreign cast with an extern C type on one side is refused");
+  });
+  assert(_only(&validate(&_cast_of(CastKind.Foreign, &t_usize(), &t_bool()), Phase.Built), "V4"), "a foreign cast between two types the body knows is not refused under V4");
+  assert(_only(&validate(&_cast_of(CastKind.Foreign, &pid, &t_unit()), Phase.Built), "V4"), "a foreign cast to a type that is no scalar is not refused under V4");
+  assert(_only(&validate(&_cast_of(CastKind.IntToInt, &pid, &t_usize()), Phase.Built), "V4"), "an extern C type is taken for an integer");
 });
 /// The `Copy` question as the evaluator answers it for one type of this
 /// file: `Pair` is plain data and is not `Copy`.

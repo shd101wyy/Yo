@@ -75,9 +75,11 @@ PositionKind :: enum(
 );
 derive(PositionKind, Copy, Clone, Eq(PositionKind));
 /// The `at`-th position of what the type variable `id` is bound to. Every
-/// occurrence of the variable in a signature has the same ones.
-VariableSlot :: struct(id : String, at : usize);
-derive(VariableSlot, Clone, Eq(VariableSlot));
+/// occurrence of the variable in a signature has the same ones. `name` is what
+/// the binder is written as, for a reader: two variables may share it.
+VariableSlot :: struct(id : String, at : usize, name : String);
+derive(VariableSlot, Clone);
+impl(VariableSlot, Eq(VariableSlot)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)((lhs.id == rhs.id) && (lhs.at == rhs.at))));
 /// One origin position of a type.
 Position :: struct(
   kind : PositionKind,
@@ -203,6 +205,9 @@ derive(_Head, Copy, Clone, Eq(_Head));
 /// A position at a node, before it has an index.
 _Own :: struct(kind : PositionKind, origin : TypeValue, invariant : bool, per_call : bool);
 derive(_Own, Clone);
+/// A type variable: what it is known by, and what it is written as.
+_Variable :: struct(id : String, name : String);
+derive(_Variable, Clone);
 /// A type as the walk sees it. `tag` is what the node is, `key` that and its
 /// children's: two types with one `key` differ at most in their origins.
 _Node :: struct(
@@ -213,7 +218,7 @@ _Node :: struct(
   own : ArrayList(_Own),
   children : ArrayList(Rc(Self)),
   /// The type variable the node stands for.
-  variable : Option(String),
+  variable : Option(_Variable),
   within : _Context,
   /// The origin of what a struct or an enum names nowhere, where a signature
   /// spells it as one argument more than the constructor has
@@ -331,15 +336,15 @@ _inner :: (
     key.push_str(")");
   });
   Rc.new(
-    _Node(head : head, tag : tag, key : key, ty : Rc.clone(ty), own : own, children : children, variable : Option(String).None, within : cx.clone(), spelled : Option(TypeValue).None)
+    _Node(head : head, tag : tag, key : key, ty : Rc.clone(ty), own : own, children : children, variable : Option(_Variable).None, within : cx.clone(), spelled : Option(TypeValue).None)
   )
 });
 _leaf :: (fn(head : _Head, tag : String, ty : &TypeValue, cx : &_Context, ensures(n.*.children.is_empty() && n.*.own.is_empty())) -> (n : Rc(_Node)))(
   _inner(head, tag, ty, ArrayList(_Own).new(), ArrayList(Rc(_Node)).new(), cx)
 );
 _plain :: (fn(t : &TypeValue, cx : &_Context, ensures(n.*.head == _Head.Plain)) -> (n : Rc(_Node)))(_leaf(_Head.Plain, type_to_string(t), t, cx));
-/// `n` as an occurrence of the type variable `id`.
-_standing_for :: (fn(n : &Rc(_Node), id : &String, ensures(v.*.variable.is_some())) -> (v : Rc(_Node)))(
+/// `n` as an occurrence of the type variable `is_`.
+_standing_for :: (fn(n : &Rc(_Node), is_ : &_Variable, ensures(v.*.variable.is_some())) -> (v : Rc(_Node)))(
   Rc.new(
     _Node(
       head : n.*.*.head,
@@ -348,7 +353,7 @@ _standing_for :: (fn(n : &Rc(_Node), id : &String, ensures(v.*.variable.is_some(
       ty : Rc.clone(n.*.*.ty),
       own : n.*.*.own.clone(),
       children : n.*.*.children.clone(),
-      variable : Option(String).Some(id.clone()),
+      variable : Option(_Variable).Some(is_.clone()),
       within : n.*.*.within.clone(),
       spelled : n.*.*.spelled.clone()
     )
@@ -522,6 +527,10 @@ _origin_variable :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeV
 /// A type variable: what it is bound to, what it is resolved to, or one
 /// position of its own. Every occurrence stands for the same ones.
 _variable_node :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeValue), cx : &_Context, ensures(match(&r, .Ok(n) => n.*.*.variable.is_some(), .Err(_) => true))) -> (r : Result(Rc(_Node), ShapeError)))({
+  is_ := _Variable(
+    id : id.clone(),
+    name : match(t, Rc(.SomeT({ name })) => name.clone(), _ => String.new())
+  );
   match(
     _bound_to(id, cx),
     .Some(b) => {
@@ -532,7 +541,7 @@ _variable_node :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeVal
       outside.in_function = false;
       outside.stale = false;
       bound := try(_node(&b, &outside));
-      return(.Ok(_standing_for(&bound, id)));
+      return(.Ok(_standing_for(&bound, &is_)));
     },
     .None => ()
   );
@@ -542,13 +551,13 @@ _variable_node :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeVal
       mut(through) := cx.clone();
       through.resolving.push(id.clone());
       resolved := try(_node(known, &through));
-      return(.Ok(_standing_for(&resolved, id)));
+      return(.Ok(_standing_for(&resolved, &is_)));
     }),
     .None => ()
   );
   own := ArrayList(_Own).new();
   own.push(_Own(kind : PositionKind.Variable, origin : t_origin_elided(), invariant : cx.invariant, per_call : false));
-  .Ok(_standing_for(&_inner(_Head.Variable, `variable:${id}`, t, own, ArrayList(Rc(_Node)).new(), cx), id))
+  .Ok(_standing_for(&_inner(_Head.Variable, `variable:${id}`, t, own, ArrayList(Rc(_Node)).new(), cx), &is_))
 });
 /// Whether a borrow is recorded for the capture `label`, and an exclusive one.
 _CaptureMode :: struct(recorded : bool, exclusive : bool);
@@ -669,7 +678,7 @@ _nominal_node :: (fn(tag : String, whole : &TypeValue, args : _Arguments, cx : &
           ty : Rc.clone(plain.*.ty),
           own : plain.*.own.clone(),
           children : plain.*.children.clone(),
-          variable : Option(String).None,
+          variable : Option(_Variable).None,
           within : plain.*.within.clone(),
           spelled : Option(TypeValue).Some(Rc.clone(o))
         )
@@ -897,12 +906,12 @@ _slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &_Frame, ensures(match(
   if(frame.of_instance, _match_arguments(frame, n, &mut out));
   match(
     &n.*.*.variable,
-    .Some(id) => {
+    .Some(is_) => {
       (j : usize) = usize(0);
       (o : usize) = usize(0);
       while(o < out.len(), o = (o + usize(1)), {
         if(!out(o).behind_pointer, {
-          out(o).variable = Option(VariableSlot).Some(VariableSlot(id : id.clone(), at : j));
+          out(o).variable = Option(VariableSlot).Some(VariableSlot(id : is_.id.clone(), at : j, name : is_.name.clone()));
           j = (j + usize(1));
         });
       });
