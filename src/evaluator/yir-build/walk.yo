@@ -141,7 +141,7 @@ _first_spot :: (fn(spots : &ArrayList(String), ensures(found.is_some() == (spots
 /// The position of the node the last `Lower.unlowered` stop names, taken:
 /// the next call answers `.None` until another stop is made. A family that
 /// builds its `Stop.Unlowered` itself leaves none.
-unlowered_at_take :: (fn(ensures(g_unlowered_n == usize(0))) -> (at : Option(String)))({
+unlowered_at_take :: (fn(ensures((g_unlowered_n == usize(0)) && match(&at, .Some(spot) => !spot.is_empty(), .None => true))) -> (at : Option(String)))({
   at := g_unlowered_at.with(_first_spot);
   g_unlowered_at.with_mut(spots => spots.clear());
   g_unlowered_n = usize(0);
@@ -1000,7 +1000,8 @@ impl(
   /// `positions(T)`:
   ///
   /// - a position inside a type variable or `Self`: the variable's own named
-  ///   origin `'T.i`, the same in every local;
+  ///   origin `'T.i`, the same in every local; where the instance binds the
+  ///   variable to a type that is `static` there, `'static`;
   /// - `static`, and every position of a module-level binding: `'static`;
   /// - one declared origin parameter `p`, the function's own or its impl's
   ///   (`_is_origin_binding`): `'p`;
@@ -1113,7 +1114,16 @@ impl(
     (mut(k) : usize) = usize(0);
     while(k < table.positions.len(), k = (k + usize(1)), {
       p := table.positions(k).clone();
-      if(!p.per_call, {
+      // What the instance binds a type variable to is `static` at this
+      // position (`A := &(str, static)`, the pointee of a `Dyn`): the
+      // position is `'static`, as it is in every local of the instance,
+      // whose types are the substituted ones.
+      static_here := (p.variable.is_some() && is_static_origin(&p.origin));
+      if(!p.per_call && static_here, {
+        o := self._named_origin(String.from("static"), OriginKind.Static);
+        self._row_named(l, k, o);
+      });
+      if(!p.per_call && !static_here, {
         (mut(own_union) : Option(ResultUnion)) = .None;
         (mut(u) : usize) = usize(0);
         while(u < unions.len(), u = (u + usize(1)), {

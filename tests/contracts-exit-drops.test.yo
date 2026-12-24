@@ -1,0 +1,599 @@
+//! A value that one branch moved is dropped once at every exit after it, in a
+//! function with a contract as in one without: the checks spliced into the
+//! body do not change what its exits drop.
+//! issues/fixed/2026-12-24-a-checked-return-in-an-earlier-arm-drops-a-moved-local-again.md
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ yield_now } :: import("std/async/waker");
+
+(mut(g_drops) : i32) = i32(0);
+D :: struct(n : i32);
+impl(
+  D,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + self.n);
+    })
+  )
+);
+_take :: (fn(d : D) -> i32)(d.n);
+_other :: (fn(d : &D) -> D)(D(n : (d.n * i32(100))));
+_fall :: (fn(fail : bool) -> Result(i32, i32))(if(fail, .Err(i32(0)), .Ok(i32(7))));
+/// The drops since the last call add up to `expected`.
+_expect :: (fn(expected : i32) -> unit)({
+  got := g_drops;
+  g_drops = i32(0);
+  assert(got == expected, "each value is dropped once");
+});
+
+_returns :: (fn(moved : bool, o : Option(i32)) -> (r : i32))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  match(o, .Some(_) => return(i32(1)), .None => return(named.n))
+});
+_returns_checked :: (fn(moved : bool, o : Option(i32), ensures(r > i32(0), r < i32(1000))) -> (r : i32))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  match(o, .Some(_) => return(i32(1)), .None => return(named.n))
+});
+test("a `return` in each arm of a match", {
+  _ := _returns(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _returns(true, .None);
+  _expect(i32(1));
+  _ := _returns(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _returns(false, .None);
+  _expect(i32(101));
+  _ := _returns_checked(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _returns_checked(true, .None);
+  _expect(i32(1));
+  _ := _returns_checked(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _returns_checked(false, .None);
+  _expect(i32(101));
+});
+
+_cond :: (fn(moved : bool, o : Option(i32)) -> (r : i32))({
+  w := D(n : i32(1));
+  named := if(moved, w, _other(&w));
+  cond(o.is_none() => return(i32(1)), (o.unwrap_or(i32(0)) > i32(5)) => return(i32(2)), true => return(named.n))
+});
+_cond_checked :: (fn(moved : bool, o : Option(i32), ensures(r > i32(0), r < i32(1000))) -> (r : i32))({
+  w := D(n : i32(1));
+  named := if(moved, w, _other(&w));
+  cond(o.is_none() => return(i32(1)), (o.unwrap_or(i32(0)) > i32(5)) => return(i32(2)), true => return(named.n))
+});
+test("a `return` in each arm of a cond, the move in the first branch", {
+  _ := _cond(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _cond(true, .None);
+  _expect(i32(1));
+  _ := _cond(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _cond(false, .None);
+  _expect(i32(101));
+  _ := _cond_checked(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _cond_checked(true, .None);
+  _expect(i32(1));
+  _ := _cond_checked(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _cond_checked(false, .None);
+  _expect(i32(101));
+});
+
+_tail :: (fn(moved : bool, o : Option(i32)) -> (r : i32))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  match(o, .Some(_) => return(i32(1)), .None => named.n)
+});
+_tail_checked :: (fn(moved : bool, o : Option(i32), ensures(r > i32(0), r < i32(1000))) -> (r : i32))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  match(o, .Some(_) => return(i32(1)), .None => named.n)
+});
+test("a `return` in one arm and a plain tail in the other", {
+  _ := _tail(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _tail(true, .None);
+  _expect(i32(1));
+  _ := _tail(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _tail(false, .None);
+  _expect(i32(101));
+  _ := _tail_checked(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _tail_checked(true, .None);
+  _expect(i32(1));
+  _ := _tail_checked(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _tail_checked(false, .None);
+  _expect(i32(101));
+});
+
+_ifs :: (fn(moved : bool, o : Option(i32)) -> (r : i32))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  if(o.is_some(), return(i32(1)));
+  if(moved, return(i32(2)));
+  named.n
+});
+_ifs_checked :: (fn(moved : bool, o : Option(i32), ensures(r > i32(0), r < i32(1000))) -> (r : i32))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  if(o.is_some(), return(i32(1)));
+  if(moved, return(i32(2)));
+  named.n
+});
+test("returns one after another, then a plain tail", {
+  _ := _ifs(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _ifs(true, .None);
+  _expect(i32(1));
+  _ := _ifs(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _ifs(false, .None);
+  _expect(i32(101));
+  _ := _ifs_checked(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _ifs_checked(true, .None);
+  _expect(i32(1));
+  _ := _ifs_checked(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _ifs_checked(false, .None);
+  _expect(i32(101));
+});
+
+_match_move :: (fn(moved : bool, o : Option(i32)) -> (r : i32))({
+  w := D(n : i32(1));
+  match(
+    o,
+    .None => (),
+    .Some(_) => {
+      _t := _take(w);
+    }
+  );
+  match(o, .Some(_) => return(i32(1)), .None => if(moved, return(i32(2))));
+  i32(3)
+});
+_match_move_checked :: (fn(moved : bool, o : Option(i32), ensures(r > i32(0), r < i32(1000))) -> (r : i32))({
+  w := D(n : i32(1));
+  match(
+    o,
+    .None => (),
+    .Some(_) => {
+      _t := _take(w);
+    }
+  );
+  match(o, .Some(_) => return(i32(1)), .None => if(moved, return(i32(2))));
+  i32(3)
+});
+test("a move in one arm of a match", {
+  _ := _match_move(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _match_move(true, .None);
+  _expect(i32(1));
+  _ := _match_move(false, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _match_move(false, .None);
+  _expect(i32(1));
+  _ := _match_move_checked(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _match_move_checked(true, .None);
+  _expect(i32(1));
+  _ := _match_move_checked(false, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _match_move_checked(false, .None);
+  _expect(i32(1));
+});
+
+_nested :: (fn(moved : bool, o : Option(i32)) -> (r : i32))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  match(
+    o,
+    .Some(_) => {
+      {
+        if(moved, return(i32(1)));
+      };
+      return(i32(2));
+    },
+    .None => {
+      if(!moved, {
+        return(i32(3));
+      });
+      return(named.n);
+    }
+  )
+});
+_nested_checked :: (fn(moved : bool, o : Option(i32), ensures(r > i32(0), r < i32(1000))) -> (r : i32))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  match(
+    o,
+    .Some(_) => {
+      {
+        if(moved, return(i32(1)));
+      };
+      return(i32(2));
+    },
+    .None => {
+      if(!moved, {
+        return(i32(3));
+      });
+      return(named.n);
+    }
+  )
+});
+test("a nested block and a nested branch", {
+  _ := _nested(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _nested(true, .None);
+  _expect(i32(1));
+  _ := _nested(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _nested(false, .None);
+  _expect(i32(101));
+  _ := _nested_checked(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _nested_checked(true, .None);
+  _expect(i32(1));
+  _ := _nested_checked(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _nested_checked(false, .None);
+  _expect(i32(101));
+});
+
+_loop :: (fn(moved : bool, o : Option(i32)) -> (r : i32))({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(3), i = (i + i32(1)), {
+    w := D(n : i32(1));
+    named := if(!moved, _other(&w), w);
+    cond(
+      (i == i32(2)) => return(named.n),
+      ((i == i32(1)) && o.is_none()) => break,
+      true => ()
+    );
+  });
+  match(o, .Some(_) => return(i32(1)), .None => return(i32(2)))
+});
+_loop_checked :: (fn(moved : bool, o : Option(i32), ensures(r > i32(0), r < i32(1000))) -> (r : i32))({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(3), i = (i + i32(1)), {
+    w := D(n : i32(1));
+    named := if(!moved, _other(&w), w);
+    cond(
+      (i == i32(2)) => return(named.n),
+      ((i == i32(1)) && o.is_none()) => break,
+      true => ()
+    );
+  });
+  match(o, .Some(_) => return(i32(1)), .None => return(i32(2)))
+});
+test("a loop with a `break` and a `return`", {
+  _ := _loop(true, .Some(i32(1)));
+  _expect(i32(3));
+  _ := _loop(true, .None);
+  _expect(i32(2));
+  _ := _loop(false, .Some(i32(1)));
+  _expect(i32(303));
+  _ := _loop(false, .None);
+  _expect(i32(202));
+  _ := _loop_checked(true, .Some(i32(1)));
+  _expect(i32(3));
+  _ := _loop_checked(true, .None);
+  _expect(i32(2));
+  _ := _loop_checked(false, .Some(i32(1)));
+  _expect(i32(303));
+  _ := _loop_checked(false, .None);
+  _expect(i32(202));
+});
+
+_before :: (fn(moved : bool, o : Option(i32)) -> (r : i32))({
+  w := D(n : i32(1));
+  if(o.is_none(), return(i32(1)));
+  t := if(!moved, i32(0), _take(w));
+  match(o, .Some(_) => return(t), .None => return(i32(3)))
+});
+_before_checked :: (fn(moved : bool, o : Option(i32), ensures(r >= i32(0), r < i32(1000))) -> (r : i32))({
+  w := D(n : i32(1));
+  if(o.is_none(), return(i32(1)));
+  t := if(!moved, i32(0), _take(w));
+  match(o, .Some(_) => return(t), .None => return(i32(3)))
+});
+test("exits before and after the move", {
+  _ := _before(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _before(true, .None);
+  _expect(i32(1));
+  _ := _before(false, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _before(false, .None);
+  _expect(i32(1));
+  _ := _before_checked(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _before_checked(true, .None);
+  _expect(i32(1));
+  _ := _before_checked(false, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _before_checked(false, .None);
+  _expect(i32(1));
+});
+
+_tries :: (fn(moved : bool, o : Option(i32)) -> (r : Result(i32, i32)))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  match(
+    o,
+    .Some(_) => {
+      v := try(_fall(moved));
+      return(.Ok(v + named.n));
+    },
+    .None => return(.Ok(try(_fall(!moved))))
+  )
+});
+_tries_checked :: (fn(moved : bool, o : Option(i32), ensures(match(&r, .Ok(v) => (v.* > i32(0)), .Err(e) => (e.* >= i32(0))))) -> (r : Result(i32, i32)))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  match(
+    o,
+    .Some(_) => {
+      v := try(_fall(moved));
+      return(.Ok(v + named.n));
+    },
+    .None => return(.Ok(try(_fall(!moved))))
+  )
+});
+test("a `try` in each arm", {
+  _ := _tries(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _tries(true, .None);
+  _expect(i32(1));
+  _ := _tries(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _tries(false, .None);
+  _expect(i32(101));
+  _ := _tries_checked(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _tries_checked(true, .None);
+  _expect(i32(1));
+  _ := _tries_checked(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _tries_checked(false, .None);
+  _expect(i32(101));
+});
+
+_try_tail :: (fn(moved : bool, o : Option(i32)) -> (r : Result(i32, i32)))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  if(o.is_some(), return(.Err(i32(3))));
+  v := try(_fall(moved));
+  .Ok(v + named.n)
+});
+_try_tail_checked :: (fn(moved : bool, o : Option(i32), ensures(match(&r, .Ok(v) => (v.* > i32(0)), .Err(e) => (e.* >= i32(0))))) -> (r : Result(i32, i32)))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  if(o.is_some(), return(.Err(i32(3))));
+  v := try(_fall(moved));
+  .Ok(v + named.n)
+});
+test("a `try` and a plain tail", {
+  _ := _try_tail(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _try_tail(true, .None);
+  _expect(i32(1));
+  _ := _try_tail(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _try_tail(false, .None);
+  _expect(i32(101));
+  _ := _try_tail_checked(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := _try_tail_checked(true, .None);
+  _expect(i32(1));
+  _ := _try_tail_checked(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := _try_tail_checked(false, .None);
+  _expect(i32(101));
+});
+
+/// The reported shape: the second drop is a double free.
+_named_len :: (fn(made : bool, o : Option(bool), ensures(r < usize(1000))) -> (r : usize))({
+  written := String.from("long enough to be on the heap");
+  named := if(made, `<${written}>`, written);
+  match(o, .Some(_) => return(named.len()), .None => return(if(made, usize(1), usize(2))))
+});
+test("a String that one branch moved", {
+  assert(_named_len(false, .None) == usize(2), "moved");
+  assert(_named_len(false, .Some(true)) == usize(29), "moved, the other arm");
+  assert(_named_len(true, .None) == usize(1), "not moved");
+  assert(_named_len(true, .Some(true)) == usize(31), "not moved, the other arm");
+});
+
+_generic :: (fn(generic(T : Type), t : T, moved : bool, o : Option(i32), ensures(match(&r, .Some(_) => true, .None => true))) -> (r : Option(T)))({
+  w := D(n : i32(1));
+  named := if(!moved, _other(&w), w);
+  match(o, .Some(_) => return(.Some(t)), .None => return(if(named.n > i32(1), Option(T).None, Option(T).Some(t))))
+});
+test("a generic function", {
+  assert(_generic(i32(7), true, .Some(i32(1))).is_some(), "Some");
+  _expect(i32(1));
+  assert(_generic(i32(7), true, .None).is_some(), "None, moved");
+  _expect(i32(1));
+  assert(_generic(i32(7), false, .None).is_none(), "None");
+  _expect(i32(101));
+});
+
+test("a function value with a contract", {
+  f := (fn(moved : bool, o : Option(i32)) -> (r : i32))({
+    w := D(n : i32(1));
+    named := if(!moved, _other(&w), w);
+    match(o, .Some(_) => return(i32(5)), .None => return(named.n))
+  });
+  g := (fn(moved : bool, o : Option(i32), ensures(r > i32(0))) -> (r : i32))({
+    w := D(n : i32(1));
+    named := if(!moved, _other(&w), w);
+    match(o, .Some(_) => return(i32(5)), .None => return(named.n))
+  });
+  _ := f(true, .None);
+  _expect(i32(1));
+  _ := f(false, .None);
+  _expect(i32(101));
+  _ := g(true, .None);
+  _expect(i32(1));
+  _ := g(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := g(false, .None);
+  _expect(i32(101));
+});
+
+Above :: trait(
+  above : (fn(self : &Self, moved : bool, o : Option(i32), ensures(r > i32(0))) -> (r : i32))
+);
+X :: struct(n : i32);
+impl(
+  X,
+  Above(
+    above : (fn(self : &Self, moved : bool, o : Option(i32)) -> (r : i32))({
+      w := D(n : i32(1));
+      named := if(!moved, _other(&w), w);
+      match(o, .Some(_) => return(self.n), .None => return(named.n))
+    })
+  )
+);
+impl(
+  X,
+  Below(
+    below : (fn(self : &Self, moved : bool, o : Option(i32)) -> (r : i32))({
+      w := D(n : i32(1));
+      named := if(!moved, _other(&w), w);
+      match(o, .Some(_) => return(self.n), .None => return(named.n))
+    })
+  )
+);
+/// Its clauses stand after the body that inherits them, `old(...)` too.
+Below :: trait(
+  below : (fn(self : &Self, moved : bool, o : Option(i32), requires(self.n > i32(0)), ensures(r > i32(0), self.n == old(self.n))) -> (r : i32))
+);
+test("a contract inherited from a trait above or below the impl", {
+  x := X(n : i32(3));
+  _ := x.above(true, .None);
+  _expect(i32(1));
+  _ := x.above(false, .Some(i32(1)));
+  _expect(i32(101));
+  _ := x.below(true, .None);
+  _expect(i32(1));
+  _ := x.below(true, .Some(i32(1)));
+  _expect(i32(1));
+  _ := x.below(false, .None);
+  _expect(i32(101));
+});
+
+_steps :: (
+  fn(
+    ensures(accepts(c, a => (a >= i32(0))), yields(c, (a, v) => (v >= a)), completes(c, (a, n) => (n >= i32(0))))
+  ) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32)))
+)(
+  coro((first : i32) => {
+    w := D(n : i32(1));
+    named := if(first <= i32(5), _other(&w), w);
+    next := match(first, 1 => yield(i32(3)), 9 => yield(i32(9)), _ => i32(7));
+    match(next, 0 => return(i32(1)), 7 => return(named.n), _ => ());
+    i32(2)
+  })
+);
+_run_steps :: (fn(first : i32, second : i32) -> unit)({
+  mut(c) := _steps();
+  match(
+    c.resume(first),
+    .Yielded(_) => {
+      _ := c.resume(second);
+    },
+    .Complete(_) => ()
+  );
+});
+test("the per-step checks of a coroutine", {
+  _run_steps(i32(9), i32(0));
+  _expect(i32(1));
+  _run_steps(i32(9), i32(4));
+  _expect(i32(1));
+  _run_steps(i32(8), i32(0));
+  _expect(i32(1));
+  _run_steps(i32(1), i32(0));
+  _expect(i32(101));
+  _run_steps(i32(1), i32(4));
+  _expect(i32(101));
+});
+
+_body :: (fn(moved : bool, o : Option(i32), io : Io, requires(o.unwrap_or(i32(0)) >= i32(0))) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    w := D(n : i32(1));
+    named := if(!moved, _other(&w), w);
+    e.await(yield_now(e));
+    match(o, .Some(_) => return(i32(1)), .None => return(named.n))
+  })
+);
+test("a task of a function with a precondition", {
+  _ := io.await(_body(true, .None, io));
+  _expect(i32(1));
+  _ := io.await(_body(true, .Some(i32(1)), io));
+  _expect(i32(1));
+  _ := io.await(_body(false, .None, io));
+  _expect(i32(101));
+});
+
+/// A borrow of what the clause reads is no borrow of the clause: an exit
+/// checks the clause whatever the body's own borrows are.
+_borrowed :: (fn(a : &mut i32, k : i32, ensures(a.* > i32(0))) -> (r : i32))({
+  p := &mut a.*;
+  if(k == i32(0), return(i32(1)));
+  p.* = i32(3);
+  match(
+    k,
+    1 => return(p.*),
+    2 => {
+      p.* = i32(4);
+      return(i32(2));
+    },
+    _ => ()
+  );
+  while(p.* < i32(9), p.* = (p.* + i32(1)), {
+    if((p.* + k) == i32(12), return(p.*));
+  });
+  return(p.*);
+});
+Hold :: struct(r : &mut i32);
+impl(
+  Hold,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + i32(1));
+    })
+  )
+);
+_held :: (fn(a : &mut i32, k : i32, ensures(a.* > i32(0))) -> (r : i32))({
+  h := Hold(r : &mut a.*);
+  if(k == i32(0), {
+    drop(h);
+    return(i32(1));
+  });
+  if(k == i32(1), return(i32(2)));
+  h.r.* = i32(5);
+  return(h.r.*);
+});
+test("a clause reads a parameter that a local of the body borrows", {
+  mut(x) := i32(1);
+  assert(_borrowed(&mut x, i32(0)) == i32(1), "before the write");
+  assert(_borrowed(&mut x, i32(1)) == i32(3), "through the borrow");
+  assert(_borrowed(&mut x, i32(2)) == i32(2), "after a write");
+  assert(_borrowed(&mut x, i32(4)) == i32(8), "in a loop");
+  assert(_borrowed(&mut x, i32(5)) == i32(7), "in a loop, earlier");
+  assert(_borrowed(&mut x, i32(20)) == i32(9), "the end");
+  assert(_held(&mut x, i32(0)) == i32(1), "moved before the exit");
+  _expect(i32(1));
+  assert(_held(&mut x, i32(1)) == i32(2), "live at the exit");
+  _expect(i32(1));
+  assert(_held(&mut x, i32(2)) == i32(5), "used at the exit");
+  _expect(i32(1));
+});

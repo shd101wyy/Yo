@@ -305,7 +305,14 @@ derive(RuntimeFn, Copy, Clone, Eq(RuntimeFn));
 /// calls the function value its operand holds, whose type is the exact
 /// function type. `Dyn` calls a trait member through the receiver operand's
 /// vtable. `Closure` calls a closure through its trait; `sig` is the trait's
-/// `call` member as the slot's type instantiates it (an `FnTraitT`). For
+/// `call` member as the slot's type instantiates it (an `FnTraitT`), and
+/// `def_sig` the same member as the DEFINITION writes the slot: when the
+/// receiver is a parameter of a generic body, `sig` has the instance's types
+/// and only `def_sig` says which type variable a slot or the result is at
+/// (`f : Impl(Fn(x : &Pair(i32, T)) -> Option(T))`). Anywhere else the two
+/// are one type. The loans pass reads the call from `def_sig`, as it reads
+/// a `FnRef` (LOAN_FACTS_PASS §4.6); rule V4 wants both callable with one
+/// number of parameters. For
 /// `Dyn` and `Closure` the receiver is the callee's own operand and is not
 /// repeated in the call's operand list; it is evaluated before them
 /// (`call_operands`). `Runtime` calls a function of the run time; `sig` is
@@ -314,7 +321,7 @@ Callee :: enum(
   Direct(f : FnRefId),
   Indirect(target : Operand),
   Dyn(member : MemberId, recv : Operand),
-  Closure(trait_ : ClosureTrait, recv : Operand, sig : TypeValue),
+  Closure(trait_ : ClosureTrait, recv : Operand, sig : TypeValue, def_sig : TypeValue),
   Runtime(f : RuntimeFn, sig : TypeValue)
 );
 derive(Callee, Clone);
@@ -701,7 +708,7 @@ call_operands :: (
     .Direct(_) => (),
     .Indirect(target) => out.push(target.*),
     .Dyn(_, recv) => out.push(recv.*),
-    .Closure(_, recv, _) => out.push(recv.*),
+    .Closure(_, recv, _, _) => out.push(recv.*),
     .Runtime(_, _) => ()
   );
   (mut(i) : u32) = u32(0);

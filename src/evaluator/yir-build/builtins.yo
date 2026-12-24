@@ -477,7 +477,14 @@ check_bounds :: (
   read := try(_scalar(lx, node, index));
   _type_const(lx, read, &t_usize());
   ty := try(_operand_ty(lx, read, node));
-  at := _store(lx, node, &ty, Rvalue.Use(operand : read));
+  // `__yo_idx_chk` takes a `size_t`: C converts an index of another integer
+  // type before it compares, so a negative one is past the end.
+  held := match(
+    if(are_types_compatible_exact(&step_base(&ty), &t_usize()), Option(CastKind).None, _cast_kind(&step_base(&ty), &t_usize())),
+    .Some(kind) => Rvalue.Cast(kind : kind, operand : read, ty : t_usize()),
+    .None => Rvalue.Use(operand : read)
+  );
+  at := _store(lx, node, &if(match(&held, .Cast(_, _, _) => true, _ => false), t_usize(), ty), held);
   len := _store(lx, node, &t_usize(), Rvalue.Len(place : base));
   holds := _prim2(lx, node, PrimOp.Lt, &t_bool(), Operand.Copy(place : at), Operand.Copy(place : len));
   _check(lx, node, CheckKind.Bounds, holds, String.from("index out of bounds"), Option(CheckShown).Some(CheckShown(found : Operand.Copy(place : at), limit : Operand.Copy(place : len))));

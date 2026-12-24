@@ -64,7 +64,7 @@
 { ctor_origin_param_names } :: import("../utils.yo");
 { YirKind, StmtForm, ConstForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
-{ lower_const, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
+{ lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind } :: import("./bindings.yo");
 { lower_control } :: import("./control.yo");
@@ -587,7 +587,16 @@ _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.sc
   info := try(lx.info(node));
   match(
     info.source_variable(),
-    .Some(v) => if(!lx.has_local(&v) && node_is_constant(lx, node), _lower_known(lx, node, Reach.Atom, want), lower_identifier(lx, node)),
+    .Some(v) => {
+      if(!lx.has_local(&v) && node_is_constant(lx, node), {
+        // Asked for as a place: the constant's own object.
+        if(match(want, .Place => true, _ => false), {
+          match(try(static_place(lx, node, &v)), .Some(object) => return(.Ok(Lowered.At(place : object))), .None => ());
+        });
+        return(_lower_known(lx, node, Reach.Atom, want));
+      });
+      lower_identifier(lx, node)
+    },
     .None => cond(
       node_is_constant(lx, node) => _lower_known(lx, node, Reach.Atom, want),
       true => .Err(lx.fault("atom", `the atom \`${head_of(node)}\` names no variable and has no known value`, node))
@@ -670,12 +679,33 @@ _bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.
   });
   lx.bind_instance(&names, &types)
 });
+/// Whether `t` names a type variable bound to nothing: a `SomeT` whose
+/// resolution chain ends in a `SomeT` that is neither the future of an
+/// `io.async` instance (an opaque type the await graph names) nor an
+/// `Impl(...)` whose hidden type is not known yet. What `_open_reason`
+/// counts as a trial, asked of one type.
+_names_type_variable :: (fn(t : &TypeValue, ensures(!open || (get_all_some_types(t).len() > usize(0)))) -> (open : bool))({
+  somes := get_all_some_types(t);
+  (mut(i) : usize) = usize(0);
+  while(i < somes.len(), i = (i + usize(1)), {
+    chain_end := resolution_chain_end(&somes(i));
+    match(
+      &chain_end,
+      Rc(.SomeT({ name : name })) => if(await_graph_instance_of(&chain_end).is_none() && (name.* != "Impl"), {
+        return(true);
+      }),
+      _ => ()
+    );
+  });
+  false
+});
 /// Declare the parameters of the body: one `param` local for each label of
 /// the function type, in order, found in the scope of the body's root by
 /// the name the body's own function value gives it (`BodySpec.func_value`),
 /// else by the label. A compile-time parameter has no local. `false`, with
 /// the parameters before it declared, when a compile-time parameter's value
-/// is not known: the body is a definition-time trial (`_build`). A `test`
+/// is not known or is a type that is still open: the body is a
+/// definition-time trial (`_build`). A `test`
 /// body has no function type and one parameter, its `io`.
 _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len() >= old(lx.b.body.signature.params.len()))) -> Result(bool, Stop))({
   root := Rc.clone(lx.spec.root);
@@ -701,10 +731,12 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
       .Some(v) => {
         if(v.*.is_compile_time_only(), {
           // A `comptime(n)` parameter whose value is not known (the
-          // definition-time binder gives it an unknown value; a type
-          // parameter's is its type variable): the definition-time
-          // evaluation of a body that is evaluated again at each call.
-          unbound := match(v.*.value().get(usize(0)), .Some(value) => is_unknown_val(&value), .None => false);
+          // definition-time binder gives it an unknown value, and a type
+          // parameter its type variable, a type that is still open): the
+          // definition-time evaluation of a body that is evaluated again
+          // at each call. No local of such a body need name the variable
+          // (`(fn(comptime(U) : Type) -> Impl(Fn() -> usize))(() => size_of(U))`).
+          unbound := match(v.*.value().get(usize(0)), .Some(value) => (is_unknown_val(&value) || match(&value, Rc(.TypeVal(t)) => _names_type_variable(t), _ => false)), .None => false);
           if(unbound, {
             return(.Ok(false));
           });

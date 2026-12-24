@@ -114,7 +114,7 @@
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { register_clause_message, clause_message_of, clause_message_error } :: import("../clause-message.yo");
 { assert, panic } :: import("std/assert");
-{ expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, note_clause_check, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
+{ expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, note_clause_check, lookup_clause_check, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -865,6 +865,53 @@ _spec_forbidden_calls :: (fn() -> ArrayList(String))({
   out.push(String.from("assert"));
   out
 });
+/// Would `body` be a legal `logic` body, calls aside (SPEC_AND_PROOF.md §4.3):
+/// one expression, with `:=` bindings in a block, and no loop, assignment,
+/// `panic`, `assert`, early return (`try` is one) or other statement? A
+/// function with such a body, no contract, no `&mut` parameter and no
+/// `unsafe(...)` is specified by its definition
+/// (plans/backlog/DEFAULT_ON_VERIFICATION.md §2.4 item 2). Decided by the form
+/// alone: no type and no prover is asked.
+body_is_a_definition :: (fn(body : &AstExpr, ensures(!r || _first_call_named(body, &_spec_forbidden_calls()).is_none())) -> (r : bool))({
+  mut(forbidden) := _spec_forbidden_calls();
+  forbidden.push(String.from("try"));
+  forbidden.push(String.from("asm"));
+  forbidden.push(String.from(BF_UNSAFE));
+  forbidden.push(String.from(BF_GHOST));
+  _first_call_named(body, &forbidden).is_none() && _blocks_only_bind(body)
+});
+/// Is every statement before the last of each block in `e` a `:=` binding of
+/// an unchanging name?
+_blocks_only_bind :: (fn(e : &AstExpr, ensures(r || !ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => true,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      block := ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None);
+      if(!recur(&f.*), {
+        return(false);
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        a := args(i).clone();
+        if(block && ((i + usize(1)) < args.len()), {
+          binds := match(
+            &a,
+            Rc(.FnCall(_, _, Rc(sides), _, _)) => (ast_expr_is_fn_call_of(&a, ":=", Option(usize).Some(usize(2))) && !is_mut_binding(&ast_expr_token(&sides(usize(0))), &ast_expr_text(&sides(usize(0))).*)),
+            Rc(.Atom(_, _)) => false
+          );
+          if(!binds, {
+            return(false);
+          });
+        });
+        if(!recur(&a), {
+          return(false);
+        });
+      });
+      true
+    }
+  )
+);
 /// A proof (a lemma body, a law's proof block) ends normally on every path:
 /// a lemma that panicked or returned early would prove its `ensures` for
 /// nothing, and nothing runs it to stop there
@@ -5823,6 +5870,51 @@ in_clause_scope :: (fn(e : &AstExpr, scope : &Option(String), ensures(scope.is_s
     }
   )
 );
+/// `e`, a part of a signature (a clause, a result type) spliced into a body at
+/// one of its exits, with each token marked as no part of the body's own
+/// source (`TokenData.spliced`). The move and drop rules read the extent of a
+/// tree off its tokens (`_m3_span_contains`, `_last_token_of`): with a token of
+/// the signature in it, an arm with a checked `return` reached back to the
+/// signature and seemed to hold every move in between, and an exit in a later
+/// arm dropped a value those moves had taken
+/// (issues/fixed/2026-12-24-a-checked-return-in-an-earlier-arm-drops-a-moved-local-again.md).
+/// Positions stay: a message shows the clause, and a loan that is live at the
+/// exit does not cover it. Node ids stay too.
+signature_part :: (fn(e : &AstExpr, ensures(ast_expr_id(&r) == ast_expr_id(e))) -> (r : AstExpr))(
+  match(
+    e,
+    Rc(.Atom(id, tok)) => Rc.new(AstExprNode.Atom(id.*, _spliced_token(&tok.*))),
+    Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
+      new_args := ArrayList(AstExpr).new();
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        new_args.push(recur(&args(i)));
+      });
+      part := Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*), Rc.new(new_args), infix.*, _spliced_token(&tok.*)));
+      // A clause's guard is recorded by its head's token, and this one is new.
+      if(ast_expr_is_fn_call_of(e, BK_COND, Option(usize).Some(usize(2))), {
+        match(lookup_clause_check(e), .Some(check) => note_clause_check(&part, &check.label, check.clause), .None => ());
+      });
+      part
+    }
+  )
+);
+_spliced_token :: (fn(tok : &Token, ensures(r.*.spliced)) -> (r : Token))(
+  Rc.new(
+    TokenData(
+      kind : tok.*.*.kind,
+      written : tok.*.*.written,
+      spliced : true,
+      value : Rc.clone(tok.*.*.value),
+      row : tok.*.*.row,
+      column : tok.*.*.column,
+      character : tok.*.*.character,
+      byte_offset : tok.*.*.byte_offset,
+      module_path : Rc.clone(tok.*.*.module_path),
+      input : Rc.clone(tok.*.*.input)
+    )
+  )
+);
 /// The entry snapshots `name := e` of a clause's `old(e)` reads, each `e` in
 /// the clause's scope.
 snapshots_in_clause_scope :: (fn(snapshots : &ArrayList(AstExpr), scope : &Option(String), ensures(r.len() == snapshots.len())) -> (r : ArrayList(AstExpr)))({
@@ -5994,7 +6086,7 @@ _build_result_binding :: (
         AstExprNode.FnCall(
           alloc_global_expr_id(),
           _synth_atom(String.from(BK_COLON), TokenKind.Identifier, src_tok.clone()),
-          Rc.new(single2(_synth_atom(name, TokenKind.Identifier, src_tok.clone()), clone_expr_fresh_ids(Rc.clone(t)))),
+          Rc.new(single2(_synth_atom(name, TokenKind.Identifier, src_tok.clone()), signature_part(clone_expr_fresh_ids(Rc.clone(t))))),
           true,
           src_tok.clone()
         )
@@ -6071,7 +6163,8 @@ _checked_exit :: (fn(value : Option(AstExpr), tok : &Token, s : &_ReturnEnsures)
       _note_unlabeled_ensures_atoms(&pred);
     });
     // The message shows the predicate as written (`old(...)` included).
-    stmts.push(_build_assert_call(&in_clause_scope(&pred, &s.clause_scope), &s.written(i), String.from("ensures failed"), s.is_comptime_fn));
+    check := _build_assert_call(&in_clause_scope(&pred, &s.clause_scope), &s.written(i), String.from("ensures failed"), s.is_comptime_fn);
+    stmts.push(signature_part(&check));
     i = (i + usize(1));
   });
   if(s.returns_unit, {
@@ -6493,7 +6586,7 @@ wrap_function_body_with_contracts :: (
   });
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), begin_atom, Rc.new(out_args), false, body_tok.clone()))
 });
-export(evaluate_clause_scope, in_clause_scope, snapshots_in_clause_scope, bind_clause_name, bind_clause_names, evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreases, evaluate_assumed, evaluate_refine, evaluate_ghost, refine_pred_chain_of);
+export(evaluate_clause_scope, in_clause_scope, signature_part, snapshots_in_clause_scope, bind_clause_name, bind_clause_names, evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreases, evaluate_assumed, evaluate_refine, evaluate_ghost, refine_pred_chain_of);
 /// Reject a signature clause a law cannot honour. `assumed()` would make the
 /// task report the PASSING outcome `assumed` with zero obligations, and
 /// `decreases(...)` has nothing to recurse on — both would be silently ignored,
@@ -6872,6 +6965,7 @@ export(
   reject_calls_of_unrun_clause,
   is_contracted_clause_call,
   evaluated_spec_for_verify,
+  body_is_a_definition,
   requires_is_runtime_checkable,
   reject_message_of_unrun_requires,
   requires_names_runtime_value,
