@@ -14,7 +14,9 @@ abbrev Val.b : Val → Bool
 
 abbrev Val.x (w : Nat) : Val → BitVec w
   | .bool _ => 0#w
-  | .bv v x => if h : v = w then h ▸ x else 0#w
+  | .bv v x => match Nat.decEq v w with
+    | .isTrue h => h ▸ x
+    | .isFalse _ => 0#w
 
 /-- One node of an obligation's term graph. A child is the index of a node. -/
 inductive Nd where
@@ -103,9 +105,11 @@ def Lin.addc (k : Int) : Lin → Lin
   | .c n => .c (n + k)
   | .t m a r => .t m a (r.addc k)
 
-/-- Adds `k * atom`, and drops the atom when its coefficient becomes 0. -/
+/-- Adds `k * atom`, and drops the atom when its coefficient is 0. -/
 def Lin.ins (k : Int) (a : Nat) : Lin → Lin
-  | .c n => .t k a (.c n)
+  | .c n => match k with
+    | .ofNat 0 => .c n
+    | k => .t k a (.c n)
   | .t m b r =>
     match Nat.beq a b with
     | true => match k + m with
@@ -125,7 +129,7 @@ theorem Lin.den_addc (A) (k : Int) (l : Lin) : (l.addc k).den A = l.den A + k :=
 
 theorem Lin.den_ins (A) (k : Int) (a : Nat) (l : Lin) : (l.ins k a).den A = k * A a + l.den A := by
   induction l with
-  | c n => simp [ins, den]
+  | c n => unfold ins; split <;> simp [den]
   | t m b r ih =>
     unfold ins
     split
@@ -358,7 +362,10 @@ theorem A_kq (i) {l d} (h : ms N i = some (l, d)) :
   have h2 : (8 * i + 5) % 8 = 5 := by omega
   simp only [A, kq, h2, h1, h]
 
-theorem x_bv (w : Nat) (y : BitVec w) : (Val.bv w y).x w = y := by simp [Val.x]
+theorem x_bv (w : Nat) (y : BitVec w) : (Val.bv w y).x w = y := by
+  unfold Val.x; dsimp only; split
+  · rfl
+  · next h _ => exact absurd rfl h
 
 variable {N V}
 
