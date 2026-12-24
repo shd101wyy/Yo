@@ -35,13 +35,14 @@
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference, some_t_bounds_empty } :: import("../../src/types/definitions.yo");
 { t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, generate_some_type_id } :: import("../../src/types/creators.yo");
-{ note_gen_struct } :: import("../../src/types/utils.yo");
+{ note_gen_struct, type_needs_drop, set_type_lacks_copy_fn } :: import("../../src/types/utils.yo");
 {
   Body,
   BodyKey,
   BodyKind,
   BodyBuilder,
   TypeArg,
+  FnRef,
   AggregateKind,
   Phase,
   LocalKind,
@@ -720,6 +721,42 @@ _Case :: struct(name : &(str, static), what : &(str, static), body : Body, phase
 _case :: (fn(cases : &mut ArrayList(_Case), name : &(str, static), what : &(str, static), body : Body) -> unit)({
   cases.push(_Case(name : name, what : what, body : body, phase : Phase.Built));
 });
+/// `walk` with one more function in its table, `f`: its definition takes
+/// `def_slot` and its instance `slot`, at the type arguments `args`.
+_with_instance :: (fn(def_slot : &TypeValue, slot : &TypeValue, args : &ArrayList(TypeArg)) -> Body)({
+  mut(body) := _walk(Break.Nothing);
+  mut(def_labels) := ArrayList(String).new();
+  def_labels.push(String.from("x"));
+  mut(def_slots) := ArrayList(TypeValue).new();
+  def_slots.push(Rc.clone(def_slot));
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("x"));
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(Rc.clone(slot));
+  first := u32(body.type_args.len());
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    body.type_args.push(args(i).clone());
+  });
+  body.fns.push(
+    FnRef(
+      name : String.from("f"),
+      def : String.from("f"),
+      def_sig : _fn_type(def_labels, def_slots, &t_unit()),
+      sig : _fn_type(labels, slots, &t_unit()),
+      first_type_arg : first,
+      type_arg_count : u32(args.len()),
+      instance : .Some(String.from("f"))
+    )
+  );
+  body
+});
+/// `T := str`.
+_t_is_str :: (fn() -> ArrayList(TypeArg))({
+  mut(args) := ArrayList(TypeArg).new();
+  args.push(TypeArg(name : String.from("T"), ty : t_str()));
+  args
+});
 /// Every refused body of this file.
 _cases :: (fn() -> ArrayList(_Case))({
   mut(cases) := ArrayList(_Case).new();
@@ -748,6 +785,10 @@ _cases :: (fn() -> ArrayList(_Case))({
   one_slot.push(t_usize());
   two_arities.fns(usize(0)).def_sig = _fn_type(one_label, one_slot, &t_unit());
   _case(&mut cases, "V4", "a callee whose definition's signature has another number of parameters than the instantiated one", two_arities);
+  t := t_some_t(&String.from("T"), usize(0));
+  one_ref := t_reference(&t_str(), false);
+  _case(&mut cases, "V4", "an instance of `&T` at `T := str` that is one `&` deeper", _with_instance(&t_reference(&t, false), &t_reference(&one_ref, false), &_t_is_str()));
+  _case(&mut cases, "V4", "an instance of `&mut T` that is a `&`", _with_instance(&t_reference(&t, true), &one_ref, &_t_is_str()));
   _case(&mut cases, "V4", "a capture record that fills an empty struct a program wrote", _makes(Wrong.EmptyStructSlot));
   _case(&mut cases, "V4", "a union literal whose operand has another field's type", _makes(Wrong.OtherFieldsType));
   _case(&mut cases, "V4", "a union literal of a field the union does not have", _makes(Wrong.NoSuchField));
@@ -1023,6 +1064,23 @@ test("yir validator: a body that holds the future of an `io.async` instance is c
   stale.future_instances = ArrayList(String).new();
   assert(_only(&validate(&stale, Phase.Built), "V11"), "a body that says closed with its instance's name gone is not refused under V11");
 });
+test("yir validator: V4 takes a signature that is its definition's under the type arguments, and a slot they do not settle", {
+  t := t_some_t(&String.from("T"), usize(0));
+  one_ref := t_reference(&t_str(), false);
+  mut(bodies) := ArrayList(Body).new();
+  bodies.push(_with_instance(&t_reference(&t, false), &one_ref, &_t_is_str()));
+  // `U` has no entry: what it is bound to is not known here.
+  open := t_some_t(&String.from("U"), usize(0));
+  bodies.push(_with_instance(&t_reference(&open, false), &t_reference(&one_ref, false), &_t_is_str()));
+  // A generic body's trial: the instance is open too.
+  bodies.push(_with_instance(&t_reference(&t, false), &t_reference(&open, false), &_t_is_str()));
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    found := validate(bodies.index(i), Phase.Built);
+    _print(&found);
+    assert(found.len() == usize(0), "an instance of its definition's signature is refused");
+  });
+});
 test("yir validator: V4 takes C's long double as a floating-point number", {
   long_double := Rc.new(TypeValueNode.CLongDouble);
   mut(bodies) := ArrayList(Body).new();
@@ -1036,4 +1094,37 @@ test("yir validator: V4 takes C's long double as a floating-point number", {
     _print(&found);
     assert(found.len() == usize(0), "an operator over two long doubles is refused");
   });
+});
+/// The `Copy` question as the evaluator answers it for one type of this
+/// file: `Pair` is plain data and is not `Copy`.
+_pair_lacks_copy :: (fn(ty : &TypeValue) -> bool)(match(ty, Rc(.Struct({ id : id })) => (id.* == "yir_v_pair"), _ => false));
+/// `Pair :: struct(f0 : usize, f1 : usize)`.
+_pair :: (fn() -> TypeValue)({
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  fields.push(t_usize());
+  _struct("yir_v_pair", "Pair", fields, false)
+});
+/// `ends :: (fn(p : Pair) -> unit)(())`, with `drop(p, scope)` at its end
+/// when `dropped`.
+_ends :: (fn(dropped : bool) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("ends"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(22)));
+  p := b.add_local(LocalKind.Param, &_pair(), .Some(String.from("p")), &_tok(u32(1), u32(11)));
+  if(dropped, {
+    b.push(Stmt.Drop(place : b.place_of(p), why : DropWhy.Scope, uses_origins : false), prov_synth(&_tok(u32(2), u32(1)), Reason.DropScope));
+  });
+  b.push(Stmt.Return, prov(usize(40), &_tok(u32(2), u32(1))));
+  b.finish()
+});
+test("yir validator: a value that merely lacks Copy has no drop glue, so no drop stands for it and V8 asks for none", {
+  set_type_lacks_copy_fn(_pair_lacks_copy);
+  assert(type_needs_drop(&_pair()), "the evaluator's own predicate does not track a Pair, so this test shows nothing");
+  kept := _ends(false);
+  assert(validate(&kept, Phase.Built).len() == usize(0), "a body that ends a Pair without a drop is refused");
+  leaks := report_v8(&kept);
+  _print(&leaks);
+  assert(leaks.len() == usize(0), "V8 calls a Pair, which owns nothing, a leak");
+  found := validate(&_ends(true), Phase.Built);
+  _print(&found);
+  assert((found.len() > usize(0)) && _only(&found, "V4"), "a drop of a Pair is not refused under V4");
 });

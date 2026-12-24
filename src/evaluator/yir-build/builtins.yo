@@ -68,7 +68,7 @@
   is_unit_type
 } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ type_is_sized, type_needs_drop, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ type_is_sized, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { Arch, get_current_target, is_target_linux, is_target_windows, pointer_size_for_arch } :: import("../../target.yo");
 {
@@ -91,7 +91,7 @@
   Step,
   Stmt
 } :: import("../../yir/body.yo");
-{ operand_type, place_type, step_base } :: import("../../yir/place-type.yo");
+{ has_drop_glue, operand_type, place_type, step_base } :: import("../../yir/place-type.yo");
 { AddrForm, ConstForm, PlaceForm, RefForm, StmtForm, TrapGuard, YirKind } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, lower, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
 { local_of_variable, lower_ref } :: import("./places.yo");
@@ -429,17 +429,27 @@ _deliver_address :: (
     .None => lx.deliver_rvalue(node, Rvalue.AddrOf(place : place), want)
   )
 });
-/// `drop(place)` because the program wrote it (`consume(x)`,
-/// `drop_in_place(p)`), when the place's type has drop glue.
-_drop_place :: (
-  fn(lx : &mut Lower, node : &AstExpr, place : PlaceId, requires(usize(place) < lx.b.body.places.len(), lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+/// End the life of the value at `place`, which `node` names. A value with
+/// drop glue is dropped. One without (a plain struct that merely lacks
+/// `Copy`) runs nothing: a release that takes the value (`moves`) moves it
+/// into a temporary that nothing reads, so that a later use is a use after
+/// a move, and `__yo_drop_in_place`, which leaves the bytes where they are,
+/// is no statement.
+_end_value :: (
+  fn(lx : &mut Lower, node : &AstExpr, place : PlaceId, moves : bool, requires(usize(place) < lx.b.body.places.len(), lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   ty := try(_place_ty(lx, place, node));
-  if(type_needs_drop(&ty), {
-    uses := type_reaches_user_drop(&ty, &lx.spec.std_path);
-    why := lx.node_prov(node);
-    _s := lx.emit(Stmt.Drop(place : place, why : DropWhy.Consume, uses_origins : uses), why);
-  });
+  cond(
+    has_drop_glue(&ty) => {
+      uses := type_reaches_user_drop(&ty, &lx.spec.std_path);
+      why := lx.node_prov(node);
+      _s := lx.emit(Stmt.Drop(place : place, why : DropWhy.Consume, uses_origins : uses), why);
+    },
+    (moves && type_requires_explicit_copy(&ty)) => {
+      _taken := _store(lx, node, &ty, Rvalue.Use(operand : Operand.Move(place : place)));
+    },
+    true => ()
+  );
   .Ok(())
 });
 // ---------------------------------------------------------------------------
@@ -1085,7 +1095,7 @@ apply_builtin :: (
       .DropInPlace => {
         p := try(_nth(lx, node, operands, usize(0)));
         at := try(_pointee_place(lx, node, p));
-        try(_drop_place(lx, node, at));
+        try(_end_value(lx, node, at, false));
         .Ok(lx.deliver_unit(node, want))
       },
       _ => .Err(lx.unlowered(node))
@@ -1155,7 +1165,7 @@ _lower_release :: (
   if(!lx.reachable, {
     return(.Ok(Lowered.Never));
   });
-  try(_drop_place(lx, node, at));
+  try(_end_value(lx, node, at, true));
   .Ok(lx.deliver_unit(node, want))
 });
 /// The name of an `asm` part: `in`, `out`, `clobber`, … and empty for a part
@@ -1384,7 +1394,28 @@ lower_builtin :: (
       // Into a slot for a reference the address is the borrow `&place`: the
       // evaluator writes the reference a function returns as `addr_of(…)`.
       slot := match(want, .Into(dest) => _reference_view(&try(_place_ty(lx, dest, node))), _ => Option(_Pointee).None);
-      match(slot, .Some(view) => return(lower_ref(lx, node, if(view.is_mut, RefForm.Exclusive, RefForm.Shared), want)), .None => ());
+      match(
+        slot,
+        .Some(view) => {
+          named := try(_arg(lx, node, usize(0)));
+          // A raw pointer to the referent is borrowed through, not lent
+          // itself: `p` for a `-> &T` with `p : *T`.
+          through := match(want, .Into(dest) => lx.pointer_as_reference(&try(lx.type_of(&named)), dest), _ => Option(bool).None);
+          match(
+            through,
+            .Some(is_mut) => {
+              at := try(lower_place(lx, &named));
+              if(!lx.reachable, {
+                return(.Ok(Lowered.Never));
+              });
+              match(want, .Into(dest) => lx.reborrow_raw(at, is_mut, dest, node), _ => ());
+              return(.Ok(Lowered.Done));
+            },
+            .None => return(lower_ref(lx, node, if(view.is_mut, RefForm.Exclusive, RefForm.Shared), want))
+          );
+        },
+        .None => ()
+      );
       arg := try(_arg(lx, node, usize(0)));
       at := try(lower_place(lx, &ast_expr_strip_unsafe(&arg)));
       if(!lx.reachable, {
