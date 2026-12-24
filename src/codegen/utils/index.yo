@@ -98,7 +98,6 @@ get_uses_tls :: (fn() -> bool)(g_uses_tls);
   ast_transparent_node
 } :: import("../../expr.yo");
 { EvalValue } :: import("../../value.yo");
-{ is_io_async_call } :: import("../../evaluator/async/await-analysis.yo");
 { is_builtin_yo_inline_function } :: import("../constants.yo");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -2610,45 +2609,6 @@ is_deferred_drop_for_closure_capture :: (
     )
   )
 });
-/// Find the first async block in an expression that might be returned.
-/// For functions returning `Impl(Future(T))`, any async block in the body
-/// could be the return value, so the first one found is returned.
-find_returned_async_block :: (fn(expr : &Option(AstExpr)) -> Option(AstExpr))(
-  match(
-    expr,
-    .None => .None,
-    .Some(e) => cond(
-      is_io_async_call(&e.*) => .Some(Rc.clone(e.*)),
-      ast_expr_is_fn_call(&e.*) => match(
-        e,
-        Rc(.FnCall(_, _, Rc(args), _, _)) => {
-          (found : Option(AstExpr)) = .None;
-          n := args.len();
-          (ai : usize) = usize(0);
-          while(ai < n, {
-            match(
-              found.clone(),
-              .Some(_) => (),
-              .None => {
-                match(
-                  args.get(ai).cloned(),
-                  .Some(arg) => {
-                    found = recur(.Some(arg));
-                  },
-                  .None => ()
-                );
-              }
-            );
-            ai = (ai + usize(1));
-          });
-          found
-        },
-        Rc(.Atom(_, _)) => Option(AstExpr).None
-      ),
-      true => Option(AstExpr).None
-    )
-  )
-);
 /// ── Safe mode Phase 1 (plans/backlog/SAFE_MODE.md §4): bounds-checked
 /// subscripts ──
 /// Every emitted fixed-array / str element subscript must route its index
@@ -3042,7 +3002,6 @@ export(
   get_deferred_drop_target_atom_name,
   concat_pending_drops,
   is_deferred_drop_for_closure_capture,
-  find_returned_async_block,
   mark_needs_intel_asm_syntax,
   mark_uses_parallelism,
   get_uses_parallelism,
