@@ -58,6 +58,12 @@ owned rejection; a row by name).
 
 A difference with no row fails the job. So does a row that explains nothing any more.
 
+**An entry in the caller of a refused callee.** The pass judges a call by the callee's written signature, as
+rustc does, so a body that breaks its signature is one entry, in that body. The checker often refuses the caller
+too. When it refuses the caller also with the callee repaired (its body keeps its signature), its entry there is
+an over-refusal and the row is `precision` with `-` in the `pass` column: the evidence names the rule that makes
+the caller right, the rustc twin that reports the callee alone, and the repaired callee the checker was run on.
+
 ## What needs no row
 
 - **Both sides reject a line under different codes** and one of the codes is paired: the other entry is listed in
