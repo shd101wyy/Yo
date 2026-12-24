@@ -417,7 +417,8 @@ The layout, top to bottom (`src/lir/dump.yo`):
 
 - the header: the name, the kind, `closed` or `open`, `complete` or `incomplete`, the phase;
 - `key`: the position of the body's root node, then `instance <text>` for an instance. The node's id is per
-  process and is not printed;
+  process and is not printed, and neither is the key's `function`, the function id a caller's `FnRef.instance`
+  names the body by (how a reader of two bodies finds a callee's);
 - `params`, `result` and `captures`: the signature's locals; `captures _N owned` when the body owns its capture
   record (an `FnOnce` literal's body; every other literal's body is lent the record of the closure it is called on);
 - `named`: the signature's origins, each with its kind; `known`: what the signature grants between them;

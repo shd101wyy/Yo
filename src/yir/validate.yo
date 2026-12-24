@@ -269,6 +269,9 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
   if(body.provenance.len() != n, {
     _report(out, Rule.V1, .None, .None, `the body has ${n} statement(s) and ${body.provenance.len()} provenance row(s)`);
   });
+  if(match(&body.key.function, .Some(id) => (id.len() == usize(0)), .None => false), {
+    _report(out, Rule.V1, .None, .None, String.from("the key names the body's function by an empty id"));
+  });
   // The regions.
   if(body.regions.len() == usize(0), {
     _report(out, Rule.V1, .None, .None, String.from("the body has no region"));
@@ -1392,6 +1395,12 @@ _v4_instance :: (
     .None => .None
   )
 });
+/// Function `f` is the function the body is the body of: its `instance` is
+/// the body's `key.function`.
+_is_own :: (fn(body : &Body, f : usize, requires(f < body.fns.len()), ensures(!own || body.key.function.is_some())) -> (own : bool))({
+  found := body.fns.index(f);
+  match(&body.key.function, .Some(mine) => match(&found.instance, .Some(theirs) => (theirs.* == mine.*), .None => false), .None => false)
+});
 /// Rule V4. Each statement is typed: an rvalue's type is its destination's
 /// (origins aside, `_same_type`); an rvalue with no destination has type
 /// unit or never; an aggregate has one operand per field, each of the
@@ -1422,6 +1431,16 @@ _v4 :: (fn(body : &Body, cx : &_Cx, out : &mut ArrayList(Violation), ensures(out
       ),
       true => match(_v4_instance(body, f), .Some(why) => _report(out, Rule.V4, .None, .None, why), .None => ())
     );
+    // A call of the body's own function has the body's run-time parameters.
+    if(_is_own(body, f) && (sig_params(&found.sig).len() != body.signature.params.len()), {
+      _report(
+        out,
+        Rule.V4,
+        .None,
+        .None,
+        `the function ${found.name} is the body's own and has ${sig_params(&found.sig).len()} parameter(s) where the body has ${body.signature.params.len()}: both are over the run-time parameters alone`
+      );
+    });
     (mut(a) : u32) = u32(0);
     while(a < found.type_arg_count, a = (a + u32(1)), {
       if(body.type_args.index(usize(found.first_type_arg + a)).name.len() == usize(0), {
