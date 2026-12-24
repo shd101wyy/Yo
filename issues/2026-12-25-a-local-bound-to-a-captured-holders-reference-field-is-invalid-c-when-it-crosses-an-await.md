@@ -13,11 +13,13 @@ H :: struct(r : &String);
 main :: (fn(io : Io) -> unit)({
   y := String.from("y");
   h := H(r : &y);
-  io.await(io.async({ h }(io : Io) => {
-    r := h.r;
-    io.await(io.async((io : Io) => ()));
-    println(`${r.*}`);
-  }));
+  io.await(
+    io.async({ h }(io : Io) => {
+      r := h.r;
+      io.await(io.async((io : Io) => ()));
+      println(`${r.*}`);
+    })
+  );
 });
 export(main);
 ```
