@@ -1779,7 +1779,8 @@ _bind_var_in_traits :: (fn(pattern : &TypeValue, given : &TypeValue, name : &Str
 /// trait with that impl's bindings substituted. A `Dyn` implements the
 /// traits it lists, as they are applied there: `Dyn(Coroutine(i64)(…))` is
 /// the instance `Coroutine(i64)` that binds `R := i64` in `Box(C) <:
-/// Coroutine(R)` (plans/backlog/COROUTINES.md C-2).
+/// Coroutine(R)` (plans/backlog/COROUTINES.md C-2). An opaque value type
+/// implements the traits of its bound the same way.
 _trait_instances_of :: (fn(subject : &TypeValue, base : &String, env : &Environment) -> ArrayList(TypeValue))({
   out := ArrayList(TypeValue).new();
   match(
@@ -1792,6 +1793,13 @@ _trait_instances_of :: (fn(subject : &TypeValue, base : &String, env : &Environm
         });
       });
     },
+    Rc(.SomeT({ bounds : bnd })) => if(is_opaque_value_type(subject), {
+      for(bnd.required(), b => {
+        if(get_base_trait_key(&b) == base.*, {
+          out.push(b);
+        });
+      });
+    }),
     _ => ()
   );
   (ci : usize) = usize(0);
