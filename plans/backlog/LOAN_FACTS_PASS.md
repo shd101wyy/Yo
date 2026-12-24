@@ -115,7 +115,12 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   later step on the pass); under the knob's default (`YO_YIR=loans`), a body with no `ref` step and no parameter or
   local whose type has an origin position ("no facts for a body that holds no loan"; `YO_YIR=all` lowers it, for
   the drop comparison and YIR's coverage); a body whose evaluation failed with an error the pass does not own
-  (a test that expects a type error, or a body that fails after a muted rejection).
+  (a test that expects a type error, or a body that fails after a muted rejection), and a body inside the argument
+  of a `comptime_expect_error` (`skipped: expected error`; 3 in the std survey of 2026-12-25); a body with a local
+  whose type is an `Impl(...)` that is not known yet, because the body binds the result of its own recursive call
+  (`skipped: unresolved Impl`; 31 there). The last is a real body and not a trial: the loan pass gives no verdict on
+  it, so before the pass decides (B4), and before the C is printed from YIR, each such body is lowered once its
+  hidden type is known.
 - **Test bodies are evaluated by `yo test` only**, so B1's coverage gate and B3's job run the language tests with
   `yo test`, not `yo check`.
 - **Knobs.** `YO_BORROW_FACTS=1`: build, solve, and print one line per body,
