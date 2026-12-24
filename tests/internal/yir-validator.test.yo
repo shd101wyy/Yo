@@ -1038,6 +1038,71 @@ test("yir validator: V4 takes C's long double as a floating-point number", {
     assert(found.len() == usize(0), "an operator over two long doubles is refused");
   });
 });
+/// `out.push(match(e, true => 0, false => { return(()); }))`: a later
+/// operand of a two-phase call leaves the body, so the storage of the
+/// receiver's temporary ends between its `ref` and the call it names.
+///
+/// ```text
+/// s0  _3 = ref(&mut, _1.*mut) two-phase s5
+/// s1  branch copy _2 -> s2 | s4
+/// s2    storage_dead _3            the arm that leaves
+/// s3    return                     with `rejoins`: jump s5
+/// s4    jump s5                    the arm that stays
+/// s5  call push(move _3, const 0)
+/// s6  storage_dead _3
+/// s7  return
+/// ```
+_push_or_leave :: (fn(rejoins : bool) -> Body)({
+  list := _struct("yir_v_list", "List", ArrayList(TypeValue).new(), false);
+  list_mut := t_reference(&list, true);
+  mut(b) := BodyBuilder.new(_key(), String.from("push_or_leave"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(60)));
+  out := b.add_local(LocalKind.Param, &list_mut, .Some(String.from("out")), &_tok(u32(1), u32(22)));
+  e := b.add_local(LocalKind.Param, &t_bool(), .Some(String.from("e")), &_tok(u32(1), u32(45)));
+  mut(push_labels) := ArrayList(String).new();
+  push_labels.push(String.from("self"));
+  push_labels.push(String.from("value"));
+  mut(push_slots) := ArrayList(TypeValue).new();
+  push_slots.push(Rc.clone(list_mut));
+  push_slots.push(t_usize());
+  push_sig := _fn_type(push_labels, push_slots, &t_unit());
+  push := b.add_fn(String.from("push"), String.from("List.push"), &push_sig, &push_sig, &ArrayList(TypeArg).new(), .Some(String.from("List.push")));
+  zero := b.add_const(usize(30), &t_usize(), String.from("0"));
+  recv := b.add_local(LocalKind.Temp, &list_mut, .None, &_tok(u32(2), u32(3)));
+  recv_place := b.place_of(recv);
+  out_target := b.project(b.place_of(out), Step.DerefRef(is_mut : true));
+  call := b.new_label();
+  leaves := b.new_label();
+  stays := b.new_label();
+  b.assign(recv_place, Rvalue.Ref(is_mut : true, place : out_target, activation : .Some(call)), prov(usize(40), &_tok(u32(2), u32(3))));
+  b.branch(Operand.Copy(place : b.place_of(e)), &_labels(leaves, stays), prov(usize(41), &_tok(u32(2), u32(12))));
+  b.open_region(RegionKind.Arm);
+  b.bind(leaves);
+  b.push(Stmt.StorageDead(local : recv), prov_synth(&_tok(u32(2), u32(40)), Reason.DropExit));
+  if(rejoins, {
+    b.jump(call, prov(usize(42), &_tok(u32(2), u32(40))));
+  }, {
+    b.push(Stmt.Return, prov(usize(42), &_tok(u32(2), u32(40))));
+  });
+  b.close_region();
+  b.open_region(RegionKind.Arm);
+  b.bind(stays);
+  b.jump(call, prov(usize(43), &_tok(u32(2), u32(25))));
+  b.close_region();
+  b.bind(call);
+  push_operands := b.operand_list(&_operands(Operand.Move(place : recv_place), .Some(Operand.Const(id : zero))));
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : push), args : push_operands), prov(usize(44), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : recv), prov_synth(&_tok(u32(3), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(45), &_tok(u32(3), u32(1))));
+  b.finish()
+});
+test("yir validator: V9 takes the end of the two-phase temporary's storage on a path that leaves before its call", {
+  found := validate(&_push_or_leave(false), Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a later operand that leaves the body, ending the receiver temporary's storage, is refused");
+  rejoined := validate(&_push_or_leave(true), Phase.Built);
+  _print(&rejoined);
+  assert(rejoined.len() > usize(0), "a path that ends the temporary's storage and then reaches the call that moves it is accepted");
+});
 /// `of :: (fn(a : From) -> To)(cast(kind, copy a))`.
 _cast_of :: (fn(kind : CastKind, from : &TypeValue, to : &TypeValue) -> Body)({
   mut(b) := BodyBuilder.new(_key(), String.from("of"), BodyKind.Function, to, &_tok(u32(1), u32(30)));
