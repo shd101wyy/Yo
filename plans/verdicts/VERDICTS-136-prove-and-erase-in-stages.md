@@ -244,7 +244,7 @@ release. Each rides the release that is cut when its gate holds.
 1. **Stages before parity (K-D8).** The alternative is K-D7 as it stood: nothing proves until K6.
 2. **Obligations from YIR (K-D9).** The alternative keeps the tree walk through K6 and ships a first report
    about one release earlier, on the walk with the worst record.
-3. **Z3 in CI until K6 (K-D12)**, reversing the maintainer's option B of 2026-12-21. The alternative removes the
+3. **Z3 in CI until K6 (K-D12)**, reversing the maintainer's option B of 2026-12-21. Asked on 2026-12-24, not answered yet. The alternative removes the
    only judge of the new generator's obligations at K4.
 4. **A `requires` kept at the entry in KE, two entries in KE2 (K-D10).** The alternative is two entries from the
    start, which erases container index checks one release sooner and makes KE depend on the emitter's call path.

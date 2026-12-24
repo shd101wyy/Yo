@@ -35,6 +35,12 @@ parameters and its return type is `comptime(...)`. A loop whose condition
 depends on comptime values must opt into compile-time unrolling explicitly
 with `while(comptime(cond), body)`.
 
+In a run-time function such a loop is written out: each iteration's body and
+step run in order, with that iteration's constants, and there is no loop at run
+time. `break` skips the remaining iterations, and `continue` goes on with
+its own iteration's step. The condition must be known at compile time on every
+iteration.
+
 ```yo
 // comptime(n) + comptime return: this runs during compilation
 sum_squares :: (fn(comptime(n) : i32) -> comptime(i32))({

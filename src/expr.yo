@@ -1748,6 +1748,27 @@ ast_expr_is_capture_list_params :: (fn(lhs : &AstExpr) -> bool)(
   )
 );
 
+/// The capture list `_(…)` of the boundary `e`: of the closure literal `e`,
+/// or of the one that `e`, an `io.async`, `gen` or `coro` call, takes as its
+/// body; `.None` without one. A walk that stops at another body's boundary (another task's, a
+/// generator's, a closure's) still goes through this list: its entries are
+/// evaluated where the literal stands, by the enclosing body
+/// (issues/fixed/2026-12-23-an-await-in-the-capture-list-of-a-nested-io-async-is-not-seen-by-the-await-analysis.md).
+nested_body_capture_list :: (
+  fn(e : &AstExpr, ensures(match(&r, .Some(l) => ast_expr_is_fn_call_of(l, BK_ANON_STRUCT, .None), .None => true))) -> (r : Option(AstExpr))
+)({
+  if(ast_expr_is_fn_call_of(e, "=>", Option(usize).Some(usize(2))), {
+    lhs := match(e, Rc(.FnCall(_, _, Rc(arrow_args), _, _)) => arrow_args(usize(0)).clone(), Rc(.Atom(_, _)) => return(.None));
+    return(
+      if(ast_expr_is_capture_list_params(&lhs), match(&lhs, Rc(.FnCall(_, list, _, _, _)) => .Some(Rc.clone(list.*)), Rc(.Atom(_, _)) => .None), .None)
+    );
+  });
+  match(
+    io_call_args(e).get(usize(0)),
+    .Some(body) => if(ast_expr_is_fn_call_of(body, "=>", Option(usize).Some(usize(2))), recur(body), .None),
+    .None => .None
+  )
+});
 /// The mode wrapper of a LOCAL borrow binding or re-point (decisions 18 and
 /// 25): `__yo_imm(y)` or `__yo_mut(y)`, on the left of `:=` or `=`.
 /// `y := &place` and `y := &mut place` are rewritten to it at parse time
@@ -3764,7 +3785,7 @@ desugar_program_if_calls :: (fn(program : &ArrayList(AstExpr)) -> ArrayList(AstE
 });
 export(ast_expr_is_atom_of);
 export(ast_expr_is_fn_call_of);
-export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_names_a_slot, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, ast_expr_is_local_borrow_mode_call);
+export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_names_a_slot, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, nested_body_capture_list, ast_expr_is_local_borrow_mode_call);
 export(desugar_if_calls, desugar_program_if_calls);
 
 export(expect_expr_to_be_fn_call_of);
