@@ -253,6 +253,14 @@ lower_path :: (
         return(.Err(lx.unlowered(node)));
       });
       place = lx.b.project(place, Step.Field(i : index));
+      // A field that is a reference is typed as what it refers to, unless
+      // the node is the field itself (a store's target, a lend's operand, a
+      // bare `&str` field): `_reference_field_read_place` in
+      // exprs/property-access.yo. The referent is one `deref-ref` further.
+      field_ty := try(_base_of(lx, place, node));
+      if(ref_depth(&field_ty) == (ref_depth(&info.ty()) + usize(1)), {
+        place = lx.b.project(place, Step.DerefRef(is_mut : t_slot_is_mut_ref(&field_ty)));
+      });
     }
   );
   try(check_place_type(lx, place, node));

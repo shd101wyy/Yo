@@ -33,13 +33,15 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
+{ HashMap } :: import("std/collections/hash-map");
 { eprint, eprintln } :: import("std/fmt");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob } :: import("../../utils.yo");
-{ ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, lookup_lowering, has_any_control_flow, scope_variables } :: import("../../expr-info.yo");
+{ ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
-{ t_slot_is_borrow, fn_result_slot } :: import("../../types/definitions.yo");
-{ is_unit_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
+{ TypeValue, t_slot_is_borrow, fn_result_slot } :: import("../../types/definitions.yo");
+{ t_with_resolution } :: import("../../types/creators.yo");
+{ is_unit_type, is_some_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_carries_origin } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def } :: import("../context.yo");
@@ -459,14 +461,20 @@ _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.sc
 // A body
 // ---------------------------------------------------------------------------
 /// Declare the parameters of the body: one `param` local for each label of
-/// the function type, in order, found in the scope of the body's root.
+/// the function type, in order, found in the scope of the body's root by
+/// the name the body's own function value gives it (`BodySpec.func_value`),
+/// else by the label. A compile-time parameter has no local.
 _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len() >= old(lx.b.body.signature.params.len()))) -> Result(unit, Stop))({
   root := Rc.clone(lx.spec.root);
   info := try(lx.info(&root));
   labels := match(&lx.spec.fn_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Ok(())));
+  names := match(lx.spec.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => data.*.params.clone(), _ => labels.*.items.clone());
+  if(names.len() != labels.*.items.len(), {
+    return(.Err(lx.fault("parameter-count", `the body names ${names.len()} parameter(s) and its function type has ${labels.*.items.len()}`, &root)));
+  });
   (mut(i) : usize) = usize(0);
-  while(i < labels.*.items.len(), i = (i + usize(1)), {
-    label := labels.*.items(i).clone();
+  while(i < names.len(), i = (i + usize(1)), {
+    label := names(i).clone();
     match(
       scope_variables(ast_expr_id(&root), &info.env(), &label).last().cloned(),
       .Some(v) => {
@@ -481,6 +489,19 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
 });
 /// A body, the literal bodies its walk reached and the events it noted.
 _Built :: struct(body : Body, literals : ArrayList(BodySpec), events : ArrayList(String));
+/// The type `slot` of a function's result; when it is an opaque `Impl(...)`
+/// whose hidden type is not known yet, the same type carrying it: the type of
+/// the function's body `root`, or what that one hides. The evaluator gives
+/// the function's own type the resolution by this rule after the body is
+/// evaluated (calls/function-type.yo), which is after the hook.
+_opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(is_some_type(&opened) == is_some_type(slot))) -> (opened : TypeValue))({
+  if(!is_some_type(slot) || some_resolution(slot).is_some(), {
+    return(Rc.clone(slot));
+  });
+  given := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(Rc.clone(slot)));
+  hidden := if(is_some_type(&given), some_resolution(&given), Option(TypeValue).Some(given));
+  match(hidden, .Some(h) => t_with_resolution(slot, &h), .None => Rc.clone(slot))
+});
 /// Lower one body: the result local, the parameters, the root assigned to
 /// the result, the body's own drops (its by-value parameters' among them),
 /// the storage ends, `return`.
@@ -489,7 +510,7 @@ _build :: (
 )({
   _register();
   result_ty := cond(
-    is_function_type(&spec.fn_ty) => fn_result_slot(&spec.fn_ty),
+    is_function_type(&spec.fn_ty) => _opened(&fn_result_slot(&spec.fn_ty), &spec.root, infos),
     true => match(
       expr_info_table_get(infos, ast_expr_id(&spec.root)),
       .Some(i) => i.ty(),
@@ -694,14 +715,39 @@ _name_in :: (fn(e : &AstExpr, target : ExprId, prefix : &String, ensures(match(&
     }
   )
 });
+/// The names `_body_name` has found, by root: a generic function's body is
+/// named where its definition is evaluated, and an instance of it, evaluated
+/// at a call, finds the name here.
+(g_names : RefCell(HashMap(ExprId, String))) = RefCell(HashMap(ExprId, String)).new(HashMap(ExprId, String).new());
+(mut(g_named) : usize) = usize(0);
+_remember_name :: (fn(root : ExprId, name : &String, requires(name.len() > usize(0)), ensures(g_named == (old(g_named) + usize(1)))) -> unit)({
+  kept := name.clone();
+  g_names.with_mut({ root, kept }(names) => {
+    _before := names.insert(root, kept.clone());
+  });
+  g_named = (g_named + usize(1));
+});
+_remembered_name :: (fn(root : ExprId, ensures(match(&found, .Some(n) => (n.len() > usize(0)), .None => true))) -> (found : Option(String)))(
+  g_names.with_mut({ root }(names) => names.get(&root).cloned())
+);
 /// The name the dump gives the body rooted at `root`, and `YO_YIR=dump:<name>`
 /// matches: where the definition being evaluated writes it (`pick`,
-/// `Lower.declare`, `main.step` for a function bound in `main`), and its
-/// position when the node is not in that definition (an instance of a
-/// generic function evaluated at a call).
+/// `Lower.declare`, `main.step` for a function bound in `main`); for a node
+/// that is not in that definition (an instance of a generic function
+/// evaluated at a call) the name its own definition gave it, and its
+/// position when no definition was seen to write it.
 _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : String))({
-  written := match(current_forcing_def(), .Some(def) => _name_in(&def.*.expr(), ast_expr_id(root), &String.new()), .None => Option(String).None);
-  match(written, .Some(n) => if(n.len() > usize(0), n, token_position(&ast_expr_token(root))), .None => token_position(&ast_expr_token(root)))
+  id := ast_expr_id(root);
+  written := match(current_forcing_def(), .Some(def) => _name_in(&def.*.expr(), id, &String.new()), .None => Option(String).None);
+  match(
+    written,
+    .Some(n) => if(n.len() > usize(0), {
+      _remember_name(id, &n);
+      return(n);
+    }),
+    .None => ()
+  );
+  match(_remembered_name(id), .Some(n) => n, .None => token_position(&ast_expr_token(root)))
 });
 /// The hook (`evaluate_begin_expression`): the body rooted at `root` was
 /// evaluated without an error, and the recorded scopes of what it evaluated
@@ -748,7 +794,9 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     _count(String.from("skipped: compile-time execution"));
     return(());
   });
-  instance := match(&ctx.currently_specializing_function, .Some(sf) => `${sf.impl_bindings_sig} ${type_to_string(&fn_ty)}`, .None => String.new());
+  // An instance is named as its callers name it (`FnRef.instance`), with
+  // its type: the methods of a generic impl share one function id.
+  instance := match(&ctx.currently_specializing_function, .Some(sf) => `${sf.specialized_func_id} ${type_to_string(&fn_ty)}`, .None => String.new());
   spec := BodySpec(
     root : Rc.clone(root.*),
     kind : kind,
@@ -757,7 +805,8 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     fn_ty : fn_ty,
     captures_ty : .None,
     borrowed_captures : ArrayList(u32).new(),
-    std_path : ctx.std_path.clone()
+    std_path : ctx.std_path.clone(),
+    func_value : fb.func_value.clone()
   );
   _lower_and_count(&spec, &ctx.expr_info_table);
 });
