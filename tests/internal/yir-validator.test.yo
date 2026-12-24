@@ -54,15 +54,19 @@
   DropWhy,
   CheckKind,
   CheckFail,
+  CheckShown,
   SuspendKind,
   Stmt,
   Reason,
   Provenance,
   RegionKind,
   prov,
-  prov_synth
+  prov_synth,
+  Access,
+  stmt_accesses
 }
 :: import("../../src/yir/body.yo");
+{ stmt_text } :: import("../../src/yir/dump.yo");
 { Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, validate_resolved, report_v8, report_v12 } :: import("../../src/yir/validate.yo");
 // ---------------------------------------------------------------------------
 // Tokens and types
@@ -168,6 +172,10 @@ Break :: enum(
   DropOfPlain,
   /// V4: a `check` whose message is a `usize` constant.
   CheckSaysNumber,
+  /// V4: an `ensures` check that shows a value and a limit.
+  CheckShowsOnEnsures,
+  /// V4: a `bounds` check that shows a `bool`.
+  CheckShowsBool,
   /// V5: a `drop` the evaluator placed that names no reason.
   NoReason,
   /// V6: the receiver temporary has no `storage_dead`.
@@ -207,6 +215,7 @@ _walk :: (fn(how : Break) -> Body)({
   one := b.add_const(usize(31), &t_usize(), String.from("1"));
   wrong := b.add_const(usize(32), &t_bool(), String.from("true"));
   says := b.add_const(usize(33), &t_str(), String.from("\"walked too far\""));
+  out_of_bounds := b.add_made_const(usize(52), &t_str(), String.from("index out of bounds"));
   // The locals of the body's block.
   i := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("i")), &_tok(u32(2), u32(7)));
   guard := b.add_local(LocalKind.Temp, &t_bool(), .None, &_tok(u32(3), u32(9)));
@@ -304,9 +313,29 @@ _walk :: (fn(how : Break) -> Body)({
     Stmt.Check(
       kind : CheckKind.Ensures,
       operand : Operand.Copy(place : guard_place),
-      fail : CheckFail(clause : usize(51), message : cond((how == Break.CheckSaysNumber) => one, true => says), location : .Some(Operand.Copy(place : n_place)))
+      fail : CheckFail(
+        clause : usize(51),
+        message : cond((how == Break.CheckSaysNumber) => one, true => says),
+        location : .Some(Operand.Copy(place : n_place)),
+        shown : cond((how == Break.CheckShowsOnEnsures) => .Some(CheckShown(found : Operand.Copy(place : i_place), limit : Operand.Copy(place : n_place))), true => .None)
+      )
     ),
     prov_synth(&_tok(u32(14), u32(3)), Reason.Contract)
+  );
+  // A guard that shows what it tested: the index `i` against the length
+  // `n`, after a message the lowering made.
+  b.push(
+    Stmt.Check(
+      kind : CheckKind.Bounds,
+      operand : Operand.Copy(place : guard_place),
+      fail : CheckFail(
+        clause : usize(52),
+        message : out_of_bounds,
+        location : .None,
+        shown : .Some(CheckShown(found : cond((how == Break.CheckShowsBool) => Operand.Copy(place : guard_place), true => Operand.Copy(place : i_place)), limit : Operand.Copy(place : n_place)))
+      )
+    ),
+    prov(usize(52), &_tok(u32(14), u32(3)))
   );
   if(how == Break.DropOfPlain, {
     b.push(Stmt.Drop(place : i_place, why : DropWhy.Scope, uses_origins : false), prov_synth(&_tok(u32(15), u32(1)), Reason.DropScope));
@@ -439,6 +468,8 @@ _cases :: (fn() -> ArrayList(_Case))({
   _case(&mut cases, "V4", "a bool stored in a usize local", _walk(Break.BadType));
   _case(&mut cases, "V4", "a drop of a place with no drop glue", _walk(Break.DropOfPlain));
   _case(&mut cases, "V4", "a check whose message is not a string", _walk(Break.CheckSaysNumber));
+  _case(&mut cases, "V4", "an ensures check that shows a value and a limit", _walk(Break.CheckShowsOnEnsures));
+  _case(&mut cases, "V4", "a bounds check that shows a bool", _walk(Break.CheckShowsBool));
   mut(two_arities) := _walk(Break.Nothing);
   mut(one_label) := ArrayList(String).new();
   one_label.push(String.from("self"));
@@ -640,4 +671,23 @@ test("yir validator: an opaque result is closed when its hidden type is known an
   assert(!_returns(&t_some_t(&String.from("T"), usize(0))).closed, "a body whose result is a type variable is closed");
   // The same body under rule V11: `closed` is what the locals' types say.
   assert(validate(&_returns(&_impl_slot(.Some(t_usize()))), Phase.Built).len() == usize(0), "the validator refuses a closed body with an opaque result");
+});
+test("yir validator: a bounds check shows the index and the limit it tested, and reads both", {
+  body := _walk(Break.Nothing);
+  (mut(seen) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < body.stmts.len(), i = (i + usize(1)), {
+    match(
+      &body.stmts(i),
+      .Check(kind, _, _) => if(kind.* == CheckKind.Bounds, {
+        seen = (seen + usize(1));
+        assert(stmt_text(&body, &body.stmts(i)) == "check(bounds, copy _5, index out of bounds, shows copy _4 < copy _3)", "the dump of a check that shows its index and limit");
+        mut(accesses) := ArrayList(Access).new();
+        stmt_accesses(&body, u32(i), &mut accesses);
+        assert(accesses.len() == usize(3), "a check reads its operand, the value it shows and the limit");
+      }),
+      _ => ()
+    );
+  });
+  assert(seen == usize(1), "`walk` has one bounds check");
 });
