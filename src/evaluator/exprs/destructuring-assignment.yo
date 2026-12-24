@@ -24,7 +24,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_to_string,
   alloc_global_expr_id
 } :: import("../../expr.yo");
-{ is_union_member_read_capable, union_member_read_error_message, reject_reserved_binder } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error, union_member_read_why, reject_reserved_binder } :: import("../memory-safety.yo");
 { Environment, add_variable_to_env, get_variables_from_env, variable_set_is_ref, variable_set_is_imm_borrow, mark_shared_reborrow_binding } :: import("../../env.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
@@ -305,8 +305,10 @@ handle_member_destructuring :: (
   });
   // Union destructuring requires exactly one field, and is a member READ:
   // the same safe-mode gate as `u.x` (property-access.yo).
-  if(is_union_type(rhs_type) && !is_union_member_read_capable(Option(String).Some(ast_expr_token(lhs).*.module_path.*.clone()), ctx.unsafe_context), {
-    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(lhs), union_member_read_error_message(ast_expr_to_string(lhs), type_to_string(rhs_type)))))));
+  // Written inside `unsafe(...)` (a block around the binding and its uses), or
+  // read as `unsafe(u.x)`.
+  if(is_union_type(rhs_type) && !unsafe_gate(&ast_expr_token(lhs), lhs, &String.from("reading a union member"), true), {
+    return(.Err(dyn(Box.new(raw_operation_error(&ast_expr_token(lhs), &`Destructuring the union member \`${ast_expr_to_string(lhs)}\``, &union_member_read_why(&ast_expr_to_string(lhs), &type_to_string(rhs_type)))))));
   });
   if(is_union_type(rhs_type), {
     if(!(lhs_fields.len() == usize(1)), {

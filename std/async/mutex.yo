@@ -91,13 +91,13 @@ _Core :: struct(
 // a time, and the state holds only plain words and wakers, which are
 // thread-safe tokens that reach no `Rc` (`std/async/waker`). So the core may be
 // moved to, shared between and dropped on any thread.
-impl(_Core, Send());
-impl(_Core, Sync());
+unsafe(impl(_Core, Send()));
+unsafe(impl(_Core, Sync()));
 impl(
   _Core,
   /// The state cell. Read or write it only between `_guard.lock()` and
   /// `_guard.unlock()`.
-  _state : (fn(self : &Self) -> *_LockState)(addr_of(self._st.*)),
+  _state : (fn(self : &Self) -> *_LockState)(unsafe(addr_of(self._st.*))),
   /// Hand the held lock to the longest-waiting acquirer that can still take
   /// it, or free it when none can. Call with the guard held.
   ///
@@ -240,8 +240,8 @@ Mutex :: (fn(comptime(T) : Type) -> comptime(Type))(
 // (`std/async/waker`). So the mutex may be moved to and shared between threads
 // whenever `T` may be moved between them: `Sync` for `T <: Send`, as
 // `std/sync`'s `Mutex` and Rust's `tokio::sync::Mutex`.
-impl(generic(T : Type), where(T <: Send), Mutex(T), Send());
-impl(generic(T : Type), where(T <: Send), Mutex(T), Sync());
+unsafe(impl(generic(T : Type), where(T <: Send), Mutex(T), Send()));
+unsafe(impl(generic(T : Type), where(T <: Send), Mutex(T), Sync()));
 impl(
   generic(T : Type),
   Mutex(T),
@@ -259,7 +259,7 @@ impl(
   ),
   /// The value's place, inside the `UnsafeCell`. Read or write it under the
   /// core's guard, or while holding the async lock.
-  _value_ptr : (fn(self : &Self) -> *T)(UnsafeCell(T).raw_get(addr_of(self._value.*))),
+  _value_ptr : (fn(self : &Self) -> *T)(unsafe(UnsafeCell(T).raw_get(addr_of(self._value.*)))),
   /// Take the lock if it is free (`.None`), else queue a fresh park's waker
   /// (moved) at the back of the waiters and return the park with its ticket,
   /// in one guarded step: a waiter cannot miss an `unlock` that runs between
@@ -273,7 +273,7 @@ impl(
       t := unsafe(st.*._next_ticket);
       unsafe(consume(st.*._next_ticket = (t + u64(1))));
       unsafe(st.*._waiters.push(_Waiter(_ticket : t, _thread : __yo_thread_self(), _waker : p.waker())));
-      out = Option(_Parked).Some(_Parked(_park : p, _ticket : t));
+      out = unsafe(Option(_Parked).Some(_Parked(_park : p, _ticket : t)));
     }, {
       unsafe(consume(st.*._locked = true));
     });

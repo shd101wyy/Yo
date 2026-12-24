@@ -1,0 +1,18 @@
+// expect: E0923
+// `dupl -> Self` returns a borrow of `self`'s own box, and `via`, typed by `T`, keeps it past `h`: `H` hides an origin.
+// issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md
+{ println } :: import("std/fmt");
+H :: struct(own : Box(i32), r : &i32);
+Dupl :: trait(dupl : (fn(self : &Self) -> Self));
+impl(H, Dupl(dupl : (fn(self : &Self) -> Self)(H(own : Box.new(i32(1)), r : &self.own.*))));
+via :: (fn(generic(T : Type), t : &mut T, where(T <: Dupl)) -> T)(t.dupl());
+main :: (fn() -> unit)({
+  n := i32(3);
+  mut(keep) := H(own : Box.new(i32(2)), r : &n);
+  {
+    mut(h) := H(own : Box.new(i32(7)), r : &n);
+    keep = via(&mut h);
+  };
+  println(&keep.r.*);
+});
+export(main);

@@ -53,7 +53,7 @@ extern(
 // SAFETY: __YO_THREAD_SYNC_TYPE is an opaque C-level synchronization
 // primitive (pthread_mutex_t or equivalent). It carries its own internal
 // synchronization and is designed to be shared across threads.
-impl(__YO_THREAD_SYNC_TYPE, Send());
+unsafe(impl(__YO_THREAD_SYNC_TYPE, Send()));
 
 // ============================================================================
 // The lock core both `Mutex(T)` and `RawMutex` keep in their box
@@ -71,7 +71,7 @@ impl(
   _LockCore,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      return(__yo_mutex_destroy(addr_of(self._handle)));
+      return(unsafe(__yo_mutex_destroy(addr_of(self._handle))));
     })
   )
 );
@@ -85,21 +85,21 @@ _lock_core_set_owner :: (fn(c : *_LockCore, owner : usize) -> unit)(
   unsafe(__yo_atomic_store_size_t(addr_of(c.*._owner), owner, memory_order_release))
 );
 _lock_core_held :: (fn(c : *_LockCore) -> bool)(
-  _lock_core_owner(c) == __yo_thread_self()
+  unsafe(_lock_core_owner(c)) == __yo_thread_self()
 );
 // Block until the lock is taken. The caller has already refused a re-lock by
 // the holder, with its own message.
 _lock_core_lock :: (fn(c : *_LockCore) -> unit)({
-  __yo_mutex_lock(unsafe(addr_of(c.*._handle)));
-  _lock_core_set_owner(c, __yo_thread_self());
+  unsafe(__yo_mutex_lock(unsafe(addr_of(c.*._handle))));
+  unsafe(_lock_core_set_owner(c, __yo_thread_self()));
 });
 // Take the lock if it is free; `false` for the thread that already holds it,
 // on every platform (a Windows `CRITICAL_SECTION` would re-enter).
 _lock_core_try_lock :: (fn(c : *_LockCore) -> bool)(
   cond(
-    _lock_core_held(c) => false,
-    __yo_mutex_trylock(unsafe(addr_of(c.*._handle))) => {
-      _lock_core_set_owner(c, __yo_thread_self());
+    unsafe(_lock_core_held(c)) => false,
+    unsafe(__yo_mutex_trylock(unsafe(addr_of(c.*._handle)))) => {
+      unsafe(_lock_core_set_owner(c, __yo_thread_self()));
       true
     },
     true => false
@@ -108,8 +108,8 @@ _lock_core_try_lock :: (fn(c : *_LockCore) -> bool)(
 // Release the lock. The caller has already refused an unlock by a thread that
 // does not hold it, with its own message.
 _lock_core_unlock :: (fn(c : *_LockCore) -> unit)({
-  _lock_core_set_owner(c, usize(0));
-  __yo_mutex_unlock(unsafe(addr_of(c.*._handle)));
+  unsafe(_lock_core_set_owner(c, usize(0)));
+  unsafe(__yo_mutex_unlock(unsafe(addr_of(c.*._handle))));
 });
 
 // ============================================================================
@@ -176,8 +176,8 @@ Mutex :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
 // SAFETY: every access to `_value` happens under the core's lock, one thread
 // at a time, so the mutex is Sync whenever `T` may be moved between threads:
 // Sync for `T <: Send`, not `T <: Sync` (plans/archive/VALUES_BY_DEFAULT.md §3.8).
-impl(generic(T : Type), where(T <: Send), Mutex(T), Send());
-impl(generic(T : Type), where(T <: Send), Mutex(T), Sync());
+unsafe(impl(generic(T : Type), where(T <: Send), Mutex(T), Send()));
+unsafe(impl(generic(T : Type), where(T <: Send), Mutex(T), Sync()));
 
 /// An UNGUARDED lock with no protected value. `lock` / `try_lock` /
 /// `unlock` are the whole API and balancing them is the caller's job — no
@@ -191,44 +191,44 @@ impl(generic(T : Type), where(T <: Send), Mutex(T), Sync());
 RawMutex :: struct(_core : Box(_LockCore));
 // SAFETY: the core is an OS lock and an atomic owner word, both designed to
 // be used from several threads at once.
-impl(RawMutex, Send());
-impl(RawMutex, Sync());
+unsafe(impl(RawMutex, Send()));
+unsafe(impl(RawMutex, Sync()));
 impl(
   RawMutex,
   new : (fn() -> Self)(Self(_core : Box.new(_lock_core_new()))),
-  _core_ptr : (fn(self : &Self) -> *_LockCore)(addr_of(self._core.*)),
+  _core_ptr : (fn(self : &Self) -> *_LockCore)(unsafe(addr_of(self._core.*))),
   /// Block until the lock is taken. Locking again from the thread that holds
   /// it PANICS (it would deadlock on POSIX and silently recurse on Windows;
   /// D5 makes it one behaviour).
   lock : (fn(self : &Self) -> unit)({
     c := self._core_ptr();
     cond(
-      _lock_core_held(c) => __yo_panic("RawMutex.lock: locked again by the thread that already holds it"),
+      unsafe(_lock_core_held(c)) => __yo_panic("RawMutex.lock: locked again by the thread that already holds it"),
       true => ()
     );
-    _lock_core_lock(c);
+    unsafe(_lock_core_lock(c));
   }),
   /// Take the lock if it is free; `true` = taken (you must `unlock`). `false`
   /// for the thread that already holds it, on every platform (a Windows
   /// `CRITICAL_SECTION` would re-enter).
-  try_lock : (fn(self : &Self) -> bool)(_lock_core_try_lock(self._core_ptr())),
+  try_lock : (fn(self : &Self) -> bool)(unsafe(_lock_core_try_lock(self._core_ptr()))),
   /// Release the lock. PANICS unless THIS thread holds it — an unlock without
   /// a lock, or from another thread, is undefined behaviour in the OS
   /// primitive and is refused here instead.
   unlock : (fn(self : &Self) -> unit)({
     c := self._core_ptr();
     cond(
-      !_lock_core_held(c) => __yo_panic("RawMutex.unlock: unlocked by a thread that does not hold it"),
+      !unsafe(_lock_core_held(c)) => __yo_panic("RawMutex.unlock: unlocked by a thread that does not hold it"),
       true => ()
     );
-    _lock_core_unlock(c);
+    unsafe(_lock_core_unlock(c));
   }),
   /// Whether the calling thread holds this lock. Exact for the caller (only
   /// it can change that fact); the answer about any OTHER thread is
   /// advisory. This is what lets a lock taken in one function be released
   /// in another without a guard — `std/thread`'s submission lock.
   held_by_current_thread : (fn(self : &Self) -> bool)(
-    _lock_core_held(self._core_ptr())
+    unsafe(_lock_core_held(self._core_ptr()))
   )
 );
 
@@ -242,10 +242,10 @@ impl(
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
       cond(
-        !_lock_core_held(self._core) => __yo_panic("Mutex: unlocked by a thread that does not hold it"),
+        !unsafe(_lock_core_held(self._core)) => __yo_panic("Mutex: unlocked by a thread that does not hold it"),
         true => ()
       );
-      _lock_core_unlock(self._core);
+      unsafe(_lock_core_unlock(self._core));
     })
   )
 );
@@ -325,7 +325,7 @@ impl(
   )({
     c := self._core_ptr();
     cond(
-      !_lock_core_try_lock(c) => Option(R).None,
+      !unsafe(_lock_core_try_lock(c)) => Option(R).None,
       true => {
         _guard := __MutexUnlocker(_core : c);
         vp := self._value_ptr();
@@ -344,8 +344,8 @@ impl(
   is_unlocked : (fn(self : &Self) -> bool)({
     c := self._core_ptr();
     cond(
-      _lock_core_try_lock(c) => {
-        _lock_core_unlock(c);
+      unsafe(_lock_core_try_lock(c)) => {
+        unsafe(_lock_core_unlock(c));
         true
       },
       true => false
@@ -353,30 +353,30 @@ impl(
   }),
   // Internal methods — private to std/sync (member visibility). Every lock and
   // unlock goes through the core functions, which is what keeps `_owner` exact.
-  _core_ptr : (fn(self : &Self) -> *_LockCore)(addr_of(self._state.*._core)),
-  _value_ptr : (fn(self : &Self) -> *T)(UnsafeCell(T).raw_get(addr_of(self._state.*._value))),
+  _core_ptr : (fn(self : &Self) -> *_LockCore)(unsafe(addr_of(self._state.*._core))),
+  _value_ptr : (fn(self : &Self) -> *T)(unsafe(UnsafeCell(T).raw_get(addr_of(self._state.*._value)))),
   _raw_lock : (fn(self : &Self) -> unit)({
     c := self._core_ptr();
     cond(
-      _lock_core_held(c) => __yo_panic("Mutex: locked again by the thread that already holds it (a with_lock inside a with_lock on the same mutex)"),
+      unsafe(_lock_core_held(c)) => __yo_panic("Mutex: locked again by the thread that already holds it (a with_lock inside a with_lock on the same mutex)"),
       true => ()
     );
-    _lock_core_lock(c);
+    unsafe(_lock_core_lock(c));
   }),
   _raw_unlock : (fn(self : &Self) -> unit)({
     c := self._core_ptr();
     cond(
-      !_lock_core_held(c) => __yo_panic("Mutex: unlocked by a thread that does not hold it"),
+      !unsafe(_lock_core_held(c)) => __yo_panic("Mutex: unlocked by a thread that does not hold it"),
       true => ()
     );
-    _lock_core_unlock(c);
+    unsafe(_lock_core_unlock(c));
   }),
   _raw_handle_ptr : (fn(self : &Self) -> *__YO_THREAD_SYNC_TYPE)(
-    addr_of(self._state.*._core._handle)
+    unsafe(addr_of(self._state.*._core._handle))
   ),
   /// Whether the calling thread holds this mutex (exact for the caller).
   _held_by_current_thread : (fn(self : &Self) -> bool)(
-    _lock_core_held(self._core_ptr())
+    unsafe(_lock_core_held(self._core_ptr()))
   ),
   /// Bracket a condvar wait: the OS wait releases and re-takes the mutex
   /// behind our back, so the owner record is cleared before parking and
@@ -384,13 +384,13 @@ impl(
   _park_begin : (fn(self : &Self) -> unit)({
     c := self._core_ptr();
     cond(
-      !_lock_core_held(c) => __yo_panic("Condvar.wait_with: the calling thread does not hold the mutex it passed"),
+      !unsafe(_lock_core_held(c)) => __yo_panic("Condvar.wait_with: the calling thread does not hold the mutex it passed"),
       true => ()
     );
-    _lock_core_set_owner(c, usize(0));
+    unsafe(_lock_core_set_owner(c, usize(0)));
   }),
   _park_end : (fn(self : &Self) -> unit)(
-    _lock_core_set_owner(self._core_ptr(), __yo_thread_self())
+    unsafe(_lock_core_set_owner(self._core_ptr(), __yo_thread_self()))
   )
 );
 

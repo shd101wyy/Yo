@@ -1033,9 +1033,9 @@ test("Test 'struct'", {
       Withdraw,
       withdraw : (fn(self : *Self, amount : i32) -> i32)(
         cond(
-          (self.*.balance >= amount) => {
-            self.*.balance = (self.*.balance - amount);
-            return(self.*.balance);
+          (unsafe(self.*.balance) >= amount) => {
+            unsafe(self.*.balance = (self.*.balance - amount));
+            return(unsafe(self.*.balance));
           },
           true => {
             return(0); // insufficient balance
@@ -1048,9 +1048,9 @@ test("Test 'struct'", {
       return(.{ balance });
     });
     bank := make_widthdraw_balance_100();
-    left := bank.withdraw(50);
-    left2 := bank.withdraw(30);
-    left3 := bank.withdraw(40);
+    left := unsafe(bank.withdraw(50));
+    left2 := unsafe(bank.withdraw(30));
+    left3 := unsafe(bank.withdraw(40));
     assert(left == 50);
     assert(left2 == 20);
     assert(left3 == 0);
@@ -1070,10 +1070,10 @@ test("Test 'struct'", {
         Self.new(v)
       ),
       add : (fn(self : *Self, value : &T, where(T <: Add(T))) -> unit)({
-        self.*.value = (self.*.value + value.*);
+        unsafe(self.*.value = (self.*.value + value.*));
       }),
       another_add : (fn(self : *Self, value : &T, where(T <: Add(T))) -> unit)({
-        self.add(value);
+        unsafe(self.add(value));
       })
     );
     value := 10;
@@ -1081,8 +1081,8 @@ test("Test 'struct'", {
     y := MyStruct(i32).another_new(&value);
     assert(x.value == value);
     assert(y.value == value);
-    x.add(3);
-    y.another_add(4);
+    unsafe(x.add(3));
+    unsafe(y.another_add(4));
     assert(x.value == (value + 3));
     assert(y.value == (value + 4));
   };
@@ -1197,21 +1197,21 @@ test("Test 'union'", {
   v2 := SomeUnion(y : true);
   v3 := SomeUnion.new();
   {
-    a := v1.x;
+    a := unsafe(v1.x);
     assert(a == 12);
-    b := v2.y;
+    b := unsafe(v2.y);
     assert(b == true);
-    c := v3.x;
+    c := unsafe(v3.x);
     assert(c == 0);
   };
   {
-    { x } := v1;
+    unsafe({ x } := v1);
     assert(x == 12);
     // Unsafe access: a member other than the one written. Read an `i32`
     // (every bit pattern is valid) rather than the `bool`: `bool` from 12 is
     // undefined behavior, which the UBSan suite reports
     // (issues/fixed/safe-code-can-read-an-inactive-union-member.md).
-    { x : z } := v2;
+    unsafe({ x : z } := v2);
   };
 });
 test("Test tuple", {
@@ -1253,12 +1253,12 @@ test("Test raw pointer", {
     { GlobalAllocator } :: import("std/allocator");
     { malloc, free } :: GlobalAllocator;
     {
-      ptr := (*i32)(malloc(size_of(i32) * 2).unwrap());
-      ptr.* = 42;
-      (ptr.add(1)).* = 84;
-      assert(ptr.* == 42);
-      assert((ptr.add(1)).* == 84);
-      free(.Some((*void)(ptr)));
+      ptr := (*i32)(unsafe(malloc(size_of(i32) * 2)).unwrap());
+      unsafe(ptr.* = 42);
+      unsafe((ptr.add(1)).* = 84);
+      assert(unsafe(ptr.*) == 42);
+      assert(unsafe((ptr.add(1)).*) == 84);
+      unsafe(free(.Some((*void)(ptr))));
     };
   };
   // mutate pointer
@@ -1268,19 +1268,19 @@ test("Test raw pointer", {
     {
       I32Ptr :: *i32;
       p : *i32;
-      p = addr_of(x);
-      (p2 : *i32) = addr_of(x); // Create pointer
-      p3 := addr_of(x); // Create pointer
-      q := p.*; // Dereference pointer
-      assert(p.* == 12);
-      assert(p2.* == 12);
-      assert(p3.* == 12);
+      p = unsafe(addr_of(x));
+      (p2 : *i32) = unsafe(addr_of(x)); // Create pointer
+      p3 := unsafe(addr_of(x)); // Create pointer
+      q := unsafe(p.*); // Dereference pointer
+      assert(unsafe(p.*) == 12);
+      assert(unsafe(p2.*) == 12);
+      assert(unsafe(p3.*) == 12);
       assert(q == 12);
-      p.* = 16;
+      unsafe(p.* = 16);
       assert(x == 16);
-      assert(p.* == 16);
-      assert(p2.* == 16);
-      assert(p3.* == 16);
+      assert(unsafe(p.*) == 16);
+      assert(unsafe(p2.*) == 16);
+      assert(unsafe(p3.*) == 16);
       assert(q == 12); // q is a copy
     };
   };
@@ -1292,7 +1292,7 @@ test("Test raw pointer", {
     );
     use_void_ptr :: (fn(ptr : *void) -> unit)({
       comptime_expect_error(
-        x := ptr.*,
+        x := unsafe(ptr.*),
         "Void type is not allowed here"
       );
       // Dereference a void pointer is prohibited.
@@ -1301,16 +1301,16 @@ test("Test raw pointer", {
     });
     mutate_void_ptr :: (fn(ptr : *void) -> unit)({
       comptime_expect_error(
-        x := ptr.*,
+        x := unsafe(ptr.*),
         "Void type is not allowed here"
       );
       i32_ptr := (*i32)(ptr);
-      i32_ptr.* = 16;
+      unsafe(i32_ptr.* = 16);
     });
     x := 12;
-    use_void_ptr((*void)(addr_of(x)));
+    unsafe(use_void_ptr((*void)(addr_of(x))));
     assert(x == 12);
-    mutate_void_ptr((*void)(addr_of(x)));
+    unsafe(mutate_void_ptr((*void)(addr_of(x))));
     assert(x == 16);
   };
 });
@@ -1461,8 +1461,8 @@ test("Test 'match'", {
   assert(area_partial(s2) == 5);
   assert(area_partial_2(s1) == 100);
   assert(area_partial_2(s2) == 5);
-  assert(area_ptr(addr_of(s1)) == 27);
-  assert(area_ptr(addr_of(s2)) == 20);
+  assert(unsafe(area_ptr(addr_of(s1))) == 27);
+  assert(unsafe(area_ptr(addr_of(s2))) == 20);
   // Test primitive type matching (integers)
   classify_number :: (fn(n : i32) -> i32)(
     match(
@@ -2493,7 +2493,7 @@ test("return in match branch type compatibility", {
         return(());
       }
     );
-    assert(ptr.* == u8(42), "ptr value should be 42");
+    assert(unsafe(ptr.*) == u8(42), "ptr value should be 42");
   });
   test_fn();
 });
