@@ -175,8 +175,11 @@ table are PROOF_KERNEL §11.5. The reasons for the choices that are not obvious:
   small in number: 111 `requires` sites against 1,098 `ensures` sites in the compiler's C (PROOF_KERNEL §8 Q7).
 - **Then the call site chooses (KE2).** A callee cannot know its callers, and does not need to: a function with a
   running `requires` is printed with two entries, and a direct call whose `requires` are all proved calls the
-  unchecked one. Everything else names the checked one. This is where an index into an `ArrayList` loses its check,
-  because that check is the `requires` of a std method and not a guard in the caller. It waits one release behind
+  unchecked one. Everything else names the checked one. This is where an `unwrap` loses its check, whose
+  `requires(self.is_some())` std states today. *Corrected 2026-12-24:* this bullet said the same of an index into an
+  `ArrayList`, and that was wrong about the tree: `index` holds an `if` and a panic, not a `requires`. K-D14 (the
+  ruling in `issues/fixed/2026-12-24-a-list-index-check-is-a-panic-and-no-step-proves-it.md`) makes it true: `Index`
+  and `IndexMut` state `requires(self.has_index(&idx))`. It waits one release behind
   KE because it changes what the emitter prints for a call.
 - **Never in a `yo test` build** (VERDICTS-128 Q5's second half, kept). Tests are where a proof and a run can
   disagree, which is the only detector of a wrong obligation.

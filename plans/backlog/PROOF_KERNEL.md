@@ -580,6 +580,7 @@ this section is the later one; the rows it amends say so.
 | K-D11 | **A verdict is a function of the obligation, the compiler's version and the target.** Every limit is a count of steps and a constant of the version; no wall clock decides a verdict, so two machines print the same C. A build that erases prints how many checks it removed and the hash of that set |
 | K-D12 | **Z3 stays in CI until K6**, as tests only. The Lean encoder is added beside `encode.yo` and both read the VC IR; K4 no longer deletes `encode.yo` or `z3.yo`. It amends K-D2's "until K4" (the maintainer's option B of 2026-12-21). *Asked of the maintainer on 2026-12-24 and not answered yet: it reverses their decision, so until they answer nothing is built on it, and K4 is weeks away* |
 | K-D13 | **The freeze of v0.2.95 to v0.2.99 admits KR and KE.** Neither changes which programs are accepted or what one means, and with the default `keep` the C is unchanged. Neither holds a release of the YIR campaign |
+| K-D14 | **An index states its bound as a `requires`** (2026-12-24, on the coverage lane's question). `Index` gains an observer `has_index(self, idx : &Idx) -> bool` with the default `true`, `index` and `index_mut` state `requires(self.has_index(&idx), "index out of bounds")`, and `IndexMut` requires `Index`. std's positional containers define the observer and lose their `if` and panic; a map by key keeps the default. No precondition is inferred from a guard and a panic |
 
 ### 11.2 The stages
 
@@ -678,7 +679,9 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 | `assert`, and the guards for bounds, overflow, division and shift | erased when proved | they are `check` statements like the others |
 | `requires`, at the entry | kept; KE2 lets a direct call skip it | it is what makes the body's own premise true for every caller |
 | `invariant` | nothing to erase: it does not run. Proved, it is a premise | |
-| An `unwrap`, an `expect`, a `panic` | not a check: control flow that ends the process | proving one unreachable is an optimization for later |
+| An `unwrap`, an `expect` | their check is a `requires` in std (`requires(self.is_some())`), so: kept at the entry, skipped by a proved call at KE2 | *corrected 2026-12-24: this row called them control flow* |
+| An index into a slice, an `ArrayList`, a `Deque` or a `String` | as a `requires`, from K-D14: `Index` and `IndexMut` state `requires(self.has_index(&idx))` and each container defines the observer. Until std's bodies change it is an `if` and a panic, and no step sees it | the ruling in `issues/fixed/2026-12-24-a-list-index-check-is-a-panic-and-no-step-proves-it.md` |
+| A `panic`, and an index by key into a map | not a check: control flow that ends the process. The report may later name one that its own body's facts prove unreachable; no precondition is inferred from it | a caller's proof never reads a contracted callee's body |
 | Across modules and packages | no difference: every body the program runs is lowered and printed in this build | Yo compiles the program from source |
 | A generic function | per instance | YIR is per instance |
 | A `dyn` call | the trait member's contract is the premise; the impl's body carries the check | |
