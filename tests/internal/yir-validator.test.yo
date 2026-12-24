@@ -1116,6 +1116,73 @@ test("yir validator: under V4 a reference to a refinement is the reference to wh
   refused := validate(&_refined(true), Phase.Built);
   assert((refused.len() > usize(0)) && _only(&refused, "V4"), "a `&usize` stored where a `&refine(bool, p)` is expected is not refused under V4");
 });
+/// `safe :: (fn(d : &refine(usize, p), requires(forall …)) -> unit)`, which
+/// cites a lemma: the three facts the body assumes and does not check, as
+/// rows. `how` 0: right; 1: the refinement is recorded as one that runs; 2:
+/// it names no parameter; 3: it is about the temporary; 4: the `requires`
+/// is about the parameter; 5: the lemma runs; 6: the lemma is a loop's.
+_promised :: (fn(how : usize) -> Body)({
+  refined := Rc.new(TypeValueNode.RefineT(inner : t_usize(), predicate_func_id : String.from("yir_v_pred")));
+  mut(b) := BodyBuilder.new(_key(), String.from("safe"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(40)));
+  d := b.add_local(LocalKind.Param, &t_reference(&refined, false), .Some(String.from("d")), &_tok(u32(1), u32(11)));
+  r := b.add_local(LocalKind.Temp, &t_reference(&refined, false), .None, &_tok(u32(2), u32(3)));
+  promise := b.add_refinement(d, usize(70), &_tok(u32(1), u32(11)));
+  asked := b.add_clause(ClauseKind.Requires, usize(71), &_tok(u32(1), u32(30)), false);
+  cited := b.add_clause(ClauseKind.Lemma, usize(72), &_tok(u32(2), u32(9)), false);
+  d_place := b.place_of(d);
+  r_place := b.place_of(r);
+  b.assign(r_place, Rvalue.Use(operand : Operand.Copy(place : d_place)), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : r), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(12), &_tok(u32(4), u32(1))));
+  if(how == usize(0), {
+    b.record_clauses();
+  });
+  mut(body) := b.finish();
+  cond(
+    (how == usize(1)) => {
+      body.signature.clauses(usize(promise)).runs = true;
+    },
+    (how == usize(2)) => {
+      body.signature.clauses(usize(promise)).about = .None;
+    },
+    (how == usize(3)) => {
+      body.signature.clauses(usize(promise)).about = .Some(r);
+    },
+    (how == usize(4)) => {
+      body.signature.clauses(usize(asked)).about = .Some(d);
+    },
+    (how == usize(5)) => {
+      body.signature.clauses(usize(cited)).runs = true;
+    },
+    (how == usize(6)) => {
+      body.signature.clauses(usize(cited)).region = .Some(u32(0));
+    },
+    true => ()
+  );
+  body
+});
+test("yir validator: what a body assumes and does not check is three kinds of row: a refined parameter's promise, a requires that cannot run, a cited lemma", {
+  body := _promised(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body with a refinement row, a requires that cannot run and a lemma row is refused");
+  assert(clause_name(&body, u32(0)) == "refinement#0", "the name of the parameter's promise");
+  assert(clause_name(&body, u32(1)) == "requires#1", "the name of the requires");
+  assert(clause_name(&body, u32(2)) == "lemma#2", "the name of the cited lemma");
+  text := dump_body(&body);
+  assert(text.contains("clause c0  refinement 0  cannot-run  about _1  v.yo:1:11"), "the dump does not print the refinement row with its parameter");
+  assert(text.contains("clause c2  lemma 2  cannot-run  v.yo:2:9"), "the dump does not print the lemma row");
+  // Rows that are missing say nothing: a body says when it recorded them.
+  assert(body.signature.clauses_recorded && text.contains("  clauses recorded\n"), "the body that recorded its rows does not say so");
+  unsaid := _promised(usize(1));
+  assert(!unsaid.signature.clauses_recorded && !dump_body(&unsaid).contains("clauses recorded"), "a body says its rows are recorded without the builder saying so");
+  assert(!_walk(Break.Nothing).signature.clauses_recorded, "a body is built with its rows recorded");
+  (mut(how) : usize) = usize(1);
+  while(how <= usize(6), how = (how + usize(1)), {
+    refused := validate(&_promised(how), Phase.Built);
+    assert((refused.len() > usize(0)) && _only(&refused, "V1"), `a body whose rows are wrong in way ${how} is not refused under V1`);
+  });
+});
 test("yir validator: V7 accepts a move where the statement's form takes the operand, at a type that could be copied", {
   mut(forms) := ArrayList(Taken).new();
   forms.push(Taken.Once);

@@ -458,9 +458,26 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
     if(usize(clause.index) != place, {
       _report(out, Rule.V1, .None, .None, `clause c${i} has the index ${clause.index}, and ${place} clause(s) of its owner come before it`);
     });
-    if(clause.runs && (clause.kind == ClauseKind.Decreases), {
-      _report(out, Rule.V1, .None, .None, `clause c${i} is a decreases clause recorded as one that runs`);
+    never_runs := match(clause.kind, .Requires => false, .Ensures => false, .Invariant => false, .Decreases => true, .Refinement => true, .Lemma => true);
+    if(clause.runs && never_runs, {
+      _report(out, Rule.V1, .None, .None, `clause c${i} is a decreases, a refinement or a lemma, recorded as one that runs`);
     });
+    of_function := match(clause.kind, .Requires => false, .Ensures => false, .Invariant => false, .Decreases => false, .Refinement => true, .Lemma => true);
+    if(of_function && clause.region.is_some(), {
+      _report(out, Rule.V1, .None, .None, `clause c${i} is a refinement or a lemma written at a loop: both are the function's`);
+    });
+    match(
+      clause.about,
+      .Some(param) => cond(
+        (clause.kind != ClauseKind.Refinement) => _report(out, Rule.V1, .None, .None, `clause c${i} is about _${param} and is no refinement`),
+        (usize(param) >= body.locals.len()) => _report(out, Rule.V1, .None, .None, `clause c${i} is about a local the body does not have`),
+        (body.locals(usize(param)).kind != LocalKind.Param) => _report(out, Rule.V1, .None, .None, `clause c${i} is the promise of _${param}, which is not a parameter`),
+        true => ()
+      ),
+      .None => if(clause.kind == ClauseKind.Refinement, {
+        _report(out, Rule.V1, .None, .None, `clause c${i} is a refinement that names no parameter`);
+      })
+    );
   });
   // The lists and the other tables.
   i = usize(0);
@@ -1323,7 +1340,9 @@ _v4_stmt :: (
             .Requires => (kind.* == CheckKind.Requires),
             .Ensures => (kind.* == CheckKind.Ensures),
             .Invariant => (kind.* == CheckKind.Invariant),
-            .Decreases => false
+            .Decreases => false,
+            .Refinement => false,
+            .Lemma => false
           );
           if(!kind_ok, {
             return(.Some(`a ${check_kind_name(kind.*)} check names the clause c${id}, ${clause_kind_name(clause.kind)} ${clause.index}`));
