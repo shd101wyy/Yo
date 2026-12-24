@@ -46,7 +46,7 @@
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { EvalValue, is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
-{ TypeValue, fn_result_slot, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
+{ TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
@@ -1205,7 +1205,9 @@ _mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, en
     return(false);
   });
   info := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i, .None => return(false));
-  declared := fn_result_slot(fn_ty);
+  // The result's type, not its slot: a reference returned by value
+  // (`-> &(str, static)`) has a slot no value's type is compatible with.
+  declared := fn_result_pointee(fn_ty);
   given := info.ty();
   skip := (
     has_any_control_flow(info.control_flow()) || is_never_type(&given) || is_void_type(&declared) || is_type_hierarchy_type(&declared) || (get_all_some_types(&declared).len() > usize(0)) || (get_all_some_types(&given).len() > usize(0)) || fn_result_is_ref(fn_ty)
