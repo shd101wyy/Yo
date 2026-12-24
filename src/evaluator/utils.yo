@@ -9248,6 +9248,22 @@ note_reference_field_read :: (fn(id : usize, ref_ty : &TypeValue) -> unit)({
   _old := g_reference_field_reads.with_mut({ id, ty : Rc.clone(ref_ty) }(m) => m.insert(id, Rc.clone(ty)));
   ()
 });
+/// The node `id`, a field of reference type, is read as the field's own
+/// storage now (`mark_reference_self_place`): a method receiver is read once to
+/// find the method, as the place the field refers to, and again as the storage
+/// a `&Self` slot at `Self = &U` lends. The first reading no longer holds: with
+/// it a `&mut` lend of the field is judged as a write through a `&` reference,
+/// and the field's holder is not found.
+forget_reference_field_read :: (
+  fn(
+    id : usize,
+    ensures(!g_reference_field_reads.with({ id }(m) => m.contains_key(&id)))
+  ) -> unit
+)({
+  if(is_reference_field_read(id), {
+    _old := g_reference_field_reads.with_mut({ id }(m) => m.remove(&id));
+  });
+});
 /// The field's reference type when the node `id` reads a reference field.
 reference_field_read_type :: (fn(id : usize) -> Option(TypeValue))(
   if(g_reference_field_reads.with(_c_len_2) == usize(0), Option(TypeValue).None, g_reference_field_reads.with(m => m.get(&id).cloned()))
@@ -12602,6 +12618,22 @@ _origin_lowering_enter :: (fn(e : &AstExpr, ensures(!r || (g_origin_lowerings.wi
 _origin_lowering_leave :: (fn() -> unit)({
   _left := g_origin_lowerings.with_mut(xs => xs.pop());
 });
+/// The condition of the `cond` arm `arm` is `false` at compile time.
+_cond_arm_is_dead :: (fn(arm : &AstExpr, ctx : &EvalContext, ensures(!r || ast_expr_is_fn_call(arm))) -> (r : bool))(
+  match(
+    arm,
+    Rc(.FnCall(_, _, Rc(cd_args), _, _)) => match(
+      cd_args.get(usize(0)),
+      .Some(cd_cond) => match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(cd_cond)),
+        .Some(cd_info) => match(cd_info.value(), .Some(Rc(.BoolVal(cd_b))) => !cd_b, _ => false),
+        .None => false
+      ),
+      .None => false
+    ),
+    Rc(.Atom(_, _)) => false
+  )
+);
 /// `origin_of`'s recursion (the R-* rules of
 /// plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3). Order matters: a LEND
 /// marker is read on the UNSTRIPPED node (R-LEND), a recorded lend (T9's
@@ -12951,11 +12983,14 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
       // 38 A "borrow sets join"); an arm's bindings borrow the scrutinee
       // (decision 26) and are read back by R-READ above.
       if(!fc_infix.* && (ast_expr_is_fn_call_of(&stripped, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(&stripped, BK_MATCH, Option(usize).None)), {
+        is_cond := ast_expr_is_fn_call_of(&stripped, BK_COND, Option(usize).None);
         (ai : usize) = usize(0);
         while(ai < fc_args.len(), {
           match(
             fc_args.get(ai).cloned(),
-            .Some(arm) => if(ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))), {
+            // An arm whose condition is `false` at compile time never runs, and
+            // was not evaluated (`size_of(T) == usize(0)` at a sized `T`).
+            .Some(arm) => if(ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))) && !(is_cond && _cond_arm_is_dead(&arm, ctx)), {
               match(
                 arm,
                 Rc(.FnCall(_, _, Rc(arm_args), _, _)) => match(
@@ -20197,6 +20232,7 @@ export(
   is_reference_read,
   reference_binding_read_type,
   note_reference_field_read,
+  forget_reference_field_read,
   is_reference_field_read,
   reference_field_read_is_place,
   reference_field_read_mode,

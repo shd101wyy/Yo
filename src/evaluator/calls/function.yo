@@ -134,7 +134,8 @@ pragma(Pragma.AllowUnsafe);
   reference_impl_method_noted,
   reference_blanket_method_noted,
   note_rprobe_call,
-  rprobe_stats_on
+  rprobe_stats_on,
+  enclosing_instance
 } :: import("../context.yo");
 { is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
@@ -213,7 +214,7 @@ _call_result_unknown :: (fn(ty : &TypeValue, env : &Environment) -> EvalValue)({
   create_runtime_unknown_val_with_name(ty, &nm)
 });
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject, primary_is_at_token, with_primary_message } :: import("../../error.yo");
-{ E_DYN_UNCALLABLE, E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, Span } :: import("../../diagnostics.yo");
+{ E_DYN_UNCALLABLE, E_INTERNAL_COMPILER_ERROR, E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, take_deferred_sibling_rules, raise_flow_violation, flow_violation_error, flag_flow_violation } :: import("../../types/flowability.yo");
 { AnyError } :: import("std/error");
 { SynthesizeOptions, TypePair, synthesize_types } :: import("../types/synthesizer.yo");
@@ -274,6 +275,14 @@ _SaiMemo :: struct(epoch : u64, arg_keys : ArrayList(Option(String)), receiver :
 _bound_method_site :: (fn(method_tok : &Token) -> String)(
   `${method_tok.*.*.module_path.*}:${method_tok.*.*.row.to_string()}:${method_tok.*.*.column.to_string()}`
 );
+/// The key of a receiver in `g_type_parameter_receivers`: the call's site, the
+/// method and the receiver's own position. The calls a template string lowers to
+/// (`"".formatter()`, `v.fmt(…)` for each `${v}`) all stand at its opening
+/// backtick.
+_type_parameter_site :: (fn(method_tok : &Token, receiver : &AstExpr, ensures(r.len() > method_tok.*.*.value.*.len())) -> (r : String))({
+  recv_tok := ast_expr_token(receiver);
+  `${_bound_method_site(method_tok)}:${method_tok.*.*.value.*}@${recv_tok.*.row.to_string()}:${recv_tok.*.column.to_string()}`
+});
 /// A receiver whose type is a type parameter, or a reference to one.
 _is_type_parameter_receiver :: (fn(t : &TypeValue) -> bool)({
   (cur : TypeValue) = Rc.clone(t);
@@ -416,6 +425,167 @@ _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry))
 _bound_method_site_traits :: (fn(site : &String) -> ArrayList(String))(
   match(g_bound_method_sites.with({ site : &site.* }(m) => m.get(site.clone()).cloned()), .Some(ts) => ts, .None => ArrayList(String).new())
 );
+/// A type parameter is not read through (VERDICTS-122 rule 5): in a generic
+/// body a receiver whose type is the parameter `F` resolves a method at
+/// `Self = F`, at every instantiation, `F = &U` included. A specialization
+/// sees the receiver concrete, so the body's check with the parameters
+/// abstract records, per receiver (`_type_parameter_site`), which parameter types
+/// it.
+///
+/// - `depth`: how many references the receiver's own type has above `F`:
+///   `v : F` is 0, `f : &F` 1.
+/// - `binder`: `F`'s name, when the innermost binding of that name is `F`, so
+///   that a specialization finds what `F` is there. `.None` when an inner
+///   function's parameter of the same name hides it.
+/// - `exact`: the receiver is typed by `F`'s own type variable. Not so when it
+///   is another variable of the same name: a type constructor's instance over
+///   `*T` or `&T` is shared by every `T` (the payload of `x : Option(&T)` is
+///   typed by the variable the instance was first made with), and a closure's
+///   parameter can take a std signature's `T`.
+TypeParameterReceiver :: struct(depth : usize, binder : Option(String), exact : bool);
+derive(TypeParameterReceiver, Clone);
+(g_type_parameter_receivers : RefCell(HashMap(String, TypeParameterReceiver))) = RefCell(HashMap(String, TypeParameterReceiver)).new(HashMap(String, TypeParameterReceiver).new());
+/// The type parameter in scope that types a receiver of type `t`, `.None` when
+/// no signature in scope declares one of that name.
+_type_parameter_receiver_of :: (
+  fn(t : &TypeValue, env : &Environment, ensures(r.is_none() || _is_type_parameter_receiver(t))) -> (r : Option(TypeParameterReceiver))
+)({
+  (cur : TypeValue) = Rc.clone(t);
+  (n : usize) = usize(0);
+  while(t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+    n = (n + usize(1));
+  });
+  (sid, sname) := match(t_refine_inner(&cur), Rc(.SomeT({ id, name })) => (id.clone(), name.clone()), _ => return(Option(TypeParameterReceiver).None));
+  if(sname.is_empty(), {
+    return(Option(TypeParameterReceiver).None);
+  });
+  // The variables bound to the name, outermost first.
+  (bound : bool) = false;
+  (innermost : Option(String)) = Option(String).None;
+  for(get_variables_from_env(env, &sname), v => {
+    innermost = match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(Rc(.SomeT({ id : bid }))))) => Option(String).Some(bid.clone()), _ => Option(String).None);
+    bound = (bound || match(&innermost, .Some(bid) => (bid.* == sid), .None => false));
+  });
+  is_innermost := match(&innermost, .Some(bid) => (bid.* == sid), .None => false);
+  cond(
+    is_innermost => Option(TypeParameterReceiver).Some(TypeParameterReceiver(depth : n, binder : Option(String).Some(sname), exact : true)),
+    bound => Option(TypeParameterReceiver).Some(TypeParameterReceiver(depth : n, binder : Option(String).None, exact : true)),
+    innermost.is_some() => Option(TypeParameterReceiver).Some(TypeParameterReceiver(depth : n, binder : Option(String).Some(sname), exact : false)),
+    true => Option(TypeParameterReceiver).None
+  )
+});
+/// What `Self` is for a receiver at a specialization
+/// (`_type_parameter_self`).
+TypeParameterSelf :: enum(
+  /// No type parameter types the receiver.
+  NotAParameter,
+  /// `Self = F`: this type.
+  Is(self_ty : TypeValue),
+  /// The receiver is typed by `F` and its type is not `F`'s here, a compiler
+  /// bug: what disagrees.
+  Disagrees(text : String)
+);
+/// `Self = F` for a receiver that the body's check typed by the type parameter
+/// of `rec`, now concrete: `own_ty`, the receiver's own type, with the recorded
+/// references taken off, which is what the parameter is bound to (`bound_ty`,
+/// `.None` when no binding of it is in reach).
+///
+/// A `&` match binds a payload that is itself a reference as that reference
+/// (`match(&x, .Some(q) => q.m(), …)` with `x : Option(F)`): `q : &F` in the body
+/// is an `F` at `F = &U`, one reference fewer than recorded.
+type_parameter_self_of :: (
+  fn(
+    rec : &TypeParameterReceiver,
+    bound_ty : &Option(TypeValue),
+    own_ty : &TypeValue,
+    ensures(match(&r, .Is(tps_self) => !_is_type_parameter_receiver(tps_self), .Disagrees(_) => rec.exact, .NotAParameter => true))
+  ) -> (r : TypeParameterSelf)
+)({
+  (cur : TypeValue) = Rc.clone(own_ty);
+  (i : usize) = usize(0);
+  while((i < rec.depth) && t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+    i = (i + usize(1));
+  });
+  if(_is_type_parameter_receiver(&cur), {
+    return(TypeParameterSelf.NotAParameter);
+  });
+  if((rec.depth == usize(1)) && !_is_type_parameter_receiver(own_ty) && match(bound_ty, .Some(bt) => (t_slot_is_borrow(bt) && (type_key(bt) == type_key(&resolve_cell_chain(own_ty)))), .None => false), {
+    return(TypeParameterSelf.Is(self_ty : Rc.clone(own_ty)));
+  });
+  agrees := ((i == rec.depth) && match(bound_ty, .Some(bt) => (type_key(bt) == type_key(&resolve_cell_chain(&cur))), .None => true));
+  cond(
+    agrees => TypeParameterSelf.Is(self_ty : cur),
+    !rec.exact => TypeParameterSelf.NotAParameter,
+    true => TypeParameterSelf.Disagrees(
+      text : `the receiver has type \`${type_to_string(own_ty)}\`, ${rec.depth.to_string()} reference(s) above the type parameter \`${rec.binder.clone().unwrap_or(String.from("?"))}\`, which is \`${match(bound_ty, .Some(bt) => type_to_string(bt), .None => String.from("?"))}\` here`
+    )
+  )
+});
+/// `type_parameter_self_of` at a call site: its record
+/// (`g_type_parameter_receivers`), and what `env` binds the parameter to.
+_type_parameter_self :: (
+  fn(
+    site : &String,
+    own_ty : &TypeValue,
+    env : &Environment,
+    ensures(match(&r, .Is(tps_self) => !_is_type_parameter_receiver(tps_self), _ => true))
+  ) -> (r : TypeParameterSelf)
+)({
+  rec := match(g_type_parameter_receivers.with({ site : &site.* }(m) => m.get(site.clone()).cloned()), .Some(d) => d, .None => return(TypeParameterSelf.NotAParameter));
+  bound_ty := match(
+    &rec.binder,
+    .Some(bn) => match(
+      get_variables_from_env(env, bn).last().cloned(),
+      .Some(bv) => match(
+        bv.*.value().get(usize(0)),
+        .Some(Rc(.TypeVal(bt))) => {
+          target := resolve_cell_chain(&bt);
+          if(is_some_type(&target), Option(TypeValue).None, Option(TypeValue).Some(target))
+        },
+        _ => Option(TypeValue).None
+      ),
+      .None => Option(TypeValue).None
+    ),
+    .None => Option(TypeValue).None
+  );
+  type_parameter_self_of(&rec, &bound_ty, own_ty)
+});
+/// The entries of `hits` whose trait is one of `bound_traits` (all of them
+/// when `bound_traits` is empty).
+_hits_of_bound_traits :: (
+  fn(
+    hits : &ArrayList(MethodEntry),
+    bound_traits : &ArrayList(String),
+    ensures(r.len() <= hits.len())
+  ) -> (r : ArrayList(MethodEntry))
+)({
+  if(bound_traits.len() == usize(0), {
+    return(hits.clone());
+  });
+  kept := ArrayList(MethodEntry).new();
+  (i : usize) = usize(0);
+  while(i < hits.len(), {
+    match(
+      hits.get(i).cloned(),
+      .Some(h) => {
+        (bound : bool) = false;
+        (j : usize) = usize(0);
+        while((j < bound_traits.len()) && !bound, {
+          bound = match(bound_traits.get(j).cloned(), .Some(t) => (t == h.source_trait_id), .None => false);
+          j = (j + usize(1));
+        });
+        if(bound, {
+          kept.push(h);
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  kept
+});
 /// The io builtin a resolved method IS: the marker of an `extern("Yo")`
 /// `__yo_io_async` / `__yo_io_await` / `__yo_io_spawn` the
 /// method is bound to (`impl(Io, async : __yo_io_async, ...)`), `.None` for
@@ -1200,12 +1370,43 @@ _reject_explicit_ref_receiver_slot_of :: (
   );
   .Ok(())
 });
+/// The reference held by the storage a receiver names: a reference binding's
+/// own slot (named bare or `(&r)`), a reference field's. `.None` for any other
+/// receiver.
+_stored_reference_of :: (fn(receiver : &AstExpr, env : &Environment, ensures(match(&r, .Some(sr) => t_slot_is_borrow(sr), .None => true))) -> (r : Option(TypeValue)))({
+  stored := cond(
+    is_reference_deref_site(&ast_expr_token(receiver)) => Option(TypeValue).None,
+    ast_expr_is_atom(receiver) => match(
+      get_variables_from_env(env, &ast_expr_token(receiver).*.value.*).last().cloned(),
+      .Some(sv) => if(variable_is_reference_binding(&sv), Option(TypeValue).Some(variable_slot_type(&sv)), Option(TypeValue).None),
+      .None => Option(TypeValue).None
+    ),
+    true => reference_field_read_type(ast_expr_id(receiver))
+  );
+  match(stored, .Some(st) => if(t_slot_is_borrow(&st), Option(TypeValue).Some(st), Option(TypeValue).None), .None => Option(TypeValue).None)
+});
+/// The reference the storage named by a method receiver holds, `.None` when it
+/// holds none: `_stored_reference_of`, else the receiver's own value (an
+/// element `xs(i)`, a `b.*`, a call's result). A call declared to return a
+/// reference (`-> &Foo`) reads as the place it refers to, and stores none.
+_receiver_stored_reference :: (
+  fn(receiver : &AstExpr, receiver_type : &TypeValue, env : &Environment, ensures(match(&r, .Some(sr) => t_slot_is_borrow(sr), .None => true))) -> (r : Option(TypeValue))
+)({
+  named := _stored_reference_of(receiver, env);
+  cond(
+    named.is_some() => named,
+    t_slot_is_borrow(receiver_type) => Option(TypeValue).Some(Rc.clone(receiver_type)),
+    true => Option(TypeValue).None
+  )
+});
 /// R-PROBE step 1 at a receiver slot `&&C` / `&mut &C` (P3b, VERDICTS-49 gap
-/// 3): the winner is an `impl(&C, Tr)` method whose trait fixes `self : &Self`,
-/// so its slot is a reference to a reference. A receiver that is a reference
-/// BINDING `r : &C` lends its own storage, as `(&r).m()` does (the forced self
-/// place, §7 P3); any other receiver (an owned place, a call result, a field,
-/// an explicit `(&x)`) has no storage to lend and is an error at the call.
+/// 3 as amended by VERDICTS-127 rule R): the winner is an `impl(&C, Tr)`
+/// method whose trait fixes `self : &Self`, so its slot is a reference to a
+/// reference. A receiver that holds a `&C` is lent as written, as the argument
+/// `&recv` of the qualified call is: a place (a binding, a field, a tuple
+/// element, `xs(i)`, a `b.*`, each also as `(&e)`) lends its own storage, and a
+/// value (a call's result) a temporary of the statement. An owned `C` holds no
+/// reference to lend and is an error at the call.
 _lend_reference_receiver_at_double_slot :: (
   fn(mi_opt : &Option(ReceiverMethodResult), callee : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError)
 )(
@@ -1238,7 +1439,19 @@ _lend_reference_receiver_at_double_slot :: (
       if(t_slot_is_borrow(&recv_ty) && t_slot_is_borrow(&t_slot_pointee(&recv_ty)), {
         return(.Ok(()));
       });
-      if(!mi.probe_explicit && match(mi.probe_ref, .Some(_) => true, .None => false) && ast_expr_is_atom(&mi.receiver_expr), {
+      lends_stored := match(
+        _receiver_stored_reference(&mi.receiver_expr, &recv_ty, env),
+        .Some(st) => (type_key(&st) == type_key(&t_slot_pointee(&slot))),
+        .None => false
+      );
+      is_name := (ast_expr_is_atom(&mi.receiver_expr) && !is_reference_deref_site(&ast_expr_token(&mi.receiver_expr)));
+      // A name or a field is typed as the place it refers to until it is read
+      // as a lend's operand. Every other receiver already is the storage, or
+      // the value the call stores.
+      if(lends_stored && !is_name && !is_reference_field_read(recv_id), {
+        return(.Ok(()));
+      });
+      if((is_name && (lends_stored || (!mi.probe_explicit && mi.probe_ref.is_some()))) || is_reference_field_read(recv_id), {
         note_self_lend_operand(recv_id, t_slot_is_mut_ref(&slot));
         note_self_lend_forced(recv_id);
         // The receiver was evaluated when the callee was resolved and is not
@@ -1251,6 +1464,11 @@ _lend_reference_receiver_at_double_slot :: (
       });
       method_name := match(callee, Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(1)).cloned(), .Some(m) => ast_expr_to_string(&m), .None => String.new()), Rc(.Atom(_, _)) => String.new());
       recv_text := ast_expr_to_string(&mi.receiver_expr);
+      // A call that returns the reference reads as the place it refers to.
+      why := cond(
+        projection_call_mode_of(&mi.receiver_expr, ctx).is_some() => `\`${recv_text}\` reads as the place its result refers to: bind the reference first (\`r := ${recv_text}; r.${method_name}(...)\`)`,
+        true => `\`${recv_text}\` is a \`${type_to_string(&recv_ty)}\`, which holds no such reference to lend: bind one first (\`r := &${recv_text}; r.${method_name}(...)\`)`
+      );
       return(
         .Err(
           dyn(
@@ -1258,7 +1476,7 @@ _lend_reference_receiver_at_double_slot :: (
               with_code(
                 format_error_message(
                   ast_expr_token(callee),
-                  `\`${method_name}\` is implemented for the reference type \`${type_to_string(&t_slot_pointee(&slot))}\` with a receiver slot \`${type_to_string(&slot)}\`, and \`${recv_text}\` is not a reference binding whose own storage the call could lend: bind the reference to a local first (\`r := &${recv_text}; r.${method_name}(...)\`), or call it qualified (\`Trait.${method_name}(&r, ...)\`).`
+                  `\`${method_name}\` is implemented for the reference type \`${type_to_string(&t_slot_pointee(&slot))}\` with a receiver slot \`${type_to_string(&slot)}\`, and ${why}.`
                 ),
                 E_NO_MATCHING_CALL
               )
@@ -1396,6 +1614,37 @@ _is_str_view_receiver_type :: (fn(t : &TypeValue) -> bool)(
 _is_shared_reference_type :: (fn(t : &TypeValue) -> bool)(
   match(t_refine_inner(&resolve_cell_chain(t)), Rc(.Reference(_, false, _)) => true, _ => false)
 );
+/// Whether `receiver.clone()` (`receiver_type` its evaluated type) is the
+/// copy of a shared reference `&U`, `&U`'s own `clone`: the receiver is a
+/// PLACE of type `&U` (a `&&U` binding, field or explicit borrow read
+/// through once: its own reference type is `&&U`), a VALUE of type `&&U`, or
+/// typed by a type parameter `F` at `F = &U` (VERDICTS-122 rule 5:
+/// `_type_parameter_self`, or a type variable resolved to `&U`). A VALUE of
+/// type `&U` with `U` not a reference (a written `pp.*`, a call's result) is
+/// `U`'s `clone`: `clone` takes one reference off (VERDICTS-122 rule 2), so a
+/// `U` that is not `Clone` is E0610, never the copy of the reference.
+_clone_copies_the_reference :: (
+  fn(
+    callee_id : usize,
+    method_tok : &Token,
+    receiver : &AstExpr,
+    receiver_type : &TypeValue,
+    env : &Environment,
+    ensures(!r || _is_shared_reference_type(receiver_type) || g_type_parameter_receivers.with(m => (m.len() > usize(0))))
+  ) -> (r : bool)
+)({
+  own := _receiver_own_reference_type(callee_id, receiver, receiver_type, env);
+  own_ty := _receiver_type_above_parameter(callee_id, receiver, receiver_type, env);
+  match(
+    _type_parameter_self(&_type_parameter_site(method_tok, receiver), &own_ty, env),
+    .Is(tps) => _is_shared_reference_type(&tps),
+    _ => (
+      _is_shared_reference_type(receiver_type) && (
+        own.is_some() || is_some_type(receiver_type) || t_slot_is_borrow(&t_refine_inner(&resolve_cell_chain(&t_slot_pointee(&t_refine_inner(&resolve_cell_chain(receiver_type))))))
+      )
+    )
+  )
+});
 /// `x.clone()` on a value that is `Copy` structurally (decision 36): a `fn`
 /// pointer, a closure whose captures are all `Copy`, or an anonymous record
 /// whose fields are. No impl can name these types (a closure's capture
@@ -1435,22 +1684,31 @@ _try_structural_copy_clone :: (
       return(.Ok(Option(AstExpr).None));
     }
   );
-  name_ok := match(
+  name_expr := match(
     callee,
-    Rc(.FnCall(_, _, Rc(pa), _, _)) => match(pa.get(usize(1)).cloned(), .Some(n) => (ast_expr_token(&n).*.value.* == "clone"), .None => false),
-    _ => false
+    Rc(.FnCall(_, _, Rc(pa), _, _)) => match(
+      pa.get(usize(1)).cloned(),
+      .Some(n) => n,
+      .None => {
+        return(.Ok(Option(AstExpr).None));
+      }
+    ),
+    _ => {
+      return(.Ok(Option(AstExpr).None));
+    }
   );
+  name_ok := (ast_expr_token(&name_expr).*.value.* == "clone");
   if(!name_ok, {
     return(.Ok(Option(AstExpr).None));
   });
-  ri := match(
+  (ri : ExprInfo) = match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&recv)),
     .Some(i) => i,
     .None => {
       return(.Ok(Option(AstExpr).None));
     }
   );
-  recv_ty := Rc.clone(ri.ty());
+  (recv_ty : TypeValue) = Rc.clone(ri.ty());
   // A generic `T` bound to one of these types answers through its
   // resolution, a closure's type through its capture record.
   sc_target := resolve_cell_chain(&recv_ty);
@@ -1465,10 +1723,29 @@ _try_structural_copy_clone :: (
   // lookup reached here having missed. Its clone is the copy, as Rust's
   // `<&T as Clone>::clone` is
   // (issues/fixed/2026-12-12-a-clone-bound-admits-a-reference-type-whose-clone-call-is-e0610.md).
-  ref_view := _is_shared_reference_type(&sc_target);
+  ref_view := _clone_copies_the_reference(ast_expr_id(callee), &ast_expr_token(&name_expr), &recv, &recv_ty, env);
   if(!(str_view || ref_view) && (is_pointer_type(&recv_ty) || copy_structural_parts(&sc_target).is_none()), {
     return(.Ok(Option(AstExpr).None));
   });
+  // The reference the copy yields, where the receiver was read as the place
+  // it refers to: a field's (`x.v.clone()` with `x.v : F` at `F = &U`), whose
+  // read codegen folds back to the pointer, and a binding's, which reads as
+  // the reference where one is expected.
+  held := if(ref_view && !t_slot_is_borrow(&recv_ty), _stored_reference_of(&recv, env), Option(TypeValue).None);
+  if(held.is_some() && ast_expr_is_atom(&recv), {
+    saved_et := replace(&mut ctx.expected_type, match(&held, .Some(h) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(h), env : Rc.clone(env.*))), .None => Option(ExpectedTypeCtx).None));
+    reread := evaluate_expression_raw(&recv, env, ctx);
+    ctx.expected_type = saved_et;
+    _reread := try(reread);
+    ri = match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&recv)), .Some(i) => i, .None => ri);
+  });
+  match(
+    held,
+    .Some(h) => {
+      recv_ty = h;
+    },
+    .None => ()
+  );
   is_copy := (
     ref_view || match(
       get_trait_type_from_env(env, String.from("Copy")),
@@ -1665,6 +1942,27 @@ _receiver_own_reference_type :: (
     )
   )
 );
+/// The receiver's own type, counted from a type parameter
+/// (`g_type_parameter_receivers`): `_receiver_own_reference_type`, or its
+/// evaluated type when it has none. An explicit `(&h.r)` over a reference
+/// field is a reference to the FIELD, one more than the reference over its
+/// read, which is already the referent.
+_receiver_type_above_parameter :: (
+  fn(
+    callee_id : usize,
+    receiver : &AstExpr,
+    receiver_type : &TypeValue,
+    env : &Environment,
+    ensures(g_explicit_ref_receivers.with({ callee_id }(m) => m.get(&callee_id).is_none()) || t_slot_is_borrow(&r))
+  ) -> (r : TypeValue)
+)({
+  explicit := g_explicit_ref_receivers.with(m => m.get(&callee_id).copied());
+  match(
+    (explicit, reference_field_read_type(ast_expr_id(receiver))),
+    (.Some(own_mut), .Some(field_ty)) => t_reference(&field_ty, own_mut),
+    _ => match(_receiver_own_reference_type(callee_id, receiver, receiver_type, env), .Some(own) => own, .None => Rc.clone(receiver_type))
+  )
+});
 /// The probe step of a method for a receiver of reference mode `ref_mode`
 /// (`.None` owned) whose PLACE is `base`: the position of the method's
 /// receiver slot (its first parameter's slot, `Self` substituted) in the
@@ -2053,6 +2351,9 @@ _find_receiver_method_of :: (
   probe_explicit := g_explicit_ref_receivers.with(m => m.get(&callee_id).copied()).is_some();
   (probe_ranks : ArrayList(usize)) = ArrayList(usize).new();
   (probe_receivers : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
+  // `Self = F` when the receiver is typed by the type parameter `F` of the
+  // generic body this specialization evaluates (VERDICTS-122 rule 5).
+  (tp_self : Option(TypeValue)) = Option(TypeValue).None;
   if(!is_static, {
     // The receiver's own reference (`_receiver_own_reference_type`) names
     // the place R-PROBE ranks over: a reference binding's or a reference
@@ -2167,6 +2468,86 @@ _find_receiver_method_of :: (
         probe_receivers = probed.receivers.clone();
       }
     );
+    // A type parameter is not read through (VERDICTS-122 rule 5). The body's
+    // check, with `F` abstract, records how many references the receiver's
+    // own type has above `F`; a specialization takes them off its concrete
+    // receiver to get `Self = F`, and the methods of `F`'s instantiation come
+    // first: `v.rd()` with `v : F` at `F = &Foo` is `impl(&Foo, Rd)`'s, never
+    // `impl(Foo, Rd)`'s, which the probe above ranks first for a `&Foo`
+    // receiver. Only a miss keeps that probe, which reads through `F`; a
+    // `clone` on an `F = &U` that no impl answers is `&U`'s own, the copy
+    // (the miss path below).
+    tp_own := _receiver_type_above_parameter(callee_id, &receiver_expr_r, &receiver_type, env);
+    tp_site := _type_parameter_site(&method_tok, &receiver_expr);
+    if(recv_is_type_param, {
+      match(
+        _type_parameter_receiver_of(&tp_own, env),
+        .Some(tp_rec) => {
+          // The body's own check says which parameter types the receiver. An
+          // instance whose argument is a caller's parameter (`_hash` at
+          // `Q := K`) sees the caller's `K` here.
+          in_instance := (enclosing_instance(ctx).len() > usize(0));
+          g_type_parameter_receivers.with_mut({ tp_site, tp_rec, in_instance }(m) => if(!in_instance || m.get(&tp_site).is_none(), {
+            m.insert(tp_site.clone(), tp_rec.clone());
+          }));
+        },
+        .None => ()
+      );
+    }, {
+      match(
+        _type_parameter_self(&tp_site, &tp_own, env),
+        .Is(tp_ty) => {
+          tp_self = Option(TypeValue).Some(tp_ty);
+        },
+        // Never the read-through path, which would call another impl.
+        .Disagrees(tp_text) => {
+          flag_flow_violation(
+            with_code(
+              format_error_message(&method_tok, `internal compiler error: \`${method_name}\` in a generic body: ${tp_text}. This is a bug in the Yo compiler, not in your program.`),
+              E_INTERNAL_COMPILER_ERROR
+            )
+          );
+          return(Option(ReceiverMethodResult).None);
+        },
+        .NotAParameter => ()
+      );
+    });
+    match(
+      &tp_self,
+      .Some(tps) => {
+        tp_hits := _hits_of_bound_traits(&get_receiver_methods_of_bounds_from_env(env, method_name.clone(), tps, false, &bound_traits), &bound_traits);
+        if(tp_hits.len() > usize(0), {
+          // Ranked over the receiver as the probe above ranks it, stably.
+          hits = ArrayList(MethodEntry).new();
+          probe_ranks = ArrayList(usize).new();
+          probe_receivers = ArrayList(TypeValue).new();
+          (tp_rank : usize) = usize(0);
+          while(tp_rank <= usize(9), {
+            (tp_i : usize) = usize(0);
+            while(tp_i < tp_hits.len(), {
+              match(
+                tp_hits.get(tp_i).cloned(),
+                .Some(tph) => if(_r_probe_rank(&tph, &probe_base, probe_ref) == tp_rank, {
+                  hits.push(tph);
+                  probe_ranks.push(tp_rank);
+                  probe_receivers.push(Rc.clone(tps.*));
+                }),
+                .None => ()
+              );
+              tp_i = (tp_i + usize(1));
+            });
+            tp_rank = (tp_rank + usize(1));
+          });
+        }, {
+          if((method_name == "clone") && _is_shared_reference_type(tps), {
+            hits = ArrayList(MethodEntry).new();
+            probe_ranks = ArrayList(usize).new();
+            probe_receivers = ArrayList(TypeValue).new();
+          });
+        });
+      },
+      .None => ()
+    );
     if(hits.len() == usize(0), {
       slots_text := _r_probe_slots_text(&probe_base, probe_ref);
       g_probed_receiver_slots.with_mut({ callee_id, slots_text }(m) => m.insert(callee_id, slots_text.clone()));
@@ -2191,7 +2572,7 @@ _find_receiver_method_of :: (
     // miss leaves to `_try_structural_copy_clone`. The deref step would
     // answer it with `i32`'s `clone`
     // (issues/fixed/2026-12-17-a-shared-reference-receivers-clone-reads-through-to-its-referents-clone.md).
-    recv_clones_itself := (recv_is_reference_value && (method_name == "clone") && _is_shared_reference_type(&receiver_type));
+    recv_clones_itself := (recv_is_reference_value && (method_name == "clone") && _clone_copies_the_reference(callee_id, &method_tok, &receiver_expr_r, &receiver_type, env));
     if(!is_static && !is_pointer_type(&receiver_type) && !recv_clones_itself, {
       match(
         cond(recv_is_reference_value => Option(TypeValue).Some(t_slot_pointee(&receiver_type)), true => deref_target_type(resolve_struct_shell(&receiver_type), env)),
@@ -11383,23 +11764,32 @@ _d6_callee_is_by_name :: (fn(func_expr : &AstExpr, ctx : &EvalContext) -> bool)(
   recv_names_it
 });
 /// `No method "m" on T.` for a dot callee `recv.m` whose receiver type has
-/// neither a field nor a method `m`.
-_no_method_receiver_type :: (fn(func_expr : &AstExpr, ctx : &EvalContext) -> String)(
-  // D6: read where bound — the list never escapes as a copy.
+/// neither a field nor a method `m`. A `clone` on a shared reference VALUE
+/// `&U` is `U`'s (`clone` takes one reference off, VERDICTS-122), so its miss
+/// names `U`.
+_no_method_receiver_type :: (fn(func_expr : &AstExpr, ctx : &EvalContext) -> String)({
+  (recv_opt, is_clone) := match(
+    func_expr,
+    Rc(.FnCall(_, _, Rc(a), _, _)) => (a.get(usize(0)).cloned(), match(a.get(usize(1)).cloned(), .Some(m) => (ast_expr_to_string(&m) == "clone"), .None => false)),
+    _ => (Option(AstExpr).None, false)
+  );
   match(
-    match(
-      func_expr,
-      Rc(.FnCall(_, _, Rc(a), _, _)) => a.get(usize(0)).cloned(),
-      _ => Option(AstExpr).None
-    ),
+    recv_opt,
     .Some(recv) => match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&recv)),
-      .Some(ri) => match(ri.value(), .Some(Rc(.TypeVal(nm_inner))) => type_to_string(&nm_inner), _ => type_to_string(&ri.ty())),
+      .Some(ri) => match(
+        ri.value(),
+        .Some(Rc(.TypeVal(nm_inner))) => type_to_string(&nm_inner),
+        _ => cond(
+          (is_clone && _is_shared_reference_type(&ri.ty())) => type_to_string(&t_slot_pointee(&t_refine_inner(&resolve_cell_chain(&ri.ty())))),
+          true => type_to_string(&ri.ty())
+        )
+      ),
       .None => ast_expr_to_string(&recv)
     ),
     .None => String.from("?")
   )
-);
+});
 /// The help line of a method miss (`_no_method_message`): the Rust-name hints
 /// of plans/backlog/STD_RUST_ALIGNMENT.md §3.6 that apply to the receiver, and
 /// for the `into_iter()` a `for` lowers to (R-FOR), what the loop can walk
@@ -19103,3 +19493,4 @@ _evaluate_function_call_unanchored :: (
   )
 });
 export(_field_place_type, _field_own_type, _lent_roots_moved_before, check_recur_call_loans, evaluate_function_call, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
+export(TypeParameterReceiver, TypeParameterSelf, type_parameter_self_of);

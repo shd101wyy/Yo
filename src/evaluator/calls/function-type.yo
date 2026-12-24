@@ -29,7 +29,7 @@ pragma(Pragma.AllowUnsafe);
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, ast_expr_token, ast_expr_id, make_err_expr, clone_expr_fresh_ids, rewrite_projection_tails, projection_tail_diag_token } :: import("../../expr.yo");
-{ copy_func_param_defaults, copy_func_param_default_exprs, copy_func_param_type_exprs, copy_func_param_comptime, copy_func_param_assigned_values, get_func_param_comptime, copy_func_return_type_expr, get_func_return_type_expr, get_func_variadic_param, copy_func_variadic_param, copy_func_where_constraints, get_func_where_constraints, WhereConstraintEntry, get_func_requires_exprs, get_func_ensures_exprs, get_func_param_default_exprs, caller_site_param, get_func_decreases_expr, get_func_return_label, copy_func_contract_exprs, has_func_assumed_body, register_func_contracts_bundle, register_func_gen_body } :: import("../types/function.yo");
+{ copy_func_param_defaults, copy_func_param_default_exprs, copy_func_param_type_exprs, copy_func_param_comptime, copy_func_param_assigned_values, get_func_param_comptime, copy_func_return_type_expr, get_func_return_type_expr, get_func_variadic_param, copy_func_variadic_param, copy_func_where_constraints, get_func_where_constraints, WhereConstraintEntry, get_func_requires_exprs, get_func_ensures_exprs, get_func_param_default_exprs, caller_site_param, get_func_decreases_expr, get_func_return_label, copy_func_contract_exprs, has_func_assumed_body, register_func_contracts_bundle, register_func_gen_body, get_func_binder_vars } :: import("../types/function.yo");
 { ExprInfo, new_expr_info, expr_info_table_set, expr_info_table_get, has_any_control_flow, unsize_reference_mode, push_active_where_trait_ids, pop_active_where_trait_ids, some_resolution, trial_body_site, record_generic_trial_error, clear_generic_trial_error } :: import("../../expr-info.yo");
 {
   Environment,
@@ -422,6 +422,31 @@ _trial_eval_fn_body :: (
   gbc_pop_frame_if_on();
   out.push(evaluated);
 });
+/// The type variables the signature of `fn_type` minted for its binder `label`
+/// (`get_func_binder_vars`); none for a function type no `fn(...)` expression
+/// spells.
+_own_binder_vars :: (
+  fn(fn_type : &TypeValue, label : &String, ensures(match(fn_type, Rc(.Func(..)) => true, _ => (r.len() == usize(0))))) -> (r : ArrayList(TypeValue))
+)(
+  match(
+    fn_type,
+    Rc(.Func({ meta : ob_m })) => match(&ob_m.*.*.origin_id, .Some(ob_id) => get_func_binder_vars(ob_id, label), .None => ArrayList(TypeValue).new()),
+    _ => ArrayList(TypeValue).new()
+  )
+);
+/// Whether the type variable `st` is one of `vars`, by id.
+_some_type_is_one_of :: (
+  fn(st : &TypeValue, vars : &ArrayList(TypeValue), ensures(!r || (vars.len() > usize(0)))) -> (r : bool)
+)({
+  id := match(st, Rc(.SomeT({ id : si })) => si.clone(), _ => return(false));
+  (found : bool) = false;
+  for(vars, v => {
+    found = (
+      found || match(v, Rc(.SomeT({ id : vi })) => (vi.* == id), _ => false)
+    );
+  });
+  found
+});
 /// The env value for a TYPE-kinded binder — a `comptime(T) : Type` parameter or
 /// a `generic(T : Type)` forall: `TypeVal(SomeT(name))`, preferring the SomeT the
 /// SIGNATURE already mentions for that name (so body and signature share ONE
@@ -438,17 +463,33 @@ _trial_eval_fn_body :: (
 /// Shared by the parameter loop and the forall loop in
 /// `_build_def_time_body_env` — they must agree, or a `generic(T)` binder and a
 /// `comptime(T)` param of the same name would bind different identities.
+///
+/// `own_vars` are the variables the signature itself minted for the binder
+/// (`get_func_binder_vars`). The name alone does not find it: the
+/// signature's types can mention another declaration's variable of the same
+/// name (`Option(*T)` is one shared instance for every `T`, so
+/// `x : ArrayList(T)` mentions std's), and a body checked under that one
+/// types `v : T` by a variable its binder is not.
 _type_binder_env_value :: (
   fn(
     name : &String,
+    own_vars : &ArrayList(TypeValue),
     sig_some_ts : &ArrayList(TypeValue),
     where_entries : &ArrayList(WhereConstraintEntry),
     level : usize
   ) -> Option(EvalValue)
 )({
-  // Prefer the signature's own SomeT for this name; mint only when the
-  // signature never mentions it.
+  // Prefer the signature's own SomeT for this name, as the signature's types
+  // carry it (with its bounds); mint only when the signature has none.
   (sig_match : Option(TypeValue)) = Option(TypeValue).None;
+  for(sig_some_ts, st => {
+    if(sig_match.is_none() && _some_type_is_one_of(st, own_vars), {
+      sig_match = Option(TypeValue).Some(Rc.clone(st.*));
+    });
+  });
+  if(sig_match.is_none(), {
+    sig_match = own_vars.last().cloned();
+  });
   (smi : usize) = usize(0);
   while((smi < sig_some_ts.len()) && sig_match.is_none(), {
     match(
@@ -1031,7 +1072,7 @@ _build_def_time_body_env :: (
       if((fa_name.len() > usize(0)) && !is_param_too, {
         fa_val := if(
           is_type_kind(fa_ty.clone()),
-          _type_binder_env_value(fa_name.clone(), &sig_some_ts, where_entries, pf_level),
+          _type_binder_env_value(fa_name.clone(), &_own_binder_vars(fn_type_for_foralls, &fa_name), &sig_some_ts, where_entries, pf_level),
           // A VALUE binder (`generic(N : usize)` on `ArrayList.from`, whose body
           // reads `N` as a value: `Self.with_capacity(...)`, `_length = N`): bind an unknown
           // VALUE of the DECLARED type. Kind
@@ -1109,7 +1150,7 @@ _build_def_time_body_env :: (
     p_ct := match(param_is_comptime.get(pi).copied(), .Some(b) => b, .None => false);
     pv := if(
       is_type_kind(&pt),
-      _type_binder_env_value(pn.clone(), &sig_some_ts, where_entries, pf_level),
+      _type_binder_env_value(pn.clone(), &_own_binder_vars(fn_type_for_foralls, &pn), &sig_some_ts, where_entries, pf_level),
       if(
         p_ct,
         Option(EvalValue).Some(create_unknown_val(&pt)),

@@ -440,6 +440,13 @@ the method's `&Self` argument. It is `r.*.clone()` written short. A reference
 itself is copied by naming it, `q := r`; when `T` is not `Clone`, `r.clone()`
 is E0610.
 
+In a generic body, a receiver whose type is a type parameter `T` calls `T`'s
+own method, at `T = &Foo` too: with `v : T` and `T <: Show`, `v.show()` runs
+`impl(&Foo, Show(...))`, never `Foo`'s. The receiver is lent the same way for
+every `T`: a binding, a field `x.v`, a tuple element `t.0` and an element
+`xs(i)` lend their own storage, and a call result lends a temporary that lives
+until the end of the statement.
+
 ### Operators
 
 An operator's trait fixes how it takes its operands, so operands carry no

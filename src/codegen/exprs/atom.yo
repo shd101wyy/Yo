@@ -958,6 +958,23 @@ atom_read_is_referent_place :: (fn(expr : &AstExpr, context : &FunctionGeneratio
     .None => false
   )
 });
+/// Whether the atom `expr` names a reference binding (`is_ref`) that holds a
+/// `ref_ty` itself, so that its C read `(*q)` is what the reference refers to.
+/// Not so for `r : &&U` read at `&U`, whose `(*r)` is the reference.
+atom_reads_through_its_reference :: (fn(expr : &AstExpr, ref_ty : &TypeValue, context : &FunctionGenerationContext, ensures(!r || ast_expr_is_atom(expr))) -> (r : bool))(
+  t_slot_is_borrow(ref_ty) && atom_read_is_referent_place(expr, context) && match(
+    context.base.get_expr_info(expr),
+    .Some(ei) => match(
+      scope_variables(ast_expr_id(expr), &ei.env(), ast_expr_token(expr).*.value.*).last().cloned(),
+      .Some(v) => {
+        slot := variable_slot_type(&v);
+        v.*.is_ref() && t_slot_is_borrow(&slot) && (type_key(&t_slot_pointee(&slot)) == type_key(&t_slot_pointee(ref_ty)))
+      },
+      .None => false
+    ),
+    .None => false
+  )
+);
 /// Whether `expr` names a `&T` parameter passed BY VALUE in C (not a
 /// pointer-passed projection borrow, not `&mut`): its C storage is the value
 /// it refers to, so its `.*` is that storage itself. At `T := &str`
@@ -1081,4 +1098,4 @@ _sm_consuming_read :: (fn(expr : &AstExpr, name : &String, sm_code : &String, co
   sm_lowering_note_moved_read(context, eid, out.clone());
   out
 });
-export(generate_atom, _generate_sm_atom, atom_read_is_referent_place, atom_is_by_value_borrow_parameter);
+export(generate_atom, _generate_sm_atom, atom_read_is_referent_place, atom_reads_through_its_reference, atom_is_by_value_borrow_parameter);
