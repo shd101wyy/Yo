@@ -62,8 +62,8 @@
 { EvalValue, is_func_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { get_closure_capture_info, get_func_type } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, shared_list, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
-{ t_bool, t_usize } :: import("../../types/creators.yo");
-{ is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type } :: import("../../types/guards.yo");
+{ t_bool, t_usize, t_with_resolution } :: import("../../types/creators.yo");
+{ is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_some_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
 { capture_struct_borrows, is_gen_struct_type, type_needs_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
@@ -885,21 +885,36 @@ _hides_its_value :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
-/// Give the capture record `rv` of type `ty` as `node`'s value. A literal
-/// the evaluator typed as a bare function is held in a temporary of the
-/// record's own type, which is the temporary the evaluator minted for it.
+/// Give the capture record `rv` of type `ty` as `node`'s value. Two literals
+/// are held in a temporary that is not of the node's type, and which is the
+/// temporary the evaluator minted for the node: one the evaluator typed as a
+/// bare function, in a temporary of the record's own type, and one that
+/// borrows its captures (`borrows`), in a temporary of the node's type that
+/// hides `ty`. The evaluator's own type hides a record that owns them, and
+/// the temporary drops nothing.
 _deliver_record :: (
-  fn(lx : &mut Lower, node : &AstExpr, ty : &TypeValue, rv : Rvalue, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    ty : &TypeValue,
+    borrows : bool,
+    rv : Rvalue,
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
 )({
-  node_ty := try(lx.type_of(node));
+  node_ty := step_base(&try(lx.type_of(node)));
+  stored := match(want, .Into(_) => true, _ => false);
+  opened := (borrows && !stored && is_some_type(&node_ty));
   slot := match(want, .Into(dest) => try(_type_of_place(lx, dest, node)), _ => Rc.clone(node_ty));
-  if(_hides_its_value(&slot) || is_gen_struct_type(&step_base(&slot)) || _same_type(&slot, ty), {
+  if(!opened && (_hides_its_value(&slot) || is_gen_struct_type(&step_base(&slot)) || _same_type(&slot, ty)), {
     return(lx.deliver_rvalue(node, rv, want));
   });
-  if(match(want, .Into(_) => true, _ => false) || !match(&step_base(&node_ty), Rc(.Func({ result : _ })) => true, _ => false), {
+  if(stored || (!opened && !is_function_type(&node_ty)), {
     return(.Err(lx.unlowered(node)));
   });
-  t := lx.temp(ty, &ast_expr_token(node));
+  t := lx.temp(&if(opened, t_with_resolution(&node_ty, ty), Rc.clone(ty)), &ast_expr_token(node));
   info := try(lx.info(node));
   match(
     info.variable_name(),
@@ -935,7 +950,7 @@ _lower_literal :: (
   });
   try(_note_body(lx, literal, kind, &record));
   list := lx.b.operand_list(&record.operands);
-  _deliver_record(lx, node, &record.ty, Rvalue.Aggregate(kind : AggregateKind.Captures, ty : Rc.clone(record.ty), operands : list), want)
+  _deliver_record(lx, node, &record.ty, record.borrowed.len() > usize(0), Rvalue.Aggregate(kind : AggregateKind.Captures, ty : Rc.clone(record.ty), operands : list), want)
 });
 /// `(x) => e`, `{ … }(x) => e`, the clone of a closure, `gen(…)`,
 /// `coro(…)`. A `->` literal is a function value and is not sent here.
