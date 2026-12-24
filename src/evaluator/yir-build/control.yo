@@ -1,0 +1,544 @@
+//! Branches, loops and exits (the `control` lane): `cond`; `while` and a
+//! loop unrolled at compile time; `&&` and `||`; `return`; `break` and
+//! `continue`; `panic` (plans/backlog/LOAN_FACTS_PASS.md §4.1, §4.4,
+//! plans/backlog/LOWERED_IR.md §5.4).
+//!
+//! Every target here is one of the three kinds of §5.4: the first statement
+//! of an `arm` nested directly in the branch's region or the statement after
+//! that arm, the statement after an enclosing region, or the head of an
+//! enclosing `loop`. The shapes:
+//!
+//! ```text
+//! cond                         while                         a && b
+//!   block                        block (the test's temp)       block (a's temps)
+//!     test 1                       loop                          test a
+//!     branch arm 1 | next            test                        block
+//!     arm 1 { value; jump end }      branch body | end             branch arm | skip
+//!     next: test 2                   arm { body }                  arm { value = b; jump join }
+//!     branch arm 2 | next            step: block { step }          skip: value = false
+//!     arm 2 { value; jump end }      jump the loop's head        join: a's temps die
+//!     arm (true) { value }         end:
+//!   end:
+//! ```
+//!
+//! Three rules hold in all of them.
+//!
+//! - **A value is stored once, last.** The destination of a `cond` or of a
+//!   `&&` may be a place an operand reads (`ok = (c && ok)`) or one that code
+//!   after an exit reads, so no partial result ever goes there: each path
+//!   stores its own value as its last step.
+//! - **A temporary dies in the region that made it.** The evaluator schedules
+//!   the drop of an operand's temporary on the enclosing block's list; the
+//!   operand's region drops it (`drop_own_temporaries`), on the one path
+//!   that made it, and the block's end finds it released.
+//! - **What the evaluator decided at compile time leaves no branch.** An arm
+//!   whose condition is known false is not lowered, nothing after one whose
+//!   condition is known true is, and `while(true)` has no way out but its
+//!   exits.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ AstExpr, ast_expr_id, ast_expr_is_atom_of, ast_expr_is_fn_call_of, while_code_args, BK_BEGIN, BK_COMPTIME } :: import("../../expr.yo");
+{ expr_info_comptime_unrolled_bodies, expr_info_comptime_unrolled_steps, lookup_skipped_operand_drops } :: import("../../expr-info.yo");
+{ TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, shared_list } :: import("../../types/definitions.yo");
+{ t_bool, t_never } :: import("../../types/creators.yo");
+{ is_never_type } :: import("../../types/guards.yo");
+{ PlaceId, Label, LocalKind, Operand, Callee, RuntimeFn, Rvalue, DropWhy, Reason, RegionKind } :: import("../../yir/body.yo");
+{ operand_type } :: import("../../yir/place-type.yo");
+{ StmtForm } :: import("./kinds.yo");
+{ Lower, Lowered, Reach, Stop, Want, head_of, lower, lower_value, lower_into, lower_effect, lower_operands, lowers_to_no_statement } :: import("./walk.yo");
+{ place_drop, scope_end_drops, exit_drops, lower_scoped, drop_own_temporaries, home_of, want_of, answer, branch_bool } :: import("./drops.yo");
+/// The arguments of a call; none for an atom (a bare `return`).
+_args_of :: (fn(node : &AstExpr, ensures((args.len() == usize(0)) || match(node, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (args : ArrayList(AstExpr)))(
+  match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
+);
+/// The `bool` the evaluator knows `node` to be, if it knows it. A literal is
+/// known by its spelling: the evaluator takes the value off the condition of
+/// `while(true, ...)`, which it treats as a run-time one.
+_known_bool :: (fn(lx : &Lower, node : &AstExpr, ensures(!ast_expr_is_atom_of(node, "true") || (b == Option(bool).Some(true)))) -> (b : Option(bool)))({
+  if(ast_expr_is_atom_of(node, "true"), {
+    return(Option(bool).Some(true));
+  });
+  if(ast_expr_is_atom_of(node, "false"), {
+    return(Option(bool).Some(false));
+  });
+  known := match(
+    lx.info_opt(node),
+    .Some(info) => match(info.value(), .Some(v) => match(v, Rc(.BoolVal(known)) => Option(bool).Some(known), _ => Option(bool).None), .None => Option(bool).None),
+    .None => Option(bool).None
+  );
+  args := _args_of(node);
+  if(known.is_none() && ast_expr_is_fn_call_of(node, BK_BEGIN, Option(usize).Some(usize(1))), _known_bool(lx, &args(usize(0))), known)
+});
+/// The constant `b` at `node`.
+_bool_const :: (fn(lx : &mut Lower, node : &AstExpr, b : bool, ensures(match(operand, .Const(_) => true, _ => false))) -> (operand : Operand))(
+  Operand.Const(id : lx.b.add_const(ast_expr_id(node), &t_bool(), if(b, String.from("true"), String.from("false"))))
+);
+// ---------------------------------------------------------------------------
+// Tests and their temporaries
+// ---------------------------------------------------------------------------
+/// The temporary the value of the condition `node` is stored in, owned by
+/// the innermost open region. `.None` for a condition that lowers to no
+/// statement and owes no drop: the branch reads its place.
+_test_home :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Option(PlaceId), Stop))
+)({
+  owes := match(lx.info_opt(node), .Some(info) => match(info.deferred_drop_expressions(), .Some(drops) => (drops.len() > usize(0)), .None => false), .None => false);
+  if(!owes && lowers_to_no_statement(&lx.*, node), {
+    return(.Ok(Option(PlaceId).None));
+  });
+  t := try(lx.temp_for(node));
+  .Ok(Option(PlaceId).Some(lx.b.place_of(t)))
+});
+/// Evaluate the condition `node` and give the operand a `branch` reads. A
+/// condition is a one-expression block: its temporaries are dropped and dead
+/// once its value is in `home` (`_test_home`), before the branch, so on both
+/// edges.
+_lower_test :: (
+  fn(lx : &mut Lower, node : &AstExpr, home : Option(PlaceId), requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Operand, Stop))
+)(
+  match(
+    home,
+    .None => lower_value(lx, node),
+    .Some(at) => {
+      _got := try(lower_scoped(lx, node, RegionKind.Block, Want.Into(dest : at)));
+      .Ok(Operand.Copy(place : at))
+    }
+  )
+);
+// ---------------------------------------------------------------------------
+// cond
+// ---------------------------------------------------------------------------
+/// One arm of a `cond` that can run: its condition, whether the evaluator
+/// knows the condition to be true, and its body.
+_CondArm :: struct(tested : AstExpr, always : bool, body : AstExpr);
+derive(_CondArm, Clone);
+/// The arms of the `cond` at `node` that can run: without those whose
+/// condition is known false, and up to the first whose condition is known
+/// true. The evaluator requires the last condition to be `true`.
+_cond_arms :: (
+  fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(arms) => (arms.len() > usize(0)), .Err(_) => true))) -> (r : Result(ArrayList(_CondArm), Stop))
+)({
+  parts := _args_of(node);
+  mut(arms) := ArrayList(_CondArm).new();
+  (mut(i) : usize) = usize(0);
+  while(i < parts.len(), i = (i + usize(1)), {
+    pair := _args_of(&parts(i));
+    if(!ast_expr_is_fn_call_of(&parts(i), "=>", Option(usize).Some(usize(2))) || (pair.len() != usize(2)), {
+      return(.Err(lx.fault("shape", `an arm of a \`cond\` is not \`test => value\``, &parts(i))));
+    });
+    known := _known_bool(lx, &pair(usize(0)));
+    always := (known == Option(bool).Some(true));
+    if(known != Option(bool).Some(false), {
+      arms.push(_CondArm(tested : Rc.clone(pair(usize(0))), always : always, body : Rc.clone(pair(usize(1)))));
+    });
+    if(always, {
+      return(.Ok(arms));
+    });
+  });
+  .Err(lx.fault("shape", `no condition of a \`cond\` is known to be true`, node))
+});
+/// `cond(t1 => v1, …, true => vn)`: per arm its test as a one-expression
+/// block, a `branch` into the arm or past it, and the arm, which stores its
+/// value in the `cond`'s home and leaves for the end. The last arm needs no
+/// test and falls through. When the first arm that can run is decided at
+/// compile time it is the only one lowered, with no branch.
+lower_cond :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+)({
+  arms := try(_cond_arms(&lx.*, node));
+  home := try(home_of(lx, node, want));
+  arm_want := want_of(home);
+  if(arms(usize(0)).always, {
+    _got := try(lower_scoped(lx, &arms(usize(0)).body, RegionKind.Block, arm_want));
+    return(.Ok(answer(lx, node, home, want)));
+  });
+  outside := lx.depth();
+  _whole := lx.open_region(RegionKind.Block, node);
+  end := lx.forward_target();
+  (mut(i) : usize) = usize(0);
+  while((i < arms.len()) && lx.reachable, i = (i + usize(1)), {
+    arm := arms(i).clone();
+    if(arm.always, {
+      _got := try(lower_scoped(lx, &arm.body, RegionKind.Arm, arm_want));
+    }, {
+      test_home := try(_test_home(lx, &arm.tested));
+      tested := try(_lower_test(lx, &arm.tested, test_home));
+      entry := lx.forward_target();
+      next := lx.forward_target();
+      branch_bool(lx, &arm.tested, tested, entry, next);
+      lx.patch(entry);
+      _arm := lx.open_region(RegionKind.Arm, &arm.body);
+      _got := try(lower(lx, &arm.body, arm_want));
+      try(scope_end_drops(lx, &arm.body));
+      lx.leave_scopes(outside);
+      p := lx.node_prov(node);
+      _j := lx.jump(end, p);
+      _c := lx.close_region();
+      lx.patch(next);
+    });
+  });
+  _c := lx.close_region();
+  lx.patch(end);
+  .Ok(answer(lx, node, home, want))
+});
+// ---------------------------------------------------------------------------
+// while
+// ---------------------------------------------------------------------------
+/// `comptime(e)` is `e`: the marker is the evaluator's.
+_strip_comptime :: (fn(node : &AstExpr, ensures(!ast_expr_is_fn_call_of(node, BK_COMPTIME, Option(usize).Some(usize(1))) || (ast_expr_id(&inner) != ast_expr_id(node)))) -> (inner : AstExpr))({
+  args := _args_of(node);
+  if(ast_expr_is_fn_call_of(node, BK_COMPTIME, Option(usize).Some(usize(1))), Rc.clone(args(usize(0))), Rc.clone(node.*))
+});
+/// Lower a loop's body in a region of kind `kind`, with `break` going to
+/// `break_to` and `continue` to `continue_to`, which is bound to the end of
+/// the region: the step, or the next copy of an unrolled body.
+_lower_loop_body :: (
+  fn(
+    lx : &mut Lower,
+    body : &AstExpr,
+    kind : RegionKind,
+    break_to : Label,
+    continue_to : Label,
+    requires((kind != RegionKind.Body) && (lx.scopes.len() > usize(0))),
+    ensures(match(&r, .Ok(_) => ((lx.scopes.len() == old(lx.scopes.len())) && (lx.loops.len() == old(lx.loops.len()))), .Err(_) => true))
+  ) -> (r : Result(unit, Stop))
+)({
+  lx.push_loop(break_to, continue_to);
+  _r := lx.open_region(kind, body);
+  try(lower_effect(lx, body));
+  try(scope_end_drops(lx, body));
+  lx.pop_loop();
+  _c := lx.close_region();
+  lx.patch(continue_to);
+  .Ok(())
+});
+/// A loop the evaluator unrolled at compile time: the copies of its body in
+/// sequence, with no back edge and no test. The step after a copy is recorded
+/// beside it and runs where that copy's `continue` goes; an exit in it is the
+/// enclosing loop's, and the last copy has none when every path leaves it. A
+/// condition known at compile time has no code. A copy declares the locals of
+/// the one before it again, so the variables a copy declared are forgotten at
+/// its end; a module-level binding a copy named first keeps its local.
+_lower_unrolled :: (
+  fn(lx : &mut Lower, node : &AstExpr, bodies : &ArrayList(AstExpr), steps : &ArrayList(AstExpr), want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+)({
+  _whole := lx.open_region(RegionKind.Block, node);
+  end := lx.forward_target();
+  (mut(i) : usize) = usize(0);
+  while((i < bodies.len()) && lx.reachable, i = (i + usize(1)), {
+    first := lx.b.body.locals.len();
+    next := lx.forward_target();
+    try(_lower_loop_body(lx, &bodies(i), RegionKind.Block, end, next));
+    if(lx.reachable && (i < steps.len()), {
+      _got := try(lower_scoped(lx, &steps(i), RegionKind.Block, Want.Effect));
+    });
+    mut(stays) := ArrayList(bool).with_capacity(lx.b.body.locals.len());
+    (mut(k) : usize) = usize(0);
+    while(k < lx.b.body.locals.len(), k = (k + usize(1)), {
+      kind := lx.b.body.locals(k).kind;
+      stays.push((k < first) || (kind == LocalKind.Global) || (kind == LocalKind.GlobalMut));
+    });
+    lx.vars.retain((_key, l) => stays(usize(l.*)));
+  });
+  _c := lx.close_region();
+  lx.patch(end);
+  .Ok(if(lx.reachable, lx.deliver_unit(node, want), Lowered.Never))
+});
+/// `while(test, step, body)`. The loop region holds the test, the body's
+/// arm, the step and the back edge; the block around it owns the test's
+/// temporary, which every iteration assigns again and the end of the loop
+/// ends once, on the edge of the failed test as on a `break`.
+///
+/// The step runs in a region of its own, after the body's locals are dead:
+/// what it stores is what the back edge carries to the next test. A
+/// `continue` goes to it, a `break` or a `continue` written IN the test or
+/// the step is the enclosing loop's, and a test known to be `true` leaves no
+/// branch, so the end is reached by a `break` alone. The clauses of the head
+/// (`invariant`, `decreases`) have no code.
+lower_while :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+)({
+  info := try(lx.info(node));
+  match(
+    expr_info_comptime_unrolled_bodies(&info),
+    .Some(bodies) => {
+      steps := match(expr_info_comptime_unrolled_steps(&info), .Some(recorded) => recorded, .None => ArrayList(AstExpr).new());
+      return(_lower_unrolled(lx, node, &bodies, &steps, want));
+    },
+    .None => ()
+  );
+  parts := while_code_args(node);
+  if((parts.len() != usize(2)) && (parts.len() != usize(3)), {
+    return(.Err(lx.fault("shape", `a \`while\` has ${parts.len()} parts with code, not two or three`, node)));
+  });
+  test_node := _strip_comptime(&parts(usize(0)));
+  body := Rc.clone(parts(parts.len() - usize(1)));
+  forever := (_known_bool(&lx.*, &test_node) == Option(bool).Some(true));
+  _around := lx.open_region(RegionKind.Block, node);
+  test_home := if(forever, Option(PlaceId).None, try(_test_home(lx, &test_node)));
+  end := lx.forward_target();
+  step_at := lx.forward_target();
+  _loop := lx.open_region(RegionKind.Loop, node);
+  head := lx.loop_head();
+  if(!forever, {
+    tested := try(_lower_test(lx, &test_node, test_home));
+    entry := lx.forward_target();
+    branch_bool(lx, &test_node, tested, entry, end);
+    lx.patch(entry);
+  });
+  // The evaluator leaves the step unevaluated when nothing reaches it.
+  if(lx.reachable, {
+    try(_lower_loop_body(lx, &body, RegionKind.Arm, end, step_at));
+    if(lx.reachable && (parts.len() == usize(3)), {
+      _got := try(lower_scoped(lx, &parts(usize(1)), RegionKind.Block, Want.Effect));
+    });
+    back := lx.node_prov(node);
+    _j := lx.jump(head, back);
+  });
+  _l := lx.close_region();
+  lx.patch(end);
+  _a := lx.close_region();
+  .Ok(if(lx.reachable, lx.deliver_unit(node, want), Lowered.Never))
+});
+// ---------------------------------------------------------------------------
+// && and ||
+// ---------------------------------------------------------------------------
+/// The operands of a `&&` or `||` that run, left to right: a known operand
+/// that decides nothing (`true` for `&&`) is left out, and nothing after one
+/// that decides is evaluated.
+_operands_that_run :: (
+  fn(lx : &Lower, node : &AstExpr, is_and : bool, ensures((operands.len() == usize(0)) || match(node, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (operands : ArrayList(AstExpr))
+)({
+  args := _args_of(node);
+  mut(operands) := ArrayList(AstExpr).new();
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    known := _known_bool(lx, &args(i));
+    if(known != Option(bool).Some(is_and), {
+      operands.push(Rc.clone(args(i)));
+    });
+    if(known == Option(bool).Some(!is_and), {
+      return(operands);
+    });
+  });
+  operands
+});
+/// Evaluate `operands(k)` and the ones after it in the innermost open
+/// region, which owns the temporaries of `operands(k)` and drops them once
+/// the operator's value is stored, at the operator's node as codegen has it.
+/// The operands after it are in an arm of their own; the path that skips
+/// them drops each value one of them would have moved
+/// (`lookup_skipped_operand_drops`) and stores the deciding constant.
+_lower_operands_from :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    operands : &ArrayList(AstExpr),
+    k : usize,
+    is_and : bool,
+    home : Option(PlaceId),
+    requires((k < operands.len()) && (lx.scopes.len() > usize(0))),
+    ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))
+  ) -> (r : Result(unit, Stop))
+)({
+  operand := Rc.clone(operands(k));
+  if((k + usize(1)) == operands.len(), {
+    match(home, .Some(dest) => try(lower_into(lx, dest, &operand)), .None => try(lower_effect(lx, &operand)));
+    return(drop_own_temporaries(lx, node));
+  });
+  tested := try(lower_value(lx, &operand));
+  if(!lx.reachable, {
+    return(.Ok(()));
+  });
+  rest := Rc.clone(operands(k + usize(1)));
+  outside := lx.depth();
+  _both := lx.open_region(RegionKind.Block, node);
+  entry := lx.forward_target();
+  skip := lx.forward_target();
+  join := lx.forward_target();
+  branch_bool(lx, node, tested, if(is_and, entry, skip), if(is_and, skip, entry));
+  lx.patch(entry);
+  _arm := lx.open_region(RegionKind.Arm, &rest);
+  try(recur(lx, node, operands, k + usize(1), is_and, home));
+  // The arm's temporaries end where they are dropped, at the operator: with
+  // the operand evaluated, nothing reads the operand's own lists any more.
+  arm_at := (lx.scopes.len() - usize(1));
+  lx.scopes(arm_at).node = Rc.clone(node.*);
+  lx.leave_scopes(outside);
+  p := lx.node_prov(node);
+  _j := lx.jump(join, p);
+  _c := lx.close_region();
+  lx.patch(skip);
+  (mut(s) : usize) = (k + usize(1));
+  while(s < operands.len(), s = (s + usize(1)), {
+    drops := match(lookup_skipped_operand_drops(ast_expr_id(&operands(s))), .Some(list) => list, .None => ArrayList(AstExpr).new());
+    (mut(i) : usize) = usize(0);
+    while(i < drops.len(), i = (i + usize(1)), {
+      _placed := try(place_drop(lx, &drops(i), DropWhy.ArmEnd, Reason.DropArm, &operands(s)));
+    });
+  });
+  match(
+    home,
+    .Some(dest) => {
+      decided := _bool_const(lx, node, !is_and);
+      at := lx.node_prov(node);
+      _s := lx.assign(dest, Rvalue.Use(operand : decided), at);
+    },
+    .None => ()
+  );
+  _b := lx.close_region();
+  lx.patch(join);
+  drop_own_temporaries(lx, node)
+});
+/// `a && b` and `a || b`, with any number of operands. With one operand left
+/// to run the operator is that operand, and with none it is its identity.
+lower_short_circuit :: (
+  fn(lx : &mut Lower, node : &AstExpr, is_and : bool, want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+)({
+  operands := _operands_that_run(&lx.*, node, is_and);
+  if(operands.len() == usize(0), {
+    return(.Ok(Lowered.Value(operand : _bool_const(lx, node, is_and))));
+  });
+  if(operands.len() == usize(1), {
+    return(lower(lx, &operands(usize(0)), want));
+  });
+  home := try(home_of(lx, node, want));
+  _whole := lx.open_region(RegionKind.Block, node);
+  try(_lower_operands_from(lx, node, &operands, usize(0), is_and, home));
+  _c := lx.close_region();
+  .Ok(answer(lx, node, home, want))
+});
+// ---------------------------------------------------------------------------
+// Exits
+// ---------------------------------------------------------------------------
+/// `return(e)`, `return()` and a bare `return`: the result is stored first,
+/// then the exit's drops run for every scope (`exit_drops`), then every
+/// local's storage ends. An operand that does not come back
+/// (`return(panic(…))`, an inner `return`) leaves nothing to return.
+lower_return :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+)({
+  args := _args_of(node);
+  result := lx.result_place();
+  match(
+    args.get(usize(0)).cloned(),
+    .Some(value) => try(lower_into(lx, result, &value)),
+    .None => {
+      _u := lx.deliver_unit(node, Want.Into(dest : result));
+    }
+  );
+  if(!lx.reachable, {
+    return(.Ok(Lowered.Never));
+  });
+  try(exit_drops(lx, node, usize(0)));
+  lx.leave_scopes(usize(0));
+  p := lx.node_prov(node);
+  _s := lx.ret(p);
+  .Ok(Lowered.Never)
+});
+/// `break` and `continue`: the exit's drops for the scopes inside the loop,
+/// their storage ends, and the jump after the loop or to its step.
+lower_loop_exit :: (
+  fn(lx : &mut Lower, node : &AstExpr, is_break : bool, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+)({
+  frame := match(lx.innermost_loop(), .Some(f) => f, .None => return(.Err(lx.fault("no-loop", `an exit of a loop is outside every loop`, node))));
+  try(exit_drops(lx, node, frame.depth));
+  lx.leave_scopes(frame.depth);
+  p := lx.node_prov(node);
+  _j := lx.jump(if(is_break, frame.break_to, frame.continue_to), p);
+  .Ok(Lowered.Never)
+});
+/// The type of the call `runtime(Panic)(…)` over operands of the types
+/// `params`: it never returns.
+_panic_sig :: (
+  fn(
+    params : ArrayList(TypeValue),
+    ensures(match(&sig, Rc(.Func({ result : r })) => is_never_type(r), _ => false))
+  ) -> (sig : TypeValue)
+)(
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      shared_list(params),
+      no_types(),
+      no_types(),
+      t_never(),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : no_labels(),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : Option(String).None,
+          extern_name : Option(String).None,
+          variadic_label : Option(String).None,
+          variadic_comptime : false
+        )
+      ),
+      no_types()
+    )
+  )
+);
+/// `__yo_panic(message)` and `__yo_panic(message, location)`: the operands
+/// in order, `call runtime(Panic)`, then `diverge`. The process ends: no
+/// drop runs and no storage ends. With no written location the report names
+/// the call's own site, which is the statement's token.
+lower_panic :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+)({
+  args := _args_of(node);
+  operands := try(lower_operands(lx, &args));
+  mut(params) := ArrayList(TypeValue).new();
+  (mut(i) : usize) = usize(0);
+  // The type of the operand and not the node's: a literal of
+  // `comptime_str` is a `&str` constant once the evaluator converted it.
+  while(i < operands.len(), i = (i + usize(1)), {
+    params.push(
+      match(
+        operand_type(&lx.b.body, operands(i)),
+        .Ok(ty) => ty,
+        .Err(why) => return(.Err(lx.fault("operand-type", `an operand of a panic has no type: ${why.message}`, node)))
+      )
+    );
+  });
+  list := lx.b.operand_list(&operands);
+  at := lx.node_prov(node);
+  _s := lx.eval(Rvalue.Call(callee : Callee.Runtime(f : RuntimeFn.Panic, sig : _panic_sig(params)), args : list), at);
+  end := lx.node_prov(node);
+  _d := lx.diverge(end);
+  .Ok(Lowered.Never)
+});
+/// The family's entry (`walk.yo`'s `FamilyFn`). The dispatch calls it with
+/// `Reach.Head(YirKind.Stmt(form))` with `form` one of `Return`, `Cond`,
+/// `While`, `And`, `Or`, `Break`, `Continue` and `Panic`. `return`, `break`
+/// and `continue` come as a call or as a bare atom.
+lower_control :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    reach : Reach,
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  form := match(
+    reach,
+    .Head(kind) => match(kind, .Stmt(f) => Option(StmtForm).Some(f), _ => Option(StmtForm).None),
+    _ => Option(StmtForm).None
+  );
+  match(
+    form,
+    .Some(.Cond) => lower_cond(lx, node, want),
+    .Some(.While) => lower_while(lx, node, want),
+    .Some(.And) => lower_short_circuit(lx, node, true, want),
+    .Some(.Or) => lower_short_circuit(lx, node, false, want),
+    .Some(.Return) => lower_return(lx, node),
+    .Some(.Break) => lower_loop_exit(lx, node, true),
+    .Some(.Continue) => lower_loop_exit(lx, node, false),
+    .Some(.Panic) => lower_panic(lx, node),
+    _ => .Err(lx.fault("reach", `\`${head_of(node)}\` is no form of the control family`, node))
+  )
+});
+export(lower_control);

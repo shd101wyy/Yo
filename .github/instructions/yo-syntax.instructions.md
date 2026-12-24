@@ -165,7 +165,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   brace pun, the binder is an exported top-level name or a type name, or `name_` is taken.
   Names that collide in practice: `old` (a contract builtin), `gen` and `yield` (generator blocks).
 - **`__yo_` is the compiler's namespace** (VERDICTS-72): outside the std tree, E0407 rejects every binder a person
-  wrote with a name that starts with `__yo_`, and `pragma(Pragma.AllowUnsafe)` does not unlock it (`src/`,
+  wrote with a name that starts with `__yo_`, and `unsafe(...)` does not unlock it (`src/`,
   `tests/` and fetched dependencies are user code). That is an `extern(...)` or `c_include(...)` member of either
   ABI (`reject_reserved_ffi_member`), and every other binder: `::`, `:=`, a typed `(x : T) =`, a parameter
   (closure parameters included), a pattern or destructuring binding, an import rename
@@ -369,7 +369,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 | `f(&x)` | lends `x` to a `&T` param, a generic one included, and to a by-value param whose type is a reference: a `&X` field, a binder the call solved to `&X`, or a binder nothing solved yet, which the lend makes `&X` (`id(&x)` is `T := &X`, VERDICTS-90) | to a by-value param of a value type (a binder another argument made `X` included): E0914 naming `x` / `x.clone()`; a temporary (`&mk()`) at a reference slot: E0914; to `*(T)`: naming `addr_of(x)`; to `&mut T`: naming `&mut x` |
 | `f(&mut x)`, `f(&mut s.items)` | lends the place to a `&mut T` param | `&mut` is one prefix token; to any other param it is an error |
 | `f(x)`, `x` a named place, param `&T`/`&mut T` | E0914 naming `&x` / `&mut x` | required for every type, `Copy` too. Exempt: receivers, temporaries/literals/closures, operator operands, a reference binding passed whole (`f(r)`), `::` constants and function names, ghost code |
-| `addr_of(x)` | raw-pointer address-of → `*(T)` | unsafe-capable files only (see "unsafe") |
+| `addr_of(x)` | raw-pointer address-of → `*(T)` | inside `unsafe(...)` (see "unsafe") |
 | `imm(x)`, `mut(x)`, `inout(x)`, `own(x)`, `sink(x)` as a parameter mode | deleted | E0009 naming `x : &T` / `x : &mut T` / `x : T`; `yo fix <path> --sink` rewrites `sink(x) : T` |
 
 - **The mode is part of the function type for every type**: `fn(x : &i32)` and `fn(x : i32)` differ; an impl
@@ -389,7 +389,8 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   `Mutex.new`).
 - A value moved in SOME arms of a `cond`/`match` is dropped at the end of the others (E0907 only for loop
   exits, or when a `match` pattern in the branch binds the same name). An assignment drops an explicit-copy
-  old value right after the store (`previous := (x = y)` keeps it).
+  old value right after the store (`previous := (x = y)` keeps it; E0923 when the type can hold a reference,
+  where `replace(&mut x, y)` keeps it).
 - Compiler-generated source (backtick templates) must spell `self : &Self` where it borrows.
 
 **Choosing a parameter shape:**
@@ -401,7 +402,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 | a std collection (`ArrayList`, `HashMap`, `HashSet`, `Deque`, `BTreeMap`, `BTreeSet`, `PriorityQueue`, `OrderedMap`, `HeaderMap`, `StringBuilder`) the callee writes | `name : &mut T` (collections are uniquely owned values; their mutators take `self : &mut Self`) |
 | shared `Rc(S)` / `Rc(RefCell(S))` the callee only uses | `name : &Rc(S)`; a callee that keeps the handle takes it by value and the caller passes `Rc.clone(h)` or moves it |
 | receiver a method writes / only reads | `self : &mut Self` / `self : &Self` |
-| raw FFI pointer | `name : *(T)` (needs `pragma(Pragma.AllowUnsafe);`) |
+| raw FFI pointer | `name : *(T)` (a call passing one is written inside `unsafe(...)`) |
 
 - Never a raw pointer where a borrow will do: `ctx : &mut EvalContext`, not `ctx : *(EvalContext)`; pass
   `&obj` / `&mut obj`, never `addr_of(obj)`.
@@ -553,7 +554,8 @@ main :: (fn() -> unit)({
   the holder move-only unless it derives `Copy, Clone`. An `ArrayList(&T)` carries its element's origins
   (`s.split(",").collect(ArrayList(&str))` borrows `s`), and a cell over a reference (`RefCell(&T)`,
   `UnsafeCell(&mut T)`) carries it invariant (E0923; decision `N2d-cell`); a reborrow stored through a cell or
-  a parameter keeps its source borrowed (`param-store-reborrow`). A reference inside another container or a
+  a parameter keeps its source borrowed (`param-store-reborrow`). A reborrow through a `&mut` that is itself
+  behind a reference (`&mut x.*.*`, `&mut self.m.*`) is for the outer borrow, never for the inner origin (E0923). A reference inside another container or a
   counted handle (`HashMap(K, &V)`, `Deque(&T)`, `Rc`, `Arc`) or one erased into a `Dyn` (`dyn(Box.new(v))`)
   is E0909.
 
@@ -756,7 +758,10 @@ area :: (fn(s : Shape) -> i32)(
 - `while(cond, body)` is always a run-time loop and its condition always a run-time expression: never
   `while(runtime(cond), …)`.
 - `while(comptime(cond), body)` opts into compile-time unrolling; `cond` must be compile-time known, and an
-  evident infinite loop (`while(comptime(true), ...)` with no `break`/`return`) is an error.
+  evident infinite loop (`while(comptime(true), ...)` with no `break`/`return`) is an error. Each iteration's
+  body and step are emitted in sequence with that iteration's constants; `break` skips the copies that are
+  left, and a condition a later iteration does not know at compile time is an error.
+- A `break`/`continue` in a `while`'s condition or step belongs to the ENCLOSING loop.
 - A comptime-only (`::`) variable in a bare `while` condition is an error (it could never change).
 
 ### `for(coll, x => body)`
@@ -778,7 +783,7 @@ for(chain.map(f), y => println(&y)); // an iterator chain as the source
   is E0901: use the read walk or `coll.clone()`). `into_keys`/`into_values`/`chunks`/`windows` consume their
   receiver too. `iter()`/`iter_mut()` (`keys()`/`values()`/`values_mut()` on a map) and a string's
   `chars`/`bytes`/`char_indices`/`lines` lend, like the read and write walks; `iter_raw()` yields raw pointers
-  (unsafe-capable code only).
+  (read through inside `unsafe(...)`).
 - **Borrowed form `for(&mut coll, x => …)`** (decision 39): the value form over `(&mut coll).into_iter()`,
   whose cursor (`ArrayListIterMut(T, p)`, …) holds the `&mut(C, p)` lend; `x` is a `&mut(T, p)` item
   (`x.* = …`; struct fields write in place). The hidden iterator carries the `for` position
@@ -816,7 +821,7 @@ o := list.get(usize(0));  // Option(&T): a bounds-checked lend; `.copied()` / `.
 ```
 
 Prefer `xs(i)` / `xs(i) = v` over spelling `.index(i)` / `.index_mut(i)` or `addr_of(xs(i))`; keep
-`addr_of(xs(i))` (unsafe-capable code) only when the raw `*(T)` itself is needed.
+`addr_of(xs(i))` (inside `unsafe(...)`) only when the raw `*(T)` itself is needed.
 
 ## Closures and function values
 
@@ -1031,7 +1036,7 @@ as a value (`ArrayList(i32).new`) is not emitted yet
 - A type binder's `:` takes a kind and nothing else: `Type`, `?Sized`, `Type.Struct`, `Origin`, `Trait`
   (`comptime(marker) : Trait`) or a constructor kind (`fn(comptime(T) : Type) -> comptime(Type)`).
   `generic(T : Tr)`, `generic(T : (A, B))`, `generic(T <: Tr)`, `where(T : Tr)` and `trait(Item : Tr)` are
-  E0624 (`yo fix` moves the bound into `where(...)`).
+  E0624 (`yo fix` moves the bound into a `where(...)`).
 - A value's `:` takes a type: `Impl(Tr)`, `&Dyn(Tr)`, `Box(Dyn(Tr))`, never `Tr` (`a : Tr`, `a : &Tr`,
   `-> Tr`, `(x : Tr) = v`, `struct(v : Tr)` are E0625). `T <: Eq` is E0603: write `T <: Eq(T)`.
 - Rust's `T: A + B` is `generic(T : Type), where(T <: (A, B))` (`T <: A + B` is E0003 with that hint).
@@ -1147,8 +1152,9 @@ default; self- and mutual recursion work; `export(...)` may name a later definit
 forced on the first lookup that would miss.
 
 - **Ordered:** imports, `pragma(...)`, module-level runtime globals (`x := v`, `(g : T) = v`), the
-  `comptime(x) : T; x = v` spelling, `comptime_assert`, bare expression statements, and bindings inside an
-  `impl({ ... })` block. Using one before it is bound is `forward reference to "X" (bound at line N) —
+  `comptime(x) : T; x = v` spelling, `comptime_assert`, a statement evaluated at compile time, and bindings inside an
+  `impl({ ... })` block. Any other module-level statement (`f();`, `if`, `while`, `p.a = v`, `{ a, b } := f()`)
+  is E0410: nothing would run it. Using one before it is bound is `forward reference to "X" (bound at line N) —
   imports, pragmas and runtime bindings are evaluated in order …`. Keep imports at the top.
 - A forced definition sees only the statements before the reference that forced it: if `f` reads a global
   `(g : T) = v` and an earlier definition calls `f`, `g` is unbound (E0906, or E0610). Define ordered globals
@@ -1226,32 +1232,30 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
 
 ## `unsafe`, raw pointers and FFI
 
-### `pragma(Pragma.AllowUnsafe);` and `unsafe(...)`
+### `unsafe(...)` (VERDICTS-112)
 
-- User code is memory-safe by default. Raw pointers need `pragma(Pragma.AllowUnsafe);` at the top of the
-  file (after its leading `//` comments; several `pragma(...)` calls are allowed). Without it `unsafe(...)`
-  is itself an error.
-- Safe code cannot even HOLD a raw pointer: an expression whose type is or directly carries `*(T)`
-  (`Option(*(T))`) is an error outside an unsafe-capable file (std is exempt); naming a raw pointer type, or
-  a type whose representation carries one, in a parameter annotation needs the pragma too. Borrow elements
-  with `for(&mut coll, x => …)`. A struct wrapping a pointer is not automatically gated, so a std API that
-  hands out storage returns the POINTER (`ArrayList.ptr()`, `String.ptr()`), never a ptr+len struct.
-- `unsafe(expr)` is a one-argument builtin call (a compile-time marker; lowers to its inner expression). It
-  does NOT propagate through calls: a body with pointer ops wraps them locally; callers need nothing
-  (`docs/en-US/MEMORY_SAFETY.md`).
-- In an unsafe-capable file these are wrapped in `unsafe(...)`. The compiler enforces the wrap only on
-  `extern "c"` calls; elsewhere it is the audit convention `yo unsafe-report` keys on:
-  - pointer dereference `p.*` / `p.* = v` (on a raw pointer; `.*` on a reference binding is safe);
-  - pointer arithmetic `p.add(n)`, `p.sub(n)` (offset by `usize` elements), `p.offset_from(q)` (→ `isize`);
-  - `consume(p.* = v)` (deref-and-init);
-  - `drop_in_place(p)` (prelude, `p : *(T)`): the slot is dead afterwards; re-initialize it with
-    `consume(p.* = v)` or free it. Its body's `__yo_drop_in_place(p)` intrinsic is an error in a file
-    without the pragma, even inside a pragma'd caller's `unsafe(...)`;
-  - every `extern "c"` call site (required).
-- Safe without a wrap: `addr_of(x)`, passing/storing/returning pointers, pointer comparison (`==`, `<`, …:
-  address identity), pointer-type casts (`(*u8)(p)`), and `asm(...)` / `extern(...)` / `c_include(...)`
-  declarations (the declaration is the marker; the pragma is the file gate). `auto-generated://` code
-  (a `derive`'s output, a builtin's lowering) bypasses the per-call wrap.
+- Any file may hold, store, return and compare a raw pointer; naming `*(T)` needs nothing. Every raw
+  operation goes inside `unsafe(...)`, else E1001 (`raw_operation_error`, `src/evaluator/memory-safety.yo`):
+  - `addr_of(x)`; pointer dereference `p.*` / `p.* = v` / `consume(p.* = v)` (`.*` on a reference binding,
+    an `Rc`/`Arc` cell handle or a `Box` payload is safe); a union member read; `asm(...)`;
+  - every `extern "c"` call, and a runtime extern (`__yo_*`) outside the std tree (inside it rule P judges
+    the call by its declared signature);
+  - **rule P**: a call whose callee's declared signature takes a type that exposes `*(T)` (`p.add(n)`,
+    `drop_in_place(p)`, `read_one(p)`); a type parameter and a `_`-private field expose nothing, and `Io` and
+    `Allocator` are exempt (`_rule_p_takes_raw_pointer`, `src/evaluator/calls/function.yo`);
+  - the destroying and ownership builtins (`__yo_drop_in_place`, the RC release/incr forms,
+    `__yo_capture_field`), the cell primitives, and a manual `Send`/`Sync` claim, written
+    `unsafe(impl(T, Send()))`.
+- **The region is lexical**: the operation's token lies between the parentheses of an `unsafe(` in the same
+  module (`unsafe_region_admits`). A caller's wrap never admits anything in a callee or a generic body.
+- An `unsafe(...)` that admits no raw operation is **E1002**; text evaluated once per instance (a generic
+  specialization, a trait default body) is not judged by one instance. A trait impl for a type that exposes
+  a pointer holds no `unsafe(...)` (**E1003**, rule T): make the field `_`-private.
+- A borrow through a pointer wraps the borrow: `r := unsafe(&p.*)`, `(r : &T) = unsafe(&p.*)`, a
+  projection's `unsafe(&p.*)` result (the desugar peels the wrap, `peeled_unsafe_wrap_of`, `src/expr.yo`).
+- `pragma(Pragma.AllowUnsafe);` is accepted and ignored. `yo fix <path> --unsafe-wraps` adds the missing
+  wraps and removes the empty ones; `yo unsafe-report <dir>` lists the functions holding a wrap, and
+  `unsafe-baseline.tsv` (`yo unsafe-report <dir> --write-baseline`) caps each module's count in `yo build`.
 - **`addr_of` of a `&T` parameter** (`self : &Self` included), or of a place inside it, is E0921: the
   parameter is passed as a copy (`fn_param_is_ptr_borrow`), so the pointer would dangle. Take `x : *T` (the
   caller passes `addr_of(place)`) or `x : &mut T`. A projection's `&T` parameter is a pointer and keeps
@@ -1267,11 +1271,9 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   are in `docs/en-US/OWNERSHIP_AND_BORROWING.md`; `tests/flowability-comprehensive.test.yo` pins them.
 
 ```yo
-pragma(Pragma.AllowUnsafe);
-
 main :: (fn() -> unit)({
   x := i32(42);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   v := unsafe(p.*); // single expression
   unsafe(p.* = i32(12)); // assignment
   n := unsafe({
@@ -1290,18 +1292,16 @@ match(
   self._ptr,
   // SAFETY: idx bounds-checked above (idx < self._length);
   // _ptr points at the Rc-managed heap buffer.
-  .Some(_ptr) => _ptr.add(idx),
+  .Some(_ptr) => unsafe(_ptr.add(idx)),
   .None => __yo_panic("ArrayList: empty")
 )
 ```
 
 ### `extern` / `c_include`
 
-- Every `extern "c"` call site needs `unsafe(...)`, even in a pragma'd file: the pragma authorizes
-  DECLARING the symbol; the wrap marks each UB-capable call.
+- Every `extern "c"` call site needs `unsafe(...)`; declaring the symbol needs nothing.
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { memcpy, strlen } :: import("std/libc/string");
 
 copy :: (fn(dst : *u8, src : *u8, n : usize) -> unit)({
@@ -1342,8 +1342,12 @@ this release (PROOF_KERNEL K0; `docs/en-US/FORMAL_VERIFICATION.md`).
 - **Clauses go in the parameter list in this enforced order**: `generic(...)`, parameters, `where(...)`,
   `requires(...)`, `ensures(...)`, `decreases(...)`, `assumed()`. Out of order is a syntax error ("X appears
   after Y in the function signature").
-- At most ONE `requires(...)` and ONE `ensures(...)`: put several predicates in one call
-  (`requires(a, b, c)`). Zero-argument `requires()` / `ensures()` is an error — omit the clause.
+- **A clause states one thing and is repeated for the next**: `requires(a), requires(b)`, `ensures(a), ensures(b)`,
+  and so an `invariant`, a `where` and a `duck`; the repeats are a conjunction, checked in written order. A second
+  item is E0957 (`yo fix <path> --one-clause` splits a list). `decreases(m1, m2)` is one lexicographic measure,
+  written once. Zero-argument `requires()` / `ensures()` is an error — omit the clause.
+- `requires(cond, msg)`: the second argument is the `&str` a failed check prints, by position; only a `requires`
+  takes one (E0956). A condition or a message of another type is E0601, a `bool` message E0957.
 - In `ensures`, the return value is the name a LABELED return binds (`-> (result : i32)`); there is no magic
   `result` (E0401 with a "label the return" hint). `old(expr)` is `expr` at entry.
 - `where(...)` holds only trait bounds (`T <: Tr`); a `bool` predicate is the form error at definition, and
@@ -1360,8 +1364,8 @@ increment :: (fn(n : &mut i32, requires(n.* < i32(100)), ensures(n.* == (old(n.*
 ```
 
 - **A loop's clauses are arguments in its head, never statements**:
-  `while(cond, [step,] [invariant(p, …),] [decreases(m),] body)` and `for(source, [invariant(p, …),] x => body)`.
-  Each is written at most once, `invariant` before `decreases`, the body last; a wrong order, a repeat, a
+  `while(cond, [step,] [invariant(p),]... [decreases(m),] body)` and `for(source, [invariant(p),]... x => body)`.
+  Every `invariant` comes before `decreases`, the body last; a wrong order, a second `decreases`, a
   `decreases` in a `for` head, and `invariant(...)` or a loop's `decreases(...)` as a statement are errors that
   show the head form (`yo fix <path> --loop-clauses` moves the clauses that lead a loop's body). A `for` clause may
   name what the binder binds; a name in it that the binder and the enclosing scope both bind is E0949 (rename
@@ -1369,7 +1373,7 @@ increment :: (fn(n : &mut i32, requires(n.* < i32(100)), ensures(n.* == (old(n.*
   There are no type invariants.
 
 ```yo
-while(i < n, invariant((i >= i32(0)) && (i <= n), acc >= i32(0)), decreases(n - i), {
+while(i < n, invariant((i >= i32(0)) && (i <= n)), invariant(acc >= i32(0)), decreases(n - i), {
   i = (i + i32(1));
   acc = (acc + i);
 });

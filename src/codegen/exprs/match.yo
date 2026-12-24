@@ -28,7 +28,7 @@
 { is_unit_type, is_never_type, is_pointer_type, is_reference_struct_type, is_reference_enum_type, is_enum_type, is_float_type, is_unique_box_type, is_box_type, is_newtype_type, cell_handle_view } :: import("../../types/guards.yo");
 { Environment } :: import("../../env.yo");
 { type_is_sized, type_carries_origin } :: import("../../types/utils.yo");
-{ note_state_machine_binding_id, FunctionGenerationContext, sm_lowering_note_binding_source, shadow_binding_decl_name, shadow_binding_c_name, shadow_binding_push, shadow_binding_pop, live_block_statements } :: import("../functions/context.yo");
+{ note_state_machine_binding_id, FunctionGenerationContext, sm_lowering_note_binding_source, shadow_binding_decl_name, shadow_binding_c_name, shadow_binding_push, shadow_binding_pop, always_leaves_block, live_block_statements } :: import("../functions/context.yo");
 { _call_generate_expr, chain_leaf_pointer_code } :: import("./dispatch.yo");
 { Token } :: import("../../token.yo");
 { generate_deferred_drop_expressions, has_pending_emittable_drop } :: import("./drop-dup.yo");
@@ -42,6 +42,7 @@
 { Pattern, Arm, lookup_match_arms, pattern_binding_atoms, lookup_match_mode, lookup_arm_entry_drops, pattern_position_is_cell, MATCH_MODE_MUT, MATCH_MODE_BORROW, MATCH_MODE_REF, MATCH_MODE_REF_TEMP, match_mode_binds_refs, MATCH_MODE_CONSUME } :: import("../../pattern.yo");
 { arm_is_classic } :: import("../../evaluator/exprs/pattern-compile.yo");
 { replace } :: import("std/mem");
+{ trace_drop_at, trace_scope_end } :: import("../utils/drop-trace.yo");
 /// True for an ASCII word byte ([A-Za-z0-9_]).
 _is_word_byte :: (fn(b : u8) -> bool)(
   ((b >= u8(97)) && (b <= u8(122))) || ((b >= u8(65)) && (b <= u8(90))) || ((b >= u8(48)) && (b <= u8(57))) || (b == u8(95))
@@ -375,6 +376,13 @@ _tail_exit_released_drops :: (fn(e : &AstExpr, context : &FunctionGenerationCont
     true => false
   )
 );
+/// The code of an arm's value `e`: none when evaluating `e` always leaves the
+/// arm (`always_leaves_block`) and its statements are already emitted, for then
+/// `code` names a temp of the type `e` returns, not of the arm's type. The text
+/// of an exit (`return x`) is a statement the caller still emits.
+_arm_value_code :: (fn(e : &AstExpr, code : &String, context : &FunctionGenerationContext, ensures(r.len() <= code.len())) -> (r : String))(
+  if(!_is_control_flow_code(code) && always_leaves_block(e, context), String.new(), code.clone())
+);
 /// Generate a match/cond case body (begin blocks inline their statements and
 /// yield the final expression).
 generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
@@ -446,7 +454,7 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
         .None => ()
       );
     });
-    final_code0 := if(n > usize(0), match(begin_args.get(n - usize(1)).cloned(), .Some(final_expr) => chain_leaf_pointer_code(&final_expr, _call_generate_expr(&final_expr, indent.clone(), context), context), .None => String.from("")), String.from(""));
+    final_code0 := if(n > usize(0), match(begin_args.get(n - usize(1)).cloned(), .Some(final_expr) => _arm_value_code(&final_expr, &chain_leaf_pointer_code(&final_expr, _call_generate_expr(&final_expr, indent.clone(), context), context), context), .None => String.from("")), String.from(""));
     // The block's drops run after its value is taken: a value read from a
     // local the block drops (`{ …; a.n }` with `a` dropped at the end, a
     // consuming `match` arm's binding) is materialized first, as the bare
@@ -476,6 +484,7 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
     tail_exits := ((n > usize(0)) && match(begin_args.get(n - usize(1)).cloned(), .Some(fe) => _tail_exit_released_drops(&fe, context), .None => false));
     if(!tail_exits, {
       generate_deferred_drop_expressions(body_expr, indent.clone(), context);
+      trace_scope_end(body_expr, context);
     });
     context.pending_deferred_drops = prev_pending;
     final_code
@@ -495,7 +504,7 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
     prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
     context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(concat_pending_drops(&cur_drops, &prev_pending));
     note_line_position(&mut context.base.emitter, body_expr);
-    code := chain_leaf_pointer_code(body_expr, _call_generate_expr(body_expr, indent.clone(), context), context);
+    code := _arm_value_code(body_expr, &chain_leaf_pointer_code(body_expr, _call_generate_expr(body_expr, indent.clone(), context), context), context);
     // A call nested under an operator in the arm value (`p => (f(tmp) > 0)`)
     // records its argument temps' drops on the BODY node, which no call's
     // post-call flush emits and the caller only assigns `code`: materialize
@@ -527,6 +536,7 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
       });
       code
     });
+    trace_scope_end(body_expr, context);
     context.pending_deferred_drops = prev_pending;
     out
   })
@@ -2441,6 +2451,7 @@ _gen_general_match :: (fn(expr : &AstExpr, arms : &ArrayList(Arm), indent : &Str
                   eds.get(edi).cloned(),
                   .Some(ed) => if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(&ed)), {
                     context.emitted_deferred_drop_ids.insert(ast_expr_id(&ed));
+                    trace_drop_at("unbound", &arm.arm_expr, &ed);
                     ed_code := _call_generate_expr(&ed, body_indent.clone(), context);
                     if(ed_code.len() > usize(0), {
                       context.base.emitter.emit_string_line(`${body_indent.clone()}${ed_code};`);

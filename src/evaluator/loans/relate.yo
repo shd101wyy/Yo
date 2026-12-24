@@ -19,7 +19,8 @@
 //! - a tuple, a union: each field's; a function type: each parameter's, then the
 //!   implicit and the variadic ones', then the result's;
 //! - a struct or an enum: each type or origin argument's, in the constructor's
-//!   parameter order, then the one for what it names nowhere, then the one for
+//!   parameter order, then one for each place where its definition elides an
+//!   origin, in the order of the fields that lead there, then the one for
 //!   `static`, each only when the type has it;
 //! - a capture record: each entry's, in field order, after one for a borrow that
 //!   is no field, when there is one;
@@ -35,12 +36,13 @@
 //! it is as finite as the type is written, and an instance's fields are read
 //! once (`_settle`), which is where a recursive type comes back to itself.
 //!
-//! **A struct or an enum** has the positions of its arguments, then one for what
-//! it holds and names nowhere (an elided `&` of its definition, a closure in a
-//! field), then one for a `static` its definition spells. A field's positions are
-//! no positions of their own: each one *is* some of these, because `Option(&T)`
-//! and its payload hold the same thing. Where a field's type does not say which
-//! argument it came from, it is every argument it may have come from.
+//! **A struct or an enum** has the positions of its arguments, then one for each
+//! thing it holds and names nowhere (an elided `&` of its definition, a closure
+//! in a field: O2 gives each its own origin), then one for a `static` its
+//! definition spells. A field's positions are no positions of their own: each one
+//! *is* some of these, because `Option(&T)` and its payload hold the same thing.
+//! Where a field's type does not say which argument it came from, it is every
+//! argument it may have come from.
 //!
 //! Imports `src/types/` only (`LOAN_FACTS_PASS.md` §2, "Files"), and of those not
 //! `env-lookup.yo` and `flowability.yo`, which import the evaluator.
@@ -50,9 +52,8 @@
 { RefCell } :: import("std/sync/refcell");
 { TypeValue, SharedList, is_origin_kind, is_static_origin, t_origin_elided, t_origin_static, t_reference } :: import("../../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell, struct_final_type_arguments, enum_final_recorded_args, is_substituted_shell } :: import("../../types/creators.yo");
-{ cell_handle_view, enum_decl_identity, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
-{ CaptureBorrow, capture_struct_borrows, is_closure_capture_struct, is_gen_struct_type } :: import("../../types/utils.yo");
-{ type_identity_slot, type_identity_slot_holds } :: import("../../types/type-key.yo");
+{ cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ CaptureBorrow, capture_struct_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_shape_epoch, type_to_string } :: import("../../types/string.yo");
 // ---------------------------------------------------------------------------
@@ -64,8 +65,8 @@ PositionKind :: enum(
   Reference,
   /// An `Origin` argument of a type constructor (`V(p)`'s `p`).
   Argument,
-  /// What a struct or an enum holds and names nowhere, or, where the origin is
-  /// `static`, what its definition spells so.
+  /// Something a struct or an enum holds and names nowhere, or, where the origin
+  /// is `static`, what its definition spells so.
   Held,
   /// What a value seen through an opaque type holds: `Impl(...)`, `Dyn(...)`,
   /// a future, a generator.
@@ -75,9 +76,11 @@ PositionKind :: enum(
 );
 derive(PositionKind, Copy, Clone, Eq(PositionKind));
 /// The `at`-th position of what the type variable `id` is bound to. Every
-/// occurrence of the variable in a signature has the same ones.
-VariableSlot :: struct(id : String, at : usize);
-derive(VariableSlot, Clone, Eq(VariableSlot));
+/// occurrence of the variable in a signature has the same ones. `name` is what
+/// the binder is written as, for a reader: two variables may share it.
+VariableSlot :: struct(id : String, at : usize, name : String);
+derive(VariableSlot, Clone);
+impl(VariableSlot, Eq(VariableSlot)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)((lhs.id == rhs.id) && (lhs.at == rhs.at))));
 /// One origin position of a type.
 Position :: struct(
   kind : PositionKind,
@@ -86,11 +89,15 @@ Position :: struct(
   origin : TypeValue,
   /// Some occurrence of it is invariant.
   invariant : bool,
+  /// Some occurrence of it is below a reference: the place it types is another
+  /// value's, not the holder's own.
+  lent : bool,
   /// Bound at each call of a function type (an elided `&` of its slots, or an
   /// origin parameter of its own): a value of the type holds nothing there.
   per_call : bool,
   variable : Option(VariableSlot),
-  /// The part of the type whose position it is.
+  /// The part of the type whose position it is; of a `Held` one, the part of a
+  /// field's type.
   of : TypeValue
 );
 derive(Position, Clone);
@@ -127,9 +134,16 @@ ShapeError :: enum(
   /// `ty` has no such part.
   NoPart(ty : TypeValue, step : TypeStep)
 );
-/// What a type variable of a signature is bound to at a call.
-TypeBinding :: struct(id : String, ty : TypeValue);
+/// What the type variable `id` of a signature is at a call: the type `ty`, when
+/// it is known, whose positions are those of the variable `as_`. Two variables
+/// of a signature are one (`_group`) when they have one name, or when one is an
+/// associated type of the other (`I.Item` and `I`). All the positions of the
+/// second kind are one position (`whole`): the signature does not say which of
+/// `I`'s an item has.
+TypeBinding :: struct(id : String, ty : Option(TypeValue), as_ : String, whole : bool);
 derive(TypeBinding, Clone);
+/// The variable `id` bound to `ty`, on its own.
+type_binding :: (fn(id : String, ty : &TypeValue, ensures(b.ty.is_some() && !b.whole)) -> (b : TypeBinding))(TypeBinding(id : id.clone(), ty : .Some(Rc.clone(ty)), as_ : id, whole : false));
 /// A type as it is read: with its variables bound, or opaque where they are not.
 TypeView :: struct(ty : TypeValue, bindings : ArrayList(TypeBinding));
 derive(TypeView, Clone);
@@ -165,6 +179,8 @@ shape_error_text :: (fn(e : &ShapeError, ensures(!text.is_empty())) -> (text : S
 /// What the walk is inside of.
 _Context :: struct(
   invariant : bool,
+  /// Below a reference.
+  lent : bool,
   /// Inside a function type's slots, whose own origin names are `binders`.
   in_function : bool,
   binders : ArrayList(String),
@@ -201,8 +217,11 @@ _Head :: enum(
 );
 derive(_Head, Copy, Clone, Eq(_Head));
 /// A position at a node, before it has an index.
-_Own :: struct(kind : PositionKind, origin : TypeValue, invariant : bool, per_call : bool);
+_Own :: struct(kind : PositionKind, origin : TypeValue, invariant : bool, lent : bool, per_call : bool);
 derive(_Own, Clone);
+/// A type variable: what it is known by, and what it is written as.
+_Variable :: struct(id : String, name : String, whole : bool);
+derive(_Variable, Clone);
 /// A type as the walk sees it. `tag` is what the node is, `key` that and its
 /// children's: two types with one `key` differ at most in their origins.
 _Node :: struct(
@@ -213,7 +232,7 @@ _Node :: struct(
   own : ArrayList(_Own),
   children : ArrayList(Rc(Self)),
   /// The type variable the node stands for.
-  variable : Option(String),
+  variable : Option(_Variable),
   within : _Context,
   /// The origin of what a struct or an enum names nowhere, where a signature
   /// spells it as one argument more than the constructor has
@@ -221,22 +240,28 @@ _Node :: struct(
   spelled : Option(TypeValue)
 );
 /// The positions of a struct or an enum that a position of one of its fields
-/// is: of its arguments, by index, and its own two.
-_Link :: struct(args : ArrayList(usize), held : bool, fixed : bool);
+/// is: of its arguments and of what it holds unnamed, by index, and its `static`.
+_Link :: struct(args : ArrayList(usize), held : ArrayList(usize), fixed : bool);
 derive(_Link, Clone);
+/// How the fields of an instance place one of its positions.
+_Placed :: struct(invariant : bool, lent : bool);
+derive(_Placed, Copy, Clone, Eq(_Placed));
+/// One thing an instance holds and names nowhere. `key` says where: the fields
+/// that lead there, through the instances between (`_held_key`).
+_Held :: struct(key : String, placed : _Placed, of : TypeValue);
+derive(_Held, Clone);
 /// An instance of a struct or an enum: its parts, and what they say of its
 /// positions (`_settle`).
 _Instance :: struct(
   node : Rc(_Node),
   /// By variant (a struct has one), then by field.
   parts : Rc(ArrayList(ArrayList(Rc(_Node)))),
-  /// Per position of the arguments: some field places it so.
-  invariant : ArrayList(bool),
-  /// It has a position for what it holds and names nowhere; whether that one is
-  /// invariant.
-  held : Option(bool),
-  /// The same for a `static` its definition spells.
-  fixed : Option(bool),
+  /// Per position of the arguments: how some field places it.
+  placed : ArrayList(_Placed),
+  /// What it holds and names nowhere, by key once it is settled.
+  held : ArrayList(_Held),
+  /// Its position for a `static` its definition spells.
+  fixed : Option(_Placed),
   /// Per position of each part, in the part's order.
   links : ArrayList(ArrayList(ArrayList(_Link)))
 );
@@ -284,7 +309,7 @@ _refresh :: (fn(w : &mut TypeWalk, ensures(w.epoch == type_shape_epoch())) -> un
   if(w.epoch != type_shape_epoch(), _forget(w))
 );
 _top :: (fn(bindings : &ArrayList(TypeBinding), ensures(!cx.invariant && !cx.stale)) -> (cx : _Context))(
-  _Context(invariant : false, in_function : false, binders : ArrayList(String).new(), bindings : bindings.clone(), resolving : ArrayList(String).new(), stale : false)
+  _Context(invariant : false, lent : false, in_function : false, binders : ArrayList(String).new(), bindings : bindings.clone(), resolving : ArrayList(String).new(), stale : false)
 );
 /// `cx` below a part that is invariant when `here`.
 _below :: (fn(cx : &_Context, here : bool, ensures(inner.invariant == (cx.invariant || here))) -> (inner : _Context))({
@@ -314,6 +339,7 @@ _own_at :: (fn(cx : &_Context, kind : PositionKind, origin : &TypeValue, ensures
     kind : kind,
     origin : if(cx.stale && !is_static_origin(origin), t_origin_elided(), Rc.clone(origin)),
     invariant : cx.invariant,
+    lent : cx.lent,
     per_call : (cx.in_function && bound_here)
   )
 });
@@ -331,15 +357,15 @@ _inner :: (
     key.push_str(")");
   });
   Rc.new(
-    _Node(head : head, tag : tag, key : key, ty : Rc.clone(ty), own : own, children : children, variable : Option(String).None, within : cx.clone(), spelled : Option(TypeValue).None)
+    _Node(head : head, tag : tag, key : key, ty : Rc.clone(ty), own : own, children : children, variable : Option(_Variable).None, within : cx.clone(), spelled : Option(TypeValue).None)
   )
 });
 _leaf :: (fn(head : _Head, tag : String, ty : &TypeValue, cx : &_Context, ensures(n.*.children.is_empty() && n.*.own.is_empty())) -> (n : Rc(_Node)))(
   _inner(head, tag, ty, ArrayList(_Own).new(), ArrayList(Rc(_Node)).new(), cx)
 );
 _plain :: (fn(t : &TypeValue, cx : &_Context, ensures(n.*.head == _Head.Plain)) -> (n : Rc(_Node)))(_leaf(_Head.Plain, type_to_string(t), t, cx));
-/// `n` as an occurrence of the type variable `id`.
-_standing_for :: (fn(n : &Rc(_Node), id : &String, ensures(v.*.variable.is_some())) -> (v : Rc(_Node)))(
+/// `n` as an occurrence of the type variable `is_`.
+_standing_for :: (fn(n : &Rc(_Node), is_ : &_Variable, ensures(v.*.variable.is_some())) -> (v : Rc(_Node)))(
   Rc.new(
     _Node(
       head : n.*.*.head,
@@ -348,7 +374,7 @@ _standing_for :: (fn(n : &Rc(_Node), id : &String, ensures(v.*.variable.is_some(
       ty : Rc.clone(n.*.*.ty),
       own : n.*.*.own.clone(),
       children : n.*.*.children.clone(),
-      variable : Option(String).Some(id.clone()),
+      variable : Option(_Variable).Some(is_.clone()),
       within : n.*.*.within.clone(),
       spelled : n.*.*.spelled.clone()
     )
@@ -433,8 +459,10 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
     Rc(.Reference(pointee, mutable, origin)) => {
       own := ArrayList(_Own).new();
       own.push(_own_at(cx, PositionKind.Reference, origin));
+      mut(inside) := _below(cx, mutable.*);
+      inside.lent = true;
       children := ArrayList(Rc(_Node)).new();
-      children.push(try(_node(pointee, &_below(cx, mutable.*))));
+      children.push(try(_node(pointee, &inside)));
       .Ok(_inner(_Head.Reference, if(mutable.*, String.from("&mut"), String.from("&")), t, own, children, cx))
     },
     Rc(.Array(element, _, _)) => _one_child(_Head.Array, String.from("array"), t, element, cx),
@@ -478,7 +506,9 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
     Rc(.TraitT({ id : _ })) => .Ok(_opaque(t, &t_origin_elided(), cx)),
     Rc(.FnTraitT({ base_name : _ })) => .Ok(_opaque(t, &t_origin_elided(), cx)),
     Rc(.FutureTraitT(_, _, origin)) => .Ok(_opaque(t, origin, cx)),
-    Rc(.DynT(_, _, _, _)) => .Ok(_opaque(t, &t_origin_elided(), cx)),
+    // `Dyn(Trait)` is `Dyn(Trait, static)` (REFERENCES_AND_ORIGINS O4, O10):
+    // a payload is erased only when it holds nothing that ends.
+    Rc(.DynT(_, _, _, _)) => .Ok(_opaque(t, &t_origin_static(), cx)),
     Rc(.SomeT({ id, name, parent_type, bounds, resolution })) => cond(
       is_origin_kind(parent_type) => .Ok(_origin_node(t, &_origin_variable(t, id, resolution, cx), cx)),
       // `Impl(...)`, and the nameless wrapper of a `dyn(...)` payload: opaque
@@ -503,15 +533,18 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
     Rc(.OriginSet(_, _)) => .Ok(_origin_node(t, t, cx))
   )
 );
-_bound_to :: (fn(id : &String, cx : &_Context, ensures(r.is_none() || !cx.bindings.is_empty())) -> (r : Option(TypeValue)))({
+_binding_of :: (fn(id : &String, bindings : &ArrayList(TypeBinding), ensures(match(r, .Some(at) => (at < bindings.len()), .None => true))) -> (r : Option(usize)))({
   (i : usize) = usize(0);
-  while(i < cx.bindings.len(), i = (i + usize(1)), {
-    if(cx.bindings(i).id == id.*, {
-      return(Option(TypeValue).Some(Rc.clone(cx.bindings(i).ty)));
+  while(i < bindings.len(), i = (i + usize(1)), {
+    if(bindings(i).id == id.*, {
+      return(Option(usize).Some(i));
     });
   });
-  Option(TypeValue).None
+  Option(usize).None
 });
+_bound_to :: (fn(id : &String, cx : &_Context, ensures(r.is_none() || !cx.bindings.is_empty())) -> (r : Option(TypeValue)))(
+  match(_binding_of(id, &cx.bindings), .Some(at) => cx.bindings(at).ty.clone(), .None => Option(TypeValue).None)
+);
 /// What the origin parameter `t` stands for: its binding, its resolution, or
 /// itself.
 _origin_variable :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeValue), cx : &_Context, ensures(!is_static_origin(&o) || resolution.is_some() || !cx.bindings.is_empty())) -> (o : TypeValue))(
@@ -520,6 +553,12 @@ _origin_variable :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeV
 /// A type variable: what it is bound to, what it is resolved to, or one
 /// position of its own. Every occurrence stands for the same ones.
 _variable_node :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeValue), cx : &_Context, ensures(match(&r, .Ok(n) => n.*.*.variable.is_some(), .Err(_) => true))) -> (r : Result(Rc(_Node), ShapeError)))({
+  entry := _binding_of(id, &cx.bindings);
+  is_ := _Variable(
+    id : match(entry, .Some(at) => cx.bindings(at).as_.clone(), .None => id.clone()),
+    name : match(t, Rc(.SomeT({ name })) => name.clone(), _ => String.new()),
+    whole : match(entry, .Some(at) => cx.bindings(at).whole, .None => false)
+  );
   match(
     _bound_to(id, cx),
     .Some(b) => {
@@ -530,7 +569,7 @@ _variable_node :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeVal
       outside.in_function = false;
       outside.stale = false;
       bound := try(_node(&b, &outside));
-      return(.Ok(_standing_for(&bound, id)));
+      return(.Ok(_standing_for(&bound, &is_)));
     },
     .None => ()
   );
@@ -540,13 +579,13 @@ _variable_node :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeVal
       mut(through) := cx.clone();
       through.resolving.push(id.clone());
       resolved := try(_node(known, &through));
-      return(.Ok(_standing_for(&resolved, id)));
+      return(.Ok(_standing_for(&resolved, &is_)));
     }),
     .None => ()
   );
   own := ArrayList(_Own).new();
-  own.push(_Own(kind : PositionKind.Variable, origin : t_origin_elided(), invariant : cx.invariant, per_call : false));
-  .Ok(_standing_for(&_inner(_Head.Variable, `variable:${id}`, t, own, ArrayList(Rc(_Node)).new(), cx), id))
+  own.push(_Own(kind : PositionKind.Variable, origin : t_origin_elided(), invariant : cx.invariant, lent : cx.lent, per_call : false));
+  .Ok(_standing_for(&_inner(_Head.Variable, `variable:${id}`, t, own, ArrayList(Rc(_Node)).new(), cx), &is_))
 });
 /// Whether a borrow is recorded for the capture `label`, and an exclusive one.
 _CaptureMode :: struct(recorded : bool, exclusive : bool);
@@ -667,7 +706,7 @@ _nominal_node :: (fn(tag : String, whole : &TypeValue, args : _Arguments, cx : &
           ty : Rc.clone(plain.*.ty),
           own : plain.*.own.clone(),
           children : plain.*.children.clone(),
-          variable : Option(String).None,
+          variable : Option(_Variable).None,
           within : plain.*.within.clone(),
           spelled : Option(TypeValue).Some(Rc.clone(o))
         )
@@ -791,7 +830,7 @@ _instance_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(at)
     .None => {
       fresh := w.instances.len();
       w.instances.push(
-        _Instance(node : Rc.clone(n), parts : Rc.new(parts), invariant : ArrayList(bool).new(), held : Option(bool).None, fixed : Option(bool).None, links : ArrayList(ArrayList(ArrayList(_Link))).new())
+        _Instance(node : Rc.clone(n), parts : Rc.new(parts), placed : ArrayList(_Placed).new(), held : ArrayList(_Held).new(), fixed : Option(_Placed).None, links : ArrayList(ArrayList(ArrayList(_Link))).new())
       );
       _old := w.by_key.insert(key, fresh);
       fresh
@@ -813,6 +852,9 @@ _Slot :: struct(
   variable : Option(VariableSlot),
   of : TypeValue,
   behind_pointer : bool,
+  /// Where it is in the type of a field, for its `_held_key`; empty when a type
+  /// is read for itself.
+  path : String,
   /// The argument positions of the frame it may be, by the shape of the type
   /// around it.
   from : ArrayList(usize)
@@ -852,14 +894,60 @@ _frame_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(f) => 
   params := match(&w.origin_params, .Some(f) => f(&n.*.*.ty), .None => ArrayList(String).new());
   .Ok(_Frame(of_instance : true, args : n.*.*.children.clone(), starts : starts, slots : slots, params : params, unrecorded : (made && n.*.*.children.is_empty())))
 });
+/// `k` in a key, whose order as text is the order of the numbers.
+_ordinal :: (fn(k : usize, ensures(!text.is_empty())) -> (text : String))(
+  cond(
+    (k < usize(10)) => `00${k}`,
+    (k < usize(100)) => `0${k}`,
+    true => `${k}`
+  )
+);
+/// What a field elides, as the instance that has the field knows it: a line with
+/// the instance's tag and the way from it, and below that the lines of the
+/// instance in the field's type that elides it. A type that comes back to itself
+/// holds one thing there and not one for each turn, so a line whose instance is
+/// further down already adds nothing: a key has each tag once, and a type has
+/// finitely many keys.
+_held_key :: (fn(tag : &String, variant : usize, field : usize, path : &String, ensures(!key.is_empty())) -> (key : String))({
+  line := `${tag}\t`;
+  match(
+    path.find(&`\n${line}`),
+    .Some(at) => path.substring(at + usize(1), path.len()),
+    .None => `${line}${_ordinal(variant)}.${_ordinal(field)}.${path}`
+  )
+});
+_held_index :: (fn(held : &ArrayList(_Held), key : &String, ensures(match(i, .Some(k) => (k < held.len()), .None => true))) -> (i : Option(usize)))({
+  (k : usize) = usize(0);
+  while(k < held.len(), k = (k + usize(1)), {
+    if(held(k).key == key.*, {
+      return(Option(usize).Some(k));
+    });
+  });
+  Option(usize).None
+});
+/// How many positions `n` has for what it holds and names nowhere. An origin
+/// that a signature spells for a type that names all it holds has one.
+_held_count :: (fn(w : &TypeWalk, at : usize, n : &Rc(_Node), requires(at < w.instances.len()), ensures(count >= w.instances(at).held.len())) -> (count : usize))(
+  if(w.instances(at).held.is_empty() && n.*.*.spelled.is_some(), usize(1), w.instances(at).held.len())
+);
 /// The positions of `n` in the walk's order: its own, its children's, and for a
-/// struct or an enum its two last ones. With a `frame`, those behind a raw
-/// pointer too, and each says which positions of the frame's arguments it may be.
+/// struct or an enum what it holds unnamed and its `static`. With a `frame`, those
+/// behind a raw pointer too, and each says which positions of the frame's
+/// arguments it may be.
 _slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &_Frame, ensures(match(&r, .Ok(ss) => (ss.len() >= n.*.*.own.len()), .Err(_) => true))) -> (r : Result(ArrayList(_Slot), ShapeError)))({
   out := ArrayList(_Slot).new();
   (i : usize) = usize(0);
   while(i < n.*.*.own.len(), i = (i + usize(1)), {
-    out.push(_Slot(own : n.*.*.own(i).clone(), variable : Option(VariableSlot).None, of : Rc.clone(n.*.*.ty), behind_pointer : false, from : ArrayList(usize).new()));
+    out.push(
+      _Slot(
+        own : n.*.*.own(i).clone(),
+        variable : Option(VariableSlot).None,
+        of : Rc.clone(n.*.*.ty),
+        behind_pointer : false,
+        path : if(frame.of_instance, `-${_ordinal(i)}`, String.new()),
+        from : ArrayList(usize).new()
+      )
+    );
   });
   pointer := (n.*.*.head == _Head.Pointer);
   if(!pointer || frame.of_instance, {
@@ -870,6 +958,9 @@ _slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &_Frame, ensures(match(
       while(k < below.len(), k = (k + usize(1)), {
         mut(s) := below(k).clone();
         s.behind_pointer = (s.behind_pointer || pointer);
+        if(frame.of_instance, {
+          s.path = `${_ordinal(c)}.${s.path}`;
+        });
         out.push(s);
       });
     });
@@ -880,27 +971,33 @@ _slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &_Frame, ensures(match(
     (o : usize) = usize(0);
     while(o < out.len(), o = (o + usize(1)), {
       if(!out(o).behind_pointer, {
-        placed := match(w.instances(at).invariant.get(j).copied(), .Some(x) => x, .None => false);
-        out(o).own.invariant = (out(o).own.invariant || placed);
+        placed := match(w.instances(at).placed.get(j).copied(), .Some(x) => x, .None => _nowhere());
+        out(o).own.invariant = (out(o).own.invariant || placed.invariant);
+        out(o).own.lent = (out(o).own.lent || placed.lent);
         j = (j + usize(1));
       });
     });
     held := w.instances(at).held.clone();
-    if(held.is_some() || n.*.*.spelled.is_some(), {
-      origin := match(&n.*.*.spelled, .Some(x) => Rc.clone(x), .None => t_origin_elided());
-      out.push(_last_slot(n, &origin, held.unwrap_or(false)));
+    origin := match(&n.*.*.spelled, .Some(x) => Rc.clone(x), .None => t_origin_elided());
+    (h : usize) = usize(0);
+    while(h < held.len(), h = (h + usize(1)), {
+      path := if(frame.of_instance, `\n${held(h).key}`, String.new());
+      out.push(_last_slot(n, &origin, held(h).placed, &held(h).of, path));
     });
-    match(w.instances(at).fixed.clone(), .Some(inv) => out.push(_last_slot(n, &t_origin_static(), inv)), .None => ());
+    if(held.is_empty() && n.*.*.spelled.is_some(), {
+      out.push(_last_slot(n, &origin, _nowhere(), &n.*.*.ty, String.from("spelled")));
+    });
+    match(w.instances(at).fixed, .Some(placed) => out.push(_last_slot(n, &t_origin_static(), placed, &n.*.*.ty, String.from("static"))), .None => ());
   });
   if(frame.of_instance, _match_arguments(frame, n, &mut out));
   match(
     &n.*.*.variable,
-    .Some(id) => {
+    .Some(is_) => {
       (j : usize) = usize(0);
       (o : usize) = usize(0);
       while(o < out.len(), o = (o + usize(1)), {
         if(!out(o).behind_pointer, {
-          out(o).variable = Option(VariableSlot).Some(VariableSlot(id : id.clone(), at : j));
+          out(o).variable = Option(VariableSlot).Some(VariableSlot(id : is_.id.clone(), at : if(is_.whole, usize(0), j), name : is_.name.clone()));
           j = (j + usize(1));
         });
       });
@@ -909,10 +1006,12 @@ _slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &_Frame, ensures(match(
   );
   .Ok(out)
 });
-_last_slot :: (fn(n : &Rc(_Node), origin : &TypeValue, equal : bool, ensures(!s.behind_pointer)) -> (s : _Slot))({
+_nowhere :: (fn(ensures(!p.invariant && !p.lent)) -> (p : _Placed))(_Placed(invariant : false, lent : false));
+_last_slot :: (fn(n : &Rc(_Node), origin : &TypeValue, placed : _Placed, of : &TypeValue, path : String, ensures(!s.behind_pointer)) -> (s : _Slot))({
   mut(own) := _own_at(&n.*.*.within, PositionKind.Held, origin);
-  own.invariant = (own.invariant || equal);
-  _Slot(own : own, variable : Option(VariableSlot).None, of : Rc.clone(n.*.*.ty), behind_pointer : false, from : ArrayList(usize).new())
+  own.invariant = (own.invariant || placed.invariant);
+  own.lent = (own.lent || placed.lent);
+  _Slot(own : own, variable : Option(VariableSlot).None, of : Rc.clone(of), behind_pointer : false, path : path, from : ArrayList(usize).new())
 });
 /// `n` has the shape of some arguments of the frame: position by position its
 /// own may be theirs.
@@ -998,12 +1097,18 @@ _named_arguments :: (fn(f : &_Frame, places : &SharedList(String), out : &mut Ar
 /// type says so. `.None`: it may be one that no field claims, or the position
 /// for what the instance names nowhere.
 _link_of :: (fn(f : &_Frame, s : &_Slot, ensures(!s.own.per_call || r.is_some())) -> (r : Option(_Link)))({
-  match(_marked(f, &s.own.origin), .Some(args) => return(Option(_Link).Some(_Link(args : args, held : false, fixed : false))), .None => ());
+  match(_marked(f, &s.own.origin), .Some(args) => return(Option(_Link).Some(_Link(args : args, held : ArrayList(usize).new(), fixed : false))), .None => ());
   if(s.own.per_call, {
-    return(Option(_Link).Some(_Link(args : s.from.clone(), held : false, fixed : false)));
+    return(Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : false)));
   });
   if(is_static_origin(&s.own.origin), {
-    return(Option(_Link).Some(_Link(args : s.from.clone(), held : false, fixed : s.from.is_empty())));
+    // What a `Dyn` erases holds nothing that ends, but its trait may name an
+    // argument (`f : Box(Dyn(Fn() -> T))` returns a `T`), and the walk does not
+    // read the trait: such a field stays unsaid (`_unsaid_link`).
+    if((s.own.kind == PositionKind.Opaque) && s.from.is_empty() && !_every_argument(f).is_empty(), {
+      return(.None);
+    });
+    return(Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : s.from.is_empty())));
   });
   spelled := match(&s.own.origin, Rc(.OriginSet(places, elided)) => if(elided.*, Option(SharedList(String)).None, Option(SharedList(String)).Some(Rc.clone(places))), _ => Option(SharedList(String)).None);
   match(
@@ -1011,7 +1116,7 @@ _link_of :: (fn(f : &_Frame, s : &_Slot, ensures(!s.own.per_call || r.is_some())
     .Some(places) => {
       args := ArrayList(usize).new();
       if(_named_arguments(f, &places, &mut args), {
-        return(Option(_Link).Some(_Link(args : args, held : false, fixed : false)));
+        return(Option(_Link).Some(_Link(args : args, held : ArrayList(usize).new(), fixed : false)));
       });
       // Another instance's name, left in fields that several share, or a
       // parameter whose place is not known.
@@ -1027,23 +1132,36 @@ _link_of :: (fn(f : &_Frame, s : &_Slot, ensures(!s.own.per_call || r.is_some())
           args.push(s.from(k));
         });
       });
-      return(if(args.is_empty(), Option(_Link).None, Option(_Link).Some(_Link(args : args, held : false, fixed : false))));
+      return(if(args.is_empty(), Option(_Link).None, Option(_Link).Some(_Link(args : args, held : ArrayList(usize).new(), fixed : false))));
     },
     .None => ()
   );
-  if(s.from.is_empty(), Option(_Link).None, Option(_Link).Some(_Link(args : s.from.clone(), held : false, fixed : false)))
+  if(s.from.is_empty(), Option(_Link).None, Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : false)))
 });
 /// The link of a position whose type does not say what it is. What an opaque
 /// value or an unbound variable holds may be an argument's (`f : Box(Dyn(Fn() ->
 /// T))` returns a `T`), so it is every argument; any other is one no field
-/// claimed (`free`).
-_unsaid_link :: (fn(f : &_Frame, s : &_Slot, free : &ArrayList(usize), ensures(l.held || s.behind_pointer)) -> (l : _Link))(
-  cond(
-    (s.behind_pointer && !f.unrecorded) => _Link(args : ArrayList(usize).new(), held : false, fixed : false),
-    ((s.own.kind == PositionKind.Opaque) || (s.own.kind == PositionKind.Variable)) => _Link(args : _every_argument(f), held : true, fixed : false),
-    true => _Link(args : free.clone(), held : true, fixed : false)
-  )
-);
+/// claimed (`free`). Each is besides something the instance holds unnamed, which
+/// is found in `held` or entered there.
+_unsaid_link :: (
+  fn(f : &_Frame, s : &_Slot, free : &ArrayList(usize), key : String, held : &mut ArrayList(_Held), ensures((l.held.len() == usize(1)) || s.behind_pointer)) -> (l : _Link)
+)({
+  if(s.behind_pointer && !f.unrecorded, {
+    return(_Link(args : ArrayList(usize).new(), held : ArrayList(usize).new(), fixed : false));
+  });
+  own := ArrayList(usize).new();
+  own.push(
+    match(
+      _held_index(held, &key),
+      .Some(k) => k,
+      .None => {
+        held.push(_Held(key : key, placed : _nowhere(), of : Rc.clone(s.of)));
+        held.len() - usize(1)
+      }
+    )
+  );
+  _Link(args : if((s.own.kind == PositionKind.Opaque) || (s.own.kind == PositionKind.Variable), _every_argument(f), free.clone()), held : own, fixed : false)
+});
 /// What instance `at` says of its positions, once and for all: outside
 /// `_settle` this waits for the answer, inside it reads what is known so far.
 _known_instance :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(at) => (at.* < w.instances.len()), .Err(_) => true))) -> (r : Result(usize, ShapeError)))({
@@ -1056,8 +1174,52 @@ _known_instance :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(
 /// Computes the instances that are new, and those their fields bring in, to a
 /// fixpoint. Each pass reads the fields of each once; an answer only grows, over
 /// a finite set of positions.
+///
+/// A position found late moves the ones after it, in its own type and in every
+/// type with that one in it, and which is found first depends on the type the
+/// walk began at. So what is placed where is computed again once every position
+/// is known and in its order (`_reorder`): two walks answer alike.
 _settle :: (fn(w : &mut TypeWalk, ensures(r.is_err() || (w.settled == w.instances.len()))) -> (r : Result(unit, ShapeError)))({
   w.settling = true;
+  (known : usize) = usize(0);
+  try(_settle_round(w));
+  while(_unnamed_count(w) != known, {
+    known = _unnamed_count(w);
+    _reorder(w);
+    try(_settle_round(w));
+  });
+  w.settled = w.instances.len();
+  w.settling = false;
+  .Ok(())
+});
+/// The positions the new instances have beside their arguments'.
+_unnamed_count :: (fn(w : &TypeWalk, ensures((count == usize(0)) || (w.settled < w.instances.len()))) -> (count : usize))({
+  (count : usize) = usize(0);
+  (i : usize) = w.settled;
+  while(i < w.instances.len(), i = (i + usize(1)), {
+    count = (count + w.instances(i).held.len() + if(w.instances(i).fixed.is_some(), usize(1), usize(0)));
+  });
+  count
+});
+/// Sorts what each new instance holds by its key, and forgets how its positions
+/// are placed.
+_reorder :: (fn(w : &mut TypeWalk, ensures(w.instances.len() == old(w.instances.len()))) -> unit)({
+  (i : usize) = w.settled;
+  while(i < w.instances.len(), i = (i + usize(1)), {
+    mut(held) := w.instances(i).held.clone();
+    (k : usize) = usize(0);
+    while(k < held.len(), k = (k + usize(1)), {
+      held(k).placed = _nowhere();
+    });
+    held.sort_by(&mut ((a, b) => a.key.cmp(&b.key)));
+    w.instances(i).held = held;
+    w.instances(i).placed = ArrayList(_Placed).new();
+    if(w.instances(i).fixed.is_some(), {
+      w.instances(i).fixed = Option(_Placed).Some(_nowhere());
+    });
+  });
+});
+_settle_round :: (fn(w : &mut TypeWalk, ensures(r.is_err() || (w.instances.len() >= old(w.instances.len())))) -> (r : Result(unit, ShapeError)))({
   (again : bool) = true;
   while(again, {
     again = false;
@@ -1076,23 +1238,21 @@ _settle :: (fn(w : &mut TypeWalk, ensures(r.is_err() || (w.settled == w.instance
       );
     });
   });
-  w.settled = w.instances.len();
-  w.settling = false;
   .Ok(())
 });
-_grown :: (fn(known : &Option(bool), here : bool, ensures(match(&r, .Some(x) => (x.* || !here), .None => false))) -> (r : Option(bool)))(
-  Option(bool).Some(match(known, .Some(x) => (x.* || here), .None => here))
+_placed_too :: (fn(known : _Placed, here : _Placed, ensures((r.invariant || !here.invariant) && (r.lent || !here.lent))) -> (r : _Placed))(
+  _Placed(invariant : (known.invariant || here.invariant), lent : (known.lent || here.lent))
 );
 /// One reading of the fields of instance `at`. True when it said something new.
 _settle_one :: (fn(w : &mut TypeWalk, at : usize, ensures(w.instances.len() >= old(w.instances.len()))) -> (r : Result(bool, ShapeError)))({
   n := Rc.clone(w.instances(at).node);
   parts := Rc.clone(w.instances(at).parts);
   frame := try(_frame_of(w, &n));
-  mut(placed) := ArrayList(bool).new();
+  mut(placed) := ArrayList(_Placed).new();
   mut(claimed) := ArrayList(bool).new();
   (i : usize) = usize(0);
   while(i < frame.slots.len(), i = (i + usize(1)), {
-    placed.push(match(w.instances(at).invariant.get(i).copied(), .Some(x) => x, .None => false));
+    placed.push(match(w.instances(at).placed.get(i).copied(), .Some(x) => x, .None => _nowhere()));
     claimed.push(false);
   });
   slots := ArrayList(ArrayList(ArrayList(_Slot))).new();
@@ -1129,11 +1289,14 @@ _settle_one :: (fn(w : &mut TypeWalk, at : usize, ensures(w.instances.len() >= o
   // A write through a `&` reaches what a cell holds (O3 step 3).
   cell := is_unsafe_cell_type(&n.*.ty);
   mut(held) := w.instances(at).held.clone();
-  mut(fixed) := w.instances(at).fixed.clone();
+  mut(fixed) := w.instances(at).fixed;
   // A task handle holds what its task borrows, which no field's type says
   // (`note_scoped_handle_type`, `src/types/utils.yo`).
   if(match(&n.*.ty, Rc(.Struct({ id })) => match(capture_struct_borrows(id), .Some(bs) => !bs.is_empty(), .None => false), _ => false), {
-    held = _grown(&held, false);
+    key := `${n.*.tag}\ttask`;
+    if(_held_index(&held, &key).is_none(), {
+      held.push(_Held(key : key, placed : _nowhere(), of : Rc.clone(n.*.ty)));
+    });
   });
   links := ArrayList(ArrayList(ArrayList(_Link))).new();
   v = usize(0);
@@ -1145,17 +1308,18 @@ _settle_one :: (fn(w : &mut TypeWalk, at : usize, ensures(w.instances.len() >= o
       (s : usize) = usize(0);
       while(s < slots(v)(k).len(), s = (s + usize(1)), {
         slot := slots(v)(k)(s).clone();
-        link := match(_link_of(&frame, &slot), .Some(l) => l, .None => _unsaid_link(&frame, &slot, &free));
-        here := (cell || slot.own.invariant);
+        link := match(_link_of(&frame, &slot), .Some(l) => l, .None => _unsaid_link(&frame, &slot, &free, _held_key(&n.*.tag, v, k, &slot.path), &mut held));
+        here := _Placed(invariant : (cell || slot.own.invariant), lent : slot.own.lent);
         (c : usize) = usize(0);
         while(c < link.args.len(), c = (c + usize(1)), {
-          placed(link.args(c)) = (placed(link.args(c)) || here);
+          placed(link.args(c)) = _placed_too(placed(link.args(c)), here);
         });
-        if(link.held, {
-          held = _grown(&held, here);
+        (h : usize) = usize(0);
+        while(h < link.held.len(), h = (h + usize(1)), {
+          held(link.held(h)).placed = _placed_too(held(link.held(h)).placed, here);
         });
         if(link.fixed && !slot.behind_pointer, {
-          fixed = _grown(&fixed, here);
+          fixed = Option(_Placed).Some(_placed_too(fixed.unwrap_or(_nowhere()), here));
         });
         if(!slot.behind_pointer, {
           of_field.push(link);
@@ -1165,13 +1329,18 @@ _settle_one :: (fn(w : &mut TypeWalk, at : usize, ensures(w.instances.len() >= o
     });
     links.push(of_variant);
   });
-  before := w.instances(at).invariant.clone();
-  (grew : bool) = ((w.instances(at).held != held) || (w.instances(at).fixed != fixed) || (before.len() != placed.len()));
+  before := w.instances(at).placed.clone();
+  held_before := w.instances(at).held.clone();
+  (grew : bool) = ((held_before.len() != held.len()) || (w.instances(at).fixed != fixed) || (before.len() != placed.len()));
   (g : usize) = usize(0);
   while(!grew && (g < before.len()), g = (g + usize(1)), {
     grew = (before(g) != placed(g));
   });
-  w.instances(at).invariant = placed;
+  g = usize(0);
+  while(!grew && (g < held.len()), g = (g + usize(1)), {
+    grew = (held_before(g).placed != held(g).placed);
+  });
+  w.instances(at).placed = placed;
   w.instances(at).held = held;
   w.instances(at).fixed = fixed;
   w.instances(at).links = links;
@@ -1203,9 +1372,10 @@ _table :: (fn(slots : &ArrayList(_Slot), ensures((t.order.len() == slots.len()) 
     );
     order.push(Occurrence(position : at, invariant : s.own.invariant));
     if(at == table.len(), {
-      table.push(Position(kind : s.own.kind, origin : Rc.clone(s.own.origin), invariant : s.own.invariant, per_call : s.own.per_call, variable : s.variable.clone(), of : Rc.clone(s.of)));
+      table.push(Position(kind : s.own.kind, origin : Rc.clone(s.own.origin), invariant : s.own.invariant, lent : s.own.lent, per_call : s.own.per_call, variable : s.variable.clone(), of : Rc.clone(s.of)));
     }, {
       table(at).invariant = (table(at).invariant || s.own.invariant);
+      table(at).lent = (table(at).lent || s.own.lent);
     });
   });
   TypePositions(positions : table, order : order)
@@ -1216,6 +1386,273 @@ positions :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .Ok(t) =
   n := try(_node(&view.ty, &_top(&view.bindings)));
   slots := try(_slots(w, &n, &_no_frame()));
   .Ok(_table(&slots))
+});
+/// Position `at` of parameter `param`.
+ParamPosition :: struct(param : usize, at : usize);
+derive(ParamPosition, Copy, Clone, Eq(ParamPosition));
+/// What position `at` of a result holds when the signature does not name it:
+/// what each of `from` holds. When `equal`, it is each of them.
+ResultUnion :: struct(at : usize, equal : bool, from : ArrayList(ParamPosition));
+derive(ResultUnion, Clone);
+/// What the positions of a result hold that its signature names nowhere (O2),
+/// given the positions of the parameters. A capture record counts as one.
+///
+/// - An elided position, and one of a type variable that no parameter has (`C`
+///   in `collect`, `R` of a `Fn() -> R`): a value comes out of a function's
+///   parameters or is `static`, so it holds what any of them holds.
+/// - One of these that is invariant and below a reference types a place the
+///   caller has: through `slot(&mut s) : &mut Option(&T)` the caller stores into
+///   `s`. So it is one with what the places that the parameters lend hold, their
+///   own invariant positions, and holds nothing else.
+///
+/// The body may use this as known, and the call must make it true.
+result_unions :: (
+  fn(params : &ArrayList(TypePositions), result : &TypePositions, ensures(unions.len() <= result.positions.len())) -> (unions : ArrayList(ResultUnion))
+)({
+  unions := ArrayList(ResultUnion).new();
+  (i : usize) = usize(0);
+  while(i < result.positions.len(), i = (i + usize(1)), {
+    p := result.positions(i).clone();
+    unnamed := match(
+      &p.variable,
+      .Some(v) => !_a_parameter_has(params, v),
+      .None => match(&p.origin, Rc(.OriginSet(_, elided)) => elided.*, _ => false)
+    );
+    if(unnamed && !p.per_call, {
+      places := if(p.invariant && p.lent, _positions_in(params, true), ArrayList(ParamPosition).new());
+      unions.push(if(places.is_empty(), ResultUnion(at : i, equal : false, from : _positions_in(params, false)), ResultUnion(at : i, equal : true, from : places)));
+    });
+  });
+  unions
+});
+_a_parameter_has :: (fn(params : &ArrayList(TypePositions), v : &VariableSlot, ensures(!r || !params.is_empty())) -> (r : bool))({
+  (i : usize) = usize(0);
+  while(i < params.len(), i = (i + usize(1)), {
+    (k : usize) = usize(0);
+    while(k < params(i).positions.len(), k = (k + usize(1)), {
+      if(_stands_for(&params(i).positions(k), v), {
+        return(true);
+      });
+    });
+  });
+  false
+});
+/// The positions the parameters hold something at; only the invariant ones when
+/// `exact`.
+_positions_in :: (fn(params : &ArrayList(TypePositions), exact : bool, ensures(!params.is_empty() || out.is_empty())) -> (out : ArrayList(ParamPosition)))({
+  out := ArrayList(ParamPosition).new();
+  (i : usize) = usize(0);
+  while(i < params.len(), i = (i + usize(1)), {
+    (k : usize) = usize(0);
+    while(k < params(i).positions.len(), k = (k + usize(1)), {
+      p := params(i).positions(k).clone();
+      if(!p.per_call && (p.invariant || !exact), {
+        out.push(ParamPosition(param : i, at : k));
+      });
+    });
+  });
+  out
+});
+/// The type variables that stand somewhere in `ty` as the walk reads it, bound
+/// to nothing: what a signature leaves to its call. A struct or an enum is read
+/// through its arguments, whose variables are the signature's; those of its
+/// fields are the declaration's own and may have other ids (`ArrayList(T)` in a
+/// method of `impl(generic(T), ArrayList(T), …)`).
+open_variables :: (
+  fn(
+    ty : &TypeValue,
+    ensures(match(&r, .Ok(vs) => match(vs.get(usize(0)), .Some(v) => match(v, Rc(.SomeT({ id : _ })) => true, _ => false), .None => true), .Err(_) => true))
+  ) -> (r : Result(ArrayList(TypeValue), ShapeError))
+)({
+  mut(found) := ArrayList(TypeValue).new();
+  n := try(_node(ty, &_top(&ArrayList(TypeBinding).new())));
+  _variables_into(&n, &mut found);
+  .Ok(found)
+});
+_variables_into :: (fn(n : &Rc(_Node), found : &mut ArrayList(TypeValue), ensures(found.len() >= old(found.len()))) -> unit)({
+  if(n.*.*.head == _Head.Variable, {
+    found.push(Rc.clone(n.*.*.ty));
+  });
+  (i : usize) = usize(0);
+  while(i < n.*.*.children.len(), i = (i + usize(1)), {
+    recur(&n.*.*.children(i), found);
+  });
+});
+/// The type variables of `slots`, the slots of one signature, each bound to the
+/// type of its name: `types(i)` is that of `names(i)`, and of two binders of one
+/// name the later is the inner one. A variable whose name is not there stays
+/// open. The variables that are one are entered as one (`_group`).
+///
+/// Both walks are asked: `get_all_some_types` reads a struct's fields and not
+/// its arguments, `open_variables` its arguments and not its fields, and has
+/// no variable the evaluator resolved.
+bind_by_name :: (
+  fn(
+    slots : &ArrayList(TypeValue),
+    names : &ArrayList(String),
+    types : &ArrayList(TypeValue),
+    requires(names.len() == types.len()),
+    ensures(match(&r, .Ok(out) => (!names.is_empty() || out.is_empty()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(TypeBinding), ShapeError))
+)({
+  out := ArrayList(TypeBinding).new();
+  if(names.is_empty(), {
+    return(.Ok(out));
+  });
+  met := ArrayList(TypeValue).new();
+  (s : usize) = usize(0);
+  while(s < slots.len(), s = (s + usize(1)), {
+    found := get_all_some_types(&slots(s));
+    open := try(open_variables(&slots(s)));
+    (v : usize) = usize(0);
+    while(v < open.len(), v = (v + usize(1)), {
+      found.push(Rc.clone(open(v)));
+    });
+    (i : usize) = usize(0);
+    while(i < found.len(), i = (i + usize(1)), {
+      met.push(Rc.clone(found(i)));
+      match(
+        &found(i),
+        Rc(.SomeT({ id, name })) => if(_binding_of(id, &out).is_none(), {
+          (known : bool) = false;
+          (a : usize) = names.len();
+          while((a > usize(0)) && !known, a = (a - usize(1)), {
+            if(names(a - usize(1)) == name.*, {
+              known = true;
+              out.push(type_binding(id.clone(), &types(a - usize(1))));
+            });
+          });
+        }),
+        _ => ()
+      );
+    });
+  });
+  _group(&met, &mut out);
+  .Ok(out)
+});
+_id_and_name :: (
+  fn(
+    t : &TypeValue,
+    ensures(match(t, Rc(.SomeT({ id : _ })) => true, _ => r.is_none()))
+  ) -> (r : Option(Tuple(String, String)))
+)(
+  match(t, Rc(.SomeT({ id, name })) => .Some((id.clone(), name.clone())), _ => .None)
+);
+/// Join the variables of one signature that are one, in `bindings`. `met` is
+/// every variable of its slots.
+///
+/// - Two with one name are one: a signature has one binder of a name, and a
+///   parameter's type that another function's signature was read with first
+///   still has the variable of that function (the evaluator answers one type
+///   constructor call from its memo).
+/// - The associated type `Item` of a trait that bounds `I` is one with `I`: an
+///   item holds what the `I` it came from does. The variable of an associated type
+///   is the trait's own, so `I.Item` and `J.Item` are one, and then so are `I`
+///   and `J`.
+///
+/// A signature with fewer origins only relates more.
+_group :: (fn(met : &ArrayList(TypeValue), bindings : &mut ArrayList(TypeBinding), ensures(bindings.len() >= old(bindings.len()))) -> unit)({
+  (i : usize) = usize(0);
+  while(i < met.len(), i = (i + usize(1)), {
+    (id, name) := match(_id_and_name(&met(i)), .Some(x) => x, .None => continue);
+    if(_binding_of(&id, &bindings.*).is_none(), {
+      continue;
+    });
+    (k : usize) = usize(0);
+    while(k < i, k = (k + usize(1)), {
+      match(
+        _id_and_name(&met(k)),
+        .Some((earlier, called)) => if((called == name) && (earlier != id) && _binding_of(&earlier, &bindings.*).is_some(), {
+          _join(bindings, &earlier, &id, false);
+        }),
+        .None => ()
+      );
+    });
+    // The associated types of the traits that bound it.
+    bounds := match(&met(i), Rc(.SomeT({ bounds : b })) => b.required(), _ => ArrayList(TypeValue).new());
+    (b : usize) = usize(0);
+    while(b < bounds.len(), b = (b + usize(1)), {
+      labels := match(&bounds(b), Rc(.TraitT({ body })) => body.field_labels(), _ => ArrayList(String).new());
+      (m : usize) = usize(0);
+      while(m < met.len(), m = (m + usize(1)), {
+        match(
+          _id_and_name(&met(m)),
+          .Some((item, called)) => if((item != id) && labels.contains(&called), {
+            if(_binding_of(&item, &bindings.*).is_none(), {
+              bindings.push(TypeBinding(id : item.clone(), ty : .None, as_ : item.clone(), whole : false));
+            });
+            _join(bindings, &id, &item, true);
+          }),
+          .None => ()
+        );
+      });
+    });
+  });
+});
+/// `a` and `b` are one, each with all the variables it is one with already, and
+/// every position of them is one when `whole`.
+_join :: (fn(bindings : &mut ArrayList(TypeBinding), a : &String, b : &String, whole : bool, ensures(bindings.len() == old(bindings.len()))) -> unit)({
+  (as_a, whole_a) := match(_binding_of(a, &bindings.*), .Some(at) => (bindings(at).as_.clone(), bindings(at).whole), .None => return(()));
+  (as_b, whole_b) := match(_binding_of(b, &bindings.*), .Some(at) => (bindings(at).as_.clone(), bindings(at).whole), .None => return(()));
+  is_whole := (whole || whole_a || whole_b);
+  (i : usize) = usize(0);
+  while(i < bindings.len(), i = (i + usize(1)), {
+    if((bindings(i).as_ == as_a) || (bindings(i).as_ == as_b), {
+      bindings(i).as_ = as_a.clone();
+      bindings(i).whole = is_whole;
+    });
+  });
+});
+/// `bindings` with the type of each variable that has none, read off the
+/// instance of the signature: `slots(i)` is written over the variables and
+/// `insts(i)` is the same slot at the call. Only a variable of `bindings` is
+/// read: an associated type, which no argument of the call names.
+bind_from_instance :: (
+  fn(
+    bindings : ArrayList(TypeBinding),
+    slots : &ArrayList(TypeValue),
+    insts : &ArrayList(TypeValue),
+    ensures(match(&r, .Ok(out) => (out.len() == bindings.len()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(TypeBinding), ShapeError))
+)({
+  mut(out) := bindings.clone();
+  (i : usize) = usize(0);
+  while((i < slots.len()) && (i < insts.len()), i = (i + usize(1)), {
+    (open : bool) = false;
+    (b : usize) = usize(0);
+    while(b < out.len(), b = (b + usize(1)), {
+      open = (open || out(b).ty.is_none());
+    });
+    if(!open, {
+      return(.Ok(out));
+    });
+    written := try(_node(&slots(i), &_top(&out)));
+    _read_types(&written, &try(_node(&insts(i), &_top(&ArrayList(TypeBinding).new()))), &mut out);
+  });
+  .Ok(out)
+});
+_read_types :: (fn(n : &Rc(_Node), inst : &Rc(_Node), out : &mut ArrayList(TypeBinding), ensures(out.len() == old(out.len()))) -> unit)({
+  if(n.*.*.head == _Head.Variable, {
+    match(
+      _id_and_name(&n.*.*.ty),
+      .Some((id, _)) => match(
+        _binding_of(&id, &out.*),
+        .Some(at) => if(out(at).ty.is_none(), {
+          out(at).ty = .Some(Rc.clone(inst.*.*.ty));
+        }),
+        .None => ()
+      ),
+      .None => ()
+    );
+    return(());
+  });
+  if((n.*.*.head != inst.*.*.head) || (n.*.*.children.len() != inst.*.*.children.len()), {
+    return(());
+  });
+  (i : usize) = usize(0);
+  while(i < n.*.*.children.len(), i = (i + usize(1)), {
+    recur(&n.*.*.children(i), &inst.*.*.children(i), out);
+  });
 });
 /// The positions of a module-level binding's type: `static`, every one (E0909
 /// admits no other).
@@ -1467,20 +1904,31 @@ _same_declaration :: (fn(a : &Rc(_Node), b : &Rc(_Node), ensures((a.*.*.tag != b
     _ => false
   )
 });
+/// The two instances hold unnamed the same things.
+_same_held :: (fn(a : &ArrayList(_Held), b : &ArrayList(_Held), ensures(!r || (a.len() == b.len()))) -> (r : bool))({
+  (k : usize) = usize(0);
+  while((k < a.len()) && (k < b.len()), k = (k + usize(1)), {
+    if(a(k).key != b(k).key, {
+      return(false);
+    });
+  });
+  a.len() == b.len()
+});
 _nominal_pairs :: (fn(w : &mut TypeWalk, a : &Rc(_Node), b : &Rc(_Node), busy : &mut ArrayList(_Pair), unsized : bool, ensures(busy.len() == old(busy.len()))) -> (r : Result(ArrayList(_Pair), ShapeError)))({
   if(!_same_declaration(a, b), {
     return(.Err(_differ(a, b)));
   });
   ia := try(_known_instance(w, a));
   ib := try(_known_instance(w, b));
-  a_held := (w.instances(ia).held.is_some() || a.*.*.spelled.is_some());
-  b_held := (w.instances(ib).held.is_some() || b.*.*.spelled.is_some());
+  a_held := _held_count(w, ia, a);
+  b_held := _held_count(w, ib, b);
   a_fixed := w.instances(ia).fixed.is_some();
   b_fixed := w.instances(ib).fixed.is_some();
-  if((a.*.*.children.len() == b.*.*.children.len()) && (a_held == b_held) && (a_fixed == b_fixed), {
+  if((a.*.*.children.len() == b.*.*.children.len()) && (a_held == b_held) && _same_held(&w.instances(ia).held, &w.instances(ib).held) && (a_fixed == b_fixed), {
     out := ArrayList(_Pair).new();
     mut(end) := try(_child_pairs(w, a, b, busy, &mut out, unsized));
-    if(a_held, {
+    (h : usize) = usize(0);
+    while(h < a_held, h = (h + usize(1)), {
       out.push(end);
       end = _Pair(a : (end.a + usize(1)), b : (end.b + usize(1)));
     });
@@ -1495,14 +1943,16 @@ _nominal_pairs :: (fn(w : &mut TypeWalk, a : &Rc(_Node), b : &Rc(_Node), busy : 
   });
   _pairs_by_parts(w, a, b, _Pair(a : ia, b : ib), busy)
 });
-/// The indices of the instance's own positions that `l` names.
-_link_indices :: (fn(l : &_Link, args : usize, has_held : bool, ensures(out.len() >= l.args.len())) -> (out : ArrayList(usize)))({
+/// The indices of the positions that `l` names, in an instance with `args` of its
+/// arguments and `held` of what it names nowhere.
+_link_indices :: (fn(l : &_Link, args : usize, held : usize, ensures(out.len() >= l.args.len())) -> (out : ArrayList(usize)))({
   mut(out) := l.args.clone();
-  if(l.held, {
-    out.push(args);
+  (h : usize) = usize(0);
+  while(h < l.held.len(), h = (h + usize(1)), {
+    out.push(args + l.held(h));
   });
   if(l.fixed, {
-    out.push(args + if(has_held, usize(1), usize(0)));
+    out.push(args + held);
   });
   out
 });
@@ -1521,10 +1971,10 @@ _pairs_by_parts :: (
   b_parts := Rc.clone(w.instances(at.b).parts);
   a_links := w.instances(at.a).links.clone();
   b_links := w.instances(at.b).links.clone();
-  a_args := w.instances(at.a).invariant.len();
-  b_args := w.instances(at.b).invariant.len();
-  a_held := (w.instances(at.a).held.is_some() || a.*.*.spelled.is_some());
-  b_held := (w.instances(at.b).held.is_some() || b.*.*.spelled.is_some());
+  a_args := w.instances(at.a).placed.len();
+  b_args := w.instances(at.b).placed.len();
+  a_held := _held_count(w, at.a, a);
+  b_held := _held_count(w, at.b, b);
   if(a_parts.*.len() != b_parts.*.len(), {
     return(.Err(_differ(a, b)));
   });
@@ -1589,17 +2039,8 @@ _covered :: (fn(slots : &ArrayList(_Slot), ps : &ArrayList(_Pair), first : bool,
   });
   true
 });
-/// Every pair is an equality. It promises nothing itself: the clause of
-/// `relate` calls it, and a clause calls no function with a contract (E0928).
-_all_invariant :: (fn(ps : &ArrayList(PositionPair)) -> bool)({
-  (i : usize) = usize(0);
-  while(i < ps.len(), i = (i + usize(1)), {
-    if(!ps(i).invariant, {
-      return(false);
-    });
-  });
-  true
-});
+/// Every pair is an equality.
+_all_invariant :: (fn(ps : &ArrayList(PositionPair)) -> bool)(ps.iter().all(p => p.invariant));
 /// The pairs of the positions of `a` and of `b`, where a value of type `a`
 /// goes to a place of type `b`; all of them equalities when `equal`.
 relate :: (
@@ -1667,21 +2108,27 @@ _field_part :: (fn(w : &mut TypeWalk, n : &Rc(_Node), variant : usize, at : usiz
   if((variant >= parts.*.len()) || (at >= parts.*(variant).len()), {
     return(.Ok(Option(_PartNode).None));
   });
-  args := w.instances(i).invariant.len();
-  has_held := (w.instances(i).held.is_some() || n.*.*.spelled.is_some());
+  args := w.instances(i).placed.len();
+  held := _held_count(w, i, n);
   links := w.instances(i).links(variant)(at).clone();
   indices := ArrayList(ArrayList(usize)).new();
   (k : usize) = usize(0);
   while(k < links.len(), k = (k + usize(1)), {
-    indices.push(_link_indices(&links(k), args, has_held));
+    indices.push(_link_indices(&links(k), args, held));
   });
   .Ok(Option(_PartNode).Some(_PartNode(node : Rc.clone(parts.*(variant)(at)), indices : indices)))
 });
 /// What an owning handle points to: its payload, read as a field would be.
 _payload_part :: (fn(w : &mut TypeWalk, n : &Rc(_Node), payload : &TypeValue, ensures(match(&r, .Ok(p) => p.is_some(), .Err(_) => true))) -> (r : Result(Option(_PartNode), ShapeError)))({
   i := try(_known_instance(w, n));
-  args := w.instances(i).invariant.len();
-  has_held := (w.instances(i).held.is_some() || n.*.*.spelled.is_some());
+  args := w.instances(i).placed.len();
+  held_count := _held_count(w, i, n);
+  // What the payload elides is any of what the handle holds unnamed.
+  any_held := ArrayList(usize).new();
+  (h : usize) = usize(0);
+  while(h < held_count, h = (h + usize(1)), {
+    any_held.push(h);
+  });
   frame := try(_frame_of(w, n));
   held := try(_node(payload, &_top(&n.*.*.within.bindings)));
   slots := try(_slots(w, &held, &frame));
@@ -1689,12 +2136,17 @@ _payload_part :: (fn(w : &mut TypeWalk, n : &Rc(_Node), payload : &TypeValue, en
   (k : usize) = usize(0);
   while(k < slots.len(), k = (k + usize(1)), {
     if(!slots(k).behind_pointer, {
-      link := match(_link_of(&frame, &slots(k)), .Some(l) => l, .None => _Link(args : _every_argument(&frame), held : has_held, fixed : false));
-      indices.push(_link_indices(&link, args, has_held));
+      link := match(_link_of(&frame, &slots(k)), .Some(l) => l, .None => _Link(args : _every_argument(&frame), held : any_held.clone(), fixed : false));
+      indices.push(_link_indices(&link, args, held_count));
     });
   });
   .Ok(Option(_PartNode).Some(_PartNode(node : held, indices : indices)))
 });
+/// What the counted cell `__yo_cell(V)` or `__yo_atomic_cell(V)` itself holds:
+/// the value `Rc.new` and `Arc.new` have before they wrap it in the handle.
+_cell_payload :: (fn(ty : &TypeValue, ensures(payload.is_none() || is_cell_primitive_type(ty))) -> (payload : Option(TypeValue)))(
+  match(ty, Rc(.Struct({ field_types })) => if(is_cell_primitive_type(ty), field_types.get(usize(0)), Option(TypeValue).None), _ => .None)
+);
 _part_node :: (fn(w : &mut TypeWalk, n : &Rc(_Node), step : &TypeStep, ensures((n.*.*.head != _Head.Plain) || match(&r, .Ok(p) => p.is_none(), .Err(_) => true))) -> (r : Result(Option(_PartNode), ShapeError)))({
   head := n.*.*.head;
   match(
@@ -1712,7 +2164,11 @@ _part_node :: (fn(w : &mut TypeWalk, n : &Rc(_Node), step : &TypeStep, ensures((
       true => match(
         unique_box_payload_type(&n.*.*.ty),
         .Some(p) => _payload_part(w, n, &p),
-        .None => match(cell_handle_view(&n.*.*.ty), .Some(v) => _payload_part(w, n, &v.payload), .None => .Ok(Option(_PartNode).None))
+        .None => match(
+          cell_handle_view(&n.*.*.ty),
+          .Some(v) => _payload_part(w, n, &v.payload),
+          .None => match(_cell_payload(&n.*.*.ty), .Some(p) => _payload_part(w, n, &p), .None => .Ok(Option(_PartNode).None))
+        )
       )
     )
   )
@@ -1742,5 +2198,5 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
   });
   .Ok(TypePart(ty : Rc.clone(found.node.*.ty), positions : own, holders : holders))
 });
-export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypePart, OriginParamsFn, TypeWalk);
-export(type_walk_new, type_view, positions, static_positions, relate, part, shape_error_text);
+export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, TypeView, TypePart, OriginParamsFn, TypeWalk);
+export(type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, positions, static_positions, result_unions, relate, part, shape_error_text);

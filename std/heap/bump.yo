@@ -75,10 +75,10 @@ _carve :: (
     at : usize,
     size : usize,
     align : usize,
-    ensures(match(r, .Some(q) => ((registry.address_of(q) & (align - usize(1))) == usize(0)), .None => true))
+    ensures(match(r, .Some(q) => ((unsafe(registry.address_of(q)) & (align - usize(1))) == usize(0)), .None => true))
   ) -> (r : ?*void)
 )({
-  c := unsafe(unsafe.cast(&at, *_Chunk));
+  c := unsafe.cast(&at, *_Chunk);
   cap := unsafe(c.*.cap);
   top := unsafe(c.*.top);
   pad := ((align - ((at + top) & (align - usize(1)))) & (align - usize(1)));
@@ -104,14 +104,16 @@ _grow :: (fn(backing : Allocator, s : *_State, size : usize, align : usize) -> u
   grown := (prev + (prev / usize(2)));
   want := cond((grown > _FIRST_CHUNK) => grown, true => _FIRST_CHUNK);
   cap := cond((need > want) => need, true => want);
-  match(
-    backing.vtable.*.alloc(backing.ctx, cap, _CHUNK_ALIGN),
-    .Some(m) => {
-      unsafe((*_Chunk)(m).* = _Chunk(next : head, cap : cap, top : _HDR));
-      unsafe(s.*.head = registry.address_of(m));
-      unsafe(s.*.total = (unsafe(s.*.total) + cap));
-    },
-    .None => panic(&"Arena: out of memory")
+  unsafe(
+    match(
+      backing.vtable.*.alloc(backing.ctx, cap, _CHUNK_ALIGN),
+      .Some(m) => {
+        unsafe((*_Chunk)(m).* = _Chunk(next : head, cap : cap, top : _HDR));
+        unsafe(s.*.head = registry.address_of(m));
+        unsafe(s.*.total = (unsafe(s.*.total) + cap));
+      },
+      .None => panic(&"Arena: out of memory")
+    )
   );
 });
 // `size` bytes aligned to `align` (a power of two) from the newest chunk, or
@@ -122,7 +124,7 @@ _take :: (
     s : *_State,
     size : usize,
     align : usize,
-    ensures((registry.address_of(r) & (align - usize(1))) == usize(0))
+    ensures((unsafe(registry.address_of(r)) & (align - usize(1))) == usize(0))
   ) -> (r : *void)
 )({
   fits := cond((unsafe(s.*.head) == usize(0)) => Option(*void).None, true => _carve(unsafe(s.*.head), size, align));
@@ -130,7 +132,7 @@ _take :: (
     fits,
     .Some(p) => p,
     .None => {
-      _grow(backing, s, size, align);
+      unsafe(_grow(backing, s, size, align));
       // `_grow` sized the new chunk for the block.
       match(_carve(unsafe(s.*.head), size, align), .Some(p) => p, .None => panic(&"Arena: a grown chunk did not fit its block"))
     }
@@ -141,10 +143,10 @@ _take :: (
 _free_chunks :: (fn(backing : Allocator, from : usize) -> unit)({
   mut(at) := from;
   while(at != usize(0), {
-    c := unsafe(unsafe.cast(&at, *_Chunk));
+    c := unsafe.cast(&at, *_Chunk);
     cap := unsafe(c.*.cap);
     at = unsafe(c.*.next);
-    backing.vtable.*.free(backing.ctx, .Some((*void)(c)), cap, _CHUNK_ALIGN);
+    unsafe(backing.vtable.*.free(backing.ctx, .Some((*void)(c)), cap, _CHUNK_ALIGN));
   });
 });
 // Run every recorded destructor, newest first, and forget the records.
@@ -152,10 +154,10 @@ _run_droppers :: (fn(s : *_State) -> unit)({
   mut(at) := unsafe(s.*.droppers);
   unsafe(s.*.droppers = usize(0));
   while(at != usize(0), {
-    d := unsafe(unsafe.cast(&at, *_Dropper));
+    d := unsafe.cast(&at, *_Dropper);
     at = unsafe(d.*.next);
     f := unsafe(d.*.drop);
-    f(unsafe(d.*.value));
+    unsafe(f(unsafe(d.*.value)));
   });
 });
 // The destructor record `alloc_dropping` writes: `f` drops a value of one
@@ -187,17 +189,19 @@ impl(
       v : T,
       where(T <: TrivialDrop),
       ensures(
-        registry.address_of((*void)(addr_of(r.*))) >= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + _HDR),
-        registry.address_of((*void)(addr_of(r.*))) <= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.total))
+        unsafe(registry.address_of((*void)(addr_of(r.*)))) >= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + _HDR),
+        unsafe(registry.address_of((*void)(addr_of(r.*)))) <= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.total))
       )
     ) -> (r : &mut(T, self))
   )({
-    p := (*T)(_take(self._backing, UnsafeCell(_State).raw_get(addr_of(self._s)), size_of(T), align_of(T)));
+    p := (*T)(unsafe(_take(self._backing, UnsafeCell(_State).raw_get(addr_of(self._s)), size_of(T), align_of(T))));
     // SAFETY: `p` is a fresh, aligned block of `size_of(T)` bytes in a chunk
     // that lives until the next `reset` or the drop, which the result's
     // borrow of the arena excludes; no other result points into it.
     unsafe(__yo_ptr_write(p, v));
-    &mut p.*
+    unsafe({
+      return(&mut p.*);
+    })
   }),
   /// `n` copies of `fill` in one run of arena memory, as a slice that
   /// borrows the arena like `alloc`'s result. Panics when `n` elements do
@@ -214,7 +218,7 @@ impl(
   )({
     size := size_of(T);
     cond(((size > usize(0)) && (n > (SIZE_MAX / size))) => panic(&"Arena.alloc_list: n * size_of(T) overflows usize"), true => ());
-    p := (*T)(_take(self._backing, UnsafeCell(_State).raw_get(addr_of(self._s)), size * n, align_of(T)));
+    p := (*T)(unsafe(_take(self._backing, UnsafeCell(_State).raw_get(addr_of(self._s)), size * n, align_of(T))));
     mut(i) := usize(0);
     while(i < n, {
       // SAFETY: slot `i` of the fresh block of `n` slots.
@@ -224,7 +228,9 @@ impl(
     // SAFETY: the `n` slots at `p` are written, and they live as `alloc`'s
     // result does.
     view := unsafe(__yo_slice_from_raw_parts(p, n));
-    &mut view.*
+    unsafe({
+      return(&mut view.*);
+    })
   }),
   /// Move `v` into the arena and record its destructor, which `reset` and
   /// the drop run, newest first, before they free the chunks. For a value
@@ -239,21 +245,23 @@ impl(
       v : T,
       where(T <: Escapable),
       ensures(
-        registry.address_of((*void)(addr_of(r.*))) >= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + _HDR),
-        registry.address_of((*void)(addr_of(r.*))) <= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.total))
+        unsafe(registry.address_of((*void)(addr_of(r.*)))) >= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + _HDR),
+        unsafe(registry.address_of((*void)(addr_of(r.*)))) <= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.total))
       )
     ) -> (r : &mut(T, self))
   )({
-    s := UnsafeCell(_State).raw_get(addr_of(self._s));
-    d := (*_Dropper)(_take(self._backing, s, size_of(_Dropper), align_of(_Dropper)));
-    p := (*T)(_take(self._backing, s, size_of(T), align_of(T)));
+    s := unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)));
+    d := (*_Dropper)(unsafe(_take(self._backing, s, size_of(_Dropper), align_of(_Dropper))));
+    p := (*T)(unsafe(_take(self._backing, s, size_of(T), align_of(T))));
     dropper :: _DropFn(f : ((q : *void) -> unsafe(drop_in_place((*T)(q)))));
     // SAFETY: as `alloc`; `d` is a fresh record block in the same arena,
     // and the record is the only pointer to `p` the arena keeps.
     unsafe(__yo_ptr_write(p, v));
     unsafe(d.* = _Dropper(next : unsafe(s.*.droppers), value : (*void)(p), drop : dropper.f));
     unsafe(s.*.droppers = registry.address_of((*void)(d)));
-    &mut p.*
+    unsafe({
+      return(&mut p.*);
+    })
   }),
   // The state, read through the cell. A projection: its `&Self` receiver is
   // passed by pointer by every compiler (the v0.2.90 seed included, which
@@ -261,8 +269,10 @@ impl(
   // `addr_of(self._s)` is the caller's place. Private: an `alloc` while the
   // result is live would change what it reads; `capacity` reads it at once.
   _state : (fn(self : &Self, ensures((r.total == usize(0)) || (r.head != usize(0)))) -> (r : &(_State, self)))({
-    p := UnsafeCell(_State).raw_get(addr_of(self._s));
-    &p.*
+    p := unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)));
+    unsafe({
+      return(&p.*);
+    })
   }),
   /// The bytes of every chunk the arena holds, headers included: 0 before
   /// the first value.
@@ -283,9 +293,9 @@ impl(
     ) -> unit
   )({
     s := self._s.get_mut();
-    _run_droppers(addr_of(s.*));
+    unsafe(_run_droppers(addr_of(s.*)));
     if(s.head != usize(0), {
-      h := unsafe(unsafe.cast(&s.head, *_Chunk));
+      h := unsafe.cast(&s.head, *_Chunk);
       cond(
         // One chunk: rewind it.
         (unsafe(h.*.next) == usize(0)) => {
@@ -299,14 +309,16 @@ impl(
           _free_chunks(self._backing, s.head);
           s.head = usize(0);
           s.total = usize(0);
-          match(
-            self._backing.vtable.*.alloc(self._backing.ctx, total, _CHUNK_ALIGN),
-            .Some(m) => {
-              unsafe((*_Chunk)(m).* = _Chunk(next : usize(0), cap : total, top : _HDR));
-              s.head = registry.address_of(m);
-              s.total = total;
-            },
-            .None => ()
+          unsafe(
+            match(
+              self._backing.vtable.*.alloc(self._backing.ctx, total, _CHUNK_ALIGN),
+              .Some(m) => {
+                unsafe((*_Chunk)(m).* = _Chunk(next : usize(0), cap : total, top : _HDR));
+                s.head = registry.address_of(m);
+                s.total = total;
+              },
+              .None => ()
+            )
           );
         }
       );
@@ -317,7 +329,7 @@ impl(
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
       s := self._s.get_mut();
-      _run_droppers(addr_of(s.*));
+      unsafe(_run_droppers(addr_of(s.*)));
       _free_chunks(self._backing, s.head);
       s.head = usize(0);
       s.total = usize(0);

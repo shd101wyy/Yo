@@ -58,7 +58,7 @@ thread of the process. In a file without the pragma:
   a walk over the evaluated closure body and its statically resolved callees (memoized by
   function id and body; a verdict taken under a recursive call to a function still being walked
   is held until that walk finishes, `issues/fixed/d1-reach-memo-caches-a-verdict-taken-inside-a-call-cycle.md`);
-  a body defined in a pragma'd file is the audited base for the globals it names, not for the
+  a body defined in std is the audited base for the globals it names, not for the
   calls it makes: its atoms are not judged, but its callees are walked like any other body's,
   because a generic std body calls the user's trait impls on the user's behalf (`xs.contains(&k)`
   runs `K`'s `Eq`, `println(&a)` its `Display`; a std body with no evaluated body to walk, a
@@ -75,7 +75,11 @@ thread of the process. In a file without the pragma:
   evaluated for the instantiation (a generic one, specialized by codegen) is not walked: std's
   destructors free storage and run their elements' drops, which the type-argument step
   accounts for; a user generic `Drop` impl has the same unevaluated body and cannot be judged, so
-  a value of such a type may not die on another thread
+  a value of such a type may die on another thread only when its author wrote the type's own
+  `Send` claim, `unsafe(impl(generic(T : Type), where(T <: Send), X(T), Send()))` (decided
+  2026-12-23): the claim answers for that one `drop` body and for nothing the walk can see, not a
+  type argument's `Drop`, a field's, or a `drop` that is not generic. A type that is `Send` by
+  structure alone, or that only holds a claimed one, claims nothing
   (`issues/fixed/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`).
   A `cond` arm's condition and a `match` arm's guard are walked as well as the arm's body
   (`issues/fixed/2026-12-01-the-d1-thread-reach-walk-skips-cond-conditions-and-match-guards.md`). `check`,

@@ -127,6 +127,7 @@ pragma(Pragma.AllowUnsafe);
   register_closure_fid_source,
   mark_fn_unemittable
 } :: import("../../function-value.yo");
+{ note_opaque_result } :: import("../../lowering-records.yo");
 {
   enrich_captured_variables,
   propagate_captures_to_enclosing,
@@ -142,7 +143,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { generic_bounds_check_on, gbc_push_frame, gbc_pop_frame_if_on } :: import("../utils.yo");
 { evaluate_begin_expression, audit_judge_arm_copies } :: import("../exprs/begin.yo");
-{ create_function_body_evaluation_context, hard_swallow_diagnostic, hard_swallow_diagnostic_in_generic_trial, forcing_depths, truncate_forcing_depths, publish_pending_member_phase_a, closure_literal_is_borrowed, in_ghost_context } :: import("../context.yo");
+{ create_function_body_evaluation_context, hard_swallow_diagnostic, hard_swallow_diagnostic_in_generic_trial, forcing_depths, truncate_forcing_depths, publish_pending_member_phase_a, closure_literal_is_borrowed, in_ghost_context, in_suspendable_body } :: import("../context.yo");
 {
   inherited_contract_of,
   inherited_contract_clauses,
@@ -155,7 +156,7 @@ pragma(Pragma.AllowUnsafe);
   register_contract_clauses,
   register_contract_of_fn
 } :: import("../builtins/contracts.yo");
-{ in_suspendable_body, splice_yields_checks, yields_body_ends_in_gen, coro_body_call } :: import("../builtins/gen.yo");
+{ splice_yields_checks, yields_body_ends_in_gen, coro_body_call } :: import("../builtins/gen.yo");
 { get_all_some_types, is_static_view_slot, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
 { attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
 { CaptureBorrow, collect_type_borrows, register_capture_borrows, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
@@ -2224,7 +2225,8 @@ evaluate_anonymous_function_implementation :: (
         // literal binds at run time: none is decided by its instance.
         &ArrayList(bool).new(),
         &inherited_ensures_spliced,
-        &Option(String).Some(func_id.clone())
+        &Option(String).Some(func_id.clone()),
+        Option(String).None
       )
     },
     .None => proj_body_raw
@@ -2702,6 +2704,7 @@ evaluate_anonymous_function_implementation :: (
             // the result it binds is the place's type `T`.
             nrs_body_ty := if(fn_result_is_ref(&function_type), match(&nrs_info.ty(), Rc(.Pointer(nrs_pp)) => Rc.clone(nrs_pp), _ => Rc.clone(nrs_info.ty())), Rc.clone(nrs_info.ty()));
             nrs_ret_ty := match(&function_type, Rc(.Func({ result : nrs_r })) => t_slot_pointee(&nrs_r.*), _ => t_unit());
+            note_opaque_result(ast_expr_id(&body_for_def_eval), &nrs_ret_ty, &nrs_body_ty);
             nrs_ret_nested := (!is_some_type(&nrs_ret_ty) && (get_all_some_types(&nrs_ret_ty).len() > usize(0)));
             // BARE-SomeT declared return (`-> B`, map's output forall): the
             // env-channel binding must handle it here or `B` never binds

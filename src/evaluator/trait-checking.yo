@@ -18,7 +18,7 @@ pragma(Pragma.AllowUnsafe);
 { HashMap } :: import("std/collections/hash-map");
 { AnyError } :: import("std/error");
 { panic } :: import("std/assert");
-{ TypeValue, TypeValueNode, FuncMeta, t_refine_inner, no_types, no_labels, SharedList, shared_list, slot_pointee_at, slot_pointees, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, fn_param_slots } :: import("../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, t_refine_inner, no_types, no_labels, SharedList, shared_list, slot_pointee_at, slot_pointees, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, fn_param_slots, TYPE_WALK_MAX_DEPTH } :: import("../types/definitions.yo");
 {
   is_function_type,
   is_some_type,
@@ -34,7 +34,7 @@ pragma(Pragma.AllowUnsafe);
   cell_handle_view,
   is_weak_handle_type
 } :: import("../types/guards.yo");
-{ enum_instance_node_id, nominal_instance_node_id, type_key, TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled } :: import("../types/type-key.yo");
+{ enum_instance_node_id, nominal_instance_node_id, type_key, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../types/type-key.yo");
 {
   is_fn_trait_type,
   is_future_trait_type,
@@ -42,9 +42,9 @@ pragma(Pragma.AllowUnsafe);
   is_type_hierarchy_type
 } :: import("../types/guards.yo");
 { are_types_compatible, set_compat_type_implements_trait_fn } :: import("../types/compatibility.yo");
-{ resolve_enum_shell, resolve_struct_shell, type_binding_name, t_future_trait_simple } :: import("../types/creators.yo");
+{ resolve_enum_shell, resolve_struct_shell, type_binding_name, t_future_trait_simple, t_unit } :: import("../types/creators.yo");
 { is_box_future_type, box_future_output } :: import("../types/guards.yo");
-{ BK_FUTURE } :: import("../expr.yo");
+{ BK_FUTURE, BK_TUPLE, BK_ARRAY_VAL, ast_expr_id, ast_rewritten_node } :: import("../expr.yo");
 {
   get_trait_type_from_env,
   get_value_of_some_type_from_env
@@ -78,14 +78,17 @@ pragma(Pragma.AllowUnsafe);
   type_is_sized,
   dyn_type_lists_clone,
   fn_param_origins_narrower,
-  fn_trait_call_func_type
+  fn_trait_call_func_type,
+  type_identity_slot,
+  type_identity_slot_holds,
 } :: import("../types/utils.yo");
 { type_to_string, type_key_epoch } :: import("../types/string.yo");
 { force_pending_impls_for_type_name, force_pending_copy_kind_impls_of, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
 { Environment, get_where_clause_constraints_for_some_type, new_environment, get_variables_from_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
-{ lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
+{ expr_info_table_get, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
+{ result_chain_leaves_into, type_argument_is_invariant, _unlabeled_value } :: import("./utils.yo");
 { format_error_message_with_help, with_code } :: import("../error.yo");
 { AstExpr, ast_expr_is_fn_call_of, ast_expr_strip_borrow_marker } :: import("../expr.yo");
 { raise_flow_violation } :: import("../types/flowability.yo");
@@ -3298,19 +3301,166 @@ function_value_origin_mismatch :: (fn(expected : &TypeValue, given : &TypeValue)
     .None => Option(String).None
   )
 });
-/// Raises `function_value_origin_mismatch` as E0923 at `at`, for a function
-/// value `value` filling a slot of type `slot`: a call argument, a struct
-/// field in a constructor, a field write `h.g = f`, a variable write. `what`
-/// names the slot (`Argument for parameter "f"`). A closure LITERAL adopts
-/// the slot's signature, so its own type says nothing here; its body is
-/// judged instead (`_closure_result_origin_check`).
-raise_function_value_origin_mismatch :: (fn(slot : &TypeValue, given : &TypeValue, value : &AstExpr, at : &Token, what : &String, ctx : &EvalContext) -> Result(unit, AnyError))({
-  bare := ast_expr_strip_borrow_marker(value);
-  if(ast_expr_is_fn_call_of(&bare, "=>", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(&bare, "->", Option(usize).Some(usize(2))), {
-    return(.Ok(()));
+/// `ty` is a function type or holds one where a value of it holds a function
+/// (`_function_part_mismatch` walks the same parts).
+_type_holds_function :: (fn(ty : &TypeValue, depth : u32, ensures(!r || match(ty, Rc(.Unit) => false, _ => true))) -> (r : bool))(
+  cond(
+    (depth > TYPE_WALK_MAX_DEPTH) => true,
+    _signature_func_of(ty).is_some() => true,
+    true => match(
+      ty,
+      Rc(.Reference(to, _, _)) => recur(&to.*, depth + u32(1)),
+      Rc(.ValueSlot(held)) => recur(&held.*, depth + u32(1)),
+      Rc(.RefineT(held, _)) => recur(&held.*, depth + u32(1)),
+      Rc(.SliceT(element)) => recur(&element.*, depth + u32(1)),
+      Rc(.Array({ element })) => recur(&element.*, depth + u32(1)),
+      Rc(.Tuple({ field_types : parts })) => _any_holds_function(parts, depth),
+      Rc(.Struct({ type_arguments : parts })) => _any_holds_function(parts, depth),
+      Rc(.EnumT({ type_arguments : parts })) => _any_holds_function(parts, depth),
+      _ => false
+    )
+  )
+);
+_any_holds_function :: (fn(parts : &SharedList(TypeValue), depth : u32, ensures(!r || (parts.len() > usize(0)))) -> (r : bool))({
+  (i : usize) = usize(0);
+  while(i < parts.len(), i = (i + usize(1)), {
+    if(match(parts.get(i), .Some(part) => _type_holds_function(&part, depth + u32(1)), .None => false), {
+      return(true);
+    });
   });
+  false
+});
+/// `function_value_origin_mismatch` for a value of type `given` in a slot of
+/// type `expected`, at the slot itself and at every function type inside it: a
+/// tuple's or an array's element, a referent, an argument of a type
+/// constructor (`Option(fn(…))`, `Box(Dyn(Fn(…)))`). Below a `&mut` and at an
+/// invariant argument the slot may be written as well, so its functions must
+/// fit the value's type too.
+_function_part_mismatch :: (fn(expected : &TypeValue, given : &TypeValue, depth : u32, ensures((depth <= TYPE_WALK_MAX_DEPTH) || r.is_none())) -> (r : Option(String)))({
+  if((depth > TYPE_WALK_MAX_DEPTH) || !_type_holds_function(expected, u32(0)), {
+    return(Option(String).None);
+  });
+  if(_signature_func_of(expected).is_some(), {
+    return(function_value_origin_mismatch(expected, given));
+  });
+  (e_parts, g_parts, both_ways) := match(
+    expected,
+    Rc(.ValueSlot(e_held)) => return(recur(&e_held.*, given, depth + u32(1))),
+    Rc(.RefineT(e_held, _)) => return(recur(&e_held.*, given, depth + u32(1))),
+    Rc(.Reference(e_to, e_mut, _)) => match(given, Rc(.Reference(g_to, _, _)) => (_one_part(&e_to.*), _one_part(&g_to.*), e_mut.*), _ => return(Option(String).None)),
+    Rc(.SliceT(e_el)) => match(given, Rc(.SliceT(g_el)) => (_one_part(&e_el.*), _one_part(&g_el.*), false), _ => return(Option(String).None)),
+    Rc(.Array({ element : e_el })) => match(given, Rc(.Array({ element : g_el })) => (_one_part(&e_el.*), _one_part(&g_el.*), false), _ => return(Option(String).None)),
+    Rc(.Tuple({ field_types : e_ts })) => match(given, Rc(.Tuple({ field_types : g_ts })) => (Rc.clone(e_ts), Rc.clone(g_ts), false), _ => return(Option(String).None)),
+    Rc(.Struct({ type_arguments : e_ts })) => match(given, Rc(.Struct({ type_arguments : g_ts })) => (Rc.clone(e_ts), Rc.clone(g_ts), false), _ => return(Option(String).None)),
+    Rc(.EnumT({ type_arguments : e_ts })) => match(given, Rc(.EnumT({ type_arguments : g_ts })) => (Rc.clone(e_ts), Rc.clone(g_ts), false), _ => return(Option(String).None)),
+    _ => return(Option(String).None)
+  );
+  if(e_parts.len() != g_parts.len(), {
+    return(Option(String).None);
+  });
+  (i : usize) = usize(0);
+  while(i < e_parts.len(), i = (i + usize(1)), {
+    match(
+      e_parts.get(i),
+      .Some(e_part) => match(
+        g_parts.get(i),
+        .Some(g_part) => {
+          fits := recur(&e_part, &g_part, depth + u32(1));
+          if(fits.is_some(), {
+            return(fits);
+          });
+          if(both_ways || type_argument_is_invariant(expected, i), {
+            back := recur(&g_part, &e_part, depth + u32(1));
+            if(back.is_some(), {
+              return(back);
+            });
+          });
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  Option(String).None
+});
+_one_part :: (fn(ty : &TypeValue, ensures(r.len() == usize(1))) -> (r : SharedList(TypeValue)))({
+  out := ArrayList(TypeValue).new();
+  out.push(Rc.clone(ty));
+  shared_list(out)
+});
+/// The mismatch of the value `value`, whose type is `given`, in a slot of type
+/// `slot` (`_function_part_mismatch`), looked for where the value is written:
+/// each arm of a branch, a block's tail and each element of a tuple or an array
+/// literal is judged by its own type, which the literal's type, taken from the
+/// slot, no longer shows.
+_function_flow_mismatch :: (fn(slot : &TypeValue, given : &TypeValue, value : &AstExpr, ctx : &EvalContext, ensures(match(slot, Rc(.Unit) => r.is_none(), _ => true))) -> (r : Option(String)))({
+  if(!_type_holds_function(slot, u32(0)), {
+    return(Option(String).None);
+  });
+  bare := ast_rewritten_node(&ast_expr_strip_borrow_marker(value));
+  if(ast_expr_is_fn_call_of(&bare, "=>", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(&bare, "->", Option(usize).Some(usize(2))), {
+    return(Option(String).None);
+  });
+  leaves := ArrayList(AstExpr).new();
+  result_chain_leaves_into(&bare, &mut leaves, true, ctx);
+  if((leaves.len() != usize(1)) || (ast_expr_id(&leaves(usize(0))) != ast_expr_id(&bare)), {
+    (i : usize) = usize(0);
+    while(i < leaves.len(), i = (i + usize(1)), {
+      found := match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&leaves(i))),
+        .Some(info) => recur(slot, &info.ty(), &leaves(i), ctx),
+        // An arm that leaves the branch has no value.
+        .None => Option(String).None
+      );
+      if(found.is_some(), {
+        return(found);
+      });
+    });
+    return(Option(String).None);
+  });
+  // A literal's elements, each against its own part of the slot.
+  args := match(&bare, Rc(.FnCall(_, _, Rc(own), _, _)) => own.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  target := match(slot, Rc(.ValueSlot(held)) => Rc.clone(held), _ => Rc.clone(slot));
+  parts := match(
+    &target,
+    Rc(.Tuple({ field_types : own })) => if(ast_expr_is_fn_call_of(&bare, BK_TUPLE, Option(usize).None), Rc.clone(own), no_types()),
+    Rc(.Array({ element })) => {
+      own := ArrayList(TypeValue).new();
+      (a : usize) = usize(0);
+      while(ast_expr_is_fn_call_of(&bare, BK_ARRAY_VAL, Option(usize).None) && (a < args.len()), a = (a + usize(1)), {
+        own.push(Rc.clone(element));
+      });
+      shared_list(own)
+    },
+    _ => no_types()
+  );
+  if(parts.len() == usize(0), {
+    return(_function_part_mismatch(slot, given, u32(0)));
+  });
+  (i : usize) = usize(0);
+  while((i < args.len()) && (i < parts.len()), i = (i + usize(1)), {
+    element := _unlabeled_value(&args(i));
+    part := match(parts.get(i), .Some(t) => t, .None => t_unit());
+    found := match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&element)),
+      .Some(info) => recur(&part, &info.ty(), &element, ctx),
+      .None => Option(String).None
+    );
+    if(found.is_some(), {
+      return(found);
+    });
+  });
+  Option(String).None
+});
+/// Raises `_function_flow_mismatch` as E0923 at `at`, for a value `value` that
+/// fills a slot of type `slot`: a call argument, a struct field in a
+/// constructor, a field write `h.g = f`, a variable write, a function's
+/// result. `what` names the slot (`Argument for parameter "f"`). A closure
+/// LITERAL adopts the slot's signature, so its own type says nothing here; its
+/// body is judged instead (`_closure_result_origin_check`).
+raise_function_value_origin_mismatch :: (fn(slot : &TypeValue, given : &TypeValue, value : &AstExpr, at : &Token, what : &String, ctx : &EvalContext) -> Result(unit, AnyError))({
   match(
-    function_value_origin_mismatch(slot, given),
+    _function_flow_mismatch(slot, given, value, ctx),
     .Some(fo_msg) => try(
       raise_flow_violation(
         with_code(

@@ -1,0 +1,38 @@
+// expect: accept
+// Positive twin of the closure-call-static-* rows: a `static` argument gives a `static` result, a result spelled
+// over `static` holds no argument, a result with no reference in it holds nothing, and a local's reference may be
+// held while its place lives.
+{ String } :: import("std/string");
+{ System } :: import("std/heap/system");
+{ println } :: import("std/fmt");
+global_allocator :: System;
+show :: (fn(h : &Option(&str)) -> unit)(match(h.*, .Some(r) => println(r), .None => println("none")));
+grab :: (fn(f : &Impl(Fn(x : &str) -> Option(&str)), s : &(str, static)) -> Option(&(str, static)))(f(s));
+main :: (fn() -> unit)({
+  (d : Box(Dyn(Fn(x : &str) -> Option(&str)))) = dyn(Box.new((x : &str) => Option(&str).Some(x)));
+  (named : Impl(Fn(x : &str) -> Option(&(str, static)))) = ((x : &str) => if(x.len() > usize(3), Option(&(str, static)).Some("long"), Option(&(str, static)).None));
+  (len : Box(Dyn(Fn(x : &str) -> usize))) = dyn(Box.new((x : &str) => x.len()));
+  (pair : Box(Dyn(Fn(n : i32, x : &str) -> Tuple(i32, &str)))) = dyn(Box.new((n : i32, x : &str) => (n, x)));
+  (mut(h) : Option(&(str, static))) = .None;
+  (mut(n) : usize) = usize(0);
+  {
+    s := String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    v := s.as_str();
+    h = named(v);
+    n = len(v);
+    o := d(v);
+    show(&o);
+    t := pair(i32(1), v);
+    println(t.1);
+  };
+  match(h, .Some(r) => println(r), .None => println("none"));
+  println(&n);
+  h = d("literal");
+  match(h, .Some(r) => println(r), .None => println("none"));
+  h = grab(&((x : &str) => Option(&str).Some(x)), "returned");
+  match(h, .Some(r) => println(r), .None => println("none"));
+  (mut(t) : Tuple(i32, &(str, static))) = (i32(0), "q");
+  t = pair(i32(2), "pair");
+  println(t.1);
+});
+export(main);

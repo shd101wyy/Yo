@@ -517,7 +517,7 @@ _subst_list_changed :: (fn(s : &mut Substitution, xs : &SharedList(TypeValue), s
         .Some(o.clone())
       },
       .None => cond(
-        __yo_ptr_eq(&new_elem, &elem) => .None,
+        unsafe(__yo_ptr_eq(&new_elem, &elem)) => .None,
         true => {
           o := ArrayList(TypeValue).with_capacity(xs.len());
           j := usize(0);
@@ -567,7 +567,7 @@ _substitute_at :: (fn(s : &mut Substitution, ty : &TypeValue, is_root : bool) ->
     return(_substitute_node(s, ty, is_root));
   });
   (at : usize) = _node_memo_lower_bound(s, ty);
-  if(match(s.node_memo_from.get(at).cloned(), .Some(f) => __yo_ptr_eq(&f, ty), .None => false), {
+  if(match(s.node_memo_from.get(at).cloned(), .Some(f) => unsafe(__yo_ptr_eq(&f, ty)), .None => false), {
     return(match(s.node_memo_to.get(at).cloned(), .Some(t) => t, .None => Rc.clone(ty)));
   });
   out := _substitute_node(s, ty, is_root);
@@ -583,7 +583,7 @@ _node_memo_lower_bound :: (fn(s : &mut Substitution, ty : &TypeValue) -> usize)(
   (hi : usize) = s.node_memo_from.len();
   while(lo < hi, {
     mid := (lo + ((hi - lo) / usize(2)));
-    if(match(s.node_memo_from.get(mid).cloned(), .Some(f) => __yo_ptr_lt(&f, ty), .None => false), {
+    if(match(s.node_memo_from.get(mid).cloned(), .Some(f) => unsafe(__yo_ptr_lt(&f, ty)), .None => false), {
       lo = (mid + usize(1));
     }, {
       hi = mid;
@@ -657,7 +657,7 @@ _subst_enum_with :: (fn(s : &mut Substitution, ty : &TypeValue) -> TypeValue)(
         while(i < variant_fields.len(), {
           vf := match(variant_fields.get(i), .Some(vf_inner) => vf_inner, .None => no_types());
           new_vf := _subst_list(s, &vf);
-          vf_changed = (vf_changed || !__yo_ptr_eq(&new_vf, &vf));
+          vf_changed = (vf_changed || !unsafe(__yo_ptr_eq(&new_vf, &vf)));
           new_variant_fields.push(new_vf);
           i = (i + usize(1));
         });
@@ -862,7 +862,7 @@ _substitute_node :: (fn(s : &mut Substitution, ty : &TypeValue, is_root : bool) 
         Rc(.Reference(r_inner, r_mut, r_origin)) => {
           r_new := _substitute_at(s, &r_inner.*, false);
           cond(
-            __yo_ptr_eq(&r_new, &r_inner.*) => Rc.clone(ty),
+            unsafe(__yo_ptr_eq(&r_new, &r_inner.*)) => Rc.clone(ty),
             true => Rc.new(TypeValueNode.Reference(r_new, r_mut.*, Rc.clone(r_origin)))
           )
         },
@@ -871,7 +871,7 @@ _substitute_node :: (fn(s : &mut Substitution, ty : &TypeValue, is_root : bool) 
         Rc(.ValueSlot(vs_inner)) => {
           vs_new := _substitute_at(s, &vs_inner.*, false);
           cond(
-            __yo_ptr_eq(&vs_new, &vs_inner.*) => Rc.clone(ty),
+            unsafe(__yo_ptr_eq(&vs_new, &vs_inner.*)) => Rc.clone(ty),
             true => t_value_slot(&vs_new)
           )
         },

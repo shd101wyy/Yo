@@ -14,33 +14,35 @@ MyExpr :: enum(
 derive(MyExpr, Clone);
 eval :: (fn(e : *MyExpr) -> i32)({
   return(
-    match(
-      &e.*,
-      .Lit(v) => v.*,
-      .Add(l, r) => {
-        lv := recur(addr_of(l.*.*));
-        rv := recur(addr_of(r.*.*));
-        lv + rv
-      },
-      .Mul(l, r) => {
-        lv := recur(addr_of(l.*.*));
-        rv := recur(addr_of(r.*.*));
-        lv * rv
-      },
-      .List(items) => {
-        mut(sum) := i32(0);
-        mut(i) := usize(0);
-        while(i < items.len(), i = (i + usize(1)), {
-          match(
-            items.get(i).cloned(),
-            .Some(it) => {
-              sum = (sum + recur(addr_of(it)));
-            },
-            .None => ()
-          );
-        });
-        sum
-      }
+    unsafe(
+      match(
+        &e.*,
+        .Lit(v) => v.*,
+        .Add(l, r) => {
+          lv := recur(addr_of(l.*.*));
+          rv := recur(addr_of(r.*.*));
+          lv + rv
+        },
+        .Mul(l, r) => {
+          lv := recur(addr_of(l.*.*));
+          rv := recur(addr_of(r.*.*));
+          lv * rv
+        },
+        .List(items) => {
+          mut(sum) := i32(0);
+          mut(i) := usize(0);
+          while(i < items.len(), i = (i + usize(1)), {
+            match(
+              items.get(i).cloned(),
+              .Some(it) => {
+                sum = (sum + recur(addr_of(it)));
+              },
+              .None => ()
+            );
+          });
+          sum
+        }
+      )
     )
   );
 });
@@ -49,7 +51,7 @@ test("Recursive enum: construct + match Rc(Self) leaves", {
     Rc.new(MyExpr.Lit(i32(2))),
     Rc.new(MyExpr.Lit(i32(3)))
   );
-  v := eval(addr_of(e));
+  v := unsafe(eval(addr_of(e)));
   assert(v == i32(5), "2 + 3 == 5");
 });
 test("Recursive enum: ArrayList(Self) variant", {
@@ -58,7 +60,7 @@ test("Recursive enum: ArrayList(Self) variant", {
   items.push(MyExpr.Lit(i32(20)));
   items.push(MyExpr.Add(Rc.new(MyExpr.Lit(i32(3))), Rc.new(MyExpr.Lit(i32(4)))));
   e := MyExpr.List(items);
-  v := eval(addr_of(e));
+  v := unsafe(eval(addr_of(e)));
   assert(v == i32(37), "10 + 20 + 7 == 37");
 });
 test("Recursive enum: nested Rc(Self) tree", {
@@ -67,7 +69,7 @@ test("Recursive enum: nested Rc(Self) tree", {
     Rc.new(MyExpr.Add(Rc.new(MyExpr.Lit(i32(1))), Rc.new(MyExpr.Lit(i32(2))))),
     Rc.new(MyExpr.Add(Rc.new(MyExpr.Lit(i32(3))), Rc.new(MyExpr.Lit(i32(4)))))
   );
-  v := eval(addr_of(tree));
+  v := unsafe(eval(addr_of(tree)));
   assert(v == i32(21), "(1+2)*(3+4) == 21");
 });
 build_spine :: (fn(n : i32) -> MyExpr)({
@@ -80,7 +82,7 @@ build_spine :: (fn(n : i32) -> MyExpr)({
 });
 test("Recursive enum: deeply nested drop terminates", {
   spine := build_spine(i32(50));
-  v := eval(addr_of(spine));
+  v := unsafe(eval(addr_of(spine)));
   assert(v == i32(51), "spine of 50 Adds + 1 Lit sums to 51");
 });
 // === derive(Clone) on a recursive type ===

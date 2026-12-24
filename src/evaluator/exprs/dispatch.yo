@@ -227,11 +227,11 @@ import("std/fmt");
 { ast_expr_is_infix_op_fn_call } :: import("../../expr.yo");
 { TokenKind } :: import("../../token.yo");
 { Environment, Variable } :: import("../../env.yo");
-{ EvalContext, is_dot_callee, in_ghost_context, SpecContext } :: import("../context.yo");
+{ EvalContext, is_dot_callee, in_ghost_context, SpecContext, set_module_statement_fn } :: import("../context.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code, note_eval_attempt, note_swallowed_error } :: import("../../error.yo");
 { E_DELETED_SPELLING } :: import("../../diagnostics.yo");
 { TypeValue, t_reference, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, note_reference_read, is_reference_read, chain_ref_leaf_at, is_projection_result_value } :: import("../utils.yo");
+{ projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, note_reference_read, is_reference_read, chain_ref_leaf_at } :: import("../utils.yo");
 { t_unit } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { is_some_type } :: import("../../types/guards.yo");
@@ -245,10 +245,8 @@ import("std/fmt");
 { evaluate_assignment } :: import("./assignment.yo");
 { evaluate_recur } :: import("./recur.yo");
 { evaluate_runtime } :: import("./runtime.yo");
-{ is_pointer_type } :: import("../../types/guards.yo");
-{ is_pointer_value_capable_file } :: import("../memory-safety.yo");
-{ type_to_string } :: import("../../types/string.yo");
-{ is_unknown_val, is_type_value } :: import("../../value.yo");
+{ is_array_type } :: import("../../types/guards.yo");
+{ is_type_value } :: import("../../value.yo");
 _deleted_word :: (fn(e : &AstExpr) -> String)(match(ast_expr_is_old_mode_spelling(e), .Some(w) => w, .None => String.new()));
 /// `e` is a one-argument `mut(…)` / `inout(…)` (and, with `with_imm`,
 /// `imm(…)`): a deleted borrow mode word (decision 42 Generation B).
@@ -290,8 +288,9 @@ _evaluate_anonymous_body :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut 
 { evaluate_float_literal } :: import("../values/float.yo");
 { evaluate_module_value } :: import("../values/impl.yo");
 { register_pending_definition_forcer } :: import("../values/anonymous-module.yo");
+{ yir_module_statement } :: import("../yir-build/build.yo");
 { register_function_value_marker, evaluate_yo_capture_field } :: import("../utils/closure.yo");
-{ evaluate_integer_literal } :: import("../values/integer.yo");
+{ evaluate_integer_literal, adopt_comptime_slot_type } :: import("../values/integer.yo");
 { evaluate_string_literal } :: import("../values/string.yo");
 { evaluate_tuple_value } :: import("../values/tuple.yo");
 { evaluate_anonymous_struct_value } :: import("../values/anonymous-struct.yo");
@@ -475,7 +474,7 @@ is_comptime_numeric_fn_call :: (fn(e : &AstExpr) -> bool)(
 _monotonic_ns :: (fn() -> i64)({
   out_s := i64(0);
   out_ns := i64(0);
-  clock_gettime(CLOCK_MONOTONIC, addr_of(out_s), addr_of(out_ns));
+  unsafe(clock_gettime(CLOCK_MONOTONIC, addr_of(out_s), addr_of(out_ns)));
   (out_s * i64(1000000000)) + out_ns
 });
 /// Arm the cooperative deadline `budget_ms` from now. `usize(0)` disarms it.
@@ -1411,46 +1410,6 @@ _evaluate_expression_wrapper :: (
 /// Phase 3 verified that the codegen does in fact handle this — the
 /// previous panic was masking real evaluator coverage gaps as crashes
 /// instead of recoverable errors.
-/// Does a value of this type carry a raw pointer at its surface — a pointer,
-/// or an enum with a pointer directly among a variant's fields
-/// (`Option(*(T))`, what a pointer iterator's `next` yields)? Structs are
-/// deliberately NOT inspected: std hands safe code value structs that wrap a
-/// pointer (`JoinHandle`, iterators) and only privileged code can read the
-/// field out — that read is itself a pointer-typed expression and is gated.
-_surfaces_raw_pointer :: (fn(ty : &TypeValue) -> bool)({
-  if(is_pointer_type(ty), {
-    return(true);
-  });
-  match(
-    ty,
-    Rc(.EnumT({ variant_fields : all_fields })) => {
-      (found : bool) = false;
-      (vi : usize) = usize(0);
-      while((vi < all_fields.len()) && !found, {
-        match(
-          all_fields.get(vi),
-          .Some(v_fields) => {
-            (fi : usize) = usize(0);
-            while((fi < v_fields.len()) && !found, {
-              match(
-                v_fields.get(fi),
-                .Some(ft) => if(is_pointer_type(&ft), {
-                  found = true;
-                }),
-                .None => ()
-              );
-              fi = (fi + usize(1));
-            });
-          },
-          .None => ()
-        );
-        vi = (vi + usize(1));
-      });
-      found
-    },
-    _ => false
-  )
-});
 /// The argument `e` is lent to a slot over a reference `A`
 /// (`is_reference_slot_lend`) and names a place that already has type `A`
 /// (`place_ty`): `&xs.index(i)` over an `ArrayList(&Foo)` at a `&(&Foo)` slot
@@ -1533,7 +1492,15 @@ _evaluate_expression_raw_wrapper :: (
   // `mark_node_preevaluated`). Re-evaluating it here doubled the work of
   // every level of a call chain below.
   if(node_is_preevaluated(ast_expr_id(expr)) && expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr)).is_some(), {
-    return(.Ok(ast_transparent_node(expr)));
+    evaluated := ast_transparent_node(expr);
+    // It was evaluated with no slot: an array constant takes this one's type.
+    // A number does not: the next candidate of the call may take another.
+    match(
+      &ctx.expected_type,
+      .Some(pre_et) => if(is_array_type(&pre_et.ty), try(adopt_comptime_slot_type(&evaluated, &pre_et.ty, ctx))),
+      .None => ()
+    );
+    return(.Ok(evaluated));
   });
   record_node_eval(ast_expr_id(expr), ast_expr_token(expr));
   // A mark left by an earlier evaluation of this node (another specialization
@@ -1542,40 +1509,11 @@ _evaluate_expression_raw_wrapper :: (
   result := try(_evaluate_expression(expr, env, ctx));
   _bridge_expr_info(expr, &result, ctx);
   _projection_result_as_reference(expr, &result, ctx);
-  // Memory-safety gate (plans/archive/INOUT_LOCAL_BINDINGS_AUDIT.md Phase D): a raw
-  // pointer VALUE — not only its dereference — exists only in unsafe-capable
-  // code. Safe code that could hold `it.next()`'s `Option(*(T))` could pass
-  // or store a pointer into a collection's buffer past the point the buffer
-  // is reallocated; the borrowed `for` (whose expansion carries the prelude's
-  // privilege) is the one way safe code borrows an element.
-  if(!ctx.unsafe_context, {
-    match(
-      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&result)),
-      .Some(ri) => {
-        is_runtime := match(ri.value(), .Some(v) => is_unknown_val(&v), .None => true);
-        if(is_runtime && _surfaces_raw_pointer(&ri.ty()) && !is_projection_result_value(&result, ctx), {
-          tok := ast_expr_token(&result);
-          if(!is_pointer_value_capable_file(Option(String).Some(tok.*.module_path.*.clone()), ctx.std_path.clone()), {
-            return(
-              .Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      &tok,
-                      `Raw pointer values are not available in safe code: '${ast_expr_to_string(&result)}' has type '${type_to_string(&ri.ty())}'.
-
-To borrow the elements of a collection, iterate it with 'for(&coll, x => ...)' (read-only) or 'for(&mut coll, x => ...)' (in place). If this file genuinely needs raw pointers, declare 'pragma(Pragma.AllowUnsafe);'.`
-                    )
-                  )
-                )
-              )
-            );
-          });
-        });
-      },
-      .None => ()
-    );
-  });
+  match(
+    &ctx.expected_type,
+    .Some(slot_et) => try(adopt_comptime_slot_type(&result, &slot_et.ty, ctx)),
+    .None => ()
+  );
   .Ok(result)
 });
 /// Register the expression evaluator. Call once during evaluator initialization.
@@ -1585,6 +1523,7 @@ register_evaluate_expression :: (fn() -> unit)({
   register_rerun_pending_def_evals();
   register_promote_index_places();
   register_pending_definition_forcer();
+  set_module_statement_fn(yir_module_statement);
   register_function_value_marker();
   ()
 });

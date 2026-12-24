@@ -105,7 +105,7 @@ impl(
     Self(_slot : Box.new(UnsafeCell(_RefCellSlot(T)).new(_RefCellSlot(T)(_borrow : isize(0), _value : value))))
   ),
   /// The slot's place, inside the cell's `UnsafeCell`.
-  _slot_ptr : (fn(self : &Self, ensures(r == UnsafeCell(_RefCellSlot(T)).raw_get(addr_of(self._slot.*)))) -> (r : *_RefCellSlot(T)))(UnsafeCell(_RefCellSlot(T)).raw_get(addr_of(self._slot.*))),
+  _slot_ptr : (fn(self : &Self, ensures(r == unsafe(UnsafeCell(_RefCellSlot(T)).raw_get(addr_of(self._slot.*))))) -> (r : *_RefCellSlot(T)))(unsafe(UnsafeCell(_RefCellSlot(T)).raw_get(addr_of(self._slot.*)))),
   /// Run `body` with the value lent read-only, and return its result —
   /// Rust's `borrow()` with the guard's scope. Panics if a `with_mut` body
   /// of this cell is running.
@@ -117,7 +117,7 @@ impl(
       __yo_panic("RefCell.with: the value is mutably borrowed (a with_mut or replace_with body is running)");
     });
     unsafe(consume(slot.*._borrow = (slot.*._borrow + isize(1))));
-    _release := _RefCellRelease(_mark : addr_of(slot.*._borrow), _taken : isize(1));
+    _release := _RefCellRelease(_mark : unsafe(addr_of(slot.*._borrow)), _taken : isize(1));
     unsafe(body(&slot.*._value))
   }),
   /// Run `body` with the value lent exclusively, and return its result —
@@ -138,7 +138,7 @@ impl(
       __yo_panic("RefCell.with_mut: the value is already borrowed (a with, with_mut or replace_with body is running)");
     });
     unsafe(consume(slot.*._borrow = isize(-1)));
-    _release := _RefCellRelease(_mark : addr_of(slot.*._borrow), _taken : isize(-1));
+    _release := _RefCellRelease(_mark : unsafe(addr_of(slot.*._borrow)), _taken : isize(-1));
     unsafe(body(&mut slot.*._value))
   }),
   /// Store `value` and return the value it replaces — Rust's `replace`.
@@ -150,7 +150,7 @@ impl(
     if(unsafe(slot.*._borrow) != isize(0), {
       __yo_panic("RefCell.replace: the value is already borrowed (a with, with_mut or replace_with body is running)");
     });
-    Self._swap(slot, value, isize(0))
+    unsafe(Self._swap(slot, value, isize(0)))
   }),
   /// Store `f(v)`, computed from the current value `v`, and return the value
   /// it replaces — Rust's `replace_with`. `f` reads the value as `v : &T`,
@@ -182,10 +182,10 @@ impl(
       __yo_panic("RefCell.replace_with: the value is already borrowed (a with, with_mut or replace_with body is running)");
     });
     unsafe(consume(slot.*._borrow = isize(-1)));
-    _release := _RefCellRelease(_mark : addr_of(slot.*._borrow), _taken : isize(-1));
+    _release := _RefCellRelease(_mark : unsafe(addr_of(slot.*._borrow)), _taken : isize(-1));
     new_value := unsafe(f(&slot.*._value));
     // The swap keeps the `-1` mark, which `_release` clears on return.
-    Self._swap(slot, new_value, isize(-1))
+    unsafe(Self._swap(slot, new_value, isize(-1)))
   }),
   /// The value, out of the consumed cell — Rust's `into_inner`. No mark is
   /// checked: a running `with` or `with_mut` body holds the cell borrowed,
@@ -208,8 +208,8 @@ impl(
     // in, so nothing is copied and nothing is dropped twice (a move-only `T`
     // works). The whole slot moves, never `_value` through `addr_of`: a
     // `unit` value has no C storage to point at (`HashMap.try_insert`).
-    old_ := __yo_ptr_read(slot);
-    __yo_ptr_write(slot, _RefCellSlot(T)(_borrow : mark, _value : value));
+    old_ := unsafe(__yo_ptr_read(slot));
+    unsafe(__yo_ptr_write(slot, _RefCellSlot(T)(_borrow : mark, _value : value)));
     match(old_, { _borrow : _, _value : old_value } => old_value)
   })
 );
@@ -226,7 +226,7 @@ impl(
     if(unsafe(slot.*._borrow) != isize(0), {
       __yo_panic("RefCell.take: the value is already borrowed (a with, with_mut or replace_with body is running)");
     });
-    Self._swap(slot, (T <: Default).default(), isize(0))
+    unsafe(Self._swap(slot, (T <: Default).default(), isize(0)))
   })
 );
 /// A new cell holding a clone of the value (read as `with` reads it, so it
@@ -248,7 +248,7 @@ impl(
         __yo_panic("RefCell.with: the value is mutably borrowed (a with_mut or replace_with body is running)");
       });
       unsafe(consume(slot.*._borrow = (slot.*._borrow + isize(1))));
-      _release := _RefCellRelease(_mark : addr_of(slot.*._borrow), _taken : isize(1));
+      _release := _RefCellRelease(_mark : unsafe(addr_of(slot.*._borrow)), _taken : isize(1));
       Self(
         _slot : Box.new(
           UnsafeCell(_RefCellSlot(T)).new(_RefCellSlot(T)(_borrow : isize(0), _value : unsafe(slot.*._value.clone())))

@@ -63,6 +63,7 @@ _(env : warm_dbg_env) :: import("std/env");
   abs_under,
   LOCK_FILENAME
 } :: import("./manifest.yo");
+{ UNSAFE_BASELINE_FILENAME, count_unsafe_functions, parse_unsafe_baseline } :: import("./unsafe-report.yo");
 { ResolveMode, ResolveOptions, resolve_and_fetch } :: import("./resolver.yo");
 { resolve_all_system_libraries } :: import("./pkg-config.yo");
 { parse_target, host_target, is_target_windows, is_target_macos, is_target_wasm, _find_available_compiler } :: import("./target.yo");
@@ -1720,6 +1721,68 @@ _read_depfile :: (fn(path : &String, io : Io) -> Impl(Future(ArrayList(String)))
     out
   })
 });
+/// RV-1's unsafe count (VERDICTS-112). After a compile, each module the
+/// depfile lists that belongs to this package (the nearest `yo.toml` above it
+/// is the project's) or to std is held to its line in that package's
+/// `unsafe-baseline.tsv`: the project's beside `yo.toml`, std's at the std
+/// root. A module the file does not list has 0. A dependency's modules are
+/// held by that package's own build. Returns the failure text, empty when
+/// every module is within its line.
+_unsafe_baseline_failure :: (
+  fn(
+    listed : &ArrayList(String),
+    project_dir : &String,
+    // No module, no failure.
+    ensures((listed.len() > usize(0)) || (r.len() == usize(0)))
+  ) -> (r : String)
+)({
+  cwd := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+  std_dir := resolve_std_path().replace(String.from("file://"), "");
+  std_root := if(std_dir.len() > usize(0), abs_under(&cwd, &std_dir), String.new());
+  project_root := abs_under(&cwd, project_dir);
+  baselines := HashMap(String, HashMap(String, usize)).new();
+  failures := ArrayList(String).new();
+  for(listed, line => {
+    p := _split_dep_entry(line).path.clone();
+    if(p.ends_with(".yo"), {
+      in_std := ((std_root.len() > usize(0)) && p.starts_with(`${std_root}/`));
+      dir := match(Path.new(p.as_str()).parent(), .Some(d) => d.to_string(), .None => String.new());
+      manifest_dir := match(
+        find_manifest(&dir),
+        .Some(m) => match(Path.new(m.as_str()).parent(), .Some(d) => d.normalize().to_string(), .None => String.new()),
+        .None => String.new()
+      );
+      root := cond(
+        in_std => std_root.clone(),
+        (manifest_dir == project_root) => project_root.clone(),
+        true => String.new()
+      );
+      if((root.len() > usize(0)) && p.starts_with(`${root}/`), {
+        rel := p.substring(root.len() + usize(1), p.len());
+        if(!baselines.contains_key(&root), {
+          text := match(read_file_sync(&`${root}/${UNSAFE_BASELINE_FILENAME}`), .Ok(b) => String.from_bytes(b), .Err(_) => String.new());
+          baselines.insert(root.clone(), parse_unsafe_baseline(&text));
+        });
+        allowed := match(baselines.get(&root), .Some(m) => m.get(&rel).copied().unwrap_or(usize(0)), .None => usize(0));
+        src := match(read_file_sync(&p), .Ok(b) => String.from_bytes(b), .Err(_) => String.new());
+        n := count_unsafe_functions(&p, &src);
+        if(n > allowed, {
+          failures.push(`  ${rel}: ${n} unsafe function(s), ${root}/${UNSAFE_BASELINE_FILENAME} allows ${allowed}`);
+        });
+      });
+    });
+  });
+  if(failures.is_empty(), {
+    return(String.new());
+  });
+  out := `error: the unsafe functions of ${failures.len()} module(s) rose above the unsafe baseline (RV-1, VERDICTS-112):\n`;
+  for(&failures, f => {
+    out.push_str(f.as_str());
+    out.push_str("\n");
+  });
+  out.push_str("help: review each new unsafe(...), then raise the module's line in the package's unsafe-baseline.tsv; `yo unsafe-report <package dir> --write-baseline` rewrites the file");
+  out
+});
 /// Read the recorded stamp next to an output, `.None` when absent.
 _read_stamp :: (fn(path : &String, io : Io) -> Impl(Future(Option(String))))({
   owned_path := path.clone();
@@ -2281,6 +2344,18 @@ compile_artifact :: (
       });
     });
     _collect_contracts_notice(&contracts_notice_path);
+    // RV-1 (VERDICTS-112): a compile whose package or std modules hold more
+    // unsafe functions than the unsafe baseline allows fails, and records no
+    // stamp, so the next build compiles and checks again.
+    (rv1_failure : String) = String.new();
+    if(compile_ok, {
+      rv1_listed := e.await(_read_depfile(depfile_path.clone(), e));
+      rv1_failure = _unsafe_baseline_failure(&rv1_listed, &ctx.*.project_dir);
+      if(rv1_failure.len() > usize(0), {
+        eprintln(&rv1_failure);
+        compile_ok = false;
+      });
+    });
     // §4.9: record from the depfile the child just wrote, rather than the
     // stamp computed before it ran.
     //
@@ -2328,6 +2403,7 @@ compile_artifact :: (
     });
     cond(
       compile_ok => .Ok(Result(unit, String).Ok(())),
+      (rv1_failure.len() > usize(0)) => .Ok(Result(unit, String).Err(String.from("Unsafe baseline exceeded (RV-1)"))),
       true => .Ok(Result(unit, String).Err(`Compilation failed (exit ${fail_code.to_string()})`))
     )
   })

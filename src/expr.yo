@@ -52,6 +52,41 @@ note_borrowed_match_site :: (fn(tok : &Token, kind : u8) -> unit)({
   ()
 });
 export(borrowed_match_scrutinee_kind, note_borrowed_match_site);
+/// The `unsafe(...)` wraps the desugar peels (VERDICTS-112), by the token
+/// position of what they wrap:
+///
+/// - around a borrow's value (`y := unsafe(&p.*)`, `(y : &T) = unsafe(&p.*)`,
+///   `y = unsafe(&p.*)`), by the lent place: every consumer of
+///   `__yo_imm(y) := place` reads its right side as the place;
+/// - around an `impl` that claims `Send` or `Sync`
+///   (`unsafe(impl(T, Send()))`), by the `impl`: it is a statement of its
+///   module like any other `impl`, registered in whatever order it is written.
+///
+/// The region is lexical (read from the module's text), so the raw operation
+/// is still admitted; the evaluator judges the peeled wrap (E1002) and `yo
+/// unsafe-report` counts it through this table. A cloned node keeps its
+/// position.
+(g_peeled_unsafe_wraps : RefCell(HashMap(String, Token))) = RefCell(HashMap(String, Token)).new(HashMap(String, Token).new());
+/// The `unsafe` word of the wrap peeled from around `inner`: a lent place or
+/// an `impl`.
+peeled_unsafe_wrap_of :: (
+  fn(
+    inner : &AstExpr,
+    // The wrap is written in the module of what it wraps.
+    ensures(match(&r, .Some(head) => (head.*.*.module_path == ast_expr_token(inner).*.module_path), .None => true))
+  ) -> (r : Option(Token))
+)({
+  key := _borrowed_match_site_key(&ast_expr_token(inner));
+  g_peeled_unsafe_wraps.with({ key }(m) => m.get(&key).cloned())
+});
+export(peeled_unsafe_wrap_of);
+/// Record the wrap `wrap` (an `unsafe(...)` call) as peeled from around
+/// `inner`.
+_note_peeled_unsafe_wrap :: (fn(wrap : &AstExpr, inner : &AstExpr) -> unit)({
+  key := _borrowed_match_site_key(&ast_expr_token(inner));
+  head := match(wrap, Rc(.FnCall(_, Rc(.Atom(_, ht)), _, _, _)) => Rc.clone(ht.*), _ => ast_expr_token(wrap));
+  _old := g_peeled_unsafe_wraps.with_mut({ key, head }(m) => m.insert(key, head));
+});
 /// The bindings declared mutable with `mut(name)` (decision 47 step 2,
 /// plans/reference/VALUES_AND_OWNERSHIP.md): locals, pattern and destructuring bindings,
 /// `mut(x) ::`, `comptime(mut(x)) :=` and the module-level `static mut`
@@ -512,8 +547,8 @@ BK_EXTERN :: "extern"; // `extern` declaration form
 BK_C_INCLUDE :: "c_include"; // `c_include` form
 BK_IMPLEMENTS :: "<:"; // the bound operator: `T <: Trait`, read "T implements Trait"
 BK_WHERE :: "where"; // `where(T <: Trait)` clause
-/// `duck(T, ...)` signature clause: the named type binders of the signature
-/// are checked at each instantiation (plans/backlog/GENERIC_CONTRACT_MODEL.md).
+/// `duck(T)` signature clause: the named type binder of the signature
+/// is checked at each instantiation (plans/backlog/GENERIC_CONTRACT_MODEL.md).
 BK_DUCK :: "duck";
 BK_FN :: "fn";
 BK_UNSAFE_FN :: "unsafe_fn";
@@ -1195,7 +1230,14 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
         true => {
           // General function call
           func_str0 := recur(&func_box.*);
+          // `a.b` prints as `(a.b)`; as a callee it is written bare, `a.b(x)`.
+          callee_is_member := match(
+            func_box,
+            Rc(.FnCall(_, Rc(.Atom(_, dtok)), Rc(dargs), d_infix, _)) => (d_infix.* && (dtok.*.*.kind == TokenKind.Dot) && (dargs.len() == usize(2))),
+            _ => false
+          );
           func_str := cond(
+            callee_is_member => func_str0.substring(usize(1), func_str0.len() - usize(1)),
             (ast_expr_is_infix_op_fn_call(&func_box.*) || ast_expr_is_atom_and_operator(&func_box.*)) => `(${func_str0})`,
             true => func_str0.clone()
           );
@@ -1706,6 +1748,27 @@ ast_expr_is_capture_list_params :: (fn(lhs : &AstExpr) -> bool)(
   )
 );
 
+/// The capture list `_(…)` of the boundary `e`: of the closure literal `e`,
+/// or of the one that `e`, an `io.async`, `gen` or `coro` call, takes as its
+/// body; `.None` without one. A walk that stops at another body's boundary (another task's, a
+/// generator's, a closure's) still goes through this list: its entries are
+/// evaluated where the literal stands, by the enclosing body
+/// (issues/fixed/2026-12-23-an-await-in-the-capture-list-of-a-nested-io-async-is-not-seen-by-the-await-analysis.md).
+nested_body_capture_list :: (
+  fn(e : &AstExpr, ensures(match(&r, .Some(l) => ast_expr_is_fn_call_of(l, BK_ANON_STRUCT, .None), .None => true))) -> (r : Option(AstExpr))
+)({
+  if(ast_expr_is_fn_call_of(e, "=>", Option(usize).Some(usize(2))), {
+    lhs := match(e, Rc(.FnCall(_, _, Rc(arrow_args), _, _)) => arrow_args(usize(0)).clone(), Rc(.Atom(_, _)) => return(.None));
+    return(
+      if(ast_expr_is_capture_list_params(&lhs), match(&lhs, Rc(.FnCall(_, list, _, _, _)) => .Some(Rc.clone(list.*)), Rc(.Atom(_, _)) => .None), .None)
+    );
+  });
+  match(
+    io_call_args(e).get(usize(0)),
+    .Some(body) => if(ast_expr_is_fn_call_of(body, "=>", Option(usize).Some(usize(2))), recur(body), .None),
+    .None => .None
+  )
+});
 /// The mode wrapper of a LOCAL borrow binding or re-point (decisions 18 and
 /// 25): `__yo_imm(y)` or `__yo_mut(y)`, on the left of `:=` or `=`.
 /// `y := &place` and `y := &mut place` are rewritten to it at parse time
@@ -2117,6 +2180,57 @@ _borrow_sigil_of :: (fn(e : &AstExpr) -> Option(_BorrowSigil))(
     Rc(.Atom(_, _)) => Option(_BorrowSigil).None
   )
 );
+/// `unsafe(impl(...))`: an `impl` that claims a trait the compiler cannot
+/// check (`Send`, `Sync`), Rust's `unsafe impl` (allocation-free).
+_is_unsafe_impl :: (
+  fn(
+    e : &AstExpr,
+    // Only an `unsafe(...)` call is one.
+    ensures(!r || ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))))
+  ) -> (r : bool)
+)(
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => (ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))) && ast_expr_is_fn_call_of(&args(usize(0)), BK_IMPL_LOWER, Option(usize).None)),
+    Rc(.Atom(_, _)) => false
+  )
+);
+/// A borrow's value: a sigil, or a sigil wrapped in `unsafe(...)`, whose wrap
+/// is peeled and recorded (`g_peeled_unsafe_wraps`).
+_value_sigil_of :: (
+  fn(
+    e : &AstExpr,
+    // A name is no borrow.
+    ensures(r.is_none() || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))
+  ) -> (r : Option(_BorrowSigil))
+)(
+  match(
+    _borrow_sigil_of(e),
+    .Some(s) => Option(_BorrowSigil).Some(s),
+    .None => if(
+      ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))),
+      match(
+        _borrow_sigil_of(&_bs_arg(e, usize(0))),
+        .Some(us) => {
+          _note_peeled_unsafe_wrap(e, &us.inner);
+          Option(_BorrowSigil).Some(us)
+        },
+        .None => Option(_BorrowSigil).None
+      ),
+      Option(_BorrowSigil).None
+    )
+  )
+);
+/// `e` is a borrow's value as `_value_sigil_of` reads it (allocation-free).
+_bs_is_value_sigil :: (
+  fn(
+    e : &AstExpr,
+    // A name is no borrow.
+    ensures(!r || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))
+  ) -> (r : bool)
+)(
+  _bs_is_sigil(e) || (ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))) && _bs_is_sigil(&_bs_arg(e, usize(0))))
+);
 /// `__yo_imm(args...)` / `__yo_mut(args...)`, its head synthesized at the sigil `at`.
 _borrow_mode_call :: (fn(is_mut : bool, args : &ArrayList(AstExpr), at : &Token) -> AstExpr)({
   mtok := _synth_desugar_tok(TokenKind.Identifier, cond(is_mut => BK_MUT, true => BK_IMM), at);
@@ -2408,7 +2522,7 @@ _bs_local_borrow_stmt :: (fn(s : &AstExpr, reg : bool) -> Option(AstExpr))(
   match(
     _bs_infix_pair(s, BK_INIT_ASSIGN),
     .Some(ip) => match(
-      _borrow_sigil_of(&ip.rhs),
+      if(_bs_local_borrow_name(&ip.lhs, false).is_some(), _value_sigil_of(&ip.rhs), _borrow_sigil_of(&ip.rhs)),
       .Some(sg) => match(
         _bs_local_borrow_name(&ip.lhs, reg),
         .Some(n) => Option(AstExpr).Some(_bs_with_operands(s, _borrow_mode_call1(sg.is_mut, &n, &sg.tok), &sg.inner)),
@@ -2426,7 +2540,7 @@ _bs_any_local_borrow_stmt :: (fn(stmts : &ArrayList(AstExpr)) -> bool)({
   while(i < stmts.len(), i = (i + usize(1)), {
     hit := match(
       stmts.get(i).cloned(),
-      .Some(a) => (_bs_is_infix_of(&a, BK_INIT_ASSIGN) && _bs_is_sigil(_bs_arg(&a, usize(1))) && _bs_local_borrow_name(_bs_arg(&a, usize(0)), false).is_some()),
+      .Some(a) => (_bs_is_infix_of(&a, BK_INIT_ASSIGN) && _bs_is_value_sigil(_bs_arg(&a, usize(1))) && _bs_local_borrow_name(_bs_arg(&a, usize(0)), false).is_some()),
       .None => false
     );
     if(hit, {
@@ -2466,7 +2580,7 @@ _is_borrow_spelling_target :: (fn(e : &AstExpr) -> bool)(
       },
       ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => _bs_any_local_borrow_stmt(&args.*),
       _bs_is_infix_of(e, BK_ASSIGN) => (
-        _bs_is_sigil(_bs_arg(e, usize(1))) && (_bs_is_name(_bs_arg(e, usize(0))) || (_bs_is_infix_of(_bs_arg(e, usize(0)), BK_COLON) && _bs_is_name(_bs_arg(_bs_arg(e, usize(0)), usize(0))) && (_bs_is_sigil(_bs_arg(_bs_arg(e, usize(0)), usize(1))) || _bs_is_origin_sigil(_bs_arg(_bs_arg(e, usize(0)), usize(1))))))
+        _bs_is_value_sigil(_bs_arg(e, usize(1))) && (_bs_is_name(_bs_arg(e, usize(0))) || (_bs_is_infix_of(_bs_arg(e, usize(0)), BK_COLON) && _bs_is_name(_bs_arg(_bs_arg(e, usize(0)), usize(0))) && (_bs_is_sigil(_bs_arg(_bs_arg(e, usize(0)), usize(1))) || _bs_is_origin_sigil(_bs_arg(_bs_arg(e, usize(0)), usize(1))))))
       ),
       is_for_desugar_target(e) => _bs_is_sigil(_bs_arg(e, usize(0))),
       true => false
@@ -2548,7 +2662,7 @@ _borrow_spelling_rewrite :: (fn(e : &AstExpr) -> Option(AstExpr))({
   match(
     _bs_infix_pair(e, BK_ASSIGN),
     .Some(sp) => {
-      rs := _borrow_sigil_of(&sp.rhs);
+      rs := _value_sigil_of(&sp.rhs);
       if(_bs_is_name(&sp.lhs), {
         return(
           match(
@@ -2925,6 +3039,9 @@ _contains_desugar_target :: (fn(e : &AstExpr) -> bool)(
       if(_is_borrow_spelling_target(e), {
         return(true);
       });
+      if(_is_unsafe_impl(e), {
+        return(true);
+      });
       if(_strip_mut_binders(e, false).is_some(), {
         return(true);
       });
@@ -3020,7 +3137,7 @@ _wrap_glob_destructure :: (fn(decl : &AstExpr) -> AstExpr)({
 // ---------------------------------------------------------------------------
 // `for` (plans/archive/MACRO_AND_ISO_REMOVAL.md Part B, B1)
 // ---------------------------------------------------------------------------
-// Every `for(coll, [invariant(...),] handle)` call is rewritten here into the
+// Every `for(coll, [invariant(...),]... handle)` call is rewritten here into the
 // loop it stands for, node for node: `for` is this rewrite, not a function. The
 // rewrite runs after decision 42's sigil rewrite (`_bs_for_handle`), so the
 // borrowed forms arrive as `for(coll, __yo_mut(x) => body)` / `for(coll,
@@ -3072,15 +3189,16 @@ is_loop_clause :: (
   ast_expr_is_fn_call_of(e, BF_INVARIANT, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_DECREASES, Option(usize).None)
 );
 /// A `while` call's arguments by role:
-/// `while(cond, [step,] [invariant(p, …),] [decreases(m),] body)`.
-WhileParts :: struct(cond : AstExpr, step : Option(AstExpr), invariant : Option(AstExpr), decreases : Option(AstExpr), body : AstExpr);
+/// `while(cond, [step,] [invariant(p),]... [decreases(m),] body)`. The
+/// `invariant(...)` clauses are a conjunction, in written order.
+WhileParts :: struct(cond : AstExpr, step : Option(AstExpr), invariants : ArrayList(AstExpr), decreases : Option(AstExpr), body : AstExpr);
 derive(WhileParts, Clone);
 /// What is wrong with a `while` head: the argument at fault, and why.
 WhileHeadError :: struct(at : AstExpr, message : String);
 /// The shape every `while` head has, shown by each `WhileHeadError`.
-WHILE_HEAD_SHAPE :: "while(cond, [step,] [invariant(...),] [decreases(...),] { ... })";
+WHILE_HEAD_SHAPE :: "while(cond, [step,] [invariant(...),]... [decreases(...),] { ... })";
 /// The arguments of the `while` call `e` by role, or the first thing wrong
-/// with its head: each clause is written at most once, `invariant` before
+/// with its head: any number of `invariant` clauses, then at most one
 /// `decreases`, after the step and before the body (VERDICTS-123 rulings 1
 /// and 2). What comes back always has the shape: a head that parses holds a
 /// body that is not a clause, and clauses of their own kinds; a head that
@@ -3098,7 +3216,7 @@ while_parts :: (
         .Err(err) => (err.*.message.len() > usize(0)),
         .Ok(parts) => (
           !(ast_expr_is_fn_call_of(&parts.*.body, BF_INVARIANT, Option(usize).None) || ast_expr_is_fn_call_of(&parts.*.body, BF_DECREASES, Option(usize).None))
-          && match(&parts.*.invariant, .None => true, .Some(inv_clause) => ast_expr_is_fn_call_of(inv_clause, BF_INVARIANT, Option(usize).None))
+          && match(parts.*.invariants.get(usize(0)), .None => true, .Some(inv_clause) => ast_expr_is_fn_call_of(inv_clause, BF_INVARIANT, Option(usize).None))
           && match(&parts.*.decreases, .None => true, .Some(dec_clause) => ast_expr_is_fn_call_of(dec_clause, BF_DECREASES, Option(usize).None))
         )
       )
@@ -3115,20 +3233,17 @@ while_parts :: (
     return(.Err(WhileHeadError(at : body, message : `This \`while\` has no body: the body is the last argument, after the clauses, \`${WHILE_HEAD_SHAPE}\`.`)));
   });
   (step : Option(AstExpr)) = Option(AstExpr).None;
-  (inv : Option(AstExpr)) = Option(AstExpr).None;
+  invs := ArrayList(AstExpr).new();
   (dec : Option(AstExpr)) = Option(AstExpr).None;
   (i : usize) = usize(1);
   while((i + usize(1)) < n, i = (i + usize(1)), {
     a := _bs_arg(e, i);
     cond(
       ast_expr_is_fn_call_of(&a, BF_INVARIANT, Option(usize).None) => {
-        if(inv.is_some(), {
-          return(.Err(WhileHeadError(at : a, message : String.from("`invariant(...)` is written at most once in a loop's head: give the one clause every predicate, `invariant(p1, p2)`."))));
-        });
         if(dec.is_some(), {
           return(.Err(WhileHeadError(at : a, message : `A loop's clauses have one order, \`invariant(...)\` before \`decreases(...)\`: \`${WHILE_HEAD_SHAPE}\`.`)));
         });
-        inv = Option(AstExpr).Some(a);
+        invs.push(a);
       },
       ast_expr_is_fn_call_of(&a, BF_DECREASES, Option(usize).None) => {
         if(dec.is_some(), {
@@ -3136,7 +3251,7 @@ while_parts :: (
         });
         dec = Option(AstExpr).Some(a);
       },
-      (inv.is_some() || dec.is_some()) => {
+      (!invs.is_empty() || dec.is_some()) => {
         return(.Err(WhileHeadError(at : a, message : `A \`while\` loop's step comes before its clauses, and its body is the last argument: \`${WHILE_HEAD_SHAPE}\`.`)));
       },
       (i == usize(1)) => {
@@ -3147,7 +3262,7 @@ while_parts :: (
       }
     );
   });
-  .Ok(WhileParts(cond : _bs_arg(e, usize(0)), step : step, invariant : inv, decreases : dec, body : body))
+  .Ok(WhileParts(cond : _bs_arg(e, usize(0)), step : step, invariants : invs, decreases : dec, body : body))
 });
 /// The arguments of the `while` call `e` that run, in order: its condition,
 /// its step when it has one, and its body. The clauses are specification:
@@ -3298,9 +3413,9 @@ _fd_source_is_place :: (fn(e : &AstExpr) -> bool)(
     )
   )
 );
-/// The loop `for(coll, [invariant(...),] handle)` expands to, before
+/// The loop `for(coll, [invariant(...),]... handle)` expands to, before
 /// `desugar_if_calls` recurses into it (the outer block keeps the call's id
-/// and token). The clause is the generated `while`'s own (VERDICTS-123).
+/// and token). The clauses are the generated `while`'s own (VERDICTS-123).
 _desugar_for_call :: (fn(e : &AstExpr) -> AstExpr)({
   tok := ast_expr_token(e);
   fargs := _bs_args(e);
@@ -3309,9 +3424,9 @@ _desugar_for_call :: (fn(e : &AstExpr) -> AstExpr)({
   if(!ast_expr_is_fn_call_of(&handle, "=>", .None), {
     return(_fd_reject("`for` requires a function handle with `=>`", &tok));
   });
-  // What stands between the source and the handle: one `invariant(...)`
+  // What stands between the source and the handle: `invariant(...)` clauses
   // (ruling 3; a `for` owes no measure).
-  (inv_clause : Option(AstExpr)) = Option(AstExpr).None;
+  inv_clauses := ArrayList(AstExpr).new();
   (fci : usize) = usize(1);
   while((fci + usize(1)) < fargs.len(), fci = (fci + usize(1)), {
     clause := match(fargs.get(fci).cloned(), .Some(c) => c, .None => make_err_expr());
@@ -3320,13 +3435,10 @@ _desugar_for_call :: (fn(e : &AstExpr) -> AstExpr)({
         return(_fd_reject("`decreases(...)` is not a `for` clause: a `for` owes no measure and takes `invariant(...)` only, `for(source, invariant(...), x => { ... })`.", &tok));
       },
       !ast_expr_is_fn_call_of(&clause, BF_INVARIANT, Option(usize).None) => {
-        return(_fd_reject("`for` takes a source, one optional `invariant(...)` clause and a handle: `for(source, [invariant(...),] x => { ... })`.", &tok));
-      },
-      inv_clause.is_some() => {
-        return(_fd_reject("`invariant(...)` is written at most once in a loop's head: give the one clause every predicate, `invariant(p1, p2)`.", &tok));
+        return(_fd_reject("`for` takes a source, its `invariant(...)` clauses and a handle: `for(source, [invariant(...),]... x => { ... })`.", &tok));
       },
       true => {
-        inv_clause = Option(AstExpr).Some(clause);
+        inv_clauses.push(clause);
       }
     );
   });
@@ -3416,7 +3528,7 @@ _desugar_for_call :: (fn(e : &AstExpr) -> AstExpr)({
   loop_stmts.push(_fd_call(BK_MATCH, margs, &tok));
   wargs := ArrayList(AstExpr).new();
   wargs.push(_fd_atom(TokenKind.Bool, "true", &tok));
-  match(inv_clause, .Some(ic) => wargs.push(ic), .None => ());
+  for(&inv_clauses, ic => wargs.push(ic.clone()));
   wargs.push(_fd_block(&loop_stmts, false, &tok));
   out.push(_fd_call(BK_WHILE, wargs, &tok));
   out.push(_fd_call(BK_TUPLE, ArrayList(AstExpr).new(), &tok));
@@ -3452,6 +3564,12 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
       // (issues/desugar-token-clones-evaluator-regression.md).
       if(!_contains_desugar_target(e), {
         return(Rc.clone(e.*));
+      });
+      // `unsafe(impl(T, Send()))`: the `impl` statement, its wrap recorded.
+      if(_is_unsafe_impl(e), {
+        ui_impl := _bs_arg(e, usize(0));
+        _note_peeled_unsafe_wrap(e, &ui_impl);
+        return(recur(&ui_impl));
       });
       // `&T` / `&mut T` in a declaration slot (decision 42): rewritten into
       // the internal mode form, then desugared as usual.
@@ -3662,7 +3780,7 @@ desugar_program_if_calls :: (fn(program : &ArrayList(AstExpr)) -> ArrayList(AstE
 });
 export(ast_expr_is_atom_of);
 export(ast_expr_is_fn_call_of);
-export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_names_a_slot, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, ast_expr_is_local_borrow_mode_call);
+export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_names_a_slot, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, nested_body_capture_list, ast_expr_is_local_borrow_mode_call);
 export(desugar_if_calls, desugar_program_if_calls);
 
 export(expect_expr_to_be_fn_call_of);

@@ -8,9 +8,9 @@
 { ArrayList } :: import("std/collections/array-list");
 { assert, panic } :: import("std/assert");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, some_t_bounds, t_reference, t_reference_with_origin, t_origin_named, t_origin_static, t_origin_elided, t_origin_kind, t_maybe_sized_kind, t_slice } :: import("../../src/types/definitions.yo");
-{ t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments } :: import("../../src/types/creators.yo");
+{ t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments } :: import("../../src/types/creators.yo");
 { CaptureBorrow, register_capture_borrows, note_gen_struct, note_scoped_handle_type } :: import("../../src/types/utils.yo");
-{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_walk_new, type_view, positions, static_positions, relate, part, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
+{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, result_unions, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, OriginKind, PlaceId, Step } :: import("../../src/yir/body.yo");
 { Facts, FactsError, Loan, STATIC_VAR, var_text, known_inside, facts_text } :: import("../../src/evaluator/loans/facts.yo");
@@ -143,6 +143,7 @@ _name_of :: (fn(p : &Position) -> Option(String))(
   match(&p.origin, Rc(.OriginSet(places, elided)) => if(elided.*, Option(String).None, places.get(usize(0))), _ => Option(String).None)
 );
 _is_of :: (fn(p : &Position, id : &String) -> bool)(match(&p.variable, .Some(v) => (v.id == id.*), .None => false));
+_is_named :: (fn(p : &Position, name : &(str, static)) -> bool)(match(&p.variable, .Some(v) => (v.name == name), .None => false));
 _positions_of :: (fn(t : &TypeValue) -> String)({
   mut(w) := _new_walk();
   match(positions(&mut w, &type_view(t)), .Ok(ps) => _shown(&ps), .Err(e) => shape_error_text(&e))
@@ -269,17 +270,23 @@ test("§3 positions: a struct's and an enum's are its arguments', and a payload 
   _same(_part_of(&_box(&r), TypeStep.Pointee), "[0 ]", "a box's payload");
   _same(_positions_of(&_list(&_mut_ref(&r, "q"))), "R R= ", "ArrayList(&mut &T)");
 });
-test("§3 positions: what a type holds and names nowhere is one position", {
+test("§3 positions: each thing a type holds and names nowhere is a position", {
   h := _struct("h", "H", "", "r s", _two(&t_reference(&t_i32(), false), &t_reference(&t_i32(), true)), ArrayList(TypeValue).new(), false);
-  _same(_positions_of(&h), "H ", "two elided fields");
-  _same(_part_of(&h, TypeStep.Field(at : usize(1))), "[0 ]", "the second field");
-  // An elided `&` below a `&mut` makes the one position invariant.
+  _same(_positions_of(&h), "H H ", "two elided fields");
+  _same(_part_of(&h, TypeStep.Field(at : usize(0))), "[0 ]", "the first field");
+  _same(_part_of(&h, TypeStep.Field(at : usize(1))), "[1 ]", "the second field");
+  // The elided `&` below a `&mut` is invariant, the `&mut` itself is not.
   k := _struct("k", "K", "", "r", _one(&t_reference(&t_reference(&t_i32(), false), true)), ArrayList(TypeValue).new(), false);
-  _same(_positions_of(&k), "H= ", "below a &mut");
+  _same(_positions_of(&k), "H H= ", "below a &mut");
+  // A field's own type may hold several.
+  both := _struct("hh", "HH", "", "x y", _two(&h, &h), ArrayList(TypeValue).new(), false);
+  _same(_positions_of(&both), "H H H H ", "two of them");
+  _same(_part_of(&both, TypeStep.Field(at : usize(1))), "[2 ][3 ]", "the second one's");
+  _same(_part_of(&_opt(&both), TypeStep.Payload(variant : usize(1), at : usize(0))), "[0 ][1 ][2 ][3 ]", "in an argument");
   // A signature's rigid copy spells it as one argument more.
   rigid := _struct("h", "H", "", "r s", _two(&t_reference(&t_i32(), false), &t_reference(&t_i32(), true)), _one(&_origin("x#v1")), false);
-  _same(_positions_of(&rigid), "H ", "rigid");
-  _same(_related(&h, &rigid), "0>0 ", "the two read alike");
+  _same(_positions_of(&rigid), "H H ", "rigid");
+  _same(_related(&h, &rigid), "0>0 1>1 ", "the two read alike");
 });
 test("§3 positions: a `static` a definition spells stays apart from what it elides", {
   s := _struct("s", "S", "", "r t", _two(&t_reference(&t_i32(), false), &t_reference_with_origin(&t_str(), false, &t_origin_static())), ArrayList(TypeValue).new(), false);
@@ -302,6 +309,31 @@ test("§3 variance: a constructor's origin is as its fields place it", {
   mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q));
   s := _struct("slot", "Slot", "ctor_slot", "dst src", _two(&_mut_ref(&_opt(&_ref(&t_i32(), "p")), "q"), &_ref(&t_i32(), "q")), _two(&_origin("x"), &_origin("y")), false);
   _same(match(positions(&mut w, &type_view(&s)), .Ok(ps) => _shown(&ps), .Err(e) => shape_error_text(&e)), "A= A ", "Slot(x, y)");
+});
+test("§3 positions: `Dyn(Tr)` is `Dyn(Tr, static)`, at every place it stands", {
+  // `global = param` of an owned `Box(Dyn(Sink))`: what is erased holds nothing that ends.
+  mut(w) := _new_walk();
+  d := t_dyn_simple(_one(&t_trait_simple(&String.from("Tr"))));
+  match(
+    positions(&mut w, &type_view(&_tuple(&d, &_box(&d)))),
+    .Ok(ps) => {
+      assert(ps.positions.len() == usize(2), "one each");
+      assert(_places_of(&ps.positions(usize(0))) == Option(usize).Some(usize(0)), "itself");
+      assert(_places_of(&ps.positions(usize(1))) == Option(usize).Some(usize(0)), "in a box");
+    },
+    .Err(e) => panic(&shape_error_text(&e))
+  );
+  // A struct that names no argument says the same of its field.
+  match(
+    positions(&mut w, &type_view(&_struct("logger_t", "", "", "sink", _one(&_box(&d)), ArrayList(TypeValue).new(), false))),
+    .Ok(ps) => {
+      (mut(i) : usize) = usize(0);
+      while(i < ps.positions.len(), i = (i + usize(1)), {
+        assert(_places_of(&ps.positions(i)) == Option(usize).Some(usize(0)), "in a struct");
+      });
+    },
+    .Err(e) => panic(&shape_error_text(&e))
+  );
 });
 test("§3 positions: an opaque type has one, what it holds", {
   no := ArrayList(TypeValue).new();
@@ -388,15 +420,55 @@ test("§4.6 a call: both arguments of `(T, T)` go to the one `T`", {
   t := t_some_t(&String.from("T"), usize(1));
   r := _ref(&t_i32(), "x");
   mut(binds) := ArrayList(TypeBinding).new();
-  binds.push(TypeBinding(id : _id_of(&t), ty : t_reference(&t_i32(), false)));
+  binds.push(type_binding(_id_of(&t), &t_reference(&t_i32(), false)));
   declared := TypeView(ty : _tuple(&t, &t), bindings : binds);
   mut(w) := _new_walk();
   _same(_related_in(&mut w, &type_view(&_tuple(&r, &_ref(&t_i32(), "y"))), &declared), "0>0 1>0 ", "two arguments, one T");
   match(
     positions(&mut w, &declared),
-    .Ok(ps) => assert((ps.positions.len() == usize(1)) && _is_of(&ps.positions(usize(0)), &_id_of(&t)), "T's own"),
+    .Ok(ps) => assert((ps.positions.len() == usize(1)) && _is_of(&ps.positions(usize(0)), &_id_of(&t)) && _is_named(&ps.positions(usize(0)), "T"), "T's own"),
     .Err(e) => panic(&shape_error_text(&e))
   );
+});
+/// The positions of `(a, b)`, `a` and `b` two slots of one signature whose
+/// binders `names` are bound to `types`, at a call where they are `insts`.
+_grouped :: (fn(slots : &ArrayList(TypeValue), names : &(str, static), types : ArrayList(TypeValue), insts : &ArrayList(TypeValue)) -> String)({
+  mut(w) := _new_walk();
+  bindings := match(bind_by_name(slots, &_strs(names), &types), .Ok(bs) => bs, .Err(e) => return(shape_error_text(&e)));
+  known := match(bind_from_instance(bindings, slots, insts), .Ok(bs) => bs, .Err(e) => return(shape_error_text(&e)));
+  match(positions(&mut w, &TypeView(ty : _tuple(&slots(usize(0)), &slots(usize(1))), bindings : known)), .Ok(ps) => _shown(&ps), .Err(e) => shape_error_text(&e))
+});
+test("§4.6 a call: two variables of one name are one binder", {
+  r := t_reference(&t_i32(), false);
+  slots := _two(&t_some_t(&String.from("T"), usize(1)), &t_some_t(&String.from("T"), usize(1)));
+  _same(_grouped(&slots, "T", _one(&r), &_two(&r, &r)), "R ", "one T");
+  apart := _two(&t_some_t(&String.from("T"), usize(1)), &t_some_t(&String.from("U"), usize(1)));
+  _same(_grouped(&apart, "T U", _two(&r, &r), &_two(&r, &r)), "R R ", "T and U");
+});
+test("§4.6 a call: an associated type holds what the variable it is of does", {
+  // `(I, Option(I.Item))` with `I <: Get`, `Get :: trait(Item : Type)`.
+  item := t_some_t(&String.from("Item"), usize(1));
+  get := t_trait(&String.from("Get"), _strs("Item"), _strs("Item"), _one(&item));
+  bounded := Rc.new(
+    TypeValueNode.SomeT(
+      String.from("i_id"),
+      String.from("I"),
+      usize(1),
+      t_type(),
+      some_t_bounds(_one(&get), ArrayList(usize).new(), ArrayList(TypeValue).new(), ArrayList(usize).new()),
+      Option(TypeValue).None,
+      Option(TypeValue).None
+    )
+  );
+  r := t_reference(&t_i32(), false);
+  slots := _two(&bounded, &_opt(&item));
+  _same(_grouped(&slots, "I", _one(&r), &_two(&r, &_opt(&r))), "R ", "one position");
+  // Which of the two an item has, the signature does not say.
+  both := _tuple(&r, &r);
+  _same(_grouped(&slots, "I", _one(&both), &_two(&both, &_opt(&r))), "R ", "two positions are one");
+  // A variable no trait of `I` has stays apart.
+  other := _two(&bounded, &t_some_t(&String.from("U"), usize(1)));
+  _same(_grouped(&other, "I U", _two(&r, &r), &_two(&r, &r)), "R R ", "I and U");
 });
 test("§4.6 a call: an origin parameter is what the call binds it to", {
   // `V(p, q)` as a signature writes it, `p` and `q` its own origin variables.
@@ -405,7 +477,7 @@ test("§4.6 a call: an origin parameter is what the call binds it to", {
   declared := _view_two(&p, &q);
   _same(_positions_of(&declared), "A A ", "two origin arguments");
   mut(binds) := ArrayList(TypeBinding).new();
-  binds.push(TypeBinding(id : _id_of(&q), ty : _origin("y")));
+  binds.push(type_binding(_id_of(&q), &_origin("y")));
   mut(w) := _new_walk();
   match(
     positions(&mut w, &TypeView(ty : Rc.clone(declared), bindings : binds)),
@@ -513,6 +585,26 @@ test("§3 recursive types, PENDING THE `recur` WALL: a self shell of two origins
   _same(_part_in(&mut w, &n, TypeStep.Field(at : usize(0))), "[0 ]", "a is p's");
   _same(_part_in(&mut w, &n, TypeStep.Field(at : usize(2))), "[0 1 ][0 1 ]", "next holds either at each");
 });
+test("§3 recursive types: what a type elides below itself is its own, and two walks of a cycle answer alike", {
+  // `Fa :: struct(b : Box(Fb))`, `Fb :: struct(r : &i32, a : Option(Box(Fa)), m : &mut &bool)`.
+  a := _struct("cycle_a", "Fa", "", "b", _one(&_box(&_empty_struct_shell("cycle_b"))), ArrayList(TypeValue).new(), false);
+  mut(fields) := _two(&t_reference(&t_i32(), false), &_opt(&_box(&_empty_struct_shell("cycle_a"))));
+  fields.push(t_reference(&t_reference(&t_bool(), false), true));
+  b := _struct("cycle_b", "Fb", "", "r a m", fields, ArrayList(TypeValue).new(), false);
+  register_struct_final(&String.from("cycle_a"), &a);
+  register_struct_final(&String.from("cycle_b"), &b);
+  _same(_positions_of(&b), "H H H= ", "Fb: r, m and what m refers to");
+  _same(_part_of(&b, TypeStep.Field(at : usize(1))), "[0 ][1 ][2 ]", "Fb.a holds the same three");
+  _same(_part_of(&b, TypeStep.Field(at : usize(2))), "[1 ][2 ]", "Fb.m");
+  (mut(first) : usize) = usize(0);
+  while(first < usize(2), first = (first + usize(1)), {
+    mut(w) := _new_walk();
+    root := if(first == usize(0), Rc.clone(a), Rc.clone(b));
+    match(positions(&mut w, &type_view(&root)), .Ok(ps) => _same(_shown(&ps), "H H H= ", "the first"), .Err(e) => panic(&shape_error_text(&e)));
+    _same(_part_in(&mut w, &a, TypeStep.Field(at : usize(0))), "[0 ][1 ][2 ]", "Fa.b");
+    _same(_part_in(&mut w, &b, TypeStep.Field(at : usize(2))), "[1 ][2 ]", "Fb.m, whichever was first");
+  });
+});
 test("§2 no depth bound: a type nested below the evaluator's limit keeps its positions", {
   (mut(t) : TypeValue) = _ref(&t_i32(), "p");
   (mut(i) : usize) = usize(0);
@@ -529,6 +621,64 @@ test("§3 no silent hole: an enum that has not finished is an error", {
   assert(match(positions(&mut w, &type_view(&h)), .Err(.Unfinished(_)) => true, _ => false), "in a field");
   // The walk is usable after an error.
   assert(match(positions(&mut w, &type_view(&_opt(&_ref(&t_i32(), "p")))), .Ok(ps) => (ps.positions.len() == usize(1)), .Err(_) => false), "afterwards");
+});
+// ---------------------------------------------------------------------------
+// result_unions
+// ---------------------------------------------------------------------------
+/// Each union: the result's position, `=` or `<`, and the parameters' positions.
+_unions_of :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> String)({
+  mut(w) := _new_walk();
+  mut(tables) := ArrayList(TypePositions).new();
+  (mut(i) : usize) = usize(0);
+  while(i < params.len(), i = (i + usize(1)), {
+    match(positions(&mut w, &type_view(&params(i))), .Ok(t) => tables.push(t), .Err(e) => return(shape_error_text(&e)));
+  });
+  table := match(positions(&mut w, &type_view(result)), .Ok(t) => t, .Err(e) => return(shape_error_text(&e)));
+  found := result_unions(&tables, &table);
+  mut(out) := String.new();
+  i = usize(0);
+  while(i < found.len(), i = (i + usize(1)), {
+    u := found(i).clone();
+    out.push_str(`${u.at}${if(u.equal, String.from("="), String.from("<"))}`.as_str());
+    (mut(k) : usize) = usize(0);
+    while(k < u.from.len(), k = (k + usize(1)), {
+      out.push_str(`${u.from(k).param}.${u.from(k).at} `.as_str());
+    });
+  });
+  out
+});
+test("§4.6 a result: what it elides holds what every parameter holds, and what it names is no union", {
+  r := t_reference(&t_i32(), false);
+  _same(_unions_of(&_two(&r, &t_reference(&r, false)), &r), "0<0.0 1.0 1.1 ", "&i32");
+  _same(_unions_of(&_one(&r), &_ref(&t_i32(), "a")), "", "a named one");
+  _same(_unions_of(&_one(&r), &t_reference_with_origin(&t_i32(), false, &t_origin_static())), "", "a static one");
+  // A cell of its own is the result's: it holds what goes in.
+  _same(_unions_of(&_one(&r), &_cell(&r)), "0<0.0 ", "a new cell");
+  // What a function-typed parameter binds per call is nothing it holds.
+  _same(_unions_of(&_one(&_func("a", "", _one(&r), &t_unit())), &r), "0<", "a function value");
+});
+test("§4.6 a result: below its `&mut` stands what the places the parameters lend hold", {
+  r := t_reference(&t_i32(), false);
+  slot := t_reference(&_opt(&r), true);
+  _same(_unions_of(&_one(&slot), &slot), "0<0.0 0.1 1=0.1 ", "slot(&mut s)");
+  // `v` is not in the slot: the body may not put it there unsaid.
+  _same(_unions_of(&_two(&slot, &r), &slot), "0<0.0 0.1 1.0 1=0.1 ", "slot(&mut s, v)");
+  _same(_unions_of(&_two(&slot, &slot), &slot), "0<0.0 0.1 1.0 1.1 1=0.1 1.1 ", "of one of two");
+  // Nothing lent has any: what comes out is as good as new.
+  _same(_unions_of(&_one(&r), &slot), "0<0.0 1<0.0 ", "no place");
+  // Also where the reference is in a struct of the result, and where a type
+  // argument is what it refers to.
+  it := _struct("it_s", "It", "", "at", _one(&slot), ArrayList(TypeValue).new(), false);
+  _same(_unions_of(&_one(&slot), &it), "0<0.0 0.1 1=0.1 ", "a struct with a &mut in it");
+  w := _struct("w_t", "W", "ctor_w", "at", _one(&t_reference(&r, true)), _one(&r), false);
+  _same(_unions_of(&_one(&slot), &w), "0=0.1 1<0.0 0.1 ", "W(T) with `at : &mut T`");
+});
+test("§4.6 a result: a type variable no parameter has holds what the parameters hold", {
+  // `collect(generic(C), self : Self) -> C`.
+  t := t_some_t(&String.from("T"), usize(1));
+  c := t_some_t(&String.from("C"), usize(1));
+  _same(_unions_of(&_two(&t, &t_reference(&t_i32(), false)), &c), "0<0.0 1.0 ", "C");
+  _same(_unions_of(&_two(&t, &t_reference(&t_i32(), false)), &_opt(&t)), "", "T, which a parameter has");
 });
 // ---------------------------------------------------------------------------
 // relate
@@ -661,9 +811,9 @@ test("§3 relate: an `Option` made without its declaration is related by its pay
   // `create_option_type` records no argument.
   r := _mut_ref(&_ref(&t_i32(), "p"), "q");
   made := _option("", &r, ArrayList(TypeValue).new());
-  _same(_positions_of(&made), "H= ", "what it holds, in one");
-  _same(_related(&made, &_opt(&r)), "0=0 0=1 ", "to both of the argument's");
-  _same(_related(&_opt(&r), &made), "0=0 1=0 ", "and back");
+  _same(_positions_of(&made), "H H= ", "what it holds");
+  _same(_related(&made, &_opt(&r)), "0>0 1=1 ", "to the argument's");
+  _same(_related(&_opt(&r), &made), "0>0 1=1 ", "and back");
 });
 test("§3 part: a step the type does not have is an error", {
   mut(w) := _new_walk();

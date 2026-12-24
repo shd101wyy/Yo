@@ -1,0 +1,38 @@
+// expect: E0923
+// A `for` binding over a list of `&mut` is reborrowed into another parameter's storage.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+take :: (fn(generic(q : Origin), x : &mut ArrayList(&mut(ArrayList(i32), q)), y : &mut Option(&mut(ArrayList(i32), q))) -> unit)(
+  for(&mut x.*, e => {
+    y.* = .Some(&mut e.*.*);
+  })
+);
+main :: (fn() -> unit)({
+  mut(xs) := one();
+  mut(r) := ArrayList(&mut ArrayList(i32)).new();
+  r.push(&mut xs);
+  mut(a) := Option(&mut ArrayList(i32)).None;
+  take(&mut r, &mut a);
+  match(
+    a,
+    .Some(s) => {
+      e := s.index(usize(0));
+      grow(&mut r(usize(0)).*);
+      println(e);
+    },
+    .None => ()
+  );
+});
+export(main);

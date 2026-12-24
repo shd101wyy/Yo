@@ -29,7 +29,7 @@ pragma(Pragma.AllowUnsafe);
 /// Use `std/sys/tcp`'s `get_family` to decide whether to read the buffer as
 /// `sockaddr_in` or `sockaddr_in6`. wasm returns `-ENOSYS`.
 getsockname :: (fn(sockfd : i32, addr : *u8, addrlen : *u32) -> i32)(
-  __yo_sync_getsockname(sockfd, addr, addrlen)
+  unsafe(__yo_sync_getsockname(sockfd, addr, addrlen))
 );
 /// Read the REMOTE address `sockfd` is connected to into `addr` — POSIX
 /// `getpeername(2)`. Same in/out `addrlen` contract as `getsockname`.
@@ -37,7 +37,7 @@ getsockname :: (fn(sockfd : i32, addr : *u8, addrlen : *u32) -> i32)(
 /// is `-ENOTCONN` on every platform (the Windows runtime translates the
 /// winsock code). wasm returns `-ENOSYS`.
 getpeername :: (fn(sockfd : i32, addr : *u8, addrlen : *u32) -> i32)(
-  __yo_sync_getpeername(sockfd, addr, addrlen)
+  unsafe(__yo_sync_getpeername(sockfd, addr, addrlen))
 );
 /// Read socket option `optname` at `level` into `optval` — POSIX
 /// `getsockopt(2)`. `optlen` is in/out: set it to the capacity of `optval`
@@ -48,7 +48,7 @@ getpeername :: (fn(sockfd : i32, addr : *u8, addrlen : *u32) -> i32)(
 /// returns, so a too-small buffer is a kernel-side truncation or `-EINVAL`
 /// depending on the option, not a Yo-side error.
 getsockopt :: (fn(sockfd : i32, level : i32, optname : i32, optval : *u8, optlen : *u32) -> i32)(
-  __yo_sync_getsockopt(sockfd, level, optname, optval, optlen)
+  unsafe(__yo_sync_getsockopt(sockfd, level, optname, optval, optlen))
 );
 /// Set socket option `optname` at `level` from the `optlen` bytes at
 /// `optval` — POSIX `setsockopt(2)`. Returns 0 on success, a negative errno
@@ -56,7 +56,7 @@ getsockopt :: (fn(sockfd : i32, level : i32, optname : i32, optval : *u8, optlen
 /// `std/sys/udp` also expose an `IoFuture`-returning `setsockopt`, which is
 /// the same syscall wrapped for use inside an `async` block.
 setsockopt :: (fn(sockfd : i32, level : i32, optname : i32, optval : *u8, optlen : u32) -> i32)(
-  __yo_sync_setsockopt(sockfd, level, optname, optval, optlen)
+  unsafe(__yo_sync_setsockopt(sockfd, level, optname, optval, optlen))
 );
 /// Make a stream socket safe for `std/sys/tcp`'s and `std/sys/unix`'s
 /// `stream_write`: on macOS, set `SO_NOSIGPIPE`, so a write to a closed peer
@@ -71,7 +71,7 @@ own_stream_socket :: (fn(sockfd : i32, ensures(r <= i32(0))) -> (r : i32))(
   cond(
     (platform == Platform.Macos) => {
       one := i32(1);
-      __yo_sync_setsockopt(sockfd, SOL_SOCKET, SO_NOSIGPIPE, (*u8)(addr_of(one)), u32(4))
+      unsafe(__yo_sync_setsockopt(sockfd, SOL_SOCKET, SO_NOSIGPIPE, (*u8)(addr_of(one)), u32(4)))
     },
     true => i32(0)
   )

@@ -60,7 +60,7 @@ impl(
   /// symlink read through `symlink_metadata` it is the length of the target
   /// string.
   len : (fn(self : &Self) -> i64)(
-    self._statx.size()
+    unsafe(self._statx.size())
   ),
   /// The raw `st_mode` word — permission bits AND the file-type bits
   /// (`S_IFMT`) in one integer, so mask before comparing. Prefer
@@ -69,23 +69,23 @@ impl(
   /// and the filename extension, so a real POSIX mode is only available on
   /// Linux, macOS and wasm.
   mode : (fn(self : &Self) -> u32)(
-    self._statx.mode()
+    unsafe(self._statx.mode())
   ),
   /// True for a regular file — Rust's `Metadata::is_file`. Through
   /// `metadata` (which follows symlinks) a link to a file answers true;
   /// through `symlink_metadata` it does not.
   is_file : (fn(self : &Self) -> bool)(
-    self._statx.is_file()
+    unsafe(self._statx.is_file())
   ),
   /// True for a directory — Rust's `Metadata::is_dir`.
   is_dir : (fn(self : &Self) -> bool)(
-    self._statx.is_directory()
+    unsafe(self._statx.is_directory())
   ),
   /// True for a symbolic link — Rust's `Metadata::is_symlink`. This can only
   /// ever be true for metadata obtained through `symlink_metadata`, because
   /// `metadata` follows the final link and reports the target.
   is_symlink : (fn(self : &Self) -> bool)(
-    self._statx.is_symlink()
+    unsafe(self._statx.is_symlink())
   ),
   /// Last content-modification time as a wall-clock `SystemTime` — Rust's
   /// `Metadata::modified`. Full nanosecond resolution: `statx` reports
@@ -99,20 +99,20 @@ impl(
   /// why `SystemTime.duration_since` hands back a `Result` rather than
   /// clamping to zero.
   modified : (fn(self : &Self) -> SystemTime)(
-    SystemTime.from_unix_parts(self._statx.mtime_sec(), i64(self._statx.mtime_nsec()))
+    SystemTime.from_unix_parts(unsafe(self._statx.mtime_sec()), i64(unsafe(self._statx.mtime_nsec())))
   ),
   /// Last access time as a `SystemTime` — Rust's `Metadata::accessed`. Read
   /// this expecting it to be stale: `relatime`/`noatime` mounts are the
   /// default on Linux, so atime often only moves when the file is also
   /// written.
   accessed : (fn(self : &Self) -> SystemTime)(
-    SystemTime.from_unix_parts(self._statx.atime_sec(), i64(self._statx.atime_nsec()))
+    SystemTime.from_unix_parts(unsafe(self._statx.atime_sec()), i64(unsafe(self._statx.atime_nsec())))
   ),
   /// POSIX ctime — the last INODE change — as a `SystemTime`. NOT a creation
   /// time; see `status_changed_time` below for why, and for what Windows
   /// reports here instead.
   status_changed : (fn(self : &Self) -> SystemTime)(
-    SystemTime.from_unix_parts(self._statx.ctime_sec(), i64(self._statx.ctime_nsec()))
+    SystemTime.from_unix_parts(unsafe(self._statx.ctime_sec()), i64(unsafe(self._statx.ctime_nsec())))
   ),
   /// Last modification time in WHOLE SECONDS since the Unix epoch.
   ///
@@ -123,12 +123,12 @@ impl(
   /// `modified_time() == modified().as_unix_secs()` is asserted by
   /// `tests/fs/metadata.test.yo`.
   modified_time : (fn(self : &Self) -> i64)(
-    self._statx.mtime_sec()
+    unsafe(self._statx.mtime_sec())
   ),
   /// Last access time in whole seconds since the Unix epoch. See `accessed()`
   /// for the nanosecond-carrying form and the staleness caveat.
   accessed_time : (fn(self : &Self) -> i64)(
-    self._statx.atime_sec()
+    unsafe(self._statx.atime_sec())
   ),
   /// Status change time in whole seconds since the Unix epoch — POSIX ctime.
   ///
@@ -144,7 +144,7 @@ impl(
   /// question from the POSIX one — treat it as "some timestamp about the
   /// file" rather than as a change marker.
   status_changed_time : (fn(self : &Self) -> i64)(
-    self._statx.ctime_sec()
+    unsafe(self._statx.ctime_sec())
   ),
   /// True when NO write bit is set for owner, group or other — Rust's
   /// `Permissions::readonly`. This is a question about the mode bits, not
@@ -152,19 +152,19 @@ impl(
   /// read-only mount or an immutable flag can deny a write that the bits
   /// permit. Attempt the write if the answer has to be authoritative.
   is_readonly : (fn(self : &Self) -> bool)({
-    m := self._statx.mode();
+    m := unsafe(self._statx.mode());
     (m & (S_IWUSR | S_IWGRP | S_IWOTH)) == u32(0)
   }),
   /// Owning user id. POSIX only — on Windows the CRT's `_wstat64` leaves
   /// `st_uid` at 0, so this reports 0 for every file there rather than
   /// mapping the security descriptor's owner SID.
   uid : (fn(self : &Self) -> u32)(
-    self._statx.uid()
+    unsafe(self._statx.uid())
   ),
   /// Owning group id. POSIX only — 0 on Windows, for the same reason as
   /// `uid`.
   gid : (fn(self : &Self) -> u32)(
-    self._statx.gid()
+    unsafe(self._statx.gid())
   ),
   /// Inode number — with the device id, the filesystem's identity for this
   /// file, which is how two paths are recognised as the same file. On Windows
@@ -174,7 +174,7 @@ impl(
   /// not exposed yet, so an identity comparison is only sound within one
   /// filesystem.
   ino : (fn(self : &Self) -> u64)(
-    self._statx.ino()
+    unsafe(self._statx.ino())
   ),
   /// Number of hard links to this inode — 1 for an ordinary file, ≥2 once
   /// `hard_link` has been used, and ≥2 for a directory (`.` and its parent's
@@ -182,14 +182,14 @@ impl(
   /// the real NTFS link count when that succeeds and the CRT's constant 1
   /// otherwise.
   nlink : (fn(self : &Self) -> u64)(
-    self._statx.nlink()
+    unsafe(self._statx.nlink())
   )
 );
 impl(
   Metadata,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      free(.Some((*void)(self._buf_ptr)));
+      unsafe(free(.Some((*void)(self._buf_ptr))));
     })
   )
 );
@@ -210,10 +210,10 @@ _stat_path :: (fn(path_owned : Path, flags : i32, io : Io) -> Impl(Future(Result
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
     buf := (*u8)(malloc(buf_size).unwrap());
-    result := e.await(IO_file.statx(AT_FDCWD, cstr, flags, STATX_BASIC_STATS, buf, e));
+    result := e.await(unsafe(IO_file.statx(AT_FDCWD, cstr, flags, STATX_BASIC_STATS, buf, e)));
     cond(
       (result < i32(0)) => {
-        free(.Some((*void)(buf)));
+        unsafe(free(.Some((*void)(buf))));
         return(.Err(IoError.from_errno(i32(0) - result)))
       },
       true => {
@@ -245,10 +245,10 @@ metadata_fd :: (fn(fd : i32, io : Io) -> Impl(Future(Result(Metadata, IoError)))
     buf := (*u8)(malloc(buf_size).unwrap());
     // Sync, and no await in this body: `fstat` reads an open inode and
     // cannot block (same reasoning as `File.size`, which is `__yo_file_size`).
-    result := IO_file.fstat(fd, buf);
+    result := unsafe(IO_file.fstat(fd, buf));
     cond(
       (result < i32(0)) => {
-        free(.Some((*void)(buf)));
+        unsafe(free(.Some((*void)(buf))));
         return(.Err(IoError.from_errno(i32(0) - result)))
       },
       true => {

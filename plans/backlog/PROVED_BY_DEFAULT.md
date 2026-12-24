@@ -6,6 +6,8 @@
 
 > **Amended 2026-12-22 (maintainer; [`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. Stages A to E are all in the 0.3.x series, on [`ROADMAP`](../ROADMAP.md)'s kernel track: each waits for PROOF_KERNEL K6 and its own exit, and none has a release. §9's "Releases" column is edited for that; where the text below says "about v0.6.0" or "by v0.4.0", read "no release".
 
+> **Amended 2026-12-24 (design adviser; [`VERDICTS-136`](../verdicts/VERDICTS-136-prove-and-erase-in-stages.md); PROOF_KERNEL §11):** the builds report what they proved from PROOF_KERNEL's step KR and erase on request from KE, both before K6; S6b (erase by default) has its own gates. S7 is unchanged: it waits for K6. A proof this plan counts is a proof of the obligations generated over YIR (step KY), and the growth of "the subset" is that generator's reach, not the tree walk's.
+
 **Status: DECIDED 2026-12-11 — backlog; UW before the 0.3 freeze, stage A at v0.3.1.**
 The maintainer asked on 2026-12-11 whether proving every function should be the default
 ("I want it the default in the future. … But I am also not sure about its performance
@@ -89,6 +91,17 @@ is the design, and its steps carry UW:
   pragma lines, the variant and the registry deleted; `Io`/`Allocator` behind
   `from_raw`; MEMORY_SAFETY, the docs in both languages, the pack, `yo explain`, the
   CLI cases). The freeze moves to v0.2.94.
+- **UA-A as built** (v0.2.93). The region is lexical: a raw operation's token lies
+  between the parentheses of an `unsafe(` written in the same module
+  (`unsafe_gate`, `src/evaluator/memory-safety.yo`), so a caller's wrap admits nothing
+  in a generic body. E1001 is the gate, E1002 (an empty wrap) only the lint: it is not
+  judged in text evaluated once per instance (a generic function or `impl`, a trait's
+  default body), since one instance may need the wrap and another not. Judging the
+  union over all instances is UA-B's. A borrow through a pointer is
+  `r := unsafe(&p.*)`; only a `*` hop over a raw pointer is exempt from the borrow
+  rules there. RV-1's count is its own file, `unsafe-baseline.tsv`
+  (`yo unsafe-report <dir> --write-baseline`), which `yo build` checks for the
+  building package's modules and std's.
 
 ## 4. The transition
 

@@ -239,6 +239,17 @@ Per body. Every id is a dense index of its body, as B1 has it.
 | `locals`, `places`, `stmts`, `regions` | the tables below |
 | `rejections` | what the checker rejected in this body under the knob. A body with one is never emitted |
 
+**`init`.** The root is the statement and the result is `()`. The binding is a `global` local: no `storage_dead`, no
+drop. A binding finishes its right side before the store, because what it calls may read the global, which is zeroed
+until then; an assignment saves the old value as everywhere. The bodies run in the order the evaluator recorded them,
+before `main`, and a `thread_local`'s at its first use on each thread: that order is the program's, not a body's, so an
+emitter reads it from the list. The C `main` wrapper is not a body. The evaluator refuses a top-level statement that
+would run and is none of these (`f();`, `p.a = v;`, `if`, `while`, `{ a, b } := f();`), from v0.2.94 on; one that
+reaches the builder is a statement the evaluator should have refused, the fault `module-statement`.
+
+**`test`.** One parameter, the `io` the evaluator puts in its scope. The batch `yo test` compiles holds the same bodies
+as arms of its `main`, an ordinary function.
+
 ### 5.2 Locals and places
 
 - **A local** has an id, a kind, a type (the evaluator's `TypeValue`, the slot type for a reference binding), the
@@ -304,7 +315,11 @@ of N elements from one operand.
   with its own temporary. No emitter chooses an order.
 - **A move is written `move`**, at the statement that moves. `copy` is legal only at a `Copy` type.
 - **A drop is a statement**, placed by the builder from the evaluator's lists (`LOAN_FACTS_PASS` §4.4), and so is
-  the end of a local's storage. `drop(x, consume)` is `consume(x)` and `drop(x)`.
+  the end of a local's storage. `drop(x, consume)` is `consume(x)` and `drop(x)`. A scope ends local by local, in
+  reverse declaration order: each local's `drop`, when it has one, and directly after it that local's
+  `storage_dead`, so a local declared later is dead before an earlier one is dropped (ruling of 2026-12-24; H6).
+  A statement's temporaries end after their statement; a by-value parameter is dropped last and has no
+  `storage_dead`.
 - **A run-time check is a statement of its own kind**, not a branch to a `panic`, so that a pass can find, count,
   prove or remove it, and so that it carries its clause. A contract clause that runs is recorded today as
   `cond({ P } => (), true => panic)` (`builtins/contracts.yo`); the builder may lower it that way in L1 and must
@@ -455,8 +470,10 @@ The layout, top to bottom (`src/lir/dump.yo`):
 
 - the header: the name, the kind, `closed` or `open`, `complete` or `incomplete`, the phase;
 - `key`: the position of the body's root node, then `instance <text>` for an instance. The node's id is per
-  process and is not printed;
-- `params`, `result` and `captures`: the signature's locals;
+  process and is not printed, and neither is the key's `function`, the function id a caller's `FnRef.instance`
+  names the body by (how a reader of two bodies finds a callee's);
+- `params`, `result` and `captures`: the signature's locals; `captures _N owned` when the body owns its capture
+  record (an `FnOnce` literal's body; every other literal's body is lent the record of the closure it is called on);
 - `named`: the signature's origins, each with its kind; `known`: what the signature grants between them;
   `rejected <code> <position>` for each rejection the evaluator recorded;
 - one line a local: its id, kind, name, type, the region that owns its storage and where it is declared, then
@@ -486,9 +503,9 @@ fails is not emitted.
 | V4 | Each statement is typed: the rvalue's type is the place's (origins aside: they are the pass's subject); `ref(m, p)` is a reference of mode `m` to `p`'s type; an aggregate has one operand per field, each of its type; a call's operands have the instantiated parameter types and its result the result type; a `branch` operand is a `bool` or a discriminant; a `check` operand is a `bool`; a `drop` place has drop glue | L1 |
 | V5 | Every statement has a token, and a synthesized one its reason | L1 |
 | V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge`. A parameter, the result, the capture record and a global are initialized on entry (the result: assigned before `return`) and have no `storage_dead` (as built, 2026-12-23) | L1 |
-| V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
-| V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once | L2, reported; L3, enforced |
-| V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them | L1 |
+| V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type, and never where the statement's form takes the operand whatever its type: the receiver of `closure(FnOnce, …)` (decision 37), the value `runtime(future-start)` starts, the future `suspend(await)` polls. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
+| V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once. The capture record of a body that does not own it (`captures` without `owned`) is not the body's to end and is not asked for. A closure has the drop glue of its captures and none of its own | L2, reported; L3, enforced |
+| V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them, or the end of the temporary's storage on a path that leaves before the call | L1 |
 | V10 | `suspend` only in an `async`, `gen` or `coro` body. After the frames pass (phase `emit`): each has its state number, the numbers are distinct, and every local that is live across one is a `frame` local | L1; L6 |
 | V11 | The flags are true: `complete` has no `opaque`, `closed` no type variable, and phase `emit` is closed, complete and without a rejection | L1 |
 | V12 | In a complete body every `call` names an instance that exists or an `extern`, and every indirect call has its exact function type (DIRECT_WASM_BACKEND D9) | L3 |
@@ -530,7 +547,7 @@ Sizes are lines of new code, *judgment*, with the anchors in §8.4.
 | **L6** | Frames: `async`, `gen` and `coro` as a pass from YIR to YIR. Liveness across a `suspend` is the solver's; the resume dispatch is regions | | `yir` mode on the whole suite, std and the compiler; O5; the sanitizer and thread batteries | 5,000 to 7,000 | theme |
 | **L7** | The flip: `yir` is the only emitter | `src/codegen/exprs/` (27,183 lines), `async/state-machine.yo` and its three helpers (2,958), the two collectors (2,514), the suspension analyses (2,666), and the bridge tables of `expr-info.yo` that only the emitter read | O2 to O5 green for 14 nights before; the published numbers of §8.5 | a deletion | theme |
 | **L8** | The analyses read YIR: mutation summaries, the generator's liveness, the move checker's E0901 and E0907 as V7 | `mutation-summary.yo`'s walk (4,654), `_live_before` | each analysis's corpus gives the same verdicts before and after | 2,000 to 3,000 | theme, any time after L3 |
-| **L9** | The verifier's walk reads YIR | `vc.yo`'s tree walk | the parity table of PROOF_KERNEL K5 is equal before and after | not sized | after PROOF_KERNEL K6 |
+| **L9** | The verifier's walk reads YIR. *Amended 2026-12-24 ([`VERDICTS-136`](../verdicts/VERDICTS-136-prove-and-erase-in-stages.md)):* it is PROOF_KERNEL's step KY, a new generator of obligations over the `check` statements, written beside the campaign and not a port of the walk | `vc.yo`'s tree walk of bodies; its translation of a clause that cannot run stays | under Z3, KY gives the recorded outcome for every fixture function the walk judges (PROOF_KERNEL §11.2) | *estimate:* 3,000 to 4,500 lines | started 2026-12-24 on the kernel track (it read "after PROOF_KERNEL K6") |
 
 Consumers, each in its own plan and none a stage here: B4 (the pass decides; theme 1), CP2f (a range pass over
 `check` statements; "Fast programs", after L7), W3 (a WebAssembly printer), P2 (the Core checker).
@@ -1075,8 +1092,13 @@ here better than inside 0.3.x.
   contract lowering S6c leaves (`cond({ P } => (), true => panic)`) and writes a `check`. Every function the
   campaign adds to `src/` has its written `ensures`, like any other.
 - **The kernel track** (KS, K3, then K4 onward) goes on with the lanes it has. `src/kernel/` and `src/verifier/`
-  are outside every zone, and K4 keeps the verifier's walk of the tree (L9 moves it, after K6). It may not add a
-  lowering record or change one (Z4) without the builder's lane. It does not wait for the campaign, and the
+  are outside every zone, and K4 keeps the verifier's walk of the tree (L9 moves it, after K6). *Amended
+  2026-12-24 (VERDICTS-136):* L9 starts now as PROOF_KERNEL's step KY, which reads YIR bodies and writes none, and
+  it asks this campaign for six additions to the body record (PROOF_KERNEL §11.4, Y1 to Y6: a stable id on a
+  `check`, the clause range and its validator rule, the `old` snapshot's kind, the function and its clause table on
+  the body, the loop's clauses, a content hash). They belong to the `lowered` lane and the interface's author, none
+  is needed for v0.2.95's cut, and two steps of the kernel track may ride a release of this window (K-D13: the
+  report KR and the setting KE). It may not add a lowering record or change one (Z4) without the builder's lane. It does not wait for the campaign, and the
   campaign does not wait for it.
 - **v0.3.1 to v0.3.3's theme items** (`yo audit`, `--props`, `--strength`) are tools over the CLI and std. One
   may start when a lane is free and its files are outside the zones; none is owed before v0.3.0.
@@ -1235,16 +1257,14 @@ away; and the oracles are the strongest the project will ever have for this, bec
 ### 14.15 The census of the emitter's own decisions (added 2026-12-23)
 
 The `ir-decisions` lane read the 14 files of the tree emitter that place drops, order operands and build frames,
-at `177afb9393`, and listed every choice with what it reads: 176 rows. Its table becomes §15 by its own PR. Five
-files were read only around their drop lists (`functions/generation.yo`, `exprs/generation.yo`,
-`functions/context.yo`, `functions/collection.yo`, `utils/index.yo`), so rows can be missing there. Nearly every
-row is by reading, and no substitute below was tried in a builder.
+at `177afb9393`, and listed every choice with what it reads: 203 rows, which are §15. Two later passes read
+five more files to the end. Nearly every row is by reading, and no substitute below was tried in a builder.
 
 | Class | Rows | What it means for the lowering |
 | --- | --- | --- |
-| recorded | 48 | the builder reads the same record |
-| derived | 98 | the builder computes it from the body it walks. 17 need the walk's own set of what it has already placed (one drop a node, one flush a list); 29 are the frames stage's (L6) and not step 1's |
-| emitter-only | 30 rows, 22 distinct facts | 20 have a substitute the builder can compute; **2 need a new record of the evaluator** |
+| recorded | 51 | the builder reads the same record |
+| derived | 114 | the builder computes it from the body it walks. 18 need the walk's own set of what it has already placed (one drop a node, one flush a list); 31 are the frames stage's (L6) and not step 1's |
+| emitter-only | 38 rows, 25 distinct facts | 23 have a substitute the builder can compute; **2 need a new record of the evaluator** |
 
 **The two records** (lane `ir-records`, step 0):
 
@@ -1252,7 +1272,9 @@ row is by reading, and no substitute below was tried in a builder.
    leaves the drop out when the temporary never got a C declaration, which it knows by parsing its own output.
    The fact is "the consumer took this temporary's value, or the temporary was never made". Either the drop is
    not scheduled, or the temporary's variable says so. Three gates of the emitter read it (the census rows DD3,
-   BE5, RE5, WL3).
+   BE5, RE5, WL3). Measured afterwards (§15.2): of 1004 drops left out in five test files 654 belong to a node evaluated
+   twice and 327 to a closure literal with no captures. One shape elsewhere is a leak: `_ := <owned value>` in a
+   task that suspends.
 2. **The concrete type of a specialization's opaque result.** The C type of a returned future comes from the
    callee's emitted return type; the call's own type can name the state machine of a trial that is never
    emitted (row OF11). The record is written once, when the specialization's body has been evaluated.
@@ -1279,3 +1301,347 @@ confirms on the three corpora or does not. The range of §14.2 does not move. Th
 emitter while reading (the save of an assignment's old value, a call run twice as a receiver, a capture read
 after a later entry wrote it, a drop decided by the C text of a task's `return`), which is §8.2's point: at each
 of these the lowering does what is right and the difference is a filed fault.
+
+## 15. Every decision of the tree emitter, with what it reads (2026-12-23)
+
+The census §14.15 reports, by the `ir-decisions` lane. Every path and line number is of commit `177afb9393`
+(#2701). A builder's author looks up here what the C emitter does at a form of his, and from which state.
+
+**203 rows: 51 `recorded`, 114 `derived` (18 of them marked "walk"), 38 `emitter-only`.**
+
+- Of the 38 `emitter-only` rows, 6 are **R** (a new record is needed) and 32 are **S** (the builder can compute the
+  fact another way). Every place that takes a choice has its own row, so one fact can have several. Counted by fact:
+  R is 2 (DD3, met again in BE5, RE5 and WL3; OF11, met again in UT2) and S is 23 (DD4 = AO5, CO2 = MA5 = FB2 = FB5,
+  CL3 = AY5, RE4 = AT2, OF3 = GN6 = UT6, MA4 = CX1).
+- 31 `derived` rows are marked L6: the state-machine stage settles them, not step 1.
+- "Probed" in a row means that a program was compiled and its C or its output read. Every other row is by reading.
+- Read to the end: the 14 files of the brief, and (second pass) `functions/generation.yo`, `exprs/generation.yo`,
+  `functions/context.yo`, `functions/collection.yo`. `utils/index.yo` in a third pass
+  (its registries, names and layout code hold no decision about order, drops or frames: UT10, UT11).
+- An `R` or `S` is a judgement from reading. No builder was written to test one.
+
+### 15.1 How a row is classed
+
+- `recorded`: an evaluator record (an `ExprInfo` field, a `Variable` field, a table of `src/expr-info.yo`) decides it.
+- `derived`: the emitter computes it from the tree, the types and the records, and a builder that walks the same body can
+  compute the same. A `derived` row marked **(walk)** uses a set the emitter fills as it goes (what it already placed):
+  the builder needs the same set for its own walk, but nothing of the C.
+- `emitter-only`: it reads the C text, the C names, which C declarations were printed and which C blocks are open, or
+  a state that no record holds and that a walk of the tree does not reproduce. Two kinds:
+  - **S** (substitute): the decision stands for a fact the builder can compute another way (for example "is this local
+    assigned on this path"). No new record is needed, but the substitute has to be checked against the C.
+  - **R** (record): the fact is known nowhere outside the emitter; a record is needed before the lowering can copy it.
+- "probed" means that a program was compiled with `--emit-c` and its C read; every other row is by reading only.
+
+### 15.2 What the "declared in C" gate leaves out (rows DD3, BE5, RE5, WL3)
+
+Counted on 2026-12-23 by a throwaway patch over five complete test files and the first part of `src/main.yo` (the
+patch itself stopped that compile). Distinct scheduled drops left out: `try` 40, `match-nested` 33, `generators` 67,
+`coroutines` 88, `async-await` 776, and 167 in the part of `src/main.yo` that ran.
+
+| Why the drop was left out (the 1004 of the five test files) | Count | What the lowering does |
+| --- | --- | --- |
+| The node was evaluated again. The value is in the newer temporary, which is declared and dropped; the scope still lists the first one's drop | 654 | the record `ir-records` writes: the node a temporary was made for, and which one the node names now |
+| A closure literal with no captures, passed inline to a call (all in `async-await`) | 327 | the drop does nothing |
+| Left out at one point, emitted at a later one | 15 | at the first point the temporary is not made yet: definite assignment |
+| Declared later and then returned (all in `async-await`) | 8 | the caller owns it: definite assignment, and a move |
+
+None of these 1004 is a drop the program needed. The classes were told by name, position and type, and by reading the C
+at samples. **`src/main.yo` has a fifth cause, and it is a leak** (S2, found on 2026-12-24 by the comparison under
+`YO_CHECK_RECORDS`): `_ := <owned value>` in a task that suspends. The binding has a minted name and a slot of the
+frame, so the gate takes it for a temporary never made, and its drop is left out when the discard is in a nested block
+or a loop, or when a later exit leaves the body. The lowering has a local for the binding and drops it like any other.
+
+### 15.3 `src/codegen/exprs/drop-dup.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| DD1 | Which values a node drops when its scope or statement ends, and in which order | `generate_deferred_drop_expressions` :634 | `ExprInfo.deferred_drop_expressions` | recorded | |
+| DD2 | At which of several flush points a drop on a shared node is emitted: a one-expression block shares its node with its tail, so the call's own flush and the block's flush both see the list, and the first one wins | same, :674 | `FunctionGenerationContext.emitted_deferred_drop_ids` | derived (walk) | |
+| DD3 | A scheduled drop of a temporary that never got a C declaration is **not emitted** | same, :696; the twin gates in `has_pending_emittable_drop` :591 | `CodeGenContext.declared_c_var_names`, which `Emitter` fills by **parsing the emitted line** (`_emitter_record_declared_temp`, `src/emitter.yo`), and the shape of the name (`_looks_like_minted_temp`) | emitter-only **R** | "this temporary's value was taken by its consumer, or was never made": the evaluator schedules the drop when it mints the temporary (`attach_temp_variable_to_expr`) and the emitter silently corrects it. The record belongs on the temporary's `Variable` (or the drop is not scheduled): `src/evaluator/utils.yo`, `exprs/begin.yo` (`_schedule_scope_end_drops`). **Measured** (15.2): a node evaluated twice, or a closure literal with no captures. One shape is a leak: `_ := v` in a task that suspends |
+| DD4 | A drop is skipped once because a `&&`/`\|\|` already emitted it in its branch | same, :705 | `short_circuit_handled_drop_var_names`: a consume-once set of **names** | emitter-only **S** | same fact as AO5 |
+| DD5 | A drop whose target is a capture of the closure is not the body's | same, :688 (`is_deferred_drop_for_closure_capture`, `utils/index.yo` :2580) | `is_fnonce_capture_drop`, `is_fnonce_post_call_release` (recorded, by drop node id), and for every other drop a **name** match against `current_closure_captures` | derived | The match is by spelling: a pattern binding with a capture's name is never dropped (probed, S2, filed; no other binding may shadow). The builder must match by declaration site |
+| DD6 | A by-value parameter's drop is emitted only at the function's end, never at an expression's flush, although a one-expression body carries it on the expression's node | `_drop_target_is_parameter` :528, `skip_param_drops`/`only_param_drops` | `Variable.is_parameter`, `is_fnonce_capture_drop`, `is_fnonce_post_call_release` | recorded | |
+| DD7 | A flush of a node's drops is held back until its owner releases it (a `match` subject that carries an origin) | same, :648 | `held_drop_carriers` (set by `match.yo`) | derived (walk) | see M rows |
+| DD8 | An early-exit-only drop is emitted only if its target is declared and its C block is open at the exit | `generate_early_return_only_deferred_drop_expressions` :833 | `CodeGenContext.declared_scopes`, filled by scanning emitted lines for `<type> <name> = ` and braces (`_emitter_track_scope`, `src/emitter.yo` :173); a frame slot by `sm_slot_of` | emitter-only **S** | "assigned on every path to this exit, and its scope is open": definite assignment over the lowered statements. The evaluator attaches the drop by source position, which is before the assignment for `x := match(…)` whose arm returns |
+| DD9 | The same early-exit drop is left out when another channel releases that value at the same exit | same, `_releases_a_released_value` :762 | `Variable.id` of both targets, else the two names | derived | |
+| DD10 | What dropping a value of type `T` runs: the glue first, then fields; the tag switch; a NULL test for a nullable-pointer enum; nothing for a cell primitive | `generate_drop_code_for_value` :270 | the type, `get_type_trait_methods_by_name(type_key(T), DROP_GLUE_METHOD_LABEL)` | derived | A printer's matter: YIR says `drop(place)` only. The glue is registered by codegen's own collection (`_synthesize_and_register_dispose`, `functions/collection.yo`), not by the evaluator |
+| DD11 | Whether the type of the dropped value is known: an unresolved `SomeT` that is not a future emits **nothing** | same, :277, :487; `resolve_some_type_param_type` :99 recovers a parameter's type from the enclosing signature **by the parameter's label** | `ExprInfo.ty`, `current_function_type` | derived | The builder takes a local's slot type from the signature, never from the atom. A drop at an open type must be an error in a closed body (V-rule) |
+| DD12 | A cold `io.async` value drops its captures; a started or erased future is released by count | same, :303, :317 | `future_value_info`: is the type's **C name** in `CodeGenContext.future_values`, filled by codegen's pre-pass `_register_io_async_future_value` | derived | From the type: the future is an `io.async` instance (its `SomeT` resolution) or erased. The registration order must not matter; see AS rows |
+
+### 15.4 `src/codegen/exprs/begin.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| BE1 | A block has a result temporary | `generate_begin` :298 | `ExprInfo.variable_name`, `ty`, `control_flow` | recorded | |
+| BE2 | Statements after one that always exits are not emitted | same, :364; `live_block_statements` (`functions/context.yo` :675) | `ExprInfo.control_flow`, or a missing `ExprInfo` | recorded | |
+| BE3 | A temporary the statement lent is dropped right after its statement, not at the block's end | `_flush_stmt_lent_temp_drops` :171 | `is_lent_temp_token` (a **token**), the temporary's `Variable.token`, the statement's and the next statement's tokens (a source-span test), the block's own drop list, and the name's shape for "is a temporary" | recorded | Keyed by token and decided by span: a builder that knows which node minted the temporary must still give the same answer. Not flushed for a block's **last** statement, nor when the statement's module is `auto-generated://` |
+| BE4 | A scheduled drop whose temporary's C block has already closed is **not emitted** at the block's end | `_emit_one_deferred_drop` :93 | `declared_scopes` | emitter-only **S** | The temporary died in an inner construct (a `while` step's old value). In YIR the storage's owner region says it, if the builder puts the temporary in the region of the construct that made it; the evaluator lists it on the outer block |
+| BE5 | A scheduled drop of a temporary never declared is not emitted | same, :75 | `declared_c_var_names` | emitter-only **R** | same fact as DD3 |
+| BE6 | The drops of all enclosing scopes ride one list, innermost first, each once | :324, :403 (`concat_pending_drops`, `utils/index.yo` :2511) | the enclosing blocks' lists; node ids | derived (walk) | |
+| BE7 | The block's result temporary counts as live for an exit only after the block has closed | :392 (`mark_declared_in_scope`) | order of emission | derived | the assignment to the result temp is the block's last statement |
+| BE8 | A generator local moves from a C local to its frame field at the first statement that suspends, and an exit before that drops the C local | `late_frame_entry_before` :250 | `late_frame_entries` (computed in `gen.yo`) | derived | L6; see G rows |
+
+### 15.5 `src/codegen/exprs/return.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| RE1 | The returned value is taken before any drop runs, and what is its temporary | `generate_return` :537 | `ExprInfo.variable_name`; no temporary when the argument is the variable itself (`is_self_named_atom`) or a reference binding (`source_variable.is_ref`) | recorded | |
+| RE2 | The order at an exit: the `return`'s own drops, then its early-exit-only drops, then the open scopes' drops, innermost first | :797, :808, :863 | the three lists | recorded | |
+| RE3 | A pending drop is skipped when its value was moved before this exit | `_variable_moved_before_cleanup_point` :146 | `Variable.consumed_at_token`, the flow log (`variable_moved_at_cleanup_point`), `arg_move_region_holds`, `is_arm_keep_drop`, compared as **source positions** with the last token of the exit's tree | recorded | The builder that emits `move` statements has the same fact as dataflow; the emitter has four position rules that have each needed a fix (the issue names stand in the comments). O1 will differ here first |
+| RE4 | A pending drop is skipped when its target is not declared yet, or its C block is closed, at this exit | `_keep_pending_drop` :314, :351 | `declared_scopes` | emitter-only **S** | definite assignment, as DD8. The comment at :326 says why the recorded env cannot answer: it is the env at the scope's end |
+| RE5 | A pending drop of a temporary the C never declared is skipped at an exit | same, :275 | `declared_c_var_names` | emitter-only **R** | same fact as DD3 |
+| RE6 | Nothing of a binding is released at an exit inside its own initializer | same, :242 (`drop_target_is_being_initialized`, `functions/context.yo`) | `initializing_patterns`: the patterns being bound now, matched by declaration token | derived | the assignment comes after the initializer's statements |
+| RE7 | An assignment's saved old value is not released at an exit inside its right side | same, :251 | `current_assignment_save_temp`, a **name** | derived | See AS-rows of `assignment.yo`: the old value is saved before the right side in C and is still owned by the place until the store |
+| RE8 | A pending drop is skipped when the exit's own list has a drop of the same **name**, or when the returned atom is an owning local of the same **name** | same, :254, :257; `returned_own` :768 | the names of the drops; `Variable.is_owning_the_rc_value` | derived | By name, not by `Variable.id`. Only a pattern binding can shadow, and that shape was right when probed. The builder must go by variable |
+| RE9 | A drop already emitted on the way here is not emitted again at the exit | `_pending_drops_to_emit` :386 | `emitted_deferred_drop_ids` | derived (walk) | the set is "placed before this point in the walk", which stands for "on this path" only because a lent temporary's flush dominates what follows |
+| RE10 | In a state machine the returned value is copied out of its slot before the drops, and the exit completes the future | :737, :820 | `in_async_state_machine`, the future's type | derived | L6 |
+| RE11 | The type of the returned value when the node's own type is unresolved | :598 (compares the C type with `"void*"`) | `ExprInfo.ty`, `current_function_type.result`, in a task the **argument's** type | derived | the `result` local has the signature's type |
+| RE12 | The tail value of a one-expression body is materialized only when a drop runs after it | `generate_implicit_return_statement` :1005 (`has_pending_emittable_drop`) | the node's list and the two declaration sets | derived | in YIR always `result = …` first; no difference a program sees |
+| RE13 | A body whose evaluation threw still gets a definition: `return (void*)0`, or the failure text itself | :886, :896 (tests the prefix `// Failed to transpile`) | the declared type, the C text | derived | the builder's "failed body" skip; such a body must have no caller |
+
+### 15.6 `src/codegen/exprs/and-or.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| AO1 | C's own `&&`/`\|\|` or an `if` chain | `generate_op_and` :453, `generate_op_or` :606, `_expr_may_have_side_effects` :126 | `ExprInfo.variable_name`/`value` over the operand's tree, `lookup_skipped_operand_drops` | derived | **Not only a spelling**: AO4's early drop happens only in the chain form, so the predicate decides when the first operand's temporaries die |
+| AO2 | A constant operand is folded, and what follows it is not evaluated; one after a run-time operand stays | :417, :572 | `ExprInfo.value` | recorded | |
+| AO3 | A temporary that operand `k` made is dropped inside the branch that evaluates `k`, although the evaluator scheduled the drop on the enclosing block or body node | `_collect_created_var_names_from_expr` :166, `_emit_drops_for_conditional_branch` :306 | the operand's tree: every `variable_name` that has a temporary's shape; matched to the drops by **name** | derived | The evaluator's list alone puts the drop on the wrong path (the operand may be skipped). The builder computes the owner region from the node that mints the temporary |
+| AO4 | The first operand's temporaries are dropped right after the whole operator, not at the statement's or block's end | :549, :689 | as AO3 | derived | only in the chain form (AO1) |
+| AO5 | One temporary's drop reaches the emitter through two drop nodes with different ids (inner operator, outer operator, scope end); all but the first are suppressed | :240, :245, `note_short_circuit_handled`, `take_short_circuit_handled` (`functions/context.yo` :402, :415) | `short_circuit_emitted_drop_targets` (names, never cleared in a function) and `short_circuit_handled_drop_var_names` (names, removed at the first hit) | emitter-only **S** | One drop per `Variable`, on the path that made it. The names are also marked handled when nothing was emitted (:361), so the next flush is skipped on the strength of the mark |
+| AO6 | An inner operand's temporary is not dropped at the outer operator, since its C block has closed | `_emit_node_list_drops` :255 | `declared_scopes` | emitter-only **S** | the region that owns the temporary's storage |
+| AO7 | An operator nested in another looks for its operands' drops on the outermost operator's node | `short_circuit_root_node` :388, :478 | the innermost enclosing root, set by the walk | derived (walk) | |
+| AO8 | A value the skipped operand would have moved is dropped on the skipping path | `_close_short_circuit_if` :63 | `lookup_skipped_operand_drops` | recorded | these drops are never marked as emitted: one per path |
+
+### 15.7 `src/codegen/exprs/cond.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| CO1 | Which arms are lowered; a true first arm is lowered with no branch; nothing after a true arm | `generate_cond_expression` :368 to :415, :557 | `ExprInfo.value` of each condition | recorded | `case_executed` is not read here; the condition's value is |
+| CO2 | Whether an arm ends in an exit, so that its value is not assigned | `_is_cf_code` :153 | the **C text** of the arm: equal to `continue` or `break`, starts with `goto`, or contains the word `return` outside a string literal | emitter-only **S** | `ExprInfo.control_flow` of the arm, or its type is `never` |
+| CO3 | An arm's unit value is still a statement | `_emit_unassigned_arm_code` :163 | the arm's type; the text is not a temporary's name | derived | |
+| CO4 | A folded `cond` whose recorded temporary is not the one its arm produced declares it | :492 (compares the C text with the recorded name) | `ExprInfo.variable_name`, the C text | derived | the arm's value is assigned to the result local. The comment says the evaluator's block finale mints the node's temporary a second time, so the recorded name can be one that nothing defines |
+| CO5 | An arm of a `cond` in a function that returns a reference is the address of its value | `_maybe_address_of` :133 | `fn_result_is_ref(current_function_type)`, both types, `chain_leaf_pointer_code` (`is_chain_ref_binding_leaf`, by token) | derived | It asks about the enclosing **function**, not about this `cond`'s position |
+| CO6 | A condition's temporaries die right after its value is read | `_emit_cond_if_head` :338 | the condition node's drop list | recorded | |
+| CO7 | A block arm's locals die at the arm's end, and an arm with no block drops the temporaries of its value node | `_emit_begin_arm` :326, `_emit_value_arm` :202 | the value node's list | recorded | |
+
+Note for O1: a block or arm that ends in an exit still prints its scope-end drops after the `return`
+(`begin.yo` :384, `cond.yo` :326). They are unreachable. The trace must not count them as a path.
+
+### 15.8 `src/codegen/exprs/assignment.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| AS1 | Whether an assignment has run-time code | `generate_assignment` :139, :159 to :190 | `is_compile_time_only_assignment`, `path_collection`, `Variable.is_compile_time_only`, `is_module_level` | recorded | |
+| AS2 | Where the old value is saved. **Classed as it will be after the fix** on `v0293/assign-old-value-order`: after the right side, right before the store, for every place. At `177afb9393` a plain place is saved **before** the right side (:230 to :279), one whose evaluation runs a call after it (`_place_evaluation_runs_a_call` :83, :204), one in a frame slot after it (:228, tested on the **C text**: starts with `sm->` or `(*sm->`) | `generate_assignment` | `ExprInfo.variable_name` is set, the place's type is not unit | derived | Probed: `s = { s = b; c }` freed the first value twice (S1, filed). Before the fix this was an `emitter-only` **S** row, since the frame layout chose the order. `LOAN_FACTS_PASS` §4.1's row `p = e` has the old order |
+| AS3 | A place whose evaluation runs a call is evaluated once, after the right side | `_place_evaluation_runs_a_call` :83, :204, :378, :430 | the place's tree, `index_method_value`, "is this method only the inline array index" | derived | |
+| AS5 | When the operands of the place are evaluated: a call inside it that has a temporary runs before the right side; what has none is spliced into the store and read after it, and read once more in the save | :192, :378, :430, :454 | the C text of the place | derived | see the probe below |
+| AS6 | Where the saved value lives in a state machine | :291 to :341 | `state_machine_variables`, searched by **name** | derived | L6 |
+| AS7 | The old value is dropped right after the store, or with its block | :487 | `lookup_immediate_old_value_drop`, else the block's list | recorded | |
+| AS8 | A right side that is a reference value stores the address of its place | `_reference_value_rhs` :125 | `converted_runtime_type`; strips `(*…)` from the C text | recorded | the text test only undoes the emitter's own spelling |
+| AS9 | A store into an erased future's place starts the future first | :459 | `type_implements_future`, and the place's **C type** ends in `*` | derived | from the types: an `io.async` instance into an erased slot |
+| AS10 | A store clears the "moved out" flag of a frame slot | :465 | the C text, `sm_move_flag_of` | derived | L6 |
+| AS11 | A unit right side still runs | :472 | the type, and "the text is not a temporary's name" | derived | |
+
+### 15.9 `src/codegen/exprs/init-assignment.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| IA1 | Whether `x := e` binds a value or a reference | `generate_initialization_assignment` :492 to :515 | the binder's form, `call_projection_mode`, `is_chain_ref_binding` (by **token**), the right side's type | recorded | one of `LOAN_FACTS_PASS` §4.2's token tables. `Variable.is_ref` of the bound variable says the same and is keyed by the binding |
+| IA2 | A borrow through a counted handle takes a count, held by a hidden local | `_generate_inout_local_binding` :271, :282 | the binder's `source_variable` and `lowered_to`; `lookup_local_borrow_step_pin` | recorded | |
+| IA3 | The order of a re-point: the new count, the old one's drop, the pin, then the pointer | `generate_local_borrow_repoint` :401 | fixed; `is_repoint_value_source` | recorded | |
+| IA4 | What a destructuring binds, lends and drops, in which order | :517 to :551, `_emit_destructurings` :131 | `runtime_destructurings`; `lookup_destructure_lends` and `lookup_arm_entry_drops`, two tables of `src/pattern.yo`, not of `expr-info.yo` | recorded | add `src/pattern.yo` to the tables that `LOWERED_IR` §2.1 counts |
+| IA5 | An initializer that reads a reference field binds the reference | `_reference_read_init_code` :475 | `is_reference_read_init` (by node id) | recorded | |
+| IA6 | A right side whose callee returns nothing binds nothing, although both recorded types say otherwise | :677 (`static_dispatch_callee_return_type(…) == "void"`), `resolve_some_type_to_concrete` :574, :713 | the callee's C prototype | derived | the evaluator leaves the call's `ExprInfo.ty` at an unresolved `T`; the builder must instantiate the callee's result type itself, as `LOAN_FACTS_PASS` §4.6 does |
+| IA7 | A binding writes its frame slot, or declares a C local | `_sm_binding_slot` :105, `_sm_local_slot` :218 | `state_machine_variables`, `Variable.id`, the alias owner (`sm_storage_id`) | derived | L6 |
+| IA8 | A binding that shares its owner's slot stores nothing | :598 (compares two C texts) | the C text | derived | `is_owning_the_same_rc_value_as`: two names, one storage. YIR needs one local for both |
+
+### 15.10 `src/codegen/exprs/other-fn-call.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| OF1 | A call, a constructor or an enum value is a statement with its own C local, or stays inside its parent's expression | `generate_other_function_call` :2142 and every exit in it; `bind_owning_result_temp` :289 | `ExprInfo.variable_name`; for an extern function also "does the result need a drop" (:3243) | recorded | An inline call runs where its text is spliced. A projection call never gets a local on three of its four paths, and a Dyn dispatch splices the receiver twice: **probed, the call runs twice** (S1, filed). In YIR it is one `call` and a place under its temporary |
+| OF2 | An earlier operand is copied into a C temporary when a later one may change it | `sequence_operand` :626, `_operand_code_is_settled` :768, `_operand_local_root` :914, `_operand_may_write` :1041, `_operand_mentions` :999 | the **C text** of the operand (a literal, a minted name, `->` or `(*` inside), names, the trees of the later operands | emitter-only **S** | Every operand is read at its own position; no copy decision exists in YIR. What must be right is the emitter's claim that an operand it did not copy cannot change |
+| OF3 | An operand lent by address is a place, or a value that is first stored in a temporary | `_apply_ref_amp` :1356, `_is_addressable_c_expr` :131, `_is_bare_literal` :439 | whether the **C text** parses as an lvalue | emitter-only **S** | place or value, from the node: a wrong answer lends a copy and loses the write (the comment at :167 names one). The temporary's own drop is the evaluator's |
+| OF4 | An argument reuses a C local of the same name that is open in an enclosing block, instead of its own rendered code | `_materialize_arg` :557 | `declared_scopes`, `shadow_binding_c_name` | emitter-only **S** | the operand is the place of its `Variable` (by id). The comment lists two fixed miscompiles of this rule |
+| OF5 | A call whose temporary was already declared in this function is **not emitted again** | :3244, :3382, :3704 | `declared_temp_vars`: a set of names, one per function, never popped | emitter-only **S** | a node is lowered once; a body emitted twice (an unrolled loop, a fused site) has to get its own locals |
+| OF6 | Which function a method call names | :2495 to :2526 | `lookup_method_callee_value`; when it is empty, the **first** entry of the type's registry with that name | recorded | the fallback is a guess (the comment says it is wrong for overloaded and generic methods). The builder must treat a missing record as an error, and the count of such calls has to be measured |
+| OF7 | A call's run-time operands and their order | :2195, :2234, :3108 | `runtime_arg_exprs_in_order` | recorded | **The record has holes**: empty for a constructor and for a closure-field call inside a specialized body, and longer than the field list when a field is compile-time only. The emitter rebuilds it from the labels (`_ctor_args_from_labeled` :1648, :3114). The builder needs the same repair, or the evaluator fills the record (`calls/type.yo`, `calls/function.yo`) |
+| OF8 | How a parameter is passed: by value, as `T*`, or as a fat pair | `fn_abi_param_is_ptr`, `fn_param_is_ptr_borrow` (`src/types/utils.yo` :6151, :6125) at every operand loop | the callee's function **type** alone: the slot's mode, `Dyn` or unsized pointee, a `Box` of one, a cell inside, "may the result point into a parameter", "may a parameter store a reference", the `static` origin | derived | A printer's matter: YIR's operand is a `ref` in every case. The callee's **definition** and the call must read the same type (specialized or not) |
+| OF9 | An operand that is itself a reference value goes through as it is, a place has its address taken | `reference_operand_is_value` :1574, `_reference_value_at_own_slot` :1178, `reference_slot_operand` :1603, `literal_element_operand` :1618, `_call_lends_its_reference` :1211 | `converted_runtime_type`, `ExprInfo.ty`, `is_reference_self_place`, `is_reference_read` (by node), `is_chain_ref_binding_leaf` (by **token**), the variable's `is_ref` | recorded | several predicates decide one thing. YIR's place-type rule V3 checks the result |
+| OF10 | A shared lend of a compile-time constant is the address of one static object | `_lent_constant_address` :1328 | `ExprInfo.value`, "the root variable is compile-time only" | derived | a value that allocates keeps a temporary, although the checker typed the lend `static` |
+| OF11 | The C type of the temporary that holds a returned future, and whether the callee returned a value that must be started | `_future_call_result_code` :2110, :3349 to :3381; `awaited_future_c_type_override`, `_async_override_return_type`, `emitted_return_type_string` (`functions/declarations.yo` :580, :479, :665) | the callee's **emitted** return type: the C struct name of the first `io.async` block found in its body, or codegen's name registry | emitter-only **R** | The call's own `ExprInfo.ty` can name the state machine of a definition-time trial that is never emitted (the comment at :3333). The record: the concrete type of a specialization's opaque result, written once when its body has been evaluated (`calls/comptime-fn.yo`, `calls/function.yo`), and the call's type taken from it |
+| OF12 | A closure call goes to the closure's own function, with its capture struct as the context | :2670, :3443 | `impl_closure_call_map`: capture struct id to function, filled before any body is emitted (`register_impl_closure_call_mappings`, `closures.yo` :536) and again at each literal | derived | from `is_closure_fn` and `get_closure_capture_info` (`src/function-value.yo`), which the evaluator writes. The literal's second registration adds `call_type`, which :2751 reads before it falls back to the function's type: the order of emission can change which one is read |
+| OF13 | A Dyn dispatch, a blanket method on a Dyn, or a call of a function-typed field | :2241 to :2284 | the receiver's type, "has the vtable a slot of this name" | derived | |
+| OF14 | The temporaries a call node carries are dropped right after the call | `generate_call_deferred_drops` and :2158, :3220 | the node's list | recorded | not on the inline exits (projection, no temporary): there the next flush point takes them (DD2) |
+| OF15 | A call to a function that will not be emitted becomes a comment | :3295 (`should_skip_function_codegen`) | the callee's registered type | derived | in YIR an error, never a silent hole |
+| OF16 | A call's result is `void` although both of its types say otherwise | :3318, :3669 | the callee's emitted return type, or the **spelling** `void*` | derived | instantiate the callee's result, as IA6 |
+| OF17 | Inside a state machine an operand is held in the frame when a later one suspends, and a lent temporary is read from its slot | :642, :668, `lent_operand` :1261, `_sm_lent_temp_slot` :353, `_store_temp_var_to_state_machine_if_needed` :311 | `sm_operand_holds`, `state_machine_variables` searched by **name**, the C text | derived | L6: a temporary live across a `suspend` |
+| OF18 | A cell's payload is evaluated before its allocator; a unit operand still runs | :2855, :2018, :2828, :2985 | types | derived | statement order |
+
+### 15.11 `src/codegen/exprs/closures.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| CL1 | A node builds a closure value: a literal, or a capture record made again | `is_closure_construction` | `ExprInfo.closure_function_value`, the node's value, its capture type | recorded | |
+| CL2 | What each field of the capture record holds, for a capture list | `generate_closure_construction` | `capture_field_inits` | recorded | |
+| CL3 | Where an implicit capture is read from: a C local of the function, a slot of the frame, or the enclosing closure's own context | same, :387 to :395 | the capture's **label** (a name), `state_machine_variables`, `current_closure_captures`, then `declared_scopes` or `declared_c_var_names` for "is there a C local of this name" | emitter-only **S** | the source `Variable` of the capture by declaration site: in YIR a capture is an operand that names a local of the enclosing body, or a field of its context parameter |
+| CL4 | The order in which the entries of a capture list are evaluated | same | nothing: the entries' code goes into one literal without `sequence_operand` | derived | statement order. Probed: a plain entry is read after a later entry's call wrote it; S1, filed |
+| CL5 | A capture that moves its source empties the frame slot, or sets its move flag | :190 | `Variable.consumed_at_token`, `variable_undone_moves` against the literal's token | recorded | L6; one of the token-keyed facts |
+| CL6 | The name of the record's temporary | same | `ExprInfo.variable_name`, else a minted name | recorded | |
+| CL7 | Calling convention: a closure's function takes `void* closure_context` first; a concrete closure is called directly (OF12), a `Dyn(Fn)` through its vtable; no captures gives an empty record | same, `register_impl_closure_call_mappings` :536 | types | derived | |
+| CL8 | A borrow capture stores an address, or a fat pair for an unsized referent | `borrow_capture_stores_pair` | the captured type | derived | |
+
+### 15.12 `src/codegen/exprs/match.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| MA1 | Which arms are emitted | `_case_executed` | `ExprInfo.case_executed` | recorded | |
+| MA2 | Which lowering a match takes: primitive switch or `if` chain (floats), NULL test, tag switch, or the ordered test chain; and the switch through one `Rc` cell | :2705 to :2780, `_lookthrough_switch_cell` :2312 | `is_primitive_match`, `lookup_match_arms` (`Arm.classic`), `lookup_match_mode`, the enum's layout | recorded | the pattern tree is a record; the choice of C shape is the printer's or the builder's own |
+| MA3 | A binding holds a copy of the part, a pointer to it, or the reference that the part holds | `_binds_by_ref`, :1999, :2189, `_emit_pattern_binding_decl` :70 | `lookup_match_mode`, the pattern atom (`mut(name)`), the part's type, "below a cell" | recorded | computed from the mode record and the pattern tree |
+| MA4 | A binding is declared through a second temporary | `_emit_pattern_binding_decl` :88, `_emit_place_binding_decl` | the C text of the initializer contains the binding's name | emitter-only **S** | exists for C scoping only (`T x = x.data…`); YIR locals are ids and never clash |
+| MA5 | The arm's value is stored to the result, or the arm's code is only a statement | `_is_control_flow_code` :301, used at :1210, :1258 and in the arm emitters | the arm's **C text** (`return`, `break`, `goto`, …) | emitter-only **S** | same fact as CO2: "the arm's end is reachable", `ExprInfo.control_flow` plus the builder's current block |
+| MA6 | An arm whose tail leaves has already released its drops | `_tail_exit_released_drops` :370 | the tail's head, `current_loop_label`, `current_continue_label` | derived (walk) | the exit's edge owns the drops |
+| MA7 | The arm's value is put in a temporary before the arm's drops run | :455, :504 | the arm's drop lists and the value's code | derived | YIR assigns the result, then drops |
+| MA8 | The subject is copied into its own temporary, or stays a place | :2632 | `lookup_match_mode`, `ExprInfo.variable_name` of the subject, is it an atom, **and the C text equals the temporary's name** (the subject's emitter already made it) | emitter-only **S** | the text test asks "did the callee's lowering bind the result to this temporary already": the builder's own operand (a local, not text) says it. A `mut`/`&` match of a place is never copied |
+| MA9 | The subject's temporaries die right after the subject, or after the whole construct | :2592, :2673, :2520 | `type_carries_origin` of the subject's type, MA8's answer, `held_drop_carriers` | derived (walk) | the region the builder gives these temporaries: the subject's, or the match's |
+| MA10 | The parts that a consuming match leaves unbound are dropped at the arm's entry | :2436 | `lookup_arm_entry_drops` | recorded | after the guard, before the body |
+| MA11 | A guard's temporaries die on both paths, before the test's jump | :2422 | the guard node's list | recorded | |
+| MA12 | The last arm of an exhaustive match has no tests; an or-pattern's last alternative neither | :2407, :2152 | arm position, guard, exhaustiveness (the evaluator accepted the match) | derived | |
+| MA13 | A place `trap` follows a match whose arms all leave | :2535 | `ExprInfo.control_flow` | recorded | `unreachable` in YIR |
+| MA14 | The result temporary counts as declared (and in scope after the construct) for later drops | :2574, :2543 | writes `declared_c_var_names` and `declared_scopes` by hand | emitter-only **S** | the writer's side of DD3, DD8 and BE4: the result is a local of the enclosing region, assigned on the arms that reach the end |
+| MA15 | A match binding's name means the arm's C local, the frame slot, or an outer variable | `_bind_pattern_name`, `_shadow_add`/`_shadow_remove`, `shadow_binding_decl_name`, `_place_add` | sets keyed by **name**, filled at the arm's entry and emptied at its end | derived (walk) | by declaration site. The capture case is a bug (S2, probed) |
+| MA16 | In a frame, which slot a binding has | `_inline_binding_sm_field` :861; the older lookup by env then by name :1108 to :1197 | declaration site and name in `state_machine_variables` | derived | L6. The older branch is reached only if `sm_inline_lowering` is `.None` while a state machine is emitted; see SM rows |
+| MA17 | A consuming match of a frame slot reads it once into a C local; a borrowing match of a temporary reads its slot | :2698 (text `/*yo_mv:`), :2689 | the **C text** carries a marker comment | emitter-only **S** | L6: "this read moves the slot", which is `match_mode == CONSUME` and the subject is a frame place |
+| MA18 | `match(&C, …)` of a constant binds into the constant's static object | :2601, `_lent_constant_address` | the constant's value and type | derived | |
+
+### 15.13 `src/codegen/exprs/async.yo` (read to its end)
+
+"L6" marks what only the state-machine stage of the plan needs.
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| AY1 | A no-`await` body runs as a plain call; any other becomes a state machine | `io_async_await_analysis` :2758 | `get_closure_await_analysis` by the closure's id, `register_io_async_closure_fid` | recorded | |
+| AY2 | The type of a future's result when its trait output is unresolved | :3105 to :3170, :3951 to :4038 | the closure function's return type, the body's `ExprInfo.ty`, then `g_async_block_result_types`, a table codegen writes and reads back at the await | derived | instantiate the closure's result, as IA6. The table must not be needed: whether it is filled depends on the order of emission |
+| AY3 | Which operands get a frame slot because a later operand suspends | `collect_operand_holds` :231, `_collect_operand_holds_list` | the tree, the lowerings, `runtime_arg_exprs_in_order`, `expr_contains_await` | derived | L6: live across a `suspend`. It skips an `io.async` call whole, its capture list included: S1, probed, filed |
+| AY4 | Which temporaries lent by address get a frame slot | `_collect_lent_holds` :329, `_lent_operand_may_be_temporary` :301 | the callee's type, `fn_abi_param_is_ptr`, the operand's place shape | derived | L6 |
+| AY5 | Where a capture without a list entry is read from | `_build_async_capture_struct_literal` :1915 to :1936, and the no-`await` path :4341 to :4377 | the label (a name); `_generate_sm_atom`; `declared_scopes`, `declared_c_var_names`, `current_closure_captures`. The two paths ask in a **different order** | emitter-only **S** | same fact as CL3 |
+| AY6 | The order in which the entries of its capture list are evaluated | same | nothing | derived | as CL4: S1, probed, filed |
+| AY7 | A moved capture empties the enclosing slot or sets its flag, right after the line that has the read | `_sm_capture_moved_out` :1806 | `type_requires_explicit_copy`, the C text starts with `sm->` | derived | L6: a `move` out of a frame place |
+| AY8 | The value of a no-`await` future is the closure's own temporary | :4390 (the C text starts with `__capture_`) | the **C text** | emitter-only **S** | the closure literal's lowering returns a local; "the closure has captures" (`get_closure_capture_info`) says the same |
+| AY9 | A future keeps its own copy of a `&T` parameter that it captures whole | `_lent_param_capture_fields` :1288 | `capture_struct_borrows` (`root_is_value_param`, an empty path), the field's type | recorded | |
+| AY10 | Which locals a finished, aborted or dropped frame still owns, and in which order they drop | `frame_local_drop_lines` :1367 | the analysis's variables (declaration order, read backwards), the slots of AY12, `state_machine_binding_ids`, a set that the **step's emission** fills (MA16) | derived (walk) | L6. "A pattern binding that borrows": `lookup_match_mode` of its match. The dispose is emitted after the step only because of this set |
+| AY11 | A slot that was moved out, or never filled, is not dropped | `_unless_moved_out` :1162, the flags of :536, :724 | `sm_move_flag_of`; "is a named local", from the **shape of the name** (`is_any_temp_variable_name`) | derived | L6: a drop flag in YIR. Whether a binding is a temporary needs a bit on `Variable` instead of the name's shape |
+| AY12 | Which locals live in the frame, a field each | `frame_cross_boundary` :3356, `frame_variables` :3451 | SM1; the closure parameters' declaration sites; the owner of a shared value | derived | L6 |
+| AY13 | A capture is read through the capture struct, and a body binding of the same name is not one | `kind_frame_captures` :2927 | `is_capture_field_binding`, by declaration site | recorded | |
+| AY14 | An `await` of a small wrapper runs the wrapper in the caller | `fused_await_site` :1994 | `await_fusion_candidate` (the evaluator's verdict), and then "was the wrapper's state machine **already emitted**" (:2044), the depth of the chain (4), the argument count, the `Io` type | emitter-only **S** | an optimization over YIR, not a decision of the lowering: a pass that inlines a callee's `coroutine` body needs none of these. As it stands, whether a site is fused depends on emission order |
+| AY15 | A fused site's drops: the wrapper's own lists, with the caller's sets put away; the capture's fields at the site's end | `emit_fused_await` :2534, `_enter_wrapper_scope` :2513, `_emit_fused_site_end_releases` :2333 | the lists; the walk's sets | derived (walk) | follows from inlining YIR |
+| AY16 | The temporary minted for a future that is started in place, or fused, holds nothing, so its drop is not emitted | :2555, `sm_lowering_note_moved_into_slot`; `src/codegen/async/state-machine.yo` :1790 | a set of C names (`moved_into_slot`) that the walk fills at each await | derived (walk) | `await` consumes its operand: a `move` in YIR |
+| AY17 | The order in which struct definitions are printed; the frame's embedded children | :978, :631 | C type names | derived | the printer's |
+
+Not a decision, noted for the builder: a field type of a capture struct has to come from the instantiated type.
+`_capture_struct_fields` (:1188) exists for that, but :2349, :2426, :3521 and :4187 still read the registry
+(`get_struct_fields`), which holds the first instantiation's types. The shape I ran (one generic `io.async` at two
+types, dropped cold, awaited and spawned) was right.
+
+### 15.14 `src/codegen/exprs/await.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| AW1 | An `await` outside a task blocks; inside one it suspends | `generate_await` :84 | `sm_inline_lowering` | derived | the kind of the body |
+| AW2 | Order of evaluation: the future, then the `Io` receiver, which is generated once for `run_until` and once for the injection | :105, :210, :213; the same in `io.spawn` (`src/codegen/exprs/generation.yo` :612, :672, :676) | nothing | derived | statement order. Probed: the receiver runs twice and after its argument; S1, filed |
+| AW3 | The result's type when the future's output is unresolved | :118 to :169 | `ExprInfo.ty` of the await, then the resolutions inside the types | derived | as AY2 |
+| AW4 | Where the awaited cell lives: this C frame, or a block | :185 | `future_value_info`, by the type's C name | derived | same fact as DD12 |
+| AW5 | A result with drop glue is moved out and the future is marked as taken; one without is copied | :227, :349 | the type | derived | YIR: `await` moves the result |
+| AW6 | A joined handle is consumed, and its reference goes at the await | :373 | the handle's type, `is_scoped_join_handle_await_call` | recorded | |
+| AW7 | The result is also stored into its frame slot | :381 | `sm_slot_of` | derived | L6 |
+
+### 15.15 `src/codegen/exprs/gen.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| GE1 | The fields of a generator's frame | `_layout_gen_frame` :223 | `get_gen_yield_analysis`, SM1, the captures, `collect_operand_holds`; sorted by alignment | derived | L6 |
+| GE2 | A coroutine's parameter: a frame field, or a C local when it does not cross a `yield`; by value or through its pointer | :245 to :277 | the parameter's local by declaration site; `fn_abi_param_is_ptr` | derived | L6 |
+| GE3 | The snapshots of a resume's argument are never frame fields | :264 | the variable's **name** starts with `CORO_ARG_SNAPSHOT_PREFIX` | derived | L6; a bit on the variable is better than a prefix |
+| GE4 | The order of the captures at `gen(…)`/`coro(…)` | `generate_gen_expr` :648 | nothing | derived | as CL4; probed for `coro` |
+| GE5 | A `yield` stores the item, or lends the place by address | `generate_yield` :687 | the written argument's shape (`&x`, `&mut x`), the item's type | recorded | `LOWERED_IR`: `yield` takes an operand or a borrow |
+| GE6 | What a resume's argument becomes: a place, an owned temporary, or dropped on the spot | :739 to :757 | `yield_reference_mode`, `is_discarded_yield`, `yield_entry_block`, by node id | recorded | |
+| GE7 | The drop of an unfinished generator: its live locals, newest first, then the captures it did not move | :1019 to :1032 | as AY10 | derived (walk) | L6 |
+| GE8 | Which step is not `always_inline` | `_recursive_gen_steps` :568 | the calls that the emitted steps made (`g_gen_step_callees`, `gen_step_calls`) | derived (walk) | the printer's: a cycle in the call graph of the YIR functions |
+
+### 15.16 `src/codegen/async/state-machine.yo` (read to its end)
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| SM1 | Which locals cross a suspension | `compute_cross_boundary_variables` :913, `_lv_walk` :656 | the tree by **source position**, the lowerings, the records of patterns, pins and destructurings; every local when a node of another module is met; every local of a name when a read has no env | derived | L6: liveness over the YIR's blocks, which is exact where this is conservative. The frame will get **smaller**, so `--max-frame-size` and the frame-size goldens change |
+| SM2 | A local whose address is taken lives to its scope's end | `_lv_mark_scope` :322, `_lv_mark_call_lends` :411, `_lv_mark_capture_list_borrows` :339 | `&x`, a capture list, the callee's pointer parameters | derived | L6: `borrow` statements |
+| SM3 | A local with drop glue lives to its scope's end | `_lv_end` :291 | `type_contains_rc_cell_or_move_only` | derived | L6: its `drop` is a use |
+| SM4 | A generator's local enters the frame late | :1103 to :1129, `_lv_address_free` :606 | types that may hold an address, moves by position | derived | L6; an optimization |
+| SM5 | Two locals share a field | `compute_overlapping_slots` :1187 | SM1's ranges, **the C type's text**, temporaries only for owning types | derived | L6; the type itself is the key |
+| SM6 | An `await`'s result is a C local, or a frame field when a later await comes before its use | :1018 to :1043, `inline_await_result_fields` :1638, `g_local_await_results` | positions; keyed by `module:row:col` of the call | derived | L6: liveness of the result local. Several awaits in one template literal keep their values (probed) |
+| SM7 | A child future runs in the parent's frame, or in a block of its own | `_embeddable_child` :1892 | `frame_infos` by the future's **C type name**; every frame is registered before any body | derived | L6: the operand's type is an `io.async` instance |
+| SM8 | The operand of an `await` read out of a field takes a reference of its own | `emit_future_store_into_slot`, `_await_future_expr_is_borrowed_place` (`src/codegen/async/state-code-gen.yo` :100, :126) | the shape of the operand's tree | derived | L6: `copy`/`move` of the operand. An `await` consumes its future, so a read out of a field is a `move` of a field |
+| SM9 | An await's owned result is bound to the evaluator's temporary and stored in its slot | `_bind_await_result_to_temp` :2086 | `ExprInfo.variable_name`, the type, a comparison of two C texts | derived | done only so that the temporary is "declared" and DD3 does not skip its drop |
+| SM10 | The end of a body completes the task unless its last statement is a `return` | :2314 | the tail's head | derived | the current block is reachable |
+| SM11 | What an abort does in each state | `generate_async_block_cancel_pending_function_inline` :2396 | the list of suspensions the step's emission made | derived (walk) | L6: the `suspend` edges |
+| SM12 | An await that is generated twice is an internal error | :1736 | the walk's set | derived (walk) | S1 bugs of this lane are of this kind: a value rendered twice as text. YIR cannot express it |
+
+### 15.17 The other readers of the drop lists, and the shared files
+
+`grep -rl deferred_drop_expressions src/codegen` names 16 files. The tables above have 9 of them. `atom.yo`,
+`while-loop.yo` were read to their ends; of `functions/generation.yo` lines 150 to 470 and of `exprs/generation.yo` lines
+600 to 760, 840 to 900 and 1025 to 1360 were read; `functions/context.yo` was read around its sets;
+`functions/collection.yo`, `types/collection.yo` and `utils/index.yo` only at the lines that read the lists (they walk the drop
+nodes to collect functions and types, and decide nothing).
+
+| # | The decision | Where | What it reads | Class | The record, or the substitute |
+| --- | --- | --- | --- | --- | --- |
+| AT1 | Which locals a `break` or `continue` drops | `_emit_loop_body_drops_before_exit` (`src/codegen/exprs/atom.yo` :330) | the pending list above `loop_body_drops_baseline_count` (a **count** set at the loop's head) | derived (walk) | the edge out of the scopes up to the loop |
+| AT2 | One of them is skipped when it is not declared, or its C block is closed | same, :417 | `declared_scopes` | emitter-only **S** | same fact as RE4 |
+| AT3 | One of them is skipped when it was moved before the exit, or is declared after it | same, :394 to :415 | `consumed_at_token`, `variable_moved_at_cleanup_point`, `initialized_at_token`, as **character offsets** compared with the exit's token | recorded | same fact as RE3: the exit has the rule a second time, in other words |
+| AT4 | One of them runs only while its frame slot's flag is clear | same, :458 | the slot's C text, `sm_move_flag_of` | derived | L6: a drop flag |
+| AT5 | `continue` in a three-part `while` jumps to the step; `break` inside a `match` is a `goto` | :732 to :770 | `current_continue_label`, `inside_match` | derived | block targets |
+| AT6 | At a bare `return` in a task, a pending drop's statement is printed only if its **C text** contains `sm->` | :801, :838 | the C text of the drop | emitter-only **S** | "the drop's target is live at this exit", the scope lists' own fact, which `return()` uses (`return.yo` has no such test). Today's choice is a bug, not a decision to copy: an `Option` local without a frame slot is not dropped at `return;` and is at `return()` (probed). A drop that writes its statement while it renders passes the test unseen (probed) |
+| AT7 | A read that moves a value out of a frame slot empties the slot after the line that has the read | `_sm_consuming_read` :1127 | `consumed_at_token` and the undone moves, **equal by token** to the read; the text starts with `sm->`; a marker comment in the C | derived | L6: `move` of a frame place. One of the token-keyed facts |
+| AT8 | What a name means: a pattern binding, a frame slot, a capture, an outer owner's slot, a C local, or a constant | `_generate_sm_atom` :72, `_generate_atom_read` :728 | sets by name first, then ids, then declaration site, then name alone | derived (walk) | the binding's `Variable` |
+| AT9 | A name is read through its pointer, or is the value | `_var_read_code` :558, `param_storage_is_fat_reference` :629 | `Variable.is_ref`, the slot's type, the **prototype** for a parameter | derived | same fact as OF8: the C storage of a parameter comes from `fn_abi_param_is_ptr` |
+| AT10 | A reference whose C storage is a value is lent by the address of that value | `_reference_self_place_code` :676 (reads the parentheses of the C text at :704) | the binding's kind, the C text | derived | from AT9's facts |
+| WL1 | A `while` condition's temporaries die on both edges, before the branch | `_emit_while_cond_break` (`src/codegen/exprs/while-loop.yo` :248) | the condition node's list, `has_pending_emittable_drop` | recorded | as CO6 |
+| WL2 | A step's temporaries die after the step, a loop body's locals at each iteration's end | :338 to :360, `generate_loop_body` :82 | the nodes' lists | recorded | |
+| WL3 | A loop body skips the drop of a temporary that was never declared, or that a short circuit handled | :174, :189 | `declared_c_var_names`, the handled names | emitter-only **R** | same facts as DD3 (**R**) and AO5 (S): the third copy of the gate |
+| WL4 | A `while` over constants is a sequence of bodies | :268 | `comptime_unrolled_bodies` | recorded | |
+| FB1 | A body's result is taken before its scope-end drops | `generate_function_body` (`src/codegen/functions/generation.yo` :180), :323 | "has the body drops" | derived | as RE12 |
+| FB2 | A tail that is already a `return` statement is not returned again | :316 | the **C text** starts with `return ` | emitter-only **S** | same fact as CO2 |
+| FB3 | A one-expression body flushes its non-parameter drops before the body is rendered, on the strength that a temporary not declared yet is skipped | :436 | DD3's gate | emitter-only **S** | nothing dies before the body runs: the early flush does nothing but rely on the gate. In YIR the drops come after the expression |
+| FB4 | The C local `__yo_scope_ret`'s type is the override of the signature | :340 | `override_return_type_str` | derived | the `result` local's type |
+| GN1 | A constant that allocates is put in the evaluator's temporary, so that its drop is emitted | `_materialize_owned_rc_comptime_value` (`src/codegen/exprs/generation.yo` :858) | the value, `Variable.is_owning_the_rc_value` | recorded | |
+| GN2 | A read of an argument's temporary after a suspension is its slot's | `_sm_arg_temp_read` :1331 | `is_arg_temp_across_suspension`, the text equals the name, `declared_scopes` | emitter-only **S** | L6: the frame decides where a local is; nothing asks whether the C local is open |
+| GN3 | A spawned handle is bound to the evaluator's temporary | `_generate_io_spawn` :612 | `ExprInfo.variable_name` | recorded | |
+| GN4 | A call to a `never` function is followed by a placeholder value | :1296 | the callee's type | derived | `unreachable` |
+| FB5 | A value-returning function whose tail has no C ends in a trap | :371, :390 (`src/codegen/functions/generation.yo`) | the tail's **C text** is empty; for a statement before the tail, `ExprInfo.control_flow` | emitter-only **S** | same fact as CO2 (the end is not reachable) |
+| FB6 | A tail that could not be emitted is printed as a comment with no `return` | :304 | the **C text** starts with `// Failed to transpile` | emitter-only **S** | the builder counts the node as unlowered and skips the body |
+| FB7 | A statement whose value is only its own temporary prints nothing | :227, :280 | the C text is the temporary's name (`is_temp_variable_name`) | derived | a statement has no text in YIR |
+| FB8 | The statements after one that always exits are not emitted | :255 | `ExprInfo.control_flow`, or the statement is a `return` | recorded | same fact as BE2 |
+| GN5 | A rewritten call is emitted as its lowering | `generate_func_call` (`src/codegen/exprs/generation.yo` :1045) | `expr_info_lowered_to`, else `lookup_lowering`; `ast_rewritten_view` for every node | recorded | |
+| GN6 | An indexed receiver that is a value is first stored in a C temporary | `_generate_index_trait_call` :729, the text at :750 | the callee's shape, `expr_info_index_trait_ptr_type`, `call_projection_mode`; and whether the **C text** is already the callee's temporary | emitter-only **S** | place or value from the node, as OF3; the text test is MA8's |
+| GN7 | A compile-time value is printed as a constant, unless a run-time hole is in it | :1167 | the value, `runtime_arg_exprs_in_order`; and whether the rendered **C text** contains `/* skip generating value */` | emitter-only **S** | "the value is complete": a walk of the `EvalValue` for an unknown part |
+| GN8 | An `io.async` becomes a state machine, or runs in one piece | :1097 | `io_async_await_analysis`, `io_async_closure_body` | recorded | same fact as AY1 |
+| GN9 | The result of a `cond`, `match` or block in a task is stored in its slot too | `_store_result_temp_in_task` :899 | `ExprInfo.variable_name`, `state_machine_variables` | derived | L6: one local, one place |
+| GN10 | A scoped child's block is a field of the caller's frame | `_generate_io_spawn` :662 | `is_io_spawn_scoped_call` | derived | L6 |
+| GN11 | A primitive operator is a C operator, any other a call | :1246 | the operands' types and the resolved method | derived | `prim` or a call, by the callee |
+| CX1 | A pattern binding gets a fresh C name when the name is open in an enclosing C block | `shadow_binding_decl_name` (`src/codegen/functions/context.yo` :505) | `declared_scopes` | emitter-only **S** | same fact as MA4: exists for C scoping, YIR locals are ids |
+| CN1 | Which function bodies are emitted | `_find_function_calls_in_node` (`src/codegen/functions/collection.yo` :668) | a walk from the exports: callee values, `lookup_method_callee_value`, `lowered_to`, the drop lists, and **by method name** every method a receiver's type has | derived | the instances the calls of the lowered bodies name. The by-name step only adds functions |
+| CN2 | A generic original is not emitted, its specializations are | `_is_generic_unspecialized_func` :389, :929 | the registered function type, `fn_has_specializations`, `expr_contains_unknown_value` | derived | the instance on the call |
+| CN3 | What drop glue does: the user's `drop` first, then each owning field in declaration order; for an enum, the fields of its variant | `_synthesize_and_register_dispose` :1299, `_enum_dispose` :1418 | the type; the `Drop` impl found **by method name and trait id** | derived | same fact as DD10. The glue is written as Yo source text and evaluated |
+| CN4 | Which `upcast` pairs get a vtable slot | :689 | the types of the `upcast` operand and result | derived | |
+| UT1 | A call of a function that only forwards its parameters to an inline builtin is the builtin itself | `is_function_value_with_only_builtin_yo_inline_function_call` (`src/codegen/utils/index.yo` :1405) | the callee's body, by parameter **names** in order | derived | an inlining over YIR; the lowering keeps the call |
+| UT2 | The function's returned future is the **first** `io.async` in its body | `find_returned_async_block` :2603 | the body's tree in argument order | emitter-only **R** | same fact as OF11, and wrong: a function that builds two futures and returns the second emits C that does not compile (probed). The hidden type of the returned value is what the record holds |
+| UT3 | A future is a value to be started, or a cell already | `future_value_info` :2170, `future_start_code_of_c_type` | is the type's **C name** in `future_values` | derived | same fact as DD12: the type is an `io.async` instance's |
+| UT4 | The C name of a variable: its own, the C symbol, or the module's global | `_codegen_name_of_variables` :2344 | the variables of that **name** in the recorded scope, the last one; any parameter among them wins | derived | the `Variable` by id |
+| UT5 | An array or slice index is checked, unless it is proved or in range by reading it | `_checked_index_expr` :2713 | `guard_site_is_proved`; else the index's and the length's **C text** are decimal literals | emitter-only **S** | the index's known value: a constant operand and a constant length |
+| UT6 | A place of an unsized type is folded back to its fat pointer | `unsized_place_fat_code` :2819, `thin_place_pointer_code` :2859 | the **C text** has the form `(*F)` or `((*p))` | emitter-only **S** | place or pointer from the operand, as OF3 |
+| UT7 | A pointer is thin or fat; an enum is a bare pointer; a type variable is its resolution, else the type registered under its id | `pointer_c_type_string` :1770, `get_type_string` :1808 | the type; for an open type variable the C type **registry** | derived | the printer's business. An open type variable must not reach YIR (V-rule on types) |
+| UT8 | A borrow capture stores the fat pair, or the address of the place | `borrow_capture_stores_pair` :2840 | the place's and the field's types | derived | |
+| UT9 | Nested lists of pending drops hold each drop once | `concat_pending_drops` :2511 | node ids | derived (walk) | same fact as BE6 |
+| UT10 | Which case of a nullable-pointer enum an arm's pattern selects, and the variable that holds the payload | `nullable_arm_selects_payload` :1505, `nullable_arm_payload_binder` :1527, `can_optimize_as_simple_enum` :1542 | the enum's type and the pattern's variant name | derived | the arm's test and its projection, in YIR as for any enum; the NULL form is the printer's |
+| UT11 | The C name of a function, a type, a constant's static, a dispose id and a dyn instance; a type first met during emission is declared then, or the compiler stops | the registries of `CodeGenContext` :300, `register_function` :739, `_lookup_named_c_type` :1595 | order of first registration, and a suffix when two names meet | derived | A printer's matter: no order or drop depends on it. YIR names a function and a type by id |

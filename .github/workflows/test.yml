@@ -128,7 +128,7 @@ env:
   # firing was rejected by GH013 — RELEASE_PAT lacked the fine-grained
   # "Workflows: read and write" permission, which any push touching
   # .github/workflows/ requires (issues/fixed/release-seed-bump-needs-workflow-scope-pat.md).
-  SEED_VERSION: v0.2.92
+  SEED_VERSION: v0.2.93
 
   # apt-get waits on /var/lib/dpkg/lock-frontend FOREVER by default, and the
   # runner images run unattended-upgrades / apt-daily timers in the background.
@@ -398,6 +398,15 @@ jobs:
           bash scripts/check-decisions-test.sh
           bash scripts/check-decisions.sh
 
+      # What Yo can prove and cannot (plans/reference/VERIFICATION_COVERAGE.md):
+      # every row names files that exist, and a row that claims a proof names
+      # a fixture whose expected outcome says so. Runs no prover.
+      - name: Verification coverage page (check-verification-coverage)
+        run: |
+          set -euo pipefail
+          python3 -I scripts/check-verification-coverage.py --self-test
+          python3 -I scripts/check-verification-coverage.py
+
       # The spec baselines may only shrink (DEFAULT_ON_VERIFICATION D11a,
       # §2.4 item 9): a line std/spec-baseline.tsv or spec-baseline.tsv
       # gains over origin/develop is an unspecified function let through.
@@ -422,6 +431,17 @@ jobs:
       # §8.3 T6).
       - name: Allocator tables (check-allocator-tables)
         run: bash scripts/check-allocator-tables.sh
+
+      # Every builtin call head has one row in the lowering's table
+      # (plans/backlog/LOAN_FACTS_PASS.md §4, src/evaluator/yir-build/kinds.yo).
+      - name: Lowering kinds (check-yir-kinds)
+        run: bash scripts/check-yir-kinds.sh
+
+      # Every place that records a lowering has one row in the family that
+      # lowers it (plans/backlog/LOAN_FACTS_PASS.md §4.2,
+      # src/evaluator/yir-build/lowered.yo).
+      - name: Recorded lowerings (check-yir-records)
+        run: bash scripts/check-yir-records.sh
 
   vscode-extension:
     name: VS Code extension (package + Marketplace dry-run)
@@ -913,7 +933,8 @@ jobs:
         env:
           YO_TEST_LEAK_VERDICT: "0"
           YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
-        run: /tmp/yo-stage1 test ./tests/internal/verifier-std.test.yo --bail -v --compile-timeout-ms 1200000 --timeout 3600
+        # No --bail: one failing test does not hide the others.
+        run: /tmp/yo-stage1 test ./tests/internal/verifier-std.test.yo -v --compile-timeout-ms 1200000 --timeout 3600
 
   # The ubuntu-latest checks that need the tree-built STAGE 2 but not a build
   # of their own: fmt, the doc-import spelling and the build-system smoke. Until
@@ -1672,15 +1693,15 @@ jobs:
             // the peer sends, so it must wait for readiness and be woken.
             mut(sv_uninit) := MaybeUninit(Array(i32, usize(2))).new();
             sv := (*i32)(sv_uninit.as_ptr());
-            assert(socketpair_io.socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv) == i32(0), "socketpair");
-            fd0 := (sv.add(usize(0))).*;
-            fd1 := (sv.add(usize(1))).*;
+            assert(unsafe(socketpair_io.socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv)) == i32(0), "socketpair");
+            fd0 := unsafe(sv.add(usize(0)).*);
+            fd1 := unsafe(sv.add(usize(1)).*);
             assert(fcntl.setfl(fd0, (fcntl.getfl(fd0) | O_NONBLOCK)) == i32(0), "nonblocking");
             mut(b_uninit) := MaybeUninit(Array(u8, usize(16))).new();
             b := (*u8)(b_uninit.as_ptr());
-            r := tcp.recv(fd0, b, usize(16), i32(0), io);
+            r := unsafe(tcp.recv(fd0, b, usize(16), i32(0), io));
             io.await(yield_now(io));
-            assert(io.await(tcp.send(fd1, (*u8)("k"), usize(1), i32(0), io)) == i32(1), "send");
+            assert(io.await(unsafe(tcp.send(fd1, (*u8)("k"), usize(1), i32(0), io))) == i32(1), "send");
             assert(io.await(r) == i32(1), "parked recv woken");
             written := io.await(write_string("/probe-out.txt", "ok", io));
             assert(written.is_ok(), "write /probe-out.txt");

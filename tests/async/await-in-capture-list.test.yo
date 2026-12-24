@@ -1,0 +1,141 @@
+//! An `await` in the capture list of a nested `io.async` or of a closure belongs to the enclosing task: its frame has a point for it, and an
+//! earlier entry is held in the frame across it. Two tasks run at once, so a
+//! value left in a C local of the step is the other task's or garbage.
+//! issues/fixed/2026-12-23-an-await-in-the-capture-list-of-a-nested-io-async-is-not-seen-by-the-await-analysis.md
+pragma(Pragma.SkipWasm32Emscripten); // uses the async runtime end-to-end
+pragma(Pragma.SkipWasm32Wasi);
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+{ String } :: import("std/string");
+
+(mut(g_drops) : i32) = i32(0);
+Key :: struct(text : String, n : i32);
+impl(
+  Key,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + i32(1));
+    })
+  )
+);
+_key :: (fn(n : i32) -> Key)(Key(text : `a string that is long enough to be on the heap ${n}`, n : n));
+_val :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    n
+  })
+);
+_run :: (fn(f : Impl(Fn() -> i32)) -> i32)(f());
+
+_only :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    e.await(
+      e.async({ a : _key(n), b : e.await(_val(n * i32(10), e)) }(g : Io) => {
+        g.await(yield_now(g));
+        assert(a.text.len() > usize(20), "the key is alive");
+        a.n + b
+      })
+    )
+  })
+);
+test("the capture list's await is the task's only one of its own", {
+  g_drops = i32(0);
+  h1 := io.spawn(_only(i32(1), io));
+  h2 := io.spawn(_only(i32(2), io));
+  assert(match(h1.await(), .Some(v) => v, .None => i32(0)) == i32(11), "1 and 10");
+  assert(match(h2.await(), .Some(v) => v, .None => i32(0)) == i32(22), "2 and 20");
+  assert(g_drops == i32(2), "each key once");
+});
+
+_read_before :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    (mut(i) : i32) = n;
+    _z := e.await(_val(n, e));
+    r := e.await(
+      e.async({
+        a : i,
+        k : _key(n),
+        b : e.await(_val(n, e)),
+        c : {
+          i = (i + i32(5));
+          i
+        }
+      }(g : Io) => ((a * i32(100)) + ((k.n * i32(10)) + b + (c * i32(1000)))))
+    );
+    r
+  })
+);
+test("entries before and after the await", {
+  g_drops = i32(0);
+  h1 := io.spawn(_read_before(i32(1), io));
+  h2 := io.spawn(_read_before(i32(2), io));
+  assert(match(h1.await(), .Some(v) => v, .None => i32(0)) == i32(6111), "1, 1, 1, 6");
+  assert(match(h2.await(), .Some(v) => v, .None => i32(0)) == i32(7222), "2, 2, 2, 7");
+  assert(g_drops == i32(2), "each key once");
+});
+
+_closure :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    (mut(i) : i32) = n;
+    _run({
+      a : i,
+      k : _key(n),
+      b : e.await(_val(n, e)),
+      c : {
+        i = (i + i32(5));
+        i
+      }
+    }() => ((a * i32(100)) + ((k.n * i32(10)) + b + (c * i32(1000)))))
+  })
+);
+test("a plain closure's capture list", {
+  g_drops = i32(0);
+  h1 := io.spawn(_closure(i32(1), io));
+  h2 := io.spawn(_closure(i32(2), io));
+  assert(match(h1.await(), .Some(v) => v, .None => i32(0)) == i32(6111), "1, 1, 1, 6");
+  assert(match(h2.await(), .Some(v) => v, .None => i32(0)) == i32(7222), "2, 2, 2, 7");
+  assert(g_drops == i32(2), "each key once");
+});
+
+_branches :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    (mut(sum) : i32) = i32(0);
+    (mut(i) : i32) = i32(0);
+    while(i < i32(3), {
+      if(i == i32(1), {
+        sum = (
+          sum + e.await(e.async({ k : _key(i), b : e.await(_val(n, e)) }(g : Io) => (k.n + b)))
+        );
+      }, {
+        sum = (
+          sum + _run({ k : _key(i), b : e.await(_val(n, e)) }() => (k.n + b))
+        );
+      });
+      i = (i + i32(1));
+    });
+    sum
+  })
+);
+test("in a branch inside a loop", {
+  g_drops = i32(0);
+  h1 := io.spawn(_branches(i32(10), io));
+  h2 := io.spawn(_branches(i32(20), io));
+  assert(match(h1.await(), .Some(v) => v, .None => i32(0)) == i32(33), "three times 10, and 0 + 1 + 2");
+  assert(match(h2.await(), .Some(v) => v, .None => i32(0)) == i32(63), "three times 20, and 0 + 1 + 2");
+  assert(g_drops == i32(6), "each key once");
+});
+
+test("a task aborted at the capture list's await drops the earlier entry", {
+  g_drops = i32(0);
+  {
+    h := io.spawn(_only(i32(1), io));
+    h.abort();
+    assert(h.await().is_none(), "aborted");
+  };
+  (mut(spins) : i32) = i32(0);
+  while(spins < i32(20), {
+    io.await(yield_now(io));
+    spins = (spins + i32(1));
+  });
+  assert(g_drops == i32(1), "the key once");
+});

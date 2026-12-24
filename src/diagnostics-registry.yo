@@ -39,6 +39,7 @@ json :: import("std/encoding/json");
   E_RESERVED_NAME,
   E_FN_DEFINITION_CAPTURES,
   E_ENUM_UNDERSCORE_NAME,
+  E_STATEMENT_NOTHING_RUNS,
   E_INCOMPATIBLE_TYPES,
   E_TRAIT_NOT_IMPLEMENTED,
   E_ARGUMENT_COUNT_MISMATCH,
@@ -52,7 +53,6 @@ json :: import("std/encoding/json");
   E_CANNOT_REASSIGN,
   E_MAYBE_UNINITIALIZED,
   E_NO_MATCHING_CALL,
-  E_OPTIMISTIC_PANIC,
   E_CONFLICTING_IMPL,
   E_CANNOT_INFER,
   E_DYN_UNCALLABLE,
@@ -121,12 +121,18 @@ json :: import("std/encoding/json");
   E_TRIVIAL_DROP_BOUND,
   E_PROJECTION_BORROWS_NO_ARGUMENT,
   E_COMPTIME_INT_TOO_LARGE,
+  E_NO_WRITTEN_SPEC,
+  E_CLAUSE_MESSAGE,
+  E_CLAUSE_STATES_ONE_THING,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
   E_GLOBAL_ALLOCATOR_BY_VALUE,
   E_LINK_BUNDLED,
   E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY,
+  E_RAW_OPERATION_OUTSIDE_UNSAFE,
+  E_EMPTY_UNSAFE,
+  E_UNSAFE_IN_POINTER_TRAIT_IMPL,
   E_COMPTIME_ARGUMENT,
   E_COMPTIME_OVERFLOW,
   E_COMPTIME_DIVISION_BY_ZERO,
@@ -528,6 +534,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   );
   out.push(
     _mk_explain(
+      E_STATEMENT_NOTHING_RUNS,
+      "a module-level statement that nothing runs",
+      "没有任何东西会运行的模块级语句",
+      "A statement at the top level of a module is neither evaluated at compile time nor a binding, so it would never run.",
+      "模块顶层的语句既不在编译期求值，又不是绑定，因此永远不会运行。",
+      "A module has no body that runs. Its statements are evaluated at compile time (`::` definitions, `impl`, `derive`, `import`, `export`, `test`, `comptime_assert`), and at run time only its bindings are initialized, in order, before `main`: `x := e`, `(x : T) = e`, and `x = e` where `x` is one of them. Every other statement that needs a running program is this error: a call `f();`, an `if`, a `while` or a block, an assignment to a field or an element (`p.a = v;`), a destructuring of a run-time value (`{ a, b } := f();`). Write it in `main`, or in a function that `main` calls. A module-level binding whose value takes steps to compute calls a function: `table := build_table();`.",
+      "模块没有会运行的主体。它的语句在编译期求值（`::` 定义、`impl`、`derive`、`import`、`export`、`test`、`comptime_assert`），而在运行时只按顺序初始化它的绑定，且在 `main` 之前：`x := e`、`(x : T) = e`，以及对其中某个绑定 `x` 的 `x = e`。其他任何需要程序运行的语句都是此错误：调用 `f();`，`if`、`while` 或代码块，对字段或元素的赋值（`p.a = v;`），对运行时值的解构（`{ a, b } := f();`）。请把它写在 `main` 中，或写在 `main` 调用的函数中。若模块级绑定的值需要若干步骤才能算出，请调用一个函数：`table := build_table();`。",
+      "{ println } :: import(\"std/fmt\");\nprintln(\"starting\");\nmain :: (fn() -> unit)({\n  println(\"running\");\n});\nexport(main);\n",
+      "{ println } :: import(\"std/fmt\");\nmain :: (fn() -> unit)({\n  println(\"starting\");\n  println(\"running\");\n});\nexport(main);\n",
+      "The first `println` is a call at the top level of the module, and no run of the program reaches it.",
+      "第一个 `println` 是模块顶层的调用，程序的任何一次运行都不会执行到它。"
+    )
+  );
+  out.push(
+    _mk_explain(
       E_INCOMPATIBLE_TYPES,
       "incompatible types",
       "类型不兼容",
@@ -880,8 +901,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "写入了 `Rc` 载荷中的位置：对 `h.*` 或其下的位置赋值，或者以 `&mut` 实参、`self : &mut Self` 接收者的形式借出跨过句柄解引用的位置。",
       "An `Rc(T)` is Rust's `Rc`: copying the handle shares one cell, so the payload is read-only through the handle. A write through one handle would be seen through every other handle to the cell, and a borrow of the payload held elsewhere (a `&` lent to a future across an `await`, for one) would change under it. Shared state that is mutated goes through a door instead. `RefCell(T)` (`std/sync/refcell`) is the usual one: share an `Rc(RefCell(T))` and write inside `h.*.with_mut(v => ...)`, which checks at run time that no other access is running. `Rc.get_mut(&mut h)` gives `.Some(&mut T)` when no other `Rc` or `Weak` shares the cell, and `.None` otherwise; it never clones. `Rc.make_mut(&mut h)` (`T <: Clone`) gives `&mut T` after moving `h` to a fresh cell when the cell is shared, so the other handles keep the old value. `Rc.try_unwrap(h)` takes the payload out of the only handle. A value that is not shared at all is owned uniquely: a plain value, or a `Box(T)` for a stable address. Across threads, use `Arc(Mutex(T))`, `Arc(RwLock(T))` or atomics.",
       "`Rc(T)` 就是 Rust 的 `Rc`：复制句柄会共享同一个单元，因此载荷经由句柄是只读的。经由一个句柄的写入会被指向该单元的所有其他句柄看到，而别处持有的载荷借用（例如跨越 `await` 借给 future 的 `&`）会在其下发生改变。需要修改的共享状态应改走“门”。最常用的是 `RefCell(T)`（`std/sync/refcell`）：共享 `Rc(RefCell(T))`，并在 `h.*.with_mut(v => ...)` 中写入，它会在运行时检查没有其他访问正在进行。`Rc.get_mut(&mut h)` 在没有其他 `Rc` 或 `Weak` 共享该单元时给出 `.Some(&mut T)`，否则为 `.None`；它从不克隆。`Rc.make_mut(&mut h)`（要求 `T <: Clone`）在单元被共享时先把 `h` 移到一个新单元，再给出 `&mut T`，因此其他句柄保留旧值。`Rc.try_unwrap(h)` 从唯一的句柄中取出载荷。根本不共享的值应唯一拥有：普通值，或需要稳定地址时用 `Box(T)`。跨线程请使用 `Arc(Mutex(T))`、`Arc(RwLock(T))` 或原子类型。",
-      "count := Rc.new(i32(0));\nother := Rc.clone(count);\nother.* = i32(1);\n",
-      "{ RefCell } :: import(\"std/sync/refcell\");\ncount := Rc.new(RefCell(i32).new(i32(0)));\nother := Rc.clone(count);\nother.*.with_mut(v => {\n  v.* = i32(1);\n});\n",
+      "main :: (fn() -> unit)({\n  count := Rc.new(i32(0));\n  other := Rc.clone(count);\n  other.* = i32(1);\n});\nexport(main);\n",
+      "{ RefCell } :: import(\"std/sync/refcell\");\nmain :: (fn() -> unit)({\n  count := Rc.new(RefCell(i32).new(i32(0)));\n  other := Rc.clone(count);\n  other.*.with_mut(v => {\n    v.* = i32(1);\n  });\n});\nexport(main);\n",
       "`other` and `count` are two handles to one cell, whose payload is read-only through either; the `RefCell` inside the cell is the door that lets a handle write it, and `count.*.with(v => v)` then reads 1.",
       "`other` 与 `count` 是指向同一单元的两个句柄，经由任一句柄载荷都是只读的；单元内的 `RefCell` 是让句柄写入它的门，之后 `count.*.with(v => v)` 读到 1。"
     )
@@ -910,8 +931,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "`addr_of(x)` 中的 `x` 是 `&T` 参数，或是其中的位置（值结构体或元组的字段、它持有的数组的元素）：该参数是被调用方的副本，因此指针不是调用方的地址，并在调用返回时悬空。",
       "A `&T` parameter is a read-only borrow, and the borrow is a mode on the binding, not an address: codegen passes it as a copy of the caller's value, whatever the size of `T`, and in generic code the choice depends only on the instantiated type. So `addr_of(x)` inside the callee names the callee's copy. The pointer reads the same bytes while the call runs, but it is not the caller's place: a write through it is lost, a comparison with the caller's `addr_of` fails, and once the function returns the pointer dangles. Unsafe code that needs the caller's address says so in the signature: a `x : *T` parameter that the caller fills with `addr_of(place)`, or a `x : &mut T` parameter, which is passed as a pointer. To read the value, use `x` itself. A projection's `&T` parameter (a function returning `&T` or `&mut T`) is passed as a pointer and is not this error.",
       "`&T` 参数是只读借用，而借用是绑定上的模式，不是地址：代码生成把它作为调用方值的副本传入，与 `T` 的大小无关；在泛型代码中，这一选择只取决于实例化后的类型。因此被调用方中的 `addr_of(x)` 指向被调用方的副本。在调用期间该指针读到相同的字节，但它不是调用方的位置：经由它的写入会丢失，与调用方的 `addr_of` 比较不相等，函数返回后指针悬空。需要调用方地址的 unsafe 代码应在签名中写明：调用方以 `addr_of(place)` 填入的 `x : *T` 参数，或按指针传递的 `x : &mut T` 参数。只是读取值时直接使用 `x`。投影（返回 `&T` 或 `&mut T` 的函数）的 `&T` 参数按指针传递，不属于此错误。",
-      "pragma(Pragma.AllowUnsafe);\nS :: struct(n : usize);\nwhere_is :: (fn(s : &S) -> *S)(addr_of(s.*));\nmain :: (fn() -> unit)({\n  s := S(n : usize(1));\n  _p := where_is(&s);\n});\nexport(main);\n",
-      "pragma(Pragma.AllowUnsafe);\nS :: struct(n : usize);\nwhere_is :: (fn(s : *S) -> *S)(s);\nmain :: (fn() -> unit)({\n  s := S(n : usize(1));\n  _p := where_is(addr_of(s));\n});\nexport(main);\n",
+      "pragma(Pragma.AllowUnsafe);\nS :: struct(n : usize);\nwhere_is :: (fn(s : &S) -> *S)(unsafe(addr_of(s.*)));\nmain :: (fn() -> unit)({\n  s := S(n : usize(1));\n  _p := where_is(&s);\n});\nexport(main);\n",
+      "pragma(Pragma.AllowUnsafe);\nS :: struct(n : usize);\nwhere_is :: (fn(s : *S) -> *S)(s);\nmain :: (fn() -> unit)({\n  s := S(n : usize(1));\n  _p := unsafe(where_is(addr_of(s)));\n});\nexport(main);\n",
       "`s : &S` is the callee's copy, so `addr_of(s)` is not the address of `main`'s `s`; a `*S` parameter receives the caller's `addr_of(s)` itself.",
       "`s : &S` 是被调用方的副本，因此 `addr_of(s)` 不是 `main` 中 `s` 的地址；`*S` 参数接收的就是调用方的 `addr_of(s)` 本身。"
     )
@@ -923,8 +944,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "引用超出其声明的 origin",
       "A projection whose result spells its origin, `-> &(T, o)`, yields a place reached from a parameter the origin does not name; a trait impl declares a method result origin wider than its trait's; or a holder, result or parameter declared over the empty origin `static` receives a value that borrows a place.",
       "结果写出 origin 的投影 `-> &(T, o)` 产出的位置来自该 origin 未列出的参数；trait 的 impl 为方法结果声明了比 trait 更宽的 origin；或声明为空 origin `static` 的持有者、结果或参数收到了借用某个位置的值。",
-      "A result origin is the set of places the returned reference may point into. Elided, it is every reference parameter; spelled, it names the parameters (`-> &(T, xs)`) or origin parameters (`-> &(T, p)`) the result borrows, and a call freezes only those arguments. The body is checked against it: the place a projection yields must be reached from a parameter the origin names. An impl of a trait method may declare a narrower origin than the trait (a subset), never a wider one: callers through the trait, a `Dyn` included, rely on the trait's. Where the trait writes an associated type or a type argument (`next -> Option(Self.Item)`), it names origins of the impl's header, an origin parameter or `static`, never the place lent to `self`: such a member returns `&(T, p)` under `Item : &(T, p)`, or a value. The empty origin `static` names no place, so only values that borrow no place flow into it: a literal, a read of a `static`-typed place, or `&G` of an immutable module-level binding.",
-      "结果 origin 是返回的引用可能指向的位置集合。省略时它是所有引用参数；写出时它列出结果借用的参数（`-> &(T, xs)`）或 origin 参数（`-> &(T, p)`），调用只冻结这些实参。函数体按它检查：投影产出的位置必须来自 origin 列出的参数。trait 方法的 impl 可以声明比 trait 更窄的 origin（子集），不能更宽：通过 trait 调用的代码（包括 `Dyn`）依赖 trait 的 origin。trait 写关联类型或类型实参之处（`next -> Option(Self.Item)`），指名的是 impl 头部的 origin，即 origin 参数或 `static`，从不是借给 `self` 的位置：这样的成员在 `Item : &(T, p)` 之下返回 `&(T, p)`，或返回一个值。",
+      "A result origin is the set of places the returned reference may point into. Elided, it is every reference parameter; spelled, it names the parameters (`-> &(T, xs)`) or origin parameters (`-> &(T, p)`) the result borrows, and a call freezes only those arguments. The body is checked against it: the place a projection yields must be reached from a parameter the origin names. An impl of a trait method may declare a narrower origin than the trait (a subset), never a wider one: callers through the trait, a `Dyn` included, rely on the trait's. Where the trait writes an associated type or a type argument (`next -> Option(Self.Item)`), it names origins of the impl's header, an origin parameter or `static`, never the place lent to `self`: such a member returns `&(T, p)` under `Item : &(T, p)`, or a value. A member that returns `Self` needs each origin of `Self` named in the header (`impl(generic(p : Origin), H(p), …)`, not `impl(H, …)` over `H :: struct(r : &T)`), unless it has no reference to lend. The empty origin `static` names no place, so only values that borrow no place flow into it: a literal, a read of a `static`-typed place, or `&G` of an immutable module-level binding.",
+      "结果 origin 是返回的引用可能指向的位置集合。省略时它是所有引用参数；写出时它列出结果借用的参数（`-> &(T, xs)`）或 origin 参数（`-> &(T, p)`），调用只冻结这些实参。函数体按它检查：投影产出的位置必须来自 origin 列出的参数。trait 方法的 impl 可以声明比 trait 更窄的 origin（子集），不能更宽：通过 trait 调用的代码（包括 `Dyn`）依赖 trait 的 origin。trait 写关联类型或类型实参之处（`next -> Option(Self.Item)`），指名的是 impl 头部的 origin，即 origin 参数或 `static`，从不是借给 `self` 的位置：这样的成员在 `Item : &(T, p)` 之下返回 `&(T, p)`，或返回一个值。返回 `Self` 的成员要求头部写出 `Self` 的每个 origin（`impl(generic(p : Origin), H(p), …)`，而不是在 `H :: struct(r : &T)` 上写 `impl(H, …)`），除非它没有可借出的引用。",
       "Pair :: struct(a : i32, b : i32);\npick :: (fn(s : &Pair, t : &Pair) -> &(i32, s))(&t.a);\nmain :: (fn() -> unit)({\n  p := Pair(a : i32(1), b : i32(2));\n  _ := pick(&p, &p);\n});\nexport(main);\n",
       "Pair :: struct(a : i32, b : i32);\npick :: (fn(s : &Pair, t : &Pair) -> &(i32, s))(&s.a);\nmain :: (fn() -> unit)({\n  p := Pair(a : i32(1), b : i32(2));\n  _ := pick(&p, &p);\n});\nexport(main);\n",
       "the result is declared to point into `s`, so its place must be reached from `s`.",
@@ -1285,7 +1306,7 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "投影的 `&T` / `&mut T` 结果不借用任何实参：在调用处，结果没有可绑定的位置；在定义处，`&mut(T, p)` 结果指出的 `&` 参数 `p` 的类型不含 `UnsafeCell`。",
       "A projection returns a borrow of storage reached from its arguments. A `&mut` result may borrow from a `&mut` argument, or from a `&` argument whose type holds an `UnsafeCell` in its own storage: an arena's `alloc(self : &Self, v : T) -> &mut(T, self)` writes its chunks through the cell, the loan it keeps on the arena stays shared, so two results coexist and a `reset`, a move or a drop of the arena while one is live is E0911 (the unsafe callee promises each result is unaliased). A `&mut(T, p)` result naming a `&` parameter whose type holds no `UnsafeCell` is E0951 at the definition, because no call could bind it; a call whose result origin names no argument it can borrow is E0951 at the call. Declare the method with a `&mut` receiver (`self : &mut Self`), keep the state the result points into in an `UnsafeCell` field, or return a value instead of a borrow.",
       "投影返回对其实参所到达存储的借用。`&mut` 结果可以借用 `&mut` 实参，或借用类型自身存储中含 `UnsafeCell` 的 `&` 实参：arena 的 `alloc(self : &Self, v : T) -> &mut(T, self)` 通过该单元写入其内存块，它在 arena 上保留的借用仍是共享的，因此两个结果可以共存，而在某个结果存活时对 arena 执行 `reset`、移动或 drop 会报 E0911（由 unsafe 被调者保证每个结果不被别名）。`&mut(T, p)` 结果若指出类型不含 `UnsafeCell` 的 `&` 参数，在定义处报 E0951，因为任何调用都无法绑定它；调用结果的来源若不指出任何可借用的实参，在调用处报 E0951。请把方法声明为 `&mut` 接收者（`self : &mut Self`），把结果所指向的状态放进 `UnsafeCell` 字段，或改为返回值而不是借用。",
-      "pragma(Pragma.AllowUnsafe);\n_Slots :: struct(_a : i32);\nBump :: struct(_cell : __yo_atomic_cell(_Slots));\nimpl(\n  Bump,\n  alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({\n    self._cell.*._a = v;\n    &mut self._cell.*._a\n  })\n);\nmain :: (fn() -> unit)({\n  mut(arena) := Bump(_cell : __yo_atomic_cell(_Slots)(_Slots(_a : i32(0)), .None));\n  p := arena.alloc_a(i32(1));\n});\nexport(main);\n",
+      "pragma(Pragma.AllowUnsafe);\n_Slots :: struct(_a : i32);\nBump :: struct(_cell : unsafe(__yo_atomic_cell(_Slots)));\nimpl(\n  Bump,\n  alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({\n    self._cell.*._a = v;\n    &mut self._cell.*._a\n  })\n);\nmain :: (fn() -> unit)({\n  mut(arena) := Bump(_cell : unsafe(__yo_atomic_cell(_Slots))(_Slots(_a : i32(0)), .None));\n  p := arena.alloc_a(i32(1));\n});\nexport(main);\n",
       "Bump :: struct(_a : i32);\nimpl(\n  Bump,\n  alloc_a : (fn(self : &mut Self, v : i32, ensures(self._a == v)) -> &mut(i32, self))({\n    self._a = v;\n    &mut self._a\n  })\n);\nmain :: (fn() -> unit)({\n  mut(b) := Bump(_a : i32(0));\n  p := b.alloc_a(i32(1));\n  p.* = i32(2);\n});\nexport(main);\n",
       "A `&Self` receiver of a type with no `UnsafeCell` lends a shared borrow, which is not storage a `&mut` result may point into; a `&mut Self` receiver supplies the place the result borrows.",
       "类型不含 `UnsafeCell` 的 `&Self` 接收者出借的是一个共享借用，不是 `&mut` 结果可以指向的存储；`&mut Self` 接收者提供结果所借用的位置。"
@@ -1304,6 +1325,51 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "// 2^65535 is the largest power of two under the limit:\nbig :: (1 << 65535);\n",
       "A compile-time value of unbounded size is a hang or an out-of-memory crash waiting for one more shift; a stated limit far above every real constant is a diagnostic instead.",
       "大小无界的编译期值离挂起或内存耗尽只差一次移位；一个远高于所有实际常量的明确上限把它变成了诊断。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_NO_WRITTEN_SPEC,
+      "a function with no written spec",
+      "函数没有书面规约",
+      "The package has a `spec-baseline.tsv`, and this function has no contract that says what it returns or writes, is not specified by its definition, and has no line in the file; or a line of the file names a function that needs none.",
+      "包中有 `spec-baseline.tsv`，而该函数没有说明其返回值或写入内容的契约，不能由其定义充当规约，文件中也没有它的行；或者文件中的某一行指名了一个不需要该行的函数。",
+      "A package that has the file `spec-baseline.tsv` beside its `yo.toml` asks every function with a body for a written spec. No prover is asked; the form decides. A function is specified by an `ensures` clause that is asserted at run time and names the result, or a `&mut` parameter outside `old(...)`; or by its definition, when it has no contract, takes no `&mut` parameter, and its body is one expression (with `:=` bindings) that has no loop, assignment, early return or `unsafe(...)` and calls itself only under a `decreases`. A method of a trait's `impl` is specified by the trait, so the trait's declaration owes the clause. A function that returns `unit` and takes no `&mut` parameter, one that does not return, a suspended one, `main`, a test and an `extern` declaration owe nothing. The file lists the debt, one `<module><TAB><name><TAB><reason>` line per function, and may only shrink: a line whose function is specified, owes nothing or is gone is an error, because it would excuse the next function of that name.",
+      "若包在 `yo.toml` 旁有文件 `spec-baseline.tsv`，则每个有函数体的函数都需要书面规约。这里不询问任何证明器，只看形式。函数由以下两者之一给出规约：一条在运行时断言、并提到结果或（在 `old(...)` 之外）提到某个 `&mut` 参数的 `ensures` 子句；或者它的定义，即它没有契约、不接受 `&mut` 参数，且函数体是一个表达式（可带 `:=` 绑定），不含循环、赋值、提前返回或 `unsafe(...)`，并且只在有 `decreases` 时调用自身。trait 的 `impl` 中的方法由该 trait 给出规约，因此子句应写在 trait 的声明上。返回 `unit` 且不接受 `&mut` 参数的函数、不返回的函数、挂起的函数、`main`、测试以及 `extern` 声明都不需要规约。该文件列出欠缺，每个函数一行 `<模块><TAB><名称><TAB><理由>`，并且只能缩短：若某行的函数已有规约、不需要规约或已不存在，则为错误，因为它会替下一个同名函数开脱。",
+      "// src/lib.yo, in a package with a spec-baseline.tsv\nclamp :: (fn(x : i32, hi : i32) -> i32)({\n  if(x > hi, {\n    return(hi);\n  });\n  x\n});\nexport(clamp);\n",
+      "// src/lib.yo\nclamp :: (fn(x : i32, hi : i32, ensures(r <= hi)) -> (r : i32))({\n  if(x > hi, {\n    return(hi);\n  });\n  x\n});\nexport(clamp);\n",
+      "The clause names the result and is asserted at every return.",
+      "该子句提到了结果，并在每次返回时断言。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_CLAUSE_MESSAGE,
+      "a misplaced message in a contract clause",
+      "契约子句中的消息放错了位置",
+      "A string literal stands after the condition of an `ensures` or an `invariant`, or in a `decreases`; or a `requires` carries a message and its condition cannot run.",
+      "`ensures` 或 `invariant` 的条件之后，或 `decreases` 中，出现了字符串字面量；或者 `requires` 带有消息，而它的条件无法运行。",
+      "The second argument of `requires(cond, msg)` is the message its failed check reports, a `&str`, as in `assert(cond, msg)`: `requires failed: b != i32(0): the divisor is zero (at main.yo:3:9)`. It may read the parameters, and it is evaluated only when the check fails. Only a `requires` carries one, because a `requires` that fails is the caller's mistake and the message tells the caller what was asked. An `ensures`, an `invariant` or a `decreases` that fails is a bug of the function itself, and the report shows the clause. A condition that only a proof reads, such as a `lemma`'s, is never checked, so its message would never be printed. The body runs after the check and owns the parameters, so a message may borrow them and may not move them.",
+      "`requires(cond, msg)` 的第二个参数是该检查失败时报告的消息，类型为 `&str`，与 `assert(cond, msg)` 相同：`requires failed: b != i32(0): the divisor is zero (at main.yo:3:9)`。它可以读取参数，并且只在检查失败时求值。只有 `requires` 能带消息，因为 `requires` 失败是调用方的错误，消息告诉调用方要求是什么。`ensures`、`invariant` 或 `decreases` 失败是函数自身的缺陷，报告会显示子句本身。只有证明才读取的条件（例如 `lemma` 的条件）从不被检查，因此它的消息永远不会被打印。函数体在检查之后运行并拥有参数，所以消息可以借用参数，但不能移走参数。",
+      "div :: (fn(a : i32, b : i32, ensures(r <= a, \"the quotient is no larger\")) -> (r : i32))(a / b);\nmain :: (fn() -> unit)({\n  _q := div(i32(6), i32(2));\n});\nexport(main);\n",
+      "div :: (fn(a : i32, b : i32, requires(b != i32(0), \"the divisor is zero\"), ensures(r <= a)) -> (r : i32))(a / b);\nmain :: (fn() -> unit)({\n  _q := div(i32(6), i32(2));\n});\nexport(main);\n",
+      "The message moves to the `requires` that the caller can break; the `ensures` states its condition alone.",
+      "消息移到了调用方可能违反的 `requires` 上；`ensures` 只写它的条件。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_CLAUSE_STATES_ONE_THING,
+      "a clause states one thing, and this one holds a second",
+      "一个子句只陈述一件事，而这里出现了第二件",
+      "A clause of a signature or of a loop holds a second item: a second condition in a `requires`, a second bound in a `where`, a second type binder in a `duck`.",
+      "签名或循环的子句含有第二项：`requires` 中的第二个条件、`where` 中的第二个约束，或 `duck` 中的第二个类型参数。",
+      "Each clause states one thing: `requires(cond)`, `ensures(cond)`, `invariant(cond)`, `where(bound)`, `duck(T)`. Write a clause for each item, one after the other: they are a conjunction, read in the order they are written, and a failed check names the one that failed. A comma inside a clause never means \"and\". The second argument of a `requires` is its message, a `&str`, `requires(cond, msg)`, so a condition there is a second clause, which may carry a message of its own: `requires(a, \"why a\"), requires(b, \"why b\")`. Several bounds on one type may stay one bound, a tuple: `where(T <: (Clone, Hash))`. `decreases(m1, m2)` is one lexicographic measure and is written once. `yo fix <path> --one-clause` splits a clause that lists several.",
+      "每个子句只陈述一件事：`requires(cond)`、`ensures(cond)`、`invariant(cond)`、`where(bound)`、`duck(T)`。请为每一项各写一个子句，依次排列：它们构成合取，按书写顺序读取，失败的检查会指出是哪一个失败。子句内的逗号从不表示“并且”。`requires` 的第二个参数是它的消息，类型为 `&str`，写作 `requires(cond, msg)`，因此那里的条件应写成第二个子句，它可以带自己的消息：`requires(a, \"why a\"), requires(b, \"why b\")`。同一类型上的多个约束可以保持为一个约束，写成元组：`where(T <: (Clone, Hash))`。`decreases(m1, m2)` 是一个字典序度量，只写一次。`yo fix <path> --one-clause` 会拆分列出多项的子句。",
+      "clamp :: (fn(x : i32, lo : i32, hi : i32, requires(lo <= hi, lo >= i32(0))) -> i32)(cond((x < lo) => lo, (x > hi) => hi, true => x));\nmain :: (fn() -> unit)({\n  _c := clamp(i32(5), i32(0), i32(3));\n});\nexport(main);\n",
+      "clamp :: (fn(x : i32, lo : i32, hi : i32, requires(lo <= hi), requires(lo >= i32(0))) -> i32)(cond((x < lo) => lo, (x > hi) => hi, true => x));\nmain :: (fn() -> unit)({\n  _c := clamp(i32(5), i32(0), i32(3));\n});\nexport(main);\n",
+      "Each condition has a clause of its own.",
+      "每个条件各有一个子句。"
     )
   );
   out.push(
@@ -1330,8 +1396,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "`global_allocator` 的值无法写成一个 C 静态初始化器。",
       "The compiler emits the declared value once, as the static `__yo_global_allocator`, before any code runs: the runtime and module-level initializers allocate through it. So the value must be known at compile time and must hold no heap value (a `String`, a container, an `Rc`), and a pointer in it must be null, a function, or `addr_of` of a `::` constant. State that needs setting up at run time (a region's headers, a mapping, a lock) is stored in its \"not yet\" form, zero or `.None`, and the allocator sets it up on its first call.",
       "编译器会在任何代码运行之前，把声明的值作为静态变量 `__yo_global_allocator` 输出一次：运行时和模块级初始化器都通过它分配。因此该值必须在编译期已知，不能包含堆值（`String`、容器、`Rc`），其中的指针必须是空指针、函数，或 `::` 常量的 `addr_of`。需要在运行时设置的状态（区域的头、映射、锁）以\"尚未\"的形式存放（零或 `.None`），由分配器在第一次调用时完成设置。",
-      "pragma(Pragma.AllowUnsafe);\n{ GlobalAlloc } :: import(\"std/heap\");\n{ String } :: import(\"std/string\");\n{ System, SystemAlloc } :: import(\"std/heap/system\");\nNamed :: struct(label : String);\nimpl(\n  Named,\n  GlobalAlloc(\n    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(SystemAlloc.alloc(addr_of(System), size, align)),\n    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(SystemAlloc.realloc(addr_of(System), ptr, new_size, align)),\n    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(SystemAlloc.free(addr_of(System), ptr, align))\n  )\n);\nglobal_allocator :: Named(label : String.from(\"heap\"));\n",
-      "pragma(Pragma.AllowUnsafe);\n{ GlobalAlloc } :: import(\"std/heap\");\n{ System, SystemAlloc } :: import(\"std/heap/system\");\nNamed :: struct(id : usize);\nimpl(\n  Named,\n  GlobalAlloc(\n    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(SystemAlloc.alloc(addr_of(System), size, align)),\n    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(SystemAlloc.realloc(addr_of(System), ptr, new_size, align)),\n    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(SystemAlloc.free(addr_of(System), ptr, align))\n  )\n);\nglobal_allocator :: Named(id : usize(1));\n",
+      "pragma(Pragma.AllowUnsafe);\n{ GlobalAlloc } :: import(\"std/heap\");\n{ String } :: import(\"std/string\");\n{ System, SystemAlloc } :: import(\"std/heap/system\");\nNamed :: struct(label : String);\nimpl(\n  Named,\n  GlobalAlloc(\n    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(unsafe(SystemAlloc.alloc(addr_of(System), size, align))),\n    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(unsafe(SystemAlloc.realloc(addr_of(System), ptr, new_size, align))),\n    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(unsafe(SystemAlloc.free(addr_of(System), ptr, align)))\n  )\n);\nglobal_allocator :: Named(label : String.from(\"heap\"));\n",
+      "pragma(Pragma.AllowUnsafe);\n{ GlobalAlloc } :: import(\"std/heap\");\n{ System, SystemAlloc } :: import(\"std/heap/system\");\nNamed :: struct(id : usize);\nimpl(\n  Named,\n  GlobalAlloc(\n    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(unsafe(SystemAlloc.alloc(addr_of(System), size, align))),\n    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(unsafe(SystemAlloc.realloc(addr_of(System), ptr, new_size, align))),\n    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(unsafe(SystemAlloc.free(addr_of(System), ptr, align)))\n  )\n);\nglobal_allocator :: Named(id : usize(1));\n",
       "A `String` is a heap value; an integer id is constant data.",
       "`String` 是堆值；整数编号是常量数据。"
     )
@@ -1360,8 +1426,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "`global_allocator` 被当作值使用；只有 `addr_of(global_allocator)` 能访问它。",
       "`global_allocator` names the running static `__yo_global_allocator`, whose state the allocator's methods change while the program runs. Reading it by value would copy the state it had at some moment, and calling a method on the copy would count, lock or allocate in the wrong place. Take its address: `addr_of(global_allocator)` is a `*T` to the static, and a `GlobalAlloc` method or any other method that takes `state : *Self` reads the live state through it.",
       "`global_allocator` 指代正在运行的静态变量 `__yo_global_allocator`，其状态会在程序运行时被分配器的方法改变。按值读取会复制它在某一时刻的状态，在副本上调用方法就会在错误的地方计数、加锁或分配。请取它的地址：`addr_of(global_allocator)` 是指向该静态变量的 `*T`，`GlobalAlloc` 方法或任何接收 `state : *Self` 的方法都通过它读取实时状态。",
-      "pragma(Pragma.AllowUnsafe);\n{ System, SystemAlloc } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)({\n  copy := global_allocator;\n  p := SystemAlloc.alloc(addr_of(copy), usize(8), usize(16));\n  SystemAlloc.free(addr_of(copy), p, usize(16));\n});\nexport(main);\n",
-      "pragma(Pragma.AllowUnsafe);\n{ System, SystemAlloc } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)({\n  p := SystemAlloc.alloc(addr_of(global_allocator), usize(8), usize(16));\n  SystemAlloc.free(addr_of(global_allocator), p, usize(16));\n});\nexport(main);\n",
+      "pragma(Pragma.AllowUnsafe);\n{ System, SystemAlloc } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)({\n  copy := global_allocator;\n  p := unsafe(SystemAlloc.alloc(addr_of(copy), usize(8), usize(16)));\n  unsafe(SystemAlloc.free(addr_of(copy), p, usize(16)));\n});\nexport(main);\n",
+      "pragma(Pragma.AllowUnsafe);\n{ System, SystemAlloc } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)({\n  p := unsafe(SystemAlloc.alloc(addr_of(global_allocator), usize(8), usize(16)));\n  unsafe(SystemAlloc.free(addr_of(global_allocator), p, usize(16)));\n});\nexport(main);\n",
       "`addr_of(global_allocator)` is the static itself, not a copy.",
       "`addr_of(global_allocator)` 就是静态变量本身，而不是副本。"
     )
@@ -1394,6 +1460,51 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "// main.yo, an executable that build.yo links to a Yo library\n{ System } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)(());\nexport(main);\n",
       "On `System`, the program and the library share the C library's heap.",
       "使用 `System` 时，程序和库共享 C 库的堆。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_RAW_OPERATION_OUTSIDE_UNSAFE,
+      "a raw operation outside `unsafe(...)`",
+      "在 `unsafe(...)` 之外的原始操作",
+      "An operation the compiler cannot check (a raw pointer read or write, `addr_of`, an FFI call, a call that passes a raw pointer) is written outside `unsafe(...)`.",
+      "编译器无法检查的操作（原始指针的读写、`addr_of`、FFI 调用、传递原始指针的调用）写在了 `unsafe(...)` 之外。",
+      "Holding a raw pointer is safe anywhere; using one is a raw operation, and a raw operation is written inside `unsafe(...)`, in the same file, between its parentheses. The raw operations: reading or writing through a raw pointer (`p.*`), `addr_of(x)`, a reinterpret cast, `asm(...)`, reading a union member, a call to an `extern(...)` or `c_include(...)` function or to a runtime extern, a destroying or ownership-accounting builtin, a call whose callee's declared signature takes a type that exposes a raw pointer (a `*(T)`, or a struct with a public pointer field; a type parameter and a `_`-private field expose nothing), a write to a shared global or an atomic object the parallelism rules cannot audit, a raw-pointer-carrying value stored where the flow rule cannot root it, and a `Send` or `Sync` claim, written `unsafe(impl(T, Send()))`. The region is lexical: a generic function's body is judged by where its own text is, never by a caller's wrap. A function whose body contains `unsafe(...)` is unsafe: it is not proved, `yo unsafe-report` lists it, and the package's `unsafe-baseline.tsv` counts it per module. `yo fix <path> --unsafe-wraps` wraps every such site.",
+      "持有原始指针在任何地方都是安全的；使用它才是原始操作，而原始操作要写在同一文件中某个 `unsafe(...)` 的括号之内。原始操作包括：通过原始指针读写（`p.*`）、`addr_of(x)`、重解释转换、`asm(...)`、读取联合体成员、调用 `extern(...)` 或 `c_include(...)` 函数或运行时外部函数、销毁类或所有权计数类内建、被调函数的声明签名接受一个暴露原始指针的类型的调用（`*(T)`，或带有公开指针字段的结构体；类型参数和 `_` 私有字段不暴露任何东西）、并行规则无法审计的对共享全局变量或原子对象的写入、存放到流规则无法追溯其根的位置的携带原始指针的值，以及写作 `unsafe(impl(T, Send()))` 的 `Send` 或 `Sync` 声明。区域是词法的：泛型函数的函数体按其自身文本所在位置判断，与调用者的包裹无关。函数体包含 `unsafe(...)` 的函数是不安全函数：它不被证明，`yo unsafe-report` 会列出它，包的 `unsafe-baseline.tsv` 按模块计数。`yo fix <path> --unsafe-wraps` 会包裹每个这样的位置。",
+      "c_include(\"<stdlib.h>\", abs : (fn(x : int) -> int));\nmain :: (fn() -> unit)({\n  _a := abs(int(-2));\n});\nexport(main);\n",
+      "c_include(\"<stdlib.h>\", abs : (fn(x : int) -> int));\nmain :: (fn() -> unit)({\n  _a := unsafe(abs(int(-2)));\n});\nexport(main);\n",
+      "A C function's behavior is one the compiler cannot check, so the call is written inside `unsafe(...)`.",
+      "C 函数的行为是编译器无法检查的，因此该调用写在 `unsafe(...)` 之内。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_EMPTY_UNSAFE,
+      "an `unsafe(...)` that wraps no raw operation",
+      "不包裹任何原始操作的 `unsafe(...)`",
+      "An `unsafe(...)` contains no raw operation, so it guards nothing and only marks its function unsafe.",
+      "某个 `unsafe(...)` 不包含任何原始操作，因此它只会把所在函数标记为不安全并跳过证明。",
+      "`unsafe(...)` admits the raw operations written inside it (E1001 lists them), and a function whose body contains one is unsafe: listed by `yo unsafe-report` and counted by the package's `unsafe-baseline.tsv`. A wrap around code that reads no raw pointer, makes none, passes none to a function whose signature takes one, and calls no FFI or runtime extern guards nothing, so it is an error. A trait whose impl the compiler checks is not written inside `unsafe(...)` either: only a `Send` or `Sync` claim is. Remove the wrap and keep its argument; `yo fix <path> --unsafe-wraps` removes every such wrap.",
+      "`unsafe(...)` 允许写在其中的原始操作（E1001 列出了它们），而函数体包含它的函数是不安全函数：不被证明，被 `yo unsafe-report` 列出，被包的 `unsafe-baseline.tsv` 计数。如果包裹的代码不读取原始指针、不制造原始指针、不把原始指针传给签名接受它的函数，也不调用 FFI 或运行时外部函数，那么这个包裹除了跳过证明之外什么也不做，因此是错误。编译器会检查其实现的 trait 也不写在 `unsafe(...)` 之内：只有 `Send` 或 `Sync` 声明才这样写。请去掉包裹并保留其参数；`yo fix <path> --unsafe-wraps` 会去掉每个这样的包裹。",
+      "main :: (fn() -> unit)({\n  _n := unsafe((usize(1) + usize(2)));\n});\nexport(main);\n",
+      "main :: (fn() -> unit)({\n  _n := (usize(1) + usize(2));\n});\nexport(main);\n",
+      "An addition is checked by the compiler, so it needs no `unsafe(...)`.",
+      "加法由编译器检查，因此不需要 `unsafe(...)`。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_UNSAFE_IN_POINTER_TRAIT_IMPL,
+      "`unsafe(...)` in a trait impl for a type that exposes a raw pointer",
+      "暴露原始指针的类型的 trait 实现中出现 `unsafe(...)`",
+      "A member of a trait `impl` for a type that exposes a raw pointer contains `unsafe(...)`.",
+      "某个暴露原始指针的类型的 trait `impl` 成员包含 `unsafe(...)`。",
+      "A call that passes a type exposing a raw pointer (a `*(T)`, or a struct with a public pointer field) to a function whose declared signature takes it is a raw operation, and its caller is marked unsafe. A generic caller reaches a trait member through the trait (`T.eq(a, b)` with `T` a type parameter), so no caller can be marked; the member itself must then do nothing raw. Make the pointer field `_`-private, so the type exposes nothing, or move the raw work into an inherent method, whose callers are marked.",
+      "把暴露原始指针的类型（`*(T)`，或带有公开指针字段的结构体）传给声明签名接受它的函数的调用是原始操作，其调用者会被标记为不安全。泛型调用者通过 trait 到达 trait 成员（`T` 为类型参数时的 `T.eq(a, b)`），因此没有调用者可以被标记；于是成员本身不能做任何原始操作。请把指针字段改为 `_` 私有，使该类型不暴露任何东西，或把原始操作移到固有方法中，由其调用者被标记。",
+      "Peek :: trait(peek : (fn(self : &Self) -> u8));\nCursor :: struct(at : *(u8));\nimpl(Cursor, Peek(peek : (fn(self : &Self) -> u8)(unsafe(self.at.*))));\nmain :: (fn() -> unit)(());\nexport(main);\n",
+      "Peek :: trait(peek : (fn(self : &Self) -> u8));\nCursor :: struct(_at : *u8);\nimpl(Cursor, Peek(peek : (fn(self : &Self) -> u8)(unsafe(self._at.*))));\nmain :: (fn() -> unit)(());\nexport(main);\n",
+      "With the field `_`-private, `Cursor` exposes no raw pointer: no caller can pass one through it, and the member may read it.",
+      "字段为 `_` 私有时，`Cursor` 不暴露原始指针：没有调用者能通过它传递原始指针，成员可以读取它。"
     )
   );
   out.push(
@@ -1604,21 +1715,6 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "Point :: struct(x : i32);\nnorm :: (fn(p : &Point) -> i32)(p.x);\np := Point(x : i32(1));\n_s := norm(&p);\n",
       "`Point` has no `norm` method and no impl provides one, so the method-call syntax finds no candidate; define the function (or an `impl(Point, ...)` method) first. The same code fires when a trait method's impl lives in a std module that was not imported (`to_string` from `std/fmt`).",
       "`Point` 没有 `norm` 方法，也没有 impl 提供它，因此方法调用语法找不到候选者；请先定义该函数（或 `impl(Point, ...)` 方法）。当某个 trait 方法的 impl 位于未导入的 std 模块时（`std/fmt` 的 `to_string`），也会报同一错误码。"
-    )
-  );
-  out.push(
-    _mk_explain(
-      E_OPTIMISTIC_PANIC,
-      "the optimistic panic vocabulary is banned in safe files",
-      "安全文件中禁用乐观恐慌词汇",
-      "`unwrap` / `expect` / `unwrap_err` / `expect_err` on an Option/Result in a safe file discards the failure case the type already carries, and calling it would abort the program.",
-      "在安全文件中对 Option/Result 调用 `unwrap` / `expect` / `unwrap_err` / `expect_err` 会丢弃类型已经携带的失败信息，调用它会中止程序。",
-      "Safe mode: a call may not erase a failure the receiver's type carries. Handle the failure instead — `match` on `.Some`/`.None` (or `.Ok`/`.Err`), supply a default with `unwrap_or`, compute one with `unwrap_or_else`, or propagate the Option/Result to your caller. The ban is a call-site gate: the methods still exist for `pragma(Pragma.AllowUnsafe)` files and `tests/*.test.yo`, where an unwrapped failure is either the author's explicit decision or the test doing its job.",
-      "安全模式：调用不得抹掉接收者类型所携带的失败信息。请改为处理失败情形 —— 用 `match` 匹配 `.Some`/`.None`（或 `.Ok`/`.Err`），用 `unwrap_or` 提供默认值，用 `unwrap_or_else` 计算默认值，或者把 Option/Result 传播给你的调用方。该禁令是调用点门控：在 `pragma(Pragma.AllowUnsafe)` 文件和 `tests/*.test.yo` 中这些方法仍然可用。",
-      "{ println } :: import(\"std/fmt\");\n\nmain :: (fn() -> unit)({\n  scores := Option(i32).Some(i32(9));\n  best := scores.unwrap();\n  println(`best=${best}`);\n});\nexport(main);\n",
-      "{ println } :: import(\"std/fmt\");\n\nmain :: (fn() -> unit)({\n  scores := Option(i32).Some(i32(9));\n  best := scores.unwrap_or(i32(0));\n  println(`best=${best}`);\n});\nexport(main);\n",
-      "The receiver's type already says the value might be absent; `unwrap` throws that information away and aborts on the failure case, so the failure handling must be written out.",
-      "接收者的类型已经表明值可能缺失；`unwrap` 丢弃了这一信息并在失败分支中止程序，因此必须把失败处理显式写出来。"
     )
   );
   out.push(
@@ -1865,11 +1961,11 @@ registry_entries :: (fn() -> ArrayList(Explain))({
     _mk_explain(
       E_DUCK_NOT_A_TYPE_BINDER,
       "`duck(...)` names something that is not a type binder of its signature",
-      "`duck(...)` 列出的不是其签名的类型参数",
-      "A `duck(...)` clause lists type binders the same signature declares, and one of its entries is not one, or the clause is empty.",
-      "`duck(...)` 子句列出同一签名声明的类型参数，而它的某一项不是，或者子句为空。",
-      "`duck(T)` is a signature clause of a function, of a type constructor and of an `impl` header. Each entry names a type binder that signature declares: a `generic(T : Type)` binder, a `comptime(T) : Type` parameter, or an impl's `generic(...)` type binder. A value parameter, a value binder such as `generic(n : usize)`, an origin, a name the signature does not declare and an empty `duck()` are rejected. The body's use of a `duck` binder is checked at each instantiation, which is how every generic body is checked, so the clause has no other effect.",
-      "`duck(T)` 是函数、类型构造器和 `impl` 头部的签名子句。每一项都指向该签名声明的类型参数：`generic(T : Type)` 参数、`comptime(T) : Type` 参数，或 impl 的 `generic(...)` 类型参数。值参数、`generic(n : usize)` 这样的值参数、origin、签名未声明的名字以及空的 `duck()` 都会被拒绝。函数体对 `duck` 参数的使用在每次实例化时检查，这正是每个泛型函数体的检查方式，因此该子句没有其他效果。",
+      "`duck(...)` 指出的不是其签名的类型参数",
+      "A `duck(T)` clause names a type binder the same signature declares, and what it names is not one, or the clause is empty.",
+      "`duck(T)` 子句指出同一签名声明的一个类型参数，而它所指的不是，或者子句为空。",
+      "`duck(T)` is a signature clause of a function, of a type constructor and of an `impl` header. It names a type binder that signature declares: a `generic(T : Type)` binder, a `comptime(T) : Type` parameter, or an impl's `generic(...)` type binder. A value parameter, a value binder such as `generic(n : usize)`, an origin, a name the signature does not declare and an empty `duck()` are rejected. The body's use of a `duck` binder is checked at each instantiation, which is how every generic body is checked, so the clause has no other effect.",
+      "`duck(T)` 是函数、类型构造器和 `impl` 头部的签名子句。它指向该签名声明的一个类型参数：`generic(T : Type)` 参数、`comptime(T) : Type` 参数，或 impl 的 `generic(...)` 类型参数。值参数、`generic(n : usize)` 这样的值参数、origin、签名未声明的名字以及空的 `duck()` 都会被拒绝。函数体对 `duck` 参数的使用在每次实例化时检查，这正是每个泛型函数体的检查方式，因此该子句没有其他效果。",
       "show :: (fn(generic(T : Type), x : &T, duck(x)) -> usize)(size_of(T));\nexport(show);\n",
       "show :: (fn(generic(T : Type), x : &T, duck(T)) -> usize)(size_of(T));\nexport(show);\n",
       "`T` is the type binder `generic(T : Type)` declares; `x` is a value parameter.",
@@ -1958,8 +2054,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "泛型函数体以没有任何已声明约束提供的方式使用类型变量",
       "A type variable provides only what its `where(...)` bounds declare; this use is not among them.",
       "类型变量只提供其 `where(...)` 约束所声明的东西；这里的用法不在其中。",
-      "A generic body is checked once, at its definition, against its signature (the contract model, `plans/backlog/GENERIC_CONTRACT_MODEL.md`). In it, a type variable `T` provides exactly what its bounds declare, and their supertraits: an operator (`x + y` needs `Add(T)`), a method (`x.clone()` needs `Clone`), `T.member` (`T.default()` needs `Default`), and a call of a function whose `where` requires a bound of `T` (the caller's bounds must entail the callee's). No trait provides a field of `T`, a numeric conversion of a `T` value, or `T(...)`: an integer literal of type `T` is `T.from_int_literal(0)` under `T <: FromIntLiteral`. Each such use without the bound is this diagnostic, whether or not the function is ever called. Add the bound to the `where(...)` of the signature that declares `T`; `yo fix --generic-bounds` writes the bounds it can name. A binder listed in a `duck(T)` clause is checked at each instantiation instead, as every generic body was before; `duck` is contagious, so passing a checked type variable to a callee's `duck` binder is this diagnostic too (list it in the caller's `duck(...)`). The check runs in `check`, `compile`, `build`, `test` and the LSP, over every module a program reaches, a dependency's included. It does not stop at a body's first such use: every site is reported, and the file fails.",
-      "泛型函数体在定义处、依照其签名只检查一次（契约模型，`plans/backlog/GENERIC_CONTRACT_MODEL.md`）。在函数体中，类型变量 `T` 恰好提供其约束及这些约束的父 trait 所声明的东西：运算符（`x + y` 需要 `Add(T)`）、方法（`x.clone()` 需要 `Clone`）、`T.member`（`T.default()` 需要 `Default`），以及调用 `where` 要求 `T` 满足某约束的函数（调用方的约束必须蕴含被调用方的约束）。没有任何 trait 提供 `T` 的字段、`T` 值的数值转换或 `T(...)`：类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`。每一处缺少约束的这类用法都会产生此诊断，无论该函数是否被调用。请把约束加到声明 `T` 的签名的 `where(...)` 中；`yo fix --generic-bounds` 会写出它能确定的约束。列在 `duck(T)` 子句中的参数改为在每次实例化时检查，正如此前所有泛型函数体那样；`duck` 具有传染性，因此把受检的类型变量传给被调用方的 `duck` 参数同样产生此诊断（把它列入调用方的 `duck(...)`）。该检查在 `check`、`compile`、`build`、`test` 和 LSP 中运行，覆盖程序到达的每个模块，依赖也包括在内。它不会停在函数体的第一处这类用法：每个位置都会报告，该文件失败。",
+      "A generic body is checked once, at its definition, against its signature (the contract model, `plans/backlog/GENERIC_CONTRACT_MODEL.md`). In it, a type variable `T` provides exactly what its bounds declare, and their supertraits: an operator (`x + y` needs `Add(T)`), a method (`x.clone()` needs `Clone`), `T.member` (`T.default()` needs `Default`), and a call of a function whose `where` requires a bound of `T` (the caller's bounds must entail the callee's). No trait provides a field of `T`, a numeric conversion of a `T` value, or `T(...)`: an integer literal of type `T` is `T.from_int_literal(0)` under `T <: FromIntLiteral`. Each such use without the bound is this diagnostic, whether or not the function is ever called. Add the bound to the signature that declares `T`, in a `where(...)` of its own; `yo fix --generic-bounds` writes the bounds it can name. A binder named in a `duck(T)` clause is checked at each instantiation instead, as every generic body was before; `duck` is contagious, so passing a checked type variable to a callee's `duck` binder is this diagnostic too (give the caller a `duck(T)` too). The check runs in `check`, `compile`, `build`, `test` and the LSP, over every module a program reaches, a dependency's included. It does not stop at a body's first such use: every site is reported, and the file fails.",
+      "泛型函数体在定义处、依照其签名只检查一次（契约模型，`plans/backlog/GENERIC_CONTRACT_MODEL.md`）。在函数体中，类型变量 `T` 恰好提供其约束及这些约束的父 trait 所声明的东西：运算符（`x + y` 需要 `Add(T)`）、方法（`x.clone()` 需要 `Clone`）、`T.member`（`T.default()` 需要 `Default`），以及调用 `where` 要求 `T` 满足某约束的函数（调用方的约束必须蕴含被调用方的约束）。没有任何 trait 提供 `T` 的字段、`T` 值的数值转换或 `T(...)`：类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`。每一处缺少约束的这类用法都会产生此诊断，无论该函数是否被调用。请把约束作为单独的 `where(...)` 加到声明 `T` 的签名中；`yo fix --generic-bounds` 会写出它能确定的约束。由 `duck(T)` 子句指出的参数改为在每次实例化时检查，正如此前所有泛型函数体那样；`duck` 具有传染性，因此把受检的类型变量传给被调用方的 `duck` 参数同样产生此诊断（给调用方也写上 `duck(T)`）。该检查在 `check`、`compile`、`build`、`test` 和 LSP 中运行，覆盖程序到达的每个模块，依赖也包括在内。它不会停在函数体的第一处这类用法：每个位置都会报告，该文件失败。",
       "add :: (fn(generic(T : Type), x : T, y : T, where(T <: Eq(T))) -> T)(x + y);\n",
       "add :: (fn(generic(T : Type), x : T, y : T, where(T <: (Eq(T), Add(T)(Output := T)))) -> T)(x + y);\n",
       "`Add(T)(Output := T)` declares `+` on `T` with a `T` result, so the body type-checks against the signature alone.",

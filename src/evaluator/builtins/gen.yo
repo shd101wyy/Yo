@@ -107,12 +107,12 @@ pragma(Pragma.AllowUnsafe);
 { fnv1a64, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name } :: import("../../utils.yo");
 { Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point } :: import("../../env.yo");
 { _m3_last_comparable_token_in_expr } :: import("../exprs/begin.yo");
-{ EvalContext, ExpectedTypeCtx, enclosing_instance } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, enclosing_instance, set_in_suspendable_body } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_bool, t_with_resolution, t_some_t } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_some_type } :: import("../../types/guards.yo");
-{ type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_carries_origin, type_is_second_class, type_reaches_user_drop, note_gen_drop_uses_roots, note_gen_struct, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
+{ first_type_visit, type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_carries_origin, type_is_second_class, type_reaches_user_drop, note_gen_drop_uses_roots, note_gen_struct, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { stable_type_identity } :: import("../../types/type-key.yo");
@@ -138,7 +138,7 @@ pragma(Pragma.AllowUnsafe);
 { add_comptime_var } :: import("../../env.yo");
 { LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
-{ contract_reject_not_ghost_context, in_clause_scope, snapshots_in_clause_scope, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
+{ contract_reject_not_ghost_context, in_clause_scope, signature_part, snapshots_in_clause_scope, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
 { _resolve_some_types_deep } :: import("../types/function.yo");
 { register_negative_impl, get_trait_key } :: import("../values/impl.yo");
@@ -208,13 +208,13 @@ _site_key :: (fn(tok : &Token) -> String)(`${tok.*.*.module_path.*}|${tok.*.*.by
 _StepTypes :: struct(yielded : Option(TypeValue), returned : Option(TypeValue));
 derive(_StepTypes, Clone);
 (g_step_types : RefCell(HashMap(String, _StepTypes))) = RefCell(HashMap(String, _StepTypes)).new(HashMap(String, _StepTypes).new());
-/// The largest rune offset of a token of `e` in `module_path`.
+/// The largest rune offset of a token of `e`'s own source in `module_path`.
 _max_char_in :: (fn(e : &AstExpr, module_path : &String, best : u32) -> u32)(
   match(
     e,
-    Rc(.Atom(_, t)) => if((t.*.*.module_path.* == module_path.*) && (t.*.*.character > best), t.*.*.character, best),
+    Rc(.Atom(_, t)) => if(!t.*.*.spliced && (t.*.*.module_path.* == module_path.*) && (t.*.*.character > best), t.*.*.character, best),
     Rc(.FnCall(_, callee, Rc(args), _, t)) => {
-      (b : u32) = if((t.*.*.module_path.* == module_path.*) && (t.*.*.character > best), t.*.*.character, best);
+      (b : u32) = if(!t.*.*.spliced && (t.*.*.module_path.* == module_path.*) && (t.*.*.character > best), t.*.*.character, best);
       b = recur(&callee.*, module_path, b);
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
@@ -247,6 +247,7 @@ enter_anonymous_body :: (fn(literal : &AstExpr, is_fn_literal : bool) -> usize)(
     item_from_slot : match(&site, .Some(s) => s.item_from_slot, .None => false),
     first_yield : Option(Token).None
   );
+  set_in_suspendable_body(frame.suspends);
   g_gen_frames.with_mut({ frame }(fs) => {
     depth := fs.len();
     fs.push(frame);
@@ -270,6 +271,7 @@ leave_anonymous_body :: (fn(depth : usize) -> unit)({
   g_gen_frames.with_mut({ depth }(fs) => if(depth < fs.len(), {
     fs.truncate(depth);
   }));
+  set_in_suspendable_body(match(_innermost(), .Some(f) => f.suspends, .None => false));
 });
 /// The innermost entry, `.None` outside every anonymous function literal.
 _innermost :: (fn() -> Option(GenBodyFrame))(g_gen_frames.with(fs => fs.last().cloned()));
@@ -291,9 +293,6 @@ _gen_below_top :: (fn() -> Option(GenBodyFrame))(
     found
   })
 );
-/// The innermost entry is a `gen` or a `coro` body: `io.await` there is G13
-/// or C13.
-in_suspendable_body :: (fn() -> bool)(match(_innermost(), .Some(f) => f.suspends, .None => false));
 _raise :: (fn(tok : &Token, message : String, help : Option(String), code : &(str, static)) -> Result(unit, AnyError))(
   .Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &message, &help), code))))
 );
@@ -1150,8 +1149,8 @@ _collect_held :: (fn(e : &AstExpr, ctx : &EvalContext, out : &mut ArrayList(_Hel
 /// The generator types `ty` holds by value: itself, its fields and
 /// payloads, and what a function result slot it names holds. A pointer, a
 /// reference or a box holds nothing by value.
-_gens_held_by :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : usize) -> unit)({
-  if(depth > usize(TYPE_WALK_MAX_DEPTH), {
+_gens_held_by :: (fn(ty : &TypeValue, out : &mut ArrayList(String), met : &mut ArrayList(TypeValue), depth : usize) -> unit)({
+  if((depth > usize(TYPE_WALK_MAX_DEPTH)) || !first_type_visit(met, ty), {
     return(());
   });
   match(
@@ -1162,13 +1161,13 @@ _gens_held_by :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : usiz
       });
       (i : usize) = usize(0);
       while(i < fts.len(), i = (i + usize(1)), {
-        recur(&fts(i), out, depth + usize(1));
+        recur(&fts(i), out, met, depth + usize(1));
       });
     },
     Rc(.Tuple(_, fts)) => {
       (i : usize) = usize(0);
       while(i < fts.len(), i = (i + usize(1)), {
-        recur(&fts(i), out, depth + usize(1));
+        recur(&fts(i), out, met, depth + usize(1));
       });
     },
     Rc(.EnumT({ variant_fields : vfs })) => {
@@ -1177,13 +1176,13 @@ _gens_held_by :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : usiz
         fs := Rc.clone(vfs(v));
         (i : usize) = usize(0);
         while(i < fs.len(), i = (i + usize(1)), {
-          recur(&fs(i), out, depth + usize(1));
+          recur(&fs(i), out, met, depth + usize(1));
         });
       });
     },
     Rc(.SomeT({ id : some_id })) => {
       match(g_gen_of_slot.with({ some_id : &some_id.* }(m) => m.get(some_id.clone()).cloned()), .Some(ids) => out.extend(ids), .None => ());
-      match(some_resolution(ty), .Some(r) => recur(&r, out, depth + usize(1)), .None => ());
+      match(some_resolution(ty), .Some(r) => recur(&r, out, met, depth + usize(1)), .None => ());
     },
     _ => ()
   );
@@ -1223,7 +1222,8 @@ _innermost_gen_call :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(AstExpr))
       });
       named := match(&callee.*, Rc(.Atom(_, _)) => true, Rc(.FnCall(_, _, _, _, _)) => false);
       held := ArrayList(String).new();
-      match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&x)), .Some(xi) => _gens_held_by(&xi.ty(), &mut held, usize(0)), .None => ());
+      met := ArrayList(TypeValue).new();
+      match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&x)), .Some(xi) => _gens_held_by(&xi.ty(), &mut held, &mut met, usize(0)), .None => ());
       if(named && (held.len() > usize(0)), Option(AstExpr).Some(Rc.clone(e.*)), Option(AstExpr).None)
     },
     Rc(.Atom(_, _)) => .None
@@ -1237,7 +1237,8 @@ _check_frame_cycle :: (fn(struct_id : &String, ctx : &EvalContext) -> Result(uni
   (hi : usize) = usize(0);
   while(hi < held.len(), hi = (hi + usize(1)), {
     starts := ArrayList(String).new();
-    _gens_held_by(&held(hi).ty, &mut starts, usize(0));
+    met := ArrayList(TypeValue).new();
+    _gens_held_by(&held(hi).ty, &mut starts, &mut met, usize(0));
     // A walk over the frames reachable from this local's generators.
     seen := HashSet(String).new();
     stack := starts.clone();
@@ -1295,7 +1296,8 @@ _check_frame_cycle :: (fn(struct_id : &String, ctx : &EvalContext) -> Result(uni
           .Some(next_held) => {
             (ni : usize) = usize(0);
             while(ni < next_held.len(), ni = (ni + usize(1)), {
-              _gens_held_by(&next_held(ni).ty, &mut stack, usize(0));
+              next_met := ArrayList(TypeValue).new();
+              _gens_held_by(&next_held(ni).ty, &mut stack, &mut next_met, usize(0));
             });
           },
           .None => ()
@@ -4370,14 +4372,15 @@ _rename_marked :: (fn(e : &AstExpr, copy : &String, from : &String, to : &String
     }
   )
 );
-/// One copy of the check `c`, with names of its own.
+/// One copy of the check `c`, with names of its own, no part of the source
+/// of the body it is spliced into (`signature_part`).
 _fresh_check :: (fn(c : &AstExpr) -> AstExpr)(_fresh_check_of(c, &String.new(), &String.new()));
 /// `_fresh_check(c)`, reading the checked value under the name `to` in place
 /// of `from`.
 _fresh_check_of :: (fn(c : &AstExpr, from : &String, to : &String, ensures(ast_expr_id(&r) != ast_expr_id(c))) -> (r : AstExpr))({
   g_yields_copy_counter = (g_yields_copy_counter + usize(1));
   copy := g_yields_copy_counter;
-  fresh := _rename_marked(c, &copy.to_string(), from, to);
+  fresh := signature_part(_rename_marked(c, &copy.to_string(), from, to));
   // A copy of a `coro` body's `yields` or `completes` check is recorded
   // under its clause, for `erase_proved_checks` (CV-1b).
   match(
@@ -4616,7 +4619,7 @@ _nested_clause_err :: (fn(n : &AstExpr, on_coro : bool) -> Result(AstExpr, AnyEr
   _yields_err(
     &ast_expr_token(n),
     `This \`${nm}\` clause is part of a larger expression: a \`${nm}\` clause is a whole \`ensures(...)\` argument, checked at each ${_clause_is_about(n, on_coro)} the result returns, and nothing checks one inside another expression.`,
-    `make it an \`ensures\` argument of its own: \`ensures(A, ${_clause_form(n)})\`, not \`ensures(A && ${_clause_form(n)})\``
+    `make it an \`ensures\` clause of its own: \`ensures(A), ensures(${_clause_form(n)})\`, not \`ensures(A && ${_clause_form(n)})\``
   )
 });
 /// A per-step clause inside `e`, below its root.
@@ -5533,7 +5536,6 @@ export(
   GenBodyFrame,
   enter_anonymous_body,
   leave_anonymous_body,
-  in_suspendable_body,
   reject_await_in_gen_body,
   gen_body_item,
   GenTypeInfo,

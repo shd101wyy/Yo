@@ -188,7 +188,7 @@ impl(
             n = try(io.await(stream.read(buf, io)));
           },
           .Secure(stream) => {
-            n = try(io.await(stream.read(buf, io)));
+            n = try(io.await(unsafe(stream.read(buf, io))));
           }
         );
         .Ok(n)
@@ -391,7 +391,7 @@ impl(
     )
   ),
   /// The pool, written through `&HttpClient` (see the type's doc).
-  _pool : (fn(self : &Self) -> *_HttpClientState)(addr_of(self._cell.*)),
+  _pool : (fn(self : &Self) -> *_HttpClientState)(unsafe(addr_of(self._cell.*))),
   /// Cap the idle connections held at once (`0` disables reuse).
   with_max_idle : (fn(self : Self, n : usize) -> Self)({
     unsafe(consume(self._pool().*.max_idle = n));
@@ -624,7 +624,7 @@ _connect :: (fn(prep : &_Prepared, io : Io) -> Impl(Future(Result(_Transport, An
     cond(
       prep_owned.is_tls => {
         tls := try(e.await(TlsStream.connect(prep_owned.host.as_str(), prep_owned.port, e)));
-        out = Option(_Transport).Some(_Transport.Secure(tls));
+        out = unsafe(Option(_Transport).Some(_Transport.Secure(tls)));
       },
       true => {
         addrs := try(e.await(lookup_host(prep_owned.host.as_str(), e)));
@@ -713,7 +713,7 @@ _fetch_once :: (
       match(
         taken,
         .Some(_Idle(key : _, transport : pooled, carry : pooled_carry, since : _)) => {
-          conn_opt = Option(_Transport).Some(pooled);
+          conn_opt = unsafe(Option(_Transport).Some(pooled));
           carry = pooled_carry;
         },
         .None => ()
@@ -721,7 +721,7 @@ _fetch_once :: (
       cond(
         conn_opt.is_none() => {
           fresh := try(e.await(_connect(&prep, e)));
-          conn_opt = Option(_Transport).Some(fresh);
+          conn_opt = unsafe(Option(_Transport).Some(fresh));
         },
         true => ()
       );
@@ -883,7 +883,7 @@ _fetch_follow :: (
     // state machine (C24).
     mut(done) := false;
     while(!done, {
-      resp := try(e.await(_fetch_once(current.as_str(), &hop_opts, pool, e)));
+      resp := try(e.await(unsafe(_fetch_once(current.as_str(), &hop_opts, pool, e))));
       location := match(resp.get_header("Location"), .Some(l) => l, .None => ``);
       // `max_redirects == 0` means "do not follow": the first 3xx comes back
       // verbatim (reqwest's `Policy::none`). Otherwise the cap counts hops
@@ -924,7 +924,7 @@ _fetch_deadline :: (
     match(
       opts_owned.timeout,
       .None => {
-        result = try(e.await(_fetch_follow(url_str_owned.as_str(), &opts_owned, pool, e)));
+        result = try(e.await(unsafe(_fetch_follow(url_str_owned.as_str(), &opts_owned, pool, e))));
       },
       .Some(limit) => {
         // The whole exchange is `timeout`'s operand, a scoped child of the
@@ -942,7 +942,7 @@ _fetch_deadline :: (
         // A connection cut off here is owned by the aborted state machine, so
         // its `Drop` closes it — it never reaches the pool.
         match(
-          e.await(timeout(_fetch_follow(url_str_owned.as_str(), &opts_owned, pool, e), limit, e)),
+          e.await(timeout(unsafe(_fetch_follow(url_str_owned.as_str(), &opts_owned, pool, e)), limit, e)),
           .Ok(resp) => {
             result = try(resp);
           },
@@ -986,7 +986,7 @@ fetch_with :: (
   io.async(e => {
     // Hoisted: `io.await` directly inside `return(...)` is rejected by the
     // async state-machine codegen (a restriction `yo check` cannot see).
-    resp := try(e.await(_fetch_deadline(url_str_owned.as_str(), &opts_owned, Option(*_HttpClientState).None, e)));
+    resp := try(e.await(unsafe(_fetch_deadline(url_str_owned.as_str(), &opts_owned, Option(*_HttpClientState).None, e))));
     return(.Ok(resp));
   })
 });
@@ -1032,7 +1032,7 @@ impl(
     io.async({ self : &self.*, url_owned }(e : Io) => {
       resp := try(
         e.await(
-          _fetch_deadline(url_owned.as_str(), FetchOptions.new(), Option(*_HttpClientState).Some(self._pool()), e)
+          unsafe(_fetch_deadline(url_owned.as_str(), FetchOptions.new(), Option(*_HttpClientState).Some(self._pool()), e))
         )
       );
       return(.Ok(resp));
@@ -1046,7 +1046,7 @@ impl(
     // Owned for the body, as in `fetch`.
     url_owned := url_str.to_owned();
     io.async({ self : &self.*, url_owned, opts : &opts.* }(e : Io) => {
-      resp := try(e.await(_fetch_deadline(url_owned.as_str(), opts, Option(*_HttpClientState).Some(self._pool()), e)));
+      resp := try(e.await(unsafe(_fetch_deadline(url_owned.as_str(), opts, Option(*_HttpClientState).Some(self._pool()), e))));
       return(.Ok(resp));
     })
   })

@@ -11,12 +11,17 @@
 //! dispatch module registers the real `_generate_expr` via `set_generate_expr_fn`
 //! at init.
 { String } :: import("std/string");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call_of, ast_expr_token, ast_rewritten_view, ast_transparent_node, transparent_operand_id, BF_DOT } :: import("../../expr.yo");
-{ ExprInfo, expr_info_index_method_type, expr_info_index_trait_ptr_type, lookup_method_callee_type, unsize_reference_mode, yield_reference_mode, is_chain_ref_binding_leaf } :: import("../../expr-info.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call_of, ast_expr_token, ast_rewritten_view, ast_rewritten_node, ast_transparent_node, transparent_operand_id, BF_DOT, BF_YO_ARRAY_INDEX } :: import("../../expr.yo");
+{ ExprInfo, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, lookup_method_callee_type, unsize_reference_mode, yield_reference_mode, is_chain_ref_binding_leaf, scope_variables } :: import("../../expr-info.yo");
 { TypeValue, fn_result_is_ref, fn_result_is_mut_ref, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type } :: import("../../types/guards.yo");
 { fn_trait_call_func_type, type_is_sized } :: import("../../types/utils.yo");
+{ note_generated_node } :: import("../utils/record-check.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
+{ variable_value_type } :: import("../../env.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
+{ is_func_val } :: import("../../value.yo");
+{ fresh_local_name, is_function_value_with_only_builtin_yo_inline_function_call } :: import("../utils/index.yo");
 /// The expression-emitter dispatch signature: emit C for `expr` at `indent`,
 /// returning the C expression/statement text.
 GenerateExprFn :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String);
@@ -31,13 +36,14 @@ set_generate_expr_fn :: (fn(f : GenerateExprFn) -> unit)({
 /// unregistered). Per-node emitters call this for sub-expression recursion.
 /// A node an evaluator rewrite replaced is emitted as rewritten
 /// (`ast_rewritten_view`).
-_call_generate_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
+_call_generate_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  note_generated_node(expr);
   match(
     g_generate_expr,
     .Some(f) => f(&ast_rewritten_view(expr), indent, context),
     .None => __yo_panic("generate_expr called before set_generate_expr_fn")
   )
-);
+});
 /// `expr` is a direct call of a projection (decision 24, a function returning
 /// `&T` / `&mut T`), not a subscript: `.Some(is_mut)`, from its callee's
 /// type (the evaluator's twin: `projection_call_mode_of`,
@@ -73,6 +79,21 @@ call_projection_mode :: (fn(expr : &AstExpr, context : &FunctionGenerationContex
     Rc(.Atom(_, _)) => Option(bool).None
   )
 );
+/// The name `leaf` reads a binding whose own VALUE is the reference the leaf
+/// yields (`y := xs.pop().unwrap()` over an `ArrayList(&i32)`, `y := x` at
+/// `T := &i32`): its C is the pointer already. A reference binding's value is
+/// what it refers to, and its C is that place.
+_reads_a_held_reference :: (fn(leaf : &AstExpr, context : &FunctionGenerationContext, ensures(!r || ast_expr_is_atom(leaf))) -> (r : bool))(
+  ast_expr_is_atom(leaf) && match(
+    context.base.get_expr_info(leaf),
+    .Some(li) => match(
+      scope_variables(ast_expr_id(leaf), &li.env(), &ast_expr_token(leaf).*.value.*).last().cloned(),
+      .Some(v) => are_types_compatible(&variable_value_type(&v), &li.ty()),
+      .None => false
+    ),
+    .None => false
+  )
+);
 /// R-TAIL (VERDICTS-41 Q1): a chain (`begin`/`cond`/`match`) typed as a
 /// reference holds a pointer, and a projection-call leaf of it — typed as the
 /// reference it returns, emitted as its place `(*f(args))` — yields that
@@ -93,6 +114,9 @@ chain_leaf_pointer_code :: (fn(written : &AstExpr, code : String, context : &Fun
   });
   is_ref := match(context.base.get_expr_info(leaf), .Some(li) => t_slot_is_borrow(&li.ty()), .None => false);
   if(!is_ref, {
+    return(code);
+  });
+  if(_reads_a_held_reference(leaf, context), {
     return(code);
   });
   // Decision 49: a reference to an UNSIZED pointee is the fat pair itself,
@@ -168,5 +192,69 @@ shared_reference_deref_pointee :: (fn(callee : &AstExpr, context : &FunctionGene
     Rc(.Atom(_, _)) => Option(TypeValue).None
   )
 );
+/// Does evaluating the place `e` run a call? True for a by-name Index
+/// dispatch (every std collection's `index`/`index_mut`: the callee takes
+/// its key by value and drops it) and for any other call form (a method
+/// call, a direct projection call, an operator) in the place's base chain.
+/// The C of a place this answers true for is spliced exactly ONCE: a call
+/// spliced twice runs twice. An assignment's old-value save and store go
+/// through a pointer temp
+/// (issues/fixed/2026-10-17-an-assignment-through-an-index-call-runs-the-call-twice.md);
+/// a fat pair whose two words are read goes through `spliced_code_once`.
+_place_evaluation_runs_a_call :: (fn(e : &AstExpr, context : &FunctionGenerationContext, ensures(!r || !ast_expr_is_atom(&ast_rewritten_node(e)))) -> (r : bool))({
+  runs := match(
+    ast_rewritten_node(e),
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      // A field or deref step (`x.f`, `x.*`) renders its base plus a C
+      // projection: only the base can call.
+      if(ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), {
+        return(match(args.get(usize(0)).cloned(), .Some(b) => _place_evaluation_runs_a_call(&b, context), .None => false));
+      });
+      // Anything else is a call. The one pure spelling is an Index dispatch
+      // the codegen expands inline — `Array`'s
+      // `(&((&recv)->data[idx]))`, `BF_YO_ARRAY_INDEX`, the only inline op
+      // (`_generate_index_trait_call`): it calls nothing, so it is pure
+      // exactly when its receiver and its index argument are. Every other
+      // Index dispatch is a by-name call.
+      ei := match(context.base.get_expr_info(e), .Some(i) => i, .None => return(true));
+      mv := match(expr_info_index_method_value(&ei), .Some(v) => v, .None => return(true));
+      if(!is_func_val(&mv), {
+        // A broken dispatch renders an error comment, not a call.
+        return(false);
+      });
+      match(
+        is_function_value_with_only_builtin_yo_inline_function_call(&mv),
+        .Some(op) => if(
+          op == BF_YO_ARRAY_INDEX,
+          _place_evaluation_runs_a_call(&callee, context) || match(args.get(usize(0)).cloned(), .Some(ix) => _place_evaluation_runs_a_call(&ix, context), .None => false),
+          true
+        ),
+        .None => true
+      )
+    }
+  );
+  runs
+});
+/// The C `code` of `place`, for an emitter that splices it into its output
+/// more than once (`(F).vtable->m((F).data)`): `code` itself when evaluating
+/// `place` calls nothing, else a C local of type `c_type` declared here, so
+/// the call runs once and where `place` is evaluated
+/// (issues/fixed/2026-12-23-a-call-that-returns-a-dyn-reference-runs-twice-as-a-method-receiver.md).
+spliced_code_once :: (
+  fn(place : &AstExpr, code : &String, c_type : &String, indent : &String, context : &mut FunctionGenerationContext, ensures((r == code.*) || r.starts_with("__yo_seq_"))) -> (r : String)
+)(
+  if(!_place_evaluation_runs_a_call(place, context) || code.starts_with("__yo_seq_"), code.clone(), spill_to_c_local(code, c_type, indent, context))
+);
+/// Declare a fresh C local of type `c_type` initialized with `code`, and
+/// return its name.
+spill_to_c_local :: (
+  fn(code : &String, c_type : &String, indent : &String, context : &mut FunctionGenerationContext, ensures(r.starts_with("__yo_seq_"))) -> (r : String)
+)({
+  tmp := fresh_local_name(String.from("__yo_seq_"), &context.base.current_function_name);
+  context.base.emitter.emit_string_line(`${indent.*}${c_type.*} ${tmp} = ${code.*};`);
+  tmp
+});
+export(_place_evaluation_runs_a_call, spliced_code_once, spill_to_c_local);
 export(index_receiver_code, shared_reference_deref_pointee);
 export(GenerateExprFn, set_generate_expr_fn, _call_generate_expr, call_projection_mode, chain_leaf_pointer_code);

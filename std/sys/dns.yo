@@ -82,8 +82,8 @@ DNS_ERR_OTHER :: i32(-4101);
 getaddrinfo :: (fn(node : *u8, service : ?*u8, hints : ?*u8, result : *?*u8, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     op := __yo_io_op_new();
-    e.vtable.*.getaddrinfo(e.ctx, op, node, service, hints, result);
-    e.await(__yo_io_op_future(op))
+    unsafe(e.vtable.*.getaddrinfo(e.ctx, op, node, service, hints, result));
+    e.await(unsafe(__yo_io_op_future(op)))
   })
 );
 // Reverse lookup: convert a socket address to hostname and service strings.
@@ -98,13 +98,13 @@ getaddrinfo :: (fn(node : *u8, service : ?*u8, hints : ?*u8, result : *?*u8, io 
 getnameinfo :: (fn(addr : *u8, addrlen : u32, host : *u8, hostlen : usize, service : *u8, servlen : usize, flags : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     op := __yo_io_op_new();
-    e.vtable.*.getnameinfo(e.ctx, op, addr, addrlen, host, hostlen, service, servlen, flags);
-    e.await(__yo_io_op_future(op))
+    unsafe(e.vtable.*.getnameinfo(e.ctx, op, addr, addrlen, host, hostlen, service, servlen, flags));
+    e.await(unsafe(__yo_io_op_future(op)))
   })
 );
 // Free an addrinfo result list returned by getaddrinfo.
 freeaddrinfo :: (fn(res : *u8) -> unit)(
-  __yo_freeaddrinfo(res)
+  unsafe(__yo_freeaddrinfo(res))
 );
 // ============================================================================
 // Result Pointer Helpers
@@ -113,17 +113,17 @@ freeaddrinfo :: (fn(res : *u8) -> unit)(
 // Initialized to .None. Caller must free with free_result() after use.
 alloc_result :: (fn() -> *?*u8)({
   ptr := (*?*u8)(malloc(usize(8)).unwrap());
-  ptr.* = .None;
+  unsafe(ptr.* = .None);
   ptr
 });
 // Read the addrinfo head pointer from the result slot.
 // Returns .Some(ai) if the result is non-null, .None otherwise.
 get_result :: (fn(result : *?*u8) -> ?*u8)(
-  result.*
+  unsafe(result.*)
 );
 // Free the result pointer slot (not the addrinfo list itself).
 free_result :: (fn(result : *?*u8) -> unit)(
-  free(.Some((*void)(result)))
+  unsafe(free(.Some((*void)(result))))
 );
 // ============================================================================
 // Addrinfo Accessors (for iterating the linked list)
@@ -134,35 +134,35 @@ addrinfo_size :: (fn() -> usize)(
 );
 // Get the ai_flags field.
 addrinfo_flags :: (fn(ai : *u8) -> i32)(
-  __yo_addrinfo_flags(ai)
+  unsafe(__yo_addrinfo_flags(ai))
 );
 // Get the ai_family field (AF_INET, AF_INET6, etc.).
 addrinfo_family :: (fn(ai : *u8) -> i32)(
-  __yo_addrinfo_family(ai)
+  unsafe(__yo_addrinfo_family(ai))
 );
 // Get the ai_socktype field (SOCK_STREAM, SOCK_DGRAM, etc.).
 addrinfo_socktype :: (fn(ai : *u8) -> i32)(
-  __yo_addrinfo_socktype(ai)
+  unsafe(__yo_addrinfo_socktype(ai))
 );
 // Get the ai_protocol field.
 addrinfo_protocol :: (fn(ai : *u8) -> i32)(
-  __yo_addrinfo_protocol(ai)
+  unsafe(__yo_addrinfo_protocol(ai))
 );
 // Get the ai_addrlen field.
 addrinfo_addrlen :: (fn(ai : *u8) -> u32)(
-  __yo_addrinfo_addrlen(ai)
+  unsafe(__yo_addrinfo_addrlen(ai))
 );
 // Get the ai_addr pointer (sockaddr buffer, always non-null in valid results).
 addrinfo_addr :: (fn(ai : *u8) -> *u8)(
-  __yo_addrinfo_addr(ai)
+  unsafe(__yo_addrinfo_addr(ai))
 );
 // Get the ai_canonname string (may be .None).
 addrinfo_canonname :: (fn(ai : *u8) -> ?*u8)(
-  __yo_addrinfo_canonname(ai)
+  unsafe(__yo_addrinfo_canonname(ai))
 );
 // Get the next addrinfo in the linked list (.None if end of list).
 addrinfo_next :: (fn(ai : *u8) -> ?*u8)(
-  __yo_addrinfo_next(ai)
+  unsafe(__yo_addrinfo_next(ai))
 );
 // ============================================================================
 // Hints Helper
@@ -175,14 +175,14 @@ alloc_hints :: (fn() -> *u8)({
   ptr := (*u8)(malloc(size).unwrap());
   mut(i) := usize(0);
   while(i < size, {
-    (ptr.add(i)).* = u8(0);
+    unsafe((ptr.add(i)).* = u8(0));
     i = (i + usize(1));
   });
   ptr
 });
 // Free a hints buffer allocated with alloc_hints.
 free_hints :: (fn(hints : *u8) -> unit)(
-  free(.Some((*void)(hints)))
+  unsafe(free(.Some((*void)(hints))))
 );
 export(
   DNS_ERR_NOT_FOUND,

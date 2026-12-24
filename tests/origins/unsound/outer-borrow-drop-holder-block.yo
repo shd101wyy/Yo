@@ -1,0 +1,37 @@
+// expect: E0911
+// The same holder as a local of a block whose result reborrows through it.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+B :: struct(v : ArrayList(i32));
+E :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &(i32, p)));
+D :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(b : &mut(B, p)));
+impl(
+  generic(q : Origin),
+  D(q),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.b.v = one();
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(b) := B(v : one());
+  s := {
+    h := D(b)(b : &mut b);
+    E(b)(m : &h.b.v(usize(0)))
+  };
+  println(s.m.*);
+});
+export(main);

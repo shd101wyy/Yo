@@ -138,9 +138,9 @@ impl(
     mut(i) := usize(0);
     while((i < positions.len()) && found.is_none(), i = (i + usize(1)), {
       pos := positions(i);
-      ep := self._entries_ptr().add(pos);
+      ep := unsafe(self._entries_ptr().add(pos));
       cond(
-        (ep.*.0 == key.*) => {
+        (unsafe(ep.*.0) == key.*) => {
           found = Option(usize).Some(pos);
         },
         true => ()
@@ -158,7 +158,7 @@ impl(
   _index_add : (fn(self : &mut Self, h : u64, pos : usize) -> unit)(
     match(
       self._index.get_entry_ptr(&h),
-      .Some(ep) => ep.*.1.push(pos),
+      .Some(ep) => unsafe(ep.*.1.push(pos)),
       .None => {
         mut(fresh) := ArrayList(usize).new();
         fresh.push(pos);
@@ -172,10 +172,12 @@ impl(
     match(
       self._index.get_entry_ptr(&h),
       .Some(ep) => {
-        match(
-          ep.*.1.index_of(&pos),
-          .Some(i) => consume(ep.*.1.remove(i)),
-          .None => ()
+        unsafe(
+          match(
+            ep.*.1.index_of(&pos),
+            .Some(i) => consume(ep.*.1.remove(i)),
+            .None => ()
+          )
         );
         ()
       },
@@ -188,13 +190,15 @@ impl(
     match(
       self._index.get_entry_ptr(&h),
       .Some(ep) => {
-        match(
-          ep.*.1.index_of(&from),
-          .Some(i) => {
-            consume(ep.*.1.remove(i));
-            ep.*.1.insert(i, to);
-          },
-          .None => ()
+        unsafe(
+          match(
+            ep.*.1.index_of(&from),
+            .Some(i) => {
+              consume(ep.*.1.remove(i));
+              ep.*.1.insert(i, to);
+            },
+            .None => ()
+          )
         );
         ()
       },
@@ -238,9 +242,9 @@ impl(
         // The old value moves out bitwise and the new one moves into its
         // slot (HashMap.try_insert's idiom): nothing is copied, and the key
         // stays where it is.
-        p := self._entries_ptr().add(pos);
-        old_ := __yo_ptr_read(unsafe(addr_of(p.*.1)));
-        __yo_ptr_write(unsafe(addr_of(p.*.1)), value);
+        p := unsafe(self._entries_ptr().add(pos));
+        old_ := unsafe(__yo_ptr_read(unsafe(addr_of(p.*.1))));
+        unsafe(__yo_ptr_write(unsafe(addr_of(p.*.1)), value));
         Result(Option(V), HashMapError).Ok(Option(V).Some(old_))
       },
       .None => {
@@ -282,7 +286,7 @@ impl(
       .None => Option(V).None,
       .Some(pos) => {
         // The stored key's hash, taken while the entry is still in place.
-        h := self._hash_key(& (self._entries_ptr().add(pos)).*.0);
+        h := unsafe(self._hash_key(& (self._entries_ptr().add(pos)).*.0));
         self._index_drop(h, pos);
         // The whole entry moves out bitwise; a struct-pattern match takes
         // the value and drops the key.
@@ -292,7 +296,7 @@ impl(
         mut(j) := pos;
         n := self._entries.len();
         while(j < n, j = (j + usize(1)), {
-          hj := self._hash_key(& (self._entries_ptr().add(j)).*.0);
+          hj := unsafe(self._hash_key(& (self._entries_ptr().add(j)).*.0));
           self._index_bump(hj, j + usize(1), j);
         });
         match(entry, (_, v) => Option(V).Some(v))
@@ -312,7 +316,7 @@ impl(
       .None => Option(V).None,
       .Some(pos) => {
         // The stored key's hash, taken while the entry is still in place.
-        h := self._hash_key(& (self._entries_ptr().add(pos)).*.0);
+        h := unsafe(self._hash_key(& (self._entries_ptr().add(pos)).*.0));
         last := (self._entries.len() - usize(1));
         // The whole entry moves out bitwise; a struct-pattern match takes
         // the value and drops the key.
@@ -324,7 +328,7 @@ impl(
             // The entry that was last now sits at `pos`; move its position
             // record (after the drop above, so a hash it shares with the
             // removed key cannot collide with the old record).
-            hlast := self._hash_key(& (self._entries_ptr().add(pos)).*.0);
+            hlast := unsafe(self._hash_key(& (self._entries_ptr().add(pos)).*.0));
             self._index_bump(hlast, last, pos);
           }
         );
@@ -401,7 +405,8 @@ OrderedMapIntoValues :: (
 );
 impl(
   generic(K : Type, V : Type),
-  where(K <: (Eq(K), Hash), V <: Clone),
+  where(K <: (Eq(K), Hash)),
+  where(V <: Clone),
   OrderedMapIntoValues(K, V),
   /// Next value in the KEYS' insertion order, or `.None` at the end — O(1),
   /// a clone (`V <: Clone`) read off the entry list.
@@ -432,7 +437,8 @@ OrderedMapIntoIter :: (
 );
 impl(
   generic(K : Type, V : Type),
-  where(K <: (Eq(K), Hash, Clone), V <: Clone),
+  where(K <: (Eq(K), Hash, Clone)),
+  where(V <: Clone),
   OrderedMapIntoIter(K, V),
   Iterator(
     Item : Tuple(K, V),
@@ -455,45 +461,44 @@ impl(
 ///
 /// Each `next` yields a `*(Tuple(K, V))` straight into the entry list's
 /// buffer, so entries are borrowed rather than rebuilt by value, and writing
-/// `p.*.1` updates the map in place. A raw view (decision 39, B7b): it
-/// holds the entry list's buffer pointer and the length `iter_raw()` saw, NOT the
-/// map, so it keeps nothing alive and is meant for
-/// `pragma(Pragma.AllowUnsafe)` code. The map must outlive the walk; any
-/// insertion that grows the buffer reallocates it, and a
-/// `remove`/`swap_remove` shifts entries, so both invalidate or reorder
-/// pointers already yielded.
+/// `p.*.1` updates the map in place.
+///
+/// The iterator borrows the map: while it lives, a write to the map, a move
+/// or a drop of it is E0911. A yielded pointer carries no borrow. Reading
+/// through it is `unsafe(...)`, and it dangles once an insertion reallocates the buffer or a
+/// removal shifts the entries.
 OrderedMapRawIter :: (
   fn(
     comptime(K) : Type,
     comptime(V) : Type,
+    comptime(p) : Origin,
     where(K <: (Eq(K), Hash))
   ) -> comptime(Type)
 )(
   struct(
-    _ptr : ?*Tuple(K, V),
-    _len : usize,
+    _coll : &(OrderedMap(K, V), p),
     _index : usize
   )
 );
 impl(
-  generic(K : Type, V : Type),
+  generic(K : Type, V : Type, p : Origin),
   where(K <: (Eq(K), Hash)),
-  OrderedMapRawIter(K, V),
+  OrderedMapRawIter(K, V, p),
   Iterator(
     Item : *Tuple(K, V),
     next : (fn(self : &mut Self) -> Option(*Tuple(K, V)))({
       cond(
-        (self._index >= self._len) => {
+        (self._index >= self._coll._entries.len()) => {
           return(Option(*Tuple(K, V)).None);
         },
         true => ()
       );
       match(
-        self._ptr,
+        self._coll._entries.ptr(),
         .Some(base) => {
-          p := base.add(self._index);
-          self._index = (self._index + usize(1));
-          return(Option(*Tuple(K, V)).Some(p));
+          at := self._index;
+          self._index = (at + usize(1));
+          return(Option(*Tuple(K, V)).Some(unsafe(base.add(at))));
         },
         .None => {
           return(Option(*Tuple(K, V)).None);
@@ -531,12 +536,11 @@ impl(
     OrderedMapIntoValues(K, V)(_map : self, _index : usize(0))
   ),
   /// Iterator over `(key, value)` pairs in insertion order, yielding a
-  /// `*(Tuple(K, V))` into the map's own storage (D14): the
-  /// `pragma(Pragma.AllowUnsafe)` form, whose iterator holds the entry
-  /// buffer, not the map (B7b). Use `into_iter()` for the consuming by-value
+  /// `*(Tuple(K, V))` into the map's own storage (D14). The map is borrowed
+  /// while the iterator lives. Use `into_iter()` for the consuming by-value
   /// form and `for(&map, (k, v) => ...)` to read in place.
-  iter_raw : (fn(self : &Self) -> OrderedMapRawIter(K, V))(
-    OrderedMapRawIter(K, V)(_ptr : self._entries.ptr(), _len : self._entries.len(), _index : usize(0))
+  iter_raw : (fn(self : &Self) -> OrderedMapRawIter(K, V, self))(
+    OrderedMapRawIter(K, V, self)(_coll : self, _index : usize(0))
   )
 );
 /// `Default` — the empty map.
@@ -573,7 +577,7 @@ impl(
         (at >= self._coll._entries.len()) => .None,
         true => {
           self._index = (at + usize(1));
-          .Some((&self._coll._entries.ptr().unwrap().add(at).*.0, &self._coll._entries.ptr().unwrap().add(at).*.1))
+          unsafe(.Some((&self._coll._entries.ptr().unwrap().add(at).*.0, &self._coll._entries.ptr().unwrap().add(at).*.1)))
         }
       )
     })
@@ -611,7 +615,7 @@ impl(
         (at >= self._coll._entries.len()) => .None,
         true => {
           self._index = (at + usize(1));
-          .Some((&self._coll._entries.ptr().unwrap().add(at).*.0, &mut self._coll._entries.ptr().unwrap().add(at).*.1))
+          unsafe(.Some((&self._coll._entries.ptr().unwrap().add(at).*.0, &mut self._coll._entries.ptr().unwrap().add(at).*.1)))
         }
       )
     })
@@ -725,7 +729,8 @@ impl(
 /// equality). Compare `iter()`s to compare the order too.
 impl(
   generic(K : Type, V : Type),
-  where(K <: (Eq(K), Hash), V <: Eq(V)),
+  where(K <: (Eq(K), Hash)),
+  where(V <: Eq(V)),
   OrderedMap(K, V),
   Eq(OrderedMap(K, V))(
     (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(
@@ -756,7 +761,8 @@ impl(
 /// `{key: value, key: value}`, in insertion order.
 impl(
   generic(K : Type, V : Type),
-  where(K <: (Eq(K), Hash, Debug), V <: Debug),
+  where(K <: (Eq(K), Hash, Debug)),
+  where(V <: Debug),
   OrderedMap(K, V),
   Debug(
     debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({

@@ -71,7 +71,7 @@ pragma(Pragma.AllowUnsafe);
   is_unknown_val,
   ValueCell
 } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, no_types, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ instance_field_types, TypeValue, TypeValueNode, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_unit, t_ptr, t_bool, t_never, resolve_enum_shell } :: import("../../types/creators.yo");
 {
   is_bool_type,
@@ -128,6 +128,7 @@ pragma(Pragma.AllowUnsafe);
   variant_field_types,
   pattern_position_is_cell,
   register_match_mode,
+  register_match_pick,
   register_arm_entry_drops,
   MATCH_MODE_BORROW,
   MATCH_MODE_REF,
@@ -1077,7 +1078,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
     },
     .Struct(struct_ty, field_idx, subs, arity) => {
       cell := (in_cell || pattern_position_is_cell(ty));
-      ftys := match(struct_ty, Rc(.Struct({ field_types : fts })) => Rc.clone(fts), _ => no_types());
+      ftys := instance_field_types(struct_ty);
       new_idx := ArrayList(usize).new();
       new_subs := ArrayList(Pattern).new();
       (i : usize) = usize(0);
@@ -1542,6 +1543,8 @@ _evaluate_match_impl :: (
   // Arm loop state
   arms := ArrayList(Arm).new();
   bodies := ArrayList(AstExpr).new();
+  // Per entry of `bodies`: its arm's `=>` node (`register_match_pick`).
+  body_arm_ids := ArrayList(usize).new();
   (result_type_em : Option(TypeValue)) = Option(TypeValue).None;
   // Arms of type `never`: no part in the join, they adopt its type after it
   // (Phase 3.6; the cond twin is in exprs/cond.yo).
@@ -2017,17 +2020,14 @@ _evaluate_match_impl :: (
       _register_mut_arm_place_loans(&cell_copy_vars, &place_vars, &lb_scr_source, &mut_place, &body_ast, &guard_ast);
       mut_place_loans_registered = true;
     });
-    // A `for` loop's `invariant(...)` clause, with the loop's binder in scope
+    // A `for` loop's `invariant(...)` clauses, with the loop's binder in scope
     // (VERDICTS-123 ruling 4): this `match` is the one the `for` desugared
-    // to, and its `.Some(binder)` arm is where the clause's names are bound.
+    // to, and its `.Some(binder)` arm is where the clauses' names are bound.
     if(for_desugar_site_of(&ast_expr_token(expr)).is_some() && match(&arm.pattern, .Variant(vname, _, _, _, _, _, _) => (vname.* == "Some"), _ => false), {
-      match(
-        match(&ctx.is_evaluating_loop_body, .Some(lc) => lc.for_clause.clone(), .None => Option(AstExpr).None),
-        .Some(for_clause) => {
-          try(evaluate_loop_clause(&for_clause, &env, ctx));
-        },
-        .None => ()
-      );
+      for_clauses := match(&ctx.is_evaluating_loop_body, .Some(lc) => lc.for_clauses.clone(), .None => ArrayList(AstExpr).new());
+      for(&for_clauses, for_clause => {
+        try(evaluate_loop_clause(for_clause, &env, ctx));
+      });
     });
     // The guard, with the pattern's bindings in scope.
     (guard_val : Option(bool)) = Option(bool).None;
@@ -2364,6 +2364,7 @@ _evaluate_match_impl :: (
         );
       });
       bodies.push(Rc.clone(evaluated_body));
+      body_arm_ids.push(ast_expr_id(&arm_expr));
       // Track the compile-time selected arm: the first arm whose pattern
       // matches the known value and whose guard does not fail.
       if(matched_body_idx.is_none() && !ct_undecidable, {
@@ -2448,7 +2449,7 @@ _evaluate_match_impl :: (
               // never wins the join.
               if(are_types_compatible(&body_info.ty(), &rt), {
                 rt_joined := join_static_bit(&rt, &body_info.ty(), u32(0));
-                if(!__yo_ptr_eq(&rt_joined, &rt), {
+                if(!unsafe(__yo_ptr_eq(&rt_joined, &rt)), {
                   result_type_em = Option(TypeValue).Some(rt_joined);
                 });
               });
@@ -2504,6 +2505,7 @@ _evaluate_match_impl :: (
       true => match_mode
     )
   );
+  register_match_pick(ast_expr_id(expr), match(matched_body_idx, .Some(picked) => body_arm_ids.get(picked).copied(), .None => Option(usize).None));
   // ---------------------------------------------------------------------------
   // Variant-tag group coverage (soundness of the classic `case TAG:` shape)
   //

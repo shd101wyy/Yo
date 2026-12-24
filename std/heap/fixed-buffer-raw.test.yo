@@ -14,14 +14,14 @@ test("freeing the most recent block gives its bytes back, freeing another does n
   after_p := fba.used_bytes();
   q := a.alloc(usize(32), usize(16)).unwrap();
   assert(fba.used_bytes() > after_p, "the second block follows the first");
-  Allocator.free(.Some(q), usize(32), usize(16));
+  unsafe(Allocator.free(.Some(q), usize(32), usize(16)));
   assert(fba.used_bytes() == after_p, "the most recent block's bytes come back");
   r := a.alloc(usize(32), usize(16)).unwrap();
   after_r := fba.used_bytes();
-  Allocator.free(.Some(p), usize(32), usize(16));
+  unsafe(Allocator.free(.Some(p), usize(32), usize(16)));
   assert(fba.used_bytes() == after_r, "an older block's bytes stay in use");
   assert(fba.live_blocks() == usize(1), "one block left");
-  Allocator.free(.Some(r), usize(32), usize(16));
+  unsafe(Allocator.free(.Some(r), usize(32), usize(16)));
   assert(fba.live_blocks() == usize(0), "none left");
 });
 test("a block that became the most recent one gives its bytes back, and grows in place", {
@@ -31,16 +31,16 @@ test("a block that became the most recent one gives its bytes back, and grows in
   p := a.alloc(usize(32), usize(16)).unwrap();
   after_p := fba.used_bytes();
   q := a.alloc(usize(32), usize(16)).unwrap();
-  Allocator.free(.Some(q), usize(32), usize(16));
-  Allocator.free(.Some(p), usize(32), usize(16));
+  unsafe(Allocator.free(.Some(q), usize(32), usize(16)));
+  unsafe(Allocator.free(.Some(p), usize(32), usize(16)));
   assert((fba.used_bytes() == usize(0)) && (fba.live_blocks() == usize(0)), "released in reverse order, the buffer is empty again");
   r := a.alloc(usize(32), usize(16)).unwrap();
   s := a.alloc(usize(32), usize(16)).unwrap();
-  Allocator.free(.Some(s), usize(32), usize(16));
-  grown := Allocator.realloc(r, usize(32), usize(64), usize(16)).unwrap();
+  unsafe(Allocator.free(.Some(s), usize(32), usize(16)));
+  grown := unsafe(Allocator.realloc(r, usize(32), usize(64), usize(16))).unwrap();
   assert(grown == r, "a block that became the most recent one grows in place");
   assert(fba.used_bytes() == (after_p + usize(32)), "into the bytes the block above it left");
-  Allocator.free(.Some(grown), usize(64), usize(16));
+  unsafe(Allocator.free(.Some(grown), usize(64), usize(16)));
 });
 test("alignment padding in front of a released block stays taken, and keeps the block below it from coming back", {
   mut(buf) := Array(u8, 256).fill(u8(0));
@@ -50,9 +50,9 @@ test("alignment padding in front of a released block stays taken, and keeps the 
   p := a.alloc(usize(20), usize(16)).unwrap();
   after_p := fba.used_bytes();
   q := a.alloc(usize(32), usize(16)).unwrap();
-  Allocator.free(.Some(q), usize(32), usize(16));
+  unsafe(Allocator.free(.Some(q), usize(32), usize(16)));
   assert(fba.used_bytes() == (after_p + usize(12)), "the block's bytes come back; the 12 bytes of padding in front of it stay");
-  Allocator.free(.Some(p), usize(20), usize(16));
+  unsafe(Allocator.free(.Some(p), usize(20), usize(16)));
   assert((fba.used_bytes() == (after_p + usize(12))) && (fba.live_blocks() == usize(0)), "no block is live, but the one below did not end at the bump offset");
   fba.reset();
   assert(fba.used_bytes() == usize(0), "the reset rewinds past the padding");
@@ -63,15 +63,15 @@ test("realloc grows the most recent block in place and moves any other", {
   a := fba.allocator();
   p := a.alloc(usize(16), usize(16)).unwrap();
   unsafe((*u8)(p).* = u8(11));
-  grown := Allocator.realloc(p, usize(16), usize(64), usize(16)).unwrap();
+  grown := unsafe(Allocator.realloc(p, usize(16), usize(64), usize(16))).unwrap();
   assert(grown == p, "the most recent block grows in place");
   q := a.alloc(usize(16), usize(16)).unwrap();
-  moved := Allocator.realloc(grown, usize(64), usize(128), usize(16)).unwrap();
+  moved := unsafe(Allocator.realloc(grown, usize(64), usize(128), usize(16))).unwrap();
   assert(moved != grown, "a block that is not the most recent moves to grow");
   assert(unsafe((*u8)(moved).*) == u8(11), "the move copies the bytes");
   assert(fba.live_blocks() == usize(2), "a move replaces one block with one");
-  Allocator.free(.Some(q), usize(16), usize(16));
-  Allocator.free(.Some(moved), usize(128), usize(16));
+  unsafe(Allocator.free(.Some(q), usize(16), usize(16)));
+  unsafe(Allocator.free(.Some(moved), usize(128), usize(16)));
   assert(fba.live_blocks() == usize(0), "both released");
 });
 test("exhaustion is .None, and alignment 64 holds over a misaligned buffer start", {
@@ -82,17 +82,17 @@ test("exhaustion is .None, and alignment 64 holds over a misaligned buffer start
   first := t.alloc(usize(64), usize(16)).unwrap();
   assert(t.alloc(usize(64), usize(16)).is_none(), "a request past the remaining bytes is .None");
   assert(tiny.live_blocks() == usize(1), "a failed request counts nothing");
-  Allocator.free(.Some(first), usize(64), usize(16));
+  unsafe(Allocator.free(.Some(first), usize(64), usize(16)));
   mut(odd) := _Odd(pad : u8(0), data : Array(u8, 1024).fill(u8(0)));
   fba := FixedBufferAllocator.new(&mut odd.data.*);
   a := fba.allocator();
   // A raw vtable block of alignment 1 starts at the buffer's first byte.
-  first_byte := a.vtable.*.alloc(a.ctx, usize(1), usize(1)).unwrap();
-  a.vtable.*.free(a.ctx, .Some(first_byte), usize(1), usize(1));
-  assert((registry.address_of(first_byte) % usize(64)) != usize(0), "the buffer does start misaligned");
+  first_byte := unsafe(a.vtable.*.alloc(a.ctx, usize(1), usize(1)).unwrap());
+  unsafe(a.vtable.*.free(a.ctx, .Some(first_byte), usize(1), usize(1)));
+  assert((unsafe(registry.address_of(first_byte)) % usize(64)) != usize(0), "the buffer does start misaligned");
   p := a.alloc(usize(8), usize(64)).unwrap();
-  assert((registry.address_of(p) % usize(64)) == usize(0), "the block is 64-aligned");
-  Allocator.free(.Some(p), usize(8), usize(64));
+  assert((unsafe(registry.address_of(p)) % usize(64)) == usize(0), "the block is 64-aligned");
+  unsafe(Allocator.free(.Some(p), usize(8), usize(64)));
 });
 test("a dropped allocator's Allocator is not the next one's, though the slot is reused", {
   mut(prev) := Allocator.global();

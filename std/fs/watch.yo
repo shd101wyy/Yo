@@ -129,8 +129,8 @@ _stop_watch :: (fn(st : &mut _WatcherState) -> unit)({
   if(st._active, {
     st._active = false;
     io := Io(ctx : st._io_ctx, vtable : (*IoVTable)(st._io_vtable));
-    events.fs_event_stop(st._handle, io);
-    events.fs_event_close(st._handle, io);
+    unsafe(events.fs_event_stop(st._handle, io));
+    unsafe(events.fs_event_close(st._handle, io));
     _wake_waiters(&mut st.*);
   });
 });
@@ -173,7 +173,7 @@ _on_fs_event :: (fn(path : *u8, mask : i32, user_data : *u8) -> unit)({
     // copied here. A name that is not UTF-8 is reported as empty rather than
     // as a broken String.
     name := match(
-      String.from_cstr(path),
+      unsafe(String.from_cstr(path)),
       .Ok(s) => s,
       .Err(_) => String.new()
     );
@@ -209,12 +209,12 @@ _watch :: (fn(path : Path, opts : WatchOptions, io : Io) -> Result(Watcher, IoEr
       )
     )
   );
-  st := addr_of(w._cell.*);
+  st := unsafe(addr_of(w._cell.*));
   cstr := cstr_bytes.ptr().unwrap();
   flags := cond(opts.recursive => events.FS_EVENT_RECURSIVE, true => u32(0));
-  status := events.fs_event_start(w._cell.*._handle, cstr, flags, _on_fs_event, (*u8)((*void)(st)), io);
+  status := unsafe(events.fs_event_start(w._cell.*._handle, cstr, flags, _on_fs_event, (*u8)((*void)(st)), io));
   if(status < i32(0), {
-    events.fs_event_close(w._cell.*._handle, io);
+    unsafe(events.fs_event_close(w._cell.*._handle, io));
     return(.Err(IoError.from_errno(i32(0) - status)));
   });
   unsafe(consume(st.*._active = true));
@@ -231,7 +231,7 @@ impl(
   /// Take the next queued event without waiting; `.None` when the queue is
   /// empty.
   poll : (fn(self : &Self) -> Option(FsEvent))({
-    st := addr_of(self._cell.*);
+    st := unsafe(addr_of(self._cell.*));
     cond(
       (self._cell.*._head < self._cell.*._queue.len()) => {
         ev := self._cell.*._queue(self._cell.*._head).clone();
@@ -249,7 +249,7 @@ impl(
   /// `next` no longer waits. Idempotent, and called for you when the watcher
   /// is dropped.
   close : (fn(self : &Self) -> unit)({
-    st := addr_of(self._cell.*);
+    st := unsafe(addr_of(self._cell.*));
     _stop_watch(&mut unsafe(st.*));
   })
 );
@@ -271,7 +271,7 @@ impl(
     /// made, or hand the watcher to a combinator that owns it.
     next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(FsEvent))))(
       io.async({ self : &mut self.* }(io : Io) => {
-        st := addr_of(self._cell.*);
+        st := unsafe(addr_of(self._cell.*));
         while((self._cell.*._head >= self._cell.*._queue.len()) && self._cell.*._active, {
           p := Park.new(io);
           unsafe(st.*._waiters.push(p.waker()));

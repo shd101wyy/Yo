@@ -1,15 +1,14 @@
 // expect: E0912
-// P4-0 with R-CLOSURE-CALL: `r := g()` would hold what the closure's capture lends (the result's origin is `g`'s),
-// so `s` must stay frozen while `r` lives even after `g`'s last call. Until a closure may return its capture's
+// P4-0 with R-CLOSURE-CALL: the argument `g()` holds what the closure's capture lends (the result's origin is `g`'s),
+// so `s` must stay frozen until `show` returns, even after `g`'s last call. Until a closure may return its capture's
 // origin (BORROW_CHECKER_COMPLETENESS §7 P10) the literal itself is E0912; then this row expects E0911 at `take(s)`.
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 take :: (fn(x : String) -> usize)(x.len());
+show :: (fn(r : &String, n : usize) -> unit)(println(`OUT: ${r.*} ${n.to_string()}`));
 main :: (fn() -> unit)({
   s := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
   (g : Impl(Fn() -> &String)) = ({ &s }() => &s.*);
-  r := g();
-  n := take(s);
-  println(`OUT: ${r.*} ${n.to_string()}`);
+  show(g(), take(s));
 });
 export(main);

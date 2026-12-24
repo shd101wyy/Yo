@@ -5,11 +5,11 @@ import("std/libc/stdio.yo");
 { ArrayList } :: import("std/collections/array-list");
 test("Test str.from_raw_parts", {
   // Create str from raw pointer to string literal data
-  s := str.from_raw_parts((*u8)("hello"), usize(5));
+  s := unsafe(str.from_raw_parts((*u8)("hello"), usize(5)));
   assert(s.len() == usize(5), "str.from_raw_parts should have length 5");
 });
 test("Test str.from_raw_parts with zero length", {
-  s := str.from_raw_parts((*u8)(""), usize(0));
+  s := unsafe(str.from_raw_parts((*u8)(""), usize(0)));
   assert(s.len() == usize(0), "str.from_raw_parts with zero length should have length 0");
 });
 test("String.ptr is the privileged raw view", {
@@ -127,12 +127,12 @@ test("a value str is E0619 and a copied &str keeps its origin", {
 // `T`; a literal is that place (static bytes), and a `&str` value passed bare
 // lends what it refers to. The read intrinsics are declared `(s : &str)`
 // (issues/fixed/2026-11-15-a-str-reference-argument-is-e0601-under-the-str-flip.md).
-impl(str, byte_count : (fn(self : &Self) -> usize)(__yo_str_len(self)));
+impl(str, byte_count : (fn(self : &Self) -> usize)(unsafe(__yo_str_len(self))));
 _count_bytes :: (fn(s : &str) -> usize)(s.len());
 test("a &str parameter takes a literal, a &str binding and a receiver", {
-  assert(__yo_str_len("abcd") == usize(4), "a literal into the extern's &str parameter");
+  assert(unsafe(__yo_str_len("abcd")) == usize(4), "a literal into the extern's &str parameter");
   s := "hello";
-  assert(__yo_str_len(s) == usize(5), "a &str binding into the extern's &str parameter");
+  assert(unsafe(__yo_str_len(s)) == usize(5), "a &str binding into the extern's &str parameter");
   assert(_count_bytes("abc") == usize(3), "a literal into a Yo function's &str parameter");
   assert(_count_bytes(s) == usize(5), "a &str binding into a Yo function's &str parameter");
   assert(("xy".byte_count() == usize(2)) && (s.byte_count() == usize(5)), "a receiver lent to the extern by an impl(str) method");
@@ -210,8 +210,8 @@ _str_ref_or :: (fn(o : &Option(&(str, static))) -> usize)(
 // A `str` element read through a raw pointer (`p.*` over a `*(&(str, static))`) is the
 // `&(str, static)` value itself, which a payload or a field stores as is
 // (ArrayList(str).get's `.Some((_ptr.add(index)).*)` emitted the address).
-_str_at :: (fn(p : *&(str, static), i : usize) -> Option(&(str, static)))(.Some((p.add(i)).*));
-_str_holder_at :: (fn(p : *&(str, static), i : usize) -> _StrHolder)(_StrHolder(name : (p.add(i)).*));
+_str_at :: (fn(p : *&(str, static), i : usize) -> Option(&(str, static)))(.Some(unsafe((p.add(i)).*)));
+_str_holder_at :: (fn(p : *&(str, static), i : usize) -> _StrHolder)(_StrHolder(name : unsafe((p.add(i)).*)));
 test("a str read through a raw pointer fills a payload and a field", {
   mut(xs) := ArrayList(&(str, static)).new();
   xs.push("ab");
@@ -219,8 +219,8 @@ test("a str read through a raw pointer fills a payload and a field", {
   match(
     xs.ptr(),
     .Some(p) => {
-      assert(match(_str_at(p, usize(1)), .Some(s) => (s == "cde"), .None => false), "the payload is the element");
-      assert(_str_holder_at(p, usize(0)).name.len() == usize(2), "the field is the element");
+      assert(match(unsafe(_str_at(p, usize(1))), .Some(s) => (s == "cde"), .None => false), "the payload is the element");
+      assert(unsafe(_str_holder_at(p, usize(0))).name.len() == usize(2), "the field is the element");
     },
     .None => assert(false, "a pushed list has a buffer")
   );

@@ -96,6 +96,7 @@
 { _call_generate_expr } :: import("./dispatch.yo");
 { _pointer_arg_code } :: import("./sizeof.yo");
 { codegen_fatal, codegen_fatal_expr } :: import("../constants.yo");
+{ trace_slots, trace_direct_drop } :: import("../utils/drop-trace.yo");
 /// One generator type's frame, as `preregister_gen_frames` laid it out.
 GenFrame :: struct(
   info : GenTypeInfo,
@@ -722,6 +723,7 @@ generate_yield :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   context.base.emitter.emit_string_line(`${indent.*}return __YO_STEP_PENDING;`);
   context.base.emitter.emit_string_line(`${indent.*}__yo_resume_${ks}: ;`);
   sm_lowering_push_suspension(context, InlineSuspension(state : k, in_slot : false, is_io : false));
+  trace_slots("yield", &ks, expr, context);
   // Where the resume enters: its `accepts` checks and its argument's
   // snapshots (CV-1a), before the argument is bound.
   match(
@@ -749,7 +751,14 @@ generate_yield :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
     // A `yield` written as a statement drops the argument here, where it
     // resumes (C9).
     (is_coro && is_discarded_yield(ast_expr_id(expr)) && !is_unit_type(&resumed)) => {
-      match(_rc_field_drop_line(&String.from("__yo_arg"), &resumed, indent, context), .Some(line) => context.base.emitter.emit_string_line(&line), .None => ());
+      match(
+        _rc_field_drop_line(&String.from("__yo_arg"), &resumed, indent, context),
+        .Some(line) => {
+          trace_direct_drop("resume-argument", expr, &String.from("__yo_arg"));
+          context.base.emitter.emit_string_line(&line);
+        },
+        .None => ()
+      );
       String.new()
     },
     (is_coro && !is_unit_type(&resumed)) => bind_owning_result_temp(expr, String.from("__yo_arg"), indent, context),

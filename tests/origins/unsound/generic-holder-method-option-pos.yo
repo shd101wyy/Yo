@@ -1,0 +1,24 @@
+// expect: accept
+// The result is an `Option` of the reference, taken out of the holder.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Ent :: (fn(comptime(V) : Type, comptime(p) : Origin) -> comptime(Type))(struct(_m : Option(&(V, p))));
+impl(
+  generic(V : Type, p : Origin),
+  Ent(V, p),
+  into : (fn(self : Self) -> Option(&(V, p)))(self._m),
+  take_out : (fn(self : &mut Self) -> Option(&(V, p)))({
+    held := self._m;
+    self._m = .None;
+    held
+  })
+);
+main :: (fn() -> unit)({
+  x := String.from("a text long enough to be on the heap");
+  mut(e) := Ent(String, x)(_m : .Some(&x));
+  match(e.take_out(), .Some(r) => println(r), .None => ());
+  e._m = .Some(&x);
+  match(e.into(), .Some(r) => println(r), .None => ());
+});
+export(main);

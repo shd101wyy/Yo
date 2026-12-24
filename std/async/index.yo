@@ -75,7 +75,7 @@ impl(
   join : (fn(self : Self, io : Io) -> Impl(Future(Option(T))))(
     io.async({ self }(io : Io) => {
       // The wait starts in place, in this frame (AFA-8).
-      _w := io.await(IO_future.join_wait(self.as_ptr(), io));
+      _w := io.await(unsafe(IO_future.join_wait(self.as_ptr(), io)));
       // Terminal now: this read returns without driving the loop.
       self.await()
     })
@@ -94,7 +94,7 @@ impl(
       // A child that has completed is joined without a wait; an aborted one
       // may still be Aborting, so it is waited for.
       if(self.state() != FutureState.Completed, {
-        _w := io.await(IO_future.join_wait(self.as_ptr(), io));
+        _w := io.await(unsafe(IO_future.join_wait(self.as_ptr(), io)));
       });
       // Terminal now: this read returns without driving the loop.
       __yo_scoped_join_handle_await(self)
@@ -115,7 +115,7 @@ _task_ptrs :: (fn(generic(T : Type), handles : &ArrayList(JoinHandle(T))) -> Arr
 /// terminal already resolve it at once. One wait registered with a run-time
 /// number of tasks is a cell of its own (`__yo_join_wait_new`).
 _wait_any :: (fn(tasks : &ArrayList(*void), _io : Io) -> IoFuture)({
-  w := unsafe(__yo_join_wait_new());
+  w := __yo_join_wait_new();
   (mut(i) : usize) = usize(0);
   while(i < tasks.len(), i = (i + usize(1)), {
     unsafe(__yo_join_wait_add(&w, tasks(i)));
@@ -167,7 +167,7 @@ race :: (
   io.async({ handles }(io : Io) => {
     hs := handles;
     tasks := _task_ptrs(&hs);
-    _w := io.await(_wait_any(&tasks, io));
+    _w := io.await(unsafe(_wait_any(&tasks, io)));
     (mut(winner) : Option(usize)) = Option(usize).None;
     (mut(i) : usize) = usize(0);
     while((i < hs.len()) && winner.is_none(), i = (i + usize(1)), {
@@ -213,7 +213,7 @@ any :: (
           decided = true;
         },
         true => {
-          _w := io.await(_wait_any(&pending, io));
+          _w := io.await(unsafe(_wait_any(&pending, io)));
         }
       );
     });

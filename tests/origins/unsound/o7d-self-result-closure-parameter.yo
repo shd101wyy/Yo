@@ -1,0 +1,18 @@
+// expect: E0923
+// `make` returns what a closure lends: its parameter is a type variable of the member's own.
+// issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md
+{ println } :: import("std/fmt");
+H :: struct(r : &i32);
+Make :: trait(make : (fn(self : Self, f : Impl(Fn() -> Self)) -> Self));
+impl(H, Make(make : (fn(self : Self, f : Impl(Fn() -> Self)) -> Self)(f())));
+via :: (fn(generic(T : Type), t : T, f : Impl(Fn() -> T), where(T <: Make)) -> T)(t.make(f));
+main :: (fn() -> unit)({
+  n := i32(3);
+  mut(keep) := H(r : &n);
+  {
+    m := i32(7);
+    keep = via(H(r : &n), { &m }() => H(r : m));
+  };
+  println(&keep.r.*);
+});
+export(main);

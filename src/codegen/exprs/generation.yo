@@ -3,6 +3,7 @@
 //! registered as the target of the `_call_generate_expr` indirection
 //! (set_generate_expr_fn) so every emitter's recursive calls land here.
 { String } :: import("std/string");
+{ note_generated_node } :: import("../utils/record-check.yo");
 { ArrayList } :: import("std/collections/array-list");
 { eprintln : ceg_eprintln } :: import("std/fmt");
 {
@@ -101,15 +102,16 @@
   BF_SLICE_PTR,
   BF_SLICE_FROM_RAW_PARTS
 } :: import("../../expr.yo");
-{ has_any_control_flow, ExprInfo, lookup_lowering, lookup_method_callee_value, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, expr_info_is_index_trait_address_of, expr_info_lowered_to, scope_variables } :: import("../../expr-info.yo");
+{ CaptureFieldInit, expr_info_capture_field_inits, has_any_control_flow, ExprInfo, lookup_lowering, lookup_method_callee_value, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, expr_info_is_index_trait_address_of, expr_info_lowered_to, scope_variables } :: import("../../expr-info.yo");
 { is_func_val, is_unknown_val, is_struct_val, is_enum_val, EvalValue } :: import("../../value.yo");
 { is_unit_type, is_primitive_type, is_pointer_type, is_array_type, is_never_type, is_void_type } :: import("../../types/guards.yo");
-{ t_slot_pointee, TypeValue } :: import("../../types/definitions.yo");
+{ t_slot_is_borrow, t_slot_pointee, TypeValue } :: import("../../types/definitions.yo");
+{ type_is_sized } :: import("../../types/utils.yo");
 { get_type_trait_methods_for_type, type_id_or_empty } :: import("../../evaluator/values/type-trait-methods.yo");
 { FunctionGenerationContext, enter_initializer, leave_initializer } :: import("../functions/context.yo");
 { set_generate_expr_fn, _call_generate_expr, call_projection_mode, index_receiver_code, shared_reference_deref_pointee } :: import("./dispatch.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
-{ generate_atom } :: import("./atom.yo");
+{ generate_atom, atom_reads_through_its_reference } :: import("./atom.yo");
 { generate_yo_drop_in_place, generate_yo_decr_rc, generate_yo_incr_rc, generate_yo_rc_forget_payload, generate_yo_decr_rc_atomic, generate_yo_incr_rc_atomic, generate_yo_dyn_drop, generate_drop, generate_yo_drop_array_element, generate_yo_drop_tuple_element, generate_yo_sometype_drop } :: import("./rc-fns.yo");
 { generate_panic } :: import("./panic.yo");
 { generate_asm, generate_global_asm } :: import("./asm.yo");
@@ -134,7 +136,7 @@
 { generate_consume } :: import("./consume.yo");
 { generate_op_and, generate_op_or } :: import("./and-or.yo");
 { generate_match_expression } :: import("./match.yo");
-{ generate_other_function_call, _store_temp_var_to_state_machine_if_needed, sequence_operand, _cell_alloc_scope } :: import("./other-fn-call.yo");
+{ capture_list_entry_codes, generate_other_function_call, place_addr_code, _store_temp_var_to_state_machine_if_needed, sequence_operand, _cell_alloc_scope } :: import("./other-fn-call.yo");
 { is_closure_construction, generate_closure_construction, generate_yo_capture_field } :: import("./closures.yo");
 { thin_deref_code, get_variable_type_string, get_type_string, is_function_value_with_only_builtin_yo_inline_function_call, _checked_fixed_array_subscript, _idx_c_string_literal, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_placed_start_code_of_c_type, future_cell_c_type_of_c_type, scope_stack_contains } :: import("../utils/index.yo");
 { sm_temp_slot_of } :: import("../async/state-machine-naming.yo");
@@ -147,7 +149,7 @@
 {
   generate_await,
   generate_join_handle_await,
-  io_call_receiver,
+  io_call_operands,
   io_vtable_lowering_code,
   io_vtable_entry_statement,
   join_handle_is_value_struct,
@@ -640,6 +642,10 @@ _io_start_code :: (fn(expr : &AstExpr, c_type : &String, code : &String, indent 
 _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   args := match(expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(expr), _ => return(codegen_fatal_expr(String.from("spawn requires a Future argument"))));
   future_arg := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("spawn requires a Future argument"))));
+  // The receiver is the call's first operand: its one evaluation comes before
+  // the future's.
+  operands := io_call_operands(expr);
+  spawn_io_code := io_vtable_lowering_code(&operands, indent, context);
   future_code := _call_generate_expr(&future_arg, indent.clone(), context);
   // A direct call's future is the callee's emitted return, as at an await:
   // the stamped type of a call to the function being emitted (a recursive
@@ -669,12 +675,10 @@ _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   // This used to be a panic, "attempted to spawn an aborted Future".
   // The task runs under the spawning `Io`: give it to the cold future before
   // it starts (`io.spawn` consumes its future, so it is cold here).
-  emit_io_injection(&io_call_args(expr), &spawn_var, indent, context);
+  emit_io_injection(operands.get(usize(0)).cloned(), &spawn_io_code, &spawn_var, indent, context);
   // The task starts through the `Io`'s table entry `spawn`
   // (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2.1).
-  spawn_io_expr := io_call_receiver(expr);
-  spawn_io_code := io_vtable_lowering_code(&spawn_io_expr, indent, context);
-  spawn_stmt := io_vtable_entry_statement(&spawn_io_expr, &spawn_io_code, "spawn", &spawn_var, context);
+  spawn_stmt := io_vtable_entry_statement(&operands, &spawn_io_code, "spawn", &spawn_var, context);
   context.base.emitter.emit_string_line(`${indent.clone()}${spawn_stmt}`);
   // OWNERSHIP. `io.spawn` consumes its future (decision 13, §3.13 A1): the
   // caller's reference moves into the handle, which keeps the task and its
@@ -940,7 +944,20 @@ _generate_comptime_binding :: (fn(expr : &AstExpr, indent : &String, context : &
   context.base.emitter.emit_string_line(`${indent.clone()}const ${cty} ${name} = ${code};`);
   String.new()
 });
+/// Whether a call of type `ty`, lowered to `lowered`, is the reference that a
+/// field or a reference binding holds (`x.v.clone()` with `x.v : F` at
+/// `F = &U`, `q.clone()` for the binding of an `Option(&U)` payload). Each reads
+/// as the place it refers to (`generate_field_access`, `(*q)`), so the call's
+/// code is that place's address.
+_lowers_to_held_reference :: (fn(ty : &TypeValue, lowered : &AstExpr, context : &FunctionGenerationContext, ensures(!r || t_slot_is_borrow(ty))) -> (r : bool))(
+  t_slot_is_borrow(ty) && type_is_sized(&t_slot_pointee(ty)) && cond(
+    ast_expr_is_atom(lowered) => atom_reads_through_its_reference(lowered, ty, context),
+    ast_expr_is_fn_call_of(lowered, BF_DOT, Option(usize).Some(usize(2))) => match(context.base.get_expr_info(lowered), .Some(li) => !t_slot_is_borrow(&li.ty()), .None => false),
+    true => false
+  )
+);
 generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  note_generated_node(expr);
   // The unit value `()` is a 0-arg BK_TUPLE call (parser make_unit_call). The
   // parser-appended begin terminator has NO ExprInfo, so handle it before the
   // get_expr_info lookup below: a unit value emits no C (empty string), which
@@ -1042,17 +1059,20 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   // pass overwrote this call's ExprInfo without `lowered_to` (e.g. a cast in a
   // cond arm — see record_lowering in expr-info.yo).
   match(
-    expr_info_lowered_to(&ei),
-    .Some(mx) => return(_call_generate_expr(&mx, indent.clone(), context)),
-    .None => match(
-      lookup_lowering(ast_expr_id(expr)),
-      .Some(mx) => return(_call_generate_expr(&mx, indent.clone(), context)),
-      .None => ()
-    )
+    match(expr_info_lowered_to(&ei), .Some(mx) => Option(AstExpr).Some(mx), .None => lookup_lowering(ast_expr_id(expr))),
+    .Some(mx) => {
+      code := _call_generate_expr(&mx, indent.clone(), context);
+      ty := ei.ty();
+      return(if(_lowers_to_held_reference(&ty, &mx, context), place_addr_code(&t_slot_pointee(&ty), &code), code));
+    },
+    .None => ()
   );
   // Closure construction: `(x) => body` used as a value/arg — emit the capture
   // struct construction + register the impl-closure-call mapping.
-  if(is_closure_construction(expr, context), return(generate_closure_construction(expr, indent.clone(), context)));
+  if(is_closure_construction(expr, context), {
+    entry_codes := capture_list_entry_codes(&match(context.base.get_expr_info(expr), .Some(cc_ei) => expr_info_capture_field_inits(&cc_ei), .None => Option(ArrayList(CaptureFieldInit)).None), indent, context);
+    return(generate_closure_construction(expr, &entry_codes, indent.clone(), context));
+  });
   // RC builtins.
   if(ast_expr_is_fn_call_of(expr, BF_YO_DROP_IN_PLACE, Option(usize).None), return(generate_yo_drop_in_place(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YO_DECR_RC, Option(usize).None), return(generate_yo_decr_rc(expr, indent.clone(), context)));
@@ -1068,7 +1088,7 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   if(ast_expr_is_fn_call_of(expr, BF_YO_SOMETYPE_DROP, Option(usize).None), return(generate_yo_sometype_drop(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_PANIC, Option(usize).None), return(generate_panic(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_ASM, Option(usize).None), return(generate_asm(expr, indent.clone(), context)));
-  if(ast_expr_is_fn_call_of(expr, BF_GLOBAL_ASM, Option(usize).None), return(generate_global_asm(expr, indent.clone(), context)));
+  if(ast_expr_is_fn_call_of(expr, BF_GLOBAL_ASM, Option(usize).None), return(generate_global_asm(expr, context)));
   if(ast_expr_is_fn_call_of(expr, BK_TEST, Option(usize).None), return(String.from("/* test declaration skipped */")));
   if(ast_expr_is_fn_call_of(expr, BK_OP_AND, Option(usize).None), return(generate_op_and(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BK_OP_OR, Option(usize).None), return(generate_op_or(expr, indent.clone(), context)));
@@ -1309,14 +1329,15 @@ _generate_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
         true => _sm_arg_temp_read(expr, code, indent, context)
       )
     },
-    // A bare `return` outside a state machine is the unit return
-    // `return()` is: it releases the live locals, the owned parameters and
-    // an FnOnce closure's unmoved captures before it leaves. generate_atom
-    // emitted the bare C `return` with no drops
-    // (issues/fixed/2026-10-30-an-io-async-closure-that-returns-early-leaks-its-captures.md).
-    // In a state machine the atom keeps its own completion path (atom.yo).
+    // A bare `return` is the unit return `return()` is, in a function, a
+    // state machine and a fused block alike: it releases the live locals, the
+    // owned parameters and an FnOnce closure's unmoved captures before it
+    // leaves. generate_atom emitted the bare C `return` with no drops, and in
+    // a task only the drops of frame slots
+    // (issues/fixed/2026-10-30-an-io-async-closure-that-returns-early-leaks-its-captures.md,
+    // issues/fixed/2026-12-23-a-bare-return-in-a-task-drops-no-option-local-that-has-no-frame-slot.md).
     Rc(.Atom(_, atok)) => if(
-      (atok.*.*.value.* == BK_RETURN) && context.in_async_state_machine.is_none(),
+      atok.*.*.value.* == BK_RETURN,
       generate_return(expr, indent.clone(), context),
       generate_atom(expr, context, indent)
     )

@@ -1,0 +1,128 @@
+// An argument whose own type is an opaque `Impl(Trait)` (a function's result)
+// at an `Impl(Trait)` parameter: by value, `&` and `&mut`, forwarded, beside
+// another type, in a method and an async body. The call used to keep the
+// unspecialized callee and end in E1301
+// (issues/fixed/2026-12-23-next-on-a-mut-impl-iterator-parameter-is-e1301.md).
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+f :: (fn(d : usize) -> Impl(Iterator(Item := usize)))(
+  gen({ d }() => {
+    yield(d);
+    yield(d + usize(1));
+  })
+);
+f2 :: (fn() -> Impl(Iterator(Item := usize)))(
+  gen(() => {
+    yield(usize(100));
+  })
+);
+Num :: trait(get : (fn(self : &Self) -> i32), bump : (fn(self : &mut Self) -> unit), (dflt : (fn(self : &Self) -> i32)) ?= (self -> (self.get() + i32(100))));
+C :: struct(n : i32);
+impl(
+  C,
+  Num(
+    get : (fn(self : &Self) -> i32)(self.n),
+    bump : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i32(1));
+    })
+  )
+);
+D :: struct(s : String);
+impl(
+  D,
+  Num(
+    get : (fn(self : &Self) -> i32)(i32(self.s.len())),
+    bump : (fn(self : &mut Self) -> unit)({
+      self.s.push_str("x");
+    })
+  )
+);
+mkc :: (fn(n : i32) -> Impl(Num))(C(n : n));
+mkd :: (fn(s : &str) -> Impl(Num))(D(s : String.from(s)));
+nx :: (fn(x : &mut Impl(Iterator(Item := usize))) -> usize)(x.next().unwrap_or(usize(0)));
+nx2 :: (fn(x : &mut Impl(Iterator(Item := usize))) -> usize)(nx(x) + nx(x));
+nxg :: (fn(generic(I : Type), x : &mut I, where(I <: Iterator(Item := usize))) -> usize)(nx(x));
+gnx :: (fn(x : &mut Impl(Iterator(Item := usize))) -> usize)(nxg(x));
+sum :: (fn(x : Impl(Iterator(Item := usize))) -> usize)({
+  mut(t) := usize(0);
+  for(x, v => {
+    t = (t + v);
+  });
+  t
+});
+rd :: (fn(x : &Impl(Num)) -> i32)(x.get());
+rd2 :: (fn(x : &Impl(Num)) -> i32)(rd(x) + x.dflt());
+bp :: (fn(x : &mut Impl(Num)) -> i32)({
+  x.bump();
+  rd(&x.*)
+});
+own :: (fn(x : Impl(Num)) -> i32)(x.get());
+two :: (fn(a : &Impl(Num), b : &Impl(Num)) -> i32)(a.get() + b.get());
+H :: struct(k : i32);
+impl(
+  H,
+  use_it : (fn(self : &Self, x : &mut Impl(Num)) -> i32)({
+    x.bump();
+    self.k + x.get()
+  }),
+  st : (fn(x : &Impl(Num)) -> i32)(x.get())
+);
+collect :: (fn(it : Impl(Iterator(Item := i32))) -> ArrayList(i32))({
+  mut(out) := ArrayList(i32).new();
+  for(it, v => {
+    out.push(v);
+  });
+  out
+});
+walk :: (fn(xs : ArrayList(i32)) -> Impl(Iterator(Item := i32)))(xs.into_iter());
+test("`&mut Impl(Iterator)` steps the caller's generator", {
+  mut(a) := f(usize(3));
+  assert(nx(&mut a) == usize(3), "next");
+  assert(nx(&mut a) == usize(4), "next again");
+  assert(nx(&mut a) == usize(0), "done");
+  mut(b) := f2();
+  assert(nx(&mut b) == usize(100), "another generator behind the same bound");
+  mut(r) := (usize(3) .. usize(6)).into_iter();
+  assert((nx(&mut r) == usize(3)) && (nx(&mut r) == usize(4)), "a named iterator type");
+});
+test("the parameter is forwarded to another function", {
+  mut(a) := f(usize(3));
+  assert(nx2(&mut a) == usize(7), "to one that takes `&mut Impl(Iterator)`");
+  mut(b) := f(usize(3));
+  assert(gnx(&mut b) == usize(3), "through a generic function and back");
+  c := mkc(i32(1));
+  assert(rd2(&c) == i32(102), "a `&Impl(Trait)`, and a trait default on it");
+});
+test("a trait of one's own, shared, exclusive and owned", {
+  mut(c) := mkc(i32(1));
+  mut(d) := mkd("ab");
+  assert(rd(&c) == i32(1), "shared");
+  assert((bp(&mut c) == i32(2)) && (bp(&mut d) == i32(3)), "exclusive, two types");
+  assert(two(&c, &d) == i32(5), "two opaque types in one call");
+  assert(two(&c, &C(n : i32(9))) == i32(11), "an opaque and a named type");
+  assert(own(mkc(i32(5))) == i32(5), "an owned call result");
+  assert((own(c) == i32(2)) && (own(d) == i32(3)), "owned bindings, one with a drop");
+});
+test("an owned `Impl(Iterator)` walks a function's result", {
+  assert(sum(f(usize(3))) == usize(7), "a generator");
+  got := collect(walk(ArrayList(i32).from([i32(1), i32(2), i32(3)])));
+  assert((got.len() == usize(3)) && (got(usize(2)) == i32(3)), "a list's own iterator");
+});
+test("a method and a static member take one", {
+  mut(c) := mkc(i32(2));
+  h := H(k : i32(10));
+  assert(h.use_it(&mut c) == i32(13), "a method");
+  assert(H.st(&c) == i32(3), "a static member");
+});
+test("an async body steps one across an await", {
+  t := io.async((io : Io) => {
+    mut(q) := f(usize(7));
+    x := nx(&mut q);
+    io.await(yield_now(io));
+    y := nx(&mut q);
+    assert((x + y) == usize(15), "both items");
+  });
+  io.await(t);
+});

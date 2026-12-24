@@ -23,19 +23,19 @@ N_TASK_ECHO :: usize(500);
 /// `uecho_1`): the server receives then echoes, the client sends then waits.
 _echo_side :: (fn(fd : i32, server : bool, rounds : usize, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    ebuf := (*u8)(malloc(usize(64)).unwrap());
+    ebuf := (*u8)(unsafe(malloc(usize(64))).unwrap());
     (k : usize) = usize(0);
     (bad : i32) = i32(0);
     while(k < rounds, k = (k + usize(1)), {
       if(server, {
-        got := io.await(tcp.recv(fd, ebuf, usize(64), i32(0), io));
+        got := io.await(unsafe(tcp.recv(fd, ebuf, usize(64), i32(0), io)));
         if(got != i32(32), {
           bad = (bad + i32(1));
         });
-        io.await(tcp.send(fd, ebuf, usize(32), i32(0), io));
+        io.await(unsafe(tcp.send(fd, ebuf, usize(32), i32(0), io)));
       }, {
-        io.await(tcp.send(fd, ebuf, usize(32), i32(0), io));
-        got := io.await(tcp.recv(fd, ebuf, usize(64), i32(0), io));
+        io.await(unsafe(tcp.send(fd, ebuf, usize(32), i32(0), io)));
+        got := io.await(unsafe(tcp.recv(fd, ebuf, usize(64), i32(0), io)));
         if(got != i32(32), {
           bad = (bad + i32(1));
         });
@@ -50,7 +50,7 @@ _echo_side :: (fn(fd : i32, server : bool, rounds : usize, io : Io) -> Impl(Futu
 /// I/O, epoll_ctl). Budgets over this total compare the backends honestly —
 /// the epoll fallback does its I/O inline, so counting only its epoll_waits
 /// made it look free.
-_syscalls :: (fn() -> u64)(externs.__yo_io_stats_kernel_enters() + externs.__yo_io_stats_io_syscalls());
+_syscalls :: (fn() -> u64)(unsafe(externs.__yo_io_stats_kernel_enters()) + unsafe(externs.__yo_io_stats_io_syscalls()));
 
 main :: (fn(io : Io) -> unit)({
   // --- Budget A: an N-round socketpair ping-pong whose every op can complete
@@ -62,21 +62,21 @@ main :: (fn(io : Io) -> unit)({
   // (8 per round; issues/fixed/io-uring-poll-submits-and-reaps-in-two-enters.md)
   // as well as any per-op storm.
   sv := (*i32)(MaybeUninit(Array(i32, usize(2))).new().as_ptr());
-  if(socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv) != i32(0), {
+  if(unsafe(socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv)) != i32(0), {
     panic(String.from("socketpair failed"));
   });
-  fd_a := (sv.add(usize(0))).*;
-  fd_b := (sv.add(usize(1))).*;
-  externs.__yo_sync_fcntl_setfl(fd_a, externs.__yo_sync_fcntl_getfl(fd_a) | O_NONBLOCK);
-  externs.__yo_sync_fcntl_setfl(fd_b, externs.__yo_sync_fcntl_getfl(fd_b) | O_NONBLOCK);
-  buf := (*u8)(malloc(usize(64)).unwrap());
+  fd_a := unsafe((sv.add(usize(0))).*);
+  fd_b := unsafe((sv.add(usize(1))).*);
+  unsafe(externs.__yo_sync_fcntl_setfl(fd_a, externs.__yo_sync_fcntl_getfl(fd_a) | O_NONBLOCK));
+  unsafe(externs.__yo_sync_fcntl_setfl(fd_b, externs.__yo_sync_fcntl_getfl(fd_b) | O_NONBLOCK));
+  buf := (*u8)(unsafe(malloc(usize(64))).unwrap());
   before := _syscalls();
   i := usize(0);
   while(i < N_ECHO, {
-    io.await(tcp.send(fd_a, buf, usize(32), i32(0), io));
-    io.await(tcp.recv(fd_b, buf, usize(64), i32(0), io));
-    io.await(tcp.send(fd_b, buf, usize(32), i32(0), io));
-    io.await(tcp.recv(fd_a, buf, usize(64), i32(0), io));
+    io.await(unsafe(tcp.send(fd_a, buf, usize(32), i32(0), io)));
+    io.await(unsafe(tcp.recv(fd_b, buf, usize(64), i32(0), io)));
+    io.await(unsafe(tcp.send(fd_b, buf, usize(32), i32(0), io)));
+    io.await(unsafe(tcp.recv(fd_a, buf, usize(64), i32(0), io)));
     i = (i + usize(1));
   });
   a_delta := (_syscalls() - before);
@@ -95,11 +95,11 @@ main :: (fn(io : Io) -> unit)({
   before = _syscalls();
   i = usize(0);
   while(i < N_ECHO, {
-    rb := tcp.recv(fd_b, buf, usize(64), i32(0), io);
-    io.await(tcp.send(fd_a, buf, usize(32), i32(0), io));
+    rb := unsafe(tcp.recv(fd_b, buf, usize(64), i32(0), io));
+    io.await(unsafe(tcp.send(fd_a, buf, usize(32), i32(0), io)));
     io.await(rb);
-    ra := tcp.recv(fd_a, buf, usize(64), i32(0), io);
-    io.await(tcp.send(fd_b, buf, usize(32), i32(0), io));
+    ra := unsafe(tcp.recv(fd_a, buf, usize(64), i32(0), io));
+    io.await(unsafe(tcp.send(fd_b, buf, usize(32), i32(0), io)));
     io.await(ra);
     i = (i + usize(1));
   });
@@ -135,18 +135,18 @@ main :: (fn(io : Io) -> unit)({
   // BLOCKED in its wait, not polling. A spin storm (the DEFER_TASKRUN class)
   // would accrue thousands.
   sv2 := (*i32)(MaybeUninit(Array(i32, usize(2))).new().as_ptr());
-  if(socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv2) != i32(0), {
+  if(unsafe(socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv2)) != i32(0), {
     panic(String.from("socketpair 2 failed"));
   });
-  parked_a := (sv2.add(usize(0))).*;
-  parked_b := (sv2.add(usize(1))).*;
-  externs.__yo_sync_fcntl_setfl(parked_a, externs.__yo_sync_fcntl_getfl(parked_a) | O_NONBLOCK);
-  parked := tcp.recv(parked_a, buf, usize(64), i32(0), io);
+  parked_a := unsafe((sv2.add(usize(0))).*);
+  parked_b := unsafe((sv2.add(usize(1))).*);
+  unsafe(externs.__yo_sync_fcntl_setfl(parked_a, externs.__yo_sync_fcntl_getfl(parked_a) | O_NONBLOCK));
+  parked := unsafe(tcp.recv(parked_a, buf, usize(64), i32(0), io));
   before = _syscalls();
-  before_zt := externs.__yo_io_stats_zero_timeout_enters();
+  before_zt := unsafe(externs.__yo_io_stats_zero_timeout_enters());
   io.await(sleep(u64(150), io));
   c_delta := (_syscalls() - before);
-  c_zt := (externs.__yo_io_stats_zero_timeout_enters() - before_zt);
+  c_zt := (unsafe(externs.__yo_io_stats_zero_timeout_enters()) - before_zt);
   println(`budget C (150 ms blocked window, one parked recv): syscalls=${c_delta} zero_timeout=${c_zt} (both must be <= 8)`);
   if(c_delta > u64(8), {
     panic(String.from("BUDGET C VIOLATED (syscalls)"));
@@ -155,7 +155,7 @@ main :: (fn(io : Io) -> unit)({
     panic(String.from("BUDGET C VIOLATED (zero-timeout probes)"));
   });
   // The parked recv is still live: complete it.
-  io.await(tcp.send(parked_b, buf, usize(1), i32(0), io));
+  io.await(unsafe(tcp.send(parked_b, buf, usize(1), i32(0), io)));
   if(io.await(parked) != i32(1), {
     panic(String.from("the parked recv did not complete"));
   });
@@ -169,12 +169,12 @@ main :: (fn(io : Io) -> unit)({
   // cleared on every hop, one EAGAIN recv a hop: 2 per round
   // (issues/fixed/linux-recv-parks-hint-is-cleared-on-every-ping-pong-hop.md).
   sv3 := (*i32)(MaybeUninit(Array(i32, usize(2))).new().as_ptr());
-  if(socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv3) != i32(0), {
+  if(unsafe(socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv3)) != i32(0), {
     panic(String.from("socketpair 3 failed"));
   });
-  echo_a := (sv3.add(usize(0))).*;
-  echo_b := (sv3.add(usize(1))).*;
-  before_wb := externs.__yo_io_stats_recv_would_block();
+  echo_a := unsafe((sv3.add(usize(0))).*);
+  echo_b := unsafe((sv3.add(usize(1))).*);
+  before_wb := unsafe(externs.__yo_io_stats_recv_would_block());
   hs := io.spawn(_echo_side(echo_b, true, N_TASK_ECHO, io));
   hc := io.spawn(_echo_side(echo_a, false, N_TASK_ECHO, io));
   if(match(hc.await(), .Some(b) => (b != i32(0)), .None => true), {
@@ -183,7 +183,7 @@ main :: (fn(io : Io) -> unit)({
   if(match(hs.await(), .Some(b) => (b != i32(0)), .None => true), {
     panic(String.from("budget E echo server failed"));
   });
-  e_wb := (externs.__yo_io_stats_recv_would_block() - before_wb);
+  e_wb := (unsafe(externs.__yo_io_stats_recv_would_block()) - before_wb);
   budget_e := ((u64(N_TASK_ECHO) / u64(10)) + u64(8));
   println(`budget E (two-task echo, ${N_TASK_ECHO} rounds): recv_would_block=${e_wb} <= ${budget_e}`);
   if(e_wb > budget_e, {

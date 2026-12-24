@@ -20,9 +20,6 @@ log :: import("std/log");
 /// shape next to it. Every block names the rule (`plans/reference/PARALLELISM_RULES.md`)
 /// it pins. A phase that lands a rule ADDS its rejection blocks here; nothing
 /// in this file is wrapped or skipped, so the file is green at every commit.
-///
-/// This file has NO `pragma(Pragma.AllowUnsafe)` on purpose: every rule here
-/// is a safe-mode rule, and the pragma would switch all of them off.
 Counter :: struct(n : i32);
 derive(Counter, Copy, Clone);
 impl(
@@ -153,6 +150,40 @@ test("D3 canary: a `&mut` lend of a plain place or of the atomic binding itself 
   };
   assert((c.n == i32(1)) && (s.*.n == i32(5)), "both lends wrote their own place");
 });
+// Canary: the handle itself lent to a `&mut` parameter, as `Arc.make_mut` and
+// `Arc.get_mut` take it: from a name, a reference binding and a field
+// (issues/fixed/2026-12-23-arc-make-mut-and-get-mut-are-rejected-in-a-safe-file.md).
+_own_bump :: (fn(h : &mut Arc(Counter)) -> unit)({
+  Arc.make_mut(h).n = (h.*.*.n + i32(1));
+});
+_own_bump_reborrowed :: (fn(h : &mut Arc(Counter)) -> unit)({
+  Arc.make_mut(&mut h.*).n = i32(20);
+});
+test("D3 canary: make_mut and get_mut write an unshared Arc's payload", {
+  mut(a) := Arc.new(Counter(n : i32(0)));
+  Arc.make_mut(&mut a).n = i32(5);
+  _own_bump(&mut a);
+  assert(a.*.n == i32(6), "written through make_mut");
+  assert(match(Arc.get_mut(&mut a), .Some(c) => c.n, .None => i32(-1)) == i32(6), "the only handle");
+  b := Arc.clone(a);
+  assert(Arc.get_mut(&mut a).is_none(), "a second handle shares the cell");
+  _own_bump_reborrowed(&mut a);
+  assert((a.*.n == i32(20)) && (b.*.n == i32(6)), "the shared payload was cloned first");
+  mut(h) := Holder(a : b, n : i32(0));
+  Arc.make_mut(&mut h.a).n = i32(9);
+  assert(h.a.*.n == i32(9), "a handle in a field");
+});
+// The callee that writes through the handle is the one refused.
+comptime_expect_error({
+  _writes_behind :: (fn(h : &mut Arc(Counter)) -> unit)({
+    h.*.*.n = i32(1);
+  });
+  _d3_callee_writes_behind_the_handle :: (fn() -> unit)({
+    mut(a) := Arc.new(Counter(n : i32(0)));
+    _writes_behind(&mut a);
+  });
+  _d3_callee_writes_behind_the_handle();
+}, "atomic object");
 // Canary: the struct that holds the `Arc` is still a plain value: its own
 // fields are written, and the `Arc`'s payload is read, as before.
 test("D3 canary: a struct holding an Arc writes its own fields and reads through the Arc", {
@@ -538,6 +569,101 @@ test("D1 canary: a Drop value that stays on the main thread is legal", {
   assert(t.join() == i64(5), "the thread read its copy");
   assert(s.n == i64(4), "the value is still here");
 });
+// A generic `Drop` has no body the walk can see (codegen specializes it). Its
+// type's own written `Send` claim vouches for it: the author answers for a
+// value that is dropped on another thread. Without the claim it is refused,
+// and the claim covers nothing the walk can see
+// (issues/2026-12-02-the-d1-walk-rejects-a-value-whose-generic-drop-reaches-no-global-when-it-can-die-on-another-thread.md).
+g_d1_generic_drops := AtomicI32.new(i32(0));
+_D1Unclaimed :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  _D1Unclaimed(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _n := g_d1_generic_drops.fetch_add(i32(1), MemoryOrder.AcqRel);
+    })
+  )
+);
+_D1Claimed :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  _D1Claimed(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _n := g_d1_generic_drops.fetch_add(i32(1), MemoryOrder.AcqRel);
+    })
+  )
+);
+// SAFETY: the `drop` touches one atomic counter.
+unsafe(impl(generic(T : Type), where(T <: Send), _D1Claimed(T), Send()));
+test("D1: a claimed `Send` lets a value with a generic `Drop` die on another thread", {
+  before := g_d1_generic_drops.load(MemoryOrder.Acquire);
+  c := _D1Claimed(i64)(v : i64(3));
+  t := Thread(i64).spawn({ c }(io : Io) => c.v);
+  assert(t.join() == i64(3), "the thread read its value");
+  assert(g_d1_generic_drops.load(MemoryOrder.Acquire) == (before + i32(1)), "the value died once");
+});
+comptime_expect_error({
+  _d1_unclaimed_generic_drop :: (fn() -> unit)({
+    c := _D1Unclaimed(i64)(v : i64(1));
+    t := Thread(unit).spawn({ c }(io : Io) => {
+      _ := c.v;
+      ()
+    });
+    t.join();
+  });
+  _d1_unclaimed_generic_drop();
+}, "only when its type claims `Send`");
+// The claim of a type that holds an unclaimed one says nothing for it.
+_D1HoldsUnclaimed :: struct(inner : _D1Unclaimed(i64));
+unsafe(impl(_D1HoldsUnclaimed, Send()));
+comptime_expect_error({
+  _d1_claim_of_the_holder :: (fn() -> unit)({
+    c := _D1HoldsUnclaimed(inner : _D1Unclaimed(i64)(v : i64(1)));
+    t := Thread(unit).spawn({ c }(io : Io) => {
+      _ := c.inner.v;
+      ()
+    });
+    t.join();
+  });
+  _d1_claim_of_the_holder();
+}, "drops a value of type _D1Unclaimed(i64)");
+// Nor does a claim cover what a type argument's own `Drop` does.
+comptime_expect_error({
+  _d1_claim_over_an_element :: (fn() -> unit)({
+    c := _D1Claimed(_D1Dropper)(v : _D1Dropper(n : i64(1)));
+    t := Thread(unit).spawn({ c }(io : Io) => {
+      _ := c.v.n;
+      ()
+    });
+    t.join();
+  });
+  _d1_claim_over_an_element();
+}, "drops a value of type _D1Dropper");
+// A `Drop` that is not generic is walked, claim or not.
+(mut(g_d1_plain_drops) : i32) = i32(0);
+_D1ClaimedPlain :: struct(n : i64);
+impl(
+  _D1ClaimedPlain,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_d1_plain_drops = (g_d1_plain_drops + i32(1));
+    })
+  )
+);
+unsafe(impl(_D1ClaimedPlain, Send()));
+comptime_expect_error({
+  _d1_claim_over_a_visible_drop :: (fn() -> unit)({
+    c := _D1ClaimedPlain(n : i64(1));
+    t := Thread(unit).spawn({ c }(io : Io) => {
+      _ := c.n;
+      ()
+    });
+    t.join();
+  });
+  _d1_claim_over_a_visible_drop();
+}, "drops a value of type _D1ClaimedPlain");
 // D1 through std: a generic std body calls the user's trait impls on the
 // user's behalf, so the walk follows its calls; only its own globals are
 // trusted

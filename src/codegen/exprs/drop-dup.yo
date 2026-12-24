@@ -31,8 +31,10 @@
 { get_type_trait_methods_by_name } :: import("../../evaluator/values/type-trait-methods.yo");
 { take_short_circuit_handled, FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
+{ note_left_out_drop } :: import("../utils/record-check.yo");
 { Emitter } :: import("../../emitter.yo");
 { get_type_string, get_deferred_drop_target_atom_name, get_deferred_drop_target_atom, deferred_drop_target_variable, is_deferred_drop_for_closure_capture, get_enum_variant_c_name, sanitize_for_c_identifier, c_variant_member_name, can_optimize_as_nullable_pointer, get_runtime_struct_fields, type_key, scope_stack_contains, future_value_info } :: import("../utils/index.yo");
+{ trace_carrier_drop, trace_drop_at } :: import("../utils/drop-trace.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { sm_slot_of } :: import("../async/state-machine-naming.yo");
 { replace } :: import("std/mem");
@@ -599,7 +601,7 @@ has_pending_emittable_drop :: (fn(expr : &AstExpr, context : &FunctionGeneration
         while((i < drops.len()) && !found, {
           match(
             drops.get(i).cloned(),
-            .Some(d) => if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(&d)) && !is_deferred_drop_for_closure_capture(&d, &context.current_closure_captures, sm_owns_fnonce_captures(context)), {
+            .Some(d) => if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(&d)) && !is_deferred_drop_for_closure_capture(&d, &context.current_closure_captures, context.current_closure_capture_frame_level, sm_owns_fnonce_captures(context), &context.base), {
               emittable := if(
                 _drop_target_is_parameter(&d, context),
                 true,
@@ -685,7 +687,7 @@ generate_deferred_drop_expressions :: (
                 // (issues/fixed/2026-10-31-a-single-expression-body-releases-an-fnonce-parameters-captures-before-calling-it.md).
                 post_call := (split_fnonce_post_call && is_fnonce_post_call_release(ast_expr_id(&drop_expr)));
                 param_filtered := ((skip_param_drops && (param_target || post_call)) || (only_param_drops && !(param_target || post_call)));
-                skip_capture := (param_filtered || is_deferred_drop_for_closure_capture(&drop_expr, &context.current_closure_captures, sm_owns_fnonce_captures(context)));
+                skip_capture := (param_filtered || is_deferred_drop_for_closure_capture(&drop_expr, &context.current_closure_captures, context.current_closure_capture_frame_level, sm_owns_fnonce_captures(context), &context.base));
                 // Skip a drop whose target TEMP was never emitted as a C declaration
                 // (declaration elided while its deferred-drop survived) — emitting
                 // `__yo_decr_rc(undeclared_temp)` is an undeclared-identifier error.
@@ -701,9 +703,11 @@ generate_deferred_drop_expressions :: (
                   },
                   .None => false
                 );
+                if(!skip_capture && undeclared_temp, note_left_out_drop("node", &drop_expr, &context.base));
                 if(!skip_capture && !undeclared_temp, {
                   sc_skip := match(get_deferred_drop_target_atom_name(&drop_expr), .Some(t) => take_short_circuit_handled(context, &t), .None => false);
                   if(!sc_skip, {
+                    trace_carrier_drop(expr, &drop_expr);
                     code := _call_generate_expr(&drop_expr, indent.clone(), context);
                     // Record unconditionally, emit conditionally: an
                     // enum/Option-typed target lowers to a multi-line `switch`
@@ -812,7 +816,7 @@ generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, ind
         while(i < early_drops.len(), {
           match(
             early_drops.get(i).cloned(),
-            .Some(drop_expr) => if(!is_deferred_drop_for_closure_capture(&drop_expr, &context.current_closure_captures, sm_owns_fnonce_captures(context)), {
+            .Some(drop_expr) => if(!is_deferred_drop_for_closure_capture(&drop_expr, &context.current_closure_captures, context.current_closure_capture_frame_level, sm_owns_fnonce_captures(context), &context.base), {
               // Gate: the drop target's C declaration must have been emitted AND
               // its enclosing C block must still be open at this exact point
               // (block-scope stack — same authoritative C-emission-order signal
@@ -851,6 +855,7 @@ generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, ind
                 .None => false
               );
               if(!skip_undeclared && !released_elsewhere, {
+                trace_drop_at("exit", expr, &drop_expr);
                 code := _call_generate_expr(&drop_expr, indent.clone(), context);
                 if(code.len() > usize(0), {
                   line := indent.clone();

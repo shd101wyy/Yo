@@ -19,39 +19,39 @@ pragma(Pragma.AllowUnsafe);
 // (`_cell_release`), as `Rc`'s `Drop` does it. Its count is read as
 // `Rc.strong_count(&h)` reads it: the runtime extern over the cell's header
 // (`_cell_count`).
-_cell_share :: (fn(generic(V : Type), c : &__yo_cell(V)) -> __yo_cell(V))({
+_cell_share :: (fn(generic(V : Type), c : &unsafe(__yo_cell(V))) -> unsafe(__yo_cell(V)))({
   // SAFETY: a cell handle is the address of its live cell. The increment is
   // the count of the cell read back here.
   cell := unsafe(unsafe.cast(c, *V));
-  consume(__yo_incr_rc((*void)(cell)));
+  consume(unsafe(__yo_incr_rc((*void)(cell))));
   unsafe(__yo_ptr_read((*__yo_cell(V))(addr_of(cell))))
 });
-_atomic_cell_share :: (fn(generic(V : Type), c : &__yo_atomic_cell(V)) -> __yo_atomic_cell(V))({
+_atomic_cell_share :: (fn(generic(V : Type), c : &unsafe(__yo_atomic_cell(V))) -> unsafe(__yo_atomic_cell(V)))({
   // SAFETY: as `_cell_share`, with the atomic increment.
   cell := unsafe(unsafe.cast(c, *V));
-  consume(__yo_incr_rc_atomic((*void)(cell)));
+  consume(unsafe(__yo_incr_rc_atomic((*void)(cell))));
   unsafe(__yo_ptr_read((*__yo_atomic_cell(V))(addr_of(cell))))
 });
-_cell_release :: (fn(generic(V : Type), c : __yo_cell(V)) -> unit)({
+_cell_release :: (fn(generic(V : Type), c : unsafe(__yo_cell(V))) -> unit)({
   // SAFETY: `c` owns one count on its live cell, released here.
   cell := unsafe(unsafe.cast(&c, *V));
-  __yo_decr_rc((*void)(cell));
+  unsafe(__yo_decr_rc((*void)(cell)));
 });
-_atomic_cell_release :: (fn(generic(V : Type), c : __yo_atomic_cell(V)) -> unit)({
+_atomic_cell_release :: (fn(generic(V : Type), c : unsafe(__yo_atomic_cell(V))) -> unit)({
   // SAFETY: as `_cell_release`, with the atomic decrement.
   cell := unsafe(unsafe.cast(&c, *V));
-  __yo_decr_rc_atomic((*void)(cell));
+  unsafe(__yo_decr_rc_atomic((*void)(cell)));
 });
-_cell_count :: (fn(generic(V : Type), c : &__yo_cell(V)) -> usize)({
+_cell_count :: (fn(generic(V : Type), c : &unsafe(__yo_cell(V))) -> usize)({
   cell := unsafe(unsafe.cast(c, *V));
-  __yo_rc_weak_strong_count((*void)(cell))
+  unsafe(__yo_rc_weak_strong_count((*void)(cell)))
 });
-_atomic_cell_count :: (fn(generic(V : Type), c : &__yo_atomic_cell(V)) -> usize)({
+_atomic_cell_count :: (fn(generic(V : Type), c : &unsafe(__yo_atomic_cell(V))) -> usize)({
   cell := unsafe(unsafe.cast(c, *V));
-  __yo_arc_weak_strong_count((*void)(cell))
+  unsafe(__yo_arc_weak_strong_count((*void)(cell)))
 });
 test("a cell holds its payload, and a second handle shares it", {
-  c := __yo_cell(i32)(i32(5), .None);
+  c := unsafe(__yo_cell(i32))(i32(5), .None);
   assert(c.* == i32(5), "the payload");
   d := _cell_share(&c);
   assert(d.* == i32(5), "the second handle reads the same payload");
@@ -66,32 +66,32 @@ test("a cell holds its payload, and a second handle shares it", {
 // A cell has no drop glue of its own: the end of a handle's scope releases
 // nothing, and the count stays until a release is spelled.
 test("a cell is inert storage: dropping it releases nothing", {
-  c := __yo_cell(i32)(i32(5), .None);
+  c := unsafe(__yo_cell(i32))(i32(5), .None);
   {
     d := _cell_share(&c);
     assert(_cell_count(&d) == usize(2), "two counts");
   };
   assert(_cell_count(&c) == usize(2), "the end of `d`'s scope released nothing");
   // SAFETY: `d`'s count is still held on `c`'s cell; it is released here.
-  __yo_decr_rc((*void)(unsafe(unsafe.cast(&c, *i32))));
+  unsafe(__yo_decr_rc((*void)(unsafe(unsafe.cast(&c, *i32)))));
   assert(_cell_count(&c) == usize(1), "the hand-released count");
   _cell_release(c);
 });
 // A value holding the cell releases it in its own `Drop`, as `Rc` does: it
 // moves, and a copy is built from a second handle.
-_CellHolder :: struct(h : __yo_cell(i32), n : i32);
+_CellHolder :: struct(h : unsafe(__yo_cell(i32)), n : i32);
 impl(
   _CellHolder,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
       // SAFETY: the holder owns one count on its live cell.
       cell := unsafe(unsafe.cast(&self.h, *i32));
-      __yo_decr_rc((*void)(cell));
+      unsafe(__yo_decr_rc((*void)(cell)));
     })
   )
 );
 test("a cell counts its handles", {
-  w := _CellHolder(h : __yo_cell(i32)(i32(1), .None), n : i32(0));
+  w := _CellHolder(h : unsafe(__yo_cell(i32))(i32(1), .None), n : i32(0));
   assert(_cell_count(&w.h) == usize(1), "a fresh cell has one handle");
   {
     w2 := _CellHolder(h : _cell_share(&w.h), n : w.n);
@@ -104,12 +104,12 @@ test("a cell counts its handles", {
 // copyable).
 test("a bare copy of a cell, or of a value holding one, moves it", {
   comptime_expect_error({
-    c := __yo_cell(i32)(i32(5), .None);
+    c := unsafe(__yo_cell(i32))(i32(5), .None);
     d := c;
     _ := (c.* + d.*);
   }, "use of moved value");
   comptime_expect_error({
-    w := _CellHolder(h : __yo_cell(i32)(i32(1), .None), n : i32(0));
+    w := _CellHolder(h : unsafe(__yo_cell(i32))(i32(1), .None), n : i32(0));
     w2 := w;
     _ := (w.n + w2.n);
   }, "use of moved value");
@@ -120,54 +120,54 @@ test("a bare copy of a cell, or of a value holding one, moves it", {
 // (issues/fixed/2026-11-26-e0901-help-on-a-raw-cell-suggests-a-clone-it-does-not-have.md).
 test("E0901 on a moved cell names the copy it has, not a `.clone()`", {
   comptime_expect_error({
-    c := __yo_cell(i32)(i32(5), .None);
+    c := unsafe(__yo_cell(i32))(i32(5), .None);
     d := c;
     e := c;
   }, "raw cell handle, which has no `clone`");
   comptime_expect_error({
-    w := _CellHolder(h : __yo_cell(i32)(i32(1), .None), n : i32(0));
+    w := _CellHolder(h : unsafe(__yo_cell(i32))(i32(1), .None), n : i32(0));
     w2 := w;
     w3 := w;
   }, "`w` is move-only (`_CellHolder` implements Drop)");
 });
-_read_cell :: (fn(c : &__yo_cell(i32)) -> i32)(c.*.*);
+_read_cell :: (fn(c : &unsafe(__yo_cell(i32))) -> i32)(c.*.*);
 test("__yo_cell(V) is one type wherever it is spelled", {
-  c := __yo_cell(i32)(i32(3), .None);
+  c := unsafe(__yo_cell(i32))(i32(3), .None);
   assert(_read_cell(&c) == i32(3), "a cell built here is the parameter's type");
-  (t : __yo_cell(i32)) = __yo_cell(i32)(i32(4), .None);
+  (t : unsafe(__yo_cell(i32))) = unsafe(__yo_cell(i32))(i32(4), .None);
   assert(_read_cell(&t) == i32(4), "an annotated local is the same type");
-  b := __yo_cell(bool)(true, .None);
+  b := unsafe(__yo_cell(bool))(true, .None);
   comptime_expect_error(_read_cell(&b));
   comptime_expect_error({
-    (u : __yo_cell(i32)) = __yo_atomic_cell(i32)(i32(1), .None);
-  });
+    (u : unsafe(__yo_cell(i32))) = unsafe(__yo_atomic_cell(i32))(i32(1), .None);
+  }, "Incompatible types");
   _cell_release(b);
   _cell_release(t);
   _cell_release(c);
 });
-_cell_get :: (fn(generic(T : Type), c : &__yo_cell(T), where(T <: Clone)) -> T)(c.*.*.clone());
+_cell_get :: (fn(generic(T : Type), c : &unsafe(__yo_cell(T)), where(T <: Clone)) -> T)(c.*.*.clone());
 test("a cell of a generic payload type", {
-  c := __yo_cell(String)(String.from("cell"), .None);
+  c := unsafe(__yo_cell(String))(String.from("cell"), .None);
   assert(_cell_get(&c) == String.from("cell"), "the String payload, through a generic parameter");
-  n := __yo_cell(i64)(i64(9), .None);
+  n := unsafe(__yo_cell(i64))(i64(9), .None);
   assert(_cell_get(&n) == i64(9), "an i64 instantiation of the same generic");
   _cell_release(n);
   _cell_release(c);
 });
 // The payload's drop runs once, when the last handle is released.
-_CellDropCount :: struct(p : *usize);
+_CellDropCount :: struct(_p : *usize);
 impl(
   _CellDropCount,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      unsafe(self.p.* = (self.p.* + usize(1)));
+      unsafe(self._p.* = (self._p.* + usize(1)));
     })
   )
 );
 test("the last handle's release drops the payload once", {
   drops := usize(0);
   {
-    c := __yo_cell(_CellDropCount)(_CellDropCount(p : addr_of(drops)), .None);
+    c := unsafe(__yo_cell(_CellDropCount))(_CellDropCount(_p : unsafe(addr_of(drops))), .None);
     d := _cell_share(&c);
     {
       e := d;
@@ -175,13 +175,13 @@ test("the last handle's release drops the payload once", {
       _cell_release(e);
     };
     assert(drops == usize(0), "handles are alive");
-    assert(c.*.p == addr_of(drops), "the payload is intact");
+    assert(c.*._p == unsafe(addr_of(drops)), "the payload is intact");
     _cell_release(c);
   };
   assert(drops == usize(1), `dropped once: ${drops}`);
 });
 test("an atomic cell is counted atomically and shared across a thread", {
-  shared := __yo_atomic_cell(i32)(i32(42), .None);
+  shared := unsafe(__yo_atomic_cell(i32))(i32(42), .None);
   worker := _atomic_cell_share(&shared);
   t := Thread(unit).spawn(io => {
     assert(worker.* == i32(42), "the worker reads the cell");
@@ -190,7 +190,7 @@ test("an atomic cell is counted atomically and shared across a thread", {
   assert(shared.* == i32(42), "the owner still reads it");
   assert(_atomic_cell_count(&shared) == usize(2), "the worker's handle holds its count until released");
   // SAFETY: the worker's count is still held on the shared cell.
-  __yo_decr_rc_atomic((*void)(unsafe(unsafe.cast(&shared, *i32))));
+  unsafe(__yo_decr_rc_atomic((*void)(unsafe(unsafe.cast(&shared, *i32)))));
   assert(_atomic_cell_count(&shared) == usize(1), "the worker's count was released");
   _atomic_cell_release(shared);
 });
@@ -204,7 +204,7 @@ impl(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
       unsafe(state.*.live = (state.*.live + usize(1)));
       unsafe(state.*.requests = (state.*.requests + usize(1)));
-      GlobalAllocator.malloc(size)
+      unsafe(GlobalAllocator.malloc(size))
     }),
     realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
       unsafe(state.*.requests = (state.*.requests + usize(1)));
@@ -214,7 +214,7 @@ impl(
         },
         true => ()
       );
-      GlobalAllocator.realloc(ptr, new_size)
+      unsafe(GlobalAllocator.realloc(ptr, new_size))
     }),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
       cond(
@@ -223,23 +223,23 @@ impl(
         },
         true => ()
       );
-      GlobalAllocator.free(ptr);
+      unsafe(GlobalAllocator.free(ptr));
     })
   )
 );
 _counts :: (fn() -> _Counts)(_Counts(live : usize(0), requests : usize(0)));
 // An `Allocator` over `c`, which must outlive every block it hands out.
-_counting :: (fn(c : *_Counts) -> Allocator)(Allocator.from_raw(c));
+_counting :: (fn(c : *_Counts) -> Allocator)(unsafe(Allocator.from_raw(c)));
 test("alloc : .Some(a) places the cell in a, and .None is global", {
   counts := _counts();
-  heap := _counting(addr_of(counts));
+  heap := unsafe(_counting(addr_of(counts)));
   {
-    a := __yo_cell(i32)(i32(5), .Some(heap));
+    a := unsafe(__yo_cell(i32))(i32(5), .Some(heap));
     assert(counts.live == usize(1), `the cell is in the allocator: ${counts.live}`);
     assert(_cell_count(&a) == usize(1), "the count never reports the allocator tag");
-    g := __yo_cell(i32)(i32(6), .None);
+    g := unsafe(__yo_cell(i32))(i32(6), .None);
     assert(counts.live == usize(1), "a .None cell is on the global allocator");
-    s := __yo_atomic_cell(i32)(i32(7), .None);
+    s := unsafe(__yo_atomic_cell(i32))(i32(7), .None);
     assert(counts.live == usize(1), "a .None atomic cell is on the global allocator");
     assert(((a.* + g.*) + s.*) == i32(18), "the payloads");
     _atomic_cell_release(s);
@@ -260,21 +260,21 @@ impl(
       unsafe(state.*.allocs = (state.*.allocs + usize(1)));
       mut(scratch) := ArrayList(usize).new();
       scratch.push(size);
-      GlobalAllocator.malloc(size)
+      unsafe(GlobalAllocator.malloc(size))
     }),
-    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(GlobalAllocator.realloc(ptr, new_size)),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(unsafe(GlobalAllocator.realloc(ptr, new_size))),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
       unsafe(state.*.frees = (state.*.frees + usize(1)));
-      GlobalAllocator.free(ptr);
+      unsafe(GlobalAllocator.free(ptr));
     })
   )
 );
 test("an allocator whose callback allocates does not recurse", {
   counts := _ReentCounts(allocs : usize(0), frees : usize(0));
-  a := Allocator.from_raw(addr_of(counts));
+  a := unsafe(Allocator.from_raw(addr_of(counts)));
   {
-    c := __yo_cell(i32)(i32(1), .Some(a));
-    d := __yo_atomic_cell(i32)(i32(2), .Some(a));
+    c := unsafe(__yo_cell(i32))(i32(1), .Some(a));
+    d := unsafe(__yo_atomic_cell(i32))(i32(2), .Some(a));
     assert((c.* + d.*) == i32(3), "both payloads");
     assert(counts.allocs == usize(2), `one allocation through a per cell: ${counts.allocs}`);
     _atomic_cell_release(d);
@@ -286,7 +286,7 @@ test("an allocator whose callback allocates does not recurse", {
 // releasing it in its own `Drop` ---
 _WrapRc :: (fn(comptime(V) : Type) -> comptime(Type))(
   struct(
-    _cell : __yo_cell(V)
+    _cell : unsafe(__yo_cell(V))
   )
 );
 impl(
@@ -296,16 +296,16 @@ impl(
     drop : (fn(self : &mut Self) -> unit)({
       // SAFETY: the wrapper owns one count on its live cell.
       cell := unsafe(unsafe.cast(&self._cell, *V));
-      __yo_decr_rc((*void)(cell));
+      unsafe(__yo_decr_rc((*void)(cell)));
     })
   )
 );
 _wrap_rc :: (fn(generic(V : Type), value : V, (alloc : Option(Allocator)) ?= .None) -> _WrapRc(V))(
-  _WrapRc(V)(_cell : __yo_cell(V)(value, alloc))
+  _WrapRc(V)(_cell : unsafe(__yo_cell(V))(value, alloc))
 );
 test("a wrapper over the cell: generic construction with the allocator, copy, count", {
   counts := _counts();
-  heap := _counting(addr_of(counts));
+  heap := unsafe(_counting(addr_of(counts)));
   {
     w := _wrap_rc(i32(11), alloc : .Some(heap));
     assert(counts.live == usize(1), "the wrapper's cell is in the allocator");
@@ -319,11 +319,11 @@ test("a wrapper over the cell: generic construction with the allocator, copy, co
 });
 test("the payload moves out of the only handle (V5's try_unwrap)", {
   drops := usize(0);
-  c := __yo_cell(_CellDropCount)(_CellDropCount(p : addr_of(drops)), .None);
+  c := unsafe(__yo_cell(_CellDropCount))(_CellDropCount(_p : unsafe(addr_of(drops))), .None);
   assert(_cell_count(&c) == usize(1), "the only handle");
-  payload := __yo_ptr_read(addr_of(c.*));
-  __yo_rc_forget_payload(&c);
-  assert(payload.p == addr_of(drops), "the payload moved out");
+  payload := unsafe(__yo_ptr_read(addr_of(c.*)));
+  unsafe(__yo_rc_forget_payload(&c));
+  assert(payload._p == unsafe(addr_of(drops)), "the payload moved out");
   _cell_release(c);
   assert(drops == usize(0), "the cell no longer drops it");
 });
@@ -332,20 +332,20 @@ test("the payload moves out of the only handle (V5's try_unwrap)", {
 // `Drop` releases the edge.
 _CellNode :: struct(
   value : i32,
-  next : Option(__yo_cell(Self))
+  next : Option(unsafe(__yo_cell(Self)))
 );
 impl(
   _CellNode,
   Drop(
     drop : (fn(self : &mut Self) -> unit)(
       // SAFETY: the edge owns one count on its live cell.
-      match(&self.next, .Some(x) => __yo_decr_rc((*void)(unsafe(unsafe.cast(x, *_CellNode)))), .None => ())
+      match(&self.next, .Some(x) => unsafe(__yo_decr_rc((*void)(unsafe(unsafe.cast(x, *_CellNode))))), .None => ())
     )
   )
 );
 test("a cell of a cyclic payload type", {
   n := _CellNode(value : i32(1), next : .None);
-  c := __yo_cell(_CellNode)(n, .None);
+  c := unsafe(__yo_cell(_CellNode))(n, .None);
   assert(c.*.value == i32(1), "the node through the cell");
   assert(c.*.next.is_none(), "no edge yet");
   // `__yo_cell(_CellNode)` written here and the field's `__yo_cell(Self)`
@@ -359,31 +359,31 @@ test("a cell of a cyclic payload type", {
 // failed in the C compiler).
 _CellList :: struct(
   value : i32,
-  next : Option(__yo_cell(Self))
+  next : Option(unsafe(__yo_cell(Self)))
 );
 impl(
   _CellList,
   Drop(
     drop : (fn(self : &mut Self) -> unit)(
       // SAFETY: the edge owns one count on its live cell.
-      match(&self.next, .Some(x) => __yo_decr_rc((*void)(unsafe(unsafe.cast(x, *_CellList)))), .None => ())
+      match(&self.next, .Some(x) => unsafe(__yo_decr_rc((*void)(unsafe(unsafe.cast(x, *_CellList))))), .None => ())
     )
   )
 );
 _cell_list_next :: (fn(l : &_CellList) -> i32)(match(&l.next, .Some(x) => x.*.*.value, .None => i32(-1)));
 test("__yo_cell(Self) in a declaration and __yo_cell(T) after it are one type", {
   a := _CellList(value : i32(1), next : .None);
-  b := _CellList(value : i32(2), next : .Some(__yo_cell(_CellList)(a, .None)));
+  b := _CellList(value : i32(2), next : .Some(unsafe(__yo_cell(_CellList))(a, .None)));
   assert(_cell_list_next(&b) == i32(1), "the field holds the cell built from the name");
-  (c : __yo_cell(_CellList)) = __yo_cell(_CellList)(b, .None);
+  (c : unsafe(__yo_cell(_CellList))) = unsafe(__yo_cell(_CellList))(b, .None);
   d := _CellList(value : i32(3), next : .Some(c));
   assert(_cell_list_next(&d) == i32(2), "an annotated cell stores into the field too");
   assert(match(&d.next, .Some(x) => _cell_list_next(&x.*.*), .None => i32(0)) == i32(1), "two edges deep");
 });
 // --- What the primitive rejects ---
 test("a payload that exists only at compile time is rejected", {
-  comptime_expect_error(__yo_cell(Type)(i32, .None), "exists only at compile time");
-  comptime_expect_error(__yo_atomic_cell(comptime_int)(1, .None), "exists only at compile time");
+  comptime_expect_error(unsafe(__yo_cell(Type))(i32, .None), "exists only at compile time");
+  comptime_expect_error(unsafe(__yo_atomic_cell(comptime_int))(1, .None), "exists only at compile time");
 });
 test("__yo_cell and __yo_atomic_cell are reserved builtin names", {
   // A binding of either name would be hijacked by the type builtin at every
@@ -395,14 +395,14 @@ test("__yo_cell and __yo_atomic_cell are reserved builtin names", {
 // it reaches, as a by-value `&Self` method does: the write lands in the
 // cell's shared payload, not in the borrowed value
 // (issues/fixed/2026-11-05-a-cell-write-through-a-projection-s-self-is-e0908.md).
-_Lazy :: struct(h : __yo_cell(i32));
+_Lazy :: struct(h : unsafe(__yo_cell(i32)));
 impl(
   _Lazy,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
       // SAFETY: the struct owns one count on its live cell.
       cell := unsafe(unsafe.cast(&self.h, *i32));
-      __yo_decr_rc((*void)(cell));
+      unsafe(__yo_decr_rc((*void)(cell)));
     })
   )
 );
@@ -416,7 +416,7 @@ impl(
   })
 );
 test("a projection's `&Self` writes a cell it reaches", {
-  l := _Lazy(h : __yo_cell(i32)(i32(0), .None));
+  l := _Lazy(h : unsafe(__yo_cell(i32))(i32(0), .None));
   first := l.get_or_set(i32(4));
   assert(first.* == i32(4), "the first call stores");
   second := l.get_or_set(i32(9));
@@ -424,7 +424,7 @@ test("a projection's `&Self` writes a cell it reaches", {
 });
 // A write into the borrowed value itself stays E0908.
 comptime_expect_error({
-  _LazyV :: struct(n : i32, h : __yo_cell(i32));
+  _LazyV :: struct(n : i32, h : unsafe(__yo_cell(i32)));
   _bad :: (fn(x : &_LazyV) -> &i32)({
     x.n = i32(1);
     &x.n

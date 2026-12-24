@@ -1,0 +1,16 @@
+//! A module whose top level holds a `global_asm`, imported by
+//! `asm-operands.test.yo`: the call is emitted for every module of the program.
+pragma(Pragma.AllowUnsafe);
+{ arch, Arch, platform, Platform } :: import("std/process");
+cond(
+  ((arch == Arch.X86_64) && (platform == Platform.Macos)) =>
+    global_asm(".globl _yo_test_imported_answer", "_yo_test_imported_answer:", "  movl $43, %eax", "  ret"),
+  (arch == Arch.X86_64) => global_asm(".globl yo_test_imported_answer", "yo_test_imported_answer:", "  movl $43, %eax", "  ret"),
+  ((arch == Arch.Aarch64) && (platform == Platform.Macos)) =>
+    global_asm(".globl _yo_test_imported_answer", ".p2align 2", "_yo_test_imported_answer:", "  mov w0, #43", "  ret"),
+  (arch == Arch.Aarch64) => global_asm(".globl yo_test_imported_answer", ".p2align 2", "yo_test_imported_answer:", "  mov w0, #43", "  ret"),
+  true => ()
+);
+extern("Yo", yo_test_imported_answer : (fn() -> i32));
+imported_answer :: (fn() -> i32)(unsafe(yo_test_imported_answer()));
+export(imported_answer);

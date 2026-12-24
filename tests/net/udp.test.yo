@@ -56,16 +56,16 @@ test("UdpSocket send_to and recv", {
   unsafe(printf("  sent = %zu\n", n));
   assert(n == usize(5), "should send 5 bytes");
   // Server receives
-  recv_buf := (*u8)(malloc(usize(256)).unwrap());
-  nr := io.await(server.recv(recv_buf, usize(256), io)).expect("unexpected exception");
+  recv_buf := (*u8)(unsafe(malloc(usize(256))).unwrap());
+  nr := io.await(unsafe(server.recv(recv_buf, usize(256), io))).expect("unexpected exception");
   unsafe(printf("  received = %zu\n", nr));
   assert(nr == usize(5), "should receive 5 bytes");
-  assert((recv_buf.add(usize(0))).* == u8(72), "H");
-  assert((recv_buf.add(usize(1))).* == u8(101), "e");
-  assert((recv_buf.add(usize(2))).* == u8(108), "l");
-  assert((recv_buf.add(usize(3))).* == u8(108), "l");
-  assert((recv_buf.add(usize(4))).* == u8(111), "o");
-  free(.Some((*void)(recv_buf)));
+  assert(unsafe((recv_buf.add(usize(0))).*) == u8(72), "H");
+  assert(unsafe((recv_buf.add(usize(1))).*) == u8(101), "e");
+  assert(unsafe((recv_buf.add(usize(2))).*) == u8(108), "l");
+  assert(unsafe((recv_buf.add(usize(3))).*) == u8(108), "l");
+  assert(unsafe((recv_buf.add(usize(4))).*) == u8(111), "o");
+  unsafe(free(.Some((*void)(recv_buf))));
   io.await(client.close(io)).expect("unexpected exception");
   io.await(server.close(io)).expect("unexpected exception");
 });
@@ -82,15 +82,15 @@ test("UdpSocket recv_from gets source address", {
   // Server receives, and gets the sender back as a DECODED SocketAddr — the
   // sockaddr buffer and its length used to be raw out-params the caller had to
   // malloc, pre-set to 128, pass in, decode with IO_tcp.get_* and free.
-  recv_buf := (*u8)(malloc(usize(256)).unwrap());
-  got := io.await(server.recv_from(recv_buf, usize(256), io)).expect("unexpected exception");
+  recv_buf := (*u8)(unsafe(malloc(usize(256))).unwrap());
+  got := io.await(unsafe(server.recv_from(recv_buf, usize(256), io))).expect("unexpected exception");
   unsafe(printf("  received = %zu\n", got.0));
   assert(got.0 == usize(2), "should receive 2 bytes");
-  assert((recv_buf.add(usize(0))).* == u8(65), "A");
-  assert((recv_buf.add(usize(1))).* == u8(66), "B");
+  assert(unsafe((recv_buf.add(usize(0))).*) == u8(65), "A");
+  assert(unsafe((recv_buf.add(usize(1))).*) == u8(66), "B");
   assert(got.1.port == client_addr.port, "src port should be the client's bound port");
   assert(got.1.ip == IpAddr.loopback_v4(), "src ip is the loopback the client bound");
-  free(.Some((*void)(recv_buf)));
+  unsafe(free(.Some((*void)(recv_buf))));
   io.await(client.close(io)).expect("unexpected exception");
   io.await(server.close(io)).expect("unexpected exception");
 });
@@ -179,16 +179,16 @@ test("UdpSocket.connect makes send and recv usable", {
   msg.push(u8(105));
   sent := io.await(client.send(&msg, io)).expect("unexpected exception");
   assert(sent == usize(2), "send on a connected socket sends the datagram");
-  buf := (*u8)(malloc(usize(16)).unwrap());
-  got := io.await(server.recv(buf, usize(16), io)).expect("unexpected exception");
+  buf := (*u8)(unsafe(malloc(usize(16))).unwrap());
+  got := io.await(unsafe(server.recv(buf, usize(16), io))).expect("unexpected exception");
   assert(got == usize(2), "recv on the connected peer gets it");
-  assert(((buf.add(usize(0))).* == u8(104)) && ((buf.add(usize(1))).* == u8(105)), "payload intact");
+  assert((unsafe((buf.add(usize(0))).*) == u8(104)) && (unsafe((buf.add(usize(1))).*) == u8(105)), "payload intact");
   mut(reply) := ArrayList(u8).new();
   reply.push(u8(33));
   _r := io.await(server.send(&reply, io)).expect("unexpected exception");
-  got2 := io.await(client.recv(buf, usize(16), io)).expect("unexpected exception");
-  assert((got2 == usize(1)) && ((buf.add(usize(0))).* == u8(33)), "the reply comes back over the connected pair");
-  free(.Some((*void)(buf)));
+  got2 := io.await(unsafe(client.recv(buf, usize(16), io))).expect("unexpected exception");
+  assert((got2 == usize(1)) && (unsafe((buf.add(usize(0))).*) == u8(33)), "the reply comes back over the connected pair");
+  unsafe(free(.Some((*void)(buf))));
   io.await(client.close(io)).expect("unexpected exception");
   io.await(server.close(io)).expect("unexpected exception");
 });
@@ -212,12 +212,12 @@ test("a quiet recv_from parks the task, not the event loop", {
 
   recv_task := io.spawn(
     io.async((io : Io) => {
-      recv_buf := (*u8)(malloc(usize(64)).unwrap());
-      got := match(io.await(server.recv_from(recv_buf, usize(64), io)), .Ok(v) => v, .Err(_) => return(()));
+      recv_buf := (*u8)(unsafe(malloc(usize(64))).unwrap());
+      got := match(io.await(unsafe(server.recv_from(recv_buf, usize(64), io))), .Ok(v) => v, .Err(_) => return(()));
       (n, from) := got;
       assert(n == usize(5), "the datagram arrived whole");
       assert(from.ip.is_loopback(), "the sender address was decoded");
-      free(.Some((*void)(recv_buf)));
+      unsafe(free(.Some((*void)(recv_buf))));
       return(());
     })
   );

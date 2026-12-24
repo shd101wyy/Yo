@@ -1,0 +1,133 @@
+// A method on an `Impl(Trait)` value whose hidden type implements the trait
+// through a generic impl, `impl(generic(T : Type), Cell(T), Num(…))`
+// (issues/fixed/2026-12-23-a-method-on-an-opaque-value-whose-type-has-a-generic-impl-is-e1301.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+Num :: trait(get : (fn(self : &Self) -> i32), bump : (fn(self : &mut Self, by : i32) -> unit), into_n : (fn(self : Self) -> i32));
+Cell :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, n : i32));
+// The type's own member of the same name is never the bound's.
+impl(generic(T : Type), Cell(T), get : (fn(self : &Self) -> i32)(i32(9001)));
+impl(
+  generic(T : Type),
+  Cell(T),
+  Num(
+    get : (fn(self : &Self) -> i32)(self.n),
+    bump : (fn(self : &mut Self, by : i32) -> unit)({
+      self.n = (self.n + by);
+    }),
+    into_n : (fn(self : Self) -> i32)(self.n)
+  )
+);
+cell :: (fn(n : i32) -> Impl(Num))(Cell(bool)(v : true, n : n));
+// A hidden type with a drop.
+scell :: (fn(s : &str) -> Impl(Num))(Cell(String)(v : String.from(s), n : i32(7)));
+through :: (fn(x : &mut Impl(Num)) -> i32)({
+  x.bump(i32(5));
+  x.get()
+});
+bounded :: (fn(generic(T : Type), x : &T, where(T <: Num)) -> i32)(x.get());
+own :: (fn(xs : ArrayList(i32)) -> Impl(Iterator(Item := i32)))(xs.into_iter());
+names :: (fn(xs : ArrayList(String)) -> Impl(Iterator(Item := String)))(xs.into_iter());
+step :: (fn(it : &mut Impl(Iterator(Item := i32))) -> i32)(it.next().unwrap_or(i32(-1)));
+three :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  xs.push(i32(3));
+  xs
+});
+// A blanket impl over a bound, beside the type's own member of that name.
+Mark :: trait(mark : (fn(self : &Self) -> i32));
+Twice :: trait(twice : (fn(self : &Self) -> i32));
+C :: struct(n : i32);
+impl(C, twice : (fn(self : &Self) -> i32)(i32(9002)));
+impl(C, Mark(mark : (fn(self : &Self) -> i32)(self.n)));
+impl(generic(T : Type), T, where(T <: Mark), Twice(twice : (fn(self : &Self) -> i32)(self.mark() * i32(2))));
+marked :: (fn(n : i32) -> Impl(Twice))(C(n : n));
+// An operator.
+P :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, n : i32));
+impl(generic(T : Type), P(T), Eq(P(T))((==) : ((lhs, rhs) -> (lhs.n == rhs.n))));
+pair :: (fn(n : i32) -> Impl(Eq(P(bool))))(P(bool)(v : true, n : n));
+// Arguments that are moved, have an effect, or are closures.
+Bag :: trait(
+  put : (fn(self : &mut Self, s : String) -> usize),
+  each : (fn(self : &Self, f : &Impl(Fn(s : &String) -> usize)) -> usize)
+);
+B :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, xs : ArrayList(String)));
+impl(
+  generic(T : Type),
+  B(T),
+  Bag(
+    put : (fn(self : &mut Self, s : String) -> usize)({
+      self.xs.push(s);
+      self.xs.len()
+    }),
+    each : (fn(self : &Self, f : &Impl(Fn(s : &String) -> usize)) -> usize)({
+      mut(n) := usize(0);
+      for(&self.xs, x => {
+        n = (n + f(x));
+      });
+      n
+    })
+  )
+);
+bag :: (fn() -> Impl(Bag))(B(i32)(v : i32(1), xs : ArrayList(String).new()));
+counted :: (fn(n : &mut i32) -> String)({
+  n.* = (n.* + i32(1));
+  String.from("ab")
+});
+test("the arguments are evaluated once", {
+  mut(b) := bag();
+  named := String.from("named");
+  assert(b.put(named) == usize(1), "a moved local");
+  mut(calls) := i32(0);
+  assert(b.put(counted(&mut calls)) == usize(2), "a call");
+  assert(calls == i32(1), "made once");
+  k := usize(10);
+  assert(b.each({ k }(s) => (k + s.len())) == usize(27), "a closure with a capture");
+});
+test("the three receivers", {
+  mut(c) := cell(i32(1));
+  assert(c.get() == i32(1), "`&self`");
+  c.bump(i32(2));
+  assert(c.get() == i32(3), "`&mut self`");
+  assert(c.into_n() == i32(3), "`self`");
+  assert(cell(i32(4)).get() == i32(4), "on the call itself");
+});
+test("two instances of the generic type", {
+  mut(s) := scell("ab");
+  mut(c) := cell(i32(1));
+  s.bump(c.get());
+  c.bump(s.get());
+  assert((s.get() == i32(8)) && (c.get() == i32(9)), "each its own function");
+  assert(s.into_n() == i32(8), "a hidden type with a drop is consumed once");
+});
+test("through a parameter", {
+  mut(c) := cell(i32(1));
+  assert(through(&mut c) == i32(6), "`&mut Impl(Num)`");
+  assert(bounded(&c) == i32(6), "a bounded body");
+});
+test("an iterator from `into_iter`", {
+  mut(it) := own(three());
+  assert(it.next().unwrap_or(i32(-1)) == i32(1), "next");
+  assert(step(&mut it) == i32(2), "through a parameter");
+  (mut(sum) : i32) = i32(0);
+  for(it, x => {
+    sum = (sum + x);
+  });
+  assert(sum == i32(3), "the rest");
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("ab"));
+  xs.push(String.from("c"));
+  mut(ns) := names(xs);
+  first := ns.next().unwrap();
+  assert(first.len() == usize(2), "an owned element, the second left to the iterator's drop");
+});
+test("a blanket impl", {
+  assert(marked(i32(4)).twice() == i32(8), "not the type's own `twice`");
+});
+test("an operator", {
+  assert(pair(i32(1)) == P(bool)(v : false, n : i32(1)), "==");
+  assert(!(pair(i32(1)) == P(bool)(v : true, n : i32(2))), "not equal");
+});

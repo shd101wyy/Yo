@@ -42,7 +42,7 @@ impl(
 // built on, each holding the task as a raw pointer; the handle stays here.
 _wait_for_task :: (fn(task : *void, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    _w := io.await(IO_future.join_wait(task, io));
+    _w := io.await(unsafe(IO_future.join_wait(task, io)));
     i32(1)
   })
 );
@@ -52,8 +52,8 @@ test("two tasks awaiting one pending future both resume", {
     i32(7)
   });
   hs := io.spawn(shared);
-  ha := io.spawn(_wait_for_task(hs.as_ptr(), io));
-  hb := io.spawn(_wait_for_task(hs.as_ptr(), io));
+  ha := io.spawn(unsafe(_wait_for_task(hs.as_ptr(), io)));
+  hb := io.spawn(unsafe(_wait_for_task(hs.as_ptr(), io)));
   ra := ha.await();
   rb := hb.await();
   assert(match(ra, .Some(v) => (v == i32(1)), .None => false), "the first waiter resumed");
@@ -69,7 +69,7 @@ test("aborting a task wakes the task awaiting it", {
     i32(7)
   });
   hf := io.spawn(f);
-  ha := io.spawn(_wait_for_task(hf.as_ptr(), io));
+  ha := io.spawn(unsafe(_wait_for_task(hf.as_ptr(), io)));
   io.await(yield_now(io));
   hf.abort();
   ra := ha.await();
@@ -224,7 +224,7 @@ test("a JoinHandle of a raw I/O future reads its result and can abort it", {
   // `io.async` body `__yo_io_op_new()` has no frame to place it in, so it is a
   // cell, whose future is spawned raw (std/sys's operations are cold futures).
   op := unsafe(_externs.__yo_io_op_new());
-  io.vtable.*.socket(io.ctx, op, i32(2), i32(1), i32(0));
+  unsafe(io.vtable.*.socket(io.ctx, op, i32(2), i32(1), i32(0)));
   h := io.spawn(unsafe(_externs.__yo_io_op_future(op)));
   fd := match(h.await(), .Some(v) => v, .None => i32(-99));
   assert(fd > i32(2), "the handle read the operation's fd");
@@ -413,7 +413,7 @@ test("an error a task returns after an await is released", {
 _sm_complete_at_once :: (fn(r : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ r }(io : Io) => {
     op := unsafe(_externs.__yo_io_op_new());
-    IO_future.complete(op, r);
+    unsafe(IO_future.complete(op, r));
     io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
@@ -426,7 +426,7 @@ _sm_await_completed :: (fn(io : Io) -> Impl(Future(i32)))(
 );
 test("an operation completed by its entry resolves to its result without a tick", {
   op := unsafe(_externs.__yo_io_op_new());
-  IO_future.complete(op, i32(-5));
+  unsafe(IO_future.complete(op, i32(-5)));
   assert(io.await(unsafe(_externs.__yo_io_op_future(op))) == i32(-5), "a negative errno passes through");
   assert(io.await(_sm_await_completed(io)) == i32(42), "awaited inside a task");
 });
@@ -439,7 +439,7 @@ test("an operation completed by its entry resolves to its result without a tick"
 _raw_as_io :: (fn(f : IoFuture) -> Impl(Future(i32)))(f);
 test("a raw IoFuture flows into Future(T)", {
   op := unsafe(_externs.__yo_io_op_new());
-  IO_future.complete(op, i32(3));
+  unsafe(IO_future.complete(op, i32(3)));
   assert(io.await(_raw_as_io(unsafe(_externs.__yo_io_op_future(op)))) == i32(3), "an IoFuture viewed as Future(i32)");
 });
 // The native IoVTable's executor entries, called through `io.vtable`:
@@ -447,7 +447,7 @@ test("a raw IoFuture flows into Future(T)", {
 // leaves a task that is not cold alone, and now is the monotonic clock in
 // nanoseconds.
 test("the native executor entries drive and leave tasks as the table promises", {
-  t0 := io.vtable.*.now(io.ctx);
+  t0 := unsafe(io.vtable.*.now(io.ctx));
   h := io.spawn(
     io.async((io : Io) => {
       io.await(sleep(u64(2), io));
@@ -455,10 +455,10 @@ test("the native executor entries drive and leave tasks as the table promises", 
     })
   );
   assert(!h.is_finished(), "the task is parked on its timer");
-  io.vtable.*.spawn(io.ctx, h.as_ptr());
-  io.vtable.*.run_until(io.ctx, h.as_ptr());
+  unsafe(io.vtable.*.spawn(io.ctx, h.as_ptr()));
+  unsafe(io.vtable.*.run_until(io.ctx, h.as_ptr()));
   assert(h.is_finished(), "run_until returned with the task terminal");
-  t1 := io.vtable.*.now(io.ctx);
+  t1 := unsafe(io.vtable.*.now(io.ctx));
   assert(t1 >= (t0 + u64(1000000)), `now advanced across the 2 ms timer (${t1 - t0} ns)`);
   assert(h.await() == Option(i32).Some(i32(9)), "the task completed once, with its result");
 });
@@ -470,21 +470,21 @@ test("the native executor entries drive and leave tasks as the table promises", 
 _op_yield :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     op := unsafe(_externs.__yo_io_op_new());
-    io.vtable.*.yield_now(io.ctx, op);
+    unsafe(io.vtable.*.yield_now(io.ctx, op));
     io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
 _op_sleep :: (fn(ms : u64, io : Io) -> Impl(Future(i32)))(
   io.async({ ms }(io : Io) => {
     op := unsafe(_externs.__yo_io_op_new());
-    io.vtable.*.sleep(io.ctx, op, ms);
+    unsafe(io.vtable.*.sleep(io.ctx, op, ms));
     io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
 _op_park :: (fn(token : *u8, io : Io) -> Impl(Future(i32)))(
   io.async({ token }(io : Io) => {
     op := unsafe(_externs.__yo_io_op_new());
-    io.vtable.*.park(io.ctx, op, token);
+    unsafe(io.vtable.*.park(io.ctx, op, token));
     io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
@@ -521,7 +521,7 @@ test("an operation started outside a frame is a cell of its own", {
 test("an in-place park resumes on its waker, and a wake before the wait is kept", {
   t := unsafe(_externs.__yo_waker_park_new());
   w := unsafe(_externs.__yo_waker_park_waker(t));
-  h := io.spawn(_op_park(t, io));
+  h := io.spawn(unsafe(_op_park(t, io)));
   io.await(yield_now(io));
   assert(!h.is_finished(), "parked until the waker fires");
   assert(!unsafe(_externs.__yo_waker_is_woken(w)), "not woken yet");
@@ -534,14 +534,14 @@ test("an in-place park resumes on its waker, and a wake before the wait is kept"
   t2 := unsafe(_externs.__yo_waker_park_new());
   w2 := unsafe(_externs.__yo_waker_park_waker(t2));
   unsafe(_externs.__yo_waker_wake(w2));
-  assert(io.await(_op_park(t2, io)) == i32(0), "an early wake is not lost");
+  assert(io.await(unsafe(_op_park(t2, io))) == i32(0), "an early wake is not lost");
   unsafe(_externs.__yo_waker_release(w2));
   unsafe(_externs.__yo_waker_park_drop(t2));
 });
 test("an aborted park reads not woken, so a waiter list passes the wake on", {
   t := unsafe(_externs.__yo_waker_park_new());
   w := unsafe(_externs.__yo_waker_park_waker(t));
-  h := io.spawn(_op_park(t, io));
+  h := io.spawn(unsafe(_op_park(t, io)));
   io.await(yield_now(io));
   h.abort();
   unsafe(_externs.__yo_waker_wake(w));
@@ -557,7 +557,7 @@ test("an in-place join wait resumes when the task ends, and an aborted joiner le
       i32(7)
     })
   );
-  j := io.spawn(_op_join(f.as_ptr(), io));
+  j := io.spawn(unsafe(_op_join(f.as_ptr(), io)));
   assert(j.await() == Option(i32).Some(i32(0)), "the join wait fired when the task completed");
   assert(f.is_finished(), "the joined task is done");
   assert(f.await() == Option(i32).Some(i32(7)), "its result is intact");
@@ -574,14 +574,14 @@ test("an in-place join wait resumes when the task ends, and an aborted joiner le
       i32(11)
     })
   );
-  k := io.spawn(_op_join(g.as_ptr(), io));
+  k := io.spawn(unsafe(_op_join(g.as_ptr(), io)));
   io.await(yield_now(io));
   k.abort();
   assert(k.await().is_none(), "the joiner was aborted");
   gate.*.unlock();
-  assert(io.await(_op_join(g.as_ptr(), io)) == i32(0), "a second joiner waits for the task's end");
+  assert(io.await(unsafe(_op_join(g.as_ptr(), io))) == i32(0), "a second joiner waits for the task's end");
   // A task that is terminal already completes the wait at once.
-  assert(io.await(_op_join(g.as_ptr(), io)) == i32(0), "joined without a wait");
+  assert(io.await(unsafe(_op_join(g.as_ptr(), io))) == i32(0), "joined without a wait");
   assert(g.await() == Option(i32).Some(i32(11)), "the joined task kept running to its result");
 });
 test("a task aborted in an in-place sleep is released once the timer is taken back", {

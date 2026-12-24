@@ -13,7 +13,7 @@
 { TypeValue, TypeValueNode, t_reference, fn_param_slots } :: import("../types/definitions.yo");
 { t_ptr, t_usize, t_u8, resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
 { is_integer_type, unique_box_payload_type, cell_handle_view, is_box_type, is_arc_type } :: import("../types/guards.yo");
-{ resolution_chain_end } :: import("../types/utils.yo");
+{ resolution_chain_end, type_contains_rc_cell_or_move_only, is_closure_capture_struct } :: import("../types/utils.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 { Body, PlaceId, Step, OwnKind, Operand, Callee, Rvalue, PrimOp } :: import("./body.yo");
 /// Why a place, an operand or an rvalue has no type: the step of the path
@@ -335,5 +335,43 @@ rvalue_type :: (
     .Opaque(_, ty, _) => .Ok(Rc.clone(ty))
   )
 );
-export(PlaceTypeError, step_base, step_type, place_type, operand_type);
+/// A value of type `ty` has drop glue: the emitter runs something where the
+/// value's life ends (a count to release, a `Drop` impl, a buffer, or a part
+/// that has one). A `drop` statement stands only at a type with glue, rule
+/// V8 asks for one only there, and the builder writes none elsewhere.
+///
+/// The emitter asks `type_contains_rc_cell_or_move_only` before it writes
+/// (`generate_drop_code_for_value`), the walk before decision 36's flip: a
+/// plain value that merely lacks `Copy` has none, though `type_needs_drop`
+/// is true for it so that its moves are tracked. That walk is also true of
+/// every closure that is move-only, one with a `mut` capture or typed
+/// `FnMut` (decisions 35 and 37), and for a capture record the emitter then
+/// walks the captures and writes what each of them has. So a closure has
+/// the glue of its captures and none of its own: one that holds a `&mut`
+/// borrow and owns nothing ends without a statement. (A struct of the
+/// program's that holds such a closure in a field still answers true: the
+/// walk does not say whether the struct has a `Drop` impl of its own.)
+has_drop_glue :: (fn(ty : &TypeValue, ensures(!glue || !is_integer_type(ty))) -> (glue : bool))({
+  if(!type_contains_rc_cell_or_move_only(ty), {
+    return(false);
+  });
+  record := step_base(ty);
+  if(!is_closure_capture_struct(&record), {
+    return(true);
+  });
+  match(
+    &record,
+    Rc(.Struct({ field_types : captures })) => {
+      (mut(i) : usize) = usize(0);
+      while(i < captures.len(), i = (i + usize(1)), {
+        if(match(captures.get(i), .Some(capture) => recur(&capture), .None => false), {
+          return(true);
+        });
+      });
+      false
+    },
+    _ => true
+  )
+});
+export(PlaceTypeError, step_base, step_type, place_type, operand_type, has_drop_glue);
 export(callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, rvalue_type);

@@ -46,12 +46,12 @@ _Record :: struct(base : *u8, len : usize, top : usize);
 _STALE_ALLOC :: "allocation through a FixedBufferAllocator that was dropped: this Allocator value outlived the allocator it came from";
 _STALE_REALLOC :: "realloc routed to a FixedBufferAllocator that was dropped";
 _STALE_FREE :: "free routed to a FixedBufferAllocator that was dropped";
-_record :: (fn(s : *registry.Slot) -> *_Record)((*_Record)(registry.state_of(s)));
+_record :: (fn(s : *registry.Slot) -> *_Record)((*_Record)(unsafe(registry.state_of(s))));
 // Carve `size` bytes aligned to `align` (a power of two). Caller holds the
 // slot.
 _bump :: (fn(s : *registry.Slot, size : usize, align : usize) -> ?*void)({
-  r := _record(s);
-  base := registry.address_of((*void)(unsafe(r.*.base)));
+  r := unsafe(_record(s));
+  base := unsafe(registry.address_of((*void)(unsafe(r.*.base))));
   len := unsafe(r.*.len);
   top := unsafe(r.*.top);
   start := (base + top);
@@ -61,32 +61,32 @@ _bump :: (fn(s : *registry.Slot, size : usize, align : usize) -> ?*void)({
     true => {
       at := (top + pad);
       unsafe(r.*.top = (at + size));
-      registry.count_alloc(s, size);
+      unsafe(registry.count_alloc(s, size));
       .Some((*void)(unsafe(r.*.base.add(at))))
     }
   )
 });
 // The offset of a block of this allocator in its buffer.
 _offset_of :: (fn(r : *_Record, p : *void) -> usize)(
-  registry.address_of(p) - registry.address_of((*void)(unsafe(r.*.base)))
+  unsafe(registry.address_of(p)) - unsafe(registry.address_of((*void)(unsafe(r.*.base))))
 );
 // Release a block: one that ends at the bump offset is the most recent, and
 // gives its bytes back. Caller holds the slot.
 _release :: (fn(s : *registry.Slot, p : *void, size : usize) -> unit)({
-  r := _record(s);
-  off := _offset_of(r, p);
+  r := unsafe(_record(s));
+  off := unsafe(_offset_of(r, p));
   cond(
     ((off + size) == unsafe(r.*.top)) => {
       unsafe(r.*.top = off);
     },
     true => ()
   );
-  registry.count_free(s, size);
+  unsafe(registry.count_free(s, size));
 });
 _fba_alloc :: (fn(ticket : usize, size : usize, align : usize) -> ?*void)({
   s := registry.enter(ticket, _STALE_ALLOC);
-  p := _bump(s, size, align);
-  registry.leave(s);
+  p := unsafe(_bump(s, size, align));
+  unsafe(registry.leave(s));
   p
 });
 _fba_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) -> unit)(
@@ -94,8 +94,8 @@ _fba_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) -> u
     ptr,
     .Some(p) => {
       s := registry.enter(ticket, _STALE_FREE);
-      _release(s, p, size);
-      registry.leave(s);
+      unsafe(_release(s, p, size));
+      unsafe(registry.leave(s));
     },
     .None => ()
   )
@@ -106,35 +106,35 @@ _fba_realloc :: (fn(ticket : usize, ptr : ?*void, old_size : usize, new_size : u
     .None => _fba_alloc(ticket, new_size, align),
     .Some(p) => {
       s := registry.enter(ticket, _STALE_REALLOC);
-      r := _record(s);
-      off := _offset_of(r, p);
+      r := unsafe(_record(s));
+      off := unsafe(_offset_of(r, p));
       is_top := ((off + old_size) == unsafe(r.*.top));
       result := cond(
         // The most recent block grows or shrinks in place.
         (is_top && (new_size <= (unsafe(r.*.len) - off))) => {
           unsafe(r.*.top = (off + new_size));
-          registry.count_resize(s, old_size, new_size);
+          unsafe(registry.count_resize(s, old_size, new_size));
           Option(*void).Some(p)
         },
         // Any other block that shrinks keeps its place; its tail is not given back.
         (!is_top && (new_size <= old_size)) => {
-          registry.count_resize(s, old_size, new_size);
+          unsafe(registry.count_resize(s, old_size, new_size));
           Option(*void).Some(p)
         },
         true => match(
-          _bump(s, new_size, align),
+          unsafe(_bump(s, new_size, align)),
           .Some(q) => {
             n := cond((old_size < new_size) => old_size, true => new_size);
             // SAFETY: `p` holds `old_size` bytes and `q` `new_size`, distinct
             // ranges of the buffer.
             unsafe(memcpy(q, p, n));
-            _release(s, p, old_size);
+            unsafe(_release(s, p, old_size));
             Option(*void).Some(q)
           },
           .None => Option(*void).None
         )
       );
-      registry.leave(s);
+      unsafe(registry.leave(s));
       result
     }
   )
@@ -147,18 +147,18 @@ _FixedBufferKind :: struct();
 impl(
   _FixedBufferKind,
   AllocOps(
-    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_fba_alloc(registry.ticket_of(.Some((*void)(state))), size, align)),
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_fba_alloc(unsafe(registry.ticket_of(.Some((*void)(state)))), size, align)),
     realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
-      _fba_realloc(registry.ticket_of(.Some((*void)(state))), ptr, old_size, new_size, align)
+      unsafe(_fba_realloc(registry.ticket_of(.Some((*void)(state))), ptr, old_size, new_size, align))
     ),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(
-      _fba_free(registry.ticket_of(.Some((*void)(state))), ptr, size, align)
+      unsafe(_fba_free(registry.ticket_of(.Some((*void)(state))), ptr, size, align))
     )
   )
 );
 // SAFETY: the kind has no state of its own; the slot it names is locked on
 // every call.
-impl(_FixedBufferKind, Sync());
+unsafe(impl(_FixedBufferKind, Sync()));
 /// A bump allocator over a buffer lent for the allocator's whole life. See the
 /// module notes.
 FixedBufferAllocator :: struct(buf : &mut [u8], ticket : usize);
@@ -175,7 +175,7 @@ impl(
     );
     // SAFETY: `r` is a fresh block of `size_of(_Record)` bytes.
     unsafe(r.* = _Record(base : __yo_slice_ptr(buf), len : __yo_slice_len(buf), top : usize(0)));
-    t := registry.open((*void)(r));
+    t := unsafe(registry.open((*void)(r)));
     FixedBufferAllocator(buf : buf, ticket : t)
   }),
   /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
@@ -183,13 +183,13 @@ impl(
   allocator : (fn(self : &Self) -> Allocator)(
     // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
     // read it back as a number, never through the pointer.
-    Allocator.from_raw((*_FixedBufferKind)(registry.ctx_of(self.ticket).unwrap()))
+    unsafe(Allocator.from_raw((*_FixedBufferKind)(registry.ctx_of(self.ticket).unwrap())))
   ),
   /// The buffer's length in bytes.
   capacity : (fn(self : &Self) -> usize)({
     s := registry.enter(self.ticket, _STALE_ALLOC);
     n := unsafe(_record(s).*.len);
-    registry.leave(s);
+    unsafe(registry.leave(s));
     n
   }),
   /// Bytes of the buffer in use: the bump offset, alignment padding and owner
@@ -197,31 +197,31 @@ impl(
   used_bytes : (fn(self : &Self) -> usize)({
     s := registry.enter(self.ticket, _STALE_ALLOC);
     n := unsafe(_record(s).*.top);
-    registry.leave(s);
+    unsafe(registry.leave(s));
     n
   }),
   /// Blocks placed here and not yet freed.
   live_blocks : (fn(self : &Self) -> usize)({
     s := registry.enter(self.ticket, _STALE_ALLOC);
-    n := registry.live_of(s);
-    registry.leave(s);
+    n := unsafe(registry.live_of(s));
+    unsafe(registry.leave(s));
     n
   }),
   /// Rewind to an empty buffer. Panics if a block placed here is live.
   /// `Allocator` values made before the reset stay valid.
   reset : (fn(self : &mut Self) -> unit)({
     s := registry.enter(self.ticket, _STALE_ALLOC);
-    registry.require_empty(s, "FixedBufferAllocator.reset", "the reset");
-    r := _record(s);
+    unsafe(registry.require_empty(s, "FixedBufferAllocator.reset", "the reset"));
+    r := unsafe(_record(s));
     unsafe(r.*.top = usize(0));
-    registry.leave(s);
+    unsafe(registry.leave(s));
   }),
   /// Panics if a block placed here is live. Afterwards every `Allocator`
   /// value made from this allocator is stale.
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
       r := registry.close(self.ticket, "FixedBufferAllocator dropped");
-      GlobalAllocator.free(.Some(r));
+      unsafe(GlobalAllocator.free(.Some(r)));
     })
   )
 );

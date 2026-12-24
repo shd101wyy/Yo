@@ -34,13 +34,15 @@ pragma(Pragma.AllowUnsafe);
   BK_BORROW_MUT,
   ast_place_text,
   ast_expr_strip_borrow_marker,
+  ast_expr_strip_unsafe,
+  ast_expr_is_atom_of,
   ast_expr_names_a_slot,
   is_mut_binding,
   is_thread_local_binding,
   alloc_global_expr_id,
   ast_rewritten_node
 } :: import("../../expr.yo");
-{ ExprInfo, new_expr_info, record_lowering, expr_info_set_lowered_to, expr_info_table_set, expr_info_table_get, ControlFlowFlags, ControlFlowKind, control_flow_of, has_any_control_flow, control_flow_to_string, record_branch_init, has_dominating_branch_init, path_collection_of_name, expr_info_set_converted_runtime_type, register_thread_local, is_thread_local, register_mut_global, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_trait_ptr_type, expr_info_set_is_compile_time_only_assignment, some_resolution, is_reference_self_place, expr_info_converted_runtime_type, is_mut_lend_value, note_mut_lend_value, expr_info_adopt_env, note_self_lend_operand, node_is_preevaluated, note_chain_ref_leaves, CORO_ARG_SNAPSHOT_PREFIX, is_contract_exit_name } :: import("../../expr-info.yo");
+{ ExprInfo, new_expr_info, record_lowering, note_loan_assignment, expr_info_set_lowered_to, expr_info_table_set, expr_info_table_get, ControlFlowFlags, ControlFlowKind, control_flow_of, has_any_control_flow, control_flow_to_string, record_branch_init, has_dominating_branch_init, path_collection_of_name, expr_info_set_converted_runtime_type, register_thread_local, is_thread_local, register_mut_global, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_trait_ptr_type, expr_info_set_is_compile_time_only_assignment, some_resolution, is_reference_self_place, expr_info_converted_runtime_type, is_mut_lend_value, note_mut_lend_value, expr_info_adopt_env, note_self_lend_operand, node_is_preevaluated, note_chain_ref_leaves, CORO_ARG_SNAPSHOT_PREFIX, is_contract_exit_name } :: import("../../expr-info.yo");
 {
   Environment,
   Variable,
@@ -74,13 +76,14 @@ pragma(Pragma.AllowUnsafe);
   value_cell_new,
   shared_values
 } :: import("../../value.yo");
-{ t_unit } :: import("../../types/creators.yo");
+{ t_unit, resolve_struct_shell } :: import("../../types/creators.yo");
 { TypeValue, t_refine_inner, no_labels, t_reference, t_reference_with_origin, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
 { are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 {
   is_comptime_int_type,
   is_comptime_float_type,
   is_comptime_string_type,
+  is_primitive_type,
   is_some_type,
   is_tuple_type,
   is_array_type,
@@ -99,12 +102,12 @@ pragma(Pragma.AllowUnsafe);
   convert_comptime_type_to_runtime_type_with_expected,
   get_value_of_some_type_from_env
 } :: import("../../types/env-lookup.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate, unsafe_region_admits } :: import("../memory-safety.yo");
 { type_to_string, type_display_name } :: import("../../types/string.yo");
 { judge_function_argument_markers, function_value_slot_mismatch, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { is_flowable_expr, FlowOptions, flag_flow_violation, raise_flow_violation }
 :: import("../../types/flowability.yo");
-{ CaptureBorrow, is_opaque_impl_type, collect_type_borrows, type_representation_contains_raw_ptr, type_needs_drop, dyn_upcast_note, mark_generic_independent, type_carries_origin, closure_fn_trait_of, no_origin_position_error, type_is_sized, unsized_by_value_error, type_spells_checked_static, type_holds_scoped_handle } :: import("../../types/utils.yo");
+{ CaptureBorrow, is_opaque_impl_type, collect_type_borrows, flow_rule_judges, type_exposes_raw_pointer, type_needs_drop, dyn_upcast_note, mark_generic_independent, type_carries_origin, closure_fn_trait_of, no_origin_position_error, type_is_sized, unsized_by_value_error, type_spells_checked_static, type_holds_scoped_handle, is_future_value_type } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, format_error_messages_with_help, TokenAndError, with_code } :: import("../../error.yo");
 { E_VARIABLE_NOT_FOUND, E_WRITE_THROUGH_BORROW, E_COMPTIME_BINDING_RUNTIME_WRITE } :: import("../../diagnostics.yo");
 { call_promote_index_places_for_write, call_is_index_place } :: import("../context.yo");
@@ -1035,6 +1038,62 @@ _raw_store_unlabeled :: (fn(a : &AstExpr) -> AstExpr)(
     true => a.clone()
   )
 );
+/// Is `ty` a number, a `bool` or a `unit`, or a struct, a tuple, an array
+/// or a slice of them, by value? No value that holds an `Allocator` or an `Io` fits in one.
+_raw_store_is_plain_type :: (
+  fn(
+    ty : &TypeValue,
+    depth : usize,
+    // A type nested deeper than the walk goes may hold anything.
+    ensures(!r || (depth > usize(0)))
+  ) -> (r : bool)
+)({
+  if(depth == usize(0), {
+    return(false);
+  });
+  if(is_primitive_type(ty), {
+    return(true);
+  });
+  if(is_reference_struct_type(ty), {
+    return(false);
+  });
+  full := resolve_struct_shell(ty);
+  fields := match(
+    &full,
+    Rc(.Struct({ field_types : fs })) => Rc.clone(fs),
+    Rc(.Tuple({ field_types : fs })) => Rc.clone(fs),
+    Rc(.Array(element : e)) => {
+      return(recur(&e.*, depth - usize(1)));
+    },
+    Rc(.SliceT(e)) => {
+      return(recur(&e.*, depth - usize(1)));
+    },
+    _ => return(false)
+  );
+  (i : usize) = usize(0);
+  while(i < fields.len(), i = (i + usize(1)), {
+    if(!match(fields.get(i), .Some(f) => recur(&f, depth - usize(1)), .None => false), {
+      return(false);
+    });
+  });
+  fields.len() > usize(0)
+});
+/// The place the argument `a` lends can hold no `Allocator` and no `Io`
+/// (`_raw_store_is_plain_type`), so nothing is stored there.
+_raw_store_is_plain_place :: (
+  fn(
+    a : &AstExpr,
+    ctx : &EvalContext,
+    // An argument with no recorded type may be any place.
+    ensures(!r || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(a))).is_some())
+  ) -> (r : bool)
+)(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(a))),
+    .Some(info) => _raw_store_is_plain_type(&t_slot_pointee(&info.ty()), usize(16)),
+    .None => false
+  )
+);
 /// The closure parameter `v` is typed by `Fn` (through a reference, a type
 /// variable or a `Dyn`): its call borrows it shared, so its body writes no
 /// `&mut` capture.
@@ -1062,9 +1121,6 @@ require_raw_ptr_arguments_outlive_written_places :: (
   if(args.len() < if(callee.is_some(), usize(1), usize(2)), {
     return(.Ok(()));
   });
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(call).*.module_path.*.clone())), {
-    return(.Ok(()));
-  });
   // The arguments that can hand the callee a raw pointer.
   sources := ArrayList(usize).new();
   (si : usize) = usize(0);
@@ -1072,7 +1128,7 @@ require_raw_ptr_arguments_outlive_written_places :: (
     sa := _raw_store_unlabeled(&args(si));
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(&sa))),
-      .Some(sinfo) => if(type_representation_contains_raw_ptr(&t_slot_pointee(&sinfo.ty())), {
+      .Some(sinfo) => if(flow_rule_judges(&t_slot_pointee(&sinfo.ty())), {
         sources.push(si);
       }),
       .None => ()
@@ -1089,7 +1145,7 @@ require_raw_ptr_arguments_outlive_written_places :: (
   (di : usize) = usize(0);
   while(di < args.len(), {
     da := _raw_store_unlabeled(&args(di));
-    if(match(param_is_ref.get(di).copied(), .Some(b) => b, .None => false) && !_raw_store_is_temporary(&da, env, ctx), {
+    if(match(param_is_ref.get(di).copied(), .Some(b) => b, .None => false) && (!_raw_store_is_plain_place(&da, ctx) && !_raw_store_is_temporary(&da, env, ctx)), {
       dest_at.push(di);
       dest_opts.push(_raw_store_place_options(&da, env, ctx));
       dest_text.push(ast_expr_to_string(&ast_expr_strip_borrow_marker(&da)));
@@ -1133,7 +1189,14 @@ require_raw_ptr_arguments_outlive_written_places :: (
     src := ast_expr_strip_borrow_marker(&_raw_store_unlabeled(&args(j)));
     (dk : usize) = usize(0);
     while(dk < dest_at.len(), {
-      if((dest_at(dk) != j) && !is_flowable_expr(&src, ctx, &dest_opts(dk)), {
+      // A store the flow rule cannot root is a raw operation (VERDICTS-112):
+      // a call written inside `unsafe(...)` vouches for it. A value whose
+      // pointer a caller can name (`*T`, a public pointer field) is stored
+      // freely: holding one is safe, and reading through it is the raw
+      // operation. The rule keeps a view whose pointer is private (an
+      // iterator, a slice) from outliving its backing.
+      src_exposes := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&src)), .Some(sxi) => type_exposes_raw_pointer(&t_slot_pointee(&sxi.ty()), &ArrayList(TypeValue).new()), .None => false);
+      if((dest_at(dk) != j) && (!src_exposes && (!is_flowable_expr(&src, ctx, &dest_opts(dk)) && !unsafe_gate(&ast_expr_token(call), call, &String.from("storing a raw-pointer-carrying value the flow rule cannot root"), false))), {
         src_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&src)), .Some(ti) => type_to_string(&t_slot_pointee(&ti.ty())), .None => String.from("?"));
         dt := dest_text(dk).clone();
         msg := `Passing '${ast_expr_to_string(&src)}' (type '${src_ty}') to a call that can store it through '${dt}': the value carries a raw pointer in its representation, so it must be rooted in storage that outlives '${dt}'. The argument is not flowable:\n  ${ast_expr_to_string(&src)}\n\nThis would let the pointer outlive its backing storage through '${dt}', a use-after-free.\n\nFlowable sources: a 'comptime' constant or string literal; a local whose scope encloses '${dt}'; a parameter, when '${dt}' is the function's own local or what one of its reference parameters refers to; '.field' on a flowable base; a call returning ref or slice with flowable arguments; or a 'cond'/'match' whose arms are all flowable.`;
@@ -1651,7 +1714,9 @@ _module_global_root_var :: (
 _d1_record_write :: (
   fn(gv : &Variable, write_tok : &Token, how : &String, note : &String) -> Result(unit, AnyError)
 )({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(write_tok.*.*.module_path.*.clone())), {
+  // A write written inside `unsafe(...)` is vouched for (VERDICTS-112): it is
+  // not recorded.
+  if(unsafe_region_admits(write_tok), {
     return(.Ok(()));
   });
   match(
@@ -1674,21 +1739,53 @@ _d1_record_write :: (
   );
   .Ok(())
 });
+/// `place`, a `&mut` argument, is a whole binding: a name, or a reference
+/// binding's own deref (`h.*` with `h : &mut Arc(T)`), under a label, a marker
+/// or `unsafe(...)`. Lending it lends the handle one thread owns, not the
+/// object behind it.
+_place_is_whole_binding :: (
+  fn(place : &AstExpr, env : &Environment, ensures(r || !ast_expr_is_atom(place))) -> (r : bool)
+)({
+  if(ast_expr_is_atom(place), {
+    return(true);
+  });
+  unlabeled := match(
+    place,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(place, BK_COLON, .Some(usize(2))), match(args.get(usize(1)).cloned(), .Some(a) => a, .None => Rc.clone(place.*)), Rc.clone(place.*)),
+    Rc(.Atom(_, _)) => Rc.clone(place.*)
+  );
+  p := ast_expr_strip_unsafe(&ast_expr_strip_borrow_marker(&ast_expr_strip_unsafe(&unlabeled)));
+  match(
+    &p,
+    Rc(.Atom(_, _)) => true,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      is_deref := match(args.get(usize(1)), .Some(f) => ast_expr_is_atom_of(f, "*"), .None => false);
+      if(!is_deref || !ast_expr_is_fn_call_of(&p, BF_DOT, Option(usize).Some(usize(2))), {
+        return(false);
+      });
+      match(
+        args.get(usize(0)),
+        .Some(base) => (ast_expr_is_atom(base) && match(get_variables_from_env(env, ast_expr_text(base).*.clone()).last(), .Some(v) => variable_is_reference_binding(v), .None => false)),
+        .None => false
+      )
+    }
+  )
+});
 /// Record `place` (the argument bound to `inout` parameter `param_index` of
-/// the call being matched) when it is rooted in an atomic object and the
-/// CALLER's file has no pragma. Nothing is decided here: whether the binding
-/// is a write depends on the callee's body, which `d3_check_pending` reads
-/// after the call has resolved its (specialized) callee.
+/// the call being matched) when it is a place in an atomic object; lending
+/// the handle itself (`Arc.make_mut(&mut a)`) writes nothing behind it, and a
+/// callee that writes through it is judged in its own body. Nothing is
+/// decided here: whether the binding is a write depends on the callee's body,
+/// which `d3_check_pending` reads after the call has resolved its
+/// (specialized) callee.
 d3_record_inout_place :: (
   fn(pending : &mut ArrayList(D3PendingInout), param_index : usize, param_label : &String, place : &AstExpr, env : &Environment) -> unit
 )({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(place).*.module_path.*.clone())), {
-    return(());
-  });
   root_expr := get_root_expr_of_place(place);
   how := if(param_label.* == "self", String.from("call a `self : &mut Self` method on"), String.from("pass a mut argument rooted in"));
+  is_whole := _place_is_whole_binding(place, env);
   match(
-    get_atomic_object_root_type(&root_expr, env),
+    if(is_whole, Option(TypeValue).None, get_atomic_object_root_type(&root_expr, env)),
     .Some(root_ty) => {
       pending.push(
         D3PendingInout(
@@ -1703,7 +1800,7 @@ d3_record_inout_place :: (
         )
       );
     },
-    .None => if(!ast_expr_is_atom(place), {
+    .None => if(!is_whole, {
       pending.push(
         D3PendingInout(
           param_index : param_index,
@@ -1869,9 +1966,8 @@ d3_check_pending_unresolved_callee :: (
 /// (issues/fixed/2026-10-15-d3-trusts-every-mutator-defined-in-a-pragma-file-so-std-writes-through-an-arc.md).
 /// `std/sync`'s handles take `self : Self` or `self : &Self` and write
 /// through C11 atomics or a lock, so no `&mut` binding reaches D3 from them;
-/// std's own internal writes are exempt where they happen, in the pragma'd
-/// CALLER (`d3_record_inout_place`). The summary target is the
-/// specialization when one exists.
+/// std's own internal writes are written inside `unsafe(...)` like any other.
+/// The summary target is the specialization when one exists.
 d3_check_pending :: (
   fn(pending : &ArrayList(D3PendingInout), callee_fid : &String, callee_body : &AstExpr, call : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
@@ -1954,14 +2050,16 @@ d3_check_pending :: (
                 }
               );
             });
-            if(is_write, {
+            // Written inside `unsafe(...)`, the lend is vouched for
+            // (VERDICTS-112).
+            if(is_write && !unsafe_gate(&ast_expr_token(&entry.place), call, &String.from("writing through an atomic object"), false), {
               return(
                 .Err(
                   dyn(
                     Box.new(
                       format_error_message(
                         ast_expr_token(&entry.place),
-                        `Cannot ${entry.how} ${entry.noun} '${root_text}' (type ${root_type}) in safe code: the callee may write through that mut parameter. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation — take the receiver by value (self : Self) for a read-only method, or wrap the state in Arc(Mutex(T)).`
+                        `Cannot ${entry.how} ${entry.noun} '${root_text}' (type ${root_type}) outside \`unsafe(...)\`: the callee may write through that mut parameter. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation — take the receiver by value (self : Self) for a read-only method, or wrap the state in Arc(Mutex(T)).`
                       )
                     )
                   )
@@ -1981,7 +2079,7 @@ d3_check_pending :: (
 // throw_if_write_through_atomic_root
 // ---------------------------------------------------------------------------
 /// D3 (`plans/reference/PARALLELISM_RULES.md`): a place rooted in an atomic
-/// object may not be WRITTEN in a file without `pragma(Pragma.AllowUnsafe)` —
+/// object may not be WRITTEN outside `unsafe(...)` (VERDICTS-112) —
 /// as the target of `=` (field or index), as an `inout` argument, or as the
 /// receiver of a `self : &mut Self` method. `how` names the write for the message
 /// ("write to field of", "pass an inout argument rooted in", ...). The
@@ -1991,9 +2089,6 @@ d3_check_pending :: (
 throw_if_write_through_atomic_root :: (
   fn(place : &AstExpr, env : &Environment, how : &String) -> Result(unit, AnyError)
 )({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(place).*.module_path.*.clone())), {
-    return(.Ok(()));
-  });
   root_expr := get_root_expr_of_place(place);
   try(_throw_if_atomic_object_root(place, &root_expr, env, how));
   // D1: a write rooted in a module-level global (not a thread-local) is a
@@ -2006,25 +2101,26 @@ throw_if_write_through_atomic_root :: (
   .Ok(())
 });
 /// D3's rooted case: `root_expr`, the root of `place`, is an atomic object.
+/// Written inside `unsafe(...)`, the write is vouched for.
 _throw_if_atomic_object_root :: (
   fn(place : &AstExpr, root_expr : &AstExpr, env : &Environment, how : &String) -> Result(unit, AnyError)
 )({
   match(
     get_atomic_object_root_type(root_expr, env),
-    .Some(atomic_obj_type) => {
+    .Some(atomic_obj_type) => if(!unsafe_gate(&ast_expr_token(place), place, &String.from("writing through an atomic object"), true), {
       return(
         .Err(
           dyn(
             Box.new(
               format_error_message(
                 ast_expr_token(place),
-                `Cannot ${how} atomic object '${ast_expr_to_string(root_expr)}' (type ${type_to_string(&atomic_obj_type)}) in safe code. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
+                `Cannot ${how} atomic object '${ast_expr_to_string(root_expr)}' (type ${type_to_string(&atomic_obj_type)}) outside \`unsafe(...)\`. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
               )
             )
           )
         )
       );
-    },
+    }),
     .None => ()
   );
   .Ok(())
@@ -2039,9 +2135,6 @@ _throw_if_atomic_object_root :: (
 throw_if_mut_lend_through_atomic_object :: (
   fn(ev_place : &AstExpr, env : &Environment, how : String, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(ev_place).*.module_path.*.clone())), {
-    return(.Ok(()));
-  });
   bare := ast_expr_strip_borrow_marker(ev_place);
   if(ast_expr_is_atom(&bare), {
     return(.Ok(()));
@@ -2056,12 +2149,9 @@ throw_if_mut_lend_through_atomic_object :: (
 /// (`s.a.* = v`, `t.0.*.n = v`, `r.*.*.n = v`) is the same write as one rooted
 /// in the `Arc` (issues/fixed/2026-10-14-d3-misses-a-write-through-an-arc-that-is-not-the-place-root.md).
 _throw_if_write_through_atomic_hop :: (fn(ev_place : &AstExpr, how : String, ctx : &EvalContext) -> Result(unit, AnyError))({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(ev_place).*.module_path.*.clone())), {
-    return(.Ok(()));
-  });
   match(
     place_cell_hops(ev_place, ctx).atomic_receiver.clone(),
-    .Some(r) => {
+    .Some(r) => if(!unsafe_gate(&ast_expr_token(ev_place), ev_place, &String.from("writing through an atomic object"), true), {
       r_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&r)), .Some(ri) => type_to_string(&ri.ty()), .None => String.from("?"));
       return(
         .Err(
@@ -2069,13 +2159,13 @@ _throw_if_write_through_atomic_hop :: (fn(ev_place : &AstExpr, how : String, ctx
             Box.new(
               format_error_message(
                 ast_expr_token(ev_place),
-                `Cannot ${how} atomic object '${ast_expr_to_string(&r)}' (type ${r_ty}) in safe code. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
+                `Cannot ${how} atomic object '${ast_expr_to_string(&r)}' (type ${r_ty}) outside \`unsafe(...)\`. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
               )
             )
           )
         )
       );
-    },
+    }),
     .None => ()
   );
   .Ok(())
@@ -2163,6 +2253,16 @@ _assigned_value_is_reference :: (fn(rhs : &AstExpr, env : &Environment, ctx : &E
     true => false
   )
 );
+/// The value of the assignment `expr` is the old value of its target, of type
+/// `ty`. One that can hold a borrow is recorded: the store has already
+/// replaced the target's loans when anything reads the value, so its origin is
+/// not computed, and the enclosing body rejects a use of it
+/// (`reject_used_assignment_loan`, exprs/begin.yo).
+_note_assignment_value :: (fn(expr : &AstExpr, ty : &TypeValue) -> unit)({
+  if(type_carries_origin(ty) || is_future_value_type(ty) || type_holds_scoped_handle(ty) || type_holds_closure_loans(ty), {
+    note_loan_assignment(ast_expr_id(expr));
+  });
+});
 evaluate_assignment :: (
   fn(
     expr : &AstExpr,
@@ -2483,9 +2583,10 @@ evaluate_assignment :: (
     // refers to (`r.* = v` writes `r`'s referent, not `r`)
     // (`_raw_store_place_options`). Throws directly
     // (this path runs at module/test level — not behind the def-eval swallow).
-    if(type_representation_contains_raw_ptr(&expected_ty) && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&lhs).*.module_path.*.clone())), {
+    if(flow_rule_judges(&expected_ty) && !type_exposes_raw_pointer(&expected_ty, &ArrayList(TypeValue).new()), {
       prop_flow_opts := _raw_store_place_options(&evaluated_lhs, &env, ctx);
-      if(!is_flowable_expr(&prop_rhs, ctx, &prop_flow_opts), {
+      // A write written inside `unsafe(...)` vouches for the root (VERDICTS-112).
+      if(!is_flowable_expr(&prop_rhs, ctx, &prop_flow_opts) && !unsafe_gate(&ast_expr_token(&rhs), &rhs, &String.from("storing a raw-pointer-carrying value the flow rule cannot root"), false), {
         prop_viol_msg := `Writing into '${ast_expr_to_string(&lhs)}' (type '${type_to_string(&expected_ty)}') a value that carries a raw pointer in its representation; the value must be rooted in storage that outlives the field's container. The assigned expression is not flowable:\n  ${ast_expr_to_string(&rhs)}\n\nThis would let the slice/pointer outlive its backing storage through the container — a use-after-free.\n\nFlowable sources: a 'ref'-bound parameter; a 'comptime' constant or string literal; a local whose scope encloses the container; a parameter, when the container is the function's own local or what one of its reference parameters refers to; '.field' on a flowable base; a call returning ref or slice with flowable arguments; or a 'cond'/'match' whose arms are all flowable.`;
         // Flag so a def-time trial-eval swallow re-raises it to its caller
         // (function-type.yo), mirroring the simple-variable assignment gate.
@@ -2929,6 +3030,7 @@ evaluate_assignment :: (
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &prop_ei);
     // Step 9 — Attach temp variable (no-op stub in Phase 2x; full impl in Phase 3).
     if(!is_comptime_only_prop, {
+      _note_assignment_value(expr, &lhs_info.ty());
       attach_temp_variable_to_expr(expr, true, ctx);
     });
     return(.Ok(Rc.clone(expr.*)));
@@ -3344,14 +3446,13 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   // `ref`-bound names outlive the function and are always accepted; a
   // parameter is, unless the target is a module-level binding or a capture
   // (`_raw_store_binding_options`).
-  // Privileged files (pragma AllowUnsafe) are exempt, like the sibling
-  // return-position gate — raw-pointer manipulation like `p = &(x)` is exactly
-  // what those files declare. Same rule as at the binding site, but
+  // A value written inside `unsafe(...)` is vouched for (VERDICTS-112), like
+  // the sibling return-position gate. Same rule as at the binding site, but
   // `:=` is always innermost so only `=` reassignment
   // can invert scope.
-  if(type_representation_contains_raw_ptr(&variable_value_type(&variable)) && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&rhs).*.module_path.*.clone())), {
+  if(flow_rule_judges(&variable_value_type(&variable)) && !type_exposes_raw_pointer(&variable_value_type(&variable), &ArrayList(TypeValue).new()), {
     assign_flow_opts := _raw_store_binding_options(&variable, &env, ctx, u32(0));
-    if(!is_flowable_expr(&rhs_evaled, ctx, &assign_flow_opts), {
+    if(!is_flowable_expr(&rhs_evaled, ctx, &assign_flow_opts) && !unsafe_gate(&ast_expr_token(&rhs), &rhs, &String.from("storing a raw-pointer-carrying value the flow rule cannot root"), false), {
       viol_msg := `Assigning to '${variable_name}' (type '${type_to_string(&variable_value_type(&variable))}') a value that carries a raw pointer in its representation; the value must be rooted in storage that outlives '${variable_name}'. The assigned expression is not flowable:\n  ${ast_expr_to_string(&rhs)}`;
       // Flag the violation so a def-time trial-eval swallow re-raises it to its
       // caller (function-type.yo), mirroring the `name := &mut place` binding-site.
@@ -3861,6 +3962,9 @@ comptime(${variable_name}) : ${dgc_ty_str}`
     expr_info.set_value(variable.*.value().get(usize(0)));
     expr_info_set_is_compile_time_only_assignment(&expr_info, .Some(variable.*.is_compile_time_only()));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &expr_info);
+    if(!variable.*.is_compile_time_only(), {
+      _note_assignment_value(expr, &variable_value_type(&variable));
+    });
     // This temp variable is used to hold the old value of lhs.
     // (attach_temp_variable_to_expr takes no
     // is_owning_the_same_rc_value_as optimization argument.)

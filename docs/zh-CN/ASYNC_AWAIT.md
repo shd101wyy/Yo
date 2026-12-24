@@ -47,15 +47,16 @@ main :: (fn(io : Io) -> unit)({
   hb := io.spawn(b); // 启动 b 但不等待
   _ra := ha.await();
   _rb := hb.await();
-});
 
-// 并行：不同线程，真正的同时执行
-thread := Thread(unit).spawn(io => {
-  // 运行在不同的线程上，拥有自己独立的事件循环。
-  // 隔离：只有 Send 值能越过线程边界。
-  ();
+  // 并行：不同线程，真正的同时执行
+  thread := Thread(unit).spawn(io => {
+    // 运行在不同的线程上，拥有自己独立的事件循环。
+    // 隔离：只有 Send 值能越过线程边界。
+    ();
+  });
+  thread.join();
 });
-thread.join();
+export(main);
 ```
 
 ## 执行模型：惰性启动
@@ -204,7 +205,7 @@ Io :: struct(ctx : ?*void, vtable : *IoVTable);
 
 测试可以给代码换一个不同的 `Io`，例如伪造时钟或模拟对端的 `Io`，它由原生值或
 自己的表构建。不要在测试之外自己构造 `Io`：`Io.native()`（调用线程的原生
-`Io`）需要 `pragma(Pragma.AllowUnsafe)`，它是为运行时的入口点而存在的。
+`Io`）要写在 `unsafe(...)` 里，它是为运行时的入口点而存在的。
 
 ### API
 
@@ -396,7 +397,7 @@ impl(
   async : __yo_io_async,   // (action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))
   await : __yo_io_await,   // (fut : Impl(Future(T))) -> T
   spawn : __yo_io_spawn,   // (fut : Impl(Future(T))) -> JoinHandle(T)
-  native : __yo_io_native  // () -> Io，需要 pragma(Pragma.AllowUnsafe)
+  native : __yo_io_native  // () -> Io，在 unsafe(...) 里调用
 );
 ```
 

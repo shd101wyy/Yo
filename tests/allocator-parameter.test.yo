@@ -1,8 +1,8 @@
-//! A SAFE file (no `pragma(Pragma.AllowUnsafe)`) passes placement on: the
-//! prelude's `Allocator` is an opaque handle to the raw-view parameter gate,
-//! so `Allocator`, `Option(Allocator)` and a struct holding one are parameter
-//! types here (plans/reference/ALLOCATOR_PLACEMENT.md, step A2). Using the
-//! handle's raw words stays gated: `a.alloc(n)` is still rejected.
+//! A file with no `unsafe(...)` passes placement on: the prelude's
+//! `Allocator` is an opaque handle, so `Allocator`, `Option(Allocator)` and a
+//! struct holding one are parameter types with no wrap
+//! (plans/reference/ALLOCATOR_PLACEMENT.md, step A2). Its raw words are used
+//! only inside `unsafe(...)`.
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { counting_allocator, counting_live, RawHolder, Counting } :: import("./fixtures/counting-allocator.yo");
@@ -40,11 +40,15 @@ test("an Allocator parameter and a struct holding one pass placement on", {
   };
   assert(counting_live() == base, `both cells went back: ${counting_live()}`);
 });
-test("the handle's raw words stay gated in a safe file", {
-  comptime_expect_error(Allocator.global().alloc(usize(8), usize(8)), "Raw pointer values are not available in safe code");
-  // The opaque handle is the prelude's `Allocator` only: any other struct
-  // carrying a raw pointer is still rejected as a parameter type.
-  comptime_expect_error((fn(h : RawHolder) -> unit)(()), "Raw-pointer-carrying types ('RawHolder')");
+_take_holder :: (fn(h : RawHolder) -> bool)(h.p.is_none());
+test("the handle's raw words are used only inside unsafe(...)", {
+  comptime_expect_error({
+    p := Allocator.global().alloc(usize(8), usize(8)).unwrap();
+    _v := (*u8)(p).*;
+  }, "is a raw operation");
+  // `Allocator` passes through a signature with no wrap; a struct whose raw
+  // pointer a caller can name does not (rule P).
+  comptime_expect_error(_take_holder(RawHolder(p : .None)), "takes a raw pointer");
   // A2 opens parameters only: a fn RETURNING one is still gated by the
   // return-rooting rule (the plain predicate side; over-restrictive by plan
   // §6 A2's scope, pinned here so widening it is a visible change).
@@ -140,6 +144,30 @@ comptime_expect_error(
   }),
   "carries a raw pointer in its representation"
 );
+// A value holding an `Allocator` is judged as the `Allocator` is: a struct
+// field, and an `Option`.
+comptime_expect_error(
+  (fn() -> unit)({
+    mut(stale) := _Placement(alloc : .None, label : i32(0));
+    {
+      mut(c) := Counting.new();
+      stale = _Placement(alloc : .Some(c.allocator()), label : i32(1));
+    };
+    _ := stale;
+  }),
+  "carries a raw pointer in its representation"
+);
+comptime_expect_error(
+  (fn() -> unit)({
+    mut(stale) := Option(Allocator).None;
+    {
+      mut(c) := Counting.new();
+      stale = .Some(c.allocator());
+    };
+    _ := stale;
+  }),
+  "carries a raw pointer in its representation"
+);
 // A module-level binding outlives every caller's argument: a parameter is not
 // rooted there.
 mut(_KEPT) := Option(Allocator).None;
@@ -177,6 +205,27 @@ test("an Allocator naming a local's storage stays usable within that local's sco
   b2 := Box.new(i32(9), alloc : .Some(outer));
   assert(counting_live() == (base + usize(1)), `the outer allocator counts: ${counting_live()}`);
   assert(b2.* == i32(9), "the payload");
+});
+// `unsafe(...)` around the value, or around the part of it that names the
+// state, vouches for a root the rule cannot find.
+_vouched :: (fn(c : &mut Counting) -> Option(Allocator))({
+  b := c.allocator();
+  return(unsafe(.Some(b)));
+});
+test("a wrap vouches for a value the rule cannot root", {
+  mut(whole) := counting_allocator();
+  mut(part) := Option(Allocator).None;
+  mut(field) := _Placement(alloc : .None, label : i32(0));
+  {
+    mut(c) := Counting.new();
+    // SAFETY: none of the three is used once `c` is gone.
+    whole = unsafe(c.allocator());
+    part = .Some(unsafe(c.allocator()));
+    field.alloc = unsafe(.Some(c.allocator()));
+    assert(_vouched(&mut c).is_some() && (part.is_some() && field.alloc.is_some()), "stored");
+    b := Box.new(i32(7), alloc : .Some(whole));
+    assert((c.live == usize(1)) && (b.* == i32(7)), "placed by the stored handle");
+  };
 });
 // A closure literal's `&mut` capture-list borrow is its reference into its
 // definer's storage, as a `&mut` parameter is a caller's: its body may store

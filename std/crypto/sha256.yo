@@ -112,12 +112,12 @@ _sha256_block :: (fn(block : *u8, h : *u32) -> unit)({
     off := (i * usize(4));
     w(i) =
       (
-        (u32((block.add(off)).*) << u32(24)) |
-          (u32((block.add(off + usize(1))).*) << u32(16))
+        (u32(unsafe((block.add(off)).*)) << u32(24)) |
+          (u32(unsafe((block.add(off + usize(1))).*)) << u32(16))
           |
             (
-              (u32((block.add(off + usize(2))).*) << u32(8)) |
-                u32((block.add(off + usize(3))).*)
+              (u32(unsafe((block.add(off + usize(2))).*)) << u32(8)) |
+                u32(unsafe((block.add(off + usize(3))).*))
             )
       );
   });
@@ -128,14 +128,14 @@ _sha256_block :: (fn(block : *u8, h : *u32) -> unit)({
     w(i) = s1.wrapping_add(w(i - usize(7))).wrapping_add(s0).wrapping_add(w(i - usize(16)));
   });
   // Compression
-  mut(a) := (h.add(usize(0))).*;
-  mut(b) := (h.add(usize(1))).*;
-  mut(c) := (h.add(usize(2))).*;
-  mut(d) := (h.add(usize(3))).*;
-  mut(e) := (h.add(usize(4))).*;
-  mut(f) := (h.add(usize(5))).*;
-  mut(g) := (h.add(usize(6))).*;
-  mut(hh) := (h.add(usize(7))).*;
+  mut(a) := unsafe((h.add(usize(0))).*);
+  mut(b) := unsafe((h.add(usize(1))).*);
+  mut(c) := unsafe((h.add(usize(2))).*);
+  mut(d) := unsafe((h.add(usize(3))).*);
+  mut(e) := unsafe((h.add(usize(4))).*);
+  mut(f) := unsafe((h.add(usize(5))).*);
+  mut(g) := unsafe((h.add(usize(6))).*);
+  mut(hh) := unsafe((h.add(usize(7))).*);
   mut(i2) := usize(0);
   while(i2 < usize(64), i2 = (i2 + usize(1)), {
     t1 := hh.wrapping_add(_ep1(e)).wrapping_add(_ch(e, f, g)).wrapping_add(_K(i2)).wrapping_add(w(i2));
@@ -149,14 +149,14 @@ _sha256_block :: (fn(block : *u8, h : *u32) -> unit)({
     b = a;
     a = t1.wrapping_add(t2);
   });
-  (h.add(usize(0))).* = (h.add(usize(0))).*.wrapping_add(a);
-  (h.add(usize(1))).* = (h.add(usize(1))).*.wrapping_add(b);
-  (h.add(usize(2))).* = (h.add(usize(2))).*.wrapping_add(c);
-  (h.add(usize(3))).* = (h.add(usize(3))).*.wrapping_add(d);
-  (h.add(usize(4))).* = (h.add(usize(4))).*.wrapping_add(e);
-  (h.add(usize(5))).* = (h.add(usize(5))).*.wrapping_add(f);
-  (h.add(usize(6))).* = (h.add(usize(6))).*.wrapping_add(g);
-  (h.add(usize(7))).* = (h.add(usize(7))).*.wrapping_add(hh);
+  unsafe((h.add(usize(0))).* = (h.add(usize(0))).*.wrapping_add(a));
+  unsafe((h.add(usize(1))).* = (h.add(usize(1))).*.wrapping_add(b));
+  unsafe((h.add(usize(2))).* = (h.add(usize(2))).*.wrapping_add(c));
+  unsafe((h.add(usize(3))).* = (h.add(usize(3))).*.wrapping_add(d));
+  unsafe((h.add(usize(4))).* = (h.add(usize(4))).*.wrapping_add(e));
+  unsafe((h.add(usize(5))).* = (h.add(usize(5))).*.wrapping_add(f));
+  unsafe((h.add(usize(6))).* = (h.add(usize(6))).*.wrapping_add(g));
+  unsafe((h.add(usize(7))).* = (h.add(usize(7))).*.wrapping_add(hh));
 });
 // ============================================================================
 // Sha256 streaming state
@@ -209,9 +209,9 @@ impl(
       self._total = (self._total + u64(1));
       cond(
         (self._buflen == usize(64)) => {
-          buf_ptr := addr_of(self._buf(usize(0)));
-          h_ptr := addr_of(self._h(usize(0)));
-          _sha256_block(buf_ptr, h_ptr);
+          buf_ptr := unsafe(addr_of(self._buf(usize(0))));
+          h_ptr := unsafe(addr_of(self._h(usize(0))));
+          unsafe(_sha256_block(buf_ptr, h_ptr));
           self._buflen = usize(0);
         },
         true => ()
@@ -236,9 +236,9 @@ impl(
         while(h._buflen < usize(64), h._buflen = (h._buflen + usize(1)), {
           h._buf(h._buflen) = u8(0);
         });
-        buf_ptr := addr_of(h._buf(usize(0)));
-        h_ptr := addr_of(h._h(usize(0)));
-        _sha256_block(buf_ptr, h_ptr);
+        buf_ptr := unsafe(addr_of(h._buf(usize(0))));
+        h_ptr := unsafe(addr_of(h._h(usize(0))));
+        unsafe(_sha256_block(buf_ptr, h_ptr));
         h._buflen = usize(0);
       },
       true => ()
@@ -255,9 +255,9 @@ impl(
     h._buf(usize(61)) = u8(bit_len >> u64(16));
     h._buf(usize(62)) = u8(bit_len >> u64(8));
     h._buf(usize(63)) = u8(bit_len);
-    buf_ptr := addr_of(h._buf(usize(0)));
-    h_ptr := addr_of(h._h(usize(0)));
-    _sha256_block(buf_ptr, h_ptr);
+    buf_ptr := unsafe(addr_of(h._buf(usize(0))));
+    h_ptr := unsafe(addr_of(h._h(usize(0))));
+    unsafe(_sha256_block(buf_ptr, h_ptr));
     // Extract digest
     mut(digest) := Array(u8, usize(32)).fill(u8(0));
     mut(j) := usize(0);

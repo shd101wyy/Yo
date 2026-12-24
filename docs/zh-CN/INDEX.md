@@ -56,7 +56,7 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
   `.clone()`、`&T`/`&mut T` 引用及其来源。
 - [SHARED_OWNERSHIP](./SHARED_OWNERSHIP.md)：`Rc`、`Box`、`RefCell`、`Weak`、`Copy`、
   只能移动的值与 `Drop`。
-- [MEMORY_SAFETY](./MEMORY_SAFETY.md)：safe/unsafe 契约、`pragma(Pragma.AllowUnsafe)`
+- [MEMORY_SAFETY](./MEMORY_SAFETY.md)：safe/unsafe 契约、`unsafe(...)`
   与 `yo unsafe-report`。
 - [ARC](./ARC.md)：`Arc(T)`，原子计数的共享所有权。
 - [WEAK](./WEAK.md)：`Weak(T)` 与 `ArcWeak(T)`，打破循环的非拥有句柄。

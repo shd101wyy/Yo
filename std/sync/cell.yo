@@ -59,20 +59,20 @@ impl(
   new : (fn(value : T) -> Self)(Self(_value : UnsafeCell(T).new(value))),
   /// The value's place, inside the cell's `UnsafeCell` (the receiver is
   /// pointer-passed, so this is the caller's cell).
-  _ptr : (fn(self : &Self, ensures(r == UnsafeCell(T).raw_get(addr_of(self._value)))) -> (r : *T))(UnsafeCell(T).raw_get(addr_of(self._value))),
+  _ptr : (fn(self : &Self, ensures(r == unsafe(UnsafeCell(T).raw_get(addr_of(self._value))))) -> (r : *T))(unsafe(UnsafeCell(T).raw_get(addr_of(self._value)))),
   /// A copy of the value.
-  get : (fn(self : &Self) -> T)(__yo_ptr_read(self._ptr())),
+  get : (fn(self : &Self) -> T)(unsafe(__yo_ptr_read(self._ptr()))),
   /// Store `value`.
   set : (fn(self : &Self, value : T) -> unit)({
     // SAFETY: the slot is the cell's own storage, `T` is `Copy` (nothing to
     // drop), and no reference to the value is ever handed out.
-    __yo_ptr_write(self._ptr(), value);
+    unsafe(__yo_ptr_write(self._ptr(), value));
   }),
   /// Store `value` and return the value it replaces — Rust's `replace`.
   replace : (fn(self : &Self, value : T) -> T)({
     p := self._ptr();
-    old_ := __yo_ptr_read(p);
-    __yo_ptr_write(p, value);
+    old_ := unsafe(__yo_ptr_read(p));
+    unsafe(__yo_ptr_write(p, value));
     old_
   })
 );

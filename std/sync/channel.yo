@@ -190,8 +190,8 @@ _ChannelState :: (fn(comptime(T) : Type) -> comptime(Type))(
 // `send` and out by `recv`, so the queue may be moved and shared across
 // threads when `T` may be moved (plans/reference/VALUES_AND_OWNERSHIP.md decision 38 E: a
 // type holding a raw pointer opts in).
-impl(generic(T : Type), where(T <: Send), _ChannelState(T), Send());
-impl(generic(T : Type), where(T <: Send), _ChannelState(T), Sync());
+unsafe(impl(generic(T : Type), where(T <: Send), _ChannelState(T), Send()));
+unsafe(impl(generic(T : Type), where(T <: Send), _ChannelState(T), Sync()));
 impl(
   generic(T : Type),
   where(T <: Send),
@@ -215,10 +215,10 @@ impl(
             // SAFETY: every slot of the live run `[_head, _head + len)` owns
             // its value and nothing reads it after this; the ring is freed
             // below.
-            drop_in_place(ring.add(idx));
+            unsafe(drop_in_place(ring.add(idx)));
             i = (i + usize(1));
           });
-          free(.Some((*void)(ring)));
+          unsafe(free(.Some((*void)(ring))));
         },
         .None => ()
       )
@@ -235,8 +235,8 @@ Channel :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
   struct(_shared : Arc(_ChannelState(T)))
 );
 // SAFETY: the queue's own impls above.
-impl(generic(T : Type), where(T <: Send), Channel(T), Send());
-impl(generic(T : Type), where(T <: Send), Channel(T), Sync());
+unsafe(impl(generic(T : Type), where(T <: Send), Channel(T), Send()));
+unsafe(impl(generic(T : Type), where(T <: Send), Channel(T), Sync()));
 impl(
   generic(T : Type),
   Channel(T),
@@ -258,7 +258,7 @@ impl(
     // std constructor's, never a bare `unwrap` panic: `Thread.spawn` builds a
     // channel per thread, so a fixed heap can run out right here
     // (issues/fixed/2026-10-30-channel-new-oom-panics-as-an-unwrap-on-none.md).
-    (ptr : *T) = (*T)(malloc(capacity * size_of(T)).expect("Channel.new: out of memory"));
+    (ptr : *T) = match(malloc(capacity * size_of(T)), .Some(p) => (*T)(p), .None => __yo_panic("Channel.new: out of memory"));
     return(
       Self(
         _shared : Arc.new(
@@ -312,7 +312,7 @@ impl(
     // so it holds no value (never written, or moved out by a receive). A
     // bitwise write moves `value` in without dropping those dead bytes and
     // without copying `value`, which a move-only `T` forbids.
-    __yo_ptr_write(self._ring().add(tail), value);
+    unsafe(__yo_ptr_write(self._ring().add(tail), value));
     self._shared.*._len.store(current_len + usize(1), MemoryOrder.Release);
     self._shared.*._not_empty.notify_one();
     self._shared.*._mutex._raw_unlock();
@@ -339,7 +339,7 @@ impl(
     // under the mutex). A bitwise read moves it out, and advancing `_head`
     // below makes the slot dead, so neither the queue nor `drop` touches the
     // value again. A copy (`p.*`) would be E0901 for a move-only `T`.
-    (val : T) = __yo_ptr_read(self._ring().add(self._shared.*._head));
+    (val : T) = unsafe(__yo_ptr_read(self._ring().add(self._shared.*._head)));
     unsafe(consume(self._st().*._head = ((self._shared.*._head + usize(1)) % self._shared.*._capacity)));
     self._shared.*._len.store(self._shared.*._len.load(MemoryOrder.Relaxed) - usize(1), MemoryOrder.Release);
     self._shared.*._not_full.notify_one();
@@ -369,7 +369,7 @@ impl(
     // so it holds no value (never written, or moved out by a receive). A
     // bitwise write moves `value` in without dropping those dead bytes and
     // without copying `value`, which a move-only `T` forbids.
-    __yo_ptr_write(self._ring().add(tail), value);
+    unsafe(__yo_ptr_write(self._ring().add(tail), value));
     self._shared.*._len.store(current_len + usize(1), MemoryOrder.Release);
     self._shared.*._not_empty.notify_one();
     self._shared.*._mutex._raw_unlock();
@@ -399,7 +399,7 @@ impl(
     // under the mutex). A bitwise read moves it out, and advancing `_head`
     // below makes the slot dead, so neither the queue nor `drop` touches the
     // value again. A copy (`p.*`) would be E0901 for a move-only `T`.
-    (val : T) = __yo_ptr_read(self._ring().add(self._shared.*._head));
+    (val : T) = unsafe(__yo_ptr_read(self._ring().add(self._shared.*._head)));
     unsafe(consume(self._st().*._head = ((self._shared.*._head + usize(1)) % self._shared.*._capacity)));
     self._shared.*._len.store(self._shared.*._len.load(MemoryOrder.Relaxed) - usize(1), MemoryOrder.Release);
     self._shared.*._not_full.notify_one();
@@ -432,7 +432,7 @@ impl(
   }),
   // The queue in the `Arc`: `_head` is written through it, under `_mutex`
   // (an `Arc`'s payload is read-only through the handle).
-  _st : (fn(self : &Self) -> *_ChannelState(T))(addr_of(self._shared.*)),
+  _st : (fn(self : &Self) -> *_ChannelState(T))(unsafe(addr_of(self._shared.*))),
   // The ring buffer.
   _ring : (fn(self : &Self) -> *T)(
     match(

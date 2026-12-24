@@ -1,0 +1,26 @@
+// expect: E0911
+// Inside `unsafe(...)` a reborrow through a reference binding (`&a.*`) is a borrow of `a`'s place as in
+// any code; only the `*` hop over the raw pointer `p` is exempt (VERDICTS-112 UA-A over issues/fixed/2026-12-21-in-an-allow-unsafe-file-a-reborrow-of-a-reference-binding-registers-no-borrow.md).
+pragma(Pragma.AllowUnsafe);
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  mut(x) := Option(String).Some(String.from("hello, a string long enough to live on the heap"));
+  k := i32(1);
+  a := &mut x;
+  unsafe({
+    p := addr_of(k);
+    q := &p.*;
+    r := &a.*;
+    match(
+      r,
+      .Some(s) => {
+        a.* = .None;
+        println(s.as_str());
+        println(q.*);
+      },
+      .None => ()
+    );
+  });
+});
+export(main);

@@ -4,14 +4,14 @@
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, ExprId, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_is_address_of_call, ast_expr_token, ast_expr_text, ast_expr_to_string, ast_expr_id, make_err_expr, BF_DOT, BK_BORROW_MUT, ast_rewritten_node } :: import("../../expr.yo");
-{ lookup_method_callee_value, is_chain_ref_binding_leaf, ExprInfo, new_expr_info, scope_variables, lookup_lowering, expr_info_converted_runtime_type, expr_info_capture_type, expr_info_is_anonymous_function_definition, is_dyn_clone_into_witness, is_reference_self_place } :: import("../../expr-info.yo");
+{ CaptureFieldInit, lookup_method_callee_value, is_chain_ref_binding_leaf, ExprInfo, new_expr_info, scope_variables, lookup_lowering, expr_info_converted_runtime_type, expr_info_capture_type, expr_info_is_anonymous_function_definition, is_dyn_clone_into_witness, is_reference_self_place } :: import("../../expr-info.yo");
 { EvalValue, is_func_val, is_unknown_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { get_type_trait_methods_by_name, type_id_or_empty } :: import("../../evaluator/values/type-trait-methods.yo");
 { get_func_type, is_io_async_sm_closure, get_closure_capture_info } :: import("../../function-value.yo");
 { should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, generate_function_prototype, fn_value_c_name } :: import("../functions/declarations.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, SharedList, fn_param_by_value_at, t_slot_pointee, t_slot_is_mut_ref, slot_pointee_at, fn_result_pointee, fn_result_is_ref, t_slot_is_borrow, t_refine_inner, fn_param_slots, t_reference } :: import("../../types/definitions.yo");
 { is_reference_struct_type, is_reference_enum_type, is_function_type, is_unit_type, is_array_type, is_dyn_type, is_struct_type, is_enum_type, is_union_type, is_fn_trait_type, is_some_type, is_cell_primitive_type, is_never_type, is_primitive_type, is_tuple_type, unique_box_payload_type, is_comptime_string_type, is_integer_type } :: import("../../types/guards.yo");
-{ type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, dyn_type_lists_clone, dyn_dispatch_receiver_type, resolution_chain_end, type_holds_unsafe_cell } :: import("../../types/utils.yo");
+{ type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, SlotTakes, slot_takes, dyn_type_lists_clone, dyn_dispatch_receiver_type, resolution_chain_end, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { Environment, get_variables_from_env, find_innermost_frame_with_given_variable, Variable, new_environment } :: import("../../env.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { record_declared_temp_var, FunctionGenerationContext, shadow_binding_c_name, note_step_call } :: import("../functions/context.yo");
@@ -24,10 +24,11 @@
 { CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
 { generate_comptime_value, comptime_value_static_address } :: import("./comptime-value.yo");
 { generate_deferred_drop_expressions, _looks_like_minted_temp } :: import("./drop-dup.yo");
+{ check_opaque_result_record } :: import("../utils/record-check.yo");
 { expr_contains_await, expr_contains_yield } :: import("../../expr-traversal.yo");
 { TokenKind } :: import("../../token.yo");
 { generate_yo_inline_function_call } :: import("./inline-fns.yo");
-{ _call_generate_expr, call_projection_mode, unsized_lend_pair_code, chain_leaf_pointer_code } :: import("./dispatch.yo");
+{ _call_generate_expr, call_projection_mode, unsized_lend_pair_code, chain_leaf_pointer_code, _place_evaluation_runs_a_call, spliced_code_once, spill_to_c_local } :: import("./dispatch.yo");
 { is_reference_read } :: import("../../evaluator/utils.yo");
 { atom_read_is_referent_place } :: import("./atom.yo");
 { generate_call_deferred_drops } :: import("./return.yo");
@@ -674,6 +675,36 @@ sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(Ast
   context.base.emitter.emit_string_line(&emit_text2);
   _operand_hold_read_code(arg, &code, &tmp, context)
 });
+/// The C of a capture list's entries `field_inits`, generated in the order
+/// written, one per entry; empty when the closure has no list. The entries are
+/// operands like a tuple's elements: a by-value entry is sequenced against the
+/// later ones, a borrow entry names its place, which decision 28 keeps from
+/// being written. The capture struct's own field order is no evaluation order:
+/// it is the iteration order of the entries' name map
+/// (issues/fixed/2026-12-23-a-capture-list-entry-is-read-after-a-later-entry-wrote-its-place.md).
+capture_list_entry_codes :: (
+  fn(field_inits : &Option(ArrayList(CaptureFieldInit)), indent : &String, context : &mut FunctionGenerationContext, ensures(r.len() == match(field_inits, .Some(fi) => fi.len(), .None => usize(0)))) -> (r : ArrayList(String))
+)({
+  mut(codes) := ArrayList(String).new();
+  match(
+    field_inits,
+    .Some(inits) => {
+      mut(operands) := ArrayList(AstExpr).new();
+      (mut(oi) : usize) = usize(0);
+      while(oi < inits.len(), oi = (oi + usize(1)), {
+        operands.push(Rc.clone(inits(oi).init));
+      });
+      (mut(i) : usize) = usize(0);
+      while(i < inits.len(), i = (i + usize(1)), {
+        init := operands(i).clone();
+        codes.push(sequence_operand(&init, _call_generate_expr(&init, indent, context), &operands, i, inits(i).is_borrow, indent, context));
+      });
+    },
+    .None => ()
+  );
+  codes
+});
+export(capture_list_entry_codes);
 /// A later operand than `index` holds an `await` or a `yield`.
 _later_operand_suspends :: (fn(operands : &ArrayList(AstExpr), index : usize) -> bool)({
   (k : usize) = (index + usize(1));
@@ -1268,7 +1299,7 @@ lent_operand :: (
   lends_reference := _call_lends_its_reference(arg, slot, context);
   // A slot over a fat reference takes a pointer to the pair.
   fat_at_thin := (
-    t_slot_is_borrow(&ty) && !type_is_sized(&t_slot_pointee(&ty)) && match(slot, .Some(lo_slot) => (t_slot_is_borrow(lo_slot) && type_is_sized(&t_slot_pointee(lo_slot))), .None => false)
+    t_slot_is_borrow(&ty) && !type_is_sized(&t_slot_pointee(&ty)) && match(slot, .Some(lo_slot) => match(slot_takes(lo_slot), .Some(.ReferencePlace) => true, .Some(.Place) => true, _ => false), .None => false)
   );
   has_task_slot := (context.in_async_state_machine.is_some() && match(&context.sm_operand_holds, .Some(lo_h) => lo_h.contains(ast_expr_id(arg)), .None => false));
   storage := cond(
@@ -1340,6 +1371,11 @@ _lent_constant_address :: (
   });
   comptime_value_static_address(&value, &ty, &mut context.base)
 });
+/// Slot `i` takes the address of the place that holds a reference
+/// (`slot_takes`).
+_takes_reference_place :: (fn(slots : &SharedList(TypeValue), i : usize, ensures(!r || (i < slots.len()))) -> (r : bool))(
+  match(slots.get(i), .Some(s) => match(slot_takes(&s), .Some(.ReferencePlace) => true, _ => false), .None => false)
+);
 /// Whether argument `i` is a value of fat reference type (`&str`, `&[T]`) at a
 /// slot that takes the pair itself. At a `&&str` slot it is the place that
 /// holds the pair.
@@ -1347,8 +1383,7 @@ _is_fat_reference_at_own_slot :: (
   fn(slots : &SharedList(TypeValue), i : usize, runtime_args : &ArrayList(AstExpr), context : &FunctionGenerationContext, ensures(!r || (i < runtime_args.len()))) -> (r : bool)
 )({
   ty := match(runtime_args.get(i).cloned(), .Some(a) => match(context.base.get_expr_info(&a), .Some(ei) => ei.ty(), .None => return(false)), .None => return(false));
-  at_reference_place := match(slots.get(i), .Some(s) => (t_slot_is_borrow(&s) && t_slot_is_borrow(&t_slot_pointee(&s))), .None => false);
-  t_slot_is_borrow(&ty) && !type_is_sized(&t_slot_pointee(&ty)) && !at_reference_place
+  t_slot_is_borrow(&ty) && !type_is_sized(&t_slot_pointee(&ty)) && !_takes_reference_place(slots, i)
 });
 /// Apply the auto-`&` wrap to ref-parameter arguments (fold `(*x)`→`x`, wrap
 /// bare literals in a compound literal, address-of addressable exprs, else
@@ -1441,11 +1476,11 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
     // `thin_deref_code`) lent to a THIN slot (`&&str`, `&&Dyn(T)`) is not such
     // a pair: its lend is `p`.
     tp_arg_ty := match(runtime_args.get(i).cloned(), .Some(tp_a) => match(context.base.get_expr_info(&tp_a), .Some(tp_ei) => tp_ei.ty(), .None => t_unit()), .None => t_unit());
-    thin_place_at_thin_slot := (thin_place_pointer_code(&c, &tp_arg_ty).is_some() && match(slots.get(i), .Some(tp_slot) => (t_slot_is_borrow(&tp_slot) && type_is_sized(&t_slot_pointee(&tp_slot))), .None => false));
+    thin_place_at_thin_slot := (thin_place_pointer_code(&c, &tp_arg_ty).is_some() && match(slots.get(i), .Some(tp_slot) => match(slot_takes(&tp_slot), .Some(.ReferencePlace) => true, .Some(.Place) => true, _ => false), .None => false));
     // A `&&str` slot is a pointer to a fat pair, so a `&str` argument there
     // (`&a(i)` over an `Array(&str, n)`, `r` with `r := h.r`) is the place
     // that holds the pair: its address, never the pair.
-    slot_takes_reference_place := match(slots.get(i), .Some(rp_slot) => (t_slot_is_borrow(&rp_slot) && t_slot_is_borrow(&t_slot_pointee(&rp_slot))), .None => false);
+    slot_takes_reference_place := _takes_reference_place(slots, i);
     fat_arg := (
       pref && !thin_place_at_thin_slot && match(
         runtime_args.get(i).cloned(),
@@ -1727,6 +1762,16 @@ _callee_param_fn_type :: (fn(func_expr : &AstExpr, context : &FunctionGeneration
     return(Option(TypeValue).None);
   });
   name := ast_expr_text(func_expr).*.clone();
+  // A binding of the parameter's name (`.Some(f) => f(x)`) has its own type
+  // (issues/fixed/2026-12-23-a-pattern-binding-named-like-a-function-parameter-is-called-with-the-parameters-signature.md).
+  is_parameter := match(
+    context.base.get_expr_info(func_expr),
+    .Some(ei) => match(scope_variables(ast_expr_id(func_expr), &ei.env(), &name).last().cloned(), .Some(v) => v.*.is_parameter(), .None => true),
+    .None => true
+  );
+  if(!is_parameter, {
+    return(Option(TypeValue).None);
+  });
   match(
     &context.current_function_type,
     .Some(Rc(.Func({ param_types : cpts, meta : cmeta }))) => {
@@ -1747,6 +1792,45 @@ _callee_param_fn_type :: (fn(func_expr : &AstExpr, context : &FunctionGeneration
       Option(TypeValue).None
     },
     _ => Option(TypeValue).None
+  )
+});
+/// The implementation a call of `func_expr` dispatches to statically, when the
+/// callee's type is a registered closure capture struct.
+_static_closure_callee :: (
+  fn(func_expr : &AstExpr, context : &FunctionGenerationContext, ensures(r.is_none() || (context.base.impl_closure_call_map.len() > usize(0)))) -> (r : Option(ImplClosureCallInfo))
+)({
+  id := match(
+    context.base.get_expr_info(func_expr),
+    .Some(cei) => match(resolve_some_type_to_concrete(&cei.ty()), Rc(.Struct({ id : i })) => i.clone(), Rc(.SomeT({ id : i })) => i.clone(), _ => String.from("")),
+    .None => String.from("")
+  );
+  if(id.len() > usize(0), context.base.impl_closure_call_map.get(&id).cloned(), Option(ImplClosureCallInfo).None)
+});
+/// The signature the callee of a call through a value was EMITTED with: the
+/// closure's own, or the function parameter's as the current specialization
+/// declares it. `call_type` is the slot's signature as the call site reads it,
+/// and is what every other callee has. Inside a generic body the two differ:
+/// `f : Impl(Fn(x : &T) -> U)` keeps `T`, for which `fn_abi_param_is_ptr` says
+/// by value, while the closure passed at `T := Pair(i32, &i32)` takes a
+/// pointer
+/// (issues/fixed/2026-12-23-a-call-through-a-function-value-in-a-generic-body-passes-its-argument-by-the-generic-signature.md).
+_emitted_callee_type :: (
+  fn(
+    func_expr : &AstExpr,
+    call_type : &TypeValue,
+    context : &FunctionGenerationContext,
+    ensures(fn_param_slots(&r).len() == fn_param_slots(call_type).len())
+  ) -> (r : TypeValue)
+)({
+  own := match(
+    _static_closure_callee(func_expr, context),
+    .Some(cc) => Option(TypeValue).Some(get_func_type(&cc.closure_fid)),
+    .None => _callee_param_fn_type(func_expr, context)
+  );
+  match(
+    own,
+    .Some(t) => if(is_function_type(&t) && (fn_param_slots(&t).len() == fn_param_slots(call_type).len()), t, call_type.clone()),
+    .None => call_type.clone()
   )
 });
 _per_arg_cast :: (fn(args_list : String, param_types : &ArrayList(TypeValue), param_is_ref : &ArrayList(bool), context : &mut FunctionGenerationContext) -> String)(
@@ -1901,6 +1985,22 @@ _projection_result_unsized_c_type :: (fn(t : &TypeValue, context : &mut Function
     _ => pointer_c_type_string(t, &mut context.base)
   )
 );
+/// The C of a projection call `call` whose result is an unsized place's fat
+/// pair (`_projection_result_unsized`): a C local holding the pair. Every
+/// reader of the pair may splice it more than once (a `Dyn` dispatch reads
+/// `F.vtable` and `F.data`), so no such call is returned as inline text.
+///
+/// The local is not the call's own temp (`ExprInfo.variable_name`): inside a
+/// state machine that temp has a slot typed as the place, a `Dyn`, which the
+/// abort walk releases, and the pair is only borrowed. A later operand that
+/// suspends holds the pair in its own slot (`sequence_operand`).
+_unsized_projection_call_code :: (
+  fn(call : &String, place : &TypeValue, indent : &String, context : &mut FunctionGenerationContext, ensures(r.starts_with("__yo_seq_"))) -> (r : String)
+)({
+  pair_c := _projection_result_unsized_c_type(place, context);
+  spill_to_c_local(call, &pair_c, indent, context)
+});
+export(_unsized_projection_call_code);
 /// Index of `name` in an EnumT's `variant_names` (local copy — comptime_value's
 /// is not exported). `name` must be the clean variant (no leading `.`).
 _enum_variant_index :: (fn(enum_ty : &TypeValue, name : &String) -> Option(usize))(
@@ -1964,6 +2064,153 @@ _cell_alloc_scope :: (fn(alloc_arg : &AstExpr, call : &AstExpr, indent : &String
     .None => codegen_fatal_expr(String.from("a cell primitive's allocator argument reached codegen without an `Option(Allocator)` type"))
   )
 });
+/// The fields of a constructor call `expr`, as indices into its field labels
+/// `labels`, in the order their operands run: the order the call writes them,
+/// then the fields left to a default, whose values are constants. An argument
+/// without a label fills the field at its own position.
+_constructor_written_order :: (fn(expr : &AstExpr, labels : &ArrayList(String), ensures(r.len() == labels.len())) -> (r : ArrayList(usize)))({
+  n := labels.len();
+  mut(order) := ArrayList(usize).new();
+  written := match(expr, Rc(.FnCall(_, _, Rc(wo_args), _, _)) => wo_args.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  (mut(i) : usize) = usize(0);
+  while(i < written.len(), i = (i + usize(1)), {
+    label := match(
+      &written(i),
+      Rc(.FnCall(_, _, Rc(wo_pair), _, _)) => if(
+        ast_expr_is_fn_call_of(&written(i), ":", Option(usize).Some(usize(2))),
+        match(wo_pair.get(usize(0)), .Some(wo_l) => if(ast_expr_is_atom(wo_l), Option(String).Some(ast_expr_text(wo_l).*.clone()), Option(String).None), .None => Option(String).None),
+        Option(String).None
+      ),
+      Rc(.Atom(_, _)) => Option(String).None
+    );
+    (mut(field) : usize) = i;
+    match(
+      label,
+      .Some(name) => {
+        field = usize(0);
+        while((field < n) && (labels(field) != name), {
+          field = (field + usize(1));
+        });
+      },
+      .None => ()
+    );
+    if((field < n) && !order.contains(&field), {
+      order.push(field);
+    });
+  });
+  (mut(f) : usize) = usize(0);
+  while(f < n, f = (f + usize(1)), {
+    if(!order.contains(&f), {
+      order.push(f);
+    });
+  });
+  order
+});
+/// `items` in the order `order` gives their indices; an index past the end of
+/// `items` is a field with no operand.
+_operands_in_order :: (fn(items : &ArrayList(AstExpr), order : &ArrayList(usize), ensures(r.len() <= order.len())) -> (r : ArrayList(AstExpr)))({
+  mut(out) := ArrayList(AstExpr).new();
+  (mut(i) : usize) = usize(0);
+  while(i < order.len(), i = (i + usize(1)), {
+    match(items.get(order(i)), .Some(it) => out.push(Rc.clone(it.*)), .None => ());
+  });
+  out
+});
+/// The C of each field of a constructor call `expr`, by field: `args` are the
+/// field operands in field order, `labels` and `types` the fields' names and
+/// types. The operands are generated in the order the call writes them, each
+/// sequenced against the ones written after it (`sequence_operand`), so an
+/// operand holds its value from before a later one runs. A `unit` field has no
+/// C member: its operand still runs, as a statement, and its code is empty.
+/// A reference field takes a lend: the operand is the place and the member its
+/// address, taken before sequencing, because a hoisted temporary would be a
+/// copy of the place (`reference_slot_operand`)
+/// (issues/fixed/2026-12-24-labelled-constructor-arguments-run-in-field-order.md).
+_constructor_field_codes :: (
+  fn(
+    expr : &AstExpr,
+    args : &ArrayList(AstExpr),
+    labels : &ArrayList(String),
+    types : &ArrayList(TypeValue),
+    indent : &String,
+    context : &mut FunctionGenerationContext,
+    ensures(r.len() == labels.len())
+  ) -> (r : ArrayList(String))
+)({
+  mut(codes) := ArrayList(String).new();
+  while(codes.len() < labels.len(), {
+    codes.push(String.new());
+  });
+  order := _constructor_written_order(expr, labels);
+  operands := _operands_in_order(args, &order);
+  (mut(at) : usize) = usize(0);
+  (mut(k) : usize) = usize(0);
+  while(k < order.len(), k = (k + usize(1)), {
+    field := order(k);
+    match(
+      args.get(field).cloned(),
+      .Some(a) => {
+        fty := match(types.get(field), .Some(t) => Rc.clone(t.*), .None => t_unit());
+        code := _call_generate_expr(&a, indent, context);
+        if(is_unit_type(&fty), {
+          if(code.len() > usize(0), {
+            context.base.emitter.emit_string_line(`${indent.*}${code};`);
+          });
+        }, {
+          (f_code, f_takes_addr) := reference_slot_operand(&a, &code, &fty, reference_operand_is_value(&a, context), context);
+          codes(field) = sequence_operand(&a, f_code, &operands, at, f_takes_addr, indent, context);
+        });
+        at = (at + usize(1));
+      },
+      .None => ()
+    );
+  });
+  codes
+});
+/// The variant the enum constructor call `expr` builds, without its leading
+/// `.`. Sources in order: the `EnumVal` shell on `ei.value` (regular enums,
+/// e.g. `Option(i32)`); the result type's `selected_variant_name` (a
+/// nullable-pointer `Option`, where the evaluator leaves `ei.value` as `None`
+/// yet `ei.ty` is the narrowed type); the callee's source text (`.Some`).
+_constructed_variant_name :: (fn(expr : &AstExpr, ei : &ExprInfo, ensures(!r.starts_with(".") || r.starts_with(".."))) -> (r : String))({
+  from_val := match(ei.value(), .Some(ev) => match(ev, Rc(.EnumVal(vr, _)) => vr.clone(), _ => String.new()), .None => String.new());
+  from_ty := match(&ei.ty(), Rc(.EnumT({ selected_variant_name })) => match(selected_variant_name, .Some(v) => v.clone(), .None => String.new()), _ => String.new());
+  from_callee := match(expr, Rc(.FnCall(_, f, _, _, _)) => ast_expr_to_string(&f.*), Rc(.Atom(_, _)) => String.new());
+  raw := if(from_val.len() > usize(0), from_val, if(from_ty.len() > usize(0), from_ty, from_callee));
+  if(raw.starts_with("."), raw.substring(usize(1), raw.len()), raw)
+});
+/// The operands of a constructor call `expr` in the order they run, or an
+/// empty list for any other call: what the frame's slots for operands held
+/// across a suspension are laid out from (`collect_operand_holds`).
+constructor_operands_as_written :: (fn(expr : &AstExpr, ei : &ExprInfo, ensures((r.len() == usize(0)) || !ast_expr_is_atom(expr))) -> (r : ArrayList(AstExpr)))({
+  args := match(&ei.runtime_arg_exprs_in_order(), .Some(ra) => ra.clone(), .None => ArrayList(AstExpr).new());
+  if(ast_expr_is_atom(expr), {
+    return(ArrayList(AstExpr).new());
+  });
+  mut(labels) := ArrayList(String).new();
+  match(
+    &ei.ty(),
+    Rc(.EnumT({ variant_field_labels : cw_vl })) => match(
+      _enum_variant_index(&ei.ty(), &_constructed_variant_name(expr, ei)),
+      .Some(cw_vi) => match(
+        cw_vl.get(cw_vi),
+        .Some(cw_ls) => {
+          labels = cw_ls.*.items.clone();
+        },
+        .None => ()
+      ),
+      .None => ()
+    ),
+    Rc(.Struct({ field_labels : cw_fl })) => {
+      labels = cw_fl.*.*.items.clone();
+    },
+    _ => ()
+  );
+  if(labels.len() != args.len(), {
+    return(ArrayList(AstExpr).new());
+  });
+  _operands_in_order(&args, &_constructor_written_order(expr, &labels))
+});
 /// Emit a RUNTIME enum construction `.Variant(args...)` whose field values are
 /// runtime (so the evaluator left an EnumVal shell with holes that
 /// generate_comptime_value can't fill — `/* skip generating value */`).
@@ -1972,11 +2219,8 @@ _cell_alloc_scope :: (fn(alloc_arg : &AstExpr, call : &AstExpr, indent : &String
 /// by index with the variant's declared fields (a unit field has no C field, so
 /// its argument is not passed — but it is still GENERATED, as a statement).
 _generate_runtime_enum_construct :: (
-  fn(enum_ty : &TypeValue, variant_raw : &String, rt_args : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> String
+  fn(expr : &AstExpr, enum_ty : &TypeValue, variant : &String, rt_args : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> String
 )({
-  // The EnumVal variant carries the leading `.` of the `.Variant` source form;
-  // strip it (variant_names are clean, and `.data.<variant>` must be valid C).
-  variant := if(variant_raw.starts_with("."), variant_raw.substring(usize(1), variant_raw.len()), variant_raw.clone());
   ptr_opt := can_optimize_as_nullable_pointer(enum_ty);
   cond(
     (ptr_opt.is_some() && (rt_args.len() == usize(0))) => String.from("NULL"),
@@ -2004,59 +2248,29 @@ _generate_runtime_enum_construct :: (
             vftys := match(variant_fields.get(vi), .Some(f) => f, .None => no_types());
             vflabels := match(variant_field_labels.get(vi), .Some(l) => l, .None => no_labels());
             n := rt_args.len();
+            mut(e_labels) := ArrayList(String).new();
+            mut(e_types) := ArrayList(TypeValue).new();
+            while(e_labels.len() < n, {
+              e_types.push(match(vftys.get(e_labels.len()), .Some(t) => t, .None => t_unit()));
+              e_labels.push(match(vflabels.get_cloned(e_labels.len()), .Some(l) => l, .None => String.new()));
+            });
+            codes := _constructor_field_codes(expr, rt_args, &e_labels, &e_types, indent, context);
             (mut(i) : usize) = usize(0);
             while(i < n, {
-              fty := match(vftys.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-              // A `unit` field is zero-sized: the C union has no member for
-              // it, so its argument is not passed. The argument expression is
-              // still GENERATED — a call that returns unit has side effects,
-              // and a `try` in it returns the error — and any code it hands
-              // back is emitted as a statement (the struct constructor's rule).
-              // It is not sequenced into a local: a unit value is never copied
-              // (`operand_hold_type`)
+              // A `unit` field has no member in the C union; its operand ran
+              // as a statement
               // (issues/fixed/2026-12-07-a-unit-typed-enum-constructor-argument-is-not-generated.md).
-              if(is_unit_type(&fty), {
-                match(
-                  rt_args.get(i).cloned(),
-                  .Some(ua) => {
-                    ucode := _call_generate_expr(&ua, indent.clone(), context);
-                    if(ucode.len() > usize(0), {
-                      mut(ustmt) := indent.clone();
-                      ustmt.push_str(ucode.as_str());
-                      ustmt.push_str(";");
-                      context.base.emitter.emit_string_line(&ustmt);
-                    });
-                  },
-                  .None => ()
-                );
-              });
-              if(!is_unit_type(&fty), {
-                // A reference payload (decision 43 step 3) takes a lend: the
-                // argument is the place, the C field its address, which a
-                // later operand cannot invalidate (no temporary: a copy of
-                // the place would be what the address named). A reference to
-                // an UNSIZED pointee (`&Dyn(T)`, decision 49) is the fat pair
-                // itself — the payload slot holds the pair, never an address
-                // (`reference_slot_operand`).
-                fcode := match(
-                  rt_args.get(i).cloned(),
-                  .Some(a) => {
-                    (f_code, f_takes_addr) := reference_slot_operand(&a, &_call_generate_expr(&a, indent.clone(), context), &fty, reference_operand_is_value(&a, context), context);
-                    sequence_operand(&a, f_code, rt_args, i, f_takes_addr, indent, context)
-                  },
-                  .None => String.from("")
-                );
+              if(!is_unit_type(&e_types(i)), {
                 if(any_field, {
                   inits.push_str(", ");
                   positional.push_str(", ");
                 });
                 any_field = true;
-                flabel := match(vflabels.get_cloned(i), .Some(l) => l, .None => String.from(""));
                 inits.push_str(".");
-                inits.push_str(sanitize_for_c_identifier(&flabel, false).as_str());
+                inits.push_str(sanitize_for_c_identifier(&e_labels(i), false).as_str());
                 inits.push_str(" = ");
-                inits.push_str(fcode.as_str());
-                positional.push_str(fcode.as_str());
+                inits.push_str(codes(i).as_str());
+                positional.push_str(codes(i).as_str());
               });
               i = (i + usize(1));
             });
@@ -2126,9 +2340,81 @@ _future_call_result_code :: (fn(ty : &TypeValue, decl : &String, callee_fid : &O
 /// reference to the Dyn (a `&Dyn` local, `dd.*` over `dd : &(&Dyn(T))`) is the
 /// fat pointer already: its `(*p)` reads `F` through the pointer `p`, and
 /// folding it would dispatch through `p`.
-_dyn_receiver_fat_code :: (fn(recv : &AstExpr, code : &String, context : &FunctionGenerationContext) -> String)(
-  if(match(context.base.get_expr_info(recv), .Some(rei) => is_dyn_type(&rei.ty()), .None => true), unsized_place_fat_code(code), code.clone())
+///
+/// The caller reads two words of `F`, so a receiver that runs a call (`l(i)`,
+/// `h.f().*`) is evaluated into a C local first (`spliced_code_once`).
+_dyn_receiver_fat_code :: (
+  fn(recv : &AstExpr, dyn_ty : &TypeValue, indent : &String, context : &mut FunctionGenerationContext, ensures(r.len() > usize(0))) -> (r : String)
+)({
+  code := _call_generate_expr(recv, indent, context);
+  fat := if(match(context.base.get_expr_info(recv), .Some(rei) => is_dyn_type(&rei.ty()), .None => true), unsized_place_fat_code(&code), code);
+  fat_c := pointer_c_type_string(dyn_ty, &mut context.base);
+  spliced_code_once(recv, &fat, &fat_c, indent, context)
+});
+/// The call reads its callee as a value (a function pointer, a closure, a
+/// `Dyn(Fn)`): its C names no function. `is_closure` is `cc_early_hit`, a
+/// closure value whose record names its function.
+_callee_is_read_as_value :: (
+  fn(callee_info : &ExprInfo, function_type : &TypeValue, is_closure : bool, context : &FunctionGenerationContext, ensures(r || !is_closure || is_function_type(function_type))) -> (r : bool)
+)({
+  is_named_extern := match(
+    function_type,
+    Rc(.Func({ meta : cv_m })) => (cv_m.*.*.extern_name.is_some() && match(&cv_m.*.*.is_extern, .Some(cv_l) => ((cv_l.* == "yo") || (cv_l.* == "c")), .None => false)),
+    _ => false
+  );
+  if(is_named_extern, {
+    return(false);
+  });
+  match(
+    callee_info.value(),
+    .Some(cv) => (
+      is_closure || match(
+        &cv,
+        Rc(.FuncVal(cv_fvd, _)) => (is_function_value_with_only_builtin_yo_inline_function_call(&cv).is_none() && context.base.get_function_entry(&cv_fvd.*.*.func_id).is_none()),
+        _ => true
+      )
+    ),
+    .None => true
+  )
+});
+/// `callee` names a function-pointer variable that can be assigned.
+_names_assignable_function :: (fn(callee : &AstExpr, context : &FunctionGenerationContext, ensures(!r || ast_expr_is_atom(callee))) -> (r : bool))(
+  match(
+    callee,
+    Rc(.Atom(_, nf_tok)) => match(
+      context.base.get_expr_info(callee),
+      .Some(nf_ei) => (is_function_type(&nf_ei.ty()) && match(scope_variables(ast_expr_id(callee), &nf_ei.env(), &nf_tok.*.*.value.*).last().cloned(), .Some(nf_v) => nf_v.*.is_reassignable(), .None => false)),
+      .None => false
+    ),
+    Rc(.FnCall(_, _, _, _, _)) => false
+  )
 );
+export(_names_assignable_function);
+/// The C of a callee that is a value a call produces (`get()(x)`,
+/// `h.fun()(x)`, `fs(next())(x)`), or a function variable an argument may
+/// assign, generated before the arguments `args`: the callee is the call's
+/// first operand. An owning temporary is read in its task slot, where its drop
+/// reads it. `.None` for any other callee, whose code reads the same after the
+/// arguments: the call borrows a closure, so no argument can write it
+/// (issues/fixed/2026-12-23-a-callee-that-is-a-call-runs-after-the-arguments.md).
+_callee_value_before_args :: (
+  fn(callee : &AstExpr, callee_info : &ExprInfo, function_type : &TypeValue, is_closure : bool, args : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext, ensures(r.is_none() || !is_closure || !ast_expr_is_atom(callee))) -> (r : Option(String))
+)({
+  if(!(_place_evaluation_runs_a_call(callee, context) || _names_assignable_function(callee, context)) || !_callee_is_read_as_value(callee_info, function_type, is_closure, context), {
+    return(.None);
+  });
+  code := _call_generate_expr(callee, indent, context);
+  match(_sm_lent_temp_slot(&code, context), .Some(slot) => return(.Some(slot)), .None => ());
+  mut(operands) := ArrayList(AstExpr).new();
+  operands.push(Rc.clone(callee.*));
+  operands.extend(args.clone());
+  held := sequence_operand(callee, code, &operands, usize(0), false, indent, context);
+  // A C local does not outlive a suspension in an argument.
+  if(context.in_async_state_machine.is_some() && _later_operand_suspends(&operands, usize(0)) && !held.contains("sm->"), {
+    return(.Some(codegen_fatal_expr(`a callee has no frame slot across the suspension in its arguments: ${ast_expr_to_string(callee)}`)));
+  });
+  .Some(held)
+});
 /// The call/method/trait-dispatch emitter.
 /// (corpus path). Returns `.None` to fall through (unhandled shape).
 ///
@@ -2180,20 +2466,10 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     Rc(.Atom(_, _)) => false
   );
   if(is_enum_type(&ei.ty()) && oc_has_runtime_args && callee_is_enum_ctor, {
-    // The variant name. Sources in order: the `EnumVal` shell on `ei.value`
-    // (regular enums, e.g. `Option(i32)`); the result type's
-    // `selected_variant_name` (nullable-pointer-optimized `Option`, where the
-    // evaluator leaves `ei.value` as `None` — confirmed by probe — yet `ei.ty` IS
-    // the narrowed EnumT);
-    // the callee source text (`.Some`) as a final fallback. All may carry a
-    // leading `.`, which _generate_runtime_enum_construct strips.
-    from_val := match(ei.value(), .Some(ev) => match(ev, Rc(.EnumVal(vr, _)) => vr.clone(), _ => String.new()), .None => String.new());
-    from_ty := match(&ei.ty(), Rc(.EnumT({ selected_variant_name })) => match(selected_variant_name, .Some(v) => v.clone(), .None => String.new()), _ => String.new());
-    from_callee := match(expr, Rc(.FnCall(_, f, _, _, _)) => ast_expr_to_string(&f.*), Rc(.Atom(_, _)) => String.new());
-    variant_raw := if(from_val.len() > usize(0), from_val, if(from_ty.len() > usize(0), from_ty, from_callee));
-    if(variant_raw.len() > usize(0), {
+    variant := _constructed_variant_name(expr, &ei);
+    if(variant.len() > usize(0), {
       rt_e := match(&ei.runtime_arg_exprs_in_order(), .Some(ra) => ra.clone(), .None => ArrayList(AstExpr).new());
-      enum_code := _generate_runtime_enum_construct(&ei.ty(), &variant_raw, &rt_e, indent.clone(), context);
+      enum_code := _generate_runtime_enum_construct(expr, &ei.ty(), &variant, &rt_e, indent, context);
       match(
         &ei.variable_name(),
         .Some(tv) => {
@@ -2219,7 +2495,16 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   // destination's address.
   if(is_dyn_clone_into_witness(ast_expr_id(&func_expr)), {
     ci_args := match(expr, Rc(.FnCall(_, _, Rc(cia), _, _)) => cia.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
-    ci_src := match(ci_args.get(usize(0)).cloned(), .Some(a) => unsized_place_fat_code(&_call_generate_expr(&a, indent.clone(), context)), .None => return(Option(String).None));
+    ci_src := match(
+      ci_args.get(usize(0)).cloned(),
+      .Some(a) => {
+        ci_code := unsized_place_fat_code(&_call_generate_expr(&a, indent.clone(), context));
+        ci_ty := match(context.base.get_expr_info(&a), .Some(ci_ei) => ci_ei.ty(), .None => return(Option(String).None));
+        ci_c := _projection_result_unsized_c_type(&ci_ty, context);
+        spliced_code_once(&a, &ci_code, &ci_c, indent, context)
+      },
+      .None => return(Option(String).None)
+    );
     ci_dst := match(ci_args.get(usize(1)).cloned(), .Some(a) => unsized_place_fat_code(&_call_generate_expr(&a, indent.clone(), context)), .None => return(Option(String).None));
     return(Option(String).Some(`(${ci_src}).vtable->__yo_clone_into((${ci_src}).data, (${ci_dst}).data)`));
   });
@@ -2296,7 +2581,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     );
     if(dm_is_dyn_clone, {
       dc_recv := match(dmethod_args.get(usize(0)).cloned(), .Some(rv) => rv, .None => make_err_expr());
-      dc_recv_code := _dyn_receiver_fat_code(&dc_recv, &_call_generate_expr(&dc_recv, indent.clone(), context), context);
+      dc_recv_code := match(&dm_recv_dyn_ty, .Some(dc_dyn) => _dyn_receiver_fat_code(&dc_recv, dc_dyn, indent, context), .None => return(Option(String).None));
       dc_c := get_type_string(&ei.ty(), &mut context.base);
       dc_call := `((${dc_c}){ .data = __yo_dyn_clone((void*)(${dc_recv_code}).data, (const void*)(${dc_recv_code}).vtable), .vtable = (${dc_recv_code}).vtable })`;
       match(
@@ -2320,7 +2605,8 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       // The receiver is generated before the arguments (`dm_runtime[0]` is
       // its slot), so it is sequenced against them.
       // Dispatch reads the receiver's fat pointer `F` (`_dyn_receiver_fat_code`).
-      recv_code := sequence_operand(&recv_expr, _dyn_receiver_fat_code(&recv_expr, &_call_generate_expr(&recv_expr, indent.clone(), context), context), &dm_runtime, usize(0), false, indent, context);
+      recv_fat := match(&dm_recv_dyn_ty, .Some(recv_dyn) => _dyn_receiver_fat_code(&recv_expr, recv_dyn, indent, context), .None => return(Option(String).None));
+      recv_code := sequence_operand(&recv_expr, recv_fat, &dm_runtime, usize(0), false, indent, context);
       method_name := sanitize_for_c_identifier(ast_expr_token(match(dmethod_args.get(usize(1)).cloned(), .Some(ma) => ma, .None => make_err_expr())).*.value.*, false);
       mut(dm_call) := String.from("(");
       dm_call.push_str(recv_code.as_str());
@@ -2392,26 +2678,8 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           return(Option(String).Some(thin_deref_code(&dm_call, &dm_place)));
         });
         // An unsized result (`-> &[T]`, `-> &Dyn(U)`) is the fat pair itself
-        // (decision 49), as on the direct-call path. Its temp holds the pair
-        // once: a Dyn dispatch on the result reads it twice (`F.vtable`,
-        // `F.data`).
-        match(
-          &ei.variable_name(),
-          .Some(ptv) => {
-            mut(pdl) := indent.clone();
-            pdl.push_str(_projection_result_unsized_c_type(&dm_place, context).as_str());
-            pdl.push_str(" ");
-            pdl.push_str(ptv.as_str());
-            pdl.push_str(" = ");
-            pdl.push_str(dm_call.as_str());
-            pdl.push_str(";");
-            context.base.emitter.emit_string_line(&pdl);
-            _store_temp_var_to_state_machine_if_needed(ptv.clone(), indent.clone(), context);
-            generate_deferred_drop_expressions(expr, indent.clone(), context, true);
-            return(Option(String).Some(ptv.clone()));
-          },
-          .None => return(Option(String).Some(dm_call))
-        );
+        // (decision 49), as on the direct-call path.
+        return(Option(String).Some(_unsized_projection_call_code(&dm_call, &dm_place, indent, context)));
       });
       if(is_unit_type(&ei.ty()), {
         mut(dml) := indent.clone();
@@ -2625,7 +2893,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
               // no C deref.
               cm_place := _projection_place_type(&cm_mft, &ei.ty());
               if(_projection_result_unsized(&cm_place), {
-                return(Option(String).Some(cm_call));
+                return(Option(String).Some(_unsized_projection_call_code(&cm_call, &cm_place, indent, context)));
               });
               return(Option(String).Some(thin_deref_code(&cm_call, &cm_place)));
             });
@@ -2979,56 +3247,30 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
               cl_out.push_str(vs_cname.as_str());
               cl_out.push_str("){ ");
               nrf := rt_fields.len();
+              mut(vs_labels) := ArrayList(String).new();
+              mut(vs_types) := ArrayList(TypeValue).new();
+              while(vs_labels.len() < nrf, {
+                vs_types.push(Rc.clone(rt_fields(vs_labels.len()).ty));
+                vs_labels.push(rt_fields(vs_labels.len()).label.clone());
+              });
+              // The evaluator decided each store (transfer_value_into at the
+              // ctor-arg site, calls/type.yo / record-type.yo): the operand is
+              // emitted as it is, once.
+              vs_codes := _constructor_field_codes(expr, &vs_args, &vs_labels, &vs_types, indent, context);
               (mut(rfi) : usize) = usize(0);
               (mut(any_init) : bool) = false;
               while(rfi < nrf, {
                 // A `unit` field has no C member (types/generation.yo): no
-                // designated initializer. Its value expression still runs.
-                rf_is_unit := match(rt_fields.get(rfi).cloned(), .Some(f) => is_unit_type(&f.ty), .None => false);
-                if(rf_is_unit, {
-                  match(
-                    vs_args.get(rfi).cloned(),
-                    .Some(a) => {
-                      u_code := _call_generate_expr(&a, indent.clone(), context);
-                      if(u_code.len() > usize(0), {
-                        mut(u_stmt) := indent.clone();
-                        u_stmt.push_str(u_code.as_str());
-                        u_stmt.push_str(";");
-                        context.base.emitter.emit_string_line(&u_stmt);
-                      });
-                    },
-                    .None => ()
-                  );
-                }, {
+                // designated initializer.
+                if(!is_unit_type(&vs_types(rfi)), {
                   if(any_init, {
                     cl_out.push_str(", ");
                   });
                   any_init = true;
-                  flabel := match(rt_fields.get(rfi).cloned(), .Some(f) => f.label.clone(), .None => String.from(""));
                   cl_out.push_str(".");
-                  cl_out.push_str(c_field_name(&wrapped, &flabel).as_str());
+                  cl_out.push_str(c_field_name(&wrapped, &vs_labels(rfi)).as_str());
                   cl_out.push_str(" = ");
-                  // RC-managed args: the EVALUATOR decided each store
-                  // (transfer_value_into at the ctor-arg site,
-                  // calls/type.yo / record-type.yo) — mirror the other ctor
-                  // paths (the ctor_list builder above) and emit/substitute it
-                  // here. The earlier inline `(__yo_incr_rc(code), code)` comma
-                  // expression evaluated `code` TWICE (a fresh `N(...)` ctor
-                  // arg allocated two objects: one leaked incr'd, one stored
-                  // un-incr'd) and over-counted moves that need no incr at all.
-                  match(
-                    vs_args.get(rfi).cloned(),
-                    .Some(a) => {
-                      // A lend's address is taken BEFORE sequencing and
-                      // passed as a pointer operand: a hoisted temporary
-                      // would be a copy of the place, and the field would
-                      // point at it (decision 43 step 3, T9).
-                      (vs_code, vs_takes_addr) := reference_slot_operand(&a, &_call_generate_expr(&a, indent.clone(), context), &match(rt_fields.get(rfi).cloned(), .Some(f) => Rc.clone(f.ty), .None => t_unit()), reference_operand_is_value(&a, context), context);
-                      vs_fv := sequence_operand(&a, vs_code, &vs_args, rfi, vs_takes_addr, indent, context);
-                      cl_out.push_str(vs_fv.as_str());
-                    },
-                    .None => ()
-                  );
+                  cl_out.push_str(vs_codes(rfi).as_str());
                 });
                 rfi = (rfi + usize(1));
               });
@@ -3151,8 +3393,13 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   param_types := match(&function_type, Rc(.Func({ param_types : pt })) => Rc.clone(pt), _ => no_types());
   // The C pointer flags: a `&mut` parameter's, plus a projection's `&T` parameters
-  // (`fn_abi_param_is_ptr`).
-  abi_is_ptr := fn_abi_param_is_ptr(&function_type);
+  // (`fn_abi_param_is_ptr`). A call through a value reads them, and the slots its
+  // arguments are lent at, from the signature its callee was emitted with.
+  is_named_call := (match(func_ei.value(), .Some(nc_fv) => is_func_val(&nc_fv), .None => false) && !cc_early_hit);
+  emitted_type := if(is_named_call, Rc.clone(function_type), _emitted_callee_type(&func_expr, &function_type, context));
+  arg_slots := fn_param_slots(&emitted_type);
+  abi_is_ptr := fn_abi_param_is_ptr(&emitted_type);
+  callee_first := _callee_value_before_args(&func_expr, &func_ei, &function_type, cc_early_hit, &runtime_args, indent, context);
   // Materialize args, then auto-`&` ref params.
   mut(args) := ArrayList(String).new();
   na := runtime_args.len();
@@ -3164,18 +3411,18 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     // pass the dead byte rather than leaving `f(xs, )`. With NO matching
     // parameter slot — a reconstructed argument list — leave the slot empty,
     // which is today's behaviour.
-    has_slot := match(param_types.get(ai), .Some(_) => true, .None => false);
+    has_slot := match(arg_slots.get(ai), .Some(_) => true, .None => false);
     match(
       runtime_args.get(ai).cloned(),
       .Some(arg) => {
-        mc := lent_operand(&arg, sequence_operand(&arg, _materialize_arg(&arg, pref, expr, indent.clone(), context), &runtime_args, ai, pref, indent, context), &param_types.get(ai), pref, indent, context);
+        mc := lent_operand(&arg, sequence_operand(&arg, _materialize_arg(&arg, pref, expr, indent.clone(), context), &runtime_args, ai, pref, indent, context), &arg_slots.get(ai), pref, indent, context);
         args.push(if((mc.len() == usize(0)) && has_slot, String.from("0"), mc));
       },
       .None => ()
     );
     ai = (ai + usize(1));
   });
-  mut(args2) := _apply_ref_amp(&args, &abi_is_ptr, &param_types, &runtime_args, indent.clone(), context);
+  mut(args2) := _apply_ref_amp(&args, &abi_is_ptr, &arg_slots, &runtime_args, indent.clone(), context);
   mut(args_list) := _join_args(&args2);
   // extern "yo". (Run as a statement, not a binding: the match yields unit and
   // exists only for its side-effects + early `return`s. Binding a unit-valued
@@ -3304,7 +3551,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             proj_call := `${c_func_name}(${casted})`;
             // Decision 49: an unsized projection result is the fat pair.
             if(_projection_result_unsized(&result_type), {
-              return(Option(String).Some(proj_call));
+              return(Option(String).Some(_unsized_projection_call_code(&proj_call, &result_type, indent, context)));
             });
             return(Option(String).Some(thin_deref_code(&proj_call, &result_type)));
           });
@@ -3351,33 +3598,33 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 .Some(ot_ovr0) => {
                   c_type = ot_ovr0;
                 },
-                .None => match(
-                  _async_override_return_type(
-                    &function_type,
-                    match(fv, Rc(.FuncVal(__ofnb, _)) => Option(AstExpr).Some(Rc.clone(__ofnb.*.body)), _ => Option(AstExpr).None),
-                    &mut context.base
-                  ),
-                  .Some(ot_ovr) => {
-                    c_type = ot_ovr;
-                  },
-                  // A result the site holds as an UNRESOLVED SomeT spells the
-                  // erasure `void*`, while the callee's prototype returns the
-                  // opaque `Impl(...)`'s hidden type by value: a function's
-                  // call of ITSELF, typed while its own body (the thing that
-                  // resolves the `Impl`) is evaluated
-                  // (issues/fixed/2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c.md).
-                  // The callee's emitted spelling is the C truth
-                  // (`emitted_return_type_string`).
-                  .None => if(is_some_type(&result_type) && is_some_type(&resolution_chain_end(&result_type)), {
-                    match(
-                      emitted_return_type_string(&fid, &mut context.base),
-                      .Some(ot_emitted) => if(!ot_emitted.is_empty(), {
-                        c_type = ot_emitted;
-                      }),
-                      .None => ()
-                    );
-                  })
-                )
+                .None => {
+                  ot_body := match(fv, Rc(.FuncVal(__ofnb, _)) => Option(AstExpr).Some(Rc.clone(__ofnb.*.body)), _ => Option(AstExpr).None);
+                  match(
+                    _async_override_return_type(&function_type, &ot_body, &mut context.base),
+                    .Some(ot_ovr) => {
+                      check_opaque_result_record(&fid, &function_type, &ot_body, &Option(String).Some(ot_ovr.clone()), &mut context.base);
+                      c_type = ot_ovr;
+                    },
+                    // A result the site holds as an UNRESOLVED SomeT spells the
+                    // erasure `void*`, while the callee's prototype returns the
+                    // opaque `Impl(...)`'s hidden type by value: a function's
+                    // call of ITSELF, typed while its own body (the thing that
+                    // resolves the `Impl`) is evaluated
+                    // (issues/fixed/2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c.md).
+                    // The callee's emitted spelling is the C truth
+                    // (`emitted_return_type_string`).
+                    .None => if(is_some_type(&result_type) && is_some_type(&resolution_chain_end(&result_type)), {
+                      match(
+                        emitted_return_type_string(&fid, &mut context.base),
+                        .Some(ot_emitted) => if(!ot_emitted.is_empty(), {
+                          c_type = ot_emitted;
+                        }),
+                        .None => ()
+                      );
+                    })
+                  );
+                }
               );
               already := match(&context.declared_temp_vars, .Some(s) => s.contains(tv.clone()), .None => false);
               if(!already, {
@@ -3435,17 +3682,12 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   // Function-pointer (callback) call: cast func code to the fn-ptr type.
   // (Evidence-param fn-ptr calls are Phase 5 — gated.)
-  (func_code : String) = _call_generate_expr(&func_expr, indent.clone(), context);
+  (func_code : String) = match(callee_first, .Some(cf) => cf, .None => _call_generate_expr(&func_expr, indent.clone(), context));
   // Piece C — closure call: if the callee value's concrete type is a registered
   // Impl(Fn) capture struct, call its impl fn with `&(capture)` as the
   // closure_context (static dispatch), via the impl_closure_call_map lookup.
   // MISS → the function-pointer cast fallback below.
-  cc_id := match(
-    context.base.get_expr_info(&func_expr),
-    .Some(cei) => match(resolve_some_type_to_concrete(&cei.ty()), Rc(.Struct({ id : i })) => i.clone(), Rc(.SomeT({ id : i })) => i.clone(), _ => String.from("")),
-    .None => String.from("")
-  );
-  cc_mapped := if(cc_id.len() > usize(0), context.base.impl_closure_call_map.get(&cc_id).cloned(), Option(ImplClosureCallInfo).None);
+  cc_mapped := _static_closure_callee(&func_expr, context);
   // The C return-type spelling the CALLEE's prototype was emitted with. A cc_
   // hit is a STATIC dispatch to a known closure impl fn, so the callee's own
   // signature is the ground truth for whether this call has a value — and the
@@ -3508,7 +3750,22 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       );
       (mut(arm_out) : String) = String.new();
       if(dyn_fn_callee, {
-        func_code = match(dyn_fn_box, .Some(fbt) => unsized_place_fat_code(&box_payload_place_code(&fbt, &func_code, &mut context.base)), .None => unsized_place_fat_code(&func_code));
+        // The call reads two words of the callee's fat pair (a boxed one's
+        // place reads its handle's), so a callee that runs a call is
+        // evaluated into a C local.
+        match(
+          dyn_fn_box,
+          .Some(fbt) => {
+            box_c := get_type_string(&fbt, &mut context.base);
+            box_code := spliced_code_once(&func_expr, &func_code, &box_c, indent, context);
+            func_code = unsized_place_fat_code(&box_payload_place_code(&fbt, &box_code, &mut context.base));
+          },
+          .None => {
+            callee_ty := match(context.base.get_expr_info(&func_expr), .Some(cei_d) => Rc.clone(cei_d.ty()), .None => return(Option(String).None));
+            callee_c := _projection_result_unsized_c_type(&callee_ty, context);
+            func_code = spliced_code_once(&func_expr, &unsized_place_fat_code(&func_code), &callee_c, indent, context);
+          }
+        );
         mut(o2) := String.from("(");
         o2.push_str(func_code.as_str());
         o2.push_str(").vtable->call((");
@@ -3651,7 +3908,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     // `&mut Dyn(T)`) returns the fat pair itself — there is no C deref of a
     // struct; the callee's result is the place.
     if(_projection_result_unsized(&result_type), {
-      return(Option(String).Some(out));
+      return(Option(String).Some(_unsized_projection_call_code(&out, &result_type, indent, context)));
     });
     return(Option(String).Some(thin_deref_code(&out, &result_type)));
   });
@@ -3732,4 +3989,5 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   Option(String).Some(out)
 });
+export(constructor_operands_as_written);
 export(_cell_alloc_scope, _lent_constant_address, _is_addressable_c_expr, _apply_ref_amp, lent_operand, _projection_place_type, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, place_addr_code, reference_slot_operand, literal_element_operand, operand_hold_type, operand_hold_field);

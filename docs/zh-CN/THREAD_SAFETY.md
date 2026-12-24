@@ -1,10 +1,10 @@
 # 线程安全
 
-Yo 默认为安全代码（非 pragma 代码）提供**无数据竞争**保证。所有跨线程的可变共享操作都通过 `std/sync/` 中经过审计的同步原语进行。在无同步的情况下跨线程共享状态是编译错误。
+Yo 默认为 `unsafe(...)` 之外的代码提供**无数据竞争**保证。所有跨线程的可变共享操作都通过 `std/sync/` 中经过审计的同步原语进行。在无同步的情况下跨线程共享状态是编译错误。
 
 ## 保证
 
-> 对于任何不使用 `pragma(Pragma.AllowUnsafe)` 编译且仅使用 `std/` 中原语的程序，所有跨线程的可变共享访问都由同步原语中介。该程序在 C11 内存模型下是无数据竞争的。
+> 对于任何不写 `unsafe(...)` 且仅使用 `std/` 中原语的程序，所有跨线程的可变共享访问都由同步原语中介。该程序在 C11 内存模型下是无数据竞争的。
 
 线程体中的 panic 会结束整个进程：其他线程不会继续运行，`join` 也永远不会返回 panic，因此没有线程会读到 panic 线程写了一半的数据。
 
@@ -46,9 +46,39 @@ Raw :: struct(p : ?*u8);
 
 `String`、`ArrayList(T)`、`HashMap(K, V)`、`HashSet(T)`、`Deque(T)` 和 `BTreeMap(K, V)` 唯一地拥有自己的缓冲区：它们是值，移动一个值就是交出它唯一的所有者。`String` 是 `Send` 与 `Sync` 的；集合的元素是 `Send`（`Sync`）时，集合也是。`String` 或 `ArrayList(String)` 可以移入 `Thread(...).spawn` 的闭包体、经由 `join()` 取回，也可以通过 `Channel(String)` 传递；移动之后在发送方再使用它是 E0901。`Rc` 对象图只属于它所在的线程（Rust 的规则）；`Rc.try_unwrap` 从唯一持有的 `Rc` 中取出值，该值是 `Send` 时就可以移动。
 
-### 手动 Send 与 Sync 实现需要 Pragma
+### 手动的 Send 与 Sync 声明写在 `unsafe(...)` 里
 
-编写 `impl(MyType, Send())` 或 `impl(MyType, Sync())` 需要 `pragma(Pragma.AllowUnsafe)` 和解释该类型为何可以安全地跨线程移动或共享的 `// SAFETY:` 注释。持有裸指针的类型就是这样选择加入的（std 的 `Channel`、`Waker`），这也让每个这样的声明都可审计。该规则覆盖所有 impl 形式：泛型 impl（`impl(generic(T : Type), Holder(T), Send())`）以及通过 trait 的另一个名字写出的 impl（`S :: Send; impl(MyType, S())`）同样需要该 pragma。
+手写的声明是编译器无法检查的，因此写作 `unsafe(impl(MyType, Send()))` 或 `unsafe(impl(MyType, Sync()))`，并附上解释该类型为何可以安全地跨线程移动或共享的 `// SAFETY:` 注释。持有裸指针的类型就是这样选择加入的（std 的 `Channel`、`Waker`），这也让每个这样的声明都可审计。该规则覆盖所有 impl 形式：泛型 impl（`unsafe(impl(generic(T : Type), Holder(T), Send()))`）以及通过 trait 的另一个名字写出的 impl（`S :: Send; unsafe(impl(MyType, S()))`）都是如此。
+
+`Send` 声明也涵盖值的终结：**值可以移动到另一个线程并在那里被释放，因此它的 `drop` 只能触及从任何线程访问都安全的状态。** 只要编译器读得到 `drop`，不论类型声明了什么它都会检查。泛型的 `drop` 它读不到，所以一个 `Drop` impl 由你自己编写且为泛型的值，只有在其类型带有该声明时才能在另一个线程上被释放：
+
+```yo
+{ Thread } :: import("std/thread");
+{ AtomicI32, MemoryOrder } :: import("std/sync/atomic");
+{ assert } :: import("std/assert");
+g_open := AtomicI32.new(i32(0));
+Slot :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(
+  generic(T : Type),
+  Slot(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _before := g_open.fetch_sub(i32(1), MemoryOrder.AcqRel);
+    })
+  )
+);
+// SAFETY: `drop` 只触及一个原子计数器。
+unsafe(impl(generic(T : Type), where(T <: Send), Slot(T), Send()));
+main :: (fn() -> unit)({
+  _before := g_open.fetch_add(i32(1), MemoryOrder.AcqRel);
+  s := Slot(i32)(value : i32(7));
+  t := Thread(i32).spawn({ s }(io : Io) => s.value);
+  assert(t.join() == i32(7), "the thread read the value and dropped the slot");
+});
+export(main);
+```
+
+没有这条声明，`spawn` 就是 E0602。
 
 ## 原子对象 vs 普通单元
 
@@ -103,7 +133,7 @@ bump_by_ten(&mut c.*); // 错误：不能传递以原子对象 'c' 为根的 &mu
 | 共享多读/单写数据 | `Arc(RwLock(T))` → `arc.*.with_read` / `arc.*.with_write` |
 | 共享不可变配置    | `Arc(T)`（构造后只读）                                    |
 
-Pragma 代码（带有 `pragma(Pragma.AllowUnsafe)` 的文件）绕过此规则——这就是 `std/sync/` 原语在获取锁后修改其内部状态的方式。
+写在 `unsafe(...)` 里的写入不受此规则约束——这就是 `std/sync/` 原语在获取锁后修改其内部状态的方式。
 
 ## 原子包装器和 MemoryOrder
 
@@ -307,7 +337,7 @@ impl(MyHandle, !Sync()); // 也不是 Sync
 - **`JoinHandle(T)`** — 异步任务句柄位于派生者的事件循环线程上
 - **`Io`** — 异步运行时是每线程一个
 
-两者都声明了 `!(Send())` 和 `!(Sync())`。负向实现**不**需要 `pragma(Pragma.AllowUnsafe)` —— 它们是限制性的（去掉一项能力），绝不是放宽性的。任何人都可以自由地声明 `impl(MyType, !(Send()))`。
+两者都声明了 `!(Send())` 和 `!(Sync())`。负向实现**不**需要 `unsafe(...)` —— 它们是限制性的（去掉一项能力），绝不是放宽性的。任何人都可以自由地声明 `impl(MyType, !(Send()))`。
 
 ## 字段可见性 — `_` 前缀约定
 
@@ -330,16 +360,16 @@ Mutex :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
 
 | 层次                         | 信任内容                       | 强制执行                            |
 | ---------------------------- | ------------------------------ | ----------------------------------- |
-| **用户代码**（无 pragma）    | 无                             | 所有跨线程共享通过 `std/sync/` 原语；手动 Send 与 Sync 实现被拒绝；原子对象写入被拒绝（字段与索引赋值、`&mut` 参数、`&mut self` 接收者）；跨线程的函数值按其捕获与其代码触及的东西判断，裸 `fn` 字段或载荷不是 Send |
-| **`std/` 函数体**（有 pragma） | 它们自己的模块级全局变量已同步（`std/log` 在互斥锁下，html 表在锁下）；`Drop` impl 只释放存储并 drop 元素 | 检查仍跟随标准库函数体发出的每个调用，所以标准库在线程上调用的用户 trait impl 或闭包像用户代码一样被检查，标准库容器 drop 的元素通过其类型参数被检查 |
-| **`std/sync/`**（有 pragma） | 原语正确实现合约               | 手动 Send 与 Sync 需要 `// SAFETY:` 注释；每个 `std/sync` 类型（私有 `Box` 中的操作系统原语、C11 原子量或裸指针）以此选择加入；安全文件中的原子对象必须拥有 `Sync` 字段 |
+| **用户代码**（不写 `unsafe(...)`） | 无                             | 所有跨线程共享通过 `std/sync/` 原语；手动 Send 与 Sync 实现被拒绝；原子对象写入被拒绝（字段与索引赋值、`&mut` 参数、`&mut self` 接收者）；跨线程的函数值按其捕获与其代码触及的东西判断，裸 `fn` 字段或载荷不是 Send |
+| **`std/` 函数体** | 它们自己的模块级全局变量已同步（`std/log` 在互斥锁下，html 表在锁下）；`Drop` impl 只释放存储并 drop 元素 | 检查仍跟随标准库函数体发出的每个调用，所以标准库在线程上调用的用户 trait impl 或闭包像用户代码一样被检查，标准库容器 drop 的元素通过其类型参数被检查 |
+| **`std/sync/`** | 原语正确实现合约               | 手动 Send 与 Sync 需要 `// SAFETY:` 注释；每个 `std/sync` 类型（私有 `Box` 中的操作系统原语、C11 原子量或裸指针）以此选择加入；其他原子对象必须拥有 `Sync` 字段 |
 | **代码生成运行时**           | 原子 RC 操作使用正确的内存顺序 | 递增使用 C11 `atomic_fetch_add_explicit(..., relaxed)`，递减使用 `atomic_fetch_sub_explicit(..., acq_rel)`。 |
 | **`extern("c", ...)`**       | C 函数可重入安全               | 不在范围内 —— 与内存安全检查相同的审计边界。 |
 
 ## 未覆盖的内容
 
 - **死锁预防**：与 Rust 相同，锁的顺序由使用者负责。
-- **`AtomicPtr(T)`**：没有泛型原子指针。安全代码不能构造或解引用裸指针，所以也用不上它。
+- **`AtomicPtr(T)`**：没有泛型原子指针。对它所持指针的每次使用都要写在 `unsafe(...)` 里。
 - **TSan 覆盖线程语料，而不是所有程序**：Linux/Clang 的 CI 作业（必需的状态检查）在 `--sanitize thread` 下运行 `tests/sync`，并通过 `scripts/tsan-thread-corpus.sh` 运行线程语料：`tests/thread.test.yo`、`thread_pool`、`arc`、`send_sync`、`cross_thread_wake`、`spawn_blocking`、`parallelism_soundness`、`encoding/html`。每个文件至少要派生一个线程（一个线程都不派生的文件报告为 HOLLOW）。一个双向棘轮（`scripts/bootstrap/tsan-known-failing.tsv`）在未列出的文件报告竞争、或已列出的文件不再报告竞争时让作业失败。编译期规则由 `tests/thread-safety.test.yo` 和 `tests/parallelism-soundness.test.yo` 固定，后者为每条规则各带一个拒绝用例和一个过度拒绝的金丝雀用例。
 
 ## 已知缺口

@@ -1,0 +1,32 @@
+// expect: accept
+// Another field has the `Drop`, not a value on the way to the reborrowed one: the destructor cannot reach `h.m.v`.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+D :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(ArrayList(i32), p)));
+impl(
+  generic(q : Origin),
+  D(q),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.r.push(i32(9));
+    })
+  )
+);
+B :: struct(v : ArrayList(i32));
+H :: (fn(comptime(p) : Origin, comptime(o) : Origin) -> comptime(Type))(struct(m : &mut(B, p), other : D(o)));
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &mut(ArrayList(i32), p)));
+into :: (fn(generic(q : Origin, o : Origin), h : H(q, o)) -> W(q))(W(q)(m : &mut h.m.v));
+main :: (fn() -> unit)({
+  mut(xs) := B(v : one());
+  mut(ys) := one();
+  s := into(H(xs, ys)(m : &mut xs, other : D(ys)(r : &mut ys)));
+  s.m.push(i32(2));
+  println(&s.m.len());
+});
+export(main);

@@ -28,7 +28,7 @@
 { AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../expr.yo");
 { display_module_path } :: import("../utils.yo");
 { TypeValue } :: import("../types/definitions.yo");
-{ type_has_no_open_some } :: import("../types/utils.yo");
+{ get_all_some_types, resolution_chain_end } :: import("../types/utils.yo");
 // ---------------------------------------------------------------------------
 // Ids
 // ---------------------------------------------------------------------------
@@ -70,7 +70,14 @@ NO_STMT :: u32(4294967295);
 /// specialization and the impl's generic bindings as text (empty for a body
 /// that is no instance), kept apart from the node because a node id is per
 /// process.
-BodyKey :: struct(root : ExprId, at : Token, instance : String);
+///
+/// `function` is the function id of this body as a caller's `FnRef.instance`
+/// names it: the specialization's in an instance of a generic function, the
+/// function value's own otherwise, none for a body no call reaches by an id
+/// (a module's initializer, a test). It is how a reader of two bodies finds
+/// a callee's. Like the node it is one process's, so the dump and a content
+/// hash leave it out.
+BodyKey :: struct(root : ExprId, at : Token, instance : String, (function : Option(String)) ?= .None);
 derive(BodyKey, Clone);
 /// `tok` as `<module>:<row>:<column>`, rows and columns from 1, the module
 /// as diagnostics spell it (`display_module_path`: relative to the working
@@ -178,12 +185,16 @@ derive(TargetList, Copy, Clone, Eq(TargetList));
 PlaceList :: struct(first : u32, count : u32);
 derive(PlaceList, Copy, Clone, Eq(PlaceList));
 /// What a constant is. `Value` is a compile-time value of the node (a
-/// literal, a folded expression, a `::` constant). `SizeOf`, `AlignOf` and
-/// `TypeId` are `size_of(T)`, `align_of(T)` and `type_id(T)` of the type
-/// `of`: an emitter spells them from the type (`sizeof(opaque_t)`, the
-/// address of the type's id), since the evaluator does not always know
-/// their value.
-ConstKind :: enum(Value, SizeOf(of : TypeValue), AlignOf(of : TypeValue), TypeId(of : TypeValue));
+/// literal, a folded expression, a `::` constant). `Made` is a constant the
+/// lowering made, which no node of the program has (the `0` and `-1` of a
+/// guard, a shift's width, a check's message): its value is the constant's
+/// `text` read in its type, an integer in decimal or a string's bytes as
+/// they are, and its `node` is only the node it was made for, which an
+/// emitter never evaluates. `SizeOf`, `AlignOf` and `TypeId` are
+/// `size_of(T)`, `align_of(T)` and `type_id(T)` of the type `of`: an emitter
+/// spells them from the type (`sizeof(opaque_t)`, the address of the type's
+/// id), since the evaluator does not always know their value.
+ConstKind :: enum(Value, Made, SizeOf(of : TypeValue), AlignOf(of : TypeValue), TypeId(of : TypeValue));
 derive(ConstKind, Clone);
 /// A constant: what it is, the node it came from, its type and the text the
 /// dump prints after the type (`const i32 0` has the text `0`). The builder
@@ -213,7 +224,8 @@ derive(TypeArg, Clone);
 /// of a definition is compile-time is only in the evaluator's side table.
 /// So operand `i` of a call meets parameter `i` of `sig` and of `def_sig`,
 /// and rule V4 refuses a `FnRef` whose two signatures differ in their
-/// number of parameters.
+/// number of parameters, or whose `sig` has a slot that is not `def_sig`'s
+/// under `type_args`.
 ///
 /// The declared origin parameters of `def_sig` are its
 /// `FuncMeta.origin_labels`, and each reference slot's origin names them.
@@ -252,10 +264,21 @@ derive(ClosureTrait, Copy, Clone, Eq(ClosureTrait));
 /// `RcDecr`, their atomic twins, `RcForgetPayload`), the allocation of a
 /// cell from its payload and its allocator (`CellNew`, `AtomicCellNew`), a
 /// generator's and a coroutine's steps (`GenNext`, `GenDrop`,
-/// `CoroResume`), `Panic` (the message and the location; a `diverge`
-/// follows it), and the C library calls the builtins make (`MsSleep`, `Errno`,
-/// `GetRandom`, `Arc4RandomBuf`, `BcryptGenRandom`, `GetEntropy`,
-/// `VaStart`).
+/// `CoroResume`), the start of a future (`FutureStart`), `Panic` (the
+/// message and the location; a `diverge` follows it), and the C library
+/// calls the builtins make (`MsSleep`, `Errno`, `GetRandom`,
+/// `Arc4RandomBuf`, `BcryptGenRandom`, `GetEntropy`, `VaStart`).
+///
+/// `FutureStart` makes the cell of an `io.async` instance's future: its
+/// operands are the future's value, moved, and the allocator when the start
+/// is placed (`alloc : a`), and its `sig` goes from the value's type to the
+/// type that holds the cell. `BoxFuture.new(f)` is this call, with the
+/// result `BoxFuture(T)`; `io.spawn(f)` of a value is this call into a
+/// temporary of type `BoxFuture(T)`, which the spawn then takes. A store or
+/// a `return` that puts a value where a cell is held is this call into a
+/// temporary and then an ordinary `use(move t)`: no store starts a future
+/// by itself. Only `suspend(await)` takes a value that is not started, and
+/// starts it as part of the await.
 RuntimeFn :: enum(
   RcIncr,
   RcDecr,
@@ -267,6 +290,7 @@ RuntimeFn :: enum(
   GenNext,
   GenDrop,
   CoroResume,
+  FutureStart,
   Panic,
   MsSleep,
   Errno,
@@ -371,7 +395,11 @@ derive(PrimOp, Copy, Clone, Eq(PrimOp));
 /// `DynDowncast` a `Dyn` pointer or owning handle into the same over its
 /// payload type, legal after the type-id test (`DynTypeId`); each keeps the
 /// pointer kind. `Transparent` reinterprets between a newtype or a
-/// refinement and what it wraps.
+/// refinement and what it wraps. `Foreign` is C's conversion between a
+/// scalar and an extern C type, or between two of those (`u32(getpid())`
+/// over `pid_t : Type`): the C compiler converts the value, and the body
+/// does not know the extern type's width or class, so it is none of the
+/// numeric kinds and not the same bytes.
 CastKind :: enum(
   IntToInt,
   IntToFloat,
@@ -386,7 +414,8 @@ CastKind :: enum(
   DynErase,
   DynUpcast,
   DynDowncast,
-  Transparent
+  Transparent,
+  Foreign
 );
 derive(CastKind, Copy, Clone, Eq(CastKind));
 /// What an `assign` computes (LOWERED_IR §5.3).
@@ -426,15 +455,23 @@ derive(DropWhy, Copy, Clone, Eq(DropWhy));
 /// Its operand is a `bool`; false ends the process.
 CheckKind :: enum(Requires, Ensures, Invariant, Assert, Bounds, Overflow, DivZero, Shift, Narrow);
 derive(CheckKind, Copy, Clone, Eq(CheckKind));
+/// The value a `bounds` or a `shift` check tested and the limit it tested
+/// it against, two integers of one type: an index and the length, a shift
+/// count and the width.
+CheckShown :: struct(found : Operand, limit : Operand);
+derive(CheckShown, Copy, Clone, Eq(CheckShown));
 /// What a `check` does when its operand is false: it panics, and this is
 /// what the panic says. `clause` is the clause's or the guarded node's id.
 /// `message` is a string constant, the panic's message. `location` is the
 /// site the panic reports when that is not the check's own token: a
 /// `requires` is the caller's to keep, so its panic reports the call's site,
 /// which the function receives in a parameter (the operand is a read of
-/// it). The operand is read only on the failing path, and it counts as a
-/// read of its place all the same (`stmt_accesses`).
-CheckFail :: struct(clause : ExprId, message : ConstId, location : Option(Operand));
+/// it). `shown` is what a `bounds` or a `shift` check prints after its
+/// message, `<message>: <found> not in [0, <limit>)`; no other kind has it.
+/// The operands of `location` and `shown` are read only on the failing
+/// path, and they count as reads of their places all the same
+/// (`stmt_accesses`).
+CheckFail :: struct(clause : ExprId, message : ConstId, location : Option(Operand), shown : Option(CheckShown));
 derive(CheckFail, Copy, Clone, Eq(CheckFail));
 /// Where a body gives control back and is entered again.
 SuspendKind :: enum(Await, Yield);
@@ -538,10 +575,17 @@ derive(PositionRow, Copy, Clone, Eq(PositionRow));
 /// A body's signature: the parameter locals in order, the result local, the
 /// capture record's local when the body is a literal's, the named origins
 /// and what is known between them.
+///
+/// `captures_owned`: the body owns its capture record. A literal's body is
+/// lent the record of the closure it is called on, so it neither ends the
+/// record nor is asked to (rule V8), and the closure's owner drops it. Only
+/// a body that is called once and takes the record with it owns it: an
+/// `FnOnce` literal's. It ends what it captured, like a parameter.
 Signature :: struct(
   params : ArrayList(LocalId),
   result : LocalId,
   captures : Option(LocalId),
+  captures_owned : bool,
   origins : ArrayList(NamedOrigin),
   known : ArrayList(Known)
 );
@@ -555,7 +599,11 @@ derive(Rejection, Clone);
 // ---------------------------------------------------------------------------
 /// One lowered body (LOWERED_IR §5.1). `provenance` is parallel to `stmts`.
 /// `closed`: no local's type names an open type variable. `complete`: no
-/// `opaque` rvalue is left.
+/// `opaque` rvalue is left. `future_instances` holds the ids of the type
+/// variables that are the future of an `io.async` instance themselves: such
+/// a variable is a closed type though no resolution stands behind it, and
+/// only the evaluator's await graph knows which they are, so the builder
+/// names them (`BodyBuilder.name_future_instance`).
 Body :: struct(
   key : BodyKey,
   name : String,
@@ -579,7 +627,8 @@ Body :: struct(
   type_args : ArrayList(TypeArg),
   statics : ArrayList(Static),
   members : ArrayList(DynMember),
-  rejections : ArrayList(Rejection)
+  rejections : ArrayList(Rejection),
+  future_instances : ArrayList(String)
 );
 derive(Body, Clone);
 /// What a local is to its body, whatever its kind has become: `Frame` keeps
@@ -764,6 +813,14 @@ stmt_accesses :: (
     .Check(_, operand, fail) => {
       _push_operand_access(body, operand.*, out);
       match(fail.location, .Some(site) => _push_operand_access(body, site, out), .None => ());
+      match(
+        fail.shown,
+        .Some(shown) => {
+          _push_operand_access(body, shown.found, out);
+          _push_operand_access(body, shown.limit, out);
+        },
+        .None => ()
+      );
     },
     .Suspend(_, _, value, dest) => {
       match(value, .Some(operand) => _push_operand_access(body, operand.*, out), .None => ());
@@ -881,6 +938,7 @@ impl(
           params : ArrayList(LocalId).new(),
           result : u32(0),
           captures : .None,
+          captures_owned : false,
           origins : ArrayList(NamedOrigin).new(),
           known : ArrayList(Known).new()
         ),
@@ -899,7 +957,8 @@ impl(
         type_args : ArrayList(TypeArg).new(),
         statics : ArrayList(Static).new(),
         members : ArrayList(DynMember).new(),
-        rejections : ArrayList(Rejection).new()
+        rejections : ArrayList(Rejection).new(),
+        future_instances : ArrayList(String).new()
       ),
       open : ArrayList(RegionId).new(),
       interned : HashMap(String, PlaceId).new(),
@@ -941,7 +1000,7 @@ impl(
       ty : &TypeValue,
       name : Option(String),
       decl : &Token,
-      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame), self.open.len() > usize(0)),
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (self.open.len() > usize(0))),
       ensures((usize(l) == old(self.body.locals.len())) && (self.body.locals.len() == (usize(l) + usize(1))))
     ) -> (l : LocalId)
   )({
@@ -976,6 +1035,11 @@ impl(
       .Frame => ()
     );
     l
+  }),
+  /// The body owns its capture record (`Signature.captures_owned`): it is an
+  /// `FnOnce` literal's.
+  own_captures : (fn(self : &mut Self, requires(self.body.signature.captures.is_some()), ensures(self.body.signature.captures_owned)) -> unit)({
+    self.body.signature.captures_owned = true;
   }),
   /// The place of the whole local `l`.
   place_of : (
@@ -1071,6 +1135,12 @@ impl(
     self.body.consts.push(Const(kind : ConstKind.Value, node : node, ty : Rc.clone(ty), text : text));
     u32(self.body.consts.len() - usize(1))
   }),
+  /// Add a constant the lowering made (`ConstKind.Made`): `text` is its
+  /// value, read in `ty`, and `node` the node it was made for.
+  add_made_const : (fn(self : &mut Self, node : ExprId, ty : &TypeValue, text : String, ensures(usize(id) == old(self.body.consts.len()))) -> (id : ConstId))({
+    self.body.consts.push(Const(kind : ConstKind.Made, node : node, ty : Rc.clone(ty), text : text));
+    u32(self.body.consts.len() - usize(1))
+  }),
   /// Add a constant of a kind with a meaning (`ConstKind`): `size_of(T)`,
   /// `align_of(T)`, `type_id(T)`.
   add_const_of : (
@@ -1133,7 +1203,7 @@ impl(
       self : &mut Self,
       sub : OriginId,
       sup : OriginId,
-      requires(usize(sub) < self.body.signature.origins.len(), usize(sup) < self.body.signature.origins.len()),
+      requires((usize(sub) < self.body.signature.origins.len()) && (usize(sup) < self.body.signature.origins.len())),
       ensures(self.body.signature.known.len() == (old(self.body.signature.known.len()) + usize(1)))
     ) -> unit
   )({
@@ -1147,7 +1217,7 @@ impl(
       local : LocalId,
       position : u32,
       origin : OriginId,
-      requires(usize(local) < self.body.locals.len(), usize(origin) < self.body.signature.origins.len()),
+      requires((usize(local) < self.body.locals.len()) && (usize(origin) < self.body.signature.origins.len())),
       ensures(self.body.positions.len() == (old(self.body.positions.len()) + usize(1)))
     ) -> unit
   )({
@@ -1178,7 +1248,7 @@ impl(
     fn(
       self : &mut Self,
       kind : RegionKind,
-      requires(kind != RegionKind.Body, self.open.len() > usize(0)),
+      requires((kind != RegionKind.Body) && (self.open.len() > usize(0))),
       ensures((usize(r) == old(self.body.regions.len())) && (self.open.len() == (old(self.open.len()) + usize(1))))
     ) -> (r : RegionId)
   )({
@@ -1215,7 +1285,7 @@ impl(
     fn(
       self : &mut Self,
       label : Label,
-      requires(usize(label) < self.labels.len(), self.labels(usize(label)) == NO_STMT),
+      requires((usize(label) < self.labels.len()) && (self.labels(usize(label)) == NO_STMT)),
       ensures(usize(self.labels(usize(label))) == self.body.stmts.len())
     ) -> unit
   )({
@@ -1268,6 +1338,16 @@ impl(
       true => NO_STMT
     )
   ),
+  /// Name the type variable `id` as the future of an `io.async` instance
+  /// itself (`Body.future_instances`). Before `finish`, which reads the
+  /// names for `closed`.
+  name_future_instance : (
+    fn(self : &mut Self, id : String, ensures((self.body.future_instances.len() >= old(self.body.future_instances.len())) && (self.body.future_instances.len() > usize(0)))) -> unit
+  )({
+    if(!self.body.future_instances.contains(&id), {
+      self.body.future_instances.push(id);
+    });
+  }),
   /// Finish the body: close every region still open, replace each label by
   /// its statement, compute `closed` and `complete`, set phase `Built`.
   finish : (
@@ -1334,11 +1414,53 @@ impl(
     match(b, { body : done, open : _, interned : _, labels : _ } => done)
   })
 );
-/// No local's type names an open type variable: what `Body.closed` says.
+/// `ty` names no open type variable. An opaque slot (`Impl(...)`) is read
+/// through its hidden type, as `relate` reads it: one whose hidden type is
+/// known in this instance is closed when that type is, and one whose hidden
+/// type is still unknown is open like any type variable, whatever its name.
+/// A variable that `instances` names is the future of an `io.async`
+/// instance: a type of its own, closed where a chain ends in it.
+_type_is_closed :: (fn(ty : &TypeValue, instances : &ArrayList(String), ensures(closed || (get_all_some_types(ty).len() > usize(0)))) -> (closed : bool))({
+  mut(work) := ArrayList(TypeValue).new();
+  work.push(Rc.clone(ty));
+  // The variables whose hidden type is read already: it may name them.
+  mut(seen) := ArrayList(String).new();
+  while(work.len() > usize(0), {
+    match(
+      work.pop(),
+      .Some(part) => {
+        somes := get_all_some_types(&part);
+        (mut(i) : usize) = usize(0);
+        while(i < somes.len(), i = (i + usize(1)), {
+          hidden := resolution_chain_end(&somes(i));
+          match(
+            &hidden,
+            Rc(.SomeT({ id : end })) => if(!instances.contains(end), {
+              return(false);
+            }),
+            _ => ()
+          );
+          match(
+            &somes(i),
+            Rc(.SomeT({ id : id })) => if(!seen.contains(id), {
+              seen.push(id.clone());
+              work.push(hidden);
+            }),
+            _ => ()
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+  true
+});
+/// No local's type names an open type variable, the body's
+/// `future_instances` being none: what `Body.closed` says.
 body_is_closed :: (fn(body : &Body, ensures(closed || (body.locals.len() > usize(0)))) -> (closed : bool))({
   (mut(i) : usize) = usize(0);
   while(i < body.locals.len(), i = (i + usize(1)), {
-    if(!type_has_no_open_some(&body.locals(i).ty), {
+    if(!_type_is_closed(&body.locals(i).ty, &body.future_instances), {
       return(false);
     });
   });
@@ -1385,7 +1507,7 @@ export(BodyKey, token_position, body_key, body_key_of);
 export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
-export(DropWhy, CheckKind, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
+export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
 export(prov, prov_lowered, prov_synth, BodyBuilder, body_is_closed, body_is_complete);

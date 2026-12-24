@@ -6,7 +6,7 @@ borrowing rules that make safe code safe are [`VALUES_AND_OWNERSHIP.md`](VALUES_
 [`archive/MEMORY_SAFETY.md`](../archive/MEMORY_SAFETY.md). The phase labels A–G below are kept because the compiler's
 comments cite them.
 
-**Planned change, 2026-12-11 ([`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md); lands with UA-A and UA-B, before the 0.3 freeze):** the per-file privilege gate is deleted. "Two layers" becomes one; Phase C, the privilege gate, is replaced by VERDICTS-112's Job 1 table (holding a pointer is safe in any file; every use of one, and rule P's pointer-passing call, goes inside `unsafe(...)`), and the `unwrap` section by its Job 3 (E0611 goes, and the four methods take a `requires`). This document is rewritten in UA-B; until then the text below describes the tree.
+**Changed by UA-A, v0.2.93 ([`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md)):** the per-file privilege gate is deleted. Holding a pointer is safe in any file; every raw operation, and rule P's pointer-passing call, goes inside a lexical `unsafe(...)` (E1001), an empty wrap is E1002, a trait impl for a type exposing a pointer holds none (E1003), `Pragma.AllowUnsafe` is accepted and ignored, and E0611 is gone (the four methods take a `requires`). The tree follows `.github/instructions/yo-syntax.instructions.md` ("`unsafe(...)`"); this document is rewritten in UA-B, and the text below describes the tree before UA-A.
 
 ## The contract
 

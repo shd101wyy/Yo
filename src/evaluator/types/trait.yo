@@ -28,6 +28,7 @@ import("std/fmt");
   ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
   make_err_expr,
+  clone_expr_fresh_ids,
   BK_WHERE,
   BK_TRAIT,
   BK_COMPTIME,
@@ -45,20 +46,21 @@ import("std/fmt");
 }
 :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set } :: import("../../expr-info.yo");
-{ Environment, get_variables_from_env, add_variable_to_env, env_adopt, snapshot_env, register_clause_scope, trait_clause_scope_id } :: import("../../env.yo");
+{ Environment, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_to_env, env_adopt, snapshot_env, register_clause_scope, trait_clause_scope_id } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, InheritedContract, mark_contract_signature, unmark_contract_signature } :: import("../context.yo");
 { inherited_contract_for, reject_clauseless_member_function } :: import("../builtins/contracts.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value } :: import("../../value.yo");
 { TypeValue, TypeValueNode, trait_t_body, no_types, no_labels, t_slot_pointee, t_maybe_sized_kind } :: import("../../types/definitions.yo");
-{ t_some_t, t_some_t_of_kind } :: import("../../types/creators.yo");
+{ t_some_t, t_some_t_of_kind, t_unit } :: import("../../types/creators.yo");
 { is_some_type, is_trait_type, is_function_type, is_type_kind } :: import("../../types/guards.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
+{ subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { get_all_some_types } :: import("../../types/utils.yo");
 { find_some_type_missing_comptime_constraint } :: import("../trait-checking.yo");
 { type_to_string, bump_type_shape_epoch } :: import("../../types/string.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
-{ is_valid_variable_name, check_where_clause_form, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, param_default_in_type_expr, unusable_param_default_error } :: import("../utils.yo");
+{ is_valid_variable_name, check_where_clause_form, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, param_default_in_type_expr, unusable_param_default_error, gbc_mark, gbc_rollback_to } :: import("../utils.yo");
 { AnyError } :: import("std/error");
 { Token } :: import("../../token.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
@@ -1218,6 +1220,57 @@ _evaluate_trait_field :: (
     )
   )
 });
+/// Check each function default of the finished trait `trait_ty` as the generic
+/// function it is: over a type parameter bounded by the trait. A member called
+/// on `self` is then the trait's or a supertrait's, declared after the default
+/// or before it, and the call site records which (`_record_bound_method_site`,
+/// calls/function.yo), so the body made for a type calls that member and not
+/// the type's own of the same name
+/// (issues/fixed/2026-12-23-a-trait-defaults-body-runs-the-types-own-member.md).
+///
+/// The evaluation in the field loop cannot record it: the trait is incomplete
+/// there, and its `Self` is the variable its members' signatures are written
+/// over, which a call's inference cannot bind to a receiver of the same `Self`.
+/// The result is dropped, and so is what the check defers: an error that does
+/// not depend on `Self` and a member no bound provides (E0634) were reported in
+/// the field loop, and any other is raised where a type takes the default.
+_check_defaults_as_bounded :: (
+  fn(
+    defaults : &ArrayList(AstExpr),
+    default_types : &ArrayList(TypeValue),
+    trait_ty : &TypeValue,
+    self_level : usize,
+    env : &Environment,
+    ctx : &mut EvalContext,
+    requires(defaults.len() == default_types.len()),
+    ensures(env.frames_len() == old(env.frames_len()), ctx.self_type.is_some() == old(ctx.self_type.is_some()))
+  ) -> unit
+)({
+  reported := gbc_mark();
+  (i : usize) = usize(0);
+  while(i < defaults.len(), i = (i + usize(1)), {
+    default := match(defaults.get(i).cloned(), .Some(d) => d, .None => make_err_expr());
+    ty := match(default_types.get(i).cloned(), .Some(t) => t, .None => t_unit());
+    bounded_self := t_some_t(String.from("Self"), self_level);
+    to_bounded := subst_new();
+    subst_add(&mut to_bounded, &String.from("Self"), self_level, &bounded_self);
+    env.push_frame(false);
+    add_where_clause_constraint_to_env(env, &bounded_self, trait_ty, false);
+    old_expected_type := ctx.expected_type.clone();
+    old_self_type := ctx.self_type.clone();
+    old_self_trait_type := ctx.self_trait_type.clone();
+    ctx.expected_type = .Some(ExpectedTypeCtx(substitute(&mut to_bounded, &ty), Rc.clone(env)));
+    ctx.self_type = .Some(bounded_self);
+    ctx.self_trait_type = .Some(Rc.clone(trait_ty));
+    checked := ArrayList(AstExpr).new();
+    _dropped := evaluate_expression_guarded(&clone_expr_fresh_ids(&default), env, ctx, &mut checked);
+    ctx.expected_type = old_expected_type;
+    ctx.self_type = old_self_type;
+    ctx.self_trait_type = old_self_trait_type;
+    env.pop_frame();
+  });
+  gbc_rollback_to(&reported);
+});
 // ---------------------------------------------------------------------------
 // evaluate_trait_type
 // ---------------------------------------------------------------------------
@@ -1278,19 +1331,18 @@ evaluate_trait_type :: (
   self_frame_level := if(top_frame > usize(0), top_frame - usize(1), usize(0));
   self_type := t_some_t(String.from("Self"), self_frame_level);
   // Note: no selfType.trait back-link — SomeT has no `trait` field.
-  // Find where clause exprs (last arg, if it's a where(...) call)
-  (where_clause_exprs_opt : Option(ArrayList(AstExpr))) = Option(ArrayList(AstExpr)).None;
-  if(args.len() > usize(0), {
-    last_arg := match(args.last().cloned(), .Some(a) => a, .None => make_err_expr());
-    if(ast_expr_is_fn_call_of(&last_arg, BK_WHERE, .None), {
-      w_args := _fn_call_args(&last_arg);
+  // The bounds of the `where(...)` clauses, the trait's last arguments.
+  where_clause_exprs := ArrayList(AstExpr).new();
+  for(&args, arg => {
+    if(ast_expr_is_fn_call_of(arg, BK_WHERE, .None), {
+      w_args := _fn_call_args(arg);
       if(w_args.len() == usize(0), {
         return(
           .Err(
             dyn(
               Box.new(
                 format_error_message(
-                  ast_expr_token(&last_arg),
+                  ast_expr_token(arg),
                   String.from("The where clause must have at least one constraint.")
                 )
               )
@@ -1298,50 +1350,46 @@ evaluate_trait_type :: (
           )
         );
       });
-      try(check_where_clause_form(&last_arg));
-      where_clause_exprs_opt = .Some(w_args);
+      try(check_where_clause_form(arg, true));
+      for(&w_args, bound => where_clause_exprs.push(bound.clone()));
     });
   });
   // Pre-parse where-clause constraints (collect_pending = true)
   pending_constraints := ArrayList(_PendingTraitConstraint).new();
-  match(
-    where_clause_exprs_opt,
-    .Some(wce) => {
-      if(wce.len() > usize(0), {
-        old_self_type := ctx.self_type.clone();
-        old_self_trait_type := ctx.self_trait_type.clone();
-        ctx.self_type = .Some(Rc.clone(self_type));
-        ctx.self_trait_type = .Some(Rc.clone(trait_ty));
-        parsed := _parse_trait_where_clauses(
-          &wce,
-          &self_type,
-          &trait_ty,
-          true,
-          &env_mut,
-          ctx
-        );
-        ctx.self_type = old_self_type;
-        ctx.self_trait_type = old_self_trait_type;
-        pending_constraints = try(parsed);
-      });
-    },
-    .None => ()
-  );
-  // Evaluate trait fields (skip the where clause if present at the end)
+  if(where_clause_exprs.len() > usize(0), {
+    old_self_type := ctx.self_type.clone();
+    old_self_trait_type := ctx.self_trait_type.clone();
+    ctx.self_type = .Some(Rc.clone(self_type));
+    ctx.self_trait_type = .Some(Rc.clone(trait_ty));
+    parsed := _parse_trait_where_clauses(
+      &where_clause_exprs,
+      &self_type,
+      &trait_ty,
+      true,
+      &env_mut,
+      ctx
+    );
+    ctx.self_type = old_self_type;
+    ctx.self_trait_type = old_self_trait_type;
+    pending_constraints = try(parsed);
+  });
+  function_defaults := ArrayList(AstExpr).new();
+  function_default_types := ArrayList(TypeValue).new();
+  // Evaluate trait fields (skip the where clauses at the end)
   (field_index : usize) = usize(0);
   (i : usize) = usize(0);
   while(i < args.len(), {
     arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
     i = (i + usize(1));
     if(ast_expr_is_fn_call_of(&arg, BK_WHERE, .None), {
-      if(i != args.len(), {
+      if(match(args.get(i), .Some(next_arg) => !ast_expr_is_fn_call_of(next_arg, BK_WHERE, .None), .None => false), {
         return(
           .Err(
             dyn(
               Box.new(
                 format_error_message(
                   ast_expr_token(&arg),
-                  String.from("The where clause must be the last argument in a trait definition.")
+                  String.from("The `where(...)` clauses must be the last arguments in a trait definition.")
                 )
               )
             )
@@ -1397,7 +1445,13 @@ evaluate_trait_type :: (
     // `_resolve_dyn_trait_values` (and method dispatch) on a missing override.
     match(
       field_result.default_value_opt.clone(),
-      .Some(__dv) => register_trait_default(trait_id.clone(), field_result.label.clone(), &__dv),
+      .Some(__dv) => {
+        register_trait_default(trait_id.clone(), field_result.label.clone(), &__dv);
+        if(is_function_type(&field_result.ty), {
+          function_defaults.push(_fn_call_args(&arg)(usize(1)).clone());
+          function_default_types.push(Rc.clone(field_result.ty));
+        });
+      },
       .None => ()
     );
     // Check for duplicate labels
@@ -1515,6 +1569,7 @@ evaluate_trait_type :: (
     ctx.self_type = old_self_type;
     ctx.self_trait_type = old_self_trait_type;
   });
+  _check_defaults_as_bounded(&function_defaults, &function_default_types, &trait_ty, self_frame_level, &env_mut, ctx);
   // Validate comptime function types in trait fields. This MUST run after
   // the pending where-clause retry above: `Self.Output <: Comptime` lands
   // on the assoc SomeT only then (and only reaches the field types at all

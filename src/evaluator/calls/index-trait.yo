@@ -17,7 +17,7 @@ pragma(Pragma.AllowUnsafe);
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ExprId, ast_expr_token, ast_expr_id, make_err_expr, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_to_string, BF_DOT, ast_rewritten_node, owner_deref_object, make_owner_deref_call, ast_place_text } :: import("../../expr.yo");
-{ Token } :: import("../../token.yo");
+{ Token, tokens_of_one_source } :: import("../../token.yo");
 { Environment, Variable, get_receiver_methods_by_name_from_env, get_variables_from_env, find_variable_in_env, add_variable_to_env, synthetic_token, FvCaptureSource, fv_capture_source, fv_source_name, fv_source_ty, fv_capture_vals, new_environment, variable_value_type } :: import("../../env.yo");
 { TypeValue, TypeValueNode, fn_param_mut_ref_at, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, fn_param_mut_ref_flags, t_slot_is_borrow, t_refine_inner } :: import("../../types/definitions.yo");
 { t_unit, t_ptr, t_usize, t_type, resolve_struct_shell } :: import("../../types/creators.yo");
@@ -1124,14 +1124,14 @@ _locals_moved_inside :: (fn(e : &AstExpr, env : &Environment) -> ArrayList(_Move
   toks := ArrayList(Token).new();
   _atom_tokens_of(e, &mut toks);
   out := ArrayList(_MovedLocal).new();
-  module := Rc.clone(ast_expr_token(e).*.module_path);
-  (lo : u32) = ast_expr_token(e).*.character;
+  root := ast_expr_token(e);
+  (lo : u32) = root.*.character;
   (hi : u32) = lo;
   (i : usize) = usize(0);
   while(i < toks.len(), i = (i + usize(1)), {
     match(
       toks.get(i).cloned(),
-      .Some(t) => if(t.*.module_path == module, {
+      .Some(t) => if(tokens_of_one_source(&t, &root), {
         if(t.*.character < lo, {
           lo = t.*.character;
         });
@@ -1151,7 +1151,7 @@ _locals_moved_inside :: (fn(e : &AstExpr, env : &Environment) -> ArrayList(_Move
         .Some(v) => match(
           v.*.consumed_at_token(),
           .Some(c) => {
-            inside := ((c.*.module_path == module) && (c.*.character >= lo) && (c.*.character <= hi));
+            inside := (tokens_of_one_source(&c, &root) && (c.*.character >= lo) && (c.*.character <= hi));
             (seen : bool) = false;
             (j : usize) = usize(0);
             while(j < out.len(), j = (j + usize(1)), {
@@ -1204,6 +1204,20 @@ _locals_moved_inside :: (fn(e : &AstExpr, env : &Environment) -> ArrayList(_Move
 _specialize_index_method :: (
   fn(mv : &Option(EvalValue), mty : &TypeValue, expr : &AstExpr, caller_env : &Environment, ctx : &mut EvalContext, idx_expr : &AstExpr, out : &mut ArrayList(EvalValue)) -> unit
 )({
+  recv := match(expr, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
+  margs := ArrayList(AstExpr).new();
+  margs.push(Rc.clone(recv));
+  margs.push(Rc.clone(idx_expr.*));
+  specialize_method_for_call(mv, mty, expr, &recv, &margs, caller_env, ctx, out);
+});
+/// The specialization of the method `mv : mty` for the call `expr` of
+/// `callee` over `margs`, its receiver first. The call itself is already
+/// dispatched and judged: this evaluates it once more against the generic
+/// impl's own method, only to mint the function codegen emits, and pushes it
+/// to `out`. A failure pushes nothing.
+specialize_method_for_call :: (
+  fn(mv : &Option(EvalValue), mty : &TypeValue, expr : &AstExpr, callee : &AstExpr, margs : &ArrayList(AstExpr), caller_env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(EvalValue), ensures(out.len() >= old(out.len()))) -> unit
+)({
   // The swallowed error returns out of the trial below, past the restores
   // of the function-body context the specialization installed, and a later
   // `return(...)` in the CALLER's body was then checked against the index
@@ -1246,12 +1260,11 @@ _specialize_index_method :: (
   // beside the key, the exact shape `_reject_if_container_reachable`
   // part (b) rejects for USER calls, and a rejection swallowed here falls
   // back to the unspecialized method (never emitted). The trial's error
-  // is returned out of `_specialize_index_method_trial` (the trial's own fn),
+  // is returned out of `_specialize_method_trial` (the trial's own fn),
   // so this restore runs on both paths.
   saved_trial_recv := ctx.index_specialization_trial_recv_id;
-  trial_recv := match(expr, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
-  ctx.index_specialization_trial_recv_id = Option(ExprId).Some(ast_expr_id(&trial_recv));
-  _specialize_index_method_trial(mv, mty, expr, caller_env, ctx, idx_expr, out);
+  ctx.index_specialization_trial_recv_id = margs.get(usize(0)).map(trial_recv => ast_expr_id(trial_recv));
+  _specialize_method_trial(mv, mty, expr, callee, margs, caller_env, ctx, out);
   ctx.index_specialization_trial_recv_id = saved_trial_recv;
   mi = usize(0);
   while(mi < moved.len(), mi = (mi + usize(1)), {
@@ -1282,15 +1295,10 @@ _specialize_index_method :: (
     .None => ()
   );
 });
-_specialize_index_method_trial :: (
-  fn(mv : &Option(EvalValue), mty : &TypeValue, expr : &AstExpr, caller_env : &Environment, ctx : &mut EvalContext, idx_expr : &AstExpr, out : &mut ArrayList(EvalValue)) -> unit
+_specialize_method_trial :: (
+  fn(mv : &Option(EvalValue), mty : &TypeValue, expr : &AstExpr, callee : &AstExpr, margs : &ArrayList(AstExpr), caller_env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(EvalValue), ensures(out.len() >= old(out.len()))) -> unit
 )({
-  recv := match(expr, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
-  margs := ArrayList(AstExpr).new();
-  margs.push(Rc.clone(recv));
-  margs.push(Rc.clone(idx_expr.*));
-
-  r := match(try_to_call_function_with_arguments(mv, mty, expr, &recv, &margs, caller_env, ctx, true, false, false), .Ok(v) => v, .Err(_err) => return(()));
+  r := match(try_to_call_function_with_arguments(mv, mty, expr, callee, margs, caller_env, ctx, true, false, false), .Ok(v) => v, .Err(_err) => return(()));
   match(
     r.specialized_function_value.clone(),
     .Some(sv) => {
@@ -2555,4 +2563,4 @@ register_promote_index_places :: (fn() -> unit)({
   ()
 });
 export(try_to_call_with_index_trait, promote_index_places_for_write, register_promote_index_places);
-export(has_index_impl);
+export(has_index_impl, specialize_method_for_call);

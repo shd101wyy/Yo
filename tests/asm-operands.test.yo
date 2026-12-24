@@ -1,0 +1,383 @@
+pragma(Pragma.SkipWasm32Emscripten); // WASM does not support x86/ARM inline assembly
+pragma(Pragma.SkipWasm32Wasi); // WASM does not support x86/ARM inline assembly
+//! The meaning of every `asm` operand kind, checked by running the block: which
+//! register an output may have, what `{N}` counts, `raw`, `sym`, `const_val`,
+//! and `global_asm` at the top level of a module. x86 blocks are in AT&T syntax
+//! here; `asm.test.yo` covers Intel syntax (one syntax per program).
+{ assert } :: import("std/assert");
+pragma(Pragma.AllowUnsafe);
+{ arch, Arch, platform, Platform } :: import("std/process");
+{ imported_answer } :: import("./fixtures/global-asm-module.yo");
+extern("c", labs : (fn(x : i64) -> i64));
+// A C symbol has an underscore in front of it on macOS.
+cond(
+  ((arch == Arch.X86_64) && (platform == Platform.Macos)) =>
+    global_asm(".globl _yo_test_module_answer", "_yo_test_module_answer:", "  movl $42, %eax", "  ret"),
+  (arch == Arch.X86_64) => global_asm(".globl yo_test_module_answer", "yo_test_module_answer:", "  movl $42, %eax", "  ret"),
+  ((arch == Arch.Aarch64) && (platform == Platform.Macos)) =>
+    global_asm(".globl _yo_test_module_answer", ".p2align 2", "_yo_test_module_answer:", "  mov w0, #42", "  ret"),
+  (arch == Arch.Aarch64) => global_asm(".globl yo_test_module_answer", ".p2align 2", "yo_test_module_answer:", "  mov w0, #42", "  ret"),
+  true => ()
+);
+extern("Yo", yo_test_module_answer : (fn() -> i32));
+test("an out never shares a register with an input", {
+  // The block writes the output before it reads the input.
+  x := runtime(i32(7));
+  cond(
+    (arch == Arch.X86_64) => {
+      r := unsafe(asm("movl $1, {o}", "addl {a}, {o}", out("o", reg, i32), in("a", reg, x)));
+      assert(r == i32(8), "out is written before the input is read");
+      (mut(total) : i32) = i32(0);
+      unsafe(asm("movl $1, {0}", "addl {1}, {0}", out(reg, total), in(reg, x)));
+      assert(total == i32(8), "the same with a variable as the target");
+    },
+    (arch == Arch.Aarch64) => {
+      r := unsafe(asm("mov {o:w}, #1", "add {o:w}, {o:w}, {a:w}", out("o", reg, i32), in("a", reg, x)));
+      assert(r == i32(8), "out is written before the input is read");
+      (mut(total) : i32) = i32(0);
+      unsafe(asm("mov {0:w}, #1", "add {0:w}, {0:w}, {1:w}", out(reg, total), in(reg, x)));
+      assert(total == i32(8), "the same with a variable as the target");
+    },
+    true => ()
+  );
+});
+test("several outs written early keep every input", {
+  a := runtime(i32(10));
+  b := runtime(i32(20));
+  c := runtime(i32(30));
+  cond(
+    (arch == Arch.X86_64) => {
+      r := unsafe(
+        asm(
+          "movl $1, {x}",
+          "movl $2, {y}",
+          "movl $3, {z}",
+          "addl {a}, {x}",
+          "addl {b}, {y}",
+          "addl {c}, {z}",
+          out("x", reg, i32),
+          out("y", reg, i32),
+          out("z", reg, i32),
+          in("a", reg, a),
+          in("b", reg, b),
+          in("c", reg, c)
+        )
+      );
+      assert((r.0 == i32(11)) && (r.1 == i32(22)) && (r.2 == i32(33)), "three outputs, three inputs");
+    },
+    (arch == Arch.Aarch64) => {
+      r := unsafe(
+        asm(
+          "mov {x:w}, #1",
+          "mov {y:w}, #2",
+          "mov {z:w}, #3",
+          "add {x:w}, {x:w}, {a:w}",
+          "add {y:w}, {y:w}, {b:w}",
+          "add {z:w}, {z:w}, {c:w}",
+          out("x", reg, i32),
+          out("y", reg, i32),
+          out("z", reg, i32),
+          in("a", reg, a),
+          in("b", reg, b),
+          in("c", reg, c)
+        )
+      );
+      assert((r.0 == i32(11)) && (r.1 == i32(22)) && (r.2 == i32(33)), "three outputs, three inputs");
+    },
+    true => ()
+  );
+});
+test("an inout does not share the register of an input with the same value", {
+  x := runtime(i32(9));
+  cond(
+    (arch == Arch.X86_64) => {
+      r := unsafe(asm("addl $1, {0}", "addl {1}, {0}", inout(reg, x), in(reg, x)));
+      assert(r == i32(19), "inout beside an input of the same value");
+      assert(x == i32(9), "the variable that gave the initial value is unchanged");
+      s := unsafe(asm("addl {1}, {0}", inlateout(reg, x), in(reg, x)));
+      assert(s == i32(18), "inlateout");
+    },
+    (arch == Arch.Aarch64) => {
+      r := unsafe(asm("add {0:w}, {0:w}, #1", "add {0:w}, {0:w}, {1:w}", inout(reg, x), in(reg, x)));
+      assert(r == i32(19), "inout beside an input of the same value");
+      assert(x == i32(9), "the variable that gave the initial value is unchanged");
+      s := unsafe(asm("add {0:w}, {0:w}, {1:w}", inlateout(reg, x), in(reg, x)));
+      assert(s == i32(18), "inlateout");
+    },
+    true => ()
+  );
+});
+test("a position counts the operands as written", {
+  x := runtime(i32(41));
+  y := runtime(i32(100));
+  cond(
+    (arch == Arch.X86_64) => {
+      r := unsafe(asm("movl {0}, {1}", in(reg, x), lateout(reg, i32)));
+      assert(r == i32(41), "input first");
+      c := unsafe(asm("movl ${0}, {1}", const_val(i32(5)), out(reg, i32)));
+      assert(c == i32(5), "const_val first");
+      m := unsafe(
+        asm(
+          "movl {0}, {3}",
+          "addl ${1}, {3}",
+          "movl {4}, {2}",
+          "subl {name}, {2}",
+          in(reg, x),
+          const_val(i32(1)),
+          out(reg, i32),
+          out("late", reg, i32),
+          in(reg, y),
+          in("name", reg, x)
+        )
+      );
+      assert((m.0 == i32(59)) && (m.1 == i32(42)), "inputs, constants and outputs in any order, named and by position");
+    },
+    (arch == Arch.Aarch64) => {
+      r := unsafe(asm("mov {1:w}, {0:w}", in(reg, x), lateout(reg, i32)));
+      assert(r == i32(41), "input first");
+      c := unsafe(asm("mov {1:w}, #{0}", const_val(i32(5)), out(reg, i32)));
+      assert(c == i32(5), "const_val first");
+      m := unsafe(
+        asm(
+          "add {3:w}, {0:w}, #{1}",
+          "sub {2:w}, {4:w}, {name:w}",
+          in(reg, x),
+          const_val(i32(1)),
+          out(reg, i32),
+          out("late", reg, i32),
+          in(reg, y),
+          in("name", reg, x)
+        )
+      );
+      assert((m.0 == i32(59)) && (m.1 == i32(42)), "inputs, constants and outputs in any order, named and by position");
+      // `x` is the 64-bit name of a register, `w` the 32-bit one.
+      wide := unsafe(asm("mov {0:x}, {1:x}", out(reg, u64), in(reg, runtime(u64(0x123456789A)))));
+      assert(wide == u64(0x123456789A), "the modifier x keeps 64 bits");
+    },
+    true => ()
+  );
+});
+_next :: (fn(n : &mut i32) -> i32)({
+  n.* = (n.* + i32(1));
+  n.*
+});
+test("operand values are read in the order written", {
+  (mut(n) : i32) = i32(0);
+  cond(
+    (arch == Arch.X86_64) => {
+      r := unsafe(
+        asm(
+          "imull $100, {0}, {3}",
+          "imull $10, {1}, {1}",
+          "addl {1}, {3}",
+          "addl {2}, {3}",
+          in(reg, _next(&mut n)),
+          inout(reg, _next(&mut n)),
+          in(reg, _next(&mut n)),
+          out(reg, i32)
+        )
+      );
+      assert(r.1 == i32(123), "1, 2, 3");
+    },
+    (arch == Arch.Aarch64) => {
+      r := unsafe(
+        asm(
+          "mov {3:w}, #100",
+          "mul {3:w}, {0:w}, {3:w}",
+          "add {3:w}, {3:w}, {1:w}, lsl #3",
+          "add {3:w}, {3:w}, {1:w}, lsl #1",
+          "add {3:w}, {3:w}, {2:w}",
+          in(reg, _next(&mut n)),
+          inout(reg, _next(&mut n)),
+          in(reg, _next(&mut n)),
+          out(reg, i32)
+        )
+      );
+      assert(r.1 == i32(123), "1, 2, 3");
+    },
+    true => ()
+  );
+});
+test("a memory operand holds any value", {
+  x := runtime(i32(9));
+  cond(
+    (arch == Arch.X86_64) => {
+      a := unsafe(asm("movl {0}, {1}", in(mem, i32(4)), out(reg, i32)));
+      assert(a == i32(4), "a constant in memory");
+      b := unsafe(asm("movl {0}, {1}", in(mem, x + i32(1)), out(reg, i32)));
+      assert(b == i32(10), "a computed value in memory");
+      c := unsafe(asm("movl {0}, {1}", in(reg, x), out(mem, i32)));
+      assert(c == i32(9), "an output in memory");
+      d := unsafe(asm("addl {1}, {0}", inout(mem, x), in(reg, x)));
+      assert(d == i32(18), "an inout in memory");
+      e := unsafe(asm("addl {1}, {0}", inout(raw("rm"), x), in(raw("ri"), i32(5))));
+      assert(e == i32(14), "raw constraints, one of them an immediate");
+    },
+    (arch == Arch.Aarch64) => {
+      a := unsafe(asm("ldr {1:w}, {0}", in(mem, i32(4)), out(reg, i32)));
+      assert(a == i32(4), "a constant in memory");
+      b := unsafe(asm("ldr {1:w}, {0}", in(mem, x + i32(1)), out(reg, i32)));
+      assert(b == i32(10), "a computed value in memory");
+      c := unsafe(asm("str {0:w}, {1}", in(reg, x), out(mem, i32)));
+      assert(c == i32(9), "an output in memory");
+      e := unsafe(asm("add {0:w}, {0:w}, {1:w}", inout(raw("r"), x), in(raw("r"), i32(5))));
+      assert(e == i32(14), "raw constraints");
+    },
+    true => ()
+  );
+});
+test("explicit registers", {
+  x := runtime(i32(9));
+  cond(
+    (arch == Arch.X86_64) => {
+      // An `in` and a `lateout` can share one register.
+      a := unsafe(asm("incl %eax", lateout("o", "eax", i32), in("i", "eax", x)));
+      assert(a == i32(10), "one register in and out");
+      (lo, hi) := unsafe(asm("mull {m}", inout("eax", u32(0x80000000)), out("edx", u32), in("m", reg, runtime(u32(6)))));
+      assert((lo == u32(0)) && (hi == u32(3)), "a product in edx:eax");
+      comptime_expect_error(unsafe(asm("nop", out("o", "eax", i32), in("i", "rax", x))), "hold the register");
+      comptime_expect_error(unsafe(asm("nop", in("i", "eax", x), in("j", "al", x))), "hold the register");
+      comptime_expect_error(unsafe(asm("nop", lateout("i", "ecx", _), lateout("j", "ecx", _))), "hold the register");
+      comptime_expect_error(unsafe(asm("nop", inout("i", "ecx", x), lateout("j", "ecx", _))), "hold the register");
+      comptime_expect_error(unsafe(asm("nop", out("xmm0", _))), "is not a register that an asm place can name");
+      comptime_expect_error(unsafe(asm("nop", in("v", "r", x))), "is not a register that an asm place can name");
+    },
+    (arch == Arch.Aarch64) => {
+      comptime_expect_error(unsafe(asm("nop", in("x0", x))), "is not a register that an asm place can name");
+      comptime_expect_error(unsafe(asm("nop", in("eax", x))), "is not a register that an asm place can name");
+    },
+    true => ()
+  );
+});
+test("const_val writes the digits of any integer", {
+  cond(
+    (arch == Arch.X86_64) => {
+      a := unsafe(asm("movabsq ${c}, {o}", const_val("c", i64.MIN), out("o", reg, i64)));
+      assert(a == i64.MIN, "the least i64");
+      b := unsafe(asm("movabsq ${c}, {o}", const_val("c", u64.MAX), out("o", reg, u64)));
+      assert(b == u64.MAX, "the greatest u64");
+      c := unsafe(asm("movl ${c}, {o}", const_val("c", 0o17), out("o", reg, i32)));
+      assert(c == i32(15), "an octal literal");
+    },
+    (arch == Arch.Aarch64) => {
+      a := unsafe(asm("mov {o:w}, #{c}", const_val("c", i32(-5)), out("o", reg, i32)));
+      assert(a == i32(-5), "a negative constant");
+      c := unsafe(asm("mov {o:w}, #{c}", const_val("c", 0o17), out("o", reg, i32)));
+      assert(c == i32(15), "an octal literal");
+    },
+    true => ()
+  );
+  y := runtime(i32(7));
+  comptime_expect_error(unsafe(asm("nop {0}", const_val(y))), "const_val() takes a compile-time integer");
+});
+_plus_one :: (fn(x : i64) -> i64)(x + i64(1));
+_call_in_asm :: (fn(comptime(f) : (fn(x : i64) -> i64), x : i64) -> i64)(
+  // The block leaves the red zone alone and aligns the stack for the call.
+  cond(
+    (arch == Arch.X86_64) => unsafe(
+      asm(
+        "movq %rsp, %rbx",
+        "leaq -128(%rsp), %rsp",
+        "andq $-16, %rsp",
+        "call {1}",
+        "movq %rbx, %rsp",
+        lateout("ret", "rax", i64),
+        sym(f),
+        inout("arg", "rdi", x),
+        clobber("rbx", "rcx", "rdx", "rsi", "r8", "r9", "r10", "r11", "memory", "cc")
+      )
+    ).0,
+    (arch == Arch.Aarch64) => unsafe(
+      asm(
+        "mov x0, {arg}",
+        "bl {f}",
+        "mov {arg}, x0",
+        sym("f", f),
+        inout("arg", raw("r"), x),
+        clobber_abi("C")
+      )
+    ),
+    true => x
+  )
+);
+_labs_in_asm :: (fn(x : i64) -> i64)(
+  cond(
+    (arch == Arch.X86_64) => unsafe(
+      asm(
+        "movq %rsp, %rbx",
+        "leaq -128(%rsp), %rsp",
+        "andq $-16, %rsp",
+        "call {f}",
+        "movq %rbx, %rsp",
+        sym("f", labs),
+        lateout("ret", "rax", i64),
+        inout("arg", "rdi", x),
+        clobber("rbx", "rcx", "rdx", "rsi", "r8", "r9", "r10", "r11", "memory", "cc")
+      )
+    ).0,
+    (arch == Arch.Aarch64) => unsafe(asm("mov x0, {arg}", "bl {f}", "mov {arg}, x0", sym("f", labs), inout("arg", reg, x), clobber_abi("C"))),
+    true => x
+  )
+);
+test("sym names a function in the template", {
+  cond(
+    // The register of a C argument differs on Windows.
+    (platform == Platform.Windows) => (),
+    ((arch == Arch.X86_64) || (arch == Arch.Aarch64)) => {
+      assert(_call_in_asm(_plus_one, runtime(i64(41))) == i64(42), "a Yo function");
+      assert(_labs_in_asm(runtime(i64(-41))) == i64(41), "a C function");
+    },
+    true => ()
+  );
+  y := runtime(i32(7));
+  comptime_expect_error(unsafe(asm("nop", sym(y))), "sym() takes a function");
+});
+test("percent signs and braces are literal", {
+  cond(
+    (arch == Arch.X86_64) => {
+      p := unsafe(asm("leaq 1f(%rip), {o}", "jmp 2f", "1: .asciz \"a{{b|c}}%d{{0}}\"", "2:", const_val("k", i32(1)), out("o", reg, *u8)));
+      text := "a{b|c}%d{0}";
+      expected := text.as_bytes();
+      for(usize(0) .. expected.len(), i => {
+        assert(unsafe(p.add(i).*) == expected(i), "the string of the template");
+      });
+    },
+    (arch == Arch.Aarch64) => {
+      x := runtime(u32(3));
+      r := unsafe(
+        asm(
+          "dup v0.4s, {x:w}",
+          "movi v2.16b, #0",
+          "tbl v1.16b, {{v0.16b}}, v2.16b",
+          "umov {o:w}, v1.b[5]",
+          in("x", reg, x),
+          out("o", reg, u32),
+          clobber("v0", "v1", "v2")
+        )
+      );
+      assert(r == u32(3), "a register list in braces");
+    },
+    true => ()
+  );
+  comptime_expect_error(unsafe(asm("nop {}", const_val(i32(1)))), "names an operand");
+});
+_global_in_function :: (fn(generic(T : Type), x : T, where(T <: Copy)) -> T)({
+  // One definition, however many versions of the function there are.
+  cond(
+    ((arch == Arch.X86_64) || (arch == Arch.Aarch64)) => global_asm(".globl yo_test_function_symbol", "yo_test_function_symbol:"),
+    true => ()
+  );
+  x
+});
+test("global_asm", {
+  cond(
+    ((arch == Arch.X86_64) || (arch == Arch.Aarch64)) => {
+      assert(unsafe(yo_test_module_answer()) == i32(42), "at the top level of the root module");
+      assert(imported_answer() == i32(43), "at the top level of an imported module");
+    },
+    true => ()
+  );
+  assert(_global_in_function(i32(1)) == i32(1), "in a function of i32");
+  assert(_global_in_function(i64(2)) == i64(2), "in a function of i64");
+  comptime_expect_error(global_asm("nop", runtime(i32(1))), "must be compile-time strings");
+});

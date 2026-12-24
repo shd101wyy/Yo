@@ -1,0 +1,217 @@
+//! The spine of the YIR builder (plans/backlog/LOWERED_IR.md §14.4, lane
+//! `spine`): the hook, the knob, the walk, places, blocks with their drops
+//! and storage ends, an identifier's three readings, the origin table.
+//!
+//! Each test evaluates a program held in a string, in this process, with
+//! every body lowered (`YirMode.All`) and kept, and compares the dumps of the
+//! program's bodies with a golden under `tests/yir/dump/spine/`. A dump that
+//! differs is printed between two marker lines, so that a golden is
+//! reviewed and written from the test's own output.
+//!
+//! The programs use only what the spine lowers by itself: blocks,
+//! identifiers, constants, `e.f`, `e.*`, `&p` and `&mut p`. The other heads
+//! have their own files (`yir-build-<family>.test.yo`).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ analyze_document, AnalyzeOutcome } :: import("../../src/lsp/diagnostics.yo");
+{ mm_set_open_document, mm_invalidate_document, resolve_std_path } :: import("../../src/module-manager.yo");
+{ token_position } :: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_counts } :: import("../../src/evaluator/yir-build/build.yo");
+
+/// What one lowered program left: whether its evaluation was clean, the
+/// dumps of its own bodies in the order they were lowered, how many bodies
+/// those are, and every fault line of the run.
+_Run :: struct(ok : bool, dumps : String, bodies : usize, faults : ArrayList(String));
+
+/// Evaluate `text` as the module `tests/yir/dump/spine/<name>.yo` under
+/// `mode`. The prelude is evaluated first with the knob off: its bodies are
+/// not the program's.
+_lower :: (fn(name : &(str, static), text : &(str, static), mode : YirMode, io : Io) -> _Run)({
+  std_path := resolve_std_path();
+  yir_set_mode(YirMode.Off);
+  warm_path := String.from("tests/yir/dump/spine/warm.yo");
+  warm_text := String.from("warm :: i32(0);\n");
+  mm_set_open_document(warm_path.clone(), warm_text.clone());
+  _i0 := mm_invalidate_document(warm_path.clone());
+  mut(warm) := ArrayList(AnalyzeOutcome).new();
+  _d0 := analyze_document(&warm_path, &warm_text, &std_path, io, &mut warm);
+  path := `tests/yir/dump/spine/${name}.yo`;
+  source := String.from(text);
+  mm_set_open_document(path.clone(), source.clone());
+  _i1 := mm_invalidate_document(path.clone());
+  _b0 := yir_take_bodies();
+  _f0 := yir_take_faults();
+  yir_keep_bodies(true);
+  yir_set_mode(mode);
+  mut(out) := ArrayList(AnalyzeOutcome).new();
+  _d1 := analyze_document(&path, &source, &std_path, io, &mut out);
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  bodies := yir_take_bodies();
+  mut(dumps) := String.new();
+  (mut(n) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    if(token_position(&bodies(i).key.at).find(&path).is_some(), {
+      dumps.push_str(dump_body(&bodies(i)).as_str());
+      n = (n + usize(1));
+    });
+  });
+  _Run(ok : match(out.get(usize(0)).cloned(), .Some(oc) => oc.ok, .None => false), dumps : dumps, bodies : n, faults : yir_take_faults())
+});
+/// Print the fault lines of a run and say whether it had none.
+_no_fault :: (fn(run : &_Run) -> bool)({
+  (mut(i) : usize) = usize(0);
+  while(i < run.faults.len(), i = (i + usize(1)), {
+    println(&run.faults(i));
+  });
+  run.faults.is_empty()
+});
+/// Compare the dumps of a run with `tests/yir/dump/spine/<name>.yir`.
+_matches_golden :: (fn(name : &(str, static), run : &_Run, io : Io) -> bool)({
+  golden_path := `tests/yir/dump/spine/${name}.yir`;
+  golden := io.await(fs_file.read_to_string(Path.new(golden_path.as_str()), io)).unwrap_or(String.new());
+  if(run.dumps != golden, {
+    println(`---- the dumps of ${name} (${run.bodies} bodies) ----`);
+    println(&run.dumps);
+    println("---- end ----");
+  });
+  run.dumps == golden
+});
+
+/// Blocks, constants and identifiers: a parameter read by copy, a moved
+/// parameter that is not dropped again, a parameter the body never names
+/// dropped at the body's end, nested blocks, an empty body.
+_BLOCKS :: "same :: (fn(x : i32) -> i32)({\n  x\n});\ninner :: (fn(b : Box(i32), n : i32) -> i32)({\n  {\n    {\n      n\n    }\n  }\n});\npass :: (fn(b : Box(i32)) -> Box(i32))({\n  {\n    b\n  }\n});\nseven :: (fn() -> i32)({\n  i32(7)\n});\nnothing :: (fn(b : Box(i32)) -> unit)({});\n";
+/// Places: a field, a field through a reference, `r.*`, `r.*.*`, a field
+/// behind a `Box`, a field through a reference that is a tuple's field, a
+/// tuple's field, a module-level `mut` binding, whose initializer is a body
+/// of its own (the `roots` family's `init`). A borrow (`&p.f`) is always
+/// written inside another family's form (an argument, a binding, a
+/// scrutinee, a tuple), and a returned reference is the evaluator's
+/// `addr_of`, a builtin: those places are in the families' goldens.
+_PLACES :: "Pair :: struct(a : i32, b : i32);\n(mut(g_count) : i32) = i32(0);\nfield :: (fn(p : Pair) -> i32)({\n  p.b\n});\nthrough :: (fn(p : &Pair) -> i32)({\n  p.b\n});\npointee :: (fn(r : &i32) -> i32)({\n  r.*\n});\ntwice :: (fn(r : &(&i32)) -> i32)({\n  r.*.*\n});\nowned :: (fn(b : Box(Pair)) -> i32)({\n  b.*.a\n});\nheld :: (fn(t : Tuple(&i32, &Pair)) -> i32)({\n  t.1.b\n});\nsecond :: (fn(t : Tuple(i32, bool)) -> bool)({\n  t.1\n});\ncount :: (fn() -> i32)({\n  g_count\n});\n";
+/// A raw pointer where a reference is wanted: the evaluator takes a `*(T)`
+/// as the value of a `-> &T` body (`ArrayList.index` answers
+/// `_ptr.add(idx)`) and records no step, so the delivery writes
+/// `ref(p.*raw)`. These are the spine's only bodies that return a
+/// reference: their dumps hold the result's origin rows. A pointer that is
+/// a bare identifier (`p` for a `p : *(T)`) reaches the builder inside the
+/// evaluator's `addr_of`, a builtin, as a returned reference does.
+_POINTERS :: "pragma(Pragma.AllowUnsafe);\nCell :: struct(at : *(i32), n : i32);\nheld :: (fn(c : &Cell) -> &i32)({\n  c.at\n});\nkept :: (fn(c : &mut Cell) -> &mut i32)({\n  c.at\n});\n";
+/// The origin table of a signature: each elided reference of a parameter
+/// has its own origin, a declared origin parameter is itself at every
+/// position that names it, a reference inside a parameter's type has its
+/// position, `static`. The result's own rows (`'result` and what it holds)
+/// need a body that returns a reference, which ends in the evaluator's
+/// `addr_of`: they are in the goldens of the combined tree.
+_ORIGINS :: "Pair :: struct(a : i32, b : i32);\neither :: (fn(p : &Pair, q : &Pair) -> i32)({\n  p.a\n});\ndeclared :: (fn(generic(o : Origin), p : &(Pair, o), q : &(Pair, o)) -> i32)({\n  q.b\n});\ninside :: (fn(t : Tuple(&i32, &Pair)) -> i32)({\n  t.0.*\n});\nfixed :: (fn() -> &(str, static))({\n  \"text\"\n});\n";
+/// A C object that a `c_include` declared, read as a value: a `global` local
+/// of the body, whatever scope the import stands in. `width_of` is the
+/// definition-time trial of a generic body whose locals are closed (`n :
+/// usize`) and whose compile-time binding `width` has no value while `T` is
+/// bound to nothing: it is no body and no fault.
+_EXTERNS :: "{ SIZE_MAX, PTRDIFF_MAX } :: import(\"std/libc/stdint\");\nlimit :: (fn() -> usize)({\n  SIZE_MAX\n});\nspan :: (fn() -> isize)({\n  PTRDIFF_MAX\n});\nwidth_of :: (fn(comptime(T) : Type, n : usize) -> usize)({\n  width :: size_of(T);\n  width\n});\n";
+/// The origin binder of an impl (`impl(generic(p : Origin), View(p), …)`)
+/// is an origin parameter of each member's body: the receiver's position
+/// that spells it is the declared `'p`.
+_BINDERS :: "View :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &(i32, p), n : i32));\nimpl(generic(p : Origin), View(p), count : (fn(self : &Self) -> i32)({\n  self.n\n}));\n";
+/// Heads of the other families.
+_OTHERS :: "total :: (fn(n : i32) -> i32)({\n  (mut(sum) : i32) = i32(0);\n  (mut(i) : i32) = i32(0);\n  while(i < n, i = (i + i32(1)), {\n    sum = (sum + i);\n  });\n  sum\n});\ntwice :: (fn(n : i32) -> i32)({\n  total(n) + total(n)\n});\n";
+
+test("yir build, spine: blocks, constants and identifiers lower and validate", {
+  run := _lower("blocks", _BLOCKS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(5), "a body of the program was not lowered");
+  assert(_matches_golden("blocks", &run, io), "the dumps differ from tests/yir/dump/spine/blocks.yir");
+});
+test("yir build, spine: `e.f`, `e.*` through a reference, a `Box` and a reference field, and a module-level binding are places", {
+  run := _lower("places", _PLACES, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  // The eight functions and the initializer of `g_count`, an `init` body.
+  assert(run.bodies == usize(9), "a body of the program was not lowered");
+  assert(_matches_golden("places", &run, io), "the dumps differ from tests/yir/dump/spine/places.yir");
+});
+test("yir build, spine: the origins of a signature's parameters are named", {
+  run := _lower("origins", _ORIGINS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(4), "a body of the program was not lowered");
+  assert(_matches_golden("origins", &run, io), "the dumps differ from tests/yir/dump/spine/origins.yir");
+});
+test("yir build, spine: a raw pointer that is a reference's value is borrowed through, and the result's origin rows are entered", {
+  run := _lower("pointers", _POINTERS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(2), "a body of the program was not lowered");
+  assert(_matches_golden("pointers", &run, io), "the dumps differ from tests/yir/dump/spine/pointers.yir");
+});
+test("yir build, spine: a C object a `c_include` declared is a `global` local, and a generic trial that reads a compile-time binding with no value is skipped", {
+  run := _lower("externs", _EXTERNS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(2), "the bodies are not `limit` and `span`");
+  assert(_matches_golden("externs", &run, io), "the dumps differ from tests/yir/dump/spine/externs.yir");
+});
+test("yir build, spine: an impl's origin binder is a declared origin of a member's body", {
+  run := _lower("binders", _BINDERS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(1), "the member's body was not lowered");
+  assert(_matches_golden("binders", &run, io), "the dumps differ from tests/yir/dump/spine/binders.yir");
+});
+test("yir build, spine: a program lowers to the same bytes twice", {
+  first := _lower("blocks", _BLOCKS, YirMode.All, io);
+  second := _lower("blocks", _BLOCKS, YirMode.All, io);
+  assert(first.bodies > usize(0), "nothing was lowered");
+  assert(first.dumps == second.dumps, "the second run's dumps differ");
+});
+test("yir build, spine: a head no family lowers yet is counted and its body skipped, without a fault", {
+  before := yir_counts().len();
+  run := _lower("others", _OTHERS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  rows := yir_counts();
+  (mut(counted) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < rows.len(), i = (i + usize(1)), {
+    if(rows(i).reason.find(&String.from("unlowered: ")).is_some() || (rows(i).reason == String.from("lowered")), {
+      counted = (counted + rows(i).n);
+    });
+  });
+  assert(rows.len() >= before, "a count was lost");
+  assert(counted >= usize(2), "the two bodies are neither lowered nor counted as unlowered");
+});
+test("yir build, spine: under `YO_YIR=loans` a body that holds no loan is skipped and counted", {
+  run := _lower("places", _PLACES, YirMode.Loans, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  // `field`, `owned`, `second` and `count` have neither a reference nor a `ref`.
+  assert(run.bodies == usize(4), "the bodies kept are not the four that hold a loan");
+});
+test("yir build, spine: with the knob off nothing is lowered or counted", {
+  before := yir_counts().len();
+  (mut(total) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  rows := yir_counts();
+  while(i < rows.len(), i = (i + usize(1)), {
+    total = (total + rows(i).n);
+  });
+  run := _lower("blocks", _BLOCKS, YirMode.Off, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(run.bodies == usize(0), "a body was lowered with the knob off");
+  after := yir_counts();
+  (mut(now) : usize) = usize(0);
+  i = usize(0);
+  while(i < after.len(), i = (i + usize(1)), {
+    now = (now + after(i).n);
+  });
+  assert((after.len() == before) && (now == total), "something was counted with the knob off");
+});

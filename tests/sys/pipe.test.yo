@@ -17,26 +17,26 @@ fcntl_io :: import("std/sys/fcntl");
 test("pipe read/write", {
   mut(pipefd_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   pipefd := (*i32)(pipefd_uninit.as_ptr());
-  pr := pipe_io.pipe(pipefd);
+  pr := unsafe(pipe_io.pipe(pipefd));
   unsafe(printf("  pipe = %d\n", pr));
   assert(pr == i32(0));
-  read_fd := (pipefd.add(usize(0))).*;
-  write_fd := (pipefd.add(usize(1))).*;
+  read_fd := unsafe((pipefd.add(usize(0))).*);
+  write_fd := unsafe((pipefd.add(usize(1))).*);
   assert(read_fd >= i32(0));
   assert(write_fd >= i32(0));
   data := (*u8)("hello pipe");
   data_len := u32(10);
-  wr := io.await(file.write(write_fd, data, data_len, u64(0), io));
+  wr := io.await(unsafe(file.write(write_fd, data, data_len, u64(0), io)));
   unsafe(printf("  write = %d\n", wr));
   assert(wr == i32(data_len));
   mut(buf_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   buf := (*u8)(buf_uninit.as_ptr());
-  rd := io.await(file.read(read_fd, buf, u32(16), u64(0), io));
+  rd := io.await(unsafe(file.read(read_fd, buf, u32(16), u64(0), io)));
   unsafe(printf("  read = %d\n", rd));
   assert(rd == i32(data_len));
-  assert((buf.add(usize(0))).* == u8(104));
-  assert((buf.add(usize(6))).* == u8(112));
-  assert((buf.add(usize(9))).* == u8(101));
+  assert(unsafe((buf.add(usize(0))).*) == u8(104));
+  assert(unsafe((buf.add(usize(6))).*) == u8(112));
+  assert(unsafe((buf.add(usize(9))).*) == u8(101));
   c1 := io.await(file.close(read_fd, io));
   c2 := io.await(file.close(write_fd, io));
   assert(c1 == i32(0));
@@ -58,16 +58,16 @@ test("a pipe carries bytes, whatever the mode of its descriptors", {
   // issues/fixed/2026-12-23-windows-text-mode-alters-the-bytes-of-a-file-and-of-a-pipe.md
   mut(pipefd_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   pipefd := (*i32)(pipefd_uninit.as_ptr());
-  assert(pipe_io.pipe(pipefd) == i32(0), "pipe");
-  read_fd := (pipefd.add(usize(0))).*;
-  write_fd := (pipefd.add(usize(1))).*;
+  assert(unsafe(pipe_io.pipe(pipefd)) == i32(0), "pipe");
+  read_fd := unsafe((pipefd.add(usize(0))).*);
+  write_fd := unsafe((pipefd.add(usize(1))).*);
   _as_a_standard_stream(read_fd);
   _as_a_standard_stream(write_fd);
   sent := Array(u8, 6)(u8(97), u8(13), u8(10), u8(26), u8(10), u8(98));
-  assert(file.write_sync(write_fd, addr_of(sent(usize(0))), u32(6), u64(0)) == i32(6), "write_sync takes 6 bytes");
-  assert(io.await(file.write(write_fd, addr_of(sent(usize(0))), u32(6), u64(0), io)) == i32(6), "write takes 6 bytes");
+  assert(unsafe(file.write_sync(write_fd, addr_of(sent(usize(0))), u32(6), u64(0))) == i32(6), "write_sync takes 6 bytes");
+  assert(io.await(unsafe(file.write(write_fd, addr_of(sent(usize(0))), u32(6), u64(0), io))) == i32(6), "write takes 6 bytes");
   mut(got) := Array(u8, 32).fill(u8(0));
-  n := io.await(file.read(read_fd, addr_of(got(usize(0))), u32(32), u64(0), io));
+  n := io.await(unsafe(file.read(read_fd, addr_of(got(usize(0))), u32(32), u64(0), io)));
   _c1 := io.await(file.close(read_fd, io));
   _c2 := io.await(file.close(write_fd, io));
   assert(n == i32(12), `the 12 bytes written are read back, got ${n}`);
@@ -80,10 +80,10 @@ test("a pipe carries bytes, whatever the mode of its descriptors", {
 test("dup reads from original pipe", {
   mut(pipefd_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   pipefd := (*i32)(pipefd_uninit.as_ptr());
-  pr := pipe_io.pipe(pipefd);
+  pr := unsafe(pipe_io.pipe(pipefd));
   assert(pr == i32(0));
-  read_fd := (pipefd.add(usize(0))).*;
-  write_fd := (pipefd.add(usize(1))).*;
+  read_fd := unsafe((pipefd.add(usize(0))).*);
+  write_fd := unsafe((pipefd.add(usize(1))).*);
   dup_fd := pipe_io.dup(read_fd);
   unsafe(printf("  dup = %d\n", dup_fd));
   assert(dup_fd >= i32(0));
@@ -91,14 +91,14 @@ test("dup reads from original pipe", {
   assert(close_read == i32(0));
   data := (*u8)("dup test");
   data_len := u32(8);
-  wr := io.await(file.write(write_fd, data, data_len, u64(0), io));
+  wr := io.await(unsafe(file.write(write_fd, data, data_len, u64(0), io)));
   assert(wr == i32(data_len));
   mut(buf_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   buf := (*u8)(buf_uninit.as_ptr());
-  rd := io.await(file.read(dup_fd, buf, u32(16), u64(0), io));
+  rd := io.await(unsafe(file.read(dup_fd, buf, u32(16), u64(0), io)));
   assert(rd == i32(data_len));
-  assert((buf.add(usize(0))).* == u8(100));
-  assert((buf.add(usize(7))).* == u8(116));
+  assert(unsafe((buf.add(usize(0))).*) == u8(100));
+  assert(unsafe((buf.add(usize(7))).*) == u8(116));
   c1 := io.await(file.close(dup_fd, io));
   c2 := io.await(file.close(write_fd, io));
   assert(c1 == i32(0));
@@ -107,16 +107,16 @@ test("dup reads from original pipe", {
 test("dup2 redirects to target fd", {
   mut(pipefd_a_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   pipefd_a := (*i32)(pipefd_a_uninit.as_ptr());
-  pr1 := pipe_io.pipe(pipefd_a);
+  pr1 := unsafe(pipe_io.pipe(pipefd_a));
   assert(pr1 == i32(0));
   mut(pipefd_b_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   pipefd_b := (*i32)(pipefd_b_uninit.as_ptr());
-  pr2 := pipe_io.pipe(pipefd_b);
+  pr2 := unsafe(pipe_io.pipe(pipefd_b));
   assert(pr2 == i32(0));
-  read_fd := (pipefd_a.add(usize(0))).*;
-  write_fd_src := (pipefd_a.add(usize(1))).*;
-  read_fd_b := (pipefd_b.add(usize(0))).*;
-  write_fd_dst := (pipefd_b.add(usize(1))).*;
+  read_fd := unsafe((pipefd_a.add(usize(0))).*);
+  write_fd_src := unsafe((pipefd_a.add(usize(1))).*);
+  read_fd_b := unsafe((pipefd_b.add(usize(0))).*);
+  write_fd_dst := unsafe((pipefd_b.add(usize(1))).*);
   dup2_fd := pipe_io.dup2(write_fd_src, write_fd_dst);
   unsafe(printf("  dup2 = %d\n", dup2_fd));
   assert(dup2_fd == write_fd_dst);
@@ -126,14 +126,14 @@ test("dup2 redirects to target fd", {
   assert(c2 == i32(0));
   data := (*u8)("dup2 ok");
   data_len := u32(7);
-  wr := io.await(file.write(write_fd_dst, data, data_len, u64(0), io));
+  wr := io.await(unsafe(file.write(write_fd_dst, data, data_len, u64(0), io)));
   assert(wr == i32(data_len));
   mut(buf_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   buf := (*u8)(buf_uninit.as_ptr());
-  rd := io.await(file.read(read_fd, buf, u32(16), u64(0), io));
+  rd := io.await(unsafe(file.read(read_fd, buf, u32(16), u64(0), io)));
   assert(rd == i32(data_len));
-  assert((buf.add(usize(0))).* == u8(100));
-  assert((buf.add(usize(6))).* == u8(107));
+  assert(unsafe((buf.add(usize(0))).*) == u8(100));
+  assert(unsafe((buf.add(usize(6))).*) == u8(107));
   c3 := io.await(file.close(read_fd, io));
   c4 := io.await(file.close(write_fd_dst, io));
   assert(c3 == i32(0));
@@ -151,10 +151,10 @@ test("two concurrent async reads on one pipe end both complete", {
     ((platform == Platform.Macos) || (platform == Platform.Linux)) => {
       mut(pipefd_uninit) := MaybeUninit(Array(i32, usize(2))).new();
       pipefd := (*i32)(pipefd_uninit.as_ptr());
-      pr := pipe_io.pipe(pipefd);
+      pr := unsafe(pipe_io.pipe(pipefd));
       assert(pr == i32(0));
-      read_fd := (pipefd.add(usize(0))).*;
-      write_fd := (pipefd.add(usize(1))).*;
+      read_fd := unsafe((pipefd.add(usize(0))).*);
+      write_fd := unsafe((pipefd.add(usize(1))).*);
       // The kqueue backend requires non-blocking descriptors for readiness
       // waits (same requirement std/sys/tcp documents for sockets).
       fl := fcntl_io.setfl(read_fd, O_NONBLOCK);
@@ -166,13 +166,13 @@ test("two concurrent async reads on one pipe end both complete", {
       read_a := Rc.new(RefCell(i32).new(-99));
       read_b := Rc.new(RefCell(i32).new(-99));
       task_a := io.async({ buf_a, read_a : Rc.clone(read_a), read_fd }(io : Io) => {
-        n := io.await(file.read(read_fd, buf_a, u32(8), u64(0), io));
+        n := io.await(unsafe(file.read(read_fd, buf_a, u32(8), u64(0), io)));
         read_a.*.with_mut(cur => {
           cur.* = n;
         });
       });
       task_b := io.async({ buf_b, read_b : Rc.clone(read_b), read_fd }(io : Io) => {
-        n := io.await(file.read(read_fd, buf_b, u32(8), u64(0), io));
+        n := io.await(unsafe(file.read(read_fd, buf_b, u32(8), u64(0), io)));
         read_b.*.with_mut(cur => {
           cur.* = n;
         });
@@ -182,7 +182,7 @@ test("two concurrent async reads on one pipe end both complete", {
       // Let both tasks reach their would-block and register.
       io.await(sleep(u64(20), io));
       data := (*u8)("hi!\n");
-      wr := io.await(file.write(write_fd, data, u32(4), u64(0), io));
+      wr := io.await(unsafe(file.write(write_fd, data, u32(4), u64(0), io)));
       assert(wr == i32(4));
       io.await(sleep(u64(20), io));
       // One 4-byte write serves one reader; closing the write end hands the
@@ -217,19 +217,19 @@ _frame_reader :: (fn(fd : i32, mode : i32, io : Io) -> Impl(Future(i32)))(
     mut(b_uninit) := MaybeUninit(Array(u8, usize(256))).new();
     b := (*u8)(b_uninit.as_ptr());
     if(mode == i32(0), {
-      n := e.await(file.read(fd, b, u32(256), u64.MAX, e));
-      n + i32(b.*)
+      n := e.await(unsafe(file.read(fd, b, u32(256), u64.MAX, e)));
+      n + i32(unsafe(b.*))
     }, {
       (mut(i) : usize) = usize(0);
       while(i < usize(256), i = (i + usize(1)), {
-        (b.add(i)).* = u8(66);
+        unsafe((b.add(i)).* = u8(66));
       });
       e.await(yield_now(e));
       e.await(yield_now(e));
       (mut(bad) : i32) = i32(0);
       (mut(j) : usize) = usize(0);
       while(j < usize(256), j = (j + usize(1)), {
-        if((b.add(j)).* != u8(66), {
+        if(unsafe((b.add(j)).*) != u8(66), {
           bad = (bad + i32(1));
         });
       });
@@ -245,9 +245,9 @@ _spawn_fill_and_abort :: (fn(rfd : i32, wfd : i32, io : Io) -> unit)({
 _aborted_read_does_not_write_into_a_released_frame :: (fn(io : Io) -> unit)({
   mut(fds_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   fds := (*i32)(fds_uninit.as_ptr());
-  assert(pipe_io.pipe(fds) == i32(0), "pipe");
-  rfd := fds.*;
-  wfd := (fds.add(usize(1))).*;
+  assert(unsafe(pipe_io.pipe(fds)) == i32(0), "pipe");
+  rfd := unsafe(fds.*);
+  wfd := unsafe((fds.add(usize(1))).*);
   assert(fcntl_io.setfl(rfd, fcntl_io.getfl(rfd) | O_NONBLOCK) == i32(0), "nonblocking");
   (mut(bad) : i32) = i32(0);
   (mut(k) : i32) = i32(0);
@@ -278,15 +278,15 @@ test("an aborted task's queued read does not write into its released frame (epol
 // bytes into the caller's buffer after `select` had handed it back — visible
 // with or without a sanitizer.
 _read_into :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(file.read(fd, buf, u32(256), u64.MAX, e)))
+  io.async((e : Io) => e.await(unsafe(file.read(fd, buf, u32(256), u64.MAX, e))))
 );
 _ready_now :: (fn(io : Io) -> Impl(Future(i32)))(io.async((e : Io) => i32(1)));
 _select_loser_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
   mut(fds_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   fds := (*i32)(fds_uninit.as_ptr());
-  assert(pipe_io.pipe(fds) == i32(0), "pipe");
-  rfd := fds.*;
-  wfd := (fds.add(usize(1))).*;
+  assert(unsafe(pipe_io.pipe(fds)) == i32(0), "pipe");
+  rfd := unsafe(fds.*);
+  wfd := unsafe((fds.add(usize(1))).*);
   assert(fcntl_io.setfl(rfd, fcntl_io.getfl(rfd) | O_NONBLOCK) == i32(0), "nonblocking");
   mut(b_uninit) := MaybeUninit(Array(u8, usize(256))).new();
   b := (*u8)(b_uninit.as_ptr());
@@ -295,16 +295,16 @@ _select_loser_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
   (mut(k) : i32) = i32(0);
   while(k < i32(20), k = (k + i32(1)), {
     unsafe(write(int(wfd), (*void)((*u8)("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")), usize(32)));
-    _r := io.await(select(_read_into(rfd, b, io), _ready_now(io), io));
+    _r := io.await(select(unsafe(_read_into(rfd, b, io)), _ready_now(io), io));
     (mut(i) : usize) = usize(0);
     while(i < usize(256), i = (i + usize(1)), {
-      (b.add(i)).* = u8(66);
+      unsafe((b.add(i)).* = u8(66));
     });
     io.await(yield_now(io));
     io.await(yield_now(io));
     (mut(j) : usize) = usize(0);
     while(j < usize(256), j = (j + usize(1)), {
-      if((b.add(j)).* != u8(66), {
+      if(unsafe((b.add(j)).*) != u8(66), {
         bad = (bad + i32(1));
       });
     });
@@ -344,24 +344,24 @@ _nap_long :: (fn(io : Io) -> Impl(Future(i32)))(
   })
 );
 _select_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => match(e.await(select(_read_into(fd, buf, e), _nap_long(e), e)), .Some(_) => i32(1), .None => i32(0)))
+  io.async((e : Io) => match(e.await(select(unsafe(_read_into(fd, buf, e)), _nap_long(e), e)), .Some(_) => i32(1), .None => i32(0)))
 );
 // The join window: the other operand completes at once, so `select` has
 // aborted its losing read and is JOINING it when the holder is aborted. A
 // join wait on an Aborting task cannot be cancelled, so the holder lingers.
 _join_window_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => match(e.await(select(_read_into(fd, buf, e), _ready_now(e), e)), .Some(_) => i32(1), .None => i32(0)))
+  io.async((e : Io) => match(e.await(select(unsafe(_read_into(fd, buf, e)), _ready_now(e), e)), .Some(_) => i32(1), .None => i32(0)))
 );
 _timeout_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => match(e.await(timeout(_read_into(fd, buf, e), Duration.from_millis(i64(1000)), e)), .Ok(_) => i32(1), .Err(_) => i32(0)))
+  io.async((e : Io) => match(e.await(timeout(unsafe(_read_into(fd, buf, e)), Duration.from_millis(i64(1000)), e)), .Ok(_) => i32(1), .Err(_) => i32(0)))
 );
 // `kind`: 0 the select holder, 1 the join window, 2 the timeout holder.
 _aborted_holder_read_does_not_write_after_its_join :: (fn(kind : i32, io : Io) -> unit)({
   mut(fds_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   fds := (*i32)(fds_uninit.as_ptr());
-  assert(pipe_io.pipe(fds) == i32(0), "pipe");
-  rfd := fds.*;
-  wfd := (fds.add(usize(1))).*;
+  assert(unsafe(pipe_io.pipe(fds)) == i32(0), "pipe");
+  rfd := unsafe(fds.*);
+  wfd := unsafe((fds.add(usize(1))).*);
   assert(fcntl_io.setfl(rfd, fcntl_io.getfl(rfd) | O_NONBLOCK) == i32(0), "nonblocking");
   mut(b_uninit) := MaybeUninit(Array(u8, usize(256))).new();
   b := (*u8)(b_uninit.as_ptr());
@@ -371,22 +371,22 @@ _aborted_holder_read_does_not_write_after_its_join :: (fn(kind : i32, io : Io) -
   while(k < i32(20), k = (k + i32(1)), {
     unsafe(write(int(wfd), (*void)((*u8)("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")), usize(32)));
     h := cond(
-      (kind == i32(0)) => io.spawn(_select_holder(rfd, b, io)),
-      (kind == i32(1)) => io.spawn(_join_window_holder(rfd, b, io)),
-      true => io.spawn(_timeout_holder(rfd, b, io))
+      (kind == i32(0)) => io.spawn(unsafe(_select_holder(rfd, b, io))),
+      (kind == i32(1)) => io.spawn(unsafe(_join_window_holder(rfd, b, io))),
+      true => io.spawn(unsafe(_timeout_holder(rfd, b, io)))
     );
     h.abort();
     _hr := h.await();
     // The aborted holder was joined: the buffer is ours again.
     (mut(i) : usize) = usize(0);
     while(i < usize(256), i = (i + usize(1)), {
-      (b.add(i)).* = u8(66);
+      unsafe((b.add(i)).* = u8(66));
     });
     io.await(yield_now(io));
     io.await(yield_now(io));
     (mut(j) : usize) = usize(0);
     while(j < usize(256), j = (j + usize(1)), {
-      if((b.add(j)).* != u8(66), {
+      if(unsafe((b.add(j)).*) != u8(66), {
         bad = (bad + i32(1));
       });
     });

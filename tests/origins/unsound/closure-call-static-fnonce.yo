@@ -1,0 +1,22 @@
+// expect: E0923
+// The same through `Dyn(FnOnce(...))`.
+{ String } :: import("std/string");
+{ System } :: import("std/heap/system");
+global_allocator :: System;
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(str, static))) = .None;
+  {
+    s := String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    v := s.as_str();
+    (d : Box(Dyn(FnOnce(x : &str) -> Option(&str)))) = dyn(Box.new((x : &str) => Option(&str).Some(x)));
+    h = d(v);
+  };
+  match(
+    h,
+    .Some(r) => if(r != "abcdefghijklmnopqrstuvwxyz0123456789", {
+      __yo_panic("dead");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+export(main);

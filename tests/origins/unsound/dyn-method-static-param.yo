@@ -1,0 +1,25 @@
+// expect: E0923
+// An argument of a method called through `Box(Dyn(P))` is judged against the member's `static` parameter, as on the value itself.
+{ String } :: import("std/string");
+{ System } :: import("std/heap/system");
+global_allocator :: System;
+P :: trait(get : (fn(self : &Self, x : &(str, static)) -> Option(&(str, static))));
+Z :: struct(n : i32);
+impl(Z, P(get : (fn(self : &Self, x : &(str, static)) -> Option(&(str, static)))(.Some(x))));
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(str, static))) = .None;
+  {
+    s := String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    v := s.as_str();
+    (d : Box(Dyn(P))) = dyn(Box.new(Z(n : i32(1))));
+    h = d.*.get(v);
+  };
+  match(
+    h,
+    .Some(r) => if(r != "abcdefghijklmnopqrstuvwxyz0123456789", {
+      __yo_panic("dead");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+export(main);

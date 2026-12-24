@@ -106,7 +106,7 @@ _head :: (fn(h : *TlsfHeap, fl : usize, sl : usize) -> *?*_Blk)(
 );
 _bsize :: (fn(b : *_Blk) -> usize)(unsafe(b.*.size) & ~_FLAGS);
 _at :: (fn(b : *_Blk, offset : usize) -> *_Blk)((*_Blk)(unsafe((*u8)(b).add(offset))));
-_next_phys :: (fn(b : *_Blk) -> *_Blk)(_at(b, _bsize(b)));
+_next_phys :: (fn(b : *_Blk) -> *_Blk)(unsafe(_at(b, _bsize(b))));
 _payload :: (fn(b : *_Blk) -> *void)((*void)(unsafe((*u8)(b).add(_HDR))));
 _block_of :: (fn(p : *void) -> *_Blk)((*_Blk)(unsafe((*u8)(p).sub(_HDR))));
 // The index of the highest set bit of `x` (x >= 1).
@@ -141,10 +141,10 @@ _class_at_least :: (fn(size : usize) -> Tuple(usize, usize))({
   _class_of(cond((rounded > usize(0xFFFFFFFF)) => usize(0xFFFFFFFF), true => rounded))
 });
 _insert :: (fn(h : *TlsfHeap, b : *_Blk) -> unit)({
-  cls := _class_of(_bsize(b));
+  cls := _class_of(unsafe(_bsize(b)));
   fl := cls.0;
   sl := cls.1;
-  head := _head(h, fl, sl);
+  head := unsafe(_head(h, fl, sl));
   first := unsafe(head.*);
   unsafe(b.*.next_free = first);
   unsafe(b.*.prev_free = .None);
@@ -156,13 +156,13 @@ _insert :: (fn(h : *TlsfHeap, b : *_Blk) -> unit)({
     .None => ()
   );
   unsafe(head.* = .Some(b));
-  w := _sl_word(h, fl);
+  w := unsafe(_sl_word(h, fl));
   unsafe(w.* = (w.* | (usize(1) << sl)));
-  c := _ctrl(h);
+  c := unsafe(_ctrl(h));
   unsafe(c.*.fl_bitmap = (c.*.fl_bitmap | (usize(1) << fl)));
 });
 _remove :: (fn(h : *TlsfHeap, b : *_Blk) -> unit)({
-  cls := _class_of(_bsize(b));
+  cls := _class_of(unsafe(_bsize(b)));
   fl := cls.0;
   sl := cls.1;
   next := unsafe(b.*.next_free);
@@ -183,11 +183,11 @@ _remove :: (fn(h : *TlsfHeap, b : *_Blk) -> unit)({
       unsafe(_head(h, fl, sl).* = next);
       cond(
         next.is_none() => {
-          w := _sl_word(h, fl);
+          w := unsafe(_sl_word(h, fl));
           unsafe(w.* = (w.* &~(usize(1) << sl)));
           cond(
             (unsafe(w.*) == usize(0)) => {
-              c := _ctrl(h);
+              c := unsafe(_ctrl(h));
               unsafe(c.*.fl_bitmap = (c.*.fl_bitmap & ~(usize(1) << fl)));
             },
             true => ()
@@ -239,7 +239,7 @@ _setup :: (fn(h : *TlsfHeap) -> unit)({
   unsafe(first.*.size = (first_size | _FREE));
   unsafe(sentinel.*.prev_phys = .Some(first));
   unsafe(sentinel.*.size = (_HDR | _PREV_FREE));
-  _insert(h, first);
+  unsafe(_insert(h, first));
 });
 impl(
   TlsfHeap,
@@ -247,7 +247,7 @@ impl(
   /// is trimmed to 16-byte boundaries and to 4 GiB less 17 bytes; a region
   /// too small for the control block serves nothing.
   over : (fn(base : *u8, len : usize) -> Self)({
-    addr := registry.address_of((*void)(base));
+    addr := unsafe(registry.address_of((*void)(base)));
     skip := ((_GRAN - (addr % _GRAN)) % _GRAN);
     usable := cond((len > skip) => (len - skip), true => usize(0));
     capped := cond((usable > _MAX_REGION) => _MAX_REGION, true => usable);
@@ -263,7 +263,7 @@ impl(
       unsafe(h.*.ready) => true,
       unsafe(h.*.base).is_none() => false,
       true => {
-        _setup(h);
+        unsafe(_setup(h));
         unsafe(h.*.ready = true);
         true
       }
@@ -272,16 +272,16 @@ impl(
   /// A block of `size` bytes aligned to `align` (a power of two), or `.None`.
   alloc : (fn(h : *Self, size : usize, align : usize) -> ?*void)(
     cond(
-      !TlsfHeap.ensure_ready(h) => .None,
-      ((align <= _GRAN) && ((_HDR % _GRAN) == usize(0))) => _alloc_core(h, size),
-      true => _alloc_aligned(h, size, align)
+      !unsafe(TlsfHeap.ensure_ready(h)) => .None,
+      ((align <= _GRAN) && ((_HDR % _GRAN) == usize(0))) => unsafe(_alloc_core(h, size)),
+      true => unsafe(_alloc_aligned(h, size, align))
     )
   ),
   /// Release a block from `alloc` or `realloc`. `.None` does nothing.
   free : (fn(h : *Self, ptr : ?*void) -> unit)(
     match(
       ptr,
-      .Some(p) => _free_block(h, p),
+      .Some(p) => unsafe(_free_block(h, p)),
       .None => ()
     )
   ),
@@ -292,17 +292,17 @@ impl(
   realloc : (fn(h : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
     match(
       ptr,
-      .None => TlsfHeap.alloc(h, new_size, align),
+      .None => unsafe(TlsfHeap.alloc(h, new_size, align)),
       .Some(p) => cond(
-        _resize_in_place(h, p, new_size) => Option(*void).Some(p),
+        unsafe(_resize_in_place(h, p, new_size)) => Option(*void).Some(p),
         true => match(
-          TlsfHeap.alloc(h, new_size, align),
+          unsafe(TlsfHeap.alloc(h, new_size, align)),
           .Some(q) => {
             n := cond((old_size < new_size) => old_size, true => new_size);
             // SAFETY: `p` holds `old_size` bytes and `q` `new_size`; they are
             // distinct blocks.
             unsafe(memcpy(q, p, n));
-            _free_block(h, p);
+            unsafe(_free_block(h, p));
             Option(*void).Some(q)
           },
           .None => Option(*void).None
@@ -323,21 +323,21 @@ impl(
   allocations : (fn(h : *Self) -> usize)(cond(unsafe(h.*.ready) => unsafe(_ctrl(h).*.alloc_count), true => usize(0))),
   /// The payload bytes of the live block of `ptr` (at least what was asked
   /// for): what a `realloc` that moves it copies.
-  payload_size : (fn(h : *Self, ptr : *void) -> usize)(_bsize(_block_of(ptr)) - _HDR)
+  payload_size : (fn(h : *Self, ptr : *void) -> usize)(unsafe(_bsize(_block_of(ptr))) - _HDR)
 );
 // Split `b` (taken off its list) to `needed` bytes when the rest makes a
 // block, putting the rest back as a free block. Returns `b`'s size after.
 _split :: (fn(h : *TlsfHeap, b : *_Blk, needed : usize) -> usize)({
-  bsize := _bsize(b);
+  bsize := unsafe(_bsize(b));
   rem := (bsize - needed);
   cond(
     (rem >= _MIN_BLOCK) => {
       unsafe(b.*.size = (needed | (b.*.size & _FLAGS)));
-      tail := _at(b, needed);
+      tail := unsafe(_at(b, needed));
       unsafe(tail.*.prev_phys = .Some(b));
       unsafe(tail.*.size = (rem | _FREE));
-      _insert(h, tail);
-      after := _next_phys(tail);
+      unsafe(_insert(h, tail));
+      after := unsafe(_next_phys(tail));
       unsafe(after.*.size = (after.*.size | _PREV_FREE));
       unsafe(after.*.prev_phys = .Some(tail));
       needed
@@ -351,7 +351,7 @@ _needed :: (fn(size : usize) -> usize)({
   cond((n < _MIN_BLOCK) => _MIN_BLOCK, true => n)
 });
 _count_alloc :: (fn(h : *TlsfHeap, bytes : usize) -> unit)({
-  c := _ctrl(h);
+  c := unsafe(_ctrl(h));
   unsafe(c.*.live_bytes = (c.*.live_bytes + bytes));
   cond(
     (unsafe(c.*.live_bytes) > unsafe(c.*.peak_bytes)) => {
@@ -368,15 +368,15 @@ _alloc_core :: (fn(h : *TlsfHeap, size : usize) -> ?*void)(
     true => {
       needed := _needed(cond((size == usize(0)) => usize(1), true => size));
       match(
-        _find(h, needed),
+        unsafe(_find(h, needed)),
         .Some(b) => {
-          _remove(h, b);
-          bsize := _split(h, b, needed);
+          unsafe(_remove(h, b));
+          bsize := unsafe(_split(h, b, needed));
           unsafe(b.*.size = (b.*.size & ~_FREE));
-          nb := _next_phys(b);
+          nb := unsafe(_next_phys(b));
           unsafe(nb.*.size = (nb.*.size & ~_PREV_FREE));
-          _count_alloc(h, bsize);
-          Option(*void).Some(_payload(b))
+          unsafe(_count_alloc(h, bsize));
+          Option(*void).Some(unsafe(_payload(b)))
         },
         .None => Option(*void).None
       )
@@ -391,42 +391,42 @@ _alloc_aligned :: (fn(h : *TlsfHeap, size : usize, align : usize) -> ?*void)(
     ((align == usize(0)) || ((align & (align - usize(1))) != usize(0)) || (align >= unsafe(h.*.len))) => .None,
     (size > (usize(0xFFFFFFFF) - align - _MIN_BLOCK)) => .None,
     true => match(
-      _alloc_core(h, cond((size == usize(0)) => usize(1), true => size) + align + _MIN_BLOCK),
+      unsafe(_alloc_core(h, cond((size == usize(0)) => usize(1), true => size) + align + _MIN_BLOCK)),
       .None => Option(*void).None,
       .Some(p) => {
-        off := (registry.address_of(p) % align);
+        off := (unsafe(registry.address_of(p)) % align);
         cond(
           (off == usize(0)) => Option(*void).Some(p),
           true => {
-            b := _block_of(p);
-            bsize0 := _bsize(b);
+            b := unsafe(_block_of(p));
+            bsize0 := unsafe(_bsize(b));
             mut(front) := (align - off);
             while(front < _MIN_BLOCK, {
               front = (front + align);
             });
-            nb := _at(b, front);
+            nb := unsafe(_at(b, front));
             cond(
               ((unsafe(b.*.size) & _PREV_FREE) != usize(0)) => {
                 // The block before `b` is free: it takes the front.
                 prev := unsafe(b.*.prev_phys).unwrap();
-                _remove(h, prev);
+                unsafe(_remove(h, prev));
                 unsafe(prev.*.size = ((prev.*.size & _FLAGS) | (_bsize(prev) + front)));
-                _insert(h, prev);
+                unsafe(_insert(h, prev));
                 unsafe(nb.*.prev_phys = .Some(prev));
               },
               true => {
                 unsafe(b.*.size = (front | _FREE));
-                _insert(h, b);
+                unsafe(_insert(h, b));
                 unsafe(nb.*.prev_phys = .Some(b));
               }
             );
             unsafe(nb.*.size = ((bsize0 - front) | _PREV_FREE));
-            after := _next_phys(nb);
+            after := unsafe(_next_phys(nb));
             unsafe(after.*.size = (after.*.size & ~_PREV_FREE));
             unsafe(after.*.prev_phys = .Some(nb));
-            c := _ctrl(h);
+            c := unsafe(_ctrl(h));
             unsafe(c.*.live_bytes = (c.*.live_bytes - front));
-            Option(*void).Some(_payload(nb))
+            Option(*void).Some(unsafe(_payload(nb)))
           }
         )
       }
@@ -434,24 +434,24 @@ _alloc_aligned :: (fn(h : *TlsfHeap, size : usize, align : usize) -> ?*void)(
   )
 );
 _free_block :: (fn(h : *TlsfHeap, p : *void) -> unit)({
-  base := registry.address_of((*void)(unsafe(h.*.base).unwrap()));
-  at := registry.address_of(p);
+  base := unsafe(registry.address_of((*void)(unsafe(h.*.base).unwrap())));
+  at := unsafe(registry.address_of(p));
   cond(
     // A literal, not `panic`: a message `String` would be a block, and the
     // global face holds its lock here.
     ((at < base) || (at >= (base + unsafe(h.*.len)))) => __yo_panic("TlsfHeap.free: the block is not from this heap"),
     true => ()
   );
-  mut(b) := _block_of(p);
+  mut(b) := unsafe(_block_of(p));
   cond(
     ((unsafe(b.*.size) & _FREE) != usize(0)) => __yo_panic("TlsfHeap.free: the block was freed twice"),
     true => ()
   );
-  freed := _bsize(b);
-  next := _next_phys(b);
+  freed := unsafe(_bsize(b));
+  next := unsafe(_next_phys(b));
   cond(
     ((unsafe(next.*.size) & _FREE) != usize(0)) => {
-      _remove(h, next);
+      unsafe(_remove(h, next));
       unsafe(b.*.size = ((b.*.size & _FLAGS) | (freed + _bsize(next))));
     },
     true => ()
@@ -459,7 +459,7 @@ _free_block :: (fn(h : *TlsfHeap, p : *void) -> unit)({
   cond(
     ((unsafe(b.*.size) & _PREV_FREE) != usize(0)) => {
       prev := unsafe(b.*.prev_phys).unwrap();
-      _remove(h, prev);
+      unsafe(_remove(h, prev));
       unsafe(prev.*.size = ((prev.*.size & _FLAGS) | (_bsize(prev) + _bsize(b))));
       // `b`'s header now lies inside `prev`'s free block, past its free-list
       // links (`prev` holds at least `_MIN_BLOCK` bytes). Mark it free, so a
@@ -471,12 +471,12 @@ _free_block :: (fn(h : *TlsfHeap, p : *void) -> unit)({
     },
     true => ()
   );
-  after := _next_phys(b);
+  after := unsafe(_next_phys(b));
   unsafe(after.*.size = (after.*.size | _PREV_FREE));
   unsafe(after.*.prev_phys = .Some(b));
   unsafe(b.*.size = (b.*.size | _FREE));
-  _insert(h, b);
-  c := _ctrl(h);
+  unsafe(_insert(h, b));
+  c := unsafe(_ctrl(h));
   unsafe(c.*.live_bytes = (c.*.live_bytes - freed));
   unsafe(c.*.live_blocks = (c.*.live_blocks - usize(1)));
 });
@@ -488,30 +488,30 @@ _resize_in_place :: (fn(h : *TlsfHeap, p : *void, size : usize) -> bool)(
     (size >= unsafe(h.*.len)) => false,
     true => {
       needed := _needed(cond((size == usize(0)) => usize(1), true => size));
-      b := _block_of(p);
-      cur := _bsize(b);
-      c := _ctrl(h);
+      b := unsafe(_block_of(p));
+      cur := unsafe(_bsize(b));
+      c := unsafe(_ctrl(h));
       cond(
         (needed <= cur) => {
           rem := (cur - needed);
           cond(
             (rem >= _MIN_BLOCK) => {
               unsafe(b.*.size = (needed | (b.*.size & _FLAGS)));
-              tail := _at(b, needed);
+              tail := unsafe(_at(b, needed));
               unsafe(tail.*.prev_phys = .Some(b));
               unsafe(tail.*.size = (rem | _FREE));
-              mut(after) := _next_phys(tail);
+              mut(after) := unsafe(_next_phys(tail));
               // A free block after the tail merges with it: no two free
               // blocks are ever neighbours.
               cond(
                 ((unsafe(after.*.size) & _FREE) != usize(0)) => {
-                  _remove(h, after);
+                  unsafe(_remove(h, after));
                   unsafe(tail.*.size = ((tail.*.size & _FLAGS) | (rem + _bsize(after))));
-                  after = _next_phys(tail);
+                  after = unsafe(_next_phys(tail));
                 },
                 true => ()
               );
-              _insert(h, tail);
+              unsafe(_insert(h, tail));
               unsafe(after.*.size = (after.*.size | _PREV_FREE));
               unsafe(after.*.prev_phys = .Some(tail));
               unsafe(c.*.live_bytes = (c.*.live_bytes - rem));
@@ -521,16 +521,16 @@ _resize_in_place :: (fn(h : *TlsfHeap, p : *void, size : usize) -> bool)(
           true
         },
         true => {
-          next := _next_phys(b);
-          avail := (cur + _bsize(next));
+          next := unsafe(_next_phys(b));
+          avail := (cur + unsafe(_bsize(next)));
           cond(
             (((unsafe(next.*.size) & _FREE) != usize(0)) && (avail >= needed)) => {
-              _remove(h, next);
+              unsafe(_remove(h, next));
               unsafe(b.*.size = ((b.*.size & _FLAGS) | avail));
-              bsize := _split(h, b, needed);
+              bsize := unsafe(_split(h, b, needed));
               cond(
                 (bsize == avail) => {
-                  nb := _next_phys(b);
+                  nb := unsafe(_next_phys(b));
                   unsafe(nb.*.size = (nb.*.size & ~_PREV_FREE));
                 },
                 true => ()
@@ -555,12 +555,12 @@ _resize_in_place :: (fn(h : *TlsfHeap, p : *void, size : usize) -> bool)(
 _STALE_ALLOC :: "allocation through a TlsfAllocator that was dropped: this Allocator value outlived the allocator it came from";
 _STALE_REALLOC :: "realloc routed to a TlsfAllocator that was dropped";
 _STALE_FREE :: "free routed to a TlsfAllocator that was dropped";
-_heap :: (fn(s : *registry.Slot) -> *TlsfHeap)((*TlsfHeap)(registry.state_of(s)));
+_heap :: (fn(s : *registry.Slot) -> *TlsfHeap)((*TlsfHeap)(unsafe(registry.state_of(s))));
 _tlsf_alloc :: (fn(ticket : usize, size : usize, align : usize) -> ?*void)({
   s := registry.enter(ticket, _STALE_ALLOC);
-  p := TlsfHeap.alloc(_heap(s), size, align);
-  cond(p.is_some() => registry.count_alloc(s, size), true => ());
-  registry.leave(s);
+  p := unsafe(TlsfHeap.alloc(_heap(s), size, align));
+  cond(p.is_some() => unsafe(registry.count_alloc(s, size)), true => ());
+  unsafe(registry.leave(s));
   p
 });
 _tlsf_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) -> unit)(
@@ -568,24 +568,24 @@ _tlsf_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) -> 
     ptr,
     .Some(p) => {
       s := registry.enter(ticket, _STALE_FREE);
-      _free_block(_heap(s), p);
-      registry.count_free(s, size);
-      registry.leave(s);
+      unsafe(_free_block(_heap(s), p));
+      unsafe(registry.count_free(s, size));
+      unsafe(registry.leave(s));
     },
     .None => ()
   )
 );
 _tlsf_realloc :: (fn(ticket : usize, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
   s := registry.enter(ticket, _STALE_REALLOC);
-  q := TlsfHeap.realloc(_heap(s), ptr, old_size, new_size, align);
+  q := unsafe(TlsfHeap.realloc(_heap(s), ptr, old_size, new_size, align));
   cond(
     q.is_some() => cond(
-      ptr.is_some() => registry.count_resize(s, old_size, new_size),
-      true => registry.count_alloc(s, new_size)
+      ptr.is_some() => unsafe(registry.count_resize(s, old_size, new_size)),
+      true => unsafe(registry.count_alloc(s, new_size))
     ),
     true => ()
   );
-  registry.leave(s);
+  unsafe(registry.leave(s));
   q
 });
 // The kind as an `AllocOps` implementor; `state` is the ticket (see
@@ -594,18 +594,18 @@ _TlsfKind :: struct();
 impl(
   _TlsfKind,
   AllocOps(
-    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_tlsf_alloc(registry.ticket_of(.Some((*void)(state))), size, align)),
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_tlsf_alloc(unsafe(registry.ticket_of(.Some((*void)(state)))), size, align)),
     realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
-      _tlsf_realloc(registry.ticket_of(.Some((*void)(state))), ptr, old_size, new_size, align)
+      unsafe(_tlsf_realloc(registry.ticket_of(.Some((*void)(state))), ptr, old_size, new_size, align))
     ),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(
-      _tlsf_free(registry.ticket_of(.Some((*void)(state))), ptr, size, align)
+      unsafe(_tlsf_free(registry.ticket_of(.Some((*void)(state))), ptr, size, align))
     )
   )
 );
 // SAFETY: the kind has no state of its own; the slot it names is locked on
 // every call.
-impl(_TlsfKind, Sync());
+unsafe(impl(_TlsfKind, Sync()));
 /// A TLSF allocator over a buffer lent for the allocator's whole life. See
 /// the module notes.
 TlsfAllocator :: struct(buf : &mut [u8], ticket : usize);
@@ -623,7 +623,7 @@ impl(
     );
     // SAFETY: `r` is a fresh block of `size_of(TlsfHeap)` bytes.
     unsafe(r.* = TlsfHeap.over(__yo_slice_ptr(buf), __yo_slice_len(buf)));
-    t := registry.open((*void)(r));
+    t := unsafe(registry.open((*void)(r)));
     TlsfAllocator(buf : buf, ticket : t)
   }),
   /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
@@ -631,35 +631,35 @@ impl(
   allocator : (fn(self : &Self) -> Allocator)(
     // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
     // read it back as a number, never through the pointer.
-    Allocator.from_raw((*_TlsfKind)(registry.ctx_of(self.ticket).unwrap()))
+    unsafe(Allocator.from_raw((*_TlsfKind)(registry.ctx_of(self.ticket).unwrap())))
   ),
   /// The bytes of the buffer the heap uses, control block included.
   capacity : (fn(self : &Self) -> usize)({
     s := registry.enter(self.ticket, _STALE_ALLOC);
-    n := TlsfHeap.capacity(_heap(s));
-    registry.leave(s);
+    n := unsafe(TlsfHeap.capacity(_heap(s)));
+    unsafe(registry.leave(s));
     n
   }),
   /// Bytes in blocks placed here and not freed, block headers and owner
   /// prefixes included.
   used_bytes : (fn(self : &Self) -> usize)({
     s := registry.enter(self.ticket, _STALE_ALLOC);
-    n := TlsfHeap.live_bytes(_heap(s));
-    registry.leave(s);
+    n := unsafe(TlsfHeap.live_bytes(_heap(s)));
+    unsafe(registry.leave(s));
     n
   }),
   /// The most `used_bytes` has been.
   peak_bytes : (fn(self : &Self) -> usize)({
     s := registry.enter(self.ticket, _STALE_ALLOC);
-    n := TlsfHeap.peak_bytes(_heap(s));
-    registry.leave(s);
+    n := unsafe(TlsfHeap.peak_bytes(_heap(s)));
+    unsafe(registry.leave(s));
     n
   }),
   /// Blocks placed here and not yet freed.
   live_blocks : (fn(self : &Self) -> usize)({
     s := registry.enter(self.ticket, _STALE_ALLOC);
-    n := registry.live_of(s);
-    registry.leave(s);
+    n := unsafe(registry.live_of(s));
+    unsafe(registry.leave(s));
     n
   }),
   /// Panics if a block placed here is live. Afterwards every `Allocator`
@@ -667,7 +667,7 @@ impl(
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
       r := registry.close(self.ticket, "TlsfAllocator dropped");
-      GlobalAllocator.free(.Some(r));
+      unsafe(GlobalAllocator.free(.Some(r)));
     })
   )
 );
@@ -681,7 +681,7 @@ _TlsfGlobal :: struct(heap : TlsfHeap, lock : atomic_size_t, report_at_exit : bo
 /// The program's heap under `global_allocator :: Tlsf(...)`, over a region
 /// of `N` bytes. Built by `Tlsf`; see the module notes.
 TlsfAlloc :: (fn(comptime(N) : usize) -> comptime(Type))(
-  struct(region : *Array(u8, N), global : _TlsfGlobal)
+  struct(_region : *Array(u8, N), _global : _TlsfGlobal)
 );
 // The heap the exit report reads: the address of the one `_TlsfGlobal`,
 // stored by its first call. `addr_of` of a `::` constant is a writable static
@@ -690,11 +690,11 @@ TlsfAlloc :: (fn(comptime(N) : usize) -> comptime(Type))(
 _REPORT_SLOT :: atomic_size_t(usize(0));
 _lock :: (fn(g : *_TlsfGlobal) -> unit)({
   mut(expected) := usize(0);
-  while(!atomic_compare_exchange_size_t(addr_of(g.*.lock), addr_of(expected), usize(1), memory_order_acquire, memory_order_relaxed), {
+  while(!unsafe(atomic_compare_exchange_size_t(addr_of(g.*.lock), addr_of(expected), usize(1), memory_order_acquire, memory_order_relaxed)), {
     expected = usize(0);
   });
 });
-_unlock :: (fn(g : *_TlsfGlobal) -> unit)(atomic_store_size_t(addr_of(g.*.lock), usize(0), memory_order_release));
+_unlock :: (fn(g : *_TlsfGlobal) -> unit)(unsafe(atomic_store_size_t(addr_of(g.*.lock), usize(0), memory_order_release)));
 // Under the lock: point the heap at its region on the first call, and
 // register the exit report when it is asked for.
 _ensure_global :: (fn(g : *_TlsfGlobal, region : *u8, len : usize) -> unit)({
@@ -707,35 +707,35 @@ _ensure_global :: (fn(g : *_TlsfGlobal, region : *u8, len : usize) -> unit)({
   cond(
     (unsafe(g.*.report_at_exit) && !unsafe(g.*.registered)) => {
       unsafe(g.*.registered = true);
-      atomic_store_size_t(addr_of(_REPORT_SLOT), registry.address_of((*void)(g)), memory_order_release);
+      unsafe(atomic_store_size_t(addr_of(_REPORT_SLOT), registry.address_of((*void)(g)), memory_order_release));
       _ := unsafe(atexit(_report_at_exit));
     },
     true => ()
   );
 });
 _global_alloc :: (fn(g : *_TlsfGlobal, region : *u8, len : usize, size : usize, align : usize) -> ?*void)({
-  _lock(g);
-  _ensure_global(g, region, len);
-  p := TlsfHeap.alloc(unsafe(addr_of(g.*.heap)), size, align);
-  _unlock(g);
+  unsafe(_lock(g));
+  unsafe(_ensure_global(g, region, len));
+  p := unsafe(TlsfHeap.alloc(unsafe(addr_of(g.*.heap)), size, align));
+  unsafe(_unlock(g));
   p
 });
 _global_realloc :: (fn(g : *_TlsfGlobal, region : *u8, len : usize, ptr : ?*void, new_size : usize, align : usize) -> ?*void)({
-  _lock(g);
-  _ensure_global(g, region, len);
+  unsafe(_lock(g));
+  unsafe(_ensure_global(g, region, len));
   h := unsafe(addr_of(g.*.heap));
-  old_size := match(ptr, .Some(p) => TlsfHeap.payload_size(h, p), .None => usize(0));
-  q := TlsfHeap.realloc(h, ptr, old_size, new_size, align);
-  _unlock(g);
+  old_size := match(ptr, .Some(p) => unsafe(TlsfHeap.payload_size(h, p)), .None => usize(0));
+  q := unsafe(TlsfHeap.realloc(h, ptr, old_size, new_size, align));
+  unsafe(_unlock(g));
   q
 });
 _global_free :: (fn(g : *_TlsfGlobal, ptr : ?*void) -> unit)(
   match(
     ptr,
     .Some(_) => {
-      _lock(g);
-      TlsfHeap.free(unsafe(addr_of(g.*.heap)), ptr);
-      _unlock(g);
+      unsafe(_lock(g));
+      unsafe(TlsfHeap.free(unsafe(addr_of(g.*.heap)), ptr));
+      unsafe(_unlock(g));
     },
     .None => ()
   )
@@ -743,16 +743,16 @@ _global_free :: (fn(g : *_TlsfGlobal, ptr : ?*void) -> unit)(
 // A count read under the lock: 0 = live blocks, 1 = live bytes, 2 = peak
 // bytes, 3 = allocations, 4 = capacity.
 _global_count :: (fn(g : *_TlsfGlobal, which : u8) -> usize)({
-  _lock(g);
+  unsafe(_lock(g));
   h := unsafe(addr_of(g.*.heap));
   n := cond(
-    (which == u8(0)) => TlsfHeap.live_blocks(h),
-    (which == u8(1)) => TlsfHeap.live_bytes(h),
-    (which == u8(2)) => TlsfHeap.peak_bytes(h),
-    (which == u8(3)) => TlsfHeap.allocations(h),
-    true => TlsfHeap.capacity(h)
+    (which == u8(0)) => unsafe(TlsfHeap.live_blocks(h)),
+    (which == u8(1)) => unsafe(TlsfHeap.live_bytes(h)),
+    (which == u8(2)) => unsafe(TlsfHeap.peak_bytes(h)),
+    (which == u8(3)) => unsafe(TlsfHeap.allocations(h)),
+    true => unsafe(TlsfHeap.capacity(h))
   );
-  _unlock(g);
+  unsafe(_unlock(g));
   n
 });
 // "1.5 MiB" into `buf`, which holds 32 bytes.
@@ -777,10 +777,10 @@ _print_report :: (fn(g : *_TlsfGlobal, at_exit : bool) -> unit)({
     true => unsafe(snprintf((*char)(addr_of(label(usize(0)))), usize(16), "live"))
   );
   mut(total) := Array(u8, 32).fill(u8(0));
-  _lock(g);
+  unsafe(_lock(g));
   h := unsafe(addr_of(g.*.heap));
-  _format_size((*char)(addr_of(peak(usize(0)))), TlsfHeap.peak_bytes(h));
-  _format_size((*char)(addr_of(total(usize(0)))), TlsfHeap.capacity(h));
+  unsafe(_format_size((*char)(addr_of(peak(usize(0)))), TlsfHeap.peak_bytes(h)));
+  unsafe(_format_size((*char)(addr_of(total(usize(0)))), TlsfHeap.capacity(h)));
   _ := unsafe(fflush(.Some(stdout)));
   _ := unsafe(
     fprintf(
@@ -794,12 +794,12 @@ _print_report :: (fn(g : *_TlsfGlobal, at_exit : bool) -> unit)({
       TlsfHeap.live_bytes(h)
     )
   );
-  _unlock(g);
+  unsafe(_unlock(g));
 });
 _report_at_exit :: (fn() -> unit)({
-  at := atomic_load_size_t(addr_of(_REPORT_SLOT), memory_order_acquire);
+  at := unsafe(atomic_load_size_t(addr_of(_REPORT_SLOT), memory_order_acquire));
   cond(
-    (at != usize(0)) => _print_report((*_TlsfGlobal)(unsafe((*u8)(registry.ctx_of(at).unwrap()))), true),
+    (at != usize(0)) => unsafe(_print_report((*_TlsfGlobal)((*u8)(registry.ctx_of(at).unwrap())), true)),
     true => ()
   );
 });
@@ -808,27 +808,27 @@ impl(
   TlsfAlloc(N),
   GlobalAlloc(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(
-      _global_alloc(unsafe(addr_of(state.*.global)), (*u8)(unsafe(state.*.region)), N, size, align)
+      unsafe(_global_alloc(unsafe(addr_of(state.*._global)), (*u8)(unsafe(state.*._region)), N, size, align))
     ),
     realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(
-      _global_realloc(unsafe(addr_of(state.*.global)), (*u8)(unsafe(state.*.region)), N, ptr, new_size, align)
+      unsafe(_global_realloc(unsafe(addr_of(state.*._global)), (*u8)(unsafe(state.*._region)), N, ptr, new_size, align))
     ),
-    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(_global_free(unsafe(addr_of(state.*.global)), ptr))
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(unsafe(_global_free(unsafe(addr_of(state.*._global)), ptr)))
   ),
   /// Blocks handed out and not freed.
-  live_blocks : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(0))),
+  live_blocks : (fn(state : *Self) -> usize)(unsafe(_global_count(unsafe(addr_of(state.*._global)), u8(0)))),
   /// Bytes in live blocks, block headers included.
-  live_bytes : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(1))),
+  live_bytes : (fn(state : *Self) -> usize)(unsafe(_global_count(unsafe(addr_of(state.*._global)), u8(1)))),
   /// The most `live_bytes` has been.
-  peak_bytes : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(2))),
+  peak_bytes : (fn(state : *Self) -> usize)(unsafe(_global_count(unsafe(addr_of(state.*._global)), u8(2)))),
   /// Blocks handed out since the first, freed or not.
-  allocations : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(3))),
+  allocations : (fn(state : *Self) -> usize)(unsafe(_global_count(unsafe(addr_of(state.*._global)), u8(3)))),
   /// The bytes of the region the heap uses, control block included (0 before
   /// the first allocation).
-  capacity : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(4))),
+  capacity : (fn(state : *Self) -> usize)(unsafe(_global_count(unsafe(addr_of(state.*._global)), u8(4)))),
   /// Print the report line on stderr now:
   /// `heap: peak 1.2 MiB of 4.0 MiB, 812 allocations, live: 3 blocks / 96 bytes`.
-  report : (fn(state : *Self) -> unit)(_print_report(unsafe(addr_of(state.*.global)), false))
+  report : (fn(state : *Self) -> unit)(unsafe(_print_report(unsafe(addr_of(state.*._global)), false)))
 );
 /// The TLSF heap over `region`, a static of the root module, as the value of
 /// `global_allocator`:
@@ -849,8 +849,8 @@ Tlsf :: (
   comptime_assert(N >= _MIN_GLOBAL_REGION, "Tlsf: the region is smaller than 64 KiB");
   comptime_assert(N <= _MAX_REGION, "Tlsf: the region is larger than 4294967279 bytes (4 GiB less 17)");
   TlsfAlloc(N)(
-    region : region,
-    global : _TlsfGlobal(
+    _region : region,
+    _global : _TlsfGlobal(
       heap : TlsfHeap(base : .None, len : usize(0), ready : false),
       lock : atomic_size_t(usize(0)),
       report_at_exit : report_at_exit,

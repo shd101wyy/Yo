@@ -283,6 +283,19 @@ f := u8(300); // error[E1102]
 g := u8(i32(300)); // OK: a conversion between TYPED integers truncates (g == 44)
 ```
 
+An array constant takes its slot's type the same way, and every element must fit the element type:
+
+```yo
+sizes :: [200, 300];
+(h : Array(u16, 2)) = sizes; // OK
+(i : Array(u8, 2)) = sizes; // error[E1102]: the compile-time value 300 does not fit in u8
+```
+
+A compile-time `f32` is the `f32` the same expression has at run time: an integer or a float
+literal is rounded to `f32` once, from its digits, and so is the result of each operation
+(`f32(16777217) == f32(16777216.0)`). A `comptime_float` constant is held as an `f64`, so in an
+`f32` slot that `f64` is rounded.
+
 With no slot, a `comptime_int` defaults to `i32` (and a `comptime_float` to `f64`) when it becomes
 a runtime value, and it must fit that type as it must fit a written one: `x := 5000000000` is
 `error[E1102]`, and `(x : i64) = 5000000000` is the fix. In a `cond` or `match`, a comptime arm joins at its concrete sibling's type in
@@ -347,7 +360,14 @@ match of compile time: the same expressions on constants are compile errors,
 and a comptime function that reaches a panic is a compile error that carries
 its message. Arithmetic that wraps by design calls `wrapping_add`,
 `wrapping_sub` or `wrapping_mul`. See [MEMORY_SAFETY.md](MEMORY_SAFETY.md) for
-the full rules, including the `unwrap` ban.
+the full rules, including what `unwrap` requires.
+
+The C interop types (`char`, `short`, `int`, `long`, `uint`, …) are integers in
+this table too, at the width and signedness the target's C compiler gives them:
+their `+`, `-`, `*`, `/`, `%` and negation abort as above, a float converted to
+one saturates, and a compile-time number that does not fit one is a compile
+error (E1102). They have no wrapping methods: convert to the fixed-width type of
+the same width to wrap (`u32(a).wrapping_add(u32(b))`).
 
 The count of `<<` and `>>` is either the operand's own type or a `u32`, as in Rust:
 `i8(1) << i8(3)` and `i8(1) << u32(3)` both give `8`. A `where(T <: Integer)` body
@@ -426,10 +446,15 @@ factorial2 :: (fn(n : i32) -> i32)({
 });
 ```
 
+`continue` in the body goes on with the step, then the condition; `break`
+leaves the loop. A `break` or `continue` written in the condition or in the
+step belongs to the loop around it, and is an error when there is none.
+
 A loop's proof clauses are arguments in its head, after the step and before
-the body: `while(condition, [step,] [invariant(...),] [decreases(m),] body)`,
-and `for(source, [invariant(...),] x => body)` for a `for` loop. Each is
-written at most once and in that order
+the body: `while(condition, [step,] [invariant(p),]... [decreases(m),] body)`,
+and `for(source, [invariant(p),]... x => body)` for a `for` loop. They are
+written in that order, an `invariant` for each condition and `decreases` at
+most once
 ([Formal verification](./FORMAL_VERIFICATION.md#loop-invariants)).
 
 ### Iterator and for loop
@@ -486,7 +511,7 @@ for(iter_expr, variable => {
 });
 ```
 
-`for` iterates **by value** — `for(coll, (x) => body)` lowers to `coll.into_iter()` followed by a standard `next()`-loop. `into_iter` takes the collection by value, so the value form **consumes** `coll`: the iterator owns it. A collection that is read again after the loop is walked in place with `for(&coll, x => body)` (below), or iterated as a copy, `for(coll.clone(), x => body)`. The same holds for the other iterators that hold their source: `into_keys()` and `into_values()` on a map, `chunks(n)` and `windows(n)` on a list. `chars()`, `bytes()`, `char_indices()` and `lines()` on a `String` or a `str` lend instead: the iterator borrows the string, which stays frozen while it lives. The collections and `String` are values, so a later use of one the loop consumed is E0901. A collection's `iter()` lends instead: it is the read walk below as an iterator, each element a `&T` (a map's a `Tuple(&K, &V)`; `keys()` and `values()` lend the keys or the values), and `iter_mut()` (`values_mut()` on a map) is the write walk; the collection is frozen while the iterator lives. `iter().cloned()` and `iter().copied()` turn the references into values. `iter_raw()` yields raw pointers into the storage and holds the storage, not the collection: it is for `pragma(Pragma.AllowUnsafe)` code, and the collection must outlive the walk. The body owns each element, and the element's binding is immutable, so changing one starts with `mut(y) := x;`. In-place mutation of the elements uses the borrow form `for(&mut coll, x => body)` below, or an index loop with index writes:
+`for` iterates **by value** — `for(coll, (x) => body)` lowers to `coll.into_iter()` followed by a standard `next()`-loop. `into_iter` takes the collection by value, so the value form **consumes** `coll`: the iterator owns it. A collection that is read again after the loop is walked in place with `for(&coll, x => body)` (below), or iterated as a copy, `for(coll.clone(), x => body)`. The same holds for the other iterators that hold their source: `into_keys()` and `into_values()` on a map, `chunks(n)` and `windows(n)` on a list. `chars()`, `bytes()`, `char_indices()` and `lines()` on a `String` or a `str` lend instead: the iterator borrows the string, which stays frozen while it lives. The collections and `String` are values, so a later use of one the loop consumed is E0901. A collection's `iter()` lends instead: it is the read walk below as an iterator, each element a `&T` (a map's a `Tuple(&K, &V)`; `keys()` and `values()` lend the keys or the values), and `iter_mut()` (`values_mut()` on a map) is the write walk; the collection is frozen while the iterator lives. `iter().cloned()` and `iter().copied()` turn the references into values. `iter_raw()` yields raw pointers into the storage and holds the storage, not the collection: reading one goes inside `unsafe(...)`, and the collection must outlive the walk. The body owns each element, and the element's binding is immutable, so changing one starts with `mut(y) := x;`. In-place mutation of the elements uses the borrow form `for(&mut coll, x => body)` below, or an index loop with index writes:
 
 ```yo
 // Value form — each `x` is yielded by value.

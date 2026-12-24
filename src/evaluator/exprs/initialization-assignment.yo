@@ -40,7 +40,8 @@
   alloc_global_expr_id,
   ast_expr_is_atom_of,
   BF_TRY,
-  is_projection_call_leaf
+  is_projection_call_leaf,
+  peeled_unsafe_wrap_of
 } :: import("../../expr.yo");
 {
   ExprInfo,
@@ -218,9 +219,9 @@
   note_ref_payload_held,
   note_ref_payload_source
 } :: import("../utils.yo");
-{ generate_new_temp_variable_name, debug_knob } :: import("../../utils.yo");
+{ generate_new_temp_variable_name, hidden_local_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
-{ is_implicitly_unsafe_capable_file, reject_reserved_definition } :: import("../memory-safety.yo");
+{ in_unsafe_region, is_unsafe_wrap_fix_mode, reject_reserved_definition, defer_unsafe_wrap_judgment } :: import("../memory-safety.yo");
 { is_io_async_call, await_graph_note_binding } :: import("../async/await-analysis.yo");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
@@ -456,17 +457,16 @@ _evaluate_inout_local_binding :: (
   );
   // A `*` hop over a raw pointer is a pointer dereference — an interior
   // place with no owner the binding could pin (§2 P5). Element borrows are
-  // the `for` macro's job. …except in privileged code
-  // (`pragma(Pragma.AllowUnsafe)` files and compiler-synthesized
-  // expansions): the prelude's borrowed `for` binds the element as
-  // `x := &mut ptr.*` while the collection is pinned by a hidden local and
-  // guarded by the runtime borrow flag (§8 C2/C3). No pin is taken for such
-  // a place — the pointer has no owner the binding could hold — and it is
-  // not tracked for exclusivity (`place_has_deref`). Every other `*` hop
-  // (a reference binding's own, a reference field's, a handle's, a
-  // forwarding step) is judged as in safe code, privileged or not
+  // the `for` macro's job. …except where the dereference is written inside
+  // `unsafe(...)` (VERDICTS-112, or in compiler-synthesized code): the
+  // prelude's borrowed `for` binds the element as `x := unsafe(&mut ptr.*)`
+  // while the collection is pinned by a hidden local and guarded by the
+  // runtime borrow flag (§8 C2/C3). No pin is taken for such a place — the
+  // pointer has no owner the binding could hold — and it is not tracked for
+  // exclusivity (`place_has_deref`). Every other `*` hop (a reference
+  // binding's own, a reference field's, a handle's, a forwarding step) is
+  // judged as in any code, inside `unsafe(...)` or not
   // (issues/fixed/2026-12-21-in-an-allow-unsafe-file-a-reborrow-of-a-reference-binding-registers-no-borrow.md).
-  rhs_is_privileged := is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(rhs).*.module_path.*.clone()));
   (place_has_deref : bool) = false;
   root_tok := ast_expr_token(&root_atom);
   root_vars := get_variables_from_env(env, root_tok.*.value.*.clone());
@@ -587,11 +587,14 @@ _evaluate_inout_local_binding :: (
             field_deref_recvs.push(Rc.clone(&d_recv));
           });
           d_is_forwarding_step := match(forwarding_steps.get(dk).cloned(), .Some(b) => b, .None => false);
-          // Privileged code may reach through the raw pointer the hop reads.
-          if(!d_is_reference_deref && !d_is_reference_field_deref && (!handle_payload_is_read_only(&d_recv_ty) && !d_is_forwarding_step) && rhs_is_privileged, {
+          d_has_no_owner := (!d_is_reference_deref && !d_is_reference_field_deref && (!handle_payload_is_read_only(&d_recv_ty) && !d_is_forwarding_step));
+          // Inside `unsafe(...)` the hop may reach through a raw pointer
+          // (`yo fix --unsafe-wraps` recorded the dereference itself).
+          d_hop_is_unsafe := (d_has_no_owner && (in_unsafe_region(&ast_expr_token(&dhop.field)) || is_unsafe_wrap_fix_mode()));
+          if(d_hop_is_unsafe, {
             place_has_deref = true;
           });
-          if(!d_is_reference_deref && !d_is_reference_field_deref && (!handle_payload_is_read_only(&d_recv_ty) && !d_is_forwarding_step) && !rhs_is_privileged, {
+          if(d_has_no_owner && !d_hop_is_unsafe, {
             return(
               .Err(
                 dyn(
@@ -758,7 +761,7 @@ _evaluate_inout_local_binding :: (
     pin_expr.clone(),
     .Some(pp) => {
       pp_tok := ast_expr_token(&pp);
-      pin_name := generate_new_temp_variable_name(&env.module_path().*, usize(pp_tok.*.row), usize(pp_tok.*.column), .None, .Some(pp_tok.*.module_path.*.clone()));
+      pin_name := hidden_local_name("pin", generate_new_temp_variable_name(&env.module_path().*, usize(pp_tok.*.row), usize(pp_tok.*.column), .None, .Some(pp_tok.*.module_path.*.clone())));
       pin_var = add_variable_to_env(env, &pin_name, &pin_type, Option(EvalValue).None, false, false, true, false, &name_tok);
     },
     .None => ()
@@ -801,7 +804,7 @@ _evaluate_inout_local_binding :: (
       range := local_borrow_range_of(expr, var_name.clone(), &name_tok);
       (step_pin : Option(Variable)) = Option(Variable).None;
       if(range.has_repoint, {
-        sp_name := generate_new_temp_variable_name(&env.module_path().*, usize(name_tok.*.row), usize(name_tok.*.column), .None, .Some(name_tok.*.module_path.*.clone()));
+        sp_name := hidden_local_name("pin", generate_new_temp_variable_name(&env.module_path().*, usize(name_tok.*.row), usize(name_tok.*.column), .None, .Some(name_tok.*.module_path.*.clone())));
         step_pin = add_variable_to_env(env, &sp_name, t_unit(), Option(EvalValue).None, false, true, true, false, &name_tok);
         match(&step_pin, .Some(spv) => record_local_borrow_step_pin(ast_expr_id(lhs), &spv.*), .None => ());
       });
@@ -917,7 +920,8 @@ _expr_last_byte_offset :: (fn(e : &AstExpr) -> u32)({
 /// (VERDICTS-41 Q1 item 3, Rust's E0597). A `#scoped` root (origin_scope_close,
 /// `fix/c3-value-origins`) is such a local by construction and its `text` still
 /// names the binding; a `#lost` root is left to the sink, which reports it with
-/// E0923 (G-E check 3).
+/// E0923 (G-E check 3). A place the value only reached through (`path_only`)
+/// may end with the block.
 _chain_block_local_root :: (fn(rhs : &AstExpr, roots : &ArrayList(OriginRootPlace)) -> Option(String))({
   rhs_tok := ast_expr_token(rhs);
   rhs_end := _expr_last_byte_offset(rhs);
@@ -925,7 +929,7 @@ _chain_block_local_root :: (fn(rhs : &AstExpr, roots : &ArrayList(OriginRootPlac
   while(i < roots.len(), i = (i + usize(1)), {
     cr := roots(i).clone();
     scoped := (cr.place.root_name == ORIGIN_SCOPED_ROOT);
-    if((cr.place.root_name != ORIGIN_LOST_ROOT) && ((cr.place.root_name != ORIGIN_TEMPORARY_ROOT) && ((cr.place.root_decl.*.module_path.*.clone() == rhs_tok.*.module_path.*.clone()) && ((cr.place.root_decl.*.byte_offset >= rhs_tok.*.byte_offset) && (cr.place.root_decl.*.byte_offset <= rhs_end)))), {
+    if(!cr.place.path_only && (cr.place.root_name != ORIGIN_LOST_ROOT) && ((cr.place.root_name != ORIGIN_TEMPORARY_ROOT) && ((cr.place.root_decl.*.module_path.*.clone() == rhs_tok.*.module_path.*.clone()) && ((cr.place.root_decl.*.byte_offset >= rhs_tok.*.byte_offset) && (cr.place.root_decl.*.byte_offset <= rhs_end)))), {
       return(Option(String).Some(if(scoped, cr.place.text.clone(), cr.place.root_name.clone())));
     });
   });
@@ -1583,7 +1587,7 @@ _bind_projection_result :: (
   range := local_borrow_range_of(expr, var_name.clone(), &name_tok);
   (step_pin : Option(Variable)) = Option(Variable).None;
   if(range.has_repoint, {
-    sp_name := generate_new_temp_variable_name(&env.module_path().*, usize(name_tok.*.row), usize(name_tok.*.column), .None, .Some(name_tok.*.module_path.*.clone()));
+    sp_name := hidden_local_name("pin", generate_new_temp_variable_name(&env.module_path().*, usize(name_tok.*.row), usize(name_tok.*.column), .None, .Some(name_tok.*.module_path.*.clone())));
     step_pin = add_variable_to_env(env, &sp_name, t_unit(), Option(EvalValue).None, false, true, true, false, &name_tok);
     match(&step_pin, .Some(spv) => record_local_borrow_step_pin(match(view_lhs_id, .Some(vid) => vid, .None => ast_expr_id(name_expr)), &spv.*), .None => ());
   });
@@ -1744,6 +1748,12 @@ _repoint_unadmitted_star :: (
   });
   Option(AstExpr).None
 });
+/// The `unsafe(...)` the desugar peeled from around the borrow of `place`
+/// (`y := unsafe(&p.*)`, `peeled_unsafe_wrap_of`) is judged (E1002) like any
+/// wrap, when the module walk ends.
+_note_peeled_unsafe_wrap :: (fn(place : &AstExpr) -> unit)(
+  match(peeled_unsafe_wrap_of(place), .Some(ut) => defer_unsafe_wrap_judgment(&ut, place), .None => ())
+);
 /// `cur = &place` / `cur = &mut place`: re-point the local borrow `cur`
 /// to `place` (plans/reference/VALUES_AND_OWNERSHIP.md decision 25, the cursor walk).
 ///
@@ -1773,6 +1783,7 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
+  _note_peeled_unsafe_wrap(&rhs);
   lhs_tok := ast_expr_token(&lhs);
   is_mut := ast_expr_is_inout_mode_call(&lhs, .None);
   sig := if(is_mut, String.from("&mut "), String.from("&"));
@@ -3004,7 +3015,9 @@ evaluate_initialization_assignment :: (
   // field places only; element borrows go through the `for` macro.
   // `name := &place` is the read-only local borrow (decision 18).
   if(ast_expr_is_fn_call(&lhs) && ast_expr_is_local_borrow_mode_call(&lhs, .None), {
-    return(.Ok(try(_evaluate_inout_local_binding(expr, &lhs, &rhs, is_compile_time_only, &env, ctx))));
+    lb := try(_evaluate_inout_local_binding(expr, &lhs, &rhs, is_compile_time_only, &env, ctx));
+    _note_peeled_unsafe_wrap(&rhs);
+    return(.Ok(lb));
   });
   if(ast_expr_is_fn_call(&lhs) && ast_expr_is_fn_call_of(&lhs, BK_GIVEN, .None), {
     n_given_args := match(
@@ -3655,11 +3668,11 @@ ${rhs_str}`
       ),
       .None => Option(Variable).None
     );
-    // Rename `_` to a unique temp name so it is tracked in the frame for drop/RC cleanup.
+    // Give `_` a unique name, so its value is tracked in the frame for drop/RC cleanup.
     actual_lhs_tok := ast_expr_token(&actual_lhs);
     (var_name : String) = cond(
       (actual_lhs_tok.*.value.* == "_") =>
-        generate_new_temp_variable_name(&env.module_path().*, usize(actual_lhs_tok.*.row), usize(actual_lhs_tok.*.column), .None, .Some(actual_lhs_tok.*.module_path.*.clone())),
+        hidden_local_name("discard", generate_new_temp_variable_name(&env.module_path().*, usize(actual_lhs_tok.*.row), usize(actual_lhs_tok.*.column), .None, .Some(actual_lhs_tok.*.module_path.*.clone()))),
       true =>
         actual_lhs_tok.*.value.*.clone()
     );

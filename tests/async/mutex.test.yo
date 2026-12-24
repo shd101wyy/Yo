@@ -313,9 +313,9 @@ test("Test tasks contend through Rc handles, and lock borrows through them acros
   assert(!r.*.is_locked() && !ra.*.*.is_locked(), "both released");
 });
 Gauge :: struct(n : i64);
-/// A future that borrows its `Gauge` mutably. This file's pragma keeps D3 (a
-/// `&mut` argument through an `Arc`) out of the way, so the E0909 rule is what
-/// answers.
+/// A future that borrows its `Gauge` mutably. A `&mut` argument through an `Arc`
+/// is a raw operation (E1001), so the call below is written inside `unsafe(...)`:
+/// the E0909 rule is what answers.
 peek_mut :: (fn(g : &mut Gauge, io : Io) -> Impl(Future(i64)))(
   io.async({ g : &mut g.* }(io : Io) => {
     io.await(sleep(u64(1), io));
@@ -325,6 +325,6 @@ peek_mut :: (fn(g : &mut Gauge, io : Io) -> Impl(Future(i64)))(
 test("Test a mutable borrow through an Arc is still E0909", {
   comptime_expect_error({
     a := Arc.new(Gauge(n : i64(1)));
-    _v := io.await(peek_mut(&mut a.*, io));
+    _v := io.await(unsafe(peek_mut(&mut a.*, io)));
   }, "mutably across its suspension");
 });

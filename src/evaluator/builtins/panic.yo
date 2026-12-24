@@ -4,6 +4,8 @@
 //! `__yo_panic(msg)` validates the argument type (str, comptime_str, or *(u8))
 //! and annotates the call with the surrounding function's return type (__yo_panic diverges).
 //! `__yo_panic(msg, loc)` prints the `SourceLocation` `loc` instead of its own site.
+//! A last `&str` argument, `__yo_panic(msg, detail)` or `__yo_panic(msg, loc, detail)`,
+//! is printed after the message: `msg: detail`. It is the message a `requires` carries.
 //!
 //! `source_location()` is the `SourceLocation` of the site where it is
 //! written; `caller_location()` is legal only as the `?=` default of a
@@ -41,6 +43,7 @@ pragma(Pragma.AllowUnsafe);
 { RefCell } :: import("std/sync/refcell");
 { Path } :: import("std/path");
 { current_dir } :: import("std/env");
+{ clause_head_of_label, message_type_error } :: import("../clause-message.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
@@ -205,18 +208,25 @@ evaluate_panic :: (
     );
   });
   // `__yo_panic(msg, loc)`: the message is printed at the `SourceLocation`
-  // `loc`, not at this call's own site.
-  if(args.len() > usize(2), {
-    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), String.from("__yo_panic takes a message and, optionally, the `SourceLocation` to report: `__yo_panic(msg)` or `__yo_panic(msg, loc)`."))))));
+  // `loc`, not at this call's own site. A last `&str` argument is the detail
+  // printed after the message.
+  if(args.len() > usize(3), {
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), String.from("__yo_panic takes a message and, optionally, the `SourceLocation` to report and a detail: `__yo_panic(msg)`, `__yo_panic(msg, loc)` or `__yo_panic(msg, loc, detail)`."))))));
   });
-  if(args.len() == usize(2), {
-    loc_expr := Rc.clone(args(usize(1)));
+  (ai : usize) = usize(1);
+  while(ai < args.len(), ai = (ai + usize(1)), {
+    loc_expr := Rc.clone(args(ai));
     loc_evaluated := try(evaluate_expression_raw(&loc_expr, &cur_env, ctx));
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&loc_evaluated)),
       .Some(loc_info) => {
         cur_env = expr_info_adopt_env(&loc_info);
-        if(!is_source_location_type(&loc_info.ty()), {
+        is_detail := (((ai + usize(1)) == args.len()) && (is_str_type(&loc_info.ty()) || is_comptime_string_type(&loc_info.ty())));
+        if(!is_source_location_type(&loc_info.ty()) && !is_detail, {
+          // The check of a clause: the detail is the message it was written with.
+          if(match(&ct_msg, .Some(label) => clause_head_of_label(label).is_some(), .None => false), {
+            return(.Err(message_type_error(&loc_expr, &loc_info.ty())));
+          });
           return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&loc_expr), `__yo_panic's second argument is the \`SourceLocation\` to report, got ${type_to_string(&loc_info.ty())}.`)))));
         });
       },

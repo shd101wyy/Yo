@@ -29,7 +29,7 @@ pragma(Pragma.AllowUnsafe);
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, ast_expr_token, ast_expr_id, make_err_expr, clone_expr_fresh_ids, rewrite_projection_tails, projection_tail_diag_token } :: import("../../expr.yo");
-{ copy_func_param_defaults, copy_func_param_default_exprs, copy_func_param_type_exprs, copy_func_param_comptime, copy_func_param_assigned_values, get_func_param_comptime, copy_func_return_type_expr, get_func_return_type_expr, get_func_variadic_param, copy_func_variadic_param, copy_func_where_constraints, get_func_where_constraints, WhereConstraintEntry, get_func_requires_exprs, get_func_ensures_exprs, get_func_decreases_expr, get_func_return_label, copy_func_contract_exprs, has_func_assumed_body, register_func_contracts_bundle, register_func_gen_body } :: import("../types/function.yo");
+{ copy_func_param_defaults, copy_func_param_default_exprs, copy_func_param_type_exprs, copy_func_param_comptime, copy_func_param_assigned_values, get_func_param_comptime, copy_func_return_type_expr, get_func_return_type_expr, get_func_variadic_param, copy_func_variadic_param, copy_func_where_constraints, get_func_where_constraints, WhereConstraintEntry, get_func_requires_exprs, get_func_ensures_exprs, get_func_param_default_exprs, caller_site_param, get_func_decreases_expr, get_func_return_label, copy_func_contract_exprs, has_func_assumed_body, register_func_contracts_bundle, register_func_gen_body, get_func_binder_vars } :: import("../types/function.yo");
 { ExprInfo, new_expr_info, expr_info_table_set, expr_info_table_get, has_any_control_flow, unsize_reference_mode, push_active_where_trait_ids, pop_active_where_trait_ids, some_resolution, trial_body_site, record_generic_trial_error, clear_generic_trial_error } :: import("../../expr-info.yo");
 {
   Environment,
@@ -63,6 +63,7 @@ pragma(Pragma.AllowUnsafe);
   inherited_contract_of,
   inherited_contract_clauses,
   requires_is_runtime_checkable,
+  reject_message_of_unrun_requires,
   requires_names_runtime_value,
   requires_runtime_names,
   requires_enforced_flags,
@@ -92,6 +93,7 @@ pragma(Pragma.AllowUnsafe);
 { type_contains_some_type_for_codegen_param, impl_param_unmet_trait, judge_function_argument_markers } :: import("../trait-checking.yo");
 {
   is_flowable_expr,
+  unwrap_begin_blocks,
   flow_options_default,
   FlowOptions,
   clear_flow_violation,
@@ -102,9 +104,9 @@ pragma(Pragma.AllowUnsafe);
   propagate_def_time_errors
 } :: import("../../types/flowability.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate } :: import("../memory-safety.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
-{ ast_expr_to_string, ast_expr_is_fn_call_of, BK_DUCK } :: import("../../expr.yo");
+{ ast_expr_to_string, ast_expr_is_fn_call_of, BK_DUCK, BK_BEGIN } :: import("../../expr.yo");
 {
   EvalContext,
   set_rerun_pending_def_evals_fn,
@@ -123,7 +125,8 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../context.yo");
 { stable_func_id, display_module_path, debug_knob } :: import("../../utils.yo");
 { register_func_type, get_func_type, mark_fn_unemittable } :: import("../../function-value.yo");
-{ get_all_some_types, is_static_view_slot, type_representation_contains_raw_ptr, fn_param_is_ptr_borrow, is_bare_callable_into_dyn_fn, reject_origin_carrying_signature } :: import("../../types/utils.yo");
+{ note_opaque_result } :: import("../../lowering-records.yo");
+{ get_all_some_types, is_static_view_slot, flow_rule_judges, type_exposes_raw_pointer, fn_param_is_ptr_borrow, is_bare_callable_into_dyn_fn, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { are_types_compatible, are_types_compatible_invariant } :: import("../../types/compatibility.yo");
 { format_error_message, yo_error_from_diagnostics, YoError, with_code_carried, primary_diagnostic_code } :: import("../../error.yo");
 { Diagnostic, E_COMPTIME_RUNTIME_BINDING, E_SPEC_CONTEXT_CALL } :: import("../../diagnostics.yo");
@@ -421,6 +424,31 @@ _trial_eval_fn_body :: (
   gbc_pop_frame_if_on();
   out.push(evaluated);
 });
+/// The type variables the signature of `fn_type` minted for its binder `label`
+/// (`get_func_binder_vars`); none for a function type no `fn(...)` expression
+/// spells.
+_own_binder_vars :: (
+  fn(fn_type : &TypeValue, label : &String, ensures(match(fn_type, Rc(.Func(..)) => true, _ => (r.len() == usize(0))))) -> (r : ArrayList(TypeValue))
+)(
+  match(
+    fn_type,
+    Rc(.Func({ meta : ob_m })) => match(&ob_m.*.*.origin_id, .Some(ob_id) => get_func_binder_vars(ob_id, label), .None => ArrayList(TypeValue).new()),
+    _ => ArrayList(TypeValue).new()
+  )
+);
+/// Whether the type variable `st` is one of `vars`, by id.
+_some_type_is_one_of :: (
+  fn(st : &TypeValue, vars : &ArrayList(TypeValue), ensures(!r || (vars.len() > usize(0)))) -> (r : bool)
+)({
+  id := match(st, Rc(.SomeT({ id : si })) => si.clone(), _ => return(false));
+  (found : bool) = false;
+  for(vars, v => {
+    found = (
+      found || match(v, Rc(.SomeT({ id : vi })) => (vi.* == id), _ => false)
+    );
+  });
+  found
+});
 /// The env value for a TYPE-kinded binder — a `comptime(T) : Type` parameter or
 /// a `generic(T : Type)` forall: `TypeVal(SomeT(name))`, preferring the SomeT the
 /// SIGNATURE already mentions for that name (so body and signature share ONE
@@ -437,17 +465,33 @@ _trial_eval_fn_body :: (
 /// Shared by the parameter loop and the forall loop in
 /// `_build_def_time_body_env` — they must agree, or a `generic(T)` binder and a
 /// `comptime(T)` param of the same name would bind different identities.
+///
+/// `own_vars` are the variables the signature itself minted for the binder
+/// (`get_func_binder_vars`). The name alone does not find it: the
+/// signature's types can mention another declaration's variable of the same
+/// name (`Option(*T)` is one shared instance for every `T`, so
+/// `x : ArrayList(T)` mentions std's), and a body checked under that one
+/// types `v : T` by a variable its binder is not.
 _type_binder_env_value :: (
   fn(
     name : &String,
+    own_vars : &ArrayList(TypeValue),
     sig_some_ts : &ArrayList(TypeValue),
     where_entries : &ArrayList(WhereConstraintEntry),
     level : usize
   ) -> Option(EvalValue)
 )({
-  // Prefer the signature's own SomeT for this name; mint only when the
-  // signature never mentions it.
+  // Prefer the signature's own SomeT for this name, as the signature's types
+  // carry it (with its bounds); mint only when the signature has none.
   (sig_match : Option(TypeValue)) = Option(TypeValue).None;
+  for(sig_some_ts, st => {
+    if(sig_match.is_none() && _some_type_is_one_of(st, own_vars), {
+      sig_match = Option(TypeValue).Some(Rc.clone(st.*));
+    });
+  });
+  if(sig_match.is_none(), {
+    sig_match = own_vars.last().cloned();
+  });
   (smi : usize) = usize(0);
   while((smi < sig_some_ts.len()) && sig_match.is_none(), {
     match(
@@ -1030,7 +1074,7 @@ _build_def_time_body_env :: (
       if((fa_name.len() > usize(0)) && !is_param_too, {
         fa_val := if(
           is_type_kind(fa_ty.clone()),
-          _type_binder_env_value(fa_name.clone(), &sig_some_ts, where_entries, pf_level),
+          _type_binder_env_value(fa_name.clone(), &_own_binder_vars(fn_type_for_foralls, &fa_name), &sig_some_ts, where_entries, pf_level),
           // A VALUE binder (`generic(N : usize)` on `ArrayList.from`, whose body
           // reads `N` as a value: `Self.with_capacity(...)`, `_length = N`): bind an unknown
           // VALUE of the DECLARED type. Kind
@@ -1108,7 +1152,7 @@ _build_def_time_body_env :: (
     p_ct := match(param_is_comptime.get(pi).copied(), .Some(b) => b, .None => false);
     pv := if(
       is_type_kind(&pt),
-      _type_binder_env_value(pn.clone(), &sig_some_ts, where_entries, pf_level),
+      _type_binder_env_value(pn.clone(), &_own_binder_vars(fn_type_for_foralls, &pn), &sig_some_ts, where_entries, pf_level),
       if(
         p_ct,
         Option(EvalValue).Some(create_unknown_val(&pt)),
@@ -1446,6 +1490,7 @@ try_to_implement_function_by_function_type :: (
         ck_requires_checkable.push(match(ck_requires.get(ckr_i).cloned(), .Some(ckp) => requires_is_runtime_checkable(&ckp, &ctx.expr_info_table), .None => false));
         ckr_i = (ckr_i + usize(1));
       });
+      try(reject_message_of_unrun_requires(&ck_requires, &if(in_ghost_context(ctx), ArrayList(bool).new(), ck_requires_checkable.clone())));
       // MJ20: a clause that names no run-time parameter is decided by each
       // instance (`_build_staged_assert_call`); its call refuses `false`
       // (E1109, `check_decided_requires_for_call`).
@@ -1512,7 +1557,8 @@ try_to_implement_function_by_function_type :: (
         &ck_requires_checkable,
         &ck_requires_decided,
         &ck_ensures_spliced,
-        &ck_scope
+        &ck_scope,
+        caller_site_param(&get_func_param_default_exprs(&contract_key), &param_labels.*.items)
       );
       // Build param_type_names: for each param type, use the SomeT name (for generic
       // binding at call time) if the param type is a generic type variable, else "".
@@ -2433,13 +2479,15 @@ try_to_implement_function_by_function_type :: (
           // (Ref-returning functions are banned at signature evaluation —
           // see types/function.yo — so only the raw-pointer-representation
           // rooting check remains.)
-          if(type_representation_contains_raw_ptr(&result_box) && !result_is_comptime_only
-          && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&fb).*.module_path.*.clone())), {
+          if(flow_rule_judges(&result_box) && (!type_exposes_raw_pointer(&result_box, &ArrayList(TypeValue).new()) && !result_is_comptime_only), {
             seb := match(
               flow_out.get(usize(0)).cloned(),
               .Some(e) => e,
               .None => Rc.clone(fb)
             );
+            // The value the body yields: a block's final expression, which is
+            // what `unsafe(...)` wraps and what the region is read at.
+            seb_tail := unwrap_begin_blocks(&seb);
             slice_flow_opts := FlowOptions(
               allow_same_frame_local : false,
               allow_parameter_source : true,
@@ -2447,7 +2495,9 @@ try_to_implement_function_by_function_type :: (
               max_local_frame_level : Option(usize).None,
               ground_local_references : true
             );
-            if(!is_flowable_expr(&seb, &flow_ctx, &slice_flow_opts), {
+            // A final expression written inside `unsafe(...)` vouches for its
+            // root (VERDICTS-112).
+            if(!is_flowable_expr(&seb, &flow_ctx, &slice_flow_opts) && !unsafe_gate(&ast_expr_token(&seb_tail), &seb_tail, &String.from("returning a raw-pointer-carrying value the flow rule cannot root"), false), {
               return(
                 .Err(
                   dyn(
@@ -2462,6 +2512,11 @@ try_to_implement_function_by_function_type :: (
               );
             });
           });
+          match(
+            flow_out.get(usize(0)),
+            .Some(or_body) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(or_body)), .Some(or_info) => note_opaque_result(ast_expr_id(&fb), &result_box, &or_info.ty()), .None => ()),
+            .None => ()
+          );
           // When the declared return type is a SomeType (Impl(...)) with no
           // resolution and the def-time-evaluated body has a concrete type,
           // that type is the opaque return's hidden type. For a body that is

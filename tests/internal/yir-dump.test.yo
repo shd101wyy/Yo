@@ -38,6 +38,7 @@ fs_file :: import("std/fs/file");
   Step,
   Operand,
   Callee,
+  RuntimeFn,
   Rvalue,
   Stmt,
   Reason,
@@ -47,7 +48,7 @@ fs_file :: import("std/fs/file");
   prov_synth
 }
 :: import("../../src/yir/body.yo");
-{ dump_body } :: import("../../src/yir/dump.yo");
+{ dump_body, stmt_text } :: import("../../src/yir/dump.yo");
 { validate, report_v8 } :: import("../../src/yir/validate.yo");
 /// The token at `row`:`column` (both from 1, as an editor counts) of `t.yo`.
 _tok :: (fn(row : u32, column : u32) -> Token)(
@@ -226,4 +227,45 @@ test("yir dump: a token of generated code prints its module as `auto-generated`,
   );
   assert(token_position(&generated) == "auto-generated:3:5", "the position of a generated token carries its source text");
   assert(token_position(&_tok(u32(7), u32(3))) == "t.yo:7:3", "the position of a written token is not `<module>:<row>:<column>`");
+});
+/// `keep :: (fn(f : Work) -> Cell)({ slot := f; slot })`, where `Work` is an
+/// `io.async` instance's future value and `Cell` a slot that erases its
+/// future: the store into `slot` is the start into a temporary and then a
+/// move of the temporary.
+_keep :: (fn() -> Body)({
+  work := Rc.new(TypeValueNode.Struct(String.from("yir_dump_work"), String.from("Work"), no_labels(), no_types(), false, false, false, String.from(""), no_types(), false));
+  cell := Rc.new(TypeValueNode.Struct(String.from("yir_dump_cell"), String.from("Cell"), no_labels(), no_types(), false, false, false, String.from(""), no_types(), false));
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(2), at : _tok(u32(1), u32(1)), instance : String.from("")), String.from("keep"), BodyKind.Function, &cell, &_tok(u32(1), u32(24)));
+  f := b.add_local(LocalKind.Param, &work, .Some(String.from("f")), &_tok(u32(1), u32(13)));
+  slot := b.add_local(LocalKind.Named, &cell, .Some(String.from("slot")), &_tok(u32(2), u32(3)));
+  started := b.add_local(LocalKind.Temp, &cell, .None, &_tok(u32(2), u32(11)));
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("value"));
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(Rc.clone(work));
+  start_sig := _fn_type(labels, slots, &cell);
+  f_place := b.place_of(f);
+  slot_place := b.place_of(slot);
+  started_place := b.place_of(started);
+  result_place := b.place_of(u32(0));
+  start_args := b.operand_list(&_operands(Operand.Move(place : f_place), .None));
+  b.assign(started_place, Rvalue.Call(callee : Callee.Runtime(f : RuntimeFn.FutureStart, sig : start_sig), args : start_args), prov(usize(10), &_tok(u32(2), u32(11))));
+  b.assign(slot_place, Rvalue.Use(operand : Operand.Move(place : started_place)), prov(usize(11), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : started), prov(usize(11), &_tok(u32(2), u32(3))));
+  b.assign(result_place, Rvalue.Use(operand : Operand.Move(place : slot_place)), prov(usize(12), &_tok(u32(3), u32(3))));
+  b.push(Stmt.StorageDead(local : slot), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(13), &_tok(u32(4), u32(1))));
+  b.finish()
+});
+test("yir dump: a store of a future's value into a slot that erases it is the start, a call of the run time, and then the store", {
+  body := _keep();
+  assert(stmt_text(&body, &body.stmts(usize(0))) == "_3 = call runtime(future-start)(move _1)", "the start does not print as a call of the run time");
+  assert(stmt_text(&body, &body.stmts(usize(1))) == "_2 = use(move _3)", "the store after the start is not an ordinary move");
+  found := validate(&body, Phase.Built);
+  (mut(i) : usize) = usize(0);
+  while(i < found.len(), i = (i + usize(1)), {
+    println(&found(i).message);
+  });
+  assert(found.len() == usize(0), "the validator refuses a start and its store");
+  assert(report_v8(&body).len() == usize(0), "rule V8 has a finding in `keep`");
 });

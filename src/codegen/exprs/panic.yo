@@ -8,7 +8,7 @@
 { get_type_string, sanitize_for_c_identifier } :: import("../utils/index.yo");
 { source_display_path } :: import("../../evaluator/builtins/panic.yo");
 { RefCell } :: import("std/sync/refcell");
-{ is_str_type, is_u8_type, is_never_type, is_unit_type, is_void_type } :: import("../../types/guards.yo");
+{ is_str_type, is_source_location_type, is_u8_type, is_never_type, is_unit_type, is_void_type } :: import("../../types/guards.yo");
 { TypeValue } :: import("../../types/definitions.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 /// A comptime panic-message literal, with any surrounding double quotes
@@ -43,7 +43,8 @@ _baked_site :: (fn(expr : &AstExpr) -> String)({
 ///
 /// The message ends with ` (at file:line:column)`: the `__yo_panic` call's
 /// own site for `__yo_panic(msg)`, the `SourceLocation` `loc` for
-/// `__yo_panic(msg, loc)`.
+/// `__yo_panic(msg, loc)`. A last `&str` argument is a detail, printed as
+/// `: <detail>` before the site.
 generate_panic :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   ei_opt := context.base.get_expr_info(expr);
   return_type := match(ei_opt, .Some(ei) => Rc.clone(ei.ty()), .None => return(codegen_fatal_expr(String.from("panic() missing type information"))));
@@ -55,7 +56,7 @@ generate_panic :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       l.push_str("__yo_abort();");
       context.base.emitter.emit_string_line(&l);
     },
-    ((na == usize(1)) || (na == usize(2))) => {
+    (na <= usize(3)) => {
       msg_arg := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("panic missing argument"))));
       msg_ei := context.base.get_expr_info(&msg_arg);
       // Compile-time string message → fprintf the escaped literal.
@@ -67,7 +68,12 @@ generate_panic :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       (loc_fmt : String) = String.new();
       (loc_args : String) = String.new();
       (loc_close : String) = String.new();
-      if(na == usize(2), {
+      has_loc := match(
+        args.get(usize(1)),
+        .Some(a) => match(context.base.get_expr_info(a), .Some(lei) => is_source_location_type(&lei.ty()), .None => return(codegen_fatal_expr(String.from("panic location missing type information")))),
+        .None => false
+      );
+      if(has_loc, {
         loc_arg := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("panic missing location argument"))));
         loc_ty := match(context.base.get_expr_info(&loc_arg), .Some(lei) => Rc.clone(lei.ty()), .None => return(codegen_fatal_expr(String.from("panic location missing type information"))));
         loc_code := _call_generate_expr(&loc_arg, indent.clone(), context);
@@ -84,6 +90,28 @@ generate_panic :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
         loc_fmt = String.from("%s");
         loc_args = `, ${_c_string_literal(&_baked_site(expr))}`;
       });
+      match(
+        args.get(if(has_loc, usize(2), usize(1))).cloned(),
+        .Some(detail_arg) => {
+          detail_ei := match(context.base.get_expr_info(&detail_arg), .Some(dei) => dei, .None => return(codegen_fatal_expr(String.from("panic detail missing type information"))));
+          match(
+            detail_ei.value(),
+            .Some(Rc(.StrLit(raw))) => {
+              loc_fmt = `: %s${loc_fmt}`;
+              loc_args = `, ${_c_string_literal(&_strip_panic_quotes(&raw))}${loc_args}`;
+            },
+            _ => {
+              detail_code := _call_generate_expr(&detail_arg, indent.clone(), context);
+              detail_c_ty := get_type_string(&detail_ei.ty(), &mut context.base);
+              loc_open = `${loc_open}{ ${detail_c_ty} __yo_panic_detail = ${detail_code}; `;
+              loc_fmt = `: %.*s${loc_fmt}`;
+              loc_args = `, (int)__yo_panic_detail.len, (const char*)__yo_panic_detail.ptr${loc_args}`;
+              loc_close = `${loc_close} }`;
+            }
+          );
+        },
+        .None => ()
+      );
       match(
         comptime_msg,
         .Some(raw) => {
@@ -151,7 +179,7 @@ generate_panic :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       );
     },
     true => {
-      return(codegen_fatal_expr(String.from("panic accepts 0, 1 or 2 arguments")));
+      return(codegen_fatal_expr(String.from("panic accepts 0 to 3 arguments")));
     }
   );
   // A panic typed `never`, `unit` or `void` stands in no value slot (a

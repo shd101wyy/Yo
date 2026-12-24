@@ -115,7 +115,7 @@ _create_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(unit, IoErr
   io.async(e => {
     cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
-    result := e.await(IO_dir.mkdir(AT_FDCWD, cstr, i32(DEFAULT_DIR_MODE), e));
+    result := e.await(unsafe(IO_dir.mkdir(AT_FDCWD, cstr, i32(DEFAULT_DIR_MODE), e)));
     try(IoError.check(result));
     .Ok(())
   })
@@ -131,7 +131,7 @@ _create_dir_all :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(unit, I
     cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
     // Try creating the directory directly first
-    result := e.await(IO_dir.mkdir(AT_FDCWD, cstr, i32(DEFAULT_DIR_MODE), e));
+    result := e.await(unsafe(IO_dir.mkdir(AT_FDCWD, cstr, i32(DEFAULT_DIR_MODE), e)));
     cond(
       (result >= i32(0)) => .Ok(()),
       true => {
@@ -174,7 +174,7 @@ _create_dir_all :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(unit, I
                   // A prefix of the path checked above: no interior NUL.
                   prefix_cstr_bytes := prefix.to_cstr();
                   prefix_cstr := prefix_cstr_bytes.ptr().unwrap();
-                  r := e.await(IO_dir.mkdir(AT_FDCWD, prefix_cstr, i32(DEFAULT_DIR_MODE), e));
+                  r := e.await(unsafe(IO_dir.mkdir(AT_FDCWD, prefix_cstr, i32(DEFAULT_DIR_MODE), e)));
                   // Ignore EEXIST errors
                   cond(
                     ((r < i32(0)) && ((i32(0) - r) != i32(EEXIST))) => {
@@ -188,7 +188,7 @@ _create_dir_all :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(unit, I
               i = (i + usize(1));
             });
             // Create the final directory
-            final_result := e.await(IO_dir.mkdir(AT_FDCWD, cstr, i32(DEFAULT_DIR_MODE), e));
+            final_result := e.await(unsafe(IO_dir.mkdir(AT_FDCWD, cstr, i32(DEFAULT_DIR_MODE), e)));
             cond(
               (final_result >= i32(0)) => .Ok(()),
               true => {
@@ -214,7 +214,7 @@ _remove_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(unit, IoErr
   io.async(e => {
     cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
-    result := e.await(IO_dir.unlink(AT_FDCWD, cstr, AT_REMOVEDIR, e));
+    result := e.await(unsafe(IO_dir.unlink(AT_FDCWD, cstr, AT_REMOVEDIR, e)));
     try(IoError.check(result));
     .Ok(())
   })
@@ -227,7 +227,7 @@ _remove_file :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(unit, IoEr
   io.async(e => {
     cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
-    result := e.await(IO_dir.unlink(AT_FDCWD, cstr, i32(0), e));
+    result := e.await(unsafe(IO_dir.unlink(AT_FDCWD, cstr, i32(0), e)));
     try(IoError.check(result));
     .Ok(())
   })
@@ -242,7 +242,7 @@ _remove_file :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(unit, IoEr
 ///
 /// On Windows a file at `to` that another program has open without delete
 /// sharing is not replaced: `PermissionDenied`.
-rename :: (fn(generic(P : ?Sized, Q : ?Sized), from : &P, to : &Q, io : Io, where(P <: ToPath, Q <: ToPath)) -> Impl(Future(Result(unit, IoError))))(
+rename :: (fn(generic(P : ?Sized, Q : ?Sized), from : &P, to : &Q, io : Io, where(P <: ToPath), where(Q <: ToPath)) -> Impl(Future(Result(unit, IoError))))(
   _rename(from.to_path(), to.to_path(), io)
 );
 _rename :: (fn(from_owned : Path, to_owned : Path, io : Io) -> Impl(Future(Result(unit, IoError))))({
@@ -251,13 +251,13 @@ _rename :: (fn(from_owned : Path, to_owned : Path, io : Io) -> Impl(Future(Resul
     from_cstr := from_cstr_bytes.ptr().unwrap();
     to_cstr_bytes := match(to_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     to_cstr := to_cstr_bytes.ptr().unwrap();
-    result := e.await(IO_dir.rename(AT_FDCWD, from_cstr, AT_FDCWD, to_cstr, e));
+    result := e.await(unsafe(IO_dir.rename(AT_FDCWD, from_cstr, AT_FDCWD, to_cstr, e)));
     try(IoError.check(result));
     .Ok(())
   })
 });
 /// Create a hard link from `src` to `dst`.
-hard_link :: (fn(generic(P : ?Sized, Q : ?Sized), src : &P, dst : &Q, io : Io, where(P <: ToPath, Q <: ToPath)) -> Impl(Future(Result(unit, IoError))))(
+hard_link :: (fn(generic(P : ?Sized, Q : ?Sized), src : &P, dst : &Q, io : Io, where(P <: ToPath), where(Q <: ToPath)) -> Impl(Future(Result(unit, IoError))))(
   _hard_link(src.to_path(), dst.to_path(), io)
 );
 _hard_link :: (fn(src_owned : Path, dst_owned : Path, io : Io) -> Impl(Future(Result(unit, IoError))))({
@@ -266,13 +266,13 @@ _hard_link :: (fn(src_owned : Path, dst_owned : Path, io : Io) -> Impl(Future(Re
     src_cstr := src_cstr_bytes.ptr().unwrap();
     dst_cstr_bytes := match(dst_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     dst_cstr := dst_cstr_bytes.ptr().unwrap();
-    result := e.await(IO_dir.link(AT_FDCWD, src_cstr, AT_FDCWD, dst_cstr, i32(0), e));
+    result := e.await(unsafe(IO_dir.link(AT_FDCWD, src_cstr, AT_FDCWD, dst_cstr, i32(0), e)));
     try(IoError.check(result));
     .Ok(())
   })
 });
 /// Create a symbolic link at `dst` pointing to `src`.
-symlink :: (fn(generic(P : ?Sized, Q : ?Sized), src : &P, dst : &Q, io : Io, where(P <: ToPath, Q <: ToPath)) -> Impl(Future(Result(unit, IoError))))(
+symlink :: (fn(generic(P : ?Sized, Q : ?Sized), src : &P, dst : &Q, io : Io, where(P <: ToPath), where(Q <: ToPath)) -> Impl(Future(Result(unit, IoError))))(
   _symlink(src.to_path(), dst.to_path(), io)
 );
 _symlink :: (fn(src_owned : Path, dst_owned : Path, io : Io) -> Impl(Future(Result(unit, IoError))))({
@@ -281,7 +281,7 @@ _symlink :: (fn(src_owned : Path, dst_owned : Path, io : Io) -> Impl(Future(Resu
     src_cstr := src_cstr_bytes.ptr().unwrap();
     dst_cstr_bytes := match(dst_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     dst_cstr := dst_cstr_bytes.ptr().unwrap();
-    result := e.await(IO_dir.symlink(src_cstr, AT_FDCWD, dst_cstr, e));
+    result := e.await(unsafe(IO_dir.symlink(src_cstr, AT_FDCWD, dst_cstr, e)));
     try(IoError.check(result));
     .Ok(())
   })
@@ -297,19 +297,19 @@ _read_link :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(Path, IoErro
     cstr := cstr_bytes.ptr().unwrap();
     bufsize := usize(4096);
     buf := (*u8)(malloc(bufsize).unwrap());
-    n := IO_dir.readlink(AT_FDCWD, cstr, buf, bufsize);
+    n := unsafe(IO_dir.readlink(AT_FDCWD, cstr, buf, bufsize));
     cond(
       (n < i32(0)) => {
-        free(.Some((*void)(buf)));
+        unsafe(free(.Some((*void)(buf))));
         return(.Err(IoError.from_errno(i32(0) - n)))
       },
       true => {
         mut(target_bytes) := ArrayList(u8).with_capacity(usize(n));
         (mut(rli) : usize) = usize(0);
         while(rli < usize(n), rli = (rli + usize(1)), {
-          target_bytes.push((buf.add(rli)).*);
+          target_bytes.push(unsafe((buf.add(rli)).*));
         });
-        free(.Some((*void)(buf)));
+        unsafe(free(.Some((*void)(buf))));
         .Ok(Path.new(String.from_bytes(target_bytes).as_str()))
       }
     )
@@ -326,9 +326,9 @@ _read_link :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(Path, IoErro
 _statx_file_type :: (fn(buf : *u8, buf_size : usize) -> FileType)({
   sx := Statx(buf_ptr : buf, buf_size : buf_size);
   cond(
-    sx.is_symlink() => FileType.Symlink,
-    sx.is_directory() => FileType.Directory,
-    sx.is_file() => FileType.File,
+    unsafe(sx.is_symlink()) => FileType.Symlink,
+    unsafe(sx.is_directory()) => FileType.Directory,
+    unsafe(sx.is_file()) => FileType.File,
     true => FileType.Other
   )
 });
@@ -347,7 +347,7 @@ _file_type :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(FileType, Io
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
     buf := (*u8)(malloc(buf_size).unwrap());
-    result := e.await(IO_file.statx(AT_FDCWD, cstr, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, e));
+    result := e.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, e)));
     // The buffer must be freed on BOTH paths, so the classification happens
     // before the free and the error return after it. Both `cond`s are statements
     // and the body's tail is the `.Ok(ft)`: a value-position `cond` whose
@@ -356,11 +356,11 @@ _file_type :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(FileType, Io
     (mut(ft) : FileType) = FileType.Other;
     cond(
       (result >= i32(0)) => {
-        ft = _statx_file_type(buf, buf_size);
+        ft = unsafe(_statx_file_type(buf, buf_size));
       },
       true => ()
     );
-    free(.Some((*void)(buf)));
+    unsafe(free(.Some((*void)(buf))));
     try(IoError.check(result));
     ();
     .Ok(ft)
@@ -378,12 +378,12 @@ _file_type_or_other :: (fn(path : &Path, io : Io) -> Impl(Future(FileType)))({
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
     buf := (*u8)(malloc(buf_size).unwrap());
-    result := io.await(IO_file.statx(AT_FDCWD, cstr, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, io));
+    result := io.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, io)));
     ft := cond(
       (result < i32(0)) => FileType.Other,
-      true => _statx_file_type(buf, buf_size)
+      true => unsafe(_statx_file_type(buf, buf_size))
     );
-    free(.Some((*void)(buf)));
+    unsafe(free(.Some((*void)(buf))));
     ft
   })
 });
@@ -400,7 +400,7 @@ _read_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(ArrayList(Dir
     cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
     // Open the directory
-    fd_result := e.await(IO_file.openat(AT_FDCWD, cstr, O_RDONLY | O_DIRECTORY, i32(0), e));
+    fd_result := e.await(unsafe(IO_file.openat(AT_FDCWD, cstr, O_RDONLY | O_DIRECTORY, i32(0), e)));
     try(IoError.check(fd_result));
     ();
     fd := fd_result;
@@ -414,10 +414,10 @@ _read_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(ArrayList(Dir
     buf_size := u32(4096);
     buf := (*u8)(malloc(usize(buf_size)).unwrap());
     while(true, {
-      n := e.await(IO_dir.getdents(fd, buf, buf_size, e));
+      n := e.await(unsafe(IO_dir.getdents(fd, buf, buf_size, e)));
       cond(
         (n < i32(0)) => {
-          free(.Some((*void)(buf)));
+          unsafe(free(.Some((*void)(buf))));
           e.await(IO_file.close(fd, e));
           return(.Err(IoError.from_errno(i32(0) - n)));
         },
@@ -427,26 +427,26 @@ _read_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(ArrayList(Dir
         true => {
           mut(offset) := usize(0);
           while(offset < usize(n), {
-            entry_ptr := buf.add(offset);
-            name_ptr := IO_dir.dirent_name(entry_ptr);
-            name := String.from_cstr(name_ptr).unwrap();
+            entry_ptr := unsafe(buf.add(offset));
+            name_ptr := unsafe(IO_dir.dirent_name(entry_ptr));
+            name := unsafe(String.from_cstr(name_ptr)).unwrap();
             // Skip "." and ".."
             cond(
               ((name == String.from(".")) || (name == String.from(".."))) => (),
               true => {
                 raw.push(.{
                   name : name,
-                  dt : IO_dir.dirent_type(entry_ptr),
-                  ino : IO_dir.dirent_ino(entry_ptr)
+                  dt : unsafe(IO_dir.dirent_type(entry_ptr)),
+                  ino : unsafe(IO_dir.dirent_ino(entry_ptr))
                 });
               }
             );
-            offset = (offset + usize(IO_dir.dirent_reclen(entry_ptr)));
+            offset = (offset + usize(unsafe(IO_dir.dirent_reclen(entry_ptr))));
           });
         }
       );
     });
-    free(.Some((*void)(buf)));
+    unsafe(free(.Some((*void)(buf))));
     e.await(IO_file.close(fd, e));
     // Pass 2 — `d_type` to `FileType`.
     mut(entries) := ArrayList(DirEntry).new();

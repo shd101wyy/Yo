@@ -22,43 +22,43 @@ _counted_of :: (fn(ctx : ?*void) -> *_Counted)((*_Counted)(ctx.unwrap()));
 // The executor's operations start in the caller's `op`
 // (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8): forwarded as they are.
 _counted_sleep :: (fn(ctx : ?*void, op : *IoOp, milliseconds : u64) -> unit)({
-  c := _counted_of(ctx);
+  c := unsafe(_counted_of(ctx));
   unsafe(c.*.sleeps = (c.*.sleeps + i32(1)));
   unsafe(c.*.inner.vtable.*.sleep(c.*.inner.ctx, op, milliseconds));
 });
 // A sleep answered at once: the operation completes in place, with no cell.
 _instant_sleep :: (fn(ctx : ?*void, op : *IoOp, milliseconds : u64) -> unit)({
-  c := _counted_of(ctx);
+  c := unsafe(_counted_of(ctx));
   unsafe(c.*.sleeps = (c.*.sleeps + i32(1)));
-  IO_future.complete(op, i32(8));
+  unsafe(IO_future.complete(op, i32(8)));
 });
 // ENOENT without touching the file system: an answer known at once, so the
 // operation the caller placed is completed where it starts
 // (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-9: every operation of the table
 // starts in place).
 _counted_openat :: (fn(ctx : ?*void, op : *IoOp, dirfd : i32, path : *u8, flags : i32, mode : i32) -> unit)({
-  c := _counted_of(ctx);
+  c := unsafe(_counted_of(ctx));
   unsafe(c.*.opens = (c.*.opens + i32(1)));
-  IO_future.complete(op, i32(-2));
+  unsafe(IO_future.complete(op, i32(-2)));
 });
 _counted_spawn :: (fn(ctx : ?*void, fut : *void) -> unit)({
-  c := _counted_of(ctx);
+  c := unsafe(_counted_of(ctx));
   unsafe(c.*.spawns = (c.*.spawns + i32(1)));
   unsafe(c.*.inner.vtable.*.spawn(c.*.inner.ctx, fut));
 });
 _counted_run_until :: (fn(ctx : ?*void, fut : *void) -> unit)({
-  c := _counted_of(ctx);
+  c := unsafe(_counted_of(ctx));
   unsafe(c.*.runs = (c.*.runs + i32(1)));
   unsafe(c.*.inner.vtable.*.run_until(c.*.inner.ctx, fut));
 });
 _counted_park :: (fn(ctx : ?*void, op : *IoOp, token : *u8) -> unit)({
-  c := _counted_of(ctx);
+  c := unsafe(_counted_of(ctx));
   unsafe(c.*.parks = (c.*.parks + i32(1)));
   unsafe(c.*.inner.vtable.*.park(c.*.inner.ctx, op, token));
 });
 /// The native table with the counted entries swapped in.
 _counted_table :: (fn(native : Io) -> IoVTable)({
-  mut(vt) := native.vtable.*;
+  mut(vt) := unsafe(native.vtable.*);
   vt.sleep = _counted_sleep;
   vt.openat = _counted_openat;
   vt.spawn = _counted_spawn;
@@ -73,20 +73,20 @@ test("a Yo-written Io completes an in-place operation where it starts", {
   mut(c) := _counted(io);
   mut(vt) := _counted_table(io);
   vt.sleep = _instant_sleep;
-  fake := _decorated(addr_of(c), addr_of(vt));
+  fake := unsafe(_decorated(addr_of(c), addr_of(vt)));
   // A day's sleep, answered at once by the decorator.
   fake.await(sleep(Duration.from_millis(i64(86400000)), fake));
   assert(c.sleeps == i32(1), `the sleep reached the decorator: ${c.sleeps}`);
 });
 test("main's io is this thread's native Io", {
-  n := Io.native();
+  n := unsafe(Io.native());
   assert(n.ctx == io.ctx, "the same loop");
   assert((*void)(n.vtable) == (*void)(io.vtable), "the same native table");
 });
 test("std/time's sleep goes through the Io it is handed", {
   mut(c) := _counted(io);
   mut(vt) := _counted_table(io);
-  fake := _decorated(addr_of(c), addr_of(vt));
+  fake := unsafe(_decorated(addr_of(c), addr_of(vt)));
   fake.await(sleep(Duration.from_millis(i64(1)), fake));
   assert(c.sleeps == i32(1), `one sleep through the decorator, got ${c.sleeps}`);
   io.await(sleep(Duration.from_millis(i64(1)), io));
@@ -102,14 +102,14 @@ _read_through :: (fn(fake : Io, io : Io) -> bool)({
 test("std/fs's open goes through the bundle's Io", {
   mut(c) := _counted(io);
   mut(vt) := _counted_table(io);
-  fake := _decorated(addr_of(c), addr_of(vt));
+  fake := unsafe(_decorated(addr_of(c), addr_of(vt)));
   assert(!_read_through(fake, io), "the decorator's ENOENT was thrown");
   assert(c.opens == i32(1), `the open reached the decorator: ${c.opens}`);
 });
 test("io.spawn and a sync await go through the receiver's table, and forward the task", {
   mut(c) := _counted(io);
   mut(vt) := _counted_table(io);
-  fake := _decorated(addr_of(c), addr_of(vt));
+  fake := unsafe(_decorated(addr_of(c), addr_of(vt)));
   h := fake.spawn(
     fake.async((io : Io) => {
       io.await(IO_future.yield_now(io));
@@ -142,7 +142,7 @@ _sync_await_through_field :: (fn(fake : Io) -> i32)({
 test("a sync await through a field receiver calls the handed Io's run_until; a handle's wait does not", {
   mut(c) := _counted(io);
   mut(vt) := _counted_table(io);
-  fake := _decorated(addr_of(c), addr_of(vt));
+  fake := unsafe(_decorated(addr_of(c), addr_of(vt)));
   assert(_sync_await_through_field(fake) == i32(7), "the field receiver's await");
   assert(c.runs == i32(1), `the field receiver's table drove the loop: ${c.runs}`);
   h := io.spawn(io.async((io : Io) => i32(3)));

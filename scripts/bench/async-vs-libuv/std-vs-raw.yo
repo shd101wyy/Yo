@@ -33,18 +33,18 @@ WRITES :: i64(100000);
 
 _raw_side :: (fn(fd : i32, first : bool, io : Io) -> Impl(Future(i64)))(
   io.async((io : Io) => {
-    buf := (*u8)(malloc(usize(64)).unwrap());
+    buf := (*u8)(unsafe(malloc(usize(64))).unwrap());
     if(first, {
-      io.await(IO_tcp.stream_write(fd, buf, usize(1), io));
+      io.await(unsafe(IO_tcp.stream_write(fd, buf, usize(1), io)));
     });
     (mut(i) : i64) = i64(0);
     while(i < ROUNDS, {
-      n := io.await(IO_tcp.recv(fd, buf, usize(64), i32(0), io));
+      n := io.await(unsafe(IO_tcp.recv(fd, buf, usize(64), i32(0), io)));
       if(n <= i32(0), {
         return(i);
       });
       if(((i + i64(1)) < ROUNDS) || !first, {
-        io.await(IO_tcp.stream_write(fd, buf, usize(1), io));
+        io.await(unsafe(IO_tcp.stream_write(fd, buf, usize(1), io)));
       });
       i = (i + i64(1));
     });
@@ -79,7 +79,7 @@ _write_raw :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i64)))(
     (mut(i) : i64) = i64(0);
     (mut(sum) : i64) = i64(0);
     while(i < WRITES, {
-      r := io.await(IO_tcp.stream_write(fd, buf, usize(1), io));
+      r := io.await(unsafe(IO_tcp.stream_write(fd, buf, usize(1), io)));
       sum = (sum + i64(r));
       i = (i + i64(1));
     });
@@ -121,12 +121,12 @@ main :: (fn(io : Io) -> unit)({
   });
   cond(
     ((mode == "wr_raw") || (mode == "wr_std")) => {
-      buf := (*u8)(malloc(usize(64)).unwrap());
+      buf := (*u8)(unsafe(malloc(usize(64))).unwrap());
       c := clients.pop().unwrap();
       t0 := Instant.now();
       cond(
         (mode == "wr_std") => io.await(_write_std(c, io)),
-        true => io.await(_write_raw(c.fd(), buf, io))
+        true => io.await(unsafe(_write_raw(c.fd(), buf, io)))
       );
       println(`${mode}_ns ${t0.elapsed().as_nanos() / WRITES}`);
     },

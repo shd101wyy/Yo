@@ -97,13 +97,13 @@ ticket_of :: (fn(ctx : ?*void) -> usize)({
   w
 });
 /// The address of `p` as a number, for alignment arithmetic.
-address_of :: (fn(p : *void) -> usize)(ticket_of(.Some(p)));
+address_of :: (fn(p : *void) -> usize)(unsafe(ticket_of(.Some(p))));
 // A new slot at the next index, at generation 0. Caller holds `_TABLE_LOCK`.
 _new_index :: (fn() -> usize)({
   index := (_count + usize(1));
   cond(
     (index > _INDEX_MASK) => {
-      _spin_unlock(addr_of(_TABLE_LOCK));
+      unsafe(_spin_unlock(addr_of(_TABLE_LOCK)));
       panic(&`std/heap: too many allocators alive at once (limit ${_INDEX_MASK})`)
     },
     true => ()
@@ -140,7 +140,7 @@ _new_index :: (fn() -> usize)({
 /// Take a vacant slot (or a new one) for an allocator whose record is
 /// `state`, and return its ticket.
 open :: (fn(state : *void) -> usize)({
-  _spin_lock(addr_of(_TABLE_LOCK));
+  unsafe(_spin_lock(addr_of(_TABLE_LOCK)));
   index := cond(
     (_vacant != usize(0)) => {
       i := _vacant;
@@ -150,35 +150,35 @@ open :: (fn(state : *void) -> usize)({
     },
     true => _new_index()
   );
-  _spin_unlock(addr_of(_TABLE_LOCK));
+  unsafe(_spin_unlock(addr_of(_TABLE_LOCK)));
   s := _slot_at(index);
   // A stale ticket may still lock the slot to check its generation, so the
   // reset takes the lock too.
-  _spin_lock(unsafe(addr_of(s.*.lock)));
+  unsafe(_spin_lock(unsafe(addr_of(s.*.lock))));
   // SAFETY: the slot is vacant and locked; nobody else can own it.
   unsafe(s.*.live = usize(0));
   unsafe(s.*.live_bytes = usize(0));
   unsafe(s.*.state = .Some(state));
   unsafe(s.*.next = usize(0));
   generation := unsafe(s.*.generation);
-  _spin_unlock(unsafe(addr_of(s.*.lock)));
+  unsafe(_spin_unlock(unsafe(addr_of(s.*.lock))));
   (generation << _HALF) | index
 });
 /// Lock the slot `ticket` names and return it, or panic with `stale` when the
 /// ticket's generation is not the slot's current one.
 enter :: (fn(ticket : usize, stale : &(str, static)) -> *Slot)({
   s := _slot_at(ticket & _INDEX_MASK);
-  _spin_lock(unsafe(addr_of(s.*.lock)));
+  unsafe(_spin_lock(unsafe(addr_of(s.*.lock))));
   cond(
     (unsafe(s.*.generation) != (ticket >> _HALF)) => {
-      _spin_unlock(unsafe(addr_of(s.*.lock)));
+      unsafe(_spin_unlock(unsafe(addr_of(s.*.lock))));
       panic(stale)
     },
     true => s
   )
 });
 /// Unlock a slot `enter` returned.
-leave :: (fn(s : *Slot) -> unit)(_spin_unlock(unsafe(addr_of(s.*.lock))));
+leave :: (fn(s : *Slot) -> unit)(unsafe(_spin_unlock(unsafe(addr_of(s.*.lock)))));
 /// The kind's record of a slot `enter` returned.
 state_of :: (fn(s : *Slot) -> *void)(unsafe(s.*.state).unwrap());
 /// Count a block of `bytes` raw bytes handed out. Caller holds the slot.
@@ -206,7 +206,7 @@ require_empty :: (fn(s : *Slot, what : &(str, static), before : &(str, static)) 
   bytes := unsafe(s.*.live_bytes);
   cond(
     (live != usize(0)) => {
-      _spin_unlock(unsafe(addr_of(s.*.lock)));
+      unsafe(_spin_unlock(unsafe(addr_of(s.*.lock))));
       panic(&`${what} while blocks placed in it are live (live blocks: ${live}, bytes: ${bytes}). Release every block before ${before}.`)
     },
     true => ()
@@ -218,20 +218,20 @@ require_empty :: (fn(s : *Slot, what : &(str, static), before : &(str, static)) 
 /// the caller releases.
 close :: (fn(ticket : usize, what : &(str, static)) -> *void)({
   s := enter(ticket, "std/heap: an allocator was closed twice");
-  require_empty(s, what, "the allocator is dropped");
-  state := state_of(s);
+  unsafe(require_empty(s, what, "the allocator is dropped"));
+  state := unsafe(state_of(s));
   next_generation := ((ticket >> _HALF) + usize(1));
   unsafe(s.*.generation = next_generation);
   unsafe(s.*.state = .None);
-  leave(s);
+  unsafe(leave(s));
   // A slot whose generations ran out stays in the table, so stale tickets
   // still reach it, and is never reused.
   cond(
     (next_generation < _GEN_LIMIT) => {
-      _spin_lock(addr_of(_TABLE_LOCK));
+      unsafe(_spin_lock(addr_of(_TABLE_LOCK)));
       unsafe(s.*.next = _vacant);
       _vacant = (ticket & _INDEX_MASK);
-      _spin_unlock(addr_of(_TABLE_LOCK));
+      unsafe(_spin_unlock(addr_of(_TABLE_LOCK)));
     },
     true => ()
   );

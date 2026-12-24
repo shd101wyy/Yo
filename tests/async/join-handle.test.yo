@@ -397,12 +397,12 @@ impl(
   AllocOps(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
       unsafe(state.*.allocs = (state.*.allocs + usize(1)));
-      GlobalAllocator.malloc(size)
+      unsafe(GlobalAllocator.malloc(size))
     }),
-    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(GlobalAllocator.realloc(ptr, new_size)),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(unsafe(GlobalAllocator.realloc(ptr, new_size))),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
       unsafe(state.*.frees = (state.*.frees + usize(1)));
-      GlobalAllocator.free(ptr);
+      unsafe(GlobalAllocator.free(ptr));
     })
   )
 );
@@ -415,7 +415,7 @@ _placed_slow :: (fn(io : Io) -> Impl(Future(i32)))(
 );
 test("A spawn's alloc places the task block and takes it back", {
   counts := _Placed(allocs : usize(0), frees : usize(0));
-  heap := Allocator.from_raw(addr_of(counts));
+  heap := unsafe(Allocator.from_raw(addr_of(counts)));
   {
     h1 := io.spawn(_placed_one(io), alloc : .Some(heap));
     h2 := io.spawn(_placed_slow(io), alloc : .Some(heap));
@@ -433,7 +433,7 @@ test("A spawn's alloc : .None is the global allocator", {
 });
 test("A placed task spawned inside a task, and an aborted one", {
   counts := _Placed(allocs : usize(0), frees : usize(0));
-  heap := Allocator.from_raw(addr_of(counts));
+  heap := unsafe(Allocator.from_raw(addr_of(counts)));
   {
     outer := io.async((io : Io) => match(io.spawn(_placed_slow(io), alloc : .Some(heap)).await(), .Some(v) => v, .None => i32(0)));
     assert(io.await(outer) == i32(2), "spawned and joined in a task");
@@ -455,7 +455,7 @@ test("A spawn's alloc is checked", {
 // (issues/fixed/2026-12-10-an-omitted-default-argument-is-not-flowable-so-a-spawned-handle-cannot-be-stored.md).
 test("A spawn that leaves alloc out, or writes it, returns a handle a collection may hold", {
   counts := _Placed(allocs : usize(0), frees : usize(0));
-  heap := Allocator.from_raw(addr_of(counts));
+  heap := unsafe(Allocator.from_raw(addr_of(counts)));
   {
     mut(hs) := ArrayList(JoinHandle(i32)).new();
     hs.push(io.spawn(_placed_one(io)));
@@ -504,17 +504,17 @@ IO_future :: import("std/sys/future");
 _RunCount :: struct(inner : Io, spawns : i32, runs : i32);
 _run_count_of :: (fn(ctx : ?*void) -> *_RunCount)((*_RunCount)(ctx.unwrap()));
 _rc_spawn :: (fn(ctx : ?*void, fut : *void) -> unit)({
-  c := _run_count_of(ctx);
+  c := unsafe(_run_count_of(ctx));
   unsafe(c.*.spawns = (c.*.spawns + i32(1)));
   unsafe(c.*.inner.vtable.*.spawn(c.*.inner.ctx, fut));
 });
 _rc_run_until :: (fn(ctx : ?*void, fut : *void) -> unit)({
-  c := _run_count_of(ctx);
+  c := unsafe(_run_count_of(ctx));
   unsafe(c.*.runs = (c.*.runs + i32(1)));
   unsafe(c.*.inner.vtable.*.run_until(c.*.inner.ctx, fut));
 });
 _rc_table :: (fn(native : Io) -> IoVTable)({
-  mut(vt) := native.vtable.*;
+  mut(vt) := unsafe(native.vtable.*);
   vt.spawn = _rc_spawn;
   vt.run_until = _rc_run_until;
   vt
@@ -532,7 +532,7 @@ _wait_plain :: (fn(h : JoinHandle(i32)) -> i32)(match(h.await(), .Some(v) => v, 
 /// `join`'s shape: wait in place until the task is terminal, then wait for it.
 _join_tail :: (fn(h : JoinHandle(i32), io : Io) -> Impl(Future(Option(i32))))(
   io.async({ h }(io : Io) => {
-    _w := io.await(IO_future.join_wait(h.as_ptr(), io));
+    _w := io.await(unsafe(IO_future.join_wait(h.as_ptr(), io)));
     h.await()
   })
 );
@@ -548,7 +548,7 @@ test("h.await() waits in main, in a plain function and as a join's tail", {
 test("h.await() of a suspended task drives the run_until of the Io it was spawned on", {
   mut(c) := _RunCount(inner : io, spawns : i32(0), runs : i32(0));
   mut(vt) := _rc_table(io);
-  deco := _rc_io(addr_of(c), addr_of(vt));
+  deco := unsafe(_rc_io(addr_of(c), addr_of(vt)));
   h := deco.spawn(_slow(i32(5), deco));
   assert(c.spawns == i32(1), `the spawn went through the decorator: ${c.spawns}`);
   assert(!h.is_finished(), "the task is suspended in its sleep");
@@ -558,7 +558,7 @@ test("h.await() of a suspended task drives the run_until of the Io it was spawne
 test("h.await() of a finished task calls no entry", {
   mut(c) := _RunCount(inner : io, spawns : i32(0), runs : i32(0));
   mut(vt) := _rc_table(io);
-  deco := _rc_io(addr_of(c), addr_of(vt));
+  deco := unsafe(_rc_io(addr_of(c), addr_of(vt)));
   h := deco.spawn(deco.async((io : Io) => i32(2)));
   assert(h.is_finished(), "a task with no suspension finishes inside its spawn");
   assert(h.await() == Option(i32).Some(i32(2)), "the task's result");

@@ -35,7 +35,7 @@ dir :: import("std/sys/dir");
 { AT_FDCWD, O_RDWR, O_CREAT, O_TRUNC } :: import("std/sys/constants");
 
 _HEAP :: Array(u8, usize(4194304)).comptime_fill(u8(0));
-global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : true);
+global_allocator :: unsafe(Tlsf(addr_of(_HEAP), report_at_exit : true));
 PATH :: "afa9b-probe.tmp";
 _env :: (fn(name : String, deflt : String) -> String)(
   match(env.var(name.as_str()), .Ok(c) => c.to_string(), .Err(_) => deflt)
@@ -52,8 +52,8 @@ _sock :: (fn(count : i32, a : i32, b : i32, buf : *u8, io : Io) -> Impl(Future(i
     (mut(i) : i32) = i32(0);
     (mut(acc) : i32) = i32(0);
     while(i < count, i = (i + i32(1)), {
-      acc = (acc + io.await(tcp.send(a, buf, usize(1), i32(0), io)));
-      acc = (acc + io.await(tcp.recv(b, buf, usize(16), i32(0), io)));
+      acc = (acc + io.await(unsafe(tcp.send(a, buf, usize(1), i32(0), io))));
+      acc = (acc + io.await(unsafe(tcp.recv(b, buf, usize(16), i32(0), io))));
     });
     acc
   })
@@ -63,7 +63,7 @@ _parked_recvs :: (fn(count : i32, a : i32, buf : *u8, io : Io) -> Impl(Future(i3
     (mut(i) : i32) = i32(0);
     (mut(acc) : i32) = i32(0);
     while(i < count, i = (i + i32(1)), {
-      acc = (acc + io.await(tcp.recv(a, buf, usize(1), i32(0), io)));
+      acc = (acc + io.await(unsafe(tcp.recv(a, buf, usize(1), i32(0), io))));
     });
     acc
   })
@@ -74,7 +74,7 @@ _late_sends :: (fn(count : i32, b : i32, buf : *u8, io : Io) -> Impl(Future(i32)
     (mut(acc) : i32) = i32(0);
     while(i < count, i = (i + i32(1)), {
       io.await(yield_now(io));
-      acc = (acc + io.await(tcp.send(b, buf, usize(1), i32(0), io)));
+      acc = (acc + io.await(unsafe(tcp.send(b, buf, usize(1), i32(0), io))));
     });
     acc
   })
@@ -84,10 +84,10 @@ _files :: (fn(count : i32, buf : *u8, sb : *u8, io : Io) -> Impl(Future(i32)))(
     (mut(i) : i32) = i32(0);
     (mut(acc) : i32) = i32(0);
     while(i < count, i = (i + i32(1)), {
-      f := io.await(file.openat(AT_FDCWD, (*u8)(PATH), O_RDWR, i32(0), io));
-      acc = (acc + io.await(file.write(f, buf, u32(1), u64(i), io)));
-      acc = (acc + io.await(file.read(f, buf, u32(1), u64(i), io)));
-      acc = (acc + io.await(file.statx(AT_FDCWD, (*u8)(PATH), i32(0), u32(0x7ff), sb, io)));
+      f := io.await(unsafe(file.openat(AT_FDCWD, (*u8)(PATH), O_RDWR, i32(0), io)));
+      acc = (acc + io.await(unsafe(file.write(f, buf, u32(1), u64(i), io))));
+      acc = (acc + io.await(unsafe(file.read(f, buf, u32(1), u64(i), io))));
+      acc = (acc + io.await(unsafe(file.statx(AT_FDCWD, (*u8)(PATH), i32(0), u32(0x7ff), sb, io))));
       acc = (acc + io.await(file.close(f, io)));
     });
     acc
@@ -98,9 +98,9 @@ _dgrams :: (fn(count : i32, a : i32, b : i32, buf : *u8, sa : *u8, len : *u32, i
     (mut(i) : i32) = i32(0);
     (mut(acc) : i32) = i32(0);
     while(i < count, i = (i + i32(1)), {
-      acc = (acc + io.await(tcp.send(a, buf, usize(1), i32(0), io)));
-      len.* = u32(128);
-      acc = (acc + io.await(udp_io.recvfrom(b, buf, usize(16), i32(0), sa, len, io)));
+      acc = (acc + io.await(unsafe(tcp.send(a, buf, usize(1), i32(0), io))));
+      unsafe(len.* = u32(128));
+      acc = (acc + io.await(unsafe(udp_io.recvfrom(b, buf, usize(16), i32(0), sa, len, io))));
     });
     acc
   })
@@ -111,12 +111,12 @@ main :: (fn(io : Io) -> unit)({
   mut(sv_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   sv := (*i32)(sv_uninit.as_ptr());
   ty := cond((p == "dgram") => SOCK_DGRAM, true => SOCK_STREAM);
-  _sp := socketpair_io.socketpair(AF_UNIX, ty, i32(0), sv);
-  a := sv.*;
-  b := (sv.add(usize(1))).*;
+  _sp := unsafe(socketpair_io.socketpair(AF_UNIX, ty, i32(0), sv));
+  a := unsafe(sv.*);
+  b := unsafe((sv.add(usize(1))).*);
   mut(buf_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   buf := (*u8)(buf_uninit.as_ptr());
-  buf.* = u8(65);
+  unsafe(buf.* = u8(65));
   mut(sb_uninit) := MaybeUninit(Array(u8, usize(512))).new();
   sb := (*u8)(sb_uninit.as_ptr());
   mut(sa_uninit) := MaybeUninit(Array(u8, usize(128))).new();
@@ -128,25 +128,25 @@ main :: (fn(io : Io) -> unit)({
       (mut(i) : i32) = i32(0);
       (mut(s) : i32) = i32(0);
       while(i < count, i = (i + i32(1)), {
-        s = (s + io.await(tcp.send(a, buf, usize(1), i32(0), io)));
-        s = (s + io.await(tcp.recv(b, buf, usize(16), i32(0), io)));
+        s = (s + io.await(unsafe(tcp.send(a, buf, usize(1), i32(0), io))));
+        s = (s + io.await(unsafe(tcp.recv(b, buf, usize(16), i32(0), io))));
       });
       s
     },
     (p == "park") => {
-      hr := io.spawn(_parked_recvs(count, a, buf, io));
-      hs := io.spawn(_late_sends(count, b, buf, io));
+      hr := io.spawn(unsafe(_parked_recvs(count, a, buf, io)));
+      hs := io.spawn(unsafe(_late_sends(count, b, buf, io)));
       match(hr.await(), .Some(v) => v, .None => i32(-1)) + match(hs.await(), .Some(v) => v, .None => i32(-1))
     },
     (p == "file") => {
-      f := file.open_sync((*u8)(PATH), O_RDWR | O_CREAT | O_TRUNC, i32(420));
+      f := unsafe(file.open_sync((*u8)(PATH), O_RDWR | O_CREAT | O_TRUNC, i32(420)));
       _c := file.close_sync(f);
-      r := io.await(_files(count, buf, sb, io));
-      _u := io.await(dir.unlink(AT_FDCWD, (*u8)(PATH), i32(0), io));
+      r := io.await(unsafe(_files(count, buf, sb, io)));
+      _u := io.await(unsafe(dir.unlink(AT_FDCWD, (*u8)(PATH), i32(0), io)));
       r
     },
-    (p == "dgram") => io.await(_dgrams(count, a, b, buf, sa, len, io)),
-    true => match(io.spawn(_sock(count, a, b, buf, io)).await(), .Some(v) => v, .None => i32(-1))
+    (p == "dgram") => io.await(unsafe(_dgrams(count, a, b, buf, sa, len, io))),
+    true => match(io.spawn(unsafe(_sock(count, a, b, buf, io))).await(), .Some(v) => v, .None => i32(-1))
   );
   _ca := io.await(tcp.close(a, io));
   _cb := io.await(tcp.close(b, io));

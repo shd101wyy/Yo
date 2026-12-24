@@ -8,7 +8,7 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 
 _ao_write :: (fn(p : *i32, v : i32) -> unit)({
-  p.* = v;
+  unsafe(p.* = v);
 });
 _ao_id :: (fn(generic(T : Type), x : &T) -> T)(x.*);
 _ao_own :: (fn(generic(T : Type), x : T) -> T)(x);
@@ -20,20 +20,20 @@ impl(_AoBox, get : (fn(self : &Self) -> i32)(self.n));
 
 test("addr_of produces a raw pointer", {
   (n : i32) = i32(1);
-  p := addr_of(n);
+  p := unsafe(addr_of(n));
   comptime_assert(Type.is_compatible_with(type_of(p), *i32), "addr_of(n) : *(i32)");
-  p.* = i32(7);
+  unsafe(p.* = i32(7));
   assert(n == i32(7), "a write through the pointer lands in n");
-  assert(addr_of(n) == p, "the same address each time");
+  assert(unsafe(addr_of(n)) == p, "the same address each time");
 });
 
 test("addr_of(x) to a pointer or generic by-value parameter", {
   (n : i32) = i32(1);
-  _ao_write(addr_of(n), i32(10));
+  unsafe(_ao_write(addr_of(n), i32(10)));
   assert(n == i32(10), "addr_of(n) to a *(i32) parameter");
-  q := _ao_own(addr_of(n));
+  q := _ao_own(unsafe(addr_of(n)));
   comptime_assert(Type.is_compatible_with(type_of(q), *i32), "addr_of(n) to a generic parameter infers a pointer");
-  q.* = i32(11);
+  unsafe(q.* = i32(11));
   assert(n == i32(11), "the generic parameter received n's address");
 });
 
@@ -52,12 +52,12 @@ test("&x to a non-pointer imm parameter lends x", {
 
 test("&x to a raw-pointer parameter is an error naming addr_of(x)", {
   (n : i32) = i32(1);
-  comptime_expect_error(_ao_write(&n, i32(2)), "take the address with `addr_of(n)`");
+  comptime_expect_error(unsafe(_ao_write(&n, i32(2))), "take the address with `addr_of(n)`");
   assert(n == i32(1), "nothing was written");
   // The message spells a field place as written, not as the AST printer's
   // `((b.n))`.
   b := _AoBox(n : i32(3));
-  comptime_expect_error(_ao_write(&b.n, i32(2)), "take the address with `addr_of(b.n)`");
+  comptime_expect_error(unsafe(_ao_write(&b.n, i32(2))), "take the address with `addr_of(b.n)`");
 });
 
 test("&x to a by-value parameter is an error naming x and x.clone()", {
@@ -92,10 +92,10 @@ test("&x outside an argument is an error naming addr_of(x)", {
 _AoUnitField :: struct(a : i32, u : unit);
 test("addr_of a unit place: a non-null pointer, and moves through it touch nothing", {
   s := _AoUnitField(a : i32(7), u : ());
-  p := addr_of(s.u);
-  old_ := __yo_ptr_read(p);
-  __yo_ptr_write(p, old_);
-  __yo_ptr_write(addr_of(s.u), ());
+  p := unsafe(addr_of(s.u));
+  old_ := unsafe(__yo_ptr_read(p));
+  unsafe(__yo_ptr_write(p, old_));
+  unsafe(__yo_ptr_write(addr_of(s.u), ()));
   (o : ?*unit) = .Some(p);
   assert(o.is_some(), "non-null, so not the None niche");
   assert(s.a == i32(7), "the field beside it is untouched");
@@ -112,31 +112,31 @@ _AoCell :: struct(n : usize);
 test("addr_of of a &T parameter is E0921: small Copy T, large T, self, generic T, a field", {
   s := _AoSmall(n : usize(1));
   comptime_expect_error({
-    _ao_small_where :: (fn(x : &_AoSmall) -> *_AoSmall)(addr_of(x.*));
+    _ao_small_where :: (fn(x : &_AoSmall) -> *_AoSmall)(unsafe(addr_of(x.*)));
     _ao_small_where(&s);
   }, "a `&T` parameter has no stable address");
   big := _AoBig(a : usize(1), b : usize(2), c : usize(3), d : usize(4), e : usize(5), f : usize(6), g : usize(7), h : usize(8));
   comptime_expect_error({
-    _ao_big_where :: (fn(x : &_AoBig) -> *_AoBig)(addr_of(x.*));
+    _ao_big_where :: (fn(x : &_AoBig) -> *_AoBig)(unsafe(addr_of(x.*)));
     _ao_big_where(&big);
   }, "a `&T` parameter has no stable address");
   comptime_expect_error({
     _AoSelf :: struct(n : usize);
-    impl(_AoSelf, where_is : (fn(self : &Self) -> *Self)(addr_of(self.*)));
+    impl(_AoSelf, where_is : (fn(self : &Self) -> *Self)(unsafe(addr_of(self.*))));
     o := _AoSelf(n : usize(1));
     o.where_is();
   }, "a `&T` parameter has no stable address");
   comptime_expect_error({
-    _ao_gen_where :: (fn(generic(T : Type), x : &T) -> *T)(addr_of(x.*));
+    _ao_gen_where :: (fn(generic(T : Type), x : &T) -> *T)(unsafe(addr_of(x.*)));
     _ao_gen_where(&s);
   }, "a `&T` parameter has no stable address");
   comptime_expect_error({
-    _ao_field_where :: (fn(x : &_AoBig) -> *usize)(addr_of(x.c));
+    _ao_field_where :: (fn(x : &_AoBig) -> *usize)(unsafe(addr_of(x.c)));
     _ao_field_where(&big);
   }, "takes the address of a place inside `x`");
   comptime_expect_error({
     _ao_capture_where :: (fn(x : &_AoSmall) -> *_AoSmall)({
-      (f : Impl(Fn() -> *_AoSmall)) = (() => addr_of(x.*));
+      (f : Impl(Fn() -> *_AoSmall)) = (() => unsafe(addr_of(x.*)));
       f()
     });
     _ao_capture_where(&s);
@@ -150,39 +150,39 @@ _AoFixed :: struct(a : [usize ; 3]);
 test("E0921 also covers a tuple element, a fixed-array element, and an async body's capture", {
   p := _AoPair(t : (usize(1), usize(2)));
   comptime_expect_error({
-    _ao_tuple_where :: (fn(x : &_AoPair) -> *usize)(addr_of(x.t.0));
+    _ao_tuple_where :: (fn(x : &_AoPair) -> *usize)(unsafe(addr_of(x.t.0)));
     _ao_tuple_where(&p);
   }, "takes the address of a place inside `x`");
   f := _AoFixed(a : [usize ; 3](usize(4), usize(5), usize(6)));
   comptime_expect_error({
-    _ao_array_where :: (fn(x : &_AoFixed) -> *usize)(addr_of(x.a(1)));
+    _ao_array_where :: (fn(x : &_AoFixed) -> *usize)(unsafe(addr_of(x.a(1))));
     _ao_array_where(&f);
   }, "takes the address of a place inside `x`");
   s := _AoSmall(n : usize(7));
   comptime_expect_error({
     _ao_async_where :: (fn(x : &_AoSmall, io : Io) -> Impl(Future(*_AoSmall)))(
-      io.async((e : Io) => addr_of(x.*))
+      io.async((e : Io) => unsafe(addr_of(x.*)))
     );
     io.await(_ao_async_where(&s, io));
   }, "a `&T` parameter has no stable address");
 });
 _ao_ptr_param :: (fn(x : *_AoBig) -> *_AoBig)(x);
-_ao_mut_param :: (fn(x : &mut _AoBig) -> *_AoBig)(addr_of(x.*));
-_ao_mut_field :: (fn(x : &mut _AoBig) -> *usize)(addr_of(x.c));
-_ao_handle_field :: (fn(x : &Rc(_AoCell)) -> *usize)(addr_of(x.*.*.n));
+_ao_mut_param :: (fn(x : &mut _AoBig) -> *_AoBig)(unsafe(addr_of(x.*)));
+_ao_mut_field :: (fn(x : &mut _AoBig) -> *usize)(unsafe(addr_of(x.c)));
+_ao_handle_field :: (fn(x : &Rc(_AoCell)) -> *usize)(unsafe(addr_of(x.*.*.n)));
 _ao_local :: (fn(x : &_AoSmall) -> usize)({
   (copy : _AoSmall) = x.*;
-  p := addr_of(copy);
-  p.*.n
+  p := unsafe(addr_of(copy));
+  unsafe(p.*.n)
 });
 _ao_projection :: (fn(x : &_AoBig) -> &usize)(&x.c);
 test("the forms that give the caller's address: *T, &mut T, an Rc handle's field, a local, a projection", {
   mut(big) := _AoBig(a : usize(1), b : usize(2), c : usize(3), d : usize(4), e : usize(5), f : usize(6), g : usize(7), h : usize(8));
-  assert(_ao_ptr_param(addr_of(big)) == addr_of(big), "a *T parameter carries the caller's address");
-  assert(_ao_mut_param(&mut big) == addr_of(big), "a &mut T parameter is a pointer");
-  assert(_ao_mut_field(&mut big) == addr_of(big.c), "a field of a &mut T parameter is the caller's field");
+  assert(unsafe(_ao_ptr_param(addr_of(big))) == unsafe(addr_of(big)), "a *T parameter carries the caller's address");
+  assert(_ao_mut_param(&mut big) == unsafe(addr_of(big)), "a &mut T parameter is a pointer");
+  assert(_ao_mut_field(&mut big) == unsafe(addr_of(big.c)), "a field of a &mut T parameter is the caller's field");
   h := Rc.new(_AoCell(n : usize(4)));
-  assert(_ao_handle_field(&h) == addr_of(h.*.n), "an Rc handle's field lives in the shared cell");
+  assert(_ao_handle_field(&h) == unsafe(addr_of(h.*.n)), "an Rc handle's field lives in the shared cell");
   assert(_ao_local(&_AoSmall(n : usize(9))) == usize(9), "a local copy has its own address");
   assert(_ao_projection(&big) == usize(3), "a projection's &T parameter is a pointer");
   arr := [usize(1), usize(2), usize(3)];
@@ -201,7 +201,7 @@ test("a &T parameter a sibling may store is the caller's place", {
   _ao_store(&mut slot, &x);
   match(
     slot,
-    .Some(r) => assert(addr_of(r.*) == addr_of(x), "the stored reference points at `x`, not at the callee's copy"),
+    .Some(r) => assert(unsafe(addr_of(r.*)) == unsafe(addr_of(x)), "the stored reference points at `x`, not at the callee's copy"),
     .None => assert(false, "the store ran")
   );
 });
@@ -212,26 +212,26 @@ test("a &T parameter a sibling may store is the caller's place", {
 _AoInner :: struct(n : i32);
 _AoOuter :: struct(inner : _AoInner, xs : [i32 ; 3]);
 _ao_bump :: (fn(p : *_AoInner) -> unit)({
-  p.*.n = (p.*.n + i32(1));
+  unsafe(p.*.n = (p.*.n + i32(1)));
 });
 _ao_bump_i32 :: (fn(p : *i32) -> unit)({
-  p.* = (p.* + i32(10));
+  unsafe(p.* = (p.* + i32(10)));
 });
 test("addr_of(unsafe(place)) is the place's address, not a copy's", {
   mut(o) := _AoOuter(inner : _AoInner(n : i32(0)), xs : [i32 ; 3](i32(1), i32(2), i32(3)));
-  q := addr_of(o);
-  _ao_bump(addr_of(unsafe(q.*.inner)));
+  q := unsafe(addr_of(o));
+  unsafe(_ao_bump(addr_of(unsafe(q.*.inner))));
   assert(o.inner.n == i32(1), "a field through a raw pointer");
-  _ao_bump(addr_of(unsafe(unsafe(q.*.inner))));
+  unsafe(_ao_bump(addr_of(unsafe(q.*.inner))));
   assert(o.inner.n == i32(2), "nested unsafe");
-  _ao_bump(unsafe(addr_of(q.*.inner)));
+  unsafe(_ao_bump(unsafe(addr_of(q.*.inner))));
   assert(o.inner.n == i32(3), "the unsafe(addr_of(..)) spelling");
-  _ao_bump_i32(addr_of(unsafe(o.xs(1))));
+  unsafe(_ao_bump_i32(addr_of(o.xs(1))));
   assert(o.xs(1) == i32(12), "a fixed-array element");
-  assert(addr_of(unsafe(o.inner)) == addr_of(o.inner), "the same address as the bare place");
+  assert(unsafe(addr_of(o.inner)) == unsafe(addr_of(o.inner)), "the same address as the bare place");
   s := _AoSmall(n : usize(1));
   comptime_expect_error({
-    _ao_unsafe_where :: (fn(x : &_AoSmall) -> *_AoSmall)(addr_of(unsafe(x.*)));
+    _ao_unsafe_where :: (fn(x : &_AoSmall) -> *_AoSmall)(unsafe(addr_of(unsafe(x.*))));
     _ao_unsafe_where(&s);
   }, "a `&T` parameter has no stable address");
 });

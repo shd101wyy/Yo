@@ -155,7 +155,7 @@ impl(
     Self(_cell : Box.new(_FileState(_fd : fd, _path : path, _is_closed : false, _pos : u64(0))))
   ),
   /// The state cell: written through `&File` (see the type's doc).
-  _st : (fn(self : &Self) -> *_FileState)(addr_of(self._cell.*)),
+  _st : (fn(self : &Self) -> *_FileState)(unsafe(addr_of(self._cell.*))),
   /// Open a file at `path` with the given mode and custom permissions.
   open_with : (fn(generic(P : ?Sized), path : &P, mode : &OpenMode, perm : FilePermission, io : Io, where(P <: ToPath)) -> Impl(Future(Result(File, IoError))))(
     File._open_with(path.to_path(), mode, perm, io)
@@ -170,7 +170,7 @@ impl(
     io.async(e => {
       cstr_bytes := match(path_str.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
       cstr := cstr_bytes.ptr().unwrap();
-      result := e.await(IO_file.openat(AT_FDCWD, cstr, flags, file_mode, e));
+      result := e.await(unsafe(IO_file.openat(AT_FDCWD, cstr, flags, file_mode, e)));
       fd := try(IoError.check(result));
       .Ok(File._new(fd, path_str.clone()))
     })
@@ -209,7 +209,7 @@ impl(
       path_str := path_owned.clone();
       cstr_bytes := match(path_str.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(dyn(Box.new(IoError.InvalidInput)))));
       cstr := cstr_bytes.ptr().unwrap();
-      result := e.await(IO_file.openat(AT_FDCWD, cstr, flags, file_mode, e));
+      result := e.await(unsafe(IO_file.openat(AT_FDCWD, cstr, flags, file_mode, e)));
       fd := try(IoError.check(result));
       .Ok(File._new(fd, path_str))
     })
@@ -296,7 +296,7 @@ impl(
   /// Close the file descriptor. Safe to call multiple times.
   close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.*, io }(e : Io) => {
-      try(e.await(_close_file_state(self._st(), io)));
+      try(e.await(unsafe(_close_file_state(self._st(), io))));
       .Ok(())
     })
   ),
@@ -339,7 +339,7 @@ impl(
     read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
       io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => {
         st := self._st();
-        result := io.await(IO_file.read(self._cell.*._fd, unsafe(__yo_slice_ptr(buf)), u32(buf.len()), self._cell.*._pos, io));
+        result := io.await(unsafe(IO_file.read(self._cell.*._fd, unsafe(__yo_slice_ptr(buf)), u32(buf.len()), self._cell.*._pos, io)));
         n := try(IoError.check(result));
         unsafe(consume(st.*._pos = (st.*._pos + u64(n))));
         .Ok(usize(n))
@@ -356,7 +356,7 @@ impl(
     write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
       io.async({ self : &self.*, buf }(io : Io) => {
         st := self._st();
-        result := io.await(IO_file.write(self._cell.*._fd, unsafe(__yo_slice_ptr(buf)), u32(buf.len()), self._cell.*._pos, io));
+        result := io.await(unsafe(IO_file.write(self._cell.*._fd, unsafe(__yo_slice_ptr(buf)), u32(buf.len()), self._cell.*._pos, io)));
         n := try(IoError.check(result));
         unsafe(consume(st.*._pos = (st.*._pos + u64(n))));
         .Ok(usize(n))
@@ -472,8 +472,8 @@ _exists_path :: (fn(path_owned : Path, io : Io) -> Impl(Future(bool)))({
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
     buf := (*u8)(malloc(buf_size).unwrap());
-    result := io.await(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, io));
-    free(.Some((*void)(buf)));
+    result := io.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, io)));
+    unsafe(free(.Some((*void)(buf))));
     result >= i32(0)
   })
 });
@@ -491,8 +491,8 @@ _try_exists :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(bool, IoErr
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
     buf := (*u8)(malloc(buf_size).unwrap());
-    result := e.await(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, e));
-    free(.Some((*void)(buf)));
+    result := e.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, e)));
+    unsafe(free(.Some((*void)(buf))));
     cond(
       (result >= i32(0)) => .Ok(true),
       (((i32(0) - result) == i32(ENOENT)) || ((i32(0) - result) == i32(ENOTDIR))) => .Ok(false),
@@ -518,7 +518,7 @@ _set_permissions :: (fn(path_owned : Path, perm : FilePermission, io : Io) -> Im
 /// Copy a file's CONTENTS and permission bits from `from` to `to`
 /// (`std::fs::copy`), resolving to the number of bytes copied. `to` is
 /// created or truncated.
-copy :: (fn(generic(P : ?Sized, Q : ?Sized), from : &P, to : &Q, io : Io, where(P <: ToPath, Q <: ToPath)) -> Impl(Future(Result(u64, IoError))))(
+copy :: (fn(generic(P : ?Sized, Q : ?Sized), from : &P, to : &Q, io : Io, where(P <: ToPath), where(Q <: ToPath)) -> Impl(Future(Result(u64, IoError))))(
   _copy(from.to_path(), to.to_path(), io)
 );
 _copy :: (fn(from_owned : Path, to_owned : Path, io : Io) -> Impl(Future(Result(u64, IoError))))({
@@ -542,15 +542,15 @@ _is_file :: (fn(path_owned : Path, io : Io) -> Impl(Future(bool)))({
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
     buf := (*u8)(malloc(buf_size).unwrap());
-    result := io.await(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, io));
+    result := io.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, io)));
     r := cond(
       (result < i32(0)) => false,
       true => {
         sx := Statx(buf_ptr : buf, buf_size : buf_size);
-        sx.is_file()
+        unsafe(sx.is_file())
       }
     );
-    free(.Some((*void)(buf)));
+    unsafe(free(.Some((*void)(buf))));
     r
   })
 });
@@ -565,15 +565,15 @@ _is_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(bool)))({
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
     buf := (*u8)(malloc(buf_size).unwrap());
-    result := io.await(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, io));
+    result := io.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, io)));
     r := cond(
       (result < i32(0)) => false,
       true => {
         sx := Statx(buf_ptr : buf, buf_size : buf_size);
-        sx.is_directory()
+        unsafe(sx.is_directory())
       }
     );
-    free(.Some((*void)(buf)));
+    unsafe(free(.Some((*void)(buf))));
     r
   })
 });
@@ -590,21 +590,21 @@ _canonicalize :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(Path, IoE
     // Async stat to verify path exists (provides await point for proper RC cleanup)
     buf_size := __yo_statx_buf_size();
     stat_buf := (*u8)(malloc(buf_size).unwrap());
-    stat_result := e.await(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, stat_buf, e));
-    free(.Some((*void)(stat_buf)));
+    stat_result := e.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, stat_buf, e)));
+    unsafe(free(.Some((*void)(stat_buf))));
     try(IoError.check(stat_result));
     // Resolve the canonical path
     resolved_buf := (*u8)(malloc(usize(4096)).unwrap());
-    rp_result := IO_path.realpath(cstr, resolved_buf);
+    rp_result := unsafe(IO_path.realpath(cstr, resolved_buf));
     cond(
       (rp_result < i32(0)) => {
-        free(.Some((*void)(resolved_buf)));
+        unsafe(free(.Some((*void)(resolved_buf))));
         try(IoError.check(rp_result));
       },
       true => ()
     );
-    resolved := String.from_cstr(resolved_buf).unwrap();
-    free(.Some((*void)(resolved_buf)));
+    resolved := unsafe(String.from_cstr(resolved_buf)).unwrap();
+    unsafe(free(.Some((*void)(resolved_buf))));
     .Ok(Path.new(resolved.as_str()))
   })
 });

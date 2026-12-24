@@ -1,0 +1,76 @@
+// Each argument picks one failing check; its message is evaluated then and
+// only then (`counted` proves it: a check that holds leaves the count at 0).
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ args } :: import("std/env");
+{ ArrayList } :: import("std/collections/array-list");
+(mut(g_evaluated) : i32) = i32(0);
+counted :: (fn(why : &(str, static)) -> &(str, static))({
+  g_evaluated = (g_evaluated + i32(1));
+  why
+});
+// `expect` as std will state it: the message is a parameter, and the report
+// names the caller's site.
+expect_some :: (fn(o : Option(i32), msg : &str, (_loc : SourceLocation) ?= caller_location(), requires(o.is_some(), msg)) -> i32)(match(o, .Some(v) => v, .None => i32(0)));
+div :: (fn(a : i32, b : i32, requires(b != i32(0), "the \"divisor\" is 100% zero")) -> i32)(a / b);
+// Two conditions, a message each; the third has none.
+clamp :: (fn(lo : i32, x : i32, hi : i32, requires(lo <= hi, "lo is above hi"), requires(x >= lo, counted("x is below lo")), requires(x <= hi)) -> i32)(x + (hi - lo));
+// The message reads a parameter the body then moves.
+first :: (fn(name : String, requires(name.len() > usize(1), name.as_str())) -> String)(name);
+fits :: (fn(v : u8) -> bool)(v < u8(10));
+// The message calls a function that has a contract: the check runs.
+label :: (fn(n : i32, requires(n > i32(9))) -> &(str, static))("a large n");
+small :: (fn(v : u8, n : i32, requires(fits(v), label(n))) -> u8)(v);
+// A generic function's instance.
+head :: (fn(generic(T : Type), xs : &ArrayList(T), why : &str, requires(xs.len() > usize(0), why)) -> usize)(xs.len());
+// An implementation inherits the trait's clause and its message, under its
+// own parameter names.
+Shelf :: trait(put : (fn(self : &Self, at : usize, note : &str, requires(at < usize(3), note)) -> usize));
+Fixed :: struct(n : usize);
+impl(Fixed, Shelf(put : (fn(self : &Self, slot : usize, _text : &str) -> usize)(self.n + slot)));
+Arrow :: struct(n : usize);
+impl(Arrow, Shelf(put : ((self, slot, _text) -> (self.n + slot))));
+// A condition may call a function that calls back, whatever type that writes
+// for its result and wherever it is defined: reading the clauses of `step`,
+// `len` and `width` forces none of `reaches`, `ok` and `Range2.ok`.
+Answer :: bool;
+step :: (fn(n : i32, requires(n >= i32(0)), requires(reaches(n))) -> i32)(cond((n == i32(0)) => i32(0), true => (n - i32(1))));
+reaches :: (fn(n : i32) -> Answer)(cond((n <= i32(0)) => true, true => (step(n - i32(1)) >= i32(0))));
+Range2 :: struct(lo : i32, hi : i32);
+impl(
+  Range2,
+  len : (fn(self : &Self, requires(self.lo >= i32(0)), requires(self.ok(), "lo is above hi"), requires(Self.bounded(self.hi))) -> i32)(self.hi - self.lo),
+  ok : (fn(self : &Self) -> bool)(cond((self.lo == i32(0)) => true, true => (Range2(lo : i32(0), hi : (self.hi - self.lo)).len() >= i32(0)))),
+  bounded : (fn(n : i32) -> (r : bool))(cond((n < i32(0)) => false, true => (Range2(lo : i32(0), hi : i32(-1)).lo == i32(0))))
+);
+Wrapped :: struct(inner : Span);
+impl(Wrapped, width : (fn(self : &Self, requires(self.inner.lo >= i32(0)), requires(self.inner.ok())) -> i32)(self.inner.hi - self.inner.lo));
+Span :: struct(lo : i32, hi : i32);
+impl(Span, ok : (fn(self : &Self) -> bool)(cond((self.lo == i32(0)) => true, true => (Wrapped(inner : Span(lo : i32(0), hi : self.hi)).width() > i32(0)))));
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("none"));
+  cond(
+    (which == "expect") => println(expect_some(Option(i32).None, "no value")),
+    (which == "literal") => println(div(i32(1), i32(0))),
+    (which == "first-of-two") => println(clamp(i32(3), i32(2), i32(1))),
+    (which == "second-of-two") => println(clamp(i32(1), i32(0), i32(3))),
+    (which == "no-message") => println(clamp(i32(1), i32(5), i32(3))),
+    (which == "owned") => println(first(String.from("x"))),
+    (which == "contracted") => println(small(u8(20), i32(20))),
+    (which == "generic") => println(head(&ArrayList(i32).new(), "an empty list")),
+    (which == "inherited") => println(Fixed(n : usize(1)).put(usize(7), "three slots")),
+    (which == "inherited-arrow") => println(Arrow(n : usize(1)).put(usize(8), "three slots here")),
+    true => {
+      println(clamp(i32(1), i32(2), i32(3)));
+      println(expect_some(Option(i32).Some(i32(4)), "unused"));
+      println(first(String.from("ab")));
+      println(Fixed(n : usize(1)).put(usize(2), "unused"));
+      println(step(i32(4)));
+      println(Range2(lo : i32(1), hi : i32(4)).len());
+      println(Wrapped(inner : Span(lo : i32(1), hi : i32(6))).width());
+      evaluated := g_evaluated;
+      println(&evaluated);
+    }
+  );
+});
+export(main);

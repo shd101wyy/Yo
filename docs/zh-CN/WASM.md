@@ -57,7 +57,7 @@ WebAssembly 模块通过普通的 C 函数与 JavaScript 交互。Yo 的 `&str`�
   因此 `-sEXPORTED_FUNCTIONS=_transform` 能找到它。忘记导出的函数会得到一个改编过的名字，
   链接时报错 `wasm-ld: error: symbol exported via --export not found: transform`。
 - **库不需要 `main`。** 只导出 API 函数即可。
-- **裸指针类型需要在文件顶部声明 `pragma(Pragma.AllowUnsafe);`**，并且每一次解引用或指针
+- **裸指针参数是普通的参数类型**，每一次解引用或指针
   偏移都要放在 `unsafe(...)` 里（见 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）。
 
 在 `wasm32` 上，参数类型对应到 C、再对应到 JavaScript 数值的方式如下：
@@ -86,13 +86,12 @@ WebAssembly 模块通过普通的 C 函数与 JavaScript 交互。Yo 的 `&str`�
 ```yo
 // src/wasm_api.yo
 //! `transform`：输入字节，输出新分配的字节。
-pragma(Pragma.AllowUnsafe);
 
 { GlobalAllocator } :: import("std/allocator");
 
 wasm_alloc :: (fn(size : usize) -> ?*u8)(
   match(
-    GlobalAllocator.malloc(size),
+    unsafe(GlobalAllocator.malloc(size)),
     .Some(p) => .Some((*u8)(p)),
     .None => .None
   )
@@ -101,7 +100,7 @@ wasm_alloc :: (fn(size : usize) -> ?*u8)(
 wasm_free :: (fn(ptr : ?*u8) -> unit)(
   match(
     ptr,
-    .Some(p) => GlobalAllocator.free(.Some((*void)(p))),
+    .Some(p) => unsafe(GlobalAllocator.free(.Some((*void)(p)))),
     .None => ()
   )
 );
@@ -163,12 +162,11 @@ export(wasm_alloc, wasm_free, transform);
 
 ```yo
 //! 在一次调用期间把调用方的字节借用为 `&str`。
-pragma(Pragma.AllowUnsafe);
 
 /// 统计 `input_ptr` 处 `input_len` 个字节中等于 `needle` 的字节数。
 count_byte :: (fn(input_ptr : *u8, input_len : usize, needle : u8) -> usize)({
   // 是视图而非拷贝：只在调用方释放 `input_ptr` 之前有效。
-  view := str.from_raw_parts(input_ptr, input_len);
+  view := unsafe(str.from_raw_parts(input_ptr, input_len));
   (mut(n) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
   while(i < view.len(), {
@@ -375,7 +373,6 @@ JavaScript 将要使用的方式调用 API。它导入 `wasm_api.yo`，因此需
 ```yo ignore
 // src/smoke.yo
 //! WASM API 的原生冒烟测试：先在 AddressSanitizer 下运行。
-pragma(Pragma.AllowUnsafe);
 
 { println } :: import("std/fmt");
 { wasm_free, transform } :: import("./wasm_api.yo");

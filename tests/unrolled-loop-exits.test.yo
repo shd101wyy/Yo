@@ -1,0 +1,383 @@
+//! What a loop does where its body is not the whole of it: the step of a loop
+//! unrolled at compile time, an exit from one of its copies, and a `break` or
+//! `continue` in the test or step of an inner loop, which belongs to the loop
+//! around it.
+//!
+//! Each case records its events as the decimal digits of `g_log`, in order.
+{ assert } :: import("std/assert");
+(mut(g_log) : i64) = i64(0);
+/// Record one event: a digit.
+note :: (fn(digit : i32) -> unit)({
+  g_log = ((g_log * i64(10)) + i64(digit));
+});
+/// The events since the last call.
+taken :: (fn() -> i64)({
+  log := g_log;
+  g_log = i64(0);
+  log
+});
+/// Records its digit when it is dropped.
+Noted :: struct(digit : i32);
+impl(
+  Noted,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      note(self.*.digit);
+    })
+  )
+);
+/// A value that is not known at compile time, whatever its argument.
+made :: (fn(digit : i32) -> Noted)(Noted(digit : digit));
+/// Takes the value and records 7 before its drop.
+eat :: (fn(_n : Noted) -> unit)({
+  note(i32(7));
+});
+/// Records its digit and answers `answer`.
+noted_bool :: (fn(digit : i32, answer : bool) -> bool)({
+  note(digit);
+  answer
+});
+test("the step of an unrolled loop runs after each copy of the body", {
+  {
+    mut(i) :: i32(0);
+    while(comptime(i < i32(3)), {
+      note(i32(9));
+      i = (i + i32(1));
+    }, {
+      note(i + i32(1));
+    });
+  };
+  assert(taken() == i64(192939), "body and step alternate");
+  // The step's temporary dies at the end of its own step.
+  {
+    mut(i) :: i32(0);
+    while(comptime(i < i32(2)), {
+      note(made(i + i32(5)).digit);
+      i = (i + i32(1));
+    }, {
+      note(i32(1));
+    });
+  };
+  assert(taken() == i64(155166), "a step's temporary is dropped once per iteration");
+});
+test("a loop whose step alone has code that runs", {
+  mut(i) :: i32(0);
+  while(comptime(i < i32(3)), {
+    note(i + i32(1));
+    i = (i + i32(1));
+  }, {});
+  assert(taken() == i64(123), "the step of an empty body runs");
+});
+test("a body that is one run-time branch is unrolled", {
+  f :: (fn(k : i32) -> unit)({
+    mut(i) :: i32(0);
+    while(comptime(i < i32(3)), i = (i + i32(1)), {
+      if(k >= i, {
+        note(i + i32(1));
+      });
+    });
+  });
+  f(i32(1));
+  assert(taken() == i64(12), "the branch is taken in the copies whose constant allows it");
+  f(i32(5));
+  assert(taken() == i64(123), "the branch is taken in every copy");
+});
+test("a continue decided at compile time ends its own copy", {
+  mut(i) :: i32(0);
+  while(comptime(i < i32(3)), i = (i + i32(1)), {
+    note(i32(1));
+    if(i == i32(0), {
+      continue;
+    });
+    note(i32(2));
+  });
+  assert(taken() == i64(11212), "the first copy runs up to its continue");
+});
+test("a continue decided at run time runs the copy's step", {
+  f :: (fn(k : i32) -> unit)({
+    mut(i) :: i32(0);
+    while(comptime(i < i32(3)), {
+      note(i32(9));
+      i = (i + i32(1));
+    }, {
+      n := Noted(digit : i32(8));
+      if(k == i, {
+        continue;
+      });
+      note(i + i32(1));
+      note(n.digit);
+    });
+  });
+  f(i32(1));
+  assert(taken() == i64(1889893889), "the copy's local is dropped, then its step runs");
+});
+test("a break in an unrolled loop leaves the copies that are left", {
+  f :: (fn(k : i32) -> unit)({
+    mut(i) :: i32(0);
+    while(comptime(i < i32(3)), i = (i + i32(1)), {
+      _n := Noted(digit : (i + i32(4)));
+      if(k == i, {
+        break;
+      });
+      note(i + i32(1));
+    });
+    note(i32(9));
+  });
+  f(i32(0));
+  assert(taken() == i64(49), "left in the first copy");
+  f(i32(1));
+  assert(taken() == i64(1459), "left in the second copy");
+  f(i32(7));
+  assert(taken() == i64(1425369), "never left");
+});
+test("a break in a match in an unrolled loop leaves that loop and no other", {
+  f :: (fn(k : Option(i32)) -> unit)({
+    (mut(j) : i32) = i32(0);
+    while(j < i32(2), j = (j + i32(1)), {
+      mut(i) :: i32(0);
+      while(comptime(i < i32(2)), i = (i + i32(1)), {
+        note(i + i32(1));
+        match(
+          k,
+          .Some(x) => if(x == i, {
+            break;
+          }),
+          .None => ()
+        );
+        note(i32(5));
+      });
+      note(i32(9));
+    });
+  });
+  f(.Some(i32(0)));
+  assert(taken() == i64(1919), "each round leaves in its first copy");
+  f(.Some(i32(1)));
+  assert(taken() == i64(15291529), "each round leaves in its second copy");
+  f(.None);
+  assert(taken() == i64(1525915259), "no round leaves early");
+});
+test("a break decided at compile time ends the unrolling", {
+  {
+    mut(i) :: i32(0);
+    while(comptime(i < i32(5)), i = (i + i32(1)), {
+      note(i + i32(1));
+      if(i == i32(1), {
+        break;
+      });
+      note(i32(9));
+    });
+  };
+  assert(taken() == i64(192), "the second copy is the last");
+  // A literal condition: the constants are each copy's own.
+  {
+    mut(i) :: i32(0);
+    while(comptime(true), i = (i + i32(1)), {
+      note(i + i32(1));
+      if(i == i32(2), {
+        break;
+      });
+      note(i32(9));
+    });
+  };
+  assert(taken() == i64(19293), "the third copy is the last");
+});
+test("a literal compile-time condition in a compile-time function", {
+  root_above :: (fn(comptime(n) : i32) -> comptime(i32))({
+    mut(i) :: i32(0);
+    while(comptime(true), {
+      if((i * i) >= n, {
+        return(i);
+      });
+      i = (i + i32(1));
+    });
+    i
+  });
+  comptime_assert(root_above(i32(17)) == i32(5));
+});
+test("a return in an unrolled loop", {
+  // The local is moved after the loop, so each copy's return drops it.
+  f :: (fn(k : i32) -> unit)({
+    n := Noted(digit : i32(8));
+    mut(i) :: i32(0);
+    while(comptime(i < i32(3)), i = (i + i32(1)), {
+      note(i + i32(1));
+      if(k == i, {
+        return;
+      });
+    });
+    eat(n);
+  });
+  f(i32(0));
+  assert(taken() == i64(18), "returned in the first copy");
+  f(i32(1));
+  assert(taken() == i64(128), "returned in the second copy");
+  f(i32(2));
+  assert(taken() == i64(1238), "returned in the third copy");
+  f(i32(3));
+  assert(taken() == i64(12378), "never returned: the value is moved");
+  // The local is moved in the first copy, before the second one's return.
+  g :: (fn(k : i32) -> unit)({
+    n := Noted(digit : i32(8));
+    mut(i) :: i32(0);
+    while(comptime(i < i32(2)), i = (i + i32(1)), {
+      if(k == i, {
+        return;
+      });
+      if(i == i32(0), {
+        eat(n);
+      });
+    });
+  });
+  g(i32(0));
+  assert(taken() == i64(8), "returned before the move");
+  g(i32(1));
+  assert(taken() == i64(78), "returned after the move");
+  // The last copy returns on every path, and nothing follows the loop.
+  h :: (fn(k : i32) -> i32)({
+    mut(i) :: i32(0);
+    while(comptime(true), i = (i + i32(1)), {
+      if(i == i32(2), {
+        return(k);
+      });
+      note(i + i32(1));
+    });
+  });
+  assert(h(i32(6)) == i32(6), "the value of the last copy's return");
+  assert(taken() == i64(12), "the copies before it ran");
+  // A return is code that runs even when nothing else in the loop is.
+  p :: (fn() -> unit)({
+    mut(i) :: i32(0);
+    while(comptime(i < i32(3)), i = (i + i32(1)), {
+      if(i == i32(1), {
+        return;
+      });
+    });
+    note(i32(9));
+  });
+  p();
+  assert(taken() == i64(0), "the function is left in the loop");
+});
+test("a value moved on some ways out of an unrolled loop only is refused", {
+  comptime_expect_error({
+    f :: (fn(k : i32) -> unit)({
+      n := Noted(digit : k);
+      mut(i) :: i32(0);
+      while(comptime(i < i32(3)), i = (i + i32(1)), {
+        if(k == i, {
+          eat(n);
+          break;
+        });
+      });
+    });
+    f(i32(1));
+  }, "is moved on some ways out of the loop but not on others");
+});
+test("a compile-time condition that a later iteration does not know is refused", {
+  comptime_expect_error({
+    f :: (fn(k : i32) -> unit)({
+      mut(i) :: i32(0);
+      while(comptime(i < i32(3)), {
+        note(i32(1));
+        i = (i + k);
+      });
+    });
+    f(i32(1));
+  }, "requires a compile-time known condition");
+});
+test("a break in the test or step of an inner loop leaves the outer loop", {
+  // In the test.
+  f :: (fn(at : i32) -> unit)({
+    (mut(j) : i32) = i32(0);
+    while(j < i32(3), j = (j + i32(1)), {
+      _n := Noted(digit : i32(8));
+      (mut(i) : i32) = i32(0);
+      while({
+        if(j == at, {
+          break;
+        });
+        i < i32(2)
+      }, i = (i + i32(1)), {
+        note(i + i32(1));
+      });
+      note(i32(5));
+    });
+    note(i32(9));
+  });
+  f(i32(1));
+  assert(taken() == i64(125889), "the outer loop's local is dropped once more");
+  // In the step.
+  g :: (fn(at : i32) -> unit)({
+    (mut(j) : i32) = i32(0);
+    while(j < i32(3), j = (j + i32(1)), {
+      _n := Noted(digit : i32(8));
+      (mut(i) : i32) = i32(0);
+      while(i < i32(2), {
+        i = (i + i32(1));
+        if(j == at, {
+          break;
+        });
+      }, {
+        note(i + i32(1));
+      });
+      note(i32(5));
+    });
+    note(i32(9));
+  });
+  g(i32(1));
+  assert(taken() == i64(1258189), "one body of the second round runs");
+});
+test("a continue in the test or step of an inner loop continues the outer loop", {
+  // The outer loop has no step, so its own `continue` had no label in C.
+  f :: (fn() -> unit)({
+    (mut(j) : i32) = i32(0);
+    while(j < i32(3), {
+      j = (j + i32(1));
+      n := Noted(digit : i32(8));
+      (mut(i) : i32) = i32(0);
+      while(i < i32(2), {
+        i = (i + i32(1));
+        if(j == i32(2), {
+          continue;
+        });
+      }, {
+        note(i + i32(1));
+      });
+      // Moved after the exit: the exit drops it.
+      eat(n);
+    });
+    note(i32(9));
+  });
+  f();
+  assert(taken() == i64(12781812789), "the second round ends in the inner step");
+});
+test("a break in the step of an unrolled loop leaves the loop around it", {
+  f :: (fn(at : i32) -> unit)({
+    (mut(j) : i32) = i32(0);
+    while(j < i32(3), j = (j + i32(1)), {
+      n := Noted(digit : i32(8));
+      mut(i) :: i32(0);
+      while(comptime(i < i32(2)), {
+        i = (i + i32(1));
+        if(j == at, {
+          break;
+        });
+      }, {
+        note(i + i32(1));
+      });
+      eat(n);
+    });
+    note(i32(9));
+  });
+  f(i32(1));
+  assert(taken() == i64(1278189), "the second round ends in the first copy's step");
+});
+test("a test whose operand is evaluated once per iteration", {
+  (mut(i) : i32) = i32(0);
+  while(noted_bool(i32(3), i < i32(2)), i = (i + i32(1)), {
+    if(i == i32(0), {
+      continue;
+    });
+    note(i32(1));
+  });
+  assert(taken() == i64(3313), "a continue runs the step and the test again");
+});

@@ -1,0 +1,116 @@
+//! Which values with a private raw pointer the flow rule judges
+//! (VERDICTS-133). This file writes no `unsafe(...)`. The rule judges the
+//! prelude's `Allocator` and `Io`, and a value holding one: storing or
+//! returning one past the state it names is rejected
+//! (tests/allocator-parameter.test.yo has the `Allocator` rows). Any other type
+//! with a private pointer is its author's to answer for, and moves freely.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ sleep } :: import("std/time/sleep");
+{ yield_now } :: import("std/async/waker");
+{ Duration } :: import("std/time/duration");
+{ Loop, Num, NumView } :: import("./fixtures/raw-pointer-handles.yo");
+// An `Io` built from a local's state, stored where it outlives the state.
+comptime_expect_error(
+  (fn(io : Io) -> unit)({
+    mut(stale) := io;
+    {
+      l := Loop.new(io);
+      stale = l.io();
+    };
+    _ := stale;
+  }),
+  "carries a raw pointer in its representation"
+);
+comptime_expect_error(
+  (fn(io : Io) -> unit)({
+    mut(keep) := ArrayList(Io).new();
+    {
+      l := Loop.new(io);
+      keep.push(l.io());
+    };
+    _ := keep;
+  }),
+  "to a call that can store it through 'keep'"
+);
+comptime_expect_error(
+  (fn(io : Io) -> Io)({
+    l := Loop.new(io);
+    return(l.io());
+  }),
+  "carries a raw pointer in its representation"
+);
+// A module-level binding outlives every caller's argument.
+mut(_KEPT_IO) := Option(Io).None;
+comptime_expect_error(
+  (fn(io : Io) -> unit)({
+    _KEPT_IO = .Some(io);
+  }),
+  "carries a raw pointer in its representation"
+);
+test("an Io naming a local's state is used within that state's scope", {
+  l := Loop.new(io);
+  mut(kept) := l.io();
+  kept = l.io();
+  kept.await(sleep(Duration.from_millis(i64(86400000)), kept));
+  assert(l.sleeps() == i32(1), `the sleep reached the loop: ${l.sleeps()}`);
+});
+// The view is read while `n` lives; only the binding it came through is gone.
+_view_of :: (fn(n : &Num) -> NumView)({
+  v := n.view();
+  copy := v;
+  return(copy);
+});
+test("a view with a private pointer is stored, pushed and returned like any value", {
+  n := Num.new(i32(7));
+  mut(outer) := n.view();
+  mut(keep) := ArrayList(NumView).new();
+  {
+    inner := n.view();
+    outer = inner;
+    keep.push(inner);
+  };
+  assert(outer.get() == i32(7), "assigned out of the inner block");
+  assert(keep(usize(0)).get() == i32(7), "pushed out of the inner block");
+  assert(_view_of(&n).get() == i32(7), "returned through a local");
+});
+_start :: (fn(io : Io) -> JoinHandle(i32))({
+  h := io.spawn(io.async((io : Io) => i32(5)));
+  return(h);
+});
+test("a JoinHandle is stored, pushed and returned like any value", {
+  mut(keep) := ArrayList(JoinHandle(i32)).new();
+  mut(outer) := _start(io);
+  {
+    inner := _start(io);
+    outer = inner;
+    keep.push(_start(io));
+  };
+  assert(outer.await().unwrap_or(i32(0)) == i32(5), "assigned out of the inner block");
+  match(
+    keep.pop(),
+    .Some(h) => assert(h.await().unwrap_or(i32(0)) == i32(5), "pushed out of the inner block"),
+    .None => assert(false, "the list holds a handle")
+  );
+});
+mut(g_turns) := i32(0);
+_turn :: (fn(n : &mut i32, io : Io) -> unit)({
+  io.await(yield_now(io));
+  n.* = (n.* + i32(1));
+});
+// No `Io` fits in an `i32`, so the flow rule has nothing to say about it, and
+// the lend itself is what is refused
+// (issues/fixed/2026-12-23-an-io-passed-beside-a-global-counter-is-reported-as-stored-in-it.md).
+test("an Io passed beside a `&mut` to a module-level number is no store of the Io", {
+  comptime_expect_error(_turn(&mut g_turns, io), "no run-time borrow flag");
+  mut(turns) := i32(0);
+  _turn(&mut turns, io);
+  assert(turns == i32(1), "a local counter is lent beside the Io");
+});
+mut(g_kept_io) := Option(Io).None;
+_keep_io :: (fn(into : &mut Option(Io), io : Io) -> unit)({
+  into.* = .Some(io);
+});
+test("an Io passed beside a `&mut` to a module-level place that can hold it is refused", {
+  comptime_expect_error(_keep_io(&mut g_kept_io, io), "a call that can store it through");
+});

@@ -193,7 +193,8 @@ cast_kind_name :: (fn(kind : CastKind) -> &(str, static))(
     .DynErase => "dyn-erase",
     .DynUpcast => "dyn-upcast",
     .DynDowncast => "dyn-downcast",
-    .Transparent => "transparent"
+    .Transparent => "transparent",
+    .Foreign => "foreign"
   )
 );
 /// A run-time function as the dump prints it.
@@ -210,6 +211,7 @@ runtime_fn_name :: (fn(f : RuntimeFn) -> &(str, static))(
     .GenNext => "gen-next",
     .GenDrop => "gen-drop",
     .CoroResume => "coro-resume",
+    .FutureStart => "future-start",
     .Panic => "panic",
     .MsSleep => "ms-sleep",
     .Errno => "errno",
@@ -363,6 +365,7 @@ stmt_text :: (fn(body : &Body, stmt : &Stmt, ensures(text.len() >= usize(4))) ->
       mut(text) := `check(${check_kind_name(kind.*)}, ${operand_text(body, operand.*)}, `;
       match(body.consts.get(usize(fail.message)), .Some(c) => text.push_str(c.text.as_str()), .None => text.push_str(`?${fail.message}`.as_str()));
       match(fail.location, .Some(site) => text.push_str(`, at ${operand_text(body, site)}`.as_str()), .None => ());
+      match(fail.shown, .Some(shown) => text.push_str(`, shows ${operand_text(body, shown.found)} < ${operand_text(body, shown.limit)}`.as_str()), .None => ());
       text.push_str(")");
       text
     },
@@ -532,7 +535,16 @@ dump_body :: (fn(body : &Body, ensures(text.len() > usize(0))) -> (text : String
     params.push_str(` _${body.signature.params(pi)}`.as_str());
   });
   params.push_str(`  result _${body.signature.result}`.as_str());
-  match(body.signature.captures, .Some(c) => params.push_str(`  captures _${c}`.as_str()), .None => ());
+  match(
+    body.signature.captures,
+    .Some(c) => {
+      params.push_str(`  captures _${c}`.as_str());
+      if(body.signature.captures_owned, {
+        params.push_str(" owned");
+      });
+    },
+    .None => ()
+  );
   text.push_str(params.as_str());
   text.push_str("\n");
   if(body.signature.origins.len() > usize(0), {

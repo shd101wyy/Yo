@@ -1,0 +1,373 @@
+//! A compile-time constant takes the type of the slot it enters: its value is
+//! checked against that type and held at it, whichever kind of slot it is.
+//!
+//! - An array constant of untyped elements (`B :: [1, 2]`) in a typed array
+//!   slot: each element is checked and the array has the slot's type
+//!   (issues/fixed/2026-12-22-an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot.md).
+//! - A compile-time `f32` is the `f32` the program computes at run time
+//!   (issues/fixed/2026-12-21-a-compile-time-f32-is-not-rounded-to-f32.md).
+//! - A `comptime(n) : u64` slot holds a `u64`
+//!   (issues/fixed/2026-12-21-a-typed-comptime-slot-keeps-a-comptime-int-constants-type-and-text.md).
+//!
+//! Each kind of slot has its own row: before the fix a binding held 300 in a
+//! `u8`, a parameter, a field and a return emitted C that did not compile, and
+//! a compile-time function's result truncated to 44.
+{ assert } :: import("std/assert");
+{ Display } :: import("std/fmt");
+
+_BAD :: [300, 301];
+_OK :: [1, 2];
+_NEG :: [-1, 2];
+_NEST_BAD :: [[1, 2], [3, 300]];
+_NEST_OK :: [[1, 2], [3, 4]];
+
+_take :: (fn(x : Array(u8, 2)) -> i32)(i32(x(usize(0))) + i32(x(usize(1))));
+_take_ref :: (fn(x : &Array(u8, 2)) -> i32)(i32(x(usize(0))) + i32(x(usize(1))));
+_take_ct :: (fn(comptime(x) : Array(u8, 2)) -> i32)(i32(x(0)) + i32(x(1)));
+_take_default :: (fn((x : Array(u8, 2)) ?= _OK) -> i32)(i32(x(usize(0))) + i32(x(usize(1))));
+_take_beside :: (fn(generic(T : Type), x : Array(T, 2), y : T, where(T <: Copy)) -> T)(x(usize(1)));
+_Rec :: struct(a : Array(u8, 2), n : i32);
+_RecDefault :: struct((a : Array(u8, 2)) ?= _OK);
+_ret_ok :: (fn() -> Array(u8, 2))(_OK);
+_ret_early :: (fn(c : bool) -> Array(u8, 2))({
+  if(c, {
+    return(_OK);
+  });
+  [u8(9), u8(9)]
+});
+_ct_pair :: (fn(comptime(n) : comptime_int) -> comptime(Array(u8, 2)))([n, n]);
+_ct_const :: (fn() -> comptime(Array(u8, 2)))(_OK);
+
+(_g_arr : Array(u8, 2)) = _OK;
+
+test("an array constant is checked against a typed array binding and assignment", {
+  comptime_expect_error({
+    (x : Array(u8, 2)) = _BAD;
+  }, "the compile-time value 300 does not fit in u8");
+  comptime_expect_error({
+    (x : Array(u8, 2)) = _NEG;
+  }, "the compile-time value -1 does not fit in u8");
+  comptime_expect_error({
+    (mut(x) : Array(u8, 2)) = [u8(0), u8(0)];
+    x = _BAD;
+  }, "does not fit in u8");
+  comptime_expect_error({
+    (x : Array(u8, 2)) = {
+      _BAD
+    };
+  }, "does not fit in u8");
+  comptime_expect_error({
+    (x : Array(u8, 3)) = _OK;
+  }, "Incompatible types");
+  (x : Array(u8, 2)) = _OK;
+  assert((x(usize(0)) == u8(1)) && (x(usize(1)) == u8(2)), "a binding");
+  assert(size_of(type_of(x)) == usize(2), "its storage is two bytes");
+  (mut(y) : Array(u8, 2)) = [u8(0), u8(0)];
+  y = _OK;
+  assert(y(usize(1)) == u8(2), "an assignment");
+  assert(_g_arr(usize(1)) == u8(2), "a module-level binding");
+  assert(x == _OK, "an operand takes the other operand's type");
+});
+
+test("an array constant at the bounds of every element type", {
+  I8 :: [-128, 127];
+  (a : Array(i8, 2)) = I8;
+  assert((a(usize(0)) == i8.MIN) && (a(usize(1)) == i8.MAX), "i8");
+  I8_PAST :: [-129, 0];
+  comptime_expect_error({
+    (x : Array(i8, 2)) = I8_PAST;
+  }, "the compile-time value -129 does not fit in i8");
+  U16 :: [0, 65535];
+  (b : Array(u16, 2)) = U16;
+  assert(b(usize(1)) == u16.MAX, "u16");
+  comptime_expect_error({
+    (x : Array(i16, 2)) = U16;
+  }, "does not fit in i16");
+  U32 :: [0, 4294967295];
+  (c : Array(u32, 2)) = U32;
+  assert(c(usize(1)) == u32.MAX, "u32");
+  comptime_expect_error({
+    (x : Array(i32, 2)) = U32;
+  }, "does not fit in i32");
+  U64 :: [0, 18446744073709551615];
+  (d : Array(u64, 2)) = U64;
+  assert(d(usize(1)) == u64.MAX, "u64");
+  comptime_expect_error({
+    (x : Array(i64, 2)) = U64;
+  }, "does not fit in i64");
+  I64 :: [-9223372036854775808, 9223372036854775807];
+  (e : Array(i64, 2)) = I64;
+  assert((e(usize(0)) == i64.MIN) && (e(usize(1)) == i64.MAX), "i64");
+  comptime_expect_error({
+    (x : Array(usize, 2)) = _NEG;
+  }, "does not fit in usize");
+  (f : Array(usize, 2)) = _OK;
+  (g : Array(isize, 2)) = _NEG;
+  assert((f(usize(1)) == usize(2)) && (g(usize(0)) == isize(-1)), "the pointer-sized types");
+});
+
+test("a pointer-sized element is checked at the target's width", {
+  WIDE :: [4294967296, 1];
+  cond(
+    (size_of(usize) == usize(4)) => comptime_expect_error({
+      (x : Array(usize, 2)) = WIDE;
+    }, "does not fit in usize"),
+    true => {
+      (x : Array(usize, 2)) = WIDE;
+      assert((x(usize(0)) >> u32(32)) == usize(1), "2^32 in a 64-bit usize");
+    }
+  );
+});
+
+test("an array constant as an argument, a field, an element and a payload", {
+  comptime_expect_error({
+    r := _take(_BAD);
+  }, "does not fit in u8");
+  comptime_expect_error({
+    r := _take_ct(_BAD);
+  }, "does not fit in u8");
+  comptime_expect_error({
+    r := _Rec(a : _BAD, n : i32(1));
+  }, "does not fit in u8");
+  comptime_expect_error({
+    (r : Array(Array(u8, 2), 2)) = [_OK, _BAD];
+  }, "does not fit in u8");
+  comptime_expect_error({
+    (r : Array(Array(u8, 2), 2)) = _NEST_BAD;
+  }, "the compile-time value 300 does not fit in u8");
+  comptime_expect_error({
+    (r : Tuple(Array(u8, 2), bool)) = (_BAD, true);
+  }, "does not fit in u8");
+  comptime_expect_error({
+    (r : Option(Array(u8, 2))) = .Some(_BAD);
+  }, "does not fit in u8");
+  assert(_take(_OK) == i32(3), "a parameter");
+  assert(_take_ref(&_OK) == i32(3), "a reference parameter");
+  assert(_take_ct(_OK) == i32(3), "a comptime parameter");
+  assert(_take_default() == i32(3), "a default argument");
+  assert(_take_beside(_OK, u8(7)) == u8(2), "beside an argument that fixes the element type");
+  (rec : _Rec) = _Rec(a : _OK, n : i32(1));
+  assert(rec.a(usize(1)) == u8(2), "a field");
+  (mut(rec2) : _Rec) = _Rec(a : [u8(0), u8(0)], n : i32(1));
+  rec2.a = _OK;
+  assert(rec2.a(usize(1)) == u8(2), "a field assignment");
+  rec3 := _RecDefault();
+  assert(rec3.a(usize(1)) == u8(2), "a field's default value");
+  (n1 : Array(Array(u8, 2), 2)) = [_OK, _OK];
+  (n2 : Array(Array(u8, 2), 2)) = _NEST_OK;
+  assert((n1(usize(1))(usize(1)) == u8(2)) && (n2(usize(1))(usize(1)) == u8(4)), "nested arrays");
+  (mut(n3) : Array(Array(u8, 2), 2)) = n2;
+  n3(usize(0)) = _OK;
+  assert(n3(usize(0))(usize(1)) == u8(2), "an element assignment");
+  (t : Tuple(Array(u8, 2), bool)) = (_OK, true);
+  assert(t.0(usize(1)) == u8(2), "a tuple element");
+  (o : Option(Array(u8, 2))) = .Some(_OK);
+  match(o, .Some(p) => assert(p(usize(1)) == u8(2), "an enum payload"), .None => assert(false, "a payload"));
+});
+
+test("an array constant as a result", {
+  comptime_expect_error({
+    f :: (fn() -> Array(u8, 2))(_BAD);
+    r := f();
+  });
+  comptime_expect_error({
+    r := _ct_pair(300);
+  }, "does not fit in u8");
+  comptime_expect_error({
+    bad :: (fn() -> comptime(Array(u8, 2)))(_BAD);
+  });
+  (flag : bool) = runtime(true);
+  comptime_expect_error({
+    (r : Array(u8, 2)) = cond(flag => _OK, true => _BAD);
+  }, "does not fit in u8");
+  comptime_expect_error({
+    (r : Array(u8, 2)) = match(flag, true => _BAD, false => _OK);
+  }, "does not fit in u8");
+  assert(_ret_ok()(usize(1)) == u8(2), "a body");
+  assert(_ret_early(flag)(usize(1)) == u8(2), "a return");
+  p := _ct_pair(200);
+  assert((p(usize(0)) == u8(200)) && (_ct_const()(usize(1)) == u8(2)), "a compile-time function's result");
+  (c : Array(u8, 2)) = cond(flag => _OK, true => [u8(9), u8(9)]);
+  (m : Array(u8, 2)) = match(flag, true => _OK, false => [u8(9), u8(9)]);
+  assert((c(usize(1)) == u8(2)) && (m(usize(1)) == u8(2)), "an arm");
+});
+
+test("an array constant takes a float and a string element type", {
+  F :: [0.1, 16777217.0];
+  I :: [16777217, 3];
+  (a : Array(f32, 2)) = F;
+  (b : Array(f32, 2)) = I;
+  (c : Array(f64, 2)) = I;
+  (d : Array(f64, 2)) = F;
+  assert((a(usize(0)) == runtime(f32(0.1))) && (a(usize(1)) == runtime(f32(16777216.0))), "f32 from floats");
+  assert((b(usize(0)) == runtime(f32(16777216.0))) && (b(usize(1)) == runtime(f32(3.0))), "f32 from integers");
+  assert((c(usize(0)) == runtime(f64(16777217.0))) && (d(usize(0)) == runtime(f64(0.1))), "f64");
+  HUGE :: [1 << 128, 0];
+  comptime_expect_error({
+    (x : Array(f32, 2)) = HUGE;
+  }, "does not fit in f32");
+  comptime_expect_error({
+    (x : Array(u8, 2)) = F;
+  });
+  S :: ["ab", "c"];
+  (s : Array(&(str, static), 2)) = S;
+  assert(s(usize(0)) == "ab", "strings");
+});
+
+_K :: 16777217;
+_WIDE :: 1152921573326323713;
+_D :: 0.1;
+_F32Rec :: struct(f : f32);
+_f32_ct :: (fn(comptime(x) : f32) -> comptime(f32))(x);
+_f32_const :: (fn() -> comptime(f32))(_K);
+_F32_REC :: _F32Rec(f : _K);
+
+test("a compile-time f32 is rounded to f32", {
+  comptime_assert(f32(16777217) == f32(16777216.0), "2^24 + 1");
+  comptime_assert(f32(-16777217) == f32(-16777216.0), "its negative");
+  comptime_expect_error(comptime_assert(!(f32(16777217) == f32(16777216.0))));
+  comptime_assert(f32(16777219) == f32(16777220.0), "ties go to even");
+  comptime_assert(f64(f32(16777217.0)) == f64(16777216.0), "a float literal");
+  comptime_assert(f64(f32(f64(16777217.0))) == f64(16777216.0), "a typed f64");
+  comptime_assert(f64(f32(i64(16777217))) == f64(16777216.0), "a typed integer");
+  comptime_assert(!(f64(f32(0.1)) == f64(0.1)), "0.1 loses its low bits");
+  comptime_assert(i32(f32(_K)) == i32(16777216), "and back to an integer");
+  comptime_assert(f32(1.0e39) > f32(3.4028234663852886e38), "past f32.MAX is infinity");
+});
+
+test("a value becomes an f32 with one rounding", {
+  // Through f64 this integer is 1152921504606846976.
+  comptime_assert(f64(f32(_WIDE)) == f64(1152921642045800448.0), "a comptime_int from its digits");
+  (n : i64) = runtime(i64(1152921573326323713));
+  assert(f32(n) == f32(_WIDE), "as the run-time conversion rounds it");
+  // Just above halfway between 1 and the next f32: an f64 holds the tie.
+  comptime_assert(f32(1.000000059604644775390626) > f32(1.0), "a float literal from its digits");
+  comptime_assert(f32(-1.000000059604644775390626) < f32(-1.0), "a negative one");
+  (lit : f32) = 1.000000059604644775390626;
+  assert(lit > runtime(f32(1.0)), "in a slot");
+  // A comptime_float constant is an f64, and converts as an f64 does.
+  HELD :: 1.000000059604644775390626;
+  (held : f64) = runtime(f64(HELD));
+  assert(f32(held) == f32(HELD), "a constant converts like the run-time f64");
+});
+
+test("f32 arithmetic on constants rounds each step", {
+  A :: f32(16777216.0);
+  comptime_assert((A + f32(1.0)) == A, "2^24 + 1");
+  comptime_expect_error(comptime_assert((A + f32(1.0)) > A));
+  T :: (f32(1.0) / f32(3.0));
+  (one : f32) = runtime(f32(1.0));
+  (three : f32) = runtime(f32(3.0));
+  assert(T == (one / three), "a quotient");
+  assert((f32(0.1) * f32(0.7)) == (runtime(f32(0.1)) * runtime(f32(0.7))), "a product");
+  assert((f32(0.1) + f32(0.7)) == (runtime(f32(0.1)) + runtime(f32(0.7))), "a sum");
+});
+
+test("a constant is an f32 in every f32 slot", {
+  comptime_assert(_F32_REC.f == f32(16777216.0), "a field");
+  comptime_assert(_f32_ct(_K) == f32(16777216.0), "a comptime parameter");
+  comptime_assert(_f32_ct(_D) == f32(0.1), "from a comptime_float");
+  comptime_assert(_f32_const() == f32(16777216.0), "a result");
+  (comptime(c) : f32) = _K;
+  comptime_assert(c == f32(16777216.0), "a comptime binding");
+  comptime_expect_error(comptime_assert(c > f32(16777216.0)));
+  ARR :: [f32(1.0), _K];
+  comptime_assert(ARR(1) == f32(16777216.0), "an element beside a typed one");
+  CTOR :: Array(f32, 2)(1, _K);
+  comptime_assert(CTOR(1) == f32(16777216.0), "an array constructor's argument");
+  ARM :: cond(true => _K, true => f32(1.0));
+  assert(f32(ARM) == runtime(f32(16777216.0)), "an arm");
+});
+
+test("a float pattern matches an f32 scrutinee at f32", {
+  // The pattern was the C double 0.1, which no f32 equals.
+  (x : f32) = runtime(f32(0.1));
+  a := match(x, 0.1 => i32(1), _ => i32(0));
+  b := match(x, _D => i32(1), _ => i32(0));
+  c := match(runtime(f32(0.7)), (0.7 ..= 1.0) => i32(1), _ => i32(0));
+  assert((a == i32(1)) && ((b == i32(1)) && (c == i32(1))), "a literal, a constant and a range");
+});
+
+test("a negated constant keeps the sign of zero", {
+  Z :: f64(-0.0);
+  N :: -f64(0.0);
+  Y :: -0.0;
+  (one : f64) = runtime(f64(1.0));
+  assert(((one / Z) < f64(0.0)) && (((one / N) < f64(0.0)) && ((one / f64(Y)) < f64(0.0))), "-0.0 is negative zero");
+  assert((one / -Z) > f64(0.0), "and its negation is positive zero");
+  assert((runtime(f32(1.0)) / f32(-0.0)) < f32(0.0), "f32");
+});
+
+_FIVE :: 5;
+_U64_MAX :: 18446744073709551615;
+_last_digit :: (fn(comptime(n) : u64) -> u64)(n % u64(10));
+
+_ct_u8 :: (fn(comptime(n) : comptime_int) -> comptime(u8))(n);
+_ct_u8_local :: (fn(comptime(n) : comptime_int) -> comptime(u8))({
+  m :: (n + 1);
+  m
+});
+_ct_u8_arm :: (fn(comptime(n) : comptime_int) -> comptime(u8))(cond((n > 5) => n, true => u8(1)));
+_ct_u8_return :: (fn(comptime(n) : comptime_int) -> comptime(u8))({
+  return(n);
+});
+_ct_f32 :: (fn(comptime(n) : comptime_int) -> comptime(f32))(n);
+
+test("a compile-time function's result is held at its declared type", {
+  // Each returned 44 (or 45) for 300.
+  comptime_expect_error({
+    r := _ct_u8(300);
+  }, "the compile-time value 300 does not fit in u8");
+  comptime_expect_error({
+    r := _ct_u8_local(300);
+  }, "the compile-time value 301 does not fit in u8");
+  comptime_expect_error({
+    r := _ct_u8_arm(300);
+  }, "does not fit in u8");
+  comptime_expect_error({
+    r := _ct_u8_return(300);
+  }, "does not fit in u8");
+  assert((_ct_u8(200) == u8(200)) && (_ct_u8_local(200) == u8(201)), "a value and a local");
+  assert((_ct_u8_arm(200) == u8(200)) && (_ct_u8_return(200) == u8(200)), "an arm and a return");
+  comptime_assert(_ct_f32(16777217) == f32(16777216.0), "f32");
+});
+
+_early_u8 :: (fn(c : bool) -> u8)({
+  if(c, {
+    return(_FIVE);
+  });
+  u8(9)
+});
+
+test("a read of a constant does not change the constant", {
+  // `return(K)` as a `u8` made every later `K` a `u8`.
+  assert(_early_u8(runtime(true)) == u8(5), "read as a u8");
+  (wide : i64) = _FIVE;
+  (back : i32) = _FIVE;
+  (arr : Array(i32, 2)) = _OK;
+  assert((wide == i64(5)) && ((back == i32(5)) && (arr(usize(1)) == i32(2))), "still untyped after it");
+});
+
+test("an operand of a constant expression keeps its own type", {
+  // The slot's type is the result's: 300 is an operand here, not a `u8`.
+  (d : u8) = (300 / 2);
+  (half : f64) = f64(300 / 7);
+  comptime_expect_error({
+    (e : f64) = (_CB_MAX + 1);
+  }, "does not fit in f64");
+  assert((d == u8(150)) && (half == f64(42.0)), "300 / 2 in a u8");
+});
+
+_CB_MAX :: (9007199254740991 << 971);
+
+test("a constant in a typed comptime slot has the slot's type", {
+  (comptime(f) : f64) = 3;
+  comptime_assert((f * f64(2.0)) == f64(6.0), "a comptime binding typed f64");
+  assert(_last_digit(_FIVE) == u64(5), "a constant at a comptime u64 parameter");
+  (comptime(m) : u64) = _U64_MAX;
+  assert(_last_digit(m) == u64(5), "u64.MAX");
+  comptime_assert(m == u64.MAX, "one u64 value however it was written");
+  comptime_expect_error({
+    (comptime(b) : u8) = 256;
+  }, "does not fit in u8");
+});

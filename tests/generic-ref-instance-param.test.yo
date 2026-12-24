@@ -1,0 +1,119 @@
+// A generic function's `&T` parameter at an instance that holds a reference: the C prototype takes it by pointer,
+// and the specialized body reads it through that pointer. Each case passed `yo check` and emitted C that did not
+// compile (issues/fixed/2026-11-11-a-where-generic-body-forwarding-… and
+// issues/fixed/2026-12-22-a-generic-reference-parameter-over-a-reference-instance-…).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ Display } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+Pull :: trait(pull : (fn(self : &Self) -> i32));
+impl(generic(p : Origin), W(p), Pull(pull : (fn(self : &Self) -> i32)(self.r.*)));
+H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(generic(T : Type), H(T), len : (fn(self : &Self) -> usize)(usize(3)));
+Payload :: struct(s : String);
+Store :: trait(put : (fn(self : &mut Self, v : &Rc(Payload)) -> unit));
+Slot :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(dst : Option(&(Rc(Payload), p)), n : usize));
+impl(
+  generic(p : Origin),
+  Slot(p),
+  Store(
+    put : (fn(self : &mut Self, v : &Rc(Payload)) -> unit)({
+      self.n = v.*.*.s.len();
+    })
+  )
+);
+_pull :: (fn(generic(S : Type), s : &S, where(S <: Pull)) -> i32)(s.pull());
+_pull_add :: (fn(generic(S : Type), s : &S, n : &i32, where(S <: Pull)) -> i32)(s.pull() + n.*);
+_pull_twice :: (fn(generic(S : Type), s : &S, where(S <: Pull)) -> i32)(_pull(s));
+_pull_then :: (fn(generic(S : Type), s : &S, f : Impl(Fn(x : i32) -> i32), where(S <: Pull)) -> i32)(f(s.pull()));
+_via :: (fn(generic(T : Type), t : &mut T, v : &Rc(Payload), where(T <: Store)) -> unit)(t.put(v));
+_len :: (fn(generic(T : Type), x : &H(T)) -> usize)(x.len());
+_list_len :: (fn(generic(T : Type), xs : &ArrayList(T)) -> usize)(xs.len());
+_field :: (fn(generic(T : Type), x : &H(T), where(T <: Copy)) -> T)({
+  y := x.v;
+  y
+});
+_is_some :: (fn(generic(T : Type), o : &Option(T), where(T <: Copy)) -> bool)(match(o.*, .Some(_) => true, .None => false));
+_beside :: (fn(generic(T : Type, U : Type), a : &T, h : &H(U), where(T <: Copy)) -> T)(a.*);
+_copy :: (fn(generic(T : Type), v : &T, where(T <: Copy)) -> T)(v.*);
+// A string literal binds `T` to `str`: the parameter is the `&str`, beside a reference holder and as the result too.
+_text_beside :: (fn(generic(T : ?Sized, U : Type), v : &T, h : &H(U), where(T <: Display)) -> usize)(v.to_string().len() + h.len());
+_text_back :: (fn(generic(T : ?Sized), v : &T, where(T <: Display)) -> &T)(v);
+// The type parameter is a `&str`: the slot is over a reference.
+_show :: (fn(generic(T : ?Sized), v : &T, where(T <: Display)) -> String)(v.to_string());
+_lends :: (fn(generic(M : Type), what : M, where(M <: Display)) -> String)(_show(&what));
+_via_name :: (fn(name : &str) -> String)(_lends(name));
+test("a where-bound method on the parameter", {
+  a := i32(7);
+  w := W(a)(r : &a);
+  assert(_pull(&w) == i32(7), "the method reads through the holder");
+  assert(_pull_twice(&w) == i32(7), "the parameter passed on to another generic function");
+});
+test("a second reference parameter, with and without a known argument", {
+  a := i32(7);
+  w := W(a)(r : &a);
+  assert(_pull_add(&w, &a) == i32(14), "a place");
+  assert(_pull_add(&w, &i32(9)) == i32(16), "a literal");
+});
+test("a closure parameter beside it", {
+  a := i32(7);
+  w := W(a)(r : &a);
+  assert(_pull_then(&w, x => (x + i32(1))) == i32(8), "the closure takes the pulled value");
+});
+test("a reference forwarded to a trait method of an origin-generic impl", {
+  x := Rc.new(Payload(s : String.from("x")));
+  mut(s) := Slot(x)(dst : .Some(&x), n : usize(0));
+  b := Rc.new(Payload(s : String.from("bbb")));
+  _via(&mut s, &b);
+  assert(s.n == usize(3), "put read b");
+});
+test("a parameter over a type constructor at a reference argument", {
+  a := i32(7);
+  h := H(&i32)(v : &a);
+  assert(_len(&h) == usize(3), "a method");
+  v := _field(&h);
+  assert(v.* == i32(7), "a field read");
+  assert(_len(&H(i32)(v : i32(1))) == usize(3), "the same function at a value argument");
+});
+test("a list and an option of references", {
+  a := i32(7);
+  mut(l) := ArrayList(&i32).new();
+  l.push(&a);
+  assert(_list_len(&l) == usize(1), "xs.len()");
+  assert(_is_some(&Option(&i32).Some(&a)), "match on o.*");
+});
+test("a parameter beside one that holds a reference", {
+  a := i32(7);
+  h := H(&i32)(v : &a);
+  b := i32(9);
+  assert(_beside(&b, &h) == i32(9), "a.* is b");
+});
+test("the type parameter is itself a reference", {
+  a := i32(7);
+  r := &a;
+  c := _copy(&r);
+  assert(c.* == i32(7), "v.* is r");
+});
+test("a string literal at a parameter over a type parameter", {
+  a := i32(7);
+  h := H(&i32)(v : &a);
+  assert(_text_beside("four", &h) == usize(7), "beside a parameter that holds a reference");
+  assert(_text_back("back").to_string() == `back`, "returned as the parameter's reference");
+});
+test("a &str that is not static, at a parameter over a type parameter", {
+  a := i32(7);
+  owner := String.from("four");
+  s := owner.as_str();
+  assert(_text_beside(&s, &H(&i32)(v : &a)) == usize(7), "beside a parameter that holds a reference");
+  mut(parts) := ArrayList(&str).new();
+  parts.push(owner.as_str());
+  assert(_show(parts(usize(0))) == `four`, "a list's element");
+  arr := Array(&str, 1)(owner.as_str());
+  assert(_show(arr(usize(0))) == `four`, "an array's element");
+  h := H(&str)(v : owner.as_str());
+  assert(_show(h.v) == `four`, "a field");
+  r := h.v;
+  assert(_show(r) == `four`, "a local bound from the field");
+  assert(_via_name(s) == `four`, "passed by value and lent there");
+});

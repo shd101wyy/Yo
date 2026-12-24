@@ -38,7 +38,7 @@ fcntl_io :: import("std/sys/fcntl");
 { RefCell } :: import("std/sync/refcell");
 
 _read_into :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(file.read(fd, buf, u32(256), u64.MAX, e)))
+  io.async((e : Io) => e.await(unsafe(file.read(fd, buf, u32(256), u64.MAX, e))))
 );
 _ready_now :: (fn(io : Io) -> Impl(Future(i32)))(io.async((e : Io) => i32(1)));
 _nap_long :: (fn(io : Io) -> Impl(Future(i32)))(
@@ -49,23 +49,23 @@ _nap_long :: (fn(io : Io) -> Impl(Future(i32)))(
 );
 /// `q6h`: the holder awaits a scoped `select` whose read operand is queued.
 _select_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => match(e.await(select(_read_into(fd, buf, e), _nap_long(e), e)), .Some(_) => i32(1), .None => i32(0)))
+  io.async((e : Io) => match(e.await(select(unsafe(_read_into(fd, buf, e)), _nap_long(e), e)), .Some(_) => i32(1), .None => i32(0)))
 );
 /// `p4`, the join window: the other operand completes at once, so the
 /// `select` has aborted its read and is JOINING it when the holder is
 /// aborted: the join future holds the read's handle as a capture.
 _join_window_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => match(e.await(select(_read_into(fd, buf, e), _ready_now(e), e)), .Some(_) => i32(1), .None => i32(0)))
+  io.async((e : Io) => match(e.await(select(unsafe(_read_into(fd, buf, e)), _ready_now(e), e)), .Some(_) => i32(1), .None => i32(0)))
 );
 /// `p5`: the holder awaits a scoped `timeout` of the read.
 _timeout_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => match(e.await(timeout(_read_into(fd, buf, e), Duration.from_millis(i64(1000)), e)), .Ok(_) => i32(1), .Err(_) => i32(0)))
+  io.async((e : Io) => match(e.await(timeout(unsafe(_read_into(fd, buf, e)), Duration.from_millis(i64(1000)), e)), .Ok(_) => i32(1), .Err(_) => i32(0)))
 );
 /// The ruling's §4, item 2: the holder is aborted while it awaits the join of
 /// a child that is mid-read and was not aborted first.
 _joining_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    h := e.spawn_scoped(_read_into(fd, buf, e));
+    h := e.spawn_scoped(unsafe(_read_into(fd, buf, e)));
     match(e.await(h.join(e)), .Some(n) => n, .None => i32(-1))
   })
 );
@@ -73,7 +73,7 @@ _joining_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
 /// the body is asleep when the holder is aborted.
 _captured_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    h := e.spawn_scoped(_read_into(fd, buf, e));
+    h := e.spawn_scoped(unsafe(_read_into(fd, buf, e)));
     later := e.async({ h }(e2 : Io) => {
       e2.await(sleep(u64(1000), e2));
       match(e2.await(h.join(e2)), .Some(n) => n, .None => i32(-1))
@@ -88,9 +88,9 @@ _captured_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
 _aborted_holder_read_does_not_write_after_its_join :: (fn(kind : i32, io : Io) -> unit)({
   mut(fds_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   fds := (*i32)(fds_uninit.as_ptr());
-  assert(pipe_io.pipe(fds) == i32(0), "pipe");
-  rfd := fds.*;
-  wfd := (fds.add(usize(1))).*;
+  assert(unsafe(pipe_io.pipe(fds)) == i32(0), "pipe");
+  rfd := unsafe(fds.*);
+  wfd := unsafe((fds.add(usize(1))).*);
   assert(fcntl_io.setfl(rfd, fcntl_io.getfl(rfd) | O_NONBLOCK) == i32(0), "nonblocking");
   mut(b_uninit) := MaybeUninit(Array(u8, usize(256))).new();
   b := (*u8)(b_uninit.as_ptr());
@@ -100,23 +100,23 @@ _aborted_holder_read_does_not_write_after_its_join :: (fn(kind : i32, io : Io) -
   while(k < i32(20), k = (k + i32(1)), {
     unsafe(write(int(wfd), (*void)((*u8)("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")), usize(32)));
     h := cond(
-      (kind == i32(0)) => io.spawn(_select_holder(rfd, b, io)),
-      (kind == i32(1)) => io.spawn(_join_window_holder(rfd, b, io)),
-      (kind == i32(2)) => io.spawn(_timeout_holder(rfd, b, io)),
-      (kind == i32(3)) => io.spawn(_joining_holder(rfd, b, io)),
-      true => io.spawn(_captured_holder(rfd, b, io))
+      (kind == i32(0)) => io.spawn(unsafe(_select_holder(rfd, b, io))),
+      (kind == i32(1)) => io.spawn(unsafe(_join_window_holder(rfd, b, io))),
+      (kind == i32(2)) => io.spawn(unsafe(_timeout_holder(rfd, b, io))),
+      (kind == i32(3)) => io.spawn(unsafe(_joining_holder(rfd, b, io))),
+      true => io.spawn(unsafe(_captured_holder(rfd, b, io)))
     );
     h.abort();
     _hr := h.await();
     (mut(i) : usize) = usize(0);
     while(i < usize(256), i = (i + usize(1)), {
-      (b.add(i)).* = u8(66);
+      unsafe((b.add(i)).* = u8(66));
     });
     io.await(yield_now(io));
     io.await(yield_now(io));
     (mut(j) : usize) = usize(0);
     while(j < usize(256), j = (j + usize(1)), {
-      if((b.add(j)).* != u8(66), {
+      if(unsafe((b.add(j)).*) != u8(66), {
         bad = (bad + i32(1));
       });
     });
@@ -174,16 +174,16 @@ test("aborting a task whose io.async body holds a scoped handle and has not join
 /// retired. Data written into the pipe afterwards stays in the pipe.
 _timed_join_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    h := e.spawn_scoped(_read_into(fd, buf, e));
+    h := e.spawn_scoped(unsafe(_read_into(fd, buf, e)));
     match(e.await(timeout(h.join(e), Duration.from_millis(i64(5)), e)), .Ok(_) => i32(1), .Err(_) => i32(0))
   })
 );
 _timed_join_does_not_read_after_the_timeout :: (fn(io : Io) -> unit)({
   mut(fds_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   fds := (*i32)(fds_uninit.as_ptr());
-  assert(pipe_io.pipe(fds) == i32(0), "pipe");
-  rfd := fds.*;
-  wfd := (fds.add(usize(1))).*;
+  assert(unsafe(pipe_io.pipe(fds)) == i32(0), "pipe");
+  rfd := unsafe(fds.*);
+  wfd := unsafe((fds.add(usize(1))).*);
   assert(fcntl_io.setfl(rfd, fcntl_io.getfl(rfd) | O_NONBLOCK) == i32(0), "nonblocking");
   mut(b_uninit) := MaybeUninit(Array(u8, usize(256))).new();
   b := (*u8)(b_uninit.as_ptr());
@@ -191,18 +191,18 @@ _timed_join_does_not_read_after_the_timeout :: (fn(io : Io) -> unit)({
   (mut(bad) : i32) = i32(0);
   (mut(k) : i32) = i32(0);
   while(k < i32(5), k = (k + i32(1)), {
-    r := io.await(_timed_join_holder(rfd, b, io));
+    r := io.await(unsafe(_timed_join_holder(rfd, b, io)));
     assert(r == i32(0), "the deadline fires first");
     (mut(i) : usize) = usize(0);
     while(i < usize(256), i = (i + usize(1)), {
-      (b.add(i)).* = u8(66);
+      unsafe((b.add(i)).* = u8(66));
     });
     unsafe(write(int(wfd), (*void)((*u8)("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")), usize(32)));
     io.await(yield_now(io));
     io.await(yield_now(io));
     (mut(j) : usize) = usize(0);
     while(j < usize(256), j = (j + usize(1)), {
-      if((b.add(j)).* != u8(66), {
+      if(unsafe((b.add(j)).*) != u8(66), {
         bad = (bad + i32(1));
       });
     });
@@ -584,7 +584,7 @@ test("a scoped child started in a loop reuses the frame's field for each iterati
 /// an abort walk that drops its handle, resume only after the release: its
 /// bytes are the parent frame's.
 _boxed_nap :: (fn(io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(__yo_box_future_new(_nap_long(e))))
+  io.async((e : Io) => e.await(unsafe(__yo_box_future_new(_nap_long(e)))))
 );
 _abort_boxed_then_join :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {

@@ -76,30 +76,30 @@ lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr)
     host_cstr_bytes := match(host_owned.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(NetError.DNSFailed(host : host_owned.clone(), reason : DnsError.NotFound))));
     host_cstr := host_cstr_bytes.ptr().unwrap();
     result_ptr := IO_dns.alloc_result();
-    ret := e.await(IO_dns.getaddrinfo(host_cstr, .None, .None, result_ptr, e));
+    ret := e.await(unsafe(IO_dns.getaddrinfo(host_cstr, .None, .None, result_ptr, e)));
     cond(
       (ret != i32(0)) => {
-        IO_dns.free_result(result_ptr);
+        unsafe(IO_dns.free_result(result_ptr));
         return(.Err(NetError.DNSFailed(host : host_owned.clone(), reason : _dns_error_of(ret))));
       },
       true => ()
     );
     mut(addrs) := ArrayList(IpAddr).new();
-    mut(cur) := IO_dns.get_result(result_ptr);
+    mut(cur) := unsafe(IO_dns.get_result(result_ptr));
     while(true, {
       match(
         cur,
         .Some(ai) => {
-          family := IO_dns.addrinfo_family(ai);
-          addr_ptr := IO_dns.addrinfo_addr(ai);
+          family := unsafe(IO_dns.addrinfo_family(ai));
+          addr_ptr := unsafe(IO_dns.addrinfo_addr(ai));
           cond(
             (family == AF_INET) => {
               // Extract IPv4 address bytes
               // sockaddr_in: family(2) + port(2) + addr(4)
-              a := (addr_ptr.add(usize(4))).*;
-              b := (addr_ptr.add(usize(5))).*;
-              c := (addr_ptr.add(usize(6))).*;
-              d := (addr_ptr.add(usize(7))).*;
+              a := unsafe((addr_ptr.add(usize(4))).*);
+              b := unsafe((addr_ptr.add(usize(5))).*);
+              c := unsafe((addr_ptr.add(usize(6))).*);
+              d := unsafe((addr_ptr.add(usize(7))).*);
               addrs.push(.V4(a, b, c, d));
             },
             (family == AF_INET6) => {
@@ -109,8 +109,8 @@ lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr)
               mut(segs) := Array(u16, usize(8)).fill(u16(0));
               mut(k) := usize(0);
               while(k < usize(8), {
-                hi := u16((addr_ptr.add(usize(8) + (k * usize(2)))).*);
-                lo := u16((addr_ptr.add(usize(8) + (k * usize(2)) + usize(1))).*);
+                hi := u16(unsafe((addr_ptr.add(usize(8) + (k * usize(2)))).*));
+                lo := u16(unsafe((addr_ptr.add(usize(8) + (k * usize(2)) + usize(1))).*));
                 segs(k) = ((hi << u16(8)) | lo);
                 k = (k + usize(1));
               });
@@ -118,7 +118,7 @@ lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr)
             },
             true => ()
           );
-          cur = IO_dns.addrinfo_next(ai);
+          cur = unsafe(IO_dns.addrinfo_next(ai));
         },
         .None => {
           break;
@@ -127,11 +127,11 @@ lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr)
     });
     // Free the result
     match(
-      IO_dns.get_result(result_ptr),
-      .Some(ai) => IO_dns.freeaddrinfo(ai),
+      unsafe(IO_dns.get_result(result_ptr)),
+      .Some(ai) => unsafe(IO_dns.freeaddrinfo(ai)),
       .None => ()
     );
-    IO_dns.free_result(result_ptr);
+    unsafe(IO_dns.free_result(result_ptr));
     return(.Ok(addrs));
   })
 });

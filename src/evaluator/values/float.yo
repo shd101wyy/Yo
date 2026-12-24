@@ -15,7 +15,7 @@ import("std/fmt");
 { is_f32_type, is_f64_type } :: import("../../types/guards.yo");
 { AnyError } :: import("std/error");
 { format_error_message } :: import("../../error.yo");
-{ parse_raw_float, f64_raw_roundtrip } :: import("../utils.yo");
+{ float_digits_at_type } :: import("../utils.yo");
 evaluate_float_literal :: (
   fn(
     expr : &AstExpr,
@@ -38,10 +38,21 @@ evaluate_float_literal :: (
       )
     );
   });
-  // Parse to f64, normalize to decimal string
-  parsed := match(
-    parse_raw_float(&tok.*.value.*),
-    .Some(f) => f,
+  // Determine type from expected_type context
+  ty := match(
+    &ctx.expected_type,
+    .Some(ectx) => cond(
+      is_f32_type(&ectx.ty) => t_f32(),
+      is_f64_type(&ectx.ty) => t_f64(),
+      true => t_comptime_float()
+    ),
+    .None => t_comptime_float()
+  );
+  // Normalized to the text of the value the literal has at that type, rounded
+  // once from its digits.
+  raw := match(
+    float_digits_at_type(&tok.*.value.*, &ty),
+    .Some(t) => t,
     .None => {
       return(
         .Err(
@@ -57,20 +68,7 @@ evaluate_float_literal :: (
       ) // unreachable
     }
   );
-  // ROUND-TRIP normalization — `to_string` is C `%g` (six significant
-  // digits) and silently truncated every literal past the 6th digit.
-  raw := f64_raw_roundtrip(parsed);
-  // Determine type from expected_type context
-  ty := match(
-    &ctx.expected_type,
-    .Some(ectx) => cond(
-      is_f32_type(&ectx.ty) => t_f32(),
-      is_f64_type(&ectx.ty) => t_f64(),
-      true => t_comptime_float()
-    ),
-    .None => t_comptime_float()
-  );
-  val := Rc.new(EvalValueNode.FloatLit(raw.clone()));
+  val := Rc.new(EvalValueNode.FloatLit(raw));
   info := new_expr_info(env, &ty);
   info.set_value(.Some(val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);

@@ -35,7 +35,7 @@ pragma(Pragma.AllowUnsafe);
 { type_key } :: import("../../types/type-key.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { in_def_time_trial } :: import("../context.yo");
-{ TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
+{ instance_field_types, instance_payload_types, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { lookup_struct_ctor_fid, some_resolution } :: import("../../expr-info.yo");
 { type_value_tag, t_usize, resolve_enum_shell, enum_phantom_positions, t_future_trait_simple } :: import("../../types/creators.yo");
@@ -1273,8 +1273,8 @@ _synthesize_types_impl :: (
         )
       );
     }, {
-      exp_ft := match(expected_ty, Rc(.Struct({ field_types : fts })) => Rc.clone(fts), _ => no_types());
-      giv_ft := match(given_ty, Rc(.Struct({ field_types : fts })) => Rc.clone(fts), _ => no_types());
+      exp_ft := instance_field_types(expected_ty);
+      giv_ft := instance_field_types(given_ty);
       n := exp_ft.len();
       (i : usize) = usize(0);
       while(i < n, {
@@ -1376,26 +1376,11 @@ _synthesize_types_impl :: (
       );
     }, {
       exp_vf := match(&exp_en_ty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
-      giv_vf := match(&giv_en_ty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
       n_v := exp_vf.len();
       (vi : usize) = usize(0);
       while(vi < n_v, {
-        exp_variant := match(
-          exp_vf.get(vi),
-          .Some(f) => f,
-          .None => {
-            vi = n_v;
-            break;
-          }
-        );
-        giv_variant := match(
-          giv_vf.get(vi),
-          .Some(f) => f,
-          .None => {
-            vi = n_v;
-            break;
-          }
-        );
+        exp_variant := instance_payload_types(&exp_en_ty, vi);
+        giv_variant := instance_payload_types(&giv_en_ty, vi);
         n_f := exp_variant.len();
         (fi : usize) = usize(0);
         while(fi < n_f, {
@@ -1474,8 +1459,8 @@ _synthesize_types_impl :: (
     exp_mod_id := match(expected_ty, Rc(.Struct({ id : m_id })) => m_id.clone(), _ => ``);
     giv_mod_id := match(given_ty, Rc(.Struct({ id : g_id })) => g_id.clone(), _ => ``);
     if(exp_mod_id == giv_mod_id, {
-      exp_ft := match(expected_ty, Rc(.Struct({ field_types : e_fts })) => Rc.clone(e_fts), _ => no_types());
-      giv_ft := match(given_ty, Rc(.Struct({ field_types : g_fts })) => Rc.clone(g_fts), _ => no_types());
+      exp_ft := instance_field_types(expected_ty);
+      giv_ft := instance_field_types(given_ty);
       n := exp_ft.len();
       (i : usize) = usize(0);
       while(i < n, {

@@ -1,0 +1,166 @@
+// A call `f(t)` of a function value inside a generic function, with `t : &T` at an instance that holds a reference:
+// the callee was emitted with the type `T` stands for, which decides whether its parameter is a pointer in C, and the
+// call reads that signature. Each shape is run on a `Pair(i32, &i32)` and on a struct that owns heap memory
+// (issues/fixed/2026-12-23-a-call-through-a-function-value-in-a-generic-body-passes-its-argument-by-the-generic-signature.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));
+PairRef :: Pair(i32, &i32);
+Own :: struct(s : String, n : i32);
+_second :: (fn(x : &PairRef) -> i32)(x.b.*);
+_own_n :: (fn(x : &Own) -> i32)(i32(x.s.len()) + x.n);
+_ap :: (fn(generic(T : Type, U : Type), t : &T, f : Impl(Fn(x : &T) -> U)) -> U)(f(t));
+_ap_value :: (fn(generic(T : Type, U : Type), t : T, f : Impl(Fn(x : &T) -> U)) -> U)(f(&t));
+_ap_fn :: (fn(generic(T : Type, U : Type), t : &T, f : (fn(x : &T) -> U)) -> U)(f(t));
+_ap_alias :: (fn(generic(T : Type), t : &T, f : (fn(x : &T) -> i32)) -> i32)({
+  g := f;
+  g(t)
+});
+_ap_lent :: (fn(generic(T : Type, U : Type), t : &T, f : &Impl(Fn(x : &T) -> U)) -> U)(f(t));
+_ap_mut :: (fn(generic(T : Type, U : Type), t : &T, f : &mut Impl(FnMut(x : &T) -> U)) -> U)(f(t));
+_ap_once :: (fn(generic(T : Type, U : Type), t : &T, f : Impl(FnOnce(x : &T) -> U)) -> U)(f(t));
+_ap_dyn :: (fn(generic(T : Type), t : &T, f : &Dyn(Fn(x : &T) -> i32)) -> i32)(f(t));
+_ap_two :: (fn(generic(T : Type, S : Type, U : Type), t : &T, s : &S, f : Impl(Fn(x : &T, y : &S) -> U)) -> U)(f(t, s));
+_ap_back :: (fn(generic(T : Type), t : &T, f : Impl(Fn(x : &T) -> T)) -> T)(f(t));
+_ap_pass :: (fn(generic(T : Type, U : Type), t : &T, f : Impl(Fn(x : &T) -> U)) -> U)(_ap(t, f));
+_ap_wrap :: (fn(generic(T : Type, U : Type), t : &T, f : Impl(Fn(x : &T) -> U)) -> U)(_ap(t, { &f }(x) => f(x)));
+_sum :: (fn(generic(T : Type), xs : &ArrayList(T), f : Impl(Fn(x : &T) -> i32)) -> i32)({
+  mut(s) := i32(0);
+  for(xs, x => {
+    s = (s + f(x));
+  });
+  s
+});
+Cell1 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  Cell1(T),
+  with : (fn(generic(U : Type), self : &Self, f : Impl(Fn(x : &T) -> U)) -> U)(f(&self.v)),
+  on : (fn(generic(U : Type), self : &Self, t : &T, f : Impl(Fn(x : &T) -> U)) -> U)(f(t))
+);
+Callback :: (fn(comptime(T) : Type) -> comptime(Type))(struct(f : (fn(x : &T) -> i32)));
+impl(
+  generic(T : Type),
+  Callback(T),
+  go : (fn(self : &Self, t : &T) -> i32)((self.f)(t))
+);
+Held :: (fn(comptime(T) : Type) -> comptime(Type))(struct(f : Box(Dyn(Fn(x : &T) -> i32))));
+impl(
+  generic(T : Type),
+  Held(T),
+  go : (fn(self : &Self, t : &T) -> i32)((self.f)(t))
+);
+_named_like :: (fn(f : (fn(x : &PairRef) -> i32), g : Option(fn(x : i32) -> i32)) -> i32)(match(g, .Some(f) => f(i32(3)), .None => i32(0)));
+_inc :: (fn(x : i32) -> i32)(x + i32(1));
+_own :: (fn() -> Own)(Own(s : String.from("own"), n : i32(4)));
+test("a closure and a named function", {
+  n := i32(3);
+  h := PairRef(a : i32(2), b : &n);
+  o := _own();
+  assert(_ap(&h, x => x.b.*) == i32(3), "a closure on the pair");
+  assert(_ap(&h, _second) == i32(3), "a named function on the pair");
+  assert(_ap(&o, x => (i32(x.s.len()) + x.n)) == i32(7), "a closure on the owner");
+  assert(_ap(&o, _own_n) == i32(7), "a named function on the owner");
+  assert(_ap(&n, x => x.*) == i32(3), "an instance that holds no reference");
+});
+test("a value parameter lent to the callback", {
+  n := i32(3);
+  assert(_ap_value(PairRef(a : i32(2), b : &n), x => x.b.*) == i32(3), "a closure on the pair");
+  assert(_ap_value(PairRef(a : i32(2), b : &n), _second) == i32(3), "a named function on the pair");
+  assert(_ap_value(_own(), _own_n) == i32(7), "a named function on the owner");
+});
+test("a function-typed parameter", {
+  n := i32(3);
+  h := PairRef(a : i32(2), b : &n);
+  o := _own();
+  assert(_ap_fn(&h, _second) == i32(3), "the pair");
+  assert(_ap_fn(&o, _own_n) == i32(7), "the owner");
+  assert(_ap_alias(&h, _second) == i32(3), "a local bound to it, on the pair");
+  assert(_ap_alias(&o, _own_n) == i32(7), "a local bound to it, on the owner");
+});
+test("a lent closure, an FnMut and an FnOnce", {
+  n := i32(3);
+  h := PairRef(a : i32(2), b : &n);
+  o := _own();
+  assert(_ap_lent(&h, &(x => x.b.*)) == i32(3), "lent, on the pair");
+  assert(_ap_lent(&o, &(x => x.n)) == i32(4), "lent, on the owner");
+  mut(seen) := i32(0);
+  assert(
+    _ap_mut(
+      &h,
+      &mut ({ &mut seen }(x) => {
+        seen.* = (seen.* + x.b.*);
+        seen.*
+      })
+    ) == i32(3),
+    "FnMut, on the pair"
+  );
+  assert(_ap_mut(&o, &mut (x => x.n)) == i32(4), "FnMut, on the owner");
+  assert(seen == i32(3), "the closure ran once");
+  assert(_ap_once(&h, x => x.b.*) == i32(3), "FnOnce, on the pair");
+  assert(_ap_once(&h, _second) == i32(3), "FnOnce, a named function");
+  assert(_ap_once(&o, x => x.n) == i32(4), "FnOnce, on the owner");
+});
+test("a Dyn(Fn), lent and boxed", {
+  n := i32(3);
+  h := PairRef(a : i32(2), b : &n);
+  o := _own();
+  g := _second;
+  (dg : &Dyn(Fn(x : &PairRef) -> i32)) = dyn(&g);
+  assert(_ap_dyn(&h, dg) == i32(3), "lent, a named function on the pair");
+  k := _own_n;
+  (dk : &Dyn(Fn(x : &Own) -> i32)) = dyn(&k);
+  assert(_ap_dyn(&o, dk) == i32(7), "lent, a named function on the owner");
+  (bh : Box(Dyn(Fn(x : &PairRef) -> i32))) = dyn(Box.new((x : &PairRef) => x.b.*));
+  assert(_ap_dyn(&h, &bh.*) == i32(3), "a closure's box, on the pair");
+  assert(Held(PairRef)(f : bh).go(&h) == i32(3), "a box in a field, on the pair");
+  (bo : Box(Dyn(Fn(x : &Own) -> i32))) = dyn(Box.new((x : &Own) => x.n));
+  assert(_ap_dyn(&o, &bo.*) == i32(4), "a closure's box, on the owner");
+  assert(Held(Own)(f : bo).go(&o) == i32(4), "a box in a field, on the owner");
+});
+test("two parameters, and a result of the type parameter", {
+  n := i32(3);
+  h := PairRef(a : i32(2), b : &n);
+  o := _own();
+  assert(_ap_two(&h, &n, (x, y) => (x.b.* + y.*)) == i32(6), "beside a parameter that holds no reference");
+  assert(_ap_two(&o, &h, (x, y) => (x.n + y.b.*)) == i32(7), "the owner beside the pair");
+  assert(_ap_back(&h, x => PairRef(a : x.b.*, b : x.b)).a == i32(3), "the closure returns a pair");
+});
+test("a generic function that calls another one", {
+  n := i32(3);
+  h := PairRef(a : i32(2), b : &n);
+  o := _own();
+  assert(_ap_pass(&h, x => x.b.*) == i32(3), "passes the closure on, on the pair");
+  assert(_ap_pass(&h, _second) == i32(3), "passes the named function on");
+  assert(_ap_pass(&o, x => x.n) == i32(4), "passes the closure on, on the owner");
+  assert(_ap_wrap(&h, x => x.b.*) == i32(3), "calls it from a closure of its own, on the pair");
+  assert(_ap_wrap(&o, x => x.n) == i32(4), "on the owner");
+});
+test("a list's elements, a method and a field", {
+  n := i32(3);
+  h := PairRef(a : i32(2), b : &n);
+  mut(refs) := ArrayList(&i32).new();
+  refs.push(&n);
+  refs.push(&n);
+  assert(_sum(&refs, x => x.*.*) == i32(6), "a list of references");
+  mut(owners) := ArrayList(Own).new();
+  owners.push(_own());
+  assert(_sum(&owners, _own_n) == i32(7), "a list of owners");
+  c := Cell1(PairRef)(v : PairRef(a : i32(2), b : &n));
+  assert(c.with(x => x.b.*) == i32(3), "a method lends its field");
+  assert(c.on(&h, _second) == i32(3), "a method passes its parameter on");
+  assert(Cell1(Own)(v : _own()).with(_own_n) == i32(7), "a method on the owner");
+  assert(Callback(PairRef)(f : _second).go(&h) == i32(3), "a function in a field");
+});
+test("a &str and a reference as the instance", {
+  n := i32(3);
+  r := &n;
+  s := String.from("abc");
+  v := s.as_str();
+  assert(_ap(&r, x => x.*.*) == i32(3), "a reference to a reference");
+  assert(_ap(&v, x => x.*.len()) == usize(3), "a reference to a `&str`");
+});
+test("a pattern binding named like a function parameter", {
+  assert(_named_like(_second, .Some(_inc)) == i32(4), "the call uses the binding's own type");
+});

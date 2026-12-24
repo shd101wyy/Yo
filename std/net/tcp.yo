@@ -54,7 +54,7 @@ make_sockaddr :: (fn(addr : SocketAddr) -> IO_tcp.SockAddr)(
       { snprintf } :: import("../libc/stdio");
       buf := Array(u8, usize(16)).fill(u8(0));
       unsafe(snprintf((*char)(addr_of(buf(usize(0)))), usize(16), "%d.%d.%d.%d", i32(a), i32(b), i32(c), i32(d)));
-      IO_tcp.make_sockaddr_in(addr_of(buf(usize(0))), addr.port)
+      unsafe(IO_tcp.make_sockaddr_in(addr_of(buf(usize(0))), addr.port))
     },
     .V6(_) => {
       // Render the real address text. `to_string` emits the RFC 5952 canonical
@@ -68,7 +68,7 @@ make_sockaddr :: (fn(addr : SocketAddr) -> IO_tcp.SockAddr)(
       // (plans/archive/STD_API_AUDIT.md C2).
       ip_txt := addr.ip.to_string();
       ip_c := ip_txt.to_cstr();
-      IO_tcp.make_sockaddr_in6(ip_c.ptr().unwrap(), addr.port)
+      unsafe(IO_tcp.make_sockaddr_in6(ip_c.ptr().unwrap(), addr.port))
     }
   )
 );
@@ -77,21 +77,21 @@ make_sockaddr :: (fn(addr : SocketAddr) -> IO_tcp.SockAddr)(
 /// Shared with `std/net/udp` (its `bind` readback) — one decoder for the whole
 /// `net` layer.
 sockaddr_to_socket_addr :: (fn(buf : *u8) -> SocketAddr)({
-  fam := IO_tcp.get_family(buf);
+  fam := unsafe(IO_tcp.get_family(buf));
   cond(
     (fam == u16(AF_INET)) => {
-      v := IO_tcp.ntohl(IO_tcp.get_addr_in(buf));
+      v := IO_tcp.ntohl(unsafe(IO_tcp.get_addr_in(buf)));
       ip := IpAddr.V4(
         u8((v >> u32(24)) & u32(255)),
         u8((v >> u32(16)) & u32(255)),
         u8((v >> u32(8)) & u32(255)),
         u8(v & u32(255))
       );
-      SocketAddr.new(ip, IO_tcp.get_port_in(buf))
+      SocketAddr.new(ip, unsafe(IO_tcp.get_port_in(buf)))
     },
     (fam == u16(AF_INET6)) => {
       bytes := Array(u8, usize(16)).fill(u8(0));
-      IO_tcp.get_addr_in6(buf, addr_of(bytes(usize(0))));
+      unsafe(IO_tcp.get_addr_in6(buf, addr_of(bytes(usize(0)))));
       mut(segs) := Array(u16, usize(8)).fill(u16(0));
       mut(i) := usize(0);
       while(i < usize(8), {
@@ -100,7 +100,7 @@ sockaddr_to_socket_addr :: (fn(buf : *u8) -> SocketAddr)({
         segs(i) = ((hi << u16(8)) | lo);
         i = (i + usize(1));
       });
-      SocketAddr.new(IpAddr.V6(segs), IO_tcp.get_port_in6(buf))
+      SocketAddr.new(IpAddr.V6(segs), unsafe(IO_tcp.get_port_in6(buf)))
     },
     true => SocketAddr.new(IpAddr.any_v4(), u16(0))
   )
@@ -174,7 +174,7 @@ _close_stream_state :: (fn(st : *_TcpStreamState, io : Io) -> Impl(Future(Result
 /// borrows nothing, so the caller's own future must borrow the owner of `s`
 /// until this one completes.
 _close_stream_in_place :: (fn(s : &TcpStream, io : Io) -> Impl(Future(Result(unit, IoError))))(
-  _close_stream_state(addr_of(s._cell.*), io)
+  unsafe(_close_stream_state(addr_of(s._cell.*), io))
 );
 /// A stream owning the connected socket `fd`.
 _new_stream :: (fn(fd : i32, peer : SocketAddr, local : SocketAddr) -> TcpStream)(
@@ -194,14 +194,14 @@ _new_stream :: (fn(fd : i32, peer : SocketAddr, local : SocketAddr) -> TcpStream
 _read_local_addr :: (fn(fd : i32, fallback : SocketAddr) -> SocketAddr)({
   buf := (*u8)(malloc(usize(128)).unwrap());
   len := (*u32)(malloc(usize(4)).unwrap());
-  len.* = u32(128);
-  status := SockInfo.getsockname(fd, buf, len);
+  unsafe(len.* = u32(128));
+  status := unsafe(SockInfo.getsockname(fd, buf, len));
   out := cond(
-    (status == i32(0)) => sockaddr_to_socket_addr(buf),
+    (status == i32(0)) => unsafe(sockaddr_to_socket_addr(buf)),
     true => fallback
   );
-  free(.Some((*void)(buf)));
-  free(.Some((*void)(len)));
+  unsafe(free(.Some((*void)(buf))));
+  unsafe(free(.Some((*void)(len))));
   out
 });
 // ============================================================================
@@ -235,7 +235,7 @@ impl(
   _OwnedSockAddr,
   Drop(
     drop : (fn(self : &mut Self) -> unit)(
-      IO_tcp.free_sockaddr(self._addr)
+      unsafe(IO_tcp.free_sockaddr(self._addr))
     )
   )
 );
@@ -305,8 +305,8 @@ impl(
           // from the errno below.
           addr_buf := (*u8)(malloc(usize(128)).unwrap());
           addr_len := (*u32)(malloc(usize(4)).unwrap());
-          addr_len.* = u32(128);
-          client_fd := io.await(IO_tcp.accept(self._listener._cell.*._fd, addr_buf, addr_len, io));
+          unsafe(addr_len.* = u32(128));
+          client_fd := io.await(unsafe(IO_tcp.accept(self._listener._cell.*._fd, addr_buf, addr_len, io)));
           // A failed accept, or an accepted socket that cannot be made safe
           // for `stream_write` (closed here, never handed out), is the item's
           // error.
@@ -325,12 +325,12 @@ impl(
             ),
             true => Option(Result(TcpStream, IoError)).Some(
               Result(TcpStream, IoError).Ok(
-                _new_stream(client_fd, sockaddr_to_socket_addr(addr_buf), _read_local_addr(client_fd, SocketAddr.any(u16(0))))
+                _new_stream(client_fd, unsafe(sockaddr_to_socket_addr(addr_buf)), _read_local_addr(client_fd, SocketAddr.any(u16(0))))
               )
             )
           );
-          free(.Some((*void)(addr_buf)));
-          free(.Some((*void)(addr_len)));
+          unsafe(free(.Some((*void)(addr_buf))));
+          unsafe(free(.Some((*void)(addr_len))));
         });
         out
       })
@@ -352,12 +352,12 @@ impl(
       fd := try(IoError.check(raw_fd));
       // Set SO_REUSEADDR
       reuse_val := i32(1);
-      reuse_ptr := addr_of(reuse_val);
-      e.await(IO_tcp.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (*u8)(reuse_ptr), u32(4), e));
+      reuse_ptr := unsafe(addr_of(reuse_val));
+      e.await(unsafe(IO_tcp.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (*u8)(reuse_ptr), u32(4), e)));
       // Bind
       saddr := make_sockaddr(addr);
-      bind_result := e.await(IO_tcp.bind(fd, saddr.buf, saddr.len, e));
-      IO_tcp.free_sockaddr(saddr);
+      bind_result := e.await(unsafe(IO_tcp.bind(fd, saddr.buf, saddr.len, e)));
+      unsafe(IO_tcp.free_sockaddr(saddr));
       cond(
         (bind_result < i32(0)) => {
           e.await(IO_tcp.close(fd, e));
@@ -392,12 +392,12 @@ impl(
       // Allocate space for the peer address
       addr_buf := (*u8)(malloc(usize(128)).unwrap());
       addr_len := (*u32)(malloc(usize(4)).unwrap());
-      addr_len.* = u32(128);
-      client_fd := e.await(IO_tcp.accept(fd, addr_buf, addr_len, e));
+      unsafe(addr_len.* = u32(128));
+      client_fd := e.await(unsafe(IO_tcp.accept(fd, addr_buf, addr_len, e)));
       cond(
         (client_fd < i32(0)) => {
-          free(.Some((*void)(addr_buf)));
-          free(.Some((*void)(addr_len)));
+          unsafe(free(.Some((*void)(addr_buf))));
+          unsafe(free(.Some((*void)(addr_len))));
           try(_throw_io(i32(0) - client_fd));
         },
         true => ()
@@ -405,8 +405,8 @@ impl(
       own := SockInfo.own_stream_socket(client_fd);
       cond(
         (own < i32(0)) => {
-          free(.Some((*void)(addr_buf)));
-          free(.Some((*void)(addr_len)));
+          unsafe(free(.Some((*void)(addr_buf))));
+          unsafe(free(.Some((*void)(addr_len))));
           e.await(IO_tcp.close(client_fd, e));
           try(_throw_io(i32(0) - own));
         },
@@ -414,9 +414,9 @@ impl(
       );
       // Parse the peer address the kernel filled in. This used to read only
       // the port and fabricate 0.0.0.0 as the IP (plans/archive/STD_API_AUDIT.md C2).
-      peer_addr := sockaddr_to_socket_addr(addr_buf);
-      free(.Some((*void)(addr_buf)));
-      free(.Some((*void)(addr_len)));
+      peer_addr := unsafe(sockaddr_to_socket_addr(addr_buf));
+      unsafe(free(.Some((*void)(addr_buf))));
+      unsafe(free(.Some((*void)(addr_len))));
       return(.Ok(_new_stream(client_fd, peer_addr, _read_local_addr(client_fd, SocketAddr.any(u16(0))))));
     })
   ),
@@ -450,7 +450,7 @@ impl(
       cond(
         self._cell.*._is_closed => (),
         true => {
-          st := addr_of(self._cell.*);
+          st := unsafe(addr_of(self._cell.*));
           // Closed before the await: see `_close_stream_state`.
           unsafe(consume(st.*._is_closed = true));
           r := e.await(IO_tcp.close(self._cell.*._fd, e));
@@ -499,7 +499,7 @@ impl(
         true => ()
       );
       saddr := _OwnedSockAddr(_addr : make_sockaddr(addr));
-      conn_result := e.await(IO_tcp.connect(fd, saddr._addr.buf, saddr._addr.len, e));
+      conn_result := e.await(unsafe(IO_tcp.connect(fd, saddr._addr.buf, saddr._addr.len, e)));
       cond(
         (conn_result < i32(0)) => {
           stream.close_sync();
@@ -529,7 +529,7 @@ impl(
   /// Close the stream.
   close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.*, io }(e : Io) => {
-      try(e.await(_close_stream_state(addr_of(self._cell.*), io)));
+      try(e.await(unsafe(_close_stream_state(addr_of(self._cell.*), io))));
       .Ok(())
     })
   ),
@@ -542,7 +542,7 @@ impl(
     cond(
       !self._cell.*._is_closed => {
         { close_sync } :: import("../sys/file");
-        st := addr_of(self._cell.*);
+        st := unsafe(addr_of(self._cell.*));
         close_sync(self._cell.*._fd);
         unsafe(consume(st.*._is_closed = true));
       },
@@ -569,8 +569,8 @@ impl(
     io.async({ self : &self.*, nodelay }(e : Io) => {
       sock_fd := self._cell.*._fd;
       val := cond(nodelay => i32(1), true => i32(0));
-      val_ptr := addr_of(val);
-      r := e.await(IO_tcp.setsockopt(sock_fd, IPPROTO_TCP, TCP_NODELAY, (*u8)(val_ptr), u32(4), e));
+      val_ptr := unsafe(addr_of(val));
+      r := e.await(unsafe(IO_tcp.setsockopt(sock_fd, IPPROTO_TCP, TCP_NODELAY, (*u8)(val_ptr), u32(4), e)));
       cond(
         (r < i32(0)) => {
           try(_throw_io(i32(0) - r));
@@ -585,8 +585,8 @@ impl(
     io.async({ self : &self.*, enabled }(e : Io) => {
       sock_fd := self._cell.*._fd;
       val := cond(enabled => i32(1), true => i32(0));
-      val_ptr := addr_of(val);
-      r := e.await(IO_tcp.setsockopt(sock_fd, SOL_SOCKET, SO_KEEPALIVE, (*u8)(val_ptr), u32(4), e));
+      val_ptr := unsafe(addr_of(val));
+      r := e.await(unsafe(IO_tcp.setsockopt(sock_fd, SOL_SOCKET, SO_KEEPALIVE, (*u8)(val_ptr), u32(4), e)));
       cond(
         (r < i32(0)) => {
           try(_throw_io(i32(0) - r));
@@ -619,7 +619,7 @@ impl(
     read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
       io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => {
         fd := self._cell.*._fd;
-        r := io.await(IO_tcp.recv(fd, unsafe(__yo_slice_ptr(buf)), buf.len(), i32(0), io));
+        r := io.await(unsafe(IO_tcp.recv(fd, unsafe(__yo_slice_ptr(buf)), buf.len(), i32(0), io)));
         .Ok(usize(try(IoError.check(r))))
       })
     )
@@ -636,7 +636,7 @@ impl(
     write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
       io.async({ self : &self.*, buf }(io : Io) => {
         fd := self._cell.*._fd;
-        r := io.await(IO_tcp.stream_write(fd, unsafe(__yo_slice_ptr(buf)), buf.len(), io));
+        r := io.await(unsafe(IO_tcp.stream_write(fd, unsafe(__yo_slice_ptr(buf)), buf.len(), io)));
         .Ok(usize(try(IoError.check(r))))
       })
     ),

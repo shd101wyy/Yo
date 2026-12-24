@@ -52,7 +52,7 @@
 { new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_set_lowered_to, record_lowering, note_chain_ref_leaves } :: import("../../expr-info.yo");
 { Environment, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
-{ TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ TypeValue, instance_payload_types, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { resolve_enum_shell } :: import("../../types/creators.yo");
 { resolve_cell_chain, get_all_some_types } :: import("../../types/utils.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
@@ -114,15 +114,15 @@ _shape_of :: (fn(t : &TypeValue) -> _TryShape)({
   r := _resolved(t);
   match(
     &r,
-    Rc(.EnumT({ variant_names : vns, variant_fields : vfs })) => {
+    Rc(.EnumT({ variant_names : vns })) => {
       // An instantiation renders as its constructor call (`Result(i32, E)`).
       shown := type_to_string(&r);
       first := match(vns.get_cloned(usize(0)), .Some(n) => n, .None => String.new());
       second := match(vns.get_cloned(usize(1)), .Some(n) => n, .None => String.new());
       cond(
         (shown.starts_with("Result(") && (vns.len() == usize(2)) && (first == "Ok") && (second == "Err")) => match(
-          vfs.get(usize(1)),
-          .Some(err_fields) => match(err_fields.get(usize(0)), .Some(et) => _TryShape.OnResult(error : et), .None => _TryShape.Other),
+          instance_payload_types(&r, usize(1)).get(usize(0)),
+          .Some(et) => _TryShape.OnResult(error : et),
           .None => _TryShape.Other
         ),
         (shown.starts_with("Option(") && (vns.len() == usize(2)) && (first == "None") && (second == "Some")) => _TryShape.OnOption,
@@ -141,15 +141,7 @@ _reference_payload_of :: (
   fn(t : &TypeValue, ensures(match(&r, .Some(p) => t_slot_is_borrow(p), .None => true))) -> (r : Option(TypeValue))
 )({
   at := match(_shape_of(t), .OnResult(_) => usize(0), .OnOption => usize(1), .Other => return(.None));
-  match(
-    &_resolved(t),
-    Rc(.EnumT({ variant_fields : vfs })) => match(
-      vfs.get(at),
-      .Some(fields) => match(fields.get(usize(0)), .Some(p) => if(t_slot_is_borrow(&p), Option(TypeValue).Some(Rc.clone(p)), Option(TypeValue).None), .None => Option(TypeValue).None),
-      .None => Option(TypeValue).None
-    ),
-    _ => Option(TypeValue).None
-  )
+  match(instance_payload_types(&_resolved(t), at).get(usize(0)), .Some(p) => if(t_slot_is_borrow(&p), Option(TypeValue).Some(Rc.clone(p)), Option(TypeValue).None), .None => Option(TypeValue).None)
 });
 _host_of :: (fn(ctx : &EvalContext) -> _TryHost)(
   match(

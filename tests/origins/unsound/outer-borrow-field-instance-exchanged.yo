@@ -1,0 +1,23 @@
+// expect: E0923
+// The struct's `a` is the function's `b` at the instance `P(b, a)`: the field's origin is the instance's, not the name it is declared with.
+// issues/fixed/2026-12-24-a-shared-reference-behind-a-mut-reference-field-is-refused-and-a-fields-origin-is-read-as-declared.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+P :: (fn(comptime(a) : Origin, comptime(b) : Origin) -> comptime(Type))(struct(x : &(&mut(ArrayList(i32), a), a), y : &(ArrayList(i32), b)));
+first :: (fn(generic(a : Origin, b : Origin), h : &P(b, a), k : &(ArrayList(i32), a)) -> &(ArrayList(i32), a))(&h.x.*.*);
+use :: (fn(ys : ArrayList(i32)) -> i32)(ys.index(usize(0)).*);
+main :: (fn() -> unit)({
+  xs := one();
+  mut(ys) := one();
+  i := &mut ys;
+  h := P((ys, i), xs)(x : &i, y : &xs);
+  v := first(&h, &xs);
+  n := use(ys);
+  println(&(v.index(usize(0)).* + n));
+});
+export(main);

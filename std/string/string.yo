@@ -139,7 +139,7 @@ impl(
     });
     (count : usize) = (end - start);
     mut(buf) := ArrayList(u8).with_capacity(count);
-    buf.extend_from_ptr(self.ptr().add(start), count);
+    unsafe(buf.extend_from_ptr(self.ptr().add(start), count));
     String(_bytes : buf)
   }),
   /// An owned `String` with the same text — Rust's `to_owned`.
@@ -366,7 +366,7 @@ impl(
     mut(buf) := ArrayList(u8).with_capacity(len * n);
     (mut(i) : usize) = usize(0);
     while(i < n, i = (i + usize(1)), {
-      buf.extend_from_ptr(self.ptr(), len);
+      unsafe(buf.extend_from_ptr(self.ptr(), len));
     });
     String(_bytes : buf)
   })
@@ -423,7 +423,7 @@ impl(
       return(Self(_bytes : ArrayList(u8).new()));
     });
     mut(bytes) := ArrayList(u8).with_capacity(slen);
-    bytes.extend_from_ptr(slice.ptr(), slen);
+    unsafe(bytes.extend_from_ptr(slice.ptr(), slen));
     return(Self(_bytes : bytes));
   }),
   /// Create a string from a C null-terminated string *(u8)
@@ -442,7 +442,7 @@ impl(
       return(.Ok(Self(_bytes : ArrayList(u8).new())));
     });
     mut(bytes) := ArrayList(u8).with_capacity(len);
-    bytes.extend_from_ptr(cstr, len);
+    unsafe(bytes.extend_from_ptr(cstr, len));
     return(.Ok(Self(_bytes : bytes)));
   }),
   /// Convert the string to a C string, rejecting an interior NUL.
@@ -474,7 +474,7 @@ impl(
     mut(bytes_with_null) := ArrayList(u8).with_capacity(bytes_len + usize(1));
     match(
       self._bytes.ptr(),
-      .Some(src) => bytes_with_null.extend_from_ptr(src, bytes_len),
+      .Some(src) => unsafe(bytes_with_null.extend_from_ptr(src, bytes_len)),
       .None => ()
     );
     bytes_with_null.push(u8(0));
@@ -582,7 +582,7 @@ impl(
     // origin is `self`'s (the elided origin of `-> &str`), so a caller
     // cannot keep it past the string's borrow.
     view := unsafe(__yo_str_from_raw_parts(base.add(st), e - st));
-    addr_of(view.*)
+    unsafe(addr_of(view.*))
   }),
   /// Decode the rune that STARTS at byte offset `index`.
   ///
@@ -607,11 +607,11 @@ impl(
     mut(new_bytes) := ArrayList(u8).with_capacity(self_len + other_len);
     match(
       self._bytes.ptr(),
-      .Some(p) => new_bytes.extend_from_ptr(p, self_len),
+      .Some(p) => unsafe(new_bytes.extend_from_ptr(p, self_len)),
       .None => ()
     );
     if(other_len > usize(0), {
-      new_bytes.extend_from_ptr(other.ptr(), other_len);
+      unsafe(new_bytes.extend_from_ptr(other.ptr(), other_len));
     });
     return(Self(_bytes : new_bytes));
   }),
@@ -623,7 +623,7 @@ impl(
       // pointer may view this very buffer, and a pointer taken before the
       // growth would dangle (issues/fixed/a-string-pushed-onto-itself-reads-its-freed-buffer.md).
       self._bytes.ensure_total_capacity(self._bytes.len() + slen);
-      self._bytes.extend_from_ptr(s.ptr(), slen);
+      unsafe(self._bytes.extend_from_ptr(s.ptr(), slen));
     });
   }),
   /// Append a single byte to this string in-place (mutates `self`).
@@ -705,7 +705,7 @@ impl(
     mut(new_bytes) := ArrayList(u8).with_capacity(count);
     match(
       al.ptr(),
-      .Some(src_p) => new_bytes.extend_from_ptr(src_p.add(start_byte), count),
+      .Some(src_p) => unsafe(new_bytes.extend_from_ptr(src_p.add(start_byte), count)),
       .None => ()
     );
     Self(_bytes : new_bytes)
@@ -815,7 +815,7 @@ impl(
                     // once identifier tokens are interned (yo-self
                     // lexer intern table).
                     .Some(other_ptr) =>
-                      (unsafe(__yo_ptr_eq(&self_ptr, &other_ptr)) || (unsafe(memcmp((*void)(self_ptr), (*void)(other_ptr), self_len)) == int(0))),
+                      (__yo_ptr_eq(&self_ptr, &other_ptr) || (unsafe(memcmp((*void)(self_ptr), (*void)(other_ptr), self_len)) == int(0))),
                     .None => false
                   ),
                 .None => false
@@ -1269,10 +1269,10 @@ impl(
           search_value.index_in(self, pos),
           .Some(at) => {
             if(at > cut, {
-              out.extend_from_ptr(self.ptr().add(cut), at - cut);
+              unsafe(out.extend_from_ptr(self.ptr().add(cut), at - cut));
             });
             if(new_value.len() > usize(0), {
-              out.extend_from_ptr(new_value.ptr(), new_value.len());
+              unsafe(out.extend_from_ptr(new_value.ptr(), new_value.len()));
             });
             done = (done + usize(1));
             mlen := search_value.length_in(self, at);
@@ -1303,7 +1303,7 @@ impl(
       );
     });
     if(cut < n, {
-      out.extend_from_ptr(self.ptr().add(cut), n - cut);
+      unsafe(out.extend_from_ptr(self.ptr().add(cut), n - cut));
     });
     String(_bytes : out)
   }),
@@ -2182,7 +2182,7 @@ impl(
       al := &self._bytes;
       match(
         al.ptr(),
-        .Some(src_p) => new_bytes.extend_from_ptr(src_p.add(start), count),
+        .Some(src_p) => unsafe(new_bytes.extend_from_ptr(src_p.add(start), count)),
         .None => ()
       )
     };
@@ -2205,7 +2205,7 @@ impl(
   /// ```
   join : (fn(self : &Self, sep : &str) -> String)({
     n := __yo_slice_len(self);
-    p := unsafe(__yo_slice_ptr(self));
+    p := __yo_slice_ptr(self);
     mut(total) := usize(0);
     mut(k) := usize(0);
     while(k < n, k = (k + usize(1)), {
@@ -2854,7 +2854,7 @@ impl(
         mut(buf) := ArrayList(u8).with_capacity(n, alloc : alloc);
         match(
           al.ptr(),
-          .Some(ptr) => buf.extend_from_ptr(ptr, n),
+          .Some(ptr) => unsafe(buf.extend_from_ptr(ptr, n)),
           .None => ()
         );
         Self(_bytes : buf)

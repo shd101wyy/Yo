@@ -165,14 +165,14 @@ _rotl32 :: (fn(x : u32, n : u32, requires((n > u32(0)) && (n < u32(32)))) -> u32
   (x << n) | (x >> (u32(32) - n))
 );
 _le32 :: (fn(p : *u8) -> u32)(
-  u32(p.*) | (u32((p.add(usize(1))).*) << u32(8)) |
-    ((u32((p.add(usize(2))).*) << u32(16)) | (u32((p.add(usize(3))).*) << u32(24)))
+  u32(unsafe(p.*)) | (u32(unsafe((p.add(usize(1))).*)) << u32(8)) |
+    ((u32(unsafe((p.add(usize(2))).*)) << u32(16)) | (u32(unsafe((p.add(usize(3))).*)) << u32(24)))
 );
 _md5_block :: (fn(block : *u8, h : *u32) -> unit)({
-  mut(a) := (h.add(usize(0))).*;
-  mut(b) := (h.add(usize(1))).*;
-  mut(c) := (h.add(usize(2))).*;
-  mut(d) := (h.add(usize(3))).*;
+  mut(a) := unsafe((h.add(usize(0))).*);
+  mut(b) := unsafe((h.add(usize(1))).*);
+  mut(c) := unsafe((h.add(usize(2))).*);
+  mut(d) := unsafe((h.add(usize(3))).*);
   mut(i) := usize(0);
   while(i < usize(64), i = (i + usize(1)), {
     mut(fv) := u32(0);
@@ -196,16 +196,16 @@ _md5_block :: (fn(block : *u8, h : *u32) -> unit)({
       }
     );
     // MD5's round sum wraps BY DESIGN (wrapping_add, safe mode D1).
-    fv = fv.wrapping_add(a).wrapping_add(_T(i)).wrapping_add(_le32(block.add(g * usize(4))));
+    fv = fv.wrapping_add(a).wrapping_add(_T(i)).wrapping_add(unsafe(_le32(block.add(g * usize(4)))));
     a = d;
     d = c;
     c = b;
     b = b.wrapping_add(_rotl32(fv, _S(i)));
   });
-  (h.add(usize(0))).* = (h.add(usize(0))).*.wrapping_add(a);
-  (h.add(usize(1))).* = (h.add(usize(1))).*.wrapping_add(b);
-  (h.add(usize(2))).* = (h.add(usize(2))).*.wrapping_add(c);
-  (h.add(usize(3))).* = (h.add(usize(3))).*.wrapping_add(d);
+  unsafe((h.add(usize(0))).* = (h.add(usize(0))).*.wrapping_add(a));
+  unsafe((h.add(usize(1))).* = (h.add(usize(1))).*.wrapping_add(b));
+  unsafe((h.add(usize(2))).* = (h.add(usize(2))).*.wrapping_add(c));
+  unsafe((h.add(usize(3))).* = (h.add(usize(3))).*.wrapping_add(d));
 });
 // Compute an MD5 digest over `data`.
 /// MD5 streaming state (the Sha256 skeleton; little-endian length +
@@ -238,9 +238,9 @@ impl(
       self._total = (self._total + u64(1));
       cond(
         (self._buflen == usize(64)) => {
-          buf_ptr := addr_of(self._buf(usize(0)));
-          h_ptr := addr_of(self._h(usize(0)));
-          _md5_block(buf_ptr, h_ptr);
+          buf_ptr := unsafe(addr_of(self._buf(usize(0))));
+          h_ptr := unsafe(addr_of(self._h(usize(0))));
+          unsafe(_md5_block(buf_ptr, h_ptr));
           self._buflen = usize(0);
         },
         true => ()
@@ -263,9 +263,9 @@ impl(
         while(h._buflen < usize(64), h._buflen = (h._buflen + usize(1)), {
           h._buf(h._buflen) = u8(0);
         });
-        buf_ptr := addr_of(h._buf(usize(0)));
-        h_ptr := addr_of(h._h(usize(0)));
-        _md5_block(buf_ptr, h_ptr);
+        buf_ptr := unsafe(addr_of(h._buf(usize(0))));
+        h_ptr := unsafe(addr_of(h._h(usize(0))));
+        unsafe(_md5_block(buf_ptr, h_ptr));
         h._buflen = usize(0);
       },
       true => ()
@@ -282,9 +282,9 @@ impl(
     h._buf(usize(61)) = u8(bit_len >> u64(40));
     h._buf(usize(62)) = u8(bit_len >> u64(48));
     h._buf(usize(63)) = u8(bit_len >> u64(56));
-    buf_ptr := addr_of(h._buf(usize(0)));
-    h_ptr := addr_of(h._h(usize(0)));
-    _md5_block(buf_ptr, h_ptr);
+    buf_ptr := unsafe(addr_of(h._buf(usize(0))));
+    h_ptr := unsafe(addr_of(h._h(usize(0))));
+    unsafe(_md5_block(buf_ptr, h_ptr));
     mut(digest) := Array(u8, usize(16)).fill(u8(0));
     mut(k) := usize(0);
     while(k < usize(4), k = (k + usize(1)), {
@@ -336,52 +336,52 @@ md5 :: (fn(data : &ArrayList(u8)) -> Array(u8, usize(16)))({
     u32(0x98badcfe),
     u32(0x10325476)
   );
-  h_ptr := addr_of(h(usize(0)));
+  h_ptr := unsafe(addr_of(h(usize(0))));
   n := data.len();
   // Process full blocks
   mut(i) := usize(0);
   while((i + usize(64)) <= n, i = (i + usize(64)), {
-    chunk_ptr := (*u8)(data.ptr().unwrap()).add(i);
-    _md5_block(chunk_ptr, h_ptr);
+    chunk_ptr := unsafe((*u8)(data.ptr().unwrap()).add(i));
+    unsafe(_md5_block(chunk_ptr, h_ptr));
   });
   // Final block(s) with padding
   pad_buf := Array(u8, usize(128)).fill(u8(0));
-  pad_ptr := addr_of(pad_buf(usize(0)));
+  pad_ptr := unsafe(addr_of(pad_buf(usize(0))));
   rem := (n - i);
   mut(j) := usize(0);
   while(j < rem, j = (j + usize(1)), {
-    (pad_ptr.add(j)).* = data(i + j);
+    unsafe((pad_ptr.add(j)).* = data(i + j));
   });
-  (pad_ptr.add(rem)).* = u8(0x80);
+  unsafe((pad_ptr.add(rem)).* = u8(0x80));
   cond(
     (rem < usize(56)) => {
       // Length fits in this block
-      bit_len := u64(n * usize(8));
-      (pad_ptr.add(usize(56))).* = u8(bit_len);
-      (pad_ptr.add(usize(57))).* = u8(bit_len >> u64(8));
-      (pad_ptr.add(usize(58))).* = u8(bit_len >> u64(16));
-      (pad_ptr.add(usize(59))).* = u8(bit_len >> u64(24));
-      (pad_ptr.add(usize(60))).* = u8(bit_len >> u64(32));
-      (pad_ptr.add(usize(61))).* = u8(bit_len >> u64(40));
-      (pad_ptr.add(usize(62))).* = u8(bit_len >> u64(48));
-      (pad_ptr.add(usize(63))).* = u8(bit_len >> u64(56));
-      _md5_block(pad_ptr, h_ptr);
+      bit_len := (u64(n) * u64(8));
+      unsafe((pad_ptr.add(usize(56))).* = u8(bit_len));
+      unsafe((pad_ptr.add(usize(57))).* = u8(bit_len >> u64(8)));
+      unsafe((pad_ptr.add(usize(58))).* = u8(bit_len >> u64(16)));
+      unsafe((pad_ptr.add(usize(59))).* = u8(bit_len >> u64(24)));
+      unsafe((pad_ptr.add(usize(60))).* = u8(bit_len >> u64(32)));
+      unsafe((pad_ptr.add(usize(61))).* = u8(bit_len >> u64(40)));
+      unsafe((pad_ptr.add(usize(62))).* = u8(bit_len >> u64(48)));
+      unsafe((pad_ptr.add(usize(63))).* = u8(bit_len >> u64(56)));
+      unsafe(_md5_block(pad_ptr, h_ptr));
     },
     true => {
       // Length goes in second block
-      _md5_block(pad_ptr, h_ptr);
+      unsafe(_md5_block(pad_ptr, h_ptr));
       pad2 := Array(u8, usize(64)).fill(u8(0));
-      pad2_ptr := addr_of(pad2(usize(0)));
-      bit_len := u64(n * usize(8));
-      (pad2_ptr.add(usize(56))).* = u8(bit_len);
-      (pad2_ptr.add(usize(57))).* = u8(bit_len >> u64(8));
-      (pad2_ptr.add(usize(58))).* = u8(bit_len >> u64(16));
-      (pad2_ptr.add(usize(59))).* = u8(bit_len >> u64(24));
-      (pad2_ptr.add(usize(60))).* = u8(bit_len >> u64(32));
-      (pad2_ptr.add(usize(61))).* = u8(bit_len >> u64(40));
-      (pad2_ptr.add(usize(62))).* = u8(bit_len >> u64(48));
-      (pad2_ptr.add(usize(63))).* = u8(bit_len >> u64(56));
-      _md5_block(pad2_ptr, h_ptr);
+      pad2_ptr := unsafe(addr_of(pad2(usize(0))));
+      bit_len := (u64(n) * u64(8));
+      unsafe((pad2_ptr.add(usize(56))).* = u8(bit_len));
+      unsafe((pad2_ptr.add(usize(57))).* = u8(bit_len >> u64(8)));
+      unsafe((pad2_ptr.add(usize(58))).* = u8(bit_len >> u64(16)));
+      unsafe((pad2_ptr.add(usize(59))).* = u8(bit_len >> u64(24)));
+      unsafe((pad2_ptr.add(usize(60))).* = u8(bit_len >> u64(32)));
+      unsafe((pad2_ptr.add(usize(61))).* = u8(bit_len >> u64(40)));
+      unsafe((pad2_ptr.add(usize(62))).* = u8(bit_len >> u64(48)));
+      unsafe((pad2_ptr.add(usize(63))).* = u8(bit_len >> u64(56)));
+      unsafe(_md5_block(pad2_ptr, h_ptr));
     }
   );
   // Output little-endian digest

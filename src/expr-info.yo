@@ -44,9 +44,9 @@ pragma(Pragma.AllowUnsafe);
 } :: import("./expr.yo");
 { cloned_expr_node_count, ast_expr_token, ast_expr_strip_borrow_marker } :: import("./expr.yo");
 { Environment, Variable, expr_info_env_snapshot, snapshot_env, snapshot_ring_stats, get_variables_from_env, get_variables_from_env_after, env_common_prefix_len, get_variables_from_env_before, copy_env_frames, make_environment } :: import("./env.yo");
-{ Token } :: import("./token.yo");
+{ Token, tokens_of_one_source } :: import("./token.yo");
 { record_owned_expr_id } :: import("./evaluator/values/type-trait-methods.yo");
-{ debug_knob } :: import("./utils.yo");
+{ codegen_tables_enabled, debug_knob } :: import("./utils.yo");
 { Diagnostic } :: import("./diagnostics.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -403,7 +403,12 @@ LocalBorrowPlace :: struct(
   /// O), not what the reference refers to, which a place at a reference
   /// binding names otherwise. A slot dies with its scope, a parameter's with
   /// the call, so no sink reads it as what the binding holds.
-  (own_storage : bool) ?= false
+  (own_storage : bool) ?= false,
+  /// The value does not point into the place: it was reborrowed through the
+  /// `&mut` reference stored there, in this frame (`&mut h.m.v` with a by-value
+  /// `h`). The place is frozen while the value lives, and the value may
+  /// outlive it.
+  (path_only : bool) ?= false
 );
 derive(LocalBorrowPlace, Clone);
 /// One ground place an origin-carrying value freezes, with the mode the
@@ -444,6 +449,11 @@ ExprInfoRare :: (
     is_compile_time_only_assignment : Option(bool),
     is_anonymous_function_definition : Option(bool),
     comptime_unrolled_bodies : Option(ArrayList(AstExpr)),
+    /// The step evaluated after each of `comptime_unrolled_bodies`, by index:
+    /// the k-th runs when the k-th copy of the body is left by its end or by
+    /// a `continue`. A copy that no path completes has none, so only the last
+    /// body may lack one.
+    comptime_unrolled_steps : Option(ArrayList(AstExpr)),
     early_return_only_deferred_drop_expressions : Option(ArrayList(AstExpr)),
     /// A capture-list closure's field initializers (decision 35), in field
     /// order; see `CaptureFieldInit`.
@@ -949,6 +959,19 @@ expr_info_set_comptime_unrolled_bodies :: (fn(info : &ExprInfo, v : &Option(Arra
   _expr_info_rare_put(info, r);
   ()
 });
+expr_info_comptime_unrolled_steps :: (fn(info : &ExprInfo, ensures(!info.*.*.with(_vh_ei_rare_is_none) || out.is_none())) -> (out : Option(ArrayList(AstExpr))))(
+  info.*.*.with(d => match(&d.rare, .Some(r) => r.*.*.comptime_unrolled_steps.clone(), .None => Option(ArrayList(AstExpr)).None))
+);
+/// Skip-None setter: writing `.None` into an absent rare group is a no-op.
+expr_info_set_comptime_unrolled_steps :: (fn(info : &ExprInfo, v : &Option(ArrayList(AstExpr)), ensures(v.is_none() || !info.*.*.with(_vh_ei_rare_is_none))) -> unit)({
+  if(v.is_none() && info.*.*.with(_vh_ei_rare_is_none), {
+    return(());
+  });
+  mut(r) := _expr_info_rare_take(info);
+  r.comptime_unrolled_steps = v.clone();
+  _expr_info_rare_put(info, r);
+  ()
+});
 _vh_expr_info_early_return_only_deferred_drop_expressions :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(
   match(
     &d.rare,
@@ -993,6 +1016,7 @@ _fresh_expr_info_rare :: (fn() -> ExprInfoRare)(
     is_compile_time_only_assignment : Option(bool).None,
     is_anonymous_function_definition : Option(bool).None,
     comptime_unrolled_bodies : Option(ArrayList(AstExpr)).None,
+    comptime_unrolled_steps : Option(ArrayList(AstExpr)).None,
     early_return_only_deferred_drop_expressions : Option(ArrayList(AstExpr)).None,
     capture_field_inits : Option(ArrayList(CaptureFieldInit)).None,
     origin : Option(Box(ArrayList(OriginRootPlace))).None
@@ -3208,6 +3232,71 @@ record_lowering :: (fn(call_id : ExprId, expanded : &AstExpr) -> unit)({
 lookup_lowering :: (fn(call_id : ExprId) -> Option(AstExpr))(
   g_lowerings.with(m => m.get(&call_id).cloned())
 );
+/// A run-time check of a contract clause (`_build_staged_assert_call`,
+/// src/evaluator/builtins/contracts.yo): `label` is what its panic says
+/// before the clause's text (`requires failed`, `ensures failed`, and for a
+/// clause checked at each step `yields failed`, `accepts failed`,
+/// `completes failed`), and `clause` the id of the clause as written.
+ClauseCheck :: struct(label : String, clause : ExprId);
+derive(ClauseCheck, Clone);
+/// A recorded check: `head` is the token of its guard's `cond` atom.
+_ClauseCheckRow :: struct(head : Token, check : ClauseCheck);
+derive(_ClauseCheckRow, Clone);
+/// The clause checks spliced into bodies, by the position of the guard's
+/// head. Not by the guard's id, because a specialization evaluates a copy of
+/// the body with ids of its own (`clone_expr_fresh_ids`), and not by the
+/// position alone, because a `cond` written in the clause can stand there
+/// too: a copy keeps its atoms' `Token` handles, and the head's was minted
+/// for this one guard, so the row is the one whose handle is the head's own.
+(g_clause_checks : RefCell(HashMap(String, ArrayList(_ClauseCheckRow)))) = RefCell(HashMap(String, ArrayList(_ClauseCheckRow))).new(HashMap(String, ArrayList(_ClauseCheckRow)).new());
+/// The token of a call's head atom.
+_head_token :: (fn(e : &AstExpr, ensures(tok.is_none() || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (tok : Option(Token)))(
+  match(
+    e,
+    Rc(.FnCall(_, func, _, _, _)) => match(func, Rc(.Atom(_, t)) => Option(Token).Some(Rc.clone(t)), Rc(.FnCall(_, _, _, _, _)) => Option(Token).None),
+    Rc(.Atom(_, _)) => Option(Token).None
+  )
+);
+/// Record that `guard`, a call built for this alone, is the run-time check of
+/// the clause with the id `clause`. Only a command that emits code or lowers
+/// bodies reads it, so `check` records nothing (`codegen_tables_enabled`).
+note_clause_check :: (fn(guard : &AstExpr, label : &String, clause : ExprId) -> unit)({
+  if(!codegen_tables_enabled(), {
+    return(());
+  });
+  head := match(_head_token(guard), .Some(t) => t, .None => return(()));
+  key := lent_temp_token_key(&head);
+  rows := match(g_clause_checks.with({ key : &key }(m) => m.get(key).cloned()), .Some(found) => found, .None => ArrayList(_ClauseCheckRow).new());
+  rows.push(_ClauseCheckRow(head : head, check : ClauseCheck(label : label.clone(), clause : clause)));
+  _old := g_clause_checks.with_mut({ key, rows }(m) => m.insert(key, rows));
+});
+/// The clause `e` checks at run time, when `e` is a recorded guard or a copy
+/// of one (`note_clause_check`).
+lookup_clause_check :: (fn(e : &AstExpr, ensures(check.is_none() || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (check : Option(ClauseCheck)))({
+  head := match(_head_token(e), .Some(t) => t, .None => return(.None));
+  key := lent_temp_token_key(&head);
+  rows := match(g_clause_checks.with({ key : &key }(m) => m.get(key).cloned()), .Some(found) => found, .None => return(.None));
+  (i : usize) = usize(0);
+  while(i < rows.len(), i = (i + usize(1)), {
+    if(unsafe(__yo_ptr_eq(&rows(i).head, &head)), {
+      return(.Some(rows(i).check.clone()));
+    });
+  });
+  .None
+});
+/// The assignments of the bodies being evaluated whose value, the old value of
+/// the target, can hold a borrow, by node id, in evaluation order
+/// (`reject_used_assignment_loan`, evaluator/exprs/begin.yo).
+(g_loan_assignments : RefCell(ArrayList(ExprId))) = RefCell(ArrayList(ExprId)).new(ArrayList(ExprId).new());
+note_loan_assignment :: (fn(id : ExprId, ensures(g_loan_assignments.with(xs => xs.len()) == (old(g_loan_assignments.with(xs => xs.len())) + usize(1)))) -> unit)({
+  g_loan_assignments.with_mut({ id }(xs) => xs.push(id));
+});
+/// How many `note_loan_assignment` recorded: a body's own start after it.
+loan_assignments_mark :: (fn(ensures(r == g_loan_assignments.with(xs => xs.len()))) -> (r : usize))(g_loan_assignments.with(xs => xs.len()));
+/// Take the assignments recorded since `mark`.
+take_loan_assignments :: (fn(mark : usize, ensures((r.len() + g_loan_assignments.with(xs => xs.len())) == old(g_loan_assignments.with(xs => xs.len())))) -> (r : ArrayList(ExprId)))(
+  g_loan_assignments.with_mut({ mark }(xs) => if(mark < xs.len(), xs.split_off(mark), ArrayList(ExprId).new()))
+);
 /// What a helper call written by a shape form passes ("field `a` of
 /// `Line`"), by the call's id: E0602 for that call's unmet bound names it
 /// (`evaluate_shape_form`, src/evaluator/builtins/derive.yo).
@@ -3313,6 +3402,8 @@ export(
   expr_info_set_is_anonymous_function_definition,
   expr_info_comptime_unrolled_bodies,
   expr_info_set_comptime_unrolled_bodies,
+  expr_info_comptime_unrolled_steps,
+  expr_info_set_comptime_unrolled_steps,
   expr_info_early_return_only_deferred_drop_expressions,
   expr_info_set_early_return_only_deferred_drop_expressions,
   expr_info_adopt_env
@@ -3626,7 +3717,8 @@ print_spec_report_if_requested :: (fn() -> unit)({
 export(record_fid_rtcall, record_fid_spec, fid_fully_specialized, print_spec_report_if_requested, record_node_eval);
 export(note_self_lend_operand, self_lend_operand_mode, note_self_lend_forced, is_self_lend_forced, note_reference_slot_lend, is_reference_slot_lend, note_pattern_field_lend, is_pattern_field_lend, mark_reference_self_place, is_reference_self_place);
 export(mark_node_preevaluated, unmark_node_preevaluated, node_is_preevaluated, mark_fnonce_capture_drop, is_fnonce_capture_drop, mark_fnonce_post_call_release, is_fnonce_post_call_release, mark_arm_keep_drop, is_arm_keep_drop);
-export(record_lowering, lookup_lowering, record_bound_call_subject, bound_call_subject);
+export(record_lowering, lookup_lowering, ClauseCheck, note_clause_check, lookup_clause_check, record_bound_call_subject, bound_call_subject);
+export(note_loan_assignment, loan_assignments_mark, take_loan_assignments);
 export(HollowBodyError, record_hollow_body_error, clear_hollow_body_error, lookup_hollow_body_error);
 export(trial_body_site, record_generic_trial_error, clear_generic_trial_error, lookup_generic_trial_error);
 export(SpecInstantiation, record_spec_instantiation, lookup_spec_instantiation);
@@ -3707,6 +3799,24 @@ expr_side_table_entry_count :: (fn() -> usize)(
   g_method_callee_types.with(_c_len_8) + g_generic_callee_types.with(_c_len_8) + g_io_builtin_calls.with(_c_len_16) + g_method_callee_values.with(_c_len_13) + g_lowerings.with(_c_len_14) + g_immediate_old_value_drops.with(_c_len_14) + g_skipped_operand_drops.with(_c_len_17) + g_consume_releases.with(_c_len_15)
 );
 export(record_module_level_init_expr, get_module_level_init_exprs);
+/// The `global_asm(...)` texts of the program, in the order they were met, each
+/// with the place it is written at. The evaluator records the calls at the top
+/// level of a module and codegen those in the functions that it emits; one call
+/// is recorded once, however often its function is specialized, because a second
+/// copy defines its symbols again.
+GlobalAsm :: struct(site : String, text : String);
+derive(GlobalAsm, Clone, Eq(GlobalAsm));
+(g_global_asms : RefCell(ArrayList(GlobalAsm))) = RefCell(ArrayList(GlobalAsm)).new(ArrayList(GlobalAsm).new());
+record_global_asm :: (fn(tok : &Token, text : &String) -> unit)({
+  entry := GlobalAsm(site : `${tok.*.*.module_path.*}:${tok.*.*.row}:${tok.*.*.column}`, text : text.clone());
+  g_global_asms.with_mut({ entry }(xs) => if(!xs.contains(&entry), {
+    xs.push(entry);
+  }));
+});
+get_global_asm_texts :: (fn(ensures(r.len() == g_global_asms.with(xs => xs.len()))) -> (r : ArrayList(String)))(
+  g_global_asms.with(xs => xs.iter().map(g => g.text.clone()).collect(ArrayList(String)))
+);
+export(record_global_asm, get_global_asm_texts);
 export(purge_expr_side_tables, purge_executed_clone_metadata, expr_side_table_entry_count);
 // ---------------------------------------------------------------------------
 // The arguments that run before a call moves an earlier argument
@@ -3728,7 +3838,7 @@ note_arg_move_region :: (fn(var_id : usize, start : Token, end : Token) -> unit)
   _m := g_arg_move_regions.with_mut({ var_id, region }(m) => m.insert(var_id, region));
 });
 _amr_comparable :: (fn(left : &Token, right : &Token) -> bool)(
-  (left.*.*.module_path == right.*.*.module_path) && (left.*.*.input == right.*.*.input)
+  tokens_of_one_source(left, right) && (left.*.*.input == right.*.*.input)
 );
 /// The earliest and the latest token of `node`'s tree comparable with
 /// `reference` (the same source stream), starting from `lo` and `hi`.

@@ -1,9 +1,9 @@
-# A member that returns `Self` may lend its receiver's own storage when `Self`'s definition elides a `&` (use after free in safe code)
+# A member that returns `Self` may lend a parameter's storage when a definition, or the impl header, elides a `&` of `Self` (use after free in safe code)
 
 **Severity:** S1 — a safe program is accepted by `yo check` and reads freed memory: a member typed `-> Self` returns a value that points into the receiver, and a generic caller, typed by `T`, keeps it after the receiver is gone.
 
 - Filed: 2026-12-22, found while building O7-c (`plans/verdicts/VERDICTS-131-what-an-impl-member-may-return.md`).
-- Status: open. Present in v0.2.91.
+- Status: open, walled in v0.2.93 (O7-d, `plans/verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md` §4): the impl is E0923. The root, a definition that hides an origin, goes with O2-d in v0.2.94.
 
 ## Reproducer
 
@@ -25,10 +25,16 @@ The body check cannot tell the two cases apart today: a value read out of `self`
 
 `_origin_position_excess` (`src/evaluator/values/impl.yo`) therefore accepts two elided origins inside `Self` (`_OriginAt.wanted_self`).
 
+## The same through a header
+
+No definition has to hide an origin. `impl(Pair(Box(i32), &i32), Dupl(…))` over `Pair(A, B) :: struct(a : A, b : B)` leaves the `&` of `Self` elided in the header, and a `dupl` that returns `Pair(…)(a : …, b : &self.a.*)` was accepted too. So was a member that builds `Self` from another parameter (`impl(H, From(&i32)(from : (fn(x : &i32) -> Self)(H(r : x))))`) and one that returns what a closure parameter lends.
+
 ## Fix
 
-Read `Self`'s hidden origin as one rigid origin in a member's body (`rigid_param_slot` names it for a parameter already), give `self.r` that origin, and check the result against it. `H(own : …, r : self.r)` then fits and `&self.own.*` does not (E0923).
+**Wall, v0.2.93 (O7-d).** `_impl_self_result_origin_wall` (`src/evaluator/values/impl.yo`) refuses the member (E0923) when `Self` holds an origin the header does not name, the trait's result mentions `Self`, and a parameter can lend. It refuses honest members as well: the repair is to declare the origin (`H(p)`), or `derive`. A `derive`, an inherent member and an origin inside a type parameter are untouched.
+
+**Root, v0.2.94 (O2-d).** A type definition names every origin it holds, so `Self` has none a signature cannot name. A header that elides stays walled until the body check reads a type variable's part of the result exactly: `issues/2026-12-23-a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin.md`.
 
 ## Test
 
-The reproducer as a must-reject row in `tests/origins/unsound/`, with `H(own : self.own.clone(), r : self.r)` as its accept control.
+`tests/origins/unsound/o7d-*.yo`.

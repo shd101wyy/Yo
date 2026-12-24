@@ -434,14 +434,12 @@ export(add);
 **Executable module** (`demo.yo`):
 
 ```yo
-// `extern(...)` is an FFI declaration, so the file must opt into unsafe code.
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 
 extern("Yo", add : (fn(a : i32, b : i32) -> i32));
 
 main :: (fn() -> unit)({
-  println(add(i32(3), i32(4)).to_string());
+  println(unsafe(add(i32(3), i32(4))).to_string());
 });
 
 export(main);

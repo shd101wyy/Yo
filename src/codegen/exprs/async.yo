@@ -11,7 +11,10 @@
   ast_expr_is_atom,
   ast_expr_is_fn_call_of,
   ast_expr_is_address_of_call,
+  ast_expr_strip_unsafe,
   is_function_boundary_arrow,
+  nested_body_capture_list,
+  BK_COLON,
   BK_BEGIN,
   BK_COND,
   BK_MATCH,
@@ -34,7 +37,8 @@
   is_rc_type
 } :: import("../../types/guards.yo");
 { type_contains_some_type, type_needs_drop, fn_trait_call_func_type, type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle, type_is_sized } :: import("../../types/utils.yo");
-{ sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
+{ io_call_operands } :: import("./await.yo");
+{ capture_list_entry_codes, constructor_operands_as_written, _names_assignable_function, sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
 {
   CapturedVariable,
   CapturedVariableKind,
@@ -58,7 +62,7 @@
 { generate_drop_code_for_value, generate_deferred_drop_expressions } :: import("./drop-dup.yo");
 { Emitter } :: import("../../emitter.yo");
 { _generate_sm_atom } :: import("./atom.yo");
-{ _call_generate_expr, call_projection_mode } :: import("./dispatch.yo");
+{ _call_generate_expr, _place_evaluation_runs_a_call, call_projection_mode } :: import("./dispatch.yo");
 { is_reference_read } :: import("../../evaluator/utils.yo");
 {
   declare_c_var_name,
@@ -115,6 +119,7 @@
 { codegen_fatal, codegen_fatal_expr, codegen_user_error, codegen_report_error } :: import("../constants.yo");
 { yo_error_from_diagnostics } :: import("../../error.yo");
 { replace } :: import("std/mem");
+{ trace_body_begin, trace_body_end, trace_scope_end, trace_direct_drop } :: import("../utils/drop-trace.yo");
 /// True if the extern name is defined in the async runtime (poll / fs_event /
 /// async / waker / join prefixes). The `__yo_waker_*` family lives in
 /// runtime_core: a program that only stores a `Waker` (its Drop calls
@@ -270,6 +275,25 @@ _collect_operand_holds_list :: (fn(operands : &ArrayList(AstExpr), out : &mut Ar
     i = (i + usize(1));
   });
 });
+/// The holds of the capture list `list` (`_(a : x, b : y)`): its entries'
+/// values are the operands, and each is walked for its own. An entry's
+/// initializer is `y` of `x : y`, or the bare `x`.
+_collect_capture_list_holds :: (
+  fn(list : &AstExpr, out : &mut ArrayList(OperandHold), seen : &mut HashSet(usize), context : &FunctionGenerationContext, ensures(out.*.len() >= old(out.*.len()))) -> unit
+)({
+  entries := match(list, Rc(.FnCall(_, _, Rc(e), _, _)) => e.clone(), Rc(.Atom(_, _)) => return(()));
+  mut(operands) := ArrayList(AstExpr).new();
+  (mut(i) : usize) = usize(0);
+  while(i < entries.len(), i = (i + usize(1)), {
+    entry := entries(i).clone();
+    operands.push(match(&entry, Rc(.FnCall(_, _, Rc(pair), _, _)) => if(ast_expr_is_fn_call_of(&entry, BK_COLON, Option(usize).Some(usize(2))), pair(usize(1)).clone(), Rc.clone(entry)), Rc(.Atom(_, _)) => Rc.clone(entry)));
+  });
+  _collect_operand_holds_list(&operands, out, seen, context);
+  (mut(k) : usize) = usize(0);
+  while(k < operands.len(), k = (k + usize(1)), {
+    _collect_operand_holds_walk(&operands(k), out, seen, context);
+  });
+});
 is_any_identifier_atom :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
@@ -393,18 +417,43 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
               ci = (ci + usize(1));
             });
           }, {
-            if(!(is_io_async_call(expr) || is_function_boundary_arrow(expr)), {
+            if(is_io_async_call(expr) || is_function_boundary_arrow(expr), {
+              // The capture list's entries are operands of this body
+              // (`capture_list_entry_codes`), the closure's body is not.
+              match(nested_body_capture_list(expr), .Some(cl) => _collect_capture_list_holds(&cl, out, seen, context), .None => ());
+            }, {
               match(
                 context.base.get_expr_info(expr),
                 .Some(lh_ei) => match(&lh_ei.runtime_arg_exprs_in_order(), .Some(lh_ra) => _collect_lent_holds(expr, &fn_box.*, lh_ra, out, seen, context), .None => ()),
                 .None => ()
               );
+              // An await or a spawn generates its receiver before its future.
+              if(is_io_await_call(expr) || is_io_task_start_call(expr), {
+                _collect_operand_holds_list(&io_call_operands(expr), out, seen, context);
+              });
               _collect_operand_holds_list(args, out, seen, context);
+              // A constructor's operands run in the order the call writes them.
+              match(context.base.get_expr_info(expr), .Some(ct_ei) => _collect_operand_holds_list(&constructor_operands_as_written(expr, &ct_ei), out, seen, context), .None => ());
               // The operands a call is generated from, in order (a method
               // call's receiver leads them).
               match(
                 context.base.get_expr_info(expr),
-                .Some(ei) => match(&ei.runtime_arg_exprs_in_order(), .Some(ra) => _collect_operand_holds_list(ra, out, seen, context), .None => ()),
+                .Some(ei) => match(
+                  &ei.runtime_arg_exprs_in_order(),
+                  .Some(ra) => {
+                    _collect_operand_holds_list(ra, out, seen, context);
+                    // A callee that is a value a call produces, or a function
+                    // variable, is the call's first operand
+                    // (`_callee_value_before_args`).
+                    if((_place_evaluation_runs_a_call(&fn_box.*, context) || _names_assignable_function(&fn_box.*, context)) && lookup_method_callee_type(ast_expr_id(expr)).is_none() && match(context.base.get_expr_info(&fn_box.*), .Some(cf_ei) => match(cf_ei.value(), .Some(Rc(.TypeVal(_))) => false, .Some(Rc(.FuncVal(_, _))) => !is_function_type(&cf_ei.ty()), _ => true), .None => false), {
+                      mut(with_callee) := ArrayList(AstExpr).new();
+                      with_callee.push(Rc.clone(fn_box.*));
+                      with_callee.extend(ra.clone());
+                      _collect_operand_holds_list(&with_callee, out, seen, context);
+                    });
+                  },
+                  .None => ()
+                ),
                 .None => ()
               );
               _collect_operand_holds_walk(&fn_box.*, out, seen, context);
@@ -1813,6 +1862,8 @@ _sm_capture_moved_out :: (fn(sm_code : &String, context : &mut FunctionGeneratio
   context.base.emitter.defer_move_zero(marker.clone(), &stmts);
   `${sm_code} ${marker}`
 });
+/// An entry of the capture list and the C of its initializer.
+_CaptureListEntry :: struct(init : CaptureFieldInit, code : String);
 /// Build the capture-struct initializer literal for an io.async block:
 /// effect-param fields are zero-initialized (populated at io.await/io.spawn);
 /// a capture list's entries are their evaluated initializers; an implicit
@@ -1847,6 +1898,7 @@ _build_async_capture_struct_literal :: (
   // instantiation's, and the retain lines below declared their temps with them
   // (issues/fixed/2026-10-14-a-capture-in-a-generic-io-async-body-is-retained-with-another-instantiations-type.md).
   fields := _capture_struct_fields(capture_type);
+  entry_codes := capture_list_entry_codes(field_inits, indent, context);
   mut(parts) := ArrayList(String).new();
   (mut(i) : usize) = usize(0);
   while(i < fields.len(), {
@@ -1857,7 +1909,7 @@ _build_async_capture_struct_literal :: (
         label_c := sanitize_for_c_identifier(label.clone(), false);
         // A unit field is erased from the capture struct, so it takes no
         // initializer (issues/fixed/a-unit-parameter-captured-by-an-io-async-body-emits-an-initializer-for-an-erased-field.md).
-        (mut(list_init) : Option(CaptureFieldInit)) = Option(CaptureFieldInit).None;
+        (mut(list_init) : Option(_CaptureListEntry)) = .None;
         match(
           field_inits,
           .Some(inits) => {
@@ -1866,7 +1918,7 @@ _build_async_capture_struct_literal :: (
               match(
                 inits.get(fi).cloned(),
                 .Some(cfi) => if(cfi.label == label, {
-                  list_init = Option(CaptureFieldInit).Some(cfi);
+                  list_init = .Some(_CaptureListEntry(init : cfi, code : entry_codes(fi).clone()));
                 }),
                 .None => ()
               );
@@ -1880,19 +1932,18 @@ _build_async_capture_struct_literal :: (
           parts.push(`.${label_c} = NULL`);
         }, match(
           list_init,
-          .Some(cfi) => {
-            init_code := _call_generate_expr(&cfi.init, indent.clone(), context);
-            if(cfi.is_borrow, {
+          .Some(entry) => {
+            if(entry.init.is_borrow, {
               // A borrow of an unsized place (`{ s : &s.* }` or `{ s }` of a
               // `&str` parameter) stores the fat pair the place was read
               // through, the field's own C type, never its C address.
-              fat := match(context.base.get_expr_info(&cfi.init), .Some(bi) => borrow_capture_stores_pair(&bi.ty(), &field.ty), .None => false);
-              parts.push(if(fat, `.${label_c} = ${unsized_place_fat_code(&init_code)}`, `.${label_c} = (&(${init_code}))`));
+              fat := match(context.base.get_expr_info(&entry.init.init), .Some(bi) => borrow_capture_stores_pair(&bi.ty(), &field.ty), .None => false);
+              parts.push(if(fat, `.${label_c} = ${unsized_place_fat_code(&entry.code)}`, `.${label_c} = (&(${entry.code}))`));
             }, {
               // A by-value entry, under its own name or a new one
               // (`{ m : k }`, which has no variable of the field's name to
               // read: issues/fixed/a-renamed-by-value-capture-of-an-awaiting-io-async-body-reads-an-undeclared-name.md).
-              parts.push(`.${label_c} = ${init_code.clone()}`);
+              parts.push(`.${label_c} = ${entry.code.clone()}`);
             });
           },
           .None => {
@@ -1996,7 +2047,8 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
     return(Option(FusedAwaitSite).None);
   });
   await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(await_expr), _ => return(Option(FusedAwaitSite).None));
-  future_arg := match(await_args.get(usize(0)).cloned(), .Some(f) => f, .None => return(Option(FusedAwaitSite).None));
+  // `io.await(unsafe(f(p, io)))`: the wrap is no part of the call it wraps.
+  future_arg := match(await_args.get(usize(0)).cloned(), .Some(f) => ast_expr_strip_unsafe(&f), .None => return(Option(FusedAwaitSite).None));
   cand := match(await_fusion_candidate(&future_arg), .Some(c) => c, .None => return(Option(FusedAwaitSite).None));
   if(cand.verdict.len() > usize(0), {
     return(Option(FusedAwaitSite).None);
@@ -2531,11 +2583,12 @@ _back_to_caller_scope :: (fn(scope : _CallerScope, context : &mut FunctionGenera
 );
 /// Lower `await_expr` as a fused site, or return `.None` to leave it to the
 /// ordinary suspension. Returns the C code of the await's value.
-emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
+emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
   site := match(fused_await_site(await_expr, true, context), .Some(s) => s, .None => return(Option(String).None));
   low_analysis := match(sm_lowering_analysis(context), .Some(a) => a, .None => return(Option(String).None));
-  await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(await_expr), _ => ArrayList(AstExpr).new());
-  io_arg := match(await_args.get(usize(1)).cloned(), .Some(ia) => ia, .None => return(Option(String).None));
+  if(io_code.len() == usize(0), {
+    return(Option(String).None);
+  });
   if(debug_knob(String.from("YO_DEBUG_FUSION")).is_some(), {
     tok := ast_expr_token(await_expr);
     // The callee's position, as the `fusable` line prints it: the block id is
@@ -2640,6 +2693,7 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
     },
     _ => ()
   );
+  trace_body_begin(&site.wrapper_body, &site.wrapper_fid, &String.from("-"));
   _emit_fused_statements_no_tail(&site.prologue, inner.clone(), context);
   match(
     &site.block.*.capture_type,
@@ -2657,6 +2711,8 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
   // emitter and its gates (a drop of a temp the fused site never declared,
   // such as the future it does not build, is skipped there).
   generate_deferred_drop_expressions(&site.wrapper_body, inner.clone(), context);
+  trace_scope_end(&site.wrapper_body, context);
+  trace_body_end();
   context.state_machine_variables = saved_smv;
   context.state_machine_field_aliases = saved_aliases.clone();
   context.variable_id_remapping = saved_remap.clone();
@@ -2667,7 +2723,6 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
   // The call's own drops (its argument temps), as after the call.
   generate_deferred_drop_expressions(&site.call, indent.clone(), context);
   // 3. The block's `io` is the await's `Io`, as `__yo_future_set_io` would copy it.
-  io_code := _call_generate_expr(&io_arg, indent.clone(), context);
   context.base.emitter.emit_string_line(`${indent}sm->${site.prefix}param_0 = ${io_code};`);
   // 4. The block, with the wrapper block's names over the site's fields, in a
   // C block of its own (two sites of one wrapper would declare the same
@@ -2702,18 +2757,22 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
     &mut context.fused_site_exit,
     Option(FusedSiteExit).Some(FusedSiteExit(label : exit_label.clone(), target : exit_target.clone(), output : Rc.clone(site.block.*.result_type), used : false))
   );
+  trace_body_begin(&site.block.*.body_expr, &site.block.*.async_block_id, &String.from("-"));
   tail := _emit_fused_statements(_fused_statements(&site.block.*.body_expr), inner.clone(), context);
   if((exit_target.len() > usize(0)) && (tail.len() > usize(0)), {
     context.base.emitter.emit_string_line(`${inner}${exit_target} = ${tail};`);
   });
   generate_deferred_drop_expressions(&site.block.*.body_expr, inner.clone(), context);
+  trace_scope_end(&site.block.*.body_expr, context);
   exit_used := match(replace(&mut context.fused_site_exit, saved_exit), .Some(fx) => fx.used, .None => false);
   if(exit_used, {
     context.base.emitter.emit_string_line(`${exit_label}: ;`);
   });
   // The site's value: the tail's, or a `return`'s.
   out := if((exit_target.len() > usize(0)) && ((tail.len() > usize(0)) || exit_used), exit_target, String.from(""));
+  if(_fused_capture_has_releases(&site), trace_direct_drop("captures", &site.block.*.body_expr, &`sm->${site.prefix}capture`));
   _emit_fused_site_end_releases(&site, &inner, context);
+  trace_body_end();
   context.base.emitter.emit_string_line(`${indent}}`);
   context.declared_temp_vars = saved_temps2;
   context.emitted_deferred_drop_ids = saved_drop_ids2;

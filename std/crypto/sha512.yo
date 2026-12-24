@@ -122,7 +122,7 @@ _sha512_block :: (fn(block : *u8, h : *u64) -> unit)({
     (mut(word) : u64) = u64(0);
     (mut(bi) : usize) = usize(0);
     while(bi < usize(8), bi = (bi + usize(1)), {
-      word = ((word << u64(8)) | u64((block.add((t * usize(8)) + bi)).*));
+      word = ((word << u64(8)) | u64(unsafe((block.add((t * usize(8)) + bi)).*)));
     });
     w(t) = word;
   });
@@ -132,14 +132,14 @@ _sha512_block :: (fn(block : *u8, h : *u64) -> unit)({
     // The schedule's adds wrap BY DESIGN (wrapping_add, safe mode D1).
     w(t) = w(t - usize(16)).wrapping_add(s0).wrapping_add(w(t - usize(7)).wrapping_add(s1));
   });
-  mut(a) := (h.add(usize(0))).*;
-  mut(b) := (h.add(usize(1))).*;
-  mut(c) := (h.add(usize(2))).*;
-  mut(d) := (h.add(usize(3))).*;
-  mut(e) := (h.add(usize(4))).*;
-  mut(f) := (h.add(usize(5))).*;
-  mut(g) := (h.add(usize(6))).*;
-  mut(hh) := (h.add(usize(7))).*;
+  mut(a) := unsafe((h.add(usize(0))).*);
+  mut(b) := unsafe((h.add(usize(1))).*);
+  mut(c) := unsafe((h.add(usize(2))).*);
+  mut(d) := unsafe((h.add(usize(3))).*);
+  mut(e) := unsafe((h.add(usize(4))).*);
+  mut(f) := unsafe((h.add(usize(5))).*);
+  mut(g) := unsafe((h.add(usize(6))).*);
+  mut(hh) := unsafe((h.add(usize(7))).*);
   (mut(i) : usize) = usize(0);
   while(i < usize(80), i = (i + usize(1)), {
     ep1 := (_rotr64(e, u64(14)) ^ _rotr64(e, u64(18)) ^ _rotr64(e, u64(41)));
@@ -157,14 +157,14 @@ _sha512_block :: (fn(block : *u8, h : *u64) -> unit)({
     b = a;
     a = temp1.wrapping_add(temp2);
   });
-  (h.add(usize(0))).* = (h.add(usize(0))).*.wrapping_add(a);
-  (h.add(usize(1))).* = (h.add(usize(1))).*.wrapping_add(b);
-  (h.add(usize(2))).* = (h.add(usize(2))).*.wrapping_add(c);
-  (h.add(usize(3))).* = (h.add(usize(3))).*.wrapping_add(d);
-  (h.add(usize(4))).* = (h.add(usize(4))).*.wrapping_add(e);
-  (h.add(usize(5))).* = (h.add(usize(5))).*.wrapping_add(f);
-  (h.add(usize(6))).* = (h.add(usize(6))).*.wrapping_add(g);
-  (h.add(usize(7))).* = (h.add(usize(7))).*.wrapping_add(hh);
+  unsafe((h.add(usize(0))).* = (h.add(usize(0))).*.wrapping_add(a));
+  unsafe((h.add(usize(1))).* = (h.add(usize(1))).*.wrapping_add(b));
+  unsafe((h.add(usize(2))).* = (h.add(usize(2))).*.wrapping_add(c));
+  unsafe((h.add(usize(3))).* = (h.add(usize(3))).*.wrapping_add(d));
+  unsafe((h.add(usize(4))).* = (h.add(usize(4))).*.wrapping_add(e));
+  unsafe((h.add(usize(5))).* = (h.add(usize(5))).*.wrapping_add(f));
+  unsafe((h.add(usize(6))).* = (h.add(usize(6))).*.wrapping_add(g));
+  unsafe((h.add(usize(7))).* = (h.add(usize(7))).*.wrapping_add(hh));
 });
 /// SHA-512 streaming state (the Sha256 skeleton at 64-bit width).
 Sha512 :: struct(
@@ -204,9 +204,9 @@ impl(
       self._total = (self._total + u64(1));
       cond(
         (self._buflen == usize(128)) => {
-          buf_ptr := addr_of(self._buf(usize(0)));
-          h_ptr := addr_of(self._h(usize(0)));
-          _sha512_block(buf_ptr, h_ptr);
+          buf_ptr := unsafe(addr_of(self._buf(usize(0))));
+          h_ptr := unsafe(addr_of(self._h(usize(0))));
+          unsafe(_sha512_block(buf_ptr, h_ptr));
           self._buflen = usize(0);
         },
         true => ()
@@ -230,9 +230,9 @@ impl(
         while(h._buflen < usize(128), h._buflen = (h._buflen + usize(1)), {
           h._buf(h._buflen) = u8(0);
         });
-        buf_ptr := addr_of(h._buf(usize(0)));
-        h_ptr := addr_of(h._h(usize(0)));
-        _sha512_block(buf_ptr, h_ptr);
+        buf_ptr := unsafe(addr_of(h._buf(usize(0))));
+        h_ptr := unsafe(addr_of(h._h(usize(0))));
+        unsafe(_sha512_block(buf_ptr, h_ptr));
         h._buflen = usize(0);
       },
       true => ()
@@ -247,9 +247,9 @@ impl(
       h._buf(usize(112) + wi) = u8(bit_len_high >> shift);
       h._buf(usize(120) + wi) = u8(bit_len_low >> shift);
     });
-    buf_ptr := addr_of(h._buf(usize(0)));
-    h_ptr := addr_of(h._h(usize(0)));
-    _sha512_block(buf_ptr, h_ptr);
+    buf_ptr := unsafe(addr_of(h._buf(usize(0))));
+    h_ptr := unsafe(addr_of(h._h(usize(0))));
+    unsafe(_sha512_block(buf_ptr, h_ptr));
     mut(digest) := Array(u8, usize(64)).fill(u8(0));
     mut(j) := usize(0);
     while(j < usize(8), j = (j + usize(1)), {

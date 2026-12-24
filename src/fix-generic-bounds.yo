@@ -11,9 +11,9 @@
 //!
 //! | Site | Edit |
 //! | --- | --- |
-//! | a use a known bound provides | `T <: B` added to the signature's `where(...)`, or a `where(T <: B)` clause |
-//! | `T(<integer literal>)` | `T.from_int_literal(<literal>)` and `T <: FromIntLiteral` |
-//! | a checked `T` passed to a callee's `duck(U)` | `T` added to the signature's `duck(...)`, or a `duck(T)` clause |
+//! | a use a known bound provides | a `where(T <: B)` clause, after the signature's last one |
+//! | `T(<integer literal>)` | `T.from_int_literal(<literal>)` and `where(T <: FromIntLiteral)` |
+//! | a checked `T` passed to a callee's `duck(U)` | a `duck(T)` clause |
 //!
 //! A site no bound provides (a field, a numeric conversion, a member no trait
 //! or several traits declare) is reported with its position and left as it is;
@@ -26,8 +26,9 @@
 { println } :: import("std/fmt");
 { AnyError } :: import("std/error");
 { Path } :: import("std/path");
-{ read, write_string } :: import("std/fs/file");
-{ TokenKind } :: import("./token.yo");
+{ read } :: import("std/fs/file");
+{ rewrite_file } :: import("./rewrite-file.yo");
+{ Token, TokenKind } :: import("./token.yo");
 { source_text, tokenize } :: import("./lexer.yo");
 { GenericBoundFix, set_generic_bounds_fix, take_generic_bound_fixes } :: import("./evaluator/utils.yo");
 { mm_load_file, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path, prefer_entry_std_root, _take_load_error } :: import("./module-manager.yo");
@@ -41,8 +42,8 @@ derive(_GbTok, Clone);
 /// Insert `text` at byte `at` of the source.
 _GbEdit :: struct(at : usize, text : String);
 derive(_GbEdit, Clone);
-/// The clauses one signature gains: bounds for its `where(...)` (pairs of a
-/// binder and a bound, `w_binders(i) <: w_bounds(i)`) and binder names for its
+/// The clauses one signature gains: bounds for `where(...)` (pairs of a
+/// binder and a bound, `w_binders(i) <: w_bounds(i)`) and binder names for
 /// `duck(...)`, in the order the sites named them.
 _GbSig :: struct(open : usize, w_binders : ArrayList(String), w_bounds : ArrayList(String), duck_names : ArrayList(String));
 derive(_GbSig, Clone);
@@ -53,8 +54,18 @@ _gb_is_opener :: (fn(k : TokenKind) -> bool)((k == TokenKind.LParen) || (k == To
 _gb_is_closer :: (fn(k : TokenKind) -> bool)((k == TokenKind.RParen) || (k == TokenKind.RBracket) || (k == TokenKind.RCurlyBracket));
 /// The code tokens of `src` with their brackets matched; `.None` when the
 /// file does not lex or its brackets do not pair.
-_gb_lex :: (fn(src : &String, path : &String) -> Option(ArrayList(_GbTok)))({
-  all := match(tokenize(src, path), .Ok(v) => v, .Err(_e) => return(Option(ArrayList(_GbTok)).None));
+_gb_lex :: (fn(src : &String, path : &String) -> Option(ArrayList(_GbTok)))(
+  match(tokenize(src, path), .Ok(all) => gb_tokens(&all), .Err(_e) => Option(ArrayList(_GbTok)).None)
+);
+/// The code tokens of `all` with their brackets matched; `.None` when its
+/// brackets do not pair.
+gb_tokens :: (
+  fn(
+    all : &ArrayList(Token),
+    // Only code tokens are kept.
+    ensures(match(&r, .Some(ts) => (ts.len() <= all.len()), .None => true))
+  ) -> (r : Option(ArrayList(_GbTok)))
+)({
   out := ArrayList(_GbTok).new();
   (i : usize) = usize(0);
   while(i < all.len(), i = (i + usize(1)), {
@@ -165,18 +176,19 @@ _gb_signature_by_name :: (fn(toks : &ArrayList(_GbTok), name : &String, at : usi
   });
   best
 });
-/// The clause argument of the signature opened at `open` whose head is
+/// The last clause argument of the signature opened at `open` whose head is
 /// `name` (`where`, `duck`): the index of its `(`, or `_GB_NONE`.
-_gb_clause :: (fn(toks : &ArrayList(_GbTok), open : usize, name : &(str, static)) -> usize)({
+_gb_last_clause :: (fn(toks : &ArrayList(_GbTok), open : usize, name : &(str, static), ensures((r == _GB_NONE) || ((r > open) && (toks(r).kind == TokenKind.LParen)))) -> (r : usize))({
   close := toks(open).close;
+  (last : usize) = _GB_NONE;
   (i : usize) = (open + usize(1));
   while(i < close, {
     if((toks(i).kind == TokenKind.Identifier) && (toks(i).text == String.from(name)) && ((i + usize(1)) < close) && (toks(i + usize(1)).kind == TokenKind.LParen), {
-      return(i + usize(1));
+      last = (i + usize(1));
     });
     i = (_gb_arg_end(toks, i) + usize(1));
   });
-  _GB_NONE
+  last
 });
 /// Where a new `where(...)`/`duck(...)` clause goes in the signature opened
 /// at `open`, and whether it is written before an argument (`text, `) or after
@@ -212,9 +224,9 @@ _gb_clause_slot :: (fn(toks : &ArrayList(_GbTok), open : usize, out_before : &mu
   out_before.* = false;
   toks(close).start
 });
-/// The `where(...)` entries of `sig`, one per binder: `T <: B`, or
-/// `T <: (B1, B2)` for several bounds.
-_gb_where_entries :: (fn(sig : &_GbSig) -> ArrayList(String))({
+/// The `where(...)` clauses `sig` gains, one per binder: `where(T <: B)`, or
+/// `where(T <: (B1, B2))` for several bounds.
+_gb_where_clauses :: (fn(sig : &_GbSig, ensures(r.len() <= sig.w_binders.len())) -> (r : ArrayList(String)))({
   out := ArrayList(String).new();
   done := ArrayList(String).new();
   (i : usize) = usize(0);
@@ -230,8 +242,8 @@ _gb_where_entries :: (fn(sig : &_GbSig) -> ArrayList(String))({
       });
       out.push(
         cond(
-          (bs.len() == usize(1)) => `${b} <: ${bs.join(", ")}`,
-          true => `${b} <: (${bs.join(", ")})`
+          (bs.len() == usize(1)) => `where(${b} <: ${bs.join(", ")})`,
+          true => `where(${b} <: (${bs.join(", ")}))`
         )
       );
       done.push(b);
@@ -239,30 +251,36 @@ _gb_where_entries :: (fn(sig : &_GbSig) -> ArrayList(String))({
   });
   out
 });
-/// The edits that give the signature `sig` its new clause entries.
+/// The `duck(...)` clauses `sig` gains, one per binder.
+_gb_duck_clauses :: (fn(sig : &_GbSig, ensures(r.len() == sig.duck_names.len())) -> (r : ArrayList(String)))({
+  out := ArrayList(String).new();
+  for(&sig.duck_names, d => out.push(`duck(${d.*})`));
+  out
+});
+/// Add `clauses`, all of one head, to the signature: right after the clause of
+/// that head whose `(` is the token `last`, or to `new_clauses` when `last` is
+/// `_GB_NONE`.
+_gb_place_clauses :: (
+  fn(
+    toks : &ArrayList(_GbTok),
+    last : usize,
+    clauses : &ArrayList(String),
+    new_clauses : &mut ArrayList(String),
+    edits : &mut ArrayList(_GbEdit),
+    ensures((edits.len() - old(edits.len())) <= usize(1))
+  ) -> unit
+)(
+  cond(
+    clauses.is_empty() => (),
+    (last == _GB_NONE) => for(clauses, c => new_clauses.push(c.clone())),
+    true => edits.push(_GbEdit(at : (toks(toks(last).close).start + usize(1)), text : `, ${clauses.join(", ")}`))
+  )
+);
+/// The edits that give the signature `sig` its new clauses.
 _gb_signature_edits :: (fn(toks : &ArrayList(_GbTok), sig : &_GbSig, edits : &mut ArrayList(_GbEdit)) -> unit)({
   new_clauses := ArrayList(String).new();
-  where_entries := _gb_where_entries(sig);
-  if(where_entries.len() > usize(0), {
-    w_open := _gb_clause(toks, sig.open, "where");
-    if(w_open == _GB_NONE, {
-      new_clauses.push(`where(${where_entries.join(", ")})`);
-    }, {
-      w_close := toks(w_open).close;
-      lead := if(toks(w_close - usize(1)).kind == TokenKind.Comma, String.new(), String.from(", "));
-      edits.push(_GbEdit(at : toks(w_close).start, text : `${lead}${where_entries.join(", ")}`));
-    });
-  });
-  if(sig.duck_names.len() > usize(0), {
-    d_open := _gb_clause(toks, sig.open, "duck");
-    if(d_open == _GB_NONE, {
-      new_clauses.push(`duck(${sig.duck_names.join(", ")})`);
-    }, {
-      d_close := toks(d_open).close;
-      lead := if(toks(d_close - usize(1)).kind == TokenKind.Comma, String.new(), String.from(", "));
-      edits.push(_GbEdit(at : toks(d_close).start, text : `${lead}${sig.duck_names.join(", ")}`));
-    });
-  });
+  _gb_place_clauses(toks, _gb_last_clause(toks, sig.open, "where"), &_gb_where_clauses(sig), &mut new_clauses, edits);
+  _gb_place_clauses(toks, _gb_last_clause(toks, sig.open, "duck"), &_gb_duck_clauses(sig), &mut new_clauses, edits);
   if(new_clauses.len() > usize(0), {
     (before : bool) = false;
     at := _gb_clause_slot(toks, sig.open, &mut before);
@@ -346,7 +364,7 @@ run_fix_generic_bounds :: (fn(files : &ArrayList(String), dry_run : bool, io : I
     site_text := `${site_shown}:${(f.site_row + u32(1)).to_string()}:${(f.site_col + u32(1)).to_string()}`;
     if(by_file.get(&site_file).cloned().is_some(), {
       if((f.bound.is_empty() && !f.duck) || f.decl_path.is_empty(), {
-        reports.push(`fix: generic-bounds: ${site_text}: ${_gb_first_line(&f.message)}; no bound is known to provide it: write one, or list \`${f.binder}\` in \`duck(...)\`, by hand`);
+        reports.push(`fix: generic-bounds: ${site_text}: ${_gb_first_line(&f.message)}; no bound is known to provide it: write one, or \`duck(${f.binder})\`, by hand`);
       }, {
         decl_file := _gb_canon(&f.decl_path, &std_path);
         match(
@@ -440,18 +458,18 @@ run_fix_generic_bounds :: (fn(files : &ArrayList(String), dry_run : bool, io : I
         while(pk < sigs.len(), pk = (pk + usize(1)), {
           s := sigs(pk).clone();
           what := ArrayList(String).new();
-          s_where := _gb_where_entries(&s);
+          s_where := _gb_where_clauses(&s);
           if(s_where.len() > usize(0), {
-            what.push(`where(${s_where.join(", ")})`);
+            what.push(s_where.join(", "));
           });
           if(s.duck_names.len() > usize(0), {
-            what.push(`duck(${s.duck_names.join(", ")})`);
+            what.push(_gb_duck_clauses(&s).join(", "));
           });
           head := toks(s.open - usize(1)).clone();
           println(`fix: generic-bounds: ${files(wi)}:${(head.row + u32(1)).to_string()}:${(head.col + u32(1)).to_string()}: ${head.text}(...) gains ${what.join(" and ")}`);
         });
         if(!dry_run, {
-          try(io.await(write_string(Path.new(abs.as_str()), out.as_str(), io)));
+          try(io.await(rewrite_file(abs.as_str(), out.as_str(), io)));
         });
       });
     });
@@ -467,4 +485,4 @@ run_fix_generic_bounds :: (fn(files : &ArrayList(String), dry_run : bool, io : I
   });
   .Ok(rewritten)
 });
-export(run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, _gb_arg_end, _gb_canon);
+export(run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer);

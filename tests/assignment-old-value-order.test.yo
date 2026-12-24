@@ -1,0 +1,333 @@
+pragma(Pragma.AllowUnsafe);
+//! The old value an assignment drops is the one its store replaces, whatever
+//! the right side did to the same place first
+//! (issues/fixed/2026-12-23-an-assignment-whose-right-side-assigns-the-same-place-frees-the-old-value-twice.md).
+//! `_Counted` logs its number when it is dropped, so the log is the order of
+//! the drops, and a value that is dropped twice or never shows there.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ yield_now } :: import("std/async/waker");
+{ abs } :: import("std/libc/stdlib");
+(mut(g_log) : i64) = i64(0);
+_Counted :: struct(n : i64);
+impl(
+  _Counted,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_log = ((g_log * i64(10)) + self.n);
+    })
+  )
+);
+_mk :: (fn(n : i64) -> _Counted)(_Counted(n : n));
+_take_log :: (fn() -> i64)({
+  l := g_log;
+  g_log = i64(0);
+  l
+});
+_replace_through :: (fn(s : &mut _Counted) -> _Counted)({
+  s.* = _mk(i64(2));
+  _mk(i64(3))
+});
+_consume :: (fn(_s : _Counted) -> _Counted)(_mk(i64(3)));
+impl(
+  _Counted,
+  next : (fn(self : &mut Self) -> Self)({
+    self.* = _mk(i64(2));
+    _mk(i64(3))
+  })
+);
+_Held :: struct(d : _Counted, k : i32);
+_case_0 :: (fn(yes : bool) -> unit)({
+  mut(s) := _mk(i64(1));
+  s = {
+    s = _mk(i64(2));
+    _mk(i64(3))
+  };
+});
+test("the old value of an assignment: a block that assigns the same local", {
+  _ := _take_log();
+  _case_0(true);
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+_case_1 :: (fn(yes : bool) -> unit)({
+  mut(s) := _mk(i64(1));
+  s = _replace_through(&mut s);
+});
+test("the old value of an assignment: a call that replaces it through `&mut`", {
+  _ := _take_log();
+  _case_1(true);
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+_case_2 :: (fn(yes : bool) -> unit)({
+  mut(s) := _mk(i64(1));
+  s = s.next();
+});
+test("the old value of an assignment: a `&mut self` method on it", {
+  _ := _take_log();
+  _case_2(true);
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+_case_3 :: (fn(yes : bool) -> unit)({
+  mut(s) := _mk(i64(1));
+  s = {
+    (mut(k) : Impl(FnMut() -> _Counted)) = ({ s : &mut s }() => {
+      s.* = _mk(i64(2));
+      _mk(i64(3))
+    });
+    k()
+  };
+});
+test("the old value of an assignment: a closure that borrows it", {
+  _ := _take_log();
+  _case_3(true);
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+_case_4 :: (fn(yes : bool) -> unit)({
+  mut(s) := _mk(i64(1));
+  s = _consume(s);
+});
+test("the old value of an assignment: a call that takes it by value", {
+  _ := _take_log();
+  _case_4(true);
+  log := _take_log();
+  assert(log == i64(13), "each value is dropped once, in order");
+});
+_case_5 :: (fn(yes : bool) -> unit)({
+  mut(s) := _mk(i64(1));
+  s = if(yes, _consume(s), _mk(i64(4)));
+});
+test("the old value of an assignment: an arm that takes it by value", {
+  _ := _take_log();
+  _case_5(true);
+  log := _take_log();
+  assert(log == i64(13), "each value is dropped once, in order");
+});
+_case_6 :: (fn(yes : bool) -> unit)({
+  mut(s) := _mk(i64(1));
+  s = if(!yes, _consume(s), _mk(i64(4)));
+});
+test("the old value of an assignment: an arm that does not", {
+  _ := _take_log();
+  _case_6(true);
+  log := _take_log();
+  assert(log == i64(14), "each value is dropped once, in order");
+});
+_case_7 :: (fn(yes : bool) -> unit)({
+  mut(s) := _mk(i64(1));
+  s = if(yes, {
+    s = _mk(i64(2));
+    _mk(i64(3))
+  }, _mk(i64(4)));
+});
+test("the old value of an assignment: an arm of `if` that assigns it", {
+  _ := _take_log();
+  _case_7(true);
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+_case_8 :: (fn(yes : bool) -> unit)({
+  mut(s) := _mk(i64(1));
+  s = match(
+    yes,
+    true => {
+      s = _mk(i64(2));
+      _mk(i64(3))
+    },
+    false => _mk(i64(4))
+  );
+});
+test("the old value of an assignment: an arm of `match` that assigns it", {
+  _ := _take_log();
+  _case_8(true);
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+_case_9 :: (fn(yes : bool) -> unit)({
+  mut(h) := _Held(d : _mk(i64(1)), k : i32(0));
+  h.d = {
+    h.d = _mk(i64(2));
+    _mk(i64(3))
+  };
+});
+test("the old value of an assignment: a field", {
+  _ := _take_log();
+  _case_9(true);
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+_case_10 :: (fn(yes : bool) -> unit)({
+  mut(s) := _mk(i64(1));
+  {
+    r := &mut s;
+    r.* = {
+      r.* = _mk(i64(2));
+      _mk(i64(3))
+    };
+  };
+});
+test("the old value of an assignment: a place behind a reference", {
+  _ := _take_log();
+  _case_10(true);
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+_case_11 :: (fn(yes : bool) -> unit)({
+  mut(b) := Box.new(_mk(i64(1)));
+  b.* = {
+    b = Box.new(_mk(i64(2)));
+    _mk(i64(3))
+  };
+});
+test("the old value of an assignment: a `Box` whose handle the right side replaces", {
+  _ := _take_log();
+  _case_11(true);
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+_case_12 :: (fn(yes : bool) -> unit)({
+  mut(xs) := ArrayList(_Counted).new();
+  xs.push(_mk(i64(1)));
+  xs(usize(0)) = {
+    xs(usize(0)) = _mk(i64(2));
+    _mk(i64(3))
+  };
+});
+test("the old value of an assignment: a list element", {
+  _ := _take_log();
+  _case_12(true);
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+_case_13 :: (fn(yes : bool) -> unit)({
+  mut(s) := _mk(i64(1));
+  s = {
+    if(yes, {
+      s = _mk(i64(2));
+      return(());
+    });
+    _mk(i64(3))
+  };
+});
+test("the old value of an assignment: a `return` after the inner assignment", {
+  _ := _take_log();
+  _case_13(true);
+  log := _take_log();
+  assert(log == i64(12), "each value is dropped once, in order");
+});
+_case_14 :: (fn(yes : bool) -> unit)({
+  mut(s) := _mk(i64(1));
+  mut(i) := i32(0);
+  while(i < i32(2), {
+    i = (i + i32(1));
+    s = {
+      s = _mk(i64(2));
+      if(i == i32(2), {
+        break;
+      });
+      _mk(i64(3))
+    };
+  });
+});
+test("the old value of an assignment: a `break` after the inner assignment", {
+  _ := _take_log();
+  _case_14(true);
+  log := _take_log();
+  assert(log == i64(1232), "each value is dropped once, in order");
+});
+test("the old value of an assignment is what the assignment is", {
+  _ := _take_log();
+  {
+    mut(s) := _mk(i64(1));
+    p := (
+      s = {
+        s = _mk(i64(2));
+        _mk(i64(3))
+      }
+    );
+    assert(p.n == i64(2), "the value the store replaced");
+  };
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+test("the old value of an assignment in a task, across an await", {
+  _ := _take_log();
+  t := io.async((io : Io) => {
+    mut(s) := _mk(i64(1));
+    io.await(yield_now(io));
+    s = {
+      s = _mk(i64(2));
+      io.await(yield_now(io));
+      _mk(i64(3))
+    };
+    io.await(yield_now(io));
+    s.n
+  });
+  n := io.await(t);
+  assert(n == i64(3), "the last value");
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+_counting :: (fn() -> Impl(Iterator(Item := i64)))(
+  gen(() => {
+    mut(s) := _mk(i64(1));
+    yield(s.n);
+    s = {
+      s = _mk(i64(2));
+      yield(s.n);
+      _mk(i64(3))
+    };
+    yield(s.n);
+  })
+);
+test("the old value of an assignment in a generator, across a yield", {
+  _ := _take_log();
+  mut(sum) := i64(0);
+  for(_counting(), n => {
+    sum = (sum + n);
+  });
+  assert(sum == i64(6), "1 + 2 + 3");
+  log := _take_log();
+  assert(log == i64(123), "each value is dropped once, in order");
+});
+_Counter :: struct(n : i64);
+impl(
+  _Counter,
+  bump : (fn(self : &mut Self) -> &mut i64)({
+    self.n = i64(7);
+    &mut self.n
+  })
+);
+test("the old value of an assignment whose right side reads through a projection that writes it", {
+  mut(c) := _Counter(n : i64(1));
+  p := (c.n = c.bump().*);
+  assert(p == i64(7), "the value the store replaced");
+  assert(c.n == i64(7), "the new value");
+});
+_set_int :: (fn(s : &mut int) -> int)({
+  s.* = int(2);
+  int(-3)
+});
+test("the old value of an assignment whose right side is an extern call", {
+  mut(v) := int(1);
+  p := (v = unsafe(abs(_set_int(&mut v))));
+  assert(i32(p) == i32(2), "the value the store replaced");
+  assert(i32(v) == i32(3), "the new value");
+});
+_Seen :: struct(log : i32, n : i32);
+_seen_slot :: (fn(s : &mut _Seen, digit : i32) -> &mut i32)({
+  s.log = ((s.log * i32(10)) + digit);
+  &mut s.n
+});
+test("a call in the right side runs before a call in the target, also one that returns the reference it reads", {
+  mut(s) := _Seen(log : i32(0), n : i32(3));
+  _seen_slot(&mut s, i32(2)).* = (_seen_slot(&mut s, i32(1)).* + i32(1));
+  assert(s.log == i32(12), "an operand of the right side");
+  assert(s.n == i32(4), "the value stored");
+  s.log = i32(0);
+  _seen_slot(&mut s, i32(2)).* = _seen_slot(&mut s, i32(1)).*;
+  assert(s.log == i32(12), "the whole right side");
+});

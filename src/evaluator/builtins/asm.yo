@@ -11,10 +11,13 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, TypeValueNode, shared_list, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
 { is_integer_type, is_float_type, is_pointer_type, is_bool_type, is_comptime_string_type } :: import("../../types/guards.yo");
+{ is_function_type } :: import("../../types/guards.yo");
+{ record_global_asm } :: import("../../expr-info.yo");
+{ Arch, TargetInfo, get_current_target, is_target_wasm } :: import("../../target.yo");
 { EvalContext } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { decode_str_lit_escapes } :: import("../values/string.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error } :: import("../memory-safety.yo");
 { format_error_message } :: import("../../error.yo");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
@@ -67,6 +70,30 @@ _asm_option_flags :: (fn() -> ArrayList(String))({
   l.push(String.from("noreturn"));
   l
 });
+// ---------------------------------------------------------------------------
+// Registers that a place can name
+// ---------------------------------------------------------------------------
+/// The GNU C constraint letter of the register `name` on `arch`, `.None` for a
+/// register that no constraint letter names. Every name of one register has one
+/// letter: `rax`, `eax`, `ax` and `al` are `a`.
+asm_register_constraint :: (
+  fn(name : &String, arch : Arch, ensures(match(&r, .Some(c) => (c.len() == usize(1)), .None => true))) -> (r : Option(String))
+)(
+  cond(
+    ((arch != Arch.X86_64) && (arch != Arch.X86)) => .None,
+    ((name.* == "rax") || (name.* == "eax") || (name.* == "ax") || (name.* == "al")) => .Some(String.from("a")),
+    ((name.* == "rbx") || (name.* == "ebx") || (name.* == "bx") || (name.* == "bl")) => .Some(String.from("b")),
+    ((name.* == "rcx") || (name.* == "ecx") || (name.* == "cx") || (name.* == "cl")) => .Some(String.from("c")),
+    ((name.* == "rdx") || (name.* == "edx") || (name.* == "dx") || (name.* == "dl")) => .Some(String.from("d")),
+    ((name.* == "rsi") || (name.* == "esi") || (name.* == "si")) => .Some(String.from("S")),
+    ((name.* == "rdi") || (name.* == "edi") || (name.* == "di")) => .Some(String.from("D")),
+    true => .None
+  )
+);
+/// `raw("...")`: a constraint handed to the C compiler as written.
+_is_raw_constraint :: (fn(e : &AstExpr, ensures(!r || ast_expr_is_fn_call(e))) -> (r : bool))(
+  ast_expr_is_fn_call_of(e, "raw", Option(usize).Some(usize(1)))
+);
 // ---------------------------------------------------------------------------
 // AsmOperand
 // ---------------------------------------------------------------------------
@@ -146,6 +173,28 @@ _eval_comptime_str :: (
     .None => .Ok(Option(String).None)
   )
 });
+/// The register `name` as a place: an error unless the target has a constraint
+/// for it. Any other string would reach the C compiler as a constraint, where
+/// `"xmm0"` reads as "any SSE register, or memory, or operand 0's place".
+/// A wasm target has no `asm` at all, so nothing is refused there.
+_check_register_place :: (
+  fn(name : &String, at : &AstExpr, ensures(r.is_err() || (name.len() > usize(0)))) -> (r : Result(unit, AnyError))
+)({
+  target := get_current_target();
+  cond(
+    ((name.len() > usize(0)) && (is_target_wasm(&target) || asm_register_constraint(name, target.arch).is_some())) => .Ok(()),
+    true => .Err(
+      dyn(
+        Box.new(
+          format_error_message(
+            ast_expr_token(at),
+            `"${name}" is not a register that an asm place can name on this target. The names are rax, rbx, rcx, rdx, rsi, rdi and their narrower forms, on x86 only. Use a register class (reg, xmm_reg, mem, ...) and move the value in the template, or raw("...") for a constraint of the C compiler.`
+          )
+        )
+      )
+    )
+  )
+});
 /// Evaluate a constraint argument (register class atom, explicit register
 /// string, or raw("constraint")).
 _evaluate_constraint :: (
@@ -154,14 +203,9 @@ _evaluate_constraint :: (
   if(_is_register_class_atom(constraint_expr), {
     return(.Ok(_atom_value(constraint_expr)));
   });
-  match(
-    try(_eval_comptime_str(constraint_expr, env, ctx)),
-    .Some(s) => {
-      return(.Ok(s));
-    },
-    .None => ()
-  );
-  if(ast_expr_is_fn_call_of(constraint_expr, "raw", Option(usize).Some(usize(1))), {
+  // `raw` is a name of this position only, so the call is read before the
+  // argument is evaluated as an expression.
+  if(_is_raw_constraint(constraint_expr), {
     raw_arg := match(_fn_call_args_of(constraint_expr).get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
     match(
       try(_eval_comptime_str(&raw_arg, env, ctx)),
@@ -169,6 +213,15 @@ _evaluate_constraint :: (
         rr := String.from("raw:");
         rr.push_str(rs.as_str());
         return(.Ok(rr));
+      },
+      .None => ()
+    );
+  }, {
+    match(
+      try(_eval_comptime_str(constraint_expr, env, ctx)),
+      .Some(s) => {
+        try(_check_register_place(&s, constraint_expr));
+        return(.Ok(s));
       },
       .None => ()
     );
@@ -222,6 +275,36 @@ _parse_special_operand :: (
   });
   value_expr := match(args.get(value_idx).cloned(), .Some(a) => a, .None => make_err_expr());
   evaluated := try(evaluate_expression_raw(&value_expr, env, ctx));
+  // A `const_val` is written into the template as digits and a `sym` as a
+  // symbol's name, so each is known when the program is compiled.
+  is_const := (kind.* == "const_val");
+  known := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+    .Some(info) => cond(
+      is_const => match(
+        info.value(),
+        .Some(Rc(.IntLit(_))) => true,
+        .Some(Rc(.UnknownVal(uty, _))) => is_integer_type(&uty),
+        _ => false
+      ),
+      true => (is_function_type(&info.ty()) && info.value().is_some())
+    ),
+    .None => false
+  );
+  if(!known, {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&value_expr),
+              if(is_const, String.from("asm const_val() takes a compile-time integer."), String.from("asm sym() takes a function that is known at compile time."))
+            )
+          )
+        )
+      )
+    );
+  });
   .Ok(
     AsmOperand(
       kind : kind.clone(),
@@ -263,7 +346,7 @@ _parse_operand :: (
   // Detect if first arg is a name (comptime_str that is NOT a register class).
   if(args.len() >= usize(2), {
     first := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
-    if(_is_register_class_atom(&first) || _is_discard_atom(&first), {
+    if(_is_register_class_atom(&first) || _is_discard_atom(&first) || _is_raw_constraint(&first), {
       constraint_idx = usize(0);
     }, {
       match(
@@ -291,6 +374,7 @@ _parse_operand :: (
     match(
       &name,
       .Some(nm) => {
+        try(_check_register_place(nm, operand_expr));
         constraint = Option(String).Some(nm.clone());
       },
       .None => ()
@@ -564,6 +648,44 @@ _parse_asm_options :: (
   });
   .Ok(noreturn)
 });
+/// Two operands cannot hold one register at the same time. An input holds its
+/// register until the block's last read, a `lateout` from there on, and every
+/// other output all along, so only an `in` and a `lateout` share one. GCC
+/// rejects the other pairs; Clang accepts them and gives one of the two values
+/// to both.
+_check_register_conflicts :: (
+  fn(operands : &ArrayList(AsmOperand), tok : &Token, ensures(r.is_ok() || (operands.len() >= usize(2)))) -> (r : Result(unit, AnyError))
+)({
+  arch := get_current_target().arch;
+  for(operands.indices(), i => {
+    later := operands.index(i);
+    register := later.constraint.clone().unwrap_or(String.new());
+    letter := asm_register_constraint(&register, arch).unwrap_or(String.new());
+    if(letter.len() > usize(0), {
+      for(usize(0) .. i, j => {
+        earlier := operands.index(j);
+        other := asm_register_constraint(earlier.constraint.clone().unwrap_or(String.new()), arch).unwrap_or(String.new());
+        early := ((later.kind != "lateout") && (earlier.kind != "lateout"));
+        late := (!_is_input_kind(&later.kind) && !_is_input_kind(&earlier.kind));
+        if((letter == other) && (early || late), {
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    tok,
+                    `Two asm operands hold the register "${register}" at the same time. Only an \`in\` and a \`lateout\` can share a register; a register that is read and then written is one \`inout\`.`
+                  )
+                )
+              )
+            )
+          );
+        });
+      });
+    });
+  });
+  .Ok(())
+});
 /// Validate template placeholders `{N}` / `{name}` against the operand list.
 _validate_template_placeholders :: (
   fn(template : &String, operands : &ArrayList(AsmOperand), tok : &Token) -> Result(unit, AnyError)
@@ -685,6 +807,19 @@ _validate_template_placeholders :: (
               );
             });
           });
+        }, {
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    tok,
+                    String.from("An asm template placeholder names an operand: {0} or {name}. A literal brace is written {{ or }}.")
+                  )
+                )
+              )
+            )
+          );
         });
         i = cond((j > i) => (j + usize(1)), true => (i + usize(1)));
       });
@@ -707,17 +842,17 @@ evaluate_asm :: (
   ) -> Result(AstExpr, AnyError)
 )({
   tok := ast_expr_token(expr);
-  // Phase C privilege gate.
-  if(!is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
+  // Inline assembly is a raw operation (VERDICTS-112): it is written inside
+  // `unsafe(...)`.
+  if(!unsafe_gate(&tok, expr, &String.from("inline assembly"), false), {
     return(
       .Err(
         dyn(
           Box.new(
-            format_error_message(
+            raw_operation_error(
               &tok,
-              String.from(
-                "'asm(...)' is not available in safe code.\n\nInline assembly can corrupt memory, violate calling conventions, and\nbreak the type system. To use it, declare at the top of this file:\n\n    pragma(Pragma.AllowUnsafe);"
-              )
+              &String.from("Inline assembly ('asm(...)')"),
+              &String.from("Inline assembly can corrupt memory, violate calling conventions and break the type system; the compiler checks none of it.")
             )
           )
         )
@@ -1027,6 +1162,7 @@ evaluate_asm :: (
     });
   };
   try(_validate_template_placeholders(&joined, &operands, &tok));
+  try(_check_register_conflicts(&operands, &tok));
   // Stamp: asm is always a runtime expression.
   out_info := new_expr_info(env, &return_type);
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
@@ -1040,23 +1176,9 @@ evaluate_global_asm :: (
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
 )({
+  // A `global_asm(...)` declaration is legal in any file; `yo unsafe-report`
+  // lists it (VERDICTS-112).
   tok := ast_expr_token(expr);
-  if(!is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from(
-                "'global_asm(...)' is not available in safe code. Declare 'pragma(Pragma.AllowUnsafe);' at the top of the file to use inline assembly."
-              )
-            )
-          )
-        )
-      )
-    )
-  });
   args := _fn_call_args_of(expr);
   if(args.len() == usize(0), {
     return(
@@ -1072,40 +1194,69 @@ evaluate_global_asm :: (
       )
     )
   });
-  template_expr := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
-  evaluated := try(evaluate_expression_raw(&template_expr, env, ctx));
-  (ok : bool) = false;
-  match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
-    .Some(info) => match(
-      info.value(),
-      .Some(Rc(.StrLit(_))) => {
-        ok = true;
-      },
-      .Some(Rc(.UnknownVal(uty, _))) => if(is_comptime_string_type(&uty), {
-        ok = true;
-      }),
-      .Some(_) => (),
-      .None => ()
-    ),
-    .None => ()
-  );
-  if(!ok, {
+  if(ctx.is_analyzing_ctfe_capability, {
     return(
       .Err(
         dyn(
           Box.new(
             format_error_message(
-              ast_expr_token(&template_expr),
-              String.from("global_asm() argument must be a compile-time string.")
+              &tok,
+              String.from("Cannot use \"global_asm\" during compile-time function evaluation analysis.")
             )
           )
         )
       )
     )
   });
+  mut(template) := String.new();
+  (mut(complete) : bool) = true;
+  for(args.indices(), i => {
+    template_expr := args(i).clone();
+    evaluated := try(evaluate_expression_raw(&template_expr, env, ctx));
+    (mut(ok) : bool) = false;
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+      .Some(info) => match(
+        info.value(),
+        .Some(Rc(.StrLit(s))) => {
+          ok = true;
+          if(i > usize(0), {
+            template.push_str("\n");
+          });
+          template.push_str(_strip_delims(decode_str_lit_escapes(s.clone())).as_str());
+        },
+        .Some(Rc(.UnknownVal(uty, _))) => if(is_comptime_string_type(&uty), {
+          ok = true;
+          complete = false;
+        }),
+        .Some(_) => (),
+        .None => ()
+      ),
+      .None => ()
+    );
+    if(!ok, {
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&template_expr),
+                String.from("global_asm() arguments must be compile-time strings.")
+              )
+            )
+          )
+        )
+      )
+    });
+  });
+  // Codegen walks the bodies of the functions that a program uses, and no
+  // statement of a module: a call at the top level of a module is recorded
+  // here.
+  if(complete && ctx.is_evaluating_function_body_or_async_block.is_none(), {
+    record_global_asm(&tok, &template);
+  });
   out_info := new_expr_info(env, t_unit());
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   .Ok(Rc.clone(expr.*))
 });
-export(evaluate_asm, evaluate_global_asm);
+export(evaluate_asm, evaluate_global_asm, asm_register_constraint);

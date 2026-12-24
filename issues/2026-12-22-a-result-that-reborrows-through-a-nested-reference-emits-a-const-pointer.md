@@ -30,3 +30,29 @@ error: returning 'const int32_t *' (aka 'const int *') from a function with resu
 The emitted function returns `int32_t*`, and the body returns `(&(*(*__yo_v_b)))`. The inner reference `&(i32, q)` is stored as `const int32_t*`, so the address of its pointee is a `const` pointer. The place that emits the result does not cast it to the function's result type.
 
 `issues/fixed/2026-12-20-a-cell-reached-through-a-shared-reference-is-passed-as-a-const-pointer-to-a-non-const-parameter.md` and `issues/fixed/2026-12-16-an-element-read-through-a-shared-reference-values-star-passes-a-const-pointer.md` are the same C error at a call argument.
+
+## The same error from a destructured holder
+
+Found 2026-12-24 beside the rows `tests/origins/unsound/generic-holder-method-*`. v0.2.92 and train A's compiler pass `check` and fail in the C compiler: a reference bound by taking a struct apart is a `const` pointer too, and its reborrow is returned without a cast.
+
+```yo
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(String, p)));
+_get :: (fn(generic(p : Origin), h : H(p)) -> &(String, p))({
+  { r } := h;
+  &r.*
+});
+main :: (fn() -> unit)({
+  x := String.from("text");
+  a := _get(H(x)(r : &x));
+  assert(a.*.len() == usize(4), "len");
+});
+export(main);
+```
+
+```text
+error: returning 'const __yo_t_16849441036679567273 *' (aka 'const struct __yo_t_10126826245264336666_struct *') from a function with result type '__yo_t_16849441036679567273 *' (aka 'struct __yo_t_10126826245264336666_struct *') discards qualifiers
+```
+
+`&h.r.*` compiles. The row `generic-holder-method-two-origins-pos` uses that form until this is fixed.

@@ -1,0 +1,103 @@
+// A function's result is bound where its `ensures` is checked at run time. A
+// block that ends in a local whose own value is a reference yields that
+// reference, not the address of the local.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+Pair :: struct(a : i32, b : i32);
+same :: (fn(generic(T : Type), x : T, k : usize, ensures(k > usize(0))) -> (r : T))({
+  y := x;
+  y
+});
+in_arm :: (fn(generic(T : Type), x : T, k : usize, ensures(k > usize(0))) -> (r : T))({
+  o := Option(i32).Some(i32(1));
+  match(
+    o,
+    .Some(_) => {
+      y := x;
+      y
+    },
+    .None => __yo_panic("unreachable")
+  )
+});
+in_branch :: (fn(generic(T : Type), x : T, k : usize, ensures(k > usize(0))) -> (r : T))(
+  if(k > usize(0), {
+    y := x;
+    y
+  }, __yo_panic("unreachable"))
+);
+parameter :: (fn(x : &i32, k : usize, ensures(k > usize(0))) -> (r : &(i32, x)))(
+  if(k == usize(1), x, {
+    y := x;
+    y
+  })
+);
+test("a list of references gives an element back", {
+  a := i32(1);
+  b := i32(2);
+  mut(xs) := ArrayList(&i32).new();
+  xs.push(&a);
+  xs.push(&b);
+  (r : &i32) = xs.remove(usize(0));
+  assert(r.* == i32(1));
+  s := xs.remove(usize(0));
+  assert(s.* == i32(2));
+  assert(xs.len() == usize(0));
+});
+test("a list of `&mut` gives an element back", {
+  mut(a) := i32(1);
+  {
+    mut(xs) := ArrayList(&mut i32).new();
+    xs.push(&mut a);
+    (r : &mut i32) = xs.remove(usize(0));
+    r.* = i32(5);
+  };
+  assert(a == i32(5));
+});
+test("a list of `&str` and one of a struct's references give an element back", {
+  mut(ss) := ArrayList(&str).new();
+  ss.push("one");
+  ss.push("two");
+  assert(ss.remove(usize(0)) == "one");
+  p := Pair(a : i32(3), b : i32(4));
+  mut(ps) := ArrayList(&Pair).new();
+  ps.push(&p);
+  q := ps.remove(usize(0));
+  assert((q.a == i32(3)) && (q.b == i32(4)));
+});
+test("a generic function with an `ensures` at a reference type", {
+  n := i32(7);
+  assert(same(&n, usize(1)).* == i32(7));
+  assert(in_arm(&n, usize(1)).* == i32(7));
+  assert(in_branch(&n, usize(1)).* == i32(7));
+  assert(same("text", usize(1)) == "text");
+  assert(in_arm("text", usize(1)) == "text");
+  assert(in_branch("text", usize(1)) == "text");
+  assert(same(n, usize(1)) == i32(7));
+  s := String.from("owned");
+  assert(in_arm(&s, usize(1)).as_str() == "owned");
+  assert(in_branch(s, usize(1)).as_str() == "owned");
+});
+test("a reference parameter is still lent as the place it names", {
+  n := i32(9);
+  assert(parameter(&n, usize(1)).* == i32(9));
+  assert(parameter(&n, usize(2)).* == i32(9));
+});
+test("a typed binding of a `match` whose arm ends in such a local", {
+  n := i32(7);
+  mut(xs) := ArrayList(&i32).new();
+  xs.push(&n);
+  (r : &i32) = match(
+    Option(i32).Some(i32(1)),
+    .Some(_) => {
+      y := xs.swap_remove(usize(0));
+      y
+    },
+    .None => __yo_panic("unreachable")
+  );
+  assert(r.* == i32(7));
+  o := Option(&i32).Some(&n);
+  (p : &i32) = match(o, .Some(v) => v, .None => __yo_panic("unreachable"));
+  assert(p.* == i32(7));
+});

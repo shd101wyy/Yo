@@ -1,0 +1,141 @@
+// A generic struct over an opaque type, built by a generic function, keeps the
+// opaque type: `h := hold(mk())` with `mk() : Impl(Num)` has a field of type
+// `Impl(Num)`, not of the hidden type
+// (issues/fixed/2026-12-23-a-generic-struct-made-by-a-generic-function-shows-the-hidden-type-of-an-opaque-value.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+Num :: trait(get : (fn(self : &Self) -> i32), bump : (fn(self : &mut Self) -> unit));
+C :: struct(n : i32);
+impl(
+  C,
+  get : (fn(self : &Self) -> i32)(self.n + i32(1000)),
+  only : (fn(self : &Self) -> i32)(i32(77))
+);
+impl(
+  C,
+  Num(
+    get : (fn(self : &Self) -> i32)(self.n),
+    bump : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i32(1));
+    })
+  )
+);
+// A hidden type with a drop.
+S :: struct(s : String);
+impl(S, get : (fn(self : &Self) -> i32)(i32(9000)));
+impl(
+  S,
+  Num(
+    get : (fn(self : &Self) -> i32)(i32(self.s.len())),
+    bump : (fn(self : &mut Self) -> unit)({
+      self.s.push_str("x");
+    })
+  )
+);
+// No member of its own: an element read out of a list still shows the hidden type
+// (issues/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
+Plain :: struct(s : String);
+impl(
+  Plain,
+  Num(
+    get : (fn(self : &Self) -> i32)(i32(self.s.len())),
+    bump : (fn(self : &mut Self) -> unit)({
+      self.s.push_str("x");
+    })
+  )
+);
+plain :: (fn(s : &str) -> Impl(Num))(Plain(s : String.from(s)));
+mk :: (fn(n : i32) -> Impl(Num))(C(n : n));
+mks :: (fn(s : &str) -> Impl(Num))(S(s : String.from(s)));
+H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+Two :: (fn(comptime(T) : Type, comptime(U) : Type) -> comptime(Type))(struct(a : T, b : H(U)));
+hold :: (fn(generic(T : Type), v : T) -> H(T))(H(T)(v : v));
+twice :: (fn(generic(T : Type), v : T) -> H(H(T)))(hold(hold(v)));
+pair :: (fn(generic(T : Type, U : Type), a : T, b : U) -> Two(T, U))(Two(T, U)(a : a, b : hold(b)));
+// The opaque result carries the origin of `s`. The hidden type of `mkr` holds
+// no reference, the one of `lend` does
+// (issues/fixed/2026-12-24-a-method-of-a-generic-struct-over-an-opaque-value-made-from-a-reference-emits-invalid-c.md).
+mkr :: (fn(n : i32, s : &i32) -> Impl(Num))(C(n : (n + s.*)));
+R :: struct(r : &i32, extra : i32);
+impl(
+  R,
+  Num(
+    get : (fn(self : &Self) -> i32)(self.r.* + self.extra),
+    bump : (fn(self : &mut Self) -> unit)({
+      self.extra = (self.extra + i32(1));
+    })
+  )
+);
+lend :: (fn(s : &i32) -> Impl(Num))(R(r : s, extra : i32(0)));
+N :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, n : i32));
+impl(
+  generic(T : Type),
+  N(T),
+  count : (fn(self : &Self) -> i32)(self.n),
+  add : (fn(self : &mut Self, by : &i32) -> unit)({
+    self.n = (self.n + by.*);
+  })
+);
+counted :: (fn(generic(T : Type), v : T) -> N(T))({
+  mut(h) := N(T)(v : v, n : i32(5));
+  h.add(&h.count());
+  h
+});
+list :: (fn(generic(T : Type), v : T) -> ArrayList(T))({
+  mut(xs) := ArrayList(T).new();
+  xs.push(v);
+  xs
+});
+read :: (fn(generic(T : Type), h : &H(T), where(T <: Num)) -> i32)(h.v.get());
+test("a field of a generic struct", {
+  mut(h) := hold(mk(i32(1)));
+  assert(h.v.get() == i32(1), "the trait's member");
+  h.v.bump();
+  assert(h.v.get() == i32(2), "through `&mut`");
+  assert(read(&h) == i32(2), "passed on");
+  comptime_expect_error(h.v.only(), "No method \"only\"");
+  comptime_expect_error(h.v.nope(), "on Impl(Num)");
+});
+test("the same struct over the named type, beside it", {
+  h := hold(mk(i32(1)));
+  c := hold(C(n : i32(1)));
+  assert((h.v.get() == i32(1)) && (c.v.get() == i32(1001)), "each has its own members");
+  assert(c.v.only() == i32(77), "a named type shows all of its own");
+});
+test("nested, and beside another type", {
+  h := twice(mk(i32(3)));
+  assert(h.v.v.get() == i32(3), "two levels");
+  p := pair(mk(i32(4)), String.from("ab"));
+  assert((p.a.get() == i32(4)) && (p.b.v.len() == usize(2)), "with a named type");
+  q := pair(String.from("ab"), mks("abc"));
+  assert((q.a.len() == usize(2)) && (q.b.v.get() == i32(3)), "two hidden types");
+});
+test("a hidden type with a drop", {
+  mut(h) := hold(mks("ab"));
+  h.v.bump();
+  assert(h.v.get() == i32(3), "read and changed");
+  k := h;
+  assert(k.v.get() == i32(3), "moved");
+});
+test("an opaque value made from a reference", {
+  k := i32(1);
+  mut(a) := counted(mkr(i32(3), &k));
+  a.add(&k);
+  a.v.bump();
+  assert((a.count() == i32(11)) && (a.v.get() == i32(5)), "the hidden type holds no reference");
+  mut(b) := counted(lend(&k));
+  b.add(&k);
+  b.v.bump();
+  assert((b.count() == i32(11)) && (b.v.get() == i32(2)), "the hidden type holds it");
+});
+test("a list", {
+  mut(xs) := list(plain("abcd"));
+  xs.push(plain("a"));
+  assert((xs(usize(0)).get() == i32(4)) && (xs(usize(1)).get() == i32(1)), "elements");
+  (mut(sum) : i32) = i32(0);
+  for(&xs, x => {
+    sum = (sum + x.get());
+  });
+  assert((sum == i32(5)) && (xs.len() == usize(2)), "a walk");
+});

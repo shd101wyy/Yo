@@ -1,0 +1,65 @@
+//! `while`: the test, the body's arm, the step and the back edge; `break`,
+//! `continue` and `return` with the drops of what they leave.
+Owner :: struct(n : i32);
+impl(Owner, Drop(drop : (fn(self : &mut Self) -> unit)(())));
+/// The test reads a parameter; the end is reached by the test and a `break`.
+plain :: (fn(a : bool, b : bool) -> unit)(
+  while(a, {
+    if(b, {
+      break;
+    });
+  })
+);
+/// The test is computed again by every iteration.
+computed :: (fn(a : bool, b : bool) -> unit)(
+  while(a && b, {
+    if(b, {
+      continue;
+    });
+  })
+);
+/// `while(true)` has no way out but its exits: the tail is never reached.
+forever :: (fn(a : bool) -> i32)({
+  while(true, {
+    if(a, {
+      return(i32(1));
+    });
+  });
+  i32(0)
+});
+/// A `break` leaves the inner loop only, and a `continue` runs the step.
+nested :: (fn(a : bool, b : bool, c : bool) -> unit)({
+  while(a, cond(c => (), true => ()), {
+    while(b, {
+      if(c, {
+        break;
+      });
+      return(());
+    });
+    if(b, {
+      continue;
+    });
+  });
+});
+/// An exit in the test or the step of a loop is the enclosing loop's.
+heads :: (fn(a : bool, b : bool, c : bool) -> unit)({
+  while(a, {
+    while({
+      if(c, {
+        break;
+      });
+      b
+    }, if(c, {
+      continue;
+    }), {});
+  });
+});
+/// A `return` inside the loop drops the parameter the end would drop.
+leaves :: (fn(a : bool, d : Owner) -> unit)({
+  while(a, {
+    if(a, {
+      return(());
+    });
+  });
+});
+export(plain, computed, forever, nested, heads, leaves);

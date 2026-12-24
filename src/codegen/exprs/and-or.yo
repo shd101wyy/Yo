@@ -19,8 +19,10 @@
 { note_short_circuit_handled, FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { get_deferred_drop_target_atom_name, sanitize_for_c_identifier, scope_stack_contains, is_deferred_drop_for_closure_capture } :: import("../utils/index.yo");
+{ note_left_out_drop } :: import("../utils/record-check.yo");
 { _looks_like_minted_temp } :: import("./drop-dup.yo");
 { lookup_skipped_operand_drops } :: import("../../expr-info.yo");
+{ trace_drop_at } :: import("../utils/drop-trace.yo");
 /// Record that the short-circuit family has emitted a drop for `target` in this
 /// function. MONOTONE: never removed. See
 /// `FunctionGenerationContext.short_circuit_emitted_drop_targets`.
@@ -75,7 +77,7 @@ _close_short_circuit_if :: (
           while(di < ds.len(), {
             match(
               ds.get(di).cloned(),
-              .Some(d) => if(!is_deferred_drop_for_closure_capture(&d, &context.current_closure_captures, sm_owns_fnonce_captures(context)), {
+              .Some(d) => if(!is_deferred_drop_for_closure_capture(&d, &context.current_closure_captures, context.current_closure_capture_frame_level, sm_owns_fnonce_captures(context), &context.base), {
                 skip_drops.push(d);
               }),
               .None => ()
@@ -247,11 +249,12 @@ _emit_node_list_drops :: (
                   .Some(nh) => nh.contains(ntarget.clone()),
                   .None => false
                 );
-                if(!already_emitted && !n_handled && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&nd_drop)) && !is_deferred_drop_for_closure_capture(&nd_drop, &context.current_closure_captures, sm_owns_fnonce_captures(context)), {
+                if(!already_emitted && !n_handled && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&nd_drop)) && !is_deferred_drop_for_closure_capture(&nd_drop, &context.current_closure_captures, context.current_closure_capture_frame_level, sm_owns_fnonce_captures(context), &context.base), {
                   n_cn := sanitize_for_c_identifier(ntarget.clone(), false);
                   n_undeclared := (
                     (is_temp_variable_name(String.from(""), n_cn.clone()) || _looks_like_minted_temp(n_cn.clone())) && !context.base.declared_c_var_names.*.with({ &n_cn }(dn_s) => dn_s.contains(n_cn))
                   );
+                  if(n_undeclared, note_left_out_drop("and-or node", &nd_drop, &context.base));
                   if(!n_undeclared && context.base.declared_scopes.*.with({ &n_cn }(ds_s) => scope_stack_contains(ds_s, n_cn)), {
                     // `_call_generate_expr` on a drop expr may EMIT and return "".
                     // An enum/Option-typed target lowers to a multi-line
@@ -264,6 +267,7 @@ _emit_node_list_drops :: (
                     // fresh and emits it a SECOND time. That is the
                     // double-drop that sank two earlier attempts at the chain
                     // fix; record unconditionally, emit conditionally.
+                    trace_drop_at("branch", list_owner, &nd_drop);
                     nd_code := _call_generate_expr(&nd_drop, indent.clone(), context);
                     context.emitted_deferred_drop_ids.insert(ast_expr_id(&nd_drop));
                     _mark_sc_target_emitted(ntarget.clone(), context);
@@ -343,9 +347,11 @@ _emit_drops_for_conditional_branch :: (
                 sc_undeclared := (
                   (is_temp_variable_name(String.from(""), sc_target_cn.clone()) || _looks_like_minted_temp(sc_target_cn.clone())) && !context.base.declared_c_var_names.*.with({ &sc_target_cn }(dn_s) => dn_s.contains(sc_target_cn))
                 );
+                if(sc_undeclared, note_left_out_drop("and-or pending", &drop_expr, &context.base));
                 // The emitted-once guard every other flush applies: a drop
                 // already on the page released its target.
                 if(!sc_undeclared && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&drop_expr)), {
+                  match(node_expr, .Some(tn) => trace_drop_at("branch", tn, &drop_expr), .None => trace_drop_at("branch", &drop_expr, &drop_expr));
                   drop_code := _call_generate_expr(&drop_expr, indent.clone(), context);
                   // Same decoupling as the node source below: the generator
                   // may have emitted a multi-line drop already and returned "".

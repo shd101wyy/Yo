@@ -147,9 +147,12 @@ test("Test comptime f32", {
     small :: f32(0.001); // 1e-3
     large :: f32(1000.0); // 1e3
     sci_prod :: (small * large); // 1.0f32
-    sci_div :: (large / small); // 1000000.0f32 (1e6)
+    // The f32 nearest 0.001 is a little above it, so the f32 quotient is just
+    // below 1e6, at compile time as at run time.
+    sci_div :: (large / small); // 999999.9375f32
     comptime_assert(sci_prod == f32(1.0));
-    comptime_assert(sci_div == f32(1000000.0));
+    comptime_assert(sci_div == f32(999999.9375));
+    assert(sci_div == (runtime(f32(1000.0)) / runtime(f32(0.001))), "the run-time quotient");
   };
   // Test precision limits (f32 has about 7 decimal digits of precision)
   {
@@ -3165,57 +3168,57 @@ test("Test comptime Ptr value", {
   // Test 1: Simple address-of and dereference
   {
     val :: i32(42);
-    p :: addr_of(val);
-    comptime_assert(p.* == i32(42));
+    p :: unsafe(addr_of(val));
+    comptime_assert(unsafe(p.*) == i32(42));
   };
   // Test 2: Pointer assignment
   {
     val :: i32(10);
-    p :: addr_of(val);
-    p.* = i32(20);
+    p :: unsafe(addr_of(val));
+    unsafe(p.* = i32(20));
     comptime_assert(val == i32(20));
   };
   // Test 3: Multiple derefs
   {
     val :: i32(5);
-    p1 :: addr_of(val);
-    p2 :: addr_of(p1);
-    comptime_assert(p2.*.* == i32(5));
+    p1 :: unsafe(addr_of(val));
+    p2 :: unsafe(addr_of(p1));
+    comptime_assert(unsafe(p2.*.*) == i32(5));
   };
   // Test 4: Another pointer value test
   {
     val :: i32(100);
-    p :: addr_of(val);
-    comptime_assert(p.* == i32(100));
+    p :: unsafe(addr_of(val));
+    comptime_assert(unsafe(p.*) == i32(100));
   };
   // Test 5: Function that reads through pointer
   {
     read_ptr :: (fn(comptime(p) : *i32) -> comptime(i32))({
-      return(p.*);
+      return(unsafe(p.*));
     });
     val :: i32(42);
-    comptime_assert(read_ptr(addr_of(val)) == i32(42));
+    comptime_assert(unsafe(read_ptr(addr_of(val))) == i32(42));
   };
   // Test 6: Function that mutates through pointer
   {
     increment :: (fn(comptime(p) : *i32) -> comptime(unit))({
-      p.* = (p.* + i32(1));
+      unsafe(p.* = (p.* + i32(1)));
     });
     counter :: i32(0);
     comptime_assert(counter == i32(0));
-    increment(addr_of(counter));
+    unsafe(increment(addr_of(counter)));
     comptime_assert(counter == i32(1));
-    increment(addr_of(counter));
+    unsafe(increment(addr_of(counter)));
     comptime_assert(counter == i32(2));
   };
 });
 // Test 7: Test pointer to Array value
 test("Test comptime Array value", {
   arr :: [i32(0), i32(1), i32(2)];
-  p :: addr_of(arr(0));
-  p.* = 16;
-  p2 :: addr_of(arr(1));
-  p2.* = 18;
+  p :: unsafe(addr_of(arr(0)));
+  unsafe(p.* = 16);
+  p2 :: unsafe(addr_of(arr(1)));
+  unsafe(p2.* = 18);
   comptime_assert(arr(0) == i32(16));
   comptime_assert(arr(1) == i32(18));
   comptime_assert(arr(2) == i32(2));
@@ -3319,7 +3322,8 @@ test("Comptime SomeType constraint validation", {
     trait(
       Output : Type,
       index : (fn(comptime(self) : *Self, comptime(idx) : Idx) -> comptime(*Self.Output)),
-      where(Self <: Comptime, Self.Output <: Comptime)
+      where(Self <: Comptime),
+      where(Self.Output <: Comptime)
     )
   );
 });

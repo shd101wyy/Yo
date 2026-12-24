@@ -255,12 +255,10 @@ test("(vii-d) a str binding: str's own method; the blanket by its qualified name
   assert(v.po_a() == usize(4), "v.po_a(): impl(str, _PoA)");
   assert((&str).po_a(&v) == usize(104), "(&str).po_a(&v): the blanket at T := str");
 });
-// A `str` binding lends its storage to the slot `&&str` (`v.po_m()`); its
-// emitted C passes the wrong indirection
-// (issues/2026-11-19-a-concrete-impl-over-str-reference-passes-the-wrong-indirection-in-the-emitted-c.md),
-// so only the call result's E0610 is asserted here.
-test("(vii-d) only impl(&str, M) at the slot &&str: a call result is E0610", {
-  comptime_expect_error(_po_verb(i32(0)).po_m(), "bind the reference to a local first");
+test("(vii-d) only impl(&str, M) at the slot &&str: a binding lends its storage, a call result a temporary", {
+  v := _po_verb(i32(0));
+  assert(v.po_m() == usize(5), "a binding");
+  assert(_po_verb(i32(0)).po_m() == usize(5), "a call result");
 });
 test("(vii-d) two methods at the slot &str (impl(str, A) by &Self, a blanket B by Self) are E0616", {
   comptime_expect_error(_po_verb(i32(0)).po_e(), "both take the receiver as &str");
@@ -371,8 +369,8 @@ test("(iii) a `self : &Self` receiver over impl(&C, Tr): a reference binding, an
   assert(_pb_qualified(r) == i32(4), "a `&&C` argument to the qualified call");
   // A reference TEMPORARY or an owned place has no storage of its own to lend
   // as a `&&C`: an error at the call naming the repair, never the mis-passed C.
-  comptime_expect_error((&c).pb(), "is not a reference binding whose own storage the call could lend");
-  comptime_expect_error(c.pb(), "is not a reference binding whose own storage the call could lend");
+  comptime_expect_error((&c).pb(), "which holds no such reference to lend");
+  comptime_expect_error(c.pb(), "which holds no such reference to lend");
 });
 // (vii) the std blanket's shape before std spells it: a trait with a
 // `self : &Self` receiver over `impl(&T, …)` whose body forwards to `T`'s impl.
@@ -546,7 +544,10 @@ impl(
   i32,
   _BhHash(
     bh : (fn(generic(H : Type), self : &Self, acc : &mut H, where(H <: Integer)) -> unit)({
-      acc.* = (acc.* + H(self.*));
+      (mut(i) : i32) = i32(0);
+      while(i < self.*, i = (i + i32(1)), {
+        acc.* = (acc.* + H.from_int_literal(1));
+      });
     })
   )
 );
@@ -783,4 +784,239 @@ test("a requirement read off the bare trait is E0628; the qualified call is acce
   }, "`Default.default` names a requirement of trait `Default`, not an implementation");
   assert((_BtC <: _BtView).view(c) == i32(4), "the qualified call reaches impl(_BtC, _BtView)");
   assert((&_BtC <: _BtView).view(&c) == i32(5), "the qualified call reaches impl(&_BtC, _BtView)");
+});
+// A type parameter is not read through (plans/verdicts/VERDICTS-122.md, rule
+// 5): in a generic body a receiver typed by the parameter `F` resolves a
+// method at `Self = F` before the probe looks inside `F`'s instantiation, so
+// a bound's method is `F`'s own at every instantiation, `F = &Foo` included
+// (issues/fixed/2026-12-17-a-receiver-typed-by-a-type-parameter-is-probed-through-its-instantiation.md).
+_PtFoo :: struct(n : i32);
+derive(_PtFoo, Clone);
+_PtNoCl :: struct(n : i32);
+_PtRd :: trait(rd : (fn(self : &Self) -> i32));
+impl(_PtFoo, _PtRd(rd : (fn(self : &Self) -> i32)(self.n)));
+impl(&_PtFoo, _PtRd(rd : (fn(self : &Self) -> i32)(i32(100))));
+pt_dupv :: (fn(generic(F : Type), v : F, where(F <: Clone)) -> F)(v.clone());
+pt_dupr :: (fn(generic(F : Type), f : &F, where(F <: Clone)) -> F)(f.clone());
+pt_viag :: (fn(generic(F : Type), v : F, where(F <: _PtRd)) -> i32)(v.rd());
+pt_viar :: (fn(generic(F : Type), f : &F, where(F <: _PtRd)) -> i32)(f.rd());
+test("a Clone bound's clone on a receiver typed F is F's own at F = &Foo (q2d)", {
+  a := _PtFoo(n : i32(1));
+  c := &a;
+  y := pt_dupv(c);
+  assert(y.*.n == i32(1), "y is the &_PtFoo copy");
+  (z : _PtFoo) = pt_dupv(a.clone());
+  assert(z.n == i32(1), "F = _PtFoo clones the _PtFoo");
+  (w : &_PtFoo) = pt_dupr(&c);
+  assert(w.n == i32(1), "f : &F at F = &_PtFoo is the &_PtFoo copy");
+  b := _PtNoCl(n : i32(2));
+  (k : &_PtNoCl) = pt_dupv(&b);
+  assert(k.n == i32(2), "F = &_PtNoCl: a reference is Clone as its copy");
+});
+test("a bound's method on a receiver typed F is F's impl at F = &Foo (r6)", {
+  a := _PtFoo(n : i32(1));
+  c := &a;
+  assert(pt_viag(c) == i32(100), "F = &_PtFoo runs impl(&_PtFoo, _PtRd)");
+  assert(pt_viag(a.clone()) == i32(1), "F = _PtFoo runs impl(_PtFoo, _PtRd)");
+  assert(pt_viar(&c) == i32(100), "f : &F at F = &_PtFoo runs impl(&_PtFoo, _PtRd)");
+  assert(pt_viar(c) == i32(1), "f : &F at F = _PtFoo runs impl(_PtFoo, _PtRd)");
+  assert(c.rd() == i32(1), "outside a generic body a &_PtFoo binding is the &Self of impl(_PtFoo, _PtRd)");
+});
+// The same with a by-value `self : Self` on the reference impl, whose slot
+// `&_PtBv` ties with `impl(_PtBv, …)`'s `&Self` for an owned receiver: at
+// `F = _PtBv` the call is `F`'s own impl, not an ambiguity.
+_PtBv :: struct(n : i32);
+derive(_PtBv, Copy, Clone);
+_PtTag :: trait(tag : (fn(self : Self) -> i32));
+impl(_PtBv, _PtTag(tag : (fn(self : Self) -> i32)(self.n)));
+impl(&_PtBv, _PtTag(tag : (fn(self : Self) -> i32)(i32(200))));
+pt_tag :: (fn(generic(F : Type), v : F, where(F <: _PtTag), where(F <: Copy)) -> i32)(v.tag());
+test("a by-value bound method on a receiver typed F is F's impl at F = Bv and F = &Bv", {
+  b := _PtBv(n : i32(3));
+  assert(pt_tag(b) == i32(3), "F = _PtBv runs impl(_PtBv, _PtTag)");
+  assert(pt_tag(&b) == i32(200), "F = &_PtBv runs impl(&_PtBv, _PtTag)");
+});
+// Which receivers rule 5 reaches (VERDICTS-122): a BINDING typed by the
+// parameter, here through a closure's capture, a trait's default method, a
+// local copy and a nested generic call.
+_PtTw :: trait(
+  one : (fn(self : &Self) -> i32),
+  (twice : (fn(self : &Self) -> i32)) ?= (self -> (self.one() * i32(2)))
+);
+impl(_PtFoo, _PtTw(one : (fn(self : &Self) -> i32)(self.n)));
+impl(&_PtFoo, _PtTw(one : (fn(self : &Self) -> i32)(i32(100))));
+pt_cap :: (fn(generic(F : Type), v : F, where(F <: _PtRd)) -> i32)({
+  (g : Impl(Fn() -> i32)) = ({ v }() => v.rd());
+  g()
+});
+pt_twice :: (fn(generic(F : Type), v : F, where(F <: _PtTw)) -> i32)(v.twice());
+pt_nest :: (fn(generic(F : Type), v : F, where(F <: _PtTw)) -> i32)(pt_twice(v));
+pt_loc :: (fn(generic(F : Type), v : F, where(F <: (_PtRd, Clone))) -> i32)({
+  w := v.clone();
+  u := &w;
+  w.rd() + u.rd()
+});
+test("rule 5 reaches a capture, a default method, a local and a nested call typed F", {
+  a := _PtFoo(n : i32(1));
+  assert(pt_cap(&a) == i32(100), "a capture at F = &_PtFoo");
+  assert(pt_twice(&a) == i32(200), "a default method's self at Self = &_PtFoo");
+  assert(pt_nest(&a) == i32(200), "a nested generic call at F = &_PtFoo");
+  assert(pt_loc(&a) == i32(200), "a local, and a reference to it, at F = &_PtFoo");
+  assert(pt_cap(a.clone()) == i32(1), "a capture at F = _PtFoo");
+  assert(pt_nest(a.clone()) == i32(2), "a nested generic call at F = _PtFoo");
+  assert(pt_loc(a.clone()) == i32(2), "a local, and a reference to it, at F = _PtFoo");
+});
+test("a list of references clones to a list of the same references", {
+  a := _PtFoo(n : i32(1));
+  mut(xs) := ArrayList(&_PtFoo).new();
+  xs.push(&a);
+  ys := xs.clone();
+  assert(ys.len() == usize(1), "the clone holds the element");
+  assert(ys(usize(0)).n == i32(1), "the element is the reference to a");
+});
+// VERDICTS-127 rule R: every receiver typed by the parameter is lent as
+// written at every instantiation. A place (a field, a nested field, a tuple
+// element, an element) lends its own storage, a call
+// result a temporary of the statement. v0.2.92 ran `_PtFoo`'s impl for these at
+// `F = &_PtFoo`
+// (issues/fixed/2026-12-22-a-field-or-element-typed-by-a-type-parameter-runs-the-referents-impl.md).
+_PtHold :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  where(T <: _PtRd),
+  _PtHold(T),
+  bare : (fn(self : &Self) -> i32)(self.v.rd()),
+  qualified : (fn(self : &Self) -> i32)((T <: _PtRd).rd(&self.v)),
+  bound_first : (fn(self : &Self) -> i32)({
+    r := &self.v;
+    r.rd()
+  })
+);
+pt_same :: (fn(generic(F : Type), v : F) -> F)(v);
+pt_call :: (fn(generic(F : Type), v : F, where(F <: _PtRd)) -> i32)(pt_same(v).rd());
+pt_call_bound :: (fn(generic(F : Type), v : F, where(F <: _PtRd)) -> i32)({
+  r := pt_same(v);
+  r.rd()
+});
+pt_nested :: (fn(generic(F : Type), x : _PtHold(_PtHold(F)), where(F <: _PtRd)) -> i32)(x.v.v.rd() + (&x.v.v).rd());
+pt_tuple :: (fn(generic(F : Type), v : F, where(F <: _PtRd)) -> i32)({
+  t := (v, i32(0));
+  t.0.rd()
+});
+pt_index :: (fn(generic(F : Type), xs : ArrayList(F), where(F <: _PtRd)) -> i32)(xs(usize(0)).rd());
+pt_for :: (fn(generic(F : Type), xs : ArrayList(F), where(F <: _PtRd)) -> i32)({
+  mut(n) := i32(0);
+  for(&xs, e => {
+    n = (n + e.rd());
+  });
+  n
+});
+pt_clones :: (fn(generic(F : Type), xs : ArrayList(F), v : F, where(F <: (_PtRd, Clone))) -> i32)({
+  h := _PtHold(F)(v : v);
+  a := h.v.clone();
+  b := xs(usize(0)).clone();
+  c := pt_same(h.v.clone()).clone();
+  a.rd() + b.rd() + c.rd()
+});
+pt_arm :: (fn(generic(F : Type), x : Option(F), where(F <: _PtRd)) -> i32)(match(x, .Some(q) => q.rd(), .None => i32(0)));
+pt_ref_arm :: (fn(generic(F : Type), x : Option(F), where(F <: _PtRd)) -> i32)(match(&x, .Some(q) => q.rd(), .None => i32(0)));
+pt_ref_part :: (fn(generic(F : Type), x : _PtHold(F), where(F <: _PtRd)) -> i32)(
+  match(&x, { v : q } => q.rd())
+);
+pt_arm_clone :: (fn(generic(F : Type), x : Option(F), d : F, where(F <: Clone)) -> F)(match(x, .Some(q) => q.clone(), .None => d));
+pt_ref_arm_clone :: (fn(generic(F : Type), x : Option(F), d : F, where(F <: Clone)) -> F)(match(&x, .Some(q) => q.clone(), .None => d));
+pt_block_clone :: (fn(generic(F : Type), x : Option(F), d : F, where(F <: Clone)) -> F)(
+  match(
+    x,
+    .Some(q) => {
+      z := q.clone();
+      z
+    },
+    .None => d
+  )
+);
+pt_arg_clone :: (fn(generic(F : Type), x : Option(F), d : F, where(F <: Clone)) -> F)(match(x, .Some(q) => pt_same(q.clone()), .None => d));
+pt_ret_clone :: (fn(generic(F : Type), x : Option(F), d : F, where(F <: Clone)) -> F)({
+  match(
+    x,
+    .Some(q) => {
+      return(q.clone());
+    },
+    .None => ()
+  );
+  d
+});
+// A body checked again for a caller's parameter: `inner` is `mid`'s at `Q := K`,
+// and `Q` and `K` are then two types.
+_PtBag :: (fn(comptime(K) : Type) -> comptime(Type))(struct(k : K));
+impl(
+  generic(K : Type),
+  where(K <: _PtRd),
+  _PtBag(K),
+  inner : (fn(generic(Q : Type), self : &Self, q : &Q, where(Q <: _PtRd)) -> i32)(q.rd()),
+  mid : (fn(self : &Self) -> i32)(self.inner(&self.k))
+);
+test("a receiver typed by a method's own parameter keeps it where a caller passes its own", {
+  a := _PtFoo(n : i32(1));
+  r := &a;
+  owned := _PtBag(_PtFoo)(k : a.clone());
+  held := _PtBag(&_PtFoo)(k : &a);
+  assert(owned.mid() == i32(1), "K = _PtFoo, Q = K");
+  assert(held.mid() == i32(100), "K = &_PtFoo, Q = K");
+  assert(owned.inner(&r) == i32(100), "K = _PtFoo, Q = &_PtFoo");
+  assert(held.inner(&a) == i32(1), "K = &_PtFoo, Q = _PtFoo");
+});
+// The calls of one template string stand at one position.
+pt_tpl :: (fn(generic(F : Type, G : Type), v : F, n : i32, w : G, where(F <: Display), where(G <: Display)) -> String)(`a${v}b${n}c${w}`);
+test("a template string's parts typed by parameters are each their own", {
+  s := String.from("x");
+  assert(pt_tpl(i32(1), i32(2), s.clone()) == "a1b2cx", "F = i32, G = String");
+  assert(pt_tpl(s.clone(), i32(2), i32(1)) == "axb2c1", "F = String, G = i32");
+  assert(pt_tpl(&s, i32(2), true) == "axb2ctrue", "F = &String, G = bool");
+});
+test("a match arm's binding typed F calls F's method and clones as F", {
+  a := _PtFoo(n : i32(1));
+  b := _PtFoo(n : i32(2));
+  assert(pt_arm(Option(&_PtFoo).Some(&a)) == i32(100), "x : Option(F), F = &_PtFoo");
+  assert(pt_ref_arm(Option(&_PtFoo).Some(&a)) == i32(100), "match(&x, …), F = &_PtFoo");
+  assert(pt_ref_part(_PtHold(&_PtFoo)(v : &a)) == i32(100), "a record pattern's part, F = &_PtFoo");
+  assert(pt_arm(Option(_PtFoo).Some(a.clone())) == i32(1), "x : Option(F), F = _PtFoo");
+  assert(pt_ref_arm(Option(_PtFoo).Some(a.clone())) == i32(1), "match(&x, …), F = _PtFoo");
+  assert(pt_ref_part(_PtHold(_PtFoo)(v : a.clone())) == i32(1), "a record pattern's part, F = _PtFoo");
+  r1 := pt_arm_clone(Option(&_PtFoo).Some(&a), &b);
+  r2 := pt_ref_arm_clone(Option(&_PtFoo).Some(&a), &b);
+  r3 := pt_block_clone(Option(&_PtFoo).Some(&a), &b);
+  r4 := pt_arg_clone(Option(&_PtFoo).Some(&a), &b);
+  r5 := pt_ret_clone(Option(&_PtFoo).Some(&a), &b);
+  assert((r1.n + r2.n + r3.n + (r4.n + r5.n)) == i32(5), "each clone is the reference to a");
+  assert(pt_arm_clone(Option(_PtFoo).Some(a.clone()), b.clone()).n == i32(1), "F = _PtFoo clones the _PtFoo");
+});
+test("a field, an element and a call result typed F call F's method and are lent as written", {
+  a := _PtFoo(n : i32(1));
+  h := _PtHold(&_PtFoo)(v : &a);
+  assert(h.bare() == i32(100), "self.v.rd() runs impl(&_PtFoo, _PtRd)");
+  assert(h.qualified() == i32(100), "(T <: _PtRd).rd(&self.v) runs impl(&_PtFoo, _PtRd)");
+  assert(h.bound_first() == i32(100), "r := &self.v; r.rd() runs impl(&_PtFoo, _PtRd)");
+  assert(pt_call(&a) == i32(100), "a call result");
+  assert(pt_call_bound(&a) == i32(100), "r := pt_same(v); r.rd() runs impl(&_PtFoo, _PtRd)");
+  assert(pt_nested(_PtHold(_PtHold(&_PtFoo))(v : _PtHold(&_PtFoo)(v : &a))) == i32(200), "a nested field, bare and as (&e)");
+  assert(pt_tuple(&a) == i32(100), "a tuple element");
+  mut(xs) := ArrayList(&_PtFoo).new();
+  xs.push(&a);
+  assert(pt_for(xs.clone()) == i32(100), "a borrowed loop's element");
+  assert(pt_clones(xs.clone(), &a) == i32(300), "clones of a field, an element and a call result");
+  assert(pt_index(xs) == i32(100), "an element");
+});
+test("the same receivers at F = _PtFoo run impl(_PtFoo, _PtRd)", {
+  a := _PtFoo(n : i32(1));
+  h := _PtHold(_PtFoo)(v : a.clone());
+  assert(h.bare() == i32(1), "a field");
+  assert(pt_call(a.clone()) == i32(1), "a call result");
+  assert(pt_nested(_PtHold(_PtHold(_PtFoo))(v : _PtHold(_PtFoo)(v : a.clone()))) == i32(2), "a nested field");
+  assert(pt_tuple(a.clone()) == i32(1), "a tuple element");
+  mut(xs) := ArrayList(_PtFoo).new();
+  xs.push(a.clone());
+  assert(pt_for(xs.clone()) == i32(1), "a borrowed loop's element");
+  assert(pt_clones(xs.clone(), a.clone()) == i32(3), "clones");
+  assert(pt_index(xs) == i32(1), "an element");
 });

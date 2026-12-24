@@ -5,7 +5,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 libc :: import("../libc/stdlib");
 { CAllocator, SystemAlloc, System } :: import("./system");
-_address :: (fn(p : *u8) -> usize)(unsafe(unsafe.cast(&p, usize)));
+_address :: (fn(p : *u8) -> usize)(unsafe.cast(&p, usize));
 test("the value is one allocator, and a block is the C library's own: libc's free takes it", {
   a := CAllocator.allocator();
   assert(a.same(CAllocator.allocator()), "every call gives the same allocator");
@@ -20,24 +20,24 @@ test("a larger alignment takes the C library's aligned family and comes back thr
   a := CAllocator.allocator();
   p := a.alloc(usize(100), usize(4096)).unwrap();
   raw := unsafe(((*u8)(p)).sub(usize(4096)));
-  assert((_address(raw) % usize(4096)) == usize(0), "the block is aligned to 4096");
+  assert((unsafe(_address(raw)) % usize(4096)) == usize(0), "the block is aligned to 4096");
   unsafe((*u8)(p).* = u8(6));
-  Allocator.free(.Some(p), usize(100), usize(4096));
+  unsafe(Allocator.free(.Some(p), usize(100), usize(4096)));
 });
 test("realloc keeps the bytes in both directions, and moves a block of the aligned family by hand", {
   a := CAllocator.allocator();
   p := a.alloc(usize(16), usize(16)).unwrap();
   unsafe((*u8)(p).* = u8(7));
-  grown := Allocator.realloc(p, usize(16), usize(4096), usize(16)).unwrap();
+  grown := unsafe(Allocator.realloc(p, usize(16), usize(4096), usize(16))).unwrap();
   assert(unsafe((*u8)(grown).*) == u8(7), "grown");
-  shrunk := Allocator.realloc(grown, usize(4096), usize(8), usize(16)).unwrap();
+  shrunk := unsafe(Allocator.realloc(grown, usize(4096), usize(8), usize(16))).unwrap();
   assert(unsafe((*u8)(shrunk).*) == u8(7), "shrunk");
-  Allocator.free(.Some(shrunk), usize(8), usize(16));
+  unsafe(Allocator.free(.Some(shrunk), usize(8), usize(16)));
   q := a.alloc(usize(16), usize(4096)).unwrap();
   unsafe((*u8)(q).* = u8(8));
-  bigger := Allocator.realloc(q, usize(16), usize(8192), usize(4096)).unwrap();
-  assert((unsafe((*u8)(bigger).*) == u8(8)) && ((_address(unsafe(((*u8)(bigger)).sub(usize(4096)))) % usize(4096)) == usize(0)), "moved, aligned, bytes kept");
-  Allocator.free(.Some(bigger), usize(8192), usize(4096));
+  bigger := unsafe(Allocator.realloc(q, usize(16), usize(8192), usize(4096))).unwrap();
+  assert((unsafe((*u8)(bigger).*) == u8(8)) && ((unsafe(_address(unsafe(((*u8)(bigger)).sub(usize(4096))))) % usize(4096)) == usize(0)), "moved, aligned, bytes kept");
+  unsafe(Allocator.free(.Some(bigger), usize(8192), usize(4096)));
 });
 test("values are placed in it, from the same calls a safe file makes", {
   a := CAllocator.allocator();
@@ -49,25 +49,25 @@ test("values are placed in it, from the same calls a safe file makes", {
   };
 });
 test("System, the global face: a block is libc's own pointer, and free routes by the alignment", {
-  p := SystemAlloc.alloc(addr_of(System), usize(100), usize(16)).unwrap();
+  p := SystemAlloc.alloc(unsafe(addr_of(System)), usize(100), usize(16)).unwrap();
   unsafe((*u8)(p).* = u8(5));
   // No owner prefix: libc's own free takes the pointer.
   unsafe(libc.free(.Some(p)));
-  q := SystemAlloc.alloc(addr_of(System), usize(100), usize(64)).unwrap();
-  assert((_address((*u8)(q)) % usize(64)) == usize(0), "aligned to 64");
+  q := SystemAlloc.alloc(unsafe(addr_of(System)), usize(100), usize(64)).unwrap();
+  assert((unsafe(_address((*u8)(q))) % usize(64)) == usize(0), "aligned to 64");
   unsafe((*u8)(q).* = u8(6));
-  SystemAlloc.free(addr_of(System), .Some(q), usize(64));
-  SystemAlloc.free(addr_of(System), .None, usize(16));
+  SystemAlloc.free(unsafe(addr_of(System)), .Some(q), usize(64));
+  SystemAlloc.free(unsafe(addr_of(System)), .None, usize(16));
 });
 test("System's realloc keeps the bytes of a plain block and refuses the aligned family", {
-  p := SystemAlloc.alloc(addr_of(System), usize(16), usize(16)).unwrap();
+  p := SystemAlloc.alloc(unsafe(addr_of(System)), usize(16), usize(16)).unwrap();
   unsafe((*u8)(p).* = u8(7));
-  grown := SystemAlloc.realloc(addr_of(System), .Some(p), usize(4096), usize(16)).unwrap();
+  grown := SystemAlloc.realloc(unsafe(addr_of(System)), .Some(p), usize(4096), usize(16)).unwrap();
   assert(unsafe((*u8)(grown).*) == u8(7), "grown");
-  fresh := SystemAlloc.realloc(addr_of(System), .None, usize(32), usize(16)).unwrap();
-  SystemAlloc.free(addr_of(System), .Some(fresh), usize(16));
-  SystemAlloc.free(addr_of(System), .Some(grown), usize(16));
-  q := SystemAlloc.alloc(addr_of(System), usize(16), usize(64)).unwrap();
-  assert(SystemAlloc.realloc(addr_of(System), .Some(q), usize(128), usize(64)).is_none(), "no aligned realloc");
-  SystemAlloc.free(addr_of(System), .Some(q), usize(64));
+  fresh := SystemAlloc.realloc(unsafe(addr_of(System)), .None, usize(32), usize(16)).unwrap();
+  SystemAlloc.free(unsafe(addr_of(System)), .Some(fresh), usize(16));
+  SystemAlloc.free(unsafe(addr_of(System)), .Some(grown), usize(16));
+  q := SystemAlloc.alloc(unsafe(addr_of(System)), usize(16), usize(64)).unwrap();
+  assert(SystemAlloc.realloc(unsafe(addr_of(System)), .Some(q), usize(128), usize(64)).is_none(), "no aligned realloc");
+  SystemAlloc.free(unsafe(addr_of(System)), .Some(q), usize(64));
 });

@@ -1,0 +1,18 @@
+// expect: accept
+// `Self` is `H(p)` and the member copies what is over `p`.
+// issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md
+{ println } :: import("std/fmt");
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(own : Box(i32), r : &(i32, p)));
+Dupl :: trait(dupl : (fn(self : &Self) -> Self));
+impl(generic(p : Origin), H(p), Dupl(dupl : (fn(self : &Self) -> Self)(H(p)(own : Box.new(self.own.*), r : self.r))));
+via :: (fn(generic(T : Type), t : &mut T, where(T <: Dupl)) -> T)(t.dupl());
+main :: (fn() -> unit)({
+  n := i32(3);
+  mut(keep) := H(n)(own : Box.new(i32(2)), r : &n);
+  {
+    mut(h) := H(n)(own : Box.new(i32(7)), r : &n);
+    keep = via(&mut h);
+  };
+  println(&keep.r.*);
+});
+export(main);

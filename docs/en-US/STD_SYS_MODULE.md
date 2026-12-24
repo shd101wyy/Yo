@@ -103,12 +103,11 @@ registrations in `events.yo` (`poll_*`, `fs_event_*`) take the `Io` too and
 call its table at once. Await an operation where you make it:
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 file :: import("std/sys/file");
 { AT_FDCWD, O_RDONLY } :: import("std/sys/constants");
 
 main :: (fn(io : Io) -> unit)({
-  fd := io.await(file.openat(AT_FDCWD, (*u8)("/etc/hostname"), O_RDONLY, i32(0), io));
+  fd := io.await(unsafe(file.openat(AT_FDCWD, (*u8)("/etc/hostname"), O_RDONLY, i32(0), io)));
   if(fd >= i32(0), {
     _c := io.await(file.close(fd, io));
   });

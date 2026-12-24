@@ -30,4 +30,4 @@ At `A := Option(i32)` and at `A := &i32` the same body compiles and runs. A meth
 
 ## Cause (read, not traced)
 
-The body reads `s.*` as `s` where the pointee is a holder that carries a reference: the emitter takes the parameter for the reference value itself. `issues/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md` looks like the same confusion at a call.
+The body reads `s.*` as `s` where the pointee is a holder that carries a reference: the emitter takes the parameter for the reference value itself. `issues/fixed/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md` looks like the same confusion at a call.

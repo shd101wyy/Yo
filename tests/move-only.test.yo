@@ -18,6 +18,10 @@
 { replace, take, swap } :: import("std/mem");
 (mut(g_mo_disposed) : i32) = i32(0);
 (mut(g_mo_sum) : i32) = i32(0);
+// Read by `_mo_note` below. It stands before the first use of `_MoFd`, which
+// evaluates every impl of it
+// (issues/2026-12-13-check-on-move-only-test-fails-e0401-at-a-demand-evaluated-impl.md).
+(g_mo_seen : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
 _MoFd :: struct(n : i32);
 impl(
   _MoFd,
@@ -1051,8 +1055,8 @@ test("a move inside a unary operator's operand moves once", {
 // ran `Drop` while the list still owned the element.
 // The method writes container storage (a global list), so the mutation
 // summary could not prove it read-only and Stage 0 applied. The list is a value
-// since B8, so the global holds it in a cell (B5's spelling).
-(g_mo_seen : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
+// since B8, so the global (`g_mo_seen`, above) holds it in a cell (B5's
+// spelling).
 impl(
   _MoFd,
   _mo_note : (fn(self : &Self) -> i32)({

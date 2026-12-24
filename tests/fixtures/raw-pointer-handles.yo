@@ -1,0 +1,37 @@
+//! The author's side of tests/raw-pointer-handle-flow.test.yo: values that
+//! hold a raw pointer into storage they do not own, built here inside
+//! `unsafe(...)` and handed to code that writes none.
+pragma(Pragma.AllowUnsafe);
+IO_future :: import("std/sys/future");
+_Counted :: struct(inner : Io, sleeps : i32);
+_instant_sleep :: (fn(ctx : ?*void, op : *IoOp, milliseconds : u64) -> unit)({
+  c := (*_Counted)(ctx.unwrap());
+  unsafe(c.*.sleeps = (c.*.sleeps + i32(1)));
+  unsafe(IO_future.complete(op, i32(0)));
+});
+/// A Yo-written `Io`: the `Io` it hands out names its two boxes.
+Loop :: struct(_c : Box(_Counted), _vt : Box(IoVTable));
+impl(
+  Loop,
+  new : (fn(native : Io) -> Self)({
+    mut(vt) := unsafe(native.vtable.*);
+    vt.sleep = _instant_sleep;
+    Self(_c : Box.new(_Counted(inner : native, sleeps : i32(0))), _vt : Box.new(vt))
+  }),
+  sleeps : (fn(self : &Self) -> i32)(self._c.*.sleeps),
+  io : (fn(self : &Self) -> Io)(
+    unsafe(Io(ctx : .Some((*void)(addr_of(self._c.*))), vtable : addr_of(self._vt.*)))
+  )
+);
+/// A number in a box, and a view of it with a private pointer.
+Num :: struct(_v : Box(i32));
+NumView :: struct(_p : *i32);
+derive(NumView, Copy, Clone);
+impl(
+  Num,
+  new : (fn(v : i32) -> Self)(Self(_v : Box.new(v))),
+  // SAFETY: the caller keeps the `Num` for as long as it reads the view.
+  view : (fn(self : &Self) -> NumView)(unsafe(NumView(_p : addr_of(self._v.*))))
+);
+impl(NumView, get : (fn(self : &Self) -> i32)(unsafe(self._p.*)));
+export(Loop, Num, NumView);

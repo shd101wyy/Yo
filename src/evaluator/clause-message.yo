@@ -1,0 +1,178 @@
+//! What a contract or bound clause may hold. A clause states one thing
+//! (`VERDICTS-112.one-item-per-clause`): `requires(cond)`, `ensures(cond)`,
+//! `invariant(cond)`, `where(bound)`, `duck(T)`. Each may be repeated, the
+//! repeats are a conjunction, and an argument too many is E0957.
+//!
+//! A `requires` may carry a message, its second argument by position:
+//! `requires(cond, msg)`, a `&str` that the failed check reports beside the
+//! clause (`VERDICTS-112.requires-message`). A clause list holds the
+//! conditions alone, so a proof and the verifier's rendering never see a
+//! message. It is kept here, by the condition's node, and read by the splice
+//! of the run-time check (`wrap_function_body_with_contracts`), which
+//! evaluates it on failure only. What the two arguments are is read there,
+//! where the function's own name is bound and a body may call back.
+{ String } :: import("std/string");
+{ HashMap } :: import("std/collections/hash-map");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ AnyError } :: import("std/error");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_atom, ast_expr_is_fn_call_of, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_COMPTIME_ASSERT, BK_BEGIN } :: import("../expr.yo");
+{ TokenKind } :: import("../token.yo");
+{ is_bool_type } :: import("../types/guards.yo");
+{ TypeValue, t_slot_pointee } :: import("../types/definitions.yo");
+{ type_to_string } :: import("../types/string.yo");
+{ YoError, format_error_message_with_help, with_code } :: import("../error.yo");
+{ E_CLAUSE_MESSAGE, E_CLAUSE_STATES_ONE_THING, E_INCOMPATIBLE_TYPES } :: import("../diagnostics.yo");
+(g_clause_messages : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
+/// Record `msg` as the message of the `requires` predicate `pred`.
+register_clause_message :: (fn(pred : &AstExpr, msg : &AstExpr) -> unit)({
+  pred_id := ast_expr_id(pred);
+  msg_owned := msg.clone();
+  g_clause_messages.with_mut({ pred_id, msg_owned }(m) => {
+    _ := m.insert(pred_id, msg_owned.clone());
+  });
+});
+/// The message of the `requires` predicate `pred`, if it was written with one.
+clause_message_of :: (
+  fn(
+    pred : &AstExpr,
+    ensures(r.is_some() == g_clause_messages.with({ id : ast_expr_id(pred) }(m) => m.contains_key(&id)))
+  ) -> (r : Option(AstExpr))
+)({
+  pred_id := ast_expr_id(pred);
+  g_clause_messages.with({ pred_id }(m) => m.get(&pred_id).cloned())
+});
+/// E0956 at `at`.
+clause_message_error :: (fn(at : &AstExpr, message : &String, help : &String, ensures(r.is(YoError))) -> (r : AnyError))(
+  dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(at), message, Option(String).Some(help.clone())), E_CLAUSE_MESSAGE)))
+);
+/// E0956 for the message `at` of the clause `head`, which takes none.
+message_not_taken_error :: (fn(at : &AstExpr, head : &String, ensures(r.is(YoError))) -> (r : AnyError))(
+  clause_message_error(at, &`\`${head}\` takes no message.`, &String.from("only a `requires` carries one, `requires(cond, msg)`: it is the caller's mistake that a failed `requires` reports. Any other clause that fails is this function's own bug, and the report shows the clause. Delete the message, or state it in a comment"))
+);
+_ONE_CLAUSE_FIX :: "`yo fix <path> --one-clause` writes a clause for each";
+/// E0957 at `at`, the second item of the clause `head`, which takes one `item`
+/// (`condition`, `bound`, `type binder`).
+second_item_error :: (fn(at : &AstExpr, head : &(str, static), item : &(str, static), ensures(r.is(YoError))) -> (r : AnyError))(
+  dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(at), &`\`${head}\` takes one ${item}, and this is a second. Write a clause for each: \`${head}(a), ${head}(b)\`.`, Option(String).Some(String.from(_ONE_CLAUSE_FIX))), E_CLAUSE_STATES_ONE_THING)))
+);
+/// E0957 at `at`, a condition standing where the message of a `requires` does.
+_second_requires_condition_error :: (fn(at : &AstExpr, ensures(r.is(YoError))) -> (r : AnyError))(
+  dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(at), &String.from("The second argument of `requires` is its message, a `&str`, and this is a `bool`. A second condition is a second clause: `requires(a), requires(b)`."), Option(String).Some(String.from(_ONE_CLAUSE_FIX))), E_CLAUSE_STATES_ONE_THING)))
+);
+/// Is `e` a `bool` on its face: a comparison, a logical operator, a `bool`
+/// literal or a quantifier?
+_is_written_condition :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e) || (ast_expr_token(e).*.kind == TokenKind.Bool))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => (tok.*.*.kind == TokenKind.Bool),
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      // `(a > b)` is a block of one expression.
+      if(ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).Some(usize(1))), {
+        return(recur(&args(usize(0))));
+      });
+      head := ast_expr_token(&callee.*).*.value.*.clone();
+      ast_expr_is_atom(&callee.*) && (
+        (head == "==") || (head == "!=") || (head == "<") || (head == "<=") || (head == ">") || (head == ">=") || (head == "&&") || (head == "||") || (head == "!") || (head == BF_FORALL) || (head == BF_EXISTS) || (head == BF_IMPLIES)
+      )
+    }
+  )
+);
+/// Is `e` a string literal?
+_is_string_literal :: (fn(e : &AstExpr, ensures(!r || ast_expr_is_atom(e))) -> (r : bool))(
+  ast_expr_is_atom(e) && (ast_expr_token(e).*.kind == TokenKind.StringLit)
+);
+/// E0956 when one of `args` from `from` on, arguments of the clause `head`,
+/// which carries no message, is a string literal.
+reject_literal_message :: (fn(args : &ArrayList(AstExpr), from : usize, head : &String, ensures(r.is_ok() || (args.len() > from))) -> (r : Result(unit, AnyError)))({
+  (i : usize) = from;
+  while(i < args.len(), i = (i + usize(1)), {
+    if(_is_string_literal(&args(i)), {
+      return(.Err(message_not_taken_error(&args(i), head)));
+    });
+  });
+  .Ok(())
+});
+/// The condition of the `requires` clause whose arguments are `args`. Its message is recorded (`clause_message_of`).
+requires_condition :: (
+  fn(
+    args : &ArrayList(AstExpr),
+    requires(!args.is_empty()),
+    ensures(match(&r, .Ok(_) => (args.len() <= usize(2)), .Err(_) => (args.len() > usize(1))))
+  ) -> (r : Result(AstExpr, AnyError))
+)({
+  match(
+    args.get(usize(1)),
+    .Some(second) => if(_is_written_condition(second), {
+      return(.Err(_second_requires_condition_error(second)));
+    }),
+    .None => ()
+  );
+  match(
+    args.get(usize(2)),
+    .Some(third) => return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(third), &String.from("`requires` takes one condition and at most one message."), Option(String).Some(String.from("write a clause for each condition, with its own message: `requires(a, \"why a\"), requires(b, \"why b\")`. `yo fix <path> --one-clause` does it"))), E_CLAUSE_STATES_ONE_THING))))),
+    .None => ()
+  );
+  condition := args(usize(0)).clone();
+  match(args.get(usize(1)), .Some(msg) => register_clause_message(&condition, msg), .None => ());
+  .Ok(condition)
+});
+/// The head of the clause whose check reports `label`: `requires` for
+/// `requires failed: x > i32(0)`.
+clause_head_of_label :: (fn(label : &String, ensures(match(&r, .Some(h) => label.starts_with(h.as_str()), .None => true))) -> (r : Option(String)))(
+  match(
+    label.find(" failed: "),
+    .Some(at) => {
+      head := label.substring(usize(0), at);
+      cond(
+        ((head == "requires") || (head == "ensures") || (head == "yields") || (head == "accepts") || (head == "completes")) => Option(String).Some(head),
+        true => Option(String).None
+      )
+    },
+    .None => Option(String).None
+  )
+);
+/// The argument `i` of the call `e`.
+_argument_at :: (fn(e : &AstExpr, i : usize, ensures(!ast_expr_is_atom(e) || r.is_none())) -> (r : Option(AstExpr)))(
+  match(e, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(i).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None)
+);
+/// The head of the clause that the check `check` was made for, `.None` when
+/// `check` is not the check of a clause (`_build_staged_assert_call`). It is
+/// `cond((P) => (), true => { __yo_panic("requires failed: P"); () })` in a
+/// run-time function and `comptime_assert(P, "requires failed: P")` in a
+/// compile-time one.
+clause_head_of_check :: (fn(check : &AstExpr, ensures(!ast_expr_is_atom(check) || r.is_none())) -> (r : Option(String)))({
+  second := _argument_at(check, usize(1));
+  label := cond(
+    ast_expr_is_fn_call_of(check, BF_COMPTIME_ASSERT, Option(usize).None) => second,
+    true => {
+      body := match(&second, .Some(arm) => _argument_at(arm, usize(1)), .None => Option(AstExpr).None);
+      report := match(&body, .Some(b) => _argument_at(b, usize(0)), .None => Option(AstExpr).None);
+      match(&report, .Some(p) => _argument_at(p, usize(0)), .None => Option(AstExpr).None)
+    }
+  );
+  match(
+    &label,
+    .Some(text) => {
+      quoted := ast_expr_token(text).*.value.*.clone();
+      cond(
+        _is_string_literal(text) => clause_head_of_label(&quoted.substring(usize(1), quoted.len())),
+        true => Option(String).None
+      )
+    },
+    .None => Option(String).None
+  )
+});
+/// E0601 at the condition `at` of the clause `head`, of type `ty`.
+condition_type_error :: (fn(at : &AstExpr, head : &String, ty : &TypeValue, ensures(r.is(YoError))) -> (r : AnyError))(
+  dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(at), &`\`${head}\` takes a condition, a \`bool\`, and this is a \`${type_to_string(ty)}\`.`, Option(String).None), E_INCOMPATIBLE_TYPES)))
+);
+/// The error at `at`, the message of a `requires`, whose type `ty` is not a
+/// `&str`: E0957 for a `bool`, which is a second condition, and E0601.
+message_type_error :: (fn(at : &AstExpr, ty : &TypeValue, ensures(r.is(YoError))) -> (r : AnyError))(
+  cond(
+    is_bool_type(&t_slot_pointee(ty)) => _second_requires_condition_error(at),
+    true => dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(at), &`The second argument of \`requires\` is its message, a \`&str\`, and this is a \`${type_to_string(ty)}\`.`, Option(String).Some(String.from("write a string literal, a `&str` parameter, or `.as_str()` of a `String`"))), E_INCOMPATIBLE_TYPES)))
+  )
+);
+export(register_clause_message, clause_message_of, clause_message_error, message_not_taken_error, second_item_error, reject_literal_message, requires_condition, clause_head_of_label, clause_head_of_check, condition_type_error, message_type_error);

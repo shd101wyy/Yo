@@ -16,7 +16,7 @@ impl(
   AllocOps(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
       unsafe(state.*.live = (state.*.live + usize(1)));
-      GlobalAllocator.malloc(size)
+      unsafe(GlobalAllocator.malloc(size))
     }),
     realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
       cond(
@@ -25,7 +25,7 @@ impl(
         },
         true => ()
       );
-      GlobalAllocator.realloc(ptr, new_size)
+      unsafe(GlobalAllocator.realloc(ptr, new_size))
     }),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
       cond(
@@ -34,12 +34,12 @@ impl(
         },
         true => ()
       );
-      GlobalAllocator.free(ptr);
+      unsafe(GlobalAllocator.free(ptr));
     })
   )
 );
 // An `Allocator` over `c`, which must outlive every block it hands out.
-_counting :: (fn(c : *_Counts) -> Allocator)(Allocator.from_raw(c));
+_counting :: (fn(c : *_Counts) -> Allocator)(unsafe(Allocator.from_raw(c)));
 test("Rc(T).new builds a cell with one owner", {
   a := Rc(i32).new(i32(42));
   assert(a.* == i32(42), "the payload");
@@ -48,7 +48,7 @@ test("Rc(T).new builds a cell with one owner", {
 });
 test("Rc(T).new with alloc places the cell in the allocator and restores the scope", {
   counts := _Counts(live : usize(0));
-  heap := _counting(addr_of(counts));
+  heap := unsafe(_counting(addr_of(counts)));
   {
     a := Rc(i32).new(i32(5), alloc : .Some(heap));
     assert(counts.live == usize(1), `the cell is in the allocator: ${counts.live}`);
@@ -63,7 +63,7 @@ test("Rc(T).new with alloc places the cell in the allocator and restores the sco
 });
 test("Box(T).new with alloc places the cell, and a clone stays where its source lives", {
   counts := _Counts(live : usize(0));
-  heap := _counting(addr_of(counts));
+  heap := unsafe(_counting(addr_of(counts)));
   {
     a := Box(i32).new(i32(7), alloc : .Some(heap));
     assert(counts.live == usize(1), "the cell is in the allocator");
@@ -78,7 +78,7 @@ test("Box(T).new with alloc places the cell, and a clone stays where its source 
 });
 test("Arc(T).new with alloc places the cell in the allocator and restores the scope", {
   counts := _Counts(live : usize(0));
-  heap := _counting(addr_of(counts));
+  heap := unsafe(_counting(addr_of(counts)));
   {
     a := Arc(i32).new(i32(5), alloc : .Some(heap));
     assert(counts.live == usize(1), "the cell is in the allocator");
@@ -118,7 +118,7 @@ test("dyn(Rc.new(<closure>)) contextually types the closure", {
 _SendDetector :: struct(detect : Box(Dyn(Fn(x : i32) -> i32, Send)));
 test("dyn(Rc.new(<closure>, alloc : .Some(a))) places the cell in a", {
   counts := _Counts(live : usize(0));
-  heap := _counting(addr_of(counts));
+  heap := unsafe(_counting(addr_of(counts)));
   base := i32(10);
   {
     d := _Detector(detect : dyn(Box.new(x => (x + base), alloc : .Some(heap))));
@@ -135,7 +135,7 @@ test("dyn(Rc.new(<closure>, alloc : .Some(a))) places the cell in a", {
 });
 test("dyn(Arc.new(<closure>, alloc : .Some(a))) places the atomic cell in a", {
   counts := _Counts(live : usize(0));
-  heap := _counting(addr_of(counts));
+  heap := unsafe(_counting(addr_of(counts)));
   {
     s := _SendDetector(detect : dyn(Box.new(x => (x + i32(40)), alloc : .Some(heap))));
     assert(counts.live == usize(1), `the closure's cell is in the allocator: ${counts.live}`);
@@ -212,7 +212,7 @@ test("Rc(type_of(f)).new(f) of an Impl(Fn) parameter dispatches, per closure", {
 // type from the value.
 test("Rc.new, Box.new and Arc.new infer the payload type, alloc included", {
   counts := _Counts(live : usize(0));
-  heap := _counting(addr_of(counts));
+  heap := unsafe(_counting(addr_of(counts)));
   {
     a := Rc.new(i32(1), alloc : .Some(heap));
     b := Box.new(i32(2), alloc : .Some(heap));

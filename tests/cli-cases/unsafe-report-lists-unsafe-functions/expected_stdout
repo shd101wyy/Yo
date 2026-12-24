@@ -1,0 +1,137 @@
+$ yo unsafe-report main.yo
+Unsafe surface report
+=====================
+
+Scanned 1 .yo file(s); 0 declare pragma(Pragma.AllowUnsafe);.
+  unsafe(...) sites: 5
+    extern-call: 0
+    deref:       2
+    arith:       0
+    addr-of:     3
+    other:       0
+  asm(...) sites:    0
+  extern(...) sites: 0
+  unsafe functions:  3 in 1 module(s)
+
+Findings (file:line:col):
+  main.yo:6:47: unsafe(deref) — read :: (fn(p : *i32, requires(true)) -> i32)(unsafe(p.*));
+  main.yo:10:35: unsafe(deref) — get : (fn(self : &Self) -> i32)(unsafe(self._p.*)),
+  main.yo:17:18: unsafe(addr-of) — c := Cell(_p : unsafe(addr_of(x)));
+  main.yo:19:20: unsafe(addr-of) — println(safe_sum(unsafe(read(unsafe(addr_of(x)))), i32(0)));
+  main.yo:19:32: unsafe(addr-of) — println(safe_sum(unsafe(read(unsafe(addr_of(x)))), i32(0)));
+
+Unsafe functions (file:line:col):
+  main.yo:6:1: read — 1 unsafe(...) site(s)
+    requires(true)
+  main.yo:10:3: Cell.get — 1 unsafe(...) site(s)
+  main.yo:15:1: main — 3 unsafe(...) site(s)
+
+Unsafe functions per module:
+  3  main.yo
+rc=0
+$ yo unsafe-report main.yo --json
+{
+  "privilegedFiles": [],
+  "findings": [
+    {
+      "file": "main.yo",
+      "line": 6,
+      "column": 47,
+      "kind": "unsafe",
+      "subKind": "deref",
+      "snippet": "read :: (fn(p : *i32, requires(true)) -> i32)(unsafe(p.*));"
+    },
+    {
+      "file": "main.yo",
+      "line": 10,
+      "column": 35,
+      "kind": "unsafe",
+      "subKind": "deref",
+      "snippet": "get : (fn(self : &Self) -> i32)(unsafe(self._p.*)),"
+    },
+    {
+      "file": "main.yo",
+      "line": 17,
+      "column": 18,
+      "kind": "unsafe",
+      "subKind": "addr-of",
+      "snippet": "c := Cell(_p : unsafe(addr_of(x)));"
+    },
+    {
+      "file": "main.yo",
+      "line": 19,
+      "column": 20,
+      "kind": "unsafe",
+      "subKind": "addr-of",
+      "snippet": "println(safe_sum(unsafe(read(unsafe(addr_of(x)))), i32(0)));"
+    },
+    {
+      "file": "main.yo",
+      "line": 19,
+      "column": 32,
+      "kind": "unsafe",
+      "subKind": "addr-of",
+      "snippet": "println(safe_sum(unsafe(read(unsafe(addr_of(x)))), i32(0)));"
+    }
+  ],
+  "totals": {
+    "filesScanned": 1,
+    "privileged": 0,
+    "unsafeSites": 5,
+    "unsafeBySubKind": {
+      "extern-call": 0,
+      "deref": 2,
+      "arith": 0,
+      "addr-of": 3,
+      "other": 0
+    },
+    "asmSites": 0,
+    "externSites": 0
+  },
+  "topExternCallees": [],
+  "unsafeFunctions": [
+    {
+      "file": "main.yo",
+      "line": 6,
+      "column": 1,
+      "name": "read",
+      "sites": 1,
+      "requires": ["requires(true)"],
+      "ensures": []
+    },
+    {
+      "file": "main.yo",
+      "line": 10,
+      "column": 3,
+      "name": "Cell.get",
+      "sites": 1,
+      "requires": [],
+      "ensures": []
+    },
+    {
+      "file": "main.yo",
+      "line": 15,
+      "column": 1,
+      "name": "main",
+      "sites": 3,
+      "requires": [],
+      "ensures": []
+    }
+  ],
+  "unsafeFunctionsByModule": [
+    {
+      "module": "main.yo",
+      "count": 3
+    }
+  ]
+}
+rc=0
+$ yo unsafe-report . --write-baseline
+unsafe-report: wrote unsafe-baseline.tsv (1 module(s) with unsafe functions)
+rc=0
+$ !cat unsafe-baseline.tsv
+# The unsafe functions of this package, per module (RV-1, VERDICTS-112): <module>\t<count>.
+# A module this file does not list has 0, and `yo build` fails when a module's count is above its line.
+# `yo unsafe-report <dir> --write-baseline` rewrites it.
+main.yo	3
+rc=0

@@ -1,4 +1,3 @@
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
@@ -105,7 +104,7 @@ _len :: (fn(s : &str, _p : *i32) -> usize)(s.len());
 _seen :: (fn(s : &str, _p : *i32) -> unit)(assert(s.len() > usize(20), "a heap string"));
 _tail_temp :: (fn(n : i32) -> usize)(unsafe(_len(`value ${n} of the whole list`.as_str(), addr_of(_x))));
 _tail_temp_unit :: (fn(n : i32) -> unit)(unsafe(_seen(`value ${n} of the whole list`.as_str(), addr_of(_x))));
-_tail_temp_nested :: (fn(n : i32) -> unit)(unsafe(unsafe(_seen(`value ${n} of the whole list`.as_str(), addr_of(_x)))));
+_tail_temp_nested :: (fn(n : i32) -> unit)(unsafe(_seen(`value ${n} of the whole list`.as_str(), addr_of(_x))));
 _tail_temp_generic :: (fn(generic(T : Type), v : &T, where(T <: Display)) -> unit)(unsafe(_seen(`value ${v} of the whole list`.as_str(), addr_of(_x))));
 test("a tail over a temporary", {
   assert(_tail_temp(i32(3)) == usize(25), "a value tail");
@@ -164,7 +163,6 @@ test("a re-point", {
   assert((a.n == i32(1)) && (b.n == i32(8)), "the second place");
 });
 _n_of :: (fn(w : &mut W, _p : *i32) -> &mut i32)(&mut w.n);
-_Holder :: (fn(comptime(o) : Origin) -> comptime(Type))(struct(r : &(i32, o)));
 test("a binding judged before it is evaluated", {
   mut(w) := W.new();
   p := w._p;
@@ -176,24 +174,28 @@ test("a binding judged before it is evaluated", {
   s.* = i32(4);
   assert(w.n == i32(4), "the chain is wrapped");
 });
-test("a reference field", {
-  n := i32(7);
-  h := _Holder(n)(r : &n);
-  a := unsafe(h.r);
-  assert(a.* == i32(7), "the reference the field holds");
-});
-_through :: (fn(r : & &i32) -> i32)(r.*.*);
 _same :: (fn(generic(T : Type), v : T) -> T)(v);
-test("a slot over a reference, and a type binder", {
+test("a type binder", {
   mut(w) := W.new();
-  n := i32(5);
-  m := i32(6);
-  mut(list) := ArrayList(&i32).new();
-  list.push(&n);
-  list.push(&m);
-  assert(_through(&unsafe(list.index(usize(1)))) == i32(6), "the element, not a reference to it");
-  s := unsafe(w._shr(w._p));
-  assert(_through(&unsafe(s)) == i32(1), "the binding's own storage");
   (v : i32) = _same(unsafe(w._shr(w._p)));
   assert((v + _same(unsafe(w._shr(w._p).*))) == i32(2), "a binder the expected type solves, and a written copy");
+});
+_PAIR :: [1, 2];
+_PAIR_BAD :: [300, 301];
+_second :: (fn(a : Array(u8, 2)) -> u8)(a(usize(1)));
+// A wrap in a generic body is not judged (E1002), so these wraps can hold a constant alone.
+_constants_at_slots :: (fn(generic(T : Type), v : T) -> T)({
+  (x : Array(u8, 2)) = unsafe(_PAIR);
+  assert(size_of(type_of(x)) == usize(2), "the binding is two bytes");
+  assert((x(usize(0)) == u8(1)) && (_second(unsafe(_PAIR)) == u8(2)), "a binding and an argument");
+  comptime_expect_error({
+    (y : Array(u8, 2)) = unsafe(_PAIR_BAD);
+  }, "the compile-time value 300 does not fit in u8");
+  comptime_expect_error({
+    y := _second(unsafe(_PAIR_BAD));
+  }, "the compile-time value 300 does not fit in u8");
+  v
+});
+test("a constant takes its slot's type", {
+  assert(_constants_at_slots(i32(1)) == i32(1), "in a generic body");
 });

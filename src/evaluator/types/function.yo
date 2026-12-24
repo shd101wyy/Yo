@@ -66,7 +66,6 @@ pragma(Pragma.AllowUnsafe);
   type_prohibits_comptime_modifier,
   type_contains_some_type,
   type_holds_unsafe_cell,
-  parameter_type_contains_raw_ptr,
   get_all_some_types,
   enum_phantom_type_arg_somes,
   is_bound_closure_identity,
@@ -83,7 +82,7 @@ pragma(Pragma.AllowUnsafe);
   unsized_by_value_error
 }
 :: import("../../types/utils.yo");
-{ is_implicitly_unsafe_capable_file, reject_reserved_binder } :: import("../memory-safety.yo");
+{ reject_reserved_binder } :: import("../memory-safety.yo");
 { subst_new, subst_add, subst_adopt_own_resolution, subst_lookup, substitute, Substitution } :: import("../../types/substitution.yo");
 {
   get_value_of_some_type_from_env,
@@ -99,6 +98,7 @@ pragma(Pragma.AllowUnsafe);
 { AnyError } :: import("std/error");
 { reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
+{ requires_condition, reject_literal_message } :: import("../clause-message.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { Token, TokenKind, empty_token_text, TokenData } :: import("../../token.yo");
@@ -576,6 +576,64 @@ copy_func_where_constraints :: (fn(from_id : &String, to_id : &String) -> unit)(
     },
     .None => ()
   );
+});
+/// The type variables a `fn(...)` type expression minted for its type binders
+/// (`generic(T : Type)`, `comptime(T) : Type`), keyed by the expression's id
+/// (`FuncMeta.origin_id`). A type that is evaluated again (a re-run after a
+/// forward declaration) mints new ones, and a function type of either round may
+/// still be in use, so all of them are kept, the newest last.
+FuncBinderVar :: struct(label : String, some_ty : TypeValue);
+derive(FuncBinderVar, Clone);
+(g_func_binder_vars : RefCell(HashMap(String, ArrayList(FuncBinderVar)))) = RefCell(HashMap(String, ArrayList(FuncBinderVar))).new(HashMap(String, ArrayList(FuncBinderVar)).new());
+/// Record that `value`, the binding of the binder `label`, is its type
+/// variable. A binder with no type variable (a value binder) adds nothing.
+_collect_func_binder_var :: (
+  fn(label : &String, value : &Option(EvalValue), out : &mut ArrayList(FuncBinderVar), ensures(out.len() >= old(out.len()))) -> unit
+)(
+  match(
+    value,
+    .Some(Rc(.TypeVal(bv_t))) => if(is_some_type(bv_t), {
+      out.push(FuncBinderVar(label : label.clone(), some_ty : Rc.clone(bv_t)));
+    }),
+    _ => ()
+  )
+);
+register_func_binder_vars :: (
+  fn(
+    func_id : &String,
+    vars : &ArrayList(FuncBinderVar),
+    ensures((vars.len() == usize(0)) || g_func_binder_vars.with({ func_id }(m) => m.contains_key(func_id)))
+  ) -> unit
+)({
+  if(vars.len() == usize(0), {
+    return(());
+  });
+  record_owned_func_id(func_id.clone());
+  all := match(g_func_binder_vars.with({ func_id }(m) => m.get(func_id).cloned()), .Some(prev) => prev, .None => ArrayList(FuncBinderVar).new());
+  all.append(vars.clone());
+  func_id_owned := func_id.clone();
+  g_func_binder_vars.with_mut({ func_id_owned, all }(m) => m.insert(func_id_owned.clone(), all.clone()));
+});
+/// The type variables recorded for the binder `label` of the function type
+/// `func_id`, the newest last.
+get_func_binder_vars :: (
+  fn(
+    func_id : &String,
+    label : &String,
+    ensures((r.len() == usize(0)) || g_func_binder_vars.with({ func_id }(m) => m.contains_key(func_id)))
+  ) -> (r : ArrayList(TypeValue))
+)({
+  out := ArrayList(TypeValue).new();
+  match(
+    g_func_binder_vars.with({ func_id }(m) => m.get(func_id).cloned()),
+    .Some(vars) => for(&vars, v => {
+      if(v.label == label.*, {
+        out.push(Rc.clone(v.some_ty));
+      });
+    }),
+    .None => ()
+  );
+  out
 });
 /// Return the where-clause constraints for `func_id` (empty when none).
 get_func_where_constraints :: (fn(func_id : &String) -> ArrayList(WhereConstraintEntry))(
@@ -2140,35 +2198,16 @@ _signature_has_bound :: (fn(sig : &SignatureSource, label : &String, rhs : &AstE
   });
   false
 });
-/// The edit that writes the bound `bound` (`T <: Clone`) into `sig`: inside
-/// its first `where(`, else as a new clause before its first contract clause
-/// (`requires`, `ensures`, `decreases`, `assumed`), else after its last
-/// parameter, where the clause order puts `where(...)`. `.None` when that
-/// place does not read back from the source.
+/// The edit that writes the bound `bound` (`T <: Clone`) into `sig`, as a
+/// `where(...)` clause before its first clause (`where`, `duck`, `requires`,
+/// `ensures`, `decreases`, `assumed`), else after its last parameter, where
+/// the clause order puts `where(...)`. `.None` when that place does not read
+/// back from the source.
 _bound_insertion_repair :: (fn(sig : &SignatureSource, bound : &String) -> Option(Tuple(Span, String)))({
-  (i : usize) = usize(0);
-  while(i < sig.params.len(), i = (i + usize(1)), {
-    p := sig.params(i).clone();
-    if(ast_expr_is_fn_call_of(&p, BK_WHERE, Option(usize).None), {
-      wt := ast_expr_token(&p);
-      w_input := wt.*.input.*.clone();
-      w_open := (usize(wt.*.byte_offset) + wt.*.value.*.len());
-      if((w_open >= w_input.len()) || (w_input.byte_at(w_open) != u8(40)), {
-        return(Option(Tuple(Span, String)).None);
-      });
-      return(
-        match(
-          source_span_from_anchor(&wt, w_open + usize(1), w_open + usize(1)),
-          .Some(sp) => Option(Tuple(Span, String)).Some((sp, `${bound}, `)),
-          .None => Option(Tuple(Span, String)).None
-        )
-      );
-    });
-  });
   (ci : usize) = usize(0);
   while(ci < sig.params.len(), ci = (ci + usize(1)), {
     cp := sig.params(ci).clone();
-    if(_clause_zone(&cp) >= usize(3), {
+    if(_clause_zone(&cp) >= usize(2), {
       ct := ast_expr_token(&cp);
       return(
         match(
@@ -2950,26 +2989,6 @@ evaluate_function_parameter :: (
       )
     }
   );
-  // Raw-view naming gate (plans/archive/SLICE_REWORK.md): a SAFE file may not
-  // annotate a parameter with a type whose representation carries a raw
-  // pointer (`*[T]`, structs wrapping *(T), ...). The prelude's
-  // `Allocator` passes as an opaque handle (plans/reference/ALLOCATOR_PLACEMENT.md A2).
-  if(!ctx.unsafe_context &&
-    !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(expr).*.module_path.*.clone())) &&
-      parameter_type_contains_raw_ptr(&final_param_type), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `Raw-pointer-carrying types ('${type_to_string(&final_param_type)}') are not available in safe code.\n\nUse owned collections (ArrayList/String), 'name : &mut T' parameters for in-place mutation, or 'str' for static string views. If this file genuinely needs the raw view, add 'pragma(Pragma.AllowUnsafe);' at the top.`
-            )
-          )
-        )
-      )
-    );
-  });
   // `Origin` is a kind a signature declares in `generic(...)` (decision 43
   // step 2), or a type constructor declares as `comptime(p) : Origin`
   // (step 3, N2a; whether the function is a type constructor is checked once
@@ -4674,8 +4693,10 @@ evaluate_function_parameters :: (
       max_name = z_name;
     });
   });
-  // Each contract builtin may appear at most once in a signature (single-call
-  // rule: `requires(P1, P2, ...)`). Zero-argument forms are rejected.
+  // `requires` and `ensures` state one condition each and may be repeated: the
+  // repeats are a conjunction, in written order (`clause-message.yo`).
+  // `decreases` and `assumed` are written once. Zero-argument forms are
+  // rejected.
   (requires_exprs : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
   (ensures_exprs : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
   (decreases_expr : Option(AstExpr)) = Option(AstExpr).None;
@@ -4704,32 +4725,8 @@ evaluate_function_parameters :: (
           )
         );
       });
-      if(seen_requires, {
-        return(
-          .Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&c_expr),
-                  String.from("Multiple 'requires(...)' clauses in the same signature are a syntax error. Combine the predicates into one call: 'requires(P1, P2, ...)'.")
-                )
-              )
-            )
-          )
-        );
-      });
       seen_requires = true;
-      (cri : usize) = usize(0);
-      while(cri < c_args.len(), {
-        match(
-          c_args.get(cri).cloned(),
-          .Some(p) => {
-            requires_exprs.push(p);
-          },
-          .None => ()
-        );
-        cri = (cri + usize(1));
-      });
+      requires_exprs.push(try(requires_condition(&c_args)));
       continue;
     });
     if(ast_expr_is_fn_call_of(&c_expr, BF_ENSURES, Option(usize).None), {
@@ -4748,32 +4745,9 @@ evaluate_function_parameters :: (
           )
         );
       });
-      if(seen_ensures, {
-        return(
-          .Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&c_expr),
-                  String.from("Multiple 'ensures(...)' clauses in the same signature are a syntax error. Combine the predicates into one call: 'ensures(Q1, Q2, ...)'.")
-                )
-              )
-            )
-          )
-        );
-      });
       seen_ensures = true;
-      (cei : usize) = usize(0);
-      while(cei < e_args.len(), {
-        match(
-          e_args.get(cei).cloned(),
-          .Some(p) => {
-            ensures_exprs.push(p);
-          },
-          .None => ()
-        );
-        cei = (cei + usize(1));
-      });
+      try(reject_literal_message(&e_args, usize(1), &String.from(BF_ENSURES)));
+      for(&e_args, e_arg => ensures_exprs.push(e_arg.clone()));
       continue;
     });
     if(ast_expr_is_fn_call_of(&c_expr, BF_DECREASES, Option(usize).None), {
@@ -4807,6 +4781,7 @@ evaluate_function_parameters :: (
         );
       });
       seen_decreases = true;
+      try(reject_literal_message(&d_args, usize(0), &String.from(BF_DECREASES)));
       // One component is the measure itself; several are a LEXICOGRAPHIC
       // measure, stored as the decreases(...) call, whose components the
       // verifier reads back (A5 of plans/archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md).
@@ -4994,7 +4969,7 @@ evaluate_function_parameters :: (
           )
         );
       });
-      try(check_where_clause_form(&where_param));
+      try(check_where_clause_form(&where_param, false));
       (wai : usize) = usize(0);
       while(wai < where_args.len(), wai = (wai + usize(1)), {
         match(where_args.get(wai).cloned(), .Some(we) => where_clause_exprs.push(we), .None => ());
@@ -5768,6 +5743,7 @@ evaluate_function_type :: (
   // annotation (`Type` for `generic(T : Type)`), not its SomeT: the SomeT is
   // the frame's binding of its label, as for the comptime parameters below.
   where_constraint_entries := ArrayList(WhereConstraintEntry).new();
+  binder_vars := ArrayList(FuncBinderVar).new();
   (wce_i : usize) = usize(0);
   while(wce_i < params_result.forall_params.len(), {
     wfp := match(
@@ -5780,11 +5756,15 @@ evaluate_function_type :: (
     );
     match(
       get_variables_from_env(&env_mut, &wfp.label).last().cloned(),
-      .Some(wfp_var) => match(
-        wfp_var.*.value().get(usize(0)),
-        .Some(Rc(.TypeVal(wfp_tb))) => _collect_where_constraints_from_some_t(&wfp.label, &wfp_tb, &mut where_constraint_entries),
-        _ => ()
-      ),
+      .Some(wfp_var) => {
+        wfp_val := wfp_var.*.value().get(usize(0));
+        _collect_func_binder_var(&wfp.label, &wfp_val, &mut binder_vars);
+        match(
+          wfp_val,
+          .Some(Rc(.TypeVal(wfp_tb))) => _collect_where_constraints_from_some_t(&wfp.label, &wfp_tb, &mut where_constraint_entries),
+          _ => ()
+        );
+      },
       .None => ()
     );
     wce_i = (wce_i + usize(1));
@@ -5804,12 +5784,16 @@ evaluate_function_type :: (
       if(ct_vars.len() > usize(0), {
         match(
           ct_vars.last().cloned(),
-          .Some(ct_var) => match(
-            ct_var.*.value().get(usize(0)),
-            .Some(Rc(.TypeVal(ct_tb))) => _collect_where_constraints_from_some_t(&wpp.label, &ct_tb, &mut where_constraint_entries),
-            .Some(_) => (),
-            .None => ()
-          ),
+          .Some(ct_var) => {
+            ct_val := ct_var.*.value().get(usize(0));
+            _collect_func_binder_var(&wpp.label, &ct_val, &mut binder_vars);
+            match(
+              ct_val,
+              .Some(Rc(.TypeVal(ct_tb))) => _collect_where_constraints_from_some_t(&wpp.label, &ct_tb, &mut where_constraint_entries),
+              .Some(_) => (),
+              .None => ()
+            );
+          },
           .None => ()
         );
       });
@@ -5924,6 +5908,7 @@ evaluate_function_type :: (
   // under the FuncVal id by try_to_implement_function_by_function_type) so the
   // call site can validate bound concrete types against them.
   register_func_where_constraints(ast_expr_id(expr).to_string(), &where_constraint_entries);
+  register_func_binder_vars(ast_expr_id(expr).to_string(), &binder_vars);
   // Register the where-clause EXPRESSIONS too
   // for the call-site re-application — see the exprs side-table comment above.
   register_func_where_clause_exprs(ast_expr_id(expr).to_string(), &params_result.where_clause_exprs);
@@ -6922,6 +6907,8 @@ purge_function_side_tables :: (fn(ids : &ArrayList(String)) -> unit)({
         _r16 := g_func_return_label.with_mut({ id_r16 }(m) => m.remove(&id_r16));
         id_r17 := id.clone();
         _r17 := g_func_gen_body.with_mut({ id_r17 }(m) => m.remove(&id_r17));
+        id_r18 := id.clone();
+        _r18 := g_func_binder_vars.with_mut({ id_r18 }(m) => m.remove(&id_r18));
       },
       .None => ()
     );
@@ -6929,8 +6916,32 @@ purge_function_side_tables :: (fn(ids : &ArrayList(String)) -> unit)({
   });
 });
 export(evaluate_function_type, _resolve_some_types_deep);
+/// The label of the parameter whose default is `caller_location()` (the
+/// call's site), `.None` when no parameter has it. `defaults` and `labels`
+/// are a function's per-parameter defaults and labels.
+caller_site_param :: (
+  fn(
+    defaults : &ArrayList(Option(AstExpr)),
+    labels : &ArrayList(String),
+    // The label is the parameter's own.
+    ensures(r.is_none() || ((defaults.len() > usize(0)) && (labels.len() > usize(0))))
+  ) -> (r : Option(String))
+)({
+  (i : usize) = usize(0);
+  while(i < defaults.len(), i = (i + usize(1)), {
+    match(
+      defaults.get(i).cloned(),
+      .Some(.Some(d)) => if(is_caller_location_default(&d), {
+        return(labels.get(i).cloned());
+      }),
+      _ => ()
+    );
+  });
+  .None
+});
+export(caller_site_param);
 /// Total entries across the per-function side tables (the B2 plateau test's probe).
-function_side_table_entry_count :: (fn() -> usize)(g_func_param_defaults.with(_c_len_3) + g_func_variadic_params.with(_c_len_4) + g_func_param_assigned_values.with(_c_len_3) + g_func_param_comptime.with(_c_len_5) + g_func_return_type_expr.with(_c_len_6) + g_func_param_default_exprs.with(_c_len_7) + g_func_param_type_exprs.with(_c_len_8) + g_func_where_constraints.with(_c_len_9) + g_func_where_clause_exprs.with(_c_len_10) + g_func_requires_exprs.with(_c_len_10) + g_func_ensures_exprs.with(_c_len_10) + g_func_decreases_expr.with(_c_len_6) + g_func_assumed_body.with(_c_len_2) + g_func_gen_body.with(_c_len_2) + g_func_refined_params.with(_c_len_11) + g_func_return_label.with(_c_len_12));
+function_side_table_entry_count :: (fn() -> usize)(g_func_param_defaults.with(_c_len_3) + g_func_variadic_params.with(_c_len_4) + g_func_param_assigned_values.with(_c_len_3) + g_func_param_comptime.with(_c_len_5) + g_func_return_type_expr.with(_c_len_6) + g_func_param_default_exprs.with(_c_len_7) + g_func_param_type_exprs.with(_c_len_8) + g_func_where_constraints.with(_c_len_9) + g_func_binder_vars.with(m => m.len()) + g_func_where_clause_exprs.with(_c_len_10) + g_func_requires_exprs.with(_c_len_10) + g_func_ensures_exprs.with(_c_len_10) + g_func_decreases_expr.with(_c_len_6) + g_func_assumed_body.with(_c_len_2) + g_func_gen_body.with(_c_len_2) + g_func_refined_params.with(_c_len_11) + g_func_return_label.with(_c_len_12));
 export(purge_function_side_tables, function_side_table_entry_count);
 export(SignatureSource, throw_bound_in_kind_slot);
 export(evaluate_function_parameters, is_origin_qualified_reference_expr, evaluate_reference_type, evaluate_origin_argument, reject_annotation_naming_its_binding, _type_origin_names_into);
@@ -6972,6 +6983,7 @@ export(
   copy_func_where_constraints,
   get_func_where_constraints,
   get_func_where_clause_exprs,
+  get_func_binder_vars,
   WhereConstraintEntry
 );
 export(

@@ -105,6 +105,9 @@ len_ref :: (fn(s : & &str) -> usize)(s.*.len());
 len_gen :: (fn(generic(T : Type), s : &T, where(T <: Display)) -> usize)(s.to_string().len());
 same :: (fn(a : &str, b : &str) -> bool)(a == b);
 len_param :: (fn(comptime(s) : &str) -> usize)(len_str(s) + len_ref(&s) + len_gen(&s));
+len_gen_param :: (fn(comptime(s) : &str) -> usize)(len_gen(&s));
+len_unsized :: (fn(generic(T : ?Sized), s : &T, where(T <: Display)) -> usize)(s.to_string().len());
+len_unsized_param :: (fn(comptime(s) : &str) -> usize)(len_unsized(s) + len_unsized(&s) + len_unsized("constant"));
 NameRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(&(str, static), p)));
 kept :: (fn(q : &i32) -> NameRef(q))(NameRef(q)(r : &NAMED.name));
 test("a constant string at a `&str` slot is the pair", {
@@ -126,6 +129,8 @@ test("a constant string at a `&&str` or `&T` slot is a static object", {
   assert(len_gen(&STR_TYPED) == usize(8), "typed `&str`, generic");
   assert(len_gen(&NAMED.name) == usize(8), "a field, generic");
   assert(len_param("constant") == usize(24), "a comptime parameter at the three slots");
+  assert(len_gen_param("constant") == usize(8), "a comptime parameter lent to a type parameter alone");
+  assert(len_unsized_param("constant") == usize(24), "the pair, the place that holds it, and a literal");
   a := i32(41);
   w := kept(&a);
   assert(burn(i32(9)) == i32(9), "the stack is reused");

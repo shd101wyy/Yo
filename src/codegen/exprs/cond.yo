@@ -20,12 +20,13 @@ import("std/fmt");
 { is_unit_type, is_pointer_type } :: import("../../types/guards.yo");
 { fn_result_is_ref } :: import("../../types/definitions.yo");
 { is_temp_variable_name } :: import("../../utils.yo");
-{ FunctionGenerationContext } :: import("../functions/context.yo");
+{ FunctionGenerationContext, always_leaves_block } :: import("../functions/context.yo");
 { _call_generate_expr, chain_leaf_pointer_code } :: import("./dispatch.yo");
 { generate_deferred_drop_expressions, has_pending_emittable_drop } :: import("./drop-dup.yo");
 { _flush_stmt_lent_temp_drops } :: import("./begin.yo");
 { concat_pending_drops, declare_c_var_name, get_type_string, fresh_local_name, note_line_position, push_declared_scope, scope_stack_contains } :: import("../utils/index.yo");
 { replace } :: import("std/mem");
+{ trace_scope_end } :: import("../utils/drop-trace.yo");
 /// True for an ASCII word byte ([A-Za-z0-9_]).
 _is_word_byte :: (fn(b : u8) -> bool)(
   ((b >= u8(97)) && (b <= u8(122))) || ((b >= u8(65)) && (b <= u8(90))) || ((b >= u8(48)) && (b <= u8(57))) || (b == u8(95))
@@ -178,8 +179,10 @@ _emit_unassigned_arm_code :: (fn(value : &AstExpr, value_code : &String, indent 
   });
 });
 /// Emit a non-begin arm value: control-flow statements emit directly, a value
-/// is assigned to the cond temp, and an unassigned (unit) arm's rendered
-/// statement is emitted as a statement.
+/// is assigned to the cond temp unless its evaluation always leaves the arm
+/// (`always_leaves_block`: the code then names a temp of the type the value
+/// returns), and an unassigned (unit) arm's rendered statement is emitted as a
+/// statement.
 _emit_value_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : &Option(String), is_unit : bool, cond_outer_is_ptr : bool, context : &mut FunctionGenerationContext) -> unit)({
   // The bare arm's scope-end drops ride the value node's list; feed them
   // into the pending path for the arm's generation, as `_emit_begin_arm`
@@ -202,6 +205,7 @@ _emit_value_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
   if(has_pending_emittable_drop(value, context), {
     generate_deferred_drop_expressions(value, value_indent, context);
   });
+  trace_scope_end(value, context);
   context.pending_deferred_drops = prev_pending;
 });
 /// Whether the cond's result temp is a C variable declared in a C block that
@@ -220,7 +224,7 @@ _emit_value_arm_body :: (fn(value : &AstExpr, value_indent : &String, temp_var_o
     line.push_str(value_code.as_str());
     line.push_str(";");
     context.base.emitter.emit_string_line(&line);
-  }, if(value_code.len() == usize(0), (), {
+  }, if((value_code.len() == usize(0)) || always_leaves_block(value, context), (), {
     assigned := match(
       temp_var_opt,
       .Some(tv) => if(!is_unit, {
@@ -298,7 +302,8 @@ _emit_begin_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
               context.base.emitter.emit_string_line(&line);
             }, match(
               temp_var_opt,
-              .Some(tv) => if(!is_unit, {
+              // A value that always leaves the arm is not the arm's to store.
+              .Some(tv) => if(!is_unit && !always_leaves_block(&final_expr, context), {
                 mut(line) := value_indent.clone();
                 line.push_str(tv.as_str());
                 line.push_str(" = ");
@@ -324,6 +329,7 @@ _emit_begin_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
   // path the return emits it from pending; any emission here after a
   // control-flow tail is unreachable dead code.)
   generate_deferred_drop_expressions(value, value_indent.clone(), context);
+  trace_scope_end(value, context);
   context.pending_deferred_drops = prev_pending;
 });
 /// Emit `if (<condition>) {` for a cond arm. A call nested INSIDE the

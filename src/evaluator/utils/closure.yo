@@ -9,7 +9,7 @@
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
 { function_reaches_non_send_global, d1_reach_memo, d1_note_thread_reach, d1_note_closure_captures } :: import("../effects/mutation-summary.yo");
-{ is_implicitly_unsafe_capable_file, is_destroying_builtin_call_capable, ownership_builtin_error_message } :: import("../memory-safety.yo");
+{ is_std_module, unsafe_gate, raw_operation_error, ownership_builtin_why } :: import("../memory-safety.yo");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -258,7 +258,7 @@ _declared_bound_requires :: (fn(ty : &TypeValue, trait_type : &TypeValue) -> boo
 // global, directly or through the functions it calls
 // (`function_reaches_non_send_global`). Separate from the capture check
 // because a closure with NO captures has no capture struct and still reaches
-// globals. A pragma'd file (std's relay closures included) is the audited
+// globals. std (its relay closures included) is the audited
 // ===========================================================================
 // Rules D1 + D4 for function VALUES (plans/reference/PARALLELISM_RULES.md)
 // ===========================================================================
@@ -799,7 +799,8 @@ validate_send_closure_global_reach :: (
   // parameter) reads it through `g_closure_fids_by_some`. Walking it there,
   // with no defining env, would not resolve the local closures it calls.
   _note_fid_for_some_id(_some_id_of(wrapper_type), closure_fid.clone());
-  if(!is_implicitly_unsafe_capable_file(Option(String).Some(error_token.*.*.module_path.*.clone())), {
+  // std's closures are D1's audited base (the threading runtime itself).
+  if(!is_std_module(&error_token.*.*.module_path.*), {
     reach := function_reaches_non_send_global(closure_fid.clone(), closure_body, &ctx.expr_info_table, env);
     // Only a closure that really runs on another thread publishes its reads
     // (issues/fixed/a-non-send-closure-reading-a-global-marks-it-thread-reached.md).
@@ -1824,8 +1825,8 @@ evaluate_yo_capture_field :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut
   // clone template that writes it is `auto-generated://` code
   // (issues/fixed/2026-11-21-the-rc-ownership-builtins-are-callable-outside-unsafe.md).
   cf_tok := ast_expr_token(expr);
-  if(!is_destroying_builtin_call_capable(Option(String).Some(cf_tok.*.module_path.*.clone())), {
-    return(.Err(dyn(Box.new(format_error_message(&cf_tok, ownership_builtin_error_message(&String.from(BF_YO_CAPTURE_FIELD), &ast_expr_to_string(&recv)))))));
+  if(!unsafe_gate(&cf_tok, expr, &String.from("adding an owner the compiler does not record"), false), {
+    return(.Err(dyn(Box.new(raw_operation_error(&cf_tok, &`\`${BF_YO_CAPTURE_FIELD}(${ast_expr_to_string(&recv)}, ...)\``, &ownership_builtin_why(&ast_expr_to_string(&recv)))))));
   });
   idx_e := match(cf_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
   ev_recv := try(evaluate_expression_raw(&recv, env, ctx));

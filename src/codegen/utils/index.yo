@@ -98,7 +98,6 @@ get_uses_tls :: (fn() -> bool)(g_uses_tls);
   ast_transparent_node
 } :: import("../../expr.yo");
 { EvalValue } :: import("../../value.yo");
-{ is_io_async_call } :: import("../../evaluator/async/await-analysis.yo");
 { is_builtin_yo_inline_function } :: import("../constants.yo");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -349,11 +348,12 @@ CodeGenContext :: struct(
   /// Current loop label for break/continue in nested match (goto target);
   /// `.None` outside a loop.
   current_loop_label : Option(String),
-  /// Current continue label for 3-arg while loops (jump before the step);
-  /// `.None` outside such a loop.
+  /// Current continue label (the end of the loop's body, before a step);
+  /// `.None` outside a loop.
   current_continue_label : Option(String),
-  /// True while emitting inside a match (a C switch) — break needs goto, not
-  /// plain break.
+  /// True while emitting inside a match (a C switch), a copy of an unrolled
+  /// loop's body (no C loop) or a loop's test or step (whose exits belong to
+  /// the enclosing loop) — break needs goto, not plain break.
   inside_match : bool,
   /// typeid static declarations: type id → the C static variable name whose
   /// address is the type's runtime id.
@@ -2577,8 +2577,14 @@ concat_pending_drops :: (
 /// it did not move (plans/reference/VALUES_AND_OWNERSHIP.md decision 37) — except in an
 /// `io.async` state machine that owns its capture list (`sm_owns_captures`,
 /// `InlineSmLowering.owns_fnonce_captures`): there the dispose drops them.
+///
+/// The target is the capture when the name resolves, at the drop, to a binding
+/// at or below the closure's capture frame `capture_frame_level`, the test a
+/// read of the name makes: a pattern binding of the body may shadow a capture's
+/// name, and its value is the body's to drop
+/// (issues/fixed/2026-12-23-a-pattern-binding-named-like-a-capture-is-never-dropped-in-the-closure.md).
 is_deferred_drop_for_closure_capture :: (
-  fn(drop_expr : &AstExpr, current_closure_captures : &Option(ArrayList(String)), sm_owns_captures : bool) -> bool
+  fn(drop_expr : &AstExpr, current_closure_captures : &Option(ArrayList(String)), capture_frame_level : Option(usize), sm_owns_captures : bool, base : &CodeGenContext) -> bool
 )({
   if(is_fnonce_capture_drop(ast_expr_id(drop_expr)), {
     return(sm_owns_captures);
@@ -2593,49 +2599,16 @@ is_deferred_drop_for_closure_capture :: (
     .Some(name) => match(
       current_closure_captures,
       .None => false,
-      .Some(captures) => captures.contains(&name)
+      .Some(captures) => (
+        captures.contains(&name) && match(
+          capture_frame_level,
+          .Some(level) => match(deferred_drop_target_variable(drop_expr, base), .Some(v) => (v.*.frame_level <= level), .None => true),
+          .None => true
+        )
+      )
     )
   )
 });
-/// Find the first async block in an expression that might be returned.
-/// For functions returning `Impl(Future(T))`, any async block in the body
-/// could be the return value, so the first one found is returned.
-find_returned_async_block :: (fn(expr : &Option(AstExpr)) -> Option(AstExpr))(
-  match(
-    expr,
-    .None => .None,
-    .Some(e) => cond(
-      is_io_async_call(&e.*) => .Some(Rc.clone(e.*)),
-      ast_expr_is_fn_call(&e.*) => match(
-        e,
-        Rc(.FnCall(_, _, Rc(args), _, _)) => {
-          (found : Option(AstExpr)) = .None;
-          n := args.len();
-          (ai : usize) = usize(0);
-          while(ai < n, {
-            match(
-              found.clone(),
-              .Some(_) => (),
-              .None => {
-                match(
-                  args.get(ai).cloned(),
-                  .Some(arg) => {
-                    found = recur(.Some(arg));
-                  },
-                  .None => ()
-                );
-              }
-            );
-            ai = (ai + usize(1));
-          });
-          found
-        },
-        Rc(.Atom(_, _)) => Option(AstExpr).None
-      ),
-      true => Option(AstExpr).None
-    )
-  )
-);
 /// ── Safe mode Phase 1 (plans/backlog/SAFE_MODE.md §4): bounds-checked
 /// subscripts ──
 /// Every emitted fixed-array / str element subscript must route its index
@@ -3029,7 +3002,6 @@ export(
   get_deferred_drop_target_atom_name,
   concat_pending_drops,
   is_deferred_drop_for_closure_capture,
-  find_returned_async_block,
   mark_needs_intel_asm_syntax,
   mark_uses_parallelism,
   get_uses_parallelism,

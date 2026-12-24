@@ -64,7 +64,7 @@ impl(
   ),
   // Binary search: returns the index of the entry with key `k`,
   // or the insertion point if not found.
-  _find : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> _FindResult)({
+  _find : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K)), where(Q <: Comparable(K))) -> _FindResult)({
     mut(lo) := usize(0);
     mut(hi) := self._entries.len();
     while(lo < hi, {
@@ -91,7 +91,7 @@ impl(
   /// The value stored under `k` as a `&` place into the map, or `.None` —
   /// O(log n) binary search; Rust's `get`. `self(k)` (the `Index` impl)
   /// asserts the key is present instead.
-  get : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> Option(&(V, self)))({
+  get : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K)), where(Q <: Comparable(K))) -> Option(&(V, self)))({
     r := self._find(k);
     cond(
       r.found => .Some(&self._entries(r.idx).1),
@@ -100,7 +100,7 @@ impl(
   }),
   /// The value stored under `k` as a `&mut` place into the map, or `.None` —
   /// Rust's `get_mut`.
-  get_mut : (fn(generic(Q : ?Sized), self : &mut Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> Option(&mut(V, self)))({
+  get_mut : (fn(generic(Q : ?Sized), self : &mut Self, k : &Q, where(K <: Ord(K)), where(Q <: Comparable(K))) -> Option(&mut(V, self)))({
     r := self._find(k);
     cond(
       r.found => .Some(&mut self._entries(r.idx).1),
@@ -119,13 +119,13 @@ impl(
         // copied, so a move-only key or value works. The whole entry moves,
         // never a field through `addr_of`: a `unit` value has no C storage
         // to point at.
-        p := addr_of(self._entries(r.idx));
-        old_ := __yo_ptr_read(p);
+        p := unsafe(addr_of(self._entries(r.idx)));
+        old_ := unsafe(__yo_ptr_read(p));
         drop(k);
         match(
           old_,
           (stored, old_value) => {
-            __yo_ptr_write(p, (stored, v));
+            unsafe(__yo_ptr_write(p, (stored, v)));
             .Some(old_value)
           }
         )
@@ -148,7 +148,7 @@ impl(
   }),
   /// Remove the entry for `k` and return its value, or `.None` — O(log n)
   /// to find it, O(n) to close the gap, and the key order is preserved.
-  remove : (fn(generic(Q : ?Sized), self : &mut Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> Option(V))({
+  remove : (fn(generic(Q : ?Sized), self : &mut Self, k : &Q, where(K <: Ord(K)), where(Q <: Comparable(K))) -> Option(V))({
     r := self._find(k);
     cond(
       // The entry moves out of the list, and the match moves its value out
@@ -159,7 +159,7 @@ impl(
   }),
   /// Whether `k` is present — Rust's `contains_key`. O(log n), and it does
   /// not touch the value.
-  contains_key : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> bool)(
+  contains_key : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K)), where(Q <: Comparable(K))) -> bool)(
     self._find(k).found
   ),
   /// Remove and return the lowest entry — Rust's `pop_first`.
@@ -208,7 +208,8 @@ BTreeMapIntoIter :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type
 );
 impl(
   generic(K : Type, V : Type),
-  where(K <: Clone, V <: Clone),
+  where(K <: Clone),
+  where(V <: Clone),
   BTreeMapIntoIter(K, V),
   Iterator(
     Item : Tuple(K, V),
@@ -239,31 +240,29 @@ impl(
 /// backing array, in key order. This is what `iter_raw()` returns (D14): nothing
 /// is dup'd, and `p.*.1` can be written in place.
 ///
-/// A raw view (decision 39, B7b): it holds the entry array's buffer pointer
-/// and the length `iter_raw()` saw, NOT the map, so it keeps nothing alive and is
-/// meant for `pragma(Pragma.AllowUnsafe)` code. The map must outlive the
-/// walk; an `insert` or `remove` during it shifts or reallocates that array
-/// and invalidates every pointer already yielded.
-BTreeMapRawIter :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type))(
+/// The iterator borrows the map: while it lives, a write to the map, a move
+/// or a drop of it is E0911. A yielded pointer carries no borrow. Reading
+/// through it is `unsafe(...)`, and it dangles once an `insert` or `remove` shifts or
+/// reallocates that array.
+BTreeMapRawIter :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin) -> comptime(Type))(
   struct(
-    _ptr : ?*Tuple(K, V),
-    _len : usize,
+    _coll : &(BTreeMap(K, V), p),
     _index : usize
   )
 );
 impl(
-  generic(K : Type, V : Type),
-  BTreeMapRawIter(K, V),
+  generic(K : Type, V : Type, p : Origin),
+  BTreeMapRawIter(K, V, p),
   Iterator(
     Item : *Tuple(K, V),
     next : (fn(self : &mut Self) -> Option(*Tuple(K, V)))(
       cond(
-        (self._index >= self._len) => .None,
+        (self._index >= self._coll._entries.len()) => .None,
         true =>
           match(
-            self._ptr,
+            self._coll._entries._ptr,
             .Some(ptr) => {
-              element_ptr := ptr.add(self._index);
+              element_ptr := unsafe(ptr.add(self._index));
               self._index = (self._index + usize(1));
               .Some(element_ptr)
             },
@@ -278,10 +277,9 @@ impl(
   BTreeMap(K, V),
   /// Raw walk in key order: yields a `*(Tuple(K, V))` into the backing
   /// array and leaves the map intact (D14). Safe code reads entries with
-  /// `for(&map, (k, v) => ...)`; this is the `pragma(Pragma.AllowUnsafe)`
-  /// form, whose iterator holds the array's buffer, not the map (B7b).
-  iter_raw : (fn(self : &Self) -> BTreeMapRawIter(K, V))(
-    BTreeMapRawIter(K, V)(_ptr : self._entries._ptr, _len : self._entries.len(), _index : usize(0))
+  /// `for(&map, (k, v) => ...)`. The map is borrowed while the iterator lives.
+  iter_raw : (fn(self : &Self) -> BTreeMapRawIter(K, V, self))(
+    BTreeMapRawIter(K, V, self)(_coll : self, _index : usize(0))
   )
 );
 /// Iterator over a BTreeMap's keys in ascending order — what `into_keys()`
@@ -371,7 +369,8 @@ BTreeMapRange :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type))(
 );
 impl(
   generic(K : Type, V : Type),
-  where(K <: Clone, V <: Clone),
+  where(K <: Clone),
+  where(V <: Clone),
   BTreeMapRange(K, V),
   Iterator(
     Item : Tuple(K, V),
@@ -425,7 +424,8 @@ impl(
 );
 impl(
   generic(K : Type, V : Type),
-  where(K <: (Ord(K), Clone), V <: Clone),
+  where(K <: (Ord(K), Clone)),
+  where(V <: Clone),
   BTreeMap(K, V),
   /// Build a map from a sequence of entries — `xs.collect(BTreeMap(K, V))`.
   ///
@@ -498,7 +498,7 @@ impl(
         (at >= self._coll._entries.len()) => .None,
         true => {
           self._index = (at + usize(1));
-          .Some((&self._coll._entries._ptr.unwrap().add(at).*.0, &self._coll._entries._ptr.unwrap().add(at).*.1))
+          unsafe(.Some((&self._coll._entries._ptr.unwrap().add(at).*.0, &self._coll._entries._ptr.unwrap().add(at).*.1)))
         }
       )
     })
@@ -534,7 +534,7 @@ impl(
         (at >= self._coll._entries.len()) => .None,
         true => {
           self._index = (at + usize(1));
-          .Some((&self._coll._entries._ptr.unwrap().add(at).*.0, &mut self._coll._entries._ptr.unwrap().add(at).*.1))
+          unsafe(.Some((&self._coll._entries._ptr.unwrap().add(at).*.0, &mut self._coll._entries._ptr.unwrap().add(at).*.1)))
         }
       )
     })
@@ -635,7 +635,8 @@ impl(
       generic(I : Type),
       self : &mut Self,
       iterable : I,
-      where(K <: Ord(K), I <: IntoIterator(Item := Tuple(K, V)))
+      where(K <: Ord(K)),
+      where(I <: IntoIterator(Item := Tuple(K, V)))
     ) -> unit
   )({
     mut(it) := iterable.into_iter();
@@ -656,7 +657,8 @@ impl(
 /// equal values.
 impl(
   generic(K : Type, V : Type),
-  where(K <: Eq(K), V <: Eq(V)),
+  where(K <: Eq(K)),
+  where(V <: Eq(V)),
   BTreeMap(K, V),
   Eq(BTreeMap(K, V))(
     (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs._entries == rhs._entries)
@@ -666,7 +668,8 @@ impl(
 /// breaking a tie, then the shorter map first.
 impl(
   generic(K : Type, V : Type),
-  where(K <: (Eq(K), Ord(K)), V <: (Eq(V), Ord(V))),
+  where(K <: (Eq(K), Ord(K))),
+  where(V <: (Eq(V), Ord(V))),
   BTreeMap(K, V),
   Ord(BTreeMap(K, V))(
     (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs._entries < rhs._entries),
@@ -679,7 +682,8 @@ impl(
 /// Hash the entries in key order, so equal maps hash alike.
 impl(
   generic(K : Type, V : Type),
-  where(K <: Hash, V <: Hash),
+  where(K <: Hash),
+  where(V <: Hash),
   BTreeMap(K, V),
   Hash(
     hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)(self._entries.hash(hasher))
@@ -688,7 +692,8 @@ impl(
 /// `{key: value, key: value}`, in key order.
 impl(
   generic(K : Type, V : Type),
-  where(K <: Debug, V <: Debug),
+  where(K <: Debug),
+  where(V <: Debug),
   BTreeMap(K, V),
   Debug(
     debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({

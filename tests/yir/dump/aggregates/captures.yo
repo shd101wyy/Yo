@@ -1,0 +1,80 @@
+//! Captures that need a call or a binding around the literal: a clone, a
+//! borrow, a literal lent to a call, a capture of a capture.
+Owner :: struct(n : i32);
+impl(Owner, Drop(drop : (fn(self : &mut Self) -> unit)(())));
+derive(Owner, Clone);
+apply :: (fn(f : &Impl(Fn() -> i32)) -> i32)(f());
+apply_mut :: (fn(f : &mut Impl(FnMut() -> unit)) -> unit)(f());
+/// A cloned capture: the clone is the entry's own call, before the record.
+cloned :: (fn(o : &Owner) -> Impl(Fn() -> i32))({ o : o.clone() }() => o.n);
+/// A borrowed and an exclusively borrowed place of this body.
+borrowed :: (fn(a : i32) -> i32)({
+  o := Owner(n : a);
+  (f : Impl(Fn() -> i32)) = ({ &o }() => o.n);
+  apply(&f)
+});
+borrowed_mut :: (fn(a : i32) -> i32)({
+  mut(o) := Owner(n : a);
+  {
+    (mut(f) : Impl(FnMut() -> unit)) = ({ &mut o }() => {
+      o.n = i32(3);
+    });
+    apply_mut(&mut f);
+  };
+  o.n
+});
+/// A literal lent to a borrowing slot: all its captures are borrowed when
+/// one has no implicit copy, and copied when each has one.
+lent :: (fn(o : Owner, k : i32) -> i32)(
+  apply(
+    &(
+      () => {
+        n := o.n;
+        _k := k;
+        n
+      }
+    )
+  )
+);
+lent_copies :: (fn(k : i32) -> i32)(apply(&(() => k)));
+/// A capture of a capture, implicit and through a list.
+twice :: (fn(a : i32) -> Impl(Fn() -> i32))(() => apply(&(() => a)));
+twice_list :: (fn(a : i32) -> Impl(Fn() -> i32))({ a }() => {
+  (g : Impl(Fn() -> i32)) = ({ b : a }() => b);
+  apply(&g)
+});
+twice_owner :: (fn(o : Owner) -> Impl(Fn() -> i32))({ o }() => apply(
+  &({ &o }() => o.n)
+));
+/// The clone of a closure that owns a capture: a record of the clones.
+clone_of :: (fn(o : Owner, k : i32) -> i32)({
+  (f : Impl(Fn() -> i32)) = ({ o, k }() => {
+    _k := k;
+    o.n
+  });
+  g := f.clone();
+  apply(&g)
+});
+/// A move of a local into a field, and a read settled before a later write.
+settled :: (fn(a : i32) -> Tuple(i32, i32))({
+  mut(x) := a;
+  (x, {
+    x = i32(9);
+    x
+  })
+});
+/// `dyn` of a fresh cell.
+Named :: trait(name : (fn(self : &Self) -> i32));
+impl(Owner, Named(name : (self -> self.n)));
+boxed :: (fn(o : Owner) -> Box(Dyn(Named)))(dyn(Box.new(o)));
+/// A reference parameter captured by value: the field holds a copy of what it
+/// refers to, and in the literal's body the name is that copy.
+Pair :: struct(x : i32, y : i32);
+derive(Pair, Copy, Clone);
+keep :: (fn(f : Impl(Fn() -> i32)) -> i32)(f());
+see :: (fn(a : &i32) -> i32)(a.*);
+referent :: (fn(r : &i32) -> i32)(keep(() => r.*));
+referent_field :: (fn(p : &Pair) -> i32)(keep(() => p.y));
+referent_lent :: (fn(r : &i32) -> i32)(keep(() => see(r)));
+forwarded :: (fn(f : &Impl(Fn() -> i32)) -> i32)(keep(() => f()));
+forwards :: (fn(a : i32) -> i32)(forwarded(&(() => a)));

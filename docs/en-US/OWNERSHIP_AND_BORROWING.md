@@ -218,7 +218,8 @@ runs a `Drop` impl, or decrements an `Rc`/`Arc` count.
 - **Early exit.** `return`, `try` and `break` drop what the exited scopes
   still own.
 - **Reassignment.** `x = v` drops the old value of `x` right after the store.
-  `previous := (x = v)` keeps it instead.
+  `previous := (x = v)` keeps it instead. When the type can hold a reference,
+  reading the value of the assignment is E0923: use `replace(&mut x, v)`.
 - **Moved in some arms.** A value moved in some arms of a `cond` or `match`
   is dropped at the end of the others, so it is gone on every path. There is
   no run-time drop flag.
@@ -439,6 +440,13 @@ the method's `&Self` argument. It is `r.*.clone()` written short. A reference
 itself is copied by naming it, `q := r`; when `T` is not `Clone`, `r.clone()`
 is E0610.
 
+In a generic body, a receiver whose type is a type parameter `T` calls `T`'s
+own method, at `T = &Foo` too: with `v : T` and `T <: Show`, `v.show()` runs
+`impl(&Foo, Show(...))`, never `Foo`'s. The receiver is lent the same way for
+every `T`: a binding, a field `x.v`, a tuple element `t.0` and an element
+`xs(i)` lend their own storage, and a call result lends a temporary that lives
+until the end of the statement.
+
 ### Operators
 
 An operator's trait fixes how it takes its operands, so operands carry no
@@ -506,6 +514,14 @@ parameter's storage outlives the call: in `a.* = .Some(&mut b.*)`, with
 (`.Some(&b.*)`) freezes `b` instead: no write, move or `&mut` lend. A field
 store (`a.r = …`) and a store through a cell's `&` path
 (`a.next.set(.Some(&mut b.*))`) are the same store.
+
+A reborrow through a reference to a `&mut T` lives no longer than the outer
+borrow, whatever the inner origin is: `&mut x.*.*` and `&x.*.*` with
+`x : &mut &mut(T, q)`, `&mut self.m.*` and `&mut self.m.f` with
+`self : &mut Self` and a field `m : &mut(T, q)` are for `x` or `self`, not for
+`q`. A result `-> &mut(T, q)` built from one is E0923; write `-> &mut(T, x)`.
+A shared inner reference is copied out instead, so through `x : &mut &(T, q)`
+both `x.*` and `&x.*.*` keep `q`.
 
 ```yo
 main :: (fn() -> unit)({
@@ -892,6 +908,12 @@ export(main);
 - A member that lends its receiver's own storage needs a trait whose member
   writes the reference itself, as `Index.index(self : &Self, i) -> &Output`
   does. Otherwise return a value.
+- A member that returns `Self` needs every origin of `Self` named in the header.
+  For `H :: struct(r : &i32)`, `impl(H, Dup(dup : (fn(self : &Self) -> Self)(…)))`
+  is E0923: a caller through the trait reads the result as one that borrows
+  nothing of the call. Declare the origin, `H(p)`, and write
+  `impl(generic(p : Origin), H(p), Dup(…))`. A `derive`, an inherent member, and
+  a member with nothing to lend (`fn(self : Self) -> Self`) are accepted.
 
 ### Where a reference may not go
 
@@ -949,7 +971,7 @@ A raw pointer (`*T`, `?*T`) is not a reference: its value carries no origin
 and borrows nothing, so a struct holding one is not a holder and may live in
 an `Rc`. The origin of a nominal is the origins of its type arguments —
 `HashMap(K, &T)` stays E0909 above, and `ArrayList(&T)` and `Box(&T)` carry
-`T`'s origins — never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
+`T`'s origins — never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-what-goes-inside)).
 
 ## Element access and iteration
 

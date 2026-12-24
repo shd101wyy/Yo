@@ -30,7 +30,7 @@ pragma(Pragma.AllowUnsafe);
 { Environment } :: import("../../env.yo");
 { TypeValue } :: import("../../types/definitions.yo");
 { is_float_type, is_numeric_type, is_some_type, is_unit_type, is_bool_type, is_unsigned_integer_type } :: import("../../types/guards.yo");
-{ get_integer_type_bits } :: import("../../types/utils.yo");
+{ get_integer_type_bits, converted_integer_type_range } :: import("../../types/utils.yo");
 { parse_raw_int, comptime_int_text } :: import("../../utils.yo");
 { BigNat } :: import("std/big-nat");
 {
@@ -50,7 +50,7 @@ pragma(Pragma.AllowUnsafe);
   is_enum_val
 } :: import("../../value.yo");
 { check_comptime_int_value_fits } :: import("../values/integer.yo");
-{ parse_raw_float, generic_bounds_check_on, gbc_unprovided_site } :: import("../utils.yo");
+{ parse_raw_float, float_raw_at_type, float_digits_at_type, generic_bounds_check_on, gbc_unprovided_site } :: import("../utils.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
@@ -116,11 +116,14 @@ _get_enum_discriminant :: (
   result
 });
 /// Create an `ExprInfo` with a comptime numeric value of the target type from a raw string.
-/// `raw` is the decimal representation of the integer/float.
+/// `raw` is the decimal representation of the integer, or of the float when
+/// `src_is_float`. A float target holds it rounded once to its own precision:
+/// an integer from its digits, a float from the `f64` it is held as.
 ///
 _make_comptime_info :: (
   fn(
     raw : &String,
+    src_is_float : bool,
     target_type : &TypeValue,
     env : &Environment,
     expr_tok : &Token
@@ -131,8 +134,13 @@ _make_comptime_info :: (
   // integer source converts with the documented truncating semantics.
   out := new_expr_info(env, target_type);
   val := cond(
-    is_comptime_float_type(target_type) => Rc.new(EvalValueNode.FloatLit(raw.clone())),
-    is_float_type(target_type) => Rc.new(EvalValueNode.FloatLit(raw.clone())),
+    (is_comptime_float_type(target_type) || is_float_type(target_type)) => {
+      at_type := cond(
+        src_is_float => match(parse_raw_float(raw), .Some(v) => Option(String).Some(float_raw_at_type(v, target_type)), .None => Option(String).None),
+        true => float_digits_at_type(raw, target_type)
+      );
+      Rc.new(EvalValueNode.FloatLit(match(at_type, .Some(t) => t, .None => raw.clone())))
+    },
     true => Rc.new(EvalValueNode.IntLit(raw.clone()))
   );
   out.set_value(.Some(val));
@@ -210,6 +218,18 @@ _make_yo_as_node :: (
   args.push(Rc.clone(type_expr.*));
   Rc.new(AstExprNode.FnCall(orig_id, func_atom, Rc.new(args), false, Rc.clone(orig_tok.*)))
 });
+/// Whether `e` is a float literal, or one behind a unary `-`.
+_is_float_literal :: (fn(e : &AstExpr, ensures(!r || !ast_expr_token(e).*.value.*.is_empty())) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => (tok.*.*.kind == TokenKind.Float),
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => (
+      (args.len() == usize(1))
+      && match(callee, Rc(.Atom(_, op)) => (op.*.*.value.* == "-"), _ => false)
+      && match(args.get(usize(0)), .Some(operand) => match(operand, Rc(.Atom(_, tok)) => (tok.*.*.kind == TokenKind.Float), _ => false), .None => false)
+    )
+  )
+);
 /// Attempt to cast `arg_expr` to `target_type` as a numeric conversion.
 /// Returns `.None` if `target_type` is not a convertible numeric type.
 /// Returns `.Some(result_expr)` on success.
@@ -227,8 +247,16 @@ try_to_convert_to_numeric_type :: (
   if(!is_convertible_numeric_type(target_type), {
     return(.Ok(Option(AstExpr).None));
   });
-  // Evaluate the argument with no expectedType (let it resolve its natural type).
-  saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
+  // Evaluate the argument with no expectedType (let it resolve its natural
+  // type). A float LITERAL is the exception: `f32(0.1)` is the `f32` nearest
+  // to its digits, not to the `f64` a `comptime_float` holds.
+  saved_expected := replace(
+    &mut ctx.expected_type,
+    cond(
+      (is_float_type(target_type) && _is_float_literal(arg_expr)) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(target_type), env : Rc.clone(caller_env))),
+      true => Option(ExpectedTypeCtx).None
+    )
+  );
   mut(evaluated_gout) := ArrayList(AstExpr).new();
   evaluated_gerr := evaluate_expression_guarded(arg_expr, caller_env, ctx, &mut evaluated_gout);
   ctx.expected_type = saved_expected;
@@ -303,7 +331,7 @@ try_to_convert_to_numeric_type :: (
       &enum_disc_raw,
       .Some(disc_raw) => {
         if(is_numeric_type(target_type), {
-          out_info := _make_comptime_info(&disc_raw.*, target_type, &env, ast_expr_token(expr));
+          out_info := _make_comptime_info(&disc_raw.*, false, target_type, &env, ast_expr_token(expr));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
           return(.Ok(.Some(Rc.clone(expr.*))));
         });
@@ -375,6 +403,23 @@ try_to_convert_to_numeric_type :: (
       .None => Option(String).None
     )
   );
+  src_is_float := match(&arg_val, .Some(av) => is_float_lit(av), .None => false);
+  // A C integer type is runtime-only, so the conversion below is a `__yo_as`
+  // cast; a compile-time number still has to fit the type at the target, as
+  // it has to fit a fixed-width one (E1102).
+  if(is_c_compatible_type(target_type) && converted_integer_type_range(target_type).is_some(), {
+    match(
+      &comptime_raw,
+      .Some(raw) => cond(
+        is_comptime_int_type(&arg_type) => try(check_comptime_int_value_fits(raw.clone(), target_type, ast_expr_token(arg_expr))),
+        src_is_float => {
+          _ := try(_float_raw_to_int_raw(raw.clone(), target_type, ast_expr_token(arg_expr)));
+        },
+        true => ()
+      ),
+      .None => ()
+    );
+  });
   // -----------------------------------------------------------------------
   // Case 1: Compile-time value → comptime-capable target type
   // -----------------------------------------------------------------------
@@ -396,7 +441,6 @@ try_to_convert_to_numeric_type :: (
         // (`i32(f32(100.5))` held `IntLit("100.5")`), a value no comparison
         // could read, so `comptime_assert(i32(a) == i32(100))` passed
         // vacuously as `<unknown>`.
-        src_is_float := match(&arg_val, .Some(av) => is_float_lit(av), .None => false);
         int_raw := cond(
           (!is_float_type(target_type) && !is_comptime_float_type(target_type) && src_is_float) =>
             try(_float_raw_to_int_raw(raw.clone(), target_type, ast_expr_token(arg_expr))),
@@ -425,7 +469,7 @@ try_to_convert_to_numeric_type :: (
           ),
           true => match(parse_raw_int(&int_raw), .Some(n) => n.to_string(), .None => int_raw)
         );
-        out_info := _make_comptime_info(&out_raw, target_type, &env, ast_expr_token(expr));
+        out_info := _make_comptime_info(&out_raw, src_is_float, target_type, &env, ast_expr_token(expr));
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
         return(.Ok(.Some(Rc.clone(expr.*))));
       });
@@ -462,7 +506,7 @@ try_to_convert_to_numeric_type :: (
       &comptime_raw,
       .Some(raw) => {
         // Already covered by Case 1, but handle here for completeness.
-        out_info := _make_comptime_info(&raw.*, target_type, &env, ast_expr_token(expr));
+        out_info := _make_comptime_info(&raw.*, src_is_float, target_type, &env, ast_expr_token(expr));
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
         return(.Ok(.Some(Rc.clone(expr.*))));
       },
@@ -524,7 +568,7 @@ try_to_convert_to_numeric_type :: (
   match(
     &comptime_raw,
     .Some(raw) => {
-      out_info := _make_comptime_info(&raw.*, target_type, &env, ast_expr_token(expr));
+      out_info := _make_comptime_info(&raw.*, src_is_float, target_type, &env, ast_expr_token(expr));
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
       .Ok(.Some(Rc.clone(expr.*)))
     },

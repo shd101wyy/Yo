@@ -1,0 +1,33 @@
+// expect: E0923
+// A `self : &mut Self` member keeps the argument in the boxed value.
+{ String } :: import("std/string");
+{ System } :: import("std/heap/system");
+global_allocator :: System;
+K :: trait(put : (fn(self : &mut Self, x : &(str, static)) -> unit), take : (fn(self : &Self) -> Option(&(str, static))));
+C :: struct(s : Option(&(str, static)));
+impl(
+  C,
+  K(
+    put : (fn(self : &mut Self, x : &(str, static)) -> unit)({
+      self.s = .Some(x);
+    }),
+    take : (fn(self : &Self) -> Option(&(str, static)))(self.s)
+  )
+);
+main :: (fn() -> unit)({
+  (mut(d) : Box(Dyn(K))) = dyn(Box.new(C(s : .None)));
+  {
+    s := String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    v := s.as_str();
+    d.*.put(v);
+  };
+  h := d.*.take();
+  match(
+    h,
+    .Some(r) => if(r != "abcdefghijklmnopqrstuvwxyz0123456789", {
+      __yo_panic("dead");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+export(main);

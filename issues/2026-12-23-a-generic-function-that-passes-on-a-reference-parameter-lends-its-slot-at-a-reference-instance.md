@@ -54,4 +54,4 @@ The refusal is right for a slot that is lent. The lend is the fault.
 
 ## Related
 
-`issues/2026-12-22-a-generic-reference-parameter-over-a-reference-instance-is-lent-one-pointer-too-many.md` is the same shape at a `&H(T)` slot: there `yo check` accepts and the C does not compile.
+`issues/fixed/2026-12-22-a-generic-reference-parameter-over-a-reference-instance-is-lent-one-pointer-too-many.md` is the same shape at a `&H(T)` slot: there `yo check` accepts and the C does not compile.

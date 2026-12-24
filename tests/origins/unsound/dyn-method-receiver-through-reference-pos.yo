@@ -1,0 +1,33 @@
+// expect: accept
+// A `self : &mut Self` member of a `Dyn` called through a local and a `match` binding that hold a `&mut Dyn(P)`:
+// the call writes the referent, so neither needs `mut`.
+{ println } :: import("std/fmt");
+Bump :: trait(bump : (fn(self : &mut Self) -> i32));
+Cat :: struct(n : i32);
+impl(
+  Cat,
+  Bump(
+    bump : (fn(self : &mut Self) -> i32)({
+      self.n = (self.n + i32(1));
+      self.n
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(m) := Cat(n : i32(1));
+  {
+    (c : &mut Cat) = &mut m;
+    println(&c.bump());
+  };
+  {
+    (e : &mut Dyn(Bump)) = dyn(&mut m);
+    println(&e.bump());
+    println(&e.*.bump());
+  };
+  {
+    (o : Option(&mut Dyn(Bump))) = .Some(dyn(&mut m));
+    match(o, .Some(d) => println(&d.bump()), .None => ());
+  };
+  println(&m.n);
+});
+export(main);

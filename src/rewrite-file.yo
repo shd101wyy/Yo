@@ -1,0 +1,80 @@
+//! Replacing the contents of a file of the user's: a source file (`yo fmt`,
+//! `yo fix`), `yo.toml`, `yo.lock`, `.yo-version`.
+//!
+//! Opening the file for writing empties it before the first byte is written,
+//! so a full disk lost the text
+//! (issues/fixed/2026-12-24-yo-fmt-and-yo-fix-empty-a-source-file-when-the-write-fails.md).
+//! `rewrite_file` writes a temporary file beside the old one and renames it
+//! over the old one last. Any file that a user or another tool wrote is
+//! rewritten with it; `write_string` is for files the compiler owns.
+{ String } :: import("std/string");
+{ Path } :: import("std/path");
+{ AnyError } :: import("std/error");
+{ IoError } :: import("std/sys/errors");
+{ id : process_id } :: import("std/process");
+{ File, canonicalize, set_permissions } :: import("std/fs/file");
+{ FilePermission } :: import("std/fs/types");
+{ metadata, symlink_metadata } :: import("std/fs/metadata");
+{ remove_file, rename } :: import("std/fs/dir");
+/// Write `text` into the new file `tmp`, with the permission bits `mode` when
+/// there is an old file to take them from, and flush it to the disk.
+_write_new_file :: (fn(tmp : &Path, file : &File, text : &String, mode : Option(u32), io : Io) -> Impl(Future(Result(unit, IoError))))(
+  io.async({ tmp : &tmp.*, file : &file.*, text : &text.*, mode }(e : Io) => {
+    try(e.await(file.write_all(text.as_bytes(), e)));
+    try(e.await(file.sync_all(e)));
+    match(mode, .Some(m) => try(e.await(set_permissions(tmp, FilePermission(mode : m), e))), .None => ());
+    .Ok(())
+  })
+);
+_replace_file :: (fn(path : &Path, text : &String, io : Io) -> Impl(Future(Result(unit, IoError))))(
+  io.async({ path : &path.*, text : &text.* }(e : Io) => {
+    // A symbolic link stays: the file it names is the one that is replaced.
+    (mode : Option(u32)) = Option(u32).None;
+    target := match(
+      e.await(canonicalize(path, e)),
+      .Ok(t) => {
+        // A file that may not be written is not replaced either.
+        probe := try(e.await(File.open(&t, .ReadWrite, e)));
+        try(e.await(probe.close(e)));
+        md := try(e.await(metadata(&t, e)));
+        mode = Option(u32).Some(md.mode() & u32(4095));
+        t
+      },
+      .Err(err) => {
+        // Nothing is there yet. A link to nothing is an error.
+        if(!match(&err, .NotFound => true, _ => false) || e.await(symlink_metadata(path, e)).is_ok(), {
+          return(.Err(err));
+        });
+        path.clone()
+      }
+    );
+    tmp := Path.new(`${target}.${process_id().to_string()}.tmp`.as_str());
+    file := try(e.await(File.open(&tmp, .CreateNew, e)));
+    written := e.await(_write_new_file(&tmp, &file, text, mode, e));
+    closed := e.await(file.close(e));
+    renamed := cond(
+      written.is_err() => written,
+      closed.is_err() => closed,
+      true => e.await(rename(&tmp, &target, e))
+    );
+    if(renamed.is_err(), {
+      _ := e.await(remove_file(&tmp, e));
+    });
+    renamed
+  })
+);
+/// Replace the contents of the file at `path` with `text`, or create it. The
+/// old contents stay until the new ones are on the disk, so a failure leaves
+/// the file as it was; the error names it. The permission bits are kept, and
+/// a symbolic link is written through.
+rewrite_file :: (fn(path : &str, text : &str, io : Io) -> Impl(Future(Result(unit, AnyError))))({
+  owned_path := Path.new(path);
+  owned_text := String.from(text);
+  io.async({ owned_path, owned_text }(e : Io) =>
+    match(
+      e.await(_replace_file(&owned_path, &owned_text, e)),
+      .Ok(_) => .Ok(()),
+      .Err(err) => .Err(dyn(Box.new(`cannot write \`${owned_path}\`: ${err}; the file was not changed`)))
+    ))
+});
+export(rewrite_file);

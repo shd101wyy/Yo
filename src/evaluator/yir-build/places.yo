@@ -1,0 +1,492 @@
+//! Places: an identifier with its three readings, `e.f`, `e.*`, `&p` and
+//! `&mut p`, and the field of a capture record
+//! (plans/backlog/LOAN_FACTS_PASS.md §4.1, §4.2 "the place-type check").
+//!
+//! One atom `r` that names a reference binding has three readings, told
+//! apart by records keyed by the node's id and never by its shape:
+//!
+//! - the binding's own slot, the place `r` (`is_reference_self_place`: the
+//!   operand of `&r`, a `&&T`);
+//! - the reference value, `copy(r)` or `move(r)` (`is_reference_read`);
+//! - otherwise the referent, the place `r.*` (a `deref-ref` step).
+//!
+//! A local's type is its slot type, so the three places differ in type, and
+//! `check_place_type` compares each lowered place with the node's
+//! `ExprInfo.ty`: a wrong reading fails closed.
+{ String } :: import("std/string");
+{ is_function_type, is_module_type, cell_handle_view } :: import("../../types/guards.yo");
+{ AstExpr, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
+{ is_reference_self_place, is_mut_global, expr_info_converted_runtime_type, expr_info_index_trait_ptr_type, lookup_method_callee_type, get_extern_c_global_types } :: import("../../expr-info.yo");
+{ Variable, variable_slot_type, variable_value_type } :: import("../../env.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ TypeValue, t_slot_is_mut_ref, fn_result_is_ref, fn_result_is_mut_ref } :: import("../../types/definitions.yo");
+{ fn_trait_call_func_type } :: import("../../types/utils.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
+{ type_to_string } :: import("../../types/string.yo");
+{ is_unknown_val, is_runtime_only_unknown_val, is_type_value, value_to_string } :: import("../../value.yo");
+{ is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
+{ LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, body_is_closed } :: import("../../yir/body.yo");
+{ place_type, step_base, step_type } :: import("../../yir/place-type.yo");
+{ YirKind, RefForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
+{ Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, head_of } :: import("./walk.yo");
+/// Whether a binding named `name` of type `ty` is a C object that a
+/// `c_include` declared (`stdout`, `errno`, `SIZE_MAX`,
+/// `memory_order_release`): the registry holds every type declared under
+/// the name, so a local that only shares the name is none. The emitter asks
+/// the same (`extern_c_global_matches`) before it spells the C name.
+_is_extern_object :: (fn(name : &String, ty : &TypeValue, ensures(!is_extern || !is_function_type(ty))) -> (is_extern : bool))({
+  if(is_function_type(ty), {
+    return(false);
+  });
+  key := type_key(ty);
+  declared := get_extern_c_global_types(name);
+  (mut(i) : usize) = usize(0);
+  while(i < declared.len(), i = (i + usize(1)), {
+    if(type_key(&declared(i)) == key, {
+      return(true);
+    });
+  });
+  false
+});
+/// The local of the variable `v`, which `node` names: the one its
+/// declaration entered, or for a module-level binding a `global` local
+/// (`global-mut` when the binding is `mut`), entered the first time the body
+/// names it. A global has no `storage_dead` and holds a value on entry.
+///
+/// A C object that a `c_include` declared is a `global` local too, in
+/// whatever scope the import stands: its storage is C's, it holds a value on
+/// entry and the body never ends it. A C function named as a value stops the
+/// body as "unlowered: (extern function value)".
+///
+/// A compile-time binding whose value is a compile-time unknown
+/// (`type_size :: size_of(T)` or the binder `U` of `impl(generic(T : Type,
+/// U : usize), Array(T, U), …)`, while `T` and `U` are bound to nothing) is
+/// the fault `open-constant`: only the definition-time trial of a generic
+/// body reads one, since in an instance the value is known and the node is
+/// a constant. `build` does not walk such a body further.
+///
+/// Any other variable without a local stops the body as
+/// "unlowered: (variable of an enclosing body)".
+local_of_variable :: (
+  fn(lx : &mut Lower, v : &Variable, node : &AstExpr, ensures(match(&r, .Ok(l) => (usize(l.*) < lx.b.body.locals.len()), .Err(_) => true))) -> (r : Result(LocalId, Stop))
+)({
+  if(lx.has_local(v), {
+    return(lx.local_of(v));
+  });
+  if(!v.*.*.is_module_level() && v.*.*.is_compile_time_only(), {
+    ty := variable_value_type(v);
+    if(_is_extern_object(&v.*.*.name, &ty), {
+      return(lx.declare(v, LocalKind.Global));
+    });
+    if(match(&ty, Rc(.Func({ meta : m })) => m.*.*.is_extern.is_some(), _ => false), {
+      return(.Err(lx.unlowered_as(node, "(extern function value)")));
+    });
+    open := match(v.*.*.value().get(usize(0)), .Some(value) => (is_unknown_val(&value) && !is_runtime_only_unknown_val(&value)), .None => false);
+    if(open, {
+      return(.Err(lx.fault("open-constant", `the compile-time binding \`${v.*.*.name}\` has no value where the body stands`, node)));
+    });
+  });
+  if(!v.*.*.is_module_level(), {
+    // A variable of an enclosing body that this body's capture record does
+    // not hold: the body of a literal that was lowered without its record
+    // (the hook met it before the literal was reached), or a declaration a
+    // family did not lower. Counted, and the body skipped.
+    return(.Err(lx.unlowered_as(node, "(variable of an enclosing body)")));
+  });
+  kind := if(is_mut_global(&v.*.*.token.*.module_path.*, &v.*.*.name), LocalKind.GlobalMut, LocalKind.Global);
+  lx.declare(v, kind)
+});
+/// Whether the capture record of this body holds the variable `v`: a field
+/// labelled with its name.
+holds_capture :: (fn(lx : &Lower, v : &Variable, ensures(!held || lx.b.body.signature.captures.is_some())) -> (held : bool))({
+  captures := match(lx.b.body.signature.captures, .Some(c) => c, .None => return(false));
+  record_ty := step_base(&lx.b.body.locals(usize(captures)).ty.clone());
+  field_index(&record_ty, &v.*.*.name).is_some()
+});
+/// The field of the capture record that holds the variable `v`, in the body
+/// of a literal: the record's field labelled with the variable's name.
+/// `.None` in a body that has no capture record, or whose record has no
+/// such field.
+_capture_place :: (fn(lx : &mut Lower, v : &Variable, ensures(match(p, .Some(at) => (usize(at) < lx.b.body.places.len()), .None => true))) -> (p : Option(PlaceId)))({
+  captures := match(lx.b.body.signature.captures, .Some(c) => c, .None => return(.None));
+  record_ty := step_base(&lx.b.body.locals(usize(captures)).ty.clone());
+  index := match(field_index(&record_ty, &v.*.*.name), .Some(i) => i, .None => return(.None));
+  whole := lx.b.place_of(captures);
+  .Some(lx.b.project(whole, Step.Field(i : index)))
+});
+/// The place that holds the variable `v`, which `node` names: its local
+/// (`local_of_variable`), or, in the body of a literal that captured it,
+/// its field of the capture record. This is the variable's own storage,
+/// before any reading: a borrowed capture's field is the reference, not
+/// what it refers to.
+place_of_variable :: (
+  fn(lx : &mut Lower, v : &Variable, node : &AstExpr, ensures(match(&r, .Ok(at) => (usize(at.*) < lx.b.body.places.len()), .Err(_) => true))) -> (r : Result(PlaceId, Stop))
+)({
+  if(!lx.has_local(v) && !v.*.*.is_module_level(), {
+    match(
+      _capture_place(lx, v),
+      .Some(at) => {
+        return(.Ok(at));
+      },
+      .None => ()
+    );
+  });
+  l := try(local_of_variable(lx, v, node));
+  .Ok(lx.b.place_of(l))
+});
+/// The constant of a node whose value the evaluator knows: its text is the
+/// value's, as diagnostics print it, and its type the run-time type the
+/// evaluator converted the node to (`(z : i32) = 5` records `i32` for the
+/// `comptime_int` literal), else the node's. A constant still typed at
+/// compile time takes the type of the slot it is stored in (`deliver`).
+lower_const :: (
+  fn(lx : &mut Lower, node : &AstExpr, ensures(match(&r, .Ok(got) => match(got, .Value(_) => true, _ => false), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+)({
+  info := try(lx.info(node));
+  text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `a constant was asked of a node with no known value`, node))));
+  ty := match(expr_info_converted_runtime_type(&info), .Some(converted) => converted, .None => info.ty());
+  .Ok(Lowered.Value(operand : Operand.Const(id : lx.b.add_const(ast_expr_id(node), &ty, text))))
+});
+/// An identifier: the place of its local, in the reading the records give
+/// the node (the module's head). An identifier whose variable has no local
+/// and whose value is known (a `::` constant, a compile-time binding) is
+/// that constant.
+lower_identifier :: (
+  fn(lx : &mut Lower, node : &AstExpr, ensures(match(&r, .Ok(got) => match(got, .Done => false, .Never => false, _ => true), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+)({
+  info := try(lx.info(node));
+  v := match(info.source_variable(), .Some(sv) => sv, .None => return(lower_const(lx, node)));
+  known := match(info.value(), .Some(value) => !is_unknown_val(&value), .None => false);
+  if(!lx.has_local(&v) && known, {
+    return(lower_const(lx, node));
+  });
+  storage := try(place_of_variable(lx, &v, node));
+  // A local or a capture field that holds a borrow of the variable (a
+  // pattern binding below a handle, `Lower.declare_borrowed`; a borrowed
+  // capture) has one `&` more than the variable's slot: the variable is
+  // what it refers to.
+  slot := variable_slot_type(&v);
+  held := try(_base_of(lx, storage, node));
+  whole := if(
+    ref_depth(&held) == (ref_depth(&slot) + usize(1)),
+    lx.b.project(storage, Step.DerefRef(is_mut : match(&held, Rc(.Reference(_, mutable, _)) => mutable.*, _ => false))),
+    storage
+  );
+  id := ast_expr_id(node);
+  // A reference binding captured by value: the capture record holds a copy
+  // of what the binding refers to (`keep(() => r.*)` with `r : &i32` has a
+  // field `r : i32`), one `&` less than the variable's slot. The field is
+  // the referent, and where the node is the reference's value it is a
+  // borrow of the field.
+  is_referent := ((ref_depth(&held) + usize(1)) == ref_depth(&slot));
+  if(is_referent && variable_is_reference_binding(&v) && !is_reference_self_place(id), {
+    if(!is_reference_read(id), {
+      try(check_place_type(lx, whole, node));
+      return(.Ok(Lowered.At(place : whole)));
+    });
+    t := lx.temp(&slot, &ast_expr_token(node));
+    at := lx.b.place_of(t);
+    _s := lx.assign(at, Rvalue.Ref(is_mut : false, place : whole, activation : .None), lx.node_prov(node));
+    try(check_place_type(lx, at, node));
+    return(.Ok(Lowered.At(place : at)));
+  });
+  place := cond(
+    is_reference_self_place(id) => whole,
+    !variable_is_reference_binding(&v) => whole,
+    is_reference_read(id) => whole,
+    true => lx.b.project(whole, Step.DerefRef(is_mut : t_slot_is_mut_ref(&slot)))
+  );
+  try(check_place_type(lx, place, node));
+  .Ok(Lowered.At(place : place))
+});
+/// The place-type check (LOAN_FACTS_PASS §4.2): the type of `place`,
+/// computed from its local's slot type and its path, is the type the
+/// evaluator gave `node`. Origins aside: they are the loans pass's subject.
+check_place_type :: (
+  fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(unit, Stop))
+)({
+  node_ty := try(lx.type_of(node));
+  match(
+    place_type(&lx.b.body, place),
+    .Ok(ty) => if(
+      // A closure is its capture record: the evaluator types the node as
+      // the function, and the place that holds the literal is the record.
+      are_types_compatible(&ty, &node_ty) || (
+        is_function_type(&node_ty) && match(&step_base(&ty), Rc(.Struct({ id : _ })) => true, _ => false)
+      ),
+      .Ok(()),
+      .Err(lx.fault("place-type", `the place has type \`${type_to_string(&ty)}\` and the node \`${type_to_string(&node_ty)}\``, node))
+    ),
+    .Err(_) => .Err(lx.fault("place-type", `a step of the place does not fit the type it is applied to`, node))
+  )
+});
+/// The index of the field `label` in the type `base` (already read through
+/// `step_base`): its position in a struct's or a union's labels, or in a
+/// tuple's, whose fields are also named by their number.
+field_index :: (
+  fn(
+    base : &TypeValue,
+    label : &String,
+    ensures(match(index, .Some(_) => match(base, Rc(.Struct({ id : _ })) => true, Rc(.Union(_, _, _)) => true, Rc(.Tuple(_, _)) => true, _ => false), .None => true))
+  ) -> (index : Option(u32))
+)({
+  labels := match(
+    base,
+    Rc(.Struct({ field_labels : fl })) => Rc.clone(fl),
+    Rc(.Union(_, fl, _)) => Rc.clone(fl),
+    Rc(.Tuple(fl, _)) => Rc.clone(fl),
+    _ => return(Option(u32).None)
+  );
+  (mut(i) : usize) = usize(0);
+  while(i < labels.*.items.len(), i = (i + usize(1)), {
+    if(labels.*.items(i) == label.*, {
+      return(Option(u32).Some(u32(i)));
+    });
+  });
+  // `t.0`: a tuple's field by its number.
+  match(
+    base,
+    Rc(.Tuple(_, fts)) => match(
+      label.parse(usize),
+      .Ok(n) => if(n < fts.len(), Option(u32).Some(u32(n)), Option(u32).None),
+      .Err(_) => Option(u32).None
+    ),
+    _ => Option(u32).None
+  )
+});
+/// The type of `place` as a step reads it (`step_base`); a fault when a
+/// step of the place does not fit.
+_base_of :: (
+  fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
+)(
+  match(
+    place_type(&lx.b.body, place),
+    .Ok(ty) => .Ok(step_base(&ty)),
+    .Err(why) => .Err(lx.fault("place-type", `a step of the place does not fit: ${why.message}`, node))
+  )
+);
+/// `e.f` and `e.*` (`PlaceForm.Path`): one more step of the path of `e`.
+/// `.` through a reference adds `deref-ref` first. `.*` is `deref-ref` on a
+/// reference value, `deref-own` on a `Box`, `Rc` or `Arc`, `deref-raw` on a
+/// pointer. A receiver that is not a place is assigned to a temporary first
+/// (`lower_place`). A `.` on a module that names a variable (the module's
+/// binding) is that identifier. A user `Deref` impl is a call, which the evaluator
+/// recorded, and never comes here; a `.` that is none of these (a method
+/// taken as a value, a member of a type) is counted "unlowered: .".
+/// `__yo_capture_field(c, i)` (`PlaceForm.CaptureField`) is field `i` of
+/// the body's `captures` local.
+lower_path :: (
+  fn(lx : &mut Lower, node : &AstExpr, form : PlaceForm, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  if(form != PlaceForm.Path, {
+    return(lower_capture_field(lx, node));
+  });
+  info := try(lx.info(node));
+  args := match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `a path is not an atom`, node))));
+  object := match(args.get(usize(0)).cloned(), .Some(o) => o, .None => return(.Err(lx.fault("shape", `a path has no object`, node))));
+  // `m.x` with `m` a module names the binding `x`. Any other path carries
+  // its object's variable too (the evaluator hands it on), and is a path.
+  of_module := match(lx.info_opt(&object), .Some(oi) => is_module_type(&oi.ty()), .None => true);
+  if(of_module && info.source_variable().is_some(), {
+    return(lower_identifier(lx, node));
+  });
+  label := match(args.get(usize(1)).cloned(), .Some(l) => ast_expr_token(&l).*.value.*.clone(), .None => return(.Err(lx.fault("shape", `a path has no label`, node))));
+  // `T.BITS` with a value the evaluator does not know: a member of a type
+  // variable in a body that is tried at its definition. Such a body is a
+  // trial (`build.yo`'s `_build`); in a closed one the form is counted.
+  of_type := match(lx.info_opt(&object), .Some(oi) => is_type_value(&oi.value()), .None => false);
+  if(of_type, {
+    if(!body_is_closed(&lx.b.body), {
+      return(.Err(lx.fault("type-member", `\`${label}\` is a member of a type the body does not know`, node)));
+    });
+    return(.Err(lx.unlowered_as(node, "(member of a type)")));
+  });
+  // `H._cell.*` on a counted handle `H` (the prelude's own `Rc` and `Arc`
+  // read their cell so): the handle's payload, which has ONE spelling as a
+  // place, `H.deref-own`; a second path to it through the cell's field
+  // would hide a conflict with an `rc.*` elsewhere.
+  if(label == "*", {
+    owner := match(
+      &object,
+      Rc(.FnCall(_, _, Rc(inner), _, _)) => cond(
+        ((head_of(&object) == ".") && (inner.len() == usize(2)) && (ast_expr_token(&inner(usize(1))).*.value.*.clone() == "_cell")) => inner.get(usize(0)).cloned(),
+        true => Option(AstExpr).None
+      ),
+      Rc(.Atom(_, _)) => Option(AstExpr).None
+    );
+    match(
+      owner,
+      .Some(handle) => {
+        (mut(seen) : TypeValue) = try(lx.type_of(&handle));
+        while(ref_depth(&seen) > usize(0), {
+          seen = match(&seen, Rc(.Reference(pointee, _, _)) => Rc.clone(pointee.*), _ => return(.Err(lx.unlowered(node))));
+        });
+        match(
+          cell_handle_view(&seen),
+          .Some(view) => {
+            (mut(at) : PlaceId) = try(lower_place(lx, &handle));
+            (mut(holder) : TypeValue) = try(_base_of(lx, at, node));
+            while(ref_depth(&holder) > usize(0), {
+              is_mut := match(&holder, Rc(.Reference(_, mutable, _)) => mutable.*, _ => false);
+              at = lx.b.project(at, Step.DerefRef(is_mut : is_mut));
+              holder = try(_base_of(lx, at, node));
+            });
+            payload := lx.b.project(at, Step.DerefOwn(handle : if(view.is_atomic, OwnKind.Arc, OwnKind.Rc)));
+            return(match(check_place_type(lx, payload, node), .Ok(_) => .Ok(Lowered.At(place : payload)), .Err(_) => .Err(lx.unlowered(node))));
+          },
+          .None => ()
+        );
+      },
+      .None => ()
+    );
+  });
+  (mut(place) : PlaceId) = try(lower_place(lx, &object));
+  (mut(base) : TypeValue) = try(_base_of(lx, place, node));
+  cond(
+    (label == "*") => {
+      step := match(
+        &base,
+        Rc(.Reference(_, mutable, _)) => Step.DerefRef(is_mut : mutable.*),
+        Rc(.Pointer(_)) => Step.DerefRaw,
+        _ => cond(
+          step_type(&lx.b.body, &base, Step.DerefOwn(handle : OwnKind.Box)).is_ok() => Step.DerefOwn(handle : OwnKind.Box),
+          step_type(&lx.b.body, &base, Step.DerefOwn(handle : OwnKind.Rc)).is_ok() => Step.DerefOwn(handle : OwnKind.Rc),
+          step_type(&lx.b.body, &base, Step.DerefOwn(handle : OwnKind.Arc)).is_ok() => Step.DerefOwn(handle : OwnKind.Arc),
+          true => return(.Err(lx.unlowered(node)))
+        )
+      );
+      place = lx.b.project(place, step);
+    },
+    true => {
+      // `.` through a reference reads the referent's field.
+      (mut(through) : bool) = match(&base, Rc(.Reference(_, _, _)) => true, _ => false);
+      while(through, {
+        is_mut := match(&base, Rc(.Reference(_, mutable, _)) => mutable.*, _ => false);
+        place = lx.b.project(place, Step.DerefRef(is_mut : is_mut));
+        base = try(_base_of(lx, place, node));
+        through = match(&base, Rc(.Reference(_, _, _)) => true, _ => false);
+      });
+      index := match(field_index(&base, &label), .Some(i) => i, .None => return(.Err(lx.unlowered(node))));
+      // A field the type does not reach by one step (a counted cell's, whose
+      // payload is behind `deref-own`) is not this form.
+      if(step_type(&lx.b.body, &base, Step.Field(i : index)).is_err(), {
+        return(.Err(lx.unlowered(node)));
+      });
+      place = lx.b.project(place, Step.Field(i : index));
+      // A field that is a reference is typed as what it refers to, unless
+      // the node is the field itself (a store's target, a lend's operand, a
+      // bare `&str` field): `_reference_field_read_place` in
+      // exprs/property-access.yo. The referent is one `deref-ref` further.
+      field_ty := try(_base_of(lx, place, node));
+      if(ref_depth(&field_ty) == (ref_depth(&info.ty()) + usize(1)), {
+        place = lx.b.project(place, Step.DerefRef(is_mut : t_slot_is_mut_ref(&field_ty)));
+      });
+    }
+  );
+  try(check_place_type(lx, place, node));
+  .Ok(Lowered.At(place : place))
+});
+/// `__yo_capture_field(c, i)`: field `i` of the capture record of the
+/// closure `c`. The evaluator writes it in a closure's clone, where `c` is
+/// the receiver: the place of `c`, through a reference or a raw pointer to
+/// the record as `.f` goes, then `field(i)`. A receiver whose type has no
+/// such field by one step is counted "unlowered: __yo_capture_field".
+lower_capture_field :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  args := match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `a capture field is not an atom`, node))));
+  receiver := match(args.get(usize(0)).cloned(), .Some(r) => r, .None => return(.Err(lx.fault("shape", `a capture field has no receiver`, node))));
+  index := match(
+    args.get(usize(1)).cloned(),
+    .Some(i) => match(ast_expr_token(&i).*.value.*.parse(usize), .Ok(n) => u32(n), .Err(_) => return(.Err(lx.fault("shape", `a capture field's index is not a number`, node)))),
+    .None => return(.Err(lx.fault("shape", `a capture field has no index`, node)))
+  );
+  (mut(place) : PlaceId) = try(lower_place(lx, &receiver));
+  (mut(base) : TypeValue) = try(_base_of(lx, place, node));
+  (mut(through) : bool) = match(&base, Rc(.Reference(_, _, _)) => true, Rc(.Pointer(_)) => true, _ => false);
+  while(through, {
+    step := match(&base, Rc(.Reference(_, mutable, _)) => Step.DerefRef(is_mut : mutable.*), _ => Step.DerefRaw);
+    place = lx.b.project(place, step);
+    base = try(_base_of(lx, place, node));
+    through = match(&base, Rc(.Reference(_, _, _)) => true, Rc(.Pointer(_)) => true, _ => false);
+  });
+  if(step_type(&lx.b.body, &base, Step.Field(i : index)).is_err(), {
+    return(.Err(lx.unlowered(node)));
+  });
+  place = lx.b.project(place, Step.Field(i : index));
+  try(check_place_type(lx, place, node));
+  .Ok(Lowered.At(place : place))
+});
+/// The mode of the reference the call `e` returns, when `e` is a call of a
+/// function of the program whose result is `&T` (`false`) or `&mut T`
+/// (`true`): read from its callee's type as the evaluator reads it
+/// (`projection_call_callee_type` in src/evaluator/utils.yo: the callee
+/// node's function type, a closure trait's call type when that returns a
+/// reference, else the method type its dispatch recorded under the call).
+/// `.None` for a subscript, whose dispatch records an `Index` method, for a
+/// head of the table (a builtin's own lowering decides what its node is)
+/// and for what is not a call.
+_reference_call_mode :: (
+  fn(lx : &Lower, e : &AstExpr, ensures(match(&mode, .Some(_) => match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false), .None => true))) -> (mode : Option(bool))
+)({
+  written_call := match(e, Rc(.FnCall(_, _, _, infix, _)) => !infix.*, Rc(.Atom(_, _)) => false);
+  if(!written_call, {
+    return(.None);
+  });
+  callee := match(e, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(_, _)) => return(.None));
+  arg_count := match(e, Rc(.FnCall(_, _, Rc(args), _, _)) => args.len(), Rc(.Atom(_, _)) => usize(0));
+  match(
+    yir_kind_of_head(&head_of(e), arg_count, false),
+    .Ok(kind) => if(kind != YirKind.OrdinaryCall, {
+      return(.None);
+    }),
+    .Err(_) => ()
+  );
+  record := match(lx.info_opt(e), .Some(i) => i, .None => return(.None));
+  if(expr_info_index_trait_ptr_type(&record).is_some(), {
+    return(.None);
+  });
+  id := ast_expr_id(e);
+  callee_ty := match(
+    lx.info_opt(&callee),
+    .Some(ci) => if(
+      is_function_type(&ci.ty()),
+      Option(TypeValue).Some(ci.ty()),
+      match(fn_trait_call_func_type(&ci.ty()), .Some(ft) => if(fn_result_is_ref(&ft), Option(TypeValue).Some(ft), lookup_method_callee_type(id)), .None => lookup_method_callee_type(id))
+    ),
+    .None => lookup_method_callee_type(id)
+  );
+  match(callee_ty, .Some(ft) => if(fn_result_is_ref(&ft), Option(bool).Some(fn_result_is_mut_ref(&ft)), Option(bool).None), .None => Option(bool).None)
+});
+/// `&p` and `&mut p` (`RefForm.Shared`, `RefForm.Exclusive`):
+/// `t = ref(mode, place)`. An operand that is not a place is a temporary
+/// first (R-TEMP). On a place of reference type the loan is of that place
+/// itself: `&r` is `ref(&, r)` and `&r.*` is `ref(&, r.*)`, which the
+/// identifier's reading already tells apart. A call that returns a
+/// reference of the same mode, borrowed into a slot for the reference, is
+/// that call written into the slot.
+lower_ref :: (
+  fn(lx : &mut Lower, node : &AstExpr, form : RefForm, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  is_mut := match(form, .Shared => false, .Exclusive => true, .ResumeArgument => return(.Err(lx.unlowered(node))));
+  operand := match(
+    node,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(.Err(lx.fault("shape", `a borrow has no operand`, node)))),
+    Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `a borrow is not an atom`, node)))
+  );
+  // A call that returns a reference of this mode, borrowed into a slot for
+  // the reference: the slot takes the call's own result, with no temporary
+  // and no reborrow of it (`_0 = call first(copy _1)` for the tail
+  // `first(p)` of a function that returns `&T`, which the evaluator wraps in
+  // a `&`). The calls family writes it (`Lower.wants_reference`).
+  match(
+    want,
+    .Into(dest) => if(lx.wants_reference(&operand, dest) && match(_reference_call_mode(lx, &operand), .Some(mode) => (mode == is_mut), .None => false), {
+      return(lower(lx, &operand, want));
+    }),
+    _ => ()
+  );
+  place := try(lower_place(lx, &operand));
+  lx.deliver_rvalue(node, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), want)
+});
+export(local_of_variable, place_of_variable, holds_capture, lower_const, lower_identifier, check_place_type, field_index, lower_path, lower_capture_field, lower_ref);

@@ -47,15 +47,16 @@ main :: (fn(io : Io) -> unit)({
   hb := io.spawn(b); // Start b without waiting
   _ra := ha.await();
   _rb := hb.await();
-});
 
-// Parallelism: Different threads, true simultaneous execution
-thread := Thread(unit).spawn(io => {
-  // Runs on a DIFFERENT thread, with its own independent event loop.
-  // Isolated: only Send values cross the boundary.
-  ();
+  // Parallelism: Different threads, true simultaneous execution
+  thread := Thread(unit).spawn(io => {
+    // Runs on a DIFFERENT thread, with its own independent event loop.
+    // Isolated: only Send values cross the boundary.
+    ();
+  });
+  thread.join();
 });
-thread.join();
+export(main);
 ```
 
 ## Execution Model: Lazy Start
@@ -207,8 +208,8 @@ argument and calls the table (`std/sys/file`'s `read(fd, buf, size, offset, io)`
 A test can hand code a different `Io`, for example one that fakes the clock or
 scripts a peer, built from the native value or from its own table. Never
 construct one yourself outside a test: `Io.native()`, the calling thread's
-native `Io`, needs `pragma(Pragma.AllowUnsafe)` and exists for the runtime's
-entry points.
+native `Io`, goes inside `unsafe(...)` and exists for the runtime's entry
+points.
 
 ### API
 
@@ -410,7 +411,7 @@ impl(
   async : __yo_io_async,   // (action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))
   await : __yo_io_await,   // (fut : Impl(Future(T))) -> T
   spawn : __yo_io_spawn,   // (fut : Impl(Future(T))) -> JoinHandle(T)
-  native : __yo_io_native  // () -> Io, under pragma(Pragma.AllowUnsafe)
+  native : __yo_io_native  // () -> Io, called inside unsafe(...)
 );
 ```
 

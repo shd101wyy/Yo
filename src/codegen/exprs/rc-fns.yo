@@ -22,9 +22,11 @@
 { parse_raw_int } :: import("../../utils.yo");
 { FunctionGenerationContext, sm_owns_fnonce_captures, sm_lowering_set_rc_operand, shadow_bindings_of } :: import("../functions/context.yo");
 { sm_move_flag_of } :: import("../async/state-machine-naming.yo");
+{ note_emitted_drop } :: import("../utils/record-check.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { get_type_string, fresh_local_name, sanitize_for_c_identifier, c_field_name, future_value_info } :: import("../utils/index.yo");
 { generate_drop_code_for_value, resolve_some_type_param_type } :: import("./drop-dup.yo");
+{ trace_drop_emitted, trace_direct_drop } :: import("../utils/drop-trace.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { _has_comptime_only_runtime_field } :: import("../types/collection.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
@@ -197,7 +199,8 @@ generate_yo_dyn_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut Fu
 /// joined on every path, and only the abort walk drops it (the AFA-4c
 /// ruling's rule 4, D3). A drop of one reaching codegen would abort the child
 /// without waiting for it, so it is an internal error.
-generate_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
+generate_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  note_emitted_drop(expr, &context.base);
   match(
     _arg(expr, usize(0)),
     .Some(value_arg) => if(
@@ -207,7 +210,7 @@ generate_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionG
     ),
     .None => codegen_fatal_expr(`${BF_DROP} requires exactly 1 argument`)
   )
-);
+});
 /// `__yo_drop_in_place(p)`, `drop_in_place`'s intrinsic: the drop glue of the
 /// value `p : *T` addresses, emitted as statements; the bytes stay. A sized
 /// pointee drops as the place `(*p)`, an unsized one (decision 49) through
@@ -218,10 +221,13 @@ generate_yo_drop_in_place :: (fn(expr : &AstExpr, indent : &String, context : &m
   pointee_type := resolve_some_type_param_type(&ptr_arg, &pointee, context);
   ptr_code := _rc_operand(&ptr_arg, indent, context);
   if(!type_is_sized(&pointee_type), {
+    trace_direct_drop("in-place", expr, &ptr_code);
     _emit_unsized_place_drop(&pointee_type, &ptr_code, indent, context);
     return(String.new());
   });
+  code_len_before := context.base.emitter.code.len();
   drop_code := generate_drop_code_for_value(`(*(${ptr_code}))`, &pointee_type, context);
+  if((drop_code.len() > usize(0)) || (context.base.emitter.code.len() > code_len_before), trace_direct_drop("in-place", expr, &ptr_code));
   if(drop_code.len() > usize(0), {
     context.base.emitter.emit_string_line(`${indent.clone()}${drop_code};`);
   });
@@ -299,6 +305,7 @@ generate_drop_of_operand :: (fn(value_arg : &AstExpr, indent : &String, context 
   // `p : *[E]` or a pointer to a tail struct). The operand is the place
   // `(*F)`, `F` the fat pointer, whose length bounds the tail.
   if(!type_is_sized(&value_type) && value_code.starts_with("(*") && value_code.ends_with(")"), {
+    trace_drop_emitted(value_arg, &value_code, context);
     _emit_unsized_place_drop(&value_type, &value_code.substring(usize(2), value_code.len() - usize(1)), indent, context);
     return(String.new());
   });
@@ -312,6 +319,7 @@ generate_drop_of_operand :: (fn(value_arg : &AstExpr, indent : &String, context 
   // An enum/Option-typed drop is a multi-line `switch` the generator writes
   // to the emitter itself, handing back "".
   drop_written := (context.base.emitter.code.len() > code_len_before);
+  if(drop_written || (drop_code.len() > usize(0)), trace_drop_emitted(value_arg, &value_code, context));
   // A local that lives in an async state machine (`sm->var_N`) is dropped
   // inline when its scope ends, but the state machine's dispose function
   // ALSO sweeps every cross-boundary local when the body escaped

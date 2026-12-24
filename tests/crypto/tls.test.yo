@@ -21,6 +21,7 @@ pragma(Pragma.SkipWasm32Wasi); // no network stack in WASM
 { arch, Arch } :: import("std/process");
 { env } :: import("std/env");
 { RefCell } :: import("std/sync/refcell");
+{ Read } :: import("std/io");
 /// True where a TLS failure is a REAL failure rather than "this box has no
 /// egress": GitHub Actions and essentially every other CI sets `CI`.
 ///
@@ -169,3 +170,29 @@ test("live TLS fetch of example.com (mandatory under CI)", {
     true => assert(true, "skipped: no network")
   );
 });
+// A `TlsStream` holds the TLS library's pointers in private fields, which are
+// its module's to answer for (VERDICTS-133): lending one to an async body and
+// returning one in a `Result` need no `unsafe(...)`.
+_read_all :: (fn(s : &TlsStream, out : &mut ArrayList(u8), io : Io) -> Impl(Future(Result(usize, IoError))))(
+  io.async({ s : &s.*, out : &mut out.* }(io : Io) => {
+    n := try(io.await(s.read_to_end(out, io)));
+    .Ok(n)
+  })
+);
+_connect_and_read :: (fn(out : &mut ArrayList(u8), io : Io) -> Impl(Future(Result(TlsStream, AnyError))))(
+  io.async({ out : &mut out.* }(io : Io) => {
+    s := try(io.await(TlsStream.connect("example.com", u16(443), io)));
+    _ := try(io.await(_read_all(&s, out, io)));
+    return(.Ok(s));
+  })
+);
+_wrapped :: (fn(s : TlsStream) -> Result(TlsStream, AnyError))({
+  t := s;
+  return(.Ok(t));
+});
+comptime_expect_error(
+  (fn(s : TlsStream) -> Result(TlsStream, AnyError))({
+    return(unsafe(.Ok(s)));
+  }),
+  "wraps no raw operation"
+);

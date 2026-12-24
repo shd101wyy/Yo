@@ -1,0 +1,89 @@
+// The body of a trait's default member knows `self` by the trait alone: a
+// member it calls is the trait's or a supertrait's, never the implementing
+// type's own member of that name
+// (issues/fixed/2026-12-23-a-trait-defaults-body-runs-the-types-own-member.md).
+{ assert } :: import("std/assert");
+Base :: trait(base : (fn(self : &Self) -> i32));
+Der :: trait(
+  der : (fn(self : &Self) -> i32),
+  late : (fn(self : &Self) -> i32),
+  (dflt : (fn(self : &Self) -> i32)) ?= (self -> (self.der() + i32(100))),
+  // Calls two members of the trait, one of them a default, and a supertrait's.
+  // Each stands before it
+  // (issues/2026-12-24-a-trait-default-cannot-call-a-member-declared-after-it.md).
+  (all : (fn(self : &Self) -> i32)) ?= (self -> ((self.late() * i32(1000)) + self.dflt() + self.base())),
+  where(Self <: Base)
+);
+C :: struct(n : i32);
+impl(
+  C,
+  base : (fn(self : &Self) -> i32)(i32(9001)),
+  der : (fn(self : &Self) -> i32)(i32(9002)),
+  late : (fn(self : &Self) -> i32)(i32(9003))
+);
+impl(C, Base(base : (fn(self : &Self) -> i32)(i32(7))));
+impl(C, Der(der : (fn(self : &Self) -> i32)(self.n), late : (fn(self : &Self) -> i32)(i32(2))));
+// The implementation of a generic type.
+G :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(generic(T : Type), G(T), der : (fn(self : &Self) -> i32)(i32(9002)));
+impl(generic(T : Type), G(T), Base(base : (fn(self : &Self) -> i32)(i32(7))));
+impl(generic(T : Type), G(T), Der(der : (fn(self : &Self) -> i32)(i32(8)), late : (fn(self : &Self) -> i32)(i32(2))));
+// A type that writes the default's member out.
+W :: struct(n : i32);
+impl(W, Base(base : (fn(self : &Self) -> i32)(i32(7))));
+impl(W, Der(der : (fn(self : &Self) -> i32)(i32(8)), dflt : (fn(self : &Self) -> i32)(i32(5)), late : (fn(self : &Self) -> i32)(i32(2))));
+through :: (fn(generic(T : Type), x : &T, where(T <: Der)) -> i32)(x.all());
+make :: (fn(n : i32) -> Impl(Der))(C(n : n));
+// A closure in a default, and a default that takes `&mut Self`.
+applied :: (fn(f : &Impl(Fn(k : i32) -> i32)) -> i32)(f(i32(10)));
+Steps :: trait(
+  step : (fn(self : &mut Self) -> unit),
+  count : (fn(self : &Self) -> i32),
+  (twice : (fn(self : &mut Self) -> i32)) ?= (
+    self -> {
+      self.step();
+      self.step();
+      applied({ me : &self.* }(k : i32) => (k + me.count()))
+    }
+  )
+);
+impl(
+  C,
+  step : (fn(self : &mut Self) -> unit)({
+    self.n = i32(9000);
+  }),
+  count : (fn(self : &Self) -> i32)(i32(9004))
+);
+impl(
+  C,
+  Steps(
+    step : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i32(1));
+    }),
+    count : (fn(self : &Self) -> i32)(self.n)
+  )
+);
+test("a default calls the trait's member", {
+  c := C(n : i32(8));
+  assert(c.dflt() == i32(108), "on a value of the type");
+  assert(c.der() == i32(9002), "the type's own member is still the one a value of the type has");
+});
+test("another member, another default, a supertrait's", {
+  c := C(n : i32(8));
+  assert(c.all() == i32(2115), "on a value of the type");
+  assert(through(&c) == i32(2115), "in a bounded body");
+  o := make(i32(8));
+  assert(o.all() == i32(2115), "on an opaque value");
+});
+test("a generic type's impl", {
+  g := G(bool)(v : true);
+  assert((g.dflt() == i32(108)) && (g.all() == i32(2115)), "the default at an instance");
+});
+test("a default another default calls is the type's when it writes it", {
+  w := W(n : i32(0));
+  assert(w.all() == i32(2012), "W's dflt");
+});
+test("a closure and `&mut Self`", {
+  mut(c) := C(n : i32(1));
+  assert(c.twice() == i32(13), "the trait's step and count");
+});

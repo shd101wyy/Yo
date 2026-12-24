@@ -1,0 +1,161 @@
+//! The lowering of `match` and its patterns
+//! (`src/evaluator/yir-build/match.yo`, plans/backlog/LOAN_FACTS_PASS.md
+//! §4.5).
+//!
+//! Each program of `tests/yir/dump/match/` is evaluated in this process with
+//! the builder on, and the dump of its lowered bodies, in the order they
+//! were evaluated, is compared with the golden beside it (`<name>.yo`,
+//! `<name>.yir`). The validator must accept every body, and no body of a
+//! program may be left out: a head no family lowers fails the test by its
+//! name.
+//!
+//! To write the goldens again: `YO_YIR_RECORD=1 yo test <this file>`, then
+//! read the difference.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ env } :: import("std/env");
+{ parse } :: import("../../src/parser.yo");
+{ mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
+{ token_position } :: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ report_v8 } :: import("../../src/yir/validate.yo");
+{ MATCH_PICK_CONFLICT, register_match_pick, lookup_match_pick, purge_match_arms } :: import("../../src/pattern.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_report } :: import("../../src/evaluator/yir-build/build.yo");
+_DIR :: "tests/yir/dump/match";
+/// What one program left: the dumps of its bodies in the order they were
+/// lowered, how many there are, and what is wrong with them: a fault of the
+/// builder or the validator, or a finding of rule V8.
+_Run :: struct(dumps : String, bodies : usize, wrong : ArrayList(String));
+_is_digit :: (fn(b : u8) -> bool)((b >= u8(48)) && (b <= u8(57)));
+/// `text` without the digits that follow each `mark`.
+_without_digits :: (fn(text : &String, mark : &(str, static)) -> String)({
+  mut(out) := String.new();
+  (mut(at) : usize) = usize(0);
+  while(at < text.len(), {
+    next := match(text.find(mark, at), .Some(found) => (found + mark.len()), .None => text.len());
+    out.push_str(text.substring(at, next).as_str());
+    at = next;
+    while((at < text.len()) && _is_digit(text.byte_at(at)), at = (at + usize(1)), {});
+  });
+  out
+});
+/// A dump without the numbers in the names of its instances: they are made
+/// from the program's absolute path, so they differ in every checkout.
+_steady :: (fn(text : &String) -> String)(_without_digits(text, "yo_id_"));
+/// Evaluate `<name>.yo` with the builder on. The prelude is evaluated first
+/// with it off: its bodies are not the program's.
+_lower :: (fn(name : &(str, static), io : Io) -> Result(_Run, String))({
+  std_path := resolve_std_path();
+  yir_set_mode(YirMode.Off);
+  if(!mm_preload_prelude(&std_path, false, io).unwrap_or(false), {
+    return(.Err(String.from("the prelude does not evaluate")));
+  });
+  path := `${_DIR}/${name}.yo`;
+  text := io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).expect("a program is not readable (the cwd must be the repo root)");
+  exprs := match(parse(&text, &path), .Ok(parsed) => parsed, .Err(e) => return(.Err(`${path}: ${e.*}`)));
+  yir_keep_bodies(true);
+  yir_set_mode(YirMode.All);
+  outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(&path, &std_path), &std_path, &exprs);
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  bodies := yir_take_bodies();
+  mut(wrong) := yir_take_faults();
+  match(
+    outcome,
+    .Ok(o) => if(!o.ok, {
+      return(.Err(`${path} does not evaluate`));
+    }),
+    .Err(e) => return(.Err(`${path}: ${e.*}`))
+  );
+  mut(dumps) := String.new();
+  (mut(n) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    if(token_position(&bodies(i).key.at).find(&path).is_some(), {
+      found := report_v8(&bodies(i));
+      (mut(k) : usize) = usize(0);
+      while(k < found.len(), k = (k + usize(1)), {
+        wrong.push(`${bodies(i).name}: V8 ${found(k).class}: ${found(k).message}`);
+      });
+      dumps.push_str(dump_body(&bodies(i)).as_str());
+      dumps.push_str("\n");
+      n = (n + usize(1));
+    });
+  });
+  .Ok(_Run(dumps : _steady(&dumps), bodies : n, wrong : wrong))
+});
+/// The golden `<name>.yir`, written from `text` first when `YO_YIR_RECORD`
+/// is set; empty when there is none.
+_golden :: (fn(name : &str, text : &String, io : Io) -> String)({
+  path := `${_DIR}/${name}.yir`;
+  if(env.var("YO_YIR_RECORD").is_ok(), {
+    io.await(fs_file.write_string(Path.new(path.as_str()), text.as_str(), io)).expect("the golden is not writable");
+  });
+  io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).unwrap_or(String.new())
+});
+/// Whether the dumps of `<name>.yo` are its golden, `bodies` of its bodies
+/// were lowered and nothing is wrong with one. What differs is printed.
+_same :: (fn(name : &(str, static), bodies : usize, io : Io) -> bool)({
+  run := match(
+    _lower(name, io),
+    .Ok(r) => r,
+    .Err(why) => {
+      println(&why);
+      return(false);
+    }
+  );
+  same := ((run.dumps == _golden(name, &run.dumps, io)) && (run.bodies == bodies) && run.wrong.is_empty());
+  if(!same, {
+    println(`---- ${name}: ${run.bodies} bodies, ${bodies} expected ----`);
+    (mut(i) : usize) = usize(0);
+    while(i < run.wrong.len(), i = (i + usize(1)), {
+      println(&run.wrong(i));
+    });
+    println(&run.dumps);
+    println(yir_report());
+  });
+  same
+});
+test("yir build, match: one branch on the variant", {
+  assert(_same("variants", usize(5), io), "variants");
+});
+test("yir build, match: a lent scrutinee and what its arms bind", {
+  assert(_same("borrowed", usize(8), io), "borrowed");
+});
+test("yir build, match: a moved scrutinee, the parts left unbound and the cells looked through", {
+  assert(_same("consumed", usize(7), io), "consumed");
+});
+test("yir build, match: guards, and the parts that go back when one fails", {
+  assert(_same("guards", usize(4), io), "guards");
+});
+test("yir build, match: nested tests and an or-pattern that binds", {
+  assert(_same("nested", usize(4), io), "nested");
+});
+test("yir build, match: a known scrutinee picks one arm, per instance of a generic function", {
+  assert(_same("known", usize(5), io), "known");
+});
+test("yir build, match: constants and ranges", {
+  assert(_same("values", usize(4), io), "values");
+});
+test("yir build, match: a scrutinee that is a call's temporary", {
+  assert(_same("temporaries", usize(7), io), "temporaries");
+});
+test("yir build, match: a node evaluated twice keeps its last pick, and two different picks are a conflict", {
+  node := usize(4000000001);
+  register_match_pick(node, .Some(usize(7)));
+  register_match_pick(node, .Some(usize(7)));
+  assert(lookup_match_pick(node) == Option(usize).Some(usize(7)), "the pick is not kept");
+  register_match_pick(node, .Some(usize(8)));
+  assert(lookup_match_pick(node) == Option(usize).Some(MATCH_PICK_CONFLICT), "two picks are no conflict");
+  register_match_pick(node, .None);
+  assert(lookup_match_pick(node).is_none(), "an evaluation that picks at run time keeps the old pick");
+  register_match_pick(node, .Some(usize(7)));
+  mut(ids) := ArrayList(usize).new();
+  ids.push(node);
+  purge_match_arms(&ids);
+  assert(lookup_match_pick(node).is_none(), "a purged match keeps its pick");
+});

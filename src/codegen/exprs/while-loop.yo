@@ -2,7 +2,8 @@
 //!
 //! Supports `while(cond, body)` (→ C `while(true){ if(!cond)break; body; }`)
 //! and `while(cond, step, body)` (→ + continue-label + step), plus
-//! comptime-unrolled loops (bodies emitted sequentially, no C loop). A clause
+//! comptime-unrolled loops (each iteration's body and step in sequence, no C
+//! loop). A clause
 //! in the head (`invariant(...)`, `decreases(...)`) emits nothing. The file
 //! is named while-loop.yo (`while` is a keyword).
 { String } :: import("std/string");
@@ -11,12 +12,14 @@
 { take_short_circuit_handled, FunctionGenerationContext, live_block_statements } :: import("../functions/context.yo");
 { Emitter } :: import("../../emitter.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
+{ note_left_out_drop } :: import("../utils/record-check.yo");
 { _looks_like_minted_temp, generate_deferred_drop_expressions, has_pending_emittable_drop } :: import("./drop-dup.yo");
 { _flush_stmt_lent_temp_drops } :: import("./begin.yo");
 { concat_pending_drops, get_deferred_drop_target_atom_name, sanitize_for_c_identifier, note_line_position, fresh_local_name } :: import("../utils/index.yo");
 { is_temp_variable_name, stable_label_id } :: import("../../utils.yo");
-{ expr_info_comptime_unrolled_bodies } :: import("../../expr-info.yo");
+{ expr_info_comptime_unrolled_bodies, expr_info_comptime_unrolled_steps } :: import("../../expr-info.yo");
 { replace } :: import("std/mem");
+{ trace_drop_at, trace_scope_end } :: import("../utils/drop-trace.yo");
 /// Emit `<indent><text>` + newline.
 _emit_line :: (fn(em : &mut Emitter, indent : &String, text : &String) -> unit)({
   mut(line) := indent.clone();
@@ -179,6 +182,7 @@ generate_loop_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
                     },
                     .None => false
                   );
+                  if(undeclared_temp, note_left_out_drop("loop end", &de, &context.base));
                   if(!undeclared_temp, {
                     // Skip a drop already emitted inside a short-circuit
                     // conditional branch (and-or.yo) — same guard as begin.yo's
@@ -188,6 +192,7 @@ generate_loop_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
                     // issues/fixed/ts-while-loop-body-drops-missing-guards.md.
                     sc_skip := match(get_deferred_drop_target_atom_name(&de), .Some(target) => take_short_circuit_handled(context, &target), .None => false);
                     if(!sc_skip, {
+                      trace_drop_at("scope", body_expr, &de);
                       code := _call_generate_expr(&de, indent.clone(), context);
                       context.emitted_deferred_drop_ids.insert(ast_expr_id(&de));
                       if(code.len() > usize(0), {
@@ -207,6 +212,7 @@ generate_loop_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
         },
         .None => ()
       );
+      trace_scope_end(body_expr, context);
       mut(ftr) := indent.clone();
       ftr.push_str("} // end begin block (loop body)");
       context.base.emitter.emit_string_line(&ftr);
@@ -261,20 +267,107 @@ _emit_while_cond_break :: (fn(cond_expr : &AstExpr, indent : &String, context : 
   _emit_line(&mut context.base.emitter, indent.clone(), String.from("  break;"));
   _emit_line(&mut context.base.emitter, indent.clone(), String.from("}"));
 });
+/// Where a `break` and a `continue` go, and how.
+_ExitTargets :: struct(
+  loop_label : Option(String),
+  continue_label : Option(String),
+  /// `FunctionGenerationContext.loop_body_drops_baseline_count`.
+  drops_baseline : Option(usize),
+  /// `CodeGenContext.inside_match`: a C `break` would leave something else.
+  by_goto : bool
+);
+/// Make `next` the targets of the exits emitted from here on, and return the
+/// former ones.
+_swap_exit_targets :: (fn(next : _ExitTargets, context : &mut FunctionGenerationContext, ensures(context.base.inside_match == next.by_goto)) -> _ExitTargets)({
+  former := _ExitTargets(
+    loop_label : replace(&mut context.base.current_loop_label, next.loop_label.clone()),
+    continue_label : replace(&mut context.base.current_continue_label, next.continue_label.clone()),
+    drops_baseline : context.loop_body_drops_baseline_count,
+    by_goto : context.base.inside_match
+  );
+  context.loop_body_drops_baseline_count = next.drops_baseline;
+  context.base.inside_match = next.by_goto;
+  former
+});
+/// The targets of the exits in a loop's own body.
+_own_exit_targets :: (fn(loop_label : &String, continue_label : &String, by_goto : bool, context : &FunctionGenerationContext, ensures(out.loop_label.is_some() && out.continue_label.is_some())) -> (out : _ExitTargets))(
+  _ExitTargets(
+    loop_label : Option(String).Some(loop_label.clone()),
+    continue_label : Option(String).Some(continue_label.clone()),
+    drops_baseline : Option(usize).Some(match(&context.pending_deferred_drops, .Some(p) => p.len(), .None => usize(0))),
+    by_goto : by_goto
+  )
+);
+/// `<label>:;`
+_emit_label :: (fn(label : &String, indent : &String, context : &mut FunctionGenerationContext, ensures(context.base.inside_match == old(context.base.inside_match))) -> unit)(
+  _emit_line(&mut context.base.emitter, indent, `${label.*}:;`)
+);
+/// Emit a loop's step at its place after the continue label.
+///
+/// A `break` or `continue` written in a loop's test or step belongs to the
+/// loop that encloses it, as in the evaluator, which judges the two outside
+/// the loop's body. So the caller has the enclosing loop's targets in place;
+/// the C `break` there would leave this loop, hence the `goto`.
+///
+/// A non-block step is a one-expression block in the evaluator (its own
+/// frame, like the condition): its drops ride the step node and run right
+/// after the step, inside the C block that declares its temps; they are
+/// pending while it renders, for an early exit inside it. A block step's
+/// drops are its own begin generator's.
+_emit_loop_step :: (fn(step_expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext, ensures(context.base.inside_match == old(context.base.inside_match))) -> unit)({
+  enclosing_by_goto := replace(&mut context.base.inside_match, true);
+  step_is_block := ast_expr_is_fn_call_of(step_expr, BK_BEGIN, .None);
+  (step_prev : Option(ArrayList(AstExpr))) = Option(ArrayList(AstExpr)).None;
+  if(!step_is_block, {
+    step_drops := match(context.base.get_expr_info(step_expr), .Some(st_ei) => st_ei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
+    step_prev = replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
+    context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(concat_pending_drops(&step_drops, &step_prev));
+  });
+  step_code := generate_step_expression(step_expr, indent, context);
+  if(!step_is_block, {
+    context.pending_deferred_drops = step_prev;
+  });
+  if(step_code.len() > usize(0), {
+    _emit_line(&mut context.base.emitter, indent, `${step_code};`);
+  });
+  if(!step_is_block, {
+    generate_deferred_drop_expressions(step_expr, indent, context);
+  });
+  context.base.inside_match = enclosing_by_goto;
+});
+/// Emit a compile-time loop: each iteration's body and step in sequence.
+/// There is no C loop, so every exit is a `goto`: a `continue` to the end of
+/// its own copy, before that copy's step, and a `break` past the last copy.
+_generate_unrolled_loop :: (fn(expr : &AstExpr, bodies : &ArrayList(AstExpr), steps : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext, ensures(context.base.inside_match == old(context.base.inside_match))) -> unit)({
+  tok := ast_expr_token(expr);
+  loop_label := stable_label_id(String.from("loop_"), &tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column));
+  (i : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    // The label's id counts its occurrences, so each copy has its own.
+    continue_label := stable_label_id(String.from("continue_"), &tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column));
+    match(
+      bodies.get(i).cloned(),
+      .Some(body) => {
+        enclosing := _swap_exit_targets(_own_exit_targets(&loop_label, &continue_label, true, context), context);
+        generate_loop_body(&body, indent, context);
+        _ := _swap_exit_targets(enclosing, context);
+      },
+      .None => ()
+    );
+    _emit_label(&continue_label, indent, context);
+    match(steps.get(i).cloned(), .Some(step) => _emit_loop_step(&step, indent, context), .None => ());
+  });
+  _emit_label(&loop_label, indent, context);
+});
 /// Generate C for a while-loop expression.
 generate_while_loop :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  ei_opt := context.base.get_expr_info(expr);
-  // Comptime-unrolled loop: emit bodies sequentially, no C loop.
   match(
-    ei_opt,
+    context.base.get_expr_info(expr),
     .Some(ei) => match(
       expr_info_comptime_unrolled_bodies(&ei),
       .Some(bodies) => {
-        n := bodies.len();
-        (mut(i) : usize) = usize(0);
-        while(i < n, {
-          match(bodies.get(i).cloned(), .Some(b) => generate_loop_body(&b, indent.clone(), context), .None => ());
-          i = (i + usize(1));
+        if(bodies.len() > usize(0), {
+          _generate_unrolled_loop(expr, &bodies, &match(expr_info_comptime_unrolled_steps(&ei), .Some(steps) => steps, .None => ArrayList(AstExpr).new()), indent, context);
         });
         return(String.from(""));
       },
@@ -285,94 +378,29 @@ generate_while_loop :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
   // The loop is generated from its condition, step and body: a clause in
   // its head (`invariant(...)`, `decreases(...)`) emits no code.
   args := while_code_args(expr);
-  inner := String.from("  ");
-  mut(body_indent) := indent.clone();
-  body_indent.push_str(inner.as_str());
-  cond(
-    (args.len() == usize(2)) => {
-      cond_expr := _strip_comptime(match(args.get(usize(0)).cloned(), .Some(c) => c, .None => Rc.clone(expr.*)));
-      body_expr := match(args.get(usize(1)).cloned(), .Some(b) => b, .None => Rc.clone(expr.*));
-      saved_loop := replace(&mut context.base.current_loop_label, Option(String).None);
-      loop_tok := ast_expr_token(expr);
-      loop_label := stable_label_id(String.from("loop_"), &loop_tok.*.module_path.*, usize(loop_tok.*.row), usize(loop_tok.*.column));
-      context.base.current_loop_label = Option(String).Some(loop_label.clone());
-      saved_baseline := context.loop_body_drops_baseline_count;
-      context.loop_body_drops_baseline_count = Option(usize).Some(match(&context.pending_deferred_drops, .Some(p) => p.len(), .None => usize(0)));
-      _emit_line(&mut context.base.emitter, indent.clone(), String.from("while (true) {"));
-      _emit_while_cond_break(&cond_expr, body_indent.clone(), context);
-      generate_loop_body(&body_expr, body_indent.clone(), context);
-      _emit_line(&mut context.base.emitter, indent.clone(), String.from("}"));
-      _emit_line(&mut context.base.emitter, indent.clone(), {
-        s := loop_label.clone();
-        s.push_str(":;");
-        s
-      });
-      context.loop_body_drops_baseline_count = saved_baseline;
-      context.base.current_loop_label = saved_loop;
-      String.from("")
-    },
-    (args.len() == usize(3)) => {
-      cond_expr := _strip_comptime(match(args.get(usize(0)).cloned(), .Some(c) => c, .None => Rc.clone(expr.*)));
-      step_expr := match(args.get(usize(1)).cloned(), .Some(s) => s, .None => Rc.clone(expr.*));
-      body_expr := match(args.get(usize(2)).cloned(), .Some(b) => b, .None => Rc.clone(expr.*));
-      saved_loop := replace(&mut context.base.current_loop_label, Option(String).None);
-      saved_continue := replace(&mut context.base.current_continue_label, Option(String).None);
-      loop3_tok := ast_expr_token(expr);
-      loop_label := stable_label_id(String.from("loop_"), &loop3_tok.*.module_path.*, usize(loop3_tok.*.row), usize(loop3_tok.*.column));
-      continue_label := stable_label_id(String.from("continue_"), &loop3_tok.*.module_path.*, usize(loop3_tok.*.row), usize(loop3_tok.*.column));
-      context.base.current_loop_label = Option(String).Some(loop_label.clone());
-      context.base.current_continue_label = Option(String).Some(continue_label.clone());
-      saved_baseline := context.loop_body_drops_baseline_count;
-      context.loop_body_drops_baseline_count = Option(usize).Some(match(&context.pending_deferred_drops, .Some(p) => p.len(), .None => usize(0)));
-      _emit_line(&mut context.base.emitter, indent.clone(), String.from("while (true) {"));
-      _emit_while_cond_break(&cond_expr, body_indent.clone(), context);
-      generate_loop_body(&body_expr, body_indent.clone(), context);
-      _emit_line(&mut context.base.emitter, indent.clone(), {
-        s := continue_label.clone();
-        s.push_str(":;");
-        s
-      });
-      // A non-block step is a one-expression block in the evaluator (its own
-      // frame, like the condition): its drops ride the step node and run right
-      // after the step, inside the C block that declares its temps; they are
-      // pending while it renders, for an early exit inside it. A block step's
-      // drops are its own begin generator's.
-      step_is_block := ast_expr_is_fn_call_of(&step_expr, BK_BEGIN, .None);
-      (step_prev : Option(ArrayList(AstExpr))) = Option(ArrayList(AstExpr)).None;
-      if(!step_is_block, {
-        step_drops := match(context.base.get_expr_info(&step_expr), .Some(st_ei) => st_ei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
-        step_prev = replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-        context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(concat_pending_drops(&step_drops, &step_prev));
-      });
-      step_code := generate_step_expression(&step_expr, body_indent.clone(), context);
-      if(!step_is_block, {
-        context.pending_deferred_drops = step_prev;
-      });
-      if(step_code.len() > usize(0), {
-        _emit_line(&mut context.base.emitter, body_indent.clone(), {
-          s := step_code;
-          s.push_str(";");
-          s
-        });
-      });
-      if(!step_is_block, {
-        generate_deferred_drop_expressions(&step_expr, body_indent.clone(), context);
-      });
-      _emit_line(&mut context.base.emitter, indent.clone(), String.from("}"));
-      _emit_line(&mut context.base.emitter, indent.clone(), {
-        s := loop_label.clone();
-        s.push_str(":;");
-        s
-      });
-      context.loop_body_drops_baseline_count = saved_baseline;
-      context.base.current_loop_label = saved_loop;
-      context.base.current_continue_label = saved_continue;
-      String.from("")
-    },
-    true => {
-      _emit_line(&mut context.base.emitter, indent.clone(), String.from("/* Error: while loop expects 2 or 3 arguments */"));
-      String.from("")
-    }
-  )
+  if((args.len() != usize(2)) && (args.len() != usize(3)), {
+    _emit_line(&mut context.base.emitter, indent, String.from("/* Error: while loop expects 2 or 3 arguments */"));
+    return(String.from(""));
+  });
+  cond_expr := _strip_comptime(match(args.get(usize(0)).cloned(), .Some(c) => c, .None => Rc.clone(expr.*)));
+  step_opt := if(args.len() == usize(3), args.get(usize(1)).cloned(), Option(AstExpr).None);
+  body_expr := match(args.last().cloned(), .Some(b) => b, .None => Rc.clone(expr.*));
+  body_indent := `${indent.*}  `;
+  tok := ast_expr_token(expr);
+  loop_label := stable_label_id(String.from("loop_"), &tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column));
+  continue_label := stable_label_id(String.from("continue_"), &tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column));
+  _emit_line(&mut context.base.emitter, indent, String.from("while (true) {"));
+  // An exit in the test belongs to the enclosing loop (`_emit_loop_step`).
+  enclosing_by_goto := replace(&mut context.base.inside_match, true);
+  _emit_while_cond_break(&cond_expr, &body_indent, context);
+  context.base.inside_match = enclosing_by_goto;
+  enclosing := _swap_exit_targets(_own_exit_targets(&loop_label, &continue_label, enclosing_by_goto, context), context);
+  generate_loop_body(&body_expr, &body_indent, context);
+  _ := _swap_exit_targets(enclosing, context);
+  _emit_label(&continue_label, indent, context);
+  match(&step_opt, .Some(step_expr) => _emit_loop_step(step_expr, &body_indent, context), .None => ());
+  _emit_line(&mut context.base.emitter, indent, String.from("}"));
+  _emit_label(&loop_label, indent, context);
+  String.from("")
 });
 export(generate_step_expression, generate_loop_body, generate_while_loop);

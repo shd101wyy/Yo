@@ -1,0 +1,15 @@
+// expect: accept
+// An inherent member and a free function are not reached through a bound: O2's union, which the caller sees.
+// issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md
+{ assert } :: import("std/assert");
+H :: struct(r : &i32);
+impl(H, new : (fn(x : &i32) -> Self)(H(r : x)), again : (fn(self : &Self) -> Self)(H(r : self.r)));
+mk :: (fn(x : &i32) -> H)(H(r : x));
+main :: (fn() -> unit)({
+  n := i32(3);
+  a := H.new(&n);
+  b := a.again();
+  c := mk(&n);
+  assert((b.r.* + c.r.*) == i32(6), "read while n lives");
+});
+export(main);

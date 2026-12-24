@@ -153,8 +153,10 @@ There are three kinds of type:
   is copied by naming it, `q := r`; a `T` that is not `Clone` is E0610, never the copy of the reference. A `&&T` gives a
   `&T` and a `&mut T` a `T`; an unsized referent (`&str`) gives the view. In a generic body a receiver whose type is a
   type parameter `F` resolves a method at `Self = F` before the probe reads through `F`'s instantiation, so a bound's
-  method is `F`'s own at every instantiation, `F = &U` included (v0.2.92; until then the receiver is probed through the
-  instantiation, `issues/2026-12-17-a-receiver-typed-by-a-type-parameter-is-probed-through-its-instantiation.md`).
+  method is `F`'s own at every instantiation, `F = &U` included: `v.clone()` with `v : F` at `F = &U` is the `&U` copy,
+  and `v.m()` calls `impl(&U, Tr)`'s `m`, never `impl(U, Tr)`'s (`tests/impl-ref.test.yo`). The receiver is lent as
+  written at every instantiation: `x.v.m()`, `t.0.m()`, `xs(i).m()` and `(&x.v).m()` lend that place's own storage at
+  `F = &U` as they do at a value type, and a call result lends a hidden statement local (VERDICTS-127).
 - **Call arguments are exclusive** (decision 28). Two places overlap when one is a prefix of the other; index and
   projection places on one root overlap conservatively. A `&mut` argument may not overlap any other argument, the
   receiver included, and a value that carries a `&mut` borrow (a `&mut`-capturing closure, a borrowing future) counts as
@@ -181,6 +183,9 @@ There are three kinds of type:
   (`HashMap(K, &V)`, `Deque(&T)`, `Rc(&T)`), and a `&mut` under a cell, is E0909 today; that is open parity work
   (BORROW_CHECKER_COMPLETENESS). Origins are explicit in signatures and type declarations and elided only to
   defaults the checker verifies. There are no region lifetimes. The calculus is REFERENCES_AND_ORIGINS O1–O10.
+- **The value of an assignment holds no loan.** `prev := (h = v)` is the old value of `h`; when its type can hold a
+  borrow, reading it is E0923, since the store has already replaced `h`'s loans. `replace(&mut h, v)` keeps the old
+  value with what it borrows.
 - **The freeze model.** While a `&` reference is live, its places are neither written nor moved; while a `&mut` is live,
   they are not accessed except through it. A conflict with a local borrow is E0911; a reference that would outlive its
   places is E0912 (a local) or E0909 (a returned or stored one); an origin that does not cover what flows into it is

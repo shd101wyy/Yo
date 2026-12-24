@@ -10,17 +10,17 @@ _Slot :: struct(base : *u8, top : usize);
 Store :: struct(_s : UnsafeCell(_Slot));
 impl(
   Store,
-  new : (fn() -> Self)(Store(_s : UnsafeCell.new(_Slot(base : (*u8)(GlobalAllocator.malloc(usize(4096)).unwrap()), top : usize(0))))),
+  new : (fn() -> Self)(Store(_s : UnsafeCell.new(_Slot(base : (*u8)(unsafe(GlobalAllocator.malloc(usize(4096))).unwrap()), top : usize(0))))),
   put : (fn(generic(T : Type), self : &Self, v : T) -> &mut(T, self))({
     s := self._s.get();
     top := unsafe(s.*.top);
     unsafe(s.*.top = (top + (((size_of(T) + usize(15)) / usize(16)) * usize(16))));
     p := (*T)((*void)(unsafe(unsafe(s.*.base).add(top))));
     unsafe(__yo_ptr_write(p, v));
-    &mut p.*
+    unsafe(&mut p.*)
   })
 );
-impl(Store, Drop(drop : (fn(self : &mut Self) -> unit)(GlobalAllocator.free(.Some((*void)(unsafe(self._s.get().*.base)))))));
+impl(Store, Drop(drop : (fn(self : &mut Self) -> unit)(unsafe(GlobalAllocator.free(.Some((*void)(unsafe(self._s.get().*.base))))))));
 H :: struct(r : &str);
 main :: (fn() -> unit)({
   store := Store.new();

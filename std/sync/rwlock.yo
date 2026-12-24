@@ -76,8 +76,8 @@ RwLock :: (fn(comptime(T) : Type, where(T <: (Send, Sync))) -> comptime(Type))(
 // SAFETY: the bookkeeping is read and written only under `_mutex`; the value
 // is read under a shared acquisition (hence `T <: Sync`) and written under an
 // exclusive one, and it may be dropped on any thread (hence `T <: Send`).
-impl(generic(T : Type), where(T <: (Send, Sync)), RwLock(T), Send());
-impl(generic(T : Type), where(T <: (Send, Sync)), RwLock(T), Sync());
+unsafe(impl(generic(T : Type), where(T <: (Send, Sync)), RwLock(T), Send()));
+unsafe(impl(generic(T : Type), where(T <: (Send, Sync)), RwLock(T), Sync()));
 
 // Acquire a read lock. Blocks while a writer holds the lock.
 _rw_read_lock :: (fn(c : *_RwCore) -> unit)(
@@ -187,7 +187,7 @@ impl(
   __RwLockReadUnlocker,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      _rw_read_unlock(self._core);
+      unsafe(_rw_read_unlock(self._core));
     })
   )
 );
@@ -197,7 +197,7 @@ impl(
   __RwLockWriteUnlocker,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      _rw_write_unlock(self._core);
+      unsafe(_rw_write_unlock(self._core));
     })
   )
 );
@@ -234,7 +234,7 @@ impl(
     ) -> R
   )({
     c := self._core_ptr();
-    _rw_read_lock(c);
+    unsafe(_rw_read_lock(c));
     _guard := __RwLockReadUnlocker(_core : c);
     vp := self._value_ptr();
     body(&unsafe(vp.*))
@@ -250,7 +250,7 @@ impl(
     ) -> R
   )({
     c := self._core_ptr();
-    _rw_write_lock(c);
+    unsafe(_rw_write_lock(c));
     _guard := __RwLockWriteUnlocker(_core : c);
     vp := self._value_ptr();
     body(&mut unsafe(vp.*))
@@ -273,7 +273,7 @@ impl(
     ) -> Option(R)
   )(
     cond(
-      !_rw_try_read_lock(self._core_ptr()) => Option(R).None,
+      !unsafe(_rw_try_read_lock(self._core_ptr())) => Option(R).None,
       true => {
         _guard := __RwLockReadUnlocker(_core : self._core_ptr());
         vp := self._value_ptr();
@@ -298,7 +298,7 @@ impl(
     ) -> Option(R)
   )(
     cond(
-      !_rw_try_write_lock(self._core_ptr()) => Option(R).None,
+      !unsafe(_rw_try_write_lock(self._core_ptr())) => Option(R).None,
       true => {
         _guard := __RwLockWriteUnlocker(_core : self._core_ptr());
         vp := self._value_ptr();
@@ -308,8 +308,8 @@ impl(
   ),
   // The core and the value in the box. Private to std/sync (member
   // visibility); the acquire/release functions above take the core.
-  _core_ptr : (fn(self : &Self) -> *_RwCore)(addr_of(self._state.*._core)),
-  _value_ptr : (fn(self : &Self) -> *T)(UnsafeCell(T).raw_get(addr_of(self._state.*._value)))
+  _core_ptr : (fn(self : &Self) -> *_RwCore)(unsafe(addr_of(self._state.*._core))),
+  _value_ptr : (fn(self : &Self) -> *T)(unsafe(UnsafeCell(T).raw_get(addr_of(self._state.*._value))))
 );
 
 export(RwLock);

@@ -1,0 +1,26 @@
+// Expects: a refusal. Today: `yo check` accepts it, and its C does not compile.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Nd :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(
+  struct(a : &(String, p), b : &(String, q), next : Option(Box(recur(q, p))))
+);
+next_a :: (fn(generic(p : Origin, q : Origin), n : &Nd(p, q), d : &(String, p)) -> &(String, p))(
+  match(&n.*.next, .Some(m) => &m.*.*.a.*, .None => d)
+);
+mk :: (fn(generic(p : Origin, q : Origin), a : &(String, p), b : &(String, q)) -> Nd(p, q))(
+  Nd(p, q)(a : a, b : b, next : .Some(Box.new(Nd(q, p)(a : b, b : a, next : .None))))
+);
+main :: (fn() -> unit)({
+  x := String.from("x-long-enough-to-be-on-the-heap-xxxxxxxxxxxxxxxxxxx");
+  mut(out) := &x;
+  {
+    y := String.from("y-long-enough-to-be-on-the-heap-xxxxxxxxxxxxxxxxxxx");
+    n := mk(&x, &y);
+    out = next_a(&n, &x);
+  };
+  z := String.from("z-long-enough-to-be-on-the-heap-xxxxxxxxxxxxxxxxxxx");
+  println(&out.*);
+  println(&z);
+});
+export(main);

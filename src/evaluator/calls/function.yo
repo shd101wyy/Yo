@@ -37,6 +37,7 @@ pragma(Pragma.AllowUnsafe);
   BK_BORROW_MUT,
   BK_DYN_LOWER,
   BK_TUPLE,
+  BK_PTR,
   BK_BEGIN,
   BK_COND,
   BK_MATCH,
@@ -55,7 +56,7 @@ pragma(Pragma.AllowUnsafe);
   BK_COLON,
   ast_place_text
 } :: import("../../expr.yo");
-{ is_auto_generated_expansion, is_implicitly_unsafe_capable_file, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_std_module_path } :: import("../memory-safety.yo");
+{ is_auto_generated_expansion, unsafe_gate, raw_operation_error, is_trait_impl_member_body, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
 { ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, note_reference_slot_lend, path_collection_new } :: import("../../expr-info.yo");
 {
@@ -68,6 +69,7 @@ pragma(Pragma.AllowUnsafe);
   make_err_variable,
   get_receiver_methods_by_name_from_env,
   get_receiver_methods_of_bounds_from_env,
+  methods_of_traits,
   get_type_trait_methods_by_name_from_env,
   snapshot_env,
   capture_env_for,
@@ -87,20 +89,20 @@ pragma(Pragma.AllowUnsafe);
   variable_slot_type,
   find_variable_in_env
 } :: import("../../env.yo");
-{ TYPE_WALK_MAX_DEPTH, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
+{ instance_field_types, instance_payload_types, TYPE_WALK_MAX_DEPTH, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, default_argument_self, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
 { is_io_async_call, is_io_await_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
-{ t_unit, t_type, t_usize, t_comptime_int, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions } :: import("../../types/creators.yo");
+{ t_unit, t_type, t_usize, t_comptime_int, t_comptime_float, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
 { EvalValue, EvalValueNode, FuncValData, type_of_eval_value, is_type_val, is_unknown_val, is_func_val, is_module_val, create_runtime_unknown_val_with_name, lookup_enum_cfid, shared_values, value_cell_new } :: import("../../value.yo");
 { stable_module_id, stable_func_id, private_member_blocked, debug_knob, parse_raw_int, is_temp_variable_name } :: import("../../utils.yo");
 { trait_written_text, dyn_written_text, generic_bounds_check_on, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_mark, gbc_rollback_to, gbc_raised_since } :: import("../utils.yo");
 { type_key, stable_type_identity } :: import("../../types/type-key.yo");
 { record_await_fusion_candidate, note_io_async_body_site, is_io_async_body_site } :: import("../../expr-traversal.yo");
-{ attach_temp_variable_to_expr, projection_call_mode_of, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, consume_called_fnonce_closure, set_expr_as_consumed, transfer_value_into, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, require_capture_borrow_exclusivity, local_borrows_active, local_borrow_place_of, local_borrow_value_place_of, local_borrow_places_overlap, LocalBorrowPlace, CellRootedPlace, cell_rooted_place_of, cell_rooted_same_cell, cell_rooted_places_overlap, local_borrow_note_runtime_call, local_borrow_is_scalar_type, variable_is_borrow_parameter, variable_id_in_scope, reject_bare_callable_into_dyn_fn, global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key, variable_is_reference_binding, variable_is_mut_borrow, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_lend, global_require_mut, variable_is_future_operand_parameter, place_require_mut, local_borrow_write_expr, origin_of, instance_field_origin_names, bind_join_roots_for, place_write_join, invariant_origin_names, origin_param_names_of, param_declared_origin_slot, is_rigid_origin_name, origin_name_phrase, OriginRootPlace, reference_field_read_mode, is_reference_field_read, reference_field_read_type, deref_operand_is_raw_pointer, local_borrow_place_text, borrow_capture_outer, FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, is_lent_slot_place, holder_future_roots, is_reference_read, n2b_roots_text, deref_rule_applies, is_reference_deref_site, note_binder_value_read, forget_binder_value_read, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, fn_value_definition, type_var_ids_of, deref_chain_atom, reference_reborrow_chain, call_activation_token, projection_call_root_args, ProjectionRootArg, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, variable_holder_roots, legacy_box_dyn_lend, is_computed_reference_operand, _static_module_level, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
-{ lb_loop_note_join_sink, place_root_binding, in_compile_time_fn_body } :: import("../utils.yo");
+{ _pos_place_path, attach_temp_variable_to_expr, projection_call_mode_of, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, consume_called_fnonce_closure, set_expr_as_consumed, transfer_value_into, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, require_capture_borrow_exclusivity, local_borrows_active, local_borrow_place_of, local_borrow_value_place_of, local_borrow_places_overlap, LocalBorrowPlace, CellRootedPlace, cell_rooted_place_of, cell_rooted_same_cell, cell_rooted_places_overlap, local_borrow_note_runtime_call, local_borrow_is_scalar_type, variable_is_borrow_parameter, variable_id_in_scope, reject_bare_callable_into_dyn_fn, global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key, variable_is_reference_binding, variable_is_mut_borrow, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_lend, global_require_mut, variable_is_future_operand_parameter, place_require_mut, local_borrow_write_expr, origin_of, instance_field_origin_names, bind_join_roots_for, place_write_join, invariant_origin_names, origin_param_names_of, param_declared_origin_slot, is_rigid_origin_name, origin_name_phrase, OriginRootPlace, reference_field_read_mode, is_reference_field_read, reference_field_read_type, deref_operand_is_raw_pointer, local_borrow_place_text, borrow_capture_outer, FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, is_lent_slot_place, holder_future_roots, is_reference_read, n2b_roots_text, deref_rule_applies, is_reference_deref_site, note_binder_value_read, forget_binder_value_read, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, fn_value_definition, type_var_ids_of, deref_chain_atom, reference_reborrow_chain, call_activation_token, projection_call_root_args, ProjectionRootArg, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, variable_holder_roots, legacy_box_dyn_lend, is_computed_reference_operand, _static_module_level, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
+{ method_call_fn_type, lb_loop_note_join_sink, place_root_binding, in_compile_time_fn_body, float_digits_at_type } :: import("../utils.yo");
 
 {
   EvalContext,
@@ -132,14 +134,15 @@ pragma(Pragma.AllowUnsafe);
   reference_impl_method_noted,
   reference_blanket_method_noted,
   note_rprobe_call,
-  rprobe_stats_on
+  rprobe_stats_on,
+  enclosing_instance
 } :: import("../context.yo");
-{ is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
+{ is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_is_sized, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types } :: import("../../types/utils.yo");
+{ is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_is_sized, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
+{ type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text } :: import("../values/integer.yo");
 { type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, MethodEntry } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
@@ -173,16 +176,16 @@ pragma(Pragma.AllowUnsafe);
   try_to_implement_trait_with_arguments_by_trait_type
 } :: import("./trait-type.yo");
 { try_to_implement_array_by_array_type } :: import("./array-type.yo");
-{ has_index_impl, try_to_call_with_index_trait } :: import("./index-trait.yo");
+{ has_index_impl, try_to_call_with_index_trait, specialize_method_for_call } :: import("./index-trait.yo");
 { try_to_implement_comptime_list_by_comptime_list_type } :: import("./comptime-list-type.yo");
 {
   is_convertible_numeric_type,
   try_to_convert_to_numeric_type
 } :: import("./numeric-type.yo");
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
-{ CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_blanket_providers } :: import("../values/impl.yo");
+{ place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_blanket_providers, find_generic_impl_method_entries } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
-{ as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, _evaluate_argument, bound_self_type } :: import("./helper.yo");
+{ as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, _evaluate_argument, bound_self_type } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
@@ -211,12 +214,17 @@ _call_result_unknown :: (fn(ty : &TypeValue, env : &Environment) -> EvalValue)({
   create_runtime_unknown_val_with_name(ty, &nm)
 });
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject, primary_is_at_token, with_primary_message } :: import("../../error.yo");
-{ E_DYN_UNCALLABLE, E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, Span } :: import("../../diagnostics.yo");
+{ E_DYN_UNCALLABLE, E_INTERNAL_COMPILER_ERROR, E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, take_deferred_sibling_rules, raise_flow_violation, flow_violation_error, flag_flow_violation } :: import("../../types/flowability.yo");
 { AnyError } :: import("std/error");
 { SynthesizeOptions, TypePair, synthesize_types } :: import("../types/synthesizer.yo");
 { assert, panic } :: import("std/assert");
 { RefCell } :: import("std/sync/refcell");
+/// Rule P's verdicts, by the callee's function id (or, for a function value,
+/// the id of the `fn(...)` type it was evaluated from): a verdict reads the
+/// declared signature, whose type parameters expose nothing, so it does not
+/// change across instantiations.
+(g_rule_p_memo : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 // Calls whose `FnOnce` callee is released after the call (`_consume_fnonce_callee`).
 (g_fnonce_release_after_call : RefCell(HashMap(usize, AstExpr))) = RefCell(HashMap(usize, AstExpr)).new(HashMap(usize, AstExpr).new());
 /// Static-argument inference's per-call-site memo
@@ -267,6 +275,14 @@ _SaiMemo :: struct(epoch : u64, arg_keys : ArrayList(Option(String)), receiver :
 _bound_method_site :: (fn(method_tok : &Token) -> String)(
   `${method_tok.*.*.module_path.*}:${method_tok.*.*.row.to_string()}:${method_tok.*.*.column.to_string()}`
 );
+/// The key of a receiver in `g_type_parameter_receivers`: the call's site, the
+/// method and the receiver's own position. The calls a template string lowers to
+/// (`"".formatter()`, `v.fmt(…)` for each `${v}`) all stand at its opening
+/// backtick.
+_type_parameter_site :: (fn(method_tok : &Token, receiver : &AstExpr, ensures(r.len() > method_tok.*.*.value.*.len())) -> (r : String))({
+  recv_tok := ast_expr_token(receiver);
+  `${_bound_method_site(method_tok)}:${method_tok.*.*.value.*}@${recv_tok.*.row.to_string()}:${recv_tok.*.column.to_string()}`
+});
 /// A receiver whose type is a type parameter, or a reference to one.
 _is_type_parameter_receiver :: (fn(t : &TypeValue) -> bool)({
   (cur : TypeValue) = Rc.clone(t);
@@ -283,9 +299,9 @@ _is_dyn_receiver :: (fn(t : &TypeValue) -> bool)({
   });
   is_dyn_type(&cur)
 });
-/// Record the traits of `hits` (each trait's id and, for a parameterized
-/// trait, its constructor's, the key of the generic registry) at `site`.
-_record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
+/// The traits of `hits`: each trait's id and, for a parameterized trait, its
+/// constructor's, the key of the generic registry.
+_traits_of_hits :: (fn(hits : &ArrayList(MethodEntry), ensures(tids.len() <= (hits.len() * usize(2)))) -> (tids : ArrayList(String)))({
   tids := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < hits.len(), {
@@ -299,6 +315,158 @@ _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry))
     );
     i = (i + usize(1));
   });
+  tids
+});
+/// `tids`, the traits a bound names, as the ids the methods `entries` of one
+/// type carry. Each evaluation of `Get(U)` mints a trait of its own, so the
+/// bound `Get(U)` of a call at `U := i32` and the type's `impl(C, Get(i32)(…))`
+/// have two ids. Where no entry has one of `tids`, the entries of an instance
+/// of the same constructor answer the bound.
+_trait_ids_of_entries :: (
+  fn(
+    tids : &ArrayList(String),
+    entries : &ArrayList(MethodEntry),
+    ensures(out.len() >= tids.len())
+  ) -> (out : ArrayList(String))
+)({
+  out := tids.clone();
+  (exact : bool) = false;
+  (i : usize) = usize(0);
+  while((i < entries.len()) && !exact, i = (i + usize(1)), {
+    exact = match(entries.get(i).cloned(), .Some(e) => ((e.source_trait_id.len() > usize(0)) && tids.contains(&e.source_trait_id)), .None => false);
+  });
+  if(!exact, {
+    (j : usize) = usize(0);
+    while(j < entries.len(), j = (j + usize(1)), {
+      match(
+        entries.get(j).cloned(),
+        .Some(e) => match(
+          lookup_trait_ctor_fid(&e.source_trait_id),
+          .Some(ctor) => if(tids.contains(&ctor), {
+            out.push(e.source_trait_id.clone());
+          }),
+          .None => ()
+        ),
+        .None => ()
+      );
+    });
+  });
+  out
+});
+/// The member behind an opaque value's bound (`_opaque_receiver_member`).
+_OpaqueMember :: struct(
+  entry : MethodEntry,
+  /// It comes from `impl(generic(…), …)`: the call needs its specialization.
+  of_generic_impl : bool
+);
+/// The member a call on a value of the opaque type `Impl(Tr)` runs: the
+/// concrete type's implementation of the bound's member `name`. `chosen_ty` is
+/// the type of the member the call was resolved to and `hits` the lookup's
+/// candidates, each a trait's declaration without a value. Only the traits the
+/// bound names, and their supertraits, are visible through the value, as
+/// through a bounded type parameter: never the type's own member of that name
+/// or another trait's
+/// (issues/fixed/2026-12-23-a-method-on-an-opaque-value-runs-the-types-first-member-of-that-name.md).
+/// `.None` when the receiver has no known resolution. The entry's type is the
+/// member's own: codegen casts the operands of an operator to it.
+_opaque_receiver_member :: (
+  fn(
+    receiver_ty : &TypeValue,
+    name : &String,
+    chosen_ty : &TypeValue,
+    hits : &ArrayList(MethodEntry),
+    env : &Environment,
+    ensures((name.len() > usize(0)) || member.is_none())
+  ) -> (member : Option(_OpaqueMember))
+)({
+  if(name.len() == usize(0), {
+    return(Option(_OpaqueMember).None);
+  });
+  // An explicitly borrowed receiver (`(&r).m()`) carries `&Impl(...)`.
+  opaque := match(
+    receiver_ty,
+    Rc(.Pointer(inner)) => Rc.clone(inner),
+    _ => Rc.clone(receiver_ty)
+  );
+  concrete := match(some_resolution(&opaque), .Some(c) => Rc.clone(c), .None => return(Option(_OpaqueMember).None));
+  chosen_key := type_key(chosen_ty);
+  chosen := ArrayList(MethodEntry).new();
+  (i : usize) = usize(0);
+  while(i < hits.len(), i = (i + usize(1)), {
+    match(
+      hits.get(i).cloned(),
+      .Some(h) => if(type_key(&h.ty) == chosen_key, {
+        chosen.push(h);
+      }),
+      .None => ()
+    );
+  });
+  tids := _traits_of_hits(&chosen);
+  concrete_id := type_id_or_empty(&concrete);
+  of_type := if(concrete_id.len() > usize(0), get_type_trait_methods_by_name(&concrete_id, name), ArrayList(MethodEntry).new());
+  match(
+    _member_of_traits(&of_type, &tids, chosen_ty),
+    .Some(e) => Option(_OpaqueMember).Some(_OpaqueMember(entry : e, of_generic_impl : false)),
+    .None => _member_of_traits(&find_generic_impl_method_entries(env, name, &concrete), &tids, chosen_ty).map(e => _OpaqueMember(entry : e, of_generic_impl : true))
+  )
+});
+/// The entry of `candidates` that implements a member of the traits `tids`. Of
+/// several instances of one constructor (`Get(i32)`, `Get(bool)`), the one
+/// whose member has the type `chosen_ty`.
+_member_of_traits :: (
+  fn(candidates : &ArrayList(MethodEntry), tids : &ArrayList(String), chosen_ty : &TypeValue, ensures((candidates.len() > usize(0)) || member.is_none())) -> (member : Option(MethodEntry))
+)({
+  entries := methods_of_traits(candidates, &_trait_ids_of_entries(tids, candidates));
+  (member : Option(MethodEntry)) = Option(MethodEntry).None;
+  (j : usize) = usize(0);
+  while((j < entries.len()) && member.is_none(), j = (j + usize(1)), {
+    match(
+      entries.get(j).cloned(),
+      .Some(e) => if(e.value.is_some() && ((entries.len() == usize(1)) || are_types_compatible(&e.ty, chosen_ty)), {
+        member = Option(MethodEntry).Some(e);
+      }),
+      .None => ()
+    );
+  });
+  member
+});
+/// The function a call on an opaque value runs, for codegen: the member's own
+/// value, or the specialization of a generic impl's member for this call
+/// (`impl(generic(T : Type), ArrayListIntoIter(T), Iterator(…))` behind an
+/// `Impl(Iterator)` result). `args` are the call's, the receiver first.
+_opaque_member_callee :: (
+  fn(m : &_OpaqueMember, expr : &AstExpr, callee : &AstExpr, args : &ArrayList(AstExpr), receiver_ty : &TypeValue, env : &Environment, ctx : &mut EvalContext, ensures(m.of_generic_impl || (callee_fv.is_some() == m.entry.value.is_some()))) -> (callee_fv : Option(EvalValue))
+)({
+  if(!m.of_generic_impl, {
+    return(m.entry.value.clone());
+  });
+  // The receiver is evaluated already, and `Self` is the hidden type.
+  receiver_id := args.get(usize(0)).map(a => ast_expr_id(a));
+  match(receiver_id, .Some(id) => mark_node_preevaluated(id), .None => ());
+  opaque := match(receiver_ty, Rc(.Pointer(inner)) => Rc.clone(inner), _ => Rc.clone(receiver_ty));
+  ctx.pending_method_self_type = Option(TypeValue).Some(resolution_chain_end(&opaque));
+  saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
+  out := ArrayList(EvalValue).new();
+  specialize_method_for_call(&m.entry.value, &m.entry.ty, expr, callee, args, env, ctx, &mut out);
+  ctx.expected_type = saved_expected;
+  ctx.pending_method_self_type = Option(TypeValue).None;
+  match(receiver_id, .Some(id) => unmark_node_preevaluated(id), .None => ());
+  out.pop()
+});
+/// Every type variable in `t` is an opaque value type (`Impl(Num)` with its
+/// hidden type known); true of a type without type variables.
+_somes_all_opaque_values :: (fn(t : &TypeValue, ensures(all || (get_all_some_types(t).len() > usize(0)))) -> (all : bool))({
+  somes := get_all_some_types(t);
+  (all : bool) = true;
+  (i : usize) = usize(0);
+  while((i < somes.len()) && all, i = (i + usize(1)), {
+    all = match(somes.get(i).cloned(), .Some(s) => is_opaque_value_type(&s), .None => true);
+  });
+  all
+});
+/// Record the traits of `hits` at `site`.
+_record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
+  tids := _traits_of_hits(hits);
   if(tids.len() > usize(0), {
     site_owned := site.clone();
     g_bound_method_sites.with_mut({ site_owned, tids }(m) => m.insert(site_owned.clone(), tids.clone()));
@@ -307,6 +475,167 @@ _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry))
 _bound_method_site_traits :: (fn(site : &String) -> ArrayList(String))(
   match(g_bound_method_sites.with({ site : &site.* }(m) => m.get(site.clone()).cloned()), .Some(ts) => ts, .None => ArrayList(String).new())
 );
+/// A type parameter is not read through (VERDICTS-122 rule 5): in a generic
+/// body a receiver whose type is the parameter `F` resolves a method at
+/// `Self = F`, at every instantiation, `F = &U` included. A specialization
+/// sees the receiver concrete, so the body's check with the parameters
+/// abstract records, per receiver (`_type_parameter_site`), which parameter types
+/// it.
+///
+/// - `depth`: how many references the receiver's own type has above `F`:
+///   `v : F` is 0, `f : &F` 1.
+/// - `binder`: `F`'s name, when the innermost binding of that name is `F`, so
+///   that a specialization finds what `F` is there. `.None` when an inner
+///   function's parameter of the same name hides it.
+/// - `exact`: the receiver is typed by `F`'s own type variable. Not so when it
+///   is another variable of the same name: a type constructor's instance over
+///   `*T` or `&T` is shared by every `T` (the payload of `x : Option(&T)` is
+///   typed by the variable the instance was first made with), and a closure's
+///   parameter can take a std signature's `T`.
+TypeParameterReceiver :: struct(depth : usize, binder : Option(String), exact : bool);
+derive(TypeParameterReceiver, Clone);
+(g_type_parameter_receivers : RefCell(HashMap(String, TypeParameterReceiver))) = RefCell(HashMap(String, TypeParameterReceiver)).new(HashMap(String, TypeParameterReceiver).new());
+/// The type parameter in scope that types a receiver of type `t`, `.None` when
+/// no signature in scope declares one of that name.
+_type_parameter_receiver_of :: (
+  fn(t : &TypeValue, env : &Environment, ensures(r.is_none() || _is_type_parameter_receiver(t))) -> (r : Option(TypeParameterReceiver))
+)({
+  (cur : TypeValue) = Rc.clone(t);
+  (n : usize) = usize(0);
+  while(t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+    n = (n + usize(1));
+  });
+  (sid, sname) := match(t_refine_inner(&cur), Rc(.SomeT({ id, name })) => (id.clone(), name.clone()), _ => return(Option(TypeParameterReceiver).None));
+  if(sname.is_empty(), {
+    return(Option(TypeParameterReceiver).None);
+  });
+  // The variables bound to the name, outermost first.
+  (bound : bool) = false;
+  (innermost : Option(String)) = Option(String).None;
+  for(get_variables_from_env(env, &sname), v => {
+    innermost = match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(Rc(.SomeT({ id : bid }))))) => Option(String).Some(bid.clone()), _ => Option(String).None);
+    bound = (bound || match(&innermost, .Some(bid) => (bid.* == sid), .None => false));
+  });
+  is_innermost := match(&innermost, .Some(bid) => (bid.* == sid), .None => false);
+  cond(
+    is_innermost => Option(TypeParameterReceiver).Some(TypeParameterReceiver(depth : n, binder : Option(String).Some(sname), exact : true)),
+    bound => Option(TypeParameterReceiver).Some(TypeParameterReceiver(depth : n, binder : Option(String).None, exact : true)),
+    innermost.is_some() => Option(TypeParameterReceiver).Some(TypeParameterReceiver(depth : n, binder : Option(String).Some(sname), exact : false)),
+    true => Option(TypeParameterReceiver).None
+  )
+});
+/// What `Self` is for a receiver at a specialization
+/// (`_type_parameter_self`).
+TypeParameterSelf :: enum(
+  /// No type parameter types the receiver.
+  NotAParameter,
+  /// `Self = F`: this type.
+  Is(self_ty : TypeValue),
+  /// The receiver is typed by `F` and its type is not `F`'s here, a compiler
+  /// bug: what disagrees.
+  Disagrees(text : String)
+);
+/// `Self = F` for a receiver that the body's check typed by the type parameter
+/// of `rec`, now concrete: `own_ty`, the receiver's own type, with the recorded
+/// references taken off, which is what the parameter is bound to (`bound_ty`,
+/// `.None` when no binding of it is in reach).
+///
+/// A `&` match binds a payload that is itself a reference as that reference
+/// (`match(&x, .Some(q) => q.m(), …)` with `x : Option(F)`): `q : &F` in the body
+/// is an `F` at `F = &U`, one reference fewer than recorded.
+type_parameter_self_of :: (
+  fn(
+    rec : &TypeParameterReceiver,
+    bound_ty : &Option(TypeValue),
+    own_ty : &TypeValue,
+    ensures(match(&r, .Is(tps_self) => !_is_type_parameter_receiver(tps_self), .Disagrees(_) => rec.exact, .NotAParameter => true))
+  ) -> (r : TypeParameterSelf)
+)({
+  (cur : TypeValue) = Rc.clone(own_ty);
+  (i : usize) = usize(0);
+  while((i < rec.depth) && t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+    i = (i + usize(1));
+  });
+  if(_is_type_parameter_receiver(&cur), {
+    return(TypeParameterSelf.NotAParameter);
+  });
+  if((rec.depth == usize(1)) && !_is_type_parameter_receiver(own_ty) && match(bound_ty, .Some(bt) => (t_slot_is_borrow(bt) && (type_key(bt) == type_key(&resolve_cell_chain(own_ty)))), .None => false), {
+    return(TypeParameterSelf.Is(self_ty : Rc.clone(own_ty)));
+  });
+  agrees := ((i == rec.depth) && match(bound_ty, .Some(bt) => (type_key(bt) == type_key(&resolve_cell_chain(&cur))), .None => true));
+  cond(
+    agrees => TypeParameterSelf.Is(self_ty : cur),
+    !rec.exact => TypeParameterSelf.NotAParameter,
+    true => TypeParameterSelf.Disagrees(
+      text : `the receiver has type \`${type_to_string(own_ty)}\`, ${rec.depth.to_string()} reference(s) above the type parameter \`${rec.binder.clone().unwrap_or(String.from("?"))}\`, which is \`${match(bound_ty, .Some(bt) => type_to_string(bt), .None => String.from("?"))}\` here`
+    )
+  )
+});
+/// `type_parameter_self_of` at a call site: its record
+/// (`g_type_parameter_receivers`), and what `env` binds the parameter to.
+_type_parameter_self :: (
+  fn(
+    site : &String,
+    own_ty : &TypeValue,
+    env : &Environment,
+    ensures(match(&r, .Is(tps_self) => !_is_type_parameter_receiver(tps_self), _ => true))
+  ) -> (r : TypeParameterSelf)
+)({
+  rec := match(g_type_parameter_receivers.with({ site : &site.* }(m) => m.get(site.clone()).cloned()), .Some(d) => d, .None => return(TypeParameterSelf.NotAParameter));
+  bound_ty := match(
+    &rec.binder,
+    .Some(bn) => match(
+      get_variables_from_env(env, bn).last().cloned(),
+      .Some(bv) => match(
+        bv.*.value().get(usize(0)),
+        .Some(Rc(.TypeVal(bt))) => {
+          target := resolve_cell_chain(&bt);
+          if(is_some_type(&target), Option(TypeValue).None, Option(TypeValue).Some(target))
+        },
+        _ => Option(TypeValue).None
+      ),
+      .None => Option(TypeValue).None
+    ),
+    .None => Option(TypeValue).None
+  );
+  type_parameter_self_of(&rec, &bound_ty, own_ty)
+});
+/// The entries of `hits` whose trait is one of `bound_traits` (all of them
+/// when `bound_traits` is empty).
+_hits_of_bound_traits :: (
+  fn(
+    hits : &ArrayList(MethodEntry),
+    bound_traits : &ArrayList(String),
+    ensures(r.len() <= hits.len())
+  ) -> (r : ArrayList(MethodEntry))
+)({
+  if(bound_traits.len() == usize(0), {
+    return(hits.clone());
+  });
+  kept := ArrayList(MethodEntry).new();
+  (i : usize) = usize(0);
+  while(i < hits.len(), {
+    match(
+      hits.get(i).cloned(),
+      .Some(h) => {
+        (bound : bool) = false;
+        (j : usize) = usize(0);
+        while((j < bound_traits.len()) && !bound, {
+          bound = match(bound_traits.get(j).cloned(), .Some(t) => (t == h.source_trait_id), .None => false);
+          j = (j + usize(1));
+        });
+        if(bound, {
+          kept.push(h);
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  kept
+});
 /// The io builtin a resolved method IS: the marker of an `extern("Yo")`
 /// `__yo_io_async` / `__yo_io_await` / `__yo_io_spawn` the
 /// method is bound to (`impl(Io, async : __yo_io_async, ...)`), `.None` for
@@ -1091,12 +1420,43 @@ _reject_explicit_ref_receiver_slot_of :: (
   );
   .Ok(())
 });
+/// The reference held by the storage a receiver names: a reference binding's
+/// own slot (named bare or `(&r)`), a reference field's. `.None` for any other
+/// receiver.
+_stored_reference_of :: (fn(receiver : &AstExpr, env : &Environment, ensures(match(&r, .Some(sr) => t_slot_is_borrow(sr), .None => true))) -> (r : Option(TypeValue)))({
+  stored := cond(
+    is_reference_deref_site(&ast_expr_token(receiver)) => Option(TypeValue).None,
+    ast_expr_is_atom(receiver) => match(
+      get_variables_from_env(env, &ast_expr_token(receiver).*.value.*).last().cloned(),
+      .Some(sv) => if(variable_is_reference_binding(&sv), Option(TypeValue).Some(variable_slot_type(&sv)), Option(TypeValue).None),
+      .None => Option(TypeValue).None
+    ),
+    true => reference_field_read_type(ast_expr_id(receiver))
+  );
+  match(stored, .Some(st) => if(t_slot_is_borrow(&st), Option(TypeValue).Some(st), Option(TypeValue).None), .None => Option(TypeValue).None)
+});
+/// The reference the storage named by a method receiver holds, `.None` when it
+/// holds none: `_stored_reference_of`, else the receiver's own value (an
+/// element `xs(i)`, a `b.*`, a call's result). A call declared to return a
+/// reference (`-> &Foo`) reads as the place it refers to, and stores none.
+_receiver_stored_reference :: (
+  fn(receiver : &AstExpr, receiver_type : &TypeValue, env : &Environment, ensures(match(&r, .Some(sr) => t_slot_is_borrow(sr), .None => true))) -> (r : Option(TypeValue))
+)({
+  named := _stored_reference_of(receiver, env);
+  cond(
+    named.is_some() => named,
+    t_slot_is_borrow(receiver_type) => Option(TypeValue).Some(Rc.clone(receiver_type)),
+    true => Option(TypeValue).None
+  )
+});
 /// R-PROBE step 1 at a receiver slot `&&C` / `&mut &C` (P3b, VERDICTS-49 gap
-/// 3): the winner is an `impl(&C, Tr)` method whose trait fixes `self : &Self`,
-/// so its slot is a reference to a reference. A receiver that is a reference
-/// BINDING `r : &C` lends its own storage, as `(&r).m()` does (the forced self
-/// place, §7 P3); any other receiver (an owned place, a call result, a field,
-/// an explicit `(&x)`) has no storage to lend and is an error at the call.
+/// 3 as amended by VERDICTS-127 rule R): the winner is an `impl(&C, Tr)`
+/// method whose trait fixes `self : &Self`, so its slot is a reference to a
+/// reference. A receiver that holds a `&C` is lent as written, as the argument
+/// `&recv` of the qualified call is: a place (a binding, a field, a tuple
+/// element, `xs(i)`, a `b.*`, each also as `(&e)`) lends its own storage, and a
+/// value (a call's result) a temporary of the statement. An owned `C` holds no
+/// reference to lend and is an error at the call.
 _lend_reference_receiver_at_double_slot :: (
   fn(mi_opt : &Option(ReceiverMethodResult), callee : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError)
 )(
@@ -1129,7 +1489,19 @@ _lend_reference_receiver_at_double_slot :: (
       if(t_slot_is_borrow(&recv_ty) && t_slot_is_borrow(&t_slot_pointee(&recv_ty)), {
         return(.Ok(()));
       });
-      if(!mi.probe_explicit && match(mi.probe_ref, .Some(_) => true, .None => false) && ast_expr_is_atom(&mi.receiver_expr), {
+      lends_stored := match(
+        _receiver_stored_reference(&mi.receiver_expr, &recv_ty, env),
+        .Some(st) => (type_key(&st) == type_key(&t_slot_pointee(&slot))),
+        .None => false
+      );
+      is_name := (ast_expr_is_atom(&mi.receiver_expr) && !is_reference_deref_site(&ast_expr_token(&mi.receiver_expr)));
+      // A name or a field is typed as the place it refers to until it is read
+      // as a lend's operand. Every other receiver already is the storage, or
+      // the value the call stores.
+      if(lends_stored && !is_name && !is_reference_field_read(recv_id), {
+        return(.Ok(()));
+      });
+      if((is_name && (lends_stored || (!mi.probe_explicit && mi.probe_ref.is_some()))) || is_reference_field_read(recv_id), {
         note_self_lend_operand(recv_id, t_slot_is_mut_ref(&slot));
         note_self_lend_forced(recv_id);
         // The receiver was evaluated when the callee was resolved and is not
@@ -1142,6 +1514,11 @@ _lend_reference_receiver_at_double_slot :: (
       });
       method_name := match(callee, Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(1)).cloned(), .Some(m) => ast_expr_to_string(&m), .None => String.new()), Rc(.Atom(_, _)) => String.new());
       recv_text := ast_expr_to_string(&mi.receiver_expr);
+      // A call that returns the reference reads as the place it refers to.
+      why := cond(
+        projection_call_mode_of(&mi.receiver_expr, ctx).is_some() => `\`${recv_text}\` reads as the place its result refers to: bind the reference first (\`r := ${recv_text}; r.${method_name}(...)\`)`,
+        true => `\`${recv_text}\` is a \`${type_to_string(&recv_ty)}\`, which holds no such reference to lend: bind one first (\`r := &${recv_text}; r.${method_name}(...)\`)`
+      );
       return(
         .Err(
           dyn(
@@ -1149,7 +1526,7 @@ _lend_reference_receiver_at_double_slot :: (
               with_code(
                 format_error_message(
                   ast_expr_token(callee),
-                  `\`${method_name}\` is implemented for the reference type \`${type_to_string(&t_slot_pointee(&slot))}\` with a receiver slot \`${type_to_string(&slot)}\`, and \`${recv_text}\` is not a reference binding whose own storage the call could lend: bind the reference to a local first (\`r := &${recv_text}; r.${method_name}(...)\`), or call it qualified (\`Trait.${method_name}(&r, ...)\`).`
+                  `\`${method_name}\` is implemented for the reference type \`${type_to_string(&t_slot_pointee(&slot))}\` with a receiver slot \`${type_to_string(&slot)}\`, and ${why}.`
                 ),
                 E_NO_MATCHING_CALL
               )
@@ -1161,81 +1538,6 @@ _lend_reference_receiver_at_double_slot :: (
     .None => .Ok(())
   )
 );
-_reject_class1_panic_method_call :: (
-  fn(
-    method_info_opt : &Option(ReceiverMethodResult),
-    callee : &AstExpr,
-    ctx : &EvalContext
-  ) -> Result(unit, AnyError)
-)({
-  c1_mi := match(
-    method_info_opt,
-    .Some(m) => m.clone(),
-    .None => {
-      return(.Ok(()));
-    }
-  );
-  c1_name_expr := match(
-    callee,
-    Rc(.FnCall(_, _, Rc(c1_pargs), _, _)) => match(
-      c1_pargs.get(usize(1)).cloned(),
-      .Some(a) => a,
-      .None => {
-        return(.Ok(()));
-      }
-    ),
-    _ => {
-      return(.Ok(()));
-    }
-  );
-  c1_name_tok := ast_expr_token(&c1_name_expr);
-  if(!is_class1_panic_method_name(c1_name_tok.*.value.*.clone()), {
-    return(.Ok(()));
-  });
-  c1_recv_banned := cond(
-    c1_mi.is_static => match(
-      c1_mi.receiver_value.clone(),
-      .Some(Rc(.TypeVal(c1_tvb))) => is_class1_panic_receiver_type(&c1_tvb),
-      .Some(_) => false,
-      .None => false
-    ),
-    true => match(
-      &c1_mi.method_ty,
-      Rc(.Func({ param_types : c1_pts })) => match(
-        slot_pointee_at(&c1_pts.*, usize(0)),
-        .Some(c1_p0) => is_class1_panic_receiver_type(&c1_p0),
-        .None => false
-      ),
-      _ => false
-    )
-  );
-  // The method_ty check above sees the GENERIC signature during trial
-  // dispatch (`fn(self : Option(T))` specialized against an unresolved
-  // receiver reads as `?(...)`, which no concrete ban predicate matches), so
-  // a fresh call result slipped through every gate. The receiver EXPRESSION's
-  // own ExprInfo carries the concrete type the call resolved to
-  // (`out_rt.ty = resolved_ret`), so consult it too.
-  if(!c1_recv_banned, {
-    c1_recv_banned = match(
-      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&c1_mi.receiver_expr)),
-      .Some(c1_ri) => is_class1_panic_receiver_type(&c1_ri.ty()),
-      .None => false
-    );
-  });
-  if(c1_recv_banned && !is_class1_panic_exempt_file(Option(String).Some(c1_name_tok.*.module_path.*.clone())), {
-    try(
-      raise_flow_violation(
-        format_error_message_with_help(
-          &c1_name_tok,
-          `\`${c1_name_tok.*.value.*}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
-          Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
-        ),
-        ctx
-      )
-    );
-  });
-  .Ok(())
-});
 /// MEMBER VISIBILITY: a struct with any `_`-prefixed field can be built by
 /// literal only inside its declaring module / directory — a literal from
 /// outside would write a private field. Enums, unions and source-namespace
@@ -1362,6 +1664,37 @@ _is_str_view_receiver_type :: (fn(t : &TypeValue) -> bool)(
 _is_shared_reference_type :: (fn(t : &TypeValue) -> bool)(
   match(t_refine_inner(&resolve_cell_chain(t)), Rc(.Reference(_, false, _)) => true, _ => false)
 );
+/// Whether `receiver.clone()` (`receiver_type` its evaluated type) is the
+/// copy of a shared reference `&U`, `&U`'s own `clone`: the receiver is a
+/// PLACE of type `&U` (a `&&U` binding, field or explicit borrow read
+/// through once: its own reference type is `&&U`), a VALUE of type `&&U`, or
+/// typed by a type parameter `F` at `F = &U` (VERDICTS-122 rule 5:
+/// `_type_parameter_self`, or a type variable resolved to `&U`). A VALUE of
+/// type `&U` with `U` not a reference (a written `pp.*`, a call's result) is
+/// `U`'s `clone`: `clone` takes one reference off (VERDICTS-122 rule 2), so a
+/// `U` that is not `Clone` is E0610, never the copy of the reference.
+_clone_copies_the_reference :: (
+  fn(
+    callee_id : usize,
+    method_tok : &Token,
+    receiver : &AstExpr,
+    receiver_type : &TypeValue,
+    env : &Environment,
+    ensures(!r || _is_shared_reference_type(receiver_type) || g_type_parameter_receivers.with(m => (m.len() > usize(0))))
+  ) -> (r : bool)
+)({
+  own := _receiver_own_reference_type(callee_id, receiver, receiver_type, env);
+  own_ty := _receiver_type_above_parameter(callee_id, receiver, receiver_type, env);
+  match(
+    _type_parameter_self(&_type_parameter_site(method_tok, receiver), &own_ty, env),
+    .Is(tps) => _is_shared_reference_type(&tps),
+    _ => (
+      _is_shared_reference_type(receiver_type) && (
+        own.is_some() || is_some_type(receiver_type) || t_slot_is_borrow(&t_refine_inner(&resolve_cell_chain(&t_slot_pointee(&t_refine_inner(&resolve_cell_chain(receiver_type))))))
+      )
+    )
+  )
+});
 /// `x.clone()` on a value that is `Copy` structurally (decision 36): a `fn`
 /// pointer, a closure whose captures are all `Copy`, or an anonymous record
 /// whose fields are. No impl can name these types (a closure's capture
@@ -1401,22 +1734,31 @@ _try_structural_copy_clone :: (
       return(.Ok(Option(AstExpr).None));
     }
   );
-  name_ok := match(
+  name_expr := match(
     callee,
-    Rc(.FnCall(_, _, Rc(pa), _, _)) => match(pa.get(usize(1)).cloned(), .Some(n) => (ast_expr_token(&n).*.value.* == "clone"), .None => false),
-    _ => false
+    Rc(.FnCall(_, _, Rc(pa), _, _)) => match(
+      pa.get(usize(1)).cloned(),
+      .Some(n) => n,
+      .None => {
+        return(.Ok(Option(AstExpr).None));
+      }
+    ),
+    _ => {
+      return(.Ok(Option(AstExpr).None));
+    }
   );
+  name_ok := (ast_expr_token(&name_expr).*.value.* == "clone");
   if(!name_ok, {
     return(.Ok(Option(AstExpr).None));
   });
-  ri := match(
+  (ri : ExprInfo) = match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&recv)),
     .Some(i) => i,
     .None => {
       return(.Ok(Option(AstExpr).None));
     }
   );
-  recv_ty := Rc.clone(ri.ty());
+  (recv_ty : TypeValue) = Rc.clone(ri.ty());
   // A generic `T` bound to one of these types answers through its
   // resolution, a closure's type through its capture record.
   sc_target := resolve_cell_chain(&recv_ty);
@@ -1431,10 +1773,29 @@ _try_structural_copy_clone :: (
   // lookup reached here having missed. Its clone is the copy, as Rust's
   // `<&T as Clone>::clone` is
   // (issues/fixed/2026-12-12-a-clone-bound-admits-a-reference-type-whose-clone-call-is-e0610.md).
-  ref_view := _is_shared_reference_type(&sc_target);
+  ref_view := _clone_copies_the_reference(ast_expr_id(callee), &ast_expr_token(&name_expr), &recv, &recv_ty, env);
   if(!(str_view || ref_view) && (is_pointer_type(&recv_ty) || copy_structural_parts(&sc_target).is_none()), {
     return(.Ok(Option(AstExpr).None));
   });
+  // The reference the copy yields, where the receiver was read as the place
+  // it refers to: a field's (`x.v.clone()` with `x.v : F` at `F = &U`), whose
+  // read codegen folds back to the pointer, and a binding's, which reads as
+  // the reference where one is expected.
+  held := if(ref_view && !t_slot_is_borrow(&recv_ty), _stored_reference_of(&recv, env), Option(TypeValue).None);
+  if(held.is_some() && ast_expr_is_atom(&recv), {
+    saved_et := replace(&mut ctx.expected_type, match(&held, .Some(h) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(h), env : Rc.clone(env.*))), .None => Option(ExpectedTypeCtx).None));
+    reread := evaluate_expression_raw(&recv, env, ctx);
+    ctx.expected_type = saved_et;
+    _reread := try(reread);
+    ri = match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&recv)), .Some(i) => i, .None => ri);
+  });
+  match(
+    held,
+    .Some(h) => {
+      recv_ty = h;
+    },
+    .None => ()
+  );
   is_copy := (
     ref_view || match(
       get_trait_type_from_env(env, String.from("Copy")),
@@ -1631,6 +1992,27 @@ _receiver_own_reference_type :: (
     )
   )
 );
+/// The receiver's own type, counted from a type parameter
+/// (`g_type_parameter_receivers`): `_receiver_own_reference_type`, or its
+/// evaluated type when it has none. An explicit `(&h.r)` over a reference
+/// field is a reference to the FIELD, one more than the reference over its
+/// read, which is already the referent.
+_receiver_type_above_parameter :: (
+  fn(
+    callee_id : usize,
+    receiver : &AstExpr,
+    receiver_type : &TypeValue,
+    env : &Environment,
+    ensures(g_explicit_ref_receivers.with({ callee_id }(m) => m.get(&callee_id).is_none()) || t_slot_is_borrow(&r))
+  ) -> (r : TypeValue)
+)({
+  explicit := g_explicit_ref_receivers.with(m => m.get(&callee_id).copied());
+  match(
+    (explicit, reference_field_read_type(ast_expr_id(receiver))),
+    (.Some(own_mut), .Some(field_ty)) => t_reference(&field_ty, own_mut),
+    _ => match(_receiver_own_reference_type(callee_id, receiver, receiver_type, env), .Some(own) => own, .None => Rc.clone(receiver_type))
+  )
+});
 /// The probe step of a method for a receiver of reference mode `ref_mode`
 /// (`.None` owned) whose PLACE is `base`: the position of the method's
 /// receiver slot (its first parameter's slot, `Self` substituted) in the
@@ -1958,7 +2340,10 @@ _find_receiver_method_of :: (
   recv_is_type_param := (!is_static && _is_type_parameter_receiver(&receiver_type));
   (bound_traits : ArrayList(String)) = cond(
     (is_static || recv_is_type_param) => ArrayList(String).new(),
-    true => _bound_method_site_traits(&bound_site)
+    true => {
+      site_traits := _bound_method_site_traits(&bound_site);
+      if(site_traits.is_empty(), site_traits, _trait_ids_of_entries(&site_traits, &get_type_trait_methods_by_name_from_env(env, method_name.clone(), &lookup_ty)))
+    }
   );
   (hits : ArrayList(MethodEntry)) = cond(
     is_static => get_type_trait_methods_by_name_from_env(env, method_name.clone(), &lookup_ty),
@@ -2016,6 +2401,9 @@ _find_receiver_method_of :: (
   probe_explicit := g_explicit_ref_receivers.with(m => m.get(&callee_id).copied()).is_some();
   (probe_ranks : ArrayList(usize)) = ArrayList(usize).new();
   (probe_receivers : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
+  // `Self = F` when the receiver is typed by the type parameter `F` of the
+  // generic body this specialization evaluates (VERDICTS-122 rule 5).
+  (tp_self : Option(TypeValue)) = Option(TypeValue).None;
   if(!is_static, {
     // The receiver's own reference (`_receiver_own_reference_type`) names
     // the place R-PROBE ranks over: a reference binding's or a reference
@@ -2130,6 +2518,86 @@ _find_receiver_method_of :: (
         probe_receivers = probed.receivers.clone();
       }
     );
+    // A type parameter is not read through (VERDICTS-122 rule 5). The body's
+    // check, with `F` abstract, records how many references the receiver's
+    // own type has above `F`; a specialization takes them off its concrete
+    // receiver to get `Self = F`, and the methods of `F`'s instantiation come
+    // first: `v.rd()` with `v : F` at `F = &Foo` is `impl(&Foo, Rd)`'s, never
+    // `impl(Foo, Rd)`'s, which the probe above ranks first for a `&Foo`
+    // receiver. Only a miss keeps that probe, which reads through `F`; a
+    // `clone` on an `F = &U` that no impl answers is `&U`'s own, the copy
+    // (the miss path below).
+    tp_own := _receiver_type_above_parameter(callee_id, &receiver_expr_r, &receiver_type, env);
+    tp_site := _type_parameter_site(&method_tok, &receiver_expr);
+    if(recv_is_type_param, {
+      match(
+        _type_parameter_receiver_of(&tp_own, env),
+        .Some(tp_rec) => {
+          // The body's own check says which parameter types the receiver. An
+          // instance whose argument is a caller's parameter (`_hash` at
+          // `Q := K`) sees the caller's `K` here.
+          in_instance := (enclosing_instance(ctx).len() > usize(0));
+          g_type_parameter_receivers.with_mut({ tp_site, tp_rec, in_instance }(m) => if(!in_instance || m.get(&tp_site).is_none(), {
+            m.insert(tp_site.clone(), tp_rec.clone());
+          }));
+        },
+        .None => ()
+      );
+    }, {
+      match(
+        _type_parameter_self(&tp_site, &tp_own, env),
+        .Is(tp_ty) => {
+          tp_self = Option(TypeValue).Some(tp_ty);
+        },
+        // Never the read-through path, which would call another impl.
+        .Disagrees(tp_text) => {
+          flag_flow_violation(
+            with_code(
+              format_error_message(&method_tok, `internal compiler error: \`${method_name}\` in a generic body: ${tp_text}. This is a bug in the Yo compiler, not in your program.`),
+              E_INTERNAL_COMPILER_ERROR
+            )
+          );
+          return(Option(ReceiverMethodResult).None);
+        },
+        .NotAParameter => ()
+      );
+    });
+    match(
+      &tp_self,
+      .Some(tps) => {
+        tp_hits := _hits_of_bound_traits(&get_receiver_methods_of_bounds_from_env(env, method_name.clone(), tps, false, &bound_traits), &bound_traits);
+        if(tp_hits.len() > usize(0), {
+          // Ranked over the receiver as the probe above ranks it, stably.
+          hits = ArrayList(MethodEntry).new();
+          probe_ranks = ArrayList(usize).new();
+          probe_receivers = ArrayList(TypeValue).new();
+          (tp_rank : usize) = usize(0);
+          while(tp_rank <= usize(9), {
+            (tp_i : usize) = usize(0);
+            while(tp_i < tp_hits.len(), {
+              match(
+                tp_hits.get(tp_i).cloned(),
+                .Some(tph) => if(_r_probe_rank(&tph, &probe_base, probe_ref) == tp_rank, {
+                  hits.push(tph);
+                  probe_ranks.push(tp_rank);
+                  probe_receivers.push(Rc.clone(tps.*));
+                }),
+                .None => ()
+              );
+              tp_i = (tp_i + usize(1));
+            });
+            tp_rank = (tp_rank + usize(1));
+          });
+        }, {
+          if((method_name == "clone") && _is_shared_reference_type(tps), {
+            hits = ArrayList(MethodEntry).new();
+            probe_ranks = ArrayList(usize).new();
+            probe_receivers = ArrayList(TypeValue).new();
+          });
+        });
+      },
+      .None => ()
+    );
     if(hits.len() == usize(0), {
       slots_text := _r_probe_slots_text(&probe_base, probe_ref);
       g_probed_receiver_slots.with_mut({ callee_id, slots_text }(m) => m.insert(callee_id, slots_text.clone()));
@@ -2154,7 +2622,7 @@ _find_receiver_method_of :: (
     // miss leaves to `_try_structural_copy_clone`. The deref step would
     // answer it with `i32`'s `clone`
     // (issues/fixed/2026-12-17-a-shared-reference-receivers-clone-reads-through-to-its-referents-clone.md).
-    recv_clones_itself := (recv_is_reference_value && (method_name == "clone") && _is_shared_reference_type(&receiver_type));
+    recv_clones_itself := (recv_is_reference_value && (method_name == "clone") && _clone_copies_the_reference(callee_id, &method_tok, &receiver_expr_r, &receiver_type, env));
     if(!is_static && !is_pointer_type(&receiver_type) && !recv_clones_itself, {
       match(
         cond(recv_is_reference_value => Option(TypeValue).Some(t_slot_pointee(&receiver_type)), true => deref_target_type(resolve_struct_shell(&receiver_type), env)),
@@ -5969,11 +6437,7 @@ _find_lent_place_access :: (fn(e : &AstExpr, lent : &_LentPlace, ctx : &EvalCont
       return(Option(Tuple(AstExpr, String)).Some((Rc.clone(e.*), String.from("overwrites"))));
     },
     ast_expr_is_fn_call_of(&callee, BF_DOT, Option(usize).Some(usize(2))) => {
-      recv_mut := match(
-        lookup_method_callee_value(ast_expr_id(e)),
-        .Some(Rc(.FuncVal(mfv, _))) => match(get_func_type(&mfv.*.func_id), Rc(.Func({ param_types : mm_pts })) => match(mm_pts.get(usize(0)), .Some(mm_s) => t_slot_is_mut_ref(&mm_s), .None => false), _ => false),
-        _ => false
-      );
+      recv_mut := match(_method_slots(e).get(usize(0)), .Some(mm_s) => t_slot_is_mut_ref(&mm_s), .None => false);
       recv := match(Rc.clone(callee), Rc(.FnCall(_, _, Rc(d_args), _, _)) => match(d_args.get(usize(0)).cloned(), .Some(r) => r, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
       if(recv_mut && _lent_place_touched(&recv, lent, ctx), {
         return(Option(Tuple(AstExpr, String)).Some((Rc.clone(e.*), String.from("lends `&mut` (the receiver of a `&mut self` method)"))));
@@ -6431,9 +6895,9 @@ _call_lends :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(_CallLend))
   });
   if(ast_expr_is_fn_call_of(&op_callee, BF_DOT, Option(usize).Some(usize(2))), {
     match(
-      lookup_method_callee_value(ast_expr_id(call)),
-      .Some(Rc(.FuncVal(mfv, _))) => match(
-        get_func_type(&mfv.*.func_id),
+      method_call_fn_type(call),
+      .Some(m_ft) => match(
+        m_ft,
         Rc(.Func({ param_types : mpt })) => if(((op_args.len() + usize(1)) <= mpt.len()) && !match(mpt.get(usize(0)), .Some(mp0) => t_slot_is_by_value(&mp0), .None => true), {
           recv := match(Rc.clone(op_callee), Rc(.FnCall(_, _, Rc(d_args), _, _)) => match(d_args.get(usize(0)).cloned(), .Some(r) => r, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
           recv_mut := match(mpt.get(usize(0)), .Some(mp0) => t_slot_is_mut_ref(&mp0), .None => false);
@@ -6451,7 +6915,7 @@ _call_lends :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(_CallLend))
         }),
         _ => ()
       ),
-      _ => ()
+      .None => ()
     );
   });
   // A call through a closure- or fn-valued FIELD (`h.cb(x)`, `h.f(x)`) calls
@@ -6460,7 +6924,7 @@ _call_lends :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(_CallLend))
   // freed closure in any evaluation order (Rust's E0505). A method call
   // (recorded callee) lends its receiver above instead; a module function or
   // constructor (`m.f`, `E.Some`) is a compile-time value with no holder.
-  if(ast_expr_is_fn_call_of(&op_callee, BF_DOT, Option(usize).Some(usize(2))) && lookup_method_callee_value(ast_expr_id(call)).is_none(), {
+  if(ast_expr_is_fn_call_of(&op_callee, BF_DOT, Option(usize).Some(usize(2))) && method_call_fn_type(call).is_none(), {
     if(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&op_callee)), .Some(ci) => (!is_function_type(&ci.ty()) || match(ci.value(), .Some(v) => is_unknown_val(&v), .None => true)), .None => false), {
       out.push(_CallLend(place : op_callee.clone(), lent_arg : op_callee.clone(), from : usize(0), marked : false, exclusive : false, form : String.from("the closure-valued field the call calls"), tag : String.from("callee")));
     });
@@ -6520,19 +6984,11 @@ _call_lends :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(_CallLend))
 /// its first written argument binds slot 1.
 _written_argument_slots :: (fn(call : &AstExpr, ctx : &EvalContext, ensures(r.1 <= usize(1))) -> (r : Tuple(SharedList(TypeValue), usize)))({
   (op_callee : AstExpr) = match(call, Rc(.FnCall(_, c, _, _, _)) => Rc.clone(c.*), Rc(.Atom(_, _)) => return((no_types(), usize(0))));
-  if(ast_expr_is_fn_call_of(&op_callee, BF_DOT, Option(usize).Some(usize(2))) && lookup_method_callee_value(ast_expr_id(call)).is_some(), {
-    return(
-      (
-        match(
-          lookup_method_callee_value(ast_expr_id(call)),
-          .Some(Rc(.FuncVal(sfv, _))) => fn_param_slots(&get_func_type(&sfv.*.func_id)),
-          _ => match(lookup_method_callee_type(ast_expr_id(call)), .Some(smt) => fn_param_slots(&smt), .None => no_types())
-        ),
-        usize(1)
-      )
-    );
-  });
-  (match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&op_callee)), .Some(sci) => _callee_param_slots(&sci.ty()), .None => no_types()), usize(0))
+  match(method_call_fn_type(call), .Some(m_ft) => return((fn_param_slots(&m_ft), usize(1))), .None => ());
+  written := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&op_callee)), .Some(sci) => _callee_param_slots(&sci.ty()), .None => no_types());
+  // `recur`'s callee node carries no function type: the call's id records the
+  // enclosing function's.
+  (if(written.len() > usize(0), written, match(lookup_method_callee_type(ast_expr_id(call)), .Some(rt) => fn_param_slots(&rt), .None => no_types())), usize(0))
 });
 /// The written argument `arg` of `call`, at position `i`, is a `&mut`
 /// reference handed on bare, which lends the place it refers to exclusively
@@ -6832,11 +7288,7 @@ _find_value_loan_access :: (fn(e : &AstExpr, lp : &LocalBorrowPlace, exclusive :
     (ast_expr_is_fn_call_of(&callee, BF_DOT, Option(usize).Some(usize(2))) && (lookup_method_callee_value(ast_expr_id(e)).is_some() || lookup_method_callee_type(ast_expr_id(e)).is_some())) => {
       // A method call: its receiver is accessed whole, in the mode `self`
       // takes it, and the method's name is no place step.
-      recv_mut := match(
-        lookup_method_callee_value(ast_expr_id(e)),
-        .Some(Rc(.FuncVal(mfv, _))) => match(get_func_type(&mfv.*.func_id), Rc(.Func({ param_types : mm_pts })) => match(mm_pts.get(usize(0)), .Some(mm_s) => t_slot_is_mut_ref(&mm_s), .None => false), _ => false),
-        _ => false
-      );
+      recv_mut := match(_method_slots(e).get(usize(0)), .Some(mm_s) => t_slot_is_mut_ref(&mm_s), .None => false);
       recv := match(callee, Rc(.FnCall(_, _, Rc(d_args), _, _)) => match(d_args.get(usize(0)).cloned(), .Some(r) => r, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
       if((recv_mut || exclusive) && _value_loan_touched(&recv, lp, env, ctx), {
         return(Option(Tuple(AstExpr, String)).Some((e.clone(), if(recv_mut, String.from("lends `&mut` (the receiver of a `&mut self` method)"), String.from("reads (the receiver of a method)")))));
@@ -7257,7 +7709,9 @@ _is_structural_clone_call :: (fn(call : &AstExpr, place_ty : &TypeValue, env : &
       mp := ast_expr_token(&mfv.*.body).*.module_path.*.clone();
       mp.starts_with("auto-generated://") || is_std_module_path(&mp, &ctx.std_path)
     },
-    _ => false
+    // A dispatch that recorded only the method's type is judged by the
+    // receiver's type below, which refuses a hand-written `Clone` and a `Dyn`.
+    _ => method_call_fn_type(call).is_some()
   );
   defined_in_std && type_clone_runs_no_user_code(place_ty, env)
 });
@@ -8130,6 +8584,29 @@ _funcval_infer_forall_ty :: (fn(arg_ty : &TypeValue, exp_pt : &TypeValue, param_
     true => Rc.clone(arg_ty)
   )
 );
+/// The type a specialization's parameter lends for an argument of type
+/// `arg_ty` at the declared slot `slot`. A string literal, or a `&str` value,
+/// at a slot over a type variable (`msg : &T`) is what the call bound the
+/// variable to (`_funcval_infer_forall_ty`): `str` when the slot takes the
+/// string itself (`f("x")`, `f(s)`), a `&str` when it takes the place that
+/// holds it (`f(&s)`). The argument's own type says neither. Any other
+/// argument is its own type.
+_string_at_binder_type :: (
+  fn(slot : &TypeValue, arg_ty : &TypeValue, names : &ArrayList(String), types : &ArrayList(TypeValue), ensures(is_comptime_string_type(arg_ty) || !is_comptime_string_type(&r))) -> (r : TypeValue)
+)({
+  binder := if(
+    t_slot_is_borrow(slot) && (is_comptime_string_type(arg_ty) || is_str_reference_type(arg_ty)),
+    match(t_slot_pointee(slot), Rc(.SomeT({ name : n })) => n.clone(), _ => return(arg_ty.clone())),
+    return(arg_ty.clone())
+  );
+  (i : usize) = usize(0);
+  while((i < names.len()) && (i < types.len()), i = (i + usize(1)), {
+    if((names(i) == binder) && (is_unsized_str_type(&types(i)) || is_str_reference_type(&types(i))), {
+      return(types(i).clone());
+    });
+  });
+  arg_ty.clone()
+});
 /// Do two concrete bindings of one binder disagree? Only SomeT-free types are
 /// judged (a type variable binds later), and the lenient relation is used in
 /// both directions, so a literal's comptime type and the numeric type it
@@ -10214,8 +10691,8 @@ _evaluate_funcval_runtime_call :: (
   // also re-evaluate whenever
   // substitution left SomeTs behind — the same gate the MINT path uses
   // (helper.yo's rte block). That is the case for a forall bindable only by a
-  // where clause: `local_map_to`'s `where(Self <: Iterator(Item := A),
-  // F <: (Fn(a : A) -> B))` DOES bind A and B in the callee env (measured), but
+  // where clause: `local_map_to`'s `where(Self <: Iterator(Item := A)),
+  // where(F <: (Fn(a : A) -> B))` DOES bind A and B in the callee env (measured), but
   // substitution rewrites the DECLARED return's own SomeT copies, which are a
   // different lineage, so `LocalMapIter(Self, A, B, F)` kept raw SomeT ids and
   // minted a second instantiation of the constructor — two C structs with the
@@ -10317,7 +10794,14 @@ _evaluate_funcval_runtime_call :: (
       // the one CI leg running clang 22. Bisected to THIS line (#619; its
       // parent #611 emits 3 Box structs and no warning, it emits 5 and 2).
       // issues/fixed/a-box-over-an-impl-fn-is-emitted-as-two-c-structs.md
-      .Some(hkt_ty) => if(((get_all_some_types(&hkt_ty).len() == usize(0)) || (rre_old_wanted && (type_somes_all_resolve_concrete(&hkt_ty) || (is_some_type(&hkt_ty) && !_rre_mentions_binder(&hkt_ty, &rre_binder_ids))))) && !is_unit_type(&hkt_ty), {
+      // An era-only run also adopts a result whose SomeTs are all opaque value
+      // types: `hold(mk())` with `hold : fn(v : T) -> H(T)` and `mk() :
+      // Impl(Num)`. The substituted result is `H(C)`, over the hidden type,
+      // which would show `C`'s own members through the field; the re-evaluated
+      // `H(Impl(Num))` is the declared type. No closure is one
+      // (`is_opaque_value_type`), so the capture hazard above does not arise
+      // (issues/fixed/2026-12-23-a-generic-struct-made-by-a-generic-function-shows-the-hidden-type-of-an-opaque-value.md).
+      .Some(hkt_ty) => if((_somes_all_opaque_values(&hkt_ty) || (rre_old_wanted && (type_somes_all_resolve_concrete(&hkt_ty) || (is_some_type(&hkt_ty) && !_rre_mentions_binder(&hkt_ty, &rre_binder_ids))))) && !is_unit_type(&hkt_ty), {
         resolved_ret = hkt_ty;
       }),
       .None => ()
@@ -10479,7 +10963,9 @@ _evaluate_funcval_runtime_call :: (
           ou_sg_pt := match(slot_pointee_at(&ou_sg_pts, ou_sg_i), .Some(t) => t, .None => t_unit());
           if(get_all_some_types(&ou_sg_pt).len() > usize(0), {
             ou_sg_aty := match(evaled_arg_infos.get(ou_sg_i).cloned(), .Some(ai) => Rc.clone(ai.ty()), .None => t_unit());
-            if(get_all_some_types(&ou_sg_aty).len() > usize(0), {
+            // An opaque `Impl(Trait)` value whose resolution ends in a concrete
+            // type (`x := make()` over `-> Impl(Trait)`) is concrete.
+            if((get_all_some_types(&ou_sg_aty).len() > usize(0)) && !type_somes_all_resolve_concrete(&ou_sg_aty), {
               ou_sg_all_concrete = false;
             });
           });
@@ -10703,38 +11189,9 @@ _evaluate_funcval_runtime_call :: (
           .None => ()
         );
       });
-      // A `&str` value lent to a `v : &T` slot bound `T := str`
-      // (`_funcval_infer_forall_ty`): the parameter lends that `str`, so the
-      // specialization takes the pair itself, not a pointer to it.
-      if(!sra_is_ct && is_str_reference_type(&arg_ty_spec), {
-        match(
-          &spec_ct,
-          Rc(.Func({ param_types : srs_pts })) => match(
-            srs_pts.get(sra_i),
-            .Some(srs_slot) => if(t_slot_is_borrow(&srs_slot), {
-              match(
-                t_slot_pointee(&srs_slot),
-                Rc(.SomeT({ name : srs_n })) => {
-                  (srs_k : usize) = usize(0);
-                  while(srs_k < fa_bound_names.len(), srs_k = (srs_k + usize(1)), {
-                    if(fa_bound_names(srs_k) == srs_n.*, {
-                      match(
-                        fa_bound_types.get(srs_k),
-                        .Some(srs_t) => if(is_unsized_str_type(srs_t), {
-                          arg_ty_spec = Rc.clone(srs_t.*);
-                        }),
-                        .None => ()
-                      );
-                    });
-                  });
-                },
-                _ => ()
-              );
-            }),
-            .None => ()
-          ),
-          _ => ()
-        );
+      if(!sra_is_ct, {
+        sra_slots := fn_param_slots(&spec_ct);
+        arg_ty_spec = match(sra_slots.get(sra_i), .Some(sra_slot) => _string_at_binder_type(&sra_slot, &arg_ty_spec, fa_bound_names, fa_bound_types), .None => arg_ty_spec);
       });
       spec_reg_args.push(
         ArgEntry(value : ainfo.value(), parameter_type : Rc.clone(ainfo.ty()), arg_type : arg_ty_spec)
@@ -11123,6 +11580,182 @@ _is_lowered_async_builtin_type :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// `e` with its `&` / `&mut` reference markers read through.
+_rule_p_strip_ref :: (
+  fn(
+    e : &AstExpr,
+    // No `&` marker is left.
+    ensures(!ast_expr_is_fn_call_of(&r, "&", Option(usize).Some(usize(1))))
+  ) -> (r : AstExpr)
+)({
+  (mut(cur) : AstExpr) = Rc.clone(e.*);
+  while(ast_expr_is_fn_call_of(&cur, "&", .Some(usize(1))) || ast_expr_is_fn_call_of(&cur, "&mut", .Some(usize(1))), {
+    cur = match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(ra), _, _)) => match(ra.get(usize(0)).cloned(), .Some(a) => a, .None => return(cur)), Rc(.Atom(_, _)) => return(cur));
+  });
+  cur
+});
+/// Does the type expression `e` spell a raw pointer: a prefix `*` (in `*T`,
+/// `?*T`, `Option(*T)`, `(i32, *T)`, ...)?
+_rule_p_spells_pointer :: (
+  fn(
+    e : &AstExpr,
+    // A name spells no `*`.
+    ensures(!r || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))
+  ) -> (r : bool)
+)(
+  match(
+    e,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BK_PTR, .Some(usize(1))), {
+        return(true);
+      });
+      if(recur(f), {
+        return(true);
+      });
+      for(&args, a => {
+        if(recur(a), {
+          return(true);
+        });
+      });
+      false
+    },
+    Rc(.Atom(_, _)) => false
+  )
+);
+/// The type arguments of a struct or enum instance; none for another type.
+_rule_p_type_args :: (
+  fn(
+    t : &TypeValue,
+    // A pointer has no type arguments.
+    ensures(match(t, Rc(.Pointer(_)) => (r.len() == usize(0)), _ => true))
+  ) -> (r : ArrayList(TypeValue))
+)(
+  match(
+    t_refine_inner(t),
+    Rc(.Struct({ type_arguments : tas })) => tas.*.items.clone(),
+    Rc(.EnumT({ type_arguments : tas })) => tas.*.items.clone(),
+    _ => ArrayList(TypeValue).new()
+  )
+);
+/// Is `t` one of `ts` (by its printed type)?
+_rule_p_is_one_of :: (
+  fn(
+    t : &TypeValue,
+    ts : &ArrayList(TypeValue),
+    // No list, no match.
+    ensures(!r || (ts.len() > usize(0)))
+  ) -> (r : bool)
+)({
+  key := type_to_string(t);
+  for(ts, x => {
+    if(type_to_string(x) == key, {
+      return(true);
+    });
+  });
+  false
+});
+/// Does the parameter declared as `decl` (its slot type `slot`) expose a raw
+/// pointer? Read from the declaration: a written `*` does; `Self` exposes what
+/// the receiver type exposes, its own type arguments aside; a type parameter
+/// (a `generic(...)` name, or one of the receiver's type arguments) exposes
+/// nothing; another named type exposes what that type exposes, the arguments
+/// it was given as type parameters aside.
+_rule_p_param_exposes :: (
+  fn(
+    decl : &Option(AstExpr),
+    slot : &TypeValue,
+    forall_names : &ArrayList(String),
+    param_args : &ArrayList(TypeValue),
+    // A slot that is a pointer with no declaration exposes it.
+    ensures(r || match(decl, .Some(_) => true, .None => match(slot, Rc(.Pointer(_)) => false, _ => true)))
+  ) -> (r : bool)
+)({
+  ty := t_slot_pointee(slot);
+  d := match(decl, .Some(dd) => Rc.clone(dd.*), .None => return(type_exposes_raw_pointer(&ty, &ArrayList(TypeValue).new())));
+  if(_rule_p_spells_pointer(&d), {
+    return(true);
+  });
+  inner := _rule_p_strip_ref(&d);
+  match(
+    &inner,
+    Rc(.Atom(_, at)) => {
+      name := at.*.*.value.*.clone();
+      cond(
+        (name == "Self") => type_exposes_raw_pointer(&ty, &_rule_p_type_args(&ty)),
+        (forall_names.contains(&name) || _rule_p_is_one_of(&ty, param_args)) => false,
+        true => type_exposes_raw_pointer(&ty, &ArrayList(TypeValue).new())
+      )
+    },
+    Rc(.FnCall(_, _, Rc(cargs), _, _)) => {
+      // `C(a1, ...)`: an argument written as a type parameter is opaque.
+      targs := _rule_p_type_args(&ty);
+      opaque := ArrayList(TypeValue).new();
+      (ci : usize) = usize(0);
+      while(ci < cargs.len(), ci = (ci + usize(1)), {
+        match(
+          cargs.get(ci).cloned(),
+          .Some(Rc(.Atom(_, cat))) => match(
+            targs.get(ci).cloned(),
+            .Some(ta) => if(forall_names.contains(&cat.*.value.*) || _rule_p_is_one_of(&ta, param_args), {
+              opaque.push(ta);
+            }),
+            .None => ()
+          ),
+          _ => ()
+        );
+      });
+      type_exposes_raw_pointer(&ty, &opaque)
+    }
+  )
+});
+/// Rule P (VERDICTS-112): does the callee's DECLARED signature take a
+/// parameter or receiver of a type that exposes `*(T)`? A member written in a
+/// trait `impl` is reached through the trait and is never marked (rule T
+/// keeps it from reading through a pointer instead).
+_rule_p_takes_raw_pointer :: (
+  fn(
+    callee_ty : &TypeValue,
+    callee_value : &Option(EvalValue),
+    // Only a function type with a parameter takes one.
+    ensures(!r || match(callee_ty, Rc(.Func({ param_types : spec_pts })) => (spec_pts.*.*.items.len() > usize(0)), _ => false))
+  ) -> (r : bool)
+)({
+  (slots, meta) := match(callee_ty, Rc(.Func({ param_types : pts, meta : m })) => (pts.*.*.items.clone(), Rc.clone(m)), _ => return(false));
+  if(slots.len() == usize(0), {
+    return(false);
+  });
+  fv := match(callee_value, .Some(Rc(.FuncVal(fvd, _))) => Option(Rc(FuncValData)).Some(Rc.clone(fvd)), _ => Option(Rc(FuncValData)).None);
+  match(
+    &fv,
+    .Some(fvd) => if(is_trait_impl_member_body(&fvd.*.*.body), {
+      return(false);
+    }),
+    .None => ()
+  );
+  key := match(&fv, .Some(fvd) => fvd.*.*.func_id.clone(), .None => match(&meta.*.origin_id, .Some(o) => o.clone(), .None => String.new()));
+  if(key.len() > usize(0), {
+    match(g_rule_p_memo.with({ key : &key }(m) => m.get(key).copied()), .Some(known) => return(known), .None => ());
+  });
+  decls := if(key.len() > usize(0), get_func_param_type_exprs(&key), ArrayList(Option(AstExpr)).new());
+  forall_names := match(&fv, .Some(fvd) => fvd.*.*.forall_names.clone(), .None => meta.*.forall_labels.*.items.clone());
+  // The type arguments of the instance types the parameters name (the
+  // receiver's, chiefly): a parameter typed by one of them was declared as a
+  // type parameter of that type.
+  param_args := ArrayList(TypeValue).new();
+  for(&slots, sl => {
+    param_args.extend(_rule_p_type_args(&t_slot_pointee(sl)));
+  });
+  (answer : bool) = false;
+  (pi : usize) = usize(0);
+  while((pi < slots.len()) && !answer, pi = (pi + usize(1)), {
+    decl := match(decls.get(pi).cloned(), .Some(d) => d, .None => Option(AstExpr).None);
+    answer = _rule_p_param_exposes(&decl, &slots(pi), &forall_names, &param_args);
+  });
+  if(key.len() > usize(0), {
+    g_rule_p_memo.with_mut({ key, answer }(m) => m.insert(key, answer));
+  });
+  answer
+});
 /// Rule D6's sanctioned static member: a member of a type, written through
 /// the type (`BoxFuture.new(f)`, the prelude's `impl(BoxFuture(T), new :
 /// __yo_box_future_new)`), bound to a builtin codegen lowers. Such a call is
@@ -11188,23 +11821,32 @@ _d6_callee_is_by_name :: (fn(func_expr : &AstExpr, ctx : &EvalContext) -> bool)(
   recv_names_it
 });
 /// `No method "m" on T.` for a dot callee `recv.m` whose receiver type has
-/// neither a field nor a method `m`.
-_no_method_receiver_type :: (fn(func_expr : &AstExpr, ctx : &EvalContext) -> String)(
-  // D6: read where bound — the list never escapes as a copy.
+/// neither a field nor a method `m`. A `clone` on a shared reference VALUE
+/// `&U` is `U`'s (`clone` takes one reference off, VERDICTS-122), so its miss
+/// names `U`.
+_no_method_receiver_type :: (fn(func_expr : &AstExpr, ctx : &EvalContext) -> String)({
+  (recv_opt, is_clone) := match(
+    func_expr,
+    Rc(.FnCall(_, _, Rc(a), _, _)) => (a.get(usize(0)).cloned(), match(a.get(usize(1)).cloned(), .Some(m) => (ast_expr_to_string(&m) == "clone"), .None => false)),
+    _ => (Option(AstExpr).None, false)
+  );
   match(
-    match(
-      func_expr,
-      Rc(.FnCall(_, _, Rc(a), _, _)) => a.get(usize(0)).cloned(),
-      _ => Option(AstExpr).None
-    ),
+    recv_opt,
     .Some(recv) => match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&recv)),
-      .Some(ri) => match(ri.value(), .Some(Rc(.TypeVal(nm_inner))) => type_to_string(&nm_inner), _ => type_to_string(&ri.ty())),
+      .Some(ri) => match(
+        ri.value(),
+        .Some(Rc(.TypeVal(nm_inner))) => type_to_string(&nm_inner),
+        _ => cond(
+          (is_clone && _is_shared_reference_type(&ri.ty())) => type_to_string(&t_slot_pointee(&t_refine_inner(&resolve_cell_chain(&ri.ty())))),
+          true => type_to_string(&ri.ty())
+        )
+      ),
       .None => ast_expr_to_string(&recv)
     ),
     .None => String.from("?")
   )
-);
+});
 /// The help line of a method miss (`_no_method_message`): the Rust-name hints
 /// of plans/backlog/STD_RUST_ALIGNMENT.md §3.6 that apply to the receiver, and
 /// for the `into_iter()` a `for` lowers to (R-FOR), what the loop can walk
@@ -11854,7 +12496,104 @@ _deref_atom_of :: (fn(e : &AstExpr) -> Option(AstExpr))(
     true => Option(AstExpr).None
   )
 );
-_argument_origin_type :: (fn(a_place : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(TypeValue))({
+/// The type of the field place `e` (`s.all`, `h.s.*.all`, `xs(i).all`) with
+/// the origins of the value it is a part of. The node's own type is the
+/// field's as its constructor declares it, whose origin parameters mean
+/// nothing here (`Seen(p)`'s `all : ArrayList(&(T, p))` at `s : Seen(n)`).
+/// `.None` when `e` is no field of a value whose type is known.
+///
+/// `h.r.*` over a reference field `r` is written back as the field read `h.r`
+/// whose label is a dereference site (`note_reference_deref_site`): its place is
+/// what the field refers to.
+_field_place_type :: (
+  fn(
+    e : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    // Only a field read is a field's place.
+    ensures(r.is_none() || !ast_expr_is_atom(e))
+  ) -> (r : Option(TypeValue))
+)(
+  match(
+    _field_own_type(e, env, ctx),
+    .Some(own) => if(_field_read_is_deref_site(&ast_rewritten_node(e)), match(&own, Rc(.Reference(to, _, _)) => Option(TypeValue).Some(Rc.clone(to)), _ => Option(TypeValue).None), Option(TypeValue).Some(own)),
+    .None => Option(TypeValue).None
+  )
+);
+/// `e`, a node as the evaluator rewrote it (`ast_rewritten_node`), is a field
+/// read that a dereference of that field was written back as.
+_field_read_is_deref_site :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(ds_args), _, _)) => (
+      ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) && match(
+        ds_args.get(usize(1)),
+        .Some(label) => (ast_expr_is_atom(label) && is_reference_deref_site(&ast_expr_token(label)) && (ast_expr_token(label).*.value.* != "*")),
+        .None => false
+      )
+    ),
+    Rc(.Atom(_, _)) => false
+  )
+);
+/// The type of the field that `e` reads, as `_field_place_type` finds it, and
+/// for a reference field the reference itself (`&(T, n)`, not `T`).
+_field_own_type :: (
+  fn(
+    e0 : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    // Only a field read reads a field.
+    ensures(r.is_none() || !ast_expr_is_atom(e0))
+  ) -> (r : Option(TypeValue))
+)({
+  // `h.r.*` in the middle of a place is still the node as written.
+  e := ast_rewritten_node(e0);
+  if(!ast_expr_is_fn_call_of(&e, BF_DOT, Option(usize).Some(usize(2))), {
+    return(Option(TypeValue).None);
+  });
+  mut(steps) := ArrayList(String).new();
+  match(
+    _pos_place_path(&e, &mut steps),
+    .Some(root) => {
+      // The path ends in the `*` of a dereference site.
+      if(_field_read_is_deref_site(&e), {
+        _ := steps.pop();
+      });
+      match(
+        get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(),
+        .Some(rv) => {
+          slot := match(param_declared_origin_slot(&rv, env, ctx), .Some(ds) => ds, .None => variable_slot_type(&rv));
+          // `n.*` is written back as the name `n` with its own mark, which
+          // is no step of the path: the walk starts at what `n` refers to.
+          referent := match(&slot, Rc(.Reference(to, _, _)) => Rc.clone(to), Rc(.ValueSlot(Rc(.Reference(to, _, _)))) => Rc.clone(to), _ => Rc.clone(slot));
+          return(place_part_type(&if(is_reference_deref_site(&ast_expr_token(&root)), referent, slot), &steps));
+        },
+        .None => return(Option(TypeValue).None)
+      );
+    },
+    .None => ()
+  );
+  parts := match(&e, Rc(.FnCall(_, _, Rc(fp_args), _, _)) => fp_args.clone(), Rc(.Atom(_, _)) => return(Option(TypeValue).None));
+  // A receiver that is no path from a binding (a call's result, an index).
+  recv_ty := match(
+    parts.get(usize(0)),
+    .Some(recv) => match(_field_place_type(recv, env, ctx), .Some(t) => t, .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(recv)), .Some(ri) => Rc.clone(ri.ty()), .None => return(Option(TypeValue).None))),
+    .None => return(Option(TypeValue).None)
+  );
+  match(
+    parts.get(usize(1)),
+    .Some(label) => if(ast_expr_is_atom(label), {
+      own_step := ArrayList(String).new();
+      own_step.push(ast_expr_token(label).*.value.*.clone());
+      place_part_type(&recv_ty, &own_step)
+    }, Option(TypeValue).None),
+    .None => Option(TypeValue).None
+  )
+});
+/// The type of the place `a_place` with the origins it was declared with: a
+/// parameter's own slot, a field's place type, else the type it was evaluated
+/// at. An evaluated place always has one.
+argument_origin_type :: (fn(a_place : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(ty.is_some() || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(a_place)).is_none())) -> (ty : Option(TypeValue)))({
   // A parameter passed bare (`s`) or re-lent through its deref (`&mut
   // s.*`, whose reference is `s`'s own): the declared slot.
   param_atom := match(a_place, Rc(.Atom(_, _)) => Option(AstExpr).Some(a_place.clone()), _ => _deref_atom_of(a_place));
@@ -11875,11 +12614,15 @@ _argument_origin_type :: (fn(a_place : &AstExpr, env : &Environment, ctx : &Eval
     ),
     .None => ()
   );
-  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(a_place)), .Some(ai) => Option(TypeValue).Some(Rc.clone(ai.ty())), .None => Option(TypeValue).None)
+  match(
+    _field_place_type(a_place, env, ctx),
+    .Some(ft) => Option(TypeValue).Some(ft),
+    .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(a_place)), .Some(ai) => Option(TypeValue).Some(Rc.clone(ai.ty())), .None => Option(TypeValue).None)
+  )
 });
 _argument_origin_pairs :: (fn(arg : &AstExpr, slot : &TypeValue, env : &Environment, ctx : &EvalContext, out_p : &mut ArrayList(TypeValue), out_a : &mut ArrayList(TypeValue)) -> unit)({
   a_place := ast_expr_strip_borrow_marker(arg);
-  a_ty := match(_argument_origin_type(&a_place, env, ctx), .Some(t) => t, .None => return(()));
+  a_ty := match(argument_origin_type(&a_place, env, ctx), .Some(t) => t, .None => return(()));
   match(
     slot,
     Rc(.Reference(sp, _, so)) => {
@@ -11980,7 +12723,7 @@ _type_occurs_at_static_position :: (fn(needle : &TypeValue, hay : &TypeValue, de
 _lent_argument_pointee :: (fn(op_args : &ArrayList(AstExpr), ai : usize, slot : &TypeValue, env : &Environment, ctx : &EvalContext) -> TypeValue)({
   lp_place := ast_expr_strip_borrow_marker(&_unlabeled_argument(match(op_args.get(ai).cloned(), .Some(a) => a, .None => make_err_expr())));
   match(
-    _argument_origin_type(&lp_place, env, ctx),
+    argument_origin_type(&lp_place, env, ctx),
     .Some(lp_ty) => cond(is_reference_self_place(ast_expr_id(&lp_place)) => lp_ty, true => t_slot_pointee(&lp_ty)),
     .None => t_slot_pointee(slot)
   )
@@ -12145,7 +12888,7 @@ _lend_through_spec_slots :: (fn(call : &AstExpr, ctx : &EvalContext) -> SharedLi
 });
 /// A recorded method call's parameter slots (empty for any other call).
 _method_slots :: (fn(call : &AstExpr) -> SharedList(TypeValue))(
-  match(lookup_method_callee_value(ast_expr_id(call)), .Some(Rc(.FuncVal(mfv, _))) => fn_param_slots(&get_func_type(&mfv.*.func_id)), _ => no_types())
+  match(method_call_fn_type(call), .Some(m_ft) => fn_param_slots(&m_ft), .None => no_types())
 );
 /// The function type whose slots `_lend_through_args` binds: the
 /// DEFINITION's for a named function (origins never specialize: a
@@ -12168,14 +12911,11 @@ _lend_through_fn_type :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalCon
     .None => ()
   );
   match(
-    lookup_method_callee_value(ast_expr_id(call)),
-    .Some(Rc(.FuncVal(mfv, _))) => {
-      m_ft := get_func_type(&mfv.*.func_id);
-      if(fn_param_slots(&m_ft).len() > usize(0), {
-        return(Option(TypeValue).Some(m_ft));
-      });
-    },
-    _ => ()
+    method_call_fn_type(call),
+    .Some(m_ft) => if(fn_param_slots(&m_ft).len() > usize(0), {
+      return(Option(TypeValue).Some(m_ft));
+    }),
+    .None => ()
   );
   // A qualified method (`_Slot(a).put`) or a local bound to one (`f := _Slot(a).put`): the specialized fn
   // type has lost the references' origins, the definition's slots keep them.
@@ -12202,11 +12942,14 @@ _lend_through_fn_type :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalCon
     },
     .None => ()
   );
-  match(
+  callee_ty := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ls_callee)),
     .Some(ci) => Option(TypeValue).Some(match(&ci.ty(), Rc(.Func({ result : _ })) => ci.ty(), _ => match(extract_fn_trait_from_type(&ci.ty()), .Some(cft) => cft, .None => ci.ty()))),
     .None => Option(TypeValue).None
-  )
+  );
+  // `recur`'s callee node carries no function type: the call's id records the
+  // enclosing function's.
+  if(match(&callee_ty, .Some(ct) => (fn_param_slots(ct).len() == usize(0)), .None => true), match(lookup_method_callee_type(ast_expr_id(call)), .Some(rt) => Option(TypeValue).Some(rt), .None => callee_ty), callee_ty)
 });
 /// The slots `_lend_through_args` binds (`_lend_through_fn_type`'s).
 _lend_through_slots :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(SharedList(TypeValue)))(
@@ -12266,13 +13009,51 @@ _wall_reference_arg_roots :: (
   });
   origin_of(arg, env, ctx)
 });
+/// The origin parameters the method `call` calls declares itself; `.None`
+/// when it calls no recorded method.
+_method_origin_labels :: (fn(call : &AstExpr, ensures(r.is_none() || !ast_expr_is_atom(call))) -> (r : Option(SharedList(String))))(
+  match(
+    call,
+    Rc(.Atom(_, _)) => Option(SharedList(String)).None,
+    Rc(.FnCall(_, _, _, _, _)) => match(
+      lookup_method_callee_value(ast_expr_id(call)),
+      .Some(Rc(.FuncVal(mfv, _))) => match(
+        &get_func_type(&mfv.*.func_id),
+        Rc(.Func({ meta : mo_m })) => Option(SharedList(String)).Some(match(&mo_m.*.*.origin_labels, .Some(ol) => Rc.clone(ol), .None => no_labels())),
+        _ => Option(SharedList(String)).None
+      ),
+      _ => Option(SharedList(String)).None
+    )
+  )
+);
+/// The by-value slot `slot` of a method whose own origin parameters are
+/// `method_origins` may be typed from the argument of the call that first
+/// specialized the method (`v : T`), and not from the receiver: the origins it
+/// spells are then that argument's, and say nothing about the receiver's
+/// (issues/fixed/2026-12-23-a-container-field-of-a-declared-holder-refuses-the-holders-own-origin.md).
+_slot_typed_from_argument :: (fn(slot : &TypeValue, method_origins : &Option(SharedList(String)), ensures(!r || method_origins.is_some())) -> (r : bool))({
+  own := match(method_origins, .Some(names) => Rc.clone(names), .None => return(false));
+  if(t_slot_is_borrow(slot), {
+    return(false);
+  });
+  names := ArrayList(String).new();
+  origin_param_names_of(slot, &mut names, u32(0));
+  (i : usize) = usize(0);
+  while(i < own.len(), i = (i + usize(1)), {
+    if(match(own.get_cloned(i), .Some(n) => names.contains(&n), .None => false), {
+      return(false);
+    });
+  });
+  true
+});
 /// `lend_through` step 3's solve: what the call's arguments other than
 /// the `wi`-th carry into the parameters that name what the `wi`-th
 /// argument's `&mut` pointees (`w_pointees`) name — their origin
 /// parameters `w_names`, their type variables `w_tvars`, or, for a
 /// specialized generic container's method (`by_type_argument`), a type
 /// occurring among their type arguments. The callee may store any of them
-/// through that `&mut`; `stored` receives those arguments.
+/// through that `&mut`; `stored` receives those arguments. A method's own
+/// origin names are `method_origins` (`_method_origin_labels`).
 _lend_through_solve :: (
   fn(
     op_args : &ArrayList(AstExpr),
@@ -12281,6 +13062,7 @@ _lend_through_solve :: (
     w_names : &ArrayList(String),
     w_tvars : &ArrayList(String),
     by_type_argument : bool,
+    method_origins : &Option(SharedList(String)),
     w_pointees : &ArrayList(TypeValue),
     stored : &mut ArrayList(AstExpr),
     env : &Environment,
@@ -12355,7 +13137,7 @@ _lend_through_solve :: (
               xn = (xn + usize(1));
             });
           });
-          if(!names_it && (by_type_argument && type_carries_origin(&x_slot)), {
+          if(!names_it && ((by_type_argument || _slot_typed_from_argument(&x_slot, method_origins)) && type_carries_origin(&x_slot)), {
             // A binder-typed by-value slot specialized to a reference is
             // `ValueSlot(&X)` (R3), while the pointee's type argument is the
             // bare `&X`: the value the slot takes is what occurs there.
@@ -12876,7 +13658,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
         arg := match(op_args.get(ai).cloned(), .Some(a) => _unlabeled_argument(&a), .None => make_err_expr());
         a_place := ast_expr_strip_borrow_marker(&arg);
         match(
-          _argument_origin_type(&a_place, env, ctx),
+          argument_origin_type(&a_place, env, ctx),
           .Some(ai_ty) => {
             p_os := ArrayList(TypeValue).new();
             a_os := ArrayList(TypeValue).new();
@@ -12998,7 +13780,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
           sc_pointees.push(_lent_argument_pointee(&op_args, sc_i, &sc_slot, env, ctx));
         }, if(!t_slot_is_borrow(&sc_slot), {
           sc_place := ast_expr_strip_borrow_marker(&_unlabeled_argument(match(op_args.get(sc_i).cloned(), .Some(a) => a, .None => make_err_expr())));
-          sc_ty := match(_argument_origin_type(&sc_place, env, ctx), .Some(t) => t, .None => Rc.clone(&sc_slot));
+          sc_ty := match(argument_origin_type(&sc_place, env, ctx), .Some(t) => t, .None => Rc.clone(&sc_slot));
           sc_seen := ArrayList(String).new();
           _nested_mut_pointees(&sc_ty, &mut sc_pointees, &mut sc_seen, u32(0));
         }));
@@ -13104,6 +13886,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
   // KILLs: the callee may store conditionally, or into one of several
   // fields, and then the holder still holds what it held.
   if(ctx.is_evaluating_function_body_or_async_block.is_some(), {
+    method_origins := _method_origin_labels(call);
     (wi : usize) = usize(0);
     while(wi < op_args.len(), {
       match(
@@ -13203,7 +13986,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
                   unsafe_cell_payload_types(&t_slot_pointee(&w_slot), &mut w_pointees, u32(0));
                 });
                 stored := ArrayList(AstExpr).new();
-                solved := _lend_through_solve(&op_args, &slots, wi, &w_names, &w_tvars, by_type_argument || w_holder_is_param, &w_pointees, &mut stored, env, ctx);
+                solved := _lend_through_solve(&op_args, &slots, wi, &w_names, &w_tvars, by_type_argument || w_holder_is_param, &method_origins, &w_pointees, &mut stored, env, ctx);
                 // A reference binding's value type is its pointee, which carries no
                 // origin: the binding itself is the holder, and its slot type spells
                 // (or infers) the origin the solved set widens (`dst : &mut &(T, p)`).
@@ -13287,7 +14070,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
               });
             });
             n_stored := ArrayList(AstExpr).new();
-            (n_solved : ArrayList(OriginRootPlace)) = if(n_unfixed || (n_names.len() > usize(0)), _lend_through_solve(&op_args, &slots, wi, &n_names, &n_tvars, n_by_type_argument, &n_pts, &mut n_stored, env, ctx), ArrayList(OriginRootPlace).new());
+            (n_solved : ArrayList(OriginRootPlace)) = if(n_unfixed || (n_names.len() > usize(0)), _lend_through_solve(&op_args, &slots, wi, &n_names, &n_tvars, n_by_type_argument, &method_origins, &n_pts, &mut n_stored, env, ctx), ArrayList(OriginRootPlace).new());
             // The argument's own other fields (GitHub #2215 Finding 2):
             // `stash(Feed(w)(world : &w, out : &mut seen))` may store
             // `world` through `out` when the slot types both over one origin.
@@ -13390,6 +14173,57 @@ _origin_names_text :: (fn(names : &SharedList(String)) -> String)({
   });
   out
 });
+/// `mp`, a call's module, is the user's: neither std's nor code the compiler
+/// wrote, whose calls are not judged against the callee's origins.
+_call_is_user_code :: (fn(mp : &String, ctx : &EvalContext, ensures(!r || !is_auto_generated_expansion(Option(String).Some(mp.clone())))) -> (r : bool))(
+  !(is_auto_generated_expansion(Option(String).Some(mp.clone())) || is_std_module_path(mp, ctx.std_path.clone()))
+);
+/// What every evaluated call `call` (`evaluated` its node after evaluation) is
+/// judged by: its arguments' lends against each other and, in the user's code,
+/// against the origins the callee's parameters spell (`lend_through`).
+/// `moved_before` is `_lent_roots_moved_before`'s answer from before the
+/// arguments ran.
+check_call_loans :: (
+  fn(
+    call : &AstExpr,
+    evaluated : &AstExpr,
+    moved_before : &ArrayList(String),
+    user_code : bool,
+    env : &Environment,
+    ctx : &EvalContext,
+    // A bare name lends nothing.
+    ensures(r.is_ok() || !ast_expr_is_atom(call))
+  ) -> (r : Result(unit, AnyError))
+)({
+  lends := _call_lends(call, ctx);
+  try(_check_call_lent_place_moves(call, &lends, moved_before, env, ctx));
+  try(_check_call_value_root_overlap(&lends, env, ctx));
+  try(_check_call_value_loans(call, &lends, env, ctx));
+  try(_check_call_cell_root_overlap(&lends, env, ctx));
+  try(_check_call_global_lends(call, &lends, evaluated, env, ctx));
+  if(user_code, {
+    elide_callee_origin_names(call, evaluated, ctx);
+    try(lend_through(call, env, ctx));
+    if(origin_totality_audit_on(), {
+      _audit_lend_through(call, env, ctx);
+    });
+  });
+  .Ok(())
+});
+/// `check_call_loans` for a `recur(...)` in a body that is only being
+/// validated, which evaluates its arguments without `evaluate_function_call`
+/// (issues/fixed/2026-12-23-a-recur-call-is-not-checked-for-its-loans.md).
+check_recur_call_loans :: (
+  fn(
+    call : &AstExpr,
+    moved_before : &ArrayList(String),
+    env : &Environment,
+    ctx : &EvalContext,
+    ensures(r.is_ok() || !ast_expr_is_atom(call))
+  ) -> (r : Result(unit, AnyError))
+)(
+  check_call_loans(call, call, moved_before, _call_is_user_code(&ast_expr_token(call).*.module_path.*, ctx), env, ctx)
+);
 evaluate_function_call :: (
   fn(
     expr : &AstExpr,
@@ -13402,7 +14236,7 @@ evaluate_function_call :: (
   call_tok := ast_expr_token(expr);
   call_mp := call_tok.*.module_path.*.clone();
   moved_before := _lent_roots_moved_before(expr, env, ctx);
-  if(is_auto_generated_expansion(Option(String).Some(call_mp.clone())) || is_std_module_path(&call_mp, ctx.std_path.clone()), {
+  if(!_call_is_user_code(&call_mp, ctx), {
     std_r := try(_evaluate_function_call_unanchored(expr, env, given_type, given_value, ctx));
     note_opaque_call_result(expr, &std_r, ctx);
     // The wall stands at the user's code: a std body specialized for a type
@@ -13414,12 +14248,7 @@ evaluate_function_call :: (
     _stamp_projection_call(&std_r, ctx);
     _attach_fnonce_callee_release(expr, &std_r, ctx);
     try(_note_future_producing_call(expr, &std_r, env, ctx));
-    std_lends := _call_lends(expr, ctx);
-    try(_check_call_lent_place_moves(expr, &std_lends, &moved_before, env, ctx));
-    try(_check_call_value_root_overlap(&std_lends, env, ctx));
-    try(_check_call_value_loans(expr, &std_lends, env, ctx));
-    try(_check_call_cell_root_overlap(&std_lends, env, ctx));
-    try(_check_call_global_lends(expr, &std_lends, &std_r, env, ctx));
+    try(check_call_loans(expr, &std_r, &moved_before, false, env, ctx));
     return(.Ok(std_r));
   });
   out := ArrayList(AstExpr).new();
@@ -13435,17 +14264,7 @@ evaluate_function_call :: (
       _stamp_projection_call(&r, ctx);
       _attach_fnonce_callee_release(expr, &r, ctx);
       try(_note_future_producing_call(expr, &r, env, ctx));
-      lends := _call_lends(expr, ctx);
-      try(_check_call_lent_place_moves(expr, &lends, &moved_before, env, ctx));
-      try(_check_call_value_root_overlap(&lends, env, ctx));
-      try(_check_call_value_loans(expr, &lends, env, ctx));
-      try(_check_call_cell_root_overlap(&lends, env, ctx));
-      try(_check_call_global_lends(expr, &lends, &r, env, ctx));
-      elide_callee_origin_names(expr, &r, ctx);
-      try(lend_through(expr, env, ctx));
-      if(origin_totality_audit_on(), {
-        _audit_lend_through(expr, env, ctx);
-      });
+      try(check_call_loans(expr, &r, &moved_before, true, env, ctx));
       if(local_borrows_active(), {
         try(_local_borrow_note_call_site(&r, &call_tok, ctx));
       });
@@ -13818,6 +14637,25 @@ _evaluate_function_call_unanchored :: (
           out_neg.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(neg_text))));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_neg);
           return(.Ok(Rc.clone(expr.*)));
+        });
+        // A negative float literal takes its context's float type and is
+        // rounded once from its digits, like a positive one (values/float.yo).
+        if(atok.*.kind == TokenKind.Float, {
+          negf_ty := match(
+            &ctx.expected_type,
+            .Some(negf_et) => if(is_float_type(&negf_et.ty), Rc.clone(negf_et.ty), t_comptime_float()),
+            .None => t_comptime_float()
+          );
+          match(
+            float_digits_at_type(&`-${atok.*.value.*}`, &negf_ty),
+            .Some(negf_text) => {
+              out_negf := new_expr_info(env, &negf_ty);
+              out_negf.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.FloatLit(negf_text))));
+              expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_negf);
+              return(.Ok(Rc.clone(expr.*)));
+            },
+            .None => ()
+          );
         });
       },
       _ => ()
@@ -14325,11 +15163,23 @@ _evaluate_function_call_unanchored :: (
       //       specialized (monomorphized) FuncVal; fall back to the resolved one.
       if(op_result_is_runtime, {
         attach_temp_variable_to_expr(expr, true, ctx);
-        op_callee_fv := match(call_result_op.specialized_function_value.clone(), .Some(sfv) => Option(EvalValue).Some(Rc.clone(sfv)), .None => first_m.value.clone());
+        // An operand of an opaque type (`a == b` with `a : Impl(Eq(T))`), as at
+        // a method call: the chosen entry is the trait's declaration.
+        op_opaque_m := if(
+          call_result_op.specialized_function_value.is_none() && first_m.value.is_none(),
+          _opaque_receiver_member(&receiver_ty, &op_name, &first_m.ty, &op_methods, env),
+          Option(_OpaqueMember).None
+        );
+        op_callee_m := match(&op_opaque_m, .Some(om) => om.entry.clone(), .None => first_m.clone());
+        op_callee_fv := match(
+          call_result_op.specialized_function_value.clone(),
+          .Some(sfv) => Option(EvalValue).Some(sfv),
+          .None => match(op_opaque_m, .Some(om) => _opaque_member_callee(&om, expr, &func_expr, &args, &receiver_ty, env, ctx), .None => first_m.value.clone())
+        );
         match(
           op_callee_fv.clone(),
           .Some(_) => {
-            op_callee_info := new_expr_info(&call_result_op.callee_env, &first_m.ty);
+            op_callee_info := new_expr_info(&call_result_op.callee_env, &op_callee_m.ty);
             op_callee_info.set_value(op_callee_fv);
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&func_expr), &op_callee_info);
           },
@@ -14600,18 +15450,13 @@ _evaluate_function_call_unanchored :: (
     .Some(ci) => expr_info_adopt_env(&ci.*),
     .None => Rc.clone(env)
   );
-  // plans/archive/EXTERN_UNSAFE_WRAP.md Phase A — extern "c" call-site gate.
-  //
-  // A call to a function declared `extern "c"` (via `extern(...)` or
-  // `c_include(...)`) must be wrapped in `unsafe(...)` at the call site,
-  // even in files declaring `pragma(Pragma.AllowUnsafe);`. The pragma
-  // authorizes DECLARING the FFI symbol; this gate is the per-call audit
-  // marker so a UB-capable line can be pinpointed.
-  //
-  // Exemptions: the call is lexically inside an `unsafe(...)` wrapper
-  // (`ctx.unsafe_context`, set by `evaluate_unsafe`), or the call lives in
-  // an auto-generated expansion (a derive rule's output, a builtin's
-  // lowering), which inherits privilege from its user-facing trigger site.
+  // The call-site gates of VERDICTS-112: a call to a function declared
+  // `extern "c"` (via `extern(...)` or `c_include(...)`), a runtime extern
+  // named outside std (rule D6) and a call that passes a raw pointer (rule P)
+  // are raw operations, written inside `unsafe(...)` (`unsafe_gate`, a
+  // lexical region of the call's own module). Declaring an FFI symbol is
+  // legal anywhere. A call in an auto-generated expansion (a derive rule's
+  // output, a builtin's lowering) is the compiler's.
   //
   // The callee's TYPE carries the FFI marker (extern symbols bind as an
   // `UnknownVal` of the extern `Func` type, not a `FuncVal`), so the gate
@@ -14625,10 +15470,9 @@ _evaluate_function_call_unanchored :: (
   gate_in_autogen := is_auto_generated_expansion(Option(String).Some(tok.*.module_path.*.clone()));
   // Rule D6 (`plans/reference/PARALLELISM_RULES.md`): a runtime extern (an
   // `extern` other than "c" — the `__yo_*` entry points `std/sys/externs.yo`
-  // exports) called BY NAME from a file without the pragma. Declaring one
-  // needs the pragma, but a pragma'd module that exports it handed it to every
-  // importer (`__yo_async_blocking_begin()` unbalanced the event loop's
-  // cross-thread bracket from safe code). A field of a std VALUE
+  // exports) called BY NAME outside std. A module that exports one hands it
+  // to every importer (`__yo_async_blocking_begin()` unbalanced the event
+  // loop's cross-thread bracket from user code). A field of a std VALUE
   // (`io.await`, `io.async`) is the sanctioned surface and stays legal; a
   // field of a MODULE (`X := import("std/sys/externs.yo"); X.__yo_...()`)
   // is a by-name call (`_d6_callee_is_by_name`). An extern "c" callee is
@@ -14638,39 +15482,56 @@ _evaluate_function_call_unanchored :: (
     Rc(.Func({ meta : __fm_d6 })) => match(&__fm_d6.*.*.is_extern, .Some(lang) => (lang.* != "c"), .None => false),
     _ => false
   );
-  if(gate_is_extern_runtime && !_d6_is_builtin_static_member(&callee_ty_for_gate, &func_expr, ctx) && _d6_callee_is_by_name(&func_expr, ctx) && !gate_in_autogen && !is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
+  // A runtime extern named outside std is a raw operation (VERDICTS-112): the
+  // `__yo_` entry points are std's own vocabulary, judged there by their
+  // signatures (rule P below).
+  if(gate_is_extern_runtime && !_d6_is_builtin_static_member(&callee_ty_for_gate, &func_expr, ctx) && _d6_callee_is_by_name(&func_expr, ctx) && !gate_in_autogen && !is_std_module_path(&tok.*.module_path.*, &ctx.std_path) && !unsafe_gate(&tok, expr, &String.from("calling a runtime extern"), false), {
     return(
       .Err(
         dyn(
           Box.new(
-            format_error_message(
+            raw_operation_error(
               &tok,
-              `Calling the runtime extern '${match(&callee_ty_for_gate, Rc(.Func({ meta : __fm_d6n })) => match(&__fm_d6n.*.*.extern_name, .Some(n) => n.clone(), .None => ast_expr_to_string(&func_expr)), _ => ast_expr_to_string(&func_expr))}' is not available in safe code. Runtime entry points are the implementation of std's wrappers (std/thread, std/fs, ...) and do not keep the invariants those wrappers keep — call the std API instead. A file that genuinely needs the raw entry point declares 'pragma(Pragma.AllowUnsafe);' at the top.`
+              &`Calling the runtime extern '${match(&callee_ty_for_gate, Rc(.Func({ meta : __fm_d6n })) => match(&__fm_d6n.*.*.extern_name, .Some(n) => n.clone(), .None => ast_expr_to_string(&func_expr)), _ => ast_expr_to_string(&func_expr))}'`,
+              &String.from("Runtime entry points are the implementation of std's wrappers (std/thread, std/fs, ...) and do not keep the invariants those wrappers keep; call the std API instead.")
             )
           )
         )
       )
     );
   });
-  if(gate_is_extern_c && !ctx.unsafe_context && !gate_in_autogen, {
+  if(gate_is_extern_c && !gate_in_autogen && !unsafe_gate(&tok, expr, &String.from("calling a C function"), false), {
     callee_name := match(
-      callee_ty_for_gate,
-      Rc(.Func({ meta : __fm4 })) => match(&__fm4.*.extern_name, .Some(n) => n.clone(), .None => ast_expr_to_string(&func_expr)),
+      &callee_ty_for_gate,
+      Rc(.Func({ meta : __fm4 })) => match(&__fm4.*.*.extern_name, .Some(n) => n.clone(), .None => ast_expr_to_string(&func_expr)),
       _ => ast_expr_to_string(&func_expr)
     );
     return(
       .Err(
         dyn(
           Box.new(
-            format_error_message(
+            raw_operation_error(
               &tok,
-              `Call to extern "c" function '${callee_name}' must be wrapped in 'unsafe(...)' to mark the call site as audit-capable.
-
-C functions are outside Yo's type-checking reach — wrong argument types, contract violations, or aliasing assumptions produce undefined behavior. Wrapping each call site lets 'yo unsafe-report' flag exactly where the UB-capable operations live, instead of just noting that the whole file is privileged.
-
-Fix: wrap the call:
-
-  unsafe(${ast_expr_to_string(expr)})`
+              &`The call to extern "c" function '${callee_name}'`,
+              &String.from("C functions are outside Yo's type-checking reach: wrong argument types, contract violations or aliasing assumptions produce undefined behavior.")
+            )
+          )
+        )
+      )
+    );
+  });
+  // Rule P (VERDICTS-112): a call whose callee's declared signature takes a
+  // type that exposes `*(T)` hands the callee a pointer it may read through,
+  // so the caller, which knows where the pointer came from, marks the call.
+  if(!gate_is_extern_c && !gate_in_autogen && _rule_p_takes_raw_pointer(&callee_ty_for_gate, &callee_value) && !unsafe_gate(&tok, expr, &String.from("passing a raw pointer to a function that may read through it"), false), {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            raw_operation_error(
+              &tok,
+              &`The call \`${ast_expr_to_string(expr)}\``,
+              &`Its callee's signature (${type_to_string(&callee_ty_for_gate)}) takes a raw pointer, which the callee may read or write through; the caller is the code that knows whether the pointer is still valid.`
             )
           )
         )
@@ -14949,6 +15810,8 @@ Fix: wrap the call:
             // concrete field value (`*(String)`) against the UNSUBSTITUTED `*(T)`
             // and degenerates the whole construction to `Type(1)`. See
             // issues/fixed/yo-self-p1-transpile-tail.md (2026-06-26 "TRUE ROOT").
+            // Their marks are read as this instance's origins.
+            own_field_types := instance_field_types(&func_type);
             fields_subst := ArrayList(TypeField).new();
             (fsi : usize) = usize(0);
             while(fsi < fields.len(), {
@@ -14964,7 +15827,7 @@ Fix: wrap the call:
                   (found_sl : bool) = false;
                   while((sl_i < struct_field_labels.len()) && !found_sl, {
                     if(match(struct_field_labels.get_cloned(sl_i), .Some(l) => (l == fld_m.label), .None => false), {
-                      subst_ty = match(struct_field_types.get(sl_i), .Some(t) => t, .None => subst_ty);
+                      subst_ty = match(own_field_types.get(sl_i), .Some(t) => t, .None => subst_ty);
                       found_sl = true;
                     });
                     sl_i = (sl_i + usize(1));
@@ -15123,7 +15986,7 @@ Fix: wrap the call:
                 )
               );
             });
-            fields_for_var := match(variant_fields_e.get(variant_idx), .Some(f) => f, .None => no_types());
+            fields_for_var := instance_payload_types(&func_type, variant_idx);
             labels_for_var := match(variant_field_labels.get(variant_idx), .Some(l) => l, .None => no_labels());
             tf_e := ArrayList(TypeField).new();
             (tfi_e : usize) = usize(0);
@@ -16332,6 +17195,9 @@ Fix: wrap the call:
                 )
               }
             );
+            if(!match(fv_param_ct.get(ai).copied(), .Some(c) => c, .None => false) && !match(fv_param_is_owning.get(ai), .Some(o) => o, .None => true) && !match(fv_param_is_ref.get(ai), .Some(r) => r, .None => false), {
+              note_comptime_string_lend(&_unlabeled_argument(&arg_expr_eff), &arg_info, &slot_pointee_at(&fv_param_types, ai), ctx);
+            });
             if(in_def_time_trial() && debug_knob(`YO_DEBUG_CTFE2`).is_some(), {
               ae_val_str := match(
                 arg_info.value(),
@@ -17964,7 +18830,6 @@ Fix: wrap the call:
         .None => Option(ReceiverMethodResult).None
       );
       try(_reject_private_method_call(&method_info_opt, &m_callee, ctx));
-      try(_reject_class1_panic_method_call(&method_info_opt, &m_callee, ctx));
       try(_reject_dyn_uncallable_method_call(&method_info_opt, &m_callee, ctx));
       try(_lend_reference_receiver_at_double_slot(&method_info_opt, &m_callee, &callee_env, ctx));
       try(_reject_explicit_ref_receiver_slot(&method_info_opt, &m_callee, ctx));
@@ -17983,6 +18848,32 @@ Fix: wrap the call:
           // it into the `.`/2 callee node's
           // ExprInfo instead is destructive (regressed std 151→15).
           record_method_callee_type(ast_expr_id(expr), &method_info.method_ty);
+          // Rule P (VERDICTS-112) for a method call: the receiver is the
+          // method's first parameter, so `p.add(n)` on a `*T` passes a raw
+          // pointer as any call that names it does (`_rule_p_takes_raw_pointer`).
+          // A trait's member is reached through the trait and never marked
+          // (rule T); while its impl is being evaluated the entry is the
+          // trait's signature, with no value to read a body from.
+          m_tok := ast_expr_token(expr);
+          m_is_trait_member := match(method_info.all_hits.get(usize(0)).cloned(), .Some(mh) => (mh.source_trait_id.len() > usize(0)), .None => false);
+          if(!m_is_trait_member &&
+            !is_auto_generated_expansion(Option(String).Some(m_tok.*.module_path.*.clone())) &&
+              _rule_p_takes_raw_pointer(&method_info.method_ty, &method_info.method_val_opt) &&
+                !unsafe_gate(&m_tok, expr, &String.from("passing a raw pointer to a function that may read through it"), false), {
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    raw_operation_error(
+                      &m_tok,
+                      &`The call \`${ast_expr_to_string(expr)}\``,
+                      &`Its callee's signature (${type_to_string(&method_info.method_ty)}) takes a raw pointer, which the callee may read or write through; the caller is the code that knows whether the pointer is still valid.`
+                    )
+                  )
+                )
+              )
+            );
+          });
           // Per-call identity for the METHOD's own forall binders — the same
           // surgery the FuncVal arm does above, for the same reason. The
           // method arm already pins its result per call through the
@@ -18173,49 +19064,19 @@ Fix: wrap the call:
                 // impl.test.yo 9a). Resolve the CONCRETE impl's method
                 // value through the receiver's SomeT resolution
                 // (its own resolution / the registry) and record THAT.
-                rm_recv_ty0 := match(
+                rm_recv_ty := match(
                   expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&method_info.receiver_expr)),
                   .Some(rm_ri) => Rc.clone(rm_ri.ty()),
                   .None => t_unit()
                 );
-                // An explicitly-&'d receiver (`&(r).return_i32()`) carries
-                // `*(Impl(...))` — unwrap the pointer before the SomeT deref.
-                rm_recv_ty := match(
-                  &rm_recv_ty0,
-                  Rc(.Pointer(rm_ptr_inner)) => Rc.clone(rm_ptr_inner),
-                  _ => Rc.clone(rm_recv_ty0)
+                rm_name := match(
+                  Rc.clone(func_expr),
+                  Rc(.FnCall(_, _, Rc(rm_dargs), _, _)) => match(rm_dargs.get(usize(1)).cloned(), .Some(rm_ne) => ast_expr_token(&rm_ne).*.value.*.clone(), .None => String.from("")),
+                  Rc(.Atom(_, _)) => String.from("")
                 );
-                rm_res := some_resolution(&rm_recv_ty);
                 match(
-                  rm_res,
-                  .Some(rm_conc) => {
-                    rm_rid := type_id_or_empty(&rm_conc);
-                    rm_name := match(
-                      Rc.clone(func_expr),
-                      Rc(.FnCall(_, _, Rc(rm_dargs), _, _)) => match(rm_dargs.get(usize(1)).cloned(), .Some(rm_ne) => ast_expr_token(&rm_ne).*.value.*.clone(), .None => String.from("")),
-                      Rc(.Atom(_, _)) => String.from("")
-                    );
-                    if((rm_rid != "") && (rm_name != ""), {
-                      rm_entries := get_type_trait_methods_by_name(&rm_rid, &rm_name);
-                      (rm_ei : usize) = usize(0);
-                      (rm_done : bool) = false;
-                      while((rm_ei < rm_entries.len()) && !rm_done, {
-                        match(
-                          rm_entries.get(rm_ei).cloned(),
-                          .Some(rm_e) => match(
-                            rm_e.value.clone(),
-                            .Some(rm_ev) => {
-                              record_method_callee_value(ast_expr_id(expr), &rm_ev);
-                              rm_done = true;
-                            },
-                            .None => ()
-                          ),
-                          .None => ()
-                        );
-                        rm_ei = (rm_ei + usize(1));
-                      });
-                    });
-                  },
+                  _opaque_receiver_member(&rm_recv_ty, &rm_name, &method_info.method_ty, &method_info.all_hits, &callee_env),
+                  .Some(rm_m) => match(_opaque_member_callee(&rm_m, expr, &m_callee, &all_args, &rm_recv_ty, &callee_env, ctx), .Some(rm_ev) => record_method_callee_value(ast_expr_id(expr), &rm_ev), .None => ()),
                   .None => ()
                 );
               }
@@ -18695,4 +19556,5 @@ Fix: wrap the call:
     }
   )
 });
-export(evaluate_function_call, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
+export(argument_origin_type, _field_own_type, _lent_roots_moved_before, check_recur_call_loans, evaluate_function_call, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
+export(TypeParameterReceiver, TypeParameterSelf, type_parameter_self_of);

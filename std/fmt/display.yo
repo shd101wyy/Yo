@@ -221,14 +221,14 @@ export(Debug);
 _SNPRINTF_BUFFER_SIZE :: usize(32);
 _snprintf_into :: (fn(comptime(fmt) : comptime_str, comptime(T) : Type, v : &T, f : &mut Formatter) -> unit)({
   buffer := Array(u8, _SNPRINTF_BUFFER_SIZE).fill(0);
-  buffer_ptr := addr_of(buffer(0));
+  buffer_ptr := unsafe(addr_of(buffer(0)));
   n := unsafe(snprintf((*char)(buffer_ptr), _SNPRINTF_BUFFER_SIZE, fmt, v.*));
   len := cond(
     (n < int(0)) => usize(0),
     (usize(n) >= _SNPRINTF_BUFFER_SIZE) => (_SNPRINTF_BUFFER_SIZE - usize(1)),
     true => usize(n)
   );
-  f.write_str(str.from_raw_parts(buffer_ptr, len));
+  f.write_str(unsafe(str.from_raw_parts(buffer_ptr, len)));
 });
 // === Numbers under a spec ===
 // A number reads the spec it is written under (`${n:#06x}`, `${x:+.2}`) and
@@ -544,7 +544,7 @@ impl(
   Display(
     fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
       buffer := Array(u8, _FLOAT_BUFFER_SIZE).fill(0);
-      buffer_ptr := addr_of(buffer(0));
+      buffer_ptr := unsafe(addr_of(buffer(0)));
       // Use %Lg for general format (removes trailing zeros)
       n := unsafe(snprintf((*char)(buffer_ptr), _FLOAT_BUFFER_SIZE, "%Lg", self.*));
       len := cond(
@@ -552,7 +552,7 @@ impl(
         (usize(n) >= _FLOAT_BUFFER_SIZE) => (_FLOAT_BUFFER_SIZE - usize(1)),
         true => usize(n)
       );
-      f.write_str(str.from_raw_parts(buffer_ptr, len));
+      f.write_str(unsafe(str.from_raw_parts(buffer_ptr, len)));
     })
   )
 );
@@ -742,7 +742,8 @@ impl(
 /// `Result(T, E)` prints as `Ok(<value>)` / `Err(<error>)`.
 impl(
   generic(T : Type, E : Type),
-  where(T <: Display, E <: Display),
+  where(T <: Display),
+  where(E <: Display),
   Result(T, E),
   Display(
     fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
@@ -1013,7 +1014,8 @@ impl(
 /// `Result(T, E)` is `Ok(<value>)` or `Err(<error>)`.
 impl(
   generic(T : Type, E : Type),
-  where(T <: Debug, E <: Debug),
+  where(T <: Debug),
+  where(E <: Debug),
   Result(T, E),
   Debug(
     debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
@@ -1107,7 +1109,7 @@ impl(
         );
         // SAFETY: `i < n`, so the element is inside the slice, which the
         // `&Self` receiver keeps alive.
-        T.debug_fmt(&unsafe(__yo_ptr_add(&p, i)).*, f);
+        unsafe(T.debug_fmt(&unsafe(__yo_ptr_add(&p, i)).*, f));
         i = (i + usize(1));
       });
       f.write_str("]");
@@ -1147,7 +1149,8 @@ impl(
 /// A 2-tuple is `(a, b)`.
 impl(
   generic(A : Type, B : Type),
-  where(A <: Debug, B <: Debug),
+  where(A <: Debug),
+  where(B <: Debug),
   Tuple(A, B),
   Debug(
     debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
@@ -1164,7 +1167,9 @@ impl(
 /// A 3-tuple is `(a, b)`.
 impl(
   generic(A : Type, B : Type, C : Type),
-  where(A <: Debug, B <: Debug, C <: Debug),
+  where(A <: Debug),
+  where(B <: Debug),
+  where(C <: Debug),
   Tuple(A, B, C),
   Debug(
     debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
@@ -1183,7 +1188,10 @@ impl(
 /// A 4-tuple is `(a, b)`.
 impl(
   generic(A : Type, B : Type, C : Type, D : Type),
-  where(A <: Debug, B <: Debug, C <: Debug, D <: Debug),
+  where(A <: Debug),
+  where(B <: Debug),
+  where(C <: Debug),
+  where(D <: Debug),
   Tuple(A, B, C, D),
   Debug(
     debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({

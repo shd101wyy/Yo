@@ -66,7 +66,7 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 
 ### Bounds
 
-`<:` is the bound operator: `T <: Trait` reads "`T` implements `Trait`". Several bounds on one type are a tuple, `T <: (Clone, Hash)`, and a function trait is grouped, `F <: (Fn(x : i32) -> i32)`. The form is the same in every `where(...)`: a function's, a type constructor's, a trait's, an impl's and a derive's. In a trait, `where(Self <: Shape)` declares a supertrait and `where(Self.Item <: Clone)` bounds an associated type; an impl's `where(...)` bounds the impl's own `generic(...)` binders.
+`<:` is the bound operator: `T <: Trait` reads "`T` implements `Trait`". Several bounds on one type are a tuple, `T <: (Clone, Hash)`, and a function trait is grouped, `F <: (Fn(x : i32) -> i32)`. A `where(...)` holds one bound, and a second bound is a second clause: `where(T <: Clone), where(U <: Hash)`. The form is the same in every `where(...)`: a function's, a type constructor's, a trait's, an impl's and a derive's. In a trait, `where(Self <: Shape)` declares a supertrait and `where(Self.Item <: Clone)` bounds an associated type; an impl's `where(...)` bounds the impl's own `generic(...)` binders.
 
 A name's `:` gives it a type or a kind, never a trait. A binder's kind is `Type`, `?Sized`, `Type.Struct`, `Origin`, `Trait` or a type constructor's kind, and its bounds go in `where(...)`: Rust's `T: Clone + Hash` is `generic(T : Type), where(T <: (Clone, Hash))`. A value's type names one type, so a trait reaches it through `Impl(...)` or `Dyn(...)`:
 
@@ -80,7 +80,7 @@ A name's `:` gives it a type or a kind, never a trait. A binder's kind is `Type`
 
 Yo has no subtyping. A bound never lets a `T` stand where a `Dyn(Trait)` is expected: `dyn(&x)` writes the conversion. `<:` never relates two types or two traits.
 
-The wrong spellings are errors where they are written. A bound in a kind slot is E0624: `where(T : Trait)`, `generic(T : Trait)`, `generic(T : (A, B))`, `generic(T <: Trait)`, `trait(Item : Trait, ...)`, and a right side that is not a trait (`T <: Circle`, with `Circle` a struct). `yo fix` rewrites `where(T : Trait)` to `<:`, and moves a bound out of a binder's kind slot in two passes: the bound into the signature's `where(...)`, then the kind `Type`. A trait as a value's type is E0625: `a : Trait`, `a : &Trait`, `-> Trait`, `(x : Trait) = v`, `struct(v : Trait)`. A trait constructor names its argument, `where(T <: Eq(T))`; `where(T <: Eq)` is E0603. A member read off the bare trait is E0628, called or not: `View.view(c)`, `f := View.view`, `Default.default()`. The trait lists requirements and names no implementation; write `(C <: View).view(c)` (`(T <: View).view(t)` in a generic body, `(&C <: View).view(t)` for `t : &C`) or call the method on the value, `c.view()`. The help writes the qualified call from the first argument's type and `yo fix` applies it. `Self.X`, `T.X` and `(T <: Tr).X` are reads off a type and stay valid; `Drop.drop(x)` is E0915.
+The wrong spellings are errors where they are written. A bound in a kind slot is E0624: `where(T : Trait)`, `generic(T : Trait)`, `generic(T : (A, B))`, `generic(T <: Trait)`, `trait(Item : Trait, ...)`, and a right side that is not a trait (`T <: Circle`, with `Circle` a struct). `yo fix` rewrites `where(T : Trait)` to `<:`, and moves a bound out of a binder's kind slot in two passes: the bound into a `where(...)` of the signature, then the kind `Type`. A trait as a value's type is E0625: `a : Trait`, `a : &Trait`, `-> Trait`, `(x : Trait) = v`, `struct(v : Trait)`. A trait constructor names its argument, `where(T <: Eq(T))`; `where(T <: Eq)` is E0603. A member read off the bare trait is E0628, called or not: `View.view(c)`, `f := View.view`, `Default.default()`. The trait lists requirements and names no implementation; write `(C <: View).view(c)` (`(T <: View).view(t)` in a generic body, `(&C <: View).view(t)` for `t : &C`) or call the method on the value, `c.view()`. The help writes the qualified call from the first argument's type and `yo fix` applies it. `Self.X`, `T.X` and `(T <: Tr).X` are reads off a type and stay valid; `Drop.drop(x)` is E0915.
 
 ### Static trait methods
 
@@ -490,7 +490,7 @@ The rules a projection follows:
 
 - **The place is reached from a borrow parameter.** The place is rooted at one of the projection's own `&`/`&mut` parameters, through field steps and element accesses. A local, a temporary, a by-value parameter or a module-level binding is rejected, because its storage ends with the call. A `-> &mut T` projection's place is rooted at a `&mut` parameter.
 - **The sigil matches the result.** A `-> &T` projection writes `&place`, and a `-> &mut T` one writes `&mut place`. A reference binding is also a result: `x` for a parameter `x : &T` is the reference itself (the result is a reference slot, so the bare read is the reference, exactly as `&x.*` is), with the same root and origin checks. A call of another projection is a result too: `r.get()` or `bump(h)` is the reference that call returns, lent on exactly as `&r.get()` is, so its arguments must be rooted at this projection's borrow parameters. A `&mut` binding may be returned as `&T`; a `&` binding cannot be returned as `&mut T`.
-- **Raw-pointer places.** In a `pragma(Pragma.AllowUnsafe)` file the place may be a raw-pointer dereference (`&(p &+ i).*`), and the result may be the raw pointer `*T` itself. This is the form std's buffers use.
+- **Raw-pointer places.** Inside `unsafe(...)` the place may be a raw-pointer dereference (`unsafe(&p.add(i).*)`), and the result may be the raw pointer `*T` itself. This is the form std's buffers use.
 - **ABI.** A projection's `&T` parameters are passed by pointer (a `&T` parameter is passed by value elsewhere), so the place it returns is the caller's.
 - **Calling a projection directly.** A projection is also an ordinary function or method, called by name: `t.index(i)`, `Trio.index(&t, i)`, `first(&t)`. A function value of a projection type is called the same way: a `fn(s : &T) -> &U` parameter or field, or an `Impl(Fn(s : &T) -> &U)` or `Dyn(Fn(s : &T) -> &U)` holding a named projection or a closure whose body yields `&place`. The call's result is the place itself, never a copy:
   - as an operand it is read through (`t.index(i) + 1`);
@@ -547,7 +547,7 @@ assert(arr(usize(1)) == i32(20), "should be 20");
 
 #### Generic Implementation
 
-For generic types like `ArrayList(T)`, use `generic` in the impl. std's buffers yield a raw pointer into the buffer (a `pragma(Pragma.AllowUnsafe)` file), and the `IndexMut` impl repeats the body with `self : &mut Self` and `-> &mut Self.Output`:
+For generic types like `ArrayList(T)`, use `generic` in the impl. std's buffers yield a raw pointer into the buffer, and the `IndexMut` impl repeats the body with `self : &mut Self` and `-> &mut Self.Output`:
 
 ```yo
 impl(
@@ -866,13 +866,12 @@ assert(b.*.norm1() == 9);
   binding, reaches the payload as `x.*.*.value`: the first star is the
   reference's, the second the handle's. The idiomatic forms are the `Box(n)`
   pattern (`.Some(Box(n)) => n.total()`) and `x.as_ref().value`.
-- **Raw pointers.** `q.*.x` reads a field of the pointee of `q : *P` in
-  unsafe code; `q.add(1)` is the pointer's own method.
+- **Raw pointers.** `q.*.x` reads a field of the pointee of `q : *P`,
+  inside `unsafe(...)`; `q.add(1)` is the pointer's own method.
 - **Places.** On a `Box`, a payload member is a place: `b.*.x = v` and a
   `&mut self` call such as `b.*.items.push(v)` write the payload. Through an
   `Rc` the same spellings are E0919 (below): an `Rc` has no `DerefMut`, so
-  its payload is read-only through the handle. In a file without
-  `pragma(Pragma.AllowUnsafe)`, a write through an `Arc` is likewise
+  its payload is read-only through the handle. Outside `unsafe(...)`, a write through an `Arc` is likewise
   rejected (`a.*.n = v`, `a.*.bump()` with `self : &mut Self`): mutate an
   `Arc`'s payload through a `Mutex` or an atomic.
 - **Outside the prelude, `Deref` needs an unsized `Target`.** A `Deref` or

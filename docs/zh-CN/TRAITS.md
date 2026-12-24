@@ -64,7 +64,7 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 
 ### 约束
 
-`<:` 是约束运算符：`T <: Trait` 读作“`T` 实现了 `Trait`”。同一类型上的多个约束写成元组 `T <: (Clone, Hash)`，函数 trait 需要加括号分组，写作 `F <: (Fn(x : i32) -> i32)`。所有 `where(...)` 都使用同一写法：函数、类型构造器、trait、impl 和 derive 的 `where`。在 trait 中，`where(Self <: Shape)` 声明超 trait，`where(Self.Item <: Clone)` 约束关联类型；impl 的 `where(...)` 只约束该 impl 自己的 `generic(...)` 绑定者。
+`<:` 是约束运算符：`T <: Trait` 读作“`T` 实现了 `Trait`”。同一类型上的多个约束写成元组 `T <: (Clone, Hash)`，函数 trait 需要加括号分组，写作 `F <: (Fn(x : i32) -> i32)`。一个 `where(...)` 只写一个约束，第二个约束写成第二个子句：`where(T <: Clone), where(U <: Hash)`。所有 `where(...)` 都使用同一写法：函数、类型构造器、trait、impl 和 derive 的 `where`。在 trait 中，`where(Self <: Shape)` 声明超 trait，`where(Self.Item <: Clone)` 约束关联类型；impl 的 `where(...)` 只约束该 impl 自己的 `generic(...)` 绑定者。
 
 名字的 `:` 给它指定类型或种类，从不指定 trait。绑定者的种类是 `Type`、`?Sized`、`Type.Struct`、`Origin`、`Trait` 或类型构造器的种类，它的约束写在 `where(...)` 中：Rust 的 `T: Clone + Hash` 写作 `generic(T : Type), where(T <: (Clone, Hash))`。值的类型只指定一种类型，因此 trait 要通过 `Impl(...)` 或 `Dyn(...)` 出现在那里：
 
@@ -78,7 +78,7 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 
 Yo 没有子类型。约束从不让 `T` 出现在需要 `Dyn(Trait)` 的位置：转换由 `dyn(&x)` 写明。`<:` 从不关联两个类型或两个 trait。
 
-错误写法在书写处即报错。种类位置上的约束是 E0624：`where(T : Trait)`、`generic(T : Trait)`、`generic(T : (A, B))`、`generic(T <: Trait)`、`trait(Item : Trait, ...)`，以及右侧不是 trait 的约束（`T <: Circle`，其中 `Circle` 是结构体）。`yo fix` 会把 `where(T : Trait)` 改写为 `<:`，并分两遍把约束移出绑定者的种类位置：先把约束写入签名的 `where(...)`，再把种类改为 `Type`。把 trait 当作值的类型是 E0625：`a : Trait`、`a : &Trait`、`-> Trait`、`(x : Trait) = v`、`struct(v : Trait)`。trait 构造器要写出实参，即 `where(T <: Eq(T))`；`where(T <: Eq)` 是 E0603。从裸 trait 上读取成员是 E0628，无论是否调用：`View.view(c)`、`f := View.view`、`Default.default()`。trait 列出的是要求，并不指明任何实现；请写 `(C <: View).view(c)`（在泛型函数体中写 `(T <: View).view(t)`，对 `t : &C` 写 `(&C <: View).view(t)`），或在值上调用方法：`c.view()`。help 会根据第一个参数的类型写出限定后的调用，`yo fix` 会应用它。`Self.X`、`T.X` 和 `(T <: Tr).X` 是从类型上读取，依然有效；`Drop.drop(x)` 是 E0915。
+错误写法在书写处即报错。种类位置上的约束是 E0624：`where(T : Trait)`、`generic(T : Trait)`、`generic(T : (A, B))`、`generic(T <: Trait)`、`trait(Item : Trait, ...)`，以及右侧不是 trait 的约束（`T <: Circle`，其中 `Circle` 是结构体）。`yo fix` 会把 `where(T : Trait)` 改写为 `<:`，并分两遍把约束移出绑定者的种类位置：先把约束写成签名的一个 `where(...)`，再把种类改为 `Type`。把 trait 当作值的类型是 E0625：`a : Trait`、`a : &Trait`、`-> Trait`、`(x : Trait) = v`、`struct(v : Trait)`。trait 构造器要写出实参，即 `where(T <: Eq(T))`；`where(T <: Eq)` 是 E0603。从裸 trait 上读取成员是 E0628，无论是否调用：`View.view(c)`、`f := View.view`、`Default.default()`。trait 列出的是要求，并不指明任何实现；请写 `(C <: View).view(c)`（在泛型函数体中写 `(T <: View).view(t)`，对 `t : &C` 写 `(&C <: View).view(t)`），或在值上调用方法：`c.view()`。help 会根据第一个参数的类型写出限定后的调用，`yo fix` 会应用它。`Self.X`、`T.X` 和 `(T <: Tr).X` 是从类型上读取，依然有效；`Drop.drop(x)` 是 E0915。
 
 ### 静态 trait 方法
 
@@ -463,7 +463,7 @@ assert(t(usize(1)) == i32(20), "index");
 
 - **位置从借用参数出发。** 位置以投影自己的某个 `&`/`&mut` 参数为根，经由字段和元素访问到达。局部变量、临时值、按值参数和模块级绑定都会被拒绝，因为它们的存储随调用结束。`-> &mut T` 投影的位置必须以 `&mut` 参数为根。
 - **借用符号与结果一致。** `-> &T` 投影写 `&place`，`-> &mut T` 投影写 `&mut place`。引用绑定同样可作结果：参数 `x : &T` 的 `x` 就是该引用本身（结果是引用位置，裸读即引用，与 `&x.*` 等价），根与 origin 检查相同。对另一个投影的调用同样可作结果：`r.get()` 或 `bump(h)` 就是该调用返回的引用，与 `&r.get()` 完全一样地被转借，因此其参数必须以本投影的借用参数为根。`&mut` 绑定可作 `&T` 返回；`&` 绑定不能作 `&mut T` 返回。
-- **裸指针位置。** 在 `pragma(Pragma.AllowUnsafe)` 文件中，位置可以是裸指针解引用（`&(p &+ i).*`），结果也可以直接是裸指针 `*T`。std 的缓冲区使用的就是这种形式。
+- **裸指针位置。** 在 `unsafe(...)` 里，位置可以是裸指针解引用（`unsafe(&p.add(i).*)`），结果也可以直接是裸指针 `*T`。std 的缓冲区使用的就是这种形式。
 - **ABI。** 投影的 `&T` 参数按指针传递（在其他地方 `&T` 参数按值传递），所以它返回的位置属于调用者。
 - **直接调用投影。** 投影也是普通的函数或方法，按名字调用：`t.index(i)`、`Trio.index(&t, i)`、`first(&t)`。投影类型的函数值也以同样方式调用：`fn(s : &T) -> &U` 类型的参数或字段，或持有具名投影或函数体产出 `&place` 的闭包的 `Impl(Fn(s : &T) -> &U)` 或 `Dyn(Fn(s : &T) -> &U)`。调用的结果就是那个位置本身，绝不是副本：
   - 作为操作数时透过它读取（`t.index(i) + 1`）；
@@ -520,7 +520,7 @@ assert(arr(usize(1)) == i32(20), "应该是 20");
 
 #### 泛型实现
 
-对于泛型类型如 `ArrayList(T)`，在 impl 中使用 `generic`。std 的缓冲区产出指向缓冲区的裸指针（位于 `pragma(Pragma.AllowUnsafe)` 文件中），其 `IndexMut` impl 以 `self : &mut Self` 和 `-> &mut Self.Output` 重复同样的函数体：
+对于泛型类型如 `ArrayList(T)`，在 impl 中使用 `generic`。std 的缓冲区产出指向缓冲区的裸指针，其 `IndexMut` impl 以 `self : &mut Self` 和 `-> &mut Self.Output` 重复同样的函数体：
 
 ```yo
 impl(
@@ -826,12 +826,12 @@ assert(b.*.norm1() == 9);
   的元素或 `match(&self.next, .Some(b) => …)` 的绑定，以 `x.*.*.value` 访问
   载荷：第一个星号属于引用，第二个属于句柄。惯用写法是 `Box(n)` 模式
   （`.Some(Box(n)) => n.total()`）和 `x.as_ref().value`。
-- **裸指针。** 在不安全代码中，`q.*.x` 读取 `q : *P` 所指值的字段；`q.add(1)`
+- **裸指针。** 在 `unsafe(...)` 里，`q.*.x` 读取 `q : *P` 所指值的字段；`q.add(1)`
   是指针自身的方法。
 - **位置。** 在 `Box` 上，载荷的成员是一个位置：`b.*.x = v` 以及
   `&mut self` 调用（如 `b.*.items.push(v)`）都写入载荷。通过 `Rc` 的同样写法
-  是 E0919（见下文）：`Rc` 没有 `DerefMut`，其载荷通过句柄只读。在没有
-  `pragma(Pragma.AllowUnsafe)` 的文件中，通过 `Arc` 写入同样会被拒绝
+  是 E0919（见下文）：`Rc` 没有 `DerefMut`，其载荷通过句柄只读。在
+  `unsafe(...)` 之外，通过 `Arc` 写入同样会被拒绝
   （`a.*.n = v`，或 `self : &mut Self` 的 `a.*.bump()`）：请通过 `Mutex` 或原子
   类型修改 `Arc` 的载荷。
 - **在 prelude 之外，`Deref` 需要非定长的 `Target`。** prelude 之外的 `Deref`

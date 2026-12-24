@@ -1,0 +1,18 @@
+// expect: E0923
+// No definition hides an origin: the impl header leaves the `&` of `Self` elided.
+// issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md
+{ println } :: import("std/fmt");
+Pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));
+Dupl :: trait(dupl : (fn(self : &Self) -> Self));
+impl(Pair(Box(i32), &i32), Dupl(dupl : (fn(self : &Self) -> Self)(Pair(Box(i32), &i32)(a : Box.new(i32(1)), b : &self.a.*))));
+via :: (fn(generic(T : Type), t : &mut T, where(T <: Dupl)) -> T)(t.dupl());
+main :: (fn() -> unit)({
+  n := i32(3);
+  mut(keep) := Pair(Box(i32), &i32)(a : Box.new(i32(2)), b : &n);
+  {
+    mut(h) := Pair(Box(i32), &i32)(a : Box.new(i32(7)), b : &n);
+    keep = via(&mut h);
+  };
+  println(&keep.b.*);
+});
+export(main);

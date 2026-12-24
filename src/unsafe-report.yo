@@ -1,12 +1,16 @@
 //! `yo unsafe-report` — list every `unsafe(...)` site, `asm`/`extern`
-//! declaration, and `pragma(Pragma.AllowUnsafe);`-declaring file. Audit-
-//! friendly output for memory-safety review (Phase E of
-//! plans/reference/MEMORY_SAFETY.md).
+//! declaration, and `pragma(Pragma.AllowUnsafe);`-declaring file, and the
+//! unsafe functions (VERDICTS-112): each function whose body contains
+//! `unsafe(...)`, with its count per module, which RV-1's
+//! `unsafe-baseline.tsv` holds a package to. Audit-friendly output for
+//! memory-safety review (plans/reference/MEMORY_SAFETY.md).
 //!
-//! Scanning is TEXT-based — no parser or evaluator involvement, deliberately
-//! so ("auditable by grep-style review"). The patterns are hand-rolled byte
-//! scanners; columns are byte positions (identical to UTF-16 units on ASCII
-//! source lines, which is what code lines are in practice).
+//! The sites are scanned as TEXT ("auditable by grep-style review"): the
+//! patterns are hand-rolled byte scanners; columns are byte positions
+//! (identical to UTF-16 units on ASCII source lines, which is what code lines
+//! are in practice). The functions are read from the parsed module, with no
+//! evaluation: a raw operation outside `unsafe(...)` is a compile error
+//! (E1001), so every one of them is inside a site this report lists.
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { StringBuilder } :: import("std/fmt");
@@ -20,6 +24,9 @@ fs_walker :: import("std/fs/walker");
 { AnyError } :: import("std/error");
 { current_dir : env_cwd } :: import("std/env");
 { source_text } :: import("./lexer.yo");
+{ parse } :: import("./parser.yo");
+{ AstExpr, BF_UNSAFE, BK_IMPL_LOWER, ast_expr_is_fn_call_of, ast_expr_to_string, ast_expr_token, ast_expr_is_local_borrow_mode_call, peeled_unsafe_wrap_of } :: import("./expr.yo");
+{ Token } :: import("./token.yo");
 /// Sub-classification for `unsafe(...)` sites: "extern-call", "deref",
 /// "arith", "addr-of", or "other". Plain `String` here so the JSON
 /// serialization is literal.
@@ -61,8 +68,312 @@ UnsafeReport :: struct(
   findings : ArrayList(UnsafeFinding),
   totals : UnsafeTotals,
   /// Top extern callees by call-site count, descending.
-  top_extern_callees : ArrayList(ExternCallee)
+  top_extern_callees : ArrayList(ExternCallee),
+  /// The unsafe functions, by file and then source order.
+  functions : ArrayList(UnsafeFunction),
+  /// Every scanned module's count of unsafe functions, 0 included, in file
+  /// order.
+  module_counts : ArrayList(ModuleUnsafeCount)
 );
+/// A function whose body contains `unsafe(...)` (VERDICTS-112): the unit of
+/// the unsafe surface. It is not proved, and RV-1's file counts it per
+/// module (`unsafe-baseline.tsv`). A closure, an `io.async` body or a local
+/// function inside it counts for it. `name` is `f`, `T.m` for an `impl`
+/// member, `test "name"` for a test block, or `(top level)` for code outside
+/// any function.
+UnsafeFunction :: struct(
+  file : String,
+  /// 1-based.
+  line : usize,
+  /// 1-based.
+  column : usize,
+  name : String,
+  /// The `unsafe(...)` calls written in it.
+  sites : usize,
+  /// Its `requires(...)` and `ensures(...)` clauses, as written.
+  requires : ArrayList(String),
+  ensures : ArrayList(String)
+);
+/// The `unsafe(...)` calls written in `e`.
+_count_unsafe_calls :: (
+  fn(
+    e : &AstExpr,
+    // A name holds no call.
+    ensures(match(e, Rc(.Atom(_, _)) => (r == usize(0)), Rc(.FnCall(_, _, _, _, _)) => true))
+  ) -> (r : usize)
+)(
+  match(
+    e,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      (n : usize) = if(ast_expr_is_fn_call_of(e, BF_UNSAFE, .Some(usize(1))), usize(1), usize(0));
+      // `unsafe(impl(T, Send()))`: the desugar peeled the wrap.
+      if(ast_expr_is_fn_call_of(e, BK_IMPL_LOWER, .None) && peeled_unsafe_wrap_of(e).is_some(), {
+        n = (n + usize(1));
+      });
+      // `y := unsafe(&p.*)`: the desugar peeled the wrap into the local
+      // borrow `__yo_imm(y) := p.*` (`peeled_unsafe_wrap_of`).
+      if((args.len() == usize(2)) && ast_expr_is_local_borrow_mode_call(&args(usize(0)), .None) && peeled_unsafe_wrap_of(&args(usize(1))).is_some(), {
+        n = (n + usize(1));
+      });
+      n = (n + recur(f));
+      for(&args, a => {
+        n = (n + recur(a));
+      });
+      n
+    },
+    Rc(.Atom(_, _)) => usize(0)
+  )
+);
+/// The clauses `requires(...)` / `ensures(...)` written in a function type
+/// expression, as source text.
+_contract_clauses :: (
+  fn(
+    e : &AstExpr,
+    head : &(str, static),
+    out : &mut ArrayList(String),
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)(
+  match(
+    e,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, head, .None), {
+        out.push(ast_expr_to_string(e));
+      }, {
+        recur(f, head, out);
+        for(&args, a => {
+          recur(a, head, out);
+        });
+      });
+    },
+    Rc(.Atom(_, _)) => ()
+  )
+);
+/// The function type of a function literal `(fn(...) -> T)(body)`: its
+/// callee, when that is a `fn(...)` or `fn(...) -> T` expression.
+_fn_literal_type :: (
+  fn(
+    e : &AstExpr,
+    // Only a call is a literal.
+    ensures(r.is_none() || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))
+  ) -> (r : Option(AstExpr))
+)(
+  match(
+    e,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => if(
+      (args.len() == usize(1)) && (ast_expr_is_fn_call_of(f, "fn", .None) || (ast_expr_is_fn_call_of(f, "->", .Some(usize(2))) && match(f, Rc(.FnCall(_, _, Rc(fa), _, _)) => match(fa.get(usize(0)).cloned(), .Some(p) => ast_expr_is_fn_call_of(&p, "fn", .None), .None => false), Rc(.Atom(_, _)) => false))),
+      Option(AstExpr).Some(Rc.clone(f.*)),
+      Option(AstExpr).None
+    ),
+    Rc(.Atom(_, _)) => Option(AstExpr).None
+  )
+);
+/// The name a binding's left side binds: `f` of `f`, `(f : T)` and
+/// `mut(f)`.
+_binder_name :: (
+  fn(
+    l : &AstExpr,
+    // A binder has a name.
+    ensures(r.len() > usize(0))
+  ) -> (r : String)
+)(
+  match(
+    l,
+    Rc(.FnCall(_, _, Rc(la), _, _)) => if(
+      ast_expr_is_fn_call_of(l, ":", .Some(usize(2))) || ast_expr_is_fn_call_of(l, "mut", .Some(usize(1))),
+      match(la.get(usize(0)).cloned(), .Some(first) => recur(&first), .None => ast_expr_to_string(l)),
+      ast_expr_to_string(l)
+    ),
+    Rc(.Atom(_, _)) => ast_expr_to_string(l)
+  )
+);
+/// Record `rhs` as the function `name` (at `tok`) when it contains
+/// `unsafe(...)`.
+_note_unsafe_function :: (
+  fn(
+    file : &String,
+    name : &String,
+    tok : &Token,
+    rhs : &AstExpr,
+    out : &mut ArrayList(UnsafeFunction),
+    // One function at most is recorded.
+    ensures((out.len() == old(out.len())) || (out.len() == (old(out.len()) + usize(1))))
+  ) -> unit
+)({
+  n := _count_unsafe_calls(rhs);
+  if(n == usize(0), {
+    return(());
+  });
+  reqs := ArrayList(String).new();
+  enss := ArrayList(String).new();
+  match(
+    _fn_literal_type(rhs),
+    .Some(ft) => {
+      _contract_clauses(&ft, "requires", &mut reqs);
+      _contract_clauses(&ft, "ensures", &mut enss);
+    },
+    .None => ()
+  );
+  out.push(UnsafeFunction(file : file.clone(), line : (usize(tok.*.*.row) + usize(1)), column : (usize(tok.*.*.column) + usize(1)), name : name.clone(), sites : n, requires : reqs, ensures : enss));
+});
+/// The members of an `impl(...)` statement written in `e` (its receiver
+/// `target`): `m : rhs` beside the receiver and inside a trait constructor.
+_note_impl_members :: (
+  fn(
+    file : &String,
+    target : &String,
+    args : &ArrayList(AstExpr),
+    out : &mut ArrayList(UnsafeFunction),
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)({
+  for(args, a => {
+    cond(
+      ast_expr_is_fn_call_of(a, ":", .Some(usize(2))) => match(
+        a,
+        Rc(.FnCall(_, _, Rc(pair), _, _)) => match((pair.get(usize(0)).cloned(), pair.get(usize(1)).cloned()), (.Some(l), .Some(r)) => _note_unsafe_function(file, &`${target}.${ast_expr_to_string(&l)}`, &ast_expr_token(&l), &r, out), _ => ()),
+        Rc(.Atom(_, _)) => ()
+      ),
+      true => match(
+        a,
+        Rc(.FnCall(_, _, Rc(inner), _, _)) => {
+          nested := ArrayList(AstExpr).new();
+          for(&inner, x => {
+            nested.push(Rc.clone(x));
+          });
+          recur(file, target, &nested, out);
+        },
+        Rc(.Atom(_, _)) => ()
+      )
+    );
+  });
+});
+/// The unsafe functions of one module's text.
+_collect_unsafe_functions :: (
+  fn(
+    file : &String,
+    src : &String,
+    out : &mut ArrayList(UnsafeFunction),
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)({
+  exprs := match(parse(src, file), .Ok(v) => v, .Err(_e) => return(()));
+  for(&exprs, e => {
+    cond(
+      (ast_expr_is_fn_call_of(e, "::", .Some(usize(2))) || ast_expr_is_fn_call_of(e, ":=", .Some(usize(2))) || ast_expr_is_fn_call_of(e, "=", .Some(usize(2)))) => match(
+        e,
+        Rc(.FnCall(_, _, Rc(pair), _, _)) => match((pair.get(usize(0)).cloned(), pair.get(usize(1)).cloned()), (.Some(l), .Some(r)) => _note_unsafe_function(file, &_binder_name(&l), &ast_expr_token(&l), &r, out), _ => ()),
+        Rc(.Atom(_, _)) => ()
+      ),
+      ast_expr_is_fn_call_of(e, "impl", .None) => match(
+        e,
+        Rc(.FnCall(_, _, Rc(iargs), _, _)) => {
+          // The receiver: the first argument that is not `generic(...)`,
+          // `where(...)` or `duck(...)`.
+          (target : String) = String.new();
+          members := ArrayList(AstExpr).new();
+          for(&iargs, a => {
+            skip := (ast_expr_is_fn_call_of(a, "generic", .None) || ast_expr_is_fn_call_of(a, "where", .None) || ast_expr_is_fn_call_of(a, "duck", .None));
+            if(!skip, {
+              if(target.is_empty(), {
+                target = ast_expr_to_string(a);
+              }, {
+                members.push(Rc.clone(a.*));
+              });
+            });
+          });
+          _note_impl_members(file, &target, &members, out);
+        },
+        Rc(.Atom(_, _)) => ()
+      ),
+      ast_expr_is_fn_call_of(e, "test", .None) => match(
+        e,
+        Rc(.FnCall(_, _, Rc(targs), _, _)) => _note_unsafe_function(file, &`test ${match(targs.get(usize(0)).cloned(), .Some(t0) => ast_expr_to_string(&t0), .None => String.new())}`, &ast_expr_token(e), e, out),
+        Rc(.Atom(_, _)) => ()
+      ),
+      true => _note_unsafe_function(file, &String.from("(top level)"), &ast_expr_token(e), e, out)
+    );
+  });
+});
+/// The unsafe functions of one module, counted: a line of RV-1's
+/// `unsafe-baseline.tsv`.
+ModuleUnsafeCount :: struct(
+  module : String,
+  count : usize
+);
+/// RV-1's unsafe baseline (VERDICTS-112): `<module>\t<count>` lines, the
+/// module's path relative to the file's directory. A module the file does
+/// not list has 0.
+UNSAFE_BASELINE_FILENAME :: "unsafe-baseline.tsv";
+/// The number of unsafe functions in one module's text.
+count_unsafe_functions :: (
+  fn(
+    file : &String,
+    src : &String,
+    // Each one holds an `unsafe(` of the text.
+    ensures(r <= src.len())
+  ) -> (r : usize)
+)({
+  fns := ArrayList(UnsafeFunction).new();
+  _collect_unsafe_functions(file, src, &mut fns);
+  fns.len()
+});
+/// Read a baseline: `<module>\t<count>` per line; a `#` line, a blank line
+/// and a line whose count is not a number are not lines.
+parse_unsafe_baseline :: (
+  fn(
+    text : &String,
+    // One line a module.
+    ensures(r.len() <= text.len())
+  ) -> (r : HashMap(String, usize))
+)({
+  out := HashMap(String, usize).new();
+  for(text.split("\n"), raw => {
+    line := raw.trim().to_string();
+    if((line.len() > usize(0)) && !line.starts_with("#"), {
+      cols := line.split("\t").map(piece => piece.to_string()).collect(ArrayList(String));
+      if(cols.len() >= usize(2), {
+        match(
+          cols(usize(1)).trim().parse(usize).ok(),
+          .Some(n) => {
+            out.insert(cols(usize(0)).clone(), n);
+          },
+          .None => ()
+        );
+      });
+    });
+  });
+  out
+});
+/// Write a baseline: a header, then one line per module whose count is not
+/// 0, sorted by module.
+format_unsafe_baseline :: (
+  fn(
+    counts : &ArrayList(ModuleUnsafeCount),
+    // The header is always written.
+    ensures(r.starts_with("#"))
+  ) -> (r : String)
+)({
+  lines := ArrayList(String).new();
+  for(counts, c => {
+    if(c.count > usize(0), {
+      lines.push(`${c.module}\t${c.count}`);
+    });
+  });
+  lines.sort();
+  out := StringBuilder.new();
+  out.write_str("# The unsafe functions of this package, per module (RV-1, VERDICTS-112): <module>\\t<count>.\n");
+  out.write_str("# A module this file does not list has 0, and `yo build` fails when a module's count is above its line.\n");
+  out.write_str("# `yo unsafe-report <dir> --write-baseline` rewrites it.\n");
+  for(&lines, l => {
+    out.write_str(l.as_str());
+    out.write_str("\n");
+  });
+  out.to_string()
+});
 _is_ident_byte :: (fn(b : u8) -> bool)(
   ((b >= u8(97)) && (b <= u8(122))) || ((b >= u8(65)) && (b <= u8(90))) || ((b >= u8(48)) && (b <= u8(57))) || (b == u8(95))
 );
@@ -560,6 +871,8 @@ generate_unsafe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Resul
       fi = (fi + usize(1));
     });
     extern_c_fns := _harvest_extern_c_fns(&file_srcs);
+    functions := ArrayList(UnsafeFunction).new();
+    module_counts := ArrayList(ModuleUnsafeCount).new();
     (f2 : usize) = usize(0);
     while(f2 < yo_files.len(), {
       file := yo_files(f2).clone();
@@ -590,6 +903,9 @@ generate_unsafe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Resul
       if(has_pragma, {
         privileged_files.push(file.clone());
       });
+      before := functions.len();
+      _collect_unsafe_functions(&file, &src, &mut functions);
+      module_counts.push(ModuleUnsafeCount(module : file.clone(), count : (functions.len() - before)));
       f2 = (f2 + usize(1));
     });
     // Totals + top extern callees.
@@ -691,7 +1007,9 @@ generate_unsafe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Resul
         privileged_files : privileged_files,
         findings : findings,
         totals : totals,
-        top_extern_callees : top
+        top_extern_callees : top,
+        functions : functions,
+        module_counts : module_counts
       )
     )
   })
@@ -712,6 +1030,13 @@ format_unsafe_report :: (fn(report : &UnsafeReport) -> String)({
   out.write_str(`    other:       ${report.totals.unsafe_other}\n`.as_str());
   out.write_str(`  asm(...) sites:    ${report.totals.asm_sites}\n`.as_str());
   out.write_str(`  extern(...) sites: ${report.totals.extern_sites}\n`.as_str());
+  (n_modules : usize) = usize(0);
+  for(&report.module_counts, c => {
+    if(c.count > usize(0), {
+      n_modules = (n_modules + usize(1));
+    });
+  });
+  out.write_str(`  unsafe functions:  ${report.functions.len()} in ${n_modules} module(s)\n`.as_str());
   out.write_str("\n");
   if(report.top_extern_callees.len() > usize(0), {
     top_n := if(report.top_extern_callees.len() > usize(15), usize(15), report.top_extern_callees.len());
@@ -751,6 +1076,26 @@ format_unsafe_report :: (fn(report : &UnsafeReport) -> String)({
         .Some(sc) => out.write_str(`    ${sc}\n`.as_str()),
         .None => ()
       );
+    });
+    out.write_str("\n");
+  });
+  if(report.functions.len() > usize(0), {
+    out.write_str("Unsafe functions (file:line:col):\n");
+    for(&report.functions, f => {
+      out.write_str(`  ${f.file}:${f.line.to_string()}:${f.column.to_string()}: ${f.name} — ${f.sites.to_string()} unsafe(...) site(s)\n`.as_str());
+      for(&f.requires, r => {
+        out.write_str(`    ${r}\n`.as_str());
+      });
+      for(&f.ensures, r => {
+        out.write_str(`    ${r}\n`.as_str());
+      });
+    });
+    out.write_str("\n");
+    out.write_str("Unsafe functions per module:\n");
+    for(&report.module_counts, c => {
+      if(c.count > usize(0), {
+        out.write_str(`  ${c.count.to_string()}  ${c.module}\n`.as_str());
+      });
     });
     out.write_str("\n");
   });
@@ -872,6 +1217,46 @@ unsafe_report_to_json :: (fn(report : &UnsafeReport) -> String)({
   if(report.top_extern_callees.len() > usize(0), {
     out.write_str("\n  ");
   });
+  out.write_str("],\n  \"unsafeFunctions\": [");
+  (ufi : usize) = usize(0);
+  for(&report.functions, f => {
+    if(ufi > usize(0), {
+      out.write_str(",");
+    });
+    out.write_str(`\n    {\n      "file": ${_json_str(f.file.clone())},\n      "line": ${f.line},\n      "column": ${f.column},\n      "name": ${_json_str(f.name.clone())},\n      "sites": ${f.sites},\n      "requires": [`.as_str());
+    (ri : usize) = usize(0);
+    for(&f.requires, r => {
+      out.write_str(if(ri > usize(0), ", ", ""));
+      out.write_str(_json_str(r.clone()).as_str());
+      ri = (ri + usize(1));
+    });
+    out.write_str("],\n      \"ensures\": [");
+    (ei : usize) = usize(0);
+    for(&f.ensures, r => {
+      out.write_str(if(ei > usize(0), ", ", ""));
+      out.write_str(_json_str(r.clone()).as_str());
+      ei = (ei + usize(1));
+    });
+    out.write_str("]\n    }");
+    ufi = (ufi + usize(1));
+  });
+  if(report.functions.len() > usize(0), {
+    out.write_str("\n  ");
+  });
+  out.write_str("],\n  \"unsafeFunctionsByModule\": [");
+  (mi : usize) = usize(0);
+  for(&report.module_counts, c => {
+    if(c.count > usize(0), {
+      if(mi > usize(0), {
+        out.write_str(",");
+      });
+      out.write_str(`\n    {\n      "module": ${_json_str(c.module.clone())},\n      "count": ${c.count}\n    }`.as_str());
+      mi = (mi + usize(1));
+    });
+  });
+  if(mi > usize(0), {
+    out.write_str("\n  ");
+  });
   out.write_str("]\n}");
   out.to_string()
 });
@@ -880,6 +1265,12 @@ export(
   UnsafeTotals,
   ExternCallee,
   UnsafeReport,
+  UnsafeFunction,
+  ModuleUnsafeCount,
+  UNSAFE_BASELINE_FILENAME,
+  count_unsafe_functions,
+  parse_unsafe_baseline,
+  format_unsafe_baseline,
   generate_unsafe_report,
   format_unsafe_report,
   unsafe_report_to_json

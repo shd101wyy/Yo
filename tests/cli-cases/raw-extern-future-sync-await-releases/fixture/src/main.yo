@@ -4,7 +4,7 @@
 pragma(Pragma.AllowUnsafe);
 { Tlsf } :: import("std/heap/tlsf");
 _HEAP :: Array(u8, usize(65536)).comptime_fill(u8(0));
-global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : false);
+global_allocator :: unsafe(Tlsf(addr_of(_HEAP), report_at_exit : false));
 tcp :: import("std/sys/tcp");
 { socketpair } :: import("std/sys/socketpair");
 { AF_UNIX, SOCK_STREAM } :: import("std/sys/socket");
@@ -12,16 +12,16 @@ tcp :: import("std/sys/tcp");
 { malloc } :: GlobalAllocator;
 { println } :: import("std/fmt");
 main :: (fn(io : Io) -> unit)({
-  sv := (*i32)(malloc(usize(8)).unwrap());
-  _r := socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv);
-  a := sv.*;
-  b := (sv.add(usize(1))).*;
-  buf := (*u8)(malloc(usize(8)).unwrap());
+  sv := (*i32)(unsafe(malloc(usize(8))).unwrap());
+  _r := unsafe(socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv));
+  a := unsafe(sv.*);
+  b := unsafe((sv.add(usize(1))).*);
+  buf := (*u8)(unsafe(malloc(usize(8))).unwrap());
   (mut(i) : i32) = i32(0);
   (mut(sent) : i32) = i32(0);
   while(i < i32(5000), i = (i + i32(1)), {
-    sent = (sent + io.await(tcp.send(a, buf, usize(1), i32(0), io)));
-    _got := io.await(tcp.recv(b, buf, usize(1), i32(0), io));
+    sent = (sent + io.await(unsafe(tcp.send(a, buf, usize(1), i32(0), io))));
+    _got := io.await(unsafe(tcp.recv(b, buf, usize(1), i32(0), io)));
   });
   println(`sent ${sent}`);
 });

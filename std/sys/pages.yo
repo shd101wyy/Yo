@@ -62,8 +62,8 @@ round_up :: (fn(len : usize) -> ?usize)(
   )
 );
 // A pointer as a number, for alignment arithmetic, and back.
-_address :: (fn(p : *u8) -> usize)(unsafe(unsafe.cast(&p, usize)));
-_at :: (fn(address : usize) -> *u8)(unsafe(unsafe.cast(&address, *u8)));
+_address :: (fn(p : *u8) -> usize)(unsafe.cast(&p, usize));
+_at :: (fn(address : usize) -> *u8)(unsafe.cast(&address, *u8));
 // The POSIX bindings `_map_posix` works through. They are bound where the
 // function is called, in the POSIX arm of `map_aligned`, so `<sys/mman.h>`
 // never reaches another platform's emitted C; the function itself is checked
@@ -110,7 +110,7 @@ _map_posix :: (fn(len : usize, align : usize, b : _Posix) -> ?*u8)(
           (q == b.failed) => Option(*u8).None,
           true => {
             start := (*u8)(q);
-            pad := ((align - (_address(start) & (align - usize(1)))) & (align - usize(1)));
+            pad := ((align - (unsafe(_address(start)) & (align - usize(1)))) & (align - usize(1)));
             cond(
               (pad > usize(0)) => {
                 _ := unsafe(b.unmap((*void)(start), pad));
@@ -118,7 +118,7 @@ _map_posix :: (fn(len : usize, align : usize, b : _Posix) -> ?*u8)(
               },
               true => ()
             );
-            result := start.add(pad);
+            result := unsafe(start.add(pad));
             // What is left of the mapping ends `pad` bytes earlier than the
             // one asked for.
             left := (over - pad);
@@ -158,7 +158,7 @@ _map_windows :: (fn(len : usize, align : usize, b : _Win) -> ?*u8)(
       match(
         unsafe(b.alloc(.None, len, b.commit | b.reserve, b.readwrite)),
         .Some(q) => cond(
-          ((_address((*u8)(q)) & (grain - usize(1))) == usize(0)) => Option(*u8).Some((*u8)(q)),
+          ((unsafe(_address((*u8)(q))) & (grain - usize(1))) == usize(0)) => Option(*u8).Some((*u8)(q)),
           true => {
             _ := unsafe(b.free(.Some(q), usize(0), b.release));
             aligned_len := round_up(len).unwrap();
@@ -170,7 +170,7 @@ _map_windows :: (fn(len : usize, align : usize, b : _Win) -> ?*u8)(
               match(
                 unsafe(b.alloc(.None, over, b.reserve, b.noaccess)),
                 .Some(r) => {
-                  reserved := _address((*u8)(r));
+                  reserved := unsafe(_address((*u8)(r)));
                   target := ((reserved + (grain - usize(1))) & ~(grain - usize(1)));
                   _ := unsafe(b.free(.Some(r), usize(0), b.release));
                   match(
@@ -231,15 +231,17 @@ map_aligned :: (fn(len : usize, align : usize) -> ?*u8)(
     },
     true => {
       { mmap, munmap, MAP_FAILED, PROT_READ, PROT_WRITE, MAP_PRIVATE, MAP_ANONYMOUS } :: import("../libc/mman");
-      _map_posix(
-        len,
-        align,
-        _Posix(
-          map : mmap,
-          unmap : munmap,
-          failed : MAP_FAILED.unwrap(),
-          prot : (PROT_READ | PROT_WRITE),
-          flags : (MAP_PRIVATE | MAP_ANONYMOUS)
+      unsafe(
+        _map_posix(
+          len,
+          align,
+          _Posix(
+            map : mmap,
+            unmap : munmap,
+            failed : MAP_FAILED.unwrap(),
+            prot : (PROT_READ | PROT_WRITE),
+            flags : (MAP_PRIVATE | MAP_ANONYMOUS)
+          )
         )
       )
     }

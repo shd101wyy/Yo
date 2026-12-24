@@ -13,12 +13,12 @@ import("std/fmt");
 { new_expr_info, expr_info_table_get, expr_info_table_set, has_any_control_flow } :: import("../../expr-info.yo");
 { Environment } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
-{ EvalValue, EvalValueNode } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, is_unknown_val, value_cell_new } :: import("../../value.yo");
 { Token, TokenKind } :: import("../../token.yo");
-{ integer_value_fits_type, integer_type_range_string, target_integer_type_range } :: import("../../types/utils.yo");
+{ integer_value_fits_type, integer_type_range_string, target_integer_type_range, converted_integer_type_range } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { TypeValue } :: import("../../types/definitions.yo");
-{ t_comptime_int, t_u8, t_i8, t_u16, t_i16, t_u32, t_i32, t_u64, t_i64, t_usize, t_isize } :: import("../../types/creators.yo");
+{ t_array, t_comptime_int, t_u8, t_i8, t_u16, t_i16, t_u32, t_i32, t_u64, t_i64, t_usize, t_isize } :: import("../../types/creators.yo");
 {
   is_u8_type,
   is_i8_type,
@@ -32,7 +32,9 @@ import("std/fmt");
   is_isize_type,
   is_comptime_int_type,
   is_comptime_float_type,
+  is_comptime_string_type,
   is_float_type,
+  is_array_type,
   is_f32_type
 } :: import("../../types/guards.yo");
 { AnyError } :: import("std/error");
@@ -48,6 +50,9 @@ import("std/fmt");
   comptime_int_display
 } :: import("../../utils.yo");
 { BigNat } :: import("std/big-nat");
+{ ArrayList } :: import("std/collections/array-list");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
+{ parse_raw_float, float_raw_at_type, float_digits_at_type } :: import("../utils.yo");
 /// Throw E1102 when the integer literal spelled `text` (optionally with a
 /// leading `-`) does not fit the fixed-width integer type `ty`. No-op for a
 /// type without a fixed range (`comptime_int`, floats). A literal with no
@@ -59,7 +64,7 @@ check_literal_fits :: (fn(text : &String, ty : &TypeValue, tok : &Token) -> Resu
     parse_raw_int(&digits),
     // `bits` is the magnitude's u64 bit pattern (parse_raw_int).
     .Some(bits) => integer_value_fits_type(negative, u64(bits), ty),
-    .None => cond(target_integer_type_range(ty).is_some() => Option(bool).Some(false), true => Option(bool).None)
+    .None => cond(converted_integer_type_range(ty).is_some() => Option(bool).Some(false), true => Option(bool).None)
   );
   match(
     fits,
@@ -134,7 +139,7 @@ comptime_int_value_misfit :: (fn(raw : &String, ty : &TypeValue) -> Option(Strin
     parse_raw_int(&digits),
     .Some(bits) => integer_value_fits_type(negative, u64(bits), ty),
     // No 64-bit reading: wider than every fixed-width type (VERDICTS-126).
-    .None => cond(target_integer_type_range(ty).is_some() => Option(bool).Some(false), true => Option(bool).None)
+    .None => cond(converted_integer_type_range(ty).is_some() => Option(bool).Some(false), true => Option(bool).None)
   );
   match(
     fits,
@@ -253,6 +258,135 @@ comptime_numeric_slot_type :: (
     true => .Ok(Option(TypeValue).None)
   )
 );
+/// The type an array constant of untyped elements (`B :: [300, 301]`, an
+/// `Array(comptime_int, 2)`) takes in a slot of the array type `to`: `to`'s
+/// element type, when every untyped element flows into it, at the constant's
+/// own length (`to`'s may still be a type variable's). `.None` for any other
+/// pair of types.
+_comptime_array_slot_type :: (fn(from : &TypeValue, to : &TypeValue, ensures(match(&r, .Some(t) => is_array_type(t), .None => true))) -> (r : Option(TypeValue)))(
+  match(
+    from,
+    Rc(.Array(from_elem, from_len, from_var)) => match(
+      to,
+      Rc(.Array(to_elem, to_len, to_var)) => cond(
+        (!from_var.is_empty() || (to_var.is_empty() && (from_len.* != to_len.*))) => Option(TypeValue).None,
+        is_array_type(from_elem) => match(
+          recur(from_elem, to_elem),
+          .Some(elem) => Option(TypeValue).Some(t_array(&elem, from_len.*)),
+          .None => Option(TypeValue).None
+        ),
+        (
+          (is_comptime_int_type(from_elem) || is_comptime_float_type(from_elem) || is_comptime_string_type(from_elem))
+          && are_types_compatible(from_elem, to_elem)
+        ) => Option(TypeValue).Some(t_array(to_elem, from_len.*)),
+        true => Option(TypeValue).None
+      ),
+      _ => Option(TypeValue).None
+    ),
+    _ => Option(TypeValue).None
+  )
+);
+/// The compile-time value `v` of the type `from` as a value of the type `to`,
+/// which `from` flows into: a `comptime_int` must fit `to` (E1102 at `tok`)
+/// and takes the text its type holds (values/integer.yo's header), a number
+/// that becomes a float is rounded to that float (evaluator/utils.yo
+/// `float_raw_at_type`), and an array does so element by element. Any other
+/// value is itself.
+comptime_value_at_type :: (
+  fn(v : &EvalValue, from : &TypeValue, to : &TypeValue, tok : &Token, ensures(r.is_ok() || is_comptime_int_type(from) || is_array_type(from))) -> (r : Result(EvalValue, AnyError))
+)(
+  match(
+    v,
+    Rc(.UnknownVal(_, runtime_only)) => .Ok(
+      cond(
+        _comptime_array_slot_type(from, to).is_some() => Rc.new(EvalValueNode.UnknownVal(Rc.clone(to), runtime_only.*)),
+        true => Rc.clone(v)
+      )
+    ),
+    Rc(.IntLit(raw)) => cond(
+      !is_comptime_int_type(from) => .Ok(Rc.clone(v)),
+      true => {
+        try(check_comptime_int_value_fits(raw, to, tok));
+        cond(
+          (is_float_type(to) || is_comptime_float_type(to)) => .Ok(match(float_digits_at_type(raw, to), .Some(t) => Rc.new(EvalValueNode.FloatLit(t)), .None => Rc.clone(v))),
+          target_integer_type_range(to).is_some() => .Ok(match(parse_raw_int(raw), .Some(bits) => Rc.new(EvalValueNode.IntLit(bits.to_string())), .None => Rc.clone(v))),
+          true => .Ok(Rc.clone(v))
+        )
+      }
+    ),
+    Rc(.FloatLit(raw)) => cond(
+      (is_f32_type(to) && is_comptime_float_type(from)) => .Ok(match(parse_raw_float(raw), .Some(f) => Rc.new(EvalValueNode.FloatLit(float_raw_at_type(f, to))), .None => Rc.clone(v))),
+      true => .Ok(Rc.clone(v))
+    ),
+    Rc(.ArrayVal(elems)) => if(
+      _comptime_array_slot_type(from, to).is_none(),
+      .Ok(Rc.clone(v)),
+      match(
+        from,
+        Rc(.Array(from_elem, _, _)) => match(
+          to,
+          Rc(.Array(to_elem, _, _)) => {
+            at_type := ArrayList(EvalValue).new();
+            (i : usize) = usize(0);
+            while(i < elems.len(), i = (i + usize(1)), {
+              match(elems.get(i), .Some(elem) => at_type.push(try(recur(&elem, from_elem, to_elem, tok))), .None => ());
+            });
+            .Ok(Rc.new(EvalValueNode.ArrayVal(value_cell_new(at_type))))
+          },
+          _ => .Ok(Rc.clone(v))
+        ),
+        _ => .Ok(Rc.clone(v))
+      )
+    ),
+    _ => .Ok(Rc.clone(v))
+  )
+);
+/// Whether `ty` is a type a compile-time number or array constant adopts from
+/// its slot: a fixed-width integer, a float, an array.
+_is_adopting_slot_type :: (fn(ty : &TypeValue, ensures(!is_comptime_int_type(ty) || !r)) -> (r : bool))(
+  is_float_type(ty) || is_array_type(ty) || target_integer_type_range(ty).is_some()
+);
+/// Make the evaluated expression `e` a constant of the slot type `slot_ty`
+/// when it is a compile-time number in a fixed-width integer or float slot, or
+/// an array constant of untyped elements in a typed array slot: its value
+/// (`comptime_value_at_type`, E1102 for an integer that does not fit) and its
+/// type become the slot's, as a literal written in the slot has them. Every
+/// slot evaluates its value with the slot's type as the expected type, so the
+/// raw evaluator applies this one rule for all of them (exprs/dispatch.yo).
+adopt_comptime_slot_type :: (
+  fn(e : &AstExpr, slot_ty : &TypeValue, ctx : &EvalContext, ensures(r.is_ok() || !is_comptime_int_type(slot_ty))) -> (r : Result(unit, AnyError))
+)({
+  if(!_is_adopting_slot_type(slot_ty), {
+    return(.Ok(()));
+  });
+  info := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
+    .Some(i) => i,
+    .None => return(.Ok(()))
+  );
+  from := info.ty();
+  is_number := (is_comptime_int_type(&from) || is_comptime_float_type(&from));
+  if((!is_number && !is_array_type(&from)) || has_any_control_flow(info.control_flow()), {
+    return(.Ok(()));
+  });
+  to := cond(
+    !is_number => match(_comptime_array_slot_type(&from, slot_ty), .Some(t) => t, .None => return(.Ok(()))),
+    (!is_array_type(slot_ty) && are_types_compatible(&from, slot_ty)) => Rc.clone(slot_ty),
+    true => return(.Ok(()))
+  );
+  match(
+    info.value(),
+    // A number whose value is not known yet (a definition-time trial) keeps
+    // its untyped type: the evaluation that knows it converts it.
+    .Some(v) => if(!is_number || !is_unknown_val(&v), {
+      at_type := try(comptime_value_at_type(&v, &from, &to, ast_expr_token(e)));
+      info.set_ty(to);
+      info.set_value(Option(EvalValue).Some(at_type));
+    }),
+    .None => ()
+  );
+  .Ok(())
+});
 evaluate_integer_literal :: (
   fn(
     expr : &AstExpr,
@@ -332,6 +466,8 @@ export(
   check_comptime_int_value_fits,
   check_comptime_int_expr_fits,
   comptime_numeric_slot_type,
+  comptime_value_at_type,
+  adopt_comptime_slot_type,
   comptime_int_too_large_error,
   comptime_int_literal_text
 );

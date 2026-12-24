@@ -16,22 +16,22 @@
 { String } :: import("std/string");
 { type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_to_string, BK_COLON, BK_COMPTIME, BF_DOT, BF_YO_ARRAY_INDEX, ast_rewritten_node } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_to_string, BK_COLON, BK_COMPTIME, BF_DOT, ast_rewritten_node } :: import("../../expr.yo");
 { Environment } :: import("../../env.yo");
 { TypeValue } :: import("../../types/definitions.yo");
-{ is_func_val } :: import("../../value.yo");
 { is_array_type, is_unit_type } :: import("../../types/guards.yo");
 { type_contains_rc_cell_or_move_only, type_is_sized } :: import("../../types/utils.yo");
 { is_temp_variable_name } :: import("../../utils.yo");
 { FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
 { CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
-{ _call_generate_expr } :: import("./dispatch.yo");
+{ _call_generate_expr, _place_evaluation_runs_a_call, call_projection_mode } :: import("./dispatch.yo");
 // A field/index/deref store emits the RHS as it is; the evaluator decided the
 // store (`transfer_value_into`).
 { sm_local_field_name, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
-{ declare_c_var_name, get_type_string, get_variable_type_string, sanitize_for_c_identifier, is_function_value_with_only_builtin_yo_inline_function_call, future_start_code } :: import("../utils/index.yo");
+{ declare_c_var_name, get_type_string, get_variable_type_string, sanitize_for_c_identifier, future_start_code } :: import("../utils/index.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { expr_info_is_compile_time_only_assignment, expr_info_index_method_value, scope_variables, lookup_immediate_old_value_drop, expr_info_converted_runtime_type } :: import("../../expr-info.yo");
+{ trace_drop_at } :: import("../utils/drop-trace.yo");
 /// The last binding for `name` (in node `key`'s recorded scope `env`) is a
 /// module-level global.
 _last_is_module_level :: (fn(key : ExprId, env : &Environment, name : &String) -> bool)({
@@ -72,48 +72,41 @@ _lhs_root_binder :: (fn(lhs : &AstExpr, name : &String, context : &FunctionGener
   });
   Rc.clone(lhs.*)
 });
-/// Does evaluating the place `e` run a call? True for a by-name Index
-/// dispatch (every std collection's `index`/`index_mut`: the callee takes
-/// its key by value and drops it) and for any other call form (a method
-/// call, a direct projection call, an operator) in the place's base chain.
-/// A place this answers true for must be evaluated exactly ONCE per
-/// assignment: the old-value save and the store each splice its rendered C,
-/// and a call spliced twice runs twice
-/// (issues/fixed/2026-10-17-an-assignment-through-an-index-call-runs-the-call-twice.md).
-_place_evaluation_runs_a_call :: (fn(e : &AstExpr, context : &FunctionGenerationContext) -> bool)({
-  runs := match(
-    ast_rewritten_node(e),
-    Rc(.Atom(_, _)) => false,
-    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
-      // A field or deref step (`x.f`, `x.*`) renders its base plus a C
-      // projection: only the base can call.
-      if(ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), {
-        return(match(args.get(usize(0)).cloned(), .Some(b) => _place_evaluation_runs_a_call(&b, context), .None => false));
-      });
-      // Anything else is a call. The one pure spelling is an Index dispatch
-      // the codegen expands inline — `Array`'s
-      // `(&((&recv)->data[idx]))`, `BF_YO_ARRAY_INDEX`, the only inline op
-      // (`_generate_index_trait_call`): it calls nothing, so it is pure
-      // exactly when its receiver and its index argument are. Every other
-      // Index dispatch is a by-name call.
-      ei := match(context.base.get_expr_info(e), .Some(i) => i, .None => return(true));
-      mv := match(expr_info_index_method_value(&ei), .Some(v) => v, .None => return(true));
-      if(!is_func_val(&mv), {
-        // A broken dispatch renders an error comment, not a call.
-        return(false);
-      });
-      match(
-        is_function_value_with_only_builtin_yo_inline_function_call(&mv),
-        .Some(op) => if(
-          op == BF_YO_ARRAY_INDEX,
-          _place_evaluation_runs_a_call(&callee, context) || match(args.get(usize(0)).cloned(), .Some(ix) => _place_evaluation_runs_a_call(&ix, context), .None => false),
-          true
-        ),
-        .None => true
-      )
-    }
-  );
-  runs
+/// Does the C of the right side `e` still run a call where it is spliced? Most
+/// calls are statements of their own and their C is a temporary. An `extern`
+/// call and a read through a projection or a by-name index (`h.slot().*`,
+/// `xs(i)`) are spliced, alone or as an operand.
+_spliced_right_side_runs_a_call :: (fn(e : &AstExpr, context : &FunctionGenerationContext, ensures(!r || !ast_expr_is_atom(&ast_rewritten_node(e)))) -> (r : bool))({
+  node := ast_rewritten_node(e);
+  (callee, args) := match(&node, Rc(.FnCall(_, f, Rc(a), _, _)) => (Rc.clone(f.*), a.clone()), Rc(.Atom(_, _)) => return(false));
+  if(ast_expr_is_fn_call_of(&node, BF_DOT, Option(usize).Some(usize(2))) || match(context.base.get_expr_info(&node), .Some(ni) => expr_info_index_method_value(&ni).is_some(), .None => false), {
+    return(_place_evaluation_runs_a_call(&node, context));
+  });
+  if(call_projection_mode(&node, context).is_some(), {
+    return(true);
+  });
+  if(match(context.base.get_expr_info(&callee), .Some(ci) => match(&ci.ty(), Rc(.Func({ meta : fm })) => fm.*.*.is_extern.is_some(), _ => false), .None => false), {
+    return(true);
+  });
+  (i : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    if(recur(&args(i), context), {
+      return(true);
+    });
+  });
+  false
+});
+/// The C of the right side `rhs` where the store reads it: `code`, or a
+/// temporary that holds it when `code` still runs a call. The old value is
+/// saved after that call, which may write the place too.
+_right_side_before_save :: (fn(expr : &AstExpr, rhs : &AstExpr, code : String, lhs_type : &TypeValue, indent : &String, context : &mut FunctionGenerationContext, ensures((old(code.len()) == usize(0)) || (r.len() > usize(0)))) -> (r : String))({
+  if(match(context.base.get_expr_info(rhs), .Some(ri) => is_temp_variable_name(&ri.env().module_path().*, code.clone()), .None => true) || !_spliced_right_side_runs_a_call(rhs, context), {
+    return(code);
+  });
+  name := `__yo_rhs_${ast_expr_id(expr).to_string()}`;
+  declared := get_variable_type_string(lhs_type, name.clone(), &mut context.base);
+  context.base.emitter.emit_string_line(`${indent}${declared} = ${code}; // Run the right side before the old value is saved`);
+  name
 });
 /// Generate an assignment / initialization.
 /// A reference VALUE stored into a reference-typed place (`rp.* = ry`
@@ -205,14 +198,16 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
     place_ptr = Option(String).Some(`__yo_place_ptr_${ast_expr_id(expr).to_string()}`);
   });
   place_read_code := match(&place_ptr, .Some(p) => `(*${p})`, .None => lhs_code.clone());
-  // In a state machine the save is written AFTER the RHS, right before the
-  // store: the RHS may suspend, and an abort there disposes every non-null
-  // slot — a save written first held the pointer the LHS still owns, and
-  // both were released (the `fetch` UnsupportedScheme escape). A RHS that
-  // moves the old value out zeroes its slot, so the late save reads NULL.
+  // The save is written AFTER the RHS, right before the store: the RHS may
+  // assign the same place, which drops the value it replaces, so the old
+  // value is the one the store overwrites
+  // (issues/fixed/2026-12-23-an-assignment-whose-right-side-assigns-the-same-place-frees-the-old-value-twice.md).
+  // In a state machine the RHS may also suspend, and an abort there disposes
+  // every non-null slot — a save written first held the pointer the LHS still
+  // owns, and both were released (the `fetch` UnsupportedScheme escape). A RHS
+  // that moves the old value out zeroes its slot, so the late save reads NULL.
   (mut(sm_save_line) : Option(String)) = Option(String).None;
-  // A side-effecting place's by-bytes save: deferred to the pointer temp's
-  // emission point, after the RHS, together with `deferred_save_c_name` (its
+  // The by-bytes save of any other place, with `deferred_save_c_name` (its
   // temp's C name, for the block-scope stack push below).
   (mut(deferred_save_line) : Option(String)) = Option(String).None;
   (mut(deferred_save_c_name) : String) = String.from("");
@@ -229,55 +224,26 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       if(
         !in_sm,
         if(!is_unit_type(&lhs_type), {
-          match(
-            &place_ptr,
-            .Some(pp) => {
-              // Side-effecting place: the save waits for the pointer temp
-              // (the place's ONE evaluation, taken after the RHS) and copies
-              // the old value through it — same by-bytes rationale as the
-              // `.None` arm below.
-              mut(save) := indent.clone();
-              save.push_str(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base).as_str());
-              save.push_str("; memcpy(&");
-              save.push_str(temp_var_name.as_str());
-              save.push_str(", ");
-              save.push_str(pp.*.as_str());
-              save.push_str(", sizeof(");
-              save.push_str(temp_var_name.as_str());
-              save.push_str(")); // Save old value by bytes through the place pointer");
-              deferred_save_line = Option(String).Some(save);
-              deferred_save_c_name = sanitize_for_c_identifier(&temp_var_name.*, false);
-            },
-            .None => {
-              mut(save) := indent.clone();
-              save.push_str(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base).as_str());
-              // Copy the bytes, never a typed load: the destination may be
-              // uninitialized (a container's next slot, an `unsafe(p.* = v)` into
-              // fresh memory), and a typed load of it is undefined behavior for a
-              // `bool` or an enum. Copying indeterminate bytes is defined, and the
-              // temp is read only by the drop of an RC-bearing old value or by a
-              // consuming parent, both of which see an initialized slot. At -O1
-              // and above the copy is the same load
-              // (issues/fixed/consume-assignment-loads-the-uninitialized-old-value.md,
-              // issues/fixed/an-assignments-old-value-save-reads-uninitialized-memory-for-pod-types.md).
-              save.push_str("; memcpy(&");
-              save.push_str(temp_var_name.as_str());
-              save.push_str(", &(");
-              save.push_str(lhs_code.as_str());
-              save.push_str("), sizeof(");
-              save.push_str(temp_var_name.as_str());
-              save.push_str(")); // Save old value by bytes");
-              context.base.emitter.emit_string_line(&save);
-              // Put the temp on the block-scope stack, as the typed `T temp = lhs;`
-              // did through the emitter's line scan: that scan records only
-              // `<type> <name> = …`, and the escape gate skips a pending drop whose
-              // target is not in C scope, so every early-exit (`return`, `exn`
-              // escape) release of an RC-bearing old value was silently dropped
-              // (issues/fixed/2026-10-15-an-assignments-old-value-save-by-bytes-is-never-released.md).
-              saved_c_name := sanitize_for_c_identifier(&temp_var_name.*, false);
-              context.base.emitter.mark_declared_in_scope(&saved_c_name);
-            }
-          );
+          // Copy the bytes, never a typed load: the destination may be
+          // uninitialized (a container's next slot, an `unsafe(p.* = v)` into
+          // fresh memory), and a typed load of it is undefined behavior for a
+          // `bool` or an enum. Copying indeterminate bytes is defined, and the
+          // temp is read only by the drop of an RC-bearing old value or by a
+          // consuming parent, both of which see an initialized slot. At -O1
+          // and above the copy is the same load
+          // (issues/fixed/consume-assignment-loads-the-uninitialized-old-value.md,
+          // issues/fixed/an-assignments-old-value-save-reads-uninitialized-memory-for-pod-types.md).
+          mut(save) := indent.clone();
+          save.push_str(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base).as_str());
+          save.push_str("; memcpy(&");
+          save.push_str(temp_var_name.as_str());
+          save.push_str(", ");
+          save.push_str(match(&place_ptr, .Some(pp) => pp.clone(), .None => `&(${lhs_code})`).as_str());
+          save.push_str(", sizeof(");
+          save.push_str(temp_var_name.as_str());
+          save.push_str(")); // Save old value by bytes");
+          deferred_save_line = Option(String).Some(save);
+          deferred_save_c_name = sanitize_for_c_identifier(&temp_var_name.*, false);
         }),
         // The LHS is an sm-> slot. When the old-value temp was itself lowered
         // into the
@@ -358,9 +324,10 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
     },
     .None => ()
   );
+  saves_old_value := (sm_save_line.is_some() || deferred_save_line.is_some());
   // Array assignment uses direct struct copy; everything else is scalar.
   if(is_array_type(&lhs_type), {
-    rhs_code := _call_generate_expr(&rhs, indent.clone(), context);
+    mut(rhs_code) := _call_generate_expr(&rhs, indent.clone(), context);
     // Same FTT degrade as the scalar arm below.
     if(rhs_code.starts_with("// Failed to transpile"), {
       mut(ftl) := indent.clone();
@@ -368,6 +335,9 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       context.base.emitter.emit_string_line(&ftl);
       context.current_assignment_save_temp = prev_save_temp;
       return(match(&ei.variable_name(), .Some(v) => sanitize_for_c_identifier(&v.*, false), .None => String.from("")));
+    });
+    if(saves_old_value, {
+      rhs_code = _right_side_before_save(expr, &rhs, rhs_code, &lhs_type, indent, context);
     });
     // A side-effecting place is materialized ONCE here, AFTER the RHS: the
     // pointer temp is the place's single evaluation, and the save and the
@@ -385,8 +355,11 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       deferred_save_line,
       .Some(ds) => {
         context.base.emitter.emit_string_line(&ds);
-        // The block-scope push of the `.None` arm above, at the deferred
-        // emission point.
+        // Put the temp on the block-scope stack, as a typed `T temp = lhs;`
+        // does through the emitter's line scan: that scan records only
+        // `<type> <name> = …`, and the escape gate skips a pending drop whose
+        // target is not in C scope
+        // (issues/fixed/2026-10-15-an-assignments-old-value-save-by-bytes-is-never-released.md).
         context.base.emitter.mark_declared_in_scope(&deferred_save_c_name);
       },
       .None => ()
@@ -408,7 +381,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       context.base.emitter.emit_string_line(&line);
     });
   }, {
-    rhs_code := _reference_value_rhs(&rhs, _call_generate_expr(&rhs, indent.clone(), context), context);
+    mut(rhs_code) := _reference_value_rhs(&rhs, _call_generate_expr(&rhs, indent.clone(), context), context);
     // DEGRADED assignment when the RHS render failed to transpile: splicing
     // the comment into `<type> <name> = <comment>;` breaks the C
     // ("unexpected type name", the c03 dyn(rc(closure)) shape). Same
@@ -420,6 +393,9 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       context.base.emitter.emit_string_line(&ftl);
       context.current_assignment_save_temp = prev_save_temp;
       return(match(&ei.variable_name(), .Some(v) => sanitize_for_c_identifier(&v.*, false), .None => String.from("")));
+    });
+    if(saves_old_value, {
+      rhs_code = _right_side_before_save(expr, &rhs, rhs_code, &lhs_type, indent, context);
     });
     // A side-effecting place is materialized ONCE here, AFTER the RHS: the
     // pointer temp is the place's single evaluation, and the save and the
@@ -437,8 +413,6 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       deferred_save_line,
       .Some(ds) => {
         context.base.emitter.emit_string_line(&ds);
-        // The block-scope push of the `.None` arm above, at the deferred
-        // emission point.
         context.base.emitter.mark_declared_in_scope(&deferred_save_c_name);
       },
       .None => ()
@@ -487,6 +461,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
     lookup_immediate_old_value_drop(ast_expr_id(expr)),
     .Some(drop_expr) => if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(&drop_expr)), {
       context.emitted_deferred_drop_ids.insert(ast_expr_id(&drop_expr));
+      trace_drop_at("old-value", expr, &drop_expr);
       drop_code := _call_generate_expr(&drop_expr, indent.clone(), context);
       if(drop_code.len() > usize(0), {
         context.base.emitter.emit_string_line(`${indent.clone()}${drop_code};`);

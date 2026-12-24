@@ -535,7 +535,7 @@ _compat_impl :: (
   // (`Add(i32)` is a different trait value from `Add(A)`), which the call's
   // where-clause re-application does once the binding is made. Judging the
   // unapplied `Add(A)` rejected every candidate, so
-  // `where(S <: Iterator(Item := A), A <: Add(A))` refused an `i32` iterator
+  // `where(S <: Iterator(Item := A)), where(A <: Add(A))` refused an `i32` iterator
   // (issues/fixed/self-referential-bound-rejects-every-candidate.md).
   // --- Concrete (actual) vs SomeType (expected) ------------------------------
   // An UNCONSTRAINED SomeType (bare generic param, e.g. the free `T` of a
@@ -786,7 +786,12 @@ _compat_impl :: (
           ((alvar.len() > usize(0)) || (elvar.len() > usize(0))) => true,
           true => (alen.* == elen.*)
         );
-        len_ok && recur(&ainner.*, &einner.*, mode, visited)
+        // An element keeps its C representation, so an untyped element flows
+        // into no typed one here: an array constant (`B :: [1, 2]`) takes its
+        // slot's type, each element checked, where the slot evaluates it
+        // (evaluator/values/integer.yo `adopt_comptime_slot_type`).
+        elem_mode := if(is_comptime_int_type(&ainner.*) || is_comptime_float_type(&ainner.*) || is_comptime_string_type(&ainner.*), _exact_mode(mode), mode);
+        len_ok && recur(&ainner.*, &einner.*, elem_mode, visited)
       },
       _ => false
     ),

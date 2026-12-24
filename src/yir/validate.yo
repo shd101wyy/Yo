@@ -22,12 +22,13 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, SharedList } :: import("../types/definitions.yo");
-{ is_integer_type, is_float_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
-{ type_needs_drop, type_requires_explicit_copy, is_gen_struct_type } :: import("../types/utils.yo");
+{ is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
+{ type_requires_explicit_copy, is_gen_struct_type, type_mentions_some_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 {
   Body,
+  FnRef,
   Phase,
   LocalKind,
   LocalId,
@@ -37,9 +38,12 @@
   Operand,
   OperandList,
   Callee,
+  ClosureTrait,
+  RuntimeFn,
   AggregateKind,
   PrimOp,
   CastKind,
+  CheckKind,
   SuspendKind,
   Reason,
   RegionKind,
@@ -52,10 +56,10 @@
   body_is_complete
 }
 :: import("./body.yo");
-{ step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_is_callable, sig_is_variadic, prim_arity } :: import("./place-type.yo");
+{ step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
 { Bits, Graph, build_graph } :: import("./graph.yo");
 { LiveMode, liveness, live_across } :: import("./liveness.yo");
-{ place_text, prim_op_name, cast_kind_name } :: import("./dump.yo");
+{ place_text, prim_op_name, cast_kind_name, check_kind_name } :: import("./dump.yo");
 // ---------------------------------------------------------------------------
 // Rules and violations
 // ---------------------------------------------------------------------------
@@ -212,6 +216,9 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
       if(match(fail.location, .Some(site) => !_operand_in_range(body, site), .None => false), {
         return(.Some(String.from("its location names an id the body does not have")));
       });
+      if(match(fail.shown, .Some(shown) => (!_operand_in_range(body, shown.found) || !_operand_in_range(body, shown.limit)), .None => false), {
+        return(.Some(String.from("what it shows names an id the body does not have")));
+      });
     },
     .Suspend(_, _, value, dest) => {
       if(match(value, .Some(operand) => !_operand_in_range(body, operand.*), .None => false), {
@@ -261,6 +268,9 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
   places := body.places.len();
   if(body.provenance.len() != n, {
     _report(out, Rule.V1, .None, .None, `the body has ${n} statement(s) and ${body.provenance.len()} provenance row(s)`);
+  });
+  if(match(&body.key.function, .Some(id) => (id.len() == usize(0)), .None => false), {
+    _report(out, Rule.V1, .None, .None, String.from("the key names the body's function by an empty id"));
   });
   // The regions.
   if(body.regions.len() == usize(0), {
@@ -381,7 +391,9 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
         _report(out, Rule.V1, .None, .None, `the signature's capture record _${c} is not a captures local`);
       });
     },
-    .None => ()
+    .None => if(body.signature.captures_owned, {
+      _report(out, Rule.V1, .None, .None, String.from("the signature owns a capture record and has none"));
+    })
   );
   i = usize(0);
   while(i < body.signature.known.len(), i = (i + usize(1)), {
@@ -452,9 +464,9 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
 /// model, and rules V7 and V8 follow no move along such a path.
 /// `scrutinee(l)` is the enum place whose `discriminant` is the one
 /// assignment of temporary `l`. `fact_base(p)` is the first of the bits
-/// rule V8 keeps for place `p`, one per variant, when an n-way `branch`
-/// switches on `p`, and `NO_FACT` otherwise; those bits come after one bit
-/// a place, and `fact_size` counts both.
+/// rule V8 keeps for place `p`, one per variant, when `p` is an enum, and
+/// `NO_FACT` otherwise; those bits come after one bit a place, and
+/// `fact_size` counts both.
 _Cx :: struct(
   graph : Graph,
   roles : ArrayList(LocalRole),
@@ -482,7 +494,7 @@ _place_is_whole :: (fn(body : &Body, place : PlaceId, requires(usize(place) < bo
 );
 /// Place `a`'s path is a prefix of place `b`'s (or the two are one place).
 _is_prefix :: (
-  fn(body : &Body, a : PlaceId, b : PlaceId, requires(usize(a) < body.places.len(), usize(b) < body.places.len()), ensures(!prefix || (body.places(usize(a)).local == body.places(usize(b)).local))) -> (prefix : bool)
+  fn(body : &Body, a : PlaceId, b : PlaceId, requires((usize(a) < body.places.len()) && (usize(b) < body.places.len())), ensures(!prefix || (body.places(usize(a)).local == body.places(usize(b)).local))) -> (prefix : bool)
 )({
   pa := body.places(usize(a));
   pb := body.places(usize(b));
@@ -618,23 +630,18 @@ _make_cx :: (
       .Diverge => ()
     );
   });
-  // The variant facts: a run of bits for each place a `branch` switches on.
+  // The variant facts: a run of bits for each place that is an enum.
   mut(fact_base) := ArrayList(u32).with_capacity(places + usize(1));
+  (mut(fact_size) : usize) = places;
   p = usize(0);
   while(p < places, p = (p + usize(1)), {
-    fact_base.push(_NO_FACT);
-  });
-  (mut(fact_size) : usize) = places;
-  s = usize(0);
-  while(s < n, s = (s + usize(1)), {
-    match(
-      _branch_scrutinee(body, &scrutinee, u32(s)),
-      .Some(place) => if((fact_base(usize(place)) == _NO_FACT) && (_place_variants(&types, place) > usize(0)), {
-        fact_base(usize(place)) = u32(fact_size);
-        fact_size = (fact_size + _place_variants(&types, place));
-      }),
-      .None => ()
-    );
+    variants := _place_variants(&types, u32(p));
+    if(variants > usize(0), {
+      fact_base.push(u32(fact_size));
+      fact_size = (fact_size + variants);
+    }, {
+      fact_base.push(_NO_FACT);
+    });
   });
   _Cx(
     graph : build_graph(body),
@@ -819,6 +826,11 @@ _is_int :: (fn(t : &TypeValue, ensures(!int || !is_float_type(t))) -> (int : boo
     _ => false
   )
 });
+/// A floating-point type: `f32`, `f64` or C's `long double`.
+_is_float :: (fn(t : &TypeValue, ensures(!float || !is_bool_type(t))) -> (float : bool))({
+  base := step_base(t);
+  is_float_type(&base) || is_long_double_type(&base)
+});
 /// A reference.
 _is_ref :: (fn(t : &TypeValue, ensures(!reference || !is_bool_type(t))) -> (reference : bool))({
   base := step_base(t);
@@ -829,6 +841,16 @@ _is_ptr :: (fn(t : &TypeValue, ensures(!pointer || !is_bool_type(t))) -> (pointe
   base := step_base(t);
   match(&base, Rc(.Pointer(_)) => true, _ => false)
 });
+/// An extern C type: its layout is the C compiler's alone.
+_is_extern :: (fn(t : &TypeValue, ensures(!is_extern || !is_bool_type(t))) -> (is_extern : bool))({
+  base := step_base(t);
+  match(&base, Rc(.ExternOpaqueT(_, _)) => true, _ => false)
+});
+/// A scalar C converts to and from: an integer, a floating-point number,
+/// `bool` or a raw pointer.
+_is_scalar :: (fn(t : &TypeValue, ensures(!scalar || !is_unit_type(t))) -> (scalar : bool))(
+  _is_int(t) || _is_float(t) || is_bool_type(&step_base(t)) || _is_ptr(t)
+);
 /// An enum.
 _is_enum :: (fn(t : &TypeValue, ensures(!is_enum || !is_bool_type(t))) -> (is_enum : bool))({
   base := step_base(t);
@@ -912,7 +934,7 @@ _v4_prim :: (
   a := operands.index(usize(0));
   two := (operands.len() == usize(2));
   same_pair := (!two || _same_type(a, operands.index(usize(1))));
-  numeric := (_is_int(a) || is_float_type(a));
+  numeric := (_is_int(a) || _is_float(a));
   match(
     op,
     .Add => cond((numeric && same_pair && _same_type(ty, a)) => .None, true => .Some(`prim(${name}) wants two operands of one numeric type and that type as its result`)),
@@ -954,9 +976,9 @@ _v4_cast :: (fn(kind : CastKind, from : &TypeValue, to : &TypeValue, ensures(mat
   ok := match(
     kind,
     .IntToInt => (_is_int(from) && _is_int(to)),
-    .IntToFloat => (_is_int(from) && is_float_type(to)),
-    .FloatToInt => (is_float_type(from) && _is_int(to)),
-    .FloatToFloat => (is_float_type(from) && is_float_type(to)),
+    .IntToFloat => (_is_int(from) && _is_float(to)),
+    .FloatToInt => (_is_float(from) && _is_int(to)),
+    .FloatToFloat => (_is_float(from) && _is_float(to)),
     .BoolToInt => (is_bool_type(from) && _is_int(to)),
     .PtrToPtr => (_is_ptr(from) && _is_ptr(to)),
     .PtrToInt => (_is_ptr(from) && _is_int(to)),
@@ -966,7 +988,8 @@ _v4_cast :: (fn(kind : CastKind, from : &TypeValue, to : &TypeValue, ensures(mat
     .DynErase => _same_pointer_kind(from, to),
     .DynUpcast => _same_pointer_kind(from, to),
     .DynDowncast => _same_pointer_kind(from, to),
-    .Transparent => true
+    .Transparent => true,
+    .Foreign => ((_is_extern(from) && (_is_scalar(to) || _is_extern(to))) || (_is_scalar(from) && _is_extern(to)))
   );
   cond(ok => .None, true => .Some(`cast(${name}) from ${type_to_string_for_message(from)} to ${type_to_string_for_message(to)}: the kind does not fit these types`))
 });
@@ -1174,11 +1197,11 @@ _v4_stmt :: (
     .Read(_) => .None,
     .Drop(place, _, _) => match(
       &cx.types(usize(place.*)),
-      .Some(t) => cond(type_needs_drop(t) => .None, true => .Some(`drop(${place_text(body, place.*)}) drops a place of type ${type_to_string_for_message(t)}, which has no drop glue`)),
+      .Some(t) => cond(has_drop_glue(t) => .None, true => .Some(`drop(${place_text(body, place.*)}) drops a place of type ${type_to_string_for_message(t)}, which has no drop glue`)),
       .None => .None
     ),
     .StorageDead(_) => .None,
-    .Check(_, operand, fail) => {
+    .Check(kind, operand, fail) => {
       match(
         operand_type(body, operand.*),
         .Ok(t) => if(!is_bool_type(&step_base(&t)), {
@@ -1190,9 +1213,37 @@ _v4_stmt :: (
       );
       // The panic's message is a string constant with a value.
       message := body.consts.index(usize(fail.message));
-      if(!_is_string(&message.ty) || !match(&message.kind, .Value => true, .SizeOf(_) => false, .AlignOf(_) => false, .TypeId(_) => false), {
+      if(!_is_string(&message.ty) || !match(&message.kind, .Value => true, .Made => true, .SizeOf(_) => false, .AlignOf(_) => false, .TypeId(_) => false), {
         return(.Some(`a check's message is a constant of type ${type_to_string_for_message(&message.ty)}, not a string`));
       });
+      // What it shows: the index and the length of a bounds check, the count
+      // and the width of a shift check, two integers of one type.
+      match(
+        fail.shown,
+        .Some(shown) => {
+          if(!((kind.* == CheckKind.Bounds) || (kind.* == CheckKind.Shift)), {
+            return(.Some(`a ${check_kind_name(kind.*)} check shows a value and a limit, which only a bounds or a shift check has`));
+          });
+          found := match(
+            operand_type(body, shown.found),
+            .Ok(t) => t,
+            .Err(e) => {
+              return(.Some(e.message.clone()));
+            }
+          );
+          limit := match(
+            operand_type(body, shown.limit),
+            .Ok(t) => t,
+            .Err(e) => {
+              return(.Some(e.message.clone()));
+            }
+          );
+          if(!_is_int(&found) || !_same_type(&found, &limit), {
+            return(.Some(`a check shows a value of type ${type_to_string_for_message(&found)} and a limit of type ${type_to_string_for_message(&limit)}, not two integers of one type`));
+          });
+        },
+        .None => ()
+      );
       // The site it reports is a value: an operand with a type that has one.
       match(
         fail.location,
@@ -1233,6 +1284,125 @@ _v4_stmt :: (
     .Diverge => .None
   )
 });
+/// Whether `inst` can be the slot type `def` of a definition's signature
+/// with the binders of `found` bound to its type arguments. The two types
+/// are walked together, so an `&` or a constructor too many is seen
+/// wherever it stands. A part the type arguments do not settle agrees with
+/// anything: a variable with no entry (`Self`'s associated types, an
+/// `Impl(…)`), an array's length bound by name, what a trait object spells,
+/// a part that is itself open in `inst` (the trial of a generic body), and the
+/// constructor of a struct read out of itself (`Self` in `N(T)`'s fields), whose
+/// shell records none.
+_is_instance :: (
+  fn(body : &Body, found : &FnRef, def : &TypeValue, inst : &TypeValue, ensures(ok || !is_bool_type(def) || !is_bool_type(inst))) -> (ok : bool)
+)({
+  d := step_base(def);
+  i := step_base(inst);
+  if(match(&i, Rc(.SomeT({ id : _ })) => true, _ => false), {
+    return(true);
+  });
+  match(
+    &d,
+    Rc(.SomeT({ name : name })) => {
+      // An impl and a function in it may both bind the name: either entry.
+      (mut(bound) : bool) = false;
+      (mut(a) : u32) = u32(0);
+      while(a < found.type_arg_count, a = (a + u32(1)), {
+        arg := body.type_args.index(usize(found.first_type_arg + a));
+        if(arg.name == name.*, {
+          bound = true;
+          if(_same_type(&arg.ty, &i) || type_mentions_some_type(&arg.ty), {
+            return(true);
+          });
+        });
+      });
+      !bound
+    },
+    Rc(.Reference(dp, d_mut, _)) => match(&i, Rc(.Reference(ip, i_mut, _)) => ((d_mut.* == i_mut.*) && recur(body, found, dp, ip)), _ => false),
+    Rc(.Pointer(dp)) => match(&i, Rc(.Pointer(ip)) => recur(body, found, dp, ip), _ => false),
+    Rc(.SliceT(de)) => match(&i, Rc(.SliceT(ie)) => recur(body, found, de, ie), _ => false),
+    Rc(.Array(de, d_len, d_var)) => match(&i, Rc(.Array(ie, i_len, _)) => (((d_len.* == i_len.*) || !d_var.is_empty()) && recur(body, found, de, ie)), _ => false),
+    Rc(.Tuple(_, dts)) => match(&i, Rc(.Tuple(_, its)) => _are_instances(body, found, dts, its), _ => false),
+    Rc(.Struct({ constructor_func_id : d_ctor, type_arguments : dts })) => match(
+      &i,
+      Rc(.Struct({ constructor_func_id : i_ctor, type_arguments : its })) => cond(type_mentions_some_type(&d) => ((d_ctor.is_empty() || i_ctor.is_empty() || (d_ctor.* == i_ctor.*)) && _are_instances(body, found, dts, its)), true => (_same_type(&d, &i) || type_mentions_some_type(&i))),
+      _ => false
+    ),
+    Rc(.EnumT({ type_arguments : dts })) => match(
+      &i,
+      Rc(.EnumT({ type_arguments : its })) => cond(type_mentions_some_type(&d) => _are_instances(body, found, dts, its), true => (_same_type(&d, &i) || type_mentions_some_type(&i))),
+      _ => false
+    ),
+    // A type constructor applied to a variable, a function type and a trait
+    // object name their variables where the walk does not read them.
+    Rc(.TypeAppT(_, _)) => true,
+    Rc(.Func({ result : _ })) => true,
+    Rc(.FnTraitT({ call_result : _ })) => true,
+    Rc(.TraitT({ name : _ })) => true,
+    Rc(.FutureTraitT({ output : _ })) => true,
+    Rc(.DynT({ required_trait_types : _ })) => true,
+    _ => _same_type(&d, &i)
+  )
+});
+/// `_is_instance` over two lists. Lists of two lengths are not compared: a
+/// constructor's shell records no type arguments.
+_are_instances :: (
+  fn(body : &Body, found : &FnRef, defs : &SharedList(TypeValue), insts : &SharedList(TypeValue), ensures(ok || (defs.len() == insts.len()))) -> (ok : bool)
+)({
+  if(defs.len() != insts.len(), {
+    return(true);
+  });
+  (mut(k) : usize) = usize(0);
+  while(k < defs.len(), k = (k + usize(1)), {
+    match(
+      defs.get(k),
+      .Some(d) => match(
+        insts.get(k),
+        .Some(i) => if(!_is_instance(body, found, &d, &i), {
+          return(false);
+        }),
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  true
+});
+/// What is wrong with the instantiated signature of function `f`: `sig` is
+/// `def_sig` with the type arguments in place of the binders, slot by slot.
+/// The caller has checked that both are function types over one number of
+/// parameters.
+_v4_instance :: (
+  fn(body : &Body, f : usize, requires(f < body.fns.len()), ensures(match(&why, .Some(w) => (w.len() > usize(0)), .None => true))) -> (why : Option(String))
+)({
+  found := body.fns.index(f);
+  defs := sig_params(&found.def_sig);
+  insts := sig_params(&found.sig);
+  (mut(k) : usize) = usize(0);
+  while((k < defs.len()) && (k < insts.len()), k = (k + usize(1)), {
+    if(!_is_instance(body, found, defs.index(k), insts.index(k)), {
+      return(.Some(`parameter ${k} of the function ${found.name} has the type ${type_to_string_for_message(insts.index(k))}, which is not its definition's ${type_to_string_for_message(defs.index(k))} under the type arguments`));
+    });
+  });
+  match(
+    sig_result(&found.def_sig),
+    .Some(d) => match(
+      sig_result(&found.sig),
+      .Some(i) => cond(
+        _is_instance(body, found, &d, &i) => .None,
+        true => .Some(`the result of the function ${found.name} has the type ${type_to_string_for_message(&i)}, which is not its definition's ${type_to_string_for_message(&d)} under the type arguments`)
+      ),
+      .None => .None
+    ),
+    .None => .None
+  )
+});
+/// Function `f` is the function the body is the body of: its `instance` is
+/// the body's `key.function`.
+_is_own :: (fn(body : &Body, f : usize, requires(f < body.fns.len()), ensures(!own || body.key.function.is_some())) -> (own : bool))({
+  found := body.fns.index(f);
+  match(&body.key.function, .Some(mine) => match(&found.instance, .Some(theirs) => (theirs.* == mine.*), .None => false), .None => false)
+});
 /// Rule V4. Each statement is typed: an rvalue's type is its destination's
 /// (origins aside, `_same_type`); an rvalue with no destination has type
 /// unit or never; an aggregate has one operand per field, each of the
@@ -1245,7 +1415,8 @@ _v4_stmt :: (
 /// it has one, a value; a `drop` place has drop glue. A capture record may
 /// fill a slot that hides its type. A function the body names has two
 /// signatures over the same run-time parameters (`FnRef`): both are
-/// function types with one number of parameters, and each of its type
+/// function types with one number of parameters, `sig` is `def_sig` with the
+/// type arguments in place of the binders (`_is_instance`), and each of its type
 /// arguments names its binder.
 _v4 :: (fn(body : &Body, cx : &_Cx, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   (mut(f) : usize) = usize(0);
@@ -1260,8 +1431,18 @@ _v4 :: (fn(body : &Body, cx : &_Cx, out : &mut ArrayList(Violation), ensures(out
         .None,
         `the function ${found.name} has ${sig_params(&found.def_sig).len()} parameter(s) in its definition's signature and ${sig_params(&found.sig).len()} in the instantiated one: both are over the run-time parameters alone`
       ),
-      true => ()
+      true => match(_v4_instance(body, f), .Some(why) => _report(out, Rule.V4, .None, .None, why), .None => ())
     );
+    // A call of the body's own function has the body's run-time parameters.
+    if(_is_own(body, f) && (sig_params(&found.sig).len() != body.signature.params.len()), {
+      _report(
+        out,
+        Rule.V4,
+        .None,
+        .None,
+        `the function ${found.name} is the body's own and has ${sig_params(&found.sig).len()} parameter(s) where the body has ${body.signature.params.len()}: both are over the run-time parameters alone`
+      );
+    });
     (mut(a) : u32) = u32(0);
     while(a < found.type_arg_count, a = (a + u32(1)), {
       if(body.type_args.index(usize(found.first_type_arg + a)).name.len() == usize(0), {
@@ -1413,7 +1594,7 @@ _no_edge :: (fn(body : &Body, cx : &_Cx, s : StmtId, t : StmtId, state : &mut Bi
 _U :: usize(0);
 _A :: usize(1);
 _D :: usize(2);
-_v6_set :: (fn(state : &mut Bits, l : usize, which : usize, requires(((l * usize(3)) + usize(2)) < state.size, which <= usize(2)), ensures(state.size == old(state.size))) -> unit)({
+_v6_set :: (fn(state : &mut Bits, l : usize, which : usize, requires((((l * usize(3)) + usize(2)) < state.size) && (which <= usize(2))), ensures(state.size == old(state.size))) -> unit)({
   state.clear((l * usize(3)) + _U);
   state.clear((l * usize(3)) + _A);
   state.clear((l * usize(3)) + _D);
@@ -1702,16 +1883,105 @@ _v7_transfer :: (
     );
   });
 });
+/// Report statement `s` when `operand` is a `copy`; `position` names what
+/// takes the operand away whatever its type.
+_v7_must_move :: (
+  fn(
+    body : &Body,
+    s : usize,
+    operand : Operand,
+    position : &(str, static),
+    out : &mut ArrayList(Violation),
+    ensures((out.len() >= old(out.len())) && (out.len() <= (old(out.len()) + usize(1))))
+  ) -> unit
+)({
+  match(
+    operand,
+    .Copy(place) => _report(
+      out,
+      Rule.V7,
+      .Some(u32(s)),
+      .Some(body.places(usize(place)).local),
+      `s${s} copies ${place_text(body, place)} as ${position}, which is taken whatever its type: the operand is a move`
+    ),
+    .Move(_) => (),
+    .Const(_) => (),
+    .Func(_) => (),
+    .Static(_) => ()
+  );
+});
+/// The half of rule V7's `copy` that no type decides. Three statements take
+/// an operand away whatever its type, so that operand is a `move`: a
+/// closure call through `FnOnce` takes its receiver (decision 37: the
+/// evaluator marks the binding moved, and a second call is E0901),
+/// `FutureStart` takes the value it starts, and an `await` takes the future
+/// it polls. `type_requires_explicit_copy` answers false for a closure
+/// whose captures are all `Copy` and for a type that mentions an open type
+/// variable, so the type check of `_v7_transfer` accepts a `copy` there.
+/// Every other operand is taken or left as its type says.
+_v7_taken :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    match(
+      &body.stmts(s),
+      .Assign(_, rv) => match(
+        rv,
+        .Use(_) => (),
+        .Ref(_, _, _) => (),
+        .AddrOf(_) => (),
+        .Aggregate(_, _, _) => (),
+        .Call(callee, args) => match(
+          callee,
+          .Direct(_) => (),
+          .Indirect(_) => (),
+          .Dyn(_, _) => (),
+          .Closure(trait_, recv, _) => match(
+            trait_.*,
+            .Fn => (),
+            .FnMut => (),
+            .FnOnce => _v7_must_move(body, s, recv.*, "the receiver of a call through FnOnce", out)
+          ),
+          .Runtime(f, _) => if((f.* == RuntimeFn.FutureStart) && (args.count > u32(0)), {
+            _v7_must_move(body, s, body.operands(usize(args.first)), "the value of a future that is started", out);
+          })
+        ),
+        .Discriminant(_) => (),
+        .Len(_) => (),
+        .Prim(_, _, _) => (),
+        .Cast(_, _, _) => (),
+        .Opaque(_, _, _) => ()
+      ),
+      .Read(_) => (),
+      .Drop(_, _, _) => (),
+      .StorageDead(_) => (),
+      .Check(_, _, _) => (),
+      .Suspend(kind, _, value, _) => match(
+        value,
+        .Some(operand) => if(kind.* == SuspendKind.Await, {
+          _v7_must_move(body, s, operand.*, "the future an await polls", out);
+        }),
+        .None => ()
+      ),
+      .Asm(_, _, _, _) => (),
+      .Branch(_, _) => (),
+      .Jump(_) => (),
+      .Return => (),
+      .Diverge => ()
+    );
+  });
+});
 /// Rule V7. A place is read, moved, lent or dropped only where it is
 /// initialized on every path: after a `move` or a `drop` of a place, no
 /// place that overlaps it is used until a store assigns the moved place or
 /// one that holds it. `copy` only at a `Copy` type
-/// (`type_requires_explicit_copy`, the evaluator's own predicate). A path
+/// (`type_requires_explicit_copy`, the evaluator's own predicate), and
+/// never where the statement's form takes the operand (`_v7_taken`). A path
 /// that crosses a `deref-raw` is not followed: what lies behind a raw
 /// pointer is outside the model.
 _v7 :: (fn(body : &Body, cx : &_Cx, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   init := Bits.new(body.places.len());
   _solve_forward(body, cx, &init, true, _v7_transfer, _no_edge, out);
+  _v7_taken(body, out);
 });
 // ---------------------------------------------------------------------------
 // V9: two-phase references
@@ -1774,7 +2044,7 @@ _v9 :: (fn(body : &Body, cx : &_Cx, phase : Phase, out : &mut ArrayList(Violatio
 });
 /// What is wrong with the two-phase `ref` at `s` whose activation is `at`.
 _v9_ref :: (
-  fn(body : &Body, cx : &_Cx, phase : Phase, s : usize, at : usize, requires(s < body.stmts.len(), at < body.stmts.len()), ensures(match(&why, .Some(w) => (w.len() > usize(0)), .None => true))) -> (why : Option(String))
+  fn(body : &Body, cx : &_Cx, phase : Phase, s : usize, at : usize, requires((s < body.stmts.len()) && (at < body.stmts.len())), ensures(match(&why, .Some(w) => (w.len() > usize(0)), .None => true))) -> (why : Option(String))
 )({
   if(phase == Phase.Emit, {
     return(.Some(String.from("a two-phase mark is left in phase emit")));
@@ -1865,9 +2135,27 @@ _v9_ref :: (
   if(!moved, {
     return(.Some(`the call s${at} does not take the two-phase temporary _${l} as an operand`));
   });
+  // The end of the temporary's storage may stand between them: on a path
+  // that leaves before the call (a later operand that returns), where the
+  // loan is never activated. A path that went on from there to the call
+  // would move a local whose storage is dead, which V6 refuses.
   (mut(between) : usize) = (s + usize(1));
   while(between < at, between = (between + usize(1)), {
-    if(_stmt_names_local(body, cx, between, l), {
+    ends_it := match(
+      &body.stmts(between),
+      .Assign(_, _) => false,
+      .Read(_) => false,
+      .Drop(_, _, _) => false,
+      .StorageDead(dead) => (usize(dead.*) == l),
+      .Check(_, _, _) => false,
+      .Suspend(_, _, _, _) => false,
+      .Asm(_, _, _, _) => false,
+      .Branch(_, _) => false,
+      .Jump(_) => false,
+      .Return => false,
+      .Diverge => false
+    );
+    if(!ends_it && _stmt_names_local(body, cx, between, l), {
       return(.Some(`s${between} names the two-phase temporary _${l} before its call s${at}`));
     });
   });
@@ -2032,14 +2320,27 @@ validate :: (fn(body : &Body, phase : Phase, ensures((body.regions.len() > usize
 // by-value parameter and an owned capture record, the local holds nothing
 // with drop glue on any path.
 //
-// The state has a bit a place, "on every path to here this place holds no
-// value" (moved out, dropped, or never assigned), and a bit for each
-// variant of each enum place an n-way `branch` switches on, "on every path
-// to here this place is that variant". Paths meet by intersection.
+// The state has a bit a place, "on every path to here this place holds
+// nothing with drop glue" (moved out, dropped, never assigned, or every
+// part of it is so), and a bit for each variant of each enum place, "on
+// every path to here this place is not that variant". Paths meet by
+// intersection.
+//
+// A variant is excluded by an edge of an n-way `branch` taken for other
+// variants, and by a move or a drop of a payload of another variant, which
+// only that variant has. A store to the place, a `&mut` and an address
+// clear what is excluded. The variant is known when one is left.
+//
+// The place's own bit is set where a move, a drop or an edge leaves it with
+// nothing to drop, innermost place first, so that two paths that empty an
+// enum in two ways (one moves the payload of `Ok`, the other of `Err`; one
+// moves a payload, the other is the variant with none) still agree where
+// they meet. A store to a part clears the bit of every place that contains
+// the part, and the other parts of such a place then hold nothing.
 /// Whether `place` holds nothing with drop glue in `state`: 0 when it holds
 /// nothing, 1 when it may hold a value (a leak), 2 when it is an enum whose
-/// variant the state does not know and that has a variant with nothing to
-/// drop.
+/// variant the state does not know and the variants that are left differ:
+/// some hold nothing and some a value.
 _v8_cover :: (
   fn(body : &Body, cx : &_Cx, state : &Bits, place : PlaceId, requires(usize(place) < body.places.len()), ensures(verdict <= usize(2))) -> (verdict : usize)
 )({
@@ -2053,16 +2354,16 @@ _v8_cover :: (
       return(usize(0));
     }
   );
-  if(!type_needs_drop(&ty), {
+  if(!has_drop_glue(&ty), {
     return(usize(0));
   });
-  l := usize(body.places(usize(place)).local);
-  depth := body.places(usize(place)).step_count;
   match(
     &ty,
-    // A counted cell is one value: its count is released whole.
+    // A counted cell is one value: its count is released whole. So is a
+    // struct whose glue is its own.
     Rc(.Struct({ field_types : fts, is_reference_semantics : is_ref })) => cond(
       is_ref.* => usize(1),
+      !_any_has_glue(&_types_of(fts)) => usize(1),
       true => _v8_cover_fields(body, cx, state, place, &_types_of(fts), .None)
     ),
     Rc(.Tuple(_, fts)) => _v8_cover_fields(body, cx, state, place, &_types_of(fts), .None),
@@ -2070,71 +2371,53 @@ _v8_cover :: (
       if(is_ref.*, {
         return(usize(1));
       });
-      // The variant: a fact of a `branch`, or a payload place of one
-      // variant that holds nothing (a move out of it proves the variant).
-      (mut(variant) : Option(u32)) = .None;
+      // An enum whose glue is its own is one value, whatever its variant.
+      (mut(of_a_field) : bool) = false;
+      (mut(w) : usize) = usize(0);
+      while(!of_a_field && (w < vfs.len()), w = (w + usize(1)), {
+        of_a_field = match(vfs.get(w), .Some(fts) => _any_has_glue(&_types_of(&fts)), .None => false);
+      });
+      if(!of_a_field, {
+        return(usize(1));
+      });
+      // The variants the state has not excluded. The enum holds nothing
+      // when each of them does, leaks when each of them does, and is not
+      // stated when they differ.
       base := cx.fact_base(usize(place));
-      if(base != _NO_FACT, {
-        (mut(v) : usize) = usize(0);
-        while(v < vfs.len(), v = (v + usize(1)), {
-          if(state.get(usize(base) + v), {
-            variant = .Some(u32(v));
+      (mut(left) : usize) = usize(0);
+      (mut(empty) : usize) = usize(0);
+      (mut(full) : usize) = usize(0);
+      (mut(v) : usize) = usize(0);
+      while(v < vfs.len(), v = (v + usize(1)), {
+        if(!((base != _NO_FACT) && state.get(usize(base) + v)), {
+          left = (left + usize(1));
+          of_variant := match(vfs.get(v), .Some(fts) => _v8_cover_fields(body, cx, state, place, &_types_of(&fts), .Some(u32(v))), .None => usize(1));
+          if(of_variant == usize(0), {
+            empty = (empty + usize(1));
+          });
+          if(of_variant == usize(1), {
+            full = (full + usize(1));
           });
         });
       });
-      if(variant.is_none(), {
-        (mut(k) : usize) = usize(cx.local_places_first(l));
-        while(k < usize(cx.local_places_first(l + usize(1))), k = (k + usize(1)), {
-          other := cx.local_places(k);
-          other_pl := body.places(usize(other));
-          if((other_pl.step_count == (depth + u32(1))) && _is_prefix(body, place, other) && state.get(usize(other)), {
-            match(
-              body.steps(usize(other_pl.first_step + depth)),
-              .Field(_) => (),
-              .Payload(v, _) => {
-                variant = .Some(v);
-              },
-              .Index(_) => (),
-              .DerefRef(_) => (),
-              .DerefOwn(_) => (),
-              .DerefRaw => ()
-            );
-          });
-        });
-      });
-      match(
-        variant,
-        .Some(v) => match(vfs.get(usize(v)), .Some(fts) => _v8_cover_fields(body, cx, state, place, &_types_of(&fts), .Some(v)), .None => usize(1)),
-        .None => {
-          // The body does not say which variant this is. When some
-          // variant has nothing to drop the value may be that one.
-          (mut(some_empty) : bool) = false;
-          (mut(v) : usize) = usize(0);
-          while(v < vfs.len(), v = (v + usize(1)), {
-            (mut(any_drop) : bool) = false;
-            match(
-              vfs.get(v),
-              .Some(fts) => {
-                (mut(f) : usize) = usize(0);
-                while(f < fts.len(), f = (f + usize(1)), {
-                  if(match(fts.get(f), .Some(ft) => type_needs_drop(&ft), .None => false), {
-                    any_drop = true;
-                  });
-                });
-              },
-              .None => ()
-            );
-            if(!any_drop, {
-              some_empty = true;
-            });
-          });
-          cond(some_empty => usize(2), true => usize(1))
-        }
-      )
+      cond((empty == left) => usize(0), (full == left) => usize(1), true => usize(2))
     },
     // A handle, a buffer, a `Dyn`, a closure: one value, dropped whole.
     _ => usize(1)
   )
+});
+/// One of `fields` has drop glue. A struct or an enum that has glue and no
+/// such field has it of its own: its type has a `Drop` impl, or owns a
+/// buffer through a raw pointer. Its fields say nothing of what it holds,
+/// and it is dropped whole.
+_any_has_glue :: (fn(fields : &ArrayList(TypeValue), ensures(!any || (fields.len() > usize(0)))) -> (any : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < fields.len(), i = (i + usize(1)), {
+    if(has_drop_glue(fields.index(i)), {
+      return(true);
+    });
+  });
+  false
 });
 /// `_v8_cover` over the fields of `place`: the fields of a struct or a
 /// tuple (`variant` is `.None`), or the payload of variant `variant` of an
@@ -2172,7 +2455,7 @@ _v8_cover_fields :: (
     verdict := match(
       child,
       .Some(c) => _v8_cover(body, cx, state, c),
-      .None => cond(type_needs_drop(fields.index(f)) => usize(1), true => usize(0))
+      .None => cond(has_drop_glue(fields.index(f)) => usize(1), true => usize(0))
     );
     if(verdict == usize(1), {
       return(usize(1));
@@ -2194,7 +2477,8 @@ _v8_check :: (
     out.push(Violation(rule : Rule.V8, stmt : .Some(s), local : .Some(u32(l)), class : "variant-not-stated", message : `_${l} holds an enum at s${s}, ${what}, and the body does not state its variant there: it leaks unless the variant has nothing to drop`));
   });
 });
-/// Clear what the state knows of the variant of place `p`.
+/// Clear what the state knows of the variant of place `p`: no variant is
+/// excluded.
 _v8_forget_variant :: (fn(cx : &_Cx, state : &mut Bits, p : PlaceId, requires(usize(p) < cx.fact_base.len()), ensures(state.size == old(state.size))) -> unit)({
   base := cx.fact_base(usize(p));
   if(base != _NO_FACT, {
@@ -2202,6 +2486,75 @@ _v8_forget_variant :: (fn(cx : &_Cx, state : &mut Bits, p : PlaceId, requires(us
     while(v < _place_variants(&cx.types, p), v = (v + usize(1)), {
       state.clear(usize(base) + v);
     });
+  });
+});
+/// The place whose path is the first `depth` steps of `place`'s, when the
+/// body has it.
+_v8_prefix_place :: (
+  fn(body : &Body, cx : &_Cx, place : PlaceId, depth : u32, requires(usize(place) < body.places.len()), ensures(match(found, .Some(q) => (usize(q) < body.places.len()), .None => true))) -> (found : Option(PlaceId))
+)({
+  l := usize(body.places(usize(place)).local);
+  (mut(k) : usize) = usize(cx.local_places_first(l));
+  while(k < usize(cx.local_places_first(l + usize(1))), k = (k + usize(1)), {
+    other := cx.local_places(k);
+    if((usize(other) < body.places.len()) && (body.places(usize(other)).step_count == depth) && _is_prefix(body, other, place), {
+      return(.Some(other));
+    });
+  });
+  .None
+});
+/// `place` holds nothing now. Each place that contains it and so holds
+/// nothing either gets its bit, innermost first.
+_v8_close_up :: (fn(body : &Body, cx : &_Cx, state : &mut Bits, place : PlaceId, requires(usize(place) < body.places.len()), ensures(state.size == old(state.size))) -> unit)({
+  (mut(depth) : u32) = body.places(usize(place)).step_count;
+  while(depth > u32(0), {
+    depth = (depth - u32(1));
+    match(
+      _v8_prefix_place(body, cx, place, depth),
+      .Some(outer) => if(!state.get(usize(outer)), {
+        if(cx.untracked.get(usize(outer)) || (_v8_cover(body, cx, state, outer) != usize(0)), {
+          return();
+        });
+        state.set(usize(outer));
+      }),
+      .None => ()
+    );
+  });
+});
+/// A move or a drop of `place` reads a payload of one variant of each enum
+/// its path goes through: that enum is not any other variant.
+_v8_prove_variants :: (fn(body : &Body, cx : &_Cx, state : &mut Bits, place : PlaceId, requires(usize(place) < body.places.len()), ensures(state.size == old(state.size))) -> unit)({
+  pl := body.places(usize(place));
+  (mut(depth) : u32) = u32(0);
+  while(depth < pl.step_count, depth = (depth + u32(1)), {
+    (variant : Option(u32)) = match(
+      body.steps(usize(pl.first_step + depth)),
+      .Field(_) => .None,
+      .Payload(v, _) => .Some(v),
+      .Index(_) => .None,
+      .DerefRef(_) => .None,
+      .DerefOwn(_) => .None,
+      .DerefRaw => .None
+    );
+    match(
+      variant,
+      .Some(v) => match(
+        _v8_prefix_place(body, cx, place, depth),
+        .Some(of_enum) => {
+          base := cx.fact_base(usize(of_enum));
+          if(base != _NO_FACT, {
+            (mut(w) : usize) = usize(0);
+            while(w < _place_variants(&cx.types, of_enum), w = (w + usize(1)), {
+              if(w != usize(v), {
+                state.set(usize(base) + w);
+              });
+            });
+          });
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
   });
 });
 _v8_transfer :: (
@@ -2229,11 +2582,31 @@ _v8_transfer :: (
     );
     cond(
       !tracked => (),
-      (class == usize(1)) => state.set(usize(place)),
+      (class == usize(1)) => {
+        _v8_prove_variants(body, cx, state, place);
+        state.set(usize(place));
+        _v8_close_up(body, cx, state, place);
+      },
       (class == usize(2)) => {
+        // A place that contains this one and held nothing holds this part
+        // now, and its other parts still hold nothing.
+        (mut(k) : usize) = usize(cx.local_places_first(l));
+        while(k < usize(cx.local_places_first(l + usize(1))), k = (k + usize(1)), {
+          outer := cx.local_places(k);
+          if((outer != place) && _is_prefix(body, outer, place) && state.get(usize(outer)), {
+            (mut(j) : usize) = usize(cx.local_places_first(l));
+            while(j < usize(cx.local_places_first(l + usize(1))), j = (j + usize(1)), {
+              part := cx.local_places(j);
+              if((part != outer) && _is_prefix(body, outer, part) && !_is_prefix(body, part, place) && !_is_prefix(body, place, part), {
+                state.set(usize(part));
+              });
+            });
+            state.clear(usize(outer));
+          });
+        });
         // The store gives a value to this place and to every place inside
         // it, and what was known of their variants is gone.
-        (mut(k) : usize) = usize(cx.local_places_first(l));
+        k = usize(cx.local_places_first(l));
         while(k < usize(cx.local_places_first(l + usize(1))), k = (k + usize(1)), {
           other := cx.local_places(k);
           if(_is_prefix(body, place, other), {
@@ -2277,7 +2650,9 @@ _v8_transfer :: (
   if(is_return && reporting, {
     (mut(l) : usize) = usize(0);
     while(l < body.locals.len(), l = (l + usize(1)), {
-      if((cx.roles(l) == LocalRole.Param) || (cx.roles(l) == LocalRole.Captures), {
+      // A parameter is the body's to end, and so is the capture record of
+      // a body that owns it. The record a body was lent stays its owner's.
+      if((cx.roles(l) == LocalRole.Param) || ((cx.roles(l) == LocalRole.Captures) && body.signature.captures_owned), {
         _v8_check(body, cx, state, s, l, "where the body returns", out);
       });
     });
@@ -2291,9 +2666,8 @@ _v8_edge :: (
     .Some(place) => {
       base := cx.fact_base(usize(place));
       if(base != _NO_FACT, {
-        // The one variant this edge is taken for, when there is one.
-        (mut(count) : usize) = usize(0);
-        (mut(variant) : usize) = usize(0);
+        // The edge is taken for the variants whose target is `t`: the place
+        // is none of the others.
         match(
           &body.stmts(usize(s)),
           .Assign(_, _) => (),
@@ -2305,10 +2679,9 @@ _v8_edge :: (
           .Asm(_, _, _, _) => (),
           .Branch(_, targets) => {
             (mut(i) : u32) = u32(0);
-            while(i < targets.count, i = (i + u32(1)), {
-              if(body.targets(usize(targets.first + i)) == t, {
-                count = (count + usize(1));
-                variant = usize(i);
+            while((i < targets.count) && (usize(i) < _place_variants(&cx.types, place)), i = (i + u32(1)), {
+              if(body.targets(usize(targets.first + i)) != t, {
+                state.set(usize(base) + usize(i));
               });
             });
           },
@@ -2316,13 +2689,10 @@ _v8_edge :: (
           .Return => (),
           .Diverge => ()
         );
-        (mut(v) : usize) = usize(0);
-        while(v < _place_variants(&cx.types, place), v = (v + usize(1)), {
-          if((count == usize(1)) && (v == variant), {
-            state.set(usize(base) + v);
-          }, {
-            state.clear(usize(base) + v);
-          });
+        // The variant that is left may have nothing to drop.
+        if(!cx.untracked.get(usize(place)) && !state.get(usize(place)) && (_v8_cover(body, cx, state, place) == usize(0)), {
+          state.set(usize(place));
+          _v8_close_up(body, cx, state, place);
         });
       });
     },

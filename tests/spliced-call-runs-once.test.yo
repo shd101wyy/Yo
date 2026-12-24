@@ -1,0 +1,413 @@
+//! A call whose C the emitter needs in two places runs once: a `Dyn` dispatch
+//! reads its receiver's fat pair twice (`F.vtable`, `F.data`), and a `Box`'s
+//! payload place over a `Dyn` reads the handle twice. Every call logs one
+//! digit, so a test checks how often and in which order the calls ran.
+//! issues/fixed/2026-12-23-a-call-that-returns-a-dyn-reference-runs-twice-as-a-method-receiver.md
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ HashMap } :: import("std/collections/hash-map");
+
+(mut(g_log) : i64) = i64(0);
+(mut(g_key_drops) : i32) = i32(0);
+(mut(g_dog_drops) : i32) = i32(0);
+_log :: (fn(digit : i64) -> unit)({
+  g_log = ((g_log * i64(10)) + digit);
+});
+_reset :: (fn() -> unit)({
+  g_log = i64(0);
+  g_key_drops = i32(0);
+  g_dog_drops = i32(0);
+});
+/// An argument that logs `digit` when it is evaluated.
+_arg :: (fn(digit : i64, value : i32) -> i32)({
+  _log(digit);
+  value
+});
+
+Speak :: trait(
+  add : (fn(self : &Self, n : i32) -> i32),
+  bump : (fn(self : &mut Self) -> unit),
+  num : (fn(self : &Self) -> &i32)
+);
+Dog :: struct(n : i32);
+impl(
+  Dog,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_dog_drops = (g_dog_drops + i32(1));
+    })
+  )
+);
+impl(
+  Dog,
+  Speak(
+    add : (fn(self : &Self, n : i32) -> i32)({
+      _log(i64(9));
+      self.n + n
+    }),
+    bump : (fn(self : &mut Self) -> unit)({
+      _log(i64(8));
+      self.n = (self.n + i32(1));
+    }),
+    num : (fn(self : &Self) -> &i32)({
+      _log(i64(6));
+      &self.n
+    })
+  )
+);
+_dog :: (fn(n : i32) -> Box(Dyn(Speak)))(dyn(Box(Dog).new(Dog(n : n))));
+/// A trait whose method returns a `&Dyn`: its call goes through the vtable.
+Nested :: trait(
+  inner : (fn(self : &Self) -> &Dyn(Speak)),
+  inner_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &(Dyn(Speak), self)),
+  name_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &([u8], self))
+);
+Kennel :: struct(dog : Box(Dyn(Speak)), name : String);
+impl(
+  Kennel,
+  Nested(
+    inner : (fn(self : &Self) -> &Dyn(Speak))({
+      _log(i64(7));
+      &self.dog.*
+    }),
+    inner_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &(Dyn(Speak), self))({
+      _log(i64(5));
+      assert(key.text.len() == owned.text.len(), "both keys are alive");
+      &self.dog.*
+    }),
+    name_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &([u8], self))({
+      _log(i64(6));
+      assert(key.text.len() == owned.text.len(), "both keys are alive");
+      self.name.as_bytes()
+    })
+  )
+);
+Street :: struct(k : Box(Dyn(Nested)));
+impl(
+  Street,
+  kennel : (fn(self : &Self) -> &Dyn(Nested))({
+    _log(i64(1));
+    &self.k.*
+  })
+);
+
+/// An argument with a drop, on the heap: a second run of the call that takes
+/// it reads and frees it again.
+Key :: struct(text : String);
+impl(
+  Key,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_key_drops = (g_key_drops + i32(1));
+    })
+  )
+);
+_key :: (fn(digit : i64) -> Key)({
+  _log(digit);
+  Key(text : String.from("a key that is on the heap"))
+});
+
+Holder :: struct(b : Box(Dyn(Speak)), s : String);
+impl(
+  Holder,
+  view : (fn(self : &Self) -> &Dyn(Speak))({
+    _log(i64(1));
+    &self.b.*
+  }),
+  keyed : (fn(self : &Self, key : Key) -> &Dyn(Speak))({
+    _log(i64(2));
+    assert(key.text.len() == usize(25), "the key is alive");
+    &self.b.*
+  }),
+  view_mut : (fn(self : &mut Self) -> &mut Dyn(Speak))({
+    _log(i64(3));
+    &mut self.b.*
+  }),
+  boxed : (fn(self : &Self) -> &Box(Dyn(Speak)))({
+    _log(i64(4));
+    &self.b
+  }),
+  text : (fn(self : &Self) -> &str)({
+    _log(i64(5));
+    self.s.as_str()
+  }),
+  bytes : (fn(self : &Self) -> &[u8])({
+    _log(i64(5));
+    self.s.as_bytes()
+  })
+);
+_holder :: (fn(n : i32) -> Holder)(Holder(b : _dog(n), s : String.from("hello")));
+_free_view :: (fn(h : &Holder) -> &Dyn(Speak))({
+  _log(i64(1));
+  &h.b.*
+});
+_ask :: (fn(d : &Dyn(Speak), n : i32) -> i32)(d.add(n));
+
+test("a method call on the `&Dyn` a method returns runs that method once", {
+  _reset();
+  h := _holder(i32(7));
+  assert(h.view().add(i32(1)) == i32(8), "value");
+  assert(g_log == i64(19), "view, add");
+});
+
+test("the call's owned argument is dropped once", {
+  _reset();
+  h := _holder(i32(7));
+  assert(h.keyed(_key(i64(1))).add(i32(5)) == i32(12), "value");
+  assert(g_log == i64(129), "key, keyed, add");
+  assert(g_key_drops == i32(1), "one drop of the key");
+});
+
+test("the call's owned argument is dropped once, and the order is argument, call, argument, dispatch", {
+  _reset();
+  h := _holder(i32(7));
+  assert(h.keyed(_key(i64(1))).add(_arg(i64(3), i32(5))) == i32(12), "value");
+  assert(g_log == i64(1239), "key, keyed, arg, add");
+  assert(g_key_drops == i32(1), "one drop of the key");
+});
+
+test("a `&mut Dyn` result, a free function's and a function value's run once", {
+  _reset();
+  mut(h) := _holder(i32(7));
+  h.view_mut().bump();
+  assert(g_log == i64(38), "view_mut, bump");
+  g_log = i64(0);
+  assert(_free_view(&h).add(i32(0)) == i32(8), "the bumped value");
+  assert(g_log == i64(19), "free function");
+  g_log = i64(0);
+  (f : (fn(h : &Holder) -> &Dyn(Speak))) = _free_view;
+  assert(f(&h).add(i32(0)) == i32(8), "value");
+  assert(g_log == i64(19), "function value");
+});
+
+test("a chain of `&Dyn` results runs each link once", {
+  _reset();
+  {
+    h := Street(k : dyn(Box(Kennel).new(Kennel(dog : _dog(i32(2)), name : String.from("rex")))));
+    assert(h.kennel().inner().add(i32(0)) == i32(2), "the inner dog");
+    assert(g_log == i64(179), "kennel, inner, add");
+    g_log = i64(0);
+    assert(h.kennel().inner().num() == i32(2), "a sized projection on the end");
+    assert(g_log == i64(176), "kennel, inner, num");
+  };
+  assert(g_dog_drops == i32(1), "the dog is dropped once");
+});
+
+test("a `&Dyn` result of a vtable call: its arguments are dropped once", {
+  _reset();
+  {
+    k := Kennel(dog : _dog(i32(2)), name : String.from("rex"));
+    (d : Box(Dyn(Nested))) = dyn(Box(Kennel).new(k));
+    assert(d.*.inner_keyed(&_key(i64(1)), _key(i64(2))).add(_arg(i64(3), i32(1))) == i32(3), "value");
+    assert(g_log == i64(12539), "key, key, inner_keyed, arg, add");
+  };
+  assert(g_key_drops == i32(2), "each key once");
+  assert(g_dog_drops == i32(1), "the dog once");
+});
+
+_nested :: (fn() -> Box(Dyn(Nested)))(dyn(Box(Kennel).new(Kennel(dog : _dog(i32(2)), name : String.from("rex")))));
+
+test("a `&[u8]` result of a vtable call: its arguments are dropped once", {
+  _reset();
+  d := _nested();
+  assert(d.*.name_keyed(&_key(i64(1)), _key(i64(2))).len() == usize(3), "value");
+  assert(g_log == i64(126), "key, key, name_keyed");
+  assert(g_key_drops == i32(2), "each key once");
+  assert(d.*.name_keyed(&_key(i64(1)), _key(i64(2)))(usize(1)) == u8(101), "an element");
+  assert(g_key_drops == i32(4), "each key once");
+});
+
+test("a vtable call's argument temporaries are dropped once in each round of a loop", {
+  _reset();
+  d := _nested();
+  (mut(i) : i32) = i32(0);
+  while(i < i32(3), {
+    g_log = i64(0);
+    assert(d.*.inner_keyed(&_key(i64(1)), _key(i64(2))).add(i) == (i + i32(2)), "value");
+    assert(d.*.name_keyed(&_key(i64(1)), _key(i64(2))).len() == usize(3), "value");
+    i = (i + i32(1));
+    assert(g_key_drops == (i * i32(4)), "four keys a round");
+  });
+  g_log = i64(0);
+  while(d.*.inner_keyed(&_key(i64(1)), _key(i64(2))).add(i) < i32(7), {
+    i = (i + i32(1));
+  });
+  assert(g_key_drops == i32(18), "two keys for each of the condition's three tests");
+});
+
+_leave_early :: (fn(d : &Dyn(Nested), early : bool) -> i32)({
+  if(d.inner_keyed(&_key(i64(1)), _key(i64(2))).add(i32(0)) == i32(2), {
+    if(early, {
+      return(d.inner_keyed(&_key(i64(1)), _key(i64(2))).add(i32(1)));
+    });
+  });
+  i32(d.name_keyed(&_key(i64(1)), _key(i64(2))).len())
+});
+
+test("a vtable call's argument temporaries are dropped once on an early return and at a function's end", {
+  _reset();
+  d := _nested();
+  assert(_leave_early(&d.*, true) == i32(3), "value");
+  assert(g_key_drops == i32(4), "two calls");
+  assert(_leave_early(&d.*, false) == i32(3), "value");
+  assert(g_key_drops == i32(8), "two calls more");
+});
+
+test("a map's element: the index takes its owned key once", {
+  _reset();
+  mut(m) := HashMap(String, Box(Dyn(Speak))).new();
+  m.insert(String.from("a key that is on the heap"), _dog(i32(3)));
+  assert(m(String.from("a key that is on the heap")).*.add(i32(1)) == i32(4), "value");
+  assert(g_log == i64(9), "add");
+});
+
+test("a reference to the box: the payload place reads the handle once", {
+  _reset();
+  h := _holder(i32(7));
+  assert(h.boxed().*.add(i32(1)) == i32(8), "value");
+  assert(g_log == i64(49), "boxed, add");
+  g_log = i64(0);
+  assert(_ask(&h.boxed().*, _arg(i64(2), i32(0))) == i32(7), "value");
+  assert(g_log == i64(429), "boxed, arg, add");
+});
+
+test("an element of a list of boxes or of `&Dyn`s runs its index once", {
+  _reset();
+  mut(l) := ArrayList(Box(Dyn(Speak))).new();
+  l.push(_dog(i32(3)));
+  assert(l(usize(_arg(i64(1), i32(0)))).*.add(i32(1)) == i32(4), "value");
+  assert(g_log == i64(19), "index, add");
+  g_log = i64(0);
+  d := _dog(i32(3));
+  mut(refs) := ArrayList(&Dyn(Speak)).new();
+  refs.push(&d.*);
+  assert(refs(usize(_arg(i64(1), i32(0)))).add(i32(1)) == i32(4), "value");
+  assert(g_log == i64(19), "index, add");
+});
+
+test("a skipped operand of `&&` runs neither the call nor the dispatch", {
+  _reset();
+  h := _holder(i32(7));
+  yes := ((_arg(i64(1), i32(0)) == i32(1)) && (h.view().add(i32(1)) == i32(8)));
+  assert(!yes, "false");
+  assert(g_log == i64(1), "only the left operand");
+  g_log = i64(0);
+  no := ((_arg(i64(1), i32(0)) == i32(1)) && (h.view().num() == i32(7)));
+  assert(!no, "false");
+  assert(g_log == i64(1), "only the left operand");
+  g_log = i64(0);
+  boxed := ((_arg(i64(1), i32(0)) == i32(1)) && (h.boxed().*.num() == i32(7)));
+  assert(!boxed, "false");
+  assert(g_log == i64(1), "only the left operand");
+});
+
+test("a loop condition calls once per test of the condition", {
+  _reset();
+  h := _holder(i32(7));
+  (mut(i) : i32) = i32(0);
+  while(h.view().add(i) < i32(9), {
+    i = (i + i32(1));
+  });
+  assert(i == i32(2), "two rounds");
+  assert(g_log == i64(191919), "three tests");
+});
+
+test("a `match` scrutinee, a `cond` test and an argument run the call once", {
+  _reset();
+  h := _holder(i32(7));
+  assert(match(h.view().add(i32(0)), i32(6) => i32(1), i32(7) => i32(2), _ => i32(3)) == i32(2), "match");
+  assert(g_log == i64(19), "one run");
+  g_log = i64(0);
+  assert(cond((_arg(i64(1), i32(0)) == i32(1)) => i32(1), (h.view().num() == i32(7)) => i32(2), true => i32(3)) == i32(2), "cond");
+  assert(g_log == i64(116), "one run");
+  g_log = i64(0);
+  assert(_ask(h.view(), _arg(i64(2), i32(1))) == i32(8), "argument");
+  assert(g_log == i64(129), "view, arg, add");
+});
+
+test("`&str` and `&[u8]` results: length, index, range, comparison and match run the call once", {
+  _reset();
+  h := _holder(i32(7));
+  assert(h.text().len() == usize(5), "len");
+  assert(g_log == i64(5), "len");
+  g_log = i64(0);
+  assert(h.text()(usize(1) .. usize(3)) == "el", "range");
+  assert(g_log == i64(5), "range");
+  g_log = i64(0);
+  assert(h.text() == "hello", "comparison");
+  assert(g_log == i64(5), "comparison");
+  g_log = i64(0);
+  assert(match(h.text(), "world" => i32(1), "hello" => i32(2), _ => i32(3)) == i32(2), "match");
+  assert(g_log == i64(5), "match");
+  g_log = i64(0);
+  assert(h.bytes()(usize(1)) == u8(101), "byte");
+  assert(g_log == i64(5), "byte");
+  g_log = i64(0);
+  assert(h.bytes()(usize(1) .. usize(3)).len() == usize(2), "range");
+  assert(g_log == i64(5), "range");
+});
+
+Caller :: struct(f : Box(Dyn(Fn(n : i32) -> i32)));
+impl(
+  Caller,
+  fun : (fn(self : &Self) -> &Dyn(Fn(n : i32) -> i32))({
+    _log(i64(1));
+    &self.f.*
+  }),
+  fun_box : (fn(self : &Self) -> &Box(Dyn(Fn(n : i32) -> i32)))({
+    _log(i64(2));
+    &self.f
+  })
+);
+
+test("a closure reached through a call runs that call once", {
+  _reset();
+  k := i32(4);
+  c := Caller(
+    f : dyn(
+      Box.new((n : i32) => {
+        _log(i64(9));
+        n + k
+      })
+    )
+  );
+  assert(c.fun()(i32(1)) == i32(5), "value");
+  assert(g_log == i64(19), "fun, closure");
+  g_log = i64(0);
+  assert(c.fun_box().*(i32(1)) == i32(5), "value");
+  assert(g_log == i64(29), "fun_box, closure");
+});
+
+test("a downcast of a call's result runs the call once", {
+  _reset();
+  h := _holder(i32(7));
+  assert(match(downcast(h.view(), Dog), .Some(d) => d.n, .None => i32(0)) == i32(7), "value");
+  assert(g_log == i64(1), "view");
+});
+
+Shape :: trait(area : (fn(self : &Self) -> i32));
+Square :: struct(side : i32);
+derive(Square, Clone);
+impl(Square, Shape(area : (fn(self : &Self) -> i32)(self.side * self.side)));
+Frame :: struct(s : Box(Dyn(Shape, Clone)));
+impl(
+  Frame,
+  shape : (fn(self : &Self) -> &Dyn(Shape, Clone))({
+    _log(i64(1));
+    &self.s.*
+  }),
+  shape_box : (fn(self : &Self) -> &Box(Dyn(Shape, Clone)))({
+    _log(i64(2));
+    &self.s
+  })
+);
+
+test("a clone of a `Dyn` reached through a call runs the call once", {
+  _reset();
+  f := Frame(s : dyn(Box(Square).new(Square(side : i32(3)))));
+  c := f.shape_box().clone();
+  assert(c.*.area() == i32(9), "value");
+  assert(g_log == i64(2), "shape_box");
+});

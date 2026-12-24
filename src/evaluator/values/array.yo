@@ -31,7 +31,7 @@ import("std/fmt");
 { AnyError } :: import("std/error");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { check_literal_element_loans } :: import("../calls/function.yo");
-{ check_comptime_int_expr_fits } :: import("./integer.yo");
+{ comptime_value_at_type } :: import("./integer.yo");
 {
   transfer_value_into,
   settle_literal_component,
@@ -199,10 +199,21 @@ evaluate_array_value :: (
   // the element type: the compatibility check above is value-blind, and
   // `(a : Array(u8, 2)) = [K, K]` with `K :: 300` held 44
   // (issues/fixed/2026-12-22-an-array-literals-constant-element-is-not-range-checked.md).
+  // The array's value holds each constant at the element type.
   (fit_i : usize) = usize(0);
   while(fit_i < runtime_arg_exprs.len(), {
     fit_elem := match(runtime_arg_exprs.get(fit_i).cloned(), .Some(e) => e, .None => make_err_expr());
-    try(check_comptime_int_expr_fits(&fit_elem, &array_elem_type, ctx));
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&fit_elem)),
+      .Some(fit_info) => match(
+        fit_info.value(),
+        .Some(fit_v) => {
+          element_values(fit_i) = Option(EvalValue).Some(try(comptime_value_at_type(&fit_v, &fit_info.ty(), &array_elem_type, ast_expr_token(&fit_elem))));
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
     fit_i = (fit_i + usize(1));
   });
   array_type := t_array(&array_elem_type, array_len);

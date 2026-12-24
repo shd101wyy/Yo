@@ -26,6 +26,9 @@ pragma(Pragma.AllowUnsafe);
   BK_RETURN,
   BK_BREAK,
   BK_WHILE,
+  while_code_args,
+  BF_CONSUME,
+  BF_UNSAFE,
   BF_DROP,
   BK_ASSIGN,
   BK_INIT_ASSIGN,
@@ -58,6 +61,8 @@ pragma(Pragma.AllowUnsafe);
   expr_info_early_return_only_deferred_drop_expressions,
   expr_info_is_anonymous_function_definition,
   expr_info_is_compile_time_only_assignment,
+  expr_info_comptime_unrolled_bodies,
+  expr_info_comptime_unrolled_steps,
   expr_info_lowered_to,
   lookup_lowering,
   expr_info_set_capture_type,
@@ -70,33 +75,37 @@ pragma(Pragma.AllowUnsafe);
   lookup_method_callee_type,
   expr_info_set_origin,
   OriginRootPlace,
-  note_chain_ref_leaves
+  note_chain_ref_leaves,
+  loan_assignments_mark,
+  take_loan_assignments
 } :: import("../../expr-info.yo");
+{ yir_on, yir_body_evaluated } :: import("../yir-build/build.yo");
 { scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, mark_fnonce_capture_drop, record_immediate_old_value_drop, note_arg_move_region, ast_comparable_token_bounds } :: import("../../expr-info.yo");
 { Environment, Variable, Frame, add_variable_to_env, get_variables_from_env, variable_moved_at_cleanup_point, variable_undone_moves, snapshot_env, is_fnonce_capture_frame, env_adopt, variable_value_type } :: import("../../env.yo");
 {
   EvalContext,
   ExpectedTypeCtx,
-  ImplConcreteTypeInfo
+  ImplConcreteTypeInfo,
+  in_suspendable_body
 } :: import("../context.yo");
 { EvalValue, EvalValueNode, is_type_value, value_contains_unknown } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, t_slot_is_mut_ref, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
-{ is_some_type, is_struct_type } :: import("../../types/guards.yo");
+{ is_some_type, is_struct_type, is_void_type, is_type_hierarchy_type } :: import("../../types/guards.yo");
 { is_io_async_call, futures_differ, raise_two_futures_in_one_slot } :: import("../async/await-analysis.yo");
 { are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_flowable_expr, flow_options_default, FlowOptions }
+{ is_flowable_expr, unwrap_begin_blocks, flow_options_default, FlowOptions, raise_flow_violation }
 :: import("../../types/flowability.yo");
-{ type_representation_contains_raw_ptr, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle } :: import("../../types/utils.yo");
+{ flow_rule_judges, type_exposes_raw_pointer, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { synthesized_drop_expr } :: import("../../parser.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate } :: import("../memory-safety.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
-{ Severity, Diagnostic, Span, warnings_enabled, emit_warning, E_DISCARDED_MUST_USE } :: import("../../diagnostics.yo");
-{ extract_future_trait_from_type } :: import("../trait-checking.yo");
+{ Severity, Diagnostic, Span, warnings_enabled, emit_warning, E_DISCARDED_MUST_USE, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
+{ extract_future_trait_from_type, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 {
   attach_temp_variable_to_expr,
@@ -139,7 +148,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
-{ Token } :: import("../../token.yo");
+{ Token, tokens_of_one_source } :: import("../../token.yo");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
 // is_unit_value_expression
@@ -284,7 +293,7 @@ _name_matches_opt :: (fn(name : &String, opt : &Option(String)) -> bool)(
 // walker + driver.)
 // ---------------------------------------------------------------------------
 _m3_tokens_comparable :: (fn(left : &Token, right : &Token) -> bool)(
-  (left.*.*.module_path == right.*.*.module_path) && (left.*.*.input == right.*.*.input)
+  tokens_of_one_source(left, right) && (left.*.*.input == right.*.*.input)
 );
 _m3_token_is_at_or_before :: (fn(left : &Token, right : &Token) -> bool)(
   if(!_m3_tokens_comparable(left, right), false, left.*.*.character <= right.*.*.character)
@@ -626,6 +635,117 @@ _drop_unused_old_value_now :: (fn(stmt : &AstExpr, env : &Environment, ctx : &mu
     )
   )
 );
+/// The first assignment of `ids` in `e` whose value something reads. `used`:
+/// something reads the value of `e` itself. A position this walk does not know
+/// reads its operand, so an assignment there is found. A function literal's
+/// assignments are not in `ids`: its own body took them.
+_used_assignment_in :: (
+  fn(e : &AstExpr, used : bool, ids : &ArrayList(ExprId), lowered : &mut ArrayList(ExprId), ctx : &EvalContext, ensures(r.is_none() || (ids.len() > usize(0)))) -> (r : Option(AstExpr))
+)({
+  if(used && ids.contains(&ast_expr_id(e)), {
+    return(Option(AstExpr).Some(Rc.clone(e.*)));
+  });
+  // What a node was rewritten to stands for it, once: a lowering may hold
+  // its own node.
+  if(!lowered.contains(&ast_expr_id(e)), {
+    expansion := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(ei) => _expansion_of(e, &ei), .None => lookup_lowering(ast_expr_id(e)));
+    match(
+      expansion,
+      .Some(x) => {
+        lowered.push(ast_expr_id(e));
+        return(recur(&x, used, ids, lowered, ctx));
+      },
+      .None => ()
+    );
+  });
+  (callee, args) := match(e, Rc(.FnCall(_, f, Rc(a), _, _)) => (Rc.clone(f.*), a.clone()), Rc(.Atom(_, _)) => return(Option(AstExpr).None));
+  n := args.len();
+  is_block := ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None);
+  is_choice := (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None));
+  is_loop := ast_expr_is_fn_call_of(e, BK_WHILE, Option(usize).None);
+  // `unsafe(e)` is `e`; `consume(e)` only forgets the value.
+  is_unsafe := ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1)));
+  is_consume := ast_expr_is_fn_call_of(e, BF_CONSUME, Option(usize).Some(usize(1)));
+  match(recur(&callee, true, ids, lowered, ctx), .Some(hit) => return(Option(AstExpr).Some(hit)), .None => ());
+  (i : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    a := args(i).clone();
+    hit := cond(
+      (is_choice && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2)))) => match(
+        &a,
+        Rc(.FnCall(_, _, Rc(arm), _, _)) => {
+          test_hit := recur(&arm(usize(0)), true, ids, lowered, ctx);
+          if(test_hit.is_some(), test_hit, recur(&arm(usize(1)), used, ids, lowered, ctx))
+        },
+        Rc(.Atom(_, _)) => Option(AstExpr).None
+      ),
+      true => {
+        reads := cond(
+          is_block => (used && (i == (n - usize(1)))),
+          is_loop => (i == usize(0)),
+          is_unsafe => used,
+          is_consume => false,
+          true => true
+        );
+        recur(&a, reads, ids, lowered, ctx)
+      }
+    );
+    if(hit.is_some(), {
+      return(hit);
+    });
+  });
+  Option(AstExpr).None
+});
+/// The value of `body` has a type its function does not return, so the
+/// result-type check (E0604) that follows the evaluation of the body rejects
+/// it: the conditions are that check's own (calls/function-type.yo,
+/// calls/helper.yo, values/anonymous-function.yo).
+_result_type_rejects :: (fn(body : &AstExpr, ctx : &EvalContext, ensures(!r || !_enclosing_fn_returns_reference(ctx))) -> (r : bool))({
+  if(_enclosing_fn_returns_reference(ctx) || in_suspendable_body(), {
+    return(false);
+  });
+  match(
+    (_enclosing_fn_result_type(ctx), expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body))),
+    (.Some(declared), .Some(info)) => {
+      skipped := (has_any_control_flow(info.control_flow()) || is_void_type(&declared) || is_type_hierarchy_type(&declared) || (get_all_some_types(&declared).len() > usize(0)) || (get_all_some_types(&info.ty()).len() > usize(0)));
+      !skipped && !are_types_compatible(&info.ty(), &declared)
+    },
+    _ => false
+  )
+});
+/// The value of an assignment is the old value of its target. When that value
+/// can hold a borrow, reading it is E0923: the store has replaced the target's
+/// loans by then, so nothing says what the old value borrows
+/// (issues/fixed/2026-12-23-the-value-of-an-assignment-holds-no-loan.md).
+/// `body` is an evaluated function, closure, async or test body, `ids` the
+/// assignments recorded while it was evaluated (`note_loan_assignment`). A body
+/// whose value has the wrong type is not a use of that value: its error is
+/// E0604.
+reject_used_assignment_loan :: (fn(body : &AstExpr, ids : &ArrayList(ExprId), ctx : &EvalContext, ensures(r.is_ok() || !ids.is_empty())) -> (r : Result(unit, AnyError)))({
+  if(ids.is_empty(), {
+    return(.Ok(()));
+  });
+  is_test := match(&ctx.is_evaluating_function_body_or_async_block, .Some(fb) => match(fb.kind, .TestBlock => true, _ => false), .None => false);
+  lowered := ArrayList(ExprId).new();
+  match(
+    _used_assignment_in(body, !is_test && !_result_type_rejects(body, ctx), ids, &mut lowered, ctx),
+    .Some(a) => {
+      target := match(&a, Rc(.FnCall(_, _, Rc(as_args), _, _)) => match(as_args.get(usize(0)), .Some(l) => ast_expr_to_string(l), .None => String.new()), Rc(.Atom(_, _)) => String.new());
+      raise_flow_violation(
+        with_code(
+          format_error_message_with_help(
+            ast_expr_token(&a),
+            `Cannot use the value of this assignment: it is the old value of \`${target}\`, whose type can hold a borrow, and what it borrows is not known once \`${target}\` holds the new value.`,
+            Option(String).Some(`\`replace(&mut ${target}, value)\` (\`std/mem\`) stores \`value\` and returns the old one`)
+          ),
+          E_ORIGIN_MISMATCH
+        ),
+        ctx
+      )
+    },
+    .None => .Ok(())
+  )
+});
 /// A local that CAN need a scope-end drop, ignoring consumed status.
 _variable_can_need_drop_ignoring_consumed :: (fn(v : &Variable) -> bool)({
   if(!v.*.*.is_owning_the_rc_value(), {
@@ -763,6 +883,85 @@ _flush_unjoined_exits :: (fn(ctx : &EvalContext) -> Result(unit, AnyError))({
   match(xs.get(usize(0)).cloned(), .Some(u) => try(reject_unjoined_scoped_handle(&u.v, &scoped_handle_exit_phrase(&u.exit), ast_expr_token(&u.exit), ctx)), .None => ());
   .Ok(())
 });
+/// Whether evaluating `e` reached the node at the token `t`: a node of an arm
+/// decided against at compile time has no `ExprInfo`.
+_m3_evaluated_token :: (fn(e : &AstExpr, t : &Token, ctx : &EvalContext, ensures(!reached || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)).is_some() || !ast_expr_is_atom(e))) -> (reached : bool))({
+  tok := ast_expr_token(e);
+  if(_m3_tokens_comparable(&tok, t) && (tok.*.character == t.*.*.character) && expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)).is_some(), {
+    return(true);
+  });
+  match(
+    e,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      if(_m3_evaluated_token(&func.*, t, ctx), {
+        return(true);
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(match(args.get(i).cloned(), .Some(a) => _m3_evaluated_token(&a, t, ctx), .None => false), {
+          return(true);
+        });
+      });
+      false
+    },
+    Rc(.Atom(_, _)) => false
+  )
+});
+/// The copies (each iteration's body, then its step) of the `while` call `e`,
+/// unrolled at compile time, in which an exit may still own a value moved at
+/// `consumed`; `.None` for a loop that is not unrolled. With `steps_only`, the
+/// steps alone. The copies share the source positions the exits are ordered
+/// by, so a move inside the loop ends the list with the copy that made it; a
+/// move no copy shows (the end of a branch stands for it) leaves the first.
+/// Walking the written body alone, an exit in a later copy got no drop
+/// (issues/fixed/2026-12-24-an-exit-in-a-later-copy-of-an-unrolled-loop-skips-the-drop-of-a-local-moved-after-it.md).
+_unrolled_copies_before :: (fn(e : &AstExpr, consumed : &Option(Token), steps_only : bool, ctx : &EvalContext, ensures(!ast_expr_is_atom(e) || copies.is_none())) -> (copies : Option(ArrayList(AstExpr))))({
+  if(!ast_expr_is_fn_call_of(e, BK_WHILE, Option(usize).None), {
+    return(Option(ArrayList(AstExpr)).None);
+  });
+  ei := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(x) => x, .None => return(Option(ArrayList(AstExpr)).None));
+  bodies := match(expr_info_comptime_unrolled_bodies(&ei), .Some(l) => l, .None => return(Option(ArrayList(AstExpr)).None));
+  steps := match(expr_info_comptime_unrolled_steps(&ei), .Some(l) => l, .None => ArrayList(AstExpr).new());
+  moved_inside := match(consumed, .Some(ct) => _m3_span_contains(e, ct), .None => false);
+  out := ArrayList(AstExpr).new();
+  (of_first : usize) = usize(0);
+  (i : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    (moved_here : bool) = false;
+    match(
+      bodies.get(i).cloned(),
+      .Some(body) => {
+        moved_here = (moved_inside && match(consumed, .Some(ct) => _m3_evaluated_token(&body, ct, ctx), .None => false));
+        if(!steps_only, {
+          out.push(body);
+        });
+      },
+      .None => ()
+    );
+    if(!moved_here, {
+      match(
+        steps.get(i).cloned(),
+        .Some(step) => {
+          moved_here = (moved_inside && match(consumed, .Some(ct) => _m3_evaluated_token(&step, ct, ctx), .None => false));
+          out.push(step);
+        },
+        .None => ()
+      );
+    });
+    if(moved_here, {
+      return(Option(ArrayList(AstExpr)).Some(out));
+    });
+    if(i == usize(0), {
+      of_first = out.len();
+    });
+  });
+  if(moved_inside, {
+    while(out.len() > of_first, {
+      _last := out.pop();
+    });
+  });
+  Option(ArrayList(AstExpr)).Some(out)
+});
 /// Recursively attach `drop_expr` (for `variable`) to every return in
 /// `expr` where the variable is live-but-not-yet-consumed.
 _attach_early_return_only_drop_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, ctx : &EvalContext) -> unit)(
@@ -833,6 +1032,17 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
         });
         return(());
       });
+      match(
+        _unrolled_copies_before(expr, consumed, false, ctx),
+        .Some(copies) => {
+          (pi : usize) = usize(0);
+          while(pi < copies.len(), pi = (pi + usize(1)), {
+            match(copies.get(pi).cloned(), .Some(copy) => recur(&copy, variable, drop_expr, consumed, ctx), .None => ());
+          });
+          return(());
+        },
+        .None => ()
+      );
       if(_is_function_boundary_for_early_drop(expr, ctx), {
         return(());
       });
@@ -850,8 +1060,9 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
 /// The loop-exit counterpart of `_attach_early_return_only_drop_to_returns`:
 /// attach `drop_expr` to every `break`/`continue` in `expr` that leaves the
 /// block declaring `variable` while the variable is live and not yet
-/// consumed. A `break` or `continue` inside a loop nested in that block exits
-/// only the nested loop, so the walk does not enter a `while`; a lowered call
+/// consumed. A `break` or `continue` in the body of a loop nested in that
+/// block exits only the nested loop, so the walk enters a `while`'s test and
+/// step alone, whose exits belong to the loop around it; a lowered call
 /// is walked through its lowering alone (a `for` body sits inside the
 /// desugar's `while`, and its raw `x => body` argument is the same nodes).
 /// Without it, `b := make(); if(c, { break; }); sink(b);` in a loop body
@@ -875,7 +1086,23 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
   match(
     expr,
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
-      if(ast_expr_is_fn_call_of(expr, BK_WHILE, Option(usize).None) || _is_function_boundary_for_early_drop(expr, ctx), {
+      if(ast_expr_is_fn_call_of(expr, BK_WHILE, Option(usize).None), {
+        heads := match(
+          _unrolled_copies_before(expr, consumed, true, ctx),
+          .Some(steps) => steps,
+          .None => {
+            parts := while_code_args(expr);
+            _body := parts.pop();
+            parts
+          }
+        );
+        (hi : usize) = usize(0);
+        while(hi < heads.len(), hi = (hi + usize(1)), {
+          match(heads.get(hi).cloned(), .Some(head) => recur(&head, variable, drop_expr, consumed, ctx), .None => ());
+        });
+        return(());
+      });
+      if(_is_function_boundary_for_early_drop(expr, ctx), {
         return(());
       });
       match(
@@ -1563,6 +1790,16 @@ _contains_return_of :: (fn(e : &AstExpr, name : &String) -> bool)({
     Rc(.Atom(_, _)) => false
   )
 });
+/// O7 at a function's result `e` (a `return`'s argument, or the body's tail):
+/// a function value there fits the declared result, whose type the callers
+/// call it by.
+_result_function_flow :: (fn(e : &AstExpr, ctx : &EvalContext, ensures(_enclosing_fn_result_type(ctx).is_some() || r.is_ok())) -> (r : Result(unit, AnyError)))(
+  match(
+    (_enclosing_fn_result_type(ctx), expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e))),
+    (.Some(declared), .Some(info)) => raise_function_value_origin_mismatch(&declared, &info.ty(), e, &ast_expr_token(e), &String.from("The function's result"), ctx),
+    _ => .Ok(())
+  )
+);
 /// The evaluated result expression `e` has a second-class type (a borrow).
 /// A field read through a local borrow (`y.m`) yields the field's VALUE, a
 /// copy, unless the field itself is a reference, so only that case names the
@@ -1832,6 +2069,7 @@ evaluate_begin_expression :: (
     _ := local_borrow_flow_region_begin();
     local_borrow_body_begin(expr);
   });
+  la_mark := loan_assignments_mark();
   // The block's bindings read their live ranges from its statements (decision
   // 18): it is on the block stack while they evaluate, and leaves it on every
   // path out, an error included (a definition-time trial swallows one).
@@ -1845,8 +2083,18 @@ evaluate_begin_expression :: (
     sr_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
     local_borrow_block_end(lb_mark);
     local_borrow_body_end(lb_mark);
+    if(sr_res.is_err(), {
+      _dropped := take_loan_assignments(la_mark);
+    });
     sr_r := try(sr_res);
+    try(reject_used_assignment_loan(&sr_r, &take_loan_assignments(la_mark), ctx));
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
+    // The body is evaluated and its recorded scopes are still held: the
+    // YIR builder's hook (plans/backlog/LOAN_FACTS_PASS.md §2). One test
+    // of the knob when it is off.
+    if(yir_on(), {
+      yir_body_evaluated(&sr_r, ctx);
+    });
     scope_release_set_depth(sr_saved_depth);
     if(sr_saved_depth == usize(0), {
       scope_release_body(sr_mark, &sr_entry);
@@ -1861,9 +2109,18 @@ evaluate_begin_expression :: (
   local_borrow_block_end(lb_mark);
   if(is_evaluating_function_body_begin_block, {
     local_borrow_body_end(lb_mark);
+    if(lb_res.is_err(), {
+      _dropped := take_loan_assignments(la_mark);
+    });
   });
   lb_r := try(lb_res);
+  if(is_evaluating_function_body_begin_block, {
+    try(reject_used_assignment_loan(&lb_r, &take_loan_assignments(la_mark), ctx));
+  });
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lb_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
+  if(is_evaluating_function_body_begin_block && yir_on(), {
+    yir_body_evaluated(&lb_r, ctx);
+  });
   local_borrows_truncate(lb_mark);
   if(is_evaluating_function_body_begin_block, {
     local_borrow_joins_truncate(lb_mark);
@@ -2122,6 +2379,7 @@ _evaluate_begin_expression_impl :: (
             .None => ()
           );
           try(return_check(&evaluated_ret_arg, &env, ctx));
+          try(_result_function_flow(&evaluated_ret_arg, ctx));
           audit_origin_totality("return", &evaluated_ret_arg, ctx);
           ret_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_ret_arg));
           if(ret_info_opt.is_none(), {
@@ -2184,8 +2442,7 @@ _evaluate_begin_expression_impl :: (
                   Rc(.Func({ result : rfb_slot, meta : __fm1 })) => {
                     rfb := t_slot_pointee(&rfb_slot.*);
                     rfco := __fm1.*.*.result_is_comptime_only;
-                    if(!rfco && type_representation_contains_raw_ptr(&rfb)
-                    && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&ret_arg).*.module_path.*.clone())), {
+                    if(!rfco && (flow_rule_judges(&rfb) && !type_exposes_raw_pointer(&rfb, &ArrayList(TypeValue).new())), {
                       ret_slice_opts := FlowOptions(
                         allow_same_frame_local : false,
                         allow_parameter_source : true,
@@ -2193,7 +2450,10 @@ _evaluate_begin_expression_impl :: (
                         max_local_frame_level : Option(usize).None,
                         ground_local_references : true
                       );
-                      if(!is_flowable_expr(&evaluated_ret_arg, ctx, &ret_slice_opts), {
+                      // A return written inside `unsafe(...)` vouches for its root
+                      // (VERDICTS-112).
+                      ret_value := unwrap_begin_blocks(&ret_arg);
+                      if(!is_flowable_expr(&evaluated_ret_arg, ctx, &ret_slice_opts) && !unsafe_gate(&ast_expr_token(&ret_value), &ret_value, &String.from("returning a raw-pointer-carrying value the flow rule cannot root"), false), {
                         return(
                           .Err(
                             dyn(
@@ -2467,6 +2727,7 @@ _evaluate_begin_expression_impl :: (
         );
         if(is_result_chain_block && is_last_in_loop, {
           try(return_check(&evaluated, &env, ctx));
+          try(_result_function_flow(&evaluated, ctx));
           audit_origin_totality("result", &evaluated, ctx);
         });
         if(chain_tail_armed, {

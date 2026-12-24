@@ -51,7 +51,7 @@ import("std/fmt");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_CLOSURE_TRAIT_TOO_WEAK } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
-{ evaluate_function_call } :: import("../calls/function.yo");
+{ evaluate_function_call, _lent_roots_moved_before, check_recur_call_loans } :: import("../calls/function.yo");
 { try_to_call_function_with_arguments } :: import("../calls/helper.yo");
 { ArrayList } :: import("std/collections/array-list");
 /// Evaluate a `recur(...)` tail-recursive self-call expression.
@@ -198,6 +198,7 @@ evaluate_recur :: (
       Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(),
       _ => ArrayList(AstExpr).new()
     );
+    moved_before := _lent_roots_moved_before(expr, env, ctx);
     call_result := try(
       try_to_call_function_with_arguments(
         &function_val_opt,
@@ -248,6 +249,9 @@ evaluate_recur :: (
     // Attach a temp variable for RC drop tracking.
     // Stub: no-op for now.
     attach_temp_variable_to_expr(expr, true, ctx);
+    // The body may be evaluated only here: a call by the function's name is
+    // judged by the same checks in `evaluate_function_call`.
+    try(check_recur_call_loans(expr, &moved_before, env, ctx));
     return(.Ok(Rc.clone(expr.*)));
   });
   // ------------------------------------------------------------------

@@ -1,0 +1,40 @@
+// expect: E0910
+// A `self : &mut Self` member called through `Dyn` with a borrow of its own receiver.
+{ ArrayList } :: import("std/collections/array-list");
+{ System } :: import("std/heap/system");
+{ println } :: import("std/fmt");
+global_allocator :: System;
+M :: trait(
+  peek : (fn(self : &Self) -> &i32),
+  grow : (fn(self : &mut Self, r : &i32) -> unit),
+  add : (fn(self : &mut Self) -> i32)
+);
+C :: struct(xs : ArrayList(i32));
+fill :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(64), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+impl(
+  C,
+  M(
+    peek : (fn(self : &Self) -> &i32)(&self.xs(usize(0))),
+    grow : (fn(self : &mut Self, r : &i32) -> unit)({
+      fill(&mut self.xs);
+      println(r);
+    }),
+    add : (fn(self : &mut Self) -> i32)({
+      fill(&mut self.xs);
+      i32(1)
+    })
+  )
+);
+show :: (fn(a : &i32, b : i32) -> unit)(println(a.* + b));
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(7));
+  (mut(d) : Box(Dyn(M))) = dyn(Box.new(C(xs : xs)));
+  d.*.grow(d.*.peek());
+});
+export(main);

@@ -198,30 +198,31 @@ impl(
 /// (D14), so nothing is dup'd.
 ///
 /// Writing through a yielded pointer can BREAK the heap invariant: nothing
-/// re-sifts afterwards. A raw view (decision 39, B7b): it holds the heap
-/// array's buffer pointer and the length `iter_raw()` saw, NOT the queue, so the
-/// queue must outlive the walk, and a `push` or `pop` during it invalidates
-/// pointers already yielded.
-PriorityQueueRawIter :: (fn(comptime(T) : Type) -> comptime(Type))(
+/// re-sifts afterwards.
+///
+/// The iterator borrows the queue exclusively: while it lives, any use of the
+/// queue is E0911. A yielded pointer carries no borrow. Reading through it is
+/// `unsafe(...)`, and it dangles once the element is popped or the array is
+/// reallocated or freed.
+PriorityQueueRawIter :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
   struct(
-    _ptr : ?*T,
-    _len : usize,
+    _coll : &mut(PriorityQueue(T), p),
     _index : usize
   )
 );
 impl(
-  generic(T : Type),
-  PriorityQueueRawIter(T),
+  generic(T : Type, p : Origin),
+  PriorityQueueRawIter(T, p),
   Iterator(
     Item : *T,
     next : (fn(self : &mut Self) -> Option(*T))(
       cond(
-        (self._index >= self._len) => .None,
+        (self._index >= self._coll._data.len()) => .None,
         true =>
           match(
-            self._ptr,
+            self._coll._data._ptr,
             .Some(ptr) => {
-              element_ptr := ptr.add(self._index);
+              element_ptr := unsafe(ptr.add(self._index));
               self._index = (self._index + usize(1));
               .Some(element_ptr)
             },
@@ -236,8 +237,8 @@ impl(
   PriorityQueue(T),
   /// Borrowing walk over the heap array, in unsorted order (D14) — see
   /// `PriorityQueueRawIter` for the invariant this can break.
-  iter_raw : (fn(self : &mut Self) -> PriorityQueueRawIter(T))(
-    PriorityQueueRawIter(T)(_ptr : self._data._ptr, _len : self._data.len(), _index : usize(0))
+  iter_raw : (fn(self : &mut Self) -> PriorityQueueRawIter(T, self))(
+    PriorityQueueRawIter(T, self)(_coll : self, _index : usize(0))
   )
 );
 /// `Default` — the empty queue.
@@ -271,7 +272,7 @@ impl(
         (at >= self._coll._data.len()) => .None,
         true => {
           self._index = (at + usize(1));
-          .Some(&self._coll._data._ptr.unwrap().add(at).*)
+          unsafe(.Some(&self._coll._data._ptr.unwrap().add(at).*))
         }
       )
     })
@@ -327,7 +328,8 @@ impl(
       generic(I : Type),
       self : &mut Self,
       iterable : I,
-      where(T <: Ord(T), I <: IntoIterator(Item := T))
+      where(T <: Ord(T)),
+      where(I <: IntoIterator(Item := T))
     ) -> unit
   )({
     mut(it) := iterable.into_iter();

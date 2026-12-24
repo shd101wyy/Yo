@@ -1,0 +1,27 @@
+// expect: E0911
+// A write through a local holder's `&mut` field while a `&` view below it lives.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+S :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &(ArrayList(i32), p)));
+B :: struct(v : ArrayList(i32));
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(b : &mut(B, p)));
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+main :: (fn() -> unit)({
+  mut(b) := B(v : one());
+  mut(r) := H(b)(b : &mut b);
+  s := S(b)(m : &r.b.v);
+  grow(&mut r.b.v);
+  println(s.m.len());
+});
+export(main);

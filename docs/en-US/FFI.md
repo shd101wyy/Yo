@@ -1,9 +1,8 @@
 # FFI: `c_include` and `extern`
 
-Yo reaches C through two declaration forms. Both are privileged — the file
-needs `pragma(Pragma.AllowUnsafe);` — and every call of an `extern "c"`
-function is wrapped in `unsafe(...)` at the call site (see
-[MEMORY_SAFETY.md](MEMORY_SAFETY.md)).
+Yo reaches C through two declaration forms. Any file may write one, and every
+call of an `extern "c"` or `c_include` function is wrapped in `unsafe(...)` at
+the call site (see [MEMORY_SAFETY.md](MEMORY_SAFETY.md)).
 
 - `c_include("<header.h>", name : Type, ...)` declares symbols that a C header
   provides. Codegen `#include`s the header wherever one of them is used.
@@ -18,8 +17,6 @@ not enter scope by themselves; you bind the module, or destructure it, exactly
 as you would an import:
 
 ```yo
-pragma(Pragma.AllowUnsafe);
-
 // Bind the module and qualify each use.
 c :: c_include(
   "<stdio.h>",
@@ -186,12 +183,11 @@ float_ptr := (*f32)(ptr); // Cast pointer to *(f32)
 Pointer arithmetic uses methods — `p.add(n)`, `p.sub(n)`, `p.offset_from(q)` — which require `unsafe(...)`. Pointer comparison uses the ordinary operators (`==`, `!=`, `<`, `<=`, `>`, `>=`) via the `Eq`/`Ord` impls on `*(T)` and stays safe — comparing addresses can't violate memory safety. Note that `*(T) ==` compares ADDRESSES (identity), while a handle such as `Rc(T)` compares VALUES via its own `Eq` impl.
 
 ```yo
-pragma(Pragma.AllowUnsafe); // raw pointers need the unsafe-capable pragma
 { assert } :: import("std/assert");
 
 test("Pointer arithmetic", {
   x := 12;
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
 
   // Addition and subtraction (require unsafe — could produce
   // out-of-bounds addresses):
@@ -265,8 +261,6 @@ match(
 `Option(T)` where `T` is a raw pointer OR a counted or boxed handle (`Rc`, `Arc`, `Box`) lowers to the bare pointer, with `NULL` as `.None`. The same niche applies to any two-variant enum with one fieldless variant and one single-field handle payload. There is no tag word and no extra padding: `size_of` is the pointer's own, and a `match` on such a value compiles to a NULL test.
 
 ```yo
-pragma(Pragma.AllowUnsafe); // only so size_of may name a pointer type
-
 sz_opt :: size_of(Option(*i32)); // == size_of(*i32) — the pointer itself
 sz_box :: size_of(Box(i32)); // == size_of(*u8)   — the handle itself
 Tree :: enum(Empty, Node(child : Rc(Self)));
@@ -275,7 +269,7 @@ sz_tree :: size_of(Tree); // == size_of(*u8)   — NULL is Empty
 
 ### Memory Safety
 
-For the user-facing guide, see [MEMORY_SAFETY.md](MEMORY_SAFETY.md) — covers the safe-by-default contract, `&mut T` parameters, the `pragma(Pragma.AllowUnsafe);` opt-in, `unsafe(...)` per-op wraps, `// SAFETY:` comment convention, `yo unsafe-report`, the `unwrap` ban, and the integer arithmetic rules (overflow, division by zero and out-of-range shifts abort).
+For the user-facing guide, see [MEMORY_SAFETY.md](MEMORY_SAFETY.md) — covers the safe-by-default contract, `&mut T` parameters, `unsafe(...)` around every raw operation, `// SAFETY:` comment convention, `yo unsafe-report`, the preconditions of `unwrap` and `expect`, and the integer arithmetic rules (overflow, division by zero and out-of-range shifts abort).
 
 Ownership, moves and copies, `&T`/`&mut T` references and their origins, and the borrow rules the compiler checks are explained in [OWNERSHIP_AND_BORROWING.md](OWNERSHIP_AND_BORROWING.md).
 
@@ -283,7 +277,7 @@ Yo's safety model is layered ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md)):
 
 - **`Rc(T)`** is a reference-counted cell, automatically freed at its last handle (a cycle leaks unless a `Weak` breaks it). Memory-safe by construction.
 - **`Arc(T)`** provides atomic-RC ownership for thread-shared cases; a `Send` value is transferred to another thread by moving it.
-- **`*(T)` raw pointers** are available only in a file that declares `pragma(Pragma.AllowUnsafe);`. Inside such a file the `unsafe(...)` wrap is the per-operation AUDIT MARKER that `yo unsafe-report` keys on — and the convention `std/`, `src/` and `tests/` follow — not a second compiler gate: a bare `p.*` in a pragma'd file compiles. In a file WITHOUT the pragma the whole raw-pointer surface is rejected, including the `*(T)` type itself.
+- **`*(T)` raw pointers** may be named and held in any file. Every operation that acts on one goes inside `unsafe(...)`; outside it the operation is E1001.
 
 `unsafe(...)` is a regular builtin call that takes exactly one expression. It is purely a compile-time marker — at codegen time it lowers to its inner expression, no runtime cost.
 
@@ -306,31 +300,26 @@ write_and_read :: (fn(p : *i32, v : i32) -> i32)(
 // stay safe — they don't dereference, so they're not gated.
 ```
 
-**What requires `unsafe(...)`**: pointer dereference (`.*`), pointer arithmetic (`.add(n)`, `.sub(n)`, `.offset_from(q)`), and `consume(p.* = v)`.
+**What requires `unsafe(...)`**: pointer dereference (`.*`), `consume(p.* = v)`, pointer arithmetic (`.add(n)`, `.sub(n)`, `.offset_from(q)`), `addr_of(x)`, a C call, `asm(...)`, a union member read, and a call that passes a raw pointer to a function whose signature takes one.
 
-**What needs no additional `unsafe(...)` wrap** (inside a file that already declares `pragma(Pragma.AllowUnsafe);`): taking an address (`addr_of(x)`), passing/storing/returning pointers, pointer comparison (`<`, `==`, etc.), pointer-type casts (`(*u8)(p)`), and `asm(...)` (already implicitly unsafe). None of these are available in SAFE code — without the pragma, `&(x)` is rejected at the construction site and a `*(T)` type in any signature is rejected outright.
+**What needs no wrap**: naming a pointer type, storing and returning pointers, pointer comparison (`<`, `==`, etc.), and pointer-type casts (`(*u8)(p)`).
 
-The unsafe surface is greppable: every `unsafe(` token marks a place where raw memory ops happen. A file must declare `pragma(Pragma.AllowUnsafe);` at the top before it can use `unsafe(...)` or perform raw pointer operations. `std/`, `src/`, and `tests/` files declare this pragma explicitly; user code (`main.yo`, the rest of your project) defaults to safe mode and gets a compile error if it tries to use `unsafe(...)`.
+The unsafe surface is greppable: every `unsafe(` token marks a place where raw memory ops happen, and an `unsafe(...)` that wraps no raw operation is an error (E1002). `pragma(Pragma.AllowUnsafe);` at the top of a file is accepted and decides nothing.
 
 For an at-a-glance audit, run `yo unsafe-report` (or `yo unsafe-report ./std` for stdlib alone). It lists every `unsafe(...)` site, `asm(...)` block, `extern(...)` declaration, and pragma-declaring file, with `file:line:col` jumps for editors. The `--json` flag emits machine-readable output for CI integrations. A path with no `.yo` file is an error (exit 1), not a clean "0 sites" report; `yo public-safe-report` does the same.
 
 ```yo ignore
-// File without pragma — `unsafe(...)` is rejected:
 main :: (fn() -> unit)({
   x := i32(42);
-  v := unsafe(x); // error: 'unsafe(...)' is not available in safe code.
-  //        To use raw pointer operations, declare at the top:
-  //            pragma(Pragma.AllowUnsafe);
+  p := addr_of(x); // error[E1001]: taking an address is a raw operation
+  v := unsafe(x); // error[E1002]: this `unsafe(...)` wraps no raw operation
 });
 ```
 
 ```yo
-// Opt in by adding the pragma at the top of the file:
-pragma(Pragma.AllowUnsafe);
-
 main :: (fn() -> unit)({
   x := i32(42);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   v := unsafe(p.*); // OK
 });
 ```

@@ -21,8 +21,10 @@
 { CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
 { _get_deferred_drop_target_variable } :: import("./return.yo");
 { _call_generate_expr, chain_leaf_pointer_code } :: import("./dispatch.yo");
+{ note_left_out_drop } :: import("../utils/record-check.yo");
 { _looks_like_minted_temp } :: import("./drop-dup.yo");
 { concat_pending_drops, declare_c_var_name, get_type_string, is_deferred_drop_for_closure_capture, get_deferred_drop_target_atom_name, sanitize_for_c_identifier, note_line_position, scope_stack_contains } :: import("../utils/index.yo");
+{ trace_drop_site, trace_scheduled_drop, trace_scope_end } :: import("../utils/drop-trace.yo");
 { replace } :: import("std/mem");
 (g_debug_scope_drops : bool) = debug_knob(`YO_DEBUG_SCOPE_DROPS`).is_some();
 /// Emit this block's scope-end deferred drops: skip drops for closure captures
@@ -63,7 +65,7 @@ _emit_one_deferred_drop :: (fn(drop_expr : &AstExpr, ei : &ExprInfo, indent : St
     eprintln(`[sd-emq] target=${match(get_deferred_drop_target_atom_name(drop_expr), .Some(n) => n, .None => String.from("-"))} already=${context.emitted_deferred_drop_ids.contains(ast_expr_id(drop_expr)).to_string()}`);
   });
   if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(drop_expr)), {
-    skip_capture := is_deferred_drop_for_closure_capture(drop_expr, &context.current_closure_captures, sm_owns_fnonce_captures(context));
+    skip_capture := is_deferred_drop_for_closure_capture(drop_expr, &context.current_closure_captures, context.current_closure_capture_frame_level, sm_owns_fnonce_captures(context), &context.base);
     // Skip a drop whose target TEMP was never emitted as a C
     // declaration — same gate as drop-dup.yo's
     // generate_deferred_drop_expressions (an arm/expression whose C
@@ -98,9 +100,11 @@ _emit_one_deferred_drop :: (fn(drop_expr : &AstExpr, ei : &ExprInfo, indent : St
       },
       .None => false
     );
+    if(!skip_capture && undeclared_temp, note_left_out_drop("block end", drop_expr, &context.base));
     if(!skip_capture && !undeclared_temp && !closed_scope_temp, {
       sc_skip := match(get_deferred_drop_target_atom_name(drop_expr), .Some(target) => take_short_circuit_handled(context, &target), .None => false);
       if(!sc_skip, {
+        trace_scheduled_drop(drop_expr);
         drop_code := _call_generate_expr(drop_expr, indent.clone(), context);
         // Record unconditionally, emit conditionally — the drop
         // generator writes a multi-line enum/Option drop itself and
@@ -230,6 +234,7 @@ _flush_stmt_lent_temp_drops :: (fn(stmt : &AstExpr, next_stmt : &Option(AstExpr)
     },
     .None => ()
   );
+  trace_drop_site("statement", stmt);
   (mi : usize) = usize(0);
   while(mi < matching.len(), {
     match(
@@ -381,7 +386,9 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
         line.push_str(";");
         context.base.emitter.emit_string_line(&line);
       });
+      trace_drop_site("scope", expr);
       _emit_deferred_drops(&ei, indent2.clone(), context);
+      trace_scope_end(expr, context);
       ftr := indent.clone();
       ftr.push_str("} // end begin block");
       context.base.emitter.emit_string_line(&ftr);
@@ -437,7 +444,9 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
         );
         idx = (idx + usize(1));
       });
+      trace_drop_site("scope", expr);
       _emit_deferred_drops(&ei, indent2.clone(), context);
+      trace_scope_end(expr, context);
       ftr := indent.clone();
       ftr.push_str("} // end begin block");
       context.base.emitter.emit_string_line(&ftr);
