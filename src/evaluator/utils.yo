@@ -64,8 +64,11 @@ pragma(Pragma.AllowUnsafe);
   projection_call_tail_mode,
   BK_DYN_LOWER,
   BF_UPCAST,
-  is_try_return
+  is_try_return,
+  BK_WHERE,
+  BK_DUCK
 } :: import("../expr.yo");
+{ second_item_error } :: import("./clause-message.yo");
 {
   ExprInfo,
   ExprInfoTable,
@@ -1793,8 +1796,8 @@ _gbc_error :: (
     .Some(h) => h,
     .None => match(
       &bound,
-      .Some(b) => `add \`${t} <: ${b.*}\` to the \`where(...)\` of the signature that declares \`${t}\`, or list \`${t}\` in its \`duck(...)\` clause to check this use at each instantiation instead`,
-      .None => `bound \`${t}\` by a trait that provides it, or list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\` to check this use at each instantiation instead`
+      .Some(b) => `add \`where(${t} <: ${b.*})\` to the signature that declares \`${t}\`, or \`duck(${t})\` to check this use at each instantiation instead`,
+      .None => `bound \`${t}\` by a trait that provides it, or add \`duck(${t})\` to the signature that declares \`${t}\` to check this use at each instantiation instead`
     )
   );
   g_gbc_raised = (g_gbc_raised + usize(1));
@@ -1828,7 +1831,7 @@ _gbc_error :: (
 _gbc_error_ambiguous :: (fn(member : &String, some : &TypeValue, providers : &ArrayList(String), tok : &Token) -> unit)({
   t := _gbc_some_name(some);
   message := `\`${member.*}\` on \`${t}\` is provided by ${providers.len().to_string()} blanket impls (${providers.join(", ")}): the use is ambiguous`;
-  help := `call a trait member through its trait, \`(${t} <: Tr).${member.*}(...)\` (an inherent member has no qualified form: give one impl's member another name), or list \`${t}\` in the \`duck(...)\` clause of the signature that declares it`;
+  help := `call a trait member through its trait, \`(${t} <: Tr).${member.*}(...)\` (an inherent member has no qualified form: give one impl's member another name), or add \`duck(${t})\` to the signature that declares it`;
   _gbc_error(tok, some, message, Option(String).None, Option(String).Some(help), false, String.new(), u32(0));
 });
 /// E0634 for a `missing` operator, method, field or `T.member` site on the
@@ -1963,8 +1966,8 @@ gbc_unprovided_site :: (
       true => `\`${member.*}\` converts a value of the type variable \`${t}\`, and no bound of \`${t}\` provides the conversion`
     );
     help := cond(
-      literal => Option(String).Some(`write \`${t}.from_int_literal(...)\` and add \`${t} <: FromIntLiteral\` to the \`where(...)\` of the signature that declares \`${t}\``),
-      is_shape => Option(String).Some(`write the form where the fields are known: a concrete type, or a generic type such as \`Wrapper(${t})\` in its own \`impl\`; or list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\` to fold it at each instantiation instead`),
+      literal => Option(String).Some(`write \`${t}.from_int_literal(...)\` and add \`where(${t} <: FromIntLiteral)\` to the signature that declares \`${t}\``),
+      is_shape => Option(String).Some(`write the form where the fields are known: a concrete type, or a generic type such as \`Wrapper(${t})\` in its own \`impl\`; or add \`duck(${t})\` to the signature that declares \`${t}\` to fold it at each instantiation instead`),
       true => Option(String).None
     );
     bound := cond(
@@ -2158,7 +2161,7 @@ gbc_duck_site :: (fn(label : &String, bound_ty : &TypeValue, tok : &Token, ctx :
   });
   t := _gbc_some_name(bound_ty);
   message := `\`${t}\` is checked against its bounds, and this call passes it to the callee's \`duck(${label.*})\` binder, whose uses are checked only at each instantiation`;
-  help := `list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\`: \`duck\` is contagious`;
+  help := `add \`duck(${t})\` to the signature that declares \`${t}\`: \`duck\` is contagious`;
   _gbc_error(tok, bound_ty, message, Option(String).None, Option(String).Some(help), true, String.new(), u32(0));
 });
 export(trait_written_text, dyn_written_text);
@@ -2177,10 +2180,11 @@ _duck_entry_name :: (fn(entry : &AstExpr) -> Option(String))({
     true => Option(String).None
   )
 });
-/// E0629 unless every entry of the `duck(...)` clause `duck_expr` is the name
-/// of one of `type_binders`, the type binders its signature declares
+/// E0957 for a second entry of the `duck(...)` clause `duck_expr`, which names
+/// one binder, and E0629 unless its entry is the name of one of
+/// `type_binders`, the type binders its signature declares
 /// (`generic(T : Type)`, `comptime(T) : Type`, an impl's `generic(...)`
-/// type binder). An empty `duck()` is the same error
+/// type binder). An empty `duck()` is E0629 too
 /// (plans/backlog/GENERIC_CONTRACT_MODEL.md GCM-0c).
 check_duck_clause :: (fn(duck_expr : &AstExpr, type_binders : &ArrayList(String)) -> Result(unit, AnyError))({
   entries := match(
@@ -2195,6 +2199,7 @@ check_duck_clause :: (fn(duck_expr : &AstExpr, type_binders : &ArrayList(String)
   if(entries.len() == usize(0), {
     return(.Err(dyn(Box.new(with_code(format_error_message(ast_expr_token(duck_expr), `\`duck()\` lists no binder: it names type binders of its signature, as in \`duck(T)\` (${shown}).`), E_DUCK_NOT_A_TYPE_BINDER)))));
   });
+  match(entries.get(usize(1)), .Some(second) => return(.Err(second_item_error(second, BK_DUCK, "type binder"))), .None => ());
   (i : usize) = usize(0);
   while(i < entries.len(), i = (i + usize(1)), {
     entry := match(entries.get(i).cloned(), .Some(e) => e, .None => make_err_expr());
@@ -2224,17 +2229,26 @@ check_duck_clause :: (fn(duck_expr : &AstExpr, type_binders : &ArrayList(String)
 // ---------------------------------------------------------------------------
 /// The form of a `where(...)` clause, checked where the clause is first read
 /// (a function or type constructor's signature, a trait, an impl header, a
-/// derive) before any reader filters its entries (VERDICTS-84 §4): every
-/// entry is a bound `L <: R`. An `L : R` entry is E0624 with the repair
-/// `:` -> `<:` (`where` takes no labels, so the rewrite is the only reading);
-/// any other entry is the form error. The impl and derive readers used to skip
+/// derive) before any reader filters its entries (VERDICTS-84 §4): it holds
+/// one bound `L <: R`, and a second one is E0957. A trait and a derive read a
+/// list too (`lists`) while the seed reads one `where(...)` there: std writes
+/// theirs so until v0.2.95. An `L : R` entry is E0624
+/// with the repair `:` -> `<:` (`where` takes no labels, so the rewrite is the
+/// only reading); any other entry is the form error. The impl and derive readers used to skip
 /// such an entry, which registered the impl without the bound
 /// (issues/fixed/2026-11-25-a-colon-spelled-where-bound-on-an-impl-or-derive-is-silently-dropped.md).
-check_where_clause_form :: (fn(where_expr : &AstExpr) -> Result(unit, AnyError))({
+check_where_clause_form :: (fn(where_expr : &AstExpr, lists : bool) -> Result(unit, AnyError))({
   entries := match(
     where_expr,
     Rc(.FnCall(_, _, Rc(wa), _, _)) => wa.clone(),
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+  );
+  match(
+    entries.get(usize(1)),
+    .Some(second) => if(!lists, {
+      return(.Err(second_item_error(second, BK_WHERE, "bound")));
+    }),
+    .None => ()
   );
   (i : usize) = usize(0);
   while(i < entries.len(), i = (i + usize(1)), {

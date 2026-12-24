@@ -451,9 +451,10 @@ leaves the loop. A `break` or `continue` written in the condition or in the
 step belongs to the loop around it, and is an error when there is none.
 
 A loop's proof clauses are arguments in its head, after the step and before
-the body: `while(condition, [step,] [invariant(...),] [decreases(m),] body)`,
-and `for(source, [invariant(...),] x => body)` for a `for` loop. Each is
-written at most once and in that order
+the body: `while(condition, [step,] [invariant(p),]... [decreases(m),] body)`,
+and `for(source, [invariant(p),]... x => body)` for a `for` loop. They are
+written in that order, an `invariant` for each condition and `decreases` at
+most once
 ([Formal verification](./FORMAL_VERIFICATION.md#loop-invariants)).
 
 ### Iterator and for loop
