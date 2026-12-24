@@ -74,7 +74,7 @@
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, t_origin_spelled_names, t_reference } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, Position, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ TypeWalk, TypePositions, Position, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
 { type_requires_explicit_copy } :: import("../../types/utils.yo");
@@ -503,6 +503,28 @@ impl(
     try(self.enter_origins(l));
     .Ok(l)
   }),
+  /// Add the local of a parameter: as `declare` with `LocalKind.Param`, and
+  /// its origin rows are read from `sig`, the parameter's slot in the body's
+  /// function type (`enter_param_origins`).
+  declare_param : (
+    fn(
+      self : &mut Self,
+      v : &Variable,
+      sig : &TypeValue,
+      requires(self.scopes.len() > usize(0)),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
+    ) -> (r : Result(LocalId, Stop))
+  )({
+    key := var_key(v);
+    if(self.vars.get(&key).is_some(), {
+      return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
+    });
+    ty := variable_slot_type(v);
+    l := self._add(LocalKind.Param, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    _old := self.vars.insert(key, l);
+    try(self.enter_param_origins(l, sig));
+    .Ok(l)
+  }),
   /// Add the local of a declaration that the evaluator gives the slot type
   /// `T` and that holds a borrow: a pattern binding below a `Box`, an `Rc`,
   /// an `Arc` or a raw pointer, which LOAN_FACTS_PASS §4.5 makes a
@@ -680,6 +702,45 @@ impl(
       .Ok(t) => t,
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl))))
     );
+    self._enter_table(l, &table);
+    .Ok(())
+  }),
+  /// `enter_origins` for a parameter: the positions are those of the local's
+  /// type, and what stands at each is read from `sig`, the parameter's slot
+  /// in the body's function type. The evaluator keeps a declared origin
+  /// there (`p : &(Pair, o)`) and binds the parameter's variable with an
+  /// elided one. A slot with another number of positions than the local's
+  /// type is not read: the local's own type is, and it is counted.
+  enter_param_origins : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      sig : &TypeValue,
+      requires(usize(l) < self.b.body.locals.len()),
+      ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))
+    ) -> (r : Result(unit, Stop))
+  )({
+    local := self.b.body.locals(usize(l)).clone();
+    own := match(
+      positions(&mut self.types, &type_view(&local.ty)),
+      .Ok(t) => t,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl))))
+    );
+    same_shape := match(positions(&mut self.types, &type_view(sig)), .Ok(declared) => (declared.positions.len() == own.positions.len()), .Err(_) => false);
+    if(!same_shape, {
+      self.note("origin rows read from the variable: the parameter's slot in the function type has another shape");
+      self._enter_table(l, &own);
+      return(.Ok(()));
+    });
+    declared := match(positions(&mut self.types, &type_view(sig)), .Ok(t) => t, .Err(_) => own);
+    self._enter_table(l, &declared);
+    .Ok(())
+  }),
+  /// Enter the rows of the local `l` for the positions of `table`.
+  _enter_table : (
+    fn(self : &mut Self, l : LocalId, table : &TypePositions, requires(usize(l) < self.b.body.locals.len()), ensures(self.b.body.positions.len() >= old(self.b.body.positions.len()))) -> unit
+  )({
+    local := self.b.body.locals(usize(l)).clone();
     label := match(&local.name, .Some(n) => n.clone(), .None => match(local.kind, .Result => String.from("result"), .Captures => String.from("captures"), _ => `_${l}`));
     (mut(k) : usize) = usize(0);
     while(k < table.positions.len(), k = (k + usize(1)), {
@@ -688,7 +749,6 @@ impl(
         self._enter_position(l, local.kind, &label, k, &p);
       });
     });
-    .Ok(())
   }),
   /// The parameters are declared: enter the result's origin positions, whose
   /// elided ones are known to hold every named origin of the parameters.
