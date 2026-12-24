@@ -765,6 +765,20 @@ the locals the solver finds live across the `suspend`.
 (the builder is fixed) and `order` (the same set in another order, with no access between). A difference with no
 row fails the job.
 
+**As built (the `ledger` lane, 2026-12-24).** The body's side is printed too, by `drop_lines`
+(`src/evaluator/loans/report.yo`): one `[yir-drops]` line for the body, for each `drop`, each `storage_dead` and
+each `suspend`, under the key the trace prints, so one compile under both knobs joins the two by the root node.
+`scripts/yir-drop-compare.sh` runs the programs and `scripts/yir-drop-compare.py` compares, for each emission of
+a body: the drops as pairs of a target and the node the drop stands at, in both directions; the order of the
+drops that stand at one node; each `temp-end` against a `storage_dead` of a nameless local at the same node, in
+that direction only (the body makes a temporary of every operand, the emitter of the ones it needs); and at each
+suspension the locals live across it (`live_across`, `LiveMode.Value`) against the frame's slots, where a live
+local with no slot is a difference and a slot of a dead local is one only under `--slots both`. The two sides'
+reasons for a drop are printed and not compared: the emitter has twelve, the body six. An emitted body that was
+not lowered was not compared and fails the job unless the run allows it. A row names the body by position and
+instance, and `tests/origins/facts/README.md` has the columns. The comparison has run on made-up lines and on
+the trace lane's twelve real traces (10,248 lines read, none refused); no binary prints both sides yet.
+
 ### 8.3 Gates
 
 | Step | Gate |

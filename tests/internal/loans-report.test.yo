@@ -20,10 +20,10 @@
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { t_reference } :: import("../../src/types/definitions.yo");
 { t_usize, t_unit, t_some_t } :: import("../../src/types/creators.yo");
-{ Body, BodyKey, BodyKind, BodyBuilder, LocalKind, Step, Operand, Rvalue, Stmt, prov } :: import("../../src/yir/body.yo");
+{ Body, BodyKey, BodyKind, BodyBuilder, LocalKind, Step, Operand, Rvalue, Stmt, DropWhy, SuspendKind, Reason, prov, prov_synth } :: import("../../src/yir/body.yo");
 { OriginParamsFn } :: import("../../src/evaluator/loans/relate.yo");
 { Rule, Switches, Code, Entry } :: import("../../src/evaluator/loans/solve.yo");
-{ Judgement, PassHalf, judge, pass_half, switches_without, report_body } :: import("../../src/evaluator/loans/report.yo");
+{ Judgement, PassHalf, judge, pass_half, switches_without, report_body, drop_lines } :: import("../../src/evaluator/loans/report.yo");
 /// The token at `row`:`column` (both from 1) of `t.yo`.
 _tok :: (fn(row : u32, column : u32) -> Token)(
   Rc.new(
@@ -141,4 +141,38 @@ test("loans report: an N1 entry after the first is marked as a possible repeat",
 test("loans report: the hook's entry reads the knobs, which are unset here", {
   body := _two(Shape.Conflict);
   _is(&report_body(&body, Option(OriginParamsFn).None), "pass=E0911@t.yo:4:8:C1", true, "every rule on and no ablation");
+});
+/// A body that suspends while `x` is held, and then drops it:
+///
+/// ```yo ignore
+/// held :: (fn(using(io : IO)) -> unit)({
+///   x := usize(0);
+///   io.await(step(usize(0)));
+///   read(x);
+/// });
+/// ```
+_held :: (fn() -> Body)({
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(7), at : _tok(u32(1), u32(1)), instance : String.from("T = i32")), String.from("held"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(18)));
+  x := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("x")), &_tok(u32(2), u32(3)));
+  t := b.add_local(LocalKind.Temp, &t_usize(), .None, &_tok(u32(3), u32(12)));
+  zero := b.add_const(usize(20), &t_usize(), String.from("0"));
+  x_place := b.place_of(x);
+  t_place := b.place_of(t);
+  b.assign(x_place, Rvalue.Use(operand : Operand.Const(id : zero)), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.assign(t_place, Rvalue.Use(operand : Operand.Const(id : zero)), prov(usize(11), &_tok(u32(3), u32(12))));
+  b.push(Stmt.Suspend(kind : SuspendKind.Await, state : .None, value : .Some(Operand.Move(place : t_place)), dest : .None), prov(usize(12), &_tok(u32(3), u32(3))));
+  b.push(Stmt.Read(place : x_place), prov(usize(13), &_tok(u32(4), u32(3))));
+  b.push(Stmt.Drop(place : x_place, why : DropWhy.Scope, uses_origins : false), prov_synth(&_tok(u32(5), u32(1)), Reason.DropScope));
+  b.push(Stmt.StorageDead(local : t), prov_synth(&_tok(u32(5), u32(1)), Reason.DropScope));
+  b.push(Stmt.StorageDead(local : x), prov_synth(&_tok(u32(5), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(14), &_tok(u32(5), u32(1))));
+  b.finish()
+});
+test("loans report: a body's drop lines name each drop, each storage end and what a suspension holds, under the body's key", {
+  text := drop_lines(&_held());
+  want := "[yir-drops] t.yo:1:1#7 body instance=T = i32\n[yir-drops] t.yo:1:1#7 slots why=await node=12@t.yo:3:3 locals=x@t.yo:2:3 temps=-\n[yir-drops] t.yo:1:1#7 drop why=scope target=x@t.yo:2:3 kind=named node=-@t.yo:5:1 place=_1\n[yir-drops] t.yo:1:1#7 storage-dead why=drop-scope target=-@t.yo:3:12 kind=temp node=-@t.yo:5:1\n[yir-drops] t.yo:1:1#7 storage-dead why=drop-scope target=x@t.yo:2:3 kind=named node=-@t.yo:5:1\n";
+  if(text != want, {
+    println(&text);
+  });
+  assert(text == want, "the five lines of `held`: the awaited temporary is read before the suspension and is not held across it");
 });

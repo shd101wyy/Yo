@@ -59,5 +59,55 @@ it; a rule that no unit needs is reported, and gets a row of the corpus before B
 ## `DROPS.tsv`
 
 One row for each difference between the drop trace of the C emitter (`YO_DROP_TRACE=1`) and the `drop` and
-`storage_dead` statements of the lowered body, per path (§8.2). Columns: `id`, `body`, `difference`, `kind`,
-`issue`, with `kind` one of `codegen-bug`, `facts-wrong` and `order`. `scripts/yir-drop-compare.sh` reads it.
+`storage_dead` statements of the lowered body (§8.2). `scripts/yir-drop-compare.sh` compiles each program once
+under both knobs and hands the logs to `scripts/yir-drop-compare.py`. The emitter's lines are `[drop-trace]`
+(`src/codegen/utils/drop-trace.yo`), the body's are `[yir-drops]` (`drop_lines` in
+`src/evaluator/loans/report.yo`), and both name a body by `<module>:<row>:<column>#<root node>`, which is the
+same number inside one process.
+
+What is compared, for each emission of a body:
+
+- **Drops.** A drop is a target (a variable's name and where it is declared, or a temporary and where it was
+  made) at a node (the block, the exit or the statement it stands at). Every emitted drop has a `drop` statement
+  with the same target at the same node, and the reverse. The two sides' reasons are printed and not compared:
+  the emitter has twelve and the body six.
+- **Order.** Where several drops stand at one node, they stand in one order.
+- **Temporaries.** Every `temp-end` of the trace has a `storage_dead` of a local without a name at the same node.
+  The reverse is not asked: the body makes a temporary of every operand, the emitter of the ones it needs.
+- **Slots.** At each suspension every local the body finds live across it (`live_across`, `LiveMode.Value`) has
+  a frame slot, and the temporaries live across it are no more than the temporaries and operands the frame holds.
+  `--slots both` also reports a slot of a local that is not live across.
+
+Columns, separated by tabs:
+
+| Column | Holds |
+| --- | --- |
+| `id` | the unit: `unsound/<name>` for a program of the corpus, the path without `.test.yo` for a test file |
+| `body` | the body's position `<module>:<row>:<column>`, and ` [<instance>]` after it for an instance. Never a `#<node>` |
+| `difference` | the line the tool printed for it, after the body's name |
+| `kind` | `codegen-bug` (the emitter is wrong; an issue is filed), `facts-wrong` (the builder is wrong and is fixed), `order` (the same drops in another order, with no access between) |
+| `issue` | the stem of the `issues/` doc; a `codegen-bug` always has one |
+
+A difference with no row fails the job, and so does a row that closes nothing any more. An emitted body that was
+not lowered was not compared, and fails too unless the run says `--allow-unlowered`. With `--gate ck1` an open
+`facts-wrong` row fails: CK1 wants none ([`LOWERED_IR.md`](../../../plans/backlog/LOWERED_IR.md) §14.4).
+
+## The lowering's counts
+
+`scripts/yir-lower-all.sh` is CK1's first item: it runs `check ./src`, `check ./std` and the language tests under
+`YO_YIR=survey`, adds up the builder's `[yir] <reason>: <n>` lines and fails when a body was refused or not
+lowered, when a skip has a reason §2 does not name, when rule V8 found something, or when a body that does not
+suspend holds an `opaque`. `--sum <log>…` adds up logs that exist, such as the ones the two scripts above keep
+under `$OUT`.
+
+## What B4 deletes
+
+`python3 -I scripts/yir-b4-list.py` prints the list for the `b4` lanes
+([`LOWERED_IR.md`](../../../plans/backlog/LOWERED_IR.md) §14.4, step 2), from the tree it is run in: every
+definition of `src/evaluator` and `src/types` that names one of the five constants the pass owns (`raise`), and,
+repeated until nothing joins, every definition all of whose uses are in the list (`dead-with`: a helper, a table,
+a type). A definition that calls `note_signature_rejection`, and a raise only such a one calls, is `signature`:
+the check of an impl member's signature against its trait's raises the same codes and stays. For each row the
+last column names the definitions outside the list that use it, which for a raise are the call sites to edit.
+The list is a superset to read: a raise that also computes what the evaluator keeps loses its rejection and
+keeps the rest. It is printed, not stored, because the tree checker still changes; `--summary` counts by file.

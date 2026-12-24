@@ -38,13 +38,35 @@
 //!   judges code after a `return` or a `panic`. `unreached=` lists the lines
 //!   the solver did not judge.
 //!
+//! **The body's half of the drop comparison** (§8.2). Under `YO_DROP_TRACE`
+//! the C emitter prints where it drops (`[drop-trace]`,
+//! `src/codegen/utils/drop-trace.yo`); `drop_lines` writes what the body
+//! says of the same things, keyed the same way, and
+//! `scripts/yir-drop-compare.py` reads both:
+//!
+//! ```text
+//! [yir-drops] <key> body instance=<i|->
+//! [yir-drops] <key> drop why=<why> target=<name|->@<site> kind=<local kind> node=<id|->@<site> place=<place>
+//! [yir-drops] <key> storage-dead why=<reason|-> target=<name|->@<site> kind=<local kind> node=<id|->@<site>
+//! [yir-drops] <key> slots why=<await|yield> node=<id|->@<site> locals=<name>@<site>,… temps=<kind>@<site>,…
+//! ```
+//!
+//! `<key>` is `body_key`'s text, `<site>` a `token_position`, a target's site
+//! its declaration, `node` the node the statement lowers (`-` for one no node
+//! asked for) and where it stands. A storage end's `why` is its statement's
+//! reason (`drop-scope`, `drop-exit`, …). `slots` lists the locals whose value is
+//! live across the suspension (`live_across` under `LiveMode.Value`): those
+//! with a name, then those without.
+//!
 //! This file reads `src/yir/` and this directory and nothing of the
 //! evaluator.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { env } :: import("std/env");
-{ Body, Phase, token_position } :: import("../../yir/body.yo");
+{ Body, Phase, LocalKind, token_position } :: import("../../yir/body.yo");
 { build_graph } :: import("../../yir/graph.yo");
+{ LiveMode, liveness, live_across } :: import("../../yir/liveness.yo");
+{ place_text, local_kind_name, drop_why_name, reason_name } :: import("../../yir/dump.yo");
 { OriginParamsFn } :: import("./relate.yo");
 { DeriveFault, derive_error_text, derive_facts } :: import("./derive.yo");
 { Rule, rule_name, all_rules, Switches, code_text, Entry, solve } :: import("./solve.yo");
@@ -273,4 +295,85 @@ report_body :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures
     .Err(why) => PassHalf(text : String.from("pass=skip:knob"), rejects : false, detail : .Some(why))
   )
 );
-export(Skip, Judgement, PassHalf, judge, pass_half, switches_without, report_body);
+/// Local `l` as the drop comparison names it: its name, `-` when it has
+/// none, and where it is declared.
+_local_site :: (fn(body : &Body, l : usize, requires(l < body.locals.len()), ensures(text.contains("@"))) -> (text : String))({
+  local := body.locals.index(l);
+  name := match(&local.name, .Some(n) => n.clone(), .None => String.from("-"));
+  `${name}@${token_position(&local.decl)}`
+});
+/// The node statement `s` lowers and where it stands: `<id>@<site>`, `-` for
+/// the id of a statement no node asked for.
+_stmt_node :: (fn(body : &Body, s : usize, requires(s < body.provenance.len()), ensures(text.contains("@"))) -> (text : String))({
+  id := match(body.provenance(s).node, .Some(n) => `${n}`, .None => String.from("-"));
+  `${id}@${token_position(&body.provenance(s).token)}`
+});
+/// What `body` says of its drops, its storage ends and what it holds across
+/// each suspension: one `[yir-drops]` line each, in statement order, after a
+/// line that names the body (the head of this file has the shapes). The
+/// body's ids must be in range (rule V1 of the validator).
+drop_lines :: (fn(body : &Body, requires(body.provenance.len() == body.stmts.len()), ensures(text.starts_with("[yir-drops] ") && text.ends_with("\n"))) -> (text : String))({
+  key := `${token_position(&body.key.at)}#${body.key.root}`;
+  instance := if(body.key.instance.len() > usize(0), body.key.instance.clone(), String.from("-"));
+  mut(text) := `[yir-drops] ${key} body instance=${instance}\n`;
+  graph := build_graph(body);
+  live := liveness(body, &graph, LiveMode.Value);
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    match(
+      &body.stmts(s),
+      .Drop(place, why, _) => {
+        l := usize(body.places(usize(place.*)).local);
+        text.push_str(
+          `[yir-drops] ${key} drop why=${drop_why_name(why.*)} target=${_local_site(body, l)} kind=${local_kind_name(body.locals(l).kind)} node=${_stmt_node(body, s)} place=${place_text(body, place.*)}\n`.as_str()
+        );
+      },
+      .StorageDead(local) => {
+        l := usize(local.*);
+        why := match(body.provenance(s).reason, .Some(r) => reason_name(r), .None => "-");
+        text.push_str(`[yir-drops] ${key} storage-dead why=${why} target=${_local_site(body, l)} kind=${local_kind_name(body.locals(l).kind)} node=${_stmt_node(body, s)}\n`.as_str());
+      },
+      .Suspend(kind, _, _, _) => {
+        across := live_across(body, &graph, &live, u32(s));
+        mut(named) := String.new();
+        mut(nameless) := String.new();
+        (mut(l) : usize) = usize(0);
+        while(l < body.locals.len(), l = (l + usize(1)), {
+          local := body.locals.index(l);
+          is_static := ((local.kind == LocalKind.Global) || (local.kind == LocalKind.GlobalMut));
+          if(across.get(l) && !is_static, {
+            if(local.name.is_some(), {
+              if(named.len() > usize(0), {
+                named.push_str(",");
+              });
+              named.push_str(_local_site(body, l).as_str());
+            }, {
+              if(nameless.len() > usize(0), {
+                nameless.push_str(",");
+              });
+              nameless.push_str(`${local_kind_name(local.kind)}@${token_position(&local.decl)}`.as_str());
+            });
+          });
+        });
+        if(named.len() == usize(0), {
+          named.push_str("-");
+        });
+        if(nameless.len() == usize(0), {
+          nameless.push_str("-");
+        });
+        why := match(kind.*, .Await => "await", .Yield => "yield");
+        text.push_str(`[yir-drops] ${key} slots why=${why} node=${_stmt_node(body, s)} locals=${named} temps=${nameless}\n`.as_str());
+      },
+      .Assign(_, _) => (),
+      .Read(_) => (),
+      .Check(_, _, _) => (),
+      .Asm(_, _, _, _) => (),
+      .Branch(_, _) => (),
+      .Jump(_) => (),
+      .Return => (),
+      .Diverge => ()
+    );
+  });
+  text
+});
+export(Skip, Judgement, PassHalf, judge, pass_half, switches_without, report_body, drop_lines);
