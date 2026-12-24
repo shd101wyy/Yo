@@ -307,7 +307,14 @@ _callee_text :: (fn(body : &Body, callee : &Callee, ensures(text.len() >= usize(
       .Some(found) => `dyn(${found.label}, ${operand_text(body, recv.*)})`,
       .None => `dyn(member?${member.*}, ${operand_text(body, recv.*)})`
     ),
-    .Closure(trait_, recv, _) => `closure(${match(trait_.*, .Fn => "Fn", .FnMut => "FnMut", .FnOnce => "FnOnce")}, ${operand_text(body, recv.*)})`,
+    .Closure(trait_, recv, sig, def_sig) => {
+      trait_name := match(trait_.*, .Fn => "Fn", .FnMut => "FnMut", .FnOnce => "FnOnce");
+      written := type_to_string_for_message(def_sig);
+      cond(
+        (written == type_to_string_for_message(sig)) => `closure(${trait_name}, ${operand_text(body, recv.*)})`,
+        true => `closure(${trait_name}, ${operand_text(body, recv.*)}, written ${written})`
+      )
+    },
     .Runtime(f, _) => `runtime(${runtime_fn_name(f.*)})`
   )
 );

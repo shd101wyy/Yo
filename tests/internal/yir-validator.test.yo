@@ -634,16 +634,41 @@ _makes :: (fn(how : Wrong) -> Body)({
   b.push(Stmt.Return, prov(usize(42), &_tok(u32(4), u32(1))));
   b.finish()
 });
+/// `_0 = call closure(FnOnce, recv)(copy n)` with the slot `FnOnce(n :
+/// usize) -> usize`. `written` 0: the definition writes the same slot; 1: it
+/// writes `FnOnce(n : other) -> usize`; 2: `FnOnce(n : usize, m : usize) ->
+/// usize`.
+_once :: (fn(b : &mut BodyBuilder, recv : Operand, n_place : u32, result_place : u32, written : usize, other : &TypeValue) -> unit)({
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("n"));
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(t_usize());
+  sig := t_fn_trait(&String.from("FnOnce"), labels, slots, &t_usize(), ArrayList(String).new(), ArrayList(TypeValue).new());
+  mut(def_labels) := ArrayList(String).new();
+  def_labels.push(String.from("n"));
+  mut(def_slots) := ArrayList(TypeValue).new();
+  def_slots.push(cond((written == usize(1)) => Rc.clone(other), true => t_usize()));
+  if(written == usize(2), {
+    def_labels.push(String.from("m"));
+    def_slots.push(t_usize());
+  });
+  def_sig := t_fn_trait(&String.from("FnOnce"), def_labels, def_slots, &t_usize(), ArrayList(String).new(), ArrayList(TypeValue).new());
+  args := b.operand_list(&_operands(Operand.Copy(place : n_place), .None));
+  b.assign(result_place, Rvalue.Call(callee : Callee.Closure(trait_ : ClosureTrait.FnOnce, recv : recv, sig : sig, def_sig : def_sig), args : args), prov(usize(10), &_tok(u32(2), u32(3))));
+});
 /// A statement whose form takes its operand away whatever the operand's
 /// type: a call through `FnOnce` takes its receiver (decision 37), the
 /// start of a future takes the future's value, and an `await` takes the
 /// future it polls.
-Taken :: enum(Once, Start, Await);
+Taken :: enum(Once, OnceWritten, OnceTwo, Start, Await);
 derive(Taken, Copy, Clone, Eq(Taken));
 /// `takes :: (fn(f : Plain, n : usize) -> usize)(...)`, whose one statement
 /// takes `f` in the way `what` names. `Plain` has no field, so its type
 /// permits a copy; with `moved` the operand is the `move` the form
-/// requires, and without it is a `copy` (rule V7).
+/// requires, and without it is a `copy` (rule V7). `OnceWritten` is `Once`
+/// whose slot the definition writes over another type, as a generic body's
+/// `Impl(FnOnce(n : T) -> usize)` does at an instance; `OnceTwo` is `Once`
+/// whose definition writes the slot with two parameters (rule V4).
 _takes :: (fn(what : Taken, moved : bool) -> Body)({
   plain := _struct("yir_v_plain", "Plain", ArrayList(TypeValue).new(), false);
   started_ty := _struct("yir_v_started", "Started", ArrayList(TypeValue).new(), false);
@@ -657,15 +682,9 @@ _takes :: (fn(what : Taken, moved : bool) -> Body)({
   taken := cond(moved => Operand.Move(place : f_place), true => Operand.Copy(place : f_place));
   match(
     what,
-    .Once => {
-      mut(labels) := ArrayList(String).new();
-      labels.push(String.from("n"));
-      mut(slots) := ArrayList(TypeValue).new();
-      slots.push(t_usize());
-      sig := t_fn_trait(&String.from("FnOnce"), labels, slots, &t_usize(), ArrayList(String).new(), ArrayList(TypeValue).new());
-      args := b.operand_list(&_operands(Operand.Copy(place : n_place), .None));
-      b.assign(result_place, Rvalue.Call(callee : Callee.Closure(trait_ : ClosureTrait.FnOnce, recv : taken, sig : sig), args : args), prov(usize(10), &_tok(u32(2), u32(3))));
-    },
+    .Once => _once(&mut b, taken, n_place, result_place, usize(0), &plain),
+    .OnceWritten => _once(&mut b, taken, n_place, result_place, usize(1), &plain),
+    .OnceTwo => _once(&mut b, taken, n_place, result_place, usize(2), &plain),
     .Start => {
       started := b.add_local(LocalKind.Temp, &started_ty, .None, &_tok(u32(2), u32(3)));
       mut(labels) := ArrayList(String).new();
@@ -1028,6 +1047,41 @@ test("yir validator: V8 accepts a match that consumes its scrutinee, whichever w
   });
   kept := report_v8(&_consume(Consume.KeepsB));
   assert(kept.len() == usize(1), "a payload that one arm leaves in the scrutinee is one finding");
+});
+test("yir validator: a closure call carries its slot as the definition writes it: V4 wants one number of parameters, and the dump prints the written slot when it is another type", {
+  same := _takes(Taken.Once, true);
+  assert(validate(&same, Phase.Built).len() == usize(0), "a closure call whose two slots are one type is refused");
+  assert(!dump_body(&same).contains("written"), "the dump prints a written slot that is the instantiated one");
+  written := _takes(Taken.OnceWritten, true);
+  found := validate(&written, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a closure call whose definition writes the slot over another type is refused");
+  assert(dump_body(&written).contains("call closure(FnOnce, move _1, written "), "the dump does not print the slot the definition writes");
+  refused := validate(&_takes(Taken.OnceTwo, true), Phase.Built);
+  _print(&refused);
+  assert((refused.len() > usize(0)) && _only(&refused, "V4"), "a closure call whose definition writes another number of parameters is not refused under V4");
+});
+/// `lends :: (fn(a : &usize) -> unit)`, whose one statement copies `a` into
+/// a temporary of type `&refine(usize, p)`, as the argument of a refined
+/// parameter is passed. With `other` the temporary is `&refine(bool, p)`.
+_refined :: (fn(other : bool) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("lends"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(30)));
+  a := b.add_local(LocalKind.Param, &t_reference(&t_usize(), false), .Some(String.from("a")), &_tok(u32(1), u32(11)));
+  refined := Rc.new(TypeValueNode.RefineT(inner : cond(other => t_bool(), true => t_usize()), predicate_func_id : String.from("yir_v_pred")));
+  r := b.add_local(LocalKind.Temp, &t_reference(&refined, false), .None, &_tok(u32(2), u32(3)));
+  a_place := b.place_of(a);
+  r_place := b.place_of(r);
+  b.assign(r_place, Rvalue.Use(operand : Operand.Copy(place : a_place)), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : r), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(12), &_tok(u32(4), u32(1))));
+  b.finish()
+});
+test("yir validator: under V4 a reference to a refinement is the reference to what it refines", {
+  found := validate(&_refined(false), Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a `&usize` stored where a `&refine(usize, p)` is expected is refused");
+  refused := validate(&_refined(true), Phase.Built);
+  assert((refused.len() > usize(0)) && _only(&refused, "V4"), "a `&usize` stored where a `&refine(bool, p)` is expected is not refused under V4");
 });
 test("yir validator: V7 accepts a move where the statement's form takes the operand, at a type that could be copied", {
   mut(forms) := ArrayList(Taken).new();
