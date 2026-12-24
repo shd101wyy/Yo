@@ -70,9 +70,10 @@
 { expr_info_case_executed, scope_variables } :: import("../../expr-info.yo");
 { Variable, variable_slot_type } :: import("../../env.yo");
 { TypeValue, t_reference } :: import("../../types/definitions.yo");
+{ is_unsized_str_type } :: import("../../types/guards.yo");
 { t_bool, t_usize } :: import("../../types/creators.yo");
 { type_requires_explicit_copy, type_requires_comptime_modifier, type_carries_origin } :: import("../../types/utils.yo");
-{ is_temp_variable_name } :: import("../../utils.yo");
+{ is_any_temp_variable_name } :: import("../../utils.yo");
 { variable_is_reference_binding } :: import("../utils.yo");
 {
   Pattern,
@@ -305,7 +306,7 @@ _unwind :: (fn(lx : &mut Lower, t : &mut _Try, to : usize, requires(lx.scopes.le
 });
 /// Lower the `bool` expression `node` as a one-expression block: its
 /// temporaries are dropped and dead before the branch, so on both edges.
-_test_operand :: (fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Operand, Stop))({
+_test_operand :: (fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Operand, Stop)))({
   owes := match(lx.info_opt(node), .Some(info) => match(info.deferred_drop_expressions(), .Some(drops) => (drops.len() > usize(0)), .None => false), .None => false);
   if(!owes && lowers_to_no_statement(&lx.*, node), {
     return(lower_value(lx, node));
@@ -338,15 +339,22 @@ _variant_count :: (fn(lx : &Lower, at : PlaceId, node : &AstExpr, requires(usize
   )
 );
 /// The test of a constant or of a range: the hidden subject takes the value
-/// at `place`, and the evaluator's own expression over it is the test.
+/// at `place`, or a `&` to it when it is a `str` or not `Copy`, and the
+/// evaluator's own expression over it is the test.
 _value_test :: (
   fn(lx : &mut Lower, t : &mut _Try, test_ : &AstExpr, place : PlaceId, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   subject := match(_first_atom(test_), .Some(a) => a, .None => return(.Err(lx.fault("shape", `a pattern's test has no subject`, test_))));
   v := match(_variable_of(&lx.*, &subject), .Some(found) => found, .None => return(.Err(lx.fault("no-record", `the subject of a pattern's test names no variable`, test_))));
   at := try(_pointee(lx, place, test_));
-  try(_declare(lx, &v, at, LocalKind.Hidden, &subject));
-  try(_store_part(lx, &v, at, &subject, false));
+  ty := try(_type_at(lx, at, test_));
+  lends := (is_unsized_str_type(&ty) || type_requires_explicit_copy(&ty));
+  held_ty := if(lends, t_reference(&ty, false), ty);
+  held := lx.hidden(LocalKind.Hidden, &held_ty, &ast_expr_token(&subject));
+  lx.bind_temp(&v, held);
+  to := lx.b.place_of(held);
+  p := lx.node_prov(&subject);
+  _s := lx.assign(to, if(lends, Rvalue.Ref(is_mut : false, place : at, activation : .None), Rvalue.Use(operand : Operand.Copy(place : at))), p);
   operand := try(_test_operand(lx, test_));
   _enter_if(lx, t, test_, operand);
   .Ok(())
@@ -504,15 +512,23 @@ _how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, require
     )
   )
 });
-/// Declare the local of the binding `v` of the part `part`.
-_declare :: (fn(lx : &mut Lower, v : &Variable, part : PlaceId, kind : LocalKind, node : &AstExpr, requires((kind == LocalKind.Named) || (kind == LocalKind.Hidden), lx.scopes.len() > usize(0)), ensures(lx.b.body.locals.len() >= old(lx.b.body.locals.len()))) -> Result(unit, Stop))({
+/// Declare the local of the binding `v` of the part `part`: a hidden one
+/// for a name the evaluator made.
+_declare :: (fn(lx : &mut Lower, v : &Variable, part : PlaceId, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.locals.len() >= old(lx.b.body.locals.len()))) -> Result(unit, Stop))({
   how := try(_how(&lx.*, v, part, node));
-  _l := match(
-    how,
-    .Refused => return(.Err(lx.fault("match-mut-copy", `\`mut(${v.*.*.name})\` copies a part whose type is not Copy, which no statement says`, node))),
-    .Lent => try(lx.declare_borrowed(v, kind, false)),
-    _ => try(lx.declare(v, kind))
-  );
+  if(how == _How.Refused, {
+    return(.Err(lx.fault("match-mut-copy", `\`mut(${v.*.*.name})\` copies a part whose type is not Copy, which no statement says`, node)));
+  });
+  lent := (how == _How.Lent);
+  // A name the evaluator made is not one the dump can print.
+  if(is_any_temp_variable_name(&v.*.*.name), {
+    slot := variable_slot_type(v);
+    ty := if(lent, t_reference(&slot, false), slot);
+    l := lx.hidden(LocalKind.Hidden, &ty, &v.*.*.token);
+    lx.bind_temp(v, l);
+    return(.Ok(()));
+  });
+  _l := if(lent, try(lx.declare_borrowed(v, LocalKind.Named, false)), try(lx.declare(v, LocalKind.Named)));
   .Ok(())
 });
 /// Give the local of `v` its part: `b = use(move part)`, `b = use(copy
@@ -566,10 +582,9 @@ _name :: (
     return(.Ok(part));
   });
   is_unbound := t.unbound.contains(name);
-  hidden := is_temp_variable_name(&ast_expr_token(&t.at).*.module_path.*, name);
   match(
     pass,
-    .Declare => try(_declare(lx, &v, part, if(hidden, LocalKind.Hidden, LocalKind.Named), atom)),
+    .Declare => try(_declare(lx, &v, part, atom)),
     .Bind => if(!is_unbound, try(_store_part(lx, &v, part, atom, false))),
     .Enter => if(is_unbound, try(_store_part(lx, &v, part, atom, false))),
     .GiveBack => if(!is_unbound, try(_store_part(lx, &v, part, atom, true)))
@@ -761,7 +776,7 @@ _run_arm :: (
 /// Try one arm: its region, its tests, and the arm itself. A failed test or
 /// guard reaches the statement after the region.
 _try_arm :: (
-  fn(lx : &mut Lower, arm : &Arm, is_last : bool, all : _Arms, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, arm : &Arm, is_last : bool, all : _Arms, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
 )({
   depth := lx.depth();
   fail := lx.forward_target();
@@ -884,7 +899,7 @@ _switch_of :: (
 /// `d = discriminant(p)`, one `branch` on it, and an `arm` region for each
 /// arm some variant enters.
 _run_switch :: (
-  fn(lx : &mut Lower, node : &AstExpr, arms : &ArrayList(Arm), by : &_Switch, all : _Arms, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, arms : &ArrayList(Arm), by : &_Switch, all : _Arms, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
 )({
   d := _discriminant(lx, by.at, node);
   mut(entries) := ArrayList(Label).with_capacity(arms.len());
