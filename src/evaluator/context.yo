@@ -3723,6 +3723,24 @@ force_pending_trait_impls_for_type_name :: (fn(type_name : &String, trait_name :
   });
   _force_pending_impls_pass(type_name, Option(String).None, false, Option(String).Some(trait_name.clone()))
 });
+/// Force the pending impls that may give the type `type_name` the supertrait
+/// `wanted` of a trait whose impl is being registered: `impl(W, IndexMut(…))`
+/// written above `impl(W, Index(…))`. While that impl is in flight
+/// `force_pending_impls_for_type_name` forces none of the type's others, so
+/// this forces those that declare a member of `wanted`, and else the type's
+/// derives, which register whole impls.
+force_pending_supertrait_impls :: (fn(type_name : &String, wanted : &TypeValue, ensures(!type_name.is_empty() || match(&r, .NoneForced => true, _ => false))) -> (r : PendingImplOutcome))({
+  if(type_name.is_empty(), {
+    return(PendingImplOutcome.NoneForced);
+  });
+  (outcome : PendingImplOutcome) = force_pending_impls_for_type_name(type_name, Option(String).None);
+  labels := match(wanted, Rc(.TraitT({ body })) => body.field_labels(), _ => ArrayList(String).new());
+  (i : usize) = usize(0);
+  while((i < labels.len()) && match(&outcome, .NoneForced => true, _ => false), i = (i + usize(1)), {
+    outcome = _force_pending_impls_pass(type_name, Option(String).Some(labels(i).clone()), false, Option(String).None);
+  });
+  match(&outcome, .NoneForced => _force_pending_impls_pass(type_name, Option(String).None, true, Option(String).None), _ => outcome)
+});
 /// One forcing pass over the active walks (innermost first): every Unforced
 /// impl whose receiver head is `type_name` (or is un-nameable), restricted to
 /// the impls that declare `declaring` when it is given, to the impls and
@@ -4760,6 +4778,7 @@ export(
   flag_pending_impl_force_error,
   take_pending_impl_force_error,
   force_pending_impls_for_type_name,
+  force_pending_supertrait_impls,
   force_pending_trait_impls_for_type_name,
   note_reference_impl_head,
   reference_impl_head_noted,
