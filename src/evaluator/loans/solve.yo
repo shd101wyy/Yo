@@ -169,8 +169,11 @@ _code_at :: (fn(i : usize, ensures((i != usize(0)) || (code == Code.E0910))) -> 
 /// One rejection: its code, the token of the statement it is at, the rule
 /// that found it and that statement. One entry stands for a code on a line:
 /// when two rules reject with one code on one line, `rule` is the first of
-/// them in §5's order and `stmt` the first statement.
-Entry :: struct(code : Code, token : Token, rule : Rule, stmt : StmtId);
+/// them in §5's order and `stmt` the first statement. `follow_on`: an entry
+/// of N1 to N4 that exists only because an earlier put, which one of those
+/// rules refused, entered its class all the same; the solve in which such a
+/// put stays out does not have it (`solve`).
+Entry :: struct(code : Code, token : Token, rule : Rule, stmt : StmtId, follow_on : bool);
 derive(Entry, Clone);
 /// What the solver says of a body: its rejections in program order, none
 /// when the body is accepted. `solved_twice`: the lazy pass rejected the
@@ -213,7 +216,7 @@ _entries :: (fn(body : &Body, raws : &mut ArrayList(u64), ensures(entries.len() 
       });
     });
     if(!found, {
-      entries.push(Entry(code : code, token : token, rule : rule, stmt : stmt));
+      entries.push(Entry(code : code, token : token, rule : rule, stmt : stmt, follow_on : false));
     });
   });
   entries
@@ -1451,61 +1454,74 @@ _loan_of_bound :: (
     .None => true
   )
 );
-/// N1 to N4 for what statement `s` puts into the classes, `puts` (§5.4).
-/// Into a class with a named member `M`: a placeholder `⌈N⌉` needs
+/// N1 to N4 for one atom that statement `s` puts into class `class`
+/// (§5.4). Into a class with a named member `M`: a placeholder `⌈N⌉` needs
 /// `known(N ⊆ M)` (N1, E0923), and a loan may not be of the frame's own
 /// storage (N2, E0912). Into the class of `static`: no placeholder (E0923)
 /// and no loan (E0912) (N3). Into a class with a bound variable: only loans
 /// of the bound's places (N4, E0923). The placeholder of `static` is inside
 /// every origin.
+_judge_put :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, class : usize, atom : u32, s : StmtId, raws : &mut ArrayList(u64), ensures(raws.len() >= old(raws.len()))) -> unit
+)({
+  is_loan := (atom < t.loan_count);
+  is_static := (atom == t.static_atom);
+  if(t.kept.get(class), {
+    if(t.has_static.get(class) && t.switches.has(Rule.N3), {
+      cond(
+        is_loan => _note(raws, s, Rule.N3, Code.E0912),
+        is_static => (),
+        true => _note(raws, s, Rule.N3, Code.E0923)
+      );
+    });
+    names := t.named.index(class);
+    (mut(k) : usize) = usize(0);
+    while(k < names.len(), k = (k + usize(1)), {
+      cond(
+        is_loan => {
+          if(t.switches.has(Rule.N2) && _of_frame(body, facts, t, atom), {
+            _note(raws, s, Rule.N2, Code.E0912);
+          });
+        },
+        is_static => (),
+        true => if(t.switches.has(Rule.N1) && !known_inside(body, atom - t.loan_count, names(k)), {
+          _note(raws, s, Rule.N1, Code.E0923);
+        })
+      );
+    });
+  });
+  if(t.switches.has(Rule.N4), {
+    bound := t.bounds.index(class);
+    (mut(k) : usize) = usize(0);
+    while(k < bound.len(), k = (k + usize(1)), {
+      cond(
+        is_loan => if(!_loan_of_bound(body, facts, bound(k), atom), {
+          _note(raws, s, Rule.N4, Code.E0923);
+        }),
+        is_static => (),
+        true => _note(raws, s, Rule.N4, Code.E0923)
+      );
+    });
+  });
+});
+/// N1 to N4 for what statement `s` puts into the classes, `puts`.
 _judge_puts :: (
   fn(body : &Body, facts : &Facts, t : &_Tables, puts : &Held, s : StmtId, raws : &mut ArrayList(u64), ensures(raws.len() >= old(raws.len()))) -> unit
 )({
   (mut(i) : usize) = usize(0);
   while(i < puts.pairs.len(), i = (i + usize(1)), {
-    class := usize(puts.pairs(i) >> u64(32));
-    atom := u32(puts.pairs(i) & _ATOM_MASK);
-    is_loan := (atom < t.loan_count);
-    is_static := (atom == t.static_atom);
-    if(t.kept.get(class), {
-      if(t.has_static.get(class) && t.switches.has(Rule.N3), {
-        cond(
-          is_loan => _note(raws, s, Rule.N3, Code.E0912),
-          is_static => (),
-          true => _note(raws, s, Rule.N3, Code.E0923)
-        );
-      });
-      names := t.named.index(class);
-      (mut(k) : usize) = usize(0);
-      while(k < names.len(), k = (k + usize(1)), {
-        cond(
-          is_loan => {
-            if(t.switches.has(Rule.N2) && _of_frame(body, facts, t, atom), {
-              _note(raws, s, Rule.N2, Code.E0912);
-            });
-          },
-          is_static => (),
-          true => if(t.switches.has(Rule.N1) && !known_inside(body, atom - t.loan_count, names(k)), {
-            _note(raws, s, Rule.N1, Code.E0923);
-          })
-        );
-      });
-    });
-    if(t.switches.has(Rule.N4), {
-      bound := t.bounds.index(class);
-      (mut(k) : usize) = usize(0);
-      while(k < bound.len(), k = (k + usize(1)), {
-        cond(
-          is_loan => if(!_loan_of_bound(body, facts, bound(k), atom), {
-            _note(raws, s, Rule.N4, Code.E0923);
-          }),
-          is_static => (),
-          true => _note(raws, s, Rule.N4, Code.E0923)
-        );
-      });
-    });
+    _judge_put(body, facts, t, usize(puts.pairs(i) >> u64(32)), u32(puts.pairs(i) & _ATOM_MASK), s, raws);
   });
 });
+/// One of N1 to N4 refuses `atom` in class `class`. The placeholder of
+/// `static` is refused nowhere.
+_refuses :: (fn(body : &Body, facts : &Facts, t : &_Tables, class : u32, atom : u32, ensures(!refused || (atom != t.static_atom))) -> (refused : bool))({
+  mut(found) := ArrayList(u64).new();
+  _judge_put(body, facts, t, usize(class), atom, u32(0), &mut found);
+  !found.is_empty()
+});
+/// `rule` is one of N1 to N4.
+_is_n_rule :: (fn(rule : Rule, ensures(!yes || (rule != Rule.C1))) -> (yes : bool))((rule == Rule.N1) || (rule == Rule.N2) || (rule == Rule.N3) || (rule == Rule.N4));
 // ---------------------------------------------------------------------------
 // H0 to H4: what the classes hold
 // ---------------------------------------------------------------------------
@@ -1606,7 +1622,9 @@ _insert :: (fn(list : &mut ArrayList(u32), v : u32, ensures(list.len() >= old(li
 /// it that crosses a `deref-ref`.
 ///
 /// With `report`, what the statement puts into a class is judged by N1 to
-/// N4.
+/// N4. With `quarantine`, a put that one of them refuses does not enter
+/// its class, and so gives nothing onward either in this statement or
+/// after it; it is judged and reported all the same.
 _transfer :: (
   fn(
     body : &Body,
@@ -1615,6 +1633,7 @@ _transfer :: (
     live : &Liveness,
     held : &mut Held,
     s : StmtId,
+    quarantine : bool,
     report : bool,
     raws : &mut ArrayList(u64),
     requires(usize(s) < body.stmts.len()),
@@ -1622,9 +1641,16 @@ _transfer :: (
   ) -> unit
 )({
   mut(puts) := Held.new();
+  // What N1 to N4 keep out under `quarantine`.
+  mut(denied) := Held.new();
   if(t.switches.has(Rule.H1) && (t.loan_at(usize(s)) != _NONE), {
     made := t.loan_at(usize(s));
-    puts.add(t.class_of(usize(facts.loans(usize(made)).into)), made);
+    into := t.class_of(usize(facts.loans(usize(made)).into));
+    if(quarantine && _refuses(body, facts, t, into, made), {
+      denied.add(into, made);
+    }, {
+      puts.add(into, made);
+    });
   });
   first := usize(t.flow_first(usize(s)));
   end := usize(t.flow_first(usize(s) + usize(1)));
@@ -1648,8 +1674,12 @@ _transfer :: (
         });
         i = usize(0);
         while(i < given.len(), i = (i + usize(1)), {
-          if(puts.add(into, given(i)), {
-            changed = true;
+          if(quarantine && _refuses(body, facts, t, into, given(i)), {
+            denied.add(into, given(i));
+          }, {
+            if(puts.add(into, given(i)), {
+              changed = true;
+            });
           });
         });
       });
@@ -1657,6 +1687,7 @@ _transfer :: (
   });
   if(report, {
     _judge_puts(body, facts, t, &puts, s, raws);
+    _judge_puts(body, facts, t, &denied, s, raws);
   });
   // The locals the statement assigns whole.
   mut(accesses) := ArrayList(Access).new();
@@ -1752,6 +1783,7 @@ _sweep :: (
     live : &Liveness,
     entry : &mut ArrayList(Held),
     reached : &mut Bits,
+    quarantine : bool,
     report : bool,
     raws : &mut ArrayList(u64),
     requires(graph.succ_first.len() == (body.stmts.len() + usize(1)), entry.len() == body.stmts.len(), reached.size == body.stmts.len()),
@@ -1774,7 +1806,7 @@ _sweep :: (
       if(report, {
         _judge_before(body, graph, facts, t, live, &cur, s, raws);
       });
-      _transfer(body, facts, t, live, &mut cur, s, report, raws);
+      _transfer(body, facts, t, live, &mut cur, s, quarantine, report, raws);
       if(report, {
         _judge_after(body, graph, facts, t, live, &cur, s, raws);
       });
@@ -1803,9 +1835,9 @@ _sweep :: (
 });
 /// The flow-sensitive pass (§5.2): what each class holds on entry to each
 /// statement, to a fixpoint over the loops' back edges, and then every
-/// rule at every statement a path reaches.
+/// rule at every statement a path reaches. `quarantine`: `_transfer`.
 _solve_flow :: (
-  fn(body : &Body, graph : &Graph, facts : &Facts, t : &_Tables, live : &Liveness, raws : &mut ArrayList(u64), requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures(raws.len() >= old(raws.len()))) -> unit
+  fn(body : &Body, graph : &Graph, facts : &Facts, t : &_Tables, live : &Liveness, quarantine : bool, raws : &mut ArrayList(u64), requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures(raws.len() >= old(raws.len()))) -> unit
 )({
   n := body.stmts.len();
   if(n == usize(0), {
@@ -1821,14 +1853,19 @@ _solve_flow :: (
   reached.set(usize(0));
   (mut(more) : bool) = true;
   while(more, {
-    more = _sweep(body, graph, facts, t, live, &mut entry, &mut reached, false, raws);
+    more = _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, false, raws);
   });
-  _sweep(body, graph, facts, t, live, &mut entry, &mut reached, true, raws);
+  _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, true, raws);
 });
 /// Every rejection of `body`, from its facts and its graph
 /// (`build_graph(body)`), under `switches`. `.Err` says why the facts are
 /// not the facts of this body; such a body is not judged, which is never an
 /// acceptance.
+///
+/// A body with two or more entries of N1 to N4 is solved once more, with
+/// every put that those rules refuse kept out of its class. An N entry the
+/// second solve does not have exists only because of an earlier refusal,
+/// and is marked `follow_on`; an independent violation is in both solves.
 solve :: (
   fn(body : &Body, graph : &Graph, facts : &Facts, switches : Switches, ensures(match(&r, .Ok(verdict) => (verdict.entries.is_empty() || (body.stmts.len() > usize(0))), .Err(why) => (why.len() > usize(0))))) -> (r : Result(Verdict, String))
 )({
@@ -1850,8 +1887,40 @@ solve :: (
     clean = _lazy_accepts(body, graph, facts, &t, &live);
   });
   if(!clean, {
-    _solve_flow(body, graph, facts, &t, &live, &mut raws);
+    _solve_flow(body, graph, facts, &t, &live, false, &mut raws);
   });
-  .Ok(Verdict(entries : _entries(body, &mut raws), solved_twice : (lazy && !clean)))
+  mut(entries) := _entries(body, &mut raws);
+  (mut(n_entries) : usize) = usize(0);
+  (mut(e) : usize) = usize(0);
+  while(e < entries.len(), e = (e + usize(1)), {
+    if(_is_n_rule(entries(e).rule), {
+      n_entries = (n_entries + usize(1));
+    });
+  });
+  if(n_entries > usize(1), {
+    mut(again) := ArrayList(u64).new();
+    _solve_flow(body, graph, facts, &t, &live, true, &mut again);
+    rules := all_rules();
+    mut(direct_raws) := ArrayList(u64).new();
+    (mut(i) : usize) = usize(0);
+    while(i < again.len(), i = (i + usize(1)), {
+      if(_is_n_rule(rules(usize((again(i) >> u64(8)) & u64(255)))), {
+        direct_raws.push(again(i));
+      });
+    });
+    direct := _entries(body, &mut direct_raws);
+    e = usize(0);
+    while(e < entries.len(), e = (e + usize(1)), {
+      if(_is_n_rule(entries(e).rule), {
+        (mut(found) : bool) = false;
+        (mut(d) : usize) = usize(0);
+        while(!found && (d < direct.len()), d = (d + usize(1)), {
+          found = ((direct(d).code == entries(e).code) && _same_line(&direct(d).token, &entries(e).token));
+        });
+        entries(e).follow_on = !found;
+      });
+    });
+  });
+  .Ok(Verdict(entries : entries, solved_twice : (lazy && !clean)))
 });
 export(Rule, RULE_COUNT, rule_index, rule_name, all_rules, Switches, Code, code_text, Entry, Verdict, solve);

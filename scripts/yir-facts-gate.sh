@@ -17,7 +17,7 @@
 #                           rule, how many programs need it; fails when one of
 #                           $ABLATION_RULES is needed by none
 #     --allow-no-verdict    count the bodies the pass did not judge, do not fail
-#     --excuse-known        take a repeated N1 and a checker entry on a line
+#     --excuse-known        take an N entry marked `+` and a checker entry on a line
 #                           no path reaches out of the left-overs, for reading
 #                           a first report; no gate runs with it
 #                           (tests/origins/facts/README.md)

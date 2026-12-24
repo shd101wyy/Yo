@@ -22,7 +22,7 @@ One row for each difference that the rules below do not excuse. Columns, separat
 | `checker` | the checker's entry the row is about, `<code>@<module>:<row>`; `-` when it has none |
 | `pass` | the pass's entry, the same way; `ACCEPT` or `-` when it has none |
 | `kind` | one of the kinds below |
-| `evidence` | what shows the row is right: a rustc twin and a sanitizer run, the reason of a `code` or `site` row, the twin's unit id of a `follow-on` row |
+| `evidence` | what shows the row is right: a rustc twin and a sanitizer run, the reason of a `code` or `site` row, the twin's unit id of a `follow-on` row or `mark`, `dead-after:<module>:<row>` of a `design` row for an unreached line |
 | `issue` | the stem of the `issues/` doc; a `hole` always has one |
 
 The kinds, as §8.1 defines them: `hole` (the checker accepts what the pass rejects, and the program is unsound),
@@ -42,25 +42,33 @@ A difference with no row fails the job. So does a row that explains nothing any 
 - `signature` lines (an owned code raised by the check of an impl member's signature against its trait's) and
   units whose expected code the pass does not own (`not-owned`) are counted by the line and by the code.
 
-## Two marks the pass writes, which are counted and still need a row
+## Two marks the pass writes, and the evidence each gives its row
 
 The pass differs from the checker in two ways that it can see itself, and it writes each into its half of the
-line. The tool counts the left-over entries that carry a mark in every run (`marked:n1-repeat`,
+line. The tool counts the left-over entries that carry a mark in every run (`marked:n-follow-on`,
 `marked:unreached`, printed also when they are 0). **A marked entry is a left-over like any other: it needs its
-row, with evidence of its own.** B2 decides whether the pass may replace the checker, so nothing is excused there
-by position.
+row.** B2 decides whether the pass may replace the checker, so nothing is excused there by position. What the
+mark buys is cheaper evidence than a twin, checked by the tool in every run:
 
-- **A repeated N1** (`:N1+`). A placeholder that N1 refused stays in the class it entered, so a later flow out of
-  that class is refused again. The pass writes every N1 entry after a body's first as `:N1+`. The mark is by
-  position, not by cause: a second, independent N1 violation carries it too.
+- **An entry that exists only because of an earlier refusal** (`:N1+`, `:N2+`, `:N3+`, `:N4+`). A placeholder or
+  a loan that N1 to N4 refused stays in the class it entered, so a later flow out of that class is refused
+  again. The solver solves such a body a second time, where a refused put does not enter the class (it is still
+  judged and reported at that put), and marks each N entry that only the first solve has. The mark is by cause:
+  a second, independent violation is in both solves and carries none. Its row is `follow-on` with the evidence
+  `mark`, and the tool checks that the entry the row names carries the mark.
 - **A line no path reaches** (`unreached=<module>:<row>;…`). The solver judges the statements a path from the
-  body's entry reaches; the checker also judges code after a `return` or a `panic`. The pass lists the lines it
-  did not judge.
+  body's entry reaches, as rustc does; the checker also judges code after a `return` or a `panic`. The pass lists
+  a line when every statement of it is unreached. Its row is `design` with the evidence
+  `dead-after:<module>:<row>`, the line of the `return(…)` or `panic(…)` that ends the path, and the tool checks
+  two things that share no code: the entry's line is in the body's `unreached=`; and in the source text the named
+  line begins with `return(` or `panic(`, the entry's line comes after it, and between the two the nesting of `{`
+  and `(` never falls below the named line's. A `design` row whose evidence held blocks no gate; any other
+  `design` row is an open fault.
 
-`--excuse-known` (the gate script and the tool) takes both kinds out of the left-overs and counts them as
-`excused:…`, for reading a first report. No gate runs with it, and it never excuses the checker's first entry.
-If a full run shows many such rows, that is a reason to change the pass (report N1 once for a flow, judge the
-statements no path reaches as the checker does), not to excuse them.
+`--excuse-known` (the gate script and the tool) takes the marked entries that no row names out of the
+left-overs and counts them as `excused:…`, for reading a first report. No gate runs with it, and it never
+excuses the checker's first entry. If a full run shows many such rows, that is a reason to change the pass, not
+to excuse them. `--source-root <dir>` says where a `<module>` is read from (default: the working directory).
 
 ## The ablation run
 

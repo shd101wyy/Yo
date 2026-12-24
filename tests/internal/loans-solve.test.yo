@@ -297,7 +297,8 @@ _run :: (fn(built : &_Built, switches : Switches) -> Verdict)(
     }
   )
 );
-/// A verdict as text: `code@row:rule` per entry, in order.
+/// A verdict as text: `code@row:rule` per entry, in order, with `+` after
+/// the rule of an entry the solver marked as a follow-on.
 _text :: (fn(verdict : &Verdict) -> String)({
   mut(text) := String.new();
   (mut(i) : usize) = usize(0);
@@ -307,6 +308,9 @@ _text :: (fn(verdict : &Verdict) -> String)({
     });
     row := verdict.entries(i).token.*.row;
     text.push_str(`${code_text(verdict.entries(i).code)}@${row}:${rule_name(verdict.entries(i).rule)}`.as_str());
+    if(verdict.entries(i).follow_on, {
+      text.push_str("+");
+    });
   });
   text
 });
@@ -1874,9 +1878,64 @@ _stored_under :: (fn(same : bool) -> _Built)({
   c.ret();
   c.done()
 });
+/// A placeholder that passes through a class that refused it, and then
+/// flows into the last class directly (`'p ⊆ 'r` is the one inclusion
+/// known):
+///
+/// ```yo ignore
+/// passes_through :: (fn(forall(q, p, r), x : &(&(T, q)), y : &mut(&(T, p)), z : &mut(&(T, r)), where(p <: r)) -> unit)({
+///   y.* = &(x.*.*);   // 2: 'q into 'p, refused by N1
+///   z.* = &(y.*.*);   // 3: what 'p holds into 'r: 'p may, the 'q that line 2 let in may not
+///   z.* = &(x.*.*);   // 4: 'q into 'r, refused by N1 on its own
+/// });
+/// ```
+_passes_through :: (fn() -> _Built)({
+  mut(c) := _C.new("passes_through", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Param, "x", u32(2));
+  y := c.local(LocalKind.Param, "y", u32(2));
+  z := c.local(LocalKind.Param, "z", u32(2));
+  t := c.local(LocalKind.Temp, "t", u32(1));
+  u := c.local(LocalKind.Temp, "u", u32(1));
+  v := c.local(LocalKind.Temp, "v", u32(1));
+  c.origin("x", OriginKind.Param, x, u32(0));
+  c.origin("q", OriginKind.Declared, x, u32(1));
+  c.origin("y", OriginKind.Param, y, u32(0));
+  o_p := c.origin("p", OriginKind.Declared, y, u32(1));
+  c.origin("z", OriginKind.Param, z, u32(0));
+  o_r := c.origin("r", OriginKind.Declared, z, u32(1));
+  c.b.add_known(o_p, o_r);
+  x_star := c.deref(x, false);
+  x_target := c.project(x_star, Step.DerefRef(is_mut : false));
+  y_star := c.deref(y, true);
+  y_target := c.project(y_star, Step.DerefRef(is_mut : false));
+  z_star := c.deref(z, true);
+  c.at(u32(2));
+  from_x := c.ref_(t, false, x_target);
+  c.flow(from_x, _p(x, u32(1)), _p(t, u32(0)));
+  into_y := c.mv_at(y_star, t);
+  c.flow(into_y, _p(t, u32(0)), _p(y, u32(1)));
+  c.at(u32(3));
+  from_y := c.ref_(u, false, y_target);
+  c.flow(from_y, _p(y, u32(1)), _p(u, u32(0)));
+  through := c.mv_at(z_star, u);
+  c.flow(through, _p(u, u32(0)), _p(z, u32(1)));
+  c.at(u32(4));
+  again := c.ref_(v, false, x_target);
+  c.flow(again, _p(x, u32(1)), _p(v, u32(0)));
+  direct := c.mv_at(z_star, v);
+  c.flow(direct, _p(v, u32(0)), _p(z, u32(1)));
+  c.at(u32(5));
+  c.ret();
+  c.done()
+});
 // ---------------------------------------------------------------------------
 // The ruling of 2026-12-24: every rejection, in order, one for a code on a line
 // ---------------------------------------------------------------------------
+test("loans solve: an entry of N1 that exists only because a refused put entered its class is marked, and a direct flow of the same placeholder is not", {
+  built := _passes_through();
+  assert(_is(&built, Switches.all(), "E0923@2:N1 E0923@3:N1+ E0923@4:N1"), "line 3 is not the one entry marked as a follow-on");
+  assert(_is(&_returns_param(false), Switches.all(), "E0923@2:N1"), "a body's only N entry is marked");
+});
 test("loans solve: two violations of two rules are two entries in program order", {
   built := _two_violations();
   assert(_is(&built, Switches.all(), "E0911@3:C1 E0923@6:N1"), "two violations are not two entries in program order");

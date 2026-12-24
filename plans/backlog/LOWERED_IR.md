@@ -312,6 +312,10 @@ of N elements from one operand.
 - **`opaque` is L1's allowance.** The loans pass needs which places a computation reads and in what order, not
   which operator it is. So L1 may leave the operator in the tree (`node`) and list the operands. A `complete` body
   has none (rule V11), and no emitter reads an incomplete body.
+- **A returned reference is a `ref`** (reported by the spine lane, 2026-12-24). The evaluator hands the builder a
+  returned reference as its own `addr_of(place)` node, and the `builtins` family lowers that node as
+  `ref(&, place)`, not as the raw `addr_of` rvalue above. So the result's origin and its `known` rows are first
+  exercised on a tree that has `builtins`.
 - **The start of a future is a statement, and no store starts one** (interface ruling of 2026-12-24, census row
   AS9). The cell of an `io.async` instance's future is made by `t = call runtime(future-start)(move value)`, with
   the allocator as a second operand when the start is placed (`alloc : a`). `BoxFuture.new(f)` is that call, with

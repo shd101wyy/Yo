@@ -53,11 +53,88 @@ def line_of(position):
     return position.rsplit(":", 1)[0]
 
 
+CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\])'")
+
+
+def line_depths(text):
+    """The nesting of `{` and `(` at the start of each line of `text`.
+
+    Comments, strings, template strings and character literals are skipped.
+    A template's `${...}` is skipped with it: what it holds is balanced.
+    """
+    depths = [0]
+    depth = 0
+    in_template = False
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c == "\n":
+            depths.append(depth)
+        elif in_template:
+            if c == "\\":
+                i += 1
+            elif c == "`":
+                in_template = False
+        elif c == "`":
+            in_template = True
+        elif c == "/" and text.startswith("//", i):
+            while i + 1 < len(text) and text[i + 1] != "\n":
+                i += 1
+        elif c == '"':
+            i += 1
+            while i < len(text) and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif c == "'" and CHAR_LITERAL.match(text, i):
+            i = CHAR_LITERAL.match(text, i).end() - 1
+        elif c in "{(":
+            depth += 1
+        elif c in "})":
+            depth -= 1
+        i += 1
+    return depths
+
+
+def dead_after(named, entry_line, source_root):
+    """Why the source text does not show `entry_line` dead after `named`, or "".
+
+    Both are `<module>:<row>`. The named line begins with `return(` or
+    `panic(`, the entry's line comes after it, and between the two the
+    nesting never falls below the named line's: the entry is in the block
+    the path left, or inside it. This reads the text alone, so it does not
+    share a fault with the lowering's `unreached=`.
+    """
+    module, _, row = named.rpartition(":")
+    entry_module, _, entry_row = entry_line.rpartition(":")
+    if not row.isdigit() or not entry_row.isdigit():
+        return f"`{named}` and `{entry_line}` are not `<module>:<row>`"
+    if module != entry_module:
+        return f"{named} is in another module than {entry_line}"
+    first, last = int(row), int(entry_row)
+    try:
+        with open(os.path.join(source_root, module), encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError as error:
+        return f"the source of {module} is not readable: {error}"
+    lines = text.split("\n")
+    if first < 1 or last > len(lines):
+        return f"{module} has {len(lines)} lines"
+    if last <= first:
+        return f"{entry_line} is not after {named}"
+    start = lines[first - 1].lstrip()
+    if not (start.startswith("return(") or start.startswith("panic(")):
+        return f"{named} does not begin with `return(` or `panic(`"
+    depths = line_depths(text)
+    low = min(depths[first:last])
+    if low < depths[first - 1]:
+        return f"the block of {named} closes before {entry_line}"
+    return ""
+
+
 class Entry:
     def __init__(self, code, line, mark=""):
         self.code = code
         self.line = line
-        self.mark = mark  # the pass's rule, with `+` for a repeated N1
+        self.mark = mark  # the pass's rule, with `+` when the entry follows from an earlier refusal
 
     def key(self):
         return (self.code, self.line)
@@ -173,6 +250,7 @@ class Row:
         self.number = number
         self.ident, self.checker, self.passed, self.kind, self.evidence, self.issue = cells
         self.used = False
+        self.closed = False  # its evidence was checked by this run: it blocks no gate
 
 
 def read_ledger(path):
@@ -203,7 +281,7 @@ class Report:
     def __init__(self):
         self.failures = []
         # Printed in every run, also when none was met.
-        self.counts = {"marked:n1-repeat": 0, "marked:unreached": 0}
+        self.counts = {"marked:n-follow-on": 0, "marked:unreached": 0}
         self.notes = []
         self.needs = {}  # rule -> units whose entries change without it
 
@@ -234,7 +312,7 @@ def claim(cell, left, excused):
     return False
 
 
-def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False):
+def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False, source_root="."):
     ident = unit.ident
     for line in unit.bad:
         report.fail(ident, f"a [loan-facts] line that does not parse: {line}")
@@ -303,16 +381,18 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
     # The two marks of the pass's half (tests/origins/facts/README.md). Each
     # marked left-over is counted in every run and is a left-over like any
     # other: it needs its row. --excuse-known takes them out, for reading a
-    # first report; no gate runs with it.
+    # first report; no gate runs with it, and it leaves an entry that a row
+    # names to its row.
+    rowed = {row.passed for row in my_rows} | {row.checker for row in my_rows}
     for entry in [e for e in left_p if e.mark.endswith("+")]:
-        report.count("marked:n1-repeat")
-        if excuse_known:
+        report.count("marked:n-follow-on")
+        if excuse_known and entry.text() not in rowed:
             left_p.remove(entry)
-            report.count("excused:n1-repeat")
-        report.notes.append(f"{ident}: a repeated N1: {entry.text()}")
+            report.count("excused:n-follow-on")
+        report.notes.append(f"{ident}: an N entry that follows from an earlier refusal: {entry.text()}")
     for entry in [e for e in left_c if e.line in unreached and e is not first_c]:
         report.count("marked:unreached")
-        if excuse_known:
+        if excuse_known and entry.text() not in rowed:
             left_c.remove(entry)
             report.count("excused:unreached")
         report.notes.append(f"{ident}: the checker judged a line no path reaches: {entry.text()}")
@@ -334,7 +414,29 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
             claim(row.checker, left_c, excused_c)
             claim(row.passed, left_p, excused_p)
             continue
-        if row.kind == "follow-on":
+        if row.kind == "follow-on" and row.evidence == "mark":
+            # The solver's own evidence: the entry is absent from the solve
+            # in which a refused put does not enter its class (`:N1+`).
+            entry = next((e for e in left_p + excused_p if e.text() == row.passed), None)
+            if entry is None or not entry.mark.endswith("+"):
+                report.fail(ident, f"ledger line {row.number}: the pass's entry {row.passed} carries no `+` mark, so the mark is no evidence")
+                continue
+            row.closed = True
+        elif row.kind == "design" and row.evidence.startswith("dead-after:"):
+            # Two derivations that share no code: the body's `unreached=`
+            # and the source text.
+            entry = next((e for e in left_c + excused_c if e.text() == row.checker), None)
+            if entry is None:
+                continue
+            if entry.line not in unreached:
+                report.fail(ident, f"ledger line {row.number}: {entry.line} is not in the pass's unreached= lines")
+                continue
+            why = dead_after(row.evidence[len("dead-after:"):], entry.line, source_root)
+            if why:
+                report.fail(ident, f"ledger line {row.number}: {why}")
+                continue
+            row.closed = True
+        elif row.kind == "follow-on":
             twin = units.get(row.evidence)
             if twin is None:
                 report.fail(ident, f"ledger line {row.number}: the follow-on's twin `{row.evidence}` is not a unit of this run")
@@ -344,6 +446,7 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
             if (names_entry(row.checker) and twin_c) or (names_entry(row.passed) and twin_p):
                 report.fail(ident, f"ledger line {row.number}: the twin `{row.evidence}` is still rejected by that side")
                 continue
+            row.closed = True
         got_c = claim(row.checker, left_c, excused_c)
         got_p = claim(row.passed, left_p, excused_p)
         if (names_entry(row.checker) or names_entry(row.passed)) and got_c and got_p:
@@ -374,7 +477,7 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
         report.count("agree:reject")
 
 
-def run(manifest, ledger, gate, allow_no_verdict, partial=False, excuse_known=False):
+def run(manifest, ledger, gate, allow_no_verdict, partial=False, excuse_known=False, source_root="."):
     report = Report()
     rows, problems = read_ledger(ledger)
     for problem in problems:
@@ -398,7 +501,7 @@ def run(manifest, ledger, gate, allow_no_verdict, partial=False, excuse_known=Fa
                 continue
             units[unit.ident] = unit
     for unit in units.values():
-        compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known)
+        compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known, source_root)
         needed = set()
         for body in unit.bodies.values():
             needed |= body.needs
@@ -414,7 +517,7 @@ def run(manifest, ledger, gate, allow_no_verdict, partial=False, excuse_known=Fa
                 report.failures.append(f"ledger line {row.number}: `{row.ident}` is not a unit of this run")
         elif not row.used:
             report.failures.append(f"ledger line {row.number}: the row explains nothing now (the two sides agree, or its entries are gone)")
-        if row.kind in blocked:
+        if row.kind in blocked and not row.closed:
             report.failures.append(f"ledger line {row.number}: a `{row.kind}` row is open, and gate {gate} wants none")
         if row.kind == "hole" and not row.issue:
             report.failures.append(f"ledger line {row.number}: a hole names its issue")
@@ -466,6 +569,11 @@ def self_test():
         ("stale", "E0911", "[loan-facts] m.yo:1:1#7 instance=- checker=E0911@m.yo:4:8 pass=E0911@m.yo:4:1:C1"),
         ("follow", "E0911", "[loan-facts] n.yo:1:1#7 instance=- checker=E0911@n.yo:3:1 then=E0911@n.yo:7:1 pass=E0911@n.yo:3:1:C1"),
         ("follow.repaired", "accept", ""),
+        ("follow-mark", "E0923", "[loan-facts] p.yo:1:1#7 instance=- checker=E0923@p.yo:3:1 pass=E0923@p.yo:3:1:N1 pass-then=E0923@p.yo:6:1:N1+"),
+        ("follow-nomark", "E0923", "[loan-facts] q.yo:1:1#7 instance=- checker=E0923@q.yo:3:1 pass=E0923@q.yo:3:1:N1 pass-then=E0923@q.yo:6:1:N1"),
+        ("dead", "E0911", "[loan-facts] dead.yo:1:1#7 instance=- checker=E0911@dead.yo:2:3 then=E0911@dead.yo:5:5 pass=E0911@dead.yo:2:3:C1 unreached=dead.yo:5"),
+        ("dead-outside", "E0911", "[loan-facts] dead.yo:1:1#9 instance=- checker=E0911@dead.yo:2:3 then=E0911@dead.yo:8:3 pass=E0911@dead.yo:2:3:C1 unreached=dead.yo:8"),
+        ("dead-not-listed", "E0911", "[loan-facts] dead.yo:1:1#11 instance=- checker=E0911@dead.yo:2:3 then=E0911@dead.yo:5:5 pass=E0911@dead.yo:2:3:C1"),
         ("last-line", "E0911", "[loan-facts] o.yo:1:1#7 instance=- checker=E0911@o.yo:4:8 pass=-\n[loan-facts] o.yo:1:1#9 instance=- checker=E0911@o.yo:4:8 pass=E0911@o.yo:4:1:C1"),
     ]
     ledger = "\n".join([
@@ -477,13 +585,40 @@ def self_test():
         "cut\tE0912\tskip=failed:E0909\tcut-short\t\t",
         "stale\tE0911@m.yo:4\tACCEPT\tprecision\t\t",
         "follow\tE0911@n.yo:7\t-\tfollow-on\tfollow.repaired\t",
+        "follow-mark\t-\tE0923@p.yo:6\tfollow-on\tmark\t",
+        "follow-nomark\t-\tE0923@q.yo:6\tfollow-on\tmark\t",
+        "dead\tE0911@dead.yo:5\t-\tdesign\tdead-after:dead.yo:4\t",
+        "dead-outside\tE0911@dead.yo:8\t-\tdesign\tdead-after:dead.yo:4\t",
+        "dead-not-listed\tE0911@dead.yo:5\t-\tdesign\tdead-after:dead.yo:4\t",
     ]) + "\n"
     expected = {
         "no-row: the checker's E0911@c.yo:4 has no pair and no row (precision, pass-bug, site, code or follow-on)",
         "unrouted: E0911 was raised and no [loan-facts] line names it: a raise site that is not routed",
         "no-verdict: the pass has no verdict (skip:facts:unlowered) on l.yo:1:1",
         "ledger line 7: the row explains nothing now (the two sides agree, or its entries are gone)",
+        "follow-nomark: ledger line 10: the pass's entry E0923@q.yo:6 carries no `+` mark, so the mark is no evidence",
+        "follow-nomark: the pass's E0923@q.yo:6:N1 has no pair and no row (hole, pass-bug, site, code or follow-on)",
+        "ledger line 10: the row explains nothing now (the two sides agree, or its entries are gone)",
+        "dead-outside: ledger line 12: the block of dead.yo:4 closes before dead.yo:8",
+        "dead-outside: the checker's E0911@dead.yo:8 has no pair and no row (precision, pass-bug, site, code or follow-on)",
+        "ledger line 12: the row explains nothing now (the two sides agree, or its entries are gone)",
+        "dead-not-listed: ledger line 13: dead.yo:5 is not in the pass's unreached= lines",
+        "dead-not-listed: the checker's E0911@dead.yo:5 has no pair and no row (precision, pass-bug, site, code or follow-on)",
+        "ledger line 13: the row explains nothing now (the two sides agree, or its entries are gone)",
     }
+    # Line 4 returns inside a block that line 6 closes; the `}` of a string
+    # and of a comment are not nesting.
+    source = "\n".join([
+        "f :: (fn() -> unit)({",
+        "  a(&mut x);",
+        "  if(c, {",
+        "    return(println(\"}\")); // }",
+        "    b(&mut x);",
+        "  });",
+        "  d();",
+        "  e(&mut x);",
+        "});",
+    ]) + "\n"
     with tempfile.TemporaryDirectory() as scratch:
         manifest = os.path.join(scratch, "manifest.tsv")
         with open(manifest, "w", encoding="utf-8") as handle:
@@ -495,8 +630,11 @@ def self_test():
         ledger_path = os.path.join(scratch, "DISAGREEMENTS.tsv")
         with open(ledger_path, "w", encoding="utf-8") as handle:
             handle.write(ledger)
-        report, _units = run(manifest, ledger_path, "none", False, excuse_known=True)
-        strict, _units = run(manifest, ledger_path, "none", False)
+        with open(os.path.join(scratch, "dead.yo"), "w", encoding="utf-8") as handle:
+            handle.write(source)
+        report, _units = run(manifest, ledger_path, "none", False, excuse_known=True, source_root=scratch)
+        strict, _units = run(manifest, ledger_path, "none", False, source_root=scratch)
+        gated, _units = run(manifest, ledger_path, "b2", False, source_root=scratch)
     got = set(report.failures)
     ok = True
     # Without --excuse-known the two marked kinds are left-overs with no row.
@@ -504,8 +642,14 @@ def self_test():
     if len(newly) != 2 or not any(f.startswith("repeat:") for f in newly) or not any(f.startswith("unreached:") for f in newly):
         print(f"self-test: the strict run adds {newly}")
         ok = False
-    if strict.counts.get("marked:n1-repeat") != 1 or strict.counts.get("marked:unreached") != 1 or any(name.startswith("excused:") for name in strict.counts):
+    if strict.counts.get("marked:n-follow-on") != 2 or strict.counts.get("marked:unreached") != 3 or any(name.startswith("excused:") for name in strict.counts):
         print(f"self-test: the strict run counts {strict.counts}")
+        ok = False
+    # A `design` row whose `dead-after:` evidence held blocks no gate; one
+    # whose evidence failed is an open fault.
+    open_design = sorted(f for f in gated.failures if "a `design` row is open" in f)
+    if open_design != ["ledger line 12: a `design` row is open, and gate b2 wants none", "ledger line 13: a `design` row is open, and gate b2 wants none"]:
+        print(f"self-test: gate b2 says {open_design}")
         ok = False
     for failure in sorted(got - expected):
         print(f"self-test: an unexpected failure: {failure}")
@@ -514,8 +658,8 @@ def self_test():
         print(f"self-test: a failure that did not come: {failure}")
         ok = False
     wanted_counts = {
-        "agree:accept": 2, "agree:reject": 6, "explained": 5, "same-line": 1, "marked:n1-repeat": 1,
-        "excused:n1-repeat": 1, "marked:unreached": 1, "excused:unreached": 1, "cut-short": 1, "signature": 1, "not-owned": 1,
+        "agree:accept": 2, "agree:reject": 6, "explained": 7, "same-line": 1, "marked:n-follow-on": 2,
+        "excused:n-follow-on": 1, "marked:unreached": 3, "excused:unreached": 1, "cut-short": 1, "signature": 1, "not-owned": 1,
         "no-verdict:skip:facts:unlowered": 1,
     }
     for name, count in wanted_counts.items():
@@ -539,14 +683,15 @@ def main():
     parser.add_argument("--partial", action="store_true", help="the manifest is one shard: a row of a unit that is not in it is not judged")
     parser.add_argument("--ablation", action="store_true", help="the logs are of a YO_BORROW_FACTS_ABLATE run: print how many units need each rule")
     parser.add_argument("--require-needed", default="", help="rules, separated by commas, that some unit has to need (with --ablation)")
-    parser.add_argument("--excuse-known", action="store_true", help="take a repeated N1 and a checker entry on an unreached line out of the left-overs (for reading a first report; no gate)")
+    parser.add_argument("--excuse-known", action="store_true", help="take an N entry marked `+` and a checker entry on an unreached line out of the left-overs (for reading a first report; no gate)")
+    parser.add_argument("--source-root", default=".", help="where a line's `<module>` is read from, for `dead-after:` evidence (default: the working directory)")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
     if not args.manifest:
         parser.error("--manifest is required")
-    report, units = run(args.manifest, args.ledger, args.gate, args.allow_no_verdict, args.partial, args.excuse_known)
+    report, units = run(args.manifest, args.ledger, args.gate, args.allow_no_verdict, args.partial, args.excuse_known, args.source_root)
     print_report(report, units, args.verbose)
     missing = []
     if args.ablation:

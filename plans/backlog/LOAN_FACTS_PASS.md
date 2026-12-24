@@ -535,6 +535,17 @@ N3 judged, so a loan that any other class holds is still C1 at the drop. (Ruling
 loan of the frame's storage may not reach a named origin", "the end of a local's storage is not a second entry
 for a loan N2 refused".)
 
+**A refused put and what follows from it (ruling of 2026-12-24, second part).** A put that N1 to N4 refuse still
+enters its class: the solver reports and goes on, so a later flow out of that class is refused again, and that
+entry is no violation of its own. The solver tells the two apart by cause. A body with two or more entries of N1
+to N4 is solved a second time, where a refused put does not enter its class (it is still judged and reported at
+that put, and gives nothing onward in its statement or after it). An N entry that the first solve has and the
+second lacks exists only because of an earlier refusal: it is `Entry.follow_on`, written `:N1+` (`:N2+`, …) in
+the pass's half of the line. A second, independent violation is in both solves and carries no mark. The second
+solve marks and does nothing else: the entries, their order and every other rule's verdict are the first
+solve's. (Test: "an entry of N1 that exists only because a refused put entered its class is marked, and a direct
+flow of the same placeholder is not".)
+
 ### 5.5 Calls and suspensions
 
 - **Rule 3** (decision 18): no loan of a place rooted at a `global-mut` local may be live after a `call` step,

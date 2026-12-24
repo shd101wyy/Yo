@@ -31,12 +31,15 @@
 //! so that the comparison can count them apart; each is still a left-over
 //! that needs its row (`tests/origins/facts/README.md`):
 //!
-//! - A placeholder that N1 refused stays in the class it entered, so a later
-//!   flow out of that class is refused again. An N1 entry after the body's
-//!   first N1 entry is written `:N1+`.
+//! - A placeholder or a loan that N1 to N4 refused stays in the class it
+//!   entered, so a later flow out of that class is refused again. The solver
+//!   marks an N entry that exists only for that reason (`Entry.follow_on`:
+//!   it is absent from the solve in which a refused put does not enter its
+//!   class), and it is written `:N1+`. The mark is by cause, never by
+//!   position.
 //! - The solver judges the statements a path reaches. The checker also
 //!   judges code after a `return` or a `panic`. `unreached=` lists the lines
-//!   the solver did not judge.
+//!   all of whose statements the solver did not judge.
 //!
 //! **The body's half of the drop comparison** (§8.2). Under `YO_DROP_TRACE`
 //! the C emitter prints where it drops (`[drop-trace]`,
@@ -94,21 +97,35 @@ Judgement :: enum(
   Skipped(why : Skip)
 );
 derive(Judgement, Clone);
-/// The lines, `<module>:<row>`, of the statements of `body` that no path
-/// from its entry reaches: each once, in statement order.
+/// The lines of `body` that hold a statement and no statement a path from
+/// its entry reaches: each once, in statement order. A line that also holds
+/// a reached statement is not one of them: a rejection there may be of the
+/// reached one (`return(f(x)); g(x)` on one line).
 _unreached :: (fn(body : &Body, ensures(lines.len() <= body.stmts.len())) -> (lines : ArrayList(String)))({
   mut(lines) := ArrayList(String).new();
   if(body.stmts.is_empty(), {
     return(lines);
   });
   graph := build_graph(body);
+  mut(reached) := ArrayList(String).new();
+  mut(dead) := ArrayList(String).new();
   (mut(s) : usize) = usize(0);
   while((s < body.stmts.len()) && (s < body.provenance.len()), s = (s + usize(1)), {
-    if(!graph.reachable.get(s), {
-      line := _line_of(&token_position(&body.provenance(s).token));
-      if(!lines.contains(&line), {
-        lines.push(line);
+    line := _line_of(&token_position(&body.provenance(s).token));
+    if(graph.reachable.get(s), {
+      if(!reached.contains(&line), {
+        reached.push(line);
       });
+    }, {
+      if(!dead.contains(&line), {
+        dead.push(line);
+      });
+    });
+  });
+  (mut(k) : usize) = usize(0);
+  while(k < dead.len(), k = (k + usize(1)), {
+    if(!reached.contains(dead.index(k)), {
+      lines.push(dead(k).clone());
     });
   });
   lines
@@ -203,7 +220,6 @@ pass_half :: (fn(j : &Judgement, ensures(half.text.starts_with("pass=") && (!hal
       if(entries.is_empty(), {
         text.push_str("ACCEPT");
       });
-      (mut(n1_seen) : bool) = false;
       (mut(i) : usize) = usize(0);
       while(i < entries.len(), i = (i + usize(1)), {
         entry := entries.index(i);
@@ -215,11 +231,8 @@ pass_half :: (fn(j : &Judgement, ensures(half.text.starts_with("pass=") && (!hal
         text.push_str(token_position(&entry.token).as_str());
         text.push_str(":");
         text.push_str(rule_name(entry.rule));
-        if(entry.rule == Rule.N1, {
-          if(n1_seen, {
-            text.push_str("+");
-          });
-          n1_seen = true;
+        if(entry.follow_on, {
+          text.push_str("+");
         });
       });
       if(!unreached.is_empty(), {
