@@ -2,6 +2,9 @@
 //! module's init function: it is declared there, and what it owns is dropped at
 //! the end of the block
 //! (issues/fixed/2026-12-24-a-local-in-a-block-of-a-module-level-initializer-is-an-undeclared-c-name.md).
+//! So is what a temporary of the block owns
+//! (issues/fixed/2026-12-25-a-temporary-in-a-block-of-a-module-level-initializer-leaks.md);
+//! `yo test`'s leak verdict sees one that is not.
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
@@ -48,4 +51,30 @@ test("a local in a block of a module-level initializer", {
   assert(TYPED == usize(7), "owned locals, dropped at the end of the block");
   assert(MOVED == `moved 7`, "an owned local as the result");
   assert(NESTED == i32(3), "blocks in blocks");
+});
+
+word :: (fn(n : i32) -> Option(String))(if(n > i32(0), .Some(`n${n}`), .None));
+size :: (fn(s : &String) -> usize)(s.len());
+LENT := {
+  ();
+  size(&word(i32(2)).unwrap_or(String.new()))
+};
+INTERPOLATED := `${match(word(i32(3)), .Some(v) => v, .None => String.new())}x`;
+IN_AN_ARM := match(
+  word(i32(4)),
+  .Some(v) => {
+    n := size(&`${v}!`);
+    n + size(&v)
+  },
+  .None => usize(0)
+);
+(thread_local(PER_THREAD) : usize) = {
+  ();
+  size(&word(i32(12)).unwrap_or(String.new()))
+};
+test("a temporary in a block of a module-level initializer", {
+  assert(LENT == usize(2), "lent to a call");
+  assert(INTERPOLATED == `n3x`, "interpolated");
+  assert(IN_AN_ARM == usize(5), "in an arm's block");
+  assert(PER_THREAD == usize(3), "in a thread-local's initializer");
 });

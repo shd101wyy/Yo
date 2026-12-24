@@ -27,6 +27,9 @@ error: use of undeclared identifier '__yo_v_s_m16556981072023723276'
 
 `G := match(get(i32(0)), …)`, with no local, compiles.
 
+A `mut` local there had the rules of a mutable global too: `G := { mut(xs) := ArrayList(String).new(); xs.push(…); … };`
+was E0916 for the call.
+
 ## Cause
 
 `:=` and `(x : T) = v` called every run-time binding outside a function body module-level
