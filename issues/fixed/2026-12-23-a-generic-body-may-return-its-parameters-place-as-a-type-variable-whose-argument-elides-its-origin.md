@@ -3,7 +3,7 @@
 **Severity:** S1: `yo check` accepts a safe program that reads freed memory. A generic function returns a borrow of its parameter in a field typed `T`, and the caller, typed by `T`, keeps it.
 
 - Filed: 2026-12-23, from the ruling on `issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md` (`plans/verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md` §0 and §5).
-- Status: open. Present in v0.2.92.
+- Status: fixed in v0.2.94 (rule O3-tv, `plans/backlog/REFERENCES_AND_ORIGINS.md`). Present in v0.2.92.
 
 ## Reproducer
 
@@ -48,6 +48,8 @@ A result position the definition writes as a type variable holds what the variab
 Rule O3-tv (VERDICTS-135 §5): a position the definition writes as a type variable is never an elided one, for the callee's check as for the caller's. A part of the result written with type variables only accepts what was read at a type-variable part of a parameter, never a parameter's lent place. A function or closure that fills a slot `Fn(x : &T) -> T` with an elided result does not fit the type variable there.
 
 **Planned, 2026-12-23.** The generic-body half (`….yo`, `…-generic-impl.yo`, and an impl header that elides, which O7-d walls until then) is planned for v0.2.93 if its census is small. The slot half is a known issue in v0.2.93: O2-d closes `…-fn-slot-hidden.yo` and `…-closure-slot-hidden.yo` in v0.2.94, where the definition hides the origin, and `…-fn-slot.yo` stays open.
+
+**As fixed, 2026-12-24.** The generic body is E0923 at the result (`_reject_variable_result_place`, `src/evaluator/utils.yo`). The slot half is closed at the caller, not at the slot: what a function value gives out at a type variable counts as a lend of every reference argument, for the call of the value and for the call of a function that takes one, so the five repros are refused at the store that outlives the argument. That also refuses right programs, `issues/2026-12-24-what-a-function-value-gives-out-at-a-type-parameter-counts-as-a-lend-of-every-argument.md` (S3).
 
 ## Test
 

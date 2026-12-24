@@ -912,6 +912,13 @@ export(main);
   Write the origin in the signature instead: `v : Named(&(str, static))`.
 - An element of an array or a slice of references has no name either. Take an
   `ArrayList` and read it with `get`, as above.
+- A result written with a type parameter (`-> E`, `-> Option(E)`) holds what the
+  caller passed in as an `E`. So `out.* = xs.pop()` keeps nothing borrowed but
+  what the element points at, and a body that returns a reference into one of
+  its parameters there is E0923: write that reference in the result,
+  `-> &(T, xs)`. A function that calls a closure on a borrowed argument and
+  returns what the closure gives out (`with(self : &Self, f : Impl(Fn(v : &T) -> R)) -> R`)
+  is the exception: its result keeps every argument borrowed.
 
 ### What an impl may lend
 

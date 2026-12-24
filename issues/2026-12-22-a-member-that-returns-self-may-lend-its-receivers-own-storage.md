@@ -33,7 +33,7 @@ No definition has to hide an origin. `impl(Pair(Box(i32), &i32), Dupl(…))` ove
 
 **Wall, v0.2.93 (O7-d).** `_impl_self_result_origin_wall` (`src/evaluator/values/impl.yo`) refuses the member (E0923) when `Self` holds an origin the header does not name, the trait's result mentions `Self`, and a parameter can lend. It refuses honest members as well: the repair is to declare the origin (`H(p)`), or `derive`. A `derive`, an inherent member and an origin inside a type parameter are untouched.
 
-**Root, v0.2.94 (O2-d).** A type definition names every origin it holds, so `Self` has none a signature cannot name. A header that elides stays walled until the body check reads a type variable's part of the result exactly: `issues/2026-12-23-a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin.md`.
+**Root, v0.2.94 (O2-d).** A type definition names every origin it holds, so `Self` has none a signature cannot name. A header that elides stays walled until the body check reads a type variable's part of the result exactly: `issues/fixed/2026-12-23-a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin.md`.
 
 ## Test
 

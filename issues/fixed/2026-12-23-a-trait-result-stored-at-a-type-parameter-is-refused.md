@@ -4,6 +4,8 @@
 
 **Found:** 2026-12-23, by lane `deref-store-root`, in the count of right programs that the sinks of `VERDICTS-134.unnamed-held-origin` refuse. Before them the free-function form below was accepted, and the same store in a method (`self.v = s.pull()`) was already E0923.
 
+**Status:** fixed in v0.2.94: a call's result that the definition writes with a type variable holds what the variable stands for and nothing of the call (rules O7-c point 4 and O3-tv). Both rows below are `accept`.
+
 ## Reproducer
 
 `tests/origins/unsound/type-variable-store-of-a-trait-result.yo`, in short:

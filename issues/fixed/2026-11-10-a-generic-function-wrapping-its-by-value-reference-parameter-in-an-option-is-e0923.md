@@ -4,6 +4,8 @@
 
 Found 2026-11-10 while closing R3 (`issues/fixed/2026-11-07-a-generic-function-storing-a-by-value-reference-parameter-emits-invalid-c.md`). Present on the v0.2.76 seed and on develop 367f37489, so it is not R3's regression.
 
+**Status:** fixed in v0.2.94. `return_check` takes a by-value parameter whose definition types it by a variable of the result (`_came_in_as_result_variable`): at `T := &String` the value is the reference the caller passed in, no place of the body. Rows `tests/origins/unsound/variable-result-by-value-pos.yo` and `variable-result-another-variable.yo`.
+
 ## Reproducer
 
 Program: `issues/repros/2026-11-10-a-generic-function-wrapping-its-by-value-reference-parameter-in-an-option-is-e0923.yo`.

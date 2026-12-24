@@ -725,7 +725,7 @@ parameter):
 
   As built (v0.2.93): points 1 to 3 and 5, `_impl_member_header_origin_check`
   (`src/evaluator/values/impl.yo`), beside the older whole-result check. Point 4 is
-  the call side and lands after it. Under a reference the trait's member writes itself, over a
+  the call side, built with O3-tv below (v0.2.94). Under a reference the trait's member writes itself, over a
   receiver that alone carries an origin (`index : fn(self : &Self, i : usize) -> &Self.Output`,
   `Output : Option(&String)`), an elided origin in the member's result is read as the header's: the place
   lent lies in the receiver, so it holds what the receiver's type carries. Below a `&mut` this needs a header
@@ -744,9 +744,26 @@ parameter):
 
   The body check reads an unnamed origin in the result as O2's union of the parameters, and a caller typed by `T`
   reads the same result as holding what `T` holds. As built (v0.2.93): `_impl_self_result_origin_wall`
-  (`src/evaluator/values/impl.yo`). It stays for a definition's hidden origin until O2-d removes those, and for a
-  header that elides until the body check is exact
-  (`issues/2026-12-23-a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin.md`).
+  (`src/evaluator/values/impl.yo`). It stays for a definition's hidden origin until O2-d removes those. A header that
+  elides is covered by O3-tv too; the wall is not lifted there yet.
+- **O3-tv. A result written with a type variable** (added 2026-12-24, VERDICTS-135 §5). A position a definition writes
+  as a type variable (`T`, `Self`, `I.Item`, `Option(T)`, `Pair(Box(i32), T)`) is never an elided one, for the check of
+  the body and for every caller alike. It holds what the variable stands for, whatever type a caller binds it to.
+  - **The body.** A result that only type variables let hold an origin takes what was read at a type-variable part of a
+    parameter, or a by-value parameter typed by the variable. A place of a parameter in it is E0923:
+    `(fn(generic(E : Type), x : &i32, e : Option(E)) -> Option(E))(.Some(x))` at `E := &i32`.
+  - **The caller.** The result holds the origins of what the arguments bound the variable to, and nothing of the call:
+    `dst.* = v.pop()` with `dst : &mut Option(T)`, `v : &mut ArrayList(T)` holds what the elements hold, not `v`. A
+    result that also writes an origin (`-> H(T, self)`) holds both.
+  - **Tied variables.** A bound that mentions two variables turns one into the other, so the result holds both:
+    `map(self : Option(T), f : Impl(Fn(v : T) -> U)) -> Option(U)` holds what `self` holds.
+  - **Function values.** Nothing holds the body of a function or closure value to the variables of its slot, so its
+    result, and that of a function that takes one which gives out the result's variable and borrows a parameter
+    (`with(self : &Self, f : Impl(Fn(v : &T) -> R)) -> R`), may point into every reference argument, as an elided
+    result may. This refuses right programs
+    (`issues/2026-12-24-what-a-function-value-gives-out-at-a-type-parameter-counts-as-a-lend-of-every-argument.md`).
+  - As built: `_result_type_vars`, `_callable_may_lend_result`, `generic_result_binder_modes` and
+    `_reject_variable_result_place` (`src/evaluator/utils.yo`).
 - **Closures.** A capture-list entry spells origins like a field:
   `{ y : &(T, y), z : &mut(T, z) }` — the closure's type carries them; a
   lent `Impl(Fn(...))` slot's own origin parameters must subsume the
