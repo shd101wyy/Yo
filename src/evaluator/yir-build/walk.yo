@@ -74,7 +74,7 @@
 { await_graph_instance_of } :: import("../async/await-analysis.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
 { TypeWalk, TypePositions, TypeBinding, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, result_unions, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
@@ -776,6 +776,23 @@ impl(
     _old := self.origin_ids.insert(key, o);
     o
   }),
+  /// Whether `name` is an origin parameter bound outside the body's own
+  /// function type: the binder of `impl(generic(p : Origin), S(p), …)`,
+  /// which each member's body sees as a compile-time binding of origin kind
+  /// in the scope its root stands in (values/impl.yo binds it abstractly, to
+  /// the origin that spells its own name). A parameter of the same name
+  /// hides it, as it does in the evaluator.
+  _is_origin_binding : (fn(self : &Self, name : &String, ensures(!bound || (name.len() > usize(0)))) -> (bound : bool))({
+    if(name.len() == usize(0), {
+      return(false);
+    });
+    env := match(expr_info_table_get(&self.infos, ast_expr_id(&self.spec.root)), .Some(i) => i.env(), .None => return(false));
+    match(
+      scope_variables(ast_expr_id(&self.spec.root), &env, name).last().cloned(),
+      .Some(v) => (v.*.is_compile_time_only() && is_origin_kind(&variable_slot_type(&v))),
+      .None => false
+    )
+  }),
   /// Whether `name` is an origin parameter the body's function declares
   /// (`generic(p : Origin)`).
   _is_origin_label : (fn(self : &Self, name : &String, ensures(!declared || (name.len() > usize(0)))) -> (declared : bool))(
@@ -965,7 +982,8 @@ impl(
   /// - a position inside a type variable or `Self`: the variable's own named
   ///   origin `'T.i`, the same in every local;
   /// - `static`, and every position of a module-level binding: `'static`;
-  /// - one declared origin parameter `p`: `'p`;
+  /// - one declared origin parameter `p`, the function's own or its impl's
+  ///   (`_is_origin_binding`): `'p`;
   /// - elided, in a parameter: a fresh named origin `'<param>.<k>` (rigid);
   ///   in the capture record, `'captures.<k>`; in any other local: no row,
   ///   an ordinary variable;
@@ -984,8 +1002,8 @@ impl(
   ///   no row.
   ///
   /// A position bound at each call of a function type has no row. A spelled
-  /// name that is neither an origin parameter of this body's function nor a
-  /// live local is, in a parameter, the result or the capture record, an
+  /// name that is neither an origin parameter of this body's function or of
+  /// its impl nor a live local is, in a parameter, the result or the capture record, an
   /// origin of the place the instance was made in, which reached the body
   /// through a type argument: a declared origin of that name, with no known
   /// relation, counted (`origin named from outside the body: …`). In any
@@ -1153,7 +1171,7 @@ impl(
     (mut(i) : usize) = usize(0);
     while(i < names.*.items.len(), i = (i + usize(1)), {
       name := names.*.items(i).clone();
-      if(self._is_origin_label(&name), {
+      if(self._is_origin_label(&name) || self._is_origin_binding(&name), {
         o := self._named_origin(name, OriginKind.Declared);
         declared.push(o);
       }, {
