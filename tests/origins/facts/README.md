@@ -31,6 +31,9 @@ header recorded the lane's own over-refusal: those four headers are `accept` her
 says what the lane did. `sr-param-origin-future-forwarded` and its `-by-value` twin are E0909, a rule the pass
 does not own.
 
+`element-read-loop-late` and its accepted twin `-pos` are a hole found on develop on 2026-12-25: a list read at
+the top of a loop's body and pushed into below it.
+
 ## `DISAGREEMENTS.tsv`
 
 One row for each difference that the rules below do not excuse. Columns, separated by tabs:
