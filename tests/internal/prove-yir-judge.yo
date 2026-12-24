@@ -34,7 +34,9 @@ lower_file :: (fn(path : &String, bodies : &mut Bodies, io : Io) -> bool)({
   yir_set_mode(YirMode.Off);
   yir_keep_bodies(false);
   match(_take_load_error(), .Some(rendered) => println(`${path} did not load:\n${rendered}`), .None => ());
-  _faults := yir_take_faults();
+  // A body with a fault is not among the bodies: its checks are missing.
+  faults := yir_take_faults();
+  for(&faults, f => println(f));
   all := yir_take_bodies();
   (mut(i) : usize) = usize(0);
   while(i < all.len(), i = (i + usize(1)), {
@@ -285,7 +287,7 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
         listed_as = row(usize(1)).clone();
       });
     });
-    println(`FIXTURE\t${name}\t${outcome}\t${judged.len()} checks\t${open.join("; ")}`);
+    println(`FIXTURE\t${name}\t${outcome}\t${bodies_of(&bodies, &path).len()} bodies, ${judged.len()} checks\t${open.join("; ")}`);
     fine := if(as_it_must, listed_as.is_empty(), listed_as == outcome);
     if(!fine, {
       bad = (bad + usize(1));
