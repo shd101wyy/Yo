@@ -1236,6 +1236,7 @@ impl(
         while(i < operands.len(), i = (i + usize(1)), {
           vals.push(try(self.operand_val(body, st, operands(i))));
         });
+        match(callee, .Direct(f) => self._user_assert(bodies, body, st, f.*, &vals), _ => ());
         followed := match(callee, .Direct(f) => self._walk_callee(bodies, body, st, f.*, &vals), _ => Option(Val).None);
         if(followed.is_some(), {
           return(followed);
@@ -1303,6 +1304,29 @@ impl(
       },
       .Opaque(_, _, _) => .None
     )
+  }),
+  /// The obligation of a call `assert(cond, …)` of `std/assert`, which YIR
+  /// has as an ordinary call: its first argument is what must hold. The
+  /// callee's body then says that it held.
+  _user_assert : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &State, f : FnRefId, args : &ArrayList(Val), requires(usize(f) < body.fns.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
+    if(!self.frames.is_empty() || (body.fns(usize(f)).name != "assert") || args.is_empty(), {
+      return(());
+    });
+    id := match(body.fns(usize(f)).instance.clone(), .Some(i) => i, .None => return(()));
+    at := match(bodies.find(&id), .Some(n) => n, .None => return(()));
+    if(token_position(&bodies.all(at).key.at).find("std/assert.yo:").is_none(), {
+      return(());
+    });
+    answer := match(
+      &st.gave_up,
+      .Some(why) => CheckAnswer.NotAttempted(why : why.clone()),
+      .None => match(
+        self.term_of(&args(usize(0))),
+        .Some(t) => CheckAnswer.Query(q : self.query(st, &t, &`${body.name} s${self.now_at}`)),
+        .None => CheckAnswer.NotAttempted(why : String.from("operand"))
+      )
+    );
+    self.out.push(CheckObligation(stmt : self.now_at, kind : CheckKind.Assert, at : token_position(&body.provenance(usize(self.now_at)).token), callee : .None, answer : answer));
   }),
   /// Walk the body of the function `f` names, with `args` for its
   /// parameters, on the state `st` of a call. The value it returned; `.None`
