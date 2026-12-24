@@ -842,8 +842,8 @@ checker's first.
   comes after it, and between the two the nesting of `{` and `(` never falls below the named line's. `unreached=`
   lists a line only when every statement of that line is unreached.
 
-Neither of these two kinds of evidence is built yet (2026-12-24). Until it is, such a left-over is an open row, or a
-`follow-on` row with its twin.
+Both kinds of evidence are written with the solver and the ledger (branch `v0294/loans-solve`), which are not on
+develop yet (2026-12-24).
 
 **Measured 2026-12-24** (branch `v0294/ir-routing` at 33a2f0ed6f, on develop 177afb9393; `YO_BORROW_FACTS=1 yo
 check`, one process a file, over the 695 files of `tests/origins/unsound/` whose `expect` is an owned code):

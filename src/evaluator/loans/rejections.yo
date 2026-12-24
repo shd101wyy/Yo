@@ -20,7 +20,7 @@
 { env } :: import("std/env");
 { eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_transparent_node } :: import("../../expr.yo");
 { YoError, primary_diagnostic_code } :: import("../../error.yo");
 { display_module_path } :: import("../../utils.yo");
 { Span, E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
@@ -102,6 +102,11 @@ loan_body_begin :: (fn(root : &AstExpr, instance : String, kind : LoanBodyKind) 
   body := _LoanBody(root : root.clone(), instance : instance, kind : kind, rejections : ArrayList(LoanRejection).new(), passed_in_trial : false, failure : .None, pass_half : .None, pass_rejects : false, reported : .None);
   g_open_bodies.with_mut({ body }(xs) => xs.push(body));
 });
+/// `node` is the root of `body` as it is written, or as the evaluator returned
+/// it: a body written `unsafe(e)` is returned as `e`, which has its own id.
+_is_rooted_at :: (fn(body : &_LoanBody, node : ExprId, ensures(rooted || (ast_expr_id(&body.root) != node))) -> (rooted : bool))(
+  (ast_expr_id(&body.root) == node) || (ast_expr_id(&ast_transparent_node(&body.root)) == node)
+);
 /// The ended body whose root is `node` is open again, for a check of its
 /// result that runs after its evaluation (`_closure_result_origin_check`,
 /// `_check_coro_body`). False when no such body ended, and with the knob
@@ -114,7 +119,7 @@ loan_body_reopen :: (fn(node : ExprId, ensures(!reopened || g_borrow_facts)) -> 
     (i : usize) = xs.len();
     while(i > usize(0), {
       i = (i - usize(1));
-      if(ast_expr_id(&xs(i).root) == node, {
+      if(_is_rooted_at(&xs(i), node), {
         return(Option(_LoanBody).Some(xs.remove(i)));
       });
     });
@@ -164,7 +169,7 @@ _set_pass_in :: (fn(bodies : &mut ArrayList(_LoanBody), root : ExprId, instance 
   (i : usize) = bodies.len();
   while(i > usize(0), {
     i = (i - usize(1));
-    if((ast_expr_id(&bodies(i).root) == root) && (bodies(i).instance == instance.*), {
+    if(_is_rooted_at(&bodies(i), root) && (bodies(i).instance == instance.*), {
       bodies(i).pass_half = .Some(half.clone());
       bodies(i).pass_rejects = rejects;
       return(true);
