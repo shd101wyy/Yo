@@ -106,12 +106,18 @@ _bound_variable :: (fn(lx : &Lower, node : &AstExpr, atom : &AstExpr, ensures(ma
   name := match(lx.info_opt(atom), .Some(ai) => match(ai.variable_name(), .Some(n) => n, .None => written), .None => written);
   _variable_named(lx, node, &name)
 });
+/// Whether the binder spells the type of what it binds: `(x : T)`, and
+/// `(y : &T) = &p`, which the parser makes `__yo_imm(y, T)`.
+_writes_type :: (fn(binder : &AstExpr, ensures(!writes || !ast_expr_is_atom(binder))) -> (writes : bool))(
+  match(binder, Rc(.FnCall(_, _, Rc(args), _, _)) => (args.len() > usize(1)), Rc(.Atom(_, _)) => false)
+);
 /// The local of the variable `v` that the binding `node` made. A name the evaluator made (`_`'s,
-/// an unbound part's, a pin's) is a hidden local.
-_declare_bound :: (fn(lx : &mut Lower, node : &AstExpr, v : &Variable, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(lx.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop)))({
+/// an unbound part's, a pin's) is a hidden local. The origins of a type the
+/// program did not write (`written` false) bind nothing.
+_declare_bound :: (fn(lx : &mut Lower, node : &AstExpr, v : &Variable, written : bool, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(lx.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop)))({
   info := try(lx.info(node));
   if(!is_temp_variable_name(&info.env().module_path().*, &v.*.*.name), {
-    return(lx.declare(v, LocalKind.Named));
+    return(if(written, lx.declare(v, LocalKind.Named), lx.declare_inferred(v, LocalKind.Named)));
   });
   l := lx.hidden(LocalKind.Hidden, &variable_slot_type(v), &v.*.*.token);
   lx.bind_temp(v, l);
@@ -260,7 +266,7 @@ _bind_reference :: (
     .Some(pin) => {
       pin_ty := variable_slot_type(&pin);
       if(!is_unit_type(&pin_ty), {
-        l := try(_declare_bound(lx, node, &pin));
+        l := try(_declare_bound(lx, node, &pin, false));
         whole := lx.b.place_of(l);
         none := lx.b.no_operands();
         p := lx.synth_prov(node, Reason.StepPin);
@@ -274,14 +280,14 @@ _bind_reference :: (
     try(_pin_of(lx, binder)),
     .Some(pin) => {
       second := try(_second_handle(lx, node, &pin.handle));
-      l := try(_declare_bound(lx, node, &pin.v));
+      l := try(_declare_bound(lx, node, &pin.v, false));
       whole := lx.b.place_of(l);
       p := lx.synth_prov(node, Reason.StepPin);
       _s := lx.assign(whole, Rvalue.Use(operand : second), p);
     },
     .None => ()
   );
-  y := try(_declare_bound(lx, node, v));
+  y := try(_declare_bound(lx, node, v, _writes_type(binder)));
   dest := lx.b.place_of(y);
   _store_reference(lx, node, dest, &variable_slot_type(v), rhs, !ast_expr_is_atom(binder))
 });
@@ -349,7 +355,7 @@ _lower_binding :: (
     try(_bind_reference(lx, node, binder, rhs, &v));
     return(.Ok(_bound(lx, node, want)));
   });
-  l := try(_declare_bound(lx, node, &v));
+  l := try(_declare_bound(lx, node, &v, _writes_type(binder)));
   dest := lx.b.place_of(l);
   try(lower_into(lx, dest, rhs));
   .Ok(_bound(lx, node, want))
@@ -415,7 +421,7 @@ _bind_parts :: (
       from := lx.b.project(src, step);
       part_ty := try(_type_of_place(lx, from, pattern));
       v := try(_variable_named(lx, node, &part.variable_name));
-      l := try(_declare_bound(lx, node, &v));
+      l := try(_declare_bound(lx, node, &v, false));
       dest := lx.b.place_of(l);
       narrowed := (_is_mut_reference(&part_ty) && _is_shared_reference(&variable_slot_type(&v)));
       rv := cond(
