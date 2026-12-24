@@ -53,6 +53,7 @@ pragma(Pragma.AllowUnsafe);
   type_implements_runtime_builtin,
   get_all_some_types,
   is_opaque_value_type,
+  resolution_chain_end,
   type_mentions_some_type,
   enum_phantom_type_arg_somes,
   is_bound_closure_identity,
@@ -2420,6 +2421,11 @@ type_implements_trait :: (
   if(is_some_type(&target), {
     resolved := get_value_of_some_type_from_env(env, &target);
     if(is_some_type(&resolved), {
+      // A marker trait is a fact about the value's fields, which an opaque
+      // type's bounds do not list: its hidden type answers.
+      if(is_opaque_value_type(&resolved) && !_marker_name_of(trait_type, env).is_empty(), {
+        return(recur(&resolution_chain_end(&resolved), trait_type, env));
+      });
       return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
     });
     target = resolved;

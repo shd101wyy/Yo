@@ -97,6 +97,16 @@ list :: (fn(generic(T : Type), a : T, b : T) -> ArrayList(T))({
 });
 seq :: (fn(generic(T : Type), xs : ArrayList(T)) -> Seq(T))(Seq(T)(xs : xs));
 first :: (fn(generic(T : Type), xs : &ArrayList(T)) -> &T)(xs.index(usize(0)));
+ident :: (fn(generic(T : Type), v : T) -> T)(v);
+sends :: (fn(generic(T : Type), v : &T, where(T <: Send)) -> i32)(i32(1));
+// A hidden type that is not `Send`.
+R :: struct(r : Rc(i32));
+impl(R, Num(get : (fn(self : &Self) -> i32)(self.r.*), bump : (fn(self : &mut Self) -> unit)(())));
+mkr :: (fn(n : i32) -> Impl(Num))(R(r : Rc.new(n)));
+// Two traits, one of which an upcast keeps.
+impl(S, Minus(minus : (fn(self : &Self) -> i32)(-i32(self.s.len()))));
+mkb :: (fn(s : String) -> Impl(Num, Minus))(S(s : s));
+boxed :: (fn() -> Box(Dyn(Num, Minus)))(dyn(Box.new(mkb(`abcd`))));
 total :: (fn(generic(T : Type), xs : &ArrayList(T), where(T <: Num)) -> i32)({
   (mut(sum) : i32) = i32(0);
   for(xs, x => {
@@ -201,6 +211,24 @@ test("in a generic caller", {
   xs := list(mk(i32(5)), mk(i32(6)));
   assert(first(&xs).get() == i32(5), "its result");
   assert(total(&xs) == i32(16), "its body");
+});
+test("a reference to one, as a value", {
+  o := mk(i32(5));
+  r := ident(&o);
+  assert((r.get() == i32(5)) && (ident(&o).get() == i32(5)), "a type parameter bound to it");
+  xs := list(mk(i32(6)), mk(i32(7)));
+  q := xs.get(usize(0)).unwrap();
+  assert(q.get() == i32(6), "`unwrap`");
+});
+test("a marker trait is judged on the hidden type", {
+  o := mk(i32(1));
+  s := mks(`a`);
+  assert((sends(&o) == i32(1)) && (sends(&hold(s)) == i32(1)), "`Send`");
+  comptime_expect_error(sends(&mkr(i32(1))), "Send");
+});
+test("a `Box(Dyn)` of one that another function made", {
+  d := boxed();
+  assert(upcast(&d.*, Dyn(Num)).get() == i32(4), "an upcast");
 });
 test("in `Rc`, `Box` and a map", {
   r := Rc.new(mk(i32(5)));
