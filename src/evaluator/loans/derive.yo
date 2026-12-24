@@ -18,11 +18,11 @@
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, is_static_origin, t_origin_spelled_names, t_reference, no_labels, SharedList } :: import("../../types/definitions.yo");
 { t_u8 } :: import("../../types/creators.yo");
-{ get_all_some_types, type_holds_unsafe_cell } :: import("../../types/utils.yo");
+{ type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, call_operands } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, open_variables, positions, result_unions, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, positions, result_unions, relate, part, shape_error_text } :: import("./relate.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type } :: import("../../types/guards.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
@@ -274,12 +274,13 @@ _carry :: (fn(d : &mut _Derive, from : &_Value, into : &_Value, stmt : StmtId, e
 });
 /// What `from` holds may be at every position of `into`: a value that comes out
 /// of a future or of a generator's frame, whose type says one position for all.
+/// Not at a `static` one: what a frame puts there was checked where it did.
 _pour :: (fn(d : &mut _Derive, from : &_Vars, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
   table := match(positions(&mut d.walk, &into.view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
   (mut(i) : usize) = usize(0);
   while(i < into.at.len(), i = (i + usize(1)), {
-    equal := table.positions(i).invariant;
-    _pair_all(d, from, &into.at(i), equal, stmt);
+    p := table.positions(i).clone();
+    if(!is_static_origin(&p.origin), _pair_all(d, from, &into.at(i), p.invariant, stmt));
   });
   .Ok(())
 });
@@ -686,48 +687,6 @@ _cell_stores :: (fn(d : &mut _Derive, c : &_Call, params : &ArrayList(TypeValue)
     });
   });
 });
-/// The type variables of the slots `slots`, each bound to the type `args` has
-/// for its name. Of two binders of one name the later is the inner one.
-///
-/// Both walks are asked: `get_all_some_types` reads a struct's fields and not
-/// its arguments, `open_variables` its arguments and not its fields, and has
-/// no variable the evaluator resolved.
-_bindings_of :: (
-  fn(slots : &ArrayList(TypeValue), args : &ArrayList(TypeArg), stmt : StmtId, ensures(match(&r, .Ok(out) => (!args.is_empty() || out.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(TypeBinding), DeriveError))
-)({
-  mut(out) := ArrayList(TypeBinding).new();
-  (mut(s) : usize) = usize(0);
-  while(s < slots.len(), s = (s + usize(1)), {
-    mut(found) := get_all_some_types(&slots(s));
-    open := match(open_variables(&slots(s)), .Ok(vs) => vs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
-    (mut(v) : usize) = usize(0);
-    while(v < open.len(), v = (v + usize(1)), {
-      found.push(Rc.clone(open(v)));
-    });
-    (mut(i) : usize) = usize(0);
-    while(i < found.len(), i = (i + usize(1)), {
-      match(
-        &found(i),
-        Rc(.SomeT({ id, name })) => {
-          (mut(known) : bool) = false;
-          (mut(b) : usize) = usize(0);
-          while(b < out.len(), b = (b + usize(1)), {
-            known = (known || (out(b).id == id.*));
-          });
-          (mut(a) : usize) = args.len();
-          while((a > usize(0)) && !known, a = (a - usize(1)), {
-            if(args(a - usize(1)).name == name.*, {
-              known = true;
-              out.push(TypeBinding(id : id.clone(), ty : Rc.clone(args(a - usize(1)).ty)));
-            });
-          });
-        },
-        _ => ()
-      );
-    });
-  });
-  .Ok(out)
-});
 /// The parameters' types and the result's.
 _slots_of :: (
   fn(
@@ -738,6 +697,17 @@ _slots_of :: (
   mut(slots) := sig_params(sig);
   match(sig_result(sig), .Some(r) => slots.push(r), .None => ());
   slots
+});
+/// What the type variables of the signature `sig` are at a call with `args`.
+_bindings_of :: (fn(sig : &TypeValue, args : &ArrayList(TypeArg), stmt : StmtId, ensures(match(&r, .Ok(out) => (!args.is_empty() || out.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(TypeBinding), DeriveError)))({
+  mut(names) := ArrayList(String).new();
+  mut(types) := ArrayList(TypeValue).new();
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    names.push(args(i).name.clone());
+    types.push(Rc.clone(args(i).ty));
+  });
+  match(bind_by_name(&_slots_of(sig), &names, &types), .Ok(bs) => .Ok(bs), .Err(e) => .Err(_fault(stmt, .Shape(e))))
 });
 /// `into = call(sig, operands)`: every operand goes to its parameter and the
 /// result to its place, all at the call.
@@ -887,7 +857,7 @@ _call :: (
           return(.Err(_fault(stmt, .NoTypeFor(binder))));
         });
       });
-      bindings := try(_bindings_of(&_slots_of(&callee_fn.def_sig), &types, stmt));
+      bindings := try(_bindings_of(&callee_fn.def_sig, &types, stmt));
       _signature_call(d, body, &callee_fn.def_sig, false, bindings, _no_receiver(), &operands, into, stmt)
     },
     .Indirect(target) => {
@@ -910,7 +880,7 @@ _call :: (
         },
         .None => ()
       );
-      bindings := try(_bindings_of(&_slots_of(&sig), &own, stmt));
+      bindings := try(_bindings_of(&sig, &own, stmt));
       _signature_call(d, body, &sig, true, bindings, _no_receiver(), &operands, into, stmt)
     },
     .Closure(_, _, sig) => {
