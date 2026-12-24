@@ -527,7 +527,14 @@ Checked wherever a flow or `H2` puts something into a class with a named member 
 - **N3.** `static` is a named origin nothing is `known` to be inside: any placeholder is E0923, any loan E0912.
 - **N4.** A `bound` variable takes only loans of its places: otherwise E0923.
 
-A local whose storage ends while a loan of it is live is C1 at the `storage_dead` (E0911, Rust's E0597), unless
+A local whose storage ends while a loan of it is live is C1 (E0911, Rust's E0597). The conflict is found at the
+`storage_dead`, and its entry stands at the statement that made the loan: the program wrote nothing where a scope
+ends, and the reader has to change the loan or what holds it. The same holds for a conflict with a `drop` that a
+scope's end makes (`why` is the block's end, an exit or a `match` arm's end). The entry keeps the statement at
+which the storage ends (`Entry.ends`), and the message names that place on its second line (ruling of 2026-12-24,
+third part; the tree checker reports such a conflict at the store, and in most programs the loan is made on that
+line). A conflict with a `drop` the program caused where it stands (an old value, a statement's temporary,
+`drop(x)`, `consume(x)`) stays at that statement. No entry is made when
 every class that holds the loan live there is one N2 or N3 judges: the loan was refused where it entered that
 class, and the storage's end is the same violation (`return(&local)` is one E0912). With N2 switched off the
 exception is off too. The exception also covers the `drop` of the whole local that stands directly before its
@@ -535,7 +542,7 @@ exception is off too. The exception also covers the `drop` of the whole local th
 by-value parameter, which has no `storage_dead`, up to the `return`): the drop and the end of the storage are one
 event for the reader, and `return(&s)` of a `String` local is one E0912. Two conditions hold it in: the drop is
 of the whole local, so a drop of a field is judged; and every class that holds the loan live there is one N2 or
-N3 judged, so a loan that any other class holds is still C1 at the drop. (Rulings of 2026-12-24. Tests: "N2, a
+N3 judged, so a loan that any other class holds is still C1. (Rulings of 2026-12-24. Tests: "N2, a
 loan of the frame's storage may not reach a named origin", "the end of a local's storage is not a second entry
 for a loan N2 refused".)
 

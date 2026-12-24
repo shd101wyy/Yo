@@ -298,8 +298,10 @@ _run :: (fn(built : &_Built, switches : Switches) -> Verdict)(
   )
 );
 /// A verdict as text: `code@row:rule` per entry, in order, with `+` after
-/// the rule of an entry the solver marked as a follow-on.
-_text :: (fn(verdict : &Verdict) -> String)({
+/// the rule of an entry the solver marked as a follow-on, and `/row` after
+/// an entry that stands where its loan was made: the row of the statement
+/// at which the storage ends.
+_text :: (fn(body : &Body, verdict : &Verdict) -> String)({
   mut(text) := String.new();
   (mut(i) : usize) = usize(0);
   while(i < verdict.entries.len(), i = (i + usize(1)), {
@@ -311,14 +313,19 @@ _text :: (fn(verdict : &Verdict) -> String)({
     if(verdict.entries(i).follow_on, {
       text.push_str("+");
     });
+    match(
+      verdict.entries(i).ends,
+      .Some(at) => text.push_str(`/${body.provenance(usize(at)).token.*.row}`.as_str()),
+      .None => ()
+    );
   });
   text
 });
 /// The solver's entries for `built` under `switches` are `want`, and they
 /// are the same without the lazy pass.
 _is :: (fn(built : &_Built, switches : Switches, want : &str) -> bool)({
-  got := _text(&_run(built, switches));
-  slow := _text(&_run(built, switches.without(Rule.Lazy)));
+  got := _text(&built.body, &_run(built, switches));
+  slow := _text(&built.body, &_run(built, switches.without(Rule.Lazy)));
   if((got != String.from(want)) || (slow != String.from(want)), {
     println(`${built.body.name}: want "${want}", got "${got}", without the lazy pass "${slow}"`);
   });
@@ -2034,12 +2041,12 @@ test("loans solve: a loan is judged at its own ref inside a loop, where an earli
 test("loans solve: C1, a live loan and an access that overlaps it", {
   assert(_is(&_two_refs(false), Switches.all(), "E0911@3:C1"), "a shared borrow while a mutable one is live is accepted");
   assert(_accepted(&_two_refs(true)), "a shared borrow after a mutable one's last use is refused");
-  assert(_is(&_dangles(), Switches.all(), "E0911@3:C1"), "storage that ends while a loan of it is live is accepted");
+  assert(_is(&_dangles(), Switches.all(), "E0911@2:C1/3"), "storage that ends while a loan of it is live is accepted, or its entry is not where the loan was made");
   assert(_is(&_store_through(), Switches.all(), "E0911@3:C1"), "a store through a mutable reference is not a use of it (probe e1)");
   assert(_is(&_payload(), Switches.all(), "E0911@3:C1"), "a payload bound through a box does not freeze the scrutinee (row 4)");
   assert(_is(&_assignment_value(false), Switches.all(), "E0911@3:C1"), "the value of an assignment holds no loan (probe b4)");
   assert(_accepted(&_assignment_value(true)), "the value of an assignment read before the write is refused (probe b5)");
-  assert(_is(&_cells(), Switches.all(), "E0911@5:C1"), "what one captured cell is given is not held by the other (probe c10)");
+  assert(_is(&_cells(), Switches.all(), "E0911@3:C1/5"), "what one captured cell is given is not held by the other (probe c10)");
 });
 test("loans solve: the normal form of a path and the two depths", {
   assert(_is(&_parts(u32(0)), Switches.all(), "E0911@3:C1"), "two elements of one array do not overlap");
@@ -2058,9 +2065,9 @@ test("loans solve: two fields of one union overlap", {
 });
 test("loans solve: the end of a local's storage is not a second entry for a loan N2 refused", {
   assert(_is(&_ends(u32(0)), Switches.all(), "E0912@2:N2"), "the drop of a whole local and its storage's end are a second entry");
-  assert(_is(&_ends(u32(0)), Switches.all().without(Rule.N2), "E0911@3:C1"), "with N2 off the storage's end is not judged by C1");
-  assert(_is(&_ends(u32(1)), Switches.all(), "E0912@2:N2 E0911@3:C1"), "the drop of a field is taken for the end of the local's storage");
-  assert(_is(&_ends(u32(2)), Switches.all(), "E0912@2:N2 E0911@3:C1"), "a loan that another class holds live is not judged at the storage's end");
+  assert(_is(&_ends(u32(0)), Switches.all().without(Rule.N2), "E0911@2:C1/3"), "with N2 off the storage's end is not judged by C1");
+  assert(_is(&_ends(u32(1)), Switches.all(), "E0911@2:C1/3 E0912@2:N2"), "the drop of a field is taken for the end of the local's storage");
+  assert(_is(&_ends(u32(2)), Switches.all(), "E0911@2:C1/3 E0912@2:N2"), "a loan that another class holds live is not judged at the storage's end");
   assert(_is(&_ends(u32(3)), Switches.all(), "E0912@2:N2"), "the exit drop of a by-value parameter is a second entry");
 });
 test("loans solve: an access through a raw pointer reads the pointer", {
@@ -2096,7 +2103,7 @@ test("loans solve: N2, a loan of the frame's storage may not reach a named origi
   // The result's class is live at every statement and still holds the loan
   // when the local is dropped and its storage ends: the same violation.
   assert(_is(&_returns_ref(u32(1)), Switches.all(), "E0912@2:N2"), "a returned reference to a local is a second entry where the local's storage ends");
-  assert(_is(&_returns_ref(u32(1)), Switches.all().without(Rule.N2), "E0911@3:C1"), "with N2 off the storage's end is not judged by C1");
+  assert(_is(&_returns_ref(u32(1)), Switches.all().without(Rule.N2), "E0911@2:C1/3"), "with N2 off the storage's end is not judged by C1");
 });
 test("loans solve: N3, nothing flows into static", {
   assert(_is(&_into_static(u32(0)), Switches.all(), "E0912@2:N3"), "a loan under static is accepted");
