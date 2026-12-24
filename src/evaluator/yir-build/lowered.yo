@@ -67,7 +67,9 @@
 } :: import("../../expr.yo");
 { is_contract_exit_name, lookup_clause_check } :: import("../../expr-info.yo");
 { t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ CheckFail, CheckKind, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
+{ CheckFail, CheckKind, ClauseId, ClauseKind, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
+{ ensures_spliced_flags, requires_enforced_flags } :: import("../builtins/contracts.yo");
+{ get_func_decreases_expr, get_func_ensures_exprs, get_func_requires_exprs, has_func_assumed_body } :: import("../types/function.yo");
 { Lower, Lowered, Stop, Want, lower, lower_effect, lower_place, lower_value } :: import("./walk.yo");
 { lower_const } :: import("./places.yo");
 { lower_scoped } :: import("./drops.yo");
@@ -313,6 +315,65 @@ lower_recorded :: (
   .Ok(got)
 });
 // ---------------------------------------------------------------------------
+// The clauses the signature writes
+// ---------------------------------------------------------------------------
+/// A clause of a signature before the body has it: its kind, its predicate
+/// (a `decreases`: its measure) as written, and whether it runs.
+_Written :: struct(kind : ClauseKind, expr : AstExpr, runs : bool);
+derive(_Written, Clone);
+/// Whether the clause `a` is written before `b`: a signature is one
+/// expression, so its clauses are in the order of their tokens.
+_written_before :: (fn(a : &_Written, b : &_Written, ensures(!before || (ast_expr_id(&a.expr) != ast_expr_id(&b.expr)))) -> (before : bool))({
+  at := ast_expr_token(&a.expr);
+  than := ast_expr_token(&b.expr);
+  (at.*.row < than.*.row) || ((at.*.row == than.*.row) && (at.*.column < than.*.column))
+});
+/// Give the body the clauses its function's signature writes, in written
+/// order (`Signature.clauses`), and say when the function is `assumed()`.
+/// They are read by the id of the body's own function value, the
+/// definition's in an instance, so an instance has its definition's clauses,
+/// and a literal that takes its contract from a trait's member has the
+/// member's. A body that is no function's has none.
+///
+/// `runs` is the splice's own answer (`requires_enforced_flags`,
+/// `ensures_spliced_flags`). A clause about the steps of a generator or a
+/// coroutine does not run in this body: its checks are in the literal's.
+declare_clauses :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.clauses.len() >= old(lx.b.body.signature.clauses.len()))) -> unit)({
+  id := match(&lx.spec.func_value, .Some(Rc(.FuncVal(data, _))) => data.*.func_id.clone(), _ => return(()));
+  if(has_func_assumed_body(&id), {
+    lx.b.assume();
+  });
+  pre := get_func_requires_exprs(&id);
+  post := get_func_ensures_exprs(&id);
+  mut(written) := ArrayList(_Written).new();
+  pre_runs := requires_enforced_flags(&pre, lx.spec.erased, &lx.infos);
+  for(pre.indices(), i => written.push(_Written(kind : .Requires, expr : Rc.clone(pre(i)), runs : pre_runs(i))));
+  post_runs := ensures_spliced_flags(&post, lx.spec.erased, &lx.infos);
+  for(post.indices(), i => written.push(_Written(kind : .Ensures, expr : Rc.clone(post(i)), runs : post_runs(i))));
+  match(get_func_decreases_expr(&id), .Some(measure) => written.push(_Written(kind : .Decreases, expr : measure, runs : false)), .None => ());
+  while(written.len() > usize(0), {
+    (mut(first) : usize) = usize(0);
+    for(written.indices(), i => {
+      if(_written_before(&written(i), &written(first)), {
+        first = i;
+      });
+    });
+    next := written.remove(first);
+    _c := lx.b.add_clause(next.kind, ast_expr_id(&next.expr), &ast_expr_token(&next.expr), next.runs);
+  });
+});
+/// The clause of the body's signature whose predicate is the node `clause`,
+/// if the signature has it: a check in a generator's body is of a clause of
+/// the function around it.
+_clause_id :: (fn(lx : &Lower, clause : ExprId, ensures(match(id, .Some(c) => (lx.b.body.signature.clauses(usize(c)).node == clause), .None => true))) -> (id : Option(ClauseId)))({
+  for(lx.b.body.signature.clauses.indices(), i => {
+    if(lx.b.body.signature.clauses(i).node == clause, {
+      return(.Some(u32(i)));
+    });
+  });
+  .None
+});
+// ---------------------------------------------------------------------------
 // A clause that runs
 // ---------------------------------------------------------------------------
 /// Whether `node` is the guard a contract clause's run-time check was
@@ -351,7 +412,7 @@ _check_fail :: (
     _ => return(.Err(lx.fault("clause-check", `the message of a check is no constant`, guard)))
   );
   location := match(says.get(usize(1)).cloned(), .Some(site) => Option(Operand).Some(try(lower_value(lx, &site))), .None => Option(Operand).None);
-  .Ok(CheckFail(clause : clause, message : message, location : location, shown : .None))
+  .Ok(CheckFail(clause : clause, message : message, location : location, shown : .None, id : _clause_id(lx, clause)))
 });
 /// Forget the variables declared from the local `first` on. An `ensures` is
 /// checked at each exit, from copies whose tokens are one: a pattern in it
@@ -405,4 +466,4 @@ lower_clause_check :: (
   );
   .Ok(lx.deliver_unit(node, want))
 });
-export(lower_recorded, is_clause_check, lower_clause_check);
+export(lower_recorded, declare_clauses, is_clause_check, lower_clause_check);

@@ -11,12 +11,19 @@
 //! nothing behind it prints with a `?`.
 //!
 //! The layout, top to bottom: the header; the key; the signature's locals;
-//! the named origins and what is known between them; the rejections; one
+//! the named origins and what is known between them; `assumed`, the written
+//! clauses and the loops, when the body has any; the rejections; one
 //! line a local; the regions indented, each with its statement range, and
 //! one line a statement with its provenance in the last two columns (the
 //! reason, when any statement has one, and the position).
+//!
+//! `function_id`, `clause_name` and `check_ids` are the names two processes
+//! agree on (PROOF_KERNEL §11.4, Y1 and Y4), and `body_hash` the content
+//! hash (Y6): the SHA-256 of the dump, which holds no id of one process.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ sha256_hex } :: import("std/crypto/sha256");
 { type_to_string_for_message } :: import("../types/string.yo");
 {
   Body,
@@ -35,10 +42,13 @@
   Rvalue,
   DropWhy,
   CheckKind,
+  ClauseKind,
+  ClauseId,
   Stmt,
   Reason,
   RegionKind,
   OriginKind,
+  loop_row,
   token_position
 }
 :: import("./body.yo");
@@ -138,6 +148,10 @@ check_kind_name :: (fn(kind : CheckKind) -> &(str, static))(
     .Shift => "shift",
     .Narrow => "narrow"
   )
+);
+/// A written clause's kind as the dump prints it.
+clause_kind_name :: (fn(kind : ClauseKind) -> &(str, static))(
+  match(kind, .Requires => "requires", .Ensures => "ensures", .Invariant => "invariant", .Decreases => "decreases")
 );
 /// A primitive operator as the dump prints it.
 prim_op_name :: (fn(op : PrimOp) -> &(str, static))(
@@ -369,7 +383,11 @@ stmt_text :: (fn(body : &Body, stmt : &Stmt, ensures(text.len() >= usize(4))) ->
     ),
     .StorageDead(local) => `storage_dead _${local.*}`,
     .Check(kind, operand, fail) => {
-      mut(text) := `check(${check_kind_name(kind.*)}, ${operand_text(body, operand.*)}, `;
+      mut(text) := match(
+        fail.id,
+        .Some(clause) => `check(${check_kind_name(kind.*)} c${clause}, ${operand_text(body, operand.*)}, `,
+        .None => `check(${check_kind_name(kind.*)}, ${operand_text(body, operand.*)}, `
+      );
       match(body.consts.get(usize(fail.message)), .Some(c) => text.push_str(c.text.as_str()), .None => text.push_str(`?${fail.message}`.as_str()));
       match(fail.location, .Some(site) => text.push_str(`, at ${operand_text(body, site)}`.as_str()), .None => ());
       match(fail.shown, .Some(shown) => text.push_str(`, shows ${operand_text(body, shown.found)} < ${operand_text(body, shown.limit)}`.as_str()), .None => ());
@@ -575,6 +593,21 @@ dump_body :: (fn(body : &Body, ensures(text.len() > usize(0))) -> (text : String
     });
     text.push_str("\n");
   });
+  if(body.signature.assumed, {
+    text.push_str("  assumed\n");
+  });
+  (mut(ci) : usize) = usize(0);
+  while(ci < body.signature.clauses.len(), ci = (ci + usize(1)), {
+    clause := body.signature.clauses.index(ci);
+    text.push_str(`  clause c${ci}  ${clause_kind_name(clause.kind)} ${clause.index}  ${if(clause.runs, "runs", "cannot-run")}`.as_str());
+    match(clause.region, .Some(region) => text.push_str(`  loop r${region}`.as_str()), .None => ());
+    text.push_str(`  ${token_position(&clause.at)}\n`.as_str());
+  });
+  (mut(wi) : usize) = usize(0);
+  while(wi < body.loops.len(), wi = (wi + usize(1)), {
+    row := body.loops.index(wi);
+    text.push_str(`  loop r${row.region}  ${token_position(&row.at)}\n`.as_str());
+  });
   (mut(ri) : usize) = usize(0);
   while(ri < body.rejections.len(), ri = (ri + usize(1)), {
     rejection := body.rejections.index(ri);
@@ -704,5 +737,99 @@ dump_body :: (fn(body : &Body, ensures(text.len() > usize(0))) -> (text : String
   });
   text
 });
+// ---------------------------------------------------------------------------
+// The names two processes agree on, and the content hash
+// ---------------------------------------------------------------------------
+/// The function of `body` as any process names it (PROOF_KERNEL §11.4, Y4):
+/// where its body is written, its name, and its instance in brackets when
+/// it is one. `BodyKey.function` is the same function as one process's
+/// calls name it.
+///
+/// A position spells its module as diagnostics do, relative to the working
+/// directory, so two machines agree on the modules under it and a module
+/// outside it carries its absolute path.
+function_id :: (fn(body : &Body, ensures(id.len() >= usize(4))) -> (id : String))({
+  mut(id) := `${token_position(&body.key.at)}:${body.name}`;
+  if(body.key.instance.len() > usize(0), {
+    id.push_str(`[${body.key.instance}]`.as_str());
+  });
+  id
+});
+/// The written clause `clause` as any process names it inside its function:
+/// `<kind>#<index>` for a clause of the signature and
+/// `<kind>#<index>@<the loop's position>` for a loop's.
+clause_name :: (fn(body : &Body, clause : ClauseId, ensures(name.len() >= usize(2))) -> (name : String))(
+  match(
+    body.signature.clauses.get(usize(clause)),
+    .Some(row) => match(
+      row.region,
+      .Some(region) => match(
+        loop_row(body, region),
+        .Some(i) => `${clause_kind_name(row.kind)}#${row.index}@${token_position(&body.loops.index(i).at)}`,
+        .None => `${clause_kind_name(row.kind)}#${row.index}@r${region}`
+      ),
+      .None => `${clause_kind_name(row.kind)}#${row.index}`
+    ),
+    .None => `c?${clause}`
+  )
+);
+/// The id of each `check` statement of `body`, parallel to its statements
+/// and `.None` for any other statement (PROOF_KERNEL §11.4, Y1):
+/// `<function_id>/<clause_name>` for a contract's check that names its
+/// clause, `<function_id>/<kind>@<position>` for a guard and for a
+/// contract's check with no clause. A second check of one clause, or of one
+/// kind at one position, ends in `.1`, a third in `.2`, in statement order,
+/// so no two checks of a body share an id.
+check_ids :: (fn(body : &Body, ensures(ids.len() == body.stmts.len())) -> (ids : ArrayList(Option(String))))({
+  function := function_id(body);
+  mut(seen) := HashMap(String, u32).new();
+  mut(ids) := ArrayList(Option(String)).with_capacity(body.stmts.len());
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    base := match(
+      &body.stmts(s),
+      .Assign(_, _) => Option(String).None,
+      .Read(_) => Option(String).None,
+      .Drop(_, _, _) => Option(String).None,
+      .StorageDead(_) => Option(String).None,
+      .Check(kind, _, fail) => Option(String).Some(
+        match(
+          fail.id,
+          .Some(clause) => clause_name(body, clause),
+          .None => match(
+            body.provenance.get(s),
+            .Some(from) => `${check_kind_name(kind.*)}@${token_position(&from.token)}`,
+            .None => `${check_kind_name(kind.*)}@?`
+          )
+        )
+      ),
+      .Suspend(_, _, _, _) => Option(String).None,
+      .Asm(_, _, _, _) => Option(String).None,
+      .Branch(_, _) => Option(String).None,
+      .Jump(_) => Option(String).None,
+      .Return => Option(String).None,
+      .Diverge => Option(String).None
+    );
+    match(
+      base,
+      .Some(text) => {
+        before := match(seen.get(text.clone()).copied(), .Some(n) => n, .None => u32(0));
+        ids.push(.Some(if(before == u32(0), `${function}/${text}`, `${function}/${text}.${before}`)));
+        seen.insert(text, before + u32(1));
+      },
+      .None => ids.push(.None)
+    );
+  });
+  ids
+});
+/// The content hash of `body` (PROOF_KERNEL §11.4, Y6): the SHA-256 of its
+/// dump, 64 hex characters. The dump prints no node id and not
+/// `BodyKey.function`, so two processes that built the same body give the
+/// same hash, and a body that differs in a statement, a type, a clause or a
+/// position gives another.
+body_hash :: (fn(body : &Body, ensures(hash.len() == usize(64))) -> (hash : String))(
+  sha256_hex(&dump_body(body).to_bytes())
+);
 export(dump_body, place_text, operand_text, rvalue_text, stmt_text);
-export(body_kind_name, phase_name, local_kind_name, region_kind_name, origin_kind_name, reason_name, drop_why_name, check_kind_name, prim_op_name, cast_kind_name, runtime_fn_name);
+export(body_kind_name, phase_name, local_kind_name, region_kind_name, origin_kind_name, reason_name, drop_why_name, check_kind_name, clause_kind_name, prim_op_name, cast_kind_name, runtime_fn_name);
+export(function_id, clause_name, check_ids, body_hash);

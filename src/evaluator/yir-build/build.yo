@@ -52,7 +52,7 @@
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_carries_origin, get_all_some_types, type_has_no_open_some, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ EvalContext, current_forcing_def } :: import("../context.yo");
+{ EvalContext, current_forcing_def, in_ghost_context } :: import("../context.yo");
 { positions, type_view } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
 { Body, BodyKind, LocalKind, Phase, Step, body_is_closed, token_position } :: import("../../yir/body.yo");
@@ -69,7 +69,7 @@
 { lower_call } :: import("./calls.yo");
 { lower_aggregate } :: import("./aggregates.yo");
 { lower_builtin } :: import("./builtins.yo");
-{ lower_recorded, is_clause_check, lower_clause_check } :: import("./lowered.yo");
+{ lower_recorded, declare_clauses, is_clause_check, lower_clause_check } :: import("./lowered.yo");
 { module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand } :: import("./roots.yo");
 { lower_suspend } :: import("./suspend.yo");
 // ---------------------------------------------------------------------------
@@ -861,6 +861,7 @@ _walk :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stm
     },
     .None => ()
   );
+  declare_clauses(lx);
   try(lx.signature_done());
   root := Rc.clone(lx.spec.root);
   if(lx.spec.kind == BodyKind.Init, {
@@ -1342,7 +1343,8 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     std_path : ctx.std_path.clone(),
     func_value : fb.func_value.clone(),
     instance_fn : instance_fn,
-    def_fn_ty : match(definition, .Some(d) => if(is_function_type(&d), Option(TypeValue).Some(d), Option(TypeValue).None), .None => Option(TypeValue).None)
+    def_fn_ty : match(definition, .Some(d) => if(is_function_type(&d), Option(TypeValue).Some(d), Option(TypeValue).None), .None => Option(TypeValue).None),
+    erased : in_ghost_context(ctx)
   );
   _lower_and_count(&spec, &ctx.expr_info_table);
 });

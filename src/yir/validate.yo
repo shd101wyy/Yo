@@ -49,6 +49,8 @@
   RegionKind,
   LocalRole,
   local_role,
+  ClauseKind,
+  loop_row,
   AccessKind,
   Access,
   stmt_accesses,
@@ -59,7 +61,7 @@
 { step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
 { Bits, Graph, build_graph } :: import("./graph.yo");
 { LiveMode, liveness, live_across } :: import("./liveness.yo");
-{ place_text, prim_op_name, cast_kind_name, check_kind_name } :: import("./dump.yo");
+{ place_text, prim_op_name, cast_kind_name, check_kind_name, clause_kind_name } :: import("./dump.yo");
 // ---------------------------------------------------------------------------
 // Rules and violations
 // ---------------------------------------------------------------------------
@@ -218,6 +220,9 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
       });
       if(match(fail.shown, .Some(shown) => (!_operand_in_range(body, shown.found) || !_operand_in_range(body, shown.limit)), .None => false), {
         return(.Some(String.from("what it shows names an id the body does not have")));
+      });
+      if(match(fail.id, .Some(clause) => (usize(clause) >= body.signature.clauses.len()), .None => false), {
+        return(.Some(String.from("it names a clause the signature does not have")));
       });
     },
     .Suspend(_, _, value, dest) => {
@@ -414,6 +419,47 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
     );
     if(!row_ok, {
       _report(out, Rule.V1, .None, .None, `position row ${i} names a local, an origin or a place list the body does not have`);
+    });
+  });
+  // The loops and the written clauses: a loop row names a loop region that
+  // no row before it names; a clause is the signature's or a named loop's,
+  // and its index is its place among its owner's clauses.
+  i = usize(0);
+  while(i < body.loops.len(), i = (i + usize(1)), {
+    region := body.loops.index(i).region;
+    cond(
+      ((usize(region) >= body.regions.len()) || (body.regions(usize(region)).kind != RegionKind.Loop)) => _report(out, Rule.V1, .None, .None, `loop row ${i} names r${region}, which is not a loop region of the body`),
+      match(loop_row(body, region), .Some(first) => (first != i), .None => true) => _report(out, Rule.V1, .None, .None, `loop row ${i} is a second row of the loop region r${region}`),
+      true => ()
+    );
+  });
+  i = usize(0);
+  while(i < body.signature.clauses.len(), i = (i + usize(1)), {
+    clause := body.signature.clauses.index(i);
+    match(
+      clause.region,
+      .Some(region) => if(loop_row(body, region).is_none(), {
+        _report(out, Rule.V1, .None, .None, `clause c${i} is written at r${region}, which no loop row names`);
+      }),
+      .None => ()
+    );
+    (mut(place) : usize) = usize(0);
+    (mut(before) : usize) = usize(0);
+    while(before < i, before = (before + usize(1)), {
+      same := match(
+        body.signature.clauses.index(before).region,
+        .Some(theirs) => match(clause.region, .Some(ours) => (theirs == ours), .None => false),
+        .None => clause.region.is_none()
+      );
+      if(same, {
+        place = (place + usize(1));
+      });
+    });
+    if(usize(clause.index) != place, {
+      _report(out, Rule.V1, .None, .None, `clause c${i} has the index ${clause.index}, and ${place} clause(s) of its owner come before it`);
+    });
+    if(clause.runs && (clause.kind == ClauseKind.Decreases), {
+      _report(out, Rule.V1, .None, .None, `clause c${i} is a decreases clause recorded as one that runs`);
     });
   });
   // The lists and the other tables.
@@ -1263,6 +1309,27 @@ _v4_stmt :: (
           );
           if(!_is_int(&found) || !_same_type(&found, &limit), {
             return(.Some(`a check shows a value of type ${type_to_string_for_message(&found)} and a limit of type ${type_to_string_for_message(&limit)}, not two integers of one type`));
+          });
+        },
+        .None => ()
+      );
+      // The clause it tests is one of its kind, and one that runs.
+      match(
+        fail.id,
+        .Some(id) => {
+          clause := body.signature.clauses.index(usize(id));
+          kind_ok := match(
+            clause.kind,
+            .Requires => (kind.* == CheckKind.Requires),
+            .Ensures => (kind.* == CheckKind.Ensures),
+            .Invariant => (kind.* == CheckKind.Invariant),
+            .Decreases => false
+          );
+          if(!kind_ok, {
+            return(.Some(`a ${check_kind_name(kind.*)} check names the clause c${id}, ${clause_kind_name(clause.kind)} ${clause.index}`));
+          });
+          if(!clause.runs, {
+            return(.Some(`a check names the clause c${id}, which is recorded as one that cannot run`));
           });
         },
         .None => ()
