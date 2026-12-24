@@ -269,18 +269,21 @@ local is an index and cannot fail to resolve.
 - **The scrutinee** (decision 26). Consuming: `scrut = use(move e)` into a `hidden` local. `match(&e, …)` and
   `match(&mut e, …)`: `scrut = ref(mode, e)`, and a temporary `e` is lent. A scrutinee that is a reference binding
   is matched through it (`deref-ref`). A `Copy` one is copied.
-- **Per arm tried, in this order: the test, the bindings, the guard, `branch`.** The test is the arm's recorded
-  one (`lowered_to` on the arm's info), as `read`s of the discriminant and compared places. The bindings are made
+- **Per arm tried, in this order: the test, the bindings, the guard, `branch`.** The test is made from the arm's
+  compiled pattern (`lookup_match_arms`): a `discriminant` and a `branch` per variant pattern, and for a constant or
+  a range the comparison the evaluator typed over a hidden subject (no arm has a `lowered_to`). When each variant of
+  one enum place has an arm that needs no second look, the match is one `branch` on the variant. The bindings are made
   before the guard runs, and an arm whose guard fails hands the scrutinee to the next arm, which binds again
   (`match.yo`, `_commit_guard_copies`); a guard may copy a binding and may not move one (`reject_guard_moves`).
   The guard is a one-expression block.
 - **The bindings**, each an `assign` to a local:
   a consuming arm `b = use(move scrut.path)`; a binding below a `Box`, `Rc` or `Arc` pattern
   (`_ArmOwnership.borrowed`) `b = ref(&, scrut.path)`; a borrowed scrutinee `b = ref(mode, e.path)`, and a
-  payload that is itself a reference `b = use(copy e.path)`; `(x := p)` a copy. The parts a consuming pattern does
+  payload that is itself a reference `b = use(copy e.path)`; `(x := p)` a copy where the type is `Copy`, and where the
+  arm owns the value a move, after which `p` looks into `x`. The parts a consuming pattern does
   not bind are `hidden` locals dropped when the arm is entered (`unbound`), and a handle the pattern looks through
   is one kept to the arm's end (`keeps`).
-- **A scrutinee known at compile time** selects one arm and only that arm is lowered; its payload names are
+- **A scrutinee known at compile time** selects one arm (`lookup_match_pick`) and only that arm is lowered; its payload names are
   run-time locals (`MATCH_PATTERN_MATCHING.known-scrutinee`). The facts are built after evaluation, so a folded
   `match` is straight-line steps (class E).
 

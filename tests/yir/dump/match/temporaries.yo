@@ -1,0 +1,16 @@
+// A scrutinee that is a call's result: moved out of its temporary, or lent,
+// and then the temporary dies right after the match, on an exit as well. The
+// last two are the matches of the two S1s of 2026-12-23, a payload that holds
+// references and a payload bound through a `Box`, without the write that the
+// borrow check refuses: the payload's loans are what the dumps must show.
+View :: struct(r : &str, n : i32);
+make :: (fn(n : i32) -> Option(Box(i32)))(Option(Box(i32)).Some(Box(i32).new(n)));
+moved :: (fn(n : i32) -> i32)(match(make(n), .Some(b) => b.*, .None => i32(0)));
+lent :: (fn(n : i32) -> i32)(match(&make(n), .Some(b) => b.*.*, .None => i32(0)));
+lent_exit :: (fn(n : i32) -> i32)({
+  k := match(&make(n), .Some(b) => b.*.*, .None => return(i32(0)));
+  k + i32(1)
+});
+views :: (fn(generic(p : Origin), s : &(str, p)) -> Option(Tuple(&(str, p), &(str, p))))(Option(Tuple(&(str, p), &(str, p))).Some((s, s)));
+holds_references :: (fn(s : &str) -> usize)(match(views(s), .Some(p) => p.1.len(), .None => usize(0)));
+through_box :: (fn(o : Option(Box(View))) -> usize)(match(o, .Some(Box(p)) => p.r.len(), .None => usize(0)));
