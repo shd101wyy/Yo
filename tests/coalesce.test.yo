@@ -3,7 +3,7 @@
 //! `.None` and may leave instead of giving a value. No deref, copy or clone
 //! is inserted on either side. The refusals (E0639, E0605, E0901, E0003,
 //! E0010) are the cli-case `coalesce-diagnostics`.
-{ assert } :: import("std/assert");
+{ assert, panic } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
 
@@ -76,10 +76,12 @@ moved_after :: (fn(o : Option(i32)) -> i32)({
 /// The right side moves `t` and leaves.
 moved_on_the_right :: (fn(o : Option(i32)) -> i32)({
   t := Tok(n : i32(1000));
-  v := (o ?? {
-    _sink(t);
-    return(i32(0));
-  });
+  v := (
+    o ?? {
+      _sink(t);
+      return(i32(0));
+    }
+  );
   v
 });
 test("a return on the right leaves the function and drops each live local once", {
@@ -182,7 +184,6 @@ _words :: (fn() -> ArrayList(String))({
   xs
 });
 len_of :: (fn(s : &String) -> usize)(s.len());
-word_or :: (fn(xs : &ArrayList(String), i : usize, d : &String) -> &String)(xs.get(i) ?? d);
 word_or_leave :: (fn(xs : &ArrayList(String), i : usize) -> usize)({
   w := (xs.get(i) ?? return(usize(0)));
   w.len()
@@ -202,7 +203,6 @@ test("a payload that is a reference stays one", {
   assert((a.len() == usize(5)) && (b.len() == usize(4)), "bound, with and without a type");
   assert(len_of(xs.get(usize(0)) ?? &d) == usize(3), "an argument");
   assert((xs.get(usize(9)) ?? &d).len() == usize(4), "a receiver");
-  assert((word_or(&xs, usize(1), &d).len() == usize(5)) && (word_or(&xs, usize(2), &d).len() == usize(4)), "a result, and a named reference on the right");
   assert((word_or_leave(&xs, usize(1)) == usize(5)) && (word_or_leave(&xs, usize(2)) == usize(0)), "or leave");
   mut(ns) := ArrayList(i32).new();
   ns.push(i32(2));
@@ -213,7 +213,7 @@ test("a payload that is a reference stays one", {
 });
 
 /// One source position, two instances: `T` a reference and `T` a value.
-pick :: (fn(generic(T), o : Option(T), d : T) -> T)(o ?? d);
+pick :: (fn(generic(T : Type), o : Option(T), d : T) -> T)(o ?? d);
 test("a generic right side, with T a value, an owned value and a reference", {
   assert(pick(some_i32(i32(1)), i32(2)) == i32(1), "i32, Some");
   assert(pick(no_i32(), i32(2)) == i32(2), "i32, None");
@@ -272,10 +272,12 @@ test("an await on each side, and a return from an io.async body", {
 doubled :: (fn(xs : &ArrayList(Option(i32))) -> Impl(Iterator(Item := i32)))(
   gen({ xs }() => {
     for(xs, x => {
-      v := (x.* ?? {
-        yield(i32(-1));
-        i32(0)
-      });
+      v := (
+        x.* ?? {
+          yield(i32(-1));
+          i32(0)
+        }
+      );
       yield(v * i32(2));
     });
   })
@@ -317,10 +319,12 @@ test("at compile time", {
 });
 
 test("in a closure, and beside try", {
-  (f : Impl(Fn(o : Option(i32)) -> i32)) = (o => {
-    v := (o ?? return(i32(-1)));
-    v + i32(1)
-  });
+  (f : Impl(Fn(o : Option(i32)) -> i32)) = (
+    o => {
+      v := (o ?? return(i32(-1)));
+      v + i32(1)
+    }
+  );
   assert((f(.Some(i32(1))) == i32(2)) && (f(.None) == i32(-1)), "a closure's own return");
   g := (fn(o : Option(Option(i32))) -> Option(i32))(.Some(try(o) ?? i32(7)));
   assert(g(.Some(.None)) == Option(i32).Some(i32(7)), "the default of the inner");

@@ -20,6 +20,11 @@
 //! match(__yo_co_s_K, .Some(__yo_co_v_K) => __yo_co_v_K, .None => b)
 //! ```
 //!
+//! When the value of `a` is known at compile time the binding is `::`, so the
+//! `match` is decided there too (`N :: (limit ?? 0)`). That is seen only once
+//! `a` is evaluated: the first half is then expanded again
+//! (`g_co_constants`), over the `a` that is already evaluated.
+//!
 //! Both expansions are recorded on their nodes (`ExprInfo.lowered_to`), so
 //! codegen emits them and every walk that follows expansions sees the arms.
 //! `a` and `b` are the user's own nodes. In a body with an `ensures` the
@@ -32,6 +37,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { AnyError } :: import("std/error");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 {
   AstExpr,
@@ -40,24 +46,28 @@
   ast_expr_token,
   ast_expr_is_atom,
   ast_expr_is_infix_op_fn_call,
+  ast_expr_is_fn_call_of,
+  BF_ADDRESS_OF,
+  BK_BORROW_MUT,
   alloc_global_expr_id,
   ExprId,
   BF_COALESCE_MATCH
 } :: import("../../expr.yo");
-{ expr_info_table_get, note_chain_ref_leaves, has_any_control_flow } :: import("../../expr-info.yo");
+{ expr_info_table_get, expr_info_table_set, new_expr_info, note_chain_ref_leaves, has_any_control_flow, mark_node_preevaluated, unmark_node_preevaluated } :: import("../../expr-info.yo");
 { Environment, get_variables_from_env, variable_value_type, variable_slot_type } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ type_requires_explicit_copy, type_lacks_clone, get_all_some_types } :: import("../../types/utils.yo");
+{ type_requires_explicit_copy, type_lacks_clone, get_all_some_types, type_prohibits_comptime_modifier } :: import("../../types/utils.yo");
 { is_never_type } :: import("../../types/guards.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Token } :: import("../../token.yo");
+{ value_contains_unknown } :: import("../../value.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_COALESCE_LEFT, E_TYPE_MISMATCH } :: import("../../diagnostics.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ result_chain_names, variable_is_reference_binding, note_coalescing_left, _first_token_of } :: import("../utils.yo");
+{ result_chain_names, result_chain_leaves_into, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, variable_is_reference_binding, note_coalescing_left, _first_token_of } :: import("../utils.yo");
 { _place_template, _expand_to, option_shape_payload, result_shape_error } :: import("./try.yo");
 /// The two operands of a `??` node.
 _Operands :: struct(left : AstExpr, right : AstExpr);
@@ -68,12 +78,17 @@ derive(_Expansion, Clone);
 /// Monotonic counter for the names one expansion binds (`__yo_co_s_K`, …).
 (mut(g_co_counter) : usize) = usize(0);
 /// Each `??`'s expansion, built once and evaluated again on every later pass
-/// over the node, as `try`'s is. A pass that finds other operands on the node
+/// over the node, as `try`'s is: by the node's id, and `c` for the form whose
+/// binding is a constant. A pass that finds other operands on the node
 /// (the contract pass rebuilds a node over the checked `return`s inside it
 /// and keeps its id) builds another.
-(g_co_expansions : RefCell(HashMap(ExprId, _Expansion))) = RefCell(HashMap(ExprId, _Expansion)).new(HashMap(ExprId, _Expansion).new());
+(g_co_expansions : RefCell(HashMap(String, _Expansion))) = RefCell(HashMap(String, _Expansion)).new(HashMap(String, _Expansion).new());
 /// The `match` each `__yo_co_match` expanded to.
 (g_co_match_expansions : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
+/// The `??`s whose second half found the left side known at compile time,
+/// over a run-time binding of it: `evaluate_coalesce` takes the id out and
+/// evaluates the constant form.
+(g_co_constants : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
 /// The source `??` of each expansion, by its `K`.
 (g_co_sources : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
 _operands_of :: (fn(e : &AstExpr, ensures(r.is_none() || !ast_expr_is_atom(e))) -> (r : Option(_Operands)))(
@@ -193,14 +208,15 @@ _placed :: (fn(code : &String, at : &Token, hole : &String, operand : &AstExpr) 
   mut(ids) := HashMap(ExprId, ExprId).new();
   .Ok(_place_template(&template, at, hole, &Option(AstExpr).Some(Rc.clone(operand.*)), &mut ids))
 });
-_expand :: (fn(e : &AstExpr, ops : _Operands) -> Result(_Expansion, AnyError))({
+/// The block `e` expands to: `constant` binds the left side with `::`.
+_expand :: (fn(e : &AstExpr, ops : _Operands, constant : bool) -> Result(_Expansion, AnyError))({
   k := g_co_counter;
   g_co_counter = (k + usize(1));
-  ks := k.to_string();
+  ks := if(constant, `c${k}`, `${k}`);
   at := ast_expr_token(e);
   subject := `__yo_co_s_${ks}`;
   hole := `__yo_co_operand_${ks}`;
-  binding := try(_placed(&`${subject} := ${hole}`, &at, &hole, &ops.left));
+  binding := try(_placed(&`${subject} ${if(constant, String.from("::"), String.from(":="))} ${hole}`, &at, &hole, &ops.left));
   second := try(_placed(&`${BF_COALESCE_MATCH}(${subject}, ${hole})`, &at, &hole, &ops.right));
   shell := try(_placed(&`{ ${hole}; ${hole} }`, &at, &String.new(), &binding));
   block := match(
@@ -214,9 +230,30 @@ _expand :: (fn(e : &AstExpr, ops : _Operands) -> Result(_Expansion, AnyError))({
     Rc(.Atom(_, _)) => second
   );
   source := Rc.clone(e.*);
-  g_co_sources.with_mut({ ks : ks.clone(), source }(m) => m.insert(ks, source));
+  g_co_sources.with_mut({ ks, source }(m) => m.insert(ks, source));
   .Ok(_Expansion(over : ops, block : block))
 });
+/// `_expand`, built once for the operands the node has.
+_expansion_of :: (fn(e : &AstExpr, ops : &_Operands, constant : bool) -> Result(AstExpr, AnyError))({
+  key := `${ast_expr_id(e)}${if(constant, String.from("c"), String.new())}`;
+  match(
+    g_co_expansions.with({ key : &key }(m) => m.get(key).cloned()),
+    .Some(x) => if(_same_operands(&x.over, ops), return(.Ok(Rc.clone(x.block)))),
+    .None => ()
+  );
+  made := try(_expand(e, ops.*.clone(), constant));
+  b := Rc.clone(made.block);
+  g_co_expansions.with_mut({ key, made }(m) => m.insert(key, made));
+  .Ok(b)
+});
+/// The left side's value is known at compile time, whole.
+_is_known :: (fn(left : &AstExpr, ctx : &EvalContext) -> bool)(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(left)),
+    .Some(i) => match(&i.value(), .Some(v) => (!value_contains_unknown(v) && !type_prohibits_comptime_modifier(&i.ty())), .None => false),
+    .None => false
+  )
+);
 /// Evaluate `a ?? b`: evaluate `{ __yo_co_s_K := a; __yo_co_match(__yo_co_s_K, b) }`
 /// in its place.
 evaluate_coalesce :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
@@ -235,25 +272,19 @@ evaluate_coalesce :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCon
       .None => ()
     );
   });
-  id := ast_expr_id(expr);
-  known := match(
-    g_co_expansions.with({ id }(m) => m.get(&id).cloned()),
-    .Some(x) => if(_same_operands(&x.over, &ops), Option(AstExpr).Some(Rc.clone(x.block)), Option(AstExpr).None),
-    .None => Option(AstExpr).None
-  );
-  block := match(
-    known,
-    .Some(b) => b,
-    .None => {
-      made := try(_expand(expr, ops.clone()));
-      b := Rc.clone(made.block);
-      g_co_expansions.with_mut({ id, made }(m) => m.insert(id, made));
-      b
-    }
-  );
   note_coalescing_left(&ast_expr_token(&ops.left));
+  first := evaluate_expression_raw(&try(_expansion_of(expr, &ops, false)), env, ctx);
+  id := ast_expr_id(expr);
+  chosen := if(first.is_ok() && g_co_constants.with_mut({ id }(s) => s.remove(&id)), {
+    constant := try(_expansion_of(expr, &ops, true));
+    left_id := ast_expr_id(&ops.left);
+    mark_node_preevaluated(left_id);
+    again := evaluate_expression_raw(&constant, env, ctx);
+    unmark_node_preevaluated(left_id);
+    again
+  }, first);
   evaluated := match(
-    evaluate_expression_raw(&block, env, ctx),
+    chosen,
     .Ok(v) => v,
     .Err(err) => {
       // A left side that cannot be bound by value is first of all no
@@ -298,6 +329,13 @@ evaluate_coalesce_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut E
   is_ref := (variable_is_reference_binding(&v) || t_slot_is_borrow(&variable_slot_type(&v)));
   match(_left_side_error(&written, &src.left, &t_slot_pointee(&subject_ty), is_ref), .Some(err) => return(.Err(err)), .None => ());
   payload := match(option_shape_payload(&subject_ty), .Some(p) => p, .None => return(.Ok(Rc.clone(expr.*))));
+  if(!ks.starts_with("c") && !ctx.force_compile_time_bindings && _is_known(&src.left, ctx), {
+    source_id := ast_expr_id(&written);
+    _new := g_co_constants.with_mut({ source_id }(s) => s.insert(source_id));
+    // Nothing reads this node: the constant form replaces the whole block.
+    expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &new_expr_info(env, &payload));
+    return(.Ok(Rc.clone(expr.*)));
+  });
   id := ast_expr_id(expr);
   chosen := match(
     g_co_match_expansions.with({ id }(m) => m.get(&id).cloned()),
@@ -311,14 +349,34 @@ evaluate_coalesce_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut E
   );
   // Both arms are the payload's type, whatever the operator's own position
   // expects. A payload that is a reference is read as the reference (E0926),
-  // as `try`'s is.
+  // as `try`'s is, and a lend written on the right (`?? &d`) is a reference
+  // value there, as at a leaf of a `:=` initializer's result chain (R-TAIL).
+  lends := ArrayList(ExprId).new();
   if(t_slot_is_borrow(&payload), {
-    note_chain_ref_leaves(&result_chain_names(&chosen, ctx));
+    // A name that holds a reference as its value (`d : T` at `T := &U`) is
+    // the pointer already, and no reference binding whose place it would be.
+    names := ArrayList(AstExpr).new();
+    for(&result_chain_names(&chosen, ctx), name => {
+      holds_value := match(get_variables_from_env(env, ast_expr_token(name).*.value.*.clone()).last().cloned(), .Some(nv) => !variable_is_reference_binding(&nv), .None => false);
+      if(!holds_value, {
+        names.push(Rc.clone(name.*));
+      });
+    });
+    note_chain_ref_leaves(&names);
+    leaves := ArrayList(AstExpr).new();
+    result_chain_leaves_into(&right, &mut leaves, true, ctx);
+    for(&leaves, leaf => {
+      if(ast_expr_is_fn_call_of(leaf, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(leaf, BK_BORROW_MUT, Option(usize).Some(usize(1))), {
+        lends.push(ast_expr_id(leaf));
+      });
+    });
   });
+  for(&lends, leaf_id => chain_ref_leaf_register_node(leaf_id.*));
   saved_expected := ctx.expected_type.clone();
   ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(payload), env : Rc.clone(env.*)));
   evaluated_r := evaluate_expression_raw(&chosen, env, ctx);
   ctx.expected_type = saved_expected;
+  for(&lends, leaf_id => chain_ref_leaf_forget_node(leaf_id.*));
   evaluated := match(
     evaluated_r,
     .Ok(x) => x,
