@@ -96,6 +96,7 @@
   RuntimeFn,
   Stmt,
   Reason,
+  DropWhy,
   Provenance,
   Step,
   RegionKind,
@@ -1542,43 +1543,164 @@ impl(
     self.scopes.push(Scope(region : r, kind : kind, node : Rc.clone(at.*), locals : ArrayList(LocalId).new()));
     r
   }),
-  /// Close the innermost open region. Where its end can be reached, a
-  /// `storage_dead` is emitted first for each of its locals that is still
-  /// live, the last declared first. The region's drops come before: a block
-  /// emits them with `drops.yo`'s `scope_end_drops` and then closes.
+  /// Close the innermost open region. Where its end can be reached its
+  /// locals that are still live die first, the last declared first, each
+  /// right after its own drop (`_end_scopes`). The region's drops are emitted
+  /// before: a block emits them with `drops.yo`'s `scope_end_drops` and then
+  /// closes.
   close_region : (
     fn(self : &mut Self, requires(self.scopes.len() > usize(1)), ensures(self.scopes.len() == (old(self.scopes.len()) - usize(1)))) -> (r : RegionId)
   )({
-    top := (self.scopes.len() - usize(1));
-    self._storage_ends(top, Reason.DropScope);
+    self._end_scopes(self.scopes.len() - usize(1), Reason.DropScope);
     self.scopes.pop();
     self.b.close_region()
   }),
-  /// Emit the `storage_dead` of each live local of scope `i`, the last
-  /// declared first, at the scope's token. The scope keeps its list: an
-  /// exit leaves the scope on one path only.
-  _storage_ends : (
-    fn(self : &mut Self, i : usize, reason : Reason, requires(i < self.scopes.len()), ensures(self.scopes.len() == old(self.scopes.len()))) -> unit
-  )({
-    at := ast_expr_token(&self.scopes(i).node);
-    (mut(k) : usize) = self.scopes(i).locals.len();
-    while(k > usize(0), k = (k - usize(1)), {
-      l := self.scopes(i).locals(k - usize(1));
-      _s := self.emit(Stmt.StorageDead(local : l), prov_synth(&at, reason));
+  /// The whole local a scope's end drops with statement `s`: `drop(l, why)`
+  /// for a scope's end, an arm's end or an exit.
+  _end_drop_of : (fn(self : &Self, s : usize, requires(s < self.b.body.stmts.len()), ensures(match(&l, .Some(found) => (usize(found.*) < self.b.body.locals.len()), .None => true))) -> (l : Option(LocalId)))(
+    match(
+      &self.b.body.stmts(s),
+      .Drop(place, why, _) => {
+        pl := self.b.body.places(usize(place.*));
+        at_end := ((why.* == DropWhy.Scope) || (why.* == DropWhy.ArmEnd) || (why.* == DropWhy.Exit));
+        cond((at_end && (pl.step_count == u32(0)) && (usize(pl.local) < self.b.body.locals.len())) => Option(LocalId).Some(pl.local), true => Option(LocalId).None)
+      },
+      _ => Option(LocalId).None
+    )
+  ),
+  /// Where the drops of the scopes that end now start: the first statement
+  /// of the run of end drops (`_end_drop_of`) the body ends with. No jump
+  /// target and no region's bound lies after the run's first statement (an
+  /// unbound label is `NO_STMT`, past every statement), so the run can be
+  /// emitted again with storage ends between its drops.
+  _end_run : (fn(self : &Self, ensures(first <= self.b.body.stmts.len())) -> (first : usize))({
+    n := self.b.body.stmts.len();
+    (mut(first) : usize) = n;
+    while((first > usize(0)) && self._end_drop_of(first - usize(1)).is_some(), {
+      first = (first - usize(1));
+    });
+    if(first == n, {
+      return(n);
+    });
+    (mut(k) : usize) = usize(0);
+    while(k < self.b.labels.len(), k = (k + usize(1)), {
+      at := usize(self.b.labels(k));
+      if((at > first) && (at <= n), {
+        first = at;
+      });
+    });
+    (mut(r) : usize) = usize(0);
+    while(r < self.b.body.regions.len(), r = (r + usize(1)), {
+      opens := usize(self.b.body.regions(r).first);
+      if((opens > first) && (opens <= n), {
+        first = opens;
+      });
+      closes := usize(self.b.body.regions(r).end);
+      if((closes > first) && (closes <= n), {
+        first = closes;
+      });
+    });
+    first
+  }),
+  /// The scopes deeper than `depth` end here: each of their live locals
+  /// dies, innermost scope first and in a scope the last declared first, and
+  /// a local that is dropped dies right after its drop (LOAN_FACTS_PASS
+  /// §4.4), so a local declared after a holder is dead when the holder's
+  /// drop runs. The drops were emitted just before, in the evaluator's
+  /// order (`_end_run`): they are taken off and emitted again in that order,
+  /// each after the storage ends of the locals that come before its own and
+  /// owe no later drop, and followed by its local's. The scopes keep their
+  /// lists: an exit leaves a scope on one path only.
+  _end_scopes : (fn(self : &mut Self, depth : usize, reason : Reason, requires(depth <= self.scopes.len()), ensures(self.scopes.len() == old(self.scopes.len()))) -> unit)({
+    if(!self.reachable, {
+      return(());
+    });
+    mut(ending) := ArrayList(LocalId).new();
+    mut(ends) := ArrayList(Provenance).new();
+    (mut(i) : usize) = self.scopes.len();
+    while(i > depth, i = (i - usize(1)), {
+      at := ast_expr_token(&self.scopes(i - usize(1)).node);
+      (mut(k) : usize) = self.scopes(i - usize(1)).locals.len();
+      while(k > usize(0), k = (k - usize(1)), {
+        ending.push(self.scopes(i - usize(1)).locals(k - usize(1)));
+        ends.push(prov_synth(&at, reason));
+      });
+    });
+    first := self._end_run();
+    mut(targets) := ArrayList(Option(LocalId)).new();
+    mut(drops) := ArrayList(Stmt).new();
+    mut(whys) := ArrayList(Provenance).new();
+    (mut(s) : usize) = first;
+    (mut(any) : bool) = false;
+    while(s < self.b.body.stmts.len(), s = (s + usize(1)), {
+      target := self._end_drop_of(s);
+      any = (any || match(target, .Some(l) => ending.contains(&l), .None => false));
+      targets.push(target);
+      drops.push(self.b.body.stmts(s).clone());
+      whys.push(self.b.body.provenance(s).clone());
+    });
+    mut(done) := ArrayList(bool).new();
+    while(done.len() < ending.len(), {
+      done.push(false);
+    });
+    if(any, {
+      while(self.b.body.stmts.len() > first, {
+        _s := self.b.body.stmts.pop();
+        _p := self.b.body.provenance.pop();
+      });
+      (mut(j) : usize) = usize(0);
+      while(j < drops.len(), j = (j + usize(1)), {
+        (mut(own) : usize) = ending.len();
+        match(
+          targets(j),
+          .Some(l) => {
+            (mut(e) : usize) = usize(0);
+            while((e < ending.len()) && (own == ending.len()), e = (e + usize(1)), {
+              if((ending(e) == l) && !done(e), {
+                own = e;
+              });
+            });
+          },
+          .None => ()
+        );
+        (mut(e) : usize) = usize(0);
+        (mut(held) : bool) = false;
+        while((own < ending.len()) && (e < own) && !held, e = (e + usize(1)), {
+          if(!done(e), {
+            (mut(later) : usize) = (j + usize(1));
+            while((later < drops.len()) && !held, later = (later + usize(1)), {
+              held = match(targets(later), .Some(l) => (l == ending(e)), .None => false);
+            });
+            if(!held, {
+              _d := self.emit(Stmt.StorageDead(local : ending(e)), ends(e).clone());
+              done(e) = true;
+            });
+          });
+        });
+        _again := self.emit(drops(j).clone(), whys(j).clone());
+        if(own < ending.len(), {
+          _d := self.emit(Stmt.StorageDead(local : ending(own)), ends(own).clone());
+          done(own) = true;
+        });
+      });
+    });
+    (mut(e) : usize) = usize(0);
+    while(e < ending.len(), e = (e + usize(1)), {
+      if(!done(e), {
+        _d := self.emit(Stmt.StorageDead(local : ending(e)), ends(e).clone());
+      });
     });
   }),
   /// An exit leaves every scope deeper than `depth` (`0`: a `return`, which
   /// leaves the body too; a loop frame's `depth`: a `break` or `continue`).
   /// Emits the `storage_dead` of each live local of those scopes, innermost
-  /// scope first, and closes none of them. The exit's drops come before
+  /// scope first, each dropped local's right after its drop (`_end_scopes`),
+  /// and closes none of them. The exit's drops are emitted before
   /// (`drops.yo`'s `exit_drops`), its `jump` or `return` after.
   leave_scopes : (
     fn(self : &mut Self, depth : usize, requires(depth <= self.scopes.len()), ensures(self.scopes.len() == old(self.scopes.len()))) -> unit
   )({
-    (mut(i) : usize) = self.scopes.len();
-    while(i > depth, i = (i - usize(1)), {
-      self._storage_ends(i - usize(1), Reason.DropExit);
-    });
+    self._end_scopes(depth, Reason.DropExit);
   }),
   /// End the storage of `l` now, before its region's end: a temporary the
   /// statement lent dies right after its statement. The region's end and
