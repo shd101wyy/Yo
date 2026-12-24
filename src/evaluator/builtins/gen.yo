@@ -107,7 +107,7 @@ pragma(Pragma.AllowUnsafe);
 { fnv1a64, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name } :: import("../../utils.yo");
 { Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point } :: import("../../env.yo");
 { _m3_last_comparable_token_in_expr } :: import("../exprs/begin.yo");
-{ EvalContext, ExpectedTypeCtx, enclosing_instance } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, enclosing_instance, set_in_suspendable_body } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_bool, t_with_resolution, t_some_t } :: import("../../types/creators.yo");
@@ -247,6 +247,7 @@ enter_anonymous_body :: (fn(literal : &AstExpr, is_fn_literal : bool) -> usize)(
     item_from_slot : match(&site, .Some(s) => s.item_from_slot, .None => false),
     first_yield : Option(Token).None
   );
+  set_in_suspendable_body(frame.suspends);
   g_gen_frames.with_mut({ frame }(fs) => {
     depth := fs.len();
     fs.push(frame);
@@ -270,6 +271,7 @@ leave_anonymous_body :: (fn(depth : usize) -> unit)({
   g_gen_frames.with_mut({ depth }(fs) => if(depth < fs.len(), {
     fs.truncate(depth);
   }));
+  set_in_suspendable_body(match(_innermost(), .Some(f) => f.suspends, .None => false));
 });
 /// The innermost entry, `.None` outside every anonymous function literal.
 _innermost :: (fn() -> Option(GenBodyFrame))(g_gen_frames.with(fs => fs.last().cloned()));
@@ -291,9 +293,6 @@ _gen_below_top :: (fn() -> Option(GenBodyFrame))(
     found
   })
 );
-/// The innermost entry is a `gen` or a `coro` body: `io.await` there is G13
-/// or C13.
-in_suspendable_body :: (fn() -> bool)(match(_innermost(), .Some(f) => f.suspends, .None => false));
 _raise :: (fn(tok : &Token, message : String, help : Option(String), code : &(str, static)) -> Result(unit, AnyError))(
   .Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &message, &help), code))))
 );
@@ -5537,7 +5536,6 @@ export(
   GenBodyFrame,
   enter_anonymous_body,
   leave_anonymous_body,
-  in_suspendable_body,
   reject_await_in_gen_body,
   gen_body_item,
   GenTypeInfo,

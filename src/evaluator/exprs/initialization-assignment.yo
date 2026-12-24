@@ -922,7 +922,8 @@ _expr_last_byte_offset :: (fn(e : &AstExpr) -> u32)({
 /// (VERDICTS-41 Q1 item 3, Rust's E0597). A `#scoped` root (origin_scope_close,
 /// `fix/c3-value-origins`) is such a local by construction and its `text` still
 /// names the binding; a `#lost` root is left to the sink, which reports it with
-/// E0923 (G-E check 3).
+/// E0923 (G-E check 3). A place the value only reached through (`path_only`)
+/// may end with the block.
 _chain_block_local_root :: (fn(rhs : &AstExpr, roots : &ArrayList(OriginRootPlace)) -> Option(String))({
   rhs_tok := ast_expr_token(rhs);
   rhs_end := _expr_last_byte_offset(rhs);
@@ -930,7 +931,7 @@ _chain_block_local_root :: (fn(rhs : &AstExpr, roots : &ArrayList(OriginRootPlac
   while(i < roots.len(), i = (i + usize(1)), {
     cr := roots(i).clone();
     scoped := (cr.place.root_name == ORIGIN_SCOPED_ROOT);
-    if((cr.place.root_name != ORIGIN_LOST_ROOT) && ((cr.place.root_name != ORIGIN_TEMPORARY_ROOT) && ((cr.place.root_decl.*.module_path.*.clone() == rhs_tok.*.module_path.*.clone()) && ((cr.place.root_decl.*.byte_offset >= rhs_tok.*.byte_offset) && (cr.place.root_decl.*.byte_offset <= rhs_end)))), {
+    if(!cr.place.path_only && (cr.place.root_name != ORIGIN_LOST_ROOT) && ((cr.place.root_name != ORIGIN_TEMPORARY_ROOT) && ((cr.place.root_decl.*.module_path.*.clone() == rhs_tok.*.module_path.*.clone()) && ((cr.place.root_decl.*.byte_offset >= rhs_tok.*.byte_offset) && (cr.place.root_decl.*.byte_offset <= rhs_end)))), {
       return(Option(String).Some(if(scoped, cr.place.text.clone(), cr.place.root_name.clone())));
     });
   });

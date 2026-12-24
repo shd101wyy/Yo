@@ -56,6 +56,37 @@ apply :: (fn(f : (fn(d : i32) -> i32), n : i32, ensures(r > n)) -> (r : i32))(f(
 拥有或借用的其他每个值都保持调用前的样子，因为一个值只有一个所有者，没有传给被调用者的
 值，被调用者就够不到。
 
+### `requires` 的消息
+
+`requires` 失败是调用者的错误，因此条件可以说明它要求什么。条件之后的 `&str` 就是它的消息，
+与 `assert(cond, msg)` 相同：
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+// requires failed: xs.len() > usize(0): the average of nothing (at main.yo:4:42)
+average :: (fn(xs : &ArrayList(i32), requires(xs.len() > usize(0), "the average of nothing")) -> i32)({
+  mut(sum) := i32(0);
+  for(xs, x => {
+    sum = (sum + x.*);
+  });
+  sum / i32(xs.len())
+});
+
+// 每个条件都可以带自己的消息，消息可以读取参数。
+pick :: (
+  fn(lo : usize, hi : usize, why : &str, requires(lo < hi, why, hi <= usize(64), "at most 64")) -> usize
+)(lo + ((hi - lo) / usize(2)));
+```
+
+报告先显示条件，再显示消息。消息只在检查失败时求值，证明不读取它。它可以借用参数，但不能移走
+参数：函数体在检查之后运行，并拥有这些参数。在编译期判定的条件，如果那时消息文本已知，会在
+E1109 中显示它。继承 trait 的 `requires` 的实现也继承它的消息。
+
+只有 `requires` 能带消息。`ensures`、`invariant` 或 `decreases` 失败是函数自身的 bug，它的报告就是
+子句本身。写在这些子句上的消息、前面没有条件的消息，以及写在只有证明才读取的条件（调用 `logic`
+函数、含量词，或属于 `lemma`）上的消息，都是 E0956。
+
 ### Trait 契约（可变性 + 继承）
 
 trait 方法可以在签名中携带契约，`impl` 方法也可以为同一方法声明自己的契约。注册 impl

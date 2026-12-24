@@ -13,6 +13,8 @@
   ast_expr_is_address_of_call,
   ast_expr_strip_unsafe,
   is_function_boundary_arrow,
+  nested_body_capture_list,
+  BK_COLON,
   BK_BEGIN,
   BK_COND,
   BK_MATCH,
@@ -35,7 +37,8 @@
   is_rc_type
 } :: import("../../types/guards.yo");
 { type_contains_some_type, type_needs_drop, fn_trait_call_func_type, type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle, type_is_sized } :: import("../../types/utils.yo");
-{ capture_list_entry_codes, sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
+{ io_call_operands } :: import("./await.yo");
+{ capture_list_entry_codes, constructor_operands_as_written, _names_assignable_function, sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
 {
   CapturedVariable,
   CapturedVariableKind,
@@ -59,7 +62,7 @@
 { generate_drop_code_for_value, generate_deferred_drop_expressions } :: import("./drop-dup.yo");
 { Emitter } :: import("../../emitter.yo");
 { _generate_sm_atom } :: import("./atom.yo");
-{ _call_generate_expr, call_projection_mode } :: import("./dispatch.yo");
+{ _call_generate_expr, _place_evaluation_runs_a_call, call_projection_mode } :: import("./dispatch.yo");
 { is_reference_read } :: import("../../evaluator/utils.yo");
 {
   declare_c_var_name,
@@ -271,6 +274,25 @@ _collect_operand_holds_list :: (fn(operands : &ArrayList(AstExpr), out : &mut Ar
     i = (i + usize(1));
   });
 });
+/// The holds of the capture list `list` (`_(a : x, b : y)`): its entries'
+/// values are the operands, and each is walked for its own. An entry's
+/// initializer is `y` of `x : y`, or the bare `x`.
+_collect_capture_list_holds :: (
+  fn(list : &AstExpr, out : &mut ArrayList(OperandHold), seen : &mut HashSet(usize), context : &FunctionGenerationContext, ensures(out.*.len() >= old(out.*.len()))) -> unit
+)({
+  entries := match(list, Rc(.FnCall(_, _, Rc(e), _, _)) => e.clone(), Rc(.Atom(_, _)) => return(()));
+  mut(operands) := ArrayList(AstExpr).new();
+  (mut(i) : usize) = usize(0);
+  while(i < entries.len(), i = (i + usize(1)), {
+    entry := entries(i).clone();
+    operands.push(match(&entry, Rc(.FnCall(_, _, Rc(pair), _, _)) => if(ast_expr_is_fn_call_of(&entry, BK_COLON, Option(usize).Some(usize(2))), pair(usize(1)).clone(), Rc.clone(entry)), Rc(.Atom(_, _)) => Rc.clone(entry)));
+  });
+  _collect_operand_holds_list(&operands, out, seen, context);
+  (mut(k) : usize) = usize(0);
+  while(k < operands.len(), k = (k + usize(1)), {
+    _collect_operand_holds_walk(&operands(k), out, seen, context);
+  });
+});
 is_any_identifier_atom :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
@@ -394,18 +416,43 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
               ci = (ci + usize(1));
             });
           }, {
-            if(!(is_io_async_call(expr) || is_function_boundary_arrow(expr)), {
+            if(is_io_async_call(expr) || is_function_boundary_arrow(expr), {
+              // The capture list's entries are operands of this body
+              // (`capture_list_entry_codes`), the closure's body is not.
+              match(nested_body_capture_list(expr), .Some(cl) => _collect_capture_list_holds(&cl, out, seen, context), .None => ());
+            }, {
               match(
                 context.base.get_expr_info(expr),
                 .Some(lh_ei) => match(&lh_ei.runtime_arg_exprs_in_order(), .Some(lh_ra) => _collect_lent_holds(expr, &fn_box.*, lh_ra, out, seen, context), .None => ()),
                 .None => ()
               );
+              // An await or a spawn generates its receiver before its future.
+              if(is_io_await_call(expr) || is_io_task_start_call(expr), {
+                _collect_operand_holds_list(&io_call_operands(expr), out, seen, context);
+              });
               _collect_operand_holds_list(args, out, seen, context);
+              // A constructor's operands run in the order the call writes them.
+              match(context.base.get_expr_info(expr), .Some(ct_ei) => _collect_operand_holds_list(&constructor_operands_as_written(expr, &ct_ei), out, seen, context), .None => ());
               // The operands a call is generated from, in order (a method
               // call's receiver leads them).
               match(
                 context.base.get_expr_info(expr),
-                .Some(ei) => match(&ei.runtime_arg_exprs_in_order(), .Some(ra) => _collect_operand_holds_list(ra, out, seen, context), .None => ()),
+                .Some(ei) => match(
+                  &ei.runtime_arg_exprs_in_order(),
+                  .Some(ra) => {
+                    _collect_operand_holds_list(ra, out, seen, context);
+                    // A callee that is a value a call produces, or a function
+                    // variable, is the call's first operand
+                    // (`_callee_value_before_args`).
+                    if((_place_evaluation_runs_a_call(&fn_box.*, context) || _names_assignable_function(&fn_box.*, context)) && lookup_method_callee_type(ast_expr_id(expr)).is_none() && match(context.base.get_expr_info(&fn_box.*), .Some(cf_ei) => match(cf_ei.value(), .Some(Rc(.TypeVal(_))) => false, .Some(Rc(.FuncVal(_, _))) => !is_function_type(&cf_ei.ty()), _ => true), .None => false), {
+                      mut(with_callee) := ArrayList(AstExpr).new();
+                      with_callee.push(Rc.clone(fn_box.*));
+                      with_callee.extend(ra.clone());
+                      _collect_operand_holds_list(&with_callee, out, seen, context);
+                    });
+                  },
+                  .None => ()
+                ),
                 .None => ()
               );
               _collect_operand_holds_walk(&fn_box.*, out, seen, context);
@@ -2535,11 +2582,12 @@ _back_to_caller_scope :: (fn(scope : _CallerScope, context : &mut FunctionGenera
 );
 /// Lower `await_expr` as a fused site, or return `.None` to leave it to the
 /// ordinary suspension. Returns the C code of the await's value.
-emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
+emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
   site := match(fused_await_site(await_expr, true, context), .Some(s) => s, .None => return(Option(String).None));
   low_analysis := match(sm_lowering_analysis(context), .Some(a) => a, .None => return(Option(String).None));
-  await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(await_expr), _ => ArrayList(AstExpr).new());
-  io_arg := match(await_args.get(usize(1)).cloned(), .Some(ia) => ia, .None => return(Option(String).None));
+  if(io_code.len() == usize(0), {
+    return(Option(String).None);
+  });
   if(debug_knob(String.from("YO_DEBUG_FUSION")).is_some(), {
     tok := ast_expr_token(await_expr);
     // The callee's position, as the `fusable` line prints it: the block id is
@@ -2671,7 +2719,6 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
   // The call's own drops (its argument temps), as after the call.
   generate_deferred_drop_expressions(&site.call, indent.clone(), context);
   // 3. The block's `io` is the await's `Io`, as `__yo_future_set_io` would copy it.
-  io_code := _call_generate_expr(&io_arg, indent.clone(), context);
   context.base.emitter.emit_string_line(`${indent}sm->${site.prefix}param_0 = ${io_code};`);
   // 4. The block, with the wrapper block's names over the site's fields, in a
   // C block of its own (two sites of one wrapper would declare the same

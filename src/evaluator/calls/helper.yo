@@ -224,6 +224,7 @@ pragma(Pragma.AllowUnsafe);
   are_types_compatible,
   are_types_compatible_exact
 } :: import("../../types/compatibility.yo");
+{ clause_message_of } :: import("../clause-message.yo");
 { register_specialized_base, record_call_default_arg, own_spec_context_of, requires_is_runtime_checkable, requires_names_runtime_value, requires_runtime_names } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
 {
@@ -3843,24 +3844,48 @@ _in_progress_specialization_type :: (fn(func_type : &TypeValue, runtime_param_ty
     _ => Option(TypeValue).None
   )
 );
-/// Per parameter: a `&T` one that the specialization's C prototype passes by
-/// pointer (`fn_param_is_ptr_borrow`) and the generic signature does not. The
-/// arguments bind a parameter by the generic signature, whose type variables
-/// carry no origin: `s : &S` is by value there and a pointer at `S := W(x)`,
-/// a struct that holds a reference
+/// Per parameter, whether the specialization's body reads a `&T` one through a
+/// pointer, where its binding is to be corrected; `.None` where it stands.
+/// The arguments bind a parameter by `func_type`, and the C prototype is read
+/// off the types the mint registers (`fn_param_is_ptr_borrow` for both).
+///
+/// `.Some(true)`: the generic signature's type variables carry no origin, so
+/// `s : &S` is by value there and a pointer at `S := W(x)`, a struct that holds
+/// a reference
 /// (issues/fixed/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md).
+///
+/// `.Some(false)`: a record over an opaque type is registered over the hidden
+/// type (`_bake_record_slots`). `H(Impl(Num))` whose `Impl` result carries the
+/// elided origin of its callee's reference parameter asks for a pointer, and
+/// `H(C)` with no reference in it is passed by value
+/// (issues/fixed/2026-12-24-a-method-of-a-generic-struct-over-an-opaque-value-made-from-a-reference-emits-invalid-c.md).
+///
 /// An unsized pointee is the fat pair its readers already expect. A `&str`
 /// pointee is left out as well: codegen reads that slot through its type
 /// (`_reads_own_fat_reference`), not through this flag.
-_specialized_pointer_borrows :: (fn(func_type : &TypeValue, runtime_param_tys : &ArrayList(TypeValue), ret : &TypeValue, ensures(flags.len() <= runtime_param_tys.len())) -> (flags : ArrayList(bool)))({
-  out := ArrayList(bool).new();
-  spec_type := match(_in_progress_specialization_type(func_type, runtime_param_tys, ret), .Some(t) => t, .None => return(out));
-  slots := fn_param_slots(&spec_type);
+_specialized_pointer_borrows :: (fn(func_type : &TypeValue, runtime_param_tys : &ArrayList(TypeValue), ret : &TypeValue, ensures(flags.len() <= runtime_param_tys.len())) -> (flags : ArrayList(Option(bool))))({
+  out := ArrayList(Option(bool)).new();
+  minted_tys := ArrayList(TypeValue).new();
+  for(runtime_param_tys, t => {
+    minted_tys.push(_bake_record_slots(t));
+  });
+  given := match(_in_progress_specialization_type(func_type, runtime_param_tys, ret), .Some(t) => t, .None => return(out));
+  minted := match(_in_progress_specialization_type(func_type, &minted_tys, ret), .Some(t) => t, .None => return(out));
+  slots := fn_param_slots(&minted);
   (i : usize) = usize(0);
   while(i < slots.len(), i = (i + usize(1)), {
     pointee := match(slots.get(i), .Some(s) => t_slot_pointee(&s), .None => t_unit());
     fat := match(slots.get(i), .Some(s) => match(slot_takes(&s), .Some(.Pair) => true, .Some(.ReferencePlace) => !type_is_sized(&t_slot_pointee(&pointee)), _ => false), .None => false);
-    out.push(fn_param_is_ptr_borrow(&spec_type, i) && !fn_param_is_ptr_borrow(func_type, i) && !fat && !is_function_type(&pointee));
+    bound := fn_param_is_ptr_borrow(func_type, i);
+    passed := fn_param_is_ptr_borrow(&minted, i);
+    out.push(
+      cond(
+        (fat || is_function_type(&pointee)) => .None,
+        (passed && !bound) => .Some(true),
+        (!passed && bound && fn_param_is_ptr_borrow(&given, i)) => .Some(false),
+        true => .None
+      )
+    );
   });
   out
 });
@@ -5805,19 +5830,21 @@ create_specialized_function_inline :: (
             }));
             rbp_i = (rbp_i + usize(1));
           });
-          // The body reads such a parameter as `(*name)`.
+          // The body reads a pointer-passed parameter as `(*name)`.
           spec_pointer_borrows := _specialized_pointer_borrows(func_type, &runtime_param_tys, &spec_ret_ty);
           (spb_i : usize) = usize(0);
           while((spb_i < spec_pointer_borrows.len()) && (spb_i < params.len()), spb_i = (spb_i + usize(1)), {
-            if(spec_pointer_borrows(spb_i), {
-              match(
+            match(
+              spec_pointer_borrows(spb_i),
+              .Some(spb_ptr) => match(
                 get_variables_from_env(callee_env, &params(spb_i)).last().cloned(),
-                .Some(spb_v) => if(!spb_v.*.is_ref() && !spb_v.*.is_compile_time_only(), {
-                  variable_set_is_ref(&spb_v, true);
+                .Some(spb_v) => if((spb_v.*.is_ref() != spb_ptr) && !spb_v.*.is_compile_time_only(), {
+                  variable_set_is_ref(&spb_v, spb_ptr);
                 }),
                 .None => ()
-              );
-            });
+              ),
+              .None => ()
+            );
           });
           // CLONE the body with FRESH ids for this specialization. Each
           // specialization of a generic function must own its body AST: codegen
@@ -7683,7 +7710,8 @@ check_decided_requires_for_call :: (
   while(ri < reqs.len(), ri = (ri + usize(1)), {
     req := match(reqs.get(ri).cloned(), .Some(r) => r, .None => make_err_expr());
     if(_requires_decided_false(&req, &runtime_names, callee_env, callee_self, ctx), {
-      return(.Err(dyn(Box.new(_decided_requires_error(&req, &ct_names, callee_env, callee_label, tok)))));
+      why := match(clause_message_of(&req), .Some(m) => _known_text_of(&m, callee_env, callee_self, ctx), .None => Option(String).None);
+      return(.Err(dyn(Box.new(_decided_requires_error(&req, &why, &ct_names, callee_env, callee_label, tok)))));
     });
   });
   .Ok(())
@@ -7720,11 +7748,30 @@ _requires_decided_false :: (
     .Err(_) => false
   )
 });
-/// E1109 for the decided clause `req` at the call `tok`: the clause, the
-/// compile-time values among `ct_names` it reads, and a note at the clause.
+/// The text of the message `e` when it is known in `callee_env`.
+_known_text_of :: (
+  fn(e : &AstExpr, callee_env : &Environment, callee_self : &CallerSelf, ctx : &mut EvalContext, ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))) -> Option(String)
+)({
+  saved_expected := ctx.expected_type.take();
+  evaluated := _evaluate_argument(&clone_expr_fresh_ids(e), callee_env, ctx, &Option(CallerSelf).Some(callee_self.clone()));
+  ctx.expected_type = saved_expected;
+  match(
+    evaluated,
+    .Ok(ev) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)),
+      .Some(ei) => match(ei.value(), .Some(Rc(.StrLit(raw))) => Option(String).Some(raw.substring(usize(1), raw.len() - usize(1))), _ => Option(String).None),
+      .None => Option(String).None
+    ),
+    .Err(_) => Option(String).None
+  )
+});
+/// E1109 for the decided clause `req` at the call `tok`: the clause, its
+/// message `why` when that is known, the compile-time values among
+/// `ct_names` it reads, and a note at the clause.
 _decided_requires_error :: (
   fn(
     req : &AstExpr,
+    why : &Option(String),
     ct_names : &ArrayList(String),
     callee_env : &Environment,
     callee_label : &String,
@@ -7758,7 +7805,7 @@ _decided_requires_error :: (
   err := with_code(
     &format_error_message_with_help(
       tok,
-      `The \`requires\` clause \`${clause_text}\` of \`${callee_label}\` is false at this call${values}.`,
+      `The \`requires\` clause \`${clause_text}\` of \`${callee_label}\` is false at this call${values}${match(why, .Some(w) => `: ${w}`, .None => String.from("."))}`,
       Option(String).Some(
         String.from("The clause names only compile-time values, so it is decided when the call is compiled. Pass arguments that satisfy it, or guard the call on the compile-time value: a run-time guard does not keep the call from being compiled.")
       )

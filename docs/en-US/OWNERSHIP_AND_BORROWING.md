@@ -440,6 +440,13 @@ the method's `&Self` argument. It is `r.*.clone()` written short. A reference
 itself is copied by naming it, `q := r`; when `T` is not `Clone`, `r.clone()`
 is E0610.
 
+In a generic body, a receiver whose type is a type parameter `T` calls `T`'s
+own method, at `T = &Foo` too: with `v : T` and `T <: Show`, `v.show()` runs
+`impl(&Foo, Show(...))`, never `Foo`'s. The receiver is lent the same way for
+every `T`: a binding, a field `x.v`, a tuple element `t.0` and an element
+`xs(i)` lend their own storage, and a call result lends a temporary that lives
+until the end of the statement.
+
 ### Operators
 
 An operator's trait fixes how it takes its operands, so operands carry no
@@ -507,6 +514,14 @@ parameter's storage outlives the call: in `a.* = .Some(&mut b.*)`, with
 (`.Some(&b.*)`) freezes `b` instead: no write, move or `&mut` lend. A field
 store (`a.r = …`) and a store through a cell's `&` path
 (`a.next.set(.Some(&mut b.*))`) are the same store.
+
+A reborrow through a reference to a `&mut T` lives no longer than the outer
+borrow, whatever the inner origin is: `&mut x.*.*` and `&x.*.*` with
+`x : &mut &mut(T, q)`, `&mut self.m.*` and `&mut self.m.f` with
+`self : &mut Self` and a field `m : &mut(T, q)` are for `x` or `self`, not for
+`q`. A result `-> &mut(T, q)` built from one is E0923; write `-> &mut(T, x)`.
+A shared inner reference is copied out instead, so through `x : &mut &(T, q)`
+both `x.*` and `&x.*.*` keep `q`.
 
 ```yo
 main :: (fn() -> unit)({

@@ -33,6 +33,25 @@
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { AnyError } :: import("std/error");
 { witness_as_bool_note } :: import("../utils.yo");
+/// The text of the evaluated message argument `msg`, empty when it has no value.
+_assert_message_text :: (fn(msg : &AstExpr, ctx : &EvalContext, ensures(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(msg)).is_some() || (r.len() == usize(0)))) -> (r : String))(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(msg)),
+    .Some(mi) => match(
+      mi.value(),
+      .Some(mv) => match(
+        Rc.clone(mv),
+        Rc(.StrLit(raw)) => {
+          rn := raw.len();
+          raw.substring(usize(1), rn - usize(1))
+        },
+        _ => value_to_string(&mv)
+      ),
+      .None => String.from("")
+    ),
+    .None => String.from("")
+  )
+);
 /// Raise the assertion failure, using the optional second argument as the
 /// message. Shared by the executing path and the validation path — a
 /// `comptime_assert` whose condition is a CONCRETE `false` is a failure in
@@ -49,23 +68,19 @@ _throw_assert_failed :: (
   err_msg := match(
     msg_expr_opt,
     .Some(msg_expr) => {
-      eval_msg := try(evaluate_expression_raw(&msg_expr.*, env, ctx));
-      msg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_msg));
+      text := _assert_message_text(&try(evaluate_expression_raw(msg_expr, env, ctx)), ctx);
+      // The message a `requires` carries follows the clause.
       match(
-        msg_info_opt,
-        .Some(mi) => match(
-          mi.value(),
-          .Some(mv) => match(
-            Rc.clone(mv),
-            Rc(.StrLit(raw)) => {
-              rn := raw.len();
-              raw.substring(usize(1), rn - usize(1))
-            },
-            _ => value_to_string(&mv)
-          ),
-          .None => String.from("")
+        expr,
+        Rc(.FnCall(_, _, Rc(args), _, _)) => match(
+          args.get(usize(2)),
+          .Some(detail) => {
+            why := _assert_message_text(&try(evaluate_expression_raw(detail, env, ctx)), ctx);
+            `${text}: ${why}`
+          },
+          .None => text
         ),
-        .None => String.from("")
+        Rc(.Atom(_, _)) => text
       )
     },
     .None => String.from("")

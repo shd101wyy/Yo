@@ -664,6 +664,14 @@ sm_lowering_restore_scope :: (fn(context : &mut FunctionGenerationContext, saved
 sm_lowering_analysis :: (fn(context : &FunctionGenerationContext) -> Option(AwaitAnalysisResult))(
   match(&context.sm_inline_lowering, .Some(low) => Option(AwaitAnalysisResult).Some(low.analysis.clone()), .None => Option(AwaitAnalysisResult).None)
 );
+/// Whether evaluating `e` always leaves the block it stands in: every path
+/// through it returns, breaks or continues, so nothing reads its value. A
+/// `cond` or `match` whose arms all return still has a result temp, typed as
+/// what they return and never written
+/// (issues/fixed/2026-12-24-a-nested-match-whose-arms-all-return-as-an-arms-value-is-invalid-c.md).
+always_leaves_block :: (fn(e : &AstExpr, context : &FunctionGenerationContext, ensures(!r || context.base.get_expr_info(e).is_some())) -> (r : bool))(
+  match(context.base.get_expr_info(e), .Some(ei) => has_any_control_flow(ei.control_flow()), .None => false)
+);
 /// The statements of a block that can run: `stmts` up to and including the
 /// first one that always leaves the block (its ExprInfo carries control
 /// flow: every path through it returns, breaks, continues or unwinds). The
@@ -675,7 +683,7 @@ sm_lowering_analysis :: (fn(context : &FunctionGenerationContext) -> Option(Awai
 live_block_statements :: (fn(stmts : ArrayList(AstExpr), context : &FunctionGenerationContext) -> ArrayList(AstExpr))({
   (i : usize) = usize(0);
   while(i < stmts.len(), i = (i + usize(1)), {
-    exits := match(stmts.get(i).cloned(), .Some(st) => match(context.base.get_expr_info(&st), .Some(ei) => has_any_control_flow(ei.control_flow()), .None => false), .None => false);
+    exits := match(stmts.get(i).cloned(), .Some(st) => always_leaves_block(&st, context), .None => false);
     if(exits && ((i + usize(1)) < stmts.len()), {
       live := ArrayList(AstExpr).new();
       (j : usize) = usize(0);
@@ -688,6 +696,7 @@ live_block_statements :: (fn(stmts : ArrayList(AstExpr), context : &FunctionGene
   stmts
 });
 export(
+  always_leaves_block,
   live_block_statements,
   record_declared_temp_var,
   note_short_circuit_handled,
