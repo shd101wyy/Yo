@@ -154,8 +154,9 @@ exit_drops :: (
   });
   .Ok(())
 });
-/// The end of a statement of the block `block` that is not the block's
-/// last: a temporary the statement lent (a call argument at a reference
+/// The end of the statement `stmt` of the block `block` that is not the
+/// block's last (the statement is the node the drop and the storage end are
+/// reported at, as the emitter has it): a temporary the statement lent (a call argument at a reference
 /// slot, a receiver, a borrowed `match`'s scrutinee: `is_lent_temp_token`)
 /// is dropped and dead here, not at the block's end. `first` is the first
 /// local the statement made (`lx.b.body.locals.len()` before it was
@@ -165,7 +166,7 @@ exit_drops :: (
 /// same: what borrowed it must not outlive the statement. A block's last
 /// statement ends where the block does.
 statement_end :: (
-  fn(lx : &mut Lower, block : &AstExpr, first : LocalId, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, block : &AstExpr, stmt : &AstExpr, first : LocalId, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
 )({
   drops := match(lx.info_opt(block), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
   (mut(i) : usize) = usize(0);
@@ -176,8 +177,8 @@ statement_end :: (
         if(lx.has_local(&v) && is_lent_temp_token(&v.*.token), {
           l := try(lx.local_of(&v));
           if((l >= first) && (lx.b.body.locals(usize(l)).kind == LocalKind.Temp), {
-            _placed := try(place_drop(lx, &drops(i), DropWhy.Statement, Reason.DropStmt, block));
-            at_end := lx.synth_prov(block, Reason.DropStmt);
+            _placed := try(place_drop(lx, &drops(i), DropWhy.Statement, Reason.DropStmt, stmt));
+            at_end := lx.synth_prov(stmt, Reason.DropStmt);
             lx.end_storage(l, at_end);
           });
         });
@@ -191,7 +192,7 @@ statement_end :: (
     l := owned(k);
     made := lx.b.body.locals(usize(l)).clone();
     if((l >= first) && (made.kind == LocalKind.Temp) && is_lent_temp_token(&made.decl) && !(lx.is_init(l) && has_drop_glue(&made.ty)), {
-      at_end := lx.synth_prov(block, Reason.DropStmt);
+      at_end := lx.synth_prov(stmt, Reason.DropStmt);
       lx.end_storage(l, at_end);
     });
   });
@@ -396,7 +397,7 @@ lower_block :: (
       },
       true => {
         try(lower_effect(lx, &stmt));
-        try(statement_end(lx, node, first));
+        try(statement_end(lx, node, &stmt, first));
       }
     );
     stop = exits;
