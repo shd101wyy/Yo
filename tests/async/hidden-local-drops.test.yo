@@ -227,15 +227,22 @@ test("the same values in a function", {
   _expect(i32(221));
 });
 
-/// A hidden local that is an arm by itself, in one arm and in both: the arms
-/// name it differently.
+/// A discard that is an arm by itself, in one arm and in both, and a borrow in
+/// the block of an arm: the arms name their hidden locals differently.
 _in_arms :: (fn(k : bool, o : Option(i32)) -> unit)({
   a := Rc.new(D(n : i32(1000)));
   b := Rc.new(D(n : i32(2000)));
   cond(k => (_ := D(n : i32(1))), true => (_ := D(n : i32(2))));
   if(k, _ := D(n : i32(10)));
   match(o, .Some(n) => (_ := D(n : n)), .None => (_ := D(n : i32(200))));
-  cond(k => (p := &a.*.n), true => (q := &b.*.n));
+  cond(
+    k => {
+      p := &a.*.n;
+    },
+    true => {
+      q := &b.*.n;
+    }
+  );
   got := cond(
     k => {
       _ := D(n : i32(10000));
@@ -258,7 +265,14 @@ _in_arms_of_a_task :: (fn(k : bool, o : Option(i32), io : Io) -> Impl(Future(uni
     cond(k => (_ := D(n : i32(1))), true => (_ := e.await(_make(i32(2), e))));
     if(k, _ := e.await(_make(i32(10), e)));
     match(o, .Some(n) => (_ := e.await(_make(n, e))), .None => (_ := D(n : i32(200))));
-    cond(k => (p := &a.*.n), true => (q := &b.*.n));
+    cond(
+      k => {
+        p := &a.*.n;
+      },
+      true => {
+        q := &b.*.n;
+      }
+    );
     e.await(yield_now(e));
     got := cond(
       k => {
