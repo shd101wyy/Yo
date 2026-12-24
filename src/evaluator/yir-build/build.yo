@@ -505,12 +505,15 @@ lower_node :: (
   )
 });
 /// An atom that is no bare exit: a value the evaluator knows and that names
-/// no local, or an identifier.
+/// no local, or an identifier. An identifier with a known value and no
+/// local (a `::` constant, a function named directly) is the known value,
+/// as any other node is (`_lower_known`: a function is the operand `fn` and
+/// the address of a static object the operand `static`, not a constant).
 _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
   info := try(lx.info(node));
   match(
     info.source_variable(),
-    .Some(_) => lower_identifier(lx, node),
+    .Some(v) => if(!lx.has_local(&v) && node_is_constant(lx, node), _lower_known(lx, node, Reach.Atom, want), lower_identifier(lx, node)),
     .None => cond(
       node_is_constant(lx, node) => _lower_known(lx, node, Reach.Atom, want),
       true => .Err(lx.fault("atom", `the atom \`${head_of(node)}\` names no variable and has no known value`, node))
@@ -681,7 +684,9 @@ _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensur
 /// `comptime(n)` parameter that has no value yet (the prelude's
 /// `from_int_literal`; it is evaluated again at each call), or a generic
 /// body that could not be walked, which is a fault met while a local
-/// declared so far names an open type variable. In a trial the evaluator records no callee for some operators
+/// declared so far names an open type variable, or the read of a
+/// compile-time binding that has no value (the fault `open-constant`:
+/// `type_size :: size_of(T)` while `T` is bound to nothing). In a trial the evaluator records no callee for some operators
 /// (`x == y` with `x : T`) and no run-time arguments for some calls, and
 /// the body is not lowered in any case ("skipped: abstract trial"); an
 /// instance's locals are closed, so its faults stay faults.
@@ -711,7 +716,10 @@ _build :: (
       return(.Ok(.None));
     }),
     .Err(stop) => {
-      if(stop_is_fault(&stop) && !body_is_closed(&lx.b.body), {
+      // A fault met while a local names an open type variable, or the read
+      // of a compile-time binding that has no value (`open-constant`, which
+      // no local's type shows): the trial of a generic body.
+      if((stop_is_fault(&stop) && !body_is_closed(&lx.b.body)) || match(&stop, .Fault(rule, _, _) => (rule.* == "open-constant"), .Unlowered(_) => false), {
         return(.Ok(.None));
       });
       return(.Err(stop));

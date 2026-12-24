@@ -27,6 +27,7 @@
   emitted_block_statements,
   expr_info_early_return_only_deferred_drop_expressions,
   has_any_control_flow,
+  is_fnonce_capture_drop,
   is_lent_temp_token,
   scope_variables
 } :: import("../../expr-info.yo");
@@ -34,10 +35,10 @@
 { Token } :: import("../../token.yo");
 { is_unit_type, is_never_type } :: import("../../types/guards.yo");
 { type_reaches_user_drop } :: import("../../types/utils.yo");
-{ has_drop_glue } :: import("../../yir/place-type.yo");
-{ LocalId, PlaceId, Label, LocalKind, Operand, DropWhy, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
+{ has_drop_glue, place_type, step_base } :: import("../../yir/place-type.yo");
+{ LocalId, PlaceId, Label, LocalKind, Operand, DropWhy, Reason, RegionKind, Step, Stmt } :: import("../../yir/body.yo");
 { Lower, Lowered, Stop, Want, lower, lower_into, lower_effect } :: import("./walk.yo");
-{ holds_capture } :: import("./places.yo");
+{ holds_capture, field_index } :: import("./places.yo");
 /// The variable a scheduled drop `__yo_drop(name)` releases: the innermost
 /// one `name` resolves to in the scope the target atom was recorded in.
 /// `.None` when the node is not a drop of an atom or the atom has no record.
@@ -59,6 +60,31 @@ drop_target :: (fn(lx : &Lower, drop_expr : &AstExpr, ensures(v.is_none() || ast
     .None => .None
   )
 });
+/// Place the scheduled drop of the captured variable `v` in a body that owns
+/// its capture record (an `FnOnce` literal's, decision 37): a
+/// `drop(captures.fK, why, uses-origins)` when the field holds a value on
+/// every path here (`Lower.capture_holds`: the body did not move it out or
+/// drop it on some path) and its type has drop glue. Returns whether a
+/// statement was emitted.
+_place_capture_drop :: (
+  fn(lx : &mut Lower, v : &Variable, why : DropWhy, reason : Reason, at : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(placed) => (!placed.* || (lx.b.body.stmts.len() > old(lx.b.body.stmts.len()))), .Err(_) => true))) -> (r : Result(bool, Stop))
+)({
+  captures := match(lx.b.body.signature.captures, .Some(c) => c, .None => return(.Ok(false)));
+  record_ty := step_base(&lx.b.body.locals(usize(captures)).ty.clone());
+  k := match(field_index(&record_ty, &v.*.*.name), .Some(i) => i, .None => return(.Ok(false)));
+  if(!lx.capture_holds(k) || !lx.reachable, {
+    return(.Ok(false));
+  });
+  whole := lx.b.place_of(captures);
+  field := lx.b.project(whole, Step.Field(i : k));
+  ty := match(place_type(&lx.b.body, field), .Ok(t) => t, .Err(_) => return(.Err(lx.fault("place-type", `a step of the place does not fit the type it is applied to`, at))));
+  if(!has_drop_glue(&ty), {
+    return(.Ok(false));
+  });
+  uses := type_reaches_user_drop(&ty, &lx.spec.std_path);
+  _s := lx.emit(Stmt.Drop(place : field, why : why, uses_origins : uses), lx.synth_prov(at, reason));
+  .Ok(true)
+});
 /// Place one scheduled drop, for the reason `why`, reported at `at`: a
 /// `drop(local, why, uses-origins)` when the drop's variable has a local
 /// that holds a value on every path here and whose type has drop glue.
@@ -69,8 +95,12 @@ drop_target :: (fn(lx : &Lower, drop_expr : &AstExpr, ensures(v.is_none() || ast
 /// Returns whether a statement was emitted. A drop of a variable with no
 /// local is left out and counted
 /// (`left out: a scheduled drop of a variable with no local`): the
-/// temporary was never made; a variable the body's capture record holds is
-/// counted apart (`left out: a scheduled drop of a captured variable`). A
+/// temporary was never made. A variable the body's capture record holds is
+/// dropped as its field where the body owns the record and the evaluator
+/// tagged the drop as the body's own (`is_fnonce_capture_drop`,
+/// `_place_capture_drop`); any other drop of a captured variable is the
+/// closure's owner's, as the emitter has it, and is counted apart
+/// (`left out: a scheduled drop of a captured variable`). A
 /// local whose value an operand list moved into a settling temporary is
 /// dropped there (`Lower.settled`). The `ir-records` lane's record 1 will say so,
 /// and a drop with neither a local nor that record then becomes a fault.
@@ -80,6 +110,9 @@ place_drop :: (
   v := match(drop_target(lx, drop_expr), .Some(found) => found, .None => return(.Err(lx.fault("drop-target", `a scheduled drop names no variable`, drop_expr))));
   if(!lx.has_local(&v), {
     if(holds_capture(lx, &v), {
+      if(lx.b.body.signature.captures_owned && is_fnonce_capture_drop(ast_expr_id(drop_expr)), {
+        return(_place_capture_drop(lx, &v, why, reason, at));
+      });
       lx.note("left out: a scheduled drop of a captured variable");
     }, {
       lx.note("left out: a scheduled drop of a variable with no local");
