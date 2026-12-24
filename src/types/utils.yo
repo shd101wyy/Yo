@@ -220,7 +220,7 @@ IntLayout :: struct(
   /// The C expression of the width in bits.
   c_bits : String
 );
-_fixed_int_layout :: (fn(bits : u32, signed : bool) -> IntLayout)({
+_fixed_int_layout :: (fn(bits : u32, signed : bool, ensures((r.bits == bits) && (r.min_bits == bits))) -> (r : IntLayout))({
   narrow := (bits <= u32(32));
   family := cond(
     (signed && narrow) => IntGuardFamily.Signed,
@@ -245,7 +245,16 @@ _fixed_int_layout :: (fn(bits : u32, signed : bool) -> IntLayout)({
 });
 /// A C interop type: bounds from `<limits.h>`, width from `sizeof`.
 _c_int_layout :: (
-  fn(family : IntGuardFamily, bits : u32, signed : bool, min_bits : u32, c_name : &(str, static), c_min : &(str, static), c_max : &(str, static)) -> IntLayout
+  fn(
+    family : IntGuardFamily,
+    bits : u32,
+    signed : bool,
+    min_bits : u32,
+    c_name : &(str, static),
+    c_min : &(str, static),
+    c_max : &(str, static),
+    ensures((r.bits == bits) && (r.min_bits == min_bits))
+  ) -> (r : IntLayout)
 )(
   IntLayout(
     family : family,
@@ -259,7 +268,7 @@ _c_int_layout :: (
 );
 /// The layout of an integer type, fixed-width or C interop, at the current
 /// target; `.None` for `comptime_int` and every non-integer.
-integer_layout :: (fn(ty : &TypeValue) -> Option(IntLayout))({
+integer_layout :: (fn(ty : &TypeValue, ensures(!is_comptime_int_type(ty) || r.is_none())) -> (r : Option(IntLayout)))({
   target := get_current_target();
   pointer := g_target_pointer_size_bits;
   // `long` is 32 bits on every Windows target, a pointer's width elsewhere.
@@ -286,7 +295,7 @@ integer_layout :: (fn(ty : &TypeValue) -> Option(IntLayout))({
 });
 /// The range a compile-time number converted to `ty` must fit: a fixed-width
 /// integer type's or a C integer type's at the target.
-converted_integer_type_range :: (fn(ty : &TypeValue) -> Option(IntRange))(
+converted_integer_type_range :: (fn(ty : &TypeValue, ensures(!is_comptime_int_type(ty) || r.is_none())) -> (r : Option(IntRange)))(
   match(
     target_integer_type_range(ty),
     .Some(r) => Option(IntRange).Some(r),
