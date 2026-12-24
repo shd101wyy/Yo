@@ -12563,10 +12563,11 @@ _field_own_type :: (
         get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(),
         .Some(rv) => {
           slot := match(param_declared_origin_slot(&rv, env, ctx), .Some(ds) => ds, .None => variable_slot_type(&rv));
-          // `n.*` is written back as the name `n` with its own mark, which
-          // is no step of the path: the walk starts at what `n` refers to.
-          referent := match(&slot, Rc(.Reference(to, _, _)) => Rc.clone(to), Rc(.ValueSlot(Rc(.Reference(to, _, _)))) => Rc.clone(to), _ => Rc.clone(slot));
-          return(place_part_type(&if(is_reference_deref_site(&ast_expr_token(&root)), referent, slot), &steps));
+          // A reference binding whose slot is its referent's type.
+          if(is_reference_deref_site(&ast_expr_token(&root)) && !t_slot_is_borrow(&slot), {
+            _ := steps.remove(usize(0));
+          });
+          return(place_part_type(&slot, &steps));
         },
         .None => return(Option(TypeValue).None)
       );

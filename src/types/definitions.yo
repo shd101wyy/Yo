@@ -1014,7 +1014,8 @@ origin_argument_mark :: (fn(o : &TypeValue, ensures(!is_static_origin(o) || r.is
   match(o, Rc(.OriginSet(oam_places, oam_elided)) => if(oam_elided.*, oam_places.get_cloned(usize(0)), Option(String).None), _ => Option(String).None)
 );
 /// The origins of `t` in pre-order: a reference's before its pointee's, then
-/// those of a struct's or an enum's arguments, a tuple's fields, an element.
+/// those of a struct's or an enum's arguments, a tuple's fields, an element,
+/// what a raw pointer points at (an `ArrayList(T)` holds its elements there).
 origins_in_order :: (fn(t : &TypeValue, out : &mut ArrayList(TypeValue), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
   if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
@@ -1027,6 +1028,7 @@ origins_in_order :: (fn(t : &TypeValue, out : &mut ArrayList(TypeValue), depth :
       recur(&oo_p.*, out, depth + u32(1));
     },
     Rc(.ValueSlot(oo_in)) => recur(&oo_in.*, out, depth + u32(1)),
+    Rc(.Pointer(oo_to)) => recur(&oo_to.*, out, depth + u32(1)),
     Rc(.Array(element : oo_el)) => recur(&oo_el.*, out, depth + u32(1)),
     Rc(.SliceT(oo_el)) => recur(&oo_el.*, out, depth + u32(1)),
     Rc(.Struct({ type_arguments : oo_ts })) => _origins_in_order_list(oo_ts, out, depth),
@@ -1056,6 +1058,7 @@ with_origins_in_order :: (fn(t : &TypeValue, origins : &ArrayList(TypeValue), ne
       t_reference_with_origin(&pointee, wo_m.*, &own)
     },
     Rc(.ValueSlot(wo_in)) => Rc.new(TypeValueNode.ValueSlot(recur(&wo_in.*, origins, next, depth + u32(1)))),
+    Rc(.Pointer(wo_to)) => Rc.new(TypeValueNode.Pointer(recur(&wo_to.*, origins, next, depth + u32(1)))),
     Rc(.Array(wo_el, wo_len, wo_var)) => Rc.new(TypeValueNode.Array(recur(&wo_el.*, origins, next, depth + u32(1)), wo_len.*, wo_var.clone())),
     Rc(.SliceT(wo_el)) => Rc.new(TypeValueNode.SliceT(recur(&wo_el.*, origins, next, depth + u32(1)))),
     Rc(.Struct(ws_id, ws_n, ws_fl, ws_ft, ws_rs, ws_ar, ws_nt, ws_ctor, ws_tas, ws_ns)) => Rc.new(TypeValueNode.Struct(ws_id.clone(), ws_n.clone(), Rc.clone(ws_fl), Rc.clone(ws_ft), ws_rs.*, ws_ar.*, ws_nt.*, ws_ctor.clone(), _with_origins_in_order_list(ws_tas, origins, next, depth), ws_ns.*)),

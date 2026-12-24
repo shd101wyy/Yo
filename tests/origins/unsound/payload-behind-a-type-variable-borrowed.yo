@@ -1,0 +1,26 @@
+// expect: E0911
+// `r : &(&W)` of a borrowed `match`: its clone is `&w`, so it holds `w` and not only what `w` holds.
+// issues/fixed/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+W :: struct(s : &String);
+derive(W, Clone);
+_mk :: (fn() -> String)(String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789"));
+_pick :: (fn(generic(A : Type), r : &A, where(A <: Clone)) -> A)(r.clone());
+main :: (fn() -> unit)({
+  x := _mk();
+  mut(q) := Option(&W).None;
+  {
+    w := Box.new(W(s : &x));
+    o := Option(&W).Some(&w.*);
+    match(
+      &o,
+      .Some(r) => {
+        q = Option(&W).Some(_pick(r));
+      },
+      .None => ()
+    );
+  };
+  match(q, .Some(v) => println(v.s.*), .None => ());
+});
+export(main);

@@ -14986,6 +14986,33 @@ _unlabeled_value :: (fn(arg : &AstExpr) -> AstExpr)(
     true => arg.clone()
   )
 );
+/// What the places that the reference payload binding `a` points at hold
+/// (`r` of `.Some(r)`): a result typed by a type variable that `a` is read
+/// through holds that, and nothing at the places themselves. False, with `out`
+/// as it was, for any other name: a payload bound by value has what it holds on
+/// record, not where it points.
+_payload_behind_into :: (
+  fn(
+    a : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    out : &mut ArrayList(OriginRootPlace),
+    ensures(out.len() >= old(out.len()))
+  ) -> bool
+)({
+  points := match(
+    get_variables_from_env(env, ast_expr_token(a).*.value.*.clone()).last().cloned(),
+    .Some(v) => (variable_is_reference_binding(&v) || t_slot_is_borrow(&variable_value_type(&v))),
+    .None => false
+  );
+  if(!points || _ref_payload_held_of(a, env).is_none(), {
+    return(false);
+  });
+  // A loop's back edge is noted at every read of a holder.
+  noted := ArrayList(OriginRootPlace).new();
+  _holder_roots_into(a, env, ctx, &mut noted);
+  _deref_read_held_into(a, env, ctx, out)
+});
 /// The ground places a value of an origin-carrying INLINE COMPOSITE (N2b)
 /// freezes: the places its producing call lent — every argument whose type
 /// is a reference (`&x`, `&mut xs`, a struct constructor's `&` field, a
@@ -15045,7 +15072,9 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
       });
       if(!recv_lends_slot && (recv_mode == u8(2)), {
         if(ast_expr_is_atom(&recv_place), {
-          _holder_roots_into(&recv_place, env, ctx, out);
+          if(!((_binder_mode_at(&oc_binder_modes, usize(0)) == u8(2)) && _payload_behind_into(&recv_place, env, ctx, out)), {
+            _holder_roots_into(&recv_place, env, ctx, out);
+          });
           recv_held := ArrayList(OriginRootPlace).new();
           _param_place_held_into(&recv_place, &ArrayList(String).new(), env, ctx, &mut recv_held);
           _push_reached_by_result(&recv_held, &stripped, &oc_ft, &match(&oc_ft, .Some(oc_t) => _param_label_at(oc_t, usize(0)), .None => String.new()), &recv_place, env, ctx, out);
@@ -15115,7 +15144,7 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
         });
         if(oc_mode == u8(2), {
           oc_place := ast_expr_strip_borrow_marker(&arg);
-          if(ast_expr_is_atom(&oc_place), {
+          if(ast_expr_is_atom(&oc_place) && !((_binder_mode_at(&oc_binder_modes, i + oc_offset) == u8(2)) && _payload_behind_into(&oc_place, env, ctx, &mut out.*)), {
             _holder_roots_into(&oc_place, env, ctx, &mut out.*);
           });
           oc_held := ArrayList(OriginRootPlace).new();
@@ -15181,6 +15210,11 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
                 .Some(lt) => match(&lt, Rc(.Reference(_, _, _)) => Option(TypeValue).Some(Rc.clone(lt)), _ => Option(TypeValue).None),
                 .None => Option(TypeValue).None
               );
+              // `r.*` of a reference payload binding (`.Some(r.*)`): R-DEREF.
+              if(!(v_is_lend_mut || v_is_lend_amp) && v_lend.is_none() && is_reference_deref_site(&ast_expr_token(&value_s)) && _payload_behind_into(&value_s, env, ctx, &mut out.*), {
+                i = (i + usize(1));
+                continue;
+              });
               cond(
                 // A reference VALUE the read rule produced (`.Some(r)` with
                 // `r` a reference binding, decision 43 step 2 N1e-2b) points
