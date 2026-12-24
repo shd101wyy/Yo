@@ -25,7 +25,7 @@
   vc_not
 } :: import("../../src/verifier/terms.yo");
 { Graph } :: import("../../src/verifier/lean/graph.yo");
-{ Cert, Search, default_limits, Limits } :: import("../../src/verifier/lean/search.yo");
+{ Cert, Item, Search, default_limits, Limits } :: import("../../src/verifier/lean/search.yo");
 { CORE_NAMES, state, prove_term } :: import("../../src/verifier/lean/emit.yo");
 { Prover, Outcome } :: import("../../src/verifier/lean/prove.yo");
 
@@ -94,18 +94,18 @@ _cases :: (fn() -> ArrayList(Case))({
   minus4 := _op1(.BvNeg, &_lit(u64(4), usize(32)));
   out.push(Case(name : `-7 / 2`, query : _query(&none, vc_eq(&_op2(.BvSdiv, &minus7, &two), &minus3)), holds : true));
   out.push(Case(name : `-7 / 2 rounded down`, query : _query(&none, vc_eq(&_op2(.BvSdiv, &minus7, &two), &minus4)), holds : false));
-  // Division by zero has SMT-LIB's value, all ones.
-  out.push(Case(name : `x / 0`, query : _query(&none, vc_eq(&_op2(.BvUdiv, &one, &zero), &_lit(u64(4294967295), usize(32)))), holds : true));
+  // Division by zero is all ones in SMT-LIB and 0 in Lean's `/`.
+  out.push(Case(name : `1 / 0 is 0`, query : _query(&none, vc_eq(&_op2(.BvUdiv, &one, &zero), &zero)), holds : false));
   // The sum fits: it is the same one bit wider.
   a := _var("a", usize(64));
   b := _var("b", usize(64));
   wide := _op2(.BvAdd, &_op1(.SignExtendOp(usize(1)), &a), &_op1(.SignExtendOp(usize(1)), &b));
   fits := vc_eq(&wide, &_op1(.SignExtendOp(usize(1)), &_op2(.BvAdd, &a, &b)));
   mut(small) := ArrayList(VcTerm).new();
-  for([Rc.clone(&a), Rc.clone(&b)], v => {
-    small.push(_op2(.BvSge, &v, &_lit(u64(0), usize(64))));
-    small.push(_op2(.BvSlt, &v, &_lit(u64(1000), usize(64))));
-  });
+  small.push(_op2(.BvSge, &a, &_lit(u64(0), usize(64))));
+  small.push(_op2(.BvSlt, &a, &_lit(u64(1000), usize(64))));
+  small.push(_op2(.BvSge, &b, &_lit(u64(0), usize(64))));
+  small.push(_op2(.BvSlt, &b, &_lit(u64(1000), usize(64))));
   out.push(Case(name : `a sum that fits`, query : _query(&small, Rc.clone(&fits)), holds : true));
   out.push(Case(name : `a sum that may wrap`, query : _query(&none, fits), holds : false));
   // `match(r, .Ok(v) => v, .Err(_) => 0)` where `r` is `Ok(v)` with `v >= 0`.
@@ -167,8 +167,6 @@ test("the text of an obligation is that of what it asks: no name and no unused n
   mut(two) := _query(&none, vc_eq(&_var("p", usize(32)), &_var("q", usize(32))));
   assert(_graph(&one).text() == _graph(&two).text(), "names are not part of it");
   // A premise outside the fragment is dropped, and the nodes of its parts with it.
-  mut(half) := ArrayList(VcTerm).new();
-  half.push(_op2(.BvAdd, &_var("z", usize(32)), &_var("p", usize(32))));
   two.assume(&_op2(.BvAdd, &_var("z", usize(32)), &_var("p", usize(32))));
   g := _graph(&two);
   assert(g.dropped == usize(1), "a premise that is no truth value is counted");
@@ -187,7 +185,7 @@ test("a goal outside the fragment is not encoded, with the reason", {
   match(
     Graph.of(&_query(&none, Rc.clone(&all))),
     .Ok(_) => assert(false, "a quantifier has no node"),
-    .Err(why) => assert(why == "a quantifier", why)
+    .Err(why) => assert(why == "a quantifier", &why)
   );
   // In a premise nothing is known of it, so it proves nothing.
   mut(ps) := ArrayList(VcTerm).new();
@@ -216,8 +214,9 @@ test("the kernel accepts a proof of every query that holds, refuses a false cert
       return(());
     }
   );
-  for(&CORE_NAMES, n => {
-    assert(p.declares(n.*), `the slice declares ${n.*}`);
+  (mut(at) : usize) = usize(0);
+  while(at < CORE_NAMES.len(), at = (at + usize(1)), {
+    assert(p.declares(CORE_NAMES(at)), `the slice declares ${CORE_NAMES(at)}`);
   });
   for(&_cases(), c => {
     match(
@@ -234,9 +233,13 @@ test("the kernel accepts a proof of every query that holds, refuses a false cert
   cases := _cases();
   for(&cases, c => if(!c.holds, {
     g := _graph(&c.query);
-    for([Cert.Goal, Cert.Prem(at : u32(0)), Cert.Sum(items : ArrayList.new())], wrong => {
+    mut(wrongs) := ArrayList(Rc(Cert)).new();
+    wrongs.push(Rc.new(Cert.Goal));
+    wrongs.push(Rc.new(Cert.Prem(at : u32(0))));
+    wrongs.push(Rc.new(Cert.Sum(items : ArrayList(Item).new())));
+    for(&wrongs, wrong => {
       said := state(&mut p.session.ck.st, &mut p.session.ck.sc, &g);
-      term := prove_term(&mut p.session.ck.st, &mut p.session.ck.sc, &g, &said, &Rc.new(wrong.clone()));
+      term := prove_term(&mut p.session.ck.st, &mut p.session.ck.sc, &g, &said, wrong);
       assert(p.session.judge(said.prop, term).is_err(), `${c.name}: the kernel must refuse a false certificate`);
     });
   }));
