@@ -64,6 +64,9 @@
   BF_YO_AS,
   BK_BEGIN,
   BK_BORROW_MUT,
+  BK_COND,
+  BK_IF,
+  BK_MATCH,
   BF_ADDRESS_OF,
   BK_COLON,
   BK_YO_ATOMIC_CELL
@@ -109,7 +112,7 @@
 { apply_builtin, check_bounds } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
 { yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, head_of, lower_effect, lower_operand_before, lower_place, var_key } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, head_of, lower_effect, lower_into, lower_operand_before, lower_place, var_key } :: import("./walk.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -348,6 +351,16 @@ _lower_ref_arg :: (
     p := lx.node_prov(&arg);
     _s := lx.assign(at, Rvalue.Use(operand : number), p);
     return(_lend(lx, at, is_mut, &arg, lends));
+  });
+  // A branch or a block typed as an unsized place (`if(b, "+", "")` at a
+  // `&str` slot is a `str`): no temporary holds one, so what the arms leave
+  // is the reference itself, which is handed over.
+  branches := (ast_expr_is_fn_call_of(&arg, BK_COND, .None) || ast_expr_is_fn_call_of(&arg, BK_MATCH, .None) || ast_expr_is_fn_call_of(&arg, BK_IF, .None) || ast_expr_is_fn_call_of(&arg, BK_BEGIN, .None));
+  if(branches && !type_is_sized(&arg_ty), {
+    t := lx.temp(slot, &ast_expr_token(&arg));
+    at := lx.b.place_of(t);
+    try(lower_into(lx, at, &arg));
+    return(.Ok(cond(!lx.reachable => lx.unit_const(&arg), is_mut => Operand.Move(place : at), true => Operand.Copy(place : at))));
   });
   place := try(lower_place(lx, &arg));
   _lend(lx, place, is_mut, &arg, lends)
@@ -643,8 +656,8 @@ _is_associated :: (fn(sig : &TypeValue, name : &String, ensures(!found || (get_a
     bounds := match(&somes(i), Rc(.SomeT({ bounds : b })) => b.required(), _ => ArrayList(TypeValue).new());
     (mut(k) : usize) = usize(0);
     while(k < bounds.len(), k = (k + usize(1)), {
-      labels := match(&bounds(k), Rc(.TraitT({ body : body })) => body.field_labels(), _ => no_labels());
-      if(_has_label(&labels, name), {
+      labels := match(&bounds(k), Rc(.TraitT({ body : body })) => body.field_labels(), _ => ArrayList(String).new());
+      if(labels.contains(name), {
         return(true);
       });
     });
