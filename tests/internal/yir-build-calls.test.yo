@@ -109,8 +109,8 @@ _HIDDEN :: "hidden :: (fn(comptime(U) : Type) -> Impl(Fn() -> usize))(() => size
 _DYNS :: "Shape :: trait(\n  area : (fn(self : &Self, scale : i32) -> i32),\n  grow : (fn(self : &mut Self, by : i32) -> i32)\n);\narea_of :: (fn(s : &Dyn(Shape), k : i32) -> i32)({\n  s.area(k)\n});\ngrow_it :: (fn(s : &mut Dyn(Shape), k : i32) -> i32)({\n  s.grow(k)\n});\nboxed :: (fn(f : &Box(Dyn(Fn(x : i32) -> i32)), n : i32) -> i32)({\n  f(n)\n});\n";
 /// A read and the two borrows through `Index` and `IndexMut`, on a list.
 _INDEX :: "{ ArrayList } :: import(\"std/collections/array-list\");\nread_at :: (fn(xs : &ArrayList(i32), i : usize) -> i32)({\n  xs(i)\n});\nlend_at :: (fn(xs : &ArrayList(i32), i : usize) -> &i32)({\n  &xs(i)\n});\nlend_mut_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> &mut i32)({\n  &mut xs(i)\n});\n";
-/// A wrapper of a builtin operator, an array's element, a cast by another name.
-_WRAPPERS :: "pragma(Pragma.AllowUnsafe);\nplus :: (fn(a : i32, b : i32) -> i32)({\n  a + b\n});\nless :: (fn(a : &i32, b : i32) -> bool)({\n  a.* < b\n});\nelement :: (fn(xs : &Array(i32, usize(4)), i : usize) -> i32)({\n  xs(i)\n});\nthrough_cast :: (fn(p : *u8) -> *i32)({\n  unsafe(unsafe.cast(&p, *i32))\n});\n";
+/// A wrapper of a builtin operator, an array's element, a cast by another name, `!`, `~` and `-` on a primitive and `!` on a user type.
+_WRAPPERS :: "pragma(Pragma.AllowUnsafe);\nplus :: (fn(a : i32, b : i32) -> i32)({\n  a + b\n});\nless :: (fn(a : &i32, b : i32) -> bool)({\n  a.* < b\n});\nelement :: (fn(xs : &Array(i32, usize(4)), i : usize) -> i32)({\n  xs(i)\n});\nthrough_cast :: (fn(p : *u8) -> *i32)({\n  unsafe(unsafe.cast(&p, *i32))\n});\nnegate :: (fn(b : bool) -> bool)({\n  !b\n});\ndiffers :: (fn(a : i32, b : i32) -> bool)({\n  !(a == b)\n});\nFlip :: struct(b : bool);\nimpl(Flip, LogicalNot((!) : (self -> self.b)));\nflipped :: (fn(f : Flip) -> bool)({\n  !f\n});\ninverse :: (fn(n : u32) -> u32)({\n  ~n\n});\nminus :: (fn(n : i32) -> i32)({\n  -n\n});\n";
 /// A compile-time string, a `::` constant and a number at `&T` slots.
 _CONSTANTS :: "LIMIT :: i32(7);\npeek :: (fn(n : &i32) -> i32)({\n  n.*\n});\nsize :: (fn(s : &str) -> usize)({\n  usize(1)\n});\ntext :: (fn() -> usize)({\n  size(\"abc\")\n});\nnamed :: (fn() -> i32)({\n  peek(LIMIT)\n});\nborrowed :: (fn() -> i32)({\n  peek(&LIMIT)\n});\nliteral :: (fn() -> i32)({\n  peek(3)\n});\nmeasured :: (fn(generic(T : ?Sized), v : &T) -> usize)({\n  usize(1)\n});\nliteral_at_binder :: (fn() -> usize)({\n  measured(\"abc\")\n});\nreference_at_binder :: (fn(s : &str) -> usize)({\n  measured(s)\n});\n";
 /// A generic callee names its type arguments, a static method, a method of a std generic with a default.
@@ -177,13 +177,13 @@ test("yir build, calls: a read and the two borrows through `Index` and `IndexMut
   assert(run.bodies == usize(3), "a body of the program was not lowered");
   assert(same, "the dumps differ from tests/yir/dump/calls/index.yir");
 });
-test("yir build, calls: a wrapper of a builtin operator, an array's element, a cast by another name", {
+test("yir build, calls: a wrapper of a builtin operator, an array's element, a cast by another name, `!`, `~` and `-` on a primitive and `!` on a user type", {
   run := _lower("wrappers", _WRAPPERS, YirMode.All, io);
   same := _matches_golden("wrappers", &run, io);
   clean := _no_fault(&run);
   assert(run.ok, "the program has a diagnostic");
   assert(clean, "a body was refused");
-  assert(run.bodies == usize(4), "a body of the program was not lowered");
+  assert(run.bodies == usize(10), "a body of the program was not lowered");
   assert(same, "the dumps differ from tests/yir/dump/calls/wrappers.yir");
 });
 test("yir build, calls: a compile-time string, a `::` constant and a number at `&T` slots", {
