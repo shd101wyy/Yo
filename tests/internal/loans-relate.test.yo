@@ -304,6 +304,31 @@ test("§3 variance: a constructor's origin is as its fields place it", {
   s := _struct("slot", "Slot", "ctor_slot", "dst src", _two(&_mut_ref(&_opt(&_ref(&t_i32(), "p")), "q"), &_ref(&t_i32(), "q")), _two(&_origin("x"), &_origin("y")), false);
   _same(match(positions(&mut w, &type_view(&s)), .Ok(ps) => _shown(&ps), .Err(e) => shape_error_text(&e)), "A= A ", "Slot(x, y)");
 });
+test("§3 positions: `Dyn(Tr)` is `Dyn(Tr, static)`, at every place it stands", {
+  // `global = param` of an owned `Box(Dyn(Sink))`: what is erased holds nothing that ends.
+  mut(w) := _new_walk();
+  d := t_dyn_simple(_one(&t_trait_simple(&String.from("Tr"))));
+  match(
+    positions(&mut w, &type_view(&_tuple(&d, &_box(&d)))),
+    .Ok(ps) => {
+      assert(ps.positions.len() == usize(2), "one each");
+      assert(_places_of(&ps.positions(usize(0))) == Option(usize).Some(usize(0)), "itself");
+      assert(_places_of(&ps.positions(usize(1))) == Option(usize).Some(usize(0)), "in a box");
+    },
+    .Err(e) => panic(&shape_error_text(&e))
+  );
+  // A struct that names no argument says the same of its field.
+  match(
+    positions(&mut w, &type_view(&_struct("logger_t", "", "", "sink", _one(&_box(&d)), ArrayList(TypeValue).new(), false))),
+    .Ok(ps) => {
+      (mut(i) : usize) = usize(0);
+      while(i < ps.positions.len(), i = (i + usize(1)), {
+        assert(_places_of(&ps.positions(i)) == Option(usize).Some(usize(0)), "in a struct");
+      });
+    },
+    .Err(e) => panic(&shape_error_text(&e))
+  );
+});
 test("§3 positions: an opaque type has one, what it holds", {
   no := ArrayList(TypeValue).new();
   _same(_positions_of(&_impl_fn()), "O ", "Impl(Fn)");
@@ -740,19 +765,21 @@ test("§3 facts: a loan a `ref`, a flow or an equality a pair, each with its sta
     _with_positions(&body, "x x xx x"),
     .Ok(facts) => {
       mut(f) := facts;
-      l := f.add_loan(Loan(stmt : u32(0), is_mut : true, place : through, activation : .Some(u32(1))));
-      assert(l == u32(0), "the first loan");
       xs := f.position_var(u32(1), u32(0));
       t0 := f.position_var(u32(2), u32(0));
+      l := f.add_loan(Loan(stmt : u32(0), is_mut : true, place : through, into : t0, activation : .Some(u32(1))));
+      assert(l == u32(0), "the first loan");
       t1 := f.position_var(u32(2), u32(1));
       f.add_pair(xs, t0, false, u32(0));
-      call := f.add_call_var(u32(1), u32(0));
+      call := f.add_made_var(u32(1));
       f.add_pair(t0, call, false, u32(1));
       f.add_pair(t1, call, true, u32(1));
       f.add_pair(call, f.position_var(u32(0), u32(0)), false, u32(1));
       // A variable and itself.
       f.add_pair(t0, t0, true, u32(2));
-      _same(facts_text(&body, &f), "L0 s0 &mut _1.*mut until s1\ns0 'xs -> _2.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> 'ret\ns1 _2.1 = s1?0\n_3.0 in _1.*mut\n", "the tables");
+      // `static` is inside every origin.
+      f.add_pair(STATIC_VAR, t0, false, u32(2));
+      _same(facts_text(&body, &f), "L0 s0 &mut _1.*mut -> _2.0 until s1\ns0 'xs -> _2.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> 'ret\ns1 _2.1 = s1?0\n_3.0 in _1.*mut\n", "the tables");
     },
     .Err(_) => panic("the rows fit")
   );
