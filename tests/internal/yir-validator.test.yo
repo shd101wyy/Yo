@@ -42,6 +42,7 @@
   BodyKind,
   BodyBuilder,
   TypeArg,
+  FnRef,
   AggregateKind,
   Phase,
   LocalKind,
@@ -720,6 +721,42 @@ _Case :: struct(name : &(str, static), what : &(str, static), body : Body, phase
 _case :: (fn(cases : &mut ArrayList(_Case), name : &(str, static), what : &(str, static), body : Body) -> unit)({
   cases.push(_Case(name : name, what : what, body : body, phase : Phase.Built));
 });
+/// `walk` with one more function in its table, `f`: its definition takes
+/// `def_slot` and its instance `slot`, at the type arguments `args`.
+_with_instance :: (fn(def_slot : &TypeValue, slot : &TypeValue, args : &ArrayList(TypeArg)) -> Body)({
+  mut(body) := _walk(Break.Nothing);
+  mut(def_labels) := ArrayList(String).new();
+  def_labels.push(String.from("x"));
+  mut(def_slots) := ArrayList(TypeValue).new();
+  def_slots.push(Rc.clone(def_slot));
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("x"));
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(Rc.clone(slot));
+  first := u32(body.type_args.len());
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    body.type_args.push(args(i).clone());
+  });
+  body.fns.push(
+    FnRef(
+      name : String.from("f"),
+      def : String.from("f"),
+      def_sig : _fn_type(def_labels, def_slots, &t_unit()),
+      sig : _fn_type(labels, slots, &t_unit()),
+      first_type_arg : first,
+      type_arg_count : u32(args.len()),
+      instance : .Some(String.from("f"))
+    )
+  );
+  body
+});
+/// `T := str`.
+_t_is_str :: (fn() -> ArrayList(TypeArg))({
+  mut(args) := ArrayList(TypeArg).new();
+  args.push(TypeArg(name : String.from("T"), ty : t_str()));
+  args
+});
 /// Every refused body of this file.
 _cases :: (fn() -> ArrayList(_Case))({
   mut(cases) := ArrayList(_Case).new();
@@ -748,6 +785,10 @@ _cases :: (fn() -> ArrayList(_Case))({
   one_slot.push(t_usize());
   two_arities.fns(usize(0)).def_sig = _fn_type(one_label, one_slot, &t_unit());
   _case(&mut cases, "V4", "a callee whose definition's signature has another number of parameters than the instantiated one", two_arities);
+  t := t_some_t(&String.from("T"), usize(0));
+  one_ref := t_reference(&t_str(), false);
+  _case(&mut cases, "V4", "an instance of `&T` at `T := str` that is one `&` deeper", _with_instance(&t_reference(&t, false), &t_reference(&one_ref, false), &_t_is_str()));
+  _case(&mut cases, "V4", "an instance of `&mut T` that is a `&`", _with_instance(&t_reference(&t, true), &one_ref, &_t_is_str()));
   _case(&mut cases, "V4", "a capture record that fills an empty struct a program wrote", _makes(Wrong.EmptyStructSlot));
   _case(&mut cases, "V4", "a union literal whose operand has another field's type", _makes(Wrong.OtherFieldsType));
   _case(&mut cases, "V4", "a union literal of a field the union does not have", _makes(Wrong.NoSuchField));
@@ -1022,6 +1063,23 @@ test("yir validator: a body that holds the future of an `io.async` instance is c
   mut(stale) := _returns_future(&future, &future);
   stale.future_instances = ArrayList(String).new();
   assert(_only(&validate(&stale, Phase.Built), "V11"), "a body that says closed with its instance's name gone is not refused under V11");
+});
+test("yir validator: V4 takes a signature that is its definition's under the type arguments, and a slot they do not settle", {
+  t := t_some_t(&String.from("T"), usize(0));
+  one_ref := t_reference(&t_str(), false);
+  mut(bodies) := ArrayList(Body).new();
+  bodies.push(_with_instance(&t_reference(&t, false), &one_ref, &_t_is_str()));
+  // `U` has no entry: what it is bound to is not known here.
+  open := t_some_t(&String.from("U"), usize(0));
+  bodies.push(_with_instance(&t_reference(&open, false), &t_reference(&one_ref, false), &_t_is_str()));
+  // A generic body's trial: the instance is open too.
+  bodies.push(_with_instance(&t_reference(&t, false), &t_reference(&open, false), &_t_is_str()));
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    found := validate(bodies.index(i), Phase.Built);
+    _print(&found);
+    assert(found.len() == usize(0), "an instance of its definition's signature is refused");
+  });
 });
 test("yir validator: V4 takes C's long double as a floating-point number", {
   long_double := Rc.new(TypeValueNode.CLongDouble);

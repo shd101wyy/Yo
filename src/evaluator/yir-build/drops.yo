@@ -36,6 +36,7 @@
 { has_drop_glue } :: import("../../yir/place-type.yo");
 { LocalId, PlaceId, Label, LocalKind, Operand, DropWhy, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
 { Lower, Lowered, Stop, Want, lower, lower_into, lower_effect } :: import("./walk.yo");
+{ holds_capture } :: import("./places.yo");
 /// The variable a scheduled drop `__yo_drop(name)` releases: the innermost
 /// one `name` resolves to in the scope the target atom was recorded in.
 /// `.None` when the node is not a drop of an atom or the atom has no record.
@@ -67,17 +68,27 @@ drop_target :: (fn(lx : &Lower, drop_expr : &AstExpr, ensures(v.is_none() || ast
 /// Returns whether a statement was emitted. A drop of a variable with no
 /// local is left out and counted
 /// (`left out: a scheduled drop of a variable with no local`): the
-/// temporary was never made. The `ir-records` lane's record 1 will say so,
+/// temporary was never made; a variable the body's capture record holds is
+/// counted apart (`left out: a scheduled drop of a captured variable`). A
+/// local whose value an operand list moved into a settling temporary is
+/// dropped there (`Lower.settled`). The `ir-records` lane's record 1 will say so,
 /// and a drop with neither a local nor that record then becomes a fault.
 place_drop :: (
   fn(lx : &mut Lower, drop_expr : &AstExpr, why : DropWhy, reason : Reason, at : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(placed) => (!placed.* || (lx.b.body.stmts.len() > old(lx.b.body.stmts.len()))), .Err(_) => true))) -> (r : Result(bool, Stop))
 )({
   v := match(drop_target(lx, drop_expr), .Some(found) => found, .None => return(.Err(lx.fault("drop-target", `a scheduled drop names no variable`, drop_expr))));
   if(!lx.has_local(&v), {
-    lx.note("left out: a scheduled drop of a variable with no local");
+    if(holds_capture(lx, &v), {
+      lx.note("left out: a scheduled drop of a captured variable");
+    }, {
+      lx.note("left out: a scheduled drop of a variable with no local");
+    });
     return(.Ok(false));
   });
-  l := try(lx.local_of(&v));
+  named := try(lx.local_of(&v));
+  // The value an operand list moved into a settling temporary is dropped
+  // there, while the statement that takes it has not run.
+  l := if(lx.is_init(named), named, match(lx.settled.get(&named).copied(), .Some(t) => t, .None => named));
   if(!lx.is_init(l) || !lx.reachable, {
     return(.Ok(false));
   });
@@ -265,16 +276,27 @@ branch_bool :: (fn(lx : &mut Lower, node : &AstExpr, tested : Operand, yes : Lab
 /// Where a region's value goes: the destination the caller named, nothing
 /// when the value is not used or is `()`, and otherwise the temporary of
 /// `node`, made here, before the region opens, so that the enclosing region
-/// owns it. A value nothing uses has no home: the form that makes it keeps
-/// its own temporary inside the region, where `drop_own_temporaries` finds
-/// the drop the evaluator scheduled for it.
+/// owns it. A value nothing uses has no home, and the form that makes it
+/// keeps its own temporary inside the region, where `drop_own_temporaries`
+/// finds the drop the evaluator scheduled for it; unless the evaluator
+/// minted a temporary for `node` itself and the value has drop glue: then
+/// that temporary is the home.
 _home_of :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, no_value : bool, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(home) => (home.is_some() || (want == Want.Effect) || no_value), .Err(_) => true))) -> (r : Result(Option(PlaceId), Stop))
 )(
   match(
     want,
     .Into(dest) => .Ok(Option(PlaceId).Some(dest)),
-    .Effect => .Ok(Option(PlaceId).None),
+    // A value nothing uses for which the evaluator minted a temporary of
+    // this node and scheduled its drop (`{ s = b };` with a value that has
+    // drop glue): the value goes to that temporary.
+    .Effect => cond(
+      (!no_value && match(lx.info_opt(node), .Some(i) => (i.variable_name().is_some() && has_drop_glue(&i.ty())), .None => false)) => {
+        t := try(lx.temp_for(node));
+        .Ok(Option(PlaceId).Some(lx.b.place_of(t)))
+      },
+      true => .Ok(Option(PlaceId).None)
+    ),
     _ => cond(
       no_value => .Ok(Option(PlaceId).None),
       true => {

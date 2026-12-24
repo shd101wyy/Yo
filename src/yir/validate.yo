@@ -23,11 +23,12 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, SharedList } :: import("../types/definitions.yo");
 { is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
-{ type_requires_explicit_copy, is_gen_struct_type } :: import("../types/utils.yo");
+{ type_requires_explicit_copy, is_gen_struct_type, type_mentions_some_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 {
   Body,
+  FnRef,
   Phase,
   LocalKind,
   LocalId,
@@ -55,7 +56,7 @@
   body_is_complete
 }
 :: import("./body.yo");
-{ step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
+{ step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
 { Bits, Graph, build_graph } :: import("./graph.yo");
 { LiveMode, liveness, live_across } :: import("./liveness.yo");
 { place_text, prim_op_name, cast_kind_name, check_kind_name } :: import("./dump.yo");
@@ -1267,6 +1268,117 @@ _v4_stmt :: (
     .Diverge => .None
   )
 });
+/// Whether `inst` can be the slot type `def` of a definition's signature
+/// with the binders of `found` bound to its type arguments. The two types
+/// are walked together, so an `&` or a constructor too many is seen
+/// wherever it stands. A part the type arguments do not settle agrees with
+/// anything: a variable with no entry (`Self`'s associated types, an
+/// `Impl(…)`), an array's length bound by name, what a trait object spells,
+/// and a part that is itself open in `inst` (the trial of a generic body).
+_is_instance :: (
+  fn(body : &Body, found : &FnRef, def : &TypeValue, inst : &TypeValue, ensures(ok || !is_bool_type(def) || !is_bool_type(inst))) -> (ok : bool)
+)({
+  d := step_base(def);
+  i := step_base(inst);
+  if(match(&i, Rc(.SomeT({ id : _ })) => true, _ => false), {
+    return(true);
+  });
+  match(
+    &d,
+    Rc(.SomeT({ name : name })) => {
+      // An impl and a function in it may both bind the name: either entry.
+      (mut(bound) : bool) = false;
+      (mut(a) : u32) = u32(0);
+      while(a < found.type_arg_count, a = (a + u32(1)), {
+        arg := body.type_args.index(usize(found.first_type_arg + a));
+        if(arg.name == name.*, {
+          bound = true;
+          if(_same_type(&arg.ty, &i) || type_mentions_some_type(&arg.ty), {
+            return(true);
+          });
+        });
+      });
+      !bound
+    },
+    Rc(.Reference(dp, d_mut, _)) => match(&i, Rc(.Reference(ip, i_mut, _)) => ((d_mut.* == i_mut.*) && recur(body, found, dp, ip)), _ => false),
+    Rc(.Pointer(dp)) => match(&i, Rc(.Pointer(ip)) => recur(body, found, dp, ip), _ => false),
+    Rc(.SliceT(de)) => match(&i, Rc(.SliceT(ie)) => recur(body, found, de, ie), _ => false),
+    Rc(.Array(de, d_len, d_var)) => match(&i, Rc(.Array(ie, i_len, _)) => (((d_len.* == i_len.*) || !d_var.is_empty()) && recur(body, found, de, ie)), _ => false),
+    Rc(.Tuple(_, dts)) => match(&i, Rc(.Tuple(_, its)) => _are_instances(body, found, dts, its), _ => false),
+    Rc(.Struct({ constructor_func_id : d_ctor, type_arguments : dts })) => match(
+      &i,
+      Rc(.Struct({ constructor_func_id : i_ctor, type_arguments : its })) => cond(type_mentions_some_type(&d) => ((d_ctor.* == i_ctor.*) && _are_instances(body, found, dts, its)), true => (_same_type(&d, &i) || type_mentions_some_type(&i))),
+      _ => false
+    ),
+    Rc(.EnumT({ type_arguments : dts })) => match(
+      &i,
+      Rc(.EnumT({ type_arguments : its })) => cond(type_mentions_some_type(&d) => _are_instances(body, found, dts, its), true => (_same_type(&d, &i) || type_mentions_some_type(&i))),
+      _ => false
+    ),
+    // A type constructor applied to a variable, a function type and a trait
+    // object name their variables where the walk does not read them.
+    Rc(.TypeAppT(_, _)) => true,
+    Rc(.Func({ result : _ })) => true,
+    Rc(.FnTraitT({ call_result : _ })) => true,
+    Rc(.TraitT({ name : _ })) => true,
+    Rc(.FutureTraitT({ output : _ })) => true,
+    Rc(.DynT({ required_trait_types : _ })) => true,
+    _ => _same_type(&d, &i)
+  )
+});
+/// `_is_instance` over two lists. Lists of two lengths are not compared: a
+/// constructor's shell records no type arguments.
+_are_instances :: (
+  fn(body : &Body, found : &FnRef, defs : &SharedList(TypeValue), insts : &SharedList(TypeValue), ensures(ok || (defs.len() == insts.len()))) -> (ok : bool)
+)({
+  if(defs.len() != insts.len(), {
+    return(true);
+  });
+  (mut(k) : usize) = usize(0);
+  while(k < defs.len(), k = (k + usize(1)), {
+    match(
+      defs.get(k),
+      .Some(d) => match(
+        insts.get(k),
+        .Some(i) => if(!_is_instance(body, found, &d, &i), {
+          return(false);
+        }),
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  true
+});
+/// What is wrong with the instantiated signature of function `f`: `sig` is
+/// `def_sig` with the type arguments in place of the binders, slot by slot.
+/// The caller has checked that both are function types over one number of
+/// parameters.
+_v4_instance :: (
+  fn(body : &Body, f : usize, requires(f < body.fns.len()), ensures(match(&why, .Some(w) => (w.len() > usize(0)), .None => true))) -> (why : Option(String))
+)({
+  found := body.fns.index(f);
+  defs := sig_params(&found.def_sig);
+  insts := sig_params(&found.sig);
+  (mut(k) : usize) = usize(0);
+  while((k < defs.len()) && (k < insts.len()), k = (k + usize(1)), {
+    if(!_is_instance(body, found, defs.index(k), insts.index(k)), {
+      return(.Some(`parameter ${k} of the function ${found.name} has the type ${type_to_string_for_message(insts.index(k))}, which is not its definition's ${type_to_string_for_message(defs.index(k))} under the type arguments`));
+    });
+  });
+  match(
+    sig_result(&found.def_sig),
+    .Some(d) => match(
+      sig_result(&found.sig),
+      .Some(i) => cond(
+        _is_instance(body, found, &d, &i) => .None,
+        true => .Some(`the result of the function ${found.name} has the type ${type_to_string_for_message(&i)}, which is not its definition's ${type_to_string_for_message(&d)} under the type arguments`)
+      ),
+      .None => .None
+    ),
+    .None => .None
+  )
+});
 /// Rule V4. Each statement is typed: an rvalue's type is its destination's
 /// (origins aside, `_same_type`); an rvalue with no destination has type
 /// unit or never; an aggregate has one operand per field, each of the
@@ -1279,7 +1391,8 @@ _v4_stmt :: (
 /// it has one, a value; a `drop` place has drop glue. A capture record may
 /// fill a slot that hides its type. A function the body names has two
 /// signatures over the same run-time parameters (`FnRef`): both are
-/// function types with one number of parameters, and each of its type
+/// function types with one number of parameters, `sig` is `def_sig` with the
+/// type arguments in place of the binders (`_is_instance`), and each of its type
 /// arguments names its binder.
 _v4 :: (fn(body : &Body, cx : &_Cx, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   (mut(f) : usize) = usize(0);
@@ -1294,7 +1407,7 @@ _v4 :: (fn(body : &Body, cx : &_Cx, out : &mut ArrayList(Violation), ensures(out
         .None,
         `the function ${found.name} has ${sig_params(&found.def_sig).len()} parameter(s) in its definition's signature and ${sig_params(&found.sig).len()} in the instantiated one: both are over the run-time parameters alone`
       ),
-      true => ()
+      true => match(_v4_instance(body, f), .Some(why) => _report(out, Rule.V4, .None, .None, why), .None => ())
     );
     (mut(a) : u32) = u32(0);
     while(a < found.type_arg_count, a = (a + u32(1)), {

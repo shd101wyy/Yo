@@ -84,7 +84,6 @@
 } :: import("../../expr-info.yo");
 { closure_param_slot_trait, fv_capture_source, fv_source_count, fv_source_name, fv_source_val } :: import("../../env.yo");
 { EvalValue, is_func_val, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
-{ type_to_string } :: import("../../types/string.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, no_labels, no_types, shared_list, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, unique_box_payload_type } :: import("../../types/guards.yo");
@@ -109,10 +108,10 @@
 { get_func_param_comptime } :: import("../types/function.yo");
 { Callee, ClosureTrait, DropWhy, FnRefId, Label, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg } :: import("../../yir/body.yo");
 { place_type, sig_is_variadic, sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
-{ apply_builtin, check_bounds } :: import("./builtins.yo");
+{ apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
-{ yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, head_of, lower_effect, lower_into, lower_operand_before, lower_place, var_key } :: import("./walk.yo");
+{ YirKind, yir_kind_of_head } :: import("./kinds.yo");
+{ Lower, Lowered, Reach, Stop, Want, head_of, lower_effect, lower_into, lower_operand_before, lower_place, lower_value, var_key } :: import("./walk.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -341,11 +340,11 @@ _lower_ref_arg :: (
   // `"text"` at a `&str` slot is the reference itself.
   is_text := is_comptime_string_type(&arg_ty);
   if(is_text && !is_mut && !t_slot_is_borrow(&pointee), {
-    return(_untyped_at(lx, &arg, slot));
+    return(_text_at(lx, &arg, slot));
   });
   // Any other untyped constant is one of the slot's type, in a temporary.
   if(is_text || is_comptime_int_type(&arg_ty) || is_comptime_float_type(&arg_ty), {
-    number := try(_untyped_at(lx, &arg, &pointee));
+    number := if(is_text, try(_text_at(lx, &arg, &pointee)), try(_untyped_at(lx, &arg, &pointee)));
     t := lx.temp(&pointee, &ast_expr_token(&arg));
     at := lx.b.place_of(t);
     p := lx.node_prov(&arg);
@@ -365,7 +364,21 @@ _lower_ref_arg :: (
   place := try(lower_place(lx, &arg));
   _lend(lx, place, is_mut, &arg, lends)
 });
-/// The compile-time number or string `node` as a constant of type `ty`.
+/// The compile-time string `node` at a slot of the reference type `ty`: the
+/// object a literal's text is (`lower_value` names it), and otherwise a
+/// constant of that type.
+_text_at :: (fn(lx : &mut Lower, node : &AstExpr, ty : &TypeValue, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Operand, Stop))({
+  operand := try(lower_value(lx, node));
+  match(
+    operand,
+    .Const(id) => {
+      lx.b.body.consts(usize(id)).ty = Rc.clone(ty.*);
+    },
+    _ => ()
+  );
+  .Ok(operand)
+});
+/// The compile-time number `node` as a constant of type `ty`.
 _untyped_at :: (fn(lx : &mut Lower, node : &AstExpr, ty : &TypeValue, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(Operand, Stop))({
   info := try(lx.info(node));
   text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `an untyped constant has no known value`, node))));
@@ -950,6 +963,37 @@ function_ref :: (
   name := match(_member_of(node), .Some(member) => member.label.clone(), .None => head_of(node));
   _enter_function(lx, node, value, &declared, &sig, name)
 });
+/// The run-time signature `sig` of the instance `value`, with each slot the
+/// definition writes `&T` for a binder `T` bound to an unsized type over that
+/// type. An instance made for a string literal or a `&str` at such a slot has
+/// `T := str` and is called with the `&str` itself, while the type registered
+/// for it is over the argument's own type and one `&` deeper.
+_over_unsized_binders :: (fn(value : &EvalValue, sig : &TypeValue, ensures(is_function_type(&fixed) || !is_function_type(sig))) -> (fixed : TypeValue))({
+  base := match(specialized_base_of(&_func_id_of(value)), .Some(b) => b, .None => return(Rc.clone(sig.*)));
+  written := sig_params(&_runtime_sig(&get_func_type(&base), &get_func_param_comptime(&base)));
+  mut(slots) := sig_params(sig);
+  if(written.len() != slots.len(), {
+    return(Rc.clone(sig.*));
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    name := match(&t_slot_pointee(&written(i)), Rc(.SomeT({ name : n })) => n.clone(), _ => String.new());
+    if(t_slot_is_borrow(&written(i)) && (name.len() > usize(0)), {
+      match(
+        _captured(value, &name),
+        .Some(Rc(.TypeVal(bound))) => if(!type_is_sized(&bound), {
+          slots(i) = t_slot_with_pointee(&slots(i), &bound);
+        }),
+        _ => ()
+      );
+    });
+  });
+  match(
+    sig,
+    Rc(.Func(foralls, _, implicits, wheres, result, meta, variadic)) => Rc.new(TypeValueNode.Func(Rc.clone(foralls), shared_list(slots), Rc.clone(implicits), Rc.clone(wheres), Rc.clone(result), Rc.clone(meta), Rc.clone(variadic))),
+    _ => Rc.clone(sig.*)
+  )
+});
 /// The call `node` of the function `value` with the run-time arguments
 /// `args`. `recorded` is the callee's type where the evaluator recorded one
 /// for the node; the function's own registered type is preferred. `name` is
@@ -973,7 +1017,8 @@ _call_function :: (
     is_function_type(&registered) => registered,
     true => match(recorded, .Some(t) => t, .None => return(.Err(lx.fault("call-sig", `the callee has no recorded function type`, node))))
   );
-  sig := try(_sig_at(lx, node, &_runtime_sig(&declared, &get_func_param_comptime(&fid)), args));
+  run_time := _over_unsized_binders(value, &_runtime_sig(&declared, &get_func_param_comptime(&fid)));
+  sig := try(_sig_at(lx, node, &run_time, args));
   match(
     _alias_of(value),
     .Some(call) => {
@@ -992,17 +1037,6 @@ _call_function :: (
   f := try(_enter_function(lx, node, value, &declared, &sig.ty, name));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
 });
-/// The instance whose body is lowered, as its callers name it. In the body
-/// of a specialization `BodySpec.func_value` is the generic function itself
-/// (`own`, its id), and the specialization's id is what `BodySpec.instance`
-/// starts with, before a space and the type.
-_own_instance :: (fn(lx : &Lower, own : &String, ensures((id == own.*) || (lx.spec.instance.len() > usize(0)))) -> (id : String))(
-  match(
-    lx.spec.instance.strip_suffix(&` ${type_to_string(&lx.spec.fn_ty)}`),
-    .Some(id) => String.from(id),
-    .None => own.clone()
-  )
-);
 /// The call `node`, `recur(...)`, of the function whose body is lowered.
 /// `recorded` is the type the evaluator recorded for the call. A closure's
 /// own call needs its captures, which no `FnRef` carries: not lowered yet.
@@ -1022,7 +1056,7 @@ _call_self :: (
     return(.Err(Stop.Unlowered(head : String.from("recur of a literal"))));
   });
   def := match(specialized_base_of(&own), .Some(base) => base, .None => own.clone());
-  instance := _own_instance(lx, &own);
+  instance := match(lx.spec.instance_fn.clone(), .Some(id) => id, .None => own.clone());
   registered := get_func_type(&def);
   def_ty := cond(
     is_function_type(&registered) => registered,
@@ -1421,7 +1455,16 @@ lower_call :: (
     match(written.get(usize(0)).cloned(), .Some(at) => nodes.push(at), .None => return(.Err(lx.fault("shape", `an index has no argument`, node))));
     return(_lower_array_index(lx, node, &nodes, &t_reference(&step_base(&info.ty()), false), want));
   });
-  args := match(info.runtime_arg_exprs_in_order(), .Some(list) => list, .None => return(.Err(lx.fault("call-args", `the evaluator recorded no run-time arguments for the call`, node))));
+  // An operator in a specialized body may have no recorded arguments: they
+  // are the written ones, as codegen takes them (`_generate_inline_call`).
+  args := match(
+    info.runtime_arg_exprs_in_order(),
+    .Some(list) => list,
+    .None => cond(
+      ast_expr_is_atom(&callee) => written.clone(),
+      true => return(.Err(lx.fault("call-args", `the evaluator recorded no run-time arguments for the call`, node)))
+    )
+  );
   if(reach == Reach.TypeCallee, {
     return(_call_cell(lx, node, &args, want));
   });
@@ -1493,6 +1536,9 @@ lower_call :: (
   match(
     symbol,
     .Some(name) => cond(
+      // `unsafe.cast` is `__yo_as` by another name, and a cast is read off
+      // its own node.
+      (name == BF_YO_AS) => lower_builtin(lx, node, Reach.Head(kind : YirKind.As), want),
       // An `extern` name that is a builtin codegen emits inline.
       is_builtin_yo_inline_function(&name) => {
         sig := try(_sig_at(lx, node, &callee_ty, &args));

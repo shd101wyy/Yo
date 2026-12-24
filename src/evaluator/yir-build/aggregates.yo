@@ -61,7 +61,7 @@
 { Variable } :: import("../../env.yo");
 { EvalValue, is_func_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { get_closure_capture_info, get_func_type } :: import("../../function-value.yo");
-{ TypeValue, TypeValueNode, shared_list, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, shared_list, t_reference, t_refine_inner, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_bool, t_usize, t_with_resolution } :: import("../../types/creators.yo");
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_some_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
@@ -908,14 +908,15 @@ _deliver_record :: (
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({
-  node_ty := step_base(&try(lx.type_of(node)));
+  // Not its `step_base`, which is what the type hides.
+  node_ty := t_refine_inner(&try(lx.type_of(node)));
   stored := match(want, .Into(_) => true, _ => false);
   opened := (borrows && !stored && is_some_type(&node_ty));
   slot := match(want, .Into(dest) => try(_type_of_place(lx, dest, node)), _ => Rc.clone(node_ty));
   if(!opened && (_hides_its_value(&slot) || is_gen_struct_type(&step_base(&slot)) || _same_type(&slot, ty)), {
     return(lx.deliver_rvalue(node, rv, want));
   });
-  if(stored || (!opened && !is_function_type(&node_ty)), {
+  if(stored || (!opened && !is_function_type(&step_base(&node_ty))), {
     return(.Err(lx.unlowered(node)));
   });
   t := lx.temp(&if(opened, t_with_resolution(&node_ty, ty), Rc.clone(ty)), &ast_expr_token(node));
