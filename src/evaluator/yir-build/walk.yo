@@ -64,6 +64,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
 { RefCell } :: import("std/sync/refcell");
 { Token } :: import("../../token.yo");
 { AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_transparent_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
@@ -684,7 +685,9 @@ impl(
   /// are borrowed captures: a field among them that is not a reference in
   /// `ty` is the fault `capture-borrow` (LOAN_FACTS_PASS §4.1: a place
   /// through a raw pointer takes no loan, so every borrow through such a
-  /// capture would go unchecked).
+  /// capture would go unchecked). The body of an `FnOnce` literal with a
+  /// capture list owns the record (`BodyBuilder.own_captures`), and V8 asks
+  /// it to end the record's values before it returns.
   declare_captures : (
     fn(
       self : &mut Self,
@@ -703,6 +706,14 @@ impl(
       });
     });
     l := self._add(LocalKind.Captures, ty, .None, at);
+    // An `FnOnce` literal with a capture list owns its record; every other
+    // literal's body is lent it.
+    owned := (
+      match(&self.spec.instance_fn, .Some(id) => is_fnonce_closure_fn(id), .None => false) || match(ty, Rc(.Struct({ id : id })) => is_fnonce_capture_struct(id), _ => false)
+    );
+    if(owned && self.b.body.signature.captures.is_some(), {
+      self.b.own_captures();
+    });
     try(self.enter_origins(l));
     .Ok(l)
   }),
