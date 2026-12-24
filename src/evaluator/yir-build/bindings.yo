@@ -21,7 +21,8 @@
 //!   `p` is evaluated once, after the right side. The old value is the
 //!   assignment expression's value. It is saved when its type has drop glue
 //!   or its value is used, and it is dropped where the evaluator says: right
-//!   after the store, where its storage ends too, or with its block.
+//!   after the store, where its storage ends too, or with its block. The
+//!   store of `consume(p = v)` has no old value.
 //!   The value of an `io.async` stored in a slot that erases its future is
 //!   started first (`Lower.start_future`).
 //! - `cur = &p`, and `a = m` with `m` a reference: the binding holds another
@@ -501,6 +502,17 @@ _lower_target :: (
   });
   .Ok(place)
 });
+/// Whether something drops the old value `name` of the assignment `node`
+/// when nothing uses it: the assignment itself (the recorded drop), or a
+/// block's list. `consume(p = v)` marks it consumed and nothing drops it,
+/// since `p` held no value: the assignment only stores.
+_drops_old_value :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(bool, Stop)))({
+  if(lookup_immediate_old_value_drop(ast_expr_id(node)).is_some(), {
+    return(.Ok(true));
+  });
+  v := try(_variable_named(lx, node, name));
+  .Ok(v.*.consumed_at_token().is_none())
+});
 // ---------------------------------------------------------------------------
 // Assignment
 // ---------------------------------------------------------------------------
@@ -545,7 +557,7 @@ _lower_assignment :: (
   (mut(saved) : Option(PlaceId)) = Option(PlaceId).None;
   match(
     &old_name,
-    .Some(name) => if(used || has_drop_glue(&ty), {
+    .Some(name) => if(used || (has_drop_glue(&ty) && try(_drops_old_value(lx, node, name))), {
       l := lx.hidden(LocalKind.Old, &ty, &ast_expr_token(node));
       v := try(_variable_named(lx, node, name));
       lx.bind_temp(&v, l);
