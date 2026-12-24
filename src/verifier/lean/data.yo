@@ -76,85 +76,81 @@ _sort :: (fn(x : &_Sx, ensures(match(x, .List(items) => (r.is_none() || (items.l
     }
   )
 );
-/// One constructor: its name and the sorts of its fields.
-Con :: struct(name : String, fields : ArrayList(VcSort));
+/// One constructor: its name, and the accessor and the sort of each field.
+Con :: struct(name : String, accessors : ArrayList(String), fields : ArrayList(VcSort));
 derive(Con, Clone);
-_con :: (fn(x : &_Sx, ensures(r.is_some() || match(x, .Atom(_) => true, .List(_) => true))) -> (r : Option(Con)))(
-  match(
-    x,
-    .Atom(_) => .None,
-    .List(items) => {
-      if(items.is_empty(), {
-        return(.None);
-      });
-      name := match(&items(usize(0)), .Atom(t) => t.clone(), .List(_) => return(.None));
-      mut(fields) := ArrayList(VcSort).new();
-      (mut(i) : usize) = usize(1);
-      while(i < items.len(), i = (i + usize(1)), {
-        match(
-          &items(i),
-          .List(f) => {
-            if(f.len() != usize(2), {
-              return(.None);
-            });
-            fields.push(try(_sort(&f(usize(1)))));
-          },
-          .Atom(_) => return(.None)
-        );
-      });
-      .Some(Con(name : name, fields : fields))
-    }
-  )
-);
+/// Reads the fields `((<accessor> <sort>) ...)` into `c`, and answers whether they
+/// have that form.
+_fields :: (fn(xs : &ArrayList(_Sx), c : &mut Con, ensures(!ok || (c.fields.len() == (old(c.fields.len()) + xs.len())))) -> (ok : bool))({
+  for(xs, x => {
+    match(
+      x,
+      .List(f) => {
+        if(f.len() != usize(2), {
+          return(false);
+        });
+        name := match(&f(usize(0)), .Atom(t) => t.clone(), .List(_) => return(false));
+        sort := match(_sort(&f(usize(1))), .Some(s) => s, .None => return(false));
+        c.accessors.push(name);
+        c.fields.push(sort);
+      },
+      .Atom(_) => return(false)
+    );
+  });
+  true
+});
+/// Field `at` of the constructor `con`.
+Field :: struct(con : String, at : usize);
+derive(Field, Clone);
 /// The datatypes of a query: the constructors of each, in their order.
 Datatypes :: struct(
   _cons : HashMap(String, ArrayList(Con)),
   /// The datatype that a constructor belongs to.
-  _owner : HashMap(String, String)
+  _owner : HashMap(String, String),
+  /// The field that an accessor names.
+  _access : HashMap(String, Field)
 );
 derive(Datatypes, Clone);
 impl(
   Datatypes,
   new : (fn(ensures(r._cons.is_empty())) -> (r : Self))(
-    Self(_cons : HashMap(String, ArrayList(Con)).new(), _owner : HashMap(String, String).new())
+    Self(_cons : HashMap(String, ArrayList(Con)).new(), _owner : HashMap(String, String).new(), _access : HashMap(String, Field).new())
   ),
-  /// Reads the entry `<name>|(<constructor> ...)` of `VcQuery.datatypes`. An entry
-  /// that has another form is left out: a goal that needs it is not encoded.
+  /// Reads an entry of `VcQuery.datatypes`: `<name>|`, then each constructor's name,
+  /// with `((<accessor> <sort>) ...)` after it when it has fields. An entry of
+  /// another form is left out: a goal that needs it is not encoded.
   read : (fn(self : &mut Self, entry : &String, ensures(self._cons.len() >= old(self._cons.len()))) -> unit)({
-    bar := match(
-      entry.find("|"),
-      .Some(b) => b,
-      .None => {
-        return();
-      }
-    );
+    bar := match(entry.find("|"), .Some(b) => b, .None => return());
     name := entry.substring(usize(0), bar);
     (mut(at) : usize) = (bar + usize(1));
     mut(cons) := ArrayList(Con).new();
-    match(
-      _read(entry, &mut at),
-      .Some(.List(items)) => {
-        for(&items, x => {
-          match(
-            _con(x),
-            .Some(c) => cons.push(c),
-            .None => {
-              return();
-            }
-          );
-        });
-      },
-      _ => {
-        return();
-      }
-    );
+    while(entry.substring(at, entry.len()).trim().len() > usize(0), {
+      match(
+        _read(entry, &mut at),
+        .Some(.Atom(t)) => cons.push(Con(name : t, accessors : ArrayList(String).new(), fields : ArrayList(VcSort).new())),
+        .Some(.List(xs)) => {
+          n := cons.len();
+          if((n == usize(0)) || !_fields(&xs, &mut cons(n - usize(1))), {
+            return();
+          });
+        },
+        // A constructor that is not read would make the last one mean more.
+        .None => return()
+      );
+    });
     for(&cons, c => {
       _ := self._owner.insert(c.name.clone(), name.clone());
+      for(c.accessors.indices(), i => {
+        _ := self._access.insert(c.accessors(i).clone(), Field(con : c.name.clone(), at : i));
+      });
     });
     if(!cons.is_empty(), {
       _ := self._cons.insert(name, cons);
     });
   }),
+  field : (fn(self : &Self, accessor : &String, ensures(r.is_some() == self._access.contains_key(accessor))) -> (r : Option(Field)))(
+    self._access.get(accessor).cloned()
+  ),
   of_name : (fn(self : &Self, name : &String, ensures(match(&r, .Some(cs) => !cs.is_empty(), .None => true))) -> (r : Option(ArrayList(Con))))(
     self._cons.get(name).cloned()
   ),
@@ -218,4 +214,4 @@ key_of :: (fn(s : &Rc(Sym), ensures(match(&r, .Ok(k) => (k.len() <= MAX_KEY), .E
   out := _joined(tag.as_str(), &parts);
   if(out.len() > MAX_KEY, .Err(`limit: the size of a value`), .Ok(out))
 });
-export(Con, Datatypes, Sym, key_of);
+export(Con, Field, Datatypes, Sym, key_of);
