@@ -161,7 +161,7 @@ pragma(Pragma.AllowUnsafe);
 { eprintln } :: import("std/fmt");
 { EvalValue, EvalValueNode, is_unknown_val, is_type_value, is_var_ref, is_func_val, lookup_type_ctor_value, lookup_enum_cfid } :: import("../value.yo");
 { struct_final_type_arguments, enum_final_recorded_args } :: import("../types/creators.yo");
-{ is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_result_elides_origin, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain, TYPE_WALK_MAX_DEPTH } :: import("../types/definitions.yo");
+{ is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_result_elides_origin, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain, TYPE_WALK_MAX_DEPTH, origin_parts } :: import("../types/definitions.yo");
 { is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_unique_box_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type, is_unsafe_cell_type, is_f32_type } :: import("../types/guards.yo");
 { specialized_base_of } :: import("./builtins/contracts.yo");
 { get_func_type, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
@@ -12195,17 +12195,14 @@ type_var_ids_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u3
     _ => ()
   );
 });
-/// `type_var_ids_of` over a binder's bound: the arguments of the trait
-/// (`Pull(E)`), its associated types (`Iterator(Item := E)`), and the
-/// parameters and result of a `Fn` trait.
-_bound_type_vars_into :: (
+/// The types a binder's bound writes: the arguments of the trait (`Pull(E)`),
+/// its associated types (`Iterator(Item := E)`), and the parameters and result
+/// of a `Fn` trait.
+_bound_parts :: (
   fn(
     bound : &TypeValue,
-    out : &mut ArrayList(String),
-    depth : u32,
-    // `out` only grows.
-    ensures(out.len() >= old(out.len()))
-  ) -> unit
+    ensures(match(bound, Rc(.FnTraitT(_, _, _, _, _, _)) => (r.len() > usize(0)), Rc(.FutureTraitT(base_name : _)) => (r.len() == usize(1)), _ => true))
+  ) -> (r : ArrayList(TypeValue))
 )({
   parts := ArrayList(TypeValue).new();
   match(
@@ -12227,10 +12224,157 @@ _bound_type_vars_into :: (
     Rc(.FutureTraitT({ output : b_out })) => parts.push(Rc.clone(b_out)),
     _ => ()
   );
+  parts
+});
+/// `type_var_ids_of` over a binder's bound.
+_bound_type_vars_into :: (
+  fn(
+    bound : &TypeValue,
+    out : &mut ArrayList(String),
+    depth : u32,
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)({
+  parts := _bound_parts(bound);
   (i : usize) = usize(0);
   while(i < parts.len(), i = (i + usize(1)), {
     type_var_ids_of(&parts(i), out, depth + u32(1), true);
   });
+});
+/// Push the bounds of the type variables `ty` mentions, those inside a bound
+/// included, and the traits a `Dyn` in it erases to.
+_bounds_written_into :: (
+  fn(ty : &TypeValue, seen : &mut ArrayList(String), out : &mut ArrayList(TypeValue), depth : u32, ensures(out.len() >= old(out.len()))) -> unit
+)({
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(());
+  });
+  written := ArrayList(TypeValue).new();
+  parts := ArrayList(TypeValue).new();
+  match(
+    ty,
+    Rc(.SomeT({ id : bw_id, bounds : bw_bounds })) => if(!seen.contains(&bw_id.*), {
+      seen.push(bw_id.clone());
+      written.extend(bw_bounds.required());
+    }),
+    Rc(.DynT(bw_traits, _, _, _)) => {
+      (di : usize) = usize(0);
+      while(di < bw_traits.len(), di = (di + usize(1)), {
+        match(bw_traits.get(di), .Some(t) => written.push(t), .None => ());
+      });
+    },
+    Rc(.Reference(bw_p, _, _)) => parts.push(Rc.clone(bw_p)),
+    Rc(.ValueSlot(bw_v)) => parts.push(Rc.clone(bw_v)),
+    _ => {
+      below := origin_parts(ty);
+      (bi : usize) = usize(0);
+      while(bi < below.len(), bi = (bi + usize(1)), {
+        match(below.get(bi), .Some(t) => parts.push(t), .None => ());
+      });
+    }
+  );
+  (wi : usize) = usize(0);
+  while(wi < written.len(), wi = (wi + usize(1)), {
+    parts.extend(_bound_parts(&written(wi)));
+    out.push(written(wi).clone());
+  });
+  (i : usize) = usize(0);
+  while(i < parts.len(), i = (i + usize(1)), {
+    _bounds_written_into(&parts(i), seen, out, depth + u32(1));
+  });
+});
+/// The bounds the signature `ft` writes on its parameters.
+_signature_bounds :: (
+  fn(ft : &TypeValue, ensures((r.len() == usize(0)) || (fn_param_slots(ft).len() > usize(0)))) -> (r : ArrayList(TypeValue))
+)({
+  slots := fn_param_slots(ft);
+  seen := ArrayList(String).new();
+  out := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    match(slots.get(i), .Some(sl) => _bounds_written_into(&sl, &mut seen, &mut out, u32(0)), .None => ());
+  });
+  out
+});
+/// The type variables whose values the result of the definition `ft` may hold:
+/// those its type mentions (`type_var_ids_of`), and those one of the
+/// parameters' bounds ties to them, since that member turns the one into the
+/// other: `map(self : Option(T), f : Impl(Fn(v : T) -> U)) -> Option(U)` may
+/// give out what came in as a `T`.
+_result_type_vars :: (
+  fn(ft : &TypeValue, through_refs : bool, ensures((r.len() == usize(0)) || !is_primitive_type(&fn_result_slot(ft)))) -> (r : ArrayList(String))
+)({
+  vars := ArrayList(String).new();
+  type_var_ids_of(&fn_result_slot(ft), &mut vars, u32(0), through_refs);
+  if(vars.len() == usize(0), {
+    return(vars);
+  });
+  bounds := _signature_bounds(ft);
+  (grown : bool) = true;
+  while(grown, {
+    grown = false;
+    (i : usize) = usize(0);
+    while(i < bounds.len(), i = (i + usize(1)), {
+      tied := ArrayList(String).new();
+      _bound_type_vars_into(&bounds(i), &mut tied, u32(0));
+      if(_share_an_entry(&tied, &vars), {
+        (ti : usize) = usize(0);
+        while(ti < tied.len(), ti = (ti + usize(1)), {
+          if(!vars.contains(&tied(ti)), {
+            vars.push(tied(ti).clone());
+            grown = true;
+          });
+        });
+      });
+    });
+  });
+  vars
+});
+_share_an_entry :: (
+  fn(a : &ArrayList(String), b : &ArrayList(String), ensures(!r || ((a.len() > usize(0)) && (b.len() > usize(0))))) -> (r : bool)
+)({
+  (i : usize) = usize(0);
+  while(i < a.len(), i = (i + usize(1)), {
+    if(b.contains(&a(i)), {
+      return(true);
+    });
+  });
+  false
+});
+/// A function value the definition `ft` takes gives out the type variables of
+/// its result, and borrows a parameter: `with(self : &Self, f : Impl(Fn(v : &T)
+/// -> R)) -> R`. A closure's body is not held to `R`, so the result may point
+/// into any place lent to the call, as an elided one may.
+_callable_may_lend_result :: (
+  fn(ft : &TypeValue, ensures(!r || (fn_param_slots(ft).len() > usize(0)))) -> (r : bool)
+)({
+  vars := _result_type_vars(ft, true);
+  if(vars.len() == usize(0), {
+    return(false);
+  });
+  bounds := _signature_bounds(ft);
+  (i : usize) = usize(0);
+  while(i < bounds.len(), i = (i + usize(1)), {
+    lends := match(
+      &bounds(i),
+      Rc(.FnTraitT({ call_param_types : cl_params, call_result : cl_result })) => {
+        given := ArrayList(String).new();
+        type_var_ids_of(&cl_result.*, &mut given, u32(0), true);
+        (borrows : bool) = false;
+        (pi : usize) = usize(0);
+        while(pi < cl_params.len(), pi = (pi + usize(1)), {
+          borrows = (borrows || match(cl_params.get(pi), .Some(p) => t_slot_is_borrow(&p), .None => false));
+        });
+        borrows && _share_an_entry(&given, &vars)
+      },
+      _ => false
+    );
+    if(lends, {
+      return(true);
+    });
+  });
+  false
 });
 /// The type of the callee of `call` as its definition writes it, its binders
 /// and its own origin names intact, given the type `ft` the call resolved to:
@@ -12264,10 +12408,28 @@ _callee_definition_type :: (
     )
   )
 );
-/// The result of `ft` elides an origin, a nominal's hidden one included: it may
-/// point into any reference parameter (O2).
+/// The result of `ft` elides an origin, a nominal's hidden one included, or a
+/// function value `ft` takes may lend it: it may point into any reference
+/// parameter (O2).
 _result_leaves_an_origin_open :: (fn(ft : &TypeValue, ensures(r || (!t_slot_is_borrow(&fn_result_slot(ft)) || fn_result_origin_names(ft).is_some()))) -> (r : bool))(
+  _type_leaves_an_origin_open(ft) || _callable_may_lend_result(ft)
+);
+/// The type of `ft`'s result elides an origin, a nominal's hidden one included.
+_type_leaves_an_origin_open :: (fn(ft : &TypeValue, ensures(r || (!t_slot_is_borrow(&fn_result_slot(ft)) || fn_result_origin_names(ft).is_some()))) -> (r : bool))(
   fn_result_elides_origin(ft) || _type_has_hidden_origin(&t_slot_pointee(&fn_result_slot(ft)), u32(0))
+);
+/// The result of `call`, whose callee's definition has the type `def_ft`, may
+/// point into any reference argument: its type leaves an origin open, or the
+/// callee is a function value, whose body no check held to that type's
+/// variables.
+_call_result_is_open :: (
+  fn(call : &AstExpr, def_ft : &TypeValue, ctx : &EvalContext, ensures(r || (!t_slot_is_borrow(&fn_result_slot(def_ft)) || fn_result_origin_names(def_ft).is_some()))) -> (r : bool)
+)(
+  _result_leaves_an_origin_open(def_ft) || match(
+    callee_definition_id(call, ctx),
+    .Some(id) => is_closure_fn(&id),
+    .None => _method_call_receiver(call, ctx).is_none()
+  )
 );
 /// A nominal with a hidden origin (`nominal_has_hidden_origin`) is `ty` or a
 /// part of it: `Option(H)`, `(H, i32)`, `&H`.
@@ -16105,7 +16267,7 @@ _result_reached_names :: (
 )({
   def_ft := match(callee_written_type(call, ft, ctx), .Some(t) => t, .None => return(Option(_KeptWalk).None));
   result := fn_result_slot(&def_ft);
-  if((label.len() == usize(0)) || _result_leaves_an_origin_open(&def_ft), {
+  if((label.len() == usize(0)) || _call_result_is_open(call, &def_ft, ctx), {
     return(Option(_KeptWalk).None);
   });
   labels := _func_param_labels(&def_ft);
@@ -16125,8 +16287,7 @@ _result_reached_names :: (
   arg_ty := _pos_unslot(&end.ty);
   keep := ArrayList(String).new();
   origin_param_names_of(&result, &mut keep, u32(0));
-  vars := ArrayList(String).new();
-  type_var_ids_of(&result, &mut vars, u32(0), true);
+  vars := _result_type_vars(&def_ft, true);
   // What the result mentions and no parameter writes (an unresolved
   // `Self.Item`) may come from any of them.
   slot_names := ArrayList(String).new();
@@ -16479,14 +16640,13 @@ _call_operand_reach :: (
   all := _OperandReach(named : true, unnamed : true);
   o_ft := Option(TypeValue).Some(Rc.clone(ft));
   def_ft := match(callee_written_type(call, &o_ft, ctx), .Some(t) => t, .None => return(all));
-  if((label.len() == usize(0)) || _result_leaves_an_origin_open(&def_ft), {
+  if((label.len() == usize(0)) || _call_result_is_open(call, &def_ft, ctx), {
     return(all);
   });
   result := fn_result_slot(&def_ft);
   keep := ArrayList(String).new();
   origin_param_names_of(&result, &mut keep, u32(0));
-  vars := ArrayList(String).new();
-  type_var_ids_of(&result, &mut vars, u32(0), true);
+  vars := _result_type_vars(&def_ft, true);
   labels := _func_param_labels(&def_ft);
   slots := fn_param_slots(&def_ft);
   slot_names := ArrayList(String).new();
@@ -21045,6 +21205,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
       // A result type that spells its origins (`-> V(a)`) names only those
       // places: a root at another parameter is outside it (E0923).
       cr_names := match(&rc_ft, .Some(cr_t) => fn_result_composite_origin_names(&cr_t.*), .None => Option(SharedList(String)).None);
+      variable_result := _result_of_type_variables(ctx);
       try(_reject_returned_parameter_slot(&roots, ast_expr_token(e), env, ctx));
       // VERDICTS-74 rule 2 (cr_static, hoisted above): a parameter root the
       // result holds is E0923 as it is for a named origin, unless the
@@ -21076,6 +21237,12 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
                 )
               );
             });
+            // `e : E` holds what the caller passed in as an `E`, and at
+            // `E := &i32` the value is that reference, no place of this body.
+            if(!roots(oi).place.own_storage && _came_in_as_result_variable(&rv, env, ctx), {
+              oi = (oi + usize(1));
+              continue;
+            });
             match(
               &rc_ft,
               .Some(cr_t) => match(
@@ -21106,6 +21273,9 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
               ),
               .None => ()
             );
+            if(!is_closure_param_frame(match(env.frame_at(rv.*.frame_level), .Some(rv_fr) => rv_fr.id(), .None => usize(0))), {
+              match(&variable_result, .Some(vr) => try(_reject_variable_result_place(&vr.*, &roots(oi).place, ast_expr_token(e), ctx)), .None => ());
+            });
             if(rc_static && !_static_slot_param(&rv, env, ctx), {
               try(
                 raise_flow_violation(
@@ -21186,6 +21356,61 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
   );
   try(_return_check_drop_param(e, env, ctx));
   .Ok(())
+});
+/// The result type of the function body being evaluated, as its definition
+/// writes it, when only type variables of it can hold an origin (`-> E`,
+/// `-> Option(E)`): it writes no origin, and elides none.
+_result_of_type_variables :: (
+  fn(ctx : &EvalContext, ensures(match(&r, .Some(t) => !is_primitive_type(t), .None => true))) -> (r : Option(TypeValue))
+)({
+  ft := match(body_definition_type(ctx), .Some(t) => t, .None => return(Option(TypeValue).None));
+  slot := fn_result_slot(&ft);
+  if(!_writes_type_variable(&slot) || (_result_leaves_an_origin_open(&ft) || (fn_result_origin_names(&ft).is_some() || fn_result_composite_origin_names(&ft).is_some())), {
+    return(Option(TypeValue).None);
+  });
+  Option(TypeValue).Some(slot)
+});
+/// The parameter `rv` of the function body being evaluated is declared by value
+/// at a type variable whose values the result may hold (`_result_type_vars`):
+/// `e : E` of a function `-> Option(E)`.
+_came_in_as_result_variable :: (
+  fn(rv : &Variable, env : &Environment, ctx : &EvalContext, ensures(!r || is_body_parameter(rv, env))) -> (r : bool)
+)({
+  if(!is_body_parameter(rv, env), {
+    return(false);
+  });
+  ft := match(body_definition_type(ctx), .Some(t) => t, .None => return(false));
+  slots := fn_param_slots(&ft);
+  labels := _body_param_labels(&ft, ctx);
+  (i : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    if(match(labels.get(i), .Some(l) => (l == rv.*.*.name), .None => false), {
+      slot := match(slots.get(i), .Some(sl) => sl, .None => return(false));
+      vars := ArrayList(String).new();
+      type_var_ids_of(&slot, &mut vars, u32(0), false);
+      return(!t_slot_is_borrow(&slot) && _share_an_entry(&vars, &_result_type_vars(&ft, false)));
+    });
+  });
+  false
+});
+/// E0923: a result typed only by type variables (`result`) holds `p`, a
+/// parameter's own place. Every caller reads such a result as holding what
+/// the variables stand for, so a place of the call has no loan there.
+_reject_variable_result_place :: (
+  fn(result : &TypeValue, p : &LocalBorrowPlace, at : &Token, ctx : &EvalContext, ensures(r.is_err())) -> (r : Result(unit, AnyError))
+)({
+  spelled := _spell_shared_origin(result, &ArrayList(String).new(), u32(0));
+  raise_flow_violation(
+    with_code(
+      format_error_message_with_help(
+        at,
+        `Cannot return a value holding \`${_lb_place_text(p)}\`: the result is declared \`${spelled}\`, and a type parameter holds only what the caller passed in as one, never a reference into the parameter \`${p.root_name}\`.`,
+        Option(String).Some(`return an owned value or one read out of a parameter typed by the same type parameter, or write the reference in the result type, \`&(…, ${p.root_name})\``)
+      ),
+      E_ORIGIN_MISMATCH
+    ),
+    ctx
+  )
 });
 /// `return_check` for a held-origin entry `p`: a result whose type spells its
 /// origins must list it, one over `static` holds none, and one that writes no
