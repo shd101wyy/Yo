@@ -1,6 +1,6 @@
 //! The aborts of the checked operators on the C interop types, and of the
 //! narrow fixed-width operations that were not checked. Each case re-runs this
-//! test binary with `YO_C_INT_PROBE` set (the runner's `YO_TEST_INDEX` is
+//! test binary with `YO_C_INT_PROBE` and `YO_C_INT_OP` set (the runner's `YO_TEST_INDEX` is
 //! inherited, so the child runs the same test), and the child does the one
 //! operation that must not return
 //! (issues/fixed/2026-12-24-arithmetic-on-the-c-integer-types-is-not-checked.md).
@@ -9,9 +9,11 @@ pragma(Pragma.AllowUnsafe);
 pragma(Pragma.SkipWasm);
 { assert } :: import("std/assert");
 { println } :: import("std/fmt");
+{ String } :: import("std/string");
 { env, current_exe } :: import("std/env");
 { ArrayList } :: import("std/collections/array-list");
 { Command } :: import("std/process/command");
+{ exit } :: import("std/libc/stdlib");
 {
   CHAR_BIT,
   CHAR_MIN,
@@ -44,7 +46,7 @@ _signed_probe :: (
     lo : T,
     hi : T,
     one : T,
-    where(T <: (Add(T, Output : T), Sub(T, Output : T), Mul(T, Output : T), Div(T, Output : T), Rem(T, Output : T), Neg(Output : T), Eq(T), Copy))
+    where(T <: (Add(T)(Output := T), Sub(T)(Output := T), Mul(T)(Output := T), Div(T)(Output := T), Rem(T)(Output := T), Neg(Output := T), Eq(T), Copy))
   ) -> unit
 )({
   zero := (one - one);
@@ -72,7 +74,7 @@ _unsigned_probe :: (
     op : String,
     hi : T,
     one : T,
-    where(T <: (Add(T, Output : T), Sub(T, Output : T), Mul(T, Output : T), Div(T, Output : T), Rem(T, Output : T), Eq(T), Copy))
+    where(T <: (Add(T)(Output := T), Sub(T)(Output := T), Mul(T)(Output := T), Div(T)(Output := T), Rem(T)(Output := T), Eq(T), Copy))
   ) -> unit
 )({
   zero := (one - one);
@@ -128,98 +130,98 @@ _probe :: (fn(ty : String, op : String) -> unit)(
     (ty == "usize") => _unsigned_probe(op, usize.MAX, usize(1)),
     (ty == "i8") => _signed_probe(op, i8.MIN, i8.MAX, i8(1)),
     (ty == "i16") => _signed_probe(op, i16.MIN, i16.MAX, i16(1)),
-    (ty == "shift-int") => _shift_probe(int(1), int(sizeof(int)) * CHAR_BIT),
-    (ty == "shift-long") => _shift_probe(long(1), int(sizeof(long)) * CHAR_BIT),
+    (ty == "shift-int") => _shift_probe(int(1), int(size_of(int)) * CHAR_BIT),
+    (ty == "shift-long") => _shift_probe(long(1), int(size_of(long)) * CHAR_BIT),
     (ty == "shift-ushort") => _shift_probe(ushort(1), int(16)),
     true => println("unknown probe")
   )
 );
 // Spawn this binary again as the probe `ty` `op` and require the abort.
-_expect_abort :: (fn(ty : &str, op : &str, message : &str, io : Io) -> Impl(Future(unit)))(
-  io.async((io : Io) => {
-    exe := current_exe().unwrap().to_string();
-    mut(cmd) := Command.new(exe.as_str()).env("YO_C_INT_PROBE", `${ty} ${op}`.as_str());
-    out := io.await(cmd.output(io), io).unwrap();
-    stderr := String.from_bytes(out.stderr);
-    what := `${ty} ${op}: ${stderr}`;
-    assert(!out.status.success(), what.as_str());
-    assert(stderr.contains(String.from(message)), what.as_str());
-    assert(stderr.contains(`c-int-arithmetic-abort.test.yo:`), what.as_str());
+_expect_abort :: (fn(ty : &str, op : &str, message : &str, io : Io) -> Impl(Future(unit)))({
+  exe := current_exe().unwrap().to_string();
+  mut(cmd) := Command.new(exe.as_str()).env("YO_C_INT_PROBE", ty).env("YO_C_INT_OP", op);
+  what := `${ty} ${op}`;
+  expected := String.from(message);
+  io.async({ cmd, what, expected, io }(e : Io) => {
+    out := e.await(cmd.output(io)).unwrap();
+    stderr := String.from_bytes(out.stderr.clone());
+    report := `${what}: ${stderr}`;
+    assert(!out.status.success(), report.as_str());
+    assert(stderr.contains(expected.clone()), report.as_str());
+    assert(stderr.contains(`c-int-arithmetic-abort.test.yo:`), report.as_str());
   })
-);
-/// The child's half: with the variable set, run the probe and exit cleanly if
+});
+/// The child's half: with the variables set, run the probe and exit cleanly if
 /// it returns, so the parent sees the missing abort.
 _run_probe_if_asked :: (fn() -> unit)(
   match(
     env.var("YO_C_INT_PROBE"),
-    .Ok(spec) => {
-      parts := spec.split(" ");
-      _probe(parts.get(usize(0)).unwrap().clone(), parts.get(usize(1)).unwrap().clone());
+    .Ok(ty) => {
+      _probe(ty, env.var("YO_C_INT_OP").unwrap());
       unsafe(exit(int(0)));
     },
     .Err(_) => ()
   )
 );
-{ exit } :: import("std/libc/stdlib");
 test("signed C types abort on overflow, a zero divisor and MIN / -1", {
   _run_probe_if_asked();
-  types := ["short", "int", "long", "longlong"];
-  i := usize(0);
+  (types : Array(&(str, static), usize(4))) = ["short", "int", "long", "longlong"];
+  mut(i) := usize(0);
   while(i < usize(4), i = (i + usize(1)), {
     ty := types(i);
-    io.await(_expect_abort(ty, "add-high", _add_msg, io), io);
-    io.await(_expect_abort(ty, "add-low", _add_msg, io), io);
-    io.await(_expect_abort(ty, "sub-low", _sub_msg, io), io);
-    io.await(_expect_abort(ty, "sub-high", _sub_msg, io), io);
-    io.await(_expect_abort(ty, "mul-high", _mul_msg, io), io);
-    io.await(_expect_abort(ty, "mul-min", _mul_msg, io), io);
-    io.await(_expect_abort(ty, "neg", _neg_msg, io), io);
-    io.await(_expect_abort(ty, "div-zero", _zero_msg, io), io);
-    io.await(_expect_abort(ty, "rem-zero", _zero_msg, io), io);
-    io.await(_expect_abort(ty, "div-min", _min_msg, io), io);
-    io.await(_expect_abort(ty, "rem-min", _min_msg, io), io);
+    io.await(_expect_abort(ty, "add-high", _add_msg, io));
+    io.await(_expect_abort(ty, "add-low", _add_msg, io));
+    io.await(_expect_abort(ty, "sub-low", _sub_msg, io));
+    io.await(_expect_abort(ty, "sub-high", _sub_msg, io));
+    io.await(_expect_abort(ty, "mul-high", _mul_msg, io));
+    io.await(_expect_abort(ty, "mul-min", _mul_msg, io));
+    io.await(_expect_abort(ty, "neg", _neg_msg, io));
+    io.await(_expect_abort(ty, "div-zero", _zero_msg, io));
+    io.await(_expect_abort(ty, "rem-zero", _zero_msg, io));
+    io.await(_expect_abort(ty, "div-min", _min_msg, io));
+    io.await(_expect_abort(ty, "rem-min", _min_msg, io));
   });
 });
 test("unsigned C types abort on overflow and a zero divisor", {
   _run_probe_if_asked();
-  types := ["ushort", "uint", "ulong", "ulonglong"];
-  i := usize(0);
+  (types : Array(&(str, static), usize(4))) = ["ushort", "uint", "ulong", "ulonglong"];
+  mut(i) := usize(0);
   while(i < usize(4), i = (i + usize(1)), {
     ty := types(i);
-    io.await(_expect_abort(ty, "add-high", _add_msg, io), io);
-    io.await(_expect_abort(ty, "sub-low", _sub_msg, io), io);
-    io.await(_expect_abort(ty, "mul-high", _mul_msg, io), io);
-    io.await(_expect_abort(ty, "mul-square", _mul_msg, io), io);
-    io.await(_expect_abort(ty, "div-zero", _zero_msg, io), io);
-    io.await(_expect_abort(ty, "rem-zero", _zero_msg, io), io);
+    io.await(_expect_abort(ty, "add-high", _add_msg, io));
+    io.await(_expect_abort(ty, "sub-low", _sub_msg, io));
+    io.await(_expect_abort(ty, "mul-high", _mul_msg, io));
+    io.await(_expect_abort(ty, "mul-square", _mul_msg, io));
+    io.await(_expect_abort(ty, "div-zero", _zero_msg, io));
+    io.await(_expect_abort(ty, "rem-zero", _zero_msg, io));
   });
 });
 test("char aborts on overflow and a zero divisor", {
   _run_probe_if_asked();
-  io.await(_expect_abort("char", "add-high", _add_msg, io), io);
-  io.await(_expect_abort("char", "sub-low", _sub_msg, io), io);
-  io.await(_expect_abort("char", "mul-high", _mul_msg, io), io);
-  io.await(_expect_abort("char", "neg", _neg_msg, io), io);
-  io.await(_expect_abort("char", "div-zero", _zero_msg, io), io);
-  io.await(_expect_abort("char", "rem-zero", _zero_msg, io), io);
+  io.await(_expect_abort("char", "add-high", _add_msg, io));
+  io.await(_expect_abort("char", "sub-low", _sub_msg, io));
+  io.await(_expect_abort("char", "mul-high", _mul_msg, io));
+  io.await(_expect_abort("char", "neg", _neg_msg, io));
+  io.await(_expect_abort("char", "div-zero", _zero_msg, io));
+  io.await(_expect_abort("char", "rem-zero", _zero_msg, io));
 });
 test("a shift count of the width aborts on a C type", {
   _run_probe_if_asked();
-  io.await(_expect_abort("shift-int", "shl", "shift count out of range: 32 not in [0, 32) (at ", io), io);
-  io.await(_expect_abort("shift-ushort", "shl", "shift count out of range: 16 not in [0, 16) (at ", io), io);
-  io.await(_expect_abort("shift-long", "shl", "shift count out of range: ", io), io);
+  io.await(_expect_abort("shift-int", "shl", "shift count out of range: 32 not in [0, 32) (at ", io));
+  io.await(_expect_abort("shift-ushort", "shl", "shift count out of range: 16 not in [0, 16) (at ", io));
+  io.await(_expect_abort("shift-long", "shl", "shift count out of range: ", io));
 });
 test("narrow fixed-width multiplication and MIN / -1 abort", {
   _run_probe_if_asked();
-  types := ["u8", "u16", "u32", "usize"];
-  i := usize(0);
+  (types : Array(&(str, static), usize(4))) = ["u8", "u16", "u32", "usize"];
+  mut(i) := usize(0);
   while(i < usize(4), i = (i + usize(1)), {
     ty := types(i);
-    io.await(_expect_abort(ty, "mul-high", _mul_msg, io), io);
-    io.await(_expect_abort(ty, "mul-square", _mul_msg, io), io);
+    io.await(_expect_abort(ty, "mul-high", _mul_msg, io));
+    io.await(_expect_abort(ty, "mul-square", _mul_msg, io));
   });
-  io.await(_expect_abort("i8", "div-min", _min_msg, io), io);
-  io.await(_expect_abort("i8", "rem-min", _min_msg, io), io);
-  io.await(_expect_abort("i16", "div-min", _min_msg, io), io);
-  io.await(_expect_abort("i16", "rem-min", _min_msg, io), io);
+  io.await(_expect_abort("i8", "div-min", _min_msg, io));
+  io.await(_expect_abort("i8", "rem-min", _min_msg, io));
+  io.await(_expect_abort("i16", "div-min", _min_msg, io));
+  io.await(_expect_abort("i16", "rem-min", _min_msg, io));
 });
