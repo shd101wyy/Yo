@@ -549,6 +549,26 @@ test("§4.1 a call of the run time: a cell holds its payload and not its allocat
   _call(&mut b, item, Callee.Runtime(f : RuntimeFn.GenNext, sig : next_sig), &_l1(g));
   _same(_facts_of(b), "s0 _1.0 -> _3.0\ns1 _4.1 -> _5.0\n", "both");
 });
+test("§4.1 a call of the run time: the counted cell itself holds its payload, before a handle wraps it", {
+  payload := _ref_ty(&t_i32());
+  cell := Rc.new(TypeValueNode.Struct(String.from("cell_t"), String.from("__yo_cell(V)"), shared_list(_strs("_value")), shared_list(_one(&payload)), true, false, false, String.from("__yo_cell"), shared_list(_one(&payload)), false));
+  mut(b) := _new(&t_unit());
+  v := _local(&mut b, &payload);
+  c := _local(&mut b, &cell);
+  _call(&mut b, c, Callee.Runtime(f : RuntimeFn.CellNew, sig : _func("", "", "", _one(&payload), &cell)), &_l1(v));
+  _same(_facts_of(b), "s0 _1.0 -> _2.0\n", "the cell");
+});
+test("§4.1 a call of the run time: its types are of the body's scope and may name a parameter of the body", {
+  // `__yo_panic(msg)` with `msg : &str`: the message is a `&(str, msg)`.
+  mut(b) := _new(&t_unit());
+  msg := _param(&mut b, &_ref_ty(&t_i32()), "msg");
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  r := _local(&mut b, &t_unit());
+  sig := _func("", "", "", _one(&_ref_in(&t_i32(), "msg")), &t_unit());
+  _call(&mut b, r, Callee.Runtime(f : RuntimeFn.Panic, sig : Rc.clone(sig)), &_l1(msg));
+  _call(&mut b, r, Callee.Runtime(f : RuntimeFn.Panic, sig : sig), &_l1(x));
+  _same(_facts_of(b), "s1 _2.0 -> 'msg\n", "the parameter's own origin");
+});
 test("§4.1 the start of a future: a box makes `static` what its value holds, a slot that hides it holds it", {
   // The value's type is the record of what the body captured: two references.
   // Its position 2 is behind the `&mut`, where the hidden code can write what
@@ -617,6 +637,21 @@ test("§4.6 a closure's signature is in the body's scope: its origins and type v
   _use(&mut b, a2, a);
   _make(&mut b, o, AggregateKind.Variant(v : u32(1)), &_opt(&t), &_l1(r));
   _same(_facts_of(b), "s0 _4.0 -> 'p\ns0 'T.0 -> _6.0\ns1 'p -> _4.0\ns2 _6.0 -> s2?0\ns2 s2?0 -> _5.0\n", "p and T");
+});
+test("§4.6 a binder of the impl: the variable in a type's arguments is bound, not only the one in its fields", {
+  // `first : (fn(xs : &ArrayList(T)) -> &T)` of `impl(generic(T), ArrayList(T), …)`,
+  // called with `T = i32`. The fields of `ArrayList(T)` have the declaration's
+  // `T`, whose id is not the impl's.
+  of_decl := t_some_t(&String.from("T"), usize(1));
+  of_impl := t_some_t(&String.from("T"), usize(1));
+  open_list := _struct("list_t", "ArrayList(T)", "ctor_list", "_ptr _length", _two(&_opt(&t_ptr(&of_decl)), &t_usize()), _one(&of_impl), false);
+  sig := _func("", "xs", "", _one(&_ref_ty(&open_list)), &_ref_ty(&of_impl));
+  mut(b) := _new(&t_unit());
+  xs := _local(&mut b, &_ref_ty(&_list(&t_i32())));
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  f := _direct(&mut b, &sig, _one(&t_i32()));
+  _call(&mut b, r, f, &_l1(xs));
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _2.0\n", "first(&xs)");
 });
 test("§4.6 a signature the body does not complete is an error", {
   t := t_some_t(&String.from("T"), usize(1));

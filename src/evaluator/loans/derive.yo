@@ -20,9 +20,9 @@
 { t_u8 } :: import("../../types/creators.yo");
 { get_all_some_types } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ Body, TypeArg, LocalId, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, call_operands } :: import("../../yir/body.yo");
+{ Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, call_operands } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, positions, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, open_variables, positions, relate, part, shape_error_text } :: import("./relate.yo");
 { is_box_future_type } :: import("../../types/guards.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
 // ---------------------------------------------------------------------------
@@ -479,6 +479,19 @@ _body_origin :: (fn(body : &Body, name : &String, ensures(match(o, .Some(k) => (
   });
   .None
 });
+/// What the body's parameter `name` holds; `.None` when it has no parameter of
+/// that name.
+_of_param :: (fn(d : &_Derive, body : &Body, name : &String, ensures(vars.is_none() || !body.locals.is_empty())) -> (vars : Option(_Vars)))({
+  (mut(l) : usize) = usize(0);
+  while(l < body.locals.len(), l = (l + usize(1)), {
+    found := body.locals.index(l);
+    is_it := ((found.kind == LocalKind.Param) && match(&found.name, .Some(n) => (n.* == name.*), .None => false));
+    if(is_it, {
+      return(.Some(_all_of(&_local_value(d, body, u32(l)), usize(0))));
+    });
+  });
+  .None
+});
 _flows_into :: (fn(d : &mut _Derive, from : &_Vars, into : VarId, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> unit)({
   mut(to) := _Vars.new();
   to.push(into);
@@ -534,7 +547,19 @@ _named :: (
             _add_var(&mut vars, c.params(k)(j));
           });
         },
-        .None => match(outer, .Some(o) => _add_var(&mut vars, d.facts.named(o)), .None => return(.Err(_fault(c.stmt, .UnknownOrigin(name)))))
+        .None => match(
+          outer,
+          .Some(o) => _add_var(&mut vars, d.facts.named(o)),
+          .None => {
+            // A type of the body's scope may name a parameter of the body: a
+            // `msg : &str` read is a `&(str, msg)`.
+            held := match(if(c.in_scope, _of_param(d, body, &name), Option(_Vars).None), .Some(vs) => vs, .None => return(.Err(_fault(c.stmt, .UnknownOrigin(name)))));
+            (mut(j) : usize) = usize(0);
+            while(j < held.len(), j = (j + usize(1)), {
+              _add_var(&mut vars, held(j));
+            });
+          }
+        )
       )
     );
   });
@@ -584,11 +609,22 @@ _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is
 });
 /// The type variables of the slots `slots`, each bound to the type `args` has
 /// for its name. Of two binders of one name the later is the inner one.
-_bindings_of :: (fn(slots : &ArrayList(TypeValue), args : &ArrayList(TypeArg), ensures(!args.is_empty() || out.is_empty())) -> (out : ArrayList(TypeBinding)))({
+///
+/// Both walks are asked: `get_all_some_types` reads a struct's fields and not
+/// its arguments, `open_variables` its arguments and not its fields, and has
+/// no variable the evaluator resolved.
+_bindings_of :: (
+  fn(slots : &ArrayList(TypeValue), args : &ArrayList(TypeArg), stmt : StmtId, ensures(match(&r, .Ok(out) => (!args.is_empty() || out.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(TypeBinding), DeriveError))
+)({
   mut(out) := ArrayList(TypeBinding).new();
   (mut(s) : usize) = usize(0);
   while(s < slots.len(), s = (s + usize(1)), {
-    found := get_all_some_types(&slots(s));
+    mut(found) := get_all_some_types(&slots(s));
+    open := match(open_variables(&slots(s)), .Ok(vs) => vs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+    (mut(v) : usize) = usize(0);
+    while(v < open.len(), v = (v + usize(1)), {
+      found.push(Rc.clone(open(v)));
+    });
     (mut(i) : usize) = usize(0);
     while(i < found.len(), i = (i + usize(1)), {
       match(
@@ -611,7 +647,7 @@ _bindings_of :: (fn(slots : &ArrayList(TypeValue), args : &ArrayList(TypeArg), e
       );
     });
   });
-  out
+  .Ok(out)
 });
 /// The parameters' types and the result's.
 _slots_of :: (
@@ -772,7 +808,7 @@ _call :: (
           return(.Err(_fault(stmt, .NoTypeFor(binder))));
         });
       });
-      bindings := _bindings_of(&_slots_of(&callee_fn.def_sig), &types);
+      bindings := try(_bindings_of(&_slots_of(&callee_fn.def_sig), &types, stmt));
       _signature_call(d, body, &callee_fn.def_sig, false, bindings, _Vars.new(), &operands, into, stmt)
     },
     .Indirect(target) => {
@@ -795,7 +831,7 @@ _call :: (
         },
         .None => ()
       );
-      bindings := _bindings_of(&_slots_of(&sig), &own);
+      bindings := try(_bindings_of(&_slots_of(&sig), &own, stmt));
       _signature_call(d, body, &sig, true, bindings, _Vars.new(), &operands, into, stmt)
     },
     .Closure(_, _, sig) => {
