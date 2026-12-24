@@ -50,7 +50,7 @@
 { RefCell } :: import("std/sync/refcell");
 { TypeValue, SharedList, is_origin_kind, is_static_origin, t_origin_elided, t_origin_static, t_reference } :: import("../../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell, struct_final_type_arguments, enum_final_recorded_args, is_substituted_shell } :: import("../../types/creators.yo");
-{ cell_handle_view, enum_decl_identity, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
 { CaptureBorrow, capture_struct_borrows, is_closure_capture_struct, is_gen_struct_type } :: import("../../types/utils.yo");
 { type_identity_slot, type_identity_slot_holds } :: import("../../types/type-key.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -478,7 +478,9 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
     Rc(.TraitT({ id : _ })) => .Ok(_opaque(t, &t_origin_elided(), cx)),
     Rc(.FnTraitT({ base_name : _ })) => .Ok(_opaque(t, &t_origin_elided(), cx)),
     Rc(.FutureTraitT(_, _, origin)) => .Ok(_opaque(t, origin, cx)),
-    Rc(.DynT(_, _, _, _)) => .Ok(_opaque(t, &t_origin_elided(), cx)),
+    // `Dyn(Trait)` is `Dyn(Trait, static)` (REFERENCES_AND_ORIGINS O4, O10):
+    // a payload is erased only when it holds nothing that ends.
+    Rc(.DynT(_, _, _, _)) => .Ok(_opaque(t, &t_origin_static(), cx)),
     Rc(.SomeT({ id, name, parent_type, bounds, resolution })) => cond(
       is_origin_kind(parent_type) => .Ok(_origin_node(t, &_origin_variable(t, id, resolution, cx), cx)),
       // `Impl(...)`, and the nameless wrapper of a `dyn(...)` payload: opaque
@@ -1003,6 +1005,12 @@ _link_of :: (fn(f : &_Frame, s : &_Slot, ensures(!s.own.per_call || r.is_some())
     return(Option(_Link).Some(_Link(args : s.from.clone(), held : false, fixed : false)));
   });
   if(is_static_origin(&s.own.origin), {
+    // What a `Dyn` erases holds nothing that ends, but its trait may name an
+    // argument (`f : Box(Dyn(Fn() -> T))` returns a `T`), and the walk does not
+    // read the trait: such a field stays unsaid (`_unsaid_link`).
+    if((s.own.kind == PositionKind.Opaque) && s.from.is_empty() && !_every_argument(f).is_empty(), {
+      return(.None);
+    });
     return(Option(_Link).Some(_Link(args : s.from.clone(), held : false, fixed : s.from.is_empty())));
   });
   spelled := match(&s.own.origin, Rc(.OriginSet(places, elided)) => if(elided.*, Option(SharedList(String)).None, Option(SharedList(String)).Some(Rc.clone(places))), _ => Option(SharedList(String)).None);
@@ -1216,6 +1224,31 @@ positions :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .Ok(t) =
   n := try(_node(&view.ty, &_top(&view.bindings)));
   slots := try(_slots(w, &n, &_no_frame()));
   .Ok(_table(&slots))
+});
+/// The type variables that stand somewhere in `ty` as the walk reads it, bound
+/// to nothing: what a signature leaves to its call. A struct or an enum is read
+/// through its arguments, whose variables are the signature's; those of its
+/// fields are the declaration's own and may have other ids (`ArrayList(T)` in a
+/// method of `impl(generic(T), ArrayList(T), …)`).
+open_variables :: (
+  fn(
+    ty : &TypeValue,
+    ensures(match(&r, .Ok(vs) => match(vs.get(usize(0)), .Some(v) => match(v, Rc(.SomeT({ id : _ })) => true, _ => false), .None => true), .Err(_) => true))
+  ) -> (r : Result(ArrayList(TypeValue), ShapeError))
+)({
+  mut(found) := ArrayList(TypeValue).new();
+  n := try(_node(ty, &_top(&ArrayList(TypeBinding).new())));
+  _variables_into(&n, &mut found);
+  .Ok(found)
+});
+_variables_into :: (fn(n : &Rc(_Node), found : &mut ArrayList(TypeValue), ensures(found.len() >= old(found.len()))) -> unit)({
+  if(n.*.*.head == _Head.Variable, {
+    found.push(Rc.clone(n.*.*.ty));
+  });
+  (i : usize) = usize(0);
+  while(i < n.*.*.children.len(), i = (i + usize(1)), {
+    recur(&n.*.*.children(i), found);
+  });
 });
 /// The positions of a module-level binding's type: `static`, every one (E0909
 /// admits no other).
@@ -1695,6 +1728,11 @@ _payload_part :: (fn(w : &mut TypeWalk, n : &Rc(_Node), payload : &TypeValue, en
   });
   .Ok(Option(_PartNode).Some(_PartNode(node : held, indices : indices)))
 });
+/// What the counted cell `__yo_cell(V)` or `__yo_atomic_cell(V)` itself holds:
+/// the value `Rc.new` and `Arc.new` have before they wrap it in the handle.
+_cell_payload :: (fn(ty : &TypeValue, ensures(payload.is_none() || is_cell_primitive_type(ty))) -> (payload : Option(TypeValue)))(
+  match(ty, Rc(.Struct({ field_types })) => if(is_cell_primitive_type(ty), field_types.get(usize(0)), Option(TypeValue).None), _ => .None)
+);
 _part_node :: (fn(w : &mut TypeWalk, n : &Rc(_Node), step : &TypeStep, ensures((n.*.*.head != _Head.Plain) || match(&r, .Ok(p) => p.is_none(), .Err(_) => true))) -> (r : Result(Option(_PartNode), ShapeError)))({
   head := n.*.*.head;
   match(
@@ -1712,7 +1750,11 @@ _part_node :: (fn(w : &mut TypeWalk, n : &Rc(_Node), step : &TypeStep, ensures((
       true => match(
         unique_box_payload_type(&n.*.*.ty),
         .Some(p) => _payload_part(w, n, &p),
-        .None => match(cell_handle_view(&n.*.*.ty), .Some(v) => _payload_part(w, n, &v.payload), .None => .Ok(Option(_PartNode).None))
+        .None => match(
+          cell_handle_view(&n.*.*.ty),
+          .Some(v) => _payload_part(w, n, &v.payload),
+          .None => match(_cell_payload(&n.*.*.ty), .Some(p) => _payload_part(w, n, &p), .None => .Ok(Option(_PartNode).None))
+        )
       )
     )
   )
@@ -1743,4 +1785,4 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
   .Ok(TypePart(ty : Rc.clone(found.node.*.ty), positions : own, holders : holders))
 });
 export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypePart, OriginParamsFn, TypeWalk);
-export(type_walk_new, type_view, positions, static_positions, relate, part, shape_error_text);
+export(type_walk_new, type_view, open_variables, positions, static_positions, relate, part, shape_error_text);
