@@ -124,6 +124,27 @@
 /// the body's key, `what` and `at`.
 Stop :: enum(Unlowered(head : String), Fault(rule : String, what : String, at : Token));
 derive(Stop, Clone);
+/// Where the last stop of `Lower.unlowered` was made, for the survey's
+/// listing (`unlowered_at_take`): at most one position.
+(g_unlowered_at : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+(mut(g_unlowered_n) : usize) = usize(0);
+_note_unlowered :: (fn(at : String, ensures(g_unlowered_n == usize(1))) -> unit)({
+  g_unlowered_at.with_mut({ at }(spots) => {
+    spots.clear();
+    spots.push(at.clone());
+  });
+  g_unlowered_n = usize(1);
+});
+_first_spot :: (fn(spots : &ArrayList(String), ensures(found.is_some() == (spots.len() > usize(0)))) -> (found : Option(String)))(spots.get(usize(0)).cloned());
+/// The position of the node the last `Lower.unlowered` stop names, taken:
+/// the next call answers `.None` until another stop is made. A family that
+/// builds its `Stop.Unlowered` itself leaves none.
+unlowered_at_take :: (fn(ensures(g_unlowered_n == usize(0))) -> (at : Option(String)))({
+  at := g_unlowered_at.with(_first_spot);
+  g_unlowered_at.with_mut(spots => spots.clear());
+  g_unlowered_n = usize(0);
+  at
+});
 /// Whether `stop` is a fault, which aborts the run, and not a form that is
 /// only counted.
 stop_is_fault :: (fn(stop : &Stop, ensures(is_fault != match(stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (is_fault : bool))(
@@ -1591,27 +1612,6 @@ impl(
 // ---------------------------------------------------------------------------
 // The four ways to lower a node
 // ---------------------------------------------------------------------------
-/// Where the last stop of `Lower.unlowered` was made, for the survey's
-/// listing (`unlowered_at_take`): at most one position.
-(g_unlowered_at : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
-(mut(g_unlowered_n) : usize) = usize(0);
-_note_unlowered :: (fn(at : String, ensures(g_unlowered_n == usize(1))) -> unit)({
-  g_unlowered_at.with_mut({ at }(spots) => {
-    spots.clear();
-    spots.push(at.clone());
-  });
-  g_unlowered_n = usize(1);
-});
-_first_spot :: (fn(spots : &ArrayList(String), ensures(found.is_some() == (spots.len() > usize(0)))) -> (found : Option(String)))(spots.get(usize(0)).cloned());
-/// The position of the node the last `Lower.unlowered` stop names, taken:
-/// the next call answers `.None` until another stop is made. A family that
-/// builds its `Stop.Unlowered` itself leaves none.
-unlowered_at_take :: (fn(ensures(g_unlowered_n == usize(0))) -> (at : Option(String)))({
-  at := g_unlowered_at.with(_first_spot);
-  g_unlowered_at.with_mut(spots => spots.clear());
-  g_unlowered_n = usize(0);
-  at
-});
 (mut(g_lower) : Option(LowerFn)) = Option(LowerFn).None;
 (mut(g_build) : Option(BuildFn)) = Option(BuildFn).None;
 /// Register the dispatch (`build.yo`'s `lower_node`). Called once, before
