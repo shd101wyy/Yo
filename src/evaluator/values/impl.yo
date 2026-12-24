@@ -47,7 +47,7 @@ pragma(Pragma.AllowUnsafe);
   BK_TUPLE,
   is_maybe_sized_kind_spelling
 } :: import("../../expr.yo");
-{ ExprInfo, new_expr_info, expr_info_table_get, expr_info_table_set, lookup_trait_ctor_fid, lookup_trait_type_args, struct_effective_ctor_fid, take_active_where_trait_ids, restore_active_where_trait_ids, expr_info_adopt_env, some_resolution, mark_node_preevaluated, unmark_node_preevaluated } :: import("../../expr-info.yo");
+{ ExprInfo, new_expr_info, expr_info_table_get, expr_info_table_set, record_impl_member_trait_type, lookup_trait_ctor_fid, lookup_trait_type_args, struct_effective_ctor_fid, take_active_where_trait_ids, restore_active_where_trait_ids, expr_info_adopt_env, some_resolution, mark_node_preevaluated, unmark_node_preevaluated } :: import("../../expr-info.yo");
 {
   Environment,
   Variable,
@@ -6669,6 +6669,22 @@ _impl_self_result_origin_wall :: (fn(actual : &TypeValue, receiver_ty : &TypeVal
     )
   )
 });
+/// Keep the type the trait's declaration gives the impl member `value`, checked
+/// against it above, when its result writes a type variable (`-> Self`,
+/// `-> Option(Self.Item)`): a call reads the result by it (O3-tv). Not for a
+/// trait with type arguments, whose declaration is one instantiation's.
+_note_trait_written_member :: (fn(value : &Option(EvalValue), trait_ty : &TypeValue, method_name : &String) -> unit)({
+  fid := match(value, .Some(Rc(.FuncVal(fv, _))) => fv.*.*.func_id.clone(), _ => return(()));
+  tid := match(trait_ty, Rc(.TraitT({ id : t_id })) => t_id.clone(), _ => return(()));
+  if(match(lookup_trait_type_args(&tid), .Some(args) => (args.len() > usize(0)), .None => false), {
+    return(());
+  });
+  match(
+    _trait_field_type_by_label(&Option(TypeValue).Some(Rc.clone(trait_ty)), method_name),
+    .Some(declared) => if(is_function_type(&declared) && (get_all_some_types(&fn_result_slot(&declared)).len() > usize(0)), record_impl_member_trait_type(&fid, &declared)),
+    .None => ()
+  );
+});
 /// `ft` is a method whose receiver alone carries an origin: no other
 /// parameter is a reference or holds one.
 _only_receiver_carries_origin :: (fn(ft : &TypeValue, ensures(!r || (fn_param_slots(ft).len() > usize(0)))) -> (r : bool))({
@@ -7375,6 +7391,7 @@ _c3_eval_colon_pair :: (
               at_impl := match(&st.trait_at_impl, .Some(rt) => Rc.clone(rt), .None => Rc.clone(conf_tt));
               try(_impl_member_header_origin_check(&fi.ty(), &st.receiver_ty, &at_impl, &st.trait_at_impl_args, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &method_name, &name_tok, &st.env));
               if(!st.is_derived, try(_impl_self_result_origin_wall(&fi.ty(), &st.receiver_ty, &at_impl, &method_name, &name_tok)));
+              _note_trait_written_member(&fi.value(), &conf_tt.*, &method_name);
             });
             if(_receiver_writes_where_trait_reads(&fi.ty(), &conf_exp), {
               return(
@@ -7807,6 +7824,7 @@ _c2_eval_inner_field :: (
             g_at_impl := match(&st.trait_at_impl, .Some(rt) => Rc.clone(rt), .None => Rc.clone(g_tt));
             try(_impl_member_header_origin_check(&gfi.ty(), &st.receiver_ty, &g_at_impl, &st.trait_at_impl_args, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &g_mname, ast_expr_token(&g_name_expr), &st.env));
             if(!st.is_derived, try(_impl_self_result_origin_wall(&gfi.ty(), &st.receiver_ty, &g_at_impl, &g_mname, ast_expr_token(&g_name_expr))));
+            _note_trait_written_member(&gfi.value(), &g_tt.*, &g_mname);
           }),
           .None => ()
         ),

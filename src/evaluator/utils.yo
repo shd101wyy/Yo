@@ -95,6 +95,7 @@ pragma(Pragma.AllowUnsafe);
   expr_info_index_trait_ptr_type,
   lookup_method_callee_type,
   lookup_generic_callee_type,
+  lookup_impl_member_trait_type,
   lookup_method_callee_value,
   expr_info_converted_runtime_type,
   expr_info_set_converted_runtime_type,
@@ -12452,29 +12453,57 @@ _callee_definition_type :: (
 _result_leaves_an_origin_open :: (fn(ft : &TypeValue, ensures(r || (!t_slot_is_borrow(&fn_result_slot(ft)) || fn_result_origin_names(ft).is_some()))) -> (r : bool))(
   _type_leaves_an_origin_open(ft) || _callable_may_lend_result(ft)
 );
-/// The type of `ft`'s result elides an origin, a nominal's hidden one included.
+/// The type of `ft`'s result elides an origin, a nominal's hidden one and what
+/// an opaque `Impl(...)` in it holds included.
 _type_leaves_an_origin_open :: (fn(ft : &TypeValue, ensures(r || (!t_slot_is_borrow(&fn_result_slot(ft)) || fn_result_origin_names(ft).is_some()))) -> (r : bool))(
   fn_result_elides_origin(ft) || _type_has_hidden_origin(&t_slot_pointee(&fn_result_slot(ft)), u32(0))
 );
 /// The result of `call`, whose callee's definition has the type `def_ft`, may
-/// point into any reference argument: its type leaves an origin open, or the
-/// callee is a function value, whose body no check held to that type's
-/// variables.
+/// point into any reference argument: its type leaves an origin open, or it
+/// writes a type variable and the callee is a function value, whose body no
+/// check held to that type's variables.
 _call_result_is_open :: (
   fn(call : &AstExpr, def_ft : &TypeValue, ctx : &EvalContext, ensures(r || (!t_slot_is_borrow(&fn_result_slot(def_ft)) || fn_result_origin_names(def_ft).is_some()))) -> (r : bool)
 )(
-  _result_leaves_an_origin_open(def_ft) || match(
-    callee_definition_id(call, ctx),
-    .Some(id) => is_closure_fn(&id),
-    .None => _method_call_receiver(call, ctx).is_none()
+  _result_leaves_an_origin_open(def_ft) || (
+    _writes_type_variable(&fn_result_slot(def_ft)) && match(
+      callee_definition_id(call, ctx),
+      .Some(id) => is_closure_fn(&id),
+      .None => _method_call_receiver(call, ctx).is_none()
+    )
   )
 );
-/// A nominal with a hidden origin (`nominal_has_hidden_origin`) is `ty` or a
-/// part of it: `Option(H)`, `(H, i32)`, `&H`.
+/// The type to read the result of `call` by: its callee's as the definition
+/// writes it (`callee_written_type`), or, for an `impl`'s member whose own type
+/// leaves an origin of the result open, as the trait writes it. The member was
+/// checked against the trait's (O7-c, O7-d), so what it returns as `Self` or
+/// `Self.Item` holds what those hold and no place of the call.
+_callee_result_signature :: (
+  fn(call : &AstExpr, ft : &Option(TypeValue), ctx : &EvalContext, ensures(r.is_some() || (ft.is_none() || !ast_expr_is_atom(call)))) -> (r : Option(TypeValue))
+)({
+  written := match(callee_written_type(call, ft, ctx), .Some(w) => w, .None => return(Option(TypeValue).None));
+  if(_type_leaves_an_origin_open(&written), {
+    match(
+      callee_definition_id(call, ctx),
+      .Some(id) => match(
+        lookup_impl_member_trait_type(&id),
+        .Some(declared) => if((fn_param_slots(&declared).len() == fn_param_slots(&written).len()) && !_type_leaves_an_origin_open(&declared), {
+          return(Option(TypeValue).Some(declared));
+        }),
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  Option(TypeValue).Some(written)
+});
+/// A nominal with a hidden origin (`nominal_has_hidden_origin`), or an opaque
+/// `Impl(...)`, is `ty` or a part of it: `Option(H)`, `(H, i32)`, `&H`.
 _type_has_hidden_origin :: (fn(ty : &TypeValue, depth : u32, ensures(r || !nominal_has_hidden_origin(ty))) -> (r : bool))(
   nominal_has_hidden_origin(ty) || (
     (depth >= u32(16)) || match(
       ty,
+      Rc(.SomeT({ name : ho_n })) => (ho_n.* == "Impl"),
       Rc(.Reference(hp, _, _)) => recur(&hp.*, depth + u32(1)),
       Rc(.ValueSlot(hv)) => recur(&hv.*, depth + u32(1)),
       Rc(.SliceT(he)) => recur(&he.*, depth + u32(1)),
@@ -12510,9 +12539,12 @@ _any_type_has_hidden_origin :: (fn(tys : &SharedList(TypeValue), depth : u32, en
 /// parameter: every parameter that mentions a variable may give it. 5 is 1 for
 /// a type that writes the binders behind a reference only (`o : Option(&T)` of
 /// `-> Option(T)`): the result holds what the places its references point at
-/// hold, not those places. `.None` when the callee
+/// hold, not those places. An origin the definition's result writes is lost in a
+/// specialization that binds a type variable of it to a reference (`W(T, p)` at
+/// `T := &Foo` elides one): there the definition's names decide which places the
+/// result holds. `.None` when the callee
 /// was not specialized for this call (`record_generic_callee_type`) or its
-/// result holds no binder. The specialization cannot answer this itself: its
+/// result holds no binder and loses no origin. The specialization cannot answer this itself: its
 /// types are the arguments' own, so its result spells only the origin the
 /// first argument bound the binder to
 /// (issues/fixed/2026-11-12-a-generic-by-value-result-at-a-reference-type-drops-its-second-arguments-origin.md).
@@ -12525,17 +12557,19 @@ _any_type_has_hidden_origin :: (fn(tys : &SharedList(TypeValue), depth : u32, en
 /// C2: the taken `old` froze `h` itself, so a later `h.r` read was E0911).
 /// For a call with no method receiver the callee's declared type — the
 /// `ft` the callers already hold, its binders intact — answers the same
-/// question; a method's is its definition's (`callee_written_type`).
+/// question; a method's is its definition's (`_callee_result_signature`).
 generic_result_binder_modes :: (fn(call : &AstExpr, ft : &Option(TypeValue), n : usize, ctx : &EvalContext) -> Option(ArrayList(u8)))({
-  decl := callee_written_type(call, ft, ctx);
+  decl := _callee_result_signature(call, ft, ctx);
   decl_v := match(decl, .Some(dv) => Rc.clone(dv), .None => return(Option(ArrayList(u8)).None));
   res_vars := _result_type_vars(&decl_v, false);
   slots := fn_param_slots(&decl_v);
-  if((res_vars.len() == usize(0)) || (slots.len() != n), {
+  names := fn_result_composite_origin_names(&decl_v);
+  lost_names := if(match(ft, .Some(f) => fn_result_composite_origin_names(f).is_none(), .None => false), names.clone(), Option(SharedList(String)).None);
+  if(((res_vars.len() == usize(0)) && lost_names.is_none()) || (slots.len() != n), {
     return(Option(ArrayList(u8)).None);
   });
   is_open := _call_result_is_open(call, &decl_v, ctx);
-  writes_none := (!is_open && fn_result_composite_origin_names(&decl_v).is_none());
+  writes_none := (!is_open && names.is_none());
   // What a function value gives out is any argument's: the names the
   // specialization's result spells do not bound it.
   lends_any := (is_open && !_type_leaves_an_origin_open(&decl_v));
@@ -12560,8 +12594,12 @@ generic_result_binder_modes :: (fn(call : &AstExpr, ft : &Option(TypeValue), n :
   while(i < slots.len(), i = (i + usize(1)), {
     is_borrow := match(slots.get(i), .Some(sl) => t_slot_is_borrow(&sl), .None => false);
     shares := (_share_an_entry(&slot_vars(i), &res_vars) || (is_unplaced && (slot_vars(i).len() > usize(0))));
+    names_place := match(&lost_names, .Some(ns) => fn_param_in_result_origin(&decl_v, i, ns), .None => false);
+    names_held := match(&lost_names, .Some(ns) => fn_param_pointee_in_result_origin(&decl_v, i, ns), .None => false);
     modes.push(
       cond(
+        (names_place && (shares && is_borrow)) => u8(4),
+        (names_held && !names_place) => u8(2),
         (!shares && !lends_any) => if(writes_none, u8(3), u8(0)),
         is_borrow => if(is_open, u8(4), u8(2)),
         (writes_none && match(slots.get(i), .Some(sl) => _writes_only_behind_a_reference(&sl, &res_vars), .None => false)) => u8(5),
@@ -16356,7 +16394,7 @@ _same_steps :: (
 _result_reached_names :: (
   fn(call : &AstExpr, ft : &Option(TypeValue), label : &String, arg : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(r.is_none() || (label.len() > usize(0)))) -> (r : Option(_KeptWalk))
 )({
-  def_ft := match(callee_written_type(call, ft, ctx), .Some(t) => t, .None => return(Option(_KeptWalk).None));
+  def_ft := match(_callee_result_signature(call, ft, ctx), .Some(t) => t, .None => return(Option(_KeptWalk).None));
   result := fn_result_slot(&def_ft);
   if((label.len() == usize(0)) || _call_result_is_open(call, &def_ft, ctx), {
     return(Option(_KeptWalk).None);
@@ -16730,7 +16768,7 @@ _call_operand_reach :: (
 )({
   all := _OperandReach(named : true, unnamed : true);
   o_ft := Option(TypeValue).Some(Rc.clone(ft));
-  def_ft := match(callee_written_type(call, &o_ft, ctx), .Some(t) => t, .None => return(all));
+  def_ft := match(_callee_result_signature(call, &o_ft, ctx), .Some(t) => t, .None => return(all));
   if((label.len() == usize(0)) || _call_result_is_open(call, &def_ft, ctx), {
     return(all);
   });

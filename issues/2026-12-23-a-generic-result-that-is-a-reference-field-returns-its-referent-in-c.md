@@ -1,6 +1,6 @@
 # A generic function whose result is a reference field returns the referent in C
 
-**Severity:** S2 — a valid program passes `yo check` and its C does not compile.
+**Severity:** S1 — a valid program passes `yo check`, and where the C compiler only warns, the result is the referent's value used as an address.
 
 Found 2026-12-23 by lane `v93-ref-instance-param`, on `v0293/ref-instance-param` and on its parent `f163c648c7`.
 
@@ -25,6 +25,8 @@ error: incompatible integer to pointer conversion initializing 'const int32_t *'
 ```
 
 A method `get : (fn(self : &Self) -> T)(self.v)` and a parameter `x : &H(T)` fail the same way (`return (*((int32_t*)(*x).v));`). The body `{ y := x.v; y }` compiles.
+
+With the clang of the repository's nix shell the conversion is a warning, so the program links. v0.2.92 on the by-value form, printing `r.*`, under ASan: `SEGV on unknown address 0x000000000008`, where 8 is the integer's value (2026-12-24).
 
 ## Root cause
 
