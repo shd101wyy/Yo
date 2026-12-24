@@ -147,7 +147,7 @@
 {
   generate_await,
   generate_join_handle_await,
-  io_call_receiver,
+  io_call_operands,
   io_vtable_lowering_code,
   io_vtable_entry_statement,
   join_handle_is_value_struct,
@@ -640,6 +640,10 @@ _io_start_code :: (fn(expr : &AstExpr, c_type : &String, code : &String, indent 
 _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   args := match(expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(expr), _ => return(codegen_fatal_expr(String.from("spawn requires a Future argument"))));
   future_arg := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("spawn requires a Future argument"))));
+  // The receiver is the call's first operand: its one evaluation comes before
+  // the future's.
+  operands := io_call_operands(expr);
+  spawn_io_code := io_vtable_lowering_code(&operands, indent, context);
   future_code := _call_generate_expr(&future_arg, indent.clone(), context);
   // A direct call's future is the callee's emitted return, as at an await:
   // the stamped type of a call to the function being emitted (a recursive
@@ -669,12 +673,10 @@ _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   // This used to be a panic, "attempted to spawn an aborted Future".
   // The task runs under the spawning `Io`: give it to the cold future before
   // it starts (`io.spawn` consumes its future, so it is cold here).
-  emit_io_injection(&io_call_args(expr), &spawn_var, indent, context);
+  emit_io_injection(operands.get(usize(0)).cloned(), &spawn_io_code, &spawn_var, indent, context);
   // The task starts through the `Io`'s table entry `spawn`
   // (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2.1).
-  spawn_io_expr := io_call_receiver(expr);
-  spawn_io_code := io_vtable_lowering_code(&spawn_io_expr, indent, context);
-  spawn_stmt := io_vtable_entry_statement(&spawn_io_expr, &spawn_io_code, "spawn", &spawn_var, context);
+  spawn_stmt := io_vtable_entry_statement(&operands, &spawn_io_code, "spawn", &spawn_var, context);
   context.base.emitter.emit_string_line(`${indent.clone()}${spawn_stmt}`);
   // OWNERSHIP. `io.spawn` consumes its future (decision 13, §3.13 A1): the
   // caller's reference moves into the handle, which keeps the task and its
@@ -1312,14 +1314,15 @@ _generate_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
         true => _sm_arg_temp_read(expr, code, indent, context)
       )
     },
-    // A bare `return` outside a state machine is the unit return
-    // `return()` is: it releases the live locals, the owned parameters and
-    // an FnOnce closure's unmoved captures before it leaves. generate_atom
-    // emitted the bare C `return` with no drops
-    // (issues/fixed/2026-10-30-an-io-async-closure-that-returns-early-leaks-its-captures.md).
-    // In a state machine the atom keeps its own completion path (atom.yo).
+    // A bare `return` is the unit return `return()` is, in a function, a
+    // state machine and a fused block alike: it releases the live locals, the
+    // owned parameters and an FnOnce closure's unmoved captures before it
+    // leaves. generate_atom emitted the bare C `return` with no drops, and in
+    // a task only the drops of frame slots
+    // (issues/fixed/2026-10-30-an-io-async-closure-that-returns-early-leaks-its-captures.md,
+    // issues/fixed/2026-12-23-a-bare-return-in-a-task-drops-no-option-local-that-has-no-frame-slot.md).
     Rc(.Atom(_, atok)) => if(
-      (atok.*.*.value.* == BK_RETURN) && context.in_async_state_machine.is_none(),
+      atok.*.*.value.* == BK_RETURN,
       generate_return(expr, indent.clone(), context),
       generate_atom(expr, context, indent)
     )

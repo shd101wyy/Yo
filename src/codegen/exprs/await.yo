@@ -10,7 +10,7 @@
 //! the call (`emit_io_injection`).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ast_expr_id, ast_call_args_unmarked, io_call_args } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_call_args_unmarked, io_call_args } :: import("../../expr.yo");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
 {
   is_enum_type,
@@ -20,7 +20,8 @@
 { type_contains_rc_cell_or_move_only } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { sm_slot_of } :: import("../async/state-machine-naming.yo");
-{ some_resolution } :: import("../../expr-info.yo");
+{ some_resolution, scope_variables } :: import("../../expr-info.yo");
+{ expr_contains_await, expr_contains_yield } :: import("../../expr-traversal.yo");
 { is_io_await_call, is_scoped_join_handle_await_call } :: import("../../evaluator/async/await-analysis.yo");
 {
   extract_future_trait_from_type,
@@ -42,7 +43,8 @@
   io_vtable_future_call,
   future_value_info
 } :: import("../utils/index.yo");
-{ _call_generate_expr } :: import("./dispatch.yo");
+{ _call_generate_expr, spliced_code_once } :: import("./dispatch.yo");
+{ sequence_operand } :: import("./other-fn-call.yo");
 { _call_emit_inline_await } :: import("../async/fsm.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 /// The receiver of a method-shaped call (`io` in `io.spawn(f)`,
@@ -58,24 +60,72 @@ io_call_receiver :: (fn(expr : &AstExpr) -> Option(AstExpr))(
     _ => Option(AstExpr).None
   )
 );
+/// The operands of an io builtin call (`io.await(f)`, `io.spawn(f)`) in the
+/// order they are evaluated: the receiver, then the future. A direct
+/// `__yo_io_await(f, io)` call has no receiver: its second argument is the
+/// `Io`. Empty when the call has no future or no `Io`.
+io_call_operands :: (fn(expr : &AstExpr, ensures((r.len() == usize(0)) || (r.len() == usize(2)))) -> (r : ArrayList(AstExpr)))({
+  args := io_call_args(expr);
+  operands := ArrayList(AstExpr).new();
+  io_expr := match(io_call_receiver(expr), .Some(e) => Option(AstExpr).Some(e), .None => args.get(usize(1)).cloned());
+  match(
+    (io_expr, args.get(usize(0)).cloned()),
+    (.Some(io), .Some(fut)) => {
+      operands.push(io);
+      operands.push(fut);
+    },
+    _ => ()
+  );
+  operands
+});
+/// The C code of the `Io` of the io builtin call with operands `operands`
+/// (`io_call_operands`), to be generated before the future's: a call runs once
+/// and before the future's code, whatever reads the `Io` later (the injection
+/// and the table entry both do), and a place keeps the value it had when a
+/// later write in the future operand could change it.
+io_operand_code :: (fn(operands : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext, ensures((operands.len() > usize(0)) || (r.len() == usize(0)))) -> (r : String))({
+  io_expr := match(operands.get(usize(0)).cloned(), .Some(e) => e, .None => return(String.new()));
+  io_ty := match(context.base.get_expr_info(&io_expr), .Some(ei) => Rc.clone(ei.ty()), .None => return(codegen_fatal_expr(String.from("the `Io` of an await or a spawn has no ExprInfo"))));
+  code := _call_generate_expr(&io_expr, indent, context);
+  c_type := get_type_string(&io_ty, &mut context.base);
+  once := spliced_code_once(&io_expr, &code, &c_type, indent, context);
+  // A name nothing can assign needs no copy; one the future's code suspends
+  // after does (`sequence_operand` holds it in the frame).
+  if(_is_unassignable_name(&io_expr, context) && !match(operands.get(usize(1)), .Some(f) => (expr_contains_await(f) || expr_contains_yield(f)), .None => false), {
+    return(once);
+  });
+  sequence_operand(&io_expr, once, operands, usize(0), false, indent, context)
+});
+/// `e` names a binding no assignment can write.
+_is_unassignable_name :: (fn(e : &AstExpr, context : &FunctionGenerationContext, ensures(!r || ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => match(
+      context.base.get_expr_info(e),
+      .Some(ei) => match(scope_variables(ast_expr_id(e), &ei.env(), &tok.*.*.value.*).last().cloned(), .Some(v) => !v.*.is_reassignable(), .None => false),
+      .None => false
+    ),
+    Rc(.FnCall(_, _, _, _, _)) => false
+  )
+);
 /// The C code of the `Io` an executor lowering goes through: `io.spawn` and a
 /// sync-context `io.await` / `JoinHandle.await` call that `Io`'s table entry
 /// `spawn` / `run_until` (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md
 /// §2.1). A call with no `Io` expression, or one whose type is not the
 /// prelude's `{ ctx, vtable }` shape, is an internal compiler error.
-io_vtable_lowering_code :: (fn(io_expr : &Option(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  ie := match(io_expr, .Some(e) => Rc.clone(e), .None => return(codegen_fatal_expr(String.from("an executor lowering (io.spawn, a sync-context await) found no Io expression to call through"))));
+io_vtable_lowering_code :: (fn(operands : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext, ensures((operands.len() > usize(0)) || (r.len() == usize(0)))) -> (r : String))({
+  ie := match(operands.get(usize(0)).cloned(), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("an executor lowering (io.spawn, a sync-context await) found no Io expression to call through"))));
   io_ty := match(context.base.get_expr_info(&ie), .Some(ei) => Rc.clone(ei.ty()), .None => return(codegen_fatal_expr(String.from("an executor lowering's Io expression has no ExprInfo"))));
   if(io_vtable_struct_of(&io_ty).is_none(), {
     return(codegen_fatal_expr(`an executor lowering's Io expression has type \`${type_to_string(&io_ty)}\`, not the prelude's \`Io\` (\`ctx\` and \`vtable : *IoVTable\`)`));
   });
-  _call_generate_expr(&ie, indent.clone(), context)
+  io_operand_code(operands, indent, context)
 });
 /// `io_code`'s table entry `entry` called on the future `fut_code`
-/// (`io_vtable_future_call`); `io_expr` is the `Io` expression
+/// (`io_vtable_future_call`); the first of `operands` is the `Io` expression
 /// `io_vtable_lowering_code` generated `io_code` from.
-io_vtable_entry_statement :: (fn(io_expr : &Option(AstExpr), io_code : &String, entry : &(str, static), fut_code : &String, context : &mut FunctionGenerationContext) -> String)({
-  io_ty := match(io_expr, .Some(e) => match(context.base.get_expr_info(e), .Some(ei) => Rc.clone(ei.ty()), .None => return(String.new())), .None => return(String.new()));
+io_vtable_entry_statement :: (fn(operands : &ArrayList(AstExpr), io_code : &String, entry : &(str, static), fut_code : &String, context : &mut FunctionGenerationContext) -> String)({
+  io_ty := match(operands.get(usize(0)), .Some(e) => match(context.base.get_expr_info(e), .Some(ei) => Rc.clone(ei.ty()), .None => return(String.new())), .None => return(String.new()));
   `${io_vtable_future_call(io_code, &io_ty, entry, fut_code)};`
 });
 /// `await` — extract a value from a Future. Inside a state machine, returns "" (the
@@ -92,7 +142,8 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   // Inside a state machine the task suspends right here, wherever the await
   // sits (the single-pass lowering).
   if(context.sm_inline_lowering.is_some(), {
-    return(_call_emit_inline_await(expr, indent, context));
+    io_code := io_operand_code(&io_call_operands(expr), indent, context);
+    return(_call_emit_inline_await(expr, &io_code, indent, context));
   });
   if(context.in_async_state_machine.is_some(), {
     return(codegen_fatal_expr(String.from("internal: an io.await in a state machine was generated outside its resume function")));
@@ -102,6 +153,11 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   });
   expr_ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("await missing ExprInfo"))));
   expr_type := Rc.clone(expr_ei.ty());
+  // The wait goes through the `Io`'s table entry `run_until`, after the
+  // compiler-owned `Io` injection (§2.1). The receiver is the call's first
+  // operand: its one evaluation comes before the future's.
+  operands := io_call_operands(expr);
+  io_code := io_vtable_lowering_code(&operands, indent, context);
   future_code := _call_generate_expr(&future_arg, indent.clone(), context);
   future_type_name := get_type_string(&future_type, &mut context.base);
   // Result type (resolve SomeType to concrete): read the await
@@ -204,16 +260,12 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   context.base.emitter.emit_string_line(`${indent.clone()}int ${pre_await_state_var.clone()} = ${sync_future_var.clone()}->state;`);
   // Only cold-start state-machine futures; Io futures are already submitted.
   is_io_future := is_io_future_type(&future_type);
-  // The wait goes through the `Io`'s table entry `run_until`, after the
-  // compiler-owned `Io` injection (§2.1).
-  io_expr := io_call_receiver(expr);
-  io_code := io_vtable_lowering_code(&io_expr, indent, context);
   if(!is_io_future, {
     context.base.emitter.emit_string_line(`${indent.clone()}if (${pre_await_state_var.clone()} == 0 && ${sync_future_var.clone()}->vt && ${sync_future_var.clone()}->vt->resume) {`);
-    emit_io_injection(&args, &sync_future_var, indent, context);
+    emit_io_injection(operands.get(usize(0)).cloned(), &io_code, &sync_future_var, indent, context);
     context.base.emitter.emit_string_line(`${indent.clone()}}`);
   });
-  run_until_stmt := io_vtable_entry_statement(&io_expr, &io_code, "run_until", &sync_future_var, context);
+  run_until_stmt := io_vtable_entry_statement(&operands, &io_code, "run_until", &sync_future_var, context);
   context.base.emitter.emit_string_line(`${indent.clone()}${run_until_stmt}`);
   // The await consumed the future (plans/reference/VALUES_AND_OWNERSHIP.md decision 13,
   // §3.13 A1): it MOVES the result out, then releases the future. State -3
@@ -400,7 +452,7 @@ export(
   generate_join_handle_await,
   join_handle_is_value_struct,
   join_handle_future_field_c_type,
-  io_call_receiver,
+  io_call_operands,
   io_vtable_lowering_code,
   io_vtable_entry_statement
 );
