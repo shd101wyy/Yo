@@ -37,6 +37,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
+{ propagate_def_time_errors } :: import("../../types/flowability.yo");
 { HashMap } :: import("std/collections/hash-map");
 { eprint, eprintln } :: import("std/fmt");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
@@ -897,6 +898,8 @@ _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : St
 ///
 /// - "skipped: compile-time execution" (`ctx.ctfe_depth > 0`, or the body
 ///   of a function whose declared result is `comptime(…)`);
+/// - "skipped: expected error" (a body inside the argument of a
+///   `comptime_expect_error`, whose error may come after the body ended);
 /// - "skipped: literal" (a closure's or an `io.async` block's body: it is
 ///   lowered when the walk of the enclosing body reaches the literal, since
 ///   its capture record has no type before);
@@ -914,6 +917,12 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   });
   if(ctx.ctfe_depth > usize(0), {
     _count(String.from("skipped: compile-time execution"));
+    return(());
+  });
+  // The argument of a `comptime_expect_error`: the error it expects may be
+  // raised after this body ended (a body's type against its result).
+  if(propagate_def_time_errors(), {
+    _count(String.from("skipped: expected error"));
     return(());
   });
   fb := match(&ctx.is_evaluating_function_body_or_async_block, .Some(f) => f.clone(), .None => return(()));
