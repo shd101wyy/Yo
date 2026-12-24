@@ -88,15 +88,28 @@ _matches_golden :: (fn(name : &(str, static), run : &_Run, io : Io) -> bool)({
 /// parameter that is not dropped again, a parameter the body never names
 /// dropped at the body's end, nested blocks, an empty body.
 _BLOCKS :: "same :: (fn(x : i32) -> i32)({\n  x\n});\ninner :: (fn(b : Box(i32), n : i32) -> i32)({\n  {\n    {\n      n\n    }\n  }\n});\npass :: (fn(b : Box(i32)) -> Box(i32))({\n  {\n    b\n  }\n});\nseven :: (fn() -> i32)({\n  i32(7)\n});\nnothing :: (fn(b : Box(i32)) -> unit)({});\n";
-/// Places: a field, a field through a reference, `r.*`, a reference handed
-/// on, `&p.f` and `&mut p.f`, a tuple's field, a module-level `mut` binding.
-_PLACES :: "Pair :: struct(a : i32, b : i32);\n(mut(g_count) : i32) = i32(0);\nfield :: (fn(p : Pair) -> i32)({\n  p.b\n});\nthrough :: (fn(p : &Pair) -> i32)({\n  p.b\n});\npointee :: (fn(r : &i32) -> i32)({\n  r.*\n});\nhand_on :: (fn(r : &i32) -> &i32)({\n  r\n});\nlend :: (fn(p : &Pair) -> &i32)({\n  &p.a\n});\nlend_mut :: (fn(p : &mut Pair) -> &mut i32)({\n  &mut p.b\n});\nsecond :: (fn(t : Tuple(i32, bool)) -> bool)({\n  t.1\n});\ncount :: (fn() -> i32)({\n  g_count\n});\n";
-/// The origin table: an elided result holds every parameter's origin, a
-/// declared origin parameter is itself, a result that names a parameter
-/// holds that parameter's origins, `static`. `inside` is generic, so its
-/// body is lowered for the instance `use_inside` calls: its `'result` holds
-/// the positions inside what `T` is bound to as well as the parameters' own.
-_ORIGINS :: "Pair :: struct(a : i32, b : i32);\neither :: (fn(p : &Pair, q : &Pair) -> &i32)({\n  &p.a\n});\ndeclared :: (fn(generic(o : Origin), p : &(Pair, o), q : &Pair) -> &(i32, o))({\n  &p.a\n});\nof_p :: (fn(p : &Pair, q : &Pair) -> &(i32, p))({\n  &p.a\n});\nfixed :: (fn() -> &(str, static))({\n  \"text\"\n});\ninside :: (fn(generic(T : Type), t : &T, r : &i32) -> &i32)({\n  r\n});\nuse_inside :: (fn(p : &Pair, r : &i32) -> i32)({\n  inside(&p, r).*\n});\n";
+/// Places: a field, a field through a reference, `r.*`, `r.*.*`, a field
+/// behind a `Box`, a field through a reference that is a tuple's field, a
+/// tuple's field, a module-level `mut` binding. A borrow (`&p.f`) is always
+/// written inside another family's form (an argument, a binding, a
+/// scrutinee, a tuple), and a returned reference is the evaluator's
+/// `addr_of`, a builtin: those places are in the families' goldens.
+_PLACES :: "Pair :: struct(a : i32, b : i32);\n(mut(g_count) : i32) = i32(0);\nfield :: (fn(p : Pair) -> i32)({\n  p.b\n});\nthrough :: (fn(p : &Pair) -> i32)({\n  p.b\n});\npointee :: (fn(r : &i32) -> i32)({\n  r.*\n});\ntwice :: (fn(r : &(&i32)) -> i32)({\n  r.*.*\n});\nowned :: (fn(b : Box(Pair)) -> i32)({\n  b.*.a\n});\nheld :: (fn(t : Tuple(&i32, &Pair)) -> i32)({\n  t.1.b\n});\nsecond :: (fn(t : Tuple(i32, bool)) -> bool)({\n  t.1\n});\ncount :: (fn() -> i32)({\n  g_count\n});\n";
+/// A raw pointer where a reference is wanted: the evaluator takes a `*(T)`
+/// as the value of a `-> &T` body (`ArrayList.index` answers
+/// `_ptr.add(idx)`) and records no step, so the delivery writes
+/// `ref(p.*raw)`. These are the spine's only bodies that return a
+/// reference: their dumps hold the result's origin rows. A pointer that is
+/// a bare identifier (`p` for a `p : *(T)`) reaches the builder inside the
+/// evaluator's `addr_of`, a builtin, as a returned reference does.
+_POINTERS :: "pragma(Pragma.AllowUnsafe);\nCell :: struct(at : *(i32), n : i32);\nheld :: (fn(c : &Cell) -> &i32)({\n  c.at\n});\nkept :: (fn(c : &mut Cell) -> &mut i32)({\n  c.at\n});\n";
+/// The origin table of a signature: each elided reference of a parameter
+/// has its own origin, a declared origin parameter is itself at every
+/// position that names it, a reference inside a parameter's type has its
+/// position, `static`. The result's own rows (`'result` and what it holds)
+/// need a body that returns a reference, which ends in the evaluator's
+/// `addr_of`: they are in the goldens of the combined tree.
+_ORIGINS :: "Pair :: struct(a : i32, b : i32);\neither :: (fn(p : &Pair, q : &Pair) -> i32)({\n  p.a\n});\ndeclared :: (fn(generic(o : Origin), p : &(Pair, o), q : &(Pair, o)) -> i32)({\n  q.b\n});\ninside :: (fn(t : Tuple(&i32, &Pair)) -> i32)({\n  t.0.*\n});\nfixed :: (fn() -> &(str, static))({\n  \"text\"\n});\n";
 /// Heads of the other families.
 _OTHERS :: "total :: (fn(n : i32) -> i32)({\n  (mut(sum) : i32) = i32(0);\n  (mut(i) : i32) = i32(0);\n  while(i < n, i = (i + i32(1)), {\n    sum = (sum + i);\n  });\n  sum\n});\ntwice :: (fn(n : i32) -> i32)({\n  total(n) + total(n)\n});\n";
 
@@ -107,19 +120,26 @@ test("yir build, spine: blocks, constants and identifiers lower and validate", {
   assert(run.bodies == usize(5), "a body of the program was not lowered");
   assert(_matches_golden("blocks", &run, io), "the dumps differ from tests/yir/dump/spine/blocks.yir");
 });
-test("yir build, spine: `e.f`, `e.*`, `&p`, `&mut p` and a module-level binding are places", {
+test("yir build, spine: `e.f`, `e.*` through a reference, a `Box` and a reference field, and a module-level binding are places", {
   run := _lower("places", _PLACES, YirMode.All, io);
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
   assert(run.bodies == usize(8), "a body of the program was not lowered");
   assert(_matches_golden("places", &run, io), "the dumps differ from tests/yir/dump/spine/places.yir");
 });
-test("yir build, spine: a signature's origins are named and the result's are known", {
+test("yir build, spine: the origins of a signature's parameters are named", {
   run := _lower("origins", _ORIGINS, YirMode.All, io);
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
-  assert(run.bodies >= usize(5), "a body of the program was not lowered");
+  assert(run.bodies == usize(4), "a body of the program was not lowered");
   assert(_matches_golden("origins", &run, io), "the dumps differ from tests/yir/dump/spine/origins.yir");
+});
+test("yir build, spine: a raw pointer that is a reference's value is borrowed through, and the result's origin rows are entered", {
+  run := _lower("pointers", _POINTERS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(2), "a body of the program was not lowered");
+  assert(_matches_golden("pointers", &run, io), "the dumps differ from tests/yir/dump/spine/pointers.yir");
 });
 test("yir build, spine: a program lowers to the same bytes twice", {
   first := _lower("blocks", _BLOCKS, YirMode.All, io);
@@ -147,8 +167,8 @@ test("yir build, spine: under `YO_YIR=loans` a body that holds no loan is skippe
   run := _lower("places", _PLACES, YirMode.Loans, io);
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
-  // `field`, `second` and `count` have neither a reference nor a `ref`.
-  assert(run.bodies == usize(5), "the bodies kept are not the five that hold a loan");
+  // `field`, `owned`, `second` and `count` have neither a reference nor a `ref`.
+  assert(run.bodies == usize(4), "the bodies kept are not the four that hold a loan");
 });
 test("yir build, spine: with the knob off nothing is lowered or counted", {
   before := yir_counts().len();
