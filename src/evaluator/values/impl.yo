@@ -109,7 +109,7 @@ pragma(Pragma.AllowUnsafe);
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
-{ EvalValue, EvalValueNode, FuncValData, create_type_value, create_unknown_val, lookup_enum_cfid, no_values, shared_values, lookup_type_ctor_value } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, FuncValData, is_func_val, create_type_value, create_unknown_val, lookup_enum_cfid, no_values, shared_values, lookup_type_ctor_value } :: import("../../value.yo");
 {
   EvalContext,
   copy_eval_context,
@@ -7757,6 +7757,40 @@ _c3_eval_colon_pair :: (
   .Ok(())
 });
 
+/// A trait default an impl takes: the trait's own value `shared`, and the copy
+/// `minted` for this impl, of the type `ty`.
+_FilledDefault :: struct(label : String, ty : TypeValue, shared : EvalValue, minted : EvalValue);
+/// The trait default `d_val` for one impl: a copy of its body under a fresh
+/// function id, of the type `sub_ty`, to be evaluated with `Self` as the impl's
+/// receiver. Another value than a function is itself.
+_mint_trait_default :: (fn(d_val : &EvalValue, sub_ty : &TypeValue, tok : &Token, ensures(is_func_val(d_val) == is_func_val(&minted))) -> (minted : EvalValue))(
+  match(
+    d_val,
+    Rc(.FuncVal(fvd, cvs)) => {
+      fresh_id := stable_func_id(String.from("fn_"), &tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column));
+      register_func_type(fresh_id.clone(), Rc.clone(sub_ty));
+      Rc.new(
+        EvalValueNode.FuncVal(
+          Rc.new(
+            FuncValData(
+              forall_names : fvd.*.forall_names.clone(),
+              params : fvd.*.params.clone(),
+              param_type_names : fvd.*.param_type_names.clone(),
+              evidence_params : fvd.*.evidence_params.clone(),
+              body : clone_expr_fresh_ids(&fvd.*.body),
+              cap_names : fvd.*.cap_names.clone(),
+              cap_tys : fvd.*.cap_tys.clone(),
+              func_id : fresh_id,
+              env_key : fvd.*.env_key
+            )
+          ),
+          Rc.clone(cvs)
+        )
+      )
+    },
+    _ => Rc.clone(d_val)
+  )
+);
 /// Register a Case-2 member into the provisional registry — or, when a sibling's
 /// early reference already registered this member's phase-A entry (same
 /// func_id), update that entry in place (plans/reference/LAZY_TOPLEVEL_BINDINGS.md P3).
@@ -9693,6 +9727,7 @@ evaluate_module_value :: (
             Rc(.TraitT({ body : dtf_labels_body, id : dtf_trait_id })) => {
               dtf_labels := dtf_labels_body.field_labels();
               dtf_types := dtf_labels_body.field_types();
+              dtf_filled := ArrayList(_FilledDefault).new();
               (dfi : usize) = usize(0);
               while(dfi < dtf_labels.len(), {
                 d_label := match(dtf_labels.get(dfi).cloned(), .Some(l) => l, .None => String.from(""));
@@ -9745,223 +9780,192 @@ evaluate_module_value :: (
                     get_trait_default(dtf_trait_id.clone(), d_label.clone()),
                     .Some(d_val) => {
                       d_sub_ty := _freshen_return_only_somes(_substitute_self_in_method_ty(&d_ty, &receiver_ty));
-                      // PER-IMPL MATERIALIZATION (defaults materialize
-                      // in the impl's env where Self is
-                      // concrete): the shared default FuncVal's body was
-                      // evaluated at TRAIT-VALUE creation with Self UNBOUND —
-                      // its `Self.(==)` never resolved when the receiver had
-                      // multiple `==` overloads (the multi-overload defer needs
-                      // a bound receiver), and with a non-generic registered
-                      // type no call-time spec ever re-evaluates the body, so
-                      // codegen FTT'd (impl.test.yo heterogeneous `!=`,
-                      // root-cause map layer 8). Mint a fresh-id body clone and
-                      // evaluate it HERE with Self = the impl receiver and the
-                      // params bound at the Self-substituted types; a failing
-                      // materialization falls back to the shared default.
-                      d_reg_val := match(
-                        Rc.clone(d_val),
-                        Rc(.FuncVal(d_fvd, d_cvs)) => {
-                          d_tok := ast_expr_token(expr);
-                          d_fresh_id := stable_func_id(String.from("fn_"), &d_tok.*.module_path.*, usize(d_tok.*.row), usize(d_tok.*.column));
-                          d_body_clone := clone_expr_fresh_ids(&d_fvd.*.body);
-                          d_fresh := Rc.new(
-                            EvalValueNode.FuncVal(
-                              Rc.new(
-                                FuncValData(
-                                  forall_names : d_fvd.*.forall_names.clone(),
-                                  params : d_fvd.*.params.clone(),
-                                  param_type_names : d_fvd.*.param_type_names.clone(),
-                                  evidence_params : d_fvd.*.evidence_params.clone(),
-                                  body : d_body_clone.clone(),
-                                  cap_names : d_fvd.*.cap_names.clone(),
-                                  cap_tys : d_fvd.*.cap_tys.clone(),
-                                  func_id : d_fresh_id.clone(),
-                                  env_key : d_fvd.*.env_key
-                                )
-                              ),
-                              Rc.clone(d_cvs)
-                            )
-                          );
-                          register_func_type(d_fresh_id.clone(), d_sub_ty.clone());
-                          d_saved_self := ctx.self_type.clone();
-                          ctx.self_type = Option(TypeValue).Some(receiver_ty.clone());
-                          // The default is evaluated in ITS OWN definition scope (the trait's
-                          // module), built the way a call builds it (`capture_env_for`),
-                          // not in the impl's: a default body naming something its
-                          // module imports (`FormatSpec` in a std/fmt trait
-                          // default) must not depend on what the implementing module
-                          // happens to import.
-                          d_env := capture_env_for(
-                            d_fvd.*.func_id.clone(),
-                            d_fvd.*.env_key,
-                            &d_fvd.*.cap_names,
-                            &d_fvd.*.cap_tys,
-                            &d_cvs,
-                            Rc.clone(ast_expr_token(&d_fvd.*.body).*.module_path)
-                          );
-                          ___df := d_env.push_frame(false);
-                          d_pts := match(&d_sub_ty, Rc(.Func({ param_types : d_ppts })) => Rc.clone(d_ppts), _ => no_types());
-                          // The declared `inout` flags, read off the same
-                          // Self-substituted type the signature is emitted
-                          // from. Pointer-ness travels through TWO channels
-                          // (issues/fixed/specialized-inout-param-loses-ref-with-comptime-arg.md):
-                          // the C signature from the parameter slot's `&mut`, the
-                          // body's `p` vs `(*p)` from `Variable.is_ref` on the
-                          // binding the body's atoms record. Binding the
-                          // params here with `is_ref` unset made every
-                          // `self : &mut Self` default body read `self.field` on a
-                          // pointer and pass `&(self)` — a `T**` — to sibling
-                          // methods (issues/fixed/trait-default-inout-self-bound-by-value.md).
-                          d_p_is_ref := match(
-                            &d_sub_ty,
-                            Rc(.Func({ result : _ })) => fn_param_mut_ref_flags(&d_sub_ty),
-                            _ => no_flags()
-                          );
-                          (d_pi : usize) = usize(0);
-                          while(d_pi < d_fvd.*.params.len(), {
-                            d_pn := match(d_fvd.*.params.get(d_pi).cloned(), .Some(n) => n, .None => String.from(""));
-                            d_pt := match(slot_pointee_at(&d_pts, d_pi), .Some(t) => t, .None => t_unit());
-                            ___dpv := add_variable_to_env(
-                              &d_env,
-                              &d_pn,
-                              &d_pt,
-                              Option(EvalValue).Some(create_unknown_val(&d_pt)),
-                              false,
-                              false,
-                              false,
-                              false,
-                              synthetic_token(&d_pn, &d_env.module_path().*)
-                            );
-                            match(
-                              ___dpv,
-                              .Some(d_pvar) => {
-                                d_pvar.*.set_is_parameter(true);
-                                if(match(d_p_is_ref.get(d_pi), .Some(b) => b, .None => false), {
-                                  variable_set_is_ref(&d_pvar, true);
-                                  d_pvar.*.set_is_reassignable(true);
-                                });
-                                // A projection's `&T` parameter is passed by
-                                // pointer (`fn_param_is_ptr_borrow`).
-                                if(fn_param_is_ptr_borrow(&d_sub_ty, d_pi), {
-                                  variable_set_is_ref(&d_pvar, true);
-                                });
-                                // A `&T` parameter: a borrow decision 33's
-                                // markers pass bare.
-                                d_by_value := match(match(&d_sub_ty, Rc(.Func({ result : _ })) => fn_param_by_value_at(&d_sub_ty, d_pi), _ => Option(bool).None), .Some(b) => b, .None => false);
-                                if(!match(d_p_is_ref.get(d_pi), .Some(b) => b, .None => false) && !d_by_value, {
-                                  variable_set_is_imm_borrow(&d_pvar, true);
-                                });
-                                // A by-value parameter OWNS its argument, as
-                                // `bind_parameter` binds it: a default whose
-                                // `self : Self` moves a move-only receiver was
-                                // E0901 "it is borrowed"
-                                // (issues/fixed/2026-11-05-a-trait-default-cannot-move-its-by-value-self.md).
-                                if(d_by_value, {
-                                  d_pvar.*.set_is_owning_the_rc_value(by_value_param_owns(&d_pt));
-                                });
-                              },
-                              .None => ()
-                            );
-                            d_pi = (d_pi + usize(1));
-                          });
-                          d_out := ArrayList(AstExpr).new();
-                          d_depths := forcing_depths();
-                          g_mat_default_err.with_mut(xs => xs.clear());
-                          _materialize_default_body(&d_body_clone, d_sub_ty.clone(), d_fresh_id.clone(), &d_env, ctx, &mut d_out);
-                          truncate_forcing_depths(d_depths);
-                          d_env.pop_frame();
-                          ctx.self_type = d_saved_self;
-                          // Phase 6 step 2 (census site #14): with `Self` this
-                          // impl's concrete receiver and a signature with no
-                          // type variable left, nothing a call supplies can
-                          // make the default body type-check — its failure is
-                          // this impl's error, not a reason to fall back to the
-                          // shared default (which codegen then emits as an
-                          // abort() stub). A comptime result still waits for
-                          // its call's values.
-                          d_concrete := (
-                            (get_all_some_types(&receiver_ty).len() == usize(0)) && (get_all_some_types(&d_sub_ty).len() == usize(0))
-                            && !match(&d_sub_ty, Rc(.Func({ meta : d_cm })) => d_cm.*.*.result_is_comptime_only, _ => false)
-                          );
-                          if((d_out.len() == usize(0)) && d_concrete && !propagate_def_time_errors(), {
-                            match(
-                              g_mat_default_err.with(_c_first_yoerror),
-                              .Some(d_err) => {
-                                g_mat_default_err.with_mut(xs => xs.clear());
-                                return(
-                                  .Err(
-                                    dyn(
-                                      Box.new(
-                                        reanchor_primary_at(
-                                          &d_err,
-                                          ast_expr_token(&field_expr),
-                                          `raised in the default body of "${d_label}", which trait ${type_to_string(&ctt2)} gives ${type_to_string(&receiver_ty)} because this impl does not provide it`
-                                        )
-                                      )
-                                    )
-                                  )
-                                );
-                              },
-                              .None => ()
-                            );
-                          });
-                          // Census (Phase 6): a default kept for an impl whose
-                          // receiver or signature still has a type variable.
-                          if((d_out.len() == usize(0)) && debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-                            match(
-                              g_mat_default_err.with(_c_first_yoerror),
-                              .Some(d_kept) => {
-                                d_kept_code := match(d_kept.diagnostics.get(usize(0)).cloned(), .Some(d) => match(&d.code, .Some(c) => c.clone(), .None => String.from("-")), .None => String.from("-"));
-                                eprintln(`[kept] site=mat-default code=${d_kept_code} owner=${d_label}`);
-                              },
-                              .None => ()
-                            );
-                          });
-                          // Only adopt the clone when its body eval SUCCEEDED
-                          // (out non-empty); otherwise rebuild the shared
-                          // default from its own fields (EvalValue is not
-                          // Clone) so prior behavior is kept.
-                          cond(
-                            (d_out.len() > usize(0)) => d_fresh,
-                            true => Rc.new(
-                              EvalValueNode.FuncVal(
-                                Rc.new(
-                                  FuncValData(
-                                    forall_names : d_fvd.*.forall_names.clone(),
-                                    params : d_fvd.*.params.clone(),
-                                    param_type_names : d_fvd.*.param_type_names.clone(),
-                                    evidence_params : d_fvd.*.evidence_params.clone(),
-                                    body : Rc.clone(d_fvd.*.body),
-                                    cap_names : d_fvd.*.cap_names.clone(),
-                                    cap_tys : d_fvd.*.cap_tys.clone(),
-                                    func_id : d_fvd.*.func_id.clone(),
-                                    env_key : d_fvd.*.env_key
-                                  )
-                                ),
-                                Rc.clone(d_cvs)
-                              )
-                            )
-                          )
-                        },
-                        _ => Rc.clone(d_val)
-                      );
+                      // Every default is registered before the first one is
+                      // evaluated: a default may call one declared after it
+                      // (issues/fixed/2026-12-24-a-trait-default-cannot-call-a-member-declared-after-it.md).
+                      d_minted := _mint_trait_default(&d_val, &d_sub_ty, &ast_expr_token(expr));
                       register_type_trait_method(
                         &receiver_type_id,
                         MethodEntry(
                           label : d_label.clone(),
-                          ty : d_sub_ty,
-                          value : Option(EvalValue).Some(d_reg_val),
+                          ty : Rc.clone(d_sub_ty),
+                          value : Option(EvalValue).Some(Rc.clone(d_minted)),
                           source_trait_id : type_id_or_empty(&ctt2),
                           needs_pointer_conversion : false,
                           self_type : Option(TypeValue).None,
                           owner : String.new()
                         )
                       );
+                      dtf_filled.push(_FilledDefault(label : d_label, ty : d_sub_ty, shared : d_val, minted : d_minted));
                     },
                     .None => ()
                   );
                 });
                 dfi = (dfi + usize(1));
+              });
+              for(dtf_filled, d_filled => {
+                { label : d_label, ty : d_sub_ty, shared : d_val, minted : d_fresh } := d_filled;
+                match(
+                  d_fresh,
+                  Rc(.FuncVal(d_fvd, d_cvs)) => {
+                    // PER-IMPL MATERIALIZATION (defaults materialize
+                    // in the impl's env where Self is
+                    // concrete): the shared default FuncVal's body was
+                    // evaluated at TRAIT-VALUE creation with Self UNBOUND —
+                    // its `Self.(==)` never resolved when the receiver had
+                    // multiple `==` overloads (the multi-overload defer needs
+                    // a bound receiver), and with a non-generic registered
+                    // type no call-time spec ever re-evaluates the body, so
+                    // codegen FTT'd (impl.test.yo heterogeneous `!=`,
+                    // root-cause map layer 8). Mint a fresh-id body clone and
+                    // evaluate it HERE with Self = the impl receiver and the
+                    // params bound at the Self-substituted types; a failing
+                    // materialization falls back to the shared default.
+                    d_fresh_id := d_fvd.*.func_id.clone();
+                    d_body_clone := Rc.clone(d_fvd.*.body);
+                    d_saved_self := ctx.self_type.clone();
+                    ctx.self_type = Option(TypeValue).Some(receiver_ty.clone());
+                    // The default is evaluated in ITS OWN definition scope (the trait's
+                    // module), built the way a call builds it (`capture_env_for`),
+                    // not in the impl's: a default body naming something its
+                    // module imports (`FormatSpec` in a std/fmt trait
+                    // default) must not depend on what the implementing module
+                    // happens to import.
+                    d_env := capture_env_for(
+                      match(&d_val, Rc(.FuncVal(d_shared, _)) => d_shared.*.func_id.clone(), _ => d_fresh_id.clone()),
+                      d_fvd.*.env_key,
+                      &d_fvd.*.cap_names,
+                      &d_fvd.*.cap_tys,
+                      &d_cvs,
+                      Rc.clone(ast_expr_token(&d_fvd.*.body).*.module_path)
+                    );
+                    ___df := d_env.push_frame(false);
+                    d_pts := match(&d_sub_ty, Rc(.Func({ param_types : d_ppts })) => Rc.clone(d_ppts), _ => no_types());
+                    // The declared `inout` flags, read off the same
+                    // Self-substituted type the signature is emitted
+                    // from. Pointer-ness travels through TWO channels
+                    // (issues/fixed/specialized-inout-param-loses-ref-with-comptime-arg.md):
+                    // the C signature from the parameter slot's `&mut`, the
+                    // body's `p` vs `(*p)` from `Variable.is_ref` on the
+                    // binding the body's atoms record. Binding the
+                    // params here with `is_ref` unset made every
+                    // `self : &mut Self` default body read `self.field` on a
+                    // pointer and pass `&(self)` — a `T**` — to sibling
+                    // methods (issues/fixed/trait-default-inout-self-bound-by-value.md).
+                    d_p_is_ref := match(
+                      &d_sub_ty,
+                      Rc(.Func({ result : _ })) => fn_param_mut_ref_flags(&d_sub_ty),
+                      _ => no_flags()
+                    );
+                    (d_pi : usize) = usize(0);
+                    while(d_pi < d_fvd.*.params.len(), {
+                      d_pn := match(d_fvd.*.params.get(d_pi).cloned(), .Some(n) => n, .None => String.from(""));
+                      d_pt := match(slot_pointee_at(&d_pts, d_pi), .Some(t) => t, .None => t_unit());
+                      ___dpv := add_variable_to_env(
+                        &d_env,
+                        &d_pn,
+                        &d_pt,
+                        Option(EvalValue).Some(create_unknown_val(&d_pt)),
+                        false,
+                        false,
+                        false,
+                        false,
+                        synthetic_token(&d_pn, &d_env.module_path().*)
+                      );
+                      match(
+                        ___dpv,
+                        .Some(d_pvar) => {
+                          d_pvar.*.set_is_parameter(true);
+                          if(match(d_p_is_ref.get(d_pi), .Some(b) => b, .None => false), {
+                            variable_set_is_ref(&d_pvar, true);
+                            d_pvar.*.set_is_reassignable(true);
+                          });
+                          // A projection's `&T` parameter is passed by
+                          // pointer (`fn_param_is_ptr_borrow`).
+                          if(fn_param_is_ptr_borrow(&d_sub_ty, d_pi), {
+                            variable_set_is_ref(&d_pvar, true);
+                          });
+                          // A `&T` parameter: a borrow decision 33's
+                          // markers pass bare.
+                          d_by_value := match(match(&d_sub_ty, Rc(.Func({ result : _ })) => fn_param_by_value_at(&d_sub_ty, d_pi), _ => Option(bool).None), .Some(b) => b, .None => false);
+                          if(!match(d_p_is_ref.get(d_pi), .Some(b) => b, .None => false) && !d_by_value, {
+                            variable_set_is_imm_borrow(&d_pvar, true);
+                          });
+                          // A by-value parameter OWNS its argument, as
+                          // `bind_parameter` binds it: a default whose
+                          // `self : Self` moves a move-only receiver was
+                          // E0901 "it is borrowed"
+                          // (issues/fixed/2026-11-05-a-trait-default-cannot-move-its-by-value-self.md).
+                          if(d_by_value, {
+                            d_pvar.*.set_is_owning_the_rc_value(by_value_param_owns(&d_pt));
+                          });
+                        },
+                        .None => ()
+                      );
+                      d_pi = (d_pi + usize(1));
+                    });
+                    d_out := ArrayList(AstExpr).new();
+                    d_depths := forcing_depths();
+                    g_mat_default_err.with_mut(xs => xs.clear());
+                    _materialize_default_body(&d_body_clone, d_sub_ty.clone(), d_fresh_id.clone(), &d_env, ctx, &mut d_out);
+                    truncate_forcing_depths(d_depths);
+                    d_env.pop_frame();
+                    ctx.self_type = d_saved_self;
+                    // Phase 6 step 2 (census site #14): with `Self` this
+                    // impl's concrete receiver and a signature with no
+                    // type variable left, nothing a call supplies can
+                    // make the default body type-check — its failure is
+                    // this impl's error, not a reason to fall back to the
+                    // shared default (which codegen then emits as an
+                    // abort() stub). A comptime result still waits for
+                    // its call's values.
+                    d_concrete := (
+                      (get_all_some_types(&receiver_ty).len() == usize(0)) && (get_all_some_types(&d_sub_ty).len() == usize(0))
+                      && !match(&d_sub_ty, Rc(.Func({ meta : d_cm })) => d_cm.*.*.result_is_comptime_only, _ => false)
+                    );
+                    if((d_out.len() == usize(0)) && d_concrete && !propagate_def_time_errors(), {
+                      match(
+                        g_mat_default_err.with(_c_first_yoerror),
+                        .Some(d_err) => {
+                          g_mat_default_err.with_mut(xs => xs.clear());
+                          return(
+                            .Err(
+                              dyn(
+                                Box.new(
+                                  reanchor_primary_at(
+                                    &d_err,
+                                    ast_expr_token(&field_expr),
+                                    `raised in the default body of "${d_label}", which trait ${type_to_string(&ctt2)} gives ${type_to_string(&receiver_ty)} because this impl does not provide it`
+                                  )
+                                )
+                              )
+                            )
+                          );
+                        },
+                        .None => ()
+                      );
+                    });
+                    // Census (Phase 6): a default kept for an impl whose
+                    // receiver or signature still has a type variable.
+                    if((d_out.len() == usize(0)) && debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
+                      match(
+                        g_mat_default_err.with(_c_first_yoerror),
+                        .Some(d_kept) => {
+                          d_kept_code := match(d_kept.diagnostics.get(usize(0)).cloned(), .Some(d) => match(&d.code, .Some(c) => c.clone(), .None => String.from("-")), .None => String.from("-"));
+                          eprintln(`[kept] site=mat-default code=${d_kept_code} owner=${d_label}`);
+                        },
+                        .None => ()
+                      );
+                    });
+                    // A default whose body did not evaluate is the trait's
+                    // shared one: an entry is kept for a receiver or a
+                    // signature that still has a type variable.
+                    if(d_out.len() == usize(0), {
+                      _ := update_type_trait_method_entry(false, &receiver_type_id, &d_fresh_id, &d_sub_ty, &d_val, &type_id_or_empty(&ctt2));
+                    });
+                  },
+                  _ => ()
+                );
               });
             },
             _ => ()
