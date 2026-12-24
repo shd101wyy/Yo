@@ -252,10 +252,19 @@ derive(ClosureTrait, Copy, Clone, Eq(ClosureTrait));
 /// `RcDecr`, their atomic twins, `RcForgetPayload`), the allocation of a
 /// cell from its payload and its allocator (`CellNew`, `AtomicCellNew`), a
 /// generator's and a coroutine's steps (`GenNext`, `GenDrop`,
-/// `CoroResume`), `Panic` (the message and the location; a `diverge`
-/// follows it), and the C library calls the builtins make (`MsSleep`, `Errno`,
-/// `GetRandom`, `Arc4RandomBuf`, `BcryptGenRandom`, `GetEntropy`,
-/// `VaStart`).
+/// `CoroResume`), the start of a future (`FutureStart`), `Panic` (the
+/// message and the location; a `diverge` follows it), and the C library
+/// calls the builtins make (`MsSleep`, `Errno`, `GetRandom`,
+/// `Arc4RandomBuf`, `BcryptGenRandom`, `GetEntropy`, `VaStart`).
+///
+/// `FutureStart` makes the cell of an `io.async` instance's future: its
+/// operands are the future's value, moved, and the allocator when the start
+/// is placed, and its `sig` goes from the value's type to the type of the
+/// slot that erases the future. A store, a `return`, an argument or an
+/// `io.spawn` that puts such a value where a cell is held is this call into
+/// a temporary and then an ordinary `use(move t)`: no store starts a future
+/// by itself. Only `suspend(await)` takes a value that is not started, and
+/// starts it as part of the await.
 RuntimeFn :: enum(
   RcIncr,
   RcDecr,
@@ -267,6 +276,7 @@ RuntimeFn :: enum(
   GenNext,
   GenDrop,
   CoroResume,
+  FutureStart,
   Panic,
   MsSleep,
   Errno,
