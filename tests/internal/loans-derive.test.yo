@@ -389,7 +389,7 @@ _record :: (fn(id : &(str, static)) -> TypeValue)({
   register_capture_borrows(String.from(id), &bs);
   _struct(id, "", "", "s rx", _two(&t_ptr(&_opt(&_ref_ty(&t_i32()))), &t_ptr(&_ref_ty(&t_i32()))), _none(), false)
 });
-test("§5.6 a literal and its slot: `slot`'s position is one with the closure's, and `rx`'s flows into it", {
+test("§5.6 a literal and its slot: what `rx` holds flows into `slot`, and the loan of `slot` only into the closure", {
   mut(b) := _new(&t_unit());
   slot := _local(&mut b, &_opt(&_ref_ty(&t_i32())));
   x := _local(&mut b, &_ref_ty(&t_i32()));
@@ -403,7 +403,7 @@ test("§5.6 a literal and its slot: `slot`'s position is one with the closure's,
   _make(&mut b, c, AggregateKind.Captures, &_record("capture_d1"), &_l2(s, rx));
   _same(
     _facts_of(b),
-    "L0 s0 &mut _1 -> _3.0\nL1 s1 &_2 -> _4.0\ns1 _2.0 -> _4.1\ns2 _3.0 -> s2?0\ns2 _4.0 -> s2?2\ns2 _4.1 -> s2?3\ns2 s2?0 -> _5.0\ns2 s2?2 -> _5.0\ns2 s2?3 -> _5.0\ns0 _1.0 = _3.1\ns2 _3.1 = s2?1\ns2 s2?1 = _5.0\n",
+    "L0 s0 &mut _1 -> _3.0\nL1 s1 &_2 -> _4.0\ns1 _2.0 -> _4.1\ns2 _3.0 -> s2?0\ns2 _4.0 -> s2?2\ns2 _4.1 -> s2?3\ns2 s2?2 -> s2?1\ns2 s2?3 -> s2?1\ns2 s2?0 -> _5.0\ns2 s2?1 -> _5.0\ns2 s2?2 -> _5.0\ns2 s2?3 -> _5.0\ns0 _1.0 = _3.1\ns2 _3.1 = s2?1\n",
     "the literal"
   );
 });
@@ -678,6 +678,36 @@ test("§4.1 a function value: read by its type, and it holds nothing", {
   target := _moved(&b, f);
   _call(&mut b, r, Callee.Indirect(target : target), &_l1(x));
   _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\n", "the argument's alone");
+});
+/// A call of a function value that holds `fn(generic(T), d : &mut T, v : T)` at
+/// `T = &i32`; `twice`: two statements fill the local it is in.
+_through_a_value :: (fn(twice : bool) -> String)({
+  t := t_some_t(&String.from("T"), usize(1));
+  def_sig := _func("T", "d v", "", _two(&t_reference(&t, true), &t), &t_unit());
+  at := _ref_ty(&t_i32());
+  sig := _func("", "d v", "", _two(&t_reference(&at, true), &at), &t_unit());
+  mut(b) := _new(&t_unit());
+  f := _local(&mut b, &sig);
+  g := _local(&mut b, &sig);
+  x := _local(&mut b, &t_reference(&at, true));
+  y := _local(&mut b, &at);
+  r := _local(&mut b, &t_unit());
+  mut(args) := ArrayList(TypeArg).new();
+  args.push(TypeArg(name : String.from("T"), ty : at));
+  held := b.add_fn(String.from("f"), String.from("f"), &def_sig, &sig, &args, .None);
+  into := b.place_of(f);
+  (mut(i) : usize) = usize(0);
+  while(i < if(twice, usize(2), usize(1)), i = (i + usize(1)), {
+    _s := b.assign(into, Rvalue.Use(operand : Operand.Func(f : held)), _why());
+  });
+  _use(&mut b, g, f);
+  target := _moved(&b, g);
+  _call(&mut b, r, Callee.Indirect(target : target), &_l2(x, y));
+  _facts_of(b)
+});
+test("§4.1 a function value: the one function a local can hold is read by its definition", {
+  _same(_through_a_value(false), "s2 _3.0 -> s2?0\ns2 _4.0 -> s2?1\ns2 _3.1 = s2?1\n", "both are at `T`");
+  _same(_through_a_value(true), "s3 _3.0 -> s3?0\ns3 _4.0 -> s3?2\ns3 _3.1 = s3?1\n", "read by its type");
 });
 test("§4.6 a closure's signature is in the body's scope: its origins and type variables are the body's", {
   // `c : &Impl(Fn(a : &(i32, p)) -> T)` in a body that declares `p` and `T`.

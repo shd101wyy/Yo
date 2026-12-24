@@ -92,6 +92,10 @@ Position :: struct(
   /// Some occurrence of it is below a reference: the place it types is another
   /// value's, not the holder's own.
   lent : bool,
+  /// Some occurrence of it is in a cell, or behind what may hide one (an opaque
+  /// value, a type variable, a function's slots): what is there can change
+  /// through another path than the holder's own.
+  shared : bool,
   /// Bound at each call of a function type (an elided `&` of its slots, or an
   /// origin parameter of its own): a value of the type holds nothing there.
   per_call : bool,
@@ -181,6 +185,8 @@ _Context :: struct(
   invariant : bool,
   /// Below a reference.
   lent : bool,
+  /// See `Position.shared`.
+  shared : bool,
   /// Inside a function type's slots, whose own origin names are `binders`.
   in_function : bool,
   binders : ArrayList(String),
@@ -217,7 +223,7 @@ _Head :: enum(
 );
 derive(_Head, Copy, Clone, Eq(_Head));
 /// A position at a node, before it has an index.
-_Own :: struct(kind : PositionKind, origin : TypeValue, invariant : bool, lent : bool, per_call : bool);
+_Own :: struct(kind : PositionKind, origin : TypeValue, invariant : bool, lent : bool, shared : bool, per_call : bool);
 derive(_Own, Clone);
 /// A type variable: what it is known by, and what it is written as.
 _Variable :: struct(id : String, name : String, whole : bool);
@@ -244,7 +250,7 @@ _Node :: struct(
 _Link :: struct(args : ArrayList(usize), held : ArrayList(usize), fixed : bool);
 derive(_Link, Clone);
 /// How the fields of an instance place one of its positions.
-_Placed :: struct(invariant : bool, lent : bool);
+_Placed :: struct(invariant : bool, lent : bool, shared : bool);
 derive(_Placed, Copy, Clone, Eq(_Placed));
 /// One thing an instance holds and names nowhere. `key` says where: the fields
 /// that lead there, through the instances between (`_held_key`).
@@ -309,7 +315,7 @@ _refresh :: (fn(w : &mut TypeWalk, ensures(w.epoch == type_shape_epoch())) -> un
   if(w.epoch != type_shape_epoch(), _forget(w))
 );
 _top :: (fn(bindings : &ArrayList(TypeBinding), ensures(!cx.invariant && !cx.stale)) -> (cx : _Context))(
-  _Context(invariant : false, lent : false, in_function : false, binders : ArrayList(String).new(), bindings : bindings.clone(), resolving : ArrayList(String).new(), stale : false)
+  _Context(invariant : false, lent : false, shared : false, in_function : false, binders : ArrayList(String).new(), bindings : bindings.clone(), resolving : ArrayList(String).new(), stale : false)
 );
 /// `cx` below a part that is invariant when `here`.
 _below :: (fn(cx : &_Context, here : bool, ensures(inner.invariant == (cx.invariant || here))) -> (inner : _Context))({
@@ -340,6 +346,7 @@ _own_at :: (fn(cx : &_Context, kind : PositionKind, origin : &TypeValue, ensures
     origin : if(cx.stale && !is_static_origin(origin), t_origin_elided(), Rc.clone(origin)),
     invariant : cx.invariant,
     lent : cx.lent,
+    shared : (cx.shared || (kind == PositionKind.Opaque)),
     per_call : (cx.in_function && bound_here)
   )
 });
@@ -485,6 +492,7 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
       slots.in_function = true;
       _push_labels(&mut slots.binders, &meta.*.*.param_labels);
       match(&meta.*.*.origin_labels, .Some(ls) => _push_labels(&mut slots.binders, ls), .None => ());
+      slots.shared = true;
       taken := _below(&slots, true);
       children := ArrayList(Rc(_Node)).new();
       try(_nodes(param_types, &taken, &mut children));
@@ -519,7 +527,8 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
     Rc(.TypeAppT(constructor, args)) => {
       // What the constructor does with its arguments is not known, so the
       // application has them and a position of its own, all invariant.
-      exact := _below(cx, true);
+      mut(exact) := _below(cx, true);
+      exact.shared = true;
       own := ArrayList(_Own).new();
       own.push(_own_at(&exact, PositionKind.Opaque, &t_origin_elided()));
       children := ArrayList(Rc(_Node)).new();
@@ -584,7 +593,7 @@ _variable_node :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeVal
     .None => ()
   );
   own := ArrayList(_Own).new();
-  own.push(_Own(kind : PositionKind.Variable, origin : t_origin_elided(), invariant : cx.invariant, lent : cx.lent, per_call : false));
+  own.push(_Own(kind : PositionKind.Variable, origin : t_origin_elided(), invariant : cx.invariant, lent : cx.lent, shared : true, per_call : false));
   .Ok(_standing_for(&_inner(_Head.Variable, `variable:${id}`, t, own, ArrayList(Rc(_Node)).new(), cx), &is_))
 });
 /// Whether a borrow is recorded for the capture `label`, and an exclusive one.
@@ -974,6 +983,7 @@ _slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &_Frame, ensures(match(
         placed := match(w.instances(at).placed.get(j).copied(), .Some(x) => x, .None => _nowhere());
         out(o).own.invariant = (out(o).own.invariant || placed.invariant);
         out(o).own.lent = (out(o).own.lent || placed.lent);
+        out(o).own.shared = (out(o).own.shared || placed.shared);
         j = (j + usize(1));
       });
     });
@@ -1006,11 +1016,12 @@ _slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &_Frame, ensures(match(
   );
   .Ok(out)
 });
-_nowhere :: (fn(ensures(!p.invariant && !p.lent)) -> (p : _Placed))(_Placed(invariant : false, lent : false));
+_nowhere :: (fn(ensures(!p.invariant && !p.lent)) -> (p : _Placed))(_Placed(invariant : false, lent : false, shared : false));
 _last_slot :: (fn(n : &Rc(_Node), origin : &TypeValue, placed : _Placed, of : &TypeValue, path : String, ensures(!s.behind_pointer)) -> (s : _Slot))({
   mut(own) := _own_at(&n.*.*.within, PositionKind.Held, origin);
   own.invariant = (own.invariant || placed.invariant);
   own.lent = (own.lent || placed.lent);
+  own.shared = (own.shared || placed.shared);
   _Slot(own : own, variable : Option(VariableSlot).None, of : Rc.clone(of), behind_pointer : false, path : path, from : ArrayList(usize).new())
 });
 /// `n` has the shape of some arguments of the frame: position by position its
@@ -1246,8 +1257,8 @@ _settle_round :: (fn(w : &mut TypeWalk, ensures(r.is_err() || (w.instances.len()
   });
   .Ok(())
 });
-_placed_too :: (fn(known : _Placed, here : _Placed, ensures((r.invariant || !here.invariant) && (r.lent || !here.lent))) -> (r : _Placed))(
-  _Placed(invariant : (known.invariant || here.invariant), lent : (known.lent || here.lent))
+_placed_too :: (fn(known : _Placed, here : _Placed, ensures((r.invariant || !here.invariant) && (r.lent || !here.lent) && (r.shared || !here.shared))) -> (r : _Placed))(
+  _Placed(invariant : (known.invariant || here.invariant), lent : (known.lent || here.lent), shared : (known.shared || here.shared))
 );
 /// One reading of the fields of instance `at`. True when it said something new.
 _settle_one :: (fn(w : &mut TypeWalk, at : usize, ensures(w.instances.len() >= old(w.instances.len()))) -> (r : Result(bool, ShapeError)))({
@@ -1315,7 +1326,7 @@ _settle_one :: (fn(w : &mut TypeWalk, at : usize, ensures(w.instances.len() >= o
       while(s < slots(v)(k).len(), s = (s + usize(1)), {
         slot := slots(v)(k)(s).clone();
         link := match(_link_of(&frame, &slot), .Some(l) => l, .None => _unsaid_link(&frame, &slot, &free, _held_key(&n.*.tag, v, k, &slot.path), &mut held));
-        here := _Placed(invariant : (cell || slot.own.invariant), lent : slot.own.lent);
+        here := _Placed(invariant : (cell || slot.own.invariant), lent : slot.own.lent, shared : (cell || slot.own.shared));
         (c : usize) = usize(0);
         while(c < link.args.len(), c = (c + usize(1)), {
           placed(link.args(c)) = _placed_too(placed(link.args(c)), here);
@@ -1378,10 +1389,11 @@ _table :: (fn(slots : &ArrayList(_Slot), ensures((t.order.len() == slots.len()) 
     );
     order.push(Occurrence(position : at, invariant : s.own.invariant));
     if(at == table.len(), {
-      table.push(Position(kind : s.own.kind, origin : Rc.clone(s.own.origin), invariant : s.own.invariant, lent : s.own.lent, per_call : s.own.per_call, variable : s.variable.clone(), of : Rc.clone(s.of)));
+      table.push(Position(kind : s.own.kind, origin : Rc.clone(s.own.origin), invariant : s.own.invariant, lent : s.own.lent, shared : s.own.shared, per_call : s.own.per_call, variable : s.variable.clone(), of : Rc.clone(s.of)));
     }, {
       table(at).invariant = (table(at).invariant || s.own.invariant);
       table(at).lent = (table(at).lent || s.own.lent);
+      table(at).shared = (table(at).shared || s.own.shared);
     });
   });
   TypePositions(positions : table, order : order)
@@ -1431,6 +1443,45 @@ result_unions :: (
   });
   unions
 });
+/// The position `p` is of what one `&mut` alone leads to: nothing but the
+/// holder of that `&mut` can put anything there while it lives.
+_is_exclusive :: (fn(p : &Position, ensures(!r || p.invariant)) -> (r : bool))(p.invariant && !p.shared && !p.per_call);
+/// What the body of a literal may put from one of its captures into another
+/// (LOAN_FACTS_PASS §5.6), `record` the positions of its capture record: for
+/// each pair, what the first position holds may be at the second. The body has
+/// it as `known`, and the literal makes it true by a flow, for the same pairs.
+///
+/// - A store goes to an invariant position; the pointee of a `&` is not written.
+/// - The own position of a `&mut` is no source: the closure lends it again at
+///   each call, and a reference made through it that stayed in another capture
+///   would be alive beside the next lend. So `{ s : &mut slot }` does not make
+///   `slot` hold a loan of itself.
+capture_stores :: (
+  fn(record : &TypePositions, ensures(pairs.is_empty() || (record.positions.len() > usize(1)))) -> (pairs : ArrayList(PositionPair))
+)({
+  mut(pairs) := ArrayList(PositionPair).new();
+  (a : usize) = usize(0);
+  while(a < record.positions.len(), a = (a + usize(1)), {
+    from := record.positions(a).clone();
+    lends_mut := ((from.kind == PositionKind.Reference) && match(&from.of, Rc(.Reference(_, mutable, _)) => mutable.*, _ => false));
+    if(!lends_mut && !from.per_call, {
+      (b : usize) = usize(0);
+      while(b < record.positions.len(), b = (b + usize(1)), {
+        if((a != b) && record.positions(b).invariant && !record.positions(b).per_call, {
+          pairs.push(PositionPair(a : a, b : b, invariant : false));
+        });
+      });
+    });
+  });
+  pairs
+});
+/// Whether a closure's one position is only to hold what position `at` of its
+/// capture record holds, and not to be one with it: nothing gets to `at` while
+/// the closure lives but through it, and `capture_stores` says what that is.
+/// What a cell holds changes beside the closure, so there the two are one.
+is_exclusive_capture :: (fn(record : &TypePositions, at : usize, ensures(!r || (at < record.positions.len()))) -> (r : bool))(
+  (at < record.positions.len()) && _is_exclusive(&record.positions(at))
+);
 _a_parameter_has :: (fn(params : &ArrayList(TypePositions), v : &VariableSlot, ensures(!r || !params.is_empty())) -> (r : bool))({
   (i : usize) = usize(0);
   while(i < params.len(), i = (i + usize(1)), {
@@ -2214,4 +2265,4 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
   .Ok(TypePart(ty : Rc.clone(found.node.*.ty), positions : own, holders : holders))
 });
 export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, TypeView, TypePart, OriginParamsFn, TypeWalk);
-export(type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, positions, static_positions, result_unions, relate, part, shape_error_text);
+export(type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, positions, static_positions, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text);

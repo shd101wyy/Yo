@@ -10,7 +10,7 @@
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, some_t_bounds, t_reference, t_reference_with_origin, t_origin_named, t_origin_static, t_origin_elided, t_origin_kind, t_maybe_sized_kind, t_slice } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments } :: import("../../src/types/creators.yo");
 { CaptureBorrow, register_capture_borrows, note_gen_struct, note_scoped_handle_type } :: import("../../src/types/utils.yo");
-{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, result_unions, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
+{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, OriginKind, PlaceId, Step } :: import("../../src/yir/body.yo");
 { Facts, FactsError, Loan, STATIC_VAR, var_text, known_inside, facts_text } :: import("../../src/evaluator/loans/facts.yo");
@@ -659,6 +659,42 @@ _unions_of :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> String
     });
   });
   out
+});
+/// What a literal's body may put from one capture into another, `from>to` by
+/// position, then `!` and the positions a closure only holds.
+_stores_of :: (fn(captures : ArrayList(TypeValue)) -> String)({
+  mut(w) := _new_walk();
+  record := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(captures)));
+  table := match(positions(&mut w, &type_view(&record)), .Ok(t) => t, .Err(e) => return(shape_error_text(&e)));
+  pairs := capture_stores(&table);
+  mut(out) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < pairs.len(), i = (i + usize(1)), {
+    out.push_str(`${pairs(i).a}>${pairs(i).b} `.as_str());
+  });
+  i = usize(0);
+  while(i < table.positions.len(), i = (i + usize(1)), {
+    if(is_exclusive_capture(&table, i), {
+      out.push_str(`!${i}`.as_str());
+    });
+  });
+  out
+});
+test("§5.6 a literal's captures: what may go into a `&mut` capture's place, never the loan of a `&mut` capture itself", {
+  r := t_reference(&t_i32(), false);
+  slot := t_reference(&_opt(&r), true);
+  // `{ s : &mut slot, r }`: 0 the loan of `slot`, 1 what `slot` holds, 2 `r`.
+  _same(_stores_of(_two(&slot, &r)), "2>1 !1", "s and r");
+  _same(_stores_of(_one(&slot)), "!1", "`s` alone");
+  // Two places the closure swaps.
+  _same(_stores_of(_two(&slot, &slot)), "1>3 3>1 !1!3", "a swap");
+  // Nothing is written through a `&`.
+  _same(_stores_of(_two(&t_reference(&_opt(&r), false), &r)), "", "a `&` capture");
+  // What a cell holds is written through a `&`, by others too.
+  _same(_stores_of(_two(&t_reference(&_cell(&_opt(&r)), false), &r)), "0>1 2>1 ", "a cell");
+  _same(_stores_of(_two(&t_reference(&_cell(&_opt(&r)), true), &r)), "2>1 ", "a cell behind a `&mut`");
+  // Nor is it known what another closure's captures are.
+  _same(_stores_of(_two(&t_reference(&_impl_fn(), true), &r)), "2>1 ", "a closure behind a `&mut`");
 });
 test("§4.6 a result: what it elides holds what every parameter holds, and what it names is no union", {
   r := t_reference(&t_i32(), false);
