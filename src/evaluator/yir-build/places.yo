@@ -58,10 +58,11 @@ _is_extern_object :: (fn(name : &String, ty : &TypeValue, ensures(!is_extern || 
 /// entry and the body never ends it. A C function named as a value stops the
 /// body as "unlowered: (extern function value)".
 ///
-/// A compile-time binding whose value is a compile-time unknown
-/// (`type_size :: size_of(T)` or the binder `U` of `impl(generic(T : Type,
-/// U : usize), Array(T, U), …)`, while `T` and `U` are bound to nothing) is
-/// the fault `open-constant`: only the definition-time trial of a generic
+/// A compile-time binding with no value where the body stands
+/// (`type_size :: size_of(T)`, a compile-time unknown while `T` is bound to
+/// nothing; the binder `U` of `impl(generic(T : Type, U : usize), Array(T,
+/// U), …)`, which holds the type variable that stands for it) is the fault
+/// `open-constant`: only the definition-time trial of a generic
 /// body reads one, since in an instance the value is known and the node is
 /// a constant. `build` does not walk such a body further.
 ///
@@ -81,7 +82,10 @@ local_of_variable :: (
     if(match(&ty, Rc(.Func({ meta : m })) => m.*.*.is_extern.is_some(), _ => false), {
       return(.Err(lx.unlowered_as(node, "(extern function value)")));
     });
-    open := match(v.*.*.value().get(usize(0)), .Some(value) => (is_unknown_val(&value) && !is_runtime_only_unknown_val(&value)), .None => false);
+    // The node has no known value (`lower_identifier` asked): what the
+    // binding holds is a compile-time unknown, or the type variable that
+    // stands for an impl's value binder (`U : usize`), or nothing.
+    open := match(v.*.*.value().get(usize(0)), .Some(value) => !is_runtime_only_unknown_val(&value), .None => true);
     if(open, {
       return(.Err(lx.fault("open-constant", `the compile-time binding \`${v.*.*.name}\` has no value where the body stands`, node)));
     });
