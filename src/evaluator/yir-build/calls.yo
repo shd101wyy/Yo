@@ -132,6 +132,31 @@ _closed_slot :: (fn(slot : &TypeValue, seen : &TypeValue, ensures(t_slot_is_borr
     true => Rc.clone(seen)
   )
 );
+/// The type an opaque `Impl(...)` hides, where it is known: `.None` for a
+/// type that is no `Impl(...)`, and `.Some(.None)` for one not resolved.
+_hidden_type :: (fn(ty : &TypeValue, ensures(hidden.is_none() || !is_function_type(ty))) -> (hidden : Option(Option(TypeValue))))(
+  match(
+    &step_base(&t_slot_pointee(ty)),
+    Rc(.SomeT({ name : name, resolution : resolution })) => if(name.* == "Impl", Option(Option(TypeValue)).Some(resolution.clone()), .None),
+    _ => .None
+  )
+);
+/// Whether `declared`, a callee's result, and `seen`, the type of the call,
+/// are one `Impl(...)`. An instance made for a compile-time parameter
+/// registers its result under an identity of its own, and every local the
+/// call's value reaches has the call's. Two that are known to hide different
+/// types are not one, and stay as they are for the validator to refuse.
+_same_hidden_type :: (fn(declared : &TypeValue, seen : &TypeValue, ensures(!same || !is_function_type(declared))) -> (same : bool))(
+  match(
+    _hidden_type(declared),
+    .Some(ours) => match(
+      _hidden_type(seen),
+      .Some(theirs) => match(ours, .Some(a) => match(theirs, .Some(b) => _same_type(&a, &b), .None => true), .None => true),
+      .None => false
+    ),
+    .None => false
+  )
+);
 /// A callee's signature at one call: `ty` over the run-time parameters
 /// alone, its slots and its result slot.
 _Sig :: struct(ty : TypeValue, slots : ArrayList(TypeValue), result : TypeValue);
@@ -192,7 +217,7 @@ _sig_at :: (
   if(type_implements_future(&declared_result), {
     lx.note("call: a future's type is the node's, not the callee's opaque result");
   });
-  result := _closed_slot(&declared_result, &node_ty);
+  result := if(_same_hidden_type(&declared_result, &node_ty), t_slot_with_pointee(&declared_result, &t_slot_pointee(&node_ty)), _closed_slot(&declared_result, &node_ty));
   ty := match(
     declared,
     Rc(.Func({ meta : m, variadic_types : variadic })) => {
