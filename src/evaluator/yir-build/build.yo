@@ -50,11 +50,11 @@
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def } :: import("../context.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
-{ Body, BodyKind, LocalKind, Phase, body_key, token_position } :: import("../../yir/body.yo");
+{ Body, BodyKind, LocalKind, Phase, body_key, body_is_closed, token_position } :: import("../../yir/body.yo");
 { validate, report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
 { YirKind, StmtForm, ConstForm, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, unlowered_at_take } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take } :: import("./walk.yo");
 { lower_const, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind } :: import("./bindings.yo");
@@ -538,8 +538,19 @@ _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensur
 /// Lower one body: the result local, the parameters, the root assigned to
 /// the result, the body's own drops (its by-value parameters' among them),
 /// the storage ends, `return`.
+///
+/// `.Ok(.None)` is a definition-time trial of a generic body that could not
+/// be walked: a fault met while a local declared so far names an open type
+/// variable. In a trial the evaluator records no callee for some operators
+/// (`x == y` with `x : T`) and no run-time arguments for some calls, and
+/// the body is not lowered in any case ("skipped: abstract trial"); an
+/// instance's locals are closed, so its faults stay faults.
 _build :: (
-  fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(match(&r, .Ok(built) => (built.body.provenance.len() == built.body.stmts.len()), .Err(_) => true))) -> (r : Result(_Built, Stop))
+  fn(
+    spec : &BodySpec,
+    infos : &ExprInfoTable,
+    ensures(match(&r, .Ok(found) => match(found, .Some(built) => (built.body.provenance.len() == built.body.stmts.len()), .None => true), .Err(_) => true))
+  ) -> (r : Result(Option(_Built), Stop))
 )({
   _register();
   result_ty := cond(
@@ -551,26 +562,44 @@ _build :: (
     )
   );
   mut(lx) := Lower.new(spec.clone(), infos, &result_ty);
-  try(_declare_params(&mut lx));
   match(
-    &spec.captures_ty,
+    _walk(&mut lx),
+    .Ok(_) => (),
+    .Err(stop) => {
+      if(stop_is_fault(&stop) && !body_is_closed(&lx.b.body), {
+        return(.Ok(.None));
+      });
+      return(.Err(stop));
+    }
+  );
+  literals := lx.literals.clone();
+  events := lx.events.clone();
+  .Ok(.Some(_Built(body : lx.finish(), literals : literals, events : events)))
+});
+/// The walk of `_build`: the signature's locals, the root into the result,
+/// the body's own drops, the storage ends and the `return`.
+_walk :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop))({
+  try(_declare_params(lx));
+  captures := lx.spec.captures_ty.clone();
+  match(
+    &captures,
     .Some(captures_ty) => {
-      _c := try(lx.declare_captures(captures_ty, &spec.borrowed_captures, &ast_expr_token(&spec.root)));
+      borrowed := lx.spec.borrowed_captures.clone();
+      at := ast_expr_token(&lx.spec.root);
+      _c := try(lx.declare_captures(captures_ty, &borrowed, &at));
     },
     .None => ()
   );
   try(lx.signature_done());
-  root := Rc.clone(spec.root);
+  root := Rc.clone(lx.spec.root);
   dest := lx.result_place();
-  try(lower_into(&mut lx, dest, &root));
-  try(scope_end_drops(&mut lx, &root));
+  try(lower_into(lx, dest, &root));
+  try(scope_end_drops(lx, &root));
   lx.leave_scopes(usize(0));
   // The body's own `return` is the root's: no reason stands for it.
   at_end := lx.node_prov(&root);
   _s := lx.ret(at_end);
-  literals := lx.literals.clone();
-  events := lx.events.clone();
-  .Ok(_Built(body : lx.finish(), literals : literals, events : events))
+  .Ok(())
 });
 /// Lower the body `spec` describes: `walk.yo`'s `build`, for the `roots`
 /// family. The literal bodies its walk reached are not returned: the hook
@@ -580,7 +609,11 @@ build_body :: (
 )(
   match(
     _build(spec, infos),
-    .Ok(built) => match(built, { body : done, literals : _, events : _ } => .Ok(done)),
+    .Ok(found) => match(
+      found,
+      .Some(built) => match(built, { body : done, literals : _, events : _ } => .Ok(done)),
+      .None => .Err(Stop.Fault(rule : String.from("abstract-trial"), what : String.from("a body that names an open type variable was asked for"), at : ast_expr_token(&spec.root)))
+    ),
     .Err(stop) => .Err(stop)
   )
 );
@@ -688,7 +721,15 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
   _stale := unlowered_at_take();
   match(
     _build(spec, infos),
-    .Ok(built) => {
+    .Ok(found) => {
+      built := match(
+        found,
+        .Some(b) => b,
+        .None => {
+          _count(String.from("skipped: abstract trial"));
+          return(());
+        }
+      );
       (mut(i) : usize) = usize(0);
       while(i < built.literals.len(), i = (i + usize(1)), {
         _lower_and_count(&built.literals(i), infos);
