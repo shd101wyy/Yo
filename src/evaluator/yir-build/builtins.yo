@@ -84,6 +84,7 @@
   ConstKind,
   DropWhy,
   Operand,
+  OwnKind,
   PrimOp,
   RegionKind,
   RuntimeFn,
@@ -91,7 +92,7 @@
   Step,
   Stmt
 } :: import("../../yir/body.yo");
-{ has_drop_glue, operand_type, place_type, step_base } :: import("../../yir/place-type.yo");
+{ has_drop_glue, operand_type, place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { AddrForm, ConstForm, PlaceForm, RefForm, StmtForm, TrapGuard, YirKind } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, lower, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
 { local_of_variable, lower_ref } :: import("./places.yo");
@@ -537,16 +538,39 @@ _guard :: (
 _compares :: (fn(op : PrimOp, ensures(!compares || (op != PrimOp.Add))) -> (compares : bool))(
   (op == PrimOp.Eq) || (op == PrimOp.Ne) || (op == PrimOp.Lt) || (op == PrimOp.Le) || (op == PrimOp.Gt) || (op == PrimOp.Ge)
 );
+/// The step from an owning handle (`Box`, `Rc`, `Arc`) to its payload;
+/// `.None` for any other type.
+_handle_step :: (fn(lx : &Lower, ty : &TypeValue, ensures(step.is_none() || !is_bool_type(ty))) -> (step : Option(Step)))(
+  cond(
+    step_type(&lx.b.body, ty, Step.DerefOwn(handle : OwnKind.Rc)).is_ok() => .Some(Step.DerefOwn(handle : OwnKind.Rc)),
+    step_type(&lx.b.body, ty, Step.DerefOwn(handle : OwnKind.Arc)).is_ok() => .Some(Step.DerefOwn(handle : OwnKind.Arc)),
+    step_type(&lx.b.body, ty, Step.DerefOwn(handle : OwnKind.Box)).is_ok() => .Some(Step.DerefOwn(handle : OwnKind.Box)),
+    true => .None
+  )
+);
 /// The operand of a comparison: the scalar (`_scalar`), or for an enum
 /// whose variants hold nothing the index of its variant, since the form
 /// compares scalars. The emitter compares the numbers C stores: two
 /// variants are equal exactly when their indices are, and in the same order
-/// when the discriminants rise with the index (`_compares_by_index`).
+/// when the discriminants rise with the index (`_compares_by_index`). For an
+/// owning handle (`__yo_ptr_eq(&a, &b)` with `a : Rc(T)`) it is the address
+/// of the payload, taken without copying the handle.
 _compared :: (
   fn(lx : &mut Lower, node : &AstExpr, op : PrimOp, operand : Operand, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Operand, Stop)
 )({
   ty := try(_operand_ty(lx, operand, node));
   behind := match(_reference_view(&ty), .Some(view) => Rc.clone(view.ty), .None => Rc.clone(ty));
+  match(
+    _handle_step(lx, &behind),
+    .Some(step) => {
+      handle := try(_place_of(lx, node, operand));
+      whole := try(_through_references(lx, node, handle));
+      payload := lx.b.project(whole, step);
+      at_ty := Rc.new(TypeValueNode.Pointer(try(_place_ty(lx, payload, node))));
+      return(.Ok(Operand.Copy(place : _store(lx, node, &at_ty, Rvalue.AddrOf(place : payload)))));
+    },
+    .None => ()
+  );
   if(_discriminants(&behind).is_none(), {
     return(_scalar(lx, node, operand));
   });
