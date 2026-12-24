@@ -1,0 +1,21 @@
+// expect: E0912
+// A `Cell` is written through a shared reference.
+// issues/fixed/2026-12-24-a-by-value-parameters-own-place-is-stored-through-a-reference-parameter.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ Cell } :: import("std/sync/cell");
+f :: (fn(generic(p : Origin), t : &Cell(Option(&(str, p))), v : String) -> unit)({
+  t.set(.Some(v.as_str()));
+});
+main :: (fn() -> unit)({
+  a := String.from("the first string, long enough for the heap");
+  mut(o) := Option(&str).Some(a.as_str());
+  {
+    c := Cell(Option(&str)).new(.None);
+    f(&c, String.from("own string that is long enough for the heap"));
+    o = c.get();
+  };
+  match(o, .Some(r) => println(r), .None => ());
+});
+export(main);

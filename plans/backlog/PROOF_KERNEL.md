@@ -596,6 +596,11 @@ K4 and K5 are no longer steps in front of the builds. K4 is what is left of the 
 ghost collections, `logic` as Lean definitions, `lemma` as theorems, and `yo check --lean-export`. K5 is the passes
 in §11.8's order. Both go on beside KR and KE and raise the count.
 
+**What can be proved, and what cannot, is one page**: [`VERIFICATION_COVERAGE`](../reference/VERIFICATION_COVERAGE.md),
+a row per construct with a fixture that shows it, checked by `scripts/check-verification-coverage.py`. Each step
+above edits its rows. At KR the part a user needs moves to `docs/en-US/FORMAL_VERIFICATION.md` and `docs/zh-CN/`, not
+before: the manual describes what `yo` does today.
+
 ### 11.3 The generator (KY)
 
 One forward pass over a body's statements in their order, per path, keeping for each place a VC IR term for its
