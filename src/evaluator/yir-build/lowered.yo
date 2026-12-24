@@ -67,7 +67,7 @@
 } :: import("../../expr.yo");
 { is_contract_exit_name, lookup_clause_check } :: import("../../expr-info.yo");
 { t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ CheckFail, CheckKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
+{ CheckFail, CheckKind, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
 { Lower, Lowered, Stop, Want, lower, lower_effect, lower_place, lower_value } :: import("./walk.yo");
 { lower_const } :: import("./places.yo");
 { lower_scoped } :: import("./drops.yo");
@@ -353,6 +353,19 @@ _check_fail :: (
   location := match(says.get(usize(1)).cloned(), .Some(site) => Option(Operand).Some(try(lower_value(lx, &site))), .None => Option(Operand).None);
   .Ok(CheckFail(clause : clause, message : message, location : location, shown : .None))
 });
+/// Forget the variables declared from the local `first` on. An `ensures` is
+/// checked at each exit, from copies whose tokens are one: a pattern in it
+/// (`match(&r, .Ok(v) => …)`) declares its variable at every one of them. A
+/// module-level binding a copy named first keeps its local.
+_forget_since :: (fn(lx : &mut Lower, first : usize, ensures(lx.vars.len() <= old(lx.vars.len()))) -> unit)({
+  mut(stays) := ArrayList(bool).with_capacity(lx.b.body.locals.len());
+  (mut(k) : usize) = usize(0);
+  while(k < lx.b.body.locals.len(), k = (k + usize(1)), {
+    kind := lx.b.body.locals(k).kind;
+    stays.push((k < first) || (kind == LocalKind.Global) || (kind == LocalKind.GlobalMut));
+  });
+  lx.vars.retain((_key, l) => stays(usize(l.*)));
+});
 /// A run-time clause, `cond({ P } => (), true => panic)`: `P` in a block of
 /// its own, whose temporaries die there, then the `check` with its clause and
 /// what its panic says. A clause the instance decided to be true leaves
@@ -369,6 +382,7 @@ lower_clause_check :: (
     return(.Ok(lx.deliver_unit(node, want)));
   });
   from := lx.b.body.stmts.len();
+  first := lx.b.body.locals.len();
   operand := match(
     try(lower_scoped(lx, &tested, RegionKind.Block, Want.Value)),
     .Never => return(.Ok(Lowered.Never)),
@@ -376,6 +390,7 @@ lower_clause_check :: (
     .Value(value) => value,
     .Done => return(.Err(lx.fault("clause-check", `the clause left no value`, node)))
   );
+  _forget_since(lx, first);
   fail := try(_check_fail(lx, node, check.clause));
   (mut(s) : usize) = from;
   while(s < lx.b.body.provenance.len(), s = (s + usize(1)), {
