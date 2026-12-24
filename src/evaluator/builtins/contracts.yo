@@ -865,6 +865,53 @@ _spec_forbidden_calls :: (fn() -> ArrayList(String))({
   out.push(String.from("assert"));
   out
 });
+/// Would `body` be a legal `logic` body, calls aside (SPEC_AND_PROOF.md §4.3):
+/// one expression, with `:=` bindings in a block, and no loop, assignment,
+/// `panic`, `assert`, early return (`try` is one) or other statement? A
+/// function with such a body, no contract, no `&mut` parameter and no
+/// `unsafe(...)` is specified by its definition
+/// (plans/backlog/DEFAULT_ON_VERIFICATION.md §2.4 item 2). Decided by the form
+/// alone: no type and no prover is asked.
+body_is_a_definition :: (fn(body : &AstExpr, ensures(!r || _first_call_named(body, &_spec_forbidden_calls()).is_none())) -> (r : bool))({
+  mut(forbidden) := _spec_forbidden_calls();
+  forbidden.push(String.from("try"));
+  forbidden.push(String.from("asm"));
+  forbidden.push(String.from(BF_UNSAFE));
+  forbidden.push(String.from(BF_GHOST));
+  _first_call_named(body, &forbidden).is_none() && _blocks_only_bind(body)
+});
+/// Is every statement before the last of each block in `e` a `:=` binding of
+/// an unchanging name?
+_blocks_only_bind :: (fn(e : &AstExpr, ensures(r || !ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => true,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      block := ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None);
+      if(!recur(&f.*), {
+        return(false);
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        a := args(i).clone();
+        if(block && ((i + usize(1)) < args.len()), {
+          binds := match(
+            &a,
+            Rc(.FnCall(_, _, Rc(sides), _, _)) => (ast_expr_is_fn_call_of(&a, ":=", Option(usize).Some(usize(2))) && !is_mut_binding(&ast_expr_token(&sides(usize(0))), &ast_expr_text(&sides(usize(0))).*)),
+            Rc(.Atom(_, _)) => false
+          );
+          if(!binds, {
+            return(false);
+          });
+        });
+        if(!recur(&a), {
+          return(false);
+        });
+      });
+      true
+    }
+  )
+);
 /// A proof (a lemma body, a law's proof block) ends normally on every path:
 /// a lemma that panicked or returned early would prove its `ensures` for
 /// nothing, and nothing runs it to stop there
@@ -6869,6 +6916,7 @@ export(
   reject_calls_of_unrun_clause,
   is_contracted_clause_call,
   evaluated_spec_for_verify,
+  body_is_a_definition,
   requires_is_runtime_checkable,
   reject_message_of_unrun_requires,
   requires_names_runtime_value,
