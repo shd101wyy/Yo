@@ -522,7 +522,8 @@ _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.sc
 // ---------------------------------------------------------------------------
 /// What the binders of the body's function are bound to where the body
 /// stands (`Lower.bind_instance`): a binder is a type variable the function
-/// type names or one of its own `forall` labels, and in an instance its name
+/// type names, one of its own `forall` labels or an origin parameter, and in
+/// an instance its name
 /// is a compile-time binding of the root's scope whose value is the type or
 /// the origin it is bound to. A binder with no such value (the trial of a
 /// generic body) is left open.
@@ -551,6 +552,19 @@ _bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.
       .None => ()
     );
   });
+  // The origin parameters: `p` of `impl(forall(p : Origin), S(p), …)`.
+  match(
+    match(&lx.spec.fn_ty, Rc(.Func({ meta : m })) => m.*.*.origin_labels.clone(), _ => .None),
+    .Some(ls) => {
+      (mut(o) : usize) = usize(0);
+      while(o < ls.*.*.items.len(), o = (o + usize(1)), {
+        if(!binders.contains(&ls.*.*.items(o)), {
+          binders.push(ls.*.*.items(o).clone());
+        });
+      });
+    },
+    .None => ()
+  );
   mut(names) := ArrayList(String).new();
   mut(types) := ArrayList(TypeValue).new();
   (mut(b) : usize) = usize(0);
