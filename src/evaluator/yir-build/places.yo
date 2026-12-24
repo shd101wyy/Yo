@@ -22,9 +22,9 @@
 { fn_trait_call_func_type } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_unknown_val, value_to_string } :: import("../../value.yo");
+{ is_unknown_val, is_type_value, value_to_string } :: import("../../value.yo");
 { is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
-{ LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue } :: import("../../yir/body.yo");
+{ LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, body_is_closed } :: import("../../yir/body.yo");
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { YirKind, RefForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, head_of } :: import("./walk.yo");
@@ -228,6 +228,16 @@ lower_path :: (
     return(lower_identifier(lx, node));
   });
   label := match(args.get(usize(1)).cloned(), .Some(l) => ast_expr_token(&l).*.value.*.clone(), .None => return(.Err(lx.fault("shape", `a path has no label`, node))));
+  // `T.BITS` with a value the evaluator does not know: a member of a type
+  // variable in a body that is tried at its definition. Such a body is a
+  // trial (`build.yo`'s `_build`); in a closed one the form is counted.
+  of_type := match(lx.info_opt(&object), .Some(oi) => is_type_value(&oi.value()), .None => false);
+  if(of_type, {
+    if(!body_is_closed(&lx.b.body), {
+      return(.Err(lx.fault("type-member", `\`${label}\` is a member of a type the body does not know`, node)));
+    });
+    return(.Err(lx.unlowered_as(node, "(member of a type)")));
+  });
   (mut(place) : PlaceId) = try(lower_place(lx, &object));
   (mut(base) : TypeValue) = try(_base_of(lx, place, node));
   cond(
