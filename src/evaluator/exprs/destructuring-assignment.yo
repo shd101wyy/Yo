@@ -44,7 +44,6 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, t_slot_pointee, t_slot_is_mut_ref, t_reference_with_origin } :: import("../../types/definitions.yo");
 { field_types_at_instance } :: import("../values/impl.yo");
 { argument_origin_type } :: import("../calls/function.yo");
-{ type_key } :: import("../../types/type-key.yo");
 { is_tuple_type, is_struct_type, is_union_type, is_module_type, is_enum_type, get_adopted_extern_c_type, type_decl_module } :: import("../../types/guards.yo");
 { private_member_blocked, generate_new_temp_variable_name } :: import("../../utils.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -53,7 +52,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
 { E_USE_OF_MOVED_VALUE } :: import("../../diagnostics.yo");
 { unknown_field_message, unknown_field_code, type_contains_rc_cell_or_move_only, type_requires_comptime_modifier, get_all_some_types } :: import("../../types/utils.yo");
-{ is_valid_variable_name, reject_malformed_mut_marker, variable_is_mut_borrow } :: import("../utils.yo");
+{ is_valid_variable_name, reject_malformed_mut_marker, variable_is_mut_borrow, with_declared_origins } :: import("../utils.yo");
 { is_mut_binding } :: import("../../expr.yo");
 { clone_value } :: import("../values/clone-value.yo");
 { AnyError } :: import("std/error");
@@ -928,16 +927,10 @@ evaluate_destructuring_assignment :: (
   .Ok(try(destructure_type(lhs, rhs, &Rc.clone(rhs_info.ty()), &rhs_info.value(), env, is_compile_time_only, consumes, false, ctx)))
 });
 /// The type `ty` of the destructured `source`, with the origins that the place
-/// it is read from declares (a parameter's own slot, a field of one).
+/// it is read from declares (a parameter's own slot, a field of one). That slot
+/// may still name the type parameters `ty` has solved.
 _source_type_at_place :: (fn(source : &AstExpr, ty : &TypeValue, env : &Environment, ctx : &EvalContext, ensures(is_struct_type(&r) == is_struct_type(ty))) -> (r : TypeValue))(
-  match(
-    argument_origin_type(source, env, ctx),
-    .Some(at) => {
-      held := t_slot_pointee(&at);
-      if(type_key(&held) == type_key(ty), held, Rc.clone(ty))
-    },
-    .None => Rc.clone(ty)
-  )
+  match(argument_origin_type(source, env, ctx), .Some(at) => with_declared_origins(ty, &t_slot_pointee(&at), u32(0)), .None => Rc.clone(ty))
 );
 /// Destructure a value of `rhs_type` (`rhs` names it, for the diagnostics):
 /// the type dispatch of `evaluate_destructuring_assignment`, and of a lending
