@@ -54,8 +54,8 @@ _assert_message_text :: (fn(msg : &AstExpr, ctx : &EvalContext, ensures(expr_inf
   )
 );
 /// The message a `requires` carries, the third argument of its check, is a
-/// `&str`. It is read when the function is defined; the check itself reads it
-/// on failure only.
+/// `&str`. Its type is judged wherever the check is; its value is read on
+/// failure only.
 _check_clause_message_type :: (fn(check : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   message := match(check, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(2)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
   match(
@@ -262,6 +262,9 @@ evaluate_comptime_assert :: (
     }
   );
   if(!is_bool_val(&arg_val), {
+    if(!is_bool_type(&arg_info.ty()), {
+      match(clause_head_of_check(expr), .Some(head) => return(.Err(condition_type_error(&arg_expr, &head, &arg_info.ty()))), .None => ());
+    });
     return(
       .Err(
         dyn(
@@ -277,6 +280,13 @@ evaluate_comptime_assert :: (
   });
   bool_val := match(arg_val, Rc(.BoolVal(b)) => b, _ => false);
   if(bool_val, {
+    // The message of a `requires` that holds is typed, and not run: a second
+    // condition written there is not one more thing the check reads.
+    was_executing := ctx.is_executing;
+    ctx.is_executing = false;
+    typed := _check_clause_message_type(expr, env, ctx);
+    ctx.is_executing = was_executing;
+    try(typed);
     // Assertion passed — return unit.
     out_info := new_expr_info(env, t_unit());
     out_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
