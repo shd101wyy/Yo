@@ -114,7 +114,7 @@
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { register_clause_message, clause_message_of, clause_message_error } :: import("../clause-message.yo");
 { assert, panic } :: import("std/assert");
-{ expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
+{ expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, ast_comparable_token_bounds, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -5820,6 +5820,56 @@ in_clause_scope :: (fn(e : &AstExpr, scope : &Option(String), ensures(scope.is_s
     }
   )
 );
+/// `e`, a part of a signature (a clause, a result type) spliced into the body
+/// that holds `at`, ordered at `character` there. The move and drop rules
+/// order code by `Token.character` and read the extent of a tree off its
+/// tokens (`_m3_span_contains`, `_last_token_of`), so a tree with a token of
+/// the signature in it seemed to hold every move between the two, and an exit
+/// in a later arm dropped a value those moves had taken
+/// (issues/fixed/2026-12-24-a-checked-return-in-an-earlier-arm-drops-a-moved-local-again.md).
+/// Row, column and byte offset stay the written ones: a message shows the
+/// clause. Node ids stay too.
+clause_ordered_at :: (fn(e : &AstExpr, at : &Token, character : u32, ensures(ast_expr_id(&r) == ast_expr_id(e))) -> (r : AstExpr))(
+  match(
+    e,
+    Rc(.Atom(id, tok)) => Rc.new(AstExprNode.Atom(id.*, _token_ordered_at(&tok.*, at, character))),
+    Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
+      new_args := ArrayList(AstExpr).new();
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        new_args.push(recur(&args(i), at, character));
+      });
+      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*, at, character), Rc.new(new_args), infix.*, _token_ordered_at(&tok.*, at, character)))
+    }
+  )
+);
+/// `tok` with its order moved to `character`; `tok` itself when it is of
+/// another module than `at`, whose positions no rule compares with `at`'s.
+_token_ordered_at :: (fn(tok : &Token, at : &Token, character : u32, ensures((r.*.character == character) || (r.*.character == tok.*.*.character))) -> (r : Token))(
+  if(
+    tok.*.*.module_path != at.*.*.module_path,
+    Rc.clone(tok.*),
+    Rc.new(
+      TokenData(
+        kind : tok.*.*.kind,
+        value : Rc.clone(tok.*.*.value),
+        row : tok.*.*.row,
+        column : tok.*.*.column,
+        character : character,
+        byte_offset : tok.*.*.byte_offset,
+        module_path : Rc.clone(tok.*.*.module_path),
+        input : Rc.clone(tok.*.*.input)
+      )
+    )
+  )
+);
+/// Where a check that runs right after `value`, the operand of the exit at
+/// `at`, is ordered: past the last token of the two, before whatever is
+/// written next.
+clause_order_after :: (fn(value : &AstExpr, at : &Token, ensures(r > at.*.*.character)) -> (r : u32))({
+  last := ast_comparable_token_bounds(value, at).1.*.character;
+  if(last > at.*.*.character, last, at.*.*.character) + u32(1)
+});
 /// The entry snapshots `name := e` of a clause's `old(e)` reads, each `e` in
 /// the clause's scope.
 snapshots_in_clause_scope :: (fn(snapshots : &ArrayList(AstExpr), scope : &Option(String), ensures(r.len() == snapshots.len())) -> (r : ArrayList(AstExpr)))({
@@ -5991,7 +6041,7 @@ _build_result_binding :: (
         AstExprNode.FnCall(
           alloc_global_expr_id(),
           _synth_atom(String.from(BK_COLON), TokenKind.Identifier, src_tok.clone()),
-          Rc.new(single2(_synth_atom(name, TokenKind.Identifier, src_tok.clone()), clone_expr_fresh_ids(Rc.clone(t)))),
+          Rc.new(single2(_synth_atom(name, TokenKind.Identifier, src_tok.clone()), clause_ordered_at(clone_expr_fresh_ids(Rc.clone(t)), src_tok, src_tok.*.*.character))),
           true,
           src_tok.clone()
         )
@@ -6042,6 +6092,7 @@ _checked_exit :: (fn(value : Option(AstExpr), tok : &Token, s : &_ReturnEnsures)
   n := g_contract_ret_counter;
   g_contract_ret_counter = (n + usize(1));
   value_name := `${CONTRACT_RET_PREFIX}${n.to_string()}`;
+  checked_at := match(&value, .Some(a) => clause_order_after(a, tok), .None => tok.*.*.character);
   stmts := ArrayList(AstExpr).new();
   match(
     value,
@@ -6068,7 +6119,8 @@ _checked_exit :: (fn(value : Option(AstExpr), tok : &Token, s : &_ReturnEnsures)
       _note_unlabeled_ensures_atoms(&pred);
     });
     // The message shows the predicate as written (`old(...)` included).
-    stmts.push(_build_assert_call(&in_clause_scope(&pred, &s.clause_scope), &s.written(i), String.from("ensures failed"), s.is_comptime_fn));
+    check := _build_assert_call(&in_clause_scope(&pred, &s.clause_scope), &s.written(i), String.from("ensures failed"), s.is_comptime_fn);
+    stmts.push(clause_ordered_at(&check, tok, checked_at));
     i = (i + usize(1));
   });
   if(s.returns_unit, {
@@ -6356,6 +6408,8 @@ wrap_function_body_with_contracts :: (
   // own node ids: ExprInfo is keyed by node id (expr.yo:307-313), so
   // reusing the signature's nodes would alias table entries across
   // specializations.
+  // The entry checks and snapshots run before the body's first token.
+  entry_at := ast_comparable_token_bounds(body, &body_tok).0.*.character;
   requires_asserts := ArrayList(AstExpr).new();
   (ri : usize) = usize(0);
   while(ri < splice_requires.len(), {
@@ -6363,21 +6417,20 @@ wrap_function_body_with_contracts :: (
       splice_requires.get(ri).cloned(),
       .Some(p) => {
         spliced_req := clone_expr_fresh_ids(p.clone());
-        requires_asserts.push(
-          _build_staged_assert_call(
-            &in_clause_scope(&spliced_req, clause_scope),
-            &p,
-            String.from("requires failed"),
-            is_comptime_fn,
-            match(splice_requires_decided.get(ri).copied(), .Some(d) => d, .None => false),
-            &caller_site,
-            &match(
-              clause_message_of(&p),
-              .Some(m) => Option(AstExpr).Some(in_clause_scope(&clone_expr_fresh_ids(&m), clause_scope)),
-              .None => Option(AstExpr).None
-            )
+        check := _build_staged_assert_call(
+          &in_clause_scope(&spliced_req, clause_scope),
+          &p,
+          String.from("requires failed"),
+          is_comptime_fn,
+          match(splice_requires_decided.get(ri).copied(), .Some(d) => d, .None => false),
+          &caller_site,
+          &match(
+            clause_message_of(&p),
+            .Some(m) => Option(AstExpr).Some(in_clause_scope(&clone_expr_fresh_ids(&m), clause_scope)),
+            .None => Option(AstExpr).None
           )
         );
+        requires_asserts.push(clause_ordered_at(&check, &body_tok, entry_at));
       },
       .None => ()
     );
@@ -6447,7 +6500,7 @@ wrap_function_body_with_contracts :: (
     match(
       snapshots.get(si).cloned(),
       .Some(a) => {
-        out_args.push(a);
+        out_args.push(clause_ordered_at(&a, &body_tok, entry_at));
       },
       .None => ()
     );
@@ -6490,7 +6543,7 @@ wrap_function_body_with_contracts :: (
   });
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), begin_atom, Rc.new(out_args), false, body_tok.clone()))
 });
-export(evaluate_clause_scope, in_clause_scope, snapshots_in_clause_scope, bind_clause_name, bind_clause_names, evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreases, evaluate_assumed, evaluate_refine, evaluate_ghost, refine_pred_chain_of);
+export(evaluate_clause_scope, in_clause_scope, clause_ordered_at, clause_order_after, snapshots_in_clause_scope, bind_clause_name, bind_clause_names, evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreases, evaluate_assumed, evaluate_refine, evaluate_ghost, refine_pred_chain_of);
 /// Reject a signature clause a law cannot honour. `assumed()` would make the
 /// task report the PASSING outcome `assumed` with zero obligations, and
 /// `decreases(...)` has nothing to recurse on — both would be silently ignored,

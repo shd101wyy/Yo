@@ -101,7 +101,8 @@ pragma(Pragma.AllowUnsafe);
   note_yield_entry_block,
   CORO_ARG_SNAPSHOT_PREFIX,
   note_stripped_statement,
-  is_stripped_statement
+  is_stripped_statement,
+  ast_comparable_token_bounds
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { fnv1a64, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name } :: import("../../utils.yo");
@@ -138,7 +139,7 @@ pragma(Pragma.AllowUnsafe);
 { add_comptime_var } :: import("../../env.yo");
 { LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
-{ contract_reject_not_ghost_context, in_clause_scope, snapshots_in_clause_scope, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
+{ contract_reject_not_ghost_context, in_clause_scope, clause_ordered_at, clause_order_after, snapshots_in_clause_scope, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
 { _resolve_some_types_deep } :: import("../types/function.yo");
 { register_negative_impl, get_trait_key } :: import("../values/impl.yo");
@@ -4372,14 +4373,15 @@ _rename_marked :: (fn(e : &AstExpr, copy : &String, from : &String, to : &String
     }
   )
 );
-/// One copy of the check `c`, with names of its own.
-_fresh_check :: (fn(c : &AstExpr) -> AstExpr)(_fresh_check_of(c, &String.new(), &String.new()));
+/// One copy of the check `c`, with names of its own, ordered at `character`
+/// in the body that holds `at` (`clause_ordered_at`).
+_fresh_check :: (fn(c : &AstExpr, at : &Token, character : u32) -> AstExpr)(_fresh_check_of(c, &String.new(), &String.new(), at, character));
 /// `_fresh_check(c)`, reading the checked value under the name `to` in place
 /// of `from`.
-_fresh_check_of :: (fn(c : &AstExpr, from : &String, to : &String, ensures(ast_expr_id(&r) != ast_expr_id(c))) -> (r : AstExpr))({
+_fresh_check_of :: (fn(c : &AstExpr, from : &String, to : &String, at : &Token, character : u32, ensures(ast_expr_id(&r) != ast_expr_id(c))) -> (r : AstExpr))({
   g_yields_copy_counter = (g_yields_copy_counter + usize(1));
   copy := g_yields_copy_counter;
-  fresh := _rename_marked(c, &copy.to_string(), from, to);
+  fresh := clause_ordered_at(_rename_marked(c, &copy.to_string(), from, to), at, character);
   // A copy of a `coro` body's `yields` or `completes` check is recorded
   // under its clause, for `erase_proved_checks` (CV-1b).
   match(
@@ -4449,9 +4451,10 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
         x := match(recur(&args(usize(0)), checks, item_ty, entry, argument_block), .Some(nx) => nx, .None => Rc.clone(args(usize(0))));
         stmts := ArrayList(AstExpr).new();
         stmts.push(contract_typed_binding(&String.from(_YIELDS_ITEM), item_ty, &x, &tok.*));
+        checked_at := clause_order_after(&x, &tok.*);
         (ki : usize) = usize(0);
         while(ki < checks.len(), ki = (ki + usize(1)), {
-          stmts.push(_fresh_check(&checks(ki)));
+          stmts.push(_fresh_check(&checks(ki), &tok.*, checked_at));
         });
         y_args := ArrayList(AstExpr).new();
         if(argument_block, {
@@ -4460,7 +4463,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
           match(
             entry,
             .Some(en) => {
-              y_args.push(_fresh_check(en));
+              y_args.push(_fresh_check(en, &tok.*, checked_at));
               g_coro_entry_yields.with_mut({ k : _site_key(&tok.*) }(m) => m.insert(k));
               owned_keys_record(&g_gen_yields_owned, &_site_key(&tok.*));
             },
@@ -4472,7 +4475,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
         match(
           entry,
           .Some(en) => {
-            y_args.push(_fresh_check(en));
+            y_args.push(_fresh_check(en, &tok.*, checked_at));
             g_coro_entry_yields.with_mut({ k : _site_key(&tok.*) }(m) => m.insert(k));
             owned_keys_record(&g_gen_yields_owned, &_site_key(&tok.*));
           },
@@ -4823,9 +4826,10 @@ _CORO_RET :: "__yo_cv_ret";
 _completion_stmts :: (fn(x : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &Option(AstExpr), at : &Token) -> ArrayList(AstExpr))({
   stmts := ArrayList(AstExpr).new();
   stmts.push(contract_typed_binding(&String.from(_CORO_RET), ret_ty, x, at));
+  checked_at := clause_order_after(x, at);
   (ki : usize) = usize(0);
   while(ki < checks.len(), ki = (ki + usize(1)), {
-    stmts.push(_fresh_check(&checks(ki)));
+    stmts.push(_fresh_check(&checks(ki), at, checked_at));
   });
   r_args := ArrayList(AstExpr).new();
   r_args.push(contract_synth_atom(&String.from(_CORO_RET), at));
@@ -5242,7 +5246,10 @@ _rebuilt_tail :: (fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstEx
   // The snapshots are taken on entry, before the body's own statements. The
   // wrapper is the body, so it carries the body's id, and a call that was
   // the whole body is another node inside it.
-  stmts := snapshots.clone();
+  body_tok := ast_expr_token(body);
+  entry_at := ast_comparable_token_bounds(body, &body_tok).0.*.character;
+  stmts := ArrayList(AstExpr).new();
+  for(snapshots, sn => stmts.push(clause_ordered_at(sn, &body_tok, entry_at)));
   if(tail.frames.len() > usize(0), {
     stmts.extend(ast_call_args_unmarked(&spliced));
   }, {
@@ -5254,7 +5261,6 @@ _rebuilt_tail :: (fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstEx
       )
     );
   });
-  body_tok := ast_expr_token(body);
   Rc.new(AstExprNode.FnCall(ast_expr_id(body), contract_synth_atom(&String.from(BK_BEGIN), &body_tok), Rc.new(stmts), false, Rc.clone(body_tok)))
 });
 /// `body` with the `gen`/`coro` call it ends in (`_body_suspendable_tail`)
@@ -5367,22 +5373,23 @@ _splice_coro_checks :: (
     first.push(_snapshot_stmt(&String.from(_CORO_ARG_LOCAL), &arg_bind(usize(0)), true, &c_tok));
     again.push(_snapshot_stmt(&String.from(_CORO_ARG_LOCAL), &arg_bind(usize(0)), false, &c_tok));
   });
+  c_body := Rc.clone(ast_call_args_unmarked(closure)(usize(1)));
+  c_body_tok := ast_expr_token(&c_body);
+  entry_at := ast_comparable_token_bounds(&c_body, &c_body_tok).0.*.character;
   for(&entry_checks, c => {
-    first.push(_fresh_check(c));
+    first.push(_fresh_check(c, &c_body_tok, entry_at));
     again.push(Rc.clone(c));
   });
   (si : usize) = usize(0);
   while(si < snap_names.len(), si = (si + usize(1)), {
     value := in_clause_scope(&snap_values(si), clause_scope);
-    first.push(_snapshot_stmt(&snap_names(si), &value, true, &c_tok));
+    first.push(clause_ordered_at(_snapshot_stmt(&snap_names(si), &value, true, &c_tok), &c_body_tok, entry_at));
     again.push(_snapshot_stmt(&snap_names(si), &value, false, &c_tok));
   });
   entry := if(again.len() == usize(0), Option(AstExpr).None, {
     again.push(_unit_expr(&c_tok));
     Option(AstExpr).Some(_block_of(again, &c_tok))
   });
-  c_body := Rc.clone(ast_call_args_unmarked(closure)(usize(1)));
-  c_body_tok := ast_expr_token(&c_body);
   c_body_id := ast_expr_id(&c_body);
   c_body_is_block := ast_expr_is_fn_call_of(&c_body, BK_BEGIN, Option(usize).None);
   b1 := if((yield_checks.len() == usize(0)) && entry.is_none(), c_body, match(_check_yields_in(&c_body, &yield_checks, &yield_ty, &entry, true), .Some(nb) => nb, .None => c_body));
@@ -5475,7 +5482,7 @@ fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ty : &Opti
       stmts := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < checks.len(), i = (i + usize(1)), {
-        stmts.push(_fresh_check_of(&checks(i), checked, binding));
+        stmts.push(_fresh_check_of(&checks(i), checked, binding, &t.*, t.*.*.character));
       });
       Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), &t.*), Rc.new(stmts), false, Rc.clone(t.*)))
     }, Rc.clone(e.*)),
