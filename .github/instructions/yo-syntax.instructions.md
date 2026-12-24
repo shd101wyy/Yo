@@ -1148,8 +1148,9 @@ default; self- and mutual recursion work; `export(...)` may name a later definit
 forced on the first lookup that would miss.
 
 - **Ordered:** imports, `pragma(...)`, module-level runtime globals (`x := v`, `(g : T) = v`), the
-  `comptime(x) : T; x = v` spelling, `comptime_assert`, bare expression statements, and bindings inside an
-  `impl({ ... })` block. Using one before it is bound is `forward reference to "X" (bound at line N) —
+  `comptime(x) : T; x = v` spelling, `comptime_assert`, a statement evaluated at compile time, and bindings inside an
+  `impl({ ... })` block. Any other module-level statement (`f();`, `if`, `while`, `p.a = v`, `{ a, b } := f()`)
+  is E0410: nothing would run it. Using one before it is bound is `forward reference to "X" (bound at line N) —
   imports, pragmas and runtime bindings are evaluated in order …`. Keep imports at the top.
 - A forced definition sees only the statements before the reference that forced it: if `f` reads a global
   `(g : T) = v` and an earlier definition calls `f`, `g` is unbound (E0906, or E0610). Define ordered globals
