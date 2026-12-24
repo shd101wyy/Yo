@@ -16,8 +16,8 @@ use_test_dyn :: (
     value : Box(Dyn(TestDyn))
   ) -> i32
 )({
-  value.*.print();
-  return(value.*.return_i32());
+  unsafe(value.*.print());
+  return(unsafe(value.*.return_i32()));
 });
 MyBox :: struct(
   x : i32
@@ -40,7 +40,7 @@ impl(
     ),
     return_i32 : (
       self -> {
-        return(self.*.*);
+        return(unsafe(self.*.*));
       }
     )
   )
@@ -51,7 +51,7 @@ impl(
     print : (
       self -> {
         cond(
-          self.*.* => unsafe(printf("bool value: true\n")),
+          unsafe(self.*.*) => unsafe(printf("bool value: true\n")),
           true => unsafe(printf("bool value: false\n"))
         );
       }
@@ -59,7 +59,7 @@ impl(
     return_i32 : (
       self ->
         cond(
-          self.*.* => 1,
+          unsafe(self.*.*) => 1,
           true => return(0)
         )
     )
@@ -77,7 +77,7 @@ impl(
     // Let's x2 here
     return_i32 : (
       self -> {
-        return(self.*.*.x + self.*.*.x);
+        return(unsafe(self.*.*.x) + unsafe(self.*.*.x));
       }
     )
   )
@@ -93,9 +93,9 @@ test("Test simple dynamic dispatch with `box`", {
 });
 test("Test simple dynamic dispatch with `Rc(T)`", {
   (rh : Rc(Dyn(TestDyn))) = dyn(Rc(i32).new(i32(42)));
-  assert(rh.*.return_i32() == 42);
+  assert(unsafe(rh.*.return_i32()) == 42);
   (rb : Rc(Dyn(TestDyn))) = dyn(Rc(bool).new(true));
-  assert(rb.*.return_i32() == 1);
+  assert(unsafe(rb.*.return_i32()) == 1);
   bi := MyBox(100);
   assert(use_test_dyn(dyn(Box.new(bi))) == 200);
 });
@@ -318,7 +318,7 @@ impl(
       self -> ()
     ),
     return_i32 : (
-      self -> self.*.*.r.*.tag
+      self -> unsafe(self.*.*.r.*.tag)
     )
   )
 );
@@ -352,7 +352,7 @@ test("a value STRUCT boxed into Dyn releases its payload", {
   before := g_dyn_payload_disposed;
   {
     (d : Box(Dyn(TestDyn))) = dyn(Box.new(DynStructPayload(r : _dpr(i32(7)))));
-    assert(d.*.return_i32() == i32(7), "the boxed value is reachable through the vtable");
+    assert(unsafe(d.*.return_i32()) == i32(7), "the boxed value is reachable through the vtable");
     assert(g_dyn_payload_disposed == before, "nothing is released while the Dyn is live");
   };
   assert(
@@ -528,7 +528,7 @@ test("a dyn of a type variable binds every parameter of a trait default", {
 _file_sink :: (fn(x : *FILE) -> usize)(usize(0));
 _widget_sink :: (fn(x : *String) -> usize)(usize(0));
 test("Test a trait object is not accepted where an extern opaque is expected", {
-  comptime_expect_error((fn(p : *Box(Dyn(Display))) -> usize)(_file_sink(p)));
+  comptime_expect_error((fn(p : *Box(Dyn(Display))) -> usize)(unsafe(_file_sink(p))), "Cannot unify incompatible types");
   assert(true, "a *(Dyn(Display)) is rejected for a *(FILE) parameter");
 });
 test("Test an Option of a pointer-to-trait-object keeps its payload type", {
@@ -542,8 +542,9 @@ test("Test an Option of a pointer-to-trait-object keeps its payload type", {
   // have fired, because the payload was not `*(Dyn(Display))`.
   comptime_expect_error(
     (fn(o : ?*Box(Dyn(Display))) -> usize)(
-      match(o, .Some(p) => _widget_sink(p), .None => usize(0))
-    )
+      match(o, .Some(p) => unsafe(_widget_sink(p)), .None => usize(0))
+    ),
+    "Cannot unify incompatible types"
   );
   assert(true, "the payload is *(Dyn(Display)), not *(FILE) and not a wildcard");
 });

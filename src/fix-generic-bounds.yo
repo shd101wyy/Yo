@@ -26,8 +26,9 @@
 { println } :: import("std/fmt");
 { AnyError } :: import("std/error");
 { Path } :: import("std/path");
-{ read, write_string } :: import("std/fs/file");
-{ TokenKind } :: import("./token.yo");
+{ read } :: import("std/fs/file");
+{ rewrite_file } :: import("./rewrite-file.yo");
+{ Token, TokenKind } :: import("./token.yo");
 { source_text, tokenize } :: import("./lexer.yo");
 { GenericBoundFix, set_generic_bounds_fix, take_generic_bound_fixes } :: import("./evaluator/utils.yo");
 { mm_load_file, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path, prefer_entry_std_root, _take_load_error } :: import("./module-manager.yo");
@@ -53,8 +54,18 @@ _gb_is_opener :: (fn(k : TokenKind) -> bool)((k == TokenKind.LParen) || (k == To
 _gb_is_closer :: (fn(k : TokenKind) -> bool)((k == TokenKind.RParen) || (k == TokenKind.RBracket) || (k == TokenKind.RCurlyBracket));
 /// The code tokens of `src` with their brackets matched; `.None` when the
 /// file does not lex or its brackets do not pair.
-_gb_lex :: (fn(src : &String, path : &String) -> Option(ArrayList(_GbTok)))({
-  all := match(tokenize(src, path), .Ok(v) => v, .Err(_e) => return(Option(ArrayList(_GbTok)).None));
+_gb_lex :: (fn(src : &String, path : &String) -> Option(ArrayList(_GbTok)))(
+  match(tokenize(src, path), .Ok(all) => gb_tokens(&all), .Err(_e) => Option(ArrayList(_GbTok)).None)
+);
+/// The code tokens of `all` with their brackets matched; `.None` when its
+/// brackets do not pair.
+gb_tokens :: (
+  fn(
+    all : &ArrayList(Token),
+    // Only code tokens are kept.
+    ensures(match(&r, .Some(ts) => (ts.len() <= all.len()), .None => true))
+  ) -> (r : Option(ArrayList(_GbTok)))
+)({
   out := ArrayList(_GbTok).new();
   (i : usize) = usize(0);
   while(i < all.len(), i = (i + usize(1)), {
@@ -451,7 +462,7 @@ run_fix_generic_bounds :: (fn(files : &ArrayList(String), dry_run : bool, io : I
           println(`fix: generic-bounds: ${files(wi)}:${(head.row + u32(1)).to_string()}:${(head.col + u32(1)).to_string()}: ${head.text}(...) gains ${what.join(" and ")}`);
         });
         if(!dry_run, {
-          try(io.await(write_string(Path.new(abs.as_str()), out.as_str(), io)));
+          try(io.await(rewrite_file(abs.as_str(), out.as_str(), io)));
         });
       });
     });
@@ -467,4 +478,4 @@ run_fix_generic_bounds :: (fn(files : &ArrayList(String), dry_run : bool, io : I
   });
   .Ok(rewritten)
 });
-export(run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, _gb_arg_end, _gb_canon);
+export(run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer);

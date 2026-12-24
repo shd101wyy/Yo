@@ -31,13 +31,13 @@ An `asm` call has three parts, in this order:
 | Syntax       | Meaning                                       |
 | ------------ | --------------------------------------------- |
 | `{name}`     | The operand with that name                    |
-| `{0}`, `{1}` | An operand by position                        |
+| `{0}`, `{1}` | The operand at that position, counted from 0  |
 | `{name:mod}` | The same, with a register modifier            |
 | `{{`, `}}`   | A literal `{` or `}`                          |
 
-A placeholder that names no operand, a position past the last operand and two operands with one name are compile errors.
+Every other character is literal, `%` included. A placeholder that names no operand, a position past the last operand and two operands with one name are compile errors.
 
-**Positions.** List outputs first, then inputs, and refer to a `const_val` by name. A position is passed to the C compiler as written, and the C compiler numbers the outputs before the inputs and does not count a `const_val`. Names have no such rule; prefer them as soon as a block has more than one operand.
+**Positions** count all operands in the order written, whatever their kind: in `asm("movl {0}, {1}", in(reg, x), out(reg, i32))`, `{0}` is the input. An operand with a name has a position too. Prefer names as soon as a block has more than two operands.
 
 **Modifiers** choose the width of the register name. On x86_64:
 
@@ -49,7 +49,7 @@ A placeholder that names no operand, a position past the last operand and two op
 | `:l`     | 8-bit low  | `al`     |
 | `:h`     | 8-bit high | `ah`     |
 
-On aarch64, `:w` prints the 32-bit name (`w0`). Any other modifier is handed to the C compiler unchanged.
+On aarch64, `:w` prints the 32-bit name (`w0`) and `:x` the 64-bit name (`x0`). Any other modifier is handed to the C compiler unchanged.
 
 **Syntax.** x86 templates are read as AT&T syntax (`movl $7, %eax`). `asm_options(intel_syntax)` selects Intel syntax, and it does so for the whole program: if one block uses it, every x86 block in the program must be written in Intel syntax.
 
@@ -63,7 +63,7 @@ On aarch64, `:w` prints the 32-bit name (`w0`). Any other modifier is handed to 
 | `lateout(name?, place, target)` | write     | as `out`                                 |
 | `inlateout(name?, place, value)` | both     | as `inout`                               |
 | `const_val(name?, value)`       | constant  | a compile-time integer, written into the template |
-| `sym(name?, symbol)`            | address   | a function; passed as an `"i"` input     |
+| `sym(name?, function)`          | symbol    | a function; its symbol is written into the template |
 
 The type of an operand is an integer, a float, a pointer or `bool`. Anything else (`String`, `ArrayList`, a struct, a handle) is a compile error.
 
@@ -86,23 +86,31 @@ asm("movl $7, {0}", out(reg, total));
 asm("cpuid", inout("eax", u32(0)), out("ebx", _), inout("ecx", u32(0)), out("edx", _));
 ```
 
+The values of the operands are computed in the order written, before the block runs.
+
 An `inout` always contributes to the value of the expression; the variable that supplied its initial value is not changed. With no output in the value, the expression is `()`.
 
-### An output that is written early
+### `out` and `lateout`
 
-The C compiler may give an `out` operand the register of an input: it assumes that the block reads every input before it writes an output. A block that writes first must use `lateout`, which keeps the output in a register of its own:
+An `out` has a register of its own, so the block may write it before it has read every input:
 
 ```yo
 sum := asm(
   "movl {a}, {sum}",
   "addl {b}, {sum}", // `b` is read after `sum` is written
-  lateout("sum", reg, i32),
+  out("sum", reg, i32),
   in("a", reg, a),
   in("b", reg, b)
 );
 ```
 
-The generated constraints are `=` for `out`, `=&` for `lateout`, `+` for `inout` and `+&` for `inlateout`. This is the reverse of Rust's names, where `out` has a register of its own and `lateout` may share one.
+A `lateout` may be given the register of an input. It saves a register, and it is correct only if the block reads every input before it writes the output:
+
+```yo
+triple := asm("imull $3, {n}, {triple}", lateout("triple", reg, i32), in("n", reg, n));
+```
+
+`inout` and `inlateout` differ in the same way: an `inlateout` may share its register with an input that has the same value. The names and their meaning are Rust's; the generated constraints are `=&` for `out`, `=` for `lateout`, `+&` for `inout` and `+` for `inlateout`. A `mem` output has no register, so it takes no `&`. When in doubt, write `out` and `inout`.
 
 ## 4. Where an operand lives
 
@@ -115,6 +123,7 @@ The generated constraints are `=` for `out`, `=&` for `lateout`, `+` for `inout`
 | `ymm_reg`  | `"x"`             |         | A 256-bit SIMD register      |
 | `imm`      | `"i"`             | `"i"`   | An immediate constant        |
 | `mem`      | `"m"`             | `"m"`   | A memory operand             |
+| `raw("…")` | as written        | as written | A constraint of the C compiler, for example `raw("rm")`; the operand kind adds the `=`, `+` and `&` |
 
 An x86 register can be named by a string: `"rax"`, `"rbx"`, `"rcx"`, `"rdx"`, `"rsi"`, `"rdi"` and their narrower names (`"eax"`, `"ax"`, `"al"`, …). With no name argument, the register's name is also the operand's name, so a register that is both read and written by separate operands needs two names:
 
@@ -122,7 +131,7 @@ An x86 register can be named by a string: `"rax"`, `"rbx"`, `"rcx"`, `"rdx"`, `"
 // write(1, buf, len) on x86_64 Linux
 written := asm(
   "syscall",
-  out("ret", "rax", i64),
+  lateout("ret", "rax", i64),
   in("nr", "rax", i64(1)),
   in("rdi", i64(1)),
   in("rsi", buf),
@@ -131,7 +140,9 @@ written := asm(
 );
 ```
 
-Other registers (`r8` to `r15`, `xmm0`, and every aarch64 register) cannot be named as a place. Use a register class, and move the value in the template if the instruction needs a fixed register. Any register may appear in `clobber`.
+Two operands cannot hold one register at the same time: an `in` and a `lateout` can share it, as above, and any other pair is a compile error.
+
+Other registers (`r8` to `r15`, `xmm0`, and every aarch64 register) cannot be named as a place; that is a compile error. Use a register class, and move the value in the template if the instruction needs a fixed register. Any register may appear in `clobber`.
 
 ## 5. Clobbers
 
@@ -164,22 +175,32 @@ trap :: (fn() -> i32)(asm("ud2", asm_options(noreturn)));
 
 ## 7. `global_asm`
 
-`global_asm(template)` takes one compile-time string, has no operands, and is emitted once at the top level of the C file. The string goes to the assembler unchanged: `{` and `%` have no special meaning in it.
+`global_asm(...)` takes one or more compile-time strings, which are joined with newlines. It has no operands, and is emitted once at the top level of the C file, in the text section. The text goes to the assembler unchanged: `{` and `%` have no special meaning in it.
 
-Call it inside a function that the program uses; a `global_asm` written at the top level of a module is not emitted.
+Write it at the top level of a module. Every module that the program imports emits its own.
 
 ```yo
-extern("Yo", my_answer : (fn() -> i32));
+{ arch, Arch } :: import("std/process");
 
-answer :: (fn() -> i32)({
-  global_asm(".globl my_answer\nmy_answer:\n  movl $42, %eax\n  ret");
-  unsafe(my_answer())
-});
+cond(
+  (arch == Arch.X86_64) => global_asm(
+    ".globl my_answer",
+    "my_answer:",
+    "  movl $42, %eax",
+    "  ret"
+  ),
+  true => ()
+);
+
+extern("Yo", my_answer : (fn() -> i32));
+answer :: (fn() -> i32)(unsafe(my_answer()));
 ```
+
+A `global_asm` inside a function is emitted if the program uses the function. On macOS the assembler's name of a C symbol starts with an underscore (`_my_answer`).
 
 ## 8. Targets and compile-time evaluation
 
 - **C compilers.** GCC, Clang and `zig cc` accept the generated `__asm__`. A register or an instruction that the target does not have is reported by the C compiler, against the generated C file.
 - **WebAssembly** has no inline assembly. The program compiles, and a block that is reached aborts the process, so gate every block by `arch`.
-- **`sym`** needs a non-position-independent build on x86_64 Linux: the address of a function is not an immediate in a position-independent executable. Calling the symbol by its name in the template (`call my_answer`) works in both.
+- **`sym`** takes a function that is known at compile time and works in position-independent executables. `call {f}` (x86_64) and `bl {f}` (aarch64) call it; the block follows the calling convention and lists the clobbered registers itself.
 - **`asm` runs at run time only.** A function that contains it cannot be evaluated at compile time.

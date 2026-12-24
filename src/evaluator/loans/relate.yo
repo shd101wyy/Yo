@@ -53,8 +53,7 @@
 { TypeValue, SharedList, is_origin_kind, is_static_origin, t_origin_elided, t_origin_static, t_reference } :: import("../../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell, struct_final_type_arguments, enum_final_recorded_args, is_substituted_shell } :: import("../../types/creators.yo");
 { cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
-{ CaptureBorrow, capture_struct_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type } :: import("../../types/utils.yo");
-{ type_identity_slot, type_identity_slot_holds } :: import("../../types/type-key.yo");
+{ CaptureBorrow, capture_struct_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_shape_epoch, type_to_string } :: import("../../types/string.yo");
 // ---------------------------------------------------------------------------
@@ -135,9 +134,16 @@ ShapeError :: enum(
   /// `ty` has no such part.
   NoPart(ty : TypeValue, step : TypeStep)
 );
-/// What a type variable of a signature is bound to at a call.
-TypeBinding :: struct(id : String, ty : TypeValue);
+/// What the type variable `id` of a signature is at a call: the type `ty`, when
+/// it is known, whose positions are those of the variable `as_`. Two variables
+/// of a signature are one (`_group`) when they have one name, or when one is an
+/// associated type of the other (`I.Item` and `I`). All the positions of the
+/// second kind are one position (`whole`): the signature does not say which of
+/// `I`'s an item has.
+TypeBinding :: struct(id : String, ty : Option(TypeValue), as_ : String, whole : bool);
 derive(TypeBinding, Clone);
+/// The variable `id` bound to `ty`, on its own.
+type_binding :: (fn(id : String, ty : &TypeValue, ensures(b.ty.is_some() && !b.whole)) -> (b : TypeBinding))(TypeBinding(id : id.clone(), ty : .Some(Rc.clone(ty)), as_ : id, whole : false));
 /// A type as it is read: with its variables bound, or opaque where they are not.
 TypeView :: struct(ty : TypeValue, bindings : ArrayList(TypeBinding));
 derive(TypeView, Clone);
@@ -214,7 +220,7 @@ derive(_Head, Copy, Clone, Eq(_Head));
 _Own :: struct(kind : PositionKind, origin : TypeValue, invariant : bool, lent : bool, per_call : bool);
 derive(_Own, Clone);
 /// A type variable: what it is known by, and what it is written as.
-_Variable :: struct(id : String, name : String);
+_Variable :: struct(id : String, name : String, whole : bool);
 derive(_Variable, Clone);
 /// A type as the walk sees it. `tag` is what the node is, `key` that and its
 /// children's: two types with one `key` differ at most in their origins.
@@ -527,15 +533,18 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
     Rc(.OriginSet(_, _)) => .Ok(_origin_node(t, t, cx))
   )
 );
-_bound_to :: (fn(id : &String, cx : &_Context, ensures(r.is_none() || !cx.bindings.is_empty())) -> (r : Option(TypeValue)))({
+_binding_of :: (fn(id : &String, bindings : &ArrayList(TypeBinding), ensures(match(r, .Some(at) => (at < bindings.len()), .None => true))) -> (r : Option(usize)))({
   (i : usize) = usize(0);
-  while(i < cx.bindings.len(), i = (i + usize(1)), {
-    if(cx.bindings(i).id == id.*, {
-      return(Option(TypeValue).Some(Rc.clone(cx.bindings(i).ty)));
+  while(i < bindings.len(), i = (i + usize(1)), {
+    if(bindings(i).id == id.*, {
+      return(Option(usize).Some(i));
     });
   });
-  Option(TypeValue).None
+  Option(usize).None
 });
+_bound_to :: (fn(id : &String, cx : &_Context, ensures(r.is_none() || !cx.bindings.is_empty())) -> (r : Option(TypeValue)))(
+  match(_binding_of(id, &cx.bindings), .Some(at) => cx.bindings(at).ty.clone(), .None => Option(TypeValue).None)
+);
 /// What the origin parameter `t` stands for: its binding, its resolution, or
 /// itself.
 _origin_variable :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeValue), cx : &_Context, ensures(!is_static_origin(&o) || resolution.is_some() || !cx.bindings.is_empty())) -> (o : TypeValue))(
@@ -544,9 +553,11 @@ _origin_variable :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeV
 /// A type variable: what it is bound to, what it is resolved to, or one
 /// position of its own. Every occurrence stands for the same ones.
 _variable_node :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeValue), cx : &_Context, ensures(match(&r, .Ok(n) => n.*.*.variable.is_some(), .Err(_) => true))) -> (r : Result(Rc(_Node), ShapeError)))({
+  entry := _binding_of(id, &cx.bindings);
   is_ := _Variable(
-    id : id.clone(),
-    name : match(t, Rc(.SomeT({ name })) => name.clone(), _ => String.new())
+    id : match(entry, .Some(at) => cx.bindings(at).as_.clone(), .None => id.clone()),
+    name : match(t, Rc(.SomeT({ name })) => name.clone(), _ => String.new()),
+    whole : match(entry, .Some(at) => cx.bindings(at).whole, .None => false)
   );
   match(
     _bound_to(id, cx),
@@ -986,7 +997,7 @@ _slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &_Frame, ensures(match(
       (o : usize) = usize(0);
       while(o < out.len(), o = (o + usize(1)), {
         if(!out(o).behind_pointer, {
-          out(o).variable = Option(VariableSlot).Some(VariableSlot(id : is_.id.clone(), at : j, name : is_.name.clone()));
+          out(o).variable = Option(VariableSlot).Some(VariableSlot(id : is_.id.clone(), at : if(is_.whole, usize(0), j), name : is_.name.clone()));
           j = (j + usize(1));
         });
       });
@@ -1467,9 +1478,10 @@ _variables_into :: (fn(n : &Rc(_Node), found : &mut ArrayList(TypeValue), ensure
     recur(&n.*.*.children(i), found);
   });
 });
-/// The type variables of `slots`, each bound to the type of its name: `types(i)`
-/// is that of `names(i)`, and of two binders of one name the later is the inner
-/// one. A variable whose name is not there stays open.
+/// The type variables of `slots`, the slots of one signature, each bound to the
+/// type of its name: `types(i)` is that of `names(i)`, and of two binders of one
+/// name the later is the inner one. A variable whose name is not there stays
+/// open. The variables that are one are entered as one (`_group`).
 ///
 /// Both walks are asked: `get_all_some_types` reads a struct's fields and not
 /// its arguments, `open_variables` its arguments and not its fields, and has
@@ -1484,6 +1496,10 @@ bind_by_name :: (
   ) -> (r : Result(ArrayList(TypeBinding), ShapeError))
 )({
   out := ArrayList(TypeBinding).new();
+  if(names.is_empty(), {
+    return(.Ok(out));
+  });
+  met := ArrayList(TypeValue).new();
   (s : usize) = usize(0);
   while(s < slots.len(), s = (s + usize(1)), {
     found := get_all_some_types(&slots(s));
@@ -1494,27 +1510,149 @@ bind_by_name :: (
     });
     (i : usize) = usize(0);
     while(i < found.len(), i = (i + usize(1)), {
+      met.push(Rc.clone(found(i)));
       match(
         &found(i),
-        Rc(.SomeT({ id, name })) => {
+        Rc(.SomeT({ id, name })) => if(_binding_of(id, &out).is_none(), {
           (known : bool) = false;
-          (b : usize) = usize(0);
-          while(b < out.len(), b = (b + usize(1)), {
-            known = (known || (out(b).id == id.*));
-          });
           (a : usize) = names.len();
           while((a > usize(0)) && !known, a = (a - usize(1)), {
             if(names(a - usize(1)) == name.*, {
               known = true;
-              out.push(TypeBinding(id : id.clone(), ty : Rc.clone(types(a - usize(1)))));
+              out.push(type_binding(id.clone(), &types(a - usize(1))));
             });
           });
-        },
+        }),
         _ => ()
       );
     });
   });
+  _group(&met, &mut out);
   .Ok(out)
+});
+_id_and_name :: (
+  fn(
+    t : &TypeValue,
+    ensures(match(t, Rc(.SomeT({ id : _ })) => true, _ => r.is_none()))
+  ) -> (r : Option(Tuple(String, String)))
+)(
+  match(t, Rc(.SomeT({ id, name })) => .Some((id.clone(), name.clone())), _ => .None)
+);
+/// Join the variables of one signature that are one, in `bindings`. `met` is
+/// every variable of its slots.
+///
+/// - Two with one name are one: a signature has one binder of a name, and a
+///   parameter's type that another function's signature was read with first
+///   still has the variable of that function (the evaluator answers one type
+///   constructor call from its memo).
+/// - The associated type `Item` of a trait that bounds `I` is one with `I`: an
+///   item holds what the `I` it came from does. The variable of an associated type
+///   is the trait's own, so `I.Item` and `J.Item` are one, and then so are `I`
+///   and `J`.
+///
+/// A signature with fewer origins only relates more.
+_group :: (fn(met : &ArrayList(TypeValue), bindings : &mut ArrayList(TypeBinding), ensures(bindings.len() >= old(bindings.len()))) -> unit)({
+  (i : usize) = usize(0);
+  while(i < met.len(), i = (i + usize(1)), {
+    (id, name) := match(_id_and_name(&met(i)), .Some(x) => x, .None => continue);
+    if(_binding_of(&id, &bindings.*).is_none(), {
+      continue;
+    });
+    (k : usize) = usize(0);
+    while(k < i, k = (k + usize(1)), {
+      match(
+        _id_and_name(&met(k)),
+        .Some((earlier, called)) => if((called == name) && (earlier != id) && _binding_of(&earlier, &bindings.*).is_some(), {
+          _join(bindings, &earlier, &id, false);
+        }),
+        .None => ()
+      );
+    });
+    // The associated types of the traits that bound it.
+    bounds := match(&met(i), Rc(.SomeT({ bounds : b })) => b.required(), _ => ArrayList(TypeValue).new());
+    (b : usize) = usize(0);
+    while(b < bounds.len(), b = (b + usize(1)), {
+      labels := match(&bounds(b), Rc(.TraitT({ body })) => body.field_labels(), _ => ArrayList(String).new());
+      (m : usize) = usize(0);
+      while(m < met.len(), m = (m + usize(1)), {
+        match(
+          _id_and_name(&met(m)),
+          .Some((item, called)) => if((item != id) && labels.contains(&called), {
+            if(_binding_of(&item, &bindings.*).is_none(), {
+              bindings.push(TypeBinding(id : item.clone(), ty : .None, as_ : item.clone(), whole : false));
+            });
+            _join(bindings, &id, &item, true);
+          }),
+          .None => ()
+        );
+      });
+    });
+  });
+});
+/// `a` and `b` are one, each with all the variables it is one with already, and
+/// every position of them is one when `whole`.
+_join :: (fn(bindings : &mut ArrayList(TypeBinding), a : &String, b : &String, whole : bool, ensures(bindings.len() == old(bindings.len()))) -> unit)({
+  (as_a, whole_a) := match(_binding_of(a, &bindings.*), .Some(at) => (bindings(at).as_.clone(), bindings(at).whole), .None => return(()));
+  (as_b, whole_b) := match(_binding_of(b, &bindings.*), .Some(at) => (bindings(at).as_.clone(), bindings(at).whole), .None => return(()));
+  is_whole := (whole || whole_a || whole_b);
+  (i : usize) = usize(0);
+  while(i < bindings.len(), i = (i + usize(1)), {
+    if((bindings(i).as_ == as_a) || (bindings(i).as_ == as_b), {
+      bindings(i).as_ = as_a.clone();
+      bindings(i).whole = is_whole;
+    });
+  });
+});
+/// `bindings` with the type of each variable that has none, read off the
+/// instance of the signature: `slots(i)` is written over the variables and
+/// `insts(i)` is the same slot at the call. Only a variable of `bindings` is
+/// read: an associated type, which no argument of the call names.
+bind_from_instance :: (
+  fn(
+    bindings : ArrayList(TypeBinding),
+    slots : &ArrayList(TypeValue),
+    insts : &ArrayList(TypeValue),
+    ensures(match(&r, .Ok(out) => (out.len() == bindings.len()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(TypeBinding), ShapeError))
+)({
+  mut(out) := bindings.clone();
+  (i : usize) = usize(0);
+  while((i < slots.len()) && (i < insts.len()), i = (i + usize(1)), {
+    (open : bool) = false;
+    (b : usize) = usize(0);
+    while(b < out.len(), b = (b + usize(1)), {
+      open = (open || out(b).ty.is_none());
+    });
+    if(!open, {
+      return(.Ok(out));
+    });
+    written := try(_node(&slots(i), &_top(&out)));
+    _read_types(&written, &try(_node(&insts(i), &_top(&ArrayList(TypeBinding).new()))), &mut out);
+  });
+  .Ok(out)
+});
+_read_types :: (fn(n : &Rc(_Node), inst : &Rc(_Node), out : &mut ArrayList(TypeBinding), ensures(out.len() == old(out.len()))) -> unit)({
+  if(n.*.*.head == _Head.Variable, {
+    match(
+      _id_and_name(&n.*.*.ty),
+      .Some((id, _)) => match(
+        _binding_of(&id, &out.*),
+        .Some(at) => if(out(at).ty.is_none(), {
+          out(at).ty = .Some(Rc.clone(inst.*.*.ty));
+        }),
+        .None => ()
+      ),
+      .None => ()
+    );
+    return(());
+  });
+  if((n.*.*.head != inst.*.*.head) || (n.*.*.children.len() != inst.*.*.children.len()), {
+    return(());
+  });
+  (i : usize) = usize(0);
+  while(i < n.*.*.children.len(), i = (i + usize(1)), {
+    recur(&n.*.*.children(i), &inst.*.*.children(i), out);
+  });
 });
 /// The positions of a module-level binding's type: `static`, every one (E0909
 /// admits no other).
@@ -2070,4 +2208,4 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
   .Ok(TypePart(ty : Rc.clone(found.node.*.ty), positions : own, holders : holders))
 });
 export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, TypeView, TypePart, OriginParamsFn, TypeWalk);
-export(type_walk_new, type_view, open_variables, bind_by_name, positions, static_positions, result_unions, relate, part, shape_error_text);
+export(type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, positions, static_positions, result_unions, relate, part, shape_error_text);

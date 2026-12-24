@@ -38,7 +38,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_id, ast_expr_is_atom_of, ast_expr_is_fn_call_of, while_code_args, BK_BEGIN, BK_COMPTIME } :: import("../../expr.yo");
-{ expr_info_comptime_unrolled_bodies, lookup_skipped_operand_drops } :: import("../../expr-info.yo");
+{ expr_info_comptime_unrolled_bodies, expr_info_comptime_unrolled_steps, lookup_skipped_operand_drops } :: import("../../expr-info.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, shared_list } :: import("../../types/definitions.yo");
 { t_bool, t_never } :: import("../../types/creators.yo");
 { is_never_type } :: import("../../types/guards.yo");
@@ -213,12 +213,14 @@ _lower_loop_body :: (
   .Ok(())
 });
 /// A loop the evaluator unrolled at compile time: the copies of its body in
-/// sequence, with no back edge and no test. Its condition and its step have
-/// no code. A copy declares the locals of the one before it again, so the
-/// variables a copy declared are forgotten at its end; a module-level
-/// binding a copy named first keeps its local.
+/// sequence, with no back edge and no test. The step after a copy is recorded
+/// beside it and runs where that copy's `continue` goes; an exit in it is the
+/// enclosing loop's, and the last copy has none when every path leaves it. A
+/// condition known at compile time has no code. A copy declares the locals of
+/// the one before it again, so the variables a copy declared are forgotten at
+/// its end; a module-level binding a copy named first keeps its local.
 _lower_unrolled :: (
-  fn(lx : &mut Lower, node : &AstExpr, bodies : &ArrayList(AstExpr), want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+  fn(lx : &mut Lower, node : &AstExpr, bodies : &ArrayList(AstExpr), steps : &ArrayList(AstExpr), want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   _whole := lx.open_region(RegionKind.Block, node);
   end := lx.forward_target();
@@ -227,6 +229,9 @@ _lower_unrolled :: (
     first := lx.b.body.locals.len();
     next := lx.forward_target();
     try(_lower_loop_body(lx, &bodies(i), RegionKind.Block, end, next));
+    if(lx.reachable && (i < steps.len()), {
+      _got := try(lower_scoped(lx, &steps(i), RegionKind.Block, Want.Effect));
+    });
     mut(stays) := ArrayList(bool).with_capacity(lx.b.body.locals.len());
     (mut(k) : usize) = usize(0);
     while(k < lx.b.body.locals.len(), k = (k + usize(1)), {
@@ -254,7 +259,14 @@ lower_while :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   info := try(lx.info(node));
-  match(expr_info_comptime_unrolled_bodies(&info), .Some(bodies) => return(_lower_unrolled(lx, node, &bodies, want)), .None => ());
+  match(
+    expr_info_comptime_unrolled_bodies(&info),
+    .Some(bodies) => {
+      steps := match(expr_info_comptime_unrolled_steps(&info), .Some(recorded) => recorded, .None => ArrayList(AstExpr).new());
+      return(_lower_unrolled(lx, node, &bodies, &steps, want));
+    },
+    .None => ()
+  );
   parts := while_code_args(node);
   if((parts.len() != usize(2)) && (parts.len() != usize(3)), {
     return(.Err(lx.fault("shape", `a \`while\` has ${parts.len()} parts with code, not two or three`, node)));
@@ -314,10 +326,9 @@ _operands_that_run :: (
 /// Evaluate `operands(k)` and the ones after it in the innermost open
 /// region, which owns the temporaries of `operands(k)` and drops them once
 /// the operator's value is stored, at the operator's node as codegen has it.
-/// The operands after it are in an arm of
-/// their own; the path that skips them drops each value one of them would
-/// have moved (`lookup_skipped_operand_drops`) and stores the deciding
-/// constant.
+/// The operands after it are in an arm of their own; the path that skips
+/// them drops each value one of them would have moved
+/// (`lookup_skipped_operand_drops`) and stores the deciding constant.
 _lower_operands_from :: (
   fn(
     lx : &mut Lower,
@@ -349,6 +360,10 @@ _lower_operands_from :: (
   lx.patch(entry);
   _arm := lx.open_region(RegionKind.Arm, &rest);
   try(recur(lx, node, operands, k + usize(1), is_and, home));
+  // The arm's temporaries end where they are dropped, at the operator: with
+  // the operand evaluated, nothing reads the operand's own lists any more.
+  arm_at := (lx.scopes.len() - usize(1));
+  lx.scopes(arm_at).node = Rc.clone(node.*);
   lx.leave_scopes(outside);
   p := lx.node_prov(node);
   _j := lx.jump(join, p);

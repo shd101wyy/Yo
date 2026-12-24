@@ -16,29 +16,79 @@
 { String } :: import("std/string");
 { is_function_type, is_module_type, cell_handle_view } :: import("../../types/guards.yo");
 { AstExpr, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
-{ is_reference_self_place, is_mut_global, expr_info_converted_runtime_type, expr_info_index_trait_ptr_type, lookup_method_callee_type } :: import("../../expr-info.yo");
-{ Variable, variable_slot_type } :: import("../../env.yo");
+{ is_reference_self_place, is_mut_global, expr_info_converted_runtime_type, expr_info_index_trait_ptr_type, lookup_method_callee_type, get_extern_c_global_types } :: import("../../expr-info.yo");
+{ Variable, variable_slot_type, variable_value_type } :: import("../../env.yo");
+{ type_key } :: import("../../types/type-key.yo");
 { TypeValue, t_slot_is_mut_ref, fn_result_is_ref, fn_result_is_mut_ref } :: import("../../types/definitions.yo");
 { fn_trait_call_func_type } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_unknown_val, is_type_value, value_to_string } :: import("../../value.yo");
+{ is_unknown_val, is_runtime_only_unknown_val, is_type_value, value_to_string } :: import("../../value.yo");
 { is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
 { LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, body_is_closed } :: import("../../yir/body.yo");
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { YirKind, RefForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, head_of } :: import("./walk.yo");
+/// Whether a binding named `name` of type `ty` is a C object that a
+/// `c_include` declared (`stdout`, `errno`, `SIZE_MAX`,
+/// `memory_order_release`): the registry holds every type declared under
+/// the name, so a local that only shares the name is none. The emitter asks
+/// the same (`extern_c_global_matches`) before it spells the C name.
+_is_extern_object :: (fn(name : &String, ty : &TypeValue, ensures(!is_extern || !is_function_type(ty))) -> (is_extern : bool))({
+  if(is_function_type(ty), {
+    return(false);
+  });
+  key := type_key(ty);
+  declared := get_extern_c_global_types(name);
+  (mut(i) : usize) = usize(0);
+  while(i < declared.len(), i = (i + usize(1)), {
+    if(type_key(&declared(i)) == key, {
+      return(true);
+    });
+  });
+  false
+});
 /// The local of the variable `v`, which `node` names: the one its
 /// declaration entered, or for a module-level binding a `global` local
 /// (`global-mut` when the binding is `mut`), entered the first time the body
-/// names it. A global has no `storage_dead` and holds a value on entry. Any
-/// other variable without a local stops the body as
+/// names it. A global has no `storage_dead` and holds a value on entry.
+///
+/// A C object that a `c_include` declared is a `global` local too, in
+/// whatever scope the import stands: its storage is C's, it holds a value on
+/// entry and the body never ends it. A C function named as a value stops the
+/// body as "unlowered: (extern function value)".
+///
+/// A compile-time binding with no value where the body stands
+/// (`type_size :: size_of(T)`, a compile-time unknown while `T` is bound to
+/// nothing; the binder `U` of `impl(generic(T : Type, U : usize), Array(T,
+/// U), …)`, which holds the type variable that stands for it) is the fault
+/// `open-constant`: only the definition-time trial of a generic
+/// body reads one, since in an instance the value is known and the node is
+/// a constant. `build` does not walk such a body further.
+///
+/// Any other variable without a local stops the body as
 /// "unlowered: (variable of an enclosing body)".
 local_of_variable :: (
   fn(lx : &mut Lower, v : &Variable, node : &AstExpr, ensures(match(&r, .Ok(l) => (usize(l.*) < lx.b.body.locals.len()), .Err(_) => true))) -> (r : Result(LocalId, Stop))
 )({
   if(lx.has_local(v), {
     return(lx.local_of(v));
+  });
+  if(!v.*.*.is_module_level() && v.*.*.is_compile_time_only(), {
+    ty := variable_value_type(v);
+    if(_is_extern_object(&v.*.*.name, &ty), {
+      return(lx.declare(v, LocalKind.Global));
+    });
+    if(match(&ty, Rc(.Func({ meta : m })) => m.*.*.is_extern.is_some(), _ => false), {
+      return(.Err(lx.unlowered_as(node, "(extern function value)")));
+    });
+    // The node has no known value (`lower_identifier` asked): what the
+    // binding holds is a compile-time unknown, or the type variable that
+    // stands for an impl's value binder (`U : usize`), or nothing.
+    open := match(v.*.*.value().get(usize(0)), .Some(value) => !is_runtime_only_unknown_val(&value), .None => true);
+    if(open, {
+      return(.Err(lx.fault("open-constant", `the compile-time binding \`${v.*.*.name}\` has no value where the body stands`, node)));
+    });
   });
   if(!v.*.*.is_module_level(), {
     // A variable of an enclosing body that this body's capture record does

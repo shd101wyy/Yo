@@ -87,7 +87,7 @@
 { closure_param_slot_trait, fv_capture_source, fv_source_count, fv_source_name, fv_source_val } :: import("../../env.yo");
 { EvalValue, is_func_val, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, no_labels, no_types, shared_list, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_bool_type, is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, is_unit_type, unique_box_payload_type } :: import("../../types/guards.yo");
 {
@@ -100,7 +100,8 @@
   type_is_sized,
   type_is_typed_fnmut_closure,
   type_needs_drop,
-  type_requires_explicit_copy
+  type_requires_explicit_copy,
+  spelled_origin_names
 } :: import("../../types/utils.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { type_key } :: import("../../types/type-key.yo");
@@ -135,10 +136,11 @@ _closed_slot :: (fn(slot : &TypeValue, seen : &TypeValue, ensures(t_slot_is_borr
 );
 /// The type an opaque `Impl(...)` hides, where it is known: `.None` for a
 /// type that is no `Impl(...)`, and `.Some(.None)` for one whose resolution
-/// ends unresolved.
+/// ends unresolved. `ty` is read as it is written: `step_base` follows the
+/// resolution, and what it gives is no `Impl(...)` any more.
 _hidden_type :: (fn(ty : &TypeValue, ensures(hidden.is_none() || !is_function_type(ty))) -> (hidden : Option(Option(TypeValue))))(
   match(
-    &step_base(&t_slot_pointee(ty)),
+    &t_refine_inner(&t_slot_pointee(ty)),
     Rc(.SomeT({ name : name, resolution : resolution })) => cond(
       (name.* != "Impl") => .None,
       true => match(
@@ -202,7 +204,7 @@ _with_body_result :: (
   fn(lx : &Lower, node : &AstExpr, value : &EvalValue, is_own : bool, sig : &TypeValue, ensures(is_function_type(&opened) || !is_function_type(sig))) -> (opened : TypeValue)
 )({
   result := match(sig_result(sig), .Some(slot) => slot, .None => return(Rc.clone(sig.*)));
-  if(_hidden_type(&result).is_none() || type_implements_future(&step_base(&result)), {
+  if(_hidden_type(&result).is_none() || type_implements_future(&t_slot_pointee(&result)), {
     return(Rc.clone(sig.*));
   });
   if(is_own, {
@@ -295,7 +297,7 @@ _sig_at :: (
   if(type_implements_future(&declared_result), {
     lx.note("call: a future's type is the node's, not the callee's opaque result");
   });
-  future_open := (type_implements_future(&declared_result) && _is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty));
+  future_open := (type_implements_future(&t_slot_pointee(&declared_result)) && _is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty));
   result := cond(
     (future_open || _same_hidden_type(&declared_result, &node_ty)) => t_slot_with_pointee(&declared_result, &t_slot_pointee(&node_ty)),
     (_is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty)) => declared_result,
@@ -612,8 +614,8 @@ _emit_call :: (
       want,
       .Into(_) => lx.deliver_rvalue(node, rv, want),
       _ => cond(
-        (_is_unresolved_impl(&node_ty) && _is_resolved_impl(&slot)) => {
-          t := lx._temp_of(node, &slot);
+        (_is_unresolved_impl(&node_ty) && _is_resolved_impl(result)) => {
+          t := lx._temp_of(node, &t_slot_pointee(result));
           at := lx.b.place_of(t);
           _s := lx.assign(at, rv, p);
           .Ok(Lowered.At(place : at))
@@ -802,6 +804,47 @@ _is_associated :: (fn(sig : &TypeValue, name : &String, ensures(!found || (get_a
   });
   false
 });
+/// Enter the origin parameters of the impl the callee is in
+/// (`impl(generic(p : Origin), S(p), …)`), which `declared` spells and is no
+/// binder of: the callee's body sees each as a compile-time binding of origin
+/// kind. A name with no such binding gets no entry, and a pass that needs it
+/// says so.
+_push_impl_origins :: (
+  fn(
+    lx : &Lower,
+    node : &AstExpr,
+    callee : &Option(EvalValue),
+    declared : &TypeValue,
+    labels : &SharedList(String),
+    entries : &mut ArrayList(TypeArg),
+    ensures(entries.len() >= old(entries.len()))
+  ) -> unit
+)({
+  own := match(declared, Rc(.Func({ meta : m })) => match(&m.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels()), _ => no_labels());
+  params := fn_param_slots(declared);
+  mut(slots) := params.*.items.clone();
+  slots.push(fn_result_slot(declared));
+  mut(asked) := ArrayList(String).new();
+  (mut(s) : usize) = usize(0);
+  while(s < slots.len(), s = (s + usize(1)), {
+    names := spelled_origin_names(&slots(s));
+    (mut(n) : usize) = usize(0);
+    while(n < names.len(), n = (n + usize(1)), {
+      name := names(n).clone();
+      if(!asked.contains(&name) && !_has_label(&own, &name) && !_has_label(labels, &name), {
+        bound := match(callee, .Some(value) => _captured(value, &name), .None => _in_scope(lx, node, &name));
+        match(
+          &bound,
+          .Some(Rc(.TypeVal(origin))) => if(match(origin, Rc(.OriginSet(_, _)) => true, _ => false), {
+            entries.push(TypeArg(name : name.clone(), ty : Rc.clone(origin)));
+          }),
+          _ => ()
+        );
+        asked.push(name);
+      });
+    });
+  });
+});
 /// What the definition's binders are bound to at the call `node`: an entry
 /// for each binder of a type (`_binders_of`) and for each compile-time type
 /// parameter (`declared` with `flags`). `callee` is the function called,
@@ -824,6 +867,8 @@ _type_args_of :: (
 )({
   mut(entries) := ArrayList(TypeArg).new();
   labels := match(declared, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
+  // The impl's own binders come first.
+  _push_impl_origins(lx, node, callee, declared, &labels, &mut entries);
   binders := _binders_of(declared);
   (mut(i) : usize) = usize(0);
   while(i < binders.len(), i = (i + usize(1)), {
@@ -1155,7 +1200,7 @@ _call_function :: (
     true => match(recorded, .Some(t) => t, .None => return(.Err(lx.fault("call-sig", `the callee has no recorded function type`, node))))
   );
   run_time := _over_unsized_binders(value, &_runtime_sig(&declared, &get_func_param_comptime(&fid)));
-  is_own := match(lx.spec.instance_fn.as_ref(), .Some(id) => (id.* == fid), .None => match(lx.spec.func_value.as_ref(), .Some(own) => (_func_id_of(own) == fid), .None => false));
+  is_own := match(lx.spec.instance_fn.as_ref(), .Some(id) => (id.* == fid), .None => false);
   sig := try(_sig_at(lx, node, &_with_body_result(lx, node, value, is_own, &run_time), args));
   match(
     _alias_of(value),
@@ -1189,12 +1234,11 @@ _call_self :: (
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({
-  own := match(lx.spec.func_value.clone(), .Some(value) => _func_id_of(&value), .None => String.new());
-  if((own.len() == usize(0)) || is_closure_fn(&own), {
+  instance := match(lx.spec.instance_fn.clone(), .Some(id) => id, .None => String.new());
+  if(instance.is_empty() || is_closure_fn(&instance), {
     return(.Err(lx.unlowered_as(node, "recur of a literal")));
   });
-  def := match(specialized_base_of(&own), .Some(base) => base, .None => own.clone());
-  instance := match(lx.spec.instance_fn.clone(), .Some(id) => id, .None => own.clone());
+  def := match(specialized_base_of(&instance), .Some(base) => base, .None => instance.clone());
   registered := get_func_type(&def);
   def_ty := cond(
     is_function_type(&registered) => registered,

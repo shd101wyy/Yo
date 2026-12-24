@@ -1,5 +1,7 @@
 // expect: E0911
 // Audit A3 (VERDICTS-71 rule (c)): `d := &n.next; cur = &mut n.next; cur.* = .None; use(d)`: `n`'s loan, extended by `d`, keeps every access through `cur` rejected, so the drop under `d` is E0911 (VERDICTS-71 addendum B, b1; accepted before rule (c)).
+// Not guarded by ASan: `d` still points at a live `Option`, `.None` by then, so the program runs clean without the
+// rejection. rustc 2021 rejects its twin (E0502 at `cur = &mut n.next`).
 { println } :: import("std/fmt");
 BNode :: struct(value : i32, next : Option(Box(Self)));
 BList :: struct(head : Option(Box(BNode)));
@@ -13,7 +15,7 @@ main :: (fn() -> unit)({
       d := &n.*.*.next;
       cur = &mut n.*.*.next;
       cur.* = .None;
-      match(d, .Some(x) => println(&x.*.value), .None => ());
+      match(d, .Some(x) => println(&x.*.*.value), .None => ());
     },
     .None => ()
   );

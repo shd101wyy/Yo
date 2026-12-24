@@ -66,16 +66,33 @@ _no_fault :: (fn(run : &_Run) -> bool)({
   });
   run.faults.is_empty()
 });
+_is_digit :: (fn(b : u8) -> bool)((b >= u8(48)) && (b <= u8(57)));
+/// `text` without the digits that follow each `mark`.
+_without_digits :: (fn(text : &String, mark : &(str, static)) -> String)({
+  mut(out) := String.new();
+  (mut(at) : usize) = usize(0);
+  while(at < text.len(), {
+    next := match(text.find(mark, at), .Some(found) => (found + mark.len()), .None => text.len());
+    out.push_str(text.substring(at, next).as_str());
+    at = next;
+    while((at < text.len()) && _is_digit(text.byte_at(at)), at = (at + usize(1)), {});
+  });
+  out
+});
+/// A dump without the numbers in the names of its instances: they are made
+/// from the program's absolute path, so they differ in every checkout.
+_steady :: (fn(text : &String) -> String)(_without_digits(&_without_digits(text, "yo_id_"), "capture_"));
 /// Compare the dumps of a run with `tests/yir/dump/calls/<name>.yir`.
 _matches_golden :: (fn(name : &(str, static), run : &_Run, io : Io) -> bool)({
   golden_path := `tests/yir/dump/calls/${name}.yir`;
   golden := io.await(fs_file.read_to_string(Path.new(golden_path.as_str()), io)).unwrap_or(String.new());
-  if(run.dumps != golden, {
+  got := _steady(&run.dumps);
+  if(got != golden, {
     println(`---- the dumps of ${name} (${run.bodies} bodies) ----`);
-    println(&run.dumps);
+    println(&got);
     println("---- end ----");
   });
-  run.dumps == golden
+  got == golden
 });
 
 /// A call, two operands, a default evaluated in the caller, a lent place, a two-phase `&mut`, a result that is a reference.
@@ -112,7 +129,7 @@ test("yir build, calls: a callee that is itself a call runs before its arguments
   clean := _no_fault(&run);
   assert(run.ok, "the program has a diagnostic");
   assert(clean, "a body was refused");
-  assert(run.bodies == usize(4), "a body of the program was not lowered");
+  assert(run.bodies == usize(5), "a body of the program was not lowered");
   assert(same, "the dumps differ from tests/yir/dump/calls/order.yir");
 });
 test("yir build, calls: a receiver lent as its `self` slot says, a by-value receiver, an operator of a user type", {

@@ -188,7 +188,7 @@ _print_temp_end :: (fn(how : &(str, static), name : &String, site : &String, nod
 /// `written`, or its text goes back to the emission point. The drop announced
 /// last is this one when it names the operand; otherwise it is written in the
 /// program.
-trace_drop_emitted :: (fn(operand : &AstExpr, code : &String, written : bool, context : &FunctionGenerationContext) -> unit)({
+trace_drop_emitted :: (fn(operand : &AstExpr, code : &String, context : &FunctionGenerationContext) -> unit)({
   if(!g_drop_trace, {
     return(());
   });
@@ -199,13 +199,8 @@ trace_drop_emitted :: (fn(operand : &AstExpr, code : &String, written : bool, co
     .Some(a) => if(a.operand == ast_expr_id(operand), (a.id.to_string(), a.why.clone(), Rc.clone(a.node)), (String.from("-"), String.from("explicit"), Rc.clone(operand.*))),
     .None => (String.from("-"), String.from("explicit"), Rc.clone(operand.*))
   );
-  // A bare `return` in a state machine writes a drop's text only when it
-  // names a frame field (exprs/atom.yo).
-  if((why == "completion") && !written && !code.contains("sm->"), {
-    return(());
-  });
-  is_exit := ((why == "exit") || (why == "completion"));
-  eprintln(`[drop-trace] ${_current_key()} drop id=${id} why=${if(is_exit, String.from("exit"), why.clone())} target=${name}@${site} node=${_node_text(&node)} c=${code.*}`);
+  is_exit := (why == "exit");
+  eprintln(`[drop-trace] ${_current_key()} drop id=${id} why=${why} target=${name}@${site} node=${_node_text(&node)} c=${code.*}`);
   if(!is_exit && is_any_temp_variable_name(&name), {
     _print_temp_end("drop", &name, &site, &node);
   });

@@ -1,0 +1,315 @@
+//! `YO_CHECK_RECORDS=1`: at every site where the C emitter decides a fact the
+//! evaluator also records (lowering-records.yo), compare the two and abort on
+//! a difference (plans/backlog/LOWERED_IR.md §14.15). With no knob nothing
+//! here runs. `YO_CHECK_RECORDS=list` prints the differences and goes on.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ eprintln } :: import("std/fmt");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_atom, ast_expr_is_fn_call_of, BK_BEGIN, BK_COND, BK_MATCH, BK_RETURN, BK_FOR, BF_UNSAFE } :: import("../../expr.yo");
+{ lookup_lowering } :: import("../../expr-info.yo");
+{ EvalValue } :: import("../../value.yo");
+{ TypeValue, t_slot_pointee, t_slot_is_borrow, fn_result_slot } :: import("../../types/definitions.yo");
+{ type_contains_rc_cell_or_move_only, is_closure_capture_struct } :: import("../../types/utils.yo");
+{ Variable, variable_value_type } :: import("../../env.yo");
+{ RefCell } :: import("std/sync/refcell");
+{ is_box_future_type } :: import("../../types/guards.yo");
+{ type_to_string } :: import("../../types/string.yo");
+{ debug_knob, display_module_path } :: import("../../utils.yo");
+{ opaque_result_of, result_is_opaque, temporary_is_superseded, temporary_node } :: import("../../lowering-records.yo");
+{ deferred_drop_target_variable, CodeGenContext, get_type_string, get_runtime_struct_fields, pointer_c_type_string, sanitize_for_c_identifier } :: import("./index.yo");
+(g_check_records : bool) = debug_knob(`YO_CHECK_RECORDS`).is_some();
+(g_list_only : bool) = match(debug_knob(`YO_CHECK_RECORDS`), .Some(v) => (v == "list"), .None => false);
+/// `<module>:<row>:<column>#<node>`, the body key every knob prints.
+_body_key :: (fn(root : &AstExpr, ensures(r.contains("#"))) -> (r : String))({
+  tok := ast_expr_token(root);
+  `${display_module_path(&tok.*.module_path.*)}:${tok.*.row + u32(1)}:${tok.*.column + u32(1)}#${ast_expr_id(root)}`
+});
+/// Print one difference between a record and the emitter's own decision, and
+/// abort unless the knob only lists.
+_report_difference :: (fn(line : String) -> unit)({
+  eprintln(`[record-differs] ${line}`);
+  if(!g_list_only, {
+    __yo_panic("YO_CHECK_RECORDS: a record of the evaluator differs from the emitter's decision (see stderr)");
+  });
+});
+// ---------------------------------------------------------------------------
+// The scheduled drops of the evaluator's temporaries
+// ---------------------------------------------------------------------------
+/// `<module>:<row>:<column> <name> <type>` of a drop's target.
+_target_text :: (fn(v : &Variable, ensures(r.contains(":"))) -> (r : String))({
+  tok := Rc.clone(v.*.*.token);
+  `${display_module_path(&tok.*.module_path.*)}:${tok.*.row + u32(1)}:${tok.*.column + u32(1)} ${v.*.*.name} type=${type_to_string(&variable_value_type(v))}`
+});
+/// A drop to judge once every function is written.
+_JudgedDrop :: struct(
+  /// Written to the C, although the record calls its temporary superseded;
+  /// else left out, because its temporary was not declared in the C so far.
+  emitted : bool,
+  /// The emitter's gate, for the message.
+  gate : String,
+  /// The C function being written.
+  c_function : String,
+  target : Variable,
+  /// The names declared in that function, complete once it is written.
+  declared : Rc(RefCell(HashSet(String)))
+);
+(g_judged_drops : RefCell(ArrayList(_JudgedDrop))) = RefCell(ArrayList(_JudgedDrop)).new(ArrayList(_JudgedDrop).new());
+_judge_later :: (
+  fn(emitted : bool, gate : &str, target : Variable, context : &CodeGenContext, ensures(g_judged_drops.with(l => l.len()) > old(g_judged_drops.with(l => l.len())))) -> unit
+)({
+  d := _JudgedDrop(emitted : emitted, gate : gate.to_string(), c_function : context.current_function_name.clone(), target : target, declared : Rc.clone(context.declared_c_var_names));
+  g_judged_drops.with_mut({ d }(l) => l.push(d));
+});
+/// The gate `gate` leaves out the scheduled drop `drop_expr`.
+note_left_out_drop :: (
+  fn(gate : &str, drop_expr : &AstExpr, context : &CodeGenContext, ensures(g_check_records || (g_judged_drops.with(l => l.len()) == old(g_judged_drops.with(l => l.len()))))) -> unit
+)(
+  if(g_check_records, {
+    match(
+      deferred_drop_target_variable(drop_expr, context),
+      .Some(v) => _judge_later(false, gate, v, context),
+      .None => _report_difference(`drop gate=${gate} fn=${context.current_function_name}: the target has no variable`)
+    );
+  })
+);
+/// The scheduled drop `drop_expr` is written to the C.
+note_emitted_drop :: (
+  fn(drop_expr : &AstExpr, context : &CodeGenContext, ensures(g_check_records || (g_judged_drops.with(l => l.len()) == old(g_judged_drops.with(l => l.len()))))) -> unit
+)(
+  if(g_check_records, {
+    match(
+      deferred_drop_target_variable(drop_expr, context),
+      .Some(v) => match(
+        temporary_is_superseded(v.*.id(), &v.*.name, &context.info_table),
+        .Some(true) => _judge_later(true, "emitted", v, context),
+        .Some(false) => if(g_list_only, eprintln(`[record-agrees] drop emitted ${v.*.name}`)),
+        .None => ()
+      ),
+      .None => ()
+    );
+  })
+);
+/// The nodes the emitter wrote as expressions.
+(g_generated_nodes : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
+/// The emitter writes the expression `e`.
+note_generated_node :: (
+  fn(
+    e : &AstExpr,
+    ensures(!g_check_records || g_generated_nodes.with({ id : ast_expr_id(e) }(s) => s.contains(&id)))
+  ) -> unit
+)(
+  if(g_check_records, {
+    id := ast_expr_id(e);
+    g_generated_nodes.with_mut({ id }(s) => {
+      _new := s.insert(id);
+    });
+  })
+);
+/// Whether every path through `e` leaves the function, so that the value `e`
+/// is typed with is never made.
+_never_yields :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(e, BK_RETURN, .None) => true,
+      ast_expr_is_fn_call_of(e, BK_BEGIN, .None) => {
+        for(args, a => {
+          if(recur(a), return(true));
+        });
+        false
+      },
+      (ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None)) => {
+        mut(arms) := usize(0);
+        for(args, a => {
+          if(ast_expr_is_fn_call_of(a, "=>", .None), {
+            arms = (arms + usize(1));
+            if(!match(a, Rc(.FnCall(_, _, Rc(arm), _, _)) => match(arm.get(usize(1)), .Some(v) => recur(v), .None => false), _ => false), return(false));
+          });
+        });
+        arms > usize(0)
+      },
+      true => false
+    )
+  )
+);
+/// Whether the drop of a value of type `t` does nothing. A closure is
+/// move-only whatever it captures, and its drop is the drop of its captures.
+_drop_does_nothing :: (fn(t : &TypeValue, ensures(!r || is_closure_capture_struct(t) || !type_contains_rc_cell_or_move_only(t))) -> (r : bool))(
+  if(is_closure_capture_struct(t), {
+    fields := get_runtime_struct_fields(t);
+    for(&fields, f => {
+      if(!t_slot_is_borrow(&f.ty) && !recur(&f.ty), return(false));
+    });
+    true
+  }, !type_contains_rc_cell_or_move_only(t))
+);
+/// Add to `out` the nodes under `e` whose value a body returns: each node on
+/// the way to the tail of a function literal's body, and to the operand of a
+/// `return`, and each node that never yields (`_never_yields`). `is_result`
+/// says that `e` is a returned node itself.
+_result_nodes :: (
+  fn(e : &AstExpr, is_result : bool, out : &mut HashSet(ExprId), lowered : &mut HashSet(ExprId), ensures(!is_result || out.contains(ast_expr_id(e)))) -> unit
+)({
+  id := ast_expr_id(e);
+  if(is_result || _never_yields(e), {
+    _new := out.insert(id);
+  });
+  match(
+    lookup_lowering(id),
+    .Some(l) => if(lowered.insert(id), recur(&l, is_result, out, lowered)),
+    .None => ()
+  );
+  match(
+    e,
+    Rc(.Atom(_, _)) => (),
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      recur(&head.*, false, out, lowered);
+      n := args.len();
+      is_branch := (ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None));
+      is_loop := ast_expr_is_fn_call_of(e, BK_FOR, .None);
+      is_block := ast_expr_is_fn_call_of(e, BK_BEGIN, .None);
+      is_literal := ((ast_expr_is_fn_call_of(e, "=>", .None) || ast_expr_is_fn_call_of(e, "->", .None)) && (n == usize(2)));
+      is_wrap := (ast_expr_is_fn_call_of(e, BF_UNSAFE, .None) && (n == usize(1)));
+      is_return := ast_expr_is_fn_call_of(e, BK_RETURN, .None);
+      mut(i) := usize(0);
+      while(i < n, i = (i + usize(1)), {
+        match(
+          args.get(i),
+          .Some(a) => match(
+            a,
+            // An arm's value is the construct's; a `for` body's is dropped.
+            Rc(.FnCall(_, _, Rc(arm), _, _)) => if((is_branch || is_loop) && ast_expr_is_fn_call_of(a, "=>", .None) && (arm.len() == usize(2)), {
+              match(arm.get(usize(0)), .Some(p) => recur(p, false, out, lowered), .None => ());
+              match(arm.get(usize(1)), .Some(v) => recur(v, is_branch && is_result, out, lowered), .None => ());
+            }, {
+              recur(a, is_return || (is_wrap && is_result) || (is_literal && (i == usize(1))) || (is_block && is_result && ((i + usize(1)) == n)), out, lowered);
+            }),
+            _ => recur(a, is_return || (is_wrap && is_result) || (is_literal && (i == usize(1))) || (is_block && is_result && ((i + usize(1)) == n)), out, lowered)
+          ),
+          .None => ()
+        );
+      });
+    }
+  );
+});
+/// The one shape where the emitter leaves out a drop that the program needs:
+/// `_ := v` in a task that suspends. The binding has a minted name and a slot
+/// of the frame, which the gate takes for a temporary never made
+/// (issues/2026-12-24-a-discarded-owned-value-in-a-suspending-task-is-never-dropped.md).
+/// Goes away with that fix.
+_is_discard :: (fn(v : &Variable, ensures(!r || (v.*.*.token.*.value.* == "_"))) -> (r : bool))(
+  (v.*.*.token.*.value.* == "_") && temporary_node(v.*.*.id()).is_none()
+);
+/// Judge every drop noted, once all functions are written.
+///
+/// A drop left out is right when
+/// - its temporary was superseded: the value is in a later one;
+/// - the function declares the temporary after that point: it had no value yet
+///   at an exit before it, or the function returns it;
+/// - its node is the result of a function literal's body or of a `return`: the
+///   caller, or the task's cell, has the value. Such a temporary is listed on
+///   the block around the literal too, which never holds it. Or every path
+///   through the node leaves the function;
+/// - the drop does nothing (a closure with no owned capture);
+/// - the emitter never wrote the node: a type's operand, or a body no function
+///   of the program has.
+/// Anything else is a value the program made and never releases.
+///
+/// A drop written for a superseded temporary is right when the C never
+/// declares it: a task's frame has a slot for it, which stays empty.
+///
+/// `_is_discard` is exempt.
+judge_drops :: (fn(context : &CodeGenContext, ensures(g_judged_drops.with(l => l.len()) <= old(g_judged_drops.with(l => l.len())))) -> unit)(
+  if(g_check_records, {
+    mut(results) := HashSet(ExprId).new();
+    mut(lowered) := HashSet(ExprId).new();
+    for(&context.functions, (_fid, entry) => {
+      match(&entry.value, Rc(.FuncVal(f, _)) => _result_nodes(&f.*.*.body, true, &mut results, &mut lowered), _ => ());
+    });
+    all := g_judged_drops.replace(ArrayList(_JudgedDrop).new());
+    for(&all, d => {
+      v := Rc.clone(d.target);
+      c_name := sanitize_for_c_identifier(&v.*.name, false);
+      made := d.declared.*.with({ &c_name }(s) => s.contains(&c_name.*));
+      superseded := match(temporary_is_superseded(v.*.id(), &v.*.name, &context.info_table), .Some(b) => b, .None => false);
+      is_result := match(temporary_node(v.*.id()), .Some(node) => results.contains(&node), .None => false);
+      why := cond(
+        (made && superseded) => String.new(),
+        d.emitted => String.from("empty slot"),
+        superseded => String.from("superseded"),
+        made => String.from("made later"),
+        is_result => String.from("a result"),
+        _drop_does_nothing(&variable_value_type(&v)) => String.from("does nothing"),
+        match(temporary_node(v.*.id()), .Some(node) => !g_generated_nodes.with({ node }(s) => s.contains(&node)), .None => false) => String.from("never written"),
+        true => String.new()
+      );
+      cond(
+        (why.is_empty() && !d.emitted && _is_discard(&v)) => eprintln(`[record-exempt] drop ${_target_text(&v)} gate=${d.gate}`),
+        why.is_empty() => _report_difference(`drop ${_target_text(&v)} gate=${d.gate} superseded=${superseded} made=${made} fn=${d.c_function}`),
+        g_list_only => eprintln(`[record-agrees] drop ${_target_text(&v)} gate=${d.gate} why=${why}`),
+        true => ()
+      );
+    });
+  })
+);
+// ---------------------------------------------------------------------------
+// The opaque result of a function
+// ---------------------------------------------------------------------------
+/// Whether two struct types print as two names of one C type: the same runtime
+/// fields. `Box(<a closure>)` is named by the closure's capture struct in the
+/// signature and by its `Fn` bound in the body.
+_same_layout :: (fn(a : &TypeValue, b : &TypeValue, context : &mut CodeGenContext, ensures(!r || (get_runtime_struct_fields(a).len() == get_runtime_struct_fields(b).len()))) -> (r : bool))({
+  fa := get_runtime_struct_fields(a);
+  fb := get_runtime_struct_fields(b);
+  if((fa.len() == usize(0)) || (fa.len() != fb.len()), return(false));
+  mut(i) := usize(0);
+  while(i < fa.len(), i = (i + usize(1)), {
+    same := match(
+      fa.get(i),
+      .Some(x) => match(fb.get(i), .Some(y) => ((x.label == y.label) && (get_type_string(&x.ty, context) == get_type_string(&y.ty, context))), .None => false),
+      .None => false
+    );
+    if(!same, return(false));
+  });
+  true
+});
+/// Compare `derived`, the C type the emitter gives the result of the function
+/// `func_id` (type `function_type`, body `body`), with the recorded opaque
+/// result of that body. `.None` is the signature's own spelling, which is
+/// compared only when the declared result is opaque.
+check_opaque_result_record :: (
+  fn(func_id : &String, function_type : &TypeValue, body : &Option(AstExpr), derived : &Option(String), context : &mut CodeGenContext, ensures(context.function_order.len() == old(context.function_order.len()))) -> unit
+)(
+  if(g_check_records, {
+    slot := fn_result_slot(function_type);
+    declared := t_slot_pointee(&slot);
+    // The definition whose result the evaluator resolved carries the concrete
+    // type in its registered signature, and a box is the box, not its future.
+    recorded := match(body, .Some(rb) => opaque_result_of(ast_expr_id(rb)), .None => Option(TypeValue).None);
+    if((recorded.is_some() || result_is_opaque(&declared)) && !is_box_future_type(&declared), {
+      match(
+        body,
+        .None => (),
+        .Some(b) => {
+          emitted := match(derived, .Some(d) => d.clone(), .None => if(t_slot_is_borrow(&slot), pointer_c_type_string(&declared, context), get_type_string(&declared, context)));
+          match(
+            recorded,
+            .None => _report_difference(`opaque-result none ${_body_key(b)} fn=${func_id} emitted=${emitted} declared=${type_to_string(&declared)}`),
+            .Some(r) => {
+              // A projection's body yields its place's address, a `*(T)`.
+              pointee := match(&r, Rc(.Pointer(p)) => Rc.clone(p), _ => Rc.clone(r));
+              c := if(t_slot_is_borrow(&slot), pointer_c_type_string(&pointee, context), get_type_string(&r, context));
+              cond(
+                ((c == emitted) || (derived.is_none() && _same_layout(&r, &declared, context))) => if(g_list_only, eprintln(`[record-agrees] opaque-result ${_body_key(b)} c=${c}`)),
+                true => _report_difference(`opaque-result ${_body_key(b)} fn=${func_id} recorded=${c} emitted=${emitted} type=${type_to_string(&r)}`)
+              );
+            }
+          );
+        }
+      );
+    });
+  })
+);
+export(note_generated_node, note_left_out_drop, note_emitted_drop, judge_drops, check_opaque_result_record);

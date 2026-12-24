@@ -63,7 +63,7 @@
 { get_closure_capture_info, get_func_type } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, shared_list, t_reference, t_refine_inner, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_bool, t_usize, t_with_resolution } :: import("../../types/creators.yo");
-{ is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_some_type } :: import("../../types/guards.yo");
+{ is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_enum_type, is_function_type, is_some_type, is_struct_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
 { capture_struct_borrows, is_gen_struct_type, type_needs_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
@@ -98,7 +98,7 @@ _is_temporary :: (fn(lx : &Lower, place : PlaceId, requires(usize(place) < lx.b.
   (pl.step_count == u32(0)) && (lx.b.body.locals(usize(pl.local)).kind == LocalKind.Temp)
 });
 /// The arguments of the call `node`.
-_args_of :: (fn(node : &AstExpr) -> ArrayList(AstExpr))(
+_args_of :: (fn(node : &AstExpr, ensures(!ast_expr_is_atom(node) || (args.len() == usize(0)))) -> (args : ArrayList(AstExpr)))(
   match(node, Rc(.FnCall(_, _, Rc(list), _, _)) => list.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
 );
 /// The list of one operand.
@@ -173,7 +173,7 @@ _copy_before :: (
 });
 /// Whether the evaluator recorded that `node`, a name, is where its variable
 /// is moved.
-_consumed_here :: (fn(lx : &Lower, node : &AstExpr) -> bool)(
+_consumed_here :: (fn(lx : &Lower, node : &AstExpr, ensures(!here || ast_expr_is_atom(node))) -> (here : bool))(
   cond(
     !ast_expr_is_atom(node) => false,
     true => match(
@@ -196,7 +196,7 @@ _consumed_here :: (fn(lx : &Lower, node : &AstExpr) -> bool)(
 );
 /// Whether `node` is a name that has a local here, or a path from one: a
 /// place, whatever the evaluator knows of its value.
-_names_local :: (fn(lx : &Lower, node : &AstExpr) -> bool)(
+_names_local :: (fn(lx : &Lower, node : &AstExpr, ensures(!local || ast_expr_is_atom(node) || ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))))) -> (local : bool))(
   match(
     node,
     Rc(.Atom(_, _)) => match(lx.info_opt(node), .Some(info) => match(info.source_variable(), .Some(v) => lx.has_local(&v), .None => false), .None => false),
@@ -225,7 +225,7 @@ _named_place :: (
 /// The address of the constant `node` names, a `::` binding of type
 /// `pointee`, or an untyped number, which takes that type: one static object,
 /// whoever lends it. `.None` when `node` names no such constant.
-_static_of :: (fn(lx : &mut Lower, node : &AstExpr, pointee : &TypeValue) -> Option(Operand))({
+_static_of :: (fn(lx : &mut Lower, node : &AstExpr, pointee : &TypeValue, ensures(address.is_none() || ast_expr_is_atom(node))) -> (address : Option(Operand)))({
   if(!ast_expr_is_atom(node), {
     return(.None);
   });
@@ -358,7 +358,7 @@ _parts_in_order :: (fn(nodes : ArrayList(AstExpr), ensures(parts.nodes.len() == 
   _Parts(nodes : nodes, fields : fields, defaults : ArrayList(_Default).new())
 });
 /// The label of the written argument `label : value`.
-_label_of :: (fn(arg : &AstExpr) -> Option(String))({
+_label_of :: (fn(arg : &AstExpr, ensures(label.is_none() || !ast_expr_is_atom(arg))) -> (label : Option(String)))({
   if(!ast_expr_is_fn_call_of(arg, ":", Option(usize).Some(usize(2))), {
     return(Option(String).None);
   });
@@ -519,18 +519,18 @@ _recorded :: (fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(_) => true,
 });
 /// The index of the variant `name` (with or without its leading `.`) of the
 /// enum `base`.
-_variant_index :: (fn(base : &TypeValue, name : &String) -> Option(u32))({
+_variant_index :: (fn(base : &TypeValue, name : &String, ensures(index.is_none() || is_enum_type(base))) -> (index : Option(u32)))({
   clean := if(name.starts_with("."), name.substring(usize(1), name.len()), name.clone());
   names := match(base, Rc(.EnumT({ variant_names : ns })) => Rc.clone(ns), _ => return(Option(u32).None));
   match(_index_of(&names.*.items, &clean), .Some(i) => Option(u32).Some(u32(i)), .None => Option(u32).None)
 });
 /// The variant the enum type `ty` was narrowed to.
-_selected :: (fn(ty : &TypeValue) -> Option(String))(
+_selected :: (fn(ty : &TypeValue, ensures(variant.is_none() || !is_struct_type(ty))) -> (variant : Option(String)))(
   match(&step_base(ty), Rc(.EnumT({ selected_variant_name : s })) => s.clone(), _ => Option(String).None)
 );
 /// The variant `node` (`.V`, `.V(…)`, `E.V(…)`) builds: the one its value
 /// holds, else the one its type or its callee's type selected.
-_built_variant :: (fn(lx : &Lower, node : &AstExpr, base : &TypeValue) -> Option(u32))({
+_built_variant :: (fn(lx : &Lower, node : &AstExpr, base : &TypeValue, ensures(index.is_none() || is_enum_type(base))) -> (index : Option(u32)))({
   info := match(lx.info_opt(node), .Some(i) => i, .None => return(Option(u32).None));
   by_value := match(info.value(), .Some(Rc(.EnumVal(name, _))) => Option(String).Some(name.clone()), _ => Option(String).None);
   callee := match(node, Rc(.FnCall(_, func, _, _, _)) => lx.info_opt(func), Rc(.Atom(_, _)) => Option(ExprInfo).None);
@@ -544,7 +544,7 @@ _built_variant :: (fn(lx : &Lower, node : &AstExpr, base : &TypeValue) -> Option
 });
 /// The type a constructor call builds: the call's own when it is the
 /// callee's struct over the closures its fields received, else the callee's.
-_constructed :: (fn(callee_ty : &TypeValue, node_ty : &TypeValue) -> TypeValue)(
+_constructed :: (fn(callee_ty : &TypeValue, node_ty : &TypeValue, ensures(!is_struct_type(callee_ty) || is_struct_type(&built))) -> (built : TypeValue))(
   match(
     callee_ty,
     Rc(.Struct({ id : c })) => match(
@@ -700,7 +700,7 @@ _literal_function :: (fn(info : &ExprInfo) -> Option(EvalValue))(
 /// The mode of the borrow entry `label` of the capture record `id`: `true`
 /// for `&mut`. The entry's own borrow is the first the evaluator recorded
 /// under its label; what a reborrow goes through comes after it.
-_entry_mode :: (fn(id : &String, label : &String) -> Option(bool))({
+_entry_mode :: (fn(id : &String, label : &String, ensures(is_mut.is_none() || capture_struct_borrows(id).is_some())) -> (is_mut : Option(bool)))({
   borrows := match(capture_struct_borrows(id), .Some(list) => list, .None => return(Option(bool).None));
   (mut(i) : usize) = usize(0);
   while(i < borrows.len(), i = (i + usize(1)), {
@@ -790,7 +790,7 @@ _implicit_capture :: (
   .Ok(_Held(operand : if(type_requires_explicit_copy(field), Operand.Move(place : place), Operand.Copy(place : place)), ty : Rc.clone(field)))
 });
 /// The struct `base` with the field types `types`.
-_with_fields :: (fn(base : &TypeValue, types : ArrayList(TypeValue)) -> TypeValue)(
+_with_fields :: (fn(base : &TypeValue, types : ArrayList(TypeValue), ensures(is_struct_type(&ty) == is_struct_type(base))) -> (ty : TypeValue))(
   match(
     base,
     Rc(.Struct(id, name, labels, _, is_ref, is_atomic, is_newtype, ctor, type_args, is_ns)) => Rc.new(
@@ -921,7 +921,7 @@ _note_body :: (fn(lx : &mut Lower, node : &AstExpr, kind : BodyKind, record : &_
 });
 /// Whether a slot of type `ty` takes a capture record of any type: it hides
 /// what it holds. The validator's rule V4 for a record and its slot.
-_hides_its_value :: (fn(ty : &TypeValue) -> bool)(
+_hides_its_value :: (fn(ty : &TypeValue, ensures(!hides || !is_struct_type(ty))) -> (hides : bool))(
   match(
     &step_base(ty),
     Rc(.SomeT({ id : _ })) => true,

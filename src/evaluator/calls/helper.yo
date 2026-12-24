@@ -78,19 +78,20 @@ pragma(Pragma.AllowUnsafe);
   new_environment,
   variable_value_type,
   variable_set_is_imm_borrow,
+  variable_set_is_ref,
   variable_set_is_value_rebind,
   get_receiver_methods_by_name_from_env
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
 { lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
-{ some_t_bounds, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts } :: import("../../types/definitions.yo");
+{ some_t_bounds, t_static_str_ref, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
 { t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, clone_some_fresh, resolve_struct_shell } :: import("../../types/creators.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
-{ comptime_int_value_misfit } :: import("../values/integer.yo");
-{ type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
+{ comptime_int_value_misfit, comptime_value_at_type } :: import("../values/integer.yo");
+{ type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 {
   get_all_some_types,
   type_contains_some_type,
@@ -108,6 +109,8 @@ pragma(Pragma.AllowUnsafe);
   resolve_cell_chain,
   resolution_chain_end,
   fn_param_is_ptr_borrow,
+  SlotTakes,
+  slot_takes,
   is_future_value_type,
   escapable_bound_error,
   trivial_drop_bound_error,
@@ -115,7 +118,9 @@ pragma(Pragma.AllowUnsafe);
   unsized_by_value_error,
   is_static_view_slot,
   is_scoped_join_handle_type,
-  type_holds_scoped_handle
+  type_holds_scoped_handle,
+  type_identity_slot,
+  type_identity_slot_holds,
 } :: import("../../types/utils.yo");
 { is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_struct_type, is_future_trait_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
@@ -219,6 +224,7 @@ pragma(Pragma.AllowUnsafe);
   are_types_compatible,
   are_types_compatible_exact
 } :: import("../../types/compatibility.yo");
+{ clause_message_of } :: import("../clause-message.yo");
 { register_specialized_base, record_call_default_arg, own_spec_context_of, requires_is_runtime_checkable, requires_names_runtime_value, requires_runtime_names } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
 {
@@ -248,7 +254,7 @@ pragma(Pragma.AllowUnsafe);
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, with_notes_at, YoError, note_diagnostic_of_token } :: import("../../error.yo");
-{ is_std_module_path, is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ is_std_module_path, unsafe_region_admits } :: import("../memory-safety.yo");
 { E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, Diagnostic, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, flag_flow_violation, flow_violation_pending, flow_violation_error, propagate_def_time_errors, raise_flow_violation } :: import("../../types/flowability.yo");
 {
@@ -266,6 +272,7 @@ pragma(Pragma.AllowUnsafe);
 { AnyError } :: import("std/error");
 { debug_knob } :: import("../../utils.yo");
 { registration_owner } :: import("../values/type-trait-methods.yo");
+{ note_opaque_result } :: import("../../lowering-records.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -788,6 +795,16 @@ written_lend_of_place :: (fn(place : &AstExpr, ctx : &EvalContext) -> bool)(
     .Some(wl_m) => deref_rule_applies(ast_expr_token(&wl_m), ctx),
     .None => false
   )
+);
+/// `&s` of a `comptime(s) : &str` parameter at a `&T` slot whose `T` is a type
+/// variable (`pointee`) lends the place that holds the `&str`, as it does for
+/// a run-time `s`, so `T` is `&str`. Until its value is known such a parameter
+/// reads as a bare `str`, a type no other name has, and `info`, the evaluated
+/// `place`'s, says that.
+note_comptime_string_lend :: (fn(place : &AstExpr, info : &ExprInfo, pointee : &Option(TypeValue), ctx : &EvalContext, ensures(is_unsized_str_type(&old(info.ty())) || !is_unsized_str_type(&info.ty()))) -> unit)(
+  if(match(pointee, .Some(p) => is_some_type(p), .None => false) && is_unsized_str_type(&info.ty()) && match(info.source_variable(), .Some(v) => v.*.is_compile_time_only(), .None => false) && ast_expr_is_atom(place) && written_lend_of_place(place, ctx), {
+    info.set_ty(t_static_str_ref());
+  })
 );
 /// A shared `&U` reference passed bare to a `&U` parameter (VERDICTS-49
 /// gap 4: `lhs.*` with `lhs : & &U`, which `_marker_place_of` classes as a
@@ -1736,7 +1753,7 @@ consume_argument_for_parameter :: (
 ///   by-value parameter whose function's result is a future (the future
 ///   holds it and is second-class in turn, the AFA-4c ruling's rule 2), and
 ///   into the end of the join (`__yo_scoped_join_handle_await`);
-/// - `io.spawn` written under `unsafe(...)` in an unsafe-capable file: the
+/// - `io.spawn` written inside `unsafe(...)` (VERDICTS-112): the
 ///   code vouches that the task ends before the borrow does, which is how
 ///   `std/async`'s `timeout` and `select` run their operands as scoped child
 ///   tasks (aborted and joined on every path, and aborted when the
@@ -1745,7 +1762,7 @@ _param_accepts_second_class :: (fn(call : &AstExpr, ptype : &TypeValue, result_t
   cond(
     (is_io_async_call(call) || is_io_await_call(call) || is_io_spawn_scoped_call(call) || is_scoped_join_handle_await_call(call)) => true,
     (is_scoped_join_handle_type(ptype) && (is_future_value_type(result_ty) || is_future_trait_type(result_ty))) => true,
-    is_io_spawn_call(call) => (ctx.unsafe_context && is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(call).*.module_path.*.clone()))),
+    is_io_spawn_call(call) => unsafe_region_admits(&ast_expr_token(call)),
     true => (callee_is_generic && (is_future_value_type(ptype) && is_future_value_type(result_ty)))
   )
 );
@@ -1974,6 +1991,10 @@ check_argument_for_parameter :: (
     });
   });
   lowered := cond(
+    // A compile-time number at a typed `comptime(n) : u64` parameter is a
+    // `u64`, as in every other slot
+    // (issues/fixed/2026-12-21-a-typed-comptime-slot-keeps-a-comptime-int-constants-type-and-text.md).
+    (param_is_ct && !pt_is_comptime && lit_concrete && (is_comptime_int_type(arg_ty) || is_comptime_float_type(arg_ty)) && are_types_compatible(arg_ty, resolved_pt)) => Rc.clone(resolved_pt),
     (param_is_ct || pt_is_comptime) => Rc.clone(arg_ty),
     // A `&str` value (a call result, a field read) passed bare to a `&str`
     // slot is the `str` it refers to (decision 49 S2): the slot lends that
@@ -2295,6 +2316,9 @@ check_if_function_parameter_matches_argument :: (
       )
     }
   );
+  if(!is_ct_only && !param_is_owning && !param_is_ref, {
+    note_comptime_string_lend(&actual_arg, &arg_info, &Option(TypeValue).Some(Rc.clone(resolved_pt)), ctx);
+  });
   (caller_env_r : Environment) = expr_info_adopt_env(&arg_info);
   // A lend peeled at a by-value parameter is judged at the slot the call
   // solved (VERDICTS-90 R3): a parameter typed by a bare binder is the type
@@ -2384,7 +2408,7 @@ check_if_function_parameter_matches_argument :: (
   // type binder is the `str` it refers to, so `P := str` (decision 49 S2), as
   // a `&str` binding's place binds it: `s.contains("x")` is `Pattern` on
   // `str`, and a `P : Type` binder is E0619's `?Sized` question.
-  str_place_at_binder := (t9_lend_ty.is_none() && !is_ct_only && !param_is_owning && !param_is_ref && !slot_of_reference && is_some_type(&resolved_pt) && (is_comptime_string_type(&arg_info.ty()) || (is_str_reference_type(&arg_info.ty()) && !written_lend_of_place(&actual_arg, ctx))));
+  str_place_at_binder := (t9_lend_ty.is_none() && !is_ct_only && !param_is_owning && !param_is_ref && !slot_of_reference && is_some_type(&resolved_pt) && (is_comptime_string_type(&arg_info.ty()) || is_str_reference_type(&arg_info.ty())) && !written_lend_of_place(&actual_arg, ctx));
   // The argument is a lend of the place, so it transfers nothing (4b).
   arg_is_t9_lend := t9_lend_ty.is_some();
   (arg_type : TypeValue) = match(
@@ -2398,7 +2422,13 @@ check_if_function_parameter_matches_argument :: (
   if((is_comptime_int_type(&arg_info.ty()) || is_comptime_float_type(&arg_info.ty()) || is_comptime_string_type(&arg_info.ty())) && !is_ct_only, {
     expr_info_set_converted_runtime_type(&arg_info, Option(TypeValue).Some(arg_type.clone()));
   });
-  arg_value := arg_info.value();
+  // The parameter binds a compile-time number at its own type: an `f32`
+  // parameter holds the `f32` of `16777217`.
+  arg_value := match(
+    arg_info.value(),
+    .Some(av) => Option(EvalValue).Some(try(comptime_value_at_type(&av, &arg_info.ty(), &resolved_pt, ast_expr_token(&actual_arg)))),
+    .None => Option(EvalValue).None
+  );
   // Step 4: Append to runtime arg list if not comptime-only.
   if(!is_ct_only, {
     runtime_arg_exprs_in_order.push(Rc.clone(evaled_arg));
@@ -3814,6 +3844,51 @@ _in_progress_specialization_type :: (fn(func_type : &TypeValue, runtime_param_ty
     _ => Option(TypeValue).None
   )
 );
+/// Per parameter, whether the specialization's body reads a `&T` one through a
+/// pointer, where its binding is to be corrected; `.None` where it stands.
+/// The arguments bind a parameter by `func_type`, and the C prototype is read
+/// off the types the mint registers (`fn_param_is_ptr_borrow` for both).
+///
+/// `.Some(true)`: the generic signature's type variables carry no origin, so
+/// `s : &S` is by value there and a pointer at `S := W(x)`, a struct that holds
+/// a reference
+/// (issues/fixed/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md).
+///
+/// `.Some(false)`: a record over an opaque type is registered over the hidden
+/// type (`_bake_record_slots`). `H(Impl(Num))` whose `Impl` result carries the
+/// elided origin of its callee's reference parameter asks for a pointer, and
+/// `H(C)` with no reference in it is passed by value
+/// (issues/fixed/2026-12-24-a-method-of-a-generic-struct-over-an-opaque-value-made-from-a-reference-emits-invalid-c.md).
+///
+/// An unsized pointee is the fat pair its readers already expect. A `&str`
+/// pointee is left out as well: codegen reads that slot through its type
+/// (`_reads_own_fat_reference`), not through this flag.
+_specialized_pointer_borrows :: (fn(func_type : &TypeValue, runtime_param_tys : &ArrayList(TypeValue), ret : &TypeValue, ensures(flags.len() <= runtime_param_tys.len())) -> (flags : ArrayList(Option(bool))))({
+  out := ArrayList(Option(bool)).new();
+  minted_tys := ArrayList(TypeValue).new();
+  for(runtime_param_tys, t => {
+    minted_tys.push(_bake_record_slots(t));
+  });
+  given := match(_in_progress_specialization_type(func_type, runtime_param_tys, ret), .Some(t) => t, .None => return(out));
+  minted := match(_in_progress_specialization_type(func_type, &minted_tys, ret), .Some(t) => t, .None => return(out));
+  slots := fn_param_slots(&minted);
+  (i : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    pointee := match(slots.get(i), .Some(s) => t_slot_pointee(&s), .None => t_unit());
+    fat := match(slots.get(i), .Some(s) => match(slot_takes(&s), .Some(.Pair) => true, .Some(.ReferencePlace) => !type_is_sized(&t_slot_pointee(&pointee)), _ => false), .None => false);
+    bound := fn_param_is_ptr_borrow(func_type, i);
+    passed := fn_param_is_ptr_borrow(&minted, i);
+    out.push(
+      cond(
+        (fat || is_function_type(&pointee)) => .None,
+        (passed && !bound) => .Some(true),
+        (!passed && bound && fn_param_is_ptr_borrow(&given, i)) => .Some(false),
+        true => .None
+      )
+    );
+  });
+  out
+});
 /// Build a forward-reference `FuncVal` for a recursive call encountered mid-
 /// specialization: a copy of the callee's arity (generic/param/evidence labels) with
 /// the body + captures stripped and `func_id` rewritten to the in-progress
@@ -5755,6 +5830,22 @@ create_specialized_function_inline :: (
             }));
             rbp_i = (rbp_i + usize(1));
           });
+          // The body reads a pointer-passed parameter as `(*name)`.
+          spec_pointer_borrows := _specialized_pointer_borrows(func_type, &runtime_param_tys, &spec_ret_ty);
+          (spb_i : usize) = usize(0);
+          while((spb_i < spec_pointer_borrows.len()) && (spb_i < params.len()), spb_i = (spb_i + usize(1)), {
+            match(
+              spec_pointer_borrows(spb_i),
+              .Some(spb_ptr) => match(
+                get_variables_from_env(callee_env, &params(spb_i)).last().cloned(),
+                .Some(spb_v) => if((spb_v.*.is_ref() != spb_ptr) && !spb_v.*.is_compile_time_only(), {
+                  variable_set_is_ref(&spb_v, spb_ptr);
+                }),
+                .None => ()
+              ),
+              .None => ()
+            );
+          });
           // CLONE the body with FRESH ids for this specialization. Each
           // specialization of a generic function must own its body AST: codegen
           // walks the body per-node and reads per-node ExprInfo / side-tables
@@ -5979,6 +6070,7 @@ create_specialized_function_inline :: (
             .Some(spec_e) => return(.Err(spec_e)),
             .None => ()
           );
+          match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&specialized_body)), .Some(or_info) => note_opaque_result(ast_expr_id(&cloned_body), &spec_ret_ty, &or_info.ty()), .None => ());
           // CLOSURE spec: build + register the capture struct from what THIS
           // body eval recorded — the deferred-generic closure skipped its
           // definition-time collection, so this is its only capture source
@@ -7619,7 +7711,8 @@ check_decided_requires_for_call :: (
   while(ri < reqs.len(), ri = (ri + usize(1)), {
     req := match(reqs.get(ri).cloned(), .Some(r) => r, .None => make_err_expr());
     if(_requires_decided_false(&req, &runtime_names, callee_env, callee_self, ctx), {
-      return(.Err(dyn(Box.new(_decided_requires_error(&req, &ct_names, callee_env, callee_label, tok)))));
+      why := match(clause_message_of(&req), .Some(m) => _known_text_of(&m, callee_env, callee_self, ctx), .None => Option(String).None);
+      return(.Err(dyn(Box.new(_decided_requires_error(&req, &why, &ct_names, callee_env, callee_label, tok)))));
     });
   });
   .Ok(())
@@ -7656,11 +7749,30 @@ _requires_decided_false :: (
     .Err(_) => false
   )
 });
-/// E1109 for the decided clause `req` at the call `tok`: the clause, the
-/// compile-time values among `ct_names` it reads, and a note at the clause.
+/// The text of the message `e` when it is known in `callee_env`.
+_known_text_of :: (
+  fn(e : &AstExpr, callee_env : &Environment, callee_self : &CallerSelf, ctx : &mut EvalContext, ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))) -> Option(String)
+)({
+  saved_expected := ctx.expected_type.take();
+  evaluated := _evaluate_argument(&clone_expr_fresh_ids(e), callee_env, ctx, &Option(CallerSelf).Some(callee_self.clone()));
+  ctx.expected_type = saved_expected;
+  match(
+    evaluated,
+    .Ok(ev) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)),
+      .Some(ei) => match(ei.value(), .Some(Rc(.StrLit(raw))) => Option(String).Some(raw.substring(usize(1), raw.len() - usize(1))), _ => Option(String).None),
+      .None => Option(String).None
+    ),
+    .Err(_) => Option(String).None
+  )
+});
+/// E1109 for the decided clause `req` at the call `tok`: the clause, its
+/// message `why` when that is known, the compile-time values among
+/// `ct_names` it reads, and a note at the clause.
 _decided_requires_error :: (
   fn(
     req : &AstExpr,
+    why : &Option(String),
     ct_names : &ArrayList(String),
     callee_env : &Environment,
     callee_label : &String,
@@ -7694,7 +7806,7 @@ _decided_requires_error :: (
   err := with_code(
     &format_error_message_with_help(
       tok,
-      `The \`requires\` clause \`${clause_text}\` of \`${callee_label}\` is false at this call${values}.`,
+      `The \`requires\` clause \`${clause_text}\` of \`${callee_label}\` is false at this call${values}${match(why, .Some(w) => `: ${w}`, .None => String.from("."))}`,
       Option(String).Some(
         String.from("The clause names only compile-time values, so it is decided when the call is compiled. Pass arguments that satisfy it, or guard the call on the compile-time value: a run-time guard does not keep the call from being compiled.")
       )
@@ -10878,7 +10990,7 @@ export(_try_call_fn_with_args_trapped);
 /// Public name of `_forall_binding_now` for the inline FuncVal arm.
 forall_binding_now :: (fn(env : &Environment, label : &String) -> Option(TypeValue))(_forall_binding_now(env, label));
 export(closure_argument_owned_type);
-export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter);
+export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter);
 export(specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialized_body_type, specialization_flat_capture_count, specialization_capture_value_count);
 export(reject_runtime_comptime_arguments, runtime_value_for_comptime_param);
 export(resolve_param_types_from_expected);

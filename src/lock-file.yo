@@ -30,8 +30,8 @@
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
 { AnyError } :: import("std/error");
-{ exists, read_to_string, write_string } :: import("std/fs/file");
-{ rename } :: import("std/fs/dir");
+{ exists, read_to_string } :: import("std/fs/file");
+{ rewrite_file } :: import("./rewrite-file.yo");
 { parse, stringify, TomlValue } :: import("std/encoding/toml");
 /// The lock format this compiler writes.
 LOCK_VERSION :: i64(3);
@@ -307,11 +307,8 @@ save_lock_file :: (
 )(
   io.async({ project_dir : &project_dir.*, lock : &lock.* }(e : Io) => {
     lock_path := project_dir.join(Path.new(LOCK_FILE_NAME));
-    tmp_path := project_dir.join(Path.new("yo.lock.tmp"));
     content := write_lock_file_content(lock);
-    try(e.await(write_string(&tmp_path, content.as_str(), e)));
-    try(e.await(rename(&tmp_path, &lock_path, e)));
-    .Ok(())
+    e.await(rewrite_file(lock_path.to_string().as_str(), content.as_str(), e))
   })
 );
 // ---------------------------------------------------------------------------

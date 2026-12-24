@@ -506,6 +506,13 @@ outcome its fixture's `// expect-outcome: <row> <outcome>` header names; a miss 
 self-test, `std/spec`, `std/collections` (every outcome a passing one), `src/kernel` (no function fails) and
 `tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
 
+**What the prover reaches is listed in `plans/reference/VERIFICATION_COVERAGE.md`, one row per construct.** A PR that
+changes it edits the row: a construct newly proved or no longer refused, a clause that starts or stops running, a
+prover step that lands. A row says `proved` only with a fixture of `tests/spec/fixtures/valid/` that proves; a PR that
+closes a `not tested` status deletes its line in the page's last table.
+`python3 -I scripts/check-verification-coverage.py` (CI's `tree-hygiene`) checks the rows against the
+`expect-outcome` lines and prints the count line to paste. It runs no prover.
+
 ## Decision 43's origins corpus: `tests/origins/` is not run by `yo test`
 
 `tests/origins/corpus/<id>.yo` is decision 43's corpus (`plans/backlog/REFERENCES_AND_ORIGINS.md` §8):
@@ -757,8 +764,7 @@ tests), and passing many files to one `yo test` call fails in 0 s.
 - **`check` swallows `test(...)` body errors**, so a `src/` change to a type the `tests/internal` files
   construct or copy (a record turned from a shared handle into a value, a retyped field) shows only when
   `yo test` compiles each file. Cheaper sweep: generate each file in the shape `yo test` compiles (its
-  non-test lines, then a `main` whose arms hold the test bodies), named `*.test.yo` so the
-  test-file exemptions (E0611 `unwrap`) apply, in a sibling directory at the same depth as
+  non-test lines, then a `main` whose arms hold the test bodies), named `*.test.yo`, in a sibling directory at the same depth as
   `tests/internal` so `../../src` imports resolve, and run one `check` over that directory (~40 min for
   all files).
 - **Feature tests: grep for what changed.** The `tests/**/*.test.yo` files (minus `tests/internal` and

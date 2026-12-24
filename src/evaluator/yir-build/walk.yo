@@ -74,7 +74,7 @@
 { await_graph_instance_of } :: import("../async/await-analysis.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
 { TypeWalk, TypePositions, TypeBinding, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, result_unions, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
@@ -283,8 +283,14 @@ BodySpec :: struct(
   (func_value : Option(EvalValue)) ?= .None,
   /// The function id of this body as a caller's `FnRef.instance` names it:
   /// the specialization's in an instance of a generic function, the
-  /// function value's own otherwise. `recur` calls it.
-  (instance_fn : Option(String)) ?= .None
+  /// function value's own otherwise; none for a body no call reaches by an
+  /// id (a module's initializer, a test). `recur` calls it, and the body's
+  /// key carries it (`BodyKey.function`).
+  (instance_fn : Option(String)) ?= .None,
+  /// In an instance, the function type of the DEFINITION (the registry's,
+  /// by the original function's id): the slots the signature's origin rows
+  /// are read from (`Lower.definition_slot`).
+  (def_fn_ty : Option(TypeValue)) ?= .None
 );
 derive(BodySpec, Clone);
 /// The lowering context of one body.
@@ -316,8 +322,14 @@ Lower :: struct(
   loops : ArrayList(LoopFrame),
   reachable : bool,
   init : ArrayList(bool),
-  /// Per label: `init` as the reachable `jump`s and `branch`es that name it
-  /// left it, met over them; `.None` while none names it.
+  /// Per field of the capture record this body owns (empty when it owns
+  /// none): the field holds a value on every path to the next statement.
+  /// The record's size is set with the signature (`declare_captures`),
+  /// before any label is made.
+  capture_init : ArrayList(bool),
+  /// Per label: `capture_init` followed by `init` (`_state`) as the
+  /// reachable `jump`s and `branch`es that name it left them, met over
+  /// them; `.None` while none names it.
   label_init : ArrayList(Option(ArrayList(bool))),
   literals : ArrayList(BodySpec),
   events : ArrayList(String),
@@ -458,7 +470,7 @@ impl(
     ) -> (lx : Self)
   )({
     at := site_token(&spec.root);
-    key := BodyKey(root : ast_expr_id(&spec.root), at : at.clone(), instance : spec.instance.clone());
+    key := BodyKey(root : ast_expr_id(&spec.root), at : at.clone(), instance : spec.instance.clone(), function : spec.instance_fn.clone());
     b := BodyBuilder.new(key, spec.name.clone(), spec.kind, result_ty, &at);
     mut(scopes) := ArrayList(Scope).new();
     scopes.push(Scope(region : u32(0), kind : RegionKind.Body, node : Rc.clone(spec.root), locals : ArrayList(LocalId).new()));
@@ -473,6 +485,7 @@ impl(
       loops : ArrayList(LoopFrame).new(),
       reachable : true,
       init : init,
+      capture_init : ArrayList(bool).new(),
       label_init : ArrayList(Option(ArrayList(bool))).new(),
       literals : ArrayList(BodySpec).new(),
       events : ArrayList(String).new(),
@@ -713,6 +726,11 @@ impl(
     );
     if(owned && self.b.body.signature.captures.is_some(), {
       self.b.own_captures();
+      // Each field holds a value on entry.
+      fields := match(&step_base(ty), Rc(.Struct({ field_labels : labels })) => labels.len(), _ => usize(0));
+      while(self.capture_init.len() < fields, {
+        self.capture_init.push(true);
+      });
     });
     try(self.enter_origins(l));
     .Ok(l)
@@ -763,6 +781,23 @@ impl(
     o := self.b.add_origin(`${tag}.${slot.at}`, OriginKind.Declared);
     _old := self.origin_ids.insert(key, o);
     o
+  }),
+  /// Whether `name` is an origin parameter bound outside the body's own
+  /// function type: the binder of `impl(generic(p : Origin), S(p), …)`,
+  /// which each member's body sees as a compile-time binding of origin kind
+  /// in the scope its root stands in (values/impl.yo binds it abstractly, to
+  /// the origin that spells its own name). A parameter of the same name
+  /// hides it, as it does in the evaluator.
+  _is_origin_binding : (fn(self : &Self, name : &String, ensures(!bound || (name.len() > usize(0)))) -> (bound : bool))({
+    if(name.len() == usize(0), {
+      return(false);
+    });
+    env := match(expr_info_table_get(&self.infos, ast_expr_id(&self.spec.root)), .Some(i) => i.env(), .None => return(false));
+    match(
+      scope_variables(ast_expr_id(&self.spec.root), &env, name).last().cloned(),
+      .Some(v) => (v.*.is_compile_time_only() && is_origin_kind(&variable_slot_type(&v))),
+      .None => false
+    )
   }),
   /// Whether `name` is an origin parameter the body's function declares
   /// (`generic(p : Origin)`).
@@ -865,6 +900,20 @@ impl(
       slots.push(Rc.clone(&params.*.items(k)));
     });
     slots.push(fn_result_slot(&self.spec.fn_ty));
+    // The definition's slots hold the variables an instance's own type has
+    // replaced.
+    match(
+      self.spec.def_fn_ty.clone(),
+      .Some(definition) => {
+        declared := fn_param_slots(&definition);
+        (mut(d) : usize) = usize(0);
+        while(d < declared.*.items.len(), d = (d + usize(1)), {
+          slots.push(Rc.clone(&declared.*.items(d)));
+        });
+        slots.push(fn_result_slot(&definition));
+      },
+      .None => ()
+    );
     self.bindings = match(
       bind_by_name(&slots, &of_types, &bound),
       .Ok(found) => found,
@@ -953,7 +1002,8 @@ impl(
   /// - a position inside a type variable or `Self`: the variable's own named
   ///   origin `'T.i`, the same in every local;
   /// - `static`, and every position of a module-level binding: `'static`;
-  /// - one declared origin parameter `p`: `'p`;
+  /// - one declared origin parameter `p`, the function's own or its impl's
+  ///   (`_is_origin_binding`): `'p`;
   /// - elided, in a parameter: a fresh named origin `'<param>.<k>` (rigid);
   ///   in the capture record, `'captures.<k>`; in any other local: no row,
   ///   an ordinary variable;
@@ -972,8 +1022,8 @@ impl(
   ///   no row.
   ///
   /// A position bound at each call of a function type has no row. A spelled
-  /// name that is neither an origin parameter of this body's function nor a
-  /// live local is, in a parameter, the result or the capture record, an
+  /// name that is neither an origin parameter of this body's function or of
+  /// its impl nor a live local is, in a parameter, the result or the capture record, an
   /// origin of the place the instance was made in, which reached the body
   /// through a type argument: a declared origin of that name, with no known
   /// relation, counted (`origin named from outside the body: …`). In any
@@ -991,6 +1041,32 @@ impl(
     );
     self._enter_table(l, &table);
     .Ok(())
+  }),
+  /// The slot the origin rows of a parameter (`at`: its index among the
+  /// function type's parameters) or of the result (`.None`) are read from,
+  /// for a local of type `ty` whose slot in the body's own function type is
+  /// `own`. In an instance it is the slot of the DEFINITION's function type
+  /// when that one has the positions of `ty` under the instance's bindings:
+  /// an instance's own type holds, in a receiver's slot, the origin
+  /// arguments of the call that first made the instance (`&mut
+  /// StringSplit(str, origin(_), origin(separator))`), and they are the
+  /// impl's binders whatever that call wrote (`StringSplit(P, p, q)`).
+  definition_slot : (
+    fn(self : &mut Self, at : Option(usize), own : &TypeValue, ty : &TypeValue, ensures(self.b.body.positions.len() == old(self.b.body.positions.len()))) -> (slot : TypeValue)
+  )({
+    definition := match(self.spec.def_fn_ty.clone(), .Some(d) => d, .None => return(Rc.clone(own.*)));
+    declared := match(
+      at,
+      .Some(i) => {
+        params := fn_param_slots(&definition);
+        match(params.*.items.get(i).cloned(), .Some(found) => found, .None => return(Rc.clone(own.*)))
+      },
+      .None => fn_result_slot(&definition)
+    );
+    wanted := match(positions(&mut self.types, &type_view(ty)), .Ok(t) => t.positions.len(), .Err(_) => return(Rc.clone(own.*)));
+    view := TypeView(ty : Rc.clone(&declared), bindings : self.bindings.clone());
+    fits := match(positions(&mut self.types, &view), .Ok(t) => (t.positions.len() == wanted), .Err(_) => false);
+    if(fits, declared, Rc.clone(own.*))
   }),
   /// `enter_origins` for a parameter or the result: the positions are those
   /// of the local's type, and what stands at each is read from `sig`, its
@@ -1062,7 +1138,9 @@ impl(
     match(
       &self.spec.fn_ty,
       Rc(.Func({ meta : _ })) => {
-        slot := fn_result_slot(&self.spec.fn_ty);
+        own := fn_result_slot(&self.spec.fn_ty);
+        result_ty := Rc.clone(self.b.body.locals(usize(result)).ty);
+        slot := self.definition_slot(.None, &own, &result_ty);
         self.enter_param_origins(result, &slot)
       },
       _ => self.enter_origins(result)
@@ -1141,7 +1219,7 @@ impl(
     (mut(i) : usize) = usize(0);
     while(i < names.*.items.len(), i = (i + usize(1)), {
       name := names.*.items(i).clone();
-      if(self._is_origin_label(&name), {
+      if(self._is_origin_label(&name) || self._is_origin_binding(&name), {
         o := self._named_origin(name, OriginKind.Declared);
         declared.push(o);
       }, {
@@ -1432,7 +1510,46 @@ impl(
           .AddrOf => ()
         );
       });
+      // The capture record this body owns: a move or a drop of the whole
+      // record takes every field's value, and of one field that field's.
+      owned_record := ((self.capture_init.len() > usize(0)) && match(self.b.body.signature.captures, .Some(c) => (c == pl.local), .None => false));
+      holds := match(accesses(i).kind, .Assign => Option(bool).Some(true), .Move => Option(bool).Some(false), .Drop(_) => Option(bool).Some(false), _ => Option(bool).None);
+      match(
+        holds,
+        .Some(now) => cond(
+          (owned_record && (pl.step_count == u32(0))) => {
+            (mut(k) : usize) = usize(0);
+            while(k < self.capture_init.len(), k = (k + usize(1)), {
+              self.capture_init(k) = now;
+            });
+          },
+          (owned_record && (pl.step_count == u32(1))) => match(
+            self.b.body.steps(usize(pl.first_step)),
+            .Field(k) => if(usize(k) < self.capture_init.len(), {
+              self.capture_init(usize(k)) = now;
+            }),
+            _ => ()
+          ),
+          true => ()
+        ),
+        .None => ()
+      );
     });
+  }),
+  /// Whether field `k` of the capture record this body owns holds a value
+  /// on every path to the next statement. `false` in a body that owns no
+  /// record.
+  capture_holds : (fn(self : &Self, k : u32, ensures(!holds || (usize(k) < self.capture_init.len()))) -> (holds : bool))(
+    (usize(k) < self.capture_init.len()) && self.capture_init(usize(k))
+  ),
+  /// `capture_init` followed by `init`: what a label keeps.
+  _state : (fn(self : &Self, ensures(state.len() == (self.capture_init.len() + self.init.len()))) -> (state : ArrayList(bool)))({
+    mut(state) := self.capture_init.clone();
+    (mut(i) : usize) = usize(0);
+    while(i < self.init.len(), i = (i + usize(1)), {
+      state.push(self.init(i));
+    });
+    state
   }),
   /// Whether local `l` holds a value on every path to the next statement.
   is_init : (fn(self : &Self, l : LocalId, ensures(!holds || (usize(l) < self.init.len()))) -> (holds : bool))(
@@ -1800,15 +1917,30 @@ impl(
       _ => Option(LocalId).None
     )
   ),
+  /// Whether statement `s` is an end drop of one field of the capture
+  /// record: the body of an `FnOnce` literal ends what it captured after its
+  /// locals and its parameters.
+  _ends_capture : (fn(self : &Self, s : usize, requires(s < self.b.body.stmts.len()), ensures(!is_one || self.b.body.signature.captures.is_some())) -> (is_one : bool))(
+    match(
+      &self.b.body.stmts(s),
+      .Drop(place, why, _) => {
+        pl := self.b.body.places(usize(place.*));
+        at_end := ((why.* == DropWhy.Scope) || (why.* == DropWhy.ArmEnd) || (why.* == DropWhy.Exit));
+        at_end && (pl.step_count == u32(1)) && match(self.b.body.signature.captures, .Some(c) => (c == pl.local), .None => false)
+      },
+      _ => false
+    )
+  ),
   /// Where the drops of the scopes that end now start: the first statement
-  /// of the run of end drops (`_end_drop_of`) the body ends with. No jump
+  /// of the run of end drops (`_end_drop_of`, and `_ends_capture`, which
+  /// ends no local) the body ends with. No jump
   /// target and no region's bound lies after the run's first statement (an
   /// unbound label is `NO_STMT`, past every statement), so the run can be
   /// emitted again with storage ends between its drops.
   _end_run : (fn(self : &Self, ensures(first <= self.b.body.stmts.len())) -> (first : usize))({
     n := self.b.body.stmts.len();
     (mut(first) : usize) = n;
-    while((first > usize(0)) && self._end_drop_of(first - usize(1)).is_some(), {
+    while((first > usize(0)) && (self._end_drop_of(first - usize(1)).is_some() || self._ends_capture(first - usize(1))), {
       first = (first - usize(1));
     });
     if(first == n, {
@@ -1966,36 +2098,43 @@ impl(
     });
     l
   }),
-  /// A `jump` or `branch` that can be reached names `label`: meet `init`
-  /// into what the label has seen.
+  /// A `jump` or `branch` that can be reached names `label`: meet
+  /// `capture_init` and `init` into what the label has seen.
   _reach : (fn(self : &mut Self, label : Label, requires(usize(label) < self.label_init.len()), ensures(self.label_init(usize(label)).is_some())) -> unit)({
+    now := self._state();
     met := match(
       &self.label_init(usize(label)),
       .Some(seen) => {
-        mut(m) := ArrayList(bool).with_capacity(self.init.len());
+        mut(m) := ArrayList(bool).with_capacity(now.len());
         (mut(i) : usize) = usize(0);
-        while(i < self.init.len(), i = (i + usize(1)), {
-          m.push(self.init(i) && (i < seen.len()) && seen(i));
+        while(i < now.len(), i = (i + usize(1)), {
+          m.push(now(i) && (i < seen.len()) && seen(i));
         });
         m
       },
-      .None => self.init.clone()
+      .None => now
     );
     self.label_init(usize(label)) = .Some(met);
   }),
   /// Bind `label` to the next statement emitted. That statement is reachable
   /// when the statement before it falls through or some reachable `jump` or
-  /// `branch` names the label, and a local holds a value there when it does
-  /// on each of those paths.
+  /// `branch` names the label, and a local or a field of the capture record
+  /// holds a value there when it does on each of those paths.
   patch : (fn(self : &mut Self, label : Label, requires(usize(label) < self.label_init.len()), ensures(self.reachable || !old(self.reachable))) -> unit)({
     self.b.bind(label);
     seen := self.label_init(usize(label)).clone();
     match(
       seen,
       .Some(at_jumps) => {
+        fields := self.capture_init.len();
+        (mut(k) : usize) = usize(0);
+        while(k < fields, k = (k + usize(1)), {
+          from_jumps := ((k < at_jumps.len()) && at_jumps(k));
+          self.capture_init(k) = if(self.reachable, self.capture_init(k) && from_jumps, from_jumps);
+        });
         (mut(i) : usize) = usize(0);
         while(i < self.init.len(), i = (i + usize(1)), {
-          from_jumps := ((i < at_jumps.len()) && at_jumps(i));
+          from_jumps := (((fields + i) < at_jumps.len()) && at_jumps(fields + i));
           self.init(i) = if(self.reachable, self.init(i) && from_jumps, from_jumps);
         });
         self.reachable = true;
@@ -2135,7 +2274,7 @@ impl(
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
-    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _ } => bb.finish())
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _ } => bb.finish())
   )
 );
 // ---------------------------------------------------------------------------
