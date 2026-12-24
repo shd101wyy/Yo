@@ -403,7 +403,12 @@ LocalBorrowPlace :: struct(
   /// O), not what the reference refers to, which a place at a reference
   /// binding names otherwise. A slot dies with its scope, a parameter's with
   /// the call, so no sink reads it as what the binding holds.
-  (own_storage : bool) ?= false
+  (own_storage : bool) ?= false,
+  /// The value does not point into the place: it was reborrowed through the
+  /// `&mut` reference stored there, in this frame (`&mut h.m.v` with a by-value
+  /// `h`). The place is frozen while the value lives, and the value may
+  /// outlive it.
+  (path_only : bool) ?= false
 );
 derive(LocalBorrowPlace, Clone);
 /// One ground place an origin-carrying value freezes, with the mode the
@@ -444,6 +449,11 @@ ExprInfoRare :: (
     is_compile_time_only_assignment : Option(bool),
     is_anonymous_function_definition : Option(bool),
     comptime_unrolled_bodies : Option(ArrayList(AstExpr)),
+    /// The step evaluated after each of `comptime_unrolled_bodies`, by index:
+    /// the k-th runs when the k-th copy of the body is left by its end or by
+    /// a `continue`. A copy that no path completes has none, so only the last
+    /// body may lack one.
+    comptime_unrolled_steps : Option(ArrayList(AstExpr)),
     early_return_only_deferred_drop_expressions : Option(ArrayList(AstExpr)),
     /// A capture-list closure's field initializers (decision 35), in field
     /// order; see `CaptureFieldInit`.
@@ -949,6 +959,19 @@ expr_info_set_comptime_unrolled_bodies :: (fn(info : &ExprInfo, v : &Option(Arra
   _expr_info_rare_put(info, r);
   ()
 });
+expr_info_comptime_unrolled_steps :: (fn(info : &ExprInfo, ensures(!info.*.*.with(_vh_ei_rare_is_none) || out.is_none())) -> (out : Option(ArrayList(AstExpr))))(
+  info.*.*.with(d => match(&d.rare, .Some(r) => r.*.*.comptime_unrolled_steps.clone(), .None => Option(ArrayList(AstExpr)).None))
+);
+/// Skip-None setter: writing `.None` into an absent rare group is a no-op.
+expr_info_set_comptime_unrolled_steps :: (fn(info : &ExprInfo, v : &Option(ArrayList(AstExpr)), ensures(v.is_none() || !info.*.*.with(_vh_ei_rare_is_none))) -> unit)({
+  if(v.is_none() && info.*.*.with(_vh_ei_rare_is_none), {
+    return(());
+  });
+  mut(r) := _expr_info_rare_take(info);
+  r.comptime_unrolled_steps = v.clone();
+  _expr_info_rare_put(info, r);
+  ()
+});
 _vh_expr_info_early_return_only_deferred_drop_expressions :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(
   match(
     &d.rare,
@@ -993,6 +1016,7 @@ _fresh_expr_info_rare :: (fn() -> ExprInfoRare)(
     is_compile_time_only_assignment : Option(bool).None,
     is_anonymous_function_definition : Option(bool).None,
     comptime_unrolled_bodies : Option(ArrayList(AstExpr)).None,
+    comptime_unrolled_steps : Option(ArrayList(AstExpr)).None,
     early_return_only_deferred_drop_expressions : Option(ArrayList(AstExpr)).None,
     capture_field_inits : Option(ArrayList(CaptureFieldInit)).None,
     origin : Option(Box(ArrayList(OriginRootPlace))).None
@@ -3326,6 +3350,8 @@ export(
   expr_info_set_is_anonymous_function_definition,
   expr_info_comptime_unrolled_bodies,
   expr_info_set_comptime_unrolled_bodies,
+  expr_info_comptime_unrolled_steps,
+  expr_info_set_comptime_unrolled_steps,
   expr_info_early_return_only_deferred_drop_expressions,
   expr_info_set_early_return_only_deferred_drop_expressions,
   expr_info_adopt_env

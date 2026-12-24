@@ -1,0 +1,29 @@
+// expect: E0923
+// Two origins: `l` is returned under the origin of `r`, and the reverse.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Two :: (fn(comptime(V) : Type, comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(l : &(V, p), r : &(V, q)));
+impl(
+  generic(V : Type, a : Origin, b : Origin),
+  Two(V, a, b),
+  left : (fn(self : Self) -> &(V, a))(&self.r.*),
+  right : (fn(self : Self) -> &(V, b))({
+    { l, r } := self;
+    &r.*
+  })
+);
+main :: (fn() -> unit)({
+  x := String.from("x, long enough to be on the heap");
+  {
+    y := String.from("y, long enough to be on the heap");
+    t := Two(String, x, y)(l : &x, r : &y);
+    b := t.right();
+    println(&b.*);
+    t2 := Two(String, x, y)(l : &x, r : &y);
+    a := t2.left();
+    println(&a.*);
+  };
+
+});
+export(main);

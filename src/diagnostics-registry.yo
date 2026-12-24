@@ -39,6 +39,7 @@ json :: import("std/encoding/json");
   E_RESERVED_NAME,
   E_FN_DEFINITION_CAPTURES,
   E_ENUM_UNDERSCORE_NAME,
+  E_STATEMENT_NOTHING_RUNS,
   E_INCOMPATIBLE_TYPES,
   E_TRAIT_NOT_IMPLEMENTED,
   E_ARGUMENT_COUNT_MISMATCH,
@@ -532,6 +533,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   );
   out.push(
     _mk_explain(
+      E_STATEMENT_NOTHING_RUNS,
+      "a module-level statement that nothing runs",
+      "没有任何东西会运行的模块级语句",
+      "A statement at the top level of a module is neither evaluated at compile time nor a binding, so it would never run.",
+      "模块顶层的语句既不在编译期求值，又不是绑定，因此永远不会运行。",
+      "A module has no body that runs. Its statements are evaluated at compile time (`::` definitions, `impl`, `derive`, `import`, `export`, `test`, `comptime_assert`), and at run time only its bindings are initialized, in order, before `main`: `x := e`, `(x : T) = e`, and `x = e` where `x` is one of them. Every other statement that needs a running program is this error: a call `f();`, an `if`, a `while` or a block, an assignment to a field or an element (`p.a = v;`), a destructuring of a run-time value (`{ a, b } := f();`). Write it in `main`, or in a function that `main` calls. A module-level binding whose value takes steps to compute calls a function: `table := build_table();`.",
+      "模块没有会运行的主体。它的语句在编译期求值（`::` 定义、`impl`、`derive`、`import`、`export`、`test`、`comptime_assert`），而在运行时只按顺序初始化它的绑定，且在 `main` 之前：`x := e`、`(x : T) = e`，以及对其中某个绑定 `x` 的 `x = e`。其他任何需要程序运行的语句都是此错误：调用 `f();`，`if`、`while` 或代码块，对字段或元素的赋值（`p.a = v;`），对运行时值的解构（`{ a, b } := f();`）。请把它写在 `main` 中，或写在 `main` 调用的函数中。若模块级绑定的值需要若干步骤才能算出，请调用一个函数：`table := build_table();`。",
+      "{ println } :: import(\"std/fmt\");\nprintln(\"starting\");\nmain :: (fn() -> unit)({\n  println(\"running\");\n});\nexport(main);\n",
+      "{ println } :: import(\"std/fmt\");\nmain :: (fn() -> unit)({\n  println(\"starting\");\n  println(\"running\");\n});\nexport(main);\n",
+      "The first `println` is a call at the top level of the module, and no run of the program reaches it.",
+      "第一个 `println` 是模块顶层的调用，程序的任何一次运行都不会执行到它。"
+    )
+  );
+  out.push(
+    _mk_explain(
       E_INCOMPATIBLE_TYPES,
       "incompatible types",
       "类型不兼容",
@@ -884,8 +900,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "写入了 `Rc` 载荷中的位置：对 `h.*` 或其下的位置赋值，或者以 `&mut` 实参、`self : &mut Self` 接收者的形式借出跨过句柄解引用的位置。",
       "An `Rc(T)` is Rust's `Rc`: copying the handle shares one cell, so the payload is read-only through the handle. A write through one handle would be seen through every other handle to the cell, and a borrow of the payload held elsewhere (a `&` lent to a future across an `await`, for one) would change under it. Shared state that is mutated goes through a door instead. `RefCell(T)` (`std/sync/refcell`) is the usual one: share an `Rc(RefCell(T))` and write inside `h.*.with_mut(v => ...)`, which checks at run time that no other access is running. `Rc.get_mut(&mut h)` gives `.Some(&mut T)` when no other `Rc` or `Weak` shares the cell, and `.None` otherwise; it never clones. `Rc.make_mut(&mut h)` (`T <: Clone`) gives `&mut T` after moving `h` to a fresh cell when the cell is shared, so the other handles keep the old value. `Rc.try_unwrap(h)` takes the payload out of the only handle. A value that is not shared at all is owned uniquely: a plain value, or a `Box(T)` for a stable address. Across threads, use `Arc(Mutex(T))`, `Arc(RwLock(T))` or atomics.",
       "`Rc(T)` 就是 Rust 的 `Rc`：复制句柄会共享同一个单元，因此载荷经由句柄是只读的。经由一个句柄的写入会被指向该单元的所有其他句柄看到，而别处持有的载荷借用（例如跨越 `await` 借给 future 的 `&`）会在其下发生改变。需要修改的共享状态应改走“门”。最常用的是 `RefCell(T)`（`std/sync/refcell`）：共享 `Rc(RefCell(T))`，并在 `h.*.with_mut(v => ...)` 中写入，它会在运行时检查没有其他访问正在进行。`Rc.get_mut(&mut h)` 在没有其他 `Rc` 或 `Weak` 共享该单元时给出 `.Some(&mut T)`，否则为 `.None`；它从不克隆。`Rc.make_mut(&mut h)`（要求 `T <: Clone`）在单元被共享时先把 `h` 移到一个新单元，再给出 `&mut T`，因此其他句柄保留旧值。`Rc.try_unwrap(h)` 从唯一的句柄中取出载荷。根本不共享的值应唯一拥有：普通值，或需要稳定地址时用 `Box(T)`。跨线程请使用 `Arc(Mutex(T))`、`Arc(RwLock(T))` 或原子类型。",
-      "count := Rc.new(i32(0));\nother := Rc.clone(count);\nother.* = i32(1);\n",
-      "{ RefCell } :: import(\"std/sync/refcell\");\ncount := Rc.new(RefCell(i32).new(i32(0)));\nother := Rc.clone(count);\nother.*.with_mut(v => {\n  v.* = i32(1);\n});\n",
+      "main :: (fn() -> unit)({\n  count := Rc.new(i32(0));\n  other := Rc.clone(count);\n  other.* = i32(1);\n});\nexport(main);\n",
+      "{ RefCell } :: import(\"std/sync/refcell\");\nmain :: (fn() -> unit)({\n  count := Rc.new(RefCell(i32).new(i32(0)));\n  other := Rc.clone(count);\n  other.*.with_mut(v => {\n    v.* = i32(1);\n  });\n});\nexport(main);\n",
       "`other` and `count` are two handles to one cell, whose payload is read-only through either; the `RefCell` inside the cell is the door that lets a handle write it, and `count.*.with(v => v)` then reads 1.",
       "`other` 与 `count` 是指向同一单元的两个句柄，经由任一句柄载荷都是只读的；单元内的 `RefCell` 是让句柄写入它的门，之后 `count.*.with(v => v)` 读到 1。"
     )
