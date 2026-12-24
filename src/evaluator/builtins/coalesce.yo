@@ -123,10 +123,10 @@ _same_nodes :: (fn(a : &AstExpr, b : &AstExpr, ensures(!r || (ast_expr_id(a) == 
     Rc(.Atom(_, _)) => ast_expr_is_atom(b)
   )
 );
-_same_operands :: (fn(a : &_Operands, b : &_Operands) -> bool)(
+_same_operands :: (fn(a : &_Operands, b : &_Operands, ensures(!r || ((ast_expr_id(&a.left) == ast_expr_id(&b.left)) && (ast_expr_id(&a.right) == ast_expr_id(&b.right))))) -> (r : bool))(
   _same_nodes(&a.left, &b.left) && _same_nodes(&a.right, &b.right)
 );
-_count :: (fn(s : &String, c : u8) -> usize)({
+_count :: (fn(s : &String, c : u8, ensures(r <= s.len())) -> (r : usize))({
   (n : usize) = usize(0);
   (i : usize) = usize(0);
   while(i < s.len(), i = (i + usize(1)), {
@@ -180,7 +180,9 @@ _left_side_error :: (
 });
 /// The error for a right side whose type is not the payload's, once it is
 /// evaluated; `.None` when its type is unknown or right, or it never yields.
-_right_side_error :: (fn(e : &AstExpr, ops : &_Operands, payload : &TypeValue, ctx : &EvalContext) -> Option(AnyError))({
+_right_side_error :: (
+  fn(e : &AstExpr, ops : &_Operands, payload : &TypeValue, ctx : &EvalContext, ensures(r.is_none() || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ops.right)).is_some())) -> (r : Option(AnyError))
+)({
   info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ops.right)), .Some(i) => i, .None => return(Option(AnyError).None));
   rt := info.ty();
   if(is_never_type(&rt) || has_any_control_flow(info.control_flow()) || are_types_compatible(&rt, payload), {
@@ -206,14 +208,18 @@ _right_side_error :: (fn(e : &AstExpr, ops : &_Operands, payload : &TypeValue, c
   Option(AnyError).Some(dyn(Box.new(with_code(format_error_message_with_help(_first_token_of(&ops.right, &ast_expr_token(&ops.right)), &message, &help), E_TYPE_MISMATCH))))
 });
 /// `code`, one expression with the name `hole` in it, placed at `at` with
-/// `operand` in the hole.
-_placed :: (fn(code : &String, at : &Token, hole : &String, operand : &AstExpr) -> Result(AstExpr, AnyError))({
+/// `operand` in the hole. The root is at `at`, or is the operand.
+_placed :: (
+  fn(code : &String, at : &Token, hole : &String, operand : &AstExpr, ensures(match(&r, .Ok(out) => ((ast_expr_token(out).*.character == at.*.*.character) || (ast_expr_id(out) == ast_expr_id(operand))), .Err(_) => true))) -> (r : Result(AstExpr, AnyError))
+)({
   template := try(generate_expr_from_code(code));
   mut(ids) := HashMap(ExprId, ExprId).new();
   .Ok(_place_template(&template, at, hole, &Option(AstExpr).Some(Rc.clone(operand.*)), &mut ids))
 });
 /// The block `e` expands to: `constant` binds the left side with `::`.
-_expand :: (fn(e : &AstExpr, ops : _Operands, constant : bool) -> Result(_Expansion, AnyError))({
+_expand :: (
+  fn(e : &AstExpr, ops : _Operands, constant : bool, ensures(match(&r, .Ok(out) => (ast_expr_token(&out.block).*.character == ast_expr_token(e).*.character), .Err(_) => true))) -> (r : Result(_Expansion, AnyError))
+)({
   k := g_co_counter;
   g_co_counter = (k + usize(1));
   ks := if(constant, `c${k}`, `${k}`);
@@ -238,7 +244,7 @@ _expand :: (fn(e : &AstExpr, ops : _Operands, constant : bool) -> Result(_Expans
   .Ok(_Expansion(over : ops, block : block))
 });
 /// `_expand`, built once for the operands the node has.
-_expansion_of :: (fn(e : &AstExpr, ops : &_Operands, constant : bool) -> Result(AstExpr, AnyError))({
+_expansion_of :: (fn(e : &AstExpr, ops : &_Operands, constant : bool, ensures(match(&r, .Ok(out) => !ast_expr_is_atom(out), .Err(_) => true))) -> (r : Result(AstExpr, AnyError)))({
   key := `${ast_expr_id(e)}${if(constant, String.from("c"), String.new())}`;
   match(
     g_co_expansions.with({ key : &key }(m) => m.get(key).cloned()),
@@ -251,7 +257,7 @@ _expansion_of :: (fn(e : &AstExpr, ops : &_Operands, constant : bool) -> Result(
   .Ok(b)
 });
 /// The left side's value is known at compile time, whole.
-_is_known :: (fn(left : &AstExpr, ctx : &EvalContext) -> bool)(
+_is_known :: (fn(left : &AstExpr, ctx : &EvalContext, ensures(!r || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(left)).is_some())) -> (r : bool))(
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(left)),
     .Some(i) => match(&i.value(), .Some(v) => (!value_contains_unknown(v) && !type_prohibits_comptime_modifier(&i.ty())), .None => false),
@@ -260,7 +266,7 @@ _is_known :: (fn(left : &AstExpr, ctx : &EvalContext) -> bool)(
 );
 /// The left side was evaluated and its type has no run-time values, so the
 /// `:=` of the hidden binding refused it.
-_is_comptime_only :: (fn(left : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)(
+_is_comptime_only :: (fn(left : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(left)).is_some())) -> (r : bool))(
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(left)),
     .Some(i) => {
@@ -272,7 +278,7 @@ _is_comptime_only :: (fn(left : &AstExpr, env : &Environment, ctx : &EvalContext
 );
 /// Evaluate `a ?? b`: evaluate `{ __yo_co_s_K := a; __yo_co_match(__yo_co_s_K, b) }`
 /// in its place.
-evaluate_coalesce :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+evaluate_coalesce :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(out) => (ast_expr_id(out) == ast_expr_id(expr)), .Err(_) => true))) -> (r : Result(AstExpr, AnyError)))({
   ops := match(
     _operands_of(expr),
     .Some(o) => o,
@@ -333,7 +339,7 @@ evaluate_coalesce :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCon
 });
 /// Evaluate `__yo_co_match(subject, b)`, the second half of `??`'s
 /// expansion: read the subject's type and evaluate the `match`.
-evaluate_coalesce_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+evaluate_coalesce_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(out) => (ast_expr_id(out) == ast_expr_id(expr)), .Err(_) => true))) -> (r : Result(AstExpr, AnyError)))({
   at := ast_expr_token(expr);
   ops := _operands_of(expr);
   subject := match(
