@@ -140,7 +140,7 @@ pragma(Pragma.AllowUnsafe);
 { is_pointer_type, is_never_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, somes_all_opaque_values, resolve_cell_chain, type_needs_drop, type_is_sized, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end } :: import("../../types/utils.yo");
+{ is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, is_type_variable, somes_all_opaque_values, resolve_cell_chain, type_needs_drop, type_is_sized, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text } :: import("../values/integer.yo");
@@ -472,6 +472,16 @@ _member_of_traits :: (
   });
   member
 });
+/// The receiver's type `receiver_ty` with the opaque type it reaches replaced
+/// by the type `hidden`, the pointer and the references around it kept.
+_with_hidden_receiver :: (fn(receiver_ty : &TypeValue, hidden : &TypeValue, ensures(t_slot_is_borrow(&ty) == (t_slot_is_borrow(receiver_ty) || (!is_pointer_type(receiver_ty) && t_slot_is_borrow(hidden))))) -> (ty : TypeValue))(
+  match(
+    receiver_ty,
+    Rc(.Pointer(inner)) => Rc.new(TypeValueNode.Pointer(recur(inner, hidden))),
+    Rc(.Reference(inner, _, _)) => t_slot_with_pointee(receiver_ty, &recur(inner, hidden)),
+    _ => Rc.clone(hidden)
+  )
+);
 /// The function a call on an opaque value runs, for codegen: the member's own
 /// value, or the specialization of a generic impl's member for this call
 /// (`impl(generic(T : Type), ArrayListIntoIter(T), Iterator(…))` behind an
@@ -485,13 +495,17 @@ _opaque_member_callee :: (
   // The receiver is evaluated already, and `Self` is the hidden type.
   receiver_id := args.get(usize(0)).map(a => ast_expr_id(a));
   match(receiver_id, .Some(id) => mark_node_preevaluated(id), .None => ());
-  opaque := _opaque_type_of_receiver(receiver_ty);
-  ctx.pending_method_self_type = Option(TypeValue).Some(resolution_chain_end(&opaque));
+  hidden := resolution_chain_end(&_opaque_type_of_receiver(receiver_ty));
+  receiver_info := match(receiver_id, .Some(id) => expr_info_table_get(&ctx.expr_info_table, id), .None => Option(ExprInfo).None);
+  shown := match(&receiver_info, .Some(ri) => ri.ty(), .None => Rc.clone(receiver_ty));
+  match(&receiver_info, .Some(ri) => ri.set_ty(_with_hidden_receiver(&ri.ty(), &hidden)), .None => ());
+  ctx.pending_method_self_type = Option(TypeValue).Some(Rc.clone(hidden));
   saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
   out := ArrayList(EvalValue).new();
   specialize_method_for_call(&m.entry.value, &m.entry.ty, expr, callee, args, env, ctx, &mut out);
   ctx.expected_type = saved_expected;
   ctx.pending_method_self_type = Option(TypeValue).None;
+  match(&receiver_info, .Some(ri) => ri.set_ty(Rc.clone(shown)), .None => ());
   match(receiver_id, .Some(id) => unmark_node_preevaluated(id), .None => ());
   out.pop()
 });
@@ -8482,7 +8496,7 @@ _fv_fn_trait_with_result :: (fn(ftt : &TypeValue, result : &TypeValue) -> TypeVa
   match(
     ftt,
     Rc(.FnTraitT(bn, cpl, cpt, cr, il, it)) => if(
-      is_some_type(&cr.*) || (get_all_some_types(&cr.*).len() > usize(0)),
+      is_type_variable(&cr.*) || (get_all_some_types(&cr.*).len() > usize(0)),
       Rc.new(TypeValueNode.FnTraitT(bn.clone(), Rc.clone(cpl), Rc.clone(cpt), Rc.clone(result), Rc.clone(il), Rc.clone(it))),
       Rc.clone(ftt)
     ),
@@ -8506,7 +8520,7 @@ _fv_closure_arg_synth_type :: (fn(info : &ExprInfo) -> TypeValue)({
   match(
     body_opt,
     .Some(body) => cond(
-      (is_some_type(&body) || (get_all_some_types(&body).len() > usize(0))) => Rc.clone(info.ty()),
+      (is_type_variable(&body) || (get_all_some_types(&body).len() > usize(0))) => Rc.clone(info.ty()),
       true => match(
         &info.ty(),
         Rc(
@@ -8519,7 +8533,7 @@ _fv_closure_arg_synth_type :: (fn(info : &ExprInfo) -> TypeValue)({
             meta : cb_meta
           })
         ) => if(
-          is_some_type(&t_slot_pointee(&cb_res.*)) || (get_all_some_types(&t_slot_pointee(&cb_res.*)).len() > usize(0)),
+          is_type_variable(&t_slot_pointee(&cb_res.*)) || (get_all_some_types(&t_slot_pointee(&cb_res.*)).len() > usize(0)),
           Rc.new(TypeValueNode.Func(Rc.clone(cb_ft), Rc.clone(cb_pt), Rc.clone(cb_it), Rc.clone(cb_wt), t_slot_with_pointee(&cb_res.*, &body), Rc.clone(cb_meta), no_types())),
           Rc.clone(info.ty())
         ),
@@ -8873,7 +8887,7 @@ _scratch_concrete_binding :: (fn(se : &Environment, name : &String) -> Option(Ty
       .Some(ev) => match(
         ev,
         Rc(.TypeVal(t)) => cond(
-          ((get_all_some_types(&t).len() > usize(0)) || is_some_type(&t)) => Option(TypeValue).None,
+          ((get_all_some_types(&t).len() > usize(0)) || is_type_variable(&t)) => Option(TypeValue).None,
           true => Option(TypeValue).Some(Rc.clone(t))
         ),
         _ => Option(TypeValue).None
@@ -8928,7 +8942,7 @@ _fv_solved_slot :: (
       _FvSolvedSlot(
         slot : Rc.clone(&slot),
         source : cond(
-          (from_expected && !is_some_type(&slot)) => Option(LendSlotSource).Some(LendSlotSource(binder : b, from : String.from("the expected type"))),
+          (from_expected && !is_type_variable(&slot)) => Option(LendSlotSource).Some(LendSlotSource(binder : b, from : String.from("the expected type"))),
           true => Option(LendSlotSource).None
         )
       )
@@ -9063,7 +9077,7 @@ _fv_where_assoc_binding :: (fn(name : &String, where_exprs : &ArrayList(AstExpr)
               if(ast_expr_is_atom(&al) && ast_expr_is_atom(&av) && (ast_expr_token(&av).*.value.* == name.*), {
                 match(
                   resolve_assoc_type_for_target(&target, ast_expr_token(&al).*.value.*, env),
-                  .Some(r) => if((get_all_some_types(&r).len() == usize(0)) && !is_some_type(&r), {
+                  .Some(r) => if((get_all_some_types(&r).len() == usize(0)) && !is_type_variable(&r), {
                     return(Option(TypeValue).Some(r));
                   }),
                   .None => ()
@@ -9117,7 +9131,7 @@ _fv_refine_closure_expected :: (
           if(match(info_arg_idx.get(q).cloned(), .Some(ix) => (ix == p), .None => false), {
             q_info := match(infos.get(q).cloned(), .Some(i) => i, .None => new_expr_info(env, t_unit()));
             q_ty := _funcval_infer_forall_ty(&q_info.ty(), t_unit(), match(param_ct.get(p).copied(), .Some(c) => c, .None => false), (p < declared_param_types.len()) && t_slot_is_borrow(&declared_param_types(p)), env);
-            if((get_all_some_types(&q_ty).len() == usize(0)) && !is_some_type(&q_ty), {
+            if((get_all_some_types(&q_ty).len() == usize(0)) && !is_type_variable(&q_ty), {
               f_ty = Option(TypeValue).Some(q_ty);
             });
           });
@@ -10424,11 +10438,11 @@ _evaluate_funcval_runtime_call :: (
                   // then wrongly rejected `Tuple(T,Y)` vs `Tuple(i32,bool)`
                   // — tests/fn.test.yo arm 9, generic tuple_func).
                   _ac_p_generic := (
-                    is_some_type(&_ac_pty) || type_contains_some_type_deep(&_ac_pty)
+                    is_type_variable(&_ac_pty) || type_contains_some_type_deep(&_ac_pty)
                     || is_function_type(&_ac_pty)
                   );
                   _ac_a_generic := (
-                    is_some_type(&_ac_aty) || type_contains_some_type_deep(&_ac_aty)
+                    is_type_variable(&_ac_aty) || type_contains_some_type_deep(&_ac_aty)
                     || is_function_type(&_ac_aty)
                   );
                   _ac_a_comptime := (
@@ -11288,7 +11302,7 @@ _evaluate_funcval_runtime_call :: (
             while(mti < mcr_tas.len(), {
               match(
                 mcr_tas.get(mti),
-                .Some(mta) => if(is_some_type(&mta), {
+                .Some(mta) => if(is_type_variable(&mta), {
                   mcr_somes.push(mta);
                 }),
                 .None => ()
@@ -14838,6 +14852,10 @@ _evaluate_function_call_unanchored :: (
     // issues/fixed/yo-self-cee-in-function-body.md). `TypeUni` was never in the
     // measured sample above.
     //
+    // An OPAQUE value (`Impl(Num)`) has the operators its bound names and no
+    // other, so a miss is a fact there too: it emitted no C for the operator
+    // (E1301).
+    //
     // CONCRETE NOMINAL receivers are in the hard-error set as well: a named
     // struct/enum/union or an `Array(T, N)` with no SomeT anywhere in it is
     // fully known at the call site, so a missing operator impl is a fact, not
@@ -14864,7 +14882,7 @@ _evaluate_function_call_unanchored :: (
       .Some(op_spec) => !op_spec.is_concrete,
       .None => in_def_time_trial()
     );
-    if((op_methods.len() == usize(0)) && ((is_primitive_type(&receiver_ty) && (!is_unit_type(&receiver_ty) || !op_unit_is_placeholder)) || is_type_hierarchy_type(&receiver_ty) || _is_concrete_nominal_operand(&receiver_ty)), {
+    if((op_methods.len() == usize(0)) && ((is_primitive_type(&receiver_ty) && (!is_unit_type(&receiver_ty) || !op_unit_is_placeholder)) || is_type_hierarchy_type(&receiver_ty) || _is_concrete_nominal_operand(&receiver_ty) || is_opaque_value_type(&receiver_ty)), {
       return(
         .Err(
           dyn(
@@ -15020,7 +15038,7 @@ _evaluate_function_call_unanchored :: (
       // do for every numeric type — all of `usize`'s `Output` entries are
       // `usize`). Diverging → leave unresolved (no wrong resolution).
       resolved_ret := Rc.clone(call_result_op.return_type);
-      if(is_some_type(&resolved_ret), {
+      if(is_type_variable(&resolved_ret), {
         assoc_nm := match(&resolved_ret, Rc(.SomeT(name : nm)) => nm.clone(), _ => String.new());
         recv_id := type_id_or_empty(&receiver_ty);
         if((assoc_nm.len() > usize(0)) && (recv_id.len() > usize(0)), {
@@ -17061,7 +17079,7 @@ _evaluate_function_call_unanchored :: (
                         lp_v.*.value().get(usize(0)),
                         .Some(lp_val) => match(
                           lp_val,
-                          Rc(.TypeVal(lp_tb)) => if(!is_some_type(&lp_tb), {
+                          Rc(.TypeVal(lp_tb)) => if(!is_type_variable(&lp_tb), {
                             add_variable_to_env(
                               env,
                               lp_fn.clone(),
@@ -17273,7 +17291,7 @@ _evaluate_function_call_unanchored :: (
                   fv_t9_solved := _fv_solved_slot(&resolved_param_types, &fv_param_types, ai, &fv_pre_forall_names, &fv_pre_forall_vals, rpt_from_expected);
                   // A binder nothing solved before the arguments is solved by
                   // the lend itself (R2): `T := &X`.
-                  fv_t9_solved_binder = is_some_type(&fv_t9_solved.slot);
+                  fv_t9_solved_binder = is_type_variable(&fv_t9_solved.slot);
                   fv_t9_slot := try(judge_lend_at_solved_slot(&fv_t9_marker, &fv_t9_label, &fv_t9_solved.slot, &arg_info.ty(), &fv_t9_solved.source, &arg_eval_env));
                   fv_t9_ty = t9_lend_type(&fv_t9_slot, &evaled_arg, &_unlabeled_argument(&arg_expr_eff), &arg_info, ctx);
                   // R4: what a by-value reference slot takes is a lend of a
@@ -17877,7 +17895,7 @@ _evaluate_function_call_unanchored :: (
           // dispatches against comptime_str (→ i32) and throws "Cannot unify i32 and
           // str" while specializing println/print (Gap-6).
           resolved_decl_pt := cond(
-            is_some_type(&bind_decl_pt) => {
+            is_type_variable(&bind_decl_pt) => {
               sname := match(&bind_decl_pt, Rc(.SomeT({ name : sn })) => sn.clone(), _ => String.from(""));
               (rt : TypeValue) = Rc.clone(bind_decl_pt);
               (rk : usize) = usize(0);
@@ -17969,7 +17987,7 @@ _evaluate_function_call_unanchored :: (
           // statement-end drop where the call's markers are peeled
           // (`apply_call_site_borrow_markers`, calls/helper.yo) — this loop's
           // `fv_args` are those peeled arguments.
-          if(is_comptime_string_type(&arg_info.ty()) && !is_some_type(&resolved_decl_pt) && !is_comptime_string_type(&resolved_decl_pt), {
+          if(is_comptime_string_type(&arg_info.ty()) && !is_type_variable(&resolved_decl_pt) && !is_comptime_string_type(&resolved_decl_pt), {
             bind_ty = resolved_decl_pt.clone();
             bind_val = Option(EvalValue).Some(create_unknown_val(&resolved_decl_pt));
             is_ct = false;
@@ -17994,7 +18012,7 @@ _evaluate_function_call_unanchored :: (
           // that still carry a SomeT after resolution).
           if(fv_forall_arg_exprs.is_some() && (pi < n_supplied_reg) && !type_contains_some_type_deep(&resolved_decl_pt), {
             etc_arg_ty := Rc.clone(arg_info.ty());
-            etc_skip := (is_unit_type(&etc_arg_ty) || is_function_type(&etc_arg_ty) || is_fn_trait_type(&etc_arg_ty) || is_some_type(&etc_arg_ty));
+            etc_skip := (is_unit_type(&etc_arg_ty) || is_function_type(&etc_arg_ty) || is_fn_trait_type(&etc_arg_ty) || is_type_variable(&etc_arg_ty));
             if(!etc_skip && !are_types_compatible(&etc_arg_ty, &resolved_decl_pt), {
               return(
                 .Err(

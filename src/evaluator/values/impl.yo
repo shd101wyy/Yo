@@ -1576,7 +1576,7 @@ _any_type_has_some_type :: (fn(tys : &ArrayList(TypeValue)) -> bool)({
   (ati : usize) = usize(0);
   while(ati < tys.len(), {
     at_ty := match(tys.get(ati).cloned(), .Some(t) => t, .None => t_unit());
-    if(is_some_type(&at_ty) || (get_all_some_types(&at_ty).len() > usize(0)), {
+    if(is_type_variable(&at_ty) || (get_all_some_types(&at_ty).len() > usize(0)), {
       return(true);
     });
     ati = (ati + usize(1));
@@ -9778,7 +9778,13 @@ evaluate_module_value :: (
                   match(
                     get_trait_default(dtf_trait_id.clone(), d_label.clone()),
                     .Some(d_val) => {
-                      d_sub_ty := _freshen_return_only_somes(_substitute_self_in_method_ty(&d_ty, &receiver_ty));
+                      d_sub_ty := _freshen_return_only_somes(
+                        _substitute_assoc_in_method_ty(
+                          &_substitute_self_in_method_ty(&d_ty, &receiver_ty),
+                          &ctx.current_impl_trait_field_labels,
+                          &ctx.current_impl_trait_field_types
+                        )
+                      );
                       // Every default is registered before the first one is
                       // evaluated: a default may call one declared after it
                       // (issues/fixed/2026-12-24-a-trait-default-cannot-call-a-member-declared-after-it.md).
