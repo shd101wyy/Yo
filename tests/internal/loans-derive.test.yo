@@ -10,6 +10,7 @@
 { assert } :: import("std/assert");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, some_t_bounds, t_reference, t_reference_with_origin, t_origin_named, t_slice } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_i32, t_i64, t_usize, t_type, t_ptr, t_array, t_some_t, t_dyn_simple, t_trait_simple, t_fn_trait_simple, t_future_trait_simple } :: import("../../src/types/creators.yo");
+{ register_type_decl_module } :: import("../../src/types/guards.yo");
 { CaptureBorrow, register_capture_borrows } :: import("../../src/types/utils.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
 { BodyBuilder, TypeArg, BodyKey, BodyKind, LocalKind, LocalId, OriginKind, PlaceId, Step, OwnKind, Operand, OperandList, AggregateKind, CastKind, Rvalue, Callee, ClosureTrait, RuntimeFn, Stmt, SuspendKind, Provenance } :: import("../../src/yir/body.yo");
@@ -547,6 +548,29 @@ test("§4.1 a call of the run time: a cell holds its payload and not its allocat
   _call(&mut b, h, Callee.Runtime(f : RuntimeFn.CellNew, sig : cell_sig), &_l2(v, alloc));
   _call(&mut b, item, Callee.Runtime(f : RuntimeFn.GenNext, sig : next_sig), &_l1(g));
   _same(_facts_of(b), "s0 _1.0 -> _3.0\ns1 _4.1 -> _5.0\n", "both");
+});
+test("§4.1 the start of a future: a box makes `static` what its value holds, a slot that hides it holds it", {
+  // The value's type is the record of what the body captured: two references.
+  // Its position 2 is behind the `&mut`, where the hidden code can write what
+  // else it captured, so the slot's position is equal to it.
+  item := _ref_ty(&t_i32());
+  value := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(_two(&item, &_mut_ty(&item)))));
+  register_type_decl_module(&String.from("box_future_t"), &String.from("std/prelude.yo"));
+  boxed := _struct("box_future_t", "BoxFuture(T)", "ctor_box_future", "__yo_box_future", _one(&t_ptr(&item)), _one(&item), false);
+  slot := _impl(&t_future_trait_simple(&String.from("Future"), &t_i32()));
+  mut(b) := _new(&t_unit());
+  v := _local(&mut b, &value);
+  w := _local(&mut b, &value);
+  alloc := _local(&mut b, &item);
+  c := _local(&mut b, &boxed);
+  s := _local(&mut b, &slot);
+  _call(&mut b, c, Callee.Runtime(f : RuntimeFn.FutureStart, sig : _func("", "", "", _two(&value, &item), &boxed)), &_l2(v, alloc));
+  _call(&mut b, s, Callee.Runtime(f : RuntimeFn.FutureStart, sig : _func("", "", "", _two(&value, &item), &slot)), &_l2(w, alloc));
+  _same(
+    _facts_of(b),
+    "s0 _1.0 -> static\ns0 _1.1 -> static\ns0 _1.2 -> static\ns1 _2.0 -> _5.0\ns1 _2.1 -> _5.0\ns1 _2.2 = _5.0\n",
+    "the box, then the slot; neither holds the allocator"
+  );
 });
 test("§4.6 a call: a union in the result is an origin of its own, so its parts are not one under a `&mut`", {
   // `fn(generic(p : Origin, q : Origin), a : &(i32, p), b : &(i32, q)) -> &mut &(i32, (p, q))`.

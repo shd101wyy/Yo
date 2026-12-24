@@ -23,6 +23,7 @@
 { Body, TypeArg, LocalId, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, call_operands } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { TypeWalk, TypeView, TypeBinding, TypeStep, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, positions, relate, part, shape_error_text } :: import("./relate.yo");
+{ is_box_future_type } :: import("../../types/guards.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
 // ---------------------------------------------------------------------------
 // What can go wrong
@@ -691,8 +692,19 @@ _rest :: (fn(operands : &ArrayList(Option(_Value)), ensures(operands.is_empty() 
 });
 /// The first operand, when it holds something.
 _first :: (fn(operands : &ArrayList(Option(_Value)), ensures(first.is_none() || !operands.is_empty())) -> (first : Option(_Value)))(match(operands.get(usize(0)).cloned(), .Some(o) => o, .None => .None));
-/// A call of the run time. Two kinds hand out what no signature says; any other
-/// is read from its type as any call is.
+/// The start of a future's value `v`, in `dest`. A `BoxFuture(T)` can outlive
+/// every place of the frame, and its type cannot name a borrow, so all that the
+/// value holds must be `static`. A slot that hides the value holds it as any
+/// such slot does.
+_start :: (fn(d : &mut _Derive, v : &_Value, dest : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  if(!is_box_future_type(&step_base(&dest.view.ty)), {
+    return(_carry(d, v, dest, stmt));
+  });
+  _flows_into(d, &_all_of(v, usize(0)), STATIC_VAR, stmt);
+  .Ok(())
+});
+/// A call of the run time. Three kinds hand out what no signature says; any
+/// other is read from its type as any call is.
 _runtime_call :: (
   fn(
     d : &mut _Derive,
@@ -707,7 +719,8 @@ _runtime_call :: (
 )({
   is_cell := ((f == RuntimeFn.CellNew) || (f == RuntimeFn.AtomicCellNew));
   is_resume := ((f == RuntimeFn.GenNext) || (f == RuntimeFn.CoroResume));
-  if(!is_cell && !is_resume, {
+  is_start := (f == RuntimeFn.FutureStart);
+  if(!is_cell && !is_resume && !is_start, {
     return(_signature_call(d, body, sig, true, ArrayList(TypeBinding).new(), _Vars.new(), operands, into, stmt));
   });
   first := _first(operands);
@@ -720,10 +733,14 @@ _runtime_call :: (
       // An item borrows what the frame's captures borrow, never the frame (G6)
       // and never the resume argument (C16). A cell holds its payload; the
       // allocator is lent for the call.
-      .Some(v) => if(is_resume, _pour(d, &_all_of(v, usize(1)), dest, stmt), {
-        payload := try(_part_value(d, dest, TypeStep.Pointee, stmt));
-        _carry(d, v, &payload, stmt)
-      })
+      .Some(v) => cond(
+        is_resume => _pour(d, &_all_of(v, usize(1)), dest, stmt),
+        is_start => _start(d, v, dest, stmt),
+        true => {
+          payload := try(_part_value(d, dest, TypeStep.Pointee, stmt));
+          _carry(d, v, &payload, stmt)
+        }
+      )
     )
   )
 });
