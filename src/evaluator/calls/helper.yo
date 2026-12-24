@@ -224,6 +224,7 @@ pragma(Pragma.AllowUnsafe);
   are_types_compatible,
   are_types_compatible_exact
 } :: import("../../types/compatibility.yo");
+{ clause_message_of } :: import("../clause-message.yo");
 { register_specialized_base, record_call_default_arg, own_spec_context_of, requires_is_runtime_checkable, requires_names_runtime_value, requires_runtime_names } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
 {
@@ -7682,7 +7683,8 @@ check_decided_requires_for_call :: (
   while(ri < reqs.len(), ri = (ri + usize(1)), {
     req := match(reqs.get(ri).cloned(), .Some(r) => r, .None => make_err_expr());
     if(_requires_decided_false(&req, &runtime_names, callee_env, callee_self, ctx), {
-      return(.Err(dyn(Box.new(_decided_requires_error(&req, &ct_names, callee_env, callee_label, tok)))));
+      why := match(clause_message_of(&req), .Some(m) => _known_text_of(&m, callee_env, callee_self, ctx), .None => Option(String).None);
+      return(.Err(dyn(Box.new(_decided_requires_error(&req, &why, &ct_names, callee_env, callee_label, tok)))));
     });
   });
   .Ok(())
@@ -7719,11 +7721,30 @@ _requires_decided_false :: (
     .Err(_) => false
   )
 });
-/// E1109 for the decided clause `req` at the call `tok`: the clause, the
-/// compile-time values among `ct_names` it reads, and a note at the clause.
+/// The text of the message `e` when it is known in `callee_env`.
+_known_text_of :: (
+  fn(e : &AstExpr, callee_env : &Environment, callee_self : &CallerSelf, ctx : &mut EvalContext, ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))) -> Option(String)
+)({
+  saved_expected := ctx.expected_type.take();
+  evaluated := _evaluate_argument(&clone_expr_fresh_ids(e), callee_env, ctx, &Option(CallerSelf).Some(callee_self.clone()));
+  ctx.expected_type = saved_expected;
+  match(
+    evaluated,
+    .Ok(ev) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)),
+      .Some(ei) => match(ei.value(), .Some(Rc(.StrLit(raw))) => Option(String).Some(raw.substring(usize(1), raw.len() - usize(1))), _ => Option(String).None),
+      .None => Option(String).None
+    ),
+    .Err(_) => Option(String).None
+  )
+});
+/// E1109 for the decided clause `req` at the call `tok`: the clause, its
+/// message `why` when that is known, the compile-time values among
+/// `ct_names` it reads, and a note at the clause.
 _decided_requires_error :: (
   fn(
     req : &AstExpr,
+    why : &Option(String),
     ct_names : &ArrayList(String),
     callee_env : &Environment,
     callee_label : &String,
@@ -7757,7 +7778,7 @@ _decided_requires_error :: (
   err := with_code(
     &format_error_message_with_help(
       tok,
-      `The \`requires\` clause \`${clause_text}\` of \`${callee_label}\` is false at this call${values}.`,
+      `The \`requires\` clause \`${clause_text}\` of \`${callee_label}\` is false at this call${values}${match(why, .Some(w) => `: ${w}`, .None => String.from("."))}`,
       Option(String).Some(
         String.from("The clause names only compile-time values, so it is decided when the call is compiled. Pass arguments that satisfy it, or guard the call on the compile-time value: a run-time guard does not keep the call from being compiled.")
       )
