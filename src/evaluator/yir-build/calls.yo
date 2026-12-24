@@ -1074,7 +1074,7 @@ _alias_of :: (fn(value : &EvalValue, ensures(alias.is_none() || is_func_val(valu
 /// builtin. Codegen's test is the same (`_operand_type_runs_builtin`). A user
 /// type's method is no such wrapper, and a primitive type has one of each (a
 /// second impl is E0612).
-_prefix_builtin :: (fn(op : &String, operand : &TypeValue, ensures(match(&builtin, .Some(head) => is_builtin_yo_inline_function(head), .None => true))) -> (builtin : Option(String)))({
+_prefix_builtin :: (fn(op : &String, operand : &TypeValue, ensures(match(&builtin, .Some(h) => is_builtin_yo_inline_function(h), .None => true))) -> (builtin : Option(String)))({
   (member, head) := cond(
     (op.* == "!") => (op.clone(), String.from(BF_YO_OP_NOT)),
     (op.* == "~") => (op.clone(), String.from(BF_YO_OP_BIT_COMPLEMENT)),
@@ -1312,19 +1312,18 @@ _trait_signature :: (
       .Some(at) => match(impl_own.get(at), .Some(theirs) => _captured(value, &theirs), .None => Option(EvalValue).None),
       .None => match(&scope, .Some(v) => _captured(v, &name), .None => _in_scope(lx, node, &name))
     );
-    known := match(&bound, .Some(Rc(.TypeVal(t))) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None);
-    ty := cond(
-      (name == "Self") => Rc.clone(self_ty),
-      true => match(
-        known,
-        .Some(t) => t,
-        // A variable that only a struct's fields have is its declaration's.
-        .None => if(_is_spelled(&written, &name), return(.None), {
-          continue;
-        })
-      )
+    known := cond(
+      (name == "Self") => Option(TypeValue).Some(Rc.clone(self_ty)),
+      true => match(&bound, .Some(Rc(.TypeVal(t))) => .Some(Rc.clone(t)), _ => .None)
     );
-    entries.push(TypeArg(name : name, ty : ty));
+    match(
+      known,
+      .Some(ty) => entries.push(TypeArg(name : name, ty : ty)),
+      // A variable that only a struct's fields have is its declaration's.
+      .None => if(_is_spelled(&written, &name), {
+        return(.None);
+      })
+    );
   });
   .Some(_Written(sig : written, type_args : entries))
 });
