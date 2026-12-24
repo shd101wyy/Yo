@@ -560,8 +560,41 @@ _generic_impl_could_match :: (fn(concrete_type : &TypeValue, bi : usize, ei : us
     true => true
   ))
 });
+/// Per member function of a trait impl, by its definition's id, the trait as the
+/// impl names it: `Src(E)` over the impl's own `E`.
+(g_impl_member_traits : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+/// Record that `member` is a member of an impl of `trait_ty`; a member of an
+/// inherent impl, whose trait is no trait, is not recorded.
+_note_impl_member :: (fn(member : &EvalValue, trait_ty : &TypeValue) -> unit)(
+  match(
+    trait_ty,
+    Rc(.TraitT({ id : _ })) => match(
+      member,
+      Rc(.FuncVal(fvd, _)) => {
+        fid := fvd.*.*.func_id.clone();
+        named := Rc.clone(trait_ty);
+        g_impl_member_traits.with_mut({ fid, named }(m) => m.insert(fid.clone(), Rc.clone(named)));
+      },
+      _ => ()
+    ),
+    _ => ()
+  )
+);
+/// The trait that the impl member whose definition is `def_fid` answers for, as
+/// the impl names it; `.None` for an inherent method and for a default the impl
+/// does not write. A caller may rely on the trait's signature: an impl's member
+/// returns no more than it (plans/verdicts/VERDICTS-131-what-an-impl-member-may-return.md).
+impl_member_trait :: (
+  fn(
+    def_fid : &String,
+    ensures(match(&t, .Some(x) => match(x, Rc(.TraitT({ id : _ })) => true, _ => false), .None => true))
+  ) -> (t : Option(TypeValue))
+)(
+  g_impl_member_traits.with({ def_fid : &def_fid.* }(m) => m.get(def_fid.clone()).cloned())
+);
 register_generic_impl :: (fn(entry : &GenericImplEntry) -> unit)({
   bump_trait_impl_epoch();
+  for(&entry.field_values, v => _note_impl_member(v, &entry.trait_type));
   // R-PROBE's index (ii) (VERDICTS-50): a bare-binder receiver (`T`, `&T`)
   // unifies with `&C`, so every method it registers can answer the lookup on a
   // reference.
@@ -7635,6 +7668,7 @@ _c3_eval_colon_pair :: (
         false,
         &name_tok
       );
+      match(current_trait_ty, .Some(answered) => _note_impl_member(&method_val, answered), .None => ());
       // Mirror the env-level binding into the
       // trait-method registry, keyed by the receiver
       // type's id. Receivers like primitive types
@@ -9942,6 +9976,7 @@ evaluate_module_value :: (
                         },
                         _ => Rc.clone(d_val)
                       );
+                      _note_impl_member(&d_reg_val, &ctt2);
                       register_type_trait_method(
                         &receiver_type_id,
                         MethodEntry(
@@ -10768,7 +10803,7 @@ ifc_memo_entry_count :: (fn() -> usize)(g_ifc_memo.with(_c_len_10));
 export(purge_ifc_memo_owned_by, ifc_memo_entry_count);
 export(TypeImplementsTraitFullFn);
 export(set_type_implements_trait_full_fn, set_register_trait_value_fn, set_check_self_constraints_fn, set_receiver_kind_trait_fn, ImplRuleViolation, get_trait_key, nominal_declares_move_only, generic_instantiation_declares_drop, nominal_drop_uses_roots, nominal_drop_function, d1_drop_accounting_needed);
-export(register_generic_impl, purge_concrete_trait_impls_owned_by, fn_result_origin_wider, fn_static_origin_excess, _result_origin_roots, impl_bound_origin_tie);
+export(register_generic_impl, impl_member_trait, purge_concrete_trait_impls_owned_by, fn_result_origin_wider, fn_static_origin_excess, _result_origin_roots, impl_bound_origin_tie);
 export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
 export(find_matching_generic_impl, type_send_is_claimed);
