@@ -43,7 +43,9 @@ Nothing is recorded, and the body made for `C` (`_materialize_default_body`, `sr
 
 ## Fix
 
-A function member's default is evaluated after all members and the `where(Self <: …)` clauses are in the trait's body (`_evaluate_deferred_defaults`, `src/evaluator/types/trait.yo`), with `Self` bounded by the trait itself. The lookup answers from the trait and its supertraits, and the calls are recorded as in any bounded body.
+When the trait is complete, each function default is checked once more as the generic function it is, over a type parameter bounded by the trait (`_check_defaults_as_bounded`, `src/evaluator/types/trait.yo`). The calls on `self` are recorded there as in any bounded body.
+
+Giving the first evaluation a bounded `Self` is not enough. That `Self` is the variable the trait's members' signatures are written over, so a call of one on it ends in `Cannot unify type variable "Self" with type "&Self"`, and nothing after the first call is recorded.
 
 ## Test
 
