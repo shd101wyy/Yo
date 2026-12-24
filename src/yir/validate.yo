@@ -172,7 +172,7 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
             .Direct(f) => (usize(f.*) < body.fns.len()),
             .Indirect(target) => _operand_in_range(body, target.*),
             .Dyn(member, recv) => ((usize(member.*) < body.members.len()) && _operand_in_range(body, recv.*)),
-            .Closure(_, recv, _) => _operand_in_range(body, recv.*),
+            .Closure(_, recv, _, _) => _operand_in_range(body, recv.*),
             .Runtime(_, _) => true
           );
           if(!callee_ok, {
@@ -852,9 +852,25 @@ _v3 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
 /// loans a reference holds is the loans pass's subject, not the form's, and
 /// a `ref` rvalue is typed here with the elided origin whatever its
 /// destination spells.
-_same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_type(a) && is_float_type(b)))) -> (same : bool))(
-  are_types_compatible_exact(&step_base(a), &step_base(b))
-);
+///
+/// A reference to a refinement is the reference to what it refines: the
+/// argument of a parameter `d : &refine(i32, p)` is a `&i32`, the two are
+/// one C type, and whether the predicate holds is the verifier's subject.
+/// So the pointees of two references of one mutability are compared the
+/// same way, and the refined type stays on the local and in the signature.
+_same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_type(a) && is_float_type(b)))) -> (same : bool))({
+  x := step_base(a);
+  y := step_base(b);
+  match(
+    &x,
+    Rc(.Reference(x_pointee, x_mut, _)) => match(
+      &y,
+      Rc(.Reference(y_pointee, y_mut, _)) => ((x_mut.* == y_mut.*) && recur(x_pointee, y_pointee)),
+      _ => are_types_compatible_exact(&x, &y)
+    ),
+    _ => are_types_compatible_exact(&x, &y)
+  )
+});
 /// An integer type: a fixed-width one, `usize`, `isize`, or a C integer.
 _is_int :: (fn(t : &TypeValue, ensures(!int || !is_float_type(t))) -> (int : bool))({
   base := step_base(t);
@@ -1141,7 +1157,14 @@ _v4_call :: (
     .Direct(_) => (),
     .Indirect(_) => (),
     .Dyn(_, recv) => operands.push(recv.*),
-    .Closure(trait_, recv, _) => {
+    .Closure(trait_, recv, slot_sig, def_sig) => {
+      if(!sig_is_callable(def_sig) || (sig_params(def_sig).len() != sig_params(slot_sig).len()), {
+        return(
+          .Some(
+            `a closure call's slot is written ${type_to_string_for_message(def_sig)} in the definition and is ${type_to_string_for_message(slot_sig)} here: both are a closure trait's call with one number of parameters`
+          )
+        );
+      });
       recv_ty := match(
         operand_type(body, recv.*),
         .Ok(t) => step_base(&t),
@@ -2024,7 +2047,7 @@ _v7_taken :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len(
           .Direct(_) => (),
           .Indirect(_) => (),
           .Dyn(_, _) => (),
-          .Closure(trait_, recv, _) => match(
+          .Closure(trait_, recv, _, _) => match(
             trait_.*,
             .Fn => (),
             .FnMut => (),
@@ -2902,7 +2925,7 @@ report_v12 :: (fn(body : &Body, instances : &HashSet(String), ensures(body.compl
             .Err(e) => _report(&mut out, Rule.V12, .Some(u32(s)), .None, `s${s}: ${e.message}`)
           ),
           .Dyn(_, _) => (),
-          .Closure(_, _, _) => (),
+          .Closure(_, _, _, _) => (),
           .Runtime(_, _) => ()
         ),
         .Discriminant(_) => (),
