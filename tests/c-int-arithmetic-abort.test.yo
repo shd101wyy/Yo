@@ -13,7 +13,8 @@ pragma(Pragma.SkipWasm);
 { env, current_exe } :: import("std/env");
 { ArrayList } :: import("std/collections/array-list");
 { Command } :: import("std/process/command");
-{ exit } :: import("std/libc/stdlib");
+{ exit, _Exit } :: import("std/libc/stdlib");
+{ signal, SIGABRT } :: import("std/libc/signal");
 {
   CHAR_BIT,
   CHAR_MIN,
@@ -146,10 +147,20 @@ _expect_abort :: (fn(ty : &str, op : &str, message : &str, io : Io) -> Impl(Futu
     out := e.await(cmd.output(io)).unwrap();
     stderr := String.from_bytes(out.stderr.clone());
     report := `${what}: ${stderr}`;
-    assert(!out.status.success(), report.as_str());
+    // The probe left from its SIGABRT handler, so `abort()` is what ended it.
+    assert(match(out.status.code(), .Some(c) => (c == i32(SIGABRT)), .None => false), report.as_str());
     assert(stderr.contains(expected.clone()), report.as_str());
     assert(stderr.contains(`c-int-arithmetic-abort.test.yo:`), report.as_str());
   })
+});
+// A probe leaves from its `SIGABRT` handler, with the signal's number as its
+// exit code, so no core is dumped. A core of this binary holds the main
+// thread's whole stack: through a piped `core_pattern`, which ignores
+// `ulimit -c`, one probe then took 10 s to die with `YO_MAIN_STACK_MB=4096`
+// (the arm64 CI job), and 138 ms with an 8 MB stack
+// (issues/fixed/2026-12-25-the-c-int-abort-tests-time-out-writing-core-dumps.md).
+_leave_without_a_core :: (fn(sig : int) -> unit)({
+  unsafe(_Exit(sig));
 });
 /// The child's half: with the variables set, run the probe and exit cleanly if
 /// it returns, so the parent sees the missing abort.
@@ -157,6 +168,7 @@ _run_probe_if_asked :: (fn() -> unit)(
   match(
     env.var("YO_C_INT_PROBE"),
     .Ok(ty) => {
+      _ := unsafe(signal(SIGABRT, _leave_without_a_core));
       _probe(ty, env.var("YO_C_INT_OP").unwrap());
       unsafe(exit(int(0)));
     },
