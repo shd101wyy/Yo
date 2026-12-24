@@ -3848,12 +3848,23 @@ _in_progress_specialization_type :: (fn(func_type : &TypeValue, runtime_param_ty
 /// carry no origin: `s : &S` is by value there and a pointer at `S := W(x)`,
 /// a struct that holds a reference
 /// (issues/fixed/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md).
+/// A record over an opaque type is asked about as the prototype spells it, over
+/// the hidden type: `H(Impl(Num))`, whose `Impl` result carries the elided
+/// origin of its callee's reference parameter, is passed by value where the
+/// hidden type holds no reference
+/// (issues/fixed/2026-12-24-a-method-of-a-generic-struct-over-an-opaque-value-made-from-a-reference-emits-invalid-c.md).
 /// An unsized pointee is the fat pair its readers already expect. A `&str`
 /// pointee is left out as well: codegen reads that slot through its type
 /// (`_reads_own_fat_reference`), not through this flag.
 _specialized_pointer_borrows :: (fn(func_type : &TypeValue, runtime_param_tys : &ArrayList(TypeValue), ret : &TypeValue, ensures(flags.len() <= runtime_param_tys.len())) -> (flags : ArrayList(bool)))({
   out := ArrayList(bool).new();
-  spec_type := match(_in_progress_specialization_type(func_type, runtime_param_tys, ret), .Some(t) => t, .None => return(out));
+  // The parameter types as the mint registers them: the prototype is read off
+  // those (`_bake_record_slots`).
+  minted_tys := ArrayList(TypeValue).new();
+  for(runtime_param_tys, t => {
+    minted_tys.push(_bake_record_slots(t));
+  });
+  spec_type := match(_in_progress_specialization_type(func_type, &minted_tys, ret), .Some(t) => t, .None => return(out));
   slots := fn_param_slots(&spec_type);
   (i : usize) = usize(0);
   while(i < slots.len(), i = (i + usize(1)), {

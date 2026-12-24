@@ -40,6 +40,35 @@ Two :: (fn(comptime(T) : Type, comptime(U) : Type) -> comptime(Type))(struct(a :
 hold :: (fn(generic(T : Type), v : T) -> H(T))(H(T)(v : v));
 twice :: (fn(generic(T : Type), v : T) -> H(H(T)))(hold(hold(v)));
 pair :: (fn(generic(T : Type, U : Type), a : T, b : U) -> Two(T, U))(Two(T, U)(a : a, b : hold(b)));
+// The opaque result carries the origin of `s`. The hidden type of `mkr` holds
+// no reference, the one of `lend` does
+// (issues/fixed/2026-12-24-a-method-of-a-generic-struct-over-an-opaque-value-made-from-a-reference-emits-invalid-c.md).
+mkr :: (fn(n : i32, s : &i32) -> Impl(Num))(C(n : (n + s.*)));
+R :: struct(r : &i32, extra : i32);
+impl(
+  R,
+  Num(
+    get : (fn(self : &Self) -> i32)(self.r.* + self.extra),
+    bump : (fn(self : &mut Self) -> unit)({
+      self.extra = (self.extra + i32(1));
+    })
+  )
+);
+lend :: (fn(s : &i32) -> Impl(Num))(R(r : s, extra : i32(0)));
+N :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, n : i32));
+impl(
+  generic(T : Type),
+  N(T),
+  count : (fn(self : &Self) -> i32)(self.n),
+  add : (fn(self : &mut Self, by : &i32) -> unit)({
+    self.n = (self.n + by.*);
+  })
+);
+counted :: (fn(generic(T : Type), v : T) -> N(T))({
+  mut(h) := N(T)(v : v, n : i32(5));
+  h.add(&h.count());
+  h
+});
 list :: (fn(generic(T : Type), v : T) -> ArrayList(T))({
   mut(xs) := ArrayList(T).new();
   xs.push(v);
@@ -76,11 +105,22 @@ test("a hidden type with a drop", {
   k := h;
   assert(k.v.get() == i32(3), "moved");
 });
+test("an opaque value made from a reference", {
+  k := i32(1);
+  mut(a) := counted(mkr(i32(3), &k));
+  a.add(&k);
+  a.v.bump();
+  assert((a.count() == i32(11)) && (a.v.get() == i32(5)), "the hidden type holds no reference");
+  mut(b) := counted(lend(&k));
+  b.add(&k);
+  b.v.bump();
+  assert((b.count() == i32(11)) && (b.v.get() == i32(2)), "the hidden type holds it");
+});
 test("a list", {
   mut(xs) := list(mks("abcd"));
   xs.push(mks("a"));
   assert((xs(usize(0)).get() == i32(4)) && (xs(usize(1)).get() == i32(1)), "elements");
-  (sum : i32) = i32(0);
+  (mut(sum) : i32) = i32(0);
   for(&xs, x => {
     sum = (sum + x.get());
   });
