@@ -89,7 +89,7 @@ pragma(Pragma.AllowUnsafe);
   variable_slot_type,
   find_variable_in_env
 } :: import("../../env.yo");
-{ instance_field_types, instance_payload_types, TYPE_WALK_MAX_DEPTH, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
+{ fn_result_is_ref, instance_field_types, instance_payload_types, TYPE_WALK_MAX_DEPTH, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, default_argument_self, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
 { is_io_async_call, is_io_await_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
@@ -137,7 +137,7 @@ pragma(Pragma.AllowUnsafe);
   rprobe_stats_on,
   enclosing_instance
 } :: import("../context.yo");
-{ is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
+{ is_pointer_type, is_never_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, somes_all_opaque_values, resolve_cell_chain, type_needs_drop, type_is_sized, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end } :: import("../../types/utils.yo");
@@ -10288,6 +10288,29 @@ _gbc_call_bound_type :: (
   });
   out
 });
+/// The wrapper result `result` of a call (`Impl(...)`) with the type of the
+/// callee's body, `body_ty`, as its resolution. A callee that returns a
+/// reference (`returns_ref`) has a body of a reference type, and the resolution
+/// is what it refers to. An opaque value type that the callee returns for a type
+/// parameter (`peek : fn(self : &Self) -> &T` at `T := Impl(Num)`) is resolved
+/// already, and a body that names no value's type (`never`, `unit`) does not
+/// change it.
+_result_with_body_type :: (fn(result : &TypeValue, body_ty : &TypeValue, returns_ref : bool, requires(is_some_type(result)), ensures(is_some_type(&typed))) -> (typed : TypeValue))({
+  (conc : TypeValue) = if(returns_ref, t_slot_pointee(body_ty), Rc.clone(body_ty.*));
+  if(is_opaque_value_type(result), {
+    match(
+      some_resolution(&conc),
+      .Some(c) => {
+        conc = c;
+      },
+      .None => ()
+    );
+    if(is_never_type(&conc) || is_unit_type(&conc) || is_some_type(&conc), {
+      return(Rc.clone(result.*));
+    });
+  });
+  t_with_resolution(result, &conc)
+});
 _evaluate_funcval_runtime_call :: (
   fn(
     expr : &AstExpr,
@@ -10865,7 +10888,7 @@ _evaluate_funcval_runtime_call :: (
             .None => ()
           );
           await_graph_note_function(func_id_fv, &rc_conc);
-          resolved_ret = t_with_resolution(&resolved_ret, &rc_conc);
+          resolved_ret = _result_with_body_type(&resolved_ret, &rc_conc, match(callee_func_type_opt, .Some(cft) => fn_result_is_ref(&cft), .None => false));
         },
         // The body is still being evaluated: a recursive call. When the body
         // is a `gen`, the call has the generator's type (G12's box repair
@@ -11356,7 +11379,7 @@ _evaluate_funcval_runtime_call :: (
           specialized_body_type(ctx, &rb_fvd),
           .Some(rb_c) => if(!is_unit_type(&rb_c), {
             await_graph_note_function(func_id_fv, &rb_c);
-            resolved_ret = t_with_resolution(&resolved_ret, &rb_c);
+            resolved_ret = _result_with_body_type(&resolved_ret, &rb_c, fn_result_is_ref(&spec_ct));
             out_rt.set_ty(Rc.clone(resolved_ret));
             out_rt.set_value(Option(EvalValue).Some(_call_result_unknown(&resolved_ret, env)));
             // The result's temp was attached before this re-bridge, with
@@ -19238,7 +19261,7 @@ _evaluate_function_call_unanchored :: (
                   specialized_body_type(ctx, &m_bfvd),
                   .Some(m_conc) => if(!is_unit_type(&m_conc), {
                     await_graph_note_function(&m_bfvd.*.func_id, &m_conc);
-                    m_out_ty = t_with_resolution(&m_out_ty, &m_conc);
+                    m_out_ty = _result_with_body_type(&m_out_ty, &m_conc, fn_result_is_ref(&method_info.method_ty));
                   }),
                   .None => ()
                 ),

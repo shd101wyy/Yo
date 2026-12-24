@@ -1747,6 +1747,11 @@ _carries_origin_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), dep
 /// `Option(ArrayList(Token))` written after it marked differently and became
 /// two instances, two C types for one Yo type
 /// (issues/fixed/2026-11-26-a-recursive-structs-self-field-type-is-a-second-instance-when-the-struct-holds-a-static-reference.md).
+///
+/// An opaque value type is marked by its id: `H(H(Impl(Num)))` and `H(H(C))`
+/// over the type `C` it hides are one C type and two instantiations, whose
+/// members differ
+/// (issues/fixed/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
 _static_origin_marks :: (fn(ty_in : &TypeValue, out : &mut String, seen : &mut ArrayList(TypeValue), depth : u32) -> unit)({
   if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
@@ -1769,7 +1774,12 @@ _static_origin_marks :: (fn(ty_in : &TypeValue, out : &mut String, seen : &mut A
       out.push_str(if(is_static_origin(&som_fo.*), "s", "n"));
       _static_origin_marks(&som_out.*, out, seen, depth + u32(1));
     },
-    Rc(.SomeT({ resolution : som_res })) => match(som_res, .Some(som_r) => _static_origin_marks(&som_r.*, out, seen, depth + u32(1)), .None => ()),
+    Rc(.SomeT({ id : som_tid, resolution : som_res })) => {
+      if(is_opaque_value_type(&ty), {
+        out.push_str(`o${som_tid};`);
+      });
+      match(som_res, .Some(som_r) => _static_origin_marks(&som_r.*, out, seen, depth + u32(1)), .None => ());
+    },
     Rc(.Struct({ id : som_sid, field_types : som_fs, type_arguments : som_tas })) => {
       _static_origin_marks_list(&som_tas.*, out, seen, depth);
       if(!((som_sid.len() > usize(0)) && _id_already_visited_type(seen, &som_sid.*)), {
@@ -1803,13 +1813,14 @@ _static_origin_marks_list :: (fn(ts : &SharedList(TypeValue), out : &mut String,
   });
 });
 /// VERDICTS-74 rule 1: `a` and `b` differ in their static bit at some origin
-/// position (`_static_origin_marks`). Such types are two instantiations,
+/// position, or in an opaque value type they name (`_static_origin_marks`). Such types are two instantiations,
 /// never one memo entry.
 static_origin_marks_differ :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
   !(static_origin_marks_text(a) == static_origin_marks_text(b))
 );
-/// `ty`'s static bits in walk order (`_static_origin_marks`): the part of its
-/// identity a `type_key` leaves out, for a memo keyed by `type_key` to append.
+/// `ty`'s static bits and opaque types in walk order (`_static_origin_marks`):
+/// the part of its identity a `type_key` leaves out, for a memo keyed by
+/// `type_key` to append.
 static_origin_marks_text :: (fn(ty : &TypeValue) -> String)({
   m := String.new();
   seen := ArrayList(TypeValue).new();
