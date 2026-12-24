@@ -2101,25 +2101,34 @@ evaluate_begin_expression :: (
     sr_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
     local_borrow_block_end(lb_mark);
     local_borrow_body_end(lb_mark);
-    if(sr_res.is_err(), {
-      _dropped := take_loan_assignments(la_mark);
-    });
-    // The use of an assignment's value is the body's own rejection: it is judged
-    // before the body's record ends.
-    (sr_used : Result(unit, AnyError)) = match(&sr_res, .Ok(sr_done) => reject_used_assignment_loan(sr_done, &take_loan_assignments(la_mark), ctx), .Err(_) => .Ok(()));
+    // The rule that judges the value of an assignment is a rejection of
+    // this body: it runs before the body's record closes, and the record
+    // ends with its error when it has one.
+    sr_used := match(
+      &sr_res,
+      .Ok(sr_done) => reject_used_assignment_loan(sr_done, &take_loan_assignments(la_mark), ctx),
+      .Err(_) => {
+        _dropped := take_loan_assignments(la_mark);
+        Result(unit, AnyError).Ok(())
+      }
+    );
     if(lf_body, {
-      if(sr_used.is_err(), loan_body_end(&sr_used), loan_body_end(&sr_res));
+      match(&sr_used, .Ok(_) => loan_body_end(&sr_res), .Err(_) => loan_body_end(&sr_used));
+    });
+    // The body is evaluated and its recorded scopes are still held: the
+    // YIR builder's hook (plans/backlog/LOAN_FACTS_PASS.md §2). One test
+    // of the knob when it is off. It stands between the end of the body's
+    // record of rejections and its report: the pass's half of the body's
+    // line is written by the hook.
+    if(yir_on() && sr_used.is_ok(), {
+      match(&sr_res, .Ok(sr_done) => yir_body_evaluated(sr_done, ctx), .Err(_) => ());
+    });
+    if(lf_body, {
       loan_bodies_report();
     });
     sr_r := try(sr_res);
     try(sr_used);
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
-    // The body is evaluated and its recorded scopes are still held: the
-    // YIR builder's hook (plans/backlog/LOAN_FACTS_PASS.md §2). One test
-    // of the knob when it is off.
-    if(yir_on(), {
-      yir_body_evaluated(&sr_r, ctx);
-    });
     scope_release_set_depth(sr_saved_depth);
     if(sr_saved_depth == usize(0), {
       scope_release_body(sr_mark, &sr_entry);
@@ -2134,25 +2143,30 @@ evaluate_begin_expression :: (
   local_borrow_block_end(lb_mark);
   if(is_evaluating_function_body_begin_block, {
     local_borrow_body_end(lb_mark);
-    if(lb_res.is_err(), {
-      _dropped := take_loan_assignments(la_mark);
-    });
   });
-  (lb_used : Result(unit, AnyError)) = match(
-    &lb_res,
-    .Ok(lb_done) => if(is_evaluating_function_body_begin_block, reject_used_assignment_loan(lb_done, &take_loan_assignments(la_mark), ctx), .Ok(())),
-    .Err(_) => .Ok(())
+  lb_used := cond(
+    !is_evaluating_function_body_begin_block => Result(unit, AnyError).Ok(()),
+    true => match(
+      &lb_res,
+      .Ok(lb_done) => reject_used_assignment_loan(lb_done, &take_loan_assignments(la_mark), ctx),
+      .Err(_) => {
+        _dropped := take_loan_assignments(la_mark);
+        Result(unit, AnyError).Ok(())
+      }
+    )
   );
   if(lf_body, {
-    if(lb_used.is_err(), loan_body_end(&lb_used), loan_body_end(&lb_res));
+    match(&lb_used, .Ok(_) => loan_body_end(&lb_res), .Err(_) => loan_body_end(&lb_used));
+  });
+  if(is_evaluating_function_body_begin_block && yir_on() && lb_used.is_ok(), {
+    match(&lb_res, .Ok(lb_done) => yir_body_evaluated(lb_done, ctx), .Err(_) => ());
+  });
+  if(lf_body, {
     loan_bodies_report();
   });
   lb_r := try(lb_res);
   try(lb_used);
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lb_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
-  if(is_evaluating_function_body_begin_block && yir_on(), {
-    yir_body_evaluated(&lb_r, ctx);
-  });
   local_borrows_truncate(lb_mark);
   if(is_evaluating_function_body_begin_block, {
     local_borrow_joins_truncate(lb_mark);
