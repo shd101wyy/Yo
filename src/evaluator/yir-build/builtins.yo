@@ -39,6 +39,7 @@
   ast_expr_id,
   ast_expr_is_atom,
   ast_expr_is_fn_call_of,
+  BF_DOT,
   ast_expr_strip_borrow_marker,
   ast_expr_strip_unsafe,
   ast_expr_token,
@@ -1465,7 +1466,12 @@ lower_builtin :: (
       match(
         slot,
         .Some(view) => {
-          named := try(_arg(lx, node, usize(0)));
+          written := try(_arg(lx, node, usize(0)));
+          // The evaluator writes a pointer `p` answered as a reference as
+          // `addr_of(p.*)`, whose `p.*` it made and gave no record: the
+          // pointer is its object.
+          made := (lx.info_opt(&written).is_none() && ast_expr_is_fn_call_of(&written, BF_DOT, Option(usize).Some(usize(2))));
+          named := if(made, try(_arg(lx, &written, usize(0))), written);
           // A raw pointer to the referent is borrowed through, not lent
           // itself: `p` for a `-> &T` with `p : *T`.
           through := match(want, .Into(dest) => lx.pointer_as_reference(&try(lx.type_of(&named)), dest), _ => Option(bool).None);
