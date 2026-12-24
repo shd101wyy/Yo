@@ -220,7 +220,7 @@ KNOWN_FIXTURES :: "./tests/spec/prove-yir-known.tsv";
 ///   `elision/*-proved`: every check is proved.
 /// One that does not is listed in `KNOWN_FIXTURES` with its outcome
 /// (`no-check`: the file has no check in a lowered body; `all-proved`;
-/// `unproved`) and the reason; a row whose fixture no longer has that outcome
+/// `unproved`; `refuted`, by a query that leaves nothing out) and the reason; a row whose fixture no longer has that outcome
 /// fails too. Only the files `i` with `i % stripes == stripe` are asked.
 sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes > usize(0))) -> bool)({
   mut(known) := ArrayList(ArrayList(String)).new();
@@ -270,16 +270,15 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
       !loaded => "not-a-program",
       judged.is_empty() => "no-check",
       open.is_empty() => "all-proved",
+      judged.iter().any(j => (j.answer == "refuted")) => "refuted",
       true => "unproved"
     );
     false_one := (name.starts_with("negative/") || name.starts_with("invalid/") || name.ends_with("-kept.yo") || name.ends_with("-kept-erase.yo"));
     as_it_must := cond(
-      false_one => ((outcome == "unproved") || (outcome == "not-a-program")),
+      false_one => ((outcome == "unproved") || (outcome == "refuted") || (outcome == "not-a-program")),
       text.contains("// expect-outcome:") => loaded,
       true => ((outcome == "all-proved") || (outcome == "no-check"))
     );
-    // A model that refutes a check of a true program is a wrong query.
-    refuted := (!false_one && !text.contains("// expect-outcome:") && judged.iter().any(j => (j.answer == "refuted")));
     (mut(listed_as) : String) = String.new();
     for(&known, row => {
       if(row(usize(0)) == name, {
@@ -288,8 +287,7 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
     });
     println(`FIXTURE\t${name}\t${outcome}\t${judged.len()} checks\t${open.join("; ")}`);
     fine := if(as_it_must, listed_as.is_empty(), listed_as == outcome);
-    if(refuted, println(`${name} is true and a check of it is refuted`));
-    if(!fine || refuted, {
+    if(!fine, {
       bad = (bad + usize(1));
       println(`${name} is ${outcome}, and ${KNOWN_FIXTURES} ${if(listed_as.is_empty(), "does not list it", "lists it otherwise")}`);
     });

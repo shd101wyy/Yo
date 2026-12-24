@@ -837,6 +837,13 @@ impl(
     if(all_same, {
       return(Rc.clone(vals(usize(0))));
     });
+    // A local that some path has not set is not read after the paths meet.
+    k = usize(0);
+    while(k < vals.len(), k = (k + usize(1)), {
+      if(match(&vals(k), Rc(.Sym(id)) => (self.symbols.all(id.*).why == "unset"), _ => false), {
+        return(self.unknown(ty, "unset"));
+      });
+    });
     if(all_rec, {
       match(
         record_fields(ty),
@@ -1204,36 +1211,12 @@ impl(
       _ => match(operand_type(body, op), .Ok(ty) => .Some(self.unknown(&ty, "constant")), .Err(_) => .None)
     )
   ),
-  /// The value of a constant whose text says all of it: a scalar, or an
-  /// enum's variant with no payload.
+  /// The value of a constant whose text says all of it.
   constant : (fn(self : &mut Self, body : &Body, id : ConstId, requires(usize(id) < body.consts.len()), ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (v : Val))({
     c := body.consts(usize(id)).clone();
     literal := match(&c.kind, .Value => true, .Made => true, _ => false);
     if(literal, {
-      match(
-        scalar_of_type(&c.ty),
-        .Some(s) => match(
-          const_term(&c.text, s),
-          .Some(t) => {
-            return(_term(t));
-          },
-          .None => ()
-        ),
-        .None => ()
-      );
-      match(
-        step_base(&c.ty),
-        Rc(.EnumT({ variant_names : names, variant_fields : payloads, is_reference_semantics : is_ref })) => {
-          (mut(i) : usize) = usize(0);
-          while(!is_ref && (i < names.len()), i = (i + usize(1)), {
-            bare := match(payloads.get(i), .Some(p) => p.is_empty(), .None => false);
-            if(bare && ((names(i) == c.text) || (`.${names(i)}` == c.text)), {
-              return(Rc.new(ValNode.Variant(v : i, parts : ArrayList(Val).new())));
-            });
-          });
-        },
-        _ => ()
-      );
+      match(_constant_val(&c.text, &c.ty, u32(0)), .Some(v) => return(v), .None => ());
     });
     self.unknown(&c.ty, "constant")
   }),
@@ -1691,13 +1674,13 @@ impl(
       .Check(kind, operand, _) => {
         goal := match(self.operand_val(body, &mut now, operand.*), .Some(v) => self.term_of(&v), .None => Option(VcTerm).None);
         at := token_position(&body.provenance(s).token);
-        answer := self.ask(&now, &goal, &`${body.name} s${s}`);
-        match(
-          &self.call.clone(),
-          .None => self.out.push(CheckObligation(stmt : u32(s), kind : kind.*, at : at, callee : .None, answer : answer)),
-          // What the call must keep; every other check is the callee's own.
-          .Some(call) => if((kind.* == CheckKind.Requires) && (self.frames.len() == usize(1)), self.out.push(CheckObligation(stmt : call.stmt, kind : kind.*, at : call.at.clone(), callee : .Some(call.name.clone()), answer : answer)))
-        );
+        // Of a callee's checks a call must keep the `requires`; every other
+        // one is the callee's own.
+        (stmt, where_at, callee) := match(&self.call, .Some(call) => (call.stmt, call.at.clone(), Option(String).Some(call.name.clone())), .None => (u32(s), at, Option(String).None));
+        if(callee.is_none() || ((kind.* == CheckKind.Requires) && (self.frames.len() == usize(1))), {
+          answer := self.ask(&now, &goal, &`${body.name} s${s}`);
+          self.out.push(CheckObligation(stmt : stmt, kind : kind.*, at : where_at, callee : callee, answer : answer));
+        });
         match(goal, .Some(t) => self.add_fact(&mut now, t, false), .None => _lose(&mut now, String.from("operand")));
       },
       .Branch(operand, targets) => {
@@ -1745,6 +1728,79 @@ impl(
     });
   })
 );
+/// The value a constant's text says: a scalar's literal, or an enum's variant
+/// with such a payload (`.Green(7)`); `.None` for any other text.
+_constant_val :: (fn(text : &String, ty : &TypeValue, depth : u32, ensures(v.is_none() || (depth <= _MAX_LEAF_DEPTH))) -> (v : Option(Val)))({
+  if(depth > _MAX_LEAF_DEPTH, {
+    return(.None);
+  });
+  match(
+    scalar_of_type(ty),
+    .Some(s) => {
+      return(match(const_term(text, s), .Some(t) => .Some(_term(t)), .None => .None));
+    },
+    .None => ()
+  );
+  match(
+    step_base(ty),
+    Rc(.EnumT({ variant_names : names, variant_fields : payloads, is_reference_semantics : is_ref })) => {
+      (mut(i) : usize) = usize(0);
+      while(!is_ref && (i < names.len()), i = (i + usize(1)), {
+        fields := try(payloads.get(i));
+        bare := ((names(i) == text.*) || (`.${names(i)}` == text.*));
+        mut(parts) := ArrayList(Val).new();
+        if(bare && fields.is_empty(), {
+          return(.Some(Rc.new(ValNode.Variant(v : i, parts : parts))));
+        });
+        opened := `.${names(i)}(`;
+        if(text.starts_with(opened.clone()) && text.ends_with(")"), {
+          args := _split_args(&text.substring(opened.len(), text.len() - usize(1)));
+          if((args.len() != fields.len()) || fields.is_empty(), {
+            return(.None);
+          });
+          (mut(a) : usize) = usize(0);
+          while(a < args.len(), a = (a + usize(1)), {
+            field := try(fields.get(a));
+            parts.push(try(recur(&args(a), &field, depth + u32(1))));
+          });
+          return(.Some(Rc.new(ValNode.Variant(v : i, parts : parts))));
+        });
+      });
+      .None
+    },
+    _ => .None
+  )
+});
+/// The arguments in `text` between its outer commas. A text with a quote in
+/// it gives none: a comma or a parenthesis may be part of a string there.
+_split_args :: (fn(text : &String, ensures(args.len() <= (text.len() + usize(1)))) -> (args : ArrayList(String)))({
+  mut(args) := ArrayList(String).new();
+  (mut(depth) : usize) = usize(0);
+  (mut(from) : usize) = usize(0);
+  bytes := text.as_bytes();
+  (mut(i) : usize) = usize(0);
+  while(i < bytes.len(), i = (i + usize(1)), {
+    c := bytes(i);
+    cond(
+      ((c == u8(34)) || (c == u8(39))) => {
+        return(ArrayList(String).new());
+      },
+      (c == u8(40)) => {
+        depth = (depth + usize(1));
+      },
+      ((c == u8(41)) && (depth > usize(0))) => {
+        depth = (depth - usize(1));
+      },
+      ((c == u8(44)) && (depth == usize(0))) => {
+        args.push(text.substring(from, i).trim().to_string());
+        from = (i + usize(1));
+      },
+      true => ()
+    );
+  });
+  args.push(text.substring(from, text.len()).trim().to_string());
+  args
+});
 /// Why a local has no value before the body gives it one: a parameter may be
 /// anything its type allows, a global has a value the walk did not read.
 _why_of_local :: (fn(kind : LocalKind, ensures(why.len() <= usize(8))) -> (why : String))(
