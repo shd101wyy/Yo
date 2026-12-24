@@ -22,7 +22,8 @@
 { Path } :: import("std/path");
 { AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
-{ exists, read_to_string, write_string } :: import("std/fs/file");
+{ exists, read_to_string } :: import("std/fs/file");
+{ rewrite_file } :: import("./rewrite-file.yo");
 { LockFile } :: import("./lock-file.yo");
 {
   Manifest,
@@ -292,7 +293,7 @@ install_dependencies :: (
       // meanwhile must survive.
       current := try(e.await(read_to_string(Path.new(path.as_str()), e)));
       written := try(apply_manifest_edits(&current, &path, &owned_edits));
-      try(e.await(write_string(Path.new(path.as_str()), written.as_str(), e)));
+      try(e.await(rewrite_file(path.as_str(), written.as_str(), e)));
       for(&owned_edits, edit => println(&edit.note));
     });
     .Ok(lock)
@@ -521,7 +522,7 @@ run_remove :: (
     if(removed_from.len() == usize(0), {
       return(.Err(dyn(Box.new(`Error: ${manifest.path}: could not locate the entry for "${owned_name}"`))));
     });
-    try(e.await(write_string(Path.new(manifest.path.as_str()), edited.as_str(), e)));
+    try(e.await(rewrite_file(manifest.path.as_str(), edited.as_str(), e)));
     println(`Removed ${owned_name} from [${removed_from}] in ${MANIFEST_FILENAME}`);
     updated := match(
       load_manifest(manifest.path.clone()),

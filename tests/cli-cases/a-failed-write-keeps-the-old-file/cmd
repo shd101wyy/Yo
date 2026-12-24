@@ -1,0 +1,18 @@
+# Every command that rewrites a file of the user's writes the new text beside
+# it and renames that over it, so a write that fails (here the file-size limit
+# is 0) leaves the old text and no temporary file, and the error names the file
+# (issues/fixed/2026-12-24-yo-fmt-and-yo-fix-empty-a-source-file-when-the-write-fails.md).
+! bash -c "trap '' XFSZ; ulimit -f 0; \"$YO_SELF_BIN\" fmt messy.yo 2>&1 >/dev/null; echo \"exit \$?\"" 2>&1 | cat; cat messy.yo
+! bash -c "trap '' XFSZ; ulimit -f 0; \"$YO_SELF_BIN\" fix loop.yo --loop-clauses 2>&1 >/dev/null; echo \"exit \$?\"" 2>&1 | cat; cat loop.yo
+! bash -c "trap '' XFSZ; ulimit -f 0; \"$YO_SELF_BIN\" install 2>&1 >/dev/null; echo \"exit \$?\"" 2>&1 | cat
+install
+! cp yo.lock yo.lock.was; bash -c "trap '' XFSZ; ulimit -f 0; \"$YO_SELF_BIN\" remove two 2>&1 >/dev/null; echo \"exit \$?\"" 2>&1 | cat; cat yo.toml; cmp yo.lock yo.lock.was && rm yo.lock.was
+! bash -c "trap '' XFSZ; ulimit -f 0; \"$YO_SELF_BIN\" version pin 2>&1 >/dev/null; echo \"exit \$?\"" 2>&1 | cat
+! ls -A
+# A write that succeeds keeps the permission bits, and goes through a symbolic
+# link: the link stays, and the file it names is rewritten.
+! chmod 640 messy.yo; mkdir links; ln -s ../messy.yo links/link.yo
+fmt links/link.yo
+! readlink links/link.yo; ls -l messy.yo | cut -c1-10; cat messy.yo; ls -A links
+# A file that may not be written is not replaced.
+! printf 'y   ::   i32(1);\nexport(y);\n' > ro.yo; chmod 444 ro.yo; "$YO_SELF_BIN" fmt ro.yo 2>&1; echo "exit $?"; cat ro.yo

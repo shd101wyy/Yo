@@ -554,7 +554,8 @@ main :: (fn() -> unit)({
   the holder move-only unless it derives `Copy, Clone`. An `ArrayList(&T)` carries its element's origins
   (`s.split(",").collect(ArrayList(&str))` borrows `s`), and a cell over a reference (`RefCell(&T)`,
   `UnsafeCell(&mut T)`) carries it invariant (E0923; decision `N2d-cell`); a reborrow stored through a cell or
-  a parameter keeps its source borrowed (`param-store-reborrow`). A reference inside another container or a
+  a parameter keeps its source borrowed (`param-store-reborrow`). A reborrow through a `&mut` that is itself
+  behind a reference (`&mut x.*.*`, `&mut self.m.*`) is for the outer borrow, never for the inner origin (E0923). A reference inside another container or a
   counted handle (`HashMap(K, &V)`, `Deque(&T)`, `Rc`, `Arc`) or one erased into a `Dyn` (`dyn(Box.new(v))`)
   is E0909.
 
@@ -757,7 +758,10 @@ area :: (fn(s : Shape) -> i32)(
 - `while(cond, body)` is always a run-time loop and its condition always a run-time expression: never
   `while(runtime(cond), …)`.
 - `while(comptime(cond), body)` opts into compile-time unrolling; `cond` must be compile-time known, and an
-  evident infinite loop (`while(comptime(true), ...)` with no `break`/`return`) is an error.
+  evident infinite loop (`while(comptime(true), ...)` with no `break`/`return`) is an error. Each iteration's
+  body and step are emitted in sequence with that iteration's constants; `break` skips the copies that are
+  left, and a condition a later iteration does not know at compile time is an error.
+- A `break`/`continue` in a `while`'s condition or step belongs to the ENCLOSING loop.
 - A comptime-only (`::`) variable in a bare `while` condition is an error (it could never change).
 
 ### `for(coll, x => body)`
@@ -1148,8 +1152,9 @@ default; self- and mutual recursion work; `export(...)` may name a later definit
 forced on the first lookup that would miss.
 
 - **Ordered:** imports, `pragma(...)`, module-level runtime globals (`x := v`, `(g : T) = v`), the
-  `comptime(x) : T; x = v` spelling, `comptime_assert`, bare expression statements, and bindings inside an
-  `impl({ ... })` block. Using one before it is bound is `forward reference to "X" (bound at line N) —
+  `comptime(x) : T; x = v` spelling, `comptime_assert`, a statement evaluated at compile time, and bindings inside an
+  `impl({ ... })` block. Any other module-level statement (`f();`, `if`, `while`, `p.a = v`, `{ a, b } := f()`)
+  is E0410: nothing would run it. Using one before it is bound is `forward reference to "X" (bound at line N) —
   imports, pragmas and runtime bindings are evaluated in order …`. Keep imports at the top.
 - A forced definition sees only the statements before the reference that forced it: if `f` reads a global
   `(g : T) = v` and an earlier definition calls `f`, `g` is unbound (E0906, or E0610). Define ordered globals

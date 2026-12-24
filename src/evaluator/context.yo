@@ -506,7 +506,7 @@ EvalContext :: (
     is_lhs_of_assignment : bool,
     /// ExprId of the RECEIVER expression of the synthetic call the
     /// index-method specialization trial is replaying
-    /// (`_specialize_index_method_trial` builds args = [receiver, index] and
+    /// (`_specialize_method_trial` gets args = [receiver, index] and
     /// runs the whole user-call machinery on them). The flowability ref-place
     /// rules judge that synthetic call by the user-call contract — the nested
     /// write `mm(i)(k) = v` desugars to `index_mut(mm(i), k)`, whose receiver
@@ -4312,6 +4312,14 @@ take_pending_impl_force_error :: (fn() -> Option(String))({
 /// import cycle; these accessors remain the public API.
 in_def_time_trial :: (fn() -> bool)(trial_flag_get());
 set_in_def_time_trial :: (fn(v : bool) -> bool)(trial_flag_set(v));
+/// The innermost anonymous function body being evaluated is a `gen` or a
+/// `coro` body. builtins/gen.yo sets it where it pushes and pops a body; it is
+/// here because exprs/begin.yo, which gen.yo imports, reads it too.
+(mut(g_in_suspendable_body) : bool) = false;
+in_suspendable_body :: (fn(ensures(r == g_in_suspendable_body)) -> (r : bool))(g_in_suspendable_body);
+set_in_suspendable_body :: (fn(v : bool, ensures(g_in_suspendable_body == v)) -> unit)({
+  g_in_suspendable_body = v;
+});
 /// The id of the instance being evaluated, `""` outside one: the innermost
 /// function specialization, or an `impl`'s copy of a trait default. A body may
 /// depend on a type or `comptime` parameter, or in a default on `Self`, that
@@ -4622,6 +4630,8 @@ export(
   call_is_index_place,
   in_def_time_trial,
   set_in_def_time_trial,
+  in_suspendable_body,
+  set_in_suspendable_body,
   set_module_walk,
   set_module_walk_index,
   restore_module_walk,
