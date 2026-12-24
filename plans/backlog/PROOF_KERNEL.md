@@ -332,6 +332,45 @@ beyond KS's pass (a polynomial identity, a case split on parity, a bound on a pr
 undecided. KS's code is kept: it is the first of K4's encoder and of K5's passes. Where KS and K3 compete for a
 release, KS goes first.
 
+**KS as built (branch `v0294/ks-spike`, 2026-12-25).** `src/verifier/lean/` takes a `VcQuery` and nothing of the walk:
+`Prover.open(slice)`, then `prove(&query, limits)`, which answers `Proved(prop, term)` or `NotProved` with "not
+encoded", "open" or "refused". Internal tests alone reach it; no command changes.
+
+- *Proof by reflection.* The search writes a certificate (case splits, cuts, and sums of facts with integer factors). A
+  checker of certificates and the proof that it is sound are a Lean file of ours, `scripts/lean-slice/Yo/Lia.lean`, which
+  the kernel checks like every other theorem (K-D4). The proof term applies that theorem, and the kernel evaluates the
+  check. The axioms are `propext`, `Classical.choice` and `Quot.sound`.
+- *The proposition* is `∀ x.., p1 = true → .. → g = true` over `BitVec w` and `Bool`, each operator the function of Lean core
+  with SMT-LIB's meaning. A datatype is taken apart into the number of its constructor and its fields. An element of an
+  array and the result of a function without a definition are variables: that loses proofs and makes none. A quantifier in
+  a goal is not encoded, and one in a premise says nothing.
+- *The pass*: simplex over exact fractions, a wrap as an integer unknown, and cuts from the lattice of the bounds that a
+  solution meets (a parity conflict has no other end). Limits are counts of cases, pivots, kernel steps and terms.
+- *The slice* is 21.7 MB of export, 3.4 MB with gzip: 2,240 theorems, 1,202 definitions, 110 inductive types.
+  `scripts/lean-slice/export.sh` makes it from a pinned Lean 4.38.0-rc1 and compares its sha256 with the recorded one. Opening
+  it took about 13 s on a loaded machine, since every theorem is checked: lane KL's first number. `emit.yo` lists the 45
+  names of Lean core that propositions and terms name (`CORE_NAMES`).
+
+The counts, by the rules at the head of `tests/internal/verifier-lean-count.test.yo`, over the 664 obligations of the
+valid fixtures. The last column leaves out what the walk's simplifier had closed.
+
+| Fragment | Obligations | Encoded | Decided | Accepted by the kernel | Accepted, not closed by the walk |
+| --- | --- | --- | --- | --- | --- |
+| linear | 332 | 332 | 331 | 331 | 260 of 260 |
+| shifts and bitwise | 6 | 6 | 6 | 6 | 4 of 4 |
+| product of two values | 14 | 14 | 8 | 8 | 3 of 9 |
+| constructors | 146 | 146 | 146 | 146 | 113 of 113 |
+| quantifier, array or function | 166 | 126 | 107 | 107 | 104 of 163 |
+
+The one linear obligation left open does not hold (Z3: `sat`; its fixture expects that). Every accepted obligation is
+`unsat` for Z3 (N3), in the negative fixtures too.
+
+**The judgment on std waits for KY.** The old walk emits only 39 obligations over std's modules, and 25 of them it closes
+itself: all 39 are accepted, and they are too few to stand for std. A first part of KY's obligations (the prelude and three
+test programs, 378 without the entry clauses, which are the callers' to prove) has 173 that Z3 calls `unsat`, and the
+kernel accepts 170. The other three need bit patterns: a population count, `x & -x`, and `1 << n` against zero. They are
+§11.8's pass 4.
+
 **The ceiling (after K4's first propositions, before any K5 pass beyond KS's).** Lean's own automation (`simp`
 over a lemma set, `omega`, `grind`, `bv_decide`) is run over the obligations as an offline producer of terms,
 and the kernel checks what it returns, refusing a term that rests on `sorryAx`. The share it closes, per
