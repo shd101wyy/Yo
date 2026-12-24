@@ -12878,6 +12878,28 @@ lend_place_reference_type :: (fn(place : &AstExpr, place_info : &ExprInfo, is_mu
     true => Option(TypeValue).None
   )
 });
+/// The memo, G-E's totality record: `roots` is what `e` holds. Set for every
+/// typed node whose type carries an origin (an empty set included: `.None` is
+/// "not computed").
+_note_origin_computed :: (
+  fn(
+    e : &AstExpr,
+    roots : &ArrayList(OriginRootPlace),
+    ctx : &EvalContext,
+    // A typed node that carries an origin is on record afterwards.
+    ensures(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(e))), .Some(mi) => (!type_carries_origin(&mi.ty()) || expr_info_origin(&mi).is_some()), .None => true))
+  ) -> unit
+)({
+  node := ast_expr_strip_borrow_marker(e);
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&node)),
+    .Some(mi) => if(type_carries_origin(&mi.ty()), {
+      expr_info_set_origin(&mi, &Option(ArrayList(OriginRootPlace)).Some(roots.*.clone()));
+      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&node), &mi);
+    }),
+    .None => ()
+  );
+});
 /// O-1 (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3): the origin of the
 /// expression `e` — the ground places a value of `e`'s type freezes, each
 /// with the mode of the reference that put the place in — computed bottom-up
@@ -12895,23 +12917,7 @@ origin_of :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> ArrayL
   if(debug_knob(`YO_DEBUG_ORIGIN`).is_some(), {
     eprintln(`[origin] ${ast_expr_to_string(e)} -> [${n2b_roots_text(&out)}] @${ast_expr_token(e).*.module_path.*.clone()}:${(ast_expr_token(e).*.row + u32(1)).to_string()}`);
   });
-  // The memo, G-E's totality record: set for every typed node whose type
-  // carries an origin (an empty set included — `.None` is "not computed").
-  memo_s := ast_expr_strip_borrow_marker(e);
-  match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&memo_s)),
-    .Some(mi) => if(type_carries_origin(&mi.ty()), {
-      memo := ArrayList(OriginRootPlace).new();
-      (mwi : usize) = usize(0);
-      while(mwi < out.len(), {
-        memo.push(out(mwi).clone());
-        mwi = (mwi + usize(1));
-      });
-      expr_info_set_origin(&mi, &Option(ArrayList(OriginRootPlace)).Some(memo));
-      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&memo_s), &mi);
-    }),
-    .None => ()
-  );
+  _note_origin_computed(e, &out, ctx);
   out
 });
 /// `YO_AUDIT_ORIGIN_TOTALITY=1` (G-E's totality half,
@@ -13739,6 +13745,7 @@ origin_held_by :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> A
         held := ArrayList(OriginRootPlace).new();
         _holder_roots_into(&stripped, env, ctx, &mut held);
         _param_place_held_into(&stripped, &ArrayList(String).new(), env, ctx, &mut held);
+        _note_origin_computed(&stripped, &held, ctx);
         return(held);
       }),
       .None => ()
