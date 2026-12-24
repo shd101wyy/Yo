@@ -1253,14 +1253,22 @@ impl(
         });
       },
       Rc(.RefTo(loc, is_mut)) => {
-        ty := match(self._loc_type(body, loc), .Some(t) => t, .None => {
-          self.forget_raw(st);
-          return(());
-        });
-        held := match(self.read_loc(body, st, loc), .Some(h) => h, .None => {
-          self.forget_raw(st);
-          return(());
-        });
+        ty := match(
+          self._loc_type(body, loc),
+          .Some(t) => t,
+          .None => {
+            self.forget_raw(st);
+            return(());
+          }
+        );
+        held := match(
+          self.read_loc(body, st, loc),
+          .Some(h) => h,
+          .None => {
+            self.forget_raw(st);
+            return(());
+          }
+        );
         if(is_mut.*, {
           self.hand_over(body, st, &held);
           hidden := self.unknown(&ty, "callee");
@@ -1548,13 +1556,16 @@ impl(
     is_view := match(referent_of(to), .Some(_) => true, .None => false);
     match(
       elements,
-      .Some(n) => if(is_view, match(
-        self._fat_len(view),
-        .Some(len) => {
-          self.add_fact(st, vc_eq(&len, &bv_term(u64(n), pointer_bits())), false);
-        },
-        .None => ()
-      )),
+      .Some(n) => if(
+        is_view,
+        match(
+          self._fat_len(view),
+          .Some(len) => {
+            self.add_fact(st, vc_eq(&len, &bv_term(u64(n), pointer_bits())), false);
+          },
+          .None => ()
+        )
+      ),
       .None => ()
     );
     _sym(view)
@@ -1712,17 +1723,20 @@ impl(
       ),
       .Read(_) => (),
       .StorageDead(_) => (),
-      .Drop(place, _, _) => if(_is_call_or_glue(body, s), match(
-        self.read_place(body, &now, place.*),
-        .Some(v) => {
-          _lose(&mut now, String.from("drop"));
-          self.hand_over(body, &mut now, &v);
-          if(self.raw, {
-            self.forget_raw(&mut now);
-          });
-        },
-        .None => _give_up(&mut now)
-      )),
+      .Drop(place, _, _) => if(
+        _is_call_or_glue(body, s),
+        match(
+          self.read_place(body, &now, place.*),
+          .Some(v) => {
+            _lose(&mut now, String.from("drop"));
+            self.hand_over(body, &mut now, &v);
+            if(self.raw, {
+              self.forget_raw(&mut now);
+            });
+          },
+          .None => _give_up(&mut now)
+        )
+      ),
       .Check(kind, operand, _) => {
         goal := match(self.operand_val(body, &mut now, operand.*), .Some(v) => self.term_of(&v), .None => Option(VcTerm).None);
         at := token_position(&body.provenance(s).token);
