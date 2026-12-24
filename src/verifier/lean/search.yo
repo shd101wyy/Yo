@@ -126,6 +126,8 @@ Search :: struct(
   _waiting : ArrayList(u32),
   /// The false equalities that are split on this path.
   _apart : ArrayList(u32),
+  /// The cuts of fractions on this path.
+  _cuts : usize,
   _next_case : u32
 );
 /// The two views of a node's value.
@@ -189,6 +191,7 @@ impl(
       _conflict : .None,
       _waiting : ArrayList(u32).new(),
       _apart : ArrayList(u32).new(),
+      _cuts : usize(0),
       _next_case : u32(0)
     )
   }),
@@ -494,12 +497,15 @@ impl(
       self.why = `no refutation`;
       return(.None);
     });
-    // What to cut: a contradiction between fixed values and sums, then a wrap, a
-    // sign or a zero, which have few values each, then two values that must differ, then the
+    // What to cut: a contradiction between fixed values and sums, and a wrap, a
+    // sign or a zero, which have few values each, by turns along a path, then two values that must differ, then the
     // solution's face, then any atom. The last two may have no end.
-    (mut(cut) : Option(Fraction)) = self._lp.face(u8(1));
-    if(cut.is_none(), {
-      cut = self._lp.atom(&self._small(), false);
+    (mut(cut) : Option(Fraction)) = .None;
+    sums := (self._cuts % usize(2));
+    for([usize(0), usize(1)], turn => {
+      if(cut.is_none(), {
+        cut = if(turn == sums, self._lp.face(u8(1)), self._lp.atom(&self._small(), false));
+      });
     });
     if(cut.is_none(), {
       match(
@@ -610,8 +616,11 @@ impl(
       _with(&mut above, t.k.clone(), t.atom);
       _with(&mut below, t.k.negate(), t.atom);
     });
+    self._cuts = (self._cuts + usize(1));
+    both := self._join(id, &above, &below);
+    self._cuts = (self._cuts - usize(1));
     match(
-      self._join(id, &above, &below),
+      both,
       .None => .None,
       .Some((y, .None)) => .Some(y),
       .Some((y, .Some(n))) => {

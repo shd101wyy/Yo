@@ -55,7 +55,7 @@ Simplex :: struct(
   _row_of : ArrayList(u32),
   _rows : ArrayList(_Row),
   _trail : ArrayList(_Undo),
-  /// The pivots so far, and how many are allowed.
+  /// The pivots and the rows of cuts so far, and how many are allowed.
   pivots : usize,
   max_pivots : usize
 );
@@ -87,7 +87,7 @@ _plus :: (fn(x : &_Row, k : &Q, y : &_Row, ensures(r.basic == x.basic)) -> (r : 
   });
   _Row(basic : x.basic, vars : vars, coefs : coefs)
 });
-/// The largest factor of a cut, in bits.
+/// The largest factor on the way to a cut, in bits.
 MAX_FACTOR :: u32(68);
 /// Clears the entries of row `i` in the columns after `r`, by steps that keep the
 /// integer sums of the columns, and answers whether column `r` has an entry there.
@@ -362,7 +362,7 @@ impl(
   /// with one possible value, then those of sums, then those of one atom, which
   /// are mostly earlier cuts: a cut that rests on one of these moves with it.
   /// `last` is the last of the three that counts.
-  face : (fn(self : &Self, last : u8, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
+  face : (fn(self : &mut Self, last : u8, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
     mut(rows) := ArrayList(u32).new();
     for([u8(0), u8(1), u8(2)], turn => {
       for(self.value.indices(), v => {
@@ -372,6 +372,8 @@ impl(
         if((low || high) && (mine == turn) && (mine <= last), rows.push(u32(v)));
       });
     });
+    // As much work as a pivot for each row.
+    self.pivots = (self.pivots + rows.len());
     self._lattice(&rows)
   }),
   /// The first atom that is no integer and is a small one, or any when `small`
@@ -387,8 +389,9 @@ impl(
   /// The equations "variable = its value" of `rows` over the atoms, `A x = b`. By
   /// steps on its columns `A` becomes a triangle `H`, and the integer solutions
   /// are those with `y = H^-1 b` an integer: a `y` that is a fraction is a sum of
-  /// the equations with integer factors for the atoms. Factors above `MAX_FACTOR`
-  /// end it: a cut with one narrows nothing and the next ones grow from it.
+  /// the equations with integer factors for the atoms. Of these sums it answers
+  /// the one with the smallest factors: a wide one narrows little, and makes for
+  /// wider ones after it.
   _lattice : (fn(self : &Self, rows : &ArrayList(u32), ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
     mut(place) := HashMap(u32, usize).new();
     mut(names) := ArrayList(u32).new();
@@ -413,10 +416,12 @@ impl(
     // For each step: its row, `y`, and the factors of the equations in it.
     mut(steps) := ArrayList(_Step).new();
     most := Z.pow2(MAX_FACTOR);
+    (mut(best) : Option(Fraction)) = .None;
+    mut(least) := Z.zero();
     for(rows.indices(), i => {
       r := steps.len();
       if(cols.iter().any({ &most, i }(c) => (c(i).mag > most.mag)), {
-        return(.None);
+        return(best);
       });
       if(_reduce(&mut cols, i, r), {
         inv := Q.int(cols(r)(i).clone()).invert();
@@ -440,13 +445,22 @@ impl(
           by(j) = next;
         });
         if(!y.is_int(), {
-          c := self._combine(rows, &names, &by, y);
-          return(if(c.terms.iter().all({ &most }(t) => (t.k.mag <= most.mag)), .Some(c), .None));
+          c := self._combine(rows, &names, &by, y.clone());
+          mut(size) := Z.zero();
+          for(&c.terms, t => {
+            if(t.k.mag > size.mag, {
+              size = Z.new(false, t.k.mag.clone());
+            });
+          });
+          if(best.is_none() || (size.mag < least.mag), {
+            best = .Some(c);
+            least = size;
+          });
         });
         steps.push(_Step(y : y, by : by));
       });
     });
-    .None
+    best
   }),
   /// The sum of `by(j)` times the terms of `rows(j)`, whose value is `at`.
   _combine : (fn(self : &Self, rows : &ArrayList(u32), names : &ArrayList(u32), by : &ArrayList(Q), at : Q, ensures(r.terms.len() <= names.len())) -> (r : Fraction))({

@@ -15,6 +15,8 @@
 { ArrayList } :: import("std/collections/array-list");
 { VcQuery } :: import("../terms.yo");
 { Mark } :: import("../../kernel/store.yo");
+{ NONE } :: import("../../kernel/tables.yo");
+{ dotted } :: import("../../kernel/native.yo");
 { KernelError, Verdict } :: import("../../kernel/error.yo");
 { Session, Report } :: import("../../kernel/driver.yo");
 { Graph } :: import("./graph.yo");
@@ -66,6 +68,11 @@ impl(
     session := try(Session.open(src, &allowed));
     base := session.ck.st.mark();
     .Ok(Self(session : session, _base : base))
+  }),
+  /// Whether the slice declares the constant `name`, a dotted name.
+  declares : (fn(self : &mut Self, name : &str, ensures(!r || !name.is_empty())) -> (r : bool))({
+    n := dotted(&mut self.session.ck.st, name);
+    self.session.ck.env.find(n) != NONE
   }),
   /// Proves that the premises of `query` give its goal.
   prove : (fn(self : &mut Self, query : &VcQuery, limits : Limits, ensures(match(&r, .Proved(_, _, e) => (e.nodes > usize(0)), .NotProved(_, _) => true))) -> (r : Outcome))(

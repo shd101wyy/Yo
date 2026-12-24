@@ -1,0 +1,265 @@
+//! `src/verifier/lean/`: from a query to a proof that Yo's kernel accepts
+//! (PROOF_KERNEL §5, KS), on queries built by hand.
+//!
+//! What asks the kernel needs the export of `scripts/lean-slice`, whose path
+//! `YO_LEAN_SLICE` gives (`scripts/lean-slice/export.sh <file>` writes it).
+//! Without it these tests say so and check the encoder and the search alone.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ env } :: import("std/env");
+{ println } :: import("std/fmt");
+{ read } :: import("std/fs/file");
+{
+  VcOp,
+  VcQuery,
+  VcSort,
+  VcSortNode,
+  VcTerm,
+  VcTermNode,
+  new_vc_query,
+  vc_and,
+  vc_distinct,
+  vc_eq,
+  vc_imp,
+  vc_not
+} :: import("../../src/verifier/terms.yo");
+{ Graph } :: import("../../src/verifier/lean/graph.yo");
+{ Cert, Search, default_limits, Limits } :: import("../../src/verifier/lean/search.yo");
+{ CORE_NAMES, state, prove_term } :: import("../../src/verifier/lean/emit.yo");
+{ Prover, Outcome } :: import("../../src/verifier/lean/prove.yo");
+
+_var :: (fn(name : &str, width : usize) -> VcTerm)(
+  Rc.new(VcTermNode.Var(name : name.to_string(), sort : Rc.new(VcSortNode.BvS(width : width))))
+);
+_lit :: (fn(value : u64, width : usize) -> VcTerm)(Rc.new(VcTermNode.BvLit(value : value, width : width)));
+_op1 :: (fn(op : VcOp, a : &VcTerm) -> VcTerm)({
+  mut(xs) := ArrayList(VcTerm).new();
+  xs.push(Rc.clone(a));
+  Rc.new(VcTermNode.App(op, xs))
+});
+_op2 :: (fn(op : VcOp, a : &VcTerm, b : &VcTerm) -> VcTerm)({
+  mut(xs) := ArrayList(VcTerm).new();
+  xs.push(Rc.clone(a));
+  xs.push(Rc.clone(b));
+  Rc.new(VcTermNode.App(op, xs))
+});
+_ite :: (fn(c : &VcTerm, a : &VcTerm, b : &VcTerm) -> VcTerm)({
+  mut(xs) := ArrayList(VcTerm).new();
+  xs.push(Rc.clone(c));
+  xs.push(Rc.clone(a));
+  xs.push(Rc.clone(b));
+  Rc.new(VcTermNode.App(VcOp.IteOp, xs))
+});
+_query :: (fn(premises : &ArrayList(VcTerm), goal : VcTerm) -> VcQuery)({
+  mut(q) := new_vc_query(&String.from("q"));
+  for(premises, p => q.assume(p));
+  q.goal = goal;
+  q
+});
+/// A query and whether it holds.
+Case :: struct(name : String, query : VcQuery, holds : bool);
+_cases :: (fn() -> ArrayList(Case))({
+  mut(out) := ArrayList(Case).new();
+  none := ArrayList(VcTerm).new();
+  x := _var("x", usize(32));
+  y := _var("y", usize(32));
+  zero := _lit(u64(0), usize(32));
+  one := _lit(u64(1), usize(32));
+  two := _lit(u64(2), usize(32));
+  // The result of `max(x, y)` is not below either argument.
+  most := _ite(&_op2(.BvSgt, &x, &y), &x, &y);
+  mut(both) := ArrayList(VcTerm).new();
+  both.push(_op2(.BvSge, &most, &x));
+  both.push(_op2(.BvSge, &most, &y));
+  out.push(Case(name : `max`, query : _query(&none, vc_and(&both)), holds : true));
+  out.push(Case(name : `max is above y`, query : _query(&none, _op2(.BvSgt, &most, &y)), holds : false));
+  // `x + 1 > x` holds below the greatest value, and not in general.
+  next := _op2(.BvAdd, &x, &one);
+  above := _op2(.BvSgt, &next, &x);
+  mut(below) := ArrayList(VcTerm).new();
+  below.push(_op2(.BvSlt, &x, &_lit(u64(2147483647), usize(32))));
+  out.push(Case(name : `next below the maximum`, query : _query(&below, Rc.clone(&above)), holds : true));
+  out.push(Case(name : `next of any value`, query : _query(&none, above), holds : false));
+  // An odd value is no double: a contradiction that no bound shows.
+  mut(odd) := ArrayList(VcTerm).new();
+  odd.push(_op2(.BvSge, &x, &zero));
+  odd.push(vc_eq(&_op2(.BvSrem, &x, &two), &one));
+  half := _op2(.BvSdiv, &x, &two);
+  out.push(Case(name : `an odd value`, query : _query(&odd, vc_distinct(&_op2(.BvMul, &half, &two), &x)), holds : true));
+  out.push(Case(name : `half of any value`, query : _query(&none, vc_eq(&_op2(.BvMul, &half, &two), &x)), holds : false));
+  // Division truncates towards zero: `-7 / 2` is -3, and `-7 % 2` is -1.
+  minus7 := _op1(.BvNeg, &_lit(u64(7), usize(32)));
+  minus3 := _op1(.BvNeg, &_lit(u64(3), usize(32)));
+  minus4 := _op1(.BvNeg, &_lit(u64(4), usize(32)));
+  out.push(Case(name : `-7 / 2`, query : _query(&none, vc_eq(&_op2(.BvSdiv, &minus7, &two), &minus3)), holds : true));
+  out.push(Case(name : `-7 / 2 rounded down`, query : _query(&none, vc_eq(&_op2(.BvSdiv, &minus7, &two), &minus4)), holds : false));
+  // Division by zero has SMT-LIB's value, all ones.
+  out.push(Case(name : `x / 0`, query : _query(&none, vc_eq(&_op2(.BvUdiv, &one, &zero), &_lit(u64(4294967295), usize(32)))), holds : true));
+  // The sum fits: it is the same one bit wider.
+  a := _var("a", usize(64));
+  b := _var("b", usize(64));
+  wide := _op2(.BvAdd, &_op1(.SignExtendOp(usize(1)), &a), &_op1(.SignExtendOp(usize(1)), &b));
+  fits := vc_eq(&wide, &_op1(.SignExtendOp(usize(1)), &_op2(.BvAdd, &a, &b)));
+  mut(small) := ArrayList(VcTerm).new();
+  for([Rc.clone(&a), Rc.clone(&b)], v => {
+    small.push(_op2(.BvSge, &v, &_lit(u64(0), usize(64))));
+    small.push(_op2(.BvSlt, &v, &_lit(u64(1000), usize(64))));
+  });
+  out.push(Case(name : `a sum that fits`, query : _query(&small, Rc.clone(&fits)), holds : true));
+  out.push(Case(name : `a sum that may wrap`, query : _query(&none, fits), holds : false));
+  // `match(r, .Ok(v) => v, .Err(_) => 0)` where `r` is `Ok(v)` with `v >= 0`.
+  mut(q) := new_vc_query(&String.from("q"));
+  q.datatypes.push(`R|((R_Ok (R_Ok_value (_ BitVec 32))) (R_Err (R_Err_error E)))`);
+  q.datatypes.push(`E|((E_A) (E_B))`);
+  r := Rc.new(VcTermNode.Var(name : `r`, sort : Rc.new(VcSortNode.DataS(name : `R`))));
+  ok := Rc.new(VcTermNode.Test(`R_Ok`, Rc.clone(&r)));
+  value := Rc.new(VcTermNode.Proj(`R_Ok`, usize(0), Rc.clone(&r), .None));
+  result := _ite(&ok, &value, &zero);
+  q.assume(&vc_imp(&ok, &_op2(.BvSge, &value, &zero)));
+  q.goal = _op2(.BvSge, &result, &zero);
+  out.push(Case(name : `a match on a Result`, query : q.clone(), holds : true));
+  mut(free) := q.clone();
+  free.assumptions.clear();
+  out.push(Case(name : `a match with nothing known`, query : free, holds : false));
+  // A value is one of its constructors, and equal parts make equal values.
+  mut(args) := ArrayList(VcTerm).new();
+  args.push(Rc.clone(&value));
+  again := Rc.new(VcTermNode.Ctor(`R_Ok`, args));
+  mut(same) := q.clone();
+  same.assumptions.clear();
+  same.goal = vc_imp(&ok, &vc_eq(&again, &r));
+  out.push(Case(name : `a value from its parts`, query : same.clone(), holds : true));
+  same.goal = vc_eq(&again, &r);
+  out.push(Case(name : `a value from the parts of one constructor`, query : same, holds : false));
+  // `t` with `x` at `i`, read at `i` and at another place.
+  slots := Rc.new(VcSortNode.FunS(domain : Rc.new(VcSortNode.BvS(width : usize(64))), range : Rc.new(VcSortNode.BvS(width : usize(32)))));
+  t := Rc.new(VcTermNode.Var(name : `t`, sort : slots));
+  mut(st) := ArrayList(VcTerm).new();
+  st.push(t);
+  st.push(Rc.clone(&a));
+  st.push(Rc.clone(&x));
+  stored := Rc.new(VcTermNode.App(.StoreOp, st));
+  out.push(Case(name : `an element that was stored`, query : _query(&none, vc_eq(&_op2(.SelectOp, &stored, &a), &x)), holds : true));
+  out.push(Case(name : `an element beside it`, query : _query(&none, vc_eq(&_op2(.SelectOp, &stored, &b), &x)), holds : false));
+  out
+});
+_graph :: (fn(q : &VcQuery) -> Graph)(
+  match(
+    Graph.of(q),
+    .Ok(g) => g,
+    .Err(why) => {
+      assert(false, `the query has a graph: ${why}`);
+      __yo_panic("unreachable")
+    }
+  )
+);
+test("the search closes every query that holds and none that does not", {
+  for(&_cases(), c => {
+    mut(s) := Search.new(_graph(&c.query), default_limits());
+    found := s.run();
+    assert(found.is_some() == c.holds, `${c.name}: ${s.why}`);
+  });
+});
+test("the text of an obligation is that of what it asks: no name and no unused node", {
+  none := ArrayList(VcTerm).new();
+  one := _query(&none, vc_eq(&_var("x", usize(32)), &_var("y", usize(32))));
+  mut(two) := _query(&none, vc_eq(&_var("p", usize(32)), &_var("q", usize(32))));
+  assert(_graph(&one).text() == _graph(&two).text(), "names are not part of it");
+  // A premise outside the fragment is dropped, and the nodes of its parts with it.
+  mut(half) := ArrayList(VcTerm).new();
+  half.push(_op2(.BvAdd, &_var("z", usize(32)), &_var("p", usize(32))));
+  two.assume(&_op2(.BvAdd, &_var("z", usize(32)), &_var("p", usize(32))));
+  g := _graph(&two);
+  assert(g.dropped == usize(1), "a premise that is no truth value is counted");
+  assert(g.text() == _graph(&one).text(), "and leaves nothing behind");
+  three := _query(&none, vc_eq(&_var("x", usize(32)), &_var("x", usize(32))));
+  assert(_graph(&three).text() != _graph(&one).text(), "one variable is not two");
+});
+test("a goal outside the fragment is not encoded, with the reason", {
+  mut(names) := ArrayList(String).new();
+  names.push(`k`);
+  mut(sorts) := ArrayList(VcSort).new();
+  sorts.push(Rc.new(VcSortNode.BvS(width : usize(32))));
+  k := _var("k", usize(32));
+  all := Rc.new(VcTermNode.Quant(kind : .Forall, names : names, sorts : sorts, body : vc_eq(&k, &k), triggers : ArrayList(VcTerm).new()));
+  none := ArrayList(VcTerm).new();
+  match(
+    Graph.of(&_query(&none, Rc.clone(&all))),
+    .Ok(_) => assert(false, "a quantifier has no node"),
+    .Err(why) => assert(why == "a quantifier", why)
+  );
+  // In a premise nothing is known of it, so it proves nothing.
+  mut(ps) := ArrayList(VcTerm).new();
+  ps.push(all);
+  x := _var("x", usize(32));
+  mut(s) := Search.new(_graph(&_query(&ps, vc_eq(&x, &_lit(u64(0), usize(32))))), default_limits());
+  assert(s.run().is_none(), "a premise that is not read must not prove");
+});
+_slice :: (fn(io : Io) -> Option(ArrayList(u8)))(
+  match(
+    env.var("YO_LEAN_SLICE"),
+    .Ok(path) => .Some(io.await(read(&path, io)).expect("YO_LEAN_SLICE names a readable file")),
+    .Err(_) => {
+      println("  NOT CHECKED BY THE KERNEL: YO_LEAN_SLICE is not set (scripts/lean-slice/export.sh writes the slice)");
+      .None
+    }
+  )
+);
+test("the kernel accepts a proof of every query that holds, refuses a false certificate, and keeps the limits (YO_LEAN_SLICE)", {
+  src := match(_slice(io), .Some(s) => s, .None => return(()));
+  mut(p) := match(
+    Prover.open(&src),
+    .Ok(p) => p,
+    .Err(rep) => {
+      assert(false, `the slice must be accepted: ${rep.decl}`);
+      return(());
+    }
+  );
+  for(&CORE_NAMES, n => {
+    assert(p.declares(n.*), `the slice declares ${n.*}`);
+  });
+  for(&_cases(), c => {
+    match(
+      p.prove(&c.query, default_limits()),
+      .Proved(_, _, e) => {
+        assert(c.holds, `${c.name} does not hold and is proved`);
+        println(`  ${c.name}: ${e.nodes} nodes, ${e.cases} cases, ${e.terms} terms, ${e.steps} steps`);
+      },
+      .NotProved(why, _) => assert(!c.holds, `${c.name}: ${match(&why, .NotEncoded(w) => w.clone(), .Open(w) => w.clone(), .Refused(e) => `${e}`)}`)
+    );
+  });
+  // Certificates that are wrong: the goal is not true, a premise is not false,
+  // and no facts add up to nothing negative. The kernel computes that.
+  cases := _cases();
+  for(&cases, c => if(!c.holds, {
+    g := _graph(&c.query);
+    for([Cert.Goal, Cert.Prem(at : u32(0)), Cert.Sum(items : ArrayList.new())], wrong => {
+      said := state(&mut p.session.ck.st, &mut p.session.ck.sc, &g);
+      term := prove_term(&mut p.session.ck.st, &mut p.session.ck.sc, &g, &said, &Rc.new(wrong.clone()));
+      assert(p.session.judge(said.prop, term).is_err(), `${c.name}: the kernel must refuse a false certificate`);
+    });
+  }));
+  // A right term for another proposition.
+  (mut(done) : usize) = usize(0);
+  goal := _graph(&cases(usize(0)).query);
+  other := _graph(&cases(usize(1)).query);
+  mut(s) := Search.new(goal.clone(), default_limits());
+  cert := s.run().expect("max has a certificate");
+  mine := state(&mut p.session.ck.st, &mut p.session.ck.sc, &goal);
+  theirs := state(&mut p.session.ck.st, &mut p.session.ck.sc, &other);
+  term := prove_term(&mut p.session.ck.st, &mut p.session.ck.sc, &goal, &mine, &cert);
+  assert(p.session.judge(mine.prop, term).is_ok(), "the term proves its proposition");
+  assert(p.session.judge(theirs.prop, term).is_err(), "and no other");
+  // The limits are steps, and one that is reached is "not proved".
+  for([
+    Limits(cases : usize(1), pivots : usize(40000), steps : u64(5000000), terms : usize(20000000)),
+    Limits(cases : usize(4000), pivots : usize(40000), steps : u64(100), terms : usize(20000000))
+  ], l => {
+    match(p.prove(&cases(usize(0)).query, l), .Proved(_, _, _) => assert(false, "a limit was passed"), .NotProved(_, _) => {
+      done = (done + usize(1));
+    });
+  });
+  assert(done == usize(2), "both limits were reached");
+  match(p.prove(&cases(usize(0)).query, default_limits()), .Proved(_, _, _) => (), .NotProved(_, _) => assert(false, "a limit that was reached leaves nothing behind"));
+});
