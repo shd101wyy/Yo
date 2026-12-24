@@ -1153,7 +1153,11 @@ impl(
         // A future's value that the slot would hold as a cell is started
         // between the two (`start_future`).
         slot := match(place_type(&self.b.body, dest), .Ok(dest_ty) => dest_ty, .Err(_) => ty.clone());
-        if(future_start_due(&ty, &slot), {
+        // A `ref` is the reference already, whatever type the evaluator
+        // gave its node (`addr_of(place)` is typed `*(T)`): neither a
+        // future's value nor a pointer to borrow through.
+        is_ref := match(&rv, .Ref(_, _, _) => true, _ => false);
+        if(!is_ref && future_start_due(&ty, &slot), {
           t := try(self.temp_for(node));
           at := self.b.place_of(t);
           _made := self.assign(at, rv, self.node_prov(node));
@@ -1163,7 +1167,7 @@ impl(
         });
         // A raw pointer in a reference's slot is borrowed through.
         match(
-          self.pointer_as_reference(&ty, dest),
+          if(is_ref, Option(bool).None, self.pointer_as_reference(&ty, dest)),
           .Some(is_mut) => {
             t := try(self.temp_for(node));
             at := self.b.place_of(t);
