@@ -174,11 +174,12 @@ Every guard is a `static inline` C11 helper emitted by `src/codegen/c/collection
 
 - `__yo_idx_chk(i, n, f, r, c)` returns `i`. Every fixed-array / `str` subscript routes its index through `_checked_index_expr` / `_checked_fixed_array_subscript` (`src/codegen/utils/index.yo`). **Never write a `->data[` / `.ptr[` subscript with a user-reachable index outside those helpers**; only compiler-chosen in-range indices stay raw (drop walks over `0..N`, constructor fill loops). A bare-decimal index into a bare-decimal length folds when in range.
 - `__yo_div_guard` / `__yo_div_guard_u` in comma form before integer `/` and `%` (`_div_checked_expr`); float ops stay unguarded.
-- `__yo_{add,sub,mul}_chk_{s,u,s64,u64}` and `__yo_neg_chk*`: widths ≤ 32 bits widen to `long long` and range-check; 64-bit widths use the xor identities and a division-free multiplication ladder (the naive identity misses `MIN * -1`). `wrapping_*` maps to the raw `__yo_op_*_wrap`.
+- `__yo_{add,sub,mul}_chk_{s,u,s64,u64,long,ulong}` and `__yo_neg_chk*`: widths ≤ 32 bits widen to `long long` and range-check; 64-bit widths use the xor identities and a division-free multiplication ladder (the naive identity misses `MIN * -1`). `wrapping_*` maps to the raw `__yo_op_*_wrap`.
+- **`integer_layout` (`src/types/utils.yo`) is the one reading of an integer type's signedness, width and bounds**, fixed-width and C interop alike; a guard or a compile-time range check takes them from it, never from its own list of types. A C type's bounds are the `<limits.h>` names and its width is `sizeof`, so the C compiler decides `long` and the sign of `char`.
 - `__yo_sh_chk(sh, bits, …)` in comma form; an in-range literal count folds to the plain shift.
 - `__yo_sat_i64` / `__yo_sat_u64` for float→int casts.
 
-Derive width bounds from the type, never hard-coded 61/63 (`usize` is 32 bits on wasm32). Validate new helper arithmetic with a standalone C probe, and use `--sanitize undefined` to check the guards themselves are UB-free.
+Derive width bounds from the type, never hard-coded 61/63 (`usize` is 32 bits on wasm32, i686 and 32-bit Arm). Validate new helper arithmetic with a standalone C probe, and use `--sanitize undefined` to check the guards themselves are UB-free.
 
 **Every runtime trap is `fflush(stdout); fprintf(stderr, …); __yo_abort();`** Never emit a bare `abort()`: it discards a piped stdout's buffer, so a panicking program's output vanishes from logs. `__yo_abort()` (emitted right after the includes, `src/codegen/c/collection.yo`) flushes and aborts; a site that prints flushes stdout BEFORE its `fprintf` to keep terminal order.
 
