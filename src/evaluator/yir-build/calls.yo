@@ -67,6 +67,7 @@
   BK_BORROW_MUT,
   BK_COND,
   BK_IF,
+  BK_IMPLEMENTS,
   BK_MATCH,
   BF_ADDRESS_OF,
   BK_COLON,
@@ -87,8 +88,8 @@
 { EvalValue, is_func_val, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, no_labels, no_types, shared_list, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
-{ t_unit } :: import("../../types/creators.yo");
-{ is_bool_type, is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ t_unit, t_with_resolution } :: import("../../types/creators.yo");
+{ is_bool_type, is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, is_unit_type, unique_box_payload_type } :: import("../../types/guards.yo");
 {
   closure_fn_trait_of,
   dyn_dispatch_receiver_type,
@@ -176,20 +177,64 @@ _same_hidden_type :: (fn(declared : &TypeValue, seen : &TypeValue, ensures(!same
     .None => false
   )
 );
-/// The signature `declared` of the function whose body is lowered, at a call
-/// of itself: an `Impl(...)` result not resolved in it is the body's own,
-/// the type of `_0`.
-_own_sig :: (fn(lx : &Lower, declared : &TypeValue, ensures(is_function_type(&sig) || !is_function_type(declared))) -> (sig : TypeValue))({
-  own := match(place_type(&lx.b.body, lx.result_place()), .Ok(t) => step_base(&t), .Err(_) => return(Rc.clone(declared.*)));
+/// The function type `declared` with the hidden type of its `Impl(...)`
+/// result given as `hidden`; itself when its result is no `Impl(...)`.
+_with_hidden :: (fn(declared : &TypeValue, hidden : &TypeValue, ensures(is_function_type(&sig) || !is_function_type(declared))) -> (sig : TypeValue))(
   match(
     declared,
     Rc(.Func(foralls, slots, implicits, wheres, result, meta, variadic)) => cond(
-      (_is_unresolved_impl(result) && _is_resolved_impl(&own)) => Rc.new(TypeValueNode.Func(Rc.clone(foralls), Rc.clone(slots), Rc.clone(implicits), Rc.clone(wheres), t_slot_with_pointee(result, &own), Rc.clone(meta), Rc.clone(variadic))),
+      (_hidden_type(result).is_some() && !t_slot_is_borrow(result)) => Rc.new(TypeValueNode.Func(Rc.clone(foralls), Rc.clone(slots), Rc.clone(implicits), Rc.clone(wheres), t_slot_with_pointee(result, &t_with_resolution(&t_slot_pointee(result), hidden)), Rc.clone(meta), Rc.clone(variadic))),
       true => Rc.clone(declared.*)
     ),
     _ => Rc.clone(declared.*)
   )
+);
+/// The run-time signature `sig` of the function `value` called at `node`,
+/// with what its `Impl(...)` result hides. In the function whose body is
+/// lowered (`is_own`) that is what `_0` hides. For an instance of a generic
+/// function the registered type can name what the DEFINITION's body gave
+/// (calls/function.yo registers it before it reads the instance's body), so
+/// the instance's body is asked, as the emitter asks it for the prototype.
+/// Where that body was evaluated for another module and this table has no
+/// record of it, the call's own node answers: the evaluator typed it by that
+/// body. A future keeps the type registered for it.
+_with_body_result :: (
+  fn(lx : &Lower, node : &AstExpr, value : &EvalValue, is_own : bool, sig : &TypeValue, ensures(is_function_type(&opened) || !is_function_type(sig))) -> (opened : TypeValue)
+)({
+  result := match(sig_result(sig), .Some(slot) => slot, .None => return(Rc.clone(sig.*)));
+  if(_hidden_type(&result).is_none() || type_implements_future(&step_base(&result)), {
+    return(Rc.clone(sig.*));
+  });
+  if(is_own, {
+    return(_own_sig(lx, sig));
+  });
+  if(specialized_base_of(&_func_id_of(value)).is_none(), {
+    return(Rc.clone(sig.*));
+  });
+  of_body := match(value, Rc(.FuncVal(data, _)) => match(lx.info_opt(&data.*.*.body), .Some(info) => _known_type(&info.ty()), .None => .None), _ => Option(TypeValue).None);
+  // A body that ends in `return(value)` is typed `unit` or `never`.
+  returns := match(&of_body, .Some(t) => (is_unit_type(t) || is_never_type(t)), .None => false);
+  of_node := match(lx.info_opt(node), .Some(info) => match(_hidden_type(&info.ty()), .Some(hidden) => hidden, .None => .None), .None => Option(TypeValue).None);
+  match(
+    if(of_body.is_some() && !returns, of_body, of_node),
+    .Some(hidden) => _with_hidden(sig, &hidden),
+    .None => Rc.clone(sig.*)
+  )
 });
+/// The type a value of type `ty` has once an `Impl(...)` is opened: what it
+/// hides, or `ty` itself. `.None` for an `Impl(...)` not resolved.
+_known_type :: (fn(ty : &TypeValue, ensures(known.is_some() || !is_function_type(ty))) -> (known : Option(TypeValue)))(
+  match(_hidden_type(ty), .Some(hidden) => hidden, .None => Option(TypeValue).Some(step_base(ty)))
+);
+/// The signature `declared` of the function whose body is lowered, at a call
+/// of itself: its `Impl(...)` result hides what the body's own, `_0`, does.
+_own_sig :: (fn(lx : &Lower, declared : &TypeValue, ensures(is_function_type(&sig) || !is_function_type(declared))) -> (sig : TypeValue))(
+  match(
+    place_type(&lx.b.body, lx.result_place()),
+    .Ok(own) => match(_hidden_type(&own), .Some(.Some(hidden)) => _with_hidden(declared, &hidden), _ => Rc.clone(declared.*)),
+    .Err(_) => Rc.clone(declared.*)
+  )
+);
 /// A callee's signature at one call: `ty` over the run-time parameters
 /// alone, its slots and its result slot.
 _Sig :: struct(ty : TypeValue, slots : ArrayList(TypeValue), result : TypeValue);
@@ -852,6 +897,18 @@ _member_of :: (fn(callee : &AstExpr, ensures(member.is_none() || !ast_expr_is_at
     Rc(.Atom(_, _)) => Option(_Member).None
   )
 );
+/// The type a member is taken of, as written: `T` in `(T <: Trait).member`,
+/// and otherwise `recv` itself.
+_of_witness :: (fn(recv : &AstExpr, ensures(!ast_expr_is_atom(recv) || ast_expr_is_atom(&written))) -> (written : AstExpr))(
+  match(
+    recv,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(recv, BK_IMPLEMENTS, Option(usize).Some(usize(2))) => Rc.clone(&args(usize(0))),
+      true => Rc.clone(recv)
+    ),
+    Rc(.Atom(_, _)) => Rc.clone(recv)
+  )
+);
 /// `e` without its `unsafe(…)`.
 _without_unsafe :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || ast_expr_is_atom(&inner))) -> (inner : AstExpr))(
   match(
@@ -1099,7 +1156,7 @@ _call_function :: (
   );
   run_time := _over_unsized_binders(value, &_runtime_sig(&declared, &get_func_param_comptime(&fid)));
   is_own := match(lx.spec.instance_fn.as_ref(), .Some(id) => (id.* == fid), .None => match(lx.spec.func_value.as_ref(), .Some(own) => (_func_id_of(own) == fid), .None => false));
-  sig := try(_sig_at(lx, node, &if(is_own, _own_sig(lx, &run_time), run_time), args));
+  sig := try(_sig_at(lx, node, &_with_body_result(lx, node, value, is_own, &run_time), args));
   match(
     _alias_of(value),
     .Some(call) => {
@@ -1646,7 +1703,7 @@ lower_call :: (
       match(
         &member,
         .Some(m) => {
-          recv := lx.info_opt(&m.recv);
+          recv := lx.info_opt(&_of_witness(&m.recv));
           recv_ty := match(&recv, .Some(i) => step_base(&t_slot_pointee(&step_base(&i.ty()))), .None => t_unit());
           if(field_index(&recv_ty, &m.label).is_none(), {
             of_variable := match(&recv, .Some(i) => match(i.value(), .Some(Rc(.TypeVal(t))) => !type_has_no_open_some(&t), _ => false), .None => false);
