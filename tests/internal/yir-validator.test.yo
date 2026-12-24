@@ -1095,6 +1095,23 @@ test("yir validator: V4 takes a signature that is its definition's under the typ
     assert(found.len() == usize(0), "an instance of its definition's signature is refused");
   });
 });
+test("yir validator: V4 takes an `Impl(...)` of a definition for the one each instance hides, whatever the two resolve to", {
+  // `size_c :: (fn(comptime(U) : Type) -> Impl(Fn() -> usize))(() => size_of(U))`: the
+  // definition's `Impl` is resolved to the closure of its own body, an instance's to its own.
+  of_definition := _impl_slot(.Some(_struct("capture_yir_d", "capture", ArrayList(TypeValue).new(), false)));
+  of_instance := _impl_slot(.Some(_struct("capture_yir_i", "capture", ArrayList(TypeValue).new(), false)));
+  mut(bodies) := ArrayList(Body).new();
+  bodies.push(_with_instance(&of_definition, &of_instance, &_t_is_str()));
+  // Below the top, and one whose instance is not resolved yet.
+  bodies.push(_with_instance(&t_reference(&of_definition, false), &t_reference(&of_instance, false), &_t_is_str()));
+  bodies.push(_with_instance(&of_definition, &_impl_slot(.None), &_t_is_str()));
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    found := validate(bodies.index(i), Phase.Built);
+    _print(&found);
+    assert(found.len() == usize(0), "an instance whose `Impl(...)` hides another type than its definition's is refused");
+  });
+});
 test("yir validator: V4 takes C's long double as a floating-point number", {
   long_double := Rc.new(TypeValueNode.CLongDouble);
   mut(bodies) := ArrayList(Body).new();

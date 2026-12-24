@@ -1284,6 +1284,21 @@ _v4_stmt :: (
     .Diverge => .None
   )
 });
+/// `t` as written is an `Impl(…)`: an opaque type, through a by-value slot
+/// or a refinement and through no resolution. It is known by the reserved
+/// name the evaluator gives the wrapper, as `is_bound_closure_identity`
+/// (`src/types/utils.yo`) knows it. Not by having a hidden type: a binder
+/// of the definition can carry its binding as a resolution too, and that
+/// one is compared.
+_is_impl :: (fn(t : &TypeValue, ensures(!opaque || !is_bool_type(t))) -> (opaque : bool))(
+  match(
+    t,
+    Rc(.ValueSlot(inner)) => recur(inner),
+    Rc(.RefineT(inner, _)) => recur(inner),
+    Rc(.SomeT({ name : name })) => (name.* == "Impl"),
+    _ => false
+  )
+);
 /// Whether `inst` can be the slot type `def` of a definition's signature
 /// with the binders of `found` bound to its type arguments. The two types
 /// are walked together, so an `&` or a constructor too many is seen
@@ -1296,6 +1311,13 @@ _v4_stmt :: (
 _is_instance :: (
   fn(body : &Body, found : &FnRef, def : &TypeValue, inst : &TypeValue, ensures(ok || !is_bool_type(def) || !is_bool_type(inst))) -> (ok : bool)
 )({
+  // An `Impl(…)` hides a type of its own in the definition and in each
+  // instance (each is the closure of its own body), so the two resolutions
+  // are two types and both are right. It is read as written: `step_base`
+  // would follow the resolution and leave the capture record.
+  if(_is_impl(def), {
+    return(true);
+  });
   d := step_base(def);
   i := step_base(inst);
   if(match(&i, Rc(.SomeT({ id : _ })) => true, _ => false), {
