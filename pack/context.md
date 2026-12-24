@@ -178,9 +178,9 @@ export(main);
 Account :: struct(name : String, balance : i64);
 derive(Account, Clone); // String is Clone, not Copy
 
-balance_of :: (fn(a : &Account) -> i64)(a.balance); // reads
+balance_of :: (fn(a : &Account) -> i64)(a.balance);
 deposit :: (fn(a : &mut Account, amount : i64) -> unit)({
-  a.balance = (a.balance + amount); // writes the caller's value
+  a.balance = (a.balance + amount);
 });
 // Takes ownership; the pattern moves the field out.
 close :: (fn(a : Account) -> String)(
@@ -364,8 +364,8 @@ export(main);
   `impl(E, From(A)(from : (e -> .A(e))), From(B)(…));`.
 - `opt == .None` needs `Eq` on the payload (E0610); `is_none()` and `match`
   work for every `T`.
-- `unwrap`/`expect` are E0611 outside unsafe and test files: `match`,
-  `unwrap_or`, `map`, ... (`assert`/`panic` are for bugs; a panic ends the process).
+- `unwrap`/`expect` panic: prefer `match`, `unwrap_or`, `map`, ...
+  (`assert`/`panic` are for bugs; a panic ends the process).
 
 ```yo
 { assert } :: import("std/assert");
@@ -468,7 +468,7 @@ export(main);
 
 double_later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    io.await(yield_now(io)); // suspends this task; others run
+    io.await(yield_now(io));
     n * i32(2)
   })
 );
@@ -476,14 +476,15 @@ double_later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
 main :: (fn(io : Io) -> unit)({
   a := io.spawn(double_later(i32(1), io)); // a JoinHandle
   b := io.await(double_later(i32(5), io));
-  ra := match(a.await(), .Some(v) => v, .None => i32(0)); // .None: aborted
+  ra := match(a.await(), .Some(v) => v, .None => i32(0));
   assert((ra == i32(2)) && (b == i32(10)), "both tasks ran");
 });
 export(main);
 ```
 
-- Threads (`Thread`, `ThreadPool` in `std/thread`; `Channel` in
-  `std/sync/channel`) are for CPU parallelism; only `Send` values cross.
+- CPU parallelism: `Thread`, `ThreadPool` (`std/thread`), `Channel`
+  (`std/sync/channel`); only `Send` values cross. `unsafe(impl(T, Send()))`
+  vouches that `drop` is thread-safe.
 
 ## Suspendable bodies: `gen` and `coro`
 
@@ -496,18 +497,19 @@ export(main);
   then panics. Park one as `Option(type_of(c))`.
 - `yield` is in the body itself (E0941); no borrow of a local or by-value
   capture lives across it (E0942): consume with `for(xs, ..)`. A
-  recursive `gen` boxes its call (E0944), borrowing or not; no `io.await`.
+  recursive `gen` boxes its call (E0944); no `io.await`.
 - `R = &T` is lent for one resume: `w = yield(v)`. `accepts`/`yields`/
   `completes` in `ensures` run as asserts.
 
 ## Unsafe code and FFI
 
-Only a file declaring `pragma(Pragma.AllowUnsafe);` may hold raw pointers
-(`addr_of(x)` gives `*(T)`; `&x` never does), dereference them or call C.
+Any file may hold a `*(T)`. A raw operation goes in `unsafe(...)`, with a
+`// SAFETY:` line, else E1001: `addr_of(x)`, `p.*`, a union read, a C call,
+a call whose parameter exposes `*(T)` (a `_` field exposes
+none). `unsafe(p.* = i32(1))`; an empty wrap is E1002 (`--doc FFI`).
+- Raw pointers are untracked: a handle to another's storage holds an
+  `_owner : &Owner`.
 - `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`Deque(&T)` E0909; `Box(&T)`/`ArrayList(&T)` ok).
-Wrap each such operation in `unsafe(...)` (required for C calls) with a
-`// SAFETY:` comment: `unsafe(p.* = (p.* + i32(1)))`. Examples:
-`yo context --doc FFI`.
 
 ## Modules, projects, tests
 
@@ -521,8 +523,7 @@ Wrap each such operation in `unsafe(...)` (required for C calls) with a
   `newtype(_v : Repr)` over an unexported enum).
 - Dependencies live in `yo.toml` (`yo add user/repo`); `yo install` fetches
   them, and `import("dep/...")` resolves through the nearest manifest.
-- Tests live in `*.test.yo` files (`unwrap` is allowed there). `assert` is not
-  in the prelude:
+- Tests live in `*.test.yo` files. `assert` is not in the prelude:
 
 ```yo
 { assert } :: import("std/assert");

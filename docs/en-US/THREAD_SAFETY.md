@@ -1,10 +1,10 @@
 # Thread Safety
 
-Yo provides **data-race-freedom by default** for safe (non-pragma'd) code. Every shared-mutable handoff between threads goes through an audited synchronization primitive in `std/sync/`. Sharing unsynchronized state across threads is a compile error.
+Yo provides **data-race-freedom by default** for code outside `unsafe(...)`. Every shared-mutable handoff between threads goes through an audited synchronization primitive in `std/sync/`. Sharing unsynchronized state across threads is a compile error.
 
 ## The Guarantee
 
-> For every program that compiles without `pragma(Pragma.AllowUnsafe)` and uses only primitives from `std/`, every shared cross-thread mutable access is mediated by a synchronization primitive. The program is data-race-free under the C11 memory model.
+> For every program that writes no `unsafe(...)` and uses only primitives from `std/`, every shared cross-thread mutable access is mediated by a synchronization primitive. The program is data-race-free under the C11 memory model.
 
 A panic in a thread's body ends the process: no other thread runs on after it and `join` never returns one, so no thread reads data that a panicking thread left half-written.
 
@@ -63,14 +63,49 @@ moves into a `Thread(...).spawn` body, comes back through `join()`, and travels 
 its thread (Rust's rule); `Rc.try_unwrap` takes the value out of a uniquely held `Rc`, and that
 value moves when it is `Send`.
 
-### Manual Send and Sync Impls Require Pragma
+### Manual Send and Sync Claims Go Inside `unsafe(...)`
 
-Writing `impl(MyType, Send())` or `impl(MyType, Sync())` requires `pragma(Pragma.AllowUnsafe)`
-and a `// SAFETY:` comment explaining why the type is safe to move or share across threads. This
+A hand-written claim is one the compiler cannot check, so it is written
+`unsafe(impl(MyType, Send()))` or `unsafe(impl(MyType, Sync()))`, with a `// SAFETY:` comment
+explaining why the type is safe to move or share across threads. This
 is how a type holding a raw pointer opts in (std's `Channel`, `Waker`), and it keeps
 every such claim auditable. The rule covers every impl form: a generic impl
-(`impl(generic(T : Type), Holder(T), Send())`) and an impl through another name for the trait
-(`S :: Send; impl(MyType, S())`) need the pragma too.
+(`unsafe(impl(generic(T : Type), Holder(T), Send()))`) and an impl through another name for the
+trait (`S :: Send; unsafe(impl(MyType, S()))`) alike.
+
+A `Send` claim also covers the end of the value: **the value may move to another thread and be
+dropped there, so its `drop` touches only state that is safe from any thread.** The compiler
+checks a `drop` it can read, whatever the type claims. It cannot read a generic one, so a value
+whose generic `Drop` impl is your own is dropped on another thread only when its type has the
+claim:
+
+```yo
+{ Thread } :: import("std/thread");
+{ AtomicI32, MemoryOrder } :: import("std/sync/atomic");
+{ assert } :: import("std/assert");
+g_open := AtomicI32.new(i32(0));
+Slot :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(
+  generic(T : Type),
+  Slot(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _before := g_open.fetch_sub(i32(1), MemoryOrder.AcqRel);
+    })
+  )
+);
+// SAFETY: the `drop` touches one atomic counter.
+unsafe(impl(generic(T : Type), where(T <: Send), Slot(T), Send()));
+main :: (fn() -> unit)({
+  _before := g_open.fetch_add(i32(1), MemoryOrder.AcqRel);
+  s := Slot(i32)(value : i32(7));
+  t := Thread(i32).spawn({ s }(io : Io) => s.value);
+  assert(t.join() == i32(7), "the thread read the value and dropped the slot");
+});
+export(main);
+```
+
+Without the claim, the `spawn` is E0602.
 
 ## Atomic Objects vs Regular Cells
 
@@ -144,7 +179,7 @@ This prevents the most common data-race vector — two threads writing to the sa
 | Share many-reader / one-writer data | `Arc(RwLock(T))` → `arc.*.with_read` / `arc.*.with_write` |
 | Share immutable config              | `Arc(T)` (read-only after construction)                   |
 
-Pragma'd code (files with `pragma(Pragma.AllowUnsafe)`) bypasses this rule — that's how `std/sync/` primitives mutate their internal state after acquiring locks.
+A write inside `unsafe(...)` is exempt from this rule — that's how `std/sync/` primitives mutate their internal state after acquiring locks.
 
 ## Atomic Wrappers and MemoryOrder
 
@@ -398,7 +433,7 @@ This is used by the standard library for:
 - **`JoinHandle(T)`** — the async task handle lives on the spawner's event-loop thread
 - **`Io`** — the async runtime is per-thread
 
-Both declare `!(Send())` and `!(Sync())`. Negative impls do **not** require `pragma(Pragma.AllowUnsafe)` — they are restrictive (removing a capability), never permissive. Anyone can declare `impl(MyType, !(Send()))` freely.
+Both declare `!(Send())` and `!(Sync())`. Negative impls need **no** `unsafe(...)` — they are restrictive (removing a capability), never permissive. Anyone can declare `impl(MyType, !(Send()))` freely.
 
 ## Field Visibility — `_`-Prefix Convention
 
@@ -421,16 +456,16 @@ Non-`_`-prefixed fields (like `arc.*`) are readable but not writable in safe cod
 
 | Layer                      | What's Trusted                                 | What's Enforced                                                                                                                                      |
 | -------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **User code** (no pragma)  | Nothing                                        | All cross-thread sharing goes through `std/sync/` primitives. Manual Send and Sync impls rejected. Atomic-object writes rejected (field and index assignment, `&mut` arguments, `&mut self` receivers). Non-Send captures rejected. A function value crossing threads is judged by what it captures and what its code reaches; a bare `fn` field or payload is not Send. |
-| **`std/` bodies** (pragma'd) | Their own module-level globals are synchronized (`std/log` under a mutex, the html tables under a lock); a `Drop` impl only frees storage and drops its elements | The check follows every call a std body makes, so a user trait impl or closure std calls on a thread is checked like user code, and the elements a std container drops are checked through its type arguments. |
-| **`std/sync/`** (pragma'd) | Primitive bodies implement contracts correctly | Manual Send and Sync impls require `// SAFETY:` comments. Each `std/sync` type (an OS primitive, a C11 atomic or a raw pointer in a private `Box`) opts in with them; a safe file's atomic object must have `Sync` fields. |
+| **User code** (no `unsafe(...)`) | Nothing                                        | All cross-thread sharing goes through `std/sync/` primitives. Manual Send and Sync impls rejected. Atomic-object writes rejected (field and index assignment, `&mut` arguments, `&mut self` receivers). Non-Send captures rejected. A function value crossing threads is judged by what it captures and what its code reaches; a bare `fn` field or payload is not Send. |
+| **`std/` bodies** | Their own module-level globals are synchronized (`std/log` under a mutex, the html tables under a lock); a `Drop` impl only frees storage and drops its elements | The check follows every call a std body makes, so a user trait impl or closure std calls on a thread is checked like user code, and the elements a std container drops are checked through its type arguments. |
+| **`std/sync/`** | Primitive bodies implement contracts correctly | Manual Send and Sync impls require `// SAFETY:` comments. Each `std/sync` type (an OS primitive, a C11 atomic or a raw pointer in a private `Box`) opts in with them; any other atomic object must have `Sync` fields. |
 | **Codegen runtime**        | Atomic RC ops use correct memory ordering      | C11 `atomic_fetch_add_explicit(..., relaxed)` for increment, `atomic_fetch_sub_explicit(..., acq_rel)` for decrement.                                |
 | **`extern("c", ...)`**     | C functions are reentrant-safe                 | Out of scope — same audit boundary as the memory-safety pass.                                                                                        |
 
 ## What's Not Covered
 
 - **Deadlock prevention** — same as Rust. Lock ordering is the user's responsibility.
-- **`AtomicPtr(T)`** — there is no generic atomic pointer. Safe code cannot construct or dereference a raw pointer, so it could not use one.
+- **`AtomicPtr(T)`** — there is no generic atomic pointer. Every use of the pointer it held would go inside `unsafe(...)`.
 - **TSan covers the thread corpus, not every program.** The Linux/Clang CI job (a required status check) runs `tests/sync` and, through `scripts/tsan-thread-corpus.sh`, the thread corpus under `--sanitize thread`: `tests/thread.test.yo`, `thread_pool`, `arc`, `send_sync`, `cross_thread_wake`, `spawn_blocking`, `parallelism_soundness`, `encoding/html`. Each file must spawn at least one thread (a file that spawns none is reported HOLLOW), and a both-ways ratchet (`scripts/bootstrap/tsan-known-failing.tsv`) fails the job when an unlisted file reports a race or a listed one stops reporting one. The compile-time rules are pinned by `tests/thread-safety.test.yo` and `tests/parallelism-soundness.test.yo`, which carries one rejection block and one over-rejection canary per rule.
 
 ## Known Holes
