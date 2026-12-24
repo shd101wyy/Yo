@@ -13,6 +13,7 @@
 { get_func_type, is_closure_fn, is_io_async_sm_closure, is_fn_unemittable, fn_has_specializations, get_closure_capture_info } :: import("../../function-value.yo");
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { CodeGenContext, get_type_string, pointer_c_type_string, get_storage_type_string, sanitize_for_c_identifier, get_runtime_struct_fields, RuntimeStructField, c_field_name, is_function_value_with_only_builtin_yo_inline_function_call, find_returned_async_block, type_key, erased_future_result_type_string, future_start_code_of_c_type } :: import("../utils/index.yo");
+{ check_opaque_result_record } :: import("../utils/record-check.yo");
 { replace } :: import("std/mem");
 { ffi_check_on } :: import("../../evaluator/exprs/c-include.yo");
 /// Generate a C function prototype string `<ret> <cName>(<params>)`.
@@ -598,11 +599,13 @@ awaited_future_c_type_override :: (
   );
   match(
     callee_v,
-    .Some(Rc(.FuncVal(__afd, _))) => _async_override_return_type(
-      get_func_type(&__afd.*.func_id),
-      Option(AstExpr).Some(Rc.clone(__afd.*.body)),
-      context
-    ),
+    .Some(Rc(.FuncVal(__afd, _))) => {
+      af_ft := get_func_type(&__afd.*.func_id);
+      af_body := Option(AstExpr).Some(Rc.clone(__afd.*.body));
+      af_c := _async_override_return_type(&af_ft, &af_body, context);
+      if(af_c.is_some(), check_opaque_result_record(&__afd.*.func_id, &af_ft, &af_body, &af_c, context));
+      af_c
+    },
     .Some(_) => Option(String).None,
     .None => Option(String).None
   )
@@ -673,9 +676,11 @@ emitted_return_type_string :: (
         !is_function_type(&ft) => Option(String).None,
         true => {
           body := _func_value_body(&entry.value);
+          override := _return_type_override(&ft, &body, context);
+          check_opaque_result_record(func_id, &ft, &body, &override, context);
           Option(String).Some(
             match(
-              _return_type_override(&ft, &body, context),
+              override,
               .Some(s) => s,
               .None => match(
                 ft,
