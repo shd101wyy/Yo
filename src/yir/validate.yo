@@ -22,7 +22,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, SharedList } :: import("../types/definitions.yo");
-{ is_integer_type, is_float_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
+{ is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
 { type_needs_drop, type_requires_explicit_copy, is_gen_struct_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
@@ -820,6 +820,11 @@ _is_int :: (fn(t : &TypeValue, ensures(!int || !is_float_type(t))) -> (int : boo
     _ => false
   )
 });
+/// A floating-point type: `f32`, `f64` or C's `long double`.
+_is_float :: (fn(t : &TypeValue, ensures(!float || !is_bool_type(t))) -> (float : bool))({
+  base := step_base(t);
+  is_float_type(&base) || is_long_double_type(&base)
+});
 /// A reference.
 _is_ref :: (fn(t : &TypeValue, ensures(!reference || !is_bool_type(t))) -> (reference : bool))({
   base := step_base(t);
@@ -913,7 +918,7 @@ _v4_prim :: (
   a := operands.index(usize(0));
   two := (operands.len() == usize(2));
   same_pair := (!two || _same_type(a, operands.index(usize(1))));
-  numeric := (_is_int(a) || is_float_type(a));
+  numeric := (_is_int(a) || _is_float(a));
   match(
     op,
     .Add => cond((numeric && same_pair && _same_type(ty, a)) => .None, true => .Some(`prim(${name}) wants two operands of one numeric type and that type as its result`)),
@@ -955,9 +960,9 @@ _v4_cast :: (fn(kind : CastKind, from : &TypeValue, to : &TypeValue, ensures(mat
   ok := match(
     kind,
     .IntToInt => (_is_int(from) && _is_int(to)),
-    .IntToFloat => (_is_int(from) && is_float_type(to)),
-    .FloatToInt => (is_float_type(from) && _is_int(to)),
-    .FloatToFloat => (is_float_type(from) && is_float_type(to)),
+    .IntToFloat => (_is_int(from) && _is_float(to)),
+    .FloatToInt => (_is_float(from) && _is_int(to)),
+    .FloatToFloat => (_is_float(from) && _is_float(to)),
     .BoolToInt => (is_bool_type(from) && _is_int(to)),
     .PtrToPtr => (_is_ptr(from) && _is_ptr(to)),
     .PtrToInt => (_is_ptr(from) && _is_int(to)),

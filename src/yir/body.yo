@@ -579,7 +579,11 @@ derive(Rejection, Clone);
 // ---------------------------------------------------------------------------
 /// One lowered body (LOWERED_IR §5.1). `provenance` is parallel to `stmts`.
 /// `closed`: no local's type names an open type variable. `complete`: no
-/// `opaque` rvalue is left.
+/// `opaque` rvalue is left. `future_instances` holds the ids of the type
+/// variables that are the future of an `io.async` instance themselves: such
+/// a variable is a closed type though no resolution stands behind it, and
+/// only the evaluator's await graph knows which they are, so the builder
+/// names them (`BodyBuilder.name_future_instance`).
 Body :: struct(
   key : BodyKey,
   name : String,
@@ -603,7 +607,8 @@ Body :: struct(
   type_args : ArrayList(TypeArg),
   statics : ArrayList(Static),
   members : ArrayList(DynMember),
-  rejections : ArrayList(Rejection)
+  rejections : ArrayList(Rejection),
+  future_instances : ArrayList(String)
 );
 derive(Body, Clone);
 /// What a local is to its body, whatever its kind has become: `Frame` keeps
@@ -931,7 +936,8 @@ impl(
         type_args : ArrayList(TypeArg).new(),
         statics : ArrayList(Static).new(),
         members : ArrayList(DynMember).new(),
-        rejections : ArrayList(Rejection).new()
+        rejections : ArrayList(Rejection).new(),
+        future_instances : ArrayList(String).new()
       ),
       open : ArrayList(RegionId).new(),
       interned : HashMap(String, PlaceId).new(),
@@ -1306,6 +1312,16 @@ impl(
       true => NO_STMT
     )
   ),
+  /// Name the type variable `id` as the future of an `io.async` instance
+  /// itself (`Body.future_instances`). Before `finish`, which reads the
+  /// names for `closed`.
+  name_future_instance : (
+    fn(self : &mut Self, id : String, ensures((self.body.future_instances.len() >= old(self.body.future_instances.len())) && (self.body.future_instances.len() > usize(0)))) -> unit
+  )({
+    if(!self.body.future_instances.contains(&id), {
+      self.body.future_instances.push(id);
+    });
+  }),
   /// Finish the body: close every region still open, replace each label by
   /// its statement, compute `closed` and `complete`, set phase `Built`.
   finish : (
@@ -1376,7 +1392,9 @@ impl(
 /// through its hidden type, as `relate` reads it: one whose hidden type is
 /// known in this instance is closed when that type is, and one whose hidden
 /// type is still unknown is open like any type variable, whatever its name.
-_type_is_closed :: (fn(ty : &TypeValue, ensures(closed || (get_all_some_types(ty).len() > usize(0)))) -> (closed : bool))({
+/// A variable that `instances` names is the future of an `io.async`
+/// instance: a type of its own, closed where a chain ends in it.
+_type_is_closed :: (fn(ty : &TypeValue, instances : &ArrayList(String), ensures(closed || (get_all_some_types(ty).len() > usize(0)))) -> (closed : bool))({
   mut(work) := ArrayList(TypeValue).new();
   work.push(Rc.clone(ty));
   // The variables whose hidden type is read already: it may name them.
@@ -1391,9 +1409,9 @@ _type_is_closed :: (fn(ty : &TypeValue, ensures(closed || (get_all_some_types(ty
           hidden := resolution_chain_end(&somes(i));
           match(
             &hidden,
-            Rc(.SomeT({ id : _ })) => {
+            Rc(.SomeT({ id : end })) => if(!instances.contains(end), {
               return(false);
-            },
+            }),
             _ => ()
           );
           match(
@@ -1411,11 +1429,12 @@ _type_is_closed :: (fn(ty : &TypeValue, ensures(closed || (get_all_some_types(ty
   });
   true
 });
-/// No local's type names an open type variable: what `Body.closed` says.
+/// No local's type names an open type variable, the body's
+/// `future_instances` being none: what `Body.closed` says.
 body_is_closed :: (fn(body : &Body, ensures(closed || (body.locals.len() > usize(0)))) -> (closed : bool))({
   (mut(i) : usize) = usize(0);
   while(i < body.locals.len(), i = (i + usize(1)), {
-    if(!_type_is_closed(&body.locals(i).ty), {
+    if(!_type_is_closed(&body.locals(i).ty, &body.future_instances), {
       return(false);
     });
   });
