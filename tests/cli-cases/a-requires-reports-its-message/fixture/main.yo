@@ -14,7 +14,7 @@ counted :: (fn(why : &(str, static)) -> &(str, static))({
 expect_some :: (fn(o : Option(i32), msg : &str, (_loc : SourceLocation) ?= caller_location(), requires(o.is_some(), msg)) -> i32)(match(o, .Some(v) => v, .None => i32(0)));
 div :: (fn(a : i32, b : i32, requires(b != i32(0), "the \"divisor\" is 100% zero")) -> i32)(a / b);
 // Two conditions, a message each; the third has none.
-clamp :: (fn(lo : i32, x : i32, hi : i32, requires(lo <= hi, "lo is above hi", x >= lo, counted("x is below lo"), x <= hi)) -> i32)(x + (hi - lo));
+clamp :: (fn(lo : i32, x : i32, hi : i32, requires(lo <= hi, "lo is above hi"), requires(x >= lo, counted("x is below lo")), requires(x <= hi)) -> i32)(x + (hi - lo));
 // The message reads a parameter the body then moves.
 first :: (fn(name : String, requires(name.len() > usize(1), name.as_str())) -> String)(name);
 fits :: (fn(v : u8) -> bool)(v < u8(10));
@@ -30,17 +30,23 @@ Fixed :: struct(n : usize);
 impl(Fixed, Shelf(put : (fn(self : &Self, slot : usize, _text : &str) -> usize)(self.n + slot)));
 Arrow :: struct(n : usize);
 impl(Arrow, Shelf(put : ((self, slot, _text) -> (self.n + slot))));
-// A condition may call a function that calls back: reading the clauses of
-// `step` and `len` forces neither `reaches` nor `ok`.
-step :: (fn(n : i32, requires(n >= i32(0), reaches(n))) -> i32)(cond((n == i32(0)) => i32(0), true => (n - i32(1))));
-reaches :: (fn(n : i32) -> bool)(cond((n <= i32(0)) => true, true => (step(n - i32(1)) >= i32(0))));
+// A condition may call a function that calls back, whatever type that writes
+// for its result and wherever it is defined: reading the clauses of `step`,
+// `len` and `width` forces none of `reaches`, `ok` and `Range2.ok`.
+Answer :: bool;
+step :: (fn(n : i32, requires(n >= i32(0)), requires(reaches(n))) -> i32)(cond((n == i32(0)) => i32(0), true => (n - i32(1))));
+reaches :: (fn(n : i32) -> Answer)(cond((n <= i32(0)) => true, true => (step(n - i32(1)) >= i32(0))));
 Range2 :: struct(lo : i32, hi : i32);
 impl(
   Range2,
-  len : (fn(self : &Self, requires(self.lo >= i32(0), self.ok(), "lo is above hi", Self.bounded(self.hi))) -> i32)(self.hi - self.lo),
+  len : (fn(self : &Self, requires(self.lo >= i32(0)), requires(self.ok(), "lo is above hi"), requires(Self.bounded(self.hi))) -> i32)(self.hi - self.lo),
   ok : (fn(self : &Self) -> bool)(cond((self.lo == i32(0)) => true, true => (Range2(lo : i32(0), hi : (self.hi - self.lo)).len() >= i32(0)))),
   bounded : (fn(n : i32) -> (r : bool))(cond((n < i32(0)) => false, true => (Range2(lo : i32(0), hi : i32(-1)).lo == i32(0))))
 );
+Wrapped :: struct(inner : Span);
+impl(Wrapped, width : (fn(self : &Self, requires(self.inner.lo >= i32(0)), requires(self.inner.ok())) -> i32)(self.inner.hi - self.inner.lo));
+Span :: struct(lo : i32, hi : i32);
+impl(Span, ok : (fn(self : &Self) -> bool)(cond((self.lo == i32(0)) => true, true => (Wrapped(inner : Span(lo : i32(0), hi : self.hi)).width() > i32(0)))));
 main :: (fn() -> unit)({
   which := args().get(usize(1)).cloned().unwrap_or(String.from("none"));
   cond(
@@ -61,6 +67,7 @@ main :: (fn() -> unit)({
       println(Fixed(n : usize(1)).put(usize(2), "unused"));
       println(step(i32(4)));
       println(Range2(lo : i32(1), hi : i32(4)).len());
+      println(Wrapped(inner : Span(lo : i32(1), hi : i32(6))).width());
       evaluated := g_evaluated;
       println(&evaluated);
     }

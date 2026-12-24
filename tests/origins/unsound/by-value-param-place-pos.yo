@@ -1,0 +1,48 @@
+// expect: accept
+// What a by-value parameter holds is the caller's, and its own place may be lent to what ends with the call.
+// issues/fixed/2026-12-24-a-by-value-parameters-own-place-is-stored-through-a-reference-parameter.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+H :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(r : &(str, q), s : String));
+held :: (fn(generic(p : Origin), t : &mut Option(&(str, p)), h : H(p)) -> unit)({
+  t.* = .Some(h.r);
+});
+pushed :: (fn(generic(p : Origin), t : &mut ArrayList(&(str, p)), v : ArrayList(&(str, p))) -> unit)({
+  mut(i) := usize(0);
+  while(i < v.len(), i = (i + usize(1)), {
+    t.push(v(i));
+  });
+});
+inside :: (fn(v : String, w : String) -> usize)({
+  mut(o) := Option(&str).Some(v.as_str());
+  mut(l) := ArrayList(&str).new();
+  l.push(w.as_str());
+  l.push(v.as_str());
+  if(l.len() > usize(1), {
+    o = l.pop();
+  });
+  match(o, .Some(r) => r.len(), .None => usize(0))
+});
+variable :: (fn(generic(T : Type), t : &mut Option(T), l : ArrayList(T), x : T) -> unit)({
+  mut(m) := l;
+  m.push(x);
+  t.* = m.pop();
+});
+main :: (fn() -> unit)({
+  a := String.from("the first string, long enough for the heap");
+  mut(o) := Option(&str).None;
+  held(&mut o, H(a)(r : a.as_str(), s : String.from("s")));
+  match(o, .Some(r) => println(r), .None => ());
+  mut(l) := ArrayList(&str).new();
+  mut(from) := ArrayList(&str).new();
+  from.push(a.as_str());
+  pushed(&mut l, from);
+  println(l(usize(0)));
+  println(`${inside(String.from("one"), String.from("two"))}`);
+  n := i32(7);
+  mut(q) := Option(&i32).None;
+  variable(&mut q, ArrayList(&i32).new(), &n);
+  match(q, .Some(r) => println(r), .None => ());
+});
+export(main);

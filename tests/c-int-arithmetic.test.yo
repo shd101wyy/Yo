@@ -1,0 +1,194 @@
+//! The checked operators on the C interop types: every result that fits the
+//! type is returned, at the exact boundaries too. `long`, `unsigned long` and
+//! `char` take their bounds from `<limits.h>`, so the values below are the
+//! target's own. The aborts are in `c-int-arithmetic-abort.test.yo`
+//! (issues/fixed/2026-12-24-arithmetic-on-the-c-integer-types-is-not-checked.md).
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+{
+  CHAR_BIT,
+  CHAR_MIN,
+  CHAR_MAX,
+  SHRT_MIN,
+  SHRT_MAX,
+  USHRT_MAX,
+  INT_MIN,
+  INT_MAX,
+  UINT_MAX,
+  LONG_MIN,
+  LONG_MAX,
+  ULONG_MAX,
+  LLONG_MIN,
+  LLONG_MAX,
+  ULLONG_MAX
+} :: import("std/libc/limits");
+/// The boundary results of a signed type: `lo` is its MIN, `hi` its MAX.
+_signed_bounds :: (
+  fn(
+    generic(T : Type),
+    lo : T,
+    hi : T,
+    one : T,
+    where(T <: (Add(T)(Output := T), Sub(T)(Output := T), Mul(T)(Output := T), Div(T)(Output := T), Rem(T)(Output := T), Neg(Output := T), Eq(T), Copy))
+  ) -> unit
+)({
+  zero := (one - one);
+  two := (one + one);
+  neg_one := (zero - one);
+  assert(((hi - one) + one) == hi, "MAX - 1 + 1");
+  assert(((lo + one) - one) == lo, "MIN + 1 - 1");
+  assert((hi + zero) == hi, "MAX + 0");
+  assert((lo - zero) == lo, "MIN - 0");
+  assert((lo + hi) == neg_one, "MIN + MAX");
+  assert((hi - hi) == zero, "MAX - MAX");
+  assert((neg_one - lo) == hi, "-1 - MIN is MAX");
+  assert(((lo / two) * two) == lo, "MIN / 2 * 2 is MIN");
+  assert((hi * one) == hi, "MAX * 1");
+  assert((lo * one) == lo, "MIN * 1");
+  assert((hi * neg_one) == (lo + one), "MAX * -1");
+  assert((hi / neg_one) == (lo + one), "MAX / -1");
+  assert((lo / one) == lo, "MIN / 1");
+  assert((lo % one) == zero, "MIN % 1");
+  assert(((lo + one) / neg_one) == hi, "(MIN + 1) / -1");
+  assert(-hi == (lo + one), "-MAX");
+  assert(-(lo + one) == hi, "-(MIN + 1)");
+});
+/// The boundary results of an unsigned type: `hi` is its MAX, which is odd.
+_unsigned_bounds :: (
+  fn(
+    generic(T : Type),
+    hi : T,
+    one : T,
+    where(T <: (Add(T)(Output := T), Sub(T)(Output := T), Mul(T)(Output := T), Div(T)(Output := T), Rem(T)(Output := T), Eq(T), Copy))
+  ) -> unit
+)({
+  zero := (one - one);
+  two := (one + one);
+  assert(((hi - one) + one) == hi, "MAX - 1 + 1");
+  assert((hi - hi) == zero, "MAX - MAX is 0");
+  assert((zero + hi) == hi, "0 + MAX");
+  assert((((hi / two) * two) + one) == hi, "(MAX / 2) * 2 + 1 is MAX");
+  assert((hi * one) == hi, "MAX * 1");
+  assert((hi / one) == hi, "MAX / 1");
+  assert((hi % hi) == zero, "MAX % MAX");
+});
+test("short boundaries", {
+  _signed_bounds(SHRT_MIN, SHRT_MAX, short(1));
+  assert((short(181) * short(181)) == short(32761), "181 * 181 fits");
+  assert((short(-256) * short(128)) == SHRT_MIN, "-256 * 128 is MIN");
+});
+test("ushort boundaries", {
+  _unsigned_bounds(USHRT_MAX, ushort(1));
+  assert((ushort(255) * ushort(257)) == USHRT_MAX, "255 * 257 is MAX");
+});
+test("int boundaries", {
+  _signed_bounds(INT_MIN, INT_MAX, int(1));
+  assert((int(46340) * int(46340)) == int(2147395600), "46340 squared fits");
+  assert((int(-65536) * int(32768)) == INT_MIN, "-65536 * 32768 is MIN");
+});
+test("uint boundaries", {
+  _unsigned_bounds(UINT_MAX, uint(1));
+  assert((uint(65535) * uint(65537)) == UINT_MAX, "65535 * 65537 is MAX");
+});
+test("long boundaries", {
+  _signed_bounds(LONG_MIN, LONG_MAX, long(1));
+});
+test("ulong boundaries", {
+  _unsigned_bounds(ULONG_MAX, ulong(1));
+});
+test("longlong boundaries", {
+  _signed_bounds(LLONG_MIN, LLONG_MAX, longlong(1));
+});
+test("ulonglong boundaries", {
+  _unsigned_bounds(ULLONG_MAX, ulonglong(1));
+});
+// `char` is signed or unsigned by target; `CHAR_MIN` says which.
+test("char boundaries", {
+  lo := char(CHAR_MIN);
+  hi := char(CHAR_MAX);
+  one := char(1);
+  zero := (one - one);
+  two := (one + one);
+  assert(((hi - one) + one) == hi, "MAX - 1 + 1");
+  assert(((lo + one) - one) == lo, "MIN + 1 - 1");
+  assert(((lo / two) * two) == lo, "MIN / 2 * 2 is MIN");
+  assert((lo / one) == lo, "MIN / 1");
+  assert((lo % one) == zero, "MIN % 1");
+  assert(-zero == zero, "-0");
+  if(CHAR_MIN < int(0), {
+    assert(-hi == (lo + one), "-MAX");
+    assert((hi / (zero - one)) == (lo + one), "MAX / -1");
+  });
+});
+// The count one below the width is in range. The C types have no `<<` of
+// their own, so the builtin is called.
+_top_bit :: (fn(generic(T : Type), one : T, count : int) -> T)(unsafe(__yo_op_bit_left_shift(one, count)));
+test("a shift count below the width does not abort", {
+  assert(_top_bit(uint(1), int(31)) != uint(0), "uint << 31");
+  assert(_top_bit(ulonglong(1), int(63)) != ulonglong(0), "ulonglong << 63");
+  assert(_top_bit(ulong(1), (int(size_of(ulong)) * CHAR_BIT) - int(1)) != ulong(0), "ulong << (width - 1)");
+});
+_to_int :: (fn(f : f64) -> int)(int(f));
+_to_uint :: (fn(f : f64) -> uint)(uint(f));
+_to_short :: (fn(f : f64) -> short)(short(f));
+_to_char :: (fn(f : f64) -> char)(char(f));
+_to_long :: (fn(f : f64) -> long)(long(f));
+_to_ulong :: (fn(f : f64) -> ulong)(ulong(f));
+_to_longlong :: (fn(f : f64) -> longlong)(longlong(f));
+_to_ulonglong :: (fn(f : f64) -> ulonglong)(ulonglong(f));
+_nan :: (fn(zero : f64) -> f64)(zero / zero);
+test("a float cast to a C integer type saturates", {
+  big := f64(1e30);
+  small := f64(-1e30);
+  assert(_to_int(big) == INT_MAX, "int saturates high");
+  assert(_to_int(small) == INT_MIN, "int saturates low");
+  assert(_to_int(_nan(f64(0))) == int(0), "NaN is 0");
+  assert(_to_uint(big) == UINT_MAX, "uint saturates high");
+  assert(_to_uint(small) == uint(0), "uint saturates low");
+  assert(_to_short(big) == SHRT_MAX, "short saturates high");
+  assert(_to_short(small) == SHRT_MIN, "short saturates low");
+  assert(_to_char(big) == char(CHAR_MAX), "char saturates high");
+  assert(_to_char(small) == char(CHAR_MIN), "char saturates low");
+  assert(_to_long(big) == LONG_MAX, "long saturates high");
+  assert(_to_long(small) == LONG_MIN, "long saturates low");
+  assert(_to_ulong(big) == ULONG_MAX, "ulong saturates high");
+  assert(_to_longlong(small) == LLONG_MIN, "longlong saturates low");
+  assert(_to_ulonglong(big) == ULLONG_MAX, "ulonglong saturates high");
+});
+// A compile-time number must fit the type it is converted to.
+comptime_expect_error(short(32768));
+comptime_expect_error(short(-32769));
+comptime_expect_error(ushort(65536));
+comptime_expect_error(ushort(-1));
+comptime_expect_error(int(2147483648));
+comptime_expect_error(uint(-1));
+comptime_expect_error(uint(4294967296));
+comptime_expect_error(char(256));
+comptime_expect_error(longlong(9223372036854775808));
+comptime_expect_error(int(f64(1e30)));
+test("compile-time numbers at the bounds convert", {
+  assert(short(32767) == SHRT_MAX, "short MAX");
+  assert(short(-32768) == SHRT_MIN, "short MIN");
+  assert(ushort(65535) == USHRT_MAX, "ushort MAX");
+  assert(int(2147483647) == INT_MAX, "int MAX");
+  assert(uint(4294967295) == UINT_MAX, "uint MAX");
+  assert(longlong(9223372036854775807) == LLONG_MAX, "longlong MAX");
+  assert(ulonglong(18446744073709551615) == ULLONG_MAX, "ulonglong MAX");
+});
+// The fixed-width boundaries the same guards serve.
+_mul_u8 :: (fn(a : u8, b : u8) -> u8)(a * b);
+_mul_u16 :: (fn(a : u16, b : u16) -> u16)(a * b);
+_mul_u32 :: (fn(a : u32, b : u32) -> u32)(a * b);
+_mul_usize :: (fn(a : usize, b : usize) -> usize)(a * b);
+_div_i8 :: (fn(a : i8, b : i8) -> i8)(a / b);
+_div_i16 :: (fn(a : i16, b : i16) -> i16)(a / b);
+test("fixed-width products and quotients at the bounds", {
+  assert(_mul_u8(u8(15), u8(17)) == u8.MAX, "u8 MAX");
+  assert(_mul_u16(u16(255), u16(257)) == u16.MAX, "u16 MAX");
+  assert(_mul_u32(u32(65535), u32(65537)) == u32.MAX, "u32 MAX");
+  assert(_mul_usize(usize.MAX, usize(1)) == usize.MAX, "usize MAX * 1");
+  assert(_mul_usize(usize.MAX / usize(3), usize(3)) == usize.MAX, "usize MAX / 3 * 3");
+  assert(_div_i8(i8.MIN, i8(1)) == i8.MIN, "i8 MIN / 1");
+  assert(_div_i8(i8.MIN + i8(1), i8(-1)) == i8.MAX, "i8 (MIN + 1) / -1");
+  assert(_div_i16(i16.MIN + i16(1), i16(-1)) == i16.MAX, "i16 (MIN + 1) / -1");
+});
