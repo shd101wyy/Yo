@@ -69,6 +69,42 @@ of a call is its `&mut` arguments: every other value the caller owns or
 borrows keeps what it was before the call, because a value has one owner, so
 a callee that is not passed it cannot reach it.
 
+### A message on a `requires`
+
+A `requires` that fails is the caller's mistake, so a condition may say what was
+asked. The `&str` after a condition is its message, as in `assert(cond, msg)`:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+// requires failed: xs.len() > usize(0): the average of nothing (at main.yo:4:42)
+average :: (fn(xs : &ArrayList(i32), requires(xs.len() > usize(0), "the average of nothing")) -> i32)({
+  mut(sum) := i32(0);
+  for(xs, x => {
+    sum = (sum + x.*);
+  });
+  sum / i32(xs.len())
+});
+
+// Each condition may carry its own, and a message may read the parameters.
+pick :: (
+  fn(lo : usize, hi : usize, why : &str, requires(lo < hi, why, hi <= usize(64), "at most 64")) -> usize
+)(lo + ((hi - lo) / usize(2)));
+```
+
+The report shows the condition and then the message. The message is evaluated
+only when the check fails, and a proof does not read it. It may borrow a
+parameter, but it may not move one: the body runs after the check and owns them.
+A condition decided at compile time shows its message in E1109 when the text is
+known there. An implementation that inherits a trait's `requires` inherits its
+message too.
+
+Only a `requires` carries a message. An `ensures`, an `invariant` or a
+`decreases` that fails is the function's own bug, and its report is the clause.
+A message there, one that follows no condition, and one on a condition that only
+a proof reads (it calls a `logic` function, quantifies, or belongs to a `lemma`)
+are E0956.
+
 ### Trait contracts (variance + inheritance)
 
 A trait method may carry contracts in its signature, and an `impl`
@@ -684,7 +720,7 @@ Composition — `refine(refine(T, p), q)` — acts as the conjunction of
 every predicate in the chain (the type itself stays nested-distinct).
 Values are constructed through the runtime gates — `check_non_zero(x)` / `check_bounded(x, lo, hi)` return
 `Option(Refined)` — or the trusted casts `unchecked_non_zero(x)` /
-`unchecked(p, x)` (pair with `pragma(Pragma.AllowUnsafe)`). A
+`unchecked(p, x)`, called inside `unsafe(...)`. A
 comptime-returning function requires all parameters comptime, so the
 general wrapper spells its predicate parameter `comptime(p)`; a
 comptime predicate can never be *called* at runtime, which is why the

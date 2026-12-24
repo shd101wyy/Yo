@@ -14,15 +14,15 @@ derive(P, Copy, Clone);
 impl(
   P,
   caller : (fn(self : *Self) -> i32)(
-    self.callee()
+    unsafe(self.callee())
   ),
   callee : (fn(self : *Self) -> i32)(
-    self.*.x
+    unsafe(self.*.x)
   )
 );
 test("forward call within single impl", {
   p := P(x : i32(7), y : i32(0));
-  assert(p.caller() == i32(7), "forward call should return 7");
+  assert(unsafe(p.caller()) == i32(7), "forward call should return 7");
 });
 // ---------- Test 2: mutual recursion between two impl methods ----------
 //
@@ -32,21 +32,21 @@ impl(
   Q,
   is_even : (fn(self : *Self) -> bool)(
     cond(
-      (self.*.n == i32(0)) => true,
-      true => Q(n : (self.*.n - i32(1))).is_odd()
+      (unsafe(self.*.n) == i32(0)) => true,
+      true => unsafe(Q(n : (self.*.n - i32(1))).is_odd())
     )
   ),
   is_odd : (fn(self : *Self) -> bool)(
     cond(
-      (self.*.n == i32(0)) => false,
-      true => Q(n : (self.*.n - i32(1))).is_even()
+      (unsafe(self.*.n) == i32(0)) => false,
+      true => unsafe(Q(n : (self.*.n - i32(1))).is_even())
     )
   )
 );
 test("mutual recursion in single impl", {
-  assert(Q(n : i32(4)).is_even(), "4 is even");
-  assert(Q(n : i32(5)).is_odd(), "5 is odd");
-  assert(!Q(n : i32(7)).is_even(), "7 is not even");
+  assert(unsafe(Q(n : i32(4)).is_even()), "4 is even");
+  assert(unsafe(Q(n : i32(5)).is_odd()), "5 is odd");
+  assert(!unsafe(Q(n : i32(7)).is_even()), "7 is not even");
 });
 // ---------- Test 3: forward call of fallible methods ----------
 //
@@ -66,18 +66,18 @@ derive(R, Copy, Clone);
 impl(
   R,
   outer : (fn(self : *Self) -> Result(i32, MyErr))(
-    .Ok(try(self.inner()))
+    .Ok(try(unsafe(self.inner())))
   ),
   inner : (fn(self : *Self) -> Result(i32, MyErr))(
     cond(
-      (self.*.v < i32(0)) => .Err(MyErr(msg : `neg`)),
-      true => .Ok(self.*.v)
+      (unsafe(self.*.v) < i32(0)) => .Err(MyErr(msg : `neg`)),
+      true => .Ok(unsafe(self.*.v))
     )
   )
 );
 test("forward call of fallible methods", {
   r := R(v : i32(99));
-  result := r.outer().expect("outer should succeed");
+  result := unsafe(r.outer().expect("outer should succeed"));
   assert(result == i32(99), "outer should return 99");
 });
 // ---------- Test 4: mutual recursion of fallible methods ----------
@@ -94,21 +94,21 @@ impl(
   s_even : (fn(self : *Self, i : i32) -> Result(bool, MyErr))(
     cond(
       (i == i32(0)) => .Ok(true),
-      true => .Ok(try(self.s_odd(i - i32(1))))
+      true => .Ok(try(unsafe(self.s_odd(i - i32(1)))))
     )
   ),
   s_odd : (fn(self : *Self, i : i32) -> Result(bool, MyErr))(
     cond(
       (i == i32(0)) => .Ok(false),
-      true => .Ok(try(self.s_even(i - i32(1))))
+      true => .Ok(try(unsafe(self.s_even(i - i32(1)))))
     )
   )
 );
 test("mutual recursion of fallible methods (specialization-cycle)", {
   s := S(tag : i32(0));
-  assert(s.s_even(i32(10)).expect("no error"), "10 is even");
-  assert(s.s_odd(i32(11)).expect("no error"), "11 is odd");
-  assert(!s.s_even(i32(7)).expect("no error"), "7 is not even");
+  assert(unsafe(s.s_even(i32(10)).expect("no error")), "10 is even");
+  assert(unsafe(s.s_odd(i32(11)).expect("no error")), "11 is odd");
+  assert(!unsafe(s.s_even(i32(7)).expect("no error")), "7 is not even");
 });
 // ---------- Test 5: shell merge does not emit duplicate orphan FunctionValue
 //

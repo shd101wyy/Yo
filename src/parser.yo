@@ -10,7 +10,7 @@ pragma(Pragma.AllowUnsafe);
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { TokenKind, Token, find_matching_bracket, intern_token_str, empty_token_text, TokenData } :: import("./token.yo");
-{ tokenize_shared, tokenize_span } :: import("./lexer.yo");
+{ tokenize, tokenize_shared, tokenize_span } :: import("./lexer.yo");
 { interpolation_body_end } :: import("./utils.yo");
 { YoError, format_error_message, format_raw_error, format_error_message_with_repair_at, format_error_message_with_help, with_code, record_spread_error } :: import("./error.yo");
 { Span, E_TEMPLATE_SPEC_INVALID } :: import("./diagnostics.yo");
@@ -340,6 +340,86 @@ _template_scan :: (fn(tok : &Token) -> _TemplateScan)({
   });
   _TemplateScan(bodies : out, close : close)
 });
+/// The tokens of `input` with the code inside its template strings: a template
+/// is read as a bracket group, its backticks the brackets (`LParen` and
+/// `RParen` tokens spelling "`") and each `${...}` body a brace group of the
+/// body's own tokens, all at their places in the file. For a reader of the
+/// text that asks what lies inside what (the `unsafe(...)` regions, `yo fix
+/// --unsafe-wraps`). A body that does not lex gives no tokens.
+tokenize_with_interpolations :: (
+  fn(
+    input : &String,
+    module_path : &String,
+    // An empty text has no token.
+    ensures(match(&r, .Ok(ts) => ((input.len() > usize(0)) || (ts.len() == usize(0))), .Err(_) => true))
+  ) -> (r : Result(ArrayList(Token), AnyError))
+)({
+  out := ArrayList(Token).new();
+  _push_with_interpolations(&try(tokenize(input, module_path)), &mut out);
+  .Ok(out)
+});
+_push_with_interpolations :: (
+  fn(
+    toks : &ArrayList(Token),
+    out : &mut ArrayList(Token),
+    // Every token is kept or read as a group.
+    ensures(out.len() >= (old(out.len()) + toks.len()))
+  ) -> unit
+)({
+  for(toks, t => {
+    if(t.*.*.kind != TokenKind.TemplateString, {
+      out.push(Rc.clone(t.*));
+    }, {
+      scan := _template_scan(t);
+      out.push(_bracket_tok(t, TokenKind.LParen, "`", usize(t.*.*.byte_offset)));
+      n := t.*.*.input.*.len();
+      for(&scan.bodies, b => {
+        end := interpolation_body_end(&t.*.*.input.*, b.byte);
+        out.push(_bracket_tok(t, TokenKind.LCurlyBracket, "{", b.byte - usize(1)));
+        recur(&_interpolation_tokens(t, b, end), out);
+        out.push(_bracket_tok(t, TokenKind.RCurlyBracket, "}", if(end < n, end, n - usize(1))));
+      });
+      out.push(_bracket_tok(t, TokenKind.RParen, "`", match(&scan.close, .Some(c) => c.byte, .None => (n - usize(1)))));
+    });
+  });
+});
+/// The tokens of the interpolation body `[b, end)` of the template `t`: with
+/// its `:spec` cut off when the spec does not lex as code.
+_interpolation_tokens :: (
+  fn(
+    t : &Token,
+    b : &_TemplateBodyOrigin,
+    end : usize,
+    // An empty body has no token.
+    ensures((b.byte < end) || (r.len() == usize(0)))
+  ) -> (r : ArrayList(Token))
+)({
+  (cut : usize) = end;
+  while(cut > b.byte, {
+    match(
+      tokenize_span(Rc.clone(t.*.*.input), Rc.clone(t.*.*.module_path), b.byte, cut, b.row, b.col, b.ch),
+      .Ok(ts) => return(ts),
+      .Err(_) => ()
+    );
+    cut = (cut - usize(1));
+    while((cut > b.byte) && (t.*.*.input.*.byte_at(cut) != u8(0x3A)), cut = (cut - usize(1)), ());
+  });
+  ArrayList(Token).new()
+});
+/// A bracket of a template string `t`, at byte `at` of the file.
+_bracket_tok :: (
+  fn(
+    t : &Token,
+    kind : TokenKind,
+    text : &str,
+    at : usize,
+    // It stands where asked.
+    ensures(usize(r.*.byte_offset) == at)
+  ) -> (r : Token)
+)(
+  Rc.new(TokenData(kind : kind, value : Rc.new(text.to_string()), row : t.*.*.row, column : t.*.*.column, character : t.*.*.character, byte_offset : u32(at), module_path : Rc.clone(t.*.*.module_path), input : Rc.clone(t.*.*.input)))
+);
+export(tokenize_with_interpolations);
 Parser :: struct(
   /// The module's source and path cells, shared with every token it lexes
   /// and every token it synthesizes (`Token.input`).
@@ -2077,15 +2157,8 @@ impl(
           rhs_args.push(rhs);
           // The clone keeps `tok` this function's: a moved local makes the Dot
           // arm's `try` error paths drop it twice (see parse_primary).
-          .Ok(
-            try(
-              recur(
-                self,
-                Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tok))), Rc.new(rhs_args), true, Rc.clone(tok))),
-                rhs_end
-              )
-            )
-          )
+          (dot_call : AstExpr) = Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tok))), Rc.new(rhs_args), true, Rc.clone(tok)));
+          .Ok(try(recur(self, &dot_call, rhs_end)))
         })
       },
       // Function call without whitespace: `func(arg1, arg2)`

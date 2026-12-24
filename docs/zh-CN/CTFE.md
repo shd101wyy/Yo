@@ -34,6 +34,10 @@ export(main);
 时，它就在编译期求值。循环条件依赖 comptime 值时，必须用
 `while(comptime(cond), body)` 显式选择编译期展开。
 
+在运行时函数中，这样的循环会被逐次写出：每次迭代的循环体和步进依次执行，使用该次迭代的常量，
+运行时没有循环。`break` 跳过剩下的迭代，`continue` 接着执行本次迭代的步进。每次迭代的条件都必须
+在编译期已知。
+
 ```yo
 // comptime(n) + comptime 返回值：在编译过程中运行
 sum_squares :: (fn(comptime(n) : i32) -> comptime(i32))({

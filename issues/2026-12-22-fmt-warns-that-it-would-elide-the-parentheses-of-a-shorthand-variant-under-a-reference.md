@@ -29,5 +29,10 @@ The elision rule takes `(.None)` for an atom that needs no parentheses as the op
 reads `&.` in another way, so the re-parse gate catches the change and keeps the text. The rule should keep the
 parentheses of a shorthand variant under a prefix operator, and then there is nothing to warn about.
 
+The same warning comes from `&(&mut(ArrayList(i32), q))`, the type of a parameter in
+`tests/origins/unsound/outer-borrow-shared-result.yo` (develop compiler of 2026-12-24): without the parentheses the
+text begins with `&&`, which is another operator. The rule should also keep the parentheses of an operand that begins
+with a prefix operator.
+
 `issues/fixed/2026-12-11-the-fmt-verify-gate-switches-paren-elision-off-file-wide.md` is the change that made the gate
 keep only the parentheses in question instead of all of them in the file.

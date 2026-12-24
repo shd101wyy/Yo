@@ -1,0 +1,228 @@
+//! The message of a `requires` clause: in `requires(P, msg)` the `&str`
+//! argument after a predicate is what the failed check of that predicate
+//! reports beside the clause (`VERDICTS-112.requires-message`).
+//!
+//! A clause list holds the predicates alone, so a proof and the verifier's
+//! rendering never see a message. It is kept here, by the predicate's node,
+//! and read by the splice of the run-time check
+//! (`wrap_function_body_with_contracts`), which evaluates it on failure only.
+{ String } :: import("std/string");
+{ HashMap } :: import("std/collections/hash-map");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ AnyError } :: import("std/error");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_atom, ast_expr_is_fn_call_of, clone_expr_fresh_ids, BF_REQUIRES, BF_DOT, BK_COLON } :: import("../expr.yo");
+{ TokenKind } :: import("../token.yo");
+{ expr_info_table_get } :: import("../expr-info.yo");
+{ Environment, snapshot_env, get_variables_from_env, variable_value_type } :: import("../env.yo");
+{
+  EvalContext,
+  SpecContext,
+  FuncOrAsyncBlockCtx,
+  FuncOrAsyncBlockKind,
+  type_head_name_for_impl_forcing,
+  unforced_definition_rhs,
+  unforced_sibling_member_value
+} :: import("./context.yo");
+{ is_str_type, is_comptime_string_type, is_type_kind, is_bool_type } :: import("../types/guards.yo");
+{ TypeValue, t_slot_pointee } :: import("../types/definitions.yo");
+{ type_to_string } :: import("../types/string.yo");
+{ flow_violation_pending, clear_flow_violation } :: import("../types/flowability.yo");
+{ evaluate_expression_raw } :: import("./exprs/expr.yo");
+{ YoError, format_error_message_with_help, with_code } :: import("../error.yo");
+{ E_CLAUSE_MESSAGE } :: import("../diagnostics.yo");
+(g_clause_messages : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
+/// Record `msg` as the message of the `requires` predicate `pred`.
+register_clause_message :: (fn(pred : &AstExpr, msg : &AstExpr) -> unit)({
+  pred_id := ast_expr_id(pred);
+  msg_owned := msg.clone();
+  g_clause_messages.with_mut({ pred_id, msg_owned }(m) => {
+    _ := m.insert(pred_id, msg_owned.clone());
+  });
+});
+/// The message of the `requires` predicate `pred`, if it was written with one.
+clause_message_of :: (
+  fn(
+    pred : &AstExpr,
+    ensures(r.is_some() == g_clause_messages.with({ id : ast_expr_id(pred) }(m) => m.contains_key(&id)))
+  ) -> (r : Option(AstExpr))
+)({
+  pred_id := ast_expr_id(pred);
+  g_clause_messages.with({ pred_id }(m) => m.get(&pred_id).cloned())
+});
+/// E0956 at `at`.
+clause_message_error :: (fn(at : &AstExpr, message : &String, help : &String, ensures(r.is(YoError))) -> (r : AnyError))(
+  dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(at), message, Option(String).Some(help.clone())), E_CLAUSE_MESSAGE)))
+);
+/// E0956 for the message `at` of the clause `head`, which takes none.
+message_not_taken_error :: (fn(at : &AstExpr, head : &String, ensures(r.is(YoError))) -> (r : AnyError))(
+  clause_message_error(at, &`\`${head}\` takes no message.`, &String.from("only a `requires` carries one, `requires(cond, msg)`: it is the caller's mistake that a failed `requires` reports. Any other clause that fails is this function's own bug, and the report shows the clause. Delete the message, or state it in a comment"))
+);
+/// Is `ty` the type of a message, a `&str` or a compile-time string?
+is_clause_text :: (fn(ty : &TypeValue, ensures(!r || !is_bool_type(&t_slot_pointee(ty)))) -> (r : bool))({
+  pointee := t_slot_pointee(ty);
+  is_str_type(&pointee) || is_comptime_string_type(&pointee)
+});
+/// What an argument of a clause is.
+_ClauseArgument :: enum(Predicate, Message, OwnedText);
+/// Is `rhs` a function written with the result type `bool`,
+/// `(fn(…) -> bool)(…)` or `(fn(…) -> (r : bool))(…)`?
+_is_written_bool_function :: (fn(rhs : &AstExpr, ensures(!r || !ast_expr_is_atom(rhs))) -> (r : bool))(
+  match(
+    rhs,
+    Rc(.FnCall(_, sig, _, _, _)) => match(
+      &sig.*,
+      Rc(.FnCall(_, _, Rc(parts), _, _)) => (
+        ast_expr_is_fn_call_of(&sig.*, "->", Option(usize).Some(usize(2))) && match(
+          parts.get(usize(1)),
+          .Some(ret) => match(
+            ret,
+            Rc(.Atom(_, _)) => (ast_expr_token(ret).*.value.* == "bool"),
+            Rc(.FnCall(_, _, Rc(named), _, _)) => (ast_expr_is_fn_call_of(ret, BK_COLON, Option(usize).Some(usize(2))) && match(named.get(usize(1)), .Some(ty) => (ast_expr_is_atom(ty) && (ast_expr_token(ty).*.value.* == "bool")), .None => false))
+          ),
+          .None => false
+        )
+      ),
+      Rc(.Atom(_, _)) => false
+    ),
+    Rc(.Atom(_, _)) => false
+  )
+);
+/// The head of the type that the name `recv` stands for before a `.`: the type
+/// it names, or its value's.
+_receiver_type_head :: (fn(recv : &AstExpr, env : &Environment, ctx : &EvalContext, ensures((ast_expr_token(recv).*.value.* != "Self") || ctx.self_type.is_some() || (r.len() == usize(0)))) -> (r : String))({
+  name := ast_expr_token(recv).*.value.*.clone();
+  if(name == "Self", {
+    return(match(&ctx.self_type, .Some(ty) => type_head_name_for_impl_forcing(ty), .None => String.new()));
+  });
+  match(
+    get_variables_from_env(env, &name).last(),
+    .Some(v) => {
+      ty := variable_value_type(v);
+      cond(is_type_kind(&ty) => name, true => type_head_name_for_impl_forcing(&ty))
+    },
+    .None => String.new()
+  )
+});
+/// Does the call `e` name a function that nothing has forced yet and that is
+/// written with the result `bool`? It is a condition without a trial: a trial
+/// would force the function's body, and a body that calls the function whose
+/// signature is being read here is a cycle, though the two are only mutually
+/// recursive.
+_calls_unforced_condition :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.FnCall(_, callee, _, _, _)) => {
+      tok := ast_expr_token(&callee.*);
+      (rhs : Option(AstExpr)) = match(
+        &callee.*,
+        Rc(.Atom(_, _)) => cond(
+          (get_variables_from_env(env, &tok.*.value.*).len() == usize(0)) => unforced_definition_rhs(&tok.*.value.*, &tok.*.module_path.*),
+          true => .None
+        ),
+        Rc(.FnCall(_, _, Rc(path), _, _)) => cond(
+          (ast_expr_is_fn_call_of(&callee.*, BF_DOT, Option(usize).Some(usize(2))) && ast_expr_is_atom(&path(usize(0))) && ast_expr_is_atom(&path(usize(1)))) =>
+            unforced_sibling_member_value(&_receiver_type_head(&path(usize(0)), env, ctx), &ast_expr_token(&path(usize(1))).*.value.*),
+          true => .None
+        )
+      );
+      match(&rhs, .Some(value) => _is_written_bool_function(value), .None => false)
+    },
+    Rc(.Atom(_, _)) => false
+  )
+);
+/// Is the clause argument `e` a message? A string literal is one. Any other
+/// expression but an operator's is judged by its type, read in a trial. One
+/// that does not evaluate there (it moves a parameter, which a clause only
+/// borrows) is judged as the condition it would be, and its own error is
+/// reported.
+_classify_clause_argument :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ctx.spec_context == old(ctx.spec_context), !ast_expr_is_atom(e) || (ast_expr_token(e).*.kind != TokenKind.StringLit) || match(&r, .Message => true, _ => false))) -> (r : _ClauseArgument))({
+  match(
+    e,
+    Rc(.Atom(_, tok)) => if(tok.*.*.kind == TokenKind.StringLit, {
+      return(_ClauseArgument.Message);
+    }),
+    Rc(.FnCall(_, _, _, infix, _)) => if(infix.* && !ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).None), {
+      return(_ClauseArgument.Predicate);
+    })
+  );
+  if(_calls_unforced_condition(e, env, ctx), {
+    return(_ClauseArgument.Predicate);
+  });
+  probe := clone_expr_fresh_ids(e.clone());
+  saved_expected := ctx.expected_type.take();
+  saved_spec := ctx.spec_context;
+  saved_body := ctx.is_evaluating_function_body_or_async_block.clone();
+  saved_executing := ctx.is_executing;
+  saved_validating := ctx.is_validating_function_definition;
+  probe_env := snapshot_env(env);
+  // The message runs in the function's body; a test block's is such a body
+  // with no result type to judge.
+  ctx.is_evaluating_function_body_or_async_block = Option(FuncOrAsyncBlockCtx).Some(
+    FuncOrAsyncBlockCtx(kind : FuncOrAsyncBlockKind.TestBlock, func_type : .None, func_value : .None, eval_env : snapshot_env(env))
+  );
+  ctx.is_executing = false;
+  ctx.is_validating_function_definition = true;
+  ctx.spec_context = SpecContext.Exec;
+  flagged_before := flow_violation_pending();
+  evaluated := evaluate_expression_raw(&probe, &probe_env, ctx);
+  ctx.spec_context = saved_spec;
+  ctx.is_evaluating_function_body_or_async_block = saved_body;
+  ctx.is_executing = saved_executing;
+  ctx.is_validating_function_definition = saved_validating;
+  ctx.expected_type = saved_expected;
+  if(!flagged_before, clear_flow_violation());
+  ty := match(
+    evaluated,
+    .Ok(ev) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(info) => t_slot_pointee(&info.ty()), .None => return(_ClauseArgument.Predicate)),
+    .Err(_) => return(_ClauseArgument.Predicate)
+  );
+  cond(
+    (type_to_string(&ty) == "String") => _ClauseArgument.OwnedText,
+    !is_clause_text(&ty) => _ClauseArgument.Predicate,
+    true => _ClauseArgument.Message
+  )
+});
+/// The predicates among the arguments `args` of the signature clause `head`
+/// (`requires` or `ensures`), read in `env`, where the function's parameters
+/// are bound. A `requires` predicate's message is recorded
+/// (`clause_message_of`); a message anywhere else is E0956.
+clause_predicates :: (
+  fn(
+    args : &ArrayList(AstExpr),
+    head : &(str, static),
+    env : &Environment,
+    ctx : &mut EvalContext,
+    // No predicate is dropped but a message.
+    ensures(match(&r, .Ok(preds) => (preds.len() <= args.len()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(AstExpr), AnyError))
+)({
+  mut(preds) := ArrayList(AstExpr).new();
+  (after_predicate : bool) = false;
+  for(args, a => {
+    // The first argument is a predicate unless it is text on its face.
+    kind := if(!after_predicate && (ast_expr_token(a).*.kind != TokenKind.StringLit), _ClauseArgument.Predicate, _classify_clause_argument(a, env, ctx));
+    match(
+      kind,
+      .Predicate => {
+        preds.push(a.clone());
+        after_predicate = true;
+      },
+      .Message => {
+        if(head != BF_REQUIRES, {
+          return(.Err(message_not_taken_error(a, &String.from(head))));
+        });
+        if(!after_predicate, {
+          return(.Err(clause_message_error(a, &String.from("This message follows no condition."), &String.from("a message stands after the condition it is about: `requires(cond, msg)`, or `requires(a, \"why a\", b, \"why b\")`"))));
+        });
+        match(preds.last(), .Some(p) => register_clause_message(p, a), .None => ());
+        after_predicate = false;
+      },
+      .OwnedText => {
+        return(.Err(clause_message_error(a, &String.from("This argument of a contract clause is a `String`, which is neither a condition nor a message."), &String.from("the message of a `requires` is a `&str`: a string literal, a `&str` parameter, or `.as_str()` of the `String`"))));
+      }
+    );
+  });
+  .Ok(preds)
+});
+export(register_clause_message, clause_message_of, clause_message_error, message_not_taken_error, is_clause_text, clause_predicates);

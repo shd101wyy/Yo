@@ -90,6 +90,8 @@ a DECLARATION, keyed on the label `self`; `Eq`'s `lhs : &Self` at the same type 
 - step 1 on a reference **temporary**: a hidden statement local (O-5), or, if that is not a reuse, an error at that call
   ("bind the reference to a local first") with an `issues/` doc. Never the mis-passed C.
 
+> **Amended 2026-12-22 (VERDICTS-127).** The second and third bullets are replaced. Step 1 or 2 on a reference **place** (a binding, a field at any depth, a tuple element, a subscript element, a `.*` place; bare, or written `(&e)` / `(&mut e)`): lend the place's own storage, as the argument `&e` does; a `&mut` slot needs a mutable place, as at any type. Step 1 or 2 on a reference **value** (a call's result, a constructor, an arm join): a hidden statement local (R-TEMP), as a value receiver of any type is lent. Never the mis-passed C, and never an error the same receiver would not get at a value type. The origin of either lend is VERDICTS-127 rule O.
+
 std's four impls never reach step 1: their bound `T <: Tr` guarantees `impl(T, Tr)` matches a `&T` receiver at step 0. Only a
 user `impl(&C, Tr(m : &Self))` with no `impl(C, Tr)` does; VERDICTS-25 Q2 §4 test (iii) becomes writable and is added.
 

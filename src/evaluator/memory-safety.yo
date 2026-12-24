@@ -1,16 +1,9 @@
-//! Memory-safety helpers (Phase C of plans/reference/MEMORY_SAFETY.md).
+//! Memory-safety helpers (plans/reference/MEMORY_SAFETY.md, VERDICTS-112).
 //!
-//! Per-file privilege tracking via `pragma(Pragma.AllowUnsafe);`. When the
-//! `pragma` builtin is evaluated, it records the file's URI in the
-//! `privileged_files` registry. The pointer-op gates then look up the
-//! current expression's source file in this registry — files that declared
-//! the pragma bypass the unsafe-wrap requirement.
-//!
-//! Not ported:
-//!   * `record_extern_call_site` — a Phase-C migration helper that writes a
-//!     JSON worklist on `process.on("exit")` (gated on the
-//!     `YO_EXTERN_WRAP_DUMP_FILE` env var). The compiler has no process-exit
-//!     hook and it is not needed for evaluator correctness, so it is deferred.
+//! The per-file pragma registry (`pragma(Pragma.X);`, read by the pragmas
+//! that still decide something), the lexical `unsafe(...)` region every raw
+//! operation must be written in (UA-A: `unsafe_gate`), the records
+//! `yo fix --unsafe-wraps` rewrites from, and the reserved-name rules.
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -20,17 +13,18 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, t_refine_inner } :: import("../types/definitions.yo");
 { type_to_string } :: import("../types/string.yo");
 { canonical_module_path } :: import("../utils.yo");
-{ Token } :: import("../token.yo");
-{ format_error_message_with_help, format_error_message_with_rename, with_code } :: import("../error.yo");
-{ E_RESERVED_NAME, Span } :: import("../diagnostics.yo");
-{ parse } :: import("../parser.yo");
-{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP } :: import("../expr.yo");
+{ Token, TokenKind } :: import("../token.yo");
+{ YoError, format_error_message_with_help, format_error_message_with_rename, with_code } :: import("../error.yo");
+{ E_RESERVED_NAME, E_RAW_OPERATION_OUTSIDE_UNSAFE, E_EMPTY_UNSAFE, E_UNSAFE_IN_POINTER_TRAIT_IMPL, Span } :: import("../diagnostics.yo");
+{ parse, tokenize_with_interpolations } :: import("../parser.yo");
+{ AstExpr, ast_expr_id, ast_expr_token, BF_UNSAFE, BK_IMPL_LOWER, BK_IMPL_UPPER, BK_TRAIT, BK_FN, BK_GENERIC, BK_COMPTIME, BK_COLON, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, ast_expr_to_string, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP } :: import("../expr.yo");
 { HashSet } :: import("std/collections/hash-set");
 { builtin_type_keyword, is_env_first_c_type_name } :: import("../types/creators.yo");
 { AnyError } :: import("std/error");
 { EvalContext } :: import("./context.yo");
-{ raise_flow_violation } :: import("../types/flowability.yo");
+{ raise_flow_violation, set_flowable_vouch_fn } :: import("../types/flowability.yo");
 { RefCell } :: import("std/sync/refcell");
+{ find_manifest, load_manifest } :: import("../manifest.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
@@ -58,9 +52,6 @@ derive(PragmaEntry, Clone);
 /// Per-file pragma registry. Keyed by canonical module URI (the value of
 /// `token.module_path`, e.g. `file:///path/to/foo.yo`).
 (g_privileged_files : RefCell(ArrayList(PragmaEntry))) = RefCell(ArrayList(PragmaEntry)).new(ArrayList(PragmaEntry).new());
-/// `is_implicitly_unsafe_capable_file`'s answers, keyed by the module path as
-/// the asking token spells it. Cleared by every write to `g_privileged_files`.
-(g_unsafe_capable_memo : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 /// Has `module_path` declared a given pragma?
 ///
 /// The registry stores keys through `canonical_module_path`: two spellings
@@ -98,13 +89,34 @@ register_file_pragma :: (fn(module_path : &String, kind : Pragma) -> unit)({
   canonical := canonical_module_path(module_path);
   if(!file_has_pragma(Option(String).Some(canonical.clone()), kind), {
     g_privileged_files.with_mut(xs => xs.push(PragmaEntry(module_path : canonical.clone(), kind : kind)));
-    g_unsafe_capable_memo.with_mut(m => m.clear());
   });
 });
+/// The regions of every module a gate asked about, by module path as the
+/// asking token spells it.
+(g_unsafe_regions : RefCell(HashMap(String, _ModuleUnsafeRegions))) = RefCell(HashMap(String, _ModuleUnsafeRegions)).new(HashMap(String, _ModuleUnsafeRegions).new());
+/// The regions that admitted a raw operation, keyed `<module path>#<head>`.
+(g_unsafe_regions_used : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+(mut(g_unsafe_wrap_fix_mode) : bool) = false;
+(g_unsafe_wrap_sites : RefCell(ArrayList(UnsafeWrapSite))) = RefCell(ArrayList(UnsafeWrapSite)).new(ArrayList(UnsafeWrapSite).new());
+/// The bodies of the members written in a trait `impl`, by the module and
+/// byte offset of their token: a call that reaches one is a trait call, which
+/// rule P does not mark (a generic caller reaches it through the trait and
+/// cannot be marked; rule T keeps such a member from reading through a
+/// pointer instead).
+(g_trait_member_bodies : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// The standard library root of this process (`note_std_root`), for the
+/// questions asked where no `EvalContext` is at hand.
+(g_std_root : RefCell(String)) = RefCell(String).new(String.new());
+/// The wraps evaluated since the last module walk ended, judged (E1002) when
+/// it ends (`judge_pending_unsafe_wraps`).
+_PendingWrap :: struct(head : Token, arg_text : String);
+derive(_PendingWrap, Clone);
+(g_pending_wraps : RefCell(ArrayList(_PendingWrap))) = RefCell(ArrayList(_PendingWrap)).new(ArrayList(_PendingWrap).new());
 /// Reset the registry. Used between independent `check` runs.
 _clear_pragma_registry :: (fn() -> unit)({
   g_privileged_files.with_mut(xs => xs.clear());
-  g_unsafe_capable_memo.with_mut(m => m.clear());
+  g_unsafe_regions.with_mut(m => m.clear());
+  g_unsafe_regions_used.with_mut(s => s.clear());
   ()
 });
 /// Drop pragma entries for a single module (LSP edit / cache invalidation).
@@ -129,105 +141,768 @@ _clear_pragma_for_module :: (fn(module_path : &String) -> unit)({
   // would still own (and drop) the moved elements
   // (issues/fixed/2026-11-03-an-implicit-capture-lent-mut-in-a-closure-is-a-copy-under-the-seed.md).
   g_privileged_files.with_mut({ kept }(xs) => xs.extend(kept));
-  g_unsafe_capable_memo.with_mut(m => m.clear());
+  _clear_unsafe_regions_for(module_path);
   ()
 });
-/// Is the module path implicitly unsafe-capable for pointer ops?
+// ── The `unsafe(...)` region (VERDICTS-112, UA-A) ──
+//
+// A raw operation (a pointer read or write, pointer arithmetic, `addr_of`, a
+// reinterpret cast, `asm(...)`, a union member read, an FFI or runtime-extern
+// call, a destroying or ownership builtin, a call that passes a raw pointer by
+// rule P, an unaudited write shared across threads, a raw-pointer-carrying
+// value stored past what the flow rule can see, a `Send` or `Sync` claim) is
+// an error unless it is written inside an `unsafe(...)` call. The region is
+// LEXICAL: the operation's token lies between the parentheses of an
+// `unsafe(` written in the same module. A generic body evaluated at its
+// caller's site is judged by where its own text is, never by the caller's
+// wrap. `pragma(Pragma.AllowUnsafe);` is accepted and decides nothing.
+/// One `unsafe(...)` call written in a module: byte offsets of its `unsafe`
+/// word, its `(` and the matching `)`, and whether it is written in shared
+/// text (`_OpenGroup.shared`). `claim`: it wraps an `impl(...)`
+/// (`unsafe(impl(T, Send()))`), so it admits the `Send` and `Sync` claims of
+/// that `impl` and no raw operation inside it: a member body writes its own.
+/// `outer`: the index of the region written around it, `_NO_REGION` for none.
+_UnsafeRegion :: struct(head : u32, open : u32, close : u32, shared : bool, claim : bool, outer : usize);
+_NO_REGION :: usize(4294967295);
+derive(_UnsafeRegion, Clone);
+/// A module's regions, in source order, and the length of the text they were
+/// read from: an edited document (the LSP) is read again.
+_ModuleUnsafeRegions :: struct(input_len : usize, regions : ArrayList(_UnsafeRegion));
+derive(_ModuleUnsafeRegions, Clone);
+_is_trivia_token_kind :: (
+  fn(
+    k : TokenKind,
+    // A word is code.
+    ensures(!r || (k != TokenKind.Identifier))
+  ) -> (r : bool)
+)(
+  (k == TokenKind.Whitespace) || (k == TokenKind.SingleLineComment) || (k == TokenKind.MultiLineComment) || (k == TokenKind.DocLineComment) || (k == TokenKind.InnerDocLineComment) || (k == TokenKind.DocBlockComment) || (k == TokenKind.InnerDocBlockComment)
+);
+/// An open bracket of the scan `_read_unsafe_regions` makes.
 ///
-/// True if the file declared `pragma(Pragma.AllowUnsafe);`, OR the
-/// expression came from compiler-synthesized code whose URI is
-/// `auto-generated://...` (which inherits the privileged caller's policy).
-///
-/// Answers are memoized by the path as spelled (`g_unsafe_capable_memo`):
-/// every pointer, union and destroying-builtin gate asks it, and an answer
-/// costs a canonicalization and a registry scan. The memo is cleared with
-/// every change to the pragma registry; the canonical spelling of a
-/// relative path also reads the working directory, which a check never
-/// changes.
-is_implicitly_unsafe_capable_file :: (fn(module_path : &Option(String)) -> bool)(
-  match(
-    module_path,
-    .None => false,
-    .Some(mp) => match(
-      g_unsafe_capable_memo.with({ mp : &mp.* }(m) => m.get(mp).cloned()),
-      .Some(known) => known,
-      .None => {
-        answer := if(
-          mp.starts_with(String.from("auto-generated://")),
-          true,
-          file_has_pragma(Option(String).Some(mp.clone()), Pragma.AllowUnsafe)
+/// `shared`: the group is text evaluated once per instance, or lies in one:
+/// the body of a function generic over a type or a compile-time value, a
+/// generic `impl(generic(...), ...)`, a `trait(...)` with its default bodies.
+/// An `unsafe(...)` there may wrap a raw operation in one instance and none in
+/// another, and no evaluation sees them all, so it is not judged (E1002).
+/// `is_fn`: the group starts with `fn`: a function literal's signature.
+/// `per_instance`: the group holds a `generic(...)`, a `comptime(...)` or an
+/// `Impl(...)`: a signature with one is evaluated once per instance.
+/// `within`: the innermost region the group's content lies in.
+_OpenGroup :: struct(region : usize, within : usize, shared : bool, is_fn : bool, per_instance : bool);
+derive(_OpenGroup, Clone);
+/// Is the code token at `i` the word `word`, called (`word(`) and not a
+/// member?
+_is_called_word :: (
+  fn(
+    code : &ArrayList(Token),
+    i : usize,
+    word : &str,
+    // The word and its `(` are both tokens of `code`.
+    ensures(!r || ((i + usize(1)) < code.len()))
+  ) -> (r : bool)
+)(
+  ((i + usize(1)) < code.len()) && ((code(i).*.kind == TokenKind.Identifier) && ((code(i).*.value.* == word.*) && ((code(i + usize(1)).*.kind == TokenKind.LParen) && ((i == usize(0)) || (code(i - usize(1)).*.kind != TokenKind.Dot)))))
+);
+/// The `unsafe(...)` calls written in `input`, in source order: the word
+/// `unsafe` (not a member, `x.unsafe`) directly followed by `(`, up to the
+/// matching `)`. A text that does not lex has none.
+_read_unsafe_regions :: (
+  fn(
+    input : &String,
+    path : &String,
+    // Each region starts at its own `unsafe` word.
+    ensures(r.len() <= input.len())
+  ) -> (r : ArrayList(_UnsafeRegion))
+)({
+  out := ArrayList(_UnsafeRegion).new();
+  all := match(tokenize_with_interpolations(input, path), .Ok(v) => v, .Err(_e) => return(out));
+  code := ArrayList(Token).new();
+  for(&all, t => {
+    if(!_is_trivia_token_kind(t.*.*.kind), {
+      code.push(Rc.clone(t));
+    });
+  });
+  stack := ArrayList(_OpenGroup).new();
+  // The group just closed, when the token before this one closed it.
+  (closed : Option(_OpenGroup)) = .None;
+  (i : usize) = usize(0);
+  while(i < code.len(), i = (i + usize(1)), {
+    k := code(i).*.kind;
+    if((k == TokenKind.LParen) || (k == TokenKind.LBracket) || (k == TokenKind.LCurlyBracket), {
+      before := if(i > usize(0), i - usize(1), _NO_REGION);
+      // `(fn(generic(T : Type), ...) -> R)(` opens a body evaluated per instance.
+      opens_generic_body := match(&closed, .Some(g) => (g.is_fn && g.per_instance), .None => false);
+      opens_generic_impl := (_is_called_word(&code, before, BK_IMPL_LOWER) && _is_called_word(&code, i + usize(1), BK_GENERIC));
+      shared := (
+        opens_generic_body || (opens_generic_impl || (_is_called_word(&code, before, BK_TRAIT) || match(stack.last(), .Some(g) => g.shared, .None => false)))
+      );
+      opens_region := _is_called_word(&code, before, BF_UNSAFE);
+      outer := match(stack.last(), .Some(g) => g.within, .None => _NO_REGION);
+      stack.push(_OpenGroup(region : if(opens_region, out.len(), _NO_REGION), within : if(opens_region, out.len(), outer), shared : shared, is_fn : _is_called_word(&code, i + usize(1), BK_FN), per_instance : false));
+      if(opens_region, {
+        out.push(_UnsafeRegion(head : code(before).*.byte_offset, open : code(i).*.byte_offset, close : u32(4294967295), shared : shared, claim : _is_called_word(&code, i + usize(1), BK_IMPL_LOWER), outer : outer));
+      });
+      closed = .None;
+    }, {
+      closed = .None;
+      if((k == TokenKind.RParen) || (k == TokenKind.RBracket) || (k == TokenKind.RCurlyBracket), {
+        closed = stack.pop();
+        match(
+          &closed,
+          .Some(g) => {
+            if(g.region != _NO_REGION, {
+              out(g.region).close = code(i).*.byte_offset;
+            });
+            if(g.per_instance && (stack.len() > usize(0)), {
+              stack(stack.len() - usize(1)).per_instance = true;
+            });
+          },
+          .None => ()
         );
-        g_unsafe_capable_memo.with_mut({ key : mp.clone(), answer }(m) => m.insert(key, answer));
-        answer
-      }
-    )
+      });
+      if(_is_called_word(&code, i, BK_GENERIC) || _is_called_word(&code, i, BK_COMPTIME) || _is_called_word(&code, i, BK_IMPL_UPPER), {
+        if(stack.len() > usize(0), {
+          stack(stack.len() - usize(1)).per_instance = true;
+        });
+      });
+    });
+  });
+  out
+});
+/// How many of `regions` (in source order) have their `unsafe` word before
+/// byte `off`.
+_regions_before :: (
+  fn(
+    regions : &ArrayList(_UnsafeRegion),
+    off : u32,
+    // The last one counted starts before `off`.
+    ensures(r <= regions.len(), (r == usize(0)) || (regions(r - usize(1)).head < off))
+  ) -> (r : usize)
+)({
+  (lo : usize) = usize(0);
+  (hi : usize) = regions.len();
+  while(lo < hi, {
+    mid := (lo + ((hi - lo) / usize(2)));
+    if(regions(mid).head < off, {
+      lo = (mid + usize(1));
+    }, {
+      hi = mid;
+    });
+  });
+  lo
+});
+/// The innermost region of `regions` around byte `off`; a claim region only
+/// when `claims`. A generated module holds tens of thousands of regions, so
+/// the search is no walk over them: the last region that starts before `off`
+/// lies around it, or ended before it and then every region around `off` is
+/// one around that region.
+_innermost_unsafe_region :: (
+  fn(
+    regions : &ArrayList(_UnsafeRegion),
+    off : u32,
+    claims : bool,
+    // The region lies around the byte.
+    ensures(match(&r, .Some(hit) => ((hit.open < off) && ((off < hit.close) && (claims || !hit.claim))), .None => true))
+  ) -> (r : Option(_UnsafeRegion))
+)({
+  n := _regions_before(regions, off);
+  (i : usize) = if(n > usize(0), n - usize(1), _NO_REGION);
+  while(i != _NO_REGION, {
+    g := regions(i).clone();
+    if((g.open < off) && ((off < g.close) && (claims || !g.claim)), {
+      return(.Some(g));
+    });
+    i = g.outer;
+  });
+  .None
+});
+/// The innermost `unsafe(...)` region written around `tok` in its module; a
+/// claim region only when `claims`.
+_unsafe_region_around :: (
+  fn(
+    tok : &Token,
+    claims : bool,
+    // The region lies around the token.
+    ensures(match(&r, .Some(hit) => ((hit.open < tok.*.*.byte_offset) && (tok.*.*.byte_offset < hit.close)), .None => true))
+  ) -> (r : Option(_UnsafeRegion))
+)({
+  off := tok.*.*.byte_offset;
+  if(off == u32(0), {
+    return(.None);
+  });
+  mp := tok.*.*.module_path.*.clone();
+  input_len := tok.*.*.input.*.len();
+  fresh := g_unsafe_regions.with({ mp : &mp, input_len }(m) => match(m.get(mp), .Some(e) => (e.input_len == input_len), .None => false));
+  if(!fresh, {
+    regions := _read_unsafe_regions(&tok.*.*.input.*, &mp);
+    entry := _ModuleUnsafeRegions(input_len : input_len, regions : regions);
+    g_unsafe_regions.with_mut({ key : mp.clone(), entry }(m) => m.insert(key, entry));
+  });
+  g_unsafe_regions.with({ mp : &mp, off, claims }(m) => match(m.get(mp), .Some(e) => _innermost_unsafe_region(&e.regions, off, claims), .None => .None))
+});
+/// Is `tok` inside an `unsafe(...)` written in its module, or in code the
+/// compiler synthesized (`auto-generated://`)? Answers without marking the
+/// region: for the trust questions (D1's walk), which are no raw operation.
+in_unsafe_region :: (
+  fn(
+    tok : &Token,
+    // Synthesized code is always admitted.
+    ensures(r || !tok.*.*.module_path.*.starts_with("auto-generated://"))
+  ) -> (r : bool)
+)(
+  tok.*.*.module_path.*.starts_with(String.from("auto-generated://")) || _unsafe_region_around(tok, false).is_some()
+);
+/// Is the raw operation at `tok` admitted? It is inside an `unsafe(...)`
+/// written in its module (that region is marked used: it wraps a raw
+/// operation), or in compiler-synthesized code.
+unsafe_region_admits :: (
+  fn(
+    tok : &Token,
+    // Synthesized code is always admitted.
+    ensures(r || !tok.*.*.module_path.*.starts_with("auto-generated://"))
+  ) -> (r : bool)
+)(_region_admits(tok, false));
+/// `unsafe_region_admits`, or for `claims` the same question for a `Send` or
+/// `Sync` claim, which a claim region admits too.
+_region_admits :: (
+  fn(
+    tok : &Token,
+    claims : bool,
+    // Synthesized code is always admitted.
+    ensures(r || !tok.*.*.module_path.*.starts_with("auto-generated://"))
+  ) -> (r : bool)
+)({
+  if(tok.*.*.module_path.*.starts_with(String.from("auto-generated://")), {
+    return(true);
+  });
+  match(
+    _unsafe_region_around(tok, claims),
+    .Some(r) => {
+      key := `${tok.*.*.module_path.*}#${r.head.to_string()}`;
+      g_unsafe_regions_used.with_mut({ key }(s) => {
+        _new := s.insert(key);
+      });
+      true
+    },
+    .None => false
+  )
+});
+/// Did the `unsafe(...)` whose `unsafe` word is `head_tok` admit a raw
+/// operation (`unsafe_region_admits`)?
+unsafe_region_was_used :: (
+  fn(
+    head_tok : &Token,
+    // A used region has been recorded.
+    ensures(!r || (g_unsafe_regions_used.with(s => s.len()) > usize(0)))
+  ) -> (r : bool)
+)({
+  key := `${head_tok.*.*.module_path.*}#${head_tok.*.*.byte_offset.to_string()}`;
+  g_unsafe_regions_used.with({ key : &key }(s) => s.contains(key))
+});
+/// Does an `unsafe(...)` written around `tok` vouch for the value there, which
+/// the flow rule (`is_flowable_expr`) cannot root? The region is then marked
+/// used. Text the compiler synthesized vouches for nothing.
+unsafe_region_vouches :: (
+  fn(
+    tok : &Token,
+    // Only written text has a region.
+    ensures(!r || (tok.*.*.byte_offset > u32(0)))
+  ) -> (r : bool)
+)(_unsafe_region_around(tok, false).is_some() && unsafe_region_admits(tok));
+_flowable_vouch_init := (fn() -> bool)({
+  set_flowable_vouch_fn(unsafe_region_vouches);
+  true
+})();
+/// Forget the regions read from `module_path` (an edited document).
+_clear_unsafe_regions_for :: (fn(module_path : &String) -> unit)({
+  _r := g_unsafe_regions.with_mut({ k : module_path.clone() }(m) => m.remove(&k));
+  prefix := `${module_path}#`;
+  g_unsafe_regions_used.with_mut({ prefix }(s) => s.retain(k => !k.starts_with(&prefix)));
+});
+// ── `yo fix --unsafe-wraps`: the sites a run would reject ──
+/// One edit `yo fix --unsafe-wraps` makes: wrap the tokens of `path` that start
+/// in `[lo, hi)` in `unsafe(...)` (`place`: the site is a place being written or
+/// lent, so the enclosing statement is wrapped instead), or, for `remove`,
+/// unwrap the `unsafe(...)` that starts at `lo` and ends at `hi`.
+UnsafeWrapSite :: struct(path : String, lo : u32, hi : u32, row : u32, col : u32, what : String, place : bool, remove : bool);
+derive(UnsafeWrapSite, Clone);
+/// Turn the recording on (`yo fix --unsafe-wraps`): a gate that would reject a
+/// raw operation records it and lets the evaluation go on.
+set_unsafe_wrap_fix_mode :: (fn(on : bool) -> unit)({
+  g_unsafe_wrap_fix_mode = on;
+});
+is_unsafe_wrap_fix_mode :: (
+  fn(
+    ensures(r == g_unsafe_wrap_fix_mode)
+  ) -> (r : bool)
+)(g_unsafe_wrap_fix_mode);
+/// The recorded sites, emptied.
+take_unsafe_wrap_sites :: (
+  fn(
+    // The record is emptied.
+    ensures(r.len() >= g_unsafe_wrap_sites.with(xs => xs.len()))
+  ) -> (r : ArrayList(UnsafeWrapSite))
+)(
+  g_unsafe_wrap_sites.with_mut(xs => {
+    out := xs.clone();
+    xs.clear();
+    out
+  })
+);
+/// The number of recorded sites, before `comptime_expect_error` evaluates its
+/// argument (`drop_unsafe_wrap_sites_since`).
+unsafe_wrap_sites_mark :: (
+  fn(
+    ensures(r == g_unsafe_wrap_sites.with(xs => xs.len()))
+  ) -> (r : usize)
+)(g_unsafe_wrap_sites.with(xs => xs.len()));
+/// Forget the sites recorded after `mark`: a `comptime_expect_error` whose
+/// argument raised no error of its own expected the very error the fix run
+/// recorded, so its text stays as written. True when there were any.
+drop_unsafe_wrap_sites_since :: (
+  fn(
+    mark : usize,
+    // Only the sites recorded after `mark` go.
+    ensures(r == (old(g_unsafe_wrap_sites.with(xs => xs.len())) > mark))
+  ) -> (r : bool)
+)(
+  g_unsafe_wrap_sites.with_mut({ mark }(xs) => {
+    any := (xs.len() > mark);
+    while(xs.len() > mark, {
+      _s := xs.pop();
+    });
+    any
+  })
+);
+/// The extent of the tokens of `e` written in `input` (the site's own text: a
+/// lowering may hold nodes of other modules): from the first token's first byte
+/// to just past the last token's first byte. A token's own length says nothing
+/// about the text when the compiler renamed it in place
+/// (`__yo_contract_ret_K` for a result label), so the last token is named by
+/// where it starts.
+_ast_byte_extent :: (
+  fn(
+    e : &AstExpr,
+    mp : &String,
+    input_len : usize,
+    lo : &mut u32,
+    hi : &mut u32,
+    // The extent only widens.
+    ensures(lo.* <= old(lo.*), hi.* >= old(hi.*))
+  ) -> unit
+)({
+  t := ast_expr_token(e);
+  if((t.*.byte_offset > u32(0)) && ((t.*.module_path.* == mp.*) && (t.*.input.*.len() == input_len)), {
+    if(t.*.byte_offset < lo.*, {
+      lo.* = t.*.byte_offset;
+    });
+    end := (t.*.byte_offset + u32(1));
+    if(end > hi.*, {
+      hi.* = end;
+    });
+  });
+  match(
+    e,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      recur(f, mp, input_len, lo, hi);
+      for(&args, a => {
+        recur(a, mp, input_len, lo, hi);
+      });
+    },
+    Rc(.Atom(_, _)) => ()
+  );
+});
+_record_unsafe_wrap_site :: (fn(tok : &Token, site : &AstExpr, what : &String, place : bool) -> unit)({
+  mp := tok.*.*.module_path.*.clone();
+  (lo : u32) = tok.*.*.byte_offset;
+  (hi : u32) = (tok.*.*.byte_offset + u32(1));
+  _ast_byte_extent(site, &mp, tok.*.*.input.*.len(), &mut lo, &mut hi);
+  s := UnsafeWrapSite(path : mp, lo : lo, hi : hi, row : tok.*.*.row, col : tok.*.*.column, what : what.clone(), place : place, remove : false);
+  g_unsafe_wrap_sites.with_mut({ s }(xs) => xs.push(s));
+});
+/// The gate every raw operation goes through. `tok` is the operation's token,
+/// `site` the expression `yo fix --unsafe-wraps` wraps, `what` names the
+/// operation. True when the operation is admitted (`unsafe_region_admits`),
+/// or when the fix run recorded it; false when the caller reports it.
+unsafe_gate :: (
+  fn(
+    tok : &Token,
+    site : &AstExpr,
+    what : &String,
+    place : bool,
+    // The fix run rejects no written operation.
+    ensures(r || (!g_unsafe_wrap_fix_mode || (tok.*.*.byte_offset == u32(0))))
+  ) -> (r : bool)
+)({
+  if(unsafe_region_admits(tok), {
+    return(true);
+  });
+  if(g_unsafe_wrap_fix_mode && (tok.*.*.byte_offset > u32(0)), {
+    _record_unsafe_wrap_site(tok, site, what, place);
+    return(true);
+  });
+  false
+});
+/// The gate of a `Send` or `Sync` claim at `tok`, made by the `impl(...)`
+/// `site`: `unsafe_gate`, but a region around the `impl` admits it
+/// (`unsafe(impl(T, Send()))`).
+unsafe_claim_gate :: (
+  fn(
+    tok : &Token,
+    site : &AstExpr,
+    // The fix run rejects no written claim.
+    ensures(r || (!g_unsafe_wrap_fix_mode || (tok.*.*.byte_offset == u32(0))))
+  ) -> (r : bool)
+)(_region_admits(tok, true) || unsafe_gate(tok, site, &String.from("claiming Send or Sync"), false));
+/// The `unsafe(...)` at `call` (its `unsafe` word `head_tok`) wraps no raw
+/// operation. In the fix run it is recorded for removal and the answer is
+/// true (go on); otherwise false (the caller reports E1002).
+unsafe_empty_wrap_recorded :: (
+  fn(
+    head_tok : &Token,
+    // Only the fix run records.
+    ensures(!r || g_unsafe_wrap_fix_mode)
+  ) -> (r : bool)
+)({
+  if(!g_unsafe_wrap_fix_mode || (head_tok.*.*.byte_offset == u32(0)), {
+    return(false);
+  });
+  match(
+    _unsafe_region_around_head(head_tok),
+    .Some(r) => {
+      s := UnsafeWrapSite(path : head_tok.*.*.module_path.*.clone(), lo : r.head, hi : (r.close + u32(1)), row : head_tok.*.*.row, col : head_tok.*.*.column, what : String.from("an unsafe(...) that wraps no raw operation"), place : false, remove : true);
+      g_unsafe_wrap_sites.with_mut({ s }(xs) => xs.push(s));
+      true
+    },
+    .None => false
+  )
+});
+/// The region whose `unsafe` word is `head_tok`.
+_unsafe_region_around_head :: (
+  fn(
+    head_tok : &Token,
+    // The region starts at the word.
+    ensures(match(&r, .Some(hit) => (hit.head == head_tok.*.*.byte_offset), .None => true))
+  ) -> (r : Option(_UnsafeRegion))
+)({
+  // The region's `(` follows its head, so a token just past the head lies
+  // inside it unless the region is empty; ask with the head's own offset and
+  // pick the region that starts there.
+  mp := head_tok.*.*.module_path.*.clone();
+  _r := _unsafe_region_around(head_tok, true);
+  head := head_tok.*.*.byte_offset;
+  g_unsafe_regions.with({ mp : &mp, head }(m) => match(
+    m.get(mp),
+    .Some(e) => {
+      at := _regions_before(&e.regions, head);
+      if((at < e.regions.len()) && (e.regions(at).head == head), Option(_UnsafeRegion).Some(e.regions(at).clone()), Option(_UnsafeRegion).None)
+    },
+    .None => .None
+  ))
+});
+/// The wrap whose `unsafe` word is `head_tok` was evaluated around
+/// `arg_expr`: it is judged (E1002) when the module walk ends
+/// (`judge_pending_unsafe_wraps`), since a gate may admit its raw operation
+/// after the wrap itself returned (a function's result, a store into a
+/// binding), and a trait's default body may use it in another impl's copy.
+/// The token marks a function as unsafe (`yo unsafe-report` lists it), so one
+/// that wraps no raw operation is noise there. Code the compiler synthesized is not judged, nor text evaluated once
+/// per instance (`_OpenGroup.shared`), which one instance does not decide.
+/// Also asked for a wrap the desugar peeled from a borrow's value or an `impl`
+/// (`peeled_unsafe_wrap_of`).
+defer_unsafe_wrap_judgment :: (fn(head_tok : &Token, arg_expr : &AstExpr) -> unit)({
+  shared := match(_unsafe_region_around_head(head_tok), .Some(r) => r.shared, .None => false);
+  if(shared || is_compiler_synthesized_code(Option(String).Some(head_tok.*.*.module_path.*.clone())) || unsafe_region_was_used(head_tok), {
+    return(());
+  });
+  w := _PendingWrap(head : Rc.clone(head_tok.*), arg_text : ast_expr_to_string(arg_expr));
+  g_pending_wraps.with_mut({ w }(xs) => xs.push(w));
+});
+/// E1002 for the first wrap evaluated since the last judgment that no gate
+/// admitted a raw operation through; in the fix run each is recorded for
+/// removal instead. Called when a module walk ends.
+judge_pending_unsafe_wraps :: (
+  fn(
+    // Only a waiting wrap is judged.
+    ensures(r.is_none() || (old(g_pending_wraps.with(xs => xs.len())) > usize(0)))
+  ) -> (r : Option(AnyError))
+)(judge_pending_unsafe_wraps_since(usize(0)));
+/// The number of wraps waiting for judgment: `comptime_expect_error` judges
+/// the ones its argument evaluated (`judge_pending_unsafe_wraps_since`), or
+/// drops them when the argument failed (`drop_pending_unsafe_wraps_since`).
+pending_unsafe_wraps_mark :: (
+  fn(
+    ensures(r == g_pending_wraps.with(xs => xs.len()))
+  ) -> (r : usize)
+)(g_pending_wraps.with(xs => xs.len()));
+drop_pending_unsafe_wraps_since :: (fn(mark : usize) -> unit)({
+  g_pending_wraps.with_mut({ mark }(xs) => {
+    while(xs.len() > mark, {
+      _w := xs.pop();
+    });
+  });
+});
+/// `judge_pending_unsafe_wraps` for the wraps evaluated after `mark`.
+judge_pending_unsafe_wraps_since :: (
+  fn(
+    mark : usize,
+    // Only a wrap evaluated after `mark` is judged.
+    ensures(r.is_none() || (old(g_pending_wraps.with(xs => xs.len())) > mark))
+  ) -> (r : Option(AnyError))
+)({
+  pending := g_pending_wraps.with_mut({ mark }(xs) => {
+    out := ArrayList(_PendingWrap).new();
+    (i : usize) = mark;
+    while(i < xs.len(), i = (i + usize(1)), {
+      match(xs.get(i).cloned(), .Some(w) => out.push(w), .None => ());
+    });
+    while(xs.len() > mark, {
+      _w := xs.pop();
+    });
+    out
+  });
+  (first : Option(AnyError)) = .None;
+  for(&pending, w => {
+    if(first.is_none() && !unsafe_region_was_used(&w.head) && !unsafe_empty_wrap_recorded(&w.head), {
+      first = Option(AnyError).Some(
+        dyn(
+          Box.new(
+            with_code(
+              &format_error_message_with_help(
+                &w.head,
+                &`This \`unsafe(...)\` wraps no raw operation: ${w.arg_text}
+
+The token marks its function as unsafe, and \`yo unsafe-report\` lists it. A wrap around code that reads no raw pointer, makes none, passes none to a function whose signature takes one, and calls no FFI or runtime extern guards nothing.`,
+                &Option(String).Some(String.from("remove the `unsafe(...)` and keep its argument; `yo fix <path> --unsafe-wraps` removes every such wrap"))
+              ),
+              E_EMPTY_UNSAFE
+            )
+          )
+        )
+      );
+    });
+  });
+  first
+});
+// ── Trait impl members (rules P and T of VERDICTS-112) ──
+_body_position_key :: (
+  fn(
+    body : &AstExpr,
+    // The module, `#` and an offset.
+    ensures(r.len() > (ast_expr_token(body).*.module_path.*.len() + usize(1)))
+  ) -> (r : String)
+)({
+  t := ast_expr_token(body);
+  `${t.*.module_path.*}#${t.*.byte_offset.to_string()}`
+});
+/// The body a member's right-hand side defines: the last argument of a
+/// function literal (`(fn(...) -> T)(body)`) or a lambda (`x -> body`); a
+/// member that names a function defined elsewhere has none of its own.
+_member_body_of :: (
+  fn(
+    rhs : &AstExpr,
+    // A name defines no body here.
+    ensures(match(rhs, Rc(.Atom(_, _)) => r.is_none(), Rc(.FnCall(_, _, _, _, _)) => true))
+  ) -> (r : Option(AstExpr))
+)(
+  match(
+    rhs,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => args.last().cloned(),
+    Rc(.Atom(_, _)) => .None
   )
 );
-/// May code at `module_path` READ a member of a `union(...)`?
-///
-/// An untagged union does not record which member was written last, so a
-/// read reinterprets another member's bytes. For a member type with invalid
-/// bit patterns (`bool`, a fieldless enum lowered to an integer, a reference)
-/// that is C undefined behavior, which safe mode's Promise A excludes. A read
-/// is therefore raw-memory reinterpretation, like `*T` and `unsafe.cast`: it
-/// needs `pragma(Pragma.AllowUnsafe)` (or an `unsafe(...)` region, which itself
-/// needs the pragma). Construction and member writes stay legal everywhere.
-/// See issues/fixed/safe-code-can-read-an-inactive-union-member.md.
-is_union_member_read_capable :: (fn(module_path : &Option(String), in_unsafe_context : bool) -> bool)(
-  in_unsafe_context || is_implicitly_unsafe_capable_file(module_path)
+/// The members of the trait constructor `trait_ctor` (`Trait(name : rhs, ...)`),
+/// as their right-hand sides.
+_trait_member_rhss :: (
+  fn(
+    trait_ctor : &AstExpr,
+    // One member an argument at most.
+    ensures(match(trait_ctor, Rc(.FnCall(_, _, Rc(ctor_args), _, _)) => (r.len() <= ctor_args.len()), Rc(.Atom(_, _)) => (r.len() == usize(0))))
+  ) -> (r : ArrayList(AstExpr))
+)({
+  out := ArrayList(AstExpr).new();
+  match(
+    trait_ctor,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => for(&args, a => {
+      if(ast_expr_is_fn_call_of(a, BK_COLON, .Some(usize(2))), {
+        match(
+          a,
+          Rc(.FnCall(_, _, Rc(pair), _, _)) => match(pair.get(usize(1)).cloned(), .Some(r) => out.push(r), .None => ()),
+          Rc(.Atom(_, _)) => ()
+        );
+      });
+    }),
+    Rc(.Atom(_, _)) => ()
+  );
+  out
+});
+/// Record the member bodies of a trait `impl`'s constructor.
+note_trait_impl_members :: (fn(trait_ctor : &AstExpr) -> unit)({
+  for(&_trait_member_rhss(trait_ctor), r => {
+    match(
+      _member_body_of(r),
+      .Some(b) => {
+        key := _body_position_key(&b);
+        g_trait_member_bodies.with_mut({ key }(st) => {
+          _new := st.insert(key);
+        });
+      },
+      .None => ()
+    );
+  });
+});
+/// Is `body` the body of a member written in a trait `impl`?
+is_trait_impl_member_body :: (
+  fn(
+    body : &AstExpr,
+    // A member body has been recorded.
+    ensures(!r || (g_trait_member_bodies.with(st => st.len()) > usize(0)))
+  ) -> (r : bool)
+)({
+  key := _body_position_key(body);
+  g_trait_member_bodies.with({ key : &key }(st) => st.contains(key))
+});
+/// The first `unsafe(...)` call written in `e`.
+_first_unsafe_call :: (
+  fn(
+    e : &AstExpr,
+    ensures(match(&r, .Some(hit) => ast_expr_is_fn_call_of(hit, BF_UNSAFE, Option(usize).Some(usize(1))), .None => true))
+  ) -> (r : Option(AstExpr))
+)(
+  match(
+    e,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BF_UNSAFE, .Some(usize(1))), {
+        return(Option(AstExpr).Some(Rc.clone(e.*)));
+      });
+      match(recur(f), .Some(x) => return(Option(AstExpr).Some(x)), .None => ());
+      for(&args, a => {
+        match(recur(a), .Some(x) => return(Option(AstExpr).Some(x)), .None => ());
+      });
+      .None
+    },
+    Rc(.Atom(_, _)) => .None
+  )
 );
-/// The diagnostic both union-read gates raise (property access and
-/// destructuring).
-union_member_read_error_message :: (fn(member : &String, union_type : &String) -> String)(
-  `Reading union member \`${member}\` of \`${union_type}\` requires \`pragma(Pragma.AllowUnsafe);\` in this file.
-
-A union does not record which member was written last, so this read may reinterpret another member's bytes, which is undefined behavior for a \`bool\`, an enum or a reference. For a checked sum type use an \`enum\` and \`match\` on its variants.`
+/// Rule T (E1003): a member of a trait `impl` for a type that exposes `*(T)`
+/// (`receiver_exposes`) contains no `unsafe(...)`.
+check_rule_t :: (
+  fn(
+    trait_ctor : &AstExpr,
+    receiver_exposes : bool,
+    receiver_text : &String,
+    // A type that exposes no pointer owes nothing.
+    ensures(r.is_none() || receiver_exposes)
+  ) -> (r : Option(YoError))
+)({
+  if(!receiver_exposes, {
+    return(.None);
+  });
+  for(&_trait_member_rhss(trait_ctor), r => {
+    match(
+      _first_unsafe_call(r),
+      .Some(u) => {
+        return(
+          Option(YoError).Some(
+            with_code(
+              &format_error_message_with_help(
+                &ast_expr_token(&u),
+                &`A member of a trait impl for \`${receiver_text}\`, a type that exposes a raw pointer, contains \`unsafe(...)\`. A generic caller reaches the member through the trait and cannot be marked, so the member may not read through the pointer.`,
+                &Option(String).Some(String.from("make the pointer field `_`-private, so the type exposes nothing, or move the raw work into an inherent method, whose callers rule P marks"))
+              ),
+              E_UNSAFE_IN_POINTER_TRAIT_IMPL
+            )
+          )
+        );
+      },
+      .None => ()
+    );
+  });
+  .None
+});
+/// E1001: the raw operation at `tok` is written outside `unsafe(...)`.
+/// `what` names it ("reading through a raw pointer"); `why` says what it can
+/// do that the compiler cannot check.
+raw_operation_error :: (
+  fn(
+    tok : &Token,
+    what : &String,
+    why : &String,
+    // One diagnostic.
+    ensures(r.diagnostics.len() == usize(1))
+  ) -> (r : YoError)
+)({
+  help := match(
+    _fetched_package_of(&tok.*.*.module_path.*),
+    .Some(pkg) => `this file belongs to ${pkg}, a fetched dependency, so the repair is a release of that package whose raw operations are written inside \`unsafe(...)\`: update to one that has it, or depend on a local copy (\`{ path = "..." }\` in yo.toml) and wrap them there.`,
+    .None => String.from("wrap the expression in `unsafe(...)`; `yo fix <path> --unsafe-wraps` wraps every such site. `yo unsafe-report` lists every function whose body contains one.")
+  );
+  with_code(
+    &format_error_message_with_help(tok, &`${what} is a raw operation: it must be written inside \`unsafe(...)\`.\n\n${why}`, &Option(String).Some(help)),
+    E_RAW_OPERATION_OUTSIDE_UNSAFE
+  )
+});
+/// The package a file of the content-addressed store belongs to, as
+/// `<name> <version>` from the nearest `yo.toml` above it, or `.None` for a
+/// file outside the store (the user's own, a path dependency's, std's). The
+/// store is read-only and checked against yo.lock, so nobody repairs a file
+/// there.
+_fetched_package_of :: (
+  fn(
+    module_path : &String,
+    // A package has a name to print.
+    ensures(match(&r, .Some(pkg) => (pkg.len() > usize(0)), .None => true))
+  ) -> (r : Option(String))
+)({
+  abs := _lex_abs_path(module_path);
+  if(!abs.contains("/store/sha256/"), {
+    return(.None);
+  });
+  dir := match(Path.new(abs.as_str()).parent(), .Some(d) => d.to_string(), .None => abs.clone());
+  manifest := match(find_manifest(&dir), .Some(m) => load_manifest(&m).ok(), .None => .None);
+  .Some(match(manifest, .Some(m) => if(m.version.len() > usize(0), `\`${m.name}\` ${m.version}`, `\`${m.name}\``), .None => String.from("a package without a readable yo.toml")))
+});
+/// The message of a union member read outside `unsafe(...)`.
+union_member_read_why :: (
+  fn(
+    member : &String,
+    union_type : &String,
+    // The text names both.
+    ensures(r.len() > (member.len() + union_type.len()))
+  ) -> (r : String)
+)(
+  `Reading union member \`${member}\` of \`${union_type}\` may reinterpret another member's bytes: a union does not record which member was written last, and the read is undefined behavior for a \`bool\`, an enum or a reference. For a checked sum type use an \`enum\` and \`match\` on its variants.`
 );
-/// May code at `module_path` call a builtin that destroys a place in place:
-/// `__yo_drop_in_place`, or an RC release (`__yo_decr_rc`, `__yo_decr_rc_atomic`,
-/// `__yo_dyn_drop`, `__yo_sometype_drop`, `__yo_drop_array_element`,
-/// `__yo_drop_tuple_element`)? None of them moves the place out, so on a field
-/// (`__yo_decr_rc(h.xs)`) the place stays readable after its storage is freed: a
-/// use-after-free safe code could write. They are gated like a raw-pointer
-/// dereference, except that only the FILE the call is written in counts: an
-/// enclosing `unsafe(...)` region does not, because a generic body is
-/// evaluated at its call site, so a pragma'd caller's `unsafe(generic_fn(...))`
-/// would otherwise admit a destroying call written in a safe file.
-/// `auto-generated://` code, which the compiler writes, is admitted. See
-/// issues/fixed/2026-10-21-the-drop-builtin-is-callable-outside-unsafe.md.
-is_destroying_builtin_call_capable :: (fn(module_path : &Option(String)) -> bool)(
-  is_implicitly_unsafe_capable_file(module_path)
-);
-/// The diagnostic every destroying-builtin gate raises; `place` is the
-/// argument as written.
-destroying_builtin_error_message :: (fn(builtin : &String, place : &String) -> String)(
-  `'${builtin}(...)' is not available in safe code: it destroys '${place}' in place without moving it out, so the place stays usable after what it owns is freed.
-
-To end a value early, call 'drop(x)': it moves 'x' in, and a later use is an error. A file that destroys a slot it owns through a raw pointer declares 'pragma(Pragma.AllowUnsafe);' and calls 'unsafe(drop_in_place(p))'.`
+/// Why a destroying builtin is raw: it destroys `place` in place.
+destroying_builtin_why :: (
+  fn(
+    place : &String,
+    // The text names the place.
+    ensures(r.len() > place.len())
+  ) -> (r : String)
+)(
+  `It destroys '${place}' in place without moving it out, so the place stays usable after what it owns is freed. To end a value early, call 'drop(x)': it moves 'x' in, and a later use is an error.`
 );
 /// The diagnostic `__yo_drop(...)` raises in any code the compiler did not
 /// synthesize. It is the compiler's own scope-end drop
-/// (`synthesized_drop_code`): no source file spells it, `AllowUnsafe` files
-/// and std included, so the message names the two ways source code ends a
-/// value.
+/// (`synthesized_drop_code`): no source file spells it, std included, so the
+/// message names the two ways source code ends a value.
 internal_drop_error_message :: (fn(place : &String) -> String)(
   `'${BF_DROP}(...)' is the compiler's own drop and cannot be written in source code: it would destroy '${place}' in place and leave it usable.
 
-To end a value early, call 'drop(x)': it moves 'x' in, and a later use is an error. A file that destroys a slot it owns through a raw pointer declares 'pragma(Pragma.AllowUnsafe);' and calls 'unsafe(drop_in_place(p))'.`
+To end a value early, call 'drop(x)': it moves 'x' in, and a later use is an error. Code that destroys a slot it owns through a raw pointer calls 'unsafe(drop_in_place(p))'.`
 );
-/// The diagnostic the ownership-accounting builtins raise outside an
-/// unsafe-capable file: `__yo_capture_field`, `__yo_incr_rc` and
-/// `__yo_incr_rc_atomic` add an owner (or a count) the compiler does not
-/// record, so the value is freed twice or leaked.
-/// They share the destroying builtins' gate
-/// (`is_destroying_builtin_call_capable`); the compiler's own uses are
-/// parsed from `auto-generated://` code or written in the prelude, which
-/// declares the pragma. See
-/// issues/fixed/2026-11-21-the-rc-ownership-builtins-are-callable-outside-unsafe.md.
-ownership_builtin_error_message :: (fn(builtin : &String, place : &String) -> String)(
-  `'${builtin}(...)' is not available in safe code: it adds an owner or a reference count to '${place}' that the compiler does not record, so the value is freed twice, used after it is freed, or leaked.
-
-To share a value, call 'Rc.clone(h)' or 'x.clone()'. These builtins are the compiler's own lowering of copies and drops; a file that genuinely needs one declares 'pragma(Pragma.AllowUnsafe);'.`
+/// Why an ownership-accounting builtin (`__yo_capture_field`, `__yo_incr_rc`,
+/// `__yo_incr_rc_atomic`) is raw: it adds an owner the compiler does not record.
+ownership_builtin_why :: (
+  fn(
+    place : &String,
+    // The text names the place.
+    ensures(r.len() > place.len())
+  ) -> (r : String)
+)(
+  `It adds an owner or a reference count to '${place}' that the compiler does not record, so the value is freed twice, used after it is freed, or leaked. To share a value, call 'Rc.clone(h)' or 'x.clone()'.`
 );
 /// Is this module path a compiler-synthesized expansion (a derive rule's
 /// output, a builtin's lowering)? Such URIs are tagged `auto-generated://...`.
@@ -246,6 +921,22 @@ is_auto_generated_expansion :: (fn(module_path : &Option(String)) -> bool)(
 is_compiler_synthesized_code :: (fn(module_path : &Option(String)) -> bool)(
   is_auto_generated_expansion(module_path)
 );
+/// The entry module `yo test` compiles as a batch (`--test-harness`), as an
+/// absolute path; empty in any other compile.
+(g_test_harness_module : RefCell(String)) = RefCell(String).new(String.new());
+/// Record the entry `yo test` compiles as a batch (`""` for any other
+/// compile).
+set_test_harness_module :: (fn(path : &String) -> unit)({
+  abs := if(path.len() == usize(0), String.new(), _lex_abs_path(path));
+  g_test_harness_module.with_mut({ abs }(m) => {
+    m.* = abs.clone();
+  });
+});
+/// Is `mp` (any spelling) the module `yo test` compiles as a batch?
+is_test_harness_module :: (fn(mp : &String) -> bool)({
+  harness := g_test_harness_module.with(m => m.clone());
+  (harness.len() > usize(0)) && (_lex_abs_path(mp) == harness)
+});
 /// Lexically absolutize a path for the std-prefix comparison below: strip a
 /// `file://` scheme, then absolutize. Purely lexical — no symlink
 /// resolution — matching how the loaders build std module URIs (a join on
@@ -261,13 +952,15 @@ _lex_abs_path :: (fn(p : &String) -> String)({
     s = s.substring(usize(7), s.len());
   });
   (path : Path) = Path.new(s.as_str());
+  // `..` resolves lexically: a `--std-path ../x/std` names the same tree as
+  // the `file://<abs>` path a demand-loaded std module carries.
   if(path.is_absolute(), {
-    return(path.to_string());
+    return(path.normalize().to_string());
   });
   match(
     current_dir(),
-    .Ok(d) => d.join(&path).to_string(),
-    .Err(_) => path.to_string()
+    .Ok(d) => d.join(&path).normalize().to_string(),
+    .Err(_) => path.normalize().to_string()
   )
 });
 /// Is `mp` a module under the standard library root? Module paths reach here
@@ -308,6 +1001,25 @@ is_std_module_path :: (fn(mp : &String, std_path : &String) -> bool)({
       b
     }
   )
+});
+/// Record the std root the evaluator runs against (the prelude's preload).
+note_std_root :: (fn(std_path : &String) -> unit)({
+  g_std_root.with_mut({ p : std_path.clone() }(r) => {
+    r.* = p.clone();
+  });
+});
+/// Is `mp` a module of the standard library this process runs against? The
+/// parallelism rules' audited base (D1's reach walk) is std's own code: the
+/// threading runtime and the collections it hands out.
+is_std_module :: (
+  fn(
+    mp : &String,
+    // No module is std before the root is known.
+    ensures(!r || (g_std_root.with(root_text => root_text.len()) > usize(0)))
+  ) -> (r : bool)
+)({
+  root := g_std_root.with(r => r.clone());
+  (root.len() > usize(0)) && is_std_module_path(mp, &root)
 });
 /// Does `name` start with `__yo_`, the compiler's namespace (VERDICTS-72)?
 /// A name there is a builtin the evaluator or codegen dispatches by spelling,
@@ -597,26 +1309,6 @@ is_global_mut_rule_exempt :: (fn(mp : &String, std_path : &String) -> bool)(
     }
   )
 );
-/// May code in this module HOLD a raw pointer value (bind, pass, store or
-/// return one — not only dereference it)? True for unsafe-capable files
-/// (`pragma(Pragma.AllowUnsafe)`), for compiler-synthesized expansions
-/// (`auto-generated://`, inheriting the caller's policy), and for the
-/// standard library — the audited trusted base, whose safe abstractions hand
-/// pointers between their own layers (`s.ptr()` into a byte buffer) without
-/// dereferencing them in every file. Everything else borrows elements with
-/// `for(&mut coll, x => …)` (plans/archive/INOUT_LOCAL_BINDINGS_AUDIT.md Phase D).
-is_pointer_value_capable_file :: (fn(module_path : &Option(String), std_path : &String) -> bool)(
-  match(
-    module_path,
-    .None => false,
-    .Some(mp) => {
-      if(is_implicitly_unsafe_capable_file(Option(String).Some(mp.clone())), {
-        return(true);
-      });
-      _is_std_module_path(mp.clone(), std_path.clone())
-    }
-  )
-);
 /// Is the module path permitted to define an OVERLOAD SET — an exported
 /// `Call` member holding a tuple of two or more candidate functions? Yo
 /// follows Rust: no function overloading. The single sanctioned use is
@@ -652,99 +1344,6 @@ is_prelude_or_generated_file :: (fn(module_path : &Option(String), std_path : &S
     }
   )
 );
-/// ── Safe mode: the class-1 panic vocabulary (D7, decided 2026-09-22;
-/// plans/backlog/SAFE_MODE.md §3 0c) ──
-///
-/// `unwrap` / `expect` / `unwrap_err` / `expect_err` on `Option`/`Result`
-/// discard failure information the receiver's type ALREADY gave the caller
-/// and abort on the failure case. Safe files may not call them: handle the failure case
-/// (`match` on the variants, `unwrap_or` / `unwrap_or_else`, or propagate).
-/// Deliberate abort (`panic`, `assert`) and value-level traps (indexing,
-/// `/`) are NOT class 1 and stay legal — the ban is exactly "a call may not
-/// erase a failure the type carries".
-///
-/// The registry is spelled as these predicates. `public_safe_report`'s
-/// class-1 section cross-checks the name list against every `Option`/`Result`
-/// method that reaches `__yo_panic`, and `tests/internal/memory-safety-paths.test.yo`
-/// runs it over the prelude: `expect_err` was missing from this list until
-/// that check existed (issues/fixed/result-expect-err-escapes-the-class-1-ban.md).
-is_class1_panic_method_name :: (fn(name : &String) -> bool)(
-  (name.* == "unwrap") || (name.* == "expect") || (name.* == "unwrap_err") || (name.* == "expect_err")
-);
-/// The receiver types whose extraction methods are class 1: the failure is
-/// IN the type. The value must BE an enum (`Option`/`Result` are enums), and
-/// the NAME is read through `type_to_string` rather than the `.EnumT` name
-/// field: real Option/Result TypeValues frequently carry an EMPTY name (the
-/// printer falls back to the display registry), so a name-field comparison
-/// never fired — probe-verified 2026-09-22: the fixture receiver's ExprInfo
-/// said `Option(i32)` and a name-field comparison returned false. The
-/// `(` in the prefix keeps a hypothetical user `OptionEx(` from matching.
-is_class1_panic_receiver_type :: (fn(t : &TypeValue) -> bool)(
-  match(
-    t_refine_inner(t),
-    Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => {
-      s := type_to_string(t);
-      s.starts_with(String.from("Option(")) || s.starts_with(String.from("Result(")) || (s == "Option") || (s == "Result")
-    },
-    // A `*(T)`-typed self parameter (`fn(self : *(Self))`-shaped impls):
-    // look through the pointer.
-    Rc(.Pointer(inner)) => is_class1_panic_receiver_type(&inner),
-    _ => false
-  )
-);
-/// The entry module `yo test` compiles as a batch (`--test-harness`), as an
-/// absolute path; empty in any other compile.
-(g_test_harness_module : RefCell(String)) = RefCell(String).new(String.new());
-/// Record the entry `yo test` compiles as a batch (`""` for any other
-/// compile).
-set_test_harness_module :: (fn(path : &String) -> unit)({
-  abs := if(path.len() == usize(0), String.new(), _lex_abs_path(path));
-  g_test_harness_module.with_mut({ abs }(m) => {
-    m.* = abs.clone();
-  });
-});
-/// Is `mp` (any spelling) the module `yo test` compiles as a batch?
-is_test_harness_module :: (fn(mp : &String) -> bool)({
-  harness := g_test_harness_module.with(m => m.clone());
-  (harness.len() > usize(0)) && (_lex_abs_path(mp) == harness)
-});
-/// Files exempt from the class-1 ban: test files (`*.test.yo` — an unwrapped `.None` fails the test loudly
-/// with a perfect diagnostic, which is the test doing its job),
-/// compiler-synthesized expansions (inheriting the caller's policy, like
-/// every gate here), and `pragma(Pragma.AllowUnsafe)` files.
-///
-/// The standard library gets NO blanket exemption: its safe files are
-/// held to the same rule as user code (the ratchet closed 2026-09-23 with
-/// the last safe-file sites migrated), and its `AllowUnsafe` files are
-/// exempt by the pragma exactly as a user's would be.
-///
-/// NOT exempt: comptime contexts. Verified 2026-09-22 on the seed: a
-/// comptime-known `Option(i32).None` receiver still emits a runtime unwrap
-/// (no CTFE folding), so a comptime carve-out would leave the panic
-/// reachable. The carve-out lands when comptime `unwrap` of `.None`
-/// becomes a compile error (the plan's VERIFY-and-make-so step).
-is_class1_panic_exempt_file :: (fn(module_path : &Option(String)) -> bool)(
-  match(
-    module_path,
-    .None => false,
-    .Some(mp) => {
-      if(mp.starts_with(String.from("auto-generated://")), {
-        return(true);
-      });
-      // The file `yo test` compiles as a batch (`--test-harness`), whatever
-      // its name: a plain module with in-file tests is one (found via the
-      // wasm32_wasi leg: every test whose body unwraps a Result rejected
-      // with E0611).
-      if(is_test_harness_module(mp), {
-        return(true);
-      });
-      if(mp.ends_with(String.from(".test.yo")), {
-        return(true);
-      });
-      file_has_pragma(Option(String).Some(mp.clone()), Pragma.AllowUnsafe)
-    }
-  )
-);
 export(
   register_file_pragma,
   set_test_harness_module,
@@ -752,23 +1351,39 @@ export(
   file_has_pragma,
   _clear_pragma_registry,
   _clear_pragma_for_module,
-  is_implicitly_unsafe_capable_file,
+  in_unsafe_region,
+  unsafe_region_admits,
+  unsafe_region_was_used,
+  UnsafeWrapSite,
+  set_unsafe_wrap_fix_mode,
+  is_unsafe_wrap_fix_mode,
+  take_unsafe_wrap_sites,
+  unsafe_gate,
+  unsafe_claim_gate,
+  unsafe_empty_wrap_recorded,
+  defer_unsafe_wrap_judgment,
+  judge_pending_unsafe_wraps,
+  pending_unsafe_wraps_mark,
+  unsafe_wrap_sites_mark,
+  drop_unsafe_wrap_sites_since,
+  drop_pending_unsafe_wraps_since,
+  judge_pending_unsafe_wraps_since,
+  raw_operation_error,
+  note_trait_impl_members,
+  is_trait_impl_member_body,
+  check_rule_t,
+  union_member_read_why,
+  destroying_builtin_why,
+  ownership_builtin_why,
   is_auto_generated_expansion,
   is_compiler_synthesized_code,
   is_global_mut_rule_exempt,
-  is_pointer_value_capable_file,
   is_overload_set_capable_file,
   is_prelude_or_generated_file,
-  is_union_member_read_capable,
-  union_member_read_error_message,
-  is_destroying_builtin_call_capable,
-  destroying_builtin_error_message,
   internal_drop_error_message,
-  ownership_builtin_error_message,
-  is_class1_panic_method_name,
-  is_class1_panic_receiver_type,
-  is_class1_panic_exempt_file,
   is_std_module_path,
+  note_std_root,
+  is_std_module,
   is_yo_namespace_name,
   may_bind_yo_namespace_name,
   reserved_yo_name_message,

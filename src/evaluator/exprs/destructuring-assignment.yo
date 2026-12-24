@@ -24,7 +24,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_to_string,
   alloc_global_expr_id
 } :: import("../../expr.yo");
-{ is_union_member_read_capable, union_member_read_error_message, reject_reserved_binder } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error, union_member_read_why, reject_reserved_binder } :: import("../memory-safety.yo");
 { Environment, add_variable_to_env, get_variables_from_env, variable_set_is_ref, variable_set_is_imm_borrow, mark_shared_reborrow_binding } :: import("../../env.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
@@ -42,6 +42,8 @@ pragma(Pragma.AllowUnsafe);
   register_extern_c_global_alias
 } :: import("../../expr-info.yo");
 { TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, t_slot_pointee, t_slot_is_mut_ref, t_reference_with_origin } :: import("../../types/definitions.yo");
+{ field_types_at_instance } :: import("../values/impl.yo");
+{ argument_origin_type } :: import("../calls/function.yo");
 { is_tuple_type, is_struct_type, is_union_type, is_module_type, is_enum_type, get_adopted_extern_c_type, type_decl_module } :: import("../../types/guards.yo");
 { private_member_blocked, generate_new_temp_variable_name } :: import("../../utils.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -50,7 +52,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
 { E_USE_OF_MOVED_VALUE } :: import("../../diagnostics.yo");
 { unknown_field_message, unknown_field_code, type_contains_rc_cell_or_move_only, type_requires_comptime_modifier, get_all_some_types } :: import("../../types/utils.yo");
-{ is_valid_variable_name, reject_malformed_mut_marker, variable_is_mut_borrow } :: import("../utils.yo");
+{ is_valid_variable_name, reject_malformed_mut_marker, variable_is_mut_borrow, with_declared_origins } :: import("../utils.yo");
 { is_mut_binding } :: import("../../expr.yo");
 { clone_value } :: import("../values/clone-value.yo");
 { AnyError } :: import("std/error");
@@ -304,8 +306,10 @@ handle_member_destructuring :: (
   });
   // Union destructuring requires exactly one field, and is a member READ:
   // the same safe-mode gate as `u.x` (property-access.yo).
-  if(is_union_type(rhs_type) && !is_union_member_read_capable(Option(String).Some(ast_expr_token(lhs).*.module_path.*.clone()), ctx.unsafe_context), {
-    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(lhs), union_member_read_error_message(ast_expr_to_string(lhs), type_to_string(rhs_type)))))));
+  // Written inside `unsafe(...)` (a block around the binding and its uses), or
+  // read as `unsafe(u.x)`.
+  if(is_union_type(rhs_type) && !unsafe_gate(&ast_expr_token(lhs), lhs, &String.from("reading a union member"), true), {
+    return(.Err(dyn(Box.new(raw_operation_error(&ast_expr_token(lhs), &`Destructuring the union member \`${ast_expr_to_string(lhs)}\``, &union_member_read_why(&ast_expr_to_string(lhs), &type_to_string(rhs_type)))))));
   });
   if(is_union_type(rhs_type), {
     if(!(lhs_fields.len() == usize(1)), {
@@ -922,6 +926,12 @@ evaluate_destructuring_assignment :: (
   rhs_info := match(rhs_info_opt, .Some(ri) => Rc.clone(ri), .None => new_expr_info(env, Rc.new(TypeValueNode.Unit)));
   .Ok(try(destructure_type(lhs, rhs, &Rc.clone(rhs_info.ty()), &rhs_info.value(), env, is_compile_time_only, consumes, false, ctx)))
 });
+/// The type `ty` of the destructured `source`, with the origins that the place
+/// it is read from declares (a parameter's own slot, a field of one). That slot
+/// may still name the type parameters `ty` has solved.
+_source_type_at_place :: (fn(source : &AstExpr, ty : &TypeValue, env : &Environment, ctx : &EvalContext, ensures(is_struct_type(&r) == is_struct_type(ty))) -> (r : TypeValue))(
+  match(argument_origin_type(source, env, ctx), .Some(at) => with_declared_origins(ty, &t_slot_pointee(&at), u32(0)), .None => Rc.clone(ty))
+);
 /// Destructure a value of `rhs_type` (`rhs` names it, for the diagnostics):
 /// the type dispatch of `evaluate_destructuring_assignment`, and of a lending
 /// destructuring, whose source is a place it does not evaluate as a value.
@@ -961,7 +971,7 @@ destructure_type :: (
     );
     field_types_opt := match(
       &rhs_type,
-      Rc(.Struct({ field_types : ft })) => Option(SharedList(TypeValue)).Some(Rc.clone(ft)),
+      Rc(.Struct({ id : _ })) => Option(SharedList(TypeValue)).Some(field_types_at_instance(&_source_type_at_place(rhs, &rhs_type, env, ctx))),
       Rc(.Union(_, _, ft)) => Option(SharedList(TypeValue)).Some(Rc.clone(ft)),
       _ => Option(SharedList(TypeValue)).None
     );

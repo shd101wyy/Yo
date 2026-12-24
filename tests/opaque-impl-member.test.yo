@@ -1,0 +1,146 @@
+// A method on a value of an opaque type `Impl(Trait)` is the member of the
+// trait the bound names, or of one of its supertraits, as in a generic body
+// bounded by the trait: never the concrete type's own member of that name, nor
+// another trait's
+// (issues/fixed/2026-12-23-a-method-on-an-opaque-value-runs-the-types-first-member-of-that-name.md).
+{ assert } :: import("std/assert");
+Num :: trait(get : (fn(self : &Self) -> i32));
+Alt :: trait(get : (fn(self : &Self) -> i32));
+// The type's own `get` stands before the trait's.
+Before :: struct(n : i32);
+impl(Before, get : (fn(self : &Self) -> i32)(self.n + i32(1000)), only : (fn(self : &Self) -> i32)(self.n));
+impl(Before, Num(get : (fn(self : &Self) -> i32)(self.n)));
+Other :: trait(other : (fn(self : &Self) -> i32));
+impl(Before, Other(other : (fn(self : &Self) -> i32)(self.n)));
+before :: (fn(n : i32) -> Impl(Num))(Before(n : n));
+// The type's own `get` stands after the trait's.
+After :: struct(n : i32);
+impl(After, Num(get : (fn(self : &Self) -> i32)(self.n)));
+impl(After, get : (fn(self : &Self) -> i32)(self.n + i32(1000)));
+after :: (fn(n : i32) -> Impl(Num))(After(n : n));
+// Two traits with one member name, in both orders.
+AltFirst :: struct(n : i32);
+impl(AltFirst, Alt(get : (fn(self : &Self) -> i32)(self.n + i32(500))));
+impl(AltFirst, Num(get : (fn(self : &Self) -> i32)(self.n)));
+alt_first :: (fn(n : i32) -> Impl(Num))(AltFirst(n : n));
+alt_first_both :: (fn(n : i32) -> Impl(Num, Alt))(AltFirst(n : n));
+AltLast :: struct(n : i32);
+impl(AltLast, Num(get : (fn(self : &Self) -> i32)(self.n)));
+impl(AltLast, Alt(get : (fn(self : &Self) -> i32)(self.n + i32(500))));
+alt_last :: (fn(n : i32) -> Impl(Num))(AltLast(n : n));
+// A supertrait, a supertrait's supertrait and a trait default, each beside the
+// type's own member of that name.
+Root :: trait(root : (fn(self : &Self) -> i32));
+Base :: trait(base : (fn(self : &Self) -> i32), where(Self <: Root));
+Der :: trait(
+  der : (fn(self : &Self) -> i32),
+  (dflt : (fn(self : &Self) -> i32)) ?= (self -> (self.der() + i32(100))),
+  where(Self <: Base)
+);
+S :: struct(n : i32);
+impl(
+  S,
+  root : (fn(self : &Self) -> i32)(i32(9000)),
+  base : (fn(self : &Self) -> i32)(i32(9001)),
+  der : (fn(self : &Self) -> i32)(i32(9002)),
+  dflt : (fn(self : &Self) -> i32)(i32(9003))
+);
+impl(S, Root(root : (fn(self : &Self) -> i32)(i32(6))));
+impl(S, Base(base : (fn(self : &Self) -> i32)(i32(7))));
+impl(S, Der(der : (fn(self : &Self) -> i32)(i32(8))));
+derived :: (fn() -> Impl(Der))(S(n : i32(0)));
+// A parameterized trait: the bound `Get(U)` of a call at `U := i32` is the
+// type's `Get(i32)`, beside its `Get(bool)` and its own `at`.
+Get :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(at : (fn(self : &Self, t : T) -> i32)));
+G :: struct(n : i32);
+impl(G, at : (fn(self : &Self, t : i32) -> i32)(i32(9000)));
+impl(G, Get(bool)(at : (fn(self : &Self, t : bool) -> i32)(i32(9001))));
+impl(G, Get(i32)(at : (fn(self : &Self, t : i32) -> i32)(self.n + t)));
+at_i32 :: (fn(n : i32) -> Impl(Get(i32)))(G(n : n));
+at_generic :: (fn(generic(T : Type, U : Type), x : &T, u : U, where(T <: Get(U))) -> i32)(x.at(u));
+Echo :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(echo : (fn(self : &Self) -> T)));
+impl(G, echo : (fn(self : &Self) -> i32)(i32(9002)));
+impl(G, Echo(i32)(echo : (fn(self : &Self) -> i32)(self.n)));
+echo_generic :: (fn(generic(T : Type, U : Type), x : &T, _u : &U, where(T <: Echo(U))) -> U)(x.echo());
+/// An opaque value bounded by a trait at the caller's type.
+keeper :: (fn(generic(T : Type), _k : &T, where(T <: Copy)) -> Impl(Coroutine(T)(Yield := unit, Return := T)))(
+  coro((first : T) => {
+    mut(last) := first;
+    last = yield(());
+    last
+  })
+);
+// Operators.
+E :: struct(n : i32);
+impl(E, eq : (fn(self : &Self, other : &Self) -> bool)(false));
+impl(E, Eq(E)((==) : ((a, b) -> (a.n == b.n))));
+impl(E, Ord(E)((<) : ((a, b) -> (a.n < b.n)), (<=) : ((a, b) -> (a.n <= b.n)), (>) : ((a, b) -> (a.n > b.n)), (>=) : ((a, b) -> (a.n >= b.n))));
+ord_value :: (fn(n : i32) -> Impl(Ord(E)))(E(n : n));
+eq_value :: (fn(n : i32) -> Impl(Eq(E)))(E(n : n));
+// The same reads through parameters.
+wrap :: (fn(generic(T : Type), v : T) -> Option(T))(Option(T).Some(v));
+rd :: (fn(x : &Impl(Num)) -> i32)(x.get());
+rg :: (fn(generic(T : Type), x : &T, where(T <: Num)) -> i32)(x.get());
+rg_both :: (fn(generic(T : Type), x : &T, where(T <: (Num, Alt))) -> i32)(x.get());
+supers_generic :: (fn(generic(T : Type), x : &T, where(T <: Der)) -> i32)((x.root() * i32(100)) + (x.base() * i32(10)) + x.der());
+supers_impl :: (fn(x : &Impl(Der)) -> i32)((x.root() * i32(100)) + (x.base() * i32(10)) + x.der());
+test("the type's own member of the same name is not the trait's", {
+  a := before(i32(1));
+  b := after(i32(2));
+  assert(a.get() == i32(1), "declared before the trait's");
+  assert(b.get() == i32(2), "declared after the trait's");
+  assert(before(i32(3)).get() == i32(3), "on the call itself");
+  assert(Before(n : i32(1)).get() == i32(1001), "a value of the named type has its own");
+});
+test("another trait's member of the same name is not the bound's", {
+  a := alt_first(i32(1));
+  b := alt_last(i32(2));
+  assert((a.get() == i32(1)) && (b.get() == i32(2)), "in either order");
+  // issues/2026-11-25-two-bounds-declaring-the-same-method-pick-one-silently.md
+  c := alt_first_both(i32(1));
+  assert(c.get() == rg_both(&AltFirst(n : i32(1))), "two bounds with the member choose as a generic body does");
+});
+test("a supertrait's member, and a trait default", {
+  s := derived();
+  assert((s.der() == i32(8)) && (s.dflt() == i32(108)), "the bound's own, and its default");
+  assert((s.base() == i32(7)) && (s.root() == i32(6)), "its supertrait's, and that one's supertrait's");
+  n := S(n : i32(0));
+  assert((supers_generic(&n) == i32(678)) && (supers_impl(&n) == i32(678)), "in a bounded body, a named type");
+  assert((supers_generic(&s) == i32(678)) && (supers_impl(&s) == i32(678)), "in a bounded body, the opaque value");
+});
+test("a parameterized trait's member", {
+  a := at_i32(i32(1));
+  assert(a.at(i32(2)) == i32(3), "the instance the bound names");
+  g := G(n : i32(1));
+  assert(at_generic(&g, i32(2)) == i32(3), "in a body bounded at a type parameter");
+  assert(at_generic(&g, true) == i32(9001), "and at another argument");
+  assert(echo_generic(&g, &i32(0)) == i32(1), "a member that only returns the argument's type");
+  k := i64(0);
+  mut(c) := keeper(&k);
+  assert(match(c.resume(i64(4)), .Yielded(_) => true, .Complete(_) => false), "a coroutine over a type parameter");
+  assert(match(c.resume(i64(9)), .Yielded(_) => false, .Complete(r) => (r == i64(9))), "to its end");
+});
+test("an operator", {
+  a := eq_value(i32(1));
+  assert(a == E(n : i32(1)), "equal");
+  assert(!(a == E(n : i32(2))), "not equal");
+  assert((a != E(n : i32(2))) && !(a != E(n : i32(1))), "the trait's default operator");
+  o := ord_value(i32(1));
+  assert((o < E(n : i32(2))) && (o <= E(n : i32(1))), "less");
+  assert(!(o > E(n : i32(1))), "greater");
+});
+test("bound to a local, passed on, in an option", {
+  a := before(i32(1));
+  b := a;
+  assert(b.get() == i32(1), "a second binding");
+  assert((rd(&b) == i32(1)) && (rg(&b) == i32(1)), "passed to a parameter with the bound");
+  r := &b;
+  assert(r.get() == i32(1), "through a reference");
+  match(wrap(b), .Some(v) => assert(v.get() == i32(1), "a payload"), .None => assert(false, "it was wrapped"));
+});
+test("a member no bound names is not found (E0610)", {
+  a := before(i32(1));
+  comptime_expect_error(a.only(), "No method \"only\"");
+  comptime_expect_error(a.other(), "No method \"other\"");
+  assert(a.get() == i32(1), "the bound's member is");
+});

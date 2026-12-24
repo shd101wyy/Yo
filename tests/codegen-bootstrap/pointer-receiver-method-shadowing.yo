@@ -27,27 +27,27 @@ impl(
   MyStruct(T),
   new : (fn(v : &T) -> Self)(Self(v.*)),
   add : (fn(self : *Self, value : &T, where(T <: Add(T))) -> unit)({
-    self.*.value = (self.*.value + value.*);
+    unsafe(self.*.value = (self.*.value + value.*));
   }),
   another_add : (fn(self : *Self, value : &T, where(T <: Add(T))) -> unit)({
-    self.add(value);
+    unsafe(self.add(value));
   })
 );
 
 main :: (fn() -> unit)({
   x := MyStruct(i32).new(10);
-  x.add(3);
+  unsafe(x.add(3));
   assert(x.value == 13, "pointee method wins over the pointer intrinsic");
   y := MyStruct(i32).new(10);
-  y.another_add(4);
+  unsafe(y.another_add(4));
   assert(y.value == 14, "method-to-method call through *(Self)");
   // Pointer arithmetic and comparison still resolve to the pointer's impls.
   n := 12;
-  p := addr_of(n);
-  q := p.add(2);
+  p := unsafe(addr_of(n));
+  q := unsafe(p.add(2));
   assert(q > p, "pointer arithmetic still reaches *(T).add");
-  assert(q.offset_from(p) == 2, "pointer distance");
-  z := q.sub(2);
+  assert(unsafe(q.offset_from(p)) == 2, "pointer distance");
+  z := unsafe(q.sub(2));
   assert(z == p, "pointer round trip");
 });
 export(main);

@@ -62,8 +62,8 @@ boundary carries only integers, floats and raw pointers.
   it. A function you forget to export gets a mangled name, and the link fails
   with `wasm-ld: error: symbol exported via --export not found: transform`.
 - **A library needs no `main`.** Export the API functions and nothing else.
-- **Raw pointer types need `pragma(Pragma.AllowUnsafe);`** at the top of the
-  file, and every dereference or pointer offset sits inside `unsafe(...)`
+- **A raw pointer parameter is an ordinary parameter type**, and every
+  dereference or pointer offset sits inside `unsafe(...)`
   ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md)).
 
 On `wasm32` the parameter types map to C, and from there to JavaScript numbers,
@@ -96,13 +96,12 @@ Here is a complete library that follows them:
 ```yo
 // src/wasm_api.yo
 //! `transform`: bytes in, freshly allocated bytes out.
-pragma(Pragma.AllowUnsafe);
 
 { GlobalAllocator } :: import("std/allocator");
 
 wasm_alloc :: (fn(size : usize) -> ?*u8)(
   match(
-    GlobalAllocator.malloc(size),
+    unsafe(GlobalAllocator.malloc(size)),
     .Some(p) => .Some((*u8)(p)),
     .None => .None
   )
@@ -111,7 +110,7 @@ wasm_alloc :: (fn(size : usize) -> ?*u8)(
 wasm_free :: (fn(ptr : ?*u8) -> unit)(
   match(
     ptr,
-    .Some(p) => GlobalAllocator.free(.Some((*void)(p))),
+    .Some(p) => unsafe(GlobalAllocator.free(.Some((*void)(p)))),
     .None => ()
   )
 );
@@ -176,12 +175,11 @@ buffer behind it: use it during the call, and copy it
 
 ```yo
 //! Borrow the caller's bytes as a `&str` for the length of one call.
-pragma(Pragma.AllowUnsafe);
 
 /// Count the bytes equal to `needle` in the `input_len` bytes at `input_ptr`.
 count_byte :: (fn(input_ptr : *u8, input_len : usize, needle : u8) -> usize)({
   // A view, not a copy: valid only until the caller frees `input_ptr`.
-  view := str.from_raw_parts(input_ptr, input_len);
+  view := unsafe(str.from_raw_parts(input_ptr, input_len));
   (mut(n) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
   while(i < view.len(), {
@@ -395,7 +393,6 @@ smoke test calls the API the way JavaScript will. It imports `wasm_api.yo`, so i
 ```yo ignore
 // src/smoke.yo
 //! Native smoke test for the WASM API: run it under AddressSanitizer first.
-pragma(Pragma.AllowUnsafe);
 
 { println } :: import("std/fmt");
 { wasm_free, transform } :: import("./wasm_api.yo");

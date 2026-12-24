@@ -600,7 +600,7 @@ has_pending_emittable_drop :: (fn(expr : &AstExpr, context : &FunctionGeneration
         while((i < drops.len()) && !found, {
           match(
             drops.get(i).cloned(),
-            .Some(d) => if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(&d)) && !is_deferred_drop_for_closure_capture(&d, &context.current_closure_captures, sm_owns_fnonce_captures(context)), {
+            .Some(d) => if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(&d)) && !is_deferred_drop_for_closure_capture(&d, &context.current_closure_captures, context.current_closure_capture_frame_level, sm_owns_fnonce_captures(context), &context.base), {
               emittable := if(
                 _drop_target_is_parameter(&d, context),
                 true,
@@ -686,7 +686,7 @@ generate_deferred_drop_expressions :: (
                 // (issues/fixed/2026-10-31-a-single-expression-body-releases-an-fnonce-parameters-captures-before-calling-it.md).
                 post_call := (split_fnonce_post_call && is_fnonce_post_call_release(ast_expr_id(&drop_expr)));
                 param_filtered := ((skip_param_drops && (param_target || post_call)) || (only_param_drops && !(param_target || post_call)));
-                skip_capture := (param_filtered || is_deferred_drop_for_closure_capture(&drop_expr, &context.current_closure_captures, sm_owns_fnonce_captures(context)));
+                skip_capture := (param_filtered || is_deferred_drop_for_closure_capture(&drop_expr, &context.current_closure_captures, context.current_closure_capture_frame_level, sm_owns_fnonce_captures(context), &context.base));
                 // Skip a drop whose target TEMP was never emitted as a C declaration
                 // (declaration elided while its deferred-drop survived) — emitting
                 // `__yo_decr_rc(undeclared_temp)` is an undeclared-identifier error.
@@ -814,7 +814,7 @@ generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, ind
         while(i < early_drops.len(), {
           match(
             early_drops.get(i).cloned(),
-            .Some(drop_expr) => if(!is_deferred_drop_for_closure_capture(&drop_expr, &context.current_closure_captures, sm_owns_fnonce_captures(context)), {
+            .Some(drop_expr) => if(!is_deferred_drop_for_closure_capture(&drop_expr, &context.current_closure_captures, context.current_closure_capture_frame_level, sm_owns_fnonce_captures(context), &context.base), {
               // Gate: the drop target's C declaration must have been emitted AND
               // its enclosing C block must still be open at this exact point
               // (block-scope stack — same authoritative C-emission-order signal

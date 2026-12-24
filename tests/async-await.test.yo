@@ -7872,8 +7872,8 @@ _a2_bump_pair_later :: (fn(c : &mut _A2Pair, io : Io) -> Impl(Future(i32)))(
 _a2_temps_in_sm :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     io.await(yield_now(io));
-    a := io.await(_a2_bump_pair_later(&mut _a2_make_pair(i32(19)), io));
-    b := io.await(_a2_make_pair(i32(19)).later(io));
+    a := unsafe(io.await(_a2_bump_pair_later(&mut _a2_make_pair(i32(19)), io)));
+    b := unsafe(io.await(_a2_make_pair(i32(19)).later(io)));
     a + b
   })
 );
@@ -8022,7 +8022,7 @@ _LentCell :: struct(v : i32);
 impl(
   _LentCell,
   ptr : (fn(self : &mut Self) -> *i32)(
-    addr_of(self.v)
+    unsafe(addr_of(self.v))
   )
 );
 _fill_then_read_lent :: (fn(tag : u8, io : Io) -> Impl(Future(i32)))(
@@ -8033,18 +8033,18 @@ _fill_then_read_lent :: (fn(tag : u8, io : Io) -> Impl(Future(i32)))(
     q := cell.ptr();
     (mut(i) : usize) = usize(0);
     while(i < usize(64), i = (i + usize(1)), {
-      p.add(i).* = tag;
+      unsafe(p.add(i).* = tag);
     });
-    q.* = i32(tag);
+    unsafe(q.* = i32(tag));
     io.await(sleep(u64(5), io));
     (mut(bad) : i32) = i32(0);
     (mut(j) : usize) = usize(0);
     while(j < usize(64), j = (j + usize(1)), {
-      if(!(p.add(j).* == tag), {
+      if(!(unsafe(p.add(j).*) == tag), {
         bad = (bad + i32(1));
       });
     });
-    if(!(q.* == i32(tag)), {
+    if(!(unsafe(q.*) == i32(tag)), {
       bad = (bad + i32(100));
     });
     bad

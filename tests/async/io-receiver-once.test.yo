@@ -1,0 +1,103 @@
+//! The receiver of `io.await(f)`, `io.spawn(f)` and `io.spawn_scoped(f)` runs
+//! once and before the future.
+//! issues/fixed/2026-12-23-an-io-receiver-that-is-a-call-runs-twice-and-after-the-argument.md
+pragma(Pragma.SkipWasm32Emscripten);
+pragma(Pragma.SkipWasm32Wasi);
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+{ ArrayList } :: import("std/collections/array-list");
+
+(mut(g_log) : i64) = i64(0);
+_log :: (fn(digit : i64) -> unit)({
+  g_log = ((g_log * i64(10)) + digit);
+});
+_get :: (fn(io : Io) -> Io)({
+  _log(i64(1));
+  io
+});
+_make :: (fn(n : i32, io : Io) -> Impl(Future(i32)))({
+  _log(i64(2));
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    _log(i64(3));
+    n
+  })
+});
+_ready :: (fn(n : i32, io : Io) -> Impl(Future(i32)))({
+  _log(i64(2));
+  io.async((e : Io) => n)
+});
+_first :: (fn() -> usize)({
+  _log(i64(1));
+  usize(0)
+});
+test("a receiver that is a call, outside a task", {
+  g_log = i64(0);
+  assert(_get(io).await(_make(i32(5), io)) == i32(5), "the awaited value");
+  assert(g_log == i64(123), "await: the receiver, the future, the body");
+  g_log = i64(0);
+  h := _get(io).spawn(_make(i32(6), io));
+  assert(match(h.await(), .Some(v) => v, .None => i32(0)) == i32(6), "the spawned value");
+  assert(g_log == i64(123), "spawn: the receiver, the future, the body");
+});
+test("a receiver read through an index call", {
+  mut(ios) := ArrayList(Io).new();
+  ios.push(io);
+  g_log = i64(0);
+  assert(ios(_first()).await(_make(i32(5), io)) == i32(5), "the awaited value");
+  assert(g_log == i64(123), "await through an index");
+  f := _make(i32(7), io);
+  g_log = i64(0);
+  assert(ios(_first()).await(f) == i32(7), "a named future");
+  assert(g_log == i64(13), "a named future: the receiver once");
+  g_log = i64(0);
+  h := ios(_first()).spawn(_make(i32(6), io));
+  assert(match(h.await(), .Some(v) => v, .None => i32(0)) == i32(6), "the spawned value");
+  assert(g_log == i64(123), "spawn through an index");
+});
+/// The value of a task that another task started, without a blocking wait.
+_joined :: (fn(h : JoinHandle(i32), io : Io) -> Impl(Future(i32)))(
+  io.async({ h }(e : Io) => {
+    while(!h.is_finished(), {
+      e.await(yield_now(e));
+    });
+    match(h.await(), .Some(v) => v, .None => i32(0))
+  })
+);
+test("a receiver that is a call, in a task", {
+  r := io.await(
+    io.async((e : Io) => {
+      g_log = i64(0);
+      (mut(sum) : i32) = _get(e).await(_make(i32(5), e));
+      assert(g_log == i64(123), "await in a task");
+      g_log = i64(0);
+      sum = (sum + _get(e).await(_ready(i32(1), e)));
+      assert(g_log == i64(12), "await of a future that never suspends");
+      g_log = i64(0);
+      h := _get(e).spawn(_make(i32(6), e));
+      sum = (sum + e.await(_joined(h, e)));
+      assert(g_log == i64(123), "spawn in a task");
+      g_log = i64(0);
+      hs := _get(e).spawn_scoped(_make(i32(8), e));
+      sum = (sum + match(e.await(hs.join(e)), .Some(v) => v, .None => i32(0)));
+      assert(g_log == i64(123), "spawn_scoped in a task");
+      sum
+    })
+  );
+  assert(r == i32(20), "every value arrived");
+});
+test("a receiver held while the future's own operand suspends", {
+  r := io.await(
+    io.async((e : Io) => {
+      g_log = i64(0);
+      a := _get(e).await(_make(e.await(_make(i32(4), e)), e));
+      assert(g_log == i64(12323), "the receiver runs before the operand's await");
+      g_log = i64(0);
+      h := _get(e).spawn(_make(e.await(_make(i32(3), e)), e));
+      b := e.await(_joined(h, e));
+      assert(g_log == i64(12323), "the spawn's receiver too");
+      a + b
+    })
+  );
+  assert(r == i32(7), "both values arrived");
+});

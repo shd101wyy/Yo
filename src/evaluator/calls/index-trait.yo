@@ -1204,6 +1204,20 @@ _locals_moved_inside :: (fn(e : &AstExpr, env : &Environment) -> ArrayList(_Move
 _specialize_index_method :: (
   fn(mv : &Option(EvalValue), mty : &TypeValue, expr : &AstExpr, caller_env : &Environment, ctx : &mut EvalContext, idx_expr : &AstExpr, out : &mut ArrayList(EvalValue)) -> unit
 )({
+  recv := match(expr, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
+  margs := ArrayList(AstExpr).new();
+  margs.push(Rc.clone(recv));
+  margs.push(Rc.clone(idx_expr.*));
+  specialize_method_for_call(mv, mty, expr, &recv, &margs, caller_env, ctx, out);
+});
+/// The specialization of the method `mv : mty` for the call `expr` of
+/// `callee` over `margs`, its receiver first. The call itself is already
+/// dispatched and judged: this evaluates it once more against the generic
+/// impl's own method, only to mint the function codegen emits, and pushes it
+/// to `out`. A failure pushes nothing.
+specialize_method_for_call :: (
+  fn(mv : &Option(EvalValue), mty : &TypeValue, expr : &AstExpr, callee : &AstExpr, margs : &ArrayList(AstExpr), caller_env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(EvalValue), ensures(out.len() >= old(out.len()))) -> unit
+)({
   // The swallowed error returns out of the trial below, past the restores
   // of the function-body context the specialization installed, and a later
   // `return(...)` in the CALLER's body was then checked against the index
@@ -1246,12 +1260,11 @@ _specialize_index_method :: (
   // beside the key, the exact shape `_reject_if_container_reachable`
   // part (b) rejects for USER calls, and a rejection swallowed here falls
   // back to the unspecialized method (never emitted). The trial's error
-  // is returned out of `_specialize_index_method_trial` (the trial's own fn),
+  // is returned out of `_specialize_method_trial` (the trial's own fn),
   // so this restore runs on both paths.
   saved_trial_recv := ctx.index_specialization_trial_recv_id;
-  trial_recv := match(expr, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
-  ctx.index_specialization_trial_recv_id = Option(ExprId).Some(ast_expr_id(&trial_recv));
-  _specialize_index_method_trial(mv, mty, expr, caller_env, ctx, idx_expr, out);
+  ctx.index_specialization_trial_recv_id = margs.get(usize(0)).map(trial_recv => ast_expr_id(trial_recv));
+  _specialize_method_trial(mv, mty, expr, callee, margs, caller_env, ctx, out);
   ctx.index_specialization_trial_recv_id = saved_trial_recv;
   mi = usize(0);
   while(mi < moved.len(), mi = (mi + usize(1)), {
@@ -1282,15 +1295,10 @@ _specialize_index_method :: (
     .None => ()
   );
 });
-_specialize_index_method_trial :: (
-  fn(mv : &Option(EvalValue), mty : &TypeValue, expr : &AstExpr, caller_env : &Environment, ctx : &mut EvalContext, idx_expr : &AstExpr, out : &mut ArrayList(EvalValue)) -> unit
+_specialize_method_trial :: (
+  fn(mv : &Option(EvalValue), mty : &TypeValue, expr : &AstExpr, callee : &AstExpr, margs : &ArrayList(AstExpr), caller_env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(EvalValue), ensures(out.len() >= old(out.len()))) -> unit
 )({
-  recv := match(expr, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
-  margs := ArrayList(AstExpr).new();
-  margs.push(Rc.clone(recv));
-  margs.push(Rc.clone(idx_expr.*));
-
-  r := match(try_to_call_function_with_arguments(mv, mty, expr, &recv, &margs, caller_env, ctx, true, false, false), .Ok(v) => v, .Err(_err) => return(()));
+  r := match(try_to_call_function_with_arguments(mv, mty, expr, callee, margs, caller_env, ctx, true, false, false), .Ok(v) => v, .Err(_err) => return(()));
   match(
     r.specialized_function_value.clone(),
     .Some(sv) => {
@@ -2555,4 +2563,4 @@ register_promote_index_places :: (fn() -> unit)({
   ()
 });
 export(try_to_call_with_index_trait, promote_index_places_for_write, register_promote_index_places);
-export(has_index_impl);
+export(has_index_impl, specialize_method_for_call);

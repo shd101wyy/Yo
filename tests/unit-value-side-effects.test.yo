@@ -14,15 +14,15 @@ extern(
 
 bump :: (fn(p : *i32) -> i32)({
   unsafe(consume(p.* = (p.* + i32(1))));
-  p.*
+  unsafe(p.*)
 });
 
 test("A bound __yo_incr_rc still increments", {
   a := Rc.new(i32(5));
   cell := unsafe(unsafe.cast(&a, *void));
-  _p := __yo_incr_rc(cell);
+  _p := unsafe(__yo_incr_rc(cell));
   assert(Rc.strong_count(&a) == usize(2), "the binding's increment ran");
-  __yo_decr_rc(cell);
+  unsafe(__yo_decr_rc(cell));
   assert(Rc.strong_count(&a) == usize(1), "balanced");
 });
 
@@ -30,35 +30,35 @@ test("A __yo_incr_rc assigned to a unit local still increments", {
   a := Rc.new(i32(5));
   cell := unsafe(unsafe.cast(&a, *void));
   mut(m) := ();
-  m = __yo_incr_rc(cell);
+  m = unsafe(__yo_incr_rc(cell));
   assert(Rc.strong_count(&a) == usize(2), "the assignment's increment ran");
-  __yo_decr_rc(cell);
+  unsafe(__yo_decr_rc(cell));
 });
 
 test("A __yo_incr_rc tuple element still increments", {
   a := Rc.new(i32(5));
   cell := unsafe(unsafe.cast(&a, *void));
-  t := (__yo_incr_rc(cell), i32(2));
+  t := (unsafe(__yo_incr_rc(cell)), i32(2));
   assert(Rc.strong_count(&a) == usize(2), "the element's increment ran");
   assert(t.1 == i32(2), "the other element");
-  __yo_decr_rc(cell);
+  unsafe(__yo_decr_rc(cell));
 });
 
 test("A __yo_incr_rc statement in a valued block still increments", {
   a := Rc.new(i32(5));
   cell := unsafe(unsafe.cast(&a, *void));
   x := {
-    __yo_incr_rc(cell);
+    unsafe(__yo_incr_rc(cell));
     i32(5)
   };
   assert(x == i32(5), "the block's value");
   assert(Rc.strong_count(&a) == usize(2), "the block's increment ran");
-  __yo_decr_rc(cell);
+  unsafe(__yo_decr_rc(cell));
 });
 
 test("A consumed pointer write in a valued block still stores", {
   mut(n) := i32(0);
-  p := addr_of(n);
+  p := unsafe(addr_of(n));
   x := {
     unsafe(consume(p.* = i32(7)));
     i32(5)
@@ -70,7 +70,7 @@ test("A consumed pointer write in a valued block still stores", {
 test("A consumed call in a valued block still runs", {
   mut(n) := i32(0);
   x := {
-    consume(bump(addr_of(n)));
+    consume(unsafe(bump(addr_of(n))));
     i32(5)
   };
   assert(x == i32(5), "the block's value");
@@ -85,7 +85,7 @@ test("A bound consume of an extern call still runs the call", {
 
 test("A bound consume of a call still runs the call", {
   mut(n) := i32(0);
-  _a := consume(bump(addr_of(n)));
+  _a := consume(unsafe(bump(addr_of(n))));
   assert(n == i32(1), "the call ran");
 });
 
@@ -104,7 +104,7 @@ test("A consume releasing a handle in a valued block still releases it", {
 test("An initializing assignment in a tuple element still stores", {
   mut(n) := i32(0);
   a : i32;
-  t := (a = bump(addr_of(n)), i32(2));
+  t := (a = unsafe(bump(addr_of(n))), i32(2));
   assert(n == i32(1), "the right side ran");
   assert(a == i32(1), "the store ran");
   assert(t.1 == i32(2), "the other element");
@@ -113,17 +113,17 @@ test("An initializing assignment in a tuple element still stores", {
 test("An initializing assignment bound, in a valued block or consumed still stores", {
   mut(n) := i32(0);
   b : i32;
-  _u := (b = bump(addr_of(n)));
+  _u := (b = unsafe(bump(addr_of(n))));
   assert(b == i32(1), "the bound store ran");
   c : i32;
   x := {
-    c = bump(addr_of(n));
+    c = unsafe(bump(addr_of(n)));
     i32(5)
   };
   assert(x == i32(5), "the block's value");
   assert(c == i32(2), "the block's store ran");
   e : i32;
-  _v := consume(e = bump(addr_of(n)));
+  _v := consume(e = unsafe(bump(addr_of(n))));
   assert(e == i32(3), "the consumed store ran");
 });
 
@@ -141,7 +141,7 @@ test("consume under a unit expected type accepts a non-unit argument", {
   assert(r == i32(1), "the callee's result");
   assert(n == i32(0), "the argument's call ran");
   n = i32(5);
-  clear_tail(addr_of(n));
+  unsafe(clear_tail(addr_of(n)));
   assert(n == i32(0), "the tail's call ran");
 });
 
@@ -151,18 +151,18 @@ test("consume under a unit expected type accepts a non-unit argument", {
 touch :: (fn(p : *i32) -> unit)({
   unsafe(consume(p.* = (p.* + i32(1))));
 });
-unit_ok :: (fn(p : *i32) -> Result(unit, i32))(.Ok(touch(p)));
-unit_some :: (fn(p : *i32) -> Option(unit))(Option(unit).Some(touch(p)));
+unit_ok :: (fn(p : *i32) -> Result(unit, i32))(.Ok(unsafe(touch(p))));
+unit_some :: (fn(p : *i32) -> Option(unit))(Option(unit).Some(unsafe(touch(p))));
 
 test("A call that is the unit payload of `.Ok(...)` still runs", {
   mut(n) := i32(0);
-  r := unit_ok(addr_of(n));
+  r := unsafe(unit_ok(addr_of(n)));
   assert(r.is_ok(), "the result");
   assert(n == i32(1), "the `.Ok(...)` argument ran");
 });
 
 test("A call that is the unit payload of `Some(...)` still runs", {
   mut(n) := i32(0);
-  match(unit_some(addr_of(n)), .Some(u) => (), .None => ());
+  match(unsafe(unit_some(addr_of(n))), .Some(u) => (), .None => ());
   assert(n == i32(1), "the `Some(...)` argument ran");
 });
