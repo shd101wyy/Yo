@@ -125,6 +125,11 @@ _BINDERS :: "View :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &(
 /// piece's String is no statement's of its own: every piece's ends before
 /// `.finish()`, in the order the evaluator listed the drops.
 _PIECES :: "pieces :: (fn(x : i32, y : i32) -> usize)({\n  s := `${x.to_string()} and ${y.to_string()}`;\n  s.len()\n});\n";
+/// An instance at `A := &(str, static)`: the positions of `a` and of
+/// `o`'s `Option(A)` are `'static`, as the position of the local `b` is,
+/// whose type is the substituted one. A placeholder `'A.0` there would
+/// make `b := a` a flow of `'A.0` into `static`.
+_STATICS :: "keep :: (fn(generic(A : Type), a : A, o : &mut Option(A)) -> unit)({\n  b := a;\n  o.* = .Some(b);\n});\nwhole :: (fn() -> unit)({\n  mut(o) := Option(&(str, static)).None;\n  keep(\"a\", &mut o);\n});\n";
 /// Heads of the other families.
 _OTHERS :: "total :: (fn(n : i32) -> i32)({\n  (mut(sum) : i32) = i32(0);\n  (mut(i) : i32) = i32(0);\n  while(i < n, i = (i + i32(1)), {\n    sum = (sum + i);\n  });\n  sum\n});\ntwice :: (fn(n : i32) -> i32)({\n  total(n) + total(n)\n});\n";
 
@@ -188,6 +193,20 @@ test("yir build, spine: the temporaries of a template string's pieces are droppe
   assert(last_piece < second_made, "a piece's String is dropped before the last piece is written");
   assert(second_made < first_made, "the pieces' Strings are not dropped last made first");
   assert(first_made < finished, "a piece's String outlives the template's block");
+});
+test("yir build, spine: what an instance binds a type variable to is `static` in its signature too", {
+  run := _lower("statics", _STATICS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  // `whole` and the instance of `keep`; the trial of `keep` is skipped.
+  assert(run.bodies == usize(2), "the bodies are not `whole` and the instance of `keep`");
+  // No golden: an instance's key holds ids that every change to the
+  // prelude moves.
+  if(run.dumps.contains("'A.0") || !run.dumps.contains("      position 1 = 'static"), {
+    println(&run.dumps);
+  });
+  assert(!run.dumps.contains("'A.0"), "a position of `A` is a placeholder where the instance says `static`");
+  assert(run.dumps.contains("      position 1 = 'static"), "the position of `o`'s `Option(A)` is not `'static`");
 });
 test("yir build, spine: a program lowers to the same bytes twice", {
   first := _lower("blocks", _BLOCKS, YirMode.All, io);
