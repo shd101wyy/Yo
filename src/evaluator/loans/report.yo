@@ -20,7 +20,9 @@
 //! ```
 //!
 //! and after any of them ` unreached=<module>:<row>;…` when the body has
-//! statements that no path from its entry reaches. `<token>` is
+//! statements that no path from its entry reaches, and ` needs=<rule>,…` in
+//! an ablation run (`YO_BORROW_FACTS_ABLATE`): the rules whose absence
+//! changes the body's entries (§8.3). `<token>` is
 //! `token_position`'s text, which is the text the checker's entries have, so
 //! the two sides compare as text. The entries are in program order, one for
 //! a code on a line. `<rule>` is the solver's rule and is not compared.
@@ -40,6 +42,7 @@
 //! evaluator.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ env } :: import("std/env");
 { Body, Phase, token_position } :: import("../../yir/body.yo");
 { build_graph } :: import("../../yir/graph.yo");
 { OriginParamsFn } :: import("./relate.yo");
@@ -62,9 +65,10 @@ Skip :: enum(
 derive(Skip, Clone);
 /// What the pass says of one body: its rejections in program order (none:
 /// it is accepted) and the lines of the statements no path reaches, or why
-/// it has no verdict.
+/// it has no verdict. `needs` is filled by an ablation run alone: the rules
+/// that change the entries when they are switched off.
 Judgement :: enum(
-  Judged(entries : ArrayList(Entry), unreached : ArrayList(String)),
+  Judged(entries : ArrayList(Entry), unreached : ArrayList(String), needs : ArrayList(Rule)),
   Skipped(why : Skip)
 );
 derive(Judgement, Clone);
@@ -91,10 +95,25 @@ _unreached :: (fn(body : &Body, ensures(lines.len() <= body.stmts.len())) -> (li
 _line_of :: (fn(position : &String, ensures(line.len() <= position.len())) -> (line : String))(
   match(position.rfind(":"), .Some(colon) => position.substring(usize(0), colon), .None => position.clone())
 );
-/// Run the pass over `body` with `switches`: every rule on in a normal
-/// run, one rule off in an ablation run (§8.3).
+/// Two lists of entries are the same rejections: the same codes at the same
+/// statements, in the same order.
+_same_entries :: (fn(a : &ArrayList(Entry), b : &ArrayList(Entry), ensures(!same || (a.len() == b.len()))) -> (same : bool))({
+  if(a.len() != b.len(), {
+    return(false);
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < a.len(), i = (i + usize(1)), {
+    if((a(i).code != b(i).code) || (a(i).stmt != b(i).stmt), {
+      return(false);
+    });
+  });
+  true
+});
+/// Run the pass over `body` with `switches`. With `ablate` it is solved
+/// again with each rule that is on switched off in turn, and the rules
+/// that change its entries are kept (§8.3).
 judge :: (
-  fn(body : &Body, origin_params : Option(OriginParamsFn), switches : Switches, ensures(match(&j, .Judged(entries, _) => (entries.is_empty() || (body.stmts.len() > usize(0))), .Skipped(_) => true))) -> (j : Judgement)
+  fn(body : &Body, origin_params : Option(OriginParamsFn), switches : Switches, ablate : bool, ensures(match(&j, .Judged(entries, _, needs) => ((entries.is_empty() || (body.stmts.len() > usize(0))) && (ablate || needs.is_empty())), .Skipped(_) => true))) -> (j : Judgement)
 )({
   if(!body.closed, {
     return(.Skipped(why : Skip.Open));
@@ -112,7 +131,22 @@ judge :: (
   graph := build_graph(body);
   match(
     solve(body, &graph, &facts, switches),
-    .Ok(verdict) => .Judged(entries : verdict.entries.clone(), unreached : _unreached(body)),
+    .Ok(verdict) => {
+      mut(needs) := ArrayList(Rule).new();
+      if(ablate, {
+        rules := all_rules();
+        (mut(k) : usize) = usize(0);
+        while(k < rules.len(), k = (k + usize(1)), {
+          if(switches.has(rules(k)), {
+            differs := match(solve(body, &graph, &facts, switches.without(rules(k))), .Ok(other) => !_same_entries(&verdict.entries, &other.entries), .Err(_) => true);
+            if(differs, {
+              needs.push(rules(k));
+            });
+          });
+        });
+      });
+      .Judged(entries : verdict.entries.clone(), unreached : _unreached(body), needs : needs)
+    },
     .Err(why) => .Skipped(why : Skip.Misfit(why : why))
   )
 });
@@ -142,7 +176,7 @@ derive(PassHalf, Clone);
 pass_half :: (fn(j : &Judgement, ensures(half.text.starts_with("pass=") && (!half.rejects || half.detail.is_none()))) -> (half : PassHalf))(
   match(
     j,
-    .Judged(entries, unreached) => {
+    .Judged(entries, unreached, needs) => {
       mut(text) := String.from("pass=");
       if(entries.is_empty(), {
         text.push_str("ACCEPT");
@@ -174,6 +208,16 @@ pass_half :: (fn(j : &Judgement, ensures(half.text.starts_with("pass=") && (!hal
             text.push_str(";");
           });
           text.push_str(unreached(k).as_str());
+        });
+      });
+      if(!needs.is_empty(), {
+        text.push_str(" needs=");
+        (mut(k) : usize) = usize(0);
+        while(k < needs.len(), k = (k + usize(1)), {
+          if(k > usize(0), {
+            text.push_str(",");
+          });
+          text.push_str(rule_name(needs(k)));
         });
       });
       PassHalf(text : text, rejects : !entries.is_empty(), detail : .None)
@@ -214,4 +258,19 @@ switches_without :: (fn(names : &String, ensures(match(&r, .Ok(s) => ((names.len
   });
   .Ok(switches)
 });
-export(Skip, Judgement, PassHalf, judge, pass_half, switches_without);
+// Read once, at module init: every body asks.
+(g_ablate : bool) = env.var("YO_BORROW_FACTS_ABLATE").is_ok();
+(g_off : String) = env.var("YO_BORROW_FACTS_OFF").unwrap_or(String.new());
+/// The pass's half for `body`, as the hook asks for it under
+/// `YO_BORROW_FACTS`: every rule on but those `YO_BORROW_FACTS_OFF` names
+/// (`H3,rule-3`), and with `YO_BORROW_FACTS_ABLATE` the rules the body
+/// needs. A name that is no rule makes every body `pass=skip:knob`, so a
+/// misspelled run is not read as a run.
+report_body :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures(half.text.starts_with("pass="))) -> (half : PassHalf))(
+  match(
+    switches_without(&g_off),
+    .Ok(switches) => pass_half(&judge(body, origin_params, switches, g_ablate)),
+    .Err(why) => PassHalf(text : String.from("pass=skip:knob"), rejects : false, detail : .Some(why))
+  )
+);
+export(Skip, Judgement, PassHalf, judge, pass_half, switches_without, report_body);

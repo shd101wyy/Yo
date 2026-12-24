@@ -6,7 +6,7 @@ YO_BORROW_FACTS a body that either side rejects prints one line:
 
   [loan-facts] <key> instance=<i|-> checker=<code>@<token>|ACCEPT then=<code>@<token> ...
       pass=ACCEPT | pass=<code>@<token>:<rule> pass-then=... | pass=skip:<why> | pass=-
-      [unreached=<module>:<row>;...] [skip=failed:<code>|abstract]
+      [unreached=<module>:<row>;...] [needs=<rule>,...] [skip=failed:<code>|abstract]
 
 and two lines stand outside every body: `[loan-facts] signature checker=<code>
 at <token>` and `[loan-facts] executed checker=<code> at <token>`.
@@ -41,6 +41,11 @@ FAULT_KINDS = {"pass-bug", "facts-wrong", "design"}
 # B4 also wants these gone (§8.3).
 B4_KINDS = FAULT_KINDS | {"hole", "code", "site", "cut-short"}
 ERROR_CODE = re.compile(r"error\[(E\d{4})\]")
+# The solver's rules, in the order of LOAN_FACTS_PASS §5 (src/evaluator/loans/solve.yo).
+RULES = [
+    "classes", "H1", "H2", "H3", "H4", "old-save", "C1", "C2", "N1", "N2", "N3", "N4",
+    "rule-3", "rule-4", "G6", "C16", "lazy",
+]
 
 
 def line_of(position):
@@ -79,6 +84,7 @@ class Body:
         self.passed = []
         self.pass_state = "-"  # accept | reject | skip:<why> | -
         self.unreached = set()
+        self.needs = set()
         self.skip = ""
 
 
@@ -114,6 +120,8 @@ def parse_line(line):
                 body.passed.append(parse_entry(value, True))
         elif name == "unreached":
             body.unreached = set(value.split(";"))
+        elif name == "needs":
+            body.needs = set(value.split(","))
         elif name == "skip":
             body.skip = value
         else:
@@ -196,6 +204,7 @@ class Report:
         self.failures = []
         self.counts = {}
         self.notes = []
+        self.needs = {}  # rule -> units whose entries change without it
 
     def count(self, name, by=1):
         self.counts[name] = self.counts.get(name, 0) + by
@@ -357,7 +366,7 @@ def compare_unit(unit, rows, units, report, allow_no_verdict):
         report.count("agree:reject")
 
 
-def run(manifest, ledger, gate, allow_no_verdict):
+def run(manifest, ledger, gate, allow_no_verdict, partial=False):
     report = Report()
     rows, problems = read_ledger(ledger)
     for problem in problems:
@@ -382,11 +391,19 @@ def run(manifest, ledger, gate, allow_no_verdict):
             units[unit.ident] = unit
     for unit in units.values():
         compare_unit(unit, rows, units, report, allow_no_verdict)
+        needed = set()
+        for body in unit.bodies.values():
+            needed |= body.needs
+        for rule in needed:
+            report.needs[rule] = report.needs.get(rule, 0) + 1
+            if rule not in RULES:
+                report.fail(unit.ident, f"needs={rule} names no rule of the solver")
     blocked = FAULT_KINDS if gate == "b2" else B4_KINDS if gate == "b4" else set()
     for row in rows:
         report.count("row:" + row.kind)
         if row.ident not in units:
-            report.failures.append(f"ledger line {row.number}: `{row.ident}` is not a unit of this run")
+            if not partial:
+                report.failures.append(f"ledger line {row.number}: `{row.ident}` is not a unit of this run")
         elif not row.used:
             report.failures.append(f"ledger line {row.number}: the row explains nothing now (the two sides agree, or its entries are gone)")
         if row.kind in blocked:
@@ -394,6 +411,17 @@ def run(manifest, ledger, gate, allow_no_verdict):
         if row.kind == "hole" and not row.issue:
             report.failures.append(f"ledger line {row.number}: a hole names its issue")
     return report, len(units)
+
+
+def print_ablation(report):
+    """The rules no unit needs (§8.3: each gets a row of the corpus before B3)."""
+    unneeded = []
+    for rule in RULES:
+        print(f"  ablation {rule}: {report.needs.get(rule, 0)} unit(s)")
+        if report.needs.get(rule, 0) == 0:
+            unneeded.append(rule)
+    print("ablation: every rule is needed by a unit" if not unneeded else "ablation: no unit needs " + ", ".join(unneeded))
+    return unneeded
 
 
 def print_report(report, units, verbose):
@@ -412,7 +440,7 @@ def self_test():
     """Canned lines through every rule; prints what differs from what is expected."""
     cases = [
         # (id, expect, lines)
-        ("agree", "E0911", "[loan-facts] a.yo:1:1#7 instance=- checker=E0911@a.yo:4:8 pass=E0911@a.yo:4:3:C1"),
+        ("agree", "E0911", "[loan-facts] a.yo:1:1#7 instance=- checker=E0911@a.yo:4:8 pass=E0911@a.yo:4:3:C1 needs=H1,C1"),
         ("both-accept", "accept", ""),
         ("same-line", "E0923", "[loan-facts] b.yo:1:1#7 instance=- checker=E0923@b.yo:3:5 then=E0911@b.yo:3:9 pass=E0923@b.yo:3:5:N1"),
         ("no-row", "E0911", "[loan-facts] c.yo:1:1#7 instance=- checker=E0911@c.yo:4:8 pass=ACCEPT"),
@@ -477,6 +505,9 @@ def self_test():
         if report.counts.get(name, 0) != count:
             print(f"self-test: count {name} is {report.counts.get(name, 0)}, not {count}")
             ok = False
+    if report.needs != {"H1": 1, "C1": 1}:
+        print(f"self-test: the needed rules are {report.needs}")
+        ok = False
     print("self-test: ok" if ok else "self-test: FAILED")
     return 0 if ok else 1
 
@@ -488,15 +519,24 @@ def main():
     parser.add_argument("--gate", choices=["none", "b2", "b4"], default="b2", help="which kinds of row may be open")
     parser.add_argument("--allow-no-verdict", action="store_true", help="count the bodies the pass did not judge and do not fail on them")
     parser.add_argument("--verbose", action="store_true", help="print each excused entry")
+    parser.add_argument("--partial", action="store_true", help="the manifest is one shard: a row of a unit that is not in it is not judged")
+    parser.add_argument("--ablation", action="store_true", help="the logs are of a YO_BORROW_FACTS_ABLATE run: print how many units need each rule")
+    parser.add_argument("--require-needed", default="", help="rules, separated by commas, that some unit has to need (with --ablation)")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
     if not args.manifest:
         parser.error("--manifest is required")
-    report, units = run(args.manifest, args.ledger, args.gate, args.allow_no_verdict)
+    report, units = run(args.manifest, args.ledger, args.gate, args.allow_no_verdict, args.partial)
     print_report(report, units, args.verbose)
-    return 1 if report.failures else 0
+    missing = []
+    if args.ablation:
+        unneeded = print_ablation(report)
+        missing = [rule for rule in args.require_needed.split(",") if rule and rule in unneeded]
+        for rule in missing:
+            print(f"  FAIL ablation: no unit needs {rule}")
+    return 1 if report.failures or missing else 0
 
 
 if __name__ == "__main__":
