@@ -74,7 +74,7 @@
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { AggregateForm, PlaceForm, StmtForm, YirKind } :: import("./kinds.yo");
 { lower_identifier, lower_path, place_of_variable } :: import("./places.yo");
-{ BodySpec, Lower, Lowered, Reach, Stop, Want, lower_operand_before, lower_place, lower_value, lowers_to_no_statement, var_key } :: import("./walk.yo");
+{ BodySpec, Lower, Lowered, Reach, Stop, Want, lower_operand_before, lower_place, lower_value, lowers_to_no_statement, ref_depth, var_key } :: import("./walk.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -295,10 +295,14 @@ _reference_operand :: (
     return(.Ok(lx.unit_const(&node)));
   });
   ty := try(_type_of_place(lx, place, &node));
-  if(_same_type(&ty, &pointee), {
+  // How many `&` the place has says which it is. That the types agree is
+  // rule V4's to say, of a body with no open type variable.
+  held := ref_depth(&ty);
+  wanted := ref_depth(slot);
+  if((held + usize(1)) == wanted, {
     return(_lend(lx, place, is_mut, &node));
   });
-  if(!t_slot_is_borrow(&ty) || !_same_type(&t_slot_pointee(&ty), &pointee), {
+  if(held != wanted, {
     return(.Err(lx.fault("reference-slot", `the place has type \`${type_to_string(&ty)}\` and fills a field of type \`${type_to_string(slot)}\``, &node)));
   });
   // The component is a reference already.
