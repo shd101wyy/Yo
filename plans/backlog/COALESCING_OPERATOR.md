@@ -301,4 +301,9 @@ C-1's PR. [`ROADMAP`](../ROADMAP.md) gets C-1 in v0.2.94's row and a row for v0.
   same, for both arms.
 - **`a` is not checked against `Option(T)` when the whole expression has an expected type `T`** (§3): the hidden
   binding is untyped, as `try`'s is, so `.None ?? d` is an error, as `match(.None, …)` is.
+- **A `??` is no result of a function that returns a reference, and no leaf of a chain that binds one**
+  (`f :: (fn(…) -> &T)(xs.get(i) ?? d)`, `x := cond(c => (xs.get(i) ?? d), true => d)`). `xs.get(i).unwrap()` and
+  `try(xs.get(i))` are refused there too; the `match` is accepted
+  ([issue](../../issues/2026-12-24-a-reference-out-of-an-option-is-a-result-only-through-a-written-match.md)).
+  C-2's rewrite leaves those `match`es, or waits for the loan-facts pass.
 - **`yo fix --coalesce` and the warning** go with C-2.

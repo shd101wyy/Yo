@@ -441,6 +441,13 @@ test("fmt: a prefix operator before a slice type is tight", {
   assert(out.contains(String.from("xs : &[i32], p : *[u8], q : ?*[u8]")), "&[i32], *[u8] and ?*[u8] print tight");
   assert(_fmt(out.clone()) == out, "idempotent");
 });
+test("fmt: an infix ?? is spaced, a chain keeps its right group, and a prefix ?? is tight", {
+  src := String.from("f :: (fn(o:??i32) -> i32)(((o??.None)??i32(3)));\ng :: (fn(a:?i32,b:?i32) -> i32)(a??(b??-i32(3)));\n");
+  out := _fmt(src.clone());
+  assert(out.contains(String.from("(fn(o : ??i32) -> i32)(o ?? .None ?? i32(3));")), "a left chain drops its group; ??i32 is tight");
+  assert(out.contains(String.from("(a ?? (b ?? -i32(3)));")), "a right group is kept");
+  assert(_fmt(out.clone()) == out, "idempotent");
+});
 test("fmt D4: every prefix operator, not just *", {
   src := String.from("main :: (fn() -> unit)({\n  sink((-(x))(y), (~(x))(y));\n});\nexport(main);\n");
   out := _fmt(src.clone());
