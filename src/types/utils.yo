@@ -691,7 +691,10 @@ capture_borrow_place_string :: (fn(b : &CaptureBorrow) -> String)({
 collect_type_borrows :: (fn(ty : &TypeValue, out : &mut ArrayList(CaptureBorrow)) -> unit)(
   cond(
     ((g_capture_borrows.with(_c_len_1) == usize(0)) && !g_future_origins_exist) => (),
-    true => _collect_type_borrows_inner(ty, out, u32(0))
+    true => {
+      met := ArrayList(TypeValue).new();
+      _collect_type_borrows_inner(ty, out, &mut met, u32(0));
+    }
   )
 );
 /// The `io.async` futures (by per-call wrapper id) that borrow a `&T`
@@ -771,7 +774,7 @@ _future_origin_names_inner :: (fn(ty : &TypeValue, depth : u32) -> Option(Shared
     _ => Option(SharedList(String)).None
   )
 });
-_collect_type_borrows_inner :: (fn(ty_in : &TypeValue, out : &mut ArrayList(CaptureBorrow), depth : u32) -> unit)({
+_collect_type_borrows_inner :: (fn(ty_in : &TypeValue, out : &mut ArrayList(CaptureBorrow), met : &mut ArrayList(TypeValue), depth : u32) -> unit)({
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
   // A borrowing future (§3.13 A2): `io.async` registers its body's
   // capture-list borrows under the future's per-call wrapper id, and a
@@ -808,17 +811,17 @@ _collect_type_borrows_inner :: (fn(ty_in : &TypeValue, out : &mut ArrayList(Capt
     );
     return(());
   });
-  if((depth > TYPE_WALK_MAX_DEPTH) || is_rc_type(&ty), {
+  if((depth > TYPE_WALK_MAX_DEPTH) || is_rc_type(&ty) || !first_type_visit(met, &ty), {
     return(());
   });
   match(
     ty,
-    Rc(.SliceT(elem)) => recur(&elem, out, depth + u32(1)),
-    Rc(.Array(element : elem, length : _)) => recur(&elem, out, depth + u32(1)),
+    Rc(.SliceT(elem)) => recur(&elem, out, met, depth + u32(1)),
+    Rc(.Array(element : elem, length : _)) => recur(&elem, out, met, depth + u32(1)),
     Rc(.Tuple({ field_types : fields })) => {
       (i : usize) = usize(0);
       while(i < fields.len(), {
-        recur(match(fields.get(i), .Some(f) => f, .None => Rc.new(TypeValueNode.Unit)), out, depth + u32(1));
+        recur(match(fields.get(i), .Some(f) => f, .None => Rc.new(TypeValueNode.Unit)), out, met, depth + u32(1));
         i = (i + usize(1));
       });
     },
@@ -836,7 +839,7 @@ _collect_type_borrows_inner :: (fn(ty_in : &TypeValue, out : &mut ArrayList(Capt
       );
       (i : usize) = usize(0);
       while(i < fields.len(), {
-        recur(match(fields.get(i), .Some(f) => f, .None => Rc.new(TypeValueNode.Unit)), out, depth + u32(1));
+        recur(match(fields.get(i), .Some(f) => f, .None => Rc.new(TypeValueNode.Unit)), out, met, depth + u32(1));
         i = (i + usize(1));
       });
     },
@@ -846,13 +849,13 @@ _collect_type_borrows_inner :: (fn(ty_in : &TypeValue, out : &mut ArrayList(Capt
         vf := match(all_fields.get(vi), .Some(f) => f, .None => no_types());
         (fi : usize) = usize(0);
         while(fi < vf.len(), {
-          recur(match(vf.get(fi), .Some(f) => f, .None => Rc.new(TypeValueNode.Unit)), out, depth + u32(1));
+          recur(match(vf.get(fi), .Some(f) => f, .None => Rc.new(TypeValueNode.Unit)), out, met, depth + u32(1));
           fi = (fi + usize(1));
         });
         vi = (vi + usize(1));
       });
     },
-    Rc(.SomeT({ resolution : rc })) => match(rc, .Some(concrete) => recur(&concrete, out, depth + u32(1)), .None => ()),
+    Rc(.SomeT({ resolution : rc })) => match(rc, .Some(concrete) => recur(&concrete, out, met, depth + u32(1)), .None => ()),
     _ => ()
   );
 });
@@ -864,12 +867,15 @@ _collect_type_borrows_inner :: (fn(ty_in : &TypeValue, out : &mut ArrayList(Capt
 type_pointee_second_class :: (fn(ty : &TypeValue) -> Option(TypeValue))(
   cond(
     (g_capture_borrows.with(_c_len_1) == usize(0)) => Option(TypeValue).None,
-    true => _pointee_second_class_inner(ty, u32(0))
+    true => {
+      met := ArrayList(TypeValue).new();
+      _pointee_second_class_inner(ty, &mut met, u32(0))
+    }
   )
 );
-_pointee_second_class_inner :: (fn(ty_in : &TypeValue, depth : u32) -> Option(TypeValue))({
+_pointee_second_class_inner :: (fn(ty_in : &TypeValue, met : &mut ArrayList(TypeValue), depth : u32) -> Option(TypeValue))({
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
-  if((depth > TYPE_WALK_MAX_DEPTH) || is_rc_type(&ty), {
+  if((depth > TYPE_WALK_MAX_DEPTH) || is_rc_type(&ty) || !first_type_visit(met, &ty), {
     return(Option(TypeValue).None);
   });
   comps := ArrayList(TypeValue).new();
@@ -912,7 +918,7 @@ _pointee_second_class_inner :: (fn(ty_in : &TypeValue, depth : u32) -> Option(Ty
   (ci : usize) = usize(0);
   while(ci < comps.len(), {
     match(
-      recur(match(comps.get(ci).cloned(), .Some(c) => c, .None => Rc.new(TypeValueNode.Unit)), depth + u32(1)),
+      recur(match(comps.get(ci).cloned(), .Some(c) => c, .None => Rc.new(TypeValueNode.Unit)), met, depth + u32(1)),
       .Some(found) => {
         return(Option(TypeValue).Some(found));
       },
@@ -933,7 +939,8 @@ type_is_second_class :: (fn(ty : &TypeValue) -> bool)(
     ((g_capture_borrows.with(_c_len_1) == usize(0)) && !g_future_origins_exist) => false,
     true => {
       bs := ArrayList(CaptureBorrow).new();
-      _collect_type_borrows_inner(ty, &mut bs, u32(0));
+      met := ArrayList(TypeValue).new();
+      _collect_type_borrows_inner(ty, &mut bs, &mut met, u32(0));
       bs.len() > usize(0)
     }
   )
@@ -995,7 +1002,8 @@ note_opaque_result_origins :: (fn(ft : &TypeValue, result_ty : &TypeValue) -> un
     return(());
   });
   ids := ArrayList(String).new();
-  _opaque_result_ids(result_ty, &mut ids, u32(0));
+  met := ArrayList(TypeValue).new();
+  _opaque_result_ids(result_ty, &mut ids, &mut met, u32(0));
   if(ids.len() == usize(0), {
     return(());
   });
@@ -1007,8 +1015,8 @@ note_opaque_result_origins :: (fn(ft : &TypeValue, result_ty : &TypeValue) -> un
   g_opaque_origins_exist = true;
   note_origin_types_exist();
 });
-_opaque_result_ids :: (fn(t : &TypeValue, out : &mut ArrayList(String), depth : u32) -> unit)({
-  if(depth > TYPE_WALK_MAX_DEPTH, {
+_opaque_result_ids :: (fn(t : &TypeValue, out : &mut ArrayList(String), met : &mut ArrayList(TypeValue), depth : u32) -> unit)({
+  if((depth > TYPE_WALK_MAX_DEPTH) || !first_type_visit(met, t), {
     return(());
   });
   match(
@@ -1016,17 +1024,17 @@ _opaque_result_ids :: (fn(t : &TypeValue, out : &mut ArrayList(String), depth : 
     Rc(.SomeT({ id : or_id })) => if(_is_opaque_iterator_like_result(t), {
       out.push(or_id.clone());
     }),
-    Rc(.ValueSlot(or_vs)) => recur(&or_vs.*, out, depth + u32(1)),
-    Rc(.Struct({ type_arguments : or_tas })) => _opaque_result_ids_list(&or_tas.*, out, depth),
-    Rc(.EnumT({ type_arguments : or_etas })) => _opaque_result_ids_list(&or_etas.*, out, depth),
-    Rc(.Tuple({ field_types : or_fts })) => _opaque_result_ids_list(&or_fts.*, out, depth),
+    Rc(.ValueSlot(or_vs)) => recur(&or_vs.*, out, met, depth + u32(1)),
+    Rc(.Struct({ type_arguments : or_tas })) => _opaque_result_ids_list(&or_tas.*, out, met, depth),
+    Rc(.EnumT({ type_arguments : or_etas })) => _opaque_result_ids_list(&or_etas.*, out, met, depth),
+    Rc(.Tuple({ field_types : or_fts })) => _opaque_result_ids_list(&or_fts.*, out, met, depth),
     _ => ()
   );
 });
-_opaque_result_ids_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(String), depth : u32) -> unit)({
+_opaque_result_ids_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(String), met : &mut ArrayList(TypeValue), depth : u32) -> unit)({
   (i : usize) = usize(0);
   while(i < ts.len(), i = (i + usize(1)), {
-    match(ts.get(i), .Some(x) => _opaque_result_ids(&x, out, depth + u32(1)), .None => ());
+    match(ts.get(i), .Some(x) => _opaque_result_ids(&x, out, met, depth + u32(1)), .None => ());
   });
 });
 /// The opaque value result `id` carries its callee's elided origin
@@ -2483,7 +2491,8 @@ type_first_mut_borrow :: (fn(ty : &TypeValue) -> Option(CaptureBorrow))({
     return(Option(CaptureBorrow).None);
   });
   bs := ArrayList(CaptureBorrow).new();
-  _collect_type_borrows_inner(ty, &mut bs, u32(0));
+  met := ArrayList(TypeValue).new();
+  _collect_type_borrows_inner(ty, &mut bs, &mut met, u32(0));
   (i : usize) = usize(0);
   while(i < bs.len(), {
     match(
@@ -2632,43 +2641,49 @@ dyn_type_lists_clone :: (fn(ty : &TypeValue) -> bool)(
 /// one shares the `Dyn` instead of copying it. Such a value copies only
 /// explicitly: `Dyn` is uniquely owned (plans/reference/VALUES_AND_OWNERSHIP.md
 /// decision 7, `type_requires_explicit_copy`).
-type_holds_dyn_by_value :: (fn(ty : &TypeValue) -> bool)(_holds_dyn_by_value_inner(ty, u32(0)));
-_any_holds_dyn_by_value :: (fn(fields : &ArrayList(TypeValue), depth : u32) -> bool)({
+type_holds_dyn_by_value :: (fn(ty : &TypeValue) -> bool)({
+  met := ArrayList(TypeValue).new();
+  _holds_dyn_by_value_inner(ty, &mut met, u32(0))
+});
+_any_holds_dyn_by_value :: (fn(fields : &ArrayList(TypeValue), met : &mut ArrayList(TypeValue), depth : u32) -> bool)({
   (i : usize) = usize(0);
   while(i < fields.len(), {
-    if(match(fields.get(i).cloned(), .Some(ft) => _holds_dyn_by_value_inner(&ft, depth), .None => false), {
+    if(match(fields.get(i).cloned(), .Some(ft) => _holds_dyn_by_value_inner(&ft, met, depth), .None => false), {
       return(true);
     });
     i = (i + usize(1));
   });
   false
 });
-_holds_dyn_by_value_inner :: (fn(ty_in : &TypeValue, depth : u32) -> bool)({
+_holds_dyn_by_value_inner :: (fn(ty_in : &TypeValue, met : &mut ArrayList(TypeValue), depth : u32) -> bool)({
   if(depth > TYPE_WALK_MAX_DEPTH, {
     return(true);
   });
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
+  if(!first_type_visit(met, &ty), {
+    return(false);
+  });
   match(
     ty,
     Rc(.DynT(required_trait_types : _)) => true,
-    Rc(.Struct({ field_types : fields, is_reference_semantics : is_ref })) => (!is_ref && _any_holds_dyn_by_value(&fields.*.items, depth + u32(1))),
+    Rc(.Struct({ field_types : fields, is_reference_semantics : is_ref })) => (!is_ref && _any_holds_dyn_by_value(&fields.*.items, met, depth + u32(1))),
     Rc(.EnumT({ variant_fields : all_fields, is_reference_semantics : e_is_ref })) => {
       if(e_is_ref, {
         return(false);
       });
       (vi : usize) = usize(0);
       while(vi < all_fields.len(), {
-        if(match(all_fields.get(vi), .Some(vf) => _any_holds_dyn_by_value(&vf.*.items, depth + u32(1)), .None => false), {
+        if(match(all_fields.get(vi), .Some(vf) => _any_holds_dyn_by_value(&vf.*.items, met, depth + u32(1)), .None => false), {
           return(true);
         });
         vi = (vi + usize(1));
       });
       false
     },
-    Rc(.Tuple(field_labels : _, field_types : fields)) => _any_holds_dyn_by_value(&fields.*.items, depth + u32(1)),
-    Rc(.SliceT(elem)) => _holds_dyn_by_value_inner(&elem, depth + u32(1)),
-    Rc(.Array(element : elem, length : _)) => _holds_dyn_by_value_inner(&elem, depth + u32(1)),
-    Rc(.SomeT({ resolution : resolved })) => match(resolved, .Some(concrete) => _holds_dyn_by_value_inner(&concrete, depth + u32(1)), .None => false),
+    Rc(.Tuple(field_labels : _, field_types : fields)) => _any_holds_dyn_by_value(&fields.*.items, met, depth + u32(1)),
+    Rc(.SliceT(elem)) => _holds_dyn_by_value_inner(&elem, met, depth + u32(1)),
+    Rc(.Array(element : elem, length : _)) => _holds_dyn_by_value_inner(&elem, met, depth + u32(1)),
+    Rc(.SomeT({ resolution : resolved })) => match(resolved, .Some(concrete) => _holds_dyn_by_value_inner(&concrete, met, depth + u32(1)), .None => false),
     _ => false
   )
 });
@@ -2730,6 +2745,45 @@ is_future_value_type :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// The first slot of `handles` (sorted by address) whose handle's address is
+/// not below `ty`'s.
+type_identity_slot :: (fn(handles : &ArrayList(TypeValue), ty : &TypeValue, ensures(r <= handles.len())) -> (r : usize))({
+  (lo : usize) = usize(0);
+  (hi : usize) = handles.len();
+  while(lo < hi, {
+    mid := (lo + ((hi - lo) / usize(2)));
+    if(match(handles.get(mid).cloned(), .Some(h) => unsafe(__yo_ptr_lt(&h, ty)), .None => false), {
+      lo = (mid + usize(1));
+    }, {
+      hi = mid;
+    });
+  });
+  lo
+});
+/// Whether `handles(slot)` is the handle `ty` itself.
+type_identity_slot_holds :: (fn(handles : &ArrayList(TypeValue), slot : usize, ty : &TypeValue, ensures(!r || (slot < handles.len()))) -> (r : bool))(
+  match(handles.get(slot).cloned(), .Some(h) => unsafe(__yo_ptr_eq(&h, ty)), .None => false)
+);
+/// Record the type object `ty` in `met` (sorted by address); false when it was
+/// already there. A walk that looks for something in a type's components
+/// enters a type object once: it found all there is the first time, and a
+/// struct DAG (`S(i) :: struct(a : S(i-1), b : S(i-1))`) has 2^depth paths. By
+/// identity, not by nominal id: instances of one generic type can share an
+/// id, and each of them must be entered.
+first_type_visit :: (
+  fn(
+    met : &mut ArrayList(TypeValue),
+    ty : &TypeValue,
+    ensures(met.len() == (old(met.len()) + if(r, usize(1), usize(0))))
+  ) -> (r : bool)
+)({
+  slot := type_identity_slot(met, ty);
+  if(type_identity_slot_holds(met, slot, ty), {
+    return(false);
+  });
+  met.insert(slot, Rc.clone(ty));
+  true
+});
 /// The walk state of one top-level type predicate (`type_needs_drop`
 /// and its pre-flip sibling, `type_is_move_only`,
 /// `type_reaches_non_atomic_cell`). There is no
@@ -6094,6 +6148,7 @@ mark_generic_independent :: (fn(err : &YoError, a : &TypeValue, b : &TypeValue) 
   YoError(diagnostics : entries)
 });
 export(mark_generic_independent);
+export(type_identity_slot, type_identity_slot_holds, first_type_visit);
 /// The result slot `r` may point into a `&T` parameter: a borrow, or a
 /// type that carries an origin (`fn_param_is_ptr_borrow`). A borrowing
 /// future is not one: its origin names the caller's places, which the state
