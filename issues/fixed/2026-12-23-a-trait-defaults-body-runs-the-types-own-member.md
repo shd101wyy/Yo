@@ -2,7 +2,9 @@
 
 **Severity:** S1: wrong code. A valid program compiles without a message and calls another function than the one the source names. v0.2.92 is affected.
 
-Found 2026-12-23 by lane call-ref-reads, testing [the member an opaque value runs](fixed/2026-12-23-a-method-on-an-opaque-value-runs-the-types-first-member-of-that-name.md). No opaque value is needed.
+**Fixed:** 2026-12-24, v0.2.94.
+
+Found 2026-12-23 by lane call-ref-reads, testing [the member an opaque value runs](2026-12-23-a-method-on-an-opaque-value-runs-the-types-first-member-of-that-name.md). No opaque value is needed.
 
 ## Reproducer
 
@@ -39,6 +41,12 @@ A generic body's check, with the type parameter abstract, records at each method
 
 Nothing is recorded, and the body made for `C` (`_materialize_default_body`, `src/evaluator/values/impl.yo`) looks `der` up on `C`, where the type's own member stands first.
 
-## Fix direction
+## Fix
 
-Check the defaults after all members and the `where(Self <: …)` clauses are in the trait's body (`src/evaluator/types/trait.yo`), with `Self` bounded by the trait itself. The lookup then answers from the trait and its supertraits and the calls are recorded as in any bounded body. The definition-time error of a default that names a missing member becomes a real one at the same time.
+When the trait is complete, each function default is checked once more as the generic function it is, over a type parameter bounded by the trait (`_check_defaults_as_bounded`, `src/evaluator/types/trait.yo`). The calls on `self` are recorded there as in any bounded body.
+
+Giving the first evaluation a bounded `Self` is not enough. That `Self` is the variable the trait's members' signatures are written over, so a call of one on it ends in `Cannot unify type variable "Self" with type "&Self"`, and nothing after the first call is recorded.
+
+## Test
+
+`tests/trait-default-own-member.test.yo`.

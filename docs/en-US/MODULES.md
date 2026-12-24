@@ -113,6 +113,28 @@ inc :: (fn() -> unit)({
   ```
 - Module-level mutable variables **cannot be exported**. Only compile-time known values can be exported from modules.
 
+### Statements at the top level
+
+A module has no body that runs. Its statements are evaluated at compile time
+(`::` definitions, `impl`, `derive`, `import`, `export`, `test`,
+`comptime_assert`), and at run time only its bindings are initialized, in
+order, before `main`: `x := e`, `(x : T) = e`, and `x = e` where `x` is one of
+them. Any other statement that needs a running program is error E0410: a call,
+an `if`, a `while` or a block, an assignment to a field or an element, a
+destructuring of a run-time value. Write it in `main`, or in a function that
+`main` calls.
+
+```yo
+{ println } :: import("std/fmt");
+_first :: (fn() -> i32)(i32(1));
+total := _first(); // initialized before `main`
+// println(&total);       // ❌ E0410: nothing would run it
+main :: (fn() -> unit)({
+  println(&total);
+});
+export(main);
+```
+
 ## Definition Order
 
 Within one module, **`name :: <definition>` bindings, `impl(...)` registrations
@@ -174,7 +196,7 @@ source order — they are not definitions:
 | module-level runtime globals — `x := v`, `(g : T) = v` | runtime values initialized in order |
 | `comptime(x) : T;` … `x = v;` (declare, then assign) | the declaration is a statement; the assignment fills it |
 | `(comptime(x) : T) = v` | an assignment, not a `::` definition |
-| `comptime_assert(...)`, bare expression statements | evaluated where written |
+| `comptime_assert(...)`, an expression statement with a compile-time value | evaluated where written |
 | `impl({ ... })` blocks and the bindings inside them | a module *value*; its fields are block-scoped and ordered |
 | `::` definitions inside a function body | a block's statements run in order: a local definition is visible from its own line on (declare, then assign, for local functions that call each other) |
 

@@ -55,6 +55,7 @@
 { E_FOR_CLAUSE_OUTER_NAME } :: import("../../diagnostics.yo");
 { evaluate_begin_expression } :: import("./begin.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
+{ message_not_taken_error, is_clause_text } :: import("../clause-message.yo");
 { AnyError } :: import("std/error");
 // `env` is the Environment parameter name throughout this file, so std/env's
 // process-environment namespace is bound under a different name (main.yo:19
@@ -338,8 +339,13 @@ evaluate_loop_clause :: (
     result := evaluate_begin_expression(&arg, env, ctx, ArrayList(Variable).new(), false);
     ctx.spec_context = prev_spec_context;
     evaluated := try(result);
-    if(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)).is_none(), {
-      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Failed to evaluate argument of contract clause."))))));
+    arg_ty := match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+      .Some(info) => Rc.clone(info.ty()),
+      .None => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Failed to evaluate argument of contract clause."))))))
+    );
+    if(is_clause_text(&arg_ty), {
+      return(.Err(message_not_taken_error(&arg, &ast_expr_token(clause).*.value.*)));
     });
   });
   clause_info := new_expr_info(env, t_unit());

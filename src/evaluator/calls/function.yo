@@ -453,6 +453,17 @@ _opaque_member_callee :: (
   match(receiver_id, .Some(id) => unmark_node_preevaluated(id), .None => ());
   out.pop()
 });
+/// Every type variable in `t` is an opaque value type (`Impl(Num)` with its
+/// hidden type known); true of a type without type variables.
+_somes_all_opaque_values :: (fn(t : &TypeValue, ensures(all || (get_all_some_types(t).len() > usize(0)))) -> (all : bool))({
+  somes := get_all_some_types(t);
+  (all : bool) = true;
+  (i : usize) = usize(0);
+  while((i < somes.len()) && all, i = (i + usize(1)), {
+    all = match(somes.get(i).cloned(), .Some(s) => is_opaque_value_type(&s), .None => true);
+  });
+  all
+});
 /// Record the traits of `hits` at `site`.
 _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
   tids := _traits_of_hits(hits);
@@ -10783,7 +10794,14 @@ _evaluate_funcval_runtime_call :: (
       // the one CI leg running clang 22. Bisected to THIS line (#619; its
       // parent #611 emits 3 Box structs and no warning, it emits 5 and 2).
       // issues/fixed/a-box-over-an-impl-fn-is-emitted-as-two-c-structs.md
-      .Some(hkt_ty) => if(((get_all_some_types(&hkt_ty).len() == usize(0)) || (rre_old_wanted && (type_somes_all_resolve_concrete(&hkt_ty) || (is_some_type(&hkt_ty) && !_rre_mentions_binder(&hkt_ty, &rre_binder_ids))))) && !is_unit_type(&hkt_ty), {
+      // An era-only run also adopts a result whose SomeTs are all opaque value
+      // types: `hold(mk())` with `hold : fn(v : T) -> H(T)` and `mk() :
+      // Impl(Num)`. The substituted result is `H(C)`, over the hidden type,
+      // which would show `C`'s own members through the field; the re-evaluated
+      // `H(Impl(Num))` is the declared type. No closure is one
+      // (`is_opaque_value_type`), so the capture hazard above does not arise
+      // (issues/fixed/2026-12-23-a-generic-struct-made-by-a-generic-function-shows-the-hidden-type-of-an-opaque-value.md).
+      .Some(hkt_ty) => if((_somes_all_opaque_values(&hkt_ty) || (rre_old_wanted && (type_somes_all_resolve_concrete(&hkt_ty) || (is_some_type(&hkt_ty) && !_rre_mentions_binder(&hkt_ty, &rre_binder_ids))))) && !is_unit_type(&hkt_ty), {
         resolved_ret = hkt_ty;
       }),
       .None => ()
@@ -12572,7 +12590,10 @@ _field_own_type :: (
     .None => Option(TypeValue).None
   )
 });
-_argument_origin_type :: (fn(a_place : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(TypeValue))({
+/// The type of the place `a_place` with the origins it was declared with: a
+/// parameter's own slot, a field's place type, else the type it was evaluated
+/// at. An evaluated place always has one.
+argument_origin_type :: (fn(a_place : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(ty.is_some() || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(a_place)).is_none())) -> (ty : Option(TypeValue)))({
   // A parameter passed bare (`s`) or re-lent through its deref (`&mut
   // s.*`, whose reference is `s`'s own): the declared slot.
   param_atom := match(a_place, Rc(.Atom(_, _)) => Option(AstExpr).Some(a_place.clone()), _ => _deref_atom_of(a_place));
@@ -12601,7 +12622,7 @@ _argument_origin_type :: (fn(a_place : &AstExpr, env : &Environment, ctx : &Eval
 });
 _argument_origin_pairs :: (fn(arg : &AstExpr, slot : &TypeValue, env : &Environment, ctx : &EvalContext, out_p : &mut ArrayList(TypeValue), out_a : &mut ArrayList(TypeValue)) -> unit)({
   a_place := ast_expr_strip_borrow_marker(arg);
-  a_ty := match(_argument_origin_type(&a_place, env, ctx), .Some(t) => t, .None => return(()));
+  a_ty := match(argument_origin_type(&a_place, env, ctx), .Some(t) => t, .None => return(()));
   match(
     slot,
     Rc(.Reference(sp, _, so)) => {
@@ -12702,7 +12723,7 @@ _type_occurs_at_static_position :: (fn(needle : &TypeValue, hay : &TypeValue, de
 _lent_argument_pointee :: (fn(op_args : &ArrayList(AstExpr), ai : usize, slot : &TypeValue, env : &Environment, ctx : &EvalContext) -> TypeValue)({
   lp_place := ast_expr_strip_borrow_marker(&_unlabeled_argument(match(op_args.get(ai).cloned(), .Some(a) => a, .None => make_err_expr())));
   match(
-    _argument_origin_type(&lp_place, env, ctx),
+    argument_origin_type(&lp_place, env, ctx),
     .Some(lp_ty) => cond(is_reference_self_place(ast_expr_id(&lp_place)) => lp_ty, true => t_slot_pointee(&lp_ty)),
     .None => t_slot_pointee(slot)
   )
@@ -13637,7 +13658,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
         arg := match(op_args.get(ai).cloned(), .Some(a) => _unlabeled_argument(&a), .None => make_err_expr());
         a_place := ast_expr_strip_borrow_marker(&arg);
         match(
-          _argument_origin_type(&a_place, env, ctx),
+          argument_origin_type(&a_place, env, ctx),
           .Some(ai_ty) => {
             p_os := ArrayList(TypeValue).new();
             a_os := ArrayList(TypeValue).new();
@@ -13759,7 +13780,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
           sc_pointees.push(_lent_argument_pointee(&op_args, sc_i, &sc_slot, env, ctx));
         }, if(!t_slot_is_borrow(&sc_slot), {
           sc_place := ast_expr_strip_borrow_marker(&_unlabeled_argument(match(op_args.get(sc_i).cloned(), .Some(a) => a, .None => make_err_expr())));
-          sc_ty := match(_argument_origin_type(&sc_place, env, ctx), .Some(t) => t, .None => Rc.clone(&sc_slot));
+          sc_ty := match(argument_origin_type(&sc_place, env, ctx), .Some(t) => t, .None => Rc.clone(&sc_slot));
           sc_seen := ArrayList(String).new();
           _nested_mut_pointees(&sc_ty, &mut sc_pointees, &mut sc_seen, u32(0));
         }));
@@ -19535,5 +19556,5 @@ _evaluate_function_call_unanchored :: (
     }
   )
 });
-export(_field_place_type, _field_own_type, _lent_roots_moved_before, check_recur_call_loans, evaluate_function_call, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
+export(argument_origin_type, _field_own_type, _lent_roots_moved_before, check_recur_call_loans, evaluate_function_call, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
 export(TypeParameterReceiver, TypeParameterSelf, type_parameter_self_of);
