@@ -17,9 +17,10 @@
 #                           rule, how many programs need it; fails when one of
 #                           $ABLATION_RULES is needed by none
 #     --allow-no-verdict    count the bodies the pass did not judge, do not fail
-#     --strict-known        a repeated N1 and an entry on a line no path
-#                           reaches are left-overs that need a row, not known
-#                           differences (tests/origins/facts/README.md)
+#     --excuse-known        take a repeated N1 and a checker entry on a line
+#                           no path reaches out of the left-overs, for reading
+#                           a first report; no gate runs with it
+#                           (tests/origins/facts/README.md)
 #     --only <set>          unsound | corpus | generators (repeatable)
 #     --verbose             print each excused entry
 #   JOBS=<n>                programs checked at once (default 4)
@@ -44,7 +45,7 @@ ABLATION_RULES=${ABLATION_RULES:-"H1,H2,H3,H4,old-save,C2,N1,N2,N3,N4,rule-3,rul
 gate=b2
 ablation=0
 allow=0
-strict=0
+excuse=0
 verbose=0
 sets=()
 while [ $# -gt 0 ]; do
@@ -52,7 +53,7 @@ while [ $# -gt 0 ]; do
     --gate) gate=${2:-}; shift 2 ;;
     --ablation) ablation=1; shift ;;
     --allow-no-verdict) allow=1; shift ;;
-    --strict-known) strict=1; shift ;;
+    --excuse-known) excuse=1; shift ;;
     --only) sets+=("${2:-}"); shift 2 ;;
     --verbose) verbose=1; shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
@@ -154,7 +155,7 @@ tr '\t' '\n' <"$runs" | xargs -d '\n' -n 2 -P "$JOBS" bash -c 'check_one "$0" "$
 
 args=(--manifest "$manifest" --ledger tests/origins/facts/DISAGREEMENTS.tsv --gate "$gate")
 [ "$allow" -eq 1 ] && args+=(--allow-no-verdict)
-[ "$strict" -eq 1 ] && args+=(--strict-known)
+[ "$excuse" -eq 1 ] && args+=(--excuse-known)
 [ "$verbose" -eq 1 ] && args+=(--verbose)
 # A shard sees a part of the units: a row of another shard's unit is not
 # stale, and a rule that no unit of the shard needs may be needed elsewhere,

@@ -39,17 +39,28 @@ A difference with no row fails the job. So does a row that explains nothing any 
 
 - **Both sides reject a line under different codes** and one of the codes is paired: the other entry is listed in
   the report (`same-line`) and needs no row. The checker's first entry is never excused this way.
-- **A repeated N1** (`known:n1-repeat`). A placeholder that N1 refused stays in the class it entered, so a later
-  flow out of that class is refused again. The pass writes every N1 entry after a body's first as `:N1+`, and a
-  left-over entry with that mark is counted and not compared. The mark is by position, not by cause: a second,
-  independent N1 violation carries it too, so the count is printed with each run and is to be read.
-- **A line no path reaches** (`known:unreached`). The solver judges the statements a path from the body's entry
-  reaches; the checker also judges code after a `return` or a `panic`. The pass lists those lines
-  (`unreached=<module>:<row>;…`), and a left-over entry of the checker on one of them is counted and not compared.
-- Both known differences can be switched off: with `--strict-known` (the gate script and the tool) such an entry
-  is a left-over like any other and needs its row. The checker's first entry is never excused as `unreached`.
 - `signature` lines (an owned code raised by the check of an impl member's signature against its trait's) and
   units whose expected code the pass does not own (`not-owned`) are counted by the line and by the code.
+
+## Two marks the pass writes, which are counted and still need a row
+
+The pass differs from the checker in two ways that it can see itself, and it writes each into its half of the
+line. The tool counts the left-over entries that carry a mark in every run (`marked:n1-repeat`,
+`marked:unreached`, printed also when they are 0). **A marked entry is a left-over like any other: it needs its
+row, with evidence of its own.** B2 decides whether the pass may replace the checker, so nothing is excused there
+by position.
+
+- **A repeated N1** (`:N1+`). A placeholder that N1 refused stays in the class it entered, so a later flow out of
+  that class is refused again. The pass writes every N1 entry after a body's first as `:N1+`. The mark is by
+  position, not by cause: a second, independent N1 violation carries it too.
+- **A line no path reaches** (`unreached=<module>:<row>;…`). The solver judges the statements a path from the
+  body's entry reaches; the checker also judges code after a `return` or a `panic`. The pass lists the lines it
+  did not judge.
+
+`--excuse-known` (the gate script and the tool) takes both kinds out of the left-overs and counts them as
+`excused:…`, for reading a first report. No gate runs with it, and it never excuses the checker's first entry.
+If a full run shows many such rows, that is a reason to change the pass (report N1 once for a flow, judge the
+statements no path reaches as the checker does), not to excuse them.
 
 ## The ablation run
 

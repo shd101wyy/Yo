@@ -202,7 +202,8 @@ def read_ledger(path):
 class Report:
     def __init__(self):
         self.failures = []
-        self.counts = {}
+        # Printed in every run, also when none was met.
+        self.counts = {"marked:n1-repeat": 0, "marked:unreached": 0}
         self.notes = []
         self.needs = {}  # rule -> units whose entries change without it
 
@@ -233,7 +234,7 @@ def claim(cell, left, excused):
     return False
 
 
-def compare_unit(unit, rows, units, report, allow_no_verdict, strict_known=False):
+def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False):
     ident = unit.ident
     for line in unit.bad:
         report.fail(ident, f"a [loan-facts] line that does not parse: {line}")
@@ -299,15 +300,21 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, strict_known=False
     for entry in excused_c + excused_p:
         report.count("same-line")
         report.notes.append(f"{ident}: same line, both sides reject it: {entry.text()}")
-    # Known differences (tests/origins/facts/README.md). With --strict-known
-    # neither is excused: each such entry is a left-over like any other.
-    for entry in [] if strict_known else [e for e in left_p if e.mark.endswith("+")]:
-        left_p.remove(entry)
-        report.count("known:n1-repeat")
-        report.notes.append(f"{ident}: a repeated N1, not compared: {entry.text()}")
-    for entry in [] if strict_known else [e for e in left_c if e.line in unreached and e is not first_c]:
-        left_c.remove(entry)
-        report.count("known:unreached")
+    # The two marks of the pass's half (tests/origins/facts/README.md). Each
+    # marked left-over is counted in every run and is a left-over like any
+    # other: it needs its row. --excuse-known takes them out, for reading a
+    # first report; no gate runs with it.
+    for entry in [e for e in left_p if e.mark.endswith("+")]:
+        report.count("marked:n1-repeat")
+        if excuse_known:
+            left_p.remove(entry)
+            report.count("excused:n1-repeat")
+        report.notes.append(f"{ident}: a repeated N1: {entry.text()}")
+    for entry in [e for e in left_c if e.line in unreached and e is not first_c]:
+        report.count("marked:unreached")
+        if excuse_known:
+            left_c.remove(entry)
+            report.count("excused:unreached")
         report.notes.append(f"{ident}: the checker judged a line no path reaches: {entry.text()}")
 
     firsts_differ = first_c is not None and first_p is not None and first_c.key() != first_p.key()
@@ -367,7 +374,7 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, strict_known=False
         report.count("agree:reject")
 
 
-def run(manifest, ledger, gate, allow_no_verdict, partial=False, strict_known=False):
+def run(manifest, ledger, gate, allow_no_verdict, partial=False, excuse_known=False):
     report = Report()
     rows, problems = read_ledger(ledger)
     for problem in problems:
@@ -391,7 +398,7 @@ def run(manifest, ledger, gate, allow_no_verdict, partial=False, strict_known=Fa
                 continue
             units[unit.ident] = unit
     for unit in units.values():
-        compare_unit(unit, rows, units, report, allow_no_verdict, strict_known)
+        compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known)
         needed = set()
         for body in unit.bodies.values():
             needed |= body.needs
@@ -488,17 +495,17 @@ def self_test():
         ledger_path = os.path.join(scratch, "DISAGREEMENTS.tsv")
         with open(ledger_path, "w", encoding="utf-8") as handle:
             handle.write(ledger)
-        report, _units = run(manifest, ledger_path, "none", False)
-        strict, _units = run(manifest, ledger_path, "none", False, strict_known=True)
+        report, _units = run(manifest, ledger_path, "none", False, excuse_known=True)
+        strict, _units = run(manifest, ledger_path, "none", False)
     got = set(report.failures)
     ok = True
-    # With --strict-known the two known differences are left-overs.
-    newly = [f for f in set(strict.failures) - got]
+    # Without --excuse-known the two marked kinds are left-overs with no row.
+    newly = sorted(set(strict.failures) - got)
     if len(newly) != 2 or not any(f.startswith("repeat:") for f in newly) or not any(f.startswith("unreached:") for f in newly):
-        print(f"self-test: --strict-known reports {sorted(newly)}")
+        print(f"self-test: the strict run adds {newly}")
         ok = False
-    if any(name.startswith("known:") for name in strict.counts):
-        print("self-test: --strict-known still counts a known difference")
+    if strict.counts.get("marked:n1-repeat") != 1 or strict.counts.get("marked:unreached") != 1 or any(name.startswith("excused:") for name in strict.counts):
+        print(f"self-test: the strict run counts {strict.counts}")
         ok = False
     for failure in sorted(got - expected):
         print(f"self-test: an unexpected failure: {failure}")
@@ -507,8 +514,8 @@ def self_test():
         print(f"self-test: a failure that did not come: {failure}")
         ok = False
     wanted_counts = {
-        "agree:accept": 2, "agree:reject": 6, "explained": 5, "same-line": 1, "known:n1-repeat": 1,
-        "known:unreached": 1, "cut-short": 1, "signature": 1, "not-owned": 1,
+        "agree:accept": 2, "agree:reject": 6, "explained": 5, "same-line": 1, "marked:n1-repeat": 1,
+        "excused:n1-repeat": 1, "marked:unreached": 1, "excused:unreached": 1, "cut-short": 1, "signature": 1, "not-owned": 1,
         "no-verdict:skip:facts:unlowered": 1,
     }
     for name, count in wanted_counts.items():
@@ -532,14 +539,14 @@ def main():
     parser.add_argument("--partial", action="store_true", help="the manifest is one shard: a row of a unit that is not in it is not judged")
     parser.add_argument("--ablation", action="store_true", help="the logs are of a YO_BORROW_FACTS_ABLATE run: print how many units need each rule")
     parser.add_argument("--require-needed", default="", help="rules, separated by commas, that some unit has to need (with --ablation)")
-    parser.add_argument("--strict-known", action="store_true", help="a repeated N1 and an entry on an unreached line are left-overs like any other, not known differences")
+    parser.add_argument("--excuse-known", action="store_true", help="take a repeated N1 and a checker entry on an unreached line out of the left-overs (for reading a first report; no gate)")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
     if not args.manifest:
         parser.error("--manifest is required")
-    report, units = run(args.manifest, args.ledger, args.gate, args.allow_no_verdict, args.partial, args.strict_known)
+    report, units = run(args.manifest, args.ledger, args.gate, args.allow_no_verdict, args.partial, args.excuse_known)
     print_report(report, units, args.verbose)
     missing = []
     if args.ablation:
