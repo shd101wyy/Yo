@@ -20,9 +20,9 @@
 { t_u8 } :: import("../../types/creators.yo");
 { type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, call_operands } :: import("../../yir/body.yo");
+{ Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, positions, result_unions, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, positions, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type } :: import("../../types/guards.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
@@ -344,6 +344,26 @@ _ref :: (
 // ---------------------------------------------------------------------------
 // An `aggregate`
 // ---------------------------------------------------------------------------
+/// The capture record `made` goes to the slot `into` its literal fills (§5.6):
+/// what the body may put from one capture into another is there from here on,
+/// and an opaque slot's one position holds what every capture does.
+_fill_slot :: (fn(d : &mut _Derive, made : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  record := match(positions(&mut d.walk, &made.view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  slot := match(positions(&mut d.walk, &into.view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  stores := capture_stores(&record);
+  (mut(k) : usize) = usize(0);
+  while(k < stores.len(), k = (k + usize(1)), {
+    _pair_all(d, &made.at(stores(k).a), &made.at(stores(k).b), false, stmt);
+  });
+  pairs := match(relate(&mut d.walk, &made.view, &into.view, false), .Ok(ps) => ps, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  (mut(i) : usize) = usize(0);
+  while(i < pairs.len(), i = (i + usize(1)), {
+    p := pairs(i);
+    only_holds := ((slot.positions(p.b).kind == PositionKind.Opaque) && is_exclusive_capture(&record, p.a));
+    _pair_all(d, &made.at(p.a), &into.at(p.b), p.invariant && !only_holds, stmt);
+  });
+  .Ok(())
+});
 /// `into = aggregate(ty, operands)`: each operand goes to its field, and the
 /// value to its place, which for a closure's record is the opaque slot the
 /// literal fills (§5.6).
@@ -384,10 +404,13 @@ _aggregate :: (
       _add_var(&mut shown, of_field(k));
     });
   });
-  if((kind == AggregateKind.Captures) && (_all_of(&made, usize(0)).len() != shown.len()), {
+  if(kind != AggregateKind.Captures, {
+    return(_carry(d, &made, into, stmt));
+  });
+  if(_all_of(&made, usize(0)).len() != shown.len(), {
     return(.Err(_fault(stmt, .HiddenBorrow)));
   });
-  _carry(d, &made, into, stmt)
+  _fill_slot(d, &made, into, stmt)
 });
 // ---------------------------------------------------------------------------
 // A `cast`
@@ -858,6 +881,116 @@ _runtime_call :: (
     )
   )
 });
+/// A call of the function `f` of the body, read from its definition's signature.
+_function_call :: (
+  fn(
+    d : &mut _Derive,
+    body : &Body,
+    f : FnRefId,
+    operands : &ArrayList(Option(_Value)),
+    into : &Option(_Value),
+    stmt : StmtId,
+    requires(usize(f) < body.fns.len()),
+    ensures(d.facts.vars.len() >= old(d.facts.vars.len()))
+  ) -> Result(unit, DeriveError)
+)({
+  callee_fn := body.fns(usize(f)).clone();
+  mut(types) := ArrayList(TypeArg).new();
+  (mut(t) : u32) = u32(0);
+  while(t < callee_fn.type_arg_count, t = (t + u32(1)), {
+    types.push(body.type_args(usize(callee_fn.first_type_arg + t)).clone());
+  });
+  binders := match(&callee_fn.def_sig, Rc(.Func({ meta })) => Rc.clone(meta.*.*.forall_labels), _ => no_labels());
+  (mut(k) : usize) = usize(0);
+  while(k < binders.len(), k = (k + usize(1)), {
+    binder := binders.get(k).unwrap_or(String.new());
+    (mut(bound) : bool) = false;
+    (mut(a) : usize) = usize(0);
+    while(a < types.len(), a = (a + usize(1)), {
+      bound = (bound || (types(a).name == binder));
+    });
+    if(!bound, {
+      return(.Err(_fault(stmt, .NoTypeFor(binder))));
+    });
+  });
+  by_name := try(_bindings_of(&callee_fn.def_sig, &types, stmt));
+  bindings := match(bind_from_instance(by_name, &_slots_of(&callee_fn.def_sig), &_slots_of(&callee_fn.sig)), .Ok(bs) => bs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  _signature_call(d, body, &callee_fn.def_sig, false, bindings, &_origin_binders(&types), _no_receiver(), operands, into, stmt)
+});
+/// What a statement puts into a local.
+_Put :: enum(
+  /// Nothing, and no reference to the local that something may be put through.
+  Nothing,
+  /// The operand, as the whole local.
+  Whole(from : Operand),
+  /// Anything else.
+  Unknown
+);
+/// Whether `place` is the local `l` or a part of it.
+_is_in :: (fn(body : &Body, place : PlaceId, l : LocalId, requires(usize(place) < body.places.len()), ensures(r == (body.places(usize(place)).local == l))) -> (r : bool))(
+  body.places(usize(place)).local == l
+);
+_put_by :: (fn(body : &Body, s : &Stmt, l : LocalId, ensures(match(&put, .Whole(_) => match(s, .Assign(_, .Use(_)) => true, _ => false), _ => true))) -> (put : _Put))({
+  match(
+    s,
+    .Assign(_, .Ref(true, place, _)) => if(_is_in(body, place.*, l), {
+      return(.Unknown);
+    }),
+    .Assign(_, .AddrOf(place)) => if(_is_in(body, place.*, l), {
+      return(.Unknown);
+    }),
+    .Suspend(_, _, _, .Some(place)) => if(_is_in(body, place.*, l), {
+      return(.Unknown);
+    }),
+    _ => ()
+  );
+  match(
+    s,
+    .Assign(.Some(place), rv) => cond(
+      !_is_in(body, place.*, l) => .Nothing,
+      (body.places(usize(place.*)).step_count > u32(0)) => .Unknown,
+      true => match(rv, .Use(from) => .Whole(from.*), _ => .Unknown)
+    ),
+    _ => .Nothing
+  )
+});
+/// The function that `target` is wherever the body calls it: one named there, or
+/// what a local holds that one statement of the body fills with such a function.
+_function_held :: (fn(body : &Body, target : Operand, ensures(match(&f, .Some(id) => (usize(id.*) < body.fns.len()), .None => true))) -> (f : Option(FnRefId)))({
+  (mut(at) : Operand) = target;
+  (mut(seen) : usize) = usize(0);
+  // Each turn goes from a local to the one it was filled from.
+  while(seen <= body.locals.len(), seen = (seen + usize(1)), {
+    place := match(
+      at,
+      .Func(id) => return(if(usize(id) < body.fns.len(), Option(FnRefId).Some(id), .None)),
+      .Copy(p) => p,
+      .Move(p) => p,
+      _ => return(.None)
+    );
+    l := body.places(usize(place)).local;
+    if((body.places(usize(place)).step_count > u32(0)) || (local_role(body, l) != LocalRole.Owned), {
+      return(.None);
+    });
+    (mut(from) : Option(Operand)) = .None;
+    (mut(s) : usize) = usize(0);
+    while(s < body.stmts.len(), s = (s + usize(1)), {
+      match(
+        _put_by(body, &body.stmts(s), l),
+        .Nothing => (),
+        .Unknown => return(.None),
+        .Whole(operand) => {
+          if(from.is_some(), {
+            return(.None);
+          });
+          from = .Some(operand);
+        }
+      );
+    });
+    at = match(from, .Some(operand) => operand, .None => return(.None));
+  });
+  .None
+});
 _call :: (
   fn(d : &mut _Derive, body : &Body, callee : &Callee, args : OperandList, into : &Option(_Value), stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError)
 )({
@@ -866,31 +999,12 @@ _call :: (
   operands := try(_operands(d, body, &list, stmt));
   match(
     callee,
-    .Direct(f) => {
-      callee_fn := body.fns(usize(f.*)).clone();
-      mut(types) := ArrayList(TypeArg).new();
-      (mut(t) : u32) = u32(0);
-      while(t < callee_fn.type_arg_count, t = (t + u32(1)), {
-        types.push(body.type_args(usize(callee_fn.first_type_arg + t)).clone());
-      });
-      binders := match(&callee_fn.def_sig, Rc(.Func({ meta })) => Rc.clone(meta.*.*.forall_labels), _ => no_labels());
-      (mut(k) : usize) = usize(0);
-      while(k < binders.len(), k = (k + usize(1)), {
-        binder := binders.get(k).unwrap_or(String.new());
-        (mut(bound) : bool) = false;
-        (mut(a) : usize) = usize(0);
-        while(a < types.len(), a = (a + usize(1)), {
-          bound = (bound || (types(a).name == binder));
-        });
-        if(!bound, {
-          return(.Err(_fault(stmt, .NoTypeFor(binder))));
-        });
-      });
-      by_name := try(_bindings_of(&callee_fn.def_sig, &types, stmt));
-      bindings := match(bind_from_instance(by_name, &_slots_of(&callee_fn.def_sig), &_slots_of(&callee_fn.sig)), .Ok(bs) => bs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
-      _signature_call(d, body, &callee_fn.def_sig, false, bindings, &_origin_binders(&types), _no_receiver(), &operands, into, stmt)
-    },
+    .Direct(f) => _function_call(d, body, f.*, &operands, into, stmt),
     .Indirect(target) => {
+      // The type of a function value says of an instance of a generic function
+      // only what the instance's types are: that two of its parameters hold one
+      // `E` is in the definition's signature alone.
+      match(_function_held(body, target.*), .Some(f) => return(_function_call(d, body, f, &_rest(&operands), into, stmt)), .None => ());
       sig := match(operand_type(body, target.*), .Ok(t) => step_base(&t), .Err(_) => return(.Err(_fault(stmt, .NoSignature))));
       // A function value captures nothing.
       _signature_call(d, body, &sig, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), _no_receiver(), &_rest(&operands), into, stmt)
