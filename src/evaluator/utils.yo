@@ -13422,13 +13422,19 @@ _deref_read_held_into :: (
     match(
       referents.get(ri).cloned(),
       .Some(rp) => {
-        before := out.len();
-        _holder_roots_named_into(rp.place.root_name.clone(), &rp.place.root_decl, out);
-        _holder_live_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &ast_expr_token(r), out);
+        in_referent := ArrayList(OriginRootPlace).new();
+        _holder_roots_named_into(rp.place.root_name.clone(), &rp.place.root_decl, &mut in_referent);
+        _holder_live_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &ast_expr_token(r), &mut in_referent);
+        // A referent last named before this read ended its joins' ranges
+        // there, and still holds what they stored.
+        if(in_referent.len() == usize(0), {
+          _holder_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &mut in_referent);
+        });
+        for(&in_referent, held => _origin_push(held.clone(), out));
         rp_param := match(get_variables_from_env(env, rp.place.root_name.clone()).last().cloned(), .Some(pv) => pv.*.is_parameter(), .None => false);
         // A parameter's own slot (rule O) holds the caller's reference, which
         // the parameter's name stands for.
-        if((out.len() == before) && (!rp_param || rp.place.own_storage), {
+        if((in_referent.len() == usize(0)) && (!rp_param || rp.place.own_storage), {
           mut(held) := rp.clone();
           held.place.own_storage = (rp.place.own_storage && !rp_param);
           _origin_push(held, out);
@@ -13908,7 +13914,7 @@ _slot_held_into :: (
 );
 /// What an element of the collection `base` holds: what `base` holds, never
 /// `base` itself. Through a local reference to the collection (`r := &xs`,
-/// `r(i)`) it is what the collection it refers to holds.
+/// `r(i)`) or a `&` capture it is what the collection it refers to holds.
 _element_held_into :: (
   fn(
     base : &AstExpr,
@@ -13930,11 +13936,24 @@ _element_held_into :: (
     ),
     Rc(.Atom(_, _)) => written.clone()
   );
-  is_local_reference := match(
-    &node,
-    Rc(.Atom(_, eh_tok)) => match(get_variables_from_env(env, eh_tok.*.*.value.*.clone()).last().cloned(), .Some(v) => (variable_is_reference_binding(&v) && !v.*.is_parameter()), .None => false),
-    Rc(.FnCall(_, _, _, _, _)) => false
+  base_var := match(&node, Rc(.Atom(_, eh_tok)) => get_variables_from_env(env, eh_tok.*.*.value.*.clone()).last().cloned(), Rc(.FnCall(_, _, _, _, _)) => Option(Variable).None);
+  // A `&` capture (`{ &k }() => k.*(i)`) is the enclosing scope's collection,
+  // which nothing changes while the closure lives: its elements hold what is in
+  // it at the literal. A `&mut` one may take more between two calls.
+  match(
+    match(&base_var, .Some(v) => borrow_capture_outer(v.*.*.id()), .None => Option(BorrowCaptureOuter).None),
+    .Some(captured) => if(!captured.is_mut, {
+      in_captured := ArrayList(OriginRootPlace).new();
+      _holder_roots_named_into(captured.outer.*.name.clone(), &captured.outer.*.token, &mut in_captured);
+      _holder_join_roots_into(&captured.outer.*.name, &captured.outer.*.token, &mut in_captured);
+      if(in_captured.len() > usize(0), {
+        for(&in_captured, held => _origin_push(held.clone(), out));
+        return(());
+      });
+    }),
+    .None => ()
   );
+  is_local_reference := match(&base_var, .Some(v) => (variable_is_reference_binding(v) && !v.*.*.is_parameter()), .None => false);
   if(!is_local_reference || !_deref_read_held_into(&node, env, ctx, out), {
     _origin_held_into(&node, env, ctx, out);
   });
