@@ -109,13 +109,13 @@ Count :: struct(
   decided : usize,
   accepted : usize,
   accepted_folded : usize,
-  ms : u128
+  ms : i64
 );
 derive(Count, Copy, Clone);
 Totals :: struct(of : ArrayList(Count), probes : usize, unreachable : usize, asked : usize);
 _totals :: (fn() -> Totals)({
   mut(of) := ArrayList(Count).new();
-  of.resize(usize(5), &Count(population : usize(0), folded : usize(0), encoded : usize(0), decided : usize(0), accepted : usize(0), accepted_folded : usize(0), ms : u128(0)));
+  of.resize(usize(5), &Count(population : usize(0), folded : usize(0), encoded : usize(0), decided : usize(0), accepted : usize(0), accepted_folded : usize(0), ms : i64(0)));
   Totals(of : of, probes : usize(0), unreachable : usize(0), asked : usize(0))
 });
 _drop_state :: (fn(std_path : &String) -> unit)({
@@ -153,18 +153,16 @@ _count :: (fn(dir : &str, p : &mut Prover, io : Io) -> Totals)({
   entries := io.await(read_dir(Path.new(dir), io)).expect("the directory must be readable");
   for(&entries, e => if(e.file_name.ends_with(".yo"), names.push(e.file_name.clone())));
   names.sort();
-  solver := if(
-    _have_z3(),
+  (mut(solver) : Option(String)) = .None;
+  if(_have_z3(), {
     match(
       resolve_solver_sync(&default_verify_run_config()),
-      .Resolved(b) => .Some(b),
-      _ => {
-        assert(false, "YO_TEST_Z3=1 needs a solver: set YO_Z3_PATH or install the pinned z3 into the solver cache");
-        Option(String).None
-      }
-    ),
-    Option(String).None
-  );
+      .Resolved(b) => {
+        solver = .Some(b);
+      },
+      _ => assert(false, "YO_TEST_Z3=1 needs a solver: set YO_Z3_PATH or install the pinned z3 into the solver cache")
+    );
+  });
   mut(t) := _totals();
   set_verify_prove_test_files(true);
   for(&names, name => {
@@ -260,8 +258,8 @@ _prover :: (fn(io : Io) -> Option(Prover))(
     }
   )
 );
-test("the kernel accepts no fewer obligations of the valid fixtures than were counted (YO_LEAN_SLICE)", {
-  mut(p) := match(_prover(io), .Some(p) => p, .None => return(()));
+_valid :: (fn(io : Io) -> unit)({
+  mut(p) := match(_prover(io), .Some(p) => p, .None => return());
   t := _count("./tests/spec/fixtures/valid", &mut p, io);
   (mut(k) : usize) = usize(0);
   while(k < FRAGMENTS.len(), k = (k + usize(1)), {
@@ -270,12 +268,14 @@ test("the kernel accepts no fewer obligations of the valid fixtures than were co
     if(now > ACCEPTED(k), println(`  ${FRAGMENTS(k)}: ${now} accepted, more than the ${ACCEPTED(k)} that ACCEPTED records: raise it`));
   });
 });
-test("nothing that Z3 refutes in a negative fixture is accepted (YO_LEAN_SLICE, YO_TEST_Z3=1)", {
+_negative :: (fn(io : Io) -> unit)({
   if(!_have_z3(), {
     println("  NOT COMPARED: YO_TEST_Z3=1 is not set, so this pass says nothing");
-    return(());
+    return();
   });
-  mut(p) := match(_prover(io), .Some(p) => p, .None => return(()));
+  mut(p) := match(_prover(io), .Some(p) => p, .None => return());
   t := _count("./tests/spec/fixtures/negative", &mut p, io);
   assert(t.asked > usize(0), "the negative fixtures have obligations that hold too");
 });
+test("the kernel accepts no fewer obligations of the valid fixtures than were counted (YO_LEAN_SLICE)", _valid(io));
+test("nothing that Z3 refutes in a negative fixture is accepted (YO_LEAN_SLICE, YO_TEST_Z3=1)", _negative(io));
