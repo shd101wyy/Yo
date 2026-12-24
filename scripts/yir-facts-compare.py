@@ -233,7 +233,7 @@ def claim(cell, left, excused):
     return False
 
 
-def compare_unit(unit, rows, units, report, allow_no_verdict):
+def compare_unit(unit, rows, units, report, allow_no_verdict, strict_known=False):
     ident = unit.ident
     for line in unit.bad:
         report.fail(ident, f"a [loan-facts] line that does not parse: {line}")
@@ -299,12 +299,13 @@ def compare_unit(unit, rows, units, report, allow_no_verdict):
     for entry in excused_c + excused_p:
         report.count("same-line")
         report.notes.append(f"{ident}: same line, both sides reject it: {entry.text()}")
-    # Known differences (tests/origins/facts/README.md).
-    for entry in [e for e in left_p if e.mark.endswith("+")]:
+    # Known differences (tests/origins/facts/README.md). With --strict-known
+    # neither is excused: each such entry is a left-over like any other.
+    for entry in [] if strict_known else [e for e in left_p if e.mark.endswith("+")]:
         left_p.remove(entry)
         report.count("known:n1-repeat")
         report.notes.append(f"{ident}: a repeated N1, not compared: {entry.text()}")
-    for entry in [e for e in left_c if e.line in unreached and e is not first_c]:
+    for entry in [] if strict_known else [e for e in left_c if e.line in unreached and e is not first_c]:
         left_c.remove(entry)
         report.count("known:unreached")
         report.notes.append(f"{ident}: the checker judged a line no path reaches: {entry.text()}")
@@ -366,7 +367,7 @@ def compare_unit(unit, rows, units, report, allow_no_verdict):
         report.count("agree:reject")
 
 
-def run(manifest, ledger, gate, allow_no_verdict, partial=False):
+def run(manifest, ledger, gate, allow_no_verdict, partial=False, strict_known=False):
     report = Report()
     rows, problems = read_ledger(ledger)
     for problem in problems:
@@ -390,7 +391,7 @@ def run(manifest, ledger, gate, allow_no_verdict, partial=False):
                 continue
             units[unit.ident] = unit
     for unit in units.values():
-        compare_unit(unit, rows, units, report, allow_no_verdict)
+        compare_unit(unit, rows, units, report, allow_no_verdict, strict_known)
         needed = set()
         for body in unit.bodies.values():
             needed |= body.needs
@@ -488,8 +489,17 @@ def self_test():
         with open(ledger_path, "w", encoding="utf-8") as handle:
             handle.write(ledger)
         report, _units = run(manifest, ledger_path, "none", False)
+        strict, _units = run(manifest, ledger_path, "none", False, strict_known=True)
     got = set(report.failures)
     ok = True
+    # With --strict-known the two known differences are left-overs.
+    newly = [f for f in set(strict.failures) - got]
+    if len(newly) != 2 or not any(f.startswith("repeat:") for f in newly) or not any(f.startswith("unreached:") for f in newly):
+        print(f"self-test: --strict-known reports {sorted(newly)}")
+        ok = False
+    if any(name.startswith("known:") for name in strict.counts):
+        print("self-test: --strict-known still counts a known difference")
+        ok = False
     for failure in sorted(got - expected):
         print(f"self-test: an unexpected failure: {failure}")
         ok = False
@@ -522,13 +532,14 @@ def main():
     parser.add_argument("--partial", action="store_true", help="the manifest is one shard: a row of a unit that is not in it is not judged")
     parser.add_argument("--ablation", action="store_true", help="the logs are of a YO_BORROW_FACTS_ABLATE run: print how many units need each rule")
     parser.add_argument("--require-needed", default="", help="rules, separated by commas, that some unit has to need (with --ablation)")
+    parser.add_argument("--strict-known", action="store_true", help="a repeated N1 and an entry on an unreached line are left-overs like any other, not known differences")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
     if not args.manifest:
         parser.error("--manifest is required")
-    report, units = run(args.manifest, args.ledger, args.gate, args.allow_no_verdict, args.partial)
+    report, units = run(args.manifest, args.ledger, args.gate, args.allow_no_verdict, args.partial, args.strict_known)
     print_report(report, units, args.verbose)
     missing = []
     if args.ablation:

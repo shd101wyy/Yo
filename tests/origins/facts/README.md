@@ -46,6 +46,8 @@ A difference with no row fails the job. So does a row that explains nothing any 
 - **A line no path reaches** (`known:unreached`). The solver judges the statements a path from the body's entry
   reaches; the checker also judges code after a `return` or a `panic`. The pass lists those lines
   (`unreached=<module>:<row>;…`), and a left-over entry of the checker on one of them is counted and not compared.
+- Both known differences can be switched off: with `--strict-known` (the gate script and the tool) such an entry
+  is a left-over like any other and needs its row. The checker's first entry is never excused as `unreached`.
 - `signature` lines (an owned code raised by the check of an impl member's signature against its trait's) and
   units whose expected code the pass does not own (`not-owned`) are counted by the line and by the code.
 
