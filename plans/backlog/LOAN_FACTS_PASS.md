@@ -211,20 +211,34 @@ A node with a recorded lowering is lowered **as that node** and never as written
 
 | Recorded at | What the node becomes |
 | --- | --- |
-| `builtins/try.yo` | `try(e)`: the `match` on `Result`/`Option` whose failure arm is a `return` |
+| `builtins/try.yo` | `try(e)`: `{ s := e; __yo_try_match(s) }`, whose second statement is recorded in turn as the `match` on `Result`/`Option` whose failure arm is a `return` |
+| `builtins/panic.yo` (`evaluate_source_location`) | `source_location()`: the `SourceLocation` constructor with the site's numbers |
+| `builtins/derive.yo` (`evaluate_shape_form`) | `Type.fold_fields(…)` and the other shape forms: the code for the type's shape |
 | `utils/closure.yo` (`_expand_clone_to`), `calls/function.yo` | `recv.clone()`: the structural clone's expansion, or the receiver itself for a `Copy` value and a `&str` view |
 | `calls/numeric-type.yo`, `calls/pointer-type.yo` | a cast: its `__yo_as` node |
 | `exprs/assignment.yo` (the rewritten assignment), `evaluate_reference_assign` | the assignment the evaluator evaluated in its place; R-ASSIGN's two-statement block |
 | `exprs/assignment.yo` (`lower_unreached_contract_exit`) | an exit binding whose value never arrives: its right side alone |
-| `builtins/contracts.yo` | a run-time `requires`/`ensures`: `cond({ P } => (), true => panic)`. The exit binding of a function that returns a reference (`_bind_contract_exit_reference`) is an ordinary local the clauses read |
+| `builtins/contracts.yo` (`evaluate_clause_scope`) | `__yo_clause_scope(id, e)`, a part of an inherited clause: `e` as a block of its own |
 | `exprs/initialization-assignment.yo` (the binder node) | the step pin's handle |
 | `exprs/match.yo` (the arm's info) | the arm's test |
-| `builtins/ptr-fns.yo` | the evaluated argument |
+| `builtins/ptr-fns.yo` | a reference result written as a call that turned out to call no projection: that call, the evaluated argument of the marked `addr_of` |
 
-Four more records decide how codegen reads a reference at an R-TAIL or R-ASSIGN leaf, and the builder reads them
-too (`src/expr-info.yo`): `is_chain_ref_binding` and `is_chain_ref_binding_leaf`, keyed by **token**;
-`is_repoint_value_source` and `is_reference_read_init`, keyed by node id. A token is class I's key, so for these
-two the builder checks the answer instead of trusting it:
+`scripts/check-yir-records.sh` fails when a function records a lowering that the head of
+`src/evaluator/yir-build/lowered.yo` does not name. A closure's `clone()` has no such record: its own node
+carries the new capture record (`capture_field_inits`), so it is lowered as an aggregate.
+
+**A clause that runs is no recorded lowering.** A run-time `requires` or `ensures` is spliced into the body as
+`cond({ P } => (), true => panic)`, and `note_clause_check` records its clause by the token of the guard's head,
+whose handle every fresh-id copy of the body keeps. The builder lowers it as `check(kind, P, clause)`. The exit
+binding of a function that returns a reference (`_bind_contract_exit_reference`) is an ordinary local that the
+clauses read.
+
+Four more records decide how codegen spells a reference at an R-TAIL or R-ASSIGN leaf (`src/expr-info.yo`):
+`is_chain_ref_binding` and `is_chain_ref_binding_leaf`, keyed by **token**; `is_repoint_value_source` and
+`is_reference_read_init`, keyed by node id. The builder reads none of them. They say whether the C of a leaf is
+the pointer `p` or the place `(*p)`, and in the lowered form that is a type: `is_reference_read` says which
+reading the evaluator gave the node, and a slot with one `&` more than the node takes the reference the place is
+seen through. The check below refuses a wrong reading.
 
 **The place-type check.** For every lowered place the builder computes its type from the local's slot type and the
 path, and aborts when it differs from the node's `ExprInfo.ty`. `r` and `r.deref-ref` are the same atom in the
@@ -269,18 +283,21 @@ local is an index and cannot fail to resolve.
 - **The scrutinee** (decision 26). Consuming: `scrut = use(move e)` into a `hidden` local. `match(&e, …)` and
   `match(&mut e, …)`: `scrut = ref(mode, e)`, and a temporary `e` is lent. A scrutinee that is a reference binding
   is matched through it (`deref-ref`). A `Copy` one is copied.
-- **Per arm tried, in this order: the test, the bindings, the guard, `branch`.** The test is the arm's recorded
-  one (`lowered_to` on the arm's info), as `read`s of the discriminant and compared places. The bindings are made
+- **Per arm tried, in this order: the test, the bindings, the guard, `branch`.** The test is made from the arm's
+  compiled pattern (`lookup_match_arms`): a `discriminant` and a `branch` per variant pattern, and for a constant or
+  a range the comparison the evaluator typed over a hidden subject (no arm has a `lowered_to`). When each variant of
+  one enum place has an arm that needs no second look, the match is one `branch` on the variant. The bindings are made
   before the guard runs, and an arm whose guard fails hands the scrutinee to the next arm, which binds again
   (`match.yo`, `_commit_guard_copies`); a guard may copy a binding and may not move one (`reject_guard_moves`).
   The guard is a one-expression block.
 - **The bindings**, each an `assign` to a local:
   a consuming arm `b = use(move scrut.path)`; a binding below a `Box`, `Rc` or `Arc` pattern
   (`_ArmOwnership.borrowed`) `b = ref(&, scrut.path)`; a borrowed scrutinee `b = ref(mode, e.path)`, and a
-  payload that is itself a reference `b = use(copy e.path)`; `(x := p)` a copy. The parts a consuming pattern does
+  payload that is itself a reference `b = use(copy e.path)`; `(x := p)` a copy where the type is `Copy`, and where the
+  arm owns the value a move, after which `p` looks into `x`. The parts a consuming pattern does
   not bind are `hidden` locals dropped when the arm is entered (`unbound`), and a handle the pattern looks through
   is one kept to the arm's end (`keeps`).
-- **A scrutinee known at compile time** selects one arm and only that arm is lowered; its payload names are
+- **A scrutinee known at compile time** selects one arm (`lookup_match_pick`) and only that arm is lowered; its payload names are
   run-time locals (`MATCH_PATTERN_MATCHING.known-scrutinee`). The facts are built after evaluation, so a folded
   `match` is straight-line steps (class E).
 
