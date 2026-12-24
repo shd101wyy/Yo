@@ -54,15 +54,19 @@
   DropWhy,
   CheckKind,
   CheckFail,
+  CheckShown,
   SuspendKind,
   Stmt,
   Reason,
   Provenance,
   RegionKind,
   prov,
-  prov_synth
+  prov_synth,
+  Access,
+  stmt_accesses
 }
 :: import("../../src/yir/body.yo");
+{ stmt_text } :: import("../../src/yir/dump.yo");
 { Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, validate_resolved, report_v8, report_v12 } :: import("../../src/yir/validate.yo");
 // ---------------------------------------------------------------------------
 // Tokens and types
@@ -168,6 +172,10 @@ Break :: enum(
   DropOfPlain,
   /// V4: a `check` whose message is a `usize` constant.
   CheckSaysNumber,
+  /// V4: an `ensures` check that shows a value and a limit.
+  CheckShowsOnEnsures,
+  /// V4: a `bounds` check that shows a `bool`.
+  CheckShowsBool,
   /// V5: a `drop` the evaluator placed that names no reason.
   NoReason,
   /// V6: the receiver temporary has no `storage_dead`.
@@ -207,6 +215,7 @@ _walk :: (fn(how : Break) -> Body)({
   one := b.add_const(usize(31), &t_usize(), String.from("1"));
   wrong := b.add_const(usize(32), &t_bool(), String.from("true"));
   says := b.add_const(usize(33), &t_str(), String.from("\"walked too far\""));
+  out_of_bounds := b.add_made_const(usize(52), &t_str(), String.from("index out of bounds"));
   // The locals of the body's block.
   i := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("i")), &_tok(u32(2), u32(7)));
   guard := b.add_local(LocalKind.Temp, &t_bool(), .None, &_tok(u32(3), u32(9)));
@@ -304,9 +313,29 @@ _walk :: (fn(how : Break) -> Body)({
     Stmt.Check(
       kind : CheckKind.Ensures,
       operand : Operand.Copy(place : guard_place),
-      fail : CheckFail(clause : usize(51), message : cond((how == Break.CheckSaysNumber) => one, true => says), location : .Some(Operand.Copy(place : n_place)))
+      fail : CheckFail(
+        clause : usize(51),
+        message : cond((how == Break.CheckSaysNumber) => one, true => says),
+        location : .Some(Operand.Copy(place : n_place)),
+        shown : cond((how == Break.CheckShowsOnEnsures) => .Some(CheckShown(found : Operand.Copy(place : i_place), limit : Operand.Copy(place : n_place))), true => .None)
+      )
     ),
     prov_synth(&_tok(u32(14), u32(3)), Reason.Contract)
+  );
+  // A guard that shows what it tested: the index `i` against the length
+  // `n`, after a message the lowering made.
+  b.push(
+    Stmt.Check(
+      kind : CheckKind.Bounds,
+      operand : Operand.Copy(place : guard_place),
+      fail : CheckFail(
+        clause : usize(52),
+        message : out_of_bounds,
+        location : .None,
+        shown : .Some(CheckShown(found : cond((how == Break.CheckShowsBool) => Operand.Copy(place : guard_place), true => Operand.Copy(place : i_place)), limit : Operand.Copy(place : n_place)))
+      )
+    ),
+    prov(usize(52), &_tok(u32(14), u32(3)))
   );
   if(how == Break.DropOfPlain, {
     b.push(Stmt.Drop(place : i_place, why : DropWhy.Scope, uses_origins : false), prov_synth(&_tok(u32(15), u32(1)), Reason.DropScope));
@@ -351,6 +380,204 @@ _keep :: (fn() -> Body)({
   mut(b) := BodyBuilder.new(_key(), String.from("keep"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
   b.add_local(LocalKind.Param, &opt, .Some(String.from("o")), &_tok(u32(1), u32(13)));
   b.push(Stmt.Return, prov(usize(40), &_tok(u32(1), u32(30))));
+  b.finish()
+});
+/// An enum `name` with the given variants, each a list of payload types.
+_enum :: (fn(id : &(str, static), name : &(str, static), names : ArrayList(String), variants : ArrayList(SharedList(TypeValue))) -> TypeValue)(
+  Rc.new(TypeValueNode.EnumT(String.from(id), String.from(name), shared_list(names), shared_list(variants), Option(String).None, no_label_lists(), no_discriminants(), false, false, no_types()))
+);
+_payload_of :: (fn(payload : Option(TypeValue)) -> SharedList(TypeValue))({
+  mut(fields) := ArrayList(TypeValue).new();
+  match(payload, .Some(t) => fields.push(t), .None => ());
+  shared_list(fields)
+});
+/// A `match` that consumes its scrutinee, as the `match` lane lowers it
+/// (rule V8). The scrutinee is moved into a temporary, and each path
+/// empties the temporary in its own way before the paths meet at the
+/// temporary's `storage_dead`.
+Consume :: enum(
+  /// `match(o, .Some(b) => b, .None => other)` over `Opt(Cell)`: one arm
+  /// moves the payload out, the other is the variant with none.
+  Payload,
+  /// `match(o, (.Some(b) && (go)) => b, rest => other)`: a failed guard
+  /// stores the payload back, and the next arm moves the scrutinee whole.
+  GuardGivesBack,
+  /// `match(r, (.Ok(b) | .Err(b)) => b)`: each alternative moves its own
+  /// payload, and the two meet in one arm.
+  OrPattern,
+  /// `match(t, .A(x) => 1, .B(y) => 0, .C => 0)` over `enum(A(Cell),
+  /// B(Cell), C)`: the last arm is reached after two failed tests, each an
+  /// edge taken for two variants.
+  AfterTwoTests,
+  /// `AfterTwoTests` with the payload of `B` left where it is: a leak.
+  KeepsB
+);
+derive(Consume, Copy, Clone, Eq(Consume));
+_consume :: (fn(shape : Consume) -> Body)({
+  cell := _cell();
+  mut(two_names) := ArrayList(String).new();
+  two_names.push(String.from("Ok"));
+  two_names.push(String.from("Err"));
+  mut(two) := ArrayList(SharedList(TypeValue)).new();
+  two.push(_payload_of(.Some(Rc.clone(cell))));
+  two.push(_payload_of(.Some(Rc.clone(cell))));
+  mut(three_names) := ArrayList(String).new();
+  three_names.push(String.from("A"));
+  three_names.push(String.from("B"));
+  three_names.push(String.from("C"));
+  mut(three) := ArrayList(SharedList(TypeValue)).new();
+  three.push(_payload_of(.Some(Rc.clone(cell))));
+  three.push(_payload_of(.Some(Rc.clone(cell))));
+  three.push(_payload_of(.None));
+  scrut_ty := match(
+    shape,
+    .Payload => _opt(&cell),
+    .GuardGivesBack => _opt(&cell),
+    .OrPattern => _enum("yir_v_res", "Res", two_names, two),
+    .AfterTwoTests => _enum("yir_v_three", "Three", three_names, three),
+    .KeepsB => _enum("yir_v_three", "Three", three_names, three)
+  );
+  to_usize := ((shape == Consume.AfterTwoTests) || (shape == Consume.KeepsB));
+  result_ty := if(to_usize, t_usize(), Rc.clone(cell));
+  mut(b) := BodyBuilder.new(_key(), String.from("consume"), BodyKind.Function, &result_ty, &_tok(u32(1), u32(50)));
+  from := b.add_local(LocalKind.Param, &scrut_ty, .Some(String.from("from")), &_tok(u32(1), u32(14)));
+  go := b.add_local(LocalKind.Param, &t_bool(), .Some(String.from("go")), &_tok(u32(1), u32(24)));
+  other := b.add_local(LocalKind.Param, &cell, .Some(String.from("other")), &_tok(u32(1), u32(34)));
+  zero := b.add_const(usize(30), &t_usize(), String.from("0"));
+  one := b.add_const(usize(31), &t_usize(), String.from("1"));
+  scrut := b.add_local(LocalKind.Temp, &scrut_ty, .None, &_tok(u32(2), u32(9)));
+  tag := b.add_local(LocalKind.Temp, &t_usize(), .None, &_tok(u32(2), u32(3)));
+  result_place := b.place_of(u32(0));
+  from_place := b.place_of(from);
+  go_place := b.place_of(go);
+  other_place := b.place_of(other);
+  scrut_place := b.place_of(scrut);
+  tag_place := b.place_of(tag);
+  b.assign(scrut_place, Rvalue.Use(operand : Operand.Move(place : from_place)), prov(usize(40), &_tok(u32(2), u32(9))));
+  after := b.new_label();
+  b.open_region(RegionKind.Block);
+  b.assign(tag_place, Rvalue.Discriminant(place : scrut_place), prov(usize(41), &_tok(u32(2), u32(3))));
+  match(
+    shape,
+    .Payload => {
+      none_arm := b.new_label();
+      some_arm := b.new_label();
+      b.branch(Operand.Copy(place : tag_place), &_labels(none_arm, some_arm), prov(usize(42), &_tok(u32(2), u32(3))));
+      b.open_region(RegionKind.Arm);
+      b.bind(none_arm);
+      b.assign(result_place, Rvalue.Use(operand : Operand.Move(place : other_place)), prov(usize(43), &_tok(u32(4), u32(14))));
+      b.jump(after, prov(usize(43), &_tok(u32(4), u32(14))));
+      b.close_region();
+      b.open_region(RegionKind.Arm);
+      b.bind(some_arm);
+      payload := b.project(scrut_place, Step.Payload(variant : u32(1), i : u32(0)));
+      b.assign(result_place, Rvalue.Use(operand : Operand.Move(place : payload)), prov(usize(44), &_tok(u32(3), u32(17))));
+      b.push(Stmt.Drop(place : other_place, why : DropWhy.ArmEnd, uses_origins : false), prov_synth(&_tok(u32(3), u32(17)), Reason.DropArm));
+      b.close_region();
+    },
+    .GuardGivesBack => {
+      some_arm := b.new_label();
+      not_some := b.new_label();
+      b.branch(Operand.Copy(place : tag_place), &_labels(not_some, some_arm), prov(usize(42), &_tok(u32(2), u32(3))));
+      b.open_region(RegionKind.Arm);
+      b.bind(some_arm);
+      bound := b.add_local(LocalKind.Named, &cell, .Some(String.from("b")), &_tok(u32(3), u32(11)));
+      bound_place := b.place_of(bound);
+      payload := b.project(scrut_place, Step.Payload(variant : u32(1), i : u32(0)));
+      b.assign(bound_place, Rvalue.Use(operand : Operand.Move(place : payload)), prov(usize(43), &_tok(u32(3), u32(11))));
+      guard_holds := b.new_label();
+      guard_fails := b.new_label();
+      b.branch(Operand.Copy(place : go_place), &_labels(guard_holds, guard_fails), prov(usize(44), &_tok(u32(3), u32(17))));
+      b.open_region(RegionKind.Arm);
+      b.bind(guard_holds);
+      b.assign(result_place, Rvalue.Use(operand : Operand.Move(place : bound_place)), prov(usize(45), &_tok(u32(3), u32(25))));
+      b.push(Stmt.Drop(place : other_place, why : DropWhy.ArmEnd, uses_origins : false), prov_synth(&_tok(u32(3), u32(25)), Reason.DropArm));
+      b.push(Stmt.StorageDead(local : bound), prov_synth(&_tok(u32(3), u32(25)), Reason.DropExit));
+      b.jump(after, prov(usize(45), &_tok(u32(3), u32(25))));
+      b.close_region();
+      b.bind(guard_fails);
+      b.assign(payload, Rvalue.Use(operand : Operand.Move(place : bound_place)), prov_synth(&_tok(u32(3), u32(11)), Reason.GuardRebind));
+      b.push(Stmt.StorageDead(local : bound), prov_synth(&_tok(u32(3), u32(11)), Reason.DropScope));
+      b.close_region();
+      b.bind(not_some);
+      rest := b.add_local(LocalKind.Named, &scrut_ty, .Some(String.from("rest")), &_tok(u32(4), u32(5)));
+      rest_place := b.place_of(rest);
+      b.assign(rest_place, Rvalue.Use(operand : Operand.Move(place : scrut_place)), prov(usize(46), &_tok(u32(4), u32(5))));
+      b.push(Stmt.Drop(place : rest_place, why : DropWhy.ArmEnd, uses_origins : false), prov_synth(&_tok(u32(4), u32(5)), Reason.DropArm));
+      b.assign(result_place, Rvalue.Use(operand : Operand.Move(place : other_place)), prov(usize(47), &_tok(u32(4), u32(13))));
+      b.push(Stmt.StorageDead(local : rest), prov_synth(&_tok(u32(4), u32(13)), Reason.DropScope));
+    },
+    .OrPattern => {
+      ok_alt := b.new_label();
+      err_alt := b.new_label();
+      b.branch(Operand.Copy(place : tag_place), &_labels(ok_alt, err_alt), prov(usize(42), &_tok(u32(2), u32(3))));
+      b.open_region(RegionKind.Arm);
+      b.bind(ok_alt);
+      ok_payload := b.project(scrut_place, Step.Payload(variant : u32(0), i : u32(0)));
+      b.assign(result_place, Rvalue.Use(operand : Operand.Move(place : ok_payload)), prov(usize(43), &_tok(u32(3), u32(13))));
+      b.jump(after, prov(usize(43), &_tok(u32(3), u32(13))));
+      b.close_region();
+      b.open_region(RegionKind.Arm);
+      b.bind(err_alt);
+      err_payload := b.project(scrut_place, Step.Payload(variant : u32(1), i : u32(0)));
+      b.assign(result_place, Rvalue.Use(operand : Operand.Move(place : err_payload)), prov(usize(44), &_tok(u32(3), u32(22))));
+      b.close_region();
+    },
+    _ => {
+      // The test of `.A`: taken for A, and for B and C it fails.
+      a_arm := b.new_label();
+      not_a := b.new_label();
+      mut(first) := ArrayList(Label).new();
+      first.push(a_arm);
+      first.push(not_a);
+      first.push(not_a);
+      b.branch(Operand.Copy(place : tag_place), &first, prov(usize(42), &_tok(u32(2), u32(3))));
+      b.open_region(RegionKind.Arm);
+      b.bind(a_arm);
+      x := b.add_local(LocalKind.Named, &cell, .Some(String.from("x")), &_tok(u32(3), u32(8)));
+      x_place := b.place_of(x);
+      a_payload := b.project(scrut_place, Step.Payload(variant : u32(0), i : u32(0)));
+      b.assign(x_place, Rvalue.Use(operand : Operand.Move(place : a_payload)), prov(usize(43), &_tok(u32(3), u32(8))));
+      b.assign(result_place, Rvalue.Use(operand : Operand.Const(id : one)), prov(usize(44), &_tok(u32(3), u32(14))));
+      b.push(Stmt.Drop(place : x_place, why : DropWhy.ArmEnd, uses_origins : false), prov_synth(&_tok(u32(3), u32(14)), Reason.DropArm));
+      b.push(Stmt.StorageDead(local : x), prov_synth(&_tok(u32(3), u32(14)), Reason.DropArm));
+      b.jump(after, prov(usize(44), &_tok(u32(3), u32(14))));
+      b.close_region();
+      b.bind(not_a);
+      // The test of `.B`: taken for B, and for A and C it fails.
+      b_arm := b.new_label();
+      not_b := b.new_label();
+      mut(second) := ArrayList(Label).new();
+      second.push(not_b);
+      second.push(b_arm);
+      second.push(not_b);
+      b.branch(Operand.Copy(place : tag_place), &second, prov(usize(45), &_tok(u32(2), u32(3))));
+      b.open_region(RegionKind.Arm);
+      b.bind(b_arm);
+      if(shape == Consume.AfterTwoTests, {
+        y := b.add_local(LocalKind.Named, &cell, .Some(String.from("y")), &_tok(u32(4), u32(8)));
+        y_place := b.place_of(y);
+        b_payload := b.project(scrut_place, Step.Payload(variant : u32(1), i : u32(0)));
+        b.assign(y_place, Rvalue.Use(operand : Operand.Move(place : b_payload)), prov(usize(46), &_tok(u32(4), u32(8))));
+        b.push(Stmt.Drop(place : y_place, why : DropWhy.ArmEnd, uses_origins : false), prov_synth(&_tok(u32(4), u32(14)), Reason.DropArm));
+        b.push(Stmt.StorageDead(local : y), prov_synth(&_tok(u32(4), u32(14)), Reason.DropArm));
+      });
+      b.assign(result_place, Rvalue.Use(operand : Operand.Const(id : zero)), prov(usize(47), &_tok(u32(4), u32(14))));
+      b.jump(after, prov(usize(47), &_tok(u32(4), u32(14))));
+      b.close_region();
+      b.bind(not_b);
+      // `.C`: nothing to bind and nothing to drop.
+      b.assign(result_place, Rvalue.Use(operand : Operand.Const(id : zero)), prov(usize(48), &_tok(u32(5), u32(11))));
+    }
+  );
+  b.close_region();
+  b.bind(after);
+  if(to_usize || (shape == Consume.OrPattern), {
+    b.push(Stmt.Drop(place : other_place, why : DropWhy.Scope, uses_origins : false), prov_synth(&_tok(u32(6), u32(1)), Reason.DropScope));
+  });
+  b.push(Stmt.StorageDead(local : tag), prov_synth(&_tok(u32(6), u32(1)), Reason.DropScope));
+  b.push(Stmt.StorageDead(local : scrut), prov_synth(&_tok(u32(6), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(49), &_tok(u32(6), u32(1))));
   b.finish()
 });
 /// One way to build `makes` wrong (rule V4).
@@ -439,6 +666,8 @@ _cases :: (fn() -> ArrayList(_Case))({
   _case(&mut cases, "V4", "a bool stored in a usize local", _walk(Break.BadType));
   _case(&mut cases, "V4", "a drop of a place with no drop glue", _walk(Break.DropOfPlain));
   _case(&mut cases, "V4", "a check whose message is not a string", _walk(Break.CheckSaysNumber));
+  _case(&mut cases, "V4", "an ensures check that shows a value and a limit", _walk(Break.CheckShowsOnEnsures));
+  _case(&mut cases, "V4", "a bounds check that shows a bool", _walk(Break.CheckShowsBool));
   mut(two_arities) := _walk(Break.Nothing);
   mut(one_label) := ArrayList(String).new();
   one_label.push(String.from("self"));
@@ -640,4 +869,44 @@ test("yir validator: an opaque result is closed when its hidden type is known an
   assert(!_returns(&t_some_t(&String.from("T"), usize(0))).closed, "a body whose result is a type variable is closed");
   // The same body under rule V11: `closed` is what the locals' types say.
   assert(validate(&_returns(&_impl_slot(.Some(t_usize()))), Phase.Built).len() == usize(0), "the validator refuses a closed body with an opaque result");
+});
+test("yir validator: a bounds check shows the index and the limit it tested, and reads both", {
+  body := _walk(Break.Nothing);
+  (mut(seen) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < body.stmts.len(), i = (i + usize(1)), {
+    match(
+      &body.stmts(i),
+      .Check(kind, _, _) => if(kind.* == CheckKind.Bounds, {
+        seen = (seen + usize(1));
+        assert(stmt_text(&body, &body.stmts(i)) == "check(bounds, copy _5, index out of bounds, shows copy _4 < copy _3)", "the dump of a check that shows its index and limit");
+        mut(accesses) := ArrayList(Access).new();
+        stmt_accesses(&body, u32(i), &mut accesses);
+        assert(accesses.len() == usize(3), "a check reads its operand, the value it shows and the limit");
+      }),
+      _ => ()
+    );
+  });
+  assert(seen == usize(1), "`walk` has one bounds check");
+});
+test("yir validator: V8 accepts a match that consumes its scrutinee, whichever way each path empties it", {
+  mut(shapes) := ArrayList(Consume).new();
+  shapes.push(Consume.Payload);
+  shapes.push(Consume.GuardGivesBack);
+  shapes.push(Consume.OrPattern);
+  shapes.push(Consume.AfterTwoTests);
+  (mut(i) : usize) = usize(0);
+  while(i < shapes.len(), i = (i + usize(1)), {
+    mut(body) := _consume(shapes(i));
+    found := validate(&body, Phase.Built);
+    _print(&found);
+    assert(found.len() == usize(0), "a consuming match is refused in phase built");
+    report := report_v8(&body);
+    _print(&report);
+    assert(report.len() == usize(0), "V8 has a finding in a consuming match that drops everything");
+    body.phase = Phase.Checked;
+    assert(validate(&body, Phase.Checked).len() == usize(0), "a consuming match is refused in phase checked");
+  });
+  kept := report_v8(&_consume(Consume.KeepsB));
+  assert(kept.len() == usize(1), "a payload that one arm leaves in the scrutinee is one finding");
 });
