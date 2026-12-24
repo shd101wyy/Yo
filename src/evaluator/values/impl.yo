@@ -1174,6 +1174,14 @@ _resolve_one_forall_binding_from :: (
                         // struct, so the marker rules judge `T` as a concrete
                         // type; what the closure's code reaches was judged by
                         // value where it flowed (rule D9).
+                        // An opaque value type is a type of its own: `T` of
+                        // `impl(generic(T : Type), H(T), ...)` is `Impl(Num)`
+                        // for an `H(Impl(Num))`, so what a member returns
+                        // names `Impl(Num)` and not the type it hides
+                        // (issues/fixed/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
+                        if(is_opaque_value_type(&b), {
+                          return(Option(TypeValue).Some(Rc.clone(b)));
+                        });
                         if(is_bound_closure_identity(&b), {
                           return(Option(TypeValue).Some(resolve_cell_chain(&b)));
                         });
@@ -2184,7 +2192,7 @@ try_match_generic_impl :: (
       pre_where_bindings.push(
         match(
           _resolve_one_forall_binding_from(&match_env, &pw_some, &pw_name, unify_base - usize(1)),
-          .Some(pw_b) => if(is_some_type(&pw_b), Option(TypeValue).None, Option(TypeValue).Some(pw_b)),
+          .Some(pw_b) => if(is_some_type(&pw_b) && !is_opaque_value_type(&pw_b), Option(TypeValue).None, Option(TypeValue).Some(pw_b)),
           .None => Option(TypeValue).None
         )
       );
