@@ -1255,6 +1255,26 @@ test("yir validator: V8 takes a struct or an enum with a Drop impl of its own fo
     assert(report_v8(&kept).len() == usize(0), "a value with a Drop impl of its own that is dropped is a finding");
   });
 });
+/// A closure's own type, `Impl(Fn(…))` resolved to the capture record of one
+/// literal, whose captures are `captures`.
+_closure_of :: (fn(captures : ArrayList(TypeValue)) -> TypeValue)(_impl_slot(.Some(_struct("capture_yir_v", "capture", captures, false))));
+test("yir validator: a closure has the drop glue of its capture record, so one that captures nothing has none", {
+  bare := _closure_of(ArrayList(TypeValue).new());
+  kept := _ends_of(&bare, false);
+  found := validate(&kept, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body that ends a closure with no captures without a drop is refused");
+  assert(report_v8(&kept).len() == usize(0), "V8 calls a closure that captures nothing a leak");
+  dropped := validate(&_ends_of(&bare, true), Phase.Built);
+  _print(&dropped);
+  assert((dropped.len() > usize(0)) && _only(&dropped, "V4"), "a drop of a closure that captures nothing, for which the emitter writes nothing, is not refused under V4");
+  mut(held) := ArrayList(TypeValue).new();
+  held.push(_cell());
+  owning := _closure_of(held);
+  assert(validate(&_ends_of(&owning, true), Phase.Built).len() == usize(0), "the drop of a closure that captures a counted cell is refused");
+  leaks := report_v8(&_ends_of(&owning, false));
+  assert((leaks.len() == usize(1)) && (leaks(usize(0)).class == "leak"), "a closure that captures a counted cell and that no path drops is not one finding of class `leak`");
+});
 test("yir validator: a value that merely lacks Copy has no drop glue, so no drop stands for it and V8 asks for none", {
   set_type_lacks_copy_fn(_pair_lacks_copy);
   assert(type_needs_drop(&_pair()), "the evaluator's own predicate does not track a Pair, so this test shows nothing");
