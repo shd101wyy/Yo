@@ -1590,15 +1590,15 @@ jobs:
             // the peer sends, so it must wait for readiness and be woken.
             mut(sv_uninit) := MaybeUninit(Array(i32, usize(2))).new();
             sv := (*i32)(sv_uninit.as_ptr());
-            assert(socketpair_io.socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv) == i32(0), "socketpair");
-            fd0 := (sv.add(usize(0))).*;
-            fd1 := (sv.add(usize(1))).*;
+            assert(unsafe(socketpair_io.socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv)) == i32(0), "socketpair");
+            fd0 := unsafe(sv.add(usize(0)).*);
+            fd1 := unsafe(sv.add(usize(1)).*);
             assert(fcntl.setfl(fd0, (fcntl.getfl(fd0) | O_NONBLOCK)) == i32(0), "nonblocking");
             mut(b_uninit) := MaybeUninit(Array(u8, usize(16))).new();
             b := (*u8)(b_uninit.as_ptr());
-            r := tcp.recv(fd0, b, usize(16), i32(0), io);
+            r := unsafe(tcp.recv(fd0, b, usize(16), i32(0), io));
             io.await(yield_now(io));
-            assert(io.await(tcp.send(fd1, (*u8)("k"), usize(1), i32(0), io)) == i32(1), "send");
+            assert(io.await(unsafe(tcp.send(fd1, (*u8)("k"), usize(1), i32(0), io))) == i32(1), "send");
             assert(io.await(r) == i32(1), "parked recv woken");
             written := io.await(write_string("/probe-out.txt", "ok", io));
             assert(written.is_ok(), "write /probe-out.txt");

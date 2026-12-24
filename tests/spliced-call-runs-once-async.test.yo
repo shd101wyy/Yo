@@ -1,0 +1,211 @@
+//! `spliced-call-runs-once.test.yo` inside a task: the fat pair a call returns
+//! outlives a suspension in a later argument.
+//! issues/fixed/2026-12-23-a-call-that-returns-a-dyn-reference-runs-twice-as-a-method-receiver.md
+pragma(Pragma.SkipWasm32Emscripten);
+pragma(Pragma.SkipWasm32Wasi);
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+{ String } :: import("std/string");
+
+(mut(g_log) : i64) = i64(0);
+(mut(g_drops) : i32) = i32(0);
+_log :: (fn(digit : i64) -> unit)({
+  g_log = ((g_log * i64(10)) + digit);
+});
+Speak :: trait(add : (fn(self : &Self, n : i32) -> i32));
+Dog :: struct(n : i32);
+impl(
+  Dog,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + i32(1));
+    })
+  )
+);
+impl(
+  Dog,
+  Speak(
+    add : (fn(self : &Self, n : i32) -> i32)({
+      _log(i64(9));
+      self.n + n
+    })
+  )
+);
+Key :: struct(text : String);
+(mut(g_key_drops) : i32) = i32(0);
+impl(
+  Key,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_key_drops = (g_key_drops + i32(1));
+    })
+  )
+);
+_key :: (fn() -> Key)(Key(text : String.from("a key that is on the heap")));
+Nested :: trait(
+  inner : (fn(self : &Self) -> &Dyn(Speak)),
+  inner_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &(Dyn(Speak), self)),
+  name_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &([u8], self))
+);
+Kennel :: struct(dog : Box(Dyn(Speak)), name : String);
+impl(
+  Kennel,
+  Nested(
+    inner : (fn(self : &Self) -> &Dyn(Speak))({
+      _log(i64(7));
+      &self.dog.*
+    }),
+    inner_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &(Dyn(Speak), self))({
+      assert(key.text.len() == owned.text.len(), "both keys are alive");
+      &self.dog.*
+    }),
+    name_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &([u8], self))({
+      assert(key.text.len() == owned.text.len(), "both keys are alive");
+      self.name.as_bytes()
+    })
+  )
+);
+Holder :: struct(b : Box(Dyn(Speak)), k : Box(Dyn(Nested)), s : String);
+impl(
+  Holder,
+  view : (fn(self : &Self) -> &Dyn(Speak))({
+    _log(i64(1));
+    &self.b.*
+  }),
+  boxed : (fn(self : &Self) -> &Box(Dyn(Speak)))({
+    _log(i64(4));
+    &self.b
+  }),
+  text : (fn(self : &Self) -> &str)({
+    _log(i64(5));
+    self.s.as_str()
+  })
+);
+_dog :: (fn(n : i32) -> Box(Dyn(Speak)))(dyn(Box(Dog).new(Dog(n : n))));
+_holder :: (fn() -> Holder)(Holder(b : _dog(i32(7)), k : dyn(Box(Kennel).new(Kennel(dog : _dog(i32(2)), name : String.from("rex")))), s : String.from("hello")));
+_leaf :: (fn(v : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((io2 : Io) => {
+    io2.await(yield_now(io2));
+    _log(i64(3));
+    v
+  })
+);
+_ask :: (fn(d : &Dyn(Speak), n : i32) -> i32)(d.add(n));
+_len :: (fn(s : &str, n : i32) -> i32)(i32(s.len()) + n);
+
+test("an aborted task does not drop the `Dyn` a vtable call lent it", {
+  g_drops = i32(0);
+  {
+    task := io.async((io : Io) => {
+      h := _holder();
+      _ask(h.k.*.inner(), io.await(_leaf(i32(1), io)))
+    });
+    t := io.spawn(task);
+    t.abort();
+    assert(t.await().is_none(), "aborted");
+  };
+  (mut(spins) : i32) = i32(0);
+  while(spins < i32(20), {
+    io.await(yield_now(io));
+    spins = (spins + i32(1));
+  });
+  assert(g_drops == i32(2), "each dog once");
+});
+
+_keyed_task :: (fn(early : bool, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    h := _holder();
+    io.await(yield_now(io));
+    a := h.k.*.inner_keyed(&_key(), _key()).add(i32(0));
+    if(early, {
+      return(a);
+    });
+    b := h.k.*.inner_keyed(&_key(), _key()).add(io.await(_leaf(i32(1), io)));
+    c := i32(h.k.*.name_keyed(&_key(), _key()).len());
+    io.await(yield_now(io));
+    a + b + c
+  })
+);
+
+test("a vtable call's argument temporaries are dropped once in a task", {
+  g_key_drops = i32(0);
+  assert(io.await(_keyed_task(true, io)) == i32(2), "value");
+  assert(g_key_drops == i32(2), "one call before the early return");
+  assert(io.await(_keyed_task(false, io)) == i32(8), "value");
+  assert(g_key_drops == i32(8), "three calls more");
+});
+
+test("a receiver call without a suspension runs once", {
+  g_log = i64(0);
+  r := io.await(
+    io.async((io : Io) => {
+      h := _holder();
+      io.await(yield_now(io));
+      x := h.view().add(i32(1));
+      io.await(yield_now(io));
+      x + h.boxed().*.add(i32(2))
+    })
+  );
+  assert(r == i32(17), "value");
+  assert(g_log == i64(1949), "each call once");
+});
+
+test("a receiver call before an `await` in an argument runs once, before it", {
+  g_log = i64(0);
+  r := io.await(
+    io.async((io : Io) => {
+      h := _holder();
+      h.view().add(io.await(_leaf(i32(1), io)))
+    })
+  );
+  assert(r == i32(8), "value");
+  assert(g_log == i64(139), "view, leaf, add");
+  g_log = i64(0);
+  b := io.await(
+    io.async((io : Io) => {
+      h := _holder();
+      h.boxed().*.add(io.await(_leaf(i32(1), io)))
+    })
+  );
+  assert(b == i32(8), "value");
+  assert(g_log == i64(439), "boxed, leaf, add");
+});
+
+test("a fat pair passed beside an `await` is the one the call returned before it", {
+  g_log = i64(0);
+  r := io.await(
+    io.async((io : Io) => {
+      h := _holder();
+      _ask(h.view(), io.await(_leaf(i32(1), io)))
+    })
+  );
+  assert(r == i32(8), "value");
+  assert(g_log == i64(139), "view, leaf, add");
+  g_log = i64(0);
+  v := io.await(
+    io.async((io : Io) => {
+      h := _holder();
+      _ask(h.k.*.inner(), io.await(_leaf(i32(1), io)))
+    })
+  );
+  assert(v == i32(3), "value");
+  assert(g_log == i64(739), "inner, leaf, add");
+  g_log = i64(0);
+  b := io.await(
+    io.async((io : Io) => {
+      h := _holder();
+      _ask(&h.boxed().*, io.await(_leaf(i32(1), io)))
+    })
+  );
+  assert(b == i32(8), "value");
+  assert(g_log == i64(439), "boxed, leaf, add");
+  g_log = i64(0);
+  s := io.await(
+    io.async((io : Io) => {
+      h := _holder();
+      _len(h.text(), io.await(_leaf(i32(1), io)))
+    })
+  );
+  assert(s == i32(6), "value");
+  assert(g_log == i64(53), "text, leaf");
+});

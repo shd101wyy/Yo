@@ -500,10 +500,6 @@ EvalContext :: (
     current_module_path : Option(String),
     /// Whether the function type being evaluated is marked unsafe.
     is_unsafe_function_type : bool,
-    /// Whether the expression currently being evaluated is inside an
-    /// `unsafe(...)` block. Set by `evaluate_unsafe`; permits raw-pointer
-    /// operations (deref/arith) within.
-    unsafe_context : bool,
     /// Whether we are inside a where-clause constraint expression.
     is_inside_where_clause : bool,
     /// Whether we are evaluating the LHS of an assignment.
@@ -631,7 +627,6 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     std_path : std_path.clone(),
     current_module_path : Option(String).Some(module_path.clone()),
     is_unsafe_function_type : false,
-    unsafe_context : false,
     is_inside_where_clause : false,
     is_lhs_of_assignment : false,
     function_return_impl_concrete_type : Option(ArrayList(ImplConcreteTypeInfo)).None,
@@ -2222,7 +2217,6 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     std_path : ctx.std_path.clone(),
     current_module_path : ctx.current_module_path.clone(),
     is_unsafe_function_type : ctx.is_unsafe_function_type,
-    unsafe_context : ctx.unsafe_context,
     is_inside_where_clause : ctx.is_inside_where_clause,
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
     spec_context : ctx.spec_context,
@@ -3842,6 +3836,19 @@ ImplPendingField :: struct(
   phase_a_registered : bool
 );
 derive(ImplPendingField, Clone);
+/// The `impl(...)` nodes `derive` generated, by id. An impl that is forced
+/// while one of them is evaluated is not among them.
+(g_derived_impl_ids : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
+note_derived_impl :: (fn(impl_expr : &AstExpr, ensures(ast_expr_is_fn_call(impl_expr))) -> unit)({
+  id := ast_expr_id(impl_expr);
+  g_derived_impl_ids.with_mut({ id }(s) => {
+    s.insert(id);
+  });
+});
+is_derived_impl :: (fn(impl_expr : &AstExpr, ensures(!r || ast_expr_is_fn_call(impl_expr))) -> (r : bool))({
+  id := ast_expr_id(impl_expr);
+  g_derived_impl_ids.with({ id }(s) => s.contains(&id))
+});
 ImplInFlight :: struct(
   recv_id : String,
   is_generic : bool,
@@ -3863,6 +3870,8 @@ ImplInFlight :: struct(
   /// arguments: what a member's origins are checked against (O7-c).
   trait_at_impl : Option(TypeValue),
   trait_at_impl_args : ArrayList(TypeValue),
+  /// A `derive` wrote the impl (`is_derived_impl`).
+  is_derived : bool,
   forall_names : ArrayList(String)
 );
 /// A full working copy — the ctx via `copy_eval_context`, the counted fields
@@ -3886,6 +3895,7 @@ impl(
         current_trait_ty : self.current_trait_ty.clone(),
         trait_at_impl : self.trait_at_impl.clone(),
         trait_at_impl_args : self.trait_at_impl_args.clone(),
+        is_derived : self.is_derived,
         forall_names : self.forall_names.clone()
       )
     )
@@ -4455,7 +4465,6 @@ create_function_body_evaluation_context :: (
     std_path : ctx.std_path.clone(),
     current_module_path : ctx.current_module_path.clone(),
     is_unsafe_function_type : ctx.is_unsafe_function_type,
-    unsafe_context : ctx.unsafe_context,
     is_inside_where_clause : ctx.is_inside_where_clause,
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
     spec_context : ctx.spec_context,
@@ -4692,5 +4701,7 @@ export(
   copy_trait_blockers_via_hook,
   type_head_name_for_impl_forcing,
   note_unlabeled_ensures_atom,
-  is_unlabeled_ensures_atom
+  is_unlabeled_ensures_atom,
+  note_derived_impl,
+  is_derived_impl
 );

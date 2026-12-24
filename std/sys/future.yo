@@ -42,8 +42,8 @@ pragma(Pragma.AllowUnsafe);
 park :: (fn(token : *u8, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     op := __yo_io_op_new();
-    e.vtable.*.park(e.ctx, op, token);
-    e.await(__yo_io_op_future(op))
+    unsafe(e.vtable.*.park(e.ctx, op, token));
+    e.await(unsafe(__yo_io_op_future(op)))
   })
 );
 /// A future that is pending when it starts and completed by the loop's next
@@ -54,8 +54,8 @@ park :: (fn(token : *u8, io : Io) -> Impl(Future(i32)))(
 yield_now :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     op := __yo_io_op_new();
-    e.vtable.*.yield_now(e.ctx, op);
-    e.await(__yo_io_op_future(op))
+    unsafe(e.vtable.*.yield_now(e.ctx, op));
+    e.await(unsafe(__yo_io_op_future(op)))
   })
 );
 /// A future that resolves once the task `task` (a `JoinHandle`'s
@@ -64,14 +64,14 @@ yield_now :: (fn(io : Io) -> Impl(Future(i32)))(
 join_wait :: (fn(task : *void, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     op := __yo_io_op_new();
-    __yo_join_wait_op(op, task);
-    e.await(__yo_io_op_future(op))
+    unsafe(__yo_join_wait_op(op, task));
+    e.await(unsafe(__yo_io_op_future(op)))
   })
 );
 /// Complete the operation `op` with `result` from the entry that started it:
 /// what an `Io` whose answer is known at once does in an in-place entry. The
 /// await reads it completed and takes the inline fast path.
 complete :: (fn(op : *IoOp, result : i32) -> unit)(
-  __yo_io_op_complete(op, result)
+  unsafe(__yo_io_op_complete(op, result))
 );
 export(IoFuture, IoOp, park, yield_now, join_wait, complete);

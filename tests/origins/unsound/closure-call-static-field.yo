@@ -1,0 +1,23 @@
+// expect: E0923
+// The same through a closure held in a struct's field.
+{ String } :: import("std/string");
+{ System } :: import("std/heap/system");
+global_allocator :: System;
+S :: struct(f : Box(Dyn(Fn(x : &str) -> Option(&str))));
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(str, static))) = .None;
+  {
+    s := String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    v := s.as_str();
+    q := S(f : dyn(Box.new((x : &str) => Option(&str).Some(x))));
+    h = (q.f)(v);
+  };
+  match(
+    h,
+    .Some(r) => if(r != "abcdefghijklmnopqrstuvwxyz0123456789", {
+      __yo_panic("dead");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+export(main);

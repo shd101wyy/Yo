@@ -287,9 +287,8 @@ comptime_expect_error(
     r = i32(2);
   })
 );
-// A deref place is rejected in SAFE code (the borrowed `for` binds one from
-// the privileged prelude expansion, where it is legal). The pointer comes
-// from the pointer iterator, which safe code may hold but not dereference.
+// A deref place outside `unsafe(...)` is rejected. The pointer comes from the
+// pointer iterator: any code may hold it, and none may dereference it bare.
 comptime_expect_error(
   deref_place_rejected :: (fn() -> unit)({
     mut(xs) := ArrayList(i32).new();
@@ -299,24 +298,25 @@ comptime_expect_error(
       it.next(),
       .Some(p) => {
         r := &mut p.*;
-        r = i32(2);
+        r.* = i32(2);
       },
       .None => ()
     );
-  })
+  }),
+  "Dereferencing the raw pointer `p` is a raw operation"
 );
-// Safe code cannot HOLD a raw pointer value either (Phase D): the pointer
-// iterator's `next()` yields `Option(*(T))`, which only privileged code (or
-// the prelude's borrowed `for`) may bind or pass.
-comptime_expect_error(
-  pointer_value_rejected :: (fn() -> unit)({
-    mut(xs) := ArrayList(i32).new();
-    xs.push(i32(1));
-    mut(it) := xs.iter_raw();
-    first := it.next();
-    consume(first);
-  })
-);
+// Any code may HOLD the pointer (VERDICTS-112): the pointer iterator's
+// `next()` yields an `Option(*(T))`, and only reading through it is raw.
+pointer_value_is_held :: (fn(ensures(r)) -> (r : bool))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  mut(it) := xs.iter_raw();
+  first := it.next();
+  first.is_some()
+});
+test("a raw pointer the iterator yields is held without unsafe", {
+  assert(pointer_value_is_held(), "one element, one pointer");
+});
 comptime_expect_error(
   shadowing_rejected :: (fn() -> unit)({
     x := i32(1);
