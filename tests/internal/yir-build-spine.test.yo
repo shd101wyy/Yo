@@ -145,6 +145,9 @@ _FOREIGN :: "keep :: (fn(generic(F : Type), f : F, where(F <: (Fn() -> i32))) ->
 /// body, so `_r` is the closed `Impl(Fn() -> i32)` the result is, and the
 /// body is lowered.
 _RECURS :: "count :: (fn(n : i32) -> Impl(Fn() -> i32))({\n  if(n > i32(0), {\n    _r := count(n - i32(1));\n  });\n  () => n\n});\n";
+/// A statement `unsafe(call(…))` whose call makes a temporary it lends:
+/// the statement is the `unsafe`, and the emitter ends the temporary there.
+_WRAPPED :: "{ String } :: import(\"std/string\");\nnote :: (fn(s : &str, n : i32) -> unit)({\n  _s := s;\n  _n := n;\n});\nwrapped :: (fn(x : i32, p : *i32) -> i32)({\n  unsafe(note(String.from(\"a\").as_str(), p.*));\n  x\n});\n";
 /// Heads of the other families.
 _OTHERS :: "total :: (fn(n : i32) -> i32)({\n  (mut(sum) : i32) = i32(0);\n  (mut(i) : i32) = i32(0);\n  while(i < n, i = (i + i32(1)), {\n    sum = (sum + i);\n  });\n  sum\n});\ntwice :: (fn(n : i32) -> i32)({\n  total(n) + total(n)\n});\n";
 
@@ -255,6 +258,19 @@ test("yir build, spine: a body that binds the result of its own call, an `Impl(F
   // The closure's body and `count`'s own, which was skipped as open.
   assert(run.bodies == usize(2), "the bodies are not `count` and its closure");
   assert(_matches_golden("recurs", &run, io), "the dumps differ from tests/yir/dump/spine/recurs.yir");
+});
+test("yir build, spine: a statement `unsafe(e)` ends its temporaries at the `unsafe`, the written statement", {
+  run := _lower("wrapped", _WRAPPED, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(2), "the bodies are not `note` and `wrapped`");
+  // The `unsafe` is at 7:3 and the call inside it at 7:10.
+  if(!run.dumps.contains("drop(_3, statement)") || !run.dumps.contains("[drop-stmt]  tests/yir/dump/spine/wrapped.yo:7:3\n") || run.dumps.contains("[drop-stmt]  tests/yir/dump/spine/wrapped.yo:7:10\n"), {
+    println(&run.dumps);
+  });
+  assert(run.dumps.contains("drop(_3, statement)"), "the `String` is not dropped at the statement's end");
+  assert(run.dumps.contains("[drop-stmt]  tests/yir/dump/spine/wrapped.yo:7:3\n"), "nothing ends at the `unsafe`");
+  assert(!run.dumps.contains("[drop-stmt]  tests/yir/dump/spine/wrapped.yo:7:10\n"), "a temporary ends at the call inside the `unsafe`, which is not the statement");
 });
 test("yir build, spine: a program lowers to the same bytes twice", {
   first := _lower("blocks", _BLOCKS, YirMode.All, io);
