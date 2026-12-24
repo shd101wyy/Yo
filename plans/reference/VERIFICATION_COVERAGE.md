@@ -64,7 +64,7 @@ clauses are still checked at run time), `assumed` (believed), `not tested`, `non
 | `K6` | Parity with Z3's record. Only then is a clause that cannot run proved or the build fails. No release |
 | `S7` | Proved by default, and the constructs it needs ([`PROVED_BY_DEFAULT`](../backlog/PROVED_BY_DEFAULT.md) PD1). After K6, no release |
 | `L6` | Bodies that suspend, once their frames are built in the compiler's IR ([`LOWERED_IR`](../backlog/LOWERED_IR.md)). Then as a call |
-| `PROVEN_CORE` | A separate plan, not started ([`PROVEN_CORE`](../backlog/PROVEN_CORE.md)) |
+| `PROVEN_CORE` | A separate plan. The step that would show this (P4) is outside 0.3.x ([`PROVEN_CORE`](../backlog/PROVEN_CORE.md)) |
 | `no plan`, `never`, `done` | Nobody has planned it; the answer is `cannot`; the compiler does it today |
 
 Paths are short: `valid/`, `negative/` and `invalid/` are under `tests/spec/fixtures/`, `cli/` is `tests/cli-cases/`,
