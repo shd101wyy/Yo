@@ -17677,6 +17677,19 @@ instance_field_origin_names :: (fn(inst : &TypeValue, label : &String, pointee :
   });
   Option(ArrayList(String)).None
 });
+/// The entries of `names` that are a name (`UNNAMED_HELD_ORIGIN` is none).
+_with_a_name :: (
+  fn(names : &ArrayList(String), ensures(r.len() <= names.len())) -> (r : ArrayList(String))
+)({
+  out := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    if(names(i) != UNNAMED_HELD_ORIGIN, {
+      out.push(names(i).clone());
+    });
+  });
+  out
+});
 /// GitHub #2215 Finding 2 (O2, O3's place writes): a store into a place
 /// reached through a reference FIELD of a body parameter (`arg.out.* = v`
 /// with `arg : Feed`, `s.out.* = v` with `s : &mut Feed`) lands in the
@@ -17726,6 +17739,16 @@ param_field_reference_store_check :: (fn(lhs : &AstExpr, value : &AstExpr, env :
       )
     );
     return(.Ok(()));
+  });
+  // An origin with no name fits where the place writes a type variable
+  // (`w : W(&mut Option(T))`), beside a name where it writes origins too.
+  named := _with_a_name(&vnames);
+  if(named.len() < vnames.len(), {
+    at_variable := match(_written_part(&root_v, &Option(AstExpr).Some(Rc.clone(lhs)), false, env, ctx), .Part(_, variables) => variables, _ => false);
+    if(at_variable && ((holder.names.len() == usize(0)) || (named.len() > usize(0))), {
+      vnames = named;
+      precise = _with_a_name(&precise);
+    });
   });
   offending := ArrayList(String).new();
   (pi : usize) = usize(0);
