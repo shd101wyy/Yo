@@ -49,6 +49,44 @@ marked :: (fn(n : i32) -> Impl(Twice))(C(n : n));
 P :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, n : i32));
 impl(generic(T : Type), P(T), Eq(P(T))((==) : ((lhs, rhs) -> (lhs.n == rhs.n))));
 pair :: (fn(n : i32) -> Impl(Eq(P(bool))))(P(bool)(v : true, n : n));
+// Arguments that are moved, have an effect, or are closures.
+Bag :: trait(
+  put : (fn(self : &mut Self, s : String) -> usize),
+  each : (fn(self : &Self, f : &Impl(Fn(s : &String) -> usize)) -> usize)
+);
+B :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, xs : ArrayList(String)));
+impl(
+  generic(T : Type),
+  B(T),
+  Bag(
+    put : (fn(self : &mut Self, s : String) -> usize)({
+      self.xs.push(s);
+      self.xs.len()
+    }),
+    each : (fn(self : &Self, f : &Impl(Fn(s : &String) -> usize)) -> usize)({
+      mut(n) := usize(0);
+      for(&self.xs, x => {
+        n = (n + f(x));
+      });
+      n
+    })
+  )
+);
+bag :: (fn() -> Impl(Bag))(B(i32)(v : i32(1), xs : ArrayList(String).new()));
+counted :: (fn(n : &mut i32) -> String)({
+  n.* = (n.* + i32(1));
+  String.from("ab")
+});
+test("the arguments are evaluated once", {
+  mut(b) := bag();
+  named := String.from("named");
+  assert(b.put(named) == usize(1), "a moved local");
+  mut(calls) := i32(0);
+  assert(b.put(counted(&mut calls)) == usize(2), "a call");
+  assert(calls == i32(1), "made once");
+  k := usize(10);
+  assert(b.each({ k }(s) => (k + s.len())) == usize(27), "a closure with a capture");
+});
 test("the three receivers", {
   mut(c) := cell(i32(1));
   assert(c.get() == i32(1), "`&self`");

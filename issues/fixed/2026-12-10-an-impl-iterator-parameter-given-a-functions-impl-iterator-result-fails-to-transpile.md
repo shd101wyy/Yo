@@ -57,4 +57,4 @@ The condition accepts a type whose type variables all resolve to concrete types 
 
 ## Also (2026-12-16, GENERATORS G-4)
 
-This document also reported a direct `next()` on a function's struct-backed `Impl(Iterator)` result. That is another bug, and it is open: `issues/2026-12-23-a-method-on-an-opaque-value-whose-type-has-a-generic-impl-is-e1301.md`.
+This document also reported a direct `next()` on a function's struct-backed `Impl(Iterator)` result. That is another bug, and it is open: `issues/fixed/2026-12-23-a-method-on-an-opaque-value-whose-type-has-a-generic-impl-is-e1301.md`.
