@@ -140,7 +140,7 @@ pragma(Pragma.AllowUnsafe);
 { is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_is_sized, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types } :: import("../../types/utils.yo");
+{ is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_is_sized, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text } :: import("../values/integer.yo");
@@ -176,14 +176,14 @@ pragma(Pragma.AllowUnsafe);
   try_to_implement_trait_with_arguments_by_trait_type
 } :: import("./trait-type.yo");
 { try_to_implement_array_by_array_type } :: import("./array-type.yo");
-{ has_index_impl, try_to_call_with_index_trait } :: import("./index-trait.yo");
+{ has_index_impl, try_to_call_with_index_trait, specialize_method_for_call } :: import("./index-trait.yo");
 { try_to_implement_comptime_list_by_comptime_list_type } :: import("./comptime-list-type.yo");
 {
   is_convertible_numeric_type,
   try_to_convert_to_numeric_type
 } :: import("./numeric-type.yo");
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
-{ place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_blanket_providers } :: import("../values/impl.yo");
+{ place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_blanket_providers, find_generic_impl_method_entries } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
 { as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, _evaluate_argument, bound_self_type } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
@@ -353,6 +353,12 @@ _trait_ids_of_entries :: (
   });
   out
 });
+/// The member behind an opaque value's bound (`_opaque_receiver_member`).
+_OpaqueMember :: struct(
+  entry : MethodEntry,
+  /// It comes from `impl(generic(…), …)`: the call needs its specialization.
+  of_generic_impl : bool
+);
 /// The member a call on a value of the opaque type `Impl(Tr)` runs: the
 /// concrete type's implementation of the bound's member `name`. `chosen_ty` is
 /// the type of the member the call was resolved to and `hits` the lookup's
@@ -369,11 +375,12 @@ _opaque_receiver_member :: (
     name : &String,
     chosen_ty : &TypeValue,
     hits : &ArrayList(MethodEntry),
+    env : &Environment,
     ensures((name.len() > usize(0)) || member.is_none())
-  ) -> (member : Option(MethodEntry))
+  ) -> (member : Option(_OpaqueMember))
 )({
   if(name.len() == usize(0), {
-    return(Option(MethodEntry).None);
+    return(Option(_OpaqueMember).None);
   });
   // An explicitly borrowed receiver (`(&r).m()`) carries `&Impl(...)`.
   opaque := match(
@@ -381,10 +388,7 @@ _opaque_receiver_member :: (
     Rc(.Pointer(inner)) => Rc.clone(inner),
     _ => Rc.clone(receiver_ty)
   );
-  concrete_id := match(some_resolution(&opaque), .Some(concrete) => type_id_or_empty(&concrete), .None => String.new());
-  if(concrete_id.len() == usize(0), {
-    return(Option(MethodEntry).None);
-  });
+  concrete := match(some_resolution(&opaque), .Some(c) => Rc.clone(c), .None => return(Option(_OpaqueMember).None));
   chosen_key := type_key(chosen_ty);
   chosen := ArrayList(MethodEntry).new();
   (i : usize) = usize(0);
@@ -397,15 +401,27 @@ _opaque_receiver_member :: (
       .None => ()
     );
   });
-  of_type := get_type_trait_methods_by_name(&concrete_id, name);
-  entries := methods_of_traits(&of_type, &_trait_ids_of_entries(&_traits_of_hits(&chosen), &of_type));
+  tids := _traits_of_hits(&chosen);
+  concrete_id := type_id_or_empty(&concrete);
+  of_type := if(concrete_id.len() > usize(0), get_type_trait_methods_by_name(&concrete_id, name), ArrayList(MethodEntry).new());
+  match(
+    _member_of_traits(&of_type, &tids, chosen_ty),
+    .Some(e) => Option(_OpaqueMember).Some(_OpaqueMember(entry : e, of_generic_impl : false)),
+    .None => _member_of_traits(&find_generic_impl_method_entries(env, name, &concrete), &tids, chosen_ty).map(e => _OpaqueMember(entry : e, of_generic_impl : true))
+  )
+});
+/// The entry of `candidates` that implements a member of the traits `tids`. Of
+/// several instances of one constructor (`Get(i32)`, `Get(bool)`), the one
+/// whose member has the type `chosen_ty`.
+_member_of_traits :: (
+  fn(candidates : &ArrayList(MethodEntry), tids : &ArrayList(String), chosen_ty : &TypeValue, ensures((candidates.len() > usize(0)) || member.is_none())) -> (member : Option(MethodEntry))
+)({
+  entries := methods_of_traits(candidates, &_trait_ids_of_entries(tids, candidates));
   (member : Option(MethodEntry)) = Option(MethodEntry).None;
   (j : usize) = usize(0);
   while((j < entries.len()) && member.is_none(), j = (j + usize(1)), {
     match(
       entries.get(j).cloned(),
-      // Of several instances of one constructor (`Get(i32)`, `Get(bool)`), the
-      // one whose member has the chosen member's type.
       .Some(e) => if(e.value.is_some() && ((entries.len() == usize(1)) || are_types_compatible(&e.ty, chosen_ty)), {
         member = Option(MethodEntry).Some(e);
       }),
@@ -413,6 +429,29 @@ _opaque_receiver_member :: (
     );
   });
   member
+});
+/// The function a call on an opaque value runs, for codegen: the member's own
+/// value, or the specialization of a generic impl's member for this call
+/// (`impl(generic(T : Type), ArrayListIntoIter(T), Iterator(…))` behind an
+/// `Impl(Iterator)` result). `args` are the call's, the receiver first.
+_opaque_member_callee :: (
+  fn(m : &_OpaqueMember, expr : &AstExpr, callee : &AstExpr, args : &ArrayList(AstExpr), receiver_ty : &TypeValue, env : &Environment, ctx : &mut EvalContext, ensures(m.of_generic_impl || (callee_fv.is_some() == m.entry.value.is_some()))) -> (callee_fv : Option(EvalValue))
+)({
+  if(!m.of_generic_impl, {
+    return(m.entry.value.clone());
+  });
+  // The receiver is evaluated already, and `Self` is the hidden type.
+  receiver_id := args.get(usize(0)).map(a => ast_expr_id(a));
+  match(receiver_id, .Some(id) => mark_node_preevaluated(id), .None => ());
+  opaque := match(receiver_ty, Rc(.Pointer(inner)) => Rc.clone(inner), _ => Rc.clone(receiver_ty));
+  ctx.pending_method_self_type = Option(TypeValue).Some(resolution_chain_end(&opaque));
+  saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
+  out := ArrayList(EvalValue).new();
+  specialize_method_for_call(&m.entry.value, &m.entry.ty, expr, callee, args, env, ctx, &mut out);
+  ctx.expected_type = saved_expected;
+  ctx.pending_method_self_type = Option(TypeValue).None;
+  match(receiver_id, .Some(id) => unmark_node_preevaluated(id), .None => ());
+  out.pop()
 });
 /// Record the traits of `hits` at `site`.
 _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
@@ -15107,11 +15146,15 @@ _evaluate_function_call_unanchored :: (
         // a method call: the chosen entry is the trait's declaration.
         op_opaque_m := if(
           call_result_op.specialized_function_value.is_none() && first_m.value.is_none(),
-          _opaque_receiver_member(&receiver_ty, &op_name, &first_m.ty, &op_methods),
-          Option(MethodEntry).None
+          _opaque_receiver_member(&receiver_ty, &op_name, &first_m.ty, &op_methods, env),
+          Option(_OpaqueMember).None
         );
-        op_callee_m := match(op_opaque_m, .Some(om) => om, .None => first_m.clone());
-        op_callee_fv := match(call_result_op.specialized_function_value.clone(), .Some(sfv) => Option(EvalValue).Some(Rc.clone(sfv)), .None => op_callee_m.value.clone());
+        op_callee_m := match(&op_opaque_m, .Some(om) => om.entry.clone(), .None => first_m.clone());
+        op_callee_fv := match(
+          call_result_op.specialized_function_value.clone(),
+          .Some(sfv) => Option(EvalValue).Some(sfv),
+          .None => match(op_opaque_m, .Some(om) => _opaque_member_callee(&om, expr, &func_expr, &args, &receiver_ty, env, ctx), .None => first_m.value.clone())
+        );
         match(
           op_callee_fv.clone(),
           .Some(_) => {
@@ -19011,8 +19054,8 @@ _evaluate_function_call_unanchored :: (
                   Rc(.Atom(_, _)) => String.from("")
                 );
                 match(
-                  _opaque_receiver_member(&rm_recv_ty, &rm_name, &method_info.method_ty, &method_info.all_hits),
-                  .Some(rm_m) => match(rm_m.value.clone(), .Some(rm_ev) => record_method_callee_value(ast_expr_id(expr), &rm_ev), .None => ()),
+                  _opaque_receiver_member(&rm_recv_ty, &rm_name, &method_info.method_ty, &method_info.all_hits, &callee_env),
+                  .Some(rm_m) => match(_opaque_member_callee(&rm_m, expr, &m_callee, &all_args, &rm_recv_ty, &callee_env, ctx), .Some(rm_ev) => record_method_callee_value(ast_expr_id(expr), &rm_ev), .None => ()),
                   .None => ()
                 );
               }
