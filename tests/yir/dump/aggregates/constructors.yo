@@ -1,0 +1,59 @@
+//! Constructors, tuples and array literals: the operands are the fields in
+//! the type's order, evaluated in the order the source writes them.
+P :: struct(x : i32, y : i32);
+derive(P, Copy, Clone);
+D :: struct(x : i32, (y : i32) ?= i32(7), (on : bool) ?= true);
+derive(D, Copy, Clone);
+Line :: struct(from : P, to : P);
+derive(Line, Copy, Clone);
+Owner :: struct(n : i32);
+impl(Owner, Drop(drop : (fn(self : &mut Self) -> unit)(())));
+Pair :: struct(a : Owner, b : Owner);
+Shape :: enum(Dot, Circle(r : i32), Rect(w : i32, h : i32));
+derive(Shape, Copy, Clone);
+Only :: struct(v : i32);
+derive(Only, Copy, Clone);
+/// Positional, labelled in field order, labelled out of it.
+positional :: (fn(a : i32, b : i32) -> P)(P(a, b));
+labelled :: (fn(a : i32, b : i32) -> P)(P(x : a, y : b));
+swapped :: (fn(a : i32, b : i32) -> P)(P(y : a, x : b));
+/// The first component written is `y`, and `x` is a block: `y` is read
+/// before the block runs.
+settled :: (fn(p : P, q : P) -> P)(
+  P(
+    y : p.x,
+    x : {
+      q.y
+    }
+  )
+);
+/// Fields left to their defaults, all of them written or some.
+defaults :: (fn(a : i32) -> D)(D(a));
+one_default :: (fn(a : i32) -> D)(D(on : false, x : a));
+/// Literals as fields, and a constructor inside a constructor.
+constants :: (fn(a : i32) -> P)(P(x : a, y : i32(5)));
+nested :: (fn(a : i32, p : P) -> Line)(Line(to : P(x : a, y : p.y), from : p));
+/// Fields without an implicit copy are moved in.
+moved :: (fn(a : Owner, b : Owner) -> Pair)(Pair(b : a, a : b));
+/// A whole move-only place moved into a field of another value.
+wrapped :: (fn(p : Pair) -> Option(Pair))(.Some(p));
+/// Variants, by the expected type and by the enum's name.
+dot :: (fn(_a : i32) -> Shape)(.Dot);
+circle :: (fn(a : i32) -> Shape)(.Circle(a));
+rect :: (fn(a : i32, b : i32) -> Shape)(Shape.Rect(h : a, w : b));
+/// An `Option` payload: plain, moved, nested.
+some :: (fn(a : i32) -> Option(i32))(.Some(a));
+some_owner :: (fn(a : Owner) -> Option(Owner))(.Some(a));
+some_some :: (fn(a : i32) -> Option(Option(P)))(.Some(.Some(P(a, a))));
+/// A one-field struct, a tuple, an array, an array of structs.
+only :: (fn(a : i32) -> Only)(Only(a));
+pair :: (fn(a : i32, b : bool) -> Tuple(i32, bool))((a, b));
+pair_owner :: (fn(a : Owner, b : i32) -> Tuple(Owner, i32))((a, b));
+listed :: (fn(a : i32, b : i32) -> Array(i32, usize(3)))([a, b, i32(3)]);
+listed_call :: (fn(a : i32, b : i32) -> Array(i32, usize(2)))(Array(i32, usize(2))(a, b));
+listed_owner :: (fn(a : Owner, b : Owner) -> Array(Owner, usize(2)))([a, b]);
+listed_nested :: (fn(a : i32) -> Array(P, usize(2)))([P(a, a), P(x : i32(1), y : a)]);
+/// A union holds the one field its constructor writes.
+Bits :: union(a : i32, b : bool);
+bits :: (fn(a : i32) -> Bits)(Bits(a));
+bits_named :: (fn(b : bool) -> Bits)(Bits(b : b));
