@@ -2112,9 +2112,27 @@ _v9_ref :: (
   if(!moved, {
     return(.Some(`the call s${at} does not take the two-phase temporary _${l} as an operand`));
   });
+  // The end of the temporary's storage may stand between them: on a path
+  // that leaves before the call (a later operand that returns), where the
+  // loan is never activated. A path that went on from there to the call
+  // would move a local whose storage is dead, which V6 refuses.
   (mut(between) : usize) = (s + usize(1));
   while(between < at, between = (between + usize(1)), {
-    if(_stmt_names_local(body, cx, between, l), {
+    ends_it := match(
+      &body.stmts(between),
+      .Assign(_, _) => false,
+      .Read(_) => false,
+      .Drop(_, _, _) => false,
+      .StorageDead(dead) => (usize(dead.*) == l),
+      .Check(_, _, _) => false,
+      .Suspend(_, _, _, _) => false,
+      .Asm(_, _, _, _) => false,
+      .Branch(_, _) => false,
+      .Jump(_) => false,
+      .Return => false,
+      .Diverge => false
+    );
+    if(!ends_it && _stmt_names_local(body, cx, between, l), {
       return(.Some(`s${between} names the two-phase temporary _${l} before its call s${at}`));
     });
   });
