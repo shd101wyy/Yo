@@ -133,7 +133,7 @@ same_val :: (fn(a : &Val, b : &Val, ensures(same || !match(a, Rc(.Sym(x)) => mat
 /// callee has written it since (`entry`). A `&mut` that is an `entry` is the
 /// only way to its referent; any other one may be a loan a callee returned,
 /// of a place the state also knows by another name.
-Symbol :: struct(ty : TypeValue, entry : bool);
+Symbol :: struct(ty : TypeValue, entry : bool, why : String);
 Symbols :: struct(
   all : ArrayList(Symbol),
   /// `<symbol>/<part>` to the symbol of that part.
@@ -142,19 +142,20 @@ Symbols :: struct(
 impl(
   Symbols,
   new : (fn(ensures(s.all.len() == usize(0))) -> (s : Self))(Self(all : ArrayList(Symbol).new(), parts : HashMap(String, usize).new())),
-  /// A symbol nothing is known of.
-  fresh : (fn(self : &mut Self, ty : &TypeValue, entry : bool, ensures((id == old(self.all.len())) && (self.all.len() == (id + usize(1))))) -> (id : usize))({
-    self.all.push(Symbol(ty : Rc.clone(ty), entry : entry));
+  /// A symbol nothing is known of. `why` is empty when any value of the type
+  /// may be there, and otherwise says what the walk did not follow.
+  fresh : (fn(self : &mut Self, ty : &TypeValue, entry : bool, why : &str, ensures((id == old(self.all.len())) && (self.all.len() == (id + usize(1))))) -> (id : usize))({
+    self.all.push(Symbol(ty : Rc.clone(ty), entry : entry, why : why.to_string()));
     self.all.len() - usize(1)
   }),
   /// The part `key` of symbol `of`, of type `ty`: one symbol for one part.
-  part : (fn(self : &mut Self, of : usize, key : &String, ty : &TypeValue, entry : bool, ensures(id < self.all.len())) -> (id : usize))({
+  part : (fn(self : &mut Self, of : usize, key : &String, ty : &TypeValue, entry : bool, why : &str, ensures(id < self.all.len())) -> (id : usize))({
     name := `${of}/${key}`;
     match(
       self.parts.get(&name).copied(),
       .Some(found) => found,
       .None => {
-        id := self.fresh(ty, entry);
+        id := self.fresh(ty, entry, why);
         _new := self.parts.insert(name, id);
         id
       }

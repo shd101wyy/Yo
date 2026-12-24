@@ -45,7 +45,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ TypeValue, t_reference } :: import("../../types/definitions.yo");
+{ SharedList, TypeValue, t_reference } :: import("../../types/definitions.yo");
 { t_usize } :: import("../../types/creators.yo");
 { is_unsafe_cell_type } :: import("../../types/guards.yo");
 { step_base, place_type, operand_type, has_drop_glue, rvalue_type } :: import("../../yir/place-type.yo");
@@ -76,7 +76,7 @@
   token_position
 } :: import("../../yir/body.yo");
 { VcDecl, VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuery, new_vc_query, vc_eq, vc_imp, vc_or } :: import("../terms.yo");
-{ Scalar, bool_term, bv_term, bits_of, cast_term, const_term, eq_term, not_term, pointer_bits, prim_term, scalar_of_type, sort_of_scalar, truth_of } :: import("./ops.yo");
+{ Scalar, app2, bool_term, bv_term, bits_of, cast_term, const_term, eq_term, not_term, pointer_bits, prim_term, scalar_of_type, sort_of_scalar, truth_of } :: import("./ops.yo");
 {
   Loc,
   PathStep,
@@ -98,10 +98,14 @@
 // ---------------------------------------------------------------------------
 // The result
 // ---------------------------------------------------------------------------
-/// What became of one `check`. `Query`: its obligation. `Unreached`: no path
+/// What became of one `check`. `Query`: its obligation, and `lost`, what the
+/// query does not say of the run: a callee that was not read, a loop, memory
+/// that is not kept. A proof of the query is a proof whatever was lost; a
+/// model of its negation refutes the check only when `lost` is empty, and
+/// says nothing otherwise. `Unreached`: no path
 /// the walk follows gets to it. `NotAttempted`: the walk gave up before it on
 /// some path, and why.
-CheckAnswer :: enum(Query(q : VcQuery), Unreached, NotAttempted(why : String));
+CheckAnswer :: enum(Query(q : VcQuery, lost : ArrayList(String)), Unreached, NotAttempted(why : String));
 derive(CheckAnswer, Clone);
 /// One `check` statement of a body, or the `requires` of a function that
 /// statement `stmt` calls (`callee`: its name).
@@ -126,14 +130,16 @@ derive(Pointed, Clone);
 /// One path's knowledge. `mut_epoch` and `ref_epoch` name the last point
 /// where every referent of a `&mut` symbol, and of a `&` symbol, was
 /// forgotten: a referent that `pointed` does not list is the part of its
-/// symbol at that epoch. `gave_up` is why no check from here on is
-/// attempted.
+/// symbol at that epoch. `lost` is what of this path no fact says: a callee
+/// not read, whose checks and effects are then unknown, a loop, a branch with
+/// no term. `gave_up` is why no check from here on is attempted.
 State :: struct(
   vals : ArrayList(Val),
   pointed : ArrayList(Pointed),
   mut_epoch : usize,
   ref_epoch : usize,
   facts : ArrayList(Fact),
+  lost : ArrayList(String),
   gave_up : Option(String),
   /// A callee did not return.
   ended : bool
@@ -176,6 +182,12 @@ Walk :: struct(
   now_at : StmtId,
   declared : ArrayList(VcDecl),
   names : HashSet(String),
+  /// For a variable of a symbol the walk lost the value of, why.
+  whys : HashMap(String, String),
+  /// For a variable that is an enum's variant, that the enum has that one.
+  ranges : HashMap(String, VcTerm),
+  /// Why the last call was not followed.
+  declined : String,
   next_fact : usize,
   next_name : usize,
   next_epoch : usize,
@@ -225,6 +237,9 @@ impl(
       now_at : u32(0),
       declared : ArrayList(VcDecl).new(),
       names : HashSet(String).new(),
+      whys : HashMap(String, String).new(),
+      ranges : HashMap(String, VcTerm).new(),
+      declined : String.new(),
       next_fact : usize(0),
       next_name : usize(0),
       next_epoch : usize(1),
@@ -270,18 +285,26 @@ impl(
       Rc(.Term(t)) => .Some(Rc.clone(t)),
       Rc(.Sym(id)) => match(
         scalar_of_type(&self.symbols.all(id.*).ty),
-        .Some(s) => .Some(self.variable(&`v${id.*}`, &sort_of_scalar(s))),
+        .Some(s) => {
+          name := `v${id.*}`;
+          why := self.symbols.all(id.*).why.clone();
+          if(!why.is_empty(), {
+            _new := self.whys.insert(name.clone(), why);
+          });
+          .Some(self.variable(&name, &sort_of_scalar(s)))
+        },
         .None => .None
       ),
       _ => .None
     )
   ),
-  /// An unknown value of type `ty`.
-  unknown : (fn(self : &mut Self, ty : &TypeValue, ensures(match(&v, Rc(.Sym(_)) => true, _ => false))) -> (v : Val))(_sym(self.symbols.fresh(ty, false))),
+  /// An unknown value of type `ty`; `why` as in `Symbols.fresh`.
+  unknown : (fn(self : &mut Self, ty : &TypeValue, why : &str, ensures(match(&v, Rc(.Sym(_)) => true, _ => false))) -> (v : Val))(_sym(self.symbols.fresh(ty, false, why))),
   /// The part `key` of symbol `of`, as good an `entry` as `of` is.
   part_of : (fn(self : &mut Self, of : usize, key : &String, ty : &TypeValue, requires(of < self.symbols.all.len()), ensures(match(&v, Rc(.Sym(_)) => true, _ => false))) -> (v : Val))({
     entry := self.symbols.all(of).entry;
-    _sym(self.symbols.part(of, key, ty, entry))
+    why := self.symbols.all(of).why.clone();
+    _sym(self.symbols.part(of, key, ty, entry, why.as_str()))
   }),
   // -------------------------------------------------------------------------
   // Reading
@@ -289,9 +312,13 @@ impl(
   /// What the reference `sym` points at in `st`.
   referent : (fn(self : &mut Self, st : &State, sym : usize, requires(sym < self.symbols.all.len()), ensures(v.is_none() || (self.symbols.all.len() > usize(0)))) -> (v : Option(Val)))({
     to := match(referent_of(&self.symbols.all(sym).ty), .Some(r) => r, .None => return(.None));
+    // After the first epoch the referent is what something may have written.
+    own := self.symbols.all(sym).why.clone();
+    epoch := if(to.is_mut, st.mut_epoch, st.ref_epoch);
+    why := if(own.is_empty() && (epoch != usize(0)), String.from("memory"), own);
     if(!to.is_mut, {
       entry := (self.symbols.all(sym).entry && (st.ref_epoch == usize(0)));
-      return(.Some(_sym(self.symbols.part(sym, &`&${st.ref_epoch}`, &to.ty, entry))));
+      return(.Some(_sym(self.symbols.part(sym, &`&${st.ref_epoch}`, &to.ty, entry, why.as_str()))));
     });
     (mut(i) : usize) = usize(0);
     while(i < st.pointed.len(), i = (i + usize(1)), {
@@ -300,13 +327,20 @@ impl(
       });
     });
     entry := (self.symbols.all(sym).entry && (st.mut_epoch == usize(0)));
-    .Some(_sym(self.symbols.part(sym, &`*${st.mut_epoch}`, &to.ty, entry)))
+    .Some(_sym(self.symbols.part(sym, &`*${st.mut_epoch}`, &to.ty, entry, why.as_str())))
   }),
   /// The part of `v`, a value of type `ty`, that `step` names.
   project : (fn(self : &mut Self, v : &Val, step : &PathStep, part_ty : &TypeValue, ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (part : Val))({
     kept := match(
       v,
       Rc(.Sym(id)) => {
+        // Two indices with two names may be one element, and no fact says so.
+        if(match(step.step, .Index(_) => step.lit.is_none(), _ => false), {
+          entry := self.symbols.all(id.*).entry;
+          own := self.symbols.all(id.*).why.clone();
+          why := if(own.is_empty(), String.from("element"), own);
+          return(_sym(self.symbols.part(id.*, &step.key, part_ty, entry, why.as_str())));
+        });
         return(self.part_of(id.*, &step.key, part_ty));
       },
       Rc(.Rec(parts)) => match(
@@ -319,7 +353,7 @@ impl(
       Rc(.Variant(v, parts)) => match(step.step, .Payload(w, i) => if(usize(w) == v.*, parts.get(usize(i)).cloned(), Option(Val).None), _ => Option(Val).None),
       _ => Option(Val).None
     );
-    match(kept, .Some(p) => p, .None => self.unknown(part_ty))
+    match(kept, .Some(p) => p, .None => self.unknown(part_ty, "element"))
   }),
   /// The type of the value at the root of a location.
   root_type : (fn(self : &Self, root : Root, ensures(ty.is_none() || (self.types.len() > usize(0)) || match(root, .Ref(_) => true, .Local(_) => false))) -> (ty : Option(TypeValue)))(
@@ -421,7 +455,7 @@ impl(
       return(self.read_loc(body, st, &at.loc));
     });
     ty := try(place_type(body, place).ok());
-    .Some(self.unknown(&ty))
+    .Some(self.unknown(&ty, "memory"))
   }),
   // -------------------------------------------------------------------------
   // Forgetting
@@ -439,7 +473,7 @@ impl(
     while(i < st.vals.len(), i = (i + usize(1)), {
       if(self.lent_mut(i) || (raw && self.lent(i)), {
         ty := Rc.clone(self.types(i));
-        st.vals(i) = self.unknown(&ty);
+        st.vals(i) = self.unknown(&ty, "memory");
       });
     });
     st.pointed.clear();
@@ -471,13 +505,13 @@ impl(
       return(Rc.clone(new));
     });
     step := path(from).clone();
-    part_ty := match(path_step_type(body, ty, &step), .Some(t) => t, .None => return(self.unknown(ty)));
+    part_ty := match(path_step_type(body, ty, &step), .Some(t) => t, .None => return(self.unknown(ty, "memory")));
     old_part := self.project(v, &step, &part_ty);
     part := self._with_part(body, st, &old_part, &part_ty, path, from + usize(1), new);
     match(
       step.step,
       .Field(f) => {
-        fields := match(record_fields(ty), .Some(fs) => fs, .None => return(self.unknown(ty)));
+        fields := match(record_fields(ty), .Some(fs) => fs, .None => return(self.unknown(ty, "memory")));
         mut(parts) := ArrayList(Val).with_capacity(fields.len());
         (mut(i) : usize) = usize(0);
         while(i < fields.len(), i = (i + usize(1)), {
@@ -494,7 +528,7 @@ impl(
         v,
         Rc(.Variant(known, held)) => {
           if((known.* != usize(w)) || (usize(f) >= held.len()), {
-            return(self.unknown(ty));
+            return(self.unknown(ty, "memory"));
           });
           mut(parts) := held.clone();
           parts(usize(f)) = part;
@@ -508,7 +542,7 @@ impl(
           step.lit,
           .Some(at) => {
             if(at >= held.len(), {
-              return(self.unknown(ty));
+              return(self.unknown(ty, "memory"));
             });
             mut(parts) := held.clone();
             parts(at) = part;
@@ -518,13 +552,13 @@ impl(
         ),
         _ => self._with_known_part(body, st, v, ty, &step, &part, &part_ty)
       ),
-      _ => self.unknown(ty)
+      _ => self.unknown(ty, "memory")
     )
   }),
   /// A new symbol of type `ty` of which one part is known, `part`; for an
   /// enum, that its variant is still the one `v` has.
   _with_known_part : (fn(self : &mut Self, body : &Body, st : &mut State, v : &Val, ty : &TypeValue, step : &PathStep, part : &Val, part_ty : &TypeValue, ensures(st.facts.len() >= old(st.facts.len()))) -> (r : Val))({
-    r := self.unknown(ty);
+    r := self.unknown(ty, "memory");
     if(match(step.step, .Payload(_, _) => true, _ => false), {
       match(
         self.discriminant(v),
@@ -579,7 +613,7 @@ impl(
     after := if(at.exact, self._with_part(body, st, &before, &ty, &at.loc.path, usize(0), v), {
       // The write lies somewhere inside `loc`.
       inner := match(self._loc_type(body, &at.loc), .Some(t) => t, .None => Rc.clone(ty));
-      hidden := self.unknown(&inner);
+      hidden := self.unknown(&inner, "memory");
       self._with_part(body, st, &before, &ty, &at.loc.path, usize(0), &hidden)
     });
     match(
@@ -617,7 +651,17 @@ impl(
       Rc(.Variant(w, _)) => .Some(bv_term(u64(w.*), pointer_bits())),
       Rc(.Sym(id)) => {
         index := self.part_of(id.*, &`which`, &t_usize());
-        self.term_of(&index)
+        t := self.term_of(&index);
+        count := match(variant_payloads(&self.symbols.all(id.*).ty), .Some(vs) => vs.len(), .None => usize(0));
+        match(
+          &t,
+          .Some(which) => if(count > usize(0), {
+            name := match(which, Rc(.Var(n, _)) => n.clone(), _ => String.new());
+            _new := self.ranges.insert(name, app2(VcOp.BvUlt, which, &bv_term(u64(count), pointer_bits())));
+          }),
+          .None => ()
+        );
+        t
       },
       _ => .None
     )
@@ -731,6 +775,51 @@ _common_facts :: (fn(sts : &ArrayList(State), requires(sts.len() > usize(0)), en
   });
   n
 });
+/// Whether `equal_leaves` compares every part of two values of type `ty`.
+_all_scalars :: (fn(ty : &TypeValue, ensures(!all || match(ty, Rc(.Str) => false, _ => true))) -> (all : bool))(
+  _scalar_leaves(ty, u32(0)) <= _MAX_LEAVES
+);
+_push_types :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(TypeValue), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(i) : usize) = usize(0);
+  while(i < ts.len(), i = (i + usize(1)), {
+    match(ts.get(i), .Some(t) => out.push(t), .None => ());
+  });
+});
+/// The scalars in a value of type `ty`, more than `_MAX_LEAVES` when some
+/// part of it is none.
+_scalar_leaves :: (fn(ty : &TypeValue, depth : u32, ensures(n <= (_MAX_LEAVES + usize(1)))) -> (n : usize))({
+  many := (_MAX_LEAVES + usize(1));
+  if(depth > _MAX_LEAF_DEPTH, {
+    return(many);
+  });
+  if(scalar_of_type(ty).is_some(), {
+    return(usize(1));
+  });
+  mut(parts) := ArrayList(TypeValue).new();
+  (mut(n) : usize) = usize(0);
+  match(
+    record_fields(ty),
+    .Some(fields) => _push_types(&fields, &mut parts),
+    .None => match(
+      variant_payloads(ty),
+      .Some(variants) => {
+        n = usize(1);
+        (mut(v) : usize) = usize(0);
+        while(v < variants.len(), v = (v + usize(1)), {
+          match(variants.get(v), .Some(payload) => _push_types(&payload, &mut parts), .None => ());
+        });
+      },
+      .None => {
+        return(many);
+      }
+    )
+  );
+  (mut(i) : usize) = usize(0);
+  while((i < parts.len()) && (n < many), i = (i + usize(1)), {
+    n = (n + recur(&parts(i), depth + u32(1)));
+  });
+  if(n > many, many, n)
+});
 impl(
   Walk,
   /// The value that is `vals(k)` when guard `k` is true, `vals(k)` a value of
@@ -781,7 +870,7 @@ impl(
         .None => ()
       );
     });
-    joined := self.unknown(ty);
+    joined := self.unknown(ty, if(_all_scalars(ty), "", "join"));
     k = usize(0);
     while(k < vals.len(), k = (k + usize(1)), {
       mut(same) := ArrayList(VcTerm).new();
@@ -819,6 +908,7 @@ impl(
       mut_epoch : sts(usize(0)).mut_epoch,
       ref_epoch : sts(usize(0)).ref_epoch,
       facts : ArrayList(Fact).new(),
+      lost : sts(usize(0)).lost.clone(),
       gave_up : Option(String).None,
       ended : false
     );
@@ -834,6 +924,10 @@ impl(
       guard := self.new_variable("g", &truth);
       if(st.gave_up.is_none(), {
         st.gave_up = sts(k).gave_up.clone();
+      });
+      i = usize(0);
+      while(i < sts(k).lost.len(), i = (i + usize(1)), {
+        _lose(&mut st, sts(k).lost(i).clone());
       });
       i = shared;
       while(i < sts(k).facts.len(), i = (i + usize(1)), {
@@ -1032,8 +1126,22 @@ _goes_to_loop_head :: (fn(body : &Body, s : usize, target : StmtId, ensures(!ok 
   });
   false
 });
+/// A jump from `s` to `target` enters a loop somewhere else than at its head,
+/// where the walk forgets what a turn writes.
+_enters_loop_inside :: (fn(body : &Body, s : usize, target : StmtId, ensures(!enters || (body.regions.len() > usize(0)))) -> (enters : bool))({
+  (mut(r) : usize) = usize(0);
+  while(r < body.regions.len(), r = (r + usize(1)), {
+    reg := body.regions(r);
+    inside := ((reg.first < target) && (target < reg.end));
+    outside := ((s < usize(reg.first)) || (s >= usize(reg.end)));
+    if((reg.kind == RegionKind.Loop) && inside && outside, {
+      return(true);
+    });
+  });
+  false
+});
 _target_ok :: (fn(body : &Body, s : usize, target : StmtId, ensures(!ok || (usize(target) < body.stmts.len()))) -> (ok : bool))(
-  (usize(target) < body.stmts.len()) && ((usize(target) > s) || _goes_to_loop_head(body, s, target))
+  (usize(target) < body.stmts.len()) && ((usize(target) > s) || _goes_to_loop_head(body, s, target)) && !_enters_loop_inside(body, s, target)
 );
 /// Why the generator does not walk `body`, `.None` when it does: the form
 /// says less than the whole body, or the walk has no rule for something the
@@ -1093,7 +1201,7 @@ impl(
       .Copy(place) => self.read_place(body, st, place),
       .Move(place) => self.read_place(body, st, place),
       .Const(id) => .Some(self.constant(body, id)),
-      _ => match(operand_type(body, op), .Ok(ty) => .Some(self.unknown(&ty)), .Err(_) => .None)
+      _ => match(operand_type(body, op), .Ok(ty) => .Some(self.unknown(&ty, "constant")), .Err(_) => .None)
     )
   ),
   /// The value of a constant whose text says all of it: a scalar, or an
@@ -1127,7 +1235,7 @@ impl(
         _ => ()
       );
     });
-    self.unknown(&c.ty)
+    self.unknown(&c.ty, "constant")
   }),
   /// Forget what a callee that is handed `v` may have written: the place of
   /// each `&mut` in it, or everything a `&mut` it holds may name.
@@ -1158,7 +1266,7 @@ impl(
         });
         if(is_mut.*, {
           self.hand_over(body, st, &held);
-          hidden := self.unknown(&ty);
+          hidden := self.unknown(&ty, "callee");
           self.write_loc(body, st, &_Resolved(loc : loc.clone(), exact : true, raw : false), &hidden);
         }, {
           // Through a `&` a callee writes only what a cell in it reaches.
@@ -1172,7 +1280,7 @@ impl(
         own := match(referent_of(&ty), .Some(to) => (to.is_mut && self.symbols.all(id.*).entry && !_reaches(reach_of(&to.ty))), .None => false);
         if(own, {
           to := match(self.root_type(Root.Ref(id.*)), .Some(t) => t, .None => return(()));
-          hidden := self.unknown(&to);
+          hidden := self.unknown(&to, "callee");
           self.write_loc(body, st, &_Resolved(loc : _whole(Root.Ref(id.*)), exact : true, raw : false), &hidden);
         }, self.forget(st, reach));
       }
@@ -1189,7 +1297,7 @@ impl(
       .Ref(is_mut, place, _) => {
         at := try(self.resolve(body, st, place.*));
         if(!at.exact, {
-          return(.Some(self.unknown(&ty)));
+          return(.Some(self.unknown(&ty, "memory")));
         });
         // A reborrow of all a reference names is that reference.
         match(
@@ -1201,7 +1309,7 @@ impl(
         );
         .Some(Rc.new(ValNode.RefTo(at : at.loc.clone(), is_mut : is_mut.*)))
       },
-      .AddrOf(_) => .Some(self.unknown(&ty)),
+      .AddrOf(_) => .Some(self.unknown(&ty, "memory")),
       .Aggregate(kind, _, list) => {
         mut(parts) := ArrayList(Val).with_capacity(usize(list.count));
         (mut(i) : u32) = u32(0);
@@ -1213,8 +1321,8 @@ impl(
         .Some(
           match(
             kind,
-            .Variant(w) => if(variant_payloads(&ty).is_some(), Rc.new(ValNode.Variant(v : usize(w.*), parts : parts)), self.unknown(&ty)),
-            .Array => if((elements == parts.len()) && (elements <= _MAX_ELEMENTS), Rc.new(ValNode.Rec(parts : parts)), self.unknown(&ty)),
+            .Variant(w) => if(variant_payloads(&ty).is_some(), Rc.new(ValNode.Variant(v : usize(w.*), parts : parts)), self.unknown(&ty, "aggregate")),
+            .Array => if((elements == parts.len()) && (elements <= _MAX_ELEMENTS), Rc.new(ValNode.Rec(parts : parts)), self.unknown(&ty, "aggregate")),
             .ArrayFill => if((parts.len() == usize(1)) && (elements > usize(0)) && (elements <= _MAX_ELEMENTS), {
               mut(all) := ArrayList(Val).with_capacity(elements);
               (mut(e) : usize) = usize(0);
@@ -1222,9 +1330,9 @@ impl(
                 all.push(Rc.clone(parts(usize(0))));
               });
               Rc.new(ValNode.Rec(parts : all))
-            }, self.unknown(&ty)),
-            .Union(_) => self.unknown(&ty),
-            _ => if(whole, Rc.new(ValNode.Rec(parts : parts)), self.unknown(&ty))
+            }, self.unknown(&ty, "aggregate")),
+            .Union(_) => self.unknown(&ty, "aggregate"),
+            _ => if(whole, Rc.new(ValNode.Rec(parts : parts)), self.unknown(&ty, "aggregate"))
           )
         )
       },
@@ -1237,13 +1345,15 @@ impl(
           vals.push(try(self.operand_val(body, st, operands(i))));
         });
         match(callee, .Direct(f) => self._user_assert(bodies, body, st, f.*, &vals), _ => ());
+        self.declined = String.from("a function that is a value");
         followed := match(callee, .Direct(f) => self._walk_callee(bodies, body, st, f.*, &vals), _ => Option(Val).None);
         if(followed.is_some(), {
           return(followed);
         });
         if(st.ended, {
-          return(.Some(self.unknown(&ty)));
+          return(.Some(self.unknown(&ty, "callee")));
         });
+        _lose(st, match(callee, .Direct(f) => `callee ${body.fns(usize(f.*)).name}: ${self.declined}`, _ => `callee: ${self.declined}`));
         i = usize(0);
         while(i < vals.len(), i = (i + usize(1)), {
           self.hand_over(body, st, &vals(i));
@@ -1251,15 +1361,15 @@ impl(
         if(self.raw, {
           self.forget_raw(st);
         });
-        .Some(self.unknown(&ty))
+        .Some(self.unknown(&ty, "callee"))
       },
       .Discriminant(place) => {
         v := try(self.read_place(body, st, place.*));
-        .Some(match(self.discriminant(&v), .Some(t) => _term(t), .None => self.unknown(&ty)))
+        .Some(match(self.discriminant(&v), .Some(t) => _term(t), .None => self.unknown(&ty, "operator")))
       },
       .Len(place) => {
         n := try(self.length(body, st, place.*));
-        .Some(match(n, .Some(t) => _term(t), .None => self.unknown(&ty)))
+        .Some(match(n, .Some(t) => _term(t), .None => self.unknown(&ty, "operator")))
       },
       .Prim(op, _, list) => {
         mut(terms) := ArrayList(VcTerm).with_capacity(usize(list.count));
@@ -1283,7 +1393,7 @@ impl(
           );
         });
         known := if(terms.len() == usize(list.count), prim_term(op.*, &terms, &kinds), Option(VcTerm).None);
-        .Some(match(known, .Some(t) => match(scalar_of_type(&ty), .Some(s) => self.define(st, t, s), .None => self.unknown(&ty)), .None => self.unknown(&ty)))
+        .Some(match(known, .Some(t) => match(scalar_of_type(&ty), .Some(s) => self.define(st, t, s), .None => self.unknown(&ty, "operator")), .None => self.unknown(&ty, "operator")))
       },
       .Cast(kind, operand, _) => {
         v := try(self.operand_val(body, st, operand.*));
@@ -1300,7 +1410,7 @@ impl(
           ),
           .None => Option(Val).None
         );
-        .Some(match(t, .Some(c) => c, .None => self.unknown(&ty)))
+        .Some(match(t, .Some(c) => c, .None => self.unknown(&ty, "conversion")))
       },
       .Opaque(_, _, _) => .None
     )
@@ -1317,15 +1427,8 @@ impl(
     if(token_position(&bodies.all(at).key.at).find("std/assert.yo:").is_none(), {
       return(());
     });
-    answer := match(
-      &st.gave_up,
-      .Some(why) => CheckAnswer.NotAttempted(why : why.clone()),
-      .None => match(
-        self.term_of(&args(usize(0))),
-        .Some(t) => CheckAnswer.Query(q : self.query(st, &t, &`${body.name} s${self.now_at}`)),
-        .None => CheckAnswer.NotAttempted(why : String.from("operand"))
-      )
-    );
+    goal := self.term_of(&args(usize(0)));
+    answer := self.ask(st, &goal, &`${body.name} s${self.now_at}`);
     self.out.push(CheckObligation(stmt : self.now_at, kind : CheckKind.Assert, at : token_position(&body.provenance(usize(self.now_at)).token), callee : .None, answer : answer));
   }),
   /// Walk the body of the function `f` names, with `args` for its
@@ -1333,14 +1436,19 @@ impl(
   /// with `st` as it was when the callee is not followed, and with
   /// `st.ended` when it never returns.
   _walk_callee : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, f : FnRefId, args : &ArrayList(Val), requires(usize(f) < body.fns.len()), ensures(self.frames.len() == old(self.frames.len()))) -> (v : Option(Val)))({
+    self.declined = String.from("no body");
     id := match(body.fns(usize(f)).instance.clone(), .Some(i) => i, .None => return(.None));
     at := match(bodies.find(&id), .Some(n) => n, .None => return(.None));
     callee := bodies.all.index(at);
     n := callee.stmts.len();
-    if((self.frames.len() >= _MAX_FRAMES) || (n > _MAX_CALLEE) || ((self.followed + n) > _MAX_FOLLOWED) || self.frames.contains(&id) || (callee.signature.params.len() != args.len()), {
-      return(.None);
-    });
-    if(skip_reason(callee).is_some() || makes_raw_pointer(callee), {
+    self.declined = cond(
+      self.frames.contains(&id) => String.from("recursion"),
+      ((self.frames.len() >= _MAX_FRAMES) || (n > _MAX_CALLEE) || ((self.followed + n) > _MAX_FOLLOWED)) => String.from("size"),
+      (callee.signature.params.len() != args.len()) => String.from("arguments"),
+      makes_raw_pointer(callee) => String.from("raw pointer"),
+      true => match(skip_reason(callee), .Some(why) => why, .None => String.new())
+    );
+    if(!self.declined.is_empty(), {
       return(.None);
     });
     self.followed = (self.followed + n);
@@ -1362,7 +1470,7 @@ impl(
     while(l < callee.locals.len(), l = (l + usize(1)), {
       ty := Rc.clone(callee.locals(l).ty);
       self.types.push(Rc.clone(ty));
-      entry.vals.push(self.unknown(&ty));
+      entry.vals.push(self.unknown(&ty, _why_of_local(callee.locals(l).kind).as_str()));
     });
     l = usize(0);
     while(l < args.len(), l = (l + usize(1)), {
@@ -1378,6 +1486,7 @@ impl(
         // The callee did something the walk cannot read: it is a callee
         // that is not followed.
         self.out.truncate(asked);
+        self.declined = after.gave_up.clone().unwrap_or(String.new());
         st.* = before;
       }, {
         result = after.vals.get(locals + usize(callee.signature.result)).cloned();
@@ -1397,7 +1506,9 @@ impl(
   }),
   /// `unsize(&arr)`: a new reference, whose length is the array's.
   _unsized : (fn(self : &mut Self, st : &mut State, from : &TypeValue, to : &TypeValue, ensures(match(&v, Rc(.Sym(_)) => true, _ => false))) -> (v : Val))({
-    view := self.symbols.fresh(to, false);
+    // The elements are the array's, and no fact says so; the length is known.
+    view := self.symbols.fresh(to, false, "memory");
+    _len := self.symbols.part(view, &`len`, &t_usize(), false, "");
     elements := match(referent_of(from), .Some(r) => _array_len(&r.ty), .None => Option(usize).None);
     is_view := match(referent_of(to), .Some(_) => true, .None => false);
     match(
@@ -1433,7 +1544,7 @@ impl(
   }),
   /// The query "the facts of `st` imply `goal`", with the variables it names
   /// in the order the walk first used them.
-  query : (fn(self : &Self, st : &State, goal : &VcTerm, name : &String, ensures(q.assumptions.len() == st.facts.len())) -> (q : VcQuery))({
+  query : (fn(self : &Self, st : &State, goal : &VcTerm, name : &String, ensures(q.assumptions.len() >= st.facts.len())) -> (q : VcQuery))({
     mut(q) := new_vc_query(name);
     mut(used) := HashSet(String).new();
     _term_names(goal, &mut used);
@@ -1446,16 +1557,41 @@ impl(
     while(i < self.declared.len(), i = (i + usize(1)), {
       if(used.contains(&self.declared(i).name), {
         q.declarations.push(self.declared(i).clone());
+        match(self.ranges.get(&self.declared(i).name), .Some(range) => q.assume(range), .None => ());
       });
     });
     q.goal = Rc.clone(goal);
     q
+  }),
+  /// The answer for a check with operand `goal` that `st` reaches.
+  ask : (fn(self : &Self, st : &State, goal : &Option(VcTerm), name : &String, ensures(st.gave_up.is_none() || match(&a, .NotAttempted(_) => true, _ => false))) -> (a : CheckAnswer))({
+    match(
+      &st.gave_up,
+      .Some(why) => {
+        return(CheckAnswer.NotAttempted(why : why.clone()));
+      },
+      .None => ()
+    );
+    match(
+      goal,
+      .None => CheckAnswer.NotAttempted(why : String.from("operand")),
+      .Some(t) => {
+        q := self.query(st, t, name);
+        mut(lost) := st.lost.clone();
+        for(&q.declarations, d => {
+          match(self.whys.get(&d.name), .Some(why) => if(!lost.contains(why), lost.push(why.clone())), .None => ());
+        });
+        CheckAnswer.Query(q : q, lost : lost)
+      }
+    )
   }),
   /// Forget at the head of loop `r` all that one turn of it may write: each
   /// local it assigns, and what its writes through references, its calls and
   /// its drops reach. What is left holds before every turn.
   enter_loop : (fn(self : &mut Self, body : &Body, st : &mut State, r : &Region, ensures(st.vals.len() == old(st.vals.len()))) -> unit)({
     (mut(reach) : Reach) = Reach(lends : false, raw : self.raw);
+    // How many turns ran before this one is not known either.
+    _lose(st, String.from("loop"));
     (mut(s) : usize) = usize(r.first);
     while((s < usize(r.end)) && (s < body.stmts.len()), s = (s + usize(1)), {
       match(
@@ -1465,7 +1601,7 @@ impl(
           .Some(d) => {
             l := (self.base + usize(body.places(usize(d.*)).local));
             ty := Rc.clone(self.types(l));
-            st.vals(l) = self.unknown(&ty);
+            st.vals(l) = self.unknown(&ty, "loop");
           },
           .None => ()
         ),
@@ -1544,6 +1680,7 @@ impl(
       .Drop(place, _, _) => if(_is_call_or_glue(body, s), match(
         self.read_place(body, &now, place.*),
         .Some(v) => {
+          _lose(&mut now, String.from("drop"));
           self.hand_over(body, &mut now, &v);
           if(self.raw, {
             self.forget_raw(&mut now);
@@ -1554,26 +1691,19 @@ impl(
       .Check(kind, operand, _) => {
         goal := match(self.operand_val(body, &mut now, operand.*), .Some(v) => self.term_of(&v), .None => Option(VcTerm).None);
         at := token_position(&body.provenance(s).token);
-        answer := match(
-          &now.gave_up,
-          .Some(why) => CheckAnswer.NotAttempted(why : why.clone()),
-          .None => match(
-            &goal,
-            .Some(t) => CheckAnswer.Query(q : self.query(&now, t, &`${body.name} s${s}`)),
-            .None => CheckAnswer.NotAttempted(why : String.from("operand"))
-          )
-        );
+        answer := self.ask(&now, &goal, &`${body.name} s${s}`);
         match(
           &self.call.clone(),
           .None => self.out.push(CheckObligation(stmt : u32(s), kind : kind.*, at : at, callee : .None, answer : answer)),
           // What the call must keep; every other check is the callee's own.
           .Some(call) => if((kind.* == CheckKind.Requires) && (self.frames.len() == usize(1)), self.out.push(CheckObligation(stmt : call.stmt, kind : kind.*, at : call.at.clone(), callee : .Some(call.name.clone()), answer : answer)))
         );
-        match(goal, .Some(t) => self.add_fact(&mut now, t, false), .None => ());
+        match(goal, .Some(t) => self.add_fact(&mut now, t, false), .None => _lose(&mut now, String.from("operand")));
       },
       .Branch(operand, targets) => {
         falls = false;
         on := match(self.operand_val(body, &mut now, operand.*), .Some(v) => self.term_of(&v), .None => Option(VcTerm).None);
+        if(on.is_none(), _lose(&mut now, String.from("branch")));
         two_way := match(operand_type(body, operand.*), .Ok(t) => match(scalar_of_type(&t), .Some(k) => (k == Scalar.Truth), .None => false), .Err(_) => false);
         (mut(i) : u32) = u32(0);
         while(i < targets.count, i = (i + u32(1)), {
@@ -1615,6 +1745,17 @@ impl(
     });
   })
 );
+/// Why a local has no value before the body gives it one: a parameter may be
+/// anything its type allows, a global has a value the walk did not read.
+_why_of_local :: (fn(kind : LocalKind, ensures(why.len() <= usize(8))) -> (why : String))(
+  match(kind, .Param => String.new(), .Captures => String.new(), .Global => String.from("global"), .GlobalMut => String.from("memory"), _ => String.from("unset"))
+);
+/// Note on `st` that no fact says `what`.
+_lose :: (fn(st : &mut State, what : String, ensures(st.lost.len() >= old(st.lost.len()))) -> unit)({
+  if(!st.lost.contains(&what), {
+    st.lost.push(what);
+  });
+});
 /// No check from here on is attempted: the walk met what it cannot read.
 _give_up :: (fn(st : &mut State, ensures(st.gave_up.is_some())) -> unit)({
   if(st.gave_up.is_none(), {
@@ -1631,14 +1772,14 @@ impl(
   new : (fn(ensures(b.all.len() == usize(0))) -> (b : Self))(Self(all : ArrayList(Body).new(), by_function : HashMap(String, usize).new(), ambiguous : HashSet(String).new())),
   add : (fn(self : &mut Self, body : Body, ensures(self.all.len() == (old(self.all.len()) + usize(1)))) -> unit)({
     match(
-      function_of(&body),
+      &body.key.function,
       .Some(id) => match(
-        self.by_function.get(&id).copied(),
+        self.by_function.get(id).copied(),
         .Some(other) => if(self.all(other).key.instance != body.key.instance, {
-          _new := self.ambiguous.insert(id);
+          _new := self.ambiguous.insert(id.clone());
         }),
         .None => {
-          _new := self.by_function.insert(id, self.all.len());
+          _new := self.by_function.insert(id.clone(), self.all.len());
         }
       ),
       .None => ()
@@ -1650,12 +1791,6 @@ impl(
     if(self.ambiguous.contains(id), Option(usize).None, self.by_function.get(id).copied())
   )
 );
-/// The function id a caller names `body` by. Until the builder fills
-/// `BodyKey.function` only an instance says it, as the first word of its key.
-function_of :: (fn(body : &Body, ensures(match(&id, .Some(i) => (i.len() > usize(0)), .None => true))) -> (id : Option(String)))({
-  text := body.key.instance.clone();
-  match(text.find(" "), .Some(n) => if(n > usize(0), Option(String).Some(text.substring(usize(0), n)), Option(String).None), .None => .None)
-});
 /// The obligations of the body `n` of `bodies`, one for each of its `check`
 /// statements and one for each `requires` of a call that is followed.
 body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len()), ensures(out.skipped.is_none() || (out.checks.len() <= bodies.all(n).stmts.len()))) -> (out : BodyObligations))({
@@ -1679,15 +1814,15 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
   mut(w) := Walk.new();
   _note_lends(&mut w, body);
   w.raw = makes_raw_pointer(body);
-  mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), mut_epoch : usize(0), ref_epoch : usize(0), facts : ArrayList(Fact).new(), gave_up : Option(String).None, ended : false);
+  mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), mut_epoch : usize(0), ref_epoch : usize(0), facts : ArrayList(Fact).new(), lost : ArrayList(String).new(), gave_up : Option(String).None, ended : false);
   (mut(l) : usize) = usize(0);
   while(l < body.locals.len(), l = (l + usize(1)), {
     local := body.locals(l).clone();
     w.types.push(Rc.clone(local.ty));
     entry := match(local.kind, .Param => true, .Captures => true, _ => false);
-    st.vals.push(_sym(w.symbols.fresh(&local.ty, entry)));
+    st.vals.push(_sym(w.symbols.fresh(&local.ty, entry, _why_of_local(local.kind).as_str())));
   });
   _returned := w.run(bodies, body, st);
   BodyObligations(name : body.name.clone(), skipped : .None, checks : w.out.clone())
 });
-export(CheckAnswer, CheckObligation, BodyObligations, Bodies, function_of, skip_reason, body_obligations);
+export(CheckAnswer, CheckObligation, BodyObligations, Bodies, skip_reason, body_obligations);

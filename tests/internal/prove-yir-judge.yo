@@ -17,8 +17,7 @@ fs_file :: import("std/fs/file");
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
 { Bodies, CheckAnswer, body_obligations } :: import("../../src/verifier/yir/gen.yo");
 { default_encode_options, encode_content, encode_script } :: import("../../src/verifier/encode.yo");
-{ run_z3_scripts } :: import("../../src/verifier/z3.yo");
-{ SolverResolution, default_verify_run_config, resolve_solver_sync, verdict_of_response } :: import("../../src/verifier/driver.yo");
+{ discover_z3, parse_z3_sexprs, run_z3_scripts, z3_check_sat_of, z3_error_before_verdict } :: import("../../src/verifier/z3.yo");
 env_is_on :: (fn(name : &str, ensures(!is || (name.len() >= usize(0)))) -> (is : bool))(match(env.var(name), .Ok(v) => (v == "1"), .Err(_) => false));
 /// Evaluate `path` with the YIR builder on and add every body that was
 /// lowered to `bodies`, the prelude's and std's the first time: they are
@@ -43,9 +42,10 @@ lower_file :: (fn(path : &String, bodies : &mut Bodies, io : Io) -> bool)({
   });
   match(outcome, .Ok(o) => o.ok, .Err(_) => false)
 });
-/// What came of one obligation: `proved`, `refuted`, `unproven: <why>`,
-/// `solver error: <why>`, `unreached` or `not attempted: <why>`; `unsolved`
-/// when no solver was asked.
+/// What came of one obligation: `proved`; `refuted`, by a query that left
+/// nothing out; `open: <what was left out>`, when a model of such a query says
+/// nothing of the run; `unproven: <why>`, `solver error: <why>`, `unreached`
+/// or `not attempted: <why>`; `unsolved` when no solver was asked.
 Judged :: struct(body : usize, at : String, stmt : u32, kind : CheckKind, callee : Option(String), answer : String, query : String);
 derive(Judged, Clone);
 kind_name :: (fn(kind : CheckKind, ensures(name.len() > usize(0))) -> (name : String))(
@@ -70,6 +70,7 @@ judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool) -
   mut(out) := ArrayList(Judged).new();
   mut(scripts) := ArrayList(String).new();
   mut(asked) := ArrayList(usize).new();
+  mut(losts) := ArrayList(String).new();
   (mut(b) : usize) = usize(0);
   while(b < which.len(), b = (b + usize(1)), {
     found := body_obligations(bodies, which(b));
@@ -80,8 +81,9 @@ judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool) -
         (mut(query) : String) = String.new();
         answer := match(
           &check.answer,
-          .Query(q) => {
+          .Query(q, lost) => {
             if(solve, {
+              losts.push(lost.join(", "));
               asked.push(out.len());
               scripts.push(encode_script(q, opts.clone()));
               query = encode_content(q);
@@ -98,21 +100,24 @@ judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool) -
   if(scripts.is_empty(), {
     return(out);
   });
-  binary := match(resolve_solver_sync(&default_verify_run_config()), .Resolved(p) => p, _ => String.new());
+  binary := match(discover_z3(), .Some(p) => p, .None => String.new());
   assert(binary.len() > usize(0), "YO_TEST_Z3=1 needs a solver: set YO_Z3_PATH or install the pinned z3 into the solver cache");
   replies := run_z3_scripts(&binary, &scripts, usize(4));
   (mut(i) : usize) = usize(0);
   while(i < asked.len(), i = (i + usize(1)), {
     out(asked(i)).answer = match(
       &replies(i),
-      .Ok(reply) => match(
-        verdict_of_response(reply),
-        .Proved(_) => String.from("proved"),
-        .Refuted(_) => String.from("refuted"),
-        .Unproven(why) => `unproven: ${why}`,
-        .SolverError(why) => `solver error: ${why}`,
-        .Infeasible(why) => `unproven: ${why}`
-      ),
+      .Ok(reply) => {
+        forms := parse_z3_sexprs(reply);
+        said := match(z3_error_before_verdict(&forms), .Some(_) => String.new(), .None => z3_check_sat_of(&forms).unwrap_or(String.new()));
+        cond(
+          (said == "unsat") => String.from("proved"),
+          ((said == "sat") && losts(i).is_empty()) => String.from("refuted"),
+          (said == "sat") => `open: ${losts(i)}`,
+          (said == "unknown") => String.from("unproven"),
+          true => `solver error: ${reply.*}`
+        )
+      },
       .Err(why) => `solver error: ${why.*}`
     );
   });
@@ -164,10 +169,11 @@ judge_program :: (fn(path : &String, bodies : &mut Bodies, io : Io) -> bool)({
     j := judged(i).clone();
     row := row_of(&j.at, path);
     line := lines(row).clone();
-    marked := (line.find("// wrong").is_some() || line.find("// open").is_some());
+    wrong := line.find("// wrong").is_some();
+    marked := (wrong || line.find("// open").is_some());
     if((j.answer != "proved") && (j.answer != "unreached"), {
       unproved.push(row);
-      if((j.answer != "unsolved") && (!marked || j.answer.starts_with("solver error") || j.answer.starts_with("not attempted")), {
+      if((j.answer != "unsolved") && (!marked || (!wrong && (j.answer == "refuted")) || j.answer.starts_with("solver error") || j.answer.starts_with("not attempted")), {
         println(`${j.at} s${j.stmt} ${kind_name(j.kind)}: ${j.answer}, and its line expects a proof: ${line}`);
         good = false;
         if(env_is_on("YO_PROVE_YIR_SHOW"), {
@@ -234,7 +240,7 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
   mut(names) := ArrayList(String).new();
   dirs := "negative invalid valid elision".split(" ").map(d => d.to_string()).collect(ArrayList(String));
   for(&dirs, d => {
-    dir := `./tests/spec/fixtures/${d}`;
+    dir := `tests/spec/fixtures/${d}`;
     before := names.len();
     entries := io.await(read_dir(Path.new(dir.as_str()), io)).unwrap_or(ArrayList(DirEntry).new());
     for(&entries, e => {
@@ -251,7 +257,7 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
     if((n % stripes) != stripe, continue);
     asked = (asked + usize(1));
     name := names(n).clone();
-    path := `./tests/spec/fixtures/${name}`;
+    path := `tests/spec/fixtures/${name}`;
     text := io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).unwrap_or(String.new());
     _forget_programs();
     loaded := lower_file(&path, &mut bodies, io);
@@ -272,6 +278,8 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
       text.contains("// expect-outcome:") => loaded,
       true => ((outcome == "all-proved") || (outcome == "no-check"))
     );
+    // A model that refutes a check of a true program is a wrong query.
+    refuted := (!false_one && !text.contains("// expect-outcome:") && judged.iter().any(j => (j.answer == "refuted")));
     (mut(listed_as) : String) = String.new();
     for(&known, row => {
       if(row(usize(0)) == name, {
@@ -280,7 +288,8 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
     });
     println(`FIXTURE\t${name}\t${outcome}\t${judged.len()} checks\t${open.join("; ")}`);
     fine := if(as_it_must, listed_as.is_empty(), listed_as == outcome);
-    if(!fine, {
+    if(refuted, println(`${name} is true and a check of it is refuted`));
+    if(!fine || refuted, {
       bad = (bad + usize(1));
       println(`${name} is ${outcome}, and ${KNOWN_FIXTURES} ${if(listed_as.is_empty(), "does not list it", "lists it otherwise")}`);
     });
