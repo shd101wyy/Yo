@@ -16444,12 +16444,6 @@ _origin_names_any :: (fn(o : &TypeValue, names : &ArrayList(String)) -> bool)(
     .None => false
   )
 );
-/// `variable` is a parameter that refers to the caller's place: what is stored
-/// through it outlives this function's frame, whether or not its type names an
-/// origin.
-_is_callers_place :: (fn(variable : &Variable, env : &Environment, ensures(!r || is_body_parameter(variable, env))) -> (r : bool))(
-  is_body_parameter(variable, env) && variable_is_reference_binding(variable)
-);
 _bind_join_subset_check :: (fn(variable : &Variable, holder_ty : &TypeValue, holder_names : &ArrayList(String), roots : &ArrayList(OriginRootPlace), value : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
   // A READ whose type spells every origin it carries holds only those: a
   // parameter root contributes its slot's names, but `b.*` read out of `b :
@@ -16487,9 +16481,7 @@ _bind_join_subset_check :: (fn(variable : &Variable, holder_ty : &TypeValue, hol
         (ni : usize) = usize(0);
         while(!(rt.place.path_only && rt_is_local) && (ni < rt_names.len()), {
           v_name := match(rt_names.get(ni).cloned(), .Some(n) => n, .None => String.new());
-          // A holder that names no origin (`t : &mut Option(T)` at a reference
-          // `T`) is judged for the frame's own places alone.
-          if((rt_is_local || (holder_names.len() > usize(0))) && !holder_names.contains(&v_name) && (!val_spelled || val_names.contains(&v_name)), {
+          if(!holder_names.contains(&v_name) && (!val_spelled || val_names.contains(&v_name)), {
             try(_bind_join_reject(variable, is_body_parameter(variable, env), holder_ty, holder_names, &v_name, &rt.place.root_name, rt_is_local, value, ctx));
           });
           ni = (ni + usize(1));
@@ -17209,10 +17201,8 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
     eprintln(`[n2b] join ${variable.*.*.name}: roots=[${n2b_roots_text(&roots)}] value=${ast_expr_to_string(value)}`);
   });
   try(_capture_store_param_origins(variable, &holder_names, &pv_names, value, ctx));
-  if((holder_names.len() > usize(0)) || _is_callers_place(variable, env), {
-    try(_bind_join_subset_check(variable, &holder_ty, &holder_names, &roots, value, env, ctx));
-  });
   if(holder_names.len() > usize(0), {
+    try(_bind_join_subset_check(variable, &holder_ty, &holder_names, &roots, value, env, ctx));
     try(_byvalue_param_subset_check(variable, &holder_ty, &holder_names, &pv_names, value, env, ctx));
   });
   if(roots.len() == usize(0), {
@@ -17449,10 +17439,8 @@ place_write_join :: (fn(root : &Variable, value : &AstExpr, env : &Environment, 
   holder_ty := match(param_declared_origin_slot(root, env, ctx), .Some(ds) => t_slot_pointee(&ds), .None => t_slot_pointee(&variable_value_type(root)));
   holder_names := ArrayList(String).new();
   origin_param_names_of(&holder_ty, &mut holder_names, u32(0));
-  if((holder_names.len() > usize(0)) || _is_callers_place(root, env), {
-    try(_bind_join_subset_check(root, &holder_ty, &holder_names, &roots, value, env, ctx));
-  });
   if(holder_names.len() > usize(0), {
+    try(_bind_join_subset_check(root, &holder_ty, &holder_names, &roots, value, env, ctx));
     try(_byvalue_param_subset_check(root, &holder_ty, &holder_names, &pv_names, value, env, ctx));
   });
   if(roots.len() == usize(0), {

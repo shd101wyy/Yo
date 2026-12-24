@@ -12,7 +12,7 @@ f :: (fn(generic(p : Origin), t : &mut Option(&(str, p)), v : String) -> unit)({
 });
 ```
 
-`v` is dropped when `f` returns, so the caller reads freed memory (AddressSanitizer: `heap-use-after-free`). In v0.2.93, and in every release that has the check. The same with an elided `&` in `t`, `t.push(…)`, `t.v = …`, `t : &mut &(str, p)`, `t : &mut Option(T)`, a by-value `self`, a `match` payload of the parameter, through `v2 := &v`, through a `&mut` field of a holder, and `Cell.set`.
+`v` is dropped when `f` returns, so the caller reads freed memory (AddressSanitizer: `heap-use-after-free`). In v0.2.93, and in every release that has the check. The same with an elided `&` in `t`, `t.push(…)`, `t.v = …`, `t : &mut &(str, p)`, a by-value `self`, a `match` payload of the parameter, through `v2 := &v`, through a `&mut` field of a holder, and `Cell.set`.
 
 ## Root cause
 
@@ -22,6 +22,10 @@ A place of a by-value parameter is a place of the function's frame. `return_chec
 
 ## Fix
 
-A root whose place is a by-value parameter's own storage (`_is_own_frame_parameter_place`) counts as a local, under the parameter's name: E0912 through a parameter, and its name is compared at a call. What the parameter HOLDS (`h.r`, `v(i)`) is the caller's, as before.
+A root whose place is a by-value parameter's own storage (`_is_own_frame_parameter_place`) counts as a local, under the parameter's name: E0912 through a parameter, and its name is compared at a call. What the parameter HOLDS (`h.r`, `v(i)`, `v.pop()`) is the caller's, as before.
+
+At `t : &mut Option(T)` the holder names no origin and nothing is compared, for a parameter as for a local: `issues/2026-12-24-a-local-is-stored-whole-through-a-parameter-typed-by-a-type-variable.md`, open.
+
+One right program is refused now that was accepted: `t.* = v.get(i).copied()` with `v : ArrayList(&(T, p))` taken by value. The result of `.copied()` counts as holding `v`. A local list in place of `v` was refused already. Write `t.* = .Some(v(i))`, or take `v` by reference.
 
 Tests: `tests/origins/unsound/by-value-param-place-*.yo`.
