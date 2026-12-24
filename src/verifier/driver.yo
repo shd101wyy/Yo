@@ -36,7 +36,7 @@ json :: import("std/encoding/json");
   canonicalize_smt_names,
   restore_smt_names
 } :: import("./encode.yo");
-{ VerifyFnInput, verify_function_body, probe_assumed_contract, probe_spec_transparent, fn_takes_mut_ref_param, VcObligation, VcBodyResult, register_recursion_cliques, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body, unwalked_call_without_check, _calls_without_check_into, _names_any_atom } :: import("./vc.yo");
+{ VerifyFnInput, verify_function_body, probe_assumed_contract, fn_takes_mut_ref_param, VcObligation, VcBodyResult, register_recursion_cliques, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body, unwalked_call_without_check, _calls_without_check_into, _names_any_atom } :: import("./vc.yo");
 { available_parallelism } :: import("std/thread");
 { take_verify_tasks, take_spec_only_fns, SpecOnlyFn, contracted_fn_site, is_observer_impl_fn, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites, contract_is_step_clause, body_is_a_definition } :: import("../evaluator/builtins/contracts.yo");
 { get_current_target } :: import("../target.yo");
@@ -2303,8 +2303,9 @@ _name_at :: (fn(module_path : &String, fn_id : &String, st : &mut SpecPassState)
 /// `_scan_trivial_ensures` (a clause that does not count is `trivial`) and
 /// the outcome passes. A function with a body is specified by a contract (at
 /// least one `ensures` clause that is not trivial; one that cannot run fails
-/// unless proved by D17), by its definition (`transparent`, the walk a
-/// caller does: `probe_spec_transparent`), by its trait (an `impl` member of
+/// unless proved by D17), by its definition (`transparent`, judged by the
+/// body's form as E0953 judges it, never by the walk's outcome:
+/// `_uncontracted_class`), by its trait (an `impl` member of
 /// a trait or a trait's default; an observer's is its own class), or by
 /// being specification (`logic`, `lemma`, `law`). It owes nothing when it is
 /// a test file's, `main`, one no module-level binding names (a closure, a
@@ -2327,13 +2328,13 @@ _classify_specs :: (
             _spec_class_by_place(&t.module_path, &t.func_id, &entry),
             .Some(c) => c,
             .None => {
-              no_contract := ((t.requires_exprs.len() == usize(0)) && (t.ensures_exprs.len() == usize(0)) && !_has_refined_params(&t.func_id));
               cond(
                 (t.ensures_exprs.len() > reports(ri).trivial.len()) => String.from("contract"),
-                (_result_has_no_value(&t.result_type) && !fn_takes_mut_ref_param(&t.func_id)) => String.from("no-value"),
-                (is_future_value_type(&t.result_type) || yields_body_ends_in_gen(&t.body) || coro_body_call(&t.body).is_some()) => String.from("suspended"),
-                (no_contract && (reports(ri).outcome == "ok") && probe_spec_transparent(&_task_input(&t, cfg))) => String.from("transparent"),
-                true => String.from("unspecified")
+                (t.ensures_exprs.len() > usize(0)) => if(_states_no_value(&t.result_type, &t.func_id), String.from("no-value"), String.from("unspecified")),
+                true => {
+                  contracted := ((t.requires_exprs.len() > usize(0)) || _has_refined_params(&t.func_id));
+                  _uncontracted_class(&t.body, &t.result_type, &t.func_id, &entry.clone().unwrap(), contracted, t.decreases_expr.is_some())
+                }
               )
             }
           )
@@ -2347,6 +2348,24 @@ _classify_specs :: (
   });
   ()
 });
+/// The class of a function with no `ensures`, by the rule a build enforces
+/// (`_uncontracted_gap`): one that owes nothing and is neither `no-value` nor
+/// `suspended` is specified by its definition.
+_uncontracted_class :: (
+  fn(body : &AstExpr, result : &TypeValue, func_id : &String, entry : &SpecName, contracted : bool, has_measure : bool, ensures(!r.is_empty())) -> (r : String)
+)(
+  cond(
+    _states_no_value(result, func_id) => String.from("no-value"),
+    _is_suspended(body, result) => String.from("suspended"),
+    _uncontracted_gap(body, result, func_id, entry, contracted, has_measure).is_some() => String.from("unspecified"),
+    true => String.from("transparent")
+  )
+);
+/// Does a call answer a suspended computation: a future, a generator or a
+/// coroutine?
+_is_suspended :: (fn(body : &AstExpr, result : &TypeValue) -> bool)(
+  is_future_value_type(result) || yields_body_ends_in_gen(body) || coro_body_call(body).is_some()
+);
 /// D11a: one report per function the run classes without walking it
 /// (`SpecOnlyFn`: an uncontracted generic function, whose body each instance
 /// checks). Outcome `outside-subset`, as for a contract-less body the walk
@@ -2362,11 +2381,7 @@ _append_spec_only_reports :: (fn(reports : &mut ArrayList(VerifyFnReport), cfg :
       cls := match(
         _spec_class_by_place(&f.module_path, &f.func_id, &entry),
         .Some(c) => c,
-        .None => cond(
-          (_result_has_no_value(&f.result_type) && !fn_takes_mut_ref_param(&f.func_id)) => String.from("no-value"),
-          (is_future_value_type(&f.result_type) || yields_body_ends_in_gen(&f.body) || coro_body_call(&f.body).is_some()) => String.from("suspended"),
-          true => String.from("unspecified")
-        )
+        .None => _uncontracted_class(&f.body, &f.result_type, &f.func_id, &entry.clone().unwrap(), _has_refined_params(&f.func_id), get_func_decreases_expr(f.func_id.clone()).is_some())
       );
       mut(rp) := VerifyFnReport(
         fn_id : f.fn_id.clone(),
@@ -2466,8 +2481,7 @@ _uncontracted_gap :: (
 )({
   none := Option(String).None;
   no_value := _states_no_value(result, func_id);
-  suspended := (is_future_value_type(result) || yields_body_ends_in_gen(body) || coro_body_call(body).is_some());
-  if(no_value || suspended, {
+  if(no_value || _is_suspended(body, result), {
     return(none);
   });
   defines := (!contracted && !fn_takes_mut_ref_param(func_id) && body_is_a_definition(body));

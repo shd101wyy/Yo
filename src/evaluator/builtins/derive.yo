@@ -1,7 +1,7 @@
 //! evaluator/builtins/derive — evaluate_derive.
 //!
 //! Supports:
-//!   derive([generic(...)], [where(...)], TargetType, [where(...)], Trait1, Trait2, ...)
+//!   derive([generic(...)], [where(...)]..., TargetType, [where(...)]..., Trait1, Trait2, ...)
 //!
 //! `derive` generates the impls of a closed list of seven traits
 //! (plans/reference/REMOVE_MACROS.md D7): each trait argument is resolved by
@@ -20,6 +20,7 @@ pragma(Pragma.AllowUnsafe);
   BK_BORROW_MUT,
   ast_expr_strip_borrow_marker,
   clone_expr_fresh_ids,
+  alloc_global_expr_id,
   borrowed_match_scrutinee_kind,
   note_borrowed_match_site,
   AstExprNode,
@@ -859,7 +860,7 @@ _derive_builtin :: (
     target_type : &TypeValue,
     target_type_expr : &AstExpr,
     forall_arg_opt : &Option(AstExpr),
-    where_arg_opt : &Option(AstExpr),
+    where_args : &ArrayList(AstExpr),
     env : &Environment,
     ctx : &mut EvalContext
   ) -> Result(Environment, AnyError)
@@ -871,7 +872,7 @@ _derive_builtin :: (
     .Err(why) => return(.Err(dyn(Box.new(format_error_message(&tok, `derive on "${type_to_string(target_type)}": ${why}`)))))
   );
   try(_derive_bind_std_names(which, env, &ctx.std_path, &tok));
-  // The impl's head: `generic(...)`, the target, then `where(...)`. A
+  // The impl's head: `generic(...)`, the target, then its `where(...)`s. A
   // `where` without a `generic` is not part of the impl, as the rules'
   // `make_impl` has it.
   mut(head) := ArrayList(AstExpr).new();
@@ -880,7 +881,7 @@ _derive_builtin :: (
     .Some(g) => {
       head.push(Rc.clone(g.*));
       head.push(Rc.clone(target_type_expr.*));
-      match(where_arg_opt, .Some(w) => head.push(Rc.clone(w.*)), .None => ());
+      for(where_args, w => head.push(Rc.clone(w.*)));
     },
     .None => head.push(Rc.clone(target_type_expr.*))
   );
@@ -973,7 +974,7 @@ process_trait_arg :: (
     target_type_expr : &AstExpr,
     env : &Environment,
     forall_arg_opt : &Option(AstExpr),
-    where_arg_opt : &Option(AstExpr),
+    where_args : &ArrayList(AstExpr),
     ctx : &mut EvalContext
   ) -> Result(Environment, AnyError)
 )({
@@ -1005,7 +1006,7 @@ process_trait_arg :: (
       // A bare trait constructor (`derive(P, Eq)`): name the trait it
       // builds at the user's site.
       try(_check_derive_trait_constructor_applied(trait_arg_expr, &key, target_type_expr, env));
-      return(.Ok(try(_derive_builtin(which, trait_arg_expr, target_type, target_type_expr, forall_arg_opt, where_arg_opt, env, ctx))));
+      return(.Ok(try(_derive_builtin(which, trait_arg_expr, target_type, target_type_expr, forall_arg_opt, where_args, env, ctx))));
     },
     .None => ()
   );
@@ -1052,7 +1053,7 @@ process_trait_arg :: (
 //
 // Entry point for `derive(Type, Trait1, Trait2, ...)`.
 // Argument layout:
-//   derive([generic(...)], [where(...)], TargetType, [where(...)], Trait1, Trait2, ...)
+//   derive([generic(...)], [where(...)]..., TargetType, [where(...)]..., Trait1, Trait2, ...)
 //
 // A derive runs at compile time wherever it appears. In a function body the
 // body is evaluated as runtime code (`is_executing` false, and
@@ -1130,6 +1131,26 @@ evaluate_derive :: (
     }
   )
 });
+/// Move the `where(...)` arguments of a derive that start at `args(at.*)` to
+/// `out`, a clause for each bound, and `at` past them. The bounds are a
+/// conjunction.
+_take_where_clauses :: (
+  fn(args : &ArrayList(AstExpr), at : &mut usize, out : &mut ArrayList(AstExpr), ensures((at.* >= old(at.*)) && (out.len() >= old(out.len())))) -> (r : Result(unit, AnyError))
+)({
+  while(match(args.get(at.*), .Some(a) => ast_expr_is_fn_call_of(a, BK_WHERE, .None), .None => false), at.* = (at.* + usize(1)), {
+    try(check_where_clause_form(&args(at.*), true));
+    match(
+      &args(at.*),
+      Rc(.FnCall(_, callee, Rc(bounds), is_infix, tok)) => for(bounds, bound => {
+        one := ArrayList(AstExpr).new();
+        one.push(Rc.clone(bound.*));
+        out.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(callee.*), Rc.new(one), is_infix.*, tok.clone())));
+      }),
+      Rc(.Atom(_, _)) => ()
+    );
+  });
+  .Ok(())
+});
 _evaluate_derive_executing :: (
   fn(
     expr : &AstExpr,
@@ -1160,7 +1181,7 @@ _evaluate_derive_executing :: (
   });
   (arg_idx : usize) = usize(0);
   (forall_arg_opt : Option(AstExpr)) = Option(AstExpr).None;
-  (where_arg_opt : Option(AstExpr)) = Option(AstExpr).None;
+  where_args := ArrayList(AstExpr).new();
   // Check for optional generic(...).
   is_forall := match(
     args.get(arg_idx).cloned(),
@@ -1265,17 +1286,8 @@ _evaluate_derive_executing :: (
       fpi = (fpi + usize(1));
     });
   });
-  // Check for optional where(...) before target type.
-  is_where_pre := match(
-    args.get(arg_idx).cloned(),
-    .Some(a) => ast_expr_is_fn_call_of(&a, BK_WHERE, .None),
-    .None => false
-  );
-  if(is_where_pre, {
-    where_arg_opt = match(args.get(arg_idx).cloned(), .Some(a) => Option(AstExpr).Some(a), .None => Option(AstExpr).None);
-    match(&where_arg_opt, .Some(w) => try(check_where_clause_form(w)), .None => ());
-    arg_idx = (arg_idx + usize(1));
-  });
+  // The `where(...)` clauses before the target type.
+  try(_take_where_clauses(&args, &mut arg_idx, &mut where_args));
   // Evaluate the target type.
   target_expr := match(
     args.get(arg_idx).cloned(),
@@ -1371,18 +1383,9 @@ _evaluate_derive_executing :: (
   );
   try(_check_derive_field_privacy(&target_type, &target_type_expr, &tok));
   arg_idx = (arg_idx + usize(1));
-  // Check for optional where(...) after target type (only when generic is present).
-  is_where_post := match(
-    args.get(arg_idx).cloned(),
-    .Some(a) => ast_expr_is_fn_call_of(&a, BK_WHERE, .None),
-    .None => false
-  );
-  if(is_where_post && forall_arg_opt.is_some(), {
-    match(args.get(arg_idx).cloned(), .Some(w) => try(check_where_clause_form(&w)), .None => ());
-    if(where_arg_opt.is_none(), {
-      where_arg_opt = match(args.get(arg_idx).cloned(), .Some(a) => Option(AstExpr).Some(a), .None => Option(AstExpr).None);
-    });
-    arg_idx = (arg_idx + usize(1));
+  // The `where(...)` clauses after the target type (only when generic is present).
+  if(forall_arg_opt.is_some(), {
+    try(_take_where_clauses(&args, &mut arg_idx, &mut where_args));
   });
   // Pop the generic frame before processing trait args.
   if(forall_arg_opt.is_some(), {
@@ -1433,7 +1436,7 @@ _evaluate_derive_executing :: (
         &target_type_expr,
         &result_env,
         &forall_arg_opt,
-        &where_arg_opt,
+        &where_args,
         ctx
       )
     );

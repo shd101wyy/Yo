@@ -5955,8 +5955,8 @@ _call_written_names :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut Arra
   });
 });
 /// The clauses of the `while` call `wl`, read from its head
-/// (`while(cond, [step,] [invariant(p, …),] [decreases(m),] body)`,
-/// VERDICTS-123): the invariant's predicates, the measure of a one-argument
+/// (`while(cond, [step,] [invariant(p),]... [decreases(m),] body)`,
+/// VERDICTS-123): the invariants, the measure of a one-argument
 /// `decreases`, and the statements of the body. `.None` when the head has no
 /// `invariant(...)`, or is not one `while_parts` reads.
 _loop_annotations :: (
@@ -5964,9 +5964,8 @@ _loop_annotations :: (
 )(
   match(
     while_parts(wl),
-    .Ok(parts) => match(
-      parts.invariant.clone(),
-      .Some(inv) => {
+    .Ok(parts) => cond(
+      !parts.invariants.is_empty() => {
         measure := match(
           parts.decreases.clone(),
           .Some(dec) => {
@@ -5975,13 +5974,21 @@ _loop_annotations :: (
           },
           .None => Option(AstExpr).None
         );
-        Option(LoopAnnotations).Some(LoopAnnotations(invariants : _loop_body_statements(&inv), decreases : measure, body : _loop_body_statements(&parts.body)))
+        Option(LoopAnnotations).Some(LoopAnnotations(invariants : _invariant_conditions(&parts.invariants), decreases : measure, body : _loop_body_statements(&parts.body)))
       },
-      .None => Option(LoopAnnotations).None
+      true => Option(LoopAnnotations).None
     ),
     .Err(_) => Option(LoopAnnotations).None
   )
 );
+/// The conditions of the `invariant(...)` clauses `clauses`, in written order.
+_invariant_conditions :: (fn(clauses : &ArrayList(AstExpr), ensures(!clauses.is_empty() || r.is_empty())) -> (r : ArrayList(AstExpr)))({
+  out := ArrayList(AstExpr).new();
+  for(clauses, c => {
+    for(_loop_body_statements(c), p => out.push(p));
+  });
+  out
+});
 /// The statements of a loop's body: a block's, or the one expression. (Also
 /// the arguments of a clause, as written.)
 _loop_body_statements :: (
@@ -6290,7 +6297,7 @@ _for_expansion :: (fn(xp : &AstExpr) -> Option(ForExpansion))({
     return(Option(ForExpansion).None);
   });
   wl := wl_opt.unwrap();
-  // The loop the desugar built: `while(true, [invariant(...),] { ... })`.
+  // The loop the desugar built: `while(true, [invariant(...),]... { ... })`.
   wparts := match(
     while_parts(&wl),
     .Ok(wp) => wp,
@@ -6298,7 +6305,7 @@ _for_expansion :: (fn(xp : &AstExpr) -> Option(ForExpansion))({
       return(Option(ForExpansion).None);
     }
   );
-  (invs : ArrayList(AstExpr)) = match(wparts.invariant.clone(), .Some(inv) => _loop_body_statements(&inv), .None => ArrayList(AstExpr).new());
+  (invs : ArrayList(AstExpr)) = _invariant_conditions(&wparts.invariants);
   (stmts : ArrayList(AstExpr)) = _fn_call_args(&wparts.body);
   if(stmts.len() == usize(0), {
     return(Option(ForExpansion).None);
@@ -6370,7 +6377,7 @@ _desugared_for_call :: (fn(e : &AstExpr) -> Option(AstExpr))(
 /// and `produced(xs)` naming `xs[0..idx)`. The body may not change xs (the
 /// model reads its elements by index), and the invariant is optional.
 _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> Option(VcTerm))({
-  // `for(collection, [invariant(...),] x => body)`: the handle is last, and
+  // `for(collection, [invariant(...),]... x => body)`: the handle is last, and
   // the clause is read from the loop the call desugared to.
   if(args.len() < usize(2), {
     _fail_subset(ctx, String.from("for with other than (collection, x => body)"), e);
@@ -6433,7 +6440,7 @@ _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> 
   // The body is walked in the loop the call was desugared to, or in the
   // lowering the evaluator typed (the
   // source-form arguments carry no types): `{ it := xs.into_iter();
-  // while(true, [invariant(...),] { tmp := it.next();
+  // while(true, [invariant(...),]... { tmp := it.next();
   // match(tmp, .Some(x) => body, .None => { break; }) }) }`, or the read
   // walk's cursor loop (`_for_read_walk_loop`).
   a_opt := cond(
@@ -6664,7 +6671,7 @@ _gen_next_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, info : &ExprInfo) -> Optio
   Option(Option(VcTerm)).Some(Option(VcTerm).Some(scrut))
 });
 _while_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> Option(VcTerm))({
-  // The walk covers `while(cond, [invariant(...),] [decreases(...),] body)`:
+  // The walk covers `while(cond, [invariant(...),]... [decreases(...),] body)`:
   // a loop with a step is outside the subset, whatever clauses it has
   // (VERDICTS-123 ruling 7).
   parts := match(
@@ -11656,34 +11663,6 @@ _assume_own_requires :: (fn(ctx : &mut VcCtx, input : &VerifyFnInput) -> unit)({
   });
   ()
 });
-/// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: the satisfiability probe
-/// of an `assumed()` contract. Nothing proves an assumed contract, and an
-/// unsatisfiable one proves every obligation that rests on it
-/// (issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md),
-/// so one query asks whether some input meets the `requires` and parameter
-/// refinements while some result meets the `ensures`. A parameter the
-/// function may change (a `&mut` one, or one its contract names in
-/// `old(...)`) is a fresh post-call value in the `ensures`, and `old(...)`
-/// reads the entry snapshot, as at a call site. The result holds the one
-/// `contract-sat` probe, or the subset error that kept the contract from
-/// being expressed.
-/// D11a (§2.4 item 2 of plans/backlog/DEFAULT_ON_VERIFICATION.md): is a
-/// function with no contract specified by its definition? It is when a
-/// caller's proof can read its body as its meaning, by the same walk a
-/// caller does (`_transparent_call_term`): the body is in the subset with no
-/// loop and no panic, it changes no argument, writes through no `&mut`
-/// argument and calls no callee whose frame is unchecked, and a self call
-/// needs `decreases(...)`.
-probe_spec_transparent :: (fn(input : &VerifyFnInput) -> bool)({
-  ctx := _enter_function(input);
-  ctx.func_id = String.from("__yo_gfn_definition");
-  ctx.foreign_body_depth = (ctx.foreign_body_depth + usize(1));
-  fid_owned := input.func_id.clone();
-  g_transparent_defining.with_mut({ fid_owned }(xs) => xs.push(fid_owned.clone()));
-  t := _expr_term(&mut ctx, &input.body);
-  _ := g_transparent_defining.with_mut(xs => xs.pop());
-  t.is_some() && ctx.subset_error.is_none() && (ctx.mutated_names.len() == usize(0)) && (ctx.frame_effects == usize(0))
-});
 /// Does function `fid` take a `&mut` parameter (D11a: it owes a spec even with
 /// a `unit` result, since the write is its value)?
 fn_takes_mut_ref_param :: (fn(fid : &String) -> bool)(
@@ -11702,6 +11681,17 @@ fn_takes_mut_ref_param :: (fn(fid : &String) -> bool)(
     _ => false
   )
 );
+/// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: the satisfiability probe
+/// of an `assumed()` contract. Nothing proves an assumed contract, and an
+/// unsatisfiable one proves every obligation that rests on it
+/// (issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md),
+/// so one query asks whether some input meets the `requires` and parameter
+/// refinements while some result meets the `ensures`. A parameter the
+/// function may change (a `&mut` one, or one its contract names in
+/// `old(...)`) is a fresh post-call value in the `ensures`, and `old(...)`
+/// reads the entry snapshot, as at a call site. The result holds the one
+/// `contract-sat` probe, or the subset error that kept the contract from
+/// being expressed.
 probe_assumed_contract :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
   ctx := _enter_function(input);
   _assume_own_requires(&mut ctx, input);
@@ -12297,7 +12287,6 @@ export(
   VerifyFnInput,
   verify_function_body,
   probe_assumed_contract,
-  probe_spec_transparent,
   fn_takes_mut_ref_param,
   VcTrivialProbes,
   probe_ensures_trivial,

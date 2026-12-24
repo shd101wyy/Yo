@@ -43,6 +43,7 @@ pragma(Pragma.AllowUnsafe);
 { RefCell } :: import("std/sync/refcell");
 { Path } :: import("std/path");
 { current_dir } :: import("std/env");
+{ clause_head_of_label, message_type_error } :: import("../clause-message.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
@@ -222,6 +223,10 @@ evaluate_panic :: (
         cur_env = expr_info_adopt_env(&loc_info);
         is_detail := (((ai + usize(1)) == args.len()) && (is_str_type(&loc_info.ty()) || is_comptime_string_type(&loc_info.ty())));
         if(!is_source_location_type(&loc_info.ty()) && !is_detail, {
+          // The check of a clause: the detail is the message it was written with.
+          if(match(&ct_msg, .Some(label) => clause_head_of_label(label).is_some(), .None => false), {
+            return(.Err(message_type_error(&loc_expr, &loc_info.ty())));
+          });
           return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&loc_expr), `__yo_panic's second argument is the \`SourceLocation\` to report, got ${type_to_string(&loc_info.ty())}.`)))));
         });
       },

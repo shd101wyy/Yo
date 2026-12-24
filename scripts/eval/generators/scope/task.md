@@ -12,7 +12,7 @@ design (produce items one at a time; do not build the whole result in a list fir
 4. `words(text : String)`: the words of `text` in order, each a new `String`. Spaces (byte 32) separate
    words; leading, trailing and repeated spaces make no empty words. The function takes `text` by value
    (the result owns it).
-5. `merge(generic(A : Type, B : Type), a : A, b : B, where(A <: Iterator(Item := i32), B <: Iterator(Item := i32)))`:
+5. `merge(generic(A : Type, B : Type), a : A, b : B, where(A <: Iterator(Item := i32)), where(B <: Iterator(Item := i32)))`:
    `a` and `b` each yield `i32`s in ascending order; the result yields every element of both, in
    ascending order (on a tie, `a`'s element first). Step `a` and `b` with `next`.
 6. `ramps()`: the numbers 1; 1 2; 1 2 3; 1 2 3 4; ... (for k = 1, 2, 3, ... the numbers 1 to k), as
