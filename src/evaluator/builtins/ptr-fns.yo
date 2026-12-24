@@ -39,10 +39,10 @@ pragma(Pragma.AllowUnsafe);
   ValueCell,
   value_cell_new
 } :: import("../../value.yo");
-{ TypeValue, SharedList, fn_param_is_mut_ref, fn_param_is_by_value, fn_result_origin_names, fn_param_in_result_origin, t_slot_origin_names, origin_names_contain, t_slot_is_mut_ref, t_reference } :: import("../../types/definitions.yo");
+{ TypeValue, SharedList, fn_param_is_mut_ref, fn_param_is_by_value, fn_result_origin_names, fn_param_in_result_origin, t_slot_origin_names, origin_names_contain, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_reference } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
-{ attach_temp_variable_to_expr, projection_call_mode_of, projection_call_root_args, cell_lend_argument, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, slot_lend_roots, root_arg_is_temporary, reference_field_read_type, reference_type_of_place, place_is_behind_reference, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, projection_call_mode_of, projection_call_root_args, cell_lend_argument, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, slot_lend_roots, root_arg_is_temporary, reference_field_read_type, reference_crossed_at, place_is_behind_reference, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root } :: import("../utils.yo");
 { _field_own_type } :: import("../calls/function.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { unsafe_gate, raw_operation_error } :: import("../memory-safety.yo");
@@ -315,9 +315,20 @@ _reborrow_root_error :: (
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(base)),
     .Some(bi) => {
-      ref_ty := reference_type_of_place(base, &bi);
+      ref_ty := reference_crossed_at(base, &bi);
       if(outer.is_some() && !t_slot_is_mut_ref(&ref_ty), {
-        match(_field_origin_error(&ref_ty, ctx), .Some(own) => return(own), .None => ());
+        // A field's reference at the place, not as the constructor declares it;
+        // `r : &mut &T` read as `x.r` is the inner one.
+        at_place := if(
+          reference_field_read_type(ast_expr_id(base)).is_some(),
+          match(
+            _field_own_type(base, env, ctx),
+            .Some(ft) => if(t_slot_is_borrow(&bi.ty()) && !t_slot_is_mut_ref(&bi.ty()), t_slot_pointee(&ft), ft),
+            .None => ref_ty
+          ),
+          ref_ty
+        );
+        match(_field_origin_error(&at_place, ctx), .Some(own) => return(own), .None => ());
       });
     },
     .None => ()
