@@ -14,6 +14,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `cli.yo` | CLI entry point and subcommand dispatch (`cli_main`) |
 | `lexer.yo`, `token.yo`, `parser.yo`, `expr.yo` | Tokens → AST; `expr.yo` holds the node types and builtin keyword constants |
 | `expr-info.yo` | `ExprInfo`: the per-expression side table the evaluator fills and codegen reads |
+| `lowering-records.yo` | What only the C emitter knew, written by the evaluator for the lowering: a temporary's node, a function's concrete opaque result. `YO_CHECK_RECORDS` compares both with the emitter |
 | `expr-traversal.yo` | Read-only walks over the AST |
 | `env.yo` | The evaluator's scopes: `Environment`, `Frame`, `Variable` |
 | `value.yo`, `function-value.yo` | `EvalValue`, the compile-time values |
