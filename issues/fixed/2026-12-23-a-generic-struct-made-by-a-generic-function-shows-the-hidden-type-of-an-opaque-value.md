@@ -46,6 +46,8 @@ A call binds `T` to the hidden type `C`, so the substituted result of `hold` is 
 
 A result whose type variables are all opaque value types (`is_opaque_value_type`, which no closure is) is adopted.
 
+What a method of the generic struct returns, and an element of a list, still show the hidden type: [open, S1](../2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
+
 ## Test
 
 `tests/opaque-generic-struct.test.yo`.

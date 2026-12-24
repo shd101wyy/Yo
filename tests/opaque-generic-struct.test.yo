@@ -33,6 +33,19 @@ impl(
     })
   )
 );
+// No member of its own: an element read out of a list still shows the hidden type
+// (issues/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
+Plain :: struct(s : String);
+impl(
+  Plain,
+  Num(
+    get : (fn(self : &Self) -> i32)(i32(self.s.len())),
+    bump : (fn(self : &mut Self) -> unit)({
+      self.s.push_str("x");
+    })
+  )
+);
+plain :: (fn(s : &str) -> Impl(Num))(Plain(s : String.from(s)));
 mk :: (fn(n : i32) -> Impl(Num))(C(n : n));
 mks :: (fn(s : &str) -> Impl(Num))(S(s : String.from(s)));
 H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
@@ -117,12 +130,12 @@ test("an opaque value made from a reference", {
   assert((b.count() == i32(11)) && (b.v.get() == i32(2)), "the hidden type holds it");
 });
 test("a list", {
-  mut(xs) := list(mks("abcd"));
-  xs.push(mks("a"));
+  mut(xs) := list(plain("abcd"));
+  xs.push(plain("a"));
   assert((xs(usize(0)).get() == i32(4)) && (xs(usize(1)).get() == i32(1)), "elements");
   (mut(sum) : i32) = i32(0);
   for(&xs, x => {
     sum = (sum + x.get());
   });
-  assert(sum == i32(5), "a walk");
+  assert((sum == i32(5)) && (xs.len() == usize(2)), "a walk");
 });
