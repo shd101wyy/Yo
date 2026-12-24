@@ -194,14 +194,6 @@ _result_nodes :: (
     }
   );
 });
-/// The one shape where the emitter leaves out a drop that the program needs:
-/// `_ := v` in a task that suspends. The binding has a minted name and a slot
-/// of the frame, which the gate takes for a temporary never made
-/// (issues/2026-12-24-a-discarded-owned-value-in-a-suspending-task-is-never-dropped.md).
-/// Goes away with that fix.
-_is_discard :: (fn(v : &Variable, ensures(!r || (v.*.*.token.*.value.* == "_"))) -> (r : bool))(
-  (v.*.*.token.*.value.* == "_") && temporary_node(v.*.*.id()).is_none()
-);
 /// Judge every drop noted, once all functions are written.
 ///
 /// A drop left out is right when
@@ -219,8 +211,6 @@ _is_discard :: (fn(v : &Variable, ensures(!r || (v.*.*.token.*.value.* == "_")))
 ///
 /// A drop written for a superseded temporary is right when the C never
 /// declares it: a task's frame has a slot for it, which stays empty.
-///
-/// `_is_discard` is exempt.
 judge_drops :: (fn(context : &CodeGenContext, ensures(g_judged_drops.with(l => l.len()) <= old(g_judged_drops.with(l => l.len())))) -> unit)(
   if(g_check_records, {
     mut(results) := HashSet(ExprId).new();
@@ -246,7 +236,6 @@ judge_drops :: (fn(context : &CodeGenContext, ensures(g_judged_drops.with(l => l
         true => String.new()
       );
       cond(
-        (why.is_empty() && !d.emitted && _is_discard(&v)) => eprintln(`[record-exempt] drop ${_target_text(&v)} gate=${d.gate}`),
         why.is_empty() => _report_difference(`drop ${_target_text(&v)} gate=${d.gate} superseded=${superseded} made=${made} fn=${d.c_function}`),
         g_list_only => eprintln(`[record-agrees] drop ${_target_text(&v)} gate=${d.gate} why=${why}`),
         true => ()
