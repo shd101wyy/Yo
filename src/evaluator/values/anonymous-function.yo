@@ -163,7 +163,6 @@ pragma(Pragma.AllowUnsafe);
 { OriginRootPlace, origin_of, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, type_holds_closure_loans } :: import("../utils.yo");
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
 { with_code } :: import("../../error.yo");
-{ loan_body_reopen, loan_body_end, loan_bodies_report } :: import("../loans/rejections.yo");
 { E_ORIGIN_MISMATCH, E_FN_DEFINITION_CAPTURES } :: import("../../diagnostics.yo");
 { is_some_type, is_unit_type, is_void_type, is_type_hierarchy_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_fn_trait_type, is_never_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -187,7 +186,6 @@ _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
   flow_violation_pending,
   flow_violation_error,
   raise_flow_violation,
-  raise_rejection,
   reraise_flow_violation,
   propagate_def_time_errors
 } :: import("../../types/flowability.yo");
@@ -515,17 +513,20 @@ _closure_result_origin_check :: (fn(ft : &TypeValue, labels : &ArrayList(String)
     (li : usize) = usize(0);
     while(li < labels.len(), li = (li + usize(1)), {
       if((labels(li) == rn) && !fn_param_in_result_origin(ft, li, &names) && !fn_param_pointee_in_result_origin(ft, li, &names), {
-        try(
-          raise_rejection(
-            &with_code(
-              format_error_message_with_help(
-                ast_expr_token(body),
-                `The closure's result points into its parameter \`${rn}\`, but the slot it is typed against declares its result \`${type_to_string(&fn_result_slot(ft))}\`, whose origin does not name that parameter. The slot's type is what its callers free their arguments by, so the result may point only into the places its origin lists.`,
-                Option(String).Some(String.from("return a value built over a parameter the slot's result origin names, or an owned value"))
-              ),
-              E_ORIGIN_MISMATCH
-            ),
-            ctx
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    ast_expr_token(body),
+                    `The closure's result points into its parameter \`${rn}\`, but the slot it is typed against declares its result \`${type_to_string(&fn_result_slot(ft))}\`, whose origin does not name that parameter. The slot's type is what its callers free their arguments by, so the result may point only into the places its origin lists.`,
+                    Option(String).Some(String.from("return a value built over a parameter the slot's result origin names, or an owned value"))
+                  ),
+                  E_ORIGIN_MISMATCH
+                )
+              )
+            )
           )
         );
       });
@@ -2677,14 +2678,7 @@ evaluate_anonymous_function_implementation :: (
             // parameter. The adopted type keeps the slot's labels; the body
             // binds the literal's own, position by position.
             if(!cr_skip && !has_any_control_flow(cr_info.control_flow()) && type_carries_origin(&cr_ret_ty), {
-              // The check belongs to the closure's body, which has ended.
-              lf_reopened := loan_body_reopen(ast_expr_id(&body_expr));
-              cr_checked := _closure_result_origin_check(&function_type, &actual_param_labels, &anon_eb, &body_eval_env, &body_eval_ctx);
-              if(lf_reopened, {
-                loan_body_end(&cr_checked);
-                loan_bodies_report();
-              });
-              try(cr_checked);
+              try(_closure_result_origin_check(&function_type, &actual_param_labels, &anon_eb, &body_eval_env, &body_eval_ctx));
             });
           },
           .None => ()

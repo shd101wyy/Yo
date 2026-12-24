@@ -49,6 +49,8 @@
   RegionKind,
   LocalRole,
   local_role,
+  ClauseKind,
+  loop_row,
   AccessKind,
   Access,
   stmt_accesses,
@@ -59,7 +61,7 @@
 { step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
 { Bits, Graph, build_graph } :: import("./graph.yo");
 { LiveMode, liveness, live_across } :: import("./liveness.yo");
-{ place_text, prim_op_name, cast_kind_name, check_kind_name } :: import("./dump.yo");
+{ place_text, prim_op_name, cast_kind_name, check_kind_name, clause_kind_name } :: import("./dump.yo");
 // ---------------------------------------------------------------------------
 // Rules and violations
 // ---------------------------------------------------------------------------
@@ -218,6 +220,9 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
       });
       if(match(fail.shown, .Some(shown) => (!_operand_in_range(body, shown.found) || !_operand_in_range(body, shown.limit)), .None => false), {
         return(.Some(String.from("what it shows names an id the body does not have")));
+      });
+      if(match(fail.id, .Some(clause) => (usize(clause) >= body.signature.clauses.len()), .None => false), {
+        return(.Some(String.from("it names a clause the signature does not have")));
       });
     },
     .Suspend(_, _, value, dest) => {
@@ -416,6 +421,64 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
       _report(out, Rule.V1, .None, .None, `position row ${i} names a local, an origin or a place list the body does not have`);
     });
   });
+  // The loops and the written clauses: a loop row names a loop region that
+  // no row before it names; a clause is the signature's or a named loop's,
+  // and its index is its place among its owner's clauses.
+  i = usize(0);
+  while(i < body.loops.len(), i = (i + usize(1)), {
+    region := body.loops.index(i).region;
+    cond(
+      ((usize(region) >= body.regions.len()) || (body.regions(usize(region)).kind != RegionKind.Loop)) => _report(out, Rule.V1, .None, .None, `loop row ${i} names r${region}, which is not a loop region of the body`),
+      match(loop_row(body, region), .Some(first) => (first != i), .None => true) => _report(out, Rule.V1, .None, .None, `loop row ${i} is a second row of the loop region r${region}`),
+      true => ()
+    );
+  });
+  i = usize(0);
+  while(i < body.signature.clauses.len(), i = (i + usize(1)), {
+    clause := body.signature.clauses.index(i);
+    match(
+      clause.region,
+      .Some(region) => if(loop_row(body, region).is_none(), {
+        _report(out, Rule.V1, .None, .None, `clause c${i} is written at r${region}, which no loop row names`);
+      }),
+      .None => ()
+    );
+    (mut(place) : usize) = usize(0);
+    (mut(before) : usize) = usize(0);
+    while(before < i, before = (before + usize(1)), {
+      same := match(
+        body.signature.clauses.index(before).region,
+        .Some(theirs) => match(clause.region, .Some(ours) => (theirs == ours), .None => false),
+        .None => clause.region.is_none()
+      );
+      if(same, {
+        place = (place + usize(1));
+      });
+    });
+    if(usize(clause.index) != place, {
+      _report(out, Rule.V1, .None, .None, `clause c${i} has the index ${clause.index}, and ${place} clause(s) of its owner come before it`);
+    });
+    never_runs := match(clause.kind, .Requires => false, .Ensures => false, .Invariant => false, .Decreases => true, .Refinement => true, .Lemma => true);
+    if(clause.runs && never_runs, {
+      _report(out, Rule.V1, .None, .None, `clause c${i} is a decreases, a refinement or a lemma, recorded as one that runs`);
+    });
+    of_function := match(clause.kind, .Requires => false, .Ensures => false, .Invariant => false, .Decreases => false, .Refinement => true, .Lemma => true);
+    if(of_function && clause.region.is_some(), {
+      _report(out, Rule.V1, .None, .None, `clause c${i} is a refinement or a lemma written at a loop: both are the function's`);
+    });
+    match(
+      clause.about,
+      .Some(param) => cond(
+        (clause.kind != ClauseKind.Refinement) => _report(out, Rule.V1, .None, .None, `clause c${i} is about _${param} and is no refinement`),
+        (usize(param) >= body.locals.len()) => _report(out, Rule.V1, .None, .None, `clause c${i} is about a local the body does not have`),
+        (body.locals(usize(param)).kind != LocalKind.Param) => _report(out, Rule.V1, .None, .None, `clause c${i} is the promise of _${param}, which is not a parameter`),
+        true => ()
+      ),
+      .None => if(clause.kind == ClauseKind.Refinement, {
+        _report(out, Rule.V1, .None, .None, `clause c${i} is a refinement that names no parameter`);
+      })
+    );
+  });
   // The lists and the other tables.
   i = usize(0);
   while(i < body.operands.len(), i = (i + usize(1)), {
@@ -494,7 +557,7 @@ _place_is_whole :: (fn(body : &Body, place : PlaceId, requires(usize(place) < bo
 );
 /// Place `a`'s path is a prefix of place `b`'s (or the two are one place).
 _is_prefix :: (
-  fn(body : &Body, a : PlaceId, b : PlaceId, requires(usize(a) < body.places.len(), usize(b) < body.places.len()), ensures(!prefix || (body.places(usize(a)).local == body.places(usize(b)).local))) -> (prefix : bool)
+  fn(body : &Body, a : PlaceId, b : PlaceId, requires((usize(a) < body.places.len()) && (usize(b) < body.places.len())), ensures(!prefix || (body.places(usize(a)).local == body.places(usize(b)).local))) -> (prefix : bool)
 )({
   pa := body.places(usize(a));
   pb := body.places(usize(b));
@@ -1267,6 +1330,29 @@ _v4_stmt :: (
         },
         .None => ()
       );
+      // The clause it tests is one of its kind, and one that runs.
+      match(
+        fail.id,
+        .Some(id) => {
+          clause := body.signature.clauses.index(usize(id));
+          kind_ok := match(
+            clause.kind,
+            .Requires => (kind.* == CheckKind.Requires),
+            .Ensures => (kind.* == CheckKind.Ensures),
+            .Invariant => (kind.* == CheckKind.Invariant),
+            .Decreases => false,
+            .Refinement => false,
+            .Lemma => false
+          );
+          if(!kind_ok, {
+            return(.Some(`a ${check_kind_name(kind.*)} check names the clause c${id}, ${clause_kind_name(clause.kind)} ${clause.index}`));
+          });
+          if(!clause.runs, {
+            return(.Some(`a check names the clause c${id}, which is recorded as one that cannot run`));
+          });
+        },
+        .None => ()
+      );
       // The site it reports is a value: an operand with a type that has one.
       match(
         fail.location,
@@ -1639,7 +1725,7 @@ _no_edge :: (fn(body : &Body, cx : &_Cx, s : StmtId, t : StmtId, state : &mut Bi
 _U :: usize(0);
 _A :: usize(1);
 _D :: usize(2);
-_v6_set :: (fn(state : &mut Bits, l : usize, which : usize, requires(((l * usize(3)) + usize(2)) < state.size, which <= usize(2)), ensures(state.size == old(state.size))) -> unit)({
+_v6_set :: (fn(state : &mut Bits, l : usize, which : usize, requires((((l * usize(3)) + usize(2)) < state.size) && (which <= usize(2))), ensures(state.size == old(state.size))) -> unit)({
   state.clear((l * usize(3)) + _U);
   state.clear((l * usize(3)) + _A);
   state.clear((l * usize(3)) + _D);
@@ -2089,7 +2175,7 @@ _v9 :: (fn(body : &Body, cx : &_Cx, phase : Phase, out : &mut ArrayList(Violatio
 });
 /// What is wrong with the two-phase `ref` at `s` whose activation is `at`.
 _v9_ref :: (
-  fn(body : &Body, cx : &_Cx, phase : Phase, s : usize, at : usize, requires(s < body.stmts.len(), at < body.stmts.len()), ensures(match(&why, .Some(w) => (w.len() > usize(0)), .None => true))) -> (why : Option(String))
+  fn(body : &Body, cx : &_Cx, phase : Phase, s : usize, at : usize, requires((s < body.stmts.len()) && (at < body.stmts.len())), ensures(match(&why, .Some(w) => (w.len() > usize(0)), .None => true))) -> (why : Option(String))
 )({
   if(phase == Phase.Emit, {
     return(.Some(String.from("a two-phase mark is left in phase emit")));

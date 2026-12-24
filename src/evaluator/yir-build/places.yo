@@ -20,13 +20,13 @@
 { Variable, variable_slot_type, variable_value_type } :: import("../../env.yo");
 { type_key } :: import("../../types/type-key.yo");
 { TypeValue, t_reference, t_slot_is_mut_ref, fn_result_is_ref, fn_result_is_mut_ref } :: import("../../types/definitions.yo");
-{ fn_trait_call_func_type, type_needs_drop } :: import("../../types/utils.yo");
+{ fn_trait_call_func_type } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
 { is_unknown_val, is_runtime_only_unknown_val, is_type_value, value_to_string } :: import("../../value.yo");
 { is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
 { LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, body_is_closed } :: import("../../yir/body.yo");
-{ place_type, step_base, step_type } :: import("../../yir/place-type.yo");
+{ place_type, step_base, step_type, has_drop_glue } :: import("../../yir/place-type.yo");
 { YirKind, RefForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, head_of, var_key } :: import("./walk.yo");
 /// Whether a binding named `name` of type `ty` is a C object that a
@@ -159,15 +159,17 @@ lower_const :: (
 /// in a temporary would make each loan of it the frame's. The place is
 /// `t.*` with `t = use(static C)`. `.None` for a constant still typed at
 /// compile time (an untyped number takes its slot's type, which a place
-/// does not have), a function, a type, and a type with drop glue: those
-/// stay values (`_lower_known`).
+/// does not have), a function, a type, and a type with drop glue
+/// (`has_drop_glue`, the form's own question: a plain struct that is not
+/// `Copy` owns nothing and is a static object like any other): those stay
+/// values (`_lower_known`).
 static_place :: (
   fn(lx : &mut Lower, node : &AstExpr, v : &Variable, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Option(PlaceId), Stop)
 )({
   info := try(lx.info(node));
   ty := info.ty();
   value := match(info.value(), .Some(known) => known, .None => return(.Ok(.None)));
-  if(is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || is_comptime_string_type(&ty) || is_type_value(&info.value()) || is_function_type(&ty) || type_needs_drop(&ty), {
+  if(is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || is_comptime_string_type(&ty) || is_type_value(&info.value()) || is_function_type(&ty) || has_drop_glue(&ty), {
     return(.Ok(.None));
   });
   ref_ty := t_reference(&ty, false);

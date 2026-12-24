@@ -64,7 +64,7 @@ impl(
   ),
   // Binary search: returns the index of the entry with key `k`,
   // or the insertion point if not found.
-  _find : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> _FindResult)({
+  _find : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K)), where(Q <: Comparable(K))) -> _FindResult)({
     mut(lo) := usize(0);
     mut(hi) := self._entries.len();
     while(lo < hi, {
@@ -91,7 +91,7 @@ impl(
   /// The value stored under `k` as a `&` place into the map, or `.None` —
   /// O(log n) binary search; Rust's `get`. `self(k)` (the `Index` impl)
   /// asserts the key is present instead.
-  get : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> Option(&(V, self)))({
+  get : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K)), where(Q <: Comparable(K))) -> Option(&(V, self)))({
     r := self._find(k);
     cond(
       r.found => .Some(&self._entries(r.idx).1),
@@ -100,7 +100,7 @@ impl(
   }),
   /// The value stored under `k` as a `&mut` place into the map, or `.None` —
   /// Rust's `get_mut`.
-  get_mut : (fn(generic(Q : ?Sized), self : &mut Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> Option(&mut(V, self)))({
+  get_mut : (fn(generic(Q : ?Sized), self : &mut Self, k : &Q, where(K <: Ord(K)), where(Q <: Comparable(K))) -> Option(&mut(V, self)))({
     r := self._find(k);
     cond(
       r.found => .Some(&mut self._entries(r.idx).1),
@@ -148,7 +148,7 @@ impl(
   }),
   /// Remove the entry for `k` and return its value, or `.None` — O(log n)
   /// to find it, O(n) to close the gap, and the key order is preserved.
-  remove : (fn(generic(Q : ?Sized), self : &mut Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> Option(V))({
+  remove : (fn(generic(Q : ?Sized), self : &mut Self, k : &Q, where(K <: Ord(K)), where(Q <: Comparable(K))) -> Option(V))({
     r := self._find(k);
     cond(
       // The entry moves out of the list, and the match moves its value out
@@ -159,7 +159,7 @@ impl(
   }),
   /// Whether `k` is present — Rust's `contains_key`. O(log n), and it does
   /// not touch the value.
-  contains_key : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> bool)(
+  contains_key : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K)), where(Q <: Comparable(K))) -> bool)(
     self._find(k).found
   ),
   /// Remove and return the lowest entry — Rust's `pop_first`.
@@ -208,7 +208,8 @@ BTreeMapIntoIter :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type
 );
 impl(
   generic(K : Type, V : Type),
-  where(K <: Clone, V <: Clone),
+  where(K <: Clone),
+  where(V <: Clone),
   BTreeMapIntoIter(K, V),
   Iterator(
     Item : Tuple(K, V),
@@ -368,7 +369,8 @@ BTreeMapRange :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type))(
 );
 impl(
   generic(K : Type, V : Type),
-  where(K <: Clone, V <: Clone),
+  where(K <: Clone),
+  where(V <: Clone),
   BTreeMapRange(K, V),
   Iterator(
     Item : Tuple(K, V),
@@ -422,7 +424,8 @@ impl(
 );
 impl(
   generic(K : Type, V : Type),
-  where(K <: (Ord(K), Clone), V <: Clone),
+  where(K <: (Ord(K), Clone)),
+  where(V <: Clone),
   BTreeMap(K, V),
   /// Build a map from a sequence of entries — `xs.collect(BTreeMap(K, V))`.
   ///
@@ -632,7 +635,8 @@ impl(
       generic(I : Type),
       self : &mut Self,
       iterable : I,
-      where(K <: Ord(K), I <: IntoIterator(Item := Tuple(K, V)))
+      where(K <: Ord(K)),
+      where(I <: IntoIterator(Item := Tuple(K, V)))
     ) -> unit
   )({
     mut(it) := iterable.into_iter();
@@ -653,7 +657,8 @@ impl(
 /// equal values.
 impl(
   generic(K : Type, V : Type),
-  where(K <: Eq(K), V <: Eq(V)),
+  where(K <: Eq(K)),
+  where(V <: Eq(V)),
   BTreeMap(K, V),
   Eq(BTreeMap(K, V))(
     (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs._entries == rhs._entries)
@@ -663,7 +668,8 @@ impl(
 /// breaking a tie, then the shorter map first.
 impl(
   generic(K : Type, V : Type),
-  where(K <: (Eq(K), Ord(K)), V <: (Eq(V), Ord(V))),
+  where(K <: (Eq(K), Ord(K))),
+  where(V <: (Eq(V), Ord(V))),
   BTreeMap(K, V),
   Ord(BTreeMap(K, V))(
     (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs._entries < rhs._entries),
@@ -676,7 +682,8 @@ impl(
 /// Hash the entries in key order, so equal maps hash alike.
 impl(
   generic(K : Type, V : Type),
-  where(K <: Hash, V <: Hash),
+  where(K <: Hash),
+  where(V <: Hash),
   BTreeMap(K, V),
   Hash(
     hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)(self._entries.hash(hasher))
@@ -685,7 +692,8 @@ impl(
 /// `{key: value, key: value}`, in key order.
 impl(
   generic(K : Type, V : Type),
-  where(K <: Debug, V <: Debug),
+  where(K <: Debug),
+  where(V <: Debug),
   BTreeMap(K, V),
   Debug(
     debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
