@@ -4,6 +4,8 @@
 
 **Found:** 2026-12-23, by lane `array-origins`, while probing the neighbours of `issues/fixed/2026-12-23-a-match-payload-that-holds-references-freezes-nothing-in-its-arm.md`. v0.2.92 accepts it.
 
+**Fixed:** 2026-12-23.
+
 ## Reproducer
 
 ```yo
@@ -36,4 +38,4 @@ A binding below a `Box` is a view of the part (`_ArmOwnership.borrowed`), and th
 
 ## Fix
 
-Register those bindings too, with `local_borrow_register_match_held` (branch `v0293/box-payload-origin`).
+They are registered as the others are, with `local_borrow_register_match_held`. Rows: `tests/origins/unsound/match-held-payload-box*.yo`.

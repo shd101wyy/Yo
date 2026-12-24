@@ -549,6 +549,20 @@ test("An array literal whose element holds a runtime field builds it at run time
   assert(q.ps(usize(0)).x == i32(6), "a struct field's array literal too");
   assert(ARRAY_LITERAL_NESTED_GLOBAL(usize(0)).x == i32(11), "a module-level array literal too");
 });
+// The constructor spelling of the same literal
+// (issues/fixed/2026-12-23-an-array-constructor-whose-element-holds-a-runtime-field-emits-invalid-c.md).
+_array_ctor_nested_items :: (fn() -> Array(ArrayCtorNestedH, 2))(
+  Array(ArrayCtorNestedH, 2)(ArrayCtorNestedH(s : String.from("a"), o : .None), ArrayCtorNestedH(s : String.from("b"), o : .Some(_array_literal_nested_mk(i32(1)))))
+);
+ArrayCtorNestedH :: struct(s : String, o : Option(i32));
+test("An array constructor whose element holds a runtime field builds it at run time", {
+  ps := Array(ArrayLiteralNestedP, 2)(ArrayLiteralNestedP(x : _array_literal_nested_mk(i32(1)), y : i32(2)), ArrayLiteralNestedP(x : i32(3), y : i32(4)));
+  assert((ps(usize(0)).x == i32(2)) && (ps(usize(1)).y == i32(4)), "a struct element");
+  os := Array(Option(i32), 2)(.Some(_array_literal_nested_mk(i32(1))), .None);
+  assert(os(usize(0)) == Option(i32).Some(i32(2)), "an enum payload");
+  hs := _array_ctor_nested_items();
+  assert((hs(usize(1)).s == "b") && (hs(usize(1)).o == Option(i32).Some(i32(2))), "an owned field, returned");
+});
 // `return(w.a)` of an array whose elements are refcounted: the returned
 // field read carries an element-wise dup whose result temp is the last
 // ELEMENT, and the return path adopted it as the value (invalid C:
