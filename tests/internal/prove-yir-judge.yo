@@ -9,7 +9,9 @@ fs_file :: import("std/fs/file");
 { println } :: import("std/fmt");
 { assert } :: import("std/assert");
 { env } :: import("std/env");
-{ mm_load_file, mm_preload_prelude, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
+{ DirEntry, read_dir } :: import("std/fs/dir");
+{ mm_invalidate_document, mm_load_file, mm_preload_prelude, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
+{ module_cache_keys } :: import("../../src/evaluator/module-loader.yo");
 { CheckKind, token_position } :: import("../../src/yir/body.yo");
 { dump_body } :: import("../../src/yir/dump.yo");
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
@@ -190,4 +192,100 @@ judge_program :: (fn(path : &String, bodies : &mut Bodies, io : Io) -> bool)({
   });
   good
 });
-export(env_is_on, lower_file, Judged, kind_name, judge_bodies, bodies_of, row_of, judge_program);
+/// Forget every cached module outside std, so that the next file starts as the
+/// first one did. std stays: its bodies are lowered once and stay in `Bodies`.
+_forget_programs :: (fn() -> unit)({
+  std_prefix := `${resolve_std_path().replace("file://", "")}/`;
+  keys := module_cache_keys();
+  for(&keys, key => {
+    file := key.replace("file://", "");
+    if(!file.starts_with(std_prefix.clone()), {
+      _ := mm_invalidate_document(&file);
+    });
+  });
+});
+/// The list of the fixtures that do not come out as their directory says, with
+/// the reason: `<fixture><TAB><outcome><TAB><reason>`.
+KNOWN_FIXTURES :: "./tests/spec/prove-yir-known.tsv";
+/// Whether every fixture of `tests/spec/fixtures` comes out as it must:
+/// - `negative/`, `invalid/` and `elision/*-kept`: at least one check of the
+///   file is not proved, or the file is not a program;
+/// - `valid/` (when `yo`'s own verifier proves all of it) and
+///   `elision/*-proved`: every check is proved.
+/// One that does not is listed in `KNOWN_FIXTURES` with its outcome
+/// (`no-check`: the file has no check in a lowered body; `all-proved`;
+/// `unproved`) and the reason; a row whose fixture no longer has that outcome
+/// fails too. Only the files `i` with `i % stripes == stripe` are asked.
+sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes > usize(0))) -> bool)({
+  mut(known) := ArrayList(ArrayList(String)).new();
+  match(
+    io.await(fs_file.read_to_string(Path.new(KNOWN_FIXTURES), io)),
+    .Ok(text) => {
+      lines := text.split("\n").map(l => l.to_string()).collect(ArrayList(String));
+      for(&lines, l => {
+        if(!l.is_empty() && !l.starts_with("#"), known.push(l.split("\t").map(c => c.to_string()).collect(ArrayList(String))));
+      });
+    },
+    .Err(_) => {
+      println(`${KNOWN_FIXTURES} is not readable (the cwd must be the repo root)`);
+      return(false);
+    }
+  );
+  mut(names) := ArrayList(String).new();
+  dirs := "negative invalid valid elision".split(" ").map(d => d.to_string()).collect(ArrayList(String));
+  for(&dirs, d => {
+    dir := `./tests/spec/fixtures/${d}`;
+    before := names.len();
+    entries := io.await(read_dir(Path.new(dir.as_str()), io)).unwrap_or(ArrayList(DirEntry).new());
+    for(&entries, e => {
+      if(e.file_name.ends_with(".yo"), names.push(`${d}/${e.file_name}`));
+    });
+    assert(names.len() > before, "each fixture directory holds fixtures (the cwd must be the repo root)");
+  });
+  names.sort();
+  mut(bodies) := Bodies.new();
+  mut(bad) := usize(0);
+  mut(asked) := usize(0);
+  (mut(n) : usize) = usize(0);
+  while(n < names.len(), n = (n + usize(1)), {
+    if((n % stripes) != stripe, continue);
+    asked = (asked + usize(1));
+    name := names(n).clone();
+    path := `./tests/spec/fixtures/${name}`;
+    text := io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).unwrap_or(String.new());
+    _forget_programs();
+    loaded := lower_file(&path, &mut bodies, io);
+    judged := judge_bodies(&bodies, &bodies_of(&bodies, &path), true);
+    mut(open) := ArrayList(String).new();
+    for(&judged, j => {
+      if((j.answer != "proved") && (j.answer != "unreached"), open.push(`${row_of(&j.at, &path) + usize(1)} ${kind_name(j.kind)}: ${j.answer}`));
+    });
+    outcome := cond(
+      !loaded => "not-a-program",
+      judged.is_empty() => "no-check",
+      open.is_empty() => "all-proved",
+      true => "unproved"
+    );
+    false_one := (name.starts_with("negative/") || name.starts_with("invalid/") || name.ends_with("-kept.yo") || name.ends_with("-kept-erase.yo"));
+    as_it_must := cond(
+      false_one => ((outcome == "unproved") || (outcome == "not-a-program")),
+      text.contains("// expect-outcome:") => loaded,
+      true => ((outcome == "all-proved") || (outcome == "no-check"))
+    );
+    (mut(listed_as) : String) = String.new();
+    for(&known, row => {
+      if(row(usize(0)) == name, {
+        listed_as = row(usize(1)).clone();
+      });
+    });
+    println(`FIXTURE\t${name}\t${outcome}\t${judged.len()} checks\t${open.join("; ")}`);
+    fine := if(as_it_must, listed_as.is_empty(), listed_as == outcome);
+    if(!fine, {
+      bad = (bad + usize(1));
+      println(`${name} is ${outcome}, and ${KNOWN_FIXTURES} ${if(listed_as.is_empty(), "does not list it", "lists it otherwise")}`);
+    });
+  });
+  println(`${asked} fixtures, ${bad} not as they must be`);
+  (asked > usize(0)) && (bad == usize(0))
+});
+export(sweep_fixtures, env_is_on, lower_file, Judged, kind_name, judge_bodies, bodies_of, row_of, judge_program);
