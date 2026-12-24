@@ -21309,7 +21309,8 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
       });
       // A result type that spells its origins (`-> V(a)`) names only those
       // places: a root at another parameter is outside it (E0923).
-      cr_names := match(&rc_ft, .Some(cr_t) => fn_result_composite_origin_names(&cr_t.*), .None => Option(SharedList(String)).None);
+      cr_sig := _named_result_signature(&rc_ft, ctx);
+      cr_names := match(&cr_sig, .Some(cr_t) => fn_result_composite_origin_names(&cr_t.*), .None => Option(SharedList(String)).None);
       // A closure type (`x.*` with `x : &T`, `T` a closure that borrows) belongs
       // to one literal, so a value of it is always one the caller passed in.
       variable_result := if(type_carries_origin(&ri.ty()), _result_of_type_variables(ctx), Option(TypeValue).None);
@@ -21351,7 +21352,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
               continue;
             });
             match(
-              &rc_ft,
+              &cr_sig,
               .Some(cr_t) => match(
                 &cr_names,
                 .Some(cr_n) => {
@@ -21463,6 +21464,25 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
   );
   try(_return_check_drop_param(e, env, ctx));
   .Ok(())
+});
+/// The signature whose result names the origins a returned value may hold: the
+/// type `ft` of the body being evaluated, or its definition's where this
+/// instance binds a type variable to a reference and so elides an origin of the
+/// result (`Option(&(T, x))` at `T := &Foo`).
+_named_result_signature :: (
+  fn(ft : &Option(TypeValue), ctx : &EvalContext, ensures(ft.is_none() || r.is_some())) -> (r : Option(TypeValue))
+)({
+  f := match(ft, .Some(t) => Rc.clone(t), .None => return(Option(TypeValue).None));
+  if(fn_result_composite_origin_names(&f).is_none(), {
+    match(
+      body_definition_type(ctx),
+      .Some(d) => if(fn_result_composite_origin_names(&d).is_some() && (fn_param_slots(&d).len() == fn_param_slots(&f).len()), {
+        return(Option(TypeValue).Some(d));
+      }),
+      .None => ()
+    );
+  });
+  Option(TypeValue).Some(f)
 });
 /// The result type of the function body being evaluated, as its definition
 /// writes it, when only type variables of it can hold an origin (`-> E`,
