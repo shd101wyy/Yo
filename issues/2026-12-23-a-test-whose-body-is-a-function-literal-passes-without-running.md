@@ -9,9 +9,12 @@
 ```yo
 { assert } :: import("std/assert");
 test("a function literal as the body", (fn() -> unit)(assert(false, "never reached")));
-test("a function literal with the task's Io", (fn(io : Io) -> unit)({
-  assert(false, "never reached");
-}));
+test(
+  "a function literal with the task's Io",
+  (fn(io : Io) -> unit)({
+    assert(false, "never reached");
+  })
+);
 ```
 
 `yo test` prints:

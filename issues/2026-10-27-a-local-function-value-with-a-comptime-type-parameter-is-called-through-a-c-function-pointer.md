@@ -41,7 +41,7 @@ A parameter typed `Impl(Fn(...))` makes a local function value generic in the sa
 main :: (fn() -> unit)({
   f := (fn(g : Impl(Fn(n : i32) -> i32)) -> i32)(g(i32(1)));
   k := i32(2);
-  r := f((n) => (n + k));
+  r := f(n => (n + k));
   println(`${r}`);
 });
 export(main);
