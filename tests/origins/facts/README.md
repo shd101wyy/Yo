@@ -75,7 +75,10 @@ to excuse them. `--source-root <dir>` says where a `<module>` is read from (defa
 With `YO_BORROW_FACTS_ABLATE=1` the pass solves each body again with each rule switched off and writes the rules
 whose absence changes the body's entries as `needs=<rule>,…`. The gate prints, for each rule, how many units need
 it; a rule that no unit needs is reported, and gets a row of the corpus before B3 (§8.3).
-`YO_BORROW_FACTS_OFF=<rule>,…` switches rules off for a whole run.
+`YO_BORROW_FACTS_OFF=<rule>,…` switches rules off for a whole run. `YO_BORROW_FACTS_SHOW=<name>` prints, before the
+line of each closed body of that name (`*`: of every body), a `[loan-facts-show] <key> <name>` line and the
+facts the pass derived for it, one a line: the loans, the flows, the equalities, the bounds. A verdict is traced
+with it: the body from `YO_YIR=dump:<name>`, its facts from this knob.
 
 ## `DROPS.tsv`
 

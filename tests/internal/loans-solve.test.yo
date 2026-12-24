@@ -178,6 +178,11 @@ impl(
     place := self.b.place_of(l);
     self.b.push(Stmt.Drop(place : place, why : DropWhy.Scope, uses_origins : uses_origins), mark)
   }),
+  drop_why : (fn(self : &mut Self, l : LocalId, why : DropWhy) -> StmtId)({
+    mark := self.here();
+    place := self.b.place_of(l);
+    self.b.push(Stmt.Drop(place : place, why : why, uses_origins : false), mark)
+  }),
   drop_at : (fn(self : &mut Self, place : PlaceId) -> StmtId)({
     mark := self.here();
     self.b.push(Stmt.Drop(place : place, why : DropWhy.Scope, uses_origins : false), mark)
@@ -425,13 +430,16 @@ _three_refs :: (fn(one_row : bool) -> _Built)({
   c.ret();
   c.done()
 });
+/// What ends `x` while `r` is read later: its storage's end, a `drop` the
+/// program wrote, or the `drop` at the end of a `match` arm.
+///
 /// ```text
 /// 1  x = 1
 /// 2  r = ref(&, x)
-/// 3  storage_dead x
+/// 3  storage_dead x              or drop(x, consume), or drop(x, arm-end)
 /// 4  read r.*
 /// ```
-_dangles :: (fn() -> _Built)({
+_dangles :: (fn(how : Option(DropWhy)) -> _Built)({
   mut(c) := _C.new("dangles", BodyKind.Function, u32(0));
   x := c.local(LocalKind.Named, "x", u32(0));
   r := c.local(LocalKind.Named, "r", u32(1));
@@ -442,7 +450,15 @@ _dangles :: (fn() -> _Built)({
   c.at(u32(2));
   c.ref_(r, false, x_);
   c.at(u32(3));
-  c.dead(x);
+  match(
+    how,
+    .Some(why) => {
+      c.drop_why(x, why);
+    },
+    .None => {
+      c.dead(x);
+    }
+  );
   c.at(u32(4));
   c.read(r_star);
   c.ret();
@@ -1976,7 +1992,7 @@ test("loans solve: each rule's switch removes that rule's entries and no other",
 });
 test("loans solve: facts that are not the body's are an error, not an acceptance", {
   mine := _two_refs(true);
-  other := _dangles();
+  other := _dangles(.None);
   r := solve(&mine.body, &mine.graph, &other.facts, Switches.all());
   assert(r.is_err(), "the facts of another body were judged");
 });
@@ -2041,7 +2057,9 @@ test("loans solve: a loan is judged at its own ref inside a loop, where an earli
 test("loans solve: C1, a live loan and an access that overlaps it", {
   assert(_is(&_two_refs(false), Switches.all(), "E0911@3:C1"), "a shared borrow while a mutable one is live is accepted");
   assert(_accepted(&_two_refs(true)), "a shared borrow after a mutable one's last use is refused");
-  assert(_is(&_dangles(), Switches.all(), "E0911@2:C1/3"), "storage that ends while a loan of it is live is accepted, or its entry is not where the loan was made");
+  assert(_is(&_dangles(.None), Switches.all(), "E0911@2:C1/3"), "storage that ends while a loan of it is live is accepted, or its entry is not where the loan was made");
+  assert(_is(&_dangles(.Some(DropWhy.ArmEnd)), Switches.all(), "E0911@2:C1/3"), "a drop at the end of a `match` arm is not judged where the loan was made");
+  assert(_is(&_dangles(.Some(DropWhy.Consume)), Switches.all(), "E0911@3:C1"), "a drop the program wrote is not judged where it stands");
   assert(_is(&_store_through(), Switches.all(), "E0911@3:C1"), "a store through a mutable reference is not a use of it (probe e1)");
   assert(_is(&_payload(), Switches.all(), "E0911@3:C1"), "a payload bound through a box does not freeze the scrutinee (row 4)");
   assert(_is(&_assignment_value(false), Switches.all(), "E0911@3:C1"), "the value of an assignment holds no loan (probe b4)");

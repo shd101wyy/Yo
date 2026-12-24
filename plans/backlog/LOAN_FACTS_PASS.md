@@ -341,9 +341,14 @@ its value is known at compile time.
 The evaluator places each drop and codegen emits it there (`c-codegen.instructions.md`, "Drop glue"). The builder
 reads the same lists, and §8.2 compares the result with what codegen really emitted.
 
-- **A block's end**: the block node's `deferred_drop_expressions`, in order (reverse declaration,
-  `_schedule_scope_end_drops`), each a `drop(…, scope)`; then a `storage_dead` for every local and temporary of
-  the block. A function body's by-value parameters are dropped last. *Corrected 2026-12-23: this read "a
+- **A block's end**: the block's locals and temporaries end one by one in reverse declaration order. Each has
+  its `drop(…, scope)` when the block node's `deferred_drop_expressions` (reverse declaration,
+  `_schedule_scope_end_drops`) lists one, and directly after it its own `storage_dead`; one with no drop has the
+  `storage_dead` alone, at its place in that order. So a local is dead before a local declared earlier is
+  dropped, as in Rust, and a holder whose `Drop` reads a root declared after it meets C1 whether or not the root
+  has drop glue (H6; row `drop-holder-before-root`). A function body's by-value parameters are dropped last.
+  *Ruled 2026-12-24: this read "each a `drop(…, scope)`; then a `storage_dead` for every local and temporary of
+  the block", which kept every plain-data local alive through all the drops of its scope.* *Corrected 2026-12-23: this read "a
   `storage_dead` for … a function body's by-value parameters last". A parameter has a `drop` and no
   `storage_dead` (§3, "As built").*
 - **A temporary** belongs to the nearest block and dies at its end, **except one the statement lends**: a call

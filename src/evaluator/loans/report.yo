@@ -66,11 +66,13 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { env } :: import("std/env");
+{ eprint } :: import("std/fmt");
 { Body, Phase, LocalKind, token_position } :: import("../../yir/body.yo");
 { build_graph } :: import("../../yir/graph.yo");
 { LiveMode, liveness, live_across } :: import("../../yir/liveness.yo");
 { place_text, local_kind_name, drop_why_name, reason_name } :: import("../../yir/dump.yo");
 { OriginParamsFn } :: import("./relate.yo");
+{ facts_text } :: import("./facts.yo");
 { DeriveFault, derive_error_text, derive_facts } :: import("./derive.yo");
 { Rule, rule_name, all_rules, Switches, code_text, Entry, solve } :: import("./solve.yo");
 /// Why the pass has no verdict on a body.
@@ -296,18 +298,39 @@ switches_without :: (fn(names : &String, ensures(match(&r, .Ok(s) => ((names.len
 // Read once, at module init: every body asks.
 (g_ablate : bool) = env.var("YO_BORROW_FACTS_ABLATE").is_ok();
 (g_off : String) = env.var("YO_BORROW_FACTS_OFF").unwrap_or(String.new());
+(g_show : String) = env.var("YO_BORROW_FACTS_SHOW").unwrap_or(String.new());
+/// The facts of `body` as `YO_BORROW_FACTS_SHOW` prints them: a line that
+/// names the body by its key and its name, then the facts one a line
+/// (`facts_text`), or the reason the derivation gave none.
+shown_facts :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures(text.starts_with("[loan-facts-show] ") && text.ends_with("\n"))) -> (text : String))({
+  mut(text) := `[loan-facts-show] ${token_position(&body.key.at)}#${body.key.root} ${body.name}\n`;
+  match(
+    derive_facts(body, origin_params),
+    .Ok(facts) => text.push_str(facts_text(body, &facts).as_str()),
+    .Err(e) => {
+      text.push_str(derive_error_text(&e).as_str());
+      text.push_str("\n");
+    }
+  );
+  text
+});
 /// The pass's half for `body`, as the hook asks for it under
 /// `YO_BORROW_FACTS`: every rule on but those `YO_BORROW_FACTS_OFF` names
 /// (`H3,rule-3`), and with `YO_BORROW_FACTS_ABLATE` the rules the body
 /// needs. A name that is no rule makes every body `pass=skip:knob`, so a
-/// misspelled run is not read as a run.
-report_body :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures(half.text.starts_with("pass="))) -> (half : PassHalf))(
+/// misspelled run is not read as a run. `YO_BORROW_FACTS_SHOW=<name>`
+/// prints the facts of each closed body of that name first (`*`: of every
+/// body), which is how a verdict is traced to the facts it came from.
+report_body :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures(half.text.starts_with("pass="))) -> (half : PassHalf))({
+  if(body.closed && (body.phase == Phase.Built) && ((g_show == String.from("*")) || (!g_show.is_empty() && (g_show == body.name))), {
+    eprint(&shown_facts(body, origin_params));
+  });
   match(
     switches_without(&g_off),
     .Ok(switches) => pass_half(&judge(body, origin_params, switches, g_ablate)),
     .Err(why) => PassHalf(text : String.from("pass=skip:knob"), rejects : false, detail : .Some(why))
   )
-);
+});
 /// Local `l` as the drop comparison names it: its name, `-` when it has
 /// none, and where it is declared.
 _local_site :: (fn(body : &Body, l : usize, requires(l < body.locals.len()), ensures(text.contains("@"))) -> (text : String))({
@@ -389,4 +412,4 @@ drop_lines :: (fn(body : &Body, requires(body.provenance.len() == body.stmts.len
   });
   text
 });
-export(Skip, Judgement, PassHalf, judge, pass_half, switches_without, report_body, drop_lines);
+export(Skip, Judgement, PassHalf, judge, pass_half, switches_without, shown_facts, report_body, drop_lines);
