@@ -696,17 +696,23 @@ _returns_ref :: (fn(shape : u32) -> _Built)({
   c.ret();
   c.done()
 });
-/// N3. The result's origin is `static`. `shape` 0: it is given a loan; 1: a
-/// parameter's origin; 2: a module-level binding's reference.
+/// N3. The result's origin is `static`. `shape` 0: it is given a loan of
+/// the frame; 1: a parameter's origin; 2: a module-level binding's
+/// reference; 3: a loan of what a `&(T, static)` parameter points at
+/// (`x : &(T, static)`, `_0 = ref(&, x.*)`); 4: a loan of a module-level
+/// binding.
 _into_static :: (fn(shape : u32) -> _Built)({
   mut(c) := _C.new("into_static", BodyKind.Function, u32(1));
-  x := c.local(LocalKind.Param, "x", if(shape == u32(1), u32(1), u32(0)));
+  x := c.local(LocalKind.Param, "x", if((shape == u32(1)) || (shape == u32(3)), u32(1), u32(0)));
   g := c.local(LocalKind.Global, "g", u32(1));
-  c.origin("static", OriginKind.Static, u32(0), u32(0));
+  static_ := c.origin("static", OriginKind.Static, u32(0), u32(0));
   x_ := c.whole(x);
   g_ := c.whole(g);
   if(shape == u32(1), {
     c.origin("x", OriginKind.Param, x, u32(0));
+  });
+  if(shape == u32(3), {
+    c.b.add_position_origin(x, u32(0), static_);
   });
   c.at(u32(2));
   cond(
@@ -717,9 +723,17 @@ _into_static :: (fn(shape : u32) -> _Built)({
       s := c.mv(u32(0), x);
       c.flow(s, _p(x, u32(0)), _p(u32(0), u32(0)));
     },
-    true => {
+    (shape == u32(2)) => {
       s := c.cp(u32(0), g_);
       c.flow(s, _p(g, u32(0)), _p(u32(0), u32(0)));
+    },
+    (shape == u32(3)) => {
+      behind := c.deref(x, false);
+      s := c.ref_(u32(0), false, behind);
+      c.flow(s, _p(x, u32(0)), _p(u32(0), u32(0)));
+    },
+    true => {
+      c.ref_(u32(0), false, g_);
     }
   );
   c.at(u32(3));
@@ -2127,6 +2141,11 @@ test("loans solve: N3, nothing flows into static", {
   assert(_is(&_into_static(u32(0)), Switches.all(), "E0912@2:N3"), "a loan under static is accepted");
   assert(_is(&_into_static(u32(1)), Switches.all(), "E0923@2:N3"), "a parameter's origin under static is accepted");
   assert(_accepted(&_into_static(u32(2))), "a module-level binding's reference is not static");
+  // What N3 refuses of a loan is the frame's storage, as N2 does: a loan
+  // of what a reference points at stands for that reference's origin, which
+  // flows beside it and is judged as a placeholder or by its own loans.
+  assert(_accepted(&_into_static(u32(3))), "a reborrow of what a `&(T, static)` parameter points at is refused under static");
+  assert(_accepted(&_into_static(u32(4))), "a loan of a module-level binding is refused under static");
 });
 test("loans solve: N4, a bound variable takes only loans of its places", {
   assert(_is(&_bound(false), Switches.all(), "E0923@2:N4"), "a loan of another place enters a bound variable");

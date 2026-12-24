@@ -529,7 +529,11 @@ Checked wherever a flow or `H2` puts something into a class with a named member 
 - **N2.** A loan whose place is rooted at a local of this body and crosses no `deref-ref`: E0912 (the storage
   dies with the frame). A loan that crosses one stays, and since `M` is live at every later step the place it was
   reborrowed through is exclusive or frozen to the body's end (`REFERENCES_AND_ORIGINS.param-store-reborrow`).
-- **N3.** `static` is a named origin nothing is `known` to be inside: any placeholder is E0923, any loan E0912.
+- **N3.** `static` is a named origin nothing is `known` to be inside: any placeholder is E0923, and a loan of the
+  frame's own storage (N2's test) is E0912. A loan that crosses a `deref-ref` stays, as under N2: the reference it
+  was reborrowed through gives its own origin beside it, and that is what is judged (`ref(&, x.*)` of
+  `x : &(T, static)` is accepted, of `x : &(T, a)` is E0923 for `⌈a⌉`). A loan of a module-level binding's
+  storage is of static storage (row `fn-value-static-at-slot-pos`; corrected 2026-12-24, it read "any loan").
 - **N4.** A `bound` variable takes only loans of its places: otherwise E0923.
 
 A local whose storage ends while a loan of it is live is C1 (E0911, Rust's E0597). The conflict is found at the

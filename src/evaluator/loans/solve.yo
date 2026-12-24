@@ -1311,7 +1311,7 @@ _refused_on_entry :: (
   while(c < classes.len(), c = (c + usize(1)), {
     class := usize(classes(c));
     if(held.has(classes(c), loan), {
-      by_n3 := (t.has_static.get(class) && t.switches.has(Rule.N3));
+      by_n3 := (t.has_static.get(class) && t.switches.has(Rule.N3) && _of_frame(body, facts, t, loan));
       by_n2 := (!t.named.index(class).is_empty() && t.switches.has(Rule.N2) && _of_frame(body, facts, t, loan));
       if(!(by_n2 || by_n3), {
         return(false);
@@ -1524,7 +1524,10 @@ _loan_of_bound :: (
 /// (§5.4). Into a class with a named member `M`: a placeholder `⌈N⌉` needs
 /// `known(N ⊆ M)` (N1, E0923), and a loan may not be of the frame's own
 /// storage (N2, E0912). Into the class of `static`: no placeholder (E0923)
-/// and no loan (E0912) (N3). Into a class with a bound variable: only loans
+/// and no loan of the frame's own storage (E0912) (N3); a loan of what a
+/// reference points at stands for that reference's origin, which flows
+/// beside it and is judged itself, and a module-level binding's storage is
+/// static. Into a class with a bound variable: only loans
 /// of the bound's places (N4, E0923). The placeholder of `static` is inside
 /// every origin.
 _judge_put :: (
@@ -1535,7 +1538,9 @@ _judge_put :: (
   if(t.kept.get(class), {
     if(t.has_static.get(class) && t.switches.has(Rule.N3), {
       cond(
-        is_loan => _note(raws, s, Rule.N3, Code.E0912),
+        is_loan => if(_of_frame(body, facts, t, atom), {
+          _note(raws, s, Rule.N3, Code.E0912);
+        }),
         is_static => (),
         true => _note(raws, s, Rule.N3, Code.E0923)
       );
