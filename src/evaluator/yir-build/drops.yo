@@ -31,6 +31,7 @@
   scope_variables
 } :: import("../../expr-info.yo");
 { Variable } :: import("../../env.yo");
+{ Token } :: import("../../token.yo");
 { is_unit_type, is_never_type } :: import("../../types/guards.yo");
 { type_reaches_user_drop } :: import("../../types/utils.yo");
 { has_drop_glue } :: import("../../yir/place-type.yo");
@@ -154,6 +155,18 @@ exit_drops :: (
   });
   .Ok(())
 });
+/// Whether a temporary declared at `at` is the statement's whose token is
+/// `stmt`: in the same module and at or after it, as the emitter asks
+/// (`_flush_stmt_lent_temp_drops`). A statement the evaluator made has the
+/// token of the form it came from, which stands after what the form holds
+/// (`{ s := e; __yo_try_match(s) }` for `try(e)`): a temporary of `e` is not
+/// that statement's and ends with the block. A statement with no written
+/// token has none.
+_in_statement :: (fn(stmt : &Token, at : &Token, ensures(!inside || !stmt.*.*.module_path.*.starts_with("auto-generated://"))) -> (inside : bool))(
+  !stmt.*.*.module_path.*.starts_with("auto-generated://") && (stmt.*.*.module_path.* == at.*.*.module_path.*) && (
+    (at.*.*.row > stmt.*.*.row) || ((at.*.*.row == stmt.*.*.row) && (at.*.*.column >= stmt.*.*.column))
+  )
+);
 /// The end of the statement `stmt` of the block `block` that is not the
 /// block's last (the statement is the node the drop and the storage end are
 /// reported at, as the emitter has it): a temporary the statement lent (a call argument at a reference
@@ -169,12 +182,13 @@ statement_end :: (
   fn(lx : &mut Lower, block : &AstExpr, stmt : &AstExpr, first : LocalId, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
 )({
   drops := match(lx.info_opt(block), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
+  from := ast_expr_token(stmt);
   (mut(i) : usize) = usize(0);
   while(i < drops.len(), i = (i + usize(1)), {
     match(
       drop_target(lx, &drops(i)),
       .Some(v) => {
-        if(lx.has_local(&v) && is_lent_temp_token(&v.*.token), {
+        if(lx.has_local(&v) && is_lent_temp_token(&v.*.token) && _in_statement(&from, &v.*.token), {
           l := try(lx.local_of(&v));
           if((l >= first) && (lx.b.body.locals(usize(l)).kind == LocalKind.Temp), {
             _placed := try(place_drop(lx, &drops(i), DropWhy.Statement, Reason.DropStmt, stmt));
@@ -191,7 +205,7 @@ statement_end :: (
   while(k < owned.len(), k = (k + usize(1)), {
     l := owned(k);
     made := lx.b.body.locals(usize(l)).clone();
-    if((l >= first) && (made.kind == LocalKind.Temp) && is_lent_temp_token(&made.decl) && !(lx.is_init(l) && has_drop_glue(&made.ty)), {
+    if((l >= first) && (made.kind == LocalKind.Temp) && is_lent_temp_token(&made.decl) && _in_statement(&from, &made.decl) && !(lx.is_init(l) && has_drop_glue(&made.ty)), {
       at_end := lx.synth_prov(stmt, Reason.DropStmt);
       lx.end_storage(l, at_end);
     });
