@@ -160,8 +160,10 @@ exit_drops :: (
 /// is dropped and dead here, not at the block's end. `first` is the first
 /// local the statement made (`lx.b.body.locals.len()` before it was
 /// lowered): only a temporary of the statement is a candidate, and only a
-/// drop on the block's own list. A block's last statement ends where the
-/// block does.
+/// drop on the block's own list. A lent temporary the list does not name
+/// (its type has no drop glue, or its value was moved) is dead here all the
+/// same: what borrowed it must not outlive the statement. A block's last
+/// statement ends where the block does.
 statement_end :: (
   fn(lx : &mut Lower, block : &AstExpr, first : LocalId, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
 )({
@@ -182,6 +184,16 @@ statement_end :: (
       },
       .None => ()
     );
+  });
+  owned := lx.scopes(lx.scopes.len() - usize(1)).locals.clone();
+  (mut(k) : usize) = usize(0);
+  while(k < owned.len(), k = (k + usize(1)), {
+    l := owned(k);
+    made := lx.b.body.locals(usize(l)).clone();
+    if((l >= first) && (made.kind == LocalKind.Temp) && is_lent_temp_token(&made.decl) && !(lx.is_init(l) && has_drop_glue(&made.ty)), {
+      at_end := lx.synth_prov(block, Reason.DropStmt);
+      lx.end_storage(l, at_end);
+    });
   });
   .Ok(())
 });

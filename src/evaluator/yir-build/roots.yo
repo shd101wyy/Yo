@@ -22,11 +22,12 @@
 //! - **The operand `static(id)`** is the address of an object that lives as
 //!   long as the program: a string literal's bytes, or a constant that is
 //!   lent. Its type is always a `&` with the `static` origin.
-//! - **The operand `fn(id)`**, a function used as a value, is counted
-//!   "unlowered: (function value)": the entry it names is built in
-//!   `calls.yo`.
+//! - **The operand `fn(id)`** is a function used as a value: one that is
+//!   named, a member of a type, or a `->` literal, which captures nothing.
+//!   The entry it names is built where a direct call's is (`function_ref` in
+//!   `calls.yo`).
 { String } :: import("std/string");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_text, ast_expr_token, BF_ADDRESS_OF, BK_COLON } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_text, ast_expr_token, BF_ADDRESS_OF, BK_BEGIN, BK_COLON } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_converted_runtime_type, expr_info_table_get, expr_info_is_compile_time_only_assignment, get_module_level_init_exprs, is_mut_global, scope_variables } :: import("../../expr-info.yo");
 { Variable } :: import("../../env.yo");
 { EvalValue, is_func_val, is_str_lit, is_unknown_val, value_to_string } :: import("../../value.yo");
@@ -36,6 +37,7 @@
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { LocalKind, Operand, token_position } :: import("../../yir/body.yo");
 { step_base } :: import("../../yir/place-type.yo");
+{ function_ref } :: import("./calls.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, lower_effect, lower_value, var_key } :: import("./walk.yo");
 // ---------------------------------------------------------------------------
@@ -204,12 +206,29 @@ _run_time_type :: (fn(info : &ExprInfo, ensures(!is_comptime_string_type(&ty))) 
 /// Whether a node whose value the evaluator knows is the address of a static
 /// object: its run-time type is a `&T`.
 is_static_address :: (fn(info : &ExprInfo, ensures(is_address || !is_comptime_string_type(&info.ty()) || expr_info_converted_runtime_type(info).is_some())) -> (is_address : bool))(t_slot_is_borrow(&_run_time_type(info)));
+/// The node that says what `node` is: the last expression of a block, which
+/// the evaluator gives the block's value, and `node` itself otherwise.
+_says :: (fn(node : &AstExpr, ensures(!ast_expr_is_fn_call_of(&says, BK_BEGIN, .None) || !ast_expr_is_atom(node))) -> (says : AstExpr))({
+  (mut(at) : AstExpr) = Rc.clone(node.*);
+  while(ast_expr_is_fn_call_of(&at, BK_BEGIN, .None), {
+    last := match(&at, Rc(.FnCall(_, _, Rc(args), _, _)) => args.last().cloned(), Rc(.Atom(_, _)) => .None);
+    match(
+      last,
+      .Some(inner) => {
+        at = inner;
+      },
+      .None => return(at)
+    );
+  });
+  at
+});
 /// The name of the static object `node` is the address of: for a named
 /// constant its variable's key, so that every lend of `C` in a body names
 /// one object, for a string literal its text, and otherwise the node's
 /// position.
 _static_id :: (fn(lx : &Lower, node : &AstExpr, value : &EvalValue, ensures(id.len() > usize(0))) -> (id : String))({
-  object := if(ast_expr_is_fn_call_of(node, BF_ADDRESS_OF, .Some(usize(1))), match(_arg_of(node, usize(0)), .Some(o) => o, .None => Rc.clone(node.*)), Rc.clone(node.*));
+  says := _says(node);
+  object := if(ast_expr_is_fn_call_of(&says, BF_ADDRESS_OF, .Some(usize(1))), match(_arg_of(&says, usize(0)), .Some(o) => o, .None => says), says);
   named := match(lx.info_opt(&object), .Some(info) => info.source_variable(), .None => Option(Variable).None);
   cond(
     named.is_some() => match(&named, .Some(v) => var_key(v), .None => token_position(&ast_expr_token(node))),
@@ -233,7 +252,7 @@ lower_root_operand :: (
   info := try(lx.info(node));
   value := match(info.value(), .Some(v) => v, .None => return(.Err(lx.fault("no-value", `a constant was asked of a node with no known value`, node))));
   if(is_func_val(&value), {
-    return(.Err(Stop.Unlowered(head : String.from("(function value)"))));
+    return(.Ok(Lowered.Value(operand : Operand.Func(f : try(function_ref(lx, &_says(node), &value))))));
   });
   ty := _run_time_type(&info);
   if(!t_slot_is_borrow(&ty) || t_slot_is_mut_ref(&ty), {

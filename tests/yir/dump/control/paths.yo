@@ -1,0 +1,86 @@
+//! What each way out of a body drops: the programs of the two faults of
+//! 2026-12-22 (a skipped operand and an exit, each beside a binding of the
+//! same name) and of an exit inside the operand of a `return`.
+T :: struct(id : i32);
+impl(T, Drop(drop : (fn(self : &mut Self) -> unit)(())));
+mk :: (fn(n : i32) -> T)(T(id : n));
+take :: (fn(t : T) -> i32)(t.id);
+take_last :: (fn(n : i32, t : T) -> i32)(t.id + n);
+take_first :: (fn(t : T, n : i32) -> i32)(t.id + n);
+eats :: (fn(t : T) -> bool)(t.id > i32(0));
+lend :: (fn(t : &T, fail : bool) -> Result(i32, i32))(cond(fail => .Err(t.id), true => .Ok(t.id)));
+num :: (fn(fail : bool) -> Result(i32, i32))(cond(fail => .Err(i32(9)), true => .Ok(i32(1))));
+/// The arm's `x` is a borrow the skipped operand reads; the later `x` owns.
+later_local :: (fn(q : &Result(Box(u32), u32), a : u32) -> bool)({
+  c := match(q, .Ok(x) => ((x.*.* == u32(9)) || (a > u32(0))), .Err(_) => true);
+  x := Box(u32).new(a);
+  _n := x.*;
+  c
+});
+/// The exit is inside the initializer of the outer `x`: it drops the arm's.
+own_name :: (fn(a : i32) -> i32)({
+  x := match(
+    Option(T).Some(mk(i32(3))),
+    .Some(x) => {
+      if(a == i32(0), {
+        return(i32(7));
+      });
+      x
+    },
+    .None => mk(i32(21))
+  );
+  x.id
+});
+/// The skipped operand would have moved `t`.
+skipped_move :: (fn(a : bool, t : T) -> bool)(a && eats(t));
+/// The second operand's temporary is dropped in its own arm.
+operand_temporary :: (fn(a : bool, k : i32) -> bool)(a && (mk(k).id > i32(0)));
+/// The `try` lends `t`, and the other path moves it.
+lent :: (fn(early : bool, fail : bool) -> Result(i32, i32))({
+  t := mk(i32(5));
+  if(early, {
+    return(.Ok(try(lend(&t, fail))));
+  });
+  .Ok(take(t))
+});
+/// A `return` in the operand of a `return`.
+nested_return :: (fn(early : bool, fail : bool) -> Result(i32, i32))({
+  t := mk(i32(5));
+  if(early, {
+    return(
+      .Ok({
+        if(fail, {
+          return(.Err(i32(3)));
+        });
+        t.id
+      })
+    );
+  });
+  .Ok(take(t))
+});
+/// The operand moves `t` after the exit.
+moved_after :: (fn(fail : bool) -> Result(i32, i32))({
+  t := mk(i32(5));
+  return(.Ok(take_last(try(num(fail)), t)));
+});
+/// The operand gave `t` away before the exit.
+moved_before :: (fn(fail : bool) -> Result(i32, i32))({
+  t := mk(i32(5));
+  return(
+    .Ok({
+      n := take(t);
+      n + try(num(fail))
+    })
+  );
+});
+/// `t` is an earlier argument of the call that the exit skips.
+earlier_argument :: (fn(fail : bool) -> Result(i32, i32))({
+  t := mk(i32(5));
+  return(.Ok(take_first(t, try(num(fail)))));
+});
+/// The exit is in one arm, the move in its sibling.
+sibling_arm :: (fn(k : Option(i32), fail : bool) -> Result(i32, i32))({
+  t := mk(i32(5));
+  match(k, .Some(n) => return(.Ok(n + try(lend(&t, fail)))), .None => .Ok(take(t)))
+});
+export(later_local, own_name, skipped_move, operand_temporary, lent, nested_return, moved_after, moved_before, earlier_argument, sibling_arm);

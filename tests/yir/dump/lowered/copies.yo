@@ -1,17 +1,22 @@
-// `x.clone()` of a tuple that is `Copy`, of a `&T` and of a `&str` is the
-// receiver, read as a new value: a lend of it is a lend of a temporary, never
-// of the receiver. The clone of an `i32` is a call as any other.
-Two :: Tuple(i32, i32);
-own :: (fn(p : Two) -> i32)({
-  q := p.clone();
-  q.0
+// `x.clone()` of a `Copy` value whose type has no `clone` of its own (a
+// record, a closure, a `&str`; a `&T` in a generic body too) is the receiver,
+// read as a new value: a lend of it is a lend of a temporary, never of the
+// receiver. The clone of a tuple or of an `i32` is a call as any other.
+own :: (fn(n : i32) -> i32)({
+  r := .{ a : n, b : i32(2) };
+  q := r.clone();
+  q.a
 });
-through :: (fn(p : &Two) -> i32)({
-  q := p.clone();
-  q.1
+size :: (fn(generic(F : Type), f : &F) -> usize)(size_of(F));
+lent :: (fn(n : i32) -> usize)({
+  r := .{ a : n, b : i32(2) };
+  size(&r.clone())
 });
-sum :: (fn(p : &Two) -> i32)(p.0 + p.1);
-lent :: (fn(p : Two) -> i32)(sum(&p.clone()));
+again :: (fn(n : i32) -> i32)({
+  (f : Impl(Fn() -> i32, Copy)) = (() => n);
+  g := f.clone();
+  g()
+});
 text :: (fn(s : &str) -> usize)({
   t := s.clone();
   t.len()
@@ -20,5 +25,10 @@ Named :: struct(name : &(str, static), n : i32);
 name :: (fn(p : &Named) -> usize)({
   t := p.name.clone();
   t.len()
+});
+Two :: Tuple(i32, i32);
+both :: (fn(p : Two) -> i32)({
+  q := p.clone();
+  q.0
 });
 number :: (fn(n : i32) -> i32)(n.clone());

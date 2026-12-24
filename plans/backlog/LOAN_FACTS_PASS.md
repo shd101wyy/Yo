@@ -296,7 +296,6 @@ A node with a recorded lowering is lowered **as that node** and never as written
 | `exprs/match.yo` (the arm's info) | the arm's test |
 | `builtins/ptr-fns.yo` | a reference result written as a call that turned out to call no projection: that call, the evaluated argument of the marked `addr_of` |
 | `builtins/panic.yo` (`g_source_location_expansions`, a table of its own) | `source_location()`: the constructor call of the prelude's `SourceLocation` (kinds 21) |
-| `builtins/contracts.yo` (`evaluate_clause_scope`) | `__yo_clause_scope("<id>", e)`: `e` as a block of its own (kinds 21) |
 | `builtins/derive.yo` | a shape form: the code the form lowers to over the type's shape (kinds 21) |
 | `exprs/initialization-assignment.yo` (the re-point by move; the annotated reference binding) | the node evaluated in the statement's place. These two set `lowered_to` and make no `record_lowering`, as R-ASSIGN's does, so a later evaluation that overwrites the node's `ExprInfo` leaves no durable record: the builder aborts when a node of these kinds has neither (kinds 21) |
 
