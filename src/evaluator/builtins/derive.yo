@@ -20,6 +20,7 @@ pragma(Pragma.AllowUnsafe);
   BK_BORROW_MUT,
   ast_expr_strip_borrow_marker,
   clone_expr_fresh_ids,
+  alloc_global_expr_id,
   borrowed_match_scrutinee_kind,
   note_borrowed_match_site,
   AstExprNode,
@@ -1131,13 +1132,22 @@ evaluate_derive :: (
   )
 });
 /// Move the `where(...)` arguments of a derive that start at `args(at.*)` to
-/// `out`, and `at` past them. Their bounds are a conjunction.
+/// `out`, a clause for each bound, and `at` past them. The bounds are a
+/// conjunction.
 _take_where_clauses :: (
-  fn(args : &ArrayList(AstExpr), at : &mut usize, out : &mut ArrayList(AstExpr), ensures(match(&r, .Ok(_) => ((at.* - old(at.*)) == (out.len() - old(out.len()))), .Err(_) => true))) -> (r : Result(unit, AnyError))
+  fn(args : &ArrayList(AstExpr), at : &mut usize, out : &mut ArrayList(AstExpr), ensures((at.* >= old(at.*)) && (out.len() >= old(out.len())))) -> (r : Result(unit, AnyError))
 )({
   while(match(args.get(at.*), .Some(a) => ast_expr_is_fn_call_of(a, BK_WHERE, .None), .None => false), at.* = (at.* + usize(1)), {
     try(check_where_clause_form(&args(at.*), true));
-    out.push(args(at.*).clone());
+    match(
+      &args(at.*),
+      Rc(.FnCall(_, callee, Rc(bounds), is_infix, tok)) => for(bounds, bound => {
+        one := ArrayList(AstExpr).new();
+        one.push(Rc.clone(bound.*));
+        out.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(callee.*), Rc.new(one), is_infix.*, tok.clone())));
+      }),
+      Rc(.Atom(_, _)) => ()
+    );
   });
   .Ok(())
 });
