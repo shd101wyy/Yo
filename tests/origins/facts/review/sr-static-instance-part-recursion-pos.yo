@@ -1,0 +1,26 @@
+// expect: accept
+// From the parked lane deref-store-root (v0292/deref-store-root). The instance over `static` calls itself.
+X :: struct(n : i32);
+G := X(n : i32(7));
+Bx :: (fn(comptime(K) : Type) -> comptime(Type))(struct(k : K, v : i32));
+_see :: (fn(h : &Option(&(X, static))) -> unit)(
+  match(
+    h,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => ()
+  )
+);
+_f :: (fn(generic(A : Type), m : Bx(A), n : i32, h : &mut Option(&(X, static)), where(A <: Copy)) -> unit)({
+  h.* = .Some(m.k);
+  if(n > i32(0), {
+    _f(Bx(&(X, static))(k : &G, v : i32(0)), n - i32(1), h);
+  });
+});
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(X, static))) = .None;
+  _f(Bx(&(X, static))(k : &G, v : i32(0)), i32(1), &mut h);
+  _see(&h);
+});
+export(main);

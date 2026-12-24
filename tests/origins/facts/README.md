@@ -24,6 +24,13 @@ second line; the holes of the tree checker have their `issues/` docs, named by t
 fail the gate until the pass is right about them: `review/extra-r-r1` and `review/f07-assoc-item-store` (a body it
 does not judge yet) and `review/f03-memo-result` (accepted; its `facts-wrong` row says why).
 
+The second set (`sr-*`, 35 programs) is from the parked lane deref-store-root (`v0292/deref-store-root`), which
+closed the same holes in the tree checker before the pass took them over. They are the rows of that lane, of 306,
+on which the pass and the row's header disagreed on the first combined tree that judged them, plus the rows whose
+header recorded the lane's own over-refusal: those four headers are `accept` here, and the second line of each
+says what the lane did. `sr-param-origin-future-forwarded` and its `-by-value` twin are E0909, a rule the pass
+does not own.
+
 ## `DISAGREEMENTS.tsv`
 
 One row for each difference that the rules below do not excuse. Columns, separated by tabs:

@@ -1,0 +1,29 @@
+// expect: accept
+// From the parked lane deref-store-root (v0292/deref-store-root). `it.next()` returns what the generator yields, never a place of the generator (E0923 at a `yield`).
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+each :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := &i32)))(
+  gen({ xs }() => {
+    mut(i) := usize(0);
+    while(i < xs.len(), i = (i + usize(1)), {
+      yield(&xs(i));
+    });
+  })
+);
+first :: (fn(generic(I : Type, A : Type), it : &mut I, where(I <: Iterator(Item := A))) -> Option(A))(it.next());
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  mut(keep) := Option(&i32).None;
+  {
+    mut(it) := each(&xs);
+    keep = it.next();
+  };
+  match(keep, .Some(r) => println(r), .None => ());
+  {
+    mut(it) := each(&xs).skip(usize(0));
+    keep = first(&mut it);
+  };
+  match(keep, .Some(r) => println(r), .None => ());
+});
+export(main);
