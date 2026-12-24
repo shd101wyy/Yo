@@ -33,6 +33,7 @@ pragma(Pragma.AllowUnsafe);
   BK_DYN_LOWER,
   BK_IMM,
   BF_DECREASES,
+  BF_OLD,
   BF_CORO,
   BF_YO_CORO_RESUME,
   BF_GEN,
@@ -11941,11 +11942,34 @@ _output_names :: (fn(input : &VerifyFnInput) -> ArrayList(String))({
   });
   out
 });
-/// S2b's shape rule (§2.4 item 4): an `ensures` clause that names neither the
+/// The shape rule (§2.4 item 4): an `ensures` clause that names neither the
 /// result nor a `&mut` parameter states nothing about what the function does,
-/// so it is `trivial` with no solver.
+/// so it does not count as a spec. A name inside `old(...)` is an input.
 ensures_clause_names_an_output :: (fn(input : &VerifyFnInput, clause : &AstExpr) -> bool)(
-  _names_any_atom(clause, &_output_names(input))
+  _names_any_after(clause, &_output_names(input))
+);
+/// `_names_any_atom` outside `old(...)`: does `e` read one of `names` as it is
+/// after the call?
+_names_any_after :: (fn(e : &AstExpr, names : &ArrayList(String), ensures(!r || _names_any_atom(e, names))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => _names_any_atom(e, names),
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BF_OLD, Option(usize).None), {
+        return(false);
+      });
+      if(recur(&head.*, names), {
+        return(true);
+      });
+      for(
+        args,
+        a => if(_names_any_after(a, names), {
+          return(true);
+        })
+      );
+      false
+    }
+  )
 );
 /// The expression a body yields: the last statement of a block, else the body.
 _body_tail :: (fn(body : &AstExpr) -> AstExpr)(
@@ -12281,5 +12305,6 @@ export(
   ensures_clause_restates_body,
   register_recursion_cliques,
   unwalked_call_without_check,
-  _calls_without_check_into
+  _calls_without_check_into,
+  _names_any_atom
 );

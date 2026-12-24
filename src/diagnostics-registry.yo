@@ -121,6 +121,7 @@ json :: import("std/encoding/json");
   E_TRIVIAL_DROP_BOUND,
   E_PROJECTION_BORROWS_NO_ARGUMENT,
   E_COMPTIME_INT_TOO_LARGE,
+  E_NO_WRITTEN_SPEC,
   E_CLAUSE_MESSAGE,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
@@ -1323,6 +1324,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "// 2^65535 is the largest power of two under the limit:\nbig :: (1 << 65535);\n",
       "A compile-time value of unbounded size is a hang or an out-of-memory crash waiting for one more shift; a stated limit far above every real constant is a diagnostic instead.",
       "大小无界的编译期值离挂起或内存耗尽只差一次移位；一个远高于所有实际常量的明确上限把它变成了诊断。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_NO_WRITTEN_SPEC,
+      "a function with no written spec",
+      "函数没有书面规约",
+      "The package has a `spec-baseline.tsv`, and this function has no contract that says what it returns or writes, is not specified by its definition, and has no line in the file; or a line of the file names a function that needs none.",
+      "包中有 `spec-baseline.tsv`，而该函数没有说明其返回值或写入内容的契约，不能由其定义充当规约，文件中也没有它的行；或者文件中的某一行指名了一个不需要该行的函数。",
+      "A package that has the file `spec-baseline.tsv` beside its `yo.toml` asks every function with a body for a written spec. No prover is asked; the form decides. A function is specified by an `ensures` clause that is asserted at run time and names the result, or a `&mut` parameter outside `old(...)`; or by its definition, when it has no contract, takes no `&mut` parameter, and its body is one expression (with `:=` bindings) that has no loop, assignment, early return or `unsafe(...)` and calls itself only under a `decreases`. A method of a trait's `impl` is specified by the trait, so the trait's declaration owes the clause. A function that returns `unit` and takes no `&mut` parameter, one that does not return, a suspended one, `main`, a test and an `extern` declaration owe nothing. The file lists the debt, one `<module><TAB><name><TAB><reason>` line per function, and may only shrink: a line whose function is specified, owes nothing or is gone is an error, because it would excuse the next function of that name.",
+      "若包在 `yo.toml` 旁有文件 `spec-baseline.tsv`，则每个有函数体的函数都需要书面规约。这里不询问任何证明器，只看形式。函数由以下两者之一给出规约：一条在运行时断言、并提到结果或（在 `old(...)` 之外）提到某个 `&mut` 参数的 `ensures` 子句；或者它的定义，即它没有契约、不接受 `&mut` 参数，且函数体是一个表达式（可带 `:=` 绑定），不含循环、赋值、提前返回或 `unsafe(...)`，并且只在有 `decreases` 时调用自身。trait 的 `impl` 中的方法由该 trait 给出规约，因此子句应写在 trait 的声明上。返回 `unit` 且不接受 `&mut` 参数的函数、不返回的函数、挂起的函数、`main`、测试以及 `extern` 声明都不需要规约。该文件列出欠缺，每个函数一行 `<模块><TAB><名称><TAB><理由>`，并且只能缩短：若某行的函数已有规约、不需要规约或已不存在，则为错误，因为它会替下一个同名函数开脱。",
+      "// src/lib.yo, in a package with a spec-baseline.tsv\nclamp :: (fn(x : i32, hi : i32) -> i32)({\n  if(x > hi, {\n    return(hi);\n  });\n  x\n});\nexport(clamp);\n",
+      "// src/lib.yo\nclamp :: (fn(x : i32, hi : i32, ensures(r <= hi)) -> (r : i32))({\n  if(x > hi, {\n    return(hi);\n  });\n  x\n});\nexport(clamp);\n",
+      "The clause names the result and is asserted at every return.",
+      "该子句提到了结果，并在每次返回时断言。"
     )
   );
   out.push(
