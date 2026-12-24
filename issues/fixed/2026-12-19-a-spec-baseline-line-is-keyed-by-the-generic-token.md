@@ -1,5 +1,8 @@
 # A spec-baseline line is keyed by the first `impl` argument, so every generic impl in a module is `generic.<member>`
 
+**Status:** fixed in v0.2.94 (S6c): `_spec_name_index` skips `generic(…)`, and both baselines are regenerated. Test:
+`tests/cli-cases/written-specs-are-checked-without-a-solver` (`Pair.size`).
+
 **Severity:** S3. The written-spec baseline (`plans/backlog/DEFAULT_ON_VERIFICATION.md` D11a §2.4 item 9) names a
 function `<module>\t<qualified name>`. `_spec_name_index` (`src/verifier/driver.yo`) takes the first argument of
 an `impl(...)` entry that is not a `name : value` member, `forall(…)` or `where(…)` as the owner, so

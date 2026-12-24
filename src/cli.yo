@@ -117,8 +117,8 @@ pragma(Pragma.AllowUnsafe);
 { generate_public_safe_report, format_public_safe_report, public_safe_report_to_json } :: import("./public-safe-report.yo");
 { HashMap } :: import("std/collections/hash-map");
 { remove_store_tree, gc_store } :: import("./fetch.yo");
-{ unchecked_clause_ids, unchecked_clauses_report } :: import("./verifier/driver.yo");
-{ set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure } :: import("./evaluator/builtins/contracts.yo");
+{ unchecked_clause_ids, unchecked_clauses_report, judge_written_specs } :: import("./verifier/driver.yo");
+{ set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
 // ExprInfoTable and std-path resolution all live in `module-manager.yo` so that
@@ -147,8 +147,8 @@ pragma(Pragma.AllowUnsafe);
   _take_load_error
 } :: import("./module-manager.yo");
 { record_input_file, reset_input_files, input_files, input_file_entries, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
-{ YoError, ExitWith, render_any_error, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
-{ E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY } :: import("./diagnostics.yo");
+{ coded_error_diagnostic_of_token, YoError, ExitWith, render_any_error, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
+{ E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_NO_WRITTEN_SPEC } :: import("./diagnostics.yo");
 { Diagnostic, Span, Severity } :: import("./diagnostics.yo");
 { set_strict_test_bodies } :: import("./evaluator/exprs/test.yo");
 {
@@ -841,22 +841,25 @@ collect_check_files :: (
 /// `check` reach counts its clauses once.
 (mut(g_unchecked_clause_ids) : ArrayList(String)) = ArrayList(String).new();
 (mut(g_unchecked_clause_seen) : HashSet(String)) = HashSet(String).new();
+/// The packages, modules and names `_check_written_specs` reported: a `check`
+/// of several files evaluates a shared module once and reports it once.
+(mut(g_spec_reported) : HashSet(String)) = HashSet(String).new();
 /// Drain the VerifyTask registry after an evaluation whose entry file was
 /// armed as a verification target. No build proves anything and none calls a
 /// solver (plans/backlog/PROOF_KERNEL.md K-D2): every clause that can run
 /// keeps its run-time assert, and the clauses nothing checks at run time are
 /// added to `g_unchecked_clause_ids`, which the command reports once.
 /// `false` when a body's definition-time evaluation failed (`load-error`,
-/// D11a §2.4 item 5): nothing runs that body.
-_run_contract_verification :: (fn() -> bool)({
+/// D11a §2.4 item 5): nothing runs that body. Such an error is not reported
+/// again when it is part of `printed`, the file's own diagnostic.
+_run_contract_verification :: (fn(printed : &String) -> bool)({
   tasks := take_verify_tasks();
-  // No build enforces the written-spec rule until S6c (PROOF_KERNEL K-D7).
-  _ := take_spec_only_fns();
+  specs_ok := _check_written_specs(&tasks);
   (mut(load_error_lines) : ArrayList(String)) = ArrayList(String).new();
   for(&tasks, t => {
     match(
       verify_task_def_eval_failure(t.fn_id.clone()),
-      .Some(msg) => if(!is_fn_unemittable(t.func_id.clone()), {
+      .Some(msg) => if(!is_fn_unemittable(t.func_id.clone()) && !printed.contains(msg.as_str()), {
         load_error_lines.push(`  load     ${t.fn_id} [${t.mode}] — the body did not load, so nothing runs it: body's definition-time evaluation failed (swallowed at load): ${msg}`);
       }),
       .None => ()
@@ -874,7 +877,55 @@ _run_contract_verification :: (fn() -> bool)({
     for(&load_error_lines, l => eprintln(l.as_str()));
     return(false);
   });
-  true
+  specs_ok
+});
+/// The written-spec rule (plans/backlog/DEFAULT_ON_VERIFICATION.md §2.4) over
+/// the modules the command reads as its own, in a package that has a
+/// `spec-baseline.tsv`. Prints one E0953 per function that owes a spec and per
+/// stale baseline line, in module and source order.
+_check_written_specs :: (fn(tasks : &ArrayList(VerifyTask), ensures(r || (g_spec_reported.clone().len() > usize(0)))) -> (r : bool))({
+  generics := take_spec_only_fns();
+  mut(reported) := g_spec_reported.clone();
+  mut(modules) := ArrayList(String).new();
+  for(&module_cache_keys(), k => {
+    path := canonical_module_path(k);
+    if((_is_verify_target(&path) || _is_verify_target(k)) && reported.insert(`${path}\tread`), {
+      modules.push(path);
+    });
+  });
+  judged := judge_written_specs(tasks, &generics, &modules, &resolve_std_path());
+  mut(owing) := judged.owing.clone();
+  owing.sort_by(&mut ((a, b) => match(a.module.cmp(&b.module), .Equal => a.token.*.row.cmp(&b.token.*.row), o => o)));
+  mut(errors) := ArrayList(Diagnostic).new();
+  for(
+    &owing,
+    f => errors.push(
+      coded_error_diagnostic_of_token(
+        &f.token,
+        E_NO_WRITTEN_SPEC,
+        &`\`${f.name}\` has no written spec: ${f.reason}`,
+        &Option(String).Some(`name the result, \`-> (r : T)\`, and state what it satisfies, \`ensures(<condition on r>)\`; if nothing can be stated, add the line \`${f.module}<TAB>${f.name}<TAB><why>\` to ${f.package}/spec-baseline.tsv`)
+      )
+    )
+  );
+  for(
+    &judged.stale,
+    l => errors.push(
+      Diagnostic(
+        code : Option(String).Some(String.from(E_NO_WRITTEN_SPEC)),
+        severity : Severity.Error,
+        message : `the baseline line for \`${l.name}\` of ${l.module} is stale: that function is specified, owes nothing, or does not exist`,
+        span : Span(path : l.path.clone(), row : l.row, col : usize(0), len : usize(0)),
+        source_line : l.line.clone(),
+        help : Option(String).Some(String.from("delete the line: a line left behind would excuse the next function of that name"))
+      )
+    )
+  );
+  if(errors.len() > usize(0), {
+    emit_rendered_text(&render_diagnostics_for_mode(&errors));
+  });
+  g_spec_reported = reported;
+  errors.is_empty()
 });
 /// Report the unchecked clauses collected so far, then forget them: their count
 /// and the first few on stderr when there are any, or, when `yo build` runs this compile
@@ -920,16 +971,20 @@ check_single_file :: (
     // The loader's handlers only stash the rendered diagnostic (the P1
     // single-print rule, plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md D2) — check's
     // own edge prints it here, exactly once, anchored at the failing file.
+    rendered := _take_load_error();
     match(
-      _take_load_error(),
-      .Some(rendered) => emit_rendered_text(&rendered),
+      &rendered,
+      .Some(text) => emit_rendered_text(text),
       .None => eprintln(`check: error in: ${input_path} (no diagnostic recorded)`)
     );
+    // What this file registered is reported with it, not with the next file.
+    printed := rendered.unwrap_or(String.new());
+    _ := _run_contract_verification(&printed);
     return(.Ok(false));
   });
   // check measures evaluator coverage; the run's unchecked clauses are
   // reported once, after the last file (`run_check`).
-  .Ok(_run_contract_verification())
+  .Ok(_run_contract_verification(&String.new()))
 });
 /// The verification targets of a `check` run: every file it checks, in both
 /// path spellings (Token.module_path is the path exactly as passed in,
@@ -5750,7 +5805,7 @@ run_compile :: (
     // load exits 1 (its line is already printed), and the clauses nothing
     // checks at run time are reported in one line.
     prof_verify_t0 := Instant.now();
-    contracts_ok := _run_contract_verification();
+    contracts_ok := _run_contract_verification(&String.new());
     try(_report_unchecked_clauses(&contracts_notice_to, io));
     if(!contracts_ok, {
       _compile_fail(watch_mode, int(1));
