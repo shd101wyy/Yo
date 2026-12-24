@@ -22,6 +22,8 @@
 //!   assignment expression's value. It is saved when its type has drop glue
 //!   or its value is used, and it is dropped where the evaluator says: right
 //!   after the store, or with its block.
+//!   The value of an `io.async` stored in a slot that erases its future is
+//!   started first (`Lower.start_future`).
 //! - `cur = &p`, and `a = m` with `m` a reference: the binding holds another
 //!   reference, and no old value is saved, since a reference owns nothing.
 //!
@@ -515,6 +517,8 @@ _lower_assignment :: (
     return(.Err(lx.fault("target", `the target of an assignment is a value and not a place`, target)));
   });
   ty := try(_type_of_place(lx, place, target));
+  rhs_ty := try(lx.type_of(rhs));
+  started := try(lx.start_future(value, &rhs_ty, &ty, node));
   has_value := (!is_unit_type(&ty) && !is_unit_type(&info.ty()));
   used := (has_value && (want != Want.Effect));
   (mut(saved) : Option(PlaceId)) = Option(PlaceId).None;
@@ -532,7 +536,7 @@ _lower_assignment :: (
     .None => ()
   );
   p := lx.node_prov(node);
-  _s := lx.assign(place, Rvalue.Use(operand : value), p);
+  _s := lx.assign(place, Rvalue.Use(operand : started), p);
   // A statement's old value that the evaluator drops at once
   // (`_drop_unused_old_value_now`). Any other is on its block's list.
   match(
