@@ -1,0 +1,204 @@
+//! The generator of proof obligations over lowered bodies
+//! (`src/verifier/yir/gen.yo`, plans/backlog/PROOF_KERNEL.md §11.3), judged
+//! by Z3 (net N2 of §11.6).
+//!
+//! Each program of `tests/prove-yir/` is evaluated in this process with the
+//! YIR builder on, and every `check` of its bodies but a `requires` is asked
+//! of Z3. The program says what must come out, on the line of the check:
+//!
+//! - no comment: every check of the line is proved;
+//! - `// wrong`: some run fails a check of the line, so one is not proved.
+//!   This is the gate of the generator's soundness;
+//! - `// open`: the checks hold, and the generator lacks a fact for one. A
+//!   line that is proved by now fails, so that the comment goes.
+//!
+//! `YO_TEST_Z3=1` runs the solver. Without it the test still builds every
+//! obligation, and fails when a body is not lowered or not attempted.
+//! `YO_PROVE_YIR_SHOW=1` prints each query that is not proved.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ env } :: import("std/env");
+{ parse } :: import("../../src/parser.yo");
+{ mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
+{ Body, CheckKind, token_position } :: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
+{ BodyObligations, CheckAnswer, body_obligations } :: import("../../src/verifier/yir/gen.yo");
+{ default_encode_options, encode_content, encode_script } :: import("../../src/verifier/encode.yo");
+{ run_z3_scripts } :: import("../../src/verifier/z3.yo");
+{ SolverResolution, VerifyVerdict, default_verify_run_config, resolve_solver_sync, verdict_of_response } :: import("../../src/verifier/driver.yo");
+_DIR :: "tests/prove-yir";
+_on :: (fn(name : &str, ensures(!is || (name.len() > usize(0)))) -> (is : bool))(match(env.var(name), .Ok(v) => (v == "1"), .Err(_) => false));
+/// The bodies of `<name>.yo` in the order they were lowered, with the text of
+/// the program, or what is wrong with it.
+_Lowered :: struct(bodies : ArrayList(Body), lines : ArrayList(String), path : String);
+_lower :: (fn(name : &str, io : Io) -> Result(_Lowered, String))({
+  std_path := resolve_std_path();
+  yir_set_mode(YirMode.Off);
+  if(!mm_preload_prelude(&std_path, false, io).unwrap_or(false), {
+    return(.Err(String.from("the prelude does not evaluate")));
+  });
+  path := `${_DIR}/${name}.yo`;
+  text := io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).expect("a program is not readable (the cwd must be the repo root)");
+  exprs := match(parse(&text, &path), .Ok(parsed) => parsed, .Err(e) => return(.Err(`${path}: ${e.*}`)));
+  yir_keep_bodies(true);
+  yir_set_mode(YirMode.All);
+  outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(&path, &std_path), &std_path, &exprs);
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  all := yir_take_bodies();
+  own := `body ${path}:`;
+  faults := yir_take_faults();
+  (mut(f) : usize) = usize(0);
+  while(f < faults.len(), f = (f + usize(1)), {
+    if(faults(f).find(&own).is_some(), {
+      return(.Err(faults(f).clone()));
+    });
+  });
+  match(
+    outcome,
+    .Ok(o) => if(!o.ok, {
+      return(.Err(`${path} does not evaluate`));
+    }),
+    .Err(e) => return(.Err(`${path}: ${e.*}`))
+  );
+  mut(bodies) := ArrayList(Body).new();
+  (mut(i) : usize) = usize(0);
+  while(i < all.len(), i = (i + usize(1)), {
+    if(token_position(&all(i).key.at).starts_with(&path), {
+      bodies.push(all(i).clone());
+    });
+  });
+  lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
+  .Ok(_Lowered(bodies : bodies, lines : lines, path : path))
+});
+/// The row (from 0) of a position `<file>:<row>:<column>` of `path`.
+_row_of :: (fn(at : &String, path : &String, ensures((row == usize(0)) || (at.len() > path.len()))) -> (row : usize))({
+  if(!at.starts_with(path) || (at.len() <= path.len()), {
+    return(usize(0));
+  });
+  rest := at.substring(path.len() + usize(1), at.len());
+  digits := match(rest.find(":"), .Some(colon) => rest.substring(usize(0), colon), .None => rest);
+  match(digits.parse(usize).ok(), .Some(n) => if(n > usize(0), n - usize(1), n), .None => usize(0))
+});
+/// One check to judge: its body, its row and its name for a message.
+_Asked :: struct(body : usize, row : usize, name : String, script : Option(usize));
+/// Whether every check of `<name>.yo` came out as its line says. Prints what
+/// did not.
+_judged :: (fn(name : &str, io : Io) -> bool)({
+  program := match(
+    _lower(name, io),
+    .Ok(p) => p,
+    .Err(why) => {
+      println(&why);
+      return(false);
+    }
+  );
+  opts := default_encode_options();
+  mut(scripts) := ArrayList(String).new();
+  mut(contents) := ArrayList(String).new();
+  mut(asked) := ArrayList(_Asked).new();
+  (mut(good) : bool) = true;
+  (mut(b) : usize) = usize(0);
+  while(b < program.bodies.len(), b = (b + usize(1)), {
+    found := body_obligations(&program.bodies(b));
+    match(
+      &found.skipped,
+      .Some(why) => {
+        println(`${found.name}: not walked: ${why}`);
+        good = false;
+      },
+      .None => ()
+    );
+    (mut(c) : usize) = usize(0);
+    while(c < found.checks.len(), c = (c + usize(1)), {
+      check := found.checks(c).clone();
+      if(check.kind != CheckKind.Requires, {
+        label := `${check.at} s${check.stmt}`;
+        row := _row_of(&check.at, &program.path);
+        script := match(
+          &check.answer,
+          .Query(q) => {
+            scripts.push(encode_script(q, opts.clone()));
+            contents.push(encode_content(q));
+            Option(usize).Some(scripts.len() - usize(1))
+          },
+          .Unreached => {
+            println(`${label}: unreached`);
+            Option(usize).None
+          },
+          .NotAttempted(why) => {
+            println(`${label}: not attempted: ${why}`);
+            good = false;
+            Option(usize).None
+          }
+        );
+        asked.push(_Asked(body : b, row : row, name : label, script : script));
+      });
+    });
+  });
+  println(`${name}: ${program.bodies.len()} bodies, ${asked.len()} checks`);
+  if(!_on("YO_TEST_Z3"), {
+    return(good);
+  });
+  binary := match(resolve_solver_sync(&default_verify_run_config()), .Resolved(p) => p, _ => String.new());
+  assert(binary.len() > usize(0), "YO_TEST_Z3=1 needs a solver: set YO_Z3_PATH or install the pinned z3 into the solver cache");
+  replies := run_z3_scripts(&binary, &scripts, usize(4));
+  mut(unproved) := ArrayList(usize).new();
+  mut(shown) := ArrayList(usize).new();
+  (mut(i) : usize) = usize(0);
+  while(i < asked.len(), i = (i + usize(1)), {
+    match(
+      asked(i).script,
+      .Some(at) => {
+        verdict := match(&replies(at), .Ok(reply) => verdict_of_response(reply), .Err(e) => VerifyVerdict.SolverError(message : e.*.clone()));
+        text := match(
+          &verdict,
+          .Proved(_) => String.from("proved"),
+          .Refuted(_) => String.from("refuted"),
+          .Unproven(why) => `unproven: ${why}`,
+          .SolverError(why) => `solver error: ${why}`,
+          .Infeasible(why) => `infeasible: ${why}`
+        );
+        if(match(&verdict, .SolverError(_) => true, _ => false), {
+          println(`${asked(i).name}: ${text}`);
+          good = false;
+        });
+        if(text != "proved", {
+          unproved.push(asked(i).row);
+        });
+        marked := ((program.lines(asked(i).row).find("// wrong").is_some()) || (program.lines(asked(i).row).find("// open").is_some()));
+        if((text != "proved") && !marked, {
+          println(`${asked(i).name}: ${text}, and its line expects a proof`);
+          good = false;
+          if(_on("YO_PROVE_YIR_SHOW") && !shown.contains(&asked(i).body), {
+            shown.push(asked(i).body);
+            println(&dump_body(&program.bodies(asked(i).body)));
+          });
+          if(_on("YO_PROVE_YIR_SHOW"), {
+            println(&contents(at));
+          });
+        });
+      },
+      .None => ()
+    );
+  });
+  // A marked line has a check that is not proved.
+  i = usize(0);
+  while(i < program.lines.len(), i = (i + usize(1)), {
+    line := program.lines(i).clone();
+    marked := (!line.starts_with("//") && (line.find("// wrong").is_some() || line.find("// open").is_some()));
+    if(marked && !unproved.contains(&i), {
+      println(`${program.path}:${i + usize(1)}: every check of a marked line is proved: ${line}`);
+      good = false;
+    });
+  });
+  good
+});
+test("prove yir: straight-line bodies and branches", {
+  assert(_judged("straight", io), "straight");
+});

@@ -1,0 +1,276 @@
+//! The operators of a lowered body as VC IR terms: the ONE table that says
+//! what each `PrimOp` and each numeric `CastKind` means to the prover
+//! (plans/backlog/PROOF_KERNEL.md §11.3, net N6 of §11.6).
+//!
+//! The table is trusted: a term that says more than the emitted C does makes
+//! a wrong "proved". `tests/internal/prove-yir-ops.test.yo` compares every
+//! row with the C the emitter prints, on the edge values of every integer
+//! type. An operator with no row has no term, and its result is an unknown
+//! value: facts are lost, never made up.
+//!
+//! An integer is a bit vector of its exact width. `Add`, `Sub`, `Mul` and
+//! `Neg` wrap; `AddFits`, `SubFits` and `MulFits` say that the exact result
+//! is representable, by computing it in a wider vector and comparing it with
+//! the widened wrapped result. `Div` and `Rem` truncate and a shift count is
+//! read in its own type: the `check` before them excludes the cases where C
+//! has no answer (a zero divisor, `MIN / -1`, a count outside the width), so
+//! what SMT-LIB says there is never the value of a run.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ step_base } :: import("../../yir/place-type.yo");
+{ PrimOp, CastKind } :: import("../../yir/body.yo");
+{ get_current_target } :: import("../../target.yo");
+{ VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, vc_not, vc_eq, vc_distinct } :: import("../terms.yo");
+/// The sort of a value the terms can hold: a `bool`, or an integer of a
+/// width and a sign. The sign is not part of the VC sort; it chooses the
+/// operator.
+Scalar :: enum(Truth, Int(width : usize, signed : bool));
+derive(Scalar, Copy, Clone, Eq(Scalar));
+/// The bits of `usize` for the compilation target (32 on wasm32).
+pointer_bits :: (fn(ensures(w > usize(0))) -> (w : usize))(usize(get_current_target().pointer_size_bits));
+/// The scalar a value of type `ty` is, `.None` for a type no term holds: a
+/// float, a pointer, an aggregate, and the C integer types, whose width only
+/// the C compiler knows.
+scalar_of_type :: (fn(ty : &TypeValue, ensures(match(s, .Some(.Int(w, _)) => (w > usize(0)), _ => true))) -> (s : Option(Scalar)))(
+  match(
+    step_base(ty),
+    Rc(.BoolT) => .Some(Scalar.Truth),
+    Rc(.Int(bits, signed)) => if(bits > u8(0), Option(Scalar).Some(Scalar.Int(width : usize(bits), signed : signed)), Option(Scalar).None),
+    Rc(.Usize) => .Some(Scalar.Int(width : pointer_bits(), signed : false)),
+    Rc(.Isize) => .Some(Scalar.Int(width : pointer_bits(), signed : true)),
+    _ => .None
+  )
+);
+/// The VC sort of a scalar.
+sort_of_scalar :: (fn(s : Scalar, ensures(match(&sort, Rc(.BoolS) => (s == Scalar.Truth), Rc(.BvS(_)) => (s != Scalar.Truth), _ => false))) -> (sort : VcSort))(
+  match(s, .Truth => Rc.new(VcSortNode.BoolS), .Int(width, _) => Rc.new(VcSortNode.BvS(width : width)))
+);
+// ---------------------------------------------------------------------------
+// Terms
+// ---------------------------------------------------------------------------
+app1 :: (fn(op : VcOp, a : &VcTerm, ensures(match(&t, Rc(.App(o, args)) => ((o.* == op) && (args.len() == usize(1))), _ => false))) -> (t : VcTerm))({
+  mut(args) := ArrayList(VcTerm).with_capacity(usize(1));
+  args.push(Rc.clone(a));
+  Rc.new(VcTermNode.App(op, args))
+});
+app2 :: (fn(op : VcOp, a : &VcTerm, b : &VcTerm, ensures(match(&t, Rc(.App(o, args)) => ((o.* == op) && (args.len() == usize(2))), _ => false))) -> (t : VcTerm))({
+  mut(args) := ArrayList(VcTerm).with_capacity(usize(2));
+  args.push(Rc.clone(a));
+  args.push(Rc.clone(b));
+  Rc.new(VcTermNode.App(op, args))
+});
+/// `if c then a else b`.
+ite_term :: (fn(c : &VcTerm, a : &VcTerm, b : &VcTerm, ensures(match(&t, Rc(.App(_, args)) => (args.len() == usize(3)), _ => false))) -> (t : VcTerm))({
+  mut(args) := ArrayList(VcTerm).with_capacity(usize(3));
+  args.push(Rc.clone(c));
+  args.push(Rc.clone(a));
+  args.push(Rc.clone(b));
+  Rc.new(VcTermNode.App(VcOp.IteOp, args))
+});
+bool_term :: (fn(b : bool, ensures(match(&t, Rc(.BoolLit(v)) => (v.* == b), _ => false))) -> (t : VcTerm))(Rc.new(VcTermNode.BoolLit(b)));
+bv_term :: (fn(value : u64, width : usize, ensures(match(&t, Rc(.BvLit(v, w)) => ((v.* == value) && (w.* == width)), _ => false))) -> (t : VcTerm))(
+  Rc.new(VcTermNode.BvLit(value : value, width : width))
+);
+/// The truth of a literal, `.None` for any other term.
+truth_of :: (fn(t : &VcTerm, ensures(b.is_some() == match(t, Rc(.BoolLit(_)) => true, _ => false))) -> (b : Option(bool)))(
+  match(t, Rc(.BoolLit(v)) => .Some(v.*), _ => .None)
+);
+/// The bits of a literal, `.None` for any other term.
+bits_of :: (fn(t : &VcTerm, ensures(b.is_some() == match(t, Rc(.BvLit(_, _)) => true, _ => false))) -> (b : Option(u64)))(
+  match(t, Rc(.BvLit(v, _)) => .Some(v.*), _ => .None)
+);
+/// `not t`, decided for a literal.
+not_term :: (fn(t : &VcTerm, ensures(match(t, Rc(.BoolLit(b)) => match(&r, Rc(.BoolLit(c)) => (c.* != b.*), _ => false), _ => true))) -> (r : VcTerm))(
+  match(truth_of(t), .Some(b) => bool_term(!b), .None => vc_not(t))
+);
+/// `a = b`, decided for two literals.
+eq_term :: (fn(a : &VcTerm, b : &VcTerm, ensures(match(&r, Rc(.BoolLit(_)) => true, Rc(.App(o, _)) => (o.* == VcOp.EqOp), _ => false))) -> (r : VcTerm))({
+  match(
+    bits_of(a),
+    .Some(x) => match(
+      bits_of(b),
+      .Some(y) => {
+        return(bool_term(x == y));
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
+  match(
+    truth_of(a),
+    .Some(x) => match(
+      truth_of(b),
+      .Some(y) => {
+        return(bool_term(x == y));
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
+  vc_eq(a, b)
+});
+/// `t`, `width` bits of the given sign, in `to` bits: C's conversion between
+/// two integer types (extended by the sign of the SOURCE, or its low bits).
+resize :: (fn(t : &VcTerm, width : usize, signed : bool, to : usize, requires((width > usize(0)) && (to > usize(0))), ensures((width != to) || match(&r, Rc(.App(.SignExtendOp(_), _)) => false, _ => true))) -> (r : VcTerm))(
+  cond(
+    (to == width) => Rc.clone(t),
+    (to < width) => app1(VcOp.ExtractOp(hi : (to - usize(1)), lo : usize(0)), t),
+    signed => app1(VcOp.SignExtendOp(extra : (to - width)), t),
+    true => app1(VcOp.ZeroExtendOp(extra : (to - width)), t)
+  )
+);
+/// The exact result of `a op b` is representable in `width` bits.
+_fits :: (fn(op : VcOp, a : &VcTerm, b : &VcTerm, width : usize, signed : bool, requires(width > usize(0)), ensures(match(&r, Rc(.App(o, _)) => (o.* == VcOp.EqOp), _ => false))) -> (r : VcTerm))({
+  wide := if(op == VcOp.BvMul, width * usize(2), width + usize(1));
+  exact := app2(op, &resize(a, width, signed, wide), &resize(b, width, signed, wide));
+  wrapped := resize(&app2(op, a, b), width, signed, wide);
+  vc_eq(&exact, &wrapped)
+});
+// ---------------------------------------------------------------------------
+// The table
+// ---------------------------------------------------------------------------
+/// The VC operator of a total binary operator over two integers of one type.
+_int_op :: (fn(op : PrimOp, signed : bool, ensures(vc.is_none() || (op != PrimOp.Not))) -> (vc : Option(VcOp)))(
+  match(
+    op,
+    .Add => .Some(VcOp.BvAdd),
+    .Sub => .Some(VcOp.BvSub),
+    .Mul => .Some(VcOp.BvMul),
+    .Div => .Some(if(signed, VcOp.BvSdiv, VcOp.BvUdiv)),
+    .Rem => .Some(if(signed, VcOp.BvSrem, VcOp.BvUrem)),
+    .Lt => .Some(if(signed, VcOp.BvSlt, VcOp.BvUlt)),
+    .Le => .Some(if(signed, VcOp.BvSle, VcOp.BvUle)),
+    .Gt => .Some(if(signed, VcOp.BvSgt, VcOp.BvUgt)),
+    .Ge => .Some(if(signed, VcOp.BvSge, VcOp.BvUge)),
+    .BitAnd => .Some(VcOp.BvAndOp),
+    .BitOr => .Some(VcOp.BvOrOp),
+    .BitXor => .Some(VcOp.BvXorOp),
+    _ => .None
+  )
+);
+/// `a op b` over two integers of `width` bits and one sign.
+_int_term :: (fn(op : PrimOp, a : &VcTerm, b : &VcTerm, width : usize, signed : bool, requires(width > usize(0)), ensures(r.is_none() || (op != PrimOp.Not))) -> (r : Option(VcTerm)))(
+  match(
+    op,
+    .Eq => .Some(eq_term(a, b)),
+    .Ne => .Some(not_term(&eq_term(a, b))),
+    .AddFits => .Some(_fits(VcOp.BvAdd, a, b, width, signed)),
+    .SubFits => .Some(_fits(VcOp.BvSub, a, b, width, signed)),
+    .MulFits => .Some(_fits(VcOp.BvMul, a, b, width, signed)),
+    _ => match(_int_op(op, signed), .Some(vc) => .Some(app2(vc, a, b)), .None => .None)
+  )
+);
+/// `a op b` over two `bool`s. C compares them as the numbers 0 and 1.
+_truth_term :: (fn(op : PrimOp, a : &VcTerm, b : &VcTerm, ensures(r.is_none() || (op != PrimOp.Add))) -> (r : Option(VcTerm)))(
+  match(
+    op,
+    .Eq => .Some(eq_term(a, b)),
+    .Ne => .Some(not_term(&eq_term(a, b))),
+    .BitAnd => .Some(app2(VcOp.AndOp, a, b)),
+    .BitOr => .Some(app2(VcOp.OrOp, a, b)),
+    .BitXor => .Some(vc_distinct(a, b)),
+    .Lt => .Some(app2(VcOp.AndOp, &not_term(a), b)),
+    .Le => .Some(app2(VcOp.OrOp, &not_term(a), b)),
+    .Gt => .Some(app2(VcOp.AndOp, a, &not_term(b))),
+    .Ge => .Some(app2(VcOp.OrOp, a, &not_term(b))),
+    _ => .None
+  )
+);
+/// The value of `op` over operands of the given scalars, or `.None` when the
+/// table has no row for it. Two integers of different types are met by the
+/// shifts alone: the count is brought to the width of what is shifted, which
+/// keeps every count the `check` before it lets through.
+prim_term :: (
+  fn(op : PrimOp, args : &ArrayList(VcTerm), kinds : &ArrayList(Scalar), ensures(r.is_none() || (args.len() == kinds.len()))) -> (r : Option(VcTerm))
+)({
+  if((args.len() != kinds.len()) || args.is_empty() || (args.len() > usize(2)), {
+    return(.None);
+  });
+  if(args.len() == usize(1), {
+    return(
+      match(
+        kinds(usize(0)),
+        .Truth => if(op == PrimOp.Not, Option(VcTerm).Some(not_term(&args(usize(0)))), Option(VcTerm).None),
+        .Int(_, _) => match(
+          op,
+          .Neg => .Some(app1(VcOp.BvNeg, &args(usize(0)))),
+          .BitNot => .Some(app1(VcOp.BvNotOp, &args(usize(0)))),
+          _ => .None
+        )
+      )
+    );
+  });
+  a := Rc.clone(args(usize(0)));
+  b := Rc.clone(args(usize(1)));
+  match(
+    kinds(usize(0)),
+    .Truth => if(kinds(usize(1)) == Scalar.Truth, _truth_term(op, &a, &b), Option(VcTerm).None),
+    .Int(width, signed) => match(
+      kinds(usize(1)),
+      .Truth => .None,
+      .Int(count_width, count_signed) => cond(
+        (op == PrimOp.Shl) => .Some(app2(VcOp.BvShl, &a, &resize(&b, count_width, count_signed, width))),
+        (op == PrimOp.Shr) => .Some(app2(if(signed, VcOp.BvAshr, VcOp.BvLshr), &a, &resize(&b, count_width, count_signed, width))),
+        ((count_width != width) || (count_signed != signed)) => .None,
+        true => _int_term(op, &a, &b, width, signed)
+      )
+    )
+  )
+});
+/// The value of a numeric conversion, `.None` for one the table has no row
+/// for. A `Transparent` cast between two equal scalars is the same value.
+cast_term :: (
+  fn(kind : CastKind, t : &VcTerm, from : Scalar, to : Scalar, ensures(r.is_none() || (kind == CastKind.IntToInt) || (kind == CastKind.BoolToInt) || (kind == CastKind.Transparent))) -> (r : Option(VcTerm))
+)(
+  match(
+    kind,
+    .IntToInt => match(
+      from,
+      .Int(width, signed) => match(to, .Int(wide, _) => .Some(resize(t, width, signed, wide)), .Truth => .None),
+      .Truth => .None
+    ),
+    .BoolToInt => match(
+      to,
+      .Int(width, _) => if(from == Scalar.Truth, Option(VcTerm).Some(ite_term(t, &bv_term(u64(1), width), &bv_term(u64(0), width))), Option(VcTerm).None),
+      .Truth => .None
+    ),
+    .Transparent => if(from == to, Option(VcTerm).Some(Rc.clone(t)), Option(VcTerm).None),
+    _ => .None
+  )
+);
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+/// The largest unsigned value of `width` bits.
+_mask :: (fn(width : usize, ensures((width >= usize(64)) == (m == u64.MAX))) -> (m : u64))(
+  if(width >= usize(64), u64.MAX, (u64(1) << u32(width)) - u64(1))
+);
+/// The constant whose text is `text`, read in the scalar `s`: `true`,
+/// `false`, or a decimal integer, a negative one as its two's complement
+/// bits. `.None` for any other text, one with a value the type does not
+/// have included.
+const_term :: (fn(text : &String, s : Scalar, ensures(match(&r, .Some(t) => (match(t, Rc(.BoolLit(_)) => true, _ => false) == (s == Scalar.Truth)), .None => true))) -> (r : Option(VcTerm)))(
+  match(
+    s,
+    .Truth => cond(
+      (text.* == "true") => .Some(bool_term(true)),
+      (text.* == "false") => .Some(bool_term(false)),
+      true => .None
+    ),
+    .Int(width, _) => {
+      negative := text.starts_with("-");
+      digits := if(negative, text.substring(usize(1), text.len()), text.clone());
+      value := match(digits.parse(u64).ok(), .Some(v) => v, .None => return(.None));
+      mask := _mask(width);
+      cond(
+        !negative => if(value <= mask, Option(VcTerm).Some(bv_term(value, width)), Option(VcTerm).None),
+        (value > ((mask / u64(2)) + u64(1))) => .None,
+        true => .Some(bv_term(u64(0).wrapping_sub(value) & mask, width))
+      )
+    }
+  )
+);
+export(Scalar, pointer_bits, scalar_of_type, sort_of_scalar);
+export(app1, app2, ite_term, bool_term, bv_term, truth_of, bits_of, not_term, eq_term, resize);
+export(prim_term, cast_term, const_term);

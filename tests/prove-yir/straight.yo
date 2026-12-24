@@ -1,0 +1,159 @@
+// Straight-line bodies and branches: what each check of a function needs is
+// in the function. A line marked `// wrong` holds a check that some run of
+// the function fails, and `// open` one that is true and that the generator
+// has no fact for yet. Every other check but a `requires` is proved.
+{ ArrayList } :: import("std/collections/array-list");
+larger :: (fn(a : i32, b : i32, ensures((r >= a) && (r >= b) && ((r == a) || (r == b)))) -> (r : i32))(if(a > b, a, b));
+clamp :: (fn(x : i32, lo : i32, hi : i32, requires(lo <= hi), ensures((r >= lo) && (r <= hi))) -> (r : i32))({
+  if(x < lo, {
+    return(lo);
+  });
+  if(x > hi, hi, x)
+});
+clamp_wrong :: (
+  fn(
+    x : i32,
+    lo : i32,
+    hi : i32,
+    ensures((r >= lo) && (r <= hi)) // wrong
+  ) -> (r : i32)
+)(if(x < lo, lo, if(x > hi, hi, x)));
+// Arithmetic: the operation before a check is exact once its own check passed.
+half_way :: (fn(a : u32, b : u32, requires(a <= b), ensures((r >= a) && (r <= b))) -> (r : u32))(a + ((b - a) / u32(2)));
+next :: (fn(n : i32, requires(n < i32.MAX), ensures(r > n)) -> (r : i32))(n + i32(1));
+next_wrong :: (fn(n : i32) -> i32)(
+  n + i32(1) // wrong
+);
+wraps :: (
+  fn(
+    n : u8,
+    ensures(r > n) // wrong
+  ) -> (r : u8)
+)(n.wrapping_add(u8(1)));
+quotient :: (fn(a : i32, b : i32, requires(b > i32(0)), ensures((r * b) <= a.max(i32(0)))) -> (r : i32))( // open
+  a / b
+);
+quotient_wrong :: (fn(a : i32, b : i32, requires(b != i32(0))) -> i32)(
+  a / b // wrong
+);
+shifted :: (fn(a : u32, n : u32, requires(n < u32(32)), ensures(r <= a)) -> (r : u32))(a >> n);
+narrow :: (fn(n : u32, requires(n < u32(256)), ensures(u32(r) == n)) -> (r : u8))(u8(n));
+narrow_wrong :: (
+  fn(
+    n : u32,
+    ensures(u32(r) == n) // wrong
+  ) -> (r : u8)
+)(u8(n));
+sign :: (fn(n : i8, ensures(i32(r) == i32(n))) -> (r : i64))(i64(n)); // open
+// A place written through a reference.
+bump :: (fn(n : &mut i32, requires(n.* < i32(100)), ensures(n.* == (old(n.*) + i32(1)))) -> unit)({
+  n.* = (n.* + i32(1));
+});
+bump_wrong :: (
+  fn(
+    n : &mut i32,
+    requires(n.* < i32(100)),
+    ensures(n.* == old(n.*)) // wrong
+  ) -> unit
+)({
+  n.* = (n.* + i32(1));
+});
+through_local :: (fn(ensures(r == i32(7))) -> (r : i32))({
+  mut(x) := i32(1);
+  p := &mut x;
+  p.* = i32(7);
+  x
+});
+through_local_wrong :: (
+  fn(
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  mut(x) := i32(1);
+  p := &mut x;
+  p.* = i32(7);
+  x
+});
+// Two references: a write through one says nothing of the other.
+Pair :: struct(a : i32, b : i32);
+derive(Pair, Copy, Clone);
+set_a :: (fn(p : &mut Pair, v : i32, ensures((p.a == v) && (p.b == old(p.b)))) -> unit)({
+  p.a = v;
+});
+set_a_wrong :: (
+  fn(
+    p : &mut Pair,
+    v : i32,
+    ensures(p.a == old(p.a)) // wrong
+  ) -> unit
+)({
+  p.a = v;
+});
+either_side :: (
+  fn(
+    p : &mut Pair,
+    first : bool,
+    ensures((p.a == i32(5)) || (p.b == i32(5)))
+  ) -> unit
+)({
+  if(first, {
+    p.a = i32(5);
+  }, {
+    p.b = i32(5);
+  });
+});
+// A reference that names one of two places: a write through it forgets both.
+one_of_two :: (
+  fn(
+    c : bool,
+    ensures(r == i32(0)) // wrong
+  ) -> (r : i32)
+)({
+  mut(x) := i32(0);
+  mut(y) := i32(0);
+  p := if(c, &mut x, &mut y);
+  p.* = i32(3);
+  x
+});
+read_one_of_two :: (fn(c : bool, ensures((r == i32(1)) || (r == i32(2)))) -> (r : i32))({
+  x := i32(1);
+  y := i32(2);
+  p := if(c, &x, &y);
+  p.*
+});
+// Enums.
+unwrap_or_zero :: (fn(o : Option(u32), ensures((o.is_none() || (r >= u32(0))) && (r <= u32.MAX))) -> (r : u32))(match(o, .Some(v) => v, .None => u32(0)));
+wrapped :: (fn(n : i32, ensures(match(&r, .Some(v) => (v.* == n), .None => (n < i32(0))))) -> (r : Option(i32)))(if(n < i32(0), Option(i32).None, Option(i32).Some(n)));
+wrapped_wrong :: (
+  fn(
+    n : i32,
+    ensures(match(&r, .Some(v) => (v.* != n), .None => (n < i32(0)))) // wrong
+  ) -> (r : Option(i32))
+)(if(n < i32(0), Option(i32).None, Option(i32).Some(n)));
+// Arrays.
+third :: (fn(i : usize, requires(i < usize(3)), ensures(r > i32(0))) -> (r : i32))({ // open
+  xs := [i32(1), i32(2), i32(3)];
+  xs(i)
+});
+third_wrong :: (fn(i : usize) -> i32)({
+  xs := [i32(1), i32(2), i32(3)];
+  xs(i) // wrong
+});
+stored :: (fn(i : usize, requires(i < usize(3)), ensures(r == i32(9))) -> (r : i32))({
+  mut(xs) := [i32(1), i32(2), i32(3)];
+  xs(i) = i32(9);
+  xs(i)
+});
+stored_wrong :: (
+  fn(
+    i : usize,
+    requires(i < usize(3)),
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  mut(xs) := [i32(1), i32(2), i32(3)];
+  xs(i) = i32(9);
+  xs(usize(0))
+});
+main :: (fn() -> unit)({});
+export(main);

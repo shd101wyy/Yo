@@ -1,0 +1,326 @@
+//! The values the generator of proof obligations keeps for the places of a
+//! lowered body, and what a type lets a callee write
+//! (plans/backlog/PROOF_KERNEL.md §11.3).
+//!
+//! A value is IMMUTABLE. A symbol names an unknown value, and a part of a
+//! symbol (a field, a payload, what a reference points at) is a symbol of
+//! its own that the symbol and the part determine (`Symbols.part`), so the
+//! same part read twice is the same term. A write never changes a value: it
+//! stores a new one in the state (`gen.yo`).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ TypeValue, SharedList } :: import("../../types/definitions.yo");
+{ is_unsafe_cell_type } :: import("../../types/guards.yo");
+{ type_carries_origin, type_holds_unsafe_cell } :: import("../../types/utils.yo");
+{ step_base, step_type } :: import("../../yir/place-type.yo");
+{ Body, Step, OwnKind } :: import("../../yir/body.yo");
+{ VcTerm, VcTermNode } :: import("../terms.yo");
+{ encode_term } :: import("../encode.yo");
+// ---------------------------------------------------------------------------
+// Locations
+// ---------------------------------------------------------------------------
+/// Where a path starts: a local (its index over all open frames), or what
+/// the reference named by a symbol points at.
+Root :: enum(Local(i : usize), Ref(sym : usize));
+derive(Root, Copy, Clone, Eq(Root));
+/// One step of a resolved path. No step goes through a reference: `resolve`
+/// replaced each by the place it names. `key` is the step's text, for an
+/// element with the term of its index in it, and `lit` that index when it is
+/// a literal: an index is read once, where the place is.
+PathStep :: struct(step : Step, key : String, lit : Option(usize));
+derive(PathStep, Clone);
+Loc :: struct(root : Root, path : ArrayList(PathStep));
+derive(Loc, Clone);
+/// The step `step` of a path; `index` is the term of an `index` step's local.
+path_step :: (fn(step : Step, index : &Option(VcTerm), ensures(s.key.len() > usize(0))) -> (s : PathStep))(
+  PathStep(
+    step : step,
+    key : match(
+      step,
+      .Field(i) => `f${i}`,
+      .Payload(v, i) => `v${v}.${i}`,
+      .Index(_) => match(index, .Some(t) => `[${encode_term(t)}]`, .None => `[?]`),
+      .DerefRef(_) => `&`,
+      .DerefOwn(_) => `own`,
+      .DerefRaw => `raw`
+    ),
+    lit : match(
+      index,
+      .Some(t) => match(t, Rc(.BvLit(v, _)) => Option(usize).Some(usize(v.*)), _ => Option(usize).None),
+      .None => Option(usize).None
+    )
+  )
+);
+/// Two locations have the same root and the same steps. Two different ones
+/// may still be the same place (`a(i)` and `a(j)`).
+same_loc :: (fn(a : &Loc, b : &Loc, ensures(!same || (a.path.len() == b.path.len()))) -> (same : bool))({
+  if((a.root != b.root) || (a.path.len() != b.path.len()), {
+    return(false);
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < a.path.len(), i = (i + usize(1)), {
+    if(a.path(i).key != b.path(i).key, {
+      return(false);
+    });
+  });
+  true
+});
+/// The path goes into the payload of a counted handle, which other handles
+/// share.
+goes_through_counted :: (fn(loc : &Loc, ensures(!counted || (loc.path.len() > usize(0)))) -> (counted : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < loc.path.len(), i = (i + usize(1)), {
+    if(match(loc.path(i).step, .DerefOwn(handle) => (handle != OwnKind.Box), _ => false), {
+      return(true);
+    });
+  });
+  false
+});
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+/// A value. `Sym` is an unknown value of its symbol's type. `Term` is a
+/// scalar. `Rec` holds the parts of a struct, a tuple, a capture record, an
+/// array or (one part) a `Box`. `Variant` is an enum value whose variant is
+/// known. `RefTo` is a reference to a place of the state.
+ValNode :: enum(
+  Sym(id : usize),
+  Term(t : VcTerm),
+  Rec(parts : ArrayList(Rc(Self))),
+  Variant(v : usize, parts : ArrayList(Rc(Self))),
+  RefTo(at : Loc, is_mut : bool)
+);
+Val :: Rc(ValNode);
+/// Whether two terms are one term: the same variable or the
+/// same literal. A `false` says nothing.
+same_term :: (fn(a : &VcTerm, b : &VcTerm, ensures(same || !match(a, Rc(.BoolLit(x)) => match(b, Rc(.BoolLit(y)) => (x.* == y.*), _ => false), _ => false))) -> (same : bool))(
+  match(
+    a,
+    Rc(.Var(x, _)) => match(b, Rc(.Var(y, _)) => (x.* == y.*), _ => false),
+    Rc(.BvLit(x, w)) => match(b, Rc(.BvLit(y, v)) => ((x.* == y.*) && (w.* == v.*)), _ => false),
+    Rc(.BoolLit(x)) => match(b, Rc(.BoolLit(y)) => (x.* == y.*), _ => false),
+    _ => false
+  )
+);
+_same_vals :: (fn(a : &ArrayList(Val), b : &ArrayList(Val), ensures(!same || (a.len() == b.len()))) -> (same : bool))({
+  if(a.len() != b.len(), {
+    return(false);
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < a.len(), i = (i + usize(1)), {
+    if(!same_val(&a(i), &b(i)), {
+      return(false);
+    });
+  });
+  true
+});
+/// Whether two values are one value. A `false` says nothing.
+same_val :: (fn(a : &Val, b : &Val, ensures(same || !match(a, Rc(.Sym(x)) => match(b, Rc(.Sym(y)) => (x.* == y.*), _ => false), _ => false))) -> (same : bool))(
+  match(
+    a,
+    Rc(.Sym(x)) => match(b, Rc(.Sym(y)) => (x.* == y.*), _ => false),
+    Rc(.Term(x)) => match(b, Rc(.Term(y)) => same_term(x, y), _ => false),
+    Rc(.Rec(x)) => match(b, Rc(.Rec(y)) => _same_vals(x, y), _ => false),
+    Rc(.Variant(v, x)) => match(b, Rc(.Variant(w, y)) => ((v.* == w.*) && _same_vals(x, y)), _ => false),
+    Rc(.RefTo(x, m)) => match(b, Rc(.RefTo(y, n)) => ((m.* == n.*) && same_loc(x, y)), _ => false)
+  )
+);
+// ---------------------------------------------------------------------------
+// Symbols
+// ---------------------------------------------------------------------------
+/// A symbol: its type, and whether the value came in with a parameter and no
+/// callee has written it since (`entry`). A `&mut` that is an `entry` is the
+/// only way to its referent; any other one may be a loan a callee returned,
+/// of a place the state also knows by another name.
+Symbol :: struct(ty : TypeValue, entry : bool);
+Symbols :: struct(
+  all : ArrayList(Symbol),
+  /// `<symbol>/<part>` to the symbol of that part.
+  parts : HashMap(String, usize)
+);
+impl(
+  Symbols,
+  new : (fn(ensures(s.all.len() == usize(0))) -> (s : Self))(Self(all : ArrayList(Symbol).new(), parts : HashMap(String, usize).new())),
+  /// A symbol nothing is known of.
+  fresh : (fn(self : &mut Self, ty : &TypeValue, entry : bool, ensures((id == old(self.all.len())) && (self.all.len() == (id + usize(1))))) -> (id : usize))({
+    self.all.push(Symbol(ty : Rc.clone(ty), entry : entry));
+    self.all.len() - usize(1)
+  }),
+  /// The part `key` of symbol `of`, of type `ty`: one symbol for one part.
+  part : (fn(self : &mut Self, of : usize, key : &String, ty : &TypeValue, entry : bool, ensures(id < self.all.len())) -> (id : usize))({
+    name := `${of}/${key}`;
+    match(
+      self.parts.get(&name).copied(),
+      .Some(found) => found,
+      .None => {
+        id := self.fresh(ty, entry);
+        _new := self.parts.insert(name, id);
+        id
+      }
+    )
+  })
+);
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+/// The type one step reaches. An `index` is read here and not by
+/// `step_type`, because the local it names is another body's when the path
+/// came from another frame.
+path_step_type :: (fn(body : &Body, ty : &TypeValue, step : &PathStep, ensures(next.is_none() || (step.key.len() >= usize(0)))) -> (next : Option(TypeValue)))(
+  match(
+    step.step,
+    .Index(_) => match(
+      step_base(ty),
+      Rc(.Array(element : elem, length : _)) => .Some(Rc.clone(elem)),
+      Rc(.SliceT(elem)) => .Some(Rc.clone(elem)),
+      _ => .None
+    ),
+    _ => step_type(body, ty, step.step).ok()
+  )
+);
+/// The type a reference points at and whether it is a `&mut`.
+Referent :: struct(ty : TypeValue, is_mut : bool);
+referent_of :: (fn(ty : &TypeValue, ensures(r.is_none() || match(ty, Rc(.BoolT) => false, _ => true))) -> (r : Option(Referent)))(
+  match(step_base(ty), Rc(.Reference(pointee, is_mut, _)) => .Some(Referent(ty : Rc.clone(pointee), is_mut : is_mut)), _ => .None)
+);
+/// The parts of a value kept in pieces (`Rec`): the fields of a struct by
+/// value, of a tuple and of a capture record. `.None` for any other type; a
+/// counted cell, a union (its fields overlap) and an `UnsafeCell` (another
+/// name may write it) are never taken apart.
+record_fields :: (fn(ty : &TypeValue, ensures(fields.is_none() || match(ty, Rc(.BoolT) => false, _ => true))) -> (fields : Option(SharedList(TypeValue))))({
+  base := step_base(ty);
+  match(
+    &base,
+    Rc(.Struct({ field_types : fts, is_reference_semantics : is_ref })) => if(is_ref.* || is_unsafe_cell_type(&base), Option(SharedList(TypeValue)).None, Option(SharedList(TypeValue)).Some(Rc.clone(fts))),
+    Rc(.Tuple(_, fts)) => .Some(Rc.clone(fts)),
+    _ => .None
+  )
+});
+/// The payload types of each variant of an enum by value.
+variant_payloads :: (fn(ty : &TypeValue, ensures(vs.is_none() || match(ty, Rc(.BoolT) => false, _ => true))) -> (vs : Option(SharedList(SharedList(TypeValue)))))(
+  match(
+    step_base(ty),
+    Rc(.EnumT({ variant_fields : vfs, is_reference_semantics : is_ref })) => if(is_ref, Option(SharedList(SharedList(TypeValue))).None, Option(SharedList(SharedList(TypeValue))).Some(Rc.clone(vfs))),
+    _ => .None
+  )
+);
+// ---------------------------------------------------------------------------
+// What a value lets its holder write
+// ---------------------------------------------------------------------------
+/// What code that is handed a value of a type can write outside itself.
+/// `lends`: a place some `&mut` was made of (a `&mut` in it, a closure or a
+/// `Dyn` that may hold one, a cell with a reference inside). `raw`: anything
+/// a raw pointer may name (a bare raw pointer in it). A raw pointer that is
+/// a field of a named type is that type's own business, as its origins are:
+/// a type that points into a borrowed place carries the origin.
+Reach :: struct(lends : bool, raw : bool);
+derive(Reach, Copy, Clone, Eq(Reach));
+_NOTHING :: Reach(lends : false, raw : false);
+_ANYTHING :: Reach(lends : true, raw : true);
+/// What either of the two reaches.
+either_reach :: (fn(a : Reach, b : Reach, ensures((r.lends == (a.lends || b.lends)) && (r.raw == (a.raw || b.raw)))) -> (r : Reach))(Reach(lends : (a.lends || b.lends), raw : (a.raw || b.raw)));
+_MAX_DEPTH :: u32(24);
+/// How a walk reaches a part of a type. `named`: inside a named type.
+/// `shared`: through a `&`, where nothing is written but a cell.
+_Path :: struct(named : bool, shared : bool);
+derive(_Path, Copy, Clone, Eq(_Path));
+_reach_list :: (fn(ts : &SharedList(TypeValue), at : _Path, seen : &mut ArrayList(String), depth : u32, ensures(seen.len() >= old(seen.len()))) -> (r : Reach))({
+  (mut(r) : Reach) = _NOTHING;
+  (mut(i) : usize) = usize(0);
+  while(i < ts.len(), i = (i + usize(1)), {
+    match(
+      ts.get(i),
+      .Some(t) => {
+        r = either_reach(r, _reach(&t, at, seen, depth + u32(1)));
+      },
+      .None => ()
+    );
+  });
+  r
+});
+/// Whether the nominal type `id` was walked on a path like `at`; a first
+/// visit is recorded. An id's instances have the same fields up to their
+/// origins (`_carries_origin_inner`), and the origins were read before.
+_visited :: (fn(id : &String, at : _Path, seen : &mut ArrayList(String), ensures(seen.len() >= old(seen.len()))) -> (was : bool))({
+  if(id.len() == usize(0), {
+    return(false);
+  });
+  key := `${id}/${at.named}/${at.shared}`;
+  if(seen.contains(&key), {
+    return(true);
+  });
+  seen.push(key);
+  false
+});
+/// Every type that is not listed as harmless reaches anything.
+_reach :: (fn(ty : &TypeValue, at : _Path, seen : &mut ArrayList(String), depth : u32, ensures(seen.len() >= old(seen.len()))) -> (r : Reach))({
+  if(depth > _MAX_DEPTH, {
+    return(_ANYTHING);
+  });
+  base := step_base(ty);
+  match(
+    &base,
+    Rc((.Unit | .BoolT | .Void | .Never | .Str | .Usize | .Isize)) => _NOTHING,
+    Rc((.Int(_, _) | .Float(_))) => _NOTHING,
+    Rc((.CChar | .CShort | .CUShort | .CInt | .CUInt | .CLong | .CULong | .CLongLong | .CULongLong | .CLongDouble)) => _NOTHING,
+    // The address of a function: calling it is a call of its own.
+    Rc(.Func({ result : _ })) => _NOTHING,
+    Rc(.Pointer(_)) => Reach(lends : false, raw : !at.named),
+    Rc(.Reference(pointee, is_mut, _)) => {
+      writes := (is_mut.* && !at.shared);
+      inner := _reach(pointee, _Path(named : at.named, shared : !writes), seen, depth + u32(1));
+      Reach(lends : (writes || inner.lends), raw : inner.raw)
+    },
+    Rc(.SliceT(elem)) => _reach(elem, at, seen, depth + u32(1)),
+    Rc(.Array(element : elem, length : _)) => _reach(elem, at, seen, depth + u32(1)),
+    Rc(.Tuple(_, fts)) => _reach_list(fts, at, seen, depth),
+    Rc(.Struct({ id : id, field_types : fts })) => cond(
+      // A cell with a borrow inside is written through a `&` too. A type
+      // that keeps its borrow behind a raw pointer writes it as a `&mut`.
+      (type_carries_origin(&base) && (type_holds_unsafe_cell(&base, false) || (!at.shared && _holds_pointer(fts)))) => _ANYTHING,
+      _visited(id, at, seen) => _NOTHING,
+      true => _reach_list(fts, _Path(named : true, shared : at.shared), seen, depth)
+    ),
+    Rc(.EnumT({ id : id, variant_fields : vfs })) => {
+      if(_visited(id, at, seen), {
+        return(_NOTHING);
+      });
+      // The payloads are as bare as the enum is: `?*T` is a raw pointer.
+      (mut(r) : Reach) = _NOTHING;
+      (mut(v) : usize) = usize(0);
+      while(v < vfs.len(), v = (v + usize(1)), {
+        match(
+          vfs.get(v),
+          .Some(fields) => {
+            r = either_reach(r, _reach_list(&fields, at, seen, depth));
+          },
+          .None => ()
+        );
+      });
+      r
+    },
+    Rc(.ExternOpaqueT(_, _)) => Reach(lends : false, raw : !at.named),
+    _ => _ANYTHING
+  )
+});
+/// A field of the list is a raw pointer, or an enum or tuple with one.
+_holds_pointer :: (fn(ts : &SharedList(TypeValue), ensures(!holds || (ts.len() > usize(0)))) -> (holds : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < ts.len(), i = (i + usize(1)), {
+    mut(seen) := ArrayList(String).new();
+    if(match(ts.get(i), .Some(t) => _reach(&t, _Path(named : false, shared : false), &mut seen, u32(0)).raw, .None => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// What a value of type `ty` lets its holder write.
+reach_of :: (fn(ty : &TypeValue, ensures(!r.lends || match(ty, Rc(.BoolT) => false, _ => true))) -> (r : Reach))({
+  mut(seen) := ArrayList(String).new();
+  _reach(ty, _Path(named : false, shared : false), &mut seen, u32(0))
+});
+export(Root, PathStep, Loc, path_step, same_loc, goes_through_counted);
+export(ValNode, Val, same_term, same_val, Symbol, Symbols);
+export(path_step_type, Referent, referent_of, record_fields, variant_payloads);
+export(Reach, either_reach, reach_of);
