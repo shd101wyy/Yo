@@ -197,6 +197,192 @@ impl(
       }
     );
   }),
+  /// The nodes under node `i` that are variables, added to `out`. `seen` marks what
+  /// was visited with `turn`.
+  _variables : (fn(self : &Self, i : u32, turn : u32, seen : &mut ArrayList(u32), out : &mut ArrayList(u32), ensures(out.len() >= old(out.len()))) -> unit)({
+    if(seen(usize(i)) == turn, {
+      return();
+    });
+    seen(usize(i)) = turn;
+    n := self.nodes(usize(i));
+    if((n.op == N_VAR) || (n.op == N_BVAR), {
+      out.push(i);
+    });
+    k := _children(n.op);
+    if(k > usize(0), self._variables(n.a, turn, seen, out));
+    if(k > usize(1), self._variables(n.b, turn, seen, out));
+    if(k > usize(2), self._variables(n.c, turn, seen, out));
+  }),
+  /// The variable that the premise `i` defines: `x = t`, or that under conditions
+  /// (`!c || (x = t)`).
+  _defined : (fn(self : &Self, i : u32, ensures(match(&r, .Some(v) => ((self.nodes(usize(v.*)).op == N_VAR) || (self.nodes(usize(v.*)).op == N_BVAR)), .None => true))) -> (r : Option(u32)))({
+    n := self.nodes(usize(i));
+    if(n.op == N_OR, {
+      return(self._defined(n.b));
+    });
+    if((n.op != N_EQ) && (n.op != N_BEQ), {
+      return(.None);
+    });
+    a := self.nodes(usize(n.a)).op;
+    b := self.nodes(usize(n.b)).op;
+    cond(
+      ((a == N_VAR) || (a == N_BVAR)) => .Some(n.a),
+      ((b == N_VAR) || (b == N_BVAR)) => .Some(n.b),
+      true => .None
+    )
+  }),
+  /// The obligation with fewer premises: those within `rounds` steps of the goal,
+  /// in their order. A step takes the definitions of every variable that is named
+  /// so far, of those that these name, and so on, and the facts about no other
+  /// variable; the next one takes each fact that names one of them. What follows
+  /// from fewer premises follows from all.
+  near : (fn(self : &Self, rounds : usize, requires(rounds > usize(0)), ensures(r.premises.len() <= self.premises.len())) -> (r : Self))({
+    n := self.nodes.len();
+    mut(seen) := ArrayList(u32).new();
+    seen.resize(n, &u32(0));
+    mut(names) := ArrayList(ArrayList(u32)).new();
+    mut(defs) := HashMap(u32, ArrayList(u32)).new();
+    for(self.premises.indices(), i => {
+      mut(vs) := ArrayList(u32).new();
+      self._variables(self.premises(i), u32(i) + u32(1), &mut seen, &mut vs);
+      names.push(vs);
+      match(self._defined(self.premises(i)), .Some(v) => defs.entry(v).or_insert(ArrayList(u32).new()).push(u32(i)), .None => ());
+    });
+    mut(known) := ArrayList(bool).new();
+    known.resize(n, &false);
+    mut(taken) := ArrayList(bool).new();
+    taken.resize(self.premises.len(), &false);
+    mut(todo) := ArrayList(u32).new();
+    self._variables(self.goal, u32(self.premises.len()) + u32(1), &mut seen, &mut todo);
+    for(&todo, v => {
+      known(usize(v.*)) = true;
+    });
+    (mut(round) : usize) = usize(0);
+    while(round < rounds, round = (round + usize(1)), {
+      if(round > usize(0), {
+        // Judged against what is known before the round.
+        mut(more) := ArrayList(u32).new();
+        for(names.indices(), i => {
+          if(!taken(i) && names(i).iter().any({ &known }(v) => known(usize(v.*))), {
+            taken(i) = true;
+            for(names(i).iter(), v => more.push(v.*));
+          });
+        });
+        for(
+          &more,
+          v => if(!known(usize(v.*)), {
+            known(usize(v.*)) = true;
+            todo.push(v.*);
+          })
+        );
+      });
+      while(!todo.is_empty(), {
+        match(
+          todo.pop(),
+          .Some(v) => match(
+            defs.get(&v),
+            .Some(is) => for(is.iter(), i => {
+              if(!taken(usize(i.*)), {
+                taken(usize(i.*)) = true;
+                for(
+                  names(usize(i.*)).iter(),
+                  u => if(!known(usize(u.*)), {
+                    known(usize(u.*)) = true;
+                    todo.push(u.*);
+                  })
+                );
+              });
+            }),
+            .None => ()
+          ),
+          .None => ()
+        );
+      });
+      for(names.indices(), i => {
+        if(names(i).iter().all({ &known }(v) => known(usize(v.*))), {
+          taken(i) = true;
+        });
+      });
+    });
+    mut(out) := self.clone();
+    out.premises.clear();
+    for(self.premises.indices(), i => if(taken(i), out.premises.push(self.premises(i))));
+    out._compact();
+    out
+  }),
+  /// The obligation without the variables that a premise `x = t` defines, each
+  /// replaced by its `t`: `∀ x, x = t → p(x)` says what `p(t)` says. A variable is
+  /// replaced when nothing before its premise names it, so no replacement waits for
+  /// another.
+  inline : (fn(self : &Self, ensures(r.premises.len() <= self.premises.len())) -> (r : Self))({
+    n := self.nodes.len();
+    mut(seen) := ArrayList(u32).new();
+    seen.resize(n, &u32(0));
+    // What each replaced variable is, by its node.
+    mut(is) := HashMap(u32, u32).new();
+    mut(gone) := ArrayList(bool).new();
+    gone.resize(self.premises.len(), &false);
+    for(self.premises.indices(), i => {
+      p := self.nodes(usize(self.premises(i)));
+      mut(vs) := ArrayList(u32).new();
+      v := p.a;
+      if((p.op == N_EQ) || (p.op == N_BEQ), {
+        op := self.nodes(usize(v)).op;
+        fresh := (((op == N_VAR) || (op == N_BVAR)) && (seen(usize(v)) == u32(0)));
+        self._variables(p.b, u32(1), &mut seen, &mut vs);
+        if(fresh && (seen(usize(v)) == u32(0)), {
+          _ := is.insert(v, p.b);
+          gone(i) = true;
+        });
+      });
+      self._variables(self.premises(i), u32(1), &mut seen, &mut vs);
+    });
+    mut(out) := Self._new();
+    out.dropped = self.dropped;
+    out.dropped_why = self.dropped_why.clone();
+    mut(to) := ArrayList(Option(u32)).new();
+    to.resize(n, &Option(u32).None);
+    for(self.premises.indices(), i => {
+      if(!gone(i), {
+        self._copy(self.premises(i), &is, &mut to, &mut out);
+        match(to(usize(self.premises(i))), .Some(m) => if(!out.premises.contains(&m), out.premises.push(m)), .None => ());
+      });
+    });
+    self._copy(self.goal, &is, &mut to, &mut out);
+    out.goal = to(usize(self.goal)).unwrap_or(u32(0));
+    out._compact();
+    out
+  }),
+  /// Adds node `i` to `out` with the replacements `is`; `to` says where it went.
+  _copy : (fn(self : &Self, i : u32, is : &HashMap(u32, u32), to : &mut ArrayList(Option(u32)), out : &mut Self, ensures(to(usize(i)).is_some())) -> unit)({
+    if(to(usize(i)).is_some(), {
+      return();
+    });
+    match(
+      is.get(&i),
+      .Some(t) => {
+        self._copy(t.*, is, to, out);
+        to(usize(i)) = to(usize(t.*));
+        return();
+      },
+      .None => ()
+    );
+    (mut(x) : Node) = self.nodes(usize(i));
+    k := _children(x.op);
+    if(k > usize(0), {
+      self._copy(x.a, is, to, out);
+      x.a = to(usize(x.a)).unwrap_or(u32(0));
+    });
+    if(k > usize(1), {
+      self._copy(x.b, is, to, out);
+      x.b = to(usize(x.b)).unwrap_or(u32(0));
+    });
+    if(k > usize(2), {
+      self._copy(x.c, is, to, out);
+      x.c = to(usize(x.c)).unwrap_or(u32(0));
+    });
+    to(usize(i)) = .Some(if(x.op >= N_ZEXT, out._resize(x), out.add(x)));
+  }),
   /// Keeps the nodes that the premises and the goal reach, and numbers the
   /// variables in the order of their first node.
   _compact : (fn(self : &mut Self, ensures(self.nodes.len() <= old(self.nodes.len()))) -> unit)({
@@ -289,6 +475,21 @@ impl(
     // A literal wider than a word has no bit above it.
     n.lit = if(w >= u32(64), v, v & ((u64(1) << w) - u64(1)));
     self.add(n)
+  }),
+  /// The node `n`, a change of width; of a literal it is a literal, so a product by
+  /// it is linear. One below zero stays as it is when a word does not hold it.
+  _resize : (fn(self : &mut Self, n : Node, requires(n.op >= N_ZEXT), ensures((self.nodes(usize(r)).op == N_LIT) || (self.nodes(usize(r)) == n))) -> (r : u32))({
+    x := self.nodes(usize(n.a));
+    if(x.op != N_LIT, {
+      return(self.add(n));
+    });
+    below := ((n.op == N_SEXT) && (n.v <= u32(64)) && ((x.lit >> u64(n.v - u32(1))) == u64(1)));
+    cond(
+      (n.op == N_EXT) => self._literal(if(n.b >= u32(64), u64(0), x.lit >> u64(n.b)), n.w),
+      !below => self._literal(x.lit, n.w),
+      (n.w <= u32(64)) => self._literal(x.lit | (u64.MAX << u64(n.v)), n.w),
+      true => self.add(n)
+    )
   }),
   /// Whether node `i` is the literal `b`.
   _is : (fn(self : &Self, i : u32, b : bool, ensures(!r || (self.nodes(usize(i)).op == N_BLIT))) -> (r : bool))({
@@ -662,16 +863,16 @@ impl(
           return(.Ok(self.add(_node(N_BNOT, w, u32(0), a, u32(0), u32(0)))));
         },
         .SignExtendOp(k) => {
-          return(.Ok(if(k.* == usize(0), a, self.add(_node(N_SEXT, w + u32(k.*), w, a, u32(0), u32(0))))));
+          return(.Ok(if(k.* == usize(0), a, self._resize(_node(N_SEXT, w + u32(k.*), w, a, u32(0), u32(0))))));
         },
         .ZeroExtendOp(k) => {
-          return(.Ok(if(k.* == usize(0), a, self.add(_node(N_ZEXT, w + u32(k.*), w, a, u32(0), u32(0))))));
+          return(.Ok(if(k.* == usize(0), a, self._resize(_node(N_ZEXT, w + u32(k.*), w, a, u32(0), u32(0))))));
         },
         .ExtractOp(hi, lo) => {
           if((hi.* < lo.*) || (u32(hi.*) >= w), {
             return(.Err(`a malformed 'extract'`));
           });
-          return(.Ok(self.add(_node(N_EXT, u32((hi.* - lo.*) + usize(1)), w, a, u32(lo.*), u32(0)))));
+          return(.Ok(self._resize(_node(N_EXT, u32((hi.* - lo.*) + usize(1)), w, a, u32(lo.*), u32(0)))));
         },
         _ => ()
       );

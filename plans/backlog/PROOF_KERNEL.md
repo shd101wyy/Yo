@@ -344,8 +344,13 @@ encoded", "open" or "refused". Internal tests alone reach it; no command changes
   with SMT-LIB's meaning. A datatype is taken apart into the number of its constructor and its fields. An element of an
   array and the result of a function without a definition are variables: that loses proofs and makes none. A quantifier in
   a goal is not encoded, and one in a premise says nothing.
+- *The premises.* An obligation over YIR has up to thousands of premises and few of them matter. The pass first takes
+  those near the goal (the definitions of what it names, and the facts about nothing else), then one step more, then
+  all, and it replaces a variable that a premise defines by its definition. What follows from fewer premises follows
+  from all, so the choice can lose a proof and makes none.
 - *The pass*: simplex over exact fractions, a wrap as an integer unknown, and cuts from the lattice of the bounds that a
-  solution meets (a parity conflict has no other end). Limits are counts of cases, pivots, kernel steps and terms.
+  solution meets (a parity conflict has no other end). Limits are counts of cases, pivots, nodes read, kernel steps and
+  terms.
 - *The slice* is 21.7 MB of export, 3.4 MB with gzip: 2,240 theorems, 1,202 definitions, 110 inductive types.
   `scripts/lean-slice/export.sh` makes it from a pinned Lean 4.38.0-rc1 and compares its sha256 with the recorded one. Opening
   it took about 13 s on a loaded machine, since every theorem is checked: lane KL's first number. `emit.yo` lists the 45
@@ -365,11 +370,32 @@ valid fixtures. The last column leaves out what the walk's simplifier had closed
 The one linear obligation left open does not hold (Z3: `sat`; its fixture expects that). Every accepted obligation is
 `unsat` for Z3 (N3), in the negative fixtures too.
 
-**The judgment on std waits for KY.** The old walk emits only 39 obligations over std's modules, and 25 of them it closes
-itself: all 39 are accepted, and they are too few to stand for std. A first part of KY's obligations (the prelude and three
-test programs, 378 without the entry clauses, which are the callers' to prove) has 173 that Z3 calls `unsat`, and the
-kernel accepts 170. The other three need bit patterns: a population count, `x & -x`, and `1 << n` against zero. They are
-§11.8's pass 4.
+**The judgment on std: more than half, so K5 goes on as planned.** The population is KY's obligations over every lowered
+body of std, generic functions once per instance: 3,573 (2026-12-25). Three more were refused for their size and seven
+stand in suspending bodies; neither are counted here. The same graph went to the pass and to Z3 (20 s each).
+
+| Kind | Obligations | Accepted by the kernel | Open, Z3 `unsat` | Open, Z3 `sat` | Open, Z3 timeout |
+| --- | --- | --- | --- | --- | --- |
+| overflow | 2,458 | 1,480 | 19 | 907 | 52 |
+| shift | 266 | 213 | 2 | 51 | 0 |
+| bounds | 257 | 246 | 0 | 11 | 0 |
+| division by zero | 249 | 199 | 0 | 50 | 0 |
+| `ensures` | 173 | 25 | 0 | 148 | 0 |
+| `requires` at a call | 167 | 65 | 0 | 102 | 0 |
+| `assert` | 3 | 0 | 0 | 3 | 0 |
+| all | 3,573 | 2,228 (62.4%) | 21 | 1,272 | 52 |
+
+- By fragment: linear 1,477 of 2,215, shifts and bitwise 656 of 1,148, a product or quotient of two values 95 of 210. In the
+  linear fragment nothing that Z3 calls `unsat` stays open.
+- No accepted obligation is `sat` (N3). For 14 of them Z3 gave no answer in its 20 s.
+- **What stays open is mostly not the search's.** `sat` says that the obligation does not follow from its premises: a loop
+  without an invariant, memory, a callee without a clause. More facts from KY close those, not another pass. It is "not
+  proved" and never "refuted".
+- What the pass itself lacks is 21 obligations: 12 need bit patterns (`1 << n` against zero, a population count, `x & -x`) and
+  9 a product or quotient of two values. A bound on a product from the bounds of its factors is no bit pattern but one
+  more fact of the certificate, so it can come before §11.8's pass 4.
+- Time: 1,393 s of one core on a loaded machine for the 2,623 distinct texts, 0.1 s at the median, 2.2 s at the 95th
+  percentile, 33 s at most.
 
 **The ceiling (after K4's first propositions, before any K5 pass beyond KS's).** Lean's own automation (`simp`
 over a lemma set, `omega`, `grind`, `bv_decide`) is run over the obligations as an offline producer of terms,

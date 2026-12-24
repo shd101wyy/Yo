@@ -5,6 +5,8 @@
 //!     query -> graph.yo: nodes -> search.yo: a certificate
 //!           -> emit.yo: a proposition and a proof term -> the kernel
 //!
+//! The proposition can have fewer premises than the query, and a variable that a
+//! premise defines is replaced by its definition; what is proved gives the query.
 //! Only the kernel says "proved". The proposition is built from the nodes alone,
 //! before the search starts, and the kernel judges the term against exactly it.
 //! A fault in the search or in the certificate gives `Refused`.
@@ -28,7 +30,7 @@ slice_axioms :: (fn(ensures(r.len() == usize(3))) -> (r : ArrayList(String)))(
 );
 /// What it took. The counts are the same on every machine.
 Effort :: struct(
-  /// The nodes of the obligation.
+  /// The nodes of the last try.
   nodes : usize,
   cases : usize,
   pivots : usize,
@@ -43,7 +45,8 @@ derive(Effort, Copy, Clone);
 Reason :: enum(
   /// The goal is outside the fragment: why.
   NotEncoded(why : String),
-  /// The search ended without a certificate, by a limit or with a case open.
+  /// The search ended without a certificate, by a limit or with a case open, or
+  /// the kernel reached a limit.
   Open(why : String),
   /// The kernel did not accept the term.
   Refused(error : KernelError)
@@ -56,6 +59,13 @@ Outcome :: enum(
   NotProved(reason : Reason, effort : Effort)
 );
 derive(Outcome, Clone);
+/// The last try has every premise; the ones before it this many rounds less one,
+/// and one part in `SHARE` of the search's limits.
+ROUNDS :: usize(3);
+SHARE :: usize(8);
+_share :: (fn(l : Limits, ensures(r.cases <= l.cases)) -> (r : Limits))(
+  Limits(cases : (l.cases / SHARE), pivots : (l.pivots / SHARE), visits : (l.visits / SHARE), steps : l.steps, terms : l.terms)
+);
 Prover :: struct(session : Session, _base : Mark);
 _effort :: (fn(ensures(r.nodes == usize(0))) -> (r : Effort))(
   Effort(nodes : usize(0), cases : usize(0), pivots : usize(0), terms : usize(0), steps : u64(0), dropped : usize(0))
@@ -78,28 +88,47 @@ impl(
   prove : (fn(self : &mut Self, query : &VcQuery, limits : Limits, ensures(match(&r, .Proved(_, _, e) => (e.nodes > usize(0)), .NotProved(_, _) => true))) -> (r : Outcome))(
     match(Graph.of(query), .Ok(g) => self.prove_graph(g, limits), .Err(why) => .NotProved(.NotEncoded(why), _effort()))
   ),
-  /// `prove` for an obligation that is a graph already.
+  /// `prove` for an obligation that is a graph already: with the premises near its
+  /// goal first, and with all of them last. The limits hold for the last try, and
+  /// the effort is that of all tries.
   prove_graph : (fn(self : &mut Self, g : Graph, limits : Limits, ensures(match(&r, .Proved(_, _, e) => (e.nodes > usize(0)), .NotProved(_, _) => true))) -> (r : Outcome))({
+    mut(spent) := _effort();
+    (mut(rounds) : usize) = usize(1);
+    // One more than the premises of the try before, which are among those of the next.
+    (mut(least) : usize) = usize(0);
+    while(rounds < ROUNDS, rounds = (rounds + usize(1)), {
+      part := g.near(rounds);
+      if((part.premises.len() >= least) && (part.premises.len() < g.premises.len()), {
+        least = (part.premises.len() + usize(1));
+        match(
+          self._try(part.inline(), _share(limits), &mut spent),
+          .Proved(p, t, e) => return(.Proved(p, t, e)),
+          .NotProved(_, _) => ()
+        );
+      });
+    });
+    self._try(g.inline(), limits, &mut spent)
+  }),
+  _try : (fn(self : &mut Self, g : Graph, limits : Limits, spent : &mut Effort, ensures(spent.cases >= old(spent.cases))) -> (r : Outcome))({
     self.session.ck.st.release(self._base);
-    mut(effort) := _effort();
-    effort.nodes = g.nodes.len();
-    effort.dropped = g.dropped;
+    spent.nodes = g.nodes.len();
+    spent.dropped = g.dropped;
     said := state(&mut self.session.ck.st, &mut self.session.ck.sc, &g);
     mut(search) := Search.new(g, limits);
     found := search.run();
-    effort.cases = search.cases;
-    effort.pivots = search.pivots();
+    spent.cases = (spent.cases + search.cases);
+    spent.pivots = (spent.pivots + search.pivots());
     match(
       found,
-      .None => .NotProved(.Open(search.why.clone()), effort),
+      .None => .NotProved(.Open(search.why.clone()), spent.*),
       .Some(cert) => {
         term := prove_term(&mut self.session.ck.st, &mut self.session.ck.sc, &search.g, &said, &cert);
-        effort.terms = (self.session.ck.st.term_count() - self._base.terms);
+        spent.terms = (self.session.ck.st.term_count() - self._base.terms);
         self.session.ck.max_steps = limits.steps;
         self.session.ck.max_terms = (self._base.terms + limits.terms);
         verdict := self.session.judge(said.prop, term);
-        effort.steps = self.session.steps();
-        match(verdict, .Ok(_) => .Proved(said.prop, term, effort), .Err(e) => .NotProved(.Refused(e), effort))
+        spent.steps = (spent.steps + self.session.steps());
+        match(verdict, .Ok(_) => .Proved(said.prop, term, spent.*), .Err(e) => .NotProved(if(e.verdict() == Verdict.NotJudged, .Open(`${e}`), .Refused(e)), spent.*))
       }
     )
   })

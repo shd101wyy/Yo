@@ -108,6 +108,29 @@ _cases :: (fn() -> ArrayList(Case))({
   small.push(_op2(.BvSlt, &b, &_lit(u64(1000), usize(64))));
   out.push(Case(name : `a sum that fits`, query : _query(&small, Rc.clone(&fits)), holds : true));
   out.push(Case(name : `a sum that may wrap`, query : _query(&none, fits), holds : false));
+  // The size of `a` elements of 24 bytes fits: a product by a literal that is widened.
+  size := _op2(.BvMul, &_op1(.ZeroExtendOp(usize(64)), &a), &_op1(.ZeroExtendOp(usize(64)), &_lit(u64(24), usize(64))));
+  sized := vc_eq(&size, &_op1(.ZeroExtendOp(usize(64)), &_op2(.BvMul, &a, &_lit(u64(24), usize(64)))));
+  out.push(Case(name : `a size that fits`, query : _query(&small, Rc.clone(&sized)), holds : true));
+  out.push(Case(name : `a size that may wrap`, query : _query(&none, sized), holds : false));
+  // The width of a literal changes: with its sign, without it, and to fewer bits.
+  low := _lit(u64(4294967289), usize(32));
+  far := _lit(u64(18446744073709551609), usize(64));
+  out.push(Case(name : `-7 in 64 bits`, query : _query(&none, vc_eq(&_op1(.SignExtendOp(usize(32)), &low), &far)), holds : true));
+  out.push(Case(name : `-7 in 64 bits without its sign`, query : _query(&none, vc_eq(&_op1(.ZeroExtendOp(usize(32)), &low), &far)), holds : false));
+  out.push(Case(name : `-7 in 128 bits`, query : _query(&none, _op2(.BvSlt, &_op1(.SignExtendOp(usize(64)), &far), &_lit(u64(0), usize(128)))), holds : true));
+  out.push(Case(name : `the high half of -7`, query : _query(&none, vc_eq(&_op1(.ExtractOp(usize(63), usize(32)), &far), &_lit(u64(4294967295), usize(32)))), holds : true));
+  out.push(Case(name : `the low half of -7`, query : _query(&none, vc_eq(&_op1(.ExtractOp(usize(31), usize(0)), &far), &_lit(u64(4294967295), usize(32)))), holds : false));
+  // Two definitions of one variable, and one that names itself.
+  mut(twice) := ArrayList(VcTerm).new();
+  twice.push(vc_eq(&x, &_op2(.BvAdd, &y, &one)));
+  twice.push(vc_eq(&x, &two));
+  out.push(Case(name : `defined twice`, query : _query(&twice, vc_eq(&y, &one)), holds : true));
+  out.push(Case(name : `defined twice, and another value`, query : _query(&twice, vc_eq(&y, &two)), holds : false));
+  mut(itself) := ArrayList(VcTerm).new();
+  itself.push(vc_eq(&x, &_op2(.BvSub, &y, &x)));
+  out.push(Case(name : `defined by itself`, query : _query(&itself, vc_eq(&_op2(.BvMul, &x, &two), &y)), holds : true));
+  out.push(Case(name : `defined by itself, and another value`, query : _query(&itself, vc_eq(&x, &y)), holds : false));
   // `match(r, .Ok(v) => v, .Err(_) => 0)` where `r` is `Ok(v)` with `v >= 0`.
   mut(q) := new_vc_query(&String.from("q"));
   q.datatypes.push(`R|R_Ok ((R_Ok_value (_ BitVec 32))) R_Err ((R_Err_error E))`);
@@ -154,12 +177,45 @@ _graph :: (fn(q : &VcQuery) -> Graph)(
     }
   )
 );
+_searched :: (fn(c : &Case, g : Graph) -> unit)({
+  mut(s) := Search.new(g, default_limits());
+  found := s.run();
+  assert(found.is_some() == c.holds, `${c.name}: ${s.why}`);
+});
 test("the search closes every query that holds and none that does not", {
   for(&_cases(), c => {
-    mut(s) := Search.new(_graph(&c.query), default_limits());
-    found := s.run();
-    assert(found.is_some() == c.holds, `${c.name}: ${s.why}`);
+    g := _graph(&c.query);
+    // As it is, and without the variables that a premise defines.
+    short := g.inline();
+    _searched(c, g);
+    _searched(c, short);
   });
+});
+test("the premises near a goal are its definitions, then the facts about what these name", {
+  x := _var("x", usize(32));
+  y := _var("y", usize(32));
+  z := _var("z", usize(32));
+  far := _var("far", usize(32));
+  ten := _lit(u64(10), usize(32));
+  mut(ps) := ArrayList(VcTerm).new();
+  ps.push(_op2(.BvUlt, &y, &ten));
+  ps.push(vc_eq(&x, &_op2(.BvAdd, &y, &ten)));
+  ps.push(_op2(.BvUlt, &y, &z));
+  ps.push(_op2(.BvUlt, &z, &far));
+  ps.push(_op2(.BvUlt, &far, &ten));
+  g := _graph(&_query(&ps, _op2(.BvUge, &x, &ten)));
+  assert(g.premises.len() == usize(5), "each premise has a node");
+  one := g.near(usize(1));
+  assert(one.premises.len() == usize(2), `the definition of x, and the fact about y alone: ${one.premises.len()}`);
+  assert(g.near(usize(2)).premises.len() == usize(3), "then what names y");
+  assert(g.near(usize(3)).premises.len() == usize(5), "then what names z, and the fact about what that names");
+  assert(g.near(usize(4)).text() == g.text(), "the premises keep their order");
+  // The definition is gone, and with it the variable.
+  short := one.inline();
+  assert(short.premises.len() == usize(1), "the bound of y is left");
+  assert(short.nodes.len() < one.nodes.len(), "no node names x");
+  mut(s) := Search.new(short, default_limits());
+  assert(s.run().is_some(), &s.why);
 });
 test("the text of an obligation is that of what it asks: no name and no unused node", {
   none := ArrayList(VcTerm).new();
@@ -259,8 +315,8 @@ test("the kernel accepts a proof of every query that holds, refuses a false cert
   assert(p.session.judge(theirs.prop, term).is_err(), "and no other");
   // The limits are steps, and one that is reached is "not proved".
   for([
-    Limits(cases : usize(1), pivots : usize(40000), steps : u64(5000000), terms : usize(20000000)),
-    Limits(cases : usize(4000), pivots : usize(40000), steps : u64(100), terms : usize(20000000))
+    Limits(cases : usize(1), pivots : usize(40000), visits : usize(50000000), steps : u64(5000000), terms : usize(20000000)),
+    Limits(cases : usize(4000), pivots : usize(40000), visits : usize(50000000), steps : u64(100), terms : usize(20000000))
   ], l => {
     match(
       p.prove(&cases(usize(0)).query, l),
