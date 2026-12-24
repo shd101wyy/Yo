@@ -1,0 +1,18 @@
+// expect: E0923
+// As `two-type-parameters`, called by a function that names two origins.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+put :: (fn(generic(T : Type, U : Type), dst : &mut Option(T), v : U) -> unit)({
+  dst.* = .Some(v);
+});
+fwd :: (fn(generic(p : Origin, q : Origin), d : &mut Option(&(str, p)), v : &(str, q)) -> unit)(put(d, v));
+main :: (fn() -> unit)({
+  x := String.from("first value on the heap");
+  mut(o) := Option(&str).Some(x.as_str());
+  {
+    y := String.from("second value on the heap");
+    fwd(&mut o, y.as_str());
+  };
+  match(o, .Some(r) => println(r), .None => ());
+});
+export(main);

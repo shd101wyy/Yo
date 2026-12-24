@@ -88,7 +88,7 @@ pragma(Pragma.AllowUnsafe);
   variable_slot_type,
   find_variable_in_env
 } :: import("../../env.yo");
-{ TYPE_WALK_MAX_DEPTH, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
+{ TYPE_WALK_MAX_DEPTH, origin_parts, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, default_argument_self, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
 { is_io_async_call, is_io_await_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
@@ -12389,6 +12389,57 @@ _wall_reference_arg_roots :: (
   });
   origin_of(arg, env, ctx)
 });
+/// The types that the type variables of the `i`-th slot of `written` stand for in
+/// the specialization, whose slot `instance` has (`slots` where it has none).
+_slot_variable_types :: (
+  fn(written : &SharedList(TypeValue), instance : &SharedList(TypeValue), slots : &SharedList(TypeValue), i : usize, ensures((i < written.len()) || (r.len() == usize(0)))) -> (r : ArrayList(TypeValue))
+)({
+  out := ArrayList(TypeValue).new();
+  w := match(written.get(i), .Some(t) => t, .None => return(out));
+  match(if(i < instance.len(), instance.get(i), slots.get(i)), .Some(t) => _variable_types_into(&w, &t, &mut out, u32(0)), .None => ());
+  out
+});
+/// Push the types that the type variables of `written` stand for in `at`, the
+/// same type in an instance. Where the two have no common shape, `at` itself.
+_variable_types_into :: (fn(written : &TypeValue, at : &TypeValue, out : &mut ArrayList(TypeValue), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
+  vars := ArrayList(String).new();
+  type_var_ids_of(written, &mut vars, u32(0), true);
+  if(vars.len() == usize(0), {
+    return(());
+  });
+  a := match(at, Rc(.ValueSlot(v)) => Rc.clone(v), _ => Rc.clone(at));
+  match(
+    written,
+    Rc(.ValueSlot(w)) => recur(&w.*, &a, out, depth),
+    Rc(.Reference(w, _, _)) => match(&a, Rc(.Reference(p, _, _)) => recur(&w.*, &p.*, out, depth + u32(1)), _ => out.push(a)),
+    _ => {
+      ws := origin_parts(written);
+      as_ := origin_parts(&a);
+      if((ws.len() == usize(0)) || ((ws.len() != as_.len()) || (depth > TYPE_WALK_MAX_DEPTH)), {
+        out.push(a);
+        return(());
+      });
+      (i : usize) = usize(0);
+      while(i < ws.len(), i = (i + usize(1)), {
+        match(ws.get(i), .Some(w) => match(as_.get(i), .Some(p) => _variable_types_into(&w, &p, out, depth + u32(1)), .None => ()), .None => ());
+      });
+    }
+  );
+});
+/// One of `xs` shares a part that carries a reference with one of `ts`
+/// (`_type_shares_origin_part`).
+_any_shares_origin_part :: (fn(xs : &ArrayList(TypeValue), ts : &ArrayList(TypeValue), ensures(!r || ((xs.len() > usize(0)) && (ts.len() > usize(0))))) -> (r : bool))({
+  (i : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    (j : usize) = usize(0);
+    while(j < ts.len(), j = (j + usize(1)), {
+      if(_type_shares_origin_part(&xs(i), &ts(j), u32(0)), {
+        return(true);
+      });
+    });
+  });
+  false
+});
 /// An argument the callee may store through a `&mut` parameter. `held`: it is
 /// lent through a reference (`o : &Bx(E)`) into which only the type variable
 /// `E` leads, so what the callee may store is a value read out of it, which
@@ -12403,12 +12454,17 @@ derive(LentValue, Clone);
 /// occurring among their type arguments. The callee may store any of them
 /// through that `&mut`; `stored` receives those arguments. The type variables
 /// are read in `written`, the slots the callee's definition writes: a
-/// specialized method's own spell the instance's types.
+/// specialized method's own spell the instance's types. Two type variables are
+/// related when `instance`, the slots of the specialization this call runs,
+/// binds them to types with a reference in common: that body is checked at
+/// those types, where a value of the one may be stored as the other
+/// (issues/fixed/2026-12-23-a-value-of-one-type-parameter-stored-as-another-is-no-flow-at-the-call.md).
 _lend_through_solve :: (
   fn(
     op_args : &ArrayList(AstExpr),
     slots : &SharedList(TypeValue),
     written : &SharedList(TypeValue),
+    instance : &SharedList(TypeValue),
     wi : usize,
     w_names : &ArrayList(String),
     w_tvars : &ArrayList(String),
@@ -12422,6 +12478,7 @@ _lend_through_solve :: (
   ) -> ArrayList(OriginRootPlace)
 )({
   solved := ArrayList(OriginRootPlace).new();
+  w_bound := _slot_variable_types(written, instance, slots, wi);
   (xj : usize) = usize(0);
   while(xj < op_args.len(), {
     if(xj != wi, {
@@ -12522,6 +12579,10 @@ _lend_through_solve :: (
                 x_held = t_slot_is_borrow(&x_written);
               });
               ti = (ti + usize(1));
+            });
+            if(!names_it && _any_shares_origin_part(&_slot_variable_types(written, instance, slots, xj), &w_bound), {
+              names_it = true;
+              x_held = t_slot_is_borrow(&x_written);
             });
           });
           if(names_it, {
@@ -13366,7 +13427,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
                   unsafe_cell_payload_types(&t_slot_pointee(&w_slot), &mut w_pointees, u32(0));
                 });
                 stored := ArrayList(LentValue).new();
-                solved := _lend_through_solve(&op_args, &slots, &written, wi, &w_names, &w_tvars, by_type_argument || w_holder_is_param, by_type_alone, &w_pointees, &mut stored, env, ctx);
+                solved := _lend_through_solve(&op_args, &slots, &written, &sc_spec_slots, wi, &w_names, &w_tvars, by_type_argument || w_holder_is_param, by_type_alone, &w_pointees, &mut stored, env, ctx);
                 // A reference binding's value type is its pointee, which carries no
                 // origin: the binding itself is the holder, and its slot type spells
                 // (or infers) the origin the solved set widens (`dst : &mut &(T, p)`).
@@ -13463,7 +13524,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
               });
             });
             n_stored := ArrayList(LentValue).new();
-            (n_solved : ArrayList(OriginRootPlace)) = if(n_unfixed || (n_names.len() > usize(0)), _lend_through_solve(&op_args, &slots, &written, wi, &n_names, &n_tvars, n_by_type_argument, by_type_alone, &n_pts, &mut n_stored, env, ctx), ArrayList(OriginRootPlace).new());
+            (n_solved : ArrayList(OriginRootPlace)) = if(n_unfixed || (n_names.len() > usize(0)), _lend_through_solve(&op_args, &slots, &written, &sc_spec_slots, wi, &n_names, &n_tvars, n_by_type_argument, by_type_alone, &n_pts, &mut n_stored, env, ctx), ArrayList(OriginRootPlace).new());
             // The argument's own other fields (GitHub #2215 Finding 2):
             // `stash(Feed(w)(world : &w, out : &mut seen))` may store
             // `world` through `out` when the slot types both over one origin.
