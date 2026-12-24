@@ -6,6 +6,7 @@ impl(T, Drop(drop : (fn(self : &mut Self) -> unit)(())));
 mk :: (fn(n : i32) -> T)(T(id : n));
 take :: (fn(t : T) -> i32)(t.id);
 take_last :: (fn(n : i32, t : T) -> i32)(t.id + n);
+take_first :: (fn(t : T, n : i32) -> i32)(t.id + n);
 eats :: (fn(t : T) -> bool)(t.id > i32(0));
 lend :: (fn(t : &T, fail : bool) -> Result(i32, i32))(cond(fail => .Err(t.id), true => .Ok(t.id)));
 num :: (fn(fail : bool) -> Result(i32, i32))(cond(fail => .Err(i32(9)), true => .Ok(i32(1))));
@@ -72,9 +73,14 @@ moved_before :: (fn(fail : bool) -> Result(i32, i32))({
     })
   );
 });
+/// `t` is an earlier argument of the call that the exit skips.
+earlier_argument :: (fn(fail : bool) -> Result(i32, i32))({
+  t := mk(i32(5));
+  return(.Ok(take_first(t, try(num(fail)))));
+});
 /// The exit is in one arm, the move in its sibling.
 sibling_arm :: (fn(k : Option(i32), fail : bool) -> Result(i32, i32))({
   t := mk(i32(5));
   match(k, .Some(n) => return(.Ok(n + try(lend(&t, fail)))), .None => .Ok(take(t)))
 });
-export(later_local, own_name, skipped_move, operand_temporary, lent, nested_return, moved_after, moved_before, sibling_arm);
+export(later_local, own_name, skipped_move, operand_temporary, lent, nested_return, moved_after, moved_before, earlier_argument, sibling_arm);
