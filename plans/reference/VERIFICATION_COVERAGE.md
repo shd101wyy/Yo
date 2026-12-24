@@ -75,7 +75,7 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 
 | Id | Answer | What | Example clause | Today | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| INT-1 | can | Comparisons of fixed-width integers | `ensures(r <= a, r <= b)` | runs: `cli/contracts-runtime-ensures` | proved: `tests/spec/verify-straight-line.test.yo#min_i32` | KR | |
+| INT-1 | can | Comparisons of fixed-width integers | `ensures(r <= a), ensures(r <= b)` | runs: `cli/contracts-runtime-ensures` | proved: `tests/spec/verify-straight-line.test.yo#min_i32` | KR | |
 | INT-2 | can | Sums and differences | `ensures(v.* == (old(v.*) + i32(1)))` | runs: `cli/contracts-runtime-old-ensures` | proved: `valid/inout-two-state.yo#inout_bump` | KR | |
 | INT-3 | can | Products, quotients, remainders | `ensures(r == ((n * (n + i32(1))) / i32(2)))` | runs: `cli/compile-asserts-every-runnable-clause` | proved: `valid/loop-invariant.yo#sum_to`, `valid/early-return-ensures.yo#half_e` | K5 | The first pass is linear: a product of two variables is beyond it |
 | INT-4 | not yet | `+`, `-`, `*` and unary `-` never overflow | no clause needed | guard: `cli/int-add-overflow-panics`, `cli/int-neg-overflow-panics` | not tested | KR | CI's prover computes past an overflow with the wrapped value, so a function it proves may still stop at one. That is sound for calls that return |
@@ -94,7 +94,7 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 
 | Id | Answer | What | Example clause | Today | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| BND-1 | can | An index into an `Array(T, N)` is in bounds | `requires(i >= i32(2), i <= i32(9))` | guard: `cli/fixed-array-oob-panics` | proved: `valid/worked-example-array-index.yo#pick` | KR | |
+| BND-1 | can | An index into an `Array(T, N)` is in bounds | `requires(i >= i32(2)), requires(i <= i32(9))` | guard: `cli/fixed-array-oob-panics` | proved: `valid/worked-example-array-index.yo#pick` | KR | |
 | BND-2 | can | An index into an `ArrayList` is in bounds | `requires(i < xs.len())` | guard: not tested | proved: `valid/dml-list-get.yo#get`, `valid/dml-list-get.yo#sum2` | no plan | The check is an `if` and a panic inside std, which the builds' prover will not see as a check ([decided 2026-12-24](../../issues/fixed/2026-12-24-a-list-index-check-is-a-panic-and-no-step-proves-it.md): `Index` states `requires(self.has_index(&idx))`, PROOF_KERNEL K-D14; until std's bodies change this row stands) |
 | BND-3 | can | A byte read of a string is in bounds | `requires(!s.is_empty())` | guard: `cli/str-bytes-oob-panics` | proved: `valid/verify-strings.yo#last_byte` | no plan | As BND-2 |
 | STR-1 | can | Length, equality and joining of strings | `ensures(r.len() == (usize(7) + name.len()))` | runs: `cli/a-requires-reports-its-message` | proved: `valid/verify-strings.yo#greeting`, `valid/verify-strings.yo#same_bytes` | K5 | |
