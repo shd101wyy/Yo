@@ -91,9 +91,9 @@
   Stmt
 } :: import("../../yir/body.yo");
 { operand_type, place_type, step_base } :: import("../../yir/place-type.yo");
-{ AddrForm, ConstForm, PlaceForm, StmtForm, TrapGuard, YirKind } :: import("./kinds.yo");
+{ AddrForm, ConstForm, PlaceForm, RefForm, StmtForm, TrapGuard, YirKind } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, lower, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
-{ local_of_variable } :: import("./places.yo");
+{ local_of_variable, lower_ref } :: import("./places.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -1324,6 +1324,10 @@ lower_builtin :: (
       _ => ()
     ),
     .AddrOf(form) => if(form == AddrForm.Operand, {
+      // Into a slot for a reference the address is the borrow `&place`: the
+      // evaluator writes the reference a function returns as `addr_of(…)`.
+      slot := match(want, .Into(dest) => _reference_view(&try(_place_ty(lx, dest, node))), _ => Option(_Pointee).None);
+      match(slot, .Some(view) => return(lower_ref(lx, node, if(view.is_mut, RefForm.Exclusive, RefForm.Shared), want)), .None => ());
       arg := try(_arg(lx, node, usize(0)));
       at := try(lower_place(lx, &ast_expr_strip_unsafe(&arg)));
       if(!lx.reachable, {
