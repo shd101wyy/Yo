@@ -42,20 +42,21 @@
 { eprint, eprintln } :: import("std/fmt");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob } :: import("../../utils.yo");
-{ ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
-{ is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
-{ TypeValue, fn_result_slot, fn_param_slots } :: import("../../types/definitions.yo");
+{ ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
+{ EvalValue, is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
+{ TypeValue, fn_result_slot, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
-{ is_unit_type, is_some_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
+{ is_unit_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_carries_origin } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def } :: import("../context.yo");
+{ positions, type_view } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
-{ Body, BodyKind, LocalKind, Phase, body_key, body_is_closed, token_position } :: import("../../yir/body.yo");
+{ Body, BodyKind, LocalKind, Phase, body_is_closed, token_position } :: import("../../yir/body.yo");
 { validate, report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
 { YirKind, StmtForm, ConstForm, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
 { lower_const, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind } :: import("./bindings.yo");
@@ -234,16 +235,64 @@ node_is_constant :: (fn(lx : &Lower, node : &AstExpr, ensures(!is_const || !ast_
     .None => false
   )
 );
+/// Whether a value of type `ty` holds a reference that is not `static`
+/// below its top: an origin position that is no call's own, whose origin is
+/// not `static` and that is not a `&str`'s (a string literal's bytes are a
+/// static object). A type with no position table holds none.
+_holds_borrow :: (fn(lx : &mut Lower, ty : &TypeValue, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> (holds : bool))({
+  table := match(positions(&mut lx.types, &type_view(ty)), .Ok(t) => t, .Err(_) => return(false));
+  (mut(k) : usize) = usize(0);
+  (mut(holds) : bool) = false;
+  while((k < table.positions.len()) && !holds, k = (k + usize(1)), {
+    p := table.positions(k).clone();
+    of_str := match(&p.of, Rc(.Reference(pointee, _, _)) => is_str_type(pointee), _ => false);
+    holds = (!p.per_call && !is_static_origin(&p.origin) && !of_str);
+  });
+  holds
+});
+/// Whether the known value `v` has no leaf: an enum's variant with no
+/// payload (`.None`), or a tuple, a struct, an array or a payload made of
+/// such values alone. A value with no leaf holds no reference, whatever its
+/// type has room for.
+_leafless :: (fn(v : &EvalValue, ensures(!empty || !is_unknown_val(v))) -> (empty : bool))(
+  match(
+    v,
+    Rc(.EnumVal(_, fields)) => _all_leafless(&fields.*.*.items),
+    Rc(.StructVal(_, _, field_values)) => field_values.*.*.with(_all_leafless),
+    Rc(.TupleVal(fields)) => fields.*.*.with(_all_leafless),
+    Rc(.ArrayVal(elements)) => elements.*.*.with(_all_leafless),
+    _ => false
+  )
+);
+_all_leafless :: (fn(vs : &ArrayList(EvalValue), ensures(all || (vs.len() > usize(0)))) -> (all : bool))({
+  (mut(i) : usize) = usize(0);
+  (mut(all) : bool) = true;
+  while((i < vs.len()) && all, i = (i + usize(1)), {
+    all = _leafless(&vs(i));
+  });
+  all
+});
 /// A node whose value is known: the `roots` family's operand when the value
 /// is a function or the node's run-time type is a reference (a string
 /// literal's bytes, a constant that is addressed), and a constant otherwise.
+/// A known value whose type holds a reference below its top and that has a
+/// leaf (the `Option(&Foo)` of
+/// `match(Option(Foo).Some(Foo(n : 7)), .Some(v) => .Some(&v), …)`) is no
+/// constant: what it refers to is a temporary of this body, which a
+/// constant cannot say. The body is counted
+/// `unlowered: (known value that holds a reference)`.
 _lower_known :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
   info := try(lx.info(node));
   is_fn := match(info.value(), .Some(v) => is_func_val(&v), .None => false);
-  cond(
-    (is_fn || is_static_address(&info)) => lower_root_operand(lx, node, reach, want),
-    true => lower_const(lx, node)
-  )
+  if(is_fn || is_static_address(&info), {
+    return(lower_root_operand(lx, node, reach, want));
+  });
+  ty := match(expr_info_converted_runtime_type(&info), .Some(converted) => converted, .None => info.ty());
+  has_leaf := match(info.value(), .Some(v) => !_leafless(&v), .None => false);
+  if(has_leaf && _holds_borrow(lx, &ty), {
+    return(.Err(lx.unlowered_as(node, "(known value that holds a reference)")));
+  });
+  lower_const(lx, node)
 });
 /// Whether a head of class `kind` runs even when the evaluator knows the
 /// node's value: the heads `generate_func_call` routes before its
@@ -474,10 +523,10 @@ _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.sc
 /// Declare the parameters of the body: one `param` local for each label of
 /// the function type, in order, found in the scope of the body's root by
 /// the name the body's own function value gives it (`BodySpec.func_value`),
-/// else by the label. A compile-time parameter has no local. A `test`
-/// body has no function type and one parameter, its `io`. `false`, with
+/// else by the label. A compile-time parameter has no local. `false`, with
 /// the parameters before it declared, when a compile-time parameter's value
-/// is not known: the body is a definition-time trial (`_build`).
+/// is not known: the body is a definition-time trial (`_build`). A `test`
+/// body has no function type and one parameter, its `io`.
 _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len() >= old(lx.b.body.signature.params.len()))) -> Result(bool, Stop))({
   root := Rc.clone(lx.spec.root);
   if(lx.spec.kind == BodyKind.Test, {
@@ -679,6 +728,10 @@ _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(
   });
   false
 });
+/// The key of the body rooted at `root` as the knob's lines print it:
+/// `<module>:<row>:<column>#<node>` as `body_key` (src/yir/body.yo) writes
+/// it, with the position of `site_token`.
+_key_text :: (fn(root : &AstExpr, ensures(r.len() >= usize(2))) -> (r : String))(`${token_position(&site_token(root))}#${ast_expr_id(root)}`);
 /// A fault of the builder or a violation of a validator rule in the body
 /// rooted at `root`: one line that names the rule, the body's key, what was
 /// met and where. It ends the process, unless a test keeps bodies
@@ -686,7 +739,7 @@ _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(
 /// `YO_YIR=survey` and `dump` it is printed and the run goes on
 /// (`g_past_faults`).
 _fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep || g_past_faults)) -> unit)({
-  line := `[yir] fault ${rule}: body ${body_key(root)}: ${what} at ${at}`;
+  line := `[yir] fault ${rule}: body ${_key_text(root)}: ${what} at ${at}`;
   if(!g_keep, {
     eprintln(&line);
     if(!g_past_faults, {
@@ -726,7 +779,7 @@ _validated :: (fn(body : &Body, root : &AstExpr, ensures(ok || g_keep || g_past_
     _count(`V8 ${findings(k).class}`);
     if(g_survey, {
       where := match(findings(k).stmt, .Some(st) => `s${st}`, .None => match(findings(k).local, .Some(l) => `_${l}`, .None => String.from("the body")));
-      eprintln(`[yir] V8 ${findings(k).class}: body ${body_key(root)}: ${findings(k).message} at ${where}`);
+      eprintln(`[yir] V8 ${findings(k).class}: body ${_key_text(root)}: ${findings(k).message} at ${where}`);
     });
   });
   true
@@ -772,7 +825,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
       (mut(e) : usize) = usize(0);
       while(e < built.events.len(), e = (e + usize(1)), {
         if(g_survey, {
-          eprintln(`[yir] noted ${built.events(e)}: body ${body_key(&spec.root)}`);
+          eprintln(`[yir] noted ${built.events(e)}: body ${_key_text(&spec.root)}`);
         });
         _count(built.events(e).clone());
       });
@@ -809,7 +862,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
       .Unlowered(head) => {
         met := unlowered_at_take();
         if(g_survey, {
-          eprintln(`[yir] unlowered ${head}: body ${body_key(&spec.root)} at ${match(met, .Some(at) => at, .None => String.from("(no position)"))}`);
+          eprintln(`[yir] unlowered ${head}: body ${_key_text(&spec.root)} at ${match(met, .Some(at) => at, .None => String.from("(no position)"))}`);
         });
         _count(`unlowered: ${head}`);
       },
@@ -922,7 +975,7 @@ _remembered_name :: (fn(at : &String, ensures(match(&found, .Some(n) => (n.len()
 /// function or method is named `<file>:<row>:<column>`, which
 /// `dump:<file>` matches.
 _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : String))({
-  at := token_position(&ast_expr_token(root));
+  at := token_position(&site_token(root));
   written := match(current_forcing_def(), .Some(def) => _name_in(&def.*.expr(), ast_expr_id(root), &String.new()), .None => Option(String).None);
   match(
     written,
