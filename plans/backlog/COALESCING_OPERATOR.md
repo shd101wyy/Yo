@@ -1,8 +1,9 @@
 # `??`: the value of an `Option`, or else
 
-**Status: PROPOSED 2026-12-24, not adopted.** Written by the design adviser (Fable 5.2) for the maintainer's
+**Status: C-1 (the operator, §9) adopted and built 2026-12-24 for v0.2.94; C-2 (the rewrite and the deletions,
+D8) is proposed.** Written by the design adviser (Fable 5.2) for the maintainer's
 question "Can we make Yo support ?? operator like in Blood?". **Recommendation: adopt, for `Option` only**, in
-two steps (§9). Nothing here is built. The registry rows of §12 are added by the PR that adopts it.
+two steps (§9). Where C-1 differs from the text below: §13.
 
 ## 1. The answer
 
@@ -98,14 +99,14 @@ when `T` is not `Copy`).
 
 ## 5. Diagnostics
 
-One new code, for the left side. Its number is the next free one when C-1 lands (E0638 today). The texts are
+One new code, for the left side: E0639 (E0638 is reserved for the `c_include` header checker, MJ42). The texts are
 drafts; each names the rewrite, as E0003 and E0010 do.
 
 | Written | Code | The message says |
 | --- | --- | --- |
-| `r ?? d`, `r : Result(T, E)` | new | `??` takes an `Option` on its left and this is a `Result(T, E)`: `??` would drop the error without a word. To return it: `try(r)`. To drop it in writing: `r.ok() ?? d`. To use it: `r.unwrap_or_else(e => …)` or a `match` |
-| `o ?? d`, `o : &Option(T)` or `&mut Option(T)` | new | The left side is a reference to an `Option`. `o.as_ref() ?? d` yields a `&T` (and `d` must be one); `o.clone() ?? d` yields a `T` |
-| `n ?? d`, `n` of any other type | new | The left side is a `T`, which is never absent |
+| `r ?? d`, `r : Result(T, E)` | E0639 | `??` takes an `Option` on its left and this is a `Result(T, E)`: `??` would drop the error without a word. To return it: `try(r)`. To drop it in writing: `r.ok() ?? d`. To use it: `r.unwrap_or_else(e => …)` or a `match` |
+| `o ?? d`, `o : &Option(T)` or `&mut Option(T)` | E0639 | The left side is a reference to an `Option`. `o.as_ref() ?? d` yields a `&T` (and `d` must be one); `o.clone() ?? d` yields a `T` |
+| `n ?? d`, `n` of any other type | E0639 | The left side is a `T`, which is never absent |
 | `xs.get(i) ?? i32(0)` | E0605 | The left side is an `Option(&i32)`, so `??` yields a `&i32`, and the right side is an `i32`. For an `i32`: `xs.get(i).copied() ?? i32(0)` (`.cloned()` when the type is not `Copy`) |
 | `a ?? b`, `b : Option(T)`; so also `a ?? b ?? c` | E0605 | The right side is the value used when the left is `.None`, a `T`, and this is an `Option(T)`. To try `b` next and then a value: `a ?? (b ?? c)`. For an `Option` result: `a.or(b)` |
 | `s.name ?? d`, a part of another value, not copyable | E0901 | As for `match` today, with the three ways of §3 in the help |
@@ -287,3 +288,17 @@ Considered and not proposed:
 
 `OPERATOR_SET_AND_PRECEDENCE.closed-set` and `.reserved` keep their rows; their anchor text gains the token in
 C-1's PR. [`ROADMAP`](../ROADMAP.md) gets C-1 in v0.2.94's row and a row for v0.2.100 when this is adopted.
+
+## 13. As built (C-1)
+
+- **The lexer decides what `??` is**, not the parser (§7, D6): it is one token after an operand, and as `(??)`, the
+  operator's name; anywhere else two prefix `?`. Every reader of tokens (the parser, the formatter, the LSP) then
+  sees the same thing.
+- **The synthesized nodes sit at the `??` token**, not at the end of the left side (§6): `try`'s nodes sit at the
+  end of their operand, and in `try(x) ?? d` the two would share a position.
+- **The hidden binding and E0926** (§10): `try` marks the names its `match` yields as read by reference
+  (`note_chain_ref_leaves`) when the payload is one, and expects the payload's type of the `match`. `??` does the
+  same, for both arms.
+- **`a` is not checked against `Option(T)` when the whole expression has an expected type `T`** (§3): the hidden
+  binding is untyped, as `try`'s is, so `.None ?? d` is an error, as `match(.None, …)` is.
+- **`yo fix --coalesce` and the warning** go with C-2.

@@ -757,8 +757,37 @@ test("closed operator set: ?* splits into ? and * (Option of pointer)", {
     .None => assert(false, "no token at 0"),
     .Some(tok) => assert(tok.*.value.* == `?`, "? is the Option alias")
   );
-  toks2 := non_ws(lex_or_panic(`??`));
-  assert(toks2.len() == usize(2), "?? splits into ? ?");
+  toks2 := non_ws(lex_or_panic(`??i32`));
+  assert(toks2.len() == usize(3), "prefix ?? is ? ?");
+});
+test("closed operator set: ?? is one token after an operand, two prefix ? elsewhere", {
+  // The number of `??` tokens in `src`, and the number of `?` tokens.
+  count := (fn(src : &String) -> Tuple(usize, usize))({
+    (pairs : usize) = usize(0);
+    (singles : usize) = usize(0);
+    toks := non_ws(lex_or_panic(src));
+    for(&toks, t => {
+      if(t.*.*.value.* == "??", {
+        pairs = (pairs + usize(1));
+      });
+      if(t.*.*.value.* == "?", {
+        singles = (singles + usize(1));
+      });
+    });
+    (pairs, singles)
+  });
+  assert(count(`a ?? b`) == (usize(1), usize(0)), "after a name");
+  assert(count(`a??b`) == (usize(1), usize(0)), "after a name, no spaces");
+  assert(count(`f(x) ?? b`) == (usize(1), usize(0)), "after a call");
+  assert(count(`xs.* ?? b`) == (usize(1), usize(0)), "after a postfix dereference");
+  assert(count(`xs.*??b`) == (usize(1), usize(0)), "after a postfix dereference, no spaces");
+  assert(count("a // why\n  ?? b") == (usize(1), usize(0)), "across a comment");
+  assert(count(`a ?? ??T`) == (usize(1), usize(2)), "an infix one, then a prefix pair");
+  assert(count(`(??)`) == (usize(1), usize(0)), "the operator's name");
+  assert(count(`(o : ??i32)`) == (usize(0), usize(2)), "a type annotation");
+  assert(count(`f(??i32)`) == (usize(0), usize(2)), "an argument");
+  assert(count(`(-> ???i32)`) == (usize(0), usize(3)), "three prefix ?");
+  assert(count(`x * ??i32`) == (usize(0), usize(2)), "after an infix *");
 });
 test("closed operator set: retired &+ splits into & and +", {
   toks := non_ws(lex_or_panic(`p &+ n`));

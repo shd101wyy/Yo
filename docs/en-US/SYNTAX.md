@@ -87,9 +87,12 @@ func(x, y); // a function call with two arguments x and y.
 // Yo has a CLOSED operator set.
 // A run of operator characters is split greedily against two fixed tables;
 // anything not in them is a LEX ERROR, not a user-defined operator.
-//   two-char: != && -> :: := <: << <= == => >= >> ?= ||
+//   two-char: != && -> :: := <: << <= == => >= >> ?= ?? ||
 //   one-char: ! % & * + - / : < = > ? ^ | ~
 //   dot family: . .. ..= ...
+// `a ?? b` is the payload of the Option `a`, or `b` when it is `.None`
+// (ERROR_HANDLING.md). Where no operand stands before it, `??` is two
+// prefix `?`: `??i32` is Option(Option(i32)).
 // Infix operators are translated to a dot method call:
 // But they will be translated as dot method call:
 (3 + 4) * 5; // is the same as

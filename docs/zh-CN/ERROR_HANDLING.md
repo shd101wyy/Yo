@@ -142,6 +142,54 @@ entries := match(
 );
 ```
 
+## 取值，否则：`??`
+
+当 `Option` 类型的 `a` 是 `.Some` 时，`a ?? b` 是它的载荷；当它是 `.None` 时，是
+`b` 的值。`b` 只在这时才求值，并且可以离开而不给出值：`return(…)`、`break`、
+`continue` 或 `panic(…)`。
+
+```yo
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+
+Config :: struct(port : Option(u16));
+port_of :: (fn(c : &Config) -> u16)(c.port ?? u16(8080));
+
+// 没有可用的值时，右侧离开函数。
+first_positive :: (fn(xs : &ArrayList(i32)) -> Option(i32))({
+  for(xs, x => {
+    if(x.* > i32(0), return(.Some(x.*)));
+  });
+  .None
+});
+twice_the_first :: (fn(xs : &ArrayList(i32)) -> i32)({
+  n := (first_positive(xs) ?? return(i32(0)));
+  n * i32(2)
+});
+
+main :: (fn() -> unit)({
+  assert(port_of(&Config(port : .None)) == u16(8080), "the default");
+  assert(port_of(&Config(port : .Some(u16(80)))) == u16(80), "the payload");
+  xs := ArrayList(i32).from([i32(-1), i32(4)]);
+  assert(twice_the_first(&xs) == i32(8), "found");
+  // `get` 借出一个元素，所以载荷是 `&i32`；`.copied()` 使它成为 `i32`。
+  assert((xs.get(usize(9)).copied() ?? i32(7)) == i32(7), "past the end");
+  // 要接着尝试另一个 `Option`，向右分组。
+  assert((xs.get(usize(9)).copied() ?? (first_positive(&xs) ?? i32(0))) == i32(4), "the second");
+});
+export(main);
+```
+
+结果的类型正是载荷的类型，`b` 也是这个类型（E0605）：两侧都不会插入解引用、复制或
+克隆。左侧按值接收，与 `match` 接收被匹配值相同。不可复制的字段不能从其所有者中移出
+（E0901）：`s.name.as_ref() ?? &fallback` 借用它，`s.name.clone() ?? fallback`
+复制它，`s.name.take() ?? fallback` 把它移出并留下 `.None`。
+
+左侧只能是 `Option`（E0639）。`Result` 不行，因为 `??` 会不声不响地丢掉它的错误：
+`try(r)` 返回错误，`r.ok() ?? b` 明确地丢弃它，`r.unwrap_or_else(e => …)` 或
+`match` 使用它。与所有运算符一样，`??` 没有优先级：`x := (a ?? b)`、
+`(a ?? b) == c`。
+
 ## `Error` trait 与 `AnyError`
 
 `Error` 是错误类型实现的 trait（它要求 `Display`）。`AnyError` 是

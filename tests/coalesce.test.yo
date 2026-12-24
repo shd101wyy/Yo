@@ -1,0 +1,335 @@
+//! `a ?? b` (plans/backlog/COALESCING_OPERATOR.md): the payload of the
+//! `Option` `a`, or the value of `b`, which is evaluated only when `a` is
+//! `.None` and may leave instead of giving a value. No deref, copy or clone
+//! is inserted on either side. The refusals (E0639, E0605, E0901, E0003,
+//! E0010) are the cli-case `coalesce-diagnostics`.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+
+some_i32 :: (fn(n : i32) -> Option(i32))(.Some(n));
+no_i32 :: (fn() -> Option(i32))(.None);
+
+test("the payload of .Some, the right side for .None", {
+  assert((some_i32(i32(3)) ?? i32(9)) == i32(3), "Some");
+  assert((no_i32() ?? i32(9)) == i32(9), "None");
+  assert((no_i32() ?? 9) == i32(9), "a literal takes the payload's type");
+  x := (some_i32(i32(4)) ?? i32(0));
+  (y : i32) = (no_i32() ?? i32(5));
+  assert((x + y) == i32(9), "bound, with and without a type");
+  assert(true && (Option(bool).None ?? true), "an operand of &&");
+  mut(z) := i32(1);
+  z = (no_i32() ?? (z + i32(1)));
+  assert(z == i32(2), "assigned");
+});
+
+(mut(g_evals) : i32) = i32(0);
+counted :: (fn(n : i32) -> i32)({
+  g_evals = (g_evals + i32(1));
+  n
+});
+counted_option :: (fn(o : Option(i32)) -> Option(i32))({
+  g_evals = (g_evals + i32(10));
+  o
+});
+test("the left side is evaluated once, the right side only for .None", {
+  g_evals = i32(0);
+  assert((counted_option(.Some(i32(1))) ?? counted(i32(2))) == i32(1), "Some");
+  assert(g_evals == i32(10), "the right side did not run");
+  g_evals = i32(0);
+  assert((counted_option(.None) ?? counted(i32(2))) == i32(2), "None");
+  assert(g_evals == i32(11), "each side ran once");
+});
+
+/// Drops add up in `g_drops`.
+(mut(g_drops) : i32) = i32(0);
+Tok :: struct(n : i32);
+impl(
+  Tok,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + self.n);
+    })
+  )
+);
+_sink :: (fn(t : Tok) -> unit)(());
+some_tok :: (fn(n : i32) -> Option(Tok))(.Some(Tok(n : n)));
+no_tok :: (fn() -> Option(Tok))(.None);
+
+or_return :: (fn(o : Option(i32)) -> i32)({
+  a := Tok(n : i32(1));
+  v := (o ?? return(i32(-1)));
+  b := Tok(n : i32(10));
+  v + b.n + a.n
+});
+or_return_none :: (fn(o : Option(i32)) -> Option(i32))({
+  v := (o ?? return(.None));
+  .Some(v * i32(2))
+});
+/// `t` moves after the `??`: the early exit drops it, the tail path moves it.
+moved_after :: (fn(o : Option(i32)) -> i32)({
+  t := Tok(n : i32(100));
+  v := (o ?? return(i32(0)));
+  _sink(t);
+  v
+});
+/// The right side moves `t` and leaves.
+moved_on_the_right :: (fn(o : Option(i32)) -> i32)({
+  t := Tok(n : i32(1000));
+  v := (o ?? {
+    _sink(t);
+    return(i32(0));
+  });
+  v
+});
+test("a return on the right leaves the function and drops each live local once", {
+  g_drops = i32(0);
+  assert(or_return(.Some(i32(5))) == i32(16), "Some");
+  assert(g_drops == i32(11), "the tail drops a and b");
+  g_drops = i32(0);
+  assert(or_return(.None) == i32(-1), "None");
+  assert(g_drops == i32(1), "the early return drops a only");
+  assert(or_return_none(.Some(i32(4))) == Option(i32).Some(i32(8)), "Some");
+  assert(or_return_none(.None).is_none(), "None");
+  g_drops = i32(0);
+  assert(moved_after(.Some(i32(5))) == i32(5), "Some");
+  assert(g_drops == i32(100), "moved into _sink");
+  assert(moved_after(.None) == i32(0), "None");
+  assert(g_drops == i32(200), "dropped by the early return");
+  g_drops = i32(0);
+  assert(moved_on_the_right(.Some(i32(5))) == i32(5), "Some");
+  assert(g_drops == i32(1000), "dropped at the end");
+  assert(moved_on_the_right(.None) == i32(0), "None");
+  assert(g_drops == i32(2000), "moved on the right, not dropped again");
+});
+
+sum_until_none :: (fn(xs : &ArrayList(Option(i32))) -> i32)({
+  mut(total) := i32(0);
+  for(xs, x => {
+    t := Tok(n : i32(1));
+    total = (total + (x.* ?? break));
+    _n := t.n;
+  });
+  total
+});
+sum_of_some :: (fn(xs : &ArrayList(Option(i32))) -> i32)({
+  mut(total) := i32(0);
+  mut(i) := usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    t := Tok(n : i32(1));
+    v := (xs(i) ?? continue);
+    total = (total + (v * t.n));
+  });
+  total
+});
+test("break and continue on the right", {
+  mut(xs) := ArrayList(Option(i32)).new();
+  xs.push(.Some(i32(1)));
+  xs.push(.None);
+  xs.push(.Some(i32(4)));
+  g_drops = i32(0);
+  assert(sum_until_none(&xs) == i32(1), "break at the .None");
+  assert(g_drops == i32(2), "the local of each of two iterations");
+  g_drops = i32(0);
+  assert(sum_of_some(&xs) == i32(5), "continue past the .None");
+  assert(g_drops == i32(3), "the local of each of three iterations");
+});
+
+or_panic :: (fn(o : Option(i32)) -> i32)(o ?? panic("no value"));
+test("a panic on the right", {
+  assert(or_panic(.Some(i32(7))) == i32(7), "Some");
+});
+
+test("an owned payload is moved out, once", {
+  g_drops = i32(0);
+  {
+    t := (some_tok(i32(1)) ?? Tok(n : i32(10)));
+    assert(t.n == i32(1), "Some");
+  };
+  assert(g_drops == i32(1), "the payload once, and no default was made");
+  g_drops = i32(0);
+  {
+    t := (no_tok() ?? Tok(n : i32(10)));
+    assert(t.n == i32(10), "None");
+  };
+  assert(g_drops == i32(10), "the default once");
+  g_drops = i32(0);
+  d := Tok(n : i32(100));
+  t := (some_tok(i32(1)) ?? d);
+  assert(t.n == i32(1), "Some, and d is the default");
+  assert(g_drops == i32(100), "the default that was not used is dropped");
+  _sink(t);
+  assert(g_drops == i32(101), "the payload");
+  s := (Option(String).None ?? String.from("default"));
+  assert(s == "default", "a String");
+});
+
+Named :: struct(name : Option(String));
+test("a field: as_ref, clone, take", {
+  mut(s) := Named(name : .Some(String.from("ada")));
+  fallback := String.from("nobody");
+  assert((s.name.as_ref() ?? &fallback).len() == usize(3), "as_ref");
+  assert((s.name.clone() ?? String.from("nobody")) == "ada", "clone");
+  assert((s.name.take() ?? String.from("nobody")) == "ada", "take");
+  assert(s.name.is_none(), "taken");
+  assert((s.name.as_ref() ?? &fallback).len() == usize(6), "the right side lends");
+});
+
+_words :: (fn() -> ArrayList(String))({
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("one"));
+  xs.push(String.from("three"));
+  xs
+});
+len_of :: (fn(s : &String) -> usize)(s.len());
+word_or :: (fn(xs : &ArrayList(String), i : usize, d : &String) -> &String)(xs.get(i) ?? d);
+word_or_leave :: (fn(xs : &ArrayList(String), i : usize) -> usize)({
+  w := (xs.get(i) ?? return(usize(0)));
+  w.len()
+});
+bump :: (fn(xs : &mut ArrayList(i32), i : usize) -> bool)({
+  a := (xs.get_mut(i) ?? return(false));
+  a.* = (a.* + i32(1));
+  (b : &mut i32) = (xs.get_mut(i) ?? return(false));
+  b.* = (b.* * i32(10));
+  true
+});
+test("a payload that is a reference stays one", {
+  xs := _words();
+  d := String.from("four");
+  a := (xs.get(usize(1)) ?? &d);
+  (b : &String) = (xs.get(usize(7)) ?? &d);
+  assert((a.len() == usize(5)) && (b.len() == usize(4)), "bound, with and without a type");
+  assert(len_of(xs.get(usize(0)) ?? &d) == usize(3), "an argument");
+  assert((xs.get(usize(9)) ?? &d).len() == usize(4), "a receiver");
+  assert((word_or(&xs, usize(1), &d).len() == usize(5)) && (word_or(&xs, usize(2), &d).len() == usize(4)), "a result, and a named reference on the right");
+  assert((word_or_leave(&xs, usize(1)) == usize(5)) && (word_or_leave(&xs, usize(2)) == usize(0)), "or leave");
+  mut(ns) := ArrayList(i32).new();
+  ns.push(i32(2));
+  assert(bump(&mut ns, usize(0)) && !bump(&mut ns, usize(1)), "&mut");
+  assert(ns(usize(0)) == i32(30), "written through");
+  assert((ns.get(usize(3)).copied() ?? i32(8)) == i32(8), "copied");
+  assert((xs.get(usize(0)).cloned() ?? String.from("x")) == "one", "cloned");
+});
+
+/// One source position, two instances: `T` a reference and `T` a value.
+pick :: (fn(generic(T), o : Option(T), d : T) -> T)(o ?? d);
+test("a generic right side, with T a value, an owned value and a reference", {
+  assert(pick(some_i32(i32(1)), i32(2)) == i32(1), "i32, Some");
+  assert(pick(no_i32(), i32(2)) == i32(2), "i32, None");
+  n := i32(5);
+  m := i32(6);
+  assert(pick(Option(&i32).None, &n).* == i32(5), "&i32, None");
+  assert(pick(Option(&i32).Some(&m), &n).* == i32(6), "&i32, Some");
+  assert(pick(Option(String).None, String.from("ab")) == "ab", "String, None");
+});
+
+test("a chain: parenthesized on the right, and nested Options to the left", {
+  assert((no_i32() ?? (some_i32(i32(2)) ?? i32(3))) == i32(2), "the second");
+  assert((no_i32() ?? (no_i32() ?? i32(3))) == i32(3), "the last");
+  (nested : ??i32) = .Some(.Some(i32(4)));
+  assert((nested ?? no_i32() ?? i32(5)) == i32(4), "Some(Some)");
+  (inner_none : ??i32) = .Some(.None);
+  assert((inner_none ?? some_i32(i32(9)) ?? i32(5)) == i32(5), "Some(None)");
+  (none : ??i32) = .None;
+  assert((none ?? some_i32(i32(9)) ?? i32(5)) == i32(9), "None");
+});
+
+type_of_two :: (fn(o : ??i32) -> bool)(match(o, .Some(.Some(_)) => true, _ => false));
+test("a prefix `??T` is Option(Option(T))", {
+  assert(type_of_two(.Some(.Some(i32(1)))), "Some(Some)");
+  assert(!type_of_two(.Some(.None)), "Some(None)");
+});
+
+late :: (fn(n : i32, io : Io) -> Impl(Future(Option(i32))))(
+  io.async((io : Io) => cond((n > i32(0)) => .Some(n), true => .None))
+);
+later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async((io : Io) => n));
+both_sides :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    t := Tok(n : i32(1));
+    v := (io.await(late(n, io)) ?? io.await(later(i32(50), io)));
+    v + t.n
+  })
+);
+leaves_the_body :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    t := Tok(n : i32(1));
+    v := (io.await(late(n, io)) ?? return(i32(-1)));
+    w := io.await(later(v, io));
+    w + t.n
+  })
+);
+test("an await on each side, and a return from an io.async body", {
+  g_drops = i32(0);
+  assert(io.await(both_sides(i32(3), io)) == i32(4), "Some");
+  assert(io.await(both_sides(i32(-3), io)) == i32(51), "None");
+  assert(io.await(leaves_the_body(i32(3), io)) == i32(4), "Some");
+  assert(io.await(leaves_the_body(i32(-3), io)) == i32(-1), "None");
+  assert(g_drops == i32(4), "one local each");
+});
+
+doubled :: (fn(xs : &ArrayList(Option(i32))) -> Impl(Iterator(Item := i32)))(
+  gen({ xs }() => {
+    for(xs, x => {
+      v := (x.* ?? {
+        yield(i32(-1));
+        i32(0)
+      });
+      yield(v * i32(2));
+    });
+  })
+);
+test("a yield on the right in a gen body", {
+  mut(xs) := ArrayList(Option(i32)).new();
+  xs.push(.Some(i32(4)));
+  xs.push(.None);
+  mut(out) := ArrayList(i32).new();
+  for(doubled(&xs), v => {
+    out.push(v);
+  });
+  assert(out.len() == usize(3), "three items");
+  assert((out(usize(0)) == i32(8)) && (out(usize(1)) == i32(-1)) && (out(usize(2)) == i32(0)), "8, -1, 0");
+});
+
+under_limit :: (fn(x : i32, limit : Option(i32), requires(x <= (limit ?? i32(100))), ensures(r <= (limit ?? i32(100)))) -> (r : i32))(x);
+/// Each `return` written on the right side checks the `ensures`.
+bounded :: (fn(o : Option(i32), ensures(r <= i32(100))) -> (r : i32))({
+  v := (o ?? return(i32(-1)));
+  v + i32(1)
+});
+test("in a requires and an ensures, and an early exit that is checked", {
+  assert(under_limit(i32(3), .None) == i32(3), "no limit");
+  assert(under_limit(i32(3), .Some(i32(5))) == i32(3), "a limit");
+  assert((bounded(.Some(i32(3))) == i32(4)) && (bounded(.None) == i32(-1)), "both exits");
+});
+
+known :: Option(i32).Some(42);
+missing :: Option(i32).None;
+KNOWN :: (known ?? 0);
+MISSING :: (missing ?? 99);
+scaled :: (fn(comptime(k) : Option(i32), x : i32) -> i32)(x * (k ?? i32(3)));
+test("at compile time", {
+  comptime_assert(KNOWN == 42, "a :: constant, Some");
+  comptime_assert(MISSING == 99, "a :: constant, None");
+  assert(scaled(.Some(i32(2)), i32(5)) == i32(10), "a comptime parameter, Some");
+  assert(scaled(.None, i32(5)) == i32(15), "a comptime parameter, None");
+});
+
+test("in a closure, and beside try", {
+  (f : Impl(Fn(o : Option(i32)) -> i32)) = (o => {
+    v := (o ?? return(i32(-1)));
+    v + i32(1)
+  });
+  assert((f(.Some(i32(1))) == i32(2)) && (f(.None) == i32(-1)), "a closure's own return");
+  g := (fn(o : Option(Option(i32))) -> Option(i32))(.Some(try(o) ?? i32(7)));
+  assert(g(.Some(.None)) == Option(i32).Some(i32(7)), "the default of the inner");
+  assert(g(.None).is_none(), "try returned");
+});
+
+test("binding (??) is a compile error: the right side must stay lazy", {
+  comptime_expect_error({
+    (??) :: (fn(a : Option(i32), b : i32) -> i32)(b);
+    ()
+  });
+});

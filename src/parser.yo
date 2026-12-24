@@ -139,10 +139,10 @@ _e0003_fn_type_head :: (fn(e : &AstExpr) -> String)(
     Rc(.Atom(_, _)) => String.new()
   )
 );
-/// The ten operators a compound assignment would pair with `=` (`x += 1`,
-/// `x <<= 1`): the arithmetic and bitwise binary operators.
+/// The operators a compound assignment would pair with `=` (`x += 1`,
+/// `x <<= 1`, `x ??= d`): the arithmetic and bitwise binary operators and `??`.
 _is_compound_assignment_op :: (fn(v : &String) -> bool)(
-  (v.* == "+") || (v.* == "-") || (v.* == "*") || (v.* == "/") || (v.* == "%") || (v.* == "&") || (v.* == "|") || (v.* == "^") || (v.* == "<<") || (v.* == ">>")
+  (v.* == "+") || (v.* == "-") || (v.* == "*") || (v.* == "/") || (v.* == "%") || (v.* == "&") || (v.* == "|") || (v.* == "^") || (v.* == "<<") || (v.* == ">>") || (v.* == "??")
 );
 /// A capture-list borrow pun in decision 42's spelling: `&y` or `&mut z`, a
 /// prefix sigil on one identifier (plans/reference/VALUES_AND_OWNERSHIP.md decision 35).
@@ -2252,10 +2252,10 @@ impl(
   /// `x += 1`, `x |= m`, `x <<= 1` (E0010): Yo has no compound assignment.
   /// The lexer splits `+=` into `+` and `=`, so the operator's right operand
   /// would start at `=` and the error used to be a paren-less call at the
-  /// next token. The check keys on an `=` ADJACENT to one of the ten
-  /// arithmetic and bitwise operators, so `a |- 1` (`|` and a prefix minus)
+  /// next token. The check keys on an `=` ADJACENT to one of those
+  /// operators (`_is_compound_assignment_op`), so `a |- 1` (`|` and a prefix minus)
   /// and `a <= b` (one token) stay what they are. The repair writes
-  /// `x = (x + 1)` when the target and the right operand each read back from
+  /// `x = (x + 1)` (`x = .Some(x ?? d)`) when the target and the right operand each read back from
   /// the source and the edit stays on one line.
   reject_compound_assignment : (fn(self : &mut Self, target : &AstExpr, op : &Token, op_idx : usize) -> Result(unit, AnyError))({
     opv := op.*.*.value.*.clone();
@@ -2299,7 +2299,9 @@ impl(
     );
     shown_target := cond((target_text.len() > usize(0)) => target_text.clone(), true => String.from("x"));
     shown_rhs := cond((rhs_text.len() > usize(0)) => rhs_text.clone(), true => String.from("y"));
-    written := `${shown_target} = (${shown_target} ${opv} ${shown_rhs})`;
+    // `x ?? y` is the payload, so what `x` takes is a `.Some` of it.
+    head := if(opv == "??", String.from(".Some("), String.from("("));
+    written := `${shown_target} = ${head}${shown_target} ${opv} ${shown_rhs})`;
     msg := `Yo has no compound assignment: \`${opv}=\` is an operator followed by \`=\`. Write the assignment out: \`${written}\`.`;
     op_byte := usize(op.*.*.byte_offset);
     one_line := (
@@ -2326,7 +2328,7 @@ impl(
                 &msg,
                 Option(String).None,
                 Span(path : op.*.*.module_path.*.clone(), row : usize(op.*.*.row), col : usize(op.*.*.column), len : edited_runes),
-                `= (${target_text} ${opv} ${rhs_text})`,
+                `= ${head}${target_text} ${opv} ${rhs_text})`,
                 `write \`${written}\``
               )
             )

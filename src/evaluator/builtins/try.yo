@@ -135,6 +135,22 @@ _shape_of :: (fn(t : &TypeValue) -> _TryShape)({
 /// The error type `E` of a `Result(T, E)`, `.None` for any other type
 /// (a shape form's `try_build` helper, src/evaluator/builtins/derive.yo).
 result_shape_error :: (fn(t : &TypeValue) -> Option(TypeValue))(match(_shape_of(t), .OnResult(e) => Option(TypeValue).Some(Rc.clone(e)), _ => Option(TypeValue).None));
+/// The payload `T` of an `Option(T)`, `.None` for any other type (`??`,
+/// src/evaluator/builtins/coalesce.yo).
+option_shape_payload :: (fn(t : &TypeValue) -> Option(TypeValue))({
+  if(!_is_option_shape(&_shape_of(t)), {
+    return(Option(TypeValue).None);
+  });
+  match(
+    &_resolved(t),
+    Rc(.EnumT({ variant_fields : vfs })) => match(
+      vfs.get(usize(1)),
+      .Some(fields) => match(fields.get(usize(0)), .Some(p) => Option(TypeValue).Some(Rc.clone(p)), .None => Option(TypeValue).None),
+      .None => Option(TypeValue).None
+    ),
+    _ => Option(TypeValue).None
+  )
+});
 /// The payload `try` yields, when it is a reference: `&U` for an
 /// `Option(&U)` or a `Result(&U, E)`.
 _reference_payload_of :: (
@@ -654,3 +670,5 @@ _require_from :: (fn(dst : &TypeValue, src : &TypeValue, at : &Token, env : &Env
 export(evaluate_try, evaluate_try_match, _place_template, _expand_to);
 // The shape forms (derive.yo) lower through the same channel.
 export(_retoken, _placed_id, result_shape_error);
+// `??` lowers the way `try` does (coalesce.yo).
+export(option_shape_payload);

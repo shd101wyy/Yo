@@ -360,10 +360,11 @@ export(main);
   enclosing fn, closure or `io.async` body (`From`-converted, else E0935); on
   an `Option`, the `.Some` value or `return(.None)`. Same kind both sides
   (E0934); not in `test(...)`. `opt.ok_or(err)`/`res.ok()` convert.
+- `opt ?? d` is the `.Some` value, else `d`, lazy: `d` may be
+  `return(..)`, `break`, `panic(..)`. A `Result`: `r.ok() ?? d`.
 - Several error enums: a variant holding each, and
   `impl(E, From(A)(from : (e -> .A(e))), From(B)(…));`.
-- `opt == .None` needs `Eq` on the payload (E0610); `is_none()` and `match`
-  work for every `T`.
+- `opt == .None` needs `Eq` on the payload (E0610); `is_none()` does not.
 - `unwrap`/`expect` panic: prefer `match`, `unwrap_or`, `map`, ...
   (`assert`/`panic` are for bugs; a panic ends the process).
 
@@ -551,7 +552,7 @@ gets a help line with the Yo spelling.
 | `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)` |
 | `m.lock()`, `c.borrow_mut()` | `m.with_lock(v => ..)`, `c.with_mut(v => ..)` on `RefCell`; no guards |
 | `thread::spawn`, `JoinHandle<T>` | `Thread(T).spawn((io : Io) => ..)`, `t.join()` |
-| `expr?` | `try(expr)`: a builtin, not an operator |
+| `expr?` | `try(expr)` |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` |
 | `num_bigint::BigUint` | `BigNat` (`std/big-nat`) |
 
@@ -559,7 +560,7 @@ gets a help line with the Yo spelling.
 
 - `yo context --docs` lists manuals, `--doc INDEX` maps topics,
   `--doc STRINGS` prints one. A contract is checked at run time; no command
-  proves one in this release (`--doc FORMAL_VERIFICATION`). A `requires` on
+  proves one (`--doc FORMAL_VERIFICATION`). A `requires` on
   compile-time values alone is decided per call (`false`: E1109).
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is
   `lemma(...)` (a `unit` fn with an `ensures`), cited as `ghost(name(args));`.

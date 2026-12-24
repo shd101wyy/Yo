@@ -35,7 +35,7 @@
 /// `p &+ n` now lexes as `p`,`&`,`+`,`n` and fails loudly at parse
 /// (mixed adjacent operators need parens).
 _is_two_char_operator :: (fn(s : &String) -> bool)(
-  (s.* == "!=") || (s.* == "&&") || (s.* == "->") || (s.* == "::") || (s.* == ":=") || (s.* == "<:") || (s.* == "<<") || (s.* == "<=") || (s.* == "==") || (s.* == "=>") || (s.* == ">=") || (s.* == ">>") || (s.* == "?=") || (s.* == "||")
+  (s.* == "!=") || (s.* == "&&") || (s.* == "->") || (s.* == "::") || (s.* == ":=") || (s.* == "<:") || (s.* == "<<") || (s.* == "<=") || (s.* == "==") || (s.* == "=>") || (s.* == ">=") || (s.* == ">>") || (s.* == "?=") || (s.* == "??") || (s.* == "||")
 );
 /// `==>` — ghost implication (V5, plans/backlog/FORMAL_VERIFICATION.md §6)
 /// — is the ONLY three-char operator, matched before the greedy two-char
@@ -49,6 +49,25 @@ _REMOVED_SPLICE_OPERATOR_MESSAGE :: "`...#` is not an operator";
 _is_one_char_operator :: (fn(s : &String) -> bool)(
   (s.* == "!") || (s.* == "%") || (s.* == "&") || (s.* == "*") || (s.* == "+") || (s.* == "-") || (s.* == "/") || (s.* == ":") || (s.* == "<") || (s.* == "=") || (s.* == ">") || (s.* == "?") || (s.* == "^") || (s.* == "|") || (s.* == "~")
 );
+/// The tokens so far end an operand, so an operator written next is an infix
+/// one: the last token that is not whitespace or a comment is an atom, a
+/// closing bracket, or the operator of a postfix `.*`. It is what tells the
+/// infix `??` (one token) from two prefix `?` (`??i32` is
+/// `Option(Option(i32))`): plans/backlog/COALESCING_OPERATOR.md D6.
+_ends_operand :: (fn(tokens : &ArrayList(Token), ensures(!r || (tokens.len() > usize(0)))) -> (r : bool))({
+  (i : usize) = tokens.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    match(
+      tokens(i).*.kind,
+      (.Whitespace | .SingleLineComment | .MultiLineComment | .DocLineComment | .InnerDocLineComment | .DocBlockComment | .InnerDocBlockComment) => (),
+      (.Identifier | .Bool | .Integer | .Float | .StringLit | .CharLit | .TemplateString | .RParen | .RBracket | .RCurlyBracket) => return(true),
+      .Operator => return((i > usize(0)) && (tokens(i - usize(1)).*.kind == TokenKind.Dot)),
+      _ => return(false)
+    );
+  });
+  false
+});
 _CR :: u8(13);
 _LF :: u8(10);
 /// The text of a Yo source file: its bytes with each CR LF pair replaced by
@@ -284,7 +303,16 @@ tokenize_span :: (
             });
           });
           if((tok_len == usize(0)) && ((k + usize(2)) <= run_len), {
-            if(_is_two_char_operator(op_str.substring(k, k + usize(2))), {
+            two := op_str.substring(k, k + usize(2));
+            // `??` is the operator after an operand, and alone in
+            // parentheses (`(??)`, the operator's name). Anywhere else the
+            // two characters are two prefix `?`.
+            is_prefix_pair := (
+              (two == "??") && !_ends_operand(&tokens) && !(
+                (run_len == usize(2)) && (chars.get(j).copied().unwrap_or(null_rune).char == u32(0x29))
+              )
+            );
+            if(!is_prefix_pair && _is_two_char_operator(&two), {
               tok_len = usize(2);
             });
           });

@@ -74,6 +74,7 @@ json :: import("std/encoding/json");
   E_ERASED_FUTURE_RESULT,
   E_TRAIT_MEMBER_WITHOUT_CONTRACT,
   E_OBSERVER_FORM,
+  E_COALESCE_LEFT,
   E_GENERIC_BOUND_MISSING,
   E_NOT_DERIVABLE,
   E_SHAPE_FORM,
@@ -1981,6 +1982,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "Counter :: trait(\n  count : (fn(self : &Self) -> i64),\n  tick : (fn(self : &mut Self, ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)\n);\nSteps :: struct(n : i64);\nimpl(\n  Steps,\n  Counter(\n    count : (fn(self : &Self) -> i64)(self.n),\n    tick : (fn(self : &mut Self) -> unit)({\n      self.n = (self.n + i64(1));\n    })\n  )\n);\n",
       "`count` returns the field that `tick` advances, so the clause reads the state directly.",
       "`count` 返回 `tick` 推进的字段，因此子句直接读取该状态。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_COALESCE_LEFT,
+      "`??` whose left side is not an `Option`",
+      "`??` 的左侧不是 `Option`",
+      "`a ?? b` takes an `Option(T)` by value on its left: a `Result`, a reference to an `Option` and a value that is never absent are refused.",
+      "`a ?? b` 的左侧按值接收一个 `Option(T)`：`Result`、对 `Option` 的引用以及不可能缺失的值都会被拒绝。",
+      "`a ?? b` is the payload of `a` when `a` is `.Some`, and the value of `b` when it is `.None`. The left side is an `Option`, taken by value as a `match` takes its scrutinee. A `Result` is refused, because the operator would drop the error without a word: `try(r)` returns the error, `r.ok() ?? b` drops it in writing, `r.unwrap_or_else(e => …)` and `match` use it. A `&Option(T)` or `&mut Option(T)` is refused, because the payload could only be borrowed: `o.as_ref() ?? b` yields a `&T` (and `b` is one), `o.clone() ?? b` yields a `T`. Any other type is never absent, so there is nothing for `??` to do.",
+      "当 `a` 是 `.Some` 时，`a ?? b` 是 `a` 的载荷；当它是 `.None` 时，是 `b` 的值。左侧是一个 `Option`，像 `match` 接收被匹配值那样按值接收。`Result` 会被拒绝，因为该运算符会不声不响地丢掉错误：`try(r)` 返回错误，`r.ok() ?? b` 明确地丢弃它，`r.unwrap_or_else(e => …)` 和 `match` 使用它。`&Option(T)` 或 `&mut Option(T)` 会被拒绝，因为只能借用载荷：`o.as_ref() ?? b` 得到 `&T`（`b` 也是引用），`o.clone() ?? b` 得到 `T`。其他类型不可能缺失，`??` 无事可做。",
+      "port_of :: (fn(text : bool) -> Result(u16, bool))(if(text, .Ok(u16(80)), .Err(false)));\nmain :: (fn() -> unit)({\n  _p := (port_of(true) ?? u16(8080));\n});\nexport(main);\n",
+      "port_of :: (fn(text : bool) -> Result(u16, bool))(if(text, .Ok(u16(80)), .Err(false)));\nmain :: (fn() -> unit)({\n  _p := (port_of(true).ok() ?? u16(8080));\n});\nexport(main);\n",
+      "`.ok()` turns the `Result` into an `Option`, which says in the text that the error is dropped.",
+      "`.ok()` 把 `Result` 变成 `Option`，在文本里说明了错误被丢弃。"
     )
   );
   out.push(

@@ -218,6 +218,15 @@ BF_TRY :: "try";
 /// written only by `evaluate_try`, after the binding of the operand, and
 /// expands to the `match` once the subject's type is known.
 BF_TRY_MATCH :: "__yo_try_match";
+/// `a ?? b`: the payload of the `Option` `a`, or the value of `b`, which is
+/// evaluated only when `a` is `.None` and may leave instead of giving a value
+/// (plans/backlog/COALESCING_OPERATOR.md). The evaluator expands it to a
+/// binding of `a` and a `match` (`evaluate_coalesce`).
+BF_COALESCE :: "??";
+/// The second half of `??`'s expansion: `__yo_co_match(subject, b)` is
+/// written only by `evaluate_coalesce`, after the binding of the left side,
+/// and expands to the `match` once the subject's type is known.
+BF_COALESCE_MATCH :: "__yo_co_match";
 /// `gen(closure)`: a generator, a value of its own anonymous type that
 /// implements `Iterator` (plans/backlog/GENERATORS.md §1, G1). The closure is
 /// a literal with no parameters; its body is the generator's body, stepped by
@@ -1908,7 +1917,7 @@ export(BK_TRAIT, BK_IMPL_UPPER, BK_IMPL_LOWER, BK_PTR);
 export(BK_COMPTIME_LIST_TYPE, BK_FUTURE, BK_CONCRETE, BK_DYN_UPPER, BK_DYN_LOWER);
 export(BK_OP_AND, BK_OP_OR, BK_COMPTIME_LIST_VAL, BK_REF, BK_OWN, BK_SINK, BK_YO_CELL, BK_YO_ATOMIC_CELL);
 export(BF_COMPTIME_ASSERT, BF_COMPTIME_FN, BF_COMPTIME_PRINT, BF_COMPTIME_EXPECT_ERROR, BF_COMPTIME_READ_FILE, BF_COMPTIME_JSON_PARSE, BF_COMPTIME_TOML_PARSE);
-export(BF_TRY, BF_TRY_MATCH, BF_GEN, BF_CORO, BF_YIELD, BF_YO_GEN_NEXT, BF_YO_GEN_DROP, BF_YO_CORO_RESUME, BF_YO_CORO_ARG, BF_YO_STEP_TYPE);
+export(BF_TRY, BF_TRY_MATCH, BF_COALESCE, BF_COALESCE_MATCH, unwraps_option_payload, BF_GEN, BF_CORO, BF_YIELD, BF_YO_GEN_NEXT, BF_YO_GEN_DROP, BF_YO_CORO_RESUME, BF_YO_CORO_ARG, BF_YO_STEP_TYPE);
 export(BF_PANIC, BF_SOURCE_LOCATION, BF_CALLER_LOCATION, BF_ASM, BF_GLOBAL_ASM, BF_CONSUME, BF_DROP, DROP_GLUE_METHOD_LABEL, synthesized_drop_code, BF_VA_START);
 export(BF_YO_CLAUSE_SCOPE, BF_REQUIRES, BF_ENSURES, BF_INVARIANT, BF_DECREASES, BF_ASSUMED, BF_LAW, BF_REFINE, BF_GHOST, BF_LOGIC, BF_LEMMA, BF_OLD, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_SEQ_UNIT, BF_SEQ_APPEND, BF_SEQ_LEN, BF_SEQ_NTH, BF_SEQ_OF, BF_PRODUCED, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_DISTINCT, BF_STR_BYTES, BF_MS_SINGLE, BF_MS_ADD, BF_MS_COUNT, BF_MS_OF, BF_SET_SINGLE, BF_SET_ADD, BF_SET_CONTAINS);
 export(BF_UNSAFE, BF_PRAGMA);
@@ -4208,6 +4217,12 @@ note_try_returns :: (fn(e : &AstExpr) -> unit)(
     },
     Rc(.Atom(_, _)) => ()
   )
+);
+/// `e` unwraps an `Option` (or a `Result`) through a lowered `match`:
+/// `try(x)` or `x ?? d`. A payload that is a reference is what it yields, so
+/// a binding of it binds the reference.
+unwraps_option_payload :: (fn(e : &AstExpr, ensures(!r || ast_expr_is_fn_call(e))) -> (r : bool))(
+  ast_expr_is_fn_call_of(e, BF_TRY, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e, BF_COALESCE, Option(usize).Some(usize(2)))
 );
 /// `e` is a `return` a `try(...)` expanded to.
 is_try_return :: (fn(e : &AstExpr) -> bool)({

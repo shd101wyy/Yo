@@ -170,13 +170,13 @@ TableOperator ::= ;; three-character (matched first)
                   '==>'
                   ;; two-character (matched next)
                   '!=' | '&&' | '->' | '::' | ':=' | '<:' | '<<' | '<='
-                | '==' | '=>' | '>=' | '>>' | '?=' | '||'
+                | '==' | '=>' | '>=' | '>>' | '?=' | '??' | '||'
                   ;; one-character
                 | '!' | '%' | '&' | '*' | '+' | '-' | '/'
                 | ':' | '<' | '=' | '>' | '?' | '^' | '|' | '~'
 
 ;; RESERVED operators — lexable but can never be bound or overloaded:
-;; '=' ':=' '::' ':' '=>' '->' '<:' '?=' '&&' '||' '..' '..=' '...' '==>'
+;; '=' ':=' '::' ':' '=>' '->' '<:' '?=' '&&' '||' '??' '..' '..=' '...' '==>'
 ;; ('==>' is ghost-only implication: contract clauses / ghost bindings only)
 
 ;; There is NO backtick-infix form: a backtick always opens a template

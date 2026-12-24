@@ -399,6 +399,8 @@ derive(_LbScope, Clone);
 /// The source tokens of the consuming destructurings (see
 /// `note_consuming_destructure_source`).
 (g_consuming_destructure_sources : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// The left sides of the `??` operators (see `note_coalescing_left`).
+(g_coalescing_lefts : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 /// The lowered nodes (`lookup_lowering`) the origin walk is inside of,
 /// outermost first. Every other step of a walk goes to a part of its node, so
 /// a walk ends without a bound on its depth, which would drop the loans below
@@ -2902,6 +2904,23 @@ note_consuming_destructure_source :: (fn(tok : &Token) -> unit)({
 consuming_destructure_source_at :: (fn(tok : &Token) -> bool)(
   (g_consuming_destructure_sources.with({ tok : &tok.* }(s) => s.len()) > usize(0)) && g_consuming_destructure_sources.with({ tok : &tok.* }(s) => s.contains(_consuming_match_key(tok)))
 );
+/// `??` took its left side by value at `tok` (`evaluate_coalesce`): the E0901
+/// for a later use of it, or for a left side that cannot be moved, names what
+/// keeps the owner's value.
+note_coalescing_left :: (fn(tok : &Token) -> unit)({
+  cl_key := _consuming_match_key(tok);
+  g_coalescing_lefts.with_mut({ cl_key }(s) => s.insert(cl_key));
+});
+coalescing_left_at :: (fn(tok : &Token) -> bool)(
+  (g_coalescing_lefts.with(s => s.len()) > usize(0)) && g_coalescing_lefts.with({ tok : &tok.* }(s) => s.contains(_consuming_match_key(tok)))
+);
+/// The ways to keep `place`, an `Option` whose type is `ty`, on the left of a
+/// `??`. `is_part`: it is a part of another value, which `.take()` can empty.
+_coalescing_left_help :: (fn(place : &String, ty : &TypeValue, is_part : bool, ensures(r.contains(place))) -> (r : String))({
+  copied := if(type_lacks_clone(ty), String.new(), `, \`${place}.clone() ?? …\` copies it`);
+  taken := if(is_part, `, \`${place}.take() ?? …\` moves the payload out and leaves \`.None\` in its place (the owner must be mutable)`, String.new());
+  `\`??\` takes its left side by value. To keep \`${place}\`: \`${place}.as_ref() ?? …\` yields a reference to the payload (and the right side is a reference too)${copied}${taken}`
+});
 /// The type an E0901 for the moved binding `v` names: a reference binding's
 /// own reference type (a moved `&mut`), any other binding's value type.
 moved_value_type :: (fn(v : &Variable) -> TypeValue)(
@@ -2919,6 +2938,7 @@ use_of_moved_value_error :: (fn(name : &String, ty : &TypeValue, use_tok : &Toke
       error_message : cond(
         by_match => String.from("value moved here: a `match` takes its scrutinee by value"),
         consuming_destructure_source_at(moved_tok) => String.from("value moved here: a destructuring takes its source by value"),
+        coalescing_left_at(moved_tok) => String.from("value moved here: `??` takes its left side by value"),
         true => String.from("value moved here")
       )
     )
@@ -2949,6 +2969,7 @@ moved_value_help :: (fn(name : &String, ty : &TypeValue, moved_tok : &Token) -> 
     consuming_destructure_source_at(moved_tok) => Option(String).Some(
       `a destructuring consumes an owned source, as a \`match\` does: destructure a borrow to keep using \`${name}\`, \`{ … } := &${name}\`, or \`{ … } := &mut ${name}\` to write through the names`
     ),
+    coalescing_left_at(moved_tok) => Option(String).Some(_coalescing_left_help(name, ty, false)),
     true => match(_reused_closure_help(name, ty), .Some(h) => Option(String).Some(h), .None => move_only_help(name, ty))
   )
 );
@@ -3259,7 +3280,11 @@ _explicit_copy_kind :: (fn(ty : &TypeValue) -> String)(
 _throw_explicit_copy_violation :: (fn(rhs : &AstExpr, ty : &TypeValue, what : &String, ctx : &EvalContext) -> Result(unit, AnyError))({
   name := _place_text(rhs);
   msg := `use of moved value: cannot copy \`${name}\`, whose type \`${type_to_string_for_message(ty)}\` ${_explicit_copy_kind(ty)}, and it cannot be moved either: ${what}`;
-  help := cond(ast_expr_is_atom(rhs) => move_only_help(&name, ty), true => move_only_type_help(ty));
+  help := cond(
+    coalescing_left_at(ast_expr_token(rhs)) => Option(String).Some(_coalescing_left_help(&name, ty, !ast_expr_is_atom(rhs))),
+    ast_expr_is_atom(rhs) => move_only_help(&name, ty),
+    true => move_only_type_help(ty)
+  );
   try(
     raise_flow_violation(
       with_code(format_error_message_with_help(ast_expr_token(rhs), &msg, &help), E_USE_OF_MOVED_VALUE),
@@ -8474,7 +8499,7 @@ export(capture_place_crosses_cell, is_cell_handle_deref_step, place_rc_handle, r
 export(set_closure_writes_captures, reject_implicit_capture_write, reject_write_through_shared_reference_binding, shared_reborrow_binding_reason, shared_reborrow_binding_help, reference_binding_referents);
 export(local_borrow_root_variable, loans_active, access_place, access_variable, access_move, access_expr);
 export(doc_comment_lookup_key_from_token);
-export(_last_token_of);
+export(_last_token_of, _first_token_of);
 export(consume_case_body_temp_var, merge_and_check_envs, reject_mixed_closure_arms, reset_sibling_flow_state, keep_last_arm_moves, snapshot_loop_flow, check_loop_flow, reject_guard_moves, drop_moves_of_skippable_operand, CondConditionMove, cond_condition_moves, drop_cond_condition_moves_in_earlier_arms);
 export(are_values_equal);
 /// Render an f64 with ROUND-TRIP precision (`%.17g`) for a FloatLit raw.
@@ -19921,7 +19946,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
 });
 export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, settle_literal_component, reject_ambiguous_reference, note_literal_name, clear_literal_name, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary);
 export(method_call_fn_type, type_argument_is_invariant);
-export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_register_match_held, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper);
+export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_register_match_held, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, note_coalescing_left, coalescing_left_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper);
 export(
   LocalBorrowPlace,
   LocalBorrowInfo,

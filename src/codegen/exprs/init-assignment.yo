@@ -8,7 +8,7 @@
 //! compile-time variables are skipped (declared elsewhere / no runtime form).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, BK_COMPTIME, BK_BEGIN, BK_COND, BK_MATCH, BF_TRY, BK_ARRAY_VAL, ast_expr_is_local_borrow_mode_call, ast_call_is_deref_read } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, BK_COMPTIME, BK_BEGIN, BK_COND, BK_MATCH, unwraps_option_payload, BK_ARRAY_VAL, ast_expr_is_local_borrow_mode_call, ast_call_is_deref_read } :: import("../../expr.yo");
 { RuntimeDestructuring, expr_info_converted_runtime_type, expr_info_runtime_destructurings, expr_info_lowered_to, scope_variables, lookup_local_borrow_step_pin, is_chain_ref_binding, is_repoint_value_source, is_reference_read_init } :: import("../../expr-info.yo");
 { Variable, Environment, variable_value_type } :: import("../../env.yo");
 { is_array_type, is_unit_type, is_struct_type, is_reference_struct_type, is_tuple_type, is_newtype_type, is_pointer_type } :: import("../../types/guards.yo");
@@ -234,12 +234,12 @@ _sm_local_slot :: (fn(v : &Variable, context : &FunctionGenerationContext) -> Op
     .None => Option(String).None
   )
 );
-/// `e` is a chain (a block, a `cond`, a `match`, or the `match` a `try` lowers
-/// to) typed as a reference: its C value is a pointer.
+/// `e` is a chain (a block, a `cond`, a `match`, or the `match` a `try` or a
+/// `??` lowers to) typed as a reference: its C value is a pointer.
 _is_reference_chain :: (
   fn(e : &AstExpr, context : &FunctionGenerationContext, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool)
 )(
-  (ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_TRY, Option(usize).Some(usize(1)))) && match(context.base.get_expr_info(e), .Some(i) => t_slot_is_borrow(&i.ty()), .None => false)
+  (ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None) || unwraps_option_payload(e)) && match(context.base.get_expr_info(e), .Some(i) => t_slot_is_borrow(&i.ty()), .None => false)
 );
 /// `bind_env` is the binding node's recorded env. `rhs_is_address`: the
 /// value is the place's address already (a projection's result bound as a

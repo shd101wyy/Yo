@@ -160,6 +160,57 @@ entries := match(
 );
 ```
 
+## A value or else: `??`
+
+`a ?? b` is the payload of the `Option` `a` when it is `.Some`, and the value
+of `b` when it is `.None`. `b` is evaluated only then, and it may leave instead
+of giving a value: `return(…)`, `break`, `continue` or `panic(…)`.
+
+```yo
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+
+Config :: struct(port : Option(u16));
+port_of :: (fn(c : &Config) -> u16)(c.port ?? u16(8080));
+
+// The right side leaves the function when there is nothing to use.
+first_positive :: (fn(xs : &ArrayList(i32)) -> Option(i32))({
+  for(xs, x => {
+    if(x.* > i32(0), return(.Some(x.*)));
+  });
+  .None
+});
+twice_the_first :: (fn(xs : &ArrayList(i32)) -> i32)({
+  n := (first_positive(xs) ?? return(i32(0)));
+  n * i32(2)
+});
+
+main :: (fn() -> unit)({
+  assert(port_of(&Config(port : .None)) == u16(8080), "the default");
+  assert(port_of(&Config(port : .Some(u16(80)))) == u16(80), "the payload");
+  xs := ArrayList(i32).from([i32(-1), i32(4)]);
+  assert(twice_the_first(&xs) == i32(8), "found");
+  // `get` lends an element, so the payload is a `&i32`; `.copied()` makes it an `i32`.
+  assert((xs.get(usize(9)).copied() ?? i32(7)) == i32(7), "past the end");
+  // To try another `Option` next, group to the right.
+  assert((xs.get(usize(9)).copied() ?? (first_positive(&xs) ?? i32(0))) == i32(4), "the second");
+});
+export(main);
+```
+
+The result is the payload's type exactly, and `b` has that type (E0605): no
+dereference, copy or clone is inserted on either side. The left side is taken
+by value, as a `match` takes its scrutinee. A field that is not copyable cannot
+be moved out of its owner (E0901): `s.name.as_ref() ?? &fallback` borrows it,
+`s.name.clone() ?? fallback` copies it, and `s.name.take() ?? fallback` moves
+it out and leaves `.None`.
+
+Only an `Option` stands on the left (E0639). A `Result` does not, because `??`
+would drop its error without a word: `try(r)` returns the error,
+`r.ok() ?? b` drops it in writing, and `r.unwrap_or_else(e => …)` or a `match`
+uses it. `??` has no precedence, like every operator: `x := (a ?? b)`,
+`(a ?? b) == c`.
+
 ## The `Error` trait and `AnyError`
 
 `Error` is the trait an error type implements (it requires `Display`).

@@ -1,0 +1,329 @@
+//! evaluator/builtins/coalesce — the `a ?? b` operator
+//! (plans/backlog/COALESCING_OPERATOR.md).
+//!
+//! `a ?? b` on an `Option(T)` is the payload of `a` when `a` is `.Some`, and
+//! the value of `b` otherwise. `b` is evaluated only then, and may leave
+//! (`return`, `break`, `continue`, `panic`) instead of giving a value. No
+//! deref, copy or clone is inserted on either side: a `T` that is a reference
+//! stays one.
+//!
+//! It is lowered the way `try` is (try.yo): `a ?? b` expands to
+//!
+//! ```yo ignore
+//! { __yo_co_s_K := a; __yo_co_match(__yo_co_s_K, b) }
+//! ```
+//!
+//! and, once the subject's type is known, `__yo_co_match(__yo_co_s_K, b)`
+//! expands to
+//!
+//! ```yo ignore
+//! match(__yo_co_s_K, .Some(__yo_co_v_K) => __yo_co_v_K, .None => b)
+//! ```
+//!
+//! Both expansions are recorded on their nodes (`ExprInfo.lowered_to`), so
+//! codegen emits them and every walk that follows expansions sees the arms.
+//! `a` and `b` are the user's own nodes. In a body with an `ensures` the
+//! contract pass has already put the check on a `return` written in `b`.
+//!
+//! Every synthesized node is placed at the `??` itself: after the left side
+//! and before the right one, where no other lowering puts a node (`try`'s sit
+//! at the end of their operand).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ AnyError } :: import("std/error");
+{ HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
+{
+  AstExpr,
+  AstExprNode,
+  ast_expr_id,
+  ast_expr_token,
+  ast_expr_is_atom,
+  ast_expr_is_infix_op_fn_call,
+  alloc_global_expr_id,
+  ExprId,
+  BF_COALESCE_MATCH
+} :: import("../../expr.yo");
+{ expr_info_table_get, note_chain_ref_leaves, has_any_control_flow } :: import("../../expr-info.yo");
+{ Environment, get_variables_from_env, variable_value_type, variable_slot_type } :: import("../../env.yo");
+{ EvalContext, ExpectedTypeCtx } :: import("../context.yo");
+{ TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ type_requires_explicit_copy, type_lacks_clone, get_all_some_types } :: import("../../types/utils.yo");
+{ is_never_type } :: import("../../types/guards.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ Token } :: import("../../token.yo");
+{ generate_expr_from_code } :: import("../../parser.yo");
+{ format_error_message_with_help, with_code } :: import("../../error.yo");
+{ E_COALESCE_LEFT, E_TYPE_MISMATCH } :: import("../../diagnostics.yo");
+{ evaluate_expression_raw } :: import("../exprs/expr.yo");
+{ result_chain_names, variable_is_reference_binding, note_coalescing_left, _first_token_of } :: import("../utils.yo");
+{ _place_template, _expand_to, option_shape_payload, result_shape_error } :: import("./try.yo");
+/// The two operands of a `??` node.
+_Operands :: struct(left : AstExpr, right : AstExpr);
+derive(_Operands, Clone);
+/// One `??` as it was expanded: the operands it was built over and the block.
+_Expansion :: struct(over : _Operands, block : AstExpr);
+derive(_Expansion, Clone);
+/// Monotonic counter for the names one expansion binds (`__yo_co_s_K`, …).
+(mut(g_co_counter) : usize) = usize(0);
+/// Each `??`'s expansion, built once and evaluated again on every later pass
+/// over the node, as `try`'s is. A pass that finds other operands on the node
+/// (the contract pass rebuilds a node over the checked `return`s inside it
+/// and keeps its id) builds another.
+(g_co_expansions : RefCell(HashMap(ExprId, _Expansion))) = RefCell(HashMap(ExprId, _Expansion)).new(HashMap(ExprId, _Expansion).new());
+/// The `match` each `__yo_co_match` expanded to.
+(g_co_match_expansions : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
+/// The source `??` of each expansion, by its `K`.
+(g_co_sources : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
+_operands_of :: (fn(e : &AstExpr, ensures(r.is_none() || !ast_expr_is_atom(e))) -> (r : Option(_Operands)))(
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(args.len() == usize(2), Option(_Operands).Some(_Operands(left : Rc.clone(args(usize(0))), right : Rc.clone(args(usize(1))))), Option(_Operands).None),
+    Rc(.Atom(_, _)) => Option(_Operands).None
+  )
+);
+/// `a` and `b` have the same nodes in the same places. A pass that rebuilds a
+/// tree around a changed child keeps the ids of the nodes it rebuilds, so the
+/// root's id alone does not tell.
+_same_nodes :: (fn(a : &AstExpr, b : &AstExpr, ensures(!r || (ast_expr_id(a) == ast_expr_id(b)))) -> (r : bool))(
+  (ast_expr_id(a) == ast_expr_id(b)) && match(
+    a,
+    Rc(.FnCall(_, a_head, Rc(a_args), _, _)) => match(
+      b,
+      Rc(.FnCall(_, b_head, Rc(b_args), _, _)) => {
+        (same : bool) = ((a_args.len() == b_args.len()) && _same_nodes(&a_head.*, &b_head.*));
+        (i : usize) = usize(0);
+        while(same && (i < a_args.len()), i = (i + usize(1)), {
+          same = _same_nodes(&a_args(i), &b_args(i));
+        });
+        same
+      },
+      Rc(.Atom(_, _)) => false
+    ),
+    Rc(.Atom(_, _)) => ast_expr_is_atom(b)
+  )
+);
+_same_operands :: (fn(a : &_Operands, b : &_Operands) -> bool)(
+  _same_nodes(&a.left, &b.left) && _same_nodes(&a.right, &b.right)
+);
+_count :: (fn(s : &String, c : u8) -> usize)({
+  (n : usize) = usize(0);
+  (i : usize) = usize(0);
+  while(i < s.len(), i = (i + usize(1)), {
+    if(s.byte_at(i) == c, {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+/// The left side as it is written, to spell the rewrite a message proposes;
+/// `x` when it is long or spans lines.
+_left_text :: (fn(e : &AstExpr, left : &AstExpr, ensures(r.len() > usize(0))) -> (r : String))({
+  op := ast_expr_token(e);
+  first := _first_token_of(left, &ast_expr_token(left));
+  lo := usize(first.*.byte_offset);
+  hi := usize(op.*.byte_offset);
+  if((lo >= hi) || ((hi - lo) > usize(60)), {
+    return(String.from("x"));
+  });
+  text := op.*.input.*.substring(lo, hi).trim().to_string();
+  // The parentheses around the left side open before its first token.
+  while(text.ends_with(")") && (_count(&text, u8(41)) > _count(&text, u8(40))), {
+    text = text.substring(usize(0), text.len() - usize(1)).trim().to_string();
+  });
+  cond(
+    ((text.len() == usize(0)) || text.contains("\n") || text.contains("//") || text.contains("/*")) => String.from("x"),
+    ast_expr_is_infix_op_fn_call(left) => `(${text})`,
+    true => text
+  )
+});
+/// The error for a left side that is no `Option(T)` by value, `.None` when it
+/// is one. `ty` is its type, the referent's when `through_ref`.
+_left_side_error :: (
+  fn(e : &AstExpr, left : &AstExpr, ty : &TypeValue, through_ref : bool, ensures(!through_ref || r.is_some())) -> (r : Option(AnyError))
+)({
+  x := _left_text(e, left);
+  shown := type_to_string_for_message(ty);
+  payload := option_shape_payload(ty);
+  message := cond(
+    (through_ref && payload.is_some()) => `the left side of \`??\` is a reference to an \`${shown}\`, and \`??\` takes the \`Option\` itself, by value.`,
+    payload.is_some() => return(Option(AnyError).None),
+    result_shape_error(ty).is_some() => `\`??\` takes an \`Option\` on its left, and this is a \`${shown}\`: \`??\` would drop the error without a word.`,
+    true => `\`??\` takes an \`Option\` on its left, and this is ${if(through_ref, String.from("a reference to "), String.new())}a \`${shown}\`, which is never absent.`
+  );
+  help := cond(
+    payload.is_some() => `\`${x}.as_ref() ?? …\` yields a reference to the payload (and the right side is a reference too)${if(type_lacks_clone(ty), String.new(), `, \`${x}.clone() ?? …\` a copy of it`)}`,
+    result_shape_error(ty).is_some() => `return the error with \`try(${x})\`, drop it in writing with \`${x}.ok() ?? …\`, or use it with \`${x}.unwrap_or_else(e => …)\` or a \`match\``,
+    true => `write \`${x}\` alone`
+  );
+  Option(AnyError).Some(dyn(Box.new(with_code(format_error_message_with_help(_first_token_of(left, &ast_expr_token(left)), &message, Option(String).Some(help)), E_COALESCE_LEFT))))
+});
+/// The error for a right side whose type is not the payload's, once it is
+/// evaluated; `.None` when its type is unknown or right, or it never yields.
+_right_side_error :: (fn(e : &AstExpr, ops : &_Operands, payload : &TypeValue, ctx : &EvalContext) -> Option(AnyError))({
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ops.right)), .Some(i) => i, .None => return(Option(AnyError).None));
+  rt := info.ty();
+  if(is_never_type(&rt) || has_any_control_flow(info.control_flow()) || are_types_compatible(&rt, payload), {
+    return(Option(AnyError).None);
+  });
+  x := _left_text(e, &ops.left);
+  shown := type_to_string_for_message(&rt);
+  want := type_to_string_for_message(payload);
+  message := `the right side of \`??\` is the value used when the left side is \`.None\`, so it is a \`${want}\`, the payload of the left side, and this is a \`${shown}\`.`;
+  help := cond(
+    match(option_shape_payload(&rt), .Some(p) => are_types_compatible(&p, payload), .None => false) =>
+      Option(String).Some(`to try another \`Option\` next and then a value, group to the right: \`${x} ?? (b ?? c)\`; for an \`Option\` result, \`${x}.or(b)\``),
+    (t_slot_is_borrow(payload) && are_types_compatible(&rt, &t_slot_pointee(payload))) => {
+      pointee := t_slot_pointee(payload);
+      cond(
+        !type_requires_explicit_copy(&pointee) => Option(String).Some(`\`${x}.copied() ?? …\` yields a \`${type_to_string_for_message(&pointee)}\``),
+        type_lacks_clone(&pointee) => Option(String).None,
+        true => Option(String).Some(`\`${x}.cloned() ?? …\` yields a \`${type_to_string_for_message(&pointee)}\``)
+      )
+    },
+    true => Option(String).None
+  );
+  Option(AnyError).Some(dyn(Box.new(with_code(format_error_message_with_help(_first_token_of(&ops.right, &ast_expr_token(&ops.right)), &message, &help), E_TYPE_MISMATCH))))
+});
+/// `code`, one expression with the name `hole` in it, placed at `at` with
+/// `operand` in the hole.
+_placed :: (fn(code : &String, at : &Token, hole : &String, operand : &AstExpr) -> Result(AstExpr, AnyError))({
+  template := try(generate_expr_from_code(code));
+  mut(ids) := HashMap(ExprId, ExprId).new();
+  .Ok(_place_template(&template, at, hole, &Option(AstExpr).Some(Rc.clone(operand.*)), &mut ids))
+});
+_expand :: (fn(e : &AstExpr, ops : _Operands) -> Result(_Expansion, AnyError))({
+  k := g_co_counter;
+  g_co_counter = (k + usize(1));
+  ks := k.to_string();
+  at := ast_expr_token(e);
+  subject := `__yo_co_s_${ks}`;
+  hole := `__yo_co_operand_${ks}`;
+  binding := try(_placed(&`${subject} := ${hole}`, &at, &hole, &ops.left));
+  second := try(_placed(&`${BF_COALESCE_MATCH}(${subject}, ${hole})`, &at, &hole, &ops.right));
+  shell := try(_placed(&`{ ${hole}; ${hole} }`, &at, &String.new(), &binding));
+  block := match(
+    &shell,
+    Rc(.FnCall(id, head, _, infix, tok)) => {
+      stmts := ArrayList(AstExpr).with_capacity(usize(2));
+      stmts.push(binding);
+      stmts.push(second);
+      Rc.new(AstExprNode.FnCall(id.*, Rc.clone(head.*), Rc.new(stmts), infix.*, Rc.clone(tok.*)))
+    },
+    Rc(.Atom(_, _)) => second
+  );
+  source := Rc.clone(e.*);
+  g_co_sources.with_mut({ ks : ks.clone(), source }(m) => m.insert(ks, source));
+  .Ok(_Expansion(over : ops, block : block))
+});
+/// Evaluate `a ?? b`: evaluate `{ __yo_co_s_K := a; __yo_co_match(__yo_co_s_K, b) }`
+/// in its place.
+evaluate_coalesce :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  ops := match(
+    _operands_of(expr),
+    .Some(o) => o,
+    .None => return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(expr), String.from("`??` takes two operands."), Option(String).Some(String.from("write `a ?? b`"))), E_COALESCE_LEFT)))))
+  );
+  // A name bound to a reference: the hidden binding would copy the referent.
+  if(ast_expr_is_atom(&ops.left), {
+    match(
+      get_variables_from_env(env, ast_expr_token(&ops.left).*.value.*.clone()).last().cloned(),
+      .Some(v) => if(variable_is_reference_binding(&v), {
+        match(_left_side_error(expr, &ops.left, &variable_value_type(&v), true), .Some(err) => return(.Err(err)), .None => ());
+      }),
+      .None => ()
+    );
+  });
+  id := ast_expr_id(expr);
+  known := match(
+    g_co_expansions.with({ id }(m) => m.get(&id).cloned()),
+    .Some(x) => if(_same_operands(&x.over, &ops), Option(AstExpr).Some(Rc.clone(x.block)), Option(AstExpr).None),
+    .None => Option(AstExpr).None
+  );
+  block := match(
+    known,
+    .Some(b) => b,
+    .None => {
+      made := try(_expand(expr, ops.clone()));
+      b := Rc.clone(made.block);
+      g_co_expansions.with_mut({ id, made }(m) => m.insert(id, made));
+      b
+    }
+  );
+  note_coalescing_left(&ast_expr_token(&ops.left));
+  evaluated := match(
+    evaluate_expression_raw(&block, env, ctx),
+    .Ok(v) => v,
+    .Err(err) => {
+      // A left side that cannot be bound by value is first of all no
+      // `Option`, when it is none.
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ops.left)),
+        .Some(li) => {
+          lt := li.ty();
+          if(get_all_some_types(&lt).len() == usize(0), {
+            match(_left_side_error(expr, &ops.left, &t_slot_pointee(&lt), t_slot_is_borrow(&lt)), .Some(le) => return(.Err(le)), .None => ());
+          });
+        },
+        .None => ()
+      );
+      return(.Err(err));
+    }
+  );
+  .Ok(_expand_to(expr, &evaluated, ctx))
+});
+/// Evaluate `__yo_co_match(subject, b)`, the second half of `??`'s
+/// expansion: read the subject's type and evaluate the `match`.
+evaluate_coalesce_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  at := ast_expr_token(expr);
+  ops := _operands_of(expr);
+  subject := match(
+    &ops,
+    .Some(o) => if(ast_expr_is_atom(&o.left), ast_expr_token(&o.left).*.value.*.clone(), String.new()),
+    .None => String.new()
+  );
+  ks := if(subject.starts_with("__yo_co_s_"), subject.substring(usize(10), subject.len()), String.new());
+  source := g_co_sources.with({ ks : &ks }(m) => m.get(ks).cloned());
+  // Only `evaluate_coalesce` writes this call, over the subject it binds.
+  right := match(&ops, .Some(o) => Rc.clone(o.right), .None => Rc.clone(expr.*));
+  written := match(
+    source,
+    .Some(s) => s,
+    .None => return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&at, `\`${BF_COALESCE_MATCH}\` is the compiler's half of \`??\`.`, Option(String).Some(String.from("write `a ?? b`"))), E_COALESCE_LEFT)))))
+  );
+  src := match(_operands_of(&written), .Some(o) => o, .None => return(.Ok(Rc.clone(expr.*))));
+  v := match(get_variables_from_env(env, &subject).last().cloned(), .Some(x) => x, .None => return(.Ok(Rc.clone(expr.*))));
+  subject_ty := variable_value_type(&v);
+  is_ref := (variable_is_reference_binding(&v) || t_slot_is_borrow(&variable_slot_type(&v)));
+  match(_left_side_error(&written, &src.left, &t_slot_pointee(&subject_ty), is_ref), .Some(err) => return(.Err(err)), .None => ());
+  payload := match(option_shape_payload(&subject_ty), .Some(p) => p, .None => return(.Ok(Rc.clone(expr.*))));
+  id := ast_expr_id(expr);
+  chosen := match(
+    g_co_match_expansions.with({ id }(m) => m.get(&id).cloned()),
+    .Some(built) => built,
+    .None => {
+      hole := `__yo_co_operand_${ks}`;
+      built := try(_placed(&`match(${subject}, .Some(__yo_co_v_${ks}) => __yo_co_v_${ks}, .None => ${hole})`, &at, &hole, &right));
+      g_co_match_expansions.with_mut({ id, built : Rc.clone(built) }(m) => m.insert(id, built));
+      built
+    }
+  );
+  // Both arms are the payload's type, whatever the operator's own position
+  // expects. A payload that is a reference is read as the reference (E0926),
+  // as `try`'s is.
+  if(t_slot_is_borrow(&payload), {
+    note_chain_ref_leaves(&result_chain_names(&chosen, ctx));
+  });
+  saved_expected := ctx.expected_type.clone();
+  ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(payload), env : Rc.clone(env.*)));
+  evaluated_r := evaluate_expression_raw(&chosen, env, ctx);
+  ctx.expected_type = saved_expected;
+  evaluated := match(
+    evaluated_r,
+    .Ok(x) => x,
+    .Err(err) => return(.Err(match(_right_side_error(&written, &src, &payload, ctx), .Some(re) => re, .None => err)))
+  );
+  .Ok(_expand_to(expr, &evaluated, ctx))
+});
+export(evaluate_coalesce, evaluate_coalesce_match);

@@ -81,6 +81,7 @@ streams (zero diffs expected).
 | Arithmetic | `+` `-` `*` `/` `%` |
 | Comparison | `==` `!=` `<` `<=` `>` `>=` |
 | Logic | `!` `&&` `\|\|` |
+| Option | `??` (2026-12-24) |
 | Bitwise | `&` `\|` `^` `~` `<<` `>>` |
 | Binding / assignment | `=` `:=` `::` `?=` |
 | Arrows / structure | `->` `=>` `:` |
@@ -112,7 +113,7 @@ Notes:
 
 ### Reserved operators (no user binding, no overload)
 
-`=` `:=` `::` `.` `:` `=>` `->` `<:` `?=` `&&` `\|\|` `...` `==>`
+`=` `:=` `::` `.` `:` `=>` `->` `<:` `?=` `&&` `\|\|` `??` `...` `==>`
 
 - `==>` (added 2026-09-11, V5 of
   `plans/backlog/FORMAL_VERIFICATION.md` §6) is ghost-only logical
@@ -123,6 +124,11 @@ Notes:
   two-char split.
 - `&&`/`\|\|` stay lazy builtins — an overload would silently lose
   short-circuiting (Rust reserves them for the same reason).
+- `??` (added 2026-12-24,
+  [`COALESCING_OPERATOR`](../backlog/COALESCING_OPERATOR.md)) is lazy on its
+  right side for the same reason. It is one token after an operand; anywhere
+  else the two characters are two prefix `?` (`??i32`), which the lexer
+  decides by the token before them.
 - The rest are structural: binding forms, member access, arm/label/type
   syntax, and the splice markers owned by the quote layer
   (`plans/archive/MACRO_POLICY.md`).

@@ -131,8 +131,20 @@ call(&x, y)     // lends x, passes y (same as call(&(x), y))
 
 A run of operator characters is split greedily against the fixed table in `src/lexer.yo`
 (`_is_two_char_operator` / `_is_one_char_operator`); an unknown run is a lex error, and `**x` lexes as
-`*`,`*`,`x`. Reserved operators (`= := :: : => -> <: ?= && ||`, ranges) can never be bound or overloaded
+`*`,`*`,`x`. Reserved operators (`= := :: : => -> <: ?= && || ??`, ranges) can never be bound or overloaded
 (`is_reserved_operator_name`, `src/token.yo`). A new operator is a deliberate lexer-table edit.
+
+### `a ?? b`: the payload of an `Option`, or else
+
+`plans/backlog/COALESCING_OPERATOR.md`. The payload when `a` is `.Some`, the value of `b` when it is `.None`;
+`b` is evaluated only then and may leave (`?? return(…)`, `?? break`, `?? panic("…")`). The left side is an
+`Option(T)` by value and nothing else (E0639: a `Result`, a `&Option(T)`), the right side a `T` (E0605), and no
+deref, copy or clone is inserted: `xs.get(i) ?? &d` is a `&T`, `xs.get(i).copied() ?? d` a `T`. No precedence:
+`x := (a ?? d)`. A chain is grouped to the right by hand: `a ?? (b ?? c)`.
+
+`??` is one token after an operand and two prefix `?` anywhere else (`??i32` is `Option(Option(i32))`); the lexer
+decides by the token before it (`_ends_operand`). `src/` and `std/` do not use the operator until `SEED_VERSION`
+has it.
 
 ### Paren hygiene: what `yo fmt` elides and keeps
 
