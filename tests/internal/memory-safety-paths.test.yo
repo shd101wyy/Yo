@@ -16,6 +16,7 @@
 { current_dir } :: import("std/env");
 {
   _lex_abs_path,
+  is_std_module_path,
   is_global_mut_rule_exempt,
   is_overload_set_capable_file
 } :: import("../../src/evaluator/memory-safety.yo");
@@ -60,6 +61,15 @@ test("lex_abs_path: relative path joins the working directory", {
   );
 });
 
+// A `--std-path` spelled with `..` named a different string than the
+// `file://<abs>` path of the std modules it loads, so std lost its std-tree
+// rules (E0407 on its `__yo_` externs, the D6 exemption)
+// (issues/fixed/2026-12-18-a-std-path-spelled-with-dot-dot-is-not-the-std-tree.md).
+test("lex_abs_path: `..` resolves lexically", {
+  p := _lex_abs_path(String.from("/usr/lib/yo/x/../std/m.yo"));
+  assert(p == String.from("/usr/lib/yo/std/m.yo"), "/x/../std is /std");
+  assert(is_std_module_path(&String.from("file:///usr/lib/yo/std/m.yo"), &String.from("/usr/lib/yo/x/../std")), "a std root with `..` holds its modules");
+});
 test("overload gate: Windows prelude is the overload-set file", {
   ok := is_overload_set_capable_file(
     Option(String).Some(String.from("file://C:/prj/std/prelude.yo")),
@@ -145,12 +155,12 @@ _class1_is_invariant_arm :: (fn(lines : &ArrayList(String), line : usize, receiv
   _class1_is_invariant_arm_method(receiver, method) && _class1_member_panics_are_invariant_arms(lines, line)
 );
 
-test("class-1 scan: gated, comptime, UNGATED and non-panicking methods", {
+test("class-1 scan: requires, comptime, UNGATED and non-panicking methods", {
   src :=
     `impl(
   generic(T : Type),
   Option(T),
-  unwrap : (fn(self : Self) -> T)(
+  unwrap : (fn(self : Self, requires(self.is_some())) -> T)(
     match(self, .Some(v) => v, .None => __yo_panic("none"))
   ),
   expect_some : (fn(self : Self) -> T)(
@@ -177,13 +187,13 @@ impl(
   mut(found) := ArrayList(Class1Extraction).new();
   scan_class1_extractions(String.from("fixture.yo"), &src, &mut found);
   assert(found.len() == usize(3), "three panicking Option methods; Widget is not a class-1 receiver");
-  assert(_class1_status(&found, "Option", "unwrap") == "gated", "unwrap is gated");
+  assert(_class1_status(&found, "Option", "unwrap") == "requires", "unwrap states its requires");
   assert(_class1_status(&found, "Option", "expect_some") == "UNGATED", "an unknown trapping extraction is UNGATED");
   assert(_class1_status(&found, "Option", "comptime_unwrap") == "comptime", "a comptime(self) method is comptime");
   assert(_class1_status(&found, "Option", "is_some") == "absent", "a method that cannot panic is not listed");
 });
 
-test("class-1 scan: every trapping Option/Result extraction in the prelude is gated", {
+test("class-1 scan: every trapping Option/Result extraction in the prelude states a requires", {
   src := io.await(fs_file.read_to_string(Path.new("std/prelude.yo"), io)).expect("reading std/prelude.yo failed");
   mut(found) := ArrayList(Class1Extraction).new();
   scan_class1_extractions(String.from("std/prelude.yo"), &src, &mut found);
@@ -199,14 +209,14 @@ test("class-1 scan: every trapping Option/Result extraction in the prelude is ga
       excepted = (excepted + usize(1));
     });
   });
-  assert(ungated == usize(0), "a trapping Option/Result extraction is missing from is_class1_panic_method_name (see above)");
+  assert(ungated == usize(0), "a trapping Option/Result extraction states no requires(...) (see above)");
   // The invariant-arm exception is neither vacuous nor wider than its two
   // methods: the scan must still SEE exactly those two.
   assert(excepted == usize(2), "Option.insert and Option.get_or_insert_with are the two excepted invariant arms");
   // The scan must SEE the known methods, or a zero above is vacuous.
-  assert(_class1_status(&found, "Option", "unwrap") == "gated", "Option.unwrap found and gated");
-  assert(_class1_status(&found, "Result", "unwrap_err") == "gated", "Result.unwrap_err found and gated");
-  assert(_class1_status(&found, "Result", "expect_err") == "gated", "Result.expect_err found and gated");
+  assert(_class1_status(&found, "Option", "unwrap") == "requires", "Option.unwrap found with its requires");
+  assert(_class1_status(&found, "Result", "unwrap_err") == "requires", "Result.unwrap_err found with its requires");
+  assert(_class1_status(&found, "Result", "expect_err") == "requires", "Result.expect_err found with its requires");
   assert(_class1_status(&found, "Option", "comptime_unwrap") == "comptime", "Option.comptime_unwrap found as comptime");
 });
 test("class-1 scan: an invariant arm is excepted only while it is the member's only panic", {

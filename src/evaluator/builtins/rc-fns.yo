@@ -31,9 +31,10 @@ pragma(Pragma.AllowUnsafe);
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 {
-  is_destroying_builtin_call_capable,
-  destroying_builtin_error_message,
-  ownership_builtin_error_message
+  unsafe_gate,
+  raw_operation_error,
+  destroying_builtin_why,
+  ownership_builtin_why
 } :: import("../memory-safety.yo");
 create_option_type :: (fn(inner_type : &TypeValue) -> TypeValue)({
   variant_names := ArrayList(String).new();
@@ -116,28 +117,24 @@ _eval_arg :: (
   )
 });
 /// Reject a builtin that destroys its argument in place (an RC release)
-/// outside an unsafe-capable file, as `__yo_drop_in_place` is: on a field the place
-/// stays readable after its storage is freed
-/// (`is_destroying_builtin_call_capable`).
+/// outside `unsafe(...)`, as `__yo_drop_in_place` is: on a field the place
+/// stays readable after its storage is freed (VERDICTS-112).
 _require_destroying_builtin_capable :: (fn(builtin : &(str, static), expr : &AstExpr) -> Result(unit, AnyError))({
   tok := ast_expr_token(expr);
-  if(!is_destroying_builtin_call_capable(Option(String).Some(tok.*.module_path.*.clone())), {
-    name := String.from(builtin);
+  if(!unsafe_gate(&tok, expr, &String.from("destroying a place in place"), false), {
     place := _first_arg_text(expr);
-    return(.Err(dyn(Box.new(format_error_message(&tok, destroying_builtin_error_message(&name, &place))))));
+    return(.Err(dyn(Box.new(raw_operation_error(&tok, &`\`${builtin}(${place})\``, &destroying_builtin_why(&place))))));
   });
   .Ok(())
 });
 /// Reject a builtin that adds a count the compiler does not record
-/// (`__yo_incr_rc`, `__yo_incr_rc_atomic`) outside an
-/// unsafe-capable file: the value is then freed twice or leaked
-/// (`ownership_builtin_error_message`).
+/// (`__yo_incr_rc`, `__yo_incr_rc_atomic`) outside `unsafe(...)`: the value is
+/// then freed twice or leaked (`ownership_builtin_why`).
 _require_ownership_builtin_capable :: (fn(builtin : &(str, static), expr : &AstExpr) -> Result(unit, AnyError))({
   tok := ast_expr_token(expr);
-  if(!is_destroying_builtin_call_capable(Option(String).Some(tok.*.module_path.*.clone())), {
-    name := String.from(builtin);
+  if(!unsafe_gate(&tok, expr, &String.from("adding an owner the compiler does not record"), false), {
     place := _first_arg_text(expr);
-    return(.Err(dyn(Box.new(format_error_message(&tok, ownership_builtin_error_message(&name, &place))))));
+    return(.Err(dyn(Box.new(raw_operation_error(&tok, &`\`${builtin}(${place})\``, &ownership_builtin_why(&place))))));
   });
   .Ok(())
 });

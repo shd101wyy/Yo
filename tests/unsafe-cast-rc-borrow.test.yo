@@ -17,7 +17,7 @@ _hits :: (fn(w : &W) -> i32)(w.*.*.with(s => s.hits));
 // A callback-shaped function: the object arrives as an opaque pointer.
 bump_through_cast :: (fn(ud : *u8) -> unit)({
   // The cast is a borrowed view: it is used in place, never bound as an owner.
-  unsafe.cast(&ud, W).*.with_mut(s => {
+  unsafe(unsafe.cast(&ud, W)).*.with_mut(s => {
     if(s.active, {
       s.q.push(Ev(name : String.from("x"), kind : i32(2)));
       s.hits = (s.hits + i32(1));
@@ -26,26 +26,26 @@ bump_through_cast :: (fn(ud : *u8) -> unit)({
 });
 // Round trip through the opaque pointer and hand the handle back.
 // The returned handle is the callee's own `Rc.clone` of the borrowed view.
-identity_through_cast :: (fn(ud : *u8) -> W)(Rc.clone(&unsafe.cast(&ud, W)));
+identity_through_cast :: (fn(ud : *u8) -> W)(Rc.clone(&unsafe(unsafe.cast(&ud, W))));
 test("the caller's object survives a casting callee", {
   w := _new_w();
-  bump_through_cast(unsafe.cast(&w, *u8));
-  bump_through_cast(unsafe.cast(&w, *u8));
-  bump_through_cast(unsafe.cast(&w, *u8));
+  unsafe(bump_through_cast(unsafe.cast(&w, *u8)));
+  unsafe(bump_through_cast(unsafe.cast(&w, *u8)));
+  unsafe(bump_through_cast(unsafe.cast(&w, *u8)));
   assert(_hits(&w) == i32(3), "three callbacks ran");
   assert(w.*.with(s => s.q.len()) == usize(3), "three events queued");
   assert(w.*.with(s => (s.q(usize(0)).name == "x")), "the pushed String is intact");
 });
 test("a cast-derived handle stored and read later stays valid", {
   w := _new_w();
-  w2 := identity_through_cast(unsafe.cast(&w, *u8));
+  w2 := unsafe(identity_through_cast(unsafe.cast(&w, *u8)));
   w2.*.with_mut(s => {
     s.hits = i32(7);
   });
   assert(_hits(&w) == i32(7), "same object through the round trip");
   mut(holder) := ArrayList(W).new();
   holder.push(w2);
-  bump_through_cast(unsafe.cast(&w, *u8));
+  unsafe(bump_through_cast(unsafe.cast(&w, *u8)));
   assert(_hits(&holder(usize(0))) == i32(8), "the held handle sees the callback's write");
   assert(w.*.with(s => s.q.len()) == usize(1), "queue intact after the round trip");
 });
@@ -61,14 +61,14 @@ impl(
   _PlainCell,
   Index(usize)(
     Output : i32,
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)(__yo_array_index(addr_of(self.items), idx))
+    index : (fn(self : &Self, idx : usize) -> &Self.Output)(unsafe(__yo_array_index(addr_of(self.items), idx)))
   )
 );
 impl(
   _PlainCell,
   IndexMut(usize)(
     Output : i32,
-    index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)(__yo_array_index(addr_of(self.items), idx))
+    index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)(unsafe(__yo_array_index(addr_of(self.items), idx)))
   )
 );
 _read_through :: (fn(x : &mut i32) -> i32)(x.*);

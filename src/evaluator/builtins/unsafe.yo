@@ -1,8 +1,11 @@
 //! evaluator/builtins/unsafe — implements evaluate_unsafe.
 //!
-//! `unsafe(expr)` is a compile-time marker that permits pointer deref
-//! (`p.*`), pointer arithmetic (`&+`, `&-`, `&/`), and `consume(p.* = v)`
-//! inside `expr`. Outside `unsafe(...)`, those operations are compile errors.
+//! `unsafe(expr)` is a compile-time marker: a raw operation (a pointer read
+//! or write, pointer arithmetic, `addr_of`, an FFI call, a call that passes a
+//! raw pointer, ...) is an error unless it is written inside one
+//! (`unsafe_gate`, src/evaluator/memory-safety.yo; VERDICTS-112). The region
+//! is lexical, read from the module's text, so this evaluator only checks that
+//! the wrap admitted at least one raw operation (E1002).
 //!
 //! Semantically transparent: the value, type, and environment of
 //! `unsafe(expr)` are identical to `expr` itself. Codegen lowers
@@ -26,7 +29,7 @@ import("std/fmt");
 { Environment } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { t_i32 } :: import("../../types/creators.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ defer_unsafe_wrap_judgment } :: import("../memory-safety.yo");
 { format_error_message } :: import("../../error.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -44,9 +47,8 @@ _hand_down_position :: (
   if(is_self_lend_forced(wrap), note_self_lend_forced(operand));
   note_reference_slot_lend(operand, is_reference_slot_lend(wrap));
 });
-/// Evaluate the `unsafe(expr)` builtin. Evaluates the inner expression with
-/// `ctx.unsafe_context = true` (permitting raw-pointer ops within), then
-/// transparently propagates the inner expression's `ExprInfo` (value, type,
+/// Evaluate the `unsafe(expr)` builtin. Evaluates the inner expression, checks
+/// that it admitted a raw operation (E1002), then transparently propagates the inner expression's `ExprInfo` (value, type,
 /// env, variable name, ownership fields) to the outer call.
 evaluate_unsafe :: (
   fn(
@@ -70,25 +72,6 @@ evaluate_unsafe :: (
       )
     );
   });
-  // Privilege check: `unsafe(...)` itself is only callable inside a file that
-  // has declared `pragma(Pragma.AllowUnsafe);`. Without this gate, user code
-  // could trivially bypass the deref/arith gates by wrapping every pointer op
-  // in `unsafe(...)`. See Phase C of plans/reference/MEMORY_SAFETY.md.
-  tok := ast_expr_token(expr);
-  if(!is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from("'unsafe(...)' is not available in safe code.\n\nTo use raw pointer operations in this file, declare at the top:\n\n    pragma(Pragma.AllowUnsafe);\n\nThis marks the file as unsafe-capable and accepts responsibility for\nthe raw memory operations it contains.")
-            )
-          )
-        )
-      )
-    );
-  });
   // Pull the argument out of the FnCall.
   arg_expr := match(
     expr,
@@ -99,12 +82,10 @@ evaluate_unsafe :: (
     ),
     Rc(.Atom(_, _)) => make_err_expr()
   );
-  // Evaluate the argument with the unsafe context enabled, then restore.
-  old_unsafe := ctx.unsafe_context;
-  ctx.unsafe_context = true;
   _hand_down_position(ast_expr_id(expr), ast_expr_id(&arg_expr));
   evaluated_arg := try(evaluate_expression_raw(&arg_expr, env, ctx));
-  ctx.unsafe_context = old_unsafe;
+  head_tok := match(expr, Rc(.FnCall(_, Rc(.Atom(_, ht)), _, _, _)) => Rc.clone(ht.*), _ => ast_expr_token(expr));
+  defer_unsafe_wrap_judgment(&head_tok, &arg_expr);
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
   match(
     &info_opt,

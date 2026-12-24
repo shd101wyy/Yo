@@ -71,6 +71,7 @@ env_mod :: import("std/env");
 } :: import("./evaluator/context.yo");
 { register_evaluate_expression, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./evaluator/values/anonymous-module.yo");
+{ note_std_root } :: import("./evaluator/memory-safety.yo");
 {
   resolve_module_path_ex,
   _build_module_val_from_env,
@@ -272,7 +273,7 @@ _yo_std_env_value :: (fn() -> Option(String))({
     val_ptr,
     .None => Option(String).None,
     .Some(ptr) => {
-      v := String.from_cstr((*u8)(ptr)).unwrap();
+      v := unsafe(String.from_cstr((*u8)(ptr))).unwrap();
       if(v.len() > usize(0), {
         return(Option(String).Some(v));
       }, {
@@ -3054,6 +3055,7 @@ mm_load_file :: (
   // (`_failed_load_outcome`). The rendered diagnostic is STASHED, not printed
   // (the P1 single-print rule, plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md
   // D2): the owning edge prints it, and the caller logs the file from `ok`.
+  note_std_root(std_path);
   try(_load_imports_file());
   try(_register_manifest_import_roots(mm_resolve_entry_abs(input_path.clone(), std_path.clone()).replace(String.from("file://"), "")));
   // A prelude that is already cached is a HIT — never re-evaluate it. The env

@@ -251,7 +251,7 @@ pragma(Pragma.AllowUnsafe);
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, with_notes_at, YoError, note_diagnostic_of_token } :: import("../../error.yo");
-{ is_std_module_path, is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ is_std_module_path, unsafe_region_admits } :: import("../memory-safety.yo");
 { E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, Diagnostic, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, flag_flow_violation, flow_violation_pending, flow_violation_error, propagate_def_time_errors, raise_flow_violation } :: import("../../types/flowability.yo");
 {
@@ -1749,7 +1749,7 @@ consume_argument_for_parameter :: (
 ///   by-value parameter whose function's result is a future (the future
 ///   holds it and is second-class in turn, the AFA-4c ruling's rule 2), and
 ///   into the end of the join (`__yo_scoped_join_handle_await`);
-/// - `io.spawn` written under `unsafe(...)` in an unsafe-capable file: the
+/// - `io.spawn` written inside `unsafe(...)` (VERDICTS-112): the
 ///   code vouches that the task ends before the borrow does, which is how
 ///   `std/async`'s `timeout` and `select` run their operands as scoped child
 ///   tasks (aborted and joined on every path, and aborted when the
@@ -1758,7 +1758,7 @@ _param_accepts_second_class :: (fn(call : &AstExpr, ptype : &TypeValue, result_t
   cond(
     (is_io_async_call(call) || is_io_await_call(call) || is_io_spawn_scoped_call(call) || is_scoped_join_handle_await_call(call)) => true,
     (is_scoped_join_handle_type(ptype) && (is_future_value_type(result_ty) || is_future_trait_type(result_ty))) => true,
-    is_io_spawn_call(call) => (ctx.unsafe_context && is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(call).*.module_path.*.clone()))),
+    is_io_spawn_call(call) => unsafe_region_admits(&ast_expr_token(call)),
     true => (callee_is_generic && (is_future_value_type(ptype) && is_future_value_type(result_ty)))
   )
 );
