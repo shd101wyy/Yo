@@ -229,6 +229,17 @@ Per body. Every id is a dense index of its body, as B1 has it.
 | `locals`, `places`, `stmts`, `regions` | the tables below |
 | `rejections` | what the checker rejected in this body under the knob. A body with one is never emitted |
 
+**`init`.** The root is the statement and the result is `()`. The binding is a `global` local: no `storage_dead`, no
+drop. A binding finishes its right side before the store, because what it calls may read the global, which is zeroed
+until then; an assignment saves the old value as everywhere. The bodies run in the order the evaluator recorded them,
+before `main`, and a `thread_local`'s at its first use on each thread: that order is the program's, not a body's, so an
+emitter reads it from the list. The C `main` wrapper is not a body. The evaluator refuses a top-level statement that
+would run and is none of these (`f();`, `p.a = v;`, `if`, `while`, `{ a, b } := f();`), from v0.2.94 on; one that
+reaches the builder is a statement the evaluator should have refused, the fault `module-statement`.
+
+**`test`.** One parameter, the `io` the evaluator puts in its scope. The batch `yo test` compiles holds the same bodies
+as arms of its `main`, an ordinary function.
+
 ### 5.2 Locals and places
 
 - **A local** has an id, a kind, a type (the evaluator's `TypeValue`, the slot type for a reference binding), the
@@ -274,7 +285,11 @@ statement  assign(place, rvalue)
   with its own temporary. No emitter chooses an order.
 - **A move is written `move`**, at the statement that moves. `copy` is legal only at a `Copy` type.
 - **A drop is a statement**, placed by the builder from the evaluator's lists (`LOAN_FACTS_PASS` §4.4), and so is
-  the end of a local's storage. `drop(x, consume)` is `consume(x)` and `drop(x)`.
+  the end of a local's storage. `drop(x, consume)` is `consume(x)` and `drop(x)`. A scope ends local by local, in
+  reverse declaration order: each local's `drop`, when it has one, and directly after it that local's
+  `storage_dead`, so a local declared later is dead before an earlier one is dropped (ruling of 2026-12-24; H6).
+  A statement's temporaries end after their statement; a by-value parameter is dropped last and has no
+  `storage_dead`.
 - **A run-time check is a statement of its own kind**, not a branch to a `panic`, so that a pass can find, count,
   prove or remove it, and so that it carries its clause. A contract clause that runs is recorded today as
   `cond({ P } => (), true => panic)` (`builtins/contracts.yo`); the builder may lower it that way in L1 and must
@@ -403,7 +418,8 @@ The layout, top to bottom (`src/lir/dump.yo`):
 - the header: the name, the kind, `closed` or `open`, `complete` or `incomplete`, the phase;
 - `key`: the position of the body's root node, then `instance <text>` for an instance. The node's id is per
   process and is not printed;
-- `params`, `result` and `captures`: the signature's locals;
+- `params`, `result` and `captures`: the signature's locals; `captures _N owned` when the body owns its capture
+  record (an `FnOnce` literal's body; every other literal's body is lent the record of the closure it is called on);
 - `named`: the signature's origins, each with its kind; `known`: what the signature grants between them;
   `rejected <code> <position>` for each rejection the evaluator recorded;
 - one line a local: its id, kind, name, type, the region that owns its storage and where it is declared, then
@@ -434,8 +450,8 @@ fails is not emitted.
 | V5 | Every statement has a token, and a synthesized one its reason | L1 |
 | V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge` | L1 |
 | V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type, and never where the statement's form takes the operand whatever its type: the receiver of `closure(FnOnce, …)` (decision 37), the value `runtime(future-start)` starts, the future `suspend(await)` polls. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
-| V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once | L2, reported; L3, enforced |
-| V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them | L1 |
+| V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once. The capture record of a body that does not own it (`captures` without `owned`) is not the body's to end and is not asked for. A closure has the drop glue of its captures and none of its own | L2, reported; L3, enforced |
+| V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them, or the end of the temporary's storage on a path that leaves before the call | L1 |
 | V10 | `suspend` only in an `async`, `gen` or `coro` body. After the frames pass (phase `emit`): each has its state number, the numbers are distinct, and every local that is live across one is a `frame` local | L1; L6 |
 | V11 | The flags are true: `complete` has no `opaque`, `closed` no type variable, and phase `emit` is closed, complete and without a rejection | L1 |
 | V12 | In a complete body every `call` names an instance that exists or an `extern`, and every indirect call has its exact function type (DIRECT_WASM_BACKEND D9) | L3 |
