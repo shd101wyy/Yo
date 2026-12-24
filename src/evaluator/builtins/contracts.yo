@@ -5867,6 +5867,46 @@ in_clause_scope :: (fn(e : &AstExpr, scope : &Option(String), ensures(scope.is_s
     }
   )
 );
+/// `e`, a part of a signature (a clause, a result type) spliced into a body at
+/// one of its exits, with each token marked as no part of the body's own
+/// source (`TokenData.spliced`). The move and drop rules read the extent of a
+/// tree off its tokens (`_m3_span_contains`, `_last_token_of`): with a token of
+/// the signature in it, an arm with a checked `return` reached back to the
+/// signature and seemed to hold every move in between, and an exit in a later
+/// arm dropped a value those moves had taken
+/// (issues/fixed/2026-12-24-a-checked-return-in-an-earlier-arm-drops-a-moved-local-again.md).
+/// Positions stay: a message shows the clause, and a loan that is live at the
+/// exit does not cover it. Node ids stay too.
+signature_part :: (fn(e : &AstExpr, ensures(ast_expr_id(&r) == ast_expr_id(e))) -> (r : AstExpr))(
+  match(
+    e,
+    Rc(.Atom(id, tok)) => Rc.new(AstExprNode.Atom(id.*, _spliced_token(&tok.*))),
+    Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
+      new_args := ArrayList(AstExpr).new();
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        new_args.push(recur(&args(i)));
+      });
+      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*), Rc.new(new_args), infix.*, _spliced_token(&tok.*)))
+    }
+  )
+);
+_spliced_token :: (fn(tok : &Token, ensures(r.*.spliced)) -> (r : Token))(
+  Rc.new(
+    TokenData(
+      kind : tok.*.*.kind,
+      written : tok.*.*.written,
+      spliced : true,
+      value : Rc.clone(tok.*.*.value),
+      row : tok.*.*.row,
+      column : tok.*.*.column,
+      character : tok.*.*.character,
+      byte_offset : tok.*.*.byte_offset,
+      module_path : Rc.clone(tok.*.*.module_path),
+      input : Rc.clone(tok.*.*.input)
+    )
+  )
+);
 /// The entry snapshots `name := e` of a clause's `old(e)` reads, each `e` in
 /// the clause's scope.
 snapshots_in_clause_scope :: (fn(snapshots : &ArrayList(AstExpr), scope : &Option(String), ensures(r.len() == snapshots.len())) -> (r : ArrayList(AstExpr)))({
@@ -6038,7 +6078,7 @@ _build_result_binding :: (
         AstExprNode.FnCall(
           alloc_global_expr_id(),
           _synth_atom(String.from(BK_COLON), TokenKind.Identifier, src_tok.clone()),
-          Rc.new(single2(_synth_atom(name, TokenKind.Identifier, src_tok.clone()), clone_expr_fresh_ids(Rc.clone(t)))),
+          Rc.new(single2(_synth_atom(name, TokenKind.Identifier, src_tok.clone()), signature_part(clone_expr_fresh_ids(Rc.clone(t))))),
           true,
           src_tok.clone()
         )
@@ -6115,7 +6155,8 @@ _checked_exit :: (fn(value : Option(AstExpr), tok : &Token, s : &_ReturnEnsures)
       _note_unlabeled_ensures_atoms(&pred);
     });
     // The message shows the predicate as written (`old(...)` included).
-    stmts.push(_build_assert_call(&in_clause_scope(&pred, &s.clause_scope), &s.written(i), String.from("ensures failed"), s.is_comptime_fn));
+    check := _build_assert_call(&in_clause_scope(&pred, &s.clause_scope), &s.written(i), String.from("ensures failed"), s.is_comptime_fn);
+    stmts.push(signature_part(&check));
     i = (i + usize(1));
   });
   if(s.returns_unit, {
@@ -6537,7 +6578,7 @@ wrap_function_body_with_contracts :: (
   });
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), begin_atom, Rc.new(out_args), false, body_tok.clone()))
 });
-export(evaluate_clause_scope, in_clause_scope, snapshots_in_clause_scope, bind_clause_name, bind_clause_names, evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreases, evaluate_assumed, evaluate_refine, evaluate_ghost, refine_pred_chain_of);
+export(evaluate_clause_scope, in_clause_scope, signature_part, snapshots_in_clause_scope, bind_clause_name, bind_clause_names, evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreases, evaluate_assumed, evaluate_refine, evaluate_ghost, refine_pred_chain_of);
 /// Reject a signature clause a law cannot honour. `assumed()` would make the
 /// task report the PASSING outcome `assumed` with zero obligations, and
 /// `decreases(...)` has nothing to recurse on — both would be silently ignored,
