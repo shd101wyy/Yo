@@ -499,12 +499,14 @@ lower_node :: (
     ),
     Rc(.Atom(_, _)) => Option(YirKind).None
   );
-  // A word that is a form only where a binder is written (`own`, `given`:
+  // A word the builder never sees as a form (`own`, `given`, `sink`:
   // `NotSeen`) is an ordinary name anywhere else: `own(k)` indexes a local
-  // called `own`. The head's record names the variable then, and the node
-  // is a call of what the variable holds.
-  head_is_variable := match(node, Rc(.FnCall(_, func, _, _, _)) => match(lx.info_opt(func), .Some(hi) => hi.source_variable().is_some(), .None => false), Rc(.Atom(_, _)) => false);
-  kind_opt := match(by_name, .Some(kind) => match(kind, .NotSeen(_) => if(head_is_variable, Option(YirKind).None, by_name), _ => by_name), .None => by_name);
+  // called `own`, and a program defines a function `sink`. The evaluator
+  // read the head as an expression then, which leaves it a record (a
+  // call can record its callee again without the variable, so the record
+  // alone is asked), and the node is a call of what the name holds.
+  head_is_name := match(node, Rc(.FnCall(_, func, _, _, _)) => lx.info_opt(func).is_some(), Rc(.Atom(_, _)) => false);
+  kind_opt := match(by_name, .Some(kind) => match(kind, .NotSeen(_) => if(head_is_name, Option(YirKind).None, by_name), _ => by_name), .None => by_name);
   // 1. Forms that need no record.
   match(
     kind_opt,
