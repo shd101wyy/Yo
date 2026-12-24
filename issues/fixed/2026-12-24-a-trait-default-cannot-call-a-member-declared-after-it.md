@@ -2,6 +2,8 @@
 
 **Severity:** S2: a valid program is rejected with a wrong message. Declaring the called member first is the workaround. v0.2.92 is affected.
 
+**Fixed:** 2026-12-24, v0.2.94.
+
 Found 2026-12-24 by lane call-ref-reads, writing `tests/trait-default-own-member.test.yo`.
 
 ## Reproducer
@@ -32,4 +34,10 @@ Expected: it prints `3`. With `late` declared above `all` it does.
 
 `evaluate_trait_type` (`src/evaluator/types/trait.yo`) evaluates each default in the field loop, when the trait holds only the fields before it. The generic-bounds check (`gbc_member_site`, `src/evaluator/utils.yo`) judges `self.late()` against that unfinished trait and defers an E0634.
 
-`_check_defaults_as_bounded` evaluates each function default again over the finished trait, and there `late` is found. A fix can take the verdict from that pass and drop the ones the field loop deferred (`gbc_mark`, `gbc_rollback_to`), once it is known that nothing else the loop defers gets lost.
+## Fix
+
+A function default is evaluated once the trait has all its members and its `where` constraints (`_evaluate_member_default`). Its position among the members no longer matters, for a member and for an associated type.
+
+## Test
+
+`tests/trait-default-order.test.yo`.
