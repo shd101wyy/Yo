@@ -10,7 +10,10 @@ Found while the `where` of an `impl` was made repeatable (v0.2.94).
 ```yo
 { println } :: import("std/fmt");
 Box2 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
-main :: (fn() -> unit)({ b := Box2(i32)(v : i32(3)); println(b.twice()); });
+main :: (fn() -> unit)({
+  b := Box2(i32)(v : i32(3));
+  println(b.twice());
+});
 impl(generic(T : Type), Box2(T), twice : (fn(self : &Self) -> i32)(i32(6)));
 export(main);
 ```
