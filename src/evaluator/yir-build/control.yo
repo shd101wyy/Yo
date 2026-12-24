@@ -43,6 +43,7 @@
 { t_bool, t_never } :: import("../../types/creators.yo");
 { is_never_type } :: import("../../types/guards.yo");
 { PlaceId, Label, LocalKind, Operand, Callee, RuntimeFn, Rvalue, DropWhy, Reason, RegionKind } :: import("../../yir/body.yo");
+{ operand_type } :: import("../../yir/place-type.yo");
 { StmtForm } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, head_of, lower, lower_value, lower_into, lower_effect, lower_operands, lowers_to_no_statement } :: import("./walk.yo");
 { place_drop, scope_end_drops, exit_drops, lower_scoped, drop_own_temporaries, home_of, want_of, answer, branch_bool } :: import("./drops.yo");
@@ -474,8 +475,16 @@ lower_panic :: (
   operands := try(lower_operands(lx, &args));
   mut(params) := ArrayList(TypeValue).new();
   (mut(i) : usize) = usize(0);
-  while(i < args.len(), i = (i + usize(1)), {
-    params.push(try(lx.type_of(&args(i))));
+  // The type of the operand and not the node's: a literal of
+  // `comptime_str` is a `&str` constant once the evaluator converted it.
+  while(i < operands.len(), i = (i + usize(1)), {
+    params.push(
+      match(
+        operand_type(&lx.b.body, operands(i)),
+        .Ok(ty) => ty,
+        .Err(why) => return(.Err(lx.fault("operand-type", `an operand of a panic has no type: ${why.message}`, node)))
+      )
+    );
   });
   list := lx.b.operand_list(&operands);
   at := lx.node_prov(node);
