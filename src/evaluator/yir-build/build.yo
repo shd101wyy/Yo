@@ -7,8 +7,8 @@
 //! `YO_BORROW_FACTS` implies `loans`. With neither set nothing here runs:
 //! the hook is one test of `yir_on()`. `survey` is `all` with every fault
 //! printed and its body counted "refused" instead of ending the process,
-//! and with one line for each body that was not lowered and for each
-//! finding of rule V8. `dump` and `dump:<name>` go on past a fault too, so
+//! and with one line for each body that was not lowered, for each finding
+//! of rule V8 and for each event a walk noted. `dump` and `dump:<name>` go on past a fault too, so
 //! that a program's bodies can be read while another body is refused; a
 //! gate runs `all`, which ends at the first fault.
 //!
@@ -37,6 +37,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
+{ propagate_def_time_errors } :: import("../../types/flowability.yo");
 { HashMap } :: import("std/collections/hash-map");
 { eprint, eprintln } :: import("std/fmt");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
@@ -106,8 +107,8 @@ _dump_at_start :: (fn(ensures(dump.is_none() || debug_knob(`YO_YIR`).is_some()))
 /// `YO_YIR=survey`: every body is lowered, and a fault is printed and its
 /// body counted "refused" instead of ending the process. It is how the
 /// ledger of a whole tree is read in one run: each body that was not
-/// lowered and each finding of rule V8 has a line of its own. A gate runs
-/// `all`.
+/// lowered, each finding of rule V8 and each event a walk noted
+/// (`Lower.note`) has a line of its own. A gate runs `all`.
 (g_survey : bool) = match(debug_knob(`YO_YIR`), .Some(v) => (v == "survey"), .None => false);
 /// Whether a fault is printed and the run goes on: under `survey`, and
 /// under `dump` and `dump:<name>`, whose reader wants the bodies of one
@@ -770,6 +771,9 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
       });
       (mut(e) : usize) = usize(0);
       while(e < built.events.len(), e = (e + usize(1)), {
+        if(g_survey, {
+          eprintln(`[yir] noted ${built.events(e)}: body ${body_key(&spec.root)}`);
+        });
         _count(built.events(e).clone());
       });
       cond(
@@ -891,9 +895,11 @@ _name_in :: (fn(e : &AstExpr, target : ExprId, prefix : &String, ensures(match(&
   )
 });
 /// The names `_body_name` has found, by the position of the body's root: a
-/// generic function's body is named where its definition is evaluated, and
-/// an instance of it, whose body is a copy of those nodes evaluated at a
-/// call, finds the name here.
+/// body evaluated again from a copy of its nodes finds here the name its
+/// definition's own evaluation gave it. An instance of a generic function
+/// or of a generic impl's method finds none: its body is evaluated at a
+/// call, while the caller's definition is the one being forced, and no
+/// evaluation of the definition's own nodes came before.
 (g_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 (mut(g_named) : usize) = usize(0);
 _remember_name :: (fn(at : &String, name : &String, requires(name.len() > usize(0)), ensures(g_named == (old(g_named) + usize(1)))) -> unit)({
@@ -911,9 +917,10 @@ _remembered_name :: (fn(at : &String, ensures(match(&found, .Some(n) => (n.len()
 /// The name the dump gives the body rooted at `root`, and `YO_YIR=dump:<name>`
 /// matches: where the definition being evaluated writes it (`pick`,
 /// `Lower.declare`, `main.step` for a function bound in `main`); for a node
-/// that is not in that definition (an instance of a generic function
-/// evaluated at a call) the name its own definition gave it, and its
-/// position when no definition was seen to write it.
+/// that is not in that definition the name remembered for its position
+/// (`g_names`), and its position when none was: an instance of a generic
+/// function or method is named `<file>:<row>:<column>`, which
+/// `dump:<file>` matches.
 _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : String))({
   at := token_position(&ast_expr_token(root));
   written := match(current_forcing_def(), .Some(def) => _name_in(&def.*.expr(), ast_expr_id(root), &String.new()), .None => Option(String).None);
@@ -934,6 +941,8 @@ _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : St
 ///
 /// - "skipped: compile-time execution" (`ctx.ctfe_depth > 0`, or the body
 ///   of a function whose declared result is `comptime(…)`);
+/// - "skipped: expected error" (a body inside the argument of a
+///   `comptime_expect_error`, whose error may come after the body ended);
 /// - "skipped: literal" (a closure's or an `io.async` block's body: it is
 ///   lowered when the walk of the enclosing body reaches the literal, since
 ///   its capture record has no type before);
@@ -951,6 +960,12 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   });
   if(ctx.ctfe_depth > usize(0), {
     _count(String.from("skipped: compile-time execution"));
+    return(());
+  });
+  // The argument of a `comptime_expect_error`: the error it expects may be
+  // raised after this body ended (a body's type against its result).
+  if(propagate_def_time_errors(), {
+    _count(String.from("skipped: expected error"));
     return(());
   });
   fb := match(&ctx.is_evaluating_function_body_or_async_block, .Some(f) => f.clone(), .None => return(()));
