@@ -2205,14 +2205,25 @@ _v8_cover :: (
   });
   match(
     &ty,
-    // A counted cell is one value: its count is released whole.
+    // A counted cell is one value: its count is released whole. So is a
+    // struct whose glue is its own.
     Rc(.Struct({ field_types : fts, is_reference_semantics : is_ref })) => cond(
       is_ref.* => usize(1),
+      !_any_has_glue(&_types_of(fts)) => usize(1),
       true => _v8_cover_fields(body, cx, state, place, &_types_of(fts), .None)
     ),
     Rc(.Tuple(_, fts)) => _v8_cover_fields(body, cx, state, place, &_types_of(fts), .None),
     Rc(.EnumT({ variant_fields : vfs, is_reference_semantics : is_ref })) => {
       if(is_ref.*, {
+        return(usize(1));
+      });
+      // An enum whose glue is its own is one value, whatever its variant.
+      (mut(of_a_field) : bool) = false;
+      (mut(w) : usize) = usize(0);
+      while(!of_a_field && (w < vfs.len()), w = (w + usize(1)), {
+        of_a_field = match(vfs.get(w), .Some(fts) => _any_has_glue(&_types_of(&fts)), .None => false);
+      });
+      if(!of_a_field, {
         return(usize(1));
       });
       // The variants the state has not excluded. The enum holds nothing
@@ -2240,6 +2251,19 @@ _v8_cover :: (
     // A handle, a buffer, a `Dyn`, a closure: one value, dropped whole.
     _ => usize(1)
   )
+});
+/// One of `fields` has drop glue. A struct or an enum that has glue and no
+/// such field has it of its own: its type has a `Drop` impl, or owns a
+/// buffer through a raw pointer. Its fields say nothing of what it holds,
+/// and it is dropped whole.
+_any_has_glue :: (fn(fields : &ArrayList(TypeValue), ensures(!any || (fields.len() > usize(0)))) -> (any : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < fields.len(), i = (i + usize(1)), {
+    if(has_drop_glue(fields.index(i)), {
+      return(true);
+    });
+  });
+  false
 });
 /// `_v8_cover` over the fields of `place`: the fields of a struct or a
 /// tuple (`variant` is `.None`), or the payload of variant `variant` of an
