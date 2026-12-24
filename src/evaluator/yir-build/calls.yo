@@ -381,7 +381,14 @@ _lower_args :: (
     operand := cond(
       t_slot_is_borrow(&slot) => try(_lower_ref_arg(lx, args, i, &slot, lends)),
       (is_comptime_int_type(&arg_ty) || is_comptime_float_type(&arg_ty)) => try(_untyped_at(lx, &args(i), &slot)),
-      true => try(lower_operand_before(lx, &args(i), args, i + usize(1)))
+      true => {
+        // A future's value at a slot that holds a cell is started here.
+        value := try(lower_operand_before(lx, &args(i), args, i + usize(1)));
+        cond(
+          lx.reachable => try(lx.start_future(value, &arg_ty, &slot, &args(i))),
+          true => value
+        )
+      }
     );
     operands.push(operand);
   });
