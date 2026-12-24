@@ -5,6 +5,7 @@
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ Display } :: import("std/fmt");
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 Num :: trait(get : (fn(self : &Self) -> i32), bump : (fn(self : &mut Self) -> unit));
@@ -99,6 +100,26 @@ seq :: (fn(generic(T : Type), xs : ArrayList(T)) -> Seq(T))(Seq(T)(xs : xs));
 first :: (fn(generic(T : Type), xs : &ArrayList(T)) -> &T)(xs.index(usize(0)));
 ident :: (fn(generic(T : Type), v : T) -> T)(v);
 sends :: (fn(generic(T : Type), v : &T, where(T <: Send)) -> i32)(i32(1));
+// The hidden type of one function, reached by more than one `return` and from
+// more than one instance.
+pick :: (fn(generic(T : Type), c : bool, v : T) -> Impl(Num))(if(c, C(n : i32(1)), C(n : i32(2))));
+sized :: (fn(comptime(T) : Type, c : bool) -> Impl(Num))({
+  if(c, {
+    return(C(n : i32(size_of(T))));
+  });
+  C(n : i32(4))
+});
+K :: struct(k : i32);
+impl(
+  K,
+  shown : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32)) -> Impl(Display))(if(self.k > i32(0), f(self.k), i32(5))),
+  num : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32)) -> Impl(Num))({
+    if(self.k > i32(0), {
+      return(C(n : f(self.k)));
+    });
+    C(n : i32(5))
+  })
+);
 // A hidden type that is not `Send`.
 R :: struct(r : Rc(i32));
 impl(R, Num(get : (fn(self : &Self) -> i32)(self.r.*), bump : (fn(self : &mut Self) -> unit)(())));
@@ -219,6 +240,13 @@ test("a reference to one, as a value", {
   xs := list(mk(i32(6)), mk(i32(7)));
   q := xs.get(usize(0)).unwrap();
   assert(q.get() == i32(6), "`unwrap`");
+});
+test("an `Impl(...)` result of a generic function", {
+  assert((pick(true, true).get() == i32(1)) && (pick(false, i32(1)).get() == i32(2)), "a type parameter");
+  assert((sized(u8, true).get() == i32(1)) && (sized(i32, false).get() == i32(4)), "a `comptime` one");
+  k := K(k : i32(1));
+  assert(k.shown(x -> (x * i32(6))).to_string() == `6`, "a method with a closure");
+  assert(k.num(x -> (x * i32(6))).get() == i32(6), "a `return` in it");
 });
 test("a marker trait is judged on the hidden type", {
   o := mk(i32(1));

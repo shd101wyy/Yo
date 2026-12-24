@@ -85,7 +85,7 @@ pragma(Pragma.AllowUnsafe);
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
 { lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
-{ some_t_bounds, t_static_str_ref, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts } :: import("../../types/definitions.yo");
+{ some_t_bounds, t_static_str_ref, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_pointee, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
 { t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, clone_some_fresh, resolve_struct_shell } :: import("../../types/creators.yo");
@@ -97,6 +97,7 @@ pragma(Pragma.AllowUnsafe);
   type_contains_some_type,
   type_somes_all_resolve_concrete,
   is_opaque_value_type,
+  opaque_types_text,
   is_type_variable,
   somes_all_opaque_values,
   type_requires_comptime_modifier,
@@ -3931,8 +3932,12 @@ _build_forward_ref_funcval :: (
 // ---------------------------------------------------------------------------
 // create_specialized_function_inline
 /// Resolve a type-argument SomeT the way `type_key` keys it
-/// (`_tk_resolve_arg_slot`): the snapshot must agree with the key.
-_spec_resolve_slot_cell :: (fn(t_in : &TypeValue) -> TypeValue)(_tk_resolve_arg_slot(t_in));
+/// (`_tk_resolve_arg_slot`): the snapshot must agree with the key. A slot bound
+/// to an opaque value type is that type, which has its hidden type's key.
+_spec_resolve_slot_cell :: (fn(t_in : &TypeValue) -> TypeValue)({
+  bound := match(some_resolution(t_in), .Some(r) => r, .None => Rc.clone(t_in.*));
+  if(is_opaque_value_type(&bound), bound, _tk_resolve_arg_slot(t_in))
+});
 /// SNAPSHOT a ctor-stamped record's generic slots at SPECIALIZATION time:
 /// resolve each `type_arguments`/`field_types` SomeT through its resolution
 /// chain NOW, so the registered spec signature names the CALL era's concrete
@@ -3969,9 +3974,9 @@ _bake_record_slots :: (fn(ty : &TypeValue) -> TypeValue)(
       while(bk_i < bk_tas.len(), {
         bk_t := match(bk_tas.get(bk_i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         (bk_r : TypeValue) = Rc.clone(bk_t);
-        if(is_some_type(&bk_t), {
+        if(is_type_variable(&bk_t), {
           bk_r = _spec_resolve_slot_cell(&bk_t);
-          if(!is_some_type(&bk_r), {
+          if(!is_type_variable(&bk_r), {
             bk_changed = true;
           }, {
             bk_r = bk_t;
@@ -3988,9 +3993,9 @@ _bake_record_slots :: (fn(ty : &TypeValue) -> TypeValue)(
       while(bk_j < bk_ft.len(), {
         bk_f := match(bk_ft.get(bk_j), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         (bk_fr : TypeValue) = Rc.clone(bk_f);
-        if(is_some_type(&bk_f), {
+        if(is_type_variable(&bk_f), {
           bk_fr = _spec_resolve_slot_cell(&bk_f);
-          if(is_some_type(&bk_fr), {
+          if(is_type_variable(&bk_fr), {
             bk_fr = bk_f;
           });
         });
@@ -4273,7 +4278,12 @@ _eval_and_check_specialized_body :: (
       // (`true` for `-> i32`) stopped raising E0604 and
       // `comptime_expect_error` reported "evaluated successfully"
       // (tests/type-soundness.test.yo, the v0.2.79 battery red).
-      sb_skip := (has_any_control_flow(sb_info.control_flow()) || is_void_type(spec_ret_ty) || is_type_hierarchy_type(spec_ret_ty) || (get_all_some_types(spec_ret_ty).len() > usize(0)) || (get_all_some_types(&sb_ty).len() > usize(0)) || sb_ret_is_ref);
+      // A signature's own `Impl(...)` is what the body yields, for each
+      // specialization anew: the hidden type it carries here is that of the
+      // definition's trial or of another instance
+      // (tests/generic-suspendable-instances.test.yo).
+      sb_own_opaque := (opaque_types_text(&fn_result_pointee(func_type)).len() > usize(0));
+      sb_skip := (sb_own_opaque || has_any_control_flow(sb_info.control_flow()) || is_void_type(spec_ret_ty) || is_type_hierarchy_type(spec_ret_ty) || (get_all_some_types(spec_ret_ty).len() > usize(0)) || (get_all_some_types(&sb_ty).len() > usize(0)) || sb_ret_is_ref);
       // A projection's specialized body yields its place's address,
       // the concrete path's decision-24 check per instantiation. A tail
       // that forwards another projection call (`r.get()` for `-> &T`)
@@ -10082,7 +10092,8 @@ try_to_call_function_with_arguments :: (
                       Rc(.SomeT({ resolution : ex_cell, bounds : ex_rtt_bnd })) => {
                         ex_rtt := ex_rtt_bnd.required();
                         (ex_res : Option(TypeValue)) = Option(TypeValue).None;
-                        if(ex_cell.is_some(), {
+                        // A binder bound to an opaque value type is bound.
+                        if(ex_cell.is_some() && !is_opaque_value_type(&v_tb), {
                           ex_res = ex_cell.clone();
                           wb_from_cell = true;
                         });
