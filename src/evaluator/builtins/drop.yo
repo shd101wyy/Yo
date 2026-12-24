@@ -15,7 +15,7 @@
 { is_pointer_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message } :: import("../../error.yo");
-{ is_destroying_builtin_call_capable, is_compiler_synthesized_code, destroying_builtin_error_message, internal_drop_error_message } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error, destroying_builtin_why, is_compiler_synthesized_code, internal_drop_error_message } :: import("../memory-safety.yo");
 { set_variable_as_consumed } :: import("./consume.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { AnyError } :: import("std/error");
@@ -102,7 +102,7 @@ evaluate_drop :: (
 /// Evaluate `__yo_drop_in_place(p)`: `drop_in_place`'s intrinsic, Rust's
 /// `ptr::drop_in_place`. It runs the drop glue of the value `p : *T`
 /// addresses and leaves its bytes in place, so the caller must not use the
-/// value again. Only an unsafe-capable file calls it.
+/// value again. A raw operation: written inside `unsafe(...)`.
 evaluate_yo_drop_in_place :: (
   fn(
     expr : &AstExpr,
@@ -116,10 +116,9 @@ evaluate_yo_drop_in_place :: (
   });
   arg_expr := match(fargs.get(usize(0)).cloned(), .Some(a) => a, .None => return(.Ok(try(_dip_arity_error(expr)))));
   tok := ast_expr_token(expr);
-  if(!is_destroying_builtin_call_capable(Option(String).Some(tok.*.module_path.*.clone())), {
-    name := String.from(BF_YO_DROP_IN_PLACE);
+  if(!unsafe_gate(&tok, expr, &String.from("destroying a place in place"), false), {
     place := ast_expr_to_string(&arg_expr);
-    return(.Err(dyn(Box.new(format_error_message(&tok, destroying_builtin_error_message(&name, &place))))));
+    return(.Err(dyn(Box.new(raw_operation_error(&tok, &`\`${BF_YO_DROP_IN_PLACE}(${place})\``, &destroying_builtin_why(&place))))));
   });
   eval_arg := try(evaluate_expression_raw(&arg_expr, env, ctx));
   arg_info := match(

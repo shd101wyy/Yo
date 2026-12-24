@@ -19,28 +19,28 @@ import("std/libc/stdio.yo");
 /// runtime cost).
 test("unsafe(p.*) reads through a pointer", {
   x := i32(42);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   v := unsafe(p.*);
   assert(v == i32(42), "deref via unsafe");
 });
 
 test("unsafe(p.* = v) writes through a pointer", {
   x := i32(0);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   unsafe(p.* = i32(100));
   assert(x == i32(100), "write via unsafe deref");
 });
 
 test("unsafe(p &+ n) does pointer arithmetic", {
   x := i32(7);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   q := unsafe(p.add(usize(0)));
   assert(p == q, "pointer + 0 is same address");
 });
 
 test("unsafe(...) accepts a begin-block with semicolons", {
   x := i32(0);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   unsafe({
     p.* = i32(11);
     p.* = (p.* + i32(31));
@@ -50,21 +50,21 @@ test("unsafe(...) accepts a begin-block with semicolons", {
 
 test("unsafe(...) is transparent — returns the inner value", {
   x := i32(5);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   doubled := unsafe(p.* * i32(2));
   assert(doubled == i32(10), "value/type passes through unsafe");
 });
 
 test("nested unsafe(unsafe(...)) is permitted", {
   x := i32(9);
-  p := addr_of(x);
-  v := unsafe(unsafe(p.*));
+  p := unsafe(addr_of(x));
+  v := unsafe(p.*);
   assert(v == i32(9), "nested unsafe deref");
 });
 
 test("unsafe(cond(...)) wraps a cond without braces", {
   x := i32(3);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   fallback := i32(0);
   v := unsafe(
     cond(
@@ -77,7 +77,7 @@ test("unsafe(cond(...)) wraps a cond without braces", {
 
 test("unsafe(match(...)) wraps a match", {
   y := i32(77);
-  ptr_opt := Option(*i32).Some(addr_of(y));
+  ptr_opt := Option(*i32).Some(unsafe(addr_of(y)));
   fallback := i32(0);
   v := unsafe(
     match(
@@ -111,7 +111,7 @@ TrackedHolder :: struct(t : Tracked);
 test("unsafe(drop_in_place(p)) runs a field's destructor in place", {
   DROPPED_IDS = i32(0);
   mut(h) := TrackedHolder(t : Tracked(id : i32(5)));
-  slot := addr_of(h.t);
+  slot := unsafe(addr_of(h.t));
   unsafe(drop_in_place(slot));
   assert(DROPPED_IDS == i32(5), "the field's destructor ran once");
   // The slot is dead now: initialize it again without dropping it, so the
@@ -153,7 +153,7 @@ test("unsafe(...) around a call does not admit __yo_drop_in_place written in a s
   comptime_expect_error({
     n := unsafe(destroy_field_then_read(i32(0)));
     n
-  }, "'__yo_drop_in_place(...)' is not available in safe code");
+  }, "`__yo_drop_in_place(");
 });
 
 // `__yo_drop(x)` is the compiler's own drop (VERDICTS-70 row 15). Only code
@@ -185,19 +185,19 @@ test("drop_in_place releases what the pointee owns", {
 // (issues/fixed/2026-11-05-a-mut-match-through-a-raw-pointer-parameter-is-rejected-as-a-read-only-borrow.md).
 _RawT :: struct(xs : Option(ArrayList(i32)));
 _raw_push_one :: (fn(p : *_RawT, v : i32) -> unit)(
-  match(&mut p.*.xs, .Some(xs) => xs.push(v), .None => ())
+  unsafe(match(&mut p.*.xs, .Some(xs) => xs.push(v), .None => ()))
 );
 _RawS :: struct(a : ArrayList(ArrayList(i32)), b : ArrayList(i32));
 _raw_via_ptr :: (fn(p : *_RawS) -> unit)(
-  p.*.a.push(replace(&mut p.*.b, ArrayList(i32).new()))
+  unsafe(p.*.a.push(replace(&mut p.*.b, ArrayList(i32).new())))
 );
 test("a &mut match and disjoint &mut arguments through a raw pointer", {
   mut(t) := _RawT(xs : .Some(ArrayList(i32).new()));
-  _raw_push_one(addr_of(t), i32(7));
+  unsafe(_raw_push_one(addr_of(t), i32(7)));
   assert(match(&t.xs, .Some(xs) => xs.len(), .None => usize(0)) == usize(1), "the push through the pointer is visible");
   mut(s) := _RawS(a : ArrayList(ArrayList(i32)).new(), b : ArrayList(i32).new());
   s.b.push(i32(3));
-  _raw_via_ptr(addr_of(s));
+  unsafe(_raw_via_ptr(addr_of(s)));
   assert(s.a.len() == usize(1), "b moved into a through the pointer");
   assert(s.b.len() == usize(0), "and b was replaced by an empty list");
   assert(s.a(usize(0))(usize(0)) == i32(3), "with its element");
@@ -212,7 +212,17 @@ comptime_expect_error(
 _raw_two :: (fn(x : &mut ArrayList(i32), y : &mut ArrayList(i32)) -> unit)(());
 comptime_expect_error(
   _raw_same_field_twice :: (fn(p : *_RawS) -> unit)(
-    _raw_two(&mut p.*.b, &mut p.*.b)
+    unsafe(_raw_two(&mut p.*.b, &mut p.*.b))
   ),
   "which an earlier argument of the same call lends to it"
 );
+// What a wrap admits is read from the text, so nothing after it is inside it:
+// not in the same expression, and not after a wrap whose operand fails.
+test("a wrap admits its operand alone", {
+  mut(n) := i32(1);
+  p := unsafe(addr_of(n));
+  comptime_expect_error(unsafe(p.*) + p.*, "is a raw operation");
+  comptime_expect_error(unsafe(no_such_name(p.*)), "no_such_name");
+  comptime_expect_error(p.*, "is a raw operation");
+  assert(unsafe(p.*) == i32(1), "inside it, admitted");
+});

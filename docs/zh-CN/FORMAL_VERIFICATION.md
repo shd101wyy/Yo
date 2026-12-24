@@ -583,8 +583,8 @@ NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refin
 
 组合——`refine(refine(T, p), q)`——作为链中每个谓词的合取（类型本身保持嵌套区分）。值通过
 运行时门函数构造——`check_non_zero(x)` / `check_bounded(x, lo, hi)` 返回
-`Option(Refined)`——或通过受信转换 `unchecked_non_zero(x)` / `unchecked(p, x)`（与
-`pragma(Pragma.AllowUnsafe)` 搭配）。返回编译期值的函数要求所有参数都是编译期的，所以
+`Option(Refined)`——或通过受信转换 `unchecked_non_zero(x)` / `unchecked(p, x)`（在
+`unsafe(...)` 里调用）。返回编译期值的函数要求所有参数都是编译期的，所以
 通用包装把它的谓词参数写成 `comptime(p)`；编译期谓词永远不能在运行时被*调用*，这就是类型族
 的门函数内联拼写谓词、而不是把幽灵作为运行时值接收的原因。
 

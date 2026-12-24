@@ -511,7 +511,7 @@ test("a consumer loop over incoming serves each connection in turn", {
   server_task := io.async((io : Io) => {
     (mut(serving) : bool) = true;
     while(serving, {
-      nx := io.await(conns.next(io));
+      nx := unsafe(io.await(conns.next(io)));
       match(
         nx,
         .Some(c) => {
@@ -593,10 +593,10 @@ test("connecting to a non-routable address does not park the event loop", {
 _lowest_free_fd :: (fn() -> i32)({
   mut(fds_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   fds := (*i32)(fds_uninit.as_ptr());
-  assert(pipe_io.pipe(fds) == i32(0), "pipe");
-  read_fd := (fds.add(usize(0))).*;
+  assert(unsafe(pipe_io.pipe(fds)) == i32(0), "pipe");
+  read_fd := unsafe((fds.add(usize(0))).*);
   close_sync(read_fd);
-  close_sync((fds.add(usize(1))).*);
+  close_sync(unsafe((fds.add(usize(1))).*));
   read_fd
 });
 /// Spawn a connect to `addr`, let it start, abort it, and give the loop a

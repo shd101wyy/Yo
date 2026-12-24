@@ -53,8 +53,8 @@ Deque :: (fn(comptime(T) : Type) -> comptime(Type))(
 // SAFETY: a value `Deque(T)` is the only owner of its ring buffer (B10,
 // plans/reference/VALUES_AND_OWNERSHIP.md): moving the deque moves every element with it,
 // so it is `Send`/`Sync` exactly when `T` is (decision 38 E, as `ArrayList`).
-impl(generic(T : Type), where(T <: Send), Deque(T), Send());
-impl(generic(T : Type), where(T <: Sync), Deque(T), Sync());
+unsafe(impl(generic(T : Type), where(T <: Send), Deque(T), Send()));
+unsafe(impl(generic(T : Type), where(T <: Sync), Deque(T), Sync()));
 // The placed copy, the `alloc` counterpart of `Clone` — ArrayList's shape.
 // Deque has no `with_capacity`, so the ring grows by push (doubling from 8)
 // instead of being sized once; the ELEMENTS are still cloned in place, never
@@ -112,7 +112,7 @@ impl(
   /// The allocator the ring lives in, or `.None` for the global one.
   allocator : (fn(self : &Self) -> Option(Allocator))(
     cond(
-      self._owned() => .Some(Allocator.owner_of((*void)(self._buf.unwrap()))),
+      self._owned() => .Some(unsafe(Allocator.owner_of((*void)(self._buf.unwrap())))),
       true => .None
     )
   ),
@@ -120,8 +120,8 @@ impl(
   // size (the current capacity's worth of slots) and alignment.
   _free_buf : (fn(self : &Self, p : &*T) -> unit)(
     cond(
-      self._owned() => Allocator.free(.Some((*void)(p.*)), self._cap() * size_of(T), align_of(T)),
-      true => free(.Some((*void)(p.*)))
+      self._owned() => unsafe(Allocator.free(.Some((*void)(p.*)), self._cap() * size_of(T), align_of(T))),
+      true => unsafe(free(.Some((*void)(p.*))))
     )
   ),
   /// Number of elements. O(1); not the ring's capacity.
@@ -154,7 +154,7 @@ impl(
     size := (new_cap * size_of(T));
     // The new ring comes from the allocator that owns the old one.
     new_raw := cond(
-      self._owned() => Allocator.owner_of((*void)(self._buf.unwrap())).alloc(size, align_of(T)),
+      self._owned() => unsafe(Allocator.owner_of((*void)(self._buf.unwrap()))).alloc(size, align_of(T)),
       true => malloc(size)
     );
     new_buf := match(
@@ -169,11 +169,11 @@ impl(
     while(i < self._len, i = (i + usize(1)), {
       idx := ((self._head + i) % self._cap());
       buf := self._buf.unwrap();
-      __yo_ptr_write(new_buf.add(i), __yo_ptr_read(buf.add(idx)));
+      unsafe(__yo_ptr_write(new_buf.add(i), __yo_ptr_read(buf.add(idx))));
     });
     match(
       self._buf,
-      .Some(p) => self._free_buf(p),
+      .Some(p) => unsafe(self._free_buf(p)),
       .None => ()
     );
     self._buf = .Some(new_buf);
@@ -192,7 +192,7 @@ impl(
       true => ()
     );
     buf := self._buf.unwrap();
-    consume((buf.add(self._tail)).* = val);
+    unsafe(consume((buf.add(self._tail)).* = val));
     self._tail = ((self._tail + usize(1)) % self._cap());
     self._len = (self._len + usize(1));
   }),
@@ -211,7 +211,7 @@ impl(
       true => (self._head - usize(1))
     );
     buf := self._buf.unwrap();
-    consume((buf.add(self._head)).* = val);
+    unsafe(consume((buf.add(self._head)).* = val));
     self._len = (self._len + usize(1));
   }),
   /// Remove and return the front element, or `.None` when empty — O(1). The
@@ -223,7 +223,7 @@ impl(
         buf := self._buf.unwrap();
         // The element moves out bitwise: the slot leaves the ring, so the
         // deque no longer drops it (a move-only `T` works).
-        val := __yo_ptr_read(buf.add(self._head));
+        val := unsafe(__yo_ptr_read(buf.add(self._head)));
         self._head = ((self._head + usize(1)) % self._cap());
         self._len = (self._len - usize(1));
         .Some(val)
@@ -240,7 +240,7 @@ impl(
           true => (self._tail - usize(1))
         );
         buf := self._buf.unwrap();
-        val := __yo_ptr_read(buf.add(self._tail));
+        val := unsafe(__yo_ptr_read(buf.add(self._tail)));
         self._len = (self._len - usize(1));
         .Some(val)
       }
@@ -273,7 +273,7 @@ impl(
       true => {
         buf := self._buf.unwrap();
         idx := ((self._head + index) % self._cap());
-        .Some(&buf.add(idx).*)
+        unsafe(.Some(&buf.add(idx).*))
       }
     )
   ),
@@ -313,11 +313,11 @@ impl(
       (i == j) => (),
       true => {
         buf := self._buf.unwrap();
-        pi := buf.add((self._head + i) % self._cap());
-        pj := buf.add((self._head + j) % self._cap());
-        tmp := __yo_ptr_read(pi);
-        __yo_ptr_write(pi, __yo_ptr_read(pj));
-        __yo_ptr_write(pj, tmp);
+        pi := unsafe(buf.add((self._head + i) % self._cap()));
+        pj := unsafe(buf.add((self._head + j) % self._cap()));
+        tmp := unsafe(__yo_ptr_read(pi));
+        unsafe(__yo_ptr_write(pi, __yo_ptr_read(pj)));
+        unsafe(__yo_ptr_write(pj, tmp));
       }
     );
   })
@@ -335,12 +335,12 @@ impl(
               mut(i) := usize(0);
               while(i < self._len, i = (i + usize(1)), {
                 idx := ((self._head + i) % self._cap());
-                drop_in_place(p.add(idx));
+                unsafe(drop_in_place(p.add(idx)));
               });
             },
             true => ()
           );
-          self._free_buf(p);
+          unsafe(self._free_buf(p));
           self._buf = .None;
         },
         .None => ()
@@ -375,7 +375,7 @@ impl(
         true => {
           idx := ((self._deque._head + self._pos) % self._deque._cap());
           buf := self._deque._buf.unwrap();
-          value := (buf.add(idx)).*;
+          value := unsafe((buf.add(idx)).*);
           self._pos = (self._pos + usize(1));
           self._remaining = (self._remaining - usize(1));
           .Some(value)
@@ -399,7 +399,7 @@ impl(
           self._remaining = (self._remaining - usize(1));
           idx := ((self._deque._head + self._pos + self._remaining) % self._deque._cap());
           buf := self._deque._buf.unwrap();
-          .Some((buf.add(idx)).*)
+          .Some(unsafe((buf.add(idx)).*))
         }
       )
     )
@@ -421,35 +421,28 @@ impl(
 /// logical order. This is what `iter_raw()` returns (D14): nothing is dup'd and
 /// writing through the pointer updates the element in place.
 ///
-/// A raw view (decision 39, B7b): it holds the ring's buffer pointer, its
-/// capacity and the head and length `iter_raw()` saw, NOT the deque, so it keeps
-/// nothing alive and is meant for `pragma(Pragma.AllowUnsafe)` code. A
-/// yielded pointer dies with the buffer, so the deque must outlive the walk,
-/// and a push, pop or growth during it leaves the walk reading stale slots.
-DequeRawIter :: (fn(comptime(T) : Type) -> comptime(Type))(
+/// The iterator borrows the deque: while it lives, a write to the deque, a move
+/// or a drop of it is E0911. A yielded pointer carries no borrow. Reading
+/// through it is `unsafe(...)`, and it dangles once the element is popped or the ring is
+/// reallocated or freed.
+DequeRawIter :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
   struct(
-    _buf : ?*T,
-    _head : usize,
-    _cap : usize,
-    _pos : usize,
-    _remaining : usize
+    _coll : &(Deque(T), p),
+    _pos : usize
   )
 );
 impl(
-  generic(T : Type),
-  DequeRawIter(T),
+  generic(T : Type, p : Origin),
+  DequeRawIter(T, p),
   Iterator(
     Item : *T,
     next : (fn(self : &mut Self) -> Option(*T))(
       cond(
-        (self._remaining == usize(0)) => .None,
+        (self._pos >= self._coll._len) => .None,
         true => {
-          idx := ((self._head + self._pos) % self._cap);
-          buf := self._buf.unwrap();
-          element_ptr := buf.add(idx);
+          idx := ((self._coll._head + self._pos) % self._coll._cap());
           self._pos = (self._pos + usize(1));
-          self._remaining = (self._remaining - usize(1));
-          .Some(element_ptr)
+          .Some(unsafe(self._coll._buf.unwrap().add(idx)))
         }
       )
     )
@@ -459,11 +452,10 @@ impl(
   generic(T : Type),
   Deque(T),
   /// Raw walk from the front: yields a `*(T)` into the ring and leaves the
-  /// deque intact (D14). Safe code reads elements with `for(&dq, x => ...)`;
-  /// this is the `pragma(Pragma.AllowUnsafe)` form, whose iterator holds the
-  /// buffer, not the deque (decision 39, B7b).
-  iter_raw : (fn(self : &Self) -> DequeRawIter(T))(
-    DequeRawIter(T)(_buf : self._buf, _head : self._head, _cap : self._cap(), _pos : usize(0), _remaining : self._len)
+  /// deque intact (D14). Safe code reads elements with `for(&dq, x => ...)`.
+  /// The deque is borrowed while the iterator lives.
+  iter_raw : (fn(self : &Self) -> DequeRawIter(T, self))(
+    DequeRawIter(T, self)(_coll : self, _pos : usize(0))
   ),
   /// The logical positions `0 .. len()` (front first), a `Range(usize)` that
   /// holds no handle to the deque: decision 39's index cursor
@@ -482,7 +474,7 @@ impl(
       assert(idx < self._len, "Deque: index out of bounds");
       buf := self._buf.unwrap();
       physical_idx := ((self._head + idx) % self._cap());
-      buf.add(physical_idx)
+      unsafe(buf.add(physical_idx))
     })
   )
 );
@@ -495,7 +487,7 @@ impl(
       assert(idx < self._len, "Deque: index out of bounds");
       buf := self._buf.unwrap();
       physical_idx := ((self._head + idx) % self._cap());
-      buf.add(physical_idx)
+      unsafe(buf.add(physical_idx))
     })
   )
 );
@@ -548,7 +540,7 @@ impl(
         (at >= self._coll._len) => .None,
         true => {
           self._index = (at + usize(1));
-          .Some(&self._coll._buf.unwrap().add((self._coll._head + at) % self._coll._cap()).*)
+          unsafe(.Some(&self._coll._buf.unwrap().add((self._coll._head + at) % self._coll._cap()).*))
         }
       )
     })
@@ -585,7 +577,7 @@ impl(
         (at >= self._coll._len) => .None,
         true => {
           self._index = (at + usize(1));
-          .Some(&mut self._coll._buf.unwrap().add((self._coll._head + at) % self._coll._cap()).*)
+          unsafe(.Some(&mut self._coll._buf.unwrap().add((self._coll._head + at) % self._coll._cap()).*))
         }
       )
     })
@@ -643,7 +635,7 @@ impl(
               Type.contains_rc_type(T) => {
                 mut(i) := new_len;
                 while(i < self._len, i = (i + usize(1)), {
-                  drop_in_place(p.add((self._head + i) % self._cap()));
+                  unsafe(drop_in_place(p.add((self._head + i) % self._cap())));
                 });
               },
               true => ()
@@ -675,10 +667,10 @@ impl(
         while(i < n, i = (i + usize(1)), {
           // The element moves out of its slot; it goes back at `w <= i`
           // (a slot already read) when it stays, and drops here when not.
-          v := __yo_ptr_read(buf.add((head + i) % cap));
+          v := unsafe(__yo_ptr_read(buf.add((head + i) % cap)));
           cond(
             pred(&v) => {
-              __yo_ptr_write(buf.add((head + w) % cap), v);
+              unsafe(__yo_ptr_write(buf.add((head + w) % cap), v));
               w = (w + usize(1));
             },
             true => ()
