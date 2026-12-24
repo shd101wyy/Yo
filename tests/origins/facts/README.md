@@ -93,8 +93,13 @@ What is compared, for each emission of a body:
   with the same target at the same node, and the reverse. The two sides' reasons are printed and not compared:
   the emitter has twelve and the body six.
 - **Order.** Where several drops stand at one node, they stand in one order.
-- **Temporaries.** Every `temp-end` of the trace has a `storage_dead` of a local without a name at the same node.
-  The reverse is not asked: the body makes a temporary of every operand, the emitter of the ones it needs.
+- **Temporaries.** Every `temp-end how=drop` of the trace (a temporary that ends right after its drop) has a
+  `storage_dead` of a local without a name at the same node. A `temp-end how=scope` (a temporary that was moved
+  out or has nothing to drop, ending with its C block) is paired the same way; one that finds no `storage_dead`
+  is counted ("temporaries the emitter ends with their block and the body does not have") and is not a
+  difference: a body that writes such a value straight into its place has no temporary for it, and rule V6
+  already holds every temporary the body has to a `storage_dead`. The reverse is not asked: the body makes a
+  temporary of every operand, the emitter of the ones it needs.
 - **Slots.** At each suspension every local the body finds live across it (`live_across`, `LiveMode.Value`) has
   a frame slot, and the temporaries live across it are no more than the temporaries and operands the frame holds.
   `--slots both` also reports a slot of a local that is not live across.

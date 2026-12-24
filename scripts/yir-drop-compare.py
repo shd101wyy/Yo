@@ -18,9 +18,15 @@ site is emitted again there):
   with the same target at the same node and the reverse. One target dropped
   the same number of times at other nodes is one `site` difference.
 - order. Where several drops stand at one node, they stand in one order.
-- temporaries. Every `temp-end` of the trace has a `storage_dead` of a local
-  without a name at the same node. The reverse is not asked: the body makes a
-  temporary of every operand, and the emitter of the ones it needs.
+- temporaries. Every `temp-end how=drop` of the trace (a temporary that ends
+  right after its drop) has a `storage_dead` of a local without a name at the
+  same node. A `temp-end how=scope` (a temporary that was moved out or has
+  nothing to drop, ending with its C block) is paired the same way, and one
+  with no `storage_dead` is counted and is not a difference: a body that
+  writes such a value straight into its place has no temporary for it, and
+  rule V6 holds every temporary the body does have to its `storage_dead`.
+  The reverse is not asked: the body makes a temporary of every operand, and
+  the emitter of the ones it needs.
 - slots. At each suspension every local the body finds live across it has a
   frame slot, and the temporaries live across it are no more than the
   temporaries and operands the frame holds. With `--slots both` a slot of a
@@ -97,7 +103,7 @@ class Emission:
         self.fn = fn
         self.into = into
         self.drops = []  # (Target, node site, why)
-        self.ends = []  # (Target, node site)
+        self.ends = []  # (Target, node site, how)
         self.slots = []  # (why, node site, [Target], operands)
 
 
@@ -154,7 +160,7 @@ class Unit:
         elif kind == "temp-end":
             m = T_END.match(rest)
             if m:
-                e.ends.append((Target(m.group(2), nameless=True), site_of(m.group(3))))
+                e.ends.append((Target(m.group(2), nameless=True), site_of(m.group(3)), m.group(1)))
         else:
             m = T_SLOTS.match(rest)
             if m:
@@ -256,8 +262,9 @@ def compare_ends(ends, dead):
     nameless = [d for d in dead if d[0].temp]
     _, rest, nameless = pair(ends, nameless, lambda a, b: a[0].site == b[0].site and a[1] == b[1])
     _, rest, nameless = pair(rest, nameless, lambda a, b: a[1] == b[1])
-    count = collections.Counter(a[1] for a in rest)
-    return [f"temp-end at {node}: {n} emitted with no storage_dead of a temporary there" for node, n in count.items()]
+    count = collections.Counter(a[1] for a in rest if a[2] != "scope")
+    direct = sum(1 for a in rest if a[2] == "scope")
+    return [f"temp-end at {node}: {n} emitted with no storage_dead of a temporary there" for node, n in count.items()], direct
 
 
 def compare_slots(emitted, stated, both):
@@ -340,6 +347,7 @@ class Report:
         self.agree = 0
         self.closed = collections.Counter()  # kind -> differences a row closes
         self.unlowered = []  # (unit, body)
+        self.direct = 0  # `temp-end how=scope` with no temporary in the body
         self.outside = 0
         self.failures = []
         self.notes = []
@@ -370,10 +378,14 @@ def compare_unit(unit, rows, report, both, allow_unlowered):
         name = body_name(key, low.instance)
         report.bodies += 1
         found = []
+        direct = 0
         for e in emissions:
-            for d in compare_drops(e.drops, low.drops) + compare_ends(e.ends, low.dead) + compare_slots(e.slots, low.slots, both):
+            ends, here = compare_ends(e.ends, low.dead)
+            direct = max(direct, here)
+            for d in compare_drops(e.drops, low.drops) + ends + compare_slots(e.slots, low.slots, both):
                 if d not in found:
                     found.append(d)
+        report.direct += direct
         if not found:
             report.agree += 1
         for d in found:
@@ -418,6 +430,8 @@ def print_report(report):
         print(f"  closed by a `{kind}` row: {report.closed[kind]}")
     if report.unlowered:
         print(f"  emitted and not lowered: {len(report.unlowered)}")
+    if report.direct:
+        print(f"  temporaries the emitter ends with their block and the body does not have: {report.direct}")
     if report.outside:
         print(f"  trace lines outside every body: {report.outside}")
     for f in report.failures:
@@ -455,7 +469,8 @@ def self_test():
         "not-emitted": without(agree, "drop id=91"),
         "site": swap(agree, "target=x@t.yo:2:3 node=30@t.yo:5:1", "target=x@t.yo:2:3 node=31@t.yo:4:1"),
         "order": [agree[0], agree[1], agree[3], agree[2]] + agree[4:],
-        "temp-end": without(agree, "storage-dead why=drop-scope target=-@"),
+        "temp-end": swap(without(agree, "storage-dead why=drop-scope target=-@"), "temp-end how=scope", "temp-end how=drop"),
+        "temp-direct": without(agree, "storage-dead why=drop-scope target=-@"),
         "no-slot": swap(agree, "locals=x@t.yo:2:3,io@-", "locals=io@-"),
         "temps": swap(agree, "operands=41", "operands="),
         "rowed": without(agree, "drop id=91"),
@@ -469,6 +484,7 @@ def self_test():
         "site": ["site: t.yo:1:1: drop x@t.yo:2:3: emitted at t.yo:4:1 (scope), the statement is at t.yo:5:1 (scope)"],
         "order": ["order: t.yo:1:1: order at t.yo:5:1: emitted x@t.yo:2:3, y@-; the statements y@t.yo:2:9, x@t.yo:2:3"],
         "temp-end": ["temp-end: t.yo:1:1: temp-end at t.yo:5:1: 1 emitted with no storage_dead of a temporary there"],
+        "temp-direct": [],
         "no-slot": ["no-slot: t.yo:1:1: slots await at t.yo:3:3: x@t.yo:2:3 is live across, no slot"],
         "temps": ["temps: t.yo:1:1: slots await at t.yo:3:3: 1 temporaries are live across, the frame holds 0"],
         "rowed": [],
@@ -493,7 +509,7 @@ def self_test():
         expected = [line for name in cases for line in want[name]]
         expected.append("1 emitted bodies were not lowered, so nothing was compared for them (unlowered: t.yo:1:1)")
         expected.append(f"{ledger}:3: the row closes nothing any more (agree: t.yo:1:1: drop q@t.yo:9:9 at t.yo:5:1: emitted (scope), no statement)")
-        ok = got == expected and report.closed == {"facts-wrong": 1} and report.agree == 1
+        ok = got == expected and report.closed == {"facts-wrong": 1} and report.agree == 2 and report.direct == 1
         gated = run(manifest, ledger, gate="ck1", allow_unlowered=True)
         ok = ok and any("a `facts-wrong` row is open" in f for f in gated.failures) and not any("not lowered" in f for f in gated.failures)
         both = run(manifest, ledger, both=True)

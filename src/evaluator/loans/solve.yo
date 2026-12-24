@@ -172,8 +172,13 @@ _code_at :: (fn(i : usize, ensures((i != usize(0)) || (code == Code.E0910))) -> 
 /// them in §5's order and `stmt` the first statement. `follow_on`: an entry
 /// of N1 to N4 that exists only because an earlier put, which one of those
 /// rules refused, entered its class all the same; the solve in which such a
-/// put stays out does not have it (`solve`).
-Entry :: struct(code : Code, token : Token, rule : Rule, stmt : StmtId, follow_on : bool);
+/// put stays out does not have it (`solve`). `ends`: the entry is a C1 at
+/// the statement that made a loan, and this is the statement at which the
+/// storage the loan is of ends while the loan is live: a `storage_dead`, or
+/// a `drop` that stands where a scope ends. The program wrote nothing
+/// there, so the entry is where the loan was made, and the second line of
+/// its message names this place (§5.3).
+Entry :: struct(code : Code, token : Token, rule : Rule, stmt : StmtId, follow_on : bool, ends : Option(StmtId));
 derive(Entry, Clone);
 /// What the solver says of a body: its rejections in program order, none
 /// when the body is accepted. `solved_twice`: the lazy pass rejected the
@@ -189,12 +194,34 @@ _note :: (fn(raws : &mut ArrayList(u64), stmt : StmtId, rule : Rule, code : Code
     raws.push(key);
   });
 });
+// Where the storage ends for the rejection `key`, which is noted at the
+// statement that made the loan.
+_End :: struct(key : u64, at : StmtId);
+derive(_End, Copy, Clone);
+// A C1 where a scope ends, of the loan `loan_stmt` made: it is noted there,
+// and `s`, where the storage ends, is kept for it.
+_note_end :: (fn(raws : &mut ArrayList(u64), ends : &mut ArrayList(_End), loan_stmt : StmtId, s : StmtId, code : Code, ensures(!raws.is_empty() && !ends.is_empty())) -> unit)({
+  _note(raws, loan_stmt, Rule.C1, code);
+  ends.push(_End(key : ((u64(loan_stmt) << u64(16)) | (u64(rule_index(Rule.C1)) << u64(8)) | u64(_code_index(code))), at : s));
+});
+// The first statement `ends` has for the rejection `key`.
+_end_of :: (fn(ends : &ArrayList(_End), key : u64, ensures(at.is_none() || !ends.is_empty())) -> (at : Option(StmtId)))({
+  (mut(at) : Option(StmtId)) = .None;
+  (mut(i) : usize) = usize(0);
+  while(i < ends.len(), i = (i + usize(1)), {
+    if(ends(i).key == key, {
+      at = match(at, .Some(first) => .Some(if(ends(i).at < first, ends(i).at, first)), .None => .Some(ends(i).at));
+    });
+  });
+  at
+});
 _same_line :: (fn(a : &Token, b : &Token, ensures(!same || (a.*.*.row == b.*.*.row))) -> (same : bool))(
   (a.*.*.row == b.*.*.row) && (a.*.*.module_path.* == b.*.*.module_path.*)
 );
 /// The entries of the rejections `raws`: in program order, one for a code
-/// on a line.
-_entries :: (fn(body : &Body, raws : &mut ArrayList(u64), ensures(entries.len() <= raws.len())) -> (entries : ArrayList(Entry)))({
+/// on a line. `ends`: where the storage ends, for the rejections noted
+/// where their loan was made.
+_entries :: (fn(body : &Body, raws : &mut ArrayList(u64), ends : &ArrayList(_End), ensures(entries.len() <= raws.len())) -> (entries : ArrayList(Entry)))({
   raws.sort();
   rules := all_rules();
   mut(entries) := ArrayList(Entry).new();
@@ -216,7 +243,7 @@ _entries :: (fn(body : &Body, raws : &mut ArrayList(u64), ensures(entries.len() 
       });
     });
     if(!found, {
-      entries.push(Entry(code : code, token : token, rule : rule, stmt : stmt, follow_on : false));
+      entries.push(Entry(code : code, token : token, rule : rule, stmt : stmt, follow_on : false, ends : _end_of(ends, key)));
     });
   });
   entries
@@ -1011,6 +1038,36 @@ _ends_storage :: (
   });
   false
 });
+/// The access is one a scope's end makes, and not one the program wrote: a
+/// `storage_dead`, or the `drop` of a statement that stands at its block's
+/// end, on an exit or at the end of a `match` arm.
+_at_scope_end :: (fn(body : &Body, s : StmtId, access : Access, requires(usize(s) < body.stmts.len()), ensures(!at_end || ((access.kind != AccessKind.Assign) && (access.kind != AccessKind.Read)))) -> (at_end : bool))(
+  match(
+    access.kind,
+    .Copy => false,
+    .Move => false,
+    .Read => false,
+    .Index => false,
+    .Ref(_) => false,
+    .AddrOf => false,
+    .Assign => false,
+    .Drop(_) => match(
+      &body.stmts(usize(s)),
+      .Assign(_, _) => false,
+      .Read(_) => false,
+      .Drop(_, why, _) => match(why.*, .Scope => true, .Exit => true, .OldValue => false, .ArmEnd => true, .Statement => false, .Consume => false),
+      .StorageDead(_) => false,
+      .Check(_, _, _) => false,
+      .Suspend(_, _, _, _) => false,
+      .Asm(_, _, _, _) => false,
+      .Branch(_, _) => false,
+      .Jump(_) => false,
+      .Return => false,
+      .Diverge => false
+    ),
+    .StorageDead => true
+  )
+);
 /// A two-phase `&mut` loan between its `ref` and its activation: it counts
 /// as a `&` loan there (C2). On entry to its own `ref` statement a loan that
 /// is held was made by an earlier turn of a loop, and is active.
@@ -1335,6 +1392,7 @@ _judge_before :: (
     held : &Held,
     s : StmtId,
     raws : &mut ArrayList(u64),
+    ends : &mut ArrayList(_End),
     requires(usize(s) < body.stmts.len(), (usize(s) + usize(1)) < graph.succ_first.len()),
     ensures(raws.len() >= old(raws.len()))
   ) -> unit
@@ -1361,15 +1419,23 @@ _judge_before :: (
         // lazy pass, where every loan is held everywhere, must not judge it
         // there. In a loop an earlier turn made it.
         own_ref := (_is_ref(access.kind) && !t.in_loop.get(usize(s)));
-        ends := _ends_storage(body, s, access);
+        ends_storage := _ends_storage(body, s, access);
+        scope_end := _at_scope_end(body, s, access);
         (mut(k) : usize) = usize(0);
         while(k < loans.len(), k = (k + usize(1)), {
           loan := facts.loans(usize(loans(k)));
           its_own := (own_ref && (loan.stmt == s));
           strong := (loan.is_mut && !_reserved(loan, s));
           if(!its_own && (touch.writes || strong) && _overlaps(body, t, access.place, touch.deep, loan.place), {
-            if(!(ends && _refused_on_entry(body, facts, t, held, &classes, loans(k))), {
-              _note(raws, s, Rule.C1, _conflict_code(body, t, held, &classes, locals, s, loans(k)));
+            if(!(ends_storage && _refused_on_entry(body, facts, t, held, &classes, loans(k))), {
+              code := _conflict_code(body, t, held, &classes, locals, s, loans(k));
+              // The program wrote nothing where a scope ends: the entry is
+              // where the loan was made (§5.3).
+              if(scope_end, {
+                _note_end(raws, ends, loan.stmt, s, code);
+              }, {
+                _note(raws, s, Rule.C1, code);
+              });
             });
           });
         });
@@ -1753,11 +1819,12 @@ _lazy_accepts :: (
 )({
   held := _lazy_state(facts, t);
   mut(found) := ArrayList(u64).new();
+  mut(ends) := ArrayList(_End).new();
   _judge_puts(body, facts, t, &held, u32(0), &mut found);
   (mut(s) : usize) = usize(0);
   while(found.is_empty() && (s < body.stmts.len()), s = (s + usize(1)), {
     if(graph.reachable.get(s), {
-      _judge_before(body, graph, facts, t, live, &held, u32(s), &mut found);
+      _judge_before(body, graph, facts, t, live, &held, u32(s), &mut found, &mut ends);
       _judge_after(body, graph, facts, t, live, &held, u32(s), &mut found);
     });
   });
@@ -1786,6 +1853,7 @@ _sweep :: (
     quarantine : bool,
     report : bool,
     raws : &mut ArrayList(u64),
+    ends : &mut ArrayList(_End),
     requires(graph.succ_first.len() == (body.stmts.len() + usize(1)), entry.len() == body.stmts.len(), reached.size == body.stmts.len()),
     ensures(!(report && changed))
   ) -> (changed : bool)
@@ -1804,7 +1872,7 @@ _sweep :: (
     });
     if(running, {
       if(report, {
-        _judge_before(body, graph, facts, t, live, &cur, s, raws);
+        _judge_before(body, graph, facts, t, live, &cur, s, raws, ends);
       });
       _transfer(body, facts, t, live, &mut cur, s, quarantine, report, raws);
       if(report, {
@@ -1837,7 +1905,7 @@ _sweep :: (
 /// statement, to a fixpoint over the loops' back edges, and then every
 /// rule at every statement a path reaches. `quarantine`: `_transfer`.
 _solve_flow :: (
-  fn(body : &Body, graph : &Graph, facts : &Facts, t : &_Tables, live : &Liveness, quarantine : bool, raws : &mut ArrayList(u64), requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures(raws.len() >= old(raws.len()))) -> unit
+  fn(body : &Body, graph : &Graph, facts : &Facts, t : &_Tables, live : &Liveness, quarantine : bool, raws : &mut ArrayList(u64), ends : &mut ArrayList(_End), requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures(raws.len() >= old(raws.len()))) -> unit
 )({
   n := body.stmts.len();
   if(n == usize(0), {
@@ -1853,9 +1921,9 @@ _solve_flow :: (
   reached.set(usize(0));
   (mut(more) : bool) = true;
   while(more, {
-    more = _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, false, raws);
+    more = _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, false, raws, ends);
   });
-  _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, true, raws);
+  _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, true, raws, ends);
 });
 /// Every rejection of `body`, from its facts and its graph
 /// (`build_graph(body)`), under `switches`. `.Err` says why the facts are
@@ -1877,6 +1945,7 @@ solve :: (
     .None => ()
   );
   mut(raws) := ArrayList(u64).new();
+  mut(ends) := ArrayList(_End).new();
   t := _tables(body, facts, switches, &mut raws);
   live := liveness(body, graph, LiveMode.Origins);
   // A class rule that failed is a rejection already: the lazy pass, which
@@ -1887,9 +1956,9 @@ solve :: (
     clean = _lazy_accepts(body, graph, facts, &t, &live);
   });
   if(!clean, {
-    _solve_flow(body, graph, facts, &t, &live, false, &mut raws);
+    _solve_flow(body, graph, facts, &t, &live, false, &mut raws, &mut ends);
   });
-  mut(entries) := _entries(body, &mut raws);
+  mut(entries) := _entries(body, &mut raws, &ends);
   (mut(n_entries) : usize) = usize(0);
   (mut(e) : usize) = usize(0);
   while(e < entries.len(), e = (e + usize(1)), {
@@ -1899,7 +1968,8 @@ solve :: (
   });
   if(n_entries > usize(1), {
     mut(again) := ArrayList(u64).new();
-    _solve_flow(body, graph, facts, &t, &live, true, &mut again);
+    mut(again_ends) := ArrayList(_End).new();
+    _solve_flow(body, graph, facts, &t, &live, true, &mut again, &mut again_ends);
     rules := all_rules();
     mut(direct_raws) := ArrayList(u64).new();
     (mut(i) : usize) = usize(0);
@@ -1908,7 +1978,7 @@ solve :: (
         direct_raws.push(again(i));
       });
     });
-    direct := _entries(body, &mut direct_raws);
+    direct := _entries(body, &mut direct_raws, &again_ends);
     e = usize(0);
     while(e < entries.len(), e = (e + usize(1)), {
       if(_is_n_rule(entries(e).rule), {
