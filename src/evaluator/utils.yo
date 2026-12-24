@@ -156,7 +156,7 @@ pragma(Pragma.AllowUnsafe);
 { raise_flow_violation } :: import("../types/flowability.yo");
 { suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
-{ generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, debug_knob, display_module_path, canonical_module_path }
+{ generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, is_discard_binding_name, debug_knob, display_module_path, canonical_module_path }
 :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { EvalValue, EvalValueNode, is_unknown_val, is_type_value, is_var_ref, is_func_val, lookup_type_ctor_value, lookup_enum_cfid } :: import("../value.yo");
@@ -4230,8 +4230,8 @@ note_second_class_binding :: (
   // local, it would hold its borrow across whatever runs before the await.
   if(is_future_value_type(ty), {
     b0 := match(bs.get(usize(0)).cloned(), .Some(x) => x, .None => return(.Ok(())));
-    // `_ := f(&mut x, io)` binds a hidden temporary: name the discard.
-    if(is_any_temp_variable_name(holder.*.*.name.clone()), {
+    // `_ := f(&mut x, io)` binds no name: name the discard.
+    if(is_discard_binding_name(&holder.*.*.name), {
       try(
         raise_flow_violation(
           with_code(

@@ -272,9 +272,11 @@ _generate_inout_local_binding :: (
     lookup_local_borrow_step_pin(ast_expr_id(lhs)),
     .Some(sp) => if(!is_unit_type(&variable_value_type(&sp)), {
       mut(sp_decl) := indent.clone();
-      sp_decl.push_str(match(_sm_local_slot(&sp, context), .Some(slot) => slot, .None => get_variable_type_string(&variable_value_type(&sp), sp.*.name.clone(), &mut context.base)).as_str());
+      sp_slot := _sm_local_slot(&sp, context);
+      sp_decl.push_str(match(sp_slot.clone(), .Some(slot) => slot, .None => get_variable_type_string(&variable_value_type(&sp), sp.*.name.clone(), &mut context.base)).as_str());
       sp_decl.push_str(" = NULL;");
       context.base.emitter.emit_string_line(&sp_decl);
+      match(&sp_slot, .Some(slot) => _clear_sm_move_flag(slot, indent.clone(), context), .None => ());
     }),
     .None => ()
   );
@@ -288,11 +290,13 @@ _generate_inout_local_binding :: (
         .Some(pin_expr) => {
           pin_code := _call_generate_expr(&pin_expr, indent.clone(), context);
           mut(pin_decl) := indent.clone();
-          pin_decl.push_str(match(_sm_local_slot(&pin_var, context), .Some(slot) => slot, .None => get_variable_type_string(&variable_value_type(&pin_var), pin_var.*.name.clone(), &mut context.base)).as_str());
+          pin_slot := _sm_local_slot(&pin_var, context);
+          pin_decl.push_str(match(pin_slot.clone(), .Some(slot) => slot, .None => get_variable_type_string(&variable_value_type(&pin_var), pin_var.*.name.clone(), &mut context.base)).as_str());
           pin_decl.push_str(" = ");
           pin_decl.push_str(counted_handle_retain_code(&pin_code, &variable_value_type(&pin_var), context).as_str());
           pin_decl.push_str(";");
           context.base.emitter.emit_string_line(&pin_decl);
+          match(&pin_slot, .Some(slot) => _clear_sm_move_flag(slot, indent.clone(), context), .None => ());
         },
         .None => ()
       ),
