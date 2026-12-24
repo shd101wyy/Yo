@@ -307,3 +307,10 @@ C-1's PR. [`ROADMAP`](../ROADMAP.md) gets C-1 in v0.2.94's row and a row for v0.
   ([issue](../../issues/2026-12-24-a-reference-out-of-an-option-is-a-result-only-through-a-written-match.md)).
   C-2's rewrite leaves those `match`es, or waits for the loan-facts pass.
 - **`yo fix --coalesce` and the warning** go with C-2.
+- **The hidden binding is `::`** where the left side is known at compile time, where its type has no run-time values
+  (`Option(Type)`, `Option(comptime_int)`), and in the body of a function that returns a compile-time value, which has
+  no `:=`. `try`'s is too in such a body
+  ([issue](../../issues/fixed/2026-12-24-try-in-a-compile-time-function-body-is-refused-for-its-own-hidden-binding.md)).
+- **A module-level `G := (f() ?? d)`** needed a compiler fix: a local in a block of a module-level initializer was an
+  undeclared C name
+  ([issue](../../issues/fixed/2026-12-24-a-local-in-a-block-of-a-module-level-initializer-is-an-undeclared-c-name.md)).
