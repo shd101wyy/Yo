@@ -127,6 +127,23 @@ lower_identifier :: (
     storage
   );
   id := ast_expr_id(node);
+  // A reference binding captured by value: the capture record holds a copy
+  // of what the binding refers to (`keep(() => r.*)` with `r : &i32` has a
+  // field `r : i32`), one `&` less than the variable's slot. The field is
+  // the referent, and where the node is the reference's value it is a
+  // borrow of the field.
+  is_referent := ((ref_depth(&held) + usize(1)) == ref_depth(&slot));
+  if(is_referent && variable_is_reference_binding(&v) && !is_reference_self_place(id), {
+    if(!is_reference_read(id), {
+      try(check_place_type(lx, whole, node));
+      return(.Ok(Lowered.At(place : whole)));
+    });
+    t := lx.temp(&slot, &ast_expr_token(node));
+    at := lx.b.place_of(t);
+    _s := lx.assign(at, Rvalue.Ref(is_mut : false, place : whole, activation : .None), lx.node_prov(node));
+    try(check_place_type(lx, at, node));
+    return(.Ok(Lowered.At(place : at)));
+  });
   place := cond(
     is_reference_self_place(id) => whole,
     !variable_is_reference_binding(&v) => whole,
