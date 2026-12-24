@@ -99,8 +99,10 @@ _PLACES :: "Pair :: struct(a : i32, b : i32);\n(mut(g_count) : i32) = i32(0);\nf
 /// as the value of a `-> &T` body (`ArrayList.index` answers
 /// `_ptr.add(idx)`) and records no step, so the delivery writes
 /// `ref(p.*raw)`. These are the spine's only bodies that return a
-/// reference: their dumps hold the result's origin rows.
-_POINTERS :: "pragma(Pragma.AllowUnsafe);\nCell :: struct(at : *(i32), n : i32);\nseen :: (fn(p : *(i32), q : &i32) -> &i32)({\n  p\n});\nheld :: (fn(c : &Cell) -> &i32)({\n  c.at\n});\nkept :: (fn(c : &mut Cell) -> &mut i32)({\n  c.at\n});\n";
+/// reference: their dumps hold the result's origin rows. A pointer that is
+/// a bare identifier (`p` for a `p : *(T)`) reaches the builder inside the
+/// evaluator's `addr_of`, a builtin, as a returned reference does.
+_POINTERS :: "pragma(Pragma.AllowUnsafe);\nCell :: struct(at : *(i32), n : i32);\nheld :: (fn(c : &Cell) -> &i32)({\n  c.at\n});\nkept :: (fn(c : &mut Cell) -> &mut i32)({\n  c.at\n});\n";
 /// The origin table of a signature: each elided reference of a parameter
 /// has its own origin, a declared origin parameter is itself at every
 /// position that names it, a reference inside a parameter's type has its
@@ -136,7 +138,7 @@ test("yir build, spine: a raw pointer that is a reference's value is borrowed th
   run := _lower("pointers", _POINTERS, YirMode.All, io);
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
-  assert(run.bodies == usize(3), "a body of the program was not lowered");
+  assert(run.bodies == usize(2), "a body of the program was not lowered");
   assert(_matches_golden("pointers", &run, io), "the dumps differ from tests/yir/dump/spine/pointers.yir");
 });
 test("yir build, spine: a program lowers to the same bytes twice", {
