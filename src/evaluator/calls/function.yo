@@ -57,7 +57,7 @@ pragma(Pragma.AllowUnsafe);
   ast_place_text
 } :: import("../../expr.yo");
 { is_auto_generated_expansion, unsafe_gate, raw_operation_error, is_trait_impl_member_body, is_std_module_path } :: import("../memory-safety.yo");
-{ D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
+{ D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
 { ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, note_reference_slot_lend, path_collection_new } :: import("../../expr-info.yo");
 {
   Variable,
@@ -98,7 +98,7 @@ pragma(Pragma.AllowUnsafe);
 { t_unit, t_type, t_usize, t_comptime_int, t_comptime_float, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
 { EvalValue, EvalValueNode, FuncValData, type_of_eval_value, is_type_val, is_unknown_val, is_func_val, is_module_val, create_runtime_unknown_val_with_name, lookup_enum_cfid, shared_values, value_cell_new } :: import("../../value.yo");
-{ stable_module_id, stable_func_id, private_member_blocked, debug_knob, parse_raw_int, is_temp_variable_name } :: import("../../utils.yo");
+{ stable_module_id, stable_func_id, private_member_blocked, private_field_blocked, debug_knob, parse_raw_int, is_temp_variable_name } :: import("../../utils.yo");
 { trait_written_text, dyn_written_text, generic_bounds_check_on, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_mark, gbc_rollback_to, gbc_raised_since } :: import("../utils.yo");
 { type_key, stable_type_identity } :: import("../../types/type-key.yo");
 { record_await_fusion_candidate, note_io_async_body_site, is_io_async_body_site } :: import("../../expr-traversal.yo");
@@ -1663,7 +1663,7 @@ _reject_private_construction :: (
   (i : usize) = usize(0);
   while(i < labels.len(), {
     lbl := match(labels.get(i).cloned(), .Some(l) => l, .None => String.new());
-    if(private_member_blocked(lbl.clone(), &decl, &tok.*.*.module_path.*), {
+    if(private_field_blocked(struct_name, &lbl, &decl, &tok.*.*.module_path.*), {
       return(
         .Err(
           dyn(
@@ -17814,7 +17814,6 @@ _evaluate_function_call_unanchored :: (
           .None => false
         );
         try(require_valid_ref_argument_places(&fv_param_is_ref.*.items, &fv_param_is_owning.*.items, fv_future_callee, ast_expr_id(expr), &fv_param_labels.*.items, &fv_args, env, ctx));
-        try(require_raw_ptr_arguments_outlive_written_places(&fv_param_is_ref.*.items, expr, &fv_args, &Option(AstExpr).Some(Rc.clone(evaluated_callee)), env, ctx));
         try(require_capture_borrow_exclusivity(&fv_param_is_ref.*.items, &fv_param_is_owning.*.items, &fv_args, Option(AstExpr).Some(evaluated_callee), env, ctx));
         fv_returns_place := match(&callee_info_opt, .Some(rpi) => match(&rpi.ty(), Rc(.Func({ result : fv_res })) => is_pointer_type(&t_slot_pointee(&fv_res.*)), _ => false), .None => false);
         require_no_inout_write_through_borrow(&mut fv_d3_pending, &fv_param_labels.*.items, &fv_param_is_ref.*.items, &fv_args, fv_returns_place, env, ctx);
@@ -18889,9 +18888,8 @@ _evaluate_function_call_unanchored :: (
           // Record the resolved method's Func type in the non-destructive
           // method-callee side-table (keyed by this call's expr id) BEFORE the
           // call is processed — the call may throw/be swallowed at def-time, but
-          // the flowability R3 check still needs the callee type to verify a
-          // ref/slice-returning method call rooted in a `ref` param; writing
-          // it into the `.`/2 callee node's
+          // its readers (codegen, the borrow rules) still need the callee
+          // type; writing it into the `.`/2 callee node's
           // ExprInfo instead is destructive (regressed std 151→15).
           record_method_callee_type(ast_expr_id(expr), &method_info.method_ty);
           // Rule P (VERDICTS-112) for a method call: the receiver is the

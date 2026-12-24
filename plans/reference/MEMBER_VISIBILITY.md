@@ -24,6 +24,10 @@ so `std/` adopts it without waiting for a seed release. What shipped:
   `src`, `std` and `tests`, none with a `_` variant or payload label. Tests:
   `tests/cli-cases/check-an-underscore-name-in-an-enum-is-e0409`,
   `tests/member-visibility.test.yo`.
+- **`Io` and `Allocator`** (VERDICTS-112, v0.2.94): their fields `ctx` and `vtable` are private
+  although the names carry no `_`, because the v0.2.93 seed finds them by those names
+  (`private_field_blocked`, `src/utils.yo`). They become `_ctx` and `_vtable` with the next seed
+  (`plans/backlog/SEED_VERSION_AUTOMATION.md`).
 - **Enforced at** property access (read and write), method resolution
   (instance and `Type._m(...)` static forms, inherent and generic-impl
   methods — generic-impl candidates carry their impl's declaring module),

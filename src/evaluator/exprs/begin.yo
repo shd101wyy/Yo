@@ -96,13 +96,11 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_flowable_expr, unwrap_begin_blocks, flow_options_default, FlowOptions, raise_flow_violation }
-:: import("../../types/flowability.yo");
-{ flow_rule_judges, type_exposes_raw_pointer, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
+{ flow_options_default, raise_flow_violation } :: import("../../types/flowability.yo");
+{ type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { synthesized_drop_expr } :: import("../../parser.yo");
-{ unsafe_gate } :: import("../memory-safety.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
 { Severity, Diagnostic, Span, warnings_enabled, emit_warning, E_DISCARDED_MUST_USE, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
 { extract_future_trait_from_type, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
@@ -2427,56 +2425,6 @@ _evaluate_begin_expression_impl :: (
             .Some(ri) => env_adopt(&env, &ri.env()),
             .None => ()
           );
-          // Defense-in-depth flowability on the return ARGUMENT.
-          // (A projection's `return(&place)` is root-checked where its
-          // marker is evaluated, `evaluate_address_call`; only the
-          // raw-pointer-representation rooting check remains here.)
-          match(
-            ctx.is_evaluating_function_body_or_async_block.clone(),
-            .Some(rfb_ctx) => match(
-              rfb_ctx.kind,
-              .FunctionBody => match(
-                &rfb_ctx.func_type,
-                .Some(rft) => match(
-                  rft,
-                  Rc(.Func({ result : rfb_slot, meta : __fm1 })) => {
-                    rfb := t_slot_pointee(&rfb_slot.*);
-                    rfco := __fm1.*.*.result_is_comptime_only;
-                    if(!rfco && (flow_rule_judges(&rfb) && !type_exposes_raw_pointer(&rfb, &ArrayList(TypeValue).new())), {
-                      ret_slice_opts := FlowOptions(
-                        allow_same_frame_local : false,
-                        allow_parameter_source : true,
-                        allow_comptime_source : true,
-                        max_local_frame_level : Option(usize).None,
-                        ground_local_references : true
-                      );
-                      // A return written inside `unsafe(...)` vouches for its root
-                      // (VERDICTS-112).
-                      ret_value := unwrap_begin_blocks(&ret_arg);
-                      if(!is_flowable_expr(&evaluated_ret_arg, ctx, &ret_slice_opts) && !unsafe_gate(&ast_expr_token(&ret_value), &ret_value, &String.from("returning a raw-pointer-carrying value the flow rule cannot root"), false), {
-                        return(
-                          .Err(
-                            dyn(
-                              Box.new(
-                                format_error_message(
-                                  ast_expr_token(&ret_arg),
-                                  `'return(...)' from a function returning '${type_to_string(&rfb)}' carries a raw pointer in its representation; the returned value must be rooted in caller-owned storage. The returned expression is not flowable:\n  ${ast_expr_to_string(&ret_arg)}`
-                                )
-                              )
-                            )
-                          )
-                        );
-                      });
-                    });
-                  },
-                  _ => ()
-                ),
-                .None => ()
-              ),
-              _ => ()
-            ),
-            .None => ()
-          );
           // Validate Impl return types across multiple return statements
           // a fn whose declared return is an `Impl(...)`
           // SomeType uses STATIC dispatch, so every `return(...)` must produce
@@ -3017,8 +2965,8 @@ _evaluate_begin_expression_impl :: (
   // threading above (`env.frames = ev_info.env.frames`) aliases `env.frames` to
   // the last statement's recorded `ExprInfo` snapshot list; an in-place pop
   // would drop the begin frame from THAT snapshot too, hiding begin-local
-  // bindings from any later consumer of the recorded env (e.g. the flowability
-  // check). See issues/fixed/yo-self-recorded-env-aliasing.md.
+  // bindings from any later consumer of the recorded env (the borrow
+  // rules, codegen). See issues/fixed/yo-self-recorded-env-aliasing.md.
   // Simplified begin-tail ownership: when the
   // block's result is a bare local, an OWNING local from the CURRENT frame
   // (or an `own(...)` parameter of the enclosing function) transfers

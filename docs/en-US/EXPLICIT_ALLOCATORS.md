@@ -36,10 +36,10 @@ These are two separate concerns:
 
 What Yo does not check is the allocator's own lifetime against its blocks:
 its context and vtable must outlive every block it handed out. A state that
-`ctx` points at must also outlive every `Allocator` value built from it;
-outside `unsafe(...)` the compiler rejects an assignment, a store through a `&mut` and a
-return that would let such a value outlive the binding it was built from, but not a store
-through a shared receiver (`Cell.set`) (see
+`ctx` points at must also outlive every `Allocator` value built from it.
+`Allocator.from(&STATE)` takes only a state that lives for the whole program, so
+nothing is left to promise; `Allocator.from_raw(p)` takes a raw pointer, and the
+`unsafe(...)` around the call is where the promise is made (see
 [Writing your own allocator](#writing-your-own-allocator) and
 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#explicit-allocators)).
 

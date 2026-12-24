@@ -506,21 +506,21 @@ _run_count_of :: (fn(ctx : ?*void) -> *_RunCount)((*_RunCount)(ctx.unwrap()));
 _rc_spawn :: (fn(ctx : ?*void, fut : *void) -> unit)({
   c := unsafe(_run_count_of(ctx));
   unsafe(c.*.spawns = (c.*.spawns + i32(1)));
-  unsafe(c.*.inner.vtable.*.spawn(c.*.inner.ctx, fut));
+  unsafe(c.*.inner.raw_vtable().*.spawn(c.*.inner.raw_ctx(), fut));
 });
 _rc_run_until :: (fn(ctx : ?*void, fut : *void) -> unit)({
   c := unsafe(_run_count_of(ctx));
   unsafe(c.*.runs = (c.*.runs + i32(1)));
-  unsafe(c.*.inner.vtable.*.run_until(c.*.inner.ctx, fut));
+  unsafe(c.*.inner.raw_vtable().*.run_until(c.*.inner.raw_ctx(), fut));
 });
 _rc_table :: (fn(native : Io) -> IoVTable)({
-  mut(vt) := unsafe(native.vtable.*);
+  mut(vt) := unsafe(native.raw_vtable().*);
   vt.spawn = _rc_spawn;
   vt.run_until = _rc_run_until;
   vt
 });
 /// An `Io` over `c` and `vt`, which must outlive every task spawned on it.
-_rc_io :: (fn(c : *_RunCount, vt : *IoVTable) -> Io)(Io(ctx : .Some((*void)(c)), vtable : vt));
+_rc_io :: (fn(c : *_RunCount, vt : *IoVTable) -> Io)(unsafe(Io.from_raw(.Some((*void)(c)), vt)));
 _slow :: (fn(v : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ v }(io : Io) => {
     io.await(sleep(u64(5), io));
