@@ -73,9 +73,9 @@
 { await_graph_instance_of } :: import("../async/await-analysis.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, t_origin_spelled_names, t_reference } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, TypePositions, Position, ResultUnion, VariableSlot, result_unions, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ TypeWalk, TypePositions, TypeBinding, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, result_unions, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
@@ -331,6 +331,14 @@ Lower :: struct(
   variable_tags : HashMap(String, String),
   /// How many type variables of the body are written with each name.
   variable_names : HashMap(String, usize),
+  /// What the type variables of the body's function type are bound to in
+  /// this instance (`bind_instance`): the tables of the signature are read
+  /// from the function type's slots under them.
+  bindings : ArrayList(TypeBinding),
+  /// The origin names the instance's arguments brought in, each with the
+  /// origin of the body it stands for (`_bring_in`): `.None` when it stands
+  /// for several.
+  foreign : HashMap(String, Option(OriginId)),
   /// The position tables the rows of the parameters and of the capture
   /// record were entered from, in the order they were declared, and their
   /// locals: what `result_unions` reads to say what the result holds.
@@ -468,6 +476,8 @@ impl(
       origin_ids : HashMap(String, OriginId).new(),
       variable_tags : HashMap(String, String).new(),
       variable_names : HashMap(String, usize).new(),
+      bindings : ArrayList(TypeBinding).new(),
+      foreign : HashMap(String, Option(OriginId)).new(),
       param_tables : ArrayList(TypePositions).new(),
       param_locals : ArrayList(LocalId).new(),
       settled : HashMap(LocalId, LocalId).new()
@@ -764,6 +774,70 @@ impl(
     });
     .None
   }),
+  /// The origin name `name`, which an argument of the instance spells, is
+  /// the origin `o` in this body. A name that two arguments bring in for
+  /// two origins stands for neither.
+  _bring_in : (fn(self : &mut Self, name : String, o : OriginId, ensures(self.foreign.len() >= old(self.foreign.len()))) -> unit)({
+    match(
+      self.foreign.get(&name).copied(),
+      .Some(known) => match(
+        known,
+        .Some(same) => if(same != o, {
+          _was := self.foreign.insert(name, Option(OriginId).None);
+        }),
+        .None => ()
+      ),
+      .None => {
+        _was := self.foreign.insert(name, Option(OriginId).Some(o));
+      }
+    );
+  }),
+  /// The body is an instance: the binders of its function are bound, by
+  /// name, to `types`. A type variable's binding is kept for the tables of
+  /// the signature (`enter_param_origins`), where a position inside it is
+  /// the variable's own origin `'T.k` in every slot. An origin binder stays
+  /// the declared `'p`, and each name its argument spells, which is a name
+  /// of the place the instance was made in, stands for it in this body.
+  bind_instance : (
+    fn(self : &mut Self, names : &ArrayList(String), types : &ArrayList(TypeValue), requires(names.len() == types.len()), ensures(match(&r, .Ok(_) => (!names.is_empty() || self.bindings.is_empty()), .Err(_) => true))) -> (r : Result(unit, Stop))
+  )({
+    mut(of_types) := ArrayList(String).new();
+    mut(bound) := ArrayList(TypeValue).new();
+    (mut(i) : usize) = usize(0);
+    while(i < names.len(), i = (i + usize(1)), {
+      match(
+        &types(i),
+        Rc(.OriginSet(_, _)) => match(
+          t_origin_spelled_names(&types(i)),
+          .Some(spelled) => {
+            o := self._named_origin(names(i).clone(), OriginKind.Declared);
+            (mut(n) : usize) = usize(0);
+            while(n < spelled.*.items.len(), n = (n + usize(1)), {
+              self._bring_in(spelled.*.items(n).clone(), o);
+            });
+          },
+          .None => ()
+        ),
+        _ => {
+          of_types.push(names(i).clone());
+          bound.push(Rc.clone(&types(i)));
+        }
+      );
+    });
+    mut(slots) := ArrayList(TypeValue).new();
+    params := fn_param_slots(&self.spec.fn_ty);
+    (mut(k) : usize) = usize(0);
+    while(k < params.*.items.len(), k = (k + usize(1)), {
+      slots.push(Rc.clone(&params.*.items(k)));
+    });
+    slots.push(fn_result_slot(&self.spec.fn_ty));
+    self.bindings = match(
+      bind_by_name(&slots, &of_types, &bound),
+      .Ok(found) => found,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
+    );
+    .Ok(())
+  }),
   /// Record that position `k` of local `l` is the named origin `o`.
   _row_named : (
     fn(
@@ -884,12 +958,15 @@ impl(
     self._enter_table(l, &table);
     .Ok(())
   }),
-  /// `enter_origins` for a parameter: the positions are those of the local's
-  /// type, and what stands at each is read from `sig`, the parameter's slot
-  /// in the body's function type. The evaluator keeps a declared origin
-  /// there (`p : &(Pair, o)`) and binds the parameter's variable with an
-  /// elided one. A slot with another number of positions than the local's
-  /// type is not read: the local's own type is, and it is counted.
+  /// `enter_origins` for a parameter or the result: the positions are those
+  /// of the local's type, and what stands at each is read from `sig`, its
+  /// slot in the body's function type, under the instance's bindings
+  /// (`bind_instance`). The evaluator keeps a declared origin there
+  /// (`p : &(Pair, o)`) and binds the parameter's variable with an elided
+  /// one; and a position inside a type argument is there the variable's
+  /// own, the same in every slot. A slot with another number of positions
+  /// than the local's type is not read: the local's own type is, and it is
+  /// counted.
   enter_param_origins : (
     fn(
       self : &mut Self,
@@ -905,13 +982,14 @@ impl(
       .Ok(t) => t,
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl))))
     );
-    same_shape := match(positions(&mut self.types, &type_view(sig)), .Ok(declared) => (declared.positions.len() == own.positions.len()), .Err(_) => false);
+    slot := TypeView(ty : Rc.clone(sig.*), bindings : self.bindings.clone());
+    same_shape := match(positions(&mut self.types, &slot), .Ok(declared) => (declared.positions.len() == own.positions.len()), .Err(_) => false);
     if(!same_shape, {
-      self.note("origin rows read from the variable: the parameter's slot in the function type has another shape");
+      self.note("origin rows read from the variable: the slot in the function type has another shape");
       self._enter_table(l, &own);
       return(.Ok(()));
     });
-    declared := match(positions(&mut self.types, &type_view(sig)), .Ok(t) => t, .Err(_) => own);
+    declared := match(positions(&mut self.types, &slot), .Ok(t) => t, .Err(_) => own);
     self._enter_table(l, &declared);
     .Ok(())
   }),
@@ -941,11 +1019,20 @@ impl(
       self.param_locals.push(l);
     });
   }),
-  /// The parameters are declared: enter the result's origin positions, whose
-  /// elided ones are known to hold every named origin of the parameters.
+  /// The parameters are declared: enter the result's origin positions,
+  /// read from the function type's result slot as a parameter's are from
+  /// its own (`enter_param_origins`); what the signature names nowhere is
+  /// `_enter_union`'s.
   signature_done : (fn(self : &mut Self, ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop)))({
     result := self.b.body.signature.result;
-    self.enter_origins(result)
+    match(
+      &self.spec.fn_ty,
+      Rc(.Func({ meta : _ })) => {
+        slot := fn_result_slot(&self.spec.fn_ty);
+        self.enter_param_origins(result, &slot)
+      },
+      _ => self.enter_origins(result)
+    )
   }),
   /// One position of `enter_origins`.
   _enter_position : (
@@ -960,10 +1047,25 @@ impl(
       ensures(self.b.body.positions.len() <= (old(self.b.body.positions.len()) + usize(1)))
     ) -> unit
   )({
+    in_signature := ((kind == LocalKind.Param) || (kind == LocalKind.Result) || (kind == LocalKind.Captures));
     match(
       &p.variable,
       .Some(slot) => {
         o := self._variable_origin(slot);
+        // What the instance's argument spells at this position is a name
+        // of the place the instance was made in: in this body it is `o`.
+        if(in_signature, {
+          match(
+            t_origin_spelled_names(&p.origin),
+            .Some(spelled) => {
+              (mut(n) : usize) = usize(0);
+              while(n < spelled.*.items.len(), n = (n + usize(1)), {
+                self._bring_in(spelled.*.items(n).clone(), o);
+              });
+            },
+            .None => ()
+          );
+        });
         self._row_named(l, k, o);
         return(());
       },
@@ -974,7 +1076,6 @@ impl(
       self._row_named(l, k, o);
       return(());
     });
-    in_signature := ((kind == LocalKind.Param) || (kind == LocalKind.Result) || (kind == LocalKind.Captures));
     fresh_kind := match(kind, .Result => OriginKind.Result, .Captures => OriginKind.Capture, _ => OriginKind.Param);
     names := match(
       t_origin_spelled_names(&p.origin),
@@ -1010,6 +1111,23 @@ impl(
         o := self._named_origin(name, OriginKind.Declared);
         declared.push(o);
       }, {
+        // A name an argument of the instance brought in is never a local
+        // of the body.
+        match(
+          self.foreign.get(&name).copied(),
+          .Some(brought) => {
+            match(
+              brought,
+              .Some(o) => declared.push(o),
+              .None => {
+                self.note("origin row left out: a name that two arguments of the instance brought in");
+                return(());
+              }
+            );
+            continue;
+          },
+          .None => ()
+        );
         match(
           self._local_named(&name),
           // A name that is a reference binding means what the binding
@@ -1983,7 +2101,7 @@ impl(
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
-    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, param_tables : _, param_locals : _, settled : _ } => bb.finish())
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _ } => bb.finish())
   )
 );
 // ---------------------------------------------------------------------------

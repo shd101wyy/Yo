@@ -47,7 +47,7 @@
 { TypeValue, fn_result_slot, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
-{ type_carries_origin } :: import("../../types/utils.yo");
+{ type_carries_origin, get_all_some_types, type_has_no_open_some } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def } :: import("../context.yo");
 { positions, type_view } :: import("../loans/relate.yo");
@@ -520,6 +520,53 @@ _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.sc
 // ---------------------------------------------------------------------------
 // A body
 // ---------------------------------------------------------------------------
+/// What the binders of the body's function are bound to where the body
+/// stands (`Lower.bind_instance`): a binder is a type variable the function
+/// type names or one of its own `forall` labels, and in an instance its name
+/// is a compile-time binding of the root's scope whose value is the type or
+/// the origin it is bound to. A binder with no such value (the trial of a
+/// generic body) is left open.
+_bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(unit, Stop))({
+  info := try(lx.info(root));
+  mut(binders) := ArrayList(String).new();
+  somes := get_all_some_types(&lx.spec.fn_ty);
+  (mut(i) : usize) = usize(0);
+  while(i < somes.len(), i = (i + usize(1)), {
+    match(
+      &somes(i),
+      Rc(.SomeT({ name : name })) => if(!binders.contains(name), {
+        binders.push(name.clone());
+      }),
+      _ => ()
+    );
+  });
+  own := match(&lx.spec.fn_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => return(.Ok(())));
+  (mut(k) : usize) = usize(0);
+  while(k < own.len(), k = (k + usize(1)), {
+    match(
+      own.get(k),
+      .Some(name) => if(!binders.contains(&name), {
+        binders.push(name);
+      }),
+      .None => ()
+    );
+  });
+  mut(names) := ArrayList(String).new();
+  mut(types) := ArrayList(TypeValue).new();
+  (mut(b) : usize) = usize(0);
+  while(b < binders.len(), b = (b + usize(1)), {
+    known := match(scope_variables(ast_expr_id(root), &info.env(), &binders(b)).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => .None);
+    match(
+      &known,
+      .Some(Rc(.TypeVal(ty))) => if(type_has_no_open_some(ty), {
+        names.push(binders(b).clone());
+        types.push(Rc.clone(ty.*));
+      }),
+      _ => ()
+    );
+  });
+  lx.bind_instance(&names, &types)
+});
 /// Declare the parameters of the body: one `param` local for each label of
 /// the function type, in order, found in the scope of the body's root by
 /// the name the body's own function value gives it (`BodySpec.func_value`),
@@ -535,6 +582,7 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
   });
   info := try(lx.info(&root));
   labels := match(&lx.spec.fn_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Ok(true)));
+  try(_bind_instance(lx, &root));
   slots := fn_param_slots(&lx.spec.fn_ty);
   // A function written with its type first (`(fn(x : T) -> R)(body)`) names
   // no parameter of its own: the labels are the names.
