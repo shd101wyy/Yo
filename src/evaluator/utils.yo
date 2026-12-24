@@ -11787,7 +11787,10 @@ ProjectionRootArg :: struct(
   /// The result holds that storage and what the storage holds
   /// (`slot_lend_roots`); with `by_value`, only what it holds, because the
   /// result's origin does not name the parameter's place (rule O4).
-  (lends_slot : bool) ?= false
+  (lends_slot : bool) ?= false,
+  /// The result holds what the places the argument's references point at hold,
+  /// not the references: `o : Option(&T)` of a call `-> Option(T)`.
+  (behind : bool) ?= false
 );
 derive(ProjectionRootArg, Clone);
 /// How many references `t` nests: 2 for `&(&Foo)`.
@@ -12014,7 +12017,7 @@ projection_call_root_args :: (fn(written : &AstExpr, ctx : &EvalContext) -> Arra
       .None => false
     );
     p_mode := _binder_mode_at(&binder_modes, i);
-    p_named := (!p_raw && !p_type_arg && (match(&res_names, .Some(rn) => fn_param_in_result_origin(&meta_ty, i, &rn.*), .None => ((p_mode != u8(2)) && (p_mode != u8(3)))) || ((p_mode == u8(1)) || (p_mode == u8(4)))));
+    p_named := (!p_raw && !p_type_arg && (match(&res_names, .Some(rn) => fn_param_in_result_origin(&meta_ty, i, &rn.*), .None => ((p_mode != u8(2)) && (p_mode != u8(3)))) || ((p_mode == u8(1)) || ((p_mode == u8(4)) || (p_mode == u8(5))))));
     // Carried only through the impl's origin: the result points where the
     // argument's references do, never into the argument itself, so a
     // temporary holder (`H(x)(r : &x).get()`) is no root (R-TEMP).
@@ -12046,7 +12049,7 @@ projection_call_root_args :: (fn(written : &AstExpr, ctx : &EvalContext) -> Arra
         .None => Option(bool).None
       )
     );
-    p_lend_held := (match(&res_names, .Some(rn) => (fn_param_in_result_origin(&meta_ty, i, &rn.*) || unmatched), .None => false) || (p_mode == u8(1)));
+    p_lend_held := (match(&res_names, .Some(rn) => (fn_param_in_result_origin(&meta_ty, i, &rn.*) || unmatched), .None => false) || ((p_mode == u8(1)) || (p_mode == u8(5))));
     (p_root : bool) = false;
     match(
       p_lend,
@@ -12064,7 +12067,8 @@ projection_call_root_args :: (fn(written : &AstExpr, ctx : &EvalContext) -> Arra
               is_mut : p_ref,
               label : _param_label_at(&meta_ty, i),
               by_value : if(p_slot, !_result_holds_param_slot(&match(_callee_definition_type(call, &Option(TypeValue).Some(Rc.clone(&meta_ty)), ctx), .Some(d) => d, .None => Rc.clone(&meta_ty)), i), p_holder || p_via_impl_origin),
-              lends_slot : p_slot
+              lends_slot : p_slot,
+              behind : (p_mode == u8(5))
             )
           ),
           .None => ()
@@ -12473,7 +12477,10 @@ _any_type_has_hidden_origin :: (fn(tys : &SharedList(TypeValue), depth : u32, en
 /// where the parameter gives it nothing. One that leaves an origin open may
 /// point into any reference parameter: 4 is 2 and the argument's own place. A
 /// bound's associated type (`-> G.Item`) is a variable of its own, found in no
-/// parameter: every parameter that mentions a variable may give it. `.None` when the callee
+/// parameter: every parameter that mentions a variable may give it. 5 is 1 for
+/// a type that writes the binders behind a reference only (`o : Option(&T)` of
+/// `-> Option(T)`): the result holds what the places its references point at
+/// hold, not those places. `.None` when the callee
 /// was not specialized for this call (`record_generic_callee_type`) or its
 /// result holds no binder. The specialization cannot answer this itself: its
 /// types are the arguments' own, so its result spells only the origin the
@@ -12527,11 +12534,23 @@ generic_result_binder_modes :: (fn(call : &AstExpr, ft : &Option(TypeValue), n :
       cond(
         (!shares && !lends_any) => if(writes_none, u8(3), u8(0)),
         is_borrow => if(is_open, u8(4), u8(2)),
+        (writes_none && match(slots.get(i), .Some(sl) => _writes_only_behind_a_reference(&sl, &res_vars), .None => false)) => u8(5),
         true => u8(1)
       )
     );
   });
   Option(ArrayList(u8)).Some(modes)
+});
+/// The by-value type `slot` writes the type variables `vars` behind a reference
+/// only: `Option(&T)`, not `Option(T)` or `(T, &T)`.
+_writes_only_behind_a_reference :: (
+  fn(slot : &TypeValue, vars : &ArrayList(String), ensures(!r || (vars.len() > usize(0)))) -> (r : bool)
+)({
+  in_reach := ArrayList(String).new();
+  type_var_ids_of(slot, &mut in_reach, u32(0), false);
+  all := ArrayList(String).new();
+  type_var_ids_of(slot, &mut all, u32(0), true);
+  (in_reach.len() == usize(0)) && _share_an_entry(&all, vars)
 });
 /// Parameter `i`'s binder mode (`generic_result_binder_modes`); 0 past the
 /// end or for a callee that has none.
@@ -13355,6 +13374,9 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
             if(ra.by_value && ra.stored, _origin_held_into(&ra.arg, env, ctx, out), {
               ra_roots := ArrayList(OriginRootPlace).new();
               if(ra.by_value, _origin_held_into(&ra.arg, env, ctx, &mut ra_roots), _origin_of_reference_arg_into(&ra.arg, ra.is_mut, env, ctx, &mut ra_roots));
+              if(ra.behind, {
+                ra_roots = _held_by_referents(&ra_roots, &ra.arg, env, ctx);
+              });
               _push_reached_by_result(&ra_roots, &stripped, &call_ft, &ra.label, &ra.arg, env, ctx, out);
             });
           }),
@@ -13871,32 +13893,46 @@ _deref_read_held_into :: (
   });
   (ri : usize) = usize(0);
   while(ri < referents.len(), ri = (ri + usize(1)), {
-    match(
-      referents.get(ri).cloned(),
-      .Some(rp) => {
-        before := out.len();
-        _holder_roots_named_into(rp.place.root_name.clone(), &rp.place.root_decl, out);
-        _holder_live_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &ast_expr_token(r), out);
-        unnamed_yet := (out.len() == before);
-        match(
-          get_variables_from_env(env, rp.place.root_name.clone()).last().cloned(),
-          .Some(pv) => if(pv.*.is_parameter(), {
-            _param_held_into(&pv, &rp.place.steps, &_place_text(r), env, ctx, out);
-            // A parameter's own slot (rule O) holds the caller's reference,
-            // which the parameter's name stands for.
-            if(unnamed_yet && rp.place.own_storage, {
-              mut(held) := rp.clone();
-              held.place.own_storage = false;
-              _origin_push(held, out);
-            });
-          }, if(unnamed_yet, _origin_push(rp.clone(), out))),
-          .None => if(is_held_origin_root(&rp.place.root_name), _held_origin_deref_into(&rp, env, ctx, out), if(unnamed_yet, _origin_push(rp.clone(), out)))
-        );
-      },
-      .None => ()
-    );
+    _referent_held_into(&referents(ri), r, env, ctx, out);
   });
   true
+});
+/// What the place `rp` that `r` refers to holds, `rp` itself when it has no
+/// entries; for a held-origin entry, what lies one `.*` further down.
+_referent_held_into :: (
+  fn(rp : &OriginRootPlace, r : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace), ensures(out.len() >= old(out.len()))) -> unit
+)({
+  before := out.len();
+  _holder_roots_named_into(rp.place.root_name.clone(), &rp.place.root_decl, out);
+  _holder_live_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &ast_expr_token(r), out);
+  unnamed_yet := (out.len() == before);
+  match(
+    get_variables_from_env(env, rp.place.root_name.clone()).last().cloned(),
+    .Some(pv) => if(pv.*.is_parameter(), {
+      _param_held_into(&pv, &rp.place.steps, &_place_text(r), env, ctx, out);
+      // A parameter's own slot (rule O) holds the caller's reference,
+      // which the parameter's name stands for.
+      if(unnamed_yet && rp.place.own_storage, {
+        mut(held) := rp.clone();
+        held.place.own_storage = false;
+        _origin_push(held, out);
+      });
+    }, if(unnamed_yet, _origin_push(rp.clone(), out))),
+    .None => if(is_held_origin_root(&rp.place.root_name), _held_origin_deref_into(rp, env, ctx, out), if(unnamed_yet, _origin_push(rp.clone(), out)))
+  );
+});
+/// `roots`, the origins of the references the argument `arg` holds, with each
+/// place replaced by what it holds. An entry with a name, or without one, is no
+/// place and stays.
+_held_by_referents :: (
+  fn(roots : &ArrayList(OriginRootPlace), arg : &AstExpr, env : &Environment, ctx : &EvalContext, ensures((roots.len() > usize(0)) || (r.len() == usize(0)))) -> (r : ArrayList(OriginRootPlace))
+)({
+  out := ArrayList(OriginRootPlace).new();
+  (i : usize) = usize(0);
+  while(i < roots.len(), i = (i + usize(1)), {
+    if(is_held_origin_root(&roots(i).place.root_name), _origin_push(roots(i).clone(), &mut out), _referent_held_into(&roots(i), arg, env, ctx, &mut out));
+  });
+  out
 });
 /// The origins the type `ty` of the value read through the reference binding
 /// `r` spells, each as its place (a binding of this scope) or as a
@@ -14996,6 +15032,9 @@ _with_binder_mode :: (fn(modes : &Option(ArrayList(u8)), i : usize, mode : u8) -
     ((bm == u8(2)) || (bm == u8(4))) => u8(2),
     // The result writes no origin: this argument gives it nothing.
     (bm == u8(3)) => u8(1),
+    // What its references point at holds is R-CALL's to read
+    // (`ProjectionRootArg.behind`).
+    (bm == u8(5)) => u8(1),
     true => mode
   )
 });

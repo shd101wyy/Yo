@@ -25,6 +25,10 @@ READ of size 8 at 0x7bffb36ff068 thread T1
 
 The wrapped form is accepted too: `a.* = .Some(b.*)` with `a : &mut(Option(&(ArrayList(i32), p)))`. Its later read aborts with "ArrayList: index out of bounds" on a list that holds one element.
 
+### Shapes added 2026-12-24
+
+Lane `mut-reborrow` found these accepted on develop `c9c008fe28`, each over `q` and over `p`: `S(p)(m : id(s.r))` through a generic identity call (a heap-use-after-free under ASan), `s.o` returned whole as `Option(&(L, p))`, a nested holder's `s.h.r`, a list element's `l.index(usize(0)).r`, and `S(p)(m : self.r)` in a method. All are E0923: rows `param-origin-in-a-holder-of-a-call`, `param-origin-option-field-returned`, `param-origin-nested-field-in-a-holder`, `param-origin-element-field-in-a-holder`, `param-origin-element-payload-in-a-holder`, `param-origin-self-field-in-a-holder` and `param-origin-self-field-stored` in `tests/origins/unsound/`.
+
 ### Every shape probed
 
 Each shape was checked twice with `yo check`: with the source over `q` (must be refused) and over `p` (must be accepted). The v0.2.90 seed and H2's stage 1 give the same verdicts. Below, `a : &mut &(i32, p)`, `b : &mut &(i32, Q)`, `s : &(S(Q))` with `S(z)` holding `r : &(i32, z)`, `o : &(Option(&(i32, Q)))`, and `Q` is `q` or `p`; a wrapped store has `a : &mut(Option(&(i32, p)))` or `a : &mut(S(p))`.
