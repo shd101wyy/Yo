@@ -67,16 +67,14 @@ impl(
     base := session.ck.st.mark();
     .Ok(Self(session : session, _base : base))
   }),
-  prove : (fn(self : &mut Self, query : &VcQuery, limits : Limits, ensures(match(&r, .Proved(_, _, e) => (e.nodes > usize(0)), .NotProved(_, _) => true))) -> (r : Outcome))({
+  /// Proves that the premises of `query` give its goal.
+  prove : (fn(self : &mut Self, query : &VcQuery, limits : Limits, ensures(match(&r, .Proved(_, _, e) => (e.nodes > usize(0)), .NotProved(_, _) => true))) -> (r : Outcome))(
+    match(Graph.of(query), .Ok(g) => self.prove_graph(g, limits), .Err(why) => .NotProved(.NotEncoded(why), _effort()))
+  ),
+  /// `prove` for an obligation that is a graph already.
+  prove_graph : (fn(self : &mut Self, g : Graph, limits : Limits, ensures(match(&r, .Proved(_, _, e) => (e.nodes > usize(0)), .NotProved(_, _) => true))) -> (r : Outcome))({
     self.session.ck.st.release(self._base);
     mut(effort) := _effort();
-    g := match(
-      Graph.of(query),
-      .Ok(g) => g,
-      .Err(why) => {
-        return(.NotProved(.NotEncoded(why), effort));
-      }
-    );
     effort.nodes = g.nodes.len();
     effort.dropped = g.dropped;
     said := state(&mut self.session.ck.st, &mut self.session.ck.sc, &g);
@@ -90,6 +88,8 @@ impl(
       .Some(cert) => {
         term := prove_term(&mut self.session.ck.st, &mut self.session.ck.sc, &search.g, &said, &cert);
         effort.terms = (self.session.ck.st.term_count() - self._base.terms);
+        self.session.ck.max_steps = limits.steps;
+        self.session.ck.max_terms = (self._base.terms + limits.terms);
         verdict := self.session.judge(said.prop, term);
         effort.steps = self.session.steps();
         match(verdict, .Ok(_) => .Proved(said.prop, term, effort), .Err(e) => .NotProved(.Refused(e), effort))

@@ -166,6 +166,9 @@ Checker :: struct(
   _eager : bool,
   _depth : u32,
   _steps : u64,
+  /// The limits of this checker: `MAX_STEPS` and `MAX_TERMS`, or less.
+  max_steps : u64,
+  max_terms : usize,
   // What is known of the terms of this declaration.
   _types : Memo,
   _core : Memo,
@@ -197,6 +200,8 @@ impl(
       _eager : false,
       _depth : u32(0),
       _steps : u64(0),
+      max_steps : MAX_STEPS,
+      max_terms : MAX_TERMS,
       _types : Memo.new(),
       _core : Memo.new(),
       _whnf : Memo.new(),
@@ -234,8 +239,8 @@ impl(
     self._steps = (self._steps + u64(1));
     cond(
       (self._depth > MAX_DEPTH) => .Err(.TooDeep),
-      (self._steps > MAX_STEPS) => .Err(.TooManySteps),
-      (self.st.size() > MAX_TERMS) => .Err(.TooManyTerms),
+      (self._steps > self.max_steps) => .Err(.TooManySteps),
+      (self.st.size() > self.max_terms) => .Err(.TooManyTerms),
       true => .Ok(())
     )
   }),
@@ -991,7 +996,7 @@ impl(
         w = self._whnf_known(x);
         if(w == NONE, {
           self._steps = (self._steps + u64(1));
-          if(self._steps > MAX_STEPS, {
+          if(self._steps > self.max_steps, {
             return(.Err(.TooManySteps));
           });
           w = try(self._whnf_run(x, x, &mut waits));
@@ -1365,7 +1370,7 @@ impl(
   /// What a look at the two sides of `p` says.
   _look : (fn(self : &mut Self, p : &_Two, ensures(match(&r, .Ok(x_out) => ((x_out.* != _Step.Different) || (p.t != p.s)), .Err(_) => true))) -> (r : Result(_Step, KernelError)))({
     self._steps = (self._steps + u64(1));
-    if(self._steps > MAX_STEPS, {
+    if(self._steps > self.max_steps, {
       return(.Err(.TooManySteps));
     });
     .Ok(
