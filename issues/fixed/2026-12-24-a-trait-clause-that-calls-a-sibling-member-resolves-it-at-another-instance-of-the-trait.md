@@ -43,4 +43,7 @@ Three more programs had the same cause or its neighbour:
 - The same step answers `(Self <: Ix(Idx)).ok(self, &idx)` in a clause, whose C did not compile
   ([its issue](2026-12-24-an-explicit-dispatch-call-in-an-inherited-trait-clause-emits-c-that-does-not-compile.md)).
 
+Not covered: two *generic* impls whose observers have one signature
+([its issue](../2026-12-25-a-clause-of-a-generic-impl-runs-the-observer-of-the-first-instance-of-the-trait.md)).
+
 Test: `tests/trait-instance-member.test.yo`.
