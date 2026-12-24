@@ -1,0 +1,17 @@
+// expect: E0912
+// `h.out` is a `&mut` that the caller lent.
+// issues/fixed/2026-12-24-a-by-value-parameters-own-place-is-stored-through-a-reference-parameter.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+Out :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(out : &mut Option(&(str, q))));
+f :: (fn(generic(p : Origin), h : Out(p), v : String) -> unit)({
+  h.out.* = .Some(v.as_str());
+});
+main :: (fn() -> unit)({
+  a := String.from("the first string, long enough for the heap");
+  mut(o) := Option(&str).Some(a.as_str());
+  f(Out(a)(out : &mut o), String.from("own string that is long enough for the heap"));
+  match(o, .Some(r) => println(r), .None => ());
+});
+export(main);

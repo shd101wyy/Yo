@@ -1,0 +1,17 @@
+// expect: E0912
+// `h.r` is over `p`, and the place of `h.s` is not.
+// issues/fixed/2026-12-24-a-by-value-parameters-own-place-is-stored-through-a-reference-parameter.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+H :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(r : &(str, q), s : String));
+f :: (fn(generic(p : Origin), t : &mut Option(&(str, p)), h : H(p)) -> unit)({
+  t.* = .Some(h.s.as_str());
+});
+main :: (fn() -> unit)({
+  a := String.from("the first string, long enough for the heap");
+  mut(o) := Option(&str).Some(a.as_str());
+  f(&mut o, H(a)(r : a.as_str(), s : String.from("own string that is long enough for the heap")));
+  match(o, .Some(r) => println(r), .None => ());
+});
+export(main);
