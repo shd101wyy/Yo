@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a valid program is emitted as C that does not compile. No diagnostic of ours.
 
-**Status:** open. **Found:** 2026-12-23 by the `ir-decisions` lane, reading `find_returned_async_block`
+**Status:** fixed (v0.2.94). **Found:** 2026-12-23 by the `ir-decisions` lane, reading `find_returned_async_block`
 (`src/codegen/utils/index.yo` :2603) at `177afb9393`.
 
 ## Reproducer
@@ -49,5 +49,8 @@ block. The prototype, the caller's temporary and the await's frame slot all take
 
 The body's own type names the right future: its `ExprInfo.ty` is the hidden type of the returned value.
 
-The evaluator now records that type (`src/lowering-records.yo`, `opaque_result_of`), and `YO_CHECK_RECORDS` exempts
-this one shape until the emitter reads it (`_returns_a_later_future`, `src/codegen/utils/record-check.yo`).
+## Fix
+
+`_async_override_return_type` takes the type that the evaluator recorded for the function's opaque result
+(`opaque_result_of`, `src/lowering-records.yo`), or the body's own type where none is recorded. `find_returned_async_block`
+is deleted, and with it the exemption in `YO_CHECK_RECORDS`. Test: `tests/async/returned-future-type.test.yo`.
