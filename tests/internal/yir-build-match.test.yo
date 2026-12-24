@@ -30,6 +30,22 @@ _DIR :: "tests/yir/dump/match";
 /// lowered, how many there are, and what is wrong with them: a fault of the
 /// builder or the validator, or a finding of rule V8.
 _Run :: struct(dumps : String, bodies : usize, wrong : ArrayList(String));
+_is_digit :: (fn(b : u8) -> bool)((b >= u8(48)) && (b <= u8(57)));
+/// `text` without the digits that follow each `mark`.
+_without_digits :: (fn(text : &String, mark : &(str, static)) -> String)({
+  mut(out) := String.new();
+  (mut(at) : usize) = usize(0);
+  while(at < text.len(), {
+    next := match(text.find(mark, at), .Some(found) => (found + mark.len()), .None => text.len());
+    out.push_str(text.substring(at, next).as_str());
+    at = next;
+    while((at < text.len()) && _is_digit(text.byte_at(at)), at = (at + usize(1)), {});
+  });
+  out
+});
+/// A dump without the numbers in the names of its instances: they are made
+/// from the program's absolute path, so they differ in every checkout.
+_steady :: (fn(text : &String) -> String)(_without_digits(text, "yo_id_"));
 /// Evaluate `<name>.yo` with the builder on. The prelude is evaluated first
 /// with it off: its bodies are not the program's.
 _lower :: (fn(name : &(str, static), io : Io) -> Result(_Run, String))({
@@ -70,7 +86,7 @@ _lower :: (fn(name : &(str, static), io : Io) -> Result(_Run, String))({
       n = (n + usize(1));
     });
   });
-  .Ok(_Run(dumps : dumps, bodies : n, wrong : wrong))
+  .Ok(_Run(dumps : _steady(&dumps), bodies : n, wrong : wrong))
 });
 /// The golden `<name>.yir`, written from `text` first when `YO_YIR_RECORD`
 /// is set; empty when there is none.
