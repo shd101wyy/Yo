@@ -480,14 +480,17 @@ _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.sc
 /// the function type, in order, found in the scope of the body's root by
 /// the name the body's own function value gives it (`BodySpec.func_value`),
 /// else by the label. A compile-time parameter has no local. A `test`
-/// body has no function type and one parameter, its `io`.
-_declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len() >= old(lx.b.body.signature.params.len()))) -> Result(unit, Stop))({
+/// body has no function type and one parameter, its `io`. `false`, with
+/// the parameters before it declared, when a compile-time parameter's value
+/// is not known: the body is a definition-time trial (`_build`).
+_declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len() >= old(lx.b.body.signature.params.len()))) -> Result(bool, Stop))({
   root := Rc.clone(lx.spec.root);
   if(lx.spec.kind == BodyKind.Test, {
-    return(declare_test_io(lx, &root));
+    try(declare_test_io(lx, &root));
+    return(.Ok(true));
   });
   info := try(lx.info(&root));
-  labels := match(&lx.spec.fn_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Ok(())));
+  labels := match(&lx.spec.fn_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Ok(true)));
   slots := fn_param_slots(&lx.spec.fn_ty);
   // A function written with its type first (`(fn(x : T) -> R)(body)`) names
   // no parameter of its own: the labels are the names.
@@ -501,6 +504,16 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
     match(
       scope_variables(ast_expr_id(&root), &info.env(), &label).last().cloned(),
       .Some(v) => {
+        if(v.*.is_compile_time_only(), {
+          // A `comptime(n)` parameter whose value is not known (the
+          // definition-time binder gives it an unknown value; a type
+          // parameter's is its type variable): the definition-time
+          // evaluation of a body that is evaluated again at each call.
+          unbound := match(v.*.value().get(usize(0)), .Some(value) => is_unknown_val(&value), .None => false);
+          if(unbound, {
+            return(.Ok(false));
+          });
+        });
         if(!v.*.is_compile_time_only(), {
           // The function type's slot carries the parameter's declared origin.
           match(
@@ -517,7 +530,7 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
       .None => return(.Err(lx.fault("no-parameter", `the parameter \`${label}\` is not in the body's scope`, &root)))
     );
   });
-  .Ok(())
+  .Ok(true)
 });
 /// A body, the literal bodies its walk reached and the events it noted.
 _Built :: struct(body : Body, literals : ArrayList(BodySpec), events : ArrayList(String));
@@ -550,9 +563,11 @@ _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensur
 /// the storage ends, `return`. The root of a module-level initializer is a
 /// statement and its result is `()` (`lower_init`).
 ///
-/// `.Ok(.None)` is a definition-time trial of a generic body that could not
-/// be walked: a fault met while a local declared so far names an open type
-/// variable. In a trial the evaluator records no callee for some operators
+/// `.Ok(.None)` is a definition-time trial that is not walked: a body with a
+/// `comptime(n)` parameter that has no value yet (the prelude's
+/// `from_int_literal`; it is evaluated again at each call), or a generic
+/// body that could not be walked, which is a fault met while a local
+/// declared so far names an open type variable. In a trial the evaluator records no callee for some operators
 /// (`x == y` with `x : T`) and no run-time arguments for some calls, and
 /// the body is not lowered in any case ("skipped: abstract trial"); an
 /// instance's locals are closed, so its faults stay faults.
@@ -574,9 +589,13 @@ _build :: (
     )
   );
   mut(lx) := Lower.new(spec.clone(), infos, &result_ty);
+  walked := _walk(&mut lx);
+  lx.name_future_instances();
   match(
-    _walk(&mut lx),
-    .Ok(_) => (),
+    walked,
+    .Ok(whole) => if(!whole, {
+      return(.Ok(.None));
+    }),
     .Err(stop) => {
       if(stop_is_fault(&stop) && !body_is_closed(&lx.b.body), {
         return(.Ok(.None));
@@ -589,9 +608,14 @@ _build :: (
   .Ok(.Some(_Built(body : lx.finish(), literals : literals, events : events)))
 });
 /// The walk of `_build`: the signature's locals, the root into the result,
-/// the body's own drops, the storage ends and the `return`.
-_walk :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop))({
-  try(_declare_params(lx));
+/// the body's own drops, the storage ends and the `return`. `false` when
+/// the signature holds a compile-time parameter with no value
+/// (`_declare_params`): nothing was walked.
+_walk :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(bool, Stop))({
+  whole := try(_declare_params(lx));
+  if(!whole, {
+    return(.Ok(false));
+  });
   captures := lx.spec.captures_ty.clone();
   match(
     &captures,
@@ -615,7 +639,7 @@ _walk :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stm
   // The body's own `return` is the root's: no reason stands for it.
   at_end := lx.node_prov(&root);
   _s := lx.ret(at_end);
-  .Ok(())
+  .Ok(true)
 });
 /// Lower the body `spec` describes: `walk.yo`'s `build`, for the `roots`
 /// family. The literal bodies its walk reached are not returned: the hook
