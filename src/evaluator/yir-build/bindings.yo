@@ -21,7 +21,7 @@
 //!   `p` is evaluated once, after the right side. The old value is the
 //!   assignment expression's value. It is saved when its type has drop glue
 //!   or its value is used, and it is dropped where the evaluator says: right
-//!   after the store, or with its block.
+//!   after the store, where its storage ends too, or with its block.
 //!   The value of an `io.async` stored in a slot that erases its future is
 //!   started first (`Lower.start_future`).
 //! - `cur = &p`, and `a = m` with `m` a reference: the binding holds another
@@ -69,7 +69,7 @@
 { YirKind, StmtForm } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, lower_effect, lower_into, lower_operand_before, lower_place, ref_depth } :: import("./walk.yo");
 { field_index, lower_const, place_of_variable } :: import("./places.yo");
-{ place_drop } :: import("./drops.yo");
+{ drop_target, place_drop } :: import("./drops.yo");
 // ---------------------------------------------------------------------------
 // What the forms share
 // ---------------------------------------------------------------------------
@@ -136,6 +136,25 @@ _take :: (fn(place : PlaceId, ty : &TypeValue, ensures(match(operand, .Copy(p) =
 _bound :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> (r : Lowered))(
   if(lx.reachable, lx.deliver_unit(node, want), Lowered.Never)
 );
+/// The drop `drop_expr` that the evaluator places at the statement `node`,
+/// and the end of the dropped local's storage: nothing reads it after.
+_drop_now :: (
+  fn(lx : &mut Lower, node : &AstExpr, drop_expr : &AstExpr, why : DropWhy, reason : Reason, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
+)({
+  if(!try(place_drop(lx, drop_expr, why, reason, node)), {
+    return(.Ok(()));
+  });
+  match(
+    drop_target(lx, drop_expr),
+    .Some(v) => {
+      l := try(lx.local_of(&v));
+      ends := lx.synth_prov(node, reason);
+      lx.end_storage(l, ends);
+    },
+    .None => ()
+  );
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // References
 // ---------------------------------------------------------------------------
@@ -453,7 +472,7 @@ _lower_destructuring :: (
     .Some(drops) => {
       (mut(d) : usize) = usize(0);
       while(d < drops.len(), d = (d + usize(1)), {
-        _placed := try(place_drop(lx, &drops(d), DropWhy.Statement, Reason.DropStmt, node));
+        try(_drop_now(lx, node, &drops(d), DropWhy.Statement, Reason.DropStmt));
       });
     },
     .None => ()
@@ -544,7 +563,7 @@ _lower_assignment :: (
   match(
     lookup_immediate_old_value_drop(ast_expr_id(node)),
     .Some(drop_expr) => {
-      _placed := try(place_drop(lx, &drop_expr, DropWhy.OldValue, Reason.OldValue, node));
+      try(_drop_now(lx, node, &drop_expr, DropWhy.OldValue, Reason.OldValue));
     },
     .None => ()
   );
