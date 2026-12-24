@@ -311,11 +311,36 @@ missing :: Option(i32).None;
 KNOWN :: (known ?? 0);
 MISSING :: (missing ?? 99);
 scaled :: (fn(comptime(k) : Option(i32), x : i32) -> i32)(x * (k ?? i32(3)));
+/// A type with no run-time values.
+CHOSEN :: (Option(Type).None ?? i32);
+GIVEN :: (Option(Type).Some(u8) ?? i32);
+COUNT :: (Option(comptime_int).None ?? 12);
+/// The body of a function that returns a compile-time value.
+or_three :: (fn(comptime(k) : Option(i32)) -> comptime(i32))(k ?? i32(3));
+/// A `::` of a run-time body, over a compile-time parameter.
+tripled :: (fn(comptime(k) : Option(i32), x : i32) -> i32)({
+  N :: (k ?? i32(3));
+  x * N
+});
 test("at compile time", {
   comptime_assert(KNOWN == 42, "a :: constant, Some");
+  comptime_assert(COUNT == 12, "comptime_int");
+  comptime_assert((or_three(.None) == i32(3)) && (or_three(.Some(i32(8))) == i32(8)), "in a compile-time body");
+  assert((tripled(.None, i32(2)) == i32(6)) && (tripled(.Some(i32(5)), i32(2)) == i32(10)), "a :: in a run-time body");
+  (c : CHOSEN) = i32(-4);
+  (g : GIVEN) = u8(4);
+  assert((c == i32(-4)) && (g == u8(4)), "a type");
   comptime_assert(MISSING == 99, "a :: constant, None");
   assert(scaled(.Some(i32(2)), i32(5)) == i32(10), "a comptime parameter, Some");
   assert(scaled(.None, i32(5)) == i32(15), "a comptime parameter, None");
+});
+
+G_NONE := (no_i32() ?? i32(7));
+(G_SOME : i32) = (some_i32(i32(3)) ?? i32(7));
+G_TEXT := (Option(String).Some(`text ${G_NONE}`) ?? String.new());
+test("a module-level initializer", {
+  assert((G_NONE == i32(7)) && (G_SOME == i32(3)), "both sides");
+  assert(G_TEXT == `text 7`, "an owned payload");
 });
 
 test("in a closure, and beside try", {

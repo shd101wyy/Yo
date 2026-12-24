@@ -21,9 +21,11 @@
 //! ```
 //!
 //! When the value of `a` is known at compile time the binding is `::`, so the
-//! `match` is decided there too (`N :: (limit ?? 0)`). That is seen only once
-//! `a` is evaluated: the first half is then expanded again
-//! (`g_co_constants`), over the `a` that is already evaluated.
+//! `match` is decided there too (`N :: (limit ?? 0)`). So it is in the body of
+//! a function that returns a compile-time value, which has no `:=`, and for a
+//! type that has no run-time values (`T :: (choice ?? i32)`). Outside such a
+//! body that is seen only once `a` is evaluated: the first half is then
+//! expanded again, over the `a` that is already evaluated.
 //!
 //! Both expansions are recorded on their nodes (`ExprInfo.lowered_to`), so
 //! codegen emits them and every walk that follows expansions sees the arms.
@@ -66,9 +68,10 @@
 { generate_expr_from_code } :: import("../../parser.yo");
 { YoError, format_error_message_with_help, with_code } :: import("../../error.yo");
 { flow_violation_pending, reraise_flow_violation } :: import("../../types/flowability.yo");
+{ type_is_comptime_only_full } :: import("../trait-checking.yo");
 { E_COALESCE_LEFT, E_TYPE_MISMATCH } :: import("../../diagnostics.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ result_chain_names, result_chain_leaves_into, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, variable_is_reference_binding, note_coalescing_left, _first_token_of } :: import("../utils.yo");
+{ result_chain_names, result_chain_leaves_into, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, variable_is_reference_binding, note_coalescing_left, _first_token_of, in_compile_time_fn_body } :: import("../utils.yo");
 { _place_template, _expand_to, option_shape_payload, result_shape_error } :: import("./try.yo");
 /// The two operands of a `??` node.
 _Operands :: struct(left : AstExpr, right : AstExpr);
@@ -255,6 +258,18 @@ _is_known :: (fn(left : &AstExpr, ctx : &EvalContext) -> bool)(
     .None => false
   )
 );
+/// The left side was evaluated and its type has no run-time values, so the
+/// `:=` of the hidden binding refused it.
+_is_comptime_only :: (fn(left : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(left)),
+    .Some(i) => {
+      ty := i.ty();
+      (get_all_some_types(&ty).len() == usize(0)) && type_is_comptime_only_full(&ty, env)
+    },
+    .None => false
+  )
+);
 /// Evaluate `a ?? b`: evaluate `{ __yo_co_s_K := a; __yo_co_match(__yo_co_s_K, b) }`
 /// in its place.
 evaluate_coalesce :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
@@ -275,9 +290,11 @@ evaluate_coalesce :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCon
   });
   note_coalescing_left(&ast_expr_token(&ops.left));
   flagged_before := flow_violation_pending();
-  first := evaluate_expression_raw(&try(_expansion_of(expr, &ops, false)), env, ctx);
+  constant_body := in_compile_time_fn_body(ctx);
+  first := evaluate_expression_raw(&try(_expansion_of(expr, &ops, constant_body)), env, ctx);
   id := ast_expr_id(expr);
-  chosen := if(first.is_ok() && g_co_constants.with_mut({ id }(s) => s.remove(&id)), {
+  known := g_co_constants.with_mut({ id }(s) => s.remove(&id));
+  chosen := if(if(first.is_ok(), known, !constant_body && _is_comptime_only(&ops.left, env, ctx)), {
     constant := try(_expansion_of(expr, &ops, true));
     left_id := ast_expr_id(&ops.left);
     mark_node_preevaluated(left_id);
