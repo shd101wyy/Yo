@@ -803,6 +803,15 @@ parameter):
   its checked-call set are deleted; the closure half stays (VERDICTS-14 Q3).
   A parameter-level origin over-freezes a field capture, which is sound (O3's
   accepted over-freeze).
+- **What a returned future holds (2026-12-25).** A reference that a body reads
+  out of a parameter (`h.r`, `t.0`, `xs(i)`, a local bound to one) has no root
+  there, since it is the caller's, so the body's roots cannot say which
+  parameter the future holds. A borrowing future that a function returns
+  therefore holds what every parameter that holds references holds, by the
+  signature (O2's union, as a generator's result does), besides the parameters
+  the body's roots name. A future whose captures and operands carry no origin
+  holds nothing. At the call, a lent place gives the future the place and what
+  the place holds.
 
 ### O9. `Rc`/`Arc`: read-only, borrowable through the handle, never carrying origins inside
 
