@@ -87,6 +87,8 @@ _plus :: (fn(x : &_Row, k : &Q, y : &_Row, ensures(r.basic == x.basic)) -> (r : 
   });
   _Row(basic : x.basic, vars : vars, coefs : coefs)
 });
+/// The largest factor of a cut, in bits.
+MAX_FACTOR :: u32(68);
 /// Clears the entries of row `i` in the columns after `r`, by steps that keep the
 /// integer sums of the columns, and answers whether column `r` has an entry there.
 _reduce :: (fn(cols : &mut ArrayList(ArrayList(Z)), i : usize, r : usize, ensures(cols.len() == old(cols.len()))) -> (some : bool))({
@@ -310,33 +312,80 @@ impl(
     });
     true
   }),
-  /// A sum of atoms that is no integer in the last solution. First one that is
-  /// the same fraction wherever the bounds that the solution meets are met: no
-  /// integers meet these bounds at once, so both sides of a cut there leave the
-  /// solution's face. Else one atom.
-  fraction : (fn(self : &Self, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
-    if(self.is_int(), {
-      return(.None);
+  /// Moves the solution to a corner: each variable that no row defines goes to one
+  /// of its bounds, or as far as a row's variable lets it. A bound that was
+  /// forgotten leaves variables between their bounds, where `face` sees nothing.
+  settle : (fn(self : &mut Self, ensures(self.pivots >= old(self.pivots))) -> unit)({
+    for(self.value.indices(), v => {
+      x := u32(v);
+      if(self._row_of(v) == _NONE, {
+        here := self.value(v).clone();
+        (mut(there) : Option(Q)) = .None;
+        for([false, true], upper => {
+          match(
+            if(upper, self._high(v).clone(), self._low(v).clone()),
+            .Some(b) => if(there.is_none() || (b.at == here), {
+              there = .Some(b.at.clone());
+            }),
+            .None => ()
+          );
+        });
+        match(
+          there,
+          .Some(to) => if(to != here, {
+            (mut(d) : Q) = to.sub(&here);
+            (mut(stop) : usize) = self._rows.len();
+            for(self._rows.indices(), j => {
+              c := _coef(&self._rows(j), x);
+              if(!c.is_zero(), {
+                b := usize(self._rows(j).basic);
+                rise := (c.sign() == d.sign());
+                match(
+                  if(rise, self._high(b).clone(), self._low(b).clone()),
+                  .Some(e) => {
+                    most := e.at.sub(&self.value(b)).mul(&c.invert());
+                    shorter := if(d.sign() > i32(0), most.less(&d), d.less(&most));
+                    if(shorter, {
+                      d = most;
+                      stop = j;
+                    });
+                  },
+                  .None => ()
+                );
+              });
+            });
+            self._move(x, here.add(&d));
+            if((stop < self._rows.len()) && (self.pivots < self.max_pivots), {
+              self.pivots = (self.pivots + usize(1));
+              self._pivot(stop, x);
+            });
+          }),
+          .None => ()
+        );
+      });
     });
+  }),
+  /// A sum of atoms that is the same fraction wherever the bounds that the
+  /// solution meets are met: no integers meet them at once, so both sides of a
+  /// cut there leave the solution's face. With `fixed`, only variables with one
+  /// possible value count, and both sides are closed.
+  face : (fn(self : &Self, fixed : bool, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
     mut(rows) := ArrayList(u32).new();
-    // The variables with one possible value first: a fraction among them alone
-    // closes both sides.
-    for([true, false], fixed => {
+    // The variables with one possible value first.
+    for([true, false], both => {
       for(self.value.indices(), v => {
         low := match(&self._low(v), .Some(b) => (b.at == self.value(v)), .None => false);
         high := match(&self._high(v), .Some(b) => (b.at == self.value(v)), .None => false);
-        if((low || high) && ((low && high) == fixed), rows.push(u32(v)));
+        if((low || high) && ((low && high) == both) && (both || !fixed), rows.push(u32(v)));
       });
     });
-    match(
-      self._lattice(&rows),
-      .Some(c) => {
-        return(.Some(c));
-      },
-      .None => ()
-    );
+    self._lattice(&rows)
+  }),
+  /// The first atom that is no integer and is a small one, or any when `small`
+  /// is not set.
+  atom : (fn(self : &Self, small : &ArrayList(u32), any : bool, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
     for(self.atoms.indices(), i => {
-      if((self.atoms(i) != _NONE) && !self.value(i).is_int(), {
+      if((self.atoms(i) != _NONE) && !self.value(i).is_int() && (any || small.contains(&self.atoms(i))), {
         return(.Some(Fraction(terms : self._terms(i).clone(), at : self.value(i).clone())));
       });
     });
@@ -345,7 +394,8 @@ impl(
   /// The equations "variable = its value" of `rows` over the atoms, `A x = b`. By
   /// steps on its columns `A` becomes a triangle `H`, and the integer solutions
   /// are those with `y = H^-1 b` an integer: a `y` that is a fraction is a sum of
-  /// the equations with integer factors for the atoms.
+  /// the equations with integer factors for the atoms. Factors above `MAX_FACTOR`
+  /// end it: a cut with one narrows nothing and the next ones grow from it.
   _lattice : (fn(self : &Self, rows : &ArrayList(u32), ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
     mut(place) := HashMap(u32, usize).new();
     mut(names) := ArrayList(u32).new();
@@ -369,8 +419,12 @@ impl(
     }));
     // For each step: its row, `y`, and the factors of the equations in it.
     mut(steps) := ArrayList(_Step).new();
+    most := Z.pow2(MAX_FACTOR);
     for(rows.indices(), i => {
       r := steps.len();
+      if(cols.iter().any({ &most, i }(c) => (c(i).mag > most.mag)), {
+        return(.None);
+      });
       if(_reduce(&mut cols, i, r), {
         inv := Q.int(cols(r)(i).clone()).invert();
         (mut(y) : Q) = self.value(usize(rows(i))).clone();
@@ -393,7 +447,8 @@ impl(
           by(j) = next;
         });
         if(!y.is_int(), {
-          return(.Some(self._combine(rows, &names, &by, y)));
+          c := self._combine(rows, &names, &by, y);
+          return(if(c.terms.iter().all({ &most }(t) => (t.k.mag <= most.mag)), .Some(c), .None));
         });
         steps.push(_Step(y : y, by : by));
       });

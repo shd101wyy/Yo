@@ -29,6 +29,7 @@
   N_ULT,
   N_ULE,
   N_EQ,
+  N_VAR,
   N_LIT,
   N_ITE,
   N_ADD,
@@ -440,6 +441,9 @@ impl(
       },
       .None => ()
     );
+    if(!self._lp.is_int(), {
+      self._lp.settle();
+    });
     // Two values that must differ and do not.
     for(self.g.nodes.indices(), i => {
       n := self.g.nodes(i);
@@ -489,13 +493,44 @@ impl(
       .None => ()
     );
     match(
-      self._lp.fraction(),
+      self._fraction(),
       .Some(f) => self._cut(&f),
       .None => {
         self.why = `no refutation`;
         .None
       }
     )
+  }),
+  /// What to cut: a contradiction between fixed values, then a wrap, a sign or a
+  /// zero, which have few values each, then the solution's face, then any atom.
+  _fraction : (fn(self : &Self, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
+    if(self._lp.is_int(), {
+      return(.None);
+    });
+    mut(small) := ArrayList(u32).new();
+    for(self.g.nodes.indices(), i => {
+      op := self.g.nodes(i).op;
+      wraps := (((op >= N_ADD) && (op <= N_NEG)) || (op == N_SHL) || (op == N_EXT));
+      if(op >= N_VAR, {
+        small.push(_key(u32(i), K_SIGN));
+        small.push(_key(u32(i), K_ZERO));
+      });
+      if(wraps, {
+        small.push(_key(u32(i), K_QUOT));
+        small.push(_key(u32(i), K_QUOT_SIGNED));
+      });
+    });
+    (mut(out) : Option(Fraction)) = self._lp.face(true);
+    if(out.is_none(), {
+      out = self._lp.atom(&small, false);
+    });
+    if(out.is_none(), {
+      out = self._lp.face(false);
+    });
+    if(out.is_none(), {
+      out = self._lp.atom(&small, true);
+    });
+    out
   }),
   _join : (fn(self : &mut Self, id : u32, yes : &Lin, no : &Lin, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(Tuple(_Closed, Option(_Closed)))))({
     match(
