@@ -21272,7 +21272,9 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
       // A result type that spells its origins (`-> V(a)`) names only those
       // places: a root at another parameter is outside it (E0923).
       cr_names := match(&rc_ft, .Some(cr_t) => fn_result_composite_origin_names(&cr_t.*), .None => Option(SharedList(String)).None);
-      variable_result := _result_of_type_variables(ctx);
+      // A closure type (`x.*` with `x : &T`, `T` a closure that borrows) belongs
+      // to one literal, so a value of it is always one the caller passed in.
+      variable_result := if(type_carries_origin(&ri.ty()), _result_of_type_variables(ctx), Option(TypeValue).None);
       try(_reject_returned_parameter_slot(&roots, ast_expr_token(e), env, ctx));
       // VERDICTS-74 rule 2 (cr_static, hoisted above): a parameter root the
       // result holds is E0923 as it is for a named origin, unless the
