@@ -12,13 +12,25 @@ judges the same body from its lowered form, and each body that either side rejec
 `scripts/yir-facts-gate.sh` runs the corpora one program a process and hands the logs to
 `scripts/yir-facts-compare.py`, which reads the two files of this directory.
 
+## `review/`
+
+Programs the pass is judged on that are no part of `tests/origins/unsound/`, whose every negative program the TREE
+checker must reject in CI (`scripts/origins-unsound.sh`): here are the ones it accepts and the pass must not. Each has
+the header `// expect: E0xxx | accept`, as there, and is a unit `review/<name>` of `scripts/yir-facts-gate.sh`.
+
+The first set is an independent review's of 2026-12-24: 18 programs that are a use-after-free where a borrow rule
+accepts them (`f*`, `extra-*`) and 4 right ones a stricter rule refused (`r*`). Each names the review's hole in its
+second line; the holes of the tree checker have their `issues/` docs, named by the `hole` rows below. Three units
+fail the gate until the pass is right about them: `review/extra-r-r1` and `review/f07-assoc-item-store` (a body it
+does not judge yet) and `review/f03-memo-result` (accepted; its `facts-wrong` row says why).
+
 ## `DISAGREEMENTS.tsv`
 
 One row for each difference that the rules below do not excuse. Columns, separated by tabs:
 
 | Column | Holds |
 | --- | --- |
-| `id` | the unit: `unsound/<name>`, `corpus/<id>`, `generators/<id>` for a program of a corpus; `<module>:<row>:<column> <instance>` for a body of `./src`, `./std` or a test. Never a `#<node>` |
+| `id` | the unit: `unsound/<name>`, `corpus/<id>`, `generators/<id>`, `review/<name>` for a program of a corpus; `<module>:<row>:<column> <instance>` for a body of `./src`, `./std` or a test. Never a `#<node>` |
 | `checker` | the checker's entry the row is about, `<code>@<module>:<row>`; `-` when it has none |
 | `pass` | the pass's entry, the same way; `ACCEPT` or `-` when it has none |
 | `kind` | one of the kinds below |
@@ -95,6 +107,10 @@ What is compared, for each emission of a body:
   made) at a node (the block, the exit or the statement it stands at). Every emitted drop has a `drop` statement
   with the same target at the same node, and the reverse. The two sides' reasons are printed and not compared:
   the emitter has twelve and the body six.
+  Two shapes are counted and are not differences. The emitter writes a node's drops after the node, so at a call
+  that never returns they are C that never runs, and so are the drops at the end of a body no path of which
+  returns: the body ends in `diverge` there and has no statement (its trace says where: `diverge`, `never`). And
+  for a `consume(x)` the emitter names the argument where the body names the call.
 - **Order.** Where several drops stand at one node, they stand in one order.
 - **Temporaries.** Every `temp-end how=drop` of the trace (a temporary that ends right after its drop) has a
   `storage_dead` of a local without a name at the same node. A `temp-end how=scope` (a temporary that was moved

@@ -52,6 +52,8 @@
 //! [yir-drops] <key> drop why=<why> target=<name|->@<site> kind=<local kind> node=<id|->@<site> place=<place>
 //! [yir-drops] <key> storage-dead why=<reason|-> target=<name|->@<site> kind=<local kind> node=<id|->@<site>
 //! [yir-drops] <key> slots why=<await|yield> node=<id|->@<site> locals=<name>@<site>,… temps=<kind>@<site>,…
+//! [yir-drops] <key> diverge node=<id|->@<site>
+//! [yir-drops] <key> never node=-@<site>
 //! ```
 //!
 //! `<key>` is `body_key`'s text, `<site>` a `token_position`, a target's site
@@ -60,6 +62,10 @@
 //! reason (`drop-scope`, `drop-exit`, …). `slots` lists the locals whose value is
 //! live across the suspension (`live_across` under `LiveMode.Value`): those
 //! with a name, then those without.
+//! `diverge` names each statement where the body ends the process, and
+//! `never` a body no path of which returns: what the emitter writes after
+//! such a node, or at the end of such a body, is C that never runs, and the
+//! body has no statement for it.
 //!
 //! This file reads `src/yir/` and this directory and nothing of the
 //! evaluator.
@@ -354,6 +360,7 @@ drop_lines :: (fn(body : &Body, requires(body.provenance.len() == body.stmts.len
   mut(text) := `[yir-drops] ${key} body instance=${instance}\n`;
   graph := build_graph(body);
   live := liveness(body, &graph, LiveMode.Value);
+  (mut(returns) : bool) = false;
   (mut(s) : usize) = usize(0);
   while(s < body.stmts.len(), s = (s + usize(1)), {
     match(
@@ -406,9 +413,14 @@ drop_lines :: (fn(body : &Body, requires(body.provenance.len() == body.stmts.len
       .Asm(_, _, _, _) => (),
       .Branch(_, _) => (),
       .Jump(_) => (),
-      .Return => (),
-      .Diverge => ()
+      .Return => if(graph.reachable.get(s), {
+        returns = true;
+      }),
+      .Diverge => text.push_str(`[yir-drops] ${key} diverge node=${_stmt_node(body, s)}\n`.as_str())
     );
+  });
+  if(!returns, {
+    text.push_str(`[yir-drops] ${key} never node=-@${token_position(&body.key.at)}\n`.as_str());
   });
   text
 });

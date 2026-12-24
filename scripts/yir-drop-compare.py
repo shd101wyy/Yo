@@ -16,7 +16,12 @@ site is emitted again there):
   a temporary and where it was made) at a node (where the drop stands: the
   block, the exit, the statement). Every emitted drop has a `drop` statement
   with the same target at the same node and the reverse. One target dropped
-  the same number of times at other nodes is one `site` difference.
+  the same number of times at other nodes is one `site` difference. Two shapes
+  are not differences and are counted. The emitter writes the drops of a
+  node after it, so at a call that never returns they are C that never
+  runs, where the body ends in `diverge` and has none; the same holds for
+  the drops at the end of a body no path of which returns. And for a
+  `consume(x)` the emitter names the argument where the body names the call.
 - order. Where several drops stand at one node, they stand in one order.
 - temporaries. Every `temp-end how=drop` of the trace (a temporary that ends
   right after its drop) has a `storage_dead` of a local without a name at the
@@ -58,7 +63,7 @@ import tempfile
 
 KINDS = {"codegen-bug", "facts-wrong", "order"}
 TRACE = re.compile(r"^\[drop-trace\] (\S+#\d+|-) (body|drop|temp-end|slots) (.*)$")
-YIR = re.compile(r"^\[yir-drops\] (\S+#\d+) (body|drop|storage-dead|slots) (.*)$")
+YIR = re.compile(r"^\[yir-drops\] (\S+#\d+) (body|drop|storage-dead|slots|diverge|never) (.*)$")
 T_BODY = re.compile(r"^fn=(\S+) c=(\S+) in=(.*)$")
 T_DROP = re.compile(r"^id=(\S+) why=(\S+) target=(\S+) node=(\S+) c=(.*)$")
 T_END = re.compile(r"^how=(\S+) target=(\S+) node=(\S+)$")
@@ -67,6 +72,7 @@ Y_BODY = re.compile(r"^instance=(.*)$")
 Y_DROP = re.compile(r"^why=(\S+) target=(\S+) kind=(\S+) node=(\S+) place=(.*)$")
 Y_DEAD = re.compile(r"^why=(\S+) target=(\S+) kind=(\S+) node=(\S+)$")
 Y_SLOTS = re.compile(r"^why=(\S+) node=(\S+) locals=(\S+) temps=(\S+)$")
+Y_NODE = re.compile(r"^node=(\S+)$")
 # A temporary the evaluator minted, as the emitter names it.
 TEMP_NAME = re.compile(r"_temp_\d+$")
 
@@ -115,6 +121,8 @@ class Lowered:
         self.drops = []  # (Target, node site, why)
         self.dead = []  # (Target, node site, why)
         self.slots = []  # (why, node site, [Target], number of temporaries)
+        self.diverges = set()  # the node sites of its `diverge` statements
+        self.never = None  # the site of its body when no path of it returns
 
 
 class Unit:
@@ -189,6 +197,14 @@ class Unit:
             m = Y_DEAD.match(rest)
             if m:
                 low.dead.append((Target(m.group(2)), site_of(m.group(4)), m.group(1)))
+        elif kind == "diverge":
+            m = Y_NODE.match(rest)
+            if m:
+                low.diverges.add(site_of(m.group(1)))
+        elif kind == "never":
+            m = Y_NODE.match(rest)
+            if m:
+                low.never = site_of(m.group(1))
         else:
             m = Y_SLOTS.match(rest)
             if m:
@@ -225,8 +241,10 @@ def pair(left, right, same):
     return pairs, rest, [b for j, b in enumerate(right) if not taken[j]]
 
 
-def compare_drops(emitted, stated):
+def compare_drops(emitted, stated, diverges=frozenset(), never=None):
+    """The differences, and how many emitted drops stand where nothing runs."""
     out = []
+    unreached = 0
     # First the exact pairs, so that a target with no site does not take
     # another's statement.
     pairs, e_rest, s_rest = pair(emitted, stated, lambda a, b: a[0].exact() == b[0].exact() and a[1] == b[1])
@@ -235,8 +253,16 @@ def compare_drops(emitted, stated):
     # The same target at another node: one difference that names both nodes.
     moved, e_rest, s_rest = pair(e_rest, s_rest, lambda a, b: same_target(a[0], b[0]))
     for a, b in moved:
+        # `consume(x)`: the emitter names the argument, the body the call.
+        if a[2] == "explicit" and b[2] == "consume":
+            continue
         out.append(f"drop {b[0].text()}: emitted at {a[1]} ({a[2]}), the statement is at {b[1]} ({b[2]})")
     for a in e_rest:
+        # After a call that never returns, or at the end of a body no path
+        # of which returns: C that never runs.
+        if a[1] in diverges or (never is not None and a[1] == never and a[2] == "scope"):
+            unreached += 1
+            continue
         out.append(f"drop {a[0].text()} at {a[1]}: emitted ({a[2]}), no statement")
     for b in s_rest:
         out.append(f"drop {b[0].text()} at {b[1]}: a statement ({b[2]}), not emitted")
@@ -255,7 +281,7 @@ def compare_drops(emitted, stated):
         ss = by_node_s.get(node, [])
         if len(es) > 1 and any(not same_target(x, y) for x, y in zip(es, ss)):
             out.append(f"order at {node}: emitted {', '.join(t.text() for t in es)}; the statements {', '.join(t.text() for t in ss)}")
-    return out
+    return out, unreached
 
 
 def compare_ends(ends, dead):
@@ -348,6 +374,7 @@ class Report:
         self.closed = collections.Counter()  # kind -> differences a row closes
         self.unlowered = []  # (unit, body)
         self.direct = 0  # `temp-end how=scope` with no temporary in the body
+        self.unreached = 0  # drops emitted where nothing runs
         self.outside = 0
         self.failures = []
         self.notes = []
@@ -379,13 +406,17 @@ def compare_unit(unit, rows, report, both, allow_unlowered):
         report.bodies += 1
         found = []
         direct = 0
+        unreached = 0
         for e in emissions:
             ends, here = compare_ends(e.ends, low.dead)
             direct = max(direct, here)
-            for d in compare_drops(e.drops, low.drops) + ends + compare_slots(e.slots, low.slots, both):
+            drops, dead_code = compare_drops(e.drops, low.drops, low.diverges, low.never)
+            unreached = max(unreached, dead_code)
+            for d in drops + ends + compare_slots(e.slots, low.slots, both):
                 if d not in found:
                     found.append(d)
         report.direct += direct
+        report.unreached += unreached
         if not found:
             report.agree += 1
         for d in found:
@@ -432,6 +463,8 @@ def print_report(report):
         print(f"  emitted and not lowered: {len(report.unlowered)}")
     if report.direct:
         print(f"  temporaries the emitter ends with their block and the body does not have: {report.direct}")
+    if report.unreached:
+        print(f"  drops the emitter writes where nothing runs (after a call that never returns): {report.unreached}")
     if report.outside:
         print(f"  trace lines outside every body: {report.outside}")
     for f in report.failures:
@@ -474,6 +507,13 @@ def self_test():
         "no-slot": swap(agree, "locals=x@t.yo:2:3,io@-", "locals=io@-"),
         "temps": swap(agree, "operands=41", "operands="),
         "rowed": without(agree, "drop id=91"),
+        # A drop of `y` the emitter writes after a call that never returns, and
+        # one at the end of a body that never returns: C that never runs.
+        "after-never": without(agree, "drop why=scope target=y@") + [f"[yir-drops] {k} diverge node=77@t.yo:5:1"],
+        "never-returns": without(agree, "drop why=scope target=y@") + [f"[yir-drops] {k} never node=-@t.yo:5:1"],
+        "never-elsewhere": without(agree, "drop why=scope target=y@") + [f"[yir-drops] {k} never node=-@t.yo:1:1", f"[yir-drops] {k} diverge node=78@t.yo:4:1"],
+        # `consume(x)`: the argument's node in the trace, the call's in the body.
+        "consumed": swap(swap(agree, "drop id=90 why=scope target=x@t.yo:2:3 node=30@t.yo:5:1", "drop id=90 why=explicit target=x@t.yo:2:3 node=31@t.yo:4:9"), "drop why=scope target=x@t.yo:2:3 kind=named node=-@t.yo:5:1", "drop why=consume target=x@t.yo:2:3 kind=named node=-@t.yo:4:1"),
         "unlowered": [line for line in agree if line.startswith("[drop-trace]")],
         "silent": ["nothing"],
     }
@@ -488,6 +528,10 @@ def self_test():
         "no-slot": ["no-slot: t.yo:1:1: slots await at t.yo:3:3: x@t.yo:2:3 is live across, no slot"],
         "temps": ["temps: t.yo:1:1: slots await at t.yo:3:3: 1 temporaries are live across, the frame holds 0"],
         "rowed": [],
+        "after-never": [],
+        "never-returns": [],
+        "never-elsewhere": ["never-elsewhere: t.yo:1:1: drop y@- at t.yo:5:1: emitted (scope), no statement"],
+        "consumed": [],
         "unlowered": [],
         "silent": ["silent: no `[drop-trace]` body line: the knob reached no emitter, or nothing was emitted"],
     }
@@ -509,7 +553,7 @@ def self_test():
         expected = [line for name in cases for line in want[name]]
         expected.append("1 emitted bodies were not lowered, so nothing was compared for them (unlowered: t.yo:1:1)")
         expected.append(f"{ledger}:3: the row closes nothing any more (agree: t.yo:1:1: drop q@t.yo:9:9 at t.yo:5:1: emitted (scope), no statement)")
-        ok = got == expected and report.closed == {"facts-wrong": 1} and report.agree == 2 and report.direct == 1
+        ok = got == expected and report.closed == {"facts-wrong": 1} and report.agree == 5 and report.direct == 1 and report.unreached == 2
         gated = run(manifest, ledger, gate="ck1", allow_unlowered=True)
         ok = ok and any("a `facts-wrong` row is open" in f for f in gated.failures) and not any("not lowered" in f for f in gated.failures)
         both = run(manifest, ledger, both=True)

@@ -4,6 +4,9 @@
 #   tests/origins/unsound/          (header `// expect: accept | E0xxx`)
 #   tests/origins/corpus.tsv        (column `expect`)
 #   tests/generators/corpus.tsv     (the rows of rules G6, G7, C6 and C16)
+#   tests/origins/facts/review/     (header as `unsound`; programs the tree
+#                                   checker need not reject, so they are no
+#                                   part of scripts/origins-unsound.sh)
 # Each program is one `yo check` under YO_BORROW_FACTS, one process a program:
 # a file's verdict must not depend on the files checked before it. The
 # `[loan-facts]` lines of each log go to scripts/yir-facts-compare.py with
@@ -21,7 +24,7 @@
 #                           no path reaches out of the left-overs, for reading
 #                           a first report; no gate runs with it
 #                           (tests/origins/facts/README.md)
-#     --only <set>          unsound | corpus | generators (repeatable)
+#     --only <set>          unsound | corpus | generators | review (repeatable)
 #     --verbose             print each excused entry
 #   JOBS=<n>                programs checked at once (default 4)
 #   SHARD=<i>/<n>           CI: the programs whose index is i modulo n
@@ -60,7 +63,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$gate" in b2 | b4 | none) ;; *) echo "--gate is b2, b4 or none, got '$gate'" >&2; exit 2 ;; esac
-[ ${#sets[@]} -gt 0 ] || sets=(unsound corpus generators)
+[ ${#sets[@]} -gt 0 ] || sets=(unsound corpus generators review)
 
 shard_i=0
 shard_n=1
@@ -120,7 +123,15 @@ for set in "${sets[@]}"; do
         printf 'generators/%s\t%s\t%s\n' "$id" "$(expect_of "$expect" "$today")" "tests/generators/corpus/$id.yo" >>"$units"
       done <tests/generators/corpus.tsv
       ;;
-    *) echo "--only is unsound, corpus or generators, got '$set'" >&2; exit 2 ;;
+    review)
+      while IFS= read -r prog; do
+        name=$(basename "$prog" .yo)
+        expect=$(sed -n 's|^// expect: *||p' "$prog" | head -1)
+        [ -n "$expect" ] || expect=-
+        printf 'review/%s\t%s\t%s\n' "$name" "$expect" "$prog" >>"$units"
+      done < <(find tests/origins/facts/review -maxdepth 1 -name '*.yo' | LC_ALL=C sort)
+      ;;
+    *) echo "--only is unsound, corpus, generators or review, got '$set'" >&2; exit 2 ;;
   esac
 done
 
