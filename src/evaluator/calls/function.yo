@@ -70,6 +70,7 @@ pragma(Pragma.AllowUnsafe);
   get_receiver_methods_by_name_from_env,
   get_receiver_methods_of_bounds_from_env,
   methods_of_traits,
+  clause_trait_of,
   get_type_trait_methods_by_name_from_env,
   snapshot_env,
   capture_env_for,
@@ -144,7 +145,7 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text } :: import("../values/integer.yo");
-{ type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, MethodEntry } :: import("../values/type-trait-methods.yo");
+{ type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, is_label_read_by_trait_clause, MethodEntry } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { generate_expr_from_code, synthesized_drop_expr } :: import("../../parser.yo");
@@ -601,6 +602,43 @@ _type_parameter_self :: (
     .None => Option(TypeValue).None
   );
   type_parameter_self_of(&rec, &bound_ty, own_ty)
+});
+/// The traits a call of `label` on a value of type `receiver` takes its method
+/// from inside a clause of a trait member: with `Self` the receiver, the trait
+/// application that declares the clause (`Index(usize)`), and its supertraits.
+/// `self.has_index(&idx)` in a clause of `Index(Idx)` is that `Index(Idx)`'s
+/// member, whichever other instances the type implements. Empty outside such a
+/// clause and on a receiver that is not `Self`.
+_clause_traits_of_self :: (fn(label : &String, receiver : &TypeValue, env : &Environment, ctx : &EvalContext, ensures(ctx.self_type.is_some() || r.is_empty())) -> (r : ArrayList(String)))({
+  none := ArrayList(String).new();
+  if(!is_label_read_by_trait_clause(label), {
+    return(none);
+  });
+  self_ty := match(&ctx.self_type, .Some(t) => resolve_enum_shell(t), .None => return(none));
+  trait_ty := match(clause_trait_of(env), .Some(t) => t, .None => return(none));
+  (own : TypeValue) = Rc.clone(receiver);
+  while(t_slot_is_borrow(&own), {
+    own = t_slot_pointee(&own);
+  });
+  if(type_key(&own) != type_key(&self_ty), {
+    return(none);
+  });
+  tids := ArrayList(String).new();
+  pending := ArrayList(TypeValue).new();
+  pending.push(trait_ty);
+  (i : usize) = usize(0);
+  while(i < pending.len(), i = (i + usize(1)), {
+    declared := pending(i).clone();
+    match(
+      &declared,
+      Rc(.TraitT({ id, body })) => if(!tids.contains(id), {
+        tids.push(id.clone());
+        for(body.self_constraints(), sup => pending.push(sup));
+      }),
+      _ => ()
+    );
+  });
+  tids
 });
 /// The entries of `hits` whose trait is one of `bound_traits` (all of them
 /// when `bound_traits` is empty).
@@ -2338,8 +2376,10 @@ _find_receiver_method_of :: (
   // specialization's, and takes its candidates from those traits.
   bound_site := _bound_method_site(&method_tok);
   recv_is_type_param := (!is_static && _is_type_parameter_receiver(&receiver_type));
+  clause_traits := if(recv_is_type_param, ArrayList(String).new(), _clause_traits_of_self(&method_name, &lookup_ty, env, ctx));
   (bound_traits : ArrayList(String)) = cond(
     (is_static || recv_is_type_param) => ArrayList(String).new(),
+    !clause_traits.is_empty() => clause_traits.clone(),
     true => {
       site_traits := _bound_method_site_traits(&bound_site);
       if(site_traits.is_empty(), site_traits, _trait_ids_of_entries(&site_traits, &get_type_trait_methods_by_name_from_env(env, method_name.clone(), &lookup_ty)))
@@ -2355,6 +2395,12 @@ _find_receiver_method_of :: (
       &bound_traits
     )
   );
+  if(is_static && !clause_traits.is_empty(), {
+    of_clause := _hits_of_bound_traits(&hits, &clause_traits);
+    if(!of_clause.is_empty(), {
+      hits = of_clause;
+    });
+  });
   if(recv_is_type_param, {
     _record_bound_method_site(&bound_site, &hits);
   });

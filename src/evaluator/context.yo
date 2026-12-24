@@ -16,6 +16,8 @@
 { TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../types/definitions.yo");
 { trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name } :: import("../types/creators.yo");
 { note_move_only_possible, is_drop_trait_name } :: import("../types/utils.yo");
+{ is_function_type } :: import("../types/guards.yo");
+{ type_key } :: import("../types/type-key.yo");
 { EvalValue } :: import("../value.yo");
 { Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, invalidate_frame_index, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
 {
@@ -3886,6 +3888,8 @@ ImplInFlight :: struct(
   /// arguments: what a member's origins are checked against (O7-c).
   trait_at_impl : Option(TypeValue),
   trait_at_impl_args : ArrayList(TypeValue),
+  /// The `impl(...)` call.
+  impl_expr : AstExpr,
   /// A `derive` wrote the impl (`is_derived_impl`).
   is_derived : bool,
   forall_names : ArrayList(String)
@@ -3911,6 +3915,7 @@ impl(
         current_trait_ty : self.current_trait_ty.clone(),
         trait_at_impl : self.trait_at_impl.clone(),
         trait_at_impl_args : self.trait_at_impl_args.clone(),
+        impl_expr : Rc.clone(self.impl_expr),
         is_derived : self.is_derived,
         forall_names : self.forall_names.clone()
       )
@@ -3991,6 +3996,29 @@ newest_impl_in_flight_index_for :: (fn(recv_id : &String) -> Option(usize))({
     });
   });
   found
+});
+/// The stack index of the newest in-flight impl whose receiver is `receiver`
+/// and whose trait entry being evaluated declares the function `label`.
+impl_in_flight_index_declaring :: (fn(receiver : &TypeValue, label : &String, ensures(r.is_none() || (impl_in_flight_len() > usize(0)))) -> (r : Option(usize)))({
+  (receiver_key : Option(String)) = Option(String).None;
+  (i : usize) = impl_in_flight_len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    declares := g_impls_in_flight.with({ i, label : &label.* }(xs) => match(
+      &xs(i).current_trait_ty,
+      .Some(Rc(.TraitT({ body }))) => match(body.field_labels().index_of(label), .Some(at) => is_function_type(&body.field_types()(at)), .None => false),
+      _ => false
+    ));
+    if(declares, {
+      key := receiver_key.clone().unwrap_or(type_key(receiver));
+      in_flight := g_impls_in_flight.with({ i }(xs) => Rc.clone(xs(i).receiver_ty));
+      if(type_key(&in_flight) == key, {
+        return(Option(usize).Some(i));
+      });
+      receiver_key = Option(String).Some(key);
+    });
+  });
+  Option(usize).None
 });
 /// The scalar header of the in-flight entry at `index`: its receiver id,
 /// genericity, and current top index. The record itself is never copied out
@@ -4703,6 +4731,7 @@ export(
   ImplFieldState,
   ImplPendingField,
   ImplInFlight,
+  ImplInFlightHeader,
   push_impl_in_flight,
   pop_impl_in_flight,
   truncate_impls_in_flight,
@@ -4710,6 +4739,7 @@ export(
   forcing_depths,
   truncate_forcing_depths,
   newest_impl_in_flight_index_for,
+  impl_in_flight_index_declaring,
   impl_in_flight_clone_at,
   impl_in_flight_header_at,
   impl_in_flight_field_clone_at,
