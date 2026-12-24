@@ -563,7 +563,11 @@ Checked wherever a flow or `H2` puts something into a class with a named member 
   was reborrowed through gives its own origin beside it, and that is what is judged (`ref(&, x.*)` of
   `x : &(T, static)` is accepted, of `x : &(T, a)` is E0923 for `⌈a⌉`). A loan of a module-level binding's
   storage is of static storage (row `fn-value-static-at-slot-pos`; corrected 2026-12-24, it read "any loan").
-- **N4.** A `bound` variable takes only loans of its places: otherwise E0923.
+- **N4.** A `bound` variable takes only loans of its places: otherwise E0923. A loan that crosses a `deref-ref`
+  stays, as under N2 and N3: the reference it was reborrowed through gives its own origin beside it, and that
+  origin's loans and placeholders are what is judged (`put(&mut c, &xs(usize(0)))` into `c : Keep(origin(xs))`
+  puts a reborrow of what `xs.index(…)` returned, whose origin holds the loan of `xs`; rows
+  `spelled-holder-free-fn-store-pos`, `spelled-holder-method-store-pos`; added 2026-12-25).
 
 A local whose storage ends while a loan of it is live is C1 (E0911, Rust's E0597). The conflict is found at the
 `storage_dead`, and its entry stands at the statement that made the loan: the program wrote nothing where a scope

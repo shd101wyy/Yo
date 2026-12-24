@@ -20,9 +20,10 @@ the header `// expect: E0xxx | accept`, as there, and is a unit `review/<name>` 
 
 The first set is an independent review's of 2026-12-24: 18 programs that are a use-after-free where a borrow rule
 accepts them (`f*`, `extra-*`) and 4 right ones a stricter rule refused (`r*`). Each names the review's hole in its
-second line; the holes of the tree checker have their `issues/` docs, named by the `hole` rows below. Three units
-fail the gate until the pass is right about them: `review/extra-r-r1` and `review/f07-assoc-item-store` (a body it
-does not judge yet) and `review/f03-memo-result` (accepted; its `facts-wrong` row says why).
+second line; the holes of the tree checker have their `issues/` docs, named by the `hole` rows below. The pass
+rejects all 18. Two of the right ones fail the gate until the pass is right about them: `review/r01-loop-field-text`
+and `review/r02-field-of-t-through-payload` (a payload typed `&T`, where `T` has an origin of its own at the
+instance, loses that origin's position).
 
 The second set (`sr-*`, 35 programs) is from the parked lane deref-store-root (`v0292/deref-store-root`), which
 closed the same holes in the tree checker before the pass took them over. They are the rows of that lane, of 306,
@@ -57,12 +58,21 @@ owned rejection; a row by name).
 
 A difference with no row fails the job. So does a row that explains nothing any more.
 
+**An entry in the caller of a refused callee.** The pass judges a call by the callee's written signature, as
+rustc does, so a body that breaks its signature is one entry, in that body. The checker often refuses the caller
+too. When it refuses the caller also with the callee repaired (its body keeps its signature), its entry there is
+an over-refusal and the row is `precision` with `-` in the `pass` column: the evidence names the rule that makes
+the caller right, the rustc twin that reports the callee alone, and the repaired callee the checker was run on.
+
 ## What needs no row
 
 - **Both sides reject a line under different codes** and one of the codes is paired: the other entry is listed in
   the report (`same-line`) and needs no row. The checker's first entry is never excused this way.
 - `signature` lines (an owned code raised by the check of an impl member's signature against its trait's) and
   units whose expected code the pass does not own (`not-owned`) are counted by the line and by the code.
+- **A pass entry at `auto-generated:<row>:<column>`** in a body of another module is read as that module's
+  `<row>`: a statement made from a node the evaluator rewrote (a projection tail's `&mut place`) carries a
+  generated token with the source's row and column, and the checker reports the line in the body's module.
 
 ## Two marks the pass writes, and the evidence each gives its row
 
