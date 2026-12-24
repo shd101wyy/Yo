@@ -1,0 +1,25 @@
+// expect: E0923
+// The element `xs(0)` holds origin `q`; `a` takes only `p`. Accepted: `o` then points at the block's `xs`
+// after its scope ends (ASan: stack-use-after-scope).
+// issues/2026-12-22-the-origins-of-an-arrays-element-type-are-named-nowhere.md
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+T :: ArrayList(i32);
+_put :: (fn(generic(p : Origin, q : Origin), a : &mut&(T, p), xs : &Array(&(T, q), usize(1))) -> unit)({
+  a.* = xs(usize(0));
+});
+_mk :: (fn(generic(E : Type), e : E) -> Array(E, usize(1)))(Array(E, usize(1))(e));
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(o) := &base;
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    r := &xs;
+    arr := _mk(r);
+    _put(&mut o, &arr);
+  };
+  println(&o.index(usize(0)).*);
+});
+export(main);
