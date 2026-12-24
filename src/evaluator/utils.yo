@@ -3786,9 +3786,17 @@ reject_unjoined_scoped_handle :: (fn(v : &Variable, exit : &String, at : &Token,
   (msg : String) = String.new();
   (help : String) = String.new();
   cond(
+    (is_future_value_type(&ty) && is_discard_binding_name(&name)) => {
+      msg = String.from("The future that `_ := ...` discards holds a scoped task's handle and is dropped here without being awaited");
+      help = String.from("await it where it is made: `io.await(...)`");
+    },
     is_future_value_type(&ty) => {
       msg = `The future \`${name}\` holds a scoped task's handle and is dropped here without being awaited`;
       help = `await it: \`io.await(${name})\``;
+    },
+    is_discard_binding_name(&name) => {
+      msg = `The scoped task that \`_ := ...\` discards is not joined on this path: it is still live at ${exit.*}`;
+      help = String.from("give the handle a name and join it on every path out of its block: `h := io.spawn_scoped(...); r := io.await(h.join(io));`");
     },
     true => {
       msg = `The scoped task \`${name}\` is not joined on this path: \`${name}\` is still live at ${exit.*}`;
@@ -10166,14 +10174,20 @@ local_borrow_note_pattern_binding :: (fn(name : &String, decl : &Token, borrow :
   lbp_borrow := borrow.clone();
   g_local_borrow_patterns.with_mut({ name_owned, lbp_decl, lbp_borrow }(xs) => xs.push(LocalBorrowPatternBinding(name : name_owned.clone(), decl : lbp_decl, borrow : lbp_borrow)));
 });
+/// The name of a binding in a message: `_` for `_ := v`, whose own name
+/// (`hidden_local_name`) is not in the program.
+binding_name_text :: (fn(name : &String, ensures((r.len() == usize(1)) || (r.len() == name.len()))) -> (r : String))(
+  if(is_discard_binding_name(name), String.from("_"), name.clone())
+);
 /// E0911: the access `kind` of `place` at `tok` conflicts with the live
 /// borrow `info`, which freezes `frozen`.
 _lb_raise_conflict :: (
   fn(info : &LocalBorrowInfo, frozen : &LocalBorrowPlace, place : &LocalBorrowPlace, kind : &LocalBorrowAccess, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   ftext := _lb_place_text(frozen);
+  name := binding_name_text(&info.name);
   rule := cond(
-    local_borrow_loan_is_exclusive(info) => `a \`&mut\` borrow is exclusive: while it is live, \`${ftext}\`, the places inside it and the places containing it are reached only through \`${info.name}\``,
+    local_borrow_loan_is_exclusive(info) => `a \`&mut\` borrow is exclusive: while it is live, \`${ftext}\`, the places inside it and the places containing it are reached only through \`${name}\``,
     true => `a \`&\` borrow freezes its place: while it is live, \`${ftext}\`, the places inside it and the places containing it are not written or moved`
   );
   cell_note := cond(frozen.through_cell => " (below a reference cell the cell is the unit, so every place in it overlaps)", true => "");
@@ -10194,7 +10208,7 @@ _lb_raise_conflict :: (
   entries.push(
     TokenAndError(
       token : Rc.clone(tok.*),
-      error_message : `Cannot ${_lb_verb(kind)} \`${_lb_place_text(place)}\` here: \`${info.name}\` borrows \`${ftext}\` with \`${_lb_mode(info)}\` and is still live, and ${rule}${cell_note}.`
+      error_message : `Cannot ${_lb_verb(kind)} \`${_lb_place_text(place)}\` here: \`${name}\` borrows \`${ftext}\` with \`${_lb_mode(info)}\` and is still live, and ${rule}${cell_note}.`
     )
   );
   // The borrowed `for`'s hidden `c := &mut coll`, which the desugared loop
@@ -10207,12 +10221,12 @@ _lb_raise_conflict :: (
       entries.push(
         TokenAndError(
           token : Rc.clone(site),
-          error_message : `this \`for\` loop borrows \`${ftext}\` for its whole extent (its hidden local \`${info.name}\`):`
+          error_message : `this \`for\` loop borrows \`${ftext}\` for its whole extent (its hidden local \`${name}\`):`
         )
       );
     },
     .None => {
-      entries.push(TokenAndError(token : Rc.clone(info.decl), error_message : `\`${info.name}\` borrows \`${ftext}\` here:`));
+      entries.push(TokenAndError(token : Rc.clone(info.decl), error_message : `\`${name}\` borrows \`${ftext}\` here:`));
       entries.push(
         TokenAndError(
           token : Rc.clone(info.last_use),
@@ -10249,7 +10263,7 @@ _lb_raise_conflict :: (
           entries.push(
             TokenAndError(
               token : Rc.clone(info.decl),
-              error_message : `\`${info.name}\` is the result of \`${eo.call_text}\`, whose result origin is elided, so it borrows every reference argument — \`${frozen_label}\` = \`${ftext}\` among them. If the result points only into ${if(keep.len() > usize(0), `\`${keep}\``, String.from("the other parameters"))}, spell that in the callee's signature, \`-> &(T, ${if(keep.len() > usize(0), keep, String.from("..."))})\`, which releases \`${ftext}\`:`
+              error_message : `\`${name}\` is the result of \`${eo.call_text}\`, whose result origin is elided, so it borrows every reference argument — \`${frozen_label}\` = \`${ftext}\` among them. If the result points only into ${if(keep.len() > usize(0), `\`${keep}\``, String.from("the other parameters"))}, spell that in the callee's signature, \`-> &(T, ${if(keep.len() > usize(0), keep, String.from("..."))})\`, which releases \`${ftext}\`:`
             )
           );
           ek = eo.roots.len();
@@ -10261,8 +10275,9 @@ _lb_raise_conflict :: (
   );
   help := cond(
     is_for_site => `the borrow lasts for the whole \`for\` loop: make the access after the loop, or through the element the loop binds (\`x\` in a borrowed \`for(&mut coll, x => ...)\`; to read or grow an \`ArrayList\` or a \`Deque\` in the body, walk \`for(coll.indices(), i => ...)\` with \`coll(i)\` instead)`,
-    info.is_mut => `make the access after \`${info.name}\`'s last use, or make it through \`${info.name}\``,
-    true => `make the access after \`${info.name}\`'s last use, or borrow with \`${info.name} := &mut ...\` to write through the borrow`
+    is_discard_binding_name(&info.name) => String.from("`_ := v` drops its value at the end of the block: make the access after the block, or give the value a name and consume it before the access"),
+    info.is_mut => `make the access after \`${name}\`'s last use, or make it through \`${name}\``,
+    true => `make the access after \`${name}\`'s last use, or borrow with \`${name} := &mut ...\` to write through the borrow`
   );
   try(raise_flow_violation(with_code(format_error_messages_with_help(&entries, Option(String).Some(help)), E_LOCAL_BORROW_CONFLICT), ctx));
   .Ok(())
@@ -10723,11 +10738,11 @@ local_borrow_note_call :: (fn(tok : &Token, callee_text : &String, ctx : &EvalCo
             token : Rc.clone(tok.*),
             error_message : cond(
               (info.desugar_site.is_some() && for_desugar_site_of(tok).is_some()) => `Cannot walk \`${root_text}\` with a borrowed \`for\`: the loop's cursor \`${info.name}\` holds a lend of \`${root_text}\`, a module-level place, which has no run-time borrow flag, and a callee can reach a module-level place by name.`,
-              true => `Cannot call \`${shown}\` while \`${info.name}\` is live: \`${info.name}\` borrows \`${root_text}\`, a module-level place, which has no run-time borrow flag, and a callee can reach a module-level place by name.`
+              true => `Cannot call \`${shown}\` while \`${binding_name_text(&info.name)}\` is live: \`${binding_name_text(&info.name)}\` borrows \`${root_text}\`, a module-level place, which has no run-time borrow flag, and a callee can reach a module-level place by name.`
             )
           )
         );
-        entries.push(TokenAndError(token : Rc.clone(info.decl), error_message : `\`${info.name}\` borrows \`${root_text}\` here:`));
+        entries.push(TokenAndError(token : Rc.clone(info.decl), error_message : `\`${binding_name_text(&info.name)}\` borrows \`${root_text}\` here:`));
         entries.push(TokenAndError(token : Rc.clone(info.last_use), error_message : String.from("and is live until here:")));
         try(
           raise_flow_violation(
@@ -11439,15 +11454,15 @@ local_borrow_require_no_live_derived :: (fn(info : &LocalBorrowInfo, tok : &Toke
         entries.push(
           TokenAndError(
             token : Rc.clone(tok.*),
-            error_message : `Cannot re-point \`${info.name}\` here: \`${d.name}\` borrows from \`${info.name}\`'s current target and is still live, and re-pointing would leave \`${d.name}\` borrowing a place \`${info.name}\` no longer holds.`
+            error_message : `Cannot re-point \`${info.name}\` here: \`${binding_name_text(&d.name)}\` borrows from \`${info.name}\`'s current target and is still live, and re-pointing would leave \`${binding_name_text(&d.name)}\` borrowing a place \`${info.name}\` no longer holds.`
           )
         );
-        entries.push(TokenAndError(token : Rc.clone(d.decl), error_message : `\`${d.name}\` borrows from \`${info.name}\` here:`));
+        entries.push(TokenAndError(token : Rc.clone(d.decl), error_message : `\`${binding_name_text(&d.name)}\` borrows from \`${info.name}\` here:`));
         entries.push(TokenAndError(token : Rc.clone(d.last_use), error_message : String.from("and is used again here:")));
         try(
           raise_flow_violation(
             with_code(
-              format_error_messages_with_help(&entries, Option(String).Some(`end \`${d.name}\` (its last use) before the re-point`)),
+              format_error_messages_with_help(&entries, Option(String).Some(`end \`${binding_name_text(&d.name)}\` (its last use) before the re-point`)),
               E_LOCAL_BORROW_CONFLICT
             ),
             ctx

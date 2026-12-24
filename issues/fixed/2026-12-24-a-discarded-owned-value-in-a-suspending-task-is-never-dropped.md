@@ -91,4 +91,8 @@ The two are locals that the program does not name, and have a name of their own 
 slot clear its flag, as the other stores into a slot do (`_generate_inout_local_binding`,
 `src/codegen/exprs/init-assignment.yo`).
 
-Test: `tests/async/hidden-local-drops.test.yo`.
+A discard can hold a borrow or a scoped task's handle, and the messages of E0911 and E0938 printed the temporary's name. They
+write `_` now (`binding_name_text`, `src/evaluator/utils.yo`), and their help asks for no method call on a value without a name.
+
+Tests: `tests/async/hidden-local-drops.test.yo`; the CLI cases `check-a-message-writes-a-discard-as-an-underscore` and
+`lsp-completion-hides-the-hidden-locals`.
