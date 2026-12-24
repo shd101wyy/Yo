@@ -239,6 +239,17 @@ Per body. Every id is a dense index of its body, as B1 has it.
 | `locals`, `places`, `stmts`, `regions` | the tables below |
 | `rejections` | what the checker rejected in this body under the knob. A body with one is never emitted |
 
+**`init`.** The root is the statement and the result is `()`. The binding is a `global` local: no `storage_dead`, no
+drop. A binding finishes its right side before the store, because what it calls may read the global, which is zeroed
+until then; an assignment saves the old value as everywhere. The bodies run in the order the evaluator recorded them,
+before `main`, and a `thread_local`'s at its first use on each thread: that order is the program's, not a body's, so an
+emitter reads it from the list. The C `main` wrapper is not a body. The evaluator refuses a top-level statement that
+would run and is none of these (`f();`, `p.a = v;`, `if`, `while`, `{ a, b } := f();`), from v0.2.94 on; one that
+reaches the builder is a statement the evaluator should have refused, the fault `module-statement`.
+
+**`test`.** One parameter, the `io` the evaluator puts in its scope. The batch `yo test` compiles holds the same bodies
+as arms of its `main`, an ordinary function.
+
 ### 5.2 Locals and places
 
 - **A local** has an id, a kind, a type (the evaluator's `TypeValue`, the slot type for a reference binding), the
@@ -304,7 +315,11 @@ of N elements from one operand.
   with its own temporary. No emitter chooses an order.
 - **A move is written `move`**, at the statement that moves. `copy` is legal only at a `Copy` type.
 - **A drop is a statement**, placed by the builder from the evaluator's lists (`LOAN_FACTS_PASS` §4.4), and so is
-  the end of a local's storage. `drop(x, consume)` is `consume(x)` and `drop(x)`.
+  the end of a local's storage. `drop(x, consume)` is `consume(x)` and `drop(x)`. A scope ends local by local, in
+  reverse declaration order: each local's `drop`, when it has one, and directly after it that local's
+  `storage_dead`, so a local declared later is dead before an earlier one is dropped (ruling of 2026-12-24; H6).
+  A statement's temporaries end after their statement; a by-value parameter is dropped last and has no
+  `storage_dead`.
 - **A run-time check is a statement of its own kind**, not a branch to a `panic`, so that a pass can find, count,
   prove or remove it, and so that it carries its clause. A contract clause that runs is recorded today as
   `cond({ P } => (), true => panic)` (`builtins/contracts.yo`); the builder may lower it that way in L1 and must
@@ -393,37 +408,61 @@ type printer the diagnostics use, a token as `file:row:col`. Two runs give the s
 test. For `pick` of `LOAN_FACTS_PASS.md` §5.7:
 
 ```text
-body pick  kind=fn  closed  phase=built
-  named 'xs 'ret   known 'xs <= 'ret
-  _0 result          : &mut i32
-  _1 param  xs       : &mut ArrayList(i32)      t.yo:1:15
-  _2 param  c        : bool                     t.yo:1:44
-  _3 named  r        : &mut i32                 t.yo:2:3
-  _4 temp            : &mut ArrayList(i32)      t.yo:2:8
-  _5 temp            : &mut ArrayList(i32)      t.yo:6:3
-  _6 temp            : &mut ArrayList(i32)      t.yo:7:3
+body pick  kind=fn  closed  complete  phase=built
+  key t.yo:1:1
+  params _1 _2  result _0
+  named 'xs(param) 'ret(result)
+  known 'xs <= 'ret
+  _0 result    : &mut i32             r0  t.yo:1:52
+      position 0 = 'ret
+  _1 param  xs : &mut ArrayList(i32)  r0  t.yo:1:13
+      position 0 = 'xs
+  _2 param  c  : bool                 r0  t.yo:1:39
+  _3 named  r  : &mut i32             r0  t.yo:2:3
+  _4 temp      : &mut ArrayList(i32)  r0  t.yo:2:8
+  _5 temp      : &mut ArrayList(i32)  r0  t.yo:6:3
+  _6 temp      : &mut ArrayList(i32)  r0  t.yo:7:3
   r0 body s0..s14
-    s0   _4 = ref(&mut, _1.*mut) two-phase s1                         t.yo:2:8
-    s1   _3 = call first_mut(move _4)                                 t.yo:2:8
-    s2   storage_dead _4                                              t.yo:2:8
-    s3   branch copy _2 -> s4 | s7                                    t.yo:3:3
+    s0   _4 = ref(&mut, _1.*mut) two-phase s1                 t.yo:2:8
+    s1   _3 = call first_mut(move _4)                         t.yo:2:8
+    s2   storage_dead _4                                      t.yo:2:8
+    s3   branch copy _2 -> s4 | s7                            t.yo:3:3
     r1 arm s4..s6
-      s4   _0 = use(move _3)                                          t.yo:4:5
-      s5   storage_dead _3                              [drop-exit]   t.yo:4:5
-      s6   return                                                     t.yo:4:5
-    s7   _5 = ref(&mut, _1.*mut) two-phase s8                         t.yo:6:3
-    s8   call push(move _5, const i32 0)                              t.yo:6:3
-    s9   storage_dead _5                                              t.yo:6:3
-    s10  _6 = ref(&mut, _1.*mut) two-phase s11                        t.yo:7:3
-    s11  _0 = call last_mut(move _6)                                  t.yo:7:3
-    s12  storage_dead _6                                              t.yo:7:3
-    s13  storage_dead _3                               [drop-scope]   t.yo:8:1
-    s14  return                                                       t.yo:8:1
+      s4   _0 = use(move _3)                                  t.yo:4:5
+      s5   storage_dead _3                      [drop-exit]   t.yo:4:5
+      s6   return                                             t.yo:4:5
+    s7   _5 = ref(&mut, _1.*mut) two-phase s8                 t.yo:6:3
+    s8   call push(move _5, const i32 0)                      t.yo:6:3
+    s9   storage_dead _5                                      t.yo:6:3
+    s10  _6 = ref(&mut, _1.*mut) two-phase s11                t.yo:7:3
+    s11  _0 = call last_mut(move _6)                          t.yo:7:3
+    s12  storage_dead _6                                      t.yo:7:3
+    s13  storage_dead _3                        [drop-scope]  t.yo:8:1
+    s14  return                                               t.yo:8:1
 ```
 
-The statements are written by hand from the design, as an example of the format: no builder exists to print them.
+This text is `tests/lir/dump/pick.lir`. No builder exists yet to lower `pick`:
+`tests/internal/lir-dump.test.yo` builds the body through the constructors, compares its dump with that file
+byte for byte, and dumps it twice.
 
-A path prints as `.f0` (a field), `.v1.0` (a payload), `[_7]`, `.*` and `.*mut` (`deref-ref`), `.*own`, `.*raw`.
+The layout, top to bottom (`src/lir/dump.yo`):
+
+- the header: the name, the kind, `closed` or `open`, `complete` or `incomplete`, the phase;
+- `key`: the position of the body's root node, then `instance <text>` for an instance. The node's id is per
+  process and is not printed, and neither is the key's `function`, the function id a caller's `FnRef.instance`
+  names the body by (how a reader of two bodies finds a callee's);
+- `params`, `result` and `captures`: the signature's locals; `captures _N owned` when the body owns its capture
+  record (an `FnOnce` literal's body; every other literal's body is lent the record of the closure it is called on);
+- `named`: the signature's origins, each with its kind; `known`: what the signature grants between them;
+  `rejected <code> <position>` for each rejection the evaluator recorded;
+- one line a local: its id, kind, name, type, the region that owns its storage and where it is declared, then
+  one row for each reference position of its type that the signature names (`position 0 = 'xs`) or bounds
+  (`position 0 bound <places>`);
+- the regions, nested: `r1 arm s4..s6` is the range of its statements, both ends included (`(empty)` for none),
+  and under it one line a statement: its id, its text, its reason in brackets when it has one, its position.
+
+A path prints as `.f0` (a field), `.v1.0` (a payload), `[_7]`, `.*` and `.*mut` (`deref-ref`), `.*box`, `.*rc` and
+`.*arc` (`deref-own`), `.*raw`. A target no statement answers to (a label that was never bound) prints as `s?`.
 The dump has no reader in L1: a test that needs a body no program lowers to builds it through the constructors of
 `src/yir/body.yo`. From L3 the same text is `yo check --emit-yir <function>`, a flag of the compiler and not of
 the language, and PROVEN_CORE P1's `--emit-core` is that flag restricted to the Core fragment (§10).
@@ -443,10 +482,10 @@ fails is not emitted.
 | V4 | Each statement is typed: the rvalue's type is the place's (origins aside: they are the pass's subject); `ref(m, p)` is a reference of mode `m` to `p`'s type; an aggregate has one operand per field, each of its type; a call's operands have the instantiated parameter types and its result the result type; a `branch` operand is a `bool` or a discriminant; a `check` operand is a `bool`; a `drop` place has drop glue | L1 |
 | V5 | Every statement has a token, and a synthesized one its reason | L1 |
 | V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge`. A parameter, the result, the capture record and a global are initialized on entry (the result: assigned before `return`) and have no `storage_dead` (as built, 2026-12-23) | L1 |
-| V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
-| V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once | L2, reported; L3, enforced |
-| V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them | L1 |
-| V10 | `suspend` only in an `async`, `gen` or `coro` body. After the frames pass: none, and every local that was live across one is a field of the frame | L1; L6 |
+| V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type, and never where the statement's form takes the operand whatever its type: the receiver of `closure(FnOnce, …)` (decision 37), the value `runtime(future-start)` starts, the future `suspend(await)` polls. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
+| V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once. The capture record of a body that does not own it (`captures` without `owned`) is not the body's to end and is not asked for. A closure has the drop glue of its captures and none of its own | L2, reported; L3, enforced |
+| V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them, or the end of the temporary's storage on a path that leaves before the call | L1 |
+| V10 | `suspend` only in an `async`, `gen` or `coro` body. After the frames pass (phase `emit`): each has its state number, the numbers are distinct, and every local that is live across one is a `frame` local | L1; L6 |
 | V11 | The flags are true: `complete` has no `opaque`, `closed` no type variable, and phase `emit` is closed, complete and without a rejection | L1 |
 | V12 | In a complete body every `call` names an instance that exists or an `extern`, and every indirect call has its exact function type (DIRECT_WASM_BACKEND D9) | L3 |
 

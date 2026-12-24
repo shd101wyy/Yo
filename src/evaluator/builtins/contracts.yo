@@ -114,7 +114,7 @@
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { register_clause_message, clause_message_of, clause_message_error } :: import("../clause-message.yo");
 { assert, panic } :: import("std/assert");
-{ expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
+{ expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, note_clause_check, lookup_clause_check, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -2405,7 +2405,7 @@ _build_staged_assert_call :: (
       pred_tok.clone()
     )
   );
-  Rc.new(
+  guard := Rc.new(
     AstExprNode.FnCall(
       alloc_global_expr_id(),
       _synth_atom(String.from(BK_COND), TokenKind.Identifier, pred_tok.clone()),
@@ -2413,7 +2413,10 @@ _build_staged_assert_call :: (
       false,
       pred_tok
     )
-  )
+  );
+  // The YIR builder lowers a guard as one `check` and knows it by this record.
+  note_clause_check(&guard, label, ast_expr_id(label_pred));
+  guard
 });
 /// Build a synthetic `name := value` (runtime) or `name :: value` (comptime)
 /// binding. Comptime functions need `::` because a `:=` runtime binding is
@@ -5887,7 +5890,12 @@ signature_part :: (fn(e : &AstExpr, ensures(ast_expr_id(&r) == ast_expr_id(e))) 
       while(i < args.len(), i = (i + usize(1)), {
         new_args.push(recur(&args(i)));
       });
-      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*), Rc.new(new_args), infix.*, _spliced_token(&tok.*)))
+      part := Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*), Rc.new(new_args), infix.*, _spliced_token(&tok.*)));
+      // A clause's guard is recorded by its head's token, and this one is new.
+      if(ast_expr_is_fn_call_of(e, BK_COND, Option(usize).Some(usize(2))), {
+        match(lookup_clause_check(e), .Some(check) => note_clause_check(&part, &check.label, check.clause), .None => ());
+      });
+      part
     }
   )
 );

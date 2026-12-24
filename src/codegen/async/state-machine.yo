@@ -47,6 +47,7 @@
 { _call_emit_fused_await } :: import("./fsm.yo");
 { emit_async_future_completion } :: import("../exprs/async-completion.yo");
 { generate_drop_code_for_value } :: import("../exprs/drop-dup.yo");
+{ trace_body_begin, trace_body_end, trace_drop_at, trace_scope_end, trace_slots } :: import("../utils/drop-trace.yo");
 { _flush_stmt_lent_temp_drops, late_frame_entry_before } :: import("../exprs/begin.yo");
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
@@ -1746,7 +1747,10 @@ emit_inline_await :: (fn(expr : &AstExpr, io_code : &String, indent : &String, c
   // An await of a fusable wrapper call runs the wrapper here instead.
   match(
     _call_emit_fused_await(expr, io_code, indent.clone(), context),
-    .Some(fused_code) => return(_bind_await_result_to_temp(expr, &fused_code, out_is_c_local, indent, context)),
+    .Some(fused_code) => {
+      trace_slots("await", &String.from("fused"), expr, context);
+      return(_bind_await_result_to_temp(expr, &fused_code, out_is_c_local, indent, context));
+    },
     .None => ()
   );
   args := io_call_args(expr);
@@ -1805,6 +1809,7 @@ emit_inline_await :: (fn(expr : &AstExpr, io_code : &String, indent : &String, c
   match(
     _embeddable_child(&future_c_type, args.get(usize(1)).cloned(), &low_struct, context),
     .Some(child) => {
+      trace_slots("await", &if(child.is_sync, String.from("none"), ks.clone()), expr, context);
       src := if(child.is_sync, {
         _emit_sync_child_start(&child, &future_code, io_code, indent, context)
       }, {
@@ -1835,6 +1840,7 @@ emit_inline_await :: (fn(expr : &AstExpr, io_code : &String, indent : &String, c
   context.base.emitter.emit_string_line(`${indent}}`);
   context.base.emitter.emit_string_line(`${indent}${label}: ;`);
   sm_lowering_push_suspension(context, InlineSuspension(state : k, in_slot : true, is_io : is_io));
+  trace_slots("await", &ks, expr, context);
   out := _emit_inline_await_result(expr, &acc, true, &rfield, &low_analysis, indent, context);
   context.base.emitter.emit_string_line(`${indent}__yo_decr_rc(sm->__yo_await_slot);`);
   context.base.emitter.emit_string_line(`${indent}sm->__yo_await_slot = NULL;`);
@@ -2255,6 +2261,7 @@ emit_frame_step_body :: (
     .None => ()
   );
   context.state_machine_variables = Option(HashMap(String, CapturedVariable)).Some(combined_smv);
+  trace_body_begin(body_expr, async_block_id, &`${struct_name.*}_step`);
   pdd := ArrayList(AstExpr).new();
   match(context.base.get_expr_info(body_expr), .Some(ei) => match(&ei.deferred_drop_expressions(), .Some(d) => _append_exprs(&mut pdd, &d.*), .None => ()), .None => ());
   context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(pdd);
@@ -2329,6 +2336,7 @@ emit_frame_step_body :: (
             // end-of-body flush is the scope channel and only consults the
             // set.
             .Some(d) => if(!(sm_owns_fnonce_captures(context) && is_fnonce_capture_drop(ast_expr_id(&d))) && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&d)), {
+              trace_drop_at("scope", body_expr, &d);
               dc := _call_generate_expr(&d, String.from("  "), context);
               if(dc.len() > usize(0), {
                 context.base.emitter.emit_string_line(`  ${dc};`);
@@ -2341,8 +2349,10 @@ emit_frame_step_body :: (
       },
       .None => ()
     );
+    trace_scope_end(body_expr, context);
     emit_async_future_completion(&mut context.base.emitter, `  `, Option(String).None, Option(String).Some(String.from("Future %p completed")));
   });
+  trace_body_end();
   mut(done_low) := match(
     replace(&mut context.sm_inline_lowering, p_low),
     .Some(l) => l,

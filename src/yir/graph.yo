@@ -1,0 +1,350 @@
+//! The control-flow graph of a lowered body: the successors and
+//! predecessors of each statement, from the statement order and the targets
+//! (plans/backlog/LOWERED_IR.md §5.4), and the bit sets the dataflow passes
+//! over it keep (`validate.yo`, `liveness.yo`).
+//!
+//! The graph is a table derived from a body, not a form of its own. Every
+//! function here needs a body whose ids are in range (rule V1).
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, StmtId, RegionId, Stmt } :: import("./body.yo");
+/// A fixed-size set of bits: one dataflow fact each.
+Bits :: struct(words : ArrayList(u64), size : usize);
+derive(Bits, Clone);
+impl(
+  Bits,
+  /// `size` bits, all clear.
+  new : (fn(size : usize, ensures((b.size == size) && ((b.words.len() * usize(64)) >= size))) -> (b : Self))({
+    n := ((size + usize(63)) / usize(64));
+    mut(words) := ArrayList(u64).with_capacity(n + usize(1));
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      words.push(u64(0));
+    });
+    Self(words : words, size : size)
+  }),
+  /// `size` bits, all set.
+  full : (fn(size : usize, ensures((b.size == size) && ((size == usize(0)) || (b.words(usize(0)) != u64(0))))) -> (b : Self))({
+    mut(b) := Self.new(size);
+    (mut(i) : usize) = usize(0);
+    while(i < size, i = (i + usize(1)), {
+      b.set(i);
+    });
+    b
+  }),
+  /// Bit `i`.
+  get : (fn(self : &Self, i : usize, requires(i < self.size), ensures(!on || (self.words(i / usize(64)) != u64(0)))) -> (on : bool))(
+    (self.words(i / usize(64)) & (u64(1) << u64(i % usize(64)))) != u64(0)
+  ),
+  /// Set bit `i`.
+  set : (fn(self : &mut Self, i : usize, requires(i < self.size), ensures((self.words(i / usize(64)) & (u64(1) << u64(i % usize(64)))) != u64(0))) -> unit)({
+    w := (i / usize(64));
+    self.words(w) = (self.words(w) | (u64(1) << u64(i % usize(64))));
+  }),
+  /// Clear bit `i`.
+  clear : (fn(self : &mut Self, i : usize, requires(i < self.size), ensures((self.words(i / usize(64)) & (u64(1) << u64(i % usize(64)))) == u64(0))) -> unit)({
+    w := (i / usize(64));
+    self.words(w) = (self.words(w) & ~(u64(1) << u64(i % usize(64))));
+  }),
+  /// No bit is set.
+  is_empty : (fn(self : &Self, ensures(!empty || (self.words.len() == usize(0)) || (self.words(usize(0)) == u64(0)))) -> (empty : bool))({
+    (mut(i) : usize) = usize(0);
+    while(i < self.words.len(), i = (i + usize(1)), {
+      if(self.words(i) != u64(0), {
+        return(false);
+      });
+    });
+    true
+  }),
+  /// Add every bit of `other`; true when a bit was added.
+  union_with : (fn(self : &mut Self, other : &Self, requires(self.size == other.size), ensures(self.words.len() == old(self.words.len()))) -> (changed : bool))({
+    (mut(changed) : bool) = false;
+    (mut(i) : usize) = usize(0);
+    while(i < self.words.len(), i = (i + usize(1)), {
+      merged := (self.words(i) | other.words(i));
+      if(merged != self.words(i), {
+        self.words(i) = merged;
+        changed = true;
+      });
+    });
+    changed
+  }),
+  /// Keep only the bits `other` has too; true when a bit was removed.
+  intersect_with : (fn(self : &mut Self, other : &Self, requires(self.size == other.size), ensures(self.words.len() == old(self.words.len()))) -> (changed : bool))({
+    (mut(changed) : bool) = false;
+    (mut(i) : usize) = usize(0);
+    while(i < self.words.len(), i = (i + usize(1)), {
+      merged := (self.words(i) & other.words(i));
+      if(merged != self.words(i), {
+        self.words(i) = merged;
+        changed = true;
+      });
+    });
+    changed
+  }),
+  /// The same bits as `other`.
+  same_as : (fn(self : &Self, other : &Self, ensures(!same || (self.size == other.size))) -> (same : bool))({
+    if(self.size != other.size, {
+      return(false);
+    });
+    (mut(i) : usize) = usize(0);
+    while(i < self.words.len(), i = (i + usize(1)), {
+      if(self.words(i) != other.words(i), {
+        return(false);
+      });
+    });
+    true
+  })
+);
+/// Where control goes after statement `s`, pushed to `out`: the next
+/// statement for one that completes, the targets of a `branch` (each once),
+/// the target of a `jump`, nothing after a `return`, a `diverge` or an `asm`
+/// that does not return. A `check` continues when its operand is true and a
+/// `suspend` when the body is resumed. A statement that completes and is the
+/// last one pushes nothing: control falls off the body (`Graph.falls_off`).
+stmt_successors :: (
+  fn(body : &Body, s : StmtId, out : &mut ArrayList(StmtId), requires(usize(s) < body.stmts.len()), ensures(out.len() >= old(out.len()))) -> unit
+)({
+  next := (s + u32(1));
+  has_next := (usize(next) < body.stmts.len());
+  match(
+    &body.stmts(usize(s)),
+    .Assign(_, _) => if(has_next, out.push(next)),
+    .Read(_) => if(has_next, out.push(next)),
+    .Drop(_, _, _) => if(has_next, out.push(next)),
+    .StorageDead(_) => if(has_next, out.push(next)),
+    .Check(_, _, _) => if(has_next, out.push(next)),
+    .Suspend(_, _, _, _) => if(has_next, out.push(next)),
+    .Asm(_, _, _, noreturn) => if(has_next && !noreturn.*, out.push(next)),
+    .Branch(_, targets) => {
+      start := out.len();
+      (mut(i) : u32) = u32(0);
+      while(i < targets.count, i = (i + u32(1)), {
+        t := body.targets(usize(targets.first + i));
+        (mut(seen) : bool) = false;
+        (mut(k) : usize) = start;
+        while(k < out.len(), k = (k + usize(1)), {
+          if(out(k) == t, {
+            seen = true;
+          });
+        });
+        if(!seen, out.push(t));
+      });
+    },
+    .Jump(target) => out.push(target.*),
+    .Return => (),
+    .Diverge => ()
+  );
+});
+/// Statement `s` completes into the statement after it (it is not a
+/// `branch`, a `jump`, a `return`, a `diverge` or an `asm` that does not
+/// return).
+stmt_falls_through :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!falls || (body.stmts.len() > usize(0)))) -> (falls : bool))(
+  match(
+    &body.stmts(usize(s)),
+    .Assign(_, _) => true,
+    .Read(_) => true,
+    .Drop(_, _, _) => true,
+    .StorageDead(_) => true,
+    .Check(_, _, _) => true,
+    .Suspend(_, _, _, _) => true,
+    .Asm(_, _, _, noreturn) => !noreturn.*,
+    .Branch(_, _) => false,
+    .Jump(_) => false,
+    .Return => false,
+    .Diverge => false
+  )
+);
+/// Statement `s` ends a path: a `return`, a `diverge`, or an `asm` that
+/// does not return.
+stmt_is_exit :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!exits || (body.stmts.len() > usize(0)))) -> (exits : bool))(
+  match(
+    &body.stmts(usize(s)),
+    .Assign(_, _) => false,
+    .Read(_) => false,
+    .Drop(_, _, _) => false,
+    .StorageDead(_) => false,
+    .Check(_, _, _) => false,
+    .Suspend(_, _, _, _) => false,
+    .Asm(_, _, _, noreturn) => noreturn.*,
+    .Branch(_, _) => false,
+    .Jump(_) => false,
+    .Return => true,
+    .Diverge => true
+  )
+);
+/// The successors and predecessors of every statement, each list a range of
+/// one array: statement `s`'s successors are `succ(succ_first(s))` up to
+/// `succ(succ_first(s + 1))`, and its predecessors likewise. `region` is the
+/// innermost region of each statement. `reachable` holds the statements a
+/// path from `s0` reaches, and `falls_off` those among them that complete
+/// with no statement after them.
+Graph :: struct(
+  succ_first : ArrayList(u32),
+  succ : ArrayList(StmtId),
+  pred_first : ArrayList(u32),
+  pred : ArrayList(StmtId),
+  region : ArrayList(RegionId),
+  reachable : Bits,
+  falls_off : ArrayList(StmtId)
+);
+impl(
+  Graph,
+  /// How many successors `s` has.
+  succ_count : (fn(self : &Self, s : StmtId, requires((usize(s) + usize(1)) < self.succ_first.len()), ensures(n <= self.succ.len())) -> (n : usize))(
+    usize(self.succ_first(usize(s) + usize(1)) - self.succ_first(usize(s)))
+  ),
+  /// Successor `i` of `s`.
+  succ_at : (
+    fn(
+      self : &Self,
+      s : StmtId,
+      i : usize,
+      requires(((usize(s) + usize(1)) < self.succ_first.len()) && ((usize(self.succ_first(usize(s))) + i) < usize(self.succ_first(usize(s) + usize(1))))),
+      ensures((usize(t) + usize(1)) < self.succ_first.len())
+    ) -> (t : StmtId)
+  )(
+    self.succ(usize(self.succ_first(usize(s))) + i)
+  ),
+  /// How many predecessors `s` has.
+  pred_count : (fn(self : &Self, s : StmtId, requires((usize(s) + usize(1)) < self.pred_first.len()), ensures(n <= self.pred.len())) -> (n : usize))(
+    usize(self.pred_first(usize(s) + usize(1)) - self.pred_first(usize(s)))
+  ),
+  /// Predecessor `i` of `s`.
+  pred_at : (
+    fn(
+      self : &Self,
+      s : StmtId,
+      i : usize,
+      requires(((usize(s) + usize(1)) < self.pred_first.len()) && ((usize(self.pred_first(usize(s))) + i) < usize(self.pred_first(usize(s) + usize(1))))),
+      ensures((usize(p) + usize(1)) < self.pred_first.len())
+    ) -> (p : StmtId)
+  )(
+    self.pred(usize(self.pred_first(usize(s))) + i)
+  )
+);
+/// The innermost region of each statement. A child region is after its
+/// parent in the table (rule V1), so writing each region's range in table
+/// order leaves the innermost one.
+stmt_regions :: (fn(body : &Body, ensures(region.len() == body.stmts.len())) -> (region : ArrayList(RegionId)))({
+  n := body.stmts.len();
+  mut(region) := ArrayList(RegionId).with_capacity(n + usize(1));
+  (mut(i) : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    region.push(u32(0));
+  });
+  (mut(r) : usize) = usize(0);
+  while(r < body.regions.len(), r = (r + usize(1)), {
+    reg := body.regions(r);
+    (mut(s) : usize) = usize(reg.first);
+    while((s < usize(reg.end)) && (s < n), s = (s + usize(1)), {
+      region(s) = u32(r);
+    });
+  });
+  region
+});
+/// Region `inner` is `outer` or lies inside it.
+region_within :: (fn(body : &Body, inner : RegionId, outer : RegionId, requires(usize(inner) < body.regions.len()), ensures(within || (inner != outer))) -> (within : bool))({
+  (mut(cur) : RegionId) = inner;
+  (mut(steps) : usize) = usize(0);
+  while(steps <= body.regions.len(), steps = (steps + usize(1)), {
+    if(cur == outer, {
+      return(true);
+    });
+    match(
+      body.regions(usize(cur)).parent,
+      .Some(parent) => {
+        if(usize(parent) >= body.regions.len(), {
+          return(false);
+        });
+        cur = parent;
+      },
+      .None => {
+        return(false);
+      }
+    );
+  });
+  false
+});
+/// The graph of `body`.
+build_graph :: (
+  fn(
+    body : &Body,
+    ensures((g.succ_first.len() == (body.stmts.len() + usize(1))) && (g.pred_first.len() == (body.stmts.len() + usize(1))) && (g.succ.len() == g.pred.len()))
+  ) -> (g : Graph)
+)({
+  n := body.stmts.len();
+  mut(succ_first) := ArrayList(u32).with_capacity(n + usize(2));
+  mut(succ) := ArrayList(StmtId).with_capacity(n + usize(1));
+  mut(pred_count) := ArrayList(u32).with_capacity(n + usize(1));
+  (mut(s) : usize) = usize(0);
+  while(s < n, s = (s + usize(1)), {
+    pred_count.push(u32(0));
+  });
+  s = usize(0);
+  while(s < n, s = (s + usize(1)), {
+    succ_first.push(u32(succ.len()));
+    before := succ.len();
+    stmt_successors(body, u32(s), &mut succ);
+    (mut(k) : usize) = before;
+    while(k < succ.len(), k = (k + usize(1)), {
+      t := usize(succ(k));
+      pred_count(t) = (pred_count(t) + u32(1));
+    });
+  });
+  succ_first.push(u32(succ.len()));
+  mut(pred_first) := ArrayList(u32).with_capacity(n + usize(2));
+  mut(fill) := ArrayList(u32).with_capacity(n + usize(1));
+  (mut(total) : u32) = u32(0);
+  s = usize(0);
+  while(s < n, s = (s + usize(1)), {
+    pred_first.push(total);
+    fill.push(total);
+    total = (total + pred_count(s));
+  });
+  pred_first.push(total);
+  mut(pred) := ArrayList(StmtId).with_capacity(usize(total) + usize(1));
+  (mut(e) : u32) = u32(0);
+  while(e < total, e = (e + u32(1)), {
+    pred.push(u32(0));
+  });
+  s = usize(0);
+  while(s < n, s = (s + usize(1)), {
+    (mut(k) : usize) = usize(succ_first(s));
+    while(k < usize(succ_first(s + usize(1))), k = (k + usize(1)), {
+      t := usize(succ(k));
+      pred(usize(fill(t))) = u32(s);
+      fill(t) = (fill(t) + u32(1));
+    });
+  });
+  mut(reachable) := Bits.new(n);
+  mut(falls_off) := ArrayList(StmtId).new();
+  mut(work) := ArrayList(StmtId).new();
+  if(n > usize(0), {
+    reachable.set(usize(0));
+    work.push(u32(0));
+  });
+  while(work.len() > usize(0), {
+    cur := match(work.pop(), .Some(w) => usize(w), .None => usize(0));
+    if(stmt_falls_through(body, u32(cur)) && ((cur + usize(1)) == n), {
+      falls_off.push(u32(cur));
+    });
+    (mut(k) : usize) = usize(succ_first(cur));
+    while(k < usize(succ_first(cur + usize(1))), k = (k + usize(1)), {
+      t := usize(succ(k));
+      if(!reachable.get(t), {
+        reachable.set(t);
+        work.push(u32(t));
+      });
+    });
+  });
+  Graph(
+    succ_first : succ_first,
+    succ : succ,
+    pred_first : pred_first,
+    pred : pred,
+    region : stmt_regions(body),
+    reachable : reachable,
+    falls_off : falls_off
+  )
+});
+export(Bits, stmt_successors, stmt_falls_through, stmt_is_exit, Graph, stmt_regions, region_within, build_graph);

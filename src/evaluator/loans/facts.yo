@@ -1,0 +1,324 @@
+//! The tables of the loan-facts pass for one body
+//! (`plans/backlog/LOAN_FACTS_PASS.md` §3). `derive.yo` fills them from a
+//! finished `Body` (`src/yir/body.yo`), and the solver reads them and the body
+//! and nothing else.
+//!
+//! `local`, `place` and `step` of §3 are the body's own tables. So are three of
+//! the pass's: `known` is `Signature.known` (`known_inside` reads it), a
+//! `bound` is a row of `Body.positions` (an `OriginVar` carries it), and a
+//! recorded rejection is a row of `Body.rejections`. What is here is what a
+//! body does not say: its loans, its origin variables, and the flows and
+//! equalities between them.
+//!
+//! Every id is a dense index of one body, so no table is shared by two bodies.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, LocalId, PlaceId, PlaceList, StmtId, OriginId, OriginKind, PositionOrigin } :: import("../../yir/body.yo");
+{ place_text } :: import("../../yir/dump.yo");
+// ---------------------------------------------------------------------------
+// The tables
+// ---------------------------------------------------------------------------
+/// An index into `Facts.vars`. Printed `vN`.
+VarId :: u32;
+/// An index into `Facts.loans`. Printed `LN`.
+LoanId :: u32;
+/// What a `ref` statement makes. `into` is the new reference's own position,
+/// which holds the loan first (§5.2, H1). `activation` is the `call` that a
+/// two-phase `&mut` operand waits for (§5.3, C2).
+Loan :: struct(stmt : StmtId, is_mut : bool, place : PlaceId, into : VarId, activation : Option(StmtId));
+derive(Loan, Copy, Clone, Eq(Loan));
+/// Whose an origin variable is. `Static` is the one variable of `static`, in
+/// every body. `Named` is a named origin of the signature; it is also the
+/// variable of each position the body says is that origin. `Position` is any
+/// other position of a local's type, an index into `positions(T)`
+/// (`relate.yo`). `Made` is a variable a statement makes for itself, the
+/// `at`-th: of a `call`, an origin parameter, an elided position or a position
+/// of a type argument of the definition's signature (§4.6); of an `aggregate`,
+/// a position of the type it builds.
+VarOwner :: enum(
+  Static,
+  Named(origin : OriginId),
+  Position(local : LocalId, position : u32),
+  Made(stmt : StmtId, at : u32)
+);
+derive(VarOwner, Copy, Clone, Eq(VarOwner));
+/// An origin variable. With `bound`, only loans of these places may flow in
+/// (§5.4, N4).
+OriginVar :: struct(owner : VarOwner, bound : Option(PlaceList));
+derive(OriginVar, Copy, Clone);
+/// `sub ⊆ sup` from statement `stmt` on: a covariant pair.
+Flow :: struct(sub : VarId, sup : VarId, stmt : StmtId);
+derive(Flow, Copy, Clone, Eq(Flow));
+/// `a` and `b` are one variable for the whole body: an invariant pair. `stmt`
+/// is where a diagnostic about it stands (§5.1, "Classes").
+Equality :: struct(a : VarId, b : VarId, stmt : StmtId);
+derive(Equality, Copy, Clone, Eq(Equality));
+/// Why a body's rows cannot be read: the builder and `positions(T)` disagree.
+/// The body is then not judged, which is an error and never an acceptance.
+FactsError :: enum(
+  /// `Body.positions` names a position that the local's type does not have.
+  NoSuchPosition(local : LocalId, position : u32, count : u32),
+  /// Two rows of `Body.positions` are about one position.
+  TwoRows(local : LocalId, position : u32),
+  /// A row names an origin that the signature does not have.
+  NoSuchOrigin(local : LocalId, position : u32, origin : OriginId)
+);
+derive(FactsError, Copy, Clone, Eq(FactsError));
+/// One body's facts. `loans`, `flows` and `equalities` are each in the order of
+/// their statements. `named` has the variable of each named origin.
+/// `first_position` has, for each local, where its positions start in
+/// `position_vars`, and at the end their number. `union_steps` has the index in
+/// `Body.steps` of each `field` step that is applied to a union, ascending: any
+/// two fields of a union overlap, which their indexes do not show.
+Facts :: struct(
+  vars : ArrayList(OriginVar),
+  named : ArrayList(VarId),
+  first_position : ArrayList(u32),
+  position_vars : ArrayList(VarId),
+  loans : ArrayList(Loan),
+  flows : ArrayList(Flow),
+  equalities : ArrayList(Equality),
+  union_steps : ArrayList(u32)
+);
+derive(Facts, Clone);
+/// The variable of `static`.
+STATIC_VAR :: u32(0);
+// ---------------------------------------------------------------------------
+// Filling them
+// ---------------------------------------------------------------------------
+impl(
+  Facts,
+  _new_var : (fn(self : &mut Self, owner : VarOwner, bound : Option(PlaceList), ensures((usize(v) == old(self.vars.len())) && (self.vars.len() == (usize(v) + usize(1))))) -> (v : VarId))({
+    self.vars.push(OriginVar(owner : owner, bound : bound));
+    u32(self.vars.len() - usize(1))
+  }),
+  /// The facts of `body` before any statement is read: `static` and the named
+  /// origins. A named origin of kind `Static` is `static`.
+  new : (fn(body : &Body, ensures((f.named.len() == body.signature.origins.len()) && (f.vars.len() >= usize(1)) && f.position_vars.is_empty())) -> (f : Self))({
+    (mut(f) : Self) = Self(
+      vars : ArrayList(OriginVar).new(),
+      named : ArrayList(VarId).new(),
+      first_position : ArrayList(u32).new(),
+      position_vars : ArrayList(VarId).new(),
+      loans : ArrayList(Loan).new(),
+      flows : ArrayList(Flow).new(),
+      equalities : ArrayList(Equality).new(),
+      union_steps : ArrayList(u32).new()
+    );
+    f.first_position.push(u32(0));
+    static_ := f._new_var(VarOwner.Static, .None);
+    (mut(o) : usize) = usize(0);
+    while(o < body.signature.origins.len(), o = (o + usize(1)), {
+      v := match(
+        body.signature.origins(o).kind,
+        .Static => static_,
+        .Declared => f._new_var(VarOwner.Named(u32(o)), .None),
+        .Param => f._new_var(VarOwner.Named(u32(o)), .None),
+        .Result => f._new_var(VarOwner.Named(u32(o)), .None),
+        .Capture => f._new_var(VarOwner.Named(u32(o)), .None),
+        .PerCall => f._new_var(VarOwner.Named(u32(o)), .None),
+        .PerResume => f._new_var(VarOwner.Named(u32(o)), .None)
+      );
+      f.named.push(v);
+    });
+    f
+  }),
+  /// How many locals have their positions.
+  locals : (fn(self : &Self, ensures((n + usize(1)) == self.first_position.len())) -> (n : usize))(self.first_position.len() - usize(1)),
+  /// Gives the next local of `body` its variables. `count` is the length of
+  /// `positions(T)` of its type. A position with a row in `Body.positions` is
+  /// that named origin, or a variable with that bound; any other is an ordinary
+  /// variable, and for a module-level binding `static` (E0909 admits no other).
+  add_local : (
+    fn(
+      self : &mut Self,
+      body : &Body,
+      count : u32,
+      requires(self.locals() < body.locals.len()),
+      ensures(r.is_err() || (self.first_position.len() == (old(self.first_position.len()) + usize(1))))
+    ) -> (r : Result(unit, FactsError))
+  )({
+    local := u32(self.locals());
+    mut(what) := ArrayList(Option(PositionOrigin)).new();
+    (mut(p) : u32) = u32(0);
+    while(p < count, p = (p + u32(1)), {
+      what.push(.None);
+    });
+    (mut(i) : usize) = usize(0);
+    while(i < body.positions.len(), i = (i + usize(1)), {
+      row := body.positions(i);
+      if(row.local == local, {
+        if(row.position >= count, {
+          return(.Err(FactsError.NoSuchPosition(local : local, position : row.position, count : count)));
+        });
+        if(what(usize(row.position)).is_some(), {
+          return(.Err(FactsError.TwoRows(local : local, position : row.position)));
+        });
+        match(
+          row.what,
+          .Named(origin) => if(usize(origin) >= self.named.len(), {
+            return(.Err(FactsError.NoSuchOrigin(local : local, position : row.position, origin : origin)));
+          }),
+          .Bound(_) => ()
+        );
+        what(usize(row.position)) = .Some(row.what);
+      });
+    });
+    is_global := match(body.locals(usize(local)).kind, .Global => true, .GlobalMut => true, _ => false);
+    p = u32(0);
+    while(p < count, p = (p + u32(1)), {
+      owner := VarOwner.Position(local : local, position : p);
+      v := match(
+        what(usize(p)),
+        .Some(.Named(origin)) => self.named(usize(origin)),
+        .Some(.Bound(places)) => self._new_var(owner, .Some(places)),
+        .None => if(is_global, STATIC_VAR, self._new_var(owner, .None))
+      );
+      self.position_vars.push(v);
+    });
+    self.first_position.push(u32(self.position_vars.len()));
+    .Ok(())
+  }),
+  /// How many positions local `local` has.
+  position_count : (fn(self : &Self, local : LocalId, requires(usize(local) < self.locals()), ensures(usize(n) <= self.position_vars.len())) -> (n : u32))(
+    self.first_position(usize(local) + usize(1)) - self.first_position(usize(local))
+  ),
+  /// The variable of a position of a local's type.
+  position_var : (
+    fn(
+      self : &Self,
+      local : LocalId,
+      position : u32,
+      requires((usize(local) < self.locals()) && (position < self.position_count(local))),
+      ensures(usize(v) < self.vars.len())
+    ) -> (v : VarId)
+  )(self.position_vars(usize(self.first_position(usize(local)) + position))),
+  /// A new variable of the statement `stmt` itself, numbered from 0.
+  add_made_var : (fn(self : &mut Self, stmt : StmtId, ensures(usize(v) == old(self.vars.len()))) -> (v : VarId))({
+    at := match(self.vars(self.vars.len() - usize(1)).owner, .Made(s, k) => if(s == stmt, k + u32(1), u32(0)), _ => u32(0));
+    self._new_var(VarOwner.Made(stmt : stmt, at : at), .None)
+  }),
+  add_loan : (
+    fn(
+      self : &mut Self,
+      loan : Loan,
+      requires(self.loans.is_empty() || (self.loans(self.loans.len() - usize(1)).stmt < loan.stmt)),
+      ensures(usize(l) == old(self.loans.len()))
+    ) -> (l : LoanId)
+  )({
+    self.loans.push(loan);
+    u32(self.loans.len() - usize(1))
+  }),
+  /// A pair of `relate` at `stmt`: a flow, or an equality when `invariant`. A
+  /// variable and itself say nothing, and neither does a flow from `static`,
+  /// which is inside every origin.
+  add_pair : (
+    fn(
+      self : &mut Self,
+      from : VarId,
+      into : VarId,
+      invariant_ : bool,
+      stmt : StmtId,
+      requires((usize(from) < self.vars.len()) && (usize(into) < self.vars.len()) && (self.flows.is_empty() || (self.flows(self.flows.len() - usize(1)).stmt <= stmt)) && (self.equalities.is_empty() || (self.equalities(self.equalities.len() - usize(1)).stmt <= stmt))),
+      ensures((self.flows.len() + self.equalities.len()) == (old(self.flows.len()) + old(self.equalities.len()) + if((from == into) || ((from == STATIC_VAR) && !invariant_), usize(0), usize(1))))
+    ) -> unit
+  )(
+    cond(
+      (from == into) => (),
+      invariant_ => self.equalities.push(Equality(a : from, b : into, stmt : stmt)),
+      (from == STATIC_VAR) => (),
+      true => self.flows.push(Flow(sub : from, sup : into, stmt : stmt))
+    )
+  )
+);
+// ---------------------------------------------------------------------------
+// Reading them
+// ---------------------------------------------------------------------------
+/// Whether the signature grants `sub ⊆ sup` between two named origins: the same
+/// one, `static` inside any, or by the rows of `Signature.known`, one after the
+/// other.
+known_inside :: (
+  fn(
+    body : &Body,
+    sub : OriginId,
+    sup : OriginId,
+    requires((usize(sub) < body.signature.origins.len()) && (usize(sup) < body.signature.origins.len())),
+    ensures((sub != sup) || r)
+  ) -> (r : bool)
+)({
+  if((sub == sup) || (body.signature.origins(usize(sub)).kind == OriginKind.Static), {
+    return(true);
+  });
+  mut(reached) := ArrayList(OriginId).new();
+  reached.push(sub);
+  (mut(i) : usize) = usize(0);
+  while(i < reached.len(), i = (i + usize(1)), {
+    from := reached(i);
+    (mut(k) : usize) = usize(0);
+    while(k < body.signature.known.len(), k = (k + usize(1)), {
+      row := body.signature.known(k);
+      if((row.sub == from) && !reached.contains(&row.sup), {
+        if(row.sup == sup, {
+          return(true);
+        });
+        reached.push(row.sup);
+      });
+    });
+  });
+  false
+});
+/// `v` by its owner: `static`, `'p`, `_2.0` (position 0 of local 2), `s5?1`
+/// (variable 1 of the call at statement 5).
+var_text :: (fn(body : &Body, facts : &Facts, v : VarId, requires(usize(v) < facts.vars.len()), ensures(text.len() >= usize(2))) -> (text : String))(
+  match(
+    facts.vars(usize(v)).owner,
+    .Static => String.from("static"),
+    .Named(origin) => `'${body.signature.origins(usize(origin)).name}`,
+    .Position(local, position) => `_${local}.${position}`,
+    .Made(stmt, at) => `s${stmt}?${at}`
+  )
+);
+/// The facts as text, one a line, in the order of the tables: the loans, the
+/// flows, the equalities, the bounds.
+facts_text :: (fn(body : &Body, facts : &Facts, ensures(facts.loans.is_empty() || !text.is_empty())) -> (text : String))({
+  mut(text) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < facts.loans.len(), i = (i + usize(1)), {
+    l := facts.loans(i);
+    text.push_str(`L${i} s${l.stmt} ${if(l.is_mut, "&mut ", "&")}${place_text(body, l.place)} -> ${var_text(body, facts, l.into)}`.as_str());
+    match(l.activation, .Some(at) => text.push_str(` until s${at}`.as_str()), .None => ());
+    text.push_str("\n");
+  });
+  i = usize(0);
+  while(i < facts.flows.len(), i = (i + usize(1)), {
+    f := facts.flows(i);
+    text.push_str(`s${f.stmt} ${var_text(body, facts, f.sub)} -> ${var_text(body, facts, f.sup)}\n`.as_str());
+  });
+  i = usize(0);
+  while(i < facts.equalities.len(), i = (i + usize(1)), {
+    e := facts.equalities(i);
+    text.push_str(`s${e.stmt} ${var_text(body, facts, e.a)} = ${var_text(body, facts, e.b)}\n`.as_str());
+  });
+  i = usize(0);
+  while(i < facts.vars.len(), i = (i + usize(1)), {
+    match(
+      facts.vars(i).bound,
+      .Some(places) => {
+        text.push_str(`${var_text(body, facts, u32(i))} in`.as_str());
+        (mut(p) : u32) = u32(0);
+        while(p < places.count, p = (p + u32(1)), {
+          text.push_str(` ${place_text(body, body.place_lists(usize(places.first + p)))}`.as_str());
+        });
+        text.push_str("\n");
+      },
+      .None => ()
+    );
+  });
+  i = usize(0);
+  while(i < facts.union_steps.len(), i = (i + usize(1)), {
+    text.push_str(`union step ${facts.union_steps(i)}\n`.as_str());
+  });
+  text
+});
+export(VarId, LoanId, Loan, VarOwner, OriginVar, Flow, Equality, FactsError, Facts, STATIC_VAR);
+export(known_inside, var_text, facts_text);

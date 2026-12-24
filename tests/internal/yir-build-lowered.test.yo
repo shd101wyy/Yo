@@ -1,0 +1,174 @@
+//! The recorded lowerings and the clauses that run
+//! (`src/evaluator/yir-build/lowered.yo`, plans/backlog/LOAN_FACTS_PASS.md
+//! §4.2).
+//!
+//! Each program of `tests/yir/dump/lowered/` is evaluated in this process with
+//! the builder on, and the dump of its lowered bodies, in the order they
+//! were evaluated, is compared with the golden beside it (`<name>.yo`,
+//! `<name>.yir`). The validator must accept every body of the program, and
+//! none may be left out: a head no family lowers fails the test by its name.
+//! The bodies of the std files a program imports are lowered too and are not
+//! judged here: `YO_YIR=all` over `./std` is their gate.
+//!
+//! Two spellings in a dump differ between two machines and are left out
+//! (`_steady`): the name of an instance, which holds the ids of std's
+//! declarations and so std's absolute path, and the number of a template
+//! string's builder, a node id.
+//!
+//! The dump of the command line (`YO_YIR=dump yo check <name>.yo`) is not the
+//! golden to the letter: there the file is a target of the verifier, whose
+//! `requires` clauses leave a `{ … }` body a block of its own
+//! (`flatten_body`, builtins/contracts.yo).
+//!
+//! To write the goldens again: `YO_YIR_RECORD=1 yo test <this file>`, then
+//! read the difference.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ env } :: import("std/env");
+{ parse } :: import("../../src/parser.yo");
+{ mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
+{ token_position } :: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ report_v8 } :: import("../../src/yir/validate.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_report } :: import("../../src/evaluator/yir-build/build.yo");
+_DIR :: "tests/yir/dump/lowered";
+/// What one program left: the dumps of its bodies in the order they were
+/// lowered, how many there are, and what is wrong with them: a fault of the
+/// builder or the validator, or a finding of rule V8.
+_Run :: struct(dumps : String, bodies : usize, wrong : ArrayList(String));
+/// `text` without the bytes `gone` accepts that follow each `mark`.
+_without_after :: (fn(text : &String, mark : &(str, static), gone : (fn(b : u8) -> bool)) -> String)({
+  mut(out) := String.new();
+  (mut(at) : usize) = usize(0);
+  while(at < text.len(), {
+    next := match(text.find(mark, at), .Some(found) => (found + mark.len()), .None => text.len());
+    out.push_str(text.substring(at, next).as_str());
+    at = next;
+    while((at < text.len()) && gone(text.byte_at(at)), at = (at + usize(1)), {});
+  });
+  out
+});
+_is_digit :: (fn(b : u8) -> bool)((b >= u8(48)) && (b <= u8(57)));
+_is_not_space :: (fn(b : u8) -> bool)(b != u8(32));
+/// A dump without the names of its instances and the numbers of its template
+/// strings' builders.
+_steady :: (fn(text : &String) -> String)(_without_after(&_without_after(text, "  instance ", _is_not_space), "__yo_tpl_", _is_digit));
+/// Evaluate `<name>.yo` with the builder on. The prelude is evaluated first
+/// with it off: its bodies are not the program's.
+_lower :: (fn(name : &(str, static), io : Io) -> Result(_Run, String))({
+  std_path := resolve_std_path();
+  yir_set_mode(YirMode.Off);
+  if(!mm_preload_prelude(&std_path, false, io).unwrap_or(false), {
+    return(.Err(String.from("the prelude does not evaluate")));
+  });
+  path := `${_DIR}/${name}.yo`;
+  text := io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).expect("a program is not readable (the cwd must be the repo root)");
+  exprs := match(parse(&text, &path), .Ok(parsed) => parsed, .Err(e) => return(.Err(`${path}: ${e.*}`)));
+  yir_keep_bodies(true);
+  yir_set_mode(YirMode.All);
+  outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(&path, &std_path), &std_path, &exprs);
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  bodies := yir_take_bodies();
+  // A fault names its body by where the body stands.
+  own := `body ${path}:`;
+  faults := yir_take_faults();
+  mut(wrong) := ArrayList(String).new();
+  (mut(f) : usize) = usize(0);
+  while(f < faults.len(), f = (f + usize(1)), {
+    if(faults(f).find(&own).is_some(), {
+      wrong.push(faults(f).clone());
+    });
+  });
+  match(
+    outcome,
+    .Ok(o) => if(!o.ok, {
+      return(.Err(`${path} does not evaluate`));
+    }),
+    .Err(e) => return(.Err(`${path}: ${e.*}`))
+  );
+  mut(dumps) := String.new();
+  (mut(n) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    if(token_position(&bodies(i).key.at).find(&path).is_some(), {
+      found := report_v8(&bodies(i));
+      (mut(k) : usize) = usize(0);
+      while(k < found.len(), k = (k + usize(1)), {
+        wrong.push(`${bodies(i).name}: V8 ${found(k).class}: ${found(k).message}`);
+      });
+      dumps.push_str(_steady(&dump_body(&bodies(i))).as_str());
+      dumps.push_str("\n");
+      n = (n + usize(1));
+    });
+  });
+  .Ok(_Run(dumps : dumps, bodies : n, wrong : wrong))
+});
+/// The golden `<name>.yir`, written from `text` first when `YO_YIR_RECORD`
+/// is set; empty when there is none.
+_golden :: (fn(name : &str, text : &String, io : Io) -> String)({
+  path := `${_DIR}/${name}.yir`;
+  if(env.var("YO_YIR_RECORD").is_ok(), {
+    io.await(fs_file.write_string(Path.new(path.as_str()), text.as_str(), io)).expect("the golden is not writable");
+  });
+  io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).unwrap_or(String.new())
+});
+/// Whether the dumps of `<name>.yo` are its golden, `bodies` of its bodies
+/// were lowered and nothing is wrong with one. What differs is printed.
+_same :: (fn(name : &(str, static), bodies : usize, io : Io) -> bool)({
+  run := match(
+    _lower(name, io),
+    .Ok(r) => r,
+    .Err(why) => {
+      println(&why);
+      return(false);
+    }
+  );
+  same := ((run.dumps == _golden(name, &run.dumps, io)) && (run.bodies == bodies) && run.wrong.is_empty());
+  if(!same, {
+    println(`---- ${name}: ${run.bodies} bodies, ${bodies} expected ----`);
+    (mut(i) : usize) = usize(0);
+    while(i < run.wrong.len(), i = (i + usize(1)), {
+      println(&run.wrong(i));
+    });
+    println(&run.dumps);
+    println(yir_report());
+  });
+  same
+});
+test("yir build, lowered: the clone of a `Copy` value and of a `&str` is a value of its own", {
+  assert(_same("copies", usize(9), io), "copies");
+});
+test("yir build, lowered: a clause that runs is one check, in every instance and at every exit", {
+  assert(_same("checks", usize(14), io), "checks");
+});
+test("yir build, lowered: `try` is the `match` it became", {
+  assert(_same("tries", usize(8), io), "tries");
+});
+test("yir build, lowered: a cast and `source_location()`", {
+  assert(_same("casts", usize(6), io), "casts");
+});
+test("yir build, lowered: a record's clone is the record built again", {
+  assert(_same("clones", usize(2), io), "clones");
+});
+test("yir build, lowered: the assignments of a reference binding", {
+  assert(_same("assignments", usize(8), io), "assignments");
+});
+test("yir build, lowered: a reference read at a chain's leaf, in a tuple and from a field", {
+  assert(_same("leaves", usize(3), io), "leaves");
+});
+test("yir build, lowered: a shape form is the code for the type's shape", {
+  assert(_same("shapes", usize(5), io), "shapes");
+});
+// The two programs of the bodies that return a reference: what the result's
+// origin holds, and the reference handed on or made.
+test("yir build, lowered: the origins of a reference result", {
+  assert(_same("origins-result", usize(6), io), "origins-result");
+});
+test("yir build, lowered: a place returned by reference", {
+  assert(_same("places-returned", usize(3), io), "places-returned");
+});

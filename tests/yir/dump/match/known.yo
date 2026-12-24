@@ -1,0 +1,19 @@
+// A scrutinee known at compile time picks one arm, and only that arm is
+// lowered: `second` is still the caller's to use after the match, though an
+// arm that is not taken moves it. One generic function at two types picks a
+// different arm in each instance.
+Kind :: enum(Small, Large);
+picked :: (fn(first : Box(i32), second : Box(i32)) -> Box(i32))({
+  match(
+    Kind.Small,
+    .Small => (),
+    .Large => {
+      return(second);
+    }
+  );
+  second
+});
+kind_of :: (fn(comptime(T) : Type) -> comptime(Kind))(cond((size_of(T) > usize(4)) => Kind.Large, true => Kind.Small));
+by_size :: (fn(generic(T : Type), x : T, small : i32, large : i32) -> i32)(match(kind_of(T), .Small => small, .Large => large));
+use_small :: (fn(x : i32) -> i32)(by_size(x, i32(1), i32(2)));
+use_large :: (fn(x : i64) -> i32)(by_size(x, i32(1), i32(2)));

@@ -19884,6 +19884,29 @@ _invariant_type_argument_pairs :: (
 _ctor_param_name_at :: (fn(ty : &TypeValue, i : usize) -> Option(String))(
   match(_ctor_value_of(ty), .Some(Rc(.FuncVal(cp_fv, _))) => cp_fv.*.params.get(i).cloned(), _ => Option(String).None)
 );
+/// The names of the origin parameters of the constructor that made the
+/// instance `ty`, by type argument: the parameter's name where the argument
+/// is an origin (a spelled or elided set, or an `Origin` variable), and an
+/// empty string where it is a type or the constructor is not registered.
+/// Empty for a type that is no struct or enum. It is what the loan-facts
+/// pass's type walk asks of the evaluator (`OriginParamsFn` in
+/// `loans/relate.yo`): a field that spells `p` is then read as the argument
+/// at `p`'s place and not as any origin argument of the instance.
+ctor_origin_param_names :: (
+  fn(
+    ty : &TypeValue,
+    ensures(match(ty, Rc(.Struct({ id : _ })) => true, Rc(.EnumT({ id : _ })) => true, _ => (names.len() == usize(0))))
+  ) -> (names : ArrayList(String))
+)({
+  mut(names) := ArrayList(String).new();
+  tas := match(ty, Rc(.Struct({ type_arguments : st_a })) => Rc.clone(st_a), Rc(.EnumT({ type_arguments : en_a })) => Rc.clone(en_a), _ => return(names));
+  (mut(i) : usize) = usize(0);
+  while(i < tas.len(), i = (i + usize(1)), {
+    is_origin := match(tas.get(i), .Some(arg) => match(&arg, Rc(.OriginSet(_, _)) => true, Rc(.SomeT({ parent_type : kind })) => is_origin_kind(kind), _ => false), .None => false);
+    names.push(if(is_origin, match(_ctor_param_name_at(ty, i), .Some(name) => name, .None => String.new()), String.new()));
+  });
+  names
+});
 /// The registered type constructor whose call produced the instance `ty`
 /// (`_ctor_param_name_at`'s lookup); `.None` for any other type or an
 /// unregistered constructor.
@@ -20608,5 +20631,6 @@ export(
   is_projection_result_value
 );
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
+export(ctor_origin_param_names);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);
 export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, place_root_binding, place_root_require_writable);
