@@ -22,7 +22,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, positions, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, open_variables, positions, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type } :: import("../../types/guards.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
@@ -766,6 +766,39 @@ _bindings_of :: (fn(sig : &TypeValue, args : &ArrayList(TypeArg), stmt : StmtId,
   });
   match(bind_by_name(&_slots_of(sig), &names, &types), .Ok(bs) => .Ok(bs), .Err(e) => .Err(_fault(stmt, .Shape(e))))
 });
+/// What the type variables of the signature `def_sig` are in its instance `sig`,
+/// read off the two: a closure's slot carries no type arguments.
+_bindings_from :: (fn(def_sig : &TypeValue, sig : &TypeValue, stmt : StmtId, ensures(match(&r, .Ok(_) => true, .Err(e) => e.stmt.is_some()))) -> (r : Result(ArrayList(TypeBinding), DeriveError)))({
+  slots := _slots_of(def_sig);
+  mut(open) := ArrayList(TypeBinding).new();
+  (mut(i) : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    vars := match(open_variables(&slots(i)), .Ok(vs) => vs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+    (mut(v) : usize) = usize(0);
+    while(v < vars.len(), v = (v + usize(1)), {
+      match(
+        &vars(v),
+        Rc(.SomeT({ id, name })) => open.push(TypeBinding(id : id.clone(), ty : .None, as_ : name.clone(), whole : false)),
+        _ => ()
+      );
+    });
+  });
+  read := match(bind_from_instance(open, &slots, &_slots_of(sig)), .Ok(bs) => bs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  mut(names) := ArrayList(String).new();
+  mut(types) := ArrayList(TypeValue).new();
+  i = usize(0);
+  while(i < read.len(), i = (i + usize(1)), {
+    match(
+      &read(i).ty,
+      .Some(ty) => {
+        names.push(read(i).as_.clone());
+        types.push(Rc.clone(ty));
+      },
+      .None => ()
+    );
+  });
+  match(bind_by_name(&slots, &names, &types), .Ok(bs) => .Ok(bs), .Err(e) => .Err(_fault(stmt, .Shape(e))))
+});
 /// The names in `args` that are bound to an origin.
 _origin_binders :: (fn(args : &ArrayList(TypeArg), ensures(names.len() <= args.len())) -> (names : ArrayList(String)))({
   mut(names) := ArrayList(String).new();
@@ -1063,7 +1096,7 @@ _call :: (
       bindings := try(_bindings_of(&sig, &own, stmt));
       _signature_call(d, body, &sig, true, bindings, &ArrayList(String).new(), _no_receiver(), &operands, into, stmt)
     },
-    .Closure(_, _, sig) => {
+    .Closure(_, _, sig, def_sig) => {
       recv := _first(&operands);
       receiver := match(
         &recv,
@@ -1074,7 +1107,8 @@ _call :: (
         ),
         .None => _no_receiver()
       );
-      _signature_call(d, body, sig, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), receiver, &_rest(&operands), into, stmt)
+      bindings := try(_bindings_from(def_sig, sig, stmt));
+      _signature_call(d, body, def_sig, true, bindings, &ArrayList(String).new(), receiver, &_rest(&operands), into, stmt)
     },
     .Runtime(f, sig) => _runtime_call(d, body, f.*, sig, &operands, into, stmt)
   )
