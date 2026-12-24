@@ -155,8 +155,8 @@ _MAX_LEAF_DEPTH :: u32(6);
 /// The elements of an array kept one by one.
 _MAX_ELEMENTS :: usize(32);
 /// The bodies a call can be followed into, by the function id a caller names
-/// (`FnRef.instance`). An id with two bodies that differ in their type names
-/// none of them.
+/// (`FnRef.instance`). An id with two bodies that differ in their type or
+/// their place names none of them.
 Bodies :: struct(all : ArrayList(Body), by_function : HashMap(String, usize), ambiguous : HashSet(String));
 /// How far calls are followed: the frames open at once, the statements of a
 /// callee, and the statements of all callees walked for one body. Counts, so
@@ -824,7 +824,7 @@ impl(
   Walk,
   /// The value that is `vals(k)` when guard `k` is true, `vals(k)` a value of
   /// type `ty` in `sts(k)`. The facts that say so go to `out`.
-  join_vals : (fn(self : &mut Self, body : &Body, sts : &ArrayList(State), vals : &ArrayList(Val), guards : &ArrayList(VcTerm), ty : &TypeValue, out : &mut ArrayList(VcTerm), requires(vals.len() == sts.len(), vals.len() == guards.len(), vals.len() > usize(0)), ensures(out.len() >= old(out.len()))) -> (v : Val))({
+  join_vals : (fn(self : &mut Self, body : &Body, sts : &ArrayList(State), vals : &ArrayList(Val), guards : &ArrayList(VcTerm), ty : &TypeValue, out : &mut ArrayList(VcTerm), requires((vals.len() == sts.len()) && (vals.len() == guards.len()) && (vals.len() > usize(0))), ensures(out.len() >= old(out.len()))) -> (v : Val))({
     (mut(all_same) : bool) = true;
     (mut(all_rec) : bool) = true;
     (mut(all_variant) : bool) = true;
@@ -892,7 +892,7 @@ impl(
     });
     joined
   }),
-  _join_part : (fn(self : &mut Self, body : &Body, sts : &ArrayList(State), vals : &ArrayList(Val), guards : &ArrayList(VcTerm), step : &PathStep, ty : &TypeValue, out : &mut ArrayList(VcTerm), requires(vals.len() == sts.len(), vals.len() == guards.len(), vals.len() > usize(0)), ensures(out.len() >= old(out.len()))) -> (v : Val))({
+  _join_part : (fn(self : &mut Self, body : &Body, sts : &ArrayList(State), vals : &ArrayList(Val), guards : &ArrayList(VcTerm), step : &PathStep, ty : &TypeValue, out : &mut ArrayList(VcTerm), requires((vals.len() == sts.len()) && (vals.len() == guards.len()) && (vals.len() > usize(0))), ensures(out.len() >= old(out.len()))) -> (v : Val))({
     mut(parts) := ArrayList(Val).with_capacity(vals.len());
     (mut(k) : usize) = usize(0);
     while(k < vals.len(), k = (k + usize(1)), {
@@ -995,7 +995,7 @@ impl(
     st
   }),
   /// What `sym` points at where the paths meet.
-  _join_pointed : (fn(self : &mut Self, body : &Body, sts : &ArrayList(State), guards : &ArrayList(VcTerm), sym : usize, st : &mut State, same : &mut ArrayList(VcTerm), requires(sts.len() == guards.len(), sts.len() > usize(0), sym < self.symbols.all.len()), ensures(st.pointed.len() >= old(st.pointed.len()))) -> unit)({
+  _join_pointed : (fn(self : &mut Self, body : &Body, sts : &ArrayList(State), guards : &ArrayList(VcTerm), sym : usize, st : &mut State, same : &mut ArrayList(VcTerm), requires((sts.len() == guards.len()) && (sts.len() > usize(0)) && (sym < self.symbols.all.len())), ensures(st.pointed.len() >= old(st.pointed.len()))) -> unit)({
     ty := match(self.root_type(Root.Ref(sym)), .Some(t) => t, .None => return(()));
     mut(vals) := ArrayList(Val).with_capacity(sts.len());
     (mut(k) : usize) = usize(0);
@@ -1337,6 +1337,7 @@ impl(
           return(.Some(self.unknown(&ty, "callee")));
         });
         _lose(st, match(callee, .Direct(f) => `callee ${body.fns(usize(f.*)).name}: ${self.declined}`, _ => `callee: ${self.declined}`));
+        match(callee, .Direct(f) => self._owe(bodies, body, f.*), _ => ());
         i = usize(0);
         while(i < vals.len(), i = (i + usize(1)), {
           self.hand_over(body, st, &vals(i));
@@ -1486,6 +1487,30 @@ impl(
       self.call = .None;
     });
     result
+  }),
+  /// A call that is not followed still owes the `requires` of its callee:
+  /// each is an obligation the walk does not attempt.
+  _owe : (fn(self : &mut Self, bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
+    if(!self.frames.is_empty(), {
+      return(());
+    });
+    id := match(body.fns(usize(f)).instance.clone(), .Some(i) => i, .None => return(()));
+    at := match(bodies.find(&id), .Some(n) => n, .None => return(()));
+    callee := bodies.all.index(at);
+    (mut(s) : usize) = usize(0);
+    while(s < callee.stmts.len(), s = (s + usize(1)), {
+      if(match(&callee.stmts(s), .Check(kind, _, _) => (kind.* == CheckKind.Requires), _ => false), {
+        self.out.push(
+          CheckObligation(
+            stmt : self.now_at,
+            kind : CheckKind.Requires,
+            at : token_position(&body.provenance(usize(self.now_at)).token),
+            callee : .Some(body.fns(usize(f)).name.clone()),
+            answer : CheckAnswer.NotAttempted(why : `callee: ${self.declined}`)
+          )
+        );
+      });
+    });
   }),
   /// `unsize(&arr)`: a new reference, whose length is the array's.
   _unsized : (fn(self : &mut Self, st : &mut State, from : &TypeValue, to : &TypeValue, ensures(match(&v, Rc(.Sym(_)) => true, _ => false))) -> (v : Val))({
@@ -1640,7 +1665,7 @@ impl(
   ),
   /// Run statement `s` in `st` and leave the state after it where control
   /// goes. A jump back is not followed: the head of its loop holds for it.
-  statement : (fn(self : &mut Self, bodies : &Bodies, body : &Body, s : usize, st : State, waiting : &mut ArrayList(ArrayList(State)), returned : &mut ArrayList(State), requires(s < body.stmts.len(), waiting.len() == body.stmts.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
+  statement : (fn(self : &mut Self, bodies : &Bodies, body : &Body, s : usize, st : State, waiting : &mut ArrayList(ArrayList(State)), returned : &mut ArrayList(State), requires((s < body.stmts.len()) && (waiting.len() == body.stmts.len())), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
     mut(now) := st;
     (mut(falls) : bool) = true;
     match(
@@ -1831,7 +1856,7 @@ impl(
       &body.key.function,
       .Some(id) => match(
         self.by_function.get(id).copied(),
-        .Some(other) => if(self.all(other).key.instance != body.key.instance, {
+        .Some(other) => if((self.all(other).key.instance != body.key.instance) || (token_position(&self.all(other).key.at) != token_position(&body.key.at)), {
           _new := self.ambiguous.insert(id.clone());
         }),
         .None => {
