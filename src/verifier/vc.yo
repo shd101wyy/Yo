@@ -11656,34 +11656,6 @@ _assume_own_requires :: (fn(ctx : &mut VcCtx, input : &VerifyFnInput) -> unit)({
   });
   ()
 });
-/// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: the satisfiability probe
-/// of an `assumed()` contract. Nothing proves an assumed contract, and an
-/// unsatisfiable one proves every obligation that rests on it
-/// (issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md),
-/// so one query asks whether some input meets the `requires` and parameter
-/// refinements while some result meets the `ensures`. A parameter the
-/// function may change (a `&mut` one, or one its contract names in
-/// `old(...)`) is a fresh post-call value in the `ensures`, and `old(...)`
-/// reads the entry snapshot, as at a call site. The result holds the one
-/// `contract-sat` probe, or the subset error that kept the contract from
-/// being expressed.
-/// D11a (§2.4 item 2 of plans/backlog/DEFAULT_ON_VERIFICATION.md): is a
-/// function with no contract specified by its definition? It is when a
-/// caller's proof can read its body as its meaning, by the same walk a
-/// caller does (`_transparent_call_term`): the body is in the subset with no
-/// loop and no panic, it changes no argument, writes through no `&mut`
-/// argument and calls no callee whose frame is unchecked, and a self call
-/// needs `decreases(...)`.
-probe_spec_transparent :: (fn(input : &VerifyFnInput) -> bool)({
-  ctx := _enter_function(input);
-  ctx.func_id = String.from("__yo_gfn_definition");
-  ctx.foreign_body_depth = (ctx.foreign_body_depth + usize(1));
-  fid_owned := input.func_id.clone();
-  g_transparent_defining.with_mut({ fid_owned }(xs) => xs.push(fid_owned.clone()));
-  t := _expr_term(&mut ctx, &input.body);
-  _ := g_transparent_defining.with_mut(xs => xs.pop());
-  t.is_some() && ctx.subset_error.is_none() && (ctx.mutated_names.len() == usize(0)) && (ctx.frame_effects == usize(0))
-});
 /// Does function `fid` take a `&mut` parameter (D11a: it owes a spec even with
 /// a `unit` result, since the write is its value)?
 fn_takes_mut_ref_param :: (fn(fid : &String) -> bool)(
@@ -11702,6 +11674,17 @@ fn_takes_mut_ref_param :: (fn(fid : &String) -> bool)(
     _ => false
   )
 );
+/// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: the satisfiability probe
+/// of an `assumed()` contract. Nothing proves an assumed contract, and an
+/// unsatisfiable one proves every obligation that rests on it
+/// (issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md),
+/// so one query asks whether some input meets the `requires` and parameter
+/// refinements while some result meets the `ensures`. A parameter the
+/// function may change (a `&mut` one, or one its contract names in
+/// `old(...)`) is a fresh post-call value in the `ensures`, and `old(...)`
+/// reads the entry snapshot, as at a call site. The result holds the one
+/// `contract-sat` probe, or the subset error that kept the contract from
+/// being expressed.
 probe_assumed_contract :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
   ctx := _enter_function(input);
   _assume_own_requires(&mut ctx, input);
@@ -12297,7 +12280,6 @@ export(
   VerifyFnInput,
   verify_function_body,
   probe_assumed_contract,
-  probe_spec_transparent,
   fn_takes_mut_ref_param,
   VcTrivialProbes,
   probe_ensures_trivial,

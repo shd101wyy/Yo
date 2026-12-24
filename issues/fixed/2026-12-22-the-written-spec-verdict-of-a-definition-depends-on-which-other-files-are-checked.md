@@ -2,7 +2,7 @@
 
 **Severity:** S3 — `yo check` of a directory reports a function that `yo check` of its own file accepts. Nothing is miscompiled; a gate fails on a function the change under test did not touch.
 
-**Status:** OPEN.
+**Status:** FIXED 2026-12-25. The verdict no longer asks a walk: a function is its own definition by the form of its body (`body_is_a_definition`, E0953, #2733), and `probe_spec_transparent` is deleted (`issues/fixed/2026-12-25-the-verifier-report-calls-a-one-expression-definition-unspecified.md`). The cause below was not established before the probe went.
 **Found:** 2026-12-22 by the `v92-ua-a` lane, on `src/codegen/constants.yo` at `19f356df55` (branch `v0292/ua-a-r2`), a file that lane had not changed.
 
 ## Reproducer
@@ -29,5 +29,3 @@ Not established. The verdict "read as its definition" comes from `probe_spec_tra
 ## Workaround
 
 The function states `ensures(r == o.is_none())`, so the verdict is not asked for it.
-
-If PROOF_KERNEL K0 removes the probe with the verifier, this file goes to `issues/retired/`.
