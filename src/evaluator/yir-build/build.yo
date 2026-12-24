@@ -44,9 +44,10 @@
 { debug_knob } :: import("../../utils.yo");
 { ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { EvalValue, is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
-{ TypeValue, fn_result_slot, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
+{ TypeValue, fn_result_slot, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
-{ is_unit_type, is_never_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
+{ is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_carries_origin, get_all_some_types, type_has_no_open_some } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def } :: import("../context.yo");
@@ -1071,6 +1072,27 @@ _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : St
   );
   match(_remembered_name(&at), .Some(n) => n, .None => at)
 });
+/// Whether the evaluator refuses the body rooted at `root` for its type
+/// once the body has ended: the root's type is not the declared result's
+/// (E0604). The test is the one a specialization is given
+/// (calls/helper.yo), with its skips: a root that exits or is `never`, a
+/// `void` or type-level result, an open type variable on either side, and
+/// a reference result, whose tail is rewritten. The trial of an instance
+/// can drop that error (`Box(T)`'s `==` at `T := Dyn(Error)`: the operator
+/// has no callee and the body is typed `unit` for a `bool`), and what such
+/// a body recorded is not what a typed body records.
+_mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, ensures(!mistyped || is_function_type(fn_ty))) -> (mistyped : bool))({
+  if(!is_function_type(fn_ty), {
+    return(false);
+  });
+  info := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i, .None => return(false));
+  declared := fn_result_slot(fn_ty);
+  given := info.ty();
+  skip := (
+    has_any_control_flow(info.control_flow()) || is_never_type(&given) || is_void_type(&declared) || is_type_hierarchy_type(&declared) || (get_all_some_types(&declared).len() > usize(0)) || (get_all_some_types(&given).len() > usize(0)) || fn_result_is_ref(fn_ty)
+  );
+  !skip && !are_types_compatible(&given, &declared)
+});
 /// The hook (`evaluate_begin_expression`, and `evaluate_test` for a `test`
 /// body): the body rooted at `root` was evaluated without an error, and the
 /// recorded scopes of what it evaluated are still held. Lowers it unless it
@@ -1080,6 +1102,9 @@ _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : St
 ///   of a function whose declared result is `comptime(…)`);
 /// - "skipped: expected error" (a body inside the argument of a
 ///   `comptime_expect_error`, whose error may come after the body ended);
+/// - "skipped: mistyped body" (a body whose type is not its declared
+///   result's, which the evaluator refuses after the body ended:
+///   `_mistyped`);
 /// - "skipped: literal" (a closure's or an `io.async` block's body: it is
 ///   lowered when the walk of the enclosing body reaches the literal, since
 ///   its capture record has no type before);
@@ -1122,6 +1147,11 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // runs at compile time alone: it has no run-time form.
   if(is_function_type_and_returns_comptime_value(&fn_ty), {
     _count(String.from("skipped: compile-time execution"));
+    return(());
+  });
+  // A body the evaluator refuses for its type after the hook.
+  if(_mistyped(root, &fn_ty, &ctx.expr_info_table), {
+    _count(String.from("skipped: mistyped body"));
     return(());
   });
   // The specialization in progress is this body's when its function is the
