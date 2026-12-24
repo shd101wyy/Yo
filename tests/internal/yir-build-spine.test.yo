@@ -90,7 +90,8 @@ _matches_golden :: (fn(name : &(str, static), run : &_Run, io : Io) -> bool)({
 _BLOCKS :: "same :: (fn(x : i32) -> i32)({\n  x\n});\ninner :: (fn(b : Box(i32), n : i32) -> i32)({\n  {\n    {\n      n\n    }\n  }\n});\npass :: (fn(b : Box(i32)) -> Box(i32))({\n  {\n    b\n  }\n});\nseven :: (fn() -> i32)({\n  i32(7)\n});\nnothing :: (fn(b : Box(i32)) -> unit)({});\n";
 /// Places: a field, a field through a reference, `r.*`, `r.*.*`, a field
 /// behind a `Box`, a field through a reference that is a tuple's field, a
-/// tuple's field, a module-level `mut` binding. A borrow (`&p.f`) is always
+/// tuple's field, a module-level `mut` binding, whose initializer is a body
+/// of its own (the `roots` family's `init`). A borrow (`&p.f`) is always
 /// written inside another family's form (an argument, a binding, a
 /// scrutinee, a tuple), and a returned reference is the evaluator's
 /// `addr_of`, a builtin: those places are in the families' goldens.
@@ -110,6 +111,16 @@ _POINTERS :: "pragma(Pragma.AllowUnsafe);\nCell :: struct(at : *(i32), n : i32);
 /// need a body that returns a reference, which ends in the evaluator's
 /// `addr_of`: they are in the goldens of the combined tree.
 _ORIGINS :: "Pair :: struct(a : i32, b : i32);\neither :: (fn(p : &Pair, q : &Pair) -> i32)({\n  p.a\n});\ndeclared :: (fn(generic(o : Origin), p : &(Pair, o), q : &(Pair, o)) -> i32)({\n  q.b\n});\ninside :: (fn(t : Tuple(&i32, &Pair)) -> i32)({\n  t.0.*\n});\nfixed :: (fn() -> &(str, static))({\n  \"text\"\n});\n";
+/// A C object that a `c_include` declared, read as a value: a `global` local
+/// of the body, whatever scope the import stands in. `width_of` is the
+/// definition-time trial of a generic body whose locals are closed (`n :
+/// usize`) and whose compile-time binding `width` has no value while `T` is
+/// bound to nothing: it is no body and no fault.
+_EXTERNS :: "{ SIZE_MAX, PTRDIFF_MAX } :: import(\"std/libc/stdint\");\nlimit :: (fn() -> usize)({\n  SIZE_MAX\n});\nspan :: (fn() -> isize)({\n  PTRDIFF_MAX\n});\nwidth_of :: (fn(comptime(T) : Type, n : usize) -> usize)({\n  width :: size_of(T);\n  width\n});\n";
+/// The origin binder of an impl (`impl(generic(p : Origin), View(p), …)`)
+/// is an origin parameter of each member's body: the receiver's position
+/// that spells it is the declared `'p`.
+_BINDERS :: "View :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &(i32, p), n : i32));\nimpl(generic(p : Origin), View(p), count : (fn(self : &Self) -> i32)({\n  self.n\n}));\n";
 /// Heads of the other families.
 _OTHERS :: "total :: (fn(n : i32) -> i32)({\n  (mut(sum) : i32) = i32(0);\n  (mut(i) : i32) = i32(0);\n  while(i < n, i = (i + i32(1)), {\n    sum = (sum + i);\n  });\n  sum\n});\ntwice :: (fn(n : i32) -> i32)({\n  total(n) + total(n)\n});\n";
 
@@ -124,7 +135,8 @@ test("yir build, spine: `e.f`, `e.*` through a reference, a `Box` and a referenc
   run := _lower("places", _PLACES, YirMode.All, io);
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
-  assert(run.bodies == usize(8), "a body of the program was not lowered");
+  // The eight functions and the initializer of `g_count`, an `init` body.
+  assert(run.bodies == usize(9), "a body of the program was not lowered");
   assert(_matches_golden("places", &run, io), "the dumps differ from tests/yir/dump/spine/places.yir");
 });
 test("yir build, spine: the origins of a signature's parameters are named", {
@@ -140,6 +152,20 @@ test("yir build, spine: a raw pointer that is a reference's value is borrowed th
   assert(_no_fault(&run), "a body was refused");
   assert(run.bodies == usize(2), "a body of the program was not lowered");
   assert(_matches_golden("pointers", &run, io), "the dumps differ from tests/yir/dump/spine/pointers.yir");
+});
+test("yir build, spine: a C object a `c_include` declared is a `global` local, and a generic trial that reads a compile-time binding with no value is skipped", {
+  run := _lower("externs", _EXTERNS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(2), "the bodies are not `limit` and `span`");
+  assert(_matches_golden("externs", &run, io), "the dumps differ from tests/yir/dump/spine/externs.yir");
+});
+test("yir build, spine: an impl's origin binder is a declared origin of a member's body", {
+  run := _lower("binders", _BINDERS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(1), "the member's body was not lowered");
+  assert(_matches_golden("binders", &run, io), "the dumps differ from tests/yir/dump/spine/binders.yir");
 });
 test("yir build, spine: a program lowers to the same bytes twice", {
   first := _lower("blocks", _BLOCKS, YirMode.All, io);
