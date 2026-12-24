@@ -135,10 +135,11 @@ _closed_slot :: (fn(slot : &TypeValue, seen : &TypeValue, ensures(t_slot_is_borr
 );
 /// The type an opaque `Impl(...)` hides, where it is known: `.None` for a
 /// type that is no `Impl(...)`, and `.Some(.None)` for one whose resolution
-/// ends unresolved.
+/// ends unresolved. `ty` is read as it is written: `step_base` follows the
+/// resolution, and what it gives is no `Impl(...)` any more.
 _hidden_type :: (fn(ty : &TypeValue, ensures(hidden.is_none() || !is_function_type(ty))) -> (hidden : Option(Option(TypeValue))))(
   match(
-    &step_base(&t_slot_pointee(ty)),
+    t_refine_inner(&t_slot_pointee(ty)),
     Rc(.SomeT({ name : name, resolution : resolution })) => cond(
       (name.* != "Impl") => .None,
       true => match(
@@ -202,7 +203,7 @@ _with_body_result :: (
   fn(lx : &Lower, node : &AstExpr, value : &EvalValue, is_own : bool, sig : &TypeValue, ensures(is_function_type(&opened) || !is_function_type(sig))) -> (opened : TypeValue)
 )({
   result := match(sig_result(sig), .Some(slot) => slot, .None => return(Rc.clone(sig.*)));
-  if(_hidden_type(&result).is_none() || type_implements_future(&step_base(&result)), {
+  if(_hidden_type(&result).is_none() || type_implements_future(&t_slot_pointee(&result)), {
     return(Rc.clone(sig.*));
   });
   if(is_own, {
@@ -295,7 +296,7 @@ _sig_at :: (
   if(type_implements_future(&declared_result), {
     lx.note("call: a future's type is the node's, not the callee's opaque result");
   });
-  future_open := (type_implements_future(&declared_result) && _is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty));
+  future_open := (type_implements_future(&t_slot_pointee(&declared_result)) && _is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty));
   result := cond(
     (future_open || _same_hidden_type(&declared_result, &node_ty)) => t_slot_with_pointee(&declared_result, &t_slot_pointee(&node_ty)),
     (_is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty)) => declared_result,
@@ -612,8 +613,8 @@ _emit_call :: (
       want,
       .Into(_) => lx.deliver_rvalue(node, rv, want),
       _ => cond(
-        (_is_unresolved_impl(&node_ty) && _is_resolved_impl(&slot)) => {
-          t := lx._temp_of(node, &slot);
+        (_is_unresolved_impl(&node_ty) && _is_resolved_impl(result)) => {
+          t := lx._temp_of(node, &t_slot_pointee(result));
           at := lx.b.place_of(t);
           _s := lx.assign(at, rv, p);
           .Ok(Lowered.At(place : at))
