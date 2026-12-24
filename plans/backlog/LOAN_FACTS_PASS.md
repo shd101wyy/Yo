@@ -748,6 +748,20 @@ checker's first.
   checker in that body.
 - **The checker's first entry always has a pair or a row.** When the pass reports its line under another code of the
   checker's, that is the `code` row of (2), with a written reason; on any other line it is an open row until judged.
+- **A repeated N1 to N4.** The solver solves the body once more with "a put that N1 to N4 refuses does not enter the
+  class". An entry of N1 to N4 that the normal solve has and this one lacks exists only because of an earlier refusal,
+  and the pass writes it with a `+` after its rule (`:N1+`). The mark is by cause: a second, independent violation
+  keeps its entry in both solves and carries no mark. A left-over entry with the mark is a `follow-on` row whose
+  evidence is the mark; the script checks that the line carries it. It needs no twin.
+- **An unreached line.** The pass does not judge a statement that no path from the body's entry reaches, as rustc. A
+  left-over entry of the checker on such a line is a `design` row whose evidence is `dead-after:<module>:<row>`, the
+  line of the `return(…)` or `panic(…)` statement that ends the path. The script checks both: the entry's line is in
+  the pass's `unreached=`; and, in the source text, the named line begins with `return(` or `panic(`, the entry's line
+  comes after it, and between the two the nesting of `{` and `(` never falls below the named line's. `unreached=`
+  lists a line only when every statement of that line is unreached.
+
+Neither of these two kinds of evidence is built yet (2026-12-24). Until it is, such a left-over is an open row, or a
+`follow-on` row with its twin.
 
 **Measured 2026-12-24** (branch `v0294/ir-routing` at 33a2f0ed6f, on develop 177afb9393; `YO_BORROW_FACTS=1 yo
 check`, one process a file, over the 695 files of `tests/origins/unsound/` whose `expect` is an owned code):
