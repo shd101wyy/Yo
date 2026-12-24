@@ -67,7 +67,7 @@
 { Token } :: import("../../token.yo");
 { AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_transparent_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
-{ is_unknown_val } :: import("../../value.yo");
+{ EvalValue, is_unknown_val } :: import("../../value.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
 { await_graph_instance_of } :: import("../async/await-analysis.yo");
 { type_implements_future } :: import("../trait-checking.yo");
@@ -185,8 +185,9 @@ derive(LoopFrame, Copy, Clone, Eq(LoopFrame));
 /// A body to lower: its root node, what it is the body of, the name the dump
 /// prints, the instance (`BodyKey.instance`), the function type it was
 /// evaluated under (parameters, result, origins), for a literal's body the
-/// type of its capture record, and the path of the standard library, which
-/// the type queries that find a user `Drop` need.
+/// type of its capture record, the path of the standard library, which
+/// the type queries that find a user `Drop` need, and the body's own
+/// function value.
 BodySpec :: struct(
   root : AstExpr,
   kind : BodyKind,
@@ -200,7 +201,16 @@ BodySpec :: struct(
   /// is then a `deref-ref`, which takes a loan, and not a `deref-raw`, which
   /// takes none (`Lower.declare_captures` refuses the other).
   borrowed_captures : ArrayList(u32),
-  std_path : String
+  std_path : String,
+  /// The body's own function value, when it is a function's or a literal's
+  /// body: its parameters' names where the literal writes them (`(a, b) ->
+  /// …`; none for a function written with its type first), one for each
+  /// label of `fn_ty` and in its order (a literal checked against a declared
+  /// type has the type's labels in `fn_ty` and its own names in its scope:
+  /// `impl(rune, Eq(rune)((==) : ((a, b) -> (a.char == b.char))))` binds `a`
+  /// and `b` under the labels `lhs` and `rhs`), and its function id, which
+  /// `recur` calls.
+  (func_value : Option(EvalValue)) ?= .None
 );
 derive(BodySpec, Clone);
 /// The lowering context of one body.
