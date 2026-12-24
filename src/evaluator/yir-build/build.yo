@@ -39,7 +39,7 @@
 { debug_knob } :: import("../../utils.yo");
 { ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
-{ TypeValue, t_slot_is_borrow, fn_result_slot } :: import("../../types/definitions.yo");
+{ TypeValue, t_slot_is_borrow, fn_result_slot, fn_param_slots } :: import("../../types/definitions.yo");
 { t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_some_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_carries_origin } :: import("../../types/utils.yo");
@@ -468,6 +468,7 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
   root := Rc.clone(lx.spec.root);
   info := try(lx.info(&root));
   labels := match(&lx.spec.fn_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Ok(())));
+  slots := fn_param_slots(&lx.spec.fn_ty);
   // A function written with its type first (`(fn(x : T) -> R)(body)`) names
   // no parameter of its own: the labels are the names.
   names := match(lx.spec.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => if(data.*.params.is_empty(), labels.*.items.clone(), data.*.params.clone()), _ => labels.*.items.clone());
@@ -481,7 +482,16 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
       scope_variables(ast_expr_id(&root), &info.env(), &label).last().cloned(),
       .Some(v) => {
         if(!v.*.is_compile_time_only(), {
-          _l := try(lx.declare(&v, LocalKind.Param));
+          // The function type's slot carries the parameter's declared origin.
+          match(
+            slots.*.items.get(i).cloned(),
+            .Some(sig) => {
+              _l := try(lx.declare_param(&v, &sig));
+            },
+            .None => {
+              _l := try(lx.declare(&v, LocalKind.Param));
+            }
+          );
         });
       },
       .None => return(.Err(lx.fault("no-parameter", `the parameter \`${label}\` is not in the body's scope`, &root)))
@@ -820,6 +830,11 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // An instance is named as its callers name it (`FnRef.instance`), with
   // its type: the methods of a generic impl share one function id.
   instance := match(&ctx.currently_specializing_function, .Some(sf) => `${sf.specialized_func_id} ${type_to_string(&fn_ty)}`, .None => String.new());
+  instance_fn := match(
+    &ctx.currently_specializing_function,
+    .Some(sf) => Option(String).Some(sf.specialized_func_id.clone()),
+    .None => match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => Option(String).Some(data.*.func_id.clone()), _ => Option(String).None)
+  );
   spec := BodySpec(
     root : Rc.clone(root.*),
     kind : kind,
@@ -829,7 +844,8 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     captures_ty : .None,
     borrowed_captures : ArrayList(u32).new(),
     std_path : ctx.std_path.clone(),
-    func_value : fb.func_value.clone()
+    func_value : fb.func_value.clone(),
+    instance_fn : instance_fn
   );
   _lower_and_count(&spec, &ctx.expr_info_table);
 });
