@@ -53,7 +53,7 @@
 { TypeValue, SharedList, is_origin_kind, is_static_origin, t_origin_elided, t_origin_static, t_reference } :: import("../../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell, struct_final_type_arguments, enum_final_recorded_args, is_substituted_shell } :: import("../../types/creators.yo");
 { cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
-{ CaptureBorrow, capture_struct_borrows, is_closure_capture_struct, is_gen_struct_type } :: import("../../types/utils.yo");
+{ CaptureBorrow, capture_struct_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type } :: import("../../types/utils.yo");
 { type_identity_slot, type_identity_slot_holds } :: import("../../types/type-key.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_shape_epoch, type_to_string } :: import("../../types/string.yo");
@@ -1467,6 +1467,55 @@ _variables_into :: (fn(n : &Rc(_Node), found : &mut ArrayList(TypeValue), ensure
     recur(&n.*.*.children(i), found);
   });
 });
+/// The type variables of `slots`, each bound to the type of its name: `types(i)`
+/// is that of `names(i)`, and of two binders of one name the later is the inner
+/// one. A variable whose name is not there stays open.
+///
+/// Both walks are asked: `get_all_some_types` reads a struct's fields and not
+/// its arguments, `open_variables` its arguments and not its fields, and has
+/// no variable the evaluator resolved.
+bind_by_name :: (
+  fn(
+    slots : &ArrayList(TypeValue),
+    names : &ArrayList(String),
+    types : &ArrayList(TypeValue),
+    requires(names.len() == types.len()),
+    ensures(match(&r, .Ok(out) => (!names.is_empty() || out.is_empty()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(TypeBinding), ShapeError))
+)({
+  out := ArrayList(TypeBinding).new();
+  (s : usize) = usize(0);
+  while(s < slots.len(), s = (s + usize(1)), {
+    found := get_all_some_types(&slots(s));
+    open := try(open_variables(&slots(s)));
+    (v : usize) = usize(0);
+    while(v < open.len(), v = (v + usize(1)), {
+      found.push(Rc.clone(open(v)));
+    });
+    (i : usize) = usize(0);
+    while(i < found.len(), i = (i + usize(1)), {
+      match(
+        &found(i),
+        Rc(.SomeT({ id, name })) => {
+          (known : bool) = false;
+          (b : usize) = usize(0);
+          while(b < out.len(), b = (b + usize(1)), {
+            known = (known || (out(b).id == id.*));
+          });
+          (a : usize) = names.len();
+          while((a > usize(0)) && !known, a = (a - usize(1)), {
+            if(names(a - usize(1)) == name.*, {
+              known = true;
+              out.push(TypeBinding(id : id.clone(), ty : Rc.clone(types(a - usize(1)))));
+            });
+          });
+        },
+        _ => ()
+      );
+    });
+  });
+  .Ok(out)
+});
 /// The positions of a module-level binding's type: `static`, every one (E0909
 /// admits no other).
 static_positions :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .Ok(t) => (t.positions.len() <= t.order.len()), .Err(_) => true))) -> (r : Result(TypePositions, ShapeError)))({
@@ -2021,4 +2070,4 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
   .Ok(TypePart(ty : Rc.clone(found.node.*.ty), positions : own, holders : holders))
 });
 export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, TypeView, TypePart, OriginParamsFn, TypeWalk);
-export(type_walk_new, type_view, open_variables, positions, static_positions, result_unions, relate, part, shape_error_text);
+export(type_walk_new, type_view, open_variables, bind_by_name, positions, static_positions, result_unions, relate, part, shape_error_text);
