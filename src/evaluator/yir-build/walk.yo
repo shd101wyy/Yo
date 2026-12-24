@@ -957,8 +957,11 @@ impl(
   }),
   /// Bind the temporary the evaluator minted for `node`, if any, to `l`:
   /// the variable `ExprInfo.variable_name` names in the node's own scope,
-  /// when it has no local yet (an identifier's record names the identifier's
-  /// own variable, which has one).
+  /// when it has no local yet. An identifier's record names the identifier's
+  /// own variable (its `source_variable`), which is no minted temporary: it
+  /// has a local, or it is a `::` value known at compile time, and then
+  /// each mention has a temporary of its own (bound to the variable, the
+  /// first one would be read by a later mention after its region closed).
   _bind_minted : (fn(self : &mut Self, node : &AstExpr, l : LocalId, ensures(self.b.body.locals.len() == old(self.b.body.locals.len()))) -> unit)({
     match(
       expr_info_table_get(&self.infos, ast_expr_id(node)),
@@ -968,7 +971,8 @@ impl(
           scope_variables(ast_expr_id(node), &i.env(), &name).last().cloned(),
           .Some(v) => {
             key := var_key(&v);
-            if(self.vars.get(&key).is_none(), {
+            own := match(i.source_variable(), .Some(named) => (var_key(&named) == key), .None => false);
+            if(!own && self.vars.get(&key).is_none(), {
               _old := self.vars.insert(key, l);
             });
           },
