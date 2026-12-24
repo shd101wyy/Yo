@@ -2,6 +2,9 @@
 
 **Severity:** S2 — a program that `yo check` accepts fails at the C compiler.
 
+**Status: FIXED** in v0.2.94 (#2723): the statement is E0410
+(`tests/cli-cases/a-top-level-statement-nothing-runs-is-e0410`).
+
 **Found:** 2026-12-24, by lane `v0294/ir-roots` (develop `b8d6b1d679`, x86_64 Linux).
 
 ## Reproducer
