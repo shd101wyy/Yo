@@ -43,7 +43,7 @@
 { Body, Phase, token_position } :: import("../../yir/body.yo");
 { build_graph } :: import("../../yir/graph.yo");
 { OriginParamsFn } :: import("./relate.yo");
-{ DeriveFault, DeriveError, derive_error_text, derive_facts } :: import("./derive.yo");
+{ DeriveFault, derive_error_text, derive_facts } :: import("./derive.yo");
 { Rule, rule_name, all_rules, Switches, code_text, Entry, solve } :: import("./solve.yo");
 /// Why the pass has no verdict on a body.
 Skip :: enum(
@@ -53,8 +53,9 @@ Skip :: enum(
   /// The body is not in phase `built`: the facts are derived from what the
   /// builder made.
   NotBuilt,
-  /// The body has no facts (`derive_facts`).
-  Facts(why : DeriveError),
+  /// The body has no facts (`derive_facts`): the fault as one word of the
+  /// line, and the derivation's own text.
+  Facts(word : String, text : String),
   /// The facts are not the body's (`solve`): a fault of the pass.
   Misfit(why : String)
 );
@@ -105,13 +106,13 @@ judge :: (
     derive_facts(body, origin_params),
     .Ok(found) => found,
     .Err(e) => {
-      return(.Skipped(why : Skip.Facts(why : e)));
+      return(.Skipped(why : Skip.Facts(word : String.from(_fault_word(&e.why)), text : derive_error_text(&e))));
     }
   );
   graph := build_graph(body);
   match(
     solve(body, &graph, &facts, switches),
-    .Ok(verdict) => .Judged(entries : verdict.entries, unreached : _unreached(body)),
+    .Ok(verdict) => .Judged(entries : verdict.entries.clone(), unreached : _unreached(body)),
     .Err(why) => .Skipped(why : Skip.Misfit(why : why))
   )
 });
@@ -181,7 +182,7 @@ pass_half :: (fn(j : &Judgement, ensures(half.text.starts_with("pass=") && (!hal
       why,
       .Open => PassHalf(text : String.from("pass=skip:open"), rejects : false, detail : .None),
       .NotBuilt => PassHalf(text : String.from("pass=skip:phase"), rejects : false, detail : .None),
-      .Facts(e) => PassHalf(text : `pass=skip:facts:${_fault_word(&e.why)}`, rejects : false, detail : .Some(derive_error_text(e))),
+      .Facts(word, text) => PassHalf(text : `pass=skip:facts:${word}`, rejects : false, detail : .Some(text.clone())),
       .Misfit(text) => PassHalf(text : String.from("pass=skip:misfit"), rejects : false, detail : .Some(text.clone()))
     )
   )
@@ -190,7 +191,7 @@ pass_half :: (fn(j : &Judgement, ensures(half.text.starts_with("pass=") && (!hal
 /// by the solver's names and separated by commas (`H3,rule-3`). A name that
 /// is no rule is an error, so a misspelled run is not a run with every rule
 /// on.
-switches_without :: (fn(names : &String, ensures(match(&r, .Ok(s) => (names.len() > usize(0)) || (s.off == u32(0)), .Err(why) => (why.len() > usize(0))))) -> (r : Result(Switches, String)))({
+switches_without :: (fn(names : &String, ensures(match(&r, .Ok(s) => ((names.len() > usize(0)) || (s.off == u32(0))), .Err(why) => (why.len() > usize(0))))) -> (r : Result(Switches, String)))({
   mut(switches) := Switches.all();
   rules := all_rules();
   parts := names.split(",").map(piece => piece.to_string()).collect(ArrayList(String));
