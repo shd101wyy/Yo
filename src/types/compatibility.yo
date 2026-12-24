@@ -15,7 +15,7 @@ pragma(Pragma.AllowUnsafe);
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name } :: import("./creators.yo");
 { is_int_type, is_float_type, is_some_type, is_dyn_type, is_never_type, is_numeric_type, is_bool_type } :: import("./guards.yo");
 { type_to_string } :: import("./string.yo");
-{ type_contains_some_type, get_all_some_types, resolve_cell_chain, is_bound_closure_identity } :: import("./utils.yo");
+{ type_contains_some_type, get_all_some_types, resolve_cell_chain, is_bound_closure_identity, is_opaque_value_type } :: import("./utils.yo");
 { TypeTag } :: import("./tags.yo");
 { RefCell } :: import("std/sync/refcell");
 {
@@ -529,6 +529,15 @@ _compat_impl :: (
       i = (i + usize(1));
     });
     return(true);
+  });
+  // --- Opaque value type vs concrete -----------------------------------------
+  // `Impl(Num)` and the type `C` it hides are one C type and two Yo types: a
+  // slot that names `C` takes no `Impl(Num)`, nor the other way round. Only a
+  // comparison that asks for the C type reads the resolution (`Identity`,
+  // which keys the specialization caches)
+  // (issues/fixed/2026-12-24-an-opaque-value-is-accepted-where-its-hidden-type-is-written.md).
+  if(!identity && (is_some_type(actual) != is_some_type(expected)) && (is_opaque_value_type(actual) || is_opaque_value_type(expected)), {
+    return(false);
   });
   // A bound that mentions the SomeT itself (`A <: Add(A)`) is skipped here: it
   // can be judged only with its trait constructor re-applied at the candidate
