@@ -1,0 +1,129 @@
+//! A callee that is a value a call produces runs before the arguments.
+//! issues/fixed/2026-12-23-a-callee-that-is-a-call-runs-after-the-arguments.md
+pragma(Pragma.SkipWasm32Emscripten);
+pragma(Pragma.SkipWasm32Wasi);
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+
+(mut(g_log) : i64) = i64(0);
+_log :: (fn(digit : i64) -> unit)({
+  g_log = ((g_log * i64(10)) + digit);
+});
+_arg :: (fn(digit : i64, n : i32) -> i32)({
+  _log(digit);
+  n
+});
+F :: (fn(a : i32, b : i32) -> i32);
+_sub :: (fn(a : i32, b : i32) -> i32)({
+  _log(i64(9));
+  a - b
+});
+_get :: (fn() -> F)({
+  _log(i64(1));
+  _sub
+});
+(mut(g_drops) : i32) = i32(0);
+Token :: struct(text : String);
+impl(
+  Token,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + i32(1));
+    })
+  )
+);
+_token :: (fn() -> Token)(Token(text : String.from("a token that is on the heap, not inline")));
+_adder :: (fn(k : i32) -> Impl(Fn(a : i32, b : i32) -> i32))({
+  _log(i64(1));
+  t := _token();
+  { k, t }(a, b) => (a + b + (k + i32(t.text.len())))
+});
+Caller :: struct(f : Box(Dyn(Fn(n : i32) -> i32)));
+impl(
+  Caller,
+  fun : (fn(self : &Self) -> &Dyn(Fn(n : i32) -> i32))({
+    _log(i64(1));
+    &self.f.*
+  })
+);
+_first :: (fn() -> usize)({
+  _log(i64(1));
+  usize(0)
+});
+_later :: (fn(digit : i64, n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    _log(digit);
+    n
+  })
+);
+
+test("a returned function runs after its own call and the arguments", {
+  g_log = i64(0);
+  assert(_get()(_arg(i64(2), i32(7)), _arg(i64(3), i32(2))) == i32(5), "value");
+  assert(g_log == i64(1239), "callee, first argument, second argument, body");
+});
+test("a returned closure", {
+  g_log = i64(0);
+  g_drops = i32(0);
+  {
+    r := _adder(i32(4))(_arg(i64(2), i32(7)), _arg(i64(3), i32(2)));
+    assert(r == i32(52), "value");
+    assert(g_log == i64(123), "callee, first argument, second argument");
+  };
+  assert(g_drops == i32(1), "the closure's capture is dropped once");
+});
+test("a closure behind a returned `&Dyn`", {
+  k := i32(4);
+  c := Caller(
+    f : dyn(
+      Box.new((n : i32) => {
+        _log(i64(9));
+        n + k
+      })
+    )
+  );
+  g_log = i64(0);
+  assert(c.fun()(_arg(i64(3), i32(1))) == i32(5), "value");
+  assert(g_log == i64(139), "callee, argument, body");
+});
+test("a function read through an index call", {
+  mut(fs) := ArrayList(F).new();
+  fs.push(_sub);
+  g_log = i64(0);
+  assert(fs(_first())(_arg(i64(2), i32(7)), _arg(i64(3), i32(2))) == i32(5), "value");
+  assert(g_log == i64(1239), "index, first argument, second argument, body");
+});
+_add :: (fn(a : i32, b : i32) -> i32)(a + b);
+test("a function variable that an argument assigns", {
+  (mut(f) : F) = _sub;
+  r := f({
+    f = _add;
+    i32(7)
+  }, i32(2));
+  assert(r == i32(5), "the callee is read before the argument assigns it");
+  assert(f(i32(7), i32(2)) == i32(9), "the assignment stays");
+});
+test("in a task, with an argument that suspends", {
+  k := i32(4);
+  c := Caller(f : dyn(Box.new((n : i32) => (n + k))));
+  g_drops = i32(0);
+  r := io.await(
+    io.async((e : Io) => {
+      g_log = i64(0);
+      a := _get()(e.await(_later(i64(2), i32(7), e)), _arg(i64(3), i32(2)));
+      assert(g_log == i64(1239), "function: callee, arguments, body");
+      g_log = i64(0);
+      b := _adder(i32(4))(e.await(_later(i64(2), i32(7), e)), e.await(_later(i64(3), i32(2), e)));
+      assert(g_log == i64(123), "closure: callee, arguments");
+      g_log = i64(0);
+      d := c.fun()(e.await(_later(i64(3), i32(1), e)));
+      assert(g_log == i64(13), "Dyn: callee, argument");
+      a + b + d
+    })
+  );
+  assert(r == i32(62), "every value arrived");
+  assert(g_drops == i32(1), "the closure's capture is dropped once");
+});

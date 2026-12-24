@@ -1,0 +1,33 @@
+// expect: accept
+// Reborrows erased for one call each.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+Grow :: trait(
+  go : (fn(self : &mut Self) -> unit)
+);
+impl(ArrayList(i32), Grow(go : (fn(self : &mut Self) -> unit)(grow(&mut self.*))));
+D :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(d : &mut(Dyn(Grow), p)));
+run :: (fn(d : &mut Dyn(Grow)) -> unit)(d.go());
+f :: (fn(x : &mut &mut ArrayList(i32)) -> unit)({
+  run(dyn(&mut x.*.*));
+  run(dyn(&mut x.*.*));
+});
+main :: (fn() -> unit)({
+  mut(xs) := one();
+  mut(r) := &mut xs;
+  f(&mut r);
+  println(xs.len());
+});
+export(main);

@@ -481,6 +481,15 @@ Around them:
   element while the reborrow lived). The union is what keeps the holder
   frozen while the reborrow lives; the first text asserted that in prose,
   the type now carries it.
+  The same holds of a `&mut` read through a `&mut` path, and for a reborrow
+  of either mode: `&mut x.*.*` through `x : &mut &mut(T, q)`, `&mut self.m.f`
+  through `self : &mut Self`, a list element's `&mut xs(i).*` have `x`,
+  `self` and `xs` in their origin (`REFERENCES_AND_ORIGINS.reborrow-outer`,
+  2026-12-23). A shared reference on the way ends the walk: it is `Copy`, so
+  what it points to is reached without the place that stores it. A holder of
+  this body (a by-value `h`, `&mut h.m.f`) is frozen by the reborrow and does
+  not bound it, unless its type has a `Drop` that may write through the
+  reference.
   A reborrow STORED into a parameter's storage (`a.* = .Some(&mut b.*)`,
   a field store `a.r = …`, a store through a cell's `&` path) lands in the
   caller's storage and is for the origin the holder's type spells (`p`),
