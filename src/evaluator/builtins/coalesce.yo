@@ -64,7 +64,8 @@
 { Token } :: import("../../token.yo");
 { value_contains_unknown } :: import("../../value.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
-{ format_error_message_with_help, with_code } :: import("../../error.yo");
+{ YoError, format_error_message_with_help, with_code } :: import("../../error.yo");
+{ flow_violation_pending, reraise_flow_violation } :: import("../../types/flowability.yo");
 { E_COALESCE_LEFT, E_TYPE_MISMATCH } :: import("../../diagnostics.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { result_chain_names, result_chain_leaves_into, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, variable_is_reference_binding, note_coalescing_left, _first_token_of } :: import("../utils.yo");
@@ -156,23 +157,23 @@ _left_text :: (fn(e : &AstExpr, left : &AstExpr, ensures(r.len() > usize(0))) ->
 /// The error for a left side that is no `Option(T)` by value, `.None` when it
 /// is one. `ty` is its type, the referent's when `through_ref`.
 _left_side_error :: (
-  fn(e : &AstExpr, left : &AstExpr, ty : &TypeValue, through_ref : bool, ensures(!through_ref || r.is_some())) -> (r : Option(AnyError))
+  fn(e : &AstExpr, left : &AstExpr, ty : &TypeValue, through_ref : bool, ensures(!through_ref || r.is_some())) -> (r : Option(YoError))
 )({
   x := _left_text(e, left);
   shown := type_to_string_for_message(ty);
   payload := option_shape_payload(ty);
   message := cond(
     (through_ref && payload.is_some()) => `the left side of \`??\` is a reference to an \`${shown}\`, and \`??\` takes the \`Option\` itself, by value.`,
-    payload.is_some() => return(Option(AnyError).None),
-    result_shape_error(ty).is_some() => `\`??\` takes an \`Option\` on its left, and this is a \`${shown}\`: \`??\` would drop the error without a word.`,
-    true => `\`??\` takes an \`Option\` on its left, and this is ${if(through_ref, String.from("a reference to "), String.new())}a \`${shown}\`, which is never absent.`
+    payload.is_some() => return(Option(YoError).None),
+    result_shape_error(ty).is_some() => `\`??\` takes an \`Option\` on its left, and the type of this is \`${shown}\`: \`??\` would drop the error without a word.`,
+    true => `\`??\` takes an \`Option\` on its left, and the type of this is \`${if(through_ref, String.from("&"), String.new())}${shown}\`, which is never absent.`
   );
   help := cond(
     payload.is_some() => `\`${x}.as_ref() ?? …\` yields a reference to the payload (and the right side is a reference too)${if(type_lacks_clone(ty), String.new(), `, \`${x}.clone() ?? …\` a copy of it`)}`,
     result_shape_error(ty).is_some() => `return the error with \`try(${x})\`, drop it in writing with \`${x}.ok() ?? …\`, or use it with \`${x}.unwrap_or_else(e => …)\` or a \`match\``,
     true => `write \`${x}\` alone`
   );
-  Option(AnyError).Some(dyn(Box.new(with_code(format_error_message_with_help(_first_token_of(left, &ast_expr_token(left)), &message, Option(String).Some(help)), E_COALESCE_LEFT))))
+  Option(YoError).Some(with_code(format_error_message_with_help(_first_token_of(left, &ast_expr_token(left)), &message, Option(String).Some(help)), E_COALESCE_LEFT))
 });
 /// The error for a right side whose type is not the payload's, once it is
 /// evaluated; `.None` when its type is unknown or right, or it never yields.
@@ -185,16 +186,16 @@ _right_side_error :: (fn(e : &AstExpr, ops : &_Operands, payload : &TypeValue, c
   x := _left_text(e, &ops.left);
   shown := type_to_string_for_message(&rt);
   want := type_to_string_for_message(payload);
-  message := `the right side of \`??\` is the value used when the left side is \`.None\`, so it is a \`${want}\`, the payload of the left side, and this is a \`${shown}\`.`;
+  message := `the right side of \`??\` is the value used when the left side is \`.None\`, so its type is the payload's, \`${want}\`, and the type of this is \`${shown}\`.`;
   help := cond(
     match(option_shape_payload(&rt), .Some(p) => are_types_compatible(&p, payload), .None => false) =>
       Option(String).Some(`to try another \`Option\` next and then a value, group to the right: \`${x} ?? (b ?? c)\`; for an \`Option\` result, \`${x}.or(b)\``),
     (t_slot_is_borrow(payload) && are_types_compatible(&rt, &t_slot_pointee(payload))) => {
       pointee := t_slot_pointee(payload);
       cond(
-        !type_requires_explicit_copy(&pointee) => Option(String).Some(`\`${x}.copied() ?? …\` yields a \`${type_to_string_for_message(&pointee)}\``),
+        !type_requires_explicit_copy(&pointee) => Option(String).Some(`\`${x}.copied() ?? …\` yields \`${type_to_string_for_message(&pointee)}\``),
         type_lacks_clone(&pointee) => Option(String).None,
-        true => Option(String).Some(`\`${x}.cloned() ?? …\` yields a \`${type_to_string_for_message(&pointee)}\``)
+        true => Option(String).Some(`\`${x}.cloned() ?? …\` yields \`${type_to_string_for_message(&pointee)}\``)
       )
     },
     true => Option(String).None
@@ -267,12 +268,13 @@ evaluate_coalesce :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCon
     match(
       get_variables_from_env(env, ast_expr_token(&ops.left).*.value.*.clone()).last().cloned(),
       .Some(v) => if(variable_is_reference_binding(&v), {
-        match(_left_side_error(expr, &ops.left, &variable_value_type(&v), true), .Some(err) => return(.Err(err)), .None => ());
+        match(_left_side_error(expr, &ops.left, &variable_value_type(&v), true), .Some(err) => return(.Err(dyn(Box.new(err)))), .None => ());
       }),
       .None => ()
     );
   });
   note_coalescing_left(&ast_expr_token(&ops.left));
+  flagged_before := flow_violation_pending();
   first := evaluate_expression_raw(&try(_expansion_of(expr, &ops, false)), env, ctx);
   id := ast_expr_id(expr);
   chosen := if(first.is_ok() && g_co_constants.with_mut({ id }(s) => s.remove(&id)), {
@@ -294,7 +296,15 @@ evaluate_coalesce :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCon
         .Some(li) => {
           lt := li.ty();
           if(get_all_some_types(&lt).len() == usize(0), {
-            match(_left_side_error(expr, &ops.left, &t_slot_pointee(&lt), t_slot_is_borrow(&lt)), .Some(le) => return(.Err(le)), .None => ());
+            match(
+              _left_side_error(expr, &ops.left, &t_slot_pointee(&lt), t_slot_is_borrow(&lt)),
+              .Some(le) => {
+                // The violation the binding flagged is this left side's own.
+                if(!flagged_before, try(reraise_flow_violation(&le, ctx)));
+                return(.Err(dyn(Box.new(le))));
+              },
+              .None => ()
+            );
           });
         },
         .None => ()
@@ -327,7 +337,7 @@ evaluate_coalesce_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut E
   v := match(get_variables_from_env(env, &subject).last().cloned(), .Some(x) => x, .None => return(.Ok(Rc.clone(expr.*))));
   subject_ty := variable_value_type(&v);
   is_ref := (variable_is_reference_binding(&v) || t_slot_is_borrow(&variable_slot_type(&v)));
-  match(_left_side_error(&written, &src.left, &t_slot_pointee(&subject_ty), is_ref), .Some(err) => return(.Err(err)), .None => ());
+  match(_left_side_error(&written, &src.left, &t_slot_pointee(&subject_ty), is_ref), .Some(err) => return(.Err(dyn(Box.new(err)))), .None => ());
   payload := match(option_shape_payload(&subject_ty), .Some(p) => p, .None => return(.Ok(Rc.clone(expr.*))));
   if(!ks.starts_with("c") && !ctx.force_compile_time_bindings && _is_known(&src.left, ctx), {
     source_id := ast_expr_id(&written);
