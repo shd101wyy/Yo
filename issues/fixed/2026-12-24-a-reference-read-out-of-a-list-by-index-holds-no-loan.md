@@ -46,10 +46,10 @@ out = a(usize(0));
 
 ## Fix
 
-R-INDEX: an element read out of a collection holds what the collection holds (`_element_held_into`), whether the element is a reference or a value that holds one. Through a local reference to the collection it is what the collection it refers to holds. A copy of an element does not borrow the collection itself, so the list may change after the read.
+R-INDEX: an element read out of a collection holds what the collection holds (`_element_held_into`), whether the element is a reference or a value that holds one. Through a local reference to the collection it is what the collection it refers to holds. A copy of an element does not borrow the collection itself, so the list may change after the read. A call that takes the element as an argument is judged the same way (`reference_value_root_held`), and `k(i).*` is yielded only where the element points (`_element_referent_root_error`, `src/evaluator/builtins/ptr-fns.yo`).
 
 `_static_value_roots` reads an element as its collection, a parameter included.
 
 ## Tests
 
-`tests/origins/unsound/element-read-*.yo`: every way in, with an accepted twin (`-pos`) beside it.
+`tests/origins/unsound/element-read-*.yo`: every way in, with an accepted twin (`-pos`) beside it. A closure that returns an element of a captured list is refused in both forms, which is `issues/2026-12-24-a-closure-cannot-return-an-element-of-a-captured-list-in-a-variant.md`.
