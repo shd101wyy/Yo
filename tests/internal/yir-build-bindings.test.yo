@@ -2,45 +2,21 @@
 //! (`src/evaluator/yir-build/bindings.yo`).
 //!
 //! Each program of `tests/yir/dump/bind/` is evaluated in this process with
-//! the builder on, and the dump of its last function is compared with the
+//! the builder on, and the dump of its function `probe` is compared with the
 //! golden beside it (`<name>.yir`). A golden is changed by hand from what a
 //! failing run prints, after reading it against
-//! plans/backlog/LOAN_FACTS_PASS.md §4.1.
-//!
-//! A head of a family that is not written yet is lowered to `opaque` here,
-//! so that the statements of this family can be seen around it. No such
-//! head may be one of this family's, which the test asserts.
+//! plans/backlog/LOAN_FACTS_PASS.md §4.1. The programs call functions, index
+//! arrays and make closures, so every family of the builder takes part.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
 { read_to_string } :: import("std/fs/file");
 { println } :: import("std/fmt");
 { assert } :: import("std/assert");
-{ AstExpr, ast_expr_id } :: import("../../src/expr.yo");
-{ expr_info_lowered_to, lookup_lowering } :: import("../../src/expr-info.yo");
 { mm_load_file, mm_preload_prelude, mm_invalidate_document, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
-{ Body, Rvalue } :: import("../../src/yir/body.yo");
+{ Body } :: import("../../src/yir/body.yo");
 { dump_body } :: import("../../src/yir/dump.yo");
-{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, lower_node } :: import("../../src/evaluator/yir-build/build.yo");
-{ Lower, Lowered, Stop, Want, set_lower_fn } :: import("../../src/evaluator/yir-build/walk.yo");
-/// The dispatch, with `opaque` for a head no family lowers yet.
-_lower_or_opaque :: (fn(lx : &mut Lower, node : &AstExpr, want : Want) -> Result(Lowered, Stop))(
-  match(
-    lower_node(lx, node, want),
-    .Ok(got) => .Ok(got),
-    .Err(stop) => match(
-      stop,
-      .Unlowered(head) => {
-        rewritten := (expr_info_lowered_to(&try(lx.info(node))).is_some() || lookup_lowering(ast_expr_id(node)).is_some());
-        assert(rewritten || ((head != "=") && (head != ":=") && (head != ":")), `the bind family left \`${head}\` unlowered`);
-        ty := try(lx.type_of(node));
-        none := lx.b.no_operands();
-        lx.deliver_rvalue(node, Rvalue.Opaque(node : ast_expr_id(node), ty : ty, operands : none), want)
-      },
-      .Fault(rule, what, at) => .Err(Stop.Fault(rule : rule, what : what, at : at))
-    )
-  )
-);
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
 /// Evaluate the program at `path` with the builder on and return the bodies
 /// it lowered. The fault of a refused body is printed; the body is missing
 /// from the list, so its golden does not match.
@@ -59,25 +35,22 @@ _lower_program :: (fn(path : &String, std_path : &String, io : Io) -> ArrayList(
   assert(outcome.ok, `${path} does not evaluate: ${why}`);
   yir_take_bodies()
 });
-/// The dump of the last function of the program `name`: the body that
-/// starts furthest down its file.
+/// The dump of the function `probe` of the program `name`, empty when it
+/// was not lowered.
 _dump_of :: (fn(name : &str, std_path : &String, io : Io) -> String)({
   path := `tests/yir/dump/bind/${name}.yo`;
   bodies := _lower_program(&path, std_path, io);
-  (mut(text) : String) = String.new();
-  (mut(row) : u32) = u32(0);
   (mut(i) : usize) = usize(0);
   while(i < bodies.len(), i = (i + usize(1)), {
-    at := Rc.clone(&bodies(i).key.at);
-    if(at.*.module_path.*.ends_with(&path) && (at.*.row >= row), {
-      row = at.*.row;
-      text = dump_body(&bodies(i));
+    text := dump_body(&bodies(i));
+    if(text.starts_with(`body probe `), {
+      return(text);
     });
   });
-  text
+  String.new()
 });
-/// Lower the program `name` and compare the dump of its last function with
-/// its golden; the dump is printed when they differ.
+/// Lower the program `name` and compare the dump of its `probe` with its
+/// golden; the dump is printed when they differ.
 _matches_golden :: (fn(name : &str, std_path : &String, io : Io) -> bool)({
   text := _dump_of(name, std_path, io);
   golden_path := `tests/yir/dump/bind/${name}.yir`;
@@ -92,20 +65,22 @@ _matches_golden :: (fn(name : &str, std_path : &String, io : Io) -> bool)({
 });
 /// How many of this family's programs do not match their goldens.
 _mismatches :: (fn(std_path : &String, io : Io) -> usize)({
-  // The builder registers its dispatch with the first body it builds; the
-  // one with `opaque` replaces it after.
-  first := String.from("tests/yir/dump/bind/first.yo");
-  assert(_lower_program(&first, std_path, io).len() == usize(1), "the first body was not built");
-  set_lower_fn(_lower_or_opaque);
   mut(names) := ArrayList(&(str, static)).new();
   names.push("binding");
   names.push("assign-plain");
   names.push("assign-field");
   names.push("assign-in-its-right-side");
   names.push("assign-value");
+  names.push("assign-call-place");
+  names.push("assign-index-call");
   names.push("borrow");
+  names.push("borrow-slice");
+  names.push("write-through");
   names.push("repoint");
+  names.push("repoint-move");
+  names.push("reference-result");
   names.push("destructure");
+  names.push("closure");
   (mut(wrong) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
   while(i < names.len(), i = (i + usize(1)), {

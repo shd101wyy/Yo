@@ -21,7 +21,8 @@
 //!   `p` is evaluated once, after the right side. The old value is the
 //!   assignment expression's value. It is saved when its type has drop glue
 //!   or its value is used, and it is dropped where the evaluator says: right
-//!   after the store, where its storage ends too, or with its block.
+//!   after the store, where its storage ends too, or with its block. The
+//!   store of `consume(p = v)` has no old value.
 //!   The value of an `io.async` stored in a slot that erases its future is
 //!   started first (`Lower.start_future`).
 //! - `cur = &p`, and `a = m` with `m` a reference: the binding holds another
@@ -59,13 +60,13 @@
 { t_ptr, t_unit, t_void } :: import("../../types/creators.yo");
 { is_atomic_counted_handle_type, is_counted_handle_type, is_unit_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ type_needs_drop, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { is_temp_variable_name } :: import("../../utils.yo");
 { lookup_arm_entry_drops, lookup_destructure_lends } :: import("../../pattern.yo");
 { consuming_destructure_source_at, variable_is_reference_binding } :: import("../utils.yo");
 { CastKind, Callee, DropWhy, LocalId, LocalKind, Operand, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt } :: import("../../yir/body.yo");
-{ place_type, step_base } :: import("../../yir/place-type.yo");
+{ has_drop_glue, place_type, step_base } :: import("../../yir/place-type.yo");
 { YirKind, StmtForm } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, lower_effect, lower_into, lower_operand_before, lower_place, ref_depth } :: import("./walk.yo");
 { field_index, lower_const, place_of_variable } :: import("./places.yo");
@@ -501,6 +502,17 @@ _lower_target :: (
   });
   .Ok(place)
 });
+/// Whether something drops the old value `name` of the assignment `node`
+/// when nothing uses it: the assignment itself (the recorded drop), or a
+/// block's list. `consume(p = v)` marks it consumed and nothing drops it,
+/// since `p` held no value: the assignment only stores.
+_drops_old_value :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(bool, Stop)))({
+  if(lookup_immediate_old_value_drop(ast_expr_id(node)).is_some(), {
+    return(.Ok(true));
+  });
+  v := try(_variable_named(lx, node, name));
+  .Ok(v.*.consumed_at_token().is_none())
+});
 // ---------------------------------------------------------------------------
 // Assignment
 // ---------------------------------------------------------------------------
@@ -545,7 +557,7 @@ _lower_assignment :: (
   (mut(saved) : Option(PlaceId)) = Option(PlaceId).None;
   match(
     &old_name,
-    .Some(name) => if(used || type_needs_drop(&ty), {
+    .Some(name) => if(used || (has_drop_glue(&ty) && try(_drops_old_value(lx, node, name))), {
       l := lx.hidden(LocalKind.Old, &ty, &ast_expr_token(node));
       v := try(_variable_named(lx, node, name));
       lx.bind_temp(&v, l);
@@ -559,14 +571,17 @@ _lower_assignment :: (
   p := lx.node_prov(node);
   _s := lx.assign(place, Rvalue.Use(operand : started), p);
   // A statement's old value that the evaluator drops at once
-  // (`_drop_unused_old_value_now`). Any other is on its block's list.
-  match(
-    lookup_immediate_old_value_drop(ast_expr_id(node)),
-    .Some(drop_expr) => {
-      try(_drop_now(lx, node, &drop_expr, DropWhy.OldValue, Reason.OldValue));
-    },
-    .None => ()
-  );
+  // (`_drop_unused_old_value_now`). Any other is on its block's list. It
+  // places one for a plain struct too, which owns nothing and is not saved.
+  if(saved.is_some(), {
+    match(
+      lookup_immediate_old_value_drop(ast_expr_id(node)),
+      .Some(drop_expr) => {
+        try(_drop_now(lx, node, &drop_expr, DropWhy.OldValue, Reason.OldValue));
+      },
+      .None => ()
+    );
+  });
   match(
     saved,
     .Some(old_place) => if(used, {
