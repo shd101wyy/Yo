@@ -358,19 +358,18 @@ impl(
   }),
   /// A sum of atoms that is the same fraction wherever the bounds that the
   /// solution meets are met: no integers meet them at once, so both sides of a
-  /// cut there leave the solution's face. With `fixed`, only variables with one
-  /// possible value count, and both sides are closed.
-  face : (fn(self : &Self, fixed : bool, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
+  /// cut there leave the solution's face. The bounds are those of the variables
+  /// with one possible value, then those of sums, then those of one atom, which
+  /// are mostly earlier cuts: a cut that rests on one of these moves with it.
+  /// `last` is the last of the three that counts.
+  face : (fn(self : &Self, last : u8, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
     mut(rows) := ArrayList(u32).new();
-    // The variables with one possible value first, and the bounds of one atom
-    // last: most of these are earlier cuts, and a cut that rests on one moves with
-    // it.
     for([u8(0), u8(1), u8(2)], turn => {
       for(self.value.indices(), v => {
         low := match(&self._low(v), .Some(b) => (b.at == self.value(v)), .None => false);
         high := match(&self._high(v), .Some(b) => (b.at == self.value(v)), .None => false);
         mine := cond((low && high) => u8(0), (self.atoms(v) == _NONE) => u8(1), true => u8(2));
-        if((low || high) && (mine == turn) && ((mine == u8(0)) || !fixed), rows.push(u32(v)));
+        if((low || high) && (mine == turn) && (mine <= last), rows.push(u32(v)));
       });
     });
     self._lattice(&rows)
