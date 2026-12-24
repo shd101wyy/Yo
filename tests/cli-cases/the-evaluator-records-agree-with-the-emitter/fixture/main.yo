@@ -1,0 +1,87 @@
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ yield_now } :: import("std/async/waker");
+D :: struct(n : i32);
+impl(D, Drop(drop : (fn(self : &mut Self) -> unit)(println(`drop ${self.n}`))));
+make :: (fn(n : i32, io : Io) -> Impl(Future(D)))(
+  io.async({ n }(e : Io) => {
+    e.await(yield_now(e));
+    D(n : n)
+  })
+);
+text :: (fn(io : Io) -> Impl(Future(String)))(io.async((io : Io) => String.from("text")));
+arm :: (fn(flag : bool, io : Io) -> Impl(Future(String)))(
+  io.async((io : Io) => {
+    out := cond(
+      flag => {
+        a := io.await(text(io));
+        b := io.await(text(io));
+        `${a}|${b.to_string()}`
+      },
+      true => String.from("no")
+    );
+    out
+  })
+);
+early :: (fn(flag : bool) -> String)({
+  if(flag, return(String.from("early")));
+  s := String.from("late");
+  if(s.starts_with(String.from("l")) && (s == `la${"te"}`), return(s));
+  String.from("end")
+});
+// The future these two return is not the first one they build.
+later_block :: (fn(io : Io) -> Impl(Future(i32)))({
+  first := io.async((e : Io) => {
+    e.await(yield_now(e));
+    i32(1)
+  });
+  k := i32(40);
+  second := io.async({ k, first }(e : Io) => {
+    e.await(yield_now(e));
+    k + e.await(first)
+  });
+  second
+});
+one :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    n
+  })
+);
+later_call :: (fn(io : Io) -> Impl(Future(i32)))({
+  helper := io.async((e : Io) => {
+    e.await(yield_now(e));
+    i32(7)
+  });
+  _h := helper;
+  one(i32(5), io)
+});
+// The discarded value has a frame slot and no C local.
+discard :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((e : Io) => {
+    mut(i) := i32(0);
+    while(i < i32(2), i = (i + i32(1)), {
+      _ := e.await(make(i, e));
+    });
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  {
+    a := io.await(make(i32(1), io));
+    println(`${a.n}`);
+  };
+  {
+    io.await(make(i32(2), io));
+  };
+  println(io.await(arm(true, io)));
+  println(early(false));
+  io.await(discard(io));
+  cell := RefCell(i32).new(i32(3));
+  println(`${cell.with(cur => cur.*)}`);
+  parts := String.from("x/y").split(String.from("/")).map(piece => piece.to_string()).collect(ArrayList(String));
+  println(`${parts.len()}`);
+  println(`${io.await(later_block(io))} ${io.await(later_call(io))}`);
+});
+export(main);

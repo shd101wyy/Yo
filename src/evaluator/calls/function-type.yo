@@ -125,6 +125,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../context.yo");
 { stable_func_id, display_module_path, debug_knob } :: import("../../utils.yo");
 { register_func_type, get_func_type, mark_fn_unemittable } :: import("../../function-value.yo");
+{ note_opaque_result } :: import("../../lowering-records.yo");
 { get_all_some_types, is_static_view_slot, flow_rule_judges, type_exposes_raw_pointer, fn_param_is_ptr_borrow, is_bare_callable_into_dyn_fn, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { are_types_compatible, are_types_compatible_invariant } :: import("../../types/compatibility.yo");
 { format_error_message, yo_error_from_diagnostics, YoError, with_code_carried, primary_diagnostic_code } :: import("../../error.yo");
@@ -2511,6 +2512,11 @@ try_to_implement_function_by_function_type :: (
               );
             });
           });
+          match(
+            flow_out.get(usize(0)),
+            .Some(or_body) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(or_body)), .Some(or_info) => note_opaque_result(ast_expr_id(&fb), &result_box, &or_info.ty()), .None => ()),
+            .None => ()
+          );
           // When the declared return type is a SomeType (Impl(...)) with no
           // resolution and the def-time-evaluated body has a concrete type,
           // that type is the opaque return's hidden type. For a body that is

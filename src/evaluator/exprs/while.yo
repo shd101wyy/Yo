@@ -358,9 +358,9 @@ evaluate_loop_clause :: (
 /// unrolled, each iteration evaluated after the previous one, so it has no back
 /// edge to judge.
 _end_loop_borrows :: (
-  fn(depth : usize, region : usize, loop_expr : &AstExpr, head : &ArrayList(AstExpr), body : &AstExpr, ctx : &EvalContext, is_runtime : bool, ensures(r.is_ok() || is_runtime)) -> (r : Result(unit, AnyError))
+  fn(depth : usize, region : usize, loop_expr : &AstExpr, head : &ArrayList(AstExpr), body : &AstExpr, env : &Environment, ctx : &EvalContext, is_runtime : bool, ensures(r.is_ok() || is_runtime)) -> (r : Result(unit, AnyError))
 )({
-  try(local_borrow_loop_end(depth, loop_expr, head, body, ctx, check : is_runtime));
+  try(local_borrow_loop_end(depth, loop_expr, head, body, env, ctx, check : is_runtime));
   local_borrow_flow_region_end(region);
   .Ok(())
 });
@@ -667,7 +667,7 @@ _unroll_comptime_loop :: (
     // The loop is entered on some paths only, and its copies are judged one
     // after the other: the region closes with the first one.
     if(bodies.len() == usize(1), {
-      try(_end_loop_borrows(borrow_depth, borrow_region, expr, borrow_head, &body, ctx, false));
+      try(_end_loop_borrows(borrow_depth, borrow_region, expr, borrow_head, &body, &env, ctx, false));
     });
     // A generic function's body is tried at its definition, before its
     // compile-time parameters have values, and an exit that asks one is on
@@ -925,7 +925,7 @@ evaluate_while :: (
     .Some(v) => match(v, Rc(.BoolVal(b)) => !b, _ => false)
   );
   if(eff_cond_is_false, {
-    try(local_borrow_loop_end(loop_depth, expr, &loop_head, &body_expr, ctx, check : false));
+    try(local_borrow_loop_end(loop_depth, expr, &loop_head, &body_expr, &env, ctx, check : false));
     local_borrow_flow_region_end(loop_region);
     out_info := new_expr_info(&env, t_unit());
     out_info.set_value(
@@ -1043,7 +1043,7 @@ evaluate_while :: (
     // The body only continues: the arm below evaluates the step first.
     only_continues := (has_control_flow(body_info.control_flow(), .Continue) && !(has_control_flow(body_info.control_flow(), .Return) || has_control_flow(body_info.control_flow(), .Break)));
     if(!only_continues, {
-      try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, ctx, is_runtime_loop));
+      try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, &env, ctx, is_runtime_loop));
     });
     // --- return ---
     if(has_control_flow(body_info.control_flow(), .Return), {
@@ -1107,7 +1107,7 @@ evaluate_while :: (
           updated_env_cont = match(step_info_cont_opt, .Some(si) => expr_info_adopt_env(&si), .None => updated_env_cont);
         }
       );
-      try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, ctx, is_runtime_loop));
+      try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, &env, ctx, is_runtime_loop));
       // If the condition is compile-time known, re-evaluate the loop.
       if(eff_cond_is_true, {
         return(.Ok(try(recur(expr, &updated_env_cont, ctx, comptime_iteration_count + usize(1)))));
@@ -1174,7 +1174,7 @@ evaluate_while :: (
       env = match(step_info_s_opt, .Some(si) => expr_info_adopt_env(&si), .None => env);
     }
   );
-  try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, ctx, is_runtime_loop));
+  try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, &env, ctx, is_runtime_loop));
   if(is_runtime_loop, {
     try(check_loop_flow(&loop_ctx, &cond_exit, true, loop_has_normal_exit, &env, expr));
   });

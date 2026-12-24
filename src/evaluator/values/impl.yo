@@ -113,6 +113,7 @@ pragma(Pragma.AllowUnsafe);
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
+{ note_opaque_result } :: import("../../lowering-records.yo");
 { EvalValue, EvalValueNode, FuncValData, create_type_value, create_unknown_val, lookup_enum_cfid, no_values, shared_values, lookup_type_ctor_value } :: import("../../value.yo");
 {
   EvalContext,
@@ -8077,8 +8078,9 @@ _register_concrete_trait_default :: (
     receiver_type_id : &String,
     entry_expr : &AstExpr,
     impl_expr : &AstExpr,
-    ctx : &mut EvalContext
-  ) -> Result(unit, AnyError)
+    ctx : &mut EvalContext,
+    ensures(match(&r, .Ok(_) => (get_trait_default(type_id_or_empty(trait_ty), d_label.clone()).is_none() || _has_member_of_trait(receiver_type_id, d_label, &type_id_or_empty(trait_ty))), .Err(_) => true))
+  ) -> (r : Result(unit, AnyError))
 )({
   trait_id := type_id_or_empty(trait_ty);
   match(
@@ -8209,6 +8211,11 @@ _register_concrete_trait_default :: (
           g_mat_default_err.with_mut(xs => xs.clear());
           _materialize_default_body(&d_body_clone, d_sub_ty.clone(), d_fresh_id.clone(), &d_env, ctx, &mut d_out);
           truncate_forcing_depths(d_depths);
+          match(
+            d_out.get(usize(0)),
+            .Some(d_eval_body) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(d_eval_body)), .Some(d_bi) => note_opaque_result(ast_expr_id(&d_body_clone), &t_slot_pointee(&fn_result_slot(&d_sub_ty)), &d_bi.ty()), .None => ()),
+            .None => ()
+          );
           d_env.pop_frame();
           ctx.self_type = d_saved_self;
           // Phase 6 step 2 (census site #14): with `Self` this
@@ -8340,7 +8347,7 @@ force_in_flight_field :: (
 });
 /// Force the member `field_idx` of the in-flight impl `stack_idx`, whose header
 /// is `hdr` (`force_in_flight_field`).
-_force_member_at :: (fn(stack_idx : usize, field_idx : usize, hdr : &ImplInFlightHeader) -> bool)({
+_force_member_at :: (fn(stack_idx : usize, field_idx : usize, hdr : &ImplInFlightHeader, ensures(!r || match(impl_in_flight_field_clone_at(stack_idx, field_idx), .Some(f) => match(f.state, .Unforced => false, _ => true), .None => false))) -> (r : bool))({
   pf := match(
     impl_in_flight_field_clone_at(stack_idx, field_idx),
     .Some(f) => f,
@@ -8434,7 +8441,7 @@ _force_member_at :: (fn(stack_idx : usize, field_idx : usize, hdr : &ImplInFligh
   )
 });
 /// Whether `receiver_id` has a registered member `label` of the trait `trait_id`.
-_has_member_of_trait :: (fn(receiver_id : &String, label : &String, trait_id : &String) -> bool)(
+_has_member_of_trait :: (fn(receiver_id : &String, label : &String, trait_id : &String, ensures(!r || !get_type_trait_methods_by_name(receiver_id, label).is_empty())) -> (r : bool))(
   methods_of_traits(&get_type_trait_methods_by_name(receiver_id, label), &single_trait_id(trait_id)).len() > usize(0)
 );
 /// The trait members being materialized from their defaults, as
@@ -8449,7 +8456,7 @@ _has_member_of_trait :: (fn(receiver_id : &String, label : &String, trait_id : &
 /// lacks it and it is a candidate: `bound_traits` names `Tr(A)`, or, with none
 /// named, `known` holds the member of another instance of `Tr`.
 in_flight_instance_members :: (
-  fn(receiver : &TypeValue, label : &String, known : &ArrayList(MethodEntry), bound_traits : &ArrayList(String)) -> ArrayList(MethodEntry)
+  fn(receiver : &TypeValue, label : &String, known : &ArrayList(MethodEntry), bound_traits : &ArrayList(String), ensures(match(members.last(), .Some(m) => (m.label == label.*), .None => true))) -> (members : ArrayList(MethodEntry))
 )({
   mut(own) := ArrayList(MethodEntry).new();
   stack_idx := match(impl_in_flight_index_declaring(receiver, label), .Some(i) => i, .None => return(own));
