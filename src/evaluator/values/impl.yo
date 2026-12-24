@@ -98,10 +98,10 @@ pragma(Pragma.AllowUnsafe);
   visibility_report_enabled
 } :: import("./type-trait-methods.yo");
 { reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
-{ is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
+{ t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
 { type_to_string, type_key_epoch, bump_type_shape_epoch } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
-{ is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, is_type_parameter_type } :: import("../../types/guards.yo");
+{ is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { unsafe_claim_gate, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
@@ -109,6 +109,7 @@ pragma(Pragma.AllowUnsafe);
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
+{ note_opaque_result } :: import("../../lowering-records.yo");
 { EvalValue, EvalValueNode, FuncValData, create_type_value, create_unknown_val, lookup_enum_cfid, no_values, shared_values, lookup_type_ctor_value } :: import("../../value.yo");
 {
   EvalContext,
@@ -158,7 +159,7 @@ pragma(Pragma.AllowUnsafe);
   sync_in_flight_ctx_at,
 } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id } :: import("../utils.yo");
+{ type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
 { E_WRITE_THROUGH_BORROW, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL } :: import("../../diagnostics.yo");
@@ -3884,7 +3885,7 @@ find_matching_negative_generic_impl :: (
 /// entry produced this candidate — same value as the registry
 /// key (`GenericImplEntry.trait_key`). The adapter that converts
 /// `MethodCandidate -> MethodEntry`
-/// (`_find_methods_from_generic_impls_as_method_entries`) threads
+/// (`find_generic_impl_method_entries`) threads
 /// this through so call-site code can disambiguate which trait
 /// contributed a method.
 MethodCandidate :: struct(
@@ -6748,6 +6749,18 @@ _with_origins_mapped :: (fn(ty : &TypeValue, map : &_OriginNameMap, depth : u32,
     if(is_static_origin(ty), {
       return(Option(TypeValue).Some(Rc.clone(ty)));
     });
+    match(
+      origin_argument_mark(ty),
+      .Some(mark) => {
+        (mi : usize) = usize(0);
+        while(mi < map.names.len(), mi = (mi + usize(1)), {
+          if(map.names(mi) == mark, {
+            return(Option(TypeValue).Some(Rc.clone(map.origins(mi))));
+          });
+        });
+      },
+      .None => ()
+    );
     if(names.is_empty(), {
       return(Option(TypeValue).Some(Rc.clone(map.elided)));
     });
@@ -6808,6 +6821,124 @@ _list_with_origins_mapped :: (fn(ts : &SharedList(TypeValue), map : &_OriginName
     );
   });
   Option(SharedList(TypeValue)).Some(shared_list(out))
+});
+/// The type of field `label` of `holder` (a struct instance or a tuple) as a
+/// part of that value: a struct's field types name their constructor's own
+/// origin parameters (`all : ArrayList(&(T, p))` in `Seen(p)`) and mark the
+/// origins of its type parameters (`t_origin_of_argument`), and the instance
+/// binds both by position (`Seen(n)`: `ArrayList(&(T, n))`). A field type
+/// `_with_origins_mapped` cannot rewrite is read as it is written.
+_field_type_at_instance :: (
+  fn(
+    holder : &TypeValue,
+    label : &String,
+    // Only a struct or a tuple has a field to read.
+    ensures(match(holder, Rc(.Struct({ id : _ })) => true, Rc(.Tuple(_, _)) => true, _ => r.is_none()))
+  ) -> (r : Option(TypeValue))
+)({
+  (labels, types) := match(
+    holder,
+    Rc(.Struct({ field_labels : fi_sl, field_types : fi_st })) => (Rc.clone(fi_sl), Rc.clone(fi_st)),
+    Rc(.Tuple({ field_labels : fi_tl, field_types : fi_tt })) => (Rc.clone(fi_tl), Rc.clone(fi_tt)),
+    _ => return(Option(TypeValue).None)
+  );
+  (at : usize) = usize(0);
+  while((at < types.len()) && !(match(labels.get_cloned(at), .Some(l) => (l == label.*), .None => false) || (at.to_string() == label.*)), at = (at + usize(1)), ());
+  field := match(types.get(at), .Some(t) => t, .None => return(Option(TypeValue).None));
+  mut(map) := _OriginNameMap(names : ArrayList(String).new(), origins : ArrayList(TypeValue).new(), elided : t_origin_elided());
+  args := match(holder, Rc(.Struct({ type_arguments : fi_ta })) => Rc.clone(fi_ta), _ => return(Option(TypeValue).Some(field)));
+  (i : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    match(
+      args.get(i),
+      .Some(arg) => if(_is_origin(&arg), {
+        match(
+          _ctor_param_name_at(holder, i),
+          .Some(param) => {
+            map.names.push(param);
+            map.origins.push(arg);
+          },
+          .None => ()
+        );
+      }, {
+        own := ArrayList(TypeValue).new();
+        origins_in_order(&arg, &mut own, u32(0));
+        (k : usize) = usize(0);
+        while(k < own.len(), k = (k + usize(1)), {
+          match(
+            origin_argument_mark(&t_origin_of_argument(i, k)),
+            .Some(mark) => {
+              map.names.push(mark);
+              map.origins.push(Rc.clone(own(k)));
+            },
+            .None => ()
+          );
+        });
+      }),
+      .None => ()
+    );
+  });
+  Option(TypeValue).Some(match(_with_origins_mapped(&field, &map, u32(0)), .Some(mapped) => mapped, .None => field))
+});
+/// The field types of the struct instance `ty` as `_field_type_at_instance`
+/// reads each; none for any other type.
+field_types_at_instance :: (
+  fn(
+    ty : &TypeValue,
+    ensures(match(ty, Rc(.Struct({ field_types : own })) => (r.len() <= own.len()), _ => (r.len() == usize(0))))
+  ) -> (r : SharedList(TypeValue))
+)({
+  out := ArrayList(TypeValue).new();
+  written := match(ty, Rc(.Struct({ field_types : fa_own })) => Rc.clone(fa_own), _ => no_types());
+  (i : usize) = usize(0);
+  while(i < written.len(), i = (i + usize(1)), {
+    match(_field_type_at_instance(ty, &i.to_string()), .Some(t) => out.push(t), .None => ());
+  });
+  shared_list(out)
+});
+/// What the `Box` `ty` holds, with the origins of this instance: its type
+/// argument. `.None` for any other type. (An `Rc` or an `Arc` holds nothing
+/// that carries an origin: its payload is `Escapable`.)
+_box_payload_at_instance :: (
+  fn(
+    ty : &TypeValue,
+    // A `Box` is a struct.
+    ensures(match(ty, Rc(.Struct({ id : _ })) => true, _ => r.is_none()))
+  ) -> (r : Option(TypeValue))
+)({
+  held := match(unique_box_payload_type(ty), .Some(p) => p, .None => return(Option(TypeValue).None));
+  match(
+    ty,
+    Rc(.Struct({ type_arguments : bp_args })) => match(bp_args.get(usize(0)), .Some(arg) => if(type_key(&arg) == type_key(&held), Option(TypeValue).Some(arg), Option(TypeValue).None), .None => Option(TypeValue).None),
+    _ => Option(TypeValue).None
+  )
+});
+/// The type of the part of a value of type `start` that a place path's
+/// `steps` reach (field names, `*` for a dereference; a field read through a
+/// reference reads its referent), its origins those of the whole value
+/// (`_field_type_at_instance`). `.None` when the path leaves the type.
+place_part_type :: (
+  fn(
+    start : &TypeValue,
+    steps : &ArrayList(String),
+    ensures((steps.len() > usize(0)) || r.is_some())
+  ) -> (r : Option(TypeValue))
+)({
+  mut(ty) := Rc.clone(start);
+  (i : usize) = usize(0);
+  while(i < steps.len(), i = (i + usize(1)), {
+    if(steps(i) == "*", {
+      ty = match(
+        &ty,
+        Rc(.Reference(pp_to, _, _)) => Rc.clone(pp_to),
+        Rc(.ValueSlot(Rc(.Reference(pp_to, _, _)))) => Rc.clone(pp_to),
+        _ => match(_box_payload_at_instance(&ty), .Some(payload) => payload, .None => return(Option(TypeValue).None))
+      );
+    }, {
+      ty = match(_field_type_at_instance(&_field_read_receiver_instance(&ty, u32(0)), &steps(i)), .Some(t) => t, .None => return(Option(TypeValue).None));
+    });
+  });
+  Option(TypeValue).Some(ty)
 });
 /// The associated type `label` that a generic impl of the trait `trait_key`
 /// gives `receiver`, itself an impl's pattern (`W(p)` inside an impl over
@@ -9730,6 +9861,11 @@ evaluate_module_value :: (
                           g_mat_default_err.with_mut(xs => xs.clear());
                           _materialize_default_body(&d_body_clone, d_sub_ty.clone(), d_fresh_id.clone(), &d_env, ctx, &mut d_out);
                           truncate_forcing_depths(d_depths);
+                          match(
+                            d_out.get(usize(0)),
+                            .Some(d_eval_body) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(d_eval_body)), .Some(d_bi) => note_opaque_result(ast_expr_id(&d_body_clone), &t_slot_pointee(&fn_result_slot(&d_sub_ty)), &d_bi.ty()), .None => ()),
+                            .None => ()
+                          );
                           d_env.pop_frame();
                           ctx.self_type = d_saved_self;
                           // Phase 6 step 2 (census site #14): with `Self` this
@@ -9889,8 +10025,8 @@ evaluate_module_value :: (
 /// `find_methods_from_generic_impls` populates it from each
 /// matching `GenericImplEntry.trait_key`, so the adapter passes
 /// the value forward unchanged.
-_find_methods_from_generic_impls_as_method_entries :: (
-  fn(env : &Environment, method_name : &String, ty : &TypeValue) -> ArrayList(MethodEntry)
+find_generic_impl_method_entries :: (
+  fn(env : &Environment, method_name : &String, ty : &TypeValue, ensures(match(entries.last(), .Some(e) => (e.label == method_name.*), .None => true))) -> (entries : ArrayList(MethodEntry))
 )({
   candidates := find_methods_from_generic_impls(ty, method_name, env);
   out := ArrayList(MethodEntry).new();
@@ -9928,7 +10064,7 @@ _find_methods_from_generic_impls_as_method_entries :: (
 // `_trait_checking_init` in `evaluator/trait-checking.yo:1079`).
 _impl_generic_impl_fallback_init := (fn() -> bool)({
   set_find_methods_from_generic_impls_fn(
-    _find_methods_from_generic_impls_as_method_entries
+    find_generic_impl_method_entries
   );
   set_force_in_flight_field_fn(force_in_flight_field);
   true
@@ -10637,7 +10773,7 @@ export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
 export(find_matching_generic_impl, type_send_is_claimed);
 export(get_base_trait_key);
-export(find_methods_from_generic_impls, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, inherent_blanket_providers);
+export(find_methods_from_generic_impls, find_generic_impl_method_entries, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, inherent_blanket_providers);
 export(find_associated_type_from_generic_impls);
 export(is_concrete_impl_being_registered);
 export(mark_concrete_impl_being_registered);
@@ -10893,4 +11029,4 @@ first_failed_impl_where :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(
   });
   .None
 });
-export(instance_constructor_fid, CtorMethodImpl, note_concrete_ctor_method, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where);
+export(field_types_at_instance, place_part_type, instance_constructor_fid, CtorMethodImpl, note_concrete_ctor_method, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where);

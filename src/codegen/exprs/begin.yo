@@ -21,6 +21,7 @@
 { CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
 { _get_deferred_drop_target_variable } :: import("./return.yo");
 { _call_generate_expr, chain_leaf_pointer_code } :: import("./dispatch.yo");
+{ note_left_out_drop } :: import("../utils/record-check.yo");
 { _looks_like_minted_temp } :: import("./drop-dup.yo");
 { concat_pending_drops, declare_c_var_name, get_type_string, is_deferred_drop_for_closure_capture, get_deferred_drop_target_atom_name, sanitize_for_c_identifier, note_line_position, scope_stack_contains } :: import("../utils/index.yo");
 { replace } :: import("std/mem");
@@ -63,7 +64,7 @@ _emit_one_deferred_drop :: (fn(drop_expr : &AstExpr, ei : &ExprInfo, indent : St
     eprintln(`[sd-emq] target=${match(get_deferred_drop_target_atom_name(drop_expr), .Some(n) => n, .None => String.from("-"))} already=${context.emitted_deferred_drop_ids.contains(ast_expr_id(drop_expr)).to_string()}`);
   });
   if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(drop_expr)), {
-    skip_capture := is_deferred_drop_for_closure_capture(drop_expr, &context.current_closure_captures, sm_owns_fnonce_captures(context));
+    skip_capture := is_deferred_drop_for_closure_capture(drop_expr, &context.current_closure_captures, context.current_closure_capture_frame_level, sm_owns_fnonce_captures(context), &context.base);
     // Skip a drop whose target TEMP was never emitted as a C
     // declaration — same gate as drop-dup.yo's
     // generate_deferred_drop_expressions (an arm/expression whose C
@@ -98,6 +99,7 @@ _emit_one_deferred_drop :: (fn(drop_expr : &AstExpr, ei : &ExprInfo, indent : St
       },
       .None => false
     );
+    if(!skip_capture && undeclared_temp, note_left_out_drop("block end", drop_expr, &context.base));
     if(!skip_capture && !undeclared_temp && !closed_scope_temp, {
       sc_skip := match(get_deferred_drop_target_atom_name(drop_expr), .Some(target) => take_short_circuit_handled(context, &target), .None => false);
       if(!sc_skip, {

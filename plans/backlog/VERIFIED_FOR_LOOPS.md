@@ -2,7 +2,7 @@
 
 > **Amended 2026-12-19 (maintainer; [`VERDICTS-123`](../verdicts/VERDICTS-123-loop-clauses-in-the-head.md)):** a loop's clauses are written in the loop's head, `while(c, invariant(…), decreases(…), body)` and `for(src, invariant(…), x => body)` (landed in v0.2.91). What is proved about a loop did not change.
 
-**Status: DECIDED 2026-12-16 ([`VERDICTS-120`](../verdicts/VERDICTS-120-keep-for.md)) — backlog; the decision is documentation in v0.2.91, VF-1 is a non-gating filler in v0.2.93 (slips to v0.3.1 without moving the freeze; it lands while CI's Z3 can judge a new rule of the walk, before PROOF_KERNEL K4 replaces `encode.yo`, or else after K5), VF-2 to VF-4 belong to [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md) stage B (v0.3.x), VF-5 is unscheduled.**
+**Status: DECIDED 2026-12-16 ([`VERDICTS-120`](../verdicts/VERDICTS-120-keep-for.md)) — backlog; the decision is documentation in v0.2.91, VF-1 slipped from v0.2.93 to v0.3.1 (it does not move the freeze; it lands while CI's Z3 can judge a new rule of the walk, before PROOF_KERNEL K4 replaces `encode.yo`, or else after K5), VF-2 to VF-4 belong to [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md) stage B (v0.3.x), VF-5 is unscheduled.**
 The maintainer asked whether `for` should be deleted, since `invariant` seemed to work only in `while`; the design advisor (Fable 5.2) ruled that `for` stays. This plan is the verifier side of that ruling: which `for` sources the verifier walks, and the order in which the gaps close. Nothing here changes the language surface. Registry row: `VERIFIED_FOR_LOOPS.every-for-walks` in `plans/DECISIONS.tsv`.
 
 ## 1. The decision

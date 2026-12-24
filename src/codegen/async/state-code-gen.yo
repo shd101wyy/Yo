@@ -5,7 +5,7 @@
 //! `generate_cond/match/while_with_await`).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, ast_expr_is_atom, BF_DOT } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, ast_expr_is_atom, nested_body_capture_list, BF_DOT } :: import("../../expr.yo");
 { is_io_async_call, is_io_await_call } :: import("../../evaluator/async/await-analysis.yo");
 { lookup_lowering, some_resolution } :: import("../../expr-info.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
@@ -61,7 +61,7 @@ is_io_future_type :: (fn(ty : &TypeValue) -> bool)({
 });
 /// Collect every `io.await` call expr inside a cond/match branch VALUE, in
 /// source order. Does not descend into nested `io.async` bodies (their awaits
-/// belong to that block's own state machine) or into a found await's own
+/// belong to that block's own state machine; the capture list's belong here) or into a found await's own
 /// arguments (nested awaits are rejected upstream). Companion walker to
 /// `_find_branch_await_target_variable_id`.
 collect_branch_await_exprs :: (
@@ -71,6 +71,7 @@ collect_branch_await_exprs :: (
     return(());
   });
   if(is_io_async_call(expr.clone()), {
+    match(nested_body_capture_list(expr), .Some(cl) => recur(&cl, out), .None => ());
     return(());
   });
   if(is_io_await_call(expr.clone()), {

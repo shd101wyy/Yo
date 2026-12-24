@@ -1,0 +1,36 @@
+// expect: accept
+// A `T` that is a reference, copied or moved out of a parameter into a holder over another origin.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+K :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(v : T, k : &(i32, p)));
+copied :: (fn(generic(T : Type, q : Origin), v : &T, k : &(i32, q), where(T <: Copy)) -> K(T, q))(K(T, q)(v : v.*, k : k));
+indexed :: (fn(generic(T : Type, q : Origin), v : &ArrayList(T), k : &(i32, q), where(T <: Copy)) -> K(T, q))(K(T, q)(v : v.*(usize(0)), k : k));
+popped :: (fn(generic(T : Type, q : Origin), v : &mut ArrayList(T), k : &(i32, q)) -> K(Option(T), q))(K(Option(T), q)(v : v.pop(), k : k));
+main :: (fn() -> unit)({
+  xs := one();
+  k := i32(1);
+  r := &xs;
+  a := copied(&r, &k);
+  mut(rs) := ArrayList(&ArrayList(i32)).new();
+  rs.push(&xs);
+  b := indexed(&rs, &k);
+  println(a.v.len() + b.v.len());
+  mut(ys) := one();
+  mut(ms) := ArrayList(&mut ArrayList(i32)).new();
+  ms.push(&mut ys);
+  c := popped(&mut ms, &k);
+  println(c.k.*);
+});
+export(main);

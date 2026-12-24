@@ -47,15 +47,16 @@ main :: (fn(io : Io) -> unit)({
   hb := io.spawn(b); // 启动 b 但不等待
   _ra := ha.await();
   _rb := hb.await();
-});
 
-// 并行：不同线程，真正的同时执行
-thread := Thread(unit).spawn(io => {
-  // 运行在不同的线程上，拥有自己独立的事件循环。
-  // 隔离：只有 Send 值能越过线程边界。
-  ();
+  // 并行：不同线程，真正的同时执行
+  thread := Thread(unit).spawn(io => {
+    // 运行在不同的线程上，拥有自己独立的事件循环。
+    // 隔离：只有 Send 值能越过线程边界。
+    ();
+  });
+  thread.join();
 });
-thread.join();
+export(main);
 ```
 
 ## 执行模型：惰性启动

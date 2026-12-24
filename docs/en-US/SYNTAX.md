@@ -446,6 +446,10 @@ factorial2 :: (fn(n : i32) -> i32)({
 });
 ```
 
+`continue` in the body goes on with the step, then the condition; `break`
+leaves the loop. A `break` or `continue` written in the condition or in the
+step belongs to the loop around it, and is an error when there is none.
+
 A loop's proof clauses are arguments in its head, after the step and before
 the body: `while(condition, [step,] [invariant(...),] [decreases(m),] body)`,
 and `for(source, [invariant(...),] x => body)` for a `for` loop. Each is

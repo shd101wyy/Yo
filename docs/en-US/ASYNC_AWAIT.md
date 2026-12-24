@@ -47,15 +47,16 @@ main :: (fn(io : Io) -> unit)({
   hb := io.spawn(b); // Start b without waiting
   _ra := ha.await();
   _rb := hb.await();
-});
 
-// Parallelism: Different threads, true simultaneous execution
-thread := Thread(unit).spawn(io => {
-  // Runs on a DIFFERENT thread, with its own independent event loop.
-  // Isolated: only Send values cross the boundary.
-  ();
+  // Parallelism: Different threads, true simultaneous execution
+  thread := Thread(unit).spawn(io => {
+    // Runs on a DIFFERENT thread, with its own independent event loop.
+    // Isolated: only Send values cross the boundary.
+    ();
+  });
+  thread.join();
 });
-thread.join();
+export(main);
 ```
 
 ## Execution Model: Lazy Start

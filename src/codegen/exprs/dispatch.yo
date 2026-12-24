@@ -12,10 +12,13 @@
 //! at init.
 { String } :: import("std/string");
 { AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call_of, ast_expr_token, ast_rewritten_view, ast_rewritten_node, ast_transparent_node, transparent_operand_id, BF_DOT, BF_YO_ARRAY_INDEX } :: import("../../expr.yo");
-{ ExprInfo, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, lookup_method_callee_type, unsize_reference_mode, yield_reference_mode, is_chain_ref_binding_leaf } :: import("../../expr-info.yo");
+{ ExprInfo, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, lookup_method_callee_type, unsize_reference_mode, yield_reference_mode, is_chain_ref_binding_leaf, scope_variables } :: import("../../expr-info.yo");
 { TypeValue, fn_result_is_ref, fn_result_is_mut_ref, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type } :: import("../../types/guards.yo");
 { fn_trait_call_func_type, type_is_sized } :: import("../../types/utils.yo");
+{ note_generated_node } :: import("../utils/record-check.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
+{ variable_value_type } :: import("../../env.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { is_func_val } :: import("../../value.yo");
 { fresh_local_name, is_function_value_with_only_builtin_yo_inline_function_call } :: import("../utils/index.yo");
@@ -33,13 +36,14 @@ set_generate_expr_fn :: (fn(f : GenerateExprFn) -> unit)({
 /// unregistered). Per-node emitters call this for sub-expression recursion.
 /// A node an evaluator rewrite replaced is emitted as rewritten
 /// (`ast_rewritten_view`).
-_call_generate_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
+_call_generate_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  note_generated_node(expr);
   match(
     g_generate_expr,
     .Some(f) => f(&ast_rewritten_view(expr), indent, context),
     .None => __yo_panic("generate_expr called before set_generate_expr_fn")
   )
-);
+});
 /// `expr` is a direct call of a projection (decision 24, a function returning
 /// `&T` / `&mut T`), not a subscript: `.Some(is_mut)`, from its callee's
 /// type (the evaluator's twin: `projection_call_mode_of`,
@@ -75,6 +79,21 @@ call_projection_mode :: (fn(expr : &AstExpr, context : &FunctionGenerationContex
     Rc(.Atom(_, _)) => Option(bool).None
   )
 );
+/// The name `leaf` reads a binding whose own VALUE is the reference the leaf
+/// yields (`y := xs.pop().unwrap()` over an `ArrayList(&i32)`, `y := x` at
+/// `T := &i32`): its C is the pointer already. A reference binding's value is
+/// what it refers to, and its C is that place.
+_reads_a_held_reference :: (fn(leaf : &AstExpr, context : &FunctionGenerationContext, ensures(!r || ast_expr_is_atom(leaf))) -> (r : bool))(
+  ast_expr_is_atom(leaf) && match(
+    context.base.get_expr_info(leaf),
+    .Some(li) => match(
+      scope_variables(ast_expr_id(leaf), &li.env(), &ast_expr_token(leaf).*.value.*).last().cloned(),
+      .Some(v) => are_types_compatible(&variable_value_type(&v), &li.ty()),
+      .None => false
+    ),
+    .None => false
+  )
+);
 /// R-TAIL (VERDICTS-41 Q1): a chain (`begin`/`cond`/`match`) typed as a
 /// reference holds a pointer, and a projection-call leaf of it — typed as the
 /// reference it returns, emitted as its place `(*f(args))` — yields that
@@ -95,6 +114,9 @@ chain_leaf_pointer_code :: (fn(written : &AstExpr, code : String, context : &Fun
   });
   is_ref := match(context.base.get_expr_info(leaf), .Some(li) => t_slot_is_borrow(&li.ty()), .None => false);
   if(!is_ref, {
+    return(code);
+  });
+  if(_reads_a_held_reference(leaf, context), {
     return(code);
   });
   // Decision 49: a reference to an UNSIZED pointee is the fat pair itself,
