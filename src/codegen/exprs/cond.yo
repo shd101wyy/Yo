@@ -26,6 +26,7 @@ import("std/fmt");
 { _flush_stmt_lent_temp_drops } :: import("./begin.yo");
 { concat_pending_drops, declare_c_var_name, get_type_string, fresh_local_name, note_line_position, push_declared_scope, scope_stack_contains } :: import("../utils/index.yo");
 { replace } :: import("std/mem");
+{ trace_scope_end } :: import("../utils/drop-trace.yo");
 /// True for an ASCII word byte ([A-Za-z0-9_]).
 _is_word_byte :: (fn(b : u8) -> bool)(
   ((b >= u8(97)) && (b <= u8(122))) || ((b >= u8(65)) && (b <= u8(90))) || ((b >= u8(48)) && (b <= u8(57))) || (b == u8(95))
@@ -204,6 +205,7 @@ _emit_value_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
   if(has_pending_emittable_drop(value, context), {
     generate_deferred_drop_expressions(value, value_indent, context);
   });
+  trace_scope_end(value, context);
   context.pending_deferred_drops = prev_pending;
 });
 /// Whether the cond's result temp is a C variable declared in a C block that
@@ -327,6 +329,7 @@ _emit_begin_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
   // path the return emits it from pending; any emission here after a
   // control-flow tail is unreachable dead code.)
   generate_deferred_drop_expressions(value, value_indent.clone(), context);
+  trace_scope_end(value, context);
   context.pending_deferred_drops = prev_pending;
 });
 /// Emit `if (<condition>) {` for a cond arm. A call nested INSIDE the

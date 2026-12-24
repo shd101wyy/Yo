@@ -6,6 +6,8 @@
 
 > **Amended 2026-12-22 (maintainer; [`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. Stages A to E are all in the 0.3.x series, on [`ROADMAP`](../ROADMAP.md)'s kernel track: each waits for PROOF_KERNEL K6 and its own exit, and none has a release. §9's "Releases" column is edited for that; where the text below says "about v0.6.0" or "by v0.4.0", read "no release".
 
+> **Amended 2026-12-24 (design adviser; [`VERDICTS-136`](../verdicts/VERDICTS-136-prove-and-erase-in-stages.md); PROOF_KERNEL §11):** the builds report what they proved from PROOF_KERNEL's step KR and erase on request from KE, both before K6; S6b (erase by default) has its own gates. S7 is unchanged: it waits for K6. A proof this plan counts is a proof of the obligations generated over YIR (step KY), and the growth of "the subset" is that generator's reach, not the tree walk's.
+
 **Status: DECIDED 2026-12-11 — backlog; UW before the 0.3 freeze, stage A at v0.3.1.**
 The maintainer asked on 2026-12-11 whether proving every function should be the default
 ("I want it the default in the future. … But I am also not sure about its performance

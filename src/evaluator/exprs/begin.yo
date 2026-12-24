@@ -79,6 +79,7 @@ pragma(Pragma.AllowUnsafe);
   loan_assignments_mark,
   take_loan_assignments
 } :: import("../../expr-info.yo");
+{ yir_on, yir_body_evaluated } :: import("../yir-build/build.yo");
 { scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, mark_fnonce_capture_drop, record_immediate_old_value_drop, note_arg_move_region, ast_comparable_token_bounds } :: import("../../expr-info.yo");
 { Environment, Variable, Frame, add_variable_to_env, get_variables_from_env, variable_moved_at_cleanup_point, variable_undone_moves, snapshot_env, is_fnonce_capture_frame, env_adopt, variable_value_type } :: import("../../env.yo");
 {
@@ -149,7 +150,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
-{ Token } :: import("../../token.yo");
+{ Token, tokens_of_one_source } :: import("../../token.yo");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
 // is_unit_value_expression
@@ -294,7 +295,7 @@ _name_matches_opt :: (fn(name : &String, opt : &Option(String)) -> bool)(
 // walker + driver.)
 // ---------------------------------------------------------------------------
 _m3_tokens_comparable :: (fn(left : &Token, right : &Token) -> bool)(
-  (left.*.*.module_path == right.*.*.module_path) && (left.*.*.input == right.*.*.input)
+  tokens_of_one_source(left, right) && (left.*.*.input == right.*.*.input)
 );
 _m3_token_is_at_or_before :: (fn(left : &Token, right : &Token) -> bool)(
   if(!_m3_tokens_comparable(left, right), false, left.*.*.character <= right.*.*.character)
@@ -2113,6 +2114,12 @@ evaluate_begin_expression :: (
     sr_r := try(sr_res);
     try(sr_used);
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
+    // The body is evaluated and its recorded scopes are still held: the
+    // YIR builder's hook (plans/backlog/LOAN_FACTS_PASS.md §2). One test
+    // of the knob when it is off.
+    if(yir_on(), {
+      yir_body_evaluated(&sr_r, ctx);
+    });
     scope_release_set_depth(sr_saved_depth);
     if(sr_saved_depth == usize(0), {
       scope_release_body(sr_mark, &sr_entry);
@@ -2143,6 +2150,9 @@ evaluate_begin_expression :: (
   lb_r := try(lb_res);
   try(lb_used);
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lb_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
+  if(is_evaluating_function_body_begin_block && yir_on(), {
+    yir_body_evaluated(&lb_r, ctx);
+  });
   local_borrows_truncate(lb_mark);
   if(is_evaluating_function_body_begin_block, {
     local_borrow_joins_truncate(lb_mark);

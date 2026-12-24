@@ -81,6 +81,7 @@ pragma(Pragma.AllowUnsafe);
 }
 :: import("./guards.yo");
 { Token } :: import("../token.yo");
+{ Arch, Os, get_current_target, is_target_linux, is_target_windows } :: import("../target.yo");
 { format_error_message, format_error_message_with_help, with_code, YoError } :: import("../error.yo");
 { suggest_name, E_FIELD_NOT_FOUND, E_MODULE_FIELD_NOT_FOUND, E_BORROW_ESCAPES, E_UNSIZED_BY_VALUE, E_TRIVIAL_DROP_BOUND, Diagnostic } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
@@ -176,15 +177,147 @@ target_integer_type_range :: (fn(ty : &TypeValue) -> Option(IntRange))(
     _ => get_integer_type_range(ty)
   )
 );
+// ---------------------------------------------------------------------------
+// The integer types as the checks read them
+// ---------------------------------------------------------------------------
+/// Which run-time guard helpers an integer type's operations take.
+IntGuardFamily :: enum(
+  /// Signed and at most 32 bits: the exact result is computed in `long long`
+  /// and range-checked.
+  Signed,
+  /// Unsigned and at most 32 bits: the same in `unsigned long long`.
+  Unsigned,
+  /// 64-bit signed: the overflow identities over `int64_t`.
+  Signed64,
+  /// 64-bit unsigned: the overflow identities over `uint64_t`.
+  Unsigned64,
+  /// C `char`, whose signedness the C compiler decides.
+  CChar,
+  /// C `long`, whose width the C compiler decides.
+  CLong,
+  /// C `unsigned long`, the same.
+  CULong
+);
+derive(IntGuardFamily, Copy, Clone);
+derive(IntGuardFamily, Eq(IntGuardFamily));
+/// One integer type as every integer check reads it: THE place its signedness
+/// and width come from. The run-time guards (`codegen/exprs/inline-fns.yo`)
+/// take `family` and the C spellings, so the C compiler evaluates the bounds
+/// and the width; `bits` and `signed` are the compile-time reading at the
+/// target, for a check that has no C compiler to ask.
+IntLayout :: struct(
+  family : IntGuardFamily,
+  /// The width in bits at the target.
+  bits : u32,
+  /// Signed at the target (`char` is unsigned on the Arm ELF targets).
+  signed : bool,
+  /// The width every target guarantees: a shift count below it needs no guard.
+  min_bits : u32,
+  /// The C expression of the smallest value.
+  c_min : String,
+  /// The C expression of the largest value.
+  c_max : String,
+  /// The C expression of the width in bits.
+  c_bits : String
+);
+_fixed_int_layout :: (fn(bits : u32, signed : bool, ensures((r.bits == bits) && (r.min_bits == bits))) -> (r : IntLayout))({
+  narrow := (bits <= u32(32));
+  family := cond(
+    (signed && narrow) => IntGuardFamily.Signed,
+    signed => IntGuardFamily.Signed64,
+    narrow => IntGuardFamily.Unsigned,
+    true => IntGuardFamily.Unsigned64
+  );
+  c_min := cond(
+    !signed => String.from("0"),
+    (bits == u32(8)) => String.from("(-128)"),
+    (bits == u32(16)) => String.from("(-32768)"),
+    (bits == u32(32)) => String.from("(-2147483647 - 1)"),
+    true => String.from("(-9223372036854775807LL - 1)")
+  );
+  c_max := cond(
+    (bits == u32(8)) => cond(signed => String.from("127"), true => String.from("255")),
+    (bits == u32(16)) => cond(signed => String.from("32767"), true => String.from("65535")),
+    (bits == u32(32)) => cond(signed => String.from("2147483647"), true => String.from("4294967295ULL")),
+    true => cond(signed => String.from("9223372036854775807LL"), true => String.from("18446744073709551615ULL"))
+  );
+  IntLayout(family : family, bits : bits, signed : signed, min_bits : bits, c_min : c_min, c_max : c_max, c_bits : bits.to_string())
+});
+/// A C interop type: bounds from `<limits.h>`, width from `sizeof`.
+_c_int_layout :: (
+  fn(
+    family : IntGuardFamily,
+    bits : u32,
+    signed : bool,
+    min_bits : u32,
+    c_name : &(str, static),
+    c_min : &(str, static),
+    c_max : &(str, static),
+    ensures((r.bits == bits) && (r.min_bits == min_bits))
+  ) -> (r : IntLayout)
+)(
+  IntLayout(
+    family : family,
+    bits : bits,
+    signed : signed,
+    min_bits : min_bits,
+    c_min : String.from(c_min),
+    c_max : String.from(c_max),
+    c_bits : `(long long)(sizeof(${String.from(c_name)}) * CHAR_BIT)`
+  )
+);
+/// The layout of an integer type, fixed-width or C interop, at the current
+/// target; `.None` for `comptime_int` and every non-integer.
+integer_layout :: (fn(ty : &TypeValue, ensures(!is_comptime_int_type(ty) || r.is_none())) -> (r : Option(IntLayout)))({
+  target := get_current_target();
+  pointer := g_target_pointer_size_bits;
+  // `long` is 32 bits on every Windows target, a pointer's width elsewhere.
+  long_bits := cond(is_target_windows(&target) => u32(32), true => pointer);
+  // C leaves the sign of `char` to the target: the Arm ELF ABIs make it
+  // unsigned, Apple and Microsoft keep it signed.
+  char_signed := !(((target.arch == Arch.Aarch64) || (target.arch == Arch.Arm)) && (is_target_linux(&target) || (target.os == Os.FreeBSD)));
+  match(
+    t_refine_inner(ty),
+    Rc(.Int(bits : b, signed : s)) => Option(IntLayout).Some(_fixed_int_layout(u32(b), s)),
+    Rc(.Usize) => Option(IntLayout).Some(_fixed_int_layout(pointer, false)),
+    Rc(.Isize) => Option(IntLayout).Some(_fixed_int_layout(pointer, true)),
+    Rc(.CChar) => Option(IntLayout).Some(_c_int_layout(.CChar, u32(8), char_signed, u32(8), "char", "CHAR_MIN", "CHAR_MAX")),
+    Rc(.CShort) => Option(IntLayout).Some(_c_int_layout(.Signed, u32(16), true, u32(16), "short", "SHRT_MIN", "SHRT_MAX")),
+    Rc(.CUShort) => Option(IntLayout).Some(_c_int_layout(.Unsigned, u32(16), false, u32(16), "unsigned short", "0", "USHRT_MAX")),
+    Rc(.CInt) => Option(IntLayout).Some(_c_int_layout(.Signed, u32(32), true, u32(32), "int", "INT_MIN", "INT_MAX")),
+    Rc(.CUInt) => Option(IntLayout).Some(_c_int_layout(.Unsigned, u32(32), false, u32(32), "unsigned int", "0", "UINT_MAX")),
+    Rc(.CLong) => Option(IntLayout).Some(_c_int_layout(.CLong, long_bits, true, u32(32), "long", "LONG_MIN", "LONG_MAX")),
+    Rc(.CULong) => Option(IntLayout).Some(_c_int_layout(.CULong, long_bits, false, u32(32), "unsigned long", "0", "ULONG_MAX")),
+    Rc(.CLongLong) => Option(IntLayout).Some(_c_int_layout(.Signed64, u32(64), true, u32(64), "long long", "LLONG_MIN", "LLONG_MAX")),
+    Rc(.CULongLong) => Option(IntLayout).Some(_c_int_layout(.Unsigned64, u32(64), false, u32(64), "unsigned long long", "0", "ULLONG_MAX")),
+    _ => Option(IntLayout).None
+  )
+});
+/// The range a compile-time number converted to `ty` must fit: a fixed-width
+/// integer type's or a C integer type's at the target.
+converted_integer_type_range :: (fn(ty : &TypeValue, ensures(!is_comptime_int_type(ty) || r.is_none())) -> (r : Option(IntRange)))(
+  match(
+    target_integer_type_range(ty),
+    .Some(r) => Option(IntRange).Some(r),
+    .None => match(
+      integer_layout(ty),
+      .Some(l) => {
+        fixed := Rc.new(TypeValueNode.Int(u8(l.bits), l.signed));
+        get_integer_type_range(&fixed)
+      },
+      .None => Option(IntRange).None
+    )
+  )
+);
 /// Does the integer `-magnitude` (when `negative`) or `magnitude` fit the
-/// fixed-width integer type `ty`? `.None` when `ty` has no fixed range
+/// fixed-width or C integer type `ty`? `.None` when `ty` has no range
 /// (`comptime_int`, floats, non-integers). The value is taken as sign +
 /// magnitude rather than an `i64` because a comptime integer above
 /// `i64::MAX` is carried as its `i64` bit pattern (src/utils.yo
 /// `parse_raw_int`), which would read as negative.
 integer_value_fits_type :: (fn(negative : bool, magnitude : u64, ty : &TypeValue) -> Option(bool))(
   match(
-    target_integer_type_range(ty),
+    converted_integer_type_range(ty),
     .Some(r) => Option(bool).Some(
       cond(
         !negative => (magnitude <= r.max),
@@ -197,11 +330,11 @@ integer_value_fits_type :: (fn(negative : bool, magnitude : u64, ty : &TypeValue
     .None => Option(bool).None
   )
 );
-/// `min..=max` of a fixed-width integer type at the target, for diagnostics
-/// (empty for a type without a fixed range).
+/// `min..=max` of a fixed-width or C integer type at the target, for
+/// diagnostics (empty for a type without a range).
 integer_type_range_string :: (fn(ty : &TypeValue) -> String)(
   match(
-    target_integer_type_range(ty),
+    converted_integer_type_range(ty),
     .Some(r) => `${r.min.to_string()}..=${r.max.to_string()}`,
     .None => String.new()
   )
@@ -1538,6 +1671,12 @@ _spelled_origin_names_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayL
   while(i < ts.len(), i = (i + usize(1)), {
     match(ts.get(i), .Some(t) => _spelled_origin_names_into(&t, out, depth + u32(1)), .None => ());
   });
+});
+/// The origin names `ty` spells (`_spelled_origin_names_into`), each once.
+spelled_origin_names :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Pointer(_)) => names.is_empty(), _ => true))) -> (names : ArrayList(String)))({
+  out := ArrayList(String).new();
+  _spelled_origin_names_into(ty, &mut out, u32(0));
+  out
 });
 /// The pairs of parameters of the function type `ft` whose declared types
 /// RELATE their origins: both spell one origin name (`v : &(T, p)` and
@@ -5519,6 +5658,7 @@ export(get_integer_type_bits);
 export(IntRange);
 export(get_integer_type_range);
 export(target_integer_type_range, integer_value_fits_type, integer_type_range_string);
+export(IntGuardFamily, IntLayout, integer_layout, converted_integer_type_range);
 export(can_comptime_int_cast_to);
 export(can_comptime_float_cast_to);
 // create_str_type, convert_comptime_type_to_runtime_type, and
@@ -6148,7 +6288,7 @@ mark_generic_independent :: (fn(err : &YoError, a : &TypeValue, b : &TypeValue) 
   YoError(diagnostics : entries)
 });
 export(mark_generic_independent);
-export(type_identity_slot, type_identity_slot_holds, first_type_visit);
+export(type_identity_slot, type_identity_slot_holds, first_type_visit, spelled_origin_names);
 /// The result slot `r` may point into a `&T` parameter: a borrow, or a
 /// type that carries an origin (`fn_param_is_ptr_borrow`). A borrowing
 /// future is not one: its origin names the caller's places, which the state

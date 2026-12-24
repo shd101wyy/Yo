@@ -14,6 +14,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `cli.yo` | CLI entry point and subcommand dispatch (`cli_main`) |
 | `lexer.yo`, `token.yo`, `parser.yo`, `expr.yo` | Tokens → AST; `expr.yo` holds the node types and builtin keyword constants |
 | `expr-info.yo` | `ExprInfo`: the per-expression side table the evaluator fills and codegen reads |
+| `lowering-records.yo` | What only the C emitter knew, written by the evaluator for the lowering: a temporary's node, a function's concrete opaque result. `YO_CHECK_RECORDS` compares both with the emitter |
 | `expr-traversal.yo` | Read-only walks over the AST |
 | `env.yo` | The evaluator's scopes: `Environment`, `Frame`, `Variable` |
 | `value.yo`, `function-value.yo` | `EvalValue`, the compile-time values |
@@ -35,6 +36,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `evaluator/utils.yo` | Moves, borrows, origins, branch joins |
 | `evaluator/memory-safety.yo` | The unsafe gate |
 | `evaluator/effects/`, `ctfe/`, `async/`, `shared/` | Mutation summaries, compile-time execution, suspension analyses |
+| `evaluator/yir-build/` | The lowering of an evaluated body to YIR ([`LOWERED_IR.md`](../plans/backlog/LOWERED_IR.md)), run from `evaluate_begin_expression` under `YO_YIR=loans\|all\|dump\|dump:<name>`: `kinds.yo`, what it makes of each builtin call head (`scripts/check-yir-kinds.sh`); `walk.yo`, the lowering context every family imports; `places.yo` and `drops.yo`, places, blocks and where a local dies; `build.yo`, the hook, the knob, the dispatch and the checks of a built body; one file per family of forms |
 | `evaluator/context.yo`, `index.yo`, `module-loader.yo` | The evaluation context, the entry point, the module cache for `check` |
 | `verifier/` | The count of clauses nothing checks (`unchecked_clause_ids`, `driver.yo`), and contract proofs, which only `tests/internal/verifier*.test.yo` reach (PROOF_KERNEL K0): `terms.yo` (VC IR), `vc.yo`, `encode.yo` (SMT-LIB 2), `z3.yo`, `driver.yo` ([`FORMAL_VERIFICATION.md`](../plans/backlog/FORMAL_VERIFICATION.md)) |
 | `kernel/`, `kernel-command.yo` | `yo kernel check`: a proof kernel for Lean 4's type theory, over Lean's exports: `json.yo` and `reader.yo` (the export format), `store.yo`, `level.yo`, `subst.yo` (hash-consed terms), `env.yo`, `check.yo` (types, reduction, conversion), `numeral.yo` and `native.yo` (the operations on naturals, and what must hold before they are computed), `inductive.yo`, `nested.yo` and `block.yo` (inductive types and the recursors derived from them), `quot.yo`, `driver.yo` ([`PROOF_KERNEL.md`](../plans/backlog/PROOF_KERNEL.md), K2) |

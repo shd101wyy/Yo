@@ -119,6 +119,7 @@
 { codegen_fatal, codegen_fatal_expr, codegen_user_error, codegen_report_error } :: import("../constants.yo");
 { yo_error_from_diagnostics } :: import("../../error.yo");
 { replace } :: import("std/mem");
+{ trace_body_begin, trace_body_end, trace_scope_end, trace_direct_drop } :: import("../utils/drop-trace.yo");
 /// True if the extern name is defined in the async runtime (poll / fs_event /
 /// async / waker / join prefixes). The `__yo_waker_*` family lives in
 /// runtime_core: a program that only stores a `Waker` (its Drop calls
@@ -2692,6 +2693,7 @@ emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &Stri
     },
     _ => ()
   );
+  trace_body_begin(&site.wrapper_body, &site.wrapper_fid, &String.from("-"));
   _emit_fused_statements_no_tail(&site.prologue, inner.clone(), context);
   match(
     &site.block.*.capture_type,
@@ -2709,6 +2711,8 @@ emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &Stri
   // emitter and its gates (a drop of a temp the fused site never declared,
   // such as the future it does not build, is skipped there).
   generate_deferred_drop_expressions(&site.wrapper_body, inner.clone(), context);
+  trace_scope_end(&site.wrapper_body, context);
+  trace_body_end();
   context.state_machine_variables = saved_smv;
   context.state_machine_field_aliases = saved_aliases.clone();
   context.variable_id_remapping = saved_remap.clone();
@@ -2753,18 +2757,22 @@ emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &Stri
     &mut context.fused_site_exit,
     Option(FusedSiteExit).Some(FusedSiteExit(label : exit_label.clone(), target : exit_target.clone(), output : Rc.clone(site.block.*.result_type), used : false))
   );
+  trace_body_begin(&site.block.*.body_expr, &site.block.*.async_block_id, &String.from("-"));
   tail := _emit_fused_statements(_fused_statements(&site.block.*.body_expr), inner.clone(), context);
   if((exit_target.len() > usize(0)) && (tail.len() > usize(0)), {
     context.base.emitter.emit_string_line(`${inner}${exit_target} = ${tail};`);
   });
   generate_deferred_drop_expressions(&site.block.*.body_expr, inner.clone(), context);
+  trace_scope_end(&site.block.*.body_expr, context);
   exit_used := match(replace(&mut context.fused_site_exit, saved_exit), .Some(fx) => fx.used, .None => false);
   if(exit_used, {
     context.base.emitter.emit_string_line(`${exit_label}: ;`);
   });
   // The site's value: the tail's, or a `return`'s.
   out := if((exit_target.len() > usize(0)) && ((tail.len() > usize(0)) || exit_used), exit_target, String.from(""));
+  if(_fused_capture_has_releases(&site), trace_direct_drop("captures", &site.block.*.body_expr, &`sm->${site.prefix}capture`));
   _emit_fused_site_end_releases(&site, &inner, context);
+  trace_body_end();
   context.base.emitter.emit_string_line(`${indent}}`);
   context.declared_temp_vars = saved_temps2;
   context.emitted_deferred_drop_ids = saved_drop_ids2;

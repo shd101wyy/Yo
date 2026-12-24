@@ -1243,7 +1243,7 @@ _check_defaults_as_bounded :: (
     env : &Environment,
     ctx : &mut EvalContext,
     requires(defaults.len() == default_types.len()),
-    ensures(env.frames_len() == old(env.frames_len()))
+    ensures(env.frames_len() == old(env.frames_len()), ctx.self_type.is_some() == old(ctx.self_type.is_some()))
   ) -> unit
 )({
   reported := gbc_mark();
@@ -1331,19 +1331,18 @@ evaluate_trait_type :: (
   self_frame_level := if(top_frame > usize(0), top_frame - usize(1), usize(0));
   self_type := t_some_t(String.from("Self"), self_frame_level);
   // Note: no selfType.trait back-link — SomeT has no `trait` field.
-  // Find where clause exprs (last arg, if it's a where(...) call)
-  (where_clause_exprs_opt : Option(ArrayList(AstExpr))) = Option(ArrayList(AstExpr)).None;
-  if(args.len() > usize(0), {
-    last_arg := match(args.last().cloned(), .Some(a) => a, .None => make_err_expr());
-    if(ast_expr_is_fn_call_of(&last_arg, BK_WHERE, .None), {
-      w_args := _fn_call_args(&last_arg);
+  // The bounds of the `where(...)` clauses, the trait's last arguments.
+  where_clause_exprs := ArrayList(AstExpr).new();
+  for(&args, arg => {
+    if(ast_expr_is_fn_call_of(arg, BK_WHERE, .None), {
+      w_args := _fn_call_args(arg);
       if(w_args.len() == usize(0), {
         return(
           .Err(
             dyn(
               Box.new(
                 format_error_message(
-                  ast_expr_token(&last_arg),
+                  ast_expr_token(arg),
                   String.from("The where clause must have at least one constraint.")
                 )
               )
@@ -1351,52 +1350,46 @@ evaluate_trait_type :: (
           )
         );
       });
-      try(check_where_clause_form(&last_arg));
-      where_clause_exprs_opt = .Some(w_args);
+      try(check_where_clause_form(arg, true));
+      for(&w_args, bound => where_clause_exprs.push(bound.clone()));
     });
   });
   // Pre-parse where-clause constraints (collect_pending = true)
   pending_constraints := ArrayList(_PendingTraitConstraint).new();
-  match(
-    where_clause_exprs_opt,
-    .Some(wce) => {
-      if(wce.len() > usize(0), {
-        old_self_type := ctx.self_type.clone();
-        old_self_trait_type := ctx.self_trait_type.clone();
-        ctx.self_type = .Some(Rc.clone(self_type));
-        ctx.self_trait_type = .Some(Rc.clone(trait_ty));
-        parsed := _parse_trait_where_clauses(
-          &wce,
-          &self_type,
-          &trait_ty,
-          true,
-          &env_mut,
-          ctx
-        );
-        ctx.self_type = old_self_type;
-        ctx.self_trait_type = old_self_trait_type;
-        pending_constraints = try(parsed);
-      });
-    },
-    .None => ()
-  );
+  if(where_clause_exprs.len() > usize(0), {
+    old_self_type := ctx.self_type.clone();
+    old_self_trait_type := ctx.self_trait_type.clone();
+    ctx.self_type = .Some(Rc.clone(self_type));
+    ctx.self_trait_type = .Some(Rc.clone(trait_ty));
+    parsed := _parse_trait_where_clauses(
+      &where_clause_exprs,
+      &self_type,
+      &trait_ty,
+      true,
+      &env_mut,
+      ctx
+    );
+    ctx.self_type = old_self_type;
+    ctx.self_trait_type = old_self_trait_type;
+    pending_constraints = try(parsed);
+  });
   function_defaults := ArrayList(AstExpr).new();
   function_default_types := ArrayList(TypeValue).new();
-  // Evaluate trait fields (skip the where clause if present at the end)
+  // Evaluate trait fields (skip the where clauses at the end)
   (field_index : usize) = usize(0);
   (i : usize) = usize(0);
   while(i < args.len(), {
     arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
     i = (i + usize(1));
     if(ast_expr_is_fn_call_of(&arg, BK_WHERE, .None), {
-      if(i != args.len(), {
+      if(match(args.get(i), .Some(next_arg) => !ast_expr_is_fn_call_of(next_arg, BK_WHERE, .None), .None => false), {
         return(
           .Err(
             dyn(
               Box.new(
                 format_error_message(
                   ast_expr_token(&arg),
-                  String.from("The where clause must be the last argument in a trait definition.")
+                  String.from("The `where(...)` clauses must be the last arguments in a trait definition.")
                 )
               )
             )

@@ -474,8 +474,8 @@ export(main);
 ## Contracts per step: `accepts`, `yields`, `completes`
 
 A function that returns a coroutine states what each step does in the
-`ensures` of its labelled result. Three clauses, each a whole argument of
-`ensures(...)`:
+`ensures` of its labelled result. Three clauses, each an `ensures(...)` of its
+own:
 
 | Clause | States | Checked |
 | --- | --- | --- |
@@ -491,7 +491,9 @@ On a generator the same word has one binder, `yields(g, v => P)`
 
 exchange :: (
   fn(
-    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
+    ensures(yields(c, (a, v) => (v == (a * i64(2))))),
+    ensures(completes(c, (a, r) => (r >= a)))
   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 )(
   coro((first : i64) => {

@@ -398,6 +398,15 @@ jobs:
           bash scripts/check-decisions-test.sh
           bash scripts/check-decisions.sh
 
+      # What Yo can prove and cannot (plans/reference/VERIFICATION_COVERAGE.md):
+      # every row names files that exist, and a row that claims a proof names
+      # a fixture whose expected outcome says so. Runs no prover.
+      - name: Verification coverage page (check-verification-coverage)
+        run: |
+          set -euo pipefail
+          python3 -I scripts/check-verification-coverage.py --self-test
+          python3 -I scripts/check-verification-coverage.py
+
       # The spec baselines may only shrink (DEFAULT_ON_VERIFICATION D11a,
       # §2.4 item 9): a line std/spec-baseline.tsv or spec-baseline.tsv
       # gains over origin/develop is an unspecified function let through.
@@ -422,6 +431,17 @@ jobs:
       # §8.3 T6).
       - name: Allocator tables (check-allocator-tables)
         run: bash scripts/check-allocator-tables.sh
+
+      # Every builtin call head has one row in the lowering's table
+      # (plans/backlog/LOAN_FACTS_PASS.md §4, src/evaluator/yir-build/kinds.yo).
+      - name: Lowering kinds (check-yir-kinds)
+        run: bash scripts/check-yir-kinds.sh
+
+      # Every place that records a lowering has one row in the family that
+      # lowers it (plans/backlog/LOAN_FACTS_PASS.md §4.2,
+      # src/evaluator/yir-build/lowered.yo).
+      - name: Recorded lowerings (check-yir-records)
+        run: bash scripts/check-yir-records.sh
 
   vscode-extension:
     name: VS Code extension (package + Marketplace dry-run)
@@ -913,7 +933,8 @@ jobs:
         env:
           YO_TEST_LEAK_VERDICT: "0"
           YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
-        run: /tmp/yo-stage1 test ./tests/internal/verifier-std.test.yo --bail -v --compile-timeout-ms 1200000 --timeout 3600
+        # No --bail: one failing test does not hide the others.
+        run: /tmp/yo-stage1 test ./tests/internal/verifier-std.test.yo -v --compile-timeout-ms 1200000 --timeout 3600
 
   # The ubuntu-latest checks that need the tree-built STAGE 2 but not a build
   # of their own: fmt, the doc-import spelling and the build-system smoke. Until

@@ -56,9 +56,23 @@ apply :: (fn(f : (fn(d : i32) -> i32), n : i32, ensures(r > n)) -> (r : i32))(f(
 拥有或借用的其他每个值都保持调用前的样子，因为一个值只有一个所有者，没有传给被调用者的
 值，被调用者就够不到。
 
+### 每个子句一个条件
+
+一个子句只陈述一件事：`requires(P)`、`ensures(E)`、循环的 `invariant(I)`、`where(T <: Tr)`、
+`duck(T)`。请为每个条件各写一个子句，依次排列。它们构成合取，按书写顺序检查，失败的检查会指出
+是哪一个失败：
+
+```yo
+clamp :: (
+  fn(x : i32, lo : i32, hi : i32, requires(lo <= hi), ensures(r >= lo), ensures(r <= hi)) -> (r : i32)
+)(cond((x < lo) => lo, (x > hi) => hi, true => x));
+```
+
+子句中出现第二项是 E0957。`decreases(M1, M2)` 是一个按字典序比较的测度，因此只写一次。
+
 ### `requires` 的消息
 
-`requires` 失败是调用者的错误，因此条件可以说明它要求什么。条件之后的 `&str` 就是它的消息，
+`requires` 失败是调用者的错误，因此它可以说明要求是什么。它的第二个参数就是消息，类型为 `&str`，
 与 `assert(cond, msg)` 相同：
 
 ```yo
@@ -73,9 +87,9 @@ average :: (fn(xs : &ArrayList(i32), requires(xs.len() > usize(0), "the average 
   sum / i32(xs.len())
 });
 
-// 每个条件都可以带自己的消息，消息可以读取参数。
+// 每个子句都可以带自己的消息，消息可以读取参数。
 pick :: (
-  fn(lo : usize, hi : usize, why : &str, requires(lo < hi, why, hi <= usize(64), "at most 64")) -> usize
+  fn(lo : usize, hi : usize, why : &str, requires(lo < hi, why), requires(hi <= usize(64), "at most 64")) -> usize
 )(lo + ((hi - lo) / usize(2)));
 ```
 
@@ -84,8 +98,8 @@ pick :: (
 E1109 中显示它。继承 trait 的 `requires` 的实现也继承它的消息。
 
 只有 `requires` 能带消息。`ensures`、`invariant` 或 `decreases` 失败是函数自身的 bug，它的报告就是
-子句本身。写在这些子句上的消息、前面没有条件的消息，以及写在只有证明才读取的条件（调用 `logic`
-函数、含量词，或属于 `lemma`）上的消息，都是 E0956。
+子句本身。写在这些子句上的消息，以及写在只有证明才读取的条件（调用 `logic` 函数、含量词，或属于
+`lemma`）上的消息，都是 E0956。
 
 ### Trait 契约（可变性 + 继承）
 
@@ -234,13 +248,14 @@ deadline_dyn :: (fn(clock : &Dyn(Clock), floor : i64, requires(floor >= i64(0)),
 ### 循环不变式
 
 `while` 循环用不变式陈述它保持为真的东西。循环的子句是循环头中的参数，位于条件与循环体
-之间：`invariant(...)` 接受逗号分隔的谓词，其后可以跟一个带单个测度的 `decreases(M)`：
+之间：每个条件一个 `invariant(P)`，其后可以跟一个带单个测度的 `decreases(M)`：
 
 ```yo
 sum_to :: (
   fn(
     n : i32,
-    requires(n >= i32(0), n <= i32(1000)),
+    requires(n >= i32(0)),
+    requires(n <= i32(1000)),
     ensures(r == ((n * (n + i32(1))) / i32(2)))
   ) -> (r : i32)
 )({
@@ -248,7 +263,9 @@ sum_to :: (
   mut(acc) := i32(0);
   while(
     i < n,
-    invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2))),
+    invariant(i >= i32(0)),
+    invariant(i <= n),
+    invariant(acc == ((i * (i + i32(1))) / i32(2))),
     decreases(n - i),
     {
       i = (i + i32(1));
@@ -259,8 +276,8 @@ sum_to :: (
 });
 ```
 
-循环头只有一种形状，`while(cond, [step,] [invariant(...),] [decreases(M),] body)`：每个
-子句最多写一次，`invariant` 在 `decreases` 之前，循环体是最后一个参数。子句不是语句：
+循环头只有一种形状，`while(cond, [step,] [invariant(P),]... [decreases(M),] body)`：每个
+条件一个 `invariant`，然后至多一个 `decreases`，循环体是最后一个参数。子句不是语句：
 循环体内的 `invariant(...)` 或循环的 `decreases(...)` 是编译错误，错误会给出循环头形式。
 带步进的 `while` 把子句放在步进之后。`yo fmt` 让写在一行上的循环头保持在一行，把跨行的
 循环头写成每行一个参数。
@@ -330,7 +347,9 @@ member_frame :: lemma(
       b : ArrayList(i32),
       n : usize,
       v : i32,
-      requires(n <= a.len(), n <= b.len(), forall(i : usize, (i < n) ==> (a(i) == b(i)))),
+      requires(n <= a.len()),
+      requires(n <= b.len()),
+      requires(forall(i : usize, (i < n) ==> (a(i) == b(i)))),
       ensures(member(a, n, v) == member(b, n, v)),
       decreases(n)
     ) -> unit
@@ -421,7 +440,7 @@ std 的 `push` 陈述它追加的元素并保留旧元素（§列表上的序列
 
 `produced(xs).len() <= xs.len()` 是一个隐式不变式。`break` 以中断处的状态退出。`continue`
 仍然消费该元素，所以不变式在多产出一个元素后成立。不变式是可选的（需要关于循环构建内容
-的事实的 `ensures` 仍然需要陈述它的不变式）。`invariant(...)` 是 `for` 唯一接受的子句：
+的事实的 `ensures` 仍然需要陈述它的不变式）。`invariant(...)` 是 `for` 唯一接受的子句，可按需要写多个：
 它不欠测度，循环头中的 `decreases(...)` 是编译错误。子句在绑定名可见的作用域中做类型检查，
 所以它可以命名 `x =>` 绑定的东西；其中一个名字如果同时被绑定和外层作用域绑定，就是
 E0949，修复方法是重命名其中之一。读取遍历 `for(&xs, x => …)` 读起来相同，元素读作 `x.*`。
@@ -439,12 +458,13 @@ append_all :: (
   fn(
     src : &ArrayList(i32),
     dst : &mut ArrayList(i32),
-    requires(distinct(src.*, dst.*), (dst.len() + src.len()) >= dst.len()),
+    requires(distinct(src.*, dst.*)),
+    requires((dst.len() + src.len()) >= dst.len()),
     ensures(dst.len() == (old(dst.len()) + src.len()))
   ) -> unit
 )({
   mut(j) := usize(0);
-  while(j < src.len(), invariant(j <= src.len(), dst.len() == (old(dst.len()) + j)), {
+  while(j < src.len(), invariant(j <= src.len()), invariant(dst.len() == (old(dst.len()) + j)), {
     dst.push(src(j));
     j = (j + usize(1));
   });
@@ -478,7 +498,7 @@ below :: (
 运行，所以针对非 `Copy` 项的子句要通过借用读取它：
 `yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`。子句在函数体
 结尾处的那个生成器中检查，在它之前的任何语句之后。没有任何东西会检查的子句是 E0948：位于
-更大表达式内部的子句（`ensures(A && yields(...))`；应写作 `ensures(A, yields(...))`）、
+更大表达式内部的子句（`ensures(A && yields(...))`；应写作 `ensures(A), ensures(yields(...))`）、
 无法运行的子句（`forall`、`exists` 或 `logic` 调用；在 `check`、`compile` 或 `build`
 视为自身的模块中，它被接受并改为计为 `unchecked`），以及位于在 `gen` 表达式之前就返回、
 或把该表达式交给 `return` 的函数体上的子句：函数体应以 `gen` 表达式本身结尾。不带 `old(...)` 读取 `&mut` 参数的子句，或读取生成器没有按原样捕获的参数
@@ -495,7 +515,9 @@ below :: (
 ```yo
 exchange :: (
   fn(
-    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
+    ensures(yields(c, (a, v) => (v == (a * i64(2))))),
+    ensures(completes(c, (a, r) => (r >= a)))
   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 )(
   coro((first : i64) => {
@@ -756,7 +778,8 @@ same_members :: law(fn(
   a : &ArrayList(i32),
   b : &ArrayList(i32),
   v : i32,
-  requires(a.len() == b.len(), forall(i : usize, (i < a.len()) ==> (a(i) == b(i)))),
+  requires(a.len() == b.len()),
+  requires(forall(i : usize, (i < a.len()) ==> (a(i) == b(i)))),
   ensures(member(a, a.len(), v) == member(b, b.len(), v))
 ) -> unit, {
   member_frame(a, b, a.len(), v);

@@ -16,6 +16,7 @@ pragma(Pragma.AllowUnsafe);
 { StringBuilder } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { env } :: import("std/env");
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
@@ -35,21 +36,22 @@ json :: import("std/encoding/json");
   canonicalize_smt_names,
   restore_smt_names
 } :: import("./encode.yo");
-{ VerifyFnInput, verify_function_body, probe_assumed_contract, probe_spec_transparent, fn_takes_mut_ref_param, VcObligation, VcBodyResult, register_recursion_cliques, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body, unwalked_call_without_check, _calls_without_check_into } :: import("./vc.yo");
+{ VerifyFnInput, verify_function_body, probe_assumed_contract, fn_takes_mut_ref_param, VcObligation, VcBodyResult, register_recursion_cliques, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body, unwalked_call_without_check, _calls_without_check_into, _names_any_atom } :: import("./vc.yo");
 { available_parallelism } :: import("std/thread");
-{ take_verify_tasks, take_spec_only_fns, SpecOnlyFn, contracted_fn_site, is_observer_impl_fn, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites, contract_is_step_clause } :: import("../evaluator/builtins/contracts.yo");
+{ take_verify_tasks, take_spec_only_fns, SpecOnlyFn, contracted_fn_site, is_observer_impl_fn, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites, contract_is_step_clause, body_is_a_definition } :: import("../evaluator/builtins/contracts.yo");
 { get_current_target } :: import("../target.yo");
 { yields_body_ends_in_gen } :: import("../evaluator/builtins/gen.yo");
-{ AstExpr, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_text, ast_expr_token, ast_call_args_unmarked, BF_DECREASES, BF_INVARIANT, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_CORO, BK_BEGIN } :: import("../expr.yo");
+{ AstExpr, ast_expr_to_string, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_text, ast_expr_token, ast_call_args_unmarked, BF_DECREASES, BF_INVARIANT, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_CORO, BK_BEGIN, BK_MUT } :: import("../expr.yo");
+{ Token } :: import("../token.yo");
 { coro_step_clause_key, strip_proved_step_checks, coro_step_clause_cannot_run, coro_body_call } :: import("../evaluator/builtins/gen.yo");
 { parse } :: import("../parser.yo");
 { source_text } :: import("../lexer.yo");
 { canonical_module_path } :: import("../utils.yo");
 { is_test_harness_module } :: import("../evaluator/memory-safety.yo");
-{ get_func_refined_params } :: import("../evaluator/types/function.yo");
+{ get_func_refined_params, get_func_decreases_expr } :: import("../evaluator/types/function.yo");
 { is_fn_unemittable } :: import("../function-value.yo");
 { TypeValue, t_refine_inner } :: import("../types/definitions.yo");
-{ is_unit_type } :: import("../types/guards.yo");
+{ is_unit_type, is_never_type } :: import("../types/guards.yo");
 { is_future_value_type } :: import("../types/utils.yo");
 {
   probe_solver,
@@ -1904,9 +1906,22 @@ SPEC_BASELINE_FILENAME :: "spec-baseline.tsv";
 /// One module-level function of a module, by the row of its literal: its
 /// qualified name (`f`, `Type.method`) and how it is bound — `fn` (a
 /// `name :: (fn …)(…)` binding), `method` (an inherent `impl` member), `trait`
-/// (a trait `impl` member or a trait's default).
-SpecName :: struct(name : String, kind : String);
+/// (a trait `impl` member or a trait's default). `token` is the name's place,
+/// or the literal's when no binding names it.
+SpecName :: struct(name : String, kind : String, token : Token);
 derive(SpecName, Clone);
+/// The place of a member argument's name (`name : value`), or the argument's.
+_member_token :: (fn(e : &AstExpr, ensures(r.*.row == ast_expr_token(e).*.row)) -> (r : Token))(
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => match(
+      args.get(usize(0)),
+      .Some(n) => if(ast_expr_is_atom(n) && (ast_expr_token(n).*.row == ast_expr_token(e).*.row), ast_expr_token(n), ast_expr_token(e)),
+      .None => ast_expr_token(e)
+    ),
+    Rc(.Atom(_, _)) => ast_expr_token(e)
+  )
+);
 /// The value of a `name : value` member argument, with its name.
 _member_pair :: (fn(e : &AstExpr) -> Option(Tuple(String, AstExpr)))(
   match(
@@ -1961,7 +1976,7 @@ _index_members :: (fn(args : &ArrayList(AstExpr), owner : &String, kind : &(str,
         if(_is_fn_literal(&mval), {
           row := usize(ast_expr_token(&mval).*.row);
           if(out.get(&row).is_none(), {
-            _ := out.insert(row, SpecName(name : `${owner.*}.${mname}`, kind : String.from(kind)));
+            _ := out.insert(row, SpecName(name : `${owner.*}.${mname}`, kind : String.from(kind), token : _member_token(a)));
           });
         });
       },
@@ -1989,7 +2004,7 @@ _spec_name_index :: (fn(path : &String) -> HashMap(usize, SpecName))({
               _is_fn_literal(&v) => {
                 row := usize(ast_expr_token(&v).*.row);
                 if(out.get(&row).is_none(), {
-                  _ := out.insert(row, SpecName(name : nm, kind : String.from("fn")));
+                  _ := out.insert(row, SpecName(name : nm, kind : String.from("fn"), token : ast_expr_token(&n)));
                 });
               },
               // A trait's default members are specified by the trait.
@@ -2004,11 +2019,11 @@ _spec_name_index :: (fn(path : &String) -> HashMap(usize, SpecName))({
           _ => ()
         ),
         // `impl(T, m : …)` is inherent; `impl(T, Trait(m : …))` implements a
-        // trait; `forall(…)` and `where(…)` arguments name no type.
+        // trait; `generic(…)` and `where(…)` arguments name no type.
         ast_expr_is_fn_call_of(e, "impl", Option(usize).None) => {
           (owner : String) = String.new();
           for(args, a => {
-            if(_member_pair(a).is_none() && !ast_expr_is_fn_call_of(a, "forall", Option(usize).None) && !ast_expr_is_fn_call_of(a, "where", Option(usize).None), {
+            if(_member_pair(a).is_none() && !ast_expr_is_fn_call_of(a, "generic", Option(usize).None) && !ast_expr_is_fn_call_of(a, "where", Option(usize).None), {
               if(owner.is_empty(), {
                 owner = _type_head_name(a);
               }, {
@@ -2027,11 +2042,78 @@ _spec_name_index :: (fn(path : &String) -> HashMap(usize, SpecName))({
       Rc(.Atom(_, _)) => ()
     );
   });
+  // Every other module-level literal: bound by `:=`, an element of a
+  // record, an arm of a module-level `cond`.
+  for(&exprs, e => _index_other_fns(e, &String.new(), &mut out));
   out
 });
-/// The row in a report id `<head>@<module>:<row>`.
+/// Record under `owner` each function literal of the module-level expression
+/// `e` that no shape above named (kind `fn`: it owes like any other), without
+/// entering a function, a closure, a test or a block, whose functions are
+/// expressions of the enclosing one. Two literals of one binding share its
+/// name.
+_index_other_fns :: (
+  fn(e : &AstExpr, owner : &String, out : &mut HashMap(usize, SpecName), ensures(out.len() >= old(out.len()))) -> unit
+)({
+  if(_is_fn_literal(e), {
+    row := usize(ast_expr_token(e).*.row);
+    if(out.get(&row).is_none(), {
+      nm := if(owner.is_empty(), String.from("fn"), owner.clone());
+      _ := out.insert(row, SpecName(name : nm, kind : String.from("fn"), token : ast_expr_token(e)));
+    });
+    return(());
+  });
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      opaque := (
+        ast_expr_is_fn_call_of(e, "=>", Option(usize).None) || ast_expr_is_fn_call_of(e, "->", Option(usize).None) || ast_expr_is_fn_call_of(e, "test", Option(usize).None) || ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None)
+      );
+      if(!opaque, {
+        choice := (ast_expr_is_fn_call_of(e, "cond", Option(usize).None) || ast_expr_is_fn_call_of(e, "match", Option(usize).None));
+        binds := (
+          ast_expr_is_fn_call_of(e, "::", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, "=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, ":", Option(usize).Some(usize(2)))
+        );
+        inner := if(binds, _bound_name(&args(usize(0)), owner), owner.clone());
+        for(
+          args,
+          a => match(
+            a,
+            // An arm `test => value` of a module-level choice.
+            Rc(.FnCall(_, _, Rc(arm), _, _)) => if(
+              choice && ast_expr_is_fn_call_of(a, "=>", Option(usize).Some(usize(2))),
+              _index_other_fns(&arm(usize(1)), &inner, out),
+              _index_other_fns(a, &inner, out)
+            ),
+            Rc(.Atom(_, _)) => ()
+          )
+        );
+      });
+    },
+    Rc(.Atom(_, _)) => ()
+  );
+  ()
+});
+/// The name a binding's left side gives, under `owner`: `f` of `f`, of
+/// `(f : T)` and of `mut(f)`.
+_bound_name :: (fn(lhs : &AstExpr, owner : &String, ensures(owner.is_empty() || r.starts_with(owner.as_str()))) -> (r : String))(
+  match(
+    lhs,
+    Rc(.Atom(_, _)) => if(owner.is_empty(), ast_expr_text(lhs).*.clone(), `${owner.*}.${ast_expr_text(lhs).*}`),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)), .Some(a) => _bound_name(a, owner), .None => owner.clone())
+  )
+);
+/// The row in a report id `<head>@<module>:<row>`, or
+/// `<head>@<module>:<row>:<column>` (a member written as an arrow).
 _report_id_row :: (fn(fn_id : &String) -> Option(usize))({
   parts := fn_id.split(":").map(piece => piece.to_string()).collect(ArrayList(String));
+  if(parts.len() >= usize(3), {
+    match(
+      (parts(parts.len() - usize(2)).parse(u64).ok(), parts(parts.len() - usize(1)).parse(u64).ok()),
+      (.Some(row), .Some(_)) => return(Option(usize).Some(usize(row))),
+      _ => ()
+    );
+  });
   last := match(parts.get(parts.len() - usize(1)).cloned(), .Some(r) => r, .None => return(Option(usize).None));
   match(last.parse(u64).ok(), .Some(n) => Option(usize).Some(usize(n)), .None => Option(usize).None)
 });
@@ -2221,8 +2303,9 @@ _name_at :: (fn(module_path : &String, fn_id : &String, st : &mut SpecPassState)
 /// `_scan_trivial_ensures` (a clause that does not count is `trivial`) and
 /// the outcome passes. A function with a body is specified by a contract (at
 /// least one `ensures` clause that is not trivial; one that cannot run fails
-/// unless proved by D17), by its definition (`transparent`, the walk a
-/// caller does: `probe_spec_transparent`), by its trait (an `impl` member of
+/// unless proved by D17), by its definition (`transparent`, judged by the
+/// body's form as E0953 judges it, never by the walk's outcome:
+/// `_uncontracted_class`), by its trait (an `impl` member of
 /// a trait or a trait's default; an observer's is its own class), or by
 /// being specification (`logic`, `lemma`, `law`). It owes nothing when it is
 /// a test file's, `main`, one no module-level binding names (a closure, a
@@ -2245,13 +2328,13 @@ _classify_specs :: (
             _spec_class_by_place(&t.module_path, &t.func_id, &entry),
             .Some(c) => c,
             .None => {
-              no_contract := ((t.requires_exprs.len() == usize(0)) && (t.ensures_exprs.len() == usize(0)) && !_has_refined_params(&t.func_id));
               cond(
                 (t.ensures_exprs.len() > reports(ri).trivial.len()) => String.from("contract"),
-                (_result_has_no_value(&t.result_type) && !fn_takes_mut_ref_param(&t.func_id)) => String.from("no-value"),
-                (is_future_value_type(&t.result_type) || yields_body_ends_in_gen(&t.body) || coro_body_call(&t.body).is_some()) => String.from("suspended"),
-                (no_contract && (reports(ri).outcome == "ok") && probe_spec_transparent(&_task_input(&t, cfg))) => String.from("transparent"),
-                true => String.from("unspecified")
+                (t.ensures_exprs.len() > usize(0)) => if(_states_no_value(&t.result_type, &t.func_id), String.from("no-value"), String.from("unspecified")),
+                true => {
+                  contracted := ((t.requires_exprs.len() > usize(0)) || _has_refined_params(&t.func_id));
+                  _uncontracted_class(&t.body, &t.result_type, &t.func_id, &entry.clone().unwrap(), contracted, t.decreases_expr.is_some())
+                }
               )
             }
           )
@@ -2265,6 +2348,24 @@ _classify_specs :: (
   });
   ()
 });
+/// The class of a function with no `ensures`, by the rule a build enforces
+/// (`_uncontracted_gap`): one that owes nothing and is neither `no-value` nor
+/// `suspended` is specified by its definition.
+_uncontracted_class :: (
+  fn(body : &AstExpr, result : &TypeValue, func_id : &String, entry : &SpecName, contracted : bool, has_measure : bool, ensures(!r.is_empty())) -> (r : String)
+)(
+  cond(
+    _states_no_value(result, func_id) => String.from("no-value"),
+    _is_suspended(body, result) => String.from("suspended"),
+    _uncontracted_gap(body, result, func_id, entry, contracted, has_measure).is_some() => String.from("unspecified"),
+    true => String.from("transparent")
+  )
+);
+/// Does a call answer a suspended computation: a future, a generator or a
+/// coroutine?
+_is_suspended :: (fn(body : &AstExpr, result : &TypeValue) -> bool)(
+  is_future_value_type(result) || yields_body_ends_in_gen(body) || coro_body_call(body).is_some()
+);
 /// D11a: one report per function the run classes without walking it
 /// (`SpecOnlyFn`: an uncontracted generic function, whose body each instance
 /// checks). Outcome `outside-subset`, as for a contract-less body the walk
@@ -2280,11 +2381,7 @@ _append_spec_only_reports :: (fn(reports : &mut ArrayList(VerifyFnReport), cfg :
       cls := match(
         _spec_class_by_place(&f.module_path, &f.func_id, &entry),
         .Some(c) => c,
-        .None => cond(
-          (_result_has_no_value(&f.result_type) && !fn_takes_mut_ref_param(&f.func_id)) => String.from("no-value"),
-          (is_future_value_type(&f.result_type) || yields_body_ends_in_gen(&f.body) || coro_body_call(&f.body).is_some()) => String.from("suspended"),
-          true => String.from("unspecified")
-        )
+        .None => _uncontracted_class(&f.body, &f.result_type, &f.func_id, &entry.clone().unwrap(), _has_refined_params(&f.func_id), get_func_decreases_expr(f.func_id.clone()).is_some())
       );
       mut(rp) := VerifyFnReport(
         fn_id : f.fn_id.clone(),
@@ -2305,6 +2402,511 @@ _append_spec_only_reports :: (fn(reports : &mut ArrayList(VerifyFnReport), cfg :
     })
   );
   ()
+});
+// ============================================================================
+// D11a without a solver (S6c): the rule a build enforces
+// ============================================================================
+/// A function or a trait method that owes a written spec and has none that
+/// counts.
+SpecFinding :: struct(
+  /// The package root, which holds the baseline file.
+  package : String,
+  /// The module relative to the package root, and the qualified name: the two
+  /// columns of a baseline line.
+  module : String,
+  name : String,
+  token : Token,
+  /// Why nothing specifies it.
+  reason : String
+);
+derive(SpecFinding, Clone);
+/// One line of a baseline file: its three columns, and the text itself.
+SpecBaselineLine :: struct(
+  /// The file, and the line's row in it from 0.
+  path : String,
+  row : usize,
+  module : String,
+  name : String,
+  reason : String,
+  line : String
+);
+derive(SpecBaselineLine, Clone);
+/// What the written-spec rule says about the modules a command read as its
+/// own: the unspecified functions no baseline line names, and the lines that
+/// name no unspecified function.
+SpecJudgement :: struct(owing : ArrayList(SpecFinding), stale : ArrayList(SpecBaselineLine));
+/// Does a function with this result have nothing to state, whatever its
+/// contract says (§2.4 item 3)? It does not return, or its result has no value
+/// and it takes no `&mut` parameter.
+_states_no_value :: (fn(result : &TypeValue, func_id : &String) -> bool)(
+  is_never_type(result) || (_result_has_no_value(result) && !fn_takes_mut_ref_param(func_id))
+);
+/// Why task `t`, bound as `entry`, is `unspecified`; `.None` when it is
+/// specified or owes nothing (§2.4 items 2 to 4). A clause counts when it
+/// names an output and is asserted at run time; a body is its own spec by its
+/// form (`body_is_a_definition`). No solver and no walk is asked.
+_spec_gap :: (
+  fn(t : &VerifyTask, entry : &SpecName, cfg : &VerifyRunConfig, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))) -> (r : Option(String))
+)({
+  none := Option(String).None;
+  specification := (t.is_law || is_erased_fn(t.func_id.clone()) || match(specialized_base_of(t.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
+  if(specification || t.fn_id.starts_with("impl-variance@") || _spec_class_by_place(&t.module_path, &t.func_id, &Option(SpecName).Some(entry.clone())).is_some(), {
+    return(none);
+  });
+  input := _task_input(t, cfg);
+  (k : usize) = usize(0);
+  while(k < t.ensures_exprs.len(), k = (k + usize(1)), {
+    asserted := match(t.ensures_spliced.get(k).copied(), .Some(b) => b, .None => false);
+    if((asserted || contract_is_step_clause(&t.ensures_exprs(k))) && ensures_clause_names_an_output(&input, &t.ensures_exprs(k)), {
+      return(none);
+    });
+  });
+  if(_states_no_value(&t.result_type, &t.func_id), {
+    return(none);
+  });
+  if(t.ensures_exprs.len() > usize(0), {
+    return(Option(String).Some(String.from("none of its `ensures` clauses counts: one must be asserted at run time and name the result, or a `&mut` parameter outside `old(...)`")));
+  });
+  contracted := ((t.requires_exprs.len() > usize(0)) || _has_refined_params(&t.func_id));
+  _uncontracted_gap(&t.body, &t.result_type, &t.func_id, entry, contracted, t.decreases_expr.is_some())
+});
+/// `_spec_gap` for a function with no `ensures`: it owes nothing when it has
+/// no value to state or a suspended result, and is specified by its
+/// definition when it has no other clause (`contracted`), takes no `&mut`
+/// parameter, and its body is a definition that calls itself only under a
+/// `decreases`.
+_uncontracted_gap :: (
+  fn(body : &AstExpr, result : &TypeValue, func_id : &String, entry : &SpecName, contracted : bool, has_measure : bool, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true)))
+  -> (r : Option(String))
+)({
+  none := Option(String).None;
+  no_value := _states_no_value(result, func_id);
+  if(no_value || _is_suspended(body, result), {
+    return(none);
+  });
+  defines := (!contracted && !fn_takes_mut_ref_param(func_id) && body_is_a_definition(body));
+  if(defines && (has_measure || !_calls_itself(body, &entry.name)), {
+    return(none);
+  });
+  Option(String).Some(
+    cond(
+      defines => String.from("its body calls itself with no `decreases`, so it is no definition"),
+      contracted => String.from("its contract has no `ensures` clause, so nothing states what it returns"),
+      fn_takes_mut_ref_param(func_id) => String.from("it takes a `&mut` parameter, and no `ensures` clause states what the call leaves there"),
+      true => String.from("no `ensures` clause states what it returns, and its body is no definition: it holds a loop, an assignment, a `mut(...)` binding, an early return, a `panic`, an `assert` or an `unsafe(...)`")
+    )
+  )
+});
+/// Does `body` call the function named `name` (`f`, or `Type.method`), as
+/// written: `f(…)`, `recur(…)`, `Self.method(…)`, `self.method(…)`,
+/// `Type.method(…)`?
+_calls_itself :: (fn(body : &AstExpr, name : &String, ensures(!r || !ast_expr_is_atom(body))) -> (r : bool))(
+  match(
+    body,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      callee := ast_expr_to_string(&f.*).replace("(", "").replace(")", "");
+      parts := name.split(".").map(piece => piece.to_string()).collect(ArrayList(String));
+      member := parts(parts.len() - usize(1)).clone();
+      if((callee == name.*) || (callee == "recur") || ((parts.len() > usize(1)) && ((callee == `Self.${member}`) || (callee == `self.${member}`))), {
+        return(true);
+      });
+      if(_calls_itself(&f.*, name), {
+        return(true);
+      });
+      for(
+        args,
+        a => if(_calls_itself(a, name), {
+          return(true);
+        })
+      );
+      false
+    }
+  )
+);
+/// A method of a `trait(…)` declaration, and whether it owes a contract.
+_TraitMethod :: struct(entry : SpecName, owes : bool);
+/// The methods the module's `trait(…)` declarations hold (§2.4 item 2, "the
+/// debt is the trait's"). One owes when it returns a value or takes a `&mut`
+/// parameter, declares no `ensures`, and is no observer (a member a clause of
+/// its own trait reads). Read from the signature as written; a trait's `impl`
+/// members owe nothing themselves.
+_trait_methods :: (fn(path : &String, ensures(match(r.get(usize(0)), .Some(m) => m.entry.name.contains("."), .None => true))) -> (r : ArrayList(_TraitMethod)))({
+  mut(out) := ArrayList(_TraitMethod).new();
+  src := match(_z3_read_file_sync(path), .Some(t) => t, .None => return(out));
+  exprs := match(parse(&src, path), .Ok(es) => es, .Err(_) => return(out));
+  for(
+    &exprs,
+    e => match(
+      e,
+      Rc(.FnCall(_, _, Rc(args), _, _)) => if(
+        ast_expr_is_fn_call_of(e, "::", Option(usize).Some(usize(2))),
+        match(
+          _trait_declaration(&args(usize(1))),
+          .Some(Rc(.FnCall(_, _, Rc(members), _, _))) => for(
+            &members,
+            m => match(
+              _member_signature(m),
+              .Some(pair) => out.push(
+                _TraitMethod(
+                  entry : SpecName(name : `${ast_expr_text(&args(usize(0))).*}.${pair.0}`, kind : String.from("trait"), token : _member_token(m)),
+                  owes : (_signature_owes(&pair.1) && !_is_read_by_a_clause(&pair.0, &members))
+                )
+              ),
+              .None => ()
+            )
+          ),
+          _ => ()
+        )
+      ),
+      Rc(.Atom(_, _)) => ()
+    )
+  );
+  out
+});
+/// The `trait(…)` call of a trait definition's value: the value itself, or
+/// the body of a generic one (`(fn(…) -> comptime(Trait))(trait(…))`).
+_trait_declaration :: (
+  fn(v : &AstExpr, ensures(match(&r, .Some(t) => ast_expr_is_fn_call_of(t, "trait", Option(usize).None), .None => true))) -> (r : Option(AstExpr))
+)(
+  cond(
+    ast_expr_is_fn_call_of(v, "trait", Option(usize).None) => Option(AstExpr).Some(v.clone()),
+    _is_fn_literal(v) => match(
+      v,
+      Rc(.FnCall(_, _, Rc(body), _, _)) => if(ast_expr_is_fn_call_of(&body(usize(0)), "trait", Option(usize).None), Option(AstExpr).Some(body(usize(0)).clone()), Option(AstExpr).None),
+      Rc(.Atom(_, _)) => Option(AstExpr).None
+    ),
+    true => Option(AstExpr).None
+  )
+);
+/// The name and the signature of a trait's member: `m : fn(…) -> R`,
+/// `m : (fn(…) -> R)(default)` or `(m : fn(…) -> R) ?= default`.
+_member_signature :: (
+  fn(e : &AstExpr, ensures(match(&r, .Some(p) => !_is_fn_literal(&p.1), .None => true))) -> (r : Option(Tuple(String, AstExpr)))
+)({
+  none := Option(Tuple(String, AstExpr)).None;
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(e, "?=", Option(usize).Some(usize(2))), {
+      return(recur(&args(usize(0))));
+    }),
+    Rc(.Atom(_, _)) => ()
+  );
+  pair := match(_member_pair(e), .Some(p) => p, .None => return(none));
+  match(
+    &pair.1,
+    Rc(.FnCall(_, f, _, _, _)) => cond(
+      _is_fn_literal(&pair.1) => Option(Tuple(String, AstExpr)).Some((pair.0.clone(), f.*.clone())),
+      (_is_arrow_from_fn(&pair.1) || ast_expr_is_fn_call_of(&pair.1, "fn", Option(usize).None)) => Option(Tuple(String, AstExpr)).Some((pair.0.clone(), pair.1.clone())),
+      true => none
+    ),
+    Rc(.Atom(_, _)) => none
+  )
+});
+/// The arguments of a signature's `fn(…)`, and its result type as written
+/// (the `T` of `-> (r : T)`).
+_signature_parts :: (
+  fn(sig : &AstExpr, ensures(_is_arrow_from_fn(sig) || r.1.is_none())) -> (r : Tuple(ArrayList(AstExpr), Option(AstExpr)))
+)(
+  match(
+    sig,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(_is_arrow_from_fn(sig), {
+      params := match(&args(usize(0)), Rc(.FnCall(_, _, Rc(ps), _, _)) => ps.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+      ret := match(_member_pair(&args(usize(1))), .Some(p) => p.1.clone(), .None => args(usize(1)).clone());
+      (params, Option(AstExpr).Some(ret))
+    }, (args.clone(), Option(AstExpr).None)),
+    Rc(.Atom(_, _)) => (ArrayList(AstExpr).new(), Option(AstExpr).None)
+  )
+);
+/// Is `p` a parameter `x : &mut T`, as the parser leaves it: `__yo_mut(x) : T`
+/// (with a default, the left side of `?=`)?
+_is_mut_param :: (fn(p : &AstExpr, ensures(!r || !ast_expr_is_atom(p))) -> (r : bool))(
+  match(
+    p,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(p, "?=", Option(usize).Some(usize(2))) => recur(&args(usize(0))),
+      ast_expr_is_fn_call_of(p, ":", Option(usize).Some(usize(2))) => ast_expr_is_fn_call_of(&args(usize(0)), BK_MUT, Option(usize).Some(usize(1))),
+      true => false
+    ),
+    Rc(.Atom(_, _)) => false
+  )
+);
+/// Does a trait method with this signature owe a contract? It declares no
+/// `ensures`, and it returns a value that is neither suspended nor
+/// compile-time, or takes a `&mut` parameter.
+_signature_owes :: (fn(sig : &AstExpr, ensures(!r || !ast_expr_is_atom(sig))) -> (r : bool))({
+  parts := _signature_parts(sig);
+  if(_declares(&parts.0, "ensures"), {
+    return(false);
+  });
+  mut(writes) := false;
+  for(&parts.0, p => {
+    if(_is_mut_param(p), {
+      writes = true;
+    });
+  });
+  match(
+    &parts.1,
+    .None => writes,
+    .Some(ret) => {
+      suspended := (ast_expr_is_fn_call_of(ret, "Impl", Option(usize).None) && _names_any_atom(ret, &ArrayList(String).from([String.from("Future"), String.from("Iterator"), String.from("Coroutine")])));
+      compile_time := (ast_expr_is_fn_call_of(ret, "comptime", Option(usize).None) || (ast_expr_is_atom(ret) && (ast_expr_text(ret).* == "Type")));
+      !suspended && !compile_time && (writes || !_written_type_has_no_value(ret))
+    }
+  )
+});
+/// Is one of `args` a call of `clause`?
+_declares :: (fn(args : &ArrayList(AstExpr), clause : &(str, static), ensures(!r || (args.len() > usize(0)))) -> (r : bool))({
+  for(
+    args,
+    a => if(ast_expr_is_fn_call_of(a, clause, Option(usize).None), {
+      return(true);
+    })
+  );
+  false
+});
+/// `_result_has_no_value` for a type as written.
+_written_type_has_no_value :: (fn(t : &AstExpr, ensures(!ast_expr_is_atom(t) || (r == ((ast_expr_text(t).* == "unit") || (ast_expr_text(t).* == "never"))))) -> (r : bool))(
+  match(
+    t,
+    Rc(.Atom(_, _)) => ((ast_expr_text(t).* == "unit") || (ast_expr_text(t).* == "never")),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => (
+      (ast_expr_is_fn_call_of(t, "Result", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(t, "Option", Option(usize).Some(usize(1)))) && ast_expr_is_atom(&args(usize(0))) && (ast_expr_text(&args(usize(0))).* == "unit")
+    )
+  )
+);
+/// Does a clause of one of the trait's `members` read the member `name`?
+_is_read_by_a_clause :: (fn(name : &String, members : &ArrayList(AstExpr), ensures(!r || (members.len() > usize(0)))) -> (r : bool))({
+  names := ArrayList(String).from([name.clone(),]);
+  for(
+    members,
+    m => match(
+      _member_signature(m),
+      .Some(pair) => {
+        parts := _signature_parts(&pair.1);
+        for(&parts.0, a => {
+          clause := (ast_expr_is_fn_call_of(a, "requires", Option(usize).None) || ast_expr_is_fn_call_of(a, "ensures", Option(usize).None));
+          if(clause && _names_any_atom(a, &names), {
+            return(true);
+          });
+        });
+      },
+      .None => ()
+    )
+  );
+  false
+});
+/// The written-spec rule over the modules `modules` a command read as its
+/// own, whose functions are `tasks` and the generic `generics`
+/// (`SpecOnlyFn`). It applies in a package that has a baseline file
+/// (`SPEC_BASELINE_FILENAME`); a file in no package owes nothing.
+judge_written_specs :: (
+  fn(
+    tasks : &ArrayList(VerifyTask),
+    generics : &ArrayList(SpecOnlyFn),
+    modules : &ArrayList(String),
+    std_root : &String,
+    ensures((modules.len() > usize(0)) || (r.stale.len() == usize(0)))
+  ) -> (r : SpecJudgement)
+)({
+  mut(owing) := ArrayList(SpecFinding).new();
+  mut(stale) := ArrayList(SpecBaselineLine).new();
+  mut(cfg) := default_verify_run_config();
+  cfg.std_root = Option(String).Some(std_root.clone());
+  mut(st) := SpecPassState(names : HashMap(String, HashMap(usize, SpecName)).new(), baselines : HashMap(String, Option(HashMap(String, String))).new());
+  mut(task_paths) := ArrayList(String).new();
+  for(tasks, t => task_paths.push(t.module_path.clone()));
+  mut(generic_paths) := ArrayList(String).new();
+  for(generics, f => generic_paths.push(f.module_path.clone()));
+  tasks_of := _indices_by_module(&task_paths);
+  generics_of := _indices_by_module(&generic_paths);
+  // The baseline lines of each package, by module.
+  mut(lines_of) := HashMap(String, Option(HashMap(String, ArrayList(SpecBaselineLine)))).new();
+  none := ArrayList(usize).new();
+  for(modules, m => {
+    path := canonical_module_path(m);
+    root := _spec_package_root(&path, &cfg.std_root).unwrap_or(String.new());
+    if(!root.is_empty() && !path.ends_with(".test.yo"), {
+      if(lines_of.get(&root).is_none(), {
+        baseline_path := `${root}/${SPEC_BASELINE_FILENAME}`;
+        lines := spec_baseline_lines(&baseline_path);
+        _ := lines_of.insert(root.clone(), match(&lines, .Some(ls) => Option(HashMap(String, ArrayList(SpecBaselineLine))).Some(_lines_by_module(ls)), .None => Option(HashMap(String, ArrayList(SpecBaselineLine))).None));
+        _ := st.baselines.insert(root.clone(), read_spec_baseline(&baseline_path));
+      });
+      match(
+        lines_of.get(&root),
+        .Some(known) => match(
+          known,
+          .Some(by_module) => {
+            rel := match(Path.new(path.as_str()).strip_prefix(Path.new(root.as_str())), .Some(r) => r.to_string(), .None => path.clone());
+            own := match(by_module.get(&rel), .Some(ls) => ls.clone(), .None => ArrayList(SpecBaselineLine).new());
+            mine := _ModuleFns(
+              tasks : match(tasks_of.get(&path), .Some(ix) => ix.clone(), .None => none.clone()),
+              generics : match(generics_of.get(&path), .Some(ix) => ix.clone(), .None => none.clone())
+            );
+            _judge_module(&path, &root, &rel, &own, &mine, tasks, generics, &cfg, &mut st, &mut owing, &mut stale);
+          },
+          .None => ()
+        ),
+        .None => ()
+      );
+    });
+  });
+  SpecJudgement(owing : owing, stale : stale)
+});
+/// The functions of one module, as indices into the command's lists.
+_ModuleFns :: struct(tasks : ArrayList(usize), generics : ArrayList(usize));
+/// The indices of `raw`, module paths as their tokens spell them, by the
+/// module's canonical path. Each spelling is resolved once.
+_indices_by_module :: (fn(raw : &ArrayList(String), ensures(r.len() <= raw.len())) -> (r : HashMap(String, ArrayList(usize))))({
+  mut(canonical) := HashMap(String, String).new();
+  mut(out) := HashMap(String, ArrayList(usize)).new();
+  mut(i) := usize(0);
+  for(raw, p => {
+    path := match(
+      canonical.get(p).cloned(),
+      .Some(c) => c,
+      .None => {
+        c := canonical_module_path(p);
+        _ := canonical.insert(p.clone(), c.clone());
+        c
+      }
+    );
+    mut(at) := match(out.remove(&path), .Some(xs) => xs, .None => ArrayList(usize).new());
+    at.push(i);
+    _ := out.insert(path, at);
+    i = (i + usize(1));
+  });
+  out
+});
+_lines_by_module :: (fn(lines : &ArrayList(SpecBaselineLine), ensures(r.len() <= lines.len())) -> (r : HashMap(String, ArrayList(SpecBaselineLine))))({
+  mut(out) := HashMap(String, ArrayList(SpecBaselineLine)).new();
+  for(lines, l => {
+    mut(of) := match(out.remove(&l.module), .Some(xs) => xs, .None => ArrayList(SpecBaselineLine).new());
+    of.push(l.clone());
+    _ := out.insert(l.module.clone(), of);
+  });
+  out
+});
+/// `judge_written_specs` for the module at `path`, `rel` in the package at
+/// `root`: its functions are `mine`, and `lines` are its baseline lines. The
+/// package's baseline is in `st`.
+_judge_module :: (
+  fn(
+    path : &String,
+    root : &String,
+    rel : &String,
+    lines : &ArrayList(SpecBaselineLine),
+    mine : &_ModuleFns,
+    tasks : &ArrayList(VerifyTask),
+    generics : &ArrayList(SpecOnlyFn),
+    cfg : &VerifyRunConfig,
+    st : &mut SpecPassState,
+    owing : &mut ArrayList(SpecFinding),
+    stale : &mut ArrayList(SpecBaselineLine),
+    ensures((owing.len() >= old(owing.len())) && (stale.len() >= old(stale.len())))
+  ) -> unit
+)({
+  mut(gaps) := ArrayList(SpecFinding).new();
+  // The functions judged, by name and row: not one whose body did not load
+  // (the command fails on it).
+  mut(judged) := HashSet(String).new();
+  mut(gap_names) := HashSet(String).new();
+  for(&mine.tasks, ti => {
+    t := tasks.index(ti.*);
+    match(
+      _name_at(path, &t.fn_id, st),
+      .Some(en) => if(verify_task_def_eval_failure(t.fn_id.clone()).is_none(), {
+        _ := judged.insert(_spec_name_key(&en));
+        match(_spec_gap(t, &en, cfg), .Some(why) => _add_gap(&mut gaps, &mut gap_names, root, rel, &en, why), .None => ());
+      }),
+      .None => ()
+    );
+  });
+  for(&mine.generics, gi => {
+    f := generics.index(gi.*);
+    if(!is_erased_fn(f.func_id.clone()) && !is_fn_unemittable(f.func_id.clone()), {
+      match(
+        _name_at(&f.module_path, &f.fn_id, st),
+        .Some(en) => {
+          _ := judged.insert(_spec_name_key(&en));
+          if(_spec_class_by_place(&f.module_path, &f.func_id, &Option(SpecName).Some(en.clone())).is_none(), {
+            match(
+              _uncontracted_gap(&f.body, &f.result_type, &f.func_id, &en, _has_refined_params(&f.func_id), get_func_decreases_expr(f.func_id.clone()).is_some()),
+              .Some(why) => _add_gap(&mut gaps, &mut gap_names, root, rel, &en, why),
+              .None => ()
+            );
+          });
+        },
+        .None => ()
+      );
+    });
+  });
+  traits := _trait_methods(path);
+  for(&traits, tm => {
+    _ := judged.insert(_spec_name_key(&tm.entry));
+    if(tm.owes, {
+      _add_gap(&mut gaps, &mut gap_names, root, rel, &tm.entry, String.from("its trait declares no `ensures` for it, which every implementation would inherit"));
+    });
+  });
+  for(&gaps, g => {
+    listed := match(st.baselines.get(root), .Some(read) => match(read, .Some(all) => spec_baseline_reason(all, rel, &g.name).is_some(), .None => false), .None => false);
+    if(!listed, {
+      owing.push(g.clone());
+    });
+  });
+  // A function in the text that was not judged (an arm the target leaves out
+  // of a module-level `cond`) keeps the line of its name.
+  mut(unjudged) := HashSet(String).new();
+  if(st.names.get(path).is_none(), {
+    _ := st.names.insert(path.clone(), _spec_name_index(path));
+  });
+  match(
+    st.names.get(path),
+    .Some(index) => for(index, kv => {
+      if(!judged.contains(&_spec_name_key(kv.1)), {
+        _ := unjudged.insert(kv.1.name.clone());
+      });
+    }),
+    .None => ()
+  );
+  for(
+    lines,
+    l => if((l.name != "*") && !gap_names.contains(&l.name) && !unjudged.contains(&l.name), {
+      stale.push(l.clone());
+    })
+  );
+});
+/// A function of one module: its name and the row of its name.
+_spec_name_key :: (fn(entry : &SpecName, ensures(!r.is_empty())) -> (r : String))(`${entry.name}\t${entry.token.*.row}`);
+/// Add the gap of `entry` once per name.
+_add_gap :: (
+  fn(gaps : &mut ArrayList(SpecFinding), names : &mut HashSet(String), root : &String, rel : &String, entry : &SpecName, why : String, ensures(gaps.len() >= old(gaps.len()))) -> unit
+)({
+  if(names.insert(entry.name.clone()), {
+    gaps.push(SpecFinding(package : root.clone(), module : rel.clone(), name : entry.name.clone(), token : Rc.clone(entry.token), reason : why));
+  });
+});
+/// The lines of the baseline file at `path`, in order; `.None` when there is
+/// no such file. A `#` line and a blank line are not lines.
+spec_baseline_lines :: (
+  fn(path : &String, ensures(match(&r, .Some(ls) => match(ls.get(usize(0)), .Some(l) => (l.path == path.*), .None => true), .None => true))) -> (r : Option(ArrayList(SpecBaselineLine)))
+)({
+  text := match(_z3_read_file_sync(path), .Some(t) => t, .None => return(Option(ArrayList(SpecBaselineLine)).None));
+  mut(out) := ArrayList(SpecBaselineLine).new();
+  mut(row) := usize(0);
+  for(text.split("\n"), raw => {
+    l := raw.trim_end().to_string();
+    if(!l.is_empty() && !l.starts_with("#"), {
+      cols := l.split("\t").map(piece => piece.to_string()).collect(ArrayList(String));
+      if(cols.len() >= usize(2), {
+        reason := if(cols.len() >= usize(3), cols(usize(2)).clone(), String.new());
+        out.push(SpecBaselineLine(path : path.clone(), row : row, module : cols(usize(0)).clone(), name : cols(usize(1)).clone(), reason : reason, line : l));
+      });
+    });
+    row = (row + usize(1));
+  });
+  Option(ArrayList(SpecBaselineLine)).Some(out)
 });
 /// S2b of plans/backlog/DEFAULT_ON_VERIFICATION.md (§2.4 items 4 and 5): an
 /// `ensures` clause that claims nothing is `trivial`. Every written clause
@@ -3480,6 +4082,11 @@ export(
   SPEC_BASELINE_FILENAME,
   read_spec_baseline,
   spec_baseline_reason,
+  SpecFinding,
+  SpecBaselineLine,
+  SpecJudgement,
+  judge_written_specs,
+  spec_baseline_lines,
   VerifySummary,
   summarize_verify_reports,
   verify_summary_count,
