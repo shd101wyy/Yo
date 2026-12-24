@@ -84,3 +84,7 @@ binding and `register_module_level_global(module, name)` recorded the name. That
 
 The trial evaluates the body in the context `create_function_body_evaluation_context` builds, as the other trials of a
 body in that file do, with the definition's site.
+
+#2746, a fix of the same day for a local in a block of a module-level initializer, also ends the effects above: a binding
+whose innermost scope is a `{ … }` block is no longer registered as a global, and a function's body is such a block. A
+compiler with #2746 alone passes the test. The trial still ran in the wrong context there, which is what this fix changes.
