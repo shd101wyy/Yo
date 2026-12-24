@@ -1524,6 +1524,16 @@ theorem prems_ok {V} : ∀ {hs}, Prems V hs → ∀ h ∈ hs, (V.get h).b = true
     · rw [m]; exact p.1
     · exact prems_ok p.2 h m
 
+theorem dcons (T : Lean.RArray Nd) (V : Lean.RArray Val) (i : Nat) (h : V.get i = (T.get i).step V.get i)
+    (r : Defs T V i) : Defs T V (Nat.succ i) := ⟨h, r⟩
+
+theorem dnil (T : Lean.RArray Nd) (V : Lean.RArray Val) : Defs T V 0 := trivial
+
+theorem pcons (V : Lean.RArray Val) (i : Nat) (r : List Nat) (h : (V.get i).b = true) (p : Prems V r) :
+    Prems V (i :: r) := ⟨h, p⟩
+
+theorem pnil (V : Lean.RArray Val) : Prems V [] := trivial
+
 /-- The goal `g` holds when the premises `hs` do. -/
 theorem prove (n : Nat) (T : Lean.RArray Nd) (V : Lean.RArray Val) (hs : List Nat) (g : Nat) (c : Cert)
     (d : Defs T V n) (p : Prems V hs) (k : check (node T n) n hs g c [] [] = true) : (V.get g).b = true :=

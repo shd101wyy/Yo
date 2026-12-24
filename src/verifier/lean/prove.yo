@@ -1,0 +1,100 @@
+//! From an obligation to a proof that the kernel accepted (PROOF_KERNEL §11).
+//!
+//! `Prover.prove` takes a `VcQuery` and nothing of the walk that made it:
+//!
+//!     query -> graph.yo: nodes -> search.yo: a certificate
+//!           -> emit.yo: a proposition and a proof term -> the kernel
+//!
+//! Only the kernel says "proved". The proposition is built from the nodes alone,
+//! before the search starts, and the kernel judges the term against exactly it.
+//! A fault in the search or in the certificate gives `Refused`.
+//!
+//! The environment is the export of `scripts/lean-slice`: the part of Lean core
+//! that the terms name, and the proof that the certificate's checker is sound.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ VcQuery } :: import("../terms.yo");
+{ Mark } :: import("../../kernel/store.yo");
+{ KernelError, Verdict } :: import("../../kernel/error.yo");
+{ Session, Report } :: import("../../kernel/driver.yo");
+{ Graph } :: import("./graph.yo");
+{ Limits, default_limits, Search } :: import("./search.yo");
+{ state, prove_term } :: import("./emit.yo");
+/// The axioms the slice may rest on: Lean's own three.
+slice_axioms :: (fn(ensures(r.len() == usize(3))) -> (r : ArrayList(String)))(
+  ArrayList(String).from([`propext`, `Classical.choice`, `Quot.sound`])
+);
+/// What it took. The counts are the same on every machine.
+Effort :: struct(
+  /// The nodes of the obligation.
+  nodes : usize,
+  cases : usize,
+  pivots : usize,
+  /// The terms the store gained for the proposition and the proof.
+  terms : usize,
+  /// The judgements of the kernel.
+  steps : u64,
+  /// The premises the proposition is stated without.
+  dropped : usize
+);
+derive(Effort, Copy, Clone);
+Reason :: enum(
+  /// The goal is outside the fragment: why.
+  NotEncoded(why : String),
+  /// The search ended without a certificate, by a limit or with a case open.
+  Open(why : String),
+  /// The kernel did not accept the term.
+  Refused(error : KernelError)
+);
+derive(Reason, Clone);
+Outcome :: enum(
+  /// The kernel accepted `term` as a proof of `prop`. Both are terms of the
+  /// prover's store until its next call.
+  Proved(prop : u32, term : u32, effort : Effort),
+  NotProved(reason : Reason, effort : Effort)
+);
+derive(Outcome, Clone);
+Prover :: struct(session : Session, _base : Mark);
+_effort :: (fn(ensures(r.nodes == usize(0))) -> (r : Effort))(
+  Effort(nodes : usize(0), cases : usize(0), pivots : usize(0), terms : usize(0), steps : u64(0), dropped : usize(0))
+);
+impl(
+  Prover,
+  /// Checks the slice `src` and keeps it.
+  open : (fn(src : &ArrayList(u8), ensures(match(&r, .Ok(_) => true, .Err(e) => (e.verdict() != Verdict.Accepted)))) -> (r : Result(Self, Report)))({
+    allowed := Option(ArrayList(String)).Some(slice_axioms());
+    session := try(Session.open(src, &allowed));
+    base := session.ck.st.mark();
+    .Ok(Self(session : session, _base : base))
+  }),
+  prove : (fn(self : &mut Self, query : &VcQuery, limits : Limits, ensures(match(&r, .Proved(_, _, e) => (e.nodes > usize(0)), .NotProved(_, _) => true))) -> (r : Outcome))({
+    self.session.ck.st.release(self._base);
+    mut(effort) := _effort();
+    g := match(
+      Graph.of(query),
+      .Ok(g) => g,
+      .Err(why) => {
+        return(.NotProved(.NotEncoded(why), effort));
+      }
+    );
+    effort.nodes = g.nodes.len();
+    effort.dropped = g.dropped;
+    said := state(&mut self.session.ck.st, &mut self.session.ck.sc, &g);
+    mut(search) := Search.new(g, limits);
+    found := search.run();
+    effort.cases = search.cases;
+    effort.pivots = search.pivots();
+    match(
+      found,
+      .None => .NotProved(.Open(search.why.clone()), effort),
+      .Some(cert) => {
+        term := prove_term(&mut self.session.ck.st, &mut self.session.ck.sc, &search.g, &said, &cert);
+        effort.terms = (self.session.ck.st.term_count() - self._base.terms);
+        verdict := self.session.judge(said.prop, term);
+        effort.steps = self.session.steps();
+        match(verdict, .Ok(_) => .Proved(said.prop, term, effort), .Err(e) => .NotProved(.Refused(e), effort))
+      }
+    )
+  })
+);
+export(Limits, default_limits, slice_axioms, Effort, Reason, Outcome, Prover);

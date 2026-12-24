@@ -1,0 +1,961 @@
+//! The search for a proof: it decides comparisons and truth variables one at a
+//! time, evaluates the premises and the goal, and gives the rest to `simplex.yo`.
+//! A wrap is an integer unknown, the quotient, so a sum that wraps is a linear
+//! equation; an unknown that comes out as a fraction is cut in two.
+//!
+//! What it finds is a `Cert`, the certificate that `Yo.Lia.check` of
+//! `scripts/lean-slice/Yo/Lia.lean` reads. The forms built here must be the ones
+//! that file builds for the same names. Nothing trusts that they are: the kernel
+//! evaluates the check.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ BigNat } :: import("std/big-nat");
+{ replace } :: import("std/mem");
+{ Z, Q } :: import("./num.yo");
+{ Mono, Lin, Part, Answer, Simplex } :: import("./simplex.yo");
+{
+  Graph,
+  Node,
+  N_BVAR,
+  N_BLIT,
+  N_NOT,
+  N_AND,
+  N_OR,
+  N_BEQ,
+  N_BITE,
+  N_SLT,
+  N_SLE,
+  N_ULT,
+  N_ULE,
+  N_EQ,
+  N_LIT,
+  N_ITE,
+  N_ADD,
+  N_SUB,
+  N_MUL,
+  N_NEG,
+  N_BNOT,
+  N_BAND,
+  N_BOR,
+  N_UDIV,
+  N_UMOD,
+  N_SDIV,
+  N_SREM,
+  N_SHL,
+  N_LSHR,
+  N_ASHR,
+  N_ZEXT,
+  N_SEXT,
+  N_EXT
+} :: import("./graph.yo");
+// The kinds of fact, in the order of `Yo.Lia.Fact`.
+F_BASE :: u8(0);
+F_POS :: u8(1);
+F_HYP :: u8(2);
+F_CMP :: u8(3);
+F_SIGN :: u8(4);
+F_MODU :: u8(5);
+F_MODS :: u8(6);
+F_ZERO :: u8(7);
+F_EQ :: u8(8);
+F_ITE :: u8(9);
+/// `c` times the fact of the given kind about node `i`. `k` numbers the facts of
+/// one kind; of `F_EQ` and `F_ITE` it is 1 for the values with a sign; of
+/// `F_HYP` it is the number of the case (`Cert.Cut`, `Cert.Ne`).
+Item :: struct(kind : u8, c : Z, i : u32, k : u32);
+derive(Item, Clone);
+Cert :: enum(
+  /// The goal evaluates to true.
+  Goal,
+  /// The premise with this place in `Graph.premises` evaluates to false.
+  Prem(at : u32),
+  Split(node : u32, yes : Rc(Self), no : Rc(Self)),
+  /// The two sides of a false `N_EQ`: the first is greater, or less.
+  Ne(node : u32, signed : bool, id : u32, greater : Rc(Self), less : Rc(Self)),
+  /// `form >= 0`, or `-form - 1 >= 0`.
+  Cut(form : Lin, id : u32, yes : Rc(Self), no : Rc(Self)),
+  Sum(items : ArrayList(Item))
+);
+/// The step counts a search may reach. They are part of the compiler's version.
+Limits :: struct(
+  /// Cases looked at.
+  cases : usize,
+  pivots : usize
+);
+derive(Limits, Copy, Clone);
+default_limits :: (fn(ensures(r.cases > usize(0))) -> (r : Limits))(Limits(cases : usize(4000), pivots : usize(40000)));
+/// A closed case: its certificate, and the decided nodes and the cases it uses. A
+/// case is `_CASE` plus its number.
+_Closed :: struct(cert : Rc(Cert), uses : ArrayList(u32));
+_CASE :: u32(2147483648);
+_Fact :: struct(kind : u8, i : u32, k : u32, uses : ArrayList(u32));
+/// A node that must have the value `want`, and why it cannot have the other.
+_Forced :: struct(node : u32, want : bool, other : _Closed);
+_Want :: struct(node : u32, want : bool);
+derive(_Want, Copy, Clone);
+/// Truth values that may be unknown.
+T_NO :: u8(0);
+T_YES :: u8(1);
+T_OPEN :: u8(2);
+_flip :: (fn(t : u8, ensures(r == T_OPEN == (t == T_OPEN))) -> (r : u8))(cond((t == T_OPEN) => T_OPEN, (t == T_YES) => T_NO, true => T_YES));
+_truth_of :: (fn(b : bool, ensures(r != T_OPEN)) -> (r : u8))(if(b, T_YES, T_NO));
+Search :: struct(
+  g : Graph,
+  limits : Limits,
+  cases : usize,
+  /// Why the search gave up.
+  why : String,
+  _lp : Simplex,
+  _decided : ArrayList(u8),
+  _facts : ArrayList(_Fact),
+  /// The facts that are stated on this path.
+  _stated : HashMap(u64, bool),
+  _stated_trail : ArrayList(u64),
+  /// The nodes whose value is wanted without (0) and with (1) its sign.
+  _wanted : ArrayList(u32),
+  _conflict : Option(ArrayList(Part)),
+  /// Conditions that stop the reading of an `N_ITE`.
+  _waiting : ArrayList(u32),
+  _next_case : u32
+);
+/// The two views of a node's value.
+V_PLAIN :: u32(0);
+V_SIGNED :: u32(1);
+/// The atoms of a node, as `Yo.Lia.ku` and the others number them.
+_key :: (fn(i : u32, view : u32, ensures(r >= i)) -> (r : u32))((i * u32(8)) + view);
+K_SIGN :: u32(2);
+K_ZERO :: u32(3);
+K_QUOT :: u32(4);
+K_QUOT_SIGNED :: u32(5);
+_lin :: (fn(c : Z, ensures(r.terms.is_empty())) -> (r : Lin))(Lin(terms : ArrayList(Mono).new(), c : c));
+/// Adds `k * atom` to `l`, whose terms stay in the order of their atoms.
+_with :: (fn(l : &mut Lin, k : Z, atom : u32, ensures(l.terms.len() <= (old(l.terms.len()) + usize(1)))) -> unit)({
+  mut(out) := ArrayList(Mono).new();
+  (mut(done) : bool) = false;
+  for(&l.terms, t => {
+    cond(
+      (t.atom == atom) => {
+        s := t.k.add(&k);
+        if(!s.is_zero(), out.push(Mono(atom : atom, k : s)));
+        done = true;
+      },
+      ((t.atom > atom) && !done) => {
+        out.push(Mono(atom : atom, k : k.clone()));
+        out.push(t.clone());
+        done = true;
+      },
+      true => out.push(t.clone())
+    );
+  });
+  if(!done && !k.is_zero(), out.push(Mono(atom : atom, k : k)));
+  l.terms = out;
+});
+_z :: (fn(n : i64, ensures(r.neg == (n < i64(0)))) -> (r : Z))(Z.of(n));
+_word :: (fn(n : u64, ensures(!r.neg)) -> (r : Z))(Z.new(false, BigNat.from(n)));
+/// A form that is a value up to a multiple of `d`.
+_Mod :: struct(l : Lin, d : Z);
+/// Adds the entries of `from` that `to` does not have, but for `not`.
+_union :: (fn(to : &mut ArrayList(u32), from : &ArrayList(u32), not : u32, ensures(to.len() >= old(to.len()))) -> unit)({
+  for(from, x => {
+    if((x.* != not) && !to.contains(x), to.push(x.*));
+  });
+});
+impl(
+  Search,
+  new : (fn(g : Graph, limits : Limits, ensures(r.cases == usize(0))) -> (r : Self))({
+    mut(decided) := ArrayList(u8).new();
+    decided.resize(g.nodes.len(), &T_OPEN);
+    Self(
+      g : g,
+      limits : limits,
+      cases : usize(0),
+      why : String.new(),
+      _lp : Simplex.new(limits.pivots),
+      _decided : decided,
+      _facts : ArrayList(_Fact).new(),
+      _stated : HashMap(u64, bool).new(),
+      _stated_trail : ArrayList(u64).new(),
+      _wanted : ArrayList(u32).new(),
+      _conflict : .None,
+      _waiting : ArrayList(u32).new(),
+      _next_case : u32(0)
+    )
+  }),
+  pivots : (fn(self : &Self, ensures(r == self._lp.pivots)) -> (r : usize))(self._lp.pivots),
+  /// The certificate that the premises give the goal, or `.None` with the
+  /// reason in `why`.
+  run : (fn(self : &mut Self, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(Rc(Cert))))(
+    match(self._case(), .Some(c) => .Some(Rc.clone(&c.cert)), .None => .None)
+  ),
+  _at : (fn(self : &Self, i : u32, ensures(r == self.g.nodes(usize(i)))) -> (r : Node))(self.g.nodes(usize(i))),
+  // ── Truth values ────────────────────────────────────────────────────────
+  /// The truth value of every node, as `Yo.Lia.ev` finds it.
+  _values : (fn(self : &Self, ensures(r.len() == self.g.nodes.len())) -> (r : ArrayList(u8)))({
+    mut(vs) := ArrayList(u8).new();
+    for(self.g.nodes.indices(), i => {
+      n := self.g.nodes(i);
+      d := self._decided(i);
+      a := if((n.op >= N_NOT) && (n.op <= N_BITE), vs(usize(n.a)), T_OPEN);
+      b := if((n.op >= N_AND) && (n.op <= N_BITE), vs(usize(n.b)), T_OPEN);
+      v := cond(
+        (d != T_OPEN) => d,
+        (n.op == N_BLIT) => _truth_of(n.a == u32(1)),
+        (n.op == N_NOT) => _flip(a),
+        (n.op == N_AND) => cond(((a == T_NO) || (b == T_NO)) => T_NO, ((a == T_YES) && (b == T_YES)) => T_YES, true => T_OPEN),
+        (n.op == N_OR) => cond(((a == T_YES) || (b == T_YES)) => T_YES, ((a == T_NO) && (b == T_NO)) => T_NO, true => T_OPEN),
+        (n.op == N_BEQ) => if((a == T_OPEN) || (b == T_OPEN), T_OPEN, _truth_of(a == b)),
+        (n.op == N_BITE) => cond((a == T_YES) => b, (a == T_NO) => vs(usize(n.c)), true => T_OPEN),
+        true => T_OPEN
+      );
+      vs.push(v);
+    });
+    vs
+  }),
+  /// The decided nodes that give node `i` its value, added to `out`.
+  _because : (fn(self : &Self, vs : &ArrayList(u8), i : u32, out : &mut ArrayList(u32), ensures(out.len() >= old(out.len()))) -> unit)({
+    n := self._at(i);
+    cond(
+      (self._decided(usize(i)) != T_OPEN) => if(!out.contains(&i), out.push(i)),
+      (n.op == N_NOT) => self._because(vs, n.a, out),
+      ((n.op == N_AND) || (n.op == N_OR)) => {
+        // One side is enough when it has the value that decides.
+        one := if(n.op == N_AND, T_NO, T_YES);
+        cond(
+          (vs(usize(n.a)) == one) => self._because(vs, n.a, out),
+          (vs(usize(n.b)) == one) => self._because(vs, n.b, out),
+          true => {
+            self._because(vs, n.a, out);
+            self._because(vs, n.b, out);
+          }
+        );
+      },
+      (n.op == N_BEQ) => {
+        self._because(vs, n.a, out);
+        self._because(vs, n.b, out);
+      },
+      (n.op == N_BITE) => {
+        self._because(vs, n.a, out);
+        self._because(vs, if(vs(usize(n.a)) == T_YES, n.b, n.c), out);
+      },
+      true => ()
+    );
+  }),
+  /// The case is closed when the goal is true or a premise is false.
+  _evaluates : (fn(self : &Self, vs : &ArrayList(u8), ensures(match(&r, .Some(c) => (c.uses.len() <= self.g.nodes.len()), .None => true))) -> (r : Option(_Closed)))({
+    mut(uses) := ArrayList(u32).new();
+    if(vs(usize(self.g.goal)) == T_YES, {
+      self._because(vs, self.g.goal, &mut uses);
+      return(.Some(_Closed(cert : Rc.new(Cert.Goal), uses : uses)));
+    });
+    for(self.g.premises.indices(), k => {
+      p := self.g.premises(k);
+      if(vs(usize(p)) == T_NO, {
+        self._because(vs, p, &mut uses);
+        return(.Some(_Closed(cert : Rc.new(Cert.Prem(at : u32(k))), uses : uses)));
+      });
+    });
+    .None
+  }),
+  /// A node to decide that must have one value for node `i` to have the value
+  /// `want`.
+  _implied : (fn(self : &Self, vs : &ArrayList(u8), i : u32, want : bool, ensures(match(&r, .Some(w) => (vs(usize(w.node)) == T_OPEN), .None => true))) -> (r : Option(_Want)))({
+    if(vs(usize(i)) != T_OPEN, {
+      return(.None);
+    });
+    n := self._at(i);
+    cond(
+      ((n.op == N_BVAR) || ((n.op >= N_SLT) && (n.op <= N_EQ))) => .Some(_Want(node : i, want : want)),
+      (n.op == N_NOT) => self._implied(vs, n.a, !want),
+      ((n.op == N_AND) || (n.op == N_OR)) => {
+        a := vs(usize(n.a));
+        b := vs(usize(n.b));
+        // Both sides have the value, or the other side does not decide.
+        both := (n.op == N_AND == want);
+        (first : Option(_Want)) = if(both || (b != T_OPEN), self._implied(vs, n.a, want), .None);
+        if(first.is_some(), {
+          return(first);
+        });
+        if(both || (a != T_OPEN), self._implied(vs, n.b, want), .None)
+      },
+      (n.op == N_BEQ) => {
+        a := vs(usize(n.a));
+        b := vs(usize(n.b));
+        cond(
+          (a != T_OPEN) => self._implied(vs, n.b, a == T_YES == want),
+          (b != T_OPEN) => self._implied(vs, n.a, b == T_YES == want),
+          true => .None
+        )
+      },
+      (n.op == N_BITE) => {
+        c := vs(usize(n.a));
+        if(c == T_OPEN, .None, self._implied(vs, if(c == T_YES, n.b, n.c), want))
+      },
+      true => .None
+    )
+  }),
+  /// The first node to decide under node `i`, whose value is open.
+  _leaf : (fn(self : &Self, vs : &ArrayList(u8), i : u32, ensures((r == i) || (r < i))) -> (r : u32))({
+    n := self._at(i);
+    cond(
+      (n.op == N_NOT) => self._leaf(vs, n.a),
+      ((n.op == N_AND) || (n.op == N_OR) || (n.op == N_BEQ)) => self._leaf(vs, if(vs(usize(n.a)) == T_OPEN, n.a, n.b)),
+      (n.op == N_BITE) => {
+        c := vs(usize(n.a));
+        self._leaf(vs, cond((c == T_OPEN) => n.a, (c == T_YES) => n.b, true => n.c))
+      },
+      true => i
+    )
+  }),
+  /// `node` is decided to be `v` while the answer is found.
+  _split : (fn(node : u32, yes : _Closed, no : _Closed, ensures(!r.uses.contains(&node))) -> (r : _Closed))({
+    mut(uses) := ArrayList(u32).new();
+    _union(&mut uses, &yes.uses, node);
+    _union(&mut uses, &no.uses, node);
+    _Closed(cert : Rc.new(Cert.Split(node : node, yes : Rc.clone(&yes.cert), no : Rc.clone(&no.cert))), uses : uses)
+  }),
+  // ── One case ────────────────────────────────────────────────────────────
+  _case : (fn(self : &mut Self, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+    self.cases = (self.cases + usize(1));
+    if(self.cases > self.limits.cases, {
+      self.why = `limit: cases`;
+      return(.None);
+    });
+    mut(forced) := ArrayList(_Forced).new();
+    (mut(found) : Option(_Closed)) = .None;
+    (mut(more) : bool) = true;
+    while(more, {
+      more = false;
+      vs := self._values();
+      found = self._evaluates(&vs);
+      if(found.is_none(), {
+        (mut(next) : Option(_Want)) = self._implied(&vs, self.g.goal, false);
+        (mut(k) : usize) = usize(0);
+        while(next.is_none() && (k < self.g.premises.len()), k = (k + usize(1)), {
+          next = self._implied(&vs, self.g.premises(k), true);
+        });
+        match(
+          next,
+          .Some(w) => {
+            self._decided(usize(w.node)) = _truth_of(!w.want);
+            against := self._values();
+            other := self._evaluates(&against);
+            self._decided(usize(w.node)) = T_OPEN;
+            match(
+              other,
+              .Some(o) => {
+                self._decided(usize(w.node)) = _truth_of(w.want);
+                forced.push(_Forced(node : w.node, want : w.want, other : o));
+                more = true;
+              },
+              .None => ()
+            );
+          },
+          .None => ()
+        );
+        if(!more, {
+          found = self._arithmetic(&vs);
+        });
+      });
+    });
+    while(!forced.is_empty(), {
+      match(
+        forced.pop(),
+        .Some(f) => {
+          { node, want, other } := f;
+          self._decided(usize(node)) = T_OPEN;
+          found = match(
+            found,
+            .Some(c) => cond(
+              !c.uses.contains(&node) => .Some(c),
+              want => .Some(Self._split(node, c, other)),
+              true => .Some(Self._split(node, other, c))
+            ),
+            .None => .None
+          );
+        },
+        .None => ()
+      );
+    });
+    found
+  }),
+  /// The two cases of a form: `yes >= 0` and `no >= 0`. `.Some` holds both when
+  /// both are closed, or the first that does not use its form.
+  _branch : (fn(self : &mut Self, id : u32, form : &Lin, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+    m := self._lp.mark();
+    t := self._stated_trail.len();
+    mut(uses) := ArrayList(u32).new();
+    uses.push(_CASE + id);
+    self._state(F_HYP, id, u32(0), form, false, uses);
+    c := self._case();
+    self._undo(m, t);
+    c
+  }),
+  _undo : (fn(self : &mut Self, m : usize, t : usize, ensures(self._stated_trail.len() <= t)) -> unit)({
+    self._lp.undo(m);
+    self._conflict = .None;
+    while(self._stated_trail.len() > t, {
+      match(
+        self._stated_trail.pop(),
+        .Some(k) => {
+          _ := self._stated.remove(&k);
+        },
+        .None => ()
+      );
+    });
+  }),
+  _arithmetic : (fn(self : &mut Self, vs : &ArrayList(u8), ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+    m := self._lp.mark();
+    t := self._stated_trail.len();
+    found := self._arithmetic_in(vs);
+    self._undo(m, t);
+    found
+  }),
+  _arithmetic_in : (fn(self : &mut Self, vs : &ArrayList(u8), ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+    self._state_all(vs);
+    if(self._conflict.is_none(), {
+      match(
+        self._lp.solve(),
+        .Closed(ps) => {
+          self._conflict = .Some(ps);
+        },
+        .Limit => {
+          self.why = `limit: pivots`;
+          return(.None);
+        },
+        .Open => ()
+      );
+    });
+    conflict := replace(&mut self._conflict, Option(ArrayList(Part)).None);
+    match(
+      conflict,
+      .Some(ps) => {
+        return(.Some(self._sum(&ps)));
+      },
+      .None => ()
+    );
+    // Two values that must differ and do not.
+    for(self.g.nodes.indices(), i => {
+      n := self.g.nodes(i);
+      if((n.op == N_EQ) && (self._decided(i) == T_NO), {
+        view := self._view_of_ne(n);
+        a := self._lp.value_of(_key(n.a, view));
+        b := self._lp.value_of(_key(n.b, view));
+        same := match(&a, .Some(x) => match(&b, .Some(y) => (x == y), .None => false), .None => false);
+        if(same, {
+          return(self._differ(u32(i), n, view));
+        });
+      });
+    });
+    // A condition or a clause that is still open.
+    (mut(open) : Option(u32)) = .None;
+    if(!self._waiting.is_empty(), {
+      open = .Some(self._waiting(usize(0)));
+    });
+    for(&self.g.premises, p => {
+      if(open.is_none() && (vs(usize(p.*)) == T_OPEN), {
+        open = .Some(p.*);
+      });
+    });
+    if(open.is_none() && (vs(usize(self.g.goal)) == T_OPEN), {
+      open = .Some(self.g.goal);
+    });
+    match(
+      open,
+      .Some(o) => {
+        node := self._leaf(vs, o);
+        self._decided(usize(node)) = T_YES;
+        yes := self._case();
+        self._decided(usize(node)) = T_OPEN;
+        return(
+          match(
+            yes,
+            .None => .None,
+            .Some(y) => if(!y.uses.contains(&node), .Some(y), {
+              self._decided(usize(node)) = T_NO;
+              no := self._case();
+              self._decided(usize(node)) = T_OPEN;
+              match(no, .None => .None, .Some(n) => if(!n.uses.contains(&node), .Some(n), .Some(Self._split(node, y, n))))
+            })
+          )
+        );
+      },
+      .None => ()
+    );
+    match(
+      self._lp.fraction(),
+      .Some(atom) => self._cut(atom),
+      .None => {
+        self.why = `no refutation`;
+        .None
+      }
+    )
+  }),
+  _join : (fn(self : &mut Self, id : u32, yes : &Lin, no : &Lin, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(Tuple(_Closed, Option(_Closed)))))({
+    match(
+      self._branch(id, yes),
+      .None => .None,
+      .Some(y) => if(!y.uses.contains(&(_CASE + id)), .Some((y, .None)), {
+        match(
+          self._branch(id, no),
+          .None => .None,
+          .Some(n) => if(!n.uses.contains(&(_CASE + id)), .Some((n, .None)), .Some((y, .Some(n))))
+        )
+      })
+    )
+  }),
+  _differ : (fn(self : &mut Self, i : u32, n : Node, view : u32, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+    id := self._case_id();
+    mut(gt) := _lin(_z(i64(-1)));
+    _with(&mut gt, _z(i64(1)), _key(n.a, view));
+    _with(&mut gt, _z(i64(-1)), _key(n.b, view));
+    mut(lt) := _lin(_z(i64(-1)));
+    _with(&mut lt, _z(i64(-1)), _key(n.a, view));
+    _with(&mut lt, _z(i64(1)), _key(n.b, view));
+    match(
+      self._join(id, &gt, &lt),
+      .None => .None,
+      .Some((y, .None)) => .Some(y),
+      .Some((y, .Some(l))) => {
+        mut(uses) := ArrayList(u32).new();
+        uses.push(i);
+        _union(&mut uses, &y.uses, _CASE + id);
+        _union(&mut uses, &l.uses, _CASE + id);
+        .Some(_Closed(cert : Rc.new(Cert.Ne(node : i, signed : (view == V_SIGNED), id : id, greater : Rc.clone(&y.cert), less : Rc.clone(&l.cert))), uses : uses))
+      }
+    )
+  }),
+  _case_id : (fn(self : &mut Self, ensures(r < self._next_case)) -> (r : u32))({
+    self._next_case = (self._next_case + u32(1));
+    self._next_case - u32(1)
+  }),
+  /// `atom` is above its value, or below it.
+  _cut : (fn(self : &mut Self, atom : u32, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+    id := self._case_id();
+    low := match(self._lp.value_of(atom), .Some(v) => v.floor(), .None => Z.zero());
+    // `atom - low - 1 >= 0`, or `low - atom >= 0`.
+    mut(above) := _lin(low.negate().add(&_z(i64(-1))));
+    _with(&mut above, _z(i64(1)), atom);
+    mut(below) := _lin(low);
+    _with(&mut below, _z(i64(-1)), atom);
+    match(
+      self._join(id, &above, &below),
+      .None => .None,
+      .Some((y, .None)) => .Some(y),
+      .Some((y, .Some(n))) => {
+        mut(uses) := ArrayList(u32).new();
+        _union(&mut uses, &y.uses, _CASE + id);
+        _union(&mut uses, &n.uses, _CASE + id);
+        .Some(_Closed(cert : Rc.new(Cert.Cut(form : above, id : id, yes : Rc.clone(&y.cert), no : Rc.clone(&n.cert))), uses : uses))
+      }
+    )
+  }),
+  /// The parts of a conflict, with integers for factors.
+  _sum : (fn(self : &Self, ps : &ArrayList(Part), ensures(r.uses.is_empty() || !ps.is_empty())) -> (r : _Closed))({
+    (mut(den) : BigNat) = BigNat.one();
+    for(ps, p => {
+      den = den.mul(&p.k.den.div(&den.gcd(&p.k.den)));
+    });
+    scale := Q.int(Z.new(false, den));
+    mut(items) := ArrayList(Item).new();
+    mut(uses) := ArrayList(u32).new();
+    for(ps, p => {
+      f := self._facts.index(usize(p.fact));
+      k := p.k.mul(&scale);
+      if(!k.is_zero(), {
+        items.push(Item(kind : f.kind, c : k.num.clone(), i : f.i, k : f.k));
+        _union(&mut uses, &f.uses, u32(4294967295));
+      });
+    });
+    _Closed(cert : Rc.new(Cert.Sum(items : items)), uses : uses)
+  }),
+  // ── Facts ───────────────────────────────────────────────────────────────
+  _state : (fn(self : &mut Self, kind : u8, i : u32, k : u32, l : &Lin, equal : bool, uses : ArrayList(u32), ensures(!self._stated.is_empty())) -> unit)({
+    code := ((u64(kind) << u64(56)) | (u64(i) << u64(16)) | u64(k));
+    if(self._stated.contains_key(&code), {
+      return();
+    });
+    _ := self._stated.insert(code, true);
+    self._stated_trail.push(code);
+    self._facts.push(_Fact(kind : kind, i : i, k : k, uses : uses));
+    if(self._conflict.is_none(), {
+      match(
+        self._lp.state(u32(self._facts.len() - usize(1)), l, equal),
+        .Closed(ps) => {
+          self._conflict = .Some(ps);
+        },
+        _ => ()
+      );
+    });
+  }),
+  _fact : (fn(self : &mut Self, kind : u8, i : u32, k : u32, l : &Lin, equal : bool, ensures(!self._stated.is_empty())) -> unit)(
+    self._state(kind, i, k, l, equal, ArrayList(u32).new())
+  ),
+  /// Asks for the value of node `i` in the given view.
+  _want : (fn(self : &mut Self, i : u32, view : u32, ensures(self._wanted.contains(&_key(i, view)))) -> unit)({
+    k := _key(i, view);
+    if(!self._wanted.contains(&k), self._wanted.push(k));
+  }),
+  /// `yo.Lia.base`.
+  _base : (fn(self : &mut Self, i : u32, k : u32, ensures(!self._stated.is_empty())) -> unit)({
+    w := self._at(i).w;
+    full := Z.pow2(w);
+    half := Z.pow2(w - u32(1));
+    minus := _z(i64(-1));
+    one := _z(i64(1));
+    (mut(l) : Lin) = cond(
+      (k == u32(0)) => _lin(Z.zero()),
+      (k == u32(1)) => _lin(full.add(&minus)),
+      (k == u32(2)) => _lin(half),
+      (k == u32(3)) => _lin(half.add(&minus)),
+      ((k == u32(5)) || (k == u32(7))) => _lin(one.clone()),
+      (k == u32(8)) => _lin(minus.clone()),
+      (k == u32(9)) => _lin(full.clone()),
+      true => _lin(Z.zero())
+    );
+    atom := cond(
+      ((k < u32(2)) || (k >= u32(8))) => V_PLAIN,
+      (k < u32(4)) => V_SIGNED,
+      (k < u32(6)) => K_SIGN,
+      true => K_ZERO
+    );
+    _with(&mut l, if((k % u32(2)) == u32(0), one.clone(), minus), _key(i, atom));
+    if(k == u32(8), _with(&mut l, one, _key(i, K_ZERO)));
+    if(k == u32(9), _with(&mut l, full.negate(), _key(i, K_ZERO)));
+    self._fact(F_BASE, i, k, &l, false);
+  }),
+  /// Ties the two views of node `i` by its sign bit.
+  _sign : (fn(self : &mut Self, i : u32, ensures(self._wanted.len() >= old(self._wanted.len()))) -> unit)({
+    mut(l) := _lin(Z.zero());
+    _with(&mut l, _z(i64(1)), _key(i, V_PLAIN));
+    _with(&mut l, _z(i64(-1)), _key(i, V_SIGNED));
+    _with(&mut l, Z.pow2(self._at(i).w).negate(), _key(i, K_SIGN));
+    self._fact(F_SIGN, i, u32(0), &l, true);
+    self._base(i, u32(4));
+    self._base(i, u32(5));
+    self._want(i, V_PLAIN);
+    self._want(i, V_SIGNED);
+  }),
+  /// Ties the value of node `i` to whether it is 0.
+  _zero_flag : (fn(self : &mut Self, i : u32, ensures(self._wanted.len() >= old(self._wanted.len()))) -> unit)({
+    self._want(i, V_PLAIN);
+    self._base(i, u32(6));
+    self._base(i, u32(7));
+    self._base(i, u32(8));
+    self._base(i, u32(9));
+  }),
+  _is_lit : (fn(self : &Self, i : u32, ensures(r == (self.g.nodes(usize(i)).op == N_LIT))) -> (r : bool))(self._at(i).op == N_LIT),
+  /// The literal `i` read with its sign: `Yo.Lia.sg`.
+  _signed_lit : (fn(self : &Self, i : u32, ensures(r.mag <= Z.pow2(self.g.nodes(usize(i)).w).mag)) -> (r : Z))({
+    n := self._at(i);
+    v := _word(n.lit);
+    high := v.add(&v);
+    full := Z.pow2(n.w);
+    if(high.mag >= full.mag, v.add(&full.negate()), v)
+  }),
+  /// Whether the literal `i` is below half of its range and not 0.
+  _small_lit : (fn(self : &Self, i : u32, ensures(!r || (self.g.nodes(usize(i)).op == N_LIT))) -> (r : bool))(
+    self._is_lit(i) && (self._at(i).lit != u64(0)) && !self._signed_lit(i).neg
+  ),
+  /// `Yo.Lia.mu` and `Yo.Lia.ms`.
+  _modulo : (fn(self : &Self, i : u32, view : u32, ensures(match(&r, .Some(m) => !m.d.neg, .None => true))) -> (r : Option(_Mod)))({
+    n := self._at(i);
+    signed := (view == V_SIGNED);
+    one := _z(i64(1));
+    mut(l) := _lin(Z.zero());
+    (mut(d) : Z) = Z.pow2(n.w);
+    ok := cond(
+      (n.op == N_ADD) => {
+        _with(&mut l, one.clone(), _key(n.a, view));
+        _with(&mut l, one, _key(n.b, view));
+        true
+      },
+      (n.op == N_SUB) => {
+        _with(&mut l, one, _key(n.a, view));
+        _with(&mut l, _z(i64(-1)), _key(n.b, view));
+        true
+      },
+      (n.op == N_NEG) => {
+        _with(&mut l, _z(i64(-1)), _key(n.a, view));
+        true
+      },
+      ((n.op == N_MUL) && self._is_lit(n.b)) => {
+        _with(&mut l, self._signed_lit(n.b), _key(n.a, view));
+        true
+      },
+      ((n.op == N_MUL) && self._is_lit(n.a)) => {
+        _with(&mut l, self._signed_lit(n.a), _key(n.b, view));
+        true
+      },
+      ((n.op == N_SHL) && self._is_lit(n.b) && (self._at(n.b).lit < u64(n.w))) => {
+        _with(&mut l, Z.pow2(u32(self._at(n.b).lit)), _key(n.a, view));
+        true
+      },
+      ((n.op == N_UMOD) && !signed && self._is_lit(n.b)) => {
+        _with(&mut l, one, _key(n.a, view));
+        d = _word(self._at(n.b).lit);
+        true
+      },
+      ((n.op == N_BAND) && !signed && self._is_lit(n.b) && (self._at(n.b).lit != u64.MAX) && ((self._at(n.b).lit & (self._at(n.b).lit + u64(1))) == u64(0))) => {
+        _with(&mut l, one, _key(n.a, view));
+        d = _word(self._at(n.b).lit).add(&_z(i64(1)));
+        true
+      },
+      ((n.op == N_EXT) && (n.b == u32(0))) => {
+        _with(&mut l, one, _key(n.a, view));
+        true
+      },
+      ((n.op == N_SREM) && signed && self._small_lit(n.b)) => {
+        _with(&mut l, one, _key(n.a, view));
+        d = _word(self._at(n.b).lit);
+        true
+      },
+      true => false
+    );
+    if(ok, .Some(_Mod(l : l, d : d)), .None)
+  }),
+  /// `x - d * q >= 0` and `d - 1 - x + d * q >= 0`: `Yo.Lia.quo`.
+  _quotient : (fn(self : &mut Self, i : u32, d : Z, x : u32, q : u32, requires(!d.is_zero()), ensures(!self._stated.is_empty())) -> unit)({
+    mut(l) := _lin(Z.zero());
+    _with(&mut l, _z(i64(1)), x);
+    _with(&mut l, d.negate(), q);
+    self._fact(F_POS, i, u32(0), &l, false);
+    mut(m) := _lin(d.add(&_z(i64(-1))));
+    _with(&mut m, _z(i64(-1)), x);
+    _with(&mut m, d, q);
+    self._fact(F_POS, i, u32(1), &m, false);
+  }),
+  /// `k * x + m * y + n * z + c >= 0` as fact `at` of `Yo.Lia.pos`.
+  _pos3 : (fn(self : &mut Self, i : u32, at : u32, k : Z, x : u32, m : Z, y : u32, n : Z, z : u32, c : Z, ensures(!self._stated.is_empty())) -> unit)({
+    mut(l) := _lin(c);
+    _with(&mut l, k, x);
+    _with(&mut l, m, y);
+    if(!n.is_zero(), _with(&mut l, n, z));
+    self._fact(F_POS, i, at, &l, false);
+  }),
+  _tie : (fn(self : &mut Self, i : u32, at : u32, k : Z, x : u32, y : u32, c : Z, ensures(!self._stated.is_empty())) -> unit)({
+    mut(l) := _lin(c);
+    _with(&mut l, _z(i64(1)), x);
+    _with(&mut l, k, y);
+    self._fact(F_ZERO, i, at, &l, true);
+  }),
+  /// States what the definition of node `i` says of its value in one view, and
+  /// asks for the values that it names.
+  _define : (fn(self : &mut Self, vs : &ArrayList(u8), i : u32, view : u32, ensures(self._wanted.len() >= old(self._wanted.len()))) -> unit)({
+    n := self._at(i);
+    signed := (view == V_SIGNED);
+    me := _key(i, view);
+    one := _z(i64(1));
+    minus := _z(i64(-1));
+    self._base(i, if(signed, u32(2), u32(0)));
+    self._base(i, if(signed, u32(3), u32(1)));
+    match(
+      self._modulo(i, view),
+      .Some(m) => {
+        // `l - value - d * quotient = 0`.
+        (mut(l) : Lin) = m.l.clone();
+        for(&m.l.terms, t => {
+          self._want(t.atom / u32(8), view);
+        });
+        _with(&mut l, minus.clone(), me);
+        _with(&mut l, m.d.negate(), _key(i, if(signed, K_QUOT_SIGNED, K_QUOT)));
+        self._fact(if(signed, F_MODS, F_MODU), i, u32(0), &l, true);
+      },
+      .None => ()
+    );
+    // The view in which the definition speaks; the sign bit gives the other.
+    other := cond(
+      ((n.op == N_ZEXT) || (n.op == N_UDIV) || (n.op == N_UMOD) || (n.op == N_LSHR) || (n.op == N_BAND) || (n.op == N_BOR)) => signed,
+      ((n.op == N_SEXT) || (n.op == N_SDIV) || (n.op == N_SREM) || (n.op == N_ASHR)) => !signed,
+      true => false
+    );
+    if(other, {
+      self._sign(i);
+      return();
+    });
+    a := _key(n.a, view);
+    b := _key(n.b, view);
+    cond(
+      (n.op == N_LIT) => {
+        mut(l) := _lin(if(signed, self._signed_lit(i), _word(n.lit)).negate());
+        _with(&mut l, one, me);
+        self._fact(F_ZERO, i, view, &l, true);
+      },
+      ((n.op == N_ZEXT) || (n.op == N_SEXT)) => {
+        self._tie(i, u32(0), minus, me, a, Z.zero());
+        self._want(n.a, view);
+      },
+      (n.op == N_BNOT) => {
+        self._tie(i, view, one.clone(), me, a, if(signed, one.clone(), one.add(&Z.pow2(n.w).negate())));
+        self._want(n.a, view);
+      },
+      (n.op == N_ITE) => {
+        c := vs(usize(n.a));
+        if(c == T_OPEN, self._waiting.push(n.a), {
+          from := if(c == T_YES, n.b, n.c);
+          mut(uses) := ArrayList(u32).new();
+          self._because(vs, n.a, &mut uses);
+          mut(l) := _lin(Z.zero());
+          _with(&mut l, one, me);
+          _with(&mut l, minus, _key(from, view));
+          self._state(F_ITE, i, view, &l, true, uses);
+          self._want(from, view);
+        });
+      },
+      ((n.op == N_UDIV) || (n.op == N_LSHR)) => {
+        self._want(n.a, view);
+        lit := self._is_lit(n.b);
+        by := self._at(n.b).lit;
+        cond(
+          (lit && (n.op == N_UDIV)) => if(by != u64(0), self._quotient(i, _word(by), a, me)),
+          lit => if(by < u64(n.w), self._quotient(i, Z.pow2(u32(by)), a, me)),
+          (n.op == N_LSHR) => self._pos3(i, u32(0), one, a, minus, me, Z.zero(), a, Z.zero()),
+          true => {
+            self._zero_flag(n.b);
+            self._pos3(i, u32(0), one, a, minus, me, Z.pow2(n.w), _key(n.b, K_ZERO), Z.zero());
+          }
+        );
+      },
+      (n.op == N_UMOD) => {
+        self._want(n.a, view);
+        self._zero_flag(n.b);
+        self._pos3(i, u32(0), one.clone(), a, minus.clone(), me, Z.zero(), a, Z.zero());
+        self._pos3(i, u32(1), one, b, minus.clone(), me, Z.pow2(n.w), _key(n.b, K_ZERO), minus);
+      },
+      ((n.op == N_ASHR) && self._is_lit(n.b) && (self._at(n.b).lit < u64(n.w))) => {
+        self._want(n.a, view);
+        self._quotient(i, Z.pow2(u32(self._at(n.b).lit)), a, me);
+      },
+      ((n.op == N_SDIV) && self._small_lit(n.b)) => {
+        self._sign(n.a);
+        d := _word(self._at(n.b).lit);
+        e := d.add(&minus);
+        s := _key(n.a, K_SIGN);
+        self._pos3(i, u32(0), one, a, d.negate(), me, e.clone(), s, Z.zero());
+        self._pos3(i, u32(1), minus, a, d, me, e.negate(), s, e);
+      },
+      ((n.op == N_SREM) && self._small_lit(n.b)) => {
+        self._sign(n.a);
+        e := _word(self._at(n.b).lit).add(&minus);
+        s := _key(n.a, K_SIGN);
+        self._pos3(i, u32(0), one, me, e.clone(), s, Z.zero(), s, Z.zero());
+        self._pos3(i, u32(1), minus, me, e.negate(), s, Z.zero(), s, e);
+      },
+      (n.op == N_BAND) => {
+        self._want(n.a, view);
+        self._want(n.b, view);
+        self._pos3(i, u32(0), one.clone(), a, minus.clone(), me, Z.zero(), a, Z.zero());
+        self._pos3(i, u32(1), one, b, minus, me, Z.zero(), a, Z.zero());
+      },
+      (n.op == N_BOR) => {
+        self._want(n.a, view);
+        self._want(n.b, view);
+        self._pos3(i, u32(0), one.clone(), me, minus.clone(), a, Z.zero(), a, Z.zero());
+        self._pos3(i, u32(1), one.clone(), me, minus.clone(), b, Z.zero(), a, Z.zero());
+        self._pos3(i, u32(2), one.clone(), a, one, b, minus, me, Z.zero());
+      },
+      true => ()
+    );
+  }),
+  /// The view in which node `i` is easiest to read, or 2 when it does not say.
+  _prefers : (fn(self : &Self, i : u32, ensures(r <= u32(2))) -> (r : u32))({
+    n := self._at(i);
+    cond(
+      ((n.op == N_SEXT) || (n.op == N_SDIV) || (n.op == N_SREM) || (n.op == N_ASHR)) => V_SIGNED,
+      ((n.op == N_ZEXT) || (n.op == N_UDIV) || (n.op == N_UMOD) || (n.op == N_LSHR) || (n.op == N_BAND) || (n.op == N_BOR)) => V_PLAIN,
+      ((n.op == N_ADD) || (n.op == N_SUB) || (n.op == N_MUL)) => {
+        a := self._prefers(n.a);
+        if(a == u32(2), self._prefers(n.b), a)
+      },
+      ((n.op == N_NEG) || (n.op == N_BNOT) || (n.op == N_SHL) || (n.op == N_EXT)) => self._prefers(n.a),
+      true => u32(2)
+    )
+  }),
+  /// The one view in which the two sides of a false equality are compared.
+  _view_of_ne : (fn(self : &Self, n : Node, ensures(r <= u32(1))) -> (r : u32))({
+    p := self._prefers(n.a);
+    q := if(p == u32(2), self._prefers(n.b), p);
+    cond(
+      (q != u32(2)) => q,
+      (self._wanted.contains(&_key(n.a, V_SIGNED)) || self._wanted.contains(&_key(n.b, V_SIGNED))) => V_SIGNED,
+      true => V_PLAIN
+    )
+  }),
+  /// States every fact about the decided comparisons and the values they name.
+  _state_all : (fn(self : &mut Self, vs : &ArrayList(u8), ensures(self._waiting.len() <= (self.g.nodes.len() * usize(2)))) -> unit)({
+    self._wanted.clear();
+    self._waiting.clear();
+    for(self.g.nodes.indices(), at => {
+      n := self.g.nodes(at);
+      d := self._decided(at);
+      if((d != T_OPEN) && (n.op >= N_SLT) && (n.op <= N_ULE), {
+        view := if((n.op == N_SLT) || (n.op == N_SLE), V_SIGNED, V_PLAIN);
+        strict := ((n.op == N_SLT) || (n.op == N_ULT));
+        yes := (d == T_YES);
+        // `a < b` is `b - a - 1 >= 0`, and `!(a < b)` is `a - b >= 0`.
+        mut(l) := _lin(_z(if(strict == yes, i64(-1), i64(0))));
+        up := _z(i64(1));
+        down := _z(i64(-1));
+        _with(&mut l, if(yes, up.clone(), down.clone()), _key(n.b, view));
+        _with(&mut l, if(yes, down, up), _key(n.a, view));
+        mut(uses) := ArrayList(u32).new();
+        uses.push(u32(at));
+        self._state(F_CMP, u32(at), u32(0), &l, false, uses);
+        self._want(n.a, view);
+        self._want(n.b, view);
+      });
+    });
+    // The equations, each in the views that something asks for.
+    (mut(done) : usize) = usize(0);
+    (mut(rounds) : bool) = true;
+    while(rounds, {
+      while(done < self._wanted.len(), done = (done + usize(1)), {
+        k := self._wanted(done);
+        self._define(vs, k / u32(8), k % u32(8));
+        // Both views of one value are tied.
+        if(self._wanted.contains(&(k ^ u32(1))), self._sign(k / u32(8)));
+      });
+      for(self.g.nodes.indices(), at => {
+        n := self.g.nodes(at);
+        d := self._decided(at);
+        if((d != T_OPEN) && (n.op == N_EQ), {
+          first := self._view_of_ne(n);
+          (mut(view) : u32) = u32(0);
+          while(view < u32(2), view = (view + u32(1)), {
+            asked := (self._wanted.contains(&_key(n.a, view)) || self._wanted.contains(&_key(n.b, view)));
+            if((view == first) || (asked && (d == T_YES)), {
+              if(d == T_YES, {
+                mut(l) := _lin(Z.zero());
+                _with(&mut l, _z(i64(1)), _key(n.a, view));
+                _with(&mut l, _z(i64(-1)), _key(n.b, view));
+                mut(uses) := ArrayList(u32).new();
+                uses.push(u32(at));
+                self._state(F_EQ, u32(at), view, &l, true, uses);
+              });
+              self._want(n.a, view);
+              self._want(n.b, view);
+            });
+          });
+        });
+      });
+      rounds = (done < self._wanted.len());
+    });
+  })
+);
+export(
+  Item,
+  Cert,
+  Limits,
+  default_limits,
+  Search,
+  F_BASE,
+  F_POS,
+  F_HYP,
+  F_CMP,
+  F_SIGN,
+  F_MODU,
+  F_MODS,
+  F_ZERO,
+  F_EQ,
+  F_ITE
+);

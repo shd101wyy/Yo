@@ -1,0 +1,408 @@
+//! Linear inequalities over the rationals: the general simplex method with a
+//! trail, after Dutertre and de Moura, "A Fast Linear-Arithmetic Solver for
+//! DPLL(T)". An answer of "no solution" comes with the factors of the facts
+//! that add up to a negative number.
+//!
+//! Every choice is by the smallest index, so a run ends and is the same on
+//! every machine.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ Z, Q } :: import("./num.yo");
+/// `k * atom`.
+Mono :: struct(atom : u32, k : Z);
+derive(Mono, Clone);
+/// `sum of the terms + c`. No atom is named twice and no factor is 0.
+Lin :: struct(terms : ArrayList(Mono), c : Z);
+derive(Lin, Clone);
+/// `k` times the fact `fact`.
+Part :: struct(fact : u32, k : Q);
+derive(Part, Clone);
+/// A bound of a variable `x`: `x - at` (a lower one) or `at - x` (an upper one)
+/// is `k` times the fact `fact`.
+_Bound :: struct(at : Q, fact : u32, k : Q);
+derive(_Bound, Clone);
+/// A variable that depends on others: `sum of coefs(i) * vars(i)`, by rising
+/// variable.
+_Row :: struct(basic : u32, vars : ArrayList(u32), coefs : ArrayList(Q));
+derive(_Row, Clone);
+_Undo :: struct(x : u32, upper : bool, was : Option(_Bound));
+_NONE :: u32(4294967295);
+Answer :: enum(
+  /// The facts have a solution over the rationals.
+  Open,
+  /// These parts add up to a negative number.
+  Closed(parts : ArrayList(Part)),
+  /// The step limit was reached.
+  Limit
+);
+Simplex :: struct(
+  /// The value of each variable.
+  value : ArrayList(Q),
+  /// The variable of each atom, and the atom of each variable (`_NONE` for a
+  /// sum of atoms).
+  _of_atom : HashMap(u32, u32),
+  atoms : ArrayList(u32),
+  _sums : HashMap(String, u32),
+  _low : ArrayList(Option(_Bound)),
+  _high : ArrayList(Option(_Bound)),
+  _row_of : ArrayList(u32),
+  _rows : ArrayList(_Row),
+  _trail : ArrayList(_Undo),
+  /// The pivots so far, and how many are allowed.
+  pivots : usize,
+  max_pivots : usize
+);
+/// `x.vars, x.coefs` plus `k` times those of `y`.
+_plus :: (fn(x : &_Row, k : &Q, y : &_Row, ensures(r.basic == x.basic)) -> (r : _Row))({
+  mut(vars) := ArrayList(u32).new();
+  mut(coefs) := ArrayList(Q).new();
+  (mut(i) : usize) = usize(0);
+  (mut(j) : usize) = usize(0);
+  while((i < x.vars.len()) || (j < y.vars.len()), {
+    left := ((i < x.vars.len()) && ((j >= y.vars.len()) || (x.vars(i) <= y.vars(j))));
+    right := ((j < y.vars.len()) && ((i >= x.vars.len()) || (y.vars(j) <= x.vars(i))));
+    v := if(left, x.vars(i), y.vars(j));
+    c := cond(
+      (left && right) => x.coefs(i).add(&k.mul(&y.coefs(j))),
+      left => x.coefs(i).clone(),
+      true => k.mul(&y.coefs(j))
+    );
+    if(!c.is_zero(), {
+      vars.push(v);
+      coefs.push(c);
+    });
+    if(left, {
+      i = (i + usize(1));
+    });
+    if(right, {
+      j = (j + usize(1));
+    });
+  });
+  _Row(basic : x.basic, vars : vars, coefs : coefs)
+});
+/// The factor of `v` in `r0`, or 0.
+_coef :: (fn(r0 : &_Row, v : u32, ensures(r.is_zero() || r0.vars.contains(&v))) -> (r : Q))(
+  match(r0.vars.index_of(&v), .Some(i) => r0.coefs(i).clone(), .None => Q.zero())
+);
+impl(
+  Simplex,
+  new : (fn(max_pivots : usize, ensures(r.value.is_empty() && (r.pivots == usize(0)))) -> (r : Self))(
+    Self(
+      value : ArrayList(Q).new(),
+      _of_atom : HashMap(u32, u32).new(),
+      atoms : ArrayList(u32).new(),
+      _sums : HashMap(String, u32).new(),
+      _low : ArrayList(Option(_Bound)).new(),
+      _high : ArrayList(Option(_Bound)).new(),
+      _row_of : ArrayList(u32).new(),
+      _rows : ArrayList(_Row).new(),
+      _trail : ArrayList(_Undo).new(),
+      pivots : usize(0),
+      max_pivots : max_pivots
+    )
+  ),
+  _variable : (fn(self : &mut Self, atom : u32, value : Q, ensures(usize(r) == (self.value.len() - usize(1)))) -> (r : u32))({
+    self.value.push(value);
+    self.atoms.push(atom);
+    self._low.push(.None);
+    self._high.push(.None);
+    self._row_of.push(_NONE);
+    u32(self.value.len() - usize(1))
+  }),
+  _atom : (fn(self : &mut Self, atom : u32, ensures(self.atoms(usize(r)) == atom)) -> (r : u32))({
+    known := self._of_atom.get(&atom).cloned();
+    match(
+      known,
+      .Some(v) => v,
+      .None => {
+        v := self._variable(atom, Q.zero());
+        _ := self._of_atom.insert(atom, v);
+        v
+      }
+    )
+  }),
+  /// The variable that is the sum of `terms`, two or more.
+  _sum : (fn(self : &mut Self, terms : &ArrayList(Mono), requires(terms.len() > usize(1)), ensures(usize(r) < self.value.len())) -> (r : u32))({
+    mut(name) := String.new();
+    for(terms, t => {
+      sign := if(t.k.neg, "-", "");
+      name.push_str(`${t.atom}*${sign}${t.k.mag} `.as_str());
+    });
+    known := self._sums.get(&name).cloned();
+    match(
+      known,
+      .Some(v) => {
+        return(v);
+      },
+      .None => ()
+    );
+    (mut(row) : _Row) = _Row(basic : _NONE, vars : ArrayList(u32).new(), coefs : ArrayList(Q).new());
+    (mut(at) : Q) = Q.zero();
+    for(terms, t => {
+      v := self._atom(t.atom);
+      k := Q.int(t.k.clone());
+      at = at.add(&k.mul(&self.value(usize(v))));
+      j := self._row_of(usize(v));
+      if(j == _NONE, {
+        mut(one) := _Row(basic : v, vars : ArrayList(u32).new(), coefs : ArrayList(Q).new());
+        one.vars.push(v);
+        one.coefs.push(Q.int(Z.of(i64(1))));
+        row = _plus(&row, &k, &one);
+      }, {
+        row = _plus(&row, &k, &self._rows(usize(j)));
+      });
+    });
+    s := self._variable(_NONE, at);
+    row.basic = s;
+    self._row_of(usize(s)) = u32(self._rows.len());
+    self._rows.push(row);
+    _ := self._sums.insert(name, s);
+    s
+  }),
+  /// Moves the variable `x`, which no row defines, to `to`.
+  _move : (fn(self : &mut Self, x : u32, to : Q, ensures(self.value(usize(x)) == to)) -> unit)({
+    d := to.sub(&self.value(usize(x)));
+    (mut(j) : usize) = usize(0);
+    while(j < self._rows.len(), j = (j + usize(1)), {
+      c := _coef(&self._rows(j), x);
+      if(!c.is_zero(), {
+        b := usize(self._rows(j).basic);
+        next := self.value(b).add(&c.mul(&d));
+        self.value(b) = next;
+      });
+    });
+    self.value(usize(x)) = to.clone();
+  }),
+  /// Adds the bound `b` of `x`, and answers the parts of a conflict with the
+  /// bound on the other side.
+  _bound : (fn(self : &mut Self, x : u32, upper : bool, b : _Bound, ensures(usize(x) < self.value.len())) -> (r : Option(ArrayList(Part))))({
+    i := usize(x);
+    same := if(upper, self._high(i).clone(), self._low(i).clone());
+    other := if(upper, self._low(i).clone(), self._high(i).clone());
+    weaker := match(&same, .Some(s) => if(upper, !b.at.less(&s.at), !s.at.less(&b.at)), .None => false);
+    if(weaker, {
+      return(.None);
+    });
+    match(
+      &other,
+      .Some(o) => if(if(upper, b.at.less(&o.at), o.at.less(&b.at)), {
+        mut(parts) := ArrayList(Part).new();
+        parts.push(Part(fact : b.fact, k : b.k.clone()));
+        parts.push(Part(fact : o.fact, k : o.k.clone()));
+        return(.Some(parts));
+      }),
+      .None => ()
+    );
+    self._trail.push(_Undo(x : x, upper : upper, was : same));
+    at := b.at.clone();
+    if(upper, {
+      self._high(i) = .Some(b);
+    }, {
+      self._low(i) = .Some(b);
+    });
+    if(self._row_of(i) == _NONE, {
+      out := if(upper, at.less(&self.value(i)), self.value(i).less(&at));
+      if(out, self._move(x, at));
+    });
+    .None
+  }),
+  /// States the fact number `fact`: `l >= 0`, or `l = 0` when `equal` is set. The
+  /// answer is `Closed` when it contradicts another at once.
+  state : (fn(self : &mut Self, fact : u32, l : &Lin, equal : bool, ensures(match(&r, .Closed(ps) => !ps.is_empty(), _ => true))) -> (r : Answer))({
+    if(l.terms.is_empty(), {
+      bad := if(equal, !l.c.is_zero(), l.c.neg);
+      if(!bad, {
+        return(.Open);
+      });
+      mut(parts) := ArrayList(Part).new();
+      parts.push(Part(fact : fact, k : Q.int(Z.of(if(l.c.neg, i64(1), i64(-1))))));
+      return(.Closed(parts));
+    });
+    // `k x + c >= 0` bounds `x` by `-c / k`: from below when `k > 0`.
+    single := (l.terms.len() == usize(1));
+    x := if(single, self._atom(l.terms(usize(0)).atom), self._sum(&l.terms));
+    k := if(single, Q.int(l.terms(usize(0)).k.clone()), Q.int(Z.of(i64(1))));
+    inv := k.invert();
+    at := Q.int(l.c.negate()).mul(&inv);
+    down := inv.negate();
+    size := if(inv.sign() < i32(0), down.clone(), inv.clone());
+    upper := (k.sign() < i32(0));
+    first := self._bound(x, upper, _Bound(at : at.clone(), fact : fact, k : size));
+    match(
+      first,
+      .Some(ps) => {
+        return(.Closed(ps));
+      },
+      .None => ()
+    );
+    if(equal, {
+      // The other side: `at - x` is `-(1/k)` times the form, `x - at` is `1/k`.
+      second := self._bound(x, !upper, _Bound(at : at, fact : fact, k : if(upper, inv, down)));
+      match(
+        second,
+        .Some(ps) => {
+          return(.Closed(ps));
+        },
+        .None => ()
+      );
+    });
+    .Open
+  }),
+  /// The value of `atom` in the last solution, if a fact names it.
+  value_of : (fn(self : &Self, atom : u32, ensures(r.is_none() || self._of_atom.contains_key(&atom))) -> (r : Option(Q)))(
+    match(self._of_atom.get(&atom), .Some(v) => .Some(self.value(usize(v.*)).clone()), .None => .None)
+  ),
+  /// The first atom whose value is no integer.
+  fraction : (fn(self : &Self, ensures(match(&r, .Some(a) => self._of_atom.contains_key(a), .None => true))) -> (r : Option(u32)))({
+    for(self.atoms.indices(), i => {
+      if((self.atoms(i) != _NONE) && !self.value(i).is_int(), {
+        return(.Some(self.atoms(i)));
+      });
+    });
+    .None
+  }),
+  /// The place in the trail, for `undo`.
+  mark : (fn(self : &Self, ensures(r == self._trail.len())) -> (r : usize))(self._trail.len()),
+  /// Forgets every fact stated since `m`.
+  undo : (fn(self : &mut Self, m : usize, ensures(self._trail.len() <= m)) -> unit)({
+    while(self._trail.len() > m, {
+      match(
+        self._trail.pop(),
+        .Some(u) => {
+          { x, upper, was } := u;
+          if(upper, {
+            self._high(usize(x)) = was;
+          }, {
+            self._low(usize(x)) = was;
+          });
+        },
+        .None => ()
+      );
+    });
+  }),
+  /// Whether `x` may still rise (or fall) from where it is.
+  _free : (fn(self : &Self, x : u32, rise : bool, ensures(r || (usize(x) < self.value.len()))) -> (r : bool))({
+    i := usize(x);
+    if(
+      rise,
+      match(&self._high(i), .Some(b) => self.value(i).less(&b.at), .None => true),
+      match(&self._low(i), .Some(b) => b.at.less(&self.value(i)), .None => true)
+    )
+  }),
+  /// The variable `x` of row `j` changes places with the row's own.
+  _pivot : (fn(self : &mut Self, j : usize, x : u32, ensures(self._rows(j).basic == x)) -> unit)({
+    old_row := self._rows(j).clone();
+    b := old_row.basic;
+    inv := _coef(&old_row, x).invert();
+    // `b = c x + rest`, so `x = b / c - rest / c`.
+    mut(solved) := _Row(basic : x, vars : ArrayList(u32).new(), coefs : ArrayList(Q).new());
+    solved.vars.push(b);
+    solved.coefs.push(inv.clone());
+    mut(rest) := old_row.clone();
+    match(
+      rest.vars.index_of(&x),
+      .Some(at) => {
+        rest.vars = _without(&rest.vars, at);
+        rest.coefs = _without_q(&rest.coefs, at);
+      },
+      .None => ()
+    );
+    solved = _plus(&solved, &inv.negate(), &rest);
+    (mut(i) : usize) = usize(0);
+    while(i < self._rows.len(), i = (i + usize(1)), {
+      if(i != j, {
+        c := _coef(&self._rows(i), x);
+        if(!c.is_zero(), {
+          mut(r) := self._rows(i).clone();
+          match(
+            r.vars.index_of(&x),
+            .Some(at) => {
+              r.vars = _without(&r.vars, at);
+              r.coefs = _without_q(&r.coefs, at);
+            },
+            .None => ()
+          );
+          next := _plus(&r, &c, &solved);
+          self._rows(i) = next;
+        });
+      });
+    });
+    self._rows(j) = solved;
+    self._row_of(usize(b)) = _NONE;
+    self._row_of(usize(x)) = u32(j);
+  }),
+  /// Looks for a solution of the stated facts.
+  solve : (fn(self : &mut Self, ensures(match(&r, .Closed(ps) => !ps.is_empty(), _ => true))) -> (r : Answer))({
+    while(true, {
+      // The smallest variable of a row that is outside its bounds.
+      (mut(bad) : u32) = _NONE;
+      (mut(rise) : bool) = false;
+      (mut(v) : usize) = usize(0);
+      while((v < self.value.len()) && (bad == _NONE), v = (v + usize(1)), {
+        if(self._row_of(v) != _NONE, {
+          low := match(&self._low(v), .Some(b) => self.value(v).less(&b.at), .None => false);
+          high := match(&self._high(v), .Some(b) => b.at.less(&self.value(v)), .None => false);
+          if(low || high, {
+            bad = u32(v);
+            rise = low;
+          });
+        });
+      });
+      if(bad == _NONE, {
+        return(.Open);
+      });
+      if(self.pivots >= self.max_pivots, {
+        return(.Limit);
+      });
+      self.pivots = (self.pivots + usize(1));
+      j := usize(self._row_of(usize(bad)));
+      row := self._rows(j).clone();
+      (mut(x) : u32) = _NONE;
+      (mut(i) : usize) = usize(0);
+      while((i < row.vars.len()) && (x == _NONE), i = (i + usize(1)), {
+        up := ((row.coefs(i).sign() > i32(0)) == rise);
+        if(self._free(row.vars(i), up), {
+          x = row.vars(i);
+        });
+      });
+      broken := match(if(rise, self._low(usize(bad)).clone(), self._high(usize(bad)).clone()), .Some(b) => b, .None => __yo_panic("simplex: a broken bound exists"));
+      if(x == _NONE, {
+        // Each variable of the row is at the bound that stops it.
+        mut(parts) := ArrayList(Part).new();
+        parts.push(Part(fact : broken.fact, k : broken.k.clone()));
+        (mut(n) : usize) = usize(0);
+        while(n < row.vars.len(), n = (n + usize(1)), {
+          c := row.coefs(n).clone();
+          up := ((c.sign() > i32(0)) == rise);
+          at := usize(row.vars(n));
+          stop := match(if(up, self._high(at).clone(), self._low(at).clone()), .Some(b) => b, .None => __yo_panic("simplex: a variable that cannot move has a bound"));
+          size := if(c.sign() < i32(0), c.negate(), c.clone());
+          parts.push(Part(fact : stop.fact, k : size.mul(&stop.k)));
+        });
+        return(.Closed(parts));
+      });
+      // Move `x` so that `bad` meets its bound, then let them change places.
+      d := broken.at.sub(&self.value(usize(bad))).mul(&_coef(&row, x).invert());
+      to := self.value(usize(x)).add(&d);
+      self._move(x, to);
+      self._pivot(j, x);
+    });
+    .Open
+  })
+);
+_without :: (fn(xs : &ArrayList(u32), at : usize, ensures(r.len() <= xs.len())) -> (r : ArrayList(u32)))({
+  mut(out) := ArrayList(u32).new();
+  for(xs.indices(), i => {
+    if(i != at, out.push(xs(i)));
+  });
+  out
+});
+_without_q :: (fn(xs : &ArrayList(Q), at : usize, ensures(r.len() <= xs.len())) -> (r : ArrayList(Q)))({
+  mut(out) := ArrayList(Q).new();
+  for(xs.indices(), i => {
+    if(i != at, out.push(xs(i).clone()));
+  });
+  out
+});
+export(Mono, Lin, Part, Answer, Simplex);

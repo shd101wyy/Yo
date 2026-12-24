@@ -1,0 +1,388 @@
+//! An obligation as a graph of nodes: each distinct subterm once, after its
+//! children. Node kinds and their fields are those of `Yo.Lia.Nd`
+//! (`scripts/lean-slice/Yo/Lia.lean`), in its order.
+//!
+//! The graph's text (`Graph.text`) names no variable and no position, so two
+//! obligations that ask the same have the same text.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ VcSort, VcOp, VcTerm, VcQuery } :: import("../terms.yo");
+N_UNK :: u8(0);
+N_BVAR :: u8(1);
+N_BLIT :: u8(2);
+N_NOT :: u8(3);
+N_AND :: u8(4);
+N_OR :: u8(5);
+N_BEQ :: u8(6);
+N_BITE :: u8(7);
+N_SLT :: u8(8);
+N_SLE :: u8(9);
+N_ULT :: u8(10);
+N_ULE :: u8(11);
+N_EQ :: u8(12);
+N_VAR :: u8(13);
+N_LIT :: u8(14);
+N_ITE :: u8(15);
+N_ADD :: u8(16);
+N_SUB :: u8(17);
+N_MUL :: u8(18);
+N_NEG :: u8(19);
+N_BNOT :: u8(20);
+N_BAND :: u8(21);
+N_BOR :: u8(22);
+N_BXOR :: u8(23);
+N_UDIV :: u8(24);
+N_UMOD :: u8(25);
+N_SDIV :: u8(26);
+N_SREM :: u8(27);
+N_SHL :: u8(28);
+N_LSHR :: u8(29);
+N_ASHR :: u8(30);
+N_ZEXT :: u8(31);
+N_SEXT :: u8(32);
+N_EXT :: u8(33);
+/// One node. `w` is the width of its value, or 0 for a truth value; of a
+/// comparison `v` is the width of what it compares, and of a change of width
+/// the width it starts from. `a`, `b` and `c` are nodes, except: the number of a
+/// variable, the truth value of `N_BLIT` (0 or 1), and the lowest bit of
+/// `N_EXT` (`b`).
+Node :: struct(op : u8, w : u32, v : u32, a : u32, b : u32, c : u32, lit : u64);
+derive(Node, Copy, Clone, Eq(Node), Hash);
+/// The most subterms a term may have, counted as a tree.
+MAX_VISITS :: usize(200000);
+Graph :: struct(
+  nodes : ArrayList(Node),
+  /// The nodes of the premises and of the goal, each a truth value.
+  premises : ArrayList(u32),
+  goal : u32,
+  /// How many premises and axioms have no node, so that the proposition is
+  /// stated without them.
+  dropped : usize,
+  /// The first reason for that, or "".
+  dropped_why : String,
+  _ix : HashMap(Node, u32),
+  _vars : HashMap(String, u32),
+  _visits : usize
+);
+_node :: (fn(op : u8, w : u32, v : u32, a : u32, b : u32, c : u32, ensures(r.op == op)) -> (r : Node))(
+  Node(op : op, w : w, v : v, a : a, b : b, c : c, lit : u64(0))
+);
+/// The operator of a term that keeps the width of its two operands, or
+/// `N_UNK`.
+_binary :: (fn(op : &VcOp, ensures((r == N_UNK) || (r >= N_ADD))) -> (r : u8))(
+  match(
+    op,
+    .BvAdd => N_ADD,
+    .BvSub => N_SUB,
+    .BvMul => N_MUL,
+    .BvSdiv => N_SDIV,
+    .BvUdiv => N_UDIV,
+    .BvSrem => N_SREM,
+    .BvUrem => N_UMOD,
+    .BvShl => N_SHL,
+    .BvLshr => N_LSHR,
+    .BvAshr => N_ASHR,
+    .BvAndOp => N_BAND,
+    .BvOrOp => N_BOR,
+    .BvXorOp => N_BXOR,
+    _ => N_UNK
+  )
+);
+/// A comparison, and whether its operands change places.
+_Compare :: struct(op : u8, swap : bool);
+_compare :: (fn(op : &VcOp, ensures((r.op == N_UNK) || ((r.op >= N_SLT) && (r.op <= N_ULE)))) -> (r : _Compare))(
+  match(
+    op,
+    .BvUlt => _Compare(op : N_ULT, swap : false),
+    .BvUle => _Compare(op : N_ULE, swap : false),
+    .BvUgt => _Compare(op : N_ULT, swap : true),
+    .BvUge => _Compare(op : N_ULE, swap : true),
+    .BvSlt => _Compare(op : N_SLT, swap : false),
+    .BvSle => _Compare(op : N_SLE, swap : false),
+    .BvSgt => _Compare(op : N_SLT, swap : true),
+    .BvSge => _Compare(op : N_SLE, swap : true),
+    _ => _Compare(op : N_UNK, swap : false)
+  )
+);
+impl(
+  Graph,
+  _new : (fn(ensures(r.nodes.is_empty())) -> (r : Self))(
+    Self(
+      nodes : ArrayList(Node).new(),
+      premises : ArrayList(u32).new(),
+      goal : u32(0),
+      dropped : usize(0),
+      dropped_why : String.new(),
+      _ix : HashMap(Node, u32).new(),
+      _vars : HashMap(String, u32).new(),
+      _visits : usize(0)
+    )
+  ),
+  /// The graph of `q`, or why its goal has none. A premise without a node is
+  /// left out and counted: that loses proofs and makes none.
+  of : (fn(q : &VcQuery, ensures(match(&r, .Ok(g) => (g.premises.len() <= q.assumptions.len()), .Err(_) => true))) -> (r : Result(Self, String)))({
+    mut(g) := Self._new();
+    for(&q.assumptions, a => {
+      m := g.nodes.len();
+      match(
+        g._truth(&a.term),
+        .Ok(n) => if(!g.premises.contains(&n), g.premises.push(n)),
+        .Err(why) => {
+          g._release(m);
+          g._drop(why);
+        }
+      );
+    });
+    for(&q.axioms, _ => g._drop(`an axiom`));
+    goal := try(g._truth(&q.goal));
+    g.goal = goal;
+    .Ok(g)
+  }),
+  _drop : (fn(self : &mut Self, why : String, ensures(self.dropped > usize(0))) -> unit)({
+    if(self.dropped == usize(0), {
+      self.dropped_why = why;
+    });
+    self.dropped = (self.dropped + usize(1));
+  }),
+  /// Forgets the nodes from `m` on. A variable keeps its number.
+  _release : (fn(self : &mut Self, m : usize, ensures(self.nodes.len() <= m)) -> unit)({
+    while(self.nodes.len() > m, {
+      match(
+        self.nodes.pop(),
+        .Some(n) => {
+          _ := self._ix.remove(&n);
+        },
+        .None => ()
+      );
+    });
+  }),
+  add : (fn(self : &mut Self, n : Node, ensures(self.nodes(usize(r)) == n)) -> (r : u32))({
+    match(
+      self._ix.get(&n),
+      .Some(i) => {
+        return(i.*);
+      },
+      .None => ()
+    );
+    i := u32(self.nodes.len());
+    self.nodes.push(n);
+    _ := self._ix.insert(n, i);
+    i
+  }),
+  _truth : (fn(self : &mut Self, t : &VcTerm, ensures(r.is_err() || !self.nodes.is_empty())) -> (r : Result(u32, String)))({
+    n := try(self._term(t));
+    if(self.nodes(usize(n)).w == u32(0), .Ok(n), .Err(`a clause that is no truth value`))
+  }),
+  _operands : (fn(self : &mut Self, args : &ArrayList(VcTerm), ensures(match(&r, .Ok(xs) => (xs.len() == args.len()), .Err(_) => true))) -> (r : Result(ArrayList(u32), String)))({
+    mut(out) := ArrayList(u32).new();
+    for(args, a => {
+      n := try(self._term(a));
+      out.push(n);
+    });
+    .Ok(out)
+  }),
+  _term : (fn(self : &mut Self, t : &VcTerm, ensures(r.is_err() || !self.nodes.is_empty())) -> (r : Result(u32, String)))({
+    self._visits = (self._visits + usize(1));
+    if(self._visits > MAX_VISITS, {
+      return(.Err(`limit: the size of a term`));
+    });
+    match(
+      t,
+      Rc(.Var(name, sort)) => {
+        w := match(
+          sort,
+          Rc(.BoolS) => u32(0),
+          Rc(.BvS(w)) => u32(w.*),
+          _ => {
+            return(.Err(`a variable of the sort ${sort.*}`));
+          }
+        );
+        next := u32(self._vars.len());
+        k := self._vars.entry(name.clone()).or_insert(next).*;
+        .Ok(self.add(_node(if(w == u32(0), N_BVAR, N_VAR), w, u32(0), k, u32(0), u32(0))))
+      },
+      Rc(.BvLit(value, width)) => {
+        w := u32(width.*);
+        // A literal wider than a word has no bit above it.
+        v := if(w >= u32(64), value.*, value.* & ((u64(1) << w) - u64(1)));
+        (mut(n) : Node) = _node(N_LIT, w, u32(0), u32(0), u32(0), u32(0));
+        n.lit = v;
+        .Ok(self.add(n))
+      },
+      Rc(.BoolLit(b)) => .Ok(self.add(_node(N_BLIT, u32(0), u32(0), if(b.*, u32(1), u32(0)), u32(0), u32(0)))),
+      Rc(.App(op, args)) => {
+        xs := try(self._operands(args));
+        self._apply(op, &xs)
+      },
+      Rc(.Ctor(name, _)) => .Err(`the constructor or function ${name}`),
+      Rc(.Test(_, _)) => .Err(`a constructor test`),
+      Rc(.Proj(_, _, _, _)) => .Err(`a field of a constructor`),
+      Rc(.Quant(_, _, _, _, _)) => .Err(`a quantifier`),
+      Rc(.ArrConst(_, _)) => .Err(`a constant array`)
+    )
+  }),
+  /// The nodes `xs` folded from the left with the truth operator `op`.
+  _fold : (fn(self : &mut Self, op : u8, xs : &ArrayList(u32), requires(!xs.is_empty()), ensures((r == xs(usize(0))) || (self.nodes(usize(r)).op == op))) -> (r : u32))({
+    (mut(acc) : u32) = xs(usize(0));
+    (mut(i) : usize) = usize(1);
+    while(i < xs.len(), i = (i + usize(1)), {
+      acc = self.add(_node(op, u32(0), u32(0), acc, xs(i), u32(0)));
+    });
+    acc
+  }),
+  _not : (fn(self : &mut Self, a : u32, ensures(self.nodes(usize(r)).a == a)) -> (r : u32))(
+    self.add(_node(N_NOT, u32(0), u32(0), a, u32(0), u32(0)))
+  ),
+  _equal : (fn(self : &mut Self, a : u32, b : u32, ensures((self.nodes(usize(r)).op == N_EQ) || (self.nodes(usize(r)).op == N_BEQ))) -> (r : u32))({
+    w := self.nodes(usize(a)).w;
+    self.add(_node(if(w == u32(0), N_BEQ, N_EQ), u32(0), w, a, b, u32(0)))
+  }),
+  _apply : (fn(self : &mut Self, op : &VcOp, xs : &ArrayList(u32), ensures(r.is_err() || !xs.is_empty())) -> (r : Result(u32, String)))({
+    n := xs.len();
+    if(n == usize(0), {
+      return(.Err(`an operator with no operand`));
+    });
+    a := xs(usize(0));
+    w := self.nodes(usize(a)).w;
+    b := if(n > usize(1), xs(usize(1)), a);
+    wb := self.nodes(usize(b)).w;
+    bits := match(op, (.AndOp | .OrOp | .NotOp | .ImpOp) => false, _ => true);
+    if(!bits, {
+      for(xs, x => {
+        if(self.nodes(usize(x.*)).w != u32(0), {
+          return(.Err(`a truth operator on a number`));
+        });
+      });
+    });
+    match(
+      op,
+      .NotOp => {
+        return(.Ok(self._not(a)));
+      },
+      .AndOp => {
+        return(.Ok(self._fold(N_AND, xs)));
+      },
+      .OrOp => {
+        return(.Ok(self._fold(N_OR, xs)));
+      },
+      .ImpOp => {
+        // `a => (b => c)`.
+        (mut(acc) : u32) = xs(n - usize(1));
+        (mut(i) : usize) = (n - usize(1));
+        while(i > usize(0), {
+          i = (i - usize(1));
+          no := self._not(xs(i));
+          acc = self.add(_node(N_OR, u32(0), u32(0), no, acc, u32(0)));
+        });
+        return(.Ok(acc));
+      },
+      .IteOp => {
+        if((n != usize(3)) || (w != u32(0)), {
+          return(.Err(`a malformed 'ite'`));
+        });
+        c := xs(usize(2));
+        if(self.nodes(usize(c)).w != wb, {
+          return(.Err(`an 'ite' of two sorts`));
+        });
+        return(.Ok(self.add(_node(if(wb == u32(0), N_BITE, N_ITE), wb, u32(0), a, b, c))));
+      },
+      _ => ()
+    );
+    if((n == usize(1)) && (w != u32(0)), {
+      match(
+        op,
+        .BvNeg => {
+          return(.Ok(self.add(_node(N_NEG, w, u32(0), a, u32(0), u32(0)))));
+        },
+        .BvNotOp => {
+          return(.Ok(self.add(_node(N_BNOT, w, u32(0), a, u32(0), u32(0)))));
+        },
+        .SignExtendOp(k) => {
+          return(.Ok(if(k.* == usize(0), a, self.add(_node(N_SEXT, w + u32(k.*), w, a, u32(0), u32(0))))));
+        },
+        .ZeroExtendOp(k) => {
+          return(.Ok(if(k.* == usize(0), a, self.add(_node(N_ZEXT, w + u32(k.*), w, a, u32(0), u32(0))))));
+        },
+        .ExtractOp(hi, lo) => {
+          if((hi.* < lo.*) || (u32(hi.*) >= w), {
+            return(.Err(`a malformed 'extract'`));
+          });
+          return(.Ok(self.add(_node(N_EXT, u32((hi.* - lo.*) + usize(1)), w, a, u32(lo.*), u32(0)))));
+        },
+        _ => ()
+      );
+    });
+    if((n == usize(2)) && (w == wb), {
+      cmp := _compare(op);
+      two := _binary(op);
+      cond(
+        match(op, .EqOp => true, _ => false) => {
+          return(.Ok(self._equal(a, b)));
+        },
+        match(op, .DistinctOp => true, _ => false) => {
+          e := self._equal(a, b);
+          return(.Ok(self._not(e)));
+        },
+        (w == u32(0)) => (),
+        (cmp.op != N_UNK) => {
+          return(.Ok(self.add(if(cmp.swap, _node(cmp.op, u32(0), w, b, a, u32(0)), _node(cmp.op, u32(0), w, a, b, u32(0))))));
+        },
+        (two != N_UNK) => {
+          return(.Ok(self.add(_node(two, w, u32(0), a, b, u32(0)))));
+        },
+        true => ()
+      );
+    });
+    .Err(`an operator outside the fragment`)
+  }),
+  /// The proposition as text, the same for every obligation that asks the same.
+  text : (fn(self : &Self, ensures(r.len() > usize(0))) -> (r : String))({
+    mut(out) := String.new();
+    for(&self.nodes, n => {
+      out.push_str(`${n.op} ${n.w} ${n.v} ${n.a} ${n.b} ${n.c} ${n.lit}\n`.as_str());
+    });
+    out.push_str("premises");
+    for(&self.premises, p => out.push_str(` ${p.*}`.as_str()));
+    out.push_str(`\ngoal ${self.goal}\n`.as_str());
+    out
+  })
+);
+export(
+  Graph,
+  Node,
+  N_UNK,
+  N_BVAR,
+  N_BLIT,
+  N_NOT,
+  N_AND,
+  N_OR,
+  N_BEQ,
+  N_BITE,
+  N_SLT,
+  N_SLE,
+  N_ULT,
+  N_ULE,
+  N_EQ,
+  N_VAR,
+  N_LIT,
+  N_ITE,
+  N_ADD,
+  N_SUB,
+  N_MUL,
+  N_NEG,
+  N_BNOT,
+  N_BAND,
+  N_BOR,
+  N_BXOR,
+  N_UDIV,
+  N_UMOD,
+  N_SDIV,
+  N_SREM,
+  N_SHL,
+  N_LSHR,
+  N_ASHR,
+  N_ZEXT,
+  N_SEXT,
+  N_EXT
+);
