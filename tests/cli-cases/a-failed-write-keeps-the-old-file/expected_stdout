@@ -1,0 +1,80 @@
+$ ! bash -c "trap '' XFSZ; ulimit -f 0; \"$YO_SELF_BIN\" fmt messy.yo 2>&1 >/dev/null; echo \"exit \$?\"" 2>&1 | cat; cat messy.yo
+cannot write `<PROJ>/messy.yo`: file too large; the file was not changed
+exit 1
+// not formatted
+x   ::   i32(1);
+export(x);
+rc=0
+$ ! bash -c "trap '' XFSZ; ulimit -f 0; \"$YO_SELF_BIN\" fix loop.yo --loop-clauses 2>&1 >/dev/null; echo \"exit \$?\"" 2>&1 | cat; cat loop.yo
+yo: error: cannot write `loop.yo`: file too large; the file was not changed
+exit 1
+count :: (fn(n : usize) -> usize)({
+  (mut(i) : usize) = usize(0);
+  while(i < n, {
+    invariant(i <= n);
+    i = (i + usize(1));
+  });
+  i
+});
+export(count);
+rc=0
+$ ! bash -c "trap '' XFSZ; ulimit -f 0; \"$YO_SELF_BIN\" install 2>&1 >/dev/null; echo \"exit \$?\"" 2>&1 | cat
+yo: error: cannot write `<PROJ>/yo.lock`: file too large; the file was not changed
+exit 1
+rc=0
+$ yo install
+Found 2 dependency(ies) in <PROJ>/yo.toml:
+  - one (path ./one)
+  - two (path ./two)
+Resolving dependencies...
+Wrote yo.lock (2 package(s)).
+  one → one
+  two → two
+Done.
+rc=0
+$ ! cp yo.lock yo.lock.was; bash -c "trap '' XFSZ; ulimit -f 0; \"$YO_SELF_BIN\" remove two 2>&1 >/dev/null; echo \"exit \$?\"" 2>&1 | cat; cat yo.toml; cmp yo.lock yo.lock.was && rm yo.lock.was
+yo: error: cannot write `<PROJ>/yo.toml`: file too large; the file was not changed
+exit 1
+[package]
+name = "app"
+version = "0.0.1"
+
+[modules]
+default = "src/lib.yo"
+
+[dependencies]
+one = { path = "./one" }
+two = { path = "./two" }
+rc=0
+$ ! bash -c "trap '' XFSZ; ulimit -f 0; \"$YO_SELF_BIN\" version pin 2>&1 >/dev/null; echo \"exit \$?\"" 2>&1 | cat
+yo: error: cannot write `<PROJ>/.yo-version`: file too large; the file was not changed
+exit 1
+rc=0
+$ ! ls -A
+loop.yo
+messy.yo
+one
+src
+two
+yo.lock
+yo.toml
+rc=0
+$ ! chmod 640 messy.yo; mkdir links; ln -s ../messy.yo links/link.yo
+rc=0
+$ yo fmt links/link.yo
+Formatted 1 Yo file(s).
+rc=0
+$ ! readlink links/link.yo; ls -l messy.yo | cut -c1-10; cat messy.yo; ls -A links
+../messy.yo
+-rw-r-----
+// not formatted
+x :: i32(1);
+export(x);
+link.yo
+rc=0
+$ ! printf 'y   ::   i32(1);\nexport(y);\n' > ro.yo; chmod 444 ro.yo; "$YO_SELF_BIN" fmt ro.yo 2>&1; echo "exit $?"; cat ro.yo
+cannot write `<PROJ>/ro.yo`: permission denied; the file was not changed
+exit 1
+y   ::   i32(1);
+export(y);
+rc=0
