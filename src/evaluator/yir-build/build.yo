@@ -820,6 +820,11 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // An instance is named as its callers name it (`FnRef.instance`), with
   // its type: the methods of a generic impl share one function id.
   instance := match(&ctx.currently_specializing_function, .Some(sf) => `${sf.specialized_func_id} ${type_to_string(&fn_ty)}`, .None => String.new());
+  instance_fn := match(
+    &ctx.currently_specializing_function,
+    .Some(sf) => Option(String).Some(sf.specialized_func_id.clone()),
+    .None => match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => Option(String).Some(data.*.func_id.clone()), _ => Option(String).None)
+  );
   spec := BodySpec(
     root : Rc.clone(root.*),
     kind : kind,
@@ -829,7 +834,8 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     captures_ty : .None,
     borrowed_captures : ArrayList(u32).new(),
     std_path : ctx.std_path.clone(),
-    func_value : fb.func_value.clone()
+    func_value : fb.func_value.clone(),
+    instance_fn : instance_fn
   );
   _lower_and_count(&spec, &ctx.expr_info_table);
 });
