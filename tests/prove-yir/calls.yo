@@ -1,0 +1,147 @@
+// Calls: what a callee may write is unknown after it, and what its body and
+// its `ensures` say of a call that returned is known. The marks are those of
+// straight.yo.
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ Cell } :: import("std/sync/cell");
+set :: (fn(p : &mut i32, v : i32) -> unit)({
+  p.* = v;
+});
+// A callee writes through the `&mut` it is lent.
+set_wrong :: (
+  fn(
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  mut(x) := i32(1);
+  set(&mut x, i32(2));
+  x
+});
+set_read :: (fn(ensures(r == i32(2))) -> (r : i32))({
+  mut(x) := i32(1);
+  set(&mut x, i32(2));
+  x
+});
+untouched :: (fn(ensures(r == i32(1))) -> (r : i32))({
+  mut(x) := i32(5);
+  y := i32(1);
+  set(&mut x, i32(2));
+  y
+});
+reset :: (fn(p : &mut i32) -> unit)({
+  set(p, i32(0));
+});
+parameter_wrong :: (
+  fn(
+    p : &mut i32,
+    ensures(p.* == old(p.*)) // wrong
+  ) -> unit
+)({
+  reset(p);
+});
+// A `&mut` that a callee returned names a place of its argument.
+Pair :: struct(a : i32, b : i32);
+derive(Pair, Copy, Clone);
+pick :: (fn(p : &mut Pair, first : bool) -> &mut i32)(if(first, &mut p.a, &mut p.b));
+returned_wrong :: (
+  fn(
+    first : bool,
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  mut(p) := Pair(a : i32(1), b : i32(1));
+  q := pick(&mut p, first);
+  q.* = i32(9);
+  p.a
+});
+// A closure writes the local it captured.
+captured_wrong :: (
+  fn(
+    ensures(r == i32(0)) // wrong
+  ) -> (r : i32)
+)({
+  mut(x) := i32(0);
+  (i32(0) .. i32(3)).for_each({ &mut x }(n) => {
+    x.* = n;
+  });
+  x
+});
+// A cell is written through a `&`, and through another handle.
+cell_wrong :: (
+  fn(
+    c : &Cell(i32),
+    ensures(r == i32(0)) // wrong
+  ) -> (r : i32)
+)({
+  before := c.get();
+  c.set(before.wrapping_add(i32(1)));
+  c.get().wrapping_sub(before)
+});
+poke :: (fn(c : &RefCell(i32)) -> unit)(
+  c.with_mut(v => {
+    v.* = i32(8);
+  })
+);
+shared_wrong :: (
+  fn(
+    ensures(r == i32(0)) // wrong
+  ) -> (r : i32)
+)({
+  a := Rc.new(RefCell(i32).new(i32(0)));
+  b := Rc.clone(&a);
+  before := a.*.with(v => v.*);
+  poke(&b.*);
+  a.*.with(v => v.*).wrapping_sub(before)
+});
+(mut(counter) : i32) = i32(0);
+tick :: (fn() -> unit)({
+  counter = counter.wrapping_add(i32(1));
+});
+global_wrong :: (
+  fn(
+    ensures(r == i32(0)) // wrong
+  ) -> (r : i32)
+)({
+  before := counter;
+  tick();
+  counter.wrapping_sub(before)
+});
+// The callee's `ensures` is a fact of a call that returned.
+abs_diff :: (fn(a : u32, b : u32, ensures((r <= a) || (r <= b))) -> (r : u32))(if(a > b, a - b, b - a));
+uses_ensures :: (fn(a : u32, requires(a < u32(10)), ensures(r < u32(10))) -> (r : u32))(abs_diff(a, u32(5)));
+uses_ensures_wrong :: (
+  fn(
+    a : u32,
+    requires(a < u32(10)),
+    ensures(r < u32(5)) // wrong
+  ) -> (r : u32)
+)(abs_diff(a, u32(5)));
+// Containers.
+last_of :: (fn(xs : &ArrayList(i32), requires(xs.len() > usize(0))) -> i32)(xs(xs.len() - usize(1)));
+last_wrong :: (fn(xs : &ArrayList(i32)) -> i32)(
+  xs(xs.len() - usize(1)) // wrong
+);
+grown_wrong :: (
+  fn(
+    xs : &mut ArrayList(i32),
+    ensures(xs.len() == old(xs.len())) // wrong
+  ) -> unit
+)({
+  xs.push(i32(1));
+});
+// A function that does not return gives no fact to the path that does.
+checked :: (fn(n : i32, ensures(r > i32(0))) -> (r : i32))({
+  if(n <= i32(0), {
+    __yo_panic("no");
+  });
+  n
+});
+recursive :: (fn(n : u32, ensures(r == u32(0))) -> (r : u32))(if(n == u32(0), u32(0), recursive(n - u32(1))));
+recursive_wrong :: (
+  fn(
+    n : u32,
+    ensures(r == u32(0)) // wrong
+  ) -> (r : u32)
+)(if(n == u32(0), u32(1), recursive_wrong(n - u32(1))));
+main :: (fn() -> unit)({});
+export(main);

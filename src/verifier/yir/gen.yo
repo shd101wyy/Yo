@@ -27,11 +27,23 @@
 //! - What an `UnsafeCell`, a union, a raw pointer or a `mut` global holds is
 //!   not kept at all: each read is a new symbol.
 //!
+//! **Calls.** The body of a callee that is known and small is walked at the
+//! call, on the caller's state (`_walk_callee`): what it writes is what it
+//! writes, and the operand of each of its checks, its running `ensures` among
+//! them, is a fact of a call that returned, because a false one ended the
+//! process. Its checks are its own obligations and not the caller's, but for
+//! its `requires`, which the call gives as an obligation too. Any other
+//! callee may write what its arguments reach, and its result is unknown. A
+//! callee is taken to respect the types it declares, as the borrow checker
+//! does: one that writes through a `&`, or keeps a `&mut` it was lent, breaks
+//! the rules of `unsafe(...)`.
+//!
 //! A body that takes an address or makes a raw pointer of a reference
 //! (`Walk.raw`) may have handed it to anyone, so there every call and every
 //! drop with glue is a write through a raw pointer.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, t_reference } :: import("../../types/definitions.yo");
 { t_usize } :: import("../../types/creators.yo");
@@ -46,6 +58,7 @@
   CheckKind,
   ConstId,
   ConstKind,
+  FnRefId,
   LocalKind,
   NO_STMT,
   Operand,
@@ -90,8 +103,9 @@
 /// some path, and why.
 CheckAnswer :: enum(Query(q : VcQuery), Unreached, NotAttempted(why : String));
 derive(CheckAnswer, Clone);
-/// One `check` statement of a body.
-CheckObligation :: struct(stmt : StmtId, kind : CheckKind, at : String, answer : CheckAnswer);
+/// One `check` statement of a body, or the `requires` of a function that
+/// statement `stmt` calls (`callee`: its name).
+CheckObligation :: struct(stmt : StmtId, kind : CheckKind, at : String, callee : Option(String), answer : CheckAnswer);
 derive(CheckObligation, Clone);
 /// The obligations of a body, one for each `check` in statement order.
 /// `skipped` says why a body was not walked; its checks are then all
@@ -120,7 +134,9 @@ State :: struct(
   mut_epoch : usize,
   ref_epoch : usize,
   facts : ArrayList(Fact),
-  gave_up : Option(String)
+  gave_up : Option(String),
+  /// A callee did not return.
+  ended : bool
 );
 derive(State, Clone);
 /// Where a place is. `exact`: `loc` is the place. Otherwise the path goes on
@@ -132,14 +148,32 @@ _MAX_LEAVES :: usize(48);
 _MAX_LEAF_DEPTH :: u32(6);
 /// The elements of an array kept one by one.
 _MAX_ELEMENTS :: usize(32);
+/// The bodies a call can be followed into, by the function id a caller names
+/// (`FnRef.instance`). An id with two bodies that differ in their type names
+/// none of them.
+Bodies :: struct(all : ArrayList(Body), by_function : HashMap(String, usize), ambiguous : HashSet(String));
+/// How far calls are followed: the frames open at once, the statements of a
+/// callee, and the statements of all callees walked for one body. Counts, so
+/// that the obligations depend on the program alone.
+_MAX_FRAMES :: usize(6);
+_MAX_CALLEE :: usize(150);
+_MAX_FOLLOWED :: usize(6000);
 /// A walk of one body. `types`, `lent_mut` and `lent` have an entry for each
-/// local; `declared` lists the variables in the order they were first used.
+/// local of each open frame, and the locals of the frame walked now start at
+/// `base`; `frames` names the callees open, `call` the call of the outermost
+/// one; `declared` lists the variables in the order they were first used.
 Walk :: struct(
   symbols : Symbols,
   types : ArrayList(TypeValue),
   lent_mut : ArrayList(bool),
   lent : ArrayList(bool),
   raw : bool,
+  base : usize,
+  frames : ArrayList(String),
+  call : Option(_Call),
+  followed : usize,
+  /// The statement of the outermost frame that is walked now.
+  now_at : StmtId,
   declared : ArrayList(VcDecl),
   names : HashSet(String),
   next_fact : usize,
@@ -147,6 +181,10 @@ Walk :: struct(
   next_epoch : usize,
   out : ArrayList(CheckObligation)
 );
+/// The call that opened the outermost callee frame: its statement and what
+/// it calls.
+_Call :: struct(stmt : StmtId, at : String, name : String);
+derive(_Call, Clone);
 _sym :: (fn(id : usize, ensures(match(&v, Rc(.Sym(i)) => (i.* == id), _ => false))) -> (v : Val))(Rc.new(ValNode.Sym(id : id)));
 _term :: (fn(t : VcTerm, ensures(match(&v, Rc(.Term(_)) => true, _ => false))) -> (v : Val))(Rc.new(ValNode.Term(t : t)));
 _whole :: (fn(root : Root, ensures((loc.root == root) && (loc.path.len() == usize(0)))) -> (loc : Loc))(Loc(root : root, path : ArrayList(PathStep).new()));
@@ -180,6 +218,11 @@ impl(
       lent_mut : ArrayList(bool).new(),
       lent : ArrayList(bool).new(),
       raw : false,
+      base : usize(0),
+      frames : ArrayList(String).new(),
+      call : .None,
+      followed : usize(0),
+      now_at : u32(0),
       declared : ArrayList(VcDecl).new(),
       names : HashSet(String).new(),
       next_fact : usize(0),
@@ -312,7 +355,7 @@ impl(
   resolve : (fn(self : &mut Self, body : &Body, st : &State, place : PlaceId, requires(usize(place) < body.places.len()), ensures(match(&r, .Some(at) => (at.exact || (body.places(usize(place)).step_count >= u32(0))), .None => true))) -> (r : Option(_Resolved)))({
     pl := body.places(usize(place));
     l := usize(pl.local);
-    (mut(loc) : Loc) = _whole(Root.Local(l));
+    (mut(loc) : Loc) = _whole(Root.Local(self.base + l));
     (mut(ty) : TypeValue) = Rc.clone(body.locals(l).ty);
     (mut(exact) : bool) = (body.locals(l).kind != LocalKind.GlobalMut);
     (mut(raw) : bool) = false;
@@ -326,7 +369,7 @@ impl(
       });
       index := match(
         step,
-        .Index(at) => match(st.vals.get(usize(at)).cloned(), .Some(v) => self.term_of(&v), .None => Option(VcTerm).None),
+        .Index(at) => match(st.vals.get(self.base + usize(at)).cloned(), .Some(v) => self.term_of(&v), .None => Option(VcTerm).None),
         _ => Option(VcTerm).None
       );
       named := path_step(step, &index);
@@ -776,7 +819,8 @@ impl(
       mut_epoch : sts(usize(0)).mut_epoch,
       ref_epoch : sts(usize(0)).ref_epoch,
       facts : ArrayList(Fact).new(),
-      gave_up : Option(String).None
+      gave_up : Option(String).None,
+      ended : false
     );
     (mut(i) : usize) = usize(0);
     while(i < shared, i = (i + usize(1)), {
@@ -863,8 +907,8 @@ impl(
 // ---------------------------------------------------------------------------
 // Statements
 // ---------------------------------------------------------------------------
-/// Which locals a `&mut` or an address, and which any reference or address,
-/// is ever made of, and whether the body makes a raw pointer.
+/// Which locals of a frame a `&mut` or an address, and which any reference
+/// or address, is ever made of.
 _note_lends :: (fn(w : &mut Walk, body : &Body, ensures(w.lent.len() == (old(w.lent.len()) + body.locals.len()))) -> unit)({
   first := w.lent.len();
   (mut(l) : usize) = usize(0);
@@ -889,19 +933,22 @@ _note_lends :: (fn(w : &mut Walk, body : &Body, ensures(w.lent.len() == (old(w.l
           l = (first + usize(body.places(usize(place.*)).local));
           w.lent(l) = true;
           w.lent_mut(l) = true;
-          w.raw = true;
         },
-        .Cast(kind, _, _) => if(kind.* == CastKind.RefToPtr, {
-          w.raw = true;
-        }),
-        .Prim(op, _, _) => if(op.* == PrimOp.DataPtr, {
-          w.raw = true;
-        }),
         _ => ()
       ),
       _ => ()
     );
   });
+});
+/// The body takes an address or makes a raw pointer of a reference.
+makes_raw_pointer :: (fn(body : &Body, ensures(!makes || (body.stmts.len() > usize(0)))) -> (makes : bool))({
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    if(match(&body.stmts(s), .Assign(_, rv) => match(rv, .AddrOf(_) => true, .Cast(kind, _, _) => (kind.* == CastKind.RefToPtr), .Prim(op, _, _) => (op.* == PrimOp.DataPtr), _ => false), _ => false), {
+      return(true);
+    });
+  });
+  false
 });
 _reaches :: (fn(r : Reach, ensures(some == (r.lends || r.raw))) -> (some : bool))(r.lends || r.raw);
 _no_reach :: (fn(ensures(!r.lends && !r.raw)) -> (r : Reach))(Reach(lends : false, raw : false));
@@ -960,6 +1007,83 @@ _is_call_or_glue :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()),
     _ => false
   )
 );
+// ---------------------------------------------------------------------------
+// The walk
+// ---------------------------------------------------------------------------
+_path_is_counted :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!counted || (body.places(usize(place)).step_count > u32(0)))) -> (counted : bool))({
+  pl := body.places(usize(place));
+  (mut(i) : u32) = u32(0);
+  while(i < pl.step_count, i = (i + u32(1)), {
+    if(match(body.steps(usize(pl.first_step + i)), .DerefOwn(handle) => (handle != OwnKind.Box), _ => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// The jump from `s` to `target` goes back to the head of a loop that holds
+/// it, the one kind of jump back the form has.
+_goes_to_loop_head :: (fn(body : &Body, s : usize, target : StmtId, ensures(!ok || (body.regions.len() > usize(0)))) -> (ok : bool))({
+  (mut(r) : usize) = usize(0);
+  while(r < body.regions.len(), r = (r + usize(1)), {
+    reg := body.regions(r);
+    if((reg.kind == RegionKind.Loop) && (reg.first == target) && (usize(reg.first) <= s) && (s < usize(reg.end)), {
+      return(true);
+    });
+  });
+  false
+});
+_target_ok :: (fn(body : &Body, s : usize, target : StmtId, ensures(!ok || (usize(target) < body.stmts.len()))) -> (ok : bool))(
+  (usize(target) < body.stmts.len()) && ((usize(target) > s) || _goes_to_loop_head(body, s, target))
+);
+/// Why the generator does not walk `body`, `.None` when it does: the form
+/// says less than the whole body, or the walk has no rule for something the
+/// body does anywhere in it.
+skip_reason :: (fn(body : &Body, ensures(why.is_some() || (body.complete && body.closed))) -> (why : Option(String)))({
+  cond(
+    !body.complete => {
+      return(.Some(String.from("incomplete")));
+    },
+    !body.closed => {
+      return(.Some(String.from("open")));
+    },
+    !body.rejections.is_empty() => {
+      return(.Some(String.from("rejected")));
+    },
+    ((body.kind == BodyKind.Async) || (body.kind == BodyKind.Generator) || (body.kind == BodyKind.Coroutine)) => {
+      return(.Some(String.from("suspends")));
+    },
+    true => ()
+  );
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    why := match(
+      &body.stmts(s),
+      .Suspend(_, _, _, _) => Option(String).Some(String.from("suspends")),
+      .Asm(_, _, _, _) => Option(String).Some(String.from("asm")),
+      .Jump(target) => if(_target_ok(body, s, target.*), Option(String).None, Option(String).Some(String.from("jump"))),
+      .Branch(_, targets) => {
+        (mut(i) : u32) = u32(0);
+        while(i < targets.count, i = (i + u32(1)), {
+          if(!_target_ok(body, s, body.targets(usize(targets.first + i))), {
+            return(.Some(String.from("jump")));
+          });
+        });
+        Option(String).None
+      },
+      .Assign(dest, rv) => {
+        // A payload that other handles name is written.
+        writes := match(dest, .Some(d) => _path_is_counted(body, d.*), .None => false);
+        lends := match(rv, .Ref(is_mut, place, _) => (is_mut.* && _path_is_counted(body, place.*)), .AddrOf(place) => _path_is_counted(body, place.*), _ => false);
+        if(writes || lends, Option(String).Some(String.from("shared-write")), Option(String).None)
+      },
+      _ => Option(String).None
+    );
+    if(why.is_some(), {
+      return(why);
+    });
+  });
+  .None
+});
 impl(
   Walk,
   /// The value of an operand.
@@ -1057,7 +1181,7 @@ impl(
   /// What a callee with a `&` to a value of type `ty` may write.
   _shared_reach : (fn(self : &Self, ty : &TypeValue, ensures(self.types.len() == self.types.len())) -> (r : Reach))(reach_of(&t_reference(ty, false))),
   /// The value of an rvalue, and what computing it does to the state.
-  rvalue : (fn(self : &mut Self, body : &Body, st : &mut State, rv : &Rvalue, ensures(st.facts.len() >= old(st.facts.len()))) -> (v : Option(Val)))({
+  rvalue : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, rv : &Rvalue, ensures(st.facts.len() >= old(st.facts.len()))) -> (v : Option(Val)))({
     ty := try(rvalue_type(body, rv).ok());
     match(
       rv,
@@ -1111,6 +1235,13 @@ impl(
         (mut(i) : usize) = usize(0);
         while(i < operands.len(), i = (i + usize(1)), {
           vals.push(try(self.operand_val(body, st, operands(i))));
+        });
+        followed := match(callee, .Direct(f) => self._walk_callee(bodies, body, st, f.*, &vals), _ => Option(Val).None);
+        if(followed.is_some(), {
+          return(followed);
+        });
+        if(st.ended, {
+          return(.Some(self.unknown(&ty)));
         });
         i = usize(0);
         while(i < vals.len(), i = (i + usize(1)), {
@@ -1173,6 +1304,73 @@ impl(
       .Opaque(_, _, _) => .None
     )
   }),
+  /// Walk the body of the function `f` names, with `args` for its
+  /// parameters, on the state `st` of a call. The value it returned; `.None`
+  /// with `st` as it was when the callee is not followed, and with
+  /// `st.ended` when it never returns.
+  _walk_callee : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, f : FnRefId, args : &ArrayList(Val), requires(usize(f) < body.fns.len()), ensures(self.frames.len() == old(self.frames.len()))) -> (v : Option(Val)))({
+    id := match(body.fns(usize(f)).instance.clone(), .Some(i) => i, .None => return(.None));
+    at := match(bodies.find(&id), .Some(n) => n, .None => return(.None));
+    callee := bodies.all.index(at);
+    n := callee.stmts.len();
+    if((self.frames.len() >= _MAX_FRAMES) || (n > _MAX_CALLEE) || ((self.followed + n) > _MAX_FOLLOWED) || self.frames.contains(&id) || (callee.signature.params.len() != args.len()), {
+      return(.None);
+    });
+    if(skip_reason(callee).is_some() || makes_raw_pointer(callee), {
+      return(.None);
+    });
+    self.followed = (self.followed + n);
+    before := st.clone();
+    raw := self.raw;
+    caller_base := self.base;
+    locals := self.types.len();
+    if(self.frames.is_empty(), {
+      s := self.now_at;
+      self.call = .Some(_Call(stmt : s, at : token_position(&body.provenance(usize(s)).token), name : body.fns(usize(f)).name.clone()));
+    });
+    asked := self.out.len();
+    self.frames.push(id);
+    self.base = locals;
+    _note_lends(self, callee);
+    self.raw = raw;
+    mut(entry) := st.clone();
+    (mut(l) : usize) = usize(0);
+    while(l < callee.locals.len(), l = (l + usize(1)), {
+      ty := Rc.clone(callee.locals(l).ty);
+      self.types.push(Rc.clone(ty));
+      entry.vals.push(self.unknown(&ty));
+    });
+    l = usize(0);
+    while(l < args.len(), l = (l + usize(1)), {
+      entry.vals(locals + usize(callee.signature.params(l))) = Rc.clone(args(l));
+    });
+    came_back := self.run(bodies, callee, entry);
+    (mut(result) : Option(Val)) = .None;
+    if(came_back.is_empty(), {
+      st.ended = true;
+    }, {
+      mut(after) := self.join(callee, &came_back);
+      if(after.gave_up.is_some() && before.gave_up.is_none(), {
+        // The callee did something the walk cannot read: it is a callee
+        // that is not followed.
+        self.out.truncate(asked);
+        st.* = before;
+      }, {
+        result = after.vals.get(locals + usize(callee.signature.result)).cloned();
+        after.vals.truncate(locals);
+        st.* = after;
+      });
+    });
+    self.types.truncate(locals);
+    self.lent.truncate(locals);
+    self.lent_mut.truncate(locals);
+    self.base = caller_base;
+    _done := self.frames.pop();
+    if(self.frames.is_empty(), {
+      self.call = .None;
+    });
+    result
+  }),
   /// `unsize(&arr)`: a new reference, whose length is the array's.
   _unsized : (fn(self : &mut Self, st : &mut State, from : &TypeValue, to : &TypeValue, ensures(match(&v, Rc(.Sym(_)) => true, _ => false))) -> (v : Val))({
     view := self.symbols.fresh(to, false);
@@ -1208,87 +1406,7 @@ impl(
       return(.Some(.None));
     });
     .Some(match(at.loc.root, .Ref(sym) => self._fat_len(sym), .Local(_) => Option(VcTerm).None))
-  })
-);
-// ---------------------------------------------------------------------------
-// The walk
-// ---------------------------------------------------------------------------
-_path_is_counted :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!counted || (body.places(usize(place)).step_count > u32(0)))) -> (counted : bool))({
-  pl := body.places(usize(place));
-  (mut(i) : u32) = u32(0);
-  while(i < pl.step_count, i = (i + u32(1)), {
-    if(match(body.steps(usize(pl.first_step + i)), .DerefOwn(handle) => (handle != OwnKind.Box), _ => false), {
-      return(true);
-    });
-  });
-  false
-});
-/// The jump from `s` to `target` goes back to the head of a loop that holds
-/// it, the one kind of jump back the form has.
-_goes_to_loop_head :: (fn(body : &Body, s : usize, target : StmtId, ensures(!ok || (body.regions.len() > usize(0)))) -> (ok : bool))({
-  (mut(r) : usize) = usize(0);
-  while(r < body.regions.len(), r = (r + usize(1)), {
-    reg := body.regions(r);
-    if((reg.kind == RegionKind.Loop) && (reg.first == target) && (usize(reg.first) <= s) && (s < usize(reg.end)), {
-      return(true);
-    });
-  });
-  false
-});
-_target_ok :: (fn(body : &Body, s : usize, target : StmtId, ensures(!ok || (usize(target) < body.stmts.len()))) -> (ok : bool))(
-  (usize(target) < body.stmts.len()) && ((usize(target) > s) || _goes_to_loop_head(body, s, target))
-);
-/// Why the generator does not walk `body`, `.None` when it does: the form
-/// says less than the whole body, or the walk has no rule for something the
-/// body does anywhere in it.
-skip_reason :: (fn(body : &Body, ensures(why.is_some() || (body.complete && body.closed))) -> (why : Option(String)))({
-  cond(
-    !body.complete => {
-      return(.Some(String.from("incomplete")));
-    },
-    !body.closed => {
-      return(.Some(String.from("open")));
-    },
-    !body.rejections.is_empty() => {
-      return(.Some(String.from("rejected")));
-    },
-    ((body.kind == BodyKind.Async) || (body.kind == BodyKind.Generator) || (body.kind == BodyKind.Coroutine)) => {
-      return(.Some(String.from("suspends")));
-    },
-    true => ()
-  );
-  (mut(s) : usize) = usize(0);
-  while(s < body.stmts.len(), s = (s + usize(1)), {
-    why := match(
-      &body.stmts(s),
-      .Suspend(_, _, _, _) => Option(String).Some(String.from("suspends")),
-      .Asm(_, _, _, _) => Option(String).Some(String.from("asm")),
-      .Jump(target) => if(_target_ok(body, s, target.*), Option(String).None, Option(String).Some(String.from("jump"))),
-      .Branch(_, targets) => {
-        (mut(i) : u32) = u32(0);
-        while(i < targets.count, i = (i + u32(1)), {
-          if(!_target_ok(body, s, body.targets(usize(targets.first + i))), {
-            return(.Some(String.from("jump")));
-          });
-        });
-        Option(String).None
-      },
-      .Assign(dest, rv) => {
-        // A payload that other handles name is written.
-        writes := match(dest, .Some(d) => _path_is_counted(body, d.*), .None => false);
-        lends := match(rv, .Ref(is_mut, place, _) => (is_mut.* && _path_is_counted(body, place.*)), .AddrOf(place) => _path_is_counted(body, place.*), _ => false);
-        if(writes || lends, Option(String).Some(String.from("shared-write")), Option(String).None)
-      },
-      _ => Option(String).None
-    );
-    if(why.is_some(), {
-      return(why);
-    });
-  });
-  .None
-});
-impl(
-  Walk,
+  }),
   /// The query "the facts of `st` imply `goal`", with the variables it names
   /// in the order the walk first used them.
   query : (fn(self : &Self, st : &State, goal : &VcTerm, name : &String, ensures(q.assumptions.len() == st.facts.len())) -> (q : VcQuery))({
@@ -1321,7 +1439,7 @@ impl(
         .Assign(dest, _) => match(
           dest,
           .Some(d) => {
-            l := usize(body.places(usize(d.*)).local);
+            l := (self.base + usize(body.places(usize(d.*)).local));
             ty := Rc.clone(self.types(l));
             st.vals(l) = self.unknown(&ty);
           },
@@ -1334,21 +1452,26 @@ impl(
     });
     self.forget(st, reach);
   }),
-  /// Walk the statements of `body` from the state `entry`.
-  run : (fn(self : &mut Self, body : &Body, entry : State, ensures(self.out.len() >= old(self.out.len()))) -> unit)({
+  /// Walk the statements of `body` from the state `entry`: the states in
+  /// which it returned.
+  run : (fn(self : &mut Self, bodies : &Bodies, body : &Body, entry : State, ensures(returned.is_empty() || (body.stmts.len() > usize(0)))) -> (returned : ArrayList(State)))({
+    mut(returned) := ArrayList(State).new();
     mut(waiting) := ArrayList(ArrayList(State)).with_capacity(body.stmts.len());
     (mut(s) : usize) = usize(0);
     while(s < body.stmts.len(), s = (s + usize(1)), {
       waiting.push(ArrayList(State).new());
     });
     if(waiting.is_empty(), {
-      return(());
+      return(returned);
     });
     waiting(usize(0)).push(entry);
     s = usize(0);
     while(s < body.stmts.len(), s = (s + usize(1)), {
+      if(self.frames.is_empty(), {
+        self.now_at = u32(s);
+      });
       if(waiting(s).is_empty(), {
-        self.unreached(body, s);
+        if(self.frames.is_empty(), self.unreached(body, s));
         continue;
       });
       mut(st) := self.join(body, &waiting(s));
@@ -1360,26 +1483,27 @@ impl(
           self.enter_loop(body, &mut st, &region);
         });
       });
-      self.statement(body, s, st, &mut waiting);
+      self.statement(bodies, body, s, st, &mut waiting, &mut returned);
     });
+    returned
   }),
   /// Record the `check` at `s` when no path gets there.
   unreached : (fn(self : &mut Self, body : &Body, s : usize, requires(s < body.stmts.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)(
     match(
       &body.stmts(s),
-      .Check(kind, _, _) => self.out.push(CheckObligation(stmt : u32(s), kind : kind.*, at : token_position(&body.provenance(s).token), answer : CheckAnswer.Unreached)),
+      .Check(kind, _, _) => self.out.push(CheckObligation(stmt : u32(s), kind : kind.*, at : token_position(&body.provenance(s).token), callee : .None, answer : CheckAnswer.Unreached)),
       _ => ()
     )
   ),
   /// Run statement `s` in `st` and leave the state after it where control
   /// goes. A jump back is not followed: the head of its loop holds for it.
-  statement : (fn(self : &mut Self, body : &Body, s : usize, st : State, waiting : &mut ArrayList(ArrayList(State)), requires(s < body.stmts.len(), waiting.len() == body.stmts.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
+  statement : (fn(self : &mut Self, bodies : &Bodies, body : &Body, s : usize, st : State, waiting : &mut ArrayList(ArrayList(State)), returned : &mut ArrayList(State), requires(s < body.stmts.len(), waiting.len() == body.stmts.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
     mut(now) := st;
     (mut(falls) : bool) = true;
     match(
       &body.stmts(s),
       .Assign(dest, rv) => match(
-        self.rvalue(body, &mut now, rv),
+        self.rvalue(bodies, body, &mut now, rv),
         .Some(v) => match(
           dest,
           .Some(d) => match(
@@ -1415,7 +1539,12 @@ impl(
             .None => CheckAnswer.NotAttempted(why : String.from("operand"))
           )
         );
-        self.out.push(CheckObligation(stmt : u32(s), kind : kind.*, at : at, answer : answer));
+        match(
+          &self.call.clone(),
+          .None => self.out.push(CheckObligation(stmt : u32(s), kind : kind.*, at : at, callee : .None, answer : answer)),
+          // What the call must keep; every other check is the callee's own.
+          .Some(call) => if((kind.* == CheckKind.Requires) && (self.frames.len() == usize(1)), self.out.push(CheckObligation(stmt : call.stmt, kind : kind.*, at : call.at.clone(), callee : .Some(call.name.clone()), answer : answer)))
+        );
         match(goal, .Some(t) => self.add_fact(&mut now, t, false), .None => ());
       },
       .Branch(operand, targets) => {
@@ -1449,6 +1578,7 @@ impl(
       },
       .Return => {
         falls = false;
+        returned.push(now.clone());
       },
       .Diverge => {
         falls = false;
@@ -1456,7 +1586,7 @@ impl(
       .Suspend(_, _, _, _) => _give_up(&mut now),
       .Asm(_, _, _, _) => _give_up(&mut now)
     );
-    if(falls && ((s + usize(1)) < waiting.len()), {
+    if(falls && !now.ended && ((s + usize(1)) < waiting.len()), {
       waiting(s + usize(1)).push(now);
     });
   })
@@ -1472,8 +1602,40 @@ _send :: (fn(waiting : &mut ArrayList(ArrayList(State)), from : usize, target : 
     waiting(usize(target)).push(st);
   });
 });
-/// The obligations of `body`, one for each of its `check` statements.
-body_obligations :: (fn(body : &Body, ensures(out.skipped.is_none() || (out.checks.len() <= body.stmts.len()))) -> (out : BodyObligations))({
+impl(
+  Bodies,
+  new : (fn(ensures(b.all.len() == usize(0))) -> (b : Self))(Self(all : ArrayList(Body).new(), by_function : HashMap(String, usize).new(), ambiguous : HashSet(String).new())),
+  add : (fn(self : &mut Self, body : Body, ensures(self.all.len() == (old(self.all.len()) + usize(1)))) -> unit)({
+    match(
+      function_of(&body),
+      .Some(id) => match(
+        self.by_function.get(&id).copied(),
+        .Some(other) => if(self.all(other).key.instance != body.key.instance, {
+          _new := self.ambiguous.insert(id);
+        }),
+        .None => {
+          _new := self.by_function.insert(id, self.all.len());
+        }
+      ),
+      .None => ()
+    );
+    self.all.push(body);
+  }),
+  /// The body of the function `id`.
+  find : (fn(self : &Self, id : &String, ensures(match(at, .Some(n) => (n < self.all.len()), .None => true))) -> (at : Option(usize)))(
+    if(self.ambiguous.contains(id), Option(usize).None, self.by_function.get(id).copied())
+  )
+);
+/// The function id a caller names `body` by. Until the builder fills
+/// `BodyKey.function` only an instance says it, as the first word of its key.
+function_of :: (fn(body : &Body, ensures(match(&id, .Some(i) => (i.len() > usize(0)), .None => true))) -> (id : Option(String)))({
+  text := body.key.instance.clone();
+  match(text.find(" "), .Some(n) => if(n > usize(0), Option(String).Some(text.substring(usize(0), n)), Option(String).None), .None => .None)
+});
+/// The obligations of the body `n` of `bodies`, one for each of its `check`
+/// statements and one for each `requires` of a call that is followed.
+body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len()), ensures(out.skipped.is_none() || (out.checks.len() <= bodies.all(n).stmts.len()))) -> (out : BodyObligations))({
+  body := bodies.all.index(n);
   match(
     skip_reason(body),
     .Some(why) => {
@@ -1482,7 +1644,7 @@ body_obligations :: (fn(body : &Body, ensures(out.skipped.is_none() || (out.chec
       while(s < body.stmts.len(), s = (s + usize(1)), {
         match(
           &body.stmts(s),
-          .Check(kind, _, _) => checks.push(CheckObligation(stmt : u32(s), kind : kind.*, at : token_position(&body.provenance(s).token), answer : CheckAnswer.NotAttempted(why : why.clone()))),
+          .Check(kind, _, _) => checks.push(CheckObligation(stmt : u32(s), kind : kind.*, at : token_position(&body.provenance(s).token), callee : .None, answer : CheckAnswer.NotAttempted(why : why.clone()))),
           _ => ()
         );
       });
@@ -1492,7 +1654,8 @@ body_obligations :: (fn(body : &Body, ensures(out.skipped.is_none() || (out.chec
   );
   mut(w) := Walk.new();
   _note_lends(&mut w, body);
-  mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), mut_epoch : usize(0), ref_epoch : usize(0), facts : ArrayList(Fact).new(), gave_up : Option(String).None);
+  w.raw = makes_raw_pointer(body);
+  mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), mut_epoch : usize(0), ref_epoch : usize(0), facts : ArrayList(Fact).new(), gave_up : Option(String).None, ended : false);
   (mut(l) : usize) = usize(0);
   while(l < body.locals.len(), l = (l + usize(1)), {
     local := body.locals(l).clone();
@@ -1500,7 +1663,7 @@ body_obligations :: (fn(body : &Body, ensures(out.skipped.is_none() || (out.chec
     entry := match(local.kind, .Param => true, .Captures => true, _ => false);
     st.vals.push(_sym(w.symbols.fresh(&local.ty, entry)));
   });
-  w.run(body, st);
+  _returned := w.run(bodies, body, st);
   BodyObligations(name : body.name.clone(), skipped : .None, checks : w.out.clone())
 });
-export(CheckAnswer, CheckObligation, BodyObligations, skip_reason, body_obligations);
+export(CheckAnswer, CheckObligation, BodyObligations, Bodies, function_of, skip_reason, body_obligations);

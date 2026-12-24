@@ -219,20 +219,16 @@ prim_term :: (
   )
 });
 /// The value of a numeric conversion, `.None` for one the table has no row
-/// for. A `Transparent` cast between two equal scalars is the same value.
+/// for: no program converts a `bool` to a number today, so `BoolToInt` has no
+/// row, since nothing could compare one with C. A `Transparent` cast between two equal scalars is the same value.
 cast_term :: (
-  fn(kind : CastKind, t : &VcTerm, from : Scalar, to : Scalar, ensures(r.is_none() || (kind == CastKind.IntToInt) || (kind == CastKind.BoolToInt) || (kind == CastKind.Transparent))) -> (r : Option(VcTerm))
+  fn(kind : CastKind, t : &VcTerm, from : Scalar, to : Scalar, ensures(r.is_none() || (kind == CastKind.IntToInt) || (kind == CastKind.Transparent))) -> (r : Option(VcTerm))
 )(
   match(
     kind,
     .IntToInt => match(
       from,
       .Int(width, signed) => match(to, .Int(wide, _) => .Some(resize(t, width, signed, wide)), .Truth => .None),
-      .Truth => .None
-    ),
-    .BoolToInt => match(
-      to,
-      .Int(width, _) => if(from == Scalar.Truth, Option(VcTerm).Some(ite_term(t, &bv_term(u64(1), width), &bv_term(u64(0), width))), Option(VcTerm).None),
       .Truth => .None
     ),
     .Transparent => if(from == to, Option(VcTerm).Some(Rc.clone(t)), Option(VcTerm).None),
