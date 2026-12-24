@@ -23,7 +23,7 @@
 { Body, BodyKey, BodyKind, BodyBuilder, LocalKind, Step, Operand, Rvalue, Stmt, DropWhy, SuspendKind, Reason, prov, prov_synth } :: import("../../src/yir/body.yo");
 { OriginParamsFn } :: import("../../src/evaluator/loans/relate.yo");
 { Rule, Switches, Code, Entry } :: import("../../src/evaluator/loans/solve.yo");
-{ Judgement, PassHalf, judge, pass_half, switches_without, report_body, drop_lines } :: import("../../src/evaluator/loans/report.yo");
+{ Judgement, PassHalf, judge, pass_half, switches_without, shown_facts, report_body, drop_lines } :: import("../../src/evaluator/loans/report.yo");
 /// The token at `row`:`column` (both from 1) of `t.yo`.
 _tok :: (fn(row : u32, column : u32) -> Token)(
   Rc.new(
@@ -190,4 +190,13 @@ test("loans report: a body's drop lines name each drop, each storage end and wha
     println(&text);
   });
   assert(text == want, "the five lines of `held`: the awaited temporary is read before the suspension and is not held across it");
+});
+test("loans report: the facts a body's verdict came from are printed under the body's key and name", {
+  text := shown_facts(&_two(Shape.Conflict), Option(OriginParamsFn).None);
+  println(&text);
+  assert(text.starts_with("[loan-facts-show] t.yo:1:1#1 two\nL0 s"), "the first line names the body, and its first loan follows");
+  assert(text.contains("\nL1 s"), "the second `&mut` is a loan of its own");
+  open := shown_facts(&_two(Shape.NotLowered), Option(OriginParamsFn).None);
+  println(&open);
+  assert(open.starts_with("[loan-facts-show] t.yo:1:1#1 two\n") && !open.contains("\nL0 s"), "a body the derivation refuses shows the reason, not facts");
 });
