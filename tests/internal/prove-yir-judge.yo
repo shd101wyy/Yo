@@ -10,12 +10,14 @@ fs_file :: import("std/fs/file");
 { assert } :: import("std/assert");
 { env } :: import("std/env");
 { DirEntry, read_dir } :: import("std/fs/dir");
-{ mm_invalidate_document, mm_load_file, mm_preload_prelude, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
+{ mm_invalidate_document, mm_load_file, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
 { module_cache_keys } :: import("../../src/evaluator/module-loader.yo");
 { CheckKind, token_position } :: import("../../src/yir/body.yo");
 { dump_body } :: import("../../src/yir/dump.yo");
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
 { Bodies, CheckAnswer, body_obligations } :: import("../../src/verifier/yir/gen.yo");
+{ note_records } :: import("../../src/verifier/yir/record.yo");
+{ set_verify_target_paths, take_verify_tasks } :: import("../../src/evaluator/builtins/contracts.yo");
 { default_encode_options, encode_content, encode_script } :: import("../../src/verifier/encode.yo");
 { discover_z3, parse_z3_sexprs, run_z3_scripts, z3_check_sat_of, z3_error_before_verdict } :: import("../../src/verifier/z3.yo");
 env_is_on :: (fn(name : &str, ensures(!is || (name.len() >= usize(0)))) -> (is : bool))(match(env.var(name), .Ok(v) => (v == "1"), .Err(_) => false));
@@ -24,6 +26,12 @@ env_is_on :: (fn(name : &str, ensures(!is || (name.len() >= usize(0)))) -> (is :
 /// callees. `false` when the file does not evaluate.
 lower_file :: (fn(path : &String, bodies : &mut Bodies, io : Io) -> bool)({
   std_path := resolve_std_path();
+  // As `yo check` does for the files it is given: the evaluator then records
+  // each function of the file, and a ghost name is readable where it may be.
+  mut(targets) := ArrayList(String).new();
+  targets.push(path.clone());
+  targets.push(mm_resolve_entry_abs(path, &std_path));
+  set_verify_target_paths(&targets);
   yir_keep_bodies(true);
   yir_set_mode(YirMode.All);
   if(!mm_preload_prelude(&std_path, false, io).unwrap_or(false), {
@@ -42,13 +50,16 @@ lower_file :: (fn(path : &String, bodies : &mut Bodies, io : Io) -> bool)({
   while(i < all.len(), i = (i + usize(1)), {
     bodies.add(all(i).clone());
   });
+  tasks := take_verify_tasks();
+  note_records(bodies, &tasks);
   match(outcome, .Ok(o) => o.ok, .Err(_) => false)
 });
 /// What came of one obligation: `proved`; `refuted`, by a query that left
 /// nothing out; `open: <what was left out>`, when a model of such a query says
 /// nothing of the run; `unproven: <why>`, `solver error: <why>`, `unreached`
-/// or `not attempted: <why>`; `unsolved` when no solver was asked.
-Judged :: struct(body : usize, at : String, stmt : u32, kind : CheckKind, callee : Option(String), answer : String, query : String);
+/// or `not attempted: <why>`; `unsolved` when no solver was asked. `through`
+/// names the contracted callees whose bodies the query was read through.
+Judged :: struct(body : usize, at : String, stmt : u32, kind : CheckKind, callee : Option(String), answer : String, through : String, query : String);
 derive(Judged, Clone);
 kind_name :: (fn(kind : CheckKind, ensures(name.len() > usize(0))) -> (name : String))(
   match(
@@ -81,9 +92,11 @@ judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool) -
       check := found.checks(c).clone();
       if((check.kind != CheckKind.Requires) || check.callee.is_some(), {
         (mut(query) : String) = String.new();
+        (mut(through) : String) = String.new();
         answer := match(
           &check.answer,
-          .Query(q, lost) => {
+          .Query(q, lost, by) => {
+            through = by.join(", ");
             if(solve, {
               losts.push(lost.join(", "));
               asked.push(out.len());
@@ -95,7 +108,7 @@ judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool) -
           .Unreached => String.from("unreached"),
           .NotAttempted(why) => `not attempted: ${why}`
         );
-        out.push(Judged(body : which(b), at : check.at.clone(), stmt : check.stmt, kind : check.kind, callee : check.callee.clone(), answer : answer, query : query));
+        out.push(Judged(body : which(b), at : check.at.clone(), stmt : check.stmt, kind : check.kind, callee : check.callee.clone(), answer : answer, through : through, query : query));
       });
     });
   });

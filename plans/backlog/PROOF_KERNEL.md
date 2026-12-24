@@ -690,6 +690,20 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 | A target of another width | proved per target | `usize` is 32 bits on wasm32 |
 | A `yo test` build | nothing is erased, whatever the setting | §11.6, N4 |
 
+> **Note, 2026-12-25 (KY; ruled by the coordinator).** The generator walks the body of any small callee it knows,
+> with a contract or without one, because the form cannot yet tell a callee's `ensures` from the rest of its body
+> (Y2). That is sound, since what it reads is what runs, and it is not modular: a caller's proof can break when a
+> contracted callee's body changes and its contract does not. So until Y2 lands each query names the contracted
+> callees whose bodies it was read through (`CheckAnswer.Query.through`), counts are given with and without those
+> verdicts, and **no build erases a check on such a verdict**. From Y2 on a contracted callee gives its `requires`
+> and its `ensures` and nothing else, as the tables above say.
+>
+> A model of a query refutes nothing while the query leaves out something of the run, so each query also names what
+> it leaves out (`lost`), and the generator's answer is then "open" and not "refuted". Three facts are missing from
+> the form itself: the promise of a refined parameter, a `requires` that does not run, and the fact of a cited
+> lemma. Until Y4's clause table has a row with `runs == false` for each, `src/verifier/yir/record.yo` reads them
+> from the evaluator's record of the function. KR prints "proved" and "open" and never "refuted" until then.
+
 ### 11.6 The nets against a wrong "proved"
 
 | # | Net | Catches a fault in | From |
