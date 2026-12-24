@@ -53,7 +53,7 @@
 { type_carries_origin, get_all_some_types, type_has_no_open_some, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def, in_ghost_context } :: import("../context.yo");
-{ positions, type_view } :: import("../loans/relate.yo");
+{ positions, type_view, open_variables } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
 { Body, BodyKind, LocalKind, Phase, Step, body_is_closed, token_position } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
@@ -1089,6 +1089,29 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
   });
   String.from("skipped: unresolved Impl")
 });
+/// Whether a parameter of `body` is typed over a type variable bound to
+/// nothing that a type ARGUMENT names: `self : &Tag(T)` in a member of
+/// `impl(generic(T : Type), Tag(T), …)`. Such a body is the definition's
+/// trial, as one whose parameter has a field of type `T` is, but
+/// `body_is_closed` reads a struct through its fields and `Tag` has none of
+/// type `T`, so the body counts as closed. relate.yo's `open_variables`
+/// reads the arguments; a variable it finds is judged as `_open_reason`
+/// judges one (`_names_type_variable`).
+_trial_by_argument :: (fn(body : &Body, ensures(!trial || (body.locals.len() > usize(0)))) -> (trial : bool))({
+  (mut(l) : usize) = usize(0);
+  while(l < body.locals.len(), l = (l + usize(1)), {
+    if(body.locals(l).kind == LocalKind.Param, {
+      named := match(open_variables(&body.locals(l).ty), .Ok(vs) => vs, .Err(_) => ArrayList(TypeValue).new());
+      (mut(v) : usize) = usize(0);
+      while(v < named.len(), v = (v + usize(1)), {
+        if(_names_type_variable(&named(v)), {
+          return(true);
+        });
+      });
+    });
+  });
+  false
+});
 /// Lower the body `spec` describes, validate it and count it; then, when
 /// its locals are closed, the literal bodies its walk reached, each as a
 /// body of its own.
@@ -1108,8 +1131,9 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
       );
       // The literals of a body that is not closed are a trial's, or wait
       // with it: an instance's walk reaches them again with its own types.
+      trial := _trial_by_argument(&built.body);
       (mut(i) : usize) = usize(0);
-      while(built.body.closed && (i < built.literals.len()), i = (i + usize(1)), {
+      while(built.body.closed && !trial && (i < built.literals.len()), i = (i + usize(1)), {
         _lower_and_count(&built.literals(i), infos);
       });
       (mut(e) : usize) = usize(0);
@@ -1120,6 +1144,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
         _count(built.events(e).clone());
       });
       cond(
+        trial => _count(String.from("skipped: abstract trial")),
         !built.body.closed => {
           reason := _open_reason(&built.body);
           if(g_survey && (reason == "skipped: unresolved Impl"), {
