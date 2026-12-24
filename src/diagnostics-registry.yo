@@ -121,6 +121,7 @@ json :: import("std/encoding/json");
   E_TRIVIAL_DROP_BOUND,
   E_PROJECTION_BORROWS_NO_ARGUMENT,
   E_COMPTIME_INT_TOO_LARGE,
+  E_CLAUSE_MESSAGE,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -1322,6 +1323,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "// 2^65535 is the largest power of two under the limit:\nbig :: (1 << 65535);\n",
       "A compile-time value of unbounded size is a hang or an out-of-memory crash waiting for one more shift; a stated limit far above every real constant is a diagnostic instead.",
       "大小无界的编译期值离挂起或内存耗尽只差一次移位；一个远高于所有实际常量的明确上限把它变成了诊断。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_CLAUSE_MESSAGE,
+      "a misplaced message in a contract clause",
+      "契约子句中的消息放错了位置",
+      "A `&str` argument stands in an `ensures`, or in a `requires` where no condition comes before it, or its condition cannot run, or the argument is a `String`; or it stands in an `invariant` or a `decreases`.",
+      "`ensures` 中出现了 `&str` 参数；或者 `requires` 中的消息前面没有条件，或它的条件无法运行；或者该参数是 `String`；或者它出现在 `invariant` 或 `decreases` 中。",
+      "In `requires(cond, msg)` the `&str` after a condition is the message its failed check reports, as in `assert(cond, msg)`: `requires failed: b != i32(0): the divisor is zero (at main.yo:3:9)`. It may read the parameters, and it is evaluated only when the check fails. With several conditions each may carry its own: `requires(a, \"why a\", b, \"why b\")`. Only a `requires` carries one, because a `requires` that fails is the caller's mistake and the message tells the caller what was asked. An `ensures`, an `invariant` or a `decreases` that fails is a bug of the function itself, and the report shows the clause. A condition that only a proof reads, such as a `lemma`'s, is never checked, so its message would never be printed. The body runs after the check and owns the parameters, so a message may borrow them and may not move them.",
+      "在 `requires(cond, msg)` 中，条件之后的 `&str` 是该检查失败时报告的消息，与 `assert(cond, msg)` 相同：`requires failed: b != i32(0): the divisor is zero (at main.yo:3:9)`。它可以读取参数，并且只在检查失败时求值。有多个条件时，每个条件都可以带自己的消息：`requires(a, \"why a\", b, \"why b\")`。只有 `requires` 能带消息，因为 `requires` 失败是调用方的错误，消息告诉调用方要求是什么。`ensures`、`invariant` 或 `decreases` 失败是函数自身的缺陷，报告会显示子句本身。只有证明才读取的条件（例如 `lemma` 的条件）从不被检查，因此它的消息永远不会被打印。函数体在检查之后运行并拥有参数，所以消息可以借用参数，但不能移走参数。",
+      "div :: (fn(a : i32, b : i32, ensures(r <= a, \"the quotient is no larger\")) -> (r : i32))(a / b);\nmain :: (fn() -> unit)({\n  _q := div(i32(6), i32(2));\n});\nexport(main);\n",
+      "div :: (fn(a : i32, b : i32, requires(b != i32(0), \"the divisor is zero\"), ensures(r <= a)) -> (r : i32))(a / b);\nmain :: (fn() -> unit)({\n  _q := div(i32(6), i32(2));\n});\nexport(main);\n",
+      "The message moves to the `requires` that the caller can break; the `ensures` states its condition alone.",
+      "消息移到了调用方可能违反的 `requires` 上；`ensures` 只写它的条件。"
     )
   );
   out.push(
