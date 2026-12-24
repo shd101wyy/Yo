@@ -312,6 +312,21 @@ test("§4.1 raw pointers: a place through `deref-raw` takes no loan and gives no
 // ---------------------------------------------------------------------------
 // Places
 // ---------------------------------------------------------------------------
+test("§4.1 raw pointers: one stored as a reference gives it no loan, and a reference stored as one gives nothing", {
+  mut(b) := _new(&t_unit());
+  p := _local(&mut b, &t_ptr(&t_i32()));
+  r := _local(&mut b, &_mut_ty(&t_i32()));
+  q := _local(&mut b, &t_ptr(&t_i32()));
+  _use(&mut b, r, p);
+  _use(&mut b, q, r);
+  _same(_facts_of(b), "", "nothing");
+  // Lost by a type that is no pointer, an origin is a fault of the body.
+  mut(lost) := _new(&t_unit());
+  s := _local(&mut lost, &_ref_ty(&t_i32()));
+  n := _local(&mut lost, &t_i32());
+  _use(&mut lost, n, s);
+  assert(_facts_of(lost).starts_with("s0: two types of different shapes"), "a number takes no reference");
+});
 test("§3 a place: a field's positions are the local's, and a store to it is into them", {
   pair := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(_two(&_ref_ty(&t_i32()), &_ref_ty(&t_i64())))));
   mut(b) := _new(&t_unit());

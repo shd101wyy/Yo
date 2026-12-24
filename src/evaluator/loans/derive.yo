@@ -262,8 +262,13 @@ _pair_all :: (fn(d : &mut _Derive, from : &_Vars, into : &_Vars, equal : bool, s
   });
 });
 /// A value of `from` goes to a place of `into`: a flow for each covariant pair
-/// of positions and an equality for each invariant one.
+/// of positions and an equality for each invariant one. A type with no position
+/// has nothing to carry, whatever it is read as (a `*T` in a `&T` slot), and a
+/// raw pointer takes nothing: unsafe code is outside the model (§4.1).
 _carry :: (fn(d : &mut _Derive, from : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  if(from.at.is_empty() || match(step_base(&into.view.ty), Rc(.Pointer(_)) => true, _ => false), {
+    return(.Ok(()));
+  });
   pairs := match(relate(&mut d.walk, &from.view, &into.view, false), .Ok(ps) => ps, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
   (mut(i) : usize) = usize(0);
   while(i < pairs.len(), i = (i + usize(1)), {
