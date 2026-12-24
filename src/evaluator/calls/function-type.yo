@@ -1990,7 +1990,15 @@ try_to_implement_function_by_function_type :: (
           // untyped, task 2's loud-failure scope).
           if(should_defer_ft && !is_assumed, {
             dg_out := ArrayList(AstExpr).new();
-            _trial_eval_fn_body(body_expr_raw.clone(), &pred_env, ctx, &mut dg_out);
+            // In a function body's context, as every trial of a body: in the
+            // definition's own, which at module level is in no body, each
+            // `x := …` of the body was registered as a global of the module
+            // by its name, and no local of that name was dropped or captured
+            // anywhere in the module
+            // (issues/fixed/2026-12-25-a-contracted-generic-function-makes-its-locals-globals-of-the-module.md).
+            body_ctx := create_function_body_evaluation_context(function_type, &func_val, &pred_env, ctx);
+            set_fn_def_site(&mut body_ctx, fn_def_site_at(caller_env, ctx, &fn_val_id));
+            _trial_eval_fn_body(body_expr_raw.clone(), &pred_env, &mut body_ctx, &mut dg_out);
             // GCM-4: a call of a bound's contracted member is proved
             // against the trait's clauses, typed at the body's own type
             // variables.
