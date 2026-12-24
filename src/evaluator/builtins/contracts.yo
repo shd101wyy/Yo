@@ -112,6 +112,7 @@
 { Path } :: import("std/path");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
+{ register_clause_message, clause_message_of, clause_message_error } :: import("../clause-message.yo");
 { assert, panic } :: import("std/assert");
 { expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -1178,7 +1179,10 @@ contract_place :: (fn(tok : &Token, ensures(r.starts_with(tok.*.*.module_path.*.
 /// Record that the calls in `clauses` are made by the contract `place`, before
 /// the body the clauses are spliced into is evaluated.
 register_contract_clauses :: (fn(clauses : &ArrayList(AstExpr), place : &String) -> unit)({
-  for(clauses, c => _register_clause_calls(c, place));
+  for(clauses, c => {
+    _register_clause_calls(c, place);
+    match(clause_message_of(c), .Some(m) => _register_clause_calls(&m, place), .None => ());
+  });
 });
 _register_clause_calls :: (fn(e : &AstExpr, place : &String) -> unit)(
   match(
@@ -2211,7 +2215,7 @@ _build_assert_call :: (
     label : &String,
     is_comptime_fn : bool
   ) -> AstExpr
-)(_build_staged_assert_call(pred, label_pred, label, is_comptime_fn, false));
+)(_build_staged_assert_call(pred, label_pred, label, is_comptime_fn, false, &Option(String).None, &Option(AstExpr).None));
 /// `_build_assert_call`, with the guard's stage chosen by the clause: a
 /// `decided` clause names no run-time value (`requires_names_runtime_value`,
 /// `MOJO_ADOPTION_CANDIDATES.MJ20`), so its guard condition is the bare
@@ -2222,6 +2226,15 @@ _build_assert_call :: (
 /// reads a run-time global) stays a run-time check. Every other clause
 /// keeps `runtime(pred)`, which a definition-time trial evaluates as a
 /// run-time value.
+///
+/// `caller_site` names the function's parameter defaulted to
+/// `caller_location()`, for a `requires`: the precondition is the caller's
+/// to keep, so its runtime panic reports the call's site
+/// (`__yo_panic(msg, loc)`), as the std panics of C6 do.
+///
+/// `detail` is the message a `requires` carries (`clause_message_of`): the
+/// failure prints it after the clause, `<label>: <src>: <detail>`. It is
+/// evaluated in the failing arm only.
 _build_staged_assert_call :: (
   fn(
     pred : &AstExpr,
@@ -2229,8 +2242,10 @@ _build_staged_assert_call :: (
     label : &String,
     is_comptime_fn : bool,
     decided : bool,
+    caller_site : &Option(String),
+    detail : &Option(AstExpr),
     ensures(
-      (is_comptime_fn && ast_expr_is_fn_call_of(&staged_guard, BF_COMPTIME_ASSERT, Option(usize).Some(usize(2)))) || (!is_comptime_fn && ast_expr_is_fn_call_of(&staged_guard, BK_COND, Option(usize).Some(usize(2))))
+      (is_comptime_fn && ast_expr_is_fn_call_of(&staged_guard, BF_COMPTIME_ASSERT, Option(usize).None)) || (!is_comptime_fn && ast_expr_is_fn_call_of(&staged_guard, BK_COND, Option(usize).Some(usize(2))))
     )
   ) -> (staged_guard : AstExpr)
 )({
@@ -2245,6 +2260,7 @@ _build_staged_assert_call :: (
     args := ArrayList(AstExpr).new();
     args.push(Rc.clone(pred.*));
     args.push(msg_expr);
+    match(detail, .Some(d) => args.push(d.clone()), .None => ());
     return(
       Rc.new(
         AstExprNode.FnCall(
@@ -2306,11 +2322,17 @@ _build_staged_assert_call :: (
       pred_tok.clone()
     )
   );
+  mut(panic_args) := match(
+    caller_site,
+    .Some(site) => single2(&msg_expr, &_synth_atom(site.clone(), TokenKind.Identifier, pred_tok.clone())),
+    .None => single1(&msg_expr)
+  );
+  match(detail, .Some(d) => panic_args.push(d.clone()), .None => ());
   panic_call := Rc.new(
     AstExprNode.FnCall(
       alloc_global_expr_id(),
       _synth_atom(String.from(BF_PANIC), TokenKind.Identifier, pred_tok.clone()),
-      Rc.new(single1(&msg_expr)),
+      Rc.new(panic_args),
       false,
       pred_tok.clone()
     )
@@ -3027,6 +3049,7 @@ _inherited_clause :: (fn(p : &AstExpr, from : &ArrayList(String), to : &ArrayLis
   out := _rename_names_fresh(p, from, to);
   out_id := ast_expr_id(&out);
   g_inherited_clause_ids.with_mut({ out_id }(s) => s.insert(out_id));
+  match(clause_message_of(p), .Some(m) => register_clause_message(&out, &_rename_names_fresh(&m, from, to)), .None => ());
   out
 });
 /// `e` with fresh node ids and every identifier `from[i]` renamed to `to[i]`
@@ -5526,7 +5549,7 @@ _guard_panic_is :: (fn(pc : &AstExpr, prefix : &String) -> bool)(
     Rc(.FnCall(_, ph, Rc(pargs), _, _)) => cond(
       (
         match(ph, Rc(.Atom(_, pt)) => (pt.*.*.value.* == BF_PANIC), Rc(.FnCall(_, _, _, _, _)) => false) &&
-          (pargs.len() == usize(1))
+          (pargs.len() >= usize(1))
       ) =>
         match(
           pargs.get(usize(0)).cloned(),
@@ -5570,6 +5593,23 @@ _guard_body_is :: (fn(body : &AstExpr, prefix : &String) -> bool)(
 requires_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> bool)(
   _contract_clause_runs(pred, table, false)
 );
+/// E0956 for the first of `requires_exprs` that carries a message and cannot
+/// run (`checkable`, empty for a `lemma` or a law, which never does): nothing
+/// would print it.
+reject_message_of_unrun_requires :: (
+  fn(requires_exprs : &ArrayList(AstExpr), checkable : &ArrayList(bool), ensures(r.is_ok() || (requires_exprs.len() > usize(0)))) -> (r : Result(unit, AnyError))
+)({
+  for(requires_exprs.indices(), i => {
+    if(!match(checkable.get(i).copied(), .Some(c) => c, .None => false), {
+      match(
+        clause_message_of(&requires_exprs(i)),
+        .Some(m) => return(.Err(clause_message_error(&m, &String.from("This condition cannot run, so nothing would print its message."), &String.from("it quantifies, calls a `logic` function or a ghost-only builtin, or belongs to a `lemma` or a `law`, so only a proof reads it: delete the message")))),
+        .None => ()
+      );
+    });
+  });
+  .Ok(())
+});
 /// MJ20 (VERDICTS-121 Q3): whether the `requires` clause `pred` names a
 /// run-time value, one of `runtime_names` (the function's run-time
 /// parameters). A clause that names none (only `generic` binders, `comptime`
@@ -6235,7 +6275,11 @@ wrap_function_body_with_contracts :: (
     /// literal): the key of the scope their free names are read in
     /// (`clause_scope_of`). `.None` for the function's own clauses, which are
     /// written in the scope the body is evaluated in.
-    clause_scope : &Option(String)
+    clause_scope : &Option(String),
+    /// The parameter defaulted to `caller_location()`, if the function has
+    /// one: a failed `requires` panics at the call's site
+    /// (`_build_assert_call`).
+    caller_site : Option(String)
   ) -> AstExpr
 )({
   if((requires_exprs.len() == usize(0)) && (ensures_exprs.len() == usize(0)), {
@@ -6325,7 +6369,13 @@ wrap_function_body_with_contracts :: (
             &p,
             String.from("requires failed"),
             is_comptime_fn,
-            match(splice_requires_decided.get(ri).copied(), .Some(d) => d, .None => false)
+            match(splice_requires_decided.get(ri).copied(), .Some(d) => d, .None => false),
+            &caller_site,
+            &match(
+              clause_message_of(&p),
+              .Some(m) => Option(AstExpr).Some(in_clause_scope(&clone_expr_fresh_ids(&m), clause_scope)),
+              .None => Option(AstExpr).None
+            )
           )
         );
       },
@@ -6492,6 +6542,7 @@ _evaluate_law_clauses :: (
     ensures(match(&r, .Ok(evs) => (evs.len() == raw.len()), .Err(_) => true))
   ) -> (r : Result(ArrayList(AstExpr), AnyError))
 )({
+  try(reject_message_of_unrun_requires(raw, &ArrayList(bool).new()));
   evs := ArrayList(AstExpr).new();
   prev_law_clause := ctx.is_law_clause;
   for(raw.indices(), i => {
@@ -6819,6 +6870,7 @@ export(
   is_contracted_clause_call,
   evaluated_spec_for_verify,
   requires_is_runtime_checkable,
+  reject_message_of_unrun_requires,
   requires_names_runtime_value,
   requires_runtime_names,
   ensures_is_runtime_checkable,
@@ -6854,7 +6906,15 @@ export(
 /// (GENERATORS G15, `src/evaluator/builtins/gen.yo`): the splice's own
 /// assert, `old(...)` hoisting, binding and renaming.
 contract_reject_not_ghost_context :: (fn(expr : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))(_reject_not_ghost_context(expr, ctx));
-contract_assert_call :: (fn(pred : &AstExpr, label_pred : &AstExpr, label : &String) -> AstExpr)(_build_assert_call(pred, label_pred, label, false));
+contract_assert_call :: (
+  fn(
+    pred : &AstExpr,
+    label_pred : &AstExpr,
+    label : &String,
+    // The assert is a call.
+    ensures(match(&r, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))
+  ) -> (r : AstExpr)
+)(_build_assert_call(pred, label_pred, label, false));
 contract_hoist_old :: (fn(e : &AstExpr, snapshots : &mut ArrayList(AstExpr)) -> AstExpr)(_hoist_old_in(e, snapshots, &String.from(":=")));
 contract_synth_atom :: (fn(value : &String, src_tok : &Token) -> AstExpr)(_synth_atom(value, TokenKind.Identifier, src_tok));
 contract_rename_names_fresh :: (fn(e : &AstExpr, from : &ArrayList(String), to : &ArrayList(String)) -> AstExpr)(_rename_names_fresh(e, from, to));
@@ -6874,4 +6934,4 @@ contract_is_step_clause :: (fn(e : &AstExpr) -> bool)(
 step_clause_checked_at_sites :: (fn(clause : &AstExpr, in_erased_fn : bool) -> bool)(
   !in_erased_fn && contract_is_step_clause(clause)
 );
-export(contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites);
+export(single1, contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites);

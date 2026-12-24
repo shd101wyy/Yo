@@ -40,3 +40,7 @@ case (or a `comptime_expect_error(x.*, "has type `i32`")` test) with the rendere
 ## Also an enum receiver (2026-11-02, yo 0.2.73 seed)
 
 `Option(P)` falls through the same way: `o.n` on an `o : Option(P)` (a forgotten `.unwrap()`) reports `error: Last expression in "begin" is not evaluated correctly: (o.n)` under `yo check`. When the read is a call argument, the message is `evaluate_function_call: arg not evaluated`, which is how V2c's `ca_plain.get_cloned(usize(0)).ty` (`src/evaluator/calls/function.yo`, `_copying_accessor_info`) passed review and surfaced only as a build failure. Neither message names `Option(P)` or says that it has no field `n`.
+
+## Also a value of an opaque type (2026-12-23, yo 0.2.92 seed)
+
+With `mk :: (fn() -> Impl(Num))(C(n : i32(1)));` and `c := mk();`, `println(c.n)` is `error: evaluate_function_call: arg not evaluated` (no code). The refusal is right: `Impl(Num)` does not show the fields of `C`. The message should be E0406's, naming `Impl(Num)`, as E0610 does for `c.m()`.

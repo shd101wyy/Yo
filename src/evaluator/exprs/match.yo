@@ -71,7 +71,7 @@ pragma(Pragma.AllowUnsafe);
   is_unknown_val,
   ValueCell
 } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, no_types, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ instance_field_types, TypeValue, TypeValueNode, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_unit, t_ptr, t_bool, t_never, resolve_enum_shell } :: import("../../types/creators.yo");
 {
   is_bool_type,
@@ -1077,7 +1077,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
     },
     .Struct(struct_ty, field_idx, subs, arity) => {
       cell := (in_cell || pattern_position_is_cell(ty));
-      ftys := match(struct_ty, Rc(.Struct({ field_types : fts })) => Rc.clone(fts), _ => no_types());
+      ftys := instance_field_types(struct_ty);
       new_idx := ArrayList(usize).new();
       new_subs := ArrayList(Pattern).new();
       (i : usize) = usize(0);
@@ -1971,6 +1971,11 @@ _evaluate_match_impl :: (
         match(&_added, .Some(cv) => note_ref_payload_held(cv.*.*.id(), &held), .None => ());
         local_borrow_register_match_held(b.name.clone(), ast_expr_token(&b.atom), &held, &body_ast, &guard_ast);
       });
+      // A binding through a `Box` (`.Some(Box(p))`) borrows the part, which holds
+      // what the scrutinee held.
+      if(!mut_places && (!ref_binds && (!b_ct_known && (ref_payload.is_none() && (!p_view && (type_carries_origin(&bind_ty) && _names_contain(&own.borrowed, b.name.clone())))))), {
+        local_borrow_register_match_held(b.name.clone(), ast_expr_token(&b.atom), &origin_held_by(&scrutinee_expr, &env, ctx), &body_ast, &guard_ast);
+      });
       // G-E: a binding that holds an origin holds the scrutinee's; a
       // parameter scrutinee's declared type is its record, and a reference
       // payload's holding is `origin_held_by`'s computation just above.
@@ -2443,7 +2448,7 @@ _evaluate_match_impl :: (
               // never wins the join.
               if(are_types_compatible(&body_info.ty(), &rt), {
                 rt_joined := join_static_bit(&rt, &body_info.ty(), u32(0));
-                if(!__yo_ptr_eq(&rt_joined, &rt), {
+                if(!unsafe(__yo_ptr_eq(&rt_joined, &rt)), {
                   result_type_em = Option(TypeValue).Some(rt_joined);
                 });
               });

@@ -135,17 +135,17 @@ impl(
       // the trailing NUL at `buf[template_bytes.len()]`. `buf` is freed in
       // both the error branch and after `IO_temp.mkdtemp` returns.
       unsafe(memcpy((*void)(buf), (*void)(template_bytes.ptr().unwrap()), template_bytes.len()));
-      (buf.add(template_bytes.len())).* = u8(0);
-      result := IO_temp.mkdtemp(buf);
+      unsafe((buf.add(template_bytes.len())).* = u8(0));
+      result := unsafe(IO_temp.mkdtemp(buf));
       cond(
         (result < i32(0)) => {
-          free(.Some((*void)(buf)));
+          unsafe(free(.Some((*void)(buf))));
           return(.Err(IoError.from_errno(i32(0) - result)));
         },
         true => ()
       );
-      path_str := String.from_cstr(buf).unwrap();
-      free(.Some((*void)(buf)));
+      path_str := unsafe(String.from_cstr(buf)).unwrap();
+      unsafe(free(.Some((*void)(buf))));
       // Through `Path` once, so `path()` renders exactly what it did.
       .Ok(TempDir(_cell : Box.new(_TempDirState(_path : Path.new(path_str.as_str()).to_string(), _removed : false))))
     })
@@ -175,7 +175,7 @@ impl(
       cond(
         self._cell.*._removed => .Ok(()),
         true => {
-          st := addr_of(self._cell.*);
+          st := unsafe(addr_of(self._cell.*));
           try(e.await(_dir_mod.remove_dir(&Path.new(self._cell.*._path.as_str()), io)));
           unsafe(consume(st.*._removed = true));
           .Ok(())
@@ -264,17 +264,17 @@ impl(
       // bytes plus a trailing NUL. `buf` is freed in the error branch and
       // released to mkstemp's owned-fd lifecycle on success.
       unsafe(memcpy((*void)(buf), (*void)(template_bytes.ptr().unwrap()), template_bytes.len()));
-      (buf.add(template_bytes.len())).* = u8(0);
-      fd := IO_temp.mkstemp(buf);
+      unsafe((buf.add(template_bytes.len())).* = u8(0));
+      fd := unsafe(IO_temp.mkstemp(buf));
       cond(
         (fd < i32(0)) => {
-          free(.Some((*void)(buf)));
+          unsafe(free(.Some((*void)(buf))));
           return(.Err(IoError.from_errno(i32(0) - fd)));
         },
         true => ()
       );
-      path_str := String.from_cstr(buf).unwrap();
-      free(.Some((*void)(buf)));
+      path_str := unsafe(String.from_cstr(buf)).unwrap();
+      unsafe(free(.Some((*void)(buf))));
       path := Path.new(path_str.as_str()).to_string();
       file := _file_mod.File._new(fd, path.clone());
       .Ok(TempFile(_cell : Box.new(_TempFileState(_file : file, _path : path, _removed : false))))
@@ -310,10 +310,10 @@ impl(
       cond(
         self._cell.*._removed => .Ok(()),
         true => {
-          st := addr_of(self._cell.*);
+          st := unsafe(addr_of(self._cell.*));
           // The file's state sits inside this temporary's box: close it
           // through its address (this future borrows the temporary).
-          try(e.await(_file_mod._close_file_state(addr_of(self._cell.*._file._cell.*), io)));
+          try(e.await(unsafe(_file_mod._close_file_state(addr_of(self._cell.*._file._cell.*), io))));
           try(e.await(_dir_mod.remove_file(&Path.new(self._cell.*._path.as_str()), io)));
           unsafe(consume(st.*._removed = true));
           .Ok(())

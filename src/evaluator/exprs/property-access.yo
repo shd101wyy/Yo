@@ -58,7 +58,7 @@ pragma(Pragma.AllowUnsafe);
   is_type_value,
   no_values
 } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, no_types, no_labels, SharedList, t_slot_is_borrow, t_slot_pointee, t_refine_inner } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, instance_field_types, no_types, no_labels, SharedList, t_slot_is_borrow, t_slot_pointee, t_refine_inner } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_some_t_of_kind, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { is_pointer_type, is_enum_type, is_reference_enum_type, is_struct_type, is_union_type, is_module_type, is_trait_type, is_tuple_type, is_some_type, is_type_kind, is_function_type, type_decl_module, unique_box_payload_type, cell_handle_view, is_dyn_type, is_str_reference_type, is_prelude_io_struct } :: import("../../types/guards.yo");
 { private_member_blocked, is_private_member_name, debug_knob } :: import("../../utils.yo");
@@ -67,9 +67,9 @@ pragma(Pragma.AllowUnsafe);
 { unknown_field_message, unknown_field_code, unknown_variant_message, unknown_field_through_deref_message, origin_beyond_n2b, origin_beyond_n2b_error, get_all_some_types } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
 { suggest_name, E_DEREF_OF_BORROW, E_DEREF_OF_VALUE, E_TRAIT_NOT_IMPLEMENTED, E_MEMBER_BEHIND_DEREF, E_FIELD_NOT_FOUND, float_constant_import_hint, Span } :: import("../../diagnostics.yo");
-{ attach_temp_variable_to_expr, local_borrow_take_receiver, local_borrow_mark_receiver, local_borrow_clear_receiver, local_borrows_active, local_borrow_access_expr, LocalBorrowAccess, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, deref_rule_applies, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, is_ctfe_reference_param, deref_reads_through_pointee, deref_exempt_take, projection_call_mode_of, note_reference_field_read, reference_field_read_type, reject_reference_field_without_deref, local_borrow_place_text, reference_read_wanted, is_reference_field_store_target } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, local_borrow_take_receiver, local_borrow_mark_receiver, local_borrow_clear_receiver, local_borrows_active, local_borrow_access_expr, LocalBorrowAccess, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, deref_rule_applies, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, is_ctfe_reference_param, deref_reads_through_pointee, deref_exempt_take, projection_call_mode_of, forget_reference_field_read, note_reference_field_read, reference_field_read_type, reject_reference_field_without_deref, local_borrow_place_text, reference_read_wanted, is_reference_field_store_target } :: import("../utils.yo");
 { is_valid_variable_name, generic_bounds_check_on, gbc_member_site } :: import("../utils.yo");
-{ is_implicitly_unsafe_capable_file, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_union_member_read_capable, union_member_read_error_message, is_std_module_path } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error, union_member_read_why, is_std_module_path } :: import("../memory-safety.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { deref_target_type, deref_owner_target, is_deref_handle, implements_deref_mut_without_deref } :: import("../trait-checking.yo");
@@ -141,6 +141,7 @@ _reference_field_read_place :: (fn(ft : &TypeValue, expr : &AstExpr, property_ex
       cond(
         rf_is_slot => {
           mark_reference_self_place(ast_expr_id(expr));
+          forget_reference_field_read(ast_expr_id(expr));
           .Ok(Rc.clone(ft))
         },
         true => {
@@ -1139,28 +1140,6 @@ _evaluate_property_access_node :: (
     },
     .None => ()
   );
-  // ── Safe mode (D7): the class-1 panic vocabulary ─────────────────────---
-  // `o.unwrap` / `o.expect` / `o.unwrap_err` / `o.expect_err` on an Option/Result receiver in
-  // a safe file is a compile error (plans/backlog/SAFE_MODE.md §3 0c).
-  // Metadata-driven: the receiver's ExprInfo names the type, so nothing is
-  // evaluated twice. Receivers with no info yet (fresh call results) fall
-  // through to the dispatch-time gate in calls/function.yo; type-value
-  // receivers (`Option(i32).unwrap`) are gated in the TypeVal arm below.
-  if(ast_expr_is_atom(&property_expr) && is_class1_panic_method_name(ast_expr_token(&property_expr).*.value.*), {
-    pa_c1_banned := match(&obj_info_opt, .Some(oi_c1) => is_class1_panic_receiver_type(&oi_c1.ty()), .None => false);
-    if(pa_c1_banned && !is_class1_panic_exempt_file(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone())), {
-      try(
-        raise_flow_violation(
-          format_error_message_with_help(
-            ast_expr_token(&property_expr),
-            `\`${ast_expr_token(&property_expr).*.value.*}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
-            Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
-          ),
-          ctx
-        )
-      );
-    });
-  });
   if(ast_expr_is_atom(&property_expr) && ast_expr_is_atom_of(&property_expr, "*") && debug_knob(`YO_DEBUG_CTFE`).is_some(), {
     pa_deref_obj_ty := match(
       &obj_info_opt,
@@ -1441,20 +1420,18 @@ _evaluate_property_access_node :: (
         // dereference. It is safe: the box owns a live cell.
         deref_box_payload := unique_box_payload_type(&ot.*);
         if(is_pointer_type(&ot.*) || deref_box_payload.is_some(), {
-          // Memory-safety gate: pointer dereference requires `unsafe(...)`.
-          // Files under std/ and src/ are implicitly unsafe-capable.
-          if(deref_box_payload.is_none() && !ctx.unsafe_context && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone())), {
+          // A pointer read or write is a raw operation (VERDICTS-112): it is
+          // written inside `unsafe(...)`. The `Box` payload is not: the box
+          // owns a live cell.
+          if(deref_box_payload.is_none() && !unsafe_gate(&ast_expr_token(&property_expr), expr, &String.from("reading or writing through a raw pointer"), ctx.is_lhs_of_assignment), {
             return(
               .Err(
                 dyn(
                   Box.new(
-                    format_error_message(
-                      ast_expr_token(&property_expr),
-                      `Pointer dereference requires 'unsafe(...)'.
-
-Wrap as: unsafe(${ast_expr_to_string(&object_expr)}.*)
-
-Raw pointer operations may dereference invalid memory.`
+                    raw_operation_error(
+                      &ast_expr_token(&property_expr),
+                      &`Dereferencing the raw pointer \`${ast_expr_to_string(&object_expr)}\``,
+                      &String.from("A raw pointer carries no origin: the compiler cannot tell whether what it points at is still alive, so the read or write may touch freed or foreign memory.")
                     )
                   )
                 )
@@ -1731,25 +1708,6 @@ Raw pointer operations may dereference invalid memory.`
       //; single candidate only — multiple
       // candidates defer to function.yo's arg-type disambiguation.
       pr_prop_name := ast_expr_text(&property_expr).*.clone();
-      // Safe mode (D7): the generic-impl fallback below RESOLVES and RETURNS
-      // for `Option(i32).unwrap`-shaped extractions (Option/Result methods
-      // live in the generic-impl registry), never reaching the EnumT arm's
-      // gate — so the extraction ban is checked here as well.
-      if(ast_expr_is_atom(&property_expr) &&
-        is_class1_panic_method_name(pr_prop_name.clone()) &&
-          is_class1_panic_receiver_type(&type_val_inner) &&
-            !is_class1_panic_exempt_file(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone())), {
-        try(
-          raise_flow_violation(
-            format_error_message_with_help(
-              ast_expr_token(&property_expr),
-              `\`${pr_prop_name}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
-              Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
-            ),
-            ctx
-          )
-        );
-      });
       generic_methods_pr := find_methods_from_generic_impls(&type_val_inner, &pr_prop_name, &env);
       if(generic_methods_pr.len() == usize(1), {
         method_pr := match(
@@ -1813,24 +1771,6 @@ Raw pointer operations may dereference invalid memory.`
     });
     // --- TypeVal + EnumT --------------------------------------------------
     if(is_enum_type(&type_val_inner), {
-      // Safe mode (D7): `Option(i32).unwrap` as an EXTRACTION — the same ban
-      // as the value-receiver gate near the top of this function, with the
-      // receiver type taken from the TypeVal itself.
-      if(ast_expr_is_atom(&property_expr) &&
-        is_class1_panic_method_name(ast_expr_token(&property_expr).*.value.*) &&
-          is_class1_panic_receiver_type(&type_val_inner) &&
-            !is_class1_panic_exempt_file(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone())), {
-        try(
-          raise_flow_violation(
-            format_error_message_with_help(
-              ast_expr_token(&property_expr),
-              `\`${ast_expr_token(&property_expr).*.value.*}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
-              Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
-            ),
-            ctx
-          )
-        );
-      });
       if(!ast_expr_is_atom(&property_expr), {
         return(
           .Err(
@@ -2543,7 +2483,7 @@ Raw pointer operations may dereference invalid memory.`
     fields_types := match(
       &base_ty,
       Rc(.Tuple(_, types)) => Rc.clone(types),
-      Rc(.Struct({ field_types : types })) => Rc.clone(types),
+      Rc(.Struct({ id : _ })) => instance_field_types(&base_ty),
       Rc(.Union(_, _, types)) => Rc.clone(types),
       _ => no_types()
     );
@@ -2573,8 +2513,8 @@ Raw pointer operations may dereference invalid memory.`
       // --- Union member READ gate (safe mode) ------------------------------
       // A write (`u.x = v`, evaluated with is_lhs_of_assignment) stays legal.
       pa_union_member := ast_expr_text(&property_expr).*.clone();
-      if(is_union_type(&base_ty) && !ctx.is_lhs_of_assignment && (fields_labels.*.items.contains(pa_union_member.clone()) && !is_union_member_read_capable(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone()), ctx.unsafe_context)), {
-        return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&property_expr), union_member_read_error_message(pa_union_member.clone(), type_to_string(&base_ty)))))))
+      if(is_union_type(&base_ty) && !ctx.is_lhs_of_assignment && (fields_labels.*.items.contains(pa_union_member.clone()) && !unsafe_gate(&ast_expr_token(&property_expr), expr, &String.from("reading a union member"), false)), {
+        return(.Err(dyn(Box.new(raw_operation_error(&ast_expr_token(&property_expr), &`Reading union member \`${pa_union_member}\``, &union_member_read_why(&pa_union_member, &type_to_string(&base_ty)))))))
       });
       // --- Integer index access (tuple fields only) -----------------------
       if(ast_expr_token(&property_expr).*.kind == TokenKind.Integer, {

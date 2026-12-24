@@ -52,8 +52,8 @@ _OnceState :: struct(
 Once :: struct(_state : Box(_OnceState));
 // SAFETY: `_done` is a C11 atomic and the initializer runs under `_mutex`, so
 // threads may share the `Once`.
-impl(Once, Send());
-impl(Once, Sync());
+unsafe(impl(Once, Send()));
+unsafe(impl(Once, Sync()));
 impl(
   Once,
   /// Create a `Once` that has not run yet — Rust's `Once::new`.
@@ -128,7 +128,7 @@ impl(
     unsafe(atomic_load_explicit(self._done_ptr(), memory_order_acquire)) == true
   ),
   // The completion flag in the box.
-  _done_ptr : (fn(self : &Self) -> *atomic_bool)(addr_of(self._state.*._done))
+  _done_ptr : (fn(self : &Self) -> *atomic_bool)(unsafe(addr_of(self._state.*._done)))
 );
 
 /// A cell initialized at most once, thread-safely — the value-carrying
@@ -161,16 +161,18 @@ OnceLock :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
 /// observed `_done == true` through an Acquire-load, so the payload is
 /// published and stays in place for the returned borrow.
 _once_lock_value_ref :: (
-  fn(generic(T : Type), c : &UnsafeCell(T), ensures(addr_of(r.*) == c.get())) -> (r : &T)
+  fn(generic(T : Type), c : &UnsafeCell(T), ensures(unsafe(addr_of(r.*)) == c.get())) -> (r : &T)
 )(
-  &c.get().*
+  unsafe({
+    return(&c.get().*);
+  })
 );
 // SAFETY: `_value` is written once, by the initializer under the `Once`'s
 // mutex, before the Release-store of `_done`; every read follows an
 // Acquire-load of `_done`. So threads may share the cell whenever `T` may be
 // moved between them (the initializing thread's value is read by the others).
-impl(generic(T : Type), where(T <: Send), OnceLock(T), Send());
-impl(generic(T : Type), where(T <: Send), OnceLock(T), Sync());
+unsafe(impl(generic(T : Type), where(T <: Send), OnceLock(T), Send()));
+unsafe(impl(generic(T : Type), where(T <: Send), OnceLock(T), Sync()));
 impl(
   generic(T : Type),
   where(T <: Send),
@@ -192,7 +194,7 @@ impl(
     // The closure writes the value through a raw pointer to the state: the
     // receiver is lent to `call_once` already, and lending it again to the closure
     // would be decision 28's argument exclusivity (E0910).
-    st := addr_of(self._state.*);
+    st := unsafe(addr_of(self._state.*));
     self._state.*._once.call_once({ st, f : &mut f.* }() => {
       unsafe(consume(st.*._value = Option(UnsafeCell(T)).Some(UnsafeCell(T).new(f()))));
     });

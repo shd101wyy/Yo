@@ -107,14 +107,14 @@ pragma(Pragma.AllowUnsafe);
 { fnv1a64, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name } :: import("../../utils.yo");
 { Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point } :: import("../../env.yo");
 { _m3_last_comparable_token_in_expr } :: import("../exprs/begin.yo");
-{ EvalContext, ExpectedTypeCtx, enclosing_instance } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, enclosing_instance, set_in_suspendable_body } :: import("../context.yo");
 { rejection_goes_on, loan_body_reopen, loan_body_end, loan_bodies_report } :: import("../loans/rejections.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_bool, t_with_resolution, t_some_t } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_some_type } :: import("../../types/guards.yo");
-{ type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_carries_origin, type_is_second_class, type_reaches_user_drop, note_gen_drop_uses_roots, note_gen_struct, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
+{ first_type_visit, type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_carries_origin, type_is_second_class, type_reaches_user_drop, note_gen_drop_uses_roots, note_gen_struct, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { stable_type_identity } :: import("../../types/type-key.yo");
@@ -249,6 +249,7 @@ enter_anonymous_body :: (fn(literal : &AstExpr, is_fn_literal : bool) -> usize)(
     item_from_slot : match(&site, .Some(s) => s.item_from_slot, .None => false),
     first_yield : Option(Token).None
   );
+  set_in_suspendable_body(frame.suspends);
   g_gen_frames.with_mut({ frame }(fs) => {
     depth := fs.len();
     fs.push(frame);
@@ -272,6 +273,7 @@ leave_anonymous_body :: (fn(depth : usize) -> unit)({
   g_gen_frames.with_mut({ depth }(fs) => if(depth < fs.len(), {
     fs.truncate(depth);
   }));
+  set_in_suspendable_body(match(_innermost(), .Some(f) => f.suspends, .None => false));
 });
 /// The innermost entry, `.None` outside every anonymous function literal.
 _innermost :: (fn() -> Option(GenBodyFrame))(g_gen_frames.with(fs => fs.last().cloned()));
@@ -293,9 +295,6 @@ _gen_below_top :: (fn() -> Option(GenBodyFrame))(
     found
   })
 );
-/// The innermost entry is a `gen` or a `coro` body: `io.await` there is G13
-/// or C13.
-in_suspendable_body :: (fn() -> bool)(match(_innermost(), .Some(f) => f.suspends, .None => false));
 _raise :: (fn(tok : &Token, message : String, help : Option(String), code : &(str, static)) -> Result(unit, AnyError))({
   err := with_code(format_error_message_with_help(tok, &message, &help), code);
   if(!propagate_def_time_errors() && rejection_goes_on(&err, false), {
@@ -1156,8 +1155,8 @@ _collect_held :: (fn(e : &AstExpr, ctx : &EvalContext, out : &mut ArrayList(_Hel
 /// The generator types `ty` holds by value: itself, its fields and
 /// payloads, and what a function result slot it names holds. A pointer, a
 /// reference or a box holds nothing by value.
-_gens_held_by :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : usize) -> unit)({
-  if(depth > usize(TYPE_WALK_MAX_DEPTH), {
+_gens_held_by :: (fn(ty : &TypeValue, out : &mut ArrayList(String), met : &mut ArrayList(TypeValue), depth : usize) -> unit)({
+  if((depth > usize(TYPE_WALK_MAX_DEPTH)) || !first_type_visit(met, ty), {
     return(());
   });
   match(
@@ -1168,13 +1167,13 @@ _gens_held_by :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : usiz
       });
       (i : usize) = usize(0);
       while(i < fts.len(), i = (i + usize(1)), {
-        recur(&fts(i), out, depth + usize(1));
+        recur(&fts(i), out, met, depth + usize(1));
       });
     },
     Rc(.Tuple(_, fts)) => {
       (i : usize) = usize(0);
       while(i < fts.len(), i = (i + usize(1)), {
-        recur(&fts(i), out, depth + usize(1));
+        recur(&fts(i), out, met, depth + usize(1));
       });
     },
     Rc(.EnumT({ variant_fields : vfs })) => {
@@ -1183,13 +1182,13 @@ _gens_held_by :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : usiz
         fs := Rc.clone(vfs(v));
         (i : usize) = usize(0);
         while(i < fs.len(), i = (i + usize(1)), {
-          recur(&fs(i), out, depth + usize(1));
+          recur(&fs(i), out, met, depth + usize(1));
         });
       });
     },
     Rc(.SomeT({ id : some_id })) => {
       match(g_gen_of_slot.with({ some_id : &some_id.* }(m) => m.get(some_id.clone()).cloned()), .Some(ids) => out.extend(ids), .None => ());
-      match(some_resolution(ty), .Some(r) => recur(&r, out, depth + usize(1)), .None => ());
+      match(some_resolution(ty), .Some(r) => recur(&r, out, met, depth + usize(1)), .None => ());
     },
     _ => ()
   );
@@ -1229,7 +1228,8 @@ _innermost_gen_call :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(AstExpr))
       });
       named := match(&callee.*, Rc(.Atom(_, _)) => true, Rc(.FnCall(_, _, _, _, _)) => false);
       held := ArrayList(String).new();
-      match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&x)), .Some(xi) => _gens_held_by(&xi.ty(), &mut held, usize(0)), .None => ());
+      met := ArrayList(TypeValue).new();
+      match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&x)), .Some(xi) => _gens_held_by(&xi.ty(), &mut held, &mut met, usize(0)), .None => ());
       if(named && (held.len() > usize(0)), Option(AstExpr).Some(Rc.clone(e.*)), Option(AstExpr).None)
     },
     Rc(.Atom(_, _)) => .None
@@ -1243,7 +1243,8 @@ _check_frame_cycle :: (fn(struct_id : &String, ctx : &EvalContext) -> Result(uni
   (hi : usize) = usize(0);
   while(hi < held.len(), hi = (hi + usize(1)), {
     starts := ArrayList(String).new();
-    _gens_held_by(&held(hi).ty, &mut starts, usize(0));
+    met := ArrayList(TypeValue).new();
+    _gens_held_by(&held(hi).ty, &mut starts, &mut met, usize(0));
     // A walk over the frames reachable from this local's generators.
     seen := HashSet(String).new();
     stack := starts.clone();
@@ -1301,7 +1302,8 @@ _check_frame_cycle :: (fn(struct_id : &String, ctx : &EvalContext) -> Result(uni
           .Some(next_held) => {
             (ni : usize) = usize(0);
             while(ni < next_held.len(), ni = (ni + usize(1)), {
-              _gens_held_by(&next_held(ni).ty, &mut stack, usize(0));
+              next_met := ArrayList(TypeValue).new();
+              _gens_held_by(&next_held(ni).ty, &mut stack, &mut next_met, usize(0));
             });
           },
           .None => ()
@@ -5546,7 +5548,6 @@ export(
   GenBodyFrame,
   enter_anonymous_body,
   leave_anonymous_body,
-  in_suspendable_body,
   reject_await_in_gen_body,
   gen_body_item,
   GenTypeInfo,

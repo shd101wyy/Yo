@@ -481,6 +481,15 @@ Around them:
   element while the reborrow lived). The union is what keeps the holder
   frozen while the reborrow lives; the first text asserted that in prose,
   the type now carries it.
+  The same holds of a `&mut` read through a `&mut` path, and for a reborrow
+  of either mode: `&mut x.*.*` through `x : &mut &mut(T, q)`, `&mut self.m.f`
+  through `self : &mut Self`, a list element's `&mut xs(i).*` have `x`,
+  `self` and `xs` in their origin (`REFERENCES_AND_ORIGINS.reborrow-outer`,
+  2026-12-23). A shared reference on the way ends the walk: it is `Copy`, so
+  what it points to is reached without the place that stores it. A holder of
+  this body (a by-value `h`, `&mut h.m.f`) is frozen by the reborrow and does
+  not bound it, unless its type has a `Drop` that may write through the
+  reference.
   A reborrow STORED into a parameter's storage (`a.* = .Some(&mut b.*)`,
   a field store `a.r = …`, a store through a cell's `&` path) lands in the
   caller's storage and is for the origin the holder's type spells (`p`),
@@ -697,8 +706,24 @@ parameter):
   receiver that alone carries an origin (`index : fn(self : &Self, i : usize) -> &Self.Output`,
   `Output : Option(&String)`), an elided origin in the member's result is read as the header's: the place
   lent lies in the receiver, so it holds what the receiver's type carries. Below a `&mut` this needs a header
-  with at most one origin. Two elided origins inside `Self` itself still
-  compare equal (`issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md`).
+  with at most one origin. Two elided origins inside `Self` itself compare equal; O7-d is the wall for them.
+- **O7-d. A `Self` whose origin the header does not name** (added 2026-12-23, VERDICTS-135 §4). In a written impl of a
+  trait, when the impl's `Self` type holds an origin the header does not name (a definition's hidden origin, reached
+  directly, through a field's type or through an alias; or an elided `&` written in the header's `Self` type), a
+  member whose result, as the trait writes it, mentions `Self` at any depth is refused when one of its parameters can
+  lend: any parameter whose type is or holds a reference, or is a type variable of the member's own, except a
+  by-value parameter typed exactly `Self`. E0923, at the member.
+  - An origin inside one of the impl's type parameters is named by the parameter: `impl(generic(T), Option(T),
+    Clone(…))` is not touched at any instantiation. The test is on the header as written.
+  - A `derive` and every impl the compiler writes are exempt: their bodies read fields and call the components'
+    members, which this rule and O7-c have checked.
+  - Inherent members are not reachable through a bound and keep O2's union.
+
+  The body check reads an unnamed origin in the result as O2's union of the parameters, and a caller typed by `T`
+  reads the same result as holding what `T` holds. As built (v0.2.93): `_impl_self_result_origin_wall`
+  (`src/evaluator/values/impl.yo`). It stays for a definition's hidden origin until O2-d removes those, and for a
+  header that elides until the body check is exact
+  (`issues/2026-12-23-a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin.md`).
 - **Closures.** A capture-list entry spells origins like a field:
   `{ y : &(T, y), z : &mut(T, z) }` — the closure's type carries them; a
   lent `Impl(Fn(...))` slot's own origin parameters must subsume the

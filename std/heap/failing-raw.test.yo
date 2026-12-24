@@ -9,15 +9,15 @@ test("realloc is counted on its own: the call fail_index counts is refused, and 
   failing := FailingAllocator.new(Allocator.global(), usize(2));
   a := failing.allocator();
   p := a.alloc(usize(16), usize(16)).unwrap();
-  q := Allocator.realloc(p, usize(16), usize(64), usize(16)).unwrap();
-  r := Allocator.realloc(q, usize(64), usize(96), usize(16)).unwrap();
+  q := unsafe(Allocator.realloc(p, usize(16), usize(64), usize(16))).unwrap();
+  r := unsafe(Allocator.realloc(q, usize(64), usize(96), usize(16))).unwrap();
   assert(!failing.has_induced_failure(), "allocations succeed while the allocation counter is below the index, and reallocations 0 and 1 passed");
-  assert(Allocator.realloc(r, usize(96), usize(128), usize(16)).is_none(), "reallocation 2 is refused");
+  assert(unsafe(Allocator.realloc(r, usize(96), usize(128), usize(16))).is_none(), "reallocation 2 is refused");
   assert(failing.has_induced_failure(), "a call was refused");
-  assert(Allocator.realloc(r, usize(96), usize(64), usize(16)).is_none(), "and every later one, a shrink included");
+  assert(unsafe(Allocator.realloc(r, usize(96), usize(64), usize(16))).is_none(), "and every later one, a shrink included");
   unsafe((*u8)(r).* = u8(5));
   assert(unsafe((*u8)(r).*) == u8(5), "the refused block is untouched and still writable");
-  Allocator.free(.Some(r), usize(96), usize(16));
+  unsafe(Allocator.free(.Some(r), usize(96), usize(16)));
   assert(failing.live_blocks() == usize(0), "a release is never refused");
 });
 test("threads allocate through copies, and exactly the calls before fail_index succeed", {
@@ -35,7 +35,7 @@ test("threads allocate through copies, and exactly the calls before fail_index s
             a.alloc(usize(16), usize(16)),
             .Some(p) => {
               won = (won + usize(1));
-              Allocator.free(.Some(p), usize(16), usize(16));
+              unsafe(Allocator.free(.Some(p), usize(16), usize(16)));
             },
             .None => ()
           );

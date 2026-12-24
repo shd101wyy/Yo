@@ -583,7 +583,7 @@ test("HashSet iter_raw - yields pointers to elements", {
   set.insert(i32(20));
   mut(sum) := i32(0);
   for(set.iter_raw(), ptr => {
-    sum = (sum + ptr.*);
+    sum = (sum + unsafe(ptr.*));
   });
   assert(sum == i32(30));
 });
@@ -637,7 +637,7 @@ impl(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
       unsafe(state.*.live = (state.*.live + usize(1)));
       unsafe(state.*.requests = (state.*.requests + usize(1)));
-      GlobalAllocator.malloc(size)
+      unsafe(GlobalAllocator.malloc(size))
     }),
     realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
       unsafe(state.*.requests = (state.*.requests + usize(1)));
@@ -647,7 +647,7 @@ impl(
         },
         true => ()
       );
-      GlobalAllocator.realloc(ptr, new_size)
+      unsafe(GlobalAllocator.realloc(ptr, new_size))
     }),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
       cond(
@@ -656,16 +656,16 @@ impl(
         },
         true => ()
       );
-      GlobalAllocator.free(ptr);
+      unsafe(GlobalAllocator.free(ptr));
     })
   )
 );
 _counts :: (fn() -> _Counts)(_Counts(live : usize(0), requests : usize(0)));
 // An `Allocator` over `c`, which must outlive every block it hands out.
-_counting :: (fn(c : *_Counts) -> Allocator)(Allocator.from_raw(c));
+_counting :: (fn(c : *_Counts) -> Allocator)(unsafe(Allocator.from_raw(c)));
 test("HashSet.new(alloc : .Some(a)) keeps its table in its allocator", {
   counts := _counts();
-  a := _counting(addr_of(counts));
+  a := unsafe(_counting(addr_of(counts)));
   {
     mut(s) := HashSet(i32).new(alloc : .Some(a));
     mut(i) := i32(0);
