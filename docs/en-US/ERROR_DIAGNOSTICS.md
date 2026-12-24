@@ -133,12 +133,12 @@ not rewritten.
 (below). Each site names its binder and, when one trait provides the use, the
 bound: `x + y` is `Add(T)(Output := T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
 `x.clone()` `Clone`, a call's `where(U <: Hash)` `Hash`. The bound goes into
-the `where(...)` of the `fn(...)` or `impl(...)` that declares the binder (an
-existing clause gains an entry; a new one goes before the contract clauses of
-a function, right after an `impl`'s `generic(...)`), several bounds of one
-binder as one tuple, `T <: (A, B)`. `T(0)` becomes `T.from_int_literal(0)` with
+a `where(...)` of its own on the `fn(...)` or `impl(...)` that declares the
+binder (after the last one there, else before the contract clauses of a
+function, right after an `impl`'s `generic(...)`), several bounds of one
+binder as one tuple, `where(T <: (A, B))`. `T(0)` becomes `T.from_int_literal(0)` with
 `T <: FromIntLiteral`, and a checked `T` passed to a callee's `duck(U)` binder
-puts `T` in the caller's `duck(...)`. A use no known bound provides (a field of
+gives the caller a `duck(T)`. A use no known bound provides (a field of
 `T`, a numeric conversion, a method no trait or several traits declare) is
 reported with its line and left as it is; the run then exits non-zero. A
 definition-time trial stops at a body's first failure, so a site behind it
@@ -210,7 +210,7 @@ supertraits and the blanket impls over them. An operator, a method, a field,
 `T.member`, `T(...)` or a numeric conversion on a type variable, and a call
 passing it where the callee requires a bound the caller's bounds do not
 entail, are error E0634; so is passing a checked type variable to a callee's
-`duck(...)` binder, unless the caller lists it in its own `duck(...)` —
+`duck(...)` binder, unless the caller names it in a `duck(...)` of its own —
 
 ```text
 error[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
@@ -218,7 +218,7 @@ error[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
   |
 5 | twice :: (fn(generic(T : Type), x : &T) -> T)(x.clone());
   |                                                 ^^^^^
-help: add `T <: Clone` to the `where(...)` of the signature that declares `T`, or list `T` in its `duck(...)` clause to check this use at each instantiation instead
+help: add `where(T <: Clone)` to the signature that declares `T`, or `duck(T)` to check this use at each instantiation instead
 ```
 
 The check does not stop at a body's first such use: every site is reported,
@@ -227,8 +227,8 @@ language server, over every module the program reaches, a dependency's
 included. An integer literal of type `T` is
 `T.from_int_literal(0)` under `T <: FromIntLiteral`; `T(0)` is E0634, whose
 help writes it. `yo fix <path> --generic-bounds` (above) writes the bounds it
-can name. A binder whose uses only an instantiation can judge goes in the
-signature's `duck(...)` clause, and its uses are then checked at each
+can name. A binder whose uses only an instantiation can judge goes in a
+`duck(...)` clause of the signature, and its uses are then checked at each
 instantiation ([FUNCTIONS.md](./FUNCTIONS.md#generic-function)).
 
 ## Warnings

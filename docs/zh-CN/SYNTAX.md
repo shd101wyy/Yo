@@ -413,8 +413,9 @@ factorial2 :: (fn(n : i32) -> i32)({
 `break`、`continue` 属于外层循环；没有外层循环时是错误。
 
 循环的证明子句是循环头部的参数，写在步进之后、循环体之前：
-`while(condition, [step,] [invariant(...),] [decreases(m),] body)`；`for` 循环写作
-`for(source, [invariant(...),] x => body)`。每个子句至多写一次，并按这个顺序书写
+`while(condition, [step,] [invariant(p),]... [decreases(m),] body)`；`for` 循环写作
+`for(source, [invariant(p),]... x => body)`。子句按这个顺序书写：每个条件一个 `invariant`，
+`decreases` 至多写一次
 （[形式化验证](./FORMAL_VERIFICATION.md#循环不变式)）。
 
 ### 迭代器与 for 循环

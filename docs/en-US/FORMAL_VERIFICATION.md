@@ -69,10 +69,26 @@ of a call is its `&mut` arguments: every other value the caller owns or
 borrows keeps what it was before the call, because a value has one owner, so
 a callee that is not passed it cannot reach it.
 
+### One condition per clause
+
+A clause states one thing: `requires(P)`, `ensures(E)`, a loop's `invariant(I)`,
+a `where(T <: Tr)`, a `duck(T)`. Write a clause for each condition, one after
+the other. They are a conjunction, checked in the order they are written, and a
+failed check names the one that failed:
+
+```yo
+clamp :: (
+  fn(x : i32, lo : i32, hi : i32, requires(lo <= hi), ensures(r >= lo), ensures(r <= hi)) -> (r : i32)
+)(cond((x < lo) => lo, (x > hi) => hi, true => x));
+```
+
+A second item in a clause is E0957. `decreases(M1, M2)` is one measure, compared
+lexicographically, so it is written once.
+
 ### A message on a `requires`
 
-A `requires` that fails is the caller's mistake, so a condition may say what was
-asked. The `&str` after a condition is its message, as in `assert(cond, msg)`:
+A `requires` that fails is the caller's mistake, so it may say what was asked.
+Its second argument is its message, a `&str`, as in `assert(cond, msg)`:
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
@@ -86,9 +102,9 @@ average :: (fn(xs : &ArrayList(i32), requires(xs.len() > usize(0), "the average 
   sum / i32(xs.len())
 });
 
-// Each condition may carry its own, and a message may read the parameters.
+// Each clause may carry its own, and a message may read the parameters.
 pick :: (
-  fn(lo : usize, hi : usize, why : &str, requires(lo < hi, why, hi <= usize(64), "at most 64")) -> usize
+  fn(lo : usize, hi : usize, why : &str, requires(lo < hi, why), requires(hi <= usize(64), "at most 64")) -> usize
 )(lo + ((hi - lo) / usize(2)));
 ```
 
@@ -101,9 +117,8 @@ message too.
 
 Only a `requires` carries a message. An `ensures`, an `invariant` or a
 `decreases` that fails is the function's own bug, and its report is the clause.
-A message there, one that follows no condition, and one on a condition that only
-a proof reads (it calls a `logic` function, quantifies, or belongs to a `lemma`)
-are E0956.
+A message there, and one on a condition that only a proof reads (it calls a
+`logic` function, quantifies, or belongs to a `lemma`), are E0956.
 
 ### Trait contracts (variance + inheritance)
 
@@ -278,15 +293,15 @@ variable provides) is an error.
 ### Loop invariants
 
 A `while` loop states what it keeps true with an invariant. A loop's clauses are
-arguments in its head, between the condition and the body: `invariant(...)`
-takes comma-separated predicates, and `decreases(M)` may follow it with one
-measure:
+arguments in its head, between the condition and the body: an `invariant(P)`
+for each condition, and `decreases(M)` may follow them with one measure:
 
 ```yo
 sum_to :: (
   fn(
     n : i32,
-    requires(n >= i32(0), n <= i32(1000)),
+    requires(n >= i32(0)),
+    requires(n <= i32(1000)),
     ensures(r == ((n * (n + i32(1))) / i32(2)))
   ) -> (r : i32)
 )({
@@ -294,7 +309,9 @@ sum_to :: (
   mut(acc) := i32(0);
   while(
     i < n,
-    invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2))),
+    invariant(i >= i32(0)),
+    invariant(i <= n),
+    invariant(acc == ((i * (i + i32(1))) / i32(2))),
     decreases(n - i),
     {
       i = (i + i32(1));
@@ -305,9 +322,9 @@ sum_to :: (
 });
 ```
 
-The head has one shape, `while(cond, [step,] [invariant(...),]
-[decreases(M),] body)`: each clause is written at most once, `invariant`
-comes before `decreases`, and the body is the last argument. A clause is not
+The head has one shape, `while(cond, [step,] [invariant(P),]...
+[decreases(M),] body)`: an `invariant` for each condition, then `decreases` at
+most once, and the body is the last argument. A clause is not
 a statement: an `invariant(...)` or a loop's `decreases(...)` inside a body
 is a compile error that shows the head form. A `while` with a step takes its
 clauses after the step.
@@ -387,7 +404,9 @@ member_frame :: lemma(
       b : ArrayList(i32),
       n : usize,
       v : i32,
-      requires(n <= a.len(), n <= b.len(), forall(i : usize, (i < n) ==> (a(i) == b(i)))),
+      requires(n <= a.len()),
+      requires(n <= b.len()),
+      requires(forall(i : usize, (i < n) ==> (a(i) == b(i)))),
       ensures(member(a, n, v) == member(b, n, v)),
       decreases(n)
     ) -> unit
@@ -492,7 +511,7 @@ with the state at the break. `continue` still consumes the element, so the
 invariant holds with one more element produced. The invariant is optional
 (an `ensures` that needs a fact about what the loop built still needs the
 invariant that states it). `invariant(...)` is the one clause a `for`
-takes: it owes no measure, and `decreases(...)` in its head is a compile
+takes, as often as it needs: it owes no measure, and `decreases(...)` in its head is a compile
 error. The clause is typed with the binder's names in scope, so it may name
 what `x =>` binds; a name in it that the binder and the enclosing scope both
 bind is E0949, and the fix is to rename one of them. The read walk
@@ -512,12 +531,13 @@ append_all :: (
   fn(
     src : &ArrayList(i32),
     dst : &mut ArrayList(i32),
-    requires(distinct(src.*, dst.*), (dst.len() + src.len()) >= dst.len()),
+    requires(distinct(src.*, dst.*)),
+    requires((dst.len() + src.len()) >= dst.len()),
     ensures(dst.len() == (old(dst.len()) + src.len()))
   ) -> unit
 )({
   mut(j) := usize(0);
-  while(j < src.len(), invariant(j <= src.len(), dst.len() == (old(dst.len()) + j)), {
+  while(j < src.len(), invariant(j <= src.len()), invariant(dst.len() == (old(dst.len()) + j)), {
     dst.push(src(j));
     j = (j + usize(1));
   });
@@ -555,7 +575,7 @@ clause over an item that is not `Copy` reads it through a borrow:
 `yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`. The
 clause is checked in the generator the function's body ends in, after any
 statements before it. A clause that nothing would check is E0948: one inside a
-larger expression (`ensures(A && yields(...))`; write `ensures(A, yields(...))`),
+larger expression (`ensures(A && yields(...))`; write `ensures(A), ensures(yields(...))`),
 one that cannot run (a `forall`, `exists` or `logic` call; in a module
 `check`, `compile` or `build` reads as its own it is accepted and counted
 `unchecked` instead), and one on a body that returns before its `gen`
@@ -568,8 +588,8 @@ the clause is about.
 
 ### A coroutine's steps: `accepts`, `yields`, `completes`
 
-A function that returns a `coro` states what each step does with three clauses
-in the `ensures` of its labelled result: `accepts(c, a => P)` (each resume's
+A function that returns a `coro` states what each step does with three clauses,
+each an `ensures` over its labelled result: `accepts(c, a => P)` (each resume's
 argument), `yields(c, (a, v) => P)` (each value a resume yields) and
 `completes(c, (a, r) => P)` (the result the body ends with), `a` being the
 argument of the resume the step belongs to
@@ -578,7 +598,9 @@ argument of the resume the step belongs to
 ```yo
 exchange :: (
   fn(
-    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
+    ensures(yields(c, (a, v) => (v == (a * i64(2))))),
+    ensures(completes(c, (a, r) => (r >= a)))
   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 )(
   coro((first : i64) => {
@@ -950,7 +972,8 @@ same_members :: law(fn(
   a : &ArrayList(i32),
   b : &ArrayList(i32),
   v : i32,
-  requires(a.len() == b.len(), forall(i : usize, (i < a.len()) ==> (a(i) == b(i)))),
+  requires(a.len() == b.len()),
+  requires(forall(i : usize, (i < a.len()) ==> (a(i) == b(i)))),
   ensures(member(a, a.len(), v) == member(b, b.len(), v))
 ) -> unit, {
   member_frame(a, b, a.len(), v);
