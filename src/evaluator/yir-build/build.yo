@@ -1231,7 +1231,13 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // The specialization in progress is this body's when its function is the
   // one being specialized: a function forced while another is specialized
   // is no instance of it.
-  own_id := match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => Option(String).Some(data.*.func_id.clone()), _ => Option(String).None);
+  // The id its callers know the function by: the published one where the
+  // context's value is a stand-in (a function written with its type first).
+  own_id := match(
+    fb.published_fn_id.clone(),
+    .Some(published) => Option(String).Some(published),
+    .None => match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => Option(String).Some(data.*.func_id.clone()), _ => Option(String).None)
+  );
   specialized := match(
     &ctx.currently_specializing_function,
     .Some(sf) => match(&own_id, .Some(id) => if((sf.original_func_id == id.*) || (sf.specialized_func_id == id.*), Option(String).Some(sf.specialized_func_id.clone()), Option(String).None), .None => Option(String).None),
