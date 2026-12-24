@@ -28,6 +28,7 @@
   expr_info_early_return_only_deferred_drop_expressions,
   has_any_control_flow,
   is_fnonce_capture_drop,
+  is_fnonce_post_call_release,
   is_lent_temp_token,
   scope_variables
 } :: import("../../expr-info.yo");
@@ -98,7 +99,11 @@ _place_capture_drop :: (
 /// temporary was never made. A variable the body's capture record holds is
 /// dropped as its field where the body owns the record and the evaluator
 /// tagged the drop as the body's own (`is_fnonce_capture_drop`,
-/// `_place_capture_drop`); any other drop of a captured variable is the
+/// `_place_capture_drop`), or as the release of a captured callee after an
+/// `FnOnce(...)` call that did not take it (`is_fnonce_post_call_release`:
+/// an `Fn` closure in an `FnOnce` slot, std/thread.yo's relay calling
+/// `cb(io)`; where the call moved the callee the field holds nothing and
+/// no drop is placed); any other drop of a captured variable is the
 /// closure's owner's, as the emitter has it, and is counted apart
 /// (`left out: a scheduled drop of a captured variable`). A
 /// local whose value an operand list moved into a settling temporary is
@@ -110,7 +115,8 @@ place_drop :: (
   v := match(drop_target(lx, drop_expr), .Some(found) => found, .None => return(.Err(lx.fault("drop-target", `a scheduled drop names no variable`, drop_expr))));
   if(!lx.has_local(&v), {
     if(holds_capture(lx, &v), {
-      if(lx.b.body.signature.captures_owned && is_fnonce_capture_drop(ast_expr_id(drop_expr)), {
+      own := (is_fnonce_capture_drop(ast_expr_id(drop_expr)) || is_fnonce_post_call_release(ast_expr_id(drop_expr)));
+      if(lx.b.body.signature.captures_owned && own, {
         return(_place_capture_drop(lx, &v, why, reason, at));
       });
       lx.note("left out: a scheduled drop of a captured variable");
