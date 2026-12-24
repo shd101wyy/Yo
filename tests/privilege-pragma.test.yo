@@ -20,13 +20,13 @@ pragma(Pragma.AllowUnsafe);
 /// runtime semantics.
 test("AllowUnsafe + unsafe(deref) reads a known value", {
   x := i32(7);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   v := unsafe(p.*);
   assert(v == i32(7), "deref reads through &(x)");
 });
 test("AllowUnsafe + unsafe(write deref) mutates the pointee", {
   x := i32(0);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   unsafe(p.* = i32(99));
   assert(x == i32(99), "write through &(x) is visible at the original binding");
 });
@@ -51,7 +51,7 @@ test("AllowUnsafe + unsafe(pointer arith) walks an array", {
 });
 test("AllowUnsafe + unsafe(...) is transparent inside a begin-block", {
   x := i32(3);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   doubled := unsafe({
     v := p.*;
     v + v
@@ -73,7 +73,7 @@ test("AllowUnsafe does not admit a manual generic impl(T, Acyclic())", {
 test("AllowUnsafe + manual impl(T, Send()) for a wrapper type", {
   Wrapper :: newtype(inner : i32);
   // SAFETY: Wrapper is a newtype over i32 with no heap allocations.
-  impl(Wrapper, Send());
+  unsafe(impl(Wrapper, Send()));
   comptime_assert(Type.impls(Wrapper, Send), "manual Send impl should work");
 });
 // ============================================================================
@@ -88,7 +88,7 @@ test("Phase F: manual Send impl on valid atomic object passes re-verification", 
   _PairPayload :: struct(a : i32, b : u32);
   Pair :: Arc(_PairPayload);
   // SAFETY: the payload's fields (i32, u32) are trivially Send value types.
-  impl(_PairPayload, Send());
+  unsafe(impl(_PairPayload, Send()));
   comptime_assert(Type.impls(Pair, Send), "Pair should impl Send");
 });
 // Phase F catches a manual Send impl on an atomic object whose fields

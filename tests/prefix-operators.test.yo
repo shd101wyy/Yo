@@ -42,8 +42,8 @@ test("prefix ! and ~", {
 
 test("prefix & address-of", {
   x := i32(41);
-  p := addr_of(x);
-  q := addr_of(x);
+  p := unsafe(addr_of(x));
+  q := unsafe(addr_of(x));
   assert(unsafe(p.*) == unsafe(q.*), "&x is &(x)");
 });
 
@@ -71,13 +71,13 @@ _not_take :: (fn(comptime(T) : Type, p : *_NotCell(T)) -> bool)({
   was_clear
 });
 _not_flag :: (fn(comptime(T) : Type, p : *bool) -> bool)(!unsafe(p.*));
-_not_ptr :: (fn(b : &Box(bool)) -> *bool)(addr_of(b.*.*));
+_not_ptr :: (fn(b : &Box(bool)) -> *bool)(unsafe(addr_of(b.*.*)));
 _NotWrap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(st : Box(_NotCell(T))));
 impl(
   generic(T : Type),
   _NotWrap(T),
-  cell : (fn(self : &Self) -> *_NotCell(T))(addr_of(self.st.*)),
-  take : (fn(self : &Self) -> bool)(_not_take(T, self.cell()))
+  cell : (fn(self : &Self) -> *_NotCell(T))(unsafe(addr_of(self.st.*))),
+  take : (fn(self : &Self) -> bool)(unsafe(_not_take(T, self.cell())))
 );
 // Each result is bound before it is asserted; the test after this one makes
 // the calls operands of `!`.
@@ -88,10 +88,10 @@ test("! on a runtime pointee through a call-result pointer in a comptime-paramet
   second := w.take();
   assert(second, "take cleared the flag: ! of false");
   mut(b) := Box.new(false);
-  clear := _not_flag(i32, _not_ptr(&b));
+  clear := unsafe(_not_flag(i32, _not_ptr(&b)));
   assert(clear, "! of a bool read through a call's pointer");
   b.* = true;
-  set := _not_flag(u8, _not_ptr(&b));
+  set := unsafe(_not_flag(u8, _not_ptr(&b)));
   assert(set == false, "the same read sees the new value");
 });
 
@@ -112,13 +112,13 @@ _not_store_only :: (fn(comptime(T) : Type, p : *_NotStoreCell) -> bool)({
   unsafe(consume(p.*.flag = false));
   true
 });
-_not_store_cell :: (fn(b : &Box(_NotStoreCell)) -> *_NotStoreCell)(addr_of(b.*.*));
+_not_store_cell :: (fn(b : &Box(_NotStoreCell)) -> *_NotStoreCell)(unsafe(addr_of(b.*.*)));
 test("a store in a comptime-parameterized fn first called as an operand of ! is emitted", {
   c := Box.new(_NotStoreCell(flag : true));
-  assert(!!_not_store_take(i32, _not_store_cell(&c)), "the first call reads the set flag");
-  assert(!_not_store_take(i32, _not_store_cell(&c)), "the first call's store cleared it");
+  assert(!!unsafe(_not_store_take(i32, _not_store_cell(&c))), "the first call reads the set flag");
+  assert(!unsafe(_not_store_take(i32, _not_store_cell(&c))), "the first call's store cleared it");
   d := Box.new(_NotStoreCell(flag : true));
-  assert(!!_not_store_only(u8, _not_store_cell(&d)), "a store with no read before it");
+  assert(!!unsafe(_not_store_only(u8, _not_store_cell(&d))), "a store with no read before it");
   assert(!d.*.flag, "that store ran too");
   w := _NotWrap(i64)(st : Box.new(_NotCell(i64)(flag : true, v : i64(1))));
   assert(!w.take(), "through a generic method: ! of the set flag");

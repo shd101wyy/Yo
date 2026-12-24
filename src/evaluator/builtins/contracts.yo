@@ -2211,7 +2211,7 @@ _build_assert_call :: (
     label : &String,
     is_comptime_fn : bool
   ) -> AstExpr
-)(_build_staged_assert_call(pred, label_pred, label, is_comptime_fn, false));
+)(_build_staged_assert_call(pred, label_pred, label, is_comptime_fn, false, &Option(String).None));
 /// `_build_assert_call`, with the guard's stage chosen by the clause: a
 /// `decided` clause names no run-time value (`requires_names_runtime_value`,
 /// `MOJO_ADOPTION_CANDIDATES.MJ20`), so its guard condition is the bare
@@ -2222,6 +2222,11 @@ _build_assert_call :: (
 /// reads a run-time global) stays a run-time check. Every other clause
 /// keeps `runtime(pred)`, which a definition-time trial evaluates as a
 /// run-time value.
+///
+/// `caller_site` names the function's parameter defaulted to
+/// `caller_location()`, for a `requires`: the precondition is the caller's
+/// to keep, so its runtime panic reports the call's site
+/// (`__yo_panic(msg, loc)`), as the std panics of C6 do.
 _build_staged_assert_call :: (
   fn(
     pred : &AstExpr,
@@ -2229,6 +2234,7 @@ _build_staged_assert_call :: (
     label : &String,
     is_comptime_fn : bool,
     decided : bool,
+    caller_site : &Option(String),
     ensures(
       (is_comptime_fn && ast_expr_is_fn_call_of(&staged_guard, BF_COMPTIME_ASSERT, Option(usize).Some(usize(2)))) || (!is_comptime_fn && ast_expr_is_fn_call_of(&staged_guard, BK_COND, Option(usize).Some(usize(2))))
     )
@@ -2306,11 +2312,16 @@ _build_staged_assert_call :: (
       pred_tok.clone()
     )
   );
+  panic_args := match(
+    caller_site,
+    .Some(site) => single2(&msg_expr, &_synth_atom(site.clone(), TokenKind.Identifier, pred_tok.clone())),
+    .None => single1(&msg_expr)
+  );
   panic_call := Rc.new(
     AstExprNode.FnCall(
       alloc_global_expr_id(),
       _synth_atom(String.from(BF_PANIC), TokenKind.Identifier, pred_tok.clone()),
-      Rc.new(single1(&msg_expr)),
+      Rc.new(panic_args),
       false,
       pred_tok.clone()
     )
@@ -5526,7 +5537,7 @@ _guard_panic_is :: (fn(pc : &AstExpr, prefix : &String) -> bool)(
     Rc(.FnCall(_, ph, Rc(pargs), _, _)) => cond(
       (
         match(ph, Rc(.Atom(_, pt)) => (pt.*.*.value.* == BF_PANIC), Rc(.FnCall(_, _, _, _, _)) => false) &&
-          (pargs.len() == usize(1))
+          (pargs.len() >= usize(1))
       ) =>
         match(
           pargs.get(usize(0)).cloned(),
@@ -6235,7 +6246,11 @@ wrap_function_body_with_contracts :: (
     /// literal): the key of the scope their free names are read in
     /// (`clause_scope_of`). `.None` for the function's own clauses, which are
     /// written in the scope the body is evaluated in.
-    clause_scope : &Option(String)
+    clause_scope : &Option(String),
+    /// The parameter defaulted to `caller_location()`, if the function has
+    /// one: a failed `requires` panics at the call's site
+    /// (`_build_assert_call`).
+    caller_site : Option(String)
   ) -> AstExpr
 )({
   if((requires_exprs.len() == usize(0)) && (ensures_exprs.len() == usize(0)), {
@@ -6325,7 +6340,8 @@ wrap_function_body_with_contracts :: (
             &p,
             String.from("requires failed"),
             is_comptime_fn,
-            match(splice_requires_decided.get(ri).copied(), .Some(d) => d, .None => false)
+            match(splice_requires_decided.get(ri).copied(), .Some(d) => d, .None => false),
+            &caller_site
           )
         );
       },
@@ -6854,7 +6870,15 @@ export(
 /// (GENERATORS G15, `src/evaluator/builtins/gen.yo`): the splice's own
 /// assert, `old(...)` hoisting, binding and renaming.
 contract_reject_not_ghost_context :: (fn(expr : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))(_reject_not_ghost_context(expr, ctx));
-contract_assert_call :: (fn(pred : &AstExpr, label_pred : &AstExpr, label : &String) -> AstExpr)(_build_assert_call(pred, label_pred, label, false));
+contract_assert_call :: (
+  fn(
+    pred : &AstExpr,
+    label_pred : &AstExpr,
+    label : &String,
+    // The assert is a call.
+    ensures(match(&r, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))
+  ) -> (r : AstExpr)
+)(_build_assert_call(pred, label_pred, label, false));
 contract_hoist_old :: (fn(e : &AstExpr, snapshots : &mut ArrayList(AstExpr)) -> AstExpr)(_hoist_old_in(e, snapshots, &String.from(":=")));
 contract_synth_atom :: (fn(value : &String, src_tok : &Token) -> AstExpr)(_synth_atom(value, TokenKind.Identifier, src_tok));
 contract_rename_names_fresh :: (fn(e : &AstExpr, from : &ArrayList(String), to : &ArrayList(String)) -> AstExpr)(_rename_names_fresh(e, from, to));

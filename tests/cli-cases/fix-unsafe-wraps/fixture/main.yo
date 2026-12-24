@@ -1,0 +1,57 @@
+// VERDICTS-112 UA-A: `yo fix --unsafe-wraps` wraps every raw operation written
+// outside `unsafe(...)` and unwraps every `unsafe(...)` that wraps none.
+{ println } :: import("std/fmt");
+c_include("<stdlib.h>", abs : (fn(x : int) -> int));
+
+read :: (fn(p : *i32) -> i32)(p.*);
+bump :: (fn(p : *i32) -> unit)({
+  p.* = (p.* + i32(1));
+});
+Flag :: newtype(on : bool);
+impl(Flag, Send());
+
+// A generic body is not judged by one instance: this wrap stays.
+Pair :: struct(first : i32);
+first_of :: (fn(generic(T : Type), x : T, duck(T)) -> i32)(unsafe(x.first));
+
+// A call of a method that takes its receiver's address is wrapped whole, not
+// the receiver alone.
+Area :: trait(area : (fn(self : &*Self) -> i32));
+Square :: struct(side : i32);
+impl(Square, Area(area : (fn(self : *Self) -> i32)(self.*.side * self.*.side)));
+area_of :: (fn(s : &Dyn(Area)) -> i32)(s.area());
+
+// A clause's site ends where it is written, not at the function's type; a
+// reference result's body is the wrapped lend.
+Cell :: struct(_at : *i32);
+at :: (fn(c : &Cell, ensures(addr_of(r.*) == c._at)) -> (r : &(i32, c)))(&c._at.*);
+
+// Destructuring a union reads a member: the binding is wrapped, and its name
+// stays bound after it.
+Word :: union(bits : i32, on : bool);
+bits_of :: (fn(w : Word) -> i32)({
+  { bits : b } := w;
+  b
+});
+
+// An expected error is not a site: its text stays.
+comptime_expect_error({
+  y := i32(1);
+  q := addr_of(y);
+}, "is a raw operation");
+
+main :: (fn() -> unit)({
+  x := i32(41);
+  p := addr_of(x);
+  bump(p);
+  println(read(p));
+  println(abs(int(-2)));
+  same := unsafe(x == i32(42));
+  println(&same);
+  (sq : Box(Dyn(Area))) = dyn(Box.new(Square(side : i32(3))));
+  println(area_of(&sq.*));
+  println(bits_of(Word(bits : i32(5))));
+  println(first_of(Pair(first : i32(7))));
+  println(at(&Cell(_at : p)).*);
+});
+export(main);

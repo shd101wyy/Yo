@@ -30,6 +30,7 @@ pragma(Pragma.AllowUnsafe);
   make_err_expr,
   BF_DOT,
   BK_BEGIN,
+  BF_UNSAFE,
   BK_COND,
   BK_RETURN,
   BK_WHILE,
@@ -54,7 +55,6 @@ pragma(Pragma.AllowUnsafe);
   BF_ADDRESS_OF,
   is_mut_binding,
   ast_rewritten_node,
-  BF_UNSAFE,
   ast_expr_strip_unsafe,
   ast_transparent_node,
   transparent_operand_id,
@@ -8485,9 +8485,9 @@ export(are_values_equal);
 f64_raw_roundtrip :: (fn(v : f64) -> String)({
   { snprintf } :: import("std/libc/stdio");
   buffer := Array(u8, usize(40)).fill(u8(0));
-  buffer_ptr := addr_of(buffer(usize(0)));
+  buffer_ptr := unsafe(addr_of(buffer(usize(0))));
   _n := unsafe(snprintf((*char)(buffer_ptr), usize(40), "%.17g", v));
-  String.from_cstr(buffer_ptr).unwrap()
+  unsafe(String.from_cstr(buffer_ptr)).unwrap()
 });
 /// The `FloatLit` text of the `f64` `v` as a value of the float type `ty`: an
 /// `f32` holds `v` rounded to `f32`, as C's conversion rounds it at run time
@@ -9052,7 +9052,10 @@ block_local_tail_binding :: (fn(stmts : &ArrayList(AstExpr), tail : &AstExpr, at
 /// block has ended no longer finds. `atoms_ok` is `ref_chain_leaves_of`'s
 /// (`deref_rule_applies` at the chain): where a bare name is not read as a
 /// reference, a block's tail binding is no leaf either, as there.
-result_chain_leaves_into :: (fn(e : &AstExpr, out : &mut ArrayList(AstExpr), atoms_ok : bool, ctx : &EvalContext) -> unit)({
+result_chain_leaves_into :: (fn(written : &AstExpr, out : &mut ArrayList(AstExpr), atoms_ok : bool, ctx : &EvalContext) -> unit)({
+  // A wrapped arm (`cond(c => unsafe(f(x)), …)`) is the node it wraps.
+  operand := ast_transparent_node(written);
+  e := &operand;
   match(
     e,
     Rc(.FnCall(_, _, Rc(c_args), _, _)) => {
@@ -19255,7 +19258,7 @@ _invariant_origin_pairs :: (
       Rc(.Struct({ field_types : ip_vfs, type_arguments : ip_vtas })) => {
         ip_inv := (under_mut || is_unsafe_cell_type(r));
         // The same instance on both sides gives the same pairs every time.
-        ip_same := __yo_ptr_eq(r, v);
+        ip_same := unsafe(__yo_ptr_eq(r, v));
         if(ip_same && _nominal_seen_is_done(seen, r, ip_inv), {
           return(());
         });
@@ -19276,7 +19279,7 @@ _invariant_origin_pairs :: (
       v,
       Rc(.EnumT({ variant_fields : ip_vvf, type_arguments : ip_vetas })) => {
         ip_inv := (under_mut || is_unsafe_cell_type(r));
-        ip_same := __yo_ptr_eq(r, v);
+        ip_same := unsafe(__yo_ptr_eq(r, v));
         if(ip_same && _nominal_seen_is_done(seen, r, ip_inv), {
           return(());
         });

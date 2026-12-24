@@ -17,7 +17,7 @@ pragma(Pragma.AllowUnsafe);
 { EvalContext } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { decode_str_lit_escapes } :: import("../values/string.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error } :: import("../memory-safety.yo");
 { format_error_message } :: import("../../error.yo");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
@@ -842,17 +842,17 @@ evaluate_asm :: (
   ) -> Result(AstExpr, AnyError)
 )({
   tok := ast_expr_token(expr);
-  // Phase C privilege gate.
-  if(!is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
+  // Inline assembly is a raw operation (VERDICTS-112): it is written inside
+  // `unsafe(...)`.
+  if(!unsafe_gate(&tok, expr, &String.from("inline assembly"), false), {
     return(
       .Err(
         dyn(
           Box.new(
-            format_error_message(
+            raw_operation_error(
               &tok,
-              String.from(
-                "'asm(...)' is not available in safe code.\n\nInline assembly can corrupt memory, violate calling conventions, and\nbreak the type system. To use it, declare at the top of this file:\n\n    pragma(Pragma.AllowUnsafe);"
-              )
+              &String.from("Inline assembly ('asm(...)')"),
+              &String.from("Inline assembly can corrupt memory, violate calling conventions and break the type system; the compiler checks none of it.")
             )
           )
         )
@@ -1176,23 +1176,9 @@ evaluate_global_asm :: (
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
 )({
+  // A `global_asm(...)` declaration is legal in any file; `yo unsafe-report`
+  // lists it (VERDICTS-112).
   tok := ast_expr_token(expr);
-  if(!is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from(
-                "'global_asm(...)' is not available in safe code. Declare 'pragma(Pragma.AllowUnsafe);' at the top of the file to use inline assembly."
-              )
-            )
-          )
-        )
-      )
-    )
-  });
   args := _fn_call_args_of(expr);
   if(args.len() == usize(0), {
     return(

@@ -777,7 +777,7 @@ main :: (fn() -> unit)({
 });
 ```
 
-原始指针（`*T`、`?*T`）不是引用：它的值不携带来源，也不借用任何位置，因此持有它的 struct 不是持有者，可以放进 `Rc`。名义类型的来源是其类型实参的来源——上面的 `HashMap(K, &T)` 仍是 E0909，`ArrayList(&T)` 与 `Box(&T)` 携带 `T` 的来源——而不是穿过原始指针所指类型的遍历（见 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe逐操作审计标记)）。
+原始指针（`*T`、`?*T`）不是引用：它的值不携带来源，也不借用任何位置，因此持有它的 struct 不是持有者，可以放进 `Rc`。名义类型的来源是其类型实参的来源——上面的 `HashMap(K, &T)` 仍是 E0909，`ArrayList(&T)` 与 `Box(&T)` 携带 `T` 的来源——而不是穿过原始指针所指类型的遍历（见 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe哪些操作写在里面)）。
 
 ## 元素访问与迭代
 

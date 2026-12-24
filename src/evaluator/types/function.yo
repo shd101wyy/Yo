@@ -66,7 +66,6 @@ pragma(Pragma.AllowUnsafe);
   type_prohibits_comptime_modifier,
   type_contains_some_type,
   type_holds_unsafe_cell,
-  parameter_type_contains_raw_ptr,
   get_all_some_types,
   enum_phantom_type_arg_somes,
   is_bound_closure_identity,
@@ -83,7 +82,7 @@ pragma(Pragma.AllowUnsafe);
   unsized_by_value_error
 }
 :: import("../../types/utils.yo");
-{ is_implicitly_unsafe_capable_file, reject_reserved_binder } :: import("../memory-safety.yo");
+{ reject_reserved_binder } :: import("../memory-safety.yo");
 { subst_new, subst_add, subst_adopt_own_resolution, subst_lookup, substitute, Substitution } :: import("../../types/substitution.yo");
 {
   get_value_of_some_type_from_env,
@@ -3008,26 +3007,6 @@ evaluate_function_parameter :: (
       )
     }
   );
-  // Raw-view naming gate (plans/archive/SLICE_REWORK.md): a SAFE file may not
-  // annotate a parameter with a type whose representation carries a raw
-  // pointer (`*[T]`, structs wrapping *(T), ...). The prelude's
-  // `Allocator` passes as an opaque handle (plans/reference/ALLOCATOR_PLACEMENT.md A2).
-  if(!ctx.unsafe_context &&
-    !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(expr).*.module_path.*.clone())) &&
-      parameter_type_contains_raw_ptr(&final_param_type), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `Raw-pointer-carrying types ('${type_to_string(&final_param_type)}') are not available in safe code.\n\nUse owned collections (ArrayList/String), 'name : &mut T' parameters for in-place mutation, or 'str' for static string views. If this file genuinely needs the raw view, add 'pragma(Pragma.AllowUnsafe);' at the top.`
-            )
-          )
-        )
-      )
-    );
-  });
   // `Origin` is a kind a signature declares in `generic(...)` (decision 43
   // step 2), or a type constructor declares as `comptime(p) : Origin`
   // (step 3, N2a; whether the function is a type constructor is checked once
@@ -6999,6 +6978,30 @@ purge_function_side_tables :: (fn(ids : &ArrayList(String)) -> unit)({
   });
 });
 export(evaluate_function_type, _resolve_some_types_deep);
+/// The label of the parameter whose default is `caller_location()` (the
+/// call's site), `.None` when no parameter has it. `defaults` and `labels`
+/// are a function's per-parameter defaults and labels.
+caller_site_param :: (
+  fn(
+    defaults : &ArrayList(Option(AstExpr)),
+    labels : &ArrayList(String),
+    // The label is the parameter's own.
+    ensures(r.is_none() || ((defaults.len() > usize(0)) && (labels.len() > usize(0))))
+  ) -> (r : Option(String))
+)({
+  (i : usize) = usize(0);
+  while(i < defaults.len(), i = (i + usize(1)), {
+    match(
+      defaults.get(i).cloned(),
+      .Some(.Some(d)) => if(is_caller_location_default(&d), {
+        return(labels.get(i).cloned());
+      }),
+      _ => ()
+    );
+  });
+  .None
+});
+export(caller_site_param);
 /// Total entries across the per-function side tables (the B2 plateau test's probe).
 function_side_table_entry_count :: (fn() -> usize)(g_func_param_defaults.with(_c_len_3) + g_func_variadic_params.with(_c_len_4) + g_func_param_assigned_values.with(_c_len_3) + g_func_param_comptime.with(_c_len_5) + g_func_return_type_expr.with(_c_len_6) + g_func_param_default_exprs.with(_c_len_7) + g_func_param_type_exprs.with(_c_len_8) + g_func_where_constraints.with(_c_len_9) + g_func_binder_vars.with(m => m.len()) + g_func_where_clause_exprs.with(_c_len_10) + g_func_requires_exprs.with(_c_len_10) + g_func_ensures_exprs.with(_c_len_10) + g_func_decreases_expr.with(_c_len_6) + g_func_assumed_body.with(_c_len_2) + g_func_gen_body.with(_c_len_2) + g_func_refined_params.with(_c_len_11) + g_func_return_label.with(_c_len_12));
 export(purge_function_side_tables, function_side_table_entry_count);
