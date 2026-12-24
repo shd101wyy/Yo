@@ -8,9 +8,9 @@
 { ArrayList } :: import("std/collections/array-list");
 { assert, panic } :: import("std/assert");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, some_t_bounds, t_reference, t_reference_with_origin, t_origin_named, t_origin_static, t_origin_elided, t_origin_kind, t_maybe_sized_kind, t_slice } :: import("../../src/types/definitions.yo");
-{ t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments } :: import("../../src/types/creators.yo");
+{ t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments } :: import("../../src/types/creators.yo");
 { CaptureBorrow, register_capture_borrows, note_gen_struct, note_scoped_handle_type } :: import("../../src/types/utils.yo");
-{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_walk_new, type_view, positions, static_positions, relate, part, result_unions, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
+{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, result_unions, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, OriginKind, PlaceId, Step } :: import("../../src/yir/body.yo");
 { Facts, FactsError, Loan, STATIC_VAR, var_text, known_inside, facts_text } :: import("../../src/evaluator/loans/facts.yo");
@@ -420,7 +420,7 @@ test("§4.6 a call: both arguments of `(T, T)` go to the one `T`", {
   t := t_some_t(&String.from("T"), usize(1));
   r := _ref(&t_i32(), "x");
   mut(binds) := ArrayList(TypeBinding).new();
-  binds.push(TypeBinding(id : _id_of(&t), ty : t_reference(&t_i32(), false)));
+  binds.push(type_binding(_id_of(&t), &t_reference(&t_i32(), false)));
   declared := TypeView(ty : _tuple(&t, &t), bindings : binds);
   mut(w) := _new_walk();
   _same(_related_in(&mut w, &type_view(&_tuple(&r, &_ref(&t_i32(), "y"))), &declared), "0>0 1>0 ", "two arguments, one T");
@@ -430,6 +430,46 @@ test("§4.6 a call: both arguments of `(T, T)` go to the one `T`", {
     .Err(e) => panic(&shape_error_text(&e))
   );
 });
+/// The positions of `(a, b)`, `a` and `b` two slots of one signature whose
+/// binders `names` are bound to `types`, at a call where they are `insts`.
+_grouped :: (fn(slots : &ArrayList(TypeValue), names : &(str, static), types : ArrayList(TypeValue), insts : &ArrayList(TypeValue)) -> String)({
+  mut(w) := _new_walk();
+  bindings := match(bind_by_name(slots, &_strs(names), &types), .Ok(bs) => bs, .Err(e) => return(shape_error_text(&e)));
+  known := match(bind_from_instance(bindings, slots, insts), .Ok(bs) => bs, .Err(e) => return(shape_error_text(&e)));
+  match(positions(&mut w, &TypeView(ty : _tuple(&slots(usize(0)), &slots(usize(1))), bindings : known)), .Ok(ps) => _shown(&ps), .Err(e) => shape_error_text(&e))
+});
+test("§4.6 a call: two variables of one name are one binder", {
+  r := t_reference(&t_i32(), false);
+  slots := _two(&t_some_t(&String.from("T"), usize(1)), &t_some_t(&String.from("T"), usize(1)));
+  _same(_grouped(&slots, "T", _one(&r), &_two(&r, &r)), "R ", "one T");
+  apart := _two(&t_some_t(&String.from("T"), usize(1)), &t_some_t(&String.from("U"), usize(1)));
+  _same(_grouped(&apart, "T U", _two(&r, &r), &_two(&r, &r)), "R R ", "T and U");
+});
+test("§4.6 a call: an associated type holds what the variable it is of does", {
+  // `(I, Option(I.Item))` with `I <: Get`, `Get :: trait(Item : Type)`.
+  item := t_some_t(&String.from("Item"), usize(1));
+  get := t_trait(&String.from("Get"), _strs("Item"), _strs("Item"), _one(&item));
+  bounded := Rc.new(
+    TypeValueNode.SomeT(
+      String.from("i_id"),
+      String.from("I"),
+      usize(1),
+      t_type(),
+      some_t_bounds(_one(&get), ArrayList(usize).new(), ArrayList(TypeValue).new(), ArrayList(usize).new()),
+      Option(TypeValue).None,
+      Option(TypeValue).None
+    )
+  );
+  r := t_reference(&t_i32(), false);
+  slots := _two(&bounded, &_opt(&item));
+  _same(_grouped(&slots, "I", _one(&r), &_two(&r, &_opt(&r))), "R ", "one position");
+  // Which of the two an item has, the signature does not say.
+  both := _tuple(&r, &r);
+  _same(_grouped(&slots, "I", _one(&both), &_two(&both, &_opt(&r))), "R ", "two positions are one");
+  // A variable no trait of `I` has stays apart.
+  other := _two(&bounded, &t_some_t(&String.from("U"), usize(1)));
+  _same(_grouped(&other, "I U", _two(&r, &r), &_two(&r, &r)), "R R ", "I and U");
+});
 test("§4.6 a call: an origin parameter is what the call binds it to", {
   // `V(p, q)` as a signature writes it, `p` and `q` its own origin variables.
   p := _origin_binder("p");
@@ -437,7 +477,7 @@ test("§4.6 a call: an origin parameter is what the call binds it to", {
   declared := _view_two(&p, &q);
   _same(_positions_of(&declared), "A A ", "two origin arguments");
   mut(binds) := ArrayList(TypeBinding).new();
-  binds.push(TypeBinding(id : _id_of(&q), ty : _origin("y")));
+  binds.push(type_binding(_id_of(&q), &_origin("y")));
   mut(w) := _new_walk();
   match(
     positions(&mut w, &TypeView(ty : Rc.clone(declared), bindings : binds)),
