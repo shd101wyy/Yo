@@ -178,9 +178,6 @@ Arc.make_mut(&mut b) = i32(2); // b gets a cell of its own
 assert((a.* == i32(1)) && (b.* == i32(2)), "a is unchanged");
 ```
 
-Safe code can call `Arc.try_unwrap` only: the compiler rejects `Arc.get_mut` and
-`Arc.make_mut` there, as calls that may write through an atomic object.
-
 ## Choosing a tool
 
 | Need                                  | Preferred tool            |
