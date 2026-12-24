@@ -274,7 +274,11 @@ statement  assign(place, rvalue)
   with its own temporary. No emitter chooses an order.
 - **A move is written `move`**, at the statement that moves. `copy` is legal only at a `Copy` type.
 - **A drop is a statement**, placed by the builder from the evaluator's lists (`LOAN_FACTS_PASS` §4.4), and so is
-  the end of a local's storage. `drop(x, consume)` is `consume(x)` and `drop(x)`.
+  the end of a local's storage. `drop(x, consume)` is `consume(x)` and `drop(x)`. A scope ends local by local, in
+  reverse declaration order: each local's `drop`, when it has one, and directly after it that local's
+  `storage_dead`, so a local declared later is dead before an earlier one is dropped (ruling of 2026-12-24; H6).
+  A statement's temporaries end after their statement; a by-value parameter is dropped last and has no
+  `storage_dead`.
 - **A run-time check is a statement of its own kind**, not a branch to a `panic`, so that a pass can find, count,
   prove or remove it, and so that it carries its clause. A contract clause that runs is recorded today as
   `cond({ P } => (), true => panic)` (`builtins/contracts.yo`); the builder may lower it that way in L1 and must
