@@ -9,7 +9,7 @@
 ```yo
 next_of :: (fn(comptime(o) : Option(i32)) -> comptime(Option(i32)))({
   v :: try(o);
-  .Some(v + i32(1))
+  Option(i32).Some(v + i32(1))
 });
 ```
 
@@ -26,3 +26,6 @@ body has no `:=`.
 
 In such a body (`in_compile_time_fn_body`) the expansion binds with `::`. Test: `tests/try.test.yo`, "try in the body of
 a function that returns a compile-time value".
+
+What stays: a compile-time call in which the `return` is taken is refused, for `try`, `??` and a written `match` alike
+([issue](../2026-12-24-a-return-in-an-operand-is-refused-in-a-compile-time-call-that-takes-it.md)).

@@ -1,0 +1,77 @@
+$ ! for f in result reference mut-reference never-absent result-field reference-payload owned-reference-payload option-on-the-right chain wrong-type field moved mixed binding compound; do echo "# $f"; YO_STD="$REPO_ROOT/std" "$YO_SELF_BIN" check $f.yo 2>&1 | grep -E "^error|^ +-->|^help"; done
+# result
+error[E0639]: `??` takes an `Option` on its left, and the type of this is `Result(i32, bool)`: `??` would drop the error without a word.
+  --> result.yo:3:10
+help: return the error with `try(parse(true))`, drop it in writing with `parse(true).ok() ?? …`, or use it with `parse(true).unwrap_or_else(e => …)` or a `match`
+help: run `yo explain E0639` for more information
+# reference
+error[E0639]: the left side of `??` is a reference to an `Option(i32)`, and `??` takes the `Option` itself, by value.
+  --> reference.yo:1:42
+help: `o.as_ref() ?? …` yields a reference to the payload (and the right side is a reference too), `o.clone() ?? …` a copy of it
+help: run `yo explain E0639` for more information
+# mut-reference
+error[E0639]: the left side of `??` is a reference to an `Option(i32)`, and `??` takes the `Option` itself, by value.
+  --> mut-reference.yo:1:46
+help: `o.as_ref() ?? …` yields a reference to the payload (and the right side is a reference too), `o.clone() ?? …` a copy of it
+help: run `yo explain E0639` for more information
+# never-absent
+error[E0639]: `??` takes an `Option` on its left, and the type of this is `i32`, which is never absent.
+  --> never-absent.yo:3:10
+help: write `n` alone
+help: run `yo explain E0639` for more information
+# result-field
+error[E0639]: `??` takes an `Option` on its left, and the type of this is `Result(String, bool)`: `??` would drop the error without a word.
+  --> result-field.yo:5:10
+help: return the error with `try(j.out)`, drop it in writing with `j.out.ok() ?? …`, or use it with `j.out.unwrap_or_else(e => …)` or a `match`
+help: run `yo explain E0639` for more information
+# reference-payload
+error[E0605]: the right side of `??` is the value used when the left side is `.None`, so its type is the payload's, `&i32`, and the type of this is `i32`.
+  --> reference-payload.yo:4:30
+help: `xs.get(usize(0)).copied() ?? …` yields `i32`
+help: run `yo explain E0605` for more information
+# owned-reference-payload
+error[E0605]: the right side of `??` is the value used when the left side is `.None`, so its type is the payload's, `&String`, and the type of this is `String`.
+  --> owned-reference-payload.yo:5:30
+help: `xs.get(usize(0)).cloned() ?? …` yields `String`
+help: run `yo explain E0605` for more information
+# option-on-the-right
+error[E0605]: the right side of `??` is the value used when the left side is `.None`, so its type is the payload's, `i32`, and the type of this is `Option(i32)`.
+  --> option-on-the-right.yo:4:15
+help: to try another `Option` next and then a value, group to the right: `a ?? (b ?? c)`; for an `Option` result, `a.or(b)`
+help: run `yo explain E0605` for more information
+# chain
+error[E0605]: the right side of `??` is the value used when the left side is `.None`, so its type is the payload's, `i32`, and the type of this is `Option(i32)`.
+  --> chain.yo:4:15
+help: to try another `Option` next and then a value, group to the right: `a ?? (b ?? c)`; for an `Option` result, `a.or(b)`
+help: run `yo explain E0605` for more information
+# wrong-type
+error[E0605]: the right side of `??` is the value used when the left side is `.None`, so its type is the payload's, `i32`, and the type of this is `comptime_str`.
+  --> wrong-type.yo:3:15
+help: run `yo explain E0605` for more information
+# field
+error[E0901]: use of moved value: cannot copy `u.name`, whose type `Option(String)` is move-only, and it cannot be moved either: it is a field of another value, and moving it out would leave that value partly moved (Yo has no partial moves). Move the whole value instead.
+  --> field.yo:5:11
+help: `??` takes its left side by value. To keep `u.name`: `u.name.as_ref() ?? …` yields a reference to the payload (and the right side is a reference too), `u.name.clone() ?? …` copies it, `u.name.take() ?? …` moves the payload out and leaves `.None` in its place (the owner must be mutable)
+help: run `yo explain E0901` for more information
+# moved
+error[E0901]: use of moved value: `name`
+  --> moved.yo:5:9
+help: `??` takes its left side by value. To keep `name`: `name.as_ref() ?? …` yields a reference to the payload (and the right side is a reference too), `name.clone() ?? …` copies it
+help: run `yo explain E0901` for more information
+  --> moved.yo:4:10
+# mixed
+error[E0003]: Adjacent different operators need parentheses to clarify grouping (near ??).
+  --> mixed.yo:3:12
+help: run `yo explain E0003` for more information
+# binding
+error: Operator "??" is reserved and cannot be bound or overloaded.
+  --> binding.yo:1:2
+# compound
+error[E0010]: Yo has no compound assignment: `??=` is an operator followed by `=`. Write the assignment out: `a = .Some(a ?? i32(1))`.
+  --> compound.yo:3:5
+help: run `yo explain E0010` for more information
+rc=0
+$ ! cp compound.yo fixed.yo; YO_STD="$REPO_ROOT/std" "$YO_SELF_BIN" fix fixed.yo > /dev/null 2>&1; sed -n 3p fixed.yo; YO_STD="$REPO_ROOT/std" "$YO_SELF_BIN" check fixed.yo 2>&1 | grep -E "^error" || echo accepted
+  a = .Some(a ?? i32(1));
+accepted
+rc=0
