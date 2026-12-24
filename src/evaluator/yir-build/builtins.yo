@@ -1471,7 +1471,10 @@ lower_builtin :: (
           // `addr_of(p.*)`, whose `p.*` it made and gave no record: the
           // pointer is its object.
           made := (lx.info_opt(&written).is_none() && ast_expr_is_fn_call_of(&written, BF_DOT, Option(usize).Some(usize(2))));
-          named := if(made, try(_arg(lx, &written, usize(0))), written);
+          // `written` is cloned, not moved: under an `ensures`, a local moved in
+          // one branch is dropped again by a `return` in a later `match` arm
+          // (`_m3_consumed_for_arm`, exprs/begin.yo), and the seed emits this.
+          named := if(made, try(_arg(lx, &written, usize(0))), Rc.clone(written));
           // A raw pointer to the referent is borrowed through, not lent
           // itself: `p` for a `-> &T` with `p : *T`.
           through := match(want, .Into(dest) => lx.pointer_as_reference(&try(lx.type_of(&named)), dest), _ => Option(bool).None);
