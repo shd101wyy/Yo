@@ -46,6 +46,13 @@ TokenData :: struct(
   /// beside `kind` so it fills the padding after the 4-byte enum: the
   /// struct stays the size it was.
   (written : bool) ?= false,
+  /// True for a token of a signature (a clause, a result type) that an exit
+  /// check splices into the body (`signature_part`). It keeps its position in
+  /// the signature, for messages and for the loan rules, and it is no part
+  /// of the body's own source: the rules that read the extent of a tree off
+  /// its tokens compare only tokens of one side (`tokens_of_one_source`).
+  /// Beside `written`, in the same padding.
+  (spliced : bool) ?= false,
   /// The token's text, a SHARED cell like `input`/`module_path` below:
   /// identifier, keyword, operator, dot and number tokens take the
   /// canonical cell of `intern_token_str` (one per distinct text), the
@@ -95,6 +102,13 @@ TokenData :: struct(
 );
 derive(TokenData, Eq(TokenData));
 Token :: Rc(TokenData);
+/// Whether `a` and `b` are positions in one source text: of one module, and
+/// both of the code written there or both of a spliced signature part
+/// (`TokenData.spliced`). Only such two are ordered by `character` when the
+/// extent of a tree is read off its tokens.
+tokens_of_one_source :: (fn(a : &Token, b : &Token, ensures(!r || (a.*.*.spliced == b.*.*.spliced))) -> (r : bool))(
+  (a.*.*.spliced == b.*.*.spliced) && (a.*.*.module_path == b.*.*.module_path)
+);
 is_operator_char :: (fn(c : rune) -> bool)(
   cond(
     (c.char == u32(61)) => true,
@@ -304,6 +318,7 @@ find_matching_bracket :: (fn(tokens : &ArrayList(Token), start : usize) -> Optio
   .None
 });
 export(
+  tokens_of_one_source,
   TokenKind,
   Token,
   TokenData,
