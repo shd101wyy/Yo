@@ -763,6 +763,42 @@ _bound :: (fn(inside : bool) -> _Built)({
   c.ret();
   c.done()
 });
+/// N4 through a reference. `q := &…` of `x.f0` or of `y`, and
+/// `(ra : &(i32, x)) = &q.*`: the loan of `q.*` crosses a `deref-ref`, and
+/// `q`'s origin flows beside it.
+///
+/// ```text
+/// 2  q = ref(&, x.f0)        or `ref(&, y)`
+/// 3  ra = ref(&, q.*)
+/// 4  read(ra.*)
+/// ```
+_bound_through :: (fn(inside : bool) -> _Built)({
+  mut(c) := _C.new("bound_through", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  y := c.local(LocalKind.Named, "y", u32(0));
+  q := c.local(LocalKind.Named, "q", u32(1));
+  ra := c.local(LocalKind.Named, "ra", u32(1));
+  x_ := c.whole(x);
+  y_ := c.whole(y);
+  part := c.field(x_, u32(0));
+  behind := c.deref(q, false);
+  ra_star := c.deref(ra, false);
+  mut(places) := ArrayList(PlaceId).new();
+  places.push(x_);
+  c.b.add_position_bound(ra, u32(0), &places);
+  c.at(u32(1));
+  c.set(x);
+  c.set(y);
+  c.at(u32(2));
+  c.ref_(q, false, if(inside, part, y_));
+  c.at(u32(3));
+  s := c.ref_(ra, false, behind);
+  c.flow(s, _p(q, u32(0)), _p(ra, u32(0)));
+  c.at(u32(4));
+  c.read(ra_star);
+  c.ret();
+  c.done()
+});
 /// Rule 3. `r := &mut G.f0`, a call or a drop, and a store through `r`
 /// before or after it:
 ///
@@ -2150,6 +2186,10 @@ test("loans solve: N3, nothing flows into static", {
 test("loans solve: N4, a bound variable takes only loans of its places", {
   assert(_is(&_bound(false), Switches.all(), "E0923@2:N4"), "a loan of another place enters a bound variable");
   assert(_accepted(&_bound(true)), "a loan of a part of the bound's place is refused");
+  // A loan of what a reference points at stands for that reference's
+  // origin, which flows beside it and is judged by its own loans.
+  assert(_accepted(&_bound_through(true)), "a reborrow through a reference that holds a loan of the bound's place is refused");
+  assert(_is(&_bound_through(false), Switches.all(), "E0923@3:N4"), "a reborrow through a reference that holds a loan of another place enters a bound variable");
 });
 test("loans solve: rule 3, no loan of a mutable global is live after a call or a drop", {
   assert(_is(&_global(true, false), Switches.all(), "E0911@2:rule-3"), "a loan of a mutable global is live across a call");
