@@ -322,16 +322,16 @@ lower_recorded :: (
 /// Give the body the clauses its function's signature writes, in written
 /// order (`Signature.clauses`), and say when the function is `assumed()`. A
 /// signature has one order, `requires`, `ensures`, `decreases`; another is
-/// an error. They are read by the id of the body's own function value, the
-/// definition's in an instance, so an instance has its definition's clauses,
-/// and a literal that takes its contract from a trait's member has the
-/// member's. A body that is no function's has none.
+/// an error. They are read by the definition's id (`_signature_id`), so an
+/// instance has its definition's clauses, and a literal that takes its
+/// contract from a trait's member has the member's. A body that is no
+/// function's has none.
 ///
 /// `runs` is the splice's own answer (`requires_enforced_flags`,
 /// `ensures_spliced_flags`). A clause about the steps of a generator or a
 /// coroutine does not run in this body: its checks are in the literal's.
 declare_clauses :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.clauses.len() >= old(lx.b.body.signature.clauses.len()))) -> unit)({
-  id := match(&lx.spec.func_value, .Some(Rc(.FuncVal(data, _))) => data.*.*.func_id.clone(), _ => return(()));
+  id := match(_signature_id(lx), .Some(registered) => registered, .None => return(()));
   if(has_func_assumed_body(&id), {
     lx.b.assume();
   });
@@ -353,6 +353,16 @@ declare_clauses :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.clauses.len(
     .None => ()
   );
 });
+/// The id under which the signature of the body's function is registered
+/// (`BodySpec.signature_fn`, else its own function value's). In an instance
+/// it is the definition's. `.None` for a body that is no function's.
+_signature_id :: (fn(lx : &Lower, ensures(lx.spec.signature_fn.is_none() || id.is_some())) -> (id : Option(String)))(
+  match(
+    &lx.spec.signature_fn,
+    .Some(registered) => .Some(registered.clone()),
+    .None => match(&lx.spec.func_value, .Some(Rc(.FuncVal(data, _))) => .Some(data.*.*.func_id.clone()), _ => .None)
+  )
+);
 /// Whether a value of type `ty` carries a refinement's promise: `ty` is a
 /// `refine(T, p)`, refers to one, or has one among its elements, its type
 /// arguments or its fields. What a raw pointer points at is not asked.
@@ -402,7 +412,7 @@ declare_promise :: (
   if(!_is_refined(slot), {
     return(());
   });
-  declared := match(&lx.spec.func_value, .Some(Rc(.FuncVal(data, _))) => get_func_param_type_exprs(&data.*.*.func_id).get(i).cloned(), _ => .None);
+  declared := match(_signature_id(lx), .Some(id) => get_func_param_type_exprs(&id).get(i).cloned(), .None => .None);
   node := match(&declared, .Some(.Some(e)) => ast_expr_id(e), _ => ast_expr_id(&lx.spec.root));
   at := Rc.clone(lx.b.body.locals(usize(param)).decl);
   _c := lx.b.add_refinement(param, node, &at);
