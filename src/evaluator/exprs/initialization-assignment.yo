@@ -219,7 +219,7 @@
   note_ref_payload_held,
   note_ref_payload_source
 } :: import("../utils.yo");
-{ generate_new_temp_variable_name, debug_knob } :: import("../../utils.yo");
+{ generate_new_temp_variable_name, hidden_local_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { in_unsafe_region, is_unsafe_wrap_fix_mode, reject_reserved_definition, defer_unsafe_wrap_judgment } :: import("../memory-safety.yo");
 { is_io_async_call, await_graph_note_binding } :: import("../async/await-analysis.yo");
@@ -761,7 +761,7 @@ _evaluate_inout_local_binding :: (
     pin_expr.clone(),
     .Some(pp) => {
       pp_tok := ast_expr_token(&pp);
-      pin_name := generate_new_temp_variable_name(&env.module_path().*, usize(pp_tok.*.row), usize(pp_tok.*.column), .None, .Some(pp_tok.*.module_path.*.clone()));
+      pin_name := hidden_local_name("pin", generate_new_temp_variable_name(&env.module_path().*, usize(pp_tok.*.row), usize(pp_tok.*.column), .None, .Some(pp_tok.*.module_path.*.clone())));
       pin_var = add_variable_to_env(env, &pin_name, &pin_type, Option(EvalValue).None, false, false, true, false, &name_tok);
     },
     .None => ()
@@ -804,7 +804,7 @@ _evaluate_inout_local_binding :: (
       range := local_borrow_range_of(expr, var_name.clone(), &name_tok);
       (step_pin : Option(Variable)) = Option(Variable).None;
       if(range.has_repoint, {
-        sp_name := generate_new_temp_variable_name(&env.module_path().*, usize(name_tok.*.row), usize(name_tok.*.column), .None, .Some(name_tok.*.module_path.*.clone()));
+        sp_name := hidden_local_name("pin", generate_new_temp_variable_name(&env.module_path().*, usize(name_tok.*.row), usize(name_tok.*.column), .None, .Some(name_tok.*.module_path.*.clone())));
         step_pin = add_variable_to_env(env, &sp_name, t_unit(), Option(EvalValue).None, false, true, true, false, &name_tok);
         match(&step_pin, .Some(spv) => record_local_borrow_step_pin(ast_expr_id(lhs), &spv.*), .None => ());
       });
@@ -1587,7 +1587,7 @@ _bind_projection_result :: (
   range := local_borrow_range_of(expr, var_name.clone(), &name_tok);
   (step_pin : Option(Variable)) = Option(Variable).None;
   if(range.has_repoint, {
-    sp_name := generate_new_temp_variable_name(&env.module_path().*, usize(name_tok.*.row), usize(name_tok.*.column), .None, .Some(name_tok.*.module_path.*.clone()));
+    sp_name := hidden_local_name("pin", generate_new_temp_variable_name(&env.module_path().*, usize(name_tok.*.row), usize(name_tok.*.column), .None, .Some(name_tok.*.module_path.*.clone())));
     step_pin = add_variable_to_env(env, &sp_name, t_unit(), Option(EvalValue).None, false, true, true, false, &name_tok);
     match(&step_pin, .Some(spv) => record_local_borrow_step_pin(match(view_lhs_id, .Some(vid) => vid, .None => ast_expr_id(name_expr)), &spv.*), .None => ());
   });
@@ -3668,11 +3668,11 @@ ${rhs_str}`
       ),
       .None => Option(Variable).None
     );
-    // Rename `_` to a unique temp name so it is tracked in the frame for drop/RC cleanup.
+    // Give `_` a unique name, so its value is tracked in the frame for drop/RC cleanup.
     actual_lhs_tok := ast_expr_token(&actual_lhs);
     (var_name : String) = cond(
       (actual_lhs_tok.*.value.* == "_") =>
-        generate_new_temp_variable_name(&env.module_path().*, usize(actual_lhs_tok.*.row), usize(actual_lhs_tok.*.column), .None, .Some(actual_lhs_tok.*.module_path.*.clone())),
+        hidden_local_name("discard", generate_new_temp_variable_name(&env.module_path().*, usize(actual_lhs_tok.*.row), usize(actual_lhs_tok.*.column), .None, .Some(actual_lhs_tok.*.module_path.*.clone()))),
       true =>
         actual_lhs_tok.*.value.*.clone()
     );
@@ -3693,10 +3693,13 @@ Use \`::\` for compile-time definitions inside impl.`
         )
       );
     });
-    // Mark as module-level for C file-scope statics.
+    // Mark as module-level for C file-scope statics. A name bound in a block
+    // of a module-level initializer (`G := { s := f(); … }`) is a local of the
+    // module's init function
+    // (issues/fixed/2026-12-24-a-local-in-a-block-of-a-module-level-initializer-is-an-undeclared-c-name.md).
     is_module_level := (
       !effective_is_compile_time_only &&
-        !ctx.is_evaluating_function_body_or_async_block.is_some()
+        !ctx.is_evaluating_function_body_or_async_block.is_some() && !env.in_block()
     );
     // Look up doc comment from pre-computed position-keyed lookup.
     doc_comment_opt := match(

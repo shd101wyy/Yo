@@ -114,7 +114,7 @@
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { register_clause_message, clause_message_of, clause_message_error } :: import("../clause-message.yo");
 { assert, panic } :: import("std/assert");
-{ expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
+{ expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, note_clause_check, lookup_clause_check, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -2405,7 +2405,7 @@ _build_staged_assert_call :: (
       pred_tok.clone()
     )
   );
-  Rc.new(
+  guard := Rc.new(
     AstExprNode.FnCall(
       alloc_global_expr_id(),
       _synth_atom(String.from(BK_COND), TokenKind.Identifier, pred_tok.clone()),
@@ -2413,7 +2413,10 @@ _build_staged_assert_call :: (
       false,
       pred_tok
     )
-  )
+  );
+  // The YIR builder lowers a guard as one `check` and knows it by this record.
+  note_clause_check(&guard, label, ast_expr_id(label_pred));
+  guard
 });
 /// Build a synthetic `name := value` (runtime) or `name :: value` (comptime)
 /// binding. Comptime functions need `::` because a `:=` runtime binding is
@@ -5650,7 +5653,7 @@ reject_message_of_unrun_requires :: (
     if(!match(checkable.get(i).copied(), .Some(c) => c, .None => false), {
       match(
         clause_message_of(&requires_exprs(i)),
-        .Some(m) => return(.Err(clause_message_error(&m, &String.from("This condition cannot run, so nothing would print its message."), &String.from("it quantifies, calls a `logic` function or a ghost-only builtin, or belongs to a `lemma` or a `law`, so only a proof reads it: delete the message")))),
+        .Some(m) => return(.Err(clause_message_error(&m, &String.from("This condition cannot run, so nothing would print its message."), &String.from("it quantifies, calls a `logic` function or a ghost-only builtin, or belongs to a `lemma` or a `law`, so only a proof reads it: delete the message, or, if it is a second condition, write a clause for it, `requires(a), requires(b)`")))),
         .None => ()
       );
     });
@@ -5887,7 +5890,12 @@ signature_part :: (fn(e : &AstExpr, ensures(ast_expr_id(&r) == ast_expr_id(e))) 
       while(i < args.len(), i = (i + usize(1)), {
         new_args.push(recur(&args(i)));
       });
-      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*), Rc.new(new_args), infix.*, _spliced_token(&tok.*)))
+      part := Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*), Rc.new(new_args), infix.*, _spliced_token(&tok.*)));
+      // A clause's guard is recorded by its head's token, and this one is new.
+      if(ast_expr_is_fn_call_of(e, BK_COND, Option(usize).Some(usize(2))), {
+        match(lookup_clause_check(e), .Some(check) => note_clause_check(&part, &check.label, check.clause), .None => ());
+      });
+      part
     }
   )
 );
@@ -7023,4 +7031,4 @@ contract_is_step_clause :: (fn(e : &AstExpr) -> bool)(
 step_clause_checked_at_sites :: (fn(clause : &AstExpr, in_erased_fn : bool) -> bool)(
   !in_erased_fn && contract_is_step_clause(clause)
 );
-export(single1, contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites);
+export(contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites);

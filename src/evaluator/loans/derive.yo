@@ -1,0 +1,1098 @@
+//! From a finished body to the tables of the loan-facts pass
+//! (`plans/backlog/LOAN_FACTS_PASS.md` §3, §4.6, §5.6): `derive_facts` reads a
+//! `Body` (`src/yir/body.yo`) once, in statement order, and fills a `Facts`
+//! (`facts.yo`).
+//!
+//! What a value is, to this file, is a type and for each of its origin positions
+//! the variables it is (`_Value`). A place has those of its local, step by step
+//! (`part`, `relate.yo`): a field's positions are positions of the whole, never
+//! new ones. A statement that carries a value from one place to another relates
+//! the two (`_carry`).
+//!
+//! **A body is read, not completed.** When a statement does not say what a rule
+//! needs, the answer is a `DeriveError`: the body is then not judged, which is
+//! never an acceptance. A constant holds no loan, so nothing is said of one.
+//!
+//! Imports `src/yir/`, `relate.yo` and `src/types/`, nothing of the evaluator.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue, is_static_origin, t_origin_spelled_names, t_reference, no_labels, SharedList, shared_list } :: import("../../types/definitions.yo");
+{ t_u8 } :: import("../../types/creators.yo");
+{ type_holds_unsafe_cell } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, call_operands } :: import("../../yir/body.yo");
+{ operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, positions, result_unions, relate, part, shape_error_text } :: import("./relate.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
+{ is_box_future_type } :: import("../../types/guards.yo");
+{ VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
+// ---------------------------------------------------------------------------
+// What can go wrong
+// ---------------------------------------------------------------------------
+/// Why a body has no facts.
+DeriveFault :: enum(
+  /// Its rows of origin positions do not fit its types.
+  Rows(why : FactsError),
+  /// Two types that a statement relates have no rule (`relate`), or a type
+  /// cannot be read.
+  Shape(why : ShapeError),
+  /// An `opaque` rvalue: its node is not lowered.
+  Unlowered,
+  /// A step that its place's type does not have.
+  NoStep(ty : TypeValue),
+  /// A `deref-raw` through a field that a capture record borrows. The record of
+  /// the evaluator has a raw pointer there, and a place behind one takes no loan,
+  /// so the body's record must have the reference.
+  RawCapture,
+  /// The capture record holds a borrow that no entry of its aggregate shows.
+  HiddenBorrow,
+  /// A call has more or fewer operands than its signature has parameters.
+  OperandCount(operands : u32, parameters : u32),
+  /// A callee has no type for this type parameter of its definition.
+  NoTypeFor(binder : String),
+  /// The callee has no function type.
+  NoSignature,
+  /// A signature spells an origin that is no parameter of it and no origin
+  /// parameter of the body.
+  UnknownOrigin(name : String),
+  /// The value of a `yield` is in no named origin, so nothing says what the
+  /// sequence may hand out.
+  UnnamedYield
+);
+/// A fault and the statement it is in; `.None` for a local's type and for a
+/// place that no statement read.
+DeriveError :: struct(stmt : Option(StmtId), why : DeriveFault);
+derive_error_text :: (fn(e : &DeriveError, ensures(!text.is_empty())) -> (text : String))({
+  at := match(e.stmt, .Some(s) => `s${s}: `, .None => String.from("a local or a place: "));
+  why := match(
+    &e.why,
+    .Rows(w) => match(
+      w,
+      .NoSuchPosition(l, p, n) => `_${l} has ${n} origin positions, and the body names position ${p}`,
+      .TwoRows(l, p) => `the body names position ${p} of _${l} twice`,
+      .NoSuchOrigin(l, p, o) => `position ${p} of _${l} is origin ${o}, which the signature does not have`
+    ),
+    .Shape(w) => shape_error_text(w),
+    .Unlowered => String.from("an opaque rvalue"),
+    .NoStep(ty) => `a step does not fit ${type_to_string_for_message(ty)}`,
+    .RawCapture => String.from("a borrowed capture is reached through a raw pointer"),
+    .HiddenBorrow => String.from("the capture record holds a borrow that no entry shows"),
+    .OperandCount(n, m) => `${n} operands for ${m} parameters`,
+    .NoTypeFor(binder) => `the callee has no type for its type parameter ${binder}`,
+    .NoSignature => String.from("the callee has no function type"),
+    .UnknownOrigin(name) => `the origin ${name} is not in scope`,
+    .UnnamedYield => String.from("the value of a yield is in no named origin")
+  );
+  `${at}${why}`
+});
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+/// The variables one position is. More than one: the type does not say which
+/// (`part`), so it may be each. None: nothing is known to be held there (behind
+/// a raw pointer, or bound at each call of a function type).
+_Vars :: ArrayList(VarId);
+/// A type as a statement reads it, and what its positions are, in the order of
+/// `positions(T)`.
+_Value :: struct(view : TypeView, at : ArrayList(_Vars));
+derive(_Value, Clone);
+/// The variable of a position of a type variable. In a body it is a named
+/// origin, the same in every local (§4.6).
+_OfVariable :: struct(slot : VariableSlot, is_ : VarId);
+derive(_OfVariable, Clone);
+/// The state of one derivation.
+_Derive :: struct(walk : TypeWalk, facts : Facts, variables : ArrayList(_OfVariable));
+_fault :: (fn(stmt : StmtId, why : DeriveFault, ensures(e.stmt.is_some())) -> (e : DeriveError))(DeriveError(stmt : .Some(stmt), why : why));
+_add_var :: (fn(vars : &mut _Vars, v : VarId, ensures(vars.len() >= old(vars.len()))) -> unit)(
+  if(!vars.contains(&v), vars.push(v))
+);
+_nothing :: (fn(count : usize, ensures(at.len() == count)) -> (at : ArrayList(_Vars)))({
+  mut(at) := ArrayList(_Vars).with_capacity(count);
+  (mut(i) : usize) = usize(0);
+  while(i < count, i = (i + usize(1)), {
+    at.push(_Vars.new());
+  });
+  at
+});
+_find_slot :: (fn(slots : &ArrayList(_OfVariable), slot : &VariableSlot, ensures(v.is_none() || !slots.is_empty())) -> (v : Option(VarId)))({
+  (mut(i) : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    known := slots(i).clone();
+    if(known.slot == slot.*, {
+      return(.Some(known.is_));
+    });
+  });
+  .None
+});
+/// A value of a new type whose every position is a variable of `stmt`.
+_made_value :: (fn(d : &mut _Derive, ty : &TypeValue, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(_Value, DeriveError))({
+  view := type_view(ty);
+  table := match(positions(&mut d.walk, &view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  mut(at) := ArrayList(_Vars).new();
+  (mut(i) : usize) = usize(0);
+  while(i < table.positions.len(), i = (i + usize(1)), {
+    mut(vars) := _Vars.new();
+    if(!table.positions(i).per_call, {
+      v := d.facts.add_made_var(stmt);
+      vars.push(v);
+    });
+    at.push(vars);
+  });
+  .Ok(_Value(view : view, at : at))
+});
+/// What a part of `v` is.
+_part_value :: (fn(d : &mut _Derive, v : &_Value, step : TypeStep, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(_Value, DeriveError))({
+  p := match(part(&mut d.walk, &v.view, &step), .Ok(x) => x, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  mut(at) := ArrayList(_Vars).new();
+  (mut(i) : usize) = usize(0);
+  while(i < p.holders.len(), i = (i + usize(1)), {
+    mut(vars) := _Vars.new();
+    (mut(h) : usize) = usize(0);
+    while(h < p.holders(i).len(), h = (h + usize(1)), {
+      of := p.holders(i)(h);
+      (mut(k) : usize) = usize(0);
+      while(k < v.at(of).len(), k = (k + usize(1)), {
+        _add_var(&mut vars, v.at(of)(k));
+      });
+    });
+    at.push(vars);
+  });
+  .Ok(_Value(view : TypeView(ty : Rc.clone(p.ty), bindings : v.view.bindings.clone()), at : at))
+});
+// ---------------------------------------------------------------------------
+// Places
+// ---------------------------------------------------------------------------
+/// A `deref-ref` step of a path: the mode of the reference it goes through and
+/// that reference's own position.
+_Through :: struct(is_mut : bool, own : _Vars);
+/// A place as the rules read it. `raw`: its path goes through a raw pointer, so
+/// it takes no loan and gives no origin (§4.1).
+_Place :: struct(value : _Value, through : ArrayList(_Through), raw : bool);
+_local_value :: (fn(d : &_Derive, body : &Body, local : LocalId, requires(usize(local) < body.locals.len()), ensures(v.at.len() <= d.facts.position_vars.len())) -> (v : _Value))({
+  mut(at) := ArrayList(_Vars).new();
+  (mut(p) : u32) = u32(0);
+  count := d.facts.position_count(local);
+  while(p < count, p = (p + u32(1)), {
+    mut(vars) := _Vars.new();
+    vars.push(d.facts.position_var(local, p));
+    at.push(vars);
+  });
+  _Value(view : type_view(&body.locals(usize(local)).ty), at : at)
+});
+_place :: (fn(d : &mut _Derive, body : &Body, place : PlaceId, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(_Place, DeriveError))({
+  row := body.places(usize(place));
+  mut(value) := _local_value(d, body, row.local);
+  mut(through) := ArrayList(_Through).new();
+  (mut(raw) : bool) = false;
+  (mut(i) : u32) = u32(0);
+  while(i < row.step_count, i = (i + u32(1)), {
+    base := step_base(&value.view.ty);
+    match(
+      body.steps(usize(row.first_step + i)),
+      .Field(at) => {
+        value = try(_part_value(d, &value, TypeStep.Field(at : usize(at)), stmt));
+      },
+      .Payload(variant, at) => {
+        value = try(_part_value(d, &value, TypeStep.Payload(variant : usize(variant), at : usize(at)), stmt));
+      },
+      .Index(_) => {
+        // A `str`'s element is a byte.
+        value = if(match(&base, Rc(.Str) => true, _ => false), _Value(view : type_view(&t_u8()), at : ArrayList(_Vars).new()), try(_part_value(d, &value, TypeStep.Element, stmt)));
+      },
+      .DerefRef(is_mut) => {
+        if(match(&base, Rc(.Reference(_, _, _)) => false, _ => true), {
+          return(.Err(_fault(stmt, .NoStep(base))));
+        });
+        through.push(_Through(is_mut : is_mut, own : value.at(usize(0)).clone()));
+        value = try(_part_value(d, &value, TypeStep.Pointee, stmt));
+      },
+      .DerefOwn(_) => {
+        value = try(_part_value(d, &value, TypeStep.Pointee, stmt));
+      },
+      .DerefRaw => {
+        pointee := match(
+          &base,
+          Rc(.Pointer(to)) => Rc.clone(to),
+          Rc(.Reference(_, _, _)) => return(.Err(_fault(stmt, .RawCapture))),
+          _ => return(.Err(_fault(stmt, .NoStep(Rc.clone(base)))))
+        );
+        view := type_view(&pointee);
+        table := match(positions(&mut d.walk, &view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+        value = _Value(view : view, at : _nothing(table.positions.len()));
+        raw = true;
+      }
+    );
+  });
+  .Ok(_Place(value : value, through : through, raw : raw))
+});
+/// What an operand holds; `.None` for a constant, a function or a static object,
+/// which hold no loan.
+_operand :: (fn(d : &mut _Derive, body : &Body, operand : Operand, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(Option(_Value), DeriveError))({
+  place := match(
+    operand,
+    .Copy(p) => p,
+    .Move(p) => p,
+    .Const(_) => return(.Ok(.None)),
+    .Func(_) => return(.Ok(.None)),
+    .Static(_) => return(.Ok(.None))
+  );
+  p := try(_place(d, body, place, stmt));
+  { value } := p;
+  .Ok(.Some(value))
+});
+_operands :: (fn(d : &mut _Derive, body : &Body, list : &ArrayList(Operand), stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(ArrayList(Option(_Value)), DeriveError))({
+  mut(out) := ArrayList(Option(_Value)).new();
+  (mut(i) : usize) = usize(0);
+  while(i < list.len(), i = (i + usize(1)), {
+    v := try(_operand(d, body, list(i), stmt));
+    out.push(v);
+  });
+  .Ok(out)
+});
+// ---------------------------------------------------------------------------
+// Carrying a value
+// ---------------------------------------------------------------------------
+_pair_all :: (fn(d : &mut _Derive, from : &_Vars, into : &_Vars, equal : bool, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> unit)({
+  (mut(a) : usize) = usize(0);
+  while(a < from.len(), a = (a + usize(1)), {
+    (mut(b) : usize) = usize(0);
+    while(b < into.len(), b = (b + usize(1)), {
+      d.facts.add_pair(from(a), into(b), equal, stmt);
+    });
+  });
+});
+/// A value of `from` goes to a place of `into`: a flow for each covariant pair
+/// of positions and an equality for each invariant one.
+_carry :: (fn(d : &mut _Derive, from : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  pairs := match(relate(&mut d.walk, &from.view, &into.view, false), .Ok(ps) => ps, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  (mut(i) : usize) = usize(0);
+  while(i < pairs.len(), i = (i + usize(1)), {
+    p := pairs(i);
+    _pair_all(d, &from.at(p.a), &into.at(p.b), p.invariant, stmt);
+  });
+  .Ok(())
+});
+/// What `from` holds may be at every position of `into`: a value that comes out
+/// of a future or of a generator's frame, whose type says one position for all.
+/// Not at a `static` one: what a frame puts there was checked where it did.
+_pour :: (fn(d : &mut _Derive, from : &_Vars, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  table := match(positions(&mut d.walk, &into.view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  (mut(i) : usize) = usize(0);
+  while(i < into.at.len(), i = (i + usize(1)), {
+    p := table.positions(i).clone();
+    if(!is_static_origin(&p.origin), _pair_all(d, from, &into.at(i), p.invariant, stmt));
+  });
+  .Ok(())
+});
+/// The variables of the positions of `v` from `first` on.
+_all_of :: (fn(v : &_Value, first : usize, ensures((first < v.at.len()) || all.is_empty())) -> (all : _Vars))({
+  mut(all) := _Vars.new();
+  (mut(i) : usize) = first;
+  while(i < v.at.len(), i = (i + usize(1)), {
+    (mut(k) : usize) = usize(0);
+    while(k < v.at(i).len(), k = (k + usize(1)), {
+      _add_var(&mut all, v.at(i)(k));
+    });
+  });
+  all
+});
+// ---------------------------------------------------------------------------
+// A `ref`
+// ---------------------------------------------------------------------------
+/// `into = ref(mode, place)`: one loan, held by the new reference's own
+/// position; the reborrow rule (§5.3, R1); and what the place holds, now also
+/// behind the reference.
+_ref :: (
+  fn(
+    d : &mut _Derive,
+    body : &Body,
+    is_mut : bool,
+    place : PlaceId,
+    activation : Option(StmtId),
+    into : &_Value,
+    stmt : StmtId,
+    ensures(d.facts.vars.len() <= (old(d.facts.vars.len()) + usize(1)))
+  ) -> Result(unit, DeriveError)
+)({
+  p := try(_place(d, body, place, stmt));
+  // The reference's own position is its type's first.
+  direct := match(&step_base(&into.view.ty), Rc(.Reference(_, _, _)) => (into.at(usize(0)).len() == usize(1)), _ => false);
+  own := if(direct, into.at(usize(0))(usize(0)), d.facts.add_made_var(stmt));
+  mut(of_own) := _Vars.new();
+  of_own.push(own);
+  // An unmarked module-level binding is never written: a loan of it is of
+  // nothing (R-GLOBAL).
+  kept := match(body.locals(usize(body.places(usize(place)).local)).kind, .Global => false, _ => !p.raw);
+  if(kept, {
+    _l := d.facts.add_loan(Loan(stmt : stmt, is_mut : is_mut, place : place, into : own, activation : activation));
+    (mut(i) : usize) = p.through.len();
+    (mut(shared) : bool) = false;
+    while((i > usize(0)) && !shared, i = (i - usize(1)), {
+      _pair_all(d, &p.through(i - usize(1)).own, &of_own, false, stmt);
+      shared = !p.through(i - usize(1)).is_mut;
+    });
+  });
+  mut(at) := ArrayList(_Vars).new();
+  at.push(of_own);
+  (mut(k) : usize) = usize(0);
+  while(k < p.value.at.len(), k = (k + usize(1)), {
+    at.push(p.value.at(k).clone());
+  });
+  made := _Value(view : TypeView(ty : t_reference(&p.value.view.ty, is_mut), bindings : p.value.view.bindings.clone()), at : at);
+  _carry(d, &made, into, stmt)
+});
+// ---------------------------------------------------------------------------
+// An `aggregate`
+// ---------------------------------------------------------------------------
+/// `into = aggregate(ty, operands)`: each operand goes to its field, and the
+/// value to its place, which for a closure's record is the opaque slot the
+/// literal fills (§5.6).
+_aggregate :: (
+  fn(
+    d : &mut _Derive,
+    body : &Body,
+    kind : AggregateKind,
+    ty : &TypeValue,
+    operands : OperandList,
+    into : &_Value,
+    stmt : StmtId,
+    ensures(d.facts.vars.len() >= old(d.facts.vars.len()))
+  ) -> Result(unit, DeriveError)
+)({
+  made := try(_made_value(d, ty, stmt));
+  mut(shown) := _Vars.new();
+  (mut(i) : u32) = u32(0);
+  while(i < operands.count, i = (i + u32(1)), {
+    at := usize(i);
+    step := match(
+      kind,
+      .Struct => TypeStep.Field(at : at),
+      .Tuple => TypeStep.Field(at : at),
+      .Captures => TypeStep.Field(at : at),
+      // The operand is the one field a union literal writes.
+      .Union(f) => TypeStep.Field(at : usize(f)),
+      .Variant(v) => TypeStep.Payload(variant : usize(v), at : at),
+      .Array => TypeStep.Element,
+      .ArrayFill => TypeStep.Element
+    );
+    field := try(_part_value(d, &made, step, stmt));
+    entry := try(_operand(d, body, body.operands(usize(operands.first + i)), stmt));
+    match(&entry, .Some(v) => try(_carry(d, v, &field, stmt)), .None => ());
+    of_field := _all_of(&field, usize(0));
+    (mut(k) : usize) = usize(0);
+    while(k < of_field.len(), k = (k + usize(1)), {
+      _add_var(&mut shown, of_field(k));
+    });
+  });
+  if((kind == AggregateKind.Captures) && (_all_of(&made, usize(0)).len() != shown.len()), {
+    return(.Err(_fault(stmt, .HiddenBorrow)));
+  });
+  _carry(d, &made, into, stmt)
+});
+// ---------------------------------------------------------------------------
+// A `cast`
+// ---------------------------------------------------------------------------
+_is_newtype :: (
+  fn(
+    ty : &TypeValue,
+    ensures(!r || match(ty, Rc(.Struct({ id : _ })) => true, _ => false))
+  ) -> (r : bool)
+)(match(ty, Rc(.Struct({ is_newtype })) => is_newtype.*, _ => false));
+/// A newtype and what it wraps have one representation and two shapes, so the
+/// wrapped field is related, not the whole.
+_transparent :: (fn(d : &mut _Derive, operand : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  mut(from) := operand.clone();
+  mut(to) := into.clone();
+  while(relate(&mut d.walk, &from.view, &to.view, false).is_err(), {
+    cond(
+      _is_newtype(&step_base(&from.view.ty)) => {
+        from = try(_part_value(d, &from, TypeStep.Field(at : usize(0)), stmt));
+      },
+      _is_newtype(&step_base(&to.view.ty)) => {
+        to = try(_part_value(d, &to, TypeStep.Field(at : usize(0)), stmt));
+      },
+      // The error of the two whole types.
+      true => return(_carry(d, operand, into, stmt))
+    );
+  });
+  _carry(d, &from, &to, stmt)
+});
+/// A cast of a number, or to or from a raw pointer, carries no origin, and
+/// neither does C's conversion of an extern type, which has no position; the ones
+/// that change what a reference points to are related by `relate`'s rules.
+_cast :: (fn(d : &mut _Derive, kind : CastKind, operand : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))(
+  match(
+    kind,
+    .IntToInt => .Ok(()),
+    .IntToFloat => .Ok(()),
+    .FloatToInt => .Ok(()),
+    .FloatToFloat => .Ok(()),
+    .BoolToInt => .Ok(()),
+    .PtrToPtr => .Ok(()),
+    .PtrToInt => .Ok(()),
+    .IntToPtr => .Ok(()),
+    .RefToPtr => .Ok(()),
+    .Foreign => .Ok(()),
+    .Unsize => _carry(d, operand, into, stmt),
+    .DynErase => _carry(d, operand, into, stmt),
+    .DynUpcast => _carry(d, operand, into, stmt),
+    .DynDowncast => _carry(d, operand, into, stmt),
+    .Transparent => _transparent(d, operand, into, stmt)
+  )
+);
+// ---------------------------------------------------------------------------
+// A `call`
+// ---------------------------------------------------------------------------
+/// One call's reading of its signature (§4.6): a variable for each origin
+/// parameter it declares and for each position of a type variable, the same in
+/// every slot, and what each parameter's positions are, for a result that names
+/// a parameter or elides.
+_Call :: struct(
+  stmt : StmtId,
+  /// The signature is a type in this body (a closure's, a function value's), so
+  /// what it does not declare is the body's.
+  in_scope : bool,
+  bindings : ArrayList(TypeBinding),
+  declared : SharedList(String),
+  declared_vars : _Vars,
+  labels : SharedList(String),
+  /// Per parameter, its positions, and the variables of each.
+  tables : ArrayList(TypePositions),
+  params : ArrayList(ArrayList(_Vars)),
+  receiver : _Receiver,
+  variables : ArrayList(_OfVariable),
+  /// The one origin of every elided position of the result that is no place the
+  /// parameters lend.
+  elided : Option(VarId)
+);
+/// A called closure: the loan it is lent by and what it holds (§6.3).
+_Receiver :: struct(loan : _Vars, holds : _Vars);
+derive(_Receiver, Clone);
+_no_receiver :: (fn(ensures(r.loan.is_empty() && r.holds.is_empty())) -> (r : _Receiver))(_Receiver(loan : _Vars.new(), holds : _Vars.new()));
+_label_at :: (fn(labels : &SharedList(String), name : &String, ensures(match(i, .Some(k) => (k < labels.len()), .None => true))) -> (i : Option(usize)))({
+  (mut(k) : usize) = usize(0);
+  while(k < labels.len(), k = (k + usize(1)), {
+    if(match(labels.get(k), .Some(l) => (l == name.*), .None => false), {
+      return(.Some(k));
+    });
+  });
+  .None
+});
+/// The body's origin parameter `name`.
+_body_origin :: (fn(body : &Body, name : &String, ensures(match(o, .Some(k) => (k < body.signature.origins.len()), .None => true))) -> (o : Option(usize)))({
+  (mut(k) : usize) = usize(0);
+  while(k < body.signature.origins.len(), k = (k + usize(1)), {
+    if((body.signature.origins(k).kind == OriginKind.Declared) && (body.signature.origins(k).name == name.*), {
+      return(.Some(k));
+    });
+  });
+  .None
+});
+/// What the body's parameter `name` holds; `.None` when it has no parameter of
+/// that name.
+_of_param :: (fn(d : &_Derive, body : &Body, name : &String, ensures(vars.is_none() || !body.locals.is_empty())) -> (vars : Option(_Vars)))({
+  (mut(l) : usize) = usize(0);
+  while(l < body.locals.len(), l = (l + usize(1)), {
+    found := body.locals.index(l);
+    is_it := ((found.kind == LocalKind.Param) && match(&found.name, .Some(n) => (n.* == name.*), .None => false));
+    if(is_it, {
+      return(.Some(_all_of(&_local_value(d, body, u32(l)), usize(0))));
+    });
+  });
+  .None
+});
+_flows_into :: (fn(d : &mut _Derive, from : &_Vars, into : VarId, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> unit)({
+  mut(to) := _Vars.new();
+  to.push(into);
+  _pair_all(d, from, &to, false, stmt);
+});
+/// What a result's position holds that the signature names nowhere: what every
+/// parameter and a called closure hold (O2). A type variable's positions are
+/// among them: a `&(i32)` read out of a `t : &T` may be one that `T` holds.
+_out_of_params :: (fn(d : &mut _Derive, c : &_Call, ensures(d.facts.vars.len() == (old(d.facts.vars.len()) + usize(1)))) -> VarId)({
+  v := d.facts.add_made_var(c.stmt);
+  _flows_into(d, &c.receiver.loan, v, c.stmt);
+  _flows_into(d, &c.receiver.holds, v, c.stmt);
+  (mut(i) : usize) = usize(0);
+  while(i < c.params.len(), i = (i + usize(1)), {
+    (mut(k) : usize) = usize(0);
+    while(k < c.params(i).len(), k = (k + usize(1)), {
+      _flows_into(d, &c.params(i)(k), v, c.stmt);
+    });
+  });
+  v
+});
+/// A result's position in a place of the caller's (`ResultUnion.equal`): one
+/// with what the places that the parameters lend hold, and that a closure
+/// borrows.
+_in_a_lent_place :: (fn(d : &mut _Derive, c : &_Call, union_ : &ResultUnion, ensures(d.facts.vars.len() == (old(d.facts.vars.len()) + usize(1)))) -> VarId)({
+  v := d.facts.add_made_var(c.stmt);
+  mut(it) := _Vars.new();
+  it.push(v);
+  _pair_all(d, &c.receiver.holds, &it, true, c.stmt);
+  (mut(i) : usize) = usize(0);
+  while(union_.equal && (i < union_.from.len()), i = (i + usize(1)), {
+    p := union_.from(i);
+    _pair_all(d, &c.params(p.param)(p.at), &it, true, c.stmt);
+  });
+  v
+});
+/// The variable of a result's position that the signature names nowhere.
+_unnamed_result :: (fn(d : &mut _Derive, c : &mut _Call, p : &Position, union_ : &ResultUnion, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> VarId)({
+  if(p.invariant && p.lent && (union_.equal || !c.receiver.holds.is_empty()), {
+    return(_in_a_lent_place(d, c, union_));
+  });
+  if(p.variable.is_some(), {
+    return(_out_of_params(d, c));
+  });
+  match(c.elided, .Some(v) => return(v), .None => ());
+  v := _out_of_params(d, c);
+  c.elided = .Some(v);
+  v
+});
+_union_at :: (fn(unions : &ArrayList(ResultUnion), at : usize, ensures(match(&u, .Some(x) => (x.at == at), .None => true))) -> (u : Option(ResultUnion)))({
+  (mut(i) : usize) = usize(0);
+  while(i < unions.len(), i = (i + usize(1)), {
+    if(unions(i).at == at, {
+      return(.Some(unions(i).clone()));
+    });
+  });
+  .None
+});
+/// The variable of position `slot` of a type variable; `union_` is what a
+/// result's position holds when no parameter has it.
+_variable_of :: (
+  fn(d : &mut _Derive, c : &mut _Call, p : &Position, slot : &VariableSlot, union_ : &Option(ResultUnion), ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> VarId
+)({
+  match(_find_slot(&c.variables, slot), .Some(v) => return(v), .None => ());
+  known := if(c.in_scope, _find_slot(&d.variables, slot), Option(VarId).None);
+  v := match(known, .Some(k) => k, .None => match(union_, .Some(u) => _unnamed_result(d, c, p, u), .None => d.facts.add_made_var(c.stmt)));
+  c.variables.push(_OfVariable(slot : slot.clone(), is_ : v));
+  v
+});
+/// What the names `names` are, in a parameter or in the result.
+_named :: (
+  fn(d : &mut _Derive, body : &Body, c : &_Call, names : &SharedList(String), is_result : bool, ensures(d.facts.vars.len() <= (old(d.facts.vars.len()) + usize(1)))) -> Result(_Vars, DeriveError)
+)({
+  mut(vars) := _Vars.new();
+  (mut(i) : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    name := names.get(i).unwrap_or(String.new());
+    declared := _label_at(&c.declared, &name);
+    param := if(is_result, _label_at(&c.labels, &name), Option(usize).None);
+    outer := if(c.in_scope, _body_origin(body, &name), Option(usize).None);
+    match(
+      declared,
+      .Some(k) => _add_var(&mut vars, c.declared_vars(k)),
+      .None => match(
+        param,
+        .Some(k) => {
+          (mut(j) : usize) = usize(0);
+          while(j < c.params(k).len(), j = (j + usize(1)), {
+            (mut(o) : usize) = usize(0);
+            while(o < c.params(k)(j).len(), o = (o + usize(1)), {
+              _add_var(&mut vars, c.params(k)(j)(o));
+            });
+          });
+        },
+        .None => match(
+          outer,
+          .Some(o) => _add_var(&mut vars, d.facts.named(o)),
+          .None => {
+            // A type of the body's scope may name a parameter of the body: a
+            // `msg : &str` read is a `&(str, msg)`.
+            held := match(if(c.in_scope, _of_param(d, body, &name), Option(_Vars).None), .Some(vs) => vs, .None => return(.Err(_fault(c.stmt, .UnknownOrigin(name)))));
+            (mut(j) : usize) = usize(0);
+            while(j < held.len(), j = (j + usize(1)), {
+              _add_var(&mut vars, held(j));
+            });
+          }
+        )
+      )
+    );
+  });
+  // A union in the result is an origin of its own: under a `&mut` its parts are
+  // not one with each other.
+  if(is_result && (vars.len() > usize(1)), {
+    all := d.facts.add_made_var(c.stmt);
+    _flows_into(d, &vars, all, c.stmt);
+    vars = _Vars.new();
+    vars.push(all);
+  });
+  .Ok(vars)
+});
+/// A slot of the signature, with the variables this call has for its positions.
+_slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is_result : bool, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(_Value, DeriveError))({
+  view := TypeView(ty : Rc.clone(ty), bindings : c.bindings.clone());
+  table := match(positions(&mut d.walk, &view), .Ok(t) => t, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
+  unions := if(is_result, result_unions(&c.tables, &table), ArrayList(ResultUnion).new());
+  mut(at) := ArrayList(_Vars).new();
+  (mut(i) : usize) = usize(0);
+  while(i < table.positions.len(), i = (i + usize(1)), {
+    p := table.positions(i).clone();
+    union_ := _union_at(&unions, i);
+    mut(vars) := _Vars.new();
+    match(
+      &p.variable,
+      .Some(slot) => if(!p.per_call, {
+        v := _variable_of(d, c, &p, slot, &union_);
+        vars.push(v);
+      }),
+      .None => cond(
+        p.per_call => (),
+        is_static_origin(&p.origin) => vars.push(STATIC_VAR),
+        true => match(
+          t_origin_spelled_names(&p.origin),
+          .Some(names) => {
+            vars = try(_named(d, body, c, &names, is_result));
+          },
+          .None => {
+            v := match(&union_, .Some(u) => _unnamed_result(d, c, &p, u), .None => if(is_result, _out_of_params(d, c), d.facts.add_made_var(c.stmt)));
+            vars.push(v);
+          }
+        )
+      )
+    );
+    at.push(vars);
+  });
+  if(!is_result, {
+    c.tables.push(table);
+    c.params.push(at.clone());
+  });
+  .Ok(_Value(view : view, at : at))
+});
+/// A `&` to a type with an `UnsafeCell` in it lets the callee store into the
+/// cell, whatever its body says (K1): what another parameter holds of the type
+/// that a position in the cell has may be there after the call. A type variable's
+/// position is left out: the callee does not know what type it is, and what may
+/// go there has the variable's own positions.
+_cell_stores :: (fn(d : &mut _Derive, c : &_Call, params : &ArrayList(TypeValue), ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> unit)({
+  (mut(i) : usize) = usize(0);
+  while(i < c.tables.len(), i = (i + usize(1)), {
+    lent := step_base(&params(i));
+    stores := match(&lent, Rc(.Reference(to, mutable, _)) => (!mutable.* && type_holds_unsafe_cell(to, false)), _ => false);
+    (mut(k) : usize) = usize(0);
+    while(stores && (k < c.tables(i).positions.len()), k = (k + usize(1)), {
+      cell := c.tables(i).positions(k).clone();
+      (mut(j) : usize) = usize(0);
+      while(cell.invariant && !cell.per_call && cell.variable.is_none() && (j < c.tables.len()), j = (j + usize(1)), {
+        (mut(o) : usize) = usize(0);
+        while((j != i) && (o < c.tables(j).positions.len()), o = (o + usize(1)), {
+          from := c.tables(j).positions(o).clone();
+          if(from.variable.is_none() && ((cell.kind == PositionKind.Opaque) || are_types_compatible(&from.of, &cell.of)), {
+            _pair_all(d, &c.params(j)(o), &c.params(i)(k), false, c.stmt);
+          });
+        });
+      });
+    });
+  });
+});
+/// The parameters' types and the result's.
+_slots_of :: (
+  fn(
+    sig : &TypeValue,
+    ensures(match(sig, Rc(.Func({ result : _ })) => !slots.is_empty(), _ => true))
+  ) -> (slots : ArrayList(TypeValue))
+)({
+  mut(slots) := sig_params(sig);
+  match(sig_result(sig), .Some(r) => slots.push(r), .None => ());
+  slots
+});
+/// What the type variables of the signature `sig` are at a call with `args`.
+_bindings_of :: (fn(sig : &TypeValue, args : &ArrayList(TypeArg), stmt : StmtId, ensures(match(&r, .Ok(out) => (!args.is_empty() || out.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(TypeBinding), DeriveError)))({
+  mut(names) := ArrayList(String).new();
+  mut(types) := ArrayList(TypeValue).new();
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    names.push(args(i).name.clone());
+    types.push(Rc.clone(args(i).ty));
+  });
+  match(bind_by_name(&_slots_of(sig), &names, &types), .Ok(bs) => .Ok(bs), .Err(e) => .Err(_fault(stmt, .Shape(e))))
+});
+/// The names in `args` that are bound to an origin.
+_origin_binders :: (fn(args : &ArrayList(TypeArg), ensures(names.len() <= args.len())) -> (names : ArrayList(String)))({
+  mut(names) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    if(match(&args(i).ty, Rc(.OriginSet(_, _)) => true, _ => false), {
+      names.push(args(i).name.clone());
+    });
+  });
+  names
+});
+/// The origin parameters of a signature, each of which is an origin of its own
+/// at every call: `own`, the function's, and `binders`, those of the impl it is
+/// in, which its body has declared as well. A parameter (`labels`) named like
+/// one of the impl's hides it.
+_declared_origins :: (
+  fn(own : &SharedList(String), labels : &SharedList(String), binders : &ArrayList(String), ensures((names.len() >= own.len()) && (names.len() <= (own.len() + binders.len())))) -> (names : SharedList(String))
+)({
+  mut(all) := own.*.*.items.clone();
+  (mut(i) : usize) = usize(0);
+  while(i < binders.len(), i = (i + usize(1)), {
+    if(_label_at(own, &binders(i)).is_none() && _label_at(labels, &binders(i)).is_none(), {
+      all.push(binders(i).clone());
+    });
+  });
+  shared_list(all)
+});
+/// `into = call(sig, operands)`: every operand goes to its parameter and the
+/// result to its place, all at the call.
+_signature_call :: (
+  fn(
+    d : &mut _Derive,
+    body : &Body,
+    sig : &TypeValue,
+    in_scope : bool,
+    bindings : ArrayList(TypeBinding),
+    binders : &ArrayList(String),
+    receiver : _Receiver,
+    operands : &ArrayList(Option(_Value)),
+    into : &Option(_Value),
+    stmt : StmtId,
+    ensures(d.facts.vars.len() >= old(d.facts.vars.len()))
+  ) -> Result(unit, DeriveError)
+)({
+  params := sig_params(sig);
+  result := match(sig_result(sig), .Some(r) => r, .None => return(.Err(_fault(stmt, .NoSignature))));
+  if((operands.len() < params.len()) || ((operands.len() > params.len()) && !sig_is_variadic(sig)), {
+    return(.Err(_fault(stmt, .OperandCount(operands : u32(operands.len()), parameters : u32(params.len())))));
+  });
+  labels := match(sig, Rc(.Func({ meta })) => Rc.clone(meta.*.*.param_labels), Rc(.FnTraitT({ call_param_labels })) => Rc.clone(call_param_labels), _ => no_labels());
+  own := match(sig, Rc(.Func({ meta })) => match(&meta.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels()), _ => no_labels());
+  declared := _declared_origins(&own, &labels, binders);
+  mut(declared_vars) := _Vars.new();
+  (mut(o) : usize) = usize(0);
+  while(o < declared.len(), o = (o + usize(1)), {
+    v := d.facts.add_made_var(stmt);
+    declared_vars.push(v);
+  });
+  mut(c) := _Call(
+    stmt : stmt,
+    in_scope : in_scope,
+    bindings : bindings,
+    declared : declared,
+    declared_vars : declared_vars,
+    labels : labels,
+    tables : ArrayList(TypePositions).new(),
+    params : ArrayList(ArrayList(_Vars)).new(),
+    receiver : receiver,
+    variables : ArrayList(_OfVariable).new(),
+    elided : .None
+  );
+  (mut(i) : usize) = usize(0);
+  while(i < params.len(), i = (i + usize(1)), {
+    slot := try(_slot(d, body, &mut c, &params(i), false));
+    match(&operands(i), .Some(v) => try(_carry(d, v, &slot, stmt)), .None => ());
+  });
+  _cell_stores(d, &c, &params);
+  match(
+    into,
+    .Some(dest) => {
+      slot := try(_slot(d, body, &mut c, &result, true));
+      _carry(d, &slot, dest, stmt)
+    },
+    .None => .Ok(())
+  )
+});
+/// The operands after the callee's own.
+_rest :: (fn(operands : &ArrayList(Option(_Value)), ensures(operands.is_empty() || (rest.len() == (operands.len() - usize(1))))) -> (rest : ArrayList(Option(_Value))))({
+  mut(rest) := ArrayList(Option(_Value)).new();
+  (mut(i) : usize) = usize(1);
+  while(i < operands.len(), i = (i + usize(1)), {
+    rest.push(operands(i).clone());
+  });
+  rest
+});
+/// The first operand, when it holds something.
+_first :: (fn(operands : &ArrayList(Option(_Value)), ensures(first.is_none() || !operands.is_empty())) -> (first : Option(_Value)))(match(operands.get(usize(0)).cloned(), .Some(o) => o, .None => .None));
+/// The start of a future's value `v`, in `dest`. A `BoxFuture(T)` can outlive
+/// every place of the frame, and its type cannot name a borrow, so all that the
+/// value holds must be `static`. A slot that hides the value holds it as any
+/// such slot does.
+_start :: (fn(d : &mut _Derive, v : &_Value, dest : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  if(!is_box_future_type(&step_base(&dest.view.ty)), {
+    return(_carry(d, v, dest, stmt));
+  });
+  _flows_into(d, &_all_of(v, usize(0)), STATIC_VAR, stmt);
+  .Ok(())
+});
+/// A call of the run time. Three kinds hand out what no signature says; any
+/// other is read from its type as any call is.
+_runtime_call :: (
+  fn(
+    d : &mut _Derive,
+    body : &Body,
+    f : RuntimeFn,
+    sig : &TypeValue,
+    operands : &ArrayList(Option(_Value)),
+    into : &Option(_Value),
+    stmt : StmtId,
+    ensures(d.facts.vars.len() >= old(d.facts.vars.len()))
+  ) -> Result(unit, DeriveError)
+)({
+  is_cell := ((f == RuntimeFn.CellNew) || (f == RuntimeFn.AtomicCellNew));
+  is_resume := ((f == RuntimeFn.GenNext) || (f == RuntimeFn.CoroResume));
+  is_start := (f == RuntimeFn.FutureStart);
+  if(!is_cell && !is_resume && !is_start, {
+    return(_signature_call(d, body, sig, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), _no_receiver(), operands, into, stmt));
+  });
+  first := _first(operands);
+  match(
+    into,
+    .None => .Ok(()),
+    .Some(dest) => match(
+      &first,
+      .None => .Ok(()),
+      // An item borrows what the frame's captures borrow, never the frame (G6)
+      // and never the resume argument (C16). A cell holds its payload; the
+      // allocator is lent for the call.
+      .Some(v) => cond(
+        is_resume => _pour(d, &_all_of(v, usize(1)), dest, stmt),
+        is_start => _start(d, v, dest, stmt),
+        true => {
+          payload := try(_part_value(d, dest, TypeStep.Pointee, stmt));
+          _carry(d, v, &payload, stmt)
+        }
+      )
+    )
+  )
+});
+_call :: (
+  fn(d : &mut _Derive, body : &Body, callee : &Callee, args : OperandList, into : &Option(_Value), stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError)
+)({
+  mut(list) := ArrayList(Operand).new();
+  call_operands(body, callee, args, &mut list);
+  operands := try(_operands(d, body, &list, stmt));
+  match(
+    callee,
+    .Direct(f) => {
+      callee_fn := body.fns(usize(f.*)).clone();
+      mut(types) := ArrayList(TypeArg).new();
+      (mut(t) : u32) = u32(0);
+      while(t < callee_fn.type_arg_count, t = (t + u32(1)), {
+        types.push(body.type_args(usize(callee_fn.first_type_arg + t)).clone());
+      });
+      binders := match(&callee_fn.def_sig, Rc(.Func({ meta })) => Rc.clone(meta.*.*.forall_labels), _ => no_labels());
+      (mut(k) : usize) = usize(0);
+      while(k < binders.len(), k = (k + usize(1)), {
+        binder := binders.get(k).unwrap_or(String.new());
+        (mut(bound) : bool) = false;
+        (mut(a) : usize) = usize(0);
+        while(a < types.len(), a = (a + usize(1)), {
+          bound = (bound || (types(a).name == binder));
+        });
+        if(!bound, {
+          return(.Err(_fault(stmt, .NoTypeFor(binder))));
+        });
+      });
+      by_name := try(_bindings_of(&callee_fn.def_sig, &types, stmt));
+      bindings := match(bind_from_instance(by_name, &_slots_of(&callee_fn.def_sig), &_slots_of(&callee_fn.sig)), .Ok(bs) => bs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+      _signature_call(d, body, &callee_fn.def_sig, false, bindings, &_origin_binders(&types), _no_receiver(), &operands, into, stmt)
+    },
+    .Indirect(target) => {
+      sig := match(operand_type(body, target.*), .Ok(t) => step_base(&t), .Err(_) => return(.Err(_fault(stmt, .NoSignature))));
+      // A function value captures nothing.
+      _signature_call(d, body, &sig, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), _no_receiver(), &_rest(&operands), into, stmt)
+    },
+    .Dyn(member, _) => {
+      sig := Rc.clone(body.members(usize(member.*)).sig);
+      // The trait's `Self` is the `Dyn` the receiver is.
+      mut(own) := ArrayList(TypeArg).new();
+      params := sig_params(&sig);
+      lent := match(params.get(usize(0)).cloned(), .Some(p) => match(&p, Rc(.Reference(_, _, _)) => true, _ => false), .None => false);
+      recv := _first(&operands);
+      match(
+        &recv,
+        .Some(v) => {
+          ty := step_base(&v.view.ty);
+          own.push(TypeArg(name : String.from("Self"), ty : match(&ty, Rc(.Reference(to, _, _)) => if(lent, Rc.clone(to), Rc.clone(ty)), _ => Rc.clone(ty))));
+        },
+        .None => ()
+      );
+      bindings := try(_bindings_of(&sig, &own, stmt));
+      _signature_call(d, body, &sig, true, bindings, &ArrayList(String).new(), _no_receiver(), &operands, into, stmt)
+    },
+    .Closure(_, _, sig) => {
+      recv := _first(&operands);
+      receiver := match(
+        &recv,
+        .Some(v) => match(
+          step_base(&v.view.ty),
+          Rc(.Reference(_, _, _)) => _Receiver(loan : v.at(usize(0)).clone(), holds : _all_of(v, usize(1))),
+          _ => _Receiver(loan : _Vars.new(), holds : _all_of(v, usize(0)))
+        ),
+        .None => _no_receiver()
+      );
+      _signature_call(d, body, sig, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), receiver, &_rest(&operands), into, stmt)
+    },
+    .Runtime(f, sig) => _runtime_call(d, body, f.*, sig, &operands, into, stmt)
+  )
+});
+// ---------------------------------------------------------------------------
+// Statements
+// ---------------------------------------------------------------------------
+_assign :: (fn(d : &mut _Derive, body : &Body, dest : Option(PlaceId), rv : &Rvalue, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  (mut(into) : Option(_Value)) = .None;
+  match(
+    dest,
+    .Some(p) => {
+      { value } := try(_place(d, body, p, stmt));
+      into = .Some(value);
+    },
+    .None => ()
+  );
+  match(
+    rv,
+    .Call(callee, args) => return(_call(d, body, callee, args.*, &into, stmt)),
+    .Opaque(_, _, _) => return(.Err(_fault(stmt, .Unlowered))),
+    _ => ()
+  );
+  // An rvalue evaluated for its effect gives a `unit` or nothing.
+  to := match(into, .Some(v) => v, .None => return(.Ok(())));
+  match(
+    rv,
+    .Use(operand) => {
+      v := try(_operand(d, body, operand.*, stmt));
+      match(&v, .Some(from) => _carry(d, from, &to, stmt), .None => .Ok(()))
+    },
+    .Ref(is_mut, place, activation) => _ref(d, body, is_mut.*, place.*, activation.*, &to, stmt),
+    .Aggregate(kind, ty, operands) => _aggregate(d, body, kind.*, ty, operands.*, &to, stmt),
+    .Cast(kind, operand, _) => {
+      v := try(_operand(d, body, operand.*, stmt));
+      match(&v, .Some(from) => _cast(d, kind.*, from, &to, stmt), .None => .Ok(()))
+    },
+    // A raw pointer, a number: no position.
+    .AddrOf(_) => .Ok(()),
+    .Discriminant(_) => .Ok(()),
+    .Len(_) => .Ok(()),
+    // A reference built from a raw pointer and a length has its type's positions
+    // and no loan: unsafe code is outside the model.
+    .Prim(_, _, _) => .Ok(()),
+    // Answered above.
+    .Call(_, _) => .Ok(()),
+    .Opaque(_, _, _) => .Ok(())
+  )
+});
+/// `suspend(kind, value, dest)`: an awaited future hands over a result that may
+/// hold whatever it holds. A yielded value was assigned to a local of named
+/// origins, which is where it was related to what the sequence hands out; the
+/// argument of the next resume is its local's own per-resume origin.
+_suspend :: (
+  fn(d : &mut _Derive, body : &Body, kind : SuspendKind, value : Option(Operand), dest : Option(PlaceId), stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError)
+)({
+  held := match(value, .Some(v) => try(_operand(d, body, v, stmt)), .None => .None);
+  from := match(&held, .Some(v) => _all_of(v, usize(0)), .None => _Vars.new());
+  match(
+    kind,
+    .Await => match(
+      dest,
+      .Some(p) => {
+        to := try(_place(d, body, p, stmt));
+        _pour(d, &from, &to.value, stmt)
+      },
+      .None => .Ok(())
+    ),
+    .Yield => {
+      (mut(i) : usize) = usize(0);
+      while(i < from.len(), i = (i + usize(1)), {
+        match(
+          d.facts.vars(usize(from(i))).owner,
+          .Static => (),
+          .Named(_) => (),
+          .Position(_, _) => return(.Err(_fault(stmt, .UnnamedYield))),
+          .Made(_, _) => return(.Err(_fault(stmt, .UnnamedYield)))
+        );
+      });
+      .Ok(())
+    }
+  )
+});
+_statement :: (fn(d : &mut _Derive, body : &Body, stmt : StmtId, requires(usize(stmt) < body.stmts.len()), ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))(
+  match(
+    &body.stmts(usize(stmt)),
+    .Assign(dest, rv) => _assign(d, body, dest.*, rv, stmt),
+    .Suspend(kind, _, value, dest) => _suspend(d, body, kind.*, value.*, dest.*, stmt),
+    .Read(_) => .Ok(()),
+    .Drop(_, _, _) => .Ok(()),
+    .StorageDead(_) => .Ok(()),
+    .Check(_, _, _) => .Ok(()),
+    // Its operands are numbers and raw pointers.
+    .Asm(_, _, _, _) => .Ok(()),
+    .Branch(_, _) => .Ok(()),
+    .Jump(_) => .Ok(()),
+    .Return => .Ok(()),
+    .Diverge => .Ok(())
+  )
+);
+/// The variables of the locals' positions, and which of them a type variable's
+/// are.
+_locals :: (fn(d : &mut _Derive, body : &Body, ensures(match(&r, .Ok(_) => (d.facts.first_position.len() == (body.locals.len() + usize(1))), .Err(_) => true))) -> (r : Result(unit, DeriveError)))({
+  (mut(l) : usize) = usize(0);
+  while(l < body.locals.len(), l = (l + usize(1)), {
+    table := match(
+      positions(&mut d.walk, &type_view(&body.locals(l).ty)),
+      .Ok(t) => t,
+      .Err(e) => return(.Err(DeriveError(stmt : .None, why : .Shape(e))))
+    );
+    match(d.facts.add_local(body, u32(table.positions.len())), .Ok(_) => (), .Err(e) => return(.Err(DeriveError(stmt : .None, why : .Rows(e)))));
+    (mut(p) : usize) = usize(0);
+    while(p < table.positions.len(), p = (p + usize(1)), {
+      at := table.positions(p).clone();
+      v := d.facts.position_var(u32(l), u32(p));
+      is_named := match(d.facts.vars(usize(v)).owner, .Named(_) => true, _ => false);
+      match(
+        &at.variable,
+        .Some(slot) => if(is_named && _find_slot(&d.variables, slot).is_none(), {
+          d.variables.push(_OfVariable(slot : slot.clone(), is_ : v));
+        }),
+        .None => ()
+      );
+    });
+  });
+  .Ok(())
+});
+/// Fills `Facts.union_steps`: every place of the body is read, one that only
+/// an access names included.
+_union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps.is_empty()), ensures(d.facts.union_steps.len() <= body.steps.len())) -> Result(unit, DeriveError))({
+  mut(of_union) := ArrayList(bool).with_capacity(body.steps.len());
+  while(of_union.len() < body.steps.len(), of_union.push(false));
+  (mut(p) : usize) = usize(0);
+  while(p < body.places.len(), p = (p + usize(1)), {
+    pl := body.places(p);
+    (mut(ty) : TypeValue) = Rc.clone(body.locals(usize(pl.local)).ty);
+    (mut(i) : u32) = u32(0);
+    while(i < pl.step_count, i = (i + u32(1)), {
+      at := usize(pl.first_step + i);
+      step := body.steps(at);
+      base := step_base(&ty);
+      if(match(step, .Field(_) => true, _ => false) && match(&base, Rc(.Union(_, _, _)) => true, _ => false), {
+        of_union(at) = true;
+      });
+      ty = match(step_type(body, &ty, step), .Ok(next) => next, .Err(_) => return(.Err(DeriveError(stmt : .None, why : .NoStep(base)))));
+    });
+  });
+  (mut(s) : usize) = usize(0);
+  while(s < of_union.len(), s = (s + usize(1)), {
+    if(of_union(s), {
+      d.facts.union_steps.push(u32(s));
+    });
+  });
+  .Ok(())
+});
+/// The facts of `body`, a body as the builder finishes it. `origin_params` gives
+/// the names of a type constructor's origin parameters (`type_walk_new`).
+derive_facts :: (
+  fn(body : &Body, origin_params : Option(OriginParamsFn), requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
+)({
+  mut(d) := _Derive(walk : type_walk_new(origin_params), facts : Facts.new(body), variables : ArrayList(_OfVariable).new());
+  try(_locals(&mut d, body));
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    try(_statement(&mut d, body, u32(s)));
+  });
+  try(_union_steps(&mut d, body));
+  { facts } := d;
+  .Ok(facts)
+});
+export(DeriveFault, DeriveError, derive_error_text, derive_facts);

@@ -48,6 +48,7 @@
 { generate_ref_struct_constructor_functions, generate_ref_enum_constructor_functions, generate_closure_constructor_functions } :: import("./constructors.yo");
 { codegen_fatal, codegen_report_error } :: import("../constants.yo");
 { replace } :: import("std/mem");
+{ trace_body_begin, trace_body_end, trace_scope_end } :: import("../utils/drop-trace.yo");
 
 // Insert `attr_line` on its own line immediately before the FIRST declaration
 // of `c_name` (clang requires the GNU error attribute on the first
@@ -650,7 +651,10 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       prev_scope_ref := context.base.emitter.scope_ref.clone();
       context.base.emitter.declared_ref = Option(Rc(RefCell(HashSet(String)))).Some(Rc.clone(context.base.declared_c_var_names));
       context.base.emitter.scope_ref = Option(Rc(RefCell(ArrayList(String)))).Some(Rc.clone(context.base.declared_scopes));
+      trace_body_begin(&body_box, &func_id, c_function_name);
       generate_function_body(&body_box, &function_type, String.from("  "), context);
+      trace_scope_end(&body_box, context);
+      trace_body_end();
       context.base.emitter.declared_ref = prev_emitter_ref;
       context.base.emitter.scope_ref = prev_scope_ref;
       context.current_closure_captures = prev_caps;
@@ -1381,6 +1385,36 @@ emit_module_level_variable_declarations :: (
   });
   result
 });
+/// What codegen recorded of the C function around a helper, put back by
+/// `_close_c_helper`.
+_OuterCFunction :: struct(
+  declared : Rc(RefCell(HashSet(String))),
+  scopes : Rc(RefCell(ArrayList(String))),
+  declared_ref : Option(Rc(RefCell(HashSet(String)))),
+  scope_ref : Option(Rc(RefCell(ArrayList(String))))
+);
+/// Record the names and the blocks of the C function that opens here (the
+/// helper that runs module-level initializers), as `generate_function_body`'s
+/// caller does for a Yo function: a block's scope-end drops skip a temp whose
+/// declaration is in no open block, so without it they dropped none
+/// (issues/fixed/2026-12-25-a-temporary-in-a-block-of-a-module-level-initializer-leaks.md).
+_open_c_helper :: (fn(context : &mut FunctionGenerationContext, ensures(context.base.emitter.scope_ref.is_some() && context.base.emitter.declared_ref.is_some())) -> _OuterCFunction)({
+  declared := Rc.new(RefCell(HashSet(String)).new(HashSet(String).new()));
+  scopes := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
+  _OuterCFunction(
+    declared : replace(&mut context.base.declared_c_var_names, Rc.clone(declared)),
+    scopes : replace(&mut context.base.declared_scopes, Rc.clone(scopes)),
+    declared_ref : replace(&mut context.base.emitter.declared_ref, .Some(declared)),
+    scope_ref : replace(&mut context.base.emitter.scope_ref, .Some(scopes))
+  )
+});
+_close_c_helper :: (fn(context : &mut FunctionGenerationContext, outer : _OuterCFunction, ensures(context.base.emitter.scope_ref.is_some() == old(outer.scope_ref.is_some()))) -> unit)({
+  { declared, scopes, declared_ref, scope_ref } := outer;
+  context.base.declared_c_var_names = declared;
+  context.base.declared_scopes = scopes;
+  context.base.emitter.declared_ref = declared_ref;
+  context.base.emitter.scope_ref = scope_ref;
+});
 /// Emit the lazy per-thread accessor for every thread-local in `module_vars`.
 ///
 /// The accessor is where a thread-local's initializer lives: each thread must
@@ -1438,6 +1472,7 @@ emit_thread_local_accessors :: (
         // initializer's `return;` is valid" — and the accessor was written
         // from that code without carrying the reason across.
         context.base.emitter.emit_string_line(`${linkage}void ${mv.c_var_name}__tl_init_fn(void) {`);
+        outer := _open_c_helper(context);
         rhs_code := _call_generate_expr(&mv.rhs, String.from("  "), context);
         context.base.emitter.emit_string_line(`  ${mv.c_var_name} = ${rhs_code};`);
         // Same scope-end flush as `__yo_main_module_init` above: the lazy
@@ -1445,6 +1480,7 @@ emit_thread_local_accessors :: (
         // intermediate temps (init-node drops) must be released here or they
         // leak on every thread's first touch.
         generate_deferred_drop_expressions(&mv.init_expr, String.from("  "), context);
+        _close_c_helper(context, outer);
         context.base.emitter.emit_string_line(String.from("}"));
         context.base.emitter.emit_string_line(`${linkage}${mv.c_type_str}* ${mv.c_var_name}__tl_get(void) {`);
         context.base.emitter.emit_string_line(`  if (!${mv.c_var_name}__tl_init) {`);
@@ -1560,6 +1596,7 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
         rti = (rti + usize(1));
       });
     });
+    outer := _open_c_helper(context);
     (mvi : usize) = usize(0);
     while(mvi < module_vars.len(), {
       match(
@@ -1583,6 +1620,7 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
       );
       mvi = (mvi + usize(1));
     });
+    _close_c_helper(context, outer);
     context.base.emitter.emit_string_line(String.from("}"));
     context.pending_deferred_drops = saved_pending;
   });

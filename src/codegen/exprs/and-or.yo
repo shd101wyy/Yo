@@ -22,6 +22,7 @@
 { note_left_out_drop } :: import("../utils/record-check.yo");
 { _looks_like_minted_temp } :: import("./drop-dup.yo");
 { lookup_skipped_operand_drops } :: import("../../expr-info.yo");
+{ trace_drop_at } :: import("../utils/drop-trace.yo");
 /// Record that the short-circuit family has emitted a drop for `target` in this
 /// function. MONOTONE: never removed. See
 /// `FunctionGenerationContext.short_circuit_emitted_drop_targets`.
@@ -266,6 +267,7 @@ _emit_node_list_drops :: (
                     // fresh and emits it a SECOND time. That is the
                     // double-drop that sank two earlier attempts at the chain
                     // fix; record unconditionally, emit conditionally.
+                    trace_drop_at("branch", list_owner, &nd_drop);
                     nd_code := _call_generate_expr(&nd_drop, indent.clone(), context);
                     context.emitted_deferred_drop_ids.insert(ast_expr_id(&nd_drop));
                     _mark_sc_target_emitted(ntarget.clone(), context);
@@ -349,6 +351,7 @@ _emit_drops_for_conditional_branch :: (
                 // The emitted-once guard every other flush applies: a drop
                 // already on the page released its target.
                 if(!sc_undeclared && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&drop_expr)), {
+                  match(node_expr, .Some(tn) => trace_drop_at("branch", tn, &drop_expr), .None => trace_drop_at("branch", &drop_expr, &drop_expr));
                   drop_code := _call_generate_expr(&drop_expr, indent.clone(), context);
                   // Same decoupling as the node source below: the generator
                   // may have emitted a multi-line drop already and returned "".

@@ -1,0 +1,377 @@
+//! The type of a place, of an operand and of an rvalue of a lowered body
+//! (plans/backlog/LOWERED_IR.md §5.2: "the type of a place is computed from
+//! its local's type and its path; it is never stored beside the path, so it
+//! cannot disagree with it").
+//!
+//! `step_type` applies ONE step to a type and is the whole of rule V3: a
+//! step that does not fit the type it is applied to is an error that names
+//! both. `place_type` folds it over a path. The builder compares
+//! `place_type` with the evaluated node's type (LOAN_FACTS_PASS §4.2, "the
+//! place-type check"); that comparison needs the tree and is the builder's.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue, TypeValueNode, t_reference, fn_param_slots } :: import("../types/definitions.yo");
+{ t_ptr, t_usize, t_u8, resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
+{ is_integer_type, unique_box_payload_type, cell_handle_view, is_box_type, is_arc_type } :: import("../types/guards.yo");
+{ resolution_chain_end, type_contains_rc_cell_or_move_only, is_closure_capture_struct } :: import("../types/utils.yo");
+{ type_to_string_for_message } :: import("../types/string.yo");
+{ Body, PlaceId, Step, OwnKind, Operand, Callee, Rvalue, PrimOp } :: import("./body.yo");
+/// Why a place, an operand or an rvalue has no type: the step of the path
+/// that does not fit (`step`, counted from the local; 0 when the fault is
+/// not a step's) and a sentence that names the step and the type.
+PlaceTypeError :: struct(step : u32, message : String);
+derive(PlaceTypeError, Clone);
+/// The type a step is applied to, read as the step reads it: a refinement
+/// is its inner type, a by-value slot of a binder (`ValueSlot`) is what it
+/// holds, a type variable that has a resolution is that resolution, and the
+/// shell of a recursive struct or enum is its registered final type.
+step_base :: (fn(ty : &TypeValue, ensures(match(&base, Rc(.ValueSlot(_)) => false, Rc(.RefineT(_, _)) => false, _ => true))) -> (base : TypeValue))({
+  (mut(cur) : TypeValue) = Rc.clone(ty);
+  (mut(peeling) : bool) = true;
+  while(peeling, {
+    next := match(
+      &cur,
+      Rc(.ValueSlot(inner)) => Option(TypeValue).Some(Rc.clone(inner)),
+      Rc(.RefineT(inner, _)) => Option(TypeValue).Some(Rc.clone(inner)),
+      _ => Option(TypeValue).None
+    );
+    match(
+      next,
+      .Some(inner) => {
+        cur = inner;
+      },
+      .None => {
+        resolved := resolve_enum_shell(&resolve_struct_shell(&resolution_chain_end(&cur)));
+        peeling = match(&resolved, Rc(.ValueSlot(_)) => true, Rc(.RefineT(_, _)) => true, _ => false);
+        cur = resolved;
+      }
+    );
+  });
+  cur
+});
+/// The payload type a `deref-own` step of `handle` reaches from `base`, or
+/// `.None` when `base` is not that handle. `Box(V)` is the prelude's unique
+/// cell. `Rc(V)` and `Arc(V)` are a cell handle (a newtype over the cell
+/// primitive, atomic for `Arc`) or the counted cell's own struct.
+_own_payload :: (fn(base : &TypeValue, handle : OwnKind, ensures(payload.is_none() || !is_integer_type(base))) -> (payload : Option(TypeValue)))(
+  match(
+    handle,
+    .Box => unique_box_payload_type(base),
+    .Rc => match(
+      cell_handle_view(base),
+      .Some(view) => cond(view.is_atomic => Option(TypeValue).None, true => Option(TypeValue).Some(Rc.clone(view.payload))),
+      .None => cond(is_box_type(base) => _first_field(base), true => Option(TypeValue).None)
+    ),
+    .Arc => match(
+      cell_handle_view(base),
+      .Some(view) => cond(view.is_atomic => Option(TypeValue).Some(Rc.clone(view.payload)), true => Option(TypeValue).None),
+      .None => cond(is_arc_type(base) => _first_field(base), true => Option(TypeValue).None)
+    )
+  )
+);
+/// The first field's type of a struct, `.None` for anything else.
+_first_field :: (
+  fn(
+    base : &TypeValue,
+    ensures(field.is_none() || match(base, Rc(.Struct({ id : _ })) => true, _ => false))
+  ) -> (field : Option(TypeValue))
+)(
+  match(base, Rc(.Struct({ field_types : fts })) => fts.get(usize(0)), _ => Option(TypeValue).None)
+);
+/// The type `step` reaches from a value of type `ty`, or the sentence that
+/// says why the step does not fit (rule V3):
+///
+/// - `field(i)`: field `i` of a value struct, a tuple, a union or a capture
+///   record, counted in the type's `field_types`;
+/// - `payload(v, i)`: field `i` of variant `v` of an enum;
+/// - `index(at)`: the element of an array or a slice or a byte of a `str`,
+///   and `at` is a local of an integer type;
+/// - `deref-ref(m)`: the pointee of a reference whose mutability is `m`;
+/// - `deref-own(h)`: the payload of that owning handle;
+/// - `deref-raw`: the pointee of a raw pointer.
+step_type :: (
+  fn(
+    body : &Body,
+    ty : &TypeValue,
+    step : Step,
+    ensures(match(&r, .Ok(_) => true, .Err(why) => (why.len() > usize(0))))
+  ) -> (r : Result(TypeValue, String))
+)({
+  base := step_base(ty);
+  match(
+    step,
+    .Field(i) => match(
+      &base,
+      Rc(.Struct({ field_types : fts, is_reference_semantics : is_ref })) => cond(
+        is_ref.* => Result(TypeValue, String).Err(`field(${i}) is applied to the counted cell ${type_to_string_for_message(&base)}, whose payload is reached by deref-own`),
+        true => match(
+          fts.get(usize(i)),
+          .Some(ft) => Result(TypeValue, String).Ok(ft),
+          .None => Result(TypeValue, String).Err(`field(${i}) does not exist in ${type_to_string_for_message(&base)}, which has ${fts.len()} field(s)`)
+        )
+      ),
+      Rc(.Tuple(_, fts)) => match(
+        fts.get(usize(i)),
+        .Some(ft) => Result(TypeValue, String).Ok(ft),
+        .None => Result(TypeValue, String).Err(`field(${i}) does not exist in ${type_to_string_for_message(&base)}, which has ${fts.len()} field(s)`)
+      ),
+      Rc(.Union(_, _, fts)) => match(
+        fts.get(usize(i)),
+        .Some(ft) => Result(TypeValue, String).Ok(ft),
+        .None => Result(TypeValue, String).Err(`field(${i}) does not exist in ${type_to_string_for_message(&base)}, which has ${fts.len()} field(s)`)
+      ),
+      _ => Result(TypeValue, String).Err(`field(${i}) is applied to ${type_to_string_for_message(&base)}, which is not a struct, a tuple or a union`)
+    ),
+    .Payload(v, i) => match(
+      &base,
+      Rc(.EnumT({ variant_fields : vfs })) => match(
+        vfs.get(usize(v)),
+        .Some(fields) => match(
+          fields.get(usize(i)),
+          .Some(ft) => Result(TypeValue, String).Ok(ft),
+          .None => Result(TypeValue, String).Err(`payload(${v}, ${i}) does not exist: variant ${v} of ${type_to_string_for_message(&base)} has ${fields.len()} field(s)`)
+        ),
+        .None => Result(TypeValue, String).Err(`payload(${v}, ${i}) names variant ${v} of ${type_to_string_for_message(&base)}, which has ${vfs.len()} variant(s)`)
+      ),
+      _ => Result(TypeValue, String).Err(`payload(${v}, ${i}) is applied to ${type_to_string_for_message(&base)}, which is not an enum`)
+    ),
+    .Index(at) => cond(
+      (usize(at) >= body.locals.len()) => Result(TypeValue, String).Err(`index(_${at}) names a local the body does not have`),
+      !is_integer_type(&step_base(&body.locals(usize(at)).ty)) => Result(TypeValue, String).Err(`index(_${at}) indexes with a local of type ${type_to_string_for_message(&body.locals(usize(at)).ty)}, which is not an integer`),
+      true => match(
+        &base,
+        Rc(.Array(element : elem, length : _)) => Result(TypeValue, String).Ok(Rc.clone(elem)),
+        Rc(.SliceT(elem)) => Result(TypeValue, String).Ok(Rc.clone(elem)),
+        Rc(.Str) => Result(TypeValue, String).Ok(t_u8()),
+        _ => Result(TypeValue, String).Err(`index(_${at}) is applied to ${type_to_string_for_message(&base)}, which is not an array, a slice or a str`)
+      )
+    ),
+    .DerefRef(is_mut) => match(
+      &base,
+      Rc(.Reference(pointee, mutable, _)) => cond(
+        (mutable.* == is_mut) => Result(TypeValue, String).Ok(Rc.clone(pointee)),
+        is_mut => Result(TypeValue, String).Err(`deref-ref(&mut) goes through ${type_to_string_for_message(&base)}, which is a shared reference`),
+        true => Result(TypeValue, String).Err(`deref-ref(&) goes through ${type_to_string_for_message(&base)}, which is a mutable reference`)
+      ),
+      _ => Result(TypeValue, String).Err(`deref-ref is applied to ${type_to_string_for_message(&base)}, which is not a reference`)
+    ),
+    .DerefOwn(handle) => match(
+      _own_payload(&base, handle),
+      .Some(payload) => Result(TypeValue, String).Ok(payload),
+      .None => Result(TypeValue, String).Err(`deref-own(${match(handle, .Box => "Box", .Rc => "Rc", .Arc => "Arc")}) is applied to ${type_to_string_for_message(&base)}, which is not that handle`)
+    ),
+    .DerefRaw => match(
+      &base,
+      Rc(.Pointer(pointee)) => Result(TypeValue, String).Ok(Rc.clone(pointee)),
+      _ => Result(TypeValue, String).Err(`deref-raw is applied to ${type_to_string_for_message(&base)}, which is not a raw pointer`)
+    )
+  )
+});
+/// The type of place `place`: its local's type with each step of its path
+/// applied in order. The error names the first step that does not fit.
+/// Needs ids in range (rule V1).
+place_type :: (
+  fn(
+    body : &Body,
+    place : PlaceId,
+    requires(usize(place) < body.places.len()),
+    ensures(match(&r, .Ok(_) => true, .Err(e) => (e.step < body.places(usize(place)).step_count)))
+  ) -> (r : Result(TypeValue, PlaceTypeError))
+)({
+  pl := body.places(usize(place));
+  (mut(cur) : TypeValue) = Rc.clone(body.locals(usize(pl.local)).ty);
+  (mut(i) : u32) = u32(0);
+  while(i < pl.step_count, i = (i + u32(1)), {
+    match(
+      step_type(body, &cur, body.steps(usize(pl.first_step + i))),
+      .Ok(next) => {
+        cur = next;
+      },
+      .Err(why) => {
+        return(.Err(PlaceTypeError(step : i, message : why)));
+      }
+    );
+  });
+  .Ok(cur)
+});
+/// The type of an operand: a place's type, a constant's, a function's
+/// instantiated signature, a static's.
+operand_type :: (
+  fn(body : &Body, operand : Operand, ensures(match(&r, .Ok(_) => true, .Err(e) => (e.message.len() > usize(0))))) -> (r : Result(TypeValue, PlaceTypeError))
+)(
+  match(
+    operand,
+    .Copy(place) => place_type(body, place),
+    .Move(place) => place_type(body, place),
+    .Const(id) => .Ok(Rc.clone(body.consts(usize(id)).ty)),
+    .Func(f) => .Ok(Rc.clone(body.fns(usize(f)).sig)),
+    .Static(id) => .Ok(Rc.clone(body.statics(usize(id)).ty))
+  )
+);
+/// The signature a callee is called through: a `Func` or an `FnTraitT`. A
+/// direct callee's is its instantiated signature, an indirect one's the type
+/// of its operand, a `Dyn` member's the trait's (its first parameter is the
+/// receiver), a closure's the trait's `call` member (the receiver is not
+/// among its parameters).
+callee_sig :: (
+  fn(body : &Body, callee : &Callee, ensures(match(&r, .Ok(_) => true, .Err(e) => (e.message.len() > usize(0))))) -> (r : Result(TypeValue, PlaceTypeError))
+)(
+  match(
+    callee,
+    .Direct(f) => .Ok(Rc.clone(body.fns(usize(f.*)).sig)),
+    .Indirect(target) => match(operand_type(body, target.*), .Ok(t) => .Ok(step_base(&t)), .Err(e) => .Err(e)),
+    .Dyn(member, _) => .Ok(Rc.clone(body.members(usize(member.*)).sig)),
+    .Closure(_, _, sig) => .Ok(Rc.clone(sig)),
+    .Runtime(_, sig) => .Ok(Rc.clone(sig))
+  )
+);
+/// The parameter slots of a callee's signature (`callee_sig`), as the
+/// call's operands meet them: for a `Dyn` member the receiver's slot is
+/// first, and the receiver operand is checked against it.
+sig_params :: (fn(sig : &TypeValue, ensures(params.len() == fn_param_slots(sig).len())) -> (params : ArrayList(TypeValue)))({
+  slots := fn_param_slots(sig);
+  mut(params) := ArrayList(TypeValue).with_capacity(slots.len() + usize(1));
+  (mut(i) : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    match(slots.get(i), .Some(slot) => params.push(slot), .None => ());
+  });
+  params
+});
+/// The result slot of a callee's signature: a `Func`'s result or an
+/// `FnTraitT`'s `call_result`; `.None` for a type that is neither.
+sig_result :: (
+  fn(
+    sig : &TypeValue,
+    ensures(slot.is_some() == match(sig, Rc(.Func({ result : _ })) => true, Rc(.FnTraitT({ call_result : _ })) => true, _ => false))
+  ) -> (slot : Option(TypeValue))
+)(
+  match(
+    sig,
+    Rc(.Func({ result : res })) => Option(TypeValue).Some(Rc.clone(res)),
+    Rc(.FnTraitT({ call_result : res })) => Option(TypeValue).Some(Rc.clone(res)),
+    _ => Option(TypeValue).None
+  )
+);
+/// `sig` is a function type or a closure trait's call signature.
+sig_is_callable :: (fn(sig : &TypeValue, ensures(callable || fn_param_slots(sig).is_empty())) -> (callable : bool))(
+  match(sig, Rc(.Func({ result : _ })) => true, Rc(.FnTraitT({ call_result : _ })) => true, _ => false)
+);
+/// The signature accepts more operands than it has parameters (a C-style
+/// variadic `extern`).
+sig_is_variadic :: (
+  fn(
+    sig : &TypeValue,
+    ensures(!variadic || match(sig, Rc(.Func({ result : _ })) => true, _ => false))
+  ) -> (variadic : bool)
+)(
+  match(sig, Rc(.Func({ meta : meta })) => meta.*.*.has_variadic, _ => false)
+);
+/// How many operands a primitive operator takes: none for `Zeroed`, one for
+/// `Neg`, `Not`, `BitNot`, `DataPtr`, `SizeOfVal`, `AlignOfVal` and
+/// `DynTypeId`, two for the rest.
+prim_arity :: (fn(op : PrimOp, ensures(n <= usize(2))) -> (n : usize))(
+  match(
+    op,
+    .Add => usize(2),
+    .Sub => usize(2),
+    .Mul => usize(2),
+    .Div => usize(2),
+    .Rem => usize(2),
+    .Neg => usize(1),
+    .AddFits => usize(2),
+    .SubFits => usize(2),
+    .MulFits => usize(2),
+    .Eq => usize(2),
+    .Ne => usize(2),
+    .Lt => usize(2),
+    .Le => usize(2),
+    .Gt => usize(2),
+    .Ge => usize(2),
+    .Not => usize(1),
+    .BitAnd => usize(2),
+    .BitOr => usize(2),
+    .BitXor => usize(2),
+    .BitNot => usize(1),
+    .Shl => usize(2),
+    .Shr => usize(2),
+    .PtrAdd => usize(2),
+    .PtrSub => usize(2),
+    .PtrDiff => usize(2),
+    .DataPtr => usize(1),
+    .FatFromParts => usize(2),
+    .SizeOfVal => usize(1),
+    .AlignOfVal => usize(1),
+    .DynTypeId => usize(1),
+    .Zeroed => usize(0)
+  )
+);
+/// The type of the value an rvalue computes. A `ref` is a reference of its
+/// mode to the place's type, with the elided origin (origins are the loans
+/// pass's subject, not the form's); an `addr_of` a raw pointer to it; a
+/// `call` its callee's result slot; a `discriminant` and a `len` a `usize`;
+/// an `aggregate`, a `prim`, a `cast` and an `opaque` the type they state.
+rvalue_type :: (
+  fn(body : &Body, rv : &Rvalue, ensures(match(&r, .Ok(_) => true, .Err(e) => (e.message.len() > usize(0))))) -> (r : Result(TypeValue, PlaceTypeError))
+)(
+  match(
+    rv,
+    .Use(operand) => operand_type(body, operand.*),
+    .Ref(is_mut, place, _) => match(place_type(body, place.*), .Ok(t) => .Ok(t_reference(&t, is_mut.*)), .Err(e) => .Err(e)),
+    .AddrOf(place) => match(place_type(body, place.*), .Ok(t) => .Ok(t_ptr(&t)), .Err(e) => .Err(e)),
+    .Aggregate(_, ty, _) => .Ok(Rc.clone(ty)),
+    .Call(callee, _) => match(
+      callee_sig(body, callee),
+      .Ok(sig) => match(
+        sig_result(&sig),
+        .Some(result) => .Ok(result),
+        .None => .Err(PlaceTypeError(step : u32(0), message : `the callee has the type ${type_to_string_for_message(&sig)}, which is not a function type`))
+      ),
+      .Err(e) => .Err(e)
+    ),
+    .Discriminant(_) => .Ok(t_usize()),
+    .Len(_) => .Ok(t_usize()),
+    .Prim(_, ty, _) => .Ok(Rc.clone(ty)),
+    .Cast(_, _, ty) => .Ok(Rc.clone(ty)),
+    .Opaque(_, ty, _) => .Ok(Rc.clone(ty))
+  )
+);
+/// A value of type `ty` has drop glue: the emitter runs something where the
+/// value's life ends (a count to release, a `Drop` impl, a buffer, or a part
+/// that has one). A `drop` statement stands only at a type with glue, rule
+/// V8 asks for one only there, and the builder writes none elsewhere.
+///
+/// The emitter asks `type_contains_rc_cell_or_move_only` before it writes
+/// (`generate_drop_code_for_value`), the walk before decision 36's flip: a
+/// plain value that merely lacks `Copy` has none, though `type_needs_drop`
+/// is true for it so that its moves are tracked. That walk is also true of
+/// every closure that is move-only, one with a `mut` capture or typed
+/// `FnMut` (decisions 35 and 37), and for a capture record the emitter then
+/// walks the captures and writes what each of them has. So a closure has
+/// the glue of its captures and none of its own: one that holds a `&mut`
+/// borrow and owns nothing ends without a statement. (A struct of the
+/// program's that holds such a closure in a field still answers true: the
+/// walk does not say whether the struct has a `Drop` impl of its own.)
+has_drop_glue :: (fn(ty : &TypeValue, ensures(!glue || !is_integer_type(ty))) -> (glue : bool))({
+  if(!type_contains_rc_cell_or_move_only(ty), {
+    return(false);
+  });
+  record := step_base(ty);
+  if(!is_closure_capture_struct(&record), {
+    return(true);
+  });
+  match(
+    &record,
+    Rc(.Struct({ field_types : captures })) => {
+      (mut(i) : usize) = usize(0);
+      while(i < captures.len(), i = (i + usize(1)), {
+        if(match(captures.get(i), .Some(capture) => recur(&capture), .None => false), {
+          return(true);
+        });
+      });
+      false
+    },
+    _ => true
+  )
+});
+export(PlaceTypeError, step_base, step_type, place_type, operand_type, has_drop_glue);
+export(callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, rvalue_type);

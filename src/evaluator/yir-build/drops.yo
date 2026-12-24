@@ -1,0 +1,458 @@
+//! Where a local and a temporary die: a block with its drops and storage
+//! ends, the drops of an exit, a statement's lent temporaries
+//! (plans/backlog/LOAN_FACTS_PASS.md §4.4).
+//!
+//! The evaluator places each drop: a node's `deferred_drop_expressions` are
+//! `__yo_drop(name)` nodes in the order they run, and an exit's
+//! `early_return_only_deferred_drop_expressions` are the ones only that exit
+//! owes. This file reads those lists and decides nothing but this:
+//!
+//! - **A scheduled drop is placed only where its local holds a value on
+//!   every path to it** (`Lower.is_init`). The evaluator attaches an exit's
+//!   drops by source position, and a scope's list names every local the
+//!   scope declares, so at an exit a list can name a local that is declared
+//!   later, was moved, or was dropped already through another node. The tree
+//!   emitter filters by which C declarations are open; the builder filters
+//!   by definite assignment over the statements it emitted.
+//! - **One drop of a local on a path.** A drop reaches the builder through
+//!   several nodes (a one-expression block shares its node with its tail; an
+//!   inner `&&`, the outer one and the scope's end name one temporary). The
+//!   first one placed takes the value, and the others find none.
+//! - **A temporary's storage is its region's**: the region of the construct
+//!   that made it, not the block whose list names it. `Lower.close_region`
+//!   and `Lower.leave_scopes` end it.
+{ ArrayList } :: import("std/collections/array-list");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_DROP } :: import("../../expr.yo");
+{
+  emitted_block_statements,
+  expr_info_early_return_only_deferred_drop_expressions,
+  has_any_control_flow,
+  is_fnonce_capture_drop,
+  is_lent_temp_token,
+  scope_variables
+} :: import("../../expr-info.yo");
+{ Variable } :: import("../../env.yo");
+{ Token } :: import("../../token.yo");
+{ is_unit_type, is_never_type } :: import("../../types/guards.yo");
+{ type_reaches_user_drop } :: import("../../types/utils.yo");
+{ has_drop_glue, place_type, step_base } :: import("../../yir/place-type.yo");
+{ LocalId, PlaceId, Label, LocalKind, Operand, DropWhy, Reason, RegionKind, Step, Stmt } :: import("../../yir/body.yo");
+{ Lower, Lowered, Stop, Want, lower, lower_into, lower_effect } :: import("./walk.yo");
+{ holds_capture, field_index } :: import("./places.yo");
+/// The variable a scheduled drop `__yo_drop(name)` releases: the innermost
+/// one `name` resolves to in the scope the target atom was recorded in.
+/// `.None` when the node is not a drop of an atom or the atom has no record.
+drop_target :: (fn(lx : &Lower, drop_expr : &AstExpr, ensures(v.is_none() || ast_expr_is_fn_call_of(drop_expr, BF_DROP, .None))) -> (v : Option(Variable)))({
+  if(!ast_expr_is_fn_call_of(drop_expr, BF_DROP, .None), {
+    return(.None);
+  });
+  atom := match(
+    drop_expr,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(.None)),
+    Rc(.Atom(_, _)) => return(.None)
+  );
+  if(!ast_expr_is_atom(&atom), {
+    return(.None);
+  });
+  match(
+    lx.info_opt(&atom),
+    .Some(info) => scope_variables(ast_expr_id(&atom), &info.env(), &ast_expr_token(&atom).*.value.*).last().cloned(),
+    .None => .None
+  )
+});
+/// Place the scheduled drop of the captured variable `v` in a body that owns
+/// its capture record (an `FnOnce` literal's, decision 37): a
+/// `drop(captures.fK, why, uses-origins)` when the field holds a value on
+/// every path here (`Lower.capture_holds`: the body did not move it out or
+/// drop it on some path) and its type has drop glue. Returns whether a
+/// statement was emitted.
+_place_capture_drop :: (
+  fn(lx : &mut Lower, v : &Variable, why : DropWhy, reason : Reason, at : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(placed) => (!placed.* || (lx.b.body.stmts.len() > old(lx.b.body.stmts.len()))), .Err(_) => true))) -> (r : Result(bool, Stop))
+)({
+  captures := match(lx.b.body.signature.captures, .Some(c) => c, .None => return(.Ok(false)));
+  record_ty := step_base(&lx.b.body.locals(usize(captures)).ty.clone());
+  k := match(field_index(&record_ty, &v.*.*.name), .Some(i) => i, .None => return(.Ok(false)));
+  if(!lx.capture_holds(k) || !lx.reachable, {
+    return(.Ok(false));
+  });
+  whole := lx.b.place_of(captures);
+  field := lx.b.project(whole, Step.Field(i : k));
+  ty := match(place_type(&lx.b.body, field), .Ok(t) => t, .Err(_) => return(.Err(lx.fault("place-type", `a step of the place does not fit the type it is applied to`, at))));
+  if(!has_drop_glue(&ty), {
+    return(.Ok(false));
+  });
+  uses := type_reaches_user_drop(&ty, &lx.spec.std_path);
+  _s := lx.emit(Stmt.Drop(place : field, why : why, uses_origins : uses), lx.synth_prov(at, reason));
+  .Ok(true)
+});
+/// Place one scheduled drop, for the reason `why`, reported at `at`: a
+/// `drop(local, why, uses-origins)` when the drop's variable has a local
+/// that holds a value on every path here and whose type has drop glue.
+/// A drop asked for a scope's end (`DropWhy.Scope`) of a local whose storage
+/// is an `arm` region is the arm's (`DropWhy.ArmEnd`, `[drop-arm]`): the
+/// local is a binding of the arm, declared in the arm's region and listed
+/// by the block that is the arm's body.
+/// Returns whether a statement was emitted. A drop of a variable with no
+/// local is left out and counted
+/// (`left out: a scheduled drop of a variable with no local`): the
+/// temporary was never made. A variable the body's capture record holds is
+/// dropped as its field where the body owns the record and the evaluator
+/// tagged the drop as the body's own (`is_fnonce_capture_drop`,
+/// `_place_capture_drop`); any other drop of a captured variable is the
+/// closure's owner's, as the emitter has it, and is counted apart
+/// (`left out: a scheduled drop of a captured variable`). A
+/// local whose value an operand list moved into a settling temporary is
+/// dropped there (`Lower.settled`). The `ir-records` lane's record 1 will say so,
+/// and a drop with neither a local nor that record then becomes a fault.
+place_drop :: (
+  fn(lx : &mut Lower, drop_expr : &AstExpr, why : DropWhy, reason : Reason, at : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(placed) => (!placed.* || (lx.b.body.stmts.len() > old(lx.b.body.stmts.len()))), .Err(_) => true))) -> (r : Result(bool, Stop))
+)({
+  v := match(drop_target(lx, drop_expr), .Some(found) => found, .None => return(.Err(lx.fault("drop-target", `a scheduled drop names no variable`, drop_expr))));
+  if(!lx.has_local(&v), {
+    if(holds_capture(lx, &v), {
+      if(lx.b.body.signature.captures_owned && is_fnonce_capture_drop(ast_expr_id(drop_expr)), {
+        return(_place_capture_drop(lx, &v, why, reason, at));
+      });
+      lx.note("left out: a scheduled drop of a captured variable");
+    }, {
+      lx.note("left out: a scheduled drop of a variable with no local");
+    });
+    return(.Ok(false));
+  });
+  named := try(lx.local_of(&v));
+  // The value an operand list moved into a settling temporary is dropped
+  // there, while the statement that takes it has not run.
+  l := if(lx.is_init(named), named, match(lx.settled.get(&named).copied(), .Some(t) => t, .None => named));
+  if(!lx.is_init(l) || !lx.reachable, {
+    return(.Ok(false));
+  });
+  ty := Rc.clone(lx.b.body.locals(usize(l)).ty);
+  // The evaluator schedules a drop for every value that is not `Copy`; the
+  // statement is for one with drop glue (`has_drop_glue`, what the emitter
+  // asks before it writes anything).
+  if(!has_drop_glue(&ty), {
+    return(.Ok(false));
+  });
+  uses := type_reaches_user_drop(&ty, &lx.spec.std_path);
+  whole := lx.b.place_of(l);
+  of_arm := ((why == DropWhy.Scope) && (lx.b.body.regions(usize(lx.b.body.locals(usize(l)).storage)).kind == RegionKind.Arm));
+  why_here := lx.synth_prov(at, if(of_arm, Reason.DropArm, reason));
+  _s := lx.emit(Stmt.Drop(place : whole, why : if(of_arm, DropWhy.ArmEnd, why), uses_origins : uses), why_here);
+  .Ok(true)
+});
+/// The drops a node owes where it ends: its `deferred_drop_expressions`, in
+/// the evaluator's order, each placed once (`place_drop`). For a block the
+/// reason is its scope's end; a call or an operator flushes the temporaries
+/// its own node carries the same way.
+scope_end_drops :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+)({
+  drops := match(lx.info_opt(node), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => return(.Ok(()))), .None => return(.Ok(())));
+  (mut(i) : usize) = usize(0);
+  while(i < drops.len(), i = (i + usize(1)), {
+    _placed := try(place_drop(lx, &drops(i), DropWhy.Scope, Reason.DropScope, node));
+  });
+  .Ok(())
+});
+/// The drops of an exit at `exit` that leaves every scope deeper than
+/// `depth` (`0` for a `return`; a loop frame's `depth` for `break` and
+/// `continue`), in the order codegen has them: the exit node's own
+/// `deferred_drop_expressions`, its
+/// `early_return_only_deferred_drop_expressions`, then the list of each
+/// scope it leaves, innermost first. Each is placed
+/// only where its local holds a value on this path, so a local declared
+/// after the exit, moved before it or released by an earlier list is left
+/// out. The caller assigns the result before, and calls
+/// `Lower.leave_scopes(depth)` and emits its `return` or `jump` after.
+exit_drops :: (
+  fn(lx : &mut Lower, exit : &AstExpr, depth : usize, requires((depth <= lx.scopes.len()) && (lx.scopes.len() > usize(0))), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
+)({
+  own := match(lx.info_opt(exit), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
+  (mut(o) : usize) = usize(0);
+  while(o < own.len(), o = (o + usize(1)), {
+    _placed := try(place_drop(lx, &own(o), DropWhy.Exit, Reason.DropExit, exit));
+  });
+  only := match(lx.info_opt(exit), .Some(info) => match(expr_info_early_return_only_deferred_drop_expressions(&info), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
+  (mut(i) : usize) = usize(0);
+  while(i < only.len(), i = (i + usize(1)), {
+    _placed := try(place_drop(lx, &only(i), DropWhy.Exit, Reason.DropExit, exit));
+  });
+  (mut(d) : usize) = lx.scopes.len();
+  while(d > depth, d = (d - usize(1)), {
+    scope_node := Rc.clone(&lx.scopes(d - usize(1)).node);
+    drops := match(lx.info_opt(&scope_node), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
+    (mut(k) : usize) = usize(0);
+    while(k < drops.len(), k = (k + usize(1)), {
+      _placed := try(place_drop(lx, &drops(k), DropWhy.Exit, Reason.DropExit, exit));
+    });
+  });
+  .Ok(())
+});
+/// Whether a temporary declared at `at` is the statement's whose token is
+/// `stmt`: in the same module and at or after it, as the emitter asks
+/// (`_flush_stmt_lent_temp_drops`). A statement the evaluator made has the
+/// token of the form it came from, which stands after what the form holds
+/// (`{ s := e; __yo_try_match(s) }` for `try(e)`): a temporary of `e` is not
+/// that statement's and ends with the block. A statement with no written
+/// token has none.
+_in_statement :: (fn(stmt : &Token, at : &Token, ensures(!inside || !stmt.*.*.module_path.*.starts_with("auto-generated://"))) -> (inside : bool))(
+  !stmt.*.*.module_path.*.starts_with("auto-generated://") && (stmt.*.*.module_path.* == at.*.*.module_path.*) && (
+    (at.*.*.row > stmt.*.*.row) || ((at.*.*.row == stmt.*.*.row) && (at.*.*.column >= stmt.*.*.column))
+  )
+);
+/// The end of the statement `stmt` of the block `block` that is not the
+/// block's last (the statement is the node the drop and the storage end are
+/// reported at, as the emitter has it): a temporary the statement lent (a call argument at a reference
+/// slot, a receiver, a borrowed `match`'s scrutinee: `is_lent_temp_token`)
+/// is dropped and dead here, not at the block's end. `first` is the first
+/// local the statement made (`lx.b.body.locals.len()` before it was
+/// lowered): only a temporary of the statement is a candidate, and only a
+/// drop on the block's own list. A lent temporary the list does not name
+/// (its type has no drop glue, or its value was moved) is dead here all the
+/// same: what borrowed it must not outlive the statement. A block's last
+/// statement ends where the block does.
+statement_end :: (
+  fn(lx : &mut Lower, block : &AstExpr, stmt : &AstExpr, first : LocalId, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
+)({
+  drops := match(lx.info_opt(block), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
+  from := ast_expr_token(stmt);
+  (mut(i) : usize) = usize(0);
+  while(i < drops.len(), i = (i + usize(1)), {
+    match(
+      drop_target(lx, &drops(i)),
+      .Some(v) => {
+        if(lx.has_local(&v) && is_lent_temp_token(&v.*.token) && _in_statement(&from, &v.*.token), {
+          l := try(lx.local_of(&v));
+          if((l >= first) && (lx.b.body.locals(usize(l)).kind == LocalKind.Temp), {
+            _placed := try(place_drop(lx, &drops(i), DropWhy.Statement, Reason.DropStmt, stmt));
+            at_end := lx.synth_prov(stmt, Reason.DropStmt);
+            lx.end_storage(l, at_end);
+          });
+        });
+      },
+      .None => ()
+    );
+  });
+  owned := lx.scopes(lx.scopes.len() - usize(1)).locals.clone();
+  (mut(k) : usize) = usize(0);
+  while(k < owned.len(), k = (k + usize(1)), {
+    l := owned(k);
+    made := lx.b.body.locals(usize(l)).clone();
+    if((l >= first) && (made.kind == LocalKind.Temp) && is_lent_temp_token(&made.decl) && _in_statement(&from, &made.decl) && !(lx.is_init(l) && has_drop_glue(&made.ty)), {
+      at_end := lx.synth_prov(stmt, Reason.DropStmt);
+      lx.end_storage(l, at_end);
+    });
+  });
+  .Ok(())
+});
+/// Drop the locals the innermost open region owns that still hold a value,
+/// at `at`. The evaluator minted each temporary into the nearest block's
+/// frame, so its drop stands on the list of that block or of an outer one:
+/// the lists are read from the innermost scope outwards, in their own
+/// order, and only a drop of a local of THIS region is placed. The outer
+/// block's own flush meets the same drop later and finds no value
+/// (`place_drop`). `lower_block` and `lower_scoped` call it before their
+/// region closes (a body that stops inside a region, on a fault or an
+/// unlowered head, is given up with the region open, which is why their
+/// contracts speak of `.Ok` alone); a form with regions of its own (a `cond` arm, an operand
+/// of `&&`, a `match` arm) calls it the same way.
+drop_own_temporaries :: (
+  fn(lx : &mut Lower, at : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
+)({
+  top := (lx.scopes.len() - usize(1));
+  owned := lx.scopes(top).locals.clone();
+  (mut(owing) : usize) = usize(0);
+  (mut(k) : usize) = usize(0);
+  while(k < owned.len(), k = (k + usize(1)), {
+    if(lx.is_init(owned(k)) && has_drop_glue(&lx.b.body.locals(usize(owned(k))).ty), {
+      owing = (owing + usize(1));
+    });
+  });
+  (mut(d) : usize) = lx.scopes.len();
+  while((d > usize(0)) && (owing > usize(0)) && lx.reachable, d = (d - usize(1)), {
+    holder := Rc.clone(lx.scopes(d - usize(1)).node);
+    drops := match(lx.info_opt(&holder), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
+    (mut(i) : usize) = usize(0);
+    while(i < drops.len(), i = (i + usize(1)), {
+      match(
+        drop_target(&lx.*, &drops(i)),
+        .Some(v) => if(lx.has_local(&v), {
+          l := try(lx.local_of(&v));
+          if(owned.contains(&l), {
+            placed := try(place_drop(lx, &drops(i), DropWhy.Scope, Reason.DropScope, at));
+            if(placed, {
+              owing = (owing - usize(1));
+            });
+          });
+        }),
+        .None => ()
+      );
+    });
+  });
+  .Ok(())
+});
+/// The place each path of a form with several paths (`cond`, `match`, `&&`)
+/// stores its value in, made before the form's regions open so that the
+/// enclosing region owns it: the destination the caller named, or `node`'s
+/// temporary. `.None` when there is no value to store (`unit`, `never`) or
+/// nothing uses it. A value with drop glue that nothing uses still goes to
+/// the temporary: the evaluator schedules one drop, of `node`'s temporary,
+/// whichever path made the value.
+home_of :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Option(PlaceId), Stop))({
+  match(want, .Into(dest) => return(.Ok(Option(PlaceId).Some(dest))), _ => ());
+  ty := try(lx.type_of(node));
+  unused := ((want == Want.Effect) && !has_drop_glue(&ty));
+  if(unused || is_unit_type(&ty) || is_never_type(&ty), {
+    return(.Ok(Option(PlaceId).None));
+  });
+  t := try(lx.temp_for(node));
+  .Ok(Option(PlaceId).Some(lx.b.place_of(t)))
+});
+/// What each path of a form with the home `home` is asked for.
+want_of :: (fn(home : Option(PlaceId), ensures(want == Want.Effect == home.is_none())) -> (want : Want))(
+  match(home, .Some(dest) => Want.Into(dest : dest), .None => Want.Effect)
+);
+/// What a form answers once every path has stored its value in `home`.
+/// `Never` when no path reaches the end.
+answer :: (fn(lx : &mut Lower, node : &AstExpr, home : Option(PlaceId), want : Want, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> (r : Lowered))({
+  if(!lx.reachable, {
+    return(Lowered.Never);
+  });
+  match(
+    want,
+    .Into(_) => Lowered.Done,
+    .Effect => Lowered.Done,
+    _ => match(home, .Some(at) => Lowered.At(place : at), .None => Lowered.Value(operand : lx.unit_const(node)))
+  )
+});
+/// `branch tested -> yes | no`, for the node `node`.
+branch_bool :: (fn(lx : &mut Lower, node : &AstExpr, tested : Operand, yes : Label, no : Label, requires(lx.scopes.len() > usize(0)), ensures(!lx.reachable)) -> unit)({
+  mut(labels) := ArrayList(Label).new();
+  labels.push(yes);
+  labels.push(no);
+  p := lx.node_prov(node);
+  _s := lx.branch(tested, &labels, p);
+});
+/// Where a region's value goes: the destination the caller named, nothing
+/// when the value is not used or is `()`, and otherwise the temporary of
+/// `node`, made here, before the region opens, so that the enclosing region
+/// owns it. A value nothing uses has no home, and the form that makes it
+/// keeps its own temporary inside the region, where `drop_own_temporaries`
+/// finds the drop the evaluator scheduled for it; unless the evaluator
+/// minted a temporary for `node` itself and the value has drop glue: then
+/// that temporary is the home.
+_home_of :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, no_value : bool, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(home) => (home.is_some() || (want == Want.Effect) || no_value), .Err(_) => true))) -> (r : Result(Option(PlaceId), Stop))
+)(
+  match(
+    want,
+    .Into(dest) => .Ok(Option(PlaceId).Some(dest)),
+    // A value nothing uses for which the evaluator minted a temporary of
+    // this node and scheduled its drop (`{ s = b };` with a value that has
+    // drop glue): the value goes to that temporary.
+    .Effect => cond(
+      (!no_value && match(lx.info_opt(node), .Some(i) => (i.variable_name().is_some() && has_drop_glue(&i.ty())), .None => false)) => {
+        t := try(lx.temp_for(node));
+        .Ok(Option(PlaceId).Some(lx.b.place_of(t)))
+      },
+      true => .Ok(Option(PlaceId).None)
+    ),
+    _ => cond(
+      no_value => .Ok(Option(PlaceId).None),
+      true => {
+        t := try(lx.temp_for(node));
+        .Ok(Option(PlaceId).Some(lx.b.place_of(t)))
+      }
+    )
+  )
+);
+/// Lower `node` in a region of its own of kind `kind`: the region opens,
+/// the node is lowered as `want` asks, the node's own drops are placed
+/// (`scope_end_drops`), then those of the temporaries the region made that
+/// an outer block lists (`drop_own_temporaries`), the region's locals die
+/// and it closes. This is a
+/// one-expression block (a `cond` condition, a `match` guard, a `while`
+/// condition or step, a non-place scrutinee): its temporaries are dropped
+/// right after its value is read. A value leaves the region through
+/// `Want.Into(dest)` with `dest` owned outside it; `Want.Value` and
+/// `Want.Place` are stored in a temporary of the enclosing region first.
+lower_scoped :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    kind : RegionKind,
+    want : Want,
+    requires((kind != RegionKind.Body) && (lx.scopes.len() > usize(0))),
+    ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))
+  ) -> (r : Result(Lowered, Stop))
+)({
+  ty := try(lx.type_of(node));
+  no_value := (is_unit_type(&ty) || is_never_type(&ty));
+  // The value's home is made before the region opens, so that the
+  // enclosing region owns it.
+  home := try(_home_of(lx, node, want, no_value));
+  _r := lx.open_region(kind, node);
+  got := match(home, .Some(dest) => try(lower(lx, node, Want.Into(dest : dest))), .None => try(lower(lx, node, Want.Effect)));
+  try(scope_end_drops(lx, node));
+  try(drop_own_temporaries(lx, node));
+  _c := lx.close_region();
+  .Ok(_out_of_region(lx, node, got, home, want))
+});
+/// What a region that stored its value in `home` answers for `want`.
+_out_of_region :: (
+  fn(lx : &mut Lower, node : &AstExpr, got : Lowered, home : Option(PlaceId), want : Want, ensures(lx.scopes.len() == old(lx.scopes.len()))) -> (r : Lowered)
+)(
+  match(
+    got,
+    .Never => Lowered.Never,
+    _ => match(
+      want,
+      .Into(_) => Lowered.Done,
+      .Effect => Lowered.Done,
+      _ => match(home, .Some(place) => Lowered.At(place : place), .None => Lowered.Value(operand : lx.unit_const(node)))
+    )
+  )
+);
+/// `{ … }` (`StmtForm.Block`): a `block` region with the statements in
+/// order, the tail assigned to the block's value, then the block's drops
+/// (`scope_end_drops`) and the storage ends of its locals.
+///
+/// The statements are the ones the evaluator kept
+/// (`emitted_block_statements`), up to the first with no record or that
+/// always exits: nothing after it runs. A statement that is not the last is
+/// lowered for its effect and ends with `statement_end`. The block's value
+/// leaves through `want`, as `lower_scoped` has it.
+lower_block :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+)({
+  ty := try(lx.type_of(node));
+  no_value := (is_unit_type(&ty) || is_never_type(&ty));
+  home := try(_home_of(lx, node, want, no_value));
+  stmts := emitted_block_statements(match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()));
+  _r := lx.open_region(RegionKind.Block, node);
+  (mut(got) : Lowered) = Lowered.Done;
+  (mut(i) : usize) = usize(0);
+  (mut(stop) : bool) = false;
+  while((i < stmts.len()) && !stop, i = (i + usize(1)), {
+    stmt := Rc.clone(&stmts(i));
+    is_last := ((i + usize(1)) == stmts.len());
+    first := u32(lx.b.body.locals.len());
+    exits := match(lx.info_opt(&stmt), .Some(info) => has_any_control_flow(info.control_flow()), .None => false);
+    cond(
+      is_last => {
+        got = match(home, .Some(dest) => try(lower(lx, &stmt, Want.Into(dest : dest))), .None => try(lower(lx, &stmt, Want.Effect)));
+      },
+      true => {
+        try(lower_effect(lx, &stmt));
+        try(statement_end(lx, node, &stmt, first));
+      }
+    );
+    stop = exits;
+  });
+  try(scope_end_drops(lx, node));
+  try(drop_own_temporaries(lx, node));
+  _c := lx.close_region();
+  .Ok(_out_of_region(lx, node, got, home, want))
+});
+export(home_of, want_of, answer, drop_own_temporaries, branch_bool);
+export(drop_target, place_drop, scope_end_drops, exit_drops, statement_end, lower_scoped, lower_block);

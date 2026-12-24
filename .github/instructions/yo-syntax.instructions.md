@@ -1036,7 +1036,7 @@ as a value (`ArrayList(i32).new`) is not emitted yet
 - A type binder's `:` takes a kind and nothing else: `Type`, `?Sized`, `Type.Struct`, `Origin`, `Trait`
   (`comptime(marker) : Trait`) or a constructor kind (`fn(comptime(T) : Type) -> comptime(Type)`).
   `generic(T : Tr)`, `generic(T : (A, B))`, `generic(T <: Tr)`, `where(T : Tr)` and `trait(Item : Tr)` are
-  E0624 (`yo fix` moves the bound into `where(...)`).
+  E0624 (`yo fix` moves the bound into a `where(...)`).
 - A value's `:` takes a type: `Impl(Tr)`, `&Dyn(Tr)`, `Box(Dyn(Tr))`, never `Tr` (`a : Tr`, `a : &Tr`,
   `-> Tr`, `(x : Tr) = v`, `struct(v : Tr)` are E0625). `T <: Eq` is E0603: write `T <: Eq(T)`.
 - Rust's `T: A + B` is `generic(T : Type), where(T <: (A, B))` (`T <: A + B` is E0003 with that hint).
@@ -1342,8 +1342,12 @@ this release (PROOF_KERNEL K0; `docs/en-US/FORMAL_VERIFICATION.md`).
 - **Clauses go in the parameter list in this enforced order**: `generic(...)`, parameters, `where(...)`,
   `requires(...)`, `ensures(...)`, `decreases(...)`, `assumed()`. Out of order is a syntax error ("X appears
   after Y in the function signature").
-- At most ONE `requires(...)` and ONE `ensures(...)`: put several predicates in one call
-  (`requires(a, b, c)`). Zero-argument `requires()` / `ensures()` is an error — omit the clause.
+- **A clause states one thing and is repeated for the next**: `requires(a), requires(b)`, `ensures(a), ensures(b)`,
+  and so an `invariant`, a `where` and a `duck`; the repeats are a conjunction, checked in written order. A second
+  item is E0957 (`yo fix <path> --one-clause` splits a list). `decreases(m1, m2)` is one lexicographic measure,
+  written once. Zero-argument `requires()` / `ensures()` is an error — omit the clause.
+- `requires(cond, msg)`: the second argument is the `&str` a failed check prints, by position; only a `requires`
+  takes one (E0956). A condition or a message of another type is E0601, a `bool` message E0957.
 - In `ensures`, the return value is the name a LABELED return binds (`-> (result : i32)`); there is no magic
   `result` (E0401 with a "label the return" hint). `old(expr)` is `expr` at entry.
 - `where(...)` holds only trait bounds (`T <: Tr`); a `bool` predicate is the form error at definition, and
@@ -1360,8 +1364,8 @@ increment :: (fn(n : &mut i32, requires(n.* < i32(100)), ensures(n.* == (old(n.*
 ```
 
 - **A loop's clauses are arguments in its head, never statements**:
-  `while(cond, [step,] [invariant(p, …),] [decreases(m),] body)` and `for(source, [invariant(p, …),] x => body)`.
-  Each is written at most once, `invariant` before `decreases`, the body last; a wrong order, a repeat, a
+  `while(cond, [step,] [invariant(p),]... [decreases(m),] body)` and `for(source, [invariant(p),]... x => body)`.
+  Every `invariant` comes before `decreases`, the body last; a wrong order, a second `decreases`, a
   `decreases` in a `for` head, and `invariant(...)` or a loop's `decreases(...)` as a statement are errors that
   show the head form (`yo fix <path> --loop-clauses` moves the clauses that lead a loop's body). A `for` clause may
   name what the binder binds; a name in it that the binder and the enclosing scope both bind is E0949 (rename
@@ -1369,7 +1373,7 @@ increment :: (fn(n : &mut i32, requires(n.* < i32(100)), ensures(n.* == (old(n.*
   There are no type invariants.
 
 ```yo
-while(i < n, invariant((i >= i32(0)) && (i <= n), acc >= i32(0)), decreases(n - i), {
+while(i < n, invariant((i >= i32(0)) && (i <= n)), invariant(acc >= i32(0)), decreases(n - i), {
   i = (i + i32(1));
   acc = (acc + i);
 });

@@ -1,0 +1,140 @@
+//! The lowering of what a program runs outside its functions
+//! (`src/evaluator/yir-build/roots.yo`): module-level initializers, `test`
+//! bodies, and the operands `static` and `fn`.
+//!
+//! Each program of `tests/yir/dump/roots/` is evaluated in this process with
+//! the builder on. The dumps of its bodies, in the order they were lowered,
+//! are compared with the golden beside it (`<name>.yir`) where the program
+//! uses no form of another family. A golden is changed by hand from what a
+//! failing run prints, after reading it.
+//!
+//! A head of a family that is not written yet is lowered to `opaque` here,
+//! so that this family's statements can be seen around it.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+{ read_to_string } :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ AstExpr, ast_expr_id } :: import("../../src/expr.yo");
+{ analyze_document, AnalyzeOutcome } :: import("../../src/lsp/diagnostics.yo");
+{ mm_set_open_document, mm_invalidate_document, resolve_std_path } :: import("../../src/module-manager.yo");
+{ Rvalue, token_position } :: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, lower_node } :: import("../../src/evaluator/yir-build/build.yo");
+{ Lower, Lowered, Stop, Want, set_lower_fn } :: import("../../src/evaluator/yir-build/walk.yo");
+/// The dispatch, with `opaque` for a head no family lowers yet.
+_lower_or_opaque :: (fn(lx : &mut Lower, node : &AstExpr, want : Want) -> Result(Lowered, Stop))(
+  match(
+    lower_node(lx, node, want),
+    .Ok(got) => .Ok(got),
+    .Err(stop) => match(
+      stop,
+      .Unlowered(_) => {
+        ty := try(lx.type_of(node));
+        none := lx.b.no_operands();
+        lx.deliver_rvalue(node, Rvalue.Opaque(node : ast_expr_id(node), ty : ty, operands : none), want)
+      },
+      .Fault(rule, what, at) => .Err(Stop.Fault(rule : rule, what : what, at : at))
+    )
+  )
+);
+/// What a program left: whether its evaluation was clean, the dumps of its
+/// own bodies in the order they were lowered, and the faults met in it. What
+/// it imports is lowered too and belongs to the other families' tests.
+_Run :: struct(ok : bool, dumps : String, faults : ArrayList(String));
+/// Whether `line` names a position in one of this file's programs.
+_is_own :: (fn(line : &String) -> bool)(line.find("tests/yir/dump/roots/").is_some());
+/// Evaluate `text` as the module at `path`, with the builder in `mode`.
+_analyze :: (fn(path : &String, text : &String, mode : YirMode, std_path : &String, io : Io) -> bool)({
+  mm_set_open_document(path.clone(), text.clone());
+  _removed := mm_invalidate_document(path.clone());
+  yir_set_mode(mode);
+  mut(out) := ArrayList(AnalyzeOutcome).new();
+  _diagnostics := analyze_document(path, text, std_path, io, &mut out);
+  yir_set_mode(YirMode.Off);
+  match(out.get(usize(0)), .Some(outcome) => outcome.ok, .None => false)
+});
+/// Evaluate the program `name` with the builder on, after a module that
+/// loads the prelude with the builder off: the prelude's bodies are not the
+/// program's. A form of another family that no code lowers yet is `opaque`.
+/// The faults met in the program are printed.
+_run :: (fn(name : &str, io : Io) -> _Run)({
+  std_path := resolve_std_path();
+  yir_keep_bodies(true);
+  // The first body lowered registers the builder's dispatch; the one that
+  // has `opaque` then replaces it.
+  assert(_analyze(&String.from("tests/yir/dump/roots/warm.yo"), &String.from("warm :: (fn() -> i32)(i32(0));\n"), YirMode.Off, &std_path, io), "the prelude does not evaluate");
+  assert(_analyze(&String.from("tests/yir/dump/roots/first.yo"), &String.from("first :: (fn() -> i32)(i32(0));\n"), YirMode.All, &std_path, io), "the first program does not evaluate");
+  set_lower_fn(_lower_or_opaque);
+  _b := yir_take_bodies();
+  _f := yir_take_faults();
+  path := `tests/yir/dump/roots/${name}.yo`;
+  text := io.await(read_to_string(Path.new(path.as_str()), io)).expect("the program is not readable (the cwd must be the repo root)");
+  ok := _analyze(&path, &text, YirMode.All, &std_path, io);
+  yir_keep_bodies(false);
+  all := yir_take_bodies();
+  mut(dumps) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < all.len(), i = (i + usize(1)), {
+    if(_is_own(&token_position(&all(i).key.at)), {
+      dumps.push_str(dump_body(&all(i)).as_str());
+    });
+  });
+  lines := yir_take_faults();
+  mut(faults) := ArrayList(String).new();
+  (mut(j) : usize) = usize(0);
+  while(j < lines.len(), j = (j + usize(1)), {
+    if(_is_own(&lines(j)), {
+      println(&lines(j));
+      faults.push(lines(j).clone());
+    });
+  });
+  _Run(ok : ok, dumps : dumps, faults : faults)
+});
+/// Whether the program `name` lowers with no fault to the dumps of its
+/// golden; the dumps are printed when they differ. A program that lowers to
+/// nothing never matches.
+_matches_golden :: (fn(name : &str, io : Io) -> bool)({
+  run := _run(name, io);
+  golden := io.await(read_to_string(Path.new(`tests/yir/dump/roots/${name}.yir`.as_str()), io)).unwrap_or(String.new());
+  same := (run.dumps == golden);
+  if(!same || run.dumps.is_empty(), {
+    println(`---- ${name}.yir ----\n${run.dumps}---- end ----`);
+  });
+  run.ok && same && !run.dumps.is_empty() && run.faults.is_empty()
+});
+
+test("yir build, roots: an initializer, a static, a test body and a function used as a value lower as their goldens show", {
+  // Each runs, so that one run prints every dump that differs.
+  static_ok := _matches_golden("static", io);
+  init_ok := _matches_golden("init", io);
+  test_ok := _matches_golden("test-body", io);
+  fn_ok := _matches_golden("fn", io);
+  assert(static_ok, "static differs from its golden");
+  assert(init_ok, "init differs from its golden");
+  assert(test_ok, "test-body differs from its golden");
+  assert(fn_ok, "fn differs from its golden");
+});
+test("yir build, roots: an initializer that calls and an assignment to a global lower without a fault", {
+  call := _run("init-call", io);
+  assign := _run("init-assign", io);
+  println(`---- init-call ----\n${call.dumps}---- init-assign ----\n${assign.dumps}---- end ----`);
+  assert(call.ok && call.faults.is_empty(), "init-call has a fault");
+  assert(assign.ok && assign.faults.is_empty(), "init-assign has a fault");
+  assert(call.dumps.find("body size  kind=init").is_some(), "the initializer of `size` was not lowered");
+  assert(assign.dumps.find("body text  kind=init").is_some(), "the assignment to `text` was not lowered");
+});
+test("yir build, roots: a module of declarations has no initializer and no fault", {
+  run := _run("declarations", io);
+  assert(run.ok, "the program does not evaluate");
+  assert(run.faults.is_empty(), "a declaration was taken for a statement that runs");
+  assert(run.dumps.find("kind=init").is_none(), "a declaration was lowered as an initializer");
+});
+// The builder's own fault for such a statement (`module-statement`) stays as a
+// check on the evaluator, which refuses the program first (E0410).
+test("yir build, roots: a top-level statement that never runs is refused before the builder sees it", {
+  run := _run("lost", io);
+  assert(!run.ok, "the program evaluates");
+  assert(run.faults.is_empty(), "the builder saw a statement the evaluator refuses");
+});
