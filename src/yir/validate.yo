@@ -23,7 +23,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, SharedList } :: import("../types/definitions.yo");
 { is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
-{ type_needs_drop, type_requires_explicit_copy, is_gen_struct_type } :: import("../types/utils.yo");
+{ type_requires_explicit_copy, is_gen_struct_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 {
@@ -55,7 +55,7 @@
   body_is_complete
 }
 :: import("./body.yo");
-{ step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_is_callable, sig_is_variadic, prim_arity } :: import("./place-type.yo");
+{ step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
 { Bits, Graph, build_graph } :: import("./graph.yo");
 { LiveMode, liveness, live_across } :: import("./liveness.yo");
 { place_text, prim_op_name, cast_kind_name, check_kind_name } :: import("./dump.yo");
@@ -1180,7 +1180,7 @@ _v4_stmt :: (
     .Read(_) => .None,
     .Drop(place, _, _) => match(
       &cx.types(usize(place.*)),
-      .Some(t) => cond(type_needs_drop(t) => .None, true => .Some(`drop(${place_text(body, place.*)}) drops a place of type ${type_to_string_for_message(t)}, which has no drop glue`)),
+      .Some(t) => cond(has_drop_glue(t) => .None, true => .Some(`drop(${place_text(body, place.*)}) drops a place of type ${type_to_string_for_message(t)}, which has no drop glue`)),
       .None => .None
     ),
     .StorageDead(_) => .None,
@@ -2189,7 +2189,7 @@ _v8_cover :: (
       return(usize(0));
     }
   );
-  if(!type_needs_drop(&ty), {
+  if(!has_drop_glue(&ty), {
     return(usize(0));
   });
   match(
@@ -2266,7 +2266,7 @@ _v8_cover_fields :: (
     verdict := match(
       child,
       .Some(c) => _v8_cover(body, cx, state, c),
-      .None => cond(type_needs_drop(fields.index(f)) => usize(1), true => usize(0))
+      .None => cond(has_drop_glue(fields.index(f)) => usize(1), true => usize(0))
     );
     if(verdict == usize(1), {
       return(usize(1));
