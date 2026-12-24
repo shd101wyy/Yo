@@ -1635,6 +1635,41 @@ _closure_sig_of :: (fn(lx : &Lower, callee : &AstExpr, ty : &TypeValue, ensures(
     .None => .Some(declared)
   )
 });
+/// The closure trait `sig` as the definition of the body writes it: the slot
+/// of the parameter that `at` is (or that `at` is reached through, for a `&`
+/// slot), and `sig` itself for any other closure. An instance's own slot has
+/// the types of the call that made it and no longer says that a result is at
+/// a parameter's `T`.
+_definition_closure_sig :: (fn(lx : &Lower, at : PlaceId, sig : &TypeValue, requires(usize(at) < lx.b.body.places.len()), ensures(sig_params(&written).len() == sig_params(sig).len())) -> (written : TypeValue))({
+  place := lx.b.body.places(usize(at));
+  local := lx.b.body.locals(usize(place.local)).clone();
+  if((local.kind != LocalKind.Param) || (place.step_count > u32(1)), {
+    return(Rc.clone(sig.*));
+  });
+  (labels, slots) := match(
+    &lx.spec.def_fn_ty,
+    .Some(definition) => match(definition, Rc(.Func({ meta : m })) => (Rc.clone(m.*.*.param_labels), fn_param_slots(definition)), _ => return(Rc.clone(sig.*))),
+    .None => return(Rc.clone(sig.*))
+  );
+  (mut(i) : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    if(match(&local.name, .Some(name) => match(labels.get(i), .Some(l) => (l == name.*), .None => false), .None => false), {
+      declared := match(slots.get(i), .Some(slot) => closure_fn_trait_of(&step_base(&t_slot_pointee(&step_base(&slot)))), .None => Option(TypeValue).None);
+      base := match(sig, Rc(.FnTraitT({ base_name : n })) => n.clone(), _ => return(Rc.clone(sig.*)));
+      match(
+        &declared,
+        .Some(Rc(.FnTraitT({ call_param_labels : names, call_param_types : params, call_result : result }))) => {
+          written := Rc.new(TypeValueNode.FnTraitT(base, Rc.clone(names), Rc.clone(params), Rc.clone(result), no_labels(), no_types()));
+          if(sig_params(&written).len() == sig_params(sig).len(), {
+            return(written);
+          });
+        },
+        _ => ()
+      );
+    });
+  });
+  Rc.clone(sig.*)
+});
 /// The call `node` of the closure the node `callee` names, through the trait
 /// `declared`: the receiver is lent `&` for `Fn` and `&mut` for `FnMut`, and
 /// moved for `FnOnce`. An `FnOnce` the evaluator releases after the call
@@ -1676,12 +1711,13 @@ _call_closure :: (
   mut(lends) := _no_lends();
   released := _is_released(lx, node);
   moved := ((name == "FnOnce") && !released);
-  (trait_, recv) := cond(
+  (trait_, recv, written) := cond(
     // The call consumes the closure even where its type is `Copy` (one that
     // captures nothing): the evaluator marks it moved, and so does the row.
     moved => {
       taken := try(lower_operand_before(lx, callee, args, usize(0)));
-      (ClosureTrait.FnOnce, match(taken, .Copy(place) => Operand.Move(place : place), other => other))
+      written := match(&taken, .Copy(place) => _definition_closure_sig(lx, place.*, &sig.ty), .Move(place) => _definition_closure_sig(lx, place.*, &sig.ty), _ => Rc.clone(sig.ty));
+      (ClosureTrait.FnOnce, match(taken, .Copy(place) => Operand.Move(place : place), other => other), written)
     },
     true => {
       is_mut := (name != "Fn");
@@ -1690,12 +1726,13 @@ _call_closure :: (
       if(t_slot_is_borrow(&ty), {
         place = lx.b.project(place, Step.DerefRef(is_mut : t_slot_is_mut_ref(&ty)));
       });
+      written := _definition_closure_sig(lx, place, &sig.ty);
       operand := try(_lend(lx, place, is_mut, callee, &mut lends));
-      (if(is_mut, ClosureTrait.FnMut, ClosureTrait.Fn), operand)
+      (if(is_mut, ClosureTrait.FnMut, ClosureTrait.Fn), operand, written)
     }
   );
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
-  got := try(_emit_call(lx, node, Callee.Closure(trait_ : trait_, recv : recv, sig : Rc.clone(sig.ty)), &operands, &sig.result, &lends, want));
+  got := try(_emit_call(lx, node, Callee.Closure(trait_ : trait_, recv : recv, sig : Rc.clone(sig.ty), def_sig : written), &operands, &sig.result, &lends, want));
   try(_release_callee(lx, node));
   .Ok(got)
 });
