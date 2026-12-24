@@ -20,9 +20,10 @@ the header `// expect: E0xxx | accept`, as there, and is a unit `review/<name>` 
 
 The first set is an independent review's of 2026-12-24: 18 programs that are a use-after-free where a borrow rule
 accepts them (`f*`, `extra-*`) and 4 right ones a stricter rule refused (`r*`). Each names the review's hole in its
-second line; the holes of the tree checker have their `issues/` docs, named by the `hole` rows below. Three units
-fail the gate until the pass is right about them: `review/extra-r-r1` and `review/f07-assoc-item-store` (a body it
-does not judge yet) and `review/f03-memo-result` (accepted; its `facts-wrong` row says why).
+second line; the holes of the tree checker have their `issues/` docs, named by the `hole` rows below. The pass
+rejects all 18. Two of the right ones fail the gate until the pass is right about them: `review/r01-loop-field-text`
+and `review/r02-field-of-t-through-payload` (a payload typed `&T`, where `T` has an origin of its own at the
+instance, loses that origin's position).
 
 The second set (`sr-*`, 35 programs) is from the parked lane deref-store-root (`v0292/deref-store-root`), which
 closed the same holes in the tree checker before the pass took them over. They are the rows of that lane, of 306,
