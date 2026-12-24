@@ -14,6 +14,7 @@
 //! `check_place_type` compares each lowered place with the node's
 //! `ExprInfo.ty`: a wrong reading fails closed.
 { String } :: import("std/string");
+{ is_function_type, is_module_type } :: import("../../types/guards.yo");
 { AstExpr, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
 { is_reference_self_place, is_mut_global, expr_info_converted_runtime_type } :: import("../../expr-info.yo");
 { Variable, variable_slot_type } :: import("../../env.yo");
@@ -137,7 +138,12 @@ check_place_type :: (
   match(
     place_type(&lx.b.body, place),
     .Ok(ty) => if(
-      are_types_compatible(&ty, &node_ty),
+      // A closure is its capture record: the evaluator types the node as
+      // the function, and the local that holds the literal as the record
+      // (`Lower.declare_typed`).
+      are_types_compatible(&ty, &node_ty) || (
+        is_function_type(&node_ty) && match(&step_base(&ty), Rc(.Struct({ id : _ })) => true, _ => false)
+      ),
       .Ok(()),
       .Err(lx.fault("place-type", `the place has type \`${type_to_string(&ty)}\` and the node \`${type_to_string(&node_ty)}\``, node))
     ),
@@ -193,8 +199,8 @@ _base_of :: (
 /// `.` through a reference adds `deref-ref` first. `.*` is `deref-ref` on a
 /// reference value, `deref-own` on a `Box`, `Rc` or `Arc`, `deref-raw` on a
 /// pointer. A receiver that is not a place is assigned to a temporary first
-/// (`lower_place`). A `.` that names a variable (a module's binding) is
-/// that identifier. A user `Deref` impl is a call, which the evaluator
+/// (`lower_place`). A `.` on a module that names a variable (the module's
+/// binding) is that identifier. A user `Deref` impl is a call, which the evaluator
 /// recorded, and never comes here; a `.` that is none of these (a method
 /// taken as a value, a member of a type) is counted "unlowered: .".
 /// `__yo_capture_field(c, i)` (`PlaceForm.CaptureField`) is field `i` of
@@ -206,11 +212,14 @@ lower_path :: (
     return(lower_capture_field(lx, node));
   });
   info := try(lx.info(node));
-  if(info.source_variable().is_some(), {
-    return(lower_identifier(lx, node));
-  });
   args := match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `a path is not an atom`, node))));
   object := match(args.get(usize(0)).cloned(), .Some(o) => o, .None => return(.Err(lx.fault("shape", `a path has no object`, node))));
+  // `m.x` with `m` a module names the binding `x`. Any other path carries
+  // its object's variable too (the evaluator hands it on), and is a path.
+  of_module := match(lx.info_opt(&object), .Some(oi) => is_module_type(&oi.ty()), .None => true);
+  if(of_module && info.source_variable().is_some(), {
+    return(lower_identifier(lx, node));
+  });
   label := match(args.get(usize(1)).cloned(), .Some(l) => ast_expr_token(&l).*.value.*.clone(), .None => return(.Err(lx.fault("shape", `a path has no label`, node))));
   (mut(place) : PlaceId) = try(lower_place(lx, &object));
   (mut(base) : TypeValue) = try(_base_of(lx, place, node));
