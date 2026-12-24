@@ -127,7 +127,7 @@ destructuring of a run-time value. Write it in `main`, or in a function that
 ```yo
 { println } :: import("std/fmt");
 _first :: (fn() -> i32)(i32(1));
-total := _first();        // initialized before `main`
+total := _first(); // initialized before `main`
 // println(&total);       // ❌ E0410: nothing would run it
 main :: (fn() -> unit)({
   println(&total);

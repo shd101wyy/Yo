@@ -117,7 +117,7 @@ inc :: (fn() -> unit)({
 ```yo
 { println } :: import("std/fmt");
 _first :: (fn() -> i32)(i32(1));
-total := _first();        // 在 `main` 之前初始化
+total := _first(); // 在 `main` 之前初始化
 // println(&total);       // ❌ E0410：没有任何东西会运行它
 main :: (fn() -> unit)({
   println(&total);
