@@ -356,16 +356,16 @@ encoded", "open" or "refused". Internal tests alone reach it; no command changes
   it took about 13 s on a loaded machine, since every theorem is checked: lane KL's first number. `emit.yo` lists the 45
   names of Lean core that propositions and terms name (`CORE_NAMES`).
 
-The counts, by the rules at the head of `tests/internal/verifier-lean-count.test.yo`, over the 664 obligations of the
+The counts, by the rules at the head of `tests/internal/verifier-lean-count.test.yo`, over the 663 obligations of the
 valid fixtures. The last column leaves out what the walk's simplifier had closed.
 
 | Fragment | Obligations | Encoded | Decided | Accepted by the kernel | Accepted, not closed by the walk |
 | --- | --- | --- | --- | --- | --- |
-| linear | 332 | 332 | 331 | 331 | 260 of 260 |
-| shifts and bitwise | 6 | 6 | 6 | 6 | 4 of 4 |
+| linear | 333 | 333 | 332 | 332 | 261 of 261 |
+| shifts and bitwise | 7 | 7 | 7 | 7 | 5 of 5 |
 | product of two values | 14 | 14 | 8 | 8 | 3 of 9 |
-| constructors | 146 | 146 | 146 | 146 | 113 of 113 |
-| quantifier, array or function | 166 | 126 | 107 | 107 | 104 of 163 |
+| constructors | 148 | 148 | 148 | 148 | 115 of 115 |
+| quantifier, array or function | 161 | 121 | 102 | 102 | 99 of 158 |
 
 The one linear obligation left open does not hold (Z3: `sat`; its fixture expects that). Every accepted obligation is
 `unsat` for Z3 (N3), in the negative fixtures too.
