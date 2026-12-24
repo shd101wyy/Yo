@@ -354,27 +354,36 @@ declare_clauses :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.clauses.len(
   );
 });
 /// Whether a value of type `ty` carries a refinement's promise: `ty` is a
-/// `refine(T, p)`, or refers to one, or has one among its elements or its
-/// type arguments. A field that a nominal type declares with a refinement is
-/// that type's, and is not read here.
-_is_refined :: (fn(ty : &TypeValue, ensures(!refined || !is_function_type(ty))) -> (refined : bool))(
-  match(
-    ty,
-    Rc(.RefineT(inner, predicate)) => ((predicate.len() > usize(0)) || recur(inner)),
-    Rc(.Reference(pointee, _, _)) => recur(pointee),
-    Rc(.ValueSlot(held)) => recur(held),
-    _ => {
-      parts := origin_parts(ty);
-      (mut(i) : usize) = usize(0);
-      while(i < parts.len(), i = (i + usize(1)), {
-        if(match(parts.get(i), .Some(part) => recur(&part), .None => false), {
-          return(true);
+/// `refine(T, p)`, refers to one, or has one among its elements, its type
+/// arguments or its fields. What a raw pointer points at is not asked.
+_is_refined :: (fn(ty : &TypeValue, ensures(!refined || !is_function_type(ty))) -> (refined : bool))({
+  mut(work) := ArrayList(TypeValue).new();
+  work.push(Rc.clone(ty.*));
+  mut(seen) := HashSet(String).new();
+  while(work.len() > usize(0), {
+    next := work.remove(work.len() - usize(1));
+    parts := origin_parts(&next);
+    for(parts.*.items.indices(), i => work.push(Rc.clone(parts.*.items(i))));
+    match(
+      &next,
+      Rc(.RefineT(_, predicate)) => if(predicate.len() > usize(0), {
+        return(true);
+      }),
+      Rc(.Reference(pointee, _, _)) => work.push(Rc.clone(pointee.*)),
+      Rc(.ValueSlot(held)) => work.push(Rc.clone(held.*)),
+      Rc(.Struct({ id : id, field_types : fields })) => if(id.is_empty() || seen.insert(id.clone()), {
+        for(fields.*.*.items.indices(), i => work.push(Rc.clone(fields.*.*.items(i))));
+      }),
+      Rc(.EnumT({ id : id, variant_fields : variants })) => if(id.is_empty() || seen.insert(id.clone()), {
+        for(variants.*.*.items.indices(), v => {
+          for(variants.*.*.items(v).*.items.indices(), i => work.push(Rc.clone(variants.*.*.items(v).*.items(i))));
         });
-      });
-      false
-    }
-  )
-);
+      }),
+      _ => ()
+    );
+  });
+  false
+});
 /// Give the body the promise of its parameter `param`, the `i`-th label of
 /// the function type, whose slot there is `slot`: a row when the slot is
 /// refined (`_is_refined`). The local's own type has no refinement left. Its
