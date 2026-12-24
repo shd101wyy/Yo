@@ -26,12 +26,14 @@
 //!   "unlowered: (function value)": the entry it names is built in
 //!   `calls.yo`.
 { String } :: import("std/string");
-{ ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_text, ast_expr_token, BF_ADDRESS_OF, BK_COLON } :: import("../../expr.yo");
-{ ExprInfoTable, expr_info_table_get, expr_info_is_compile_time_only_assignment, get_module_level_init_exprs, is_mut_global, scope_variables } :: import("../../expr-info.yo");
+{ ExprInfo, ExprInfoTable, expr_info_converted_runtime_type, expr_info_table_get, expr_info_is_compile_time_only_assignment, get_module_level_init_exprs, is_mut_global, scope_variables } :: import("../../expr-info.yo");
 { Variable } :: import("../../env.yo");
 { EvalValue, is_func_val, is_str_lit, is_unknown_val, value_to_string } :: import("../../value.yo");
-{ t_origin_static, t_reference_with_origin, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, t_origin_static, t_reference_with_origin, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
+{ t_str } :: import("../../types/creators.yo");
+{ is_comptime_string_type } :: import("../../types/guards.yo");
+{ str_lit_unquote_bytes } :: import("../../utils.yo");
 { LocalKind, Operand, token_position } :: import("../../yir/body.yo");
 { step_base } :: import("../../yir/place-type.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
@@ -97,11 +99,17 @@ module_statement_kind :: (
   });
   info := match(expr_info_table_get(infos, ast_expr_id(stmt)), .Some(i) => i, .None => return(ModuleStatement.Nothing));
   ran_while_compiling := match(expr_info_is_compile_time_only_assignment(&info), .Some(only) => only, .None => false);
-  // A binding's node is `()` whatever it binds: the name's record says
-  // whether the evaluator knows the value. Any other statement says itself.
-  subject := match(
+  // A `:=` or `=` node is `()` whatever it binds, so another node says
+  // whether the evaluator knows the value: the bound name, or the right side
+  // of a destructuring. Any other statement says itself.
+  says := match(
     _bound_name(stmt),
-    .Some(name) => match(expr_info_table_get(infos, ast_expr_id(&name)), .Some(ni) => ni, .None => info),
+    .Some(name) => Option(AstExpr).Some(name),
+    .None => if(ast_expr_is_fn_call_of(stmt, ":=", .Some(usize(2))), _arg_of(stmt, usize(1)), Option(AstExpr).None)
+  );
+  subject := match(
+    &says,
+    .Some(node) => match(expr_info_table_get(infos, ast_expr_id(node)), .Some(ni) => ni, .None => info),
     .None => info
   );
   known := match(subject.value(), .Some(v) => !is_unknown_val(&v), .None => false);
@@ -176,11 +184,26 @@ declare_test_io :: (
 // The operands
 // ---------------------------------------------------------------------------
 /// `value` on one line, as the dump prints a static object: a string
-/// literal in quotes with its escapes as written, anything else as
-/// diagnostics print it.
-_static_text :: (fn(value : &EvalValue, ensures(!is_str_lit(value) || (text.len() >= usize(2)))) -> (text : String))(
-  if(is_str_lit(value), `"${value_to_string(value).replace("\n", "\\n")}"`, value_to_string(value))
-);
+/// literal quoted with its escapes, anything else as diagnostics print it.
+/// The raw text of a literal's value has the quotes and no escapes.
+_static_text :: (fn(value : &EvalValue, ensures(!is_str_lit(value) || (text.len() >= usize(2)))) -> (text : String))({
+  raw := value_to_string(value);
+  if(!is_str_lit(value), {
+    return(raw);
+  });
+  inner := str_lit_unquote_bytes(&raw).replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t");
+  `"${inner}"`
+});
+/// The type a string literal or a constant has when the program runs: what
+/// the evaluator converted the node to, `&(str, static)` for a literal that
+/// is still a `comptime_str`, else the node's own type.
+_run_time_type :: (fn(info : &ExprInfo, ensures(!is_comptime_string_type(&ty))) -> (ty : TypeValue))({
+  ty := match(expr_info_converted_runtime_type(info), .Some(converted) => converted, .None => info.ty());
+  if(is_comptime_string_type(&ty), t_reference_with_origin(&t_str(), false, &t_origin_static()), step_base(&ty))
+});
+/// Whether a node whose value the evaluator knows is the address of a static
+/// object: its run-time type is a `&T`.
+is_static_address :: (fn(info : &ExprInfo, ensures(is_address || !is_comptime_string_type(&info.ty()) || expr_info_converted_runtime_type(info).is_some())) -> (is_address : bool))(t_slot_is_borrow(&_run_time_type(info)));
 /// The name of the static object `node` is the address of: for a named
 /// constant its variable's key, so that every lend of `C` in a body names
 /// one object, for a string literal its text, and otherwise the node's
@@ -197,7 +220,7 @@ _static_id :: (fn(lx : &Lower, node : &AstExpr, value : &EvalValue, ensures(id.l
 /// The family's entry (`walk.yo`'s `FamilyFn`). The dispatch calls it with
 /// `Reach.Atom` or `Reach.Head(_)`: a node whose known value is a function
 /// (the operand `fn`) or the address of a static object, as a string
-/// literal's bytes are (the operand `static`).
+/// literal's bytes are (the operand `static`): `is_static_address`.
 lower_root_operand :: (
   fn(
     lx : &mut Lower,
@@ -212,7 +235,7 @@ lower_root_operand :: (
   if(is_func_val(&value), {
     return(.Err(Stop.Unlowered(head : String.from("(function value)"))));
   });
-  ty := step_base(&info.ty());
+  ty := _run_time_type(&info);
   if(!t_slot_is_borrow(&ty) || t_slot_is_mut_ref(&ty), {
     return(.Err(lx.fault("static", `the address of a static object is a \`&T\``, node)));
   });
@@ -220,4 +243,4 @@ lower_root_operand :: (
   id := _static_id(lx, node, &value);
   .Ok(Lowered.Value(operand : Operand.Static(id : lx.b.add_static(id, &static_ty, _static_text(&value)))))
 });
-export(ModuleStatement, module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, lower_root_operand);
+export(ModuleStatement, module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand);

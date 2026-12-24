@@ -39,7 +39,7 @@
 { debug_knob } :: import("../../utils.yo");
 { ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
-{ TypeValue, t_slot_is_borrow, fn_result_slot } :: import("../../types/definitions.yo");
+{ TypeValue, fn_result_slot } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_some_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_carries_origin } :: import("../../types/utils.yo");
@@ -60,7 +60,7 @@
 { lower_aggregate } :: import("./aggregates.yo");
 { lower_builtin } :: import("./builtins.yo");
 { lower_recorded, is_clause_check, lower_clause_check } :: import("./lowered.yo");
-{ ModuleStatement, module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, lower_root_operand } :: import("./roots.yo");
+{ module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand } :: import("./roots.yo");
 { lower_suspend } :: import("./suspend.yo");
 // ---------------------------------------------------------------------------
 // The knob and the counts
@@ -224,13 +224,13 @@ node_is_constant :: (fn(lx : &Lower, node : &AstExpr, ensures(!is_const || !ast_
   )
 );
 /// A node whose value is known: the `roots` family's operand when the value
-/// is a function or the node's type is a reference (a string literal's
-/// bytes, a constant that is addressed), and a constant otherwise.
+/// is a function or the node's run-time type is a reference (a string
+/// literal's bytes, a constant that is addressed), and a constant otherwise.
 _lower_known :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
   info := try(lx.info(node));
   is_fn := match(info.value(), .Some(v) => is_func_val(&v), .None => false);
   cond(
-    (is_fn || t_slot_is_borrow(&info.ty())) => lower_root_operand(lx, node, reach, want),
+    (is_fn || is_static_address(&info)) => lower_root_operand(lx, node, reach, want),
     true => lower_const(lx, node)
   )
 });
