@@ -61,9 +61,9 @@ file_exists_sync :: (fn(path : &String) -> bool)({
   cstr := path_c.ptr().unwrap();
   // 512 bytes comfortably exceeds `struct stat` on every supported target;
   // only the return code is read.
-  buf := malloc(usize(512)).unwrap();
+  buf := unsafe(malloc(usize(512))).unwrap();
   status := unsafe(stat((*char)(cstr), buf));
-  free(.Some(buf));
+  unsafe(free(.Some(buf)));
   status == int(0)
 });
 { last_errno } :: import("std/libc/errno");
@@ -94,7 +94,7 @@ read_file_sync :: (fn(path : &String) -> Result(ArrayList(u8), AnyError))({
     return(.Err(dyn(Box.new(IoError.from_errno(last_errno())))));
   });
   result := ArrayList(u8).new();
-  buf := (*u8)(malloc(usize(4096)).unwrap());
+  buf := (*u8)(unsafe(malloc(usize(4096))).unwrap());
   while(true, {
     // i64 immediately: the c_include `ssize_t` type has no constructor a
     // body can name (`ssize_t(0)` fails def-eval, silently hollowing this
@@ -102,7 +102,7 @@ read_file_sync :: (fn(path : &String) -> Result(ArrayList(u8), AnyError))({
     n := i64(unsafe(unistd.read(fd, (*void)(buf), usize(4096))));
     cond(
       (n < i64(0)) => {
-        free(.Some((*void)(buf)));
+        unsafe(free(.Some((*void)(buf))));
         unsafe(unistd.close(fd));
         return(.Err(dyn(Box.new(IoError.from_errno(last_errno())))));
       },
@@ -111,13 +111,13 @@ read_file_sync :: (fn(path : &String) -> Result(ArrayList(u8), AnyError))({
         (i : usize) = usize(0);
         count := usize(n);
         while(i < count, {
-          result.push((buf.add(i)).*);
+          result.push(unsafe((buf.add(i)).*));
           i = (i + usize(1));
         });
       }
     );
   });
-  free(.Some((*void)(buf)));
+  unsafe(free(.Some((*void)(buf))));
   unsafe(unistd.close(fd));
   .Ok(result)
 });

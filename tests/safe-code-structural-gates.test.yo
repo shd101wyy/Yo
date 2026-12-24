@@ -2,107 +2,277 @@
 { String } :: import("std/string");
 { unchecked_non_zero } :: import("std/spec/refine");
 { ArrayList } :: import("std/collections/array-list");
-/// Phase C structural gates for safe code (per plans/reference/MEMORY_SAFETY.md).
-///
-/// The previous gates required `unsafe(...)` to wrap pointer ops but
-/// still let safe code *declare* `*(T)` types and *take* `&(expr)`
-/// addresses, on the basis that without an `unsafe(...)`-wrappable
-/// op, those declarations were inert. Phase C tightens the safe
-/// surface: pointer-type declarations and the address-of operator
-/// themselves are rejected in safe code, so user code can't even
-/// name a raw pointer.
-///
-/// Negative cases pinned via `comptime_expect_error(...)`. The
-/// positive direction (pragma + raw pointers work) is covered by
-/// `tests/unsafe.test.yo` and `tests/privilege-pragma.test.yo`.
-// `*(T)` in a parameter slot is rejected in safe code.
-comptime_expect_error(
-  takes_ptr :: (fn(p : *i32) -> i32)(i32(0))
-);
-// `*(T)` in a return slot is rejected in safe code.
-comptime_expect_error(
-  returns_ptr :: (fn() -> *i32)({
+/// The `unsafe(...)` rule of VERDICTS-112 (UA-A): holding a raw pointer is
+/// safe in any file; a raw operation (reading or writing through a pointer,
+/// `addr_of`, `asm`, a union member read, an FFI call, a destroying or
+/// ownership builtin, a call that passes a raw pointer by rule P, a `Send` or
+/// `Sync` claim) is E1001 outside `unsafe(...)`; an `unsafe(...)` that wraps
+/// none is E1002; a trait impl for a type that exposes a raw pointer holds no
+/// `unsafe(...)` (E1003). The region is lexical: the operation's text lies
+/// between the parentheses of an `unsafe(` in the same file.
+// ============================================================================
+// Holding a pointer is safe.
+// ============================================================================
+takes_ptr :: (fn(p : *i32) -> *i32)(p);
+HasPtrField :: struct(p : *i32);
+test("a pointer is held, stored, returned and compared without unsafe(...)", {
+  x := i32(7);
+  p := unsafe(addr_of(x));
+  q := unsafe(takes_ptr(p));
+  h := HasPtrField(p : q);
+  assert(h.p == p, "a pointer compares without a wrap");
+  s := String.from("hi");
+  _bytes := s.ptr();
+});
+// ============================================================================
+// E1001: a raw operation outside `unsafe(...)`.
+// ============================================================================
+test("a raw operation outside unsafe(...) is E1001", {
+  comptime_expect_error({
     x := i32(0);
-    addr_of(x)
-  })
-);
-// `*(T)` in a struct field is rejected in safe code.
-comptime_expect_error(
-  HasPtrField :: struct(p : *i32)
-);
-// `addr_of(x)` address-of is rejected in safe code (even when assigning to
-// an explicitly-typed local — the type rule fires too, but the
-// address-of fires first at the construction site).
-comptime_expect_error({
-  x := i32(0);
-  (p : *i32) = addr_of(x);
+    p := unsafe(addr_of(x));
+    p.*
+  }, "Dereferencing the raw pointer `p` is a raw operation");
+  comptime_expect_error({
+    x := i32(0);
+    p := unsafe(addr_of(x));
+    p.* = i32(1);
+  }, "Dereferencing the raw pointer `p` is a raw operation");
+  comptime_expect_error({
+    x := i32(0);
+    _p := addr_of(x);
+  }, "with 'addr_of(...)' is a raw operation");
+  comptime_expect_error(asm("nop"), "Inline assembly ('asm(...)') is a raw operation");
+  comptime_expect_error({
+    U :: union(i : i32, b : bool);
+    u := U(i : i32(2));
+    u.b
+  }, "Reading union member `b` is a raw operation");
+  comptime_expect_error({
+    x := i32(0);
+    p := unsafe(addr_of(x));
+    _q := p.add(usize(1));
+  }, "takes a raw pointer");
 });
-// `unsafe(...)` itself is rejected in safe code.
-comptime_expect_error(
-  unsafe(i32(0))
-);
-// `asm(...)` is rejected in safe code (implicitly unsafe).
-comptime_expect_error(
-  asm("nop")
-);
-// `extern(...)` declarations are rejected in safe code (FFI is
-// unsafe by construction; user code calls stdlib wrappers).
-comptime_expect_error(
-  extern(
-    "c",
-    bad_strlen :
-      (
-        fn(s : *u8) -> usize
-      )
-  )
-);
-// `c_include(...)` header imports are rejected in safe code (same
-// rationale — declares FFI symbols).
-comptime_expect_error(
-  c_include(
-    "<string.h>",
-    bad_strlen :
-      (
-        fn(s : *u8) -> usize
-      )
-  )
-);
-// Pointer arithmetic `&+` is rejected in safe code.
-comptime_expect_error({
-  x := i32(0);
-  p := addr_of(x);
-  q := p.add(usize(1));
-});
-// Pointer cast `(*U)(p)` is rejected in safe code (result has type
-// `*(U)`, which is a forbidden expression type).
-comptime_expect_error({
-  x := i32(0);
-  p := addr_of(x);
-  q := (*u8)(p);
-});
-// Positive runtime guardrail: safe code with no pointer surface
-// compiles and runs cleanly.
-swap :: (fn(a : &mut i32, b : &mut i32) -> unit)({
-  tmp := a.*;
-  a.* = b.*;
-  b.* = tmp;
-});
-test("safe code uses inout, no raw pointers needed", {
-  mut(x) := i32(1);
-  mut(y) := i32(2);
-  swap(&mut x, &mut y);
-  assert(x == i32(2), "swapped: x");
-  assert(y == i32(1), "swapped: y");
+c_include("<stdlib.h>", abs : (fn(x : int) -> int));
+test("a C call is written inside unsafe(...)", {
+  comptime_expect_error({
+    _a := abs(int(-2));
+  }, "The call to extern \"c\" function 'abs' is a raw operation");
+  assert(unsafe(abs(int(-2))) == int(2), "a wrapped C call runs");
 });
 // ============================================================================
-// Phase A (THREAD_SAFETY): Manual impl(T, Send()) requires
-// pragma(Pragma.AllowUnsafe). Auto-derived Send (from struct/enum
-// definitions) is not gated — only explicit impl declarations.
+// Rule P: a call whose callee's declared signature takes a type that exposes
+// a raw pointer.
 // ============================================================================
-// Manual impl(T, Send()) without pragma is rejected.
-comptime_expect_error({
-  PlainStruct :: struct(value : i32);
-  impl(PlainStruct, Send());
+read_one :: (fn(p : *i32) -> i32)(unsafe(p.*));
+read_generic :: (fn(generic(T : Type), x : T) -> T)(x);
+Private :: struct(_p : *i32);
+read_private :: (fn(v : Private) -> i32)(unsafe(v._p.*));
+Public :: struct(p : *i32);
+read_public :: (fn(v : Public) -> i32)(unsafe(v.p.*));
+test("rule P marks a call that passes a raw pointer", {
+  x := i32(5);
+  p := unsafe(addr_of(x));
+  comptime_expect_error(read_one(p), "takes a raw pointer");
+  assert(unsafe(read_one(p)) == i32(5), "a wrapped rule-P call runs");
+  // A type parameter exposes nothing, whatever it is instantiated with.
+  _same := read_generic(p);
+  // A `_`-private pointer field exposes nothing; a public one does.
+  assert(read_private(Private(_p : p)) == i32(5), "a private pointer field passes without a wrap");
+  comptime_expect_error(read_public(Public(p : p)), "takes a raw pointer");
+  assert(unsafe(read_public(Public(p : p))) == i32(5), "a public pointer field passes inside unsafe(...)");
+});
+// ============================================================================
+// The region is lexical: a generic body is judged by its own text, never by
+// a caller's wrap (issues/fixed/2026-10-22-a-callers-unsafe-region-admits-raw-pointer-and-union-reads-in-a-safe-files-generic-body.md).
+// ============================================================================
+read_through :: (fn(generic(T : Type), p : T, duck(T)) -> i32)(p.*);
+union_read_b :: (fn(generic(T : Type), _x : T) -> bool)({
+  U2 :: union(i : i32, b : bool);
+  u := U2(i : i32(2));
+  u.b
+});
+test("a caller's unsafe(...) does not admit a raw operation in a generic body", {
+  comptime_expect_error({
+    x := i32(1);
+    p := unsafe(addr_of(x));
+    unsafe(read_through(p))
+  }, "Dereferencing the raw pointer `p` is a raw operation");
+  comptime_expect_error(unsafe(union_read_b(i32(0))), "Reading union member `b` is a raw operation");
+});
+// ============================================================================
+// A borrow of a pointer's referent: the wrap goes around the borrow
+// (`y := unsafe(&p.*)`, `(y : &T) = unsafe(&p.*)`, a projection's result).
+// ============================================================================
+RefPair :: struct(x : i32, y : i32);
+RefPairHolder :: struct(_at : *RefPair);
+ref_pair_of :: (fn(h : &RefPairHolder) -> &RefPair)(unsafe(&h._at.*));
+test("a borrow through a pointer is wrapped around the borrow", {
+  v := RefPair(x : i32(1), y : i32(2));
+  p := unsafe(addr_of(v));
+  r := unsafe(&p.*);
+  assert(r.x == i32(1), "a local borrow through a pointer reads the referent");
+  (s : &RefPair) = unsafe(&p.*);
+  assert(s.y == i32(2), "an annotated local borrow through a pointer reads the referent");
+  h := RefPairHolder(_at : p);
+  assert(ref_pair_of(&h).x == i32(1), "a projection yields the place behind a pointer");
+  comptime_expect_error({
+    w := i32(3);
+    _t := unsafe(&w);
+  }, "wraps no raw operation");
+});
+// ============================================================================
+// E1002: an `unsafe(...)` that wraps no raw operation.
+// ============================================================================
+test("an empty unsafe(...) is E1002", {
+  comptime_expect_error(unsafe(i32(0)), "wraps no raw operation");
+  comptime_expect_error({
+    x := i32(1);
+    unsafe(x + i32(1))
+  }, "wraps no raw operation");
+});
+// ============================================================================
+// Text evaluated once per instance is not judged: in a generic body or a
+// trait's default body the same `unsafe(...)` may wrap a raw operation in one
+// instance and none in another.
+// ============================================================================
+FirstField :: struct(first : i32);
+FirstUnion :: union(first : i32, flag : bool);
+first_of :: (fn(generic(T : Type), x : T, duck(T)) -> i32)(unsafe(x.first));
+first_of_field :: (fn(generic(T : Type), x : T, duck(T)) -> i32)(unsafe(x.first));
+DefaultFirst :: trait(
+  one : (fn(self : &Self) -> i32),
+  (twice : (fn(self : &Self) -> i32)) ?= (self -> unsafe(self.one() * i32(2)))
+);
+impl(FirstField, DefaultFirst(one : (self -> self.first)));
+FirstHolder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(
+  generic(T : Type),
+  FirstHolder(T),
+  read : (fn(self : &Self, f : (fn(x : &T) -> i32)) -> i32)(unsafe(f(&self.value)))
+);
+read_i32 :: (fn(x : &i32) -> i32)(x.*);
+test("an unsafe(...) in text evaluated once per instance is not E1002", {
+  assert(first_of(FirstField(first : i32(1))) == i32(1), "an instance with no raw operation");
+  assert(first_of(FirstUnion(first : i32(2))) == i32(2), "an instance that reads a union member");
+  assert(first_of_field(FirstField(first : i32(3))) == i32(3), "no instance has a raw operation");
+  assert(FirstField(first : i32(4)).twice() == i32(8), "a trait's default body");
+  assert(FirstHolder(i32)(value : i32(5)).read(read_i32) == i32(5), "a member of a generic impl");
+});
+// ============================================================================
+// A value the flow rule cannot root is vouched for by `unsafe(...)`. The rule
+// judges `Allocator` and `Io` (VERDICTS-133); a value with a private pointer of
+// any other type is returned with no wrap.
+// ============================================================================
+vouched :: (fn(a : Allocator) -> Option(Allocator))({
+  b := a;
+  return(unsafe(.Some(b)));
+});
+private_returned :: (fn(x : &mut i32) -> Result(Private, i32))({
+  s := Private(_p : unsafe(addr_of(x.*)));
+  return(.Ok(s));
+});
+test("unsafe(...) around a returned Allocator the flow rule cannot root is not E1002", {
+  assert(vouched(Allocator.global()).is_some(), "the vouched value is returned");
+  comptime_expect_error({
+    bad :: (fn(a : Allocator) -> Option(Allocator))({
+      b := a;
+      return(.Some(b));
+    });
+    _b := bad(Allocator.global());
+  }, "carries a raw pointer in its representation");
+});
+test("a value with a private pointer is returned with no wrap", {
+  mut(x) := i32(6);
+  assert(match(private_returned(&mut x), .Ok(v) => (read_private(v) == i32(6)), .Err(_) => false), "the value is returned");
+  comptime_expect_error({
+    empty :: (fn(y : &mut i32) -> Result(Private, i32))({
+      s := Private(_p : unsafe(addr_of(y.*)));
+      return(unsafe(.Ok(s)));
+    });
+    mut(z) := i32(6);
+    _e := empty(&mut z);
+  }, "wraps no raw operation");
+});
+// The same with an `ensures`: the checked exit yields its binding of the value,
+// and the value written there is what the wrap vouches for.
+rooted_with_ensures :: (fn(a : Allocator, ensures(r.ctx == a.ctx)) -> (r : Allocator))({
+  b := a;
+  unsafe(b)
+});
+returned_with_ensures :: (fn(a : Allocator, ensures(r.ctx == a.ctx)) -> (r : Allocator))({
+  b := a;
+  return(unsafe(b));
+});
+private_with_ensures :: (fn(x : &mut i32, ensures(unsafe(r._p.*) == x.*)) -> (r : Private))({
+  s := Private(_p : unsafe(addr_of(x.*)));
+  return(s);
+});
+// A reference result whose lend is written inside `unsafe(...)`.
+PlaceHolder :: struct(_at : *i32);
+lent_with_ensures :: (fn(h : &PlaceHolder, ensures(r.* >= i32(0))) -> (r : &(i32, h)))(unsafe(&h._at.*));
+returned_lend :: (fn(h : &PlaceHolder, ensures(r.* >= i32(0))) -> (r : &(i32, h)))({
+  return(unsafe(&h._at.*));
+});
+test("unsafe(...) inside a template string's interpolation is a region", {
+  x := i32(6);
+  p := unsafe(addr_of(x));
+  assert(`${unsafe(p.*)}:${`<${unsafe(p.*):>3}>`}` == "6:<  6>", "each interpolation's wrap admits its read");
+  comptime_expect_error(`${unsafe(p.*)} ${p.*}`, "is a raw operation");
+});
+test("unsafe(...) around a contracted function's result", {
+  mut(x) := i32(6);
+  assert(read_private(private_with_ensures(&mut x)) == i32(6), "a value with a private pointer");
+  g := Allocator.global();
+  assert(rooted_with_ensures(g).ctx == g.ctx, "a tail value");
+  assert(returned_with_ensures(g).ctx == g.ctx, "a returned value");
+  h := PlaceHolder(_at : unsafe(addr_of(x)));
+  assert(lent_with_ensures(&h).* == i32(6), "a tail lend");
+  assert(returned_lend(&h).* == i32(6), "a returned lend");
+});
+// ============================================================================
+// E1003 (rule T): a trait impl for a type that exposes a raw pointer.
+// ============================================================================
+Peek :: trait(peek : (fn(self : &Self) -> i32));
+test("a trait impl for a type that exposes a raw pointer holds no unsafe(...)", {
+  comptime_expect_error({
+    Cursor :: struct(at : *i32);
+    impl(Cursor, Peek(peek : (fn(self : &Self) -> i32)(unsafe(self.at.*))));
+  }, "a type that exposes a raw pointer, contains `unsafe(...)`");
+  PrivateCursor :: struct(_at : *i32);
+  impl(PrivateCursor, Peek(peek : (fn(self : &Self) -> i32)(unsafe(self._at.*))));
+  x := i32(9);
+  c := PrivateCursor(_at : unsafe(addr_of(x)));
+  assert(c.peek() == i32(9), "a private pointer field may be read in a trait member");
+});
+// ============================================================================
+// A `Send` or `Sync` claim is written `unsafe(impl(T, Send()))`.
+// ============================================================================
+test("a manual Send claim is written inside unsafe(...)", {
+  comptime_expect_error({
+    PlainStruct :: struct(value : i32);
+    impl(PlainStruct, Send());
+  }, "A manual 'Send' claim is a raw operation");
+  Wrapper :: newtype(inner : i32);
+  // SAFETY: Wrapper is a newtype over i32 with no heap allocations.
+  unsafe(impl(Wrapper, Send()));
+  comptime_assert(Type.impls(Wrapper, Send), "a wrapped Send claim registers");
+  // The wrap goes around the `impl`, not inside it.
+  comptime_expect_error({
+    Inner :: newtype(inner : i32);
+    impl(Inner, unsafe(Send()));
+  }, "is not a member of an `impl`");
+  // It admits the claim only: a member body wraps its own raw operations.
+  comptime_expect_error({
+    Cursor :: struct(_at : *i32);
+    unsafe(impl(Cursor, Send(), Peek(peek : (fn(self : &Self) -> i32)(self._at.*))));
+  }, "is a raw operation");
+  // A trait the compiler checks needs no wrap.
+  comptime_expect_error({
+    Checked :: newtype(inner : i32);
+    unsafe(impl(Checked, Peek(peek : (fn(self : &Self) -> i32)(i32(1)))));
+  }, "wraps no raw operation");
 });
 // A manual impl(T, Acyclic()) is rejected: the marker is derived from the
 // type's structure (decision 48 W6b, plans/archive/WEAK_AND_UNCOLLECTED_RC.md
@@ -115,84 +285,44 @@ test("Acyclic is derived, never declared", {
   comptime_assert(!Type.impls(PlainAcyclicNode, Acyclic), "a struct that can reach itself through an Rc is not Acyclic");
   comptime_assert(!Type.impls(PlainLeaf, Acyclic), "a negative impl opts a type out");
 });
-
-// =====================================================================// Pointer-free APIs with unsafe semantics (the safe-mode handover §3.2
-// audit). Each of these compiled cleanly in safe code before its gate; the
-// tests pin the error the fix produces.
-// ============================================================================
-// `String.ptr()` hands out the heap buffer: the POINTER result is a raw
-// pointer value, which safe code may not hold. Before the fix this was
-// `raw_bytes() -> RawSlice(u8)` — a struct wrapping the pointer, which
-// passed the gate and reached `random_bytes`: a heap-use-after-free WRITE
-// once the string reallocated.
-// issues/fixed/safe-code-holds-a-use-after-free-through-rawslice.md
-comptime_expect_error({
-  s := String.from("hi");
-  s.ptr()
+// Positive runtime guardrail: safe code with no pointer surface
+// compiles and runs cleanly.
+swap :: (fn(a : &mut i32, b : &mut i32) -> unit)({
+  tmp := a.*;
+  a.* = b.*;
+  b.* = tmp;
 });
-// `MaybeUninit.assume_init` reads the uninitialized slot: it now takes the
-// `as_ptr()` result as a witness, a pointer safe code cannot hold. The
-// one-argument spelling no longer exists, so the call is an arity error.
+test("safe code lends with &mut, no raw pointers needed", {
+  mut(x) := i32(1);
+  mut(y) := i32(2);
+  swap(&mut x, &mut y);
+  assert(x == i32(2), "swapped: x");
+  assert(y == i32(1), "swapped: y");
+});
+// `MaybeUninit.assume_init` reads the uninitialized slot: it takes the
+// `as_ptr()` result as a witness. The one-argument spelling does not exist,
+// so the call is an arity error.
 // issues/fixed/safe-code-reads-uninitialized-memory-through-maybeuninit-assume-init.md
 comptime_expect_error({
   m := MaybeUninit(i64).new();
   m.assume_init()
 });
 // `std/spec/refine`'s trusted casts forge a refinement with no check and no
-// proof; they now take a `*(T)` witness (`&(x)`), which safe code cannot
-// produce. The two-argument spelling no longer exists.
+// proof; they take a `*(T)` witness, so a call is a raw operation by rule P.
+// The one-argument spelling does not exist.
 // issues/fixed/safe-code-forges-refinement-proofs-through-unchecked-casts.md
 comptime_expect_error({
   zero := i32(0);
   unchecked_non_zero(zero)
 });
-// The struct-wrapping-a-pointer class is NOT structurally detectable, so
-// these stay as boundary pins: HOLDING a managed container whose pointer
-// field is public by accident (HashMap's `ctrl : ?(*(u8))`) is fine —
-// while READING that field is an enum-wrapping-a-pointer expression and
-// stays gated.
-comptime_expect_error({
-  { HashMap } :: import("std/collections/hash-map");
-  m := HashMap(i32, i32).new();
-  c := m.ctrl;
-  c
-});
-// A test body, not a module-level block: a value map written through
-// `&mut self` is a local (a mutable module-level binding cannot be lent,
-// decision 47).
-test("a HashMap is safe to hold and use", {
-  { HashMap } :: import("std/collections/hash-map");
-  mut(m) := HashMap(i32, i32).new();
-  m.insert(i32(1), i32(2));
-  assert(m.len() == usize(1), "a HashMap is safe to hold and use");
-});
-// `IndexUnchecked.index_unchecked` skips the bounds check; codegen calls it
-// only at a subscript the verifier proved in bounds. Its result is a raw
-// pointer, so safe code cannot call it directly, not even to dereference at
-// once (plans/archive/SAFE_MODE_5B_CONTAINER_BOUNDS_ELISION.md).
-comptime_expect_error({
-  mut(xs) := ArrayList(i32).new();
-  xs.push(i32(1));
-  xs.index_unchecked(usize(5))
-});
-// The write twin, `IndexUncheckedMut.index_unchecked_mut`, is gated the same
-// way: the V2b split once gave both twins projection results, which safe code
-// could call (issues/fixed/2026-10-14-safe-code-can-call-the-unchecked-index-twins.md).
-comptime_expect_error({
-  mut(xs) := ArrayList(i32).new();
-  xs.push(i32(1));
-  xs.index_unchecked_mut(usize(5))
-});
 // `__yo_drop(place)`, the compiler's own drop, runs a place's destructor
-// without moving it out. On a field nothing marks the place dead, so the read
-// below would be a heap use-after-free
+// without moving it out; no source file spells it, `unsafe(...)` included:
+// safe code ends a value with `drop(x)`
 // (issues/fixed/2026-10-21-the-drop-builtin-is-callable-outside-unsafe.md).
-// No source file spells it, an unsafe-capable one included
-// (tests/unsafe.test.yo): safe code ends a value with `drop(x)`.
 DropGateHolder :: struct(xs : ArrayList(i32));
 // Each case is a block inside a test body, so `h` is a local: at module
 // level it would be a global, whose field cannot be lent (a different error).
-test("__yo_drop and the RC-release builtins are rejected in safe code", {
+test("__yo_drop and the destroying builtins", {
   comptime_expect_error({
     mut(h) := DropGateHolder(xs : ArrayList(i32).new());
     h.xs.push(i32(1));
@@ -204,77 +334,70 @@ test("__yo_drop and the RC-release builtins are rejected in safe code", {
     xs := ArrayList(i32).new();
     ___drop(xs);
   }, "Variable \"___drop\" not found");
-  // The RC-release builtins destroy their argument in place, so they need an
-  // unsafe-capable file: `__yo_decr_rc(h.xs)` freed the field's buffer
-  // and the read after it was a heap use-after-free that `yo check` accepted.
+  // The RC-release builtins destroy their argument in place:
+  // `__yo_decr_rc(h.xs)` freed the field's buffer and the read after it was a
+  // heap use-after-free that `yo check` accepted.
   // issues/fixed/2026-10-22-the-rc-release-builtins-are-callable-outside-unsafe.md
   comptime_expect_error({
     mut(h) := DropGateHolder(xs : ArrayList(i32).new());
     h.xs.push(i32(1));
     __yo_decr_rc(h.xs);
     h.xs.len()
-  }, "'__yo_decr_rc(...)' is not available in safe code");
+  }, "`__yo_decr_rc((h.xs))` is a raw operation");
   comptime_expect_error({
     mut(h) := DropGateHolder(xs : ArrayList(i32).new());
     __yo_decr_rc_atomic(h.xs);
     h.xs.len()
-  }, "'__yo_decr_rc_atomic(...)' is not available in safe code");
-  // `drop_in_place`'s intrinsic destroys the value a pointer addresses.
+  }, "`__yo_decr_rc_atomic((h.xs))` is a raw operation");
   comptime_expect_error({
     mut(h) := DropGateHolder(xs : ArrayList(i32).new());
-    __yo_drop_in_place(addr_of(h.xs));
+    p := unsafe(addr_of(h.xs));
+    __yo_drop_in_place(p);
     h.xs.len()
-  }, "'__yo_drop_in_place(...)' is not available in safe code");
+  }, "is a raw operation");
   comptime_expect_error({
     words := Array(String, 1)(String.from("a"));
     __yo_drop_array_element(words, usize(0));
     words(usize(0)).len()
-  }, "'__yo_drop_array_element(...)' is not available in safe code");
+  }, "is a raw operation");
   comptime_expect_error({
     pair := (String.from("a"), i32(1));
     __yo_drop_tuple_element(pair, usize(0));
     pair.0.len()
-  }, "'__yo_drop_tuple_element(...)' is not available in safe code");
+  }, "is a raw operation");
   comptime_expect_error({
     (d : Box(Dyn(Fn() -> i32))) = dyn(Box.new(() => i32(1)));
     __yo_dyn_drop(d);
-  }, "'__yo_dyn_drop(...)' is not available in safe code");
-  // The gate is raised before the argument is examined, so any place shows it.
-  comptime_expect_error({
-    mut(h) := DropGateHolder(xs : ArrayList(i32).new());
-    __yo_sometype_drop(h.xs);
-    h.xs.len()
-  }, "'__yo_sometype_drop(...)' is not available in safe code");
+  }, "is a raw operation");
 });
-// The builtins that add an owner or a count the compiler does not record are
-// gated the same way: `__yo_capture_field(f, 0)` made a second owner of the
-// captured `String` (a double free); the `incr` forms leak. Safe code shares
-// with `Rc.clone(h)` or `x.clone()`.
+// The builtins that add an owner or a count the compiler does not record:
+// `__yo_capture_field(f, 0)` made a second owner of the captured `String` (a
+// double free); the `incr` forms leak. Safe code shares with `Rc.clone(h)` or
+// `x.clone()`.
 // issues/fixed/2026-11-21-the-rc-ownership-builtins-are-callable-outside-unsafe.md
-test("the RC-ownership builtins are rejected in safe code", {
+test("the RC-ownership builtins are raw operations", {
   comptime_expect_error({
     s := String.from("captured");
     (f : Impl(Fn() -> usize)) = ({ s }() => s.len());
     t := __yo_capture_field(f, 0);
     t.len()
-  }, "'__yo_capture_field(...)' is not available in safe code");
+  }, "is a raw operation");
   comptime_expect_error({
     r := Rc.new(i32(5));
     __yo_incr_rc(r);
-  }, "'__yo_incr_rc(...)' is not available in safe code");
+  }, "`__yo_incr_rc(r)` is a raw operation");
   comptime_expect_error({
     r := Arc.new(i32(5));
     __yo_incr_rc_atomic(r);
-  }, "'__yo_incr_rc_atomic(...)' is not available in safe code");
+  }, "`__yo_incr_rc_atomic(r)` is a raw operation");
 });
-// The private heap-cell primitives need an unsafe-capable file
-// (plans/archive/VALUES_BY_DEFAULT.md §3.5): safe code shares a value with
+// The private heap-cell primitives: safe code shares a value with
 // `Rc.new(v)`/`Arc.new(v)`. The gate fires on the type itself, so neither a
 // construction nor a type annotation gets through.
-test("the cell primitives are not available in safe code", {
-  comptime_expect_error(__yo_cell(i32)(i32(1), .None), "`__yo_cell(...)` is not available in safe code");
-  comptime_expect_error(__yo_atomic_cell(i32)(i32(1), .None), "`__yo_atomic_cell(...)` is not available in safe code");
+test("the cell primitives are raw operations", {
+  comptime_expect_error(__yo_cell(i32)(i32(1), .None), "Naming the heap-cell primitive `__yo_cell(...)` is a raw operation");
+  comptime_expect_error(__yo_atomic_cell(i32)(i32(1), .None), "Naming the heap-cell primitive `__yo_atomic_cell(...)` is a raw operation");
   comptime_expect_error({
     (c : __yo_cell(i32)) = Rc.new(i32(1));
-  }, "`__yo_cell(...)` is not available in safe code");
+  }, "Naming the heap-cell primitive `__yo_cell(...)` is a raw operation");
 });

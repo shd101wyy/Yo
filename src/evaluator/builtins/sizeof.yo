@@ -48,7 +48,7 @@ pragma(Pragma.AllowUnsafe);
 { get_func_type } :: import("../../function-value.yo");
 { get_size_of_type, get_alignment_of_type } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error } :: import("../memory-safety.yo");
 { format_error_message, format_error_message_with_help, format_eval_failure, with_code } :: import("../../error.yo");
 { E_UNSIZING_A_VALUE } :: import("../../diagnostics.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -356,14 +356,16 @@ evaluate_unsize :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
 /// S2): `__yo_slice_len(r)` is the length a `&[T]`/`*[T]` carries;
 /// `__yo_slice_ptr(r)` its first element's address, `*T`;
 /// `__yo_slice_from_raw_parts(p, n)` the `*[T]` over `n` elements at `p`. The
-/// last two are raw-pointer operations, so they need an unsafe-capable file.
+/// last builds a view from a raw pointer, a raw operation written inside
+/// `unsafe(...)` (VERDICTS-112); the first two read what a view carries, and
+/// a pointer is a value any code may hold.
 evaluate_slice_primitive :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   is_len := ast_expr_is_fn_call_of(expr, BF_SLICE_LEN, .None);
   is_ptr := ast_expr_is_fn_call_of(expr, BF_SLICE_PTR, .None);
   name := cond(is_len => BF_SLICE_LEN, is_ptr => BF_SLICE_PTR, true => BF_SLICE_FROM_RAW_PARTS);
   ptok := ast_expr_token(expr);
-  if(!is_len && !ctx.unsafe_context && !is_implicitly_unsafe_capable_file(Option(String).Some(ptok.*.module_path.*.clone())), {
-    return(.Err(dyn(Box.new(format_error_message(&ptok, `\`${name}\` makes or reads a raw pointer, which is not available in safe code; add 'pragma(Pragma.AllowUnsafe);' at the top of a file that genuinely needs it.`)))));
+  if(!is_len && !is_ptr && !unsafe_gate(&ptok, expr, &String.from("building a view from a raw pointer"), false), {
+    return(.Err(dyn(Box.new(raw_operation_error(&ptok, &`\`${name}(...)\``, &String.from("It builds a view over memory a raw pointer names: the compiler cannot tell whether that memory is alive or as long as the length says."))))));
   });
   (call, infos) := try(_eval_builtin_args(expr, if(is_len || is_ptr, usize(1), usize(2)), name, env, ctx));
   info := Rc.clone(infos(usize(0)));
