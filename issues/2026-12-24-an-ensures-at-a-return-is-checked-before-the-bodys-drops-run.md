@@ -8,7 +8,14 @@
 ```yo
 { println } :: import("std/fmt");
 Reset :: struct(r : &mut i32);
-impl(Reset, Drop(drop : (fn(self : &mut Self) -> unit)({ self.r.* = i32(0); })));
+impl(
+  Reset,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.r.* = i32(0);
+    })
+  )
+);
 early :: (fn(a : &mut i32, k : i32, ensures(a.* > i32(0))) -> (r : i32))({
   _g := Reset(r : &mut a.*);
   if(k > i32(0), return(i32(1)));

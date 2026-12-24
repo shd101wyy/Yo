@@ -274,17 +274,16 @@ is reported. `yo fix <path> --generic-bounds` writes the bounds it can name.
 add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> T)(x + y);
 ```
 
-A `duck(T, ...)` clause, written beside `where(...)`, lists type binders whose uses in the body are
-checked at each instantiation instead, as every generic body was before the contract model; the
-binder's `where` bounds still apply. It is accepted in a function's signature, a type constructor's and
-an `impl` header (`impl(generic(T : Type), duck(T), Soa(T), ...)`). Each entry must be a type binder
+A `duck(T)` clause, written beside `where(...)` and once for each binder, names a type binder whose
+uses in the body are checked at each instantiation instead; the binder's `where` bounds still apply. It is accepted in a function's signature, a type constructor's and
+an `impl` header (`impl(generic(T : Type), duck(T), Soa(T), ...)`). What it names must be a type binder
 that signature declares: a `generic(...)` type binder or a `comptime(T) : Type` parameter. A value
 parameter, a value or origin binder, an undeclared name, an empty `duck()` and a trait member's `Self`
 are E0629. `duck` is contagious: a body checked at its definition cannot pass its own type variable to
-a callee's `duck` binder (E0634); the caller lists that variable in its own `duck(...)`. A blanket impl
+a callee's `duck` binder (E0634); the caller names that variable in a `duck(...)` of its own. A blanket impl
 over a `duck` binder (`impl(generic(U : Type), duck(U), U, ...)`) provides nothing to a body checked at
 its definition: such a body declares the impl's trait as a bound (`where(T <: Tr)`), or, for an
-inherent member, lists its variable in its own `duck(...)`.
+inherent member, names its variable in a `duck(...)` of its own.
 
 ```yo
 { println } :: import("std/fmt");
@@ -398,7 +397,7 @@ argument's `Iterator` impl, so the body can use it, and the blanket combinators 
 (`A <: Add(A)`); it is checked once `A` is bound:
 
 ```yo
-sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item := A), A <: Add(A))) -> A)(
+sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item := A)), where(A <: Add(A))) -> A)(
   it.fold(zero, (acc, x) => (acc + x))
 );
 total := sum(list.into_iter(), i32(0)); // A = i32
