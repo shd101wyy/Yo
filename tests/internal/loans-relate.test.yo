@@ -529,6 +529,19 @@ test("§3 a field's positions: a mark says which argument's origin it is", {
   plain := _struct("pair_p", "Pair", "ctor_pair_p", "b a", _two(&x, &x), _two(&x, &y), false);
   _same(_part_of(&plain, TypeStep.Field(at : usize(0))), "[0 1 ]", "either");
 });
+test("§3 a field's positions: a mark inside what a type variable is bound to is another instance's", {
+  // `Option(&T)` at `T := S(&str)`. The payload's own mark is the option's; the
+  // one inside `T`'s argument was made for the instance the argument came from.
+  mark :=
+    (fn(pointee : &TypeValue, text : &(str, static)) -> TypeValue)(
+      Rc.new(TypeValueNode.Reference(pointee : Rc.clone(pointee), mutable : false, origin : Rc.new(TypeValueNode.OriginSet(places : shared_list(_strs(text)), is_elided : true))))
+    );
+  held := mark(&t_i32(), "#0.0");
+  s := _struct("s_bound", "S", "ctor_s_bound", "v", _one(&held), _one(&held), false);
+  t := t_with_resolution(&t_some_t(&String.from("T"), usize(1)), &s);
+  slot := mark(&t, "#0.0");
+  _same(_part_of(&_option("option_bound", &slot, _one(&slot)), TypeStep.Payload(variant : usize(1), at : usize(0))), "[0 ][1 ]", "`&T` in `Option(&T)`");
+});
 test("§3 a field's positions: a closure that returns a `T` may hold what `T` holds", {
   r := _ref(&t_i32(), "p");
   g := _struct("g_t", "G", "ctor_g", "f", _one(&_box(&t_dyn_simple(_one(&t_trait_simple(&String.from("Fn")))))), _one(&r), false);

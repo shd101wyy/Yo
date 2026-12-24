@@ -1097,7 +1097,13 @@ _named_arguments :: (fn(f : &_Frame, places : &SharedList(String), out : &mut Ar
 /// type says so. `.None`: it may be one that no field claims, or the position
 /// for what the instance names nowhere.
 _link_of :: (fn(f : &_Frame, s : &_Slot, ensures(!s.own.per_call || r.is_some())) -> (r : Option(_Link)))({
-  match(_marked(f, &s.own.origin), .Some(args) => return(Option(_Link).Some(_Link(args : args, held : ArrayList(usize).new(), fixed : false))), .None => ());
+  // What a type variable is bound to was marked for another instance's
+  // arguments: only its shape says which positions of this one it is.
+  bound := s.variable.is_some();
+  if(bound && !s.from.is_empty(), {
+    return(Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : false)));
+  });
+  match(if(bound, Option(ArrayList(usize)).None, _marked(f, &s.own.origin)), .Some(args) => return(Option(_Link).Some(_Link(args : args, held : ArrayList(usize).new(), fixed : false))), .None => ());
   if(s.own.per_call, {
     return(Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : false)));
   });
