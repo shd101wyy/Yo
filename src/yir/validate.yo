@@ -1284,16 +1284,40 @@ _v4_stmt :: (
     .Diverge => .None
   )
 });
+/// `t` as written is an `Impl(…)`: an opaque type, through a by-value slot
+/// or a refinement and through no resolution. It is known by the reserved
+/// name the evaluator gives the wrapper, as `is_bound_closure_identity`
+/// (`src/types/utils.yo`) knows it. Not by having a hidden type: a binder
+/// of the definition can carry its binding as a resolution too, and that
+/// one is compared.
+_is_impl :: (fn(t : &TypeValue, ensures(!opaque || !is_bool_type(t))) -> (opaque : bool))(
+  match(
+    t,
+    Rc(.ValueSlot(inner)) => recur(inner),
+    Rc(.RefineT(inner, _)) => recur(inner),
+    Rc(.SomeT({ name : name })) => (name.* == "Impl"),
+    _ => false
+  )
+);
 /// Whether `inst` can be the slot type `def` of a definition's signature
 /// with the binders of `found` bound to its type arguments. The two types
 /// are walked together, so an `&` or a constructor too many is seen
 /// wherever it stands. A part the type arguments do not settle agrees with
 /// anything: a variable with no entry (`Self`'s associated types, an
 /// `Impl(…)`), an array's length bound by name, what a trait object spells,
-/// and a part that is itself open in `inst` (the trial of a generic body).
+/// a part that is itself open in `inst` (the trial of a generic body), and the
+/// constructor of a struct read out of itself (`Self` in `N(T)`'s fields), whose
+/// shell records none.
 _is_instance :: (
   fn(body : &Body, found : &FnRef, def : &TypeValue, inst : &TypeValue, ensures(ok || !is_bool_type(def) || !is_bool_type(inst))) -> (ok : bool)
 )({
+  // An `Impl(…)` hides a type of its own in the definition and in each
+  // instance (each is the closure of its own body), so the two resolutions
+  // are two types and both are right. It is read as written: `step_base`
+  // would follow the resolution and leave the capture record.
+  if(_is_impl(def), {
+    return(true);
+  });
   d := step_base(def);
   i := step_base(inst);
   if(match(&i, Rc(.SomeT({ id : _ })) => true, _ => false), {
@@ -1323,7 +1347,7 @@ _is_instance :: (
     Rc(.Tuple(_, dts)) => match(&i, Rc(.Tuple(_, its)) => _are_instances(body, found, dts, its), _ => false),
     Rc(.Struct({ constructor_func_id : d_ctor, type_arguments : dts })) => match(
       &i,
-      Rc(.Struct({ constructor_func_id : i_ctor, type_arguments : its })) => cond(type_mentions_some_type(&d) => ((d_ctor.* == i_ctor.*) && _are_instances(body, found, dts, its)), true => (_same_type(&d, &i) || type_mentions_some_type(&i))),
+      Rc(.Struct({ constructor_func_id : i_ctor, type_arguments : its })) => cond(type_mentions_some_type(&d) => ((d_ctor.is_empty() || i_ctor.is_empty() || (d_ctor.* == i_ctor.*)) && _are_instances(body, found, dts, its)), true => (_same_type(&d, &i) || type_mentions_some_type(&i))),
       _ => false
     ),
     Rc(.EnumT({ type_arguments : dts })) => match(
