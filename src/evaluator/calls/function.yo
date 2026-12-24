@@ -144,7 +144,7 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text } :: import("../values/integer.yo");
-{ type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, MethodEntry } :: import("../values/type-trait-methods.yo");
+{ type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, MethodEntry, bound_method_site, note_bound_member_sig } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { generate_expr_from_code, synthesized_drop_expr } :: import("../../parser.yo");
@@ -272,16 +272,13 @@ _SaiMemo :: struct(epoch : u64, arg_keys : ArrayList(Option(String)), receiver :
 /// Keyed like `trial_body_site`: the method name's source position
 /// (`module:row:col`), which every clone of the body shares.
 (g_bound_method_sites : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
-_bound_method_site :: (fn(method_tok : &Token) -> String)(
-  `${method_tok.*.*.module_path.*}:${method_tok.*.*.row.to_string()}:${method_tok.*.*.column.to_string()}`
-);
 /// The key of a receiver in `g_type_parameter_receivers`: the call's site, the
 /// method and the receiver's own position. The calls a template string lowers to
 /// (`"".formatter()`, `v.fmt(…)` for each `${v}`) all stand at its opening
 /// backtick.
 _type_parameter_site :: (fn(method_tok : &Token, receiver : &AstExpr, ensures(r.len() > method_tok.*.*.value.*.len())) -> (r : String))({
   recv_tok := ast_expr_token(receiver);
-  `${_bound_method_site(method_tok)}:${method_tok.*.*.value.*}@${recv_tok.*.row.to_string()}:${recv_tok.*.column.to_string()}`
+  `${bound_method_site(method_tok)}:${method_tok.*.*.value.*}@${recv_tok.*.row.to_string()}:${recv_tok.*.column.to_string()}`
 });
 /// A receiver whose type is a type parameter, or a reference to one.
 _is_type_parameter_receiver :: (fn(t : &TypeValue) -> bool)({
@@ -464,24 +461,13 @@ _somes_all_opaque_values :: (fn(t : &TypeValue, ensures(all || (get_all_some_typ
   });
   all
 });
-/// Per site of `g_bound_method_sites`, the member's signature as the one bound
-/// that has it gives it (`Iterator(Item := T)`'s `next` returns `Option(T)`);
-/// `.None` where two bounds do.
-(g_bound_member_sigs : RefCell(HashMap(String, Option(TypeValue)))) = RefCell(HashMap(String, Option(TypeValue))).new(HashMap(String, Option(TypeValue)).new());
-/// The signature of the member that the call of the method named at `method_tok`
-/// reaches through a bound, over the variables of the generic body the call is
-/// in. `.None` for a receiver whose type is no type parameter, and where two
-/// bounds have the member.
-bound_member_sig :: (fn(method_tok : &Token) -> Option(TypeValue))(
-  g_bound_member_sigs.with({ site : _bound_method_site(method_tok) }(m) => m.get(site.clone()).cloned()).unwrap_or(.None)
-);
 /// Record the traits of `hits` at `site`.
 _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
   tids := _traits_of_hits(hits);
   if(tids.len() > usize(0), {
     of_site := site.clone();
     sig := if(hits.len() == usize(1), hits.get(usize(0)).map(h => Rc.clone(h.ty)), Option(TypeValue).None);
-    g_bound_member_sigs.with_mut({ of_site, sig }(m) => m.insert(of_site.clone(), sig.clone()));
+    note_bound_member_sig(of_site, sig);
   });
   if(tids.len() > usize(0), {
     site_owned := site.clone();
@@ -2352,7 +2338,7 @@ _find_receiver_method_of :: (
   // A type-parameter receiver records the traits its bounds supply the
   // method from; a concrete receiver at a site where one was recorded is a
   // specialization's, and takes its candidates from those traits.
-  bound_site := _bound_method_site(&method_tok);
+  bound_site := bound_method_site(&method_tok);
   recv_is_type_param := (!is_static && _is_type_parameter_receiver(&receiver_type));
   (bound_traits : ArrayList(String)) = cond(
     (is_static || recv_is_type_param) => ArrayList(String).new(),
@@ -19573,4 +19559,4 @@ _evaluate_function_call_unanchored :: (
   )
 });
 export(argument_origin_type, _field_own_type, _lent_roots_moved_before, check_recur_call_loans, evaluate_function_call, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
-export(bound_member_sig, TypeParameterReceiver, TypeParameterSelf, type_parameter_self_of);
+export(TypeParameterReceiver, TypeParameterSelf, type_parameter_self_of);
