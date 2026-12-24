@@ -5,9 +5,10 @@
 //! Each program of `tests/yir/dump/lowered/` is evaluated in this process with
 //! the builder on, and the dump of its lowered bodies, in the order they
 //! were evaluated, is compared with the golden beside it (`<name>.yo`,
-//! `<name>.yir`). The validator must accept every body, and no body of a
-//! program may be left out: a head no family lowers fails the test by its
-//! name.
+//! `<name>.yir`). The validator must accept every body of the program, and
+//! none may be left out: a head no family lowers fails the test by its name.
+//! The bodies of the std files a program imports are lowered too and are not
+//! judged here: `YO_YIR=all` over `./std` is their gate.
 //!
 //! To write the goldens again: `YO_YIR_RECORD=1 yo test <this file>`, then
 //! read the difference.
@@ -46,7 +47,16 @@ _lower :: (fn(name : &(str, static), io : Io) -> Result(_Run, String))({
   yir_set_mode(YirMode.Off);
   yir_keep_bodies(false);
   bodies := yir_take_bodies();
-  mut(wrong) := yir_take_faults();
+  // A fault names its body by where the body stands.
+  own := `body ${path}:`;
+  faults := yir_take_faults();
+  mut(wrong) := ArrayList(String).new();
+  (mut(f) : usize) = usize(0);
+  while(f < faults.len(), f = (f + usize(1)), {
+    if(faults(f).find(&own).is_some(), {
+      wrong.push(faults(f).clone());
+    });
+  });
   match(
     outcome,
     .Ok(o) => if(!o.ok, {
@@ -107,7 +117,7 @@ test("yir build, lowered: the clone of a `Copy` value and of a `&str` is a value
   assert(_same("copies", usize(7), io), "copies");
 });
 test("yir build, lowered: a clause that runs is one check, in every instance and at every exit", {
-  assert(_same("checks", usize(12), io), "checks");
+  assert(_same("checks", usize(13), io), "checks");
 });
 test("yir build, lowered: `try` is the `match` it became", {
   assert(_same("tries", usize(8), io), "tries");
