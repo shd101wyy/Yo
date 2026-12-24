@@ -191,6 +191,25 @@ test("loans report: a body's drop lines name each drop, each storage end and wha
   });
   assert(text == want, "the five lines of `held`: the awaited temporary is read before the suspension and is not held across it");
 });
+/// A body no path of which returns:
+///
+/// ```yo ignore
+/// stops :: (fn() -> never)(panic("stop"));
+/// ```
+_stops :: (fn() -> Body)({
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(9), at : _tok(u32(1), u32(1)), instance : String.new()), String.from("stops"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(18)));
+  b.push(Stmt.Diverge, prov(usize(30), &_tok(u32(2), u32(3))));
+  b.finish()
+});
+test("loans report: a body's drop lines name where it ends the process, and say so when no path of it returns", {
+  text := drop_lines(&_stops());
+  want := "[yir-drops] t.yo:1:1#9 body instance=-\n[yir-drops] t.yo:1:1#9 diverge node=30@t.yo:2:3\n[yir-drops] t.yo:1:1#9 never node=-@t.yo:1:1\n";
+  if(text != want, {
+    println(&text);
+  });
+  assert(text == want, "the three lines of `stops`");
+  assert(!drop_lines(&_held()).contains(" never "), "a body that returns is said never to");
+});
 test("loans report: the facts a body's verdict came from are printed under the body's key and name", {
   text := shown_facts(&_two(Shape.Conflict), Option(OriginParamsFn).None);
   println(&text);

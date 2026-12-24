@@ -107,6 +107,10 @@ What is compared, for each emission of a body:
   made) at a node (the block, the exit or the statement it stands at). Every emitted drop has a `drop` statement
   with the same target at the same node, and the reverse. The two sides' reasons are printed and not compared:
   the emitter has twelve and the body six.
+  Two shapes are counted and are not differences. The emitter writes a node's drops after the node, so at a call
+  that never returns they are C that never runs, and so are the drops at the end of a body no path of which
+  returns: the body ends in `diverge` there and has no statement (its trace says where: `diverge`, `never`). And
+  for a `consume(x)` the emitter names the argument where the body names the call.
 - **Order.** Where several drops stand at one node, they stand in one order.
 - **Temporaries.** Every `temp-end how=drop` of the trace (a temporary that ends right after its drop) has a
   `storage_dead` of a local without a name at the same node. A `temp-end how=scope` (a temporary that was moved
