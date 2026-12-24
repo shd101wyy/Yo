@@ -11874,11 +11874,12 @@ _field_place_type :: (
 )(
   match(
     _field_own_type(e, env, ctx),
-    .Some(own) => if(_field_read_is_deref_site(e), match(&own, Rc(.Reference(to, _, _)) => Option(TypeValue).Some(Rc.clone(to)), _ => Option(TypeValue).None), Option(TypeValue).Some(own)),
+    .Some(own) => if(_field_read_is_deref_site(&ast_rewritten_node(e)), match(&own, Rc(.Reference(to, _, _)) => Option(TypeValue).Some(Rc.clone(to)), _ => Option(TypeValue).None), Option(TypeValue).Some(own)),
     .None => Option(TypeValue).None
   )
 );
-/// `e` is a field read that a dereference of that field was written back as.
+/// `e`, a node as the evaluator rewrote it (`ast_rewritten_node`), is a field
+/// read that a dereference of that field was written back as.
 _field_read_is_deref_site :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
   match(
     e,
@@ -11896,33 +11897,41 @@ _field_read_is_deref_site :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e
 /// for a reference field the reference itself (`&(T, n)`, not `T`).
 _field_own_type :: (
   fn(
-    e : &AstExpr,
+    e0 : &AstExpr,
     env : &Environment,
     ctx : &EvalContext,
     // Only a field read reads a field.
-    ensures(r.is_none() || !ast_expr_is_atom(e))
+    ensures(r.is_none() || !ast_expr_is_atom(e0))
   ) -> (r : Option(TypeValue))
 )({
-  if(!ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), {
+  // `h.r.*` in the middle of a place is still the node as written.
+  e := ast_rewritten_node(e0);
+  if(!ast_expr_is_fn_call_of(&e, BF_DOT, Option(usize).Some(usize(2))), {
     return(Option(TypeValue).None);
   });
   mut(steps) := ArrayList(String).new();
   match(
-    _pos_place_path(e, &mut steps),
+    _pos_place_path(&e, &mut steps),
     .Some(root) => {
       // The path ends in the `*` of a dereference site.
-      if(_field_read_is_deref_site(e), {
+      if(_field_read_is_deref_site(&e), {
         _ := steps.pop();
       });
       match(
         get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(),
-        .Some(rv) => return(place_part_type(&match(param_declared_origin_slot(&rv, env, ctx), .Some(ds) => ds, .None => variable_slot_type(&rv)), &steps)),
+        .Some(rv) => {
+          slot := match(param_declared_origin_slot(&rv, env, ctx), .Some(ds) => ds, .None => variable_slot_type(&rv));
+          // `n.*` is written back as the name `n` with its own mark, which
+          // is no step of the path: the walk starts at what `n` refers to.
+          referent := match(&slot, Rc(.Reference(to, _, _)) => Rc.clone(to), Rc(.ValueSlot(Rc(.Reference(to, _, _)))) => Rc.clone(to), _ => Rc.clone(slot));
+          return(place_part_type(&if(is_reference_deref_site(&ast_expr_token(&root)), referent, slot), &steps));
+        },
         .None => return(Option(TypeValue).None)
       );
     },
     .None => ()
   );
-  parts := match(e, Rc(.FnCall(_, _, Rc(fp_args), _, _)) => fp_args.clone(), Rc(.Atom(_, _)) => return(Option(TypeValue).None));
+  parts := match(&e, Rc(.FnCall(_, _, Rc(fp_args), _, _)) => fp_args.clone(), Rc(.Atom(_, _)) => return(Option(TypeValue).None));
   // A receiver that is no path from a binding (a call's result, an index).
   recv_ty := match(
     parts.get(usize(0)),

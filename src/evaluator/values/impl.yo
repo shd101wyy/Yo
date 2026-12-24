@@ -6759,19 +6759,20 @@ field_types_at_instance :: (
   });
   shared_list(out)
 });
-/// What the owning handle `ty` (`Box`, `Rc`, `Arc`) holds, with the origins of
-/// this instance: its type argument. `.None` for any other type.
-_handle_payload_at_instance :: (
+/// What the `Box` `ty` holds, with the origins of this instance: its type
+/// argument. `.None` for any other type. (An `Rc` or an `Arc` holds nothing
+/// that carries an origin: its payload is `Escapable`.)
+_box_payload_at_instance :: (
   fn(
     ty : &TypeValue,
-    // Every handle is a struct.
+    // A `Box` is a struct.
     ensures(match(ty, Rc(.Struct({ id : _ })) => true, _ => r.is_none()))
   ) -> (r : Option(TypeValue))
 )({
-  held := match(unique_box_payload_type(ty), .Some(p) => p, .None => match(cell_handle_view(ty), .Some(view) => Rc.clone(view.payload), .None => return(Option(TypeValue).None)));
+  held := match(unique_box_payload_type(ty), .Some(p) => p, .None => return(Option(TypeValue).None));
   match(
     ty,
-    Rc(.Struct({ type_arguments : hp_args })) => match(hp_args.get(usize(0)), .Some(arg) => if(type_key(&arg) == type_key(&held), Option(TypeValue).Some(arg), Option(TypeValue).None), .None => Option(TypeValue).None),
+    Rc(.Struct({ type_arguments : bp_args })) => match(bp_args.get(usize(0)), .Some(arg) => if(type_key(&arg) == type_key(&held), Option(TypeValue).Some(arg), Option(TypeValue).None), .None => Option(TypeValue).None),
     _ => Option(TypeValue).None
   )
 });
@@ -6794,7 +6795,7 @@ place_part_type :: (
         &ty,
         Rc(.Reference(pp_to, _, _)) => Rc.clone(pp_to),
         Rc(.ValueSlot(Rc(.Reference(pp_to, _, _)))) => Rc.clone(pp_to),
-        _ => match(_handle_payload_at_instance(&ty), .Some(payload) => payload, .None => return(Option(TypeValue).None))
+        _ => match(_box_payload_at_instance(&ty), .Some(payload) => payload, .None => return(Option(TypeValue).None))
       );
     }, {
       ty = match(_field_type_at_instance(&_field_read_receiver_instance(&ty, u32(0)), &steps(i)), .Some(t) => t, .None => return(Option(TypeValue).None));
