@@ -229,6 +229,17 @@ Per body. Every id is a dense index of its body, as B1 has it.
 | `locals`, `places`, `stmts`, `regions` | the tables below |
 | `rejections` | what the checker rejected in this body under the knob. A body with one is never emitted |
 
+**`init`.** The root is the statement and the result is `()`. The binding is a `global` local: no `storage_dead`, no
+drop. A binding finishes its right side before the store, because what it calls may read the global, which is zeroed
+until then; an assignment saves the old value as everywhere. The bodies run in the order the evaluator recorded them,
+before `main`, and a `thread_local`'s at its first use on each thread: that order is the program's, not a body's, so an
+emitter reads it from the list. The C `main` wrapper is not a body. The evaluator refuses a top-level statement that
+would run and is none of these (`f();`, `p.a = v;`, `if`, `while`, `{ a, b } := f();`), from v0.2.94 on; one that
+reaches the builder is a statement the evaluator should have refused, the fault `module-statement`.
+
+**`test`.** One parameter, the `io` the evaluator puts in its scope. The batch `yo test` compiles holds the same bodies
+as arms of its `main`, an ordinary function.
+
 ### 5.2 Locals and places
 
 - **A local** has an id, a kind, a type (the evaluator's `TypeValue`, the slot type for a reference binding), the
