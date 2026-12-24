@@ -49,10 +49,12 @@
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, t_reference } :: import("../../types/definitions.yo");
 { t_bool, t_i32, t_usize, t_comptime_string, t_str } :: import("../../types/creators.yo");
 {
+  can_optimize_as_nullable_pointer,
   is_bool_type,
   is_comptime_float_type,
   is_comptime_int_type,
   is_float_type,
+  is_function_type,
   is_long_double_type,
   is_integer_type,
   is_isize_type,
@@ -684,6 +686,12 @@ _apply_prim :: (
 _is_float :: (fn(ty : &TypeValue, ensures(!float || !is_bool_type(ty))) -> (float : bool))(
   is_float_type(ty) || is_long_double_type(ty)
 );
+/// A type whose value is one pointer without being a pointer type: a
+/// function, or an enum kept as a nullable pointer (`?*T`).
+_is_pointer_wide :: (fn(ty : &TypeValue, ensures(!wide || !is_bool_type(ty))) -> (wide : bool))({
+  base := step_base(ty);
+  is_function_type(&base) || can_optimize_as_nullable_pointer(&base).is_some()
+});
 /// A type declared by an `extern` or a `c_include`: only C knows its layout.
 _is_extern :: (fn(ty : &TypeValue, ensures(!extern_ || !is_bool_type(ty))) -> (extern_ : bool))({
   base := step_base(ty);
@@ -716,6 +724,9 @@ _cast_kind :: (fn(from : &TypeValue, to : &TypeValue, ensures(kind.is_none() || 
     (_reference_view(&a).is_some() && to_ptr) => .Some(CastKind.RefToPtr),
     // A type only the C compiler knows (`pid_t`, `atomic_bool`): C converts.
     ((_is_extern(&a) && (scalar_b || _is_extern(&b))) || (scalar_a && _is_extern(&b))) => .Some(CastKind.Foreign),
+    // The same bits, read as another type: a function's address, or a `?*T`,
+    // which holds the pointer or null.
+    ((from_ptr && _is_pointer_wide(&b)) || (_is_pointer_wide(&a) && to_ptr)) => .Some(CastKind.Transparent),
     true => .None
   )
 });
@@ -877,6 +888,29 @@ _lower_as :: (
     },
     .None => ()
   );
+  // An owning handle read as a pointer (`unsafe.cast(self, *T)` with
+  // `self : &Rc(T)`): its bits, loaded through a raw pointer to the handle,
+  // so that the handle is neither copied nor moved.
+  if(_pointer_view(&to).is_some(), {
+    match(
+      _handle_step(lx, &from),
+      .Some(step) => {
+        handle := try(lower_place(lx, &arg));
+        if(!lx.reachable, {
+          return(.Ok(Lowered.Never));
+        });
+        inside := lx.b.project(handle, step);
+        payload := try(_place_ty(lx, inside, node));
+        bits_ty := Rc.new(TypeValueNode.Pointer(payload));
+        at := _store(lx, node, &Rc.new(TypeValueNode.Pointer(Rc.clone(from))), Rvalue.AddrOf(place : handle));
+        slot_ty := Rc.new(TypeValueNode.Pointer(bits_ty));
+        slot := _store(lx, node, &slot_ty, Rvalue.Cast(kind : CastKind.PtrToPtr, operand : Operand.Copy(place : at), ty : Rc.clone(slot_ty)));
+        bits := Operand.Copy(place : lx.b.project(slot, Step.DerefRaw));
+        return(_convert(lx, node, bits, &to, want));
+      },
+      .None => ()
+    );
+  });
   operand := try(lower_value(lx, &arg));
   if(!lx.reachable, {
     return(.Ok(Lowered.Never));
