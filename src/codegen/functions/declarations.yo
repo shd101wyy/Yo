@@ -8,11 +8,13 @@
 { type_contains_some_type, func_params_have_raw_some_type, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { type_contains_some_type_for_codegen_param, type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { AstExpr, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BF_YO_GEN_NEXT, BF_YO_CORO_RESUME } :: import("../../expr.yo");
-{ expr_info_async_state_machine_struct_name, lookup_method_callee_value, some_resolution } :: import("../../expr-info.yo");
+{ lookup_method_callee_value, some_resolution } :: import("../../expr-info.yo");
 { EvalValue } :: import("../../value.yo");
 { get_func_type, is_closure_fn, is_io_async_sm_closure, is_fn_unemittable, fn_has_specializations, get_closure_capture_info } :: import("../../function-value.yo");
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
-{ CodeGenContext, get_type_string, pointer_c_type_string, get_storage_type_string, sanitize_for_c_identifier, get_runtime_struct_fields, RuntimeStructField, c_field_name, is_function_value_with_only_builtin_yo_inline_function_call, find_returned_async_block, type_key, erased_future_result_type_string, future_start_code_of_c_type } :: import("../utils/index.yo");
+{ CodeGenContext, get_type_string, pointer_c_type_string, get_storage_type_string, sanitize_for_c_identifier, get_runtime_struct_fields, RuntimeStructField, c_field_name, is_function_value_with_only_builtin_yo_inline_function_call, type_key, erased_future_result_type_string, future_start_code_of_c_type } :: import("../utils/index.yo");
+{ opaque_result_of } :: import("../../lowering-records.yo");
+{ check_opaque_result_record } :: import("../utils/record-check.yo");
 { replace } :: import("std/mem");
 { ffi_check_on } :: import("../../evaluator/exprs/c-include.yo");
 /// Generate a C function prototype string `<ret> <cName>(<params>)`.
@@ -468,16 +470,18 @@ should_skip_function_codegen :: (fn(func_id : &String, c_name : &String, value :
   });
   skip_unemittable || skip1 || skip2 || skip_comptime_result
 });
-/// Compute the override C return type for an async function whose declared
-/// return type implements Future: use the
-/// RETURNED io.async block's state-machine struct name (`<struct>*`), falling
-/// back to the body's own future SomeType C name when the fn merely DELEGATES to
-/// another async fn (e.g. `File.open` → `File.open_with`). Without this the fn is
-/// declared `void*` and every caller's `io.await` does `void*->state` →
-/// "member reference base type 'void'". Returns `.None` for non-Future returns
-/// (callers keep their own non-Future body-type override).
+/// The C return type of the function with body `body` when its declared result is a
+/// future: the type of the value its body returns, which the evaluator
+/// recorded (`opaque_result_of`), or the body's own type where it recorded
+/// none. The signature spells only `Impl(Future(T))`; without this the
+/// function is declared `void*` and every caller's `io.await` does
+/// `void*->state`. A body can build several futures, so a search of it for an
+/// `io.async` block does not answer which one it returns
+/// (issues/fixed/2026-12-23-a-function-that-builds-two-futures-is-declared-with-the-first-ones-type.md).
+/// `.None` for a function that returns no future (callers keep their own
+/// non-future body-type override).
 _async_override_return_type :: (
-  fn(function_type : &TypeValue, body : &Option(AstExpr), context : &mut CodeGenContext) -> Option(String)
+  fn(function_type : &TypeValue, body : &Option(AstExpr), context : &mut CodeGenContext, ensures(match(&r, .Some(s) => (s.len() > usize(0)), .None => true))) -> (r : Option(String))
 )({
   ret := _func_result_type(function_type);
   ret_is_future := type_implements_future(&ret);
@@ -502,68 +506,26 @@ _async_override_return_type :: (
   if(is_box_future_type(&ret), {
     return(Option(String).None);
   });
-  match(
-    body,
-    .None => Option(String).None,
-    .Some(b) => {
-      block_sn := match(
-        find_returned_async_block(Option(AstExpr).Some(Rc.clone(b.*))),
-        .Some(block) => match(
-          context.get_expr_info(&block),
-          .Some(ei) => expr_info_async_state_machine_struct_name(&ei),
-          .None => Option(String).None
-        ),
-        .None => Option(String).None
-      );
-      match(
-        block_sn,
-        .Some(sn) => {
-          // An `io.async` future returns its value (AFA-2), registered as the
-          // block's future type's C type; any other block returns its cell.
-          block_value := match(
-            find_returned_async_block(Option(AstExpr).Some(Rc.clone(b.*))),
-            .Some(vblock) => match(context.get_expr_info(&vblock), .Some(vei) => match(context.get_type_c_name(type_key(&vei.ty())), .Some(vcn) => if(context.future_values.contains_key(vcn.clone()), Option(String).Some(vcn), Option(String).None), .None => Option(String).None), .None => Option(String).None),
-            .None => Option(String).None
-          );
-          r := match(block_value, .Some(bv) => bv, .None => `${sn.clone()}*`);
-          // Also register the fn-RETURN future type's key → this SM struct, so a
-          // CALLER's `get_type_string(call_result_type)` resolves to the concrete
-          // struct instead of `void*` (SomeT has no resolved-concrete field;
-          // the registry entry points callers at the registered async struct).
-          // Idempotent; only helps callers whose
-          // call-result type shares this type_key.
-          //
-          // Not for an `io.async` future's value (AFA-2): the declared result
-          // is the signature's, which every function of that signature and
-          // every function-typed slot share, and a slot holds an erased cell.
-          // A direct call's result resolves to the block's future instead
-          // (the evaluator's return-type bridge).
-          if(!context.future_values.contains_key(r.clone()), {
-            context.register_type(type_key(&ret), &ret, r.clone(), Option(String).None);
-          });
-          Option(String).Some(r)
-        },
-        .None => match(
-          context.get_expr_info(&b.*),
-          .Some(ei) => if(is_some_type(&ei.ty()) && type_implements_future(&ei.ty()), {
-            // DELEGATE fallback (fn returns another async fn's future; no own
-            // block): the body's future C name resolves through the CALLEE's
-            // block_sn registration above. When it resolves concretely, also
-            // register THIS fn's return key → the same struct, so a further
-            // delegate (a delegate-of-a-delegate) and this fn's own callers
-            // resolve too (see _preregister_async_return_overrides).
-            del_s := get_type_string(&ei.ty(), context);
-            // Not for a future value, as above.
-            if(!(del_s == "void*") && !context.future_values.contains_key(del_s.clone()), {
-              context.register_type(type_key(&ret), &ret, del_s.clone(), Option(String).None);
-            });
-            Option(String).Some(del_s)
-          }, Option(String).None),
-          .None => Option(String).None
-        )
-      )
-    }
-  )
+  root := match(body, .Some(b) => Rc.clone(b.*), .None => return(Option(String).None));
+  returned := match(
+    opaque_result_of(ast_expr_id(&root)),
+    .Some(t) => t,
+    .None => match(context.get_expr_info(&root), .Some(ei) => Rc.clone(ei.ty()), .None => return(Option(String).None))
+  );
+  if(!type_implements_future(&returned), {
+    return(Option(String).None);
+  });
+  c_name := get_type_string(&returned, context);
+  // Also register the declared result's key, so a caller's `get_type_string`
+  // of its call's result is this type and not `void*`. Not for an `io.async`
+  // future's value (AFA-2): the declared result is the signature's, which
+  // every function of that signature and every function-typed slot share, and a
+  // slot holds an erased cell. A direct call's result resolves to the block's
+  // future instead (the evaluator's return-type bridge).
+  if((c_name != "void*") && !context.future_values.contains_key(c_name.clone()), {
+    context.register_type(type_key(&ret), &ret, c_name.clone(), Option(String).None);
+  });
+  Option(String).Some(c_name)
 });
 /// The C spelling of the future a DIRECT CALL resolves to, derived from the
 /// CALLEE's own emitted return (`_async_override_return_type`) instead of the
@@ -598,17 +560,19 @@ awaited_future_c_type_override :: (
   );
   match(
     callee_v,
-    .Some(Rc(.FuncVal(__afd, _))) => _async_override_return_type(
-      get_func_type(&__afd.*.func_id),
-      Option(AstExpr).Some(Rc.clone(__afd.*.body)),
-      context
-    ),
+    .Some(Rc(.FuncVal(__afd, _))) => {
+      af_ft := get_func_type(&__afd.*.func_id);
+      af_body := Option(AstExpr).Some(Rc.clone(__afd.*.body));
+      af_c := _async_override_return_type(&af_ft, &af_body, context);
+      if(af_c.is_some(), check_opaque_result_record(&__afd.*.func_id, &af_ft, &af_body, &af_c, context));
+      af_c
+    },
     .Some(_) => Option(String).None,
     .None => Option(String).None
   )
 });
 /// The `override_return_type` a function's prototype is emitted with:
-/// `Impl(Future(T))` → the returned async block's SM struct (see
+/// `Impl(Future(T))` → the returned future's own type (see
 /// `_async_override_return_type`); otherwise the BODY's concrete type for a
 /// SomeType / SomeType-containing signature. `.None` means the signature's own
 /// result spelling stands.
@@ -673,9 +637,11 @@ emitted_return_type_string :: (
         !is_function_type(&ft) => Option(String).None,
         true => {
           body := _func_value_body(&entry.value);
+          override := _return_type_override(&ft, &body, context);
+          check_opaque_result_record(func_id, &ft, &body, &override, context);
           Option(String).Some(
             match(
-              _return_type_override(&ft, &body, context),
+              override,
               .Some(s) => s,
               .None => match(
                 ft,

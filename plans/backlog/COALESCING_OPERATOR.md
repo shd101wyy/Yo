@@ -1,6 +1,10 @@
 # `??`: the value of an `Option`, or else
 
-**Status: PROPOSED 2026-12-24, not adopted.** Written by the design adviser (Fable 5.2) for the maintainer's
+**Status: PAUSED 2026-12-24 by the maintainer, in no release.** Step C-1 was built and is parked, unmerged, on
+the branch `v0294/coalescing`. Nothing of it is on develop: `??T` is `Option(Option(T))`, and `unwrap_or` and its
+kin stay. The recommendation below is the proposal's, not a decision.
+
+Written by the design adviser (Fable 5.2) for the maintainer's
 question "Can we make Yo support ?? operator like in Blood?". **Recommendation: adopt, for `Option` only**, in
 two steps (§9). Nothing here is built. The registry rows of §12 are added by the PR that adopts it.
 
