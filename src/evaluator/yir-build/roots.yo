@@ -32,7 +32,7 @@
 { EvalValue, is_func_val, is_str_lit, is_unknown_val, value_to_string } :: import("../../value.yo");
 { TypeValue, t_origin_static, t_reference_with_origin, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_str } :: import("../../types/creators.yo");
-{ is_comptime_string_type } :: import("../../types/guards.yo");
+{ is_comptime_string_type, is_unsized_str_type } :: import("../../types/guards.yo");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { LocalKind, Operand, token_position } :: import("../../yir/body.yo");
 { step_base } :: import("../../yir/place-type.yo");
@@ -196,10 +196,17 @@ _static_text :: (fn(value : &EvalValue, ensures(!is_str_lit(value) || (text.len(
 });
 /// The type a string literal or a constant has when the program runs: what
 /// the evaluator converted the node to, `&(str, static)` for a literal that
-/// is still a `comptime_str`, else the node's own type.
+/// is still a `comptime_str`, else the node's own type. A literal passed to
+/// a `&str` slot is recorded as the `str` the slot lends (calls/helper.yo,
+/// decision 49 S2): what the program passes there is the reference to the
+/// literal's bytes, `&(str, static)` too.
 _run_time_type :: (fn(info : &ExprInfo, ensures(!is_comptime_string_type(&ty))) -> (ty : TypeValue))({
   ty := match(expr_info_converted_runtime_type(info), .Some(converted) => converted, .None => info.ty());
-  if(is_comptime_string_type(&ty), t_reference_with_origin(&t_str(), false, &t_origin_static()), step_base(&ty))
+  if(
+    is_comptime_string_type(&ty) || (is_comptime_string_type(&info.ty()) && is_unsized_str_type(&ty)),
+    t_reference_with_origin(&t_str(), false, &t_origin_static()),
+    step_base(&ty)
+  )
 });
 /// Whether a node whose value the evaluator knows is the address of a static
 /// object: its run-time type is a `&T`.
