@@ -1,0 +1,23 @@
+// expect: accept
+// From the parked lane deref-store-root (v0292/deref-store-root). `h.clone()` returns a `Self`: it holds what `h.r` refers to and nothing of `h` (O3-tv, the trait's signature).
+{ println } :: import("std/fmt");
+H :: struct(own : Box(i32), r : &i32);
+derive(H, Clone);
+put :: (fn(generic(T : Type), d : &mut T, t : &T, where(T <: Clone)) -> unit)({
+  d.* = t.clone();
+});
+main :: (fn() -> unit)({
+  n := i32(3);
+  mut(keep) := H(own : Box.new(i32(2)), r : &n);
+  {
+    h := H(own : Box.new(i32(7)), r : &n);
+    keep = h.clone();
+  };
+  println(&keep.r.*);
+  {
+    h := H(own : Box.new(i32(8)), r : &n);
+    put(&mut keep, &h);
+  };
+  println(&keep.r.*);
+});
+export(main);

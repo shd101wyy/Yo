@@ -1,0 +1,29 @@
+// expect: accept
+// From the parked lane deref-store-root (v0292/deref-store-root). What the signature writes `static` stays static through a local, a struct over it and an `Option`, beside a value of a type parameter in the same body.
+{ println } :: import("std/fmt");
+Pair :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type))(struct(k : K, v : V));
+keep :: (fn(s : &(str, static), h : &mut Option(&(str, static))) -> unit)({
+  h.* = .Some(s);
+});
+both :: (fn(generic(A : Type), g : &(str, static), a : A, o : &mut Option(A), h : &mut Option(&(str, static)), where(A <: Copy)) -> unit)({
+  k := g;
+  b := a;
+  p := Pair(&(str, static), i32)(k : k, v : i32(0));
+  q := Option(&(str, static)).Some(p.k);
+  o.* = .Some(b);
+  match(
+    q,
+    .Some(s) => {
+      keep(s, h);
+    },
+    .None => ()
+  );
+});
+main :: (fn() -> unit)({
+  mut(h) := Option(&(str, static)).None;
+  mut(o) := Option(&(str, static)).None;
+  both("a", "b", &mut o, &mut h);
+  match(h, .Some(s) => println(s), .None => println("none"));
+  match(o, .Some(s) => println(s), .None => println("none"));
+});
+export(main);
