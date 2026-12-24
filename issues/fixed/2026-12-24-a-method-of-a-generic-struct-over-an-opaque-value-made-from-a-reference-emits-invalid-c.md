@@ -41,12 +41,12 @@ Expected: `5` and `5`. An `ArrayList` made by a generic function fails in the sa
 
 `mk` takes a reference, so its opaque result carries that reference's origin (GENERATORS G7). A `&T` parameter is passed by pointer when a parameter's type carries an origin (`fn_param_is_ptr_borrow`), and by value otherwise. The specialization of `count` asked the question twice, of two spellings of one type:
 
-- its body, of `H(Impl(Num))`, which carries the origin: `self` is read as `(*self)` (`_specialized_pointer_borrows`, `src/evaluator/calls/helper.yo`);
+- its body, of `H(Impl(Num))`, which carries the origin: `self` is bound as a pointer and read as `(*self)`;
 - its registered signature, of `H(C)`, because `_bake_record_slots` writes the hidden type there: `self` is passed by value.
 
 ## Fix
 
-`_specialized_pointer_borrows` asks it of the types the signature is registered with. By value is right for `H(C)`: a type that holds no reference cannot store one. A hidden type that does hold a reference carries an origin itself, and both spellings then say by pointer.
+`_specialized_pointer_borrows` (`src/evaluator/calls/helper.yo`) asks it of the types the signature is registered with, and corrects a binding that disagrees. By value is right for `H(C)`: a type that holds no reference cannot store one. A hidden type that does hold a reference carries an origin itself, and both spellings then say by pointer.
 
 ## Test
 
