@@ -88,7 +88,7 @@
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, no_labels, no_types, shared_list, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
-{ is_bool_type, is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_never_type, is_some_type, is_type_hierarchy_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ is_bool_type, is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, unique_box_payload_type } :: import("../../types/guards.yo");
 {
   closure_fn_trait_of,
   dyn_dispatch_receiver_type,
@@ -134,7 +134,7 @@ _closed_slot :: (fn(slot : &TypeValue, seen : &TypeValue, ensures(t_slot_is_borr
 );
 /// The type an opaque `Impl(...)` hides, where it is known: `.None` for a
 /// type that is no `Impl(...)`, and `.Some(.None)` for one not resolved.
-_hidden_type :: (fn(ty : &TypeValue, ensures(hidden.is_none() || is_some_type(&step_base(&t_slot_pointee(ty))))) -> (hidden : Option(Option(TypeValue))))(
+_hidden_type :: (fn(ty : &TypeValue, ensures(hidden.is_none() || !is_function_type(ty))) -> (hidden : Option(Option(TypeValue))))(
   match(
     &step_base(&t_slot_pointee(ty)),
     Rc(.SomeT({ name : name, resolution : resolution })) => if(name.* == "Impl", Option(Option(TypeValue)).Some(resolution.clone()), .None),
@@ -146,7 +146,7 @@ _hidden_type :: (fn(ty : &TypeValue, ensures(hidden.is_none() || is_some_type(&s
 /// registers its result under an identity of its own, and every local the
 /// call's value reaches has the call's. Two that are known to hide different
 /// types are not one, and stay as they are for the validator to refuse.
-_same_hidden_type :: (fn(declared : &TypeValue, seen : &TypeValue, ensures(!same || is_some_type(&step_base(&t_slot_pointee(declared))))) -> (same : bool))(
+_same_hidden_type :: (fn(declared : &TypeValue, seen : &TypeValue, ensures(!same || !is_function_type(declared))) -> (same : bool))(
   match(
     _hidden_type(declared),
     .Some(ours) => match(
