@@ -12572,7 +12572,7 @@ _field_own_type :: (
     .None => Option(TypeValue).None
   )
 });
-_argument_origin_type :: (fn(a_place : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(TypeValue))({
+argument_origin_type :: (fn(a_place : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(TypeValue))({
   // A parameter passed bare (`s`) or re-lent through its deref (`&mut
   // s.*`, whose reference is `s`'s own): the declared slot.
   param_atom := match(a_place, Rc(.Atom(_, _)) => Option(AstExpr).Some(a_place.clone()), _ => _deref_atom_of(a_place));
@@ -12601,7 +12601,7 @@ _argument_origin_type :: (fn(a_place : &AstExpr, env : &Environment, ctx : &Eval
 });
 _argument_origin_pairs :: (fn(arg : &AstExpr, slot : &TypeValue, env : &Environment, ctx : &EvalContext, out_p : &mut ArrayList(TypeValue), out_a : &mut ArrayList(TypeValue)) -> unit)({
   a_place := ast_expr_strip_borrow_marker(arg);
-  a_ty := match(_argument_origin_type(&a_place, env, ctx), .Some(t) => t, .None => return(()));
+  a_ty := match(argument_origin_type(&a_place, env, ctx), .Some(t) => t, .None => return(()));
   match(
     slot,
     Rc(.Reference(sp, _, so)) => {
@@ -12702,7 +12702,7 @@ _type_occurs_at_static_position :: (fn(needle : &TypeValue, hay : &TypeValue, de
 _lent_argument_pointee :: (fn(op_args : &ArrayList(AstExpr), ai : usize, slot : &TypeValue, env : &Environment, ctx : &EvalContext) -> TypeValue)({
   lp_place := ast_expr_strip_borrow_marker(&_unlabeled_argument(match(op_args.get(ai).cloned(), .Some(a) => a, .None => make_err_expr())));
   match(
-    _argument_origin_type(&lp_place, env, ctx),
+    argument_origin_type(&lp_place, env, ctx),
     .Some(lp_ty) => cond(is_reference_self_place(ast_expr_id(&lp_place)) => lp_ty, true => t_slot_pointee(&lp_ty)),
     .None => t_slot_pointee(slot)
   )
@@ -13637,7 +13637,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
         arg := match(op_args.get(ai).cloned(), .Some(a) => _unlabeled_argument(&a), .None => make_err_expr());
         a_place := ast_expr_strip_borrow_marker(&arg);
         match(
-          _argument_origin_type(&a_place, env, ctx),
+          argument_origin_type(&a_place, env, ctx),
           .Some(ai_ty) => {
             p_os := ArrayList(TypeValue).new();
             a_os := ArrayList(TypeValue).new();
@@ -13759,7 +13759,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
           sc_pointees.push(_lent_argument_pointee(&op_args, sc_i, &sc_slot, env, ctx));
         }, if(!t_slot_is_borrow(&sc_slot), {
           sc_place := ast_expr_strip_borrow_marker(&_unlabeled_argument(match(op_args.get(sc_i).cloned(), .Some(a) => a, .None => make_err_expr())));
-          sc_ty := match(_argument_origin_type(&sc_place, env, ctx), .Some(t) => t, .None => Rc.clone(&sc_slot));
+          sc_ty := match(argument_origin_type(&sc_place, env, ctx), .Some(t) => t, .None => Rc.clone(&sc_slot));
           sc_seen := ArrayList(String).new();
           _nested_mut_pointees(&sc_ty, &mut sc_pointees, &mut sc_seen, u32(0));
         }));
@@ -19535,5 +19535,5 @@ _evaluate_function_call_unanchored :: (
     }
   )
 });
-export(_field_place_type, _field_own_type, _lent_roots_moved_before, check_recur_call_loans, evaluate_function_call, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
+export(argument_origin_type, _field_own_type, _lent_roots_moved_before, check_recur_call_loans, evaluate_function_call, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
 export(TypeParameterReceiver, TypeParameterSelf, type_parameter_self_of);

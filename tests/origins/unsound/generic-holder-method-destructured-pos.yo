@@ -1,0 +1,24 @@
+// expect: accept
+// A by-value generic holder is taken apart: its field points where the impl says.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Ent :: (fn(comptime(V) : Type, comptime(p) : Origin) -> comptime(Type))(struct(_m : &mut(ArrayList(V), p)));
+impl(
+  generic(V : Type, p : Origin),
+  Ent(V, p),
+  first : (fn(self : Self) -> &mut(V, p))({
+    { _m } := self;
+    &mut _m.*.index_mut(usize(0)).*
+  })
+);
+mk :: (fn(generic(V : Type), m : &mut ArrayList(V)) -> Ent(V, m))(Ent(V, m)(_m : m));
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("a text long enough to be on the heap"));
+  e := mk(&mut xs);
+  r := e.first();
+  r.push_str("!");
+  println(&xs(usize(0)));
+});
+export(main);
