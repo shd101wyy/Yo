@@ -79,7 +79,7 @@ _sort :: (fn(x : &_Sx, ensures(match(x, .List(items) => (r.is_none() || (items.l
 /// One constructor: its name and the sorts of its fields.
 Con :: struct(name : String, fields : ArrayList(VcSort));
 derive(Con, Clone);
-_con :: (fn(x : &_Sx, ensures(r.is_some() || (match(x, .Atom(_) => true, .List(_) => true)))) -> (r : Option(Con)))(
+_con :: (fn(x : &_Sx, ensures(r.is_some() || match(x, .Atom(_) => true, .List(_) => true))) -> (r : Option(Con)))(
   match(
     x,
     .Atom(_) => .None,
@@ -121,9 +121,13 @@ impl(
   /// Reads the entry `<name>|(<constructor> ...)` of `VcQuery.datatypes`. An entry
   /// that has another form is left out: a goal that needs it is not encoded.
   read : (fn(self : &mut Self, entry : &String, ensures(self._cons.len() >= old(self._cons.len()))) -> unit)({
-    bar := match(entry.find("|"), .Some(b) => b, .None => {
-      return();
-    });
+    bar := match(
+      entry.find("|"),
+      .Some(b) => b,
+      .None => {
+        return();
+      }
+    );
     name := entry.substring(usize(0), bar);
     (mut(at) : usize) = (bar + usize(1));
     mut(cons) := ArrayList(Con).new();
@@ -131,9 +135,13 @@ impl(
       _read(entry, &mut at),
       .Some(.List(items)) => {
         for(&items, x => {
-          match(_con(x), .Some(c) => cons.push(c), .None => {
-            return();
-          });
+          match(
+            _con(x),
+            .Some(c) => cons.push(c),
+            .None => {
+              return();
+            }
+          );
         });
       },
       _ => {

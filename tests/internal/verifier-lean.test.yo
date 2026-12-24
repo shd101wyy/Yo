@@ -231,18 +231,21 @@ test("the kernel accepts a proof of every query that holds, refuses a false cert
   // Certificates that are wrong: the goal is not true, a premise is not false,
   // and no facts add up to nothing negative. The kernel computes that.
   cases := _cases();
-  for(&cases, c => if(!c.holds, {
-    g := _graph(&c.query);
-    mut(wrongs) := ArrayList(Rc(Cert)).new();
-    wrongs.push(Rc.new(Cert.Goal));
-    wrongs.push(Rc.new(Cert.Prem(at : u32(0))));
-    wrongs.push(Rc.new(Cert.Sum(items : ArrayList(Item).new())));
-    for(&wrongs, wrong => {
-      said := state(&mut p.session.ck.st, &mut p.session.ck.sc, &g);
-      term := prove_term(&mut p.session.ck.st, &mut p.session.ck.sc, &g, &said, wrong);
-      assert(p.session.judge(said.prop, term).is_err(), `${c.name}: the kernel must refuse a false certificate`);
-    });
-  }));
+  for(
+    &cases,
+    c => if(!c.holds, {
+      g := _graph(&c.query);
+      mut(wrongs) := ArrayList(Rc(Cert)).new();
+      wrongs.push(Rc.new(Cert.Goal));
+      wrongs.push(Rc.new(Cert.Prem(at : u32(0))));
+      wrongs.push(Rc.new(Cert.Sum(items : ArrayList(Item).new())));
+      for(&wrongs, wrong => {
+        said := state(&mut p.session.ck.st, &mut p.session.ck.sc, &g);
+        term := prove_term(&mut p.session.ck.st, &mut p.session.ck.sc, &g, &said, wrong);
+        assert(p.session.judge(said.prop, term).is_err(), `${c.name}: the kernel must refuse a false certificate`);
+      });
+    })
+  );
   // A right term for another proposition.
   (mut(done) : usize) = usize(0);
   goal := _graph(&cases(usize(0)).query);
@@ -259,9 +262,13 @@ test("the kernel accepts a proof of every query that holds, refuses a false cert
     Limits(cases : usize(1), pivots : usize(40000), steps : u64(5000000), terms : usize(20000000)),
     Limits(cases : usize(4000), pivots : usize(40000), steps : u64(100), terms : usize(20000000))
   ], l => {
-    match(p.prove(&cases(usize(0)).query, l), .Proved(_, _, _) => assert(false, "a limit was passed"), .NotProved(_, _) => {
-      done = (done + usize(1));
-    });
+    match(
+      p.prove(&cases(usize(0)).query, l),
+      .Proved(_, _, _) => assert(false, "a limit was passed"),
+      .NotProved(_, _) => {
+        done = (done + usize(1));
+      }
+    );
   });
   assert(done == usize(2), "both limits were reached");
   match(p.prove(&cases(usize(0)).query, default_limits()), .Proved(_, _, _) => (), .NotProved(_, _) => assert(false, "a limit that was reached leaves nothing behind"));

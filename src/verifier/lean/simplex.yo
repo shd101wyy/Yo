@@ -395,12 +395,15 @@ impl(
   _lattice : (fn(self : &Self, rows : &ArrayList(u32), ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
     mut(place) := HashMap(u32, usize).new();
     mut(names) := ArrayList(u32).new();
-    for(rows, v => for(self._terms(usize(v.*)).iter(), t => {
-      if(!place.contains_key(&t.atom), {
-        _ := place.insert(t.atom, names.len());
-        names.push(t.atom);
-      });
-    }));
+    for(
+      rows,
+      v => for(self._terms(usize(v.*)).iter(), t => {
+        if(!place.contains_key(&t.atom), {
+          _ := place.insert(t.atom, names.len());
+          names.push(t.atom);
+        });
+      })
+    );
     m := rows.len();
     mut(cols) := ArrayList(ArrayList(Z)).new();
     for(&names, _ => {
@@ -408,11 +411,18 @@ impl(
       c.resize(m, &Z.zero());
       cols.push(c);
     });
-    for(rows.indices(), i => for(self._terms(usize(rows(i))).iter(), t => {
-      match(place.get(&t.atom).copied(), .Some(j) => {
-        cols(j)(i) = t.k.clone();
-      }, .None => ());
-    }));
+    for(
+      rows.indices(),
+      i => for(self._terms(usize(rows(i))).iter(), t => {
+        match(
+          place.get(&t.atom).copied(),
+          .Some(j) => {
+            cols(j)(i) = t.k.clone();
+          },
+          .None => ()
+        );
+      })
+    );
     // For each step: its row, `y`, and the factors of the equations in it.
     mut(steps) := ArrayList(_Step).new();
     most := Z.pow2(MAX_FACTOR);
@@ -470,11 +480,14 @@ impl(
     for(&atoms, a => {
       (mut(k) : Q) = Q.zero();
       for(rows.indices(), j => {
-        if(!by(j).is_zero(), for(self._terms(usize(rows(j))).iter(), t => {
-          if(t.atom == a.*, {
-            k = k.add(&by(j).mul(&Q.int(t.k.clone())));
-          });
-        }));
+        if(
+          !by(j).is_zero(),
+          for(self._terms(usize(rows(j))).iter(), t => {
+            if(t.atom == a.*, {
+              k = k.add(&by(j).mul(&Q.int(t.k.clone())));
+            });
+          })
+        );
       });
       if(!k.is_zero(), terms.push(Mono(atom : a.*, k : k.num.clone())));
     });
