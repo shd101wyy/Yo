@@ -53,6 +53,7 @@
   is_comptime_float_type,
   is_comptime_int_type,
   is_float_type,
+  is_long_double_type,
   is_integer_type,
   is_isize_type,
   is_i8_type,
@@ -91,9 +92,9 @@
   Stmt
 } :: import("../../yir/body.yo");
 { operand_type, place_type, step_base } :: import("../../yir/place-type.yo");
-{ AddrForm, ConstForm, PlaceForm, StmtForm, TrapGuard, YirKind } :: import("./kinds.yo");
+{ AddrForm, ConstForm, PlaceForm, RefForm, StmtForm, TrapGuard, YirKind } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, lower, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
-{ local_of_variable } :: import("./places.yo");
+{ local_of_variable, lower_ref } :: import("./places.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -371,13 +372,12 @@ _runtime_args :: (
   fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(ArrayList(AstExpr), Stop))
 )({
   info := try(lx.info(node));
-  match(
+  args := match(
     info.runtime_arg_exprs_in_order(),
-    .Some(listed) => return(.Ok(listed)),
-    .None => ()
+    .Some(listed) => listed,
+    .None => match(node, Rc(.FnCall(_, _, Rc(written), _, _)) => written.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
   );
   mut(kept) := ArrayList(AstExpr).new();
-  args := match(node, Rc(.FnCall(_, _, Rc(written), _, _)) => written.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   (mut(i) : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
     is_type := match(lx.info_opt(&args(i)), .Some(ai) => match(ai.value(), .Some(Rc(.TypeVal(_))) => true, _ => false), .None => false);
@@ -526,6 +526,26 @@ _guard :: (
 _compares :: (fn(op : PrimOp, ensures(!compares || (op != PrimOp.Add))) -> (compares : bool))(
   (op == PrimOp.Eq) || (op == PrimOp.Ne) || (op == PrimOp.Lt) || (op == PrimOp.Le) || (op == PrimOp.Gt) || (op == PrimOp.Ge)
 );
+/// The operand of a comparison: the scalar (`_scalar`), or for an enum
+/// whose variants hold nothing the index of its variant, since the form
+/// compares scalars. The emitter compares the numbers C stores: two
+/// variants are equal exactly when their indices are, and in the same order
+/// when the discriminants rise with the index (`_compares_by_index`).
+_compared :: (
+  fn(lx : &mut Lower, node : &AstExpr, op : PrimOp, operand : Operand, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Operand, Stop)
+)({
+  ty := try(_operand_ty(lx, operand, node));
+  behind := match(_reference_view(&ty), .Some(view) => Rc.clone(view.ty), .None => Rc.clone(ty));
+  if(_discriminants(&behind).is_none(), {
+    return(_scalar(lx, node, operand));
+  });
+  if(!_compares_by_index(&behind, op), {
+    return(.Err(lx.unlowered(node)));
+  });
+  held := try(_place_of(lx, node, operand));
+  place := try(_through_references(lx, node, held));
+  .Ok(Operand.Copy(place : _store(lx, node, &t_usize(), Rvalue.Discriminant(place : place))))
+});
 /// An operator over scalars: its checks, then the total operator.
 _apply_operator :: (
   fn(lx : &mut Lower, node : &AstExpr, op : PrimOp, guard : TrapGuard, given : &ArrayList(Operand), want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
@@ -534,7 +554,7 @@ _apply_operator :: (
   mut(operands) := ArrayList(Operand).with_capacity(given.len());
   (mut(i) : usize) = usize(0);
   while(i < given.len(), i = (i + usize(1)), {
-    read := try(_scalar(lx, node, given(i)));
+    read := try(if(_compares(op), _compared(lx, node, op, given(i)), _scalar(lx, node, given(i))));
     operands.push(read);
   });
   // A constant with no type yet takes the type of the slot it is read in:
@@ -625,6 +645,10 @@ _apply_prim :: (
     _ => _apply_operator(lx, node, op, guard, operands, want)
   )
 );
+/// A floating-point type: `f16` to `f128`, or C's `long double`.
+_is_float :: (fn(ty : &TypeValue, ensures(!float || !is_bool_type(ty))) -> (float : bool))(
+  is_float_type(ty) || is_long_double_type(ty)
+);
 // ---------------------------------------------------------------------------
 // Casts
 // ---------------------------------------------------------------------------
@@ -640,9 +664,9 @@ _cast_kind :: (fn(from : &TypeValue, to : &TypeValue, ensures(kind.is_none() || 
   cond(
     is_unit_type(to) => .None,
     (from_int && to_int) => .Some(CastKind.IntToInt),
-    (from_int && is_float_type(&b)) => .Some(CastKind.IntToFloat),
-    (is_float_type(&a) && to_int) => .Some(CastKind.FloatToInt),
-    (is_float_type(&a) && is_float_type(&b)) => .Some(CastKind.FloatToFloat),
+    (from_int && _is_float(&b)) => .Some(CastKind.IntToFloat),
+    (_is_float(&a) && to_int) => .Some(CastKind.FloatToInt),
+    (_is_float(&a) && _is_float(&b)) => .Some(CastKind.FloatToFloat),
     (is_bool_type(&a) && to_int) => .Some(CastKind.BoolToInt),
     (from_ptr && to_ptr) => .Some(CastKind.PtrToPtr),
     (from_ptr && to_int) => .Some(CastKind.PtrToInt),
@@ -665,6 +689,39 @@ _discriminants :: (fn(ty : &TypeValue, ensures(discs.is_none() || !is_bool_type(
       .Some(out)
     },
     _ => .None
+  )
+});
+/// Whether comparing the indices of two variants of the enum `ty` answers
+/// `op` as comparing their discriminants does: no variant holds a value,
+/// and for an order the discriminants rise.
+_compares_by_index :: (fn(ty : &TypeValue, op : PrimOp, ensures(!by_index || !is_bool_type(ty))) -> (by_index : bool))({
+  base := step_base(ty);
+  empty := match(
+    &base,
+    Rc(.EnumT({ variant_fields : held })) => {
+      (mut(none) : bool) = true;
+      (mut(i) : usize) = usize(0);
+      while(i < held.len(), i = (i + usize(1)), {
+        none = (none && match(held.get(i), .Some(fields) => (fields.len() == usize(0)), .None => true));
+      });
+      none
+    },
+    _ => false
+  );
+  if(!empty || (op == PrimOp.Eq) || (op == PrimOp.Ne), {
+    return(empty);
+  });
+  match(
+    _discriminants(&base),
+    .Some(discs) => {
+      (mut(rising) : bool) = true;
+      (mut(k) : usize) = usize(1);
+      while(k < discs.len(), k = (k + usize(1)), {
+        rising = (rising && (discs(k - usize(1)) < discs(k)));
+      });
+      rising
+    },
+    .None => false
   )
 });
 /// An enum to a number: the value its variant was declared with. The form's
@@ -1324,6 +1381,10 @@ lower_builtin :: (
       _ => ()
     ),
     .AddrOf(form) => if(form == AddrForm.Operand, {
+      // Into a slot for a reference the address is the borrow `&place`: the
+      // evaluator writes the reference a function returns as `addr_of(…)`.
+      slot := match(want, .Into(dest) => _reference_view(&try(_place_ty(lx, dest, node))), _ => Option(_Pointee).None);
+      match(slot, .Some(view) => return(lower_ref(lx, node, if(view.is_mut, RefForm.Exclusive, RefForm.Shared), want)), .None => ());
       arg := try(_arg(lx, node, usize(0)));
       at := try(lower_place(lx, &ast_expr_strip_unsafe(&arg)));
       if(!lx.reachable, {

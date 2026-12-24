@@ -70,6 +70,7 @@
 { expr_info_case_executed, scope_variables } :: import("../../expr-info.yo");
 { Variable, variable_slot_type } :: import("../../env.yo");
 { TypeValue, t_reference } :: import("../../types/definitions.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
 { is_unsized_str_type } :: import("../../types/guards.yo");
 { t_bool, t_usize } :: import("../../types/creators.yo");
 { type_requires_explicit_copy, type_requires_comptime_modifier, type_carries_origin } :: import("../../types/utils.yo");
@@ -87,7 +88,7 @@
   MATCH_MODE_CONSUME,
   MATCH_PICK_CONFLICT
 } :: import("../../pattern.yo");
-{ LocalId, PlaceId, Label, LocalKind, OwnKind, Step, Operand, Rvalue, PrimOp, DropWhy, Reason, RegionKind } :: import("../../yir/body.yo");
+{ LocalId, PlaceId, Label, LocalKind, OwnKind, Step, Operand, Rvalue, AggregateKind, PrimOp, DropWhy, Reason, RegionKind } :: import("../../yir/body.yo");
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { Lower, Lowered, Reach, Stop, Want, ref_depth, lower, lower_into, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
 { drop_target, place_drop, scope_end_drops, lower_scoped, home_of, want_of, answer, drop_own_temporaries } :: import("./drops.yo");
@@ -488,10 +489,10 @@ _variable_of :: (fn(lx : &Lower, atom : &AstExpr, ensures(v.is_none() || ast_exp
 /// shared scrutinee a `&mut` payload binds as the `&` reborrow. `Copy`: the
 /// part is `Copy`. `Move`: the arm owns the part. `Lent`: the variable owns
 /// nothing and its part is not `Copy`: a part below a cell or a raw pointer,
-/// which stays where it is and is seen through a `&`. `Refused`: a
-/// `mut(name)` that would be a bitwise copy of a part that is not `Copy`,
-/// which the form cannot say.
-_How :: enum(Ref(is_mut : bool), Reborrow, Copy, Move, Lent, Refused);
+/// which stays where it is and is seen through a `&`. `Rebuild`: a
+/// `mut(name)` over plain data that is not `Copy` (the evaluator refuses any
+/// other): the arm owns a second value made of the part's own fields.
+_How :: enum(Ref(is_mut : bool), Reborrow, Copy, Move, Lent, Rebuild);
 derive(_How, Copy, Clone, Eq(_How));
 _how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, requires(usize(part) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(_How, Stop)))({
   slot := step_base(&variable_slot_type(v));
@@ -507,7 +508,7 @@ _how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, require
       (part_mut && !slot_mut) => _How.Reborrow,
       !type_requires_explicit_copy(&part_ty) => _How.Copy,
       v.*.*.is_owning_the_rc_value() => _How.Move,
-      is_mut_binding(&v.*.*.token, &v.*.*.name) => _How.Refused,
+      is_mut_binding(&v.*.*.token, &v.*.*.name) => _How.Rebuild,
       true => _How.Lent
     )
   )
@@ -516,9 +517,6 @@ _how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, require
 /// for a name the evaluator made.
 _declare :: (fn(lx : &mut Lower, v : &Variable, part : PlaceId, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.locals.len() >= old(lx.b.body.locals.len()))) -> Result(unit, Stop))({
   how := try(_how(&lx.*, v, part, node));
-  if(how == _How.Refused, {
-    return(.Err(lx.fault("match-mut-copy", `\`mut(${v.*.*.name})\` copies a part whose type is not Copy, which no statement says`, node)));
-  });
   lent := (how == _How.Lent);
   // A name the evaluator made is not one the dump can print.
   if(is_any_temp_variable_name(&v.*.*.name), {
@@ -529,6 +527,40 @@ _declare :: (fn(lx : &mut Lower, v : &Variable, part : PlaceId, node : &AstExpr,
     return(.Ok(()));
   });
   _l := if(lent, try(lx.declare_borrowed(v, LocalKind.Named, false)), try(lx.declare(v, LocalKind.Named)));
+  .Ok(())
+});
+/// `to = aggregate(the fields of from)`: a second value of a type that is not
+/// `Copy` and holds nothing to drop. A field that is not `Copy` is rebuilt
+/// first, in a temporary. An enum or an array of such a type is a fault.
+_rebuild :: (
+  fn(lx : &mut Lower, from : PlaceId, to : PlaceId, node : &AstExpr, requires(lx.scopes.len() > usize(0), usize(from) < lx.b.body.places.len()), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+)({
+  ty := try(_type_at(lx, from, node));
+  kind := if(match(&ty, Rc(.Tuple(_, _)) => true, _ => false), AggregateKind.Tuple, AggregateKind.Struct);
+  fields := match(
+    &ty,
+    Rc(.Struct({ field_types : fts, is_reference_semantics : false })) => Option(usize).Some(fts.len()),
+    Rc(.Tuple(_, fts)) => Option(usize).Some(fts.len()),
+    _ => Option(usize).None
+  );
+  n := match(fields, .Some(count) => count, .None => return(.Err(lx.fault("match-mut-copy", `a \`mut(name)\` pattern copies a \`${type_to_string_for_message(&ty)}\`, which is not Copy and is neither a struct nor a tuple`, node))));
+  mut(operands) := ArrayList(Operand).with_capacity(n);
+  (mut(i) : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    field := lx.b.project(from, Step.Field(i : u32(i)));
+    field_ty := try(_type_at(lx, field, node));
+    if(type_requires_explicit_copy(&field_ty), {
+      made := lx.temp(&field_ty, &ast_expr_token(node));
+      at := lx.b.place_of(made);
+      try(_rebuild(lx, field, at, node));
+      operands.push(Operand.Move(place : at));
+    }, {
+      operands.push(Operand.Copy(place : field));
+    });
+  });
+  list := lx.b.operand_list(&operands);
+  p := lx.node_prov(node);
+  _s := lx.assign(to, Rvalue.Aggregate(kind : kind, ty : ty, operands : list), p);
   .Ok(())
 });
 /// Give the local of `v` its part: `b = use(move part)`, `b = use(copy
@@ -547,6 +579,9 @@ _store_part :: (
     });
     return(.Ok(()));
   });
+  if(how == _How.Rebuild, {
+    return(_rebuild(lx, part, held, node));
+  });
   target := if(how == _How.Reborrow, lx.b.project(part, Step.DerefRef(is_mut : true)), part);
   rv := match(
     how,
@@ -555,7 +590,7 @@ _store_part :: (
     .Copy => Rvalue.Use(operand : Operand.Copy(place : part)),
     .Move => Rvalue.Use(operand : Operand.Move(place : part)),
     .Lent => Rvalue.Ref(is_mut : false, place : part, activation : .None),
-    .Refused => return(.Err(lx.fault("match-mut-copy", `a refused binding was declared`, node)))
+    .Rebuild => return(.Err(lx.fault("match-mut-copy", `a rebuilt part is stored field by field`, node)))
   );
   p := lx.node_prov(node);
   _s := lx.assign(held, rv, p);

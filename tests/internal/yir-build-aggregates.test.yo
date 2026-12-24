@@ -5,9 +5,8 @@
 //! Each program of `tests/yir/dump/aggregates/` is evaluated in this process
 //! with the builder on, and the dump of its lowered bodies, in the order the
 //! file defines them, is compared with the golden beside it
-//! (`<name>.yo`, `<name>.yir`). The validator must accept every body, and
-//! no body of a program may be left out: a head no family lowers fails the
-//! test by its name.
+//! (`<name>.yo`, `<name>.yir`). The validator must accept every body. A body
+//! that is no longer lowered is missing from the dump, so the test fails.
 //!
 //! To write the goldens again: `YO_YIR_RECORD=1 yo test <this file>`, then
 //! read the difference.
@@ -80,9 +79,9 @@ _golden :: (fn(name : &str, text : &String, io : Io) -> String)({
   });
   io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).unwrap_or(String.new())
 });
-/// Whether the dumps of `<name>.yo` are its golden, `bodies` of its bodies
-/// were lowered and nothing is wrong with one. What differs is printed.
-_same :: (fn(name : &(str, static), bodies : usize, io : Io) -> bool)({
+/// Whether the dumps of `<name>.yo` are its golden, which holds each body the
+/// program has, and nothing is wrong with one. What differs is printed.
+_same :: (fn(name : &(str, static), io : Io) -> bool)({
   run := match(
     _lower(name, io),
     .Ok(r) => r,
@@ -91,9 +90,9 @@ _same :: (fn(name : &(str, static), bodies : usize, io : Io) -> bool)({
       return(false);
     }
   );
-  same := ((run.dumps == _golden(name, &run.dumps, io)) && (run.bodies == bodies) && run.wrong.is_empty());
+  same := ((run.bodies > usize(0)) && (run.dumps == _golden(name, &run.dumps, io)) && run.wrong.is_empty());
   if(!same, {
-    println(`---- ${name}: ${run.bodies} bodies, ${bodies} expected ----`);
+    println(`---- ${name}: ${run.bodies} bodies ----`);
     (mut(i) : usize) = usize(0);
     while(i < run.wrong.len(), i = (i + usize(1)), {
       println(&run.wrong(i));
@@ -104,17 +103,17 @@ _same :: (fn(name : &(str, static), bodies : usize, io : Io) -> bool)({
   same
 });
 test("yir aggregates: constructors, records, tuples, arrays and unions", {
-  assert(_same("constructors", usize(28), io), "the dump is not the golden");
+  assert(_same("constructors", io), "the dump is not the golden");
 });
 test("yir aggregates: a field of a reference type is lent, copied, reborrowed or moved", {
-  assert(_same("references", usize(11), io), "the dump is not the golden");
+  assert(_same("references", io), "the dump is not the golden");
 });
 test("yir aggregates: a closure literal is its capture record and a body of its own", {
-  assert(_same("closures", usize(22), io), "the dump is not the golden");
+  assert(_same("closures", io), "the dump is not the golden");
 });
-test("yir aggregates: io.async and gen are the capture record of their closure", {
-  assert(_same("async", usize(5), io), "the dump is not the golden");
+test("yir aggregates: io.async is the capture record of its closure", {
+  assert(_same("async", io), "the dump is not the golden");
 });
 test("yir aggregates: dyn, upcast and downcast", {
-  assert(_same("dyn", usize(9), io), "the dump is not the golden");
+  assert(_same("dyn", io), "the dump is not the golden");
 });
