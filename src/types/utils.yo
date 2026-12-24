@@ -3852,9 +3852,11 @@ _collect_some_types_into :: (
   ty = t_refine_inner(&ty);
   match(
     &ty,
-    Rc(.SomeT(_, _, _, _, _, _, _)) => {
+    // An opaque value type (`Impl(Num)` whose hidden type is known) is a type
+    // of its own and no variable: nothing is left to bind in it.
+    Rc(.SomeT(_, _, _, _, _, _, _)) => if(!is_opaque_value_type(&ty), {
       acc.push(Rc.clone(ty));
-    },
+    }),
     Rc(.TypeAppT(constructor : con, args : args_list)) => {
       recur(&con.*, acc, visited_ids);
       (i : usize) = usize(0);
@@ -3946,7 +3948,8 @@ _collect_some_types_into :: (
   );
 });
 /// Collect all SomeT (generic type variable) instances found anywhere in `ty`.
-/// Returns an ArrayList containing each SomeT found (in pre-order traversal).
+/// Returns an ArrayList containing each SomeT found (in pre-order traversal),
+/// except the opaque value types (`is_opaque_value_type`).
 /// Phase 3: does not track visited types (safe for acyclic TypeValue trees).
 ///
 get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({

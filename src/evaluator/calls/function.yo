@@ -183,7 +183,7 @@ pragma(Pragma.AllowUnsafe);
   try_to_convert_to_numeric_type
 } :: import("./numeric-type.yo");
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
-{ place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_blanket_providers, find_generic_impl_method_entries } :: import("../values/impl.yo");
+{ place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_blanket_providers, find_generic_impl_method_entries, _substitute_assoc_in_method_ty } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
 { as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, _evaluate_argument, bound_self_type } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
@@ -414,6 +414,43 @@ _opaque_receiver_member :: (
     .Some(e) => Option(_OpaqueMember).Some(_OpaqueMember(entry : e, of_generic_impl : false)),
     .None => _member_of_traits(&find_generic_impl_method_entries(env, name, &concrete), &tids, chosen_ty).map(e => _OpaqueMember(entry : e, of_generic_impl : true))
   )
+});
+/// The members `hits` of the opaque type of the receiver, with the associated
+/// types that its bound leaves unnamed (`next : fn(self : &mut Self) ->
+/// Option(Self.Item)` of an `Impl(Iterator)`) read from the hidden type's
+/// implementation: the trait's declaration names only its own `Item`.
+_with_opaque_assoc_types :: (fn(hits : ArrayList(MethodEntry), receiver_ty : &TypeValue, env : &Environment, ensures(out.len() == old(hits.len()))) -> (out : ArrayList(MethodEntry)))({
+  opaque := _opaque_type_of_receiver(receiver_ty);
+  if(!is_opaque_value_type(&opaque), {
+    return(hits);
+  });
+  hidden := resolution_chain_end(&opaque);
+  mut(typed) := hits;
+  (i : usize) = usize(0);
+  while(i < typed.len(), i = (i + usize(1)), {
+    ty := match(typed.get(i), .Some(h) => Rc.clone(h.ty), .None => t_unit());
+    binders := match(&ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
+    labels := ArrayList(String).new();
+    types := ArrayList(TypeValue).new();
+    for(get_all_some_types(&ty), s => {
+      name := match(&s, Rc(.SomeT({ name : n })) => n.clone(), _ => String.new());
+      if((name != "Self") && !binders.*.items.contains(&name) && !labels.contains(&name), {
+        match(
+          resolve_assoc_type_for_target(&hidden, &name, env),
+          .Some(t) => {
+            labels.push(name);
+            types.push(t);
+          },
+          .None => ()
+        );
+      });
+    });
+    if(labels.len() > usize(0), {
+      slot := typed.index_mut(i);
+      slot.ty = _substitute_assoc_in_method_ty(&ty, &labels, &types);
+    });
+  });
+  typed
 });
 /// The entry of `candidates` that implements a member of the traits `tids`. Of
 /// several instances of one constructor (`Get(i32)`, `Get(bool)`), the one
@@ -2684,6 +2721,7 @@ _find_receiver_method_of :: (
     if(generic_bounds_check_on() && !is_static && (g_member_probe_depth == usize(0)), gbc_member_site("method", &method_name, &receiver_type, env, &method_tok, ctx, usize(0)));
     return(Option(ReceiverMethodResult).None);
   });
+  hits = _with_opaque_assoc_types(hits, &lookup_ty, env);
   // Take the first hit ("first match wins" contract — the call site does
   // parameter unification later).
   first := match(
@@ -10291,25 +10329,20 @@ _gbc_call_bound_type :: (
 /// The wrapper result `result` of a call (`Impl(...)`) with the type of the
 /// callee's body, `body_ty`, as its resolution. A callee that returns a
 /// reference (`returns_ref`) has a body of a reference type, and the resolution
-/// is what it refers to. An opaque value type that the callee returns for a type
-/// parameter (`peek : fn(self : &Self) -> &T` at `T := Impl(Num)`) is resolved
-/// already, and a body that names no value's type (`never`, `unit`) does not
-/// change it.
+/// is what it refers to. An opaque value type keeps the resolution it has where
+/// the body is of that type or refers to it: the callee returned it for a type
+/// parameter (`peek : fn(self : &Self) -> &T` at `T := Impl(Num)`, `unwrap` at
+/// `T := &Impl(Num)`). It keeps it too when the body names no value's type
+/// (`never`, `unit`).
 _result_with_body_type :: (fn(result : &TypeValue, body_ty : &TypeValue, returns_ref : bool, requires(is_some_type(result)), ensures(is_some_type(&typed))) -> (typed : TypeValue))({
-  (conc : TypeValue) = if(returns_ref, t_slot_pointee(body_ty), Rc.clone(body_ty.*));
   if(is_opaque_value_type(result), {
-    match(
-      some_resolution(&conc),
-      .Some(c) => {
-        conc = c;
-      },
-      .None => ()
-    );
-    if(is_never_type(&conc) || is_unit_type(&conc) || is_some_type(&conc), {
+    hidden := resolution_chain_end(&_opaque_type_of_receiver(body_ty));
+    if(is_never_type(&hidden) || is_unit_type(&hidden) || is_some_type(&hidden) || are_types_compatible_exact(&hidden, &resolution_chain_end(result)), {
       return(Rc.clone(result.*));
     });
+    return(t_with_resolution(result, &hidden));
   });
-  t_with_resolution(result, &conc)
+  t_with_resolution(result, &if(returns_ref, t_slot_pointee(body_ty), Rc.clone(body_ty.*)))
 });
 _evaluate_funcval_runtime_call :: (
   fn(
