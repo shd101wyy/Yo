@@ -32,13 +32,12 @@
   type_implements_runtime_full,
   register_type_trait
 } :: import("../trait-checking.yo");
-{ get_all_some_types } :: import("../../types/utils.yo");
+{ get_all_some_types, type_representation_contains_raw_ptr } :: import("../../types/utils.yo");
 { is_some_type } :: import("../../types/guards.yo");
 { AnyError } :: import("std/error");
 { Token } :: import("../../token.yo");
 { format_error_message } :: import("../../error.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 // ---------------------------------------------------------------------------
 // Helpers: check all field types for a trait
 // ---------------------------------------------------------------------------
@@ -228,16 +227,16 @@ auto_derive_traits_for_union_type :: (
 /// begin/end_send_derivation bracket lives in
 /// `auto_derive_traits_for_struct_type` above, so the cycle breaker cannot
 /// interfere with this check), an `atomic(ref(struct(...)))` that is not
-/// `Sync` (derived, or declared by an `impl(T, Sync())` under the pragma) is an
+/// `Sync` (derived, or declared by an `unsafe(impl(T, Sync()))`) is an
 /// error listing the non-Sync fields. Every copy of an atomic object shares
 /// one payload across threads, so sharing is the question
 /// (plans/archive/VALUES_BY_DEFAULT.md §3.8).
 ///
-/// A type declared in a `pragma(Pragma.AllowUnsafe)` file is not checked here:
-/// it may hold a raw pointer and opt in with `impl(T, Sync())` /
-/// `impl(T, Send())`, an impl registered after the type is created. Skipping
-/// the check makes nothing `Sync`: without the opt-in such a type is neither
-/// marker, and every thread boundary rejects it. Acyclic is NOT
+/// A type with a field whose representation holds a raw pointer is not
+/// checked here: it may opt in with `unsafe(impl(T, Sync()))` /
+/// `unsafe(impl(T, Send()))`, an impl registered after the type is created.
+/// Skipping the check makes nothing `Sync`: without the opt-in such a type is
+/// neither marker, and every thread boundary rejects it. Acyclic is NOT
 /// enforced here — self-referential atomic objects are valid (e.g. tree nodes
 /// via Option(Self)).
 ///
@@ -253,7 +252,13 @@ enforce_atomic_object_send :: (
     error_token : &Token
   ) -> Result(unit, AnyError)
 )({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(error_token.*.*.module_path.*.clone())), {
+  (holds_raw : bool) = false;
+  for(field_types, ft => {
+    if(type_representation_contains_raw_ptr(ft), {
+      holds_raw = true;
+    });
+  });
+  if(holds_raw, {
     return(.Ok(()));
   });
   if(!type_implements_sync(struct_ty, env), {

@@ -15,7 +15,7 @@
 { SuspensionCapturedVariable, SuspensionKind, SuspensionKindSet, SuspensionPoint } :: import("../../evaluator/shared/suspension-analysis-types.yo");
 { is_io_future_type, emit_future_store_into_slot } :: import("./state-code-gen.yo");
 { is_io_await_call } :: import("../../evaluator/async/await-analysis.yo");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_is_address_of_call, ast_expr_is_local_borrow_mode_call, io_call_args, ast_expr_is_capture_list_params, ast_expr_is_capture_mode_entry, BK_MATCH, BK_WHILE, BK_BEGIN, BK_MUT, BK_BORROW_MUT, BF_GEN, BF_CORO, BF_YIELD } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_strip_unsafe, ast_expr_token, ast_expr_text, ast_expr_is_address_of_call, ast_expr_is_local_borrow_mode_call, io_call_args, ast_expr_is_capture_list_params, ast_expr_is_capture_mode_entry, BK_MATCH, BK_WHILE, BK_BEGIN, BK_MUT, BK_BORROW_MUT, BF_GEN, BF_CORO, BF_YIELD } :: import("../../expr.yo");
 { _call_generate_expr } :: import("../exprs/dispatch.yo");
 { Token, TokenKind } :: import("../../token.yo");
 { lookup_match_arms, pattern_binding_atoms } :: import("../../pattern.yo");
@@ -1703,12 +1703,13 @@ inline_await_result_field_of :: (fn(expr : &AstExpr, fields : &ArrayList(InlineA
 /// `YO_DEBUG_FUSION`: print one line per await of the single-pass lowering
 /// with the fusion verdict the evaluator recorded for its future
 /// (plans/reference/ASYNC_AWAIT_SITE_FUSION.md, F1).
-_report_await_fusion :: (fn(await_expr : &AstExpr, future_arg : &AstExpr) -> unit)({
+_report_await_fusion :: (fn(await_expr : &AstExpr, future_operand : &AstExpr) -> unit)({
   tok := ast_expr_token(await_expr);
+  future_arg := ast_expr_strip_unsafe(future_operand);
   (verdict : String) = match(
-    await_fusion_candidate(future_arg),
+    await_fusion_candidate(&future_arg),
     .Some(c) => if(c.verdict.len() == usize(0), `fusable (callee ${c.callee_at})`, `rejected (callee ${c.callee_at}): ${c.verdict}`),
-    .None => if(ast_expr_is_atom(future_arg), String.from("not a call"), String.from("no io.async wrapper callee"))
+    .None => if(ast_expr_is_atom(&future_arg), String.from("not a call"), String.from("no io.async wrapper callee"))
   );
   eprintln(`fusion: ${tok.*.module_path.*}:${tok.*.row.to_string()}:${tok.*.column.to_string()} ${verdict}`);
 });
