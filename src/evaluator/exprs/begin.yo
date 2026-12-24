@@ -1866,16 +1866,20 @@ evaluate_begin_expression :: (
     local_borrow_body_end(lb_mark);
     if(lf_body, {
       loan_body_end(&sr_res);
+    });
+    // The body is evaluated and its recorded scopes are still held: the
+    // YIR builder's hook (plans/backlog/LOAN_FACTS_PASS.md §2). One test
+    // of the knob when it is off. It stands between the end of the body's
+    // record of rejections and its report: the pass's half of the body's
+    // line is written by the hook.
+    if(yir_on(), {
+      match(&sr_res, .Ok(sr_done) => yir_body_evaluated(sr_done, ctx), .Err(_) => ());
+    });
+    if(lf_body, {
       loan_bodies_report();
     });
     sr_r := try(sr_res);
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
-    // The body is evaluated and its recorded scopes are still held: the
-    // YIR builder's hook (plans/backlog/LOAN_FACTS_PASS.md §2). One test
-    // of the knob when it is off.
-    if(yir_on(), {
-      yir_body_evaluated(&sr_r, ctx);
-    });
     scope_release_set_depth(sr_saved_depth);
     if(sr_saved_depth == usize(0), {
       scope_release_body(sr_mark, &sr_entry);
@@ -1893,13 +1897,15 @@ evaluate_begin_expression :: (
   });
   if(lf_body, {
     loan_body_end(&lb_res);
+  });
+  if(is_evaluating_function_body_begin_block && yir_on(), {
+    match(&lb_res, .Ok(lb_done) => yir_body_evaluated(lb_done, ctx), .Err(_) => ());
+  });
+  if(lf_body, {
     loan_bodies_report();
   });
   lb_r := try(lb_res);
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lb_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
-  if(is_evaluating_function_body_begin_block && yir_on(), {
-    yir_body_evaluated(&lb_r, ctx);
-  });
   local_borrows_truncate(lb_mark);
   if(is_evaluating_function_body_begin_block, {
     local_borrow_joins_truncate(lb_mark);

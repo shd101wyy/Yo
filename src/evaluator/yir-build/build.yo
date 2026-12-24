@@ -44,11 +44,14 @@
 { is_unit_type, is_some_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_carries_origin } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ EvalContext, current_forcing_def } :: import("../context.yo");
+{ EvalContext, current_forcing_def, enclosing_instance } :: import("../context.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call } :: import("../async/await-analysis.yo");
 { Body, BodyKind, LocalKind, Phase, body_key, token_position } :: import("../../yir/body.yo");
 { validate, report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
+{ report_body, drop_lines } :: import("../loans/report.yo");
+{ borrow_facts_on, loan_body_set_pass } :: import("../loans/rejections.yo");
+{ ctor_origin_param_names } :: import("../utils.yo");
 { YirKind, StmtForm, ConstForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn } :: import("./walk.yo");
 { lower_const, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
@@ -103,6 +106,9 @@ _dump_at_start :: (fn(ensures(dump.is_none() || debug_knob(`YO_YIR`).is_some()))
 /// body counted "refused" instead of ending the process. It is how the
 /// ledger of a whole tree is read in one run; a gate runs `all`.
 (g_survey : bool) = match(debug_knob(`YO_YIR`), .Some(v) => (v == "survey"), .None => false);
+/// `YO_DROP_TRACE`: each lowered body prints what it says of its drops
+/// (`drop_lines`), beside the emitter's trace (LOAN_FACTS_PASS §8.2).
+(g_drop_lines : bool) = debug_knob(`YO_DROP_TRACE`).is_some();
 /// Whether lowered bodies are kept for `yir_take_bodies`.
 (mut(g_keep) : bool) = false;
 (mut(g_registered) : bool) = false;
@@ -654,30 +660,69 @@ _holds_opaque :: (fn(body : &Body, ensures(!holds || (body.stmts.len() > usize(0
   });
   opaque
 });
+/// Hand the pass's half `half` of the line of the body rooted at `root` to
+/// the record of the checker's rejections (`loan_body_set_pass`), and count
+/// it (`pass: accept`, `pass: reject`, `pass: skip:<why>`). `loans` is the
+/// instance that record keys the body by, none for a body it does not open
+/// (a module-level statement). A half no record takes is printed on a line
+/// of its own, so that no verdict of the pass is lost.
+_give_half :: (fn(root : &AstExpr, loans : &Option(String), text : String, rejects : bool, detail : &Option(String), ensures(g_counted > old(g_counted))) -> unit)({
+  word := cond(
+    rejects => String.from("pass: reject"),
+    text.starts_with("pass=skip:") => `pass: ${text.substring(usize(5), text.len())}`,
+    true => String.from("pass: accept")
+  );
+  _count(word);
+  match(detail, .Some(why) => eprintln(`[loan-facts-detail] ${body_key(root)}: ${why}`), .None => ());
+  taken := match(loans, .Some(instance) => loan_body_set_pass(ast_expr_id(root), instance, text.clone(), rejects), .None => false);
+  if(!taken, {
+    _count(String.from("pass: no record of the checker's for the body"));
+    if(rejects, {
+      eprintln(`[loan-pass-only] ${body_key(root)} ${text}`);
+    });
+  });
+});
 /// Lower the body `spec` describes, validate it and count it; then the
-/// literal bodies its walk reached, each as a body of its own.
-_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_counted >= old(g_counted))) -> unit)(
+/// literal bodies its walk reached, each as a body of its own. Under
+/// `YO_BORROW_FACTS` the loans pass judges each (`report_body`), and
+/// `loans` says which record of the checker's takes its half (`_give_half`).
+_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Option(String), ensures(g_counted >= old(g_counted))) -> unit)(
   match(
     _build(spec, infos),
     .Ok(built) => {
       (mut(i) : usize) = usize(0);
       while(i < built.literals.len(), i = (i + usize(1)), {
-        _lower_and_count(&built.literals(i), infos);
+        _lower_and_count(&built.literals(i), infos, loans);
       });
       (mut(e) : usize) = usize(0);
       while(e < built.events.len(), e = (e + usize(1)), {
         _count(built.events(e).clone());
       });
       cond(
-        !built.body.closed => _count(String.from("skipped: abstract trial")),
+        !built.body.closed => {
+          _count(String.from("skipped: abstract trial"));
+          if(borrow_facts_on(), {
+            _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None);
+          });
+        },
         ((g_level == u8(1)) && !_holds_a_loan(&built.body)) => _count(String.from("skipped: no loan")),
         true => {
           (valid : bool) = _validated(&built.body, &spec.root);
           if(!valid, {
             _count(String.from("refused"));
+            if(borrow_facts_on(), {
+              _give_half(&spec.root, loans, String.from("pass=skip:refused"), false, &Option(String).None);
+            });
             return(());
           });
           _count(String.from("lowered"));
+          if(borrow_facts_on(), {
+            half := report_body(&built.body, .Some(ctor_origin_param_names));
+            _give_half(&spec.root, loans, half.text.clone(), half.rejects, &half.detail);
+          });
+          if(g_drop_lines, {
+            eprint(&drop_lines(&built.body));
+          });
           if(_holds_opaque(&built.body), {
             _count(String.from("holds opaque"));
           });
@@ -698,10 +743,18 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
     },
     .Err(stop) => match(
       stop,
-      .Unlowered(head) => _count(`unlowered: ${head}`),
+      .Unlowered(head) => {
+        _count(`unlowered: ${head}`);
+        if(borrow_facts_on(), {
+          _give_half(&spec.root, loans, String.from("pass=skip:unlowered"), false, &Option(String).None);
+        });
+      },
       .Fault(rule, what, at) => {
         _fault(&rule, &spec.root, &what, &token_position(&at));
         _count(String.from("refused"));
+        if(borrow_facts_on(), {
+          _give_half(&spec.root, loans, String.from("pass=skip:refused"), false, &Option(String).None);
+        });
       }
     )
   )
@@ -730,7 +783,7 @@ yir_module_statement :: (fn(stmt : &AstExpr, ctx : &EvalContext, ensures(g_count
         borrowed_captures : ArrayList(u32).new(),
         std_path : ctx.std_path.clone()
       );
-      _lower_and_count(&spec, &ctx.expr_info_table);
+      _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).None);
     },
     .Lost => {
       _fault(&String.from("module-statement"), stmt, &lost_statement_text(), &token_position(&ast_expr_token(stmt)));
@@ -873,7 +926,7 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     std_path : ctx.std_path.clone(),
     func_value : fb.func_value.clone()
   );
-  _lower_and_count(&spec, &ctx.expr_info_table);
+  _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).Some(enclosing_instance(ctx)));
 });
 export(YirMode, CountRow, yir_on, yir_set_mode, yir_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement);
