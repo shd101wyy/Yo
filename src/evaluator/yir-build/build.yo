@@ -468,7 +468,9 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
   root := Rc.clone(lx.spec.root);
   info := try(lx.info(&root));
   labels := match(&lx.spec.fn_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Ok(())));
-  names := match(lx.spec.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => data.*.params.clone(), _ => labels.*.items.clone());
+  // A function written with its type first (`(fn(x : T) -> R)(body)`) names
+  // no parameter of its own: the labels are the names.
+  names := match(lx.spec.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => if(data.*.params.is_empty(), labels.*.items.clone(), data.*.params.clone()), _ => labels.*.items.clone());
   if(names.len() != labels.*.items.len(), {
     return(.Err(lx.fault("parameter-count", `the body names ${names.len()} parameter(s) and its function type has ${labels.*.items.len()}`, &root)));
   });
