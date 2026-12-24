@@ -762,8 +762,15 @@ parameter):
     (`with(self : &Self, f : Impl(Fn(v : &T) -> R)) -> R`), may point into every reference argument, as an elided
     result may. This refuses right programs
     (`issues/2026-12-24-what-a-function-value-gives-out-at-a-type-parameter-counts-as-a-lend-of-every-argument.md`).
-  - As built: `_result_type_vars`, `_callable_may_lend_result`, `generic_result_binder_modes` and
-    `_reject_variable_result_place` (`src/evaluator/utils.yo`).
+  - **What a specialization hides.** The definition is read, not the instance. An origin it writes counts where the
+    instance elides it (`wrap(x : &(T, p)) -> W(T, p)` at `T := &Foo` still holds `x`'s place). An `impl`'s member
+    whose own result leaves an origin open, because `Self` or an associated type does, is read as its trait writes it:
+    `h.clone()` of a struct with a hidden origin and `it.next()` of a generator hold what `Self` and `Self.Item` hold.
+    O7-c, O7-d and the `yield` rule have checked those members. A trait with type arguments keeps the member's own type.
+  - **An opaque `Impl(...)`** is the callee's choice, not the caller's: one inside the result (`Option(Impl(...))`)
+    leaves an origin open, as a bare one does.
+  - As built: `_result_type_vars`, `_callable_may_lend_result`, `_callee_result_signature`,
+    `generic_result_binder_modes` and `_reject_variable_result_place` (`src/evaluator/utils.yo`).
 - **Closures.** A capture-list entry spells origins like a field:
   `{ y : &(T, y), z : &mut(T, z) }` — the closure's type carries them; a
   lent `Impl(Fn(...))` slot's own origin parameters must subsume the
