@@ -42,6 +42,8 @@
 { eprint, eprintln } :: import("std/fmt");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob } :: import("../../utils.yo");
+{ get_func_type } :: import("../../function-value.yo");
+{ variable_slot_type } :: import("../../env.yo");
 { ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { EvalValue, is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { TypeValue, fn_result_slot, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
@@ -530,17 +532,10 @@ _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.sc
 // ---------------------------------------------------------------------------
 // A body
 // ---------------------------------------------------------------------------
-/// What the binders of the body's function are bound to where the body
-/// stands (`Lower.bind_instance`): a binder is a type variable the function
-/// type names, one of its own `forall` labels or an origin parameter, and in
-/// an instance its name
-/// is a compile-time binding of the root's scope whose value is the type or
-/// the origin it is bound to. A binder with no such value (the trial of a
-/// generic body) is left open.
-_bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(unit, Stop))({
-  info := try(lx.info(root));
-  mut(binders) := ArrayList(String).new();
-  somes := get_all_some_types(&lx.spec.fn_ty);
+/// The type variables the function type `fn_ty` names and its own `forall`
+/// labels, added to `binders` once each.
+_binders_into :: (fn(fn_ty : &TypeValue, binders : &mut ArrayList(String), ensures(binders.len() >= old(binders.len()))) -> unit)({
+  somes := get_all_some_types(fn_ty);
   (mut(i) : usize) = usize(0);
   while(i < somes.len(), i = (i + usize(1)), {
     match(
@@ -551,7 +546,7 @@ _bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.
       _ => ()
     );
   });
-  own := match(&lx.spec.fn_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => return(.Ok(())));
+  own := match(fn_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => return(()));
   (mut(k) : usize) = usize(0);
   while(k < own.len(), k = (k + usize(1)), {
     match(
@@ -562,6 +557,25 @@ _bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.
       .None => ()
     );
   });
+});
+/// What the binders of the body's function are bound to where the body
+/// stands (`Lower.bind_instance`): a binder is a type variable the function
+/// type names, one of its own `forall` labels or an origin parameter, and in
+/// an instance its name
+/// is a compile-time binding of the root's scope whose value is the type or
+/// the origin it is bound to. A binder with no such value (the trial of a
+/// generic body) is left open.
+_bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(unit, Stop))({
+  info := try(lx.info(root));
+  mut(binders) := ArrayList(String).new();
+  if(!is_function_type(&lx.spec.fn_ty), {
+    return(.Ok(()));
+  });
+  _binders_into(&lx.spec.fn_ty, &mut binders);
+  // The definition's function type names the binders an instance's own
+  // type has already replaced (`P` of `impl(generic(P : ?Sized, …),
+  // StringSplit(P, p, q), …)`).
+  match(lx.spec.def_fn_ty.clone(), .Some(definition) => _binders_into(&definition, &mut binders), .None => ());
   // The origin parameters: `p` of `impl(forall(p : Origin), S(p), …)`.
   match(
     match(&lx.spec.fn_ty, Rc(.Func({ meta : m })) => m.*.*.origin_labels.clone(), _ => .None),
@@ -635,7 +649,8 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
           match(
             slots.*.items.get(i).cloned(),
             .Some(sig) => {
-              _l := try(lx.declare_param(&v, &sig));
+              read := lx.definition_slot(.Some(i), &sig, &variable_slot_type(&v));
+              _l := try(lx.declare_param(&v, &read));
             },
             .None => {
               _l := try(lx.declare(&v, LocalKind.Param));
@@ -1167,6 +1182,9 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // its type: the methods of a generic impl share one function id.
   instance := match(&specialized, .Some(id) => `${id} ${type_to_string(&fn_ty)}`, .None => String.new());
   instance_fn := match(&specialized, .Some(id) => Option(String).Some(id.clone()), .None => own_id.clone());
+  // An instance reads its signature's origin rows from the definition's
+  // function type (`Lower.definition_slot`).
+  definition := match(&specialized, .Some(_) => match(&ctx.currently_specializing_function, .Some(sf) => Option(TypeValue).Some(get_func_type(&sf.original_func_id)), .None => Option(TypeValue).None), .None => Option(TypeValue).None);
   spec := BodySpec(
     root : Rc.clone(root.*),
     kind : kind,
@@ -1177,7 +1195,8 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     borrowed_captures : ArrayList(u32).new(),
     std_path : ctx.std_path.clone(),
     func_value : fb.func_value.clone(),
-    instance_fn : instance_fn
+    instance_fn : instance_fn,
+    def_fn_ty : match(definition, .Some(d) => if(is_function_type(&d), Option(TypeValue).Some(d), Option(TypeValue).None), .None => Option(TypeValue).None)
   );
   _lower_and_count(&spec, &ctx.expr_info_table);
 });

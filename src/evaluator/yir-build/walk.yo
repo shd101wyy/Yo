@@ -286,7 +286,11 @@ BodySpec :: struct(
   /// function value's own otherwise; none for a body no call reaches by an
   /// id (a module's initializer, a test). `recur` calls it, and the body's
   /// key carries it (`BodyKey.function`).
-  (instance_fn : Option(String)) ?= .None
+  (instance_fn : Option(String)) ?= .None,
+  /// In an instance, the function type of the DEFINITION (the registry's,
+  /// by the original function's id): the slots the signature's origin rows
+  /// are read from (`Lower.definition_slot`).
+  (def_fn_ty : Option(TypeValue)) ?= .None
 );
 derive(BodySpec, Clone);
 /// The lowering context of one body.
@@ -896,6 +900,20 @@ impl(
       slots.push(Rc.clone(&params.*.items(k)));
     });
     slots.push(fn_result_slot(&self.spec.fn_ty));
+    // The definition's slots hold the variables an instance's own type has
+    // replaced.
+    match(
+      self.spec.def_fn_ty.clone(),
+      .Some(definition) => {
+        declared := fn_param_slots(&definition);
+        (mut(d) : usize) = usize(0);
+        while(d < declared.*.items.len(), d = (d + usize(1)), {
+          slots.push(Rc.clone(&declared.*.items(d)));
+        });
+        slots.push(fn_result_slot(&definition));
+      },
+      .None => ()
+    );
     self.bindings = match(
       bind_by_name(&slots, &of_types, &bound),
       .Ok(found) => found,
@@ -1024,6 +1042,32 @@ impl(
     self._enter_table(l, &table);
     .Ok(())
   }),
+  /// The slot the origin rows of a parameter (`at`: its index among the
+  /// function type's parameters) or of the result (`.None`) are read from,
+  /// for a local of type `ty` whose slot in the body's own function type is
+  /// `own`. In an instance it is the slot of the DEFINITION's function type
+  /// when that one has the positions of `ty` under the instance's bindings:
+  /// an instance's own type holds, in a receiver's slot, the origin
+  /// arguments of the call that first made the instance (`&mut
+  /// StringSplit(str, origin(_), origin(separator))`), and they are the
+  /// impl's binders whatever that call wrote (`StringSplit(P, p, q)`).
+  definition_slot : (
+    fn(self : &mut Self, at : Option(usize), own : &TypeValue, ty : &TypeValue, ensures(self.b.body.positions.len() == old(self.b.body.positions.len()))) -> (slot : TypeValue)
+  )({
+    definition := match(self.spec.def_fn_ty.clone(), .Some(d) => d, .None => return(Rc.clone(own.*)));
+    declared := match(
+      at,
+      .Some(i) => {
+        params := fn_param_slots(&definition);
+        match(params.*.items.get(i).cloned(), .Some(found) => found, .None => return(Rc.clone(own.*)))
+      },
+      .None => fn_result_slot(&definition)
+    );
+    wanted := match(positions(&mut self.types, &type_view(ty)), .Ok(t) => t.positions.len(), .Err(_) => return(Rc.clone(own.*)));
+    view := TypeView(ty : Rc.clone(&declared), bindings : self.bindings.clone());
+    fits := match(positions(&mut self.types, &view), .Ok(t) => (t.positions.len() == wanted), .Err(_) => false);
+    if(fits, declared, Rc.clone(own.*))
+  }),
   /// `enter_origins` for a parameter or the result: the positions are those
   /// of the local's type, and what stands at each is read from `sig`, its
   /// slot in the body's function type, under the instance's bindings
@@ -1094,7 +1138,9 @@ impl(
     match(
       &self.spec.fn_ty,
       Rc(.Func({ meta : _ })) => {
-        slot := fn_result_slot(&self.spec.fn_ty);
+        own := fn_result_slot(&self.spec.fn_ty);
+        result_ty := Rc.clone(self.b.body.locals(usize(result)).ty);
+        slot := self.definition_slot(.None, &own, &result_ty);
         self.enter_param_origins(result, &slot)
       },
       _ => self.enter_origins(result)
