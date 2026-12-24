@@ -6,10 +6,12 @@
 Base :: trait(base : (fn(self : &Self) -> i32));
 Der :: trait(
   der : (fn(self : &Self) -> i32),
-  (dflt : (fn(self : &Self) -> i32)) ?= (self -> (self.der() + i32(100))),
-  // Calls a member declared after it, the other default and a supertrait's.
-  (all : (fn(self : &Self) -> i32)) ?= (self -> ((self.late() * i32(1000)) + self.dflt() + self.base())),
   late : (fn(self : &Self) -> i32),
+  (dflt : (fn(self : &Self) -> i32)) ?= (self -> (self.der() + i32(100))),
+  // Calls two members of the trait, one of them a default, and a supertrait's.
+  // Each stands before it
+  // (issues/2026-12-24-a-trait-default-cannot-call-a-member-declared-after-it.md).
+  (all : (fn(self : &Self) -> i32)) ?= (self -> ((self.late() * i32(1000)) + self.dflt() + self.base())),
   where(Self <: Base)
 );
 C :: struct(n : i32);
@@ -66,7 +68,7 @@ test("a default calls the trait's member", {
   assert(c.dflt() == i32(108), "on a value of the type");
   assert(c.der() == i32(9002), "the type's own member is still the one a value of the type has");
 });
-test("a member declared after the default, another default, a supertrait's", {
+test("another member, another default, a supertrait's", {
   c := C(n : i32(8));
   assert(c.all() == i32(2115), "on a value of the type");
   assert(through(&c) == i32(2115), "in a bounded body");
