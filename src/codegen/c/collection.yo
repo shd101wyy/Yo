@@ -365,8 +365,7 @@ static inline unsigned long long __yo_sub_chk_u(unsigned long long a, unsigned l
     `
 static inline unsigned long long __yo_mul_chk_u(unsigned long long a, unsigned long long b, unsigned long long hi, const char* f, int r, int c) {
   unsigned long long rr = a * b;
-  (void)hi;
-  if (b != 0 && rr / b != a) {
+  if (rr > hi) {
     __yo_ovf_trap("multiplication", f, r, c);
   }
   return rr;
@@ -453,6 +452,70 @@ static inline int64_t __yo_neg_chk_s64(int64_t a, const char* f, int r, int c) {
     __yo_ovf_trap("negation", f, r, c);
   }
   return (int64_t)(0 - (uint64_t)a);
+}`
+  );
+  // C `long` and `unsigned long` are 32 or 64 bits by target: the helpers are
+  // written over the types themselves, so the C compiler decides the width.
+  context.emitter.emit_header_string_line(
+    `
+static inline long __yo_add_chk_long(long a, long b, const char* f, int r, int c) {
+  if (b > 0 ? a > LONG_MAX - b : a < LONG_MIN - b) {
+    __yo_ovf_trap("addition", f, r, c);
+  }
+  return a + b;
+}
+static inline long __yo_sub_chk_long(long a, long b, const char* f, int r, int c) {
+  if (b < 0 ? a > LONG_MAX + b : a < LONG_MIN + b) {
+    __yo_ovf_trap("subtraction", f, r, c);
+  }
+  return a - b;
+}
+static inline long __yo_mul_chk_long(long a, long b, const char* f, int r, int c) {
+  int ovf = 0;
+  if (a > 0) {
+    ovf = (b > 0) ? (a > (LONG_MAX / b)) : (b < (LONG_MIN / a));
+  } else if (a < 0) {
+    ovf = (b > 0) ? (a < (LONG_MIN / b)) : (b < (LONG_MAX / a));
+  }
+  if (ovf) {
+    __yo_ovf_trap("multiplication", f, r, c);
+  }
+  return a * b;
+}
+static inline long __yo_neg_chk_long(long a, const char* f, int r, int c) {
+  if (a == LONG_MIN) {
+    __yo_ovf_trap("negation", f, r, c);
+  }
+  return -a;
+}
+static inline unsigned long __yo_add_chk_ulong(unsigned long a, unsigned long b, const char* f, int r, int c) {
+  if (a > ULONG_MAX - b) {
+    __yo_ovf_trap("addition", f, r, c);
+  }
+  return a + b;
+}
+static inline unsigned long __yo_sub_chk_ulong(unsigned long a, unsigned long b, const char* f, int r, int c) {
+  if (a < b) {
+    __yo_ovf_trap("subtraction", f, r, c);
+  }
+  return a - b;
+}
+static inline unsigned long __yo_mul_chk_ulong(unsigned long a, unsigned long b, const char* f, int r, int c) {
+  if (b != 0 && a > ULONG_MAX / b) {
+    __yo_ovf_trap("multiplication", f, r, c);
+  }
+  return a * b;
+}`
+  );
+  // C leaves the sign of `char` to the target, so its negation is checked
+  // against the range: `-a` must be a `char`.
+  context.emitter.emit_header_string_line(
+    `
+static inline long long __yo_neg_chk_char(long long a, const char* f, int r, int c) {
+  if (-a < CHAR_MIN || -a > CHAR_MAX) {
+    __yo_ovf_trap("negation", f, r, c);
+  }
+  return -a;
 }`
   );
   // Safe mode Phase 3b (§6): a shift count >= the operand's bit width (or
