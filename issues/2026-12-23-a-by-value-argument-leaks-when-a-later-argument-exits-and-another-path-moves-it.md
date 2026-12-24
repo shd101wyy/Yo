@@ -28,6 +28,21 @@ b :: (fn(early : bool, fail : bool) -> Result(i32, i32))({
 | the same in the operand: `return(.Ok(first(t, try(num(fail)))));` | 0 |
 | no other path moves `t` | 1 |
 | `first(...)` is the value of a `cond` arm, and the other arm moves `t` | 1 |
+| the later argument assigns `t` again before it exits (below; run 2026-12-24 on v0.2.94's train) | 1 of 2 |
+
+The last row has no other path that moves `t`; the first value is held for the call when the second one is stored:
+
+```yo ignore
+written_between :: (fn(fail : bool) -> Result(i32, i32))({
+  mut(t) := mk(i32(5));
+  .Ok(first(t, {
+    t = mk(i32(6));
+    try(num(fail))
+  }))
+});
+```
+
+`written_between(true)` makes two tokens and drops one; `written_between(false)` drops both. Its cause is not traced.
 
 ## Root cause
 
