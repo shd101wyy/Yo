@@ -748,21 +748,24 @@ _name_in :: (fn(e : &AstExpr, target : ExprId, prefix : &String, ensures(match(&
     }
   )
 });
-/// The names `_body_name` has found, by root: a generic function's body is
-/// named where its definition is evaluated, and an instance of it, evaluated
-/// at a call, finds the name here.
-(g_names : RefCell(HashMap(ExprId, String))) = RefCell(HashMap(ExprId, String)).new(HashMap(ExprId, String).new());
+/// The names `_body_name` has found, by the position of the body's root: a
+/// generic function's body is named where its definition is evaluated, and
+/// an instance of it, whose body is a copy of those nodes evaluated at a
+/// call, finds the name here.
+(g_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 (mut(g_named) : usize) = usize(0);
-_remember_name :: (fn(root : ExprId, name : &String, requires(name.len() > usize(0)), ensures(g_named == (old(g_named) + usize(1)))) -> unit)({
+_remember_name :: (fn(at : &String, name : &String, requires(name.len() > usize(0)), ensures(g_named == (old(g_named) + usize(1)))) -> unit)({
+  spot := at.clone();
   kept := name.clone();
-  g_names.with_mut({ root, kept }(names) => {
-    _before := names.insert(root, kept.clone());
+  g_names.with_mut({ spot, kept }(names) => {
+    _before := names.insert(spot.clone(), kept.clone());
   });
   g_named = (g_named + usize(1));
 });
-_remembered_name :: (fn(root : ExprId, ensures(match(&found, .Some(n) => (n.len() > usize(0)), .None => true))) -> (found : Option(String)))(
-  g_names.with_mut({ root }(names) => names.get(&root).cloned())
-);
+_remembered_name :: (fn(at : &String, ensures(match(&found, .Some(n) => (n.len() > usize(0)), .None => true))) -> (found : Option(String)))({
+  spot := at.clone();
+  g_names.with_mut({ spot }(names) => names.get(&spot).cloned())
+});
 /// The name the dump gives the body rooted at `root`, and `YO_YIR=dump:<name>`
 /// matches: where the definition being evaluated writes it (`pick`,
 /// `Lower.declare`, `main.step` for a function bound in `main`); for a node
@@ -770,17 +773,17 @@ _remembered_name :: (fn(root : ExprId, ensures(match(&found, .Some(n) => (n.len(
 /// evaluated at a call) the name its own definition gave it, and its
 /// position when no definition was seen to write it.
 _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : String))({
-  id := ast_expr_id(root);
-  written := match(current_forcing_def(), .Some(def) => _name_in(&def.*.expr(), id, &String.new()), .None => Option(String).None);
+  at := token_position(&ast_expr_token(root));
+  written := match(current_forcing_def(), .Some(def) => _name_in(&def.*.expr(), ast_expr_id(root), &String.new()), .None => Option(String).None);
   match(
     written,
     .Some(n) => if(n.len() > usize(0), {
-      _remember_name(id, &n);
+      _remember_name(&at, &n);
       return(n);
     }),
     .None => ()
   );
-  match(_remembered_name(id), .Some(n) => n, .None => token_position(&ast_expr_token(root)))
+  match(_remembered_name(&at), .Some(n) => n, .None => at)
 });
 /// The hook (`evaluate_begin_expression`): the body rooted at `root` was
 /// evaluated without an error, and the recorded scopes of what it evaluated
@@ -827,14 +830,19 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     _count(String.from("skipped: compile-time execution"));
     return(());
   });
-  // An instance is named as its callers name it (`FnRef.instance`), with
-  // its type: the methods of a generic impl share one function id.
-  instance := match(&ctx.currently_specializing_function, .Some(sf) => `${sf.specialized_func_id} ${type_to_string(&fn_ty)}`, .None => String.new());
-  instance_fn := match(
+  // The specialization in progress is this body's when its function is the
+  // one being specialized: a function forced while another is specialized
+  // is no instance of it.
+  own_id := match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => Option(String).Some(data.*.func_id.clone()), _ => Option(String).None);
+  specialized := match(
     &ctx.currently_specializing_function,
-    .Some(sf) => Option(String).Some(sf.specialized_func_id.clone()),
-    .None => match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => Option(String).Some(data.*.func_id.clone()), _ => Option(String).None)
+    .Some(sf) => match(&own_id, .Some(id) => if((sf.original_func_id == id.*) || (sf.specialized_func_id == id.*), Option(String).Some(sf.specialized_func_id.clone()), Option(String).None), .None => Option(String).None),
+    .None => Option(String).None
   );
+  // An instance is keyed as its callers name it (`FnRef.instance`), with
+  // its type: the methods of a generic impl share one function id.
+  instance := match(&specialized, .Some(id) => `${id} ${type_to_string(&fn_ty)}`, .None => String.new());
+  instance_fn := match(&specialized, .Some(id) => Option(String).Some(id.clone()), .None => own_id.clone());
   spec := BodySpec(
     root : Rc.clone(root.*),
     kind : kind,
