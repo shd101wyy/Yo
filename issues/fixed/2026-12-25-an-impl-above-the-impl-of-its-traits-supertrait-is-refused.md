@@ -13,7 +13,14 @@ The published v0.2.93 has it too. It would have refused every module that implem
 Look :: trait(at : (fn(self : &Self, idx : usize) -> i32));
 LookMut :: trait(put : (fn(self : &mut Self, idx : usize) -> unit), where(Self <: Look));
 W :: struct(v : i32);
-impl(W, LookMut(put : (fn(self : &mut Self, idx : usize) -> unit)(self.v = i32(idx))));
+impl(
+  W,
+  LookMut(
+    put : (fn(self : &mut Self, idx : usize) -> unit)({
+      self.v = i32(idx);
+    })
+  )
+);
 impl(W, Look(at : (fn(self : &Self, idx : usize) -> i32)(self.v)));
 ```
 
