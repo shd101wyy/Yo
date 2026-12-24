@@ -16,13 +16,13 @@
 //! Imports `src/yir/`, `relate.yo` and `src/types/`, nothing of the evaluator.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ TypeValue, is_static_origin, t_origin_spelled_names, t_reference, no_labels, SharedList } :: import("../../types/definitions.yo");
+{ TypeValue, is_static_origin, t_origin_spelled_names, t_reference, no_labels, SharedList, shared_list } :: import("../../types/definitions.yo");
 { t_u8 } :: import("../../types/creators.yo");
 { type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, call_operands } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, positions, result_unions, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, positions, result_unions, relate, part, shape_error_text } :: import("./relate.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type } :: import("../../types/guards.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
@@ -709,6 +709,33 @@ _bindings_of :: (fn(sig : &TypeValue, args : &ArrayList(TypeArg), stmt : StmtId,
   });
   match(bind_by_name(&_slots_of(sig), &names, &types), .Ok(bs) => .Ok(bs), .Err(e) => .Err(_fault(stmt, .Shape(e))))
 });
+/// The names in `args` that are bound to an origin.
+_origin_binders :: (fn(args : &ArrayList(TypeArg), ensures(names.len() <= args.len())) -> (names : ArrayList(String)))({
+  mut(names) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    if(match(&args(i).ty, Rc(.OriginSet(_, _)) => true, _ => false), {
+      names.push(args(i).name.clone());
+    });
+  });
+  names
+});
+/// The origin parameters of a signature, each of which is an origin of its own
+/// at every call: `own`, the function's, and `binders`, those of the impl it is
+/// in, which its body has declared as well. A parameter (`labels`) named like
+/// one of the impl's hides it.
+_declared_origins :: (
+  fn(own : &SharedList(String), labels : &SharedList(String), binders : &ArrayList(String), ensures((names.len() >= own.len()) && (names.len() <= (own.len() + binders.len())))) -> (names : SharedList(String))
+)({
+  mut(all) := own.*.*.items.clone();
+  (mut(i) : usize) = usize(0);
+  while(i < binders.len(), i = (i + usize(1)), {
+    if(_label_at(own, &binders(i)).is_none() && _label_at(labels, &binders(i)).is_none(), {
+      all.push(binders(i).clone());
+    });
+  });
+  shared_list(all)
+});
 /// `into = call(sig, operands)`: every operand goes to its parameter and the
 /// result to its place, all at the call.
 _signature_call :: (
@@ -718,6 +745,7 @@ _signature_call :: (
     sig : &TypeValue,
     in_scope : bool,
     bindings : ArrayList(TypeBinding),
+    binders : &ArrayList(String),
     receiver : _Receiver,
     operands : &ArrayList(Option(_Value)),
     into : &Option(_Value),
@@ -730,8 +758,9 @@ _signature_call :: (
   if((operands.len() < params.len()) || ((operands.len() > params.len()) && !sig_is_variadic(sig)), {
     return(.Err(_fault(stmt, .OperandCount(operands : u32(operands.len()), parameters : u32(params.len())))));
   });
-  declared := match(sig, Rc(.Func({ meta })) => match(&meta.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels()), _ => no_labels());
   labels := match(sig, Rc(.Func({ meta })) => Rc.clone(meta.*.*.param_labels), Rc(.FnTraitT({ call_param_labels })) => Rc.clone(call_param_labels), _ => no_labels());
+  own := match(sig, Rc(.Func({ meta })) => match(&meta.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels()), _ => no_labels());
+  declared := _declared_origins(&own, &labels, binders);
   mut(declared_vars) := _Vars.new();
   (mut(o) : usize) = usize(0);
   while(o < declared.len(), o = (o + usize(1)), {
@@ -806,7 +835,7 @@ _runtime_call :: (
   is_resume := ((f == RuntimeFn.GenNext) || (f == RuntimeFn.CoroResume));
   is_start := (f == RuntimeFn.FutureStart);
   if(!is_cell && !is_resume && !is_start, {
-    return(_signature_call(d, body, sig, true, ArrayList(TypeBinding).new(), _no_receiver(), operands, into, stmt));
+    return(_signature_call(d, body, sig, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), _no_receiver(), operands, into, stmt));
   });
   first := _first(operands);
   match(
@@ -857,13 +886,14 @@ _call :: (
           return(.Err(_fault(stmt, .NoTypeFor(binder))));
         });
       });
-      bindings := try(_bindings_of(&callee_fn.def_sig, &types, stmt));
-      _signature_call(d, body, &callee_fn.def_sig, false, bindings, _no_receiver(), &operands, into, stmt)
+      by_name := try(_bindings_of(&callee_fn.def_sig, &types, stmt));
+      bindings := match(bind_from_instance(by_name, &_slots_of(&callee_fn.def_sig), &_slots_of(&callee_fn.sig)), .Ok(bs) => bs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+      _signature_call(d, body, &callee_fn.def_sig, false, bindings, &_origin_binders(&types), _no_receiver(), &operands, into, stmt)
     },
     .Indirect(target) => {
       sig := match(operand_type(body, target.*), .Ok(t) => step_base(&t), .Err(_) => return(.Err(_fault(stmt, .NoSignature))));
       // A function value captures nothing.
-      _signature_call(d, body, &sig, true, ArrayList(TypeBinding).new(), _no_receiver(), &_rest(&operands), into, stmt)
+      _signature_call(d, body, &sig, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), _no_receiver(), &_rest(&operands), into, stmt)
     },
     .Dyn(member, _) => {
       sig := Rc.clone(body.members(usize(member.*)).sig);
@@ -881,7 +911,7 @@ _call :: (
         .None => ()
       );
       bindings := try(_bindings_of(&sig, &own, stmt));
-      _signature_call(d, body, &sig, true, bindings, _no_receiver(), &operands, into, stmt)
+      _signature_call(d, body, &sig, true, bindings, &ArrayList(String).new(), _no_receiver(), &operands, into, stmt)
     },
     .Closure(_, _, sig) => {
       recv := _first(&operands);
@@ -894,7 +924,7 @@ _call :: (
         ),
         .None => _no_receiver()
       );
-      _signature_call(d, body, sig, true, ArrayList(TypeBinding).new(), receiver, &_rest(&operands), into, stmt)
+      _signature_call(d, body, sig, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), receiver, &_rest(&operands), into, stmt)
     },
     .Runtime(f, sig) => _runtime_call(d, body, f.*, sig, &operands, into, stmt)
   )
