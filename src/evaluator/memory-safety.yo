@@ -68,9 +68,9 @@ derive(_PendingWrap, Clone);
 _UnsafeRegion :: struct(head : u32, open : u32, close : u32, shared : bool, claim : bool, outer : usize);
 _NO_REGION :: usize(4294967295);
 derive(_UnsafeRegion, Clone);
-/// A module's regions, in source order, and the length of the text they were
-/// read from: an edited document (the LSP) is read again.
-_ModuleUnsafeRegions :: struct(input_len : usize, regions : ArrayList(_UnsafeRegion));
+/// A module's regions, in source order, and the text they were read from: an
+/// edited document (the language server) is read again.
+_ModuleUnsafeRegions :: struct(input : Rc(String), regions : ArrayList(_UnsafeRegion));
 derive(_ModuleUnsafeRegions, Clone);
 _is_trivia_token_kind :: (
   fn(
@@ -235,11 +235,11 @@ _unsafe_region_around :: (
     return(.None);
   });
   mp := tok.*.*.module_path.*.clone();
-  input_len := tok.*.*.input.*.len();
-  fresh := g_unsafe_regions.with({ mp : &mp, input_len }(m) => match(m.get(mp), .Some(e) => (e.input_len == input_len), .None => false));
+  input := Rc.clone(tok.*.*.input);
+  fresh := g_unsafe_regions.with({ mp : &mp, input : &input }(m) => match(m.get(mp), .Some(e) => (unsafe(__yo_ptr_eq(&e.input, input)) || (e.input.* == input.*.*)), .None => false));
   if(!fresh, {
     regions := _read_unsafe_regions(&tok.*.*.input.*, &mp);
-    entry := _ModuleUnsafeRegions(input_len : input_len, regions : regions);
+    entry := _ModuleUnsafeRegions(input : input, regions : regions);
     g_unsafe_regions.with_mut({ key : mp.clone(), entry }(m) => m.insert(key, entry));
   });
   g_unsafe_regions.with({ mp : &mp, off, claims }(m) => match(m.get(mp), .Some(e) => _innermost_unsafe_region(&e.regions, off, claims), .None => .None))
@@ -303,15 +303,27 @@ unsafe_region_was_used :: (
   key := `${head_tok.*.*.module_path.*}#${head_tok.*.*.byte_offset.to_string()}`;
   g_unsafe_regions_used.with({ key : &key }(s) => s.contains(key))
 });
-/// Forget what was read from the text of `module_path`, a document that is
-/// evaluated again after an edit: its regions, which of them admitted a raw
-/// operation, and its trait members' bodies are all known by byte offset.
-forget_unsafe_regions_of :: (
-  fn(module_path : &String, ensures(!g_unsafe_regions.with({ k : module_path.clone() }(m) => m.contains_key(&k)))) -> unit
+/// Forget which regions of `module_path` admitted a raw operation: a document
+/// evaluated again after an edit answers for its own text, and the marks are
+/// known by byte offset.
+forget_used_unsafe_regions_of :: (
+  fn(
+    module_path : &String,
+    ensures(g_unsafe_regions_used.with(s => s.len()) <= old(g_unsafe_regions_used.with(s => s.len())))
+  ) -> unit
 )({
-  _r := g_unsafe_regions.with_mut({ k : module_path.clone() }(m) => m.remove(&k));
   prefix := `${module_path}#`;
   g_unsafe_regions_used.with_mut({ prefix }(s) => s.retain(k => !k.starts_with(&prefix)));
+});
+/// Forget the bodies of the members written in the trait `impl`s of
+/// `module_path`, a module whose every `impl` is evaluated again.
+forget_trait_member_bodies_of :: (
+  fn(
+    module_path : &String,
+    ensures(g_trait_member_bodies.with(s => s.len()) <= old(g_trait_member_bodies.with(s => s.len())))
+  ) -> unit
+)({
+  prefix := `${module_path}#`;
   g_trait_member_bodies.with_mut({ prefix }(s) => s.retain(k => !k.starts_with(&prefix)));
 });
 // ── `yo fix --unsafe-wraps`: the sites a run would reject ──
@@ -1242,7 +1254,8 @@ export(
   fetched_package_of,
   set_test_harness_module,
   is_test_harness_module,
-  forget_unsafe_regions_of,
+  forget_used_unsafe_regions_of,
+  forget_trait_member_bodies_of,
   in_unsafe_region,
   unsafe_region_admits,
   unsafe_region_was_used,

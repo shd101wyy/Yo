@@ -417,7 +417,7 @@ Two comptime-specific points:
 
 ```yo
 s := "Hello"; // s : &(str, static) — a string literal is a view of static bytes.
-(s2 : *u8) = "Hi"; // You can explicitly declare a C string pointer (unsafe-capable files only).
+(s2 : *u8) = "Hi"; // You can explicitly declare a C string pointer.
 s3 := (*u8)("Hi"); // Or use a pointer cast to get a C string pointer.
 ```
 
