@@ -133,30 +133,63 @@ _closed_slot :: (fn(slot : &TypeValue, seen : &TypeValue, ensures(t_slot_is_borr
   )
 );
 /// The type an opaque `Impl(...)` hides, where it is known: `.None` for a
-/// type that is no `Impl(...)`, and `.Some(.None)` for one not resolved.
+/// type that is no `Impl(...)`, and `.Some(.None)` for one whose resolution
+/// ends unresolved.
 _hidden_type :: (fn(ty : &TypeValue, ensures(hidden.is_none() || !is_function_type(ty))) -> (hidden : Option(Option(TypeValue))))(
   match(
     &step_base(&t_slot_pointee(ty)),
-    Rc(.SomeT({ name : name, resolution : resolution })) => if(name.* == "Impl", Option(Option(TypeValue)).Some(resolution.clone()), .None),
+    Rc(.SomeT({ name : name, resolution : resolution })) => cond(
+      (name.* != "Impl") => .None,
+      true => match(
+        resolution,
+        .Some(next) => match(recur(next), .Some(deeper) => .Some(deeper), .None => .Some(Option(TypeValue).Some(Rc.clone(next)))),
+        .None => .Some(Option(TypeValue).None)
+      )
+    ),
     _ => .None
   )
 );
-/// Whether `declared`, a callee's result, and `seen`, the type of the call,
-/// are one `Impl(...)`. An instance made for a compile-time parameter
-/// registers its result under an identity of its own, and every local the
-/// call's value reaches has the call's. Two that are known to hide different
-/// types are not one, and stay as they are for the validator to refuse.
+/// Whether `ty` is an `Impl(...)` whose hidden type is not known.
+_is_unresolved_impl :: (fn(ty : &TypeValue, ensures(!open || !is_function_type(ty))) -> (open : bool))(
+  match(_hidden_type(ty), .Some(hidden) => hidden.is_none(), .None => false)
+);
+/// Whether `ty` is an `Impl(...)` whose hidden type is known.
+_is_resolved_impl :: (fn(ty : &TypeValue, ensures(!known || !is_function_type(ty))) -> (known : bool))(
+  match(_hidden_type(ty), .Some(hidden) => hidden.is_some(), .None => false)
+);
+/// Whether a call whose callee gives `declared` has the type `seen` of its
+/// own node: both are an `Impl(...)`, and the node's hidden type is known
+/// and not another than the callee's. An instance made for a compile-time
+/// parameter registers its result under an identity of its own, and every
+/// local the call's value reaches has the call's. Two that hide different
+/// types stay as they are for the validator to refuse. A function's call of
+/// itself was typed before its body resolved the result: its node's type is
+/// the unresolved one, and the callee's stands.
 _same_hidden_type :: (fn(declared : &TypeValue, seen : &TypeValue, ensures(!same || !is_function_type(declared))) -> (same : bool))(
   match(
     _hidden_type(declared),
     .Some(ours) => match(
       _hidden_type(seen),
-      .Some(theirs) => match(ours, .Some(a) => match(theirs, .Some(b) => _same_type(&a, &b), .None => true), .None => true),
-      .None => false
+      .Some(.Some(b)) => match(ours, .Some(a) => _same_type(&a, &b), .None => true),
+      _ => false
     ),
     .None => false
   )
 );
+/// The signature `declared` of the function whose body is lowered, at a call
+/// of itself: an `Impl(...)` result not resolved in it is the body's own,
+/// the type of `_0`.
+_own_sig :: (fn(lx : &Lower, declared : &TypeValue, ensures(is_function_type(&sig) || !is_function_type(declared))) -> (sig : TypeValue))({
+  own := match(place_type(&lx.b.body, lx.result_place()), .Ok(t) => step_base(&t), .Err(_) => return(Rc.clone(declared.*)));
+  match(
+    declared,
+    Rc(.Func(foralls, slots, implicits, wheres, result, meta, variadic)) => cond(
+      (_is_unresolved_impl(result) && _is_resolved_impl(&own)) => Rc.new(TypeValueNode.Func(Rc.clone(foralls), Rc.clone(slots), Rc.clone(implicits), Rc.clone(wheres), t_slot_with_pointee(result, &own), Rc.clone(meta), Rc.clone(variadic))),
+      true => Rc.clone(declared.*)
+    ),
+    _ => Rc.clone(declared.*)
+  )
+});
 /// A callee's signature at one call: `ty` over the run-time parameters
 /// alone, its slots and its result slot.
 _Sig :: struct(ty : TypeValue, slots : ArrayList(TypeValue), result : TypeValue);
@@ -217,7 +250,12 @@ _sig_at :: (
   if(type_implements_future(&declared_result), {
     lx.note("call: a future's type is the node's, not the callee's opaque result");
   });
-  result := if(_same_hidden_type(&declared_result, &node_ty), t_slot_with_pointee(&declared_result, &t_slot_pointee(&node_ty)), _closed_slot(&declared_result, &node_ty));
+  future_open := (type_implements_future(&declared_result) && _is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty));
+  result := cond(
+    (future_open || _same_hidden_type(&declared_result, &node_ty)) => t_slot_with_pointee(&declared_result, &t_slot_pointee(&node_ty)),
+    (_is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty)) => declared_result,
+    true => _closed_slot(&declared_result, &node_ty)
+  );
   ty := match(
     declared,
     Rc(.Func({ meta : m, variadic_types : variadic })) => {
@@ -523,7 +561,21 @@ _emit_call :: (
   );
   match(
     through,
-    .None => lx.deliver_rvalue(node, rv, want),
+    // The node of a function's call of itself is typed by the `Impl(...)`
+    // its body had not resolved yet: a temporary has the callee's result.
+    .None => match(
+      want,
+      .Into(_) => lx.deliver_rvalue(node, rv, want),
+      _ => cond(
+        (_is_unresolved_impl(&node_ty) && _is_resolved_impl(&slot)) => {
+          t := lx._temp_of(node, &slot);
+          at := lx.b.place_of(t);
+          _s := lx.assign(at, rv, p);
+          .Ok(Lowered.At(place : at))
+        },
+        true => lx.deliver_rvalue(node, rv, want)
+      )
+    ),
     .Some(step) => {
       // The reference itself is wanted: no temporary between.
       into := match(want, .Into(dest) => Option(PlaceId).Some(dest), _ => Option(PlaceId).None);
@@ -1046,7 +1098,8 @@ _call_function :: (
     true => match(recorded, .Some(t) => t, .None => return(.Err(lx.fault("call-sig", `the callee has no recorded function type`, node))))
   );
   run_time := _over_unsized_binders(value, &_runtime_sig(&declared, &get_func_param_comptime(&fid)));
-  sig := try(_sig_at(lx, node, &run_time, args));
+  is_own := match(lx.spec.instance_fn.as_ref(), .Some(id) => (id.* == fid), .None => match(lx.spec.func_value.as_ref(), .Some(own) => (_func_id_of(own) == fid), .None => false));
+  sig := try(_sig_at(lx, node, &if(is_own, _own_sig(lx, &run_time), run_time), args));
   match(
     _alias_of(value),
     .Some(call) => {
@@ -1091,7 +1144,8 @@ _call_self :: (
     true => match(&recorded, .Some(t) => Rc.clone(t), .None => Rc.clone(lx.spec.fn_ty))
   );
   flags := get_func_param_comptime(&def);
-  sig := try(_sig_at(lx, node, &_runtime_sig(&match(&recorded, .Some(t) => Rc.clone(t), .None => Rc.clone(lx.spec.fn_ty)), &flags), args));
+  at_call := _runtime_sig(&match(&recorded, .Some(t) => Rc.clone(t), .None => Rc.clone(lx.spec.fn_ty)), &flags);
+  sig := try(_sig_at(lx, node, &_own_sig(lx, &at_call), args));
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &def_ty, &flags, instance != def));
