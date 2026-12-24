@@ -30,7 +30,7 @@ pragma(Pragma.AllowUnsafe);
 { Environment } :: import("../../env.yo");
 { TypeValue } :: import("../../types/definitions.yo");
 { is_float_type, is_numeric_type, is_some_type, is_unit_type, is_bool_type, is_unsigned_integer_type } :: import("../../types/guards.yo");
-{ get_integer_type_bits } :: import("../../types/utils.yo");
+{ get_integer_type_bits, converted_integer_type_range } :: import("../../types/utils.yo");
 { parse_raw_int, comptime_int_text } :: import("../../utils.yo");
 { BigNat } :: import("std/big-nat");
 {
@@ -404,6 +404,22 @@ try_to_convert_to_numeric_type :: (
     )
   );
   src_is_float := match(&arg_val, .Some(av) => is_float_lit(av), .None => false);
+  // A C integer type is runtime-only, so the conversion below is a `__yo_as`
+  // cast; a compile-time number still has to fit the type at the target, as
+  // it has to fit a fixed-width one (E1102).
+  if(is_c_compatible_type(target_type) && converted_integer_type_range(target_type).is_some(), {
+    match(
+      &comptime_raw,
+      .Some(raw) => cond(
+        is_comptime_int_type(&arg_type) => try(check_comptime_int_value_fits(raw.clone(), target_type, ast_expr_token(arg_expr))),
+        src_is_float => {
+          _ := try(_float_raw_to_int_raw(raw.clone(), target_type, ast_expr_token(arg_expr)));
+        },
+        true => ()
+      ),
+      .None => ()
+    );
+  });
   // -----------------------------------------------------------------------
   // Case 1: Compile-time value → comptime-capable target type
   // -----------------------------------------------------------------------
