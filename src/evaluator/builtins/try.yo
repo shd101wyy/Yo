@@ -65,7 +65,7 @@
 { check_contracted_lowering, inherit_contracted_site } :: import("./contracts.yo");
 { apply_type_ctor_via } :: import("../values/dyn.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
-{ result_chain_names } :: import("../utils.yo");
+{ result_chain_names, in_compile_time_fn_body } :: import("../utils.yo");
 { gen_body_item, gen_body_yields_checks, gen_body_yields_item_type, fill_yields_checks, coro_body_completes_checks, coro_body_return_type } :: import("./gen.yo");
 /// Monotonic counter for the names one expansion binds (`__yo_try_s_K`, …):
 /// a `try` nested in another's operand binds its own.
@@ -125,7 +125,9 @@ _shape_of :: (fn(t : &TypeValue) -> _TryShape)({
           .Some(et) => _TryShape.OnResult(error : et),
           .None => _TryShape.Other
         ),
-        (shown.starts_with("Option(") && (vns.len() == usize(2)) && (first == "None") && (second == "Some")) => _TryShape.OnOption,
+        // An instantiation first written with the prefix alias (`? :: Option`)
+        // renders as the alias's call (`?(Option(i32))`).
+        ((shown.starts_with("Option(") || shown.starts_with("?(")) && (vns.len() == usize(2)) && (first == "None") && (second == "Some")) => _TryShape.OnOption,
         true => _TryShape.Other
       )
     },
@@ -339,7 +341,9 @@ evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
       g_try_call_tokens.with_mut({ ks : ks.clone(), tok : Rc.clone(tok) }(m) => m.insert(ks, tok));
       subject := `__yo_try_s_${ks}`;
       hole := `__yo_try_operand_${ks}`;
-      template := try(generate_expr_from_code(&`{ ${subject} := ${hole}; ${BF_TRY_MATCH}(${subject}) }`));
+      // A body that returns a compile-time value has no `:=` (E1104).
+      binds := if(in_compile_time_fn_body(ctx), String.from("::"), String.from(":="));
+      template := try(generate_expr_from_code(&`{ ${subject} ${binds} ${hole}; ${BF_TRY_MATCH}(${subject}) }`));
       // Every synthesized node sits just past the operand's last token.
       at := _token_after(&_last_token_in(&op, &tok), &String.from("try"));
       mut(ids) := HashMap(ExprId, ExprId).new();
