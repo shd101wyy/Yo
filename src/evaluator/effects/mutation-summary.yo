@@ -56,17 +56,17 @@
 { EvalValue, value_contains_unknown, is_module_val, is_type_value } :: import("../../value.yo");
 { TypeValue, no_labels, SharedList, no_types, slot_pointee_at, t_slot_is_mut_ref, fn_param_mut_ref_flags, t_refine_inner, fn_param_slots, t_slot_pointee } :: import("../../types/definitions.yo");
 { get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
-{ nominal_drop_function, d1_drop_accounting_needed, find_methods_from_generic_impls } :: import("../values/impl.yo");
+{ nominal_drop_function, d1_drop_accounting_needed, find_methods_from_generic_impls, type_send_is_claimed } :: import("../values/impl.yo");
 { get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
 { is_function_type, is_pointer_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, cell_handle_view, is_atomic_counted_handle_type, is_prelude_allocator_struct, is_prelude_io_struct } :: import("../../types/guards.yo");
-{ type_needs_drop, trait_impl_epoch } :: import("../../types/utils.yo");
+{ type_needs_drop, trait_impl_epoch, type_identity_slot, type_identity_slot_holds, first_type_visit } :: import("../../types/utils.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ is_std_module, in_unsafe_region } :: import("../memory-safety.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { is_thread_local } :: import("../../expr-info.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
-{ type_identity_slot, type_identity_slot_holds, type_identity_cacheable, TYPE_IDENTITY_CACHE_CAP } :: import("../../types/type-key.yo");
+{ type_identity_cacheable, TYPE_IDENTITY_CACHE_CAP } :: import("../../types/type-key.yo");
 { ast_expr_to_string, BK_MUT, BK_IMM, BF_COMPTIME_EXPECT_ERROR, BF_YO_GEN_NEXT, BF_YO_CORO_RESUME, projection_tail_mode, projection_call_tail_mode } :: import("../../expr.yo");
 { eprintln } :: import("std/fmt");
 {
@@ -3470,7 +3470,7 @@ audit_rc_writes :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -
 // The walk follows the STATIC call graph: a call through a closure value or a
 // dyn method has no body to descend into and is not followed
 // (issues/fixed/d1-reach-walk-does-not-follow-closure-values-or-dyn-calls.md —
-// closed together with rule D4). A body defined in a pragma'd file is the
+// closed together with rule D4). A body defined in std is the
 // audited base FOR THE GLOBALS IT NAMES (std/log's globals are under a mutex,
 // std's html tables under a lock): its atoms are not judged, but its calls
 // are followed like any other body's, because a generic std body calls the
@@ -3482,7 +3482,7 @@ audit_rc_writes :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -
 /// A memoized reach verdict and the body it was computed from (see `_MspMemo`).
 /// `drops`: the walk counted destructors (`d1_drop_accounting_needed` held
 /// when it started); a verdict taken without them is stale once a `Drop` impl
-/// outside a pragma'd file is registered (lazily, after the walk), and is
+/// outside std is registered (lazily, after the walk), and is
 /// re-walked.
 _GrMemo :: struct(body_id : ExprId, reach : Option(String), drops : bool);
 (g_gr_by_fid : RefCell(HashMap(String, _GrMemo))) = RefCell(HashMap(String, _GrMemo)).new(HashMap(String, _GrMemo).new());
@@ -3583,7 +3583,7 @@ d1_record_global_write :: (fn(decl : &Token, name : &String, write_tok : &Token)
 /// `g_gr_callees_by_fid`), and only published as "reached by another thread"
 /// when a caller establishes that it runs on one (`d1_note_thread_reach`).
 ///
-/// `trusted`: the body is in a pragma'd file, whose own references to
+/// `trusted`: the body is in std, whose own references to
 /// module-level globals are the audited base (its calls are still followed).
 _GrCtx :: struct(table : ExprInfoTable, env : Environment, send : Option(TypeValue), fid : String, trusted : bool);
 /// Per function: the non-thread-local module globals its own body reads
@@ -3699,11 +3699,12 @@ _gr_env_of :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(Environment))(
 /// The violation an ATOM introduces, if it names a non-Sync, non-thread-local
 /// module-level runtime global.
 _gr_atom :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
-  // A pragma'd body's globals are the audited base (the section comment).
-  if(ctx.trusted, {
+  // A std body's globals are the audited base (the section comment), and a
+  // read written inside `unsafe(...)` is vouched for.
+  tok := ast_expr_token(e);
+  if(ctx.trusted || in_unsafe_region(&tok), {
     return(Option(String).None);
   });
-  tok := ast_expr_token(e);
   name := tok.*.value.*.clone();
   if(name.is_empty(), {
     return(Option(String).None);
@@ -3849,26 +3850,21 @@ _gr_value_function :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
 // value that is moved on is counted where it passes too) and sound: a value
 // that dies on the thread is produced by, passed into, or captured by a walked
 // body, or reached through one of its globals, and every such site's type is
-// counted. A `Drop` impl in a pragma'd file is std's audited base: when its
+// counted. A `Drop` impl in std is the audited base: when its
 // body was never evaluated for the instantiation (a generic impl's `drop` is
 // specialized by codegen), it is not walked, and the elements it drops are
-// accounted through the type arguments. Gated on a written `Drop` impl
-// outside a pragma'd file having been registered (`d1_drop_accounting_needed`;
+// accounted through the type arguments. So is an unevaluated generic `Drop`
+// of a type whose `Send` is a written claim, `unsafe(impl(T, Send()))`: its
+// author vouches that a value may be dropped on another thread
+// (`type_send_is_claimed`). Without one the walk refuses it. A `Drop` body
+// the walk can see is walked whatever the type claims, and so are the `Drop`
+// impls of the fields. Gated on a written `Drop` impl
+// outside std having been registered (`d1_drop_accounting_needed`;
 // a generator's or coroutine's `Drop` is the compiler's and does not count:
 // what its frame owns brings its own impls), so a program without one pays
 // one flag test per node.
 // (issues/fixed/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md)
 // ---------------------------------------------------------------------------
-/// Record `ty`'s handle in `seen` (sorted by address, `type_identity_slot`);
-/// false when it was already there.
-_gr_first_visit :: (fn(seen : &mut ArrayList(TypeValue), ty : &TypeValue) -> bool)({
-  slot := type_identity_slot(seen, ty);
-  if(type_identity_slot_holds(seen, slot, ty), {
-    return(false);
-  });
-  seen.insert(slot, Rc.clone(ty));
-  true
-});
 _gr_collect_owned_drops_list :: (
   fn(ts : &SharedList(TypeValue), env : &Environment, out : &mut ArrayList(TypeValue), seen : &mut ArrayList(TypeValue), depth : u32) -> unit
 )({
@@ -3892,7 +3888,7 @@ _gr_collect_owned_drops :: (
     // A closure's type resolves to its capture struct.
     Rc(.SomeT({ resolution : res })) => match(res, .Some(r) => _gr_collect_owned_drops(&r.*, env, out, seen, depth + u32(1)), .None => ()),
     Rc(.Struct({ field_types : fields, type_arguments : targs })) => {
-      if(!_gr_first_visit(seen, ty), {
+      if(!first_type_visit(seen, ty), {
         return(());
       });
       full := resolve_struct_shell(ty);
@@ -3907,7 +3903,7 @@ _gr_collect_owned_drops :: (
       _gr_collect_owned_drops_list(&targs.*, env, out, seen, depth);
     },
     Rc(.EnumT({ variant_fields : vfs, type_arguments : targs })) => {
-      if(!_gr_first_visit(seen, ty), {
+      if(!first_type_visit(seen, ty), {
         return(());
       });
       full := resolve_enum_shell(ty);
@@ -3985,8 +3981,8 @@ _gr_type_drops :: (fn(drop_ty : &TypeValue, ctx : &mut _GrCtx) -> Option(String)
 /// One destructor the walk descends into: its function id and its verdict.
 _GrDropHit :: struct(fid : String, reach : Option(String));
 /// The `drop` of the `Drop` nominal `t`, walked; `.None` when there is none
-/// to walk (no impl, or an audited impl whose body was never evaluated for
-/// this instantiation, see the block comment).
+/// to walk (no impl, or an impl whose body was never evaluated for this
+/// instantiation and that is audited or vouched for by `t`'s `Send` claim).
 _gr_drop_target_reach :: (fn(t : &TypeValue, table : &ExprInfoTable, env : &Environment) -> Option(_GrDropHit))(
   match(
     nominal_drop_function(t, env),
@@ -3995,16 +3991,19 @@ _gr_drop_target_reach :: (fn(t : &TypeValue, table : &ExprInfoTable, env : &Envi
       if(expr_info_table_get(table, ast_expr_id(&fvd.*.body)).is_none() && d1_reach_memo(&fid).is_none(), {
         // Never evaluated for this instantiation: a generic impl's `drop` is
         // specialized by codegen, after every walk. std's is the audited
-        // base (its elements are accounted through the type arguments); a
-        // user one cannot be judged, so it is not passed.
-        if(_is_audited_body(&fvd.*.body), {
+        // base, and a type whose `Send` is its author's written claim is
+        // vouched for: the claim says that its values may die on another
+        // thread. Either way the fields and the type arguments are targets of
+        // their own (`_gr_collect_owned_drops`). Another one cannot be judged,
+        // so it is not passed.
+        if(_is_audited_body(&fvd.*.body) || type_send_is_claimed(t, env), {
           return(Option(_GrDropHit).None);
         });
         return(
           Option(_GrDropHit).Some(
             _GrDropHit(
               fid : fid,
-              reach : Option(String).Some(String.from("is generic and has not been evaluated for this type, so rule D1 cannot see what it reaches — a value whose generic `Drop` impl is defined outside std may not die on another thread"))
+              reach : Option(String).Some(String.from("is generic and has not been evaluated for this type, so rule D1 cannot see what it reaches — a value whose generic `Drop` impl is defined outside std may die on another thread only when its type claims `Send`: write `unsafe(impl(generic(T : Type), where(T <: Send), X(T), Send()))` for the type `X` if its `drop` touches only state that is safe from any thread"))
             )
           )
         );
@@ -4099,7 +4098,7 @@ d1_type_drop_reach :: (fn(ty : &TypeValue, table : &ExprInfoTable, env : &Enviro
   });
   Option(String).None
 });
-/// Is `body` the audited base: written in a pragma'd file, or synthesized by
+/// Is `body` the audited base: written in std, or synthesized by
 /// the compiler (which names no global)? A body that is a projection's result
 /// node alone (`(fn(h : &H) -> &T)(&h.xs(i))`) carries the marker's
 /// `auto-generated://` path on its token and the program's on its head
@@ -4118,9 +4117,10 @@ _is_audited_body :: (
     Rc(.FnCall(_, head, _, _, t)) => if(t.*.*.module_path.*.starts_with("auto-generated://"), ast_expr_token(&head.*), Rc.clone(t.*)),
     Rc(.Atom(_, t)) => Rc.clone(t.*)
   );
-  is_implicitly_unsafe_capable_file(&Option(String).Some(tok.*.module_path.*.clone()))
+  mp := tok.*.module_path.*.clone();
+  mp.starts_with("auto-generated://") || is_std_module(&mp)
 });
-/// A std body the walk cannot see: defined in a pragma'd file, never
+/// A std body the walk cannot see: defined in std, never
 /// evaluated into `table` and not summarized (a prelude operator's dispatcher,
 /// `not(self) = self.(!)()`, whose call is resolved per operand type; a
 /// comptime type constructor).
@@ -4380,8 +4380,8 @@ _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
       // then not walked again as a function used as a value.
       (callee_walked : bool) = false;
       if(!children_only, {
-        // A call: resolve the callee. Extern → runs no Yo code. A body in a
-        // pragma'd file → its atoms trusted, its calls followed. Otherwise
+        // A call: resolve the callee. Extern → runs no Yo code. A body in
+        // std → its atoms trusted, its calls followed. Otherwise
         // descend (memoized, cycle-safe).
         match(
           _MsP.callee(e, &f.*, &ctx.table),
@@ -4490,9 +4490,10 @@ function_reaches_non_send_global :: (
     }),
     .None => ()
   );
-  // A body defined in a pragma'd file is the audited base for the globals it
-  // names, not for the calls it makes (the section comment): it is walked
-  // with its atoms trusted.
+  // A body defined in std is the audited base for the globals it names, not
+  // for the calls it makes (the section comment): it is walked with its atoms
+  // trusted. Elsewhere a global read written inside `unsafe(...)` is vouched
+  // for (`_gr_atom`).
   trusted := _is_audited_body(body);
   if(expr_info_table_get(table, body_id).is_none(), {
     return(Option(String).Some(String.from("has a body that was never evaluated (a forward reference?) — a closure that runs on another thread may only call functions whose bodies are known")));

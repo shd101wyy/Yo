@@ -51,10 +51,10 @@ test("Test Index trait on custom struct", {
 test("Test Index trait address-of", {
   (arr : MyArray) = MyArray(i32(100), i32(200), i32(300));
   // &(arr(i)) should return a pointer to the element
-  (p : *i32) = addr_of(arr(usize(1)));
-  assert(p.* == i32(200), "&(arr(1)).* should be 200");
+  (p : *i32) = unsafe(addr_of(arr(usize(1))));
+  assert(unsafe(p.*) == i32(200), "&(arr(1)).* should be 200");
   // Mutate through pointer
-  p.* = i32(999);
+  unsafe(p.* = i32(999));
   assert(arr(usize(1)) == i32(999), "arr(1) should be 999 after mutation through pointer");
 });
 test("Test Index trait on ArrayList", {
@@ -73,10 +73,10 @@ test("Test Index trait address-of on ArrayList", {
   list.push(i32(200));
   list.push(i32(300));
   // &(list(i)) should return a pointer to the element
-  (p : *i32) = addr_of(list(usize(1)));
-  assert(p.* == i32(200), "&(list(1)).* should be 200");
+  (p : *i32) = unsafe(addr_of(list(usize(1))));
+  assert(unsafe(p.*) == i32(200), "&(list(1)).* should be 200");
   // Mutate through pointer
-  p.* = i32(999);
+  unsafe(p.* = i32(999));
   assert(list(usize(1)) == i32(999), "list(1) should be 999 after mutation through pointer");
 });
 test("Test Index trait inline with operators", {
@@ -152,7 +152,7 @@ test("Test range slicing preserves data (owned copy)", {
 });
 test("a range of an array or a list is a view that clamps, and reads the source in place", {
   mut(arr) := [i32(10), i32(20), i32(30), i32(40)];
-  second := addr_of(arr(usize(1)));
+  second := unsafe(addr_of(arr(usize(1))));
   {
     v := &arr(usize(1) .. usize(99));
     assert(v.len() == usize(3), "an end past the array clamps");
@@ -160,7 +160,7 @@ test("a range of an array or a list is a view that clamps, and reads the source 
     assert(e.is_empty(), "an inverted range is empty");
     whole := &arr(usize(2) ..= usize(9));
     assert((whole.len() == usize(2)) && (whole(usize(1)) == i32(40)), "an inclusive end clamps too");
-    assert(unsafe(__yo_slice_ptr(v)) == second, "no element is copied");
+    assert(__yo_slice_ptr(v) == second, "no element is copied");
   };
   arr(usize(1)) = i32(21);
   r := (usize(1) .. usize(3));
@@ -229,7 +229,7 @@ test("Test Index trait mutation on HashMap", {
   (mut(map) : HashMap(i32, i32)) = HashMap(i32, i32).new();
   map.insert(i32(10), i32(42));
   // Mutate through pointer
-  addr_of(map(i32(10))).* = i32(999);
+  unsafe(addr_of(map(i32(10))).* = i32(999));
   assert(map(i32(10)) == i32(999), "map(10) should be 999 after mutation");
 });
 // === BTreeMap Index tests ===
@@ -245,7 +245,7 @@ test("Test Index trait on BTreeMap", {
 test("Test Index trait mutation on BTreeMap", {
   (mut(map) : BTreeMap(i32, i32)) = BTreeMap(i32, i32).new();
   map.insert(i32(1), i32(10));
-  addr_of(map(i32(1))).* = i32(77);
+  unsafe(addr_of(map(i32(1))).* = i32(77));
   assert(map(i32(1)) == i32(77), "map(1) should be 77 after mutation");
 });
 // === Deque Index tests ===
@@ -262,7 +262,7 @@ test("Test Index trait mutation on Deque", {
   (mut(d) : Deque(i32)) = Deque(i32).new();
   d.push_back(i32(100));
   d.push_back(i32(200));
-  addr_of(d(usize(0))).* = i32(555);
+  unsafe(addr_of(d(usize(0))).* = i32(555));
   assert(d(usize(0)) == i32(555), "d(0) should be 555 after mutation");
 });
 test("Test Index on Deque with ring buffer wrap", {
@@ -547,8 +547,8 @@ impl(
     Output : i32,
     index : (fn(comptime(self) : &mut Self, comptime(idx) : usize) -> comptime(*Self.Output))(
       cond(
-        (idx == usize(0)) => addr_of(self.x),
-        true => addr_of(self.y)
+        (idx == usize(0)) => unsafe(addr_of(self.x)),
+        true => unsafe(addr_of(self.y))
       )
     )
   )
@@ -596,8 +596,8 @@ impl(
     Output : i32,
     index : (fn(comptime(self) : &mut Self, comptime(idx) : usize) -> comptime(*Self.Output))(
       cond(
-        (idx == usize(0)) => addr_of(self.x),
-        (idx == usize(1)) => addr_of(self.y),
+        (idx == usize(0)) => unsafe(addr_of(self.x)),
+        (idx == usize(1)) => unsafe(addr_of(self.y)),
         true => {
           comptime_assert(false, "StrictPoint: index out of bounds");
           addr_of(self.x)
@@ -650,8 +650,8 @@ impl(
     Output : T,
     index : (fn(comptime(self) : &mut Self, comptime(idx) : usize) -> comptime(*Self.Output))(
       cond(
-        (idx == usize(0)) => addr_of(self.x),
-        true => addr_of(self.y)
+        (idx == usize(0)) => unsafe(addr_of(self.x)),
+        true => unsafe(addr_of(self.y))
       )
     )
   )
@@ -713,8 +713,8 @@ impl(
     Output : i32,
     index : (fn(comptime(self) : &mut Self, comptime(idx) : usize) -> comptime(*Self.Output))(
       cond(
-        (idx == usize(0)) => addr_of(self.first),
-        true => addr_of(self.second)
+        (idx == usize(0)) => unsafe(addr_of(self.first)),
+        true => unsafe(addr_of(self.second))
       )
     )
   )
@@ -826,9 +826,9 @@ AfterBadIdx :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
 );
 AbiCell :: struct(v : i32);
 derive(AbiCell, Copy, Clone);
-impl(AbiCell, AfterBadIdx(usize)(Output : i32, index : (fn(self : &mut Self, idx : usize) -> *Self.Output)(addr_of(self.v))));
+impl(AbiCell, AfterBadIdx(usize)(Output : i32, index : (fn(self : &mut Self, idx : usize) -> *Self.Output)(unsafe(addr_of(self.v)))));
 AbiBox :: struct(c : AbiCell);
-impl(AbiBox, AfterBadIdx(usize)(Output : AbiCell, index : (fn(self : &mut Self, idx : usize) -> *Self.Output)(addr_of(self.c))));
+impl(AbiBox, AfterBadIdx(usize)(Output : AbiCell, index : (fn(self : &mut Self, idx : usize) -> *Self.Output)(unsafe(addr_of(self.c)))));
 test("An impl abandoned under comptime_expect_error leaves no Output behind", {
   b := AbiBox(c : AbiCell(v : i32(4)));
   assert(b(usize(0)).v == i32(4), "AbiBox's Output is AbiCell");
@@ -1214,7 +1214,7 @@ comptime_expect_error(
 // element, and the diagnostic says so instead of naming `IndexMut`
 // (issues/fixed/2026-11-05-addr-of-an-element-through-a-read-only-borrow-is-reported-as-a-write.md).
 comptime_expect_error(
-  _v2b_addr_of_elem_through_shared :: (fn(xs : &ArrayList(i32)) -> *i32)(addr_of(xs(usize(0)))),
+  _v2b_addr_of_elem_through_shared :: (fn(xs : &ArrayList(i32)) -> *i32)(unsafe(addr_of(xs(usize(0))))),
   "Cannot take `addr_of(xs(usize(0)))`: it yields a `*T`, which can write the element, and `xs` is a read-only borrow."
 );
 // A `&mut` projection call needs a `&mut` root.
@@ -1298,10 +1298,10 @@ impl(
 );
 _quad_at :: (fn(p : *Quad, i : usize) -> *i32)(
   cond(
-    (i == usize(0)) => addr_of(p.*.w),
-    (i == usize(1)) => addr_of(p.*.x),
-    (i == usize(2)) => addr_of(p.*.y),
-    true => addr_of(p.*.z)
+    (i == usize(0)) => unsafe(addr_of(p.*.w)),
+    (i == usize(1)) => unsafe(addr_of(p.*.x)),
+    (i == usize(2)) => unsafe(addr_of(p.*.y)),
+    true => unsafe(addr_of(p.*.z))
   )
 );
 impl(
@@ -1309,7 +1309,7 @@ impl(
   VIndex(usize)(
     Output : i32,
     index : (fn(self : &Self, idx : usize) -> &Self.Output)(
-      _quad_at(addr_of(self.*), Self._slot(self, self._clamp(idx)))
+      unsafe(_quad_at(addr_of(self.*), Self._slot(self, self._clamp(idx))))
     )
   )
 );
@@ -1318,7 +1318,7 @@ impl(
   VIndexMut(usize)(
     Output : i32,
     index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)(
-      _quad_at(addr_of(self.*), Self._slot(self, self._clamp(idx)))
+      unsafe(_quad_at(addr_of(self.*), Self._slot(self, self._clamp(idx))))
     )
   )
 );
@@ -1380,7 +1380,7 @@ test("V2b: a generic branching projection; the caller's return keeps its type", 
 // A projection's `return(...)` of a generic raw-pointer call (std's buffer
 // form, `return(unsafe(items.ptr().unwrap().add(i)))`): the argument is typed
 // against `*(T)`, not `T` (it was E0601 "Cannot unify *(i32) and i32").
-_quad_last :: (fn(p : *Quad) -> *i32)(addr_of(p.*.z));
+_quad_last :: (fn(p : *Quad) -> *i32)(unsafe(addr_of(p.*.z)));
 QuadRev :: struct(q : Quad);
 impl(
   QuadRev,
@@ -1388,7 +1388,7 @@ impl(
     Output : i32,
     index : (fn(self : &Self, idx : usize) -> &Self.Output)({
       if(idx == usize(0), {
-        return(_quad_last(addr_of(self.q)).add(usize(0)));
+        return(unsafe(_quad_last(addr_of(self.q)).add(usize(0))));
       });
       &self.q.w
     })
