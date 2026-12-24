@@ -247,7 +247,7 @@ _emitter_set_byte :: (fn(bytes : &ArrayList(u8), i : usize, b : u8) -> unit)({
   match(
     bytes.ptr(),
     .Some(p) => {
-      q := p.add(i);
+      q := unsafe(p.add(i));
       unsafe(q.* = b);
     },
     .None => ()
@@ -420,7 +420,7 @@ impl(
   }),
   _open_code_spill : (fn(self : &mut Self) -> bool)({
     cpath := self.code_spill_path.to_cstr();
-    fd := open_sync(cpath.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, i32(DEFAULT_FILE_MODE));
+    fd := unsafe(open_sync(cpath.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, i32(DEFAULT_FILE_MODE)));
     if(fd < i32(0), {
       // Unopenable: stop trying; the code stays in memory.
       self.code_spill_path = String.new();
@@ -442,7 +442,7 @@ impl(
       base_ptr := self.code.ptr().unwrap();
       (done : usize) = usize(0);
       while(done < n, {
-        w := write_sync(self.code_spill_fd, base_ptr.add(done), u32(n - done), u64(self.code_spilled_bytes + done));
+        w := unsafe(write_sync(self.code_spill_fd, base_ptr.add(done), u32(n - done), u64(self.code_spilled_bytes + done)));
         if(w <= i32(0), {
           panic(`yo: writing the C code spill file failed (${w.to_string()}); ${(self.code_spilled_bytes + done).to_string()} bytes written`);
         });
@@ -458,7 +458,7 @@ impl(
   rewrite_code_spill : (fn(self : &mut Self, bytes : ArrayList(u8)) -> unit)({
     close_sync(self.code_spill_fd);
     cpath := self.code_spill_path.to_cstr();
-    fd := open_sync(cpath.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, i32(DEFAULT_FILE_MODE));
+    fd := unsafe(open_sync(cpath.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, i32(DEFAULT_FILE_MODE)));
     if(fd < i32(0), {
       panic(`yo: reopening the C code spill file failed (${fd.to_string()})`);
     });
@@ -468,7 +468,7 @@ impl(
     if(n > usize(0), {
       base_ptr := bytes.ptr().unwrap();
       while(done < n, {
-        w := write_sync(fd, base_ptr.add(done), u32(n - done), u64(done));
+        w := unsafe(write_sync(fd, base_ptr.add(done), u32(n - done), u64(done)));
         if(w <= i32(0), {
           panic(`yo: rewriting the C code spill file failed (${w.to_string()})`);
         });

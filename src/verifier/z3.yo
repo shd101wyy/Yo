@@ -90,9 +90,9 @@ z3_binary_path :: (fn() -> String)({
 _z3_exists_sync :: (fn(path : &String) -> bool)({
   path_buf := path.to_cstr();
   cstr := path_buf.ptr().unwrap();
-  buf := malloc(usize(512)).unwrap();
+  buf := unsafe(malloc(usize(512))).unwrap();
   status := unsafe(stat.stat((*char)(cstr), buf));
-  free(.Some(buf));
+  unsafe(free(.Some(buf)));
   status == int(0)
 });
 /// Read a whole file synchronously; `.None` on any failure (the caller
@@ -105,14 +105,14 @@ _z3_read_file_sync :: (fn(path : &String) -> Option(String))({
     return(Option(String).None);
   });
   result := ArrayList(u8).new();
-  buf := (*u8)(malloc(usize(4096)).unwrap());
+  buf := (*u8)(unsafe(malloc(usize(4096))).unwrap());
   while(true, {
     // i64 immediately: `ssize_t` has no nameable constructor, but casting
     // its RESULT is fine (module-manager.yo's note).
     n := i64(unsafe(unistd.read(fd, (*void)(buf), usize(4096))));
     cond(
       (n < i64(0)) => {
-        free(.Some((*void)(buf)));
+        unsafe(free(.Some((*void)(buf))));
         unsafe(unistd.close(fd));
         return(Option(String).None);
       },
@@ -120,13 +120,13 @@ _z3_read_file_sync :: (fn(path : &String) -> Option(String))({
       true => {
         (i : usize) = usize(0);
         while(i < usize(n), {
-          result.push((buf.add(i)).*);
+          result.push(unsafe((buf.add(i)).*));
           i = (i + usize(1));
         });
       }
     );
   });
-  free(.Some((*void)(buf)));
+  unsafe(free(.Some((*void)(buf))));
   unsafe(unistd.close(fd));
   match(
     String.from_utf8(result),
@@ -151,7 +151,7 @@ _z3_write_file_sync :: (fn(path : &String, contents : &String) -> bool)({
       bptr := match(
         contents.ptr(),
         .Some(p) => p,
-        .None => (*u8)(malloc(usize(1)).unwrap())
+        .None => (*u8)(unsafe(malloc(usize(1))).unwrap())
       );
       wrote := unsafe(stdio.fwrite((*void)(bptr), usize(1), contents.len(), fh));
       unsafe(stdio.fclose(fh));

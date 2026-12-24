@@ -14,10 +14,10 @@ impl(
   Counting(B),
   GlobalAlloc(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
-      block := B.alloc(addr_of(state.*.backing), size, align);
+      block := unsafe(B.alloc(addr_of(state.*.backing), size, align));
       cond(
         block.is_some() => {
-          _ := atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+          _ := unsafe(atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed));
           ()
         },
         true => ()
@@ -25,29 +25,29 @@ impl(
       block
     }),
     realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(
-      B.realloc(addr_of(state.*.backing), ptr, new_size, align)
+      unsafe(B.realloc(addr_of(state.*.backing), ptr, new_size, align))
     ),
     free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)({
       cond(
         ptr.is_some() => {
-          _ := atomic_fetch_sub_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+          _ := unsafe(atomic_fetch_sub_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed));
           ()
         },
         true => ()
       );
-      B.free(addr_of(state.*.backing), ptr, align);
+      unsafe(B.free(addr_of(state.*.backing), ptr, align));
     })
   ),
-  live : (fn(state : *Self) -> usize)(atomic_load_size_t(addr_of(state.*.blocks), memory_order_relaxed))
+  live : (fn(state : *Self) -> usize)(unsafe(atomic_load_size_t(addr_of(state.*.blocks), memory_order_relaxed)))
 );
 global_allocator :: Counting(SystemAlloc)(backing : System, blocks : atomic_size_t(usize(0)), report_at_exit : true);
 main :: (fn() -> unit)({
-  before := Counting(SystemAlloc).live(addr_of(global_allocator));
+  before := unsafe(Counting(SystemAlloc).live(addr_of(global_allocator)));
   {
     mut(xs) := ArrayList(i32).new();
     xs.push(i32(1));
-    println(`inside: ${Counting(SystemAlloc).live(addr_of(global_allocator)) - before}`);
+    println(`inside: ${unsafe(Counting(SystemAlloc).live(addr_of(global_allocator))) - before}`);
   };
-  println(`after: ${Counting(SystemAlloc).live(addr_of(global_allocator)) - before}`);
+  println(`after: ${unsafe(Counting(SystemAlloc).live(addr_of(global_allocator))) - before}`);
 });
 export(main);

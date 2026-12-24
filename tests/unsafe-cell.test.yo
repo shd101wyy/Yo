@@ -233,7 +233,7 @@ test("a closure's &UnsafeCell parameter is the caller's cell", {
 });
 test("raw_get and get_mut reach the payload", {
   mut(c) := UnsafeCell.new(i32(1));
-  q := UnsafeCell(i32).raw_get(addr_of(c));
+  q := unsafe(UnsafeCell(i32).raw_get(addr_of(c)));
   unsafe(consume(q.* = i32(4)));
   m := c.get_mut();
   m.* = (m.* + i32(1));
@@ -303,7 +303,7 @@ UcSlot :: (fn(comptime(T) : Type) -> comptime(Type))(newtype(_value : UnsafeCell
 impl(
   generic(T : Type),
   UcSlot(T),
-  set : (fn(self : &Self, value : T) -> unit)(__yo_ptr_write(self._value.get(), value))
+  set : (fn(self : &Self, value : T) -> unit)(unsafe(__yo_ptr_write(self._value.get(), value)))
 );
 UcMutLink :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : i32, next : UcSlot(Option(&mut(i32, p)))));
 comptime_expect_error(
@@ -449,10 +449,10 @@ test("a bare cell over an Option of a reference builds and reads its referent", 
 // reference. (A bare `Mutex(&i32)` is rejected earlier by `T <: Send`: a
 // `&T` implements neither thread marker.)
 _UcSendRef :: struct(r : &i32);
-impl(_UcSendRef, Send());
+unsafe(impl(_UcSendRef, Send()));
 _UcSendSyncRef :: struct(r : &i32);
-impl(_UcSendSyncRef, Send());
-impl(_UcSendSyncRef, Sync());
+unsafe(impl(_UcSendSyncRef, Send()));
+unsafe(impl(_UcSendSyncRef, Sync()));
 test("a sync Mutex, RwLock and OnceLock over a payload that holds a reference build", {
   x := i32(1);
   _m := Mutex(_UcSendRef).new(_UcSendRef(r : &x));
@@ -482,12 +482,12 @@ impl(
   alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
     s := self._s.get();
     unsafe(consume(s.*.a = v));
-    &mut s.*.a
+    unsafe(&mut s.*.a)
   }),
   alloc_b : (fn(self : &Self, v : i32) -> &mut(i32, self))({
     s := self._s.get();
     unsafe(consume(s.*.b = v));
-    &mut s.*.b
+    unsafe(&mut s.*.b)
   }),
   reset : (fn(self : &mut Self) -> unit)({
     s := self._s.get();
@@ -566,7 +566,7 @@ _UcTok :: struct(val : i64, prev : Option(&Self));
 _UcM :: struct(r : &mut i64);
 impl(
   _UcStore,
-  new : (fn() -> Self)(Self(_s : UnsafeCell.new(_UcStoreSlot(base : (*u8)(GlobalAllocator.malloc(usize(4096)).unwrap()), top : usize(0))))),
+  new : (fn() -> Self)(Self(_s : UnsafeCell.new(_UcStoreSlot(base : (*u8)(unsafe(GlobalAllocator.malloc(usize(4096))).unwrap()), top : usize(0))))),
   _take : (fn(self : &Self, size : usize) -> *void)({
     s := self._s.get();
     top := unsafe(s.*.top);
@@ -576,26 +576,26 @@ impl(
   put : (fn(generic(T : Type), self : &Self, v : T) -> &mut(T, self))({
     p := (*T)(self._take(size_of(T)));
     unsafe(__yo_ptr_write(p, v));
-    &mut p.*
+    unsafe(&mut p.*)
   }),
   // The stored argument after another one (an `alloc_list`'s `fill`).
   put_after : (fn(generic(T : Type), self : &Self, n : usize, v : T) -> &mut(T, self))({
     p := (*T)(self._take(size_of(T) + n));
     unsafe(__yo_ptr_write(p, v));
-    &mut p.*
+    unsafe(&mut p.*)
   }),
   put_h : (fn(self : &Self, v : _UcH) -> &mut(_UcH, self))({
     p := (*_UcH)(self._take(size_of(_UcH)));
     unsafe(__yo_ptr_write(p, v));
-    &mut p.*
+    unsafe(&mut p.*)
   }),
   put_ref : (fn(self : &Self, s : &str) -> &mut(_UcH, self))({
     p := (*_UcH)(self._take(size_of(_UcH)));
     unsafe(__yo_ptr_write(p, _UcH(r : s)));
-    &mut p.*
+    unsafe(&mut p.*)
   })
 );
-impl(_UcStore, Drop(drop : (fn(self : &mut Self) -> unit)(GlobalAllocator.free(.Some((*void)(unsafe(self._s.get().*.base)))))));
+impl(_UcStore, Drop(drop : (fn(self : &mut Self) -> unit)(unsafe(GlobalAllocator.free(.Some((*void)(unsafe(self._s.get().*.base))))))));
 _uc_put_via :: (fn(a : &_UcStore, s : &str) -> &mut(_UcH, a))(a.put(_UcH(r : s)));
 // A forwarder that stores its by-value holder parameter: the holder's origin is
 // the caller's, so the forwarder is accepted and its caller holds it.

@@ -9,26 +9,26 @@ impl(
   LiveCount,
   GlobalAlloc(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
-      block := SystemAlloc.alloc(addr_of(System), size, align);
+      block := SystemAlloc.alloc(unsafe(addr_of(System)), size, align);
       if(block.is_some(), {
-        _prev := atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+        _prev := unsafe(atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed));
       });
       block
     }),
     realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)({
-      grown := SystemAlloc.realloc(addr_of(System), ptr, new_size, align);
+      grown := SystemAlloc.realloc(unsafe(addr_of(System)), ptr, new_size, align);
       if(ptr.is_none() && grown.is_some(), {
-        _prev := atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+        _prev := unsafe(atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed));
       });
       grown
     }),
     free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)({
       if(ptr.is_some(), {
-        _prev := atomic_fetch_sub_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+        _prev := unsafe(atomic_fetch_sub_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed));
       });
-      SystemAlloc.free(addr_of(System), ptr, align);
+      SystemAlloc.free(unsafe(addr_of(System)), ptr, align);
     })
   ),
-  live : (fn(state : *Self) -> usize)(atomic_load_size_t(addr_of(state.*.blocks), memory_order_relaxed))
+  live : (fn(state : *Self) -> usize)(unsafe(atomic_load_size_t(addr_of(state.*.blocks), memory_order_relaxed)))
 );
 export(LiveCount);
