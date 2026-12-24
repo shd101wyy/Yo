@@ -37,6 +37,8 @@
   Operand,
   OperandList,
   Callee,
+  ClosureTrait,
+  RuntimeFn,
   AggregateKind,
   PrimOp,
   CastKind,
@@ -1729,16 +1731,105 @@ _v7_transfer :: (
     );
   });
 });
+/// Report statement `s` when `operand` is a `copy`; `position` names what
+/// takes the operand away whatever its type.
+_v7_must_move :: (
+  fn(
+    body : &Body,
+    s : usize,
+    operand : Operand,
+    position : &(str, static),
+    out : &mut ArrayList(Violation),
+    ensures((out.len() >= old(out.len())) && (out.len() <= (old(out.len()) + usize(1))))
+  ) -> unit
+)({
+  match(
+    operand,
+    .Copy(place) => _report(
+      out,
+      Rule.V7,
+      .Some(u32(s)),
+      .Some(body.places(usize(place)).local),
+      `s${s} copies ${place_text(body, place)} as ${position}, which is taken whatever its type: the operand is a move`
+    ),
+    .Move(_) => (),
+    .Const(_) => (),
+    .Func(_) => (),
+    .Static(_) => ()
+  );
+});
+/// The half of rule V7's `copy` that no type decides. Three statements take
+/// an operand away whatever its type, so that operand is a `move`: a
+/// closure call through `FnOnce` takes its receiver (decision 37: the
+/// evaluator marks the binding moved, and a second call is E0901),
+/// `FutureStart` takes the value it starts, and an `await` takes the future
+/// it polls. `type_requires_explicit_copy` answers false for a closure
+/// whose captures are all `Copy` and for a type that mentions an open type
+/// variable, so the type check of `_v7_transfer` accepts a `copy` there.
+/// Every other operand is taken or left as its type says.
+_v7_taken :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    match(
+      &body.stmts(s),
+      .Assign(_, rv) => match(
+        rv,
+        .Use(_) => (),
+        .Ref(_, _, _) => (),
+        .AddrOf(_) => (),
+        .Aggregate(_, _, _) => (),
+        .Call(callee, args) => match(
+          callee,
+          .Direct(_) => (),
+          .Indirect(_) => (),
+          .Dyn(_, _) => (),
+          .Closure(trait_, recv, _) => match(
+            trait_.*,
+            .Fn => (),
+            .FnMut => (),
+            .FnOnce => _v7_must_move(body, s, recv.*, "the receiver of a call through FnOnce", out)
+          ),
+          .Runtime(f, _) => if((f.* == RuntimeFn.FutureStart) && (args.count > u32(0)), {
+            _v7_must_move(body, s, body.operands(usize(args.first)), "the value of a future that is started", out);
+          })
+        ),
+        .Discriminant(_) => (),
+        .Len(_) => (),
+        .Prim(_, _, _) => (),
+        .Cast(_, _, _) => (),
+        .Opaque(_, _, _) => ()
+      ),
+      .Read(_) => (),
+      .Drop(_, _, _) => (),
+      .StorageDead(_) => (),
+      .Check(_, _, _) => (),
+      .Suspend(kind, _, value, _) => match(
+        value,
+        .Some(operand) => if(kind.* == SuspendKind.Await, {
+          _v7_must_move(body, s, operand.*, "the future an await polls", out);
+        }),
+        .None => ()
+      ),
+      .Asm(_, _, _, _) => (),
+      .Branch(_, _) => (),
+      .Jump(_) => (),
+      .Return => (),
+      .Diverge => ()
+    );
+  });
+});
 /// Rule V7. A place is read, moved, lent or dropped only where it is
 /// initialized on every path: after a `move` or a `drop` of a place, no
 /// place that overlaps it is used until a store assigns the moved place or
 /// one that holds it. `copy` only at a `Copy` type
-/// (`type_requires_explicit_copy`, the evaluator's own predicate). A path
+/// (`type_requires_explicit_copy`, the evaluator's own predicate), and
+/// never where the statement's form takes the operand (`_v7_taken`). A path
 /// that crosses a `deref-raw` is not followed: what lies behind a raw
 /// pointer is outside the model.
 _v7 :: (fn(body : &Body, cx : &_Cx, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   init := Bits.new(body.places.len());
   _solve_forward(body, cx, &init, true, _v7_transfer, _no_edge, out);
+  _v7_taken(body, out);
 });
 // ---------------------------------------------------------------------------
 // V9: two-phase references
