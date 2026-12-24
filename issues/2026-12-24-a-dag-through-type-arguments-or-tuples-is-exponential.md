@@ -14,7 +14,7 @@ S2 :: P(S1, S1);
 S3 :: P(S2, S2);
 ```
 
-and so on. `yo check` with v0.2.92 takes 9 s at depth 16, 10 s at 20 and 38 s at 24 (6 s of it is the prelude). `S1 :: Tuple(S0, S0);` and so on takes 6, 8 and 28 s.
+and so on. `yo check` with v0.2.92 takes 6 s at depth 16, 10 s at 22 and 20 s at 24 (6 s of each is the prelude); v0.2.93 takes the same. `S1 :: Tuple(S0, S0);` and so on takes 6, 11 and 19 s.
 
 ## Root cause
 

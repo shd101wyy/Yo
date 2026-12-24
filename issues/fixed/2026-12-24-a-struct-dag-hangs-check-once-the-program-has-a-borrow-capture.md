@@ -22,10 +22,10 @@ and so on to `S64 :: struct(a : S63, b : S63);` (the structs of `tests/cli-cases
 
 Three more field walks whose bound went up with it had the same shape: `_collect_type_borrows_inner` (every caller of `collect_type_borrows` and `type_is_second_class`), `_holds_dyn_by_value_inner`, and `_gens_held_by` (`src/evaluator/builtins/gen.yo`). `_opaque_result_ids` walks type arguments and tuple fields, once per path too.
 
-A fifth cause is old: v0.2.92 hangs as well when the DAG holds a type with a recursive component (`S0 :: struct(x : Option(JoinHandle(i32)))`; depth 20 takes 16 s, depth 22 over 30 s). The type universe's walk (`_universe_of`, `src/types/hierarchy.yo`) memoizes each type, except when its name-cycle guard fired below it, and that flag went up to every type above the cycle, so none of the DAG was memoized.
+A fifth cause is old: v0.2.92 hangs as well when the DAG holds a type with a recursive component (`S0 :: struct(x : Option(JoinHandle(i32)))`; depth 20 takes 16 s, depth 22 over 30 s). The type universe's walk (`_universe_of`, `src/types/hierarchy.yo`) memoizes each type, except when its cycle guard fired below it, and that flag went up to every type above the cycle. The guard also compared names, and the type under definition and every anonymous type (a generic struct's instance) are named "", so it fired where there was no cycle. None of the DAG was memoized.
 
 ## Fix
 
-`first_type_visit` (`src/types/utils.yo`): the walks keep the type objects they have met, sorted by address, and enter each once. The key is the type object, not its nominal id, because instances of one generic type can share an id and each must be entered. The universe's walk now records where on the path the guard cut: a cut inside a type's own subtree does not depend on the path to the type, so its result is memoized.
+`first_type_visit` (`src/types/utils.yo`): the walks keep the type objects they have met, sorted by address, and enter each once. The key is the type object, not its nominal id, because instances of one generic type can share an id and each must be entered. The universe's walk now knows a struct or an enum by its id, and records where on the path the guard cut: a cut inside a type's own subtree does not depend on the path to the type, so its result is memoized.
 
 Tests: `tests/cli-cases/deep-struct-dag-with-borrows-checks-fast` (a borrow capture, an origin, a future, an opaque result), and `tests/origins/unsound/inst2-origin-second-instance-*` (the borrow is in the second instance of a generic struct only).
