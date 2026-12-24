@@ -12731,7 +12731,8 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
     // exclusive loan): its origin is the reborrowed place, as the spelled
     // lend's is (R-LEND), and a holder of it freezes `m`
     // (issues/fixed/2026-11-11-a-mut-reference-field-read-by-value-is-copied-so-two-holders-share-one-exclusive-borrow.md).
-    if(is_mut_lend_value(ast_expr_id(&stripped)) && match(reference_field_read_mode(ast_expr_id(&stripped)), .Some(rf_mut) => rf_mut, .None => false), {
+    // So is `x.*` of `x : &mut &mut T` (`W(q)(m : x.*)`).
+    if(is_mut_lend_value(ast_expr_id(&stripped)) && t_slot_is_mut_ref(&reference_type_of_place(&stripped, &fi)), {
       _origin_push_lend(&stripped, true, env, ctx, out);
       return(());
     });
@@ -12768,14 +12769,10 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
       // Through a reference on the way (`self.xs.index(i)` with `self.xs :
       // &(ArrayList(T), p)`), R-DEREF: that reference's origin, not the
       // root's place — as the marker form's `_origin_push_lend` does.
-      match(
-        _lend_crossed_reference(&stripped, ctx),
-        .Some(crossed) => {
-          _origin_of_into(&crossed, env, ctx, out);
-          return(());
-        },
-        .None => ()
-      );
+      if(_lend_crossed_reference(&stripped, ctx).is_some(), {
+        _origin_push_lend(&stripped, rec_mut, env, ctx, out);
+        return(());
+      });
       // A recorded PLACE (a projection's, an index's, a reference-valued
       // field's): its root. A COMPUTED reference — a call's result,
       // `first(&xs)`, a method call over a temporary, `mkx().get()` — is no
@@ -13590,9 +13587,99 @@ _lend_crossed_reference :: (fn(operand : &AstExpr, ctx : &EvalContext) -> Option
   });
   Option(AstExpr).None
 });
+/// The type the reference place `node` (`x.*`, `h.r`, `xs(i)`) reads: a
+/// reference field read as the place it refers to records it beside the node
+/// (N1e-2); any other node has it as its type.
+reference_type_of_place :: (
+  fn(node : &AstExpr, fi : &ExprInfo, ensures(match(reference_field_read_mode(ast_expr_id(node)), .Some(m) => (t_slot_is_mut_ref(&r) == m), .None => true))) -> (r : TypeValue)
+)(
+  match(reference_field_read_type(ast_expr_id(node)), .Some(rt) => rt, .None => Rc.clone(fi.ty()))
+);
+/// The storage of `place` is reached through a reference: a reference
+/// binding's referent, or a step below one. A by-value holder's own field is
+/// not, nor is anything behind a raw pointer.
+place_is_behind_reference :: (
+  fn(
+    place : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    // A name is one only when a binding holds it.
+    ensures(!r || !ast_expr_is_atom(place) || (get_variables_from_env(env, ast_expr_token(place).*.value.*.clone()).len() > usize(0)))
+  ) -> (r : bool)
+)({
+  p := ast_rewritten_node(place);
+  match(
+    &p,
+    Rc(.Atom(_, bp_tok)) => match(get_variables_from_env(env, bp_tok.*.*.value.*.clone()).last(), .Some(v) => variable_is_reference_binding(v), .None => false),
+    Rc(.FnCall(_, bp_callee, Rc(bp_args), _, _)) => cond(
+      ast_expr_is_fn_call_of(&p, BF_DOT, Option(usize).Some(usize(2))) => match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&p)),
+        // `h.r.*` reads as `h.r`: the place the field refers to.
+        .Some(bp_i) => (
+          reference_field_read_is_place(ast_expr_id(&p), &bp_i.ty()) || match(
+            (bp_args.get(usize(0)), bp_args.get(usize(1))),
+            (.Some(base), .Some(step)) => cond(
+              (!ast_expr_is_atom_of(step, "*") || deref_is_owning_handle_step(base, ctx)) => place_is_behind_reference(base, env, ctx),
+              true => !deref_operand_is_raw_pointer(base, ctx)
+            ),
+            _ => false
+          )
+        ),
+        .None => false
+      ),
+      match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&p)), .Some(bp_i) => expr_info_index_trait_ptr_type(&bp_i).is_some(), .None => false) => place_is_behind_reference(bp_callee, env, ctx),
+      true => projection_call_mode_of(&p, ctx).is_some()
+    )
+  )
+});
+/// The lend of a place behind the reference `crossed` holds `crossed`'s own
+/// place too: a reborrow through a `&mut` reference, `&` or `&mut`, is
+/// unusable while that reference is, so it lives no longer than the borrow
+/// `crossed` was itself reached through (Rust's `&'a mut &'b mut T → &'a mut
+/// T`). A shared reference is `Copy`: what it points to is reached without the
+/// place that stores it, and the walk stops there. A computed reference (a
+/// call's result) is stored in no place; its own origin says it all (R-CALL).
+_reborrow_holds_path :: (
+  fn(
+    crossed : &AstExpr,
+    ctx : &EvalContext,
+    // Only a place whose type is known is one.
+    ensures(!r || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(crossed)).is_some())
+  ) -> (r : bool)
+)({
+  c := ast_rewritten_node(&ast_expr_strip_borrow_marker(crossed));
+  (ast_expr_is_atom(&c) || ast_expr_is_fn_call_of(&c, BF_DOT, Option(usize).Some(usize(2))) || _is_subscript_place(&c, ctx)) && match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(crossed)),
+    .Some(ci) => t_slot_is_mut_ref(&reference_type_of_place(crossed, &ci)),
+    .None => false
+  )
+});
+/// The reference stored at `crossed` is itself reached through a reference. A
+/// field that holds one reads as the place it refers to (`h.r`), so its
+/// holder is asked.
+_reference_is_behind_reference :: (
+  fn(
+    crossed : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    // A name reads no field.
+    ensures(!r || !ast_expr_is_atom(crossed) || reference_field_read_type(ast_expr_id(crossed)).is_none())
+  ) -> (r : bool)
+)({
+  if(reference_field_read_type(ast_expr_id(crossed)).is_none(), {
+    return(place_is_behind_reference(crossed, env, ctx));
+  });
+  n := ast_rewritten_node(crossed);
+  match(
+    &n,
+    Rc(.FnCall(_, _, Rc(rb_args), _, _)) => match(rb_args.get(usize(0)), .Some(holder) => place_is_behind_reference(holder, env, ctx), .None => false),
+    Rc(.Atom(_, _)) => false
+  )
+});
 /// R-LEND's push: the operand's place (a lend rooted at a name), with the
 /// marker's mode — or, through a reference on the way (R-DEREF), that
-/// reference's origin.
+/// reference's origin and, through a `&mut` one, the place it is stored in
+/// (`_reborrow_holds_path`).
 _origin_push_lend :: (fn(operand : &AstExpr, is_mut : bool, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace)) -> unit)({
   // A place behind a raw pointer (`&mut base.add(i).*`) is wherever the
   // pointer points: no binding of this function is its root (unsafe code
@@ -13604,6 +13691,25 @@ _origin_push_lend :: (fn(operand : &AstExpr, is_mut : bool, env : &Environment, 
     _lend_crossed_reference(operand, ctx),
     .Some(crossed) => {
       _origin_of_into(&crossed, env, ctx, out);
+      if(_reborrow_holds_path(&crossed, ctx), {
+        path := ArrayList(OriginRootPlace).new();
+        _origin_push_lend(&crossed, is_mut, env, ctx, &mut path);
+        // A holder whose drop may write through the reference stays borrowed
+        // to its end, as Rust's E0713 has it.
+        in_frame := (
+          !_reference_is_behind_reference(&crossed, env, ctx) && match(
+            _place_chain_root_atom(&crossed),
+            .Some(h_atom) => match(get_variables_from_env(env, ast_expr_token(&h_atom).*.value.*.clone()).last(), .Some(hv) => !type_reaches_user_drop(&variable_value_type(hv), &ctx.std_path), .None => false),
+            .None => false
+          )
+        );
+        (pi : usize) = usize(0);
+        while(pi < path.len(), pi = (pi + usize(1)), {
+          mut(entry) := path(pi).clone();
+          entry.place.path_only = (entry.place.path_only || in_frame);
+          _origin_push(entry, out);
+        });
+      });
       return(());
     },
     .None => ()
@@ -13907,7 +14013,9 @@ origin_scope_close :: (fn(roots_in : &ArrayList(OriginRootPlace), scope : &AstEx
     r := roots(i).clone();
     if(r.place.root_name.starts_with("#") || r.place.module_root || !_tok_in_span(&r.place.root_decl, &sc_lo, &sc_hi), {
       _origin_push(r, &mut out);
-    }, {
+      // A holder of the scope that the value only reached through: what it
+      // refers to has its own entry.
+    }, if(!r.place.path_only, {
       is_ref_binding := match(
         get_variables_from_env(env, r.place.root_name.clone()).last().cloned(),
         // Its own slot (rule O) is storage of the scope, gone with it.
@@ -13931,7 +14039,7 @@ origin_scope_close :: (fn(roots_in : &ArrayList(OriginRootPlace), scope : &AstEx
       }, {
         _origin_push(_origin_scoped_entry(&r), &mut out);
       });
-    });
+    }));
   });
   out
 });
@@ -14121,7 +14229,7 @@ _origin_push :: (fn(entry : OriginRootPlace, out : &mut ArrayList(OriginRootPlac
 /// and a text match dropped the temporary from the origin
 /// (issues/fixed/2026-11-19-a-reference-read-through-a-temporary-guard-outlives-the-guards-drop.md).
 _origin_same_place :: (fn(a : &LocalBorrowPlace, b : &LocalBorrowPlace) -> bool)({
-  if(!_lb_same_decl(a.root_name.clone(), &a.root_decl, b.root_name.clone(), &b.root_decl) || ((a.own_storage != b.own_storage) || ((a.through_cell != b.through_cell) || (a.steps.len() != b.steps.len()))), {
+  if(!_lb_same_decl(a.root_name.clone(), &a.root_decl, b.root_name.clone(), &b.root_decl) || ((a.own_storage != b.own_storage) || (a.path_only != b.path_only) || ((a.through_cell != b.through_cell) || (a.steps.len() != b.steps.len()))), {
     return(false);
   });
   (si : usize) = usize(0);
@@ -16235,7 +16343,7 @@ _bind_join_subset_check :: (fn(variable : &Variable, holder_ty : &TypeValue, hol
           true
         }, _subset_root_names_into(&rt.place.root_name, env, ctx, &mut rt_names, u32(0)));
         (ni : usize) = usize(0);
-        while(ni < rt_names.len(), {
+        while(!(rt.place.path_only && rt_is_local) && (ni < rt_names.len()), {
           v_name := match(rt_names.get(ni).cloned(), .Some(n) => n, .None => String.new());
           if(!holder_names.contains(&v_name) && (!val_spelled || val_names.contains(&v_name)), {
             try(_bind_join_reject(variable, is_body_parameter(variable, env), holder_ty, holder_names, &v_name, &rt.place.root_name, rt_is_local, value, ctx));
@@ -18859,6 +18967,25 @@ _reject_returned_parameter_slot :: (
   });
   .Ok(())
 });
+/// The type of the definition whose specialization's own body is being
+/// evaluated; `.None` elsewhere (a literal inside it included).
+_specialized_definition_type :: (
+  fn(ctx : &EvalContext, ensures(r.is_none() || ctx.currently_specializing_function.is_some())) -> (r : Option(TypeValue))
+)(
+  match(
+    &ctx.currently_specializing_function,
+    .Some(sf) => match(
+      &ctx.is_evaluating_function_body_or_async_block,
+      .Some(fb) => match(
+        &fb.func_value,
+        .Some(Rc(.FuncVal(fv, _))) => if((fv.*.*.func_id == sf.original_func_id) || (fv.*.*.func_id == sf.specialized_func_id), Option(TypeValue).Some(get_func_type(&sf.original_func_id)), Option(TypeValue).None),
+        _ => Option(TypeValue).None
+      ),
+      .None => Option(TypeValue).None
+    ),
+    .None => Option(TypeValue).None
+  )
+);
 /// O-2's `return_check` (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3,
 /// N2b's return rule over composite results, decision 43 O3): an origin in
 /// a result may name origin parameters or reference-typed parameters'
@@ -18912,7 +19039,13 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
       });
       // A result type that spells its origins (`-> V(a)`) names only those
       // places: a root at another parameter is outside it (E0923).
-      cr_names := match(&rc_ft, .Some(cr_t) => fn_result_composite_origin_names(&cr_t.*), .None => Option(SharedList(String)).None);
+      // In a specialization at `T := &U` the result type holds that elided
+      // origin beside the ones it spells, so the definition's type, where `T`
+      // is `T`, says which it spells.
+      cr_spelled := match(&rc_ft, .Some(cr_t) => fn_result_composite_origin_names(&cr_t.*), .None => Option(SharedList(String)).None);
+      cr_from_definition := cr_spelled.is_none();
+      cr_named_by := if(cr_from_definition, _specialized_definition_type(ctx), rc_ft.clone());
+      cr_names := match(&cr_named_by, .Some(nb) => fn_result_composite_origin_names(nb), .None => Option(SharedList(String)).None);
       try(_reject_returned_parameter_slot(&roots, ast_expr_token(e), env, ctx));
       // VERDICTS-74 rule 2 (cr_static, hoisted above): a parameter root the
       // result holds is E0923 as it is for a named origin, unless the
@@ -18929,7 +19062,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
             // the signature's `_result_origin_names_into` rejects the
             // spelled `-> &(T, xs)` form, this is the value side, and only
             // a reference-typed parameter's place may be named).
-            if(!t_slot_is_borrow(&variable_slot_type(&rv)), {
+            if(!t_slot_is_borrow(&variable_slot_type(&rv)) && !roots(oi).place.path_only, {
               try(
                 raise_flow_violation(
                   with_code(
@@ -18950,9 +19083,17 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
                 &cr_names,
                 .Some(cr_n) => {
                   cr_labels := match(cr_t, Rc(.Func({ meta : cr_m })) => Rc.clone(cr_m.*.*.param_labels), _ => shared_list(ArrayList(String).new()));
+                  // Under the definition's names, only an exclusive reborrow
+                  // through a parameter whose pointee holds one of them is
+                  // judged: the call roots the result where that pointee
+                  // points, not at the argument. Anything else may be a `T`'s
+                  // own, and the call keeps its argument borrowed.
+                  cr_judged := (!cr_from_definition || (roots(oi).is_mut && !roots(oi).place.path_only));
+                  cr_ft := match(&cr_named_by, .Some(nb) => Rc.clone(nb.*), .None => Rc.clone(cr_t.*));
                   (cr_i : usize) = usize(0);
-                  while(cr_i < cr_labels.len(), {
-                    if(match(cr_labels.get(cr_i), .Some(l) => (l == rv.*.name), .None => false) && !fn_param_in_result_origin(&cr_t.*, cr_i, &cr_n.*), {
+                  while(cr_judged && (cr_i < cr_labels.len()), {
+                    cr_asked := (!cr_from_definition || fn_param_pointee_in_result_origin(&cr_ft, cr_i, &cr_n.*));
+                    if(cr_asked && match(cr_labels.get(cr_i), .Some(l) => (l == rv.*.name), .None => false) && !fn_param_in_result_origin(&cr_ft, cr_i, &cr_n.*), {
                       try(
                         raise_flow_violation(
                           with_code(
@@ -18989,7 +19130,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
                 )
               );
             });
-          }, if(!rv.*.is_module_level(), {
+          }, if(!rv.*.is_module_level() && !roots(oi).place.path_only, {
             try(
               raise_flow_violation(
                 with_code(
@@ -20018,6 +20159,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
 });
 export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, settle_literal_component, reject_ambiguous_reference, note_literal_name, clear_literal_name, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary, _pos_place_path, _ctor_param_name_at, _field_read_receiver_instance);
 export(method_call_fn_type, type_argument_is_invariant, _unlabeled_value);
+export(reference_type_of_place, place_is_behind_reference);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_register_match_held, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper);
 export(
   LocalBorrowPlace,

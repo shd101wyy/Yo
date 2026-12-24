@@ -1,0 +1,26 @@
+// expect: E0923
+// A generic body, called at a `T` that is itself a `&mut`.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+hold :: (fn(generic(T : Type, q : Origin), x : &mut&mut(T, q)) -> &mut(T, q))(&mut x.*.*);
+main :: (fn() -> unit)({
+  mut(xs) := one();
+  mut(r) := &mut xs;
+  mut(rr) := &mut r;
+  e := hold(&mut rr).*.index(usize(0));
+  grow(&mut hold(&mut rr).*.*);
+  println(e);
+});
+export(main);

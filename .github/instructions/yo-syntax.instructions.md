@@ -554,7 +554,8 @@ main :: (fn() -> unit)({
   the holder move-only unless it derives `Copy, Clone`. An `ArrayList(&T)` carries its element's origins
   (`s.split(",").collect(ArrayList(&str))` borrows `s`), and a cell over a reference (`RefCell(&T)`,
   `UnsafeCell(&mut T)`) carries it invariant (E0923; decision `N2d-cell`); a reborrow stored through a cell or
-  a parameter keeps its source borrowed (`param-store-reborrow`). A reference inside another container or a
+  a parameter keeps its source borrowed (`param-store-reborrow`). A reborrow through a `&mut` that is itself
+  behind a reference (`&mut x.*.*`, `&mut self.m.*`) is for the outer borrow, never for the inner origin (E0923). A reference inside another container or a
   counted handle (`HashMap(K, &V)`, `Deque(&T)`, `Rc`, `Arc`) or one erased into a `Dyn` (`dyn(Box.new(v))`)
   is E0909.
 

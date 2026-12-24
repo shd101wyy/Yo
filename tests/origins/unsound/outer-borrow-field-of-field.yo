@@ -1,0 +1,30 @@
+// expect: E0923
+// The `&mut` crossed is a holder's field and the place is below it: `x.b.v` through `x : &mut H(q)`.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &mut(ArrayList(i32), p)));
+B :: struct(v : ArrayList(i32));
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(b : &mut(B, p)));
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+take :: (fn(generic(q : Origin), x : &mut H(q)) -> W(q))(W(q)(m : &mut x.b.v));
+main :: (fn() -> unit)({
+  mut(b) := B(v : one());
+  mut(r) := H(b)(b : &mut b);
+  s := take(&mut r);
+  t := take(&mut r);
+  e := s.m.index(usize(0));
+  grow(&mut t.m.*);
+  println(e);
+});
+export(main);
