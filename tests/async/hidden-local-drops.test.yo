@@ -173,22 +173,22 @@ test("the cell behind a borrow is released with the borrow's scope", {
   _expect(i32(1));
 });
 
-Node :: struct(d : D, next : Option(Rc(Node)));
+Node :: struct(d : D, next : Option(Rc(Self)));
 /// A borrow that is re-pointed holds the one cell it stands in.
 _step_pin :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     (mut(round) : i32) = i32(0);
     (mut(sum) : i32) = i32(0);
     while(round < i32(2), round = (round + i32(1)), {
-      head := Rc.new(Node(d : D(n : i32(1)), next : .Some(Rc.new(Node(d : D(n : i32(10)), next : .None)))));
-      mut(cur) := &head.*;
+      list := Option(Rc(Node)).Some(Rc.new(Node(d : D(n : i32(1)), next : .Some(Rc.new(Node(d : D(n : i32(10)), next : .None))))));
+      mut(cur) := &list;
       (mut(on) : bool) = true;
       while(on, {
-        sum = (sum + cur.d.n);
         match(
-          &cur.next,
-          .Some(next) => {
-            cur = &next.*.*;
+          cur,
+          .Some(n) => {
+            sum = (sum + n.*.*.d.n);
+            cur = &n.*.*.next;
           },
           .None => {
             on = false;
