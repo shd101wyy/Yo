@@ -26,6 +26,9 @@ A root whose place is a by-value parameter's own storage (`_is_own_frame_paramet
 
 At `t : &mut Option(T)` the holder names no origin and nothing is compared, for a parameter as for a local: `issues/2026-12-24-a-local-is-stored-whole-through-a-parameter-typed-by-a-type-variable.md`, open.
 
-One right program is refused now that was accepted: `t.* = v.get(i).copied()` with `v : ArrayList(&(T, p))` taken by value. The result of `.copied()` counts as holding `v`. A local list in place of `v` was refused already. Write `t.* = .Some(v(i))`, or take `v` by reference.
+Two right programs are refused now that were accepted, both as they are for a local in place of the parameter, and as the first is in a `return`:
+
+- `t.* = .Some(&h.r.*)` with `h : H(p)` taken by value, where the field `r` is a reference: the reborrow counts as pointing into `h`. Write `t.* = .Some(h.r)`.
+- `t.* = v.get(i).copied()` with `v : ArrayList(&(T, p))` taken by value: what `.copied()` returns counts as holding `v`. Write `t.* = .Some(v(i))`, or take `v` by reference.
 
 Tests: `tests/origins/unsound/by-value-param-place-*.yo`.
