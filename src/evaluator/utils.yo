@@ -12848,6 +12848,19 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
     },
     _ => ()
   );
+  // R-INDEX: an element read out of a collection (`xs(i)`) holds what the
+  // collection's elements hold, whether the element is a reference, read at
+  // its pointee's type or its own, or a value that holds one.
+  if(_is_subscript_place(&stripped, ctx), {
+    match(
+      &stripped,
+      Rc(.FnCall(_, ix_base, _, _, _)) => if(_type_holds_storable_loan(&fi.ty()) || match(&expr_info_index_trait_ptr_type(&fi), .Some(Rc(.Pointer(ix_elem))) => _type_holds_storable_loan(ix_elem), _ => false), {
+        _element_held_into(&ix_base.*, env, ctx, out);
+      }),
+      Rc(.Atom(_, _)) => ()
+    );
+    return(());
+  });
   // R-NONE: an expression whose type carries no origin has no set — EXCEPT a
   // call whose callee's result IS a reference: a reference VALUE in an
   // argument or binding position (a call's result passed bare to a `&`
@@ -13126,7 +13139,8 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
 /// What the result of a shared projection call is rooted at when its root
 /// argument `arg` is a shared reference VALUE the call reads through, not a
 /// place it lends: a read of a `&` reference field (`self.xs`, or `self.xs.*`,
-/// with `xs : &(ArrayList(T), p)`), or a shared reference binding whose held
+/// with `xs : &(ArrayList(T), p)`), of an element that is one (`k(i)`), or a
+/// shared reference binding whose held
 /// set is recorded (`g_ref_payload_held`: a `&` payload of a `match`, a
 /// binding of such a call's result). A `&` reference is copied by the read,
 /// so the result points where it points (`origin_of`'s R-FIELD and R-READ:
@@ -13177,6 +13191,21 @@ reference_value_root_held :: (fn(arg : &AstExpr, env : &Environment, ctx : &Eval
       Rc(.Atom(_, _)) => false
     )
   );
+  // An element that is a shared reference (`k(i)`, `k : ArrayList(&str)`) is
+  // a value read out of the collection too (`origin_of`'s R-INDEX).
+  if(_is_subscript_place(&a, ctx), {
+    return(
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&a)),
+        .Some(ei) => match(
+          expr_info_index_trait_ptr_type(&ei),
+          .Some(Rc(.Pointer(e_ty))) => match(t_refine_inner(&e_ty), Rc(.Reference(_, false, _)) => Option(ArrayList(OriginRootPlace)).Some(origin_of(&a, env, ctx)), _ => Option(ArrayList(OriginRootPlace)).None),
+          _ => Option(ArrayList(OriginRootPlace)).None
+        ),
+        .None => Option(ArrayList(OriginRootPlace)).None
+      )
+    );
+  });
   if(!is_field_read, {
     return(Option(ArrayList(OriginRootPlace)).None);
   });
@@ -13403,13 +13432,19 @@ _deref_read_held_into :: (
     match(
       referents.get(ri).cloned(),
       .Some(rp) => {
-        before := out.len();
-        _holder_roots_named_into(rp.place.root_name.clone(), &rp.place.root_decl, out);
-        _holder_live_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &ast_expr_token(r), out);
+        in_referent := ArrayList(OriginRootPlace).new();
+        _holder_roots_named_into(rp.place.root_name.clone(), &rp.place.root_decl, &mut in_referent);
+        _holder_live_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &ast_expr_token(r), &mut in_referent);
+        // A referent last named before this read ended its joins' ranges
+        // there, and still holds what they stored.
+        if(in_referent.len() == usize(0), {
+          _holder_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &mut in_referent);
+        });
+        for(&in_referent, held => _origin_push(held.clone(), out));
         rp_param := match(get_variables_from_env(env, rp.place.root_name.clone()).last().cloned(), .Some(pv) => pv.*.is_parameter(), .None => false);
         // A parameter's own slot (rule O) holds the caller's reference, which
         // the parameter's name stands for.
-        if((out.len() == before) && (!rp_param || rp.place.own_storage), {
+        if((in_referent.len() == usize(0)) && (!rp_param || rp.place.own_storage), {
           mut(held) := rp.clone();
           held.place.own_storage = (rp.place.own_storage && !rp_param);
           _origin_push(held, out);
@@ -13883,10 +13918,40 @@ _slot_held_into :: (
       .Some(si) => _origin_field_into(s, &si, env, ctx, out),
       .None => ()
     ),
-    _is_subscript_place(s, ctx) => match(s, Rc(.FnCall(_, sub_callee, _, _, _)) => _origin_held_into(&sub_callee.*, env, ctx, out), Rc(.Atom(_, _)) => ()),
+    _is_subscript_place(s, ctx) => match(s, Rc(.FnCall(_, sub_callee, _, _, _)) => _element_held_into(&sub_callee.*, env, ctx, out), Rc(.Atom(_, _)) => ()),
     true => _origin_of_into(s, env, ctx, out)
   )
 );
+/// What an element of the collection `base` holds: what `base` holds, never
+/// `base` itself. Through a local reference to the collection (`r := &xs`,
+/// `r(i)`) it is what the collection it refers to holds.
+_element_held_into :: (
+  fn(
+    base : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    out : &mut ArrayList(OriginRootPlace),
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)({
+  written := ast_rewritten_node(&ast_expr_strip_borrow_marker(base));
+  // `v.*` with `v := &k(a..b)`, a reference to an unsized view, keeps its star
+  // in the tree; one to a sized collection is rewritten to the atom.
+  node := match(
+    &written,
+    Rc(.FnCall(_, _, Rc(eh_args), _, _)) => match(
+      eh_args.get(usize(0)),
+      .Some(eh_ref) => if(ast_expr_is_atom(eh_ref) && (ast_expr_is_fn_call_of(&written, BF_DOT, Option(usize).Some(usize(2))) && match(eh_args.get(usize(1)), .Some(eh_star) => ast_expr_is_atom_of(eh_star, "*"), .None => false)), eh_ref.clone(), written.clone()),
+      .None => written.clone()
+    ),
+    Rc(.Atom(_, _)) => written.clone()
+  );
+  base_var := match(&node, Rc(.Atom(_, eh_tok)) => get_variables_from_env(env, eh_tok.*.*.value.*.clone()).last().cloned(), Rc(.FnCall(_, _, _, _, _)) => Option(Variable).None);
+  is_local_reference := match(&base_var, .Some(v) => (variable_is_reference_binding(v) && !v.*.*.is_parameter()), .None => false);
+  if(!is_local_reference || !_deref_read_held_into(&node, env, ctx, out), {
+    _origin_held_into(&node, env, ctx, out);
+  });
+});
 /// The operand `s` of a lend of its own slot is no place, so the lend is of a
 /// hidden statement local (rule O5): any call but a subscript, one that
 /// returns a reference included, or a field of such a value.
@@ -16885,6 +16950,11 @@ _static_value_roots :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext,
   // Rule 3: a read of a place whose type spells only `static` holds no
   // place, whatever place it is read through.
   if(_static_place_read(e, ctx), {
+    return(());
+  });
+  // An element read `l(i)` holds what `l` holds, a parameter's included.
+  if(_is_subscript_place(e, ctx), {
+    match(e, Rc(.FnCall(_, sub_base, _, _, _)) => _static_value_roots(&sub_base.*, env, ctx, out), Rc(.Atom(_, _)) => ());
     return(());
   });
   // A lowered call (`try`, a shape form) holds what the code it lowers to
