@@ -61,7 +61,7 @@
 { dump_body } :: import("../../yir/dump.yo");
 { YirKind, StmtForm, ConstForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
-{ lower_const, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
+{ lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind } :: import("./bindings.yo");
 { lower_control } :: import("./control.yo");
@@ -581,7 +581,16 @@ _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.sc
   info := try(lx.info(node));
   match(
     info.source_variable(),
-    .Some(v) => if(!lx.has_local(&v) && node_is_constant(lx, node), _lower_known(lx, node, Reach.Atom, want), lower_identifier(lx, node)),
+    .Some(v) => {
+      if(!lx.has_local(&v) && node_is_constant(lx, node), {
+        // Asked for as a place: the constant's own object.
+        if(match(want, .Place => true, _ => false), {
+          match(try(static_place(lx, node, &v)), .Some(object) => return(.Ok(Lowered.At(place : object))), .None => ());
+        });
+        return(_lower_known(lx, node, Reach.Atom, want));
+      });
+      lower_identifier(lx, node)
+    },
     .None => cond(
       node_is_constant(lx, node) => _lower_known(lx, node, Reach.Atom, want),
       true => .Err(lx.fault("atom", `the atom \`${head_of(node)}\` names no variable and has no known value`, node))
