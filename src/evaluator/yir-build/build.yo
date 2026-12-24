@@ -624,6 +624,24 @@ _validated :: (fn(body : &Body, root : &AstExpr, ensures(ok || g_keep || g_surve
   });
   true
 });
+/// Whether `body` has an `opaque` rvalue and no `suspend` statement: an
+/// operator left in the tree outside a body the frames pass still has to
+/// cut (LOWERED_IR §5.3: `opaque` is L1's allowance). Counted "holds opaque".
+_holds_opaque :: (fn(body : &Body, ensures(!holds || (body.stmts.len() > usize(0)))) -> (holds : bool))({
+  (mut(opaque) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < body.stmts.len(), i = (i + usize(1)), {
+    is_suspend := match(&body.stmts(i), .Suspend(_, _, _, _) => true, _ => false);
+    if(is_suspend, {
+      return(false);
+    });
+    is_opaque := match(&body.stmts(i), .Assign(_, rv) => match(rv, .Opaque(_, _, _) => true, _ => false), _ => false);
+    if(is_opaque, {
+      opaque = true;
+    });
+  });
+  opaque
+});
 /// Lower the body `spec` describes, validate it and count it; then the
 /// literal bodies its walk reached, each as a body of its own.
 _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_counted >= old(g_counted))) -> unit)(
@@ -648,6 +666,9 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
             return(());
           });
           _count(String.from("lowered"));
+          if(_holds_opaque(&built.body), {
+            _count(String.from("holds opaque"));
+          });
           // A copy: nothing is called while the module-level value is lent.
           wanted := g_dump.clone();
           match(
