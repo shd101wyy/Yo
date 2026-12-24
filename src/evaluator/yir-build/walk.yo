@@ -331,6 +331,9 @@ Lower :: struct(
   variable_tags : HashMap(String, String),
   /// How many type variables of the body are written with each name.
   variable_names : HashMap(String, usize),
+  /// A local is being declared whose type the program did not write
+  /// (`declare_inferred`): its positions get no bound row.
+  inferring : bool,
   /// What the type variables of the body's function type are bound to in
   /// this instance (`bind_instance`): the tables of the signature are read
   /// from the function type's slots under them.
@@ -476,6 +479,7 @@ impl(
       origin_ids : HashMap(String, OriginId).new(),
       variable_tags : HashMap(String, String).new(),
       variable_names : HashMap(String, usize).new(),
+      inferring : false,
       bindings : ArrayList(TypeBinding).new(),
       foreign : HashMap(String, Option(OriginId)).new(),
       param_tables : ArrayList(TypePositions).new(),
@@ -605,6 +609,25 @@ impl(
     _old := self.vars.insert(key, l);
     try(self.enter_origins(l));
     .Ok(l)
+  }),
+  /// `declare` for a binding whose type the program did not write (`x := e`,
+  /// a pattern's binding): the origins its type names were inferred, so no
+  /// position of the local gets a bound row, and each is a plain variable. A
+  /// bound is what the program wrote over a place
+  /// (`(ra : &(i32, x)) = …`), which `declare` enters.
+  declare_inferred : (
+    fn(
+      self : &mut Self,
+      v : &Variable,
+      kind : LocalKind,
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (kind != LocalKind.Temp), self.scopes.len() > usize(0)),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true) && !self.inferring)
+    ) -> (r : Result(LocalId, Stop))
+  )({
+    self.inferring = true;
+    r := self.declare(v, kind);
+    self.inferring = false;
+    r
   }),
   /// Add the local of a parameter: as `declare` with `LocalKind.Param`, and
   /// its origin rows are read from `sig`, the parameter's slot in the body's
@@ -1202,9 +1225,9 @@ impl(
       },
       !declared.is_empty() => self.note("origin row left out: a bound that names an origin parameter beside a local"),
       // A bound is what the program wrote over a place. The type of a
-      // temporary or a hidden local is inferred: its position is a plain
-      // variable.
-      (kind != LocalKind.Named) => self.note("origin row left out: an inferred position of a local the source does not name"),
+      // temporary or a hidden local is inferred, and so is that of a binding
+      // declared with `declare_inferred`: its position is a plain variable.
+      ((kind != LocalKind.Named) || self.inferring) => self.note("origin row left out: an inferred position"),
       true => {
         mut(places) := lent.clone();
         (mut(n) : usize) = usize(0);
@@ -2101,7 +2124,7 @@ impl(
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
-    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _ } => bb.finish())
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _ } => bb.finish())
   )
 );
 // ---------------------------------------------------------------------------
