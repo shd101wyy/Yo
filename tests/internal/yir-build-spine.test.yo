@@ -135,6 +135,10 @@ _STATICS :: "keep :: (fn(generic(A : Type), a : A, o : &mut Option(A)) -> unit)(
 /// `t = use(static C)`, not a copy of `C` in a temporary of the frame,
 /// which the result could not hold a loan of.
 _LENDS :: "Foo :: struct(n : i32);\nC :: Option(Foo).Some(Foo(n : i32(7)));\nesc :: (fn(q : &Foo) -> Option(&(Foo, q)))(match(&C, .Some(v) => .Some(v), .None => .None));\n";
+/// The type of `g` still names `keep`'s variable `F`, which `whole` has
+/// no origin for: the local has no row there, and the closure's loan of
+/// `n` flows into an ordinary variable, not into a rigid `'F.0`.
+_FOREIGN :: "keep :: (fn(generic(F : Type), f : F, where(F <: (Fn() -> i32))) -> F)(f);\nwhole :: (fn(n : i32) -> i32)({\n  g := keep({ &n }() => (n.* + i32(1)));\n  g()\n});\n";
 /// Heads of the other families.
 _OTHERS :: "total :: (fn(n : i32) -> i32)({\n  (mut(sum) : i32) = i32(0);\n  (mut(i) : i32) = i32(0);\n  while(i < n, i = (i + i32(1)), {\n    sum = (sum + i);\n  });\n  sum\n});\ntwice :: (fn(n : i32) -> i32)({\n  total(n) + total(n)\n});\n";
 
@@ -224,6 +228,19 @@ test("yir build, spine: the place of a `::` constant is its static object", {
   assert(run.dumps.contains(" = use(static "), "the constant's object is not taken as a static");
   assert(run.dumps.contains(" = ref(&, _2.*)"), "the scrutinee is not a reborrow through the static object's reference");
   assert(!run.dumps.contains("use(const Option(Foo)"), "the constant is copied into a temporary of the frame");
+});
+test("yir build, spine: a local whose type names another function's type variable has no row for it", {
+  run := _lower("foreign", _FOREIGN, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  // The instance of `keep`, the closure and `whole`, which is the last.
+  assert(run.bodies == usize(3), "the bodies are not the instance of `keep`, the closure and `whole`");
+  whole := run.dumps.find("body whole  kind=fn").unwrap_or(usize.MAX);
+  assert(whole != usize.MAX, "`whole` was not lowered");
+  if(run.dumps.find("'F.0", whole).is_some(), {
+    println(&run.dumps);
+  });
+  assert(run.dumps.find("'F.0", whole).is_none(), "`whole` has an origin of `keep`'s type variable");
 });
 test("yir build, spine: a program lowers to the same bytes twice", {
   first := _lower("blocks", _BLOCKS, YirMode.All, io);
