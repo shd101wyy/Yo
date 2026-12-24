@@ -727,12 +727,13 @@ impl(
   ///
   /// A position bound at each call of a function type has no row. A spelled
   /// name that is neither an origin parameter of this body's function nor a
-  /// live local is an origin of the place the instance was made in, which
-  /// reached the body through a type argument: a declared origin of that
-  /// name, with no known relation, counted
-  /// (`origin named from outside the body: …`). A bound that names an
-  /// origin parameter beside a local leaves the position without a row and
-  /// is counted (`origin row left out: …`).
+  /// live local is, in a parameter, the result or the capture record, an
+  /// origin of the place the instance was made in, which reached the body
+  /// through a type argument: a declared origin of that name, with no known
+  /// relation, counted (`origin named from outside the body: …`). In any
+  /// other local such a name leaves the position without a row, as does a
+  /// bound that names an origin parameter beside a local; both are counted
+  /// (`origin row left out: …`).
   enter_origins : (
     fn(self : &mut Self, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
   )({
@@ -850,11 +851,14 @@ impl(
               self._row_named(l, k, o, true);
             })
           ),
-          // An origin parameter of a constructor, still unbound.
-          _ => {
+          // An origin parameter of a constructor, still unbound: rigid in
+          // the signature, where a caller promises it; in any other local
+          // it is no name of the body (`a := h.r` with the field's type
+          // `&(T, o)`), and the position stays an ordinary variable.
+          _ => if(in_signature, {
             o := self._named_origin(type_to_string(&p.origin), OriginKind.Declared);
             self._row_named(l, k, o, true);
-          }
+          })
         );
         return(())
       }
@@ -871,10 +875,16 @@ impl(
         match(
           self._local_named(&name),
           .Some(x) => named.push(x),
-          // An origin of the place an instance was made in, which reached
-          // this body through a type argument (`IterMap(I, B, F).next`
-          // with an item `&(str, p)`): rigid here, with no known relation.
+          // In the signature: an origin of the place an instance was made
+          // in, which reached this body through a type argument
+          // (`IterMap(I, B, F).next` with an item `&(str, p)`): rigid here,
+          // with no known relation. In any other local the name is none of
+          // the body's, and the position stays an ordinary variable.
           .None => {
+            if(!in_signature, {
+              self.note("origin row left out: a spelled name is neither an origin parameter of the body nor a live local");
+              return(());
+            });
             self.note("origin named from outside the body: a spelled name is neither an origin parameter of the body nor a live local");
             o := self._named_origin(name, OriginKind.Declared);
             declared.push(o);
