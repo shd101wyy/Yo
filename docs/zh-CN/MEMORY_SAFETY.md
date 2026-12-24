@@ -1,18 +1,18 @@
 # 内存安全
 
-Yo **默认是内存安全的**。作为普通用户编写的代码无法解引用悬空指针、越界访问数组、双重释放或以其他方式触发未定义行为。这个保证分两部分。引用在编译期检查，与 Rust 相同，但大多数代码省略了它们的来源，因此你很少需要写出来（[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md)）。其余部分是结构性的：导致 C 语言出现内存不安全的构造（原始指针、取地址、指针算术、FFI、内联汇编）在安全代码中根本不可用。在静态分析到达极限的地方，受检单元（`RefCell(T)`、`Mutex(T)`）会把冲突访问转为确定性 panic 或等待，而非静默内存破坏。
+Yo **默认是内存安全的**。作为普通用户编写的代码无法解引用悬空指针、越界访问数组、双重释放或以其他方式触发未定义行为。这个保证分两部分。引用在编译期检查，与 Rust 相同，但大多数代码省略了它们的来源，因此你很少需要写出来（[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md)）。其余部分是结构性的：导致 C 语言出现内存不安全的操作（经原始指针读取、取地址、指针算术、FFI、内联汇编）写在 `unsafe(...)` 之外就是编译错误。在静态分析到达极限的地方，受检单元（`RefCell(T)`、`Mutex(T)`）会把冲突访问转为确定性 panic 或等待，而非静默内存破坏。
 
-标准库内部使用原始指针来构建你调用的安全抽象。那部分代码通过 `pragma(Pragma.AllowUnsafe);` 在文件级别选择进入 unsafe-capable 模式，并作为可信基础进行审计。你的代码保持干净。
+标准库内部使用原始指针来构建你调用的安全抽象。其中每一个这样的操作都写在 `unsafe(...)` 里，这些被标记的代码作为可信基础进行审计。你的代码保持干净。
 
-本页从用户视角描述安全模型：你可以写什么、不可以写什么、标准库如何在不暴露原始指针的情况下提供原地修改、以及如何在确实需要的情况下（绑定 C 库、编写你自己的分配器）选择进入 unsafe-capable 模式。
+本页从用户视角描述安全模型：你可以写什么、不可以写什么、标准库如何在不暴露原始指针的情况下提供原地修改、以及在确实需要的情况下（绑定 C 库、编写你自己的分配器）如何书写 `unsafe(...)`。
 
 ## 契约
 
 ```
-安全的 Yo 代码无法表达未定义行为。
+`unsafe(...)` 之外的代码无法表达未定义行为。
 ```
 
-这就是规则。它通过把可能触发 UB 的构造从用户的词汇表中移除来强制，而不是通过证明这些构造不存在。这个模型与 Swift、Go、Java 一致：用户面向的安全表面 + 一个允许使用原始内存的小型可信基础（标准库）。
+这是设计目标。目前没有对它的证明；编译器尚未做到的情形是已知的，并有清单（[见下文](#这个模型不保证什么)）。它通过拒绝每一个写在 `unsafe(...)` 之外的原始操作来强制，而不是通过证明这些操作无害。这个模型与 Swift、Go、Java 一致：面向用户的安全表面，加上一个小型可信基础（主要是标准库），它只在被标记的位置使用原始内存。
 
 ## 安全代码能做什么
 
@@ -27,7 +27,7 @@ Yo **默认是内存安全的**。作为普通用户编写的代码无法解引�
 - **显式能力与处理器、async/await、comptime。** 完全可用。
 - **原地修改。** 通过 `name : &mut T` 参数 —— 下面会讲。
 
-这是默认的用户体验。不需要 pragma、不需要 `addr_of(...)` 调用、不需要 `*(T)` 类型、不需要 `unsafe(...)` 包装：
+这是默认的用户体验。不需要 `addr_of(...)` 调用、不需要 `*(T)` 类型、不需要 `unsafe(...)` 包装：
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
@@ -51,32 +51,57 @@ main :: (fn() -> unit)({
 
 ## 安全代码不能做什么
 
-在没有 `pragma(Pragma.AllowUnsafe);` 的文件中，下列每一项都是编译错误。每个错误都附带"请改用"提示。
+原始指针（`*(T)`）和其他值一样是一个值：任何文件都可以写出这个类型，持有、存储、返回、比较原始指针，或把它转换成另一种指针类型。需要 `unsafe(...)` 的是**使用**指针，以及编译器无法检查的其他操作。下列每一项写在 `unsafe(...)` 之外都是错误 **E1001**：
 
-| 构造                                                | 诊断（简短）                                                                     | 安全替代方案                                                                                                           |
-| --------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| 参数、字段或返回值中的 `*(T)` 类型                  | "raw pointer types are not available in safe code"                               | 自有集合（`ArrayList`/`String`）、`name : &mut T`、`Rc(T)`/`Arc(T)`，或标准库包装 |
-| `addr_of(expr)` 取地址                                    | "this expression has type `*(T)`, which is not available in safe code"           | `name : &mut T` 参数，或直接传自有集合                                                                               |
-| 持有原始指针**值**（指针迭代器的 `it.next()` 交出 `Option(*(T))`） | "Raw pointer values are not available in safe code"                              | `for(&coll, x => …)`（只读）或 `for(&mut coll, x => …)`（原地）在循环期间借用元素；迭代器组合子（`count`、`map`）仍可用 |
-| 交出存储的 API 一律以原始指针形式交出（`s.ptr()`、`xs.ptr()`） | "Raw pointer values are not available in safe code"                 | 通过安全 API 读取或复制字节（`len()`、索引、`s(a..b)`）；原始视图是标准库内部管道 |
-| `unsafe(...)` 调用                                  | "`unsafe(...)` is not available in safe code"                                    | 使用标准库的安全 API，或在确实需要原始操作时加 `pragma(Pragma.AllowUnsafe);`                                           |
-| `asm(...)` 块                                       | "inline assembly is not available in safe code"                                  | 同上                                                                                                                   |
-| `extern(...)` / `c_include(...)` 声明               | "extern FFI declarations are not available in safe code"                         | 调用标准库包装（如 `std/sys`、`std/fs`）                                                                               |
-| 指针算术（`.add(n)`、`.sub(n)`、`.offset_from(q)`） | "pointer arithmetic requires raw pointers, which are not available in safe code" | 在 `ArrayList(T)` / `Array(T, N)` 上使用索引                                                                           |
-| 在指针上 `consume(p.* = v)`                         | "`consume` on a pointer deref requires raw pointers"                             | 对安全类型使用 `:=` 进行所有权转移                                                                                     |
-| `__yo_drop_in_place(p)`，原地析构内建函数           | "`__yo_drop_in_place(...)` is not available in safe code"                        | 用 `drop(x)` 提前结束一个值：它把 `x` 移入，之后再使用就是错误。通过裸指针拥有的槽位，在 pragma 下用 `drop_in_place(p)` 销毁 |
-| 读取 `union(...)` 成员（`u.x`、`{ x } := u`）                | "Reading union member `x` of `U` requires `pragma(Pragma.AllowUnsafe);` in this file" | 使用 `enum` 加 `match`：union 不记录最后写入的是哪个成员，把其他成员的字节当作 `bool`、枚举或引用读取是未定义行为。构造 union 和写入成员仍然合法 |
+| 原始操作 | 示例 | 安全替代方案 |
+| --- | --- | --- |
+| 经指针读取或写入 | `p.*`、`p.* = v`、`consume(p.* = v)` | 索引、`for(&coll, x => …)`、`name : &mut T` 参数 |
+| 取地址 | `addr_of(x)` | `&x` 或 `&mut x` 引用 |
+| 指针算术 | `p.add(n)`、`p.sub(n)`、`p.offset_from(q)` | 在 `ArrayList(T)` / `Array(T, N)` 上使用索引 |
+| 传递原始指针的调用：被调用者声明的签名接收一个暴露 `*(T)` 的类型 | `read_at(p, n)`、`drop_in_place(p)` | 以集合和引用为参数的 API |
+| C 调用 | 由 `extern "c"` 或 `c_include` 声明的 `abs(int(-2))` | 标准库包装（`std/sys`、`std/fs`） |
+| 内联汇编 | `asm("nop")` | 无 |
+| 读取 union 成员 | `u.x`、`{ x } := u` | 使用 `enum` 加 `match`：union 不记录最后写入的是哪个成员，把其他成员的字节当作 `bool`、枚举或引用读取是未定义行为。构造 union 和写入成员仍然合法 |
+| 手工声明 `Send` 或 `Sync` | `unsafe(impl(T, Send()))` | 编译器根据类型的结构推导两者 |
 
-原则：**任何可能让用户写出 UB 的构造都被门控。** 用户既然无法构造原始指针，就无法解引用 —— 就这样。
+原则：**`unsafe(...)` 之外的代码可以持有指针，但不能透过它去看。** 因此从指针的产生到一次读取，每条路径都要经过一个被标记的位置，而它所在的函数能够为这个指针担保。
 
-prelude 的 `Io`、`Allocator`、`JoinHandle(T)` 和 `ScopedJoinHandle(T)` 是不透明句柄：安全文件可以把它们写成参数类型，所以 `fn(h : JoinHandle(i32), io : Io)` 和 `fn(hs : &ArrayList(JoinHandle(i32)))` 无需该 pragma 即可编译。持有其他原始指针的类型不能作为参数类型，任务返回原始指针的句柄也不行。
+**一个类型是否暴露 `*(T)`，取决于调用者能写出什么，而不是它的内存布局。** 指针暴露它自己；载荷是指针的 `Option`、元组、数组或枚举也暴露，字段名不以 `_` 开头且字段类型如此的 struct 也暴露。指针字段全部私有的 struct 什么也不暴露，因为只有它自己的模块能把指针放进去：`ArrayList(T)`、`JoinHandle(T)` 和你自己的句柄类型可以不加包装地出现在任何签名中。prelude 的 `Io` 和 `Allocator` 也是如此。以类型参数为类型的参数什么也不暴露，无论它被实例化成什么。
 
-## 乐观恐慌词汇：安全代码禁用 `unwrap`
+**编译器不跟踪原始指针，无论它是否私有。** 写下 `unsafe(...)` 的模块承诺：不含 `unsafe(...)` 的代码无论以什么顺序调用它的公开 API，都不会让它透过一个目标已经消失的指针去读、写或释放。因此，指向不属于自己的存储的值要做到以下三点之一：
 
-对 `Option`/`Result` 调用 `.unwrap()`、`.expect(...)`、`.unwrap_err()`、`.expect_err(...)` 在安全文件中是**编译错误**。接收者的类型已经说明"这可能失败"，而这个调用丢弃了该信息，并在失败分支终止程序。请改为处理失败情形：
+- 持有对所有者的引用：`_owner : &(Owner, p)`，其中 `p` 是该类型的 origin 参数（或写 `_owner : &Owner`），由借用检查器判断它去的每一个位置。
+- 每次使用时检查代号（generation）。
+- 由接收原始指针的函数构造，这样由调用者的 `unsafe(...)` 作出承诺。
+
+**写一个带私有原始指针而没有 origin 的类型，就把它放在了借用检查之外。** 没有任何东西会警告它的使用者。要让类型留在检查之内，给它一个 origin 参数和一个对所有者的引用：
 
 ```yo
-// 编译错误 —— 未处理 None 分支：
+Num :: struct(_v : Box(i32));
+
+// 在检查之外。`View` 有一个私有原始指针而没有 origin，所以把 `View` 存储或返回到
+// 比它的 `Num` 活得更久的位置可以编译，并会读取已释放的内存。
+View :: struct(_p : *i32);
+impl(View, get : (fn(self : &Self) -> i32)(unsafe(self._p.*)));
+
+// 在检查之内。`p` 是它读取的 `Num` 的 origin，所以把 `NumRef` 存到比该 `Num`
+// 活得更久的位置是 E0911 或 E0923，返回它是 E0912。
+NumRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(_num : &(Num, p)));
+impl(generic(p : Origin), NumRef(p), get : (fn(self : &Self) -> i32)(self._num._v.*));
+
+impl(
+  Num,
+  view : (fn(self : &Self) -> View)(unsafe(View(_p : addr_of(self._v.*)))),
+  lend : (fn(self : &Self) -> NumRef(self))(NumRef(self)(_num : self))
+);
+```
+
+## `unwrap` 和 `expect` 写明了它们的前提
+
+`Option` 或 `Result` 上的 `.unwrap()` 和 `.expect(...)` 带有前置条件 `requires(self.is_some())`（或 `is_ok()`），`.unwrap_err()` 和 `.expect_err(...)` 带有 `requires(self.is_err())`。接收者不满足前置条件的调用会在调用者所在的行 panic，在每种构建中都是如此。报告给出的是失败的前置条件；传给 `expect` 的消息是写给阅读这个调用的人的说明，不会被打印。接收者的类型已经说明"这可能失败"，所以在你无法说明失败不会发生的地方，请处理失败情形：
+
+```yo
+// `scores` 为空时 panic：
 best := scores.max().unwrap();
 
 // 处理它 —— match：
@@ -86,10 +111,6 @@ best := scores.max().unwrap_or(i32(0));
 best := scores.max().unwrap_or_else(() => recompute());
 // ……或把 Option/Result 传播给你的调用方。
 ```
-
-这是安全模式规则 D7：调用不得抹除类型所携带的失败信息。它并不是禁止中止 —— `panic(...)` 和 `assert(...)` 仍然合法（刻意的中止是作者响亮的表态，`assert` 也是测试基础设施的基础），值级别的陷阱（如边界检查的索引）也仍然合法（它们的失败是类型从未携带的*值*前提条件，属于算术语义工作的范畴，而非本规则）。
-
-豁免：`tests/*.test.yo`（失败的 unwrap 会让该测试响亮地失败 —— 这正是测试的本职）、`pragma(Pragma.AllowUnsafe)` 文件，以及编译器合成的代码。标准库遵守与你的代码相同的规则：它的安全文件中没有 `unwrap`，只有它的 `AllowUnsafe` 文件才会使用。编译期上下文目前**不**豁免：编译期已知的 `.None` 如今仍会生成运行时 unwrap（没有 CTFE 折叠），因此它仍是一个可达的陷阱。
 
 ## 原地修改：`name : &mut T`
 
@@ -152,13 +173,13 @@ ys := ArrayList(i32).new(); // 没有参数：全局分配器
 ```
 
 - **默认全局，放置靠参数。** 不带分配器参数的创建使用全局分配器，所以一个调用做什么从不取决于它的调用者。`Box.new`、`Rc.new` 和 `Arc.new` 接受 `alloc : .Some(a)`，容器的 `new` / `with_capacity` 也一样；`clone_in(a)` 放置一个副本。缓冲区之后的每次增长都留在创建它的分配器里。插值字符串、闭包环境以及运行时自己的簿记都使用全局分配器；任务的状态机也是，除非 `io.spawn(f, alloc : .Some(a))` 放置它。
-- **传递放置是安全代码。** `Allocator`、`Option(Allocator)` 以及持有它的结构体都是不透明句柄：安全文件可以声明 `(alloc : Option(Allocator)) ?= .None` 并把它传下去。使用句柄的裸字段（`a.alloc(n, align)`）仍然需要该 pragma。
+- **传递放置是安全代码。** `Allocator`、`Option(Allocator)` 以及持有它的结构体都是不透明句柄：任何代码都可以声明 `(alloc : Option(Allocator)) ?= .None` 并把它传下去。释放一个块（`a.free(p, align)`）会传递原始指针，因此写在 `unsafe(...)` 里。
 - **跨线程共享通过 `Allocator` 值。** `Allocator` 是两个字、实现 `Send`，所以只要它自己的回调是线程安全的，一个分配器就可以服务多个线程。
-- **分配器必须比它的块和它的 `Allocator` 值活得更久。** 用户编写的分配器的状态一直有效，直到它分配出去的每个块都被释放。`Allocator.from(&STATE)` 只接受模块级状态，因此编译器会检查这一点；对 `Allocator.from_raw(p)`，编译器不检查这项承诺（块仍存活时会 panic 的 `Drop` 是兜底）。`ctx` 指向自身状态的 `AllowUnsafe` 分配器模块还承诺：这个状态比由它构造的每个 `Allocator` 值活得更久。在安全文件中，编译器把这样的值限制在构造它的绑定的作用域内：任何比该绑定活得更久的位置都不接受它，无论是赋值、经引用存储、可以经 `&mut` 参数存储它的调用（`xs.push(a)`、`set(&mut dst, a)`），还是返回。用它放置一个块（`Box.new(v, alloc : .Some(c.allocator()))`）不写入任何位置，因此被接受。状态在由它构造的 `Allocator` 仍被使用时发生移动，这一点不检查。
+- **分配器必须比它的块和它的 `Allocator` 值活得更久。** 用户编写的分配器的状态一直有效，直到它分配出去的每个块都被释放。`Allocator.from(&STATE)` 只接受模块级状态，因此编译器会检查这一点；对 `Allocator.from_raw(p)`，编译器不检查这项承诺（块仍存活时会 panic 的 `Drop` 是兜底）。`ctx` 指向自身状态的分配器模块还承诺：这个状态比由它构造的每个 `Allocator` 值活得更久。在 `unsafe(...)` 之外，编译器检查这样的值可能比构造它的绑定活得更久的四条途径，并在那里拒绝它：赋值、经引用存储、可以经 `&mut` 参数存储它的调用（`xs.push(a)`、`set(&mut dst, a)`）以及返回。经共享接收者的存储（`Cell.set`）不检查。用它放置一个块（`Box.new(v, alloc : .Some(c.allocator()))`）不写入任何位置，因此被接受。状态在由它构造的 `Allocator` 仍被使用时发生移动，这一点不检查。
 
-std 的 `FixedBufferAllocator`（`std/heap/fixed-buffer`）把块放在你借给它的缓冲区里；在仍有块存活时被 drop 或 reset，或者某个 `Allocator` 值比它活得更久时，它会 panic。`StackFallbackAllocator`（`std/heap/stack-fallback`）在一个缓冲区加一个后备分配器之上做同样的事，并统计它放置的每一个块，无论由两者中的哪一个提供。`FailingAllocator` 和 `LoggingAllocator`（`std/heap/failing`、`std/heap/logging`）包在另一个分配器外层，有同样的两种 panic。`CAllocator` 和 `PageAllocator`（`std/heap/system`、`std/heap/page`）没有状态，所以没有什么能比它们活得更久；在 wasm 目标上导入 `std/heap/page` 是编译错误。`std/heap/pool` 的 `MemoryPool(T)` 以裸指针形式为同一类型分发等大的槽位，因此需在 pragma 下使用；在仍有元素存活时析构池会 panic。其他分配器可以基于 `Allocator` 接口自行编写（[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)）。
+std 的 `FixedBufferAllocator`（`std/heap/fixed-buffer`）把块放在你借给它的缓冲区里；在仍有块存活时被 drop 或 reset，或者某个 `Allocator` 值比它活得更久时，它会 panic。`StackFallbackAllocator`（`std/heap/stack-fallback`）在一个缓冲区加一个后备分配器之上做同样的事，并统计它放置的每一个块，无论由两者中的哪一个提供。`FailingAllocator` 和 `LoggingAllocator`（`std/heap/failing`、`std/heap/logging`）包在另一个分配器外层，有同样的两种 panic。`CAllocator` 和 `PageAllocator`（`std/heap/system`、`std/heap/page`）没有状态，所以没有什么能比它们活得更久；在 wasm 目标上导入 `std/heap/page` 是编译错误。`std/heap/pool` 的 `MemoryPool(T)` 以裸指针形式为同一类型分发等大的槽位，因此对元素的使用要写在 `unsafe(...)` 里；在仍有元素存活时析构池会 panic。其他分配器可以基于 `Allocator` 接口自行编写（[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)）。
 
-直接调用 `Allocator.alloc` / `free` 会得到裸指针，因此需要 `pragma(Pragma.AllowUnsafe);`。`alloc` 参数和 `clone_in(a)` 不需要。完整指南（编写自己的分配器、线程、调试）见 [EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)。
+直接调用 `Allocator.alloc` / `free` 就是在操作裸指针：在任何地方都可以持有这个块，而读取、写入或释放它要写在 `unsafe(...)` 里。`alloc` 参数和 `clone_in(a)` 不需要包装。完整指南（编写自己的分配器、线程、调试）见 [EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)。
 
 ## 引用环会泄漏
 
@@ -197,57 +218,59 @@ test("a cycle of strong handles is never freed", {
   `where(T <: Acyclic)` 约束是 API 承诺其值不会持有泄漏环的方式。该标记由类型的结构推导，不能声明
   （[WEAK.md](./WEAK.md#acyclic-标记)）。
 
-## 逃逸口：`pragma(Pragma.AllowUnsafe);`
+## 逃逸口：`unsafe(...)`
 
-当你确实需要原始指针时 —— 绑定 C 库、编写自定义分配器、实现新集合 —— 在文件顶部加一行声明，进入 unsafe-capable 模式：
-
-```yo
-pragma(Pragma.AllowUnsafe);
-
-// 在这个文件里现在可以使用 *(T)、&(x)、unsafe(...)、asm(...)、
-// extern(...)、c_include(...) 和指针算术。
-```
-
-选择进入是**按文件**的，而不是按函数或按块。这种粒度是有意的：带 `pragma(...)` 的文件接受文件内所有内容的审计责任；你不在原本安全的代码中点缀 unsafe。如果你发现自己只想要一个小的 unsafe 区域，那个区域通常应该单独占一个文件（往往是一个薄的标准库风格的包装）。
-
-这个 pragma 增加的是原始操作，并不会关闭借用检查。经由原始指针得到的引用（`x := &mut p.*`）不被跟踪，因为指针没有可供检查器持有的所有者。其他所有引用都按安全代码的规则检查：经由引用的重新借用（`r := &a.*`、`r := &mut a.*`、`r := &a.*.field`）借用 `a`，在 `r` 存活期间经由 `a` 写入是 E0911。
-
-在特权文件内你仍然需要显式写明操作：
+当你确实需要原始指针时 —— 绑定 C 库、编写自定义分配器、实现新集合 —— 把原始操作写在 `unsafe(...)` 里。任何文件都可以这样做：
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { memcpy } :: import("std/libc/string");
 
 copy_bytes :: (fn(dst : *u8, src : *u8, n : usize) -> unit)({
-  // extern 调用必须包在 unsafe(...) 里 —— 见下面的"逐调用审计标记"。
+  // SAFETY: 调用者传入两块存活、互不重叠、各 `n` 字节的内存。
   unsafe(memcpy((*void)(dst), (*void)(src), n));
 });
 ```
 
-## `unsafe(...)`：逐操作审计标记
+它的调用者也要包装这次调用，因为它的签名接收原始指针：`unsafe(copy_bytes(d, s, n))`。签名本身就是标记，所以没有会被忘记的 `unsafe fn`。给原始操作一个安全的签名（引用、集合、指针字段私有的 struct），调用者就不需要任何包装。
 
-在特权文件内，每一个可能触发 UB 的操作都必须出现在 `unsafe(...)` 调用中：
+**区域就是括号之间写下的代码。** 调用者的 `unsafe(...)` 从不放行被调用函数体内的原始操作，泛型函数也不例外。函数体包含 `unsafe(...)` 的函数是*不安全函数*：`yo unsafe-report` 会列出它，它的契约在运行时检查。
+
+`unsafe(...)` 不会关闭借用检查。经由原始指针得到的引用（`x := unsafe(&mut p.*)`）不被跟踪，因为指针没有可供检查器持有的所有者。其他所有引用都按同样的规则检查：经由引用的重新借用（`r := &a.*`、`r := &mut a.*`、`r := &a.*.field`）借用 `a`，在 `r` 存活期间经由 `a` 写入是 E0911。
+
+较早的文件在第一行声明的 `pragma(Pragma.AllowUnsafe);` 仍被接受，但不起任何作用。
+
+## `unsafe(...)`：哪些操作写在里面
 
 | 操作                | 示例                                                               |
 | ------------------- | ------------------------------------------------------------------ |
 | 指针解引用（读）    | `unsafe(p.*)`                                                      |
 | 指针解引用（写）    | `unsafe(p.* = v)`                                                  |
+| 经指针借用          | `r := unsafe(&p.*)`                                                |
 | `consume(p.* = v)`  | `unsafe(consume(p.* = v))`                                         |
 | 原地销毁一个值      | `unsafe(drop_in_place(p))`                                         |
 | 指针算术            | `unsafe(p.add(n))`、`unsafe(p.sub(n))`、`unsafe(p.offset_from(q))` |
 | extern "c" 函数调用 | `unsafe(strlen(cstr))`、`unsafe(memcpy(dst, src, n))`              |
+| 取地址              | `unsafe(addr_of(x))`                                               |
+| 把指针传下去        | `unsafe(read_at(p, n))`                                            |
+| 声明 `Send`/`Sync`  | `unsafe(impl(T, Send()))`                                          |
 
-这个包装是**纯编译时标记** —— 代码生成时会还原为内部表达式，所以没有运行时开销。它存在的目的是审计精度：`yo unsafe-report` 可以精确地指出发生 unsafe 操作的行号，而不只是列出文件。审计者 grep `unsafe(` 就能看到每一个可能触发 UB 的位置。
+这个包装是**纯编译时标记** —— 代码生成时会还原为内部表达式，所以没有运行时开销。`yo unsafe-report` 可以精确地指出 unsafe 操作发生在哪一行，审计者 grep `unsafe(` 就能看到每一个可能触发未定义行为的位置。
 
-不需要门控的操作（地址只是数据，传递地址不会触发 UB）：
+还有两条规则保证这个标记名副其实：
 
-- `addr_of(x)` —— 取地址
-- 把 `*(T)` 传给函数
-- 把 `*(T)` 存进 struct 字段
-- 返回 `*(T)`
+- **没有包住任何原始操作的 `unsafe(...)` 是错误（E1002）。** 否则标记会落在没有任何不安全操作的函数上。泛型函数体或 trait 默认实现中的包装不作判断，因为可能一个实例需要它而另一个不需要。
+- **为暴露 `*(T)` 的类型实现 trait 时，`impl` 中不能有 `unsafe(...)`（E1003）。** 泛型调用者通过 trait 到达这个成员，无法被标记，所以该成员不能经指针读取。请把指针字段设为私有，或把这项工作放进固有方法。
+
+`yo fix <path> --unsafe-wraps` 会包装每个写在 `unsafe(...)` 之外的原始操作，并去掉每个空包装。请重复运行，直到它不再报告任何内容。它只看到一个目标平台的分支，所以如果代码为其他目标写了分支，请对每个目标用 `--target <triple>` 再运行。
+
+**这条规则在每个模块中都成立，包括依赖的模块。** 获取到的依赖中若有未包装的原始操作，在你的构建中就是 E1001，诊断会给出该包的名字和版本。修复方式是该包发布新版本：更新到已修复的版本，或者改用本地副本（`yo.toml` 中的 `{ path = "..." }`）并在那里包装这些操作。`yo fix` 从不写入包存储。
+
+不需要包装的操作（在有代码透过它读取之前，指针只是数据）：
+
+- 在参数、字段或返回类型中写 `*(T)`
+- 持有原始指针、把它存进 struct 字段、返回它（`xs.ptr()`）
 - 指针比较：`p == q`、`p < q` 等
 - 指针类型转换：`(*u8)(p)`
-- `asm(...)` 块（`asm` 关键字本身就是标记）
 - `extern(...)` / `c_include(...)` _声明_（只有*调用处*需要包装）
 
 原始指针值（`*T`、`?*T`）不携带来源：它是 unsafe 边界，而不是借用。绑定、传递、存储或返回它都不会冻结任何位置，持有它的 struct 也不是持有者——把它放进 `Rc` 是允许的。名义类型仍然携带其**类型实参**的来源：`HashMap(K, &T)` 和 `Deque(&T)` 会被拒绝（E0909），因为来源在类型实参里，而不在被指向者里；`ArrayList(&T)` 的 `_ptr : ?*T` 与 `Box(&T)` 的 `_cell : *T` 同样是原始指针，它们像字段一样通过类型实参携带 `T` 的来源，`UnsafeCell` 之下的来源则是不变的（见下文）。解引用原始指针是 unsafe 代码的承诺，检查器从不替它担保。
@@ -257,7 +280,6 @@ copy_bytes :: (fn(dst : *u8, src : *u8, n : usize) -> unit)({
 `drop_in_place(p : *(T))` 是 prelude 提供的原地析构函数，对应 Rust 的 `ptr::drop_in_place`：它运行 `p` 所指向的值的 `Drop` 实现，并释放该值拥有的一切，但不把值移出。之后这个槽位里是已失效的字节：不要再读它，也不要再次销毁它；用 `unsafe(consume(p.* = v))` 重新初始化，或者释放它。集合可以用它销毁自己通过裸缓冲区拥有的元素：
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { free } :: import("std/libc/stdlib.yo");
 
 destroy_one :: (fn(slot : *String) -> unit)({
@@ -267,14 +289,13 @@ destroy_one :: (fn(slot : *String) -> unit)({
 });
 ```
 
-它的函数体就是内建函数 `__yo_drop_in_place(p)`，std 把它保留为内部原语。和解引用一样，在没有 pragma 的文件里它是编译错误：作用在字段上（`__yo_drop_in_place(addr_of(h.xs))`）时，字段的缓冲区被释放后它仍然可读。编译器在所有者生命结束处插入的 drop 在源码中没有任何写法。
+它的函数体就是内建函数 `__yo_drop_in_place(p)`，std 把它保留为内部原语。和解引用一样，它是原始操作：作用在字段上（`__yo_drop_in_place(addr_of(h.xs))`）时，字段的缓冲区被释放后它仍然可读。编译器在所有者生命结束处插入的 drop 在源码中没有任何写法。
 
 ### 经共享借用写入：`UnsafeCell`
 
 经 `&` 到达的值是只读的。唯一的例外是 prelude 的 `UnsafeCell(T)`（即 Rust 的 `UnsafeCell<T>`）的载荷。凡是 `self : &Self` 方法会改动自身状态的类型（`Cell`、`RefCell`、`Mutex`、`RwLock`、`OnceLock`）都持有一个 `UnsafeCell`。不经过 `UnsafeCell` 而经 `&` 路径写入是未定义行为。`c.get()` 给出指向载荷的 `*T`，`UnsafeCell(T).raw_get(p)` 从 `*UnsafeCell(T)` 给出同样的指针，`get_mut()` 和 `into_inner()` 不需要不安全代码：
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 
 Counter :: struct(_n : UnsafeCell(i32));
@@ -354,9 +375,23 @@ Findings (file:line:col):
 
 分类（extern-call / deref / arith / addr-of / other）和 top-callees 摘要让报告变成审计清单：一名审计者扫描一个发布版本时，能看到调用量最高的 C 函数有哪些、哪些 `unsafe(...)` 是指针操作而哪些是 FFI、以及哪些站点有明确的 SAFETY: 说明。
 
+报告还会列出**不安全函数**：每个函数体包含 `unsafe(...)` 的函数，连同它的契约、站点数量，以及每个模块的计数。
+
 有用的选项：
 
 - `--json` —— 机器可读的输出（适合 CI 脚本或仪表盘）。
+- `--write-baseline` —— 把这些计数写入 `unsafe-baseline.tsv`。
+
+### `unsafe-baseline.tsv`：没有写明之前，模块就是安全的
+
+`yo build` 用 `yo.toml` 旁边的 `unsafe-baseline.tsv` 约束你的包中的每个模块：每行是 `<module>`、一个制表符，以及它允许拥有的不安全函数数量。文件中没有列出的模块数量为 0，没有这个文件时也是如此。因此模块中的第一个 `unsafe(...)` 会让构建失败，直到添加一行，而审阅者会在 diff 中看到这一行：
+
+```text
+error: the unsafe functions of 1 module(s) rose above the unsafe baseline (RV-1, VERDICTS-112):
+  src/main.yo: 2 unsafe function(s), /home/me/app/unsafe-baseline.tsv allows 0
+```
+
+`yo unsafe-report . --write-baseline` 会写出这个文件。依赖的模块由依赖自己的包在构建时约束。
 
 ### 其他 lint
 
@@ -379,16 +414,15 @@ unsafe 表面仍可能把一个块释放两次、释放一个从未分配过的�
 
 ## FFI
 
-用户代码不能声明 `extern(...)` 或 `c_include(...)`。要调用 C 函数：
+任何文件都可以声明 `extern(...)` 或 `c_include(...)`；要写在 `unsafe(...)` 里的是调用。要调用 C 函数：
 
 1. **首选：** 调用已有的标准库包装（`std/sys/*`、`std/fs`、`std/libc/*`、`std/net` 等）。
-2. **如果没有包装：** 新建一个带 `pragma(Pragma.AllowUnsafe);` 的文件，在其中声明 extern，在每个调用处包 `unsafe(...)`，并把这个文件视为项目可信基础的一部分。
+2. **如果没有包装：** 新建一个文件，在其中声明 extern，在每个调用处包 `unsafe(...)`，并在它之上为你的项目提供安全函数。
 
 两种声明形式都求值为模块值——绑定它、挑选或重命名成员、或整体 glob 引入；裸声明语句就是 glob。见 [FFI.md](FFI.md)。
 
 ```yo
 // my_ffi.yo
-pragma(Pragma.AllowUnsafe);
 
 c_include(
   "<mylib.h>",
@@ -409,10 +443,10 @@ init :: (fn() -> Result(unit, int))({
 compute :: (fn(input : i32) -> i32)(unsafe(mylib_compute(input)));
 ```
 
-然后在安全的调用方文件中；它导入上面的 `my_ffi.yo`，因此需要该文件与它放在一起（读取配套文件的代码块不会被单独检查）：
+调用方文件不需要任何包装。它导入上面的 `my_ffi.yo`，因此需要该文件与它放在一起（读取配套文件的代码块不会被单独检查）：
 
 ```yo ignore
-// main.yo  （无 pragma）
+// main.yo
 { init, compute } :: import("./my_ffi");
 
 main :: (fn() -> unit)({
@@ -457,9 +491,9 @@ d := state.wrapping_sub(inc);
 - **跨线程的数据竞争**由 `Send` / `Sync` / `Arc(T)` 处理，不在这个模型中。它们是正交的。
 - **它不防止泄漏。** 引用环会泄漏（[上文](#引用环会泄漏)）；`yo test --allocator debug` 的检测能找到它。
 - **借用检查器存在已知漏洞。** 本页的规则是设计。已知有一些安全程序被现有检查器接受，却会读取已释放的内存、重复释放或产生数据竞争；每一个都是最高严重级别的未关闭 issue。这样的程序是编译器的 bug，而不是模型的附带说明：不要依赖它被接受，在改动依赖借用规则时请用 `--sanitize address` 运行测试。
-- **在 `pragma(Pragma.AllowUnsafe);` 文件内部**，所有保证都失效 —— 这正是 opt-in 的意义。你接受文件内所有内容的审计责任。
+- **在 `unsafe(...)` 内部**，所有保证都失效 —— 这正是这个标记的意义。你为自己包装的内容以及它所依赖的状态承担审计责任：公开的指针字段或可写的全局变量可以被没有 `unsafe(...)` 的代码改动。
 
-定调：**安全的 Yo 代码无法违反内存安全。Unsafe 表面被限定在显式通过 pragma opt-in 的文件中 —— 主要是标准库 —— 它规模小、按发布版审计、有模糊测试覆盖。**
+定调：**这些规则的设计目标是让 `unsafe(...)` 之外的代码无法违反内存安全。已知漏洞作为 S1 issue 列在仓库的 `issues/` 中，目前没有证明。Unsafe 表面就是那些被标记的函数 —— 主要是标准库的函数 —— `yo unsafe-report` 会列出它们，每个包的基线会对它们计数。**
 
 ## 延伸阅读
 

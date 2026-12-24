@@ -27,7 +27,7 @@ Both commands rewrite a file with `write_string` (`std/fs/file.yo`), which opens
 
 `rewrite_file` (`src/rewrite-file.yo`) writes the new text to a temporary file in the same directory, flushes it, gives it the old file's permission bits and renames it over the old one. When a step fails it removes the temporary file, and the error names the file: ``cannot write `a.yo`: file too large; the file is as it was``. A symbolic link is written through, and a file that may not be written is not replaced.
 
-Every command that rewrites a file of the user's uses it: `yo fmt`, `yo fix`, `yo add`, `yo remove`, `yo install` and `yo update` (`yo.toml`, `yo.lock`), and `yo version pin`.
+Every command that rewrites a file of the user's uses it: `yo fmt`, `yo fix`, `yo add`, `yo remove`, `yo install` and `yo update` (`yo.toml`, `yo.lock`), `yo version pin`, and `yo unsafe-report --write-baseline`.
 
 ## Test
 

@@ -63,7 +63,7 @@ impl(
   _OwnedUnixAddr,
   Drop(
     drop : (fn(self : &mut Self) -> unit)(
-      IO_unix.free_addr(self._addr)
+      unsafe(IO_unix.free_addr(self._addr))
     )
   )
 );
@@ -117,7 +117,7 @@ impl(
       fd := try(IoError.check(raw_fd));
       path_s := path_owned.to_string();
       cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
-      addr := IO_unix.make_sockaddr_un(cstr_bytes.ptr().unwrap());
+      addr := unsafe(IO_unix.make_sockaddr_un(cstr_bytes.ptr().unwrap()));
       addr_buf := match(
         addr.buf,
         .Some(p) => p,
@@ -126,8 +126,8 @@ impl(
           return(.Err(IoError.NotSupported));
         }
       );
-      bind_result := e.await(IO_unix.bind(fd, addr_buf, addr.len, e));
-      IO_unix.free_addr(addr);
+      bind_result := e.await(unsafe(IO_unix.bind(fd, addr_buf, addr.len, e)));
+      unsafe(IO_unix.free_addr(addr));
       cond(
         (bind_result < i32(0)) => {
           e.await(IO_unix.close(fd, e));
@@ -152,10 +152,10 @@ impl(
       fd := self._cell.*._sock._fd;
       addr_buf := (*u8)(malloc(usize(128)).unwrap());
       addr_len := (*u32)(malloc(usize(4)).unwrap());
-      addr_len.* = u32(128);
-      client_fd := e.await(IO_unix.accept(fd, addr_buf, addr_len, e));
-      free(.Some((*void)(addr_buf)));
-      free(.Some((*void)(addr_len)));
+      unsafe(addr_len.* = u32(128));
+      client_fd := e.await(unsafe(IO_unix.accept(fd, addr_buf, addr_len, e)));
+      unsafe(free(.Some((*void)(addr_buf))));
+      unsafe(free(.Some((*void)(addr_len))));
       cond(
         (client_fd < i32(0)) => try(_throw_io(i32(0) - client_fd)),
         true => ()
@@ -178,7 +178,7 @@ impl(
   /// Close the listener socket (the socket FILE stays — unlink it yourself).
   close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.*, io }(e : Io) => {
-      try(e.await(_close_unix(addr_of(self._cell.*._sock), io)));
+      try(e.await(unsafe(_close_unix(addr_of(self._cell.*._sock), io))));
       .Ok(())
     })
   ),
@@ -215,7 +215,7 @@ impl(
       );
       path_s := path_owned.to_string();
       cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
-      addr := _OwnedUnixAddr(_addr : IO_unix.make_sockaddr_un(cstr_bytes.ptr().unwrap()));
+      addr := _OwnedUnixAddr(_addr : unsafe(IO_unix.make_sockaddr_un(cstr_bytes.ptr().unwrap())));
       addr_buf := match(
         addr._addr.buf,
         .Some(p) => p,
@@ -225,7 +225,7 @@ impl(
           return(.Err(IoError.NotSupported));
         }
       );
-      conn_result := e.await(IO_unix.connect(fd, addr_buf, addr._addr.len, e));
+      conn_result := e.await(unsafe(IO_unix.connect(fd, addr_buf, addr._addr.len, e)));
       cond(
         (conn_result < i32(0)) => {
           sock._is_closed = true;
@@ -240,7 +240,7 @@ impl(
   /// Close the stream.
   close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.*, io }(e : Io) => {
-      try(e.await(_close_unix(addr_of(self._cell.*), io)));
+      try(e.await(unsafe(_close_unix(addr_of(self._cell.*), io))));
       .Ok(())
     })
   ),
@@ -264,7 +264,7 @@ impl(
     read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
       io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => {
         fd := self._cell.*._fd;
-        r := io.await(IO_unix.recv(fd, unsafe(__yo_slice_ptr(buf)), buf.len(), i32(0), io));
+        r := io.await(unsafe(IO_unix.recv(fd, unsafe(__yo_slice_ptr(buf)), buf.len(), i32(0), io)));
         .Ok(usize(try(IoError.check(r))))
       })
     )
@@ -281,7 +281,7 @@ impl(
     write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
       io.async({ self : &self.*, buf }(io : Io) => {
         fd := self._cell.*._fd;
-        r := io.await(IO_unix.stream_write(fd, unsafe(__yo_slice_ptr(buf)), buf.len(), io));
+        r := io.await(unsafe(IO_unix.stream_write(fd, unsafe(__yo_slice_ptr(buf)), buf.len(), io)));
         .Ok(usize(try(IoError.check(r))))
       })
     ),
