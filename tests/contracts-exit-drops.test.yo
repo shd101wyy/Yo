@@ -542,3 +542,58 @@ test("a task of a function with a precondition", {
   _ := io.await(_body(false, .None, io));
   _expect(i32(101));
 });
+
+/// A borrow of what the clause reads is no borrow of the clause: an exit
+/// checks the clause whatever the body's own borrows are.
+_borrowed :: (fn(a : &mut i32, k : i32, ensures(a.* > i32(0))) -> (r : i32))({
+  p := &mut a.*;
+  if(k == i32(0), return(i32(1)));
+  p.* = i32(3);
+  match(
+    k,
+    1 => return(p.*),
+    2 => {
+      p.* = i32(4);
+      return(i32(2));
+    },
+    _ => ()
+  );
+  while(p.* < i32(9), p.* = (p.* + i32(1)), {
+    if((p.* + k) == i32(12), return(p.*));
+  });
+  return(p.*);
+});
+Hold :: struct(r : &mut i32);
+impl(
+  Hold,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + i32(1));
+    })
+  )
+);
+_held :: (fn(a : &mut i32, k : i32, ensures(a.* > i32(0))) -> (r : i32))({
+  h := Hold(r : &mut a.*);
+  if(k == i32(0), {
+    drop(h);
+    return(i32(1));
+  });
+  if(k == i32(1), return(i32(2)));
+  h.r.* = i32(5);
+  return(h.r.*);
+});
+test("a clause reads a parameter that a local of the body borrows", {
+  mut(x) := i32(1);
+  assert(_borrowed(&mut x, i32(0)) == i32(1), "before the write");
+  assert(_borrowed(&mut x, i32(1)) == i32(3), "through the borrow");
+  assert(_borrowed(&mut x, i32(2)) == i32(2), "after a write");
+  assert(_borrowed(&mut x, i32(4)) == i32(8), "in a loop");
+  assert(_borrowed(&mut x, i32(5)) == i32(7), "in a loop, earlier");
+  assert(_borrowed(&mut x, i32(20)) == i32(9), "the end");
+  assert(_held(&mut x, i32(0)) == i32(1), "moved before the exit");
+  _expect(i32(1));
+  assert(_held(&mut x, i32(1)) == i32(2), "live at the exit");
+  _expect(i32(1));
+  assert(_held(&mut x, i32(2)) == i32(5), "used at the exit");
+  _expect(i32(1));
+});

@@ -46,9 +46,11 @@ arm, which is not on the path through the later arm, and gave the later exit a d
 
 ## Fix
 
-A part of a signature spliced into a body is ordered where it runs (`clause_ordered_at`): a check of an exit just past the
-exit's value, a `requires` and an `old(...)` snapshot at the body's start, a coroutine's step check at its `yield` or
-completion. Only the order (`Token.character`) changes. Row, column and byte offset stay the written ones, so a message
-still shows the clause.
+The parts of a signature spliced at an exit (an `ensures` check, the result type, a coroutine's step check) are no part of the
+body's own source: their tokens are marked (`TokenData.spliced`, `signature_part`), and the rules that read an extent compare
+only tokens of one side (`tokens_of_one_source`). The positions stay, so a message still shows the clause.
+
+Ordering the check at the exit instead, with the exit's position, also stops the double free, but puts the check inside every
+loan that is live there: `p := &mut a.*; p.* = i32(3); return(p.*)` under `ensures(a.* > i32(0))` became E0911.
 
 Test: `tests/contracts-exit-drops.test.yo`.
