@@ -250,33 +250,33 @@ _holds_borrow :: (fn(lx : &mut Lower, ty : &TypeValue, ensures(lx.b.body.stmts.l
   });
   holds
 });
-/// Whether the known value `v` has no leaf: an enum's variant with no
-/// payload (`.None`), or a tuple, a struct, an array or a payload made of
-/// such values alone. A value with no leaf holds no reference, whatever its
-/// type has room for.
-_leafless :: (fn(v : &EvalValue, ensures(!empty || !is_unknown_val(v))) -> (empty : bool))(
+/// Whether the known value `v` holds a compile-time pointer, which is what
+/// the evaluator makes of `&v` and of an address: itself, or in a payload,
+/// a field or an element.
+_has_pointer :: (fn(v : &EvalValue, ensures(!has || !is_unknown_val(v))) -> (has : bool))(
   match(
     v,
-    Rc(.EnumVal(_, fields)) => _all_leafless(&fields.*.*.items),
-    Rc(.StructVal(_, _, field_values)) => field_values.*.*.with(_all_leafless),
-    Rc(.TupleVal(fields)) => fields.*.*.with(_all_leafless),
-    Rc(.ArrayVal(elements)) => elements.*.*.with(_all_leafless),
+    Rc(.PtrVal(_, _, _)) => true,
+    Rc(.EnumVal(_, fields)) => _any_pointer(&fields.*.*.items),
+    Rc(.StructVal(_, _, field_values)) => field_values.*.*.with(_any_pointer),
+    Rc(.TupleVal(fields)) => fields.*.*.with(_any_pointer),
+    Rc(.ArrayVal(elements)) => elements.*.*.with(_any_pointer),
     _ => false
   )
 );
-_all_leafless :: (fn(vs : &ArrayList(EvalValue), ensures(all || (vs.len() > usize(0)))) -> (all : bool))({
+_any_pointer :: (fn(vs : &ArrayList(EvalValue), ensures(!any || (vs.len() > usize(0)))) -> (any : bool))({
   (mut(i) : usize) = usize(0);
-  (mut(all) : bool) = true;
-  while((i < vs.len()) && all, i = (i + usize(1)), {
-    all = _leafless(&vs(i));
+  (mut(any) : bool) = false;
+  while((i < vs.len()) && !any, i = (i + usize(1)), {
+    any = _has_pointer(&vs(i));
   });
-  all
+  any
 });
 /// A node whose value is known: the `roots` family's operand when the value
 /// is a function or the node's run-time type is a reference (a string
 /// literal's bytes, a constant that is addressed), and a constant otherwise.
-/// A known value whose type holds a reference below its top and that has a
-/// leaf (the `Option(&Foo)` of
+/// A known value that holds a pointer and whose type holds a reference
+/// below its top (the `Option(&Foo)` of
 /// `match(Option(Foo).Some(Foo(n : 7)), .Some(v) => .Some(&v), …)`) is no
 /// constant: what it refers to is a temporary of this body, which a
 /// constant cannot say. The body is counted
@@ -288,8 +288,8 @@ _lower_known :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want
     return(lower_root_operand(lx, node, reach, want));
   });
   ty := match(expr_info_converted_runtime_type(&info), .Some(converted) => converted, .None => info.ty());
-  has_leaf := match(info.value(), .Some(v) => !_leafless(&v), .None => false);
-  if(has_leaf && _holds_borrow(lx, &ty), {
+  refers := match(info.value(), .Some(v) => _has_pointer(&v), .None => false);
+  if(refers && _holds_borrow(lx, &ty), {
     return(.Err(lx.unlowered_as(node, "(known value that holds a reference)")));
   });
   lower_const(lx, node)
