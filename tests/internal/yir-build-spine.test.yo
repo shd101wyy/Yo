@@ -139,6 +139,12 @@ _LENDS :: "Foo :: struct(n : i32);\nC :: Option(Foo).Some(Foo(n : i32(7)));\nesc
 /// no origin for: the local has no row there, and the closure's loan of
 /// `n` flows into an ordinary variable, not into a rigid `'F.0`.
 _FOREIGN :: "keep :: (fn(generic(F : Type), f : F, where(F <: (Fn() -> i32))) -> F)(f);\nwhole :: (fn(n : i32) -> i32)({\n  g := keep({ &n }() => (n.* + i32(1)));\n  g()\n});\n";
+/// A function that calls itself and binds the result, an `Impl(Fn…)`: the
+/// evaluator typed `_r` before the function's hidden type was known and
+/// left the variable bare. The builder reads the hidden type from the
+/// body, so `_r` is the closed `Impl(Fn() -> i32)` the result is, and the
+/// body is lowered.
+_RECURS :: "count :: (fn(n : i32) -> Impl(Fn() -> i32))({\n  if(n > i32(0), {\n    _r := count(n - i32(1));\n  });\n  () => n\n});\n";
 /// Heads of the other families.
 _OTHERS :: "total :: (fn(n : i32) -> i32)({\n  (mut(sum) : i32) = i32(0);\n  (mut(i) : i32) = i32(0);\n  while(i < n, i = (i + i32(1)), {\n    sum = (sum + i);\n  });\n  sum\n});\ntwice :: (fn(n : i32) -> i32)({\n  total(n) + total(n)\n});\n";
 
@@ -241,6 +247,14 @@ test("yir build, spine: a local whose type names another function's type variabl
     println(&run.dumps);
   });
   assert(run.dumps.find("'F.0", whole).is_none(), "`whole` has an origin of `keep`'s type variable");
+});
+test("yir build, spine: a body that binds the result of its own call, an `Impl(Fn…)`, is lowered with the hidden type", {
+  run := _lower("recurs", _RECURS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  // The closure's body and `count`'s own, which was skipped as open.
+  assert(run.bodies == usize(2), "the bodies are not `count` and its closure");
+  assert(_matches_golden("recurs", &run, io), "the dumps differ from tests/yir/dump/spine/recurs.yir");
 });
 test("yir build, spine: a program lowers to the same bytes twice", {
   first := _lower("blocks", _BLOCKS, YirMode.All, io);
