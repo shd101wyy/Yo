@@ -51,10 +51,10 @@
 { EvalValue, is_unknown_val, ValueCell } :: import("../../value.yo");
 { TypeValue, TypeValueNode, no_labels, SharedList } :: import("../../types/definitions.yo");
 { t_bool, resolve_enum_shell } :: import("../../types/creators.yo");
-{ is_enum_type, is_pointer_type, is_tuple_type, is_unique_box_type, is_struct_type, is_float_type, cell_handle_view } :: import("../../types/guards.yo");
+{ is_enum_type, is_pointer_type, is_tuple_type, is_unique_box_type, is_struct_type, is_float_type, cell_handle_view, is_module_type, type_decl_module } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ debug_knob } :: import("../../utils.yo");
+{ debug_knob, private_field_blocked } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
@@ -1448,6 +1448,46 @@ _compile_tuple :: (
   });
   .Ok(Pattern.Tuple(subs : subs, elem_tys : elem_tys.*.items.clone()))
 });
+/// MEMBER VISIBILITY (plans/reference/MEMBER_VISIBILITY.md): a `_`-prefixed
+/// field may be destructured only inside its type's declaring module or that
+/// module's directory — a spread from outside is rejected too, so a private
+/// field never leaks through `{ ... } := s`. A module value's exports are not
+/// members of a declared type (`is_source_namespace`), so they never block. A
+/// struct pattern of a `match` is held to the rule too.
+/// The access site is the pattern TOKEN's module (lexical), not
+/// `env.module_path` (a call-time generic body carries the caller's).
+reject_private_destructure :: (
+  fn(
+    rhs_type : &TypeValue,
+    label : &String,
+    tok : &Token,
+    // A module's exports are never private.
+    ensures(r.is_ok() || !is_module_type(rhs_type))
+  ) -> (r : Result(unit, AnyError))
+)({
+  pv_type_id := match(
+    rhs_type,
+    Rc(.Struct({ id : pv_sid, is_source_namespace : pv_sns })) => cond(pv_sns.* => String.new(), true => pv_sid.clone()),
+    Rc(.Union(pv_uid, _, _)) => pv_uid.clone(),
+    _ => String.new()
+  );
+  pv_name := match(rhs_type, Rc(.Struct({ name : pv_n })) => pv_n.clone(), _ => String.new());
+  if(private_field_blocked(&pv_name, label, type_decl_module(&pv_type_id), &tok.*.*.module_path.*), {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              tok,
+              `Cannot destructure field "${label}" of ${type_to_string(rhs_type)} outside its declaring module: it is private`
+            )
+          )
+        )
+      )
+    );
+  });
+  .Ok(())
+});
 /// Compile a struct pattern — named `Point(x : 0, y)` (callee names the
 /// struct) or anonymous `{x : p, y}` (the `_(…)` record form) — against a
 /// struct position. Partial: unlisted fields match anything. `ty_named` is
@@ -1546,6 +1586,7 @@ _compile_struct :: (
           )
         )
       });
+      try(reject_private_destructure(struct_ty, &lbl, ast_expr_token(&label_expr)));
       seen_labels.push(lbl.clone());
       expr_info_table_set(
         &ctx.expr_info_table,
@@ -1601,6 +1642,7 @@ _compile_struct :: (
             )
           )
         });
+        try(reject_private_destructure(struct_ty, &lbl, ast_expr_token(&param)));
         seen_labels.push(lbl.clone());
       }, {
         return(
@@ -2335,4 +2377,4 @@ pattern_const_values :: (fn(p : &Pattern) -> ArrayList(Option(EvalValue)))({
 /// Whether a pattern's bare identifier `name` names a constant in `env`
 /// (and so binds nothing).
 pattern_name_is_constant :: (fn(name : &String, env : &Environment) -> bool)(_constant_in_scope(name, env));
-export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, match_value, arm_is_classic, pattern_const_values, pattern_name_is_constant);
+export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, match_value, arm_is_classic, pattern_const_values, pattern_name_is_constant, reject_private_destructure);

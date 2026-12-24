@@ -32,8 +32,8 @@ so `std/` adopts it without waiting for a seed release. What shipped:
   (instance and `Type._m(...)` static forms, inherent and generic-impl
   methods — generic-impl candidates carry their impl's declaring module),
   struct-literal construction (a type with any private field is not
-  constructible by literal from outside) and destructuring (named fields and
-  the `{ ... }` spread). Answers to the open questions at the bottom:
+  constructible by literal from outside), destructuring (named fields and
+  the `{ ... }` spread) and a `match`'s struct pattern (a named field). Answers to the open questions at the bottom:
   non-constructible/non-destructurable YES, `tests/` exemption NO.
 - **Diagnostic** `E0405` (`yo explain E0405`); classifier keys on
   "is private". Codegen is untouched — the emitted C is byte-identical.
