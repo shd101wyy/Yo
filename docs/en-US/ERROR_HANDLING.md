@@ -25,7 +25,8 @@ One question decides which side a failure of your own function is on: **could
 the caller have ruled it out by checking the arguments?**
 
 - **Yes: it is a contract violation.** The caller has a bug. Write the
-  condition as a `requires`, which panics when it is false.
+  condition as a `requires`, which panics when it is false. A message after the
+  condition, `requires(i < xs.len(), "no such row")`, is printed with it.
 - **No, it depends on the world** (a file, the network, what a user typed): it
   is a `Result`. The caller cannot avoid it, so the type makes the caller
   handle it.
