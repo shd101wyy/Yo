@@ -1,8 +1,7 @@
 //! Memory-safety helpers (plans/reference/MEMORY_SAFETY.md, VERDICTS-112).
 //!
-//! The per-file pragma registry (`pragma(Pragma.X);`, read by the pragmas
-//! that still decide something), the lexical `unsafe(...)` region every raw
-//! operation must be written in (UA-A: `unsafe_gate`), the records
+//! The lexical `unsafe(...)` region every raw operation must be written in
+//! (`unsafe_gate`), the records
 //! `yo fix --unsafe-wraps` rewrites from, and the reserved-name rules.
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
@@ -29,68 +28,6 @@ pragma(Pragma.AllowUnsafe);
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
 _c_first_cloned_str :: (fn(xs : &ArrayList(String)) -> Option(String))(xs.get(usize(0)).cloned());
-/// (seed window) Concrete per-payload variants of refcell.yo's generic
-/// fillers: a fn value generic over its element keeps the variable abstract
-/// through the slot and its specializations COLLAPSE across element types
-/// (see refcell.yo's filler block). Inline the literals back once
-/// `SEED_VERSION` carries the ref-spill fix.
-/// `ArrayList(PragmaEntry)` (2 uses)
-_c_len_1 :: (fn(xs : &ArrayList(PragmaEntry)) -> usize)(xs.len());
-// NOTE: the compiler reuses the language's own `Pragma` enum
-// (defined in `std/prelude.yo`, auto-loaded into every module) as the
-// pragma-kind type — one source of truth, no duplicate enum. `Pragma`
-// derives `Eq` in the prelude, so `==` is used directly below.
-/// One `(module_path, kind)` entry in the per-file pragma registry.
-/// (A list of pairs rather than a hash map, to avoid a `HashSet(Pragma)`
-/// hashing requirement; the semantics — membership of a `kind` for a
-/// `module_path` — are identical.)
-PragmaEntry :: struct(module_path : String, kind : Pragma);
-/// `Clone` before the first use (a derive is not order-independent like an
-/// `impl`): the registry's element reads clone an entry once `String` is a
-/// value (plans/archive/VALUES_BY_DEFAULT.md B8).
-derive(PragmaEntry, Clone);
-/// Per-file pragma registry. Keyed by canonical module URI (the value of
-/// `token.module_path`, e.g. `file:///path/to/foo.yo`).
-(g_privileged_files : RefCell(ArrayList(PragmaEntry))) = RefCell(ArrayList(PragmaEntry)).new(ArrayList(PragmaEntry).new());
-/// Has `module_path` declared a given pragma?
-///
-/// The registry stores keys through `canonical_module_path`: two spellings
-/// of one module coexist (AGENTS.md) — the ENTRY module's tokens carry the
-/// plain path while demand-loaded tokens (and, measured, the LSP's
-/// evaluation of an open document) carry the `file://<abs>` cache key — so
-/// a raw `==` between a reader's spelling and the writer's silently missed
-/// (the LSP hover's pragma lookup read nothing for an open document).
-file_has_pragma :: (fn(module_path : &Option(String), kind : Pragma) -> bool)(
-  match(
-    module_path,
-    .None => false,
-    .Some(mp) => {
-      key := canonical_module_path(mp.clone());
-      (found : bool) = false;
-      (i : usize) = usize(0);
-      n := g_privileged_files.with(_c_len_1);
-      while((i < n) && !found, {
-        match(
-          g_privileged_files.with(xs => xs.get(i).cloned()),
-          .Some(entry) => if((entry.module_path == key) && (entry.kind == kind), {
-            found = true;
-          }),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      found
-    }
-  )
-);
-/// Record that `module_path` declared `pragma(Pragma.X);`. The key is stored
-/// CANONICAL (see `file_has_pragma`'s note).
-register_file_pragma :: (fn(module_path : &String, kind : Pragma) -> unit)({
-  canonical := canonical_module_path(module_path);
-  if(!file_has_pragma(Option(String).Some(canonical.clone()), kind), {
-    g_privileged_files.with_mut(xs => xs.push(PragmaEntry(module_path : canonical.clone(), kind : kind)));
-  });
-});
 /// The regions of every module a gate asked about, by module path as the
 /// asking token spells it.
 (g_unsafe_regions : RefCell(HashMap(String, _ModuleUnsafeRegions))) = RefCell(HashMap(String, _ModuleUnsafeRegions)).new(HashMap(String, _ModuleUnsafeRegions).new());
@@ -112,38 +49,6 @@ register_file_pragma :: (fn(module_path : &String, kind : Pragma) -> unit)({
 _PendingWrap :: struct(head : Token, arg_text : String);
 derive(_PendingWrap, Clone);
 (g_pending_wraps : RefCell(ArrayList(_PendingWrap))) = RefCell(ArrayList(_PendingWrap)).new(ArrayList(_PendingWrap).new());
-/// Reset the registry. Used between independent `check` runs.
-_clear_pragma_registry :: (fn() -> unit)({
-  g_privileged_files.with_mut(xs => xs.clear());
-  g_unsafe_regions.with_mut(m => m.clear());
-  g_unsafe_regions_used.with_mut(s => s.clear());
-  ()
-});
-/// Drop pragma entries for a single module (LSP edit / cache invalidation).
-_clear_pragma_for_module :: (fn(module_path : &String) -> unit)({
-  key := canonical_module_path(module_path);
-  kept := ArrayList(PragmaEntry).new();
-  (i : usize) = usize(0);
-  n := g_privileged_files.with(_c_len_1);
-  while(i < n, {
-    match(
-      g_privileged_files.with(xs => xs.get(i).cloned()),
-      .Some(entry) => if(entry.module_path != key, {
-        kept.push(entry);
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  g_privileged_files.with_mut(xs => xs.clear());
-  // The list moves in through the capture list: an implicit capture lent
-  // `&mut` inside the closure is a copy under the v0.2.73 seed, so the local
-  // would still own (and drop) the moved elements
-  // (issues/fixed/2026-11-03-an-implicit-capture-lent-mut-in-a-closure-is-a-copy-under-the-seed.md).
-  g_privileged_files.with_mut({ kept }(xs) => xs.extend(kept));
-  _clear_unsafe_regions_for(module_path);
-  ()
-});
 // ── The `unsafe(...)` region (VERDICTS-112, UA-A) ──
 //
 // A raw operation (a pointer read or write, pointer arithmetic, `addr_of`, a
@@ -154,7 +59,7 @@ _clear_pragma_for_module :: (fn(module_path : &String) -> unit)({
 // LEXICAL: the operation's token lies between the parentheses of an
 // `unsafe(` written in the same module. A generic body evaluated at its
 // caller's site is judged by where its own text is, never by the caller's
-// wrap. `pragma(Pragma.AllowUnsafe);` is accepted and decides nothing.
+// wrap. No line at the top of a file permits anything.
 /// One `unsafe(...)` call written in a module: byte offsets of its `unsafe`
 /// word, its `(` and the matching `)`, and whether it is written in shared
 /// text (`_OpenGroup.shared`). `claim`: it wraps an `impl(...)`
@@ -399,11 +304,16 @@ unsafe_region_was_used :: (
   key := `${head_tok.*.*.module_path.*}#${head_tok.*.*.byte_offset.to_string()}`;
   g_unsafe_regions_used.with({ key : &key }(s) => s.contains(key))
 });
-/// Forget the regions read from `module_path` (an edited document).
-_clear_unsafe_regions_for :: (fn(module_path : &String) -> unit)({
+/// Forget what was read from the text of `module_path`, a document that is
+/// evaluated again after an edit: its regions, which of them admitted a raw
+/// operation, and its trait members' bodies are all known by byte offset.
+forget_unsafe_regions_of :: (
+  fn(module_path : &String, ensures(!g_unsafe_regions.with({ k : module_path.clone() }(m) => m.contains_key(&k)))) -> unit
+)({
   _r := g_unsafe_regions.with_mut({ k : module_path.clone() }(m) => m.remove(&k));
   prefix := `${module_path}#`;
   g_unsafe_regions_used.with_mut({ prefix }(s) => s.retain(k => !k.starts_with(&prefix)));
+  g_trait_member_bodies.with_mut({ prefix }(s) => s.retain(k => !k.starts_with(&prefix)));
 });
 // ── `yo fix --unsafe-wraps`: the sites a run would reject ──
 /// One edit `yo fix --unsafe-wraps` makes: wrap the tokens of `path` that start
@@ -819,7 +729,7 @@ raw_operation_error :: (
   ) -> (r : YoError)
 )({
   help := match(
-    _fetched_package_of(&tok.*.*.module_path.*),
+    fetched_package_of(&tok.*.*.module_path.*),
     .Some(pkg) => `this file belongs to ${pkg}, a fetched dependency, so the repair is a release of that package whose raw operations are written inside \`unsafe(...)\`: update to one that has it, or depend on a local copy (\`{ path = "..." }\` in yo.toml) and wrap them there.`,
     .None => String.from("wrap the expression in `unsafe(...)`; `yo fix <path> --unsafe-wraps` wraps every such site. `yo unsafe-report` lists every function whose body contains one.")
   );
@@ -833,7 +743,7 @@ raw_operation_error :: (
 /// file outside the store (the user's own, a path dependency's, std's). The
 /// store is read-only and checked against yo.lock, so nobody repairs a file
 /// there.
-_fetched_package_of :: (
+fetched_package_of :: (
   fn(
     module_path : &String,
     // A package has a name to print.
@@ -1015,7 +925,7 @@ is_yo_namespace_name :: (fn(name : &String) -> bool)(
 /// May source at `module_path` bind a `__yo_` name (E0407)? Only the std tree
 /// (`is_std_module_path`, which absolutizes the as-typed entry spelling and the
 /// `file://<abs>` demand-loaded one alike) and compiler-synthesized
-/// `auto-generated://` code. `pragma(Pragma.AllowUnsafe)` does not unlock it,
+/// `auto-generated://` code. `unsafe(...)` does not unlock it,
 /// and `src/`, `tests/` and fetched dependencies are user code.
 may_bind_yo_namespace_name :: (fn(module_path : &String, std_path : &String) -> bool)(
   module_path.starts_with(String.from("auto-generated://")) || is_std_module_path(module_path, std_path)
@@ -1300,14 +1210,14 @@ is_global_mut_rule_exempt :: (fn(mp : &String, std_path : &String) -> bool)(
 /// std/prelude.yo's runtime/comptime operator pairing (`(-)`/`(!)`/`(~)`
 /// modules, `Call :: (neg, comptime_neg)`), so only the prelude itself —
 /// plus compiler-synthesized `auto-generated://` code, which inherits the
-/// privileged caller's policy like the unsafe gate — passes.
+/// caller's policy like the unsafe gate — passes.
 /// See plans/reference/FUNCTION_OVERLOADING_POLICY.md.
 is_overload_set_capable_file :: (fn(module_path : &Option(String), std_path : &String) -> bool)(
   is_prelude_or_generated_file(module_path, std_path)
 );
 /// Is the module path `std/prelude.yo` itself (under `std_path`), or
 /// compiler-synthesized `auto-generated://` code, which inherits the
-/// privileged caller's policy? The gate for prelude-only privileges: overload
+/// caller's policy? The gate for prelude-only privileges: overload
 /// sets (above) and implementing the `Deref` marker
 /// (plans/archive/VALUES_BY_DEFAULT.md §3.3, `evaluator/values/impl.yo`).
 is_prelude_or_generated_file :: (fn(module_path : &Option(String), std_path : &String) -> bool)(
@@ -1330,12 +1240,10 @@ is_prelude_or_generated_file :: (fn(module_path : &Option(String), std_path : &S
   )
 );
 export(
-  register_file_pragma,
+  fetched_package_of,
   set_test_harness_module,
   is_test_harness_module,
-  file_has_pragma,
-  _clear_pragma_registry,
-  _clear_pragma_for_module,
+  forget_unsafe_regions_of,
   in_unsafe_region,
   unsafe_region_admits,
   unsafe_region_was_used,

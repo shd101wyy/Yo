@@ -1,36 +1,11 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { String } :: import("std/string");
-/// Positive end-to-end coverage for the `pragma(Pragma.AllowUnsafe);`
-/// privilege gate (Phase C of plans/reference/MEMORY_SAFETY.md).
-///
-/// `tests/unsafe.test.yo` already covers the *shape* of `unsafe(...)`:
-/// transparency, nesting, control-flow wrapping. The negative side
-/// (pointer ops outside `unsafe(...)` in a file *without* the pragma)
-/// was pinned by `src/tests/unsafe-gate.test.ts`, which spawned the CLI on
-/// a temp file and asserted the error message. That test was RETIRED with
-/// the TypeScript compiler tree (frozen at tag `src-attic-final`) and has no
-/// self-hosted successor, so the negative direction is currently unpinned.
-///
-/// This file pins the *positive* contract from inside a real
-/// pragma-declaring source file: every pointer operation the gate
-/// could reject must succeed when both the pragma is present and the
-/// operation is wrapped in `unsafe(...)`. If any of these regresses,
-/// the binary won't even link; the test bodies double-check the
-/// runtime semantics.
-test("AllowUnsafe + unsafe(deref) reads a known value", {
-  x := i32(7);
-  p := unsafe(addr_of(x));
-  v := unsafe(p.*);
-  assert(v == i32(7), "deref reads through &(x)");
-});
-test("AllowUnsafe + unsafe(write deref) mutates the pointee", {
-  x := i32(0);
-  p := unsafe(addr_of(x));
-  unsafe(p.* = i32(99));
-  assert(x == i32(99), "write through &(x) is visible at the original binding");
-});
-test("AllowUnsafe + unsafe(pointer arith) walks an array", {
+/// What `unsafe(...)` admits beside the plain dereferences of
+/// `tests/unsafe.test.yo` (pointer arithmetic, a `Send` claim), and what it
+/// does not turn off: the ban on a hand-written `Acyclic`, and the borrow
+/// check of a reborrow through a reference.
+test("unsafe(pointer arith) walks an array", {
   arr := [i32(10), i32(20), i32(30)];
   mut(count) := usize(0);
   mut(sum) := i32(0);
@@ -49,28 +24,19 @@ test("AllowUnsafe + unsafe(pointer arith) walks an array", {
   });
   assert(sum == i32(60), "iterated through all three elements");
 });
-test("AllowUnsafe + unsafe(...) is transparent inside a begin-block", {
-  x := i32(3);
-  p := unsafe(addr_of(x));
-  doubled := unsafe({
-    v := p.*;
-    v + v
-  });
-  assert(doubled == i32(6), "block expression returns the inner value");
-});
 // ============================================================================
-// Phase A (THREAD_SAFETY): Manual impl(T, Send()) under pragma.
+// Phase A (THREAD_SAFETY): a manual impl(T, Send()).
 // Derived Acyclic is withheld from a node that reaches itself through an Arc
-// (correctly — the compiler can't prove no cycles form). No pragma lets
+// (correctly — the compiler can't prove no cycles form). Nothing lets
 // code declare it instead: `Acyclic` is never implemented by hand, a
 // generic impl included (decision 48 W6b).
 // ============================================================================
-test("AllowUnsafe does not admit a manual generic impl(T, Acyclic())", {
+test("a manual generic impl(T, Acyclic()) is rejected", {
   ImmNode :: (fn(comptime(T) : Type) -> comptime(Type))(struct(_value : T, _next : Option(Arc(Self))));
   comptime_assert(!Type.impls(ImmNode(i32), Acyclic), "a node that reaches itself through an Arc is not Acyclic");
   comptime_expect_error(impl(generic(T : Type), ImmNode(T), Acyclic()), "never implemented by hand");
 });
-test("AllowUnsafe + manual impl(T, Send()) for a wrapper type", {
+test("manual impl(T, Send()) for a wrapper type", {
   Wrapper :: newtype(inner : i32);
   // SAFETY: Wrapper is a newtype over i32 with no heap allocations.
   unsafe(impl(Wrapper, Send()));
@@ -80,7 +46,7 @@ test("AllowUnsafe + manual impl(T, Send()) for a wrapper type", {
 // Phase F (THREAD_SAFETY): Atomic object field re-verification.
 // When a manual impl(T, Send()) is registered against an atomic object type,
 // Phase F re-verifies that all fields are truly Send transitively. This is
-// the safety belt: even though Phase A allows the impl (pragma is present),
+// the safety belt: even though Phase A allows the impl (it is written inside `unsafe(...)`),
 // the actual field contents must match the Send claim.
 // ============================================================================
 test("Phase F: manual Send impl on valid atomic object passes re-verification", {
@@ -97,9 +63,8 @@ test("Phase F: manual Send impl on valid atomic object passes re-verification", 
 // The struct-definition-time check (struct.ts) catches the common case
 // of a non-Send field at type creation time.
 // ============================================================================
-// The pragma does not turn the borrow check off: a reborrow through a
-// reference binding (`&a.*`, `&mut a.*`, `&a.*.s`) registers a borrow of
-// `a` as in safe code; only a `*` hop over a raw pointer is exempt
+// A reborrow through a reference binding (`&a.*`, `&mut a.*`, `&a.*.s`)
+// registers a borrow of `a`; only a `*` hop over a raw pointer is exempt
 // (issues/fixed/2026-12-21-in-an-allow-unsafe-file-a-reborrow-of-a-reference-binding-registers-no-borrow.md).
 // ============================================================================
 _PpPair :: struct(s : String, n : i64);
@@ -139,7 +104,7 @@ comptime_expect_error(
   }),
   "Cannot write `a.s` here: `r` borrows `a.s`"
 );
-test("AllowUnsafe: a reborrow through a reference binding is free after its last use", {
+test("a reborrow through a reference binding is free after its last use", {
   mut(x) := Option(String).Some(String.from("hello"));
   a := &mut x;
   r := &a.*;

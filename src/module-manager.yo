@@ -12,8 +12,6 @@
 //! module cache lives in `evaluator/module-loader.yo`, so state that would
 //! otherwise be instance fields lives here as module-level globals
 //! (plans/archive/P1_CLI_PARITY.md §7).
-// `resolve_std_path` reads `YO_STD` through libc `getenv`, which needs a raw
-// `*(char)` — same reason `cli.yo` carries this pragma.
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { AnyError } :: import("std/error");
@@ -826,6 +824,9 @@ mm_invalidate_document :: (fn(fs_path : &String) -> ArrayList(String))({
         purge_gen_types_owned_by(&owner);
         purge_trait_defaults_owned_by(owner.clone());
         purge_type_intern_owned_by(&owner);
+        // An entry module's tokens spell its path without the `file://`.
+        forget_unsafe_regions_of(&owner);
+        forget_unsafe_regions_of(&owner.replace(String.from("file://"), ""));
       },
       .None => ()
     );

@@ -25,7 +25,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
 { Span, E_ENUM_VARIANT_NOT_FOUND } :: import("../../diagnostics.yo");
 { source_span_from_anchor } :: import("../utils.yo");
-{ register_file_pragma } :: import("../memory-safety.yo");
+{ fetched_package_of } :: import("../memory-safety.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { AnyError } :: import("std/error");
 // Pragma kinds use the prelude's `Pragma` enum (auto-loaded), not a separate
@@ -37,7 +37,6 @@ pragma(Pragma.AllowUnsafe);
 /// `evaluatePragma`; the pre-scan just ignores unknown names.
 pragma_kind_from_variant_name :: (fn(name : &String) -> Option(Pragma))(
   cond(
-    (name.* == "AllowUnsafe") => Option(Pragma).Some(.AllowUnsafe),
     (name.* == "SkipPrelude") => Option(Pragma).Some(.SkipPrelude),
     (name.* == "SkipWasm") => Option(Pragma).Some(.SkipWasm),
     (name.* == "SkipWasm32Emscripten") => Option(Pragma).Some(.SkipWasm32Emscripten),
@@ -49,7 +48,7 @@ pragma_kind_from_variant_name :: (fn(name : &String) -> Option(Pragma))(
 );
 /// Recognise the `Pragma.X` argument shape in a pragma call. Yo
 /// parses property access as a `.`-function call:
-///   `Pragma.AllowUnsafe`  ==>  `.(Pragma, AllowUnsafe)`
+///   `Pragma.SkipWasm`  ==>  `.(Pragma, SkipWasm)`
 /// Returns `.None` when the argument isn't of the expected
 /// `Pragma.<variant>` form. The pre-scan is intentionally narrow:
 /// no identifier resolution, no aliased imports. That's fine — full
@@ -110,11 +109,22 @@ _pragma_arg_variant_name :: (fn(arg : &AstExpr) -> Option(String))(
     }
   )
 );
-/// `pragma(Pragma.Verify);` and `pragma(Pragma.VerifyOrAssert);` name no
-/// variant: every module a command proves is verified, so neither line has
-/// anything to say. E0402 with the repair `yo fix` applies: delete the call,
-/// with its `;`.
-_reject_verify_pragma :: (fn(expr : &AstExpr, vname : &String) -> Result(unit, AnyError))({
+/// Why the deleted pragma `vname` has nothing to say, or `.None` for a name
+/// that was never one: every module is verified, and every raw operation is
+/// written inside `unsafe(...)` in any file (VERDICTS-112).
+_deleted_pragma_why :: (
+  fn(vname : &String, ensures(match(&r, .Some(why) => (why.len() > usize(0)), .None => true))) -> (r : Option(String))
+)(
+  cond(
+    ((vname.* == "Verify") || (vname.* == "VerifyOrAssert")) => .Some(String.from("every module a command proves is verified, so the line says nothing")),
+    (vname.* == "AllowUnsafe") => .Some(String.from("any file may hold a raw pointer, and every raw operation is written inside `unsafe(...)`, so the line says nothing")),
+    true => .None
+  )
+);
+/// A pragma whose variant is gone (`why`, `_deleted_pragma_why`): E0402 with
+/// the repair `yo fix` applies, which deletes the call, with its `;`. In a
+/// fetched dependency's file the repair is a release of that package.
+_reject_deleted_pragma :: (fn(expr : &AstExpr, vname : &String, why : &String) -> Result(unit, AnyError))({
   head := match(
     expr,
     Rc(.FnCall(_, f, _, _, _)) => ast_expr_token(&f.*),
@@ -149,10 +159,17 @@ _reject_verify_pragma :: (fn(expr : &AstExpr, vname : &String) -> Result(unit, A
     );
     i = (i + usize(1));
   });
-  msg := `'Pragma' has no variant '${vname}': every module a command proves is verified, so the line says nothing`;
-  hlp := Option(String).Some(String.from("delete it (`yo fix` does)"));
+  msg := `'Pragma' has no variant '${vname}': ${why}`;
+  fetched := fetched_package_of(&head.*.module_path.*);
+  hlp := Option(String).Some(
+    match(
+      &fetched,
+      .Some(pkg) => `this file belongs to ${pkg}, a fetched dependency, so the repair is a release of that package without the line: update to one that has none, or depend on a local copy (\`{ path = "..." }\` in yo.toml) and delete it there`,
+      .None => String.from("delete it (`yo fix` does)")
+    )
+  );
   err := match(
-    if(end > start, source_span_from_anchor(&head, start, end), Option(Span).None),
+    if((end > start) && fetched.is_none(), source_span_from_anchor(&head, start, end), Option(Span).None),
     .Some(sp) => format_error_message_with_repair_at(&head, &msg, &hlp, &sp, &String.new(), &String.from("delete the pragma")),
     .None => format_error_message_with_help(&head, &msg, &hlp)
   );
@@ -200,10 +217,9 @@ pre_scan_for_skip_prelude :: (fn(program : &ArrayList(AstExpr)) -> bool)({
 /// short-circuits (the file may not have `Pragma` in scope — that is exactly
 /// what SkipPrelude implies); every other argument is EVALUATED and must
 /// yield a `Pragma` enum variant, which catches typos
-/// (`pragma(Pragma.AlloeUnsafe)`), non-Pragma enums (`pragma(Ordering.Less)`)
+/// (`pragma(Pragma.SkipWsam)`), non-Pragma enums (`pragma(Ordering.Less)`)
 /// and non-enum values (`pragma(42)`) — all previously accepted silently by
-/// the syntactic-only handler. The matched variant is registered in the
-/// per-file pragma registry. Returns the expr annotated with a unit result.
+/// the syntactic-only handler. Returns the expr annotated with a unit result.
 evaluate_pragma :: (
   fn(
     expr : &AstExpr,
@@ -233,9 +249,11 @@ evaluate_pragma :: (
   arg := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(expr.*));
   match(
     _pragma_arg_variant_name(&arg),
-    .Some(vn) => if((vn == "Verify") || (vn == "VerifyOrAssert"), {
-      try(_reject_verify_pragma(expr, &vn));
-    }),
+    .Some(vn) => match(
+      _deleted_pragma_why(&vn),
+      .Some(why) => try(_reject_deleted_pragma(expr, &vn, &why)),
+      .None => ()
+    ),
     .None => ()
   );
   // Fast path: the pre-scan already recognized and registered
@@ -293,7 +311,7 @@ evaluate_pragma :: (
           Box.new(
             format_error_message(
               ast_expr_token(&arg),
-              `'pragma(...)' expects a 'Pragma.X' argument (e.g. 'pragma(Pragma.AllowUnsafe);'). Got value of type ${got_ty_str} from: ${ast_expr_to_string(&arg)}`
+              `'pragma(...)' expects a 'Pragma.X' argument (e.g. 'pragma(Pragma.SkipWasm);'). Got value of type ${got_ty_str} from: ${ast_expr_to_string(&arg)}`
             )
           )
         )
@@ -313,11 +331,7 @@ evaluate_pragma :: (
           )
         )
       ),
-      .Some(kind) => {
-        tok := ast_expr_token(expr);
-        register_file_pragma(&tok.*.module_path.*, kind);
-        ()
-      }
+      .Some(_) => ()
     )
   );
   out := new_expr_info(&arg_env, t_unit());

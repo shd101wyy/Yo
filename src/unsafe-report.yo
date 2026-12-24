@@ -1,7 +1,6 @@
-//! `yo unsafe-report` — list every `unsafe(...)` site, `asm`/`extern`
-//! declaration, and `pragma(Pragma.AllowUnsafe);`-declaring file, and the
-//! unsafe functions (VERDICTS-112): each function whose body contains
-//! `unsafe(...)`, with its count per module, which RV-1's
+//! `yo unsafe-report` — list every `unsafe(...)` site and `asm`/`extern`
+//! declaration, and the unsafe functions (VERDICTS-112): each function whose
+//! body contains `unsafe(...)`, with its count per module, which RV-1's
 //! `unsafe-baseline.tsv` holds a package to. Audit-friendly output for
 //! memory-safety review (plans/reference/MEMORY_SAFETY.md).
 //!
@@ -36,7 +35,7 @@ UnsafeFinding :: struct(
   line : usize,
   /// 1-based.
   column : usize,
-  /// "unsafe" | "asm" | "extern" | "pragma".
+  /// "unsafe" | "asm" | "extern".
   kind : String,
   /// Only set for kind == "unsafe".
   sub_kind : Option(String),
@@ -49,7 +48,6 @@ UnsafeFinding :: struct(
 );
 UnsafeTotals :: struct(
   files_scanned : usize,
-  privileged : usize,
   unsafe_sites : usize,
   unsafe_extern_call : usize,
   unsafe_deref : usize,
@@ -64,7 +62,6 @@ ExternCallee :: struct(
   count : usize
 );
 UnsafeReport :: struct(
-  privileged_files : ArrayList(String),
   findings : ArrayList(UnsafeFinding),
   totals : UnsafeTotals,
   /// Top extern callees by call-site count, descending.
@@ -672,10 +669,9 @@ _classify_unsafe_body :: (
     safety_comment : Option(String).None
   )
 });
-/// Scan one line for the four patterns (`unsafe(`, `asm(`, `extern(`,
-/// `pragma(Pragma.AllowUnsafe)`), with identifier-boundary checks, SAFETY:
-/// scan-back for unsafe sites, and full-source body classification for
-/// multi-line wraps.
+/// Scan one line for the three patterns (`unsafe(`, `asm(`, `extern(`),
+/// with identifier-boundary checks, SAFETY: scan-back for unsafe sites, and
+/// full-source body classification for multi-line wraps.
 _scan_line :: (
   fn(
     file : &String,
@@ -709,10 +705,6 @@ _scan_line :: (
         },
         _bytes_at(&stripped, i, "extern(") => {
           kind = String.from("extern");
-          kw_len = usize(6);
-        },
-        _bytes_at(&stripped, i, "pragma(Pragma.AllowUnsafe)") => {
-          kind = String.from("pragma");
           kw_len = usize(6);
         },
         true => ()
@@ -860,7 +852,6 @@ generate_unsafe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Resul
   owned_root_path := root_path.clone();
   io.async((e : Io) => {
     yo_files := try(e.await(_walk_yo_files(owned_root_path.clone(), e)));
-    privileged_files := ArrayList(String).new();
     findings := ArrayList(UnsafeFinding).new();
     // First pass: read every file once; harvest extern "c" names.
     file_srcs := ArrayList(String).new();
@@ -880,28 +871,18 @@ generate_unsafe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Resul
       src_bytes := src.to_bytes();
       lines := src.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
       prev := ArrayList(String).new();
-      (has_pragma : bool) = false;
       (line_start : usize) = usize(0);
       (li : usize) = usize(0);
       while(li < lines.len(), {
         raw_line := lines(li).clone();
         line_findings := _scan_line(file.clone(), li + usize(1), raw_line.clone(), &prev, &extern_c_fns, &src_bytes, line_start);
-        for(line_findings, f => {
-          if(f.kind == "pragma", {
-            has_pragma = true;
-          }, {
-            findings.push(f);
-          });
-        });
+        for(line_findings, f => findings.push(f));
         prev.push(raw_line.clone());
         if(prev.len() > usize(8), {
           _removed := prev.remove(usize(0));
         });
         line_start = (line_start + raw_line.len() + usize(1));
         li = (li + usize(1));
-      });
-      if(has_pragma, {
-        privileged_files.push(file.clone());
       });
       before := functions.len();
       _collect_unsafe_functions(&file, &src, &mut functions);
@@ -992,7 +973,6 @@ generate_unsafe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Resul
     // (issues/fixed/a-cancelled-dup-drop-pair-zeroes-a-state-machine-slot-still-read.md).
     totals := UnsafeTotals(
       files_scanned : yo_files.len(),
-      privileged : privileged_files.len(),
       unsafe_sites : n_unsafe,
       unsafe_extern_call : n_extern_call,
       unsafe_deref : n_deref,
@@ -1004,7 +984,6 @@ generate_unsafe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Resul
     );
     .Ok(
       UnsafeReport(
-        privileged_files : privileged_files,
         findings : findings,
         totals : totals,
         top_extern_callees : top,
@@ -1021,7 +1000,7 @@ format_unsafe_report :: (fn(report : &UnsafeReport) -> String)({
   out.write_str("Unsafe surface report\n");
   out.write_str("=====================\n");
   out.write_str("\n");
-  out.write_str(`Scanned ${report.totals.files_scanned} .yo file(s); ${report.totals.privileged} declare pragma(Pragma.AllowUnsafe);.\n`.as_str());
+  out.write_str(`Scanned ${report.totals.files_scanned} .yo file(s).\n`.as_str());
   out.write_str(`  unsafe(...) sites: ${report.totals.unsafe_sites}\n`.as_str());
   out.write_str(`    extern-call: ${report.totals.unsafe_extern_call}\n`.as_str());
   out.write_str(`    deref:       ${report.totals.unsafe_deref}\n`.as_str());
@@ -1099,14 +1078,6 @@ format_unsafe_report :: (fn(report : &UnsafeReport) -> String)({
     });
     out.write_str("\n");
   });
-  if(report.privileged_files.len() > usize(0), {
-    out.write_str("Privileged files (declare pragma):\n");
-    (i : usize) = usize(0);
-    while(i < report.privileged_files.len(), {
-      out.write_str(`  ${report.privileged_files(i)}\n`.as_str());
-      i = (i + usize(1));
-    });
-  });
   (s : String) = out.to_string();
   // The report joins with \n and never ends with a newline; strip the
   // trailing ones the per-line writes above accumulate.
@@ -1151,19 +1122,7 @@ _json_str :: (fn(text : &String) -> String)({
 /// when absent.
 unsafe_report_to_json :: (fn(report : &UnsafeReport) -> String)({
   out := StringBuilder.new();
-  out.write_str("{\n  \"privilegedFiles\": [");
-  (i : usize) = usize(0);
-  while(i < report.privileged_files.len(), {
-    if(i > usize(0), {
-      out.write_str(",");
-    });
-    out.write_str(`\n    ${_json_str(report.privileged_files(i).clone())}`.as_str());
-    i = (i + usize(1));
-  });
-  if(report.privileged_files.len() > usize(0), {
-    out.write_str("\n  ");
-  });
-  out.write_str("],\n  \"findings\": [");
+  out.write_str("{\n  \"findings\": [");
   (fi : usize) = usize(0);
   for(&report.findings, f => {
     if(fi > usize(0), {
@@ -1194,7 +1153,6 @@ unsafe_report_to_json :: (fn(report : &UnsafeReport) -> String)({
   });
   out.write_str("],\n  \"totals\": {\n");
   out.write_str(`    "filesScanned": ${report.totals.files_scanned},\n`.as_str());
-  out.write_str(`    "privileged": ${report.totals.privileged},\n`.as_str());
   out.write_str(`    "unsafeSites": ${report.totals.unsafe_sites},\n`.as_str());
   out.write_str("    \"unsafeBySubKind\": {\n");
   out.write_str(`      "extern-call": ${report.totals.unsafe_extern_call},\n`.as_str());
