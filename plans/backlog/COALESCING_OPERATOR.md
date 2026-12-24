@@ -98,7 +98,7 @@ when `T` is not `Copy`).
 
 ## 5. Diagnostics
 
-One new code, for the left side. Its number is the next free one when C-1 lands (E0638 today). The texts are
+One new code, for the left side. Its number is the next free one when C-1 lands (E0639 today: E0638 is reserved for the `c_include` checker, VERDICTS-121 Q4). The texts are
 drafts; each names the rewrite, as E0003 and E0010 do.
 
 | Written | Code | The message says |
