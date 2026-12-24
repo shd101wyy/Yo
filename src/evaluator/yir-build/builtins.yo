@@ -39,6 +39,7 @@
   ast_expr_id,
   ast_expr_is_atom,
   ast_expr_is_fn_call_of,
+  BF_DOT,
   ast_expr_strip_borrow_marker,
   ast_expr_strip_unsafe,
   ast_expr_token,
@@ -49,10 +50,12 @@
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, t_reference } :: import("../../types/definitions.yo");
 { t_bool, t_i32, t_usize, t_comptime_string, t_str } :: import("../../types/creators.yo");
 {
+  can_optimize_as_nullable_pointer,
   is_bool_type,
   is_comptime_float_type,
   is_comptime_int_type,
   is_float_type,
+  is_function_type,
   is_long_double_type,
   is_integer_type,
   is_isize_type,
@@ -68,7 +71,7 @@
   is_unit_type
 } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ type_is_sized, type_needs_drop, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ type_is_sized, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { Arch, get_current_target, is_target_linux, is_target_windows, pointer_size_for_arch } :: import("../../target.yo");
 {
@@ -84,6 +87,7 @@
   ConstKind,
   DropWhy,
   Operand,
+  OwnKind,
   PrimOp,
   RegionKind,
   RuntimeFn,
@@ -91,7 +95,7 @@
   Step,
   Stmt
 } :: import("../../yir/body.yo");
-{ operand_type, place_type, step_base } :: import("../../yir/place-type.yo");
+{ has_drop_glue, operand_type, place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { AddrForm, ConstForm, PlaceForm, RefForm, StmtForm, TrapGuard, YirKind } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, lower, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
 { local_of_variable, lower_ref } :: import("./places.yo");
@@ -303,7 +307,8 @@ _scalar :: (
 )({
   ty := try(_operand_ty(lx, operand, node));
   if(_reference_view(&ty).is_none(), {
-    return(.Ok(match(operand, .Move(place) => Operand.Copy(place : place), _ => operand)));
+    // An extern C type is no `Copy` type: its value stays a move.
+    return(.Ok(match(operand, .Move(place) => if(type_requires_explicit_copy(&ty), operand, Operand.Copy(place : place)), _ => operand)));
   });
   place := try(_place_of(lx, node, operand));
   .Ok(Operand.Copy(place : try(_through_references(lx, node, place))))
@@ -429,17 +434,27 @@ _deliver_address :: (
     .None => lx.deliver_rvalue(node, Rvalue.AddrOf(place : place), want)
   )
 });
-/// `drop(place)` because the program wrote it (`consume(x)`,
-/// `drop_in_place(p)`), when the place's type has drop glue.
-_drop_place :: (
-  fn(lx : &mut Lower, node : &AstExpr, place : PlaceId, requires(usize(place) < lx.b.body.places.len(), lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+/// End the life of the value at `place`, which `node` names. A value with
+/// drop glue is dropped. One without (a plain struct that merely lacks
+/// `Copy`) runs nothing: a release that takes the value (`moves`) moves it
+/// into a temporary that nothing reads, so that a later use is a use after
+/// a move, and `__yo_drop_in_place`, which leaves the bytes where they are,
+/// is no statement.
+_end_value :: (
+  fn(lx : &mut Lower, node : &AstExpr, place : PlaceId, moves : bool, requires(usize(place) < lx.b.body.places.len(), lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   ty := try(_place_ty(lx, place, node));
-  if(type_needs_drop(&ty), {
-    uses := type_reaches_user_drop(&ty, &lx.spec.std_path);
-    why := lx.node_prov(node);
-    _s := lx.emit(Stmt.Drop(place : place, why : DropWhy.Consume, uses_origins : uses), why);
-  });
+  cond(
+    has_drop_glue(&ty) => {
+      uses := type_reaches_user_drop(&ty, &lx.spec.std_path);
+      why := lx.node_prov(node);
+      _s := lx.emit(Stmt.Drop(place : place, why : DropWhy.Consume, uses_origins : uses), why);
+    },
+    (moves && type_requires_explicit_copy(&ty)) => {
+      _taken := _store(lx, node, &ty, Rvalue.Use(operand : Operand.Move(place : place)));
+    },
+    true => ()
+  );
   .Ok(())
 });
 // ---------------------------------------------------------------------------
@@ -526,16 +541,39 @@ _guard :: (
 _compares :: (fn(op : PrimOp, ensures(!compares || (op != PrimOp.Add))) -> (compares : bool))(
   (op == PrimOp.Eq) || (op == PrimOp.Ne) || (op == PrimOp.Lt) || (op == PrimOp.Le) || (op == PrimOp.Gt) || (op == PrimOp.Ge)
 );
+/// The step from an owning handle (`Box`, `Rc`, `Arc`) to its payload;
+/// `.None` for any other type.
+_handle_step :: (fn(lx : &Lower, ty : &TypeValue, ensures(step.is_none() || !is_bool_type(ty))) -> (step : Option(Step)))(
+  cond(
+    step_type(&lx.b.body, ty, Step.DerefOwn(handle : OwnKind.Rc)).is_ok() => .Some(Step.DerefOwn(handle : OwnKind.Rc)),
+    step_type(&lx.b.body, ty, Step.DerefOwn(handle : OwnKind.Arc)).is_ok() => .Some(Step.DerefOwn(handle : OwnKind.Arc)),
+    step_type(&lx.b.body, ty, Step.DerefOwn(handle : OwnKind.Box)).is_ok() => .Some(Step.DerefOwn(handle : OwnKind.Box)),
+    true => .None
+  )
+);
 /// The operand of a comparison: the scalar (`_scalar`), or for an enum
 /// whose variants hold nothing the index of its variant, since the form
 /// compares scalars. The emitter compares the numbers C stores: two
 /// variants are equal exactly when their indices are, and in the same order
-/// when the discriminants rise with the index (`_compares_by_index`).
+/// when the discriminants rise with the index (`_compares_by_index`). For an
+/// owning handle (`__yo_ptr_eq(&a, &b)` with `a : Rc(T)`) it is the address
+/// of the payload, taken without copying the handle.
 _compared :: (
   fn(lx : &mut Lower, node : &AstExpr, op : PrimOp, operand : Operand, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Operand, Stop)
 )({
   ty := try(_operand_ty(lx, operand, node));
   behind := match(_reference_view(&ty), .Some(view) => Rc.clone(view.ty), .None => Rc.clone(ty));
+  match(
+    _handle_step(lx, &behind),
+    .Some(step) => {
+      handle := try(_place_of(lx, node, operand));
+      whole := try(_through_references(lx, node, handle));
+      payload := lx.b.project(whole, step);
+      at_ty := Rc.new(TypeValueNode.Pointer(try(_place_ty(lx, payload, node))));
+      return(.Ok(Operand.Copy(place : _store(lx, node, &at_ty, Rvalue.AddrOf(place : payload)))));
+    },
+    .None => ()
+  );
   if(_discriminants(&behind).is_none(), {
     return(_scalar(lx, node, operand));
   });
@@ -649,6 +687,17 @@ _apply_prim :: (
 _is_float :: (fn(ty : &TypeValue, ensures(!float || !is_bool_type(ty))) -> (float : bool))(
   is_float_type(ty) || is_long_double_type(ty)
 );
+/// A type whose value is one pointer without being a pointer type: a
+/// function, or an enum kept as a nullable pointer (`?*T`).
+_is_pointer_wide :: (fn(ty : &TypeValue, ensures(!wide || !is_bool_type(ty))) -> (wide : bool))({
+  base := step_base(ty);
+  is_function_type(&base) || can_optimize_as_nullable_pointer(&base).is_some()
+});
+/// A type declared by an `extern` or a `c_include`: only C knows its layout.
+_is_extern :: (fn(ty : &TypeValue, ensures(!extern_ || !is_bool_type(ty))) -> (extern_ : bool))({
+  base := step_base(ty);
+  match(&base, Rc(.ExternOpaqueT(_, _)) => true, _ => false)
+});
 // ---------------------------------------------------------------------------
 // Casts
 // ---------------------------------------------------------------------------
@@ -661,6 +710,8 @@ _cast_kind :: (fn(from : &TypeValue, to : &TypeValue, ensures(kind.is_none() || 
   to_int := _int_of(&b).is_some();
   from_ptr := _pointer_view(&a).is_some();
   to_ptr := _pointer_view(&b).is_some();
+  scalar_a := (from_int || _is_float(&a) || is_bool_type(&a) || from_ptr);
+  scalar_b := (to_int || _is_float(&b) || is_bool_type(&b) || to_ptr);
   cond(
     is_unit_type(to) => .None,
     (from_int && to_int) => .Some(CastKind.IntToInt),
@@ -672,6 +723,11 @@ _cast_kind :: (fn(from : &TypeValue, to : &TypeValue, ensures(kind.is_none() || 
     (from_ptr && to_int) => .Some(CastKind.PtrToInt),
     (from_int && to_ptr) => .Some(CastKind.IntToPtr),
     (_reference_view(&a).is_some() && to_ptr) => .Some(CastKind.RefToPtr),
+    // A type only the C compiler knows (`pid_t`, `atomic_bool`): C converts.
+    ((_is_extern(&a) && (scalar_b || _is_extern(&b))) || (scalar_a && _is_extern(&b))) => .Some(CastKind.Foreign),
+    // The same bits, read as another type: a function's address, or a `?*T`,
+    // which holds the pointer or null.
+    ((from_ptr && _is_pointer_wide(&b)) || (_is_pointer_wide(&a) && to_ptr)) => .Some(CastKind.Transparent),
     true => .None
   )
 });
@@ -833,6 +889,29 @@ _lower_as :: (
     },
     .None => ()
   );
+  // An owning handle read as a pointer (`unsafe.cast(self, *T)` with
+  // `self : &Rc(T)`): its bits, loaded through a raw pointer to the handle,
+  // so that the handle is neither copied nor moved.
+  if(_pointer_view(&to).is_some(), {
+    match(
+      _handle_step(lx, &from),
+      .Some(step) => {
+        handle := try(lower_place(lx, &arg));
+        if(!lx.reachable, {
+          return(.Ok(Lowered.Never));
+        });
+        inside := lx.b.project(handle, step);
+        payload := try(_place_ty(lx, inside, node));
+        bits_ty := Rc.new(TypeValueNode.Pointer(payload));
+        at := _store(lx, node, &Rc.new(TypeValueNode.Pointer(Rc.clone(from))), Rvalue.AddrOf(place : handle));
+        slot_ty := Rc.new(TypeValueNode.Pointer(bits_ty));
+        slot := _store(lx, node, &slot_ty, Rvalue.Cast(kind : CastKind.PtrToPtr, operand : Operand.Copy(place : at), ty : Rc.clone(slot_ty)));
+        bits := Operand.Copy(place : lx.b.project(slot, Step.DerefRaw));
+        return(_convert(lx, node, bits, &to, want));
+      },
+      .None => ()
+    );
+  });
   operand := try(lower_value(lx, &arg));
   if(!lx.reachable, {
     return(.Ok(Lowered.Never));
@@ -1085,7 +1164,7 @@ apply_builtin :: (
       .DropInPlace => {
         p := try(_nth(lx, node, operands, usize(0)));
         at := try(_pointee_place(lx, node, p));
-        try(_drop_place(lx, node, at));
+        try(_end_value(lx, node, at, false));
         .Ok(lx.deliver_unit(node, want))
       },
       _ => .Err(lx.unlowered(node))
@@ -1155,7 +1234,7 @@ _lower_release :: (
   if(!lx.reachable, {
     return(.Ok(Lowered.Never));
   });
-  try(_drop_place(lx, node, at));
+  try(_end_value(lx, node, at, true));
   .Ok(lx.deliver_unit(node, want))
 });
 /// The name of an `asm` part: `in`, `out`, `clobber`, … and empty for a part
@@ -1384,7 +1463,33 @@ lower_builtin :: (
       // Into a slot for a reference the address is the borrow `&place`: the
       // evaluator writes the reference a function returns as `addr_of(…)`.
       slot := match(want, .Into(dest) => _reference_view(&try(_place_ty(lx, dest, node))), _ => Option(_Pointee).None);
-      match(slot, .Some(view) => return(lower_ref(lx, node, if(view.is_mut, RefForm.Exclusive, RefForm.Shared), want)), .None => ());
+      match(
+        slot,
+        .Some(view) => {
+          written := try(_arg(lx, node, usize(0)));
+          // The evaluator writes a pointer `p` answered as a reference as
+          // `addr_of(p.*)`, whose `p.*` it made and gave no record: the
+          // pointer is its object.
+          made := (lx.info_opt(&written).is_none() && ast_expr_is_fn_call_of(&written, BF_DOT, Option(usize).Some(usize(2))));
+          named := if(made, try(_arg(lx, &written, usize(0))), written);
+          // A raw pointer to the referent is borrowed through, not lent
+          // itself: `p` for a `-> &T` with `p : *T`.
+          through := match(want, .Into(dest) => lx.pointer_as_reference(&try(lx.type_of(&named)), dest), _ => Option(bool).None);
+          match(
+            through,
+            .Some(is_mut) => {
+              at := try(lower_place(lx, &named));
+              if(!lx.reachable, {
+                return(.Ok(Lowered.Never));
+              });
+              match(want, .Into(dest) => lx.reborrow_raw(at, is_mut, dest, node), _ => ());
+              return(.Ok(Lowered.Done));
+            },
+            .None => return(lower_ref(lx, node, if(view.is_mut, RefForm.Exclusive, RefForm.Shared), want))
+          );
+        },
+        .None => ()
+      );
       arg := try(_arg(lx, node, usize(0)));
       at := try(lower_place(lx, &ast_expr_strip_unsafe(&arg)));
       if(!lx.reachable, {
