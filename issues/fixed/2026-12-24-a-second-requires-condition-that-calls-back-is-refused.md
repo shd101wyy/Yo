@@ -56,7 +56,10 @@ that calls the contracted function finds it unbound.
 
 ## Fix
 
-Decide between a condition and a message when the clause is first evaluated for its check, where the
-function's type is bound and the bodies may refer to each other. Then neither the trial nor
-`_calls_unforced_condition` is needed. The readers of the clause lists before that point (a trait member's
-clauses, E1109, the inherited clauses) have to accept an argument whose kind is not known yet.
+A `requires` states one condition, and its second argument is the message by position, so nothing has to
+be classified: `_classify_clause_argument` and `_calls_unforced_condition` are deleted
+(`VERDICTS-112.one-item-per-clause`). The message's type is judged where the guard is evaluated, with the
+function's name bound. Both programs are written with a `requires` for each condition.
+
+Tests: `tests/spec/contracts-phase0.test.yo` (the alias of `bool`) and
+`tests/cli-cases/a-requires-reports-its-message` (the alias, and the member of a later impl).
