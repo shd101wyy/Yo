@@ -339,7 +339,7 @@ test("Rc reference counting", {
 });
 ```
 
-计数由 `Rc` 自己的实现维护，与 Rust 相同：`Clone` 增加一个计数，`Drop` 释放一个计数，最后一次释放会 drop 载荷。`Arc` 以原子方式做同样的事。通过裸指针持有某个单元计数的代码，用 `Rc.from_raw(p)` / `Arc.from_raw(p)`（即 Rust 的 `Rc::from_raw`）把它变回句柄：`p : *T` 是单元的地址，句柄接管这个计数。它们接受裸指针，因此只能在声明了 `pragma(Pragma.AllowUnsafe)` 的文件中调用。
+计数由 `Rc` 自己的实现维护，与 Rust 相同：`Clone` 增加一个计数，`Drop` 释放一个计数，最后一次释放会 drop 载荷。`Arc` 以原子方式做同样的事。通过裸指针持有某个单元计数的代码，用 `Rc.from_raw(p)` / `Arc.from_raw(p)`（即 Rust 的 `Rc::from_raw`）把它变回句柄：`p : *T` 是单元的地址，句柄接管这个计数。它们接受裸指针，因此要在 `unsafe(...)` 里调用。
 
 ### 修改共享载荷：`RefCell`、`Rc.get_mut`、`Rc.make_mut`、`Rc.try_unwrap`
 

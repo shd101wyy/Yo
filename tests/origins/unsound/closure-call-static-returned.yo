@@ -1,0 +1,23 @@
+// expect: E0923
+// The same through `&Impl(Fn(...))`, returned as `static`.
+{ String } :: import("std/string");
+{ System } :: import("std/heap/system");
+global_allocator :: System;
+go :: (fn(f : &Impl(Fn(x : &str) -> Option(&str)), v : &str) -> Option(&(str, static)))(f(v));
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(str, static))) = .None;
+  {
+    s := String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    v := s.as_str();
+    (c : Impl(Fn(x : &str) -> Option(&str))) = ((x : &str) => Option(&str).Some(x));
+    h = go(&c, v);
+  };
+  match(
+    h,
+    .Some(r) => if(r != "abcdefghijklmnopqrstuvwxyz0123456789", {
+      __yo_panic("dead");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+export(main);

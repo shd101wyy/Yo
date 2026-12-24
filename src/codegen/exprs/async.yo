@@ -11,6 +11,7 @@
   ast_expr_is_atom,
   ast_expr_is_fn_call_of,
   ast_expr_is_address_of_call,
+  ast_expr_strip_unsafe,
   is_function_boundary_arrow,
   nested_body_capture_list,
   BK_COLON,
@@ -2045,7 +2046,8 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
     return(Option(FusedAwaitSite).None);
   });
   await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(await_expr), _ => return(Option(FusedAwaitSite).None));
-  future_arg := match(await_args.get(usize(0)).cloned(), .Some(f) => f, .None => return(Option(FusedAwaitSite).None));
+  // `io.await(unsafe(f(p, io)))`: the wrap is no part of the call it wraps.
+  future_arg := match(await_args.get(usize(0)).cloned(), .Some(f) => ast_expr_strip_unsafe(&f), .None => return(Option(FusedAwaitSite).None));
   cand := match(await_fusion_candidate(&future_arg), .Some(c) => c, .None => return(Option(FusedAwaitSite).None));
   if(cand.verdict.len() > usize(0), {
     return(Option(FusedAwaitSite).None);

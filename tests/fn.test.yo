@@ -7,13 +7,13 @@ fn_scope_k :: i32(100);
 test("Test simple functions", {
   {
     swap :: (fn(a : *i32, b : *i32) -> unit)({
-      temp := a.*;
-      a.* = b.*;
-      b.* = temp;
+      temp := unsafe(a.*);
+      unsafe(a.* = b.*);
+      unsafe(b.* = temp);
     });
     x := 5;
     y := 10;
-    swap(addr_of(x), addr_of(y));
+    unsafe(swap(addr_of(x), addr_of(y)));
     assert(x == 10);
     assert(y == 5);
   };
@@ -936,18 +936,18 @@ test("Chained unwrap call on Option of function type", {
   MyStruct :: struct(x : i32);
   MyFn :: (fn(s : *MyStruct, a : i32) -> bool);
   my_fn :: (fn(s : *MyStruct, a : i32) -> bool)(
-    (s.*.x + a) > i32(0)
+    (unsafe(s.*.x) + a) > i32(0)
   );
   chained_call :: (fn(opt : Option(MyFn), s : *MyStruct, a : i32) -> bool)({
-    return(opt.unwrap()(s, a));
+    return(unsafe(opt.unwrap()(s, a)));
   });
   (s : MyStruct) = MyStruct(x : i32(10));
   (opt : Option(MyFn)) = .Some(my_fn);
-  result := chained_call(opt, addr_of(s), i32(1));
+  result := unsafe(chained_call(opt, addr_of(s), i32(1)));
   assert(result, "chained unwrap()() should return true");
   // Also verify two-step works
   fn_val := opt.unwrap();
-  result2 := fn_val(addr_of(s), i32(2));
+  result2 := unsafe(fn_val(addr_of(s), i32(2)));
   assert(result2, "two-step unwrap should return true");
   ();
 });

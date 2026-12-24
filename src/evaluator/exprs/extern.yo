@@ -38,7 +38,6 @@ pragma(Pragma.AllowUnsafe);
 { E_CONTRACT_ON_DECLARATION } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
 {
-  is_implicitly_unsafe_capable_file,
   is_yo_namespace_name,
   may_bind_yo_namespace_name,
   reserved_yo_name_message,
@@ -190,32 +189,6 @@ evaluate_extern :: (
             format_error_message(
               ast_expr_token(expr),
               `Expected extern, got ${ast_expr_token(expr).*.value.*}`
-            )
-          )
-        )
-      )
-    );
-  });
-  // Phase C privilege gate: extern fn declarations are FFI; they bind
-  // names to symbols outside the type system's reach. Only files with
-  // `pragma(Pragma.AllowUnsafe);` can declare them. User code calls
-  // stdlib wrappers instead.
-  if(!is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(expr).*.module_path.*.clone())), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `'extern(...)' is not available in safe code.
-
-FFI declarations bind names to symbols outside Yo's type-checking
-reach. To use them, declare at the top of this file:
-
-    pragma(Pragma.AllowUnsafe);
-
-User code should normally call stdlib wrappers (e.g. functions in
-'std/sys', 'std/fs') instead of declaring FFI directly.`
             )
           )
         )
