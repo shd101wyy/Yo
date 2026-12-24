@@ -388,7 +388,9 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
         _report(out, Rule.V1, .None, .None, `the signature's capture record _${c} is not a captures local`);
       });
     },
-    .None => ()
+    .None => if(body.signature.captures_owned, {
+      _report(out, Rule.V1, .None, .None, String.from("the signature owns a capture record and has none"));
+    })
   );
   i = usize(0);
   while(i < body.signature.known.len(), i = (i + usize(1)), {
@@ -2627,7 +2629,9 @@ _v8_transfer :: (
   if(is_return && reporting, {
     (mut(l) : usize) = usize(0);
     while(l < body.locals.len(), l = (l + usize(1)), {
-      if((cx.roles(l) == LocalRole.Param) || (cx.roles(l) == LocalRole.Captures), {
+      // A parameter is the body's to end, and so is the capture record of
+      // a body that owns it. The record a body was lent stays its owner's.
+      if((cx.roles(l) == LocalRole.Param) || ((cx.roles(l) == LocalRole.Captures) && body.signature.captures_owned), {
         _v8_check(body, cx, state, s, l, "where the body returns", out);
       });
     });
