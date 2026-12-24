@@ -568,10 +568,17 @@ derive(PositionRow, Copy, Clone, Eq(PositionRow));
 /// A body's signature: the parameter locals in order, the result local, the
 /// capture record's local when the body is a literal's, the named origins
 /// and what is known between them.
+///
+/// `captures_owned`: the body owns its capture record. A literal's body is
+/// lent the record of the closure it is called on, so it neither ends the
+/// record nor is asked to (rule V8), and the closure's owner drops it. Only
+/// a body that is called once and takes the record with it owns it: an
+/// `FnOnce` literal's. It ends what it captured, like a parameter.
 Signature :: struct(
   params : ArrayList(LocalId),
   result : LocalId,
   captures : Option(LocalId),
+  captures_owned : bool,
   origins : ArrayList(NamedOrigin),
   known : ArrayList(Known)
 );
@@ -924,6 +931,7 @@ impl(
           params : ArrayList(LocalId).new(),
           result : u32(0),
           captures : .None,
+          captures_owned : false,
           origins : ArrayList(NamedOrigin).new(),
           known : ArrayList(Known).new()
         ),
@@ -1020,6 +1028,11 @@ impl(
       .Frame => ()
     );
     l
+  }),
+  /// The body owns its capture record (`Signature.captures_owned`): it is an
+  /// `FnOnce` literal's.
+  own_captures : (fn(self : &mut Self, requires(self.body.signature.captures.is_some()), ensures(self.body.signature.captures_owned)) -> unit)({
+    self.body.signature.captures_owned = true;
   }),
   /// The place of the whole local `l`.
   place_of : (
