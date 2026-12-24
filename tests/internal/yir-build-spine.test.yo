@@ -148,6 +148,11 @@ _RECURS :: "count :: (fn(n : i32) -> Impl(Fn() -> i32))({\n  if(n > i32(0), {\n 
 /// A statement `unsafe(call(…))` whose call makes a temporary it lends:
 /// the statement is the `unsafe`, and the emitter ends the temporary there.
 _WRAPPED :: "{ String } :: import(\"std/string\");\nnote :: (fn(s : &str, n : i32) -> unit)({\n  _s := s;\n  _n := n;\n});\nwrapped :: (fn(x : i32, p : *i32) -> i32)({\n  unsafe(note(String.from(\"a\").as_str(), p.*));\n  x\n});\n";
+/// A literal that stores one capture into what another leads to: `x`'s
+/// reference goes into the `Option(&i32)` behind `slot`. The capture
+/// record's positions are `slot`'s own `&mut` (0), the `&i32` inside what
+/// it leads to (1) and `x`'s `&` (2).
+_STORES :: "whole :: (fn(x : i32) -> unit)({\n  mut(slot) := Option(&i32).None;\n  (mut(f) : Impl(FnMut() -> unit)) = ({ &mut slot, &x }() => {\n    slot.* = .Some(x);\n  });\n  f();\n});\n";
 /// Heads of the other families.
 _OTHERS :: "total :: (fn(n : i32) -> i32)({\n  (mut(sum) : i32) = i32(0);\n  (mut(i) : i32) = i32(0);\n  while(i < n, i = (i + i32(1)), {\n    sum = (sum + i);\n  });\n  sum\n});\ntwice :: (fn(n : i32) -> i32)({\n  total(n) + total(n)\n});\n";
 
@@ -271,6 +276,20 @@ test("yir build, spine: a statement `unsafe(e)` ends its temporaries at the `uns
   assert(run.dumps.contains("drop(_3, statement)"), "the `String` is not dropped at the statement's end");
   assert(run.dumps.contains("[drop-stmt]  tests/yir/dump/spine/wrapped.yo:7:3\n"), "nothing ends at the `unsafe`");
   assert(!run.dumps.contains("[drop-stmt]  tests/yir/dump/spine/wrapped.yo:7:10\n"), "a temporary ends at the call inside the `unsafe`, which is not the statement");
+});
+test("yir build, spine: a literal's body knows what one capture may put into another", {
+  run := _lower("stores", _STORES, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(2), "the bodies are not `whole` and its closure");
+  // LOAN_FACTS_PASS §5.6: a store goes to an invariant position, and the
+  // own position of a `&mut` is no source.
+  if(!run.dumps.contains("  known 'captures.2 <= 'captures.1\n") || run.dumps.contains("'captures.0 <=") || run.dumps.contains("<= 'captures.0") || run.dumps.contains("<= 'captures.2"), {
+    println(&run.dumps);
+  });
+  assert(run.dumps.contains("  known 'captures.2 <= 'captures.1\n"), "what `x`'s capture holds is not known to be held inside `slot`, alone");
+  assert(!run.dumps.contains("'captures.0 <="), "the `&mut` of `slot` is a source");
+  assert(!run.dumps.contains("<= 'captures.0") && !run.dumps.contains("<= 'captures.2"), "a position nothing is stored to holds another capture");
 });
 test("yir build, spine: a program lowers to the same bytes twice", {
   first := _lower("blocks", _BLOCKS, YirMode.All, io);
