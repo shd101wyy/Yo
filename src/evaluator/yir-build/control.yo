@@ -326,10 +326,9 @@ _operands_that_run :: (
 /// Evaluate `operands(k)` and the ones after it in the innermost open
 /// region, which owns the temporaries of `operands(k)` and drops them once
 /// the operator's value is stored, at the operator's node as codegen has it.
-/// The operands after it are in an arm of
-/// their own; the path that skips them drops each value one of them would
-/// have moved (`lookup_skipped_operand_drops`) and stores the deciding
-/// constant.
+/// The operands after it are in an arm of their own; the path that skips
+/// them drops each value one of them would have moved
+/// (`lookup_skipped_operand_drops`) and stores the deciding constant.
 _lower_operands_from :: (
   fn(
     lx : &mut Lower,
@@ -361,6 +360,10 @@ _lower_operands_from :: (
   lx.patch(entry);
   _arm := lx.open_region(RegionKind.Arm, &rest);
   try(recur(lx, node, operands, k + usize(1), is_and, home));
+  // The arm's temporaries end where they are dropped, at the operator: with
+  // the operand evaluated, nothing reads the operand's own lists any more.
+  arm_at := (lx.scopes.len() - usize(1));
+  lx.scopes(arm_at).node = Rc.clone(node.*);
   lx.leave_scopes(outside);
   p := lx.node_prov(node);
   _j := lx.jump(join, p);
