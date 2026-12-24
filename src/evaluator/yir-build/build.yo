@@ -993,10 +993,47 @@ _holds_opaque :: (fn(body : &Body, ensures(!holds || (body.stmts.len() > usize(0
   });
   opaque
 });
+/// Whether `t` names a variable with nothing behind it that is not the
+/// future of an `io.async` instance: a type variable bound to nothing, or
+/// an `Impl(...)` with no hidden type. A hidden type is read for the
+/// variables it names in turn (a closure that captured the parameter).
+_names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (get_all_some_types(t).len() > usize(0)))) -> (open : bool))({
+  mut(work) := ArrayList(TypeValue).new();
+  work.push(Rc.clone(t.*));
+  // The variables whose hidden type is read already: it may name them.
+  mut(seen) := ArrayList(String).new();
+  while(work.len() > usize(0), {
+    match(
+      work.pop(),
+      .Some(part) => {
+        somes := get_all_some_types(&part);
+        (mut(i) : usize) = usize(0);
+        while(i < somes.len(), i = (i + usize(1)), {
+          chain_end := resolution_chain_end(&somes(i));
+          if(is_some_type(&chain_end) && await_graph_instance_of(&chain_end).is_none(), {
+            return(true);
+          });
+          match(
+            &somes(i),
+            Rc(.SomeT({ id : id })) => if(!seen.contains(id), {
+              seen.push(id.clone());
+              work.push(chain_end);
+            }),
+            _ => ()
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+  false
+});
 /// Under what a built body whose locals are not closed is counted:
 /// "skipped: abstract trial" when a local's type names an open type
-/// variable, a binder bound to nothing; "skipped: unresolved Impl" when
-/// every open variable is an `Impl(...)` whose hidden type is not known yet.
+/// variable, a binder bound to nothing, or a parameter's type an
+/// `Impl(...)`, which each caller binds; "skipped: unresolved Impl" when
+/// every open variable is an `Impl(...)` in a local that is no parameter
+/// and whose hidden type is not known yet (listed by the survey).
 /// That one is no trial: a function that binds the result of its own
 /// recursive call (`_r := f(n - i32(1))` with `f` returning `Impl(Fn…)`)
 /// types the local before its own hidden type is known. The walk is
@@ -1005,6 +1042,11 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
   mut(work) := ArrayList(TypeValue).new();
   (mut(l) : usize) = usize(0);
   while(l < body.locals.len(), l = (l + usize(1)), {
+    // An `Impl(...)` in a parameter's type is the caller's: the function
+    // is instantiated for each argument, and this body is its trial.
+    if((body.locals(l).kind == LocalKind.Param) && _names_type_variable_or_impl(&body.locals(l).ty), {
+      return(String.from("skipped: abstract trial"));
+    });
     work.push(Rc.clone(body.locals(l).ty));
   });
   mut(seen) := ArrayList(String).new();
@@ -1038,8 +1080,9 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
   });
   String.from("skipped: unresolved Impl")
 });
-/// Lower the body `spec` describes, validate it and count it; then the
-/// literal bodies its walk reached, each as a body of its own.
+/// Lower the body `spec` describes, validate it and count it; then, when
+/// its locals are closed, the literal bodies its walk reached, each as a
+/// body of its own.
 _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_counted >= old(g_counted))) -> unit)({
   // No position of an earlier body's stop is read as this one's.
   _stale := unlowered_at_take();
@@ -1054,8 +1097,10 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
           return(());
         }
       );
+      // The literals of a body that is not closed are a trial's, or wait
+      // with it: an instance's walk reaches them again with its own types.
       (mut(i) : usize) = usize(0);
-      while(i < built.literals.len(), i = (i + usize(1)), {
+      while(built.body.closed && (i < built.literals.len()), i = (i + usize(1)), {
         _lower_and_count(&built.literals(i), infos);
       });
       (mut(e) : usize) = usize(0);
@@ -1066,7 +1111,24 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
         _count(built.events(e).clone());
       });
       cond(
-        !built.body.closed => _count(_open_reason(&built.body)),
+        !built.body.closed => {
+          reason := _open_reason(&built.body);
+          if(g_survey && (reason == "skipped: unresolved Impl"), {
+            eprintln(`[yir] skipped unresolved Impl: body ${_key_text(&spec.root)}`);
+          });
+          // A dump shows such a body as `open`, with the local whose type
+          // names the bare `Impl(...)`: it is not lowered, and what keeps
+          // it open is read there.
+          wanted := g_dump.clone();
+          match(
+            wanted,
+            .Some(name) => if((reason == "skipped: unresolved Impl") && ((name.len() == usize(0)) || built.body.name.find(&name).is_some()), {
+              eprintln(dump_body(&built.body));
+            }),
+            .None => ()
+          );
+          _count(reason);
+        },
         ((g_level == u8(1)) && !_holds_a_loan(&built.body)) => _count(String.from("skipped: no loan")),
         true => {
           (valid : bool) = _validated(&built.body, &spec.root);

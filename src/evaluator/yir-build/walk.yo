@@ -79,7 +79,7 @@
 { TypeWalk, TypePositions, TypeBinding, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, result_unions, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
 { type_requires_explicit_copy, get_all_some_types, resolution_chain_end } :: import("../../types/utils.yo");
 {
   LocalId,
@@ -364,7 +364,15 @@ Lower :: struct(
   /// and that temporary (`_settle_operand`). A scheduled drop of the local
   /// met while it holds nothing drops the temporary, if that still holds
   /// the value: an exit in a later operand (`drops.yo`'s `place_drop`).
-  settled : HashMap(LocalId, LocalId)
+  settled : HashMap(LocalId, LocalId),
+  /// The body's own `Impl(...)` result carrying its hidden type, which the
+  /// builder read from the body (`build.yo`'s `_opened`). The evaluator
+  /// registers the function's type with it after the body's hook, and a
+  /// `SomeT`'s resolution is a value, so what the body itself recorded of
+  /// that result keeps the variable bare: the local of
+  /// `_r := f(n - i32(1))` in `f :: (fn(n : i32) -> Impl(Fn() -> i32))`.
+  /// `opened` reads such a type as this one.
+  own_hidden : Option(TypeValue)
 );
 /// The key of a variable in `Lower.vars`: its name and where it was
 /// declared. Not its `id`, which a branch that reassigns it changes.
@@ -498,7 +506,8 @@ impl(
       foreign : HashMap(String, Option(OriginId)).new(),
       param_tables : ArrayList(TypePositions).new(),
       param_locals : ArrayList(LocalId).new(),
-      settled : HashMap(LocalId, LocalId).new()
+      settled : HashMap(LocalId, LocalId).new(),
+      own_hidden : match(result_ty, Rc(.SomeT({ resolution : hidden })) => if(hidden.is_some(), Option(TypeValue).Some(Rc.clone(result_ty.*)), Option(TypeValue).None), _ => Option(TypeValue).None)
     )
   }),
   // -------------------------------------------------------------------------
@@ -517,11 +526,28 @@ impl(
       .None => .Err(self.fault("no-record", `the node \`${head_of(node)}\` has no ExprInfo`, node))
     )
   ),
-  /// The type the evaluator gave `node` (`ExprInfo.ty`).
+  /// `ty`, or the same `Impl(...)` carrying its hidden type when `ty` is
+  /// the body's own result, which the evaluator recorded bare
+  /// (`own_hidden`). The top of a type alone: a type that holds the bare
+  /// variable below it stays open, and its body is counted
+  /// "skipped: unresolved Impl".
+  opened : (fn(self : &Self, ty : &TypeValue, ensures(is_some_type(&seen) == is_some_type(ty))) -> (seen : TypeValue))(
+    match(
+      &self.own_hidden,
+      .Some(own) => match(
+        ty,
+        Rc(.SomeT({ id : id, resolution : hidden })) => if(hidden.is_none() && match(own, Rc(.SomeT({ id : own_id })) => (own_id.* == id.*), _ => false), Rc.clone(own.*), Rc.clone(ty.*)),
+        _ => Rc.clone(ty.*)
+      ),
+      .None => Rc.clone(ty.*)
+    )
+  ),
+  /// The type the evaluator gave `node` (`ExprInfo.ty`), read through
+  /// `opened`.
   type_of : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop)))(
     match(
       expr_info_table_get(&self.infos, record_id(node)),
-      .Some(i) => .Ok(i.ty()),
+      .Some(i) => .Ok(self.opened(&i.ty())),
       .None => .Err(self.fault("no-record", `the node \`${head_of(node)}\` has no ExprInfo`, node))
     )
   ),
@@ -572,7 +598,7 @@ impl(
       ensures((usize(l) == old(self.b.body.locals.len())) && (self.init.len() == self.b.body.locals.len()))
     ) -> (l : LocalId)
   )({
-    l := self.b.add_local(kind, ty, name, decl);
+    l := self.b.add_local(kind, &self.opened(ty), name, decl);
     owned := match(
       kind,
       .Param => false,
@@ -1001,7 +1027,9 @@ impl(
   ///
   /// - a position inside a type variable or `Self`: the variable's own named
   ///   origin `'T.i`, the same in every local; where the instance binds the
-  ///   variable to a type that is `static` there, `'static`;
+  ///   variable to a type that is `static` there, `'static`; in a local
+  ///   outside the signature, no row unless the signature entered that
+  ///   origin (the variable is another function's);
   /// - `static`, and every position of a module-level binding: `'static`;
   /// - one declared origin parameter `p`, the function's own or its impl's
   ///   (`_is_origin_binding`): `'p`;
@@ -2293,7 +2321,7 @@ impl(
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
-    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _ } => bb.finish())
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _ } => bb.finish())
   )
 );
 // ---------------------------------------------------------------------------
