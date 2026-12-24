@@ -13098,7 +13098,8 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
 /// What the result of a shared projection call is rooted at when its root
 /// argument `arg` is a shared reference VALUE the call reads through, not a
 /// place it lends: a read of a `&` reference field (`self.xs`, or `self.xs.*`,
-/// with `xs : &(ArrayList(T), p)`), or a shared reference binding whose held
+/// with `xs : &(ArrayList(T), p)`), of an element that is one (`k(i)`), or a
+/// shared reference binding whose held
 /// set is recorded (`g_ref_payload_held`: a `&` payload of a `match`, a
 /// binding of such a call's result). A `&` reference is copied by the read,
 /// so the result points where it points (`origin_of`'s R-FIELD and R-READ:
@@ -13149,6 +13150,21 @@ reference_value_root_held :: (fn(arg : &AstExpr, env : &Environment, ctx : &Eval
       Rc(.Atom(_, _)) => false
     )
   );
+  // An element that is a shared reference (`k(i)`, `k : ArrayList(&str)`) is
+  // a value read out of the collection too (`origin_of`'s R-INDEX).
+  if(_is_subscript_place(&a, ctx), {
+    return(
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&a)),
+        .Some(ei) => match(
+          expr_info_index_trait_ptr_type(&ei),
+          .Some(Rc(.Pointer(e_ty))) => match(t_refine_inner(&e_ty), Rc(.Reference(_, false, _)) => Option(ArrayList(OriginRootPlace)).Some(origin_of(&a, env, ctx)), _ => Option(ArrayList(OriginRootPlace)).None),
+          _ => Option(ArrayList(OriginRootPlace)).None
+        ),
+        .None => Option(ArrayList(OriginRootPlace)).None
+      )
+    );
+  });
   if(!is_field_read, {
     return(Option(ArrayList(OriginRootPlace)).None);
   });
@@ -13724,7 +13740,18 @@ _element_held_into :: (
     ensures(out.len() >= old(out.len()))
   ) -> unit
 )({
-  node := ast_rewritten_node(&ast_expr_strip_borrow_marker(base));
+  written := ast_rewritten_node(&ast_expr_strip_borrow_marker(base));
+  // `v.*` with `v := &k(a..b)`, a reference to an unsized view, keeps its star
+  // in the tree; one to a sized collection is rewritten to the atom.
+  node := match(
+    &written,
+    Rc(.FnCall(_, _, Rc(eh_args), _, _)) => match(
+      eh_args.get(usize(0)),
+      .Some(eh_ref) => if(ast_expr_is_atom(eh_ref) && (ast_expr_is_fn_call_of(&written, BF_DOT, Option(usize).Some(usize(2))) && match(eh_args.get(usize(1)), .Some(eh_star) => ast_expr_is_atom_of(eh_star, "*"), .None => false)), eh_ref.clone(), written.clone()),
+      .None => written.clone()
+    ),
+    Rc(.Atom(_, _)) => written.clone()
+  );
   is_local_reference := match(
     &node,
     Rc(.Atom(_, eh_tok)) => match(get_variables_from_env(env, eh_tok.*.*.value.*.clone()).last().cloned(), .Some(v) => (variable_is_reference_binding(&v) && !v.*.is_parameter()), .None => false),
