@@ -79,6 +79,7 @@
   CastKind,
   CheckKind,
   CheckFail,
+  CheckShown,
   ConstKind,
   DropWhy,
   Operand,
@@ -195,7 +196,7 @@ _place_of :: (
 /// Its node is the guarded node, whose value it is not: the text is what it
 /// is.
 _number :: (fn(lx : &mut Lower, node : &AstExpr, ty : &TypeValue, text : String, ensures(match(operand, .Const(_) => true, _ => false))) -> (operand : Operand))(
-  Operand.Const(id : lx.b.add_const(ast_expr_id(node), ty, text))
+  Operand.Const(id : lx.b.add_made_const(ast_expr_id(node), ty, text))
 );
 /// Give a constant still typed at compile time the type `ty` of the slot it
 /// is read in. A constant is entered once per use.
@@ -224,14 +225,13 @@ _prim2 :: (
 });
 /// `check(kind, holds)`: the panic says `says`, the text the emitter's guard
 /// prints before the site, which is the node's own. The bounds and shift
-/// guards of the emitter print the two numbers they compared as well: a
-/// message is a constant, so `says` stops before them.
+/// guards print the two numbers they compared as well (`shown`).
 _check :: (
-  fn(lx : &mut Lower, node : &AstExpr, kind : CheckKind, holds : Operand, says : String, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> unit
+  fn(lx : &mut Lower, node : &AstExpr, kind : CheckKind, holds : Operand, says : String, shown : Option(CheckShown), requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> unit
 )({
   why := lx.node_prov(node);
-  message := lx.b.add_const(ast_expr_id(node), &t_str(), `"${says}"`);
-  _s := lx.emit(Stmt.Check(kind : kind, operand : holds, fail : CheckFail(clause : ast_expr_id(node), message : message, location : .None)), why);
+  message := lx.b.add_made_const(ast_expr_id(node), &t_str(), says);
+  _s := lx.emit(Stmt.Check(kind : kind, operand : holds, fail : CheckFail(clause : ast_expr_id(node), message : message, location : .None, shown : shown)), why);
 });
 /// Operand `i` of a builtin; a fault when the call has fewer.
 _nth :: (
@@ -465,7 +465,7 @@ check_bounds :: (
   at := _store(lx, node, &ty, Rvalue.Use(operand : read));
   len := _store(lx, node, &t_usize(), Rvalue.Len(place : base));
   holds := _prim2(lx, node, PrimOp.Lt, &t_bool(), Operand.Copy(place : at), Operand.Copy(place : len));
-  _check(lx, node, CheckKind.Bounds, holds, String.from("index out of bounds"));
+  _check(lx, node, CheckKind.Bounds, holds, String.from("index out of bounds"), Option(CheckShown).Some(CheckShown(found : Operand.Copy(place : at), limit : Operand.Copy(place : len))));
   .Ok(lx.b.body.places(usize(at)).local)
 });
 /// The checks an operator's guard asks for, over its scalar operands.
@@ -483,7 +483,7 @@ _guard :: (
         if(int.signed, {
           zero := _number(lx, node, ty, String.from("0"));
           fits := _prim2(lx, node, PrimOp.SubFits, &t_bool(), zero, a);
-          _check(lx, node, CheckKind.Overflow, fits, String.from("integer negation overflow"));
+          _check(lx, node, CheckKind.Overflow, fits, String.from("integer negation overflow"), .None);
         });
         return(.Ok(()));
       });
@@ -491,20 +491,20 @@ _guard :: (
       what := match(op, .Add => "addition", .Sub => "subtraction", _ => "multiplication");
       b := try(_nth(lx, node, operands, usize(1)));
       fits := _prim2(lx, node, fits_op, &t_bool(), a, b);
-      _check(lx, node, CheckKind.Overflow, fits, `integer ${what} overflow`);
+      _check(lx, node, CheckKind.Overflow, fits, `integer ${what} overflow`, .None);
     },
     .Division => {
       b := try(_nth(lx, node, operands, usize(1)));
       zero := _number(lx, node, ty, String.from("0"));
       nonzero := _prim2(lx, node, PrimOp.Ne, &t_bool(), b, zero);
-      _check(lx, node, CheckKind.DivZero, nonzero, String.from("integer division or remainder by zero"));
+      _check(lx, node, CheckKind.DivZero, nonzero, String.from("integer division or remainder by zero"), .None);
       if(int.signed, {
         minus_one := _number(lx, node, ty, String.from("-1"));
         other := _prim2(lx, node, PrimOp.Ne, &t_bool(), b, minus_one);
         zero_again := _number(lx, node, ty, String.from("0"));
         negates := _prim2(lx, node, PrimOp.SubFits, &t_bool(), zero_again, a);
         fits := _prim2(lx, node, PrimOp.BitOr, &t_bool(), other, negates);
-        _check(lx, node, CheckKind.Overflow, fits, String.from("integer division or remainder by zero (MIN / -1)"));
+        _check(lx, node, CheckKind.Overflow, fits, String.from("integer division or remainder by zero (MIN / -1)"), .None);
       });
     },
     .Shift => {
@@ -517,7 +517,7 @@ _guard :: (
         from_zero := _prim2(lx, node, PrimOp.Ge, &t_bool(), n, zero);
         _prim2(lx, node, PrimOp.BitAnd, &t_bool(), from_zero, below)
       }, below);
-      _check(lx, node, CheckKind.Shift, holds, String.from("shift count out of range"));
+      _check(lx, node, CheckKind.Shift, holds, String.from("shift count out of range"), Option(CheckShown).Some(CheckShown(found : n, limit : width)));
     }
   );
   .Ok(())
