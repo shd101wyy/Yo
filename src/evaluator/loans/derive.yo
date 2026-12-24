@@ -484,6 +484,10 @@ _Call :: struct(
   params : ArrayList(ArrayList(_Vars)),
   receiver : _Receiver,
   variables : ArrayList(_OfVariable),
+  /// The origins of the place an instance was made in that the signature names
+  /// (`_foreign_var`), and the variable of each.
+  foreign : ArrayList(String),
+  foreign_vars : _Vars,
   /// The one origin of every elided position of the result that is no place the
   /// parameters lend.
   elided : Option(VarId)
@@ -593,9 +597,27 @@ _variable_of :: (
   c.variables.push(_OfVariable(slot : slot.clone(), is_ : v));
   v
 });
+/// The variable of the origin `name` in an instance's body whose signature does
+/// not have it: a name of the place the instance was made in, which a type
+/// argument brought in (`self._f(item)` in `IterMap(I, B, F).next`, with `item` a
+/// `&(str, p)`). The body knows nothing of it, so the call has one variable for
+/// it in every slot, as for a type variable's position; one that the result
+/// alone names holds what the parameters hold.
+_foreign_var :: (fn(d : &mut _Derive, c : &mut _Call, name : &String, is_result : bool, ensures(d.facts.vars.len() <= (old(d.facts.vars.len()) + usize(1)))) -> VarId)({
+  (mut(i) : usize) = usize(0);
+  while(i < c.foreign.len(), i = (i + usize(1)), {
+    if(c.foreign(i) == name.*, {
+      return(c.foreign_vars(i));
+    });
+  });
+  v := if(is_result, _out_of_params(d, c), d.facts.add_made_var(c.stmt));
+  c.foreign.push(name.clone());
+  c.foreign_vars.push(v);
+  v
+});
 /// What the names `names` are, in a parameter or in the result.
 _named :: (
-  fn(d : &mut _Derive, body : &Body, c : &_Call, names : &SharedList(String), is_result : bool, ensures(d.facts.vars.len() <= (old(d.facts.vars.len()) + usize(1)))) -> Result(_Vars, DeriveError)
+  fn(d : &mut _Derive, body : &Body, c : &mut _Call, names : &SharedList(String), is_result : bool, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(_Vars, DeriveError)
 )({
   mut(vars) := _Vars.new();
   (mut(i) : usize) = usize(0);
@@ -624,7 +646,19 @@ _named :: (
           .None => {
             // A type of the body's scope may name a parameter of the body: a
             // `msg : &str` read is a `&(str, msg)`.
-            held := match(if(c.in_scope, _of_param(d, body, &name), Option(_Vars).None), .Some(vs) => vs, .None => return(.Err(_fault(c.stmt, .UnknownOrigin(name)))));
+            held := match(
+              if(c.in_scope, _of_param(d, body, &name), Option(_Vars).None),
+              .Some(vs) => vs,
+              .None => {
+                if(!c.in_scope || body.key.instance.is_empty(), {
+                  return(.Err(_fault(c.stmt, .UnknownOrigin(name))));
+                });
+                mut(one) := _Vars.new();
+                v := _foreign_var(d, c, &name, is_result);
+                one.push(v);
+                one
+              }
+            );
             (mut(j) : usize) = usize(0);
             while(j < held.len(), j = (j + usize(1)), {
               _add_var(&mut vars, held(j));
@@ -801,6 +835,8 @@ _signature_call :: (
     params : ArrayList(ArrayList(_Vars)).new(),
     receiver : receiver,
     variables : ArrayList(_OfVariable).new(),
+    foreign : ArrayList(String).new(),
+    foreign_vars : _Vars.new(),
     elided : .None
   );
   (mut(i) : usize) = usize(0);

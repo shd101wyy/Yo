@@ -730,6 +730,17 @@ test("§4.6 a closure's signature is in the body's scope: its origins and type v
   _make(&mut b, o, AggregateKind.Variant(v : u32(1)), &_opt(&t), &_l1(r));
   _same(_facts_of(b), "s0 _4.0 -> 'p\ns0 'T.0 -> _6.0\ns1 'p -> _4.0\ns2 _6.0 -> s2?0\ns2 s2?0 -> _5.0\n", "p and T");
 });
+test("§4.6 a closure called in an instance: an origin its type names from outside is one variable for the call", {
+  // `self._f(item)` at `item : &(str, q)`, in a body with no `q`.
+  sig := _fn_trait("FnMut", "a", _one(&_ref_in(&t_i32(), "q")), &_ref_in(&t_i32(), "q"));
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(0), at : _tok(), instance : String.from("i")), String.from("b"), BodyKind.Function, &t_unit(), &_tok());
+  c := _local(&mut b, &_mut_ty(&_impl(&sig)));
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  recv := _moved(&b, c);
+  _call(&mut b, r, Callee.Closure(trait_ : ClosureTrait.FnMut, recv : recv, sig : sig), &_l1(x));
+  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 s0?0 -> _3.0\n", "q");
+});
 test("§4.6 a binder of the impl: the variable in a type's arguments is bound, not only the one in its fields", {
   // `first : (fn(xs : &ArrayList(T)) -> &T)` of `impl(generic(T), ArrayList(T), …)`,
   // called with `T = i32`. The fields of `ArrayList(T)` have the declaration's
