@@ -1208,7 +1208,8 @@ five more files to the end. Nearly every row is by reading, and no substitute be
    The fact is "the consumer took this temporary's value, or the temporary was never made". Either the drop is
    not scheduled, or the temporary's variable says so. Three gates of the emitter read it (the census rows DD3,
    BE5, RE5, WL3). Measured afterwards (§15.2): of 1004 drops left out in five test files 654 belong to a node evaluated
-   twice and 327 to a closure literal with no captures, and none was found that the program needed.
+   twice and 327 to a closure literal with no captures. One shape elsewhere is a leak: `_ := <owned value>` in a
+   task that suspends.
 2. **The concrete type of a specialization's opaque result.** The C type of a returned future comes from the
    callee's emitted return type; the call's own type can name the state machine of a trial that is never
    emitted (row OF11). The record is written once, when the specialization's body has been evaluated.
@@ -1280,10 +1281,11 @@ patch itself stopped that compile). Distinct scheduled drops left out: `try` 40,
 | Left out at one point, emitted at a later one | 15 | at the first point the temporary is not made yet: definite assignment |
 | Declared later and then returned (all in `async-await`) | 8 | the caller owns it: definite assignment, and a move |
 
-No drop was found that a program needed. Three programs of these shapes were also run under ASan with leak detection:
-every value was dropped once and nothing leaked. The classes were told by name, position and type, and by reading the C
-at samples; the 167 of `src/main.yo` were not classed against its C. The comparison under the `ir-records` knob is what
-proves it at every site.
+None of these 1004 is a drop the program needed. The classes were told by name, position and type, and by reading the C
+at samples. **`src/main.yo` has a fifth cause, and it is a leak** (S2, found on 2026-12-24 by the comparison under
+`YO_CHECK_RECORDS`): `_ := <owned value>` in a task that suspends. The binding has a minted name and a slot of the
+frame, so the gate takes it for a temporary never made, and its drop is left out when the discard is in a nested block
+or a loop, or when a later exit leaves the body. The lowering has a local for the binding and drops it like any other.
 
 ### 15.3 `src/codegen/exprs/drop-dup.yo` (read to its end)
 
@@ -1291,7 +1293,7 @@ proves it at every site.
 | --- | --- | --- | --- | --- | --- |
 | DD1 | Which values a node drops when its scope or statement ends, and in which order | `generate_deferred_drop_expressions` :634 | `ExprInfo.deferred_drop_expressions` | recorded | |
 | DD2 | At which of several flush points a drop on a shared node is emitted: a one-expression block shares its node with its tail, so the call's own flush and the block's flush both see the list, and the first one wins | same, :674 | `FunctionGenerationContext.emitted_deferred_drop_ids` | derived (walk) | |
-| DD3 | A scheduled drop of a temporary that never got a C declaration is **not emitted** | same, :696; the twin gates in `has_pending_emittable_drop` :591 | `CodeGenContext.declared_c_var_names`, which `Emitter` fills by **parsing the emitted line** (`_emitter_record_declared_temp`, `src/emitter.yo`), and the shape of the name (`_looks_like_minted_temp`) | emitter-only **R** | "this temporary's value was taken by its consumer, or was never made": the evaluator schedules the drop when it mints the temporary (`attach_temp_variable_to_expr`) and the emitter silently corrects it. The record belongs on the temporary's `Variable` (or the drop is not scheduled): `src/evaluator/utils.yo`, `exprs/begin.yo` (`_schedule_scope_end_drops`). **Measured** (15.2): a node evaluated twice, or a closure literal with no captures; no drop left out was found to be needed |
+| DD3 | A scheduled drop of a temporary that never got a C declaration is **not emitted** | same, :696; the twin gates in `has_pending_emittable_drop` :591 | `CodeGenContext.declared_c_var_names`, which `Emitter` fills by **parsing the emitted line** (`_emitter_record_declared_temp`, `src/emitter.yo`), and the shape of the name (`_looks_like_minted_temp`) | emitter-only **R** | "this temporary's value was taken by its consumer, or was never made": the evaluator schedules the drop when it mints the temporary (`attach_temp_variable_to_expr`) and the emitter silently corrects it. The record belongs on the temporary's `Variable` (or the drop is not scheduled): `src/evaluator/utils.yo`, `exprs/begin.yo` (`_schedule_scope_end_drops`). **Measured** (15.2): a node evaluated twice, or a closure literal with no captures. One shape is a leak: `_ := v` in a task that suspends |
 | DD4 | A drop is skipped once because a `&&`/`\|\|` already emitted it in its branch | same, :705 | `short_circuit_handled_drop_var_names`: a consume-once set of **names** | emitter-only **S** | same fact as AO5 |
 | DD5 | A drop whose target is a capture of the closure is not the body's | same, :688 (`is_deferred_drop_for_closure_capture`, `utils/index.yo` :2580) | `is_fnonce_capture_drop`, `is_fnonce_post_call_release` (recorded, by drop node id), and for every other drop a **name** match against `current_closure_captures` | derived | The match is by spelling: a pattern binding with a capture's name is never dropped (probed, S2, filed; no other binding may shadow). The builder must match by declaration site |
 | DD6 | A by-value parameter's drop is emitted only at the function's end, never at an expression's flush, although a one-expression body carries it on the expression's node | `_drop_target_is_parameter` :528, `skip_param_drops`/`only_param_drops` | `Variable.is_parameter`, `is_fnonce_capture_drop`, `is_fnonce_post_call_release` | recorded | |
