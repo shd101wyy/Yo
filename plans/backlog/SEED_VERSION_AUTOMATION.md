@@ -168,6 +168,17 @@ The v0.2.90 seed rejects `UnsafeCell(T).get` with E0921 at `std/prelude.yo:10879
 **Once `SEED_VERSION` is v0.2.92 or later:** respell the five accessors and state each `ensures` as
 `r == self._slot.*.get()`; `raw_get` stays in the prelude.
 
+## Seed-gated follow-up (2026-12-25): fifteen `has_index` lines in std say what the default says
+
+The v0.2.93 seed resolves `self.has_index(&idx)`, the `requires` of `Index` and `IndexMut`, at another instance of the
+trait when a type has several and leaves the member to its default
+(`issues/fixed/2026-12-24-a-trait-clause-that-calls-a-sibling-member-resolves-it-at-another-instance-of-the-trait.md`).
+So the `Index` impls of `Array(T, N)`, `[T]`, `str`, `ArrayList`, `String` and `JsonValue` write
+`has_index : (…)(true)`. An `Index` impl that std adds to one of these types needs the line too: without it the seed
+refuses the prelude (E0601).
+
+**Once `SEED_VERSION` is v0.2.94 or later:** delete the lines that still say `true`.
+
 ## Seed-gated follow-up (2026-12-23): `match(&xs(i).f, …)` reads the element directly again
 
 The v0.2.92 seed takes `match(&xs(i).f, …)` in place only for a type with exactly one `index` method. `ArrayList` and

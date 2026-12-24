@@ -1,0 +1,54 @@
+//! `Index(Idx)` states its bound: `has_index`, `true` unless the impl writes
+//! it, is the `requires` of `index` and of `IndexMut`'s `index_mut`
+//! (plans/backlog/PROOF_KERNEL.md K-D14).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+/// An impl that states its bound.
+_Three :: struct(a : i32, b : i32, c : i32);
+impl(
+  _Three,
+  Index(usize)(
+    Output : i32,
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(3)),
+    index : (fn(self : &Self, idx : usize) -> &Self.Output)(
+      cond((idx == usize(0)) => &self.a, (idx == usize(1)) => &self.b, true => &self.c)
+    )
+  )
+);
+impl(
+  _Three,
+  IndexMut(usize)(
+    Output : i32,
+    index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)(
+      cond((idx == usize(0)) => &mut self.a, (idx == usize(1)) => &mut self.b, true => &mut self.c)
+    )
+  )
+);
+test("an impl that states its bound", {
+  (mut(t) : _Three) = _Three(a : i32(1), b : i32(2), c : i32(3));
+  assert(t(usize(2)) == i32(3), "a read in bounds");
+  t(usize(0)) = i32(10);
+  assert(t(usize(0)) == i32(10), "a write in bounds");
+  assert(t.has_index(&usize(2)), "2 is an element");
+  assert(!t.has_index(&usize(3)), "3 is not");
+});
+/// An impl that states none, by two index types.
+_Any :: struct(v : i32);
+impl(_Any, Index(usize)(Output : i32, index : (fn(self : &Self, _idx : usize) -> &Self.Output)(&self.v)));
+impl(_Any, Index(bool)(Output : i32, index : (fn(self : &Self, _idx : bool) -> &Self.Output)(&self.v)));
+impl(_Any, IndexMut(bool)(Output : i32, index_mut : (fn(self : &mut Self, _idx : bool) -> &mut Self.Output)(&mut self.v)));
+test("an impl that states no bound accepts every index", {
+  (mut(a) : _Any) = _Any(v : i32(7));
+  assert(a(usize(99)) == i32(7), "by usize");
+  a(true) = i32(8);
+  assert(a(false) == i32(8), "by bool");
+  assert(a.has_index(&usize(99)) && a.has_index(&true), "the default is true");
+});
+/// A generic caller passes the duty on.
+_read :: (fn(generic(C : Type), c : &C, i : usize, where(C <: Index(usize)(Output := i32)), requires(c.has_index(&i))) -> i32)(c(i));
+test("a generic function requires the index", {
+  assert(_read(&_Three(a : i32(1), b : i32(2), c : i32(3)), usize(1)) == i32(2), "a user type");
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(5));
+  assert(_read(&xs, usize(0)) == i32(5), "a list");
+});
