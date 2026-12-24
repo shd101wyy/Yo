@@ -39,6 +39,7 @@ pragma(Pragma.AllowUnsafe);
   BK_TUPLE,
   BK_COND,
   BK_MATCH,
+  BK_WHILE,
   BF_DERIVE,
   BF_PRAGMA,
   BF_LINK_BUNDLED,
@@ -53,6 +54,7 @@ pragma(Pragma.AllowUnsafe);
   expr_info_table_set,
   record_module_level_init_expr,
   expr_info_is_compile_time_only_assignment,
+  lookup_method_callee_type,
   take_active_where_trait_ids,
   restore_active_where_trait_ids
 } :: import("../../expr-info.yo");
@@ -65,7 +67,7 @@ pragma(Pragma.AllowUnsafe);
 (g_module_level_static_names : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 { TypeValue, TypeValueNode, shared_list, no_types } :: import("../../types/definitions.yo");
 { type_needs_drop } :: import("../../types/utils.yo");
-{ is_module_type, is_unit_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
+{ is_module_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalValue, EvalValueNode, value_cell_new, is_unknown_val } :: import("../../value.yo");
 {
@@ -261,6 +263,10 @@ register_pending_definition_forcer :: (fn() -> unit)({
 _is_compile_time_form :: (fn(e : &AstExpr, ensures(!r || ast_expr_is_fn_call(e))) -> (r : bool))(
   ast_expr_is_fn_call_of(e, BK_CONST, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_COLON, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_IMPORT, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_EXPORT, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_IMPL_LOWER, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_DERIVE, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_TEST, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_PRAGMA, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_EXTERN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_C_INCLUDE, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_LINK_BUNDLED, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_GLOBAL_ASM, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_COMPTIME_ASSERT, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_COMPTIME_EXPECT_ERROR, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_COMPTIME_PRINT, Option(usize).None) || match(e, Rc(.FnCall(_, Rc(.Atom(_, tok)), _, _, _)) => tok.*.*.value.*.starts_with("__yo_build_"), _ => false)
 );
+/// `e` has a value the compiler knows.
+_has_known_value :: (fn(e : &AstExpr, ctx : &EvalContext, ensures(!r || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)).is_some())) -> (r : bool))(
+  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(info) => match(info.value(), .Some(v) => !is_unknown_val(&v), .None => false), .None => false)
+);
 /// `e`, evaluated at the top level of a module, has done all it does. A
 /// constant has, and so has a compile-time form or a call of a compile-time
 /// function. The value `()` alone proves nothing: a run-time call of a `-> unit`
@@ -269,35 +275,47 @@ _is_done_at_compile_time :: (fn(e : &AstExpr, ctx : &EvalContext, ensures(r || a
   if(ast_expr_is_atom(e) || _is_compile_time_form(e), {
     return(true);
   });
-  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => i, .None => return(false));
-  value := match(info.value(), .Some(v) => v, .None => return(false));
-  if(!is_unit_type(&info.ty()), {
-    return(!is_unknown_val(&value));
-  });
   (callee, args) := match(e, Rc(.FnCall(_, f, Rc(a), _, _)) => (Rc.clone(f.*), a.clone()), Rc(.Atom(_, _)) => return(true));
-  if(ast_expr_is_fn_call_of(e, BK_ASSIGN, Option(usize).Some(usize(2))), {
-    return(match(expr_info_is_compile_time_only_assignment(&info), .Some(b) => b, .None => false));
-  });
-  if(ast_expr_is_fn_call_of(e, BK_INIT_ASSIGN, Option(usize).Some(usize(2))), {
-    return(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&args(usize(1)))), .Some(ri) => match(ri.value(), .Some(rv) => !is_unknown_val(&rv), .None => false), .None => false));
-  });
-  // A block or a choice is done when each part of it that was evaluated is.
-  if(ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None), {
+  // A block, a choice or a loop is done when its tests are decided and each
+  // part of it that was evaluated is done.
+  is_choice := ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None);
+  is_loop := ast_expr_is_fn_call_of(e, BK_WHILE, Option(usize).None);
+  if(is_choice || is_loop || ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None), {
     (i : usize) = usize(0);
     while(i < args.len(), i = (i + usize(1)), {
-      part := match(
+      (test, part) := match(
         &args(i),
-        Rc(.FnCall(_, _, Rc(arm), _, _)) => if(ast_expr_is_fn_call_of(&args(i), "=>", Option(usize).Some(usize(2))), arm(usize(1)).clone(), args(i).clone()),
-        Rc(.Atom(_, _)) => args(i).clone()
+        Rc(.FnCall(_, _, Rc(arm), _, _)) => if(ast_expr_is_fn_call_of(&args(i), "=>", Option(usize).Some(usize(2))), (arm(usize(0)).clone(), arm(usize(1)).clone()), (args(i).clone(), args(i).clone())),
+        Rc(.Atom(_, _)) => (args(i).clone(), args(i).clone())
       );
       evaluated := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&part)).is_some();
-      if(evaluated && !recur(&part, ctx), {
+      undecided := ((is_choice || (is_loop && (i == usize(0)))) && !_has_known_value(&test, ctx));
+      if(evaluated && (undecided || !recur(&part, ctx)), {
         return(false);
       });
     });
     return(true);
   });
-  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&callee)), .Some(ci) => is_function_type_and_returns_comptime_value(&ci.ty()), .None => false)
+  if(!_has_known_value(e, ctx), {
+    return(false);
+  });
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(ei) => ei, .None => return(false));
+  if(!is_unit_type(&info.ty()), {
+    return(true);
+  });
+  if(ast_expr_is_fn_call_of(e, BK_ASSIGN, Option(usize).Some(usize(2))), {
+    return(match(expr_info_is_compile_time_only_assignment(&info), .Some(b) => b, .None => false));
+  });
+  if(ast_expr_is_fn_call_of(e, BK_INIT_ASSIGN, Option(usize).Some(usize(2))), {
+    return(_has_known_value(&args(usize(1)), ctx));
+  });
+  // A method call has its callee's type under the call.
+  callee_type := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&callee)),
+    .Some(ci) => if(is_function_type(&ci.ty()), Option(TypeValue).Some(Rc.clone(ci.ty())), lookup_method_callee_type(ast_expr_id(e))),
+    .None => lookup_method_callee_type(ast_expr_id(e))
+  );
+  match(&callee_type, .Some(ct) => is_function_type_and_returns_comptime_value(ct), .None => false)
 });
 /// A module-level statement the walk did not record for the module's
 /// initialization is evaluated at compile time only. One that is not done then
