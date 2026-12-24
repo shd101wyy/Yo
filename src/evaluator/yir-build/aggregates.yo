@@ -340,8 +340,14 @@ _slot_operand :: (
 // Constructors
 // ---------------------------------------------------------------------------
 /// The components of an aggregate in the order they are evaluated, and the
-/// field each fills.
-_Parts :: struct(nodes : ArrayList(AstExpr), fields : ArrayList(usize));
+/// field each fills; and the fields left to a default whose node has no
+/// record here.
+_Parts :: struct(nodes : ArrayList(AstExpr), fields : ArrayList(usize), defaults : ArrayList(_Default));
+/// A field left to its default. The evaluator records the default's node
+/// where the struct is defined, which is another table than the body's when
+/// the struct comes from another module; the value is on the field itself,
+/// and is known (`?=` takes nothing else).
+_Default :: struct(field : usize, node : AstExpr, value : EvalValue);
 /// Components written in field order: a tuple's, an array's, a record's.
 _parts_in_order :: (fn(nodes : ArrayList(AstExpr), ensures(parts.nodes.len() == parts.fields.len())) -> (parts : _Parts))({
   mut(fields) := ArrayList(usize).with_capacity(nodes.len());
@@ -349,7 +355,7 @@ _parts_in_order :: (fn(nodes : ArrayList(AstExpr), ensures(parts.nodes.len() == 
   while(i < nodes.len(), i = (i + usize(1)), {
     fields.push(i);
   });
-  _Parts(nodes : nodes, fields : fields)
+  _Parts(nodes : nodes, fields : fields, defaults : ArrayList(_Default).new())
 });
 /// The label of the written argument `label : value`.
 _label_of :: (fn(arg : &AstExpr) -> Option(String))({
@@ -372,13 +378,15 @@ _index_of :: (fn(labels : &ArrayList(String), label : &String, ensures(match(ind
 /// The components of the constructor call `node` over the fields `labels`:
 /// the written arguments first, in the order written, then each field no
 /// argument fills, whose record is its default. `recorded` is the
-/// evaluator's list, one node per field.
+/// evaluator's list, one node per field, and `declared` the fields as the
+/// struct declares them (none for a variant, whose fields have no default).
 _ctor_parts :: (
   fn(
     lx : &Lower,
     node : &AstExpr,
     labels : &ArrayList(String),
     recorded : &ArrayList(AstExpr),
+    declared : &ArrayList(TypeField),
     ensures(match(&r, .Ok(parts) => (parts.nodes.len() == parts.fields.len()), .Err(_) => true))
   ) -> (r : Result(_Parts, Stop))
 )({
@@ -386,6 +394,7 @@ _ctor_parts :: (
   mut(nodes) := ArrayList(AstExpr).with_capacity(recorded.len());
   mut(fields) := ArrayList(usize).with_capacity(recorded.len());
   mut(filled) := ArrayList(bool).with_capacity(recorded.len());
+  mut(defaults) := ArrayList(_Default).new();
   (mut(f) : usize) = usize(0);
   while(f < recorded.len(), f = (f + usize(1)), {
     filled.push(false);
@@ -407,11 +416,25 @@ _ctor_parts :: (
   f = usize(0);
   while(f < recorded.len(), f = (f + usize(1)), {
     if(!filled(f), {
+      default := Rc.clone(&recorded(f));
+      known := match(
+        declared.get(f),
+        .Some(field) => if(field.default_value.is_some(), field.default_value.clone(), field.assigned_value.clone()),
+        .None => Option(EvalValue).None
+      );
+      match(
+        known,
+        .Some(value) => if(lx.info_opt(&default).is_none(), {
+          defaults.push(_Default(field : f, node : default, value : value));
+          continue;
+        }),
+        .None => ()
+      );
       nodes.push(Rc.clone(&recorded(f)));
       fields.push(f);
     });
   });
-  .Ok(_Parts(nodes : nodes, fields : fields))
+  .Ok(_Parts(nodes : nodes, fields : fields, defaults : defaults))
 });
 /// The operands of `parts` in field order, each evaluated at its written
 /// position and typed by its field (`slots`).
@@ -425,8 +448,9 @@ _operands_of :: (
     ensures(match(&r, .Ok(operands) => (operands.len() == slots.len()), .Err(_) => true))
   ) -> (r : Result(ArrayList(Operand), Stop))
 )({
-  if(parts.nodes.len() != slots.len(), {
-    return(.Err(lx.fault("aggregate-arity", `the type has ${slots.len().to_string()} fields and the record ${parts.nodes.len().to_string()} components`, node)));
+  components := (parts.nodes.len() + parts.defaults.len());
+  if(components != slots.len(), {
+    return(.Err(lx.fault("aggregate-arity", `the type has ${slots.len().to_string()} fields and the record ${components.to_string()} components`, node)));
   });
   mut(written) := ArrayList(Operand).with_capacity(slots.len());
   (mut(i) : usize) = usize(0);
@@ -434,12 +458,25 @@ _operands_of :: (
     operand := try(_slot_operand(lx, &parts.nodes, i, &slots(parts.fields(i))));
     written.push(operand);
   });
+  mut(fields) := parts.fields.clone();
+  i = usize(0);
+  while(i < parts.defaults.len(), i = (i + usize(1)), {
+    // A function has no constant: its operand names an entry of `Body.fns`,
+    // which is made from the node's record.
+    if(is_func_val(&parts.defaults(i).value), {
+      return(.Err(lx.unlowered(node)));
+    });
+    field := parts.defaults(i).field;
+    text := value_to_string(&parts.defaults(i).value);
+    written.push(Operand.Const(id : lx.b.add_const(ast_expr_id(&parts.defaults(i).node), &step_base(&slots(field)), text)));
+    fields.push(field);
+  });
   mut(operands) := ArrayList(Operand).with_capacity(slots.len());
   (mut(f) : usize) = usize(0);
   while(f < slots.len(), f = (f + usize(1)), {
     (mut(k) : usize) = usize(0);
-    while(k < parts.fields.len(), k = (k + usize(1)), {
-      if(parts.fields(k) == f, {
+    while(k < fields.len(), k = (k + usize(1)), {
+      if(fields(k) == f, {
         operands.push(written(k));
       });
     });
@@ -563,10 +600,14 @@ _lower_union :: (
   _build(lx, node, AggregateKind.Union(i : u32(i)), ty, &_parts_in_order(nodes), &slot, want)
 });
 /// A call whose callee is a type: `P(…)`, `.V(…)`, `E.V(…)`,
-/// `Array(T, N)(…)`.
+/// `Array(T, N)(…)`, and `F(e)` with `F` an `Impl(Fn(…))`, which is the
+/// closure literal of body `e`.
 _lower_ctor :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
+  if(expr_info_closure_function_value(&try(lx.info(node))).is_some(), {
+    return(_lower_literal(lx, node, node, BodyKind.Closure, want));
+  });
   node_ty := step_base(&try(lx.type_of(node)));
   callee_ty := match(
     node,
@@ -576,12 +617,13 @@ _lower_ctor :: (
   ty := _constructed(&callee_ty, &node_ty);
   match(
     &ty,
-    Rc(.Struct({ field_labels : labels, field_types : fts, is_reference_semantics : is_ref })) => {
+    Rc(.Struct({ id : id, field_labels : labels, field_types : fts, is_reference_semantics : is_ref })) => {
       if(is_ref.*, {
         return(.Err(lx.unlowered(node)));
       });
       recorded := try(_recorded(lx, node));
-      parts := try(_ctor_parts(lx, node, &labels.*.*.items, &recorded));
+      declared := match(get_struct_fields(id), .Some(list) => list, .None => ArrayList(TypeField).new());
+      parts := try(_ctor_parts(lx, node, &labels.*.*.items, &recorded, &declared));
       _build(lx, node, AggregateKind.Struct, &ty, &parts, &fts.*.*.items, want)
     },
     Rc(.EnumT({ variant_fields : vfs, variant_field_labels : vls, is_reference_semantics : is_ref })) => {
@@ -592,7 +634,7 @@ _lower_ctor :: (
       slots := match(vfs.get(usize(v)), .Some(types) => types.*.items.clone(), .None => ArrayList(TypeValue).new());
       labels := match(vls.get(usize(v)), .Some(names) => names.*.items.clone(), .None => ArrayList(String).new());
       recorded := try(_recorded(lx, node));
-      parts := try(_ctor_parts(lx, node, &labels, &recorded));
+      parts := try(_ctor_parts(lx, node, &labels, &recorded, &ArrayList(TypeField).new()));
       _build(lx, node, AggregateKind.Variant(v : v), &ty, &parts, &slots, want)
     },
     Rc(.Array(_, _, _)) => _lower_array(lx, node, want),

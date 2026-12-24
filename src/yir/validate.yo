@@ -835,6 +835,16 @@ _is_ptr :: (fn(t : &TypeValue, ensures(!pointer || !is_bool_type(t))) -> (pointe
   base := step_base(t);
   match(&base, Rc(.Pointer(_)) => true, _ => false)
 });
+/// An extern C type: its layout is the C compiler's alone.
+_is_extern :: (fn(t : &TypeValue, ensures(!is_extern || !is_bool_type(t))) -> (is_extern : bool))({
+  base := step_base(t);
+  match(&base, Rc(.ExternOpaqueT(_, _)) => true, _ => false)
+});
+/// A scalar C converts to and from: an integer, a floating-point number,
+/// `bool` or a raw pointer.
+_is_scalar :: (fn(t : &TypeValue, ensures(!scalar || !is_unit_type(t))) -> (scalar : bool))(
+  _is_int(t) || _is_float(t) || is_bool_type(&step_base(t)) || _is_ptr(t)
+);
 /// An enum.
 _is_enum :: (fn(t : &TypeValue, ensures(!is_enum || !is_bool_type(t))) -> (is_enum : bool))({
   base := step_base(t);
@@ -972,7 +982,8 @@ _v4_cast :: (fn(kind : CastKind, from : &TypeValue, to : &TypeValue, ensures(mat
     .DynErase => _same_pointer_kind(from, to),
     .DynUpcast => _same_pointer_kind(from, to),
     .DynDowncast => _same_pointer_kind(from, to),
-    .Transparent => true
+    .Transparent => true,
+    .Foreign => ((_is_extern(from) && (_is_scalar(to) || _is_extern(to))) || (_is_scalar(from) && _is_extern(to)))
   );
   cond(ok => .None, true => .Some(`cast(${name}) from ${type_to_string_for_message(from)} to ${type_to_string_for_message(to)}: the kind does not fit these types`))
 });
@@ -2194,14 +2205,25 @@ _v8_cover :: (
   });
   match(
     &ty,
-    // A counted cell is one value: its count is released whole.
+    // A counted cell is one value: its count is released whole. So is a
+    // struct whose glue is its own.
     Rc(.Struct({ field_types : fts, is_reference_semantics : is_ref })) => cond(
       is_ref.* => usize(1),
+      !_any_has_glue(&_types_of(fts)) => usize(1),
       true => _v8_cover_fields(body, cx, state, place, &_types_of(fts), .None)
     ),
     Rc(.Tuple(_, fts)) => _v8_cover_fields(body, cx, state, place, &_types_of(fts), .None),
     Rc(.EnumT({ variant_fields : vfs, is_reference_semantics : is_ref })) => {
       if(is_ref.*, {
+        return(usize(1));
+      });
+      // An enum whose glue is its own is one value, whatever its variant.
+      (mut(of_a_field) : bool) = false;
+      (mut(w) : usize) = usize(0);
+      while(!of_a_field && (w < vfs.len()), w = (w + usize(1)), {
+        of_a_field = match(vfs.get(w), .Some(fts) => _any_has_glue(&_types_of(&fts)), .None => false);
+      });
+      if(!of_a_field, {
         return(usize(1));
       });
       // The variants the state has not excluded. The enum holds nothing
@@ -2229,6 +2251,19 @@ _v8_cover :: (
     // A handle, a buffer, a `Dyn`, a closure: one value, dropped whole.
     _ => usize(1)
   )
+});
+/// One of `fields` has drop glue. A struct or an enum that has glue and no
+/// such field has it of its own: its type has a `Drop` impl, or owns a
+/// buffer through a raw pointer. Its fields say nothing of what it holds,
+/// and it is dropped whole.
+_any_has_glue :: (fn(fields : &ArrayList(TypeValue), ensures(!any || (fields.len() > usize(0)))) -> (any : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < fields.len(), i = (i + usize(1)), {
+    if(has_drop_glue(fields.index(i)), {
+      return(true);
+    });
+  });
+  false
 });
 /// `_v8_cover` over the fields of `place`: the fields of a struct or a
 /// tuple (`variant` is `.None`), or the payload of variant `variant` of an

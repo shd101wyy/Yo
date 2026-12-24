@@ -34,8 +34,8 @@
 { assert } :: import("std/assert");
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference, some_t_bounds_empty } :: import("../../src/types/definitions.yo");
-{ t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, generate_some_type_id } :: import("../../src/types/creators.yo");
-{ note_gen_struct, type_needs_drop, set_type_lacks_copy_fn } :: import("../../src/types/utils.yo");
+{ t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, t_extern_opaque, generate_some_type_id } :: import("../../src/types/creators.yo");
+{ note_gen_struct, type_needs_drop, set_type_lacks_copy_fn, set_move_only_nominal_fn, note_move_only_possible } :: import("../../src/types/utils.yo");
 {
   Body,
   BodyKey,
@@ -53,6 +53,7 @@
   RuntimeFn,
   Rvalue,
   PrimOp,
+  CastKind,
   DropWhy,
   CheckKind,
   CheckFail,
@@ -1037,6 +1038,31 @@ test("yir validator: V4 takes C's long double as a floating-point number", {
     assert(found.len() == usize(0), "an operator over two long doubles is refused");
   });
 });
+/// `of :: (fn(a : From) -> To)(cast(kind, copy a))`.
+_cast_of :: (fn(kind : CastKind, from : &TypeValue, to : &TypeValue) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("of"), BodyKind.Function, to, &_tok(u32(1), u32(30)));
+  x := b.add_local(LocalKind.Param, from, .Some(String.from("a")), &_tok(u32(1), u32(9)));
+  b.assign(b.place_of(u32(0)), Rvalue.Cast(kind : kind, operand : Operand.Copy(place : b.place_of(x)), ty : Rc.clone(to)), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(11), &_tok(u32(3), u32(1))));
+  b.finish()
+});
+test("yir validator: V4 takes C's conversion between a scalar and an extern C type, and nothing else, as a foreign cast", {
+  pid := t_extern_opaque(&String.from("pid_t"), &String.from("pid_t"));
+  flag := t_extern_opaque(&String.from("atomic_bool"), &String.from("atomic_bool"));
+  mut(taken) := ArrayList(Body).new();
+  taken.push(_cast_of(CastKind.Foreign, &pid, &t_usize()));
+  taken.push(_cast_of(CastKind.Foreign, &t_bool(), &flag));
+  taken.push(_cast_of(CastKind.Foreign, &pid, &flag));
+  (mut(i) : usize) = usize(0);
+  while(i < taken.len(), i = (i + usize(1)), {
+    found := validate(taken.index(i), Phase.Built);
+    _print(&found);
+    assert(found.len() == usize(0), "a foreign cast with an extern C type on one side is refused");
+  });
+  assert(_only(&validate(&_cast_of(CastKind.Foreign, &t_usize(), &t_bool()), Phase.Built), "V4"), "a foreign cast between two types the body knows is not refused under V4");
+  assert(_only(&validate(&_cast_of(CastKind.Foreign, &pid, &t_unit()), Phase.Built), "V4"), "a foreign cast to a type that is no scalar is not refused under V4");
+  assert(_only(&validate(&_cast_of(CastKind.IntToInt, &pid, &t_usize()), Phase.Built), "V4"), "an extern C type is taken for an integer");
+});
 /// The `Copy` question as the evaluator answers it for one type of this
 /// file: `Pair` is plain data and is not `Copy`.
 _pair_lacks_copy :: (fn(ty : &TypeValue) -> bool)(match(ty, Rc(.Struct({ id : id })) => (id.* == "yir_v_pair"), _ => false));
@@ -1049,14 +1075,62 @@ _pair :: (fn() -> TypeValue)({
 });
 /// `ends :: (fn(p : Pair) -> unit)(())`, with `drop(p, scope)` at its end
 /// when `dropped`.
-_ends :: (fn(dropped : bool) -> Body)({
+_ends :: (fn(dropped : bool) -> Body)(_ends_of(&_pair(), dropped));
+/// `ends :: (fn(p : T) -> unit)(())` for `T` = `ty`, with `drop(p, scope)`
+/// at its end when `dropped`.
+_ends_of :: (fn(ty : &TypeValue, dropped : bool) -> Body)({
   mut(b) := BodyBuilder.new(_key(), String.from("ends"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(22)));
-  p := b.add_local(LocalKind.Param, &_pair(), .Some(String.from("p")), &_tok(u32(1), u32(11)));
+  p := b.add_local(LocalKind.Param, ty, .Some(String.from("p")), &_tok(u32(1), u32(11)));
   if(dropped, {
     b.push(Stmt.Drop(place : b.place_of(p), why : DropWhy.Scope, uses_origins : false), prov_synth(&_tok(u32(2), u32(1)), Reason.DropScope));
   });
   b.push(Stmt.Return, prov(usize(40), &_tok(u32(2), u32(1))));
   b.finish()
+});
+/// The types of this file that have a `Drop` impl of their own: `Res` and
+/// `Slot`, as the evaluator's registry of impls would answer.
+_declares_drop :: (fn(ty : &TypeValue) -> String)(
+  match(
+    ty,
+    Rc(.Struct({ id : id })) => if(id.* == "yir_v_res", String.from("Drop"), String.new()),
+    Rc(.EnumT({ id : id })) => if(id.* == "yir_v_slot", String.from("Drop"), String.new()),
+    _ => String.new()
+  )
+);
+/// `Res :: struct(f0 : usize)`, with a `Drop` impl.
+_res :: (fn() -> TypeValue)({
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  _struct("yir_v_res", "Res", fields, false)
+});
+/// `Slot :: enum(Free, Taken(usize))`, with a `Drop` impl.
+_slot :: (fn() -> TypeValue)({
+  mut(names) := ArrayList(String).new();
+  names.push(String.from("Free"));
+  names.push(String.from("Taken"));
+  mut(taken) := ArrayList(TypeValue).new();
+  taken.push(t_usize());
+  mut(variants) := ArrayList(SharedList(TypeValue)).new();
+  variants.push(shared_list(ArrayList(TypeValue).new()));
+  variants.push(shared_list(taken));
+  Rc.new(TypeValueNode.EnumT(String.from("yir_v_slot"), String.from("Slot"), shared_list(names), shared_list(variants), Option(String).None, no_label_lists(), no_discriminants(), false, false, no_types()))
+});
+test("yir validator: V8 takes a struct or an enum with a Drop impl of its own for one value, though no field of it has glue", {
+  set_move_only_nominal_fn(.Some(_declares_drop));
+  note_move_only_possible();
+  mut(types) := ArrayList(TypeValue).new();
+  types.push(_res());
+  types.push(_slot());
+  (mut(i) : usize) = usize(0);
+  while(i < types.len(), i = (i + usize(1)), {
+    leaks := report_v8(&_ends_of(types.index(i), false));
+    assert((leaks.len() == usize(1)) && (leaks(usize(0)).class == "leak"), "a value with a Drop impl of its own that no path drops is not one finding of class `leak`");
+    kept := _ends_of(types.index(i), true);
+    found := validate(&kept, Phase.Built);
+    _print(&found);
+    assert(found.len() == usize(0), "the drop of a value with a Drop impl of its own is refused");
+    assert(report_v8(&kept).len() == usize(0), "a value with a Drop impl of its own that is dropped is a finding");
+  });
 });
 test("yir validator: a value that merely lacks Copy has no drop glue, so no drop stands for it and V8 asks for none", {
   set_type_lacks_copy_fn(_pair_lacks_copy);

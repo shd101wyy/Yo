@@ -45,10 +45,17 @@ local_of_variable :: (
     // not hold: the body of a literal that was lowered without its record
     // (the hook met it before the literal was reached), or a declaration a
     // family did not lower. Counted, and the body skipped.
-    return(.Err(Stop.Unlowered(head : String.from("(variable of an enclosing body)"))));
+    return(.Err(lx.unlowered_as(node, "(variable of an enclosing body)")));
   });
   kind := if(is_mut_global(&v.*.*.token.*.module_path.*, &v.*.*.name), LocalKind.GlobalMut, LocalKind.Global);
   lx.declare(v, kind)
+});
+/// Whether the capture record of this body holds the variable `v`: a field
+/// labelled with its name.
+holds_capture :: (fn(lx : &Lower, v : &Variable, ensures(!held || lx.b.body.signature.captures.is_some())) -> (held : bool))({
+  captures := match(lx.b.body.signature.captures, .Some(c) => c, .None => return(false));
+  record_ty := step_base(&lx.b.body.locals(usize(captures)).ty.clone());
+  field_index(&record_ty, &v.*.*.name).is_some()
 });
 /// The field of the capture record that holds the variable `v`, in the body
 /// of a literal: the record's field labelled with the variable's name.
@@ -370,4 +377,4 @@ lower_ref :: (
   place := try(lower_place(lx, &operand));
   lx.deliver_rvalue(node, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), want)
 });
-export(local_of_variable, place_of_variable, lower_const, lower_identifier, check_place_type, field_index, lower_path, lower_capture_field, lower_ref);
+export(local_of_variable, place_of_variable, holds_capture, lower_const, lower_identifier, check_place_type, field_index, lower_path, lower_capture_field, lower_ref);
