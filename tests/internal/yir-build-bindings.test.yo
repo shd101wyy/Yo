@@ -17,7 +17,8 @@
 { println } :: import("std/fmt");
 { assert } :: import("std/assert");
 { AstExpr, ast_expr_id } :: import("../../src/expr.yo");
-{ mm_load_file, mm_preload_prelude, mm_invalidate_document, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
+{ expr_info_lowered_to, lookup_lowering } :: import("../../src/expr-info.yo");
+{ mm_load_file, mm_preload_prelude, mm_invalidate_document, mm_set_open_document, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
 { Body, Rvalue } :: import("../../src/yir/body.yo");
 { dump_body } :: import("../../src/yir/dump.yo");
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, lower_node } :: import("../../src/evaluator/yir-build/build.yo");
@@ -30,7 +31,8 @@ _lower_or_opaque :: (fn(lx : &mut Lower, node : &AstExpr, want : Want) -> Result
     .Err(stop) => match(
       stop,
       .Unlowered(head) => {
-        assert((head != "=") && (head != ":=") && (head != ":"), `the bind family left \`${head}\` unlowered`);
+        rewritten := (expr_info_lowered_to(&try(lx.info(node))).is_some() || lookup_lowering(ast_expr_id(node)).is_some());
+        assert(rewritten || ((head != "=") && (head != ":=") && (head != ":")), `the bind family left \`${head}\` unlowered`);
         ty := try(lx.type_of(node));
         none := lx.b.no_operands();
         lx.deliver_rvalue(node, Rvalue.Opaque(node : ast_expr_id(node), ty : ty, operands : none), want)
@@ -80,16 +82,21 @@ _matches_golden :: (fn(name : &str, std_path : &String, io : Io) -> bool)({
   text := _dump_of(name, std_path, io);
   golden_path := `tests/yir/dump/bind/${name}.yir`;
   golden := io.await(read_to_string(Path.new(golden_path.as_str()), io)).unwrap_or(String.new());
+  if(text.is_empty(), {
+    println(`---- ${name}.yir: no body was lowered`);
+  });
   if(text != golden, {
     println(`---- ${name}.yir ----\n${text}---- end ----`);
   });
-  text == golden
+  !text.is_empty() && (text == golden)
 });
 /// How many of this family's programs do not match their goldens.
 _mismatches :: (fn(std_path : &String, io : Io) -> usize)({
   // The builder registers its dispatch with the first body it builds; the
   // one with `opaque` replaces it after.
-  _first := _dump_of("binding", std_path, io);
+  first := String.from("tests/yir/dump/bind/first.yo");
+  mm_set_open_document(first.clone(), String.from("first :: (fn(a : i32) -> i32)({\n  a\n});\nexport(first);\n"));
+  assert(_lower_program(&first, std_path, io).len() == usize(1), "the first body was not built");
   set_lower_fn(_lower_or_opaque);
   mut(names) := ArrayList(&(str, static)).new();
   names.push("binding");

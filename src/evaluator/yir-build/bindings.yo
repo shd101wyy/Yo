@@ -52,8 +52,8 @@
 }
 :: import("../../expr-info.yo");
 { is_unknown_val } :: import("../../value.yo");
-{ Variable, variable_slot_type } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, no_labels, no_types, shared_list, t_reference, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
+{ Variable, variable_slot_type, variable_value_type } :: import("../../env.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, no_labels, no_types, shared_list, t_reference, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_ptr, t_unit, t_void } :: import("../../types/creators.yo");
 { is_atomic_counted_handle_type, is_counted_handle_type, is_unit_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
@@ -65,8 +65,8 @@
 { CastKind, Callee, DropWhy, LocalId, LocalKind, Operand, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt } :: import("../../yir/body.yo");
 { place_type, step_base } :: import("../../yir/place-type.yo");
 { YirKind, StmtForm } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, lower_effect, lower_into, lower_operand_before, lower_place } :: import("./walk.yo");
-{ field_index, lower_const } :: import("./places.yo");
+{ Lower, Lowered, Reach, Stop, Want, lower_effect, lower_into, lower_operand_before, lower_place, ref_depth } :: import("./walk.yo");
+{ field_index, lower_const, place_of_variable } :: import("./places.yo");
 { place_drop } :: import("./drops.yo");
 // ---------------------------------------------------------------------------
 // What the forms share
@@ -295,7 +295,7 @@ _lower_repoint :: (
       pin_ty := lx.b.body.locals(usize(l)).ty.clone();
       next := _pin_step(lx, node, &pin_ty, Rvalue.Use(operand : second));
       whole := lx.b.place_of(l);
-      dropped := lx.synth_prov(node, Reason.StepPin);
+      dropped := lx.synth_prov(node, Reason.OldValue);
       _d := lx.emit(Stmt.Drop(place : whole, why : DropWhy.OldValue, uses_origins : type_reaches_user_drop(&pin_ty, &lx.spec.std_path)), dropped);
       p := lx.synth_prov(node, Reason.StepPin);
       _s := lx.assign(whole, Rvalue.Use(operand : Operand.Move(place : next)), p);
@@ -456,6 +456,28 @@ _lower_destructuring :: (
   );
   .Ok(_bound(lx, node, want))
 });
+/// The place an assignment writes. A name's own node carries no variable
+/// (the evaluator resolves the target by name in the assignment's scope),
+/// so it is resolved here. The place is the one that has the variable's
+/// value type: a reference binding's name is what it refers to (`r.* = v`
+/// arrives as `r = v`, and a re-point has its own form), and so is a
+/// variable held as a borrow. Any other target is a path.
+_lower_target :: (
+  fn(lx : &mut Lower, node : &AstExpr, target : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(at) => (usize(at.*) < lx.b.body.places.len()), .Err(_) => true))) -> (r : Result(PlaceId, Stop))
+)({
+  if(!ast_expr_is_atom(target), {
+    return(lower_place(lx, target));
+  });
+  v := try(_bound_variable(lx, node, target));
+  depth := ref_depth(&variable_value_type(&v));
+  mut(place) := try(place_of_variable(lx, &v, target));
+  mut(ty) := try(_type_of_place(lx, place, target));
+  while(ref_depth(&ty) > depth, {
+    place = lx.b.project(place, Step.DerefRef(is_mut : t_slot_is_mut_ref(&ty)));
+    ty = t_slot_pointee(&ty);
+  });
+  .Ok(place)
+});
 // ---------------------------------------------------------------------------
 // Assignment
 // ---------------------------------------------------------------------------
@@ -474,7 +496,7 @@ _lower_assignment :: (
   info := try(lx.info(node));
   old_name := info.variable_name();
   if(old_name.is_none() && ast_expr_is_atom(target), {
-    dest := try(lower_place(lx, target));
+    dest := try(_lower_target(lx, node, target));
     pl := lx.b.body.places(usize(dest));
     if((pl.step_count == u32(0)) && !lx.is_init(pl.local), {
       try(lower_into(lx, dest, rhs));
@@ -487,7 +509,7 @@ _lower_assignment :: (
   if(!lx.reachable, {
     return(.Ok(Lowered.Never));
   });
-  place := try(lower_place(lx, target));
+  place := try(_lower_target(lx, node, target));
   pl := lx.b.body.places(usize(place));
   if((pl.step_count == u32(0)) && (lx.b.body.locals(usize(pl.local)).kind == LocalKind.Temp), {
     return(.Err(lx.fault("target", `the target of an assignment is a value and not a place`, target)));
