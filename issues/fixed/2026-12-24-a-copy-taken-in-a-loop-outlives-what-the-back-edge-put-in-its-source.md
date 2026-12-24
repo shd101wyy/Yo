@@ -31,6 +31,10 @@ export(main);
 
 `out` takes what `o` holds, and on the first turn that is nothing. `_lb_loop_check_copies` (`src/evaluator/utils.yo`) finds at the loop's end that the copy holds the loan of `y` from the second turn on, and `_lb_loop_keep_copy` registers it as a join of `out` that lives past the loop. An access of `y` while `out` is live is then judged against it. The end of `y`'s scope is no access: a join is judged against the scopes of its places where it is registered (`bind_join_roots_for`, the scope check), and `_lb_loop_keep_copy` registers its entry without that check.
 
-## Fix direction
+## Fix
 
-Judge the scope of each kept place in `_lb_loop_keep_copy` as `bind_join_roots_for` does, and raise E0911 at the copy.
+`_lb_loop_keep_copy` judges the scope of each kept place as `bind_join_roots_for` does (`_lb_loop_judge_scope`) and raises E0911 at the copy. A whole assignment of the holder after the loop, before the place's block ends, ends the loan there.
+
+## Tests
+
+`tests/origins/unsound/loop-copy-scope*.yo`: the program above, a loan that reaches the holder over two copies, and three accepted twins.
