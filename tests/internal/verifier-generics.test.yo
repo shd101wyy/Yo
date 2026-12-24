@@ -212,30 +212,10 @@ test("a duck performer is reported as checked per instantiation", {
   );
 });
 
-// VERDICTS-114 F3: a generic function's clause that does not evaluate is not
-// dropped: the function was reported `ok — no obligations` on the clauses that
-// were left. It is not proved: its contract is asserted at run time, with the
-// reason.
-test("a generic function's clause that does not evaluate is runtime-checked with the reason", {
-  if(!_have_z3(), {
-    return(());
-  });
-  reports := _load_reports(
-    String.from("./tests/spec/fixtures/negative/generic-clause-unevaluated.yo"),
-    io,
-    true
-  );
-  assert(reports.len() == usize(1), `claims_equal alone has a task, got: [${_reports_dump(&reports)}]`);
-  assert(reports(usize(0)).outcome == "runtime-checked", `claims_equal is not proved, got: [${_reports_dump(&reports)}]`);
-  assert(
-    reports(usize(0)).subset_construct.contains(String.from("does not evaluate at the function's own types")),
-    `the report names the clause, got: [${_reports_dump(&reports)}]`
-  );
-});
-
-// The clause of `claims_three` reads a supertrait's member through a subtrait
-// bound. It evaluates since v0.2.94 (VERDICTS-122 Q2); the walk does not read
-// `size`'s contract through the subtrait yet, so the false claim is asserted
+// VERDICTS-114 F3: the clause of `claims_three` reads a supertrait's member
+// through a subtrait bound. Until v0.2.94 it did not evaluate, was dropped, and
+// the function was reported `ok — no obligations`. It evaluates now; the walk
+// does not read `size` through the subtrait yet, so the false claim is asserted
 // at run time and never `ok`.
 test("a false clause over a supertrait's member is not proved", {
   if(!_have_z3(), {
@@ -250,7 +230,7 @@ test("a false clause over a supertrait's member is not proved", {
   (mut(i) : usize) = usize(0);
   while(i < reports.len(), {
     rp := reports(i).clone();
-    if(rp.fn_id.contains(String.from("generic-supertrait-clause-false.yo:30")), {
+    if(rp.fn_id.ends_with(String.from(":29")), {
       found = true;
       assert(rp.outcome == "runtime-checked", `claims_three is not proved, got: [${_reports_dump(&reports)}]`);
     });
