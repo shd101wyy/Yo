@@ -508,6 +508,14 @@ parameter's storage outlives the call: in `a.* = .Some(&mut b.*)`, with
 store (`a.r = …`) and a store through a cell's `&` path
 (`a.next.set(.Some(&mut b.*))`) are the same store.
 
+A reborrow through a reference to a `&mut T` lives no longer than the outer
+borrow, whatever the inner origin is: `&mut x.*.*` and `&x.*.*` with
+`x : &mut &mut(T, q)`, `&mut self.m.*` and `&mut self.m.f` with
+`self : &mut Self` and a field `m : &mut(T, q)` are for `x` or `self`, not for
+`q`. A result `-> &mut(T, q)` built from one is E0923; write `-> &mut(T, x)`.
+A shared inner reference is copied out instead, so through `x : &mut &(T, q)`
+both `x.*` and `&x.*.*` keep `q`.
+
 ```yo
 main :: (fn() -> unit)({
   mut(x) := i32(1);
