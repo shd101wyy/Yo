@@ -16,17 +16,18 @@
 { String } :: import("std/string");
 { is_function_type, is_module_type } :: import("../../types/guards.yo");
 { AstExpr, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
-{ is_reference_self_place, is_mut_global, expr_info_converted_runtime_type } :: import("../../expr-info.yo");
+{ is_reference_self_place, is_mut_global, expr_info_converted_runtime_type, expr_info_index_trait_ptr_type, lookup_method_callee_type } :: import("../../expr-info.yo");
 { Variable, variable_slot_type } :: import("../../env.yo");
-{ TypeValue, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
+{ TypeValue, t_slot_is_mut_ref, fn_result_is_ref, fn_result_is_mut_ref } :: import("../../types/definitions.yo");
+{ fn_trait_call_func_type } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
 { is_unknown_val, value_to_string } :: import("../../value.yo");
 { is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
 { LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue } :: import("../../yir/body.yo");
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
-{ RefForm, PlaceForm } :: import("./kinds.yo");
-{ Lower, Lowered, Stop, Want, lower_place, ref_depth } :: import("./walk.yo");
+{ YirKind, RefForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
+{ Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, head_of } :: import("./walk.yo");
 /// The local of the variable `v`, which `node` names: the one its
 /// declaration entered, or for a module-level binding a `global` local
 /// (`global-mut` when the binding is `mut`), entered the first time the body
@@ -297,11 +298,54 @@ lower_capture_field :: (
   try(check_place_type(lx, place, node));
   .Ok(Lowered.At(place : place))
 });
+/// The mode of the reference the call `e` returns, when `e` is a call of a
+/// function of the program whose result is `&T` (`false`) or `&mut T`
+/// (`true`): read from its callee's type as the evaluator reads it
+/// (`projection_call_callee_type` in src/evaluator/utils.yo: the callee
+/// node's function type, a closure trait's call type when that returns a
+/// reference, else the method type its dispatch recorded under the call).
+/// `.None` for a subscript, whose dispatch records an `Index` method, for a
+/// head of the table (a builtin's own lowering decides what its node is)
+/// and for what is not a call.
+_reference_call_mode :: (
+  fn(lx : &Lower, e : &AstExpr, ensures(match(&mode, .Some(_) => match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false), .None => true))) -> (mode : Option(bool))
+)({
+  written_call := match(e, Rc(.FnCall(_, _, _, infix, _)) => !infix.*, Rc(.Atom(_, _)) => false);
+  if(!written_call, {
+    return(.None);
+  });
+  callee := match(e, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(_, _)) => return(.None));
+  arg_count := match(e, Rc(.FnCall(_, _, Rc(args), _, _)) => args.len(), Rc(.Atom(_, _)) => usize(0));
+  match(
+    yir_kind_of_head(&head_of(e), arg_count, false),
+    .Ok(kind) => if(kind != YirKind.OrdinaryCall, {
+      return(.None);
+    }),
+    .Err(_) => ()
+  );
+  record := match(lx.info_opt(e), .Some(i) => i, .None => return(.None));
+  if(expr_info_index_trait_ptr_type(&record).is_some(), {
+    return(.None);
+  });
+  id := ast_expr_id(e);
+  callee_ty := match(
+    lx.info_opt(&callee),
+    .Some(ci) => if(
+      is_function_type(&ci.ty()),
+      Option(TypeValue).Some(ci.ty()),
+      match(fn_trait_call_func_type(&ci.ty()), .Some(ft) => if(fn_result_is_ref(&ft), Option(TypeValue).Some(ft), lookup_method_callee_type(id)), .None => lookup_method_callee_type(id))
+    ),
+    .None => lookup_method_callee_type(id)
+  );
+  match(callee_ty, .Some(ft) => if(fn_result_is_ref(&ft), Option(bool).Some(fn_result_is_mut_ref(&ft)), Option(bool).None), .None => Option(bool).None)
+});
 /// `&p` and `&mut p` (`RefForm.Shared`, `RefForm.Exclusive`):
 /// `t = ref(mode, place)`. An operand that is not a place is a temporary
 /// first (R-TEMP). On a place of reference type the loan is of that place
 /// itself: `&r` is `ref(&, r)` and `&r.*` is `ref(&, r.*)`, which the
-/// identifier's reading already tells apart.
+/// identifier's reading already tells apart. A call that returns a
+/// reference of the same mode, borrowed into a slot for the reference, is
+/// that call written into the slot.
 lower_ref :: (
   fn(lx : &mut Lower, node : &AstExpr, form : RefForm, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
@@ -310,6 +354,18 @@ lower_ref :: (
     node,
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(.Err(lx.fault("shape", `a borrow has no operand`, node)))),
     Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `a borrow is not an atom`, node)))
+  );
+  // A call that returns a reference of this mode, borrowed into a slot for
+  // the reference: the slot takes the call's own result, with no temporary
+  // and no reborrow of it (`_0 = call first(copy _1)` for the tail
+  // `first(p)` of a function that returns `&T`, which the evaluator wraps in
+  // a `&`). The calls family writes it (`Lower.wants_reference`).
+  match(
+    want,
+    .Into(dest) => if(lx.wants_reference(&operand, dest) && match(_reference_call_mode(lx, &operand), .Some(mode) => (mode == is_mut), .None => false), {
+      return(lower(lx, &operand, want));
+    }),
+    _ => ()
   );
   place := try(lower_place(lx, &operand));
   lx.deliver_rvalue(node, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), want)
