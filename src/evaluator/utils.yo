@@ -141,7 +141,7 @@ pragma(Pragma.AllowUnsafe);
   get_where_clause_constraints_for_some_type
 } :: import("../env.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../types/env-lookup.yo");
-{ Token, TokenKind, TokenData } :: import("../token.yo");
+{ Token, TokenKind, TokenData, tokens_of_one_source } :: import("../token.yo");
 { EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, FuncOrAsyncBlockKind, copy_trait_blockers_via_hook, type_head_name_for_impl_forcing, in_ghost_context } :: import("./context.yo");
 { atof, strtof } :: import("std/libc/stdlib");
 {
@@ -6211,7 +6211,7 @@ _atom_named_in :: (fn(e : &AstExpr, name : &String) -> bool)(
 _first_token_of :: (fn(e : &AstExpr, root : &Token) -> Token)({
   (best : Token) = Rc.clone(root.*);
   tok := ast_expr_token(e);
-  if((tok.*.module_path == root.*.*.module_path) && (tok.*.character < best.*.character), {
+  if(tokens_of_one_source(&tok, root) && (tok.*.character < best.*.character), {
     best = tok;
   });
   match(
@@ -6385,7 +6385,7 @@ _type_hands_origin :: (fn(ty : &TypeValue) -> bool)(t_slot_is_borrow(ty) || type
 _last_token_of :: (fn(e : &AstExpr, root : &Token) -> Token)({
   (best : Token) = Rc.clone(root.*);
   tok := ast_expr_token(e);
-  if((tok.*.module_path == root.*.*.module_path) && (tok.*.character > best.*.character), {
+  if(tokens_of_one_source(&tok, root) && (tok.*.character > best.*.character), {
     best = tok;
   });
   match(
@@ -6523,7 +6523,7 @@ _outer_branch_holding :: (fn(e : &AstExpr, t : &Token) -> Option(AstExpr))(
 /// Does `node`'s source span hold the token `t`?
 _span_holds :: (fn(node : &AstExpr, t : &Token) -> bool)({
   nt := ast_expr_token(node);
-  if(nt.*.module_path != t.*.*.module_path, {
+  if(!tokens_of_one_source(&nt, t), {
     return(false);
   });
   lo := _first_token_of(node, &nt);

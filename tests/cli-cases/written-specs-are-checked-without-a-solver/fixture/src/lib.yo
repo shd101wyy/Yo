@@ -1,0 +1,123 @@
+{ ArrayList } :: import("std/collections/array-list");
+// Specified by their definitions: one expression, bindings allowed, and a
+// self call under a `decreases`.
+sq :: (fn(x : i32) -> i32)(x * x);
+hyp2 :: (fn(a : i32, b : i32) -> i32)({
+  aa := sq(a);
+  bb := sq(b);
+  aa + bb
+});
+down :: (fn(n : i32, decreases(n)) -> i32)(cond((n <= i32(0)) => i32(0), true => down(n - i32(1))));
+// Owes: it calls itself with no measure.
+down_forever :: (fn(n : i32) -> i32)(cond((n <= i32(0)) => i32(0), true => down_forever(n - i32(1))));
+// Owes: a `requires` alone says nothing about the result.
+half :: (fn(x : i32, requires(x >= i32(0))) -> i32)(x / i32(2));
+// Owes: a body that returns early is no definition.
+sign :: (fn(x : i32) -> i32)({
+  if(x < i32(0), {
+    return(i32(-1));
+  });
+  i32(1)
+});
+// Specified by a contract that runs.
+clamp :: (fn(x : i32, hi : i32, ensures(r <= hi)) -> (r : i32))(cond((x > hi) => hi, true => x));
+// Owes: no clause.
+count_even :: (fn(xs : &ArrayList(i32)) -> usize)({
+  mut(n) := usize(0);
+  for(xs, x => {
+    if((x.* % i32(2)) == i32(0), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+// Owes: its clause names neither the result nor a `&mut` parameter.
+about_the_input :: (fn(xs : &ArrayList(i32), ensures(xs.len() >= usize(0))) -> (r : usize))({
+  mut(n) := usize(0);
+  for(xs, _ => {
+    n = (n + usize(1));
+  });
+  n
+});
+// Owes: it writes through `&mut`.
+push_two :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  xs.push(i32(1));
+  xs.push(i32(2));
+});
+// Owes: `old(...)` is the value before the call.
+bump :: (fn(n : &mut i32, ensures(old(n.*) < i32(100))) -> unit)({
+  n.* = (n.* + i32(1));
+});
+// Specified: the clause reads the parameter as the call leaves it.
+bump_by_one :: (fn(n : &mut i32, ensures(n.* == (old(n.*) + i32(1)))) -> unit)({
+  n.* = (n.* + i32(1));
+});
+// Both arms are named `pick`. The target reads the second, which its clause
+// specifies; the baseline line is for the first.
+pick :: cond(
+  (__yo_process_platform() == "no-such-platform") => (fn(xs : &ArrayList(i32)) -> usize)({
+    return(xs.len());
+  }),
+  true => (fn(xs : &ArrayList(i32), ensures(r == xs.len())) -> (r : usize))(xs.len())
+);
+// Owes, as `Ops.count`: a function a record holds is a function.
+Ops :: .{
+  count : (fn(xs : &ArrayList(i32)) -> usize)({
+    return(xs.len());
+  }),
+  double : (fn(x : i32) -> i32)(x * i32(2))
+};
+// Named by the baseline.
+waived :: (fn(xs : &ArrayList(i32)) -> usize)({
+  mut(n) := usize(0);
+  for(xs, _ => {
+    n = (n + usize(1));
+  });
+  n
+});
+// Owes nothing: no value to state, and no return.
+quiet :: (fn(xs : &ArrayList(i32)) -> unit)({
+  _ := count_even(xs);
+});
+give_up :: (fn() -> never)(__yo_panic("no"));
+// A method of a generic type is named by the type.
+Pair :: (fn(comptime(T) : Type) -> comptime(Type))(struct(items : ArrayList(T)));
+impl(
+  generic(T : Type),
+  Pair(T),
+  size : (fn(self : &Self) -> usize)({
+    mut(n) := usize(0);
+    for(&self.items, _ => {
+      n = (n + usize(1));
+    });
+    n
+  })
+);
+// The trait owes for `area`; `label` has its contract, `sides` is read by a
+// clause, and no `impl` owes.
+Shape :: trait(
+  sides : (fn(self : &Self) -> i32),
+  area : (fn(self : &Self) -> i32),
+  label : (fn(self : &Self, ensures(r >= self.sides())) -> (r : i32))
+);
+impl(
+  i32,
+  Shape(
+    sides : (fn(self : &Self) -> i32)(i32(4)),
+    area : (fn(self : &Self) -> i32)({
+      mut(n) := i32(0);
+      while(n < self.*, {
+        n = (n + i32(1));
+      });
+      n
+    }),
+    label : (fn(self : &Self) -> (r : i32))(i32(5))
+  )
+);
+// No value to state, so it owes nothing: what it says of a module variable is
+// welcome and is not asked for.
+(mut(g_level) : i32) = i32(0);
+set_level :: (fn(v : i32, ensures(g_level == v)) -> unit)({
+  g_level = v;
+});
+export(Ops, sq, hyp2, down, down_forever, half, sign, bump, bump_by_one, pick, clamp, count_even, about_the_input, push_two, waived, quiet, give_up, Pair, Shape, set_level);
