@@ -587,8 +587,14 @@ derive(PositionOrigin, Copy, Clone, Eq(PositionOrigin));
 PositionRow :: struct(local : LocalId, position : u32, what : PositionOrigin);
 derive(PositionRow, Copy, Clone, Eq(PositionRow));
 /// The kind of a written clause. `Decreases` is never run, so no `check`
-/// has it.
-ClauseKind :: enum(Requires, Ensures, Invariant, Decreases);
+/// has it. `Refinement` and `Lemma` are the two facts a body uses that no
+/// clause of its own states: the promise of a refined parameter
+/// (`d : &refine(i32, non_zero)`; the caller's duty, the body's premise),
+/// and the fact of a lemma the body cites with `ghost(lem(…))`. Neither
+/// runs. With a `requires` that cannot run they are everything a body
+/// assumes without checking it, as rows: a reader may call a body refuted
+/// only when it has used each of them.
+ClauseKind :: enum(Requires, Ensures, Invariant, Decreases, Refinement, Lemma);
 derive(ClauseKind, Copy, Clone, Eq(ClauseKind));
 /// One clause as the program wrote it (PROOF_KERNEL §11.4, Y4 and Y5): a
 /// clause of the function's signature, or of one loop when `region` names
@@ -599,8 +605,12 @@ derive(ClauseKind, Copy, Clone, Eq(ClauseKind));
 /// and the content hash leave out. `runs`: the clause is checked at run
 /// time, so it has `check` statements (`clause_checks`) unless no path
 /// reaches one; a clause that cannot run (a quantifier, `==>`, a `logic`
-/// call, a `decreases`) has none and is read from the source.
-Clause :: struct(kind : ClauseKind, index : u32, node : ExprId, at : Token, runs : bool, region : Option(RegionId));
+/// call, a `decreases`) has none and is read from the source. `about` is
+/// the parameter a `Refinement` is the promise of, and `.None` for every
+/// other kind; a `Refinement` and a `Lemma` are the function's (no
+/// `region`), a refinement's `node` and `at` are its parameter's
+/// declaration and a lemma's the citation.
+Clause :: struct(kind : ClauseKind, index : u32, node : ExprId, at : Token, runs : bool, region : Option(RegionId), (about : Option(LocalId)) ?= .None);
 derive(Clause, Clone);
 /// A `loop` region's loop (PROOF_KERNEL §11.4, Y5): its node, one process's
 /// id, and its token. Its clauses are the rows of `Signature.clauses` whose
@@ -620,6 +630,11 @@ derive(LoopRow, Clone);
 /// `clauses`: the written clauses of the function and of its loops, the
 /// function's first. `assumed`: the function is `assumed()`, so its clauses
 /// are trusted where it is called and nothing proves them of its body.
+/// `clauses_recorded`: the builder wrote a row for every clause of the
+/// function and its loops, for every refined parameter and for every lemma
+/// the body cites. Only then does a table with no row that cannot run say
+/// that the body assumes nothing; while it is false the table may be
+/// missing rows and says nothing by what it lacks.
 Signature :: struct(
   params : ArrayList(LocalId),
   result : LocalId,
@@ -628,7 +643,8 @@ Signature :: struct(
   origins : ArrayList(NamedOrigin),
   known : ArrayList(Known),
   clauses : ArrayList(Clause),
-  assumed : bool
+  assumed : bool,
+  (clauses_recorded : bool) ?= false
 );
 derive(Signature, Clone);
 /// What the checker rejected in this body under the knob: the diagnostic
@@ -1147,8 +1163,16 @@ impl(
   assume : (fn(self : &mut Self, ensures(self.body.signature.assumed)) -> unit)({
     self.body.signature.assumed = true;
   }),
+  /// Every clause, every refined parameter's promise and every cited lemma
+  /// of the body has its row (`Signature.clauses_recorded`): the builder
+  /// says so once, after the last of them.
+  record_clauses : (fn(self : &mut Self, ensures(self.body.signature.clauses_recorded)) -> unit)({
+    self.body.signature.clauses_recorded = true;
+  }),
   /// Add a clause of the function's signature, in written order: its index
-  /// is the number of the signature's clauses added before it.
+  /// is the number of the signature's clauses added before it. A lemma the
+  /// body cites is added where the walk meets the citation; a refined
+  /// parameter's promise has its own method (`add_refinement`).
   add_clause : (
     fn(
       self : &mut Self,
@@ -1156,13 +1180,31 @@ impl(
       node : ExprId,
       at : &Token,
       runs : bool,
-      requires(!runs || (kind != ClauseKind.Decreases)),
+      requires((kind != ClauseKind.Refinement) && (!runs || ((kind != ClauseKind.Decreases) && (kind != ClauseKind.Lemma)))),
       ensures((usize(id) == old(self.body.signature.clauses.len())) && (self.body.signature.clauses.len() == (usize(id) + usize(1))))
     ) -> (id : ClauseId)
   )({
     index := u32(owner_clauses(&self.body, .None).len());
     id := u32(self.body.signature.clauses.len());
     self.body.signature.clauses.push(Clause(kind : kind, index : index, node : node, at : Rc.clone(at), runs : runs, region : .None));
+    id
+  }),
+  /// Add the promise of the refined parameter `param`: a row of kind
+  /// `Refinement` that cannot run, about that parameter, among the
+  /// signature's clauses.
+  add_refinement : (
+    fn(
+      self : &mut Self,
+      param : LocalId,
+      node : ExprId,
+      at : &Token,
+      requires((usize(param) < self.body.locals.len()) && (self.body.locals(usize(param)).kind == LocalKind.Param)),
+      ensures((usize(id) == old(self.body.signature.clauses.len())) && (self.body.signature.clauses.len() == (usize(id) + usize(1))))
+    ) -> (id : ClauseId)
+  )({
+    index := u32(owner_clauses(&self.body, .None).len());
+    id := u32(self.body.signature.clauses.len());
+    self.body.signature.clauses.push(Clause(kind : ClauseKind.Refinement, index : index, node : node, at : Rc.clone(at), runs : false, region : .None, about : .Some(param)));
     id
   }),
   /// Name the loop of the `loop` region `region`: its node and its token.
@@ -1174,7 +1216,7 @@ impl(
       region : RegionId,
       node : ExprId,
       at : &Token,
-      requires(usize(region) < self.body.regions.len(), self.body.regions(usize(region)).kind == RegionKind.Loop),
+      requires((usize(region) < self.body.regions.len()) && (self.body.regions(usize(region)).kind == RegionKind.Loop)),
       ensures(self.body.loops.len() == (old(self.body.loops.len()) + usize(1)))
     ) -> unit
   )({
@@ -1192,7 +1234,7 @@ impl(
       node : ExprId,
       at : &Token,
       runs : bool,
-      requires(!runs || (kind != ClauseKind.Decreases), usize(region) < self.body.regions.len()),
+      requires((kind != ClauseKind.Refinement) && (kind != ClauseKind.Lemma) && (!runs || (kind != ClauseKind.Decreases)) && (usize(region) < self.body.regions.len())),
       ensures((usize(id) == old(self.body.signature.clauses.len())) && (self.body.signature.clauses.len() == (usize(id) + usize(1))))
     ) -> (id : ClauseId)
   )({

@@ -69,7 +69,7 @@
 { lower_call } :: import("./calls.yo");
 { lower_aggregate } :: import("./aggregates.yo");
 { lower_builtin } :: import("./builtins.yo");
-{ lower_recorded, declare_clauses, is_clause_check, lower_clause_check } :: import("./lowered.yo");
+{ lower_recorded, declare_clauses, declare_promise, note_citation, is_clause_check, lower_clause_check } :: import("./lowered.yo");
 { module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand } :: import("./roots.yo");
 { lower_suspend } :: import("./suspend.yo");
 // ---------------------------------------------------------------------------
@@ -404,7 +404,10 @@ _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, req
   reach := Reach.Head(kind : kind);
   match(
     kind,
-    .NoStep(_) => .Ok(lx.deliver_unit(node, want)),
+    .NoStep(_) => {
+      note_citation(lx, node);
+      .Ok(lx.deliver_unit(node, want))
+    },
     .NotSeen(_) => .Err(lx.fault("not-seen", `the head \`${head_of(node)}\` is one the builder never lowers`, node)),
     .Const(form) => match(form, .Unit => .Ok(lx.deliver_unit(node, want)), .SizeOf => lower_builtin(lx, node, reach, want), .AlignOf => lower_builtin(lx, node, reach, want), .TypeId => lower_builtin(lx, node, reach, want)),
     .Place(form) => match(form, .Path => lower_path(lx, node, form), .CaptureField => lower_path(lx, node, form), .StrByte => lower_builtin(lx, node, reach, want), .PtrRead => lower_builtin(lx, node, reach, want)),
@@ -741,7 +744,8 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
             slots.*.items.get(i).cloned(),
             .Some(sig) => {
               read := lx.definition_slot(.Some(i), &sig, &variable_slot_type(&v));
-              _l := try(lx.declare_param(&v, &read));
+              l := try(lx.declare_param(&v, &read));
+              declare_promise(lx, l, i, &sig);
             },
             .None => {
               _l := try(lx.declare(&v, LocalKind.Param));
@@ -872,6 +876,8 @@ _walk :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stm
   });
   try(scope_end_drops(lx, &root));
   lx.leave_scopes(usize(0));
+  // The walk added the last row, a cited lemma's.
+  lx.b.record_clauses();
   // The body's own `return` is the root's: no reason stands for it.
   at_end := lx.node_prov(&root);
   _s := lx.ret(at_end);

@@ -53,6 +53,7 @@
   ast_expr_token,
   projection_call_tail_mode,
   BF_DOT,
+  BF_GHOST,
   BF_PANIC,
   BF_SOURCE_LOCATION,
   BF_TRY,
@@ -66,10 +67,11 @@
   BK_INIT_ASSIGN
 } :: import("../../expr.yo");
 { is_contract_exit_name, lookup_clause_check } :: import("../../expr-info.yo");
-{ t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ CheckFail, CheckKind, ClauseId, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
-{ ensures_spliced_flags, requires_enforced_flags } :: import("../builtins/contracts.yo");
-{ get_func_decreases_expr, get_func_ensures_exprs, get_func_requires_exprs, has_func_assumed_body } :: import("../types/function.yo");
+{ TypeValue, origin_parts, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ is_function_type } :: import("../../types/guards.yo");
+{ CheckFail, CheckKind, ClauseId, LocalId, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
+{ ensures_spliced_flags, is_lemma_fn, requires_enforced_flags } :: import("../builtins/contracts.yo");
+{ get_func_decreases_expr, get_func_ensures_exprs, get_func_param_type_exprs, get_func_requires_exprs, has_func_assumed_body } :: import("../types/function.yo");
 { Lower, Lowered, Stop, Want, lower, lower_effect, lower_place, lower_value } :: import("./walk.yo");
 { lower_const } :: import("./places.yo");
 { lower_scoped } :: import("./drops.yo");
@@ -351,6 +353,68 @@ declare_clauses :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.clauses.len(
     .None => ()
   );
 });
+/// Whether a value of type `ty` carries a refinement's promise: `ty` is a
+/// `refine(T, p)`, or refers to one, or has one among its elements or its
+/// type arguments. A field that a nominal type declares with a refinement is
+/// that type's, and is not read here.
+_is_refined :: (fn(ty : &TypeValue, ensures(!refined || !is_function_type(ty))) -> (refined : bool))(
+  match(
+    ty,
+    Rc(.RefineT(inner, predicate)) => ((predicate.len() > usize(0)) || recur(inner)),
+    Rc(.Reference(pointee, _, _)) => recur(pointee),
+    Rc(.ValueSlot(held)) => recur(held),
+    _ => {
+      parts := origin_parts(ty);
+      (mut(i) : usize) = usize(0);
+      while(i < parts.len(), i = (i + usize(1)), {
+        if(match(parts.get(i), .Some(part) => recur(&part), .None => false), {
+          return(true);
+        });
+      });
+      false
+    }
+  )
+);
+/// Give the body the promise of its parameter `param`, the `i`-th label of
+/// the function type, whose slot there is `slot`: a row when the slot is
+/// refined (`_is_refined`). The local's own type has no refinement left. Its
+/// caller owes the promise and the body uses it. Called in the order of the
+/// parameters and before `declare_clauses`, which is the written order.
+declare_promise :: (
+  fn(
+    lx : &mut Lower,
+    param : LocalId,
+    i : usize,
+    slot : &TypeValue,
+    requires((usize(param) < lx.b.body.locals.len()) && (lx.b.body.locals(usize(param)).kind == LocalKind.Param)),
+    ensures(lx.b.body.signature.clauses.len() >= old(lx.b.body.signature.clauses.len()))
+  ) -> unit
+)({
+  if(!_is_refined(slot), {
+    return(());
+  });
+  declared := match(&lx.spec.func_value, .Some(Rc(.FuncVal(data, _))) => get_func_param_type_exprs(&data.*.*.func_id).get(i).cloned(), _ => .None);
+  node := match(&declared, .Some(.Some(e)) => ast_expr_id(e), _ => ast_expr_id(&lx.spec.root));
+  at := Rc.clone(lx.b.body.locals(usize(param)).decl);
+  _c := lx.b.add_refinement(param, node, &at);
+});
+/// Give the body the fact of the lemma that the specification statement
+/// `node` cites: `ghost(lem(…))`, or `ghost(k := lem(…))`, which names the
+/// lemma's ghost value. The evaluator allows a lemma's call in no other
+/// place of a body. Any other specification leaves no row.
+note_citation :: (fn(lx : &mut Lower, node : &AstExpr, ensures(lx.b.body.signature.clauses.len() >= old(lx.b.body.signature.clauses.len()))) -> unit)({
+  if(!ast_expr_is_fn_call_of(node, BF_GHOST, Option(usize).Some(usize(1))), {
+    return(());
+  });
+  steps := _args_of(node);
+  bound := if(ast_expr_is_fn_call_of(&steps(usize(0)), BK_INIT_ASSIGN, Option(usize).Some(usize(2))), _args_of(&steps(usize(0))), steps);
+  cited := Rc.clone(bound(bound.len() - usize(1)));
+  callee := match(&cited, Rc(.FnCall(_, func, _, _, _)) => lx.info_opt(func), Rc(.Atom(_, _)) => return(()));
+  is_lemma := match(callee, .Some(info) => match(info.value(), .Some(Rc(.FuncVal(data, _))) => is_lemma_fn(&data.*.func_id), _ => false), .None => false);
+  if(is_lemma, {
+    _c := lx.b.add_clause(.Lemma, ast_expr_id(&cited), &ast_expr_token(&cited), false);
+  });
+});
 /// The clause of the body's signature whose predicate is the node `clause`,
 /// if the signature has it: a check in a generator's body is of a clause of
 /// the function around it.
@@ -455,4 +519,4 @@ lower_clause_check :: (
   );
   .Ok(lx.deliver_unit(node, want))
 });
-export(lower_recorded, declare_clauses, is_clause_check, lower_clause_check);
+export(lower_recorded, declare_clauses, declare_promise, note_citation, is_clause_check, lower_clause_check);
