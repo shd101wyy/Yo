@@ -13741,7 +13741,7 @@ _origin_push_lend :: (fn(operand : &AstExpr, is_mut : bool, env : &Environment, 
         in_frame := (
           !_reference_is_behind_reference(&crossed, env, ctx) && match(
             _place_chain_root_atom(&crossed),
-            .Some(h_atom) => match(get_variables_from_env(env, ast_expr_token(&h_atom).*.value.*.clone()).last(), .Some(hv) => !type_reaches_user_drop(&variable_value_type(hv), &ctx.std_path), .None => false),
+            .Some(h_atom) => match(get_variables_from_env(env, ast_expr_token(&h_atom).*.value.*.clone()).last(), .Some(hv) => !_place_path_drops(&crossed, &variable_value_type(hv), ctx), .None => false),
             .None => false
           )
         );
@@ -18836,6 +18836,54 @@ _result_lend_operands :: (fn(e : &AstExpr, ctx : &EvalContext, ctor_args : bool,
     Rc(.Atom(_, _)) => ()
   );
 });
+/// The type of the field `label` of a value struct; `.None` for any other type.
+_value_field_type :: (fn(ty : &TypeValue, label : &String, ensures(r.is_none() || !t_slot_is_borrow(ty))) -> (r : Option(TypeValue)))(
+  match(
+    t_refine_inner(ty),
+    Rc(.Struct({ field_labels : fl, field_types : ft, is_reference_semantics : is_ref, is_source_namespace : sns })) => if(is_ref || sns, Option(TypeValue).None, {
+      (found : Option(TypeValue)) = .None;
+      (fi : usize) = usize(0);
+      while((fi < fl.*.items.len()) && found.is_none(), {
+        if(fl.*.items(fi) == label.*, {
+          found = ft.get(fi);
+        });
+        fi = (fi + usize(1));
+      });
+      found
+    }),
+    _ => Option(TypeValue).None
+  )
+);
+/// A value on the way to the reference stored at `crossed` (its root, of type
+/// `root_ty`, then each field stepped into) has a `Drop` that uses its roots,
+/// so the destructor may write through that reference. `_check_drop_param_yield`
+/// asks the same of a result's lends. A path that is not a chain of fields
+/// asks the whole root.
+_place_path_drops :: (
+  fn(
+    crossed : &AstExpr,
+    root_ty : &TypeValue,
+    ctx : &EvalContext,
+    ensures(r || !type_nominal_drop_uses_roots(root_ty, &ctx.std_path))
+  ) -> (r : bool)
+)({
+  if(type_nominal_drop_uses_roots(root_ty, &ctx.std_path), {
+    return(true);
+  });
+  segs := match(_place_path_segments(crossed), .Some(s) => s, .None => return(type_reaches_user_drop(root_ty, &ctx.std_path)));
+  (cur : TypeValue) = Rc.clone(root_ty);
+  (si : usize) = usize(1);
+  while(si < segs.len(), si = (si + usize(1)), {
+    if(t_slot_is_borrow(&t_refine_inner(&cur)), {
+      return(false);
+    });
+    cur = match(_value_field_type(&cur, &segs(si)), .Some(t) => t, .None => return(type_reaches_user_drop(root_ty, &ctx.std_path)));
+    if(type_nominal_drop_uses_roots(&cur, &ctx.std_path), {
+      return(true);
+    });
+  });
+  false
+});
 /// VERDICTS-41 Q2 (Rust's E0713): a by-value parameter's end-of-body drop
 /// runs its `Drop` with `&mut self` while the result is still live, so the
 /// result may not borrow a place through the parameter's `&mut` field when
@@ -18893,21 +18941,7 @@ _check_drop_param_yield :: (fn(rv : &Variable, segs : &ArrayList(String), e : &A
       return(.Ok(()));
     });
     // A field step on a value aggregate.
-    next := match(
-      t_refine_inner(&cur),
-      Rc(.Struct({ field_labels : fl, field_types : ft, is_reference_semantics : r, is_source_namespace : sns })) => if(r || sns, Option(TypeValue).None, {
-        (found : Option(TypeValue)) = .None;
-        (fi : usize) = usize(0);
-        while((fi < fl.*.items.len()) && found.is_none(), {
-          if(fl.*.items(fi) == seg, {
-            found = ft.get(fi);
-          });
-          fi = (fi + usize(1));
-        });
-        found
-      }),
-      _ => Option(TypeValue).None
-    );
+    next := _value_field_type(&cur, &seg);
     match(
       next,
       .Some(nt) => {
@@ -19105,6 +19139,9 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
             // spelled `-> &(T, xs)` form, this is the value side, and only
             // a reference-typed parameter's place may be named).
             if(!t_slot_is_borrow(&variable_slot_type(&rv)) && !roots(oi).place.path_only, {
+              // Reached through a `&mut` field, the place is held for the
+              // parameter's destructor: that is the reason to name.
+              try(_return_check_drop_param(e, env, ctx));
               try(
                 raise_flow_violation(
                   with_code(

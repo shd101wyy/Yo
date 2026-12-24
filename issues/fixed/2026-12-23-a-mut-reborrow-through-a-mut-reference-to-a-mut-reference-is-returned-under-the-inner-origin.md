@@ -66,4 +66,4 @@ The rule is Rust's. A lend that crosses a `&mut` reference also holds the place 
 
 ## Tests
 
-`tests/origins/unsound/outer-borrow-*.yo`: 27 refused programs and 15 accepted twins. 17 of the refused ones were a heap-use-after-free under ASan before the fix.
+`tests/origins/unsound/outer-borrow-*.yo`: 27 refused programs and 16 accepted twins (one more pair and three more refused programs are of `issues/fixed/2026-12-24-a-shared-reference-behind-a-mut-reference-field-is-refused-and-a-fields-origin-is-read-as-declared.md`). 17 of the refused ones were a heap-use-after-free under ASan before the fix.
