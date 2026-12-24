@@ -16,8 +16,7 @@ fs_file :: import("std/fs/file");
 { dump_body } :: import("../../src/yir/dump.yo");
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
 { Bodies, CheckAnswer, body_obligations } :: import("../../src/verifier/yir/gen.yo");
-{ note_records } :: import("../../src/verifier/yir/record.yo");
-{ set_verify_target_paths, take_verify_tasks } :: import("../../src/evaluator/builtins/contracts.yo");
+{ set_verify_target_paths } :: import("../../src/evaluator/builtins/contracts.yo");
 { default_encode_options, encode_content, encode_script } :: import("../../src/verifier/encode.yo");
 { discover_z3, parse_z3_sexprs, run_z3_scripts, z3_check_sat_of, z3_error_before_verdict } :: import("../../src/verifier/z3.yo");
 env_is_on :: (fn(name : &str, ensures(!is || (name.len() >= usize(0)))) -> (is : bool))(match(env.var(name), .Ok(v) => (v == "1"), .Err(_) => false));
@@ -26,8 +25,8 @@ env_is_on :: (fn(name : &str, ensures(!is || (name.len() >= usize(0)))) -> (is :
 /// callees. `false` when the file does not evaluate.
 lower_file :: (fn(path : &String, bodies : &mut Bodies, io : Io) -> bool)({
   std_path := resolve_std_path();
-  // As `yo check` does for the files it is given: the evaluator then records
-  // each function of the file, and a ghost name is readable where it may be.
+  // As `yo check` does for the files it is given: a ghost name is then
+  // readable where it may be.
   mut(targets) := ArrayList(String).new();
   targets.push(path.clone());
   targets.push(mm_resolve_entry_abs(path, &std_path));
@@ -50,8 +49,6 @@ lower_file :: (fn(path : &String, bodies : &mut Bodies, io : Io) -> bool)({
   while(i < all.len(), i = (i + usize(1)), {
     bodies.add(all(i).clone());
   });
-  tasks := take_verify_tasks();
-  note_records(bodies, &tasks);
   match(outcome, .Ok(o) => o.ok, .Err(_) => false)
 });
 /// What came of one obligation: `proved`; `refuted`, by a query that left

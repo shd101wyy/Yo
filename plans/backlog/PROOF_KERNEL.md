@@ -699,10 +699,11 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 > and its `ensures` and nothing else, as the tables above say.
 >
 > A model of a query refutes nothing while the query leaves out something of the run, so each query also names what
-> it leaves out (`lost`), and the generator's answer is then "open" and not "refuted". Three facts are missing from
-> the form itself: the promise of a refined parameter, a `requires` that does not run, and the fact of a cited
-> lemma. Until Y4's clause table has a row with `runs == false` for each, `src/verifier/yir/record.yo` reads them
-> from the evaluator's record of the function. KR prints "proved" and "open" and never "refuted" until then.
+> it leaves out (`lost`), and the generator's answer is then "open" and not "refuted". Three facts
+> have no statement in the form: the promise of a refined parameter, a `requires` that does not run, and the fact of a
+> cited lemma. Each is a row of Y4's clause table with `runs == false`, and a query names each such row of its function
+> and of every callee it was read through; a body whose table is incomplete (`Signature.clauses_recorded` is false)
+> says so instead. So KR may print "refuted" for a query that leaves nothing out, and prints "open" for any other.
 
 ### 11.6 The nets against a wrong "proved"
 

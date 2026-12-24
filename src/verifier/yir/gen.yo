@@ -56,6 +56,7 @@
   Callee,
   CastKind,
   CheckKind,
+  ClauseKind,
   ConstId,
   ConstKind,
   FnRefId,
@@ -159,14 +160,8 @@ _MAX_LEAF_DEPTH :: u32(6);
 _MAX_ELEMENTS :: usize(32);
 /// The bodies a call can be followed into, by the function id a caller names
 /// (`FnRef.instance`). An id with two bodies that differ in their type or
-/// their place names none of them. `records` has what the evaluator says of a
-/// function and its body does not (`record.yo`).
-Bodies :: struct(all : ArrayList(Body), by_function : HashMap(String, usize), ambiguous : HashSet(String), records : HashMap(String, FnRecord));
-/// `contracted`: the function has a `requires` or an `ensures`. `unsaid`: the
-/// facts its body lacks. `read`: whether its own text was looked at, for a
-/// lemma it cites.
-FnRecord :: struct(contracted : bool, unsaid : ArrayList(String), read : bool);
-derive(FnRecord, Clone);
+/// their place names none of them.
+Bodies :: struct(all : ArrayList(Body), by_function : HashMap(String, usize), ambiguous : HashSet(String));
 /// How far calls are followed: the frames open at once, the statements of a
 /// callee, and the statements of all callees walked for one body. Counts, so
 /// that the obligations depend on the program alone.
@@ -1473,18 +1468,12 @@ impl(
     self.raw = raw;
     mut(entry) := st.clone();
     name := body.fns(usize(f)).name.clone();
-    known := bodies.records.get(&id).cloned();
-    if(_checks_a_contract(callee) || match(&known, .Some(r) => r.contracted, .None => false), _add_name(&mut entry.through, &name));
-    match(
-      &known,
-      .Some(r) => {
-        (mut(u) : usize) = usize(0);
-        while(u < r.unsaid.len(), u = (u + usize(1)), {
-          _lose(&mut entry, `callee ${name}: ${r.unsaid(u)}`);
-        });
-      },
-      .None => ()
-    );
+    if(_has_contract(callee), _add_name(&mut entry.through, &name));
+    unsaid := _unsaid(callee);
+    (mut(u) : usize) = usize(0);
+    while(u < unsaid.len(), u = (u + usize(1)), {
+      _lose(&mut entry, `callee ${name}: ${unsaid(u)}`);
+    });
     (mut(l) : usize) = usize(0);
     while(l < callee.locals.len(), l = (l + usize(1)), {
       ty := Rc.clone(callee.locals(l).ty);
@@ -1872,15 +1861,30 @@ _split_args :: (fn(text : &String, ensures(args.len() <= (text.len() + usize(1))
 _why_of_local :: (fn(kind : LocalKind, ensures(why.len() <= usize(8))) -> (why : String))(
   match(kind, .Param => String.new(), .Captures => String.new(), .Global => String.from("global"), .GlobalMut => String.from("memory"), _ => String.from("unset"))
 );
-/// Whether a check of `body` is a `requires` or an `ensures`.
-_checks_a_contract :: (fn(body : &Body, ensures(!is || (body.stmts.len() > usize(0)))) -> (is : bool))({
-  (mut(s) : usize) = usize(0);
-  while(s < body.stmts.len(), s = (s + usize(1)), {
-    if(match(&body.stmts(s), .Check(kind, _, _) => ((kind.* == CheckKind.Requires) || (kind.* == CheckKind.Ensures)), _ => false), {
-      return(true);
-    });
+/// Whether the function of `body` has a `requires` or an `ensures`, or its
+/// clause table may lack one.
+_has_contract :: (fn(body : &Body, ensures(has || body.signature.clauses_recorded)) -> (has : bool))(
+  !body.signature.clauses_recorded || body.signature.clauses.iter().any(c => (c.region.is_none() && ((c.kind == ClauseKind.Requires) || (c.kind == ClauseKind.Ensures))))
+);
+/// The facts that `body` assumes and no statement of it says: a `requires`
+/// that cannot run, the promise of a refined parameter, a cited lemma. A
+/// model of a query that lacks one refutes nothing.
+_unsaid :: (fn(body : &Body, ensures(body.signature.clauses_recorded || (what.len() > usize(0)))) -> (what : ArrayList(String)))({
+  mut(what) := ArrayList(String).new();
+  if(!body.signature.clauses_recorded, what.push(String.from("clauses not recorded")));
+  for(&body.signature.clauses, c => {
+    if(
+      !c.runs,
+      match(
+        c.kind,
+        .Requires => what.push(`requires#${c.index} does not run`),
+        .Refinement => what.push(String.from("refined parameter")),
+        .Lemma => what.push(String.from("lemma")),
+        _ => ()
+      )
+    );
   });
-  false
+  what
 });
 _add_name :: (fn(names : &mut ArrayList(String), name : &String, ensures(names.len() >= old(names.len()))) -> unit)({
   if(!names.contains(name), names.push(name.clone()));
@@ -1904,7 +1908,7 @@ _send :: (fn(waiting : &mut ArrayList(ArrayList(State)), from : usize, target : 
 });
 impl(
   Bodies,
-  new : (fn(ensures(b.all.len() == usize(0))) -> (b : Self))(Self(all : ArrayList(Body).new(), by_function : HashMap(String, usize).new(), ambiguous : HashSet(String).new(), records : HashMap(String, FnRecord).new())),
+  new : (fn(ensures(b.all.len() == usize(0))) -> (b : Self))(Self(all : ArrayList(Body).new(), by_function : HashMap(String, usize).new(), ambiguous : HashSet(String).new())),
   add : (fn(self : &mut Self, body : Body, ensures(self.all.len() == (old(self.all.len()) + usize(1)))) -> unit)({
     match(
       &body.key.function,
@@ -1920,23 +1924,6 @@ impl(
       .None => ()
     );
     self.all.push(body);
-  }),
-  record : (fn(self : &mut Self, id : &String, r : FnRecord, ensures(self.all.len() == old(self.all.len()))) -> unit)({
-    _before := self.records.insert(id.clone(), r);
-  }),
-  /// What the form does not say of `body`'s own function.
-  unsaid : (fn(self : &Self, body : &Body, ensures(body.key.function.is_some() || (what.len() == usize(1)))) -> (what : ArrayList(String)))({
-    known := match(&body.key.function, .Some(id) => self.records.get(id).cloned(), .None => Option(FnRecord).None);
-    mut(what) := ArrayList(String).new();
-    match(
-      known,
-      .Some(r) => {
-        what = r.unsaid.clone();
-        if(!r.read, what.push(String.from("proof steps not read")));
-      },
-      .None => what.push(String.from("no record of the function"))
-    );
-    what
   }),
   /// The body of the function `id`.
   find : (fn(self : &Self, id : &String, ensures(match(at, .Some(n) => (n < self.all.len()), .None => true))) -> (at : Option(usize)))(
@@ -1966,7 +1953,7 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
   mut(w) := Walk.new();
   _note_lends(&mut w, body);
   w.raw = makes_raw_pointer(body);
-  mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), mut_epoch : usize(0), ref_epoch : usize(0), facts : ArrayList(Fact).new(), lost : bodies.unsaid(body), through : ArrayList(String).new(), gave_up : Option(String).None, ended : false);
+  mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), mut_epoch : usize(0), ref_epoch : usize(0), facts : ArrayList(Fact).new(), lost : _unsaid(body), through : ArrayList(String).new(), gave_up : Option(String).None, ended : false);
   (mut(l) : usize) = usize(0);
   while(l < body.locals.len(), l = (l + usize(1)), {
     local := body.locals(l).clone();
@@ -1977,4 +1964,4 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
   _returned := w.run(bodies, body, st);
   BodyObligations(name : body.name.clone(), skipped : .None, checks : w.out.clone())
 });
-export(FnRecord, CheckAnswer, CheckObligation, BodyObligations, Bodies, skip_reason, body_obligations);
+export(CheckAnswer, CheckObligation, BodyObligations, Bodies, skip_reason, body_obligations);
