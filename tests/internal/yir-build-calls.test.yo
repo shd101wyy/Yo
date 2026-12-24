@@ -90,45 +90,90 @@ _VALUES :: "echo :: (fn(x : i32) -> i32)({\n  x\n});\nthrough_value :: (fn(f : (
 _DYNS :: "Shape :: trait(\n  area : (fn(self : &Self, scale : i32) -> i32),\n  grow : (fn(self : &mut Self, by : i32) -> i32)\n);\narea_of :: (fn(s : &Dyn(Shape), k : i32) -> i32)({\n  s.area(k)\n});\ngrow_it :: (fn(s : &mut Dyn(Shape), k : i32) -> i32)({\n  s.grow(k)\n});\nboxed :: (fn(f : &Box(Dyn(Fn(x : i32) -> i32)), n : i32) -> i32)({\n  f(n)\n});\n";
 /// A read and a borrow through `Index`, on a list.
 _INDEX :: "{ ArrayList } :: import(\"std/collections/array-list\");\nread_at :: (fn(xs : &ArrayList(i32), i : usize) -> i32)({\n  xs(i)\n});\nlend_at :: (fn(xs : &ArrayList(i32), i : usize) -> &i32)({\n  &xs(i)\n});\n";
+/// A wrapper of a builtin operator, and arrays and lists read and stored by index.
+_WRAPPERS :: "{ ArrayList } :: import(\"std/collections/array-list\");\nplus :: (fn(a : i32, b : i32) -> i32)({\n  a + b\n});\nless :: (fn(a : &i32, b : i32) -> bool)({\n  a.* < b\n});\nelement :: (fn(xs : &Array(i32, usize(4)), i : usize) -> i32)({\n  xs(i)\n});\nstore_element :: (fn(xs : &mut Array(i32, usize(4)), i : usize, v : i32) -> unit)({\n  xs(i) = v;\n});\nstore_at :: (fn(xs : &mut ArrayList(i32), i : usize, v : i32) -> unit)({\n  xs(i) = v;\n});\n";
+/// A compile-time string, a `::` constant and a number at `&T` slots.
+_CONSTANTS :: "LIMIT :: i32(7);\npeek :: (fn(n : &i32) -> i32)({\n  n.*\n});\nsize :: (fn(s : &str) -> usize)({\n  usize(1)\n});\ntext :: (fn() -> usize)({\n  size(\"abc\")\n});\nnamed :: (fn() -> i32)({\n  peek(LIMIT)\n});\nborrowed :: (fn() -> i32)({\n  peek(&LIMIT)\n});\nliteral :: (fn() -> i32)({\n  peek(3)\n});\n";
+/// A generic callee names its type arguments, a static method, a method of a std generic with a default.
+_INSTANCES :: "same :: (fn(generic(T : Type), x : T) -> T)({\n  x\n});\nuse_same :: (fn(n : i32) -> i32)({\n  same(n)\n});\nCounter :: struct(n : i32);\nimpl(\n  Counter,\n  twice : (fn(n : i32) -> i32)({\n    n\n  })\n);\nuse_static :: (fn(n : i32) -> i32)({\n  Counter.twice(n)\n});\ncell :: (fn(n : i32) -> Rc(i32))({\n  Rc.new(n)\n});\n";
 
 test("yir build, calls: a call, two operands, a default evaluated in the caller, a lent place, a two-phase `&mut`, a result that is a reference", {
   run := _lower("functions", _FUNCTIONS, YirMode.All, io);
+  same := _matches_golden("functions", &run, io);
+  clean := _no_fault(&run);
   assert(run.ok, "the program has a diagnostic");
-  assert(_no_fault(&run), "a body was refused");
-  assert(run.bodies == usize(11), "a body of the program was not lowered");
-  assert(_matches_golden("functions", &run, io), "the dumps differ from tests/yir/dump/calls/functions.yir");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(10), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/functions.yir");
 });
 test("yir build, calls: a callee that is itself a call runs before its arguments, and an operand is settled before a later one that lowers to a statement", {
   run := _lower("order", _ORDER, YirMode.All, io);
+  same := _matches_golden("order", &run, io);
+  clean := _no_fault(&run);
   assert(run.ok, "the program has a diagnostic");
-  assert(_no_fault(&run), "a body was refused");
-  assert(run.bodies == usize(5), "a body of the program was not lowered");
-  assert(_matches_golden("order", &run, io), "the dumps differ from tests/yir/dump/calls/order.yir");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(4), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/order.yir");
 });
 test("yir build, calls: a receiver lent as its `self` slot says, a by-value receiver, an operator of a user type", {
   run := _lower("methods", _METHODS, YirMode.All, io);
+  same := _matches_golden("methods", &run, io);
+  clean := _no_fault(&run);
   assert(run.ok, "the program has a diagnostic");
-  assert(_no_fault(&run), "a body was refused");
+  assert(clean, "a body was refused");
   assert(run.bodies == usize(9), "a body of the program was not lowered");
-  assert(_matches_golden("methods", &run, io), "the dumps differ from tests/yir/dump/calls/methods.yir");
+  assert(same, "the dumps differ from tests/yir/dump/calls/methods.yir");
 });
 test("yir build, calls: a function value, an `Fn` closure lent, an `FnMut` closure lent two-phase, an `FnOnce` closure", {
   run := _lower("values", _VALUES, YirMode.All, io);
+  same := _matches_golden("values", &run, io);
+  clean := _no_fault(&run);
   assert(run.ok, "the program has a diagnostic");
-  assert(_no_fault(&run), "a body was refused");
-  assert(_matches_golden("values", &run, io), "the dumps differ from tests/yir/dump/calls/values.yir");
+  assert(clean, "a body was refused");
+  assert(same, "the dumps differ from tests/yir/dump/calls/values.yir");
 });
 test("yir build, calls: a method through a `Dyn`'s vtable, `&` and `&mut`, and a `Box(Dyn(Fn(...)))`", {
   run := _lower("dyns", _DYNS, YirMode.All, io);
+  same := _matches_golden("dyns", &run, io);
+  clean := _no_fault(&run);
   assert(run.ok, "the program has a diagnostic");
-  assert(_no_fault(&run), "a body was refused");
+  assert(clean, "a body was refused");
   assert(run.bodies == usize(3), "a body of the program was not lowered");
-  assert(_matches_golden("dyns", &run, io), "the dumps differ from tests/yir/dump/calls/dyns.yir");
+  assert(same, "the dumps differ from tests/yir/dump/calls/dyns.yir");
 });
 test("yir build, calls: a read and a borrow through `Index`, on a list", {
   run := _lower("index", _INDEX, YirMode.All, io);
+  same := _matches_golden("index", &run, io);
+  clean := _no_fault(&run);
   assert(run.ok, "the program has a diagnostic");
-  assert(_no_fault(&run), "a body was refused");
+  assert(clean, "a body was refused");
   assert(run.bodies == usize(2), "a body of the program was not lowered");
-  assert(_matches_golden("index", &run, io), "the dumps differ from tests/yir/dump/calls/index.yir");
+  assert(same, "the dumps differ from tests/yir/dump/calls/index.yir");
+});
+test("yir build, calls: a wrapper of a builtin operator, and arrays and lists read and stored by index", {
+  run := _lower("wrappers", _WRAPPERS, YirMode.All, io);
+  same := _matches_golden("wrappers", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(5), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/wrappers.yir");
+});
+test("yir build, calls: a compile-time string, a `::` constant and a number at `&T` slots", {
+  run := _lower("constants", _CONSTANTS, YirMode.All, io);
+  same := _matches_golden("constants", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(6), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/constants.yir");
+});
+test("yir build, calls: a generic callee names its type arguments, a static method, a method of a std generic with a default", {
+  run := _lower("instances", _INSTANCES, YirMode.All, io);
+  same := _matches_golden("instances", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(5), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/instances.yir");
 });

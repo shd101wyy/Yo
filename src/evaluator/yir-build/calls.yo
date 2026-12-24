@@ -82,7 +82,7 @@
 { EvalValue, is_func_val, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, no_labels, no_types, shared_list, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
-{ is_comptime_float_type, is_comptime_int_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, unique_box_payload_type } :: import("../../types/guards.yo");
 {
   closure_fn_trait_of,
   dyn_dispatch_receiver_type,
@@ -333,9 +333,14 @@ _lower_ref_arg :: (
     referent := lx.b.project(place, Step.DerefRef(is_mut : true));
     return(_lend(lx, referent, true, &arg, lends));
   });
-  // An untyped number is a constant of the slot's type.
-  if(is_comptime_int_type(&arg_ty) || is_comptime_float_type(&arg_ty), {
-    number := try(_number_at(lx, &arg, &pointee));
+  // `"text"` at a `&str` slot is the reference itself.
+  is_text := is_comptime_string_type(&arg_ty);
+  if(is_text && !is_mut && !t_slot_is_borrow(&pointee), {
+    return(_untyped_at(lx, &arg, slot));
+  });
+  // Any other untyped constant is one of the slot's type, in a temporary.
+  if(is_text || is_comptime_int_type(&arg_ty) || is_comptime_float_type(&arg_ty), {
+    number := try(_untyped_at(lx, &arg, &pointee));
     t := lx.temp(&pointee, &ast_expr_token(&arg));
     at := lx.b.place_of(t);
     p := lx.node_prov(&arg);
@@ -345,10 +350,10 @@ _lower_ref_arg :: (
   place := try(lower_place(lx, &arg));
   _lend(lx, place, is_mut, &arg, lends)
 });
-/// The compile-time number `node` as a constant of type `ty`.
-_number_at :: (fn(lx : &mut Lower, node : &AstExpr, ty : &TypeValue, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(Operand, Stop))({
+/// The compile-time number or string `node` as a constant of type `ty`.
+_untyped_at :: (fn(lx : &mut Lower, node : &AstExpr, ty : &TypeValue, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(Operand, Stop))({
   info := try(lx.info(node));
-  text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `an untyped number has no known value`, node))));
+  text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `an untyped constant has no known value`, node))));
   .Ok(Operand.Const(id : lx.b.add_const(ast_expr_id(node), ty, text)))
 });
 /// The operands of the arguments `args`, in order, each as its slot takes
@@ -375,7 +380,7 @@ _lower_args :: (
     arg_ty := try(lx.type_of(&args(i)));
     operand := cond(
       t_slot_is_borrow(&slot) => try(_lower_ref_arg(lx, args, i, &slot, lends)),
-      (is_comptime_int_type(&arg_ty) || is_comptime_float_type(&arg_ty)) => try(_number_at(lx, &args(i), &slot)),
+      (is_comptime_int_type(&arg_ty) || is_comptime_float_type(&arg_ty)) => try(_untyped_at(lx, &args(i), &slot)),
       true => try(lower_operand_before(lx, &args(i), args, i + usize(1)))
     );
     operands.push(operand);
@@ -1324,10 +1329,9 @@ lower_call :: (
   );
   // The body's own function.
   if(ast_expr_is_atom(&callee) && (ast_expr_token(&callee).*.value.* == BF_RECUR), {
-    own := match(recorded_ty, .Some(t) => t, .None => Rc.clone(lx.spec.fn_ty));
-    instance := lx.spec.instance.clone();
-    def := match(specialized_base_of(&instance), .Some(base) => base, .None => instance.clone());
-    return(_call_named(lx, node, &own, def, Option(String).Some(instance), &args, want));
+    // `BodySpec` does not name the body's function yet, and a call that
+    // names no instance would be a wrong row, so the body is not lowered.
+    return(.Err(Stop.Unlowered(head : String.from("recur"))));
   });
   recorded := lx.info_opt(&callee);
   if(recorded.is_none(), {
