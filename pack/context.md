@@ -75,7 +75,7 @@ export(main);
   `label : value` inside is E0007. `(a, b)` is a tuple (`Tuple(A, B)`,
   `t.0`, `(a, b) := t`; `(lo : a, hi : b)` is an error: use a struct). `[x,]`
   is a one-element array (`[x]` is a slice).
-- Control flow is calls: `cond(...)`, `match(...)`, `while(c, [invariant(p),] body)`,
+- Control flow is calls: `cond(...)`, `match(...)`, `while(c, body)`,
   `return(v)`, `return()`; `break`/`continue` are bare; `if(c, a)`
   and `if(c, a, b)` are sugar for `cond`. Sibling arms have one type (a block
   ending in `;` is `unit`). `return(...)` is the last expression of its block,
@@ -558,8 +558,9 @@ gets a help line with the Yo spelling.
 ## Where to look next
 
 - `yo context --docs` lists manuals, `--doc INDEX` maps topics,
-  `--doc STRINGS` prints one. A contract is checked at run time; no command
-  proves one in this release (`--doc FORMAL_VERIFICATION`). A `requires` on
-  compile-time values alone is decided per call (`false`: E1109).
+  `--doc STRINGS` prints one. Contracts are checked at run time, not proved
+  (`--doc FORMAL_VERIFICATION`). One item a clause (E0957), repeated:
+  `requires(a, "why"), requires(b)`; so `ensures`, `invariant`, `where`,
+  `duck`. A `requires` on compile-time values is decided per call (E1109).
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is
   `lemma(...)` (a `unit` fn with an `ensures`), cited as `ghost(name(args));`.

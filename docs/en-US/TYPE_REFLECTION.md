@@ -429,7 +429,7 @@ export(main);
   impl(generic(T : Type), where(T <: Total), Wrapper(T), Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field))));
   ```
 
-- On a bare type variable `T` the form is E0634: no bound provides a type's fields. A binder listed in `duck(T)` is folded at each instantiation instead.
+- On a bare type variable `T` the form is E0634: no bound provides a type's fields. A binder named in `duck(T)` is folded at each instantiation instead.
 - A struct with a `_`-private field is folded only in the module that declares it and its same-directory siblings (E0405). A malformed form (an operand that is not lent, a helper that is not a named function, a struct given to `Type.variant_index`) is E0636.
 
 ### Pairs, copies and builds

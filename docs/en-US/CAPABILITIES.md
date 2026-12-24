@@ -93,7 +93,7 @@ its kinds:
   dispatch); an `Fn`, `FnMut` or `FnOnce` bound is one. A marker bound
   (`Send`, `Copy`) or an unbounded type variable is not: the body can only
   move or drop such a value.
-- `duck`: a type variable listed in a `duck(...)` clause.
+- `duck`: a type variable named in a `duck(...)` clause.
 
 A parameter prints as written, its reference included (`c : &mut Ctx`). A
 result has kinds of its own:

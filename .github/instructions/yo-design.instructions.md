@@ -371,7 +371,8 @@ ComptimeAdd :: (fn(comptime(Rhs) : Type, where(Rhs <: Comptime)) -> comptime(Tra
   trait(
     Output : Type,
     (+) : (fn(comptime(lhs) : Self, comptime(rhs) : Rhs) -> comptime(Self.Output)),
-    where(Self <: Comptime, Self.Output <: Comptime)
+    where(Self <: Comptime),
+    where(Self.Output <: Comptime)
   )
 );
 ```

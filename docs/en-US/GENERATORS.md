@@ -474,8 +474,8 @@ export(main);
 ## Contracts per step: `accepts`, `yields`, `completes`
 
 A function that returns a coroutine states what each step does in the
-`ensures` of its labelled result. Three clauses, each a whole argument of
-`ensures(...)`:
+`ensures` of its labelled result. Three clauses, each an `ensures(...)` of its
+own:
 
 | Clause | States | Checked |
 | --- | --- | --- |
