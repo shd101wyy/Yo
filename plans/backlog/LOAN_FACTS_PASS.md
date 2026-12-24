@@ -382,6 +382,10 @@ once, by `relate`. There is no table of "what a payload holds".
   be that `&x`; without `known(T's position ⊆ R)` the body is E0923, and without the flow at the call `x` could be
   written while the result lives, which the checker refuses today (E0911) and Rust does too (a well-formed `&'a T`
   gives `T: 'a`). Both halves are rows: `tests/origins/unsound/elided-result-of-a-type-variable.yo` and `-pos.yo`.
+  Where the names are read (measured 2026-12-24 on the first lowered `./std`): a parameter's **variable** carries the
+  type with its origin elided, and the declared origin (`x : &(T, a)`) stands only in the parameter's slot of the
+  function type. The builder reads a parameter's origin rows from that slot; reading the variable gives every
+  declared name as an elided one, and a body that returns its parameter is then a false E0923 (N1).
 - **At a call.** The signature read is the **definition's** (`original_func_value`), never a specialization's
   slots (class S). Each declared origin parameter, each elided position and each position of a type argument gets
   one fresh variable for the call; every operand's type is related to its instantiated parameter type and the
