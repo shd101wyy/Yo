@@ -32,6 +32,7 @@ import sys
 import tempfile
 
 OWNED = {"E0910", "E0911", "E0912", "E0923", "E0942"}
+GENERATED = "auto-generated"
 KINDS = {
     "hole", "precision", "pass-bug", "facts-wrong", "design", "code", "site",
     "follow-on", "cut-short",
@@ -41,6 +42,21 @@ FAULT_KINDS = {"pass-bug", "facts-wrong", "design"}
 # B4 also wants these gone (§8.3).
 B4_KINDS = FAULT_KINDS | {"hole", "code", "site", "cut-short"}
 ERROR_CODE = re.compile(r"error\[(E\d{4})\]")
+# What the lowering says of a body it gave the pass no lowered form of
+# (`YO_YIR=survey` names each; src/evaluator/yir-build/build.yo). Such a body
+# has a `[loan-facts]` line only when the checker rejected it, so without
+# these its silence would read as an accept.
+UNLOWERED = re.compile(r"^\[yir\] unlowered (?!:)(.+?): body (\S+?)#\d+ at ")
+FAULT = re.compile(r"^\[yir\] fault (\S+): body (\S+?)#\d+: ")
+OPEN_IMPL = re.compile(r"^\[yir\] skipped unresolved Impl: body (\S+?)#\d+$")
+# A verdict of the pass on a body the checker has no record of.
+PASS_ONLY = re.compile(r"^\[loan-pass-only\] (\S+#\d+) (pass=.*)$")
+
+
+def elsewhere(key):
+    """Whether a body's key names std or generated code: no program of a corpus owns it."""
+    module = key.rsplit(":", 2)[0] if key.count(":") >= 2 else key
+    return module == GENERATED or module.startswith("std/") or "/std/" in module
 # The solver's rules, in the order of LOAN_FACTS_PASS §5 (src/evaluator/loans/solve.yo).
 RULES = [
     "classes", "H1", "H2", "H3", "H4", "old-save", "C1", "C2", "N1", "N2", "N3", "N4",
@@ -143,9 +159,6 @@ class Entry:
         return f"{self.code}@{self.line}"
 
 
-GENERATED = "auto-generated"
-
-
 def parse_entry(text, has_rule, key=""):
     """An entry of a body whose key is `key`.
 
@@ -230,11 +243,34 @@ class Unit:
         self.executed = []
         self.bad = []
         self.error_codes = []
+        self.ran = False  # the process printed the lowering's counts: the pass was reached
+        self.silent = {}  # key -> skip:<why>, of the bodies the lowering named as not lowered
 
     def read(self, text):
         for line in text.splitlines():
             for code in ERROR_CODE.findall(line):
                 self.error_codes.append(code)
+            if line.startswith("[yir] "):
+                if line.startswith("[yir] lowered: ") or line.startswith("[yir] pass: "):
+                    self.ran = True
+                m = UNLOWERED.match(line)
+                if m:
+                    self.silent[m.group(2)] = "skip:unlowered"
+                m = FAULT.match(line)
+                if m:
+                    self.silent[m.group(2)] = "skip:refused"
+                m = OPEN_IMPL.match(line)
+                if m:
+                    self.silent[m.group(1)] = "skip:open"
+                continue
+            m = PASS_ONLY.match(line)
+            if m:
+                kind, value = parse_line(f"[loan-facts] {m.group(1)} instance=- checker=ACCEPT {m.group(2)}")
+                if kind == "body":
+                    self.bodies[(value.key, "pass-only")] = value
+                else:
+                    self.bad.append(line)
+                continue
             start = line.find("[loan-facts] ")
             if start < 0:
                 continue
@@ -299,6 +335,7 @@ class Report:
         self.counts = {"marked:n-follow-on": 0, "marked:unreached": 0}
         self.notes = []
         self.needs = {}  # rule -> units whose entries change without it
+        self.unjudged = []  # (unit, expect, keys): the units with a body of their own that has no verdict
 
     def count(self, name, by=1):
         self.counts[name] = self.counts.get(name, 0) + by
@@ -360,13 +397,31 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
             row.used = True
         return
 
-    # A body the pass gave no verdict on.
-    unjudged = [body for body in unit.bodies.values() if body.pass_state == "-" or body.pass_state.startswith("skip:")]
+    # Nothing shows that the pass was reached: no line is then no verdict.
+    if not unit.ran:
+        report.count("silent")
+        report.fail(ident, "nothing shows that the pass ran in this process (no `[yir] lowered:` or `[yir] pass:` count): no line is not an accept")
+        return
+
+    # A body the pass gave no verdict on: one whose line says so, and one the
+    # lowering named as not lowered, which has no line when the checker
+    # accepted it. A body of std or of generated code is counted and is no
+    # part of this unit's verdict: std's own run judges std.
+    unjudged = [(body.pass_state, body.key) for body in unit.bodies.values() if body.pass_state == "-" or body.pass_state.startswith("skip:")]
+    lined = {key for _state, key in unjudged}
+    for key in sorted(unit.silent):
+        if key in lined:
+            continue
+        if elsewhere(key):
+            report.count("no-verdict-elsewhere:" + unit.silent[key])
+        else:
+            unjudged.append((unit.silent[key], key))
     if unjudged:
-        for body in unjudged:
-            report.count("no-verdict:" + (body.pass_state if body.pass_state != "-" else "not-reached"))
+        for state, _key in unjudged:
+            report.count("no-verdict:" + (state if state != "-" else "not-reached"))
+        report.unjudged.append((ident, unit.expect, [key for _state, key in unjudged]))
         if not allow_no_verdict:
-            report.fail(ident, f"the pass has no verdict ({unjudged[0].pass_state}) on {unjudged[0].key}")
+            report.fail(ident, f"the pass has no verdict ({unjudged[0][0]}) on {unjudged[0][1]}")
         return
 
     checker = dedupe([e for body in unit.bodies.values() for e in body.checker])
@@ -557,6 +612,8 @@ def print_report(report, units, verbose):
     if verbose:
         for note in report.notes:
             print(f"  note {note}")
+        for ident, expect, keys in report.unjudged:
+            print(f"  unjudged {ident} expect={expect}: {' '.join(keys)}")
     for failure in report.failures:
         print(f"  FAIL {failure}")
     print(f"{len(report.failures)} failure(s)")
@@ -591,6 +648,12 @@ def self_test():
         ("dead-not-listed", "E0911", "[loan-facts] dead.yo:1:1#11 instance=- checker=E0911@dead.yo:2:3 then=E0911@dead.yo:5:5 pass=E0911@dead.yo:2:3:C1"),
         ("last-line", "E0911", "[loan-facts] o.yo:1:1#7 instance=- checker=E0911@o.yo:4:8 pass=-\n[loan-facts] o.yo:1:1#9 instance=- checker=E0911@o.yo:4:8 pass=E0911@o.yo:4:1:C1"),
         ("generated", "E0923", "[loan-facts] r.yo:1:1#7 instance=- checker=E0923@r.yo:14:11 pass=E0923@auto-generated:14:5:N1"),
+        # No count of the lowering in the log: the pass was not reached.
+        ("silent", "accept", ""),
+        # A body of the program that was not lowered and that the checker accepted has no `[loan-facts]` line.
+        ("skipped-own", "accept", "[yir] unlowered yield: body s.yo:1:1#7 at s.yo:2:3"),
+        ("skipped-std", "accept", "[yir] unlowered (call): body std/x.yo:1:1#7 at std/x.yo:2:3\n[yir] fault V4: body /w/std/y.yo:1:1#9: what at /w/std/y.yo:2:3\n[yir] unlowered: (call): 1"),
+        ("pass-only", "accept", "[loan-pass-only] t.yo:1:1#7 pass=E0911@t.yo:5:1:C1"),
     ]
     ledger = "\n".join([
         "id\tchecker\tpass\tkind\tevidence\tissue",
@@ -611,6 +674,9 @@ def self_test():
         "no-row: the checker's E0911@c.yo:4 has no pair and no row (precision, pass-bug, site, code or follow-on)",
         "unrouted: E0911 was raised and no [loan-facts] line names it: a raise site that is not routed",
         "no-verdict: the pass has no verdict (skip:facts:unlowered) on l.yo:1:1",
+        "silent: nothing shows that the pass ran in this process (no `[yir] lowered:` or `[yir] pass:` count): no line is not an accept",
+        "skipped-own: the pass has no verdict (skip:unlowered) on s.yo:1:1",
+        "pass-only: the pass's E0911@t.yo:5:C1 has no pair and no row (hole, pass-bug, site, code or follow-on)",
         "ledger line 7: the row explains nothing now (the two sides agree, or its entries are gone)",
         "follow-nomark: ledger line 10: the pass's entry E0923@q.yo:6 carries no `+` mark, so the mark is no evidence",
         "follow-nomark: the pass's E0923@q.yo:6:N1 has no pair and no row (hole, pass-bug, site, code or follow-on)",
@@ -641,7 +707,7 @@ def self_test():
             for ident, expect, lines in cases:
                 log = os.path.join(scratch, ident + ".log")
                 with open(log, "w", encoding="utf-8") as out:
-                    out.write(lines + "\n")
+                    out.write(lines + "\n" + ("" if ident == "silent" else "[yir] lowered: 1\n[yir] pass: accept: 1\n"))
                 handle.write(f"{ident}\t{expect}\t{log}\n")
         ledger_path = os.path.join(scratch, "DISAGREEMENTS.tsv")
         with open(ledger_path, "w", encoding="utf-8") as handle:
@@ -674,9 +740,10 @@ def self_test():
         print(f"self-test: a failure that did not come: {failure}")
         ok = False
     wanted_counts = {
-        "agree:accept": 2, "agree:reject": 7, "explained": 7, "same-line": 1, "marked:n-follow-on": 2,
+        "agree:accept": 3, "agree:reject": 7, "explained": 7, "same-line": 1, "marked:n-follow-on": 2,
         "excused:n-follow-on": 1, "marked:unreached": 3, "excused:unreached": 1, "cut-short": 1, "signature": 1, "not-owned": 1,
-        "no-verdict:skip:facts:unlowered": 1,
+        "no-verdict:skip:facts:unlowered": 1, "no-verdict:skip:unlowered": 1, "no-verdict-elsewhere:skip:unlowered": 1,
+        "no-verdict-elsewhere:skip:refused": 1, "silent": 1,
     }
     for name, count in wanted_counts.items():
         if report.counts.get(name, 0) != count:
