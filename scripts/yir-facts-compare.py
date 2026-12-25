@@ -407,8 +407,16 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
     # lowering named as not lowered, which has no line when the checker
     # accepted it. A body of std or of generated code is counted and is no
     # part of this unit's verdict: std's own run judges std.
-    unjudged = [(body.pass_state, body.key) for body in unit.bodies.values() if body.pass_state == "-" or body.pass_state.startswith("skip:")]
-    lined = {key for _state, key in unjudged}
+    unjudged = []
+    lined = set()
+    for body in unit.bodies.values():
+        if body.pass_state == "-" or body.pass_state.startswith("skip:"):
+            lined.add(body.key)
+            # With an entry of the checker the body is this unit's whatever its module.
+            if elsewhere(body.key) and not body.checker:
+                report.count("no-verdict-elsewhere:" + body.pass_state)
+            else:
+                unjudged.append((body.pass_state, body.key))
     for key in sorted(unit.silent):
         if key in lined:
             continue
@@ -654,6 +662,9 @@ def self_test():
         ("skipped-own", "accept", "[yir] unlowered yield: body s.yo:1:1#7 at s.yo:2:3"),
         ("skipped-std", "accept", "[yir] unlowered (call): body std/x.yo:1:1#7 at std/x.yo:2:3\n[yir] fault V4: body /w/std/y.yo:1:1#9: what at /w/std/y.yo:2:3\n[yir] unlowered: (call): 1"),
         ("pass-only", "accept", "[loan-pass-only] t.yo:1:1#7 pass=E0911@t.yo:5:1:C1"),
+        # A skipped body's own line, as the hook prints it: std's is counted apart, the program's is the unit's.
+        ("skipped-lined", "accept", "[loan-facts] std/z.yo:1:1#7 instance=- checker=ACCEPT pass=skip:unlowered\n[loan-pass-only] std/w.yo:1:1#9 pass=skip:refused"),
+        ("skipped-own-lined", "accept", "[loan-facts] u.yo:1:1#7 instance=- checker=ACCEPT pass=skip:unlowered"),
     ]
     ledger = "\n".join([
         "id\tchecker\tpass\tkind\tevidence\tissue",
@@ -676,6 +687,7 @@ def self_test():
         "no-verdict: the pass has no verdict (skip:facts:unlowered) on l.yo:1:1",
         "silent: nothing shows that the pass ran in this process (no `[yir] lowered:` or `[yir] pass:` count): no line is not an accept",
         "skipped-own: the pass has no verdict (skip:unlowered) on s.yo:1:1",
+        "skipped-own-lined: the pass has no verdict (skip:unlowered) on u.yo:1:1",
         "pass-only: the pass's E0911@t.yo:5:C1 has no pair and no row (hole, pass-bug, site, code or follow-on)",
         "ledger line 7: the row explains nothing now (the two sides agree, or its entries are gone)",
         "follow-nomark: ledger line 10: the pass's entry E0923@q.yo:6 carries no `+` mark, so the mark is no evidence",
@@ -740,10 +752,10 @@ def self_test():
         print(f"self-test: a failure that did not come: {failure}")
         ok = False
     wanted_counts = {
-        "agree:accept": 3, "agree:reject": 7, "explained": 7, "same-line": 1, "marked:n-follow-on": 2,
+        "agree:accept": 4, "agree:reject": 7, "explained": 7, "same-line": 1, "marked:n-follow-on": 2,
         "excused:n-follow-on": 1, "marked:unreached": 3, "excused:unreached": 1, "cut-short": 1, "signature": 1, "not-owned": 1,
-        "no-verdict:skip:facts:unlowered": 1, "no-verdict:skip:unlowered": 1, "no-verdict-elsewhere:skip:unlowered": 1,
-        "no-verdict-elsewhere:skip:refused": 1, "silent": 1,
+        "no-verdict:skip:facts:unlowered": 1, "no-verdict:skip:unlowered": 2, "no-verdict-elsewhere:skip:unlowered": 2,
+        "no-verdict-elsewhere:skip:refused": 2, "silent": 1,
     }
     for name, count in wanted_counts.items():
         if report.counts.get(name, 0) != count:
