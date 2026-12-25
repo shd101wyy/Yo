@@ -88,6 +88,7 @@ pragma(Pragma.AllowUnsafe);
   ImplConcreteTypeInfo,
   in_suspendable_body
 } :: import("../context.yo");
+{ enclosing_instance, in_def_time_trial } :: import("../context.yo");
 { EvalValue, EvalValueNode, is_type_value, value_contains_unknown } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, t_slot_is_mut_ref, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
@@ -96,6 +97,7 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
 { type_to_string } :: import("../../types/string.yo");
+{ borrow_facts_on, LoanBodyKind, loan_body_begin, loan_body_end, loan_bodies_report } :: import("../loans/rejections.yo");
 { is_flowable_expr, unwrap_begin_blocks, flow_options_default, FlowOptions, raise_flow_violation }
 :: import("../../types/flowability.yo");
 { flow_rule_judges, type_exposes_raw_pointer, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
@@ -2044,6 +2046,16 @@ _reject_brace_block_for_struct :: (fn(expr : &AstExpr, result : Option(TypeValue
     .None => .Ok(())
   )
 );
+/// Whether the loan-facts pass judges the body `ctx` evaluates. A generic
+/// body's definition-time trial is abstract; a specialization is when its call
+/// left a type variable open.
+_loan_body_kind :: (fn(ctx : &EvalContext, ensures(match(&kind, .Executed => true, _ => (ctx.ctfe_depth == usize(0))))) -> (kind : LoanBodyKind))(
+  cond(
+    (ctx.ctfe_depth > usize(0)) => .Executed,
+    match(&ctx.currently_specializing_function, .Some(si) => !si.is_concrete, .None => in_def_time_trial()) => .Abstract,
+    true => .Judged
+  )
+);
 evaluate_begin_expression :: (
   fn(
     expr : &AstExpr,
@@ -2074,6 +2086,12 @@ evaluate_begin_expression :: (
   // 18): it is on the block stack while they evaluate, and leaves it on every
   // path out, an error included (a definition-time trial swallows one).
   local_borrow_block_begin(expr);
+  // The checker's rejections are recorded for this body under the knob
+  // (evaluator/loans/rejections.yo).
+  lf_body := (is_evaluating_function_body_begin_block && borrow_facts_on());
+  if(lf_body, {
+    loan_body_begin(expr, enclosing_instance(ctx), _loan_body_kind(ctx));
+  });
   if(scope_release_active() && is_evaluating_function_body_begin_block && (ctx.ctfe_depth == usize(0)), {
     sr_saved_depth := scope_release_depth();
     sr_mark := scope_release_mark();
@@ -2083,18 +2101,34 @@ evaluate_begin_expression :: (
     sr_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
     local_borrow_block_end(lb_mark);
     local_borrow_body_end(lb_mark);
-    if(sr_res.is_err(), {
-      _dropped := take_loan_assignments(la_mark);
+    // The rule that judges the value of an assignment is a rejection of
+    // this body: it runs before the body's record closes, and the record
+    // ends with its error when it has one.
+    sr_used := match(
+      &sr_res,
+      .Ok(sr_done) => reject_used_assignment_loan(sr_done, &take_loan_assignments(la_mark), ctx),
+      .Err(_) => {
+        _dropped := take_loan_assignments(la_mark);
+        Result(unit, AnyError).Ok(())
+      }
+    );
+    if(lf_body, {
+      match(&sr_used, .Ok(_) => loan_body_end(&sr_res), .Err(_) => loan_body_end(&sr_used));
     });
-    sr_r := try(sr_res);
-    try(reject_used_assignment_loan(&sr_r, &take_loan_assignments(la_mark), ctx));
-    match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
     // The body is evaluated and its recorded scopes are still held: the
     // YIR builder's hook (plans/backlog/LOAN_FACTS_PASS.md §2). One test
-    // of the knob when it is off.
-    if(yir_on(), {
-      yir_body_evaluated(&sr_r, ctx);
+    // of the knob when it is off. It stands between the end of the body's
+    // record of rejections and its report: the pass's half of the body's
+    // line is written by the hook.
+    if(yir_on() && sr_used.is_ok(), {
+      match(&sr_res, .Ok(sr_done) => yir_body_evaluated(sr_done, ctx), .Err(_) => ());
     });
+    if(lf_body, {
+      loan_bodies_report();
+    });
+    sr_r := try(sr_res);
+    try(sr_used);
+    match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
     scope_release_set_depth(sr_saved_depth);
     if(sr_saved_depth == usize(0), {
       scope_release_body(sr_mark, &sr_entry);
@@ -2109,18 +2143,30 @@ evaluate_begin_expression :: (
   local_borrow_block_end(lb_mark);
   if(is_evaluating_function_body_begin_block, {
     local_borrow_body_end(lb_mark);
-    if(lb_res.is_err(), {
-      _dropped := take_loan_assignments(la_mark);
-    });
+  });
+  lb_used := cond(
+    !is_evaluating_function_body_begin_block => Result(unit, AnyError).Ok(()),
+    true => match(
+      &lb_res,
+      .Ok(lb_done) => reject_used_assignment_loan(lb_done, &take_loan_assignments(la_mark), ctx),
+      .Err(_) => {
+        _dropped := take_loan_assignments(la_mark);
+        Result(unit, AnyError).Ok(())
+      }
+    )
+  );
+  if(lf_body, {
+    match(&lb_used, .Ok(_) => loan_body_end(&lb_res), .Err(_) => loan_body_end(&lb_used));
+  });
+  if(is_evaluating_function_body_begin_block && yir_on() && lb_used.is_ok(), {
+    match(&lb_res, .Ok(lb_done) => yir_body_evaluated(lb_done, ctx), .Err(_) => ());
+  });
+  if(lf_body, {
+    loan_bodies_report();
   });
   lb_r := try(lb_res);
-  if(is_evaluating_function_body_begin_block, {
-    try(reject_used_assignment_loan(&lb_r, &take_loan_assignments(la_mark), ctx));
-  });
+  try(lb_used);
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lb_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
-  if(is_evaluating_function_body_begin_block && yir_on(), {
-    yir_body_evaluated(&lb_r, ctx);
-  });
   local_borrows_truncate(lb_mark);
   if(is_evaluating_function_body_begin_block, {
     local_borrow_joins_truncate(lb_mark);
