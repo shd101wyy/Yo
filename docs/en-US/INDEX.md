@@ -91,7 +91,7 @@ any page named here; `yo context --docs` lists them.
 - [ERROR_DIAGNOSTICS](./ERROR_DIAGNOSTICS.md): diagnostic codes, output
   formats, `yo explain` and `yo fix`.
 - [FORMAL_VERIFICATION](./FORMAL_VERIFICATION.md): `requires`/`ensures`
-  contracts, checked at run time; no command proves them in this release.
+  contracts, checked at run time; `--report` shows which are proved.
 - [LSP](./LSP.md): `yo lsp` and editor setup.
 - [VERSION_MANAGEMENT](./VERSION_MANAGEMENT.md): `.yo-version` and
   `yo version`.

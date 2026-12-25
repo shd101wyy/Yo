@@ -156,6 +156,7 @@ pragma(Pragma.AllowUnsafe);
 { set_strict_test_bodies } :: import("./evaluator/exprs/test.yo");
 {
   render_diagnostics_for_mode,
+  keep_stdout_for_data,
   set_error_format,
   error_format,
   set_color_enabled,
@@ -933,10 +934,17 @@ _check_written_specs :: (fn(tasks : &ArrayList(VerifyTask), ensures(r || (g_spec
 /// What a `check --report` was asked to print.
 _ReportOptions :: struct(json : bool, explain : Option(String));
 derive(_ReportOptions, Clone);
+/// Whether bodies are lowered for their checks alone, and not because the
+/// builder's own knob is on: then its counts are nobody's question.
+(mut(g_lowered_to_prove) : bool) = false;
+_print_yir_counts :: (fn(ensures(g_lowered_to_prove == old(g_lowered_to_prove))) -> unit)(
+  if(!g_lowered_to_prove, yir_print_report())
+);
 /// From here on every body that is evaluated is lowered and kept, so that its
 /// checks can be proved (`_prove_kept_bodies`). A body the lowering cannot
 /// explain is left out and does not end the command.
 _keep_bodies_to_prove :: (fn(ensures(yir_on())) -> unit)({
+  g_lowered_to_prove = !yir_on();
   yir_keep_bodies(true);
   yir_set_mode(YirMode.All);
 });
@@ -3526,6 +3534,10 @@ run_check :: (
   if(!report && (report_json || explain.is_some() || proofs_to.is_some()), {
     return(.Err(dyn(Box.new(`check: --format, --explain and --proofs-to go with --report`))));
   });
+  if(report && (watch || watch_once), {
+    return(.Err(dyn(Box.new(`check: --report and --watch are not used together`))));
+  });
+  if(report_json, keep_stdout_for_data());
   // Every path is checked, in argument order, each file once
   // (issues/fixed/2026-11-26-yo-check-with-several-file-arguments-checks-only-the-last-and-exits-0.md).
   files := ArrayList(String).new();
@@ -4594,7 +4606,7 @@ _compile_fail :: (fn(watch_mode : bool, code : int) -> unit)({
     g_compile_watch_failed = true;
     return(());
   });
-  yir_print_report();
+  _print_yir_counts();
   unsafe(exit(code));
 });
 /// The bundled mimalloc's directory: release bundles ship it as
@@ -14147,7 +14159,7 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
 cli_main :: (fn(io : Io) -> unit)({
   ran := _run_main(io);
   // The YIR builder's counts of the run, when its knob is on.
-  yir_print_report();
+  _print_yir_counts();
   match(ran, .Ok(_) => (), .Err(err) => _exit_on_error(err))
 });
 export(cli_main);

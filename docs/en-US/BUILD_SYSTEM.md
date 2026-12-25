@@ -923,7 +923,10 @@ contracts: 2 clause(s) unchecked — nothing checks them at run time, and no com
   fn@src/table.yo:40 decreases
 ```
 
-No build calls a solver. A dependency's clauses are its own package's: its
+`yo build --report` also tries to prove the checks the package runs, and says in
+one line how many it proved
+([FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md#what-is-proved)). The artifacts
+are the same, and no build calls an external solver. A dependency's clauses are its own package's: its
 consumer asserts the ones that run, and counts none.
 
 ## Dependencies

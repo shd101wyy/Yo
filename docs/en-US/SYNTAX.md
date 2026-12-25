@@ -341,7 +341,7 @@ operation can fail falls into one of three tiers:
 
 | Tier | Mechanism | Examples |
 | --- | --- | --- |
-| Contracted | a contract, asserted at run time (no command proves one in this release) | `requires(i < self.len())` at the callee's entry |
+| Contracted | a contract, asserted at run time | `requires(i < self.len())` at the callee's entry |
 | Typed | the failure is in the return type, and the caller must handle it | `list.get(i) -> Option(&T)`, `checked_add`, `Result` |
 | Trapped | a deterministic abort with `file:line:col` | the rows of the table below |
 

@@ -71,6 +71,53 @@ kind_text :: (fn(kind : CheckKind, ensures(r.len() > usize(0))) -> (r : String))
     .Narrow => `narrow`
   )
 );
+/// The generator's word for something it did not follow (`yir/gen.yo`), as a
+/// report says it. `callee f: size` is one word: the callee, then why its body
+/// was not read.
+_gap_text :: (fn(gap : &String, ensures((r.len() > usize(0)) || gap.is_empty())) -> (r : String))({
+  if(gap.starts_with("callee"), {
+    (of, why) := match(gap.find(": "), .Some(n) => (gap.substring(usize(0), n), gap.substring(n + usize(2), gap.len())), .None => (gap.clone(), String.new()));
+    if(why == "a function that is a value", {
+      return(`what a call through a function value does`);
+    });
+    name := if(of.starts_with("callee "), `\`${of.substring(usize(7), of.len())}\``, `a call`);
+    return(
+      cond(
+        why.is_empty() => `what ${name} returns`,
+        (why == "raw pointer") => `what ${name} does with a raw pointer`,
+        (why == "recursion") => `what ${name} does, which is recursive`,
+        (why == "size") => `what ${name} does, which is too long to follow`,
+        (why == "no body") => `what ${name} does, whose body is not at hand`,
+        (why == "suspends") => `what ${name} does, which suspends`,
+        true => `what ${name} does (${why})`
+      )
+    );
+  });
+  cond(
+    (gap.* == "loop") => `what a loop does`,
+    (gap.* == "memory") => `what is in memory that was written to`,
+    (gap.* == "shared-write") => `a write to memory that a shared reference reads`,
+    (gap.* == "global") => `the value of a global`,
+    (gap.* == "join") => `a value that differs between two paths`,
+    (gap.* == "drop") => `what a destructor does`,
+    (gap.* == "suspends") => `what happens while the function is suspended`,
+    (gap.* == "asm") => `what inline assembly does`,
+    (gap.* == "refined parameter") => `the predicate of a refined parameter`,
+    (gap.* == "lemma") => `the fact of a cited lemma`,
+    true => `a value of a form that is not followed (${gap.*})`
+  )
+});
+/// `gaps` as one phrase. A call whose body was not read leaves its result
+/// unknown too, and that is said once.
+_gaps_text :: (fn(gaps : &ArrayList(String), ensures(gaps.is_empty() || (r.len() > usize(0)))) -> (r : String))({
+  mut(out) := ArrayList(String).new();
+  named := gaps.iter().any(g => (g.starts_with("callee") && g.contains(": ")));
+  for(gaps, gap => {
+    text := _gap_text(gap);
+    if(!(named && (gap.* == "callee")) && !out.contains(&text), out.push(text));
+  });
+  out.join(", ")
+});
 /// `at` with its file written from the root of its package, so that it is the
 /// same text on every machine. A file outside a package has its name alone.
 _Places :: struct(std_path : String, of : HashMap(String, String));
@@ -190,7 +237,7 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
     match(
       &c.answer,
       .Unreached => _Verdict(proved : false, why : `no path was followed to it`),
-      .NotAttempted(why) => _Verdict(proved : false, why : `not attempted: ${why}`),
+      .NotAttempted(why) => _Verdict(proved : false, why : `not tried: the prover does not know ${_gap_text(why)}`),
       .Query(q, lost, through) => {
         by = through.clone();
         match(
@@ -199,7 +246,7 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
           .Ok(g) => {
             key = sha256_hex(&g.text().into_bytes());
             v := judge.ask(g, &key);
-            if(v.proved || lost.is_empty(), v, _Verdict(proved : false, why : `${v.why}; not known at this point: ${lost.join(", ")}`))
+            if(v.proved || lost.is_empty(), v, _Verdict(proved : false, why : `${v.why}; the prover does not know ${_gaps_text(lost)}`))
           }
         )
       }

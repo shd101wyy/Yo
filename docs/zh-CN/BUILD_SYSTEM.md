@@ -884,7 +884,8 @@ contracts: 2 clause(s) unchecked — nothing checks them at run time, and no com
   fn@src/table.yo:40 decreases
 ```
 
-没有任何构建会调用求解器。依赖的子句属于它自己的包：使用方断言其中能运行的子句，不计数任何子句。
+`yo build --report` 还会尝试证明包中运行的检查，并用一行说明证明了多少
+（[FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md#证明了什么)）。构建产物不变，也没有构建会调用外部求解器。依赖的子句属于它自己的包：使用方断言其中能运行的子句，不计数任何子句。
 
 ## 依赖管理
 

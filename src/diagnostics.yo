@@ -45,12 +45,19 @@ emit_rendered_text :: (fn(text : &String) -> unit)({
     true => eprintln(text)
   );
 });
+(mut(g_stdout_is_data) : bool) = false;
+/// The command prints one JSON document on stdout (`yo check --report --format
+/// json`), so its progress goes to stderr.
+keep_stdout_for_data :: (fn(ensures(g_stdout_is_data)) -> unit)({
+  g_stdout_is_data = true;
+});
 /// Progress chatter (`check: …`): stdout normally, stderr under
-/// `--error-format json` so the data channel stays pure JSON Lines.
+/// `--error-format json` so the data channel stays pure JSON Lines, and once
+/// `keep_stdout_for_data` was called.
 emit_chatter :: (fn(text : &String) -> unit)({
   fmt := g_error_format.clone();
   cond(
-    ((fmt == "json") || (fmt == "sarif")) => eprintln(text),
+    ((fmt == "json") || (fmt == "sarif") || g_stdout_is_data) => eprintln(text),
     true => println(text)
   );
 });
@@ -1683,7 +1690,7 @@ render_diagnostics_for_mode :: (fn(diagnostics : &ArrayList(Diagnostic)) -> Stri
 export(Severity, Span, Diagnostic, Repair);
 export(render_diagnostics_human, render_diagnostics_short, render_diagnostics_json);
 export(render_diagnostics_sarif);
-export(render_diagnostics_for_mode, set_error_format, error_format, emit_rendered_text, emit_chatter);
+export(render_diagnostics_for_mode, set_error_format, error_format, emit_rendered_text, emit_chatter, keep_stdout_for_data);
 export(set_color_enabled, color_enabled);
 export(set_warnings_enabled, warnings_enabled, emit_warning, emit_scoped_warning, take_warnings, emit_deferred_error, take_deferred_errors, deferred_error_count, truncate_deferred_errors);
 export(take_user_warnings, flush_user_warnings);
