@@ -502,7 +502,7 @@ main :: (fn() -> unit)({
   variable (`cur = &mut other.f`, a new loan: `mut(other)` for `&mut`; `cur` used after `other`'s scope is
   E0911). A call that takes `cur` steps it too: `cur = step(cur)`. Rejected: an index, a `.*` step, a binding of a
   by-value `match(cur.*, …)`. `n` is frozen after `cur = &mut n.next` while `cur` is used later; a borrow made
-  through the old target stays valid after a re-point.
+  through the old target stays valid after `cur = &mut other`.
 - **A local borrow never crosses the function boundary** (E0912): `return(y)`, `return(y.f)`, or a body
   result that is the borrow. Copy out (`v := y.*; v`); `y.len()`, `xs(i)` and operations produce values and
   are fine.

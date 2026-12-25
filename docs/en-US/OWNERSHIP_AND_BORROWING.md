@@ -700,7 +700,8 @@ export(main);
   not be used after `other`'s scope ends.
 - A re-point ends `cur`'s borrow of its old target, so a cursor may step
   through a call that takes it: `cur = step(cur)`. A borrow made through the
-  old target (`v := &mut cur.value`) stays valid after it.
+  old target (`v := &mut cur.value`) stays valid after `cur = &mut other`; the
+  call `step(cur)` uses `cur`, so it is E0911 while `v` is live.
 - An `Rc` payload is read-only, so a `&mut` walk needs `Box` cells; a `&`
   walk works over `Option(Rc(Node))` as well.
 
@@ -710,8 +711,8 @@ A module-level binding has no owner frame, and any function can name it.
 A module-level binding declared without `mut` is immutable, so it may be lent
 to any call. A `mut(G)` binding is reachable by every function a callee
 calls, so lending it, or a place under it, to a call is E0916; copy it into a
-local, lend the local and write it back. A local reference to a module-level
-place may not be live across a call, and a reference through a module-level
+local, lend the local and write it back. A local reference to a place of a
+`mut(G)` binding may not be live across a call, and a reference through a module-level
 place or a reference cell may not be live across an `await`.
 
 A `::` constant or a `comptime` parameter lent with `&` (`f(&C)`, `.Some(&C)`)
@@ -1374,8 +1375,9 @@ See [THREAD_SAFETY.md](./THREAD_SAFETY.md) and
 The checker is conservative in a few places: it rejects some programs that
 are safe:
 
-- A local reference to an immutable module-level binding is rejected across a
-  call.
+- A borrow of a place below a `Box`, an `Rc` or an `Arc` holds everything below
+  that handle: with `n : &mut Box(Node)`, `cur = &mut n.*.*.next` freezes
+  `n.*.*.value` too while `cur` is live. Use the value before the re-point.
 
 The checker also has known holes: safe programs it accepts that misuse
 memory. They are compiler bugs, tracked as open issues with the highest
