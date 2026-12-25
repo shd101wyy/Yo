@@ -134,20 +134,100 @@ skipped_wrong :: (
   });
   x
 });
-// An invariant that no statement carries yet (YIR's Y5).
-total :: (
-  fn(
-    n : u32,
-    requires(n < u32(1000)),
-    ensures(r == n) // open
-  ) -> (r : u32)
-)({
+// An invariant that runs is a check at the head of its loop: it is owed where
+// the loop is entered and after each turn, and it is a fact from there on.
+total :: (fn(n : u32, requires(n < u32(1000)), ensures(r == n)) -> (r : u32))({
   mut(i) := u32(0);
   mut(s) := u32(0);
   while(i < n, i = (i + u32(1)), invariant((s == i) && (i <= n)), {
-    s = (s + u32(1)); // open
+    s = (s + u32(1));
   });
   s
+});
+// The clauses are read in their order: the second holds by the first.
+two_clauses :: (fn(n : u32, requires(n < u32(1000)), ensures(r <= u32(2000))) -> (r : u32))({
+  mut(i) := u32(0);
+  mut(s) := u32(0);
+  while(i < n, invariant(i <= n), invariant(s == (i + i)), {
+    i = (i + u32(1));
+    if(i == u32(7), {
+      s = (s + u32(2));
+      continue;
+    });
+    s = (s + u32(2));
+  });
+  s
+});
+false_on_entry_wrong :: (fn(n : u32) -> u32)({
+  mut(i) := u32(1);
+  while(
+    i < n,
+    invariant(i == u32(0)), // wrong
+    {
+      i = u32(0);
+    }
+  );
+  i
+});
+false_after_a_turn_wrong :: (fn(n : u32) -> u32)({
+  mut(i) := u32(0);
+  while(
+    i < n,
+    invariant(i == u32(0)), // wrong
+    {
+      i = u32(1);
+    }
+  );
+  i
+});
+// Only a `continue` breaks it.
+false_after_a_continue_wrong :: (fn(n : u32) -> u32)({
+  mut(i) := u32(0);
+  while(
+    i < n,
+    invariant(i < u32(10)), // wrong
+    {
+      if(i == u32(3), {
+        i = u32(12);
+        continue;
+      });
+      i = u32(3);
+    }
+  );
+  i
+});
+// A `break` leaves with the invariant broken: nothing after the loop has it.
+left_by_break_wrong :: (
+  fn(
+    n : u32,
+    ensures(r == u32(0)) // wrong
+  ) -> (r : u32)
+)({
+  mut(i) := u32(0);
+  while(true, invariant(i == u32(0)), {
+    if(n == u32(5), {
+      i = u32(1);
+      break;
+    });
+    if(n == u32(6), {
+      break;
+    });
+  });
+  i
+});
+// Checked, it is a fact even where no proof is found for it.
+kept_as_a_fact :: (fn(xs : &ArrayList(u32), ensures(r < u32(100))) -> (r : u32))({
+  mut(best) := u32(0);
+  mut(i) := usize(0);
+  while(
+    i < xs.len(),
+    i = (i + usize(1)),
+    invariant(best < u32(100)), // wrong
+    {
+      best = xs(i);
+    }
+  );
+  best
 });
 main :: (fn() -> unit)({});
 export(main);
