@@ -1,5 +1,12 @@
 # After VALUES_BY_DEFAULT: the plan from v0.2.80
 
+> **Archived 2026-12-25: superseded.** Phases 0 and 1 landed in v0.2.80 to v0.2.93, and the rest was re-ordered by
+> [`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md) and
+> [`LOWERED_IR`](../backlog/LOWERED_IR.md) §14. The schedule is [`ROADMAP`](../ROADMAP.md); the items after v0.3.0
+> are [`SERIES_0_3`](../backlog/SERIES_0_3.md); the lanes that group the backlog are the table of
+> [`plans/README.md`](../README.md); "pull-only" (§1 rule 4) is a row of that table. What was open here and is not
+> scheduled is in SERIES_0_3 §7 and §8. The note below, §4 and §5 are kept as written.
+
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** This plan's phases 0 and 1 have mostly landed and its release map is history: §4's v0.2.80 to v0.2.87 slots are past, and the freeze is v0.2.94, not v0.2.90 (§5.1). [`ROADMAP`](../ROADMAP.md) is the schedule. What it still orders, by lane: (A) TYPE_SYSTEM_SOUNDNESS's tail, the comptime storage exclusion, the origins remainder (N2c to N2e, P5), scoped threads (P6), the lending-iterator trait (P7); (B) NO_LIBC P0 to P9, the allocator A5, USER_DEFINED_IO_EXECUTORS EX-1 to EX-3; (C) P-PERF-0's re-baseline (§6 is still empty), EVALUATOR_PERFORMANCE's open rows, PARALLEL_COMPILATION P2, P3 and P4.2, CODEGEN_PERFORMANCE CP0 and CP2f; (D) the evals corpus (BEND B4) and AGENT_ONLY_POSITION's A2 to A4; (E) everything that waits for PROOF_KERNEL K6; (F) HTTP keep-alive, raw strings, the prefix-stutter renames, the registry.
 
 **Status: BACKLOG — proposed 2026-11-08 by the coordinator, at the maintainer's
@@ -120,7 +127,7 @@ battery takes the next lane-F item.
   4. **P7** (lending iterators through a trait), unless its Generation A
      landed in v0.2.78 (decision 11).
 - **Lane E starts here (maintainer, 2026-11-13; an exception to rule 5's "lane E
-  starts when one drains"):** [`DEFAULT_ON_VERIFICATION.md`](DEFAULT_ON_VERIFICATION.md)
+  starts when one drains"):** [`DEFAULT_ON_VERIFICATION.md`](../backlog/DEFAULT_ON_VERIFICATION.md)
   S0 (the `verify+` defect
   `issues/fixed/2026-11-15-under-verify-plus-a-function-with-a-requires-no-ensures-and-a-block-body-is-not-verified.md`
   and the both-modes fixture sweep; amended 2026-11-15), then S1 (`yo init`
@@ -232,7 +239,7 @@ battery takes the next lane-F item.
 
 ### Phase 4 — verification as the flagship (overlaps phase 3)
 
-> **Added 2026-11-13:** [`PROVEN_CORE.md`](PROVEN_CORE.md) is a separate
+> **Added 2026-11-13:** [`PROVEN_CORE.md`](../backlog/PROVEN_CORE.md) is a separate
 > lane-E track (end-to-end correctness by a checked core, specified in
 > Lean). Its first rung, P0, needs the origin rules frozen and no compiler
 > change, so it may start at v0.2.80. It shares no bottleneck with the list
@@ -321,14 +328,14 @@ features.
 | v0.2.91 | AFA-9 Generation B (the prelude's operations take `op : *IoOp` and `std/sys` starts every operation in place: 0 mallocs per std I/O call; the four caller-less entries deleted) | — | DOV S6a (report by default) if G3, G5 and G6 hold (v0.2.90 if they hold by then) |
 | v0.2.92 | AFA-9 Generation C (the cell entries deleted): AFA-9 ends | — | — |
 | v0.2.93 | — | P-5 | PROVED_BY_DEFAULT UA-A (moved from v0.2.92; VERDICTS-112: the wrap and pointer-passing rules; `Pragma.AllowUnsafe` ignored) |
-| v0.2.94 | the 0.3 feature freeze (moved from v0.2.90 by DOV D14 and VERDICTS-112) | — | UA-B (`Pragma.AllowUnsafe` deleted; it needs a seed that carries UA-A); DOV S6c ([`VERDICTS-129`](../verdicts/VERDICTS-129-written-specs-without-a-solver.md): enforced with no solver, in a package that has a `spec-baseline.tsv`) |
+| v0.2.94 | the 0.3 feature freeze (moved from v0.2.90 by DOV D14 and VERDICTS-112) | — | UA-B (`Pragma.AllowUnsafe` deleted; it needs a seed that carries UA-A); DOV S6c behind its eval, the last item before v0.3.0, with the docs and pack spec sweep |
 | v0.3.0 | a label release, cut right after S6c: whole-series notes, the rest of the docs pass | | the soundness claim (S) only if the open S1s are closed (not a gate) |
 
-(DOV is [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md), dropped as a
+(DOV is [`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md), dropped as a
 release-two item on 2026-12-01: verification reaches new projects through its
-S6a. ZSA is [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md), AKC
+S6a. ZSA is [`ZIG_STYLE_ALLOCATORS`](../backlog/ZIG_STYLE_ALLOCATORS.md), AKC
 [`AGENT_KNOWLEDGE_CONSOLIDATION`](../reference/AGENT_KNOWLEDGE_CONSOLIDATION.md), P-n and
-S-n [`STD_RUST_ALIGNMENT`](STD_RUST_ALIGNMENT.md)'s PRs, and G-n and C-n the
+S-n [`STD_RUST_ALIGNMENT`](../backlog/STD_RUST_ALIGNMENT.md)'s PRs, and G-n and C-n the
 PRs of [`GENERATORS`](../reference/GENERATORS.md) §10 and [`COROUTINES`](../reference/COROUTINES.md) §10.)
 
 **v0.3.0** is the release after the 0.3 feature freeze, at about the v0.2.94

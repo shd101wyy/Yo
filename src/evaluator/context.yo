@@ -16,6 +16,8 @@
 { TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../types/definitions.yo");
 { trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name } :: import("../types/creators.yo");
 { note_move_only_possible, is_drop_trait_name } :: import("../types/utils.yo");
+{ is_function_type } :: import("../types/guards.yo");
+{ type_key } :: import("../types/type-key.yo");
 { EvalValue } :: import("../value.yo");
 { Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, invalidate_frame_index, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
 {
@@ -259,6 +261,8 @@ InheritedContract :: struct(
   decreases : Option(AstExpr),
   return_label : Option(String),
   param_labels : ArrayList(String),
+  /// The member's parameter slots.
+  param_slots : ArrayList(TypeValue),
   /// The trait member's `trait_clause_scope_id`: the scope the clauses' free
   /// names are read in.
   scope_id : String
@@ -2096,6 +2100,20 @@ set_force_pending_def_fn :: (fn(f : ForcePendingDefFn) -> unit)({
   g_force_pending_def_fn = Option(ForcePendingDefFn).Some(f);
   ()
 });
+/// What the module walk tells the YIR builder: a statement of a module was
+/// evaluated and, when it initializes a module-level binding, recorded with
+/// its drops. The walk reaches the builder through this slot because the
+/// builder's imports lead back to the walk (`await-analysis.yo`,
+/// `trait-checking.yo`, `impl.yo`).
+ModuleStatementFn :: (fn(stmt : &AstExpr, ctx : &EvalContext) -> unit);
+(mut(g_module_statement_fn) : Option(ModuleStatementFn)) = Option(ModuleStatementFn).None;
+set_module_statement_fn :: (fn(f : ModuleStatementFn, ensures(match(g_module_statement_fn, .Some(_) => true, .None => false))) -> unit)({
+  g_module_statement_fn = Option(ModuleStatementFn).Some(f);
+});
+/// Run what `set_module_statement_fn` registered; nothing before that.
+module_statement_evaluated :: (fn(stmt : &AstExpr, ctx : &EvalContext, ensures(match(g_module_statement_fn, .Some(_) => true, .None => false) == old(match(g_module_statement_fn, .Some(_) => true, .None => false)))) -> unit)(
+  match(g_module_statement_fn, .Some(f) => f(stmt, ctx), .None => ())
+);
 // --- Rules D1 + D4 for function VALUES (plans/reference/PARALLELISM_RULES.md) ---
 // Whether a function-like type (`fn(...)`, a closure's `Impl(Fn...)`) holds a
 // marker trait depends on the VALUE: a function value is `Send` iff its
@@ -3705,6 +3723,24 @@ force_pending_trait_impls_for_type_name :: (fn(type_name : &String, trait_name :
   });
   _force_pending_impls_pass(type_name, Option(String).None, false, Option(String).Some(trait_name.clone()))
 });
+/// Force the pending impls that may give the type `type_name` the supertrait
+/// `wanted` of a trait whose impl is being registered: `impl(W, IndexMut(…))`
+/// written above `impl(W, Index(…))`. While that impl is in flight
+/// `force_pending_impls_for_type_name` forces none of the type's others, so
+/// this forces those that declare a member of `wanted`, and else the type's
+/// derives, which register whole impls.
+force_pending_supertrait_impls :: (fn(type_name : &String, wanted : &TypeValue, ensures(!type_name.is_empty() || match(&r, .NoneForced => true, _ => false))) -> (r : PendingImplOutcome))({
+  if(type_name.is_empty(), {
+    return(PendingImplOutcome.NoneForced);
+  });
+  (outcome : PendingImplOutcome) = force_pending_impls_for_type_name(type_name, Option(String).None);
+  labels := match(wanted, Rc(.TraitT({ body })) => body.field_labels(), _ => ArrayList(String).new());
+  (i : usize) = usize(0);
+  while((i < labels.len()) && match(&outcome, .NoneForced => true, _ => false), i = (i + usize(1)), {
+    outcome = _force_pending_impls_pass(type_name, Option(String).Some(labels(i).clone()), false, Option(String).None);
+  });
+  match(&outcome, .NoneForced => _force_pending_impls_pass(type_name, Option(String).None, true, Option(String).None), _ => outcome)
+});
 /// One forcing pass over the active walks (innermost first): every Unforced
 /// impl whose receiver head is `type_name` (or is un-nameable), restricted to
 /// the impls that declare `declaring` when it is given, to the impls and
@@ -3870,6 +3906,8 @@ ImplInFlight :: struct(
   /// arguments: what a member's origins are checked against (O7-c).
   trait_at_impl : Option(TypeValue),
   trait_at_impl_args : ArrayList(TypeValue),
+  /// The `impl(...)` call.
+  impl_expr : AstExpr,
   /// A `derive` wrote the impl (`is_derived_impl`).
   is_derived : bool,
   forall_names : ArrayList(String)
@@ -3895,6 +3933,7 @@ impl(
         current_trait_ty : self.current_trait_ty.clone(),
         trait_at_impl : self.trait_at_impl.clone(),
         trait_at_impl_args : self.trait_at_impl_args.clone(),
+        impl_expr : Rc.clone(self.impl_expr),
         is_derived : self.is_derived,
         forall_names : self.forall_names.clone()
       )
@@ -3975,6 +4014,29 @@ newest_impl_in_flight_index_for :: (fn(recv_id : &String) -> Option(usize))({
     });
   });
   found
+});
+/// The stack index of the newest in-flight impl whose receiver is `receiver`
+/// and whose trait entry being evaluated declares the function `label`.
+impl_in_flight_index_declaring :: (fn(receiver : &TypeValue, label : &String, ensures(r.is_none() || (impl_in_flight_len() > usize(0)))) -> (r : Option(usize)))({
+  (receiver_key : Option(String)) = Option(String).None;
+  (i : usize) = impl_in_flight_len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    declares := g_impls_in_flight.with({ i, label : &label.* }(xs) => match(
+      &xs(i).current_trait_ty,
+      .Some(Rc(.TraitT({ body }))) => match(body.field_labels().index_of(label), .Some(at) => is_function_type(&body.field_types()(at)), .None => false),
+      _ => false
+    ));
+    if(declares, {
+      key := receiver_key.clone().unwrap_or(type_key(receiver));
+      in_flight := g_impls_in_flight.with({ i }(xs) => Rc.clone(xs(i).receiver_ty));
+      if(type_key(&in_flight) == key, {
+        return(Option(usize).Some(i));
+      });
+      receiver_key = Option(String).Some(key);
+    });
+  });
+  Option(usize).None
 });
 /// The scalar header of the in-flight entry at `index`: its receiver id,
 /// genericity, and current top index. The record itself is never copied out
@@ -4615,6 +4677,8 @@ export(
   PendingResolution,
   PendingImplOutcome,
   set_force_pending_def_fn,
+  set_module_statement_fn,
+  module_statement_evaluated,
   set_function_value_marker_fn,
   call_function_value_marker,
   set_closure_capture_marker_fn,
@@ -4665,6 +4729,7 @@ export(
   ImplFieldState,
   ImplPendingField,
   ImplInFlight,
+  ImplInFlightHeader,
   push_impl_in_flight,
   pop_impl_in_flight,
   truncate_impls_in_flight,
@@ -4672,6 +4737,7 @@ export(
   forcing_depths,
   truncate_forcing_depths,
   newest_impl_in_flight_index_for,
+  impl_in_flight_index_declaring,
   impl_in_flight_clone_at,
   impl_in_flight_header_at,
   impl_in_flight_field_clone_at,
@@ -4691,6 +4757,7 @@ export(
   flag_pending_impl_force_error,
   take_pending_impl_force_error,
   force_pending_impls_for_type_name,
+  force_pending_supertrait_impls,
   force_pending_trait_impls_for_type_name,
   note_reference_impl_head,
   reference_impl_head_noted,

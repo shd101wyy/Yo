@@ -45,7 +45,7 @@ pragma(Pragma.AllowUnsafe);
   is_pattern_field_lend,
   mark_reference_self_place
 } :: import("../../expr-info.yo");
-{ Environment, Variable, get_variables_from_env, get_receiver_methods_by_name_from_env, env_adopt } :: import("../../env.yo");
+{ Environment, Variable, get_variables_from_env, get_receiver_methods_by_name_from_env, in_flight_member_of_trait, env_adopt } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_name_for_impl_forcing, PendingImplOutcome } :: import("../context.yo");
 { get_struct_fields } :: import("../types/field.yo");
 {
@@ -2221,6 +2221,20 @@ _evaluate_property_access_node :: (
               tt_ki = (tt_ki + usize(1));
             });
           });
+          // Not registered yet: a member of the impl being evaluated, its
+          // default or one written below.
+          match(
+            in_flight_member_of_trait(&tt_recv_ty, &prop_name_tt, &tt_trait_id),
+            .Some(tt_fm) => {
+              out_fm := new_expr_info(&env, &tt_fm.ty);
+              out_fm.set_value(tt_fm.value.clone());
+              out_fm.set_is_accessing_property(Option(bool).Some(true));
+              expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_fm);
+              expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_fm);
+              return(.Ok(Rc.clone(expr.*)));
+            },
+            .None => ()
+          );
           // The witness names the whole trait application, so the scan can
           // bind a binder only the impl's trait arguments names (`From(E)` on
           // a concrete receiver): the blanket-impl case the name-only scan

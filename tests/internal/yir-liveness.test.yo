@@ -1,0 +1,220 @@
+//! Which locals are live at a statement (`src/yir/liveness.yo`;
+//! plans/backlog/LOAN_FACTS_PASS.md §5.1 rule V1).
+//!
+//! No builder lowers a program yet, so each body is built through the
+//! constructors of `src/yir/body.yo`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
+{ TypeValue, TypeValueNode, shared_list, no_types, t_reference } :: import("../../src/types/definitions.yo");
+{ t_usize } :: import("../../src/types/creators.yo");
+{
+  Body,
+  BodyKey,
+  BodyKind,
+  BodyBuilder,
+  LocalKind,
+  LocalId,
+  Step,
+  Operand,
+  Rvalue,
+  PrimOp,
+  DropWhy,
+  SuspendKind,
+  Stmt,
+  Reason,
+  prov,
+  prov_synth
+}
+:: import("../../src/yir/body.yo");
+{ build_graph } :: import("../../src/yir/graph.yo");
+{ LiveMode, liveness, live_across } :: import("../../src/yir/liveness.yo");
+_tok :: (fn(row : u32) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : empty_token_text(),
+      row : row,
+      column : u32(0),
+      character : u32(0),
+      module_path : Rc.new(String.from("l.yo")),
+      input : empty_token_text()
+    )
+  )
+);
+_key :: (fn() -> BodyKey)(BodyKey(root : usize(1), at : _tok(u32(0)), instance : String.from("")));
+/// `Cell`: a counted cell of one `usize`, a type with drop glue.
+_cell :: (fn() -> TypeValue)({
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("f0"));
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  Rc.new(TypeValueNode.Struct(String.from("yir_l_cell"), String.from("Cell"), shared_list(labels), shared_list(fields), true, false, false, String.from(""), no_types(), false))
+});
+/// A body and the locals a test asks about.
+_Built :: struct(body : Body, locals : ArrayList(LocalId));
+/// `reads`: a reference is read through, and a parameter is only dropped.
+///
+/// ```text
+/// s0  x = use(const 1)
+/// s1  r = ref(&, x)
+/// s2  _0 = use(copy r.*)
+/// s3  drop(c, exit)
+/// s4  storage_dead r
+/// s5  storage_dead x
+/// s6  return
+/// ```
+///
+/// Locals: `c`, `x`, `r`.
+_reads :: (fn() -> _Built)({
+  mut(b) := BodyBuilder.new(_key(), String.from("reads"), BodyKind.Function, &t_usize(), &_tok(u32(0)));
+  c := b.add_local(LocalKind.Param, &_cell(), .Some(String.from("c")), &_tok(u32(0)));
+  x := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("x")), &_tok(u32(1)));
+  r := b.add_local(LocalKind.Named, &t_reference(&t_usize(), false), .Some(String.from("r")), &_tok(u32(2)));
+  one := b.add_const(usize(30), &t_usize(), String.from("1"));
+  result_place := b.place_of(u32(0));
+  c_place := b.place_of(c);
+  x_place := b.place_of(x);
+  r_place := b.place_of(r);
+  r_target := b.project(r_place, Step.DerefRef(is_mut : false));
+  b.assign(x_place, Rvalue.Use(operand : Operand.Const(id : one)), prov(usize(40), &_tok(u32(1))));
+  b.assign(r_place, Rvalue.Ref(is_mut : false, place : x_place, activation : .None), prov(usize(41), &_tok(u32(2))));
+  b.assign(result_place, Rvalue.Use(operand : Operand.Copy(place : r_target)), prov(usize(42), &_tok(u32(3))));
+  b.push(Stmt.Drop(place : c_place, why : DropWhy.Exit, uses_origins : false), prov_synth(&_tok(u32(4)), Reason.DropExit));
+  b.push(Stmt.StorageDead(local : r), prov_synth(&_tok(u32(4)), Reason.DropScope));
+  b.push(Stmt.StorageDead(local : x), prov_synth(&_tok(u32(4)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(43), &_tok(u32(4))));
+  mut(locals) := ArrayList(LocalId).new();
+  locals.push(c);
+  locals.push(x);
+  locals.push(r);
+  _Built(body : b.finish(), locals : locals)
+});
+/// `saves`: an assignment `p = b` that saves `p`'s old value first.
+///
+/// ```text
+/// s0  p = use(move a)
+/// s1  old = use(move p)
+/// s2  p = use(move b)
+/// s3  drop(old, old-value[, uses-origins])
+/// s4  return
+/// ```
+///
+/// Locals: `p`, `old`.
+_saves :: (fn(drop_reads_origins : bool) -> _Built)({
+  cell := _cell();
+  mut(b) := BodyBuilder.new(_key(), String.from("saves"), BodyKind.Function, &t_usize(), &_tok(u32(0)));
+  a := b.add_local(LocalKind.Param, &cell, .Some(String.from("a")), &_tok(u32(0)));
+  second := b.add_local(LocalKind.Param, &cell, .Some(String.from("b")), &_tok(u32(0)));
+  p := b.add_local(LocalKind.Named, &cell, .Some(String.from("p")), &_tok(u32(1)));
+  saved := b.add_local(LocalKind.Old, &cell, .None, &_tok(u32(2)));
+  a_place := b.place_of(a);
+  second_place := b.place_of(second);
+  p_place := b.place_of(p);
+  old_place := b.place_of(saved);
+  b.assign(p_place, Rvalue.Use(operand : Operand.Move(place : a_place)), prov(usize(40), &_tok(u32(1))));
+  b.assign(old_place, Rvalue.Use(operand : Operand.Move(place : p_place)), prov_synth(&_tok(u32(2)), Reason.OldValue));
+  b.assign(p_place, Rvalue.Use(operand : Operand.Move(place : second_place)), prov(usize(41), &_tok(u32(2))));
+  b.push(Stmt.Drop(place : old_place, why : DropWhy.OldValue, uses_origins : drop_reads_origins), prov_synth(&_tok(u32(2)), Reason.OldValue));
+  b.push(Stmt.Return, prov(usize(42), &_tok(u32(3))));
+  mut(locals) := ArrayList(LocalId).new();
+  locals.push(p);
+  locals.push(saved);
+  _Built(body : b.finish(), locals : locals)
+});
+/// `yields`: a coroutine that keeps one local across its `yield`.
+///
+/// ```text
+/// s0  kept = use(const 1)
+/// s1  item = use(const 1)
+/// s2  got = suspend(yield, copy item)
+/// s3  _0 = prim(add, copy kept, copy got)
+/// s4  return
+/// ```
+///
+/// Locals: `kept`, `item`, `got`.
+_yields :: (fn() -> _Built)({
+  mut(b) := BodyBuilder.new(_key(), String.from("yields"), BodyKind.Coroutine, &t_usize(), &_tok(u32(0)));
+  kept := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("kept")), &_tok(u32(1)));
+  item := b.add_local(LocalKind.Temp, &t_usize(), .None, &_tok(u32(2)));
+  got := b.add_local(LocalKind.Hidden, &t_usize(), .None, &_tok(u32(2)));
+  one := b.add_const(usize(30), &t_usize(), String.from("1"));
+  result_place := b.place_of(u32(0));
+  kept_place := b.place_of(kept);
+  item_place := b.place_of(item);
+  got_place := b.place_of(got);
+  b.assign(kept_place, Rvalue.Use(operand : Operand.Const(id : one)), prov(usize(40), &_tok(u32(1))));
+  b.assign(item_place, Rvalue.Use(operand : Operand.Const(id : one)), prov(usize(41), &_tok(u32(2))));
+  b.push(
+    Stmt.Suspend(kind : SuspendKind.Yield, state : Option(u32).None, value : Option(Operand).Some(Operand.Copy(place : item_place)), dest : .Some(got_place)),
+    prov(usize(42), &_tok(u32(2)))
+  );
+  mut(sum) := ArrayList(Operand).new();
+  sum.push(Operand.Copy(place : kept_place));
+  sum.push(Operand.Copy(place : got_place));
+  sum_operands := b.operand_list(&sum);
+  b.assign(result_place, Rvalue.Prim(op : PrimOp.Add, ty : t_usize(), operands : sum_operands), prov(usize(43), &_tok(u32(3))));
+  b.push(Stmt.Return, prov(usize(44), &_tok(u32(4))));
+  mut(locals) := ArrayList(LocalId).new();
+  locals.push(kept);
+  locals.push(item);
+  locals.push(got);
+  _Built(body : b.finish(), locals : locals)
+});
+test("yir liveness: a reference is live to its last read, and what it points at is not", {
+  built := _reads();
+  graph := build_graph(&built.body);
+  live := liveness(&built.body, &graph, LiveMode.Origins);
+  x := built.locals(usize(1));
+  r := built.locals(usize(2));
+  assert(!live.live_before(u32(0), x), "x is live before the statement that assigns it whole");
+  assert(live.live_before(u32(1), x), "x is not live before the `ref` of it");
+  assert(!live.live_before(u32(2), x), "x is live after its last use: a loan of it is live through its holder's class, not through x");
+  assert(!live.live_before(u32(1), r), "r is live before the statement that assigns it whole");
+  assert(live.live_before(u32(2), r) && live.live_after(&graph, u32(1), r), "r is not live at the read through it");
+  assert(!live.live_before(u32(3), r) && !live.live_after(&graph, u32(2), r), "r is live after its last read");
+});
+test("yir liveness: a drop that reads no origin is a use of the value and not of its origins", {
+  built := _reads();
+  graph := build_graph(&built.body);
+  c := built.locals(usize(0));
+  by_origins := liveness(&built.body, &graph, LiveMode.Origins);
+  by_value := liveness(&built.body, &graph, LiveMode.Value);
+  assert(!by_origins.live_before(u32(3), c) && !by_origins.live_before(u32(0), c), "a plain drop keeps its place's origins live");
+  assert(by_value.live_before(u32(3), c) && by_value.live_before(u32(0), c), "a value is not live up to its drop");
+  assert(!by_value.live_after(&graph, u32(3), c), "a value is live after its drop");
+});
+test("yir liveness: the save of an old value is a use of the place only when the save is deep", {
+  shallow := _saves(false);
+  shallow_graph := build_graph(&shallow.body);
+  shallow_live := liveness(&shallow.body, &shallow_graph, LiveMode.Origins);
+  p := shallow.locals(usize(0));
+  saved := shallow.locals(usize(1));
+  assert(!shallow_live.live_after(&shallow_graph, u32(1), saved), "an old value nothing reads is live after its save");
+  assert(!shallow_live.live_before(u32(1), p), "a save nothing reads keeps the place live");
+  deep := _saves(true);
+  deep_graph := build_graph(&deep.body);
+  deep_live := liveness(&deep.body, &deep_graph, LiveMode.Origins);
+  assert(deep_live.live_after(&deep_graph, u32(1), saved), "an old value whose drop reads its origins is not live to that drop");
+  assert(deep_live.live_before(u32(1), p), "a deep save is not a use of the place");
+  // The value itself is moved either way.
+  shallow_value := liveness(&shallow.body, &shallow_graph, LiveMode.Value);
+  assert(shallow_value.live_before(u32(1), p), "the value the save moves is not live before it");
+});
+test("yir liveness: across a suspension, after its value is read and before its destination is stored", {
+  built := _yields();
+  graph := build_graph(&built.body);
+  live := liveness(&built.body, &graph, LiveMode.Value);
+  kept := built.locals(usize(0));
+  item := built.locals(usize(1));
+  got := built.locals(usize(2));
+  across := live_across(&built.body, &graph, &live, u32(2));
+  assert(across.get(usize(kept)), "a local used after the yield is not live across it");
+  assert(!across.get(usize(item)), "the yielded value, read before the suspension, is live across it");
+  assert(!across.get(usize(got)), "the destination, stored after the suspension, is live across it");
+  assert(live.live_before(u32(2), item) && live.live_after(&graph, u32(2), got), "the value is not live before the yield, or the destination not after it");
+  // A statement that is not a suspend: what is live after it.
+  after_first := live_across(&built.body, &graph, &live, u32(0));
+  assert(after_first.get(usize(kept)) && !after_first.get(usize(item)), "live_across of an assignment is not what is live after it");
+});

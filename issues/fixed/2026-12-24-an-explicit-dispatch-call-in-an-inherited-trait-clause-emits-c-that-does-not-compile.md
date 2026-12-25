@@ -3,7 +3,7 @@
 **Severity:** S2: `yo check` accepts the program and the C compiler refuses what `yo compile` emits.
 
 Found 2026-12-24 beside
-`issues/2026-12-24-a-trait-clause-that-calls-a-sibling-member-resolves-it-at-another-instance-of-the-trait.md`, whose
+`issues/fixed/2026-12-24-a-trait-clause-that-calls-a-sibling-member-resolves-it-at-another-instance-of-the-trait.md`, whose
 documented way around is this spelling.
 
 ## Reproducer
@@ -23,10 +23,13 @@ printed as a value with a member, and `self` is read through.
 
 ## Root cause
 
-Not located. *Read from the C:* the `(Self <: Trait).m(self, …)` form inside a clause that an impl inherits is emitted
-as a call through a table of the bound, as in a generic body, after `Self` is already concrete.
+The lookup of `(Self <: Ix(Idx)).ok` read `Self`'s registered members of `Ix(Idx)`. While the impl was being
+evaluated its default `ok` was not one of them, so the lookup answered with the trait's declaration, which has no
+function, and the emitter printed the trait type as a value with a member.
 
-## Fix direction
+## Fix
 
-Resolve the bound at the impl's `Self` when the clause is instantiated for the impl, so the call is the direct one.
-The test is the reproducer, compiled and run.
+The lookup asks the impl in flight for the member, which evaluates the default there (with
+[the sibling issue](2026-12-24-a-trait-clause-that-calls-a-sibling-member-resolves-it-at-another-instance-of-the-trait.md)).
+
+Test: `tests/trait-instance-member.test.yo`, "a clause that names the instance".

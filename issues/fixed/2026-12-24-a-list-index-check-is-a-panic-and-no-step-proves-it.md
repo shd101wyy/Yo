@@ -115,9 +115,9 @@ default; and a generic function with `requires(c.has_index(&i))`. Nothing in std
 - **A blocker.** A type that implements `Index` at two index types (`JsonValue`) does not compile with this clause
   today: `self.has_index(&idx)` is resolved at the other instance (E0601), and the explicit form emits C that does
   not compile. Filed as
-  [the first](../2026-12-24-a-trait-clause-that-calls-a-sibling-member-resolves-it-at-another-instance-of-the-trait.md)
+  [the first](2026-12-24-a-trait-clause-that-calls-a-sibling-member-resolves-it-at-another-instance-of-the-trait.md)
   and
-  [the second](../2026-12-24-an-explicit-dispatch-call-in-an-inherited-trait-clause-emits-c-that-does-not-compile.md).
+  [the second](2026-12-24-an-explicit-dispatch-call-in-an-inherited-trait-clause-emits-c-that-does-not-compile.md).
   The first is fixed before the trait changes.
 
 ### Why not read an `if` and a panic as a check

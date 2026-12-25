@@ -11,6 +11,11 @@ with v0.3.0 cut after them.** Registry rows: `LOWERED_IR.L-D1` to `L-D8` (§13);
 > the releases of §8.1, the gate of §8.3, the sentence of §8.2 that the printer waits for the lowering's gate, and
 > the 10% bound of §8.5, and it marks each of those places. The form (§5), the dump (§6), the validator (§7), the
 > oracles (§8.2), the sizes (§8.4) and the case against (§9) stand.
+>
+> **Amended 2026-12-25 (§16; [`LLVM_BACKEND`](LLVM_BACKEND.md), VERDICTS-137).** The form has a second printer, of
+> LLVM IR, written beside the campaign as a reader. §16 says on what terms, what the form gains for it (A1 to A4) and
+> what the printer lanes keep as data (R1 to R4). The rows it binds in §14.4 are marked. Nothing of the campaign's
+> gates, zones or releases changes.
 
 Touches: LOAN_FACTS_PASS.B0, VERDICTS-130.no-new-origin-surface-until-b3
 
@@ -25,7 +30,7 @@ Nothing was built or run. *Judgment* marks an assessment, and every size and eve
 
 | # | Question | Decision |
 | --- | --- | --- |
-| L-D1 | Does Yo get an IR? | **Yes, one.** YIR is the evaluated body made explicit: typed, with every place, move, copy, borrow, drop, storage end, run-time check and jump spelled. It is built once per evaluated body, and the borrow facts, the C emitter, a later WebAssembly emitter, the analyses and the proved core read it. No reader lowers the tree again |
+| L-D1 | Does Yo get an IR? | **Yes, one.** YIR is the evaluated body made explicit: typed, with every place, move, copy, borrow, drop, storage end, run-time check and jump spelled. It is built once per evaluated body, and the borrow facts, the C emitter, a later WebAssembly emitter, the analyses and the proved core read it. No reader lowers the tree again. *Amended 2026-12-25: an LLVM IR printer reads it too (§16)* |
 | L-D2 | One form or several? | **One data structure with three phases** (`built`, `checked`, `emit`). A body is *open* (its types name type variables: a generic body's definition-time trial) or *closed* (one instantiation). Loans, liveness and the control-flow graph are tables derived from it, not forms of their own. Core Yo ([`PROVEN_CORE`](PROVEN_CORE.md)) is the fragment of YIR that has a Lean specification, and the YIR of [`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md) D3 is this one |
 | L-D3 | In which order? | **B1 builds YIR's first slice.** The loan-facts builder writes YIR's body tables (`src/yir/`), and the pass derives its loans and flows from them. Nothing waits: B1 to B3 stay in v0.3.1 with their gates. The ruling's limit of 8,000 lines on the builder no longer sends the facts to codegen's emission points (§4.3) |
 | L-D4 | What guards the form? | **A validator after the lowering and after every pass**, with a rule per invariant and a refused body per rule (§7), and **a deterministic text dump** (§6). From L7 the C emitter prints only a body the validator passed |
@@ -107,6 +112,7 @@ invariant. A missed case in one lowering is still a bug.
 | The C emitter | all of it, and each computation: the operator, the resolved callee, constants, layouts | `emit` | no |
 | Optimization (CODEGEN_PERFORMANCE CP2f) | the `check` statements and the control-flow graph: its range pass removes a guard it proves | `checked` | no |
 | A WebAssembly emitter (W3) | structured regions, typed indirect calls, frames for `await` and `yield` | `emit` | no |
+| An LLVM IR printer (*added 2026-12-25*, [`LLVM_BACKEND`](LLVM_BACKEND.md)) | all of it, as the C emitter; and what the C compiler would otherwise supply: an extern named as one, a frame as data, the meaning of every operator (§16, A1 to A4) | `emit` | no |
 | The proved core (P1, P2, P4) | a small closed fragment with a written semantics; the validator's rules as the start of the Core checker | `checked` | no |
 | A cache across processes | a body as flat tables with no environment graph, keyed and hashed | any | not planned here (*judgment*: YIR is the first artefact of a body that could be stored; INCREMENTAL_COMPILATION's cross-process phase stopped at the environment graph) |
 
@@ -239,6 +245,17 @@ Per body. Every id is a dense index of its body, as B1 has it.
 | `locals`, `places`, `stmts`, `regions` | the tables below |
 | `rejections` | what the checker rejected in this body under the knob. A body with one is never emitted |
 
+**`init`.** The root is the statement and the result is `()`. The binding is a `global` local: no `storage_dead`, no
+drop. A binding finishes its right side before the store, because what it calls may read the global, which is zeroed
+until then; an assignment saves the old value as everywhere. The bodies run in the order the evaluator recorded them,
+before `main`, and a `thread_local`'s at its first use on each thread: that order is the program's, not a body's, so an
+emitter reads it from the list. The C `main` wrapper is not a body. The evaluator refuses a top-level statement that
+would run and is none of these (`f();`, `p.a = v;`, `if`, `while`, `{ a, b } := f();`), from v0.2.94 on; one that
+reaches the builder is a statement the evaluator should have refused, the fault `module-statement`.
+
+**`test`.** One parameter, the `io` the evaluator puts in its scope. The batch `yo test` compiles holds the same bodies
+as arms of its `main`, an ordinary function.
+
 ### 5.2 Locals and places
 
 - **A local** has an id, a kind, a type (the evaluator's `TypeValue`, the slot type for a reference binding), the
@@ -304,7 +321,11 @@ of N elements from one operand.
   with its own temporary. No emitter chooses an order.
 - **A move is written `move`**, at the statement that moves. `copy` is legal only at a `Copy` type.
 - **A drop is a statement**, placed by the builder from the evaluator's lists (`LOAN_FACTS_PASS` §4.4), and so is
-  the end of a local's storage. `drop(x, consume)` is `consume(x)` and `drop(x)`.
+  the end of a local's storage. `drop(x, consume)` is `consume(x)` and `drop(x)`. A scope ends local by local, in
+  reverse declaration order: each local's `drop`, when it has one, and directly after it that local's
+  `storage_dead`, so a local declared later is dead before an earlier one is dropped (ruling of 2026-12-24; H6).
+  A statement's temporaries end after their statement; a by-value parameter is dropped last and has no
+  `storage_dead`.
 - **A run-time check is a statement of its own kind**, not a branch to a `panic`, so that a pass can find, count,
   prove or remove it, and so that it carries its clause. A contract clause that runs is recorded today as
   `cond({ P } => (), true => panic)` (`builtins/contracts.yo`); the builder may lower it that way in L1 and must
@@ -393,37 +414,61 @@ type printer the diagnostics use, a token as `file:row:col`. Two runs give the s
 test. For `pick` of `LOAN_FACTS_PASS.md` §5.7:
 
 ```text
-body pick  kind=fn  closed  phase=built
-  named 'xs 'ret   known 'xs <= 'ret
-  _0 result          : &mut i32
-  _1 param  xs       : &mut ArrayList(i32)      t.yo:1:15
-  _2 param  c        : bool                     t.yo:1:44
-  _3 named  r        : &mut i32                 t.yo:2:3
-  _4 temp            : &mut ArrayList(i32)      t.yo:2:8
-  _5 temp            : &mut ArrayList(i32)      t.yo:6:3
-  _6 temp            : &mut ArrayList(i32)      t.yo:7:3
+body pick  kind=fn  closed  complete  phase=built
+  key t.yo:1:1
+  params _1 _2  result _0
+  named 'xs(param) 'ret(result)
+  known 'xs <= 'ret
+  _0 result    : &mut i32             r0  t.yo:1:52
+      position 0 = 'ret
+  _1 param  xs : &mut ArrayList(i32)  r0  t.yo:1:13
+      position 0 = 'xs
+  _2 param  c  : bool                 r0  t.yo:1:39
+  _3 named  r  : &mut i32             r0  t.yo:2:3
+  _4 temp      : &mut ArrayList(i32)  r0  t.yo:2:8
+  _5 temp      : &mut ArrayList(i32)  r0  t.yo:6:3
+  _6 temp      : &mut ArrayList(i32)  r0  t.yo:7:3
   r0 body s0..s14
-    s0   _4 = ref(&mut, _1.*mut) two-phase s1                         t.yo:2:8
-    s1   _3 = call first_mut(move _4)                                 t.yo:2:8
-    s2   storage_dead _4                                              t.yo:2:8
-    s3   branch copy _2 -> s4 | s7                                    t.yo:3:3
+    s0   _4 = ref(&mut, _1.*mut) two-phase s1                 t.yo:2:8
+    s1   _3 = call first_mut(move _4)                         t.yo:2:8
+    s2   storage_dead _4                                      t.yo:2:8
+    s3   branch copy _2 -> s4 | s7                            t.yo:3:3
     r1 arm s4..s6
-      s4   _0 = use(move _3)                                          t.yo:4:5
-      s5   storage_dead _3                              [drop-exit]   t.yo:4:5
-      s6   return                                                     t.yo:4:5
-    s7   _5 = ref(&mut, _1.*mut) two-phase s8                         t.yo:6:3
-    s8   call push(move _5, const i32 0)                              t.yo:6:3
-    s9   storage_dead _5                                              t.yo:6:3
-    s10  _6 = ref(&mut, _1.*mut) two-phase s11                        t.yo:7:3
-    s11  _0 = call last_mut(move _6)                                  t.yo:7:3
-    s12  storage_dead _6                                              t.yo:7:3
-    s13  storage_dead _3                               [drop-scope]   t.yo:8:1
-    s14  return                                                       t.yo:8:1
+      s4   _0 = use(move _3)                                  t.yo:4:5
+      s5   storage_dead _3                      [drop-exit]   t.yo:4:5
+      s6   return                                             t.yo:4:5
+    s7   _5 = ref(&mut, _1.*mut) two-phase s8                 t.yo:6:3
+    s8   call push(move _5, const i32 0)                      t.yo:6:3
+    s9   storage_dead _5                                      t.yo:6:3
+    s10  _6 = ref(&mut, _1.*mut) two-phase s11                t.yo:7:3
+    s11  _0 = call last_mut(move _6)                          t.yo:7:3
+    s12  storage_dead _6                                      t.yo:7:3
+    s13  storage_dead _3                        [drop-scope]  t.yo:8:1
+    s14  return                                               t.yo:8:1
 ```
 
-The statements are written by hand from the design, as an example of the format: no builder exists to print them.
+This text is `tests/lir/dump/pick.lir`. No builder exists yet to lower `pick`:
+`tests/internal/lir-dump.test.yo` builds the body through the constructors, compares its dump with that file
+byte for byte, and dumps it twice.
 
-A path prints as `.f0` (a field), `.v1.0` (a payload), `[_7]`, `.*` and `.*mut` (`deref-ref`), `.*own`, `.*raw`.
+The layout, top to bottom (`src/lir/dump.yo`):
+
+- the header: the name, the kind, `closed` or `open`, `complete` or `incomplete`, the phase;
+- `key`: the position of the body's root node, then `instance <text>` for an instance. The node's id is per
+  process and is not printed, and neither is the key's `function`, the function id a caller's `FnRef.instance`
+  names the body by (how a reader of two bodies finds a callee's);
+- `params`, `result` and `captures`: the signature's locals; `captures _N owned` when the body owns its capture
+  record (an `FnOnce` literal's body; every other literal's body is lent the record of the closure it is called on);
+- `named`: the signature's origins, each with its kind; `known`: what the signature grants between them;
+  `rejected <code> <position>` for each rejection the evaluator recorded;
+- one line a local: its id, kind, name, type, the region that owns its storage and where it is declared, then
+  one row for each reference position of its type that the signature names (`position 0 = 'xs`) or bounds
+  (`position 0 bound <places>`);
+- the regions, nested: `r1 arm s4..s6` is the range of its statements, both ends included (`(empty)` for none),
+  and under it one line a statement: its id, its text, its reason in brackets when it has one, its position.
+
+A path prints as `.f0` (a field), `.v1.0` (a payload), `[_7]`, `.*` and `.*mut` (`deref-ref`), `.*box`, `.*rc` and
+`.*arc` (`deref-own`), `.*raw`. A target no statement answers to (a label that was never bound) prints as `s?`.
 The dump has no reader in L1: a test that needs a body no program lowers to builds it through the constructors of
 `src/yir/body.yo`. From L3 the same text is `yo check --emit-yir <function>`, a flag of the compiler and not of
 the language, and PROVEN_CORE P1's `--emit-core` is that flag restricted to the Core fragment (§10).
@@ -443,10 +488,10 @@ fails is not emitted.
 | V4 | Each statement is typed: the rvalue's type is the place's (origins aside: they are the pass's subject); `ref(m, p)` is a reference of mode `m` to `p`'s type; an aggregate has one operand per field, each of its type; a call's operands have the instantiated parameter types and its result the result type; a `branch` operand is a `bool` or a discriminant; a `check` operand is a `bool`; a `drop` place has drop glue | L1 |
 | V5 | Every statement has a token, and a synthesized one its reason | L1 |
 | V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge`. A parameter, the result, the capture record and a global are initialized on entry (the result: assigned before `return`) and have no `storage_dead` (as built, 2026-12-23) | L1 |
-| V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
-| V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once | L2, reported; L3, enforced |
-| V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them | L1 |
-| V10 | `suspend` only in an `async`, `gen` or `coro` body. After the frames pass: none, and every local that was live across one is a field of the frame | L1; L6 |
+| V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type, and never where the statement's form takes the operand whatever its type: the receiver of `closure(FnOnce, …)` (decision 37), the value `runtime(future-start)` starts, the future `suspend(await)` polls. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
+| V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once. The capture record of a body that does not own it (`captures` without `owned`) is not the body's to end and is not asked for. A closure has the drop glue of its captures and none of its own | L2, reported; L3, enforced |
+| V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them, or the end of the temporary's storage on a path that leaves before the call | L1 |
+| V10 | `suspend` only in an `async`, `gen` or `coro` body. After the frames pass (phase `emit`): each has its state number, the numbers are distinct, and every local that is live across one is a `frame` local | L1; L6 |
 | V11 | The flags are true: `complete` has no `opaque`, `closed` no type variable, and phase `emit` is closed, complete and without a rejection | L1 |
 | V12 | In a complete body every `call` names an instance that exists or an `extern`, and every indirect call has its exact function type (DIRECT_WASM_BACKEND D9) | L3 |
 
@@ -527,7 +572,8 @@ code is ordinary Yo that the seed compiles through the tree emitter.
 **Two emitters cost twice.** From L4 to L7 a fix in the tree emitter needs its twin in the lowering, and 215
 fixes cited `src/codegen/` in nine weeks. So: L4 does not start before L3's gate (*amended 2026-12-23, §14.5: the printer's code is written from the
 interface's merge, and what waits for the lowering's gate is its CI leg*), L4 to L7 run as one campaign
-with no other emitter feature beside it (DIRECT_WASM_BACKEND §4 says the same of W2), and a PR that fixes the
+with no other emitter feature beside it (DIRECT_WASM_BACKEND §4 says the same of W2; *amended 2026-12-25, §16.1: a
+second reader of finished bodies is not such a feature, since no fix needs a twin in it*), and a PR that fixes the
 tree emitter in that window adds the `tests/yir` row that fails under `yir` without its twin.
 
 ### 8.3 The gate before the emitter moves (G)
@@ -901,10 +947,10 @@ bodies built by hand; its CI leg turns on at gate G-a.
 
 | Lane | Prints | Owns |
 | --- | --- | --- |
-| `p-spine` (one author; the third interface) | a function from its body: the prologue (from `functions/declarations.yo`, shared), locals, statements, regions as nested blocks, `#line`; the switch `YO_EMIT_VIA=tree\|auto\|yir` per function and its count of fallbacks by reason | `src/codegen/yir/printer.yo`, `switch.yo`; the switch lines in `functions/generation.yo` |
-| `p-places` | a place as a C lvalue: fat references, slices, owning handles, indices | `codegen/yir/places.yo` |
-| `p-calls` | the calling conventions: a parameter passed by pointer, `Fn`, `FnMut` and `FnOnce`, `dyn` tables, indirect calls, `extern` | `codegen/yir/calls.yo` |
-| `p-ops` | `prim`, `cast` and the builtins. The functions of `codegen/exprs/` that spell one operator's C are changed to take operand text, and both emitters call them; they move to `codegen/yir/` at the deletion | `codegen/yir/ops.yo`; those leaf functions |
+| `p-spine` (one author; the third interface) | a function from its body: the prologue (from `functions/declarations.yo`, shared), locals, statements, regions as nested blocks, `#line`; the switch `YO_EMIT_VIA=tree\|auto\|yir` per function and its count of fallbacks by reason. *Amended 2026-12-25 (§16.3, R4): the switch picks from a list of printers and has a third entry, the LLVM printer; the count is per printer and per reason* | `src/codegen/yir/printer.yo`, `switch.yo`; the switch lines in `functions/generation.yo` |
+| `p-places` | a place as a C lvalue: fat references, slices, owning handles, indices. *Amended 2026-12-25 (§16.3, R2): a step maps to a field through the type's field list, never through a name built here* | `codegen/yir/places.yo` |
+| `p-calls` | the calling conventions: a parameter passed by pointer, `Fn`, `FnMut` and `FnOnce`, `dyn` tables, indirect calls, `extern`. *Amended 2026-12-25 (§16.3, R1): the C prototype of a function is data from one function, and the prologue and every call site spell from it* | `codegen/yir/calls.yo` |
+| `p-ops` | `prim`, `cast` and the builtins. The functions of `codegen/exprs/` that spell one operator's C are changed to take operand text, and both emitters call them; they move to `codegen/yir/` at the deletion. *Amended 2026-12-25 (§16.3, R3): the runtime entries are a table: C name, signature, a macro over a type name or not* | `codegen/yir/ops.yo`; those leaf functions |
 | `p-values` | aggregates, constants (through `exprs/comptime-value.yo`, shared), `check`, `drop` through the drop glue of `functions/` | `codegen/yir/values.yo` |
 | `p-reach` | reachable functions and types from YIR, beside the two collectors | `codegen/yir/collect.yo` |
 | `b4` (three lanes at most) | the pass's verdicts become the errors, with the notes the CLI goldens have; then the deletion in `evaluator/utils.yo`, `calls/function.yo`, `exprs/match.yo`, `builtins/gen.yo` | the tree checker's functions, by a list the `ledger` lane writes |
@@ -915,7 +961,8 @@ the language suite and std, with a sanitizer leg; O3 (§14.5); O4 under `auto` o
 **Step 3, frames.** Three lanes: the frame layout as a pass from YIR to YIR over the solver's liveness
 (`src/yir/frames.yo`, `liveness.yo`); the printer of a step function, its resume dispatch and an embedded child
 frame (`codegen/yir/suspend.yo`); `gen` and `coro` (`codegen/yir/gen.yo`). §14.12 says what L6 no longer has to
-do for C. Exit: `yir` with no fallback on the language suite, std, the `tests/internal` files in CI, the CLI
+do for C. *Amended 2026-12-25 (§16.2, A3): the frames pass writes the frame into the body as data, its header, its
+frame locals in field order and the shape of each slot; no printer orders, pads or sizes a frame.* Exit: `yir` with no fallback on the language suite, std, the `tests/internal` files in CI, the CLI
 cases and the example projects; O5; O4 under `yir` on every native leg; the sanitizer and thread batteries.
 
 **Step 4, the flip.** 4a: one PR makes `yir` the default (gate G-b). 4b: one PR deletes what §8.1's L7 row lists
@@ -1146,6 +1193,11 @@ away; and the oracles are the strongest the project will ever have for this, bec
    "no `suspend` without its state number". *Judgment:* this removes the riskiest rewrite from the flip's chain
    and leaves L6's size about where §8.4 has it, because the step function, the embedded child frame and the
    runtime's entries are most of it.
+   *Amended 2026-12-25 (§16.2, A3):* the layout is written into the body as data, the header, the frame locals in
+   field order and each slot's shape. Today a slot is C text over `sizeof` (`_Alignas(T) unsigned char
+   slot[__YO_SCOPED_SLOT_SPAN(_Alignof(T)) + sizeof(T)]` and `__YO_IO_OP_SLOT_SIZE` in `exprs/async.yo`), which only
+   a C compiler can size; the pass states the slot's size and alignment as a rule over types, and the C printer
+   spells its macro from that rule.
 4. **The printer shares the tree emitter's leaves** (the C of one operator, of a constant, of the drop glue,
    declarations and types). What the flip deletes is the walk: the order, the temporaries, the drop points and
    the control flow.
@@ -1585,3 +1637,74 @@ nodes to collect functions and types, and decide nothing).
 | UT9 | Nested lists of pending drops hold each drop once | `concat_pending_drops` :2511 | node ids | derived (walk) | same fact as BE6 |
 | UT10 | Which case of a nullable-pointer enum an arm's pattern selects, and the variable that holds the payload | `nullable_arm_selects_payload` :1505, `nullable_arm_payload_binder` :1527, `can_optimize_as_simple_enum` :1542 | the enum's type and the pattern's variant name | derived | the arm's test and its projection, in YIR as for any enum; the NULL form is the printer's |
 | UT11 | The C name of a function, a type, a constant's static, a dispose id and a dyn instance; a type first met during emission is declared then, or the compiler stops | the registries of `CodeGenContext` :300, `register_function` :739, `_lookup_named_c_type` :1595 | order of first registration, and a suffix when two names meet | derived | A printer's matter: no order or drop depends on it. YIR names a function and a type by id |
+
+## 16. Amended 2026-12-25: a second printer reads the form
+
+The maintainer decided on 2026-12-25 that an LLVM backend becomes the default before v0.3.0 and that the C backend
+stays ([`LLVM_BACKEND`](LLVM_BACKEND.md),
+[`VERDICTS-137`](../verdicts/VERDICTS-137-llvm-is-the-default-backend-and-c-stays.md)). The printer of that backend
+reads YIR. This section is what that means for the campaign: on what terms it runs beside it, what the form gains,
+and what the C printer's lanes keep as data. Read on `origin/develop` `c2eb64adf8` against `src/yir/body.yo` and
+`src/evaluator/yir-build/`. Nothing was built.
+
+### 16.1 The terms
+
+§8.2's sentence stands for what it was written against: a new emitted form, a head or a drop point, which the tree
+emitter and the lowering would both have to learn. A reader of finished bodies adds no twin to any fix, and §14.8
+admitted KY on 2026-12-24 for that reason. The LLVM printer has the same status:
+
+1. It reads bodies in phase `emit` and writes none.
+2. It lives in `src/codegen/llvm/` and `src/codegen/layout/`, outside Z1 to Z4. It asks the interface's author for a
+   change to `src/yir/` and a lane for a change to its file. Three PRs of its own touch shared files, each announced:
+   the type shape in `types/generation.yo` (gated on byte-identical C), the header's helpers made external in
+   `chunk-assembly.yo` for an LLVM build only, and the third entry of the switch.
+3. It is in no gate of the campaign: not CK1, G-a, G-b or G-c. A red LLVM leg holds none of v0.2.95 to v0.2.99.
+4. For lanes and build slots §14.8's order reads: the serial link the chain is on, the S1s that are fixed now, the
+   kernel track, the LLVM lanes, then everything else. From the merge of L6 the LLVM lanes go before the kernel
+   track, because v0.3.0 then waits for them, except KR and KE: those two stay ahead of the LLVM lanes.
+5. Its core (`src/codegen/llvm/{writer,text,places,ops,calls,control}.yo`) keeps the import rule of `src/yir/`: std,
+   `src/types/`, `src/yir/` and the layout module, nothing of the evaluator and no `CodeGenContext`. So its tests
+   build bodies with the constructors and run on the seed with no stage 1.
+
+### 16.2 What the form gains (asked of the interface's author, Z1)
+
+Each is a place where a body says "the C compiler will know", by a C name or by silence.
+
+| Id | Addition | Why a reader that is not C cannot go on without it | When |
+| --- | --- | --- | --- |
+| **A1** | **An extern is named as one, in the body.** `FnRef` gains the callee's linkage: a Yo body; a C symbol (`extern("c")`: the symbol); a header's name (`c_include`: the spelling and the header; it may be a macro, an inline function or a renamed symbol); a symbol of the runtime (`extern("Yo")`). A C object (`errno`, `stdout`, `EAGAIN`, `SIZE_MAX`) gets a local kind of its own, or a row in a table of the body, with the spelling and the header | Today a C object is an ordinary `Global` local told apart by looking its *name* up in the evaluator's registry (`_is_extern_object` in `yir-build/places.yo`; the emitter asks the same), and the header is in no type (`FuncMeta` has `is_extern` and `extern_name` only). In C the name is enough. In IR a macro is no symbol, so the printer must know that this is a C thing and reach it through C | before `p-places` and `p-calls` fix their lookups; with Y1 to Y6 at the latest |
+| **A2** | **`asm` carries its operands.** The statement has the template, `ins`, `outs` and `noreturn`. It gains each operand's direction, register or class and modifier, the clobbers and the options | They are read from the node today (`_lower_asm`: "whose node is the `asm` itself"). A reader with the body alone cannot print it, and §8.5 wants the tree freed once a body is lowered | before L7 |
+| **A3** | **A frame is data.** The frames pass writes into the body the header the frame starts with, the frame locals in field order, and each slot's shape: what it holds, its size and its alignment as a rule over types, not as C text | Today the frame's fields are handed to the C type printer (`register_gen_frame_fields`) and its slots are C macros over `sizeof` (`_Alignas(T) unsigned char slot[__YO_SCOPED_SLOT_SPAN(_Alignof(T)) + sizeof(T)]`, `__YO_IO_OP_SLOT_SIZE`, in `exprs/async.yo`). Two printers would lay one frame out twice, and the runtime reads its header | in L6's design, before its first PR |
+| **A4** | **The written meaning of every `prim` and `cast`** where the comment says or implies "as C does". `FloatToInt` saturates and NaN gives 0 (`docs/en-US/SYNTAX.md`; the comment says "convert a value"). `Shr` on a signed type is arithmetic. `Div` and `Rem` at `MIN / -1`, and `Shl` and `Shr` at a count of the width or more: the operand never reaches the operator, because its `check` stands before it or was erased as proved, and a reader may assume so only by a decision of its own. `PtrAdd`, `PtrSub` and `PtrDiff`: whether leaving the object is undefined or wraps. `Lt` to `Ge` on pointers compare addresses. One rule under them: **no operator has a meaning the target's C compiler chooses, except `Foreign` and `SizeOf` and `AlignOf` of an extern type**, which are marked as the ones the C boundary answers | The C printer inherits these from C and `-fwrapv`. An IR printer writes each one, and KY's operator table (PROOF_KERNEL N6) needs the same sentences | comments in `body.yo`, any day; no code |
+
+Checked, and sufficient as they are: provenance (a token with module, row and column on every statement, a
+declaration token on every local and the region that owns its storage, which is enough for debug locations, variables
+and scopes); `SizeOf`, `AlignOf` and `TypeId` as symbolic constants; regions and `graph.yo` (LLVM takes any graph, so
+it needs no dispatch as regions, and §14.12 item 3 stands); `check` as a statement; places as indexed steps; statement
+order as evaluation order.
+
+### 16.3 What the printer lanes keep as data (asked of Z2: a rule, not a refactor)
+
+The class of fault this plan exists to end is two readers that each decide. The C printer is about to decide four
+things in C text that a second printer needs as data. Deciding each once, in a function that returns data, costs
+little now and a census later.
+
+| Id | Rule | Lane and file |
+| --- | --- | --- |
+| **R1** | **The C prototype of a function is data.** One function takes the instantiated signature and the callee kind and returns the parameters that exist, in order, each with its C type and what it carries: a value, the address of the caller's copy, the address of the result's slot, the capture record, the caller's location, the allocator. The prologue and every call site spell C from that list and decide nothing themselves. The LLVM printer lowers the same prototype by the C ABI of the triple; it invents no convention | `p-calls`: `codegen/yir/calls.yo`, or a file beside it with no C text |
+| **R2** | **A step maps to a field through the type's field list**, the one `types/generation.yo` prints the declaration from (`_c_struct_fields`, the enum's tag and payload, the fat pointer, the `Dyn` pair, the cell's header), never through a name built where the place is printed. The LLVM lanes lift those lists into one `type_shape(ty)` that both type printers read | `p-places`: `codegen/yir/places.yo` |
+| **R3** | **A runtime entry is a row**: its C name, its signature, and whether it is a macro over a type name. `RuntimeFn` and the names of `is_builtin_yo_inline_function` are the table's keys | `p-ops`: `codegen/yir/ops.yo` |
+| **R4** | **The switch picks from a list of printers.** For a function it tries, in order, the LLVM printer, the C printer from YIR, and the tree emitter while it exists; the first that can print the body does, and each one that could not is counted with its reason. Two knobs choose the list. `YO_EMIT_VIA=tree\|auto\|yir` is as §14.4 has it and chooses among the C printers: `tree` is the tree emitter alone, `yir` the printer from YIR alone, `auto` the printer from YIR and then the tree emitter. `YO_BACKEND=c\|auto\|llvm` says whether the LLVM printer stands in front: `c` (the default until LLVM_BACKEND's flip) leaves it out, `auto` puts it first, and `llvm` is the LLVM printer alone, where a body it cannot print is an error. After L7 the list is the LLVM printer and the C printer | `p-spine`: `codegen/yir/switch.yo` |
+
+**Why the two printers can share one switch.** LLVM_BACKEND's rule LB-D3: an IR-printed function has the symbol, the
+signature after the C ABI and the layouts of the C that this plan's printer writes for the same body. So a program
+may mix them function by function, as it may mix the tree emitter and the printer (§8.2), and inside the layout of
+the chunked emission. What that mixing does not cover is in LLVM_BACKEND §3.1: the header's `static` helpers, a
+runtime entry that is a macro, the names of a `c_include`, the wasm targets, and what the sanitizers see.
+
+### 16.4 What it changes in this plan's dates
+
+Nothing in v0.2.95 to v0.2.99. v0.3.0 is cut after v0.2.100, the release that makes LLVM the default on Linux and
+macOS, and its range moves from "2027-01-22 to 2027-02-20" to "2027-02-01 to 2027-03-11" (LLVM_BACKEND §8). §14.1's
+sentence "v0.3.0 is cut after the tree emitter is deleted" stands with that release between them.
+
