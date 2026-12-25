@@ -364,7 +364,14 @@ RuntimeFn :: enum(
 derive(RuntimeFn, Copy, Clone, Eq(RuntimeFn));
 /// What a `call` calls. `Direct` names an entry of `Body.fns`. `Indirect`
 /// calls the function value its operand holds, whose type is the exact
-/// function type. `Dyn` calls a trait member through the receiver operand's
+/// function type; `def_sig` is that type as the DEFINITION writes it when
+/// the value is, or is read out of, a parameter of a generic body
+/// (`f : (fn(x : &T) -> T)` at `T := H`: the operand's type says `H` twice
+/// and only `def_sig` says that the result is the type variable, so it holds
+/// what `T` holds and not the reference `x`). Anywhere else `def_sig` is the
+/// operand's own type. The loans pass reads the call from `def_sig`, as it
+/// reads a `Closure`'s; rule V4 wants both callable with one number of
+/// parameters. `Dyn` calls a trait member through the receiver operand's
 /// vtable. `Closure` calls a closure through its trait; `sig` is the trait's
 /// `call` member as the slot's type instantiates it (an `FnTraitT`), and
 /// `def_sig` the same member as the DEFINITION writes the slot: when the
@@ -380,7 +387,7 @@ derive(RuntimeFn, Copy, Clone, Eq(RuntimeFn));
 /// the builtin's type as the evaluator typed this call (a `Func`).
 Callee :: enum(
   Direct(f : FnRefId),
-  Indirect(target : Operand),
+  Indirect(target : Operand, def_sig : TypeValue),
   Dyn(member : MemberId, recv : Operand),
   Closure(trait_ : ClosureTrait, recv : Operand, sig : TypeValue, def_sig : TypeValue),
   Runtime(f : RuntimeFn, sig : TypeValue)
@@ -1055,7 +1062,7 @@ call_operands :: (
   match(
     callee,
     .Direct(_) => (),
-    .Indirect(target) => out.push(target.*),
+    .Indirect(target, _) => out.push(target.*),
     .Dyn(_, recv) => out.push(recv.*),
     .Closure(_, recv, _, _) => out.push(recv.*),
     .Runtime(_, _) => ()
