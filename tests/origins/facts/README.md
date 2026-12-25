@@ -21,9 +21,7 @@ the header `// expect: E0xxx | accept`, as there, and is a unit `review/<name>` 
 The first set is an independent review's of 2026-12-24: 18 programs that are a use-after-free where a borrow rule
 accepts them (`f*`, `extra-*`) and 4 right ones a stricter rule refused (`r*`). Each names the review's hole in its
 second line; the holes of the tree checker have their `issues/` docs, named by the `hole` rows below. The pass
-rejects all 18. Two of the right ones fail the gate until the pass is right about them: `review/r01-loop-field-text`
-and `review/r02-field-of-t-through-payload` (a payload typed `&T`, where `T` has an origin of its own at the
-instance, loses that origin's position).
+rejects all 18 and accepts the four right ones.
 
 The second set (`sr-*`, 35 programs) is from the parked lane deref-store-root (`v0292/deref-store-root`), which
 closed the same holes in the tree checker before the pass took them over. They are the rows of that lane, of 306,
@@ -38,7 +36,7 @@ the top of a loop's body and pushed into below it.
 Three pairs of 2026-12-25 are stores the tree checker does not see at a call, each with its accepted twin `-pos`:
 `where-bound-sink-store` (through `where(S <: Sink(R))`), `where-bound-fnmut-store` (through
 `where(F <: (FnMut(arg : R) -> unit))`) and `closure-param-outer-origin-store` (a closure whose parameter spells an
-outer origin). The pass rejects the first and the third; the second fails the gate until the pass rejects it too.
+outer origin). The pass rejects all three (the second since the tree of combined-12).
 
 `r01-loop-field-text-renamed` is `r01-loop-field-text` with its origin parameter named `q`: the tree checker
 accepts one and refuses the other, and both are right.
