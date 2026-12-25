@@ -665,7 +665,7 @@ _two_phase :: (fn(read_in_argument : bool) -> _Built)({
 /// 3  t0 = ref(&mut, x)  two-phase, until the call of row 3
 /// 3  call(f, move t0, copy h.* | copy h)
 /// ```
-_two_phase_holder :: (fn(reads_number : bool) -> _Built)({
+_two_phase_holder :: (fn(through : bool, bare : bool) -> _Built)({
   mut(c) := _C.new("two_phase_holder", BodyKind.Function, u32(0));
   x := c.local(LocalKind.Named, "x", u32(0));
   h := c.local_ref(LocalKind.Named, "h");
@@ -682,10 +682,15 @@ _two_phase_holder :: (fn(reads_number : bool) -> _Built)({
   c.at(u32(3));
   c.ref2(t0, x_, call);
   c.bind(call);
-  c.call(.None, &_l2(_mv(t0_), Operand.Copy(place : if(reads_number, behind, h_))));
+  c.call(.None, &_l2(_mv(t0_), Operand.Copy(place : if(through, behind, h_))));
   c.at(u32(4));
   c.ret();
-  c.done()
+  mut(built) := c.done();
+  // The facts of what an operand's type holds, which the derivation writes.
+  if(bare, {
+    built.facts.bare.set(usize(behind));
+  });
+  built
 });
 /// `.{ a : &mut x, b : &x }`: the second operand's `ref` meets the first's
 /// loan, which only an operand temporary of the aggregate holds.
@@ -2423,11 +2428,12 @@ test("loans solve: an access through a raw pointer reads the pointer", {
 });
 test("loans solve: C2, a two-phase operand is a shared loan until its call", {
   assert(_is(&_two_phase(false), Switches.all(), "E0910@2:C2"), "`f(&mut x, &x)` is not E0910 at the call");
-  // An operand that reads a number through a holder carries no origin: the
-  // holder has ended when the call begins. The holder itself as an operand
-  // is live at the activation.
-  assert(_accepted(&_two_phase_holder(true)), "`f(&mut x, h.*)`, the last use of `h`, is refused");
-  assert(_is(&_two_phase_holder(false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h)` is not E0911 at the call");
+  // An operand read through a holder whose type has no origin position
+  // carries none: the holder has ended when the call begins. One that may
+  // carry an origin, and the holder itself, are live at the activation.
+  assert(_accepted(&_two_phase_holder(true, true)), "`f(&mut x, h.*)`, the last use of `h`, is refused");
+  assert(_is(&_two_phase_holder(true, false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h.*)` with an origin in `h.*` is not E0911 at the call");
+  assert(_is(&_two_phase_holder(false, false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h)` is not E0911 at the call");
   assert(_accepted(&_two_phase(true)), "`x.push(x.len())` is refused");
   assert(_accepted(&_repoint_in_argument()), "a receiver re-pointed in an argument is refused (probe e3)");
 });
