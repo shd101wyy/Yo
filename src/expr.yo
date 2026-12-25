@@ -1923,6 +1923,30 @@ is_function_boundary_arrow :: (fn(e : &AstExpr) -> bool)(
     Rc(.FnCall(_, _, _, _, _)) => false
   )
 );
+/// A function or closure literal, whose `return`s are its own:
+/// `x => e`, `x -> e` (`is_function_boundary_arrow`), and an applied literal
+/// `(fn(...) -> R)(body)`, whose callee is the infix `->` over the head
+/// `fn(...)` (also `unsafe_fn`, `Fn`, `FnMut`, `FnOnce`).
+is_function_literal :: (fn(e : &AstExpr, ensures(!literal || ast_expr_is_fn_call(e))) -> (literal : bool))(
+  is_function_boundary_arrow(e) || match(
+    e,
+    Rc(.FnCall(_, lit_f, _, _, _)) => (
+      ast_expr_is_fn_call_of(&lit_f.*, "->", Option(usize).Some(usize(2))) && match(
+        &lit_f.*,
+        Rc(.FnCall(_, _, Rc(lit_fa), _, _)) => match(
+          lit_fa.get(usize(0)).cloned(),
+          .Some(Rc(.FnCall(_, Rc(.Atom(_, lit_ht)), _, _, _))) => {
+            hv := lit_ht.*.value.*.clone();
+            (hv == BK_FN) || (hv == BK_UNSAFE_FN) || (hv == BK_FN_TRAIT) || (hv == BK_FN_ONCE_TRAIT) || (hv == BK_FN_MUT_TRAIT)
+          },
+          _ => false
+        ),
+        Rc(.Atom(..)) => false
+      )
+    ),
+    Rc(.Atom(..)) => false
+  )
+);
 // `expr_tree_contains_return` lives in `./expr-traversal.yo`.
 export(BK_FN, BK_UNSAFE_FN, BK_FN_TRAIT, BK_FN_ONCE_TRAIT, BK_FN_MUT_TRAIT, BK_ATOMIC, BK_STRUCT, BK_NEWTYPE, BK_ENUM, BK_UNION);
 export(BK_TRAIT, BK_IMPL_UPPER, BK_IMPL_LOWER, BK_PTR);
@@ -3784,7 +3808,7 @@ export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_
 export(desugar_if_calls, desugar_program_if_calls);
 
 export(expect_expr_to_be_fn_call_of);
-export(is_function_boundary_arrow);
+export(is_function_boundary_arrow, is_function_literal);
 export(alloc_global_expr_id, next_global_expr_id, clone_expr_fresh_ids, cloned_expr_node_count, note_rewritten_node, note_rewritten_node_as, note_transparent_node, transparent_operand_id, ast_transparent_node, ast_call_is_deref_read, note_owner_deref, owner_deref_object, make_owner_deref_call, ast_rewritten_node, ast_rewritten_view);
 /// Wrap `body` in a synthetic `begin(body)` call when it is not already a
 /// `begin(...)` node. The wrap gives even a bare-atom body the begin
