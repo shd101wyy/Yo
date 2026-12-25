@@ -46,6 +46,8 @@ test("Equal strings are two objects", {
   assert(unsafe(addr_of(_S)) == unsafe(addr_of(_S)), "one constant has one address");
   assert(unsafe(addr_of(_S)) != unsafe(addr_of(_R)), "two constants have two");
 });
+_y_of :: (fn(p : *_Pt) -> i32)(unsafe(p.*.y));
+_POINTS_FIELD :: unsafe(addr_of(_L.to.x));
 test("A field's address is inside the constant's object", {
   assert(unsafe(addr_of(_P)) != unsafe(addr_of(_Q)), "two equal structs");
   assert(unsafe(_same((*i32)(addr_of(_P)), addr_of(_P.x))), "the first field starts the struct");
@@ -55,13 +57,14 @@ test("A field's address is inside the constant's object", {
     addr_of(_P.y).* = i32(8);
     ()
   });
-  assert(unsafe(addr_of(_P).*.y) == i32(8), "a write through the field's address is the struct's");
-  assert(unsafe(addr_of(_Q).*.y) == i32(1), "and not the equal struct's");
+  assert(unsafe(_y_of(addr_of(_P))) == i32(8), "a write through the field's address is the struct's");
+  assert(unsafe(_y_of(addr_of(_Q))) == i32(1), "and not the equal struct's");
 });
 test("A nested field's address is inside the outermost constant", {
   assert(unsafe(_same((*i32)(addr_of(_L)), addr_of(_L.from.x))), "the first leaf starts the object");
   assert(!unsafe(_same(addr_of(_L.from.y), addr_of(_L.to.y))), "equal parts are apart");
   assert(unsafe(_same(addr_of(_L.to.x), (*i32)(addr_of(_L.to)))), "a part and its first field");
+  assert(unsafe(_same(_POINTS_FIELD, addr_of(_L.to.x))), "held by another constant");
 });
 test("An element's address is inside the constant array", {
   (i : usize) = usize(1);
@@ -203,6 +206,6 @@ _slot_of_copy :: (fn(wanted : i32) -> *i32)({
 });
 test("A constant of an unrolled loop is one object for each copy", {
   assert(unsafe(_same(_slot_of_copy(i32(1)), _slot_of_copy(i32(1)))), "one copy");
-  assert(!(unsafe(_same(_slot_of_copy(i32(0)), _slot_of_copy(i32(1))))), "the first copy and the second");
-  assert(!(unsafe(_same(_slot_of_copy(i32(1)), _slot_of_copy(i32(2))))), "the second and the third");
+  assert(!unsafe(_same(_slot_of_copy(i32(0)), _slot_of_copy(i32(1)))), "the first copy and the second");
+  assert(!unsafe(_same(_slot_of_copy(i32(1)), _slot_of_copy(i32(2)))), "the second and the third");
 });

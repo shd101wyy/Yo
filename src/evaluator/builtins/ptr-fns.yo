@@ -1069,13 +1069,16 @@ evaluate_address_call :: (
       .None => Option(EvalValue).None
     )
   );
-  // A field of a constant struct (`addr_of(C.f)`) has no `comptime_ref` in
-  // code that runs: its address is known all the same.
+  // A field of a constant struct (`addr_of(C.f)`) has no `comptime_ref`, and
+  // another constant may hold its address. In a function body the pointer
+  // stays a run-time value: a compile-time store through it would write a
+  // copy, and codegen has the address from the place itself
+  // (`_lent_constant_address`).
   ptr_place_val_opt := cond(
     ptr_mutable_place_val_opt.is_some() => ptr_mutable_place_val_opt,
     true => match(
       arg_info.value(),
-      .Some(part) => if(const_place.is_some() && !ctx.is_executing && is_constant_data(&part), Option(EvalValue).Some(Rc.new(EvalValueNode.PtrVal(_cell1(&part), usize(0), .None, const_place.clone()))), Option(EvalValue).None),
+      .Some(part) => if(const_place.is_some() && ctx.is_evaluating_function_body_or_async_block.is_none() && is_constant_data(&part), Option(EvalValue).Some(Rc.new(EvalValueNode.PtrVal(_cell1(&part), usize(0), .None, const_place.clone()))), Option(EvalValue).None),
       .None => Option(EvalValue).None
     )
   );
