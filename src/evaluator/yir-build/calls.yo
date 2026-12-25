@@ -1399,7 +1399,9 @@ _trait_of_slot :: (
     ensures(match(&found, .Some(t) => match(t, Rc(.FnTraitT({ base_name : _ })) => true, _ => false), .None => true))
   ) -> (found : Option(TypeValue))
 )({
-  bounds := match(slot, Rc(.SomeT({ bounds : b })) => b.required(), _ => return(.None));
+  // A by-value slot of a binder is a `ValueSlot` around it.
+  held := if(t_slot_is_borrow(slot), Rc.clone(slot.*), t_slot_pointee(slot));
+  bounds := match(&held, Rc(.SomeT({ bounds : b })) => b.required(), _ => return(.None));
   (mut(only) : Option(TypeValue)) = .None;
   (mut(i) : usize) = usize(0);
   while(i < bounds.len(), i = (i + usize(1)), {
