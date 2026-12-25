@@ -105,7 +105,7 @@ pragma(Pragma.AllowUnsafe);
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members, set_in_process_compile_fn } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
-{ yir_on, yir_print_report } :: import("./evaluator/yir-build/build.yo");
+{ YirMode, yir_on, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
@@ -118,6 +118,9 @@ pragma(Pragma.AllowUnsafe);
 { HashMap } :: import("std/collections/hash-map");
 { remove_store_tree, gc_store } :: import("./fetch.yo");
 { unchecked_clause_ids, unchecked_clauses_report, judge_written_specs, spec_baseline_lines, read_spec_baseline, spec_baseline_reason, SPEC_BASELINE_FILENAME } :: import("./verifier/driver.yo");
+{ Bodies } :: import("./verifier/yir/gen.yo");
+{ BodyKind } :: import("./yir/body.yo");
+{ CheckRow, Proofs, prove_checks, unchecked_rows, proofs_summary, sort_rows, rows_text, rows_json, row_is_of, row_explained } :: import("./verifier/prove.yo");
 { set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
@@ -926,6 +929,65 @@ _check_written_specs :: (fn(tasks : &ArrayList(VerifyTask), ensures(r || (g_spec
   });
   g_spec_reported = reported;
   errors.is_empty()
+});
+/// What a `check --report` was asked to print.
+_ReportOptions :: struct(json : bool, explain : Option(String));
+derive(_ReportOptions, Clone);
+/// From here on every body that is evaluated is lowered and kept, so that its
+/// checks can be proved (`_prove_kept_bodies`). A body the lowering cannot
+/// explain is left out and does not end the command.
+_keep_bodies_to_prove :: (fn(ensures(yir_on())) -> unit)({
+  yir_keep_bodies(true);
+  yir_set_mode(YirMode.All);
+});
+/// Prove what can be proved of the checks written in the modules the command
+/// reads as its own (PROOF_KERNEL §11.2, KR). The other bodies, std's among
+/// them, are read where one of these calls them. A test's body and what a
+/// test file declares are run, not proved. The bodies are dropped, and no
+/// further one is lowered.
+_prove_kept_bodies :: (fn(std_path : &String, io : Io, ensures(!yir_on())) -> (r : Proofs))({
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  _faults := yir_take_faults();
+  mut(bodies) := Bodies.new();
+  mut(which) := ArrayList(usize).new();
+  for(yir_take_bodies(), body => {
+    file := body.key.at.*.module_path.*.clone();
+    if((body.kind != BodyKind.Test) && _is_verify_target(&file) && !file.ends_with(".test.yo"), which.push(bodies.all.len()));
+    bodies.add(body);
+  });
+  prove_checks(&bodies, &which, std_path, io)
+});
+/// Print what `yo check --report` found on stdout, and forget the unchecked
+/// clauses, whose rows are part of it. The summary goes to stderr, as the
+/// unchecked count does.
+_print_check_report :: (fn(proofs : &Proofs, opts : &_ReportOptions, ensures(g_unchecked_clause_ids.clone().is_empty() || r.is_err())) -> (r : Result(unit, AnyError)))({
+  ids := g_unchecked_clause_ids.clone();
+  g_unchecked_clause_ids = ArrayList(String).new();
+  g_unchecked_clause_seen = HashSet(String).new();
+  mut(rows) := proofs.rows.clone();
+  rows.extend(unchecked_rows(&ids));
+  sort_rows(&mut rows);
+  match(
+    &opts.explain,
+    .Some(name) => {
+      mut(of) := ArrayList(CheckRow).new();
+      for(rows, row => if(row_is_of(&row, name), of.push(row)));
+      rows = of;
+      if(rows.is_empty(), {
+        return(.Err(dyn(Box.new(`check: no function named \`${name.*}\` has a check in the files given`))));
+      });
+    },
+    .None => ()
+  );
+  cond(
+    opts.json => println(&rows_json(proofs, &rows, ids.len())),
+    opts.explain.is_some() => for(&rows, row => println(&row_explained(row))),
+    !rows.is_empty() => println(&rows_text(&rows)),
+    true => ()
+  );
+  eprintln(&proofs_summary(proofs, ids.len()));
+  .Ok(())
 });
 /// Report the unchecked clauses collected so far, then forget them: their count
 /// and the first few on stderr when there are any, or, when `yo build` runs this compile
@@ -3402,6 +3464,9 @@ run_check :: (
   (watch_once : bool) = false;
   (test_bodies : bool) = false;
   (poll_ms : u64) = u64(200);
+  (report : bool) = false;
+  (report_json : bool) = false;
+  (explain : Option(String)) = .None;
   (ai : usize) = usize(2);
   while(ai < argv.len(), {
     a := argv(ai).clone();
@@ -3427,13 +3492,29 @@ run_check :: (
         test_bodies = true;
         ai = (ai + usize(1));
       },
+      (a == "--report") => {
+        report = true;
+        ai = (ai + usize(1));
+      },
+      (a == "--format") => {
+        format := try(_arg_val_req(argv, ai, String.from("--format")));
+        if((format != "json") && (format != "text"), {
+          return(.Err(dyn(Box.new(`check: unknown --format '${format}' (text or json)`))));
+        });
+        report_json = (format == "json");
+        ai = (ai + usize(2));
+      },
+      (a == "--explain") => {
+        explain = .Some(try(_arg_val_req(argv, ai, String.from("--explain"))));
+        ai = (ai + usize(2));
+      },
       (a == "--poll-ms") => {
         pv := try(_arg_val_req(argv, ai, String.from("--poll-ms")));
         poll_ms = match(pv.parse(u64).ok(), .Some(n) => n, .None => u64(200));
         ai = (ai + usize(2));
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`check: unknown option '${a}'. Usage: yo check <input.yo | dir>... [--exclude PATH] [--test-bodies] [--watch | --watch-once] [--poll-ms N]`))));
+        return(.Err(dyn(Box.new(`check: unknown option '${a}'. Usage: yo check <input.yo | dir>... [--exclude PATH] [--report [--format text|json] [--explain FN]] [--test-bodies] [--watch | --watch-once] [--poll-ms N]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -3443,6 +3524,9 @@ run_check :: (
   });
   if(target_paths.len() == usize(0), {
     return(.Err(dyn(Box.new(`check: missing input file. Usage: yo check <input.yo | dir>...`))));
+  });
+  if(!report && (report_json || explain.is_some()), {
+    return(.Err(dyn(Box.new(`check: --format and --explain go with --report`))));
   });
   // Every path is checked, in argument order, each file once
   // (issues/fixed/2026-11-26-yo-check-with-several-file-arguments-checks-only-the-last-and-exits-0.md).
@@ -3482,6 +3566,7 @@ run_check :: (
   // table is on.
   set_retain_walk_contexts(watch || watch_once);
   set_owner_logs_enabled(watch || watch_once);
+  if(report, _keep_bodies_to_prove());
   // The YIR builder reads what codegen reads (a destructuring's lends, an
   // arm's entry drops, a match's mode), so the knob keeps those tables.
   set_codegen_tables_enabled(yir_on());
@@ -3528,7 +3613,11 @@ run_check :: (
     );
     fi = (fi + usize(1));
   });
-  try(_report_unchecked_clauses(&Option(String).None, io));
+  if(
+    report,
+    try(_print_check_report(&_prove_kept_bodies(&std_path, io), &_ReportOptions(json : report_json, explain : explain))),
+    try(_report_unchecked_clauses(&Option(String).None, io))
+  );
   if(total > usize(1), {
     passed := (total - failed);
     emit_chatter(`check: ${passed.to_string()}/${total.to_string()} file(s) passed`);
@@ -12828,6 +12917,9 @@ over them — use 'yo compile --skip-c-compiler' to catch that class.
 
 Options:
   --exclude <path>          Exclude a directory/file (repeatable)
+  --report                  List every check of the files: proved, runs or cannot run
+  --format <text|json>      The form of the report
+  --explain <fn>            With --report: the checks of one function, with the reasons
   --watch                   Re-check on source changes
   --watch-once              One watch iteration (for scripting)
   --poll-ms <ms>            Watch poll interval
@@ -12836,6 +12928,7 @@ Options:
 Examples:
   $ yo check ./src
   $ yo check a.yo b.yo
+  $ yo check a.yo --report --explain push
   $ yo check ./std --exclude std/libc`,
         `用法：yo check <file-or-dir>... [options]
 
@@ -12846,6 +12939,9 @@ Examples:
 
 选项：
   --exclude <path>          排除目录/文件（可重复）
+  --report                  列出这些文件的每一项检查：proved、runs 或 cannot run
+  --format <text|json>      报告的格式
+  --explain <fn>            与 --report 同用：某个函数的检查及原因
   --watch                   源码变化时重新检查
   --watch-once              只做一轮监听检查（供脚本使用）
   --poll-ms <ms>            监听轮询间隔
@@ -12854,6 +12950,7 @@ Examples:
 示例：
   $ yo check ./src
   $ yo check a.yo b.yo
+  $ yo check a.yo --report --explain push
   $ yo check ./std --exclude std/libc`
       )
     ),

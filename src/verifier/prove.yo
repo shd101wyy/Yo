@@ -19,6 +19,8 @@
 { HashSet } :: import("std/collections/hash-set");
 { Path } :: import("std/path");
 { sha256_hex } :: import("std/crypto/sha256");
+json :: import("std/encoding/json");
+{ JsonValue } :: import("std/encoding/json");
 { canonical_module_path } :: import("../utils.yo");
 { CheckKind } :: import("../yir/body.yo");
 { package_root } :: import("../manifest.yo");
@@ -232,4 +234,125 @@ proved_set :: (fn(rows : &ArrayList(CheckRow), ensures(r.len() == usize(8))) -> 
   ids.sort();
   sha256_hex(&ids.join("\n").into_bytes()).substring(usize(0), usize(8))
 });
+// ---------------------------------------------------------------------------
+// The report
+// ---------------------------------------------------------------------------
+/// The rows of the clauses that nothing checks at run time, from their ids
+/// (`unchecked_clause_ids`: `<kind of function>@<file>:<row>:<column> <clause>`).
+unchecked_rows :: (fn(ids : &ArrayList(String), ensures(r.len() == ids.len())) -> (r : ArrayList(CheckRow)))({
+  mut(rows) := ArrayList(CheckRow).new();
+  for(ids, id => {
+    space := id.find(" ").unwrap_or(id.len());
+    from := match(id.find("@"), .Some(n) => if(n < space, n + usize(1), usize(0)), .None => usize(0));
+    clause := id.substring(space, id.len()).trim().to_string();
+    rows.push(
+      CheckRow(
+        at : id.substring(from, space),
+        function : String.new(),
+        instance : String.new(),
+        kind : match(clause.find("#"), .Some(n) => clause.substring(usize(0), n), .None => clause),
+        callee : .None,
+        status : CheckStatus.CannotRun,
+        why : `nothing checks it at run time, and no command proves it in this release`,
+        through : ArrayList(String).new(),
+        id : id.clone()
+      )
+    );
+  });
+  rows
+});
+/// The line a command ends with: how many checks the package has, how many
+/// are proved and the name of that set, and how many clauses nothing checks.
+proofs_summary :: (fn(p : &Proofs, unchecked : usize, ensures(r.starts_with("contracts: "))) -> (r : String))({
+  mut(out) := `contracts: ${p.rows.len()} check(s), ${proved_count(&p.rows)} proved (set ${proved_set(&p.rows)}); every check still runs`;
+  if(unchecked > usize(0), out.push_str(`; ${unchecked} clause(s) unchecked`.as_str()));
+  if(!p.closed.is_empty(), out.push_str(`; nothing could be proved: ${p.closed}`.as_str()));
+  out
+});
+/// Where a row stands in the report: by file, then by row and column as
+/// numbers.
+_order_key :: (fn(row : &CheckRow, ensures(r.len() >= row.at.len())) -> (r : String))({
+  parts := row.at.split(":").map(p => p.to_string()).collect(ArrayList(String));
+  mut(out) := String.new();
+  for(parts.indices(), n => {
+    if(n > usize(0), out.push_str(":"));
+    if((n + usize(2)) >= parts.len(), {
+      (mut(pad) : usize) = parts(n).len();
+      while(pad < usize(10), pad = (pad + usize(1)), out.push_str("0"));
+    });
+    out.push_str(parts(n).as_str());
+  });
+  out
+});
+/// `rows` in the order of the source.
+sort_rows :: (fn(rows : &mut ArrayList(CheckRow), ensures(rows.len() == old(rows.len()))) -> unit)(
+  rows.sort_by(&mut ((a, b) => _order_key(a).cmp(&_order_key(b))))
+);
+_what_text :: (fn(row : &CheckRow, ensures(r.len() >= row.kind.len())) -> (r : String))(
+  match(&row.callee, .Some(c) => `${row.kind} of ${c.*}`, .None => row.kind.clone())
+);
+/// The report as text, one line for each row.
+rows_text :: (fn(rows : &ArrayList(CheckRow), ensures(rows.is_empty() == r.is_empty())) -> (r : String))({
+  mut(out) := ArrayList(String).new();
+  for(rows, row => {
+    why := if(row.why.is_empty(), String.new(), ` (${row.why})`);
+    of := if(row.instance.is_empty(), String.new(), ` in ${row.instance}`);
+    out.push(`${row.at}: ${_what_text(row)}${of}: ${status_text(row.status)}${why}`);
+  });
+  out.join("\n")
+});
+_strings_json :: (fn(xs : &ArrayList(String), ensures(match(&r, .Array(items) => (items.len() == xs.len()), _ => false))) -> (r : JsonValue))({
+  mut(items) := ArrayList(JsonValue).new();
+  for(xs, x => items.push(JsonValue.Str(value : x.clone())));
+  JsonValue.Array(items : items)
+});
+_field :: (fn(keys : &mut ArrayList(String), vals : &mut ArrayList(JsonValue), key : &str, val : JsonValue, ensures(vals.len() == (old(vals.len()) + usize(1)))) -> unit)({
+  keys.push(key.to_string());
+  vals.push(val);
+});
+/// The report as one JSON object: `summary`, and `checks` with one object for
+/// each row.
+rows_json :: (fn(p : &Proofs, rows : &ArrayList(CheckRow), unchecked : usize, ensures(r.starts_with("{"))) -> (r : String))({
+  mut(checks) := ArrayList(JsonValue).new();
+  for(rows, row => {
+    mut(keys) := ArrayList(String).new();
+    mut(vals) := ArrayList(JsonValue).new();
+    _field(&mut keys, &mut vals, "at", JsonValue.Str(value : row.at.clone()));
+    _field(&mut keys, &mut vals, "function", JsonValue.Str(value : row.function.clone()));
+    _field(&mut keys, &mut vals, "instance", JsonValue.Str(value : row.instance.clone()));
+    _field(&mut keys, &mut vals, "kind", JsonValue.Str(value : row.kind.clone()));
+    _field(&mut keys, &mut vals, "callee", match(&row.callee, .Some(c) => JsonValue.Str(value : c.clone()), .None => JsonValue.Null));
+    _field(&mut keys, &mut vals, "status", JsonValue.Str(value : status_text(row.status)));
+    _field(&mut keys, &mut vals, "why", JsonValue.Str(value : row.why.clone()));
+    _field(&mut keys, &mut vals, "through", _strings_json(&row.through));
+    checks.push(JsonValue.Object(keys : keys, values : vals));
+  });
+  mut(keys) := ArrayList(String).new();
+  mut(vals) := ArrayList(JsonValue).new();
+  _field(&mut keys, &mut vals, "checks", JsonValue.Int(value : i64(p.rows.len())));
+  _field(&mut keys, &mut vals, "proved", JsonValue.Int(value : i64(proved_count(&p.rows))));
+  _field(&mut keys, &mut vals, "set", JsonValue.Str(value : proved_set(&p.rows)));
+  _field(&mut keys, &mut vals, "unchecked", JsonValue.Int(value : i64(unchecked)));
+  _field(&mut keys, &mut vals, "not_proving", if(p.closed.is_empty(), JsonValue.Null, JsonValue.Str(value : p.closed.clone())));
+  summary := JsonValue.Object(keys : keys, values : vals);
+  mut(top) := ArrayList(String).new();
+  mut(parts) := ArrayList(JsonValue).new();
+  _field(&mut top, &mut parts, "summary", summary);
+  _field(&mut top, &mut parts, "checks", JsonValue.Array(items : checks));
+  json.stringify(JsonValue.Object(keys : top, values : parts))
+});
+/// Whether `row` is a check of the function `name`: its whole name, or the
+/// part after a dot (`push` for `Stack.push`).
+row_is_of :: (fn(row : &CheckRow, name : &String, ensures(!r || (row.function.len() >= name.len()))) -> (r : bool))(
+  (row.function == name.*) || row.function.ends_with(`.${name.*}`)
+);
+/// What is known of one row, for `--explain`.
+row_explained :: (fn(row : &CheckRow, ensures(r.len() > usize(0))) -> (r : String))({
+  mut(out) := `${row.at}: ${_what_text(row)}: ${status_text(row.status)}`;
+  if(!row.instance.is_empty(), out.push_str(`\n  instance: ${row.instance}`.as_str()));
+  if(!row.why.is_empty(), out.push_str(`\n  why: ${row.why}`.as_str()));
+  if(!row.through.is_empty(), out.push_str(`\n  reads the body of: ${row.through.join(", ")}`.as_str()));
+  out
+});
 export(CheckStatus, status_text, CheckRow, kind_text, Proofs, prove_checks, proved_count, proved_set);
+export(unchecked_rows, proofs_summary, sort_rows, rows_text, rows_json, row_is_of, row_explained);
