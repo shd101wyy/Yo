@@ -1,0 +1,681 @@
+# The LLVM backend: the default before v0.3.0, with the C backend kept
+
+**Status: DECIDED 2026-12-25, not built. The maintainer decided the three points that were open. The design adviser
+audited the proposal of PR #2738 again and wrote this plan under the standing instruction to take the adviser's
+recommendation on a design matter; the ruling and its reasons are
+[`VERDICTS-137`](../verdicts/VERDICTS-137-llvm-is-the-default-backend-and-c-stays.md). Registry rows:
+`LLVM_BACKEND.LB-D1` to `LB-D10`.** §12 lists what the maintainer may want to overturn.
+
+> **The maintainer, 2026-12-25:** "Please take over the PR 2738 and do a thorough audit on LLVM backend again. I would
+> like to make it the default backend while still maintaining the C backend, like Zig. And I also would like to have it
+> shipped before v0.3.0 so please also plan it and update the ROADMAP.md."
+
+So three things are not open: LLVM becomes the default, the C backend is maintained, and it ships before v0.3.0. This
+document is how, in what order, and what it costs and moves.
+
+**M** marks a figure measured for this plan on 2026-12-25 (machine L: WSL2, Ryzen AI Max+ 395, loaded; clang 18.1.8 to
+22.1.8, zig 0.16.0, emscripten 4.0.12; the Mac mini for Apple clang 21.0.0). The commands and the raw tables are in
+the coordination log `coord-logs/v94/llvm/measurements.md`, and §11 says how to repeat each. **R** marks a fact read
+from the tree at `origin/develop` `c2eb64adf8` or from a named source. *Judgment* marks an assessment: every size and
+every date in this file is one. Nothing was built.
+
+The first draft of this file was a proposal by another tool, for an optional backend after v0.2.99. Its probes of
+clang, gcc and the sanitizer link, and its overflow-check timings, are kept in §11 with their source. §10 lists what
+it had wrong.
+
+Touches: LOWERED_IR.L-D1, LOWERED_IR.L-D7, TARGET_TRIPLES.rust-triple, PROOF_KERNEL.K-D13
+
+`L-D1` gains a reader. `L-D7`'s freeze stands, and a second reader of the form is stated not to be what it freezes
+(LOWERED_IR §16). `rust-triple` is kept: the backend is a flag, never a triple. `K-D13` is kept: the freeze of
+v0.2.95 to v0.2.99 admits one more thing, a second printer that changes no default.
+
+## 1. The decisions
+
+| # | Question | Decision |
+| --- | --- | --- |
+| LB-D1 | What ships, and when? | **LLVM is the default backend before v0.3.0, per target and by gate (§7), and the C backend stays a maintained backend with jobs of its own (§7.3).** v0.2.100 flips Linux and macOS. Windows flips when its gate holds, which may be after v0.3.0. The two wasm targets stay on C |
+| LB-D2 | How does `yo` produce LLVM input? | **It writes LLVM IR text, and a clang driver compiles it.** LLVM is never linked into `yo`. The text is a subset that clang 18 to 22, Apple clang 21 and `zig cc` read (M), with a table for the spellings that differ by version. A bitcode writer behind the same writer interface is the named fallback, with its triggers (§3.2) |
+| LB-D3 | What is replaced? | **One function body at a time.** An IR-printed function has the symbol, the C ABI signature and the layouts of the C that the C backend prints for it. So the backends mix function by function inside the chunked-emission layout: the shared header and chunk 0 stay C, and a chunk's bodies may be IR (§3.1) |
+| LB-D4 | Who knows a layout? | **Yo computes it, and the C compiler checks it.** `layout_of(type, triple)` by C's rules; the C backend prints one `_Static_assert` per type and field, so every C compile of every CI leg checks the engine. What only C defines (an extern type, a type of the runtime's header) is asked of clang once and cached (§3.3) |
+| LB-D5 | Who knows the C ABI? | **Yo lowers each C prototype itself, and clang checks every one.** Four families of rules. clang prints the lowered signature of any prototype for any triple on one machine with no sysroot (M: seven tried), and that is the oracle, on every prototype of the corpus (§3.4) |
+| LB-D6 | What stays C? | **Everything only C can say.** The runtime templates, mimalloc, every name of a `c_include` (a macro, an inline function, a renamed symbol), a varargs body, the `main` wrapper. They are in the C unit, which the C backend's own printers write (§3.5) |
+| LB-D7 | Undefined behaviour? | **The printer writes no flag, attribute or `unreachable` whose condition it has not established.** Each one it ever writes is a row of §3.6 with its proof and its switch |
+| LB-D8 | What of the facts C cannot say? | **None before v0.3.0.** `noalias`, `dereferenceable`, `!range` and `llvm.assume` are worth having (M: 3.1x on a struct updated through `&mut`), and each rests on the borrow checker or the prover being right. They come after B4 has decided for a release, each behind its own gate (§3.7) |
+| LB-D9 | A machine without clang? | **An error that names the two remedies, never a switch of backend.** The default backend is a function of the target alone. No toolchain is bundled before v0.3.0; `zig cc` reads IR (M), so a later bundle can be Zig's (§3.9) |
+| LB-D10 | When does it start? | **Now, beside the YIR campaign, as a reader of the form** with the status KY has (LOWERED_IR §16). It is one step behind the C printer and in no gate of the campaign. YIR gains four things while its lanes are open (§4) |
+
+## 2. What "like Zig" means
+
+Read from Zig's repository and release notes (R; §11 has the sources).
+
+| | Zig | Yo, by this plan |
+| --- | --- | --- |
+| Which builds use LLVM | Release builds, and Debug where no backend of its own is ready. Since 0.15.1 its own x86_64 backend is the Debug default, except on NetBSD, OpenBSD and Windows | Every build of a flipped target. Yo has no backend of its own and plans none |
+| How LLVM input is made | Its own writer: "Zig now generates LLVM bitcode module files directly and then passes those to LLVM" (0.12.0). A compiler built without LLVM "can still produce `.bc` files", to be compiled "via separately installed Clang" | Its own writer of IR text, compiled by a separately installed clang. Text first, because it can be read, diffed and verified by `llvm-as`; bitcode is the fallback (§3.2) |
+| Is LLVM linked in | Yes today, and the plan is to stop: "make the main zig executable no longer depend on LLVM, LLD, and Clang libraries" (issue 16270, open). The reasons given: a compiler that only a C compiler is needed to build, a binary of 5 MiB in place of 150 MiB, fewer problems with distributions | Never. `yo` stays a program that `yo.c` and any C compiler build |
+| What the C backend is for | The bootstrap: `cc bootstrap.c` builds a `zig2` with no LLVM in it. And a target LLVM lacks | The bootstrap (`yo.c`, the seed chain, CI's cross-emit), gcc, the two wasm targets, and the C unit of every LLVM build |
+| How the C backend stays working | Every build from source goes through it | The same, and §7.3: every LLVM build compiles C that the C backend's declaration printers wrote, the twin compilers compare the two on every battery, and one workflow runs the suite through C |
+| What Zig gave up | A build without LLVM lacks "Release mode optimizations", the "Ability to compile C, C++, Objective-C, and Objective-C++ files", the "Ability to provide libc when cross-compiling" and more. Each release is tied to one LLVM (0.15.1: LLVM 20.1.8) | Without a clang the default backend does not run, and `--backend c` with gcc does. Yo is tied to a range of clang versions, not to one, and pays for that with the version table |
+| The toolchain in the download | clang, lld and libc for every target in one binary | Not in this plan's releases (§3.9) |
+
+What fits Yo: the writer of its own, the separate clang, the C backend as the bootstrap, and a default that follows
+gates. What does not: linking LLVM (Zig is leaving it), a backend of Yo's own (nobody asks for one), and the bundled
+toolchain as a condition of the flip (macOS and Windows users have a clang already, §3.9).
+
+## 3. The design
+
+### 3.1 The unit: a body, inside the chunked layout
+
+[`CHUNKED_C_EMISSION`](../reference/CHUNKED_C_EMISSION.md) already splits a program (R: `src/codegen/chunk-assembly.yo`):
+one shared header (the headers, every type declaration, every prototype, and the helpers that are `static` in each
+unit), chunk 0 (module-level variables, the runtime, the `dyn` scaffolding, the `main` wrapper), and chunks of function
+bodies whose prototypes are external. **The LLVM backend is that layout with the bodies printed as IR.** The header and
+chunk 0 stay C and are "the C unit".
+
+This needs one rule, LB-D3: for the same YIR body the IR function and the C function are interchangeable at link time.
+The same symbol name (from `functions/declarations.yo`, shared), the same signature after the C ABI (§3.4), the same
+size, alignment and offsets for every type (§3.3).
+
+What the rule buys:
+
+- **`auto` from the first day.** The per-function switch of LOWERED_IR (`YO_EMIT_VIA`) gets a third printer: IR, else C
+  from YIR, else the tree emitter while it exists. A body the IR printer lacks is printed as C and counted, by printer
+  and by reason. The whole compiler builds through the backend while the count falls, which is how the campaign
+  converges its own printer.
+- **The printer prints bodies only.** Globals, constant data, the `dyn` tables and wrappers, constructors, the drop
+  glue and the `main` wrapper are printed by `functions/` and `types/` as C today (R), and they stay so until a
+  measurement says one should move (§3.8).
+- **Bisection is the same switch** (§7.4).
+- **An exported symbol and a callback mean the same** under both backends.
+
+**What the mixing does not cover:**
+
+| Not covered | Why | What is done |
+| --- | --- | --- |
+| A function that is `static` or `static inline` in the shared header: the counts of a cell (`__yo_incr_rc`, `__yo_decr_rc`), `__yo_drop_<T>`, the constructors, the `dyn` wrappers, the atomics (R: the header keeps a copy in every unit) | An IR chunk includes no header, so it has no copy | In an LLVM build chunk 0 defines each one an IR body calls once, with hidden visibility, and the IR declares it. It is inlined under ThinLTO (M: none of three C helpers was left as a call in an IR function) and is a call without it. The hot ones are then written in IR (§3.8) |
+| A runtime entry that is a macro over a type name | A macro is no symbol | It gets a C function for each type it is used at, in the C unit, or the printer writes it in IR. The table of R3 (§4) says which entries these are |
+| A name of a `c_include` | It may be a macro (`errno`, `EAGAIN`, `atomic_load`), an inline function, or a symbol the header renames (`stat` on x86_64 macOS) | Always through the C unit (§3.5). An `extern("c")` name is a symbol and is called directly |
+| The two wasm targets | Mixing works there (M: `emcc main.c helper.c w.ll`, with and without ThinLTO, runs), but an indirect call traps when the function type differs at all, and nothing gates the 32-bit layout or the wasm32 ABI yet | They stay on C until their own gate (§3.10) |
+| Sanitizer builds | ASan and TSan instrument an IR function only if it carries the attribute (M); UBSan has no pass over IR at all (M) | The printer writes the attributes, so a mixed build is instrumented in both halves for ASan and TSan. UBSan sees only the C-printed functions: `ubsan.yml` stays a job of the C backend, and the printer has a self-check mode for IR (§3.8) |
+| Source-based coverage (`-fcoverage-mapping`) | The C front end writes the map (M: nothing over IR) | gcov-style coverage works from debug locations (M). Yo has no coverage command today (R), so nothing is lost |
+| An optimized build without LTO | A helper of the C unit is then a call from IR | Optimized LLVM builds link with ThinLTO, as chunked builds do today |
+
+### 3.2 The interface: text, to a clang process
+
+| Option | For | Against | Ruling |
+| --- | --- | --- | --- |
+| **IR text to clang** | A person and a model can read it; `llvm-as` verifies it; a type error is reported with its line (M: `err.ll:17:17: error: '%i' defined with type 'i64' but expected 'i32'`); the writer is small | LLVM promises nothing of the text: "The textual format is not backwards compatible... there are no specific promises" (R: Developer Policy) | **Chosen** |
+| Our own bitcode writer | The only promise LLVM makes: "The current LLVM version supports loading any bitcode since version 3.0", and a newer release "cannot miscompile" older bitcode (R). Zig does this | A bit-stream writer with abbreviations, and the metadata records for debug information: about 3,000 to 5,000 lines (*judgment*). Nothing a person reads. Debug metadata "is currently dropped during upgrades" (R), so the promise does not cover what needs it most | The fallback |
+| libLLVM linked into `yo` | No text, no process | `yo.c` no longer builds with any C compiler; each release tied to one LLVM; a dependency of more than 100 MB in the seed chain; Zig is removing exactly this | **Rejected**, as [`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md) §2 rejected it |
+
+**The writer is an interface, the text is one serializer.** The printer calls `emit_load`, `emit_call`, `emit_br` and
+gets value ids back; nothing above the writer formats a line. A bitcode serializer can then replace the text without a
+change to the printer. It is built when one of these happens: a clang release reads the subset differently and the
+version table cannot express it; the table passes about twenty rows; or reading text is measured as a real share of
+the compile (§9: not measured yet).
+
+**The subset.** Opaque `ptr`, integer and float types, arrays and literal structs only where the C ABI passes or
+returns one, `alloca`, `load` and `store` with explicit alignment, `getelementptr i8` with a byte offset, the
+arithmetic and comparison instructions with no flag, casts, `call`, `br`, `switch`, `ret`, `unreachable` after a call
+that does not return, `llvm.memcpy`, `llvm.memset`, the `with.overflow` intrinsics, `llvm.trap`. No `nsw`, `nuw`,
+`inbounds`, `noalias`, `!tbaa`, `undef` or `poison` (LB-D7). **No named struct type and no typed field index:** a
+field is a byte offset from §3.3, and a local is an `alloca` of bytes with its alignment. That leaves one layout
+authority in place of two, and it costs nothing (M: at `-O2` clang's own typed field access is printed as the same
+`getelementptr i8`, and the byte `alloca` is split and removed as the typed one is).
+
+**The version table.** One conservative text, with atomics, thread-local storage, line metadata and a varargs call
+in it, was read by LLVM 15, 17 and 18 to 22 (M): eight major versions. What is newer is refused by an older reader
+with an error that names the construct (M): `getelementptr inbounds nuw` before 19, `captures(none)` before 20, the
+one-argument `llvm.lifetime` of 22 before 22, and the debug records (`#dbg_value`) that clang 19 writes, by 18. So
+the printer writes the old spelling wherever every reader takes it, and a spelling that must differ is a row keyed by
+the clang it will hand the file to (the driver already asks each compiler for its version).
+
+**What the measurement says of bitcode.** The promise runs one way. Bitcode written by LLVM 15 was read by 15 to 22;
+bitcode written by 21 was refused by 18 (`Unknown attribute kind (102)`) (M). So the fallback, if it is built, writes
+the dialect of the oldest supported LLVM, as the text does.
+
+**The triple and the data layout.** clang replaces a different triple with a warning and a different data layout
+**silently** (M: `p:32:32` on x86_64 gave rc 0). So the printer writes neither line and passes `--target`. That the
+IR was written for the layout clang will use is checked by §3.3's oracle, not by clang.
+
+**What stays true of the bootstrap.** `yo.c` is printed by the C backend and builds with any C compiler, as today. The
+seed chain needs no clang: a seed builds the tree through `--backend c` on any host, and CI's cross-emit for the
+native legs is C. The release binaries are built through C until a gate of their own (§8, v0.2.101).
+
+### 3.3 Layout
+
+Nothing in the tree computes the layout of an aggregate today (R: `src/types/utils.yo` has integers only). The C
+compiler does, from the declarations `types/generation.yo` prints, and a YIR constant may be `size_of(T)` left for it.
+
+- **`type_shape(type)`** lifts what `types/generation.yo` decides while it prints into data: the fields in order, an
+  enum's tag type and payload union, the dummy byte of a zero-sized type, the array wrapper, a fat pointer's two
+  words, the `Dyn` pair, a cell's header. Both type printers read it. The C printer keeps printing the same C (the
+  gate of that PR is byte-identical C).
+- **`layout_of(type, triple)`** applies C's rules to a shape over a table of scalars per triple: size, alignment,
+  offsets. The table has the traps: `long` (32 bits on Windows), `long double` (a different type on almost every
+  triple), 128-bit integers, `usize` on wasm32.
+- **The oracle.** Behind a knob, then always in CI, the C backend prints
+  `_Static_assert(sizeof(T) == n && _Alignof(T) == a, …)` and one `offsetof` per field. A wrong engine is then a C
+  compile error on the leg whose triple it is wrong for: Linux, musl, macOS, Windows, arm64, both wasm targets. This
+  starts in v0.2.95, weeks before an IR function runs. (M: the compiler's own C declares about 13,800 structs.)
+- **The facts probe.** An extern type (`FILE`, `struct tm`, `pid_t`), a struct adopted under a `c_type` spelling and a
+  type of the runtime's own header have the layout the header gives them. `yo` writes a C file that includes the
+  headers and holds one array of `sizeof`, `_Alignof` and `offsetof` values, runs `clang -S -emit-llvm` on it and
+  reads one line (M: `@yo_probe = … constant [17 x i64] [i64 144, i64 8, i64 48, …]`, the same line from clang 18, 21,
+  22 and `zig cc`, 0.2 to 0.4 s on a loaded machine; for a Windows target the numbers differ, as they should). The
+  result is cached by compiler, triple, flags and header set. An async frame embeds runtime types (R:
+  `__YO_IO_OP_SLOT_SIZE`, `_Alignas(T) unsigned char slot[…]` in `exprs/async.yo`), so most programs need the probe
+  once.
+
+So `--emit-llvm` needs a clang at emission time for a program that lays out a C type, where `--emit-c` needs none.
+That is accepted: Zig's `@cImport` needs the headers at compile time for the same reason.
+
+### 3.4 The C ABI
+
+"Raw IR does not inherit clang's calling-convention and struct-passing decisions" was
+[`CODEGEN_PERFORMANCE`](CODEGEN_PERFORMANCE.md)'s reason against a backend, and it is the cost of LB-D3. Yo functions
+take and return structs by value in C today (R). One prototype, five lowerings (M, clang 22, `adviser/abi.c`), for
+`S12 f(S12 a, Str s, bool b, int8_t c)` with `S12` as `{ int64_t; int32_t; }` and `Str` as a pointer and a `size_t`:
+
+| Triple | What clang declares |
+| --- | --- |
+| `x86_64-unknown-linux-gnu` | `{ i64, i32 } @f(i64, i32, ptr, i64, i1 zeroext, i8 signext)` |
+| `aarch64-unknown-linux-musl`, `aarch64-pc-windows-msvc` | `[2 x i64] @f([2 x i64], [2 x i64], i1, i8)` |
+| `aarch64-apple-darwin` | `[2 x i64] @f([2 x i64], [2 x i64], i1 zeroext, i8 signext)` |
+| `x86_64-pc-windows-msvc` | `void @f(ptr sret(S12), ptr, ptr, i1 zeroext, i8)` |
+| `wasm32-wasip1`, `wasm32-unknown-emscripten` | `void @f(ptr sret(S12), ptr byval(S12), ptr byval(Str), i1 zeroext, i8 signext)` |
+
+- **Four families of rules**: System V x86-64 (a class per eight bytes, a count of free registers, `byval`), AAPCS64
+  with its Darwin and Windows variants (16 bytes, homogeneous float aggregates), Windows x64 (1, 2, 4 or 8 bytes by
+  value, else by pointer), wasm32. Yo's types are a small part of C's: no bit-field, no vector, no C++ class.
+  *Judgment:* 1,200 to 2,000 lines. The anchor: rustc's files for the same four families are 270, 201, 70 and 81
+  lines, with 956 shared (M: counted in rustc 1.99). The cases that bite are in the measured table of 14 shapes: an
+  empty struct is nothing everywhere and an `i32` on Windows x64; `{char[3]}` is an `i24`; System V passes the last
+  two of five 16-byte structs by `byval` when the registers run out.
+- **The oracle is clang, on every prototype.** The shared header's types and prototypes, with the builtin headers only
+  (`-ffreestanding -nostdinc -isystem <resource dir>`), compile for any triple on one machine with no sysroot (M: the
+  seven triples above from the Linux box). The script takes the address of each function, reads clang's `declare`
+  lines and compares the types and the ABI attributes (`sret`, `byval`, `zeroext`, `signext`, `alignstack`) with the
+  printer's. It runs in CI over the compiler (M: about 44,000 functions), std and the suite for every triple Yo ships or tests (ten; x86_64 macOS is the one family not tried).
+- **What it does not see** is a shape no test has. So the check is also a mode of the driver (`YO_ABI_CHECK=1`), on
+  in every CI job, and cheap enough to leave on for a release build of a program with `extern` or exported functions.
+- **Varargs.** A call of a C variadic function is an IR call with the variadic type, and the arguments are promoted as
+  the FFI manual says (R). A Yo function that *reads* a variable argument list (`VaStart`) keeps its body in C:
+  `va_arg` is the C front end's work on most targets.
+- **`asm`.** Yo's `asm` is Rust-shaped (`{0}`, register classes; R: `src/codegen/exprs/asm.yo`), and rustc lowers the
+  same shape to LLVM's inline assembly. The printer translates it; until then a body with `asm` is printed as C by
+  the switch. `global_asm` is module-level and stays in the C unit.
+
+### 3.5 The C unit and the boundary
+
+| Thing | Today | Under the LLVM backend |
+| --- | --- | --- |
+| The runtime templates (R: 18,015 lines of C in seven `runtime*.yo` files, one OS each) | emitted into the program | unchanged, in chunk 0 |
+| `vendor/mimalloc` (R: 55 C files) | compiled from source | unchanged. An allocation entry point is declared in IR with what its header says of it (`noalias` on the result, the size parameter) |
+| A `c_include` function (R: 27 sites in 23 std modules; "Yo emits no prototype for a `c_include` function — the header's is the only one", FFI manual) | the name, as C text | a function of the C unit whose body is the call as C spells it. IR calls that. Inlined under ThinLTO, a call without it (M: with ThinLTO only `getc` and `__errno_location` were left of three such functions, and `EAGAIN` was an immediate in a compare) |
+| A C object (`errno`, `stdout`, `EAGAIN`, `SIZE_MAX`) | the name, as C text; in YIR an ordinary `global` local told apart by its name | a getter in the C unit, and an address function when the body stores to it or takes its address. Needs A1 (§4) |
+| A `Foreign` cast (to or from an extern type whose class the body does not know) | C's cast | a function of the C unit |
+| An `extern("c")` function | a prototype and a call | a `declare` and a call, lowered by §3.4 |
+| An `extern("Yo")` runtime symbol, a `RuntimeFn` | a call, or C spelled inline | a call when it is a function; R3's table says which are macros |
+| An exported function, a callback handed to C | a C function | the same symbol and signature, by LB-D3 |
+| Struct passing per triple | the C compiler | §3.4 |
+| Thread-local storage, atomics | `_Thread_local`, `_Atomic` and the generic macros of `<stdatomic.h>` | module-level variables stay in chunk 0 behind their accessors; an atomic operation of std is a `c_include` name, so it goes through the C unit until the printer writes `atomicrmw` and `cmpxchg` (§3.8) |
+| `main` | the C wrapper | unchanged, in chunk 0. On wasm clang's C front end names it `__main_argc_argv` (M: an IR `@main` linked by `zig cc -target wasm32-wasi` fails at run, `@__main_argc_argv` runs there and under `emcc`), one more reason it stays C |
+
+### 3.6 Undefined behaviour
+
+In C the emitter turns C's undefined behaviour off with `-fwrapv` and `-fno-strict-aliasing`. In IR nothing is
+undefined unless the printer writes it so, and a wrong flag is a miscompile with no sanitizer behind it (M: UBSan does
+nothing to IR). So:
+
+- An operator is written with no flag. `Add` wraps. A check is a `with.overflow` intrinsic or a comparison, then a
+  branch to a block that calls the panic function; `unreachable` follows only a call that does not return.
+- An n-way `branch` on a tag has a default that traps, not `unreachable`.
+- No `undef` and no `poison` is written. `Zeroed` is `zeroinitializer`. A local is an `alloca` and is stored before it
+  is loaded, which the validator's rules say of the body; a knob zeroes every `alloca`, so a body that breaks the rule
+  behaves the same on every run.
+- Every `load` and `store` states the alignment `layout_of` gives. A float-to-integer cast is the saturating intrinsic
+  (the language says so; R: `docs/en-US/SYNTAX.md`). A shift and a division sit behind their checks.
+- No lifetime marker, except under ASan (§3.8).
+- No `contract` or other fast-math flag: a floating-point operator rounds once per operation, as in Rust, and a fused
+  result comes only from `mul_add`. The C path did not keep this when the plan was written (M: clang's default
+  `-ffp-contract=on` fuses `((a * b) + c)` into one `fmadd` on arm64 and leaves it alone when a temporary stands
+  between the steps, so 0.1 * 10.0 - 1.0 is 5.6e-17 one way and 0 the other). The C backend gets `-ffp-contract=off`
+  in v0.2.94; without it the two backends, and the two C printers, would print different numbers from one body.
+
+**Each thing beyond this is a row here before it is written**, with what establishes it:
+
+| Written | Established by | From |
+| --- | --- | --- |
+| `nounwind` on every function | a panic ends the process; nothing unwinds (`ERRORS_AS_VALUES` E-5) | the first printer |
+| `noreturn`, `cold` on the panic entry | its definition | the first printer |
+| `sanitize_address`, `sanitize_thread` | the build's flag | the first printer |
+| `zeroext`, `signext`, `sret`, `byval` | the C ABI, checked by §3.4's oracle | the first printer |
+
+Everything in §3.7 becomes such a row when its time comes.
+
+### 3.7 Speed: what was missed, and why it waits
+
+The proposal said "performance is not a reason", from one loop. Measured again over six kernels (M, §11):
+
+| Fact | Yo has it from | Worth (M) | What it needs to be sound | When |
+| --- | --- | --- | --- | --- |
+| The overflow check as an intrinsic | the `check` statement | today's helper costs 1.5x to 2.0x over the intrinsic; the intrinsic is `__builtin_add_overflow` exactly (byte-equal machine code) | nothing | with the printer. The C backend may not use the builtin: its rule is C11 with no GNU extension (R: `c-codegen.instructions.md`) |
+| `noalias` on an exclusive `&mut` parameter | the borrow checker | **3.1x** on three fields updated through `&mut`. Nothing on sum, copy and matrix, where clang writes a run-time overlap test, and the code halves there. C's `restrict` gives the same 3.1x | the checker being right: an alias it missed becomes a miscompile, where today it is a bug that still runs as written. Raw pointers in `unsafe` need a written rule. rustc kept this off for years because of miscompiles in LLVM and turned it on in 1.54, "as previously known miscompiles have been resolved" (R: rust-lang/rust 82834) | after B4 has decided for a release with no open S1 in its classes; a twin run with and without it on every battery; a registry row for the `unsafe` rule. **Not before v0.3.0** |
+| `noalias readonly` on a `&T` whose type holds no cell | the same, and the walk for `UnsafeCell` | not measured | the same | the same |
+| `dereferenceable(n) align a` | a reference is never dangling | let one loop be vectorized, and it was *slower* at SSE2 | the same | the same, on a measurement per program |
+| `!range` on a tag or a `bool` load | the type | removed a tag test | no safe code writes another tag; a rule for `unsafe` | the same |
+| `nonnull` | the type | nothing in any kernel | the same | with the others |
+| `llvm.assume` where a proved check was erased | the kernel's proof (PROOF_KERNEL KE) | not measured | the proof being right; KE's nets N1 to N8 | after KE has held for a release; its own flag |
+| `nsw` after the operator's own overflow check | the check | LLVM already deletes `i + 1` under `i < n` (M) | the check dominating | low value; not planned |
+
+So IR does add speed that the C path cannot have without `restrict` and its own undefined behaviour, and every piece
+of it turns a hole in the checker into a miscompile. With 11 S1s open on 2026-12-23 (R: the roadmap of that day) that
+is not for the release that starts the 0.3 surface. [`CODEGEN_PERFORMANCE`](CODEGEN_PERFORMANCE.md) CP1a (`restrict`
+in the emitted C) is replaced by the `noalias` row above, and CP0 measures both backends.
+
+Not planned, and noted so nobody derives them again: LLVM's coroutine intrinsics in place of the frames pass (the
+frame is laid out after optimization and is smaller, and the two backends would then have different frames),
+`musttail`, and type-based alias metadata (Yo has no rule that would make it sound).
+
+### 3.8 Debug information, sanitizers, LTO, parallel builds, compile time
+
+- **Debug information is the printer's.** `-g` adds nothing to IR without metadata (M: no `.debug_line`). YIR has what
+  is needed (R: a token with module, row and column on every statement, a declaration token and an owning region on
+  every local). Rung 1: `!DICompileUnit`, `!DIFile`, `!DISubprogram`, `!DILocation`, which give line tables,
+  breakpoints and Yo positions in sanitizer reports (M: `#0 … in read_at /src/dbg.yo:3:5`; gdb stops at
+  `break m.yo:4` and prints a backtrace with Yo lines; about 150 bytes of text per function and 10 per instruction).
+  Rung 2: named locals with
+  scalar and pointer types. Rung 3: aggregate types from `type_shape`. The flip needs rungs 1 and 2. The C path's
+  `#line` shows C-level variables under mangled names today, so rung 2 is not a loss.
+- **ASan and TSan**: the attribute on every function when `--sanitize` asks (M: without it the overrun and the race
+  are missed with rc 0; with it both are caught). Under ASan the printer also writes `llvm.lifetime.end` at each
+  `storage_dead` (M: ASan then reports `stack-use-after-scope`, and without the marker it does not). So
+  use-after-scope tests the lowering's storage ends on every run, which no test does today.
+- **UBSan**: none over IR. The overflow, shift, bounds and division checks are YIR's own and are always on. For the
+  rest the printer has a **self-check mode** (`YO_IR_CHECK`): before a `load` or `store` through a computed pointer it
+  tests null and alignment and traps. It runs over the suite in CI. `ubsan.yml` stays on the C backend, where it
+  checks the lowering both printers share.
+- **LTO across the C unit** works (M: ThinLTO and full LTO inline C helpers into an IR function; with GNU ld and the
+  plugin too; `zig cc -flto` too).
+- **Parallel and incremental builds** are the chunked layout as it is: N IR files, one clang each, the object cache
+  keyed by content, a ThinLTO link. [`PARALLEL_COMPILATION`](PARALLEL_COMPILATION.md) is not changed.
+- **What moves from C to IR after the first printer**, in the order measurement gives: the counts of a cell and the
+  panic entry (hot, and calls without LTO), constant data, the `dyn` wrappers, atomics, the drop glue. Each is a
+  printer of its own, with the C twin kept for the C backend.
+- **Compile time** is not known yet (§9). The upper bound of the gain is the C front end's share of the C compile.
+  The first rows (M, one run each at a load of 26 to 30, so an order of size only): parsing and checking the
+  compiler's own C takes 54 s, and taking it to optimized IR takes 101 s.
+
+### 3.9 The toolchain
+
+**What changes is smaller than it looks.** `--cc` takes `cc`, `gcc`, `clang`, `zig` and `emcc` (R). On macOS `cc` is
+Apple clang. On Windows the compiler is clang with the Visual Studio linker and SDK, or `zig` (R: `INSTALL.md`). On
+wasm it is `emcc`, which is clang. So the one user the flip changes is a Linux machine with gcc and no clang, and
+`scripts/install.sh` already installs clang there when it finds no compiler (R).
+
+| Compiler | Reads Yo's IR | Measured |
+| --- | --- | --- |
+| clang 18.1.8 to 22.1.8 | yes | M (mixing, sanitizers and LTO on 21.1.8; the probe line on 18, 21 and 22; the ABI oracle on 22) |
+| Apple clang 21.0.0, arm64 macOS | yes, with and without ThinLTO | M (`adviser/hm.ll` on the Mac mini) |
+| `zig cc` 0.16.0 (clang 21.1.8 inside) | **yes, by the file's extension** (`x.ll`, `x.bc`); it refuses `-x ir`. Linked for `aarch64-linux-musl`, `x86_64-windows-gnu` and `aarch64-macos` from Linux. `-flto` with IR and C inlines the C. `-g` keeps the IR's lines. TSan links and reports; **ASan and MSan do not link** (Zig ships no runtime for them) | M, by the adviser and again by the measuring agent |
+| `emcc` 4.0.12 | yes | M |
+| gcc | no | M (the proposal's probe) |
+
+**The rule (LB-D9).** The default backend of a target is a constant of the compiler, the same on every machine. The
+driver then looks for a compiler that reads IR, in the order it uses today without gcc. If `--cc gcc` is given, or no
+such compiler is found, or the clang is older than the floor, the build stops:
+
+```text
+error: the LLVM backend needs clang 18 or newer, zig, or emcc; found only gcc 14.3.0
+  = help: install clang (scripts/install.sh does), or build this program through C: --backend c
+```
+
+It never falls back to C by itself: a program must not change its backend because of what is installed.
+
+**The floor is clang 18**: the oldest whose driver, LTO and sanitizers were tried. The plain text was read back to
+LLVM 15 (M), so the floor can move down when a leg runs an older clang; it is not claimed before.
+
+**No bundle before v0.3.0.** A self-contained download is a separate piece of release engineering with its own gate,
+and the flip does not need it. When it is taken up, the candidates are Zig's own download as the toolchain (one file
+per host with clang, lld and every libc; nothing to build; no ASan runtime; and Zig intends to move clang out of its
+main binary one day) and a clang and lld built per host. First sizes (M, partial): clang and lld from LLVM's own
+release for the host, stripped and compressed with xz, are 92 MB on Linux x64, 63 MB on macOS arm64 and 53 MB on
+Windows x64 with the headers and builtins, all before any libc. Zig's download is 51 to 96 MiB with a libc for every
+target (R: the proposal's figure from ziglang.org). The proposal's "the bundle cannot be made from Zig" came from a
+wrong flag.
+
+**Windows and macOS.** The MSVC triples keep meaning MSVC's libraries, linked by clang as today. The macOS SDK is the
+user's Xcode tools, as today. Yo ships neither, so no licence question arises in this plan.
+
+### 3.10 Targets
+
+| Target | Flips | Gate | Note |
+| --- | --- | --- | --- |
+| `x86_64-unknown-linux-gnu`, `-musl` | v0.2.100 | G-L (§7.2) on Linux | the release's musl build already compiles with clang (R) |
+| `aarch64-unknown-linux-gnu`, `-musl` | v0.2.100 | G-L on the arm64 leg | |
+| `aarch64-apple-darwin`, `x86_64-apple-darwin` | v0.2.100 | G-L on macOS | the Intel leg is the battery's slowest (R: `CI_ONE_HOUR`) |
+| `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` | when G-L holds there: v0.2.100, v0.2.101 or v0.3.1 | G-L on Windows | the largest runtime template (R: 5,808 lines), a second ABI family, `long` of 32 bits. The item I would not promise before v0.3.0 |
+| `wasm32-wasip1`, `wasm32-unknown-emscripten` | after v0.3.0 | G-L with wasmtime and node | they stay on C. `usize` is 32 bits there, and the layout oracle checks them from v0.2.95 all the same |
+
+`--backend llvm` works on a target before it flips, wherever the printer has its ABI family.
+
+**[`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md).** Its W3, an encoder of Yo's own, is no longer the route to
+WebAssembly without Emscripten: LLVM's WebAssembly backend through clang or `zig cc` is. W0 (the runtime without
+Emscripten's POSIX) is still needed for that, and W1's Yo runtime is unchanged. The study stays a record.
+
+### 3.11 The surface
+
+The 0.3 freeze (v0.2.94) admits this by the maintainer's decision of 2026-12-25, as it admitted KR and KE: one flag,
+one build field, one emit flag, the error of §3.9. No syntax, no type, no std function a program calls.
+
+| Surface | Meaning |
+| --- | --- |
+| `--backend llvm\|c` on `compile`, `build`, `test` | which printer prints the bodies. Default: the target's (§3.10) |
+| `backend` on a build step in `build.yo` | the same. It is a new build builtin, so the seed rule of `AGENTS.md` applies: the builtin first with a CLI case, the `std/build.yo` wrapper when `SEED_VERSION` carries it |
+| `--emit-llvm <path>` | writes the IR files and the C unit beside them, as `--emit-c` writes C. Under `--backend c` it is an error |
+| `--emit-c <path>` | under `--backend llvm` it is an error that names `--backend c`. It does not switch the backend |
+| `--cc` | the driver that compiles what was printed and links: `clang`, `zig`, `emcc`, and `cc` when it is a clang. `gcc` with `--backend llvm` is the error of §3.9 |
+| `--sanitize`, `--optimize`, `--emit-chunks` | unchanged in meaning |
+| `--line-directives` | the C backend's (`#line`). Under LLVM the debug flag gives debug metadata, and this flag is an error |
+| `YO_BACKEND=llvm\|auto\|c`, `YO_BACKEND_C=<names or a hash range>`, `YO_ABI_CHECK`, `YO_IR_CHECK` | the knobs of development, the bisection and the self-checks. `auto` is not a public mode: a public build has no fallback |
+
+Until v0.2.98 only the environment knobs exist, as the campaign's do, so no CLI case and no std wrapper changes
+before the printer is whole.
+
+## 4. What YIR gains, while its lanes are open
+
+Read against `src/yir/body.yo` and `src/evaluator/yir-build/` (R). The full text, with the rules for the printer
+lanes, is [`LOWERED_IR`](LOWERED_IR.md) §16; this is the list.
+
+| Id | Addition | Why |
+| --- | --- | --- |
+| **A1** | An extern is named as one in the body: `FnRef` says whether the callee is a Yo body, an `extern("c")` symbol, a `c_include` name (with its header) or a runtime symbol; a C object gets a local kind or a table row of its own | today a C object is a `global` local told apart by looking its name up in the evaluator's registry (`_is_extern_object`), and the header is in no type. In IR a macro is no symbol |
+| **A2** | `asm` carries its operands' direction, register or class, modifier, clobbers and options | they are read from the node today |
+| **A3** | A frame is data: its header, its frame locals in field order, and each slot's shape | two printers would lay one frame out twice; the slots are C macros over `sizeof` today |
+| **A4** | The written meaning of each `prim` and `cast` where the comment implies "as C does" | the C printer inherits it from C; an IR printer writes it, and KY's operator table needs the same sentences |
+| **R1** | The C prototype of a function is data from one function | the IR printer lowers that prototype; it invents no convention |
+| **R2** | A step maps to a field through the type's field list | the same list feeds `type_shape` |
+| **R3** | A runtime entry is a row: C name, signature, macro over a type name or not | §3.1's second row |
+| **R4** | The per-function switch picks from a list of printers | §3.1's `auto` |
+
+Sufficient as they are: provenance for debug information, the symbolic `SizeOf`, `AlignOf` and `TypeId` constants,
+regions and `graph.yo` (LLVM takes any graph, so no dispatch as regions is needed), `check` as a statement, indexed
+steps, statement order as evaluation order.
+
+## 5. The lanes
+
+A lane owns its files. `src/codegen/llvm/` and `src/codegen/layout/` are outside Z1 to Z4 of LOWERED_IR §14.7. Sizes
+are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,000 to 9,000, its frames pass 5,000 to
+7,000).
+
+| Lane | Builds | Owns | Needs | Size |
+| --- | --- | --- | --- | --- |
+| `ll-layout` | `type_shape`, `layout_of`, the scalar table per triple, the `_Static_assert` oracle and its CI knob | `src/codegen/layout/`; the PR that makes `types/generation.yo` print from the shape, announced, byte-identical C | nothing; starts now | 1,200 to 2,000 |
+| `ll-abi` | the four families; the script that compares with clang's `declare` lines for every triple | `src/codegen/llvm/abi*.yo`, `scripts/abi-oracle.sh` | `ll-layout`; R1 | 1,200 to 2,000 |
+| `ll-writer` (one author; the interface of this plan) | the writer interface, the text serializer, the version table | `src/codegen/llvm/writer.yo`, `text.yo` | nothing; starts now | 600 to 1,000 |
+| `ll-body` (two or three lanes by family, as the C printer has) | places as offsets, operands, `prim`, `cast`, `check`, aggregates, calls, control flow from `graph.yo`, `drop` as a call of the glue | `src/codegen/llvm/{places,ops,calls,control}.yo` | the writer. Its tests build bodies with the `BodyBuilder` constructors, so they run on the seed with no stage 1; these files keep the import rule of `src/yir/` | 4,500 to 6,500 |
+| `ll-driver` | IR chunks in the chunked layout, the header's helpers made external in chunk 0, the clang command, the third entry of the switch, the fallback count | `src/codegen/llvm/driver.yo`; lines in `chunk-assembly.yo` and in the driver part of `src/cli.yo` | `p-reach` and the switch of the campaign (R4) | 1,000 to 2,000 |
+| `ll-boundary` | the `c_include` functions, C objects, `Foreign`, the facts probe and its cache | `src/codegen/llvm/boundary.yo`, `probe.yo` | A1 | 1,000 to 1,800 |
+| `ll-frames` | a step function: frame locals by offset, the resume `switch`, an embedded child frame | `src/codegen/llvm/suspend.yo` | L6 and A3 | 1,000 to 2,000 |
+| `ll-debug` | rungs 1 and 2, then 3 | `src/codegen/llvm/debug.yo` | the writer | 2,000 to 3,000 |
+| `ll-checks` | the sanitizer attributes, lifetime markers under ASan, `YO_IR_CHECK`, `YO_ABI_CHECK` | `src/codegen/llvm/selfcheck.yo` | `ll-body` | 300 to 600 |
+| `ll-asm` | the translation to LLVM's inline assembly | `src/codegen/llvm/asm.yo` | A2, or the node until then | 400 to 700 |
+| `ll-ci` | the legs, the twin compilers, the fixpoint through LLVM, the compiler matrix, `scripts/backend-bisect.sh`, `backend-c.yml` | `.github/workflows/`, `scripts/` | each of the above as it lands | scripts |
+| `ll-surface` | the flags, the build builtin, the error, both manuals, the pack, `INSTALL`, `AGENTS.md`, the install scripts | `src/cli.yo` (flags), `docs/`, `pack/` | v0.2.98 | 800 to 1,500 and the docs |
+
+14,000 to 23,000 lines, about one week of what the lanes add to `src/` (R: LOWERED_IR §14.2). As there, writing is
+not the limit; the chain of §8 is.
+
+## 6. Where it sits beside the campaign
+
+LOWERED_IR §8.2 says L4 to L7 "run as one campaign with no other emitter feature beside it". That sentence is about a
+thing the tree emitter and the lowering must both learn: a new emitted form, a head, a drop point. A second reader
+adds no twin to any fix, and KY was admitted beside the campaign on those terms on 2026-12-24
+([`VERDICTS-136`](../verdicts/VERDICTS-136-prove-and-erase-in-stages.md)). The same terms hold here (LOWERED_IR §16):
+
+1. It reads bodies in phase `emit` and writes none.
+2. It lives in `src/codegen/llvm/` and `src/codegen/layout/`. It asks the interface's author for a change to
+   `src/yir/` and the campaign's lanes for a change to theirs. Its three touch points with shared files are one PR
+   each, announced: the shape in `types/generation.yo`, the external helpers in `chunk-assembly.yo`, the third entry of
+   the switch.
+3. It is in no gate of the campaign. A red LLVM leg holds no release before v0.2.100.
+4. For build slots it comes after the campaign's serial link, the S1s that are fixed now, and KR and KE, which the
+   maintainer asked for "as soon as possible" the day before this plan. Until L6 merges it comes after the rest of
+   the kernel track too; from then on it is on v0.3.0's critical path and goes before that rest.
+
+| From | The backend can | Because |
+| --- | --- | --- |
+| now | check layouts on every C compile; print hand-built bodies and have clang verify them | `src/yir/` is merged |
+| CK1 (v0.2.95) | print every non-suspending body of `./src`, `./std` and the tests, and assemble each (no run) | the bodies are complete |
+| `p-reach` and the switch (v0.2.96) | build and run programs under `auto` | the C printer catches what IR lacks |
+| L6 (v0.2.97) | everything, with no fallback | frames |
+
+## 7. Gates, oracles, and the C backend afterwards
+
+### 7.1 The oracles
+
+| | Oracle | From |
+| --- | --- | --- |
+| OL1 | **Layout.** Every C compile asserts the engine's size, alignment and offsets | v0.2.95 |
+| OL2 | **ABI.** clang's lowered signature equals the printer's for every prototype of the compiler, std and the suite, on every triple Yo ships or tests | with `ll-abi` |
+| OL3 | **The IR is well formed.** Every printed file passes clang's parser and verifier | CK1 |
+| OL4 | **Verdicts.** Every test file runs under both backends with the same verdict per test, or the difference is a filed fault of the C backend (LOWERED_IR §8.2's rule: the incumbent can be the wrong one) | v0.2.96, under `auto` |
+| OL5 | **Twin compilers.** `yo` built through LLVM and `yo` built through C are one program, so for one input they print byte-identical C and byte-identical IR | v0.2.97 |
+| OL6 | **The fixpoint through LLVM**: stages 2 and 3 print identical IR | v0.2.97 |
+| OL7 | **Generated programs** under both backends with ASan: the same output and exit code | v0.2.97 |
+| OL8 | **The switch.** Under `auto` a fallback is counted by reason; under `llvm` it is an error | v0.2.96 |
+
+### 7.2 The gate of the flip, per platform (G-L)
+
+On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; Windows on both), all of:
+
+1. `--backend llvm`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file CI runs, the CLI
+   cases and the example projects (OL4, OL8).
+2. OL5 and OL6 on that platform. OL1 and OL2 green for its triples, with no type skipped but those the probe answers.
+3. The ASan and TSan batteries through LLVM; the suite under `YO_IR_CHECK`; OL7.
+4. Debug rungs 1 and 2: a breakpoint on a Yo line and a named local in gdb or lldb; a sanitizer report with Yo
+   positions.
+5. The compiler matrix of that platform: the floor and the newest clang, Apple clang on macOS, `zig cc`.
+6. **20 consecutive develop batteries over at least 4 days** with 1 to 5 green, as G-b has it; a fix that changes the
+   IR of a function already printed, for correctness, starts the count again.
+7. Published and not gating, by the standing rule that no performance gate delays a release: the time and the peak of
+   the compiler's own build through each backend, and the run time of the compiler built through each.
+8. The error of §3.9 and `--backend c` are in both manuals and in a CLI case.
+
+The flip is one commit per platform (a row of the default table), so it is reverted as one.
+
+### 7.3 How the C backend is kept working
+
+It has seven jobs after the flip, and each one fails loudly if the C backend rots:
+
+| Role | What exercises it |
+| --- | --- |
+| The portable `yo.c` and install from source | `install-scripts.yml`; the musl leg's `gcc -fsyntax-only` |
+| The seed chain and CI's cross-emit for the native legs | every battery: the native compilers are born as C |
+| The C unit of every LLVM build | every build: the header and chunk 0 are the C backend's printers |
+| The twin compilers (OL5) | every battery, one job |
+| The suite through C | `backend-c.yml`: on every develop push, not in `merge-gate`, green for a release cut, as `native.yml` is. The language suite, std and the C fixpoint, on Linux only. *Judgment:* 200 to 300 runner-minutes against the core battery's 1,700 |
+| UBSan, gcc | `ubsan.yml` and the gcc legs are C by nature |
+| The two wasm targets | their legs, until they flip |
+
+**The rule for a change.** A new form of YIR lands with both printers, or with the LLVM printer and a row in
+`tests/backend/known-failing.tsv` for C that names its issue; a release needs that file empty. It is L-D7's twin rule
+with the roles turned.
+
+**The battery's size.** Before the flip the LLVM legs come beside the campaign's eight, about six more jobs. After
+v0.2.99 the campaign's comparisons with the tree emitter end and free about as many. After the flip the battery runs
+what it runs today, through LLVM, and the C work is `backend-c.yml`. The one-hour core
+([`CI_ONE_HOUR`](../CI_ONE_HOUR.md)) is not made longer by this plan. *Not measured.*
+
+### 7.4 Bisecting one function
+
+A test that fails through LLVM and passes through C: `YO_BACKEND_C=<range>` prints the functions whose name hashes
+into the range as C inside the LLVM build (LB-D3 makes that a legal link). `scripts/backend-bisect.sh` halves the
+range until one function is left, then prints its IR beside clang's IR for its C twin (`clang -S -emit-llvm`). A
+failure that needs two functions is found the same way with two ranges.
+
+## 8. The schedule
+
+A row is a target, as in the roadmap. The dates of v0.2.95 to v0.2.99 are the chain of LOWERED_IR §14.2 counted from
+2026-12-23, and this plan adds a chain after its link 4. All *judgment*.
+
+| Release | The campaign (unchanged) | The LLVM backend, beside it | About |
+| --- | --- | --- | --- |
+| v0.2.95 | Lowered; CK1 | A1 and A4 in the form. The layout oracle is on in CI on every leg (OL1). The writer and the body printer pass their tests on hand-built bodies. `ll-abi` passes OL2 on the compiler's prototypes. Nothing a user sees | 2026-12-30 to 2027-01-06 |
+| v0.2.96 | The pass decides (B4); printed behind the knob | `YO_BACKEND=auto` builds and runs programs on Linux x86-64; the fallback count per reason is published and falls; every body of the corpus passes OL3; the boundary and the probe | 2027-01-04 to 01-16 |
+| v0.2.97 | Frames behind the knob | Frames in IR. `YO_BACKEND=llvm`, no fallback, on the suite and std on Linux; ASan and TSan; OL5 to OL7 on Linux | 2027-01-09 to 01-28 |
+| v0.2.98 | The default C printer is YIR's | macOS, Linux arm64, musl and Windows legs in `native.yml`; debug rungs 1 and 2; the compiler matrix; `--backend` and `--emit-llvm` public, default `c` | 2027-01-13 to 02-03 |
+| v0.2.99 | The tree emitter is deleted | G-L's items 1 to 5 hold on Linux and macOS, and the count of item 6 runs. `backend-c.yml` exists | 2027-01-17 to 02-10 |
+| **v0.2.100** | | **LLVM is the default on Linux and macOS** (G-L). Windows too if its gate holds. The release's own binaries are still built through C | 2027-01-27 to 03-02 |
+| v0.2.101 (if needed) | | Windows, if it missed v0.2.100 and holds now. The release's binaries built through LLVM, when OL5 and OL6 have held on every release target for the soak; else that waits for v0.3.1. It holds v0.3.0 for neither | one week after |
+| **v0.3.0** | the notes and the docs pass | on a compiler whose default has been LLVM for at least 4 days and 15 batteries on Linux and macOS, with nobody needing `--backend c` to get work done | **2027-02-01 to 2027-03-11** |
+
+**The critical path** is the campaign's own up to L6, then: frames in IR and no fallback on Linux (5 to 9 days), the
+other platforms with the twin compilers and the sanitizers (5 to 10 days, partly beside it), the count of G-L (4 to 6
+days), v0.2.100 as the default (4 to 7 days). That is 18 to 32 days after L6, where the campaign alone needed 8 to
+13. So **v0.3.0 moves by 10 to 19 days, about two weeks**: from "2027-01-22 to 2027-02-20" to "2027-02-01 to
+2027-03-11". No date before 2027-02-01 can be supported, and the low end needs every link at its low end: plan on the
+upper half.
+
+**What moves or is cut because of it.**
+
+- v0.3.0, as above.
+- The kernel track beyond KR and KE (K3, K4 onward) waits longer for build slots from L6 on (§6, item 4). KR and KE
+  keep their targets, v0.2.98 and v0.2.99, and go first; KE already had "else v0.3.1".
+- [`CODEGEN_PERFORMANCE`](CODEGEN_PERFORMANCE.md): its non-goal is deleted and CP1a is replaced (§3.7). CP0 and CP2f
+  are unchanged.
+- [`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md) W3 is superseded as the route (§3.10). Nothing was scheduled.
+- v0.3.0's docs pass grows: the positioning line ("compiles to readable C11"), `INSTALL`, the FFI manual, `AGENTS.md`.
+- Not cut: any S1 work, B4, the campaign's gates.
+
+**Where it can stop and still ship.**
+
+| After | State | Ship as |
+| --- | --- | --- |
+| v0.2.95's part | a layout engine checked on every C compile, and nothing else | v0.3.0 on the campaign's dates; the engine serves compile-time `size_of` and STABLE_C_ABI later |
+| v0.2.97's or v0.2.98's part | `--backend llvm` works on Linux, default `c` | v0.3.0 with LLVM as an option. **This is what ships if G-L does not hold by about 2027-03-01**: the maintainer then chooses between waiting and a v0.3.0 whose default is C |
+| v0.2.100 | the default on Linux and macOS | v0.3.0 |
+
+**What would make me stop.** OL1 or OL2 finding a class of type the engine cannot lay out or pass as C does: then the
+layouts and signatures of that class are asked of clang, which costs a front-end pass per build and removes the risk.
+The fallback count stalling above zero for a week on one construct. A miscompile through LLVM that no oracle saw: the
+count of G-L starts again and the missing oracle is added first; a second one holds the flip until both are read.
+
+## 9. Not measured, not verified
+
+- **Compile time**: IR against C for a program the compiler's size (141 MB of C). Two rows exist (§3.8), from one
+  loaded run each; the comparison itself was still running when this was written. Until it is known this plan claims
+  no gain and no loss.
+- **Sizes of a toolchain bundle** per host, beyond the three first figures of §3.9. Not needed for the flip.
+- **Windows**: nothing was run there. Linking IR for the MSVC triples, unwind tables, stack probes and thread-local
+  storage are read, not tried.
+- **A clang driver older than 18** (LLVM 15 and 17 were tried through `llc` and `llvm-as` only), LLVM 16, and
+  Apple's clang beyond one file. That one text compiles on eight versions does not show that it means the same on
+  each.
+- **LSan; the sanitizer runtimes on macOS; ASan's use-after-scope above `-O0`.**
+- **That a printer which copies clang's signatures links with C.** The ABI table is clang's output; no program was
+  linked across a hand-lowered signature and a C one.
+- **Every size and every date.** The ranges of §8 are not derived from the measurements of LOWERED_IR §14.2.
+- **That chunk 0 can define the header's `static` helpers once** for IR callers without changing the C backend's own
+  output. Read from `chunk-assembly.yo`'s rule, not tried.
+- **That no callback or exported function of std, the tests or the examples has a shape outside the four ABI
+  families.** OL2 will say.
+- **`noalias` on a call that is inlined**, whole programs, AVX2 and arm64 (the measuring agent's own list).
+- **The battery's growth** (§7.3) is counted from the job list, not run.
+- **Zig** was read through its release notes, its README and one issue, not its source; the ABI code of rustc and of
+  Zig was not read for this plan.
+
+## 10. What the proposal had wrong, and what is kept
+
+| The proposal | What was found |
+| --- | --- |
+| "It cannot start before LOWERED_IR L7"; a prototype "on a branch only" | It starts now, as a reader beside the campaign, as KY did (§6) |
+| "The bundle cannot be made from Zig. `zig cc` 0.16.0 does not read LLVM IR text" | It reads `x.ll` and `x.bc` by extension and links them for other targets (M). Only `-x ir` is refused |
+| "Performance is not a reason"; "It would not add speed" | `noalias` is 3.1x on one kernel (M). It was right that the trap is not cheaper as IR than as the builtin, and it could not know that most of the rest is unsound to switch on today |
+| D10: "Sanitizers stay clang's passes over the IR. The flags do not change" | Without a function attribute ASan and TSan instrument nothing and miss the bug with rc 0; UBSan has no pass over IR (M) |
+| Its question 9: use `__builtin_add_overflow` in the emitted C | The C backend's rule forbids GNU extensions (R) |
+| D8: "Yo's own calls use one convention the printer picks once" | The opposite is decided: the C ABI everywhere, so the backends mix by function (LB-D3) |
+| D5: every gate stays on C, and "the gate surface doubles" | The battery moves to LLVM and the C backend gets seven bounded jobs (§7.3) |
+| A data layout "that matches clang's" | clang replaces a wrong one silently (M). The check must be Yo's own (OL1) |
+| D11, D6: the backend needs a clang in the bundle | macOS and Windows already use clang or zig (R); only a Linux machine with gcc alone changes |
+| D13: wasm through LLVM is "a question" | `emcc` compiles such IR beside C today (M) |
+| IR text against bitcode | not considered; LLVM promises compatibility for bitcode only (R) |
+
+Kept from it: the table of what the C compiler does for Yo (its §2.2, now §3.5), the probes of §11, the rule against
+undefined behaviour (its D7, now LB-D7), the flag in place of a triple (its D2), LLVM never linked (its D3), and the
+counts of the tree.
+
+## 11. Measurements, and how to repeat them
+
+The measuring agent's file is `coord-logs/v94/llvm/measurements.md` (its section numbers below); the adviser's probes
+are in `coord-logs/v94/llvm/adviser/`. The coordination log is outside the repository, so what the plan leans on is
+repeated here.
+
+- **The proposal's probes (clang 21.1.8, zig 0.16.0, gcc).** A 22-line module with a `puts` call and `llvm.trap`
+  behind a branch: clang compiles, links and runs it, and the trapping variant exits 132; gcc says "language ir not
+  recognized"; with `-g` and no metadata there is no `.debug_line`. Its loop of 67,108,864 checked adds: 2.6x for
+  today's helper, 1.9x for the IR intrinsic and 1.7x for the builtin over the unchecked loop, by medians whose ranges
+  overlap.
+- **Sanitizers over IR (its §3).** `clang -O1 -fsanitize=<s> main.c <x>.ll`, the same IR with and without the function
+  attribute. Address: missed without, `heap-buffer-overflow` with. Thread: missed without, `data race` with.
+  Undefined: nothing, and there is no attribute to add. With hand-written `!DILocation`s the reports carry `dbg.yo`
+  lines. `--coverage` works from debug locations; `-fprofile-instr-generate -fcoverage-mapping` writes nothing.
+- **Mixing (its §4).** `clang -O2 [-flto=thin] -fuse-ld=lld main.c helper.c plain.ll twice.bc`: runs; at `-O2` the
+  three helper calls remain in the IR function, with ThinLTO or full LTO none does. `-march` reaches IR. A different
+  triple is replaced with a warning, a different data layout silently. `emcc -O2 main.c helper.c w.ll w2.ll` runs
+  under node.
+- **Facts (its §5).** Six kernels from clang's own unoptimized IR with only the parameter attributes rewritten. The
+  struct through `&mut`: 0.830 ns per element in C and in plain IR, 0.264 with `noalias` and with C's `restrict`.
+  Overflow: no check 0.264, today's helper 0.823, the builtin 0.532, and the IR intrinsic gives the builtin's machine
+  code.
+- **`zig cc` (adviser).** `zig cc h.ll -o h` runs; `-target aarch64-linux-musl`, `x86_64-windows-gnu` and
+  `aarch64-macos` link; `zig cc -O2 -flto m.ll shim.c mainw.c` leaves no call of the two C shims in the IR function;
+  `-fsanitize=thread` links and runs; `-fsanitize=address` fails with `undefined symbol: __asan_init`.
+- **The facts probe (adviser, `probe.c`; its answers, R4).** One array of `sizeof`, `_Alignof`, `offsetof` and
+  `__builtin_constant_p` values through `clang -S -emit-llvm -o -`: one line, the same from clang 18 to 22, 0.27 to
+  0.42 s wall with four system headers.
+- **Versions (its §6).** `bash probes/q6/matrix.sh`: clang's own text and bitcode of each version read by each other
+  version (every newer one reads every older file; no older one reads a newer file with debug records), and the
+  conservative text and its bitcode over LLVM 15, 17 and 18 to 22.
+- **The ABI, 14 shapes (its §7).** `bash probes/q7/abi.sh` over six triples, with the line counts of clang's and
+  rustc's ABI files.
+- **Offsets, debug lines, wasm `main` (its answers R8, R11, R12).**
+- **The ABI oracle (adviser, `abi.c`).**
+  `clang --target=<t> -ffreestanding -nostdinc -isystem $(clang -print-resource-dir)/include -S -emit-llvm -o - abi.c`,
+  then read the `declare` lines: §3.4's table.
+- **Apple clang (adviser, `hm.ll`).** `clang -O2 hm.ll` and `clang -O2 -flto=thin hm.ll` on the Mac mini (Apple clang
+  21.0.0, arm64): both run.
+- **First rows of compile time and of bundle sizes (its `probes/q1/q1.tsv` and `probes/q2/*.bundle`, not yet in its
+  report).** `clang -fsyntax-only` on the compiler's C: 54.3 s wall. `-O2 -emit-llvm`: 100.6 s. Official LLVM release
+  binaries, stripped, `xz`: clang 60.1 MB and lld 31.5 MB on Linux x64; 36.8 and 26.5 on macOS arm64; 52.5 MB for
+  clang, lld, headers and builtins on Windows x64.
+- **Counts (M).** `grep` over the compiler's own emitted C of 2026-12-25, 141 MB: about 13,800 struct declarations,
+  about 44,000 function definitions, 139 uses of `_Alignas`.
+- **Sources read.** LLVM's Developer Policy, "IR Backwards Compatibility" (`llvm.org/docs/DeveloperPolicy.html`).
+  Zig's release notes for 0.12.0 and 0.15.1 (`ziglang.org/download`), its README on building without LLVM
+  (`codeberg.org/ziglang/zig`), and issue 16270 (`github.com/ziglang/zig`). The Rust reference, "Behavior considered
+  undefined", and rust-lang/rust pull request 82834.
+
+## 12. What the maintainer may want to overturn
+
+1. **v0.3.0 moves by about two weeks** (§8), and it carries a default that is one to two weeks old. The C backend is
+   one flag away for good, which is what makes that acceptable.
+2. **Windows may flip after v0.3.0** (§3.10).
+3. **No bundled toolchain before v0.3.0**, and a machine with only gcc gets an error (§3.9).
+4. **The C ABI for Yo's own calls** (LB-D3, LB-D5): about 1,500 lines the proposal's design did not need, bought for
+   mixing by function, `auto`, and one meaning for an exported symbol.
+5. **None of the facts that make programs faster before v0.3.0** (§3.7).
+6. **Text, not bitcode** (§3.2).
+7. **The freeze admits one flag and one build field** (§3.11).
+
+## 13. What changes in other documents
+
+With this PR: [`VERDICTS-137`](../verdicts/VERDICTS-137-llvm-is-the-default-backend-and-c-stays.md), the registry
+rows, LOWERED_IR §16 and its marks, the dated notes of CODEGEN_PERFORMANCE and DIRECT_WASM_BACKEND, and
+`plans/README.md`. The roadmap's rows and its non-goal line go in by the roadmap's own PR.
+
+When the backend lands, by the release that makes each true: `AGENTS.md` (the architecture paragraph and its diagram),
+`pack/context.md`, `docs/en-US/INSTALL.md`, `FFI.md` and their `docs/zh-CN/` twins, `scripts/install.sh` and
+`install.ps1`, `.github/instructions/` (a file for `src/codegen/llvm/`), the README's positioning line, and
+[`PORTABLE_C_DISTRIBUTION`](../reference/PORTABLE_C_DISTRIBUTION.md) (a note: `yo.c` is the C backend's output).
