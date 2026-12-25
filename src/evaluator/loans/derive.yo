@@ -22,7 +22,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, inside_pairs, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, inside_pairs, slot_lends, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type } :: import("../../types/guards.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
@@ -541,13 +541,21 @@ _flows_into :: (fn(d : &mut _Derive, from : &_Vars, into : VarId, stmt : StmtId,
   to.push(into);
   _pair_all(d, from, &to, false, stmt);
 });
+/// What an elided position of a called closure's result may hold beside what the
+/// parameters hold: the closure's loan and what it holds, and nothing when a
+/// parameter of the slot can lend (`slot_lends`, §6.3), which the body of the
+/// literal keeps to.
+_receiver_of_result :: (fn(c : &_Call, ensures(r.loan.is_empty() || !c.receiver.loan.is_empty())) -> (r : _Receiver))(
+  if(slot_lends(&c.tables, Option(usize).None), _no_receiver(), c.receiver.clone())
+);
 /// What a result's position holds that the signature names nowhere: what every
-/// parameter and a called closure hold (O2). A type variable's positions are
-/// among them: a `&(i32)` read out of a `t : &T` may be one that `T` holds.
-_out_of_params :: (fn(d : &mut _Derive, c : &_Call, ensures(d.facts.vars.len() == (old(d.facts.vars.len()) + usize(1)))) -> VarId)({
+/// parameter holds (O2), and `receiver`, of a called closure. A type variable's
+/// positions are among them: a `&(i32)` read out of a `t : &T` may be one that
+/// `T` holds.
+_out_of_params :: (fn(d : &mut _Derive, c : &_Call, receiver : &_Receiver, ensures(d.facts.vars.len() == (old(d.facts.vars.len()) + usize(1)))) -> VarId)({
   v := d.facts.add_made_var(c.stmt);
-  _flows_into(d, &c.receiver.loan, v, c.stmt);
-  _flows_into(d, &c.receiver.holds, v, c.stmt);
+  _flows_into(d, &receiver.loan, v, c.stmt);
+  _flows_into(d, &receiver.holds, v, c.stmt);
   (mut(i) : usize) = usize(0);
   while(i < c.params.len(), i = (i + usize(1)), {
     (mut(k) : usize) = usize(0);
@@ -571,13 +579,13 @@ _out_of_union :: (fn(d : &mut _Derive, c : &_Call, union_ : &ResultUnion, ensure
   v
 });
 /// A result's position in a place of the caller's (`ResultUnion.equal`): one
-/// with what the places that the parameters lend hold, and that a closure
-/// borrows.
-_in_a_lent_place :: (fn(d : &mut _Derive, c : &_Call, union_ : &ResultUnion, ensures(d.facts.vars.len() == (old(d.facts.vars.len()) + usize(1)))) -> VarId)({
+/// with what the places that the parameters lend hold, and with `holds`, what a
+/// closure borrows.
+_in_a_lent_place :: (fn(d : &mut _Derive, c : &_Call, holds : &_Vars, union_ : &ResultUnion, ensures(d.facts.vars.len() == (old(d.facts.vars.len()) + usize(1)))) -> VarId)({
   v := d.facts.add_made_var(c.stmt);
   mut(it) := _Vars.new();
   it.push(v);
-  _pair_all(d, &c.receiver.holds, &it, true, c.stmt);
+  _pair_all(d, holds, &it, true, c.stmt);
   (mut(i) : usize) = usize(0);
   while(union_.equal && (i < union_.from.len()), i = (i + usize(1)), {
     p := union_.from(i);
@@ -587,14 +595,15 @@ _in_a_lent_place :: (fn(d : &mut _Derive, c : &_Call, union_ : &ResultUnion, ens
 });
 /// The variable of a result's position that the signature names nowhere.
 _unnamed_result :: (fn(d : &mut _Derive, c : &mut _Call, p : &Position, union_ : &ResultUnion, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> VarId)({
-  if(p.invariant && p.lent && (union_.equal || !c.receiver.holds.is_empty()), {
-    return(_in_a_lent_place(d, c, union_));
+  receiver := if(p.variable.is_some(), c.receiver.clone(), _receiver_of_result(c));
+  if(p.invariant && p.lent && (union_.equal || !receiver.holds.is_empty()), {
+    return(_in_a_lent_place(d, c, &receiver.holds, union_));
   });
   if(p.variable.is_some(), {
     return(_out_of_union(d, c, union_));
   });
   match(c.elided, .Some(v) => return(v), .None => ());
-  v := _out_of_params(d, c);
+  v := _out_of_params(d, c, &receiver);
   c.elided = .Some(v);
   v
 });
@@ -631,7 +640,7 @@ _foreign_var :: (fn(d : &mut _Derive, c : &mut _Call, name : &String, is_result 
       return(c.foreign_vars(i));
     });
   });
-  v := if(is_result, _out_of_params(d, c), d.facts.add_made_var(c.stmt));
+  v := if(is_result, _out_of_params(d, c, &c.receiver.clone()), d.facts.add_made_var(c.stmt));
   c.foreign.push(name.clone());
   c.foreign_vars.push(v);
   v
@@ -703,7 +712,7 @@ _named :: (
 _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is_result : bool, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(_Value, DeriveError))({
   view := TypeView(ty : Rc.clone(ty), bindings : c.bindings.clone());
   table := match(positions(&mut d.walk, &view), .Ok(t) => t, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
-  unions := if(is_result, result_unions(&c.tables, &table), ArrayList(ResultUnion).new());
+  unions := if(is_result, result_unions(&c.tables, Option(usize).None, &table), ArrayList(ResultUnion).new());
   mut(at) := ArrayList(_Vars).new();
   (mut(i) : usize) = usize(0);
   while(i < table.positions.len(), i = (i + usize(1)), {
@@ -734,7 +743,7 @@ _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is
             vars = try(_named(d, body, c, &names, is_result));
           },
           .None => {
-            v := match(&union_, .Some(u) => _unnamed_result(d, c, &p, u), .None => if(is_result, _out_of_params(d, c), d.facts.add_made_var(c.stmt)));
+            v := match(&union_, .Some(u) => _unnamed_result(d, c, &p, u), .None => if(is_result, _out_of_params(d, c, &c.receiver.clone()), d.facts.add_made_var(c.stmt)));
             vars.push(v);
           }
         )

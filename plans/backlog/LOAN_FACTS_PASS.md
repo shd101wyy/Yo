@@ -761,12 +761,18 @@ Decision 35's entries are operands of the literal's `aggregate` (§4.1). R-CLOSU
 `&mut` capture are `relate` on the capture record and its slot (§5.6). **Expressed, by choice 5.**
 
 R-CLOSURE-CALL is a `call` of the trait's `call` member, `self : &Self` for `Fn` and `self : &mut Self` for
-`FnMut`, read as any signature is (§4.6). Where the slot's type leaves the result's origin to O2, the result takes
-the receiver's loan **for `Fn` and `FnMut` alike** and what the closure holds (`π`): the result may point at
-whatever the closure can reach, so the closure stays borrowed while the result lives, and two live results of one
-`FnMut` conflict on it (decision 37). Where the slot's type ties the result to a parameter, it takes that
-parameter's per-call origin alone (`closure-returns-capture`). The first text gave the receiver's loan to `FnMut`
-only; with a by-value capture that let `r := c(); drop(c); r` through.
+`FnMut`, read as any signature is (§4.6). An elided origin of the result is read as a named function's is (ruling of
+2026-12-26). Where a parameter of the slot can lend, which is where its type has an origin position that the slot
+itself writes (`x : &i32`, `x : Option(&i32)`; not one of a type variable, since the literal's own instance of it may
+hold nothing), the result holds what the parameters hold and nothing else: a body that returns a capture is refused
+(E0923, N1, `closure-returns-capture`), and the call takes neither what the closure holds nor its loan, so two
+results of one `FnMut` may live side by side. Where no parameter can lend (`Fn() -> Option(&i32)`), the result takes
+the receiver's loan **for `Fn` and `FnMut` alike** and what the closure holds (`π`): it may point at whatever the
+closure can reach, so the closure stays borrowed while the result lives, and two live results of one `FnMut` conflict
+on it (decision 37). The first text gave the receiver's loan to `FnMut` only; with a by-value capture that let
+`r := c(); drop(c); r` through. A position of a type variable of the result (`Fn(x : &T) -> U`) holds what the
+closure holds in both cases: the caller says what `U` is before the call. Tests: `closure-result-*` in
+`tests/origins/facts/review/`, and "a literal's result holds what the slot's parameters hold" (`loans-relate`).
 
 A by-value capture is storage of the closure. In the literal's body it is a field of the `captures` local and
 is a local of the body, not a place behind the receiver, so N2 applies to it: a reference into it that reaches
@@ -802,10 +808,18 @@ scanned, and a pattern binding, a destructured name and an operator's result are
   spelled form (`IoConv(&(i32, p))` on `IoView(p)`) is accepted. A caller through a bound sees `U` alone, so the facts
   of such a call give the result no tie to the receiver (`_is_elided_reference` in `relate.yo`); without the rule
   that would be an unsound accept. `tests/origins/impl-origin-result.test.yo` holds both programs (added 2026-12-25).
-- `Escapable`, `Send`, `Sync` (E0909); a write through a `&` borrow (E0908) or an `Rc` (E0919); the `mut` markers
+- `Escapable`, `Send`, `Sync` (E0909), and with it one thing the pass takes from the hidden type: in an instance,
+  what a parameter `g : Impl(Tr)`, or `&Impl(Tr)`, holds is `static` when the type behind it is known and no position
+  of it is anything else (`holds_only_static`, `relate.yo`), as it is for a type parameter bound to such a type. So
+  `dyn(Box.new({ g : g.* }() => ..))` is accepted for a closure that captures nothing, a number or a raw pointer. For
+  one that captures a reference the position keeps its named origin and N3 refuses the body; E0909 refuses the program
+  at the erasure first, and the programs `impl-parameter-erased-*` of `review/` are held by it alone (2026-12-26); a
+  write through a `&` borrow (E0908) or an `Rc` (E0919); the `mut` markers
   (E0917); a `mut(G)` lent to a call (E0916); moves (E0901, E0907); the reference read rule (E0926). **The codes
   the pass owns are E0910, E0911, E0912, E0923 and E0942**, and no other.
-- Unsafe code: a place through a raw pointer.
+- Unsafe code: a place through a raw pointer. Two `&mut` made from one raw pointer, `two(&mut p.*.b, &mut p.*.b)`,
+  are the author's promise at `unsafe(...)` and are not checked, not even in one call (ruling of 2026-12-26; the tree
+  checker refused that one shape, E0910).
 - What the C does with a value that is not a drop or a storage end: the ABI of a `&T` parameter, a closure's
   calling convention. §8.2 does not see those.
 

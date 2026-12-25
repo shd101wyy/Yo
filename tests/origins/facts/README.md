@@ -58,6 +58,13 @@ programs the tree checker must accept; here each has a `precision` row, so the g
 generic-body half of the open S1 on a result written with a type variable: the tree checker accepts both and the
 pass rejects both in the instance of the callee.
 
+The sets of 2026-12-26 are pairs of a rejecting program and its accepted twin `-pos`: `capture-raw-*` (a raw pointer
+captured by value, in an instance of a generic function, a nested closure, an `io.async`, a `gen` and a `coro`; the
+twin captures the same place by borrow), `captured-static-reference`, `reference-local-lent-as-static` (an open S1 of
+the tree checker), `two-phase-argument-read-through-a-view`, `closure-result-*` (what the result of a closure slot
+holds, LOAN_FACTS_PASS §6.3) and `impl-parameter-erased-*` (a closure behind an `Impl` parameter put into a `Dyn`,
+§6.6: the rejecting ones are E0909, which the pass does not own).
+
 `fn-slot-hidden-lend`, `fn-slot-elided-lend` and `closure-slot-hidden-lend` are the slot half of that S1: a
 function or a closure that lends its parameter fills a slot `Impl(Fn(x : &T) -> T)` at a `T` whose definition hides
 its origin (`-elided-`: whose type argument elides it). The tree checker accepts all three. A closure literal has no

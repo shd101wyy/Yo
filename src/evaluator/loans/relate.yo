@@ -52,8 +52,8 @@
 { RefCell } :: import("std/sync/refcell");
 { TypeValue, SharedList, is_origin_kind, is_static_origin, t_origin_elided, t_origin_static, t_reference, t_reference_with_origin } :: import("../../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell, struct_final_type_arguments, enum_final_recorded_args, is_substituted_shell } :: import("../../types/creators.yo");
-{ cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
-{ CaptureBorrow, CaptureMode, capture_mode, capture_struct_borrows, collect_type_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
+{ cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_some_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ CaptureBorrow, CaptureMode, capture_mode, capture_struct_borrows, collect_type_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type, resolution_chain_end, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_shape_epoch, type_to_string } :: import("../../types/string.yo");
 // ---------------------------------------------------------------------------
@@ -1561,6 +1561,21 @@ positions :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .Ok(t) =
   slots := try(_slots(w, &n, &_no_frame()));
   .Ok(_table(&slots))
 });
+/// Whether a value of type `ty` holds nothing that ends: no position of it is an
+/// origin other than `static`. One bound at each call of a function type is no
+/// place the value holds. False for a type that is still open, and for one whose
+/// positions are not known.
+holds_only_static :: (fn(w : &mut TypeWalk, ty : &TypeValue, ensures(!r || !is_some_type(ty) || !is_some_type(&resolution_chain_end(ty)))) -> (r : bool))({
+  known := resolution_chain_end(ty);
+  if(is_some_type(&known), {
+    return(false);
+  });
+  match(
+    positions(w, &type_view(&known)),
+    .Ok(t) => t.positions.iter().all(p => (p.per_call || is_static_origin(&p.origin))),
+    .Err(_) => false
+  )
+});
 /// The positions of a type that stand inside a reference, `a`, each with that
 /// reference's own, `b`: what the place of a `&(X, p)` holds outlives `p`, so
 /// what is held at `a` is held at `b` too. A parameter's type says it to the
@@ -1600,8 +1615,28 @@ derive(ParamPosition, Copy, Clone, Eq(ParamPosition));
 /// what each of `from` holds. When `equal`, it is each of them.
 ResultUnion :: struct(at : usize, equal : bool, from : ArrayList(ParamPosition));
 derive(ResultUnion, Clone);
+/// Whether a parameter of a closure's slot can lend: its type has a position
+/// that the slot itself writes. A position of a type variable is none, nor one
+/// of a type constructor that is not known: the body of the literal reads its
+/// own instance of the type, which may have none there. `record`: the table of
+/// the capture record, which is no parameter of the slot.
+slot_lends :: (fn(params : &ArrayList(TypePositions), record : Option(usize), ensures(!r || !params.is_empty())) -> (r : bool))({
+  (i : usize) = usize(0);
+  while(i < params.len(), i = (i + usize(1)), {
+    if(Option(usize).Some(i) != record, {
+      (k : usize) = usize(0);
+      while(k < params(i).positions.len(), k = (k + usize(1)), {
+        p := params(i).positions(k).clone();
+        if(!p.per_call && p.variable.is_none() && match(&p.of, Rc(.TypeAppT(_, _)) => false, _ => true), {
+          return(true);
+        });
+      });
+    });
+  });
+  false
+});
 /// What the positions of a result hold that its signature names nowhere (O2),
-/// given the positions of the parameters. A capture record counts as one.
+/// given the positions of the parameters.
 ///
 /// - An elided position, and one of a type variable that no parameter has (`C`
 ///   in `collect`, `R` of a `Fn() -> R`): a value comes out of a function's
@@ -1610,12 +1645,17 @@ derive(ResultUnion, Clone);
 ///   caller has: through `slot(&mut s) : &mut Option(&T)` the caller stores into
 ///   `s`. So it is one with what the places that the parameters lend hold, their
 ///   own invariant positions, and holds nothing else.
+/// - `record` is the capture record's table in the body of a literal. It counts
+///   as a parameter, but not for an elided position when the slot has a
+///   parameter that can lend (`slot_lends`): the result of a `Fn(x : &T) -> &T`
+///   holds what `x` holds, as a named function's does (§6.3).
 ///
 /// The body may use this as known, and the call must make it true.
 result_unions :: (
-  fn(params : &ArrayList(TypePositions), result : &TypePositions, ensures(unions.len() <= result.positions.len())) -> (unions : ArrayList(ResultUnion))
+  fn(params : &ArrayList(TypePositions), record : Option(usize), result : &TypePositions, ensures(unions.len() <= result.positions.len())) -> (unions : ArrayList(ResultUnion))
 )({
   unions := ArrayList(ResultUnion).new();
+  lends := slot_lends(params, record);
   (i : usize) = usize(0);
   while(i < result.positions.len(), i = (i + usize(1)), {
     p := result.positions(i).clone();
@@ -1628,8 +1668,9 @@ result_unions :: (
       // What a type variable stands for is said before the call, so it names no
       // place that one call is lent.
       lent := p.variable.is_none();
-      places := if(p.invariant && p.lent, _positions_in(params, true, lent), ArrayList(ParamPosition).new());
-      unions.push(if(places.is_empty(), ResultUnion(at : i, equal : false, from : _positions_in(params, false, lent)), ResultUnion(at : i, equal : true, from : places)));
+      without := if(lent && lends, record, Option(usize).None);
+      places := if(p.invariant && p.lent, _positions_in(params, without, true, lent), ArrayList(ParamPosition).new());
+      unions.push(if(places.is_empty(), ResultUnion(at : i, equal : false, from : _positions_in(params, without, false, lent)), ResultUnion(at : i, equal : true, from : places)));
     });
   });
   unions
@@ -1687,15 +1728,15 @@ _a_parameter_has :: (fn(params : &ArrayList(TypePositions), v : &VariableSlot, e
 });
 /// The positions the parameters hold something at: only the invariant ones when
 /// `exact`, and without the references' own that the signature elides unless
-/// `lent`.
-_positions_in :: (fn(params : &ArrayList(TypePositions), exact : bool, lent : bool, ensures(!params.is_empty() || out.is_empty())) -> (out : ArrayList(ParamPosition)))({
+/// `lent`. Nothing of the parameter `without`.
+_positions_in :: (fn(params : &ArrayList(TypePositions), without : Option(usize), exact : bool, lent : bool, ensures(!params.is_empty() || out.is_empty())) -> (out : ArrayList(ParamPosition)))({
   out := ArrayList(ParamPosition).new();
   (i : usize) = usize(0);
   while(i < params.len(), i = (i + usize(1)), {
     (k : usize) = usize(0);
     while(k < params(i).positions.len(), k = (k + usize(1)), {
       p := params(i).positions(k).clone();
-      if(!p.per_call && (p.invariant || !exact) && (lent || !is_elided_reference(&p)), {
+      if((Option(usize).Some(i) != without) && !p.per_call && (p.invariant || !exact) && (lent || !is_elided_reference(&p)), {
         out.push(ParamPosition(param : i, at : k));
       });
     });
@@ -2764,4 +2805,4 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
   .Ok(TypePart(ty : Rc.clone(found.node.*.ty), positions : own, holders : holders))
 });
 export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, BoundFlow, BoundCall, VariableFlow, TypeView, TypePart, OriginParamsFn, TypeWalk);
-export(type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, inside_pairs, static_positions, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text);
+export(type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text);

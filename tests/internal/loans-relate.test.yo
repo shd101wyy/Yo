@@ -10,7 +10,7 @@
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, some_t_bounds, t_reference, t_reference_with_origin, t_origin_named, t_origin_static, t_origin_elided, t_origin_kind, is_static_origin, t_maybe_sized_kind, t_slice } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments } :: import("../../src/types/creators.yo");
 { CaptureBorrow, CaptureMode, capture_mode, register_capture_mode, register_capture_borrows, note_gen_struct, note_scoped_handle_type } :: import("../../src/types/utils.yo");
-{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
+{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, holds_only_static, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, OriginKind, PlaceId, Step } :: import("../../src/yir/body.yo");
 { Facts, FactsError, Loan, STATIC_VAR, var_text, known_inside, facts_text } :: import("../../src/evaluator/loans/facts.yo");
@@ -669,7 +669,9 @@ test("§3 no silent hole: an enum that has not finished is an error", {
 // result_unions
 // ---------------------------------------------------------------------------
 /// Each union: the result's position, `=` or `<`, and the parameters' positions.
-_unions_of :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> String)({
+_unions_of :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> String)(_unions_with(params, .None, result));
+/// The same in the body of a literal whose capture record is `params(record)`.
+_unions_with :: (fn(params : &ArrayList(TypeValue), record : Option(usize), result : &TypeValue) -> String)({
   mut(w) := _new_walk();
   mut(tables) := ArrayList(TypePositions).new();
   (mut(i) : usize) = usize(0);
@@ -677,7 +679,7 @@ _unions_of :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> String
     match(positions(&mut w, &type_view(&params(i))), .Ok(t) => tables.push(t), .Err(e) => return(shape_error_text(&e)));
   });
   table := match(positions(&mut w, &type_view(result)), .Ok(t) => t, .Err(e) => return(shape_error_text(&e)));
-  found := result_unions(&tables, &table);
+  found := result_unions(&tables, record, &table);
   mut(out) := String.new();
   i = usize(0);
   while(i < found.len(), i = (i + usize(1)), {
@@ -831,6 +833,32 @@ test("§5.6 a literal and its slot: a `gen` or `coro` literal's record goes into
 test("§5.6 a literal and its slot: a capture whose borrow nobody recorded is exclusive", {
   cap := _struct("capture_t2", "", "", "r", _one(&t_ptr(&_ref(&t_i32(), "a"))), ArrayList(TypeValue).new(), false);
   _same(_positions_of(&cap), "R R= ", "the record");
+});
+test("§6.3 a literal's result holds what the slot's parameters hold, and its captures when no parameter can lend", {
+  r := t_reference(&t_i32(), false);
+  captured := _one(&r);
+  mut(with_x) := _two(&r, &r);
+  // `Fn(x : &i32) -> &i32` over a capture `c : &i32`, whose record is the second.
+  _same(_unions_with(&with_x, .Some(usize(1)), &r), "0<0.0 ", "one parameter that lends");
+  _same(_unions_with(&captured, .Some(usize(0)), &r), "0<0.0 ", "no parameter");
+  _same(_unions_with(&_two(&t_i32(), &r), .Some(usize(1)), &r), "0<1.0 ", "a parameter that holds nothing");
+  with_x = _two(&_opt(&r), &t_i32());
+  with_x.push(Rc.clone(r));
+  _same(_unions_with(&with_x, .Some(usize(2)), &r), "0<0.0 ", "one inside a parameter's type counts");
+  // `Fn(x : T) -> &i32`: the literal may have a `T` that holds nothing.
+  t := t_some_t(&String.from("T"), usize(1));
+  _same(_unions_with(&_two(&t, &r), .Some(usize(1)), &r), "0<0.0 1.0 ", "a type variable does not");
+  // `Fn(x : &i32) -> U`: what `U` stands for may be a capture's.
+  _same(_unions_with(&_two(&r, &_ref(&t_i32(), "a")), .Some(usize(1)), &t_some_t(&String.from("U"), usize(1))), "0<1.0 ", "a type variable of the result");
+});
+test("§6.6 what an `Impl` parameter hides is `static` when no position of it is anything else", {
+  mut(w) := _new_walk();
+  assert(holds_only_static(&mut w, &t_i32()), "a number");
+  assert(holds_only_static(&mut w, &t_ptr(&_ref(&t_i32(), "a"))), "a raw pointer");
+  assert(holds_only_static(&mut w, &t_reference_with_origin(&t_str(), false, &t_origin_static())), "a `static` reference");
+  assert(!holds_only_static(&mut w, &t_reference(&t_i32(), false)), "a reference");
+  assert(!holds_only_static(&mut w, &_tuple(&t_i32(), &_ref(&t_i32(), "p"))), "a named origin beside a number");
+  assert(!holds_only_static(&mut w, &_impl_fn()), "a type nobody knows");
 });
 test("§5.6 a literal and its slot: a raw pointer captured by value is what its type says", {
   // `{ p, r : &x }`: two fields of one type, and only the second is a borrow.

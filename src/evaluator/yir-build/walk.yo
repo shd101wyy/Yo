@@ -74,9 +74,9 @@
 { await_graph_instance_of } :: import("../async/await-analysis.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, t_refine_inner, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, TypePositions, TypeBinding, BoundFlow, TypeView, Position, PositionKind, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ TypeWalk, TypePositions, TypeBinding, BoundFlow, TypeView, Position, PositionKind, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, holds_only_static, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
@@ -1338,6 +1338,9 @@ impl(
   /// - elided, in a parameter: a fresh named origin `'<param>.<k>` (rigid);
   ///   in the capture record, `'captures.<k>`; in any other local: no row,
   ///   an ordinary variable;
+  /// - the opaque position of a parameter `Impl(...)`, or `&Impl(...)`, whose
+  ///   hidden type the instance knows and which holds nothing but `static`
+  ///   (`_hides_only_static`): `'static`;
   /// - in the result, a position the signature names nowhere (elided, or a
   ///   type variable's that no parameter has): what relate.yo's
   ///   `result_unions` says of it over the tables of the parameters and of
@@ -1469,7 +1472,12 @@ impl(
       ensures(self.b.body.positions.len() >= old(self.b.body.positions.len()))
     ) -> unit
   )({
-    unions := if(kind == LocalKind.Result, result_unions(&self.param_tables, table), ArrayList(ResultUnion).new());
+    unions := if(kind == LocalKind.Result, result_unions(&self.param_tables, self._record_table(), table), ArrayList(ResultUnion).new());
+    // `g : Impl(Tr)`, or a reference to one, in an instance that knows the
+    // hidden type, when that holds nothing but `static`: what stands at the
+    // opaque position is `'static` too, as it is for a type parameter bound
+    // to such a type. `dyn(Box.new({ g : g.* }() => ..))` asks for it.
+    hides_static := ((fresh == OriginKind.Param) && self._hides_only_static(l));
     (mut(k) : usize) = usize(0);
     while(k < table.positions.len(), k = (k + usize(1)), {
       p := table.positions(k).clone();
@@ -1480,7 +1488,7 @@ impl(
       // (`_note_static_slots`), all of them, so `v : T` is `'static` where
       // `dst : &mut Option(T)` is, although the evaluator typed `v` with an
       // elided origin (tests/origins/unsound/static-generic-fn-store-pos.yo).
-      static_here := match(&p.variable, .Some(found) => self.static_slots.contains(&_variable_key(found)), .None => false);
+      static_here := match(&p.variable, .Some(found) => self.static_slots.contains(&_variable_key(found)), .None => (hides_static && (p.kind == PositionKind.Opaque)));
       if(!p.per_call && static_here, {
         o := self._named_origin(String.from("static"), OriginKind.Static);
         self._row_named(l, k, o);
@@ -1496,6 +1504,43 @@ impl(
         match(own_union, .Some(found) => self._enter_union(l, label, fresh, k, &p, &found), .None => self._enter_position(l, kind, label, fresh, k, &p));
       });
     });
+  }),
+  /// Which of `param_tables` is the capture record's, in the body of a literal
+  /// that is called through a slot. The frame of a `gen`, a `coro` or an
+  /// `io.async` has no caller that reads such a slot: its record counts as a
+  /// parameter.
+  _record_table : (fn(self : &Self, ensures(match(at, .Some(i) => (i < self.param_locals.len()), .None => true))) -> (at : Option(usize)))({
+    if(self.spec.kind != BodyKind.Closure, {
+      return(.None);
+    });
+    (mut(i) : usize) = usize(0);
+    while(i < self.param_locals.len(), i = (i + usize(1)), {
+      if(self.b.body.locals(usize(self.param_locals(i))).kind == LocalKind.Captures, {
+        return(.Some(i));
+      });
+    });
+    .None
+  }),
+  /// Whether the type of the local `l` is `Impl(...)`, or a reference to it,
+  /// whose hidden type is known and holds nothing but `static`.
+  _hides_only_static : (fn(self : &mut Self, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(self.b.body.positions.len() == old(self.b.body.positions.len()))) -> bool)({
+    (mut(ty) : TypeValue) = Rc.clone(self.b.body.locals(usize(l)).ty);
+    (mut(inside) : bool) = true;
+    while(inside, {
+      ty = t_refine_inner(&ty);
+      next := match(&ty, Rc(.Reference(to, _, _)) => Option(TypeValue).Some(Rc.clone(to)), _ => Option(TypeValue).None);
+      match(
+        next,
+        .Some(to) => {
+          ty = to;
+        },
+        .None => {
+          inside = false;
+        }
+      );
+    });
+    is_hidden := match(&ty, Rc(.SomeT({ name })) => (name.* == "Impl"), _ => false);
+    is_hidden && holds_only_static(&mut self.types, &ty)
   }),
   /// The hidden local that takes the item of the `yield` at `token`. The item
   /// is what the body hands out, so its positions are read as a result's
