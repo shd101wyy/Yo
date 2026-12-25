@@ -110,7 +110,11 @@ impl(
   _assert : (fn(self : &mut Self, name : &String, layout : &TypeLayout, sized : bool) -> unit)({
     if(sized, {
       self.text.push_str(`_Static_assert(sizeof(${name}) == ${layout.size}, "${name}: size ${layout.size}");\n`.as_str());
-      self.text.push_str(`_Static_assert(_Alignof(${name}) == ${layout.align}, "${name}: align ${layout.align}");\n`.as_str());
+      // Where a member of the type lies after one byte: `_Alignof` of a scalar
+      // is its preferred alignment in some compilers (Apple's clang says 8 for
+      // `long long` on i686, where a struct aligns it to 4).
+      self.text.push_str(`typedef struct { char c; ${name} v; } ${name}a;\n`.as_str());
+      self.text.push_str(`_Static_assert(__builtin_offsetof(${name}a, v) == ${layout.align}, "${name}: align ${layout.align}");\n`.as_str());
     });
     (mut(i) : usize) = usize(0);
     while(i < layout.offsets.len(), i = (i + usize(1)), {
