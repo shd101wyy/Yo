@@ -15,7 +15,7 @@ The Silk member of the candidate catalogues
 [`EFFECT_TS_ADOPTION_CANDIDATES.md`](EFFECT_TS_ADOPTION_CANDIDATES.md)), with
 the same filter (§0 of the Rust document) and the same discipline: every idea
 ends with a verdict and a slot, and the catalogue is pull-only
-(`POST_VBD_PLAN.md` rule 4). Silk names its three sources as Effect, Rust and
+(`plans/README.md`). Silk names its three sources as Effect, Rust and
 Zig, so most of it has been weighed already. This study repeats none of that:
 where a Silk idea is another catalogue's, the row says "rider on" and adds
 only what Silk's version changes. The riders are K6 (a task that reaches a

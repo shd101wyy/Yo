@@ -139,8 +139,7 @@ request: "does it fit, and how long").** *Judgment* marks an estimate.
   accepted and every call is rejected
   (`issues/fixed/2026-11-15-how-an-arena-lends-a-mut-reference-through-a-shared-receiver.md`).
   A4 therefore waits on three things, not one: N2c–N2f (a reference stored
-  in a container or a cell is still E0909; `POST_VBD_PLAN.md` lane A,
-  v0.2.80–v0.2.81), the interior-mutability question
+  in a container or a cell is still E0909, on 2026-11-15), the interior-mutability question
   (`issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`),
   and that new question. `reset`'s exclusivity is body-independent only
   from rule G (v0.2.79).
