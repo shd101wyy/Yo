@@ -48,7 +48,7 @@
 }
 :: import("../../src/yir/body.yo");
 { Graph, build_graph } :: import("../../src/yir/graph.yo");
-{ Facts, Loan } :: import("../../src/evaluator/loans/facts.yo");
+{ Facts, Loan, Spared } :: import("../../src/evaluator/loans/facts.yo");
 { Rule, rule_name, Switches, code_text, Entry, Verdict, solve } :: import("../../src/evaluator/loans/solve.yo");
 // ---------------------------------------------------------------------------
 // Building a body and its facts
@@ -2618,6 +2618,62 @@ test("loans solve: pick is accepted, and is solved twice", {
   built := _pick();
   assert(_accepted(&built), "pick is refused");
   assert(_twice(&built), "pick is not solved twice");
+});
+test("§5.4 N4: a loan of a reference that a reborrow goes through is not what a bound position points at", {
+  // 2  t = ref(&mut, y)   where `y` is not in the bound of `t`, which is `x`
+  run := (fn(of_reference : bool, to_value : bool) -> Verdict)({
+    mut(c) := _C.new("bound", BodyKind.Function, u32(0));
+    x := c.local(LocalKind.Named, "x", u32(0));
+    y := c.local(LocalKind.Named, "y", u32(0));
+    t := c.local(LocalKind.Named, "t", u32(1));
+    x_ := c.whole(x);
+    y_ := c.whole(y);
+    mut(bound) := ArrayList(PlaceId).new();
+    bound.push(x_);
+    c.b.add_position_bound(t, u32(0), &bound);
+    c.at(u32(1));
+    c.set(x);
+    c.set(y);
+    c.at(u32(2));
+    c.ref_(t, true, y_);
+    c.at(u32(3));
+    c.ret();
+    mut(built) := c.done();
+    v := usize(built.facts.position_var(t, u32(0)));
+    built.facts.loans(usize(0)).of_reference = of_reference;
+    built.facts.vars(v).to_value = to_value;
+    _run(&built, Switches.all())
+  });
+  assert(run(true, true).entries.is_empty(), "the loan of a reference is judged where the bound points at a value");
+  assert(!run(false, true).entries.is_empty(), "a loan of a value outside the bound is accepted");
+  assert(!run(true, false).entries.is_empty(), "a loan of a reference is accepted where the bound may point at one");
+});
+test("§5.3 C1: a `drop` that stops short of the reference a loan goes through does not meet the loan", {
+  // 2  q = ref(&mut, h.f0.*)   3  drop(h, uses-origins)   4  read q.*
+  run := (fn(spared : bool) -> Verdict)({
+    mut(c) := _C.new("spared", BodyKind.Function, u32(0));
+    h := c.local(LocalKind.Param, "h", u32(1));
+    q := c.local(LocalKind.Named, "q", u32(1));
+    c.origin("h", OriginKind.Param, h, u32(0));
+    h_ := c.whole(h);
+    f := c.field(h_, u32(0));
+    behind := c.project(f, Step.DerefRef(is_mut : true));
+    q_star := c.deref(q, true);
+    c.at(u32(2));
+    c.ref_(q, true, behind);
+    c.at(u32(3));
+    s := c.drop_(h, true);
+    c.at(u32(4));
+    c.read(q_star);
+    c.ret();
+    mut(built) := c.done();
+    if(spared, {
+      built.facts.spared.push(Spared(stmt : s, loan : u32(0)));
+    });
+    _run(&built, Switches.all())
+  });
+  assert(!run(false).entries.is_empty(), "a destructor that may follow the reference meets the loan");
+  assert(run(true).entries.is_empty(), "the drop of what stands beside the reference is judged as a drop of it");
 });
 test("§5.6 a literal's body asks its literal for what it puts from one capture into another, and for nothing else", {
   assert(_asked(&_mixes(_Mixes.Nothing)) == "", "a body that stores nothing asks for something");

@@ -20,13 +20,14 @@
 { t_u8 } :: import("../../types/creators.yo");
 { type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
+{ Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ is_box_future_type } :: import("../../types/guards.yo");
-{ VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
+{ is_box_future_type, is_some_type } :: import("../../types/guards.yo");
+{ type_nominal_drop_uses_roots } :: import("../../types/utils.yo");
+{ VarId, Loan, Spared, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
 // ---------------------------------------------------------------------------
 // What can go wrong
 // ---------------------------------------------------------------------------
@@ -331,6 +332,7 @@ _ref :: (
   p := try(_place(d, body, place, stmt));
   // The reference's own position is its type's first.
   direct := match(&step_base(&into.view.ty), Rc(.Reference(_, _, _)) => (into.at(usize(0)).len() == usize(1)), _ => false);
+  of_reference := match(&step_base(&p.value.view.ty), Rc(.Reference(_, _, _)) => true, _ => false);
   own := if(direct, into.at(usize(0))(usize(0)), d.facts.add_made_var(stmt));
   mut(of_own) := _Vars.new();
   of_own.push(own);
@@ -338,7 +340,7 @@ _ref :: (
   // nothing (R-GLOBAL).
   kept := match(body.locals(usize(body.places(usize(place)).local)).kind, .Global => false, _ => !p.raw);
   if(kept, {
-    _l := d.facts.add_loan(Loan(stmt : stmt, is_mut : is_mut, place : place, into : own, activation : activation));
+    _l := d.facts.add_loan(Loan(stmt : stmt, is_mut : is_mut, place : place, into : own, activation : activation, of_reference : of_reference));
     (mut(i) : usize) = p.through.len();
     (mut(shared) : bool) = false;
     while((i > usize(0)) && !shared, i = (i - usize(1)), {
@@ -1483,9 +1485,64 @@ _locals :: (fn(d : &mut _Derive, body : &Body, ensures(match(&r, .Ok(_) => (d.fa
         }),
         .None => ()
       );
+      // What a reference at a bound position points at (N4).
+      if(d.facts.vars(usize(v)).bound.is_some() && (at.kind == PositionKind.Reference), {
+        d.facts.vars(usize(v)).to_value = match(&at.of, Rc(.Reference(target, _, _)) => _is_plain_value(&target.*), _ => false);
+      });
     });
   });
   .Ok(())
+});
+/// Whether `ty` is a type that is no reference whatever its variables stand for.
+_is_plain_value :: (fn(ty : &TypeValue, ensures(!plain || !is_some_type(ty))) -> (plain : bool))({
+  base := step_base(ty);
+  !is_some_type(&base) && match(&base, Rc(.Reference(_, _, _)) => false, _ => true)
+});
+/// Fills `Facts.spared`. A `drop` runs the destructors of what the value holds,
+/// and stops at a reference; a destructor of the type of a value may read what
+/// that value's origins name. So a loan taken through a reference that is in the
+/// dropped value is out of its reach when no type from the dropped place to that
+/// reference has such a destructor, whatever stands beside it.
+_spared_loans :: (fn(d : &mut _Derive, body : &Body, std_path : &String, requires(d.facts.spared.is_empty()), ensures(d.facts.spared.is_empty() || !d.facts.loans.is_empty())) -> Result(unit, DeriveError))({
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    dropped := match(&body.stmts(s), .Drop(place, _, uses_origins) => if(uses_origins.*, Option(PlaceId).Some(place.*), Option(PlaceId).None), _ => Option(PlaceId).None);
+    match(
+      dropped,
+      .Some(place) => {
+        p := body.places(usize(place));
+        (mut(l) : usize) = usize(0);
+        while(l < d.facts.loans.len(), l = (l + usize(1)), {
+          q := body.places(usize(d.facts.loans(l).place));
+          if((q.local == p.local) && (q.step_count > p.step_count) && !try(_drop_follows(body, p.step_count, &q, std_path)), {
+            d.facts.spared.push(Spared(stmt : u32(s), loan : u32(l)));
+          });
+        });
+      },
+      .None => ()
+    );
+  });
+  .Ok(())
+});
+/// A type on `q`'s path, from its step `from` to its first `deref-ref`, has a
+/// destructor that may read what the type's origins name; or the path meets no
+/// reference there, and what is dropped is the place itself.
+_drop_follows :: (fn(body : &Body, from : u32, q : &Place, std_path : &String, requires(usize(q.local) < body.locals.len())) -> Result(bool, DeriveError))({
+  (mut(ty) : TypeValue) = Rc.clone(body.locals(usize(q.local)).ty);
+  (mut(i) : u32) = u32(0);
+  while(i < q.step_count, i = (i + u32(1)), {
+    step := body.steps(usize(q.first_step + i));
+    if(i >= from, {
+      if(match(step, .DerefRef(_) => true, _ => false), {
+        return(.Ok(false));
+      });
+      if(type_nominal_drop_uses_roots(&step_base(&ty), std_path), {
+        return(.Ok(true));
+      });
+    });
+    ty = match(step_type(body, &ty, step), .Ok(next) => next, .Err(_) => return(.Err(DeriveError(stmt : .None, why : .NoStep(ty)))));
+  });
+  .Ok(true)
 });
 /// Fills `Facts.union_steps`: every place of the body is read, one that only
 /// an access names included.
@@ -1515,19 +1572,24 @@ _union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps
   });
   .Ok(())
 });
-/// The facts of `body`, a body as the builder finishes it. `origin_params` gives
-/// the names of a type constructor's origin parameters (`type_walk_new`).
+/// What the pass is told beside the body. `origin_params` gives the names of a
+/// type constructor's origin parameters (`type_walk_new`), `literals` what the
+/// bodies of the literals in this one ask of them (`literal_stores`), and
+/// `std_path` is where std is, whose containers' destructors read nothing.
+Given :: struct(origin_params : Option(OriginParamsFn), literals : ArrayList(LiteralStores), std_path : String);
+/// The facts of `body`, a body as the builder finishes it.
 derive_facts :: (
-  fn(body : &Body, origin_params : Option(OriginParamsFn), literals : &ArrayList(LiteralStores), requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
+  fn(body : &Body, given : &Given, requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
 )({
-  mut(d) := _Derive(walk : type_walk_new(origin_params), facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : literals.clone());
+  mut(d) := _Derive(walk : type_walk_new(given.origin_params), facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : given.literals.clone());
   try(_locals(&mut d, body));
   (mut(s) : usize) = usize(0);
   while(s < body.stmts.len(), s = (s + usize(1)), {
     try(_statement(&mut d, body, u32(s)));
   });
   try(_union_steps(&mut d, body));
+  try(_spared_loans(&mut d, body, &given.std_path));
   { facts } := d;
   .Ok(facts)
 });
-export(DeriveFault, DeriveError, derive_error_text, derive_facts);
+export(DeriveFault, DeriveError, derive_error_text, Given, derive_facts);

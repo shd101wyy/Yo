@@ -16,7 +16,7 @@
 { Body, Known, prov, BodyBuilder, TypeArg, BodyKey, BodyKind, LocalKind, LocalId, OriginKind, PlaceId, Step, OwnKind, Operand, OperandList, AggregateKind, CastKind, Rvalue, Callee, ClosureTrait, RuntimeFn, Stmt, SuspendKind, Provenance } :: import("../../src/yir/body.yo");
 { OriginParamsFn, PositionPair, StoresAsked, LiteralStores } :: import("../../src/evaluator/loans/relate.yo");
 { facts_text } :: import("../../src/evaluator/loans/facts.yo");
-{ derive_facts, derive_error_text } :: import("../../src/evaluator/loans/derive.yo");
+{ Given, derive_facts, derive_error_text } :: import("../../src/evaluator/loans/derive.yo");
 { stores_asked } :: import("../../src/evaluator/loans/report.yo");
 // ---------------------------------------------------------------------------
 // Types
@@ -191,9 +191,10 @@ _direct :: (fn(b : &mut BodyBuilder, def_sig : &TypeValue, types : ArrayList(Typ
 });
 _moved :: (fn(b : &BodyBuilder, l : LocalId) -> Operand)(Operand.Move(b.place_of(l)));
 _no_params :: (fn() -> Option(OriginParamsFn))(Option(OriginParamsFn).None);
+_given :: (fn(literals : ArrayList(LiteralStores)) -> Given)(Given(origin_params : _no_params(), literals : literals, std_path : String.from("./std")));
 _facts_of :: (fn(b : BodyBuilder) -> String)({
   body := b.finish();
-  match(derive_facts(&body, _no_params(), &ArrayList(LiteralStores).new()), .Ok(f) => facts_text(&body, &f), .Err(e) => derive_error_text(&e))
+  match(derive_facts(&body, &_given(ArrayList(LiteralStores).new())), .Ok(f) => facts_text(&body, &f), .Err(e) => derive_error_text(&e))
 });
 _same :: (fn(actual : String, expected : &(str, static), what : &(str, static)) -> unit)(
   if(actual != String.from(expected), {
@@ -398,11 +399,37 @@ test("§5.3 C2: what an operand holds is at the positions of its own type, and n
   _s := b.assign(xp, Rvalue.Use(operand : Operand.Copy(number)), _why());
   _t := b.assign(yp, Rvalue.Use(operand : Operand.Copy(view)), _why());
   body := b.finish();
-  facts := match(derive_facts(&body, _no_params(), &ArrayList(LiteralStores).new()), .Ok(f) => f, .Err(_) => panic("the body has no facts"));
+  facts := match(derive_facts(&body, &_given(ArrayList(LiteralStores).new())), .Ok(f) => f, .Err(_) => panic("the body has no facts"));
   assert(match(&facts.carried(usize(number)), .Some(vars) => vars.is_empty(), .None => false), "a `Copy` struct of a number");
   // Position 0 of `h` is the reference `h` itself, position 1 the `&i32`.
   assert(match(&facts.carried(usize(view)), .Some(vars) => ((vars.len() == usize(1)) && (vars(usize(0)) == facts.position_var(h, u32(1)))), .None => false), "a reference");
   assert(facts.carried(usize(xp)).is_none(), "a place no operand names");
+});
+test("§5.4 N4: a reborrow's loan of a reference on its way, and a bound that points at a value", {
+  // `x : &mut &mut i32`, `r : &mut i32` and `n : i32`; `s : &mut (i32, n)` and
+  // `h : & &(i32, n)` are bound to `n`.
+  mut(b) := _new(&t_unit());
+  n := _local(&mut b, &t_i32());
+  r := _local(&mut b, &_mut_ty(&t_i32()));
+  x := _local(&mut b, &_mut_ty(&_mut_ty(&t_i32())));
+  s := _local(&mut b, &_mut_ty(&t_i32()));
+  h := _local(&mut b, &_ref_ty(&_ref_ty(&t_i32())));
+  np := b.place_of(n);
+  rp := b.place_of(r);
+  mut(bound) := ArrayList(PlaceId).new();
+  bound.push(np);
+  b.add_position_bound(s, u32(0), &bound);
+  b.add_position_bound(h, u32(0), &bound);
+  _lend(&mut b, r, np, true);
+  _lend(&mut b, x, rp, true);
+  through := _at(&mut b, x, Step.DerefRef(is_mut : true));
+  value := b.project(through, Step.DerefRef(is_mut : true));
+  _lend(&mut b, s, value, true);
+  body := b.finish();
+  facts := match(derive_facts(&body, &_given(ArrayList(LiteralStores).new())), .Ok(f) => f, .Err(_) => panic("the body has no facts"));
+  assert(!facts.loans(usize(0)).of_reference && facts.loans(usize(1)).of_reference && !facts.loans(usize(2)).of_reference, "the loan of `r` alone is of a reference");
+  assert(facts.vars(usize(facts.position_var(s, u32(0)))).to_value, "`&mut (i32, n)` points at a value");
+  assert(!facts.vars(usize(facts.position_var(h, u32(0)))).to_value, "`& &(i32, n)` points at a reference");
 });
 // ---------------------------------------------------------------------------
 // `aggregate`
@@ -473,7 +500,7 @@ _between :: (fn(id : &(str, static), literals : ArrayList(LiteralStores)) -> Str
   ops := _ops(&mut b, &_l2(s, rx));
   _s := b.assign(d, Rvalue.Aggregate(kind : AggregateKind.Captures, ty : _record(id), operands : ops), prov(usize(7), &_tok()));
   body := b.finish();
-  text := match(derive_facts(&body, _no_params(), &literals), .Ok(f) => facts_text(&body, &f), .Err(e) => derive_error_text(&e));
+  text := match(derive_facts(&body, &_given(literals)), .Ok(f) => facts_text(&body, &f), .Err(e) => derive_error_text(&e));
   mut(out) := String.new();
   if(text.contains("s2 s2?2 -> s2?1\n"), {
     out.push_str("2>1 ");
@@ -513,8 +540,9 @@ test("§5.6 a literal makes the flows between its captures that its body asks fo
 _asked_text :: (fn(body : &Body, asked : &ArrayList(Known)) -> String)(
   match(
     stores_asked(body, _no_params(), asked),
-    .Some({ positions, pairs }) => {
-      mut(out) := `${positions}:`;
+    .Some(found) => {
+      pairs := found.pairs.clone();
+      mut(out) := `${found.positions}:`;
       (mut(i) : usize) = usize(0);
       while(i < pairs.len(), i = (i + usize(1)), {
         out.push_str(` ${pairs(i).a}>${pairs(i).b}`.as_str());

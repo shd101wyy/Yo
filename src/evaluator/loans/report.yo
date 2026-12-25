@@ -77,9 +77,9 @@
 { build_graph } :: import("../../yir/graph.yo");
 { LiveMode, liveness, live_across } :: import("../../yir/liveness.yo");
 { place_text, local_kind_name, drop_why_name, reason_name } :: import("../../yir/dump.yo");
-{ OriginParamsFn, PositionPair, StoresAsked, LiteralStores, type_walk_new, type_view, positions, capture_stores } :: import("./relate.yo");
+{ OriginParamsFn, PositionPair, StoresAsked, type_walk_new, type_view, positions, capture_stores } :: import("./relate.yo");
 { facts_text } :: import("./facts.yo");
-{ DeriveFault, derive_error_text, derive_facts } :: import("./derive.yo");
+{ DeriveFault, Given, derive_error_text, derive_facts } :: import("./derive.yo");
 { Rule, rule_name, all_rules, Switches, code_text, Entry, solve } :: import("./solve.yo");
 /// Why the pass has no verdict on a body.
 Skip :: enum(
@@ -158,10 +158,9 @@ _same_entries :: (fn(a : &ArrayList(Entry), b : &ArrayList(Entry), ensures(!same
 });
 /// Run the pass over `body` with `switches`. With `ablate` it is solved
 /// again with each rule that is on switched off in turn, and the rules
-/// that change its entries are kept (§8.3). `literals`: what the bodies of the
-/// literals in `body` ask of them (`literal_stores`).
+/// that change its entries are kept (§8.3).
 judge :: (
-  fn(body : &Body, origin_params : Option(OriginParamsFn), literals : &ArrayList(LiteralStores), switches : Switches, ablate : bool, ensures(match(&j, .Judged(entries, _, needs, _) => ((entries.is_empty() || (body.stmts.len() > usize(0))) && (ablate || needs.is_empty())), .Skipped(_) => true))) -> (j : Judgement)
+  fn(body : &Body, given : &Given, switches : Switches, ablate : bool, ensures(match(&j, .Judged(entries, _, needs, _) => ((entries.is_empty() || (body.stmts.len() > usize(0))) && (ablate || needs.is_empty())), .Skipped(_) => true))) -> (j : Judgement)
 )({
   if(!body.closed, {
     return(.Skipped(why : Skip.Open));
@@ -170,7 +169,7 @@ judge :: (
     return(.Skipped(why : Skip.NotBuilt));
   });
   facts := match(
-    derive_facts(body, origin_params, literals),
+    derive_facts(body, given),
     .Ok(found) => found,
     .Err(e) => {
       return(.Skipped(why : Skip.Facts(word : String.from(_fault_word(&e.why)), text : derive_error_text(&e))));
@@ -311,10 +310,10 @@ switches_without :: (fn(names : &String, ensures(match(&r, .Ok(s) => ((names.len
 /// The facts of `body` as `YO_BORROW_FACTS_SHOW` prints them: a line that
 /// names the body by its key and its name, then the facts one a line
 /// (`facts_text`), or the reason the derivation gave none.
-shown_facts :: (fn(body : &Body, origin_params : Option(OriginParamsFn), literals : &ArrayList(LiteralStores), ensures(text.starts_with("[loan-facts-show] ") && text.ends_with("\n"))) -> (text : String))({
+shown_facts :: (fn(body : &Body, given : &Given, ensures(text.starts_with("[loan-facts-show] ") && text.ends_with("\n"))) -> (text : String))({
   mut(text) := `[loan-facts-show] ${token_position(&body.key.at)}#${body.key.root} ${body.name}\n`;
   match(
-    derive_facts(body, origin_params, literals),
+    derive_facts(body, given),
     .Ok(facts) => text.push_str(facts_text(body, &facts).as_str()),
     .Err(e) => {
       text.push_str(derive_error_text(&e).as_str());
@@ -385,16 +384,16 @@ stores_asked :: (
 /// misspelled run is not read as a run. `YO_BORROW_FACTS_SHOW=<name>`
 /// prints the facts of each closed body of that name first (`*`: of every
 /// body), which is how a verdict is traced to the facts it came from.
-report_body :: (fn(body : &Body, origin_params : Option(OriginParamsFn), literals : &ArrayList(LiteralStores), ensures(half.text.starts_with("pass="))) -> (half : PassHalf))({
+report_body :: (fn(body : &Body, given : &Given, ensures(half.text.starts_with("pass="))) -> (half : PassHalf))({
   if(body.closed && (body.phase == Phase.Built) && ((g_show == String.from("*")) || (!g_show.is_empty() && (g_show == body.name))), {
-    eprint(&shown_facts(body, origin_params, literals));
+    eprint(&shown_facts(body, given));
   });
   match(
     switches_without(&g_off),
     .Ok(switches) => {
-      j := judge(body, origin_params, literals, switches, g_ablate);
+      j := judge(body, given, switches, g_ablate);
       mut(half) := pass_half(&j);
-      half.stores = match(&j, .Judged(_, _, _, asked) => stores_asked(body, origin_params, asked), .Skipped(_) => .None);
+      half.stores = match(&j, .Judged(_, _, _, asked) => stores_asked(body, given.origin_params, asked), .Skipped(_) => .None);
       half
     },
     .Err(why) => PassHalf(text : String.from("pass=skip:knob"), rejects : false, detail : .Some(why))

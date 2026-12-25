@@ -59,7 +59,7 @@
 :: import("../../yir/body.yo");
 { Bits, Graph } :: import("../../yir/graph.yo");
 { LiveMode, Liveness, old_value_save, liveness, live_across } :: import("../../yir/liveness.yo");
-{ VarId, LoanId, Loan, Facts, STATIC_VAR, known_inside, ask } :: import("./facts.yo");
+{ VarId, LoanId, Loan, Facts, Spared, STATIC_VAR, known_inside, ask } :: import("./facts.yo");
 // ---------------------------------------------------------------------------
 // Rules, switches, entries
 // ---------------------------------------------------------------------------
@@ -1668,7 +1668,9 @@ _judge_before :: (
           loan := facts.loans(usize(loans(k)));
           its_own := (own_ref && (loan.stmt == s));
           strong := (loan.is_mut && !_reserved(loan, s));
-          if(!its_own && (touch.writes || strong) && _overlaps(body, t, access.place, touch.deep, loan.place), {
+          // A `drop` that stops short of the reference the loan is through.
+          stops := (match(access.kind, .Drop(_) => true, _ => false) && facts.spared.contains(&Spared(stmt : s, loan : loans(k))));
+          if(!its_own && (touch.writes || strong) && _overlaps(body, t, access.place, touch.deep && !stops, loan.place), {
             if(!(ends_storage && _refused_on_entry(body, facts, t, held, &classes, loans(k))), {
               code := _conflict_code(body, t, held, &classes, locals, s, loans(k));
               // The program wrote nothing where a scope ends: the entry is
@@ -1780,8 +1782,11 @@ _loan_of_bound :: (
 /// beside it and is judged itself, and a module-level binding's storage is
 /// static. Into a class with a bound variable: only loans
 /// of the bound's places (N4, E0923), and a loan of what a reference points
-/// at stands for that reference's origin there too. The placeholder of
-/// `static` is inside every origin.
+/// at stands for that reference's origin there too. A reborrow holds the loan of
+/// each reference it goes through beside the one of what it points at, so a loan
+/// of a place that holds a reference is not judged where the bound position
+/// points at a value (`OriginVar.to_value`). The placeholder of `static` is
+/// inside every origin.
 _judge_put :: (
   fn(body : &Body, facts : &Facts, t : &_Tables, class : usize, atom : u32, s : StmtId, raws : &mut ArrayList(u64), ensures(raws.len() >= old(raws.len()))) -> unit
 )({
@@ -1816,7 +1821,7 @@ _judge_put :: (
     (mut(k) : usize) = usize(0);
     while(k < bound.len(), k = (k + usize(1)), {
       cond(
-        is_loan => if(!t.through_ref.get(usize(atom)) && !_loan_of_bound(body, facts, bound(k), atom), {
+        is_loan => if(!t.through_ref.get(usize(atom)) && !(facts.loans(usize(atom)).of_reference && facts.vars(usize(bound(k))).to_value) && !_loan_of_bound(body, facts, bound(k), atom), {
           _note(raws, s, Rule.N4, Code.E0923);
         }),
         is_static => (),

@@ -504,6 +504,10 @@ above. The first pass may only accept.
   | storage | `assign`; `storage_dead`; a `drop` without `uses-origins` | any `deref-ref` |
   | deep | `copy`, `move`, `read`, `ref`, a two-phase activation; a `drop` with `uses-origins` | a `deref-ref(&)` |
 
+  A `drop` with `uses-origins` is deep only for a loan its destructors can reach: some type from the dropped place to
+  the first `deref-ref` of `rest` has a `Drop` that may read what the type's origins name. A field beside that way
+  that has one does not count (`Facts.spared`; row `outer-borrow-drop-sibling-pos`; added 2026-12-26).
+
   The save of an assignment's old value (`old = use(move p)`, §4.1) is deep when `old` is used afterwards or its
   drop has `uses-origins`, and a storage access otherwise: a value nobody reads and no destructor reads is only
   overwritten. **The save stands after the right side** (§4.1, corrected 2026-12-23), which is rustc's one order,
@@ -592,7 +596,11 @@ Checked wherever a flow or `H2` puts something into a class with a named member 
   stays, as under N2 and N3: the reference it was reborrowed through gives its own origin beside it, and that
   origin's loans and placeholders are what is judged (`put(&mut c, &xs(usize(0)))` into `c : Keep(origin(xs))`
   puts a reborrow of what `xs.index(…)` returned, whose origin holds the loan of `xs`; rows
-  `spelled-holder-free-fn-store-pos`, `spelled-holder-method-store-pos`; added 2026-12-25).
+  `spelled-holder-free-fn-store-pos`, `spelled-holder-method-store-pos`; added 2026-12-25). A reborrow through two
+  references, `&mut x.*.*` with `x = &mut r` and `r = &mut xs`, holds the loan of `r` too (R1), for as long as it
+  lives. It points at `xs` and not at `r`, so a loan of a place that holds a reference is not judged at a bound
+  position that points at a value (`OriginVar.to_value`; rows `outer-borrow-local-pos` and, with another list behind
+  `r`, `review/bound-reborrow-of-another-place`; added 2026-12-26).
 
 - **N5** (added 2026-12-25, for the slot half of the S1
   `a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin`). A `lent`
