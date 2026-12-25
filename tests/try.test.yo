@@ -400,3 +400,22 @@ test("try on an Option of a reference in a closure and in an io.async body", {
   assert(n == Option(usize).Some(usize(8)), "a closure body");
   assert(io.await(_later_lens(io)) == Option(usize).Some(usize(8)), "an async body");
 });
+
+/// The body of a function that returns a compile-time value has no `:=`.
+next_of :: (fn(comptime(o) : Option(i32)) -> comptime(Option(i32)))(Option(i32).Some(try(o) + i32(1)));
+bound_next_of :: (fn(comptime(o) : Option(i32)) -> comptime(Option(i32)))({
+  v :: try(o);
+  Option(i32).Some(v + i32(1))
+});
+test("try in the body of a function that returns a compile-time value", {
+  comptime_assert(next_of(.Some(i32(4))).comptime_unwrap() == i32(5), "the payload");
+  comptime_assert(bound_next_of(.Some(i32(4))).comptime_unwrap() == i32(5), "bound");
+});
+
+/// `??T` is `Option(Option(T))`, spelled with the prefix alias of `Option`.
+inner_of :: (fn(o : ??i32) -> ?i32)(try(o));
+test("try on an Option of an Option spelled ??T", {
+  assert(inner_of(.Some(.Some(i32(3)))) == Option(i32).Some(i32(3)), "Some(Some)");
+  assert(inner_of(.Some(.None)).is_none(), "Some(None)");
+  assert(inner_of(.None).is_none(), "None is returned");
+});
