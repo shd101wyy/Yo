@@ -507,10 +507,18 @@ self-test, `std/spec`, `std/collections` (every outcome a passing one), `src/ker
 `tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
 
 `verifier-lean*.test.yo` prove obligations with Yo's own kernel instead (`src/verifier/lean/`, PROOF_KERNEL KS).
-They need the slice of Lean core that `scripts/lean-slice/export.sh <file>` writes (it fetches a 685 MB Lean
-toolchain, or takes an unpacked one from `LEAN_HOME`), named by `YO_LEAN_SLICE`; without it they say that they
-proved nothing. After an edit of `scripts/lean-slice/Yo/Lia.lean`, `export.sh --record <file>` writes the new
-sha256.
+They need the slice of Lean core, named by `YO_LEAN_SLICE`; without it they say that they proved nothing.
+`scripts/lean-slice/fetch.sh <file>` downloads it (3.4 MB) and checks it against `scripts/lean-slice/lia.sha256`. CI runs
+these files in the `lean` leg of the `verify` job and nowhere else: `differential_shard.sh` leaves them out.
+
+After an edit of `scripts/lean-slice/Yo/Lia.lean`, `export.sh --record <file>` writes the slice and its new sha256 (it
+fetches a 685 MB Lean toolchain, or takes an unpacked one from `LEAN_HOME`). Publish the slice before the PR runs. It is
+one more asset of the release `lean-slice`; the old ones stay, since older commits name them:
+
+```bash
+gz=lia-$(cut -c1-16 scripts/lean-slice/lia.sha256).ndjson.gz
+gzip -9nc <file> > "$gz" && gh release upload lean-slice "$gz"
+```
 
 **What the prover reaches is listed in `plans/reference/VERIFICATION_COVERAGE.md`, one row per construct.** A PR that
 changes it edits the row: a construct newly proved or no longer refused, a clause that starts or stops running, a

@@ -8,7 +8,8 @@
 # LEAN_HOME names an unpacked Lean toolchain of the version below; without it the
 # archive is fetched and must have the sha256 below. The export must have the
 # sha256 recorded in `lia.sha256`; after a change to `Yo/Lia.lean` write the new one
-# there with `--record`. Nothing here is trusted: the kernel checks the export, and
+# there with `--record`, and publish it (`.github/instructions/testing.instructions.md`):
+# `fetch.sh` is how CI gets it. Nothing here is trusted: the kernel checks the export, and
 # a proposition proved from it is one the kernel computed itself.
 set -euo pipefail
 VERSION=4.38.0-rc1
