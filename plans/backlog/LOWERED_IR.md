@@ -276,6 +276,10 @@ rvalue     use(operand)
            aggregate(kind, type, operands)   kind: struct | variant(v) | tuple | array | array-fill | captures
            call(callee, operands)            callee: direct(fn) | indirect(operand) | dyn(member, operand) |
                                              closure(Fn|FnMut|FnOnce, operand) | runtime(f)
+                                             indirect and closure carry the callee's type twice: as it is
+                                             here, and as the DEFINITION writes it when the callee is a
+                                             parameter of a generic body (`f : (fn(x : &T) -> T)` says the
+                                             result is `T`; at `T := H` the type here says `H` twice)
            discriminant(place)               the variant's index in declaration order, a usize
            len(place)
            prim(op, type, operands)          total operators only; a trapping one is a check, then a prim
@@ -311,6 +315,26 @@ comes back, so that an emitter and the loans pass read one statement and no pair
 and a position of its type, the named origin or the bound that position has, so that no reader redoes the
 elision of a signature or resolves an origin by its name; `assign` may have no destination; `asm` is a statement; `array-fill` is an aggregate
 of N elements from one operand.
+
+**An operator means one thing, and it is written at the operator** (asked by the LLVM reader, 2026-12-25, A4): the
+comments of `PrimOp` and `CastKind` in `src/yir/body.yo` state each meaning, and no reader takes one from its target
+language except for `Foreign` and for the size and alignment of an extern type. Three of them were decided where the
+C path had another answer. A floating-point operator rounds once and two are never fused. A float cast to an integer
+is taken from the value it has, also when that is a C `long double`. Pointer arithmetic counts in elements of the
+pointee's size (ruling of 2026-12-25): over a pointee of size 0 (`*unit`, which generic code reaches, since
+`HashSet(T)` is `HashMap(T, unit)`) `PtrAdd` and `PtrSub` leave the address as it is and still evaluate the count,
+and `PtrDiff`, which has no answer there, stands behind a `check` of kind `div-zero` that fails with "pointer
+difference over a zero-sized type", never a silent 0; over a pointee with no size at all (`*void`, an opaque extern
+type) the three are refused by the evaluator and are in no body.
+
+**An `asm` statement is whole in the body** (asked by the LLVM reader, 2026-12-25, A2). Beside the values it reads and
+the places it writes, the row of `asms` that names its template has: the operands in written order, each with its
+direction (`in`, `out`, `lateout`, `inout`, `inlateout`, `const`, `sym`), its name, where it lives (a register class
+by the program's name, a register, a raw constraint, or nowhere for a `const` and a `sym`) and which value and which
+place of the statement are its; the template as pieces (literal text, or an operand with the modifier the program
+wrote), parsed once by `asm_pieces`; the clobbers (a name, or a calling convention's set); the options. What a class,
+a register or a convention's set is on the target is a reader's table. No reader goes back to the `asm` node, so the
+tree can be freed once the body is lowered (§8.5).
 
 - **Evaluation order is the statement order.** An operand is a place read, a constant or, until L3, an `opaque`
   value of other operands. Whatever calls, can trap, owns a value with drop glue or carries an origin is a statement
@@ -491,10 +515,10 @@ fails is not emitted.
 
 | Rule | Invariant | From |
 | --- | --- | --- |
-| V1 | Every id is in range. Regions are nested or disjoint, each child inside its parent, and the `body` region covers every statement. A loop row names a `loop` region, one row a region; a clause is the signature's or a named loop's, its index is its place among its owner's clauses, and a `decreases`, a `refinement` and a `lemma` do not run; a `refinement` is the function's and is about a parameter local, a `lemma` is the function's, and no other kind is about a local. A linkage fits the header table, and a header's name has one header at least; a callee that is an extern by its linkage names no instance and has an extern's signature; once the body says its externs are named, a callee with an extern's signature has a linkage that says so; a C object's row names a `global` local, once, and its linkage is not the program's | L1 |
+| V1 | Every id is in range. Regions are nested or disjoint, each child inside its parent, and the `body` region covers every statement. A loop row names a `loop` region, one row a region; a clause is the signature's or a named loop's, its index is its place among its owner's clauses, and a `decreases`, a `refinement` and a `lemma` do not run; a `refinement` is the function's and is about a parameter local, a `lemma` is the function's, and no other kind is about a local. A linkage fits the header table, and a header's name has one header at least; a callee that is an extern by its linkage names no instance and has an extern's signature; once the body says its externs are named, a callee with an extern's signature has a linkage that says so; a C object's row names a `global` local, once, and its linkage is not the program's. An `asm` row names the template of one `asm` statement, one row a statement; each value and each place of the statement is one operand's, in order; an operand has what its direction has (a value, a place, a register); a `const` operand's value is a constant and a `sym`'s a function; a placeholder names an operand of the block; the row's `noreturn` is the statement's | L1 |
 | V2 | Every `branch` and `jump` target is one of the three kinds of §5.4. Every path ends in `return` or `diverge` | L1 |
 | V3 | Each step of a path fits the type it is applied to: `field(i)` exists, `payload` names a variant of an enum, `deref-ref(&mut)` goes through a `&mut`, `deref-own` through that handle, `index` over an array or slice with an integer local. B1's place-type check is this rule, compared with the node's `ExprInfo.ty` while the tree exists | L1 |
-| V4 | Each statement is typed: the rvalue's type is the place's (origins aside: they are the pass's subject; a refinement is what it refines, also behind a reference); `ref(m, p)` is a reference of mode `m` to `p`'s type; an aggregate has one operand per field, each of its type; a call's operands have the instantiated parameter types and its result the result type, and a closure call's slot as the definition writes it (`def_sig`) has the parameters of the instantiated one; a `branch` operand is a `bool` or a discriminant; a `check` operand is a `bool`, and the clause it names is one of its kind that runs; a `drop` place has drop glue | L1 |
+| V4 | Each statement is typed: the rvalue's type is the place's (origins aside: they are the pass's subject; a refinement is what it refines, also behind a reference); `ref(m, p)` is a reference of mode `m` to `p`'s type; an aggregate has one operand per field, each of its type; a call's operands have the instantiated parameter types and its result the result type, and a closure call's slot as the definition writes it (`def_sig`) has the parameters of the instantiated one, and so has the type of an indirect call's target as the definition writes it; a `branch` operand is a `bool` or a discriminant; a `check` operand is a `bool`, and the clause it names is one of its kind that runs; a `drop` place has drop glue | L1 |
 | V5 | Every statement has a token, and a synthesized one its reason | L1 |
 | V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge`. A parameter, the result, the capture record and a global are initialized on entry (the result: assigned before `return`) and have no `storage_dead` (as built, 2026-12-23) | L1 |
 | V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type, and never where the statement's form takes the operand whatever its type: the receiver of `closure(FnOnce, …)` (decision 37), the value `runtime(future-start)` starts, the future `suspend(await)` polls. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |

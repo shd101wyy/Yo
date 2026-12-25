@@ -117,7 +117,7 @@
 { impl_member_trait } :: import("../values/impl.yo");
 { Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
 { open_variables } :: import("../loans/relate.yo");
-{ place_type, sig_is_variadic, sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
+{ place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
@@ -1915,7 +1915,10 @@ _call_indirect :: (
   target := try(lower_operand_before(lx, callee, args, usize(0)));
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
-  _emit_call(lx, node, Callee.Indirect(target : target), &operands, &sig.result, &lends, want)
+  // The operand's own type: what the definition writes for a parameter of a
+  // generic body is not known here yet.
+  def_sig := match(operand_type(&lx.b.body, target), .Ok(t) => step_base(&t), .Err(_) => step_base(declared));
+  _emit_call(lx, node, Callee.Indirect(target : target, def_sig : def_sig), &operands, &sig.result, &lends, want)
 });
 /// `__yo_cell(V)(value, alloc)` and `__yo_atomic_cell(V)(value, alloc)`: the
 /// run-time call that allocates a counted cell from its payload and its
