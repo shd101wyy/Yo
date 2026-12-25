@@ -44,6 +44,9 @@ import("std/math");
   Writer
 } :: import("../../src/codegen/llvm/writer.yo");
 { CLANG_FLOOR, SPELLINGS, Construct, spelling, write_text } :: import("../../src/codegen/llvm/text.yo");
+{ TypeValue } :: import("../../src/types/definitions.yo");
+{ t_u8, t_u32, t_i64, t_u64 } :: import("../../src/types/creators.yo");
+{ int_text } :: import("../../src/codegen/shared/const-text.yo");
 { f32_bits } :: import("../../src/codegen/llvm/data.yo");
 { build_program } :: import("../llvm/program.yo");
 _slot :: (fn(ty : IrType) -> Slot)(Slot(ty : ty, abi : AbiAttr.None));
@@ -184,6 +187,17 @@ test("llvm writer: the bits of a single", {
   assert_eq(&f32_bits(f32(3.4028235e38)), &u64(2139095039));
   assert_eq(&f32_bits(f32(-f64.INFINITY)), &u64(4286578688));
   assert_eq(&f32_bits(f32(f64.NAN)), &u64(2143289344));
+});
+test("the text of an integer constant: a value of its type, or a u64 as the evaluator carries it", {
+  read := (fn(text : &str, ty : TypeValue) -> String)(match(int_text(&text.to_owned(), &ty), .Some(n) => if(n.negative, `-${n.magnitude}`, `${n.magnitude}`), .None => `none`));
+  assert_eq(&read("-1", t_u64()), &`18446744073709551615`);
+  assert_eq(&read("-9223372036854775808", t_u64()), &`9223372036854775808`);
+  assert_eq(&read("18446744073709551615", t_u64()), &`18446744073709551615`);
+  assert_eq(&read("-1", t_i64()), &`-1`);
+  assert_eq(&read("-9223372036854775808", t_i64()), &`-9223372036854775808`);
+  assert_eq(&read("18446744073709551615", t_i64()), &`none`);
+  assert_eq(&read("-1", t_u32()), &`none`);
+  assert_eq(&read("-0", t_u8()), &`0`);
 });
 test("llvm writer: the text of the program is its golden, one text for every clang", {
   w := build_program(true);
