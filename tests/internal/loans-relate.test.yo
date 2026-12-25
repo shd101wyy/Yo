@@ -7,9 +7,9 @@
 { println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { assert, panic } :: import("std/assert");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, some_t_bounds, t_reference, t_reference_with_origin, t_origin_named, t_origin_static, t_origin_elided, t_origin_kind, t_maybe_sized_kind, t_slice } :: import("../../src/types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, some_t_bounds, t_reference, t_reference_with_origin, t_origin_named, t_origin_static, t_origin_elided, t_origin_kind, is_static_origin, t_maybe_sized_kind, t_slice } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments } :: import("../../src/types/creators.yo");
-{ CaptureBorrow, register_capture_borrows, note_gen_struct, note_scoped_handle_type } :: import("../../src/types/utils.yo");
+{ CaptureBorrow, CaptureMode, capture_mode, register_capture_mode, register_capture_borrows, note_gen_struct, note_scoped_handle_type } :: import("../../src/types/utils.yo");
 { PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, OriginKind, PlaceId, Step } :: import("../../src/yir/body.yo");
@@ -818,6 +818,37 @@ test("§5.6 a literal and its slot: a `gen` or `coro` literal's record goes into
 test("§5.6 a literal and its slot: a capture whose borrow nobody recorded is exclusive", {
   cap := _struct("capture_t2", "", "", "r", _one(&t_ptr(&_ref(&t_i32(), "a"))), ArrayList(TypeValue).new(), false);
   _same(_positions_of(&cap), "R R= ", "the record");
+});
+test("§5.6 a literal and its slot: a raw pointer captured by value is what its type says", {
+  // `{ p, r : &x }`: two fields of one type, and only the second is a borrow.
+  p := t_ptr(&_ref(&t_i32(), "a"));
+  cap := _struct("capture_t5", "", "", "p r", _two(&p, &p), ArrayList(TypeValue).new(), false);
+  id := String.from("capture_t5");
+  register_capture_mode(&id, &String.from("p"), CaptureMode.ByValue);
+  register_capture_mode(&id, &String.from("r"), CaptureMode.Borrowed(is_mut : false, is_static : false));
+  _same(_positions_of(&cap), "R R ", "the record");
+  // The first evaluation's mode is kept.
+  register_capture_mode(&id, &String.from("r"), CaptureMode.ByValue);
+  assert(capture_mode(&id, &String.from("r")) == Option(CaptureMode).Some(CaptureMode.Borrowed(is_mut : false, is_static : false)), "written once");
+  assert(capture_mode(&id, &String.from("q")).is_none(), "no field");
+  // `{ g }` of `g : &(i32, static)`: the reference keeps its origin.
+  kept := _struct("capture_t8", "", "", "g", _one(&t_ptr(&t_i32())), ArrayList(TypeValue).new(), false);
+  register_capture_mode(&String.from("capture_t8"), &String.from("g"), CaptureMode.Borrowed(is_mut : false, is_static : true));
+  mut(w) := _new_walk();
+  match(positions(&mut w, &type_view(&kept)), .Ok(t) => assert((t.positions.len() == usize(1)) && is_static_origin(&t.positions(usize(0)).origin), "a captured `static` reference"), .Err(_) => panic("the record has no positions"));
+});
+test("§5.6 a literal and its slot: a borrow that came with a captured closure is that field's", {
+  inner := _struct("capture_t6", "", "", "rx", _one(&t_ptr(&t_i32())), ArrayList(TypeValue).new(), false);
+  outer := _struct("capture_t7", "", "", "f", _one(&inner), ArrayList(TypeValue).new(), false);
+  mut(bs) := ArrayList(CaptureBorrow).new();
+  bs.push(_borrow_of("rx", false));
+  register_capture_borrows(&String.from("capture_t6"), &bs);
+  register_capture_borrows(&String.from("capture_t7"), &bs);
+  _same(_positions_of(&outer), "R ", "the captured closure's own");
+  // One it did not come with is held.
+  bs.push(_borrow_of("elsewhere", false));
+  register_capture_borrows(&String.from("capture_t7"), &bs);
+  _same(_positions_of(&outer), "H= R ", "and one that no field shows");
 });
 test("§5.6 a literal and its slot: a borrow of a name that is no field is held all the same", {
   cap := _struct("capture_t3", "", "", "n", _one(&t_i32()), ArrayList(TypeValue).new(), false);
