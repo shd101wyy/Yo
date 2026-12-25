@@ -38,7 +38,12 @@ borrow checker, the loan-facts pass
 | v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. | The compiler builds itself through YIR alone |
 | v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. The builds report which checks they proved (step KR). | Gate G-b (§14.5). KR has its own gate and holds no release |
 | v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
-| v0.3.0 | **The release that starts the 0.3 surface**: the notes for the whole v0.2 series and the docs pass. | v0.2.99. Expected between 2027-01-22 and 2027-02-20 (a judgment, §14.2) |
+| v0.3.0 | **The release that starts the 0.3 surface**: the notes for the whole v0.2 series and the docs pass. | v0.2.99. The LLVM backend below. Without it the range was 2027-01-22 to 2027-02-20 (a judgment, §14.2); the new one comes with its plan |
+
+**An LLVM backend becomes the default before v0.3.0, and the C backend stays
+maintained** (maintainer, 2026-12-25). It is a second reader of YIR. Its rows
+join this table when its plan lands
+([#2738](https://github.com/shd101wyy/Yo/pull/2738)).
 
 ### v0.2.94, piece by piece
 
@@ -156,7 +161,7 @@ The reasons and the triggers are in SERIES_0_3 §8.
 - Region lifetimes in the surface language: an origin is a set of places
   ([`backlog/REFERENCES_AND_ORIGINS.md`](backlog/REFERENCES_AND_ORIGINS.md)).
 - Runtime dependent types ([`reference/DEPENDENT_TYPES_POSITION.md`](reference/DEPENDENT_TYPES_POSITION.md)).
-- A native or LLVM backend.
+- A machine-code backend of our own.
 - An SMT solver in the product, a tactic language, or a logic of Yo's own for
   proofs: a proof is a term of Lean 4's theory, checked by a kernel written in
   Yo ([`backlog/PROOF_KERNEL.md`](backlog/PROOF_KERNEL.md)).
