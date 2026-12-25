@@ -866,7 +866,10 @@ _Slot :: struct(
   path : String,
   /// The argument positions of the frame it may be, by the shape of the type
   /// around it.
-  from : ArrayList(usize)
+  from : ArrayList(usize),
+  /// Those of `from` that the outermost type around it with an argument's
+  /// shape says.
+  outer : ArrayList(usize)
 );
 derive(_Slot, Clone);
 /// The instance whose parts are being read; `of_instance` is false when a type
@@ -954,7 +957,8 @@ _slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &_Frame, ensures(match(
         of : Rc.clone(n.*.*.ty),
         behind_pointer : false,
         path : if(frame.of_instance, `-${_ordinal(i)}`, String.new()),
-        from : ArrayList(usize).new()
+        from : ArrayList(usize).new(),
+        outer : ArrayList(usize).new()
       )
     );
   });
@@ -1022,7 +1026,7 @@ _last_slot :: (fn(n : &Rc(_Node), origin : &TypeValue, placed : _Placed, of : &T
   own.invariant = (own.invariant || placed.invariant);
   own.lent = (own.lent || placed.lent);
   own.shared = (own.shared || placed.shared);
-  _Slot(own : own, variable : Option(VariableSlot).None, of : Rc.clone(of), behind_pointer : false, path : path, from : ArrayList(usize).new())
+  _Slot(own : own, variable : Option(VariableSlot).None, of : Rc.clone(of), behind_pointer : false, path : path, from : ArrayList(usize).new(), outer : ArrayList(usize).new())
 });
 /// `n` has the shape of some arguments of the frame: position by position its
 /// own may be theirs.
@@ -1034,6 +1038,7 @@ _match_arguments :: (fn(f : &_Frame, n : &Rc(_Node), slots : &mut ArrayList(_Slo
       count = (count + usize(1));
     });
   });
+  mut(first) := true;
   (a : usize) = usize(0);
   while(a < f.args.len(), a = (a + usize(1)), {
     if((f.args(a).*.key == n.*.*.key) && ((f.starts(a + usize(1)) - f.starts(a)) == count), {
@@ -1041,10 +1046,13 @@ _match_arguments :: (fn(f : &_Frame, n : &Rc(_Node), slots : &mut ArrayList(_Slo
       (o : usize) = usize(0);
       while(o < slots.len(), o = (o + usize(1)), {
         if(!slots(o).behind_pointer, {
+          if(first, slots(o).outer.clear());
           slots(o).from.push(j);
+          slots(o).outer.push(j);
           j = (j + usize(1));
         });
       });
+      first = false;
     });
   });
 });
@@ -1104,6 +1112,37 @@ _named_arguments :: (fn(f : &_Frame, places : &SharedList(String), out : &mut Ar
   });
   all
 });
+/// The positions of the frame that the mark of `s` stands for, `marked` by what
+/// it reads. The mark can be another instance's: `Option(E)` made for `E := &T`
+/// marks the one origin it sees, and when `T` is replaced by `S(&str)` later,
+/// the `&str` brings the mark that `S` gave it. The shape tells the two apart:
+/// a mark of this instance is one of the positions that the outermost argument
+/// around `s` gives it. Another is not read, and `s` is what the shape says; if
+/// that has no position of the argument the mark names, whose recorded type may
+/// then be older than the field's, `s` is what the mark says besides.
+_by_shape :: (fn(f : &_Frame, s : &_Slot, marked : &ArrayList(usize), ensures(!s.from.is_empty() || (args.len() == marked.len()))) -> (args : ArrayList(usize)))({
+  if(s.from.is_empty() || marked.iter().any(m => s.outer.contains(m)), {
+    return(marked.clone());
+  });
+  mut(out) := s.from.clone();
+  for(marked, m => {
+    if(!s.from.iter().any(k => _of_one_argument(f, m.*, k.*)) && !out.contains(m), {
+      out.push(m.*);
+    });
+  });
+  out
+});
+/// Whether the positions `a` and `b` of the frame are one argument's.
+_of_one_argument :: (fn(f : &_Frame, a : usize, b : usize, ensures(!same || (f.starts.len() > usize(1)))) -> (same : bool))({
+  (mut(i) : usize) = usize(1);
+  while(i < f.starts.len(), i = (i + usize(1)), {
+    end := f.starts(i);
+    if((a < end) || (b < end), {
+      return((a < end) && (b < end));
+    });
+  });
+  false
+});
 /// Which positions of the frame's instance the field position `s` is, when its
 /// type says so. `.None`: it may be one that no field claims, or the position
 /// for what the instance names nowhere.
@@ -1114,7 +1153,7 @@ _link_of :: (fn(f : &_Frame, s : &_Slot, ensures(!s.own.per_call || r.is_some())
   if(bound && !s.from.is_empty(), {
     return(Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : false)));
   });
-  match(if(bound, Option(ArrayList(usize)).None, _marked(f, &s.own.origin)), .Some(args) => return(Option(_Link).Some(_Link(args : args, held : ArrayList(usize).new(), fixed : false))), .None => ());
+  match(if(bound, Option(ArrayList(usize)).None, _marked(f, &s.own.origin)), .Some(args) => return(Option(_Link).Some(_Link(args : _by_shape(f, s, &args), held : ArrayList(usize).new(), fixed : false))), .None => ());
   if(s.own.per_call, {
     return(Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : false)));
   });
