@@ -10,10 +10,11 @@
 //! The bodies of the std files a program imports are lowered too and are not
 //! judged here: `YO_YIR=all` over `./std` is their gate.
 //!
-//! Two spellings in a dump differ between two machines and are left out
-//! (`_steady`): the name of an instance, which holds the ids of std's
-//! declarations and so std's absolute path, and the number of a template
-//! string's builder, a node id.
+//! Three spellings in a dump are left out (`_steady`), because something else
+//! than the program decides them: the name of an instance, which holds the ids
+//! of std's declarations and so std's absolute path, the number of a template
+//! string's builder, a node id, and the number of a clause's result or `old`
+//! value, which counts the clauses evaluated before it, std's among them.
 //!
 //! The dump of the command line (`YO_YIR=dump yo check <name>.yo`) is not the
 //! golden to the letter: there the file is a target of the verifier, whose
@@ -55,8 +56,18 @@ _without_after :: (fn(text : &String, mark : &(str, static), gone : (fn(b : u8) 
 _is_digit :: (fn(b : u8) -> bool)((b >= u8(48)) && (b <= u8(57)));
 _is_not_space :: (fn(b : u8) -> bool)(b != u8(32));
 /// A dump without the names of its instances and the numbers of its template
-/// strings' builders.
-_steady :: (fn(text : &String) -> String)(_without_after(&_without_after(text, "  instance ", _is_not_space), "__yo_tpl_", _is_digit));
+/// strings' builders and of its clauses' values.
+_steady :: (fn(text : &String) -> String)(
+  _without_after(
+    &_without_after(
+      &_without_after(&_without_after(text, "  instance ", _is_not_space), "__yo_tpl_", _is_digit),
+      "__yo_contract_ret_",
+      _is_digit
+    ),
+    "__yo_contract_old_",
+    _is_digit
+  )
+);
 /// Evaluate `<name>.yo` with the builder on. The prelude is evaluated first
 /// with it off: its bodies are not the program's.
 _lower :: (fn(name : &(str, static), io : Io) -> Result(_Run, String))({
@@ -145,6 +156,9 @@ test("yir build, lowered: the clone of a `Copy` value and of a `&str` is a value
 });
 test("yir build, lowered: a clause that runs is one check, in every instance and at every exit", {
   assert(_same("checks", usize(14), io), "checks");
+});
+test("yir build, lowered: a body has a row for each clause its signature writes", {
+  assert(_same("clauses", usize(13), io), "clauses");
 });
 test("yir build, lowered: `try` is the `match` it became", {
   assert(_same("tries", usize(8), io), "tries");

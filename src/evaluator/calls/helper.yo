@@ -196,6 +196,7 @@ pragma(Pragma.AllowUnsafe);
   expr_info_capture_type,
   has_any_control_flow,
   some_resolution,
+  function_body_result,
   record_spec_instantiation,
   expr_info_index_trait_ptr_type,
   note_lent_temporary,
@@ -3358,7 +3359,9 @@ specialized_body_result :: (fn(spec_func_id : &String) -> Option(TypeValue))({
 /// the module whose evaluation evaluated the body, and `check` drops that table
 /// when the module finishes; a call in a later module that the cache serves
 /// reads the specialization's record instead (`specialized_body_result`), so it
-/// gets the resolution the call that minted it got. `.None` when neither holds.
+/// gets the resolution the call that minted it got; a function that is no
+/// specialization has what its own module kept of its body
+/// (`function_body_result`). `.None` when none holds.
 specialized_body_type :: (fn(ctx : &EvalContext, fvd : &Rc(FuncValData)) -> Option(TypeValue))({
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&fvd.*.*.body)),
@@ -3373,7 +3376,7 @@ specialized_body_type :: (fn(ctx : &EvalContext, fvd : &Rc(FuncValData)) -> Opti
       );
       Option(TypeValue).Some(bt)
     },
-    .None => specialized_body_result(&fvd.*.*.func_id)
+    .None => match(specialized_body_result(&fvd.*.*.func_id), .Some(of_instance) => Option(TypeValue).Some(of_instance), .None => function_body_result(&fvd.*.*.func_id))
   )
 });
 /// Specializations minted while a recording is open
