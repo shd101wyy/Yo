@@ -36,6 +36,9 @@
   Rvalue,
   DropWhy,
   SuspendKind,
+  CheckKind,
+  CheckFail,
+  Reason,
   Stmt,
   TypeArg,
   Linkage,
@@ -432,6 +435,49 @@ _two_refs :: (fn(read_first : bool) -> _Built)({
   });
   c.at(u32(5));
   c.read(y_star);
+  c.ret();
+  c.done()
+});
+/// `r`, a `&mut` of `x`, is live after a check that reads `x` through a lend:
+///
+/// ```text
+/// 2  r = ref(&mut, x)
+/// 3  y = ref(&, x)      of the clause when `marked`; x = const when `writes`
+/// 4  read y.*
+/// 4  check(kind, const)
+/// 5  read r.*
+/// ```
+_clause :: (fn(kind : CheckKind, marked : bool, writes : bool) -> _Built)({
+  mut(c) := _C.new("clause", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  y := c.local(LocalKind.Named, "y", u32(1));
+  x_ := c.whole(x);
+  r_star := c.deref(r, true);
+  y_star := c.deref(y, false);
+  c.at(u32(1));
+  c.set(x);
+  c.at(u32(2));
+  c.ref_(r, true, x_);
+  from := c.b.body.stmts.len();
+  c.at(u32(3));
+  if(writes, {
+    c.set(x);
+  }, {
+    c.ref_(y, false, x_);
+    c.at(u32(4));
+    c.read(y_star);
+  });
+  c.at(u32(4));
+  mark := c.here();
+  c.b.push(Stmt.Check(kind : kind, operand : Operand.Const(id : c.konst), fail : CheckFail(clause : usize(41), message : c.konst, location : .None, shown : .None)), mark);
+  (mut(s) : usize) = from;
+  while(marked && (s < c.b.body.provenance.len()), s = (s + usize(1)), {
+    p := c.b.body.provenance(s).clone();
+    c.b.body.provenance(s) = Provenance(node : p.node, written : p.written, token : Rc.clone(p.token), reason : .Some(Reason.Contract));
+  });
+  c.at(u32(5));
+  c.read(r_star);
   c.ret();
   c.done()
 });
@@ -2285,6 +2331,13 @@ test("loans solve: the save of an old value is deep only when the old value is r
   assert(_is(&_saves(true), Switches.all().without(Rule.OldSave), ""), "with the save's depth off a deep save still rejects");
   assert(_is(&_frees(true), Switches.all(), "E0911@5:C1"), "a right side that frees what the old value's drop reads is accepted (probe a1)");
   assert(_accepted(&_frees(false)), "a right side that replaces what a dead old value pointed at is refused");
+});
+test("loans solve: an `ensures` may read what the result borrows with `&mut`, and no other clause or statement may (C1)", {
+  assert(_accepted(&_clause(CheckKind.Ensures, true, false)), "a read of an ensures clause is refused");
+  assert(_is(&_clause(CheckKind.Ensures, false, false), Switches.all(), "E0911@3:C1"), "a statement before an ensures check is taken for the clause's");
+  assert(_is(&_clause(CheckKind.Invariant, true, false), Switches.all(), "E0911@3:C1"), "an invariant's read is taken for an exit's");
+  assert(_is(&_clause(CheckKind.Assert, true, false), Switches.all(), "E0911@3:C1"), "a clause with no ensures check is taken for one");
+  assert(_is(&_clause(CheckKind.Ensures, true, true), Switches.all(), "E0911@3:C1"), "a write inside a clause is not judged");
 });
 test("loans solve: a suspend is judged after its value is read and before its destination is stored", {
   assert(_is(&_awaits(u32(0)), Switches.all(), "E0911@3:rule-4"), "a loan through an Rc held across an await is not E0911");

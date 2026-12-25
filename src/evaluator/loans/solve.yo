@@ -49,6 +49,8 @@
   RegionKind,
   AccessKind,
   Access,
+  CheckKind,
+  Reason,
   stmt_accesses,
   LocalRole,
   local_role
@@ -1099,6 +1101,36 @@ _ends_storage :: (
   });
   false
 });
+/// Statement `s` belongs to an `ensures` clause that runs: the first check of a
+/// clause from `s` on is an `ensures`. The clause is judged where the body
+/// exits, before anybody else goes on: what it reads while a `&mut` of the
+/// same place is live (in the result, or in what a parameter leads to) is
+/// what the caller finds there.
+_in_exit_clause :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!inside || match(body.provenance(usize(s)).reason, .Some(why) => (why == Reason.Contract), .None => false))) -> (inside : bool))({
+  if(!match(body.provenance(usize(s)).reason, .Some(why) => (why == Reason.Contract), .None => false), {
+    return(false);
+  });
+  (mut(at) : usize) = usize(s);
+  while(at < body.stmts.len(), at = (at + usize(1)), {
+    match(
+      &body.stmts(at),
+      .Check(kind, _, _) => match(
+        kind.*,
+        .Ensures => return(true),
+        .Requires => return(false),
+        .Invariant => return(false),
+        .Assert => (),
+        .Bounds => (),
+        .Overflow => (),
+        .DivZero => (),
+        .Shift => (),
+        .Narrow => ()
+      ),
+      _ => ()
+    );
+  });
+  false
+});
 /// The access is one a scope's end makes, and not one the program wrote: a
 /// `storage_dead`, or the `drop` of a statement that stands at its block's
 /// end, on an exit or at the end of a `match` arm.
@@ -1600,10 +1632,11 @@ _judge_before :: (
         // lazy pass, where every loan is held everywhere, must not judge it
         // there. In a loop an earlier turn made it.
         own_ref := (_is_ref(access.kind) && !t.in_loop.get(usize(s)));
+        clause_read := (!touch.writes && _in_exit_clause(body, s));
         ends_storage := _ends_storage(body, s, access);
         scope_end := _at_scope_end(body, s, access);
         (mut(k) : usize) = usize(0);
-        while(k < loans.len(), k = (k + usize(1)), {
+        while(!clause_read && (k < loans.len()), k = (k + usize(1)), {
           loan := facts.loans(usize(loans(k)));
           its_own := (own_ref && (loan.stmt == s));
           strong := (loan.is_mut && !_reserved(loan, s));
