@@ -703,7 +703,11 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 > have no statement in the form: the promise of a refined parameter, a `requires` that does not run, and the fact of a
 > cited lemma. Each is a row of Y4's clause table with `runs == false`, and a query names each such row of its function
 > and of every callee it was read through; a body whose table is incomplete (`Signature.clauses_recorded` is false)
-> says so instead. So KR may print "refuted" for a query that leaves nothing out, and prints "open" for any other.
+> says so instead. "Refuted" then says that some values of the parameters' types fail the check, and **not
+> that the program can fail**: an invariant that a module keeps of its private fields is written in no clause, so no
+> row can name it. `std/crypto/sha256.yo` writes `h._buf(h._buflen)`, and its bounds check is refuted because nothing
+> says that `_buflen` stays below 64. KR therefore reports such a check as one that runs, with the values as a hint of
+> the `requires` that is missing, and never as a bug.
 
 ### 11.6 The nets against a wrong "proved"
 
