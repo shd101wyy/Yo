@@ -13,7 +13,7 @@
 { RefCell } :: import("std/sync/refcell");
 { TypeValue, TypeValueNode, no_types, no_labels, t_refine_inner } :: import("../../types/definitions.yo");
 { is_unit_type, is_struct_type, is_enum_type, is_tuple_type, is_reference_struct_type, is_newtype_type, is_dyn_type, is_union_type, is_future_trait_type, is_function_type, is_fn_trait_type, is_some_type, is_array_type } :: import("../../types/guards.yo");
-{ type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member } :: import("../../types/utils.yo");
+{ is_opaque_value_type, resolution_chain_end, type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member } :: import("../../types/utils.yo");
 { some_resolution } :: import("../../expr-info.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -1469,6 +1469,8 @@ _walk_skip_some :: (fn(type : &TypeValue) -> bool)(
 /// one (`Option(NT)` is emitted as `NT`'s typedef).
 _pointee_spelling_newtype :: (fn(p : &TypeValue) -> Option(TypeValue))(
   cond(
+    // An opaque value type is spelled as its hidden type.
+    is_opaque_value_type(p) => recur(&resolution_chain_end(p)),
     (is_struct_type(p) && is_newtype_type(p)) => Option(TypeValue).Some(p.clone()),
     is_enum_type(p) => match(
       can_optimize_as_nullable_pointer(p),

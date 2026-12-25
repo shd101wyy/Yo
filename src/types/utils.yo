@@ -1176,11 +1176,13 @@ _opaque_result_ids :: (fn(t : &TypeValue, in_bounds : bool, out : &mut ArrayList
   });
   match(
     t,
-    Rc(.SomeT({ id : or_id, bounds : or_bnd })) => {
+    Rc(.SomeT({ id : or_id, bounds : or_bnd, resolution : or_res })) => {
       if(_is_opaque_iterator_like_result(t), {
         out.push(or_id.clone());
       });
       if(in_bounds, {
+        // A type parameter bound to an opaque type.
+        match(if(is_type_variable(t), or_res.clone(), Option(TypeValue).None), .Some(r) => recur(&r, true, out, met, depth + u32(1)), .None => ());
         for(or_bnd.required(), or_b => {
           match(
             &or_b,
@@ -1195,6 +1197,7 @@ _opaque_result_ids :: (fn(t : &TypeValue, in_bounds : bool, out : &mut ArrayList
       });
     },
     Rc(.Reference(or_p, _, _)) => if(in_bounds, recur(&or_p.*, true, out, met, depth + u32(1))),
+    Rc(.Pointer(or_pp)) => if(in_bounds, recur(&or_pp.*, true, out, met, depth + u32(1))),
     Rc(.ValueSlot(or_vs)) => recur(&or_vs.*, in_bounds, out, met, depth + u32(1)),
     Rc(.Struct({ type_arguments : or_tas })) => _opaque_result_ids_list(&or_tas.*, in_bounds, out, met, depth),
     Rc(.EnumT({ type_arguments : or_etas })) => _opaque_result_ids_list(&or_etas.*, in_bounds, out, met, depth),
@@ -4360,8 +4363,12 @@ type_somes_all_resolve_concrete :: (fn(ty : &TypeValue) -> bool)({
         match(
           sarc_tas.get(sarc_ti),
           .Some(sarc_ta) => {
+            // An opaque value type is concrete, whatever its hidden type
+            // is made of (`_resolves_to_concrete_type`).
             if(is_some_type(&sarc_ta), {
-              somes.push(sarc_ta);
+              if(is_type_variable(&sarc_ta), {
+                somes.push(sarc_ta);
+              });
             }, {
               sarc_inner := get_all_some_types(&sarc_ta);
               (sarc_ii : usize) = usize(0);
