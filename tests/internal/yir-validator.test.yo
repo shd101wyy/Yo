@@ -76,7 +76,11 @@
   prov,
   prov_synth,
   Access,
-  stmt_accesses
+  stmt_accesses,
+  HeaderList,
+  Linkage,
+  CObject,
+  c_object_of
 }
 :: import("../../src/yir/body.yo");
 { stmt_text, dump_body, function_id, clause_name, check_ids, body_hash } :: import("../../src/yir/dump.yo");
@@ -1181,6 +1185,128 @@ test("yir validator: what a body assumes and does not check is three kinds of ro
   while(how <= usize(6), how = (how + usize(1)), {
     refused := validate(&_promised(how), Phase.Built);
     assert((refused.len() > usize(0)) && _only(&refused, "V1"), `a body whose rows are wrong in way ${how} is not refused under V1`);
+  });
+});
+/// `fn() -> unit`, an extern's of `language` when one is given.
+_extern_fn_type :: (fn(language : Option(String), symbol : &(str, static)) -> TypeValue)(
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      no_types(),
+      no_types(),
+      no_types(),
+      t_unit(),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : no_labels(),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : language,
+          extern_name : Option(String).Some(String.from(symbol)),
+          variadic_label : Option(String).None,
+          variadic_comptime : false
+        )
+      ),
+      no_types()
+    )
+  )
+);
+/// A body that calls `fflush`, which `<stdio.h>` declares, `tick`, which the
+/// program declares as a C symbol, and `__yo_rt_note` of the run time, and
+/// that reads the C object `errno` of two headers. `how` builds it wrong in
+/// one way; 0 builds it right, and 1 is the body before its externs are
+/// named: `fflush` has no linkage yet and the body does not say they are.
+_externs :: (fn(how : usize) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("flush"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  c_sig := _extern_fn_type(.Some(String.from("c")), "fflush");
+  yo_sig := _extern_fn_type(.Some(String.from("Yo")), "__yo_rt_note");
+  own_sig := _extern_fn_type(.None, "own");
+  fflush := b.add_fn(String.from("fflush"), String.from("fflush"), &c_sig, &c_sig, &ArrayList(TypeArg).new(), if(how == usize(3), Option(String).Some(String.from("fflush")), Option(String).None));
+  tick := b.add_fn(String.from("tick"), String.from("tick"), &c_sig, &c_sig, &ArrayList(TypeArg).new(), .None);
+  note := b.add_fn(String.from("note"), String.from("__yo_rt_note"), &yo_sig, &yo_sig, &ArrayList(TypeArg).new(), .None);
+  own := b.add_fn(String.from("own"), String.from("own#1"), &own_sig, &own_sig, &ArrayList(TypeArg).new(), .Some(String.from("own#1")));
+  mut(stdio) := ArrayList(String).new();
+  stdio.push(String.from("<stdio.h>"));
+  mut(two) := ArrayList(String).new();
+  two.push(String.from("<errno.h>"));
+  two.push(String.from("<sys/errno.h>"));
+  if((how != usize(1)) && (how != usize(2)), {
+    declared := b.c_header(String.from("fflush"), &stdio);
+    b.set_fn_linkage(fflush, declared);
+  });
+  b.set_fn_linkage(tick, Linkage.CSymbol(symbol : String.from("tick")));
+  b.set_fn_linkage(note, Linkage.Runtime(symbol : String.from("__yo_rt_note")));
+  if(how == usize(4), {
+    b.set_fn_linkage(own, Linkage.CSymbol(symbol : String.from("own")));
+  });
+  errno := b.add_local(LocalKind.Global, &t_usize(), .Some(String.from("errno")), &_tok(u32(2), u32(3)));
+  seen := b.add_local(if(how == usize(7), LocalKind.Named, LocalKind.Temp), &t_usize(), .None, &_tok(u32(2), u32(3)));
+  errno_is := b.c_header(String.from("errno"), &two);
+  b.add_c_object(if(how == usize(7), seen, errno), errno_is);
+  if(how == usize(8), {
+    b.add_c_object(errno, Linkage.Runtime(symbol : String.from("__yo_errno")));
+  });
+  none := b.operand_list(&ArrayList(Operand).new());
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : fflush), args : none), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : tick), args : none), prov(usize(11), &_tok(u32(3), u32(3))));
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : note), args : none), prov(usize(12), &_tok(u32(4), u32(3))));
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : own), args : none), prov(usize(13), &_tok(u32(5), u32(3))));
+  seen_place := b.place_of(seen);
+  errno_place := b.place_of(errno);
+  b.assign(seen_place, Rvalue.Use(operand : Operand.Copy(place : errno_place)), prov(usize(14), &_tok(u32(6), u32(3))));
+  b.push(Stmt.StorageDead(local : seen), prov(usize(14), &_tok(u32(6), u32(3))));
+  b.push(Stmt.Return, prov(usize(15), &_tok(u32(7), u32(1))));
+  if(how != usize(1), {
+    b.name_externs();
+  });
+  mut(body) := b.finish();
+  cond(
+    (how == usize(5)) => {
+      body.fns(usize(fflush)).linkage = Linkage.CHeader(spelling : String.from("fflush"), headers : HeaderList(first : u32(0), count : u32(0)));
+    },
+    (how == usize(6)) => {
+      body.fns(usize(fflush)).linkage = Linkage.CHeader(spelling : String.from("fflush"), headers : HeaderList(first : u32(2), count : u32(9)));
+    },
+    (how == usize(9)) => {
+      body.c_objects(usize(0)).linkage = Linkage.Yo;
+    },
+    (how == usize(10)) => {
+      body.c_objects(usize(0)).local = u32(99);
+    },
+    true => ()
+  );
+  body
+});
+test("yir validator: an extern is named as one in the body: a callee by its linkage, a C object by its row, and the headers that declare a name", {
+  body := _externs(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body that names its externs is refused");
+  text := dump_body(&body);
+  assert(text.contains("  extern fn fflush  c header fflush in <stdio.h>\n"), "the dump does not print the callee a header declares");
+  assert(text.contains("  extern fn tick  c symbol tick\n"), "the dump does not print the callee that is a C symbol");
+  assert(text.contains("  extern fn note  runtime __yo_rt_note\n"), "the dump does not print the callee of the run time");
+  assert(text.contains("  extern _1  c header errno in <errno.h>, <sys/errno.h>\n"), "the dump does not print the C object with its two headers");
+  assert(!text.contains("extern fn own") && !text.contains("externs not named"), "the dump prints a callee of the program as an extern");
+  assert(match(c_object_of(&body, u32(1)), .Some(.CHeader(spelling, headers)) => ((spelling == "errno") && (headers.count == u32(2))), _ => false), "`errno`'s local has no row");
+  assert(c_object_of(&body, u32(2)).is_none(), "a temporary is a C object");
+  // An extern has no instance, so V12 asks for none; the program's own callee needs one.
+  mut(instances) := HashSet(String).new();
+  instances.insert(String.from("own#1"));
+  mut(complete) := _externs(usize(0));
+  complete.complete = true;
+  assert(validate_resolved(&complete, Phase.Built, &instances).len() == usize(0), "a complete body whose externs are named is refused");
+  // Until the body says so, a callee with an extern's signature and no linkage is none yet.
+  unsaid := _externs(usize(1));
+  assert(validate(&unsaid, Phase.Built).len() == usize(0), "a body that has not named its externs yet is refused");
+  assert(dump_body(&unsaid).contains("  externs not named\n"), "the dump of a body with an extern's signature and no linkage does not say its externs are not named");
+  (mut(how) : usize) = usize(2);
+  while(how <= usize(10), how = (how + usize(1)), {
+    refused := validate(&_externs(how), Phase.Built);
+    _print(&refused);
+    assert((refused.len() > usize(0)) && _only(&refused, "V1"), `a body whose externs are wrong in way ${how} is not refused under V1`);
   });
 });
 test("yir validator: V7 accepts a move where the statement's form takes the operand, at a type that could be copied", {
