@@ -353,7 +353,7 @@ operation can fail falls into one of three tiers:
 | `Array(T, N)` / `s.as_bytes()(i)` index out of range | abort: `index out of bounds: i not in [0, n) (at …)` |
 | float → integer cast | saturates at the target's MIN/MAX; `NaN` becomes `0` |
 | integer → narrower integer cast | truncates |
-| float `/` and `%` | IEEE results (`inf`, `nan`); never aborts |
+| float `+`, `-`, `*`, `/` and `%` | IEEE results (`inf`, `nan`), rounded once per operation on every target: `(a * b) + c` is never fused, and `a.mul_add(b, c)` (`std/math`) is the form that rounds once. Never aborts |
 
 The behavior is identical at every `--optimize` level. It is also the runtime
 match of compile time: the same expressions on constants are compile errors,

@@ -1,0 +1,20 @@
+// expect: E0909
+// The future is made over a reference read out of the by-value holder `h`, so it holds what `h` holds
+// (issues/fixed/2026-12-23-a-future-made-from-a-reference-a-parameter-holds-borrows-nothing.md).
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+H :: struct(r : &String);
+_work :: (fn(r : &String, io : Io) -> Impl(Future(unit)))(
+  io.async({ r }(io : Io) => {
+    println(`${r.*}`);
+  })
+);
+_fwd :: (fn(h : H, io : Io) -> Impl(Future(unit)))(_work(h.r, io));
+main :: (fn(io : Io) -> unit)({
+  fut := {
+    y := String.from("a string of the block, long enough for the heap");
+    _fwd(H(r : &y), io)
+  };
+  io.await(fut);
+});
+export(main);

@@ -1,6 +1,6 @@
 # The verifier's report calls a one-expression definition `unspecified` when the walk cannot enter it
 
-**Severity:** S3 — CI's Z3 job fails on twelve correct functions of `std/spec`. No command reads this report, so no program is judged wrongly.
+**Severity:** S3 — CI's Z3 job fails on eleven correct functions of `std/spec`. No command reads this report, so no program is judged wrongly.
 
 **Status:** FIXED 2026-12-25.
 **Found:** 2026-12-25, develop's battery at `6a1502a126` (run 51622623821, job "Formal verification (pinned Z3, std)"), the first with #2733.

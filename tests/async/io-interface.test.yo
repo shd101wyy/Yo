@@ -24,7 +24,7 @@ _counted_of :: (fn(ctx : ?*void) -> *_Counted)((*_Counted)(ctx.unwrap()));
 _counted_sleep :: (fn(ctx : ?*void, op : *IoOp, milliseconds : u64) -> unit)({
   c := unsafe(_counted_of(ctx));
   unsafe(c.*.sleeps = (c.*.sleeps + i32(1)));
-  unsafe(c.*.inner.vtable.*.sleep(c.*.inner.ctx, op, milliseconds));
+  unsafe(c.*.inner.raw_vtable().*.sleep(c.*.inner.raw_ctx(), op, milliseconds));
 });
 // A sleep answered at once: the operation completes in place, with no cell.
 _instant_sleep :: (fn(ctx : ?*void, op : *IoOp, milliseconds : u64) -> unit)({
@@ -44,21 +44,21 @@ _counted_openat :: (fn(ctx : ?*void, op : *IoOp, dirfd : i32, path : *u8, flags 
 _counted_spawn :: (fn(ctx : ?*void, fut : *void) -> unit)({
   c := unsafe(_counted_of(ctx));
   unsafe(c.*.spawns = (c.*.spawns + i32(1)));
-  unsafe(c.*.inner.vtable.*.spawn(c.*.inner.ctx, fut));
+  unsafe(c.*.inner.raw_vtable().*.spawn(c.*.inner.raw_ctx(), fut));
 });
 _counted_run_until :: (fn(ctx : ?*void, fut : *void) -> unit)({
   c := unsafe(_counted_of(ctx));
   unsafe(c.*.runs = (c.*.runs + i32(1)));
-  unsafe(c.*.inner.vtable.*.run_until(c.*.inner.ctx, fut));
+  unsafe(c.*.inner.raw_vtable().*.run_until(c.*.inner.raw_ctx(), fut));
 });
 _counted_park :: (fn(ctx : ?*void, op : *IoOp, token : *u8) -> unit)({
   c := unsafe(_counted_of(ctx));
   unsafe(c.*.parks = (c.*.parks + i32(1)));
-  unsafe(c.*.inner.vtable.*.park(c.*.inner.ctx, op, token));
+  unsafe(c.*.inner.raw_vtable().*.park(c.*.inner.raw_ctx(), op, token));
 });
 /// The native table with the counted entries swapped in.
 _counted_table :: (fn(native : Io) -> IoVTable)({
-  mut(vt) := unsafe(native.vtable.*);
+  mut(vt) := unsafe(native.raw_vtable().*);
   vt.sleep = _counted_sleep;
   vt.openat = _counted_openat;
   vt.spawn = _counted_spawn;
@@ -68,7 +68,7 @@ _counted_table :: (fn(native : Io) -> IoVTable)({
 });
 _counted :: (fn(native : Io) -> _Counted)(_Counted(inner : native, sleeps : i32(0), opens : i32(0), spawns : i32(0), runs : i32(0), parks : i32(0)));
 /// An `Io` over `c` and `vt`, which must outlive every use of it.
-_decorated :: (fn(c : *_Counted, vt : *IoVTable) -> Io)(Io(ctx : .Some((*void)(c)), vtable : vt));
+_decorated :: (fn(c : *_Counted, vt : *IoVTable) -> Io)(unsafe(Io.from_raw(.Some((*void)(c)), vt)));
 test("a Yo-written Io completes an in-place operation where it starts", {
   mut(c) := _counted(io);
   mut(vt) := _counted_table(io);
@@ -80,8 +80,8 @@ test("a Yo-written Io completes an in-place operation where it starts", {
 });
 test("main's io is this thread's native Io", {
   n := unsafe(Io.native());
-  assert(n.ctx == io.ctx, "the same loop");
-  assert((*void)(n.vtable) == (*void)(io.vtable), "the same native table");
+  assert(n.raw_ctx() == io.raw_ctx(), "the same loop");
+  assert((*void)(n.raw_vtable()) == (*void)(io.raw_vtable()), "the same native table");
 });
 test("std/time's sleep goes through the Io it is handed", {
   mut(c) := _counted(io);

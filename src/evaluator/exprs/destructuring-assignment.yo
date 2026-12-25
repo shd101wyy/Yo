@@ -44,10 +44,11 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, t_slot_pointee, t_slot_is_mut_ref, t_reference_with_origin } :: import("../../types/definitions.yo");
 { field_types_at_instance } :: import("../values/impl.yo");
 { argument_origin_type } :: import("../calls/function.yo");
-{ is_tuple_type, is_struct_type, is_union_type, is_module_type, is_enum_type, get_adopted_extern_c_type, type_decl_module } :: import("../../types/guards.yo");
-{ private_member_blocked, generate_new_temp_variable_name } :: import("../../utils.yo");
+{ is_tuple_type, is_struct_type, is_union_type, is_module_type, is_enum_type, get_adopted_extern_c_type } :: import("../../types/guards.yo");
+{ generate_new_temp_variable_name } :: import("../../utils.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
+{ reject_private_destructure } :: import("./pattern-compile.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
 { E_USE_OF_MOVED_VALUE } :: import("../../diagnostics.yo");
@@ -118,38 +119,6 @@ _record_destructured_read :: (fn(env : &Environment, rhs_type : &TypeValue, labe
     }),
     _ => ()
   );
-});
-/// MEMBER VISIBILITY (plans/reference/MEMBER_VISIBILITY.md): a `_`-prefixed
-/// field may be destructured only inside its type's declaring module or that
-/// module's directory — a spread from outside is rejected too, so a private
-/// field never leaks through `{ ... } := s`. A module value's exports are not
-/// members of a declared type (`is_source_namespace`), so they never block.
-/// The access site is the pattern TOKEN's module (lexical), not
-/// `env.module_path` (a call-time generic body carries the caller's).
-_reject_private_destructure :: (
-  fn(rhs_type : &TypeValue, label : &String, tok : &Token) -> Result(unit, AnyError)
-)({
-  pv_type_id := match(
-    rhs_type,
-    Rc(.Struct({ id : pv_sid, is_source_namespace : pv_sns })) => cond(pv_sns.* => String.new(), true => pv_sid.clone()),
-    Rc(.Union(pv_uid, _, _)) => pv_uid.clone(),
-    _ => String.new()
-  );
-  if(private_member_blocked(label.clone(), type_decl_module(&pv_type_id), &tok.*.*.module_path.*), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              tok,
-              `Cannot destructure field "${label}" of ${type_to_string(rhs_type)} outside its declaring module: it is private`
-            )
-          )
-        )
-      )
-    );
-  });
-  .Ok(())
 });
 /// The no-shadowing rule at a destructuring binding site — the same check
 /// `binding.yo` and `initialization-assignment.yo` run for an atom LHS (the
@@ -463,7 +432,7 @@ ${rhs_type_str}`
             seen_labels.push(flab.clone());
           };
           _record_destructured_read(env, rhs_type, flab.clone());
-          try(_reject_private_destructure(rhs_type, flab.clone(), ast_expr_token(&lhs_field)));
+          try(reject_private_destructure(rhs_type, flab.clone(), ast_expr_token(&lhs_field)));
           {
             runtime_destructurings.push(
               RuntimeDestructuring(
@@ -578,7 +547,7 @@ ${rhs_type_str}`
           .None => Option(EvalValue).None
         );
         _record_destructured_read(env, rhs_type, rhs_field_label.clone());
-        try(_reject_private_destructure(rhs_type, rhs_field_label.clone(), ast_expr_token(&lhs_field)));
+        try(reject_private_destructure(rhs_type, rhs_field_label.clone(), ast_expr_token(&lhs_field)));
         if(ast_expr_is_atom(&right_side) && is_valid_variable_name(&right_side), {
           rename_expr_opt = Option(AstExpr).Some(Rc.clone(right_side));
           variable_name_opt = Option(String).Some(ast_expr_token(&right_side).*.value.*.clone());
@@ -694,7 +663,7 @@ ${rhs_type_str}`
           .None => Option(EvalValue).None
         );
         _record_destructured_read(env, rhs_type, rhs_field_label.clone());
-        try(_reject_private_destructure(rhs_type, rhs_field_label.clone(), ast_expr_token(&lhs_field)));
+        try(reject_private_destructure(rhs_type, rhs_field_label.clone(), ast_expr_token(&lhs_field)));
         variable_name_opt = Option(String).Some(pos_var_name);
         variable_token_opt = Option(AstExpr).Some(Rc.clone(lhs_field));
       });
