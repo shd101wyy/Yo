@@ -265,8 +265,9 @@ _asm_misfit :: (
 });
 /// Whether a constant of type `ty` is one no reader can write from its text:
 /// a struct, a tuple with elements, an array, an enum, a `str`, a reference
-/// to one, or a compile-time string.
-_const_needs_data :: (fn(ty : &TypeValue, ensures(!needs || !is_unit_type(ty))) -> (needs : bool))({
+/// to one, or a compile-time string. The lowering asks it too, for what it
+/// fills.
+const_needs_data :: (fn(ty : &TypeValue, ensures(!needs || !is_unit_type(ty))) -> (needs : bool))({
   base := step_base(ty);
   cond(
     (is_unit_type(&base) || is_bool_type(&base)) => false,
@@ -277,7 +278,8 @@ _const_needs_data :: (fn(ty : &TypeValue, ensures(!needs || !is_unit_type(ty))) 
 });
 /// V1 for what the constants are: a constant's data is a row, a scalar has
 /// none, and where the body says that its constants are valued
-/// (`Body.consts_valued`) each one that needs data has it.
+/// (`Body.consts_valued`) each one that needs data has it. The template of an
+/// asm statement has none: its row has it in pieces (`AsmBlock`).
 _v1_consts :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   (mut(c) : usize) = usize(0);
   while(c < body.consts.len(), c = (c + usize(1)), {
@@ -290,7 +292,7 @@ _v1_consts :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len
         _is_scalar(&constant.ty) => _report(out, Rule.V1, .None, .None, `constant ${c} (${constant.text}) is a scalar, whose text is its value, and has data`),
         true => ()
       ),
-      .None => if(body.consts_valued && is_value && _const_needs_data(&constant.ty), {
+      .None => if(body.consts_valued && is_value && const_needs_data(&constant.ty) && asm_of(body, u32(c)).is_none(), {
         _report(out, Rule.V1, .None, .None, `constant ${c} (${constant.text}) of type ${type_to_string_for_message(&constant.ty)} has no data`);
       })
     );
@@ -3422,4 +3424,4 @@ report_v12 :: (fn(body : &Body, instances : &HashSet(String), ensures(body.compl
   });
   out
 });
-export(Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, validate_resolved, report_v8, report_v12);
+export(Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, validate_resolved, report_v8, report_v12, const_needs_data);
