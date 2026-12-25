@@ -169,7 +169,7 @@ def check(root):
     text = (root / PAGE).read_text(encoding="utf-8")
     problems, untested, seen = [], set(), {}
     counts = dict.fromkeys(["can", "not yet", "cannot"], 0)
-    rows = tables(text, HEADER)
+    rows, proved = tables(text, HEADER), 0
     record = reported(root)
     if not rows:
         problems.append(f"{PAGE}: no table with the header {HEADER}")
@@ -213,6 +213,9 @@ def check(root):
             err(f"In a build: unknown status `{status}`")
         elif (status == "none") != (not refs):
             err("In a build: `proved` and `runs` name a function of a fixture, and `none` names nothing")
+        elif refs and statuses["Today"] == "unchecked":
+            err("In a build: a clause that is unchecked has no check that a build could prove")
+        proved += status == "proved"
         for problem in check_build(record, status, refs):
             err(f"In a build: {problem}")
         shown = statuses["CI"] == "proved" or statuses["Today"] == "decided"
@@ -231,7 +234,7 @@ def check(root):
     for rid, column in sorted(listed - untested):
         problems.append(f"{PAGE}: {rid}: listed as untested under {column}, and its row does not say so")
 
-    line = f"**{len(rows)} rows: {counts['can']} can, {counts['not yet']} not yet, {counts['cannot']} cannot.**"
+    line = f"**{len(rows)} rows: {counts['can']} can, {counts['not yet']} not yet, {counts['cannot']} cannot.** In a build today: {proved} proved."
     if line not in text:
         problems.append(f"{PAGE}: the count line must read {line}")
     return problems, line
@@ -260,11 +263,13 @@ def self_test():
         (good_never, good_never.replace("| why |", "| |"), "needs its reason"),
         ("| A-2 | Today | x |", "", "no line in the table of untested claims"),
         ("3 rows", "4 rows", "count line"),
+        ("today: 1 proved", "today: 2 proved", "count line"),
+        (good_can, good_can.replace("runs: `cli/c`", "unchecked: `cli/c`"), "no check that a build could prove"),
     ]
     failed = 0
     for old, new, wanted in cases:
         page = "\n".join([
-            "**3 rows: 1 can, 1 not yet, 1 cannot.**", "",
+            "**3 rows: 1 can, 1 not yet, 1 cannot.** In a build today: 1 proved.", "",
             "| " + " | ".join(HEADER) + " |", "| --- " * len(HEADER) + "|",
             good_can, good_not, good_never, "",
             "| " + " | ".join(UNTESTED_HEADER) + " |", "| --- | --- | --- |",
@@ -301,7 +306,7 @@ def main():
     for problem in problems:
         print(problem)
     if not problems:
-        print(f"check-verification-coverage: {line.strip('*')}")
+        print(f"check-verification-coverage: {line.replace('*', '')}")
     return 1 if problems else 0
 
 

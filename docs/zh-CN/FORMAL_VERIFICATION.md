@@ -731,7 +731,8 @@ contracts: 5 check(s), 3 proved (set f1568665); every check still runs
 递归的或过长的被调用者、通过引用写入过的内存，以及两个值的乘积。
 
 函数自己的 `requires` 总是 `runs`：任何调用者都可能违反它。同一子句在每次调用处是一个单独的检查，名为
-`requires of <被调用者>`，在那里它可以被证明。泛型函数的每个实例各占一行。
+`requires of <被调用者>`，在那里它可以被证明。`ensures` 对函数的每个出口各占一行。泛型函数对检查
+不同的每个实例各列一次。
 
 - `--explain <function>` 只打印该函数的检查，并列出证明读取了哪些带契约函数的函数体。
 - `--format json` 打印一个对象：`summary`（`checks`、`proved`、`set`、`unchecked`、`not_proving`）与

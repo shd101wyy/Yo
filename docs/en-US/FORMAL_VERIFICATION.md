@@ -856,7 +856,8 @@ long callee, memory that was written through a reference, and a product of two v
 
 A function's own `requires` is always `runs`: any caller can break it. The same
 clause is a check of its own at each call, named `requires of <callee>`, and there it
-can be proved. A generic function has a line for each instance.
+can be proved. An `ensures` has a line for each way out of the function. A generic
+function has its lines once for each instance whose checks differ.
 
 - `--explain <function>` prints that function's checks alone, with the contracted
   functions whose bodies a proof read.
