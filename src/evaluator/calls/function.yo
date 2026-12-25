@@ -61,7 +61,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr.yo");
 { is_auto_generated_expansion, unsafe_gate, raw_operation_error, is_trait_impl_member_body, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
-{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, note_reference_slot_lend, path_collection_new } :: import("../../expr-info.yo");
+{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, function_body_result, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, note_reference_slot_lend, path_collection_new } :: import("../../expr-info.yo");
 {
   Variable,
   Environment,
@@ -148,7 +148,7 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text } :: import("../values/integer.yo");
-{ type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, is_label_read_by_trait_clause, MethodEntry } :: import("../values/type-trait-methods.yo");
+{ type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, is_label_read_by_trait_clause, MethodEntry, bound_method_site, note_bound_member_sig } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { generate_expr_from_code, synthesized_drop_expr } :: import("../../parser.yo");
@@ -276,16 +276,13 @@ _SaiMemo :: struct(epoch : u64, arg_keys : ArrayList(Option(String)), receiver :
 /// Keyed like `trial_body_site`: the method name's source position
 /// (`module:row:col`), which every clone of the body shares.
 (g_bound_method_sites : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
-_bound_method_site :: (fn(method_tok : &Token) -> String)(
-  `${method_tok.*.*.module_path.*}:${method_tok.*.*.row.to_string()}:${method_tok.*.*.column.to_string()}`
-);
 /// The key of a receiver in `g_type_parameter_receivers`: the call's site, the
 /// method and the receiver's own position. The calls a template string lowers to
 /// (`"".formatter()`, `v.fmt(…)` for each `${v}`) all stand at its opening
 /// backtick.
 _type_parameter_site :: (fn(method_tok : &Token, receiver : &AstExpr, ensures(r.len() > method_tok.*.*.value.*.len())) -> (r : String))({
   recv_tok := ast_expr_token(receiver);
-  `${_bound_method_site(method_tok)}:${method_tok.*.*.value.*}@${recv_tok.*.row.to_string()}:${recv_tok.*.column.to_string()}`
+  `${bound_method_site(method_tok)}:${method_tok.*.*.value.*}@${recv_tok.*.row.to_string()}:${recv_tok.*.column.to_string()}`
 });
 /// A receiver whose type is a type parameter, or a reference to one.
 _is_type_parameter_receiver :: (fn(t : &TypeValue) -> bool)({
@@ -471,6 +468,11 @@ _somes_all_opaque_values :: (fn(t : &TypeValue, ensures(all || (get_all_some_typ
 /// Record the traits of `hits` at `site`.
 _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
   tids := _traits_of_hits(hits);
+  if(tids.len() > usize(0), {
+    of_site := site.clone();
+    sig := if(hits.len() == usize(1), hits.get(usize(0)).map(h => Rc.clone(h.ty)), Option(TypeValue).None);
+    note_bound_member_sig(of_site, sig);
+  });
   if(tids.len() > usize(0), {
     site_owned := site.clone();
     g_bound_method_sites.with_mut({ site_owned, tids }(m) => m.insert(site_owned.clone(), tids.clone()));
@@ -2377,7 +2379,7 @@ _find_receiver_method_of :: (
   // A type-parameter receiver records the traits its bounds supply the
   // method from; a concrete receiver at a site where one was recorded is a
   // specialization's, and takes its candidates from those traits.
-  bound_site := _bound_method_site(&method_tok);
+  bound_site := bound_method_site(&method_tok);
   recv_is_type_param := (!is_static && _is_type_parameter_receiver(&receiver_type));
   clause_traits := if(recv_is_type_param, ArrayList(String).new(), _clause_traits_of_self(&method_name, &lookup_ty, env, ctx));
   (bound_traits : ArrayList(String)) = cond(
@@ -10950,15 +10952,25 @@ _evaluate_funcval_runtime_call :: (
           await_graph_note_function(func_id_fv, &rc_conc);
           resolved_ret = t_with_resolution(&resolved_ret, &rc_conc);
         },
-        // The body is still being evaluated: a recursive call. When the body
-        // is a `gen`, the call has the generator's type (G12's box repair
-        // walks it).
+        // No stamp in this table. Under `check` the callee's module had a
+        // table of its own, which is gone: the result is what that module
+        // kept of the body (`function_body_result`), as the stamp gave it.
+        // With nothing kept the body is still being evaluated: a recursive
+        // call. When the body is a `gen`, the call has the generator's type
+        // (G12's box repair walks it).
         .None => match(
-          try(recursive_gen_result(&rc_fvd.*.*.func_id, &resolved_ret, env, ctx)),
-          .Some(rg) => {
-            resolved_ret = rg;
+          function_body_result(&rc_fvd.*.*.func_id),
+          .Some(rc_kept) => {
+            await_graph_note_function(func_id_fv, &rc_kept);
+            resolved_ret = t_with_resolution(&resolved_ret, &rc_kept);
           },
-          .None => ()
+          .None => match(
+            try(recursive_gen_result(&rc_fvd.*.*.func_id, &resolved_ret, env, ctx)),
+            .Some(rg) => {
+              resolved_ret = rg;
+            },
+            .None => ()
+          )
         )
       ),
       _ => ()

@@ -51,6 +51,8 @@ StaticId :: u32;
 MemberId :: u32;
 /// An index into `Signature.origins`.
 OriginId :: u32;
+/// An index into `Signature.clauses`. Printed `cN`.
+ClauseId :: u32;
 /// A jump target that may not be emitted yet (`BodyBuilder.new_label`). While
 /// a body is under construction every `StmtId` that names a target (a
 /// `jump`, a `branch`, a two-phase `ref`'s activation) holds a `Label`;
@@ -305,7 +307,14 @@ derive(RuntimeFn, Copy, Clone, Eq(RuntimeFn));
 /// calls the function value its operand holds, whose type is the exact
 /// function type. `Dyn` calls a trait member through the receiver operand's
 /// vtable. `Closure` calls a closure through its trait; `sig` is the trait's
-/// `call` member as the slot's type instantiates it (an `FnTraitT`). For
+/// `call` member as the slot's type instantiates it (an `FnTraitT`), and
+/// `def_sig` the same member as the DEFINITION writes the slot: when the
+/// receiver is a parameter of a generic body, `sig` has the instance's types
+/// and only `def_sig` says which type variable a slot or the result is at
+/// (`f : Impl(Fn(x : &Pair(i32, T)) -> Option(T))`). Anywhere else the two
+/// are one type. The loans pass reads the call from `def_sig`, as it reads
+/// a `FnRef` (LOAN_FACTS_PASS §4.6); rule V4 wants both callable with one
+/// number of parameters. For
 /// `Dyn` and `Closure` the receiver is the callee's own operand and is not
 /// repeated in the call's operand list; it is evaluated before them
 /// (`call_operands`). `Runtime` calls a function of the run time; `sig` is
@@ -314,7 +323,7 @@ Callee :: enum(
   Direct(f : FnRefId),
   Indirect(target : Operand),
   Dyn(member : MemberId, recv : Operand),
-  Closure(trait_ : ClosureTrait, recv : Operand, sig : TypeValue),
+  Closure(trait_ : ClosureTrait, recv : Operand, sig : TypeValue, def_sig : TypeValue),
   Runtime(f : RuntimeFn, sig : TypeValue)
 );
 derive(Callee, Clone);
@@ -473,7 +482,12 @@ derive(CheckShown, Copy, Clone, Eq(CheckShown));
 /// The operands of `location` and `shown` are read only on the failing
 /// path, and they count as reads of their places all the same
 /// (`stmt_accesses`).
-CheckFail :: struct(clause : ExprId, message : ConstId, location : Option(Operand), shown : Option(CheckShown));
+///
+/// `id` is the written clause a contract's check tests
+/// (`Signature.clauses`): what names the check in two processes, where
+/// `clause` is one process's node. A guard has none and is named by its kind
+/// and its token (`check_id`).
+CheckFail :: struct(clause : ExprId, message : ConstId, location : Option(Operand), shown : Option(CheckShown), (id : Option(ClauseId)) ?= .None);
 derive(CheckFail, Copy, Clone, Eq(CheckFail));
 /// Where a body gives control back and is entered again.
 SuspendKind :: enum(Await, Yield);
@@ -574,6 +588,37 @@ derive(PositionOrigin, Copy, Clone, Eq(PositionOrigin));
 /// variable.
 PositionRow :: struct(local : LocalId, position : u32, what : PositionOrigin);
 derive(PositionRow, Copy, Clone, Eq(PositionRow));
+/// The kind of a written clause. `Decreases` is never run, so no `check`
+/// has it. `Refinement` and `Lemma` are the two facts a body uses that no
+/// clause of its own states: the promise of a refined parameter
+/// (`d : &refine(i32, non_zero)`; the caller's duty, the body's premise),
+/// and the fact of a lemma the body cites with `ghost(lem(…))`. Neither
+/// runs. With a `requires` that cannot run they are everything a body
+/// assumes without checking it, as rows: a reader may call a body refuted
+/// only when it has used each of them.
+ClauseKind :: enum(Requires, Ensures, Invariant, Decreases, Refinement, Lemma);
+derive(ClauseKind, Copy, Clone, Eq(ClauseKind));
+/// One clause as the program wrote it (PROOF_KERNEL §11.4, Y4 and Y5): a
+/// clause of the function's signature, or of one loop when `region` names
+/// that loop's region. `index` is its place among the clauses its owner
+/// wrote, every kind counted, from 0 in written order; with the kind and
+/// the owner it names the clause in any process (`clause_name`). `at` is
+/// the clause's token and `node` its node, one process's id, which the dump
+/// and the content hash leave out. `runs`: the clause is checked at run
+/// time, so it has `check` statements (`clause_checks`) unless no path
+/// reaches one; a clause that cannot run (a quantifier, `==>`, a `logic`
+/// call, a `decreases`) has none and is read from the source. `about` is
+/// the parameter a `Refinement` is the promise of, and `.None` for every
+/// other kind; a `Refinement` and a `Lemma` are the function's (no
+/// `region`), a refinement's `node` and `at` are its parameter's
+/// declaration and a lemma's the citation.
+Clause :: struct(kind : ClauseKind, index : u32, node : ExprId, at : Token, runs : bool, region : Option(RegionId), (about : Option(LocalId)) ?= .None);
+derive(Clause, Clone);
+/// A `loop` region's loop (PROOF_KERNEL §11.4, Y5): its node, one process's
+/// id, and its token. Its clauses are the rows of `Signature.clauses` whose
+/// `region` it is (`loop_clauses`).
+LoopRow :: struct(region : RegionId, node : ExprId, at : Token);
+derive(LoopRow, Clone);
 /// A body's signature: the parameter locals in order, the result local, the
 /// capture record's local when the body is a literal's, the named origins
 /// and what is known between them.
@@ -583,13 +628,25 @@ derive(PositionRow, Copy, Clone, Eq(PositionRow));
 /// record nor is asked to (rule V8), and the closure's owner drops it. Only
 /// a body that is called once and takes the record with it owns it: an
 /// `FnOnce` literal's. It ends what it captured, like a parameter.
+///
+/// `clauses`: the written clauses of the function and of its loops, the
+/// function's first. `assumed`: the function is `assumed()`, so its clauses
+/// are trusted where it is called and nothing proves them of its body.
+/// `clauses_recorded`: the builder wrote a row for every clause of the
+/// function and its loops, for every refined parameter and for every lemma
+/// the body cites. Only then does a table with no row that cannot run say
+/// that the body assumes nothing; while it is false the table may be
+/// missing rows and says nothing by what it lacks.
 Signature :: struct(
   params : ArrayList(LocalId),
   result : LocalId,
   captures : Option(LocalId),
   captures_owned : bool,
   origins : ArrayList(NamedOrigin),
-  known : ArrayList(Known)
+  known : ArrayList(Known),
+  clauses : ArrayList(Clause),
+  assumed : bool,
+  (clauses_recorded : bool) ?= false
 );
 derive(Signature, Clone);
 /// What the checker rejected in this body under the knob: the diagnostic
@@ -630,7 +687,8 @@ Body :: struct(
   statics : ArrayList(Static),
   members : ArrayList(DynMember),
   rejections : ArrayList(Rejection),
-  future_instances : ArrayList(String)
+  future_instances : ArrayList(String),
+  loops : ArrayList(LoopRow)
 );
 derive(Body, Clone);
 /// What a local is to its body, whatever its kind has become: `Frame` keeps
@@ -703,7 +761,7 @@ call_operands :: (
     .Direct(_) => (),
     .Indirect(target) => out.push(target.*),
     .Dyn(_, recv) => out.push(recv.*),
-    .Closure(_, recv, _) => out.push(recv.*),
+    .Closure(_, recv, _, _) => out.push(recv.*),
     .Runtime(_, _) => ()
   );
   (mut(i) : u32) = u32(0);
@@ -864,6 +922,63 @@ prov_synth :: (fn(token : &Token, reason : Reason, ensures(p.node.is_none() && p
   Provenance(node : .None, written : .None, token : Rc.clone(token), reason : .Some(reason))
 );
 // ---------------------------------------------------------------------------
+// The clauses
+// ---------------------------------------------------------------------------
+/// The clauses `owner` wrote, in written order: the function's signature
+/// (`.None`) or the loop whose region it is.
+owner_clauses :: (fn(body : &Body, owner : Option(RegionId), ensures(ids.len() <= body.signature.clauses.len())) -> (ids : ArrayList(ClauseId)))({
+  mut(ids) := ArrayList(ClauseId).new();
+  (mut(i) : usize) = usize(0);
+  while(i < body.signature.clauses.len(), i = (i + usize(1)), {
+    same := match(
+      body.signature.clauses.index(i).region,
+      .Some(r) => match(owner, .Some(o) => (r == o), .None => false),
+      .None => owner.is_none()
+    );
+    if(same, {
+      ids.push(u32(i));
+    });
+  });
+  ids
+});
+/// The row of `Body.loops` that names the loop of `region`, when one does.
+loop_row :: (fn(body : &Body, region : RegionId, ensures(match(row, .Some(i) => (i < body.loops.len()), .None => true))) -> (row : Option(usize)))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.loops.len(), i = (i + usize(1)), {
+    if(body.loops.index(i).region == region, {
+      return(.Some(i));
+    });
+  });
+  .None
+});
+/// The `check` statements that test the clause `clause`, in statement order
+/// (PROOF_KERNEL §11.4, Y4). None for a clause that does not run, and none
+/// where no path of the body reaches its check.
+clause_checks :: (fn(body : &Body, clause : ClauseId, ensures(stmts.len() <= body.stmts.len())) -> (stmts : ArrayList(StmtId)))({
+  mut(stmts) := ArrayList(StmtId).new();
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    tested := match(
+      &body.stmts(s),
+      .Assign(_, _) => Option(ClauseId).None,
+      .Read(_) => Option(ClauseId).None,
+      .Drop(_, _, _) => Option(ClauseId).None,
+      .StorageDead(_) => Option(ClauseId).None,
+      .Check(_, _, fail) => fail.id,
+      .Suspend(_, _, _, _) => Option(ClauseId).None,
+      .Asm(_, _, _, _) => Option(ClauseId).None,
+      .Branch(_, _) => Option(ClauseId).None,
+      .Jump(_) => Option(ClauseId).None,
+      .Return => Option(ClauseId).None,
+      .Diverge => Option(ClauseId).None
+    );
+    if(match(tested, .Some(id) => (id == clause), .None => false), {
+      stmts.push(u32(s));
+    });
+  });
+  stmts
+});
+// ---------------------------------------------------------------------------
 // The constructors
 // ---------------------------------------------------------------------------
 /// Builds one body, for a walk that emits in order and for a test that
@@ -942,7 +1057,9 @@ impl(
           captures : .None,
           captures_owned : false,
           origins : ArrayList(NamedOrigin).new(),
-          known : ArrayList(Known).new()
+          known : ArrayList(Known).new(),
+          clauses : ArrayList(Clause).new(),
+          assumed : false
         ),
         locals : ArrayList(Local).new(),
         places : ArrayList(Place).new(),
@@ -960,7 +1077,8 @@ impl(
         statics : ArrayList(Static).new(),
         members : ArrayList(DynMember).new(),
         rejections : ArrayList(Rejection).new(),
-        future_instances : ArrayList(String).new()
+        future_instances : ArrayList(String).new(),
+        loops : ArrayList(LoopRow).new()
       ),
       open : ArrayList(RegionId).new(),
       interned : HashMap(String, PlaceId).new(),
@@ -1042,6 +1160,90 @@ impl(
   /// `FnOnce` literal's.
   own_captures : (fn(self : &mut Self, requires(self.body.signature.captures.is_some()), ensures(self.body.signature.captures_owned)) -> unit)({
     self.body.signature.captures_owned = true;
+  }),
+  /// The function is `assumed()` (`Signature.assumed`).
+  assume : (fn(self : &mut Self, ensures(self.body.signature.assumed)) -> unit)({
+    self.body.signature.assumed = true;
+  }),
+  /// Every clause, every refined parameter's promise and every cited lemma
+  /// of the body has its row (`Signature.clauses_recorded`): the builder
+  /// says so once, after the last of them.
+  record_clauses : (fn(self : &mut Self, ensures(self.body.signature.clauses_recorded)) -> unit)({
+    self.body.signature.clauses_recorded = true;
+  }),
+  /// Add a clause of the function's signature, in written order: its index
+  /// is the number of the signature's clauses added before it. A lemma the
+  /// body cites is added where the walk meets the citation; a refined
+  /// parameter's promise has its own method (`add_refinement`).
+  add_clause : (
+    fn(
+      self : &mut Self,
+      kind : ClauseKind,
+      node : ExprId,
+      at : &Token,
+      runs : bool,
+      requires((kind != ClauseKind.Refinement) && (!runs || ((kind != ClauseKind.Decreases) && (kind != ClauseKind.Lemma)))),
+      ensures((usize(id) == old(self.body.signature.clauses.len())) && (self.body.signature.clauses.len() == (usize(id) + usize(1))))
+    ) -> (id : ClauseId)
+  )({
+    index := u32(owner_clauses(&self.body, .None).len());
+    id := u32(self.body.signature.clauses.len());
+    self.body.signature.clauses.push(Clause(kind : kind, index : index, node : node, at : Rc.clone(at), runs : runs, region : .None));
+    id
+  }),
+  /// Add the promise of the refined parameter `param`: a row of kind
+  /// `Refinement` that cannot run, about that parameter, among the
+  /// signature's clauses.
+  add_refinement : (
+    fn(
+      self : &mut Self,
+      param : LocalId,
+      node : ExprId,
+      at : &Token,
+      requires((usize(param) < self.body.locals.len()) && (self.body.locals(usize(param)).kind == LocalKind.Param)),
+      ensures((usize(id) == old(self.body.signature.clauses.len())) && (self.body.signature.clauses.len() == (usize(id) + usize(1))))
+    ) -> (id : ClauseId)
+  )({
+    index := u32(owner_clauses(&self.body, .None).len());
+    id := u32(self.body.signature.clauses.len());
+    self.body.signature.clauses.push(Clause(kind : ClauseKind.Refinement, index : index, node : node, at : Rc.clone(at), runs : false, region : .None, about : .Some(param)));
+    id
+  }),
+  /// Name the loop of the `loop` region `region`: its node and its token.
+  /// One call a loop, before its clauses (a second row of one region is
+  /// refused by rule V1).
+  add_loop : (
+    fn(
+      self : &mut Self,
+      region : RegionId,
+      node : ExprId,
+      at : &Token,
+      requires((usize(region) < self.body.regions.len()) && (self.body.regions(usize(region)).kind == RegionKind.Loop)),
+      ensures(self.body.loops.len() == (old(self.body.loops.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.body.loops.push(LoopRow(region : region, node : node, at : Rc.clone(at)));
+  }),
+  /// Add a clause of the loop whose region is `region`, in written order:
+  /// its index is the number of that loop's clauses added before it. The
+  /// loop is named first (`add_loop`; rule V1 refuses a clause of a region
+  /// no row names).
+  add_loop_clause : (
+    fn(
+      self : &mut Self,
+      region : RegionId,
+      kind : ClauseKind,
+      node : ExprId,
+      at : &Token,
+      runs : bool,
+      requires((kind != ClauseKind.Refinement) && (kind != ClauseKind.Lemma) && (!runs || (kind != ClauseKind.Decreases)) && (usize(region) < self.body.regions.len())),
+      ensures((usize(id) == old(self.body.signature.clauses.len())) && (self.body.signature.clauses.len() == (usize(id) + usize(1))))
+    ) -> (id : ClauseId)
+  )({
+    index := u32(owner_clauses(&self.body, .Some(region)).len());
+    id := u32(self.body.signature.clauses.len());
+    self.body.signature.clauses.push(Clause(kind : kind, index : index, node : node, at : Rc.clone(at), runs : runs, region : .Some(region)));
+    id
   }),
   /// The place of the whole local `l`.
   place_of : (
@@ -1512,4 +1714,5 @@ export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
+export(ClauseId, ClauseKind, Clause, LoopRow, owner_clauses, loop_row, clause_checks);
 export(prov, prov_lowered, prov_synth, BodyBuilder, body_is_closed, body_is_complete);
