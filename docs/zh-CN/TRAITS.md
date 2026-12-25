@@ -62,6 +62,15 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+写成字面量的成员（例如 `self -> ...`）从 trait 取得参数类型。成员也可以是一个带有自己签名的函数，其签名必须与 trait 的一致。只有接收者可以不同，并且只限于通过 trait 的每次调用仍然成立的情形：
+
+| trait 的声明 | 成员可以接收 |
+| --- | --- |
+| `self : &Self` | `self : &Self`；类型是 `Copy` 时也可以是 `self : Self` |
+| `self : &mut Self` | `self : &mut Self`、`self : &Self`；类型是 `Copy` 时也可以是 `self : Self` |
+
+通过 trait 的调用传递的是 trait 所声明的借用。在那里接收 `self : Self` 的成员使用的是一份副本，因此对于不是 `Copy` 的类型是 E0602；成员写入 trait 以只读方式借出的接收者是 E0908。
+
 ### 约束
 
 `<:` 是约束运算符：`T <: Trait` 读作“`T` 实现了 `Trait`”。同一类型上的多个约束写成元组 `T <: (Clone, Hash)`，函数 trait 需要加括号分组，写作 `F <: (Fn(x : i32) -> i32)`。一个 `where(...)` 只写一个约束，第二个约束写成第二个子句：`where(T <: Clone), where(U <: Hash)`。所有 `where(...)` 都使用同一写法：函数、类型构造器、trait、impl 和 derive 的 `where`。在 trait 中，`where(Self <: Shape)` 声明超 trait，`where(Self.Item <: Clone)` 约束关联类型；impl 的 `where(...)` 只约束该 impl 自己的 `generic(...)` 绑定者。

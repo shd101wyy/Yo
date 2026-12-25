@@ -4,7 +4,7 @@
 
 - Filed: 2026-12-26, found while the annotation of a member literal was compared with its slot
   (`issues/fixed/2026-12-25-a-function-value-of-another-signature-fills-an-impl-fn-or-dyn-fn-slot.md`).
-- Seen on a compiler built from `develop` after #2739 and on `v0294/fn-slot-signature` at 788f23e2fc. Open.
+- Seen on a compiler built from `develop` after #2739 and on `v0294/fn-slot-signature` at 788f23e2fc. Fixed the same day (v0.2.95).
 
 ## Reproducer
 
@@ -47,9 +47,20 @@ call through the trait does not: it passes the borrow the trait promises. `_rece
 `&mut Self` member of a `&Self` trait for that reason (`issues/fixed/an-impl-may-write-a-receiver-its-trait-lends-read-only.md`).
 A `Self` member of a `&Self` or `&mut Self` trait has the same defect and is not refused.
 
-## Fix direction
+## Fix
 
-Refuse a by-value receiver where the trait lends it, beside `_receiver_writes_where_trait_reads`. For a `Copy` receiver the
-member works on a copy and nothing is dropped twice; whether to refuse it too, for one rule, is part of the fix. Not measured:
-how many impls in `std`, `src` and `tests` take a receiver by value under a trait that lends it, and the opposite pair (a
-`&Self` member of a by-value trait).
+`_receiver_taken_where_trait_lends` (same file) finds a member whose receiver is by value where the trait's is a borrow, however
+the member is written: a function with its type (`Self` or the type's name), a named function, a generic function. It is
+E0602 when the receiver's type is not `Copy`. A `Copy` receiver is copied out of the borrow, as any `Copy` argument is; std's
+`Pattern` impl for `rune` relies on that.
+
+The question is asked when no impl of the type is being registered any more (`_judge_taken_receivers`), because a
+`derive(T, Copy, Clone)` written below the impl is not registered before that.
+
+Already refused before this fix, and still: a literal that writes the wrong receiver type is E0601, `own(self)` is E0009, and
+the member of a generic impl (`impl(generic(T : Type), Wrap(T), ...)`) is E0901 at the `Dyn` or in the generic body that calls it.
+A `&Self` member of a trait that takes `self : Self` stays accepted: the caller gives the value away and its owner drops it once.
+
+## Test
+
+`tests/impl-receiver-by-value.test.yo`.

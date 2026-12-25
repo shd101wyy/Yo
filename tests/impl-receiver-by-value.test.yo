@@ -1,0 +1,82 @@
+//! An impl member may take its receiver by value where the trait lends it
+//! only when the type is `Copy`: a call through the trait passes the borrow
+//! the trait promises, and the member drops what it takes
+//! (issues/fixed/2026-12-26-an-impl-member-that-takes-its-receiver-by-value-where-the-trait-lends-it-is-accepted.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+Name :: struct(text : String);
+Pair :: struct(a : i32, b : i32);
+Wrap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+Size :: trait(size : (fn(self : &Self) -> usize));
+Clear :: trait(clear : (fn(self : &mut Self) -> usize));
+SizeBy :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(size_by : (fn(self : &Self, by : A) -> usize)));
+Finish :: trait(finish : (fn(self : Self) -> usize));
+name_size :: (fn(self : Name) -> usize)(self.text.len());
+any_size :: (fn(generic(T : Type), self : T) -> usize)(usize(1));
+any_size_of :: (fn(generic(T : Type), x : T) -> usize)(usize(1));
+// A written-out function, with `Self` or the type's name.
+comptime_expect_error(impl(Name, Size(size : (fn(self : Self) -> usize)(self.text.len()))), "takes its receiver by value");
+comptime_expect_error({
+  T1 :: struct(text : String);
+  impl(T1, Size(size : (fn(self : T1) -> usize)(self.text.len())));
+}, "takes its receiver by value");
+comptime_expect_error({
+  T2 :: struct(text : String);
+  impl(T2, Clear(clear : (fn(self : Self) -> usize)(self.text.len())));
+}, "takes its receiver by value");
+comptime_expect_error({
+  T3 :: struct(text : String);
+  impl(T3, SizeBy(usize)(size_by : (fn(self : Self, by : usize) -> usize)(self.text.len() / by)));
+}, "takes its receiver by value");
+comptime_expect_error({
+  T4 :: struct(text : String);
+  impl(T4, Size(size : (fn(self : Self, ensures(r >= usize(0))) -> (r : usize))(self.text.len())));
+}, "takes its receiver by value");
+// A plain-data type that is not `Copy` is moved too.
+comptime_expect_error({
+  T5 :: struct(n : usize);
+  impl(T5, Size(size : (fn(self : Self) -> usize)(self.n)));
+}, "takes its receiver by value");
+// An instance of a generic type.
+comptime_expect_error(impl(Wrap(String), Size(size : (fn(self : Self) -> usize)(self.v.len()))), "takes its receiver by value");
+// A named function.
+comptime_expect_error({
+  T6 :: struct(text : String);
+  t6_size :: (fn(self : T6) -> usize)(self.text.len());
+  impl(T6, Size(size : t6_size));
+}, "takes its receiver by value");
+comptime_expect_error({
+  T7 :: struct(text : String);
+  impl(T7, Size(size : any_size));
+}, "takes its receiver by value");
+comptime_expect_error({
+  T8 :: struct(text : String);
+  impl(T8, Size(size : any_size_of));
+}, "takes its receiver by value");
+// A literal is typed by the trait; the receiver type it writes is the trait's.
+comptime_expect_error({
+  T9 :: struct(text : String);
+  impl(T9, Size(size : ((self : Self) -> self.text.len())));
+}, "Incompatible types");
+// The other receiver forms stay the impl's choice.
+impl(Name, Clear(clear : (fn(self : &Self) -> usize)(self.text.len())), Finish(finish : (fn(self : &Self) -> usize)(self.text.len())));
+impl(Pair, Size(size : (fn(self : Self) -> usize)(usize(self.a + self.b))), Clear(clear : (fn(self : Self) -> usize)(usize(self.b))));
+// The `derive` that makes `Pair` a `Copy` type may follow the impl.
+derive(Pair, Copy, Clone);
+size_of_any :: (fn(generic(T : Type), x : &T, where(T <: Size)) -> usize)(x.size());
+test("a `Copy` receiver is copied out of the borrow a call through the trait passes", {
+  (mut(p) : Pair) = Pair(a : i32(3), b : i32(4));
+  assert(p.size() == usize(7), "directly");
+  assert(size_of_any(&p) == usize(7), "in a generic body");
+  (d : &Dyn(Size)) = dyn(&p);
+  assert(d.*.size() == usize(7), "through a `Dyn`");
+  (m : &mut Dyn(Clear)) = dyn(&mut p);
+  assert(m.*.clear() == usize(4), "where the trait lends `&mut Self`");
+  assert(p.a == i32(3), "the value is still the caller's");
+});
+test("a member that borrows where the trait takes or lends exclusively", {
+  (mut(n) : Name) = Name(text : `a heap string ${i32(7)}`);
+  (m : &mut Dyn(Clear)) = dyn(&mut n);
+  assert(m.*.clear() == usize(15), "`&Self` where the trait lends `&mut Self`");
+  assert(name_size(n) == usize(15), "a by-value function that is no member");
+});

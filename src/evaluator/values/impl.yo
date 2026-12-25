@@ -109,7 +109,7 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { unsafe_claim_gate, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
-{ type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer } :: import("../../types/utils.yo");
+{ type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_key, trait_instance_key, integer_argument_text, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
@@ -130,6 +130,7 @@ pragma(Pragma.AllowUnsafe);
   is_derived_impl,
   push_impl_in_flight,
   pop_impl_in_flight,
+  impl_in_flight_for_head,
   newest_impl_in_flight_index_for,
   impl_in_flight_index_declaring,
   ImplInFlightHeader,
@@ -168,7 +169,7 @@ pragma(Pragma.AllowUnsafe);
 { type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
-{ E_WRITE_THROUGH_BORROW, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL } :: import("../../diagnostics.yo");
+{ E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL } :: import("../../diagnostics.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { Token } :: import("../../token.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../../types/env-lookup.yo");
@@ -320,6 +321,11 @@ derive(GenericImplEntry, Clone);
 /// can be checked against it (rule 3 is order-independent). Owner-tagged and
 /// purged with the generic registry (LSP invalidation).
 ConcreteTraitImpl :: struct(base_key : String, receiver_ty : TypeValue, trait_ty : TypeValue, site : String);
+/// A member that takes its receiver by value where its trait lends it.
+_TakenReceiver :: struct(receiver_ty : TypeValue, trait_name : String, member : String, lends : String, tok : Token);
+/// The members `_note_taken_receiver` recorded, until the impls of their type
+/// are done.
+(g_taken_receivers : RefCell(ArrayList(_TakenReceiver))) = RefCell(ArrayList(_TakenReceiver)).new(ArrayList(_TakenReceiver).new());
 /// O7-b's prefilter (`_o7b_note_impl`): the base trait keys some impl of
 /// which spells an origin in its trait's members.
 (g_o7b_spelled_keys : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
@@ -7471,6 +7477,77 @@ _receiver_writes_where_trait_reads :: (fn(actual : &TypeValue, expected : &TypeV
     _ => false
   )
 );
+/// Does the member `actual` take its receiver by value where the trait's
+/// `expected` lends it? A direct call adapts to the member's own signature; a
+/// call through the trait passes the borrow the trait promises, so the member
+/// works on a copy, which only a `Copy` type has.
+_receiver_taken_where_trait_lends :: (fn(actual : &TypeValue, expected : &TypeValue, ensures(!r || fn_param_is_by_value(actual, usize(0)))) -> (r : bool))(
+  match(expected, Rc(.Func({ meta : emeta })) => match(emeta.*.*.param_labels.get(usize(0)), .Some(l) => (l == "self"), .None => false), _ => false) &&
+    fn_param_is_by_value(actual, usize(0)) &&
+      !fn_param_is_by_value(expected, usize(0))
+);
+/// Record such a member. Whether its type is `Copy` is not decided here: a
+/// `derive(T, Copy, Clone)` below the impl is not registered while the impl is
+/// (`force_pending_copy_kind_impls_of`).
+_note_taken_receiver :: (fn(member_ty : &TypeValue, declared : &TypeValue, receiver_ty : &TypeValue, trait_ty : &TypeValue, member : &String, tok : &Token) -> unit)({
+  if(_receiver_taken_where_trait_lends(member_ty, declared), {
+    taken := _TakenReceiver(
+      receiver_ty : Rc.clone(receiver_ty.*),
+      trait_name : type_to_string(trait_ty),
+      member : member.clone(),
+      lends : if(fn_param_is_mut_ref(declared, usize(0)), String.from("&mut Self"), String.from("&Self")),
+      tok : tok.clone()
+    );
+    g_taken_receivers.with_mut({ taken }(xs) => xs.push(taken));
+  });
+});
+/// Judge the recorded members of `receiver_ty`'s head, once no impl of it is
+/// being registered: the outermost one judges what an inner one recorded.
+_judge_taken_receivers :: (
+  fn(
+    receiver_ty : &TypeValue,
+    // Only a recorded member is refused.
+    ensures(r.is_ok() || (old(g_taken_receivers.with(xs => xs.len())) > usize(0)))
+  ) -> (r : Result(unit, AnyError))
+)({
+  if(g_taken_receivers.with(xs => xs.is_empty()), {
+    return(.Ok(()));
+  });
+  head := type_head_name_for_impl_forcing(receiver_ty);
+  if(impl_in_flight_for_head(&head), {
+    return(.Ok(()));
+  });
+  all := g_taken_receivers.with_mut(xs => replace(xs, ArrayList(_TakenReceiver).new()));
+  mine := ArrayList(_TakenReceiver).new();
+  for(
+    all,
+    t => if(
+      type_head_name_for_impl_forcing(&t.receiver_ty) == head,
+      mine.push(t),
+      g_taken_receivers.with_mut({ t }(xs) => xs.push(t))
+    )
+  );
+  for(&mine, t => {
+    if(type_requires_explicit_copy(&t.receiver_ty), {
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message(
+                  &t.tok,
+                  `Type "${type_to_string(&t.receiver_ty)}" does not implement required trait "${t.trait_name}" as written: member "${t.member}" takes its receiver by value, but the trait lends it (\`self : ${t.lends}\`). A call through the trait (a \`Dyn\`, or a generic \`T <: ${t.trait_name}\` body) passes a borrow, and "${type_to_string(&t.receiver_ty)}" is not \`Copy\`, so the member cannot take the value: declare \`self : ${t.lends}\`.`
+                ),
+                E_TRAIT_NOT_IMPLEMENTED
+              )
+            )
+          )
+        )
+      );
+    });
+  });
+  .Ok(())
+});
 _with_receiver_mode_of :: (fn(actual : &TypeValue, expected : &TypeValue) -> TypeValue)(
   match(
     actual,
@@ -7680,6 +7757,7 @@ _c3_eval_colon_pair :: (
                 )
               );
             });
+            _note_taken_receiver(&fi.ty(), &conf_exp, &st.receiver_ty, &conf_tt.*, &method_name, &name_tok);
           }
         ),
         .None => ()
@@ -9614,6 +9692,7 @@ evaluate_module_value :: (
     );
     try(_check_generic_impl_coherence(&entry, &forall_env, ast_expr_token(expr)));
     register_generic_impl(&entry);
+    try(_judge_taken_receivers(&entry.receiver_type_pattern));
     // Return the original local_env (without the generic frame leaked into scope).
     out_info := new_expr_info(&local_env, t_unit());
     out_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
@@ -10308,6 +10387,7 @@ evaluate_module_value :: (
   });
   // Restore self_type so the impl's parent scope sees its prior value.
   ctx.self_type = old_self_type;
+  try(_judge_taken_receivers(&receiver_ty));
   // Set ExprInfo on the impl expression and return.
   out_info := new_expr_info(&local_env, t_unit());
   out_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
