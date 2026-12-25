@@ -1436,7 +1436,7 @@ _live_while_waiting :: (
   locals
 });
 /// Rule 4, G6 and C16 at statement `s`, a `suspend` or an await that blocks
-/// (`other_tasks_may_run`), on what is live while it waits (§5.5). `yields`:
+/// (`other_tasks_may_run`), on what is live while it waits (§5.5). `at_yield`:
 /// it is a `suspend(yield)`.
 _judge_suspend :: (
   fn(
@@ -1447,7 +1447,7 @@ _judge_suspend :: (
     live : &Liveness,
     held : &Held,
     s : StmtId,
-    yields : bool,
+    at_yield : bool,
     raws : &mut ArrayList(u64),
     requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())),
     ensures(raws.len() >= old(raws.len()))
@@ -1461,7 +1461,7 @@ _judge_suspend :: (
     id := usize(loans(k));
     storage := _storage(body, facts.loans(id).place);
     cond(
-      !yields => if(t.switches.has(Rule.Rule4) && ((storage == _Storage.GlobalMut) || t.shared_cell.get(id)), {
+      !at_yield => if(t.switches.has(Rule.Rule4) && ((storage == _Storage.GlobalMut) || t.shared_cell.get(id)), {
         _note(raws, s, Rule.Rule4, Code.E0911);
       }),
       // Its put into the item is the same violation, reported there (N2).
@@ -1478,7 +1478,7 @@ _judge_suspend :: (
       }
     );
   });
-  if(yields && t.switches.has(Rule.C16), {
+  if(at_yield && t.switches.has(Rule.C16), {
     (mut(c) : usize) = usize(0);
     while(c < classes.len(), c = (c + usize(1)), {
       class := classes(c);
