@@ -145,6 +145,10 @@ definition-time trial stops at a body's first failure, so a site behind it
 shows once that failure is gone: run the fix again until it reports nothing.
 Rewritten files are formatted; `--dry-run` prints what it would do.
 
+`yo fix <path> --spec-baseline` writes the `spec-baseline.tsv` of the package
+`<path>` is in: the file that turns on the written-spec rule, E0953
+([Written specs](./FORMAL_VERIFICATION.md#written-specs)).
+
 A module-level or `thread_local` runtime binding is immutable (Rust's
 `static`) unless its name is wrapped in `mut(...)` (`static mut`). Writing an immutable global is E0917: reassigning it, writing a field or
 element of a value it holds, lending a place of that value as `&mut`, or

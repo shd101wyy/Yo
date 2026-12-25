@@ -2,7 +2,7 @@
 
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** MJ8 landed with H3 (#2531). MJ20 landed in v0.2.92 (E1109, #2631; row `MOJO_ADOPTION_CANDIDATES.MJ20`). MJ42 is decided (row `.MJ42`): its census landed with MJ20 (§5.5), and so did the rule, E0638 (v0.2.94). The other open candidates are not built: MJ1, MJ2 (in part), MJ4, MJ5, MJ10, MJ14, MJ15, MJ22, MJ24, MJ27 to MJ30, MJ32, MJ38, MJ43 to MJ45.
 
-> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. The language is never frozen (`AGENTS.never-freeze`): a change that had to land "before the freeze or in 0.4" lands in any release, under the roadmap's rule for a breaking change.
 
 **Status:** BACKLOG — research (Fable, 2026-12-16); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (a language-lessons study of Mojo). Intended path: `plans/backlog/MOJO_ADOPTION_CANDIDATES.md`.
 
@@ -25,8 +25,8 @@ Mojo, the other origin system", line 1076), and corrects one row of it (MJ2).
 panic ends the process. No macros. `sink` is being deleted. `for` stays
 (VERDICTS-120). Verification overhead does not gate a feature
 (`DEFAULT_ON_VERIFICATION.D16`). Explicit over implicit is a core principle.
-Decisions 42 and 43 are not reopened. The 0.3 surface freezes at v0.2.94, so a
-slot is 0.3.x, 0.4 or later unless the item adds no surface.
+Decisions 42 and 43 are not reopened. The language is never frozen
+(`AGENTS.never-freeze`), so a slot below is an order of work.
 
 **Sources and their limits.** Read on 2026-12-16 and 2026-12-17, as files from
 the `main` branch of `github.com/modular/modular` (head dated 2026-12-15).
@@ -344,7 +344,7 @@ compiler bug, not by choice.
 The lint: a warning when a result holds a reference, its origin is elided, and
 two or more parameters hold references. The text names the parameters and the
 narrowest origin the body satisfies; `yo fix` writes it. It is a warning
-because the default is sound and the freeze is near. `yo doc` printing elided
+because the default is sound. `yo doc` printing elided
 defaults is already a position of `REFERENCES_AND_ORIGINS.md` §7; this is the
 same fact shown to the author instead of the reader.
 

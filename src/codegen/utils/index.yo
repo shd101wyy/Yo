@@ -2088,6 +2088,22 @@ std_io_type :: (fn(env : &Environment, std_path : &String) -> Option(TypeValue))
   });
   Option(TypeValue).None
 });
+/// The label of the word `word` (`ctx` or `vtable`) of an `Io` or an
+/// `Allocator`: `_ctx` and `_vtable` once std spells the two fields private,
+/// the bare names in the std of v0.2.94
+/// (plans/backlog/SEED_VERSION_AUTOMATION.md).
+handle_word_label :: (
+  fn(handle_ty : &TypeValue, word : &(str, static), ensures(r.ends_with(word))) -> (r : String)
+)({
+  private_label := `_${word}`;
+  fields := get_runtime_struct_fields(&resolve_struct_shell(handle_ty));
+  for(&fields, f => {
+    if(f.label == private_label, {
+      return(private_label);
+    });
+  });
+  String.from(word)
+});
 /// The `IoVTable` an `Io` type carries: `.Some(VT)` when `io_ty` has the
 /// interface shape, a `ctx` field and a `vtable : *VT` field with `VT` a
 /// struct (`Io :: struct(ctx : ?*void, vtable : *IoVTable)`,
@@ -2102,10 +2118,10 @@ io_vtable_struct_of :: (fn(io_ty : &TypeValue) -> Option(TypeValue))({
     match(
       fields.get(fi).cloned(),
       .Some(f) => cond(
-        (f.label == "ctx") => {
+        ((f.label == "ctx") || (f.label == "_ctx")) => {
           has_ctx = true;
         },
-        (f.label == "vtable") => match(
+        ((f.label == "vtable") || (f.label == "_vtable")) => match(
           &f.ty,
           Rc(.Pointer(pointee : p)) => {
             pvt := resolve_struct_shell(p);
@@ -2154,8 +2170,8 @@ entry_param_c_value :: (fn(pt : &TypeValue, context : &mut CodeGenContext) -> St
 io_vtable_future_call :: (fn(io_code : &String, io_ty : &TypeValue, entry : &(str, static), fut_code : &String) -> String)({
   vt := match(io_vtable_struct_of(io_ty), .Some(v) => v, .None => return(String.new()));
   io_shell := resolve_struct_shell(io_ty);
-  vt_member := c_field_name(&io_shell, &String.from("vtable"));
-  ctx_member := c_field_name(&io_shell, &String.from("ctx"));
+  vt_member := c_field_name(&io_shell, &handle_word_label(&io_shell, "vtable"));
+  ctx_member := c_field_name(&io_shell, &handle_word_label(&io_shell, "ctx"));
   entry_member := c_field_name(&vt, &String.from(entry));
   `((void (*)(void*, void*))((${io_code}).${vt_member}->${entry_member}))((void*)(${io_code}).${ctx_member}, (void*)(${fut_code}))`
 });
@@ -2982,6 +2998,7 @@ export(
   RuntimeStructField,
   get_runtime_struct_fields,
   std_io_type,
+  handle_word_label,
   io_vtable_struct_of,
   is_std_io_type,
   entry_param_c_value,

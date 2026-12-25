@@ -117,7 +117,7 @@ impl(
   flip : (fn(self : Self) -> Self)(Point(x : self.y, y : self.x)) // inherent
 );
 
-// A generic function: T is inferred from the argument.
+// T is inferred.
 describe :: (fn(generic(T : Type), x : &T, where(T <: Display)) -> String)(
   `<${x.to_string()}>`
 );
@@ -134,19 +134,20 @@ export(main);
 - Constructors take named fields. Variants are declared without a dot
   (`enum(Leaf, Node(v : i32))`) and built or matched with one (`.Some(v)`). A
   type names itself `Self` in its definition (`next : Option(Box(Self))`).
-- Operators are trait methods (`Eq`, `Ord`, `Add`, ...).
+- Operators are trait methods (`Eq`, `Ord`, `Add`, ...); an `Index` impl
+  states its bound in `has_index`.
 - Derivable: `Copy` (with `Clone`), `Clone`, `Eq(T)`, `Ord(T)`, `Hash`,
   `Default`, `Debug` (import `std/fmt`); other traits, `Display` (`println`,
   `${x}`) included, are written `impl`s (E0635). `to_string()` and
   `debug_string()` come with `Display` and `Debug`.
-- `impl(...)` statements end with `;`. A generic impl:
+- `impl(...)` statements end with `;`. Generic:
   `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`.
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
   `T <: (A, B)`. A name's `:` takes a type, never a trait: `where(T : Tr)` is
   E0624, `a : Tr` E0625; a value: `Impl(Tr)`, `&Dyn(Tr)` (`dyn(&x)`).
   `Tr.m(c)` is E0628 (use `(C <: Tr).m`). Use `T` only via its bounds
   (E0634); a `T` literal: `T.from_int_literal(0)`.
-- A generic type is a compile-time function, used as `Pair(i32)`:
+- A generic type is a compile-time function (`Pair(i32)`):
   `Pair :: (fn(comptime(A) : Type) -> comptime(Type))(struct(a : A, b : A));`
 - A function returning a compile-time value (`-> comptime(T)`, `-> Type`)
   declares its locals with `::` (E1104); `mut(x) :: v` makes one reassignable.
@@ -559,8 +560,8 @@ gets a help line with the Yo spelling.
 ## Where to look next
 
 - `yo context --docs` lists manuals, `--doc INDEX` maps topics,
-  `--doc STRINGS` prints one. Contracts are checked at run time, not proved
-  (`--doc FORMAL_VERIFICATION`). One item a clause (E0957), repeated:
+  `--doc STRINGS` prints one. Contracts run as checks, not proofs;
+  E0953 wants one (`--doc FORMAL_VERIFICATION`). One item a clause (E0957):
   `requires(a, "why"), requires(b)`; so `ensures`, `invariant`, `where`,
   `duck`. A `requires` on compile-time values is decided per call (E1109).
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is

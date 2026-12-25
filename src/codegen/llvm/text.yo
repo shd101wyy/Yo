@@ -1,0 +1,467 @@
+//! The text serializer of the LLVM writer: the tables of a `Writer` as LLVM IR
+//! text (plans/backlog/LLVM_BACKEND.md §3.2).
+//!
+//! The text is what clang 18 to 22, Apple clang and `zig cc` read. It has no
+//! triple and no data layout: clang replaces a layout it does not agree with
+//! and says nothing, so the driver passes `--target`. It has no flag beyond
+//! the attributes `Writer` can state (§3.6).
+//!
+//! LLVM promises nothing of its text from one release to the next. Every name
+//! that a release may respell is read from `SPELLINGS`, by the major version
+//! of the clang that will read the file.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ panic } :: import("std/assert");
+{
+  IrType,
+  I1,
+  IrValue,
+  IrBlock,
+  AbiAttr,
+  FnAttr,
+  DataRow,
+  BinaryOp,
+  IntCompare,
+  FloatCompare,
+  CastOp,
+  OverflowOp,
+  Rows,
+  Inst,
+  InstRow,
+  FnRow,
+  BodyRow,
+  NO_FN,
+  Writer
+} :: import("./writer.yo");
+// ---------------------------------------------------------------------------
+// The version table
+// ---------------------------------------------------------------------------
+/// The oldest clang the text is written for.
+CLANG_FLOOR :: u32(18);
+/// The constructs whose spelling is LLVM's to change: the intrinsics and the
+/// attributes. The instructions and the types are spelled where they are
+/// written.
+Construct :: enum(
+  SAddOverflow,
+  UAddOverflow,
+  SSubOverflow,
+  USubOverflow,
+  SMulOverflow,
+  UMulOverflow,
+  FloatToSigned,
+  FloatToUnsigned,
+  MemCpy,
+  MemSet,
+  Trap,
+  ZeroExt,
+  SignExt,
+  SRet,
+  ByVal,
+  AlignStack,
+  NoUnwind,
+  NoReturn,
+  Cold
+);
+derive(Construct, Copy, Clone, Eq(Construct));
+/// How `what` is spelled for clang `since` and newer, until the next row of
+/// the same construct.
+Spelling :: struct(what : Construct, since : u32, text : &(str, static));
+derive(Spelling, Copy, Clone);
+/// The version table. Each construct has its row at `CLANG_FLOOR`. A second
+/// row, with a higher `since`, is added when a clang is measured to refuse the
+/// first or to read it as something else, and for no other reason. There is
+/// none: clang 18, 19, 20, 21 and 22 read one text and its programs gave the
+/// same answers (`tests/internal/llvm-text-clang.test.yo`).
+SPELLINGS :: Array(Spelling, usize(19))(
+  Spelling(what : Construct.SAddOverflow, since : CLANG_FLOOR, text : "llvm.sadd.with.overflow"),
+  Spelling(what : Construct.UAddOverflow, since : CLANG_FLOOR, text : "llvm.uadd.with.overflow"),
+  Spelling(what : Construct.SSubOverflow, since : CLANG_FLOOR, text : "llvm.ssub.with.overflow"),
+  Spelling(what : Construct.USubOverflow, since : CLANG_FLOOR, text : "llvm.usub.with.overflow"),
+  Spelling(what : Construct.SMulOverflow, since : CLANG_FLOOR, text : "llvm.smul.with.overflow"),
+  Spelling(what : Construct.UMulOverflow, since : CLANG_FLOOR, text : "llvm.umul.with.overflow"),
+  Spelling(what : Construct.FloatToSigned, since : CLANG_FLOOR, text : "llvm.fptosi.sat"),
+  Spelling(what : Construct.FloatToUnsigned, since : CLANG_FLOOR, text : "llvm.fptoui.sat"),
+  Spelling(what : Construct.MemCpy, since : CLANG_FLOOR, text : "llvm.memcpy.p0.p0"),
+  Spelling(what : Construct.MemSet, since : CLANG_FLOOR, text : "llvm.memset.p0"),
+  Spelling(what : Construct.Trap, since : CLANG_FLOOR, text : "llvm.trap"),
+  Spelling(what : Construct.ZeroExt, since : CLANG_FLOOR, text : "zeroext"),
+  Spelling(what : Construct.SignExt, since : CLANG_FLOOR, text : "signext"),
+  Spelling(what : Construct.SRet, since : CLANG_FLOOR, text : "sret"),
+  Spelling(what : Construct.ByVal, since : CLANG_FLOOR, text : "byval"),
+  Spelling(what : Construct.AlignStack, since : CLANG_FLOOR, text : "alignstack"),
+  Spelling(what : Construct.NoUnwind, since : CLANG_FLOOR, text : "nounwind"),
+  Spelling(what : Construct.NoReturn, since : CLANG_FLOOR, text : "noreturn"),
+  Spelling(what : Construct.Cold, since : CLANG_FLOOR, text : "cold")
+);
+/// The spelling of `what` for clang `clang`: the row with the highest `since`
+/// that is not above it.
+spelling :: (fn(what : Construct, clang : u32, requires(clang >= CLANG_FLOOR), ensures(text.len() > usize(0))) -> (text : String))({
+  (mut(best) : Option(Spelling)) = .None;
+  (mut(i) : usize) = usize(0);
+  while(i < SPELLINGS.len(), i = (i + usize(1)), {
+    row := SPELLINGS(i);
+    newer := match(best, .Some(b) => (row.since > b.since), .None => true);
+    if((row.what == what) && (row.since <= clang) && newer, {
+      best = .Some(row);
+    });
+  });
+  String.from(best.unwrap().text)
+});
+// ---------------------------------------------------------------------------
+// Parts
+// ---------------------------------------------------------------------------
+/// The text so far, the clang it is for, and a declaration for each intrinsic
+/// it calls, in the order of the first calls.
+_Out :: struct(text : String, clang : u32, intrinsics : ArrayList(String));
+_hex_digit :: (fn(n : u8, requires(n < u8(16)), ensures(b > u8(47))) -> (b : u8))(if(n < u8(10), u8(48) + n, u8(55) + n));
+/// `bits` as sixteen hexadecimal digits.
+_hex64 :: (fn(bits : u64, ensures(text.len() == usize(16))) -> (text : String))({
+  mut(text) := String.new();
+  (mut(i) : u32) = u32(16);
+  while(i > u32(0), {
+    i = (i - u32(1));
+    text.push_byte(_hex_digit(u8((bits >> (i * u32(4))) & u64(15))));
+  });
+  text
+});
+/// `bytes` inside the quotes of a name or a `c"…"` constant: a printable byte
+/// stands for itself, every other one, `"` and `\` are `\XX`.
+_quoted :: (fn(bytes : &[u8], ensures(text.len() >= bytes.len())) -> (text : String))({
+  mut(text) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < bytes.len(), i = (i + usize(1)), {
+    b := bytes(i);
+    if((b >= u8(32)) && (b < u8(127)) && (b != u8(34)) && (b != u8(92)), {
+      text.push_byte(b);
+    }, {
+      text.push_byte(u8(92));
+      text.push_byte(_hex_digit(b >> u32(4)));
+      text.push_byte(_hex_digit(b & u8(15)));
+    });
+  });
+  text
+});
+/// The symbol `name`, in quotes when a byte of it needs them.
+_symbol :: (fn(name : &String, ensures(text.len() > name.len())) -> (text : String))({
+  bytes := name.as_bytes();
+  mut(plain) := true;
+  (mut(i) : usize) = usize(0);
+  while(i < bytes.len(), i = (i + usize(1)), {
+    b := bytes(i);
+    letter := (((b >= u8(65)) && (b <= u8(90))) || ((b >= u8(97)) && (b <= u8(122))) || (b == u8(95)) || (b == u8(36)) || (b == u8(46)));
+    digit := ((b >= u8(48)) && (b <= u8(57)));
+    if(!(letter || (digit && (i > usize(0)))), {
+      plain = false;
+    });
+  });
+  if(plain, `@${name}`, `@"${_quoted(bytes)}"`)
+});
+_data_symbol :: (fn(w : &Writer, id : u32, ensures(text.len() > usize(0))) -> (text : String))(
+  match(
+    &w.data(usize(id)),
+    .Extern(name) => _symbol(name),
+    // `Writer` refuses a name that starts with a dot, so this is nobody's.
+    .Bytes(_, _) => `@.d${id}`
+  )
+);
+/// `v` without its type.
+_operand :: (fn(w : &Writer, v : IrValue, ensures(text.len() > usize(0))) -> (text : String))({
+  number := w.values(usize(v.id)).number;
+  ty := w.values(usize(v.id)).ty;
+  match(
+    &w.values(usize(v.id)).def,
+    .Param(_) => `%v${number}`,
+    .Result => `%v${number}`,
+    .Int(digits) => cond(
+      (ty != I1) => digits.clone(),
+      (digits.as_str() == "0") => String.from("false"),
+      true => String.from("true")
+    ),
+    .Float(bits) => `0x${_hex64(bits.*)}`,
+    .Zero => String.from(if(ty == IrType.Ptr, "null", "zeroinitializer")),
+    .FnAddr(f) => _symbol(&w.fns(usize(f.id)).name),
+    .DataAddr(id) => _data_symbol(w, id.*)
+  )
+});
+_type_of :: (fn(w : &Writer, v : IrValue, ensures(ty == w.values(usize(v.id)).ty)) -> (ty : IrType))(w.values(usize(v.id)).ty);
+/// `v` with its type before it.
+_typed :: (fn(w : &Writer, v : IrValue, ensures(text.len() > usize(0))) -> (text : String))(`${w.type_text(_type_of(w, v))} ${_operand(w, v)}`);
+_block :: (fn(w : &Writer, b : IrBlock, ensures(text.len() > usize(0))) -> (text : String))(`b${w.blocks(usize(b.id)).number}`);
+/// The ABI attribute `abi` with a space before it, nothing when there is none.
+_abi :: (fn(abi : AbiAttr, clang : u32, ensures(abi == AbiAttr.None == text.is_empty())) -> (text : String))(
+  match(
+    abi,
+    .None => String.new(),
+    .ZeroExt => ` ${spelling(Construct.ZeroExt, clang)}`,
+    .SignExt => ` ${spelling(Construct.SignExt, clang)}`,
+    .SRet(size, align) => ` ${spelling(Construct.SRet, clang)}([${size} x i8]) align ${align}`,
+    .ByVal(size, align) => ` ${spelling(Construct.ByVal, clang)}([${size} x i8]) align ${align}`,
+    .AlignStack(align) => ` ${spelling(Construct.AlignStack, clang)}(${align})`
+  )
+);
+/// The text calls an intrinsic whose declaration is `declaration`.
+_use_intrinsic :: (fn(o : &mut _Out, declaration : String, ensures(o.intrinsics.len() > usize(0))) -> unit)(
+  if(!o.intrinsics.contains(&declaration), {
+    o.intrinsics.push(declaration);
+  })
+);
+// ---------------------------------------------------------------------------
+// Instructions
+// ---------------------------------------------------------------------------
+_binary_name :: (fn(op : BinaryOp) -> &(str, static))(
+  match(
+    op,
+    .Add => "add",
+    .Sub => "sub",
+    .Mul => "mul",
+    .UDiv => "udiv",
+    .SDiv => "sdiv",
+    .URem => "urem",
+    .SRem => "srem",
+    .Shl => "shl",
+    .LShr => "lshr",
+    .AShr => "ashr",
+    .And => "and",
+    .Or => "or",
+    .Xor => "xor",
+    .FAdd => "fadd",
+    .FSub => "fsub",
+    .FMul => "fmul",
+    .FDiv => "fdiv",
+    .FRem => "frem"
+  )
+);
+_int_compare_name :: (fn(op : IntCompare) -> &(str, static))(
+  match(op, .Eq => "eq", .Ne => "ne", .ULt => "ult", .ULe => "ule", .UGt => "ugt", .UGe => "uge", .SLt => "slt", .SLe => "sle", .SGt => "sgt", .SGe => "sge")
+);
+/// `o` is false for a NaN and `u` is true, so `Ne` alone is `u`.
+_float_compare_name :: (fn(op : FloatCompare) -> &(str, static))(
+  match(op, .Eq => "oeq", .Ne => "une", .Lt => "olt", .Le => "ole", .Gt => "ogt", .Ge => "oge")
+);
+/// The suffix an intrinsic's name has for the type `ty`: `i32`, `f64`.
+_mangled :: (fn(w : &Writer, ty : IrType, ensures(text.len() > usize(0))) -> (text : String))(
+  match(ty, .Float => String.from("f32"), .Double => String.from("f64"), .X86Fp80 => String.from("f80"), .Fp128 => String.from("f128"), _ => w.type_text(ty))
+);
+_overflow_construct :: (fn(op : OverflowOp, signed : bool, ensures(what != Construct.Trap)) -> (what : Construct))(
+  match(
+    op,
+    .Add => if(signed, Construct.SAddOverflow, Construct.UAddOverflow),
+    .Sub => if(signed, Construct.SSubOverflow, Construct.USubOverflow),
+    .Mul => if(signed, Construct.SMulOverflow, Construct.UMulOverflow)
+  )
+);
+/// The conversion `op` of `a` to `to`.
+_cast_text :: (fn(w : &Writer, o : &mut _Out, op : CastOp, a : IrValue, to : IrType, ensures(text.len() > usize(0))) -> (text : String))({
+  (plain : &(str, static)) = match(
+    op,
+    .Trunc => "trunc",
+    .ZExt => "zext",
+    .SExt => "sext",
+    .FPTrunc => "fptrunc",
+    .FPExt => "fpext",
+    .UIToFP => "uitofp",
+    .SIToFP => "sitofp",
+    .PtrToInt => "ptrtoint",
+    .IntToPtr => "inttoptr",
+    .FPToUISat => "",
+    .FPToSISat => ""
+  );
+  target := w.type_text(to);
+  if(!plain.is_empty(), {
+    return(`${plain} ${_typed(w, a)} to ${target}`);
+  });
+  from := _type_of(w, a);
+  name := `@${spelling(if(op == CastOp.FPToSISat, Construct.FloatToSigned, Construct.FloatToUnsigned), o.clang)}.${target}.${_mangled(w, from)}`;
+  _use_intrinsic(o, `declare ${target} ${name}(${w.type_text(from)})`);
+  `call ${target} ${name}(${_typed(w, a)})`
+});
+/// A call of `callee`, whose signature is row `sig_id`.
+_call_text :: (fn(w : &Writer, clang : u32, callee : String, sig_id : u32, args : Rows, ensures(text.len() > usize(0))) -> (text : String))({
+  sig := w.sigs(usize(sig_id)).clone();
+  mut(text) := `call${_abi(sig.result.abi, clang)} ${w.type_text(sig.result.ty)} `;
+  // A variadic call states the whole function type, so the reader knows which
+  // arguments are the variable ones.
+  if(sig.variadic, {
+    text.push_str("(");
+    for(sig.params.indices(), i => {
+      text.push_str(w.type_text(sig.params(i).ty).as_str());
+      text.push_str(", ");
+    });
+    text.push_str("...) ");
+  });
+  text.push_str(callee.as_str());
+  text.push_str("(");
+  (mut(i) : usize) = usize(0);
+  while(i < usize(args.count), i = (i + usize(1)), {
+    v := w.args(usize(args.first) + i);
+    abi := if(i < sig.params.len(), sig.params(i).abi, AbiAttr.None);
+    text.push_str(if(i == usize(0), "", ", "));
+    text.push_str(`${w.type_text(_type_of(w, v))}${_abi(abi, clang)} ${_operand(w, v)}`.as_str());
+  });
+  text.push_str(")");
+  text
+});
+/// The type of the value `row` defines, `void` when it defines none.
+_result_type :: (fn(w : &Writer, row : InstRow, ensures((ty == IrType.Void) || row.result.is_some())) -> (ty : IrType))(
+  match(row.result, .Some(v) => _type_of(w, v), .None => IrType.Void)
+);
+/// The instruction of `row`, from its operator on.
+_inst_text :: (fn(w : &Writer, o : &mut _Out, row : InstRow, ensures(text.len() > usize(0))) -> (text : String))(
+  match(
+    row.inst,
+    .Load(address, align) => `load ${w.type_text(_result_type(w, row))}, ${_typed(w, address)}, align ${align}`,
+    .Store(value, address, align) => `store ${_typed(w, value)}, ${_typed(w, address)}, align ${align}`,
+    .Offset(base, bytes) => `getelementptr i8, ${_typed(w, base)}, ${_typed(w, bytes)}`,
+    .Binary(op, a, b) => `${_binary_name(op)} ${_typed(w, a)}, ${_operand(w, b)}`,
+    .FNeg(a) => `fneg ${_typed(w, a)}`,
+    .CompareInt(op, a, b) => `icmp ${_int_compare_name(op)} ${_typed(w, a)}, ${_operand(w, b)}`,
+    .CompareFloat(op, a, b) => `fcmp ${_float_compare_name(op)} ${_typed(w, a)}, ${_operand(w, b)}`,
+    .Cast(op, a) => _cast_text(w, o, op, a, _result_type(w, row)),
+    .CheckedOp(op, signed, a, b) => {
+      part := w.type_text(_type_of(w, a));
+      both := w.type_text(_result_type(w, row));
+      name := `@${spelling(_overflow_construct(op, signed), o.clang)}.${part}`;
+      _use_intrinsic(o, `declare ${both} ${name}(${part}, ${part})`);
+      `call ${both} ${name}(${_typed(w, a)}, ${_typed(w, b)})`
+    },
+    .Extract(a, index) => `extractvalue ${_typed(w, a)}, ${index}`,
+    .Call(target, sig, args) => {
+      callee := match(
+        target,
+        .Direct(f) => _symbol(&w.fns(usize(f.id)).name),
+        .Indirect(address) => _operand(w, address)
+      );
+      _call_text(w, o.clang, callee, sig.id, args)
+    },
+    .MemCpy(dest, dest_align, src, src_align, len) => {
+      count := w.type_text(_type_of(w, len));
+      name := `@${spelling(Construct.MemCpy, o.clang)}.${count}`;
+      _use_intrinsic(o, `declare void ${name}(ptr, ptr, ${count}, i1)`);
+      `call void ${name}(ptr align ${dest_align} ${_operand(w, dest)}, ptr align ${src_align} ${_operand(w, src)}, ${_typed(w, len)}, i1 false)`
+    },
+    .MemSet(dest, align, byte, len) => {
+      count := w.type_text(_type_of(w, len));
+      name := `@${spelling(Construct.MemSet, o.clang)}.${count}`;
+      _use_intrinsic(o, `declare void ${name}(ptr, i8, ${count}, i1)`);
+      `call void ${name}(ptr align ${align} ${_operand(w, dest)}, ${_typed(w, byte)}, ${_typed(w, len)}, i1 false)`
+    },
+    .Trap => {
+      name := `@${spelling(Construct.Trap, o.clang)}`;
+      _use_intrinsic(o, `declare void ${name}()`);
+      `call void ${name}()`
+    },
+    .Br(target) => `br label %${_block(w, target)}`,
+    .CondBr(condition, then, otherwise) => `br ${_typed(w, condition)}, label %${_block(w, then)}, label %${_block(w, otherwise)}`,
+    .Switch(value, default, cases) => {
+      mut(text) := `switch ${_typed(w, value)}, label %${_block(w, default)} [`;
+      (mut(i) : u32) = u32(0);
+      while(i < cases.count, i = (i + u32(1)), {
+        c := w.cases(usize(cases.first + i));
+        text.push_str(`\n    ${_typed(w, c.value)}, label %${_block(w, c.target)}`.as_str());
+      });
+      text.push_str("\n  ]");
+      text
+    },
+    .Ret(value) => match(value, .Some(v) => `ret ${_typed(w, v)}`, .None => String.from("ret void")),
+    .Unreachable => String.from("unreachable")
+  )
+);
+// ---------------------------------------------------------------------------
+// The module
+// ---------------------------------------------------------------------------
+/// The attributes after a function's parameters.
+_fn_attrs :: (fn(f : &FnRow, clang : u32, ensures(text.len() > usize(0))) -> (text : String))({
+  mut(text) := ` ${spelling(Construct.NoUnwind, clang)}`;
+  for(&f.attrs, a => {
+    text.push_str(" ");
+    text.push_str(spelling(match(a.*, .NoReturn => Construct.NoReturn, .Cold => Construct.Cold), clang).as_str());
+  });
+  text
+});
+/// What a `define` and a `declare` have in common: from the result's
+/// attributes to the function's. A definition names its parameters.
+_fn_head :: (fn(w : &Writer, f : &FnRow, clang : u32, ensures(text.len() > usize(0))) -> (text : String))({
+  sig := w.sigs(usize(f.sig.id)).clone();
+  mut(text) := `${_abi(sig.result.abi, clang)} ${w.type_text(sig.result.ty)} ${_symbol(&f.name)}(`;
+  for(sig.params.indices(), i => {
+    text.push_str(if(i == usize(0), "", ", "));
+    text.push_str(`${w.type_text(sig.params(i).ty)}${_abi(sig.params(i).abi, clang)}`.as_str());
+    match(
+      &f.body,
+      .Some(body) => text.push_str(` ${_operand(w, IrValue(id : (body.first_param + u32(i))))}`.as_str()),
+      .None => ()
+    );
+  });
+  if(sig.variadic, {
+    text.push_str(if(sig.params.is_empty(), "...", ", ..."));
+  });
+  text.push_str(")");
+  text.push_str(_fn_attrs(f, clang).as_str());
+  text
+});
+_write_body :: (fn(w : &Writer, o : &mut _Out, body : BodyRow, ensures(o.text.len() >= old(o.text.len()))) -> unit)({
+  (mut(i) : u32) = u32(0);
+  while(i < body.blocks.count, i = (i + u32(1)), {
+    block := w.order(usize(body.blocks.first + i));
+    o.text.push_str(`${_block(w, block)}:\n`.as_str());
+    // The entry block: every slot of the frame is made there.
+    if(i == u32(0), {
+      (mut(a) : u32) = u32(0);
+      while(a < body.allocas.count, a = (a + u32(1)), {
+        slot := w.allocas(usize(body.allocas.first + a));
+        o.text.push_str(`  ${_operand(w, slot.address)} = alloca [${slot.size} x i8], align ${slot.align}\n`.as_str());
+      });
+    });
+    (mut(at) : usize) = usize(w.blocks(usize(block.id)).first);
+    while(at < usize(w.blocks(usize(block.id)).end), at = (at + usize(1)), {
+      row := w.insts(at);
+      line := _inst_text(w, o, row);
+      o.text.push_str("  ");
+      match(row.result, .Some(v) => o.text.push_str(`${_operand(w, v)} = `.as_str()), .None => ());
+      o.text.push_str(line.as_str());
+      match(row.location, .Some(m) => o.text.push_str(`, !dbg !${m.id}`.as_str()), .None => ());
+      o.text.push_str("\n");
+    });
+  });
+});
+/// The module of `w` as text for clang `clang`: LLVM's major version (Apple
+/// numbers its clang in its own way, and the driver translates). Every
+/// function that was begun is ended.
+write_text :: (fn(w : &Writer, clang : u32, ensures(text.is_empty() == (w.fns.is_empty() && w.data.is_empty()))) -> (text : String))({
+  if(clang < CLANG_FLOOR, {
+    panic(`LLVM text: clang ${clang} is older than ${CLANG_FLOOR}, the oldest this text is written for`);
+  });
+  if(w.current != NO_FN, {
+    panic(`LLVM text: the function @${w.fns(usize(w.current)).name} is not ended`);
+  });
+  mut(o) := _Out(text : String.new(), clang : clang, intrinsics : ArrayList(String).new());
+  for(w.data.indices(), i => {
+    name := _data_symbol(w, u32(i));
+    match(
+      &w.data(i),
+      .Extern(_) => o.text.push_str(`${name} = external global i8\n`.as_str()),
+      .Bytes(bytes, align) => o.text.push_str(`${name} = private constant [${bytes.len()} x i8] c"${_quoted(&bytes.*.*)}", align ${align}\n`.as_str())
+    );
+  });
+  for(
+    &w.fns,
+    f => match(
+      &f.body,
+      .Some(body) => {
+        o.text.push_str(`define${_fn_head(w, f, clang)} {\n`.as_str());
+        _write_body(w, &mut o, body.*);
+        o.text.push_str("}\n");
+      },
+      .None => o.text.push_str(`declare${_fn_head(w, f, clang)}\n`.as_str())
+    )
+  );
+  match(o, { text : body, clang : _, intrinsics } => {
+    mut(all) := body;
+    for(&intrinsics, line => {
+      all.push_str(line.as_str());
+      all.push_str("\n");
+    });
+    all
+  })
+});
+export(CLANG_FLOOR, Construct, Spelling, SPELLINGS, spelling, write_text);

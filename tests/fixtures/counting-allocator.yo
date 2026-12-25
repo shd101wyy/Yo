@@ -1,12 +1,9 @@
-//! A counting `Allocator` for SAFE test files: implementing one needs raw
-//! pointers, so it lives here, under the pragma, and hands the safe side only
-//! an `Allocator` value and its live-block count. It forwards to the global
-//! allocator. Used by tests/allocator-parameter.test.yo
-//! (plans/reference/ALLOCATOR_PLACEMENT.md, step A2), which also names
-//! `RawHolder`, a struct carrying a raw pointer that is NOT an `Allocator`,
-//! and `Counting`, the address-as-`ctx` allocator of §11.1: its `Allocator`
-//! names the `Counting` value's own storage, so the raw-pointer flowability
-//! gate must keep that `Allocator` inside the value's scope.
+//! A counting `Allocator` for tests/allocator-parameter.test.yo: implementing
+//! one takes raw pointers, so it lives here and hands the test an `Allocator`
+//! value and its live-block count. It forwards to the global allocator. Beside
+//! it: `RawHolder`, a struct a caller can name a raw pointer in, and
+//! `Counting`, whose `Allocator` names the `Counting` value's own storage
+//! (plans/reference/ALLOCATOR_PLACEMENT.md §11.1).
 pragma(Pragma.AllowUnsafe);
 { AllocOps, GlobalAllocator } :: import("std/allocator");
 { AtomicUsize, MemoryOrder } :: import("std/sync/atomic");
@@ -39,30 +36,32 @@ _LIVE := _Live(n : AtomicUsize.new(usize(0)));
 counting_allocator :: (fn() -> Allocator)(Allocator.from(&_LIVE));
 /// The blocks the counting allocator holds right now.
 counting_live :: (fn() -> usize)(_LIVE.n.load(MemoryOrder.Acquire));
-/// A struct whose representation carries a raw pointer: the safe side's
-/// parameter gate must still reject it.
+/// A struct with a public raw pointer: a call that takes one is a raw
+/// operation (rule P).
 RawHolder :: struct(p : ?*u8);
-/// The address-as-`ctx` allocator (ALLOCATOR_PLACEMENT.md §11.1, reduced):
-/// `ctx` is the address of the `Counting` value, and every call counts there.
-/// Its table is written by hand on purpose: it is the tree's one test of the
-/// raw `AllocatorVTable` literal (plans/backlog/ZIG_STYLE_ALLOCATORS.md §8.3
-/// T6), which a file with the pragma may still write.
+/// An allocator whose state is wherever its owner puts it: every call counts
+/// in the `Counting` value itself.
 Counting :: struct(live : usize);
-_ctx_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  s := (*Counting)(ctx.unwrap());
-  unsafe(s.*.live = (s.*.live + usize(1)));
-  GlobalAllocator.aligned_alloc(align, size)
-});
-_ctx_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(.None);
-_ctx_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  s := (*Counting)(ctx.unwrap());
-  unsafe(s.*.live = (s.*.live - usize(1)));
-  unsafe(GlobalAllocator.aligned_free(ptr, align));
-});
-_CTX_VTABLE := AllocatorVTable(alloc : _ctx_alloc, realloc : _ctx_realloc, free : _ctx_free);
+impl(
+  Counting,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.live = (state.*.live + usize(1)));
+      GlobalAllocator.aligned_alloc(align, size)
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(.None),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      unsafe(state.*.live = (state.*.live - usize(1)));
+      unsafe(GlobalAllocator.aligned_free(ptr, align));
+    })
+  )
+);
 impl(
   Counting,
   new : (fn() -> Self)(Counting(live : usize(0))),
-  allocator : (fn(self : &mut Self) -> Allocator)(unsafe(Allocator(ctx : .Some((*void)(addr_of(self.*))), vtable : addr_of(_CTX_VTABLE))))
+  /// The `Allocator` over `state`. It takes the raw pointer, so the caller's
+  /// `unsafe(...)` promises that `state` outlives every copy of the value and
+  /// every block placed with it, and stays where it is until then.
+  allocator : (fn(state : *Self) -> Allocator)(unsafe(Allocator.from_raw(state)))
 );
 export(counting_allocator, counting_live, RawHolder, Counting);

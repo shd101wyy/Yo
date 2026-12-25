@@ -27,3 +27,35 @@ or passed to a parameter `f : Impl(Fn(a : i32) -> i32)`. No other form gives an 
 Read from the source, not proved by a fix: `evaluated_for_verify` (`src/evaluator/builtins/contracts.yo`) evaluates a
 literal's clause with the `ctx.expected_type` of the literal itself, which `io.async` sets to its operand's function type, so
 the clause's `bool` is unified with it.
+
+## The same error for a trait's clause in an `impl`
+
+Found 2026-12-25. A method takes the clause of its trait, and a clause that is a `match` is refused when the method's result
+is a `Result`:
+
+```yo
+Tr :: trait(
+  m : (fn(self : &Self, k : i32, ensures(match(&r, .Ok(n) => (n.* < i32(1000)), .Err(n) => (n.* < i32(1000))))) -> (r : Result(i32, i32)))
+);
+X :: struct(q : i32);
+impl(
+  X,
+  Tr(
+    m : (fn(self : &Self, k : i32) -> (r : Result(i32, i32)))(.Ok(k))
+  )
+);
+main :: (fn() -> unit)({
+  _ := X(q : i32(0)).m(runtime(i32(1)));
+});
+export(main);
+```
+
+```
+error[E0601]: Incompatible type with expected type:
+- Expected: fn(self : &X, k : i32) -> Result(i32, i32)
+- Actual  : bool
+  --> main.yo:2:67
+  |
+2 |   m : (fn(self : &Self, k : i32, ensures(match(&r, .Ok(n) => (n.* < i32(1000)), .Err(n) => (n.* < i32(1000))))) -> (r : Result(i32, i32)))
+  |                                                                   ^
+```

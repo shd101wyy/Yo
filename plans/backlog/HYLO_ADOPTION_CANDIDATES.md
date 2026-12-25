@@ -2,7 +2,7 @@
 
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** H3 landed: `sink(x) : T` is deleted (#2531, E0009), so the rows and §6/§7 that present the deletion as open are done. Not built: H1 (a guard value for the async `Mutex`), H5 (its question was never filed; VERDICTS-121 answered the panic clause), H7, H9 (a rider on N3) and H12.
 
-> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. The language is never frozen (`AGENTS.never-freeze`): a change that had to land "before the freeze or in 0.4" lands in any release, under the roadmap's rule for a breaking change.
 
 **Status:** BACKLOG research (Fable, 2026-12-16), written at the maintainer's request as a language-lessons study of Hylo (formerly Val). Nothing here is adopted; each candidate ends with a recommendation, a slot and what would decide it. The Hylo member of the candidate catalogues ([`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.md), [`KOTLIN_ADOPTION_CANDIDATES.md`](KOTLIN_ADOPTION_CANDIDATES.md), [`GOOSE_ADOPTION_CANDIDATES.md`](../archive/GOOSE_ADOPTION_CANDIDATES.md)), with one extra rule: **Yo already adopted Hylo's model once and left it** (§0), so this document does not propose mutable value semantics or second-class references again. Its question is narrower: given first-class references with origins (decisions 42 and 43), which Hylo ideas still pay?
 
@@ -10,7 +10,7 @@
 
 **Hylo sources and their limits.** Read 2026-12-16; the list is in §9. Three limits. The language tour, the specification and the forum threads were read through a fetch tool that summarizes a page: a quotation below is the text that tool returned in quotation marks, and only the six from `functions-and-methods` were asked for verbatim. The `.hylo` and `.swift` files were read as files. The specification was read to character 100,000 of 106,028. The JOT paper's PDF could not be read on this box; its arXiv preprint was read instead. Hylo is unreleased: its tour says the concurrency design is "still under design", and its maintainers have not surfaced remote parts (§3, H6).
 
-**Rulings respected.** Decisions 42 and 43 are not reopened. The 0.3 surface freezes at v0.2.94, so a slot is 0.3.x, 0.4 or later unless the item adds no surface or removes some before the freeze. Today's audit ([`LANGUAGE_FEATURE_CANDIDATES.md`](LANGUAGE_FEATURE_CANDIDATES.md) §8) owns N3 (must-consume types) and N13 (scoped projections); this document refines both and repeats neither.
+**Rulings respected.** Decisions 42 and 43 are not reopened. The language is never frozen (`AGENTS.never-freeze`), so a slot below is an order of work. Today's audit ([`LANGUAGE_FEATURE_CANDIDATES.md`](LANGUAGE_FEATURE_CANDIDATES.md) §8) owns N3 (must-consume types) and N13 (scoped projections); this document refines both and repeats neither.
 
 ## 0. The history: Yo adopted Hylo's model, then left it
 
@@ -197,7 +197,7 @@ Kotlin §4's rejection of non-local `return` from a lambda stands and is not tou
 
 - *Fit.* Decision 42's argument applies unchanged: one spelling per mode. A model that reads `sink(x) : T` and `x : T` in one signature infers a difference that does not exist.
 - *Cost and risk.* `yo fix` rewrites the sites and the word becomes E0009, as decision 42's sweep did. The caller-side flag still decides one thing in `src/evaluator/calls/helper.yo:1603` (`param_is_sink || _is_callable_value_type(…)`), and `issues/2026-11-16-a-sink-closure-with-only-reference-captures-is-accepted-but-one-owned-capture-makes-it-e0909.md` (S2) is worded in terms of the `sink` slot. First step: rewrite every site in a scratch worktree and run `check ./src`, `check ./std` and `tests/parameter-modes.test.yo`; a green run is the proof that the word is inert, a red one names what it still does. No origin, verifier, codegen or suspension rule mentions the mode.
-- *Slot.* v0.2.92 or v0.2.93, beside UA-A/UA-B's own `yo fix` sweeps. After the freeze a deletion waits for 0.4.
+- *Slot.* v0.2.92 or v0.2.93, beside UA-A/UA-B's own `yo fix` sweeps.
 
 ### 3.3 H5. Empty a borrowed place and fill it again
 
@@ -284,7 +284,7 @@ Every row above the last two exists because a reference is a value. That is deci
 
 Questions for the maintainer or a verdict:
 
-- **Q1.** Is `sink(x) : T` deleted before the freeze, or frozen into 0.3 as a second spelling of by value? *Recommendation:* deleted, if step 1 is green.
+- **Q1.** Is `sink(x) : T` deleted, or kept as a second spelling of by value? *Recommendation:* deleted, if step 1 is green.
 - **Q2.** Does a panic always end the process, scoped threads included? H5 is sound only if yes. *Recommendation:* yes, and P6's row is corrected. **Answered 2026-12-17: yes** (VERDICTS-121, `ERRORS_AS_VALUES.panic-ends-the-process`; P6's row is corrected).
 - **Q3.** Does the async `Mutex` get a guard, reversing "never a guard value" for one type? *Recommendation:* yes; decision 41's sentence is about `RefCell`.
 - **Q4.** Should the `sink` instruction text ("by value, always a move") or the checker change for a `Copy` argument? Moot if Q1 deletes the word.
@@ -293,7 +293,7 @@ Questions for the maintainer or a verdict:
 
 | # | Candidate | Why it ranks here | Slot |
 | --- | --- | --- | --- |
-| 1 | **H3. Delete `sink(x) : T`** | Already decided (VERDICTS-1) and forgotten; measured inert on three probes; the freeze turns "later" into 0.4 | v0.2.92 to v0.2.93 |
+| 1 | **H3. Delete `sink(x) : T`** | Already decided (VERDICTS-1) and forgotten; measured inert on three probes | v0.2.92 to v0.2.93 |
 | 2 | **H5. Empty and refill a borrowed place** | The one Hylo permission Yo can grant soundly and Rust cannot; removes the dummy-value idiom; no new spelling | question now; 0.3.x or 0.4 |
 | 3 | **H1, step 1. A guard for the async `Mutex`** | The only place std lacks an accessor; no surface; decides whether a block form is ever needed | 0.3.x |
 | 4 | **H7. The redundant-clone lint** | Decision 27's unbuilt half; aimed at what an agent does to quiet E0901 | 0.3.x, after a census |

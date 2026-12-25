@@ -95,7 +95,7 @@ timer :: import("std/sys/timer");
 **Every operation takes the `Io`.** An operation (`openat`, `read`, `accept`,
 `sleep`, …) takes an `Io` as its last argument. It is a cold future
 (`Impl(Future(i32))`): it is submitted when it is awaited, through the
-awaiting task's `Io` table (`e.vtable.*.read(e.ctx, op, …)`, the prelude's
+awaiting task's `Io` table (`e.raw_vtable().*.read(e.raw_ctx(), op, …)`, the prelude's
 `IoVTable`), so one that is made and never awaited does nothing. The entry
 starts the operation in `op`, an `IoOp` in the frame that awaits it, so an
 awaited operation allocates nothing. The watch

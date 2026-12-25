@@ -1,0 +1,84 @@
+//! Exact numbers of the linear pass: integers and fractions with no width.
+{ BigNat } :: import("std/big-nat");
+/// An integer: a sign and a size. Zero has no sign.
+Z :: struct(neg : bool, mag : BigNat);
+derive(Z, Clone, Eq(Z));
+impl(
+  Z,
+  /// The integer with the size `mag`, below zero when `neg` is set.
+  new : (fn(neg : bool, mag : BigNat, ensures(!(r.neg && r.mag.is_zero()))) -> (r : Self))({
+    n := (neg && !mag.is_zero());
+    Self(neg : n, mag : mag)
+  }),
+  zero : (fn(ensures(r.mag.is_zero())) -> (r : Self))(Self(neg : false, mag : BigNat.zero())),
+  /// The integer `n`.
+  of : (fn(n : i64, ensures(r.neg == (n < i64(0)))) -> (r : Self))(
+    Self.new(n < i64(0), BigNat.from(n.unsigned_abs()))
+  ),
+  /// `2^n`.
+  pow2 : (fn(n : u32, ensures(!r.neg && !r.mag.is_zero())) -> (r : Self))(Self(neg : false, mag : BigNat.one().shl(n))),
+  is_zero : (fn(self : &Self, ensures(r == self.mag.is_zero())) -> (r : bool))(self.mag.is_zero()),
+  negate : (fn(self : &Self, ensures(r.mag == self.mag)) -> (r : Self))(Self.new(!self.neg, self.mag.clone())),
+  add : (fn(self : &Self, other : &Self, ensures(r.mag <= self.mag.add(&other.mag))) -> (r : Self))(
+    cond(
+      (self.neg == other.neg) => Self.new(self.neg, self.mag.add(&other.mag)),
+      (self.mag >= other.mag) => Self.new(self.neg, self.mag.sub(&other.mag)),
+      true => Self.new(other.neg, other.mag.sub(&self.mag))
+    )
+  ),
+  mul : (fn(self : &Self, other : &Self, ensures(r.is_zero() == (self.is_zero() || other.is_zero()))) -> (r : Self))(
+    Self.new(self.neg != other.neg, self.mag.mul(&other.mag))
+  )
+);
+/// A fraction in lowest terms. The denominator is not zero.
+Q :: struct(num : Z, den : BigNat);
+derive(Q, Clone, Eq(Q));
+_is_one :: (fn(n : &BigNat, ensures(!r || !n.is_zero())) -> (r : bool))(n.* == BigNat.one());
+impl(
+  Q,
+  zero : (fn(ensures(r.num.is_zero())) -> (r : Self))(Self(num : Z.zero(), den : BigNat.one())),
+  /// The integer `n`.
+  int : (fn(n : Z, ensures(_is_one(&r.den))) -> (r : Self))(Self(num : n, den : BigNat.one())),
+  /// `num / den`.
+  ratio : (fn(num : Z, den : BigNat, requires(!den.is_zero()), ensures(r.den <= den)) -> (r : Self))({
+    if(_is_one(&den), {
+      return(Self(num : num, den : den.clone()));
+    });
+    g := num.mag.gcd(&den);
+    if(_is_one(&g), {
+      return(Self(num : num, den : den.clone()));
+    });
+    Self(num : Z.new(num.neg, num.mag.div(&g)), den : den.div(&g))
+  }),
+  is_zero : (fn(self : &Self, ensures(r == self.num.is_zero())) -> (r : bool))(self.num.is_zero()),
+  is_int : (fn(self : &Self, ensures(r == _is_one(&self.den))) -> (r : bool))(_is_one(&self.den)),
+  /// 1, 0 or -1.
+  sign : (fn(self : &Self, ensures(r == i32(0) == self.num.is_zero())) -> (r : i32))(
+    cond(self.num.is_zero() => i32(0), self.num.neg => i32(-1), true => i32(1))
+  ),
+  negate : (fn(self : &Self, ensures(r.den == self.den)) -> (r : Self))(Self(num : self.num.negate(), den : self.den.clone())),
+  add : (fn(self : &Self, other : &Self, ensures(!r.den.is_zero())) -> (r : Self))({
+    if(self.den == other.den, {
+      return(Self.ratio(self.num.add(&other.num), self.den.clone()));
+    });
+    a := self.num.mul(&Z.new(false, other.den.clone()));
+    b := other.num.mul(&Z.new(false, self.den.clone()));
+    Self.ratio(a.add(&b), self.den.mul(&other.den))
+  }),
+  sub : (fn(self : &Self, other : &Self, ensures(!r.den.is_zero())) -> (r : Self))(self.add(&other.negate())),
+  mul : (fn(self : &Self, other : &Self, ensures(r.is_zero() == (self.is_zero() || other.is_zero()))) -> (r : Self))(
+    Self.ratio(self.num.mul(&other.num), self.den.mul(&other.den))
+  ),
+  /// `1 / self`.
+  invert : (fn(self : &Self, requires(!self.num.is_zero()), ensures(r.den == self.num.mag)) -> (r : Self))(
+    Self(num : Z.new(self.num.neg, self.den.clone()), den : self.num.mag.clone())
+  ),
+  /// Whether `self < other`.
+  less : (fn(self : &Self, other : &Self, ensures(!r || (self.* != other.*))) -> (r : bool))(self.sub(other).sign() < i32(0)),
+  /// The greatest integer that is not above `self`.
+  floor : (fn(self : &Self, ensures(r.mag <= self.num.mag.add(&BigNat.one()))) -> (r : Z))({
+    (q, m) := self.num.mag.div_rem(&self.den);
+    if(self.num.neg && !m.is_zero(), Z.new(true, q.add(&BigNat.one())), Z.new(self.num.neg, q))
+  })
+);
+export(Z, Q);
