@@ -53,6 +53,16 @@ so `yo.c` still builds with any C compiler. The two wasm targets stay on C until
 after v0.3.0, and nothing that needs the borrow checker to be right to make a
 program faster (`noalias`) is switched on before it.
 
+**Yo brings its own C toolchain, so nobody installs a C compiler** (maintainer,
+2026-12-25; [`VERDICTS-138`](verdicts/VERDICTS-138-the-bundled-toolchain.md),
+[`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md)): one executable of our own
+with clang and lld, and the C library of every bundled target, as a separate
+download that the installer fetches. Its build is measured in v0.2.95; Linux
+hosts in v0.2.97, macOS in v0.2.98, Windows in v0.2.99 with `-gnullvm` as a
+Windows host's default target, and Emscripten fetched on first use in v0.2.100.
+Each stage has the gate G-T on a machine with no C compiler, and none holds a
+release.
+
 ### v0.2.94, piece by piece
 
 Merged: one condition per clause with `yo fix --one-clause` (E0957); the
@@ -130,8 +140,8 @@ proved by default (S7). K6, S6d and S7 have no date
 ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md) §11.2, SERIES_0_3 §5).
 
 **The LLVM backend after v0.3.0**, in any release whose gate holds: Windows if it
-missed v0.2.101, the two wasm targets, and a download that brings its own
-toolchain (LLVM_BACKEND §3.9, §3.10).
+missed v0.2.101, and the two wasm targets (LLVM_BACKEND §3.10). A stage of the
+bundled toolchain that missed v0.3.0 lands the same way (BUNDLED_TOOLCHAIN §10).
 
 **Then, in this order.** A theme has no number and no date, and takes the
 releases its gate needs (SERIES_0_3 §6).
