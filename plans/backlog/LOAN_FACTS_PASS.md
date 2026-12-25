@@ -545,7 +545,10 @@ above. The first pass may only accept.
   as a `&` loan until its `call` step, where its activation is a deep write of its place. The operands of that call are
   live there, so a loan an operand's value carries is live at the activation, and one whose last use was an
   earlier operand that carries no origin (`xs.push(xs.len())`) is not. A moved operand is accessed at the `call`
-  step too. No rule names "carriers".
+  step too. No rule names "carriers". The solver judges an activation against the locals live after the call that
+  were live before it, and those an access of the call still needs once its operands are read: a number or a `bool`
+  read through a path needs its local no longer (`grow(&mut x, h.*)` with `h` a loan of `x` used last there), any
+  other operand does, and so does a store through a path, which is made when the call has returned.
 - **The reborrow rule, R1.** `ref(mode, q)` where `q` crosses `deref-ref` steps: walking those steps from the last
   one applied towards the root, the origin of each dereferenced reference flows into the new reference's, and the
   walk stops after the first `deref-ref(&)`. So `&c.*.elem.*` over `c : &Holder` and `elem : &mut(T, xs)` holds

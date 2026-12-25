@@ -56,6 +56,8 @@
 :: import("../../yir/body.yo");
 { Bits, Graph } :: import("../../yir/graph.yo");
 { LiveMode, Liveness, old_value_save, liveness, live_across } :: import("../../yir/liveness.yo");
+{ place_type, step_base } :: import("../../yir/place-type.yo");
+{ is_integer_type, is_float_type, is_bool_type } :: import("../../types/guards.yo");
 { VarId, LoanId, Loan, Facts, STATIC_VAR, known_inside } :: import("./facts.yo");
 // ---------------------------------------------------------------------------
 // Rules, switches, entries
@@ -1379,6 +1381,68 @@ _judge_suspend :: (
     });
   });
 });
+/// Whether the local of `access` is still needed once the operands of its
+/// statement are read. A number or a `bool` read through a path is not: the
+/// value carries no origin, so nothing of the local is in it. A whole local
+/// that is assigned or whose storage ends is not read at all. Everything
+/// else is: an operand that may carry an origin is in the callee's hands,
+/// and a store through a path is made after the call returns.
+_needed_past_operands :: (fn(body : &Body, access : Access, requires(usize(access.place) < body.places.len()), ensures(needed || !_is_ref(access.kind))) -> (needed : bool))({
+  whole := (body.places(usize(access.place)).step_count == u32(0));
+  plain := (
+    !whole && match(
+      place_type(body, access.place),
+      .Ok(ty) => {
+        base := step_base(&ty);
+        is_integer_type(&base) || is_float_type(&base) || is_bool_type(&base)
+      },
+      .Err(_) => false
+    )
+  );
+  match(
+    access.kind,
+    .Copy => !plain,
+    .Move => !plain,
+    .Read => !plain,
+    .Index => true,
+    .Ref(_) => true,
+    .AddrOf => true,
+    .Assign => !whole,
+    .Drop(_) => true,
+    .StorageDead => false
+  )
+});
+/// The locals whose loans an activation at `s` is judged against (§5.3,
+/// C2): those live after `s` that were live before it, and those an access
+/// of `s` still needs once its operands are read. A holder whose last use
+/// is a number read through it in an earlier operand is not among them.
+_at_activation :: (
+  fn(
+    body : &Body,
+    graph : &Graph,
+    live : &Liveness,
+    s : StmtId,
+    requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len()) && (usize(s) < live.entry.len())),
+    ensures(at.size == live.locals)
+  ) -> (at : Bits)
+)({
+  mut(at) := live.after(graph, s);
+  entry := live.entry.index(usize(s));
+  if(at.size == entry.size, {
+    at.intersect_with(entry);
+  });
+  mut(accesses) := ArrayList(Access).new();
+  stmt_accesses(body, s, &mut accesses);
+  (mut(a) : usize) = usize(0);
+  while(a < accesses.len(), a = (a + usize(1)), {
+    access := accesses(a);
+    local := usize(body.places(usize(access.place)).local);
+    if((local < at.size) && _needed_past_operands(body, access), {
+      at.set(local);
+    });
+  });
+  at
+});
 /// C1 and C2 at statement `s`, and the rules of a `suspend`: each access of
 /// `s` against each loan that is live on entry to it and overlaps it.
 /// `held` is what the classes hold on entry to `s`.
@@ -1441,17 +1505,22 @@ _judge_before :: (
         });
       });
     });
-    if(t.switches.has(Rule.C2), {
-      // An activation is a deep write of the loan's place. It does not
-      // judge its own loan.
-      (mut(i) : usize) = usize(t.act_first(usize(s)));
-      while(i < usize(t.act_first(usize(s) + usize(1))), i = (i + usize(1)), {
+    first := usize(t.act_first(usize(s)));
+    last := usize(t.act_first(usize(s) + usize(1)));
+    if(t.switches.has(Rule.C2) && (first < last), {
+      // An activation is a deep write of the loan's place, made once the
+      // operands of `s` are read. It does not judge its own loan.
+      during := _at_activation(body, graph, live, s);
+      during_classes := _live_classes(facts, t, &during);
+      during_loans := _live_loans(t, held, &during_classes);
+      (mut(i) : usize) = first;
+      while(i < last, i = (i + usize(1)), {
         activated := t.act(i);
         place := facts.loans(usize(activated)).place;
         (mut(k) : usize) = usize(0);
-        while(k < loans.len(), k = (k + usize(1)), {
-          if((loans(k) != activated) && _overlaps(body, t, place, true, facts.loans(usize(loans(k))).place), {
-            _note(raws, s, Rule.C2, _conflict_code(body, t, held, &classes, locals, s, loans(k)));
+        while(k < during_loans.len(), k = (k + usize(1)), {
+          if((during_loans(k) != activated) && _overlaps(body, t, place, true, facts.loans(usize(during_loans(k))).place), {
+            _note(raws, s, Rule.C2, _conflict_code(body, t, held, &classes, locals, s, during_loans(k)));
           });
         });
       });
