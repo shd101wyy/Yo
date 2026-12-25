@@ -791,6 +791,36 @@ scanned, and a pattern binding, a destructured name and an operator's result are
 - What the C does with a value that is not a drop or a storage end: the ABI of a `&T` parameter, a closure's
   calling convention. §8.2 does not see those.
 
+**Rule by rule, with what each reads of the checker's own state** (added 2026-12-25, read from the code at
+`3a0f2b8b0f`). A rule in the first table needs nothing B4 deletes. A rule in the second does, so B4 gives it
+another source first. The tests are the ones that hold the rule.
+
+| Stays as it is | Code | Tests |
+| --- | --- | --- |
+| a result origin that names a by-value parameter (`_result_origin_names_into`) | E0912 | corpus `ret-byvalue-param` |
+| an impl member's origins against its trait's (`_impl_member_header_origin_check`, `_impl_self_result_origin_wall`, `_trait_with_rigid_arguments`, `_impl_member_origin_checks`) | E0923 | `unsound/o7*`, `unsound/impl-param-origins-narrower*`, `tests/origins/impl-origin-result.test.yo` |
+| a function value's signature against its slot's (`raise_function_value_origin_mismatch`: an argument, a field, a write, a result) | E0923 | `unsound/fn-value-*` |
+| moves, and a move on some paths alone (`_consume_variable`, `merge_and_check_envs`) | E0901, E0907 | `move-only.test.yo`, `unsound/guard-moves-*`, `cli-cases/move-on-one-way-out-of-a-loop-is-e0907` |
+| the reference read rule (`reject_reference_without_deref`) | E0926 | `deref-explicit.test.yo`, `reference-read-rule.test.yo`, `unsound/generic-slot-ref-*` |
+| the `mut` markers (`place_require_mut`, `binding_require_mut`) | E0917 | `mut-bindings.test.yo`, `global-lend.test.yo`, `unsound/constant-*` |
+| a `mut(G)` place lent to a call (`_judge_global_lend`; it reads `_call_lends`, which stays with it) | E0916 | `global-lend.test.yo` |
+| a write through an `Rc`; the address of a `&T` parameter; `.*` of a value | E0919, E0921, E0920 | `rc.test.yo`, `cell-handles.test.yo`, `addr-of.test.yo`, `local-borrows.test.yo` |
+| a second-class value sent where no scope can hold it: a `Dyn`, a box, a thread, a module-level place, `_ :=` of a future | E0909 | `unsound/b1-*`, `closure-capture-list.test.yo`, `async-await.test.yo` |
+| a projection result whose mode is wider than the place it is reached through (the rows of `_projection_root_error` with **no code**) | none today; E0908 is the right one | `index.test.yo` |
+
+| Rests on what B4 deletes | Reads today | After B4 |
+| --- | --- | --- |
+| whether a binding is `&` or `&mut` (`variable_is_mut_borrow`, 17 callers: E0908, E0926, the `match` mode, the receiver mode) | `LocalBorrowInfo.is_mut` | the mode of the binding's own reference type, which `variable_set_reference_mut` writes at every binding site already; `g_borrow_capture_outer` stays for a capture-list entry |
+| a write through a `&` local borrow (`local_borrow_require_writable`) | a table row to know that the root is a local borrow, and its declaration for the note | the root's slot type (`local_borrow_root_is_shared_reference` decides already) and `Variable.token` |
+| a write through a `&` payload (`_check_capture_borrow_write`) | `g_ref_payload_sources` | the same table: it is filled by `match`, not by the checker |
+| **a borrowing future's origin**: the call's type names the parameters its result holds (`_stamp_future_origin`), and YIR and the pass read that type | `return_check` (`_note_fn_future_result_roots`, by `origin_of`) and `g_future_roots` | the first thing B4 needs. The parameters a hidden result holds are in the pass's own answer for the callee's body: the named origins in the class of `_0`. Until that is wired, `origin_of` and `_note_fn_future_result_roots` stay |
+| a closure or a future that outlives what it borrows, when it leaves a block or is bound outside it (`note_second_class_binding`, `reject_second_class_result_outliving`) | `origin_of` | E0909 becomes the pass's E0911 (the end of the storage) and E0912 (a return): the same question for a holder of any type. The type-level rows of E0909 above stay |
+| a module-level place borrowed across a `yield` (`_check_live_across`) | `local_borrows_live_at` | the pass's G6, so E0916 becomes E0942 at a `yield` |
+| a projection call that borrows no argument (`_bind_projection_result`) | the roots of the binding | E0951 from the signature and the arguments' modes, which the function has without the roots |
+| the owning local of a re-point into an `Rc` cell (**`step_pin`**, a real local that codegen and YIR emit) | `LocalBorrowRange.has_repoint` and `LocalBorrowInfo.step_pin` | stays: a look-ahead for a re-point of the name alone, and `lookup_local_borrow_step_pin`. The other pin, `HANDLE_PIN_PREFIX` (rule P), is the checker's and goes |
+| a re-point through the payload of a by-value `match` (no code) | `g_local_borrow_patterns` | stays, with the binding's own `borrow_match_source` |
+| the gate of a move while a borrower the checker does not track is in scope (`_untracked_inout_borrowers`, no code) | `g_local_borrows` | goes: with no table every borrower would be untracked, and the pass judges the move |
+
 ## 7. The S1s as test cases
 
 The open ownership S1s, and the origin S1s fixed on 2026-12-22 and 2026-12-23 (`issues/`, `issues/fixed/`; the
@@ -1029,6 +1059,32 @@ count, and for the bodies of `./std` lowered at that point, how many have the sa
 codegen's trace (§8.2; `YO_DROP_TRACE` lands before the checkpoint, not with B3). B1 stops for the adviser on the
 other half of the ruling's reason: a difference whose cause is a decision codegen takes from state the evaluator
 does not record. A list the builder misread is a bug of the builder and stops nothing.
+
+### 8.5 B4 in commits (added 2026-12-25)
+
+The switch and the deletion are separate commits, so the switch can be reverted alone. Each commit type-checks.
+`scripts/yir-b4-list.py` lists the raises; the counts are a reachability sweep over `src/` at `3a0f2b8b0f`.
+
+1. **The switch.** `YO_BORROW_FACTS=errors` becomes the only behaviour: the pass's errors (`loans/decide.yo`,
+   `loans/explain.yo`) end a body, a rejection of the checker with an owned code is dropped. A body with no verdict is
+   an internal compiler error (`E_INTERNAL_COMPILER_ERROR`), never an accept. With it: the rows of `corpus.tsv`, `DIVERGENCES.tsv` and
+   `DISAGREEMENTS.tsv` that turn, the tests of §8.3's precision rows, and the manual (both languages).
+2. **The second table of §6.6**, one commit a row, each with the row's tests. The future's origin is first: it changes
+   what the pass reads.
+3. **The raises and what only they use**: the checks of `check_call_loans`, `check_literal_element_loans`,
+   `check_tuple_element_lends`, `require_capture_borrow_exclusivity`, `_check_awaited_future`, `_check_coro_body`,
+   `_check_item_origin`, `_projection_root_error`'s owned rows, `return_check`, `_closure_result_origin_check`,
+   `reject_used_assignment_loan` with `g_loan_assignments`, the `static` checks, `lend_through`. They write no state
+   but the row of a future's origin, so nothing else changes. @TRIAL
+4. **The tables and what feeds them**: `g_local_borrows`, `g_local_borrow_joins`, `g_local_borrow_match_places`, the
+   receiver marks, the flow regions and exits, the statement aliases, the look-ahead (`local_borrow_range_of`), the
+   loop replay (`g_lb_loop*`), the joins (`bind`, `bind_join`, `place_write_join`, `store_through_mut_join`), the
+   accesses (`access_*`, `local_borrow_access*`), the capture joins and rule P's pin. With 3: about 10,500 lines.
+5. **`origin_of`** and `ExprInfo.origin`, once 2 has taken its last readers. With 3 and 4: about 11,500 lines, 390 definitions.
+6. **The comparison's own plumbing**: `loans/rejections.yo`, `loan_body_begin/end/reopen`, `rejection_goes_on` in
+   `raise_flow_violation`, `raise_rejection` and `gen.yo`'s `_raise`, the `[loan-facts]` line, `YO_BORROW_FACTS*`,
+   `scripts/check-origin-sinks.sh`, `scripts/yir-facts-gate.sh` and their CI steps. `YO_BORROW_FACTS_SHOW` stays: it
+   is how a verdict is traced to its facts.
 
 ## 9. Not verified, and what would stop this design
 
