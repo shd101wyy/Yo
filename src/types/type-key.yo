@@ -1272,5 +1272,29 @@ nominal_instance_node_id :: (fn(t : &TypeValue) -> String)(
     _ => String.new()
   )
 );
-export(type_key, stable_type_identity, _tk_resolve_arg_slot, enum_instance_node_id, nominal_instance_node_id);
+/// A value argument of a trait that does not name one value
+/// (`register_trait_value_args`). No value's text is this one: a string's keeps
+/// its quotes.
+OPEN_VALUE_ARGUMENT :: "?";
+/// The identity of a trait instance: its constructor, its type arguments
+/// (`Gate(bool)`) and its value arguments (`Tag(usize(3))`; `values` is
+/// `lookup_trait_value_args`' answer). Empty when an argument mentions a type
+/// variable or is an open value: such an instance is not told from another by
+/// its arguments.
+trait_instance_key :: (fn(ctor_fid : &String, args : &ArrayList(TypeValue), values : &ArrayList(String), ensures(!args.is_empty() || r.is_empty())) -> (r : String))({
+  if(args.is_empty() || args.iter().any(a => type_mentions_some_type(a)) || values.iter().any(v => (v.* == OPEN_VALUE_ARGUMENT)), {
+    return(String.new());
+  });
+  out := ctor_fid.clone();
+  for(args, a => {
+    out.push_byte(u8(1));
+    out.push_str(type_key(a).as_str());
+  });
+  for(values, v => {
+    out.push_byte(u8(1));
+    out.push_str(v.as_str());
+  });
+  out
+});
+export(type_key, OPEN_VALUE_ARGUMENT, trait_instance_key, stable_type_identity, _tk_resolve_arg_slot, enum_instance_node_id, nominal_instance_node_id);
 export(TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled);
