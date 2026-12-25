@@ -1,0 +1,55 @@
+// What each static of a body holds, as data: a string's bytes, and an
+// addressed constant of each kind.
+Color :: enum(Red, Green, Blue(depth : i32));
+derive(Color, Copy, Clone);
+Named :: struct(name : &(str, static), n : i32);
+derive(Named, Copy, Clone);
+Ops :: struct(run : (fn(x : i32) -> i32), k : u8);
+derive(Ops, Copy, Clone);
+twice :: (fn(x : i32) -> i32)(x + x);
+size :: (fn(s : &str) -> usize)(s.len());
+number :: (fn(x : &i32) -> i32)(x.*);
+Held :: struct(at : &(Named, static));
+_INT :: i64(-3);
+_UNTYPED :: 5;
+_FLOAT :: f64(1.5);
+_YES :: true;
+_TEXT :: "ab\n";
+_NAMED :: Named(name : "xy", n : i32(3));
+_TUPLE :: ("xy", i32(1), ());
+_NUMS :: [i32(1), i32(2)];
+_NAMES :: ["ab", "xy"];
+_BLUE :: Color.Blue(depth : i32(4));
+_GREEN :: Color.Green;
+_SOME :: Option(i32).Some(i32(9));
+_OPS :: Ops(run : twice, k : u8(1));
+// The four places that enter a static: a literal and a string constant, an
+// argument, a component of an aggregate, and the place of a constant.
+literal :: (fn() -> usize)(size("q\"\\z\t"));
+text :: (fn() -> usize)(size(_TEXT));
+argument :: (fn() -> i32)(number(&_UNTYPED));
+component :: (fn() -> i32)({
+  h := Held(at : &_NAMED);
+  h.at.n
+});
+scalars :: (fn() -> unit)({
+  match(&_INT, _ => ());
+  match(&_FLOAT, _ => ());
+  match(&_YES, _ => ());
+});
+tuple_ :: (fn() -> i32)(match(&_TUPLE, t => t.*.1));
+nums :: (fn(i : usize) -> i32)(match(&_NUMS, all => all.*(i)));
+// "ab" is one object, whoever names it.
+names :: (fn() -> usize)({
+  match(&_NAMES, _ => ());
+  size("ab")
+});
+depth :: (fn(c : &Color) -> i32)(match(c, .Blue(d) => d.*, _ => i32(0)));
+held :: (fn(o : &Option(i32)) -> i32)(match(o, .Some(v) => v.*, .None => i32(0)));
+variants :: (fn() -> i32)({
+  a := depth(&_BLUE);
+  b := depth(&_GREEN);
+  c := held(&_SOME);
+  a + b + c
+});
+function :: (fn() -> i32)(match(&_OPS, o => (o.*.run)(i32(2))));
