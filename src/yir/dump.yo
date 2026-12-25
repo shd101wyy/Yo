@@ -106,6 +106,7 @@ origin_kind_name :: (fn(kind : OriginKind) -> &(str, static))(
     .Declared => "declared",
     .Param => "param",
     .Result => "result",
+    .Item => "item",
     .Capture => "capture",
     .PerCall => "per-call",
     .PerResume => "per-resume",
@@ -516,7 +517,7 @@ stmt_text :: (fn(body : &Body, stmt : &Stmt, ensures(text.len() >= usize(4))) ->
     },
     .Suspend(kind, state, value, dest) => {
       mut(text) := match(dest, .Some(place) => `${place_text(body, place.*)} = `, .None => String.new());
-      text.push_str(match(kind.*, .Await => "suspend(await", .Yield => "suspend(yield"));
+      text.push_str(match(kind.*, .Await(io) => `suspend(await, io ${operand_text(body, io)}`, .Yield => String.from("suspend(yield")).as_str());
       match(value, .Some(operand) => text.push_str(`, ${operand_text(body, operand.*)}`.as_str()), .None => ());
       match(state, .Some(n) => text.push_str(`, state ${n.*}`.as_str()), .None => ());
       text.push_str(")");
@@ -770,6 +771,11 @@ dump_body :: (fn(body : &Body, ensures(text.len() > usize(0))) -> (text : String
   while(ti < body.statics.len(), ti = (ti + usize(1)), {
     object := body.statics.index(ti);
     match(&object.value, .Some(v) => text.push_str(`  static ${object.id}  d${v.*}\n`.as_str()), .None => ());
+  });
+  (mut(vci) : usize) = usize(0);
+  while(vci < body.consts.len(), vci = (vci + usize(1)), {
+    constant := body.consts.index(vci);
+    match(&constant.value, .Some(v) => text.push_str(`  constant ${constant.text}  d${v.*}\n`.as_str()), .None => ());
   });
   // The records of the literals that are judged by the slot each is given to.
   (mut(si) : usize) = usize(0);

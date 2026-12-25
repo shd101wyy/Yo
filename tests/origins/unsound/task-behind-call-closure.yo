@@ -1,0 +1,20 @@
+// expect: E0911
+// The awaiting call is behind a closure that captures the `Io`.
+// The use of the loan is a copy and no call, so the refusal is of the statement between.
+{ println } :: import("std/fmt");
+P :: struct(n : i64);
+(mut(g) : Box(P)) = Box.new(P(n : i64(11)));
+task :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((_e : Io) => {
+    g = Box.new(P(n : i64(22)));
+  })
+);
+drive :: (fn(io : Io) -> unit)(io.await(task(io)));
+main :: (fn(io : Io) -> unit)({
+  (f : Impl(Fn() -> unit)) = ({ io }() => drive(io));
+  r := &g.*.n;
+  f();
+  x := r.*;
+  println(&x);
+});
+export(main);

@@ -4397,6 +4397,18 @@ register_specialized_base :: (fn(spec_id : &String, base_id : &String) -> unit)(
 specialized_base_of :: (fn(id : &String) -> Option(String))(
   g_specialized_base.with({ id : &id.* }(m) => m.get(id).cloned())
 );
+/// A specialization that was named while its own body was evaluated → the id it
+/// is minted from. `g_specialized_base` has it only once that body is done, and
+/// a body is lowered to YIR before then.
+(g_forward_reference_base : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+note_forward_reference :: (fn(spec_id : &String, base_id : &String, ensures(forward_reference_base_of(spec_id).is_some())) -> unit)({
+  spec_id_owned := spec_id.clone();
+  base_id_owned := base_id.clone();
+  _ := g_forward_reference_base.with_mut({ spec_id_owned, base_id_owned }(m) => m.insert(spec_id_owned.clone(), base_id_owned));
+});
+forward_reference_base_of :: (fn(id : &String) -> Option(String))(
+  g_forward_reference_base.with({ id : &id.* }(m) => m.get(id).cloned())
+);
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: an `assumed()` FuncVal id
 /// → its report id (`fn@<module>:<row>`, the `VerifyTask.fn_id` spelling).
 /// Written for every `assumed()` definition in every module, so a caller's
@@ -6960,6 +6972,8 @@ export(
   call_default_arg,
   register_specialized_base,
   specialized_base_of,
+  note_forward_reference,
+  forward_reference_base_of,
   record_assumed_fn_site,
   record_contracted_fn_site,
   contracted_fn_site,
