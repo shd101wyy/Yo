@@ -35,6 +35,14 @@ does not own.
 `element-read-loop-late` and its accepted twin `-pos` are a hole found on develop on 2026-12-25: a list read at
 the top of a loop's body and pushed into below it.
 
+Three pairs of 2026-12-25 are stores the tree checker does not see at a call, each with its accepted twin `-pos`:
+`where-bound-sink-store` (through `where(S <: Sink(R))`), `where-bound-fnmut-store` (through
+`where(F <: (FnMut(arg : R) -> unit))`) and `closure-param-outer-origin-store` (a closure whose parameter spells an
+outer origin). The pass rejects the first and the third; the second fails the gate until the pass rejects it too.
+
+`r01-loop-field-text-renamed` is `r01-loop-field-text` with its origin parameter named `q`: the tree checker
+accepts one and refuses the other, and both are right.
+
 ## `DISAGREEMENTS.tsv`
 
 One row for each difference that the rules below do not excuse. Columns, separated by tabs:

@@ -55,21 +55,21 @@
 { EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
 { positions, type_view, open_variables } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
-{ Body, BodyKind, LocalKind, Phase, Step, body_is_closed, token_position } :: import("../../yir/body.yo");
+{ Body, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, token_position } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { validate, report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
 { report_body, drop_lines } :: import("../loans/report.yo");
 { borrow_facts_on, loan_body_set_pass } :: import("../loans/rejections.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
-{ YirKind, StmtForm, ConstForm, yir_kind_of_head } :: import("./kinds.yo");
+{ YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
 { lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind } :: import("./bindings.yo");
 { lower_control } :: import("./control.yo");
 { lower_match } :: import("./match.yo");
-{ lower_call } :: import("./calls.yo");
+{ lower_call, extern_ref } :: import("./calls.yo");
 { lower_aggregate } :: import("./aggregates.yo");
 { lower_builtin } :: import("./builtins.yo");
 { lower_recorded, declare_clauses, declare_promise, note_citation, is_clause_check, lower_clause_check } :: import("./lowered.yo");
@@ -416,7 +416,7 @@ _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, req
     },
     .NotSeen(_) => .Err(lx.fault("not-seen", `the head \`${head_of(node)}\` is one the builder never lowers`, node)),
     .Const(form) => match(form, .Unit => .Ok(lx.deliver_unit(node, want)), .SizeOf => lower_builtin(lx, node, reach, want), .AlignOf => lower_builtin(lx, node, reach, want), .TypeId => lower_builtin(lx, node, reach, want)),
-    .Place(form) => match(form, .Path => lower_path(lx, node, form), .CaptureField => lower_path(lx, node, form), .StrByte => lower_builtin(lx, node, reach, want), .PtrRead => lower_builtin(lx, node, reach, want)),
+    .Place(form) => match(form, .Path => _lower_member(lx, node, form), .CaptureField => lower_path(lx, node, form), .StrByte => lower_builtin(lx, node, reach, want), .PtrRead => lower_builtin(lx, node, reach, want)),
     .Stmt(form) => match(
       form,
       .Block => lower_block(lx, node, want),
@@ -581,12 +581,24 @@ lower_node :: (
     }
   )
 });
+/// A path (`a.b`, `m.f`): a member of a module value that names a C function
+/// (`apply(C.abs, n)`) is that function, an entry of the body's table
+/// (`extern_ref`), and no field of an object: the module value is a
+/// compile-time namespace that no program holds
+/// (issues/fixed/2026-12-25-yir-reads-a-c-function-of-a-module-value-out-of-the-compile-time-namespace.md).
+/// Any other path is `lower_path`'s.
+_lower_member :: (fn(lx : &mut Lower, node : &AstExpr, form : PlaceForm, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))(
+  match(extern_ref(lx, node), .Some(f) => .Ok(Lowered.Value(operand : Operand.Func(f : f))), .None => lower_path(lx, node, form))
+);
 /// An atom that is no bare exit: a value the evaluator knows and that names
 /// no local, or an identifier. An identifier with a known value and no
 /// local (a `::` constant, a function named directly) is the known value,
 /// as any other node is (`_lower_known`: a function is the operand `fn` and
 /// the address of a static object the operand `static`, not a constant).
 _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
+  // A C function named as a value (`f := toupper`): the address of the
+  // symbol, an entry of the body's table (`extern_ref`).
+  match(extern_ref(lx, node), .Some(f) => return(.Ok(Lowered.Value(operand : Operand.Func(f : f)))), .None => ());
   info := try(lx.info(node));
   match(
     info.source_variable(),
@@ -754,6 +766,8 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
               declare_promise(lx, l, i, &sig);
             },
             .None => {
+              // The rows of the parameters before it come first.
+              try(lx.enter_param_rows());
               _l := try(lx.declare(&v, LocalKind.Param));
             }
           );
@@ -762,6 +776,9 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
       .None => return(.Err(lx.fault("no-parameter", `the parameter \`${label}\` is not in the body's scope`, &root)))
     );
   });
+  // Every parameter has its local: their rows, in the order of the
+  // parameters.
+  try(lx.enter_param_rows());
   .Ok(true)
 });
 /// A body, the literal bodies its walk reached and the events it noted.
@@ -850,6 +867,9 @@ _build :: (
   );
   literals := lx.literals.clone();
   events := lx.events.clone();
+  // Every extern callee has its linkage (`function_ref`, `extern_ref`) and
+  // every C object its row (`local_of_variable`): the body says so.
+  lx.b.name_externs();
   .Ok(.Some(_Built(body : lx.finish(), literals : literals, events : events)))
 });
 /// The walk of `_build`: the signature's locals, the root into the result,

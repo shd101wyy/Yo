@@ -73,8 +73,11 @@ Y_DROP = re.compile(r"^why=(\S+) target=(\S+) kind=(\S+) node=(\S+) place=(.*)$"
 Y_DEAD = re.compile(r"^why=(\S+) target=(\S+) kind=(\S+) node=(\S+)$")
 Y_SLOTS = re.compile(r"^why=(\S+) node=(\S+) locals=(\S+) temps=(\S+)$")
 Y_NODE = re.compile(r"^node=(\S+)$")
-# A temporary the evaluator minted, as the emitter names it.
-TEMP_NAME = re.compile(r"_temp_\d+$")
+# A local the compiler made, as the emitter names it: a temporary, the
+# `__yo_discard_<n>` of a `_ := e` or the `__yo_pin_<n>` of a pinned borrow.
+# The body has these three without a name, so they are paired by where they
+# are declared.
+TEMP_NAME = re.compile(r"(_temp_\d+|^__yo_(discard|pin)_\d+)$")
 
 
 def site_of(text):
@@ -514,6 +517,12 @@ def self_test():
         "never-elsewhere": without(agree, "drop why=scope target=y@") + [f"[yir-drops] {k} never node=-@t.yo:1:1", f"[yir-drops] {k} diverge node=78@t.yo:4:1"],
         # `consume(x)`: the argument's node in the trace, the call's in the body.
         "consumed": swap(swap(agree, "drop id=90 why=scope target=x@t.yo:2:3 node=30@t.yo:5:1", "drop id=90 why=explicit target=x@t.yo:2:3 node=31@t.yo:4:9"), "drop why=scope target=x@t.yo:2:3 kind=named node=-@t.yo:5:1", "drop why=consume target=x@t.yo:2:3 kind=named node=-@t.yo:4:1"),
+        # `_ := e`: the emitter's minted name, the body's nameless local.
+        "minted": agree
+        + [
+            f"[yir-drops] {k} drop why=scope target=-@t.yo:4:3 kind=hidden node=-@t.yo:5:1 place=_3",
+            f"[drop-trace] {k} drop id=92 why=scope target=__yo_discard_6747620481@t.yo:4:3 node=30@t.yo:5:1 c=__yo_discard_6747620481",
+        ],
         "unlowered": [line for line in agree if line.startswith("[drop-trace]")],
         "silent": ["nothing"],
     }
@@ -532,6 +541,7 @@ def self_test():
         "never-returns": [],
         "never-elsewhere": ["never-elsewhere: t.yo:1:1: drop y@- at t.yo:5:1: emitted (scope), no statement"],
         "consumed": [],
+        "minted": [],
         "unlowered": [],
         "silent": ["silent: no `[drop-trace]` body line: the knob reached no emitter, or nothing was emitted"],
     }
@@ -553,7 +563,7 @@ def self_test():
         expected = [line for name in cases for line in want[name]]
         expected.append("1 emitted bodies were not lowered, so nothing was compared for them (unlowered: t.yo:1:1)")
         expected.append(f"{ledger}:3: the row closes nothing any more (agree: t.yo:1:1: drop q@t.yo:9:9 at t.yo:5:1: emitted (scope), no statement)")
-        ok = got == expected and report.closed == {"facts-wrong": 1} and report.agree == 5 and report.direct == 1 and report.unreached == 2
+        ok = got == expected and report.closed == {"facts-wrong": 1} and report.agree == 6 and report.direct == 1 and report.unreached == 2
         gated = run(manifest, ledger, gate="ck1", allow_unlowered=True)
         ok = ok and any("a `facts-wrong` row is open" in f for f in gated.failures) and not any("not lowered" in f for f in gated.failures)
         both = run(manifest, ledger, both=True)

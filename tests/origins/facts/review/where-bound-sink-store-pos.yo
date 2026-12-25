@@ -1,0 +1,22 @@
+// expect: accept
+// The positive control of where-bound-sink-store: `a` outlives the holder.
+Hold :: (fn(comptime(T) : Type) -> comptime(Type))(struct(kept : Option(T)));
+Sink :: (fn(comptime(R) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, arg : R) -> unit)));
+impl(
+  generic(T : Type),
+  Hold(T),
+  Sink(T)(
+    take : (fn(self : &mut Self, arg : T) -> unit)({
+      self.kept = .Some(arg);
+    })
+  )
+);
+feed :: (fn(generic(S : Type, R : Type), s : &mut S, r : R, where(S <: Sink(R))) -> unit)(s.take(r));
+use_it :: (fn(v : i64) -> unit)(());
+main :: (fn() -> unit)({
+  a := i64(3);
+  mut(c) := Hold(&i64)(kept : .None);
+  feed(&mut c, &a);
+  use_it(match(c.kept, .Some(r) => r.*, .None => i64(0)));
+});
+export(main);
