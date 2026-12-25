@@ -236,7 +236,7 @@ declare_test_io :: (
 /// `value` on one line, as the dump prints a static object: a string
 /// literal quoted with its escapes, anything else as diagnostics print it.
 /// The raw text of a literal's value has the quotes and no escapes.
-_static_text :: (fn(value : &EvalValue, ensures(!is_str_lit(value) || (text.len() >= usize(2)))) -> (text : String))({
+static_text :: (fn(value : &EvalValue, ensures(!is_str_lit(value) || (text.len() >= usize(2)))) -> (text : String))({
   raw := value_to_string(value);
   if(!is_str_lit(value), {
     return(raw);
@@ -288,7 +288,7 @@ _static_id :: (fn(lx : &Lower, node : &AstExpr, value : &EvalValue, ensures(id.l
   named := match(lx.info_opt(&object), .Some(info) => info.source_variable(), .None => Option(Variable).None);
   cond(
     named.is_some() => match(&named, .Some(v) => var_key(v), .None => token_position(&ast_expr_token(node))),
-    is_str_lit(value) => _static_text(value),
+    is_str_lit(value) => static_text(value),
     true => token_position(&ast_expr_token(node))
   )
 });
@@ -316,6 +316,6 @@ lower_root_operand :: (
   });
   static_ty := t_reference_with_origin(&t_slot_pointee(&ty), false, &t_origin_static());
   id := _static_id(lx, node, &value);
-  .Ok(Lowered.Value(operand : Operand.Static(id : lx.b.add_static(id, &static_ty, _static_text(&value)))))
+  .Ok(Lowered.Value(operand : Operand.Static(id : lx.enter_static(id, &static_ty, static_text(&value), &value))))
 });
-export(ModuleStatement, module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand);
+export(ModuleStatement, module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, static_text, lower_root_operand);

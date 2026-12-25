@@ -105,6 +105,7 @@
   BodyBuilder,
   OriginId,
   OriginKind,
+  StaticId,
   Known,
   PositionOrigin,
   Access,
@@ -359,6 +360,10 @@ Lower :: struct(
   label_init : ArrayList(Option(ArrayList(bool))),
   literals : ArrayList(BodySpec),
   events : ArrayList(String),
+  /// What each static of `b.body.statics` holds, by its index
+  /// (`enter_static`). `fill_statics` writes them as data when the walk is
+  /// done.
+  static_values : ArrayList(EvalValue),
   /// What `positions(T)` has learnt of the types of this body's locals.
   types : TypeWalk,
   /// The named origins that are found by name: a declared origin parameter,
@@ -644,6 +649,7 @@ impl(
       label_init : ArrayList(Option(ArrayList(bool))).new(),
       literals : ArrayList(BodySpec).new(),
       events : ArrayList(String).new(),
+      static_values : ArrayList(EvalValue).new(),
       types : type_walk_new(.Some(ctor_origin_param_names)),
       origin_ids : HashMap(String, OriginId).new(),
       variable_tags : HashMap(String, String).new(),
@@ -2683,6 +2689,21 @@ impl(
   /// to hold it. `Signature.clauses_recorded` stays false then.
   lose_clause : (fn(self : &mut Self, ensures(self.lost_clause)) -> unit)({
     self.lost_clause = true;
+  }),
+  /// Enter the static object `id` of the known value `value` (`Static`):
+  /// `ty` is the type of its address and `text` what the dump prints for it.
+  enter_static : (
+    fn(
+      self : &mut Self,
+      id : String,
+      ty : &TypeValue,
+      text : String,
+      value : &EvalValue,
+      ensures((usize(s) == old(self.b.body.statics.len())) && (self.static_values.len() == (old(self.static_values.len()) + usize(1))))
+    ) -> (s : StaticId)
+  )({
+    self.static_values.push(Rc.clone(value.*));
+    self.b.add_static(id, ty, text)
   }),
   /// Record one event for the run's report: the builder counts it under
   /// `what` when the body is built (`[yir] <what>: <n>`).
