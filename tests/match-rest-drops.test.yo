@@ -1,5 +1,6 @@
 { assert } :: import("std/assert");
 { yield_now } :: import("std/async/waker");
+{ String } :: import("std/string");
 // `.V(..)` and `.V(_, _)` mean the same on a payload that has drops: each
 // pair of functions here differs only in that spelling, and leaves the same
 // trace. `yo fix <path> --rest-patterns` writes the first for the second.
@@ -205,4 +206,38 @@ test("in a task, across an await", {
   io.await(wild);
   assert(seen == TRACE, "the same trace");
   assert(seen == u64(1298), "dropped as the arm is entered");
+});
+
+// Payloads that own heap memory. A test runs under the address sanitizer with
+// leak detection, so a `..` that copied a field and dropped the copy, or that
+// lost a drop, fails here.
+Text :: enum(A(s : String, n : i32), B);
+Boxed :: enum(A(s : Box(String), n : i32), B);
+Counted :: enum(A(s : Rc(String), n : i32), B);
+own_text :: (fn(e : Text) -> i32)(match(e, .A(..) => i32(1), .B => i32(0)));
+own_boxed :: (fn(e : Boxed) -> i32)(match(e, .A(..) => i32(1), .B => i32(0)));
+own_counted :: (fn(e : Counted) -> i32)(match(e, .A(..) => i32(1), .B => i32(0)));
+read_text :: (fn(e : &Text) -> i32)(match(e, .A(..) => i32(1), .B => i32(0)));
+read_boxed :: (fn(e : &Boxed) -> i32)(match(e, .A(..) => i32(1), .B => i32(0)));
+read_counted :: (fn(e : &Counted) -> i32)(match(e, .A(..) => i32(1), .B => i32(0)));
+heap_text :: (fn() -> String)(`a string long enough to be on the heap ${i32(5)}`);
+
+test("`..` over a payload that owns heap memory, by value and through `&`", {
+  a := Text.A(s : heap_text(), n : i32(1));
+  b := Boxed.A(s : Box.new(heap_text()), n : i32(1));
+  r := Rc.new(heap_text());
+  c := Counted.A(s : Rc.clone(&r), n : i32(1));
+  assert((read_text(&a) + read_boxed(&b) + read_counted(&c)) == i32(3), "through `&`");
+  assert(Rc.strong_count(&r) == usize(2), "a borrowing arm holds no handle of its own");
+  assert((own_text(a) + own_boxed(b) + own_counted(c)) == i32(3), "by value");
+  assert(Rc.strong_count(&r) == usize(1), "the consumed payload is dropped once");
+});
+test("the handle count inside a `..` arm is the one inside a `_` arm", {
+  r := Rc.new(heap_text());
+  lent := Counted.A(s : Rc.clone(&r), n : i32(1));
+  assert(match(&lent, .A(..) => Rc.strong_count(&r), .B => usize(0)) == usize(2), "`..` through `&`");
+  assert(match(&lent, .A(_, _) => Rc.strong_count(&r), .B => usize(0)) == usize(2), "`_` through `&`");
+  assert(match(lent, .A(..) => Rc.strong_count(&r), .B => usize(0)) == usize(1), "`..` by value");
+  other := Counted.A(s : Rc.clone(&r), n : i32(1));
+  assert(match(other, .A(_, _) => Rc.strong_count(&r), .B => usize(0)) == usize(1), "`_` by value");
 });

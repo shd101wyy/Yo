@@ -24,6 +24,10 @@ export(main);
 
 `_u46__u46_` is the mangling of `..`. `.Num(_, _)` wrote no such line. The same happened for a nullable-pointer enum (`.Some(..)`) and in a task's state machine.
 
+## The copy is never dropped or cloned
+
+The variable is declared and then not named again, so an owned first field gets no second drop and an `Rc` handle no extra count. `match(e, .A(..) => …)` by value and through `&`, with first fields `String`, `Box(String)` and `Rc(String)`, ran under the address sanitizer with leak detection on a compiler without the fix: no leak, no double free, and the `Rc` counts were right (`tests/match-rest-drops.test.yo` holds the case). In the C of the whole compiler built from a swept `src/`, all 809 lines naming `_u46__u46_` are declarations.
+
 ## Root cause
 
 The evaluator compiles `.V(..)` to a variant test with no sub-patterns (`src/evaluator/exprs/pattern-compile.yo`), but the C emitters read a variant arm's binders from the pattern's AST (`arm_params`, `src/codegen/utils/index.yo`). There `..` was one positional parameter: an atom that is neither `_` nor a literal, so a binder for the first field.
