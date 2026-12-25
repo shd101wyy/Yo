@@ -2,7 +2,7 @@
 
 **Kind:** design question — an open decision, not a defect.
 
-**Status:** OPEN — surfaced 2026-12-11 by the audit of GitHub #2406 (`plans/verdicts/VERDICTS-108-audit-issues-2401-2406.md` §7.3). `ZIG_ADOPTION_CANDIDATES.md` Z2's verdict is "adopt together with `try`", written when `try` was ruled but not landed; `try(expr)` landed in v0.2.83, and nothing is scheduled. Z2 is not in the ROADMAP, `POST_VBD_PLAN.md` or `ERRORS_AS_VALUES.md`.
+**Status:** OPEN — surfaced 2026-12-11 by the audit of GitHub #2406 (`plans/verdicts/VERDICTS-108-audit-issues-2401-2406.md` §7.3). `ZIG_ADOPTION_CANDIDATES.md` Z2's verdict is "adopt together with `try`", written when `try` was ruled but not landed; `try(expr)` landed in v0.2.83, and nothing is scheduled. Z2 is unscheduled (`plans/ROADMAP.md`, "Not in 0.3.x").
 
 ## What happens
 

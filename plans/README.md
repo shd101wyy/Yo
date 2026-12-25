@@ -20,9 +20,11 @@ The binding decisions are rows of [`DECISIONS.tsv`](DECISIONS.tsv). A proposal (
 ## Active
 
 CI_ONE_HOUR's phases are the active plan. Everything else is in `backlog/`,
-ordered by [`backlog/POST_VBD_PLAN.md`](backlog/POST_VBD_PLAN.md).
+in the order of [`ROADMAP.md`](ROADMAP.md).
 
-- [`ROADMAP.md`](ROADMAP.md) — the language and product roadmap.
+- [`ROADMAP.md`](ROADMAP.md) — the language and product roadmap, one line per
+  item. [`backlog/SERIES_0_3.md`](backlog/SERIES_0_3.md) lists the items of each
+  release and theme after v0.3.0.
 - [`OLD_NAMES.md`](OLD_NAMES.md) — names that records use and the tree no longer has, with what each is today.
 - [`CI_ONE_HOUR.md`](CI_ONE_HOUR.md) — the battery's measured critical path,
   phase 1 (identical coverage), phase 2 with the adopted decisions D1 and D2
@@ -57,9 +59,9 @@ starts with "Trued 2026-12-16". The 2026-12-22 cleanup checked every backlog
 doc against `origin/develop` `3a4b8df9ab` item by item; its notes start with
 "Trued 2026-12-22" and say what is built, what is not, and which sentences
 below them are no longer true. The notes were read again on 2026-12-23 against
-v0.2.92, and what that release changed is in them. The release order is
-[`ROADMAP.md`](ROADMAP.md); the order of work written after VBD is
-[`POST_VBD_PLAN`](backlog/POST_VBD_PLAN.md), whose lanes group the backlog:
+v0.2.92, and what that release changed is in them. The order of work is
+[`ROADMAP.md`](ROADMAP.md) and [`SERIES_0_3`](backlog/SERIES_0_3.md). The lanes
+below only group the backlog by subject; they order nothing:
 
 | Lane | Docs |
 | --- | --- |
@@ -70,7 +72,7 @@ v0.2.92, and what that release changed is in them. The release order is
 | E. Verification | [`SAFE_MODE`](backlog/SAFE_MODE.md), [`SAFE_MODE_5B_VERIFIED_GUARD_ELISION`](backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md), [`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md), [`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md), [`PROOF_KERNEL`](backlog/PROOF_KERNEL.md), [`VERIFIED_FOR_LOOPS`](backlog/VERIFIED_FOR_LOOPS.md), [`SELF_VERIFICATION`](backlog/SELF_VERIFICATION.md), [`PROVEN_CORE`](backlog/PROVEN_CORE.md), [`FORMAL_VERIFICATION`](backlog/FORMAL_VERIFICATION.md) |
 | F. std and reach | [`STD_RUST_ALIGNMENT`](backlog/STD_RUST_ALIGNMENT.md), [`ASYNC_DEADLINE_COMBINATOR`](backlog/ASYNC_DEADLINE_COMBINATOR.md), [`RAW_AND_FENCED_STRING_LITERALS`](backlog/RAW_AND_FENCED_STRING_LITERALS.md), [`MODULE_PREFIX_STUTTER_REMAINDER`](backlog/MODULE_PREFIX_STUTTER_REMAINDER.md), [`LANGUAGE_FEATURE_CANDIDATES`](backlog/LANGUAGE_FEATURE_CANDIDATES.md), [`PACKAGE_MANAGER_DISTRIBUTION`](backlog/PACKAGE_MANAGER_DISTRIBUTION.md), [`PACKAGE_SOURCES_AND_MIRRORS`](backlog/PACKAGE_SOURCES_AND_MIRRORS.md), [`SEED_VERSION_AUTOMATION`](backlog/SEED_VERSION_AUTOMATION.md), [`GITHUB_LINGUIST_SUPPORT`](backlog/GITHUB_LINGUIST_SUPPORT.md), [`STABLE_C_ABI`](backlog/STABLE_C_ABI.md) |
 | User derivation (after [`REMOVE_MACROS`](reference/REMOVE_MACROS.md)) | [`EXTENSIBLE_DERIVE`](backlog/EXTENSIBLE_DERIVE.md) (RF-J open); [`RF2_USER_DERIVE`](backlog/RF2_USER_DERIVE.md) is a parked design record, not scheduled |
-| Candidate catalogues (pull-only) | [`KOTLIN_ADOPTION_CANDIDATES`](backlog/KOTLIN_ADOPTION_CANDIDATES.md), [`EFFECT_TS_ADOPTION_CANDIDATES`](backlog/EFFECT_TS_ADOPTION_CANDIDATES.md), [`AENEAS_VERUS_ADOPTION_CANDIDATES`](backlog/AENEAS_VERUS_ADOPTION_CANDIDATES.md), [`ANNEAL_ADOPTION_CANDIDATES`](backlog/ANNEAL_ADOPTION_CANDIDATES.md), [`DAFNY_ADOPTION_CANDIDATES`](backlog/DAFNY_ADOPTION_CANDIDATES.md), [`WHILEY_WHY3_ADOPTION_CANDIDATES`](backlog/WHILEY_WHY3_ADOPTION_CANDIDATES.md), [`HYLO_ADOPTION_CANDIDATES`](backlog/HYLO_ADOPTION_CANDIDATES.md), [`ROC_ADOPTION_CANDIDATES`](backlog/ROC_ADOPTION_CANDIDATES.md), [`AUSTRAL_ADOPTION_CANDIDATES`](backlog/AUSTRAL_ADOPTION_CANDIDATES.md), [`MOJO_ADOPTION_CANDIDATES`](backlog/MOJO_ADOPTION_CANDIDATES.md), [`UNISON_ADOPTION_CANDIDATES`](backlog/UNISON_ADOPTION_CANDIDATES.md), [`SILK_ADOPTION_CANDIDATES`](backlog/SILK_ADOPTION_CANDIDATES.md), [`RATTLE_ADOPTION_CANDIDATES`](backlog/RATTLE_ADOPTION_CANDIDATES.md), [`BLOOD_ADOPTION_CANDIDATES`](backlog/BLOOD_ADOPTION_CANDIDATES.md) |
+| Candidate catalogues (pull-only: an item enters a release when a release needs it) | [`KOTLIN_ADOPTION_CANDIDATES`](backlog/KOTLIN_ADOPTION_CANDIDATES.md), [`EFFECT_TS_ADOPTION_CANDIDATES`](backlog/EFFECT_TS_ADOPTION_CANDIDATES.md), [`AENEAS_VERUS_ADOPTION_CANDIDATES`](backlog/AENEAS_VERUS_ADOPTION_CANDIDATES.md), [`ANNEAL_ADOPTION_CANDIDATES`](backlog/ANNEAL_ADOPTION_CANDIDATES.md), [`DAFNY_ADOPTION_CANDIDATES`](backlog/DAFNY_ADOPTION_CANDIDATES.md), [`WHILEY_WHY3_ADOPTION_CANDIDATES`](backlog/WHILEY_WHY3_ADOPTION_CANDIDATES.md), [`HYLO_ADOPTION_CANDIDATES`](backlog/HYLO_ADOPTION_CANDIDATES.md), [`ROC_ADOPTION_CANDIDATES`](backlog/ROC_ADOPTION_CANDIDATES.md), [`AUSTRAL_ADOPTION_CANDIDATES`](backlog/AUSTRAL_ADOPTION_CANDIDATES.md), [`MOJO_ADOPTION_CANDIDATES`](backlog/MOJO_ADOPTION_CANDIDATES.md), [`UNISON_ADOPTION_CANDIDATES`](backlog/UNISON_ADOPTION_CANDIDATES.md), [`SILK_ADOPTION_CANDIDATES`](backlog/SILK_ADOPTION_CANDIDATES.md), [`RATTLE_ADOPTION_CANDIDATES`](backlog/RATTLE_ADOPTION_CANDIDATES.md), [`BLOOD_ADOPTION_CANDIDATES`](backlog/BLOOD_ADOPTION_CANDIDATES.md) |
 
 `archive/` holds closed records: landed campaigns, refuted or superseded
 proposals, and finished audits, each with a banner. Its numbers are frozen at
@@ -115,6 +117,10 @@ The 2026-12-16 backlog audit moved three finished plans to `reference/`
 `AGENT_LOOP_NEXT` was folded into `BEND_LAWS_AND_AGENT_LOOP_LESSONS`, and the
 backlog copy of `ASYNC_ITERATION_STREAM` was deleted in favour of the
 `reference/` copy.
+
+`POST_VBD_PLAN`, the order of work from v0.2.80, was archived on 2026-12-25.
+[`ROADMAP.md`](ROADMAP.md) has the schedule and
+[`SERIES_0_3`](backlog/SERIES_0_3.md) the items after v0.3.0.
 
 The 2026-12-22 backlog cleanup moved four landed designs to `reference/`
 (`GENERIC_CONTRACT_MODEL`, `GENERATORS`, `COROUTINES`, `ALLOCATION_FREE_ASYNC`;

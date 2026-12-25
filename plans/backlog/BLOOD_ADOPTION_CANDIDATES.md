@@ -13,7 +13,7 @@ The Blood member of the candidate catalogues
 [`UNISON_ADOPTION_CANDIDATES.md`](UNISON_ADOPTION_CANDIDATES.md),
 [`ROC_ADOPTION_CANDIDATES.md`](ROC_ADOPTION_CANDIDATES.md)), with the same
 filter and the same discipline: every idea ends with a verdict and a slot,
-and the catalogue is pull-only (`POST_VBD_PLAN.md` rule 4). Blood's parts are
+and the catalogue is pull-only (`plans/README.md`). Blood's parts are
 Rust's ownership without written lifetimes, Silk-shaped requirement and
 failure rows, Hylo's parameter conventions, Unison's store of definitions and
 Hypothesis's test generation, so most of it has been weighed. This study
