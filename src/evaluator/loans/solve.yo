@@ -1541,17 +1541,17 @@ _judge_suspend :: (
   });
 });
 /// Whether the local of `access` is still needed once the operands of its
-/// statement are read. An operand whose type has no origin position is not
-/// (`Facts.bare`): the call has its own copy, and nothing of the local is in
-/// it. A whole local that is assigned or whose storage ends is not read at
-/// all. Everything else is: an operand that may carry an origin is in the
-/// callee's hands, and a store through a path is made after the call returns.
+/// statement are read. An operand's is not: the callee has the value, and what
+/// that value holds is judged by itself (`_add_carried`), unless it is not
+/// known (`Facts.carried`). A whole local that is assigned or whose storage
+/// ends is not read at all. Everything else is needed: a store through a path
+/// is made after the call returns.
 _needed_past_operands :: (fn(body : &Body, facts : &Facts, access : Access, requires(usize(access.place) < body.places.len()), ensures(needed || !_is_ref(access.kind))) -> (needed : bool))({
-  bare := ((usize(access.place) < facts.bare.size) && facts.bare.get(usize(access.place)));
+  known := ((usize(access.place) < facts.carried.len()) && facts.carried(usize(access.place)).is_some());
   match(
     access.kind,
-    .Copy => !bare,
-    .Move => !bare,
+    .Copy => !known,
+    .Move => !known,
     .Read => true,
     .Index => true,
     .Ref(_) => true,
@@ -1561,10 +1561,37 @@ _needed_past_operands :: (fn(body : &Body, facts : &Facts, access : Access, requ
     .StorageDead => false
   )
 });
+/// Add to `classes` those that the operands of `s` hold: the callee has their
+/// values.
+_add_carried :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, s : StmtId, classes : &mut ArrayList(u32), requires(usize(s) < body.stmts.len()), ensures(classes.len() >= old(classes.len()))) -> unit
+)({
+  mut(accesses) := ArrayList(Access).new();
+  stmt_accesses(body, s, &mut accesses);
+  (mut(a) : usize) = usize(0);
+  while(a < accesses.len(), a = (a + usize(1)), {
+    access := accesses(a);
+    if(((access.kind == AccessKind.Copy) || (access.kind == AccessKind.Move)) && (usize(access.place) < facts.carried.len()), {
+      match(
+        &facts.carried(usize(access.place)),
+        .Some(vars) => {
+          (mut(k) : usize) = usize(0);
+          while(k < vars.len(), k = (k + usize(1)), {
+            class := t.class_of(usize(vars(k)));
+            if(!classes.contains(&class), {
+              classes.push(class);
+            });
+          });
+        },
+        .None => ()
+      );
+    });
+  });
+});
 /// The locals whose loans an activation at `s` is judged against (§5.3,
 /// C2): those live after `s` that were live before it, and those an access
 /// of `s` still needs once its operands are read. A holder whose last use
-/// is an operand read through it that carries no origin is not among them.
+/// is an operand read through it is not among them.
 _at_activation :: (
   fn(
     body : &Body,
@@ -1662,7 +1689,8 @@ _judge_before :: (
       // An activation is a deep write of the loan's place, made once the
       // operands of `s` are read. It does not judge its own loan.
       during := _at_activation(body, facts, graph, live, s);
-      during_classes := _live_classes(facts, t, &during);
+      mut(during_classes) := _live_classes(facts, t, &during);
+      _add_carried(body, facts, t, s, &mut during_classes);
       during_loans := _live_loans(t, held, &during_classes);
       (mut(i) : usize) = first;
       while(i < last, i = (i + usize(1)), {

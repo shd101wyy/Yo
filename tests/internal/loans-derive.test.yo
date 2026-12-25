@@ -382,7 +382,7 @@ test("§5.3 a field of a union is a step any other field overlaps, in every plac
   _s := b.push(Stmt.Read(place : below), _why());
   _same(_facts_of(b), "union step 2\nunion step 5\n", "each path's own");
 });
-test("§5.3 C2: an operand is bare when its type has no origin position", {
+test("§5.3 C2: what an operand holds is at the positions of its own type, and not at those of the reference it is read through", {
   // `row : &(Sig, &i32)`: a struct of a number, and a reference.
   sig := _struct("sig_b1", "Sig", "", "id", _one(&t_i32()), ArrayList(TypeValue).new(), false);
   row := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(_two(&sig, &_ref_ty(&t_i32())))));
@@ -398,10 +398,11 @@ test("§5.3 C2: an operand is bare when its type has no origin position", {
   _s := b.assign(xp, Rvalue.Use(operand : Operand.Copy(number)), _why());
   _t := b.assign(yp, Rvalue.Use(operand : Operand.Copy(view)), _why());
   body := b.finish();
-  bare := match(derive_facts(&body, _no_params(), &ArrayList(LiteralStores).new()), .Ok(f) => f.bare.clone(), .Err(_) => panic("the body has no facts"));
-  assert(bare.get(usize(number)), "a `Copy` struct of a number");
-  assert(!bare.get(usize(view)), "a reference");
-  assert(!bare.get(usize(xp)), "a place no operand names");
+  facts := match(derive_facts(&body, _no_params(), &ArrayList(LiteralStores).new()), .Ok(f) => f, .Err(_) => panic("the body has no facts"));
+  assert(match(&facts.carried(usize(number)), .Some(vars) => vars.is_empty(), .None => false), "a `Copy` struct of a number");
+  // Position 0 of `h` is the reference `h` itself, position 1 the `&i32`.
+  assert(match(&facts.carried(usize(view)), .Some(vars) => ((vars.len() == usize(1)) && (vars(usize(0)) == facts.position_var(h, u32(1)))), .None => false), "a reference");
+  assert(facts.carried(usize(xp)).is_none(), "a place no operand names");
 });
 // ---------------------------------------------------------------------------
 // `aggregate`

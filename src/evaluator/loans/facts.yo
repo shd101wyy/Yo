@@ -15,7 +15,6 @@
 { ArrayList } :: import("std/collections/array-list");
 { Body, Known, LocalId, PlaceId, PlaceList, StmtId, OriginId, OriginKind, PositionOrigin } :: import("../../yir/body.yo");
 { place_text } :: import("../../yir/dump.yo");
-{ Bits } :: import("../../yir/graph.yo");
 // ---------------------------------------------------------------------------
 // The tables
 // ---------------------------------------------------------------------------
@@ -87,9 +86,11 @@ Facts :: struct(
   equalities : ArrayList(Equality),
   lents : ArrayList(Lent),
   union_steps : ArrayList(u32),
-  /// The places, by id, whose type has no origin position: a value read there
-  /// carries no origin (C2, §5.3). A place no operand names is not among them.
-  bare : Bits
+  /// By place, what a value read there holds: the variables of the positions
+  /// of the place's type, none when it has no position (C2, §5.3). `.None` for
+  /// a place that no operand names, and for one with a position that no
+  /// variable stands for.
+  carried : ArrayList(Option(ArrayList(VarId)))
 );
 derive(Facts, Clone);
 /// The variable of `static`.
@@ -116,8 +117,12 @@ impl(
       equalities : ArrayList(Equality).new(),
       lents : ArrayList(Lent).new(),
       union_steps : ArrayList(u32).new(),
-      bare : Bits.new(body.places.len())
+      carried : ArrayList(Option(ArrayList(VarId))).new()
     );
+    (mut(p) : usize) = usize(0);
+    while(p < body.places.len(), p = (p + usize(1)), {
+      f.carried.push(.None);
+    });
     f.first_position.push(u32(0));
     static_ := f._new_var(VarOwner.Static, .None);
     (mut(o) : usize) = usize(0);

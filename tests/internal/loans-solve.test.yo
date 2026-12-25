@@ -658,15 +658,17 @@ _two_phase :: (fn(read_in_argument : bool) -> _Built)({
   c.ret();
   c.done()
 });
-/// C2 and an operand that reads a number through a holder:
-/// `f(&mut x, h.*)`, or `f(&mut x, h)`.
+/// C2 and an operand that reads a value through a holder:
+/// `f(&mut x, h.*)`, or `f(&mut x, h)`. `carried`: the value is known to hold
+/// nothing (a number, or a reference into no local), as the derivation says of
+/// an operand (`Facts.carried`).
 ///
 /// ```text
 /// 2  h = ref(&, x)                       `h : &usize`
 /// 3  t0 = ref(&mut, x)  two-phase, until the call of row 3
 /// 3  call(f, move t0, copy h.* | copy h)
 /// ```
-_two_phase_holder :: (fn(through : bool, bare : bool) -> _Built)({
+_two_phase_holder :: (fn(through : bool, carried : bool) -> _Built)({
   mut(c) := _C.new("two_phase_holder", BodyKind.Function, u32(0));
   x := c.local(LocalKind.Named, "x", u32(0));
   h := c.local_ref(LocalKind.Named, "h");
@@ -687,9 +689,13 @@ _two_phase_holder :: (fn(through : bool, bare : bool) -> _Built)({
   c.at(u32(4));
   c.ret();
   mut(built) := c.done();
-  // The facts of what an operand's type holds, which the derivation writes.
-  if(bare, {
-    built.facts.bare.set(usize(behind));
+  if(carried, {
+    built.facts.carried(usize(behind)) = .Some(ArrayList(u32).new());
+  });
+  built.facts.carried(usize(h_)) = .Some({
+    mut(held) := ArrayList(u32).new();
+    held.push(built.facts.position_var(h, u32(0)));
+    held
   });
   built
 });
@@ -2519,7 +2525,7 @@ test("loans solve: C2, a two-phase operand is a shared loan until its call", {
   // carries none: the holder has ended when the call begins. One that may
   // carry an origin, and the holder itself, are live at the activation.
   assert(_accepted(&_two_phase_holder(true, true)), "`f(&mut x, h.*)`, the last use of `h`, is refused");
-  assert(_is(&_two_phase_holder(true, false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h.*)` with an origin in `h.*` is not E0911 at the call");
+  assert(_is(&_two_phase_holder(true, false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h.*)` with a value in `h.*` of which nothing is known is not E0911 at the call");
   assert(_is(&_two_phase_holder(false, false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h)` is not E0911 at the call");
   assert(_accepted(&_two_phase(true)), "`x.push(x.len())` is refused");
   assert(_accepted(&_repoint_in_argument()), "a receiver re-pointed in an argument is refused (probe e3)");

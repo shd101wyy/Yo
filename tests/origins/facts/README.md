@@ -63,7 +63,11 @@ captured by value, in an instance of a generic function, a nested closure, an `i
 twin captures the same place by borrow), `captured-static-reference`, `reference-local-lent-as-static` (an open S1 of
 the tree checker), `two-phase-argument-read-through-a-view`, `closure-result-*` (what the result of a closure slot
 holds, LOAN_FACTS_PASS §6.3) and `impl-parameter-erased-*` (a closure behind an `Impl` parameter put into a `Dyn`,
-§6.6: the rejecting ones are E0909, which the pass does not own).
+§6.6: the rejecting ones are E0909, which the pass does not own). `capture-flow-*` is what a closure's body puts from
+one capture into another (§5.6): by a call, by a closure inside it, under a branch, on a loop's second turn, out of a
+`match` payload, in an `io.async`, over two calls, through a captured holder's field and between two lists; the twin
+has the same captures and does not mix them. `two-phase-element-pushed-again` and `annotated-reference-of-a-reference`
+are two more pairs, for §5.3 (C2) and for the origin an annotation spells.
 
 `fn-slot-hidden-lend`, `fn-slot-elided-lend` and `closure-slot-hidden-lend` are the slot half of that S1: a
 function or a closure that lends its parameter fills a slot `Impl(Fn(x : &T) -> T)` at a `T` whose definition hides

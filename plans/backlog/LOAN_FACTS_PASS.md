@@ -61,8 +61,10 @@ what was read and not run.
    `t := &mut holder` three statements later must reach `holder`'s set, and a flow made at `t`'s binding has passed
    by then. An equality costs one condition on the kill of a holder's contents (rule H3). *New in this document.*
 5. **A closure, `io.async`, `gen` or `coro` literal is related to the slot it fills, at the literal, and the slot
-   is opaque**: one origin position, in one class with every position the literal can write through. That is the
-   capture-store join of VERDICTS-37, and no fact crosses two bodies (§5.6). *New in this document.*
+   is opaque**: one origin position, which holds what every capture holds. What the literal's body puts from one
+   capture into another is a flow at the literal, so the body is solved first and hands over those pairs; that is
+   the one fact that crosses two bodies, and it is VERDICTS-37's capture-store join (§5.6). *New in this document;
+   until 2026-12-26 the literal made every pair the types allow, and nothing crossed.*
 6. **Two access depths** (storage and deep), after rustc's three. They are what tells `r` from `r.*` (class P) and
    what a kill rests on (§5.3).
 7. **An assignment's old value is a local**, saved after the right side is evaluated, and it is the assignment
@@ -550,10 +552,12 @@ above. The first pass may only accept.
   live there, so a loan an operand's value carries is live at the activation, and one whose last use was an
   earlier operand that carries no origin (`xs.push(xs.len())`) is not. A moved operand is accessed at the `call`
   step too. No rule names "carriers". The solver judges an activation against the locals live after the call that
-  were live before it, and those an access of the call still needs once its operands are read: an operand whose type
-  has no origin position needs its local no longer (`grow(&mut x, h.*)` with `h` a loan of `x` used last there and
-  `h.*` a number, `self.call(self.rows(i).id)` with `id` a `Copy` struct), any other operand does, and so does a store
-  through a path, which is made when the call has returned.
+  were live before it, and against what the operands' values hold: the variables at the positions of each operand's
+  own type, and not those of the reference it is read through. So `grow(&mut x, h.*)`, with `h` a loan of `x` used
+  last there, is accepted when `h.*` is a number, and so are `self.call(self.rows(i).id)` with `id` a `Copy` struct and
+  `xs.push(xs(0))` with `xs` an `ArrayList(&T)`: the `&T` that is pushed points where the element does, not into `xs`.
+  `grow(&mut x, h)` is refused. A store through a path still needs its local, since it is made when the call has
+  returned.
 - **An `ensures` clause that runs reads only.** Its reads and `&` lends of a place are not judged against the loans of
   it: the clause runs where the body exits, before the caller has the result, so `ensures(buf.* == i32(5))` may read
   what the result holds with `&mut` (`tests/contracts-every-return.test.yo`, "a result holding a `&mut` parameter's
@@ -671,21 +675,30 @@ parameter, a field. A binding with no annotation is an error today
 (`issues/2026-11-21-an-unannotated-closure-binding-says-expected-a-function-type-got-and-names-no-type.md`), so no
 local has "the literal's type". The slot is opaque: one position `π` (§3).
 
-- **At the literal**, every capture position flows into `π`, and what the body can store goes from capture to capture:
-  a flow `N → M` for each pair of `capture_stores` (`relate.yo`). `M` is an invariant position (the pointee of a
-  `&mut` capture, anything in a cell); `N` is any other position but the own position of a `&mut`. So
-  `{ s : &mut slot, rx : &x }` sends what `rx` holds into `slot`: `slot` holds what the body can store through `s`,
-  from the literal on, whatever the body does and whenever it runs. That is VERDICTS-37's capture-store join, and it
-  needs nothing from the body. `slot = .None` after the closure's last use empties the class (H3;
-  `closure-push-capture-then-clear`).
+- **At the literal**, every capture position flows into `π`, and what the body puts from one capture into another
+  goes there too: a flow `N → M` for each pair the body asks for (below), of those `capture_stores` (`relate.yo`)
+  has. `M` is an invariant position (the pointee of a `&mut` capture, anything in a cell); `N` is any other position
+  but the own position of a `&mut`. So `{ s : &mut slot, rx : &x }() => { s.* = .Some(rx); }` sends what `rx` holds
+  into `slot`, from the literal on, whenever the body runs. That is VERDICTS-37's capture-store join. The pairs are
+  one statement's flows, so they are closed under each other: a body that puts `N` into `M` and `M` into `K` has put
+  `N` into `K` when it is called twice (`capture-flow-two-calls`). `slot = .None` after the closure's last use
+  empties the class (H3; `closure-push-capture-then-clear`).
   - Corrected 2026-12-25: the first text made `M` and `π` one class. The loan of `slot` goes into `π`, so `slot` held
     a `&mut` loan of itself and every read of it after the closure was C1 (12 rows of `tests/origins/`). The own
     position of a `&mut` capture is no source because the closure lends that place again at each call: a reference
     made through it that stayed in another capture would be alive beside the next lend.
+  - Changed 2026-12-26: until then the literal made every pair of `capture_stores` and its body asked nothing. That
+    refused right programs: `{ a, s }` with `s.r` a `&mut`, two `&mut` captures the body never mixes
+    (`capture-flow-*-pos`).
   - `M` and `π` are one class still where another path than the closure's reaches `M` (`Position.shared`): what a
     cell holds changes beside the closure, and the closure holds what is put there after the literal (§7, row 21).
-- **In the literal's body** each capture position is a named origin, and `known(N ⊆ M)` holds for the same pairs: the
-  literal has made the flow, so a store from one capture through another is not N1. A per-call
+- **In the literal's body** each capture position is a named origin. `N ⊆ M` for a pair of `capture_stores` is no
+  violation there: the body relies on it, so it is written down as asked, and the literal makes it true
+  (`Known.by_literal`, `ask`, `stores_asked`, `literal_stores`). Two captures' origins that one class joins ask both
+  ways. A body that is one literal's is solved before the body that holds it, inner before outer, and an inner
+  literal's flow between two captures of the outer one is asked of the outer literal by the same rule. When a
+  literal's body has no verdict (it is not lowered, has no facts, or is evaluated at its calls), the literal makes
+  every pair. A per-call
   parameter into a capture is N1 (E0923), and a loan of a body local into one is N2 (E0912), as O-3 has them. A
   capture into the result is judged against the origins the slot's signature gives the result (the corpus row
   `closure-returns-capture`: E0923).
