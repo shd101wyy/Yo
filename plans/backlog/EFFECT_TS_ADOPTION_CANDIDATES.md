@@ -13,7 +13,7 @@ of the candidate catalogues
 [`KOTLIN_ADOPTION_CANDIDATES.md`](KOTLIN_ADOPTION_CANDIDATES.md)), with the
 same filter (§0 of the Rust document) and the same discipline: each candidate
 ends with a verdict and with what would decide it, and the catalogue is
-pull-only (`POST_VBD_PLAN.md` rule 4). *Judgment* marks an assessment.
+pull-only (`plans/README.md`). *Judgment* marks an assessment.
 
 **Sources and their limits.** The Effect claims were read on 2026-12-03 from
 effect.website and from the `Effect-TS/effect` repository; the list is at the

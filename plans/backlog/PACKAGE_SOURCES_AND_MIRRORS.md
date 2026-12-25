@@ -251,6 +251,10 @@ its manifest. Trigger: discovery or name collisions becoming a real complaint,
 or about fifty packages. `yo publish` arrives with it. A hosted registry with
 accounts and uploads only after that, if ever; there is none before.
 
+*Order (from the archived `POST_VBD_PLAN` §5, recorded here 2026-12-25):* after
+NO_LIBC_BY_DEFAULT P9. That flip changes what every published binary links, so
+an index opened before it holds packages whose build expectations then change.
+
 ## 4. The surface this implies (sketch, stage 1 and 2)
 
 `yo.toml`: one new source kind, nothing else changes.
