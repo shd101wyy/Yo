@@ -2,6 +2,8 @@
 
 **Severity:** S2 — the form names an object that the program does not have. The lowering is off by default, and the C the compiler emits today is right.
 
+**Status:** FIXED 2026-12-25 on `v0294/ir-spine`: `build.yo` asks `extern_ref` for an atom (`_lower_atom`) and for a path (`_lower_member`) before it lowers either. Regression test: the function `held` of `tests/yir/dump/calls/externs.yir`.
+
 `YO_YIR=dump yo check` on
 
 ```yo
