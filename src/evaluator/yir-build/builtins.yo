@@ -46,7 +46,7 @@
   BF_THE
 } :: import("../../expr.yo");
 { is_consume_release, scope_variables } :: import("../../expr-info.yo");
-{ value_to_string } :: import("../../value.yo");
+{ str_lit_unquote_bytes } :: import("../../utils.yo");
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, t_reference } :: import("../../types/definitions.yo");
 { t_bool, t_i32, t_usize, t_comptime_string, t_str } :: import("../../types/creators.yo");
 {
@@ -79,6 +79,11 @@
   PlaceId,
   Label,
   AggregateKind,
+  AsmClobber,
+  AsmDirection,
+  AsmOperand,
+  AsmOptions,
+  AsmWhere,
   Callee,
   CastKind,
   CheckKind,
@@ -93,7 +98,8 @@
   RuntimeFn,
   Rvalue,
   Step,
-  Stmt
+  Stmt,
+  asm_pieces
 } :: import("../../yir/body.yo");
 { has_drop_glue, operand_type, place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { AddrForm, ConstForm, PlaceForm, RefForm, StmtForm, TrapGuard, YirKind } :: import("./kinds.yo");
@@ -1249,18 +1255,101 @@ _lower_release :: (
 _part_name :: (fn(part : &AstExpr, ensures((name.len() == usize(0)) || !ast_expr_is_atom(part))) -> (name : String))(
   match(part, Rc(.FnCall(_, func, _, _, _)) => match(func, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new()), Rc(.Atom(_, _)) => String.new())
 );
-/// Whether an `asm_options(…)` part holds `noreturn`.
-_says_noreturn :: (fn(part : &AstExpr, ensures(!says || !ast_expr_is_atom(part))) -> (says : bool))({
-  if(ast_expr_is_atom(part), {
-    return(false);
+/// The compile-time string a node of an `asm` holds, without the quotes its
+/// value keeps. A name that is a word of `asm` itself (`reg`, `memory`,
+/// `raw(…)`) is never evaluated: it has no record, and no string.
+_string_of :: (fn(lx : &Lower, node : &AstExpr, ensures(text.is_none() || lx.info_opt(node).is_some())) -> (text : Option(String)))(
+  match(
+    lx.info_opt(node),
+    .Some(info) => match(info.value(), .Some(Rc(.StrLit(raw))) => .Some(str_lit_unquote_bytes(raw)), _ => .None),
+    .None => .None
+  )
+);
+/// What an operand part of an `asm` does; `.None` for the name of a part
+/// that is no operand. `ref` is another spelling of `inout`.
+_asm_direction :: (fn(name : &String, ensures(direction.is_none() || (name.len() > usize(0)))) -> (direction : Option(AsmDirection)))(
+  cond(
+    (name.* == "in") => .Some(AsmDirection.In),
+    (name.* == "out") => .Some(AsmDirection.Out),
+    (name.* == "lateout") => .Some(AsmDirection.LateOut),
+    ((name.* == "inout") || (name.* == "ref")) => .Some(AsmDirection.InOut),
+    (name.* == "inlateout") => .Some(AsmDirection.InLateOut),
+    (name.* == "const_val") => .Some(AsmDirection.Const),
+    (name.* == "sym") => .Some(AsmDirection.Sym),
+    true => .None
+  )
+);
+/// The place an operand part writes between its name and its value: a
+/// register by its name, a constraint of the C compiler (`raw("…")`), or a
+/// register class.
+_asm_where :: (
+  fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(place) => match(place, .Nowhere => false, _ => true), .Err(_) => true))) -> (r : Result(AsmWhere, Stop))
+)({
+  match(_string_of(lx, node), .Some(name) => return(.Ok(AsmWhere.Register(name : name))), .None => ());
+  if(ast_expr_is_atom(node), {
+    return(.Ok(AsmWhere.Class(name : ast_expr_token(node).*.value.*.clone())));
   });
+  written := match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
+  match(
+    written,
+    .Some(arg) => match(_string_of(lx, &arg), .Some(constraint) => return(.Ok(AsmWhere.Raw(constraint : constraint))), .None => ()),
+    .None => ()
+  );
+  .Err(lx.fault("asm-place", `an operand of an \`asm\` names no place`, node))
+});
+/// An operand part of an `asm`, taken apart as the evaluator does: a name if
+/// the part has one, where the operand lives, and the value it is given or
+/// the target it writes. A register string with no name before it is the name
+/// as well, and a part that says no place is in any register.
+_AsmPart :: struct(node : AstExpr, direction : AsmDirection, name : Option(String), place : AsmWhere, value : AstExpr);
+_asm_part :: (
+  fn(lx : &Lower, part : &AstExpr, direction : AsmDirection, ensures(match(&r, .Ok(taken) => (taken.direction == direction), .Err(_) => true))) -> (r : Result(_AsmPart, Stop))
+)({
   args := match(part, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
-  (mut(says) : bool) = false;
+  name := if(args.len() >= usize(2), _string_of(lx, &args(usize(0))), Option(String).None);
+  (mut(at) : usize) = if(name.is_some(), usize(1), usize(0));
+  (mut(place) : AsmWhere) = AsmWhere.Nowhere;
+  if((direction != AsmDirection.Const) && (direction != AsmDirection.Sym), {
+    if((at + usize(1)) < args.len(), {
+      place = try(_asm_where(lx, &args(at)));
+      at = (at + usize(1));
+    }, {
+      place = match(&name, .Some(register) => AsmWhere.Register(name : register.clone()), .None => AsmWhere.Class(name : String.from("reg")));
+    });
+  });
+  match(
+    args.get(at).cloned(),
+    .Some(value) => .Ok(_AsmPart(node : Rc.clone(part), direction : direction, name : name, place : place, value : value)),
+    .None => .Err(lx.fault("asm-operand", `an operand of an \`asm\` has no value and no target`, part))
+  )
+});
+/// What a `clobber(…)` or a `clobber_abi(…)` part lists: strings, and the
+/// bare words `memory` and `cc`.
+_asm_clobbers :: (fn(lx : &Lower, part : &AstExpr, is_abi : bool, out : &mut ArrayList(AsmClobber), ensures(out.len() >= old(out.len()))) -> unit)({
+  args := match(part, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   (mut(i) : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
-    says = (says || (ast_expr_is_atom(&args(i)) && (ast_expr_token(&args(i)).*.value.* == "noreturn")));
+    name := match(_string_of(lx, &args(i)), .Some(text) => text, .None => ast_expr_token(&args(i)).*.value.*.clone());
+    out.push(if(is_abi, AsmClobber.Abi(name : name), AsmClobber.Name(name : name)));
   });
-  says
+});
+/// The options the words of an `asm_options(…)` part are, none when there
+/// are no words. `volatile` and `att_syntax` say what an `asm` is without
+/// them.
+_asm_options :: (fn(words : &ArrayList(AstExpr), ensures(!options.noreturn || (words.len() > usize(0)))) -> (options : AsmOptions))({
+  mut(options) := AsmOptions(pure : false, intel_syntax : false, noreturn : false, nomem : false, readonly : false, nostack : false, preserves_flags : false);
+  (mut(i) : usize) = usize(0);
+  while(i < words.len(), i = (i + usize(1)), {
+    flag := ast_expr_token(&words(i)).*.value.*.clone();
+    options.pure = (options.pure || (flag == "pure"));
+    options.intel_syntax = (options.intel_syntax || (flag == "intel_syntax"));
+    options.noreturn = (options.noreturn || (flag == "noreturn"));
+    options.nomem = (options.nomem || (flag == "nomem"));
+    options.readonly = (options.readonly || (flag == "readonly"));
+    options.nostack = (options.nostack || (flag == "nostack"));
+    options.preserves_flags = (options.preserves_flags || (flag == "preserves_flags"));
+  });
+  options
 });
 /// The place an `out(…)` part writes: the variable it names, or a temporary
 /// of the type it names (which is then part of the value of the `asm`), or a
@@ -1302,91 +1391,113 @@ _asm_out :: (
 /// `asm("…", in(…), out(…), …)`: the input values in the order written
 /// (`in`, `inout`, `const_val`, `sym`), then the statement, which writes the
 /// outputs in the order written (`out`, `inout`). Its template is a constant
-/// whose node is the `asm` itself: the constraints, the names and the
-/// clobbers are read from that node's parts, in the same order. The value is
-/// the output that no variable takes, a tuple of them when there are more.
+/// whose node is the `asm` itself, and the row that names the constant
+/// (`AsmBlock`) says the rest: the operands, the template in pieces, the
+/// clobbers and the options. The value is the output that no variable takes,
+/// a tuple of them when there are more.
+///
+/// Of two `asm_options(…)` parts the last one holds, as in the evaluator,
+/// which types the `asm` by that one's `noreturn`
+/// (issues/2026-12-25-a-second-asm-options-part-discards-the-first.md).
 _lower_asm :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
-  parts := match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `an \`asm\` is not an atom`, node))));
+  written := match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `an \`asm\` is not an atom`, node))));
+  mut(shown) := String.new();
   mut(text) := String.new();
+  mut(parts) := ArrayList(_AsmPart).new();
   mut(inputs) := ArrayList(AstExpr).new();
-  (mut(noreturn) : bool) = false;
+  mut(clobbers) := ArrayList(AsmClobber).new();
+  mut(options) := _asm_options(&ArrayList(AstExpr).new());
   (mut(i) : usize) = usize(0);
-  while(i < parts.len(), i = (i + usize(1)), {
-    part := Rc.clone(&parts(i));
+  while(i < written.len(), i = (i + usize(1)), {
+    part := Rc.clone(&written(i));
     name := _part_name(&part);
-    last := match(&part, Rc(.FnCall(_, _, Rc(pa), _, _)) => pa.last().cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
-    cond(
-      ((name == "in") || (name == "inout") || (name == "inlateout") || (name == "ref") || (name == "const_val") || (name == "sym")) => match(
-        last,
-        .Some(value) => inputs.push(value),
-        .None => return(.Err(lx.fault("asm-in", `an operand of an \`asm\` has no value`, &part)))
-      ),
-      ((name == "out") || (name == "lateout") || (name == "clobber") || (name == "clobber_abi")) => (),
-      (name == "asm_options") => {
-        noreturn = (noreturn || _says_noreturn(&part));
+    direction := _asm_direction(&name);
+    match(
+      direction,
+      .Some(d) => {
+        taken := try(_asm_part(lx, &part, d));
+        if((d != AsmDirection.Out) && (d != AsmDirection.LateOut), {
+          inputs.push(Rc.clone(&taken.value));
+        });
+        parts.push(taken);
       },
-      // A piece of the template.
-      true => {
-        info := try(lx.info(&part));
-        match(
-          info.value(),
-          .Some(v) => {
-            if(text.len() > usize(0), {
-              text.push_str(", ");
-            });
-            text.push_str(value_to_string(&v).as_str());
-          },
-          .None => return(.Err(lx.fault("asm-template", `a piece of the template has no known value`, &part)))
-        );
-      }
+      .None => cond(
+        ((name == "clobber") || (name == "clobber_abi")) => _asm_clobbers(lx, &part, name == "clobber_abi", &mut clobbers),
+        (name == "asm_options") => {
+          options = _asm_options(&match(&part, Rc(.FnCall(_, _, Rc(words), _, _)) => words.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()));
+        },
+        // A piece of the template.
+        true => {
+          piece := match(_string_of(lx, &part), .Some(t) => t, .None => return(.Err(lx.fault("asm-template", `a piece of the template has no known value`, &part))));
+          if(shown.len() > usize(0), {
+            shown.push_str(", ");
+            text.push_str("\n");
+          });
+          shown.push_str(`"${piece}"`.as_str());
+          text.push_str(piece.as_str());
+        }
+      )
     );
   });
   values := try(lower_operands(lx, &inputs));
   if(!lx.reachable, {
     return(.Ok(Lowered.Never));
   });
-  // The outputs, in the order written. An `inout` is read from its operand
-  // and written to a temporary of its type.
+  // The operands' rows, and the outputs in the order written. An `inout` is
+  // read from its operand and written to a temporary of its type.
+  mut(operands) := ArrayList(AsmOperand).with_capacity(parts.len());
+  mut(names) := ArrayList(Option(String)).with_capacity(parts.len());
   mut(outs) := ArrayList(PlaceId).new();
   mut(results) := ArrayList(Operand).new();
-  (mut(read) : usize) = usize(0);
+  (mut(given) : u32) = u32(0);
   (mut(k) : usize) = usize(0);
   while(k < parts.len(), k = (k + usize(1)), {
-    part := Rc.clone(&parts(k));
-    name := _part_name(&part);
+    part := parts.index(k);
+    is_out := ((part.direction == AsmDirection.Out) || (part.direction == AsmDirection.LateOut));
+    is_both := ((part.direction == AsmDirection.InOut) || (part.direction == AsmDirection.InLateOut));
+    names.push(part.name.clone());
+    operands.push(
+      AsmOperand(
+        direction : part.direction,
+        name : part.name.clone(),
+        place : part.place.clone(),
+        input : if(is_out, Option(u32).None, Option(u32).Some(given)),
+        output : if(is_out || is_both, Option(u32).Some(u32(outs.len())), Option(u32).None)
+      )
+    );
     cond(
-      ((name == "in") || (name == "const_val") || (name == "sym")) => {
-        read = (read + usize(1));
-      },
-      ((name == "inout") || (name == "inlateout") || (name == "ref")) => {
-        given := try(_nth(lx, node, &values, read));
-        ty := try(_operand_ty(lx, given, node));
-        tok := ast_expr_token(&part);
-        l := lx.temp(&ty, &tok);
-        at := lx.b.place_of(l);
-        outs.push(at);
-        results.push(Operand.Copy(place : at));
-        read = (read + usize(1));
-      },
-      ((name == "out") || (name == "lateout")) => {
-        target := match(&part, Rc(.FnCall(_, _, Rc(pa), _, _)) => pa.last().cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
-        out := match(&target, .Some(t) => try(_asm_out(lx, t)), .None => return(.Err(lx.fault("asm-out", `an \`out\` of an \`asm\` has no target`, &part))));
+      is_out => {
+        out := try(_asm_out(lx, &part.value));
         outs.push(out.place);
         if(out.is_value, {
           results.push(Operand.Copy(place : out.place));
         });
       },
+      is_both => {
+        value := try(_nth(lx, node, &values, usize(given)));
+        ty := try(_operand_ty(lx, value, node));
+        tok := ast_expr_token(&part.node);
+        l := lx.temp(&ty, &tok);
+        at := lx.b.place_of(l);
+        outs.push(at);
+        results.push(Operand.Copy(place : at));
+      },
       true => ()
     );
+    if(!is_out, {
+      given = (given + u32(1));
+    });
   });
-  template := lx.b.add_const(ast_expr_id(node), &t_comptime_string(), text);
+  pieces := match(asm_pieces(&text, &names), .Ok(found) => found, .Err(why) => return(.Err(lx.fault("asm-template", why, node))));
+  template := lx.b.add_const(ast_expr_id(node), &t_comptime_string(), shown);
   ins := lx.b.operand_list(&values);
   out_list := lx.b.place_list(&outs);
   why := lx.node_prov(node);
-  _s := lx.emit(Stmt.Asm(template : template, ins : ins, outs : out_list, noreturn : noreturn), why);
-  if(noreturn, {
+  _s := lx.emit(Stmt.Asm(template : template, ins : ins, outs : out_list, noreturn : options.noreturn), why);
+  lx.b.add_asm(template, pieces, operands, clobbers, options);
+  if(options.noreturn, {
     lx.reachable = false;
     return(.Ok(Lowered.Never));
   });
