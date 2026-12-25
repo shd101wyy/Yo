@@ -63,7 +63,7 @@
   asm_of
 }
 :: import("./body.yo");
-{ step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
+{ step_base, part_type, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
 { Bits, Graph, build_graph } :: import("./graph.yo");
 { LiveMode, liveness, live_across } :: import("./liveness.yo");
 { place_text, prim_op_name, cast_kind_name, check_kind_name, clause_kind_name } :: import("./dump.yo");
@@ -265,8 +265,8 @@ _asm_misfit :: (
   .None
 });
 /// V1 for `Body.data`: the parts of a known value are in the table and are
-/// earlier rows, a function and a static it names are the body's, and what a
-/// static holds is a row.
+/// earlier rows, a function and a static it names are the body's, what a static
+/// holds is a row, and a static object has one row.
 _v1_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   (mut(d) : usize) = usize(0);
   while(d < body.data.len(), d = (d + usize(1)), {
@@ -286,7 +286,7 @@ _v1_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len()
       .Func(f) => if(usize(f.*) >= body.fns.len(), {
         _report(out, Rule.V1, .None, .None, `known value d${d} is a function the body does not have`);
       }),
-      .Address(s) => if(usize(s.*) >= body.statics.len(), {
+      .Address(s, _) => if(usize(s.*) >= body.statics.len(), {
         _report(out, Rule.V1, .None, .None, `known value d${d} is the address of a static the body does not have`);
       }),
       .Scalar(_) => (),
@@ -297,6 +297,12 @@ _v1_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len()
   (mut(s) : usize) = usize(0);
   while(s < body.statics.len(), s = (s + usize(1)), {
     object := body.statics.index(s);
+    (mut(e) : usize) = usize(0);
+    while(e < s, e = (e + usize(1)), {
+      if(body.statics.index(e).id == object.id, {
+        _report(out, Rule.V1, .None, .None, `static ${s} (${object.id}) is the object of static ${e} again`);
+      });
+    });
     match(
       &object.value,
       .Some(v) => if(usize(v.*) >= body.data.len(), {
@@ -327,7 +333,7 @@ _v4_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len()
         _v4_aggregate(kind.*, &row.ty, &types)
       },
       .Func(_) => cond(match(&step_base(&row.ty), Rc(.Func({ result : _ })) => true, _ => false) => .None, true => .Some(String.from("the address of a function has a function type"))),
-      .Address(_) => cond((_is_ref(&row.ty) || _is_ptr(&row.ty)) => .None, true => .Some(String.from("the address of a static is a reference or a raw pointer"))),
+      .Address(s, path) => _v4_address(&body.statics.index(usize(s.*)).ty, path, &row.ty),
       .Zeroed => .None
     );
     match(why, .Some(w) => _report(out, Rule.V4, .None, .None, `known value d${d} of type ${type_to_string_for_message(&row.ty)}: ${w}`), .None => ());
@@ -355,6 +361,23 @@ _v4_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len()
     );
   });
 });
+/// Why a row of type `ty` is not the address of the part of an object that
+/// `path` leads to, `object` the type of the object's own address. A slice may
+/// be the whole of an array.
+_v4_address :: (fn(object : &TypeValue, path : &ArrayList(u32), ty : &TypeValue, ensures(match(&why, .Some(w) => !w.is_empty(), .None => (_is_ref(ty) || _is_ptr(ty))))) -> (why : Option(String)))({
+  to := match(_pointee_of(ty), .Some(t) => t, .None => return(.Some(String.from("the address of a static is a reference or a raw pointer"))));
+  mut(part) := match(_pointee_of(object), .Some(t) => t, .None => return(.None));
+  (mut(i) : usize) = usize(0);
+  while(i < path.len(), i = (i + usize(1)), {
+    part = match(part_type(&part, path(i)), .Some(t) => t, .None => return(.Some(`step ${i} of its path, ${path(i)}, is no part of ${type_to_string_for_message(&part)}`)));
+  });
+  is_whole := match(&step_base(&to), Rc(.SliceT(element)) => match(&step_base(&part), Rc(.Array(own, _, _)) => _same_type(own, element), _ => false), _ => false);
+  if(is_whole || _same_type(&part, &to), .None, .Some(`the object has ${type_to_string_for_message(&part)} there`))
+});
+/// What a reference or a raw pointer points at.
+_pointee_of :: (fn(ty : &TypeValue, ensures(to.is_none() || _is_ref(ty) || _is_ptr(ty))) -> (to : Option(TypeValue)))(
+  match(&step_base(ty), Rc(.Reference(to, _, _)) => .Some(Rc.clone(to)), Rc(.Pointer(to)) => .Some(Rc.clone(to)), _ => .None)
+);
 /// V1 for `Body.slot_literals`: a row names a local of the body, once, and
 /// some statement fills the whole of that local with a `captures` record.
 _v1_slot_literals :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({

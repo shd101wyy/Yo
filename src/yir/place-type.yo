@@ -84,6 +84,18 @@ _first_field :: (
 )(
   match(base, Rc(.Struct({ field_types : fts })) => fts.get(usize(0)), _ => Option(TypeValue).None)
 );
+/// The type of part `i` of a value of type `ty`, as a path in data counts them
+/// (`DataKind.Address`): a field of a value struct or a tuple, or an element of
+/// an array. `.None` when `ty` has no such part.
+part_type :: (fn(ty : &TypeValue, i : u32) -> Option(TypeValue))(
+  match(
+    &step_base(ty),
+    Rc(.Struct({ field_types : fts, is_reference_semantics : false })) => fts.get(usize(i)),
+    Rc(.Tuple(_, fts)) => fts.get(usize(i)),
+    Rc(.Array(element, length, _)) => if(usize(i) < length.*, .Some(Rc.clone(element)), .None),
+    _ => .None
+  )
+);
 /// The type `step` reaches from a value of type `ty`, or the sentence that
 /// says why the step does not fit (rule V3):
 ///
@@ -379,5 +391,5 @@ has_drop_glue :: (fn(ty : &TypeValue, ensures(!glue || !is_integer_type(ty))) ->
     _ => true
   )
 });
-export(PlaceTypeError, step_base, step_type, place_type, operand_type, has_drop_glue);
+export(PlaceTypeError, step_base, step_type, part_type, place_type, operand_type, has_drop_glue);
 export(callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, rvalue_type);

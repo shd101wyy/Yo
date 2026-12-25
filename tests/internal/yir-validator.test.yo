@@ -38,7 +38,7 @@
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../src/expr.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference, some_t_bounds_empty } :: import("../../src/types/definitions.yo");
-{ t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, t_extern_opaque, t_dyn_simple, t_trait_simple, generate_some_type_id } :: import("../../src/types/creators.yo");
+{ t_array, t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, t_extern_opaque, t_dyn_simple, t_trait_simple, generate_some_type_id } :: import("../../src/types/creators.yo");
 { note_gen_struct, type_needs_drop, type_contains_rc_cell_or_move_only, set_type_lacks_copy_fn, set_move_only_nominal_fn, note_move_only_possible, mark_fnmut_capture_struct } :: import("../../src/types/utils.yo");
 {
   Body,
@@ -688,7 +688,7 @@ _known :: (fn(how : usize) -> Body)({
   bytes_ty := cond((how == usize(4)) => t_usize(), true => t_str());
   bytes := b.add_data(&bytes_ty, DataKind.Bytes(bytes : String.from("a\"b")));
   seven := b.add_data(&t_usize(), DataKind.Scalar(text : String.from("7")));
-  address := b.add_data(&text_ty, DataKind.Address(s : cond((how == usize(3)) => u32(9), true => bytes_static)));
+  address := b.add_data(&text_ty, DataKind.Address(s : cond((how == usize(3)) => u32(9), true => bytes_static), path : ArrayList(u32).new()));
   mut(items) := ArrayList(u32).new();
   items.push(seven);
   if(how != usize(5), {
@@ -723,6 +723,41 @@ test("yir validator: what a static holds is data in the body: bytes, scalars, pa
     structural := ((how == usize(2)) || (how == usize(3)) || (how == usize(7)));
     assert((refused.len() > usize(0)) && cond(structural => _only(&refused, "V1"), true => _only(&refused, "V4")), `a body whose known value is wrong in way ${how} is not refused under its rule`);
   });
+});
+/// A body with the static `P`, a `Pair(n : usize, xs : Array(usize, 2))`, and a
+/// static that holds the address of `P.xs(1)`. `how` 0: right; 1: the path
+/// leads to an element the array does not have; 2: it stops at the array;
+/// 3: `P` has a second row, at another type.
+_parted :: (fn(how : usize) -> Body)({
+  number := t_reference(&t_usize(), false);
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  fields.push(t_array(&t_usize(), usize(2)));
+  pair := _struct("yir_v_parted", "Parted", fields, false);
+  mut(b) := BodyBuilder.new(_key(), String.from("parted"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  whole := b.add_static(String.from("P"), &t_reference(&pair, false), String.from("P"));
+  assert(b.add_static(String.from("P"), &t_reference(&pair, false), String.from("P")) == whole, "an object named twice has two rows");
+  holder := b.add_static(String.from("Q"), &t_reference(&number, false), String.from("Q"));
+  if(how == usize(3), {
+    _second := b.add_static(String.from("P"), &number, String.from("P"));
+  });
+  mut(path) := ArrayList(u32).new();
+  path.push(u32(1));
+  if(how != usize(2), path.push(cond((how == usize(1)) => u32(2), true => u32(1))));
+  address := b.add_data(&number, DataKind.Address(s : whole, path : path));
+  b.set_static_value(holder, address);
+  b.push(Stmt.Return, prov(usize(10), &_tok(u32(2), u32(1))));
+  b.finish()
+});
+test("yir validator: a static object has one row, and the address of a part of it is its row and a path", {
+  right := _parted(usize(0));
+  found := validate(&right, Phase.Built);
+  _print(&found);
+  assert(found.is_empty(), "the address of an element of a constant is refused");
+  assert(dump_body(&right).contains("  address P.1.1\n"), "the dump does not print the path");
+  assert(_only(&validate(&_parted(usize(1)), Phase.Built), "V4"), "a path to an element that is not there is accepted");
+  assert(_only(&validate(&_parted(usize(2)), Phase.Built), "V4"), "a path to a part of another type is accepted");
+  assert(_only(&validate(&_parted(usize(3)), Phase.Built), "V1"), "one object with two rows is accepted");
 });
 /// `g` holds a capture record and `n` a number. `how` 0: `g` is a literal
 /// judged by its slot; 1: no local is; 2: `n` is said to be one; 3: `g` is
