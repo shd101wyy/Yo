@@ -404,7 +404,7 @@ do_map :: (
     where(F(A) <: Functor(F))
   ) -> F(B)
 )(
-  container.map(generic(B), f)
+  container.map(generic(A, B), f)
 );
 ```
 

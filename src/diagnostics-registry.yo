@@ -40,6 +40,7 @@ json :: import("std/encoding/json");
   E_FN_DEFINITION_CAPTURES,
   E_ENUM_UNDERSCORE_NAME,
   E_STATEMENT_NOTHING_RUNS,
+  E_TYPE_BINDER_SHADOWS,
   E_INCOMPATIBLE_TYPES,
   E_TRAIT_NOT_IMPLEMENTED,
   E_ARGUMENT_COUNT_MISMATCH,
@@ -546,6 +547,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "{ println } :: import(\"std/fmt\");\nmain :: (fn() -> unit)({\n  println(\"starting\");\n  println(\"running\");\n});\nexport(main);\n",
       "The first `println` is a call at the top level of the module, and no run of the program reaches it.",
       "第一个 `println` 是模块顶层的调用，程序的任何一次运行都不会执行到它。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TYPE_BINDER_SHADOWS,
+      "a type parameter takes a name already in scope",
+      "类型参数使用了作用域内已有的名字",
+      "A `generic(...)` binder has the name of a type parameter that is in scope where it is declared.",
+      "`generic(...)` 绑定的名字，与声明处作用域内的某个类型参数相同。",
+      "In one signature a name stands for one type. A member's `generic(A)` inside `impl(generic(A), W(A), ...)` declares a second parameter called `A`, and a reader of `self : &W(A)` cannot tell which one is meant. The rule covers a member of a generic impl, a member of a trait or a type constructor with parameters (`comptime(T) : Type`), and a generic function written inside another generic function. Rename the inner binder; a member that means the outer parameter uses its name without declaring it again. A module-level type or value with the name is not a type parameter, and a binder may take it.",
+      "在一个签名中，一个名字代表一个类型。`impl(generic(A), W(A), ...)` 中成员的 `generic(A)` 声明了第二个名为 `A` 的参数，读到 `self : &W(A)` 的人无法判断指的是哪一个。这条规则适用于泛型 impl 的成员、带参数（`comptime(T) : Type`）的 trait 或类型构造函数的成员，以及写在另一个泛型函数内部的泛型函数。请重命名内层的绑定；若成员指的是外层参数，直接使用它的名字即可，不要再次声明。与之同名的模块级类型或值不是类型参数，绑定可以使用那个名字。",
+      "Cell2 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));\nimpl(\n  generic(A : Type),\n  Cell2(A),\n  with : (fn(generic(A : Type), self : &Cell2(A), other : A) -> usize)({\n    self;\n    other;\n    size_of(A)\n  })\n);\nmain :: (fn() -> unit)({});\nexport(main);\n",
+      "Cell2 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));\nimpl(\n  generic(A : Type),\n  Cell2(A),\n  with : (fn(generic(B : Type), self : &Cell2(A), other : B) -> usize)({\n    self;\n    other;\n    size_of(B)\n  })\n);\nmain :: (fn() -> unit)({});\nexport(main);\n",
+      "The member's second `A` is a parameter of its own. Named `B`, `self : &Cell2(A)` and `other : B` say which type each one has.",
+      "成员中的第二个 `A` 是它自己的参数。改名为 `B` 之后，`self : &Cell2(A)` 与 `other : B` 就说清了各自的类型。"
     )
   );
   out.push(
