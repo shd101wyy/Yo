@@ -1193,6 +1193,11 @@ away; and the oracles are the strongest the project will ever have for this, bec
    "no `suspend` without its state number". *Judgment:* this removes the riskiest rewrite from the flip's chain
    and leaves L6's size about where §8.4 has it, because the step function, the embedded child frame and the
    runtime's entries are most of it.
+   *Amended 2026-12-25 (§16.2, A3):* the layout is written into the body as data, the header, the frame locals in
+   field order and each slot's shape. Today a slot is C text over `sizeof` (`_Alignas(T) unsigned char
+   slot[__YO_SCOPED_SLOT_SPAN(_Alignof(T)) + sizeof(T)]` and `__YO_IO_OP_SLOT_SIZE` in `exprs/async.yo`), which only
+   a C compiler can size; the pass states the slot's size and alignment as a rule over types, and the C printer
+   spells its macro from that rule.
 4. **The printer shares the tree emitter's leaves** (the C of one operator, of a constant, of the drop glue,
    declarations and types). What the flip deletes is the walk: the order, the temporaries, the drop points and
    the control flow.

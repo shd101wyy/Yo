@@ -24,7 +24,7 @@ the tree or a named source, *Judgment* an assessment. Nothing was built.
    ABI, the same layouts. The backend is then the chunked-emission layout with bodies printed as IR, and the shared
    header and chunk 0 stay C.
 4. **Yo computes layouts and lowers the C ABI itself, and clang checks both**: a `_Static_assert` per type on every C
-   compile, and clang's lowered signature for every prototype of the corpus on seven triples.
+   compile, and clang's lowered signature for every prototype of the corpus on every triple Yo ships or tests.
 5. **What only C can say stays C**: the runtime, mimalloc, every name of a `c_include`, a varargs body, `main`.
 6. **The printer writes no undefined behaviour it has not established**, and none of the facts that make programs
    faster (`noalias` and the rest) before v0.3.0.

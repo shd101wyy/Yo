@@ -37,7 +37,7 @@ v0.2.95 to v0.2.99 admits one more thing, a second printer that changes no defau
 | LB-D2 | How does `yo` produce LLVM input? | **It writes LLVM IR text, and a clang driver compiles it.** LLVM is never linked into `yo`. The text is a subset that clang 18 to 22, Apple clang 21 and `zig cc` read (M), with a table for the spellings that differ by version. A bitcode writer behind the same writer interface is the named fallback, with its triggers (§3.2) |
 | LB-D3 | What is replaced? | **One function body at a time.** An IR-printed function has the symbol, the C ABI signature and the layouts of the C that the C backend prints for it. So the backends mix function by function inside the chunked-emission layout: the shared header and chunk 0 stay C, and a chunk's bodies may be IR (§3.1) |
 | LB-D4 | Who knows a layout? | **Yo computes it, and the C compiler checks it.** `layout_of(type, triple)` by C's rules; the C backend prints one `_Static_assert` per type and field, so every C compile of every CI leg checks the engine. What only C defines (an extern type, a type of the runtime's header) is asked of clang once and cached (§3.3) |
-| LB-D5 | Who knows the C ABI? | **Yo lowers each C prototype itself, and clang checks every one.** Four families of rules. clang prints the lowered signature of any prototype for all seven triples on one machine with no sysroot (M), and that is the oracle, on every prototype of the corpus (§3.4) |
+| LB-D5 | Who knows the C ABI? | **Yo lowers each C prototype itself, and clang checks every one.** Four families of rules. clang prints the lowered signature of any prototype for any triple on one machine with no sysroot (M: seven tried), and that is the oracle, on every prototype of the corpus (§3.4) |
 | LB-D6 | What stays C? | **Everything only C can say.** The runtime templates, mimalloc, every name of a `c_include` (a macro, an inline function, a renamed symbol), a varargs body, the `main` wrapper. They are in the C unit, which the C backend's own printers write (§3.5) |
 | LB-D7 | Undefined behaviour? | **The printer writes no flag, attribute or `unreachable` whose condition it has not established.** Each one it ever writes is a row of §3.6 with its proof and its switch |
 | LB-D8 | What of the facts C cannot say? | **None before v0.3.0.** `noalias`, `dereferenceable`, `!range` and `llvm.assume` are worth having (M: 3.1x on a struct updated through `&mut`), and each rests on the borrow checker or the prover being right. They come after B4 has decided for a release, each behind its own gate (§3.7) |
@@ -196,7 +196,7 @@ take and return structs by value in C today (R). One prototype, five lowerings (
   (`-ffreestanding -nostdinc -isystem <resource dir>`), compile for any triple on one machine with no sysroot (M: the
   seven triples above from the Linux box). The script takes the address of each function, reads clang's `declare`
   lines and compares the types and the ABI attributes (`sret`, `byval`, `zeroext`, `signext`, `alignstack`) with the
-  printer's. It runs in CI over the compiler (M: about 44,000 functions), std and the suite for all seven triples.
+  printer's. It runs in CI over the compiler (M: about 44,000 functions), std and the suite for every triple Yo ships or tests (ten; x86_64 macOS is the one family not tried).
 - **What it does not see** is a shape no test has. So the check is also a mode of the driver (`YO_ABI_CHECK=1`), on
   in every CI job, and cheap enough to leave on for a release build of a program with `extern` or exported functions.
 - **Varargs.** A call of a C variadic function is an IR call with the variadic type, and the arguments are promoted as
@@ -402,7 +402,7 @@ are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,0
 | Lane | Builds | Owns | Needs | Size |
 | --- | --- | --- | --- | --- |
 | `ll-layout` | `type_shape`, `layout_of`, the scalar table per triple, the `_Static_assert` oracle and its CI knob | `src/codegen/layout/`; the PR that makes `types/generation.yo` print from the shape, announced, byte-identical C | nothing; starts now | 1,200 to 2,000 |
-| `ll-abi` | the four families; the script that compares with clang's `declare` lines for seven triples | `src/codegen/llvm/abi*.yo`, `scripts/abi-oracle.sh` | `ll-layout`; R1 | 1,200 to 2,000 |
+| `ll-abi` | the four families; the script that compares with clang's `declare` lines for every triple | `src/codegen/llvm/abi*.yo`, `scripts/abi-oracle.sh` | `ll-layout`; R1 | 1,200 to 2,000 |
 | `ll-writer` (one author; the interface of this plan) | the writer interface, the text serializer, the version table | `src/codegen/llvm/writer.yo`, `text.yo` | nothing; starts now | 600 to 1,000 |
 | `ll-body` (two or three lanes by family, as the C printer has) | places as offsets, operands, `prim`, `cast`, `check`, aggregates, calls, control flow from `graph.yo`, `drop` as a call of the glue | `src/codegen/llvm/{places,ops,calls,control}.yo` | the writer. Its tests build bodies with the `BodyBuilder` constructors, so they run on the seed with no stage 1; these files keep the import rule of `src/yir/` | 4,500 to 6,500 |
 | `ll-driver` | IR chunks in the chunked layout, the header's helpers made external in chunk 0, the clang command, the third entry of the switch, the fallback count | `src/codegen/llvm/driver.yo`; lines in `chunk-assembly.yo` and in the driver part of `src/cli.yo` | `p-reach` and the switch of the campaign (R4) | 1,000 to 2,000 |
@@ -447,7 +447,7 @@ adds no twin to any fix, and KY was admitted beside the campaign on those terms 
 | | Oracle | From |
 | --- | --- | --- |
 | OL1 | **Layout.** Every C compile asserts the engine's size, alignment and offsets | v0.2.95 |
-| OL2 | **ABI.** clang's lowered signature equals the printer's for every prototype of the compiler, std and the suite, on seven triples | with `ll-abi` |
+| OL2 | **ABI.** clang's lowered signature equals the printer's for every prototype of the compiler, std and the suite, on every triple Yo ships or tests | with `ll-abi` |
 | OL3 | **The IR is well formed.** Every printed file passes clang's parser and verifier | CK1 |
 | OL4 | **Verdicts.** Every test file runs under both backends with the same verdict per test, or the difference is a filed fault of the C backend (LOWERED_IR §8.2's rule: the incumbent can be the wrong one) | v0.2.96, under `auto` |
 | OL5 | **Twin compilers.** `yo` built through LLVM and `yo` built through C are one program, so for one input they print byte-identical C and byte-identical IR | v0.2.97 |
