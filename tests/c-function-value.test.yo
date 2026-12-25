@@ -108,6 +108,9 @@ _captured :: (fn(up : bool, n : i32) -> i32)({
   _call_it({ f, n }() => unsafe(f(n)))
 });
 _apply :: (fn(f : F, n : i32) -> i32)(f(n));
+// `std/libc/ctype` declares `toupper` over C's `int`.
+IntHolder :: struct(fun : (fn(c : int) -> int), k : i32);
+_apply_int :: (fn(f : (fn(c : int) -> int), n : int) -> int)(f(n));
 _argument :: (fn(up : bool, n : i32) -> i32)(if(up, _apply(C.toupper, n), _apply(C.tolower, n)));
 _choose :: (fn(up : bool) -> F)(if(up, C.toupper, C.tolower));
 _result :: (fn(up : bool, n : i32) -> i32)((_choose(up))(n));
@@ -177,9 +180,9 @@ test("a compile-time name of a C function is the function", {
   UP :: C.toupper;
   assert(unsafe(UP(runtime(i32(97)))) == i32(65), "called");
   assert(_apply(UP, runtime(i32(97))) == i32(65), "passed under a new name");
-  assert(_apply(lib_upper, runtime(i32(97))) == i32(65), "passed under an import's new name");
-  h := Holder(fun : lib_upper, k : i32(0));
-  assert((h.fun)(runtime(i32(97))) == i32(65), "stored under an import's new name");
+  assert(_apply_int(lib_upper, int(runtime(i32(97)))) == int(65), "passed under an import's new name");
+  h := IntHolder(fun : lib_upper, k : i32(0));
+  assert((h.fun)(int(runtime(i32(97)))) == int(65), "stored under an import's new name");
 });
 test("an extern C function that is only passed is declared", {
   assert(_apply(isdigit, runtime(i32(55))) != i32(0), "isdigit('7')");

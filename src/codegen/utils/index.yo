@@ -2406,14 +2406,11 @@ _codegen_name_of_variables :: (fn(variable_name : &String, variables : &ArrayLis
       // tracked in the g_extern_c_globals registry). Either way, keep the REAL
       // C name (skip the `__yo_c_reserved_` reserved-word prefix). A runtime
       // variable that holds a C function has the same type and its own name.
-      extern_c_fn_name := match(
-        &variable_value_type(&variable),
-        Rc(.Func({ meta : __fm1 })) => match(
-          &__fm1.*.*.is_extern,
-          .Some(lang) => if((lang.* == "c") && variable.*.is_compile_time_only(), __fm1.*.*.extern_name.clone(), Option(String).None),
-          .None => Option(String).None
-        ),
-        _ => Option(String).None
+      holds_c_fn := match(&variable_value_type(&variable), Rc(.Func({ meta : __fm0 })) => match(&__fm0.*.*.is_extern, .Some(lang) => (lang.* == "c"), .None => false), _ => false);
+      extern_c_fn_name := if(
+        holds_c_fn && variable.*.is_compile_time_only(),
+        match(&variable_value_type(&variable), Rc(.Func({ meta : __fm1 })) => __fm1.*.*.extern_name.clone(), _ => Option(String).None),
+        Option(String).None
       );
       // The registry is NAME-keyed, but the rule is per-RESOLVED-variable
       // (extern-ness rides the TYPE):
@@ -2424,7 +2421,10 @@ _codegen_name_of_variables :: (fn(variable_name : &String, variables : &ArrayLis
       // returned Other instead of NotFound). Match the RESOLVED
       // variable's type against the global's DECLARED type to restore the
       // per-variable semantics.
-      is_extern_c_glob := extern_c_global_matches(variable.*.name.clone(), &variable_value_type(&variable));
+      // The registry holds the functions of a `c_include` too, which
+      // `extern_c_fn_name` decides: a variable named `toupper` that holds a C
+      // function is still a variable.
+      is_extern_c_glob := (!holds_c_fn && extern_c_global_matches(variable.*.name.clone(), &variable_value_type(&variable)));
       is_extern_c := (extern_c_fn_name.is_some() || is_extern_c_glob);
       // A global bound under a Yo alias (`{ stdout : out } :: c_include(...)`)
       // is emitted by its C symbol, not by the alias
