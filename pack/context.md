@@ -506,25 +506,26 @@ export(main);
 
 Any file may hold a `*(T)`. A raw operation goes in `unsafe(...)`, with a
 `// SAFETY:` line, else E1001: `addr_of(x)`, `p.*`, a union read, a C call,
-a call whose parameter exposes `*(T)` (a `_` field exposes
-none). `unsafe(p.* = i32(1))`; an empty wrap is E1002 (`--doc FFI`).
-- Raw pointers are untracked: a handle to another's storage holds an
+a call whose parameter exposes `*(T)` (not a `_`
+field). `unsafe(p.* = i32(1))`; an empty wrap is E1002 (`--doc FFI`).
+- `c_include` types match the header (E0638).
+- Raw pointers are untracked: a handle to others' storage holds
   `_owner : &Owner`.
 - `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`Deque(&T)` E0909; `Box(&T)`/`ArrayList(&T)` ok).
 
 ## Modules, projects, tests
 
 - `{ a, b } :: import("std/...")` picks names, `m :: import("./m.yo")` binds
-  the module, `{ ... } :: import("m")` takes everything; a bare `import("m");`
+  the module, `{ ... } :: import("m")` takes everything; `import("m");`
   binds nothing. The prelude is implicit.
-- File, directory and package names are kebab-case
+- File, directory, package names are kebab-case
   (`std/collections/array-list`); identifiers are `snake_case`/`PascalCase`.
 - A `_x` field or method is private to its module and same-dir siblings
   (E0405); a `_x` enum variant or payload label is E0409 (opaque: a
   `newtype(_v : Repr)` over an unexported enum).
 - Dependencies live in `yo.toml` (`yo add user/repo`); `yo install` fetches
-  them, and `import("dep/...")` resolves through the nearest manifest.
-- Tests live in `*.test.yo` files. `assert` is not in the prelude:
+  them; `import("dep/...")` uses the nearest manifest.
+- Tests live in `*.test.yo`. `assert` is not in the prelude:
 
 ```yo
 { assert } :: import("std/assert");

@@ -1,6 +1,6 @@
 # What to take from Mojo: adoption candidates checked against the tree
 
-> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** MJ8 landed with H3 (#2531). MJ20 landed in v0.2.92 (E1109, #2631; row `MOJO_ADOPTION_CANDIDATES.MJ20`). MJ42 is decided (row `.MJ42`): its census landed with MJ20 (§5.5), and the rule, E0638, is on ROADMAP's v0.2.93 row. The other open candidates are not built: MJ1, MJ2 (in part), MJ4, MJ5, MJ10, MJ14, MJ15, MJ22, MJ24, MJ27 to MJ30, MJ32, MJ38, MJ43 to MJ45.
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** MJ8 landed with H3 (#2531). MJ20 landed in v0.2.92 (E1109, #2631; row `MOJO_ADOPTION_CANDIDATES.MJ20`). MJ42 is decided (row `.MJ42`): its census landed with MJ20 (§5.5), and so did the rule, E0638 (v0.2.94). The other open candidates are not built: MJ1, MJ2 (in part), MJ4, MJ5, MJ10, MJ14, MJ15, MJ22, MJ24, MJ27 to MJ30, MJ32, MJ38, MJ43 to MJ45.
 
 > **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. The language is never frozen (`AGENTS.never-freeze`): a change that had to land "before the freeze or in 0.4" lands in any release, under the roadmap's rule for a breaking change.
 
@@ -105,7 +105,7 @@ The ranked top five (§7 has the order and the first steps):
 | # | Candidate | Why it ranks here | Slot |
 | --- | --- | --- | --- |
 | 1 | **MJ20.** A `requires` over compile-time values is decided at the call | A precondition the compiler can evaluate is a run-time trap today. No new spelling; the instantiation note already exists for `comptime_assert` | 0.3.x |
-| 2 | **MJ42.** A `c_include` declaration is checked for numbers as it is for pointers | A measured wrong result from a declaration an agent writes from memory. Yo can check it because it emits C; Mojo cannot | v0.2.93; census v0.2.92 (VERDICTS-121 Q4) |
+| 2 | **MJ42.** A `c_include` declaration is checked for numbers as it is for pointers | A measured wrong result from a declaration an agent writes from memory. Yo can check it because it emits C; Mojo cannot | landed in v0.2.94; census v0.2.92 (VERDICTS-121 Q4) |
 | 3 | **MJ1.** A lint for a result origin elided over two or more reference parameters | The one default in the origin system that disagrees with the Rust prior. The compiler knows the narrowest origin the body satisfies | 0.3.x |
 | 4 | **MJ15.** N3 after Mojo: the message in the opt-out, and the polarity decided before the registry | Two amendments to a question document; the second cannot be made after packages exist | amend now; build in 0.4 |
 | 5 | **MJ27 to MJ30.** Four decisions for `std/simd` | The candidate's design is open. Mojo shipped an answer to four of its choices, and one of them (`==` returns `bool`) reversed Mojo's first design | with `std/simd`, later |
@@ -288,7 +288,7 @@ operators, or builtins" open. The rows below are riders on it.
 | Id | What it is | Yo today | Fit | Cost and risk | Recommendation | Slot |
 | --- | --- | --- | --- | --- | --- | --- |
 | MJ41 | **A dynamic bridge to Python**: `PythonObject`, an import hook that compiles a `.mojo` file on `import`, a cache keyed by hash | None | Low for Yo's users | A package over a C ABI that is not yet promised | **Reject** in std; a package after STABLE_C_ABI. The three lessons are MJ42 to MJ44 | later |
-| MJ42 | **Who checks a foreign declaration.** "Neither `external_call()` nor `get_function()` checks a declaration against the C function it names" | `c_include` includes the header and "Yo emits no prototype", so a wrong pointer type fails the C compile (`docs/en-US/FFI.md:115`). **Measured**: a wrong arithmetic type compiles and gives a wrong result (`m3`); a wrong arity fails with an error about the generated C file (`m3b`) | High | S, codegen. Risk: `const` pointees and function-like macros | **Adopt**: check the result type and arithmetic parameters of each `c_include` function, and report against the Yo declaration (§5.5). **Decided** (VERDICTS-121 Q4, row `MOJO_ADOPTION_CANDIDATES.MJ42`): a per-declaration checker, value-preserving conversions, E0638; census in v0.2.92 (§5.5) | v0.2.93 |
+| MJ42 | **Who checks a foreign declaration.** "Neither `external_call()` nor `get_function()` checks a declaration against the C function it names" | `c_include` includes the header and "Yo emits no prototype", so a wrong pointer type fails the C compile (`docs/en-US/FFI.md:115`). **Measured**: a wrong arithmetic type compiles and gives a wrong result (`m3`); a wrong arity fails with an error about the generated C file (`m3b`) | High | S, codegen. Risk: `const` pointees and function-like macros | **Adopt**: check the result type and arithmetic parameters of each `c_include` function, and report against the Yo declaration (§5.5). **Decided** (VERDICTS-121 Q4, row `MOJO_ADOPTION_CANDIDATES.MJ42`): a per-declaration checker, value-preserving conversions, E0638; census in v0.2.92 (§5.5), landed in v0.2.94 | v0.2.94 |
 | MJ43 | **The ABI is written on the function**: `def add(a: Int32, b: Int32) abi("C") -> Int32`; an `@export` without it is a warning | `export(...)` is both module visibility and the C symbol. STABLE_C_ABI asks "whether to keep `export(...)` for both meanings" (`:74`) | Medium | — | **Rider on STABLE_C_ABI**: Mojo's answer is to split them, with the C ABI on the function and in its type | when scheduled |
 | MJ44 | **A host must initialize the runtime**: `initialize_runtime()` (v1.0.0), added because a Mojo shared library called from C "crashed" in runtime-dependent APIs | STABLE_C_ABI lists types, opaque handles and a generated header, and no item for what an exported function may assume was set up *(verify: what a library with no `main` does for `global_allocator` and the event loop)* | Medium | — | **Rider on STABLE_C_ABI and RO3**: add the item | when scheduled |
 
@@ -519,14 +519,30 @@ declares many of those.
 
 **Decided** (VERDICTS-121 Q4, row `MOJO_ADOPTION_CANDIDATES.MJ42`): the C
 compiler checks each used `c_include` function, global and adopted struct field
-through a per-declaration checker, by the value-preserving criterion; E0638 and
-the driver mapping land in v0.2.93.
+through a per-declaration checker, by the value-preserving criterion.
 
-**The v0.2.92 census.** The checker is in codegen behind a debug knob
-(`emit_ffi_header_checkers`, `src/codegen/functions/declarations.yo`):
-`YO_DEBUG_FFI_CHECK=used` checks the declarations a program calls or reads (the
-v0.2.93 rule), `=all` every declaration of every module it loads
-(`register_ffi_census`). Each checker is one `static inline` line, so a C
+**Landed in v0.2.94**: codegen always emits the checker of every used
+declaration (`emit_ffi_header_checkers`) and the driver reports E0638 at the
+declaration (`_ffi_check_failures`, `src/cli.yo`). What the ruling left open:
+
+- *A constant operand* (an intrinsic's immediate) is declared
+  `comptime(name) : T`; its checker passes the constant a call passes, since
+  clang refuses a parameter there.
+- *A function used as a value* is checked as `(f)(…)`, the function the value
+  designates, never a macro of the same name.
+- *An array field* of an adopted struct is checked by a pointer to its element
+  and by its size.
+- *`qsort` and `bsearch`* stay refused, as their uses were
+  (`issues/2026-12-24-std-libc-qsort-and-bsearch-cannot-be-called.md`).
+- *Platform-dependent types in std*: `chmod`, `fchmod` and `creat` take `u16`,
+  `__assert_fail`'s line is `u16`, `WINT_MIN`/`WINT_MAX` are `i64`, and
+  `MB_CUR_MAX` and `umask`'s result are typed by the platform.
+
+**The v0.2.92 census.** The checker is `emit_ffi_header_checkers`
+(`src/codegen/functions/ffi-checkers.yo`):
+with no knob it checks the declarations a program calls or reads (the rule),
+with `YO_DEBUG_FFI_CHECK=all` every declaration of every module it loads
+(`register_all_ffi_decls`). Each checker is one `static inline` line, so a C
 diagnostic's excerpt names it. The block raises `-Wconversion`,
 `-Wsign-conversion`, `-Wfloat-conversion` and `-Wincompatible-pointer-types` to
 errors and ignores pointee qualifiers and, a checker artifact, the
@@ -664,7 +680,7 @@ Not filed. Severity is a guess; "(→ MJn)" names the candidate that covers it.
 | F4 | A `requires` over compile-time values that the call violates passes `yo check`; with a `comptime` parameter the body's error (E1102) is reported and the precondition is not | `c2c`, `c2d` | decided: E1109 at the call (VERDICTS-121 Q3, `MOJO_ADOPTION_CANDIDATES.MJ20`) |
 | F5 | E0602 for an unmet `where` bound on a method points at the bound inside the `impl`, with no note naming the call or the type argument. The member-list text is already filed (`issues/2026-12-04-an-unmet-bound-on-a-constructed-trait-prints-the-trait-s-members.md`) *(verify: the missing note is not part of it)* | `m14b` | bug, S3 |
 | F6 | A failed `requires` at run time prints the clause's location ("requires failed: x > i32(0) (at m2.yo:2:33)") and not the call that violated it | `m2` | bug, S3 |
-| F7 | A `c_include` function declared with the wrong arithmetic types compiles and returns a wrong value; a wrong arity is reported against the generated C file | `m3`, `m3b` | decided: the C compiler checks the declaration (VERDICTS-121 Q4, `MOJO_ADOPTION_CANDIDATES.MJ42`); defect `issues/2026-12-17-a-c-include-declaration-with-a-wrong-arithmetic-type-compiles-and-returns-a-wrong-value.md` |
+| F7 | A `c_include` function declared with the wrong arithmetic types compiles and returns a wrong value; a wrong arity is reported against the generated C file | `m3`, `m3b` | decided: the C compiler checks the declaration (VERDICTS-121 Q4, `MOJO_ADOPTION_CANDIDATES.MJ42`); defect `issues/fixed/2026-12-17-a-c-include-declaration-with-a-wrong-arithmetic-type-compiles-and-returns-a-wrong-value.md` |
 | F8 | A compile-time array read at run time is a C compound literal at each read site; at `-O0` the table is rebuilt per read | `t1`, `c1b`, `ctest/` | performance, S3 (→ MJ22) |
 | F9 | `plans/backlog/REFERENCES_AND_ORIGINS.md:1084` describes Mojo's origin as singular; Mojo has unions | — | stale record (→ MJ2) |
 
