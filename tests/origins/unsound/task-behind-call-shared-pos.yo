@@ -1,0 +1,24 @@
+// expect: accept
+// A loan through an `Rc` over a call that awaits inside: the task can reach the payload only through
+// a handle, and `Rc.make_mut` gives a shared one a cell of its own.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ assert } :: import("std/assert");
+P :: struct(s : String);
+derive(P, Clone);
+task :: (fn(c : Rc(P), io : Io) -> Impl(Future(unit)))(
+  io.async({ c }(_e : Io) => {
+    mut(m) := c;
+    p := Rc.make_mut(&mut m);
+    p.s = String.from("second value in a cell of its own");
+  })
+);
+drive :: (fn(c : Rc(P), io : Io) -> unit)(io.await(task(c, io)));
+main :: (fn(io : Io) -> unit)({
+  c := Rc.new(P(s : String.from("first value of the shared string")));
+  r := &c.*.s;
+  drive(Rc.clone(&c), io);
+  println(r);
+  assert(r.* == String.from("first value of the shared string"), "the payload that was lent");
+});
+export(main);

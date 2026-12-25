@@ -1,0 +1,79 @@
+// `io.await` in an `io.async` body is a `suspend(await, io, future)`; anywhere
+// else it is a call of the run time's function, and so is a join handle's
+// `await` in every body.
+{ String } :: import("std/string");
+number :: (fn(a : i32, io : Io) -> Impl(Future(i32)))(io.async({ a }(_e : Io) => a));
+nothing :: (fn(io : Io) -> Impl(Future(unit)))(io.async((_e : Io) => ()));
+text :: (fn(io : Io) -> Impl(Future(String)))(io.async((_e : Io) => String.from("t")));
+same :: (fn(io : Io) -> Io)(io);
+// A result that is bound, one that is an operand, one that is dropped, a unit
+// and the tail of the body.
+suspended :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    a := e.await(number(i32(1), e));
+    b := (a + e.await(number(a, e)));
+    e.await(nothing(e));
+    s := e.await(text(e));
+    e.await(text(e));
+    cond((s.len() > usize(3)) => b, true => e.await(number(b, e)))
+  })
+);
+// The receiver is a call: it runs before the future's operand.
+receiver_first :: (fn(io : Io) -> Impl(Future(i32)))(io.async((e : Io) => same(e).await(number(i32(2), e))));
+// The same waits in a plain function block.
+blocking :: (fn(io : Io) -> i32)({
+  io.await(nothing(io));
+  io.await(number(i32(3), io))
+});
+// A join handle's `await` blocks, in an `io.async` body too.
+joined :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    h := e.spawn(number(i32(4), e));
+    e.await(nothing(e));
+    h.await().unwrap_or(i32(0))
+  })
+);
+// A future that borrows what it captures: its record holds references, and the
+// await takes it whichever kind of wait it is.
+borrowing :: (fn(io : Io) -> i32)({
+  mut(k) := i32(5);
+  a := io.await(io.async({ &k }(_e : Io) => k.*));
+  io.await(
+    io.async({ &mut k }(_e : Io) => {
+      k.* = (k.* + i32(1));
+    })
+  );
+  a + k
+});
+borrowing_task :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    k := i32(6);
+    e.await(e.async({ &k }(_g : Io) => k.*))
+  })
+);
+// The run time's function has a type variable `T`, which is not the module's
+// type of that name.
+T :: struct(id : i32);
+shadowed :: (fn(io : Io) -> i32)({
+  t := T(id : io.await(number(i32(7), io)));
+  t.id
+});
+// A loop that never runs waits for nothing.
+waits_never :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((e : Io) => {
+    while(false, {
+      e.await(nothing(e));
+    });
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  _a := io.await(suspended(io));
+  _b := io.await(receiver_first(io));
+  _c := blocking(io);
+  _d := io.await(joined(io));
+  _e := borrowing(io);
+  _f := io.await(borrowing_task(io));
+  _g := shadowed(io);
+  io.await(waits_never(io));
+});
+export(main);

@@ -1,0 +1,20 @@
+// expect: E0916
+// The loan comes back from a function the module-level place was lent to.
+// The use of the loan is a copy and no call, so the refusal is of the statement between.
+{ println } :: import("std/fmt");
+P :: struct(n : i64);
+(mut(g) : Box(P)) = Box.new(P(n : i64(11)));
+task :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((_e : Io) => {
+    g = Box.new(P(n : i64(22)));
+  })
+);
+drive :: (fn(io : Io) -> unit)(io.await(task(io)));
+pick :: (fn(h : &Box(P)) -> &i64)(&h.*.*.n);
+main :: (fn(io : Io) -> unit)({
+  r := pick(&g);
+  drive(io);
+  x := r.*;
+  println(&x);
+});
+export(main);

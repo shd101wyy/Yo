@@ -33,6 +33,7 @@ pragma(Pragma.AllowUnsafe);
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { AnyError } :: import("std/error");
+{ GenTypeInfo, gen_type_info, gen_type_info_of, record_gen_type, forget_gen_type } :: import("../shared/gen-types.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 {
   AstExpr,
@@ -111,7 +112,7 @@ pragma(Pragma.AllowUnsafe);
 { rejection_goes_on, loan_body_reopen, loan_body_end, loan_bodies_report } :: import("../loans/rejections.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
-{ TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
+{ TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_with_pointee, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_bool, t_with_resolution, t_some_t } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_some_type } :: import("../../types/guards.yo");
 { first_type_visit, type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_carries_origin, type_is_second_class, type_reaches_user_drop, note_gen_drop_uses_roots, note_gen_struct, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
@@ -138,7 +139,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { pattern_name_is_constant } :: import("../exprs/pattern-compile.yo");
 { add_comptime_var } :: import("../../env.yo");
-{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
+{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_projection_result_value, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
 { contract_reject_not_ghost_context, in_clause_scope, signature_part, snapshots_in_clause_scope, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
@@ -332,38 +333,6 @@ gen_body_item :: (fn() -> Option(Option(TypeValue)))(
 // ---------------------------------------------------------------------------
 // The generator types
 // ---------------------------------------------------------------------------
-/// One generator type: the struct `ty` the compiler writes for a `gen`
-/// instance, its item, and what the codegen reads to lay its frame out and
-/// emit its step (src/codegen/exprs/gen.yo).
-GenTypeInfo :: struct(
-  ty : TypeValue,
-  /// A `coro` instance's type: its value implements `Coroutine(resume)`
-  /// (COROUTINES §1), not `Iterator`.
-  is_coro : bool,
-  /// What a `yield` hands out: a generator's item, a coroutine's `Yield`.
-  item : TypeValue,
-  /// A coroutine's `R` and `Return` (`unit` for a generator).
-  resume : TypeValue,
-  ret : TypeValue,
-  /// What one step answers: `Option(item)`, the result of `next`, or
-  /// `CoroutineState(item, ret)`, the result of `resume`.
-  option_ty : TypeValue,
-  /// The `gen` call's position, `module:row:col`.
-  site : String,
-  /// The closure literal's function id: its capture struct
-  /// (`get_closure_capture_info`) and its yield analysis
-  /// (`get_gen_yield_analysis`).
-  closure_fid : String,
-  /// The evaluated closure literal (its captures' initializers) and its body.
-  closure : AstExpr,
-  body : AstExpr,
-  /// The instance key: the call's position, the function specialization that
-  /// evaluated it (`enclosing_instance`), the capture struct and the item.
-  key : String
-);
-derive(GenTypeInfo, Clone);
-/// The generator types, by struct id.
-(g_gen_types : RefCell(HashMap(String, GenTypeInfo))) = RefCell(HashMap(String, GenTypeInfo)).new(HashMap(String, GenTypeInfo).new());
 /// The struct id of each instance key.
 (g_gen_type_of_key : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// The instance keys each module made: `mm_invalidate_document` drops a
@@ -444,7 +413,7 @@ purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
     match(
       g_gen_type_of_key.with_mut({ k : k.clone() }(m) => m.remove(&k)),
       .Some(sid) => {
-        _gi := g_gen_types.with_mut({ sid }(m) => m.remove(&sid));
+        forget_gen_type(&sid);
       },
       .None => ()
     );
@@ -455,45 +424,10 @@ purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
 /// never emits one as a closure function.
 (g_gen_closure_fids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 all_gen_closure_fids :: (fn() -> ArrayList(String))(g_gen_closure_fids.with(s => s.iter().cloned().collect(ArrayList(String))));
-/// The generator type `ty` is, when it is one (the struct itself, or an
-/// `Impl(...)` that resolves to it).
-gen_type_info_of :: (fn(ty : &TypeValue) -> Option(GenTypeInfo))({
-  (cur : TypeValue) = Rc.clone(ty);
-  (hops : usize) = usize(0);
-  while(hops < usize(64), hops = (hops + usize(1)), {
-    match(
-      &cur,
-      Rc(.Struct({ id : sid })) => {
-        return(g_gen_types.with({ sid : &sid.* }(m) => m.get(sid.clone()).cloned()));
-      },
-      _ => ()
-    );
-    match(
-      some_resolution(&cur),
-      .Some(n) => {
-        cur = n;
-      },
-      .None => return(Option(GenTypeInfo).None)
-    );
-  });
-  Option(GenTypeInfo).None
-});
 /// The result type of the suspendable body whose frame is `t`, when it is a
 /// coroutine's: what a `return(v)` in its step stores (COROUTINES C3).
 coro_result_type_of :: (fn(t : &TypeValue) -> Option(TypeValue))(
   match(gen_type_info_of(t), .Some(gi) => if(gi.is_coro, Option(TypeValue).Some(Rc.clone(gi.ret)), Option(TypeValue).None), .None => Option(TypeValue).None)
-);
-/// The generator type with struct id `struct_id`.
-gen_type_info :: (fn(struct_id : &String) -> Option(GenTypeInfo))(
-  g_gen_types.with({ struct_id : &struct_id.* }(m) => m.get(struct_id.clone()).cloned())
-);
-/// Every generator type registered, for the codegen's pre-pass.
-all_gen_type_infos :: (fn() -> ArrayList(GenTypeInfo))(
-  g_gen_types.with(m => {
-    out := ArrayList(GenTypeInfo).new();
-    for(m, (_k, v) => out.push(v.clone()));
-    out
-  })
 );
 // ---------------------------------------------------------------------------
 // The slot's item
@@ -1162,7 +1096,7 @@ _gens_held_by :: (fn(ty : &TypeValue, out : &mut ArrayList(String), met : &mut A
   match(
     ty,
     Rc(.Struct({ id : sid, field_types : fts })) => {
-      if(g_gen_types.with({ sid : &sid.* }(m) => m.contains_key(sid.clone())), {
+      if(gen_type_info(sid).is_some(), {
         out.push(sid.clone());
       });
       (i : usize) = usize(0);
@@ -1595,7 +1529,7 @@ _new_gen_type :: (fn(struct_id : &String, site : &String, shape : &_BodyShape, b
   info := GenTypeInfo(ty : Rc.clone(ty), is_coro : shape.is_coro, item : Rc.clone(item), resume : Rc.clone(shape.resume), ret : Rc.clone(shape.ret), option_ty : option_ty, site : site.clone(), closure_fid : String.new(), closure : make_err_expr(), body : make_err_expr(), key : String.new());
   // Registered before the impls are evaluated: their members' builtins read
   // the item from here.
-  g_gen_types.with_mut({ sid : struct_id.clone(), info }(m) => m.insert(sid, info));
+  record_gen_type(struct_id, info);
   // Its `Drop` impl below is the compiler's, not a written one.
   note_gen_struct(struct_id);
   // A generator is an `Iterator`; a coroutine a `Coroutine(R)` (COROUTINES
@@ -1641,18 +1575,18 @@ _gen_type_for :: (
   );
   ty := match(made, .Some(t) => Rc.clone(t), .None => try(_new_gen_type(&`${_shape_prefix(shape)}${fnv1a64(key).to_string()}`, site, shape, _captures_borrow(closure_fid), env, ctx)));
   struct_id := match(&ty, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.new());
-  g_gen_types.with_mut({ sid : &struct_id, closure_fid : &closure_fid.*, closure : &closure.*, body : &body.*, key : &key.* }(m) => match(
-    m.get(sid.clone()).cloned(),
+  match(
+    gen_type_info(&struct_id),
     .Some(gi0) => {
       mut(gi) := gi0;
       gi.closure_fid = closure_fid.clone();
       gi.closure = Rc.clone(closure.*);
       gi.body = Rc.clone(body.*);
       gi.key = key.clone();
-      m.insert(sid.clone(), gi);
+      record_gen_type(&struct_id, gi);
     },
     .None => ()
-  ));
+  );
   g_gen_type_of_key.with_mut({ k : key.clone(), sid : struct_id.clone() }(m) => m.insert(k, sid));
   owned_keys_record(&g_gen_keys_owned, key);
   _register_markers(&struct_id, closure_fid, body, frame_types, env, ctx);
@@ -3558,7 +3492,15 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
   ret := match(
     &slot_ret,
     .Some(rt) => {
-      if(!is_never_type(&body_ty) && !is_some_type(&body_ty) && !are_types_compatible(&body_ty, rt), {
+      // A body whose `Return` is a reference ends in a place, as the body of a
+      // function with such a result does, and the node of that place has the
+      // type of its address.
+      tail_ty := match(
+        &body_ty,
+        Rc(.Pointer(pointee)) => if(t_slot_is_borrow(rt) && is_projection_result_value(&body, ctx), t_slot_with_pointee(rt, pointee), Rc.clone(body_ty)),
+        _ => Rc.clone(body_ty)
+      );
+      if(!is_never_type(&body_ty) && !is_some_type(&body_ty) && !are_types_compatible(&tail_ty, rt), {
         try(
           _raise(
             &ast_expr_token(&body),
@@ -5551,11 +5493,7 @@ export(
   leave_anonymous_body,
   reject_await_in_gen_body,
   gen_body_item,
-  GenTypeInfo,
-  gen_type_info,
-  gen_type_info_of,
   coro_result_type_of,
-  all_gen_type_infos,
   all_gen_closure_fids,
   evaluate_gen,
   evaluate_coro,
