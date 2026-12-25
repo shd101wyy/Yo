@@ -10,8 +10,7 @@ fs_file :: import("std/fs/file");
 { assert } :: import("std/assert");
 { env } :: import("std/env");
 { DirEntry, read_dir } :: import("std/fs/dir");
-{ mm_invalidate_document, mm_load_file, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
-{ module_cache_keys } :: import("../../src/evaluator/module-loader.yo");
+{ mm_load_file, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
 { CheckKind, token_position } :: import("../../src/yir/body.yo");
 { dump_body } :: import("../../src/yir/dump.yo");
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
@@ -210,18 +209,6 @@ judge_program :: (fn(path : &String, bodies : &mut Bodies, io : Io) -> bool)({
   });
   good
 });
-/// Forget every cached module outside std, so that the next file starts as the
-/// first one did. std stays: its bodies are lowered once and stay in `Bodies`.
-forget_programs :: (fn() -> unit)({
-  std_prefix := `${resolve_std_path().replace("file://", "")}/`;
-  keys := module_cache_keys();
-  for(&keys, key => {
-    file := key.replace("file://", "");
-    if(!file.starts_with(std_prefix.clone()), {
-      _ := mm_invalidate_document(&file);
-    });
-  });
-});
 /// The list of the fixtures that do not come out as their directory says, with
 /// the reason: `<fixture><TAB><outcome><TAB><reason>`.
 KNOWN_FIXTURES :: "./tests/spec/prove-yir-known.tsv";
@@ -232,8 +219,12 @@ KNOWN_FIXTURES :: "./tests/spec/prove-yir-known.tsv";
 ///   `elision/*-proved`: every check is proved.
 /// One that does not is listed in `KNOWN_FIXTURES` with its outcome
 /// (`no-check`: the file has no check in a lowered body; `all-proved`;
-/// `unproved`; `refuted`, by a query that leaves nothing out) and the reason; a row whose fixture no longer has that outcome
-/// fails too. Only the files `i` with `i % stripes == stripe` are asked.
+/// `unproved`; `refuted`, by a query that leaves nothing out) and the reason;
+/// a row whose fixture no longer has that outcome fails too. Only the files
+/// `i` with `i % stripes == stripe` are asked.
+///
+/// All files are evaluated in one process, as `yo check` does with a list:
+/// what one file lowered of std is not lowered again for the next.
 sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes > usize(0))) -> bool)({
   mut(known) := ArrayList(ArrayList(String)).new();
   match(
@@ -271,7 +262,6 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
     name := names(n).clone();
     path := `tests/spec/fixtures/${name}`;
     text := io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).unwrap_or(String.new());
-    forget_programs();
     loaded := lower_file(&path, &mut bodies, io);
     judged := judge_bodies(&bodies, &bodies_of(&bodies, &path), true);
     mut(open) := ArrayList(String).new();
@@ -307,4 +297,4 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
   println(`${asked} fixtures, ${bad} not as they must be`);
   (asked > usize(0)) && (bad == usize(0))
 });
-export(forget_programs, sweep_fixtures, env_is_on, lower_file, Judged, kind_name, judge_bodies, bodies_of, row_of, judge_program);
+export(sweep_fixtures, env_is_on, lower_file, Judged, kind_name, judge_bodies, bodies_of, row_of, judge_program);
