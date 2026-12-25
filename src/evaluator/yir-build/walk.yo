@@ -376,6 +376,14 @@ Lower :: struct(
   /// locals: what `result_unions` reads to say what the result holds.
   param_tables : ArrayList(TypePositions),
   param_locals : ArrayList(LocalId),
+  /// The parameters `declare_param` added whose rows are not entered yet,
+  /// each with its slot in the function type (`enter_param_rows`).
+  pending_params : ArrayList(LocalId),
+  pending_slots : ArrayList(TypeValue),
+  /// The positions of type variables that are `static` in this instance,
+  /// each by its key (`_variable_key`): those at which the own type of one
+  /// parameter at least is `static` (`_note_static_slots`).
+  static_slots : ArrayList(String),
   /// A whole local that an operand list moved into a settling temporary,
   /// and that temporary (`_settle_operand`). A scheduled drop of the local
   /// met while it holds nothing drops the temporary, if that still holds
@@ -627,6 +635,9 @@ impl(
       foreign : HashMap(String, Option(OriginId)).new(),
       param_tables : ArrayList(TypePositions).new(),
       param_locals : ArrayList(LocalId).new(),
+      pending_params : ArrayList(LocalId).new(),
+      pending_slots : ArrayList(TypeValue).new(),
+      static_slots : ArrayList(String).new(),
       settled : HashMap(LocalId, LocalId).new(),
       own_hidden : match(result_ty, Rc(.SomeT({ resolution : hidden })) => if(hidden.is_some(), Option(TypeValue).Some(Rc.clone(result_ty.*)), Option(TypeValue).None), _ => Option(TypeValue).None),
       as_built : Option(AstExpr).None
@@ -811,7 +822,9 @@ impl(
   }),
   /// Add the local of a parameter: as `declare` with `LocalKind.Param`, and
   /// its origin rows are read from `sig`, the parameter's slot in the body's
-  /// function type (`enter_param_origins`).
+  /// function type (`enter_param_origins`). The rows are entered when every
+  /// parameter has its local (`enter_param_rows`): what a type variable's
+  /// position is in this instance is read from all of them.
   declare_param : (
     fn(
       self : &mut Self,
@@ -828,9 +841,67 @@ impl(
     ty := variable_slot_type(v);
     l := self._add(LocalKind.Param, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
     _old := self.vars.insert(key, l);
-    try(self.enter_param_origins(l, sig));
-    try(self._enter_inside(l, sig));
+    self.pending_params.push(l);
+    self.pending_slots.push(Rc.clone(sig.*));
     .Ok(l)
+  }),
+  /// Enter the origin rows of the parameters `declare_param` added since
+  /// the last call, in the order they were declared, each followed by what
+  /// its slot says stands inside a reference (`_enter_inside`). First each
+  /// one's own type is read for the positions of type variables that are
+  /// `static` in this instance (`_note_static_slots`), so that a position
+  /// of a variable has one origin in every parameter, whichever comes first.
+  enter_param_rows : (
+    fn(self : &mut Self, ensures(match(&r, .Ok(_) => (self.pending_params.is_empty() && (self.b.body.positions.len() >= old(self.b.body.positions.len()))), .Err(_) => true))) -> (r : Result(unit, Stop))
+  )({
+    locals := self.pending_params.clone();
+    slots := self.pending_slots.clone();
+    self.pending_params = ArrayList(LocalId).new();
+    self.pending_slots = ArrayList(TypeValue).new();
+    (mut(i) : usize) = usize(0);
+    while((i < locals.len()) && (i < slots.len()), i = (i + usize(1)), {
+      self._note_static_slots(locals(i), &slots(i));
+    });
+    (mut(j) : usize) = usize(0);
+    while((j < locals.len()) && (j < slots.len()), j = (j + usize(1)), {
+      try(self.enter_param_origins(locals(j), &slots(j)));
+      try(self._enter_inside(locals(j), &slots(j)));
+    });
+    .Ok(())
+  }),
+  /// Note the positions of type variables at which the own type of the
+  /// parameter `l` is `static`, where `sig`, its slot in the function type,
+  /// has the shape of that type under the instance's bindings. The own type
+  /// is what the evaluator typed the parameter with in THIS instance, and
+  /// the evaluator makes one instance for each set of positions at which
+  /// the parameters' types are `static`: a body may rely on `static` there
+  /// and nowhere else. The value a binder has in the root's scope is not
+  /// read for it: two instances whose type arguments differ by an origin
+  /// alone (`W(&(str, static))` and `W(&str)`) can read one value there
+  /// (tests/origins/unsound/static-instance-method.yo).
+  _note_static_slots : (
+    fn(self : &mut Self, l : LocalId, sig : &TypeValue, requires(usize(l) < self.b.body.locals.len()), ensures(self.static_slots.len() >= old(self.static_slots.len()))) -> unit
+  )({
+    local_ty := Rc.clone(self.b.body.locals(usize(l)).ty);
+    own := match(positions(&mut self.types, &type_view(&local_ty)), .Ok(t) => t, .Err(_) => return(()));
+    slot := TypeView(ty : Rc.clone(sig.*), bindings : self.bindings.clone());
+    declared := match(positions(&mut self.types, &slot), .Ok(t) => t, .Err(_) => return(()));
+    if(declared.positions.len() != own.positions.len(), {
+      return(());
+    });
+    (mut(k) : usize) = usize(0);
+    while(k < declared.positions.len(), k = (k + usize(1)), {
+      match(
+        &declared.positions(k).variable,
+        .Some(found) => {
+          key := _variable_key(found);
+          if(is_static_origin(&own.positions(k).origin) && !self.static_slots.contains(&key), {
+            self.static_slots.push(key);
+          });
+        },
+        .None => ()
+      );
+    });
   }),
   /// Add the local of a declaration that the evaluator gives the slot type
   /// `T` and that holds a borrow: a pattern binding below a `Box`, an `Rc`,
@@ -1175,8 +1246,9 @@ impl(
   /// `positions(T)`:
   ///
   /// - a position inside a type variable or `Self`: the variable's own named
-  ///   origin `'T.i`, the same in every local; where the local's own type
-  ///   in the instance is `static` there, `'static`; in a local
+  ///   origin `'T.i`, the same in every local; where the own type of a
+  ///   parameter of the instance is `static` at that position of the
+  ///   variable (`_note_static_slots`), `'static` in every local; in a local
   ///   outside the signature, no row unless the signature entered that
   ///   origin (the variable is another function's);
   /// - `static`, and every position of a module-level binding: `'static`;
@@ -1290,23 +1362,17 @@ impl(
     local := self.b.body.locals(usize(l)).clone();
     label := match(&local.name, .Some(n) => n.clone(), .None => match(local.kind, .Result => String.from("result"), .Captures => String.from("captures"), _ => `_${l}`));
     unions := if(local.kind == LocalKind.Result, result_unions(&self.param_tables, table), ArrayList(ResultUnion).new());
-    // The local's own type, position by position, when it has the table's
-    // shape: what the evaluator typed the local with in THIS instance.
-    own := match(positions(&mut self.types, &type_view(&local.ty)), .Ok(t) => if(t.positions.len() == table.positions.len(), Option(TypePositions).Some(t), Option(TypePositions).None), .Err(_) => Option(TypePositions).None);
     (mut(k) : usize) = usize(0);
     while(k < table.positions.len(), k = (k + usize(1)), {
       p := table.positions(k).clone();
-      // What the instance binds a type variable to is `static` at this
-      // position (`A := &(str, static)`, the pointee of a `Dyn`): the
-      // position is `'static`, as it is in every local of the instance,
-      // whose types are the substituted ones. The local's own type says so,
-      // not the value the binder has in the root's scope: two instances
-      // whose type arguments differ by an origin alone (`W(&(str, static))`
-      // and `W(&str)`) can read one value there, and the second would be
-      // given a `'static` it does not have
-      // (tests/origins/unsound/static-instance-method.yo). Where the two
-      // tables differ in shape the position keeps the variable's origin.
-      static_here := (p.variable.is_some() && match(&own, .Some(t) => is_static_origin(&t.positions(k).origin), .None => false));
+      // A position inside a type variable that is `static` in this
+      // instance (`A := &(str, static)`, the pointee of a `Dyn`) is
+      // `'static` in every local, as the variable's own origin would be the
+      // same in every local: what the parameters' own types say
+      // (`_note_static_slots`), all of them, so `v : T` is `'static` where
+      // `dst : &mut Option(T)` is, although the evaluator typed `v` with an
+      // elided origin (tests/origins/unsound/static-generic-fn-store-pos.yo).
+      static_here := match(&p.variable, .Some(found) => self.static_slots.contains(&_variable_key(found)), .None => false);
       if(!p.per_call && static_here, {
         o := self._named_origin(String.from("static"), OriginKind.Static);
         self._row_named(l, k, o);
