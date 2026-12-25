@@ -1264,6 +1264,10 @@ _v3 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
 /// one C type, and whether the predicate holds is the verifier's subject.
 /// So the pointees of two references of one mutability are compared the
 /// same way, and the refined type stays on the local and in the signature.
+///
+/// The labels of a tuple are names for its fields and no part of what it is:
+/// `(t2 : Tuple(a : i32, b : bool)) = t` copies the value of `t : Tuple(i32,
+/// bool)`. Two tuples are one type when their fields are, in order.
 _same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_type(a) && is_float_type(b)))) -> (same : bool))({
   x := step_base(a);
   y := step_base(b);
@@ -1272,6 +1276,18 @@ _same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_typ
     Rc(.Reference(x_pointee, x_mut, _)) => match(
       &y,
       Rc(.Reference(y_pointee, y_mut, _)) => ((x_mut.* == y_mut.*) && recur(x_pointee, y_pointee)),
+      _ => are_types_compatible_exact(&x, &y)
+    ),
+    Rc(.Tuple(_, x_fields)) => match(
+      &y,
+      Rc(.Tuple(_, y_fields)) => {
+        (mut(same) : bool) = (x_fields.len() == y_fields.len());
+        (mut(i) : usize) = usize(0);
+        while(same && (i < x_fields.len()), i = (i + usize(1)), {
+          same = _same_type(&x_fields.*.items(i), &y_fields.*.items(i));
+        });
+        same
+      },
       _ => are_types_compatible_exact(&x, &y)
     ),
     _ => are_types_compatible_exact(&x, &y)

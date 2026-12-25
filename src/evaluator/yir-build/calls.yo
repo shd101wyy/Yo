@@ -962,7 +962,9 @@ _type_args_of :: (
     is_type_param := (flags(k) && match(fn_param_slots(declared).get(k), .Some(slot) => is_type_hierarchy_type(&t_slot_pointee(&slot)), .None => false));
     if(is_type_param, {
       label := match(labels.get(k), .Some(l) => l, .None => return(.Err(lx.fault("type-argument", `a compile-time parameter of \`${_callee_name(node)}\` has no name`, node))));
-      ty := match(_written_type(lx, node, &label, k), .Some(t) => t, .None => return(.Err(lx.fault("type-argument", `nothing gives the type parameter \`${label}\` of \`${_callee_name(node)}\` at this call`, node))));
+      // One with no argument has its default, which the instance captures.
+      given := match(callee, .Some(value) => match(_captured(value, &label), .Some(Rc(.TypeVal(t))) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None), .None => Option(TypeValue).None);
+      ty := match(_written_type(lx, node, &label, k), .Some(t) => t, .None => match(given, .Some(t) => t, .None => return(.Err(lx.fault("type-argument", `nothing gives the type parameter \`${label}\` of \`${_callee_name(node)}\` at this call`, node)))));
       entries.push(TypeArg(name : label, ty : stored_type(&ty, true)));
     });
   });
@@ -1320,7 +1322,10 @@ _trait_signature :: (
   scope := if(through_bound, Option(EvalValue).None, Option(EvalValue).Some(Rc.clone(value)));
   mut(entries) := ArrayList(TypeArg).new();
   _push_impl_origins(lx, node, &scope, &written, &labels, &mut entries);
-  if(!_origins_are_bound(&written, &labels, &entries) || (!through_bound && !entries.is_empty()), {
+  // A default of the trait has the trait's own type, and no origin of the impl
+  // is in it.
+  is_default := (!through_bound && _is_spelled(&get_func_type(def), &String.from("Self")));
+  if(!_origins_are_bound(&written, &labels, &entries) || (!through_bound && !is_default && !entries.is_empty()), {
     return(.None);
   });
   binders := _binders_of(&written);

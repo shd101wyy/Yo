@@ -83,12 +83,12 @@ _arg :: (fn(lx : &Lower, node : &AstExpr, i : usize, ensures(match(&r, .Ok(_) =>
     Rc(.Atom(_, _)) => .Err(lx.fault("shape", `a binding is not an atom`, node))
   )
 );
-/// The name a binder binds: the atom itself, or the first argument of
-/// `(x : T)` and of a borrow's binder (`__yo_mut(y)`, `__yo_imm(y, T)`).
-_name_atom :: (fn(lx : &Lower, binder : &AstExpr, ensures(match(&r, .Ok(a) => ast_expr_is_atom(a), .Err(_) => true))) -> (r : Result(AstExpr, Stop)))({
-  atom := if(ast_expr_is_atom(binder), Rc.clone(binder.*), try(_arg(lx, binder, usize(0))));
-  if(ast_expr_is_atom(&atom), .Ok(atom), .Err(lx.fault("shape", `a binder binds no name`, binder)))
-});
+/// The name a binder binds: the atom itself, or the innermost first argument of
+/// `(x : T)`, of a borrow's binder (`__yo_mut(y)`, `__yo_imm(y, T)`) and of
+/// `(comptime(x) : T)`.
+_name_atom :: (fn(lx : &Lower, binder : &AstExpr, ensures(match(&r, .Ok(a) => ast_expr_is_atom(a), .Err(_) => true))) -> (r : Result(AstExpr, Stop)))(
+  if(ast_expr_is_atom(binder), .Ok(Rc.clone(binder.*)), _name_atom(lx, &try(_arg(lx, binder, usize(0)))))
+);
 /// The variable `name` that the binding `node` made: the innermost one of
 /// that name in the scope `node` was recorded in, which holds what `node`
 /// binds (the binder's own record is older than the binding).
@@ -101,11 +101,34 @@ _variable_named :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(mat
   )
 });
 /// The variable `node` binds to the name `atom`. `_` is bound to a name the
-/// evaluator made, which the atom's record holds.
+/// evaluator made, which the atom's record holds. A binding that is a whole
+/// body (`(fn() -> unit)(x := f())`) shares its node with the body, whose
+/// record is of the scope after the body ended: `x` is not in it, and a
+/// variable of that name in it is an outer one. The atom's record holds the
+/// scope just after the binding, so it is asked when the node's has no
+/// variable the atom declares.
 _bound_variable :: (fn(lx : &Lower, node : &AstExpr, atom : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(Variable, Stop)))({
   written := ast_expr_text(atom).*.clone();
-  name := match(lx.info_opt(atom), .Some(ai) => match(ai.variable_name(), .Some(n) => n, .None => written), .None => written);
-  _variable_named(lx, node, &name)
+  own := lx.info_opt(atom);
+  name := match(&own, .Some(ai) => match(ai.variable_name(), .Some(n) => n, .None => written), .None => written);
+  found := _variable_named(lx, node, &name);
+  if(match(&found, .Ok(v) => _declares(atom, v), .Err(_) => false), {
+    return(found);
+  });
+  match(
+    own,
+    .Some(ai) => match(
+      scope_variables(ast_expr_id(atom), &ai.env(), &name).last().cloned(),
+      .Some(v) => if(_declares(atom, &v), .Ok(v), found),
+      .None => found
+    ),
+    .None => found
+  )
+});
+/// Whether `atom` is the name that declares `v`.
+_declares :: (fn(atom : &AstExpr, v : &Variable, ensures(!r || (ast_expr_token(atom).*.row == v.*.*.token.*.row))) -> (r : bool))({
+  at := ast_expr_token(atom);
+  (at.*.row == v.*.*.token.*.row) && (at.*.column == v.*.*.token.*.column) && (at.*.module_path.* == v.*.*.token.*.module_path.*)
 });
 /// Whether the binder spells the type of what it binds: `(x : T)`, and
 /// `(y : &T) = &p`, which the parser makes `__yo_imm(y, T)`.
