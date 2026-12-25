@@ -14,7 +14,7 @@
 { AnyError } :: import("std/error");
 { is_type_val } :: import("../value.yo");
 { EvalContext } :: import("../evaluator/context.yo");
-{ borrow_facts_on, pass_decides, loan_errors_take, rejection_goes_on, unowned_rejection_goes_on } :: import("../evaluator/loans/rejections.yo");
+{ borrow_facts_on, pass_decides, loan_errors_take, note_signature_rejection, rejection_goes_on, unowned_rejection_goes_on } :: import("../evaluator/loans/rejections.yo");
 { TypeValue, t_refine_inner } :: import("./definitions.yo");
 { is_counted_handle_type, is_reference_enum_type, is_weak_handle_type, unique_box_payload_type } :: import("./guards.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("./creators.yo");
@@ -144,6 +144,13 @@ raise_unowned_violation :: (fn(err : &YoError, ctx : &EvalContext, ensures(raise
   if(!propagate_def_time_errors() && unowned_rejection_goes_on(err, ctx.is_in_function_call_checking_phase), {
     return(.Ok(()));
   });
+  _flag_and_raise(err, ctx)
+});
+/// `raise_flow_violation` for a rule about signatures, which the loan-facts
+/// pass does not own whatever its code is (LOAN_FACTS_PASS.md §6.6): it is
+/// raised under every knob.
+raise_signature_violation :: (fn(err : &YoError, ctx : &EvalContext, ensures(raised.is_err())) -> (raised : Result(unit, AnyError)))({
+  note_signature_rejection(err);
   _flag_and_raise(err, ctx)
 });
 _flag_and_raise :: (fn(err : &YoError, ctx : &EvalContext, ensures(raised.is_err())) -> (raised : Result(unit, AnyError)))({
@@ -1048,6 +1055,7 @@ export(
   raise_unowned_violation,
   raise_rejection,
   raise_pass_errors,
+  raise_signature_violation,
   reraise_flow_violation,
   alias_group_root,
   require_ref_own_argument_exclusivity,
