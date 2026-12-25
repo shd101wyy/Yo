@@ -30,7 +30,8 @@
 //! object has external linkage and default visibility, as the prototypes of
 //! the C chunks have, so an IR chunk and a C chunk call each other by name. A
 //! declaration also links against a helper that chunk 0 defines with hidden
-//! visibility. Only the constants of `bytes_data` are private to their file.
+//! visibility. Only the constants of `bytes_data` and
+//! `object_data` are private to their file.
 //!
 //! This directory's core imports `std/`, `src/types/`, `src/yir/` and the
 //! layout module, and nothing of the evaluator (LOWERED_IR §16.1 item 5).
@@ -130,9 +131,14 @@ derive(ValueDef, Clone);
 /// number among that function's values, and where it comes from.
 ValueRow :: struct(ty : IrType, owner : u32, number : u32, def : ValueDef);
 derive(ValueRow, Clone);
+/// A piece of a constant: bytes, or the address of a function or of another
+/// object, as wide as a pointer.
+DataPart :: enum(Bytes(bytes : ArrayList(u8)), Address(of : IrValue));
+derive(DataPart, Clone);
 /// An object outside the functions. `Extern` is a symbol the C unit defines.
-/// `Bytes` is a constant of this file no other file can name.
-DataRow :: enum(Extern(name : String), Bytes(bytes : ArrayList(u8), align : usize));
+/// The other two are constants of this file no other file can name; the parts
+/// of an `Object` follow each other with nothing between them.
+DataRow :: enum(Extern(name : String), Bytes(bytes : ArrayList(u8), align : usize), Object(parts : ArrayList(DataPart), align : usize));
 derive(DataRow, Clone);
 /// What a symbol name stands for.
 Symbol :: enum(Fn(f : IrFn), Data(address : IrValue));
@@ -587,6 +593,27 @@ impl(
   bytes_data : (fn(self : &mut Self, bytes : &[u8], align : usize, ensures((self.data.len() == (old(self.data.len()) + usize(1))) && (self.values(usize(v.id)).ty == IrType.Ptr))) -> (v : IrValue))({
     self._expect_align("bytes_data", align);
     self.data.push(DataRow.Bytes(bytes.to_owned(), align));
+    self._value(IrType.Ptr, NO_FN, ValueDef.DataAddr(u32(self.data.len() - usize(1))))
+  }),
+  /// The address of a constant of this file that holds `parts` one after the
+  /// other, a constant. What pads a field to its place is bytes of a part.
+  object_data : (fn(self : &mut Self, parts : &ArrayList(DataPart), align : usize, ensures((self.data.len() == (old(self.data.len()) + usize(1))) && (self.values(usize(v.id)).ty == IrType.Ptr))) -> (v : IrValue))({
+    op := "object_data";
+    self._expect_align(op, align);
+    for(
+      parts,
+      part => match(
+        part,
+        .Bytes(_) => (),
+        .Address(of) => {
+          fixed := match(&self.values(usize(of.id)).def, .FnAddr(_) => true, .DataAddr(_) => true, _ => false);
+          if(!fixed, {
+            _refuse(self, op, String.from("a part is an address no linker knows"));
+          });
+        }
+      )
+    );
+    self.data.push(DataRow.Object(parts.clone(), align));
     self._value(IrType.Ptr, NO_FN, ValueDef.DataAddr(u32(self.data.len() - usize(1))))
   }),
   // -------------------------------------------------------------------------
@@ -1192,7 +1219,7 @@ impl(
 export(IrType, I1, I8, I16, I32, I64, I128, AggregateType);
 export(IrValue, IrBlock, IrFn, IrSig, MetaId, NO_FN);
 export(AbiAttr, Slot, Signature, FnAttr);
-export(ValueDef, ValueRow, DataRow, Symbol);
+export(ValueDef, ValueRow, DataPart, DataRow, Symbol);
 export(BinaryOp, IntCompare, FloatCompare, CastOp, OverflowOp, Overflow, CallTarget, Rows, SwitchCase, Inst);
 export(InstRow, AllocaRow, BlockState, BlockRow, BodyRow, FnRow);
 export(f64_bits, Writer);

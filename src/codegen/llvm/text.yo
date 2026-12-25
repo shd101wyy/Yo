@@ -19,6 +19,7 @@
   IrBlock,
   AbiAttr,
   FnAttr,
+  DataPart,
   DataRow,
   BinaryOp,
   IntCompare,
@@ -161,7 +162,8 @@ _data_symbol :: (fn(w : &Writer, id : u32, ensures(text.len() > usize(0))) -> (t
     &w.data(usize(id)),
     .Extern(name) => _symbol(name),
     // `Writer` refuses a name that starts with a dot, so this is nobody's.
-    .Bytes(_, _) => `@.d${id}`
+    .Bytes(_, _) => `@.d${id}`,
+    .Object(_, _) => `@.d${id}`
   )
 );
 /// `v` without its type.
@@ -187,6 +189,38 @@ _type_of :: (fn(w : &Writer, v : IrValue, ensures(ty == w.values(usize(v.id)).ty
 /// `v` with its type before it.
 _typed :: (fn(w : &Writer, v : IrValue, ensures(text.len() > usize(0))) -> (text : String))(`${w.type_text(_type_of(w, v))} ${_operand(w, v)}`);
 _block :: (fn(w : &Writer, b : IrBlock, ensures(text.len() > usize(0))) -> (text : String))(`b${w.blocks(usize(b.id)).number}`);
+/// `bytes` as a constant with its type before it.
+_bytes_text :: (fn(bytes : &[u8], ensures(text.len() > bytes.len())) -> (text : String))({
+  (mut(empty) : bool) = true;
+  (mut(i) : usize) = usize(0);
+  while(empty && (i < bytes.len()), i = (i + usize(1)), {
+    empty = (bytes(i) == u8(0));
+  });
+  if(empty && (bytes.len() > usize(0)), `[${bytes.len()} x i8] zeroinitializer`, `[${bytes.len()} x i8] c"${_quoted(bytes)}"`)
+});
+/// The parts of a constant as a packed struct: no byte is between two.
+_object_text :: (fn(w : &Writer, parts : &ArrayList(DataPart), ensures(text.len() > usize(0))) -> (text : String))({
+  mut(types) := String.new();
+  mut(values) := String.new();
+  for(parts.indices(), i => {
+    if(i > usize(0), {
+      types.push_str(", ");
+      values.push_str(", ");
+    });
+    match(
+      &parts.*(i),
+      .Bytes(bytes) => {
+        types.push_str(`[${bytes.len()} x i8]`.as_str());
+        values.push_str(_bytes_text(&bytes.*.*).as_str());
+      },
+      .Address(of) => {
+        types.push_str("ptr");
+        values.push_str(_typed(w, of.*).as_str());
+      }
+    );
+  });
+  `<{ ${types} }> <{ ${values} }>`
+});
 /// The ABI attribute `abi` with a space before it, nothing when there is none.
 _abi :: (fn(abi : AbiAttr, clang : u32, ensures(abi == AbiAttr.None == text.is_empty())) -> (text : String))(
   match(
@@ -440,7 +474,8 @@ write_text :: (fn(w : &Writer, clang : u32, ensures(text.is_empty() == (w.fns.is
     match(
       &w.data(i),
       .Extern(_) => o.text.push_str(`${name} = external global i8\n`.as_str()),
-      .Bytes(bytes, align) => o.text.push_str(`${name} = private constant [${bytes.len()} x i8] c"${_quoted(&bytes.*.*)}", align ${align}\n`.as_str())
+      .Bytes(bytes, align) => o.text.push_str(`${name} = private constant ${_bytes_text(&bytes.*.*)}, align ${align}\n`.as_str()),
+      .Object(parts, align) => o.text.push_str(`${name} = private constant ${_object_text(w, parts)}, align ${align}\n`.as_str())
     );
   });
   for(

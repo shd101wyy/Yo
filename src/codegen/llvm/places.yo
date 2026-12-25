@@ -85,6 +85,9 @@ unprinted :: (fn(why : Why, detail : String, ensures(u.why == why)) -> (u : Unpr
 // ---------------------------------------------------------------------------
 // The printer
 // ---------------------------------------------------------------------------
+/// The object of a static of the body being printed.
+KnownObject :: enum(Unmade, Making, Made(at : IrValue));
+derive(KnownObject, Copy, Clone);
 /// The printer of one module: the writer it fills and what holds for each
 /// body. The target is the compiler's current one, which `integer_layout`
 /// reads too.
@@ -99,8 +102,12 @@ Printer :: struct(
   /// The slot of each local of the body being printed, made when the local is
   /// first met.
   slots : ArrayList(Option(IrValue)),
+  /// The object of each static of that body, made when it is first named.
+  statics : ArrayList(KnownObject),
   /// The bytes of the module's texts, one object for equal ones.
-  texts : HashMap(String, IrValue)
+  texts : HashMap(String, IrValue),
+  /// The module's objects of statics, by the static's name and its bytes.
+  objects : HashMap(String, IrValue)
 );
 impl(
   Printer,
@@ -113,7 +120,9 @@ impl(
       word : word,
       site_path : site_path,
       slots : ArrayList(Option(IrValue)).new(),
-      texts : HashMap(String, IrValue).new()
+      statics : ArrayList(KnownObject).new(),
+      texts : HashMap(String, IrValue).new(),
+      objects : HashMap(String, IrValue).new()
     )
   }),
   /// Forget the body before: `body` is printed next.
@@ -121,6 +130,10 @@ impl(
     self.slots.clear();
     for(body.locals.indices(), _i => {
       self.slots.push(Option(IrValue).None);
+    });
+    self.statics.clear();
+    for(body.statics.indices(), _i => {
+      self.statics.push(KnownObject.Unmade);
     });
   }),
   /// The `usize` constant `n`.
@@ -593,16 +606,31 @@ _tag_of :: (fn(p : &Printer, base : &TypeValue, ensures(match(&r, .Ok(_) => true
     _ => .Err(unprinted(Why.Layout, `${type_to_string_for_message(base)} has no tag`))
   )
 });
-/// The tag constant of variant `v`.
-_tag_constant :: (fn(p : &mut Printer, base : &TypeValue, v : usize, ty : IrType, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+/// The tag of a variant: the byte it is at, its size and its value.
+TagBytes :: struct(at : usize, size : usize, value : i64);
+derive(TagBytes, Copy, Clone);
+/// The discriminant of variant `v`, which a tag of type `ty` holds.
+_discriminant :: (fn(base : &TypeValue, v : usize, ty : IrType, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(i64, Unprinted)))({
   all := try(_discriminants(base));
   d := match(all.get(v).copied(), .Some(d) => d, .None => return(.Err(unprinted(Why.Form, `${type_to_string_for_message(base)} has no variant ${v}`))));
   bits := match(ty, .Int(n) => n, _ => u32(0));
   if(!_fits_tag(d, bits), {
     return(.Err(unprinted(Why.Layout, `the discriminant ${d} does not fit the tag of ${type_to_string_for_message(base)}`)));
   });
-  .Ok(p.w.const_int(ty, d))
+  .Ok(d)
 });
+/// The tag variant `v` of the enum `base` has, `.None` for an enum kept as a
+/// nullable pointer.
+tag_bytes :: (fn(p : &Printer, base : &TypeValue, v : usize, ensures(match(&r, .Ok(.Some(tag)) => (tag.size > usize(0)), _ => true))) -> (r : Result(Option(TagBytes), Unprinted)))(
+  match(
+    try(_tag_of(p, base)),
+    .Some(tag) => {
+      size := match(tag.1, .Int(bits) => usize(bits / u32(8)), _ => usize(1));
+      .Ok(.Some(TagBytes(at : tag.0, size : size, value : try(_discriminant(base, v, tag.1)))))
+    },
+    .None => .Ok(.None)
+  )
+);
 /// Make the bytes at `at` a value of variant `v` of the enum `base`, its
 /// payload fields aside. An enum kept as a nullable pointer is null for the
 /// variant without a payload; the other one is its payload.
@@ -610,7 +638,7 @@ store_variant :: (fn(p : &mut Printer, base : &TypeValue, v : usize, at : IrValu
   match(
     try(_tag_of(p, base)),
     .Some(tag) => {
-      constant := try(_tag_constant(p, base, v, tag.1));
+      constant := p.w.const_int(tag.1, try(_discriminant(base, v, tag.1)));
       align := try(_shape_layout_at(p, &TypeShape.Scalar(kind : ScalarKind.Int(bytes : match(tag.1, .Int(bits) => u8(bits / u32(8)), _ => u8(1)))))).align;
       beside := offset_from(p, at, tag.0);
       p.w.emit_store(constant, beside, align);
@@ -666,7 +694,7 @@ variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(
   mut(cases) := ArrayList(SwitchCase).new();
   mut(arms) := ArrayList(IrBlock).new();
   for(all.indices(), i => {
-    value := try(_tag_constant(p, &base, i, tag.1));
+    value := p.w.const_int(tag.1, try(_discriminant(&base, i, tag.1)));
     arm := p.w.new_block();
     arms.push(arm);
     cases.push(SwitchCase(value : value, target : arm));
@@ -683,6 +711,6 @@ variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(
   p.w.start_block(joined);
   .Ok(p.w.emit_load(word, slot, usize(p.target.pointer_size_bits / u32(8))))
 });
-export(Why, why_name, Unprinted, unprinted, Printer);
+export(Why, why_name, Unprinted, unprinted, KnownObject, Printer);
 export(Hold, Kept, Held, layout_at, kept_of, load, store, offset_from);
-export(field_offset, payload_offset, Spot, slot_of, spot_of, store_variant, variant_index);
+export(field_offset, payload_offset, Spot, slot_of, spot_of, TagBytes, tag_bytes, store_variant, variant_index);
