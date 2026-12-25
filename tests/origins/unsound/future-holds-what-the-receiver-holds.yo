@@ -1,0 +1,22 @@
+// expect: E0909
+// `h` outlives the future; what it holds when the future is made does not.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+H :: struct(r : &String);
+_work :: (fn(r : &String, io : Io) -> Impl(Future(unit)))(
+  io.async({ r }(io : Io) => {
+    println(`${r.*}`);
+  })
+);
+impl(H, go : (fn(self : &Self, io : Io) -> Impl(Future(unit)))(_work(self.r, io)));
+main :: (fn(io : Io) -> unit)({
+  x := String.from("a string of main, long enough for the heap");
+  mut(h) := H(r : &x);
+  fut := {
+    y := String.from("a string of the block, long enough for the heap");
+    h = H(r : &y);
+    h.go(io)
+  };
+  io.await(fut);
+});
+export(main);
