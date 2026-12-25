@@ -115,6 +115,10 @@ _maker :: (fn(body : &Body, l : LocalId, ensures(match(s, .Some(at) => (usize(at
   });
   .None
 });
+/// Local `l` is a reference (`r := &x`, a parameter `r : &T`).
+_is_reference_local :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!is || (usize(l) < body.locals.len()))) -> (is : bool))(
+  match(&step_base(&body.locals(usize(l)).ty), Rc(.Reference(_, _, _)) => true, _ => false)
+);
 /// Local `l` in a sentence: its name in backquotes, or what it is. A value
 /// with no name is named by the call that made it, and a reference with no
 /// name by the place it borrows.
@@ -149,8 +153,16 @@ _who :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), e
         .Assign(_, rv) => match(
           rv,
           .Ref(is_mut, place, _) => {
-            // A value with no name that was made before this one.
             root := body.places(usize(place.*)).local;
+            // `r` handed to a call is lent on as `&r.*`: it is `r` that borrows.
+            match(
+              _name(body, root),
+              .Some(n) => if((_place(body, place.*) == `${n}.*`) && _is_reference_local(body, root), {
+                return(`\`${n}\``);
+              }),
+              .None => ()
+            );
+            // A value with no name that was made before this one.
             if((root < l) && _name(body, root).is_none() && (local_role(body, root) == LocalRole.Owned), recur(body, root), `the \`${if(is_mut.*, "&mut", "&")}\` of \`${_place(body, place.*)}\``)
           },
           .Aggregate(kind, _, _) => match(kind.*, .Captures => String.from("the closure"), _ => String.from("the value built here")),
@@ -1255,6 +1267,49 @@ _made_one_with :: (fn(body : &Body, facts : &Facts, sink : &_Sink, by : Fixed, e
   });
   .None
 });
+/// The place of the closure's captures that statement `s` reads, through the
+/// values with no name that lead to it: `c.*` of `.Some(&c.*)`.
+_captured_part :: (fn(body : &Body, s : StmtId, depth : usize, requires(usize(s) < body.stmts.len()), ensures(match(part, .Some(p) => (usize(p) < body.places.len()), .None => true))) -> (part : Option(PlaceId)))({
+  mut(read) := ArrayList(PlaceId).new();
+  match(
+    &body.stmts(usize(s)),
+    .Assign(_, rv) => {
+      match(rv, .Ref(_, p, _) => read.push(p.*), _ => ());
+      mut(operands) := ArrayList(Operand).new();
+      rvalue_operands(body, rv, &mut operands);
+      (mut(k) : usize) = usize(0);
+      while(k < operands.len(), k = (k + usize(1)), {
+        match(operands(k), .Copy(p) => read.push(p), .Move(p) => read.push(p), _ => ());
+      });
+    },
+    _ => ()
+  );
+  (mut(i) : usize) = usize(0);
+  while(i < read.len(), i = (i + usize(1)), {
+    root := body.places(usize(read(i))).local;
+    if(local_role(body, root) == LocalRole.Captures, {
+      return(.Some(read(i)));
+    });
+    if((depth < usize(4)) && _name(body, root).is_none(), {
+      found := match(_maker(body, root), .Some(m) => recur(body, m, depth + usize(1)), .None => Option(PlaceId).None);
+      if(found.is_some(), {
+        return(found);
+      });
+    });
+  });
+  .None
+});
+/// E0923 in a closure whose result holds what the closure captures. A slot
+/// writes no origin on its result, which then holds what the parameters hold.
+_captured_result :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(d.help.is_some())) -> (d : _Draft))({
+  part := match(_captured_part(body, s, usize(0)), .Some(p) => `\`${_place(body, p)}\``, .None => String.from("a reference that the closure captures"));
+  mut(d) := _Draft.new(
+    &_at(body, s),
+    `Cannot return ${part} from this closure: it is reached through a capture, and the result of a closure with a reference parameter points into what its parameters refer to, never into what the closure captures.`
+  );
+  d.repair(String.from("return an owned value (`.clone()`, or `x.*` where the type is `Copy`), or hand the place to the closure at each call: give the slot a reference parameter for it (`Fn(v : &T, c : &T) -> &T`) and return that"));
+  d
+});
 /// E0923 of N1 to N4: `what` goes where the origin `by` does not admit it.
 _mismatch :: (
   fn(body : &Body, facts : &Facts, entry : &Entry, what : Atom, by : Fixed, requires(usize(entry.stmt) < body.stmts.len()), ensures(d.help.is_some())) -> (d : _Draft)
@@ -1278,6 +1333,10 @@ _mismatch :: (
     return(d);
   });
   sink := _sink(body, entry.stmt);
+  of_capture := match(what, .Origin(id) => (body.signature.origins(usize(id)).kind == OriginKind.Capture), .Loan(_) => false);
+  if((body.kind == BodyKind.Closure) && of_capture && match(&sink, .Result => true, _ => false), {
+    return(_captured_result(body, entry.stmt));
+  });
   verb := match(
     &sink,
     .Result => String.from("return a value"),
