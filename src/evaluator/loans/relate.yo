@@ -55,7 +55,7 @@
 { cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
 { CaptureBorrow, capture_struct_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ type_shape_epoch, type_to_string } :: import("../../types/string.yo");
+{ type_ctor_epoch, type_shape_epoch, type_to_string } :: import("../../types/string.yo");
 // ---------------------------------------------------------------------------
 // What the callers read
 // ---------------------------------------------------------------------------
@@ -286,7 +286,12 @@ TypeWalk :: struct(
   /// The types met so far, by identity, and their instances.
   met : ArrayList(TypeValue),
   met_at : ArrayList(usize),
+  /// The types whose positions were asked for, by identity, and the answers.
+  /// A type read with bindings is not here: it is another type at each.
+  read : ArrayList(TypeValue),
+  tables : ArrayList(TypePositions),
   epoch : u64,
+  ctor_epoch : u64,
   origin_params : Option(OriginParamsFn)
 );
 /// A new walk. Without `origin_params`, a field that spells an origin parameter
@@ -300,7 +305,10 @@ type_walk_new :: (fn(origin_params : Option(OriginParamsFn), ensures(w.instances
     by_key : HashMap(String, usize).new(),
     met : ArrayList(TypeValue).new(),
     met_at : ArrayList(usize).new(),
+    read : ArrayList(TypeValue).new(),
+    tables : ArrayList(TypePositions).new(),
     epoch : type_shape_epoch(),
+    ctor_epoch : type_ctor_epoch(),
     origin_params : origin_params
   )
 );
@@ -311,12 +319,32 @@ _forget :: (fn(w : &mut TypeWalk, ensures(w.instances.is_empty() && (w.settled =
   w.by_key = HashMap(String, usize).new();
   w.met = ArrayList(TypeValue).new();
   w.met_at = ArrayList(usize).new();
+  w.read = ArrayList(TypeValue).new();
+  w.tables = ArrayList(TypePositions).new();
   w.epoch = type_shape_epoch();
+  w.ctor_epoch = type_ctor_epoch();
 });
 /// Forget what is known when a declaration has finished since: a type read
-/// through its shell has fields now.
-_refresh :: (fn(w : &mut TypeWalk, ensures(w.epoch == type_shape_epoch())) -> unit)(
-  if(w.epoch != type_shape_epoch(), _forget(w))
+/// through its shell has fields now. The same when a constructor was
+/// registered since: `origin_params` answers for its instances now.
+_refresh :: (fn(w : &mut TypeWalk, ensures((w.epoch == type_shape_epoch()) && (w.ctor_epoch == type_ctor_epoch()))) -> unit)(
+  if((w.epoch != type_shape_epoch()) || (w.ctor_epoch != type_ctor_epoch()), _forget(w))
+);
+/// The walk no body has now. It is the evaluator's, whose `origin_params` is
+/// one function for the whole run (`ctor_origin_param_names`).
+(g_walk : RefCell(Option(TypeWalk))) = RefCell(Option(TypeWalk)).new(Option(TypeWalk).None);
+/// The walk for one body: the evaluator's, with what earlier bodies learnt, or
+/// a new one when another body has it or `origin_params` is none.
+/// `type_walk_give` gives it back.
+type_walk_take :: (fn(origin_params : Option(OriginParamsFn)) -> TypeWalk)(
+  if(origin_params.is_none(), type_walk_new(origin_params), match(g_walk.replace(Option(TypeWalk).None), .Some(w) => w, .None => type_walk_new(origin_params)))
+);
+/// Keep `w` for the next body. One without `origin_params` is not the
+/// evaluator's and is not kept.
+type_walk_give :: (fn(w : TypeWalk) -> unit)(
+  if(w.origin_params.is_some(), {
+    _old := g_walk.replace(Option(TypeWalk).Some(w));
+  })
 );
 _top :: (fn(bindings : &ArrayList(TypeBinding), ensures(!cx.invariant && !cx.stale)) -> (cx : _Context))(
   _Context(invariant : false, lent : false, shared : false, in_function : false, binders : ArrayList(String).new(), bindings : bindings.clone(), resolving : ArrayList(String).new(), stale : false)
@@ -1519,9 +1547,22 @@ _table :: (fn(slots : &ArrayList(_Slot), ensures((t.order.len() == slots.len()) 
 /// The origin positions of a type, in the walk's order.
 positions :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .Ok(t) => (t.positions.len() <= t.order.len()), .Err(_) => true))) -> (r : Result(TypePositions, ShapeError)))({
   _refresh(w);
+  by_identity := view.bindings.is_empty();
+  if(by_identity, {
+    known := type_identity_slot(&w.read, &view.ty);
+    if(type_identity_slot_holds(&w.read, known, &view.ty), {
+      return(.Ok(w.tables(known).clone()));
+    });
+  });
   n := try(_node(&view.ty, &_top(&view.bindings)));
   slots := try(_slots(w, &n, &_no_frame()));
-  .Ok(_table(&slots))
+  table := _table(&slots);
+  if(by_identity, {
+    slot := type_identity_slot(&w.read, &view.ty);
+    w.read.insert(slot, Rc.clone(view.ty));
+    w.tables.insert(slot, table.clone());
+  });
+  .Ok(table)
 });
 /// The positions of a type that stand inside a reference, `a`, each with that
 /// reference's own, `b`: what the place of a `&(X, p)` holds outlives `p`, so
@@ -2719,4 +2760,4 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
   .Ok(TypePart(ty : Rc.clone(found.node.*.ty), positions : own, holders : holders))
 });
 export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, BoundFlow, BoundCall, VariableFlow, TypeView, TypePart, OriginParamsFn, TypeWalk);
-export(type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, inside_pairs, static_positions, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text);
+export(type_walk_new, type_walk_take, type_walk_give, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, inside_pairs, static_positions, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text);

@@ -36,6 +36,7 @@
 //! skipped and counted "unlowered: <head>".
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ replace } :: import("std/mem");
 { RefCell } :: import("std/sync/refcell");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -53,7 +54,7 @@
 { type_carries_origin, get_all_some_types, type_has_no_open_some, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
-{ positions, type_view, open_variables } :: import("../loans/relate.yo");
+{ OriginParamsFn, positions, type_view, open_variables, type_walk_new, type_walk_give } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
 { Body, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, token_position } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
@@ -868,6 +869,8 @@ _build :: (
   mut(lx) := Lower.new(spec.clone(), infos, &result_ty);
   walked := _walk(&mut lx);
   lx.name_future_instances();
+  // Nothing after the walk reads the types: the next body has what it learnt.
+  type_walk_give(replace(&mut lx.types, type_walk_new(Option(OriginParamsFn).None)));
   match(
     walked,
     .Ok(whole) => if(!whole, {

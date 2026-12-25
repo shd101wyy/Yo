@@ -22,7 +22,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, inside_pairs, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, inside_pairs, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type } :: import("../../types/guards.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
@@ -1488,18 +1488,24 @@ _union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps
   .Ok(())
 });
 /// The facts of `body`, a body as the builder finishes it. `origin_params` gives
-/// the names of a type constructor's origin parameters (`type_walk_new`).
+/// the names of a type constructor's origin parameters (`type_walk_take`).
 derive_facts :: (
   fn(body : &Body, origin_params : Option(OriginParamsFn), requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
 )({
-  mut(d) := _Derive(walk : type_walk_new(origin_params), facts : Facts.new(body), variables : ArrayList(_OfVariable).new());
-  try(_locals(&mut d, body));
+  mut(d) := _Derive(walk : type_walk_take(origin_params), facts : Facts.new(body), variables : ArrayList(_OfVariable).new());
+  derived := _derive_all(&mut d, body);
+  { walk, facts } := d;
+  // What the body's types taught the walk serves the next body.
+  type_walk_give(walk);
+  try(derived);
+  .Ok(facts)
+});
+_derive_all :: (fn(d : &mut _Derive, body : &Body, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  try(_locals(d, body));
   (mut(s) : usize) = usize(0);
   while(s < body.stmts.len(), s = (s + usize(1)), {
-    try(_statement(&mut d, body, u32(s)));
+    try(_statement(d, body, u32(s)));
   });
-  try(_union_steps(&mut d, body));
-  { facts } := d;
-  .Ok(facts)
+  _union_steps(d, body)
 });
 export(DeriveFault, DeriveError, derive_error_text, derive_facts);
