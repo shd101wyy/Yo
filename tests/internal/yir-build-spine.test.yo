@@ -121,6 +121,42 @@ _EXTERNS :: "{ SIZE_MAX, PTRDIFF_MAX } :: import(\"std/libc/stdint\");\nlimit ::
 /// is an origin parameter of each member's body: the receiver's position
 /// that spells it is the declared `'p`.
 _BINDERS :: "View :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &(i32, p), n : i32));\nimpl(generic(p : Origin), View(p), count : (fn(self : &Self) -> i32)({\n  self.n\n}));\n";
+/// The statements a template string expands to share its token, so a
+/// piece's String is no statement's of its own: every piece's ends before
+/// `.finish()`, in the order the evaluator listed the drops.
+_PIECES :: "pieces :: (fn(x : i32, y : i32) -> usize)({\n  s := `${x.to_string()} and ${y.to_string()}`;\n  s.len()\n});\n";
+/// An instance at `A := &(str, static)`: the positions of `a` and of
+/// `o`'s `Option(A)` are `'static`, as the position of the local `b` is,
+/// whose type is the substituted one. A placeholder `'A.0` there would
+/// make `b := a` a flow of `'A.0` into `static`.
+_STATICS :: "keep :: (fn(generic(A : Type), a : A, o : &mut Option(A)) -> unit)({\n  b := a;\n  o.* = .Some(b);\n});\nwhole :: (fn() -> unit)({\n  mut(o) := Option(&(str, static)).None;\n  keep(\"a\", &mut o);\n});\n";
+/// A `::` constant has one object, of static storage: where a place is
+/// asked of it (the scrutinee of `match(&C, …)`) the place is `t.*` with
+/// `t = use(static C)`, not a copy of `C` in a temporary of the frame,
+/// which the result could not hold a loan of.
+_LENDS :: "Foo :: struct(n : i32);\nC :: Option(Foo).Some(Foo(n : i32(7)));\nesc :: (fn(q : &Foo) -> Option(&(Foo, q)))(match(&C, .Some(v) => .Some(v), .None => .None));\n";
+/// The type of `g` still names `keep`'s variable `F`, which `whole` has
+/// no origin for: the local has no row there, and the closure's loan of
+/// `n` flows into an ordinary variable, not into a rigid `'F.0`.
+_FOREIGN :: "keep :: (fn(generic(F : Type), f : F, where(F <: (Fn() -> i32))) -> F)(f);\nwhole :: (fn(n : i32) -> i32)({\n  g := keep({ &n }() => (n.* + i32(1)));\n  g()\n});\n";
+/// A function that calls itself and binds the result, an `Impl(Fn…)`: the
+/// evaluator typed `_r` before the function's hidden type was known and
+/// left the variable bare. The builder reads the hidden type from the
+/// body, so `_r` is the closed `Impl(Fn() -> i32)` the result is, and the
+/// body is lowered.
+_RECURS :: "count :: (fn(n : i32) -> Impl(Fn() -> i32))({\n  if(n > i32(0), {\n    _r := count(n - i32(1));\n  });\n  () => n\n});\n";
+/// A statement `unsafe(call(…))` whose call makes a temporary it lends:
+/// the statement is the `unsafe`, and the emitter ends the temporary there.
+_WRAPPED :: "{ String } :: import(\"std/string\");\nnote :: (fn(s : &str, n : i32) -> unit)({\n  _s := s;\n  _n := n;\n});\nwrapped :: (fn(x : i32, p : *i32) -> i32)({\n  unsafe(note(String.from(\"a\").as_str(), p.*));\n  x\n});\n";
+/// A literal that stores one capture into what another leads to: `x`'s
+/// reference goes into the `Option(&i32)` behind `slot`. The capture
+/// record's positions are `slot`'s own `&mut` (0), the `&i32` inside what
+/// it leads to (1) and `x`'s `&` (2).
+_STORES :: "whole :: (fn(x : i32) -> unit)({\n  mut(slot) := Option(&i32).None;\n  (mut(f) : Impl(FnMut() -> unit)) = ({ &mut slot, &x }() => {\n    slot.* = .Some(x);\n  });\n  f();\n});\n";
+/// A member of a generic impl whose type has no field of the type variable:
+/// the definition's own body has `self : &Tag(T)`, open through a type
+/// argument alone. It is a trial; the instance `counted` calls is lowered.
+_PHANTOM :: "Tag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : usize));\nimpl(generic(T : Type), Tag(T), count : (fn(self : &Self) -> usize)({\n  self.n\n}));\ncounted :: (fn(t : &Tag(i32)) -> usize)({\n  t.count()\n});\n";
 /// Heads of the other families.
 _OTHERS :: "total :: (fn(n : i32) -> i32)({\n  (mut(sum) : i32) = i32(0);\n  (mut(i) : i32) = i32(0);\n  while(i < n, i = (i + i32(1)), {\n    sum = (sum + i);\n  });\n  sum\n});\ntwice :: (fn(n : i32) -> i32)({\n  total(n) + total(n)\n});\n";
 
@@ -166,6 +202,109 @@ test("yir build, spine: an impl's origin binder is a declared origin of a member
   assert(_no_fault(&run), "a body was refused");
   assert(run.bodies == usize(1), "the member's body was not lowered");
   assert(_matches_golden("binders", &run, io), "the dumps differ from tests/yir/dump/spine/binders.yir");
+});
+test("yir build, spine: the temporaries of a template string's pieces are dropped together, after the last piece", {
+  run := _lower("pieces", _PIECES, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(1), "the body was not lowered");
+  // No golden: the formatter's local is named by a node id
+  // (`__yo_tpl_<id>`), which every change to the prelude moves.
+  last_piece := run.dumps.rfind("call fmt(").unwrap_or(usize.MAX);
+  finished := run.dumps.find("call finish(").unwrap_or(usize(0));
+  second_made := run.dumps.find("drop(_11, statement)").unwrap_or(usize(0));
+  first_made := run.dumps.find("drop(_6, statement)").unwrap_or(usize(0));
+  if(!((last_piece < second_made) && (second_made < first_made) && (first_made < finished)), {
+    println(&run.dumps);
+  });
+  assert(last_piece < second_made, "a piece's String is dropped before the last piece is written");
+  assert(second_made < first_made, "the pieces' Strings are not dropped last made first");
+  assert(first_made < finished, "a piece's String outlives the template's block");
+});
+test("yir build, spine: what an instance binds a type variable to is `static` in its signature too", {
+  run := _lower("statics", _STATICS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  // `whole` and the instance of `keep`; the trial of `keep` is skipped.
+  assert(run.bodies == usize(2), "the bodies are not `whole` and the instance of `keep`");
+  // No golden: an instance's key holds ids that every change to the
+  // prelude moves.
+  if(run.dumps.contains("'A.0") || !run.dumps.contains("      position 1 = 'static"), {
+    println(&run.dumps);
+  });
+  assert(!run.dumps.contains("'A.0"), "a position of `A` is a placeholder where the instance says `static`");
+  assert(run.dumps.contains("      position 1 = 'static"), "the position of `o`'s `Option(A)` is not `'static`");
+});
+test("yir build, spine: the place of a `::` constant is its static object", {
+  run := _lower("lends", _LENDS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(1), "the body was not lowered");
+  if(!run.dumps.contains(" = use(static ") || !run.dumps.contains(" = ref(&, _2.*)") || run.dumps.contains("use(const Option(Foo)"), {
+    println(&run.dumps);
+  });
+  assert(run.dumps.contains(" = use(static "), "the constant's object is not taken as a static");
+  assert(run.dumps.contains(" = ref(&, _2.*)"), "the scrutinee is not a reborrow through the static object's reference");
+  assert(!run.dumps.contains("use(const Option(Foo)"), "the constant is copied into a temporary of the frame");
+});
+test("yir build, spine: a local whose type names another function's type variable has no row for it", {
+  run := _lower("foreign", _FOREIGN, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  // The instance of `keep`, the closure and `whole`, which is the last.
+  assert(run.bodies == usize(3), "the bodies are not the instance of `keep`, the closure and `whole`");
+  whole := run.dumps.find("body whole  kind=fn").unwrap_or(usize.MAX);
+  assert(whole != usize.MAX, "`whole` was not lowered");
+  if(run.dumps.find("'F.0", whole).is_some(), {
+    println(&run.dumps);
+  });
+  assert(run.dumps.find("'F.0", whole).is_none(), "`whole` has an origin of `keep`'s type variable");
+});
+test("yir build, spine: a body that binds the result of its own call, an `Impl(Fn…)`, is lowered with the hidden type", {
+  run := _lower("recurs", _RECURS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  // The closure's body and `count`'s own, which was skipped as open.
+  assert(run.bodies == usize(2), "the bodies are not `count` and its closure");
+  assert(_matches_golden("recurs", &run, io), "the dumps differ from tests/yir/dump/spine/recurs.yir");
+});
+test("yir build, spine: a statement `unsafe(e)` ends its temporaries at the `unsafe`, the written statement", {
+  run := _lower("wrapped", _WRAPPED, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(2), "the bodies are not `note` and `wrapped`");
+  // The `unsafe` is at 7:3 and the call inside it at 7:10.
+  if(!run.dumps.contains("drop(_3, statement)") || !run.dumps.contains("[drop-stmt]  tests/yir/dump/spine/wrapped.yo:7:3\n") || run.dumps.contains("[drop-stmt]  tests/yir/dump/spine/wrapped.yo:7:10\n"), {
+    println(&run.dumps);
+  });
+  assert(run.dumps.contains("drop(_3, statement)"), "the `String` is not dropped at the statement's end");
+  assert(run.dumps.contains("[drop-stmt]  tests/yir/dump/spine/wrapped.yo:7:3\n"), "nothing ends at the `unsafe`");
+  assert(!run.dumps.contains("[drop-stmt]  tests/yir/dump/spine/wrapped.yo:7:10\n"), "a temporary ends at the call inside the `unsafe`, which is not the statement");
+});
+test("yir build, spine: a literal's body knows what one capture may put into another", {
+  run := _lower("stores", _STORES, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(2), "the bodies are not `whole` and its closure");
+  // LOAN_FACTS_PASS §5.6: a store goes to an invariant position, and the
+  // own position of a `&mut` is no source.
+  if(!run.dumps.contains("  known 'captures.2 <= 'captures.1\n") || run.dumps.contains("'captures.0 <=") || run.dumps.contains("<= 'captures.0") || run.dumps.contains("<= 'captures.2"), {
+    println(&run.dumps);
+  });
+  assert(run.dumps.contains("  known 'captures.2 <= 'captures.1\n"), "what `x`'s capture holds is not known to be held inside `slot`, alone");
+  assert(!run.dumps.contains("'captures.0 <="), "the `&mut` of `slot` is a source");
+  assert(!run.dumps.contains("<= 'captures.0") && !run.dumps.contains("<= 'captures.2"), "a position nothing is stored to holds another capture");
+});
+test("yir build, spine: a body whose parameter is open through a type argument alone is a trial", {
+  run := _lower("phantom", _PHANTOM, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  if((run.bodies != usize(2)) || run.dumps.contains("Tag(T)"), {
+    println(&run.dumps);
+  });
+  assert(run.bodies == usize(2), "the bodies are not `counted` and the instance of `count`");
+  assert(!run.dumps.contains("Tag(T)"), "the definition's trial of `count` was lowered");
+  assert(run.dumps.contains(": &Tag(i32)"), "the instance of `count` was not lowered");
 });
 test("yir build, spine: a program lowers to the same bytes twice", {
   first := _lower("blocks", _BLOCKS, YirMode.All, io);

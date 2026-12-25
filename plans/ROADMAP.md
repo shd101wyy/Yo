@@ -69,16 +69,15 @@ Merged: one condition per clause with `yo fix --one-clause` (E0957); the
 written-spec rule (E0953) with `yo fix <path> --spec-baseline`, which ends S6c
 ([`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) §3); a receiver
 typed by a type parameter calls the parameter's own method; a top-level
-statement that nothing runs is E0410; the C integer types abort on overflow; the
-first bodies lowered to YIR (`YO_YIR`); and fixes of S1s and S2s in origins,
-drops and contracts.
+statement that nothing runs is E0410; the C integer types abort on overflow;
+the C compiler checks each used `c_include` declaration against its header
+(E0638); a failed `expect` prints its message; the first bodies lowered to YIR
+(`YO_YIR`); and fixes of S1s and S2s in origins, drops and contracts.
 
 Open:
 
 - `Pragma.AllowUnsafe` and the raw-pointer flow rule are deleted, and `Io` and `Allocator` keep their pointers private: step UA-B ([`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) §3, [`VERDICTS-133`](verdicts/VERDICTS-133-raw-pointer-flow-rule.md)).
-- The C compiler checks each used `c_include` declaration against its header, E0638 ([`VERDICTS-121`](verdicts/VERDICTS-121.md) Q4).
 - `Index` states its bound as a `requires`, so an index check can be proved ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md) K-D14).
-- std's `expect` and `expect_err` state their message as `requires(cond, msg)`'s (`VERDICTS-112.requires-message`).
 
 Open fixes:
 
