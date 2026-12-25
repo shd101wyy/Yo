@@ -14,6 +14,8 @@ typedef struct { float x, y; } F2;
 
 int yo_test_count = 40;
 static int wrong = 0;
+// Set before the one call that must panic: a panic before it is a wrong answer.
+static int finished = 0;
 #define EXPECT(c) do { if (!(c)) { printf("wrong: %s\n", #c); wrong++; } } while (0)
 
 int64_t yo_sum(const int64_t *data, int64_t n);
@@ -33,7 +35,7 @@ int32_t yo_print(char *out, int64_t n, int32_t x, double y);
 
 __attribute__((noreturn)) void yo_test_panic(const char *message, int32_t line) {
   printf("panic: %s at %d\n", message, line);
-  exit(wrong == 0 ? 7 : 1);
+  exit(finished && wrong == 0 ? 7 : 1);
 }
 int32_t yo_test_print(char *out, int64_t n, const char *format, ...) {
   va_list ap;
@@ -136,6 +138,7 @@ int main(int argc, char **argv) {
   F2 f = yo_swap_floats((F2){1.5f, 2.5f});
   EXPECT(f.x == 2.5f && f.y == 1.5f);
 #endif
+  finished = 1;
   yo_sum(data, 4);
   printf("wrong: the sum did not panic\n");
   return 1;

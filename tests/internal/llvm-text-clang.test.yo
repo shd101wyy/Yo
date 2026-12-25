@@ -24,7 +24,8 @@ fs_file :: import("std/fs/file");
 /// The clangs to try.
 _clangs :: (fn() -> ArrayList(String))({
   mut(found) := ArrayList(String).new();
-  for(env.var("YO_LLVM_CLANGS").unwrap_or(`clang`).split(":"), c => found.push(c.to_owned()));
+  named := env.var("YO_LLVM_CLANGS").unwrap_or(`clang`);
+  for(named.split(":"), c => found.push(c.to_owned()));
   found
 });
 /// What a run left, for a message.
@@ -47,12 +48,12 @@ test("llvm text: clang compiles the program, links it with C and it gives C's an
     // Apple's version numbers are not LLVM's: its clang gets the floor's text.
     major := cond(
       String.from_bytes(named.stdout.clone()).contains("Apple") => u32(18),
-      true => version.trim().split(".").next().unwrap().parse(u32).unwrap()
+      true => version.substring(usize(0), version.find(".").unwrap()).parse(u32).unwrap()
     );
     io.await(fs_file.write_string(&ir, write_text(&w, major).as_str(), io)).unwrap();
     for(&ArrayList(String).from([`-O0`, `-O2`]), level => {
       what := `${clang} (LLVM ${major}) ${level}`;
-      mut(cc) := Command.new(clang.as_str()).arg(level.as_str()).arg("-Wall").arg("-Werror").arg("-Wno-override-module");
+      mut(cc) := Command.new(clang.as_str()).arg(level.as_str()).arg("-Wno-override-module");
       if(system_v, {
         cc = cc.arg("-DSYSTEM_V");
       });

@@ -49,7 +49,7 @@ import("std/math");
 /// `Aggregate` is an entry of `Writer.aggregates`; equal types have equal ids,
 /// so `==` on `IrType` is type equality.
 IrType :: enum(Void, Int(bits : u32), Float, Double, X86Fp80, Fp128, Ptr, Aggregate(id : u32));
-derive(IrType, Copy, Clone, Eq(IrType));
+derive(IrType, Copy, Clone, Eq(IrType), Hash);
 /// The integer types a printer names most. `I1` is a condition; a `bool` in
 /// memory is an `I8`.
 I1 :: IrType.Int(u32(1));
@@ -67,7 +67,7 @@ AggregateType :: enum(
   Struct(fields : ArrayList(IrType)),
   Vector(count : u32, element : IrType)
 );
-derive(AggregateType, Clone, Eq(AggregateType));
+derive(AggregateType, Clone, Eq(AggregateType), Hash);
 // ---------------------------------------------------------------------------
 // Ids
 // ---------------------------------------------------------------------------
@@ -104,14 +104,14 @@ NO_FN :: u32(4294967295);
 /// alignment of an argument that goes on the stack, which AAPCS64 states for a
 /// struct of floats.
 AbiAttr :: enum(None, ZeroExt, SignExt, SRet(size : usize, align : usize), ByVal(size : usize, align : usize), AlignStack(align : usize));
-derive(AbiAttr, Copy, Clone, Eq(AbiAttr));
+derive(AbiAttr, Copy, Clone, Eq(AbiAttr), Hash);
 /// A parameter or a result: its type and what the ABI says of it.
 Slot :: struct(ty : IrType, abi : AbiAttr);
-derive(Slot, Copy, Clone, Eq(Slot));
+derive(Slot, Copy, Clone, Eq(Slot), Hash);
 /// A function type after the C ABI. A `variadic` one can be called and not
 /// defined: the body of a variadic function stays C.
 Signature :: struct(params : ArrayList(Slot), result : Slot, variadic : bool);
-derive(Signature, Clone, Eq(Signature));
+derive(Signature, Clone, Eq(Signature), Hash);
 /// What a printer states of a function. `nounwind` is on every function and is
 /// not listed. The sanitizer attributes are the next variants (lane
 /// `ll-checks`); a serializer matches this without a `_` arm.
@@ -284,6 +284,8 @@ Writer :: struct(
   order : ArrayList(IrBlock),
   /// The function being written, `NO_FN` between two.
   current : u32,
+  _aggregate_ids : HashMap(AggregateType, u32),
+  _sig_ids : HashMap(Signature, IrSig),
   _open : Option(IrBlock),
   _location : Option(MetaId),
   _value_count : u32,
@@ -295,10 +297,9 @@ Writer :: struct(
 /// Stop: the printer called `op` wrongly, as `why` says. A function and no
 /// method: a match arm takes a `never` call of the one and not of the other
 /// (issues/2026-12-25-a-method-call-typed-never-is-rejected-in-a-match-arm.md).
-_refuse :: (fn(w : &Writer, op : &str, why : String) -> never)({
-  place := if(w.current == NO_FN, String.from("the module"), `@${w.fns(usize(w.current)).name}`);
-  panic(`LLVM writer: ${op} in ${place}: ${why}`)
-});
+_refuse :: (fn(w : &Writer, op : &str, why : String) -> never)(
+  panic(`LLVM writer: ${op} in ${if(w.current == NO_FN, String.from("the module"), `@${w.fns(usize(w.current)).name}`)}: ${why}`)
+);
 impl(
   Writer,
   new : (fn(ensures((w.fns.len() == usize(0)) && (w.current == NO_FN))) -> (w : Self))(
@@ -316,6 +317,8 @@ impl(
       cases : ArrayList(SwitchCase).new(),
       order : ArrayList(IrBlock).new(),
       current : NO_FN,
+      _aggregate_ids : HashMap(AggregateType, u32).new(),
+      _sig_ids : HashMap(Signature, IrSig).new(),
       _open : .None,
       _location : .None,
       _value_count : u32(0),
@@ -424,13 +427,16 @@ impl(
   // Types and signatures
   // -------------------------------------------------------------------------
   _aggregate : (fn(self : &mut Self, ty : AggregateType, ensures((t != IrType.Void) && (self.aggregates.len() > usize(0)))) -> (t : IrType))({
-    for(self.aggregates.indices(), i => {
-      if(self.aggregates(i) == ty, {
-        return(IrType.Aggregate(u32(i)));
-      });
-    });
-    self.aggregates.push(ty);
-    IrType.Aggregate(u32(self.aggregates.len() - usize(1)))
+    match(
+      self._aggregate_ids.get(&ty).copied(),
+      .Some(id) => IrType.Aggregate(id),
+      .None => {
+        id := u32(self.aggregates.len());
+        self._aggregate_ids.insert(ty.clone(), id);
+        self.aggregates.push(ty);
+        IrType.Aggregate(id)
+      }
+    )
   }),
   /// `[count x element]`.
   array_type : (fn(self : &mut Self, count : usize, element : IrType, ensures(t != IrType.Void)) -> (t : IrType))({
@@ -493,13 +499,16 @@ impl(
       .AlignStack(_) => _refuse(self, op, String.from("alignstack is a parameter's, not the result's"))
     );
     sig := Signature(params : params.clone(), result : result, variadic : variadic);
-    for(self.sigs.indices(), i => {
-      if(self.sigs(i) == sig, {
-        return(IrSig(id : u32(i)));
-      });
-    });
-    self.sigs.push(sig);
-    IrSig(id : u32(self.sigs.len() - usize(1)))
+    match(
+      self._sig_ids.get(&sig).copied(),
+      .Some(id) => id,
+      .None => {
+        id := IrSig(id : u32(self.sigs.len()));
+        self._sig_ids.insert(sig.clone(), id);
+        self.sigs.push(sig);
+        id
+      }
+    )
   }),
   _expect_extended : (fn(self : &Self, op : &str, ty : IrType) -> unit)(
     if(!_is_int(ty), {
