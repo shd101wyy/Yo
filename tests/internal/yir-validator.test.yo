@@ -1454,8 +1454,8 @@ _asm_names :: (fn() -> ArrayList(Option(String)))({
 });
 /// `sum := asm("movl {a}, {sum}", "addl ${k}, {0:e}", out("sum", reg, usize), in("a", "rax", x), const_val("k", 3), clobber("cc"), clobber_abi("C"))`
 /// as a body: the statement reads `x` and the constant and writes `sum`, and
-/// its row says the rest. `how` builds the row wrong in one way; 0 builds it
-/// right and 1 leaves the row out.
+/// its row says the rest. `how` builds the row wrong in one way (1 leaves it
+/// out); 0 builds it right.
 _asm :: (fn(how : usize) -> Body)({
   mut(b) := BodyBuilder.new(_key(), String.from("add3"), BodyKind.Function, &t_usize(), &_tok(u32(1), u32(20)));
   x := b.add_local(LocalKind.Param, &t_usize(), .Some(String.from("x")), &_tok(u32(1), u32(8)));
@@ -1540,10 +1540,7 @@ test("yir validator: an asm statement's row holds its operands, its template in 
   assert(text.contains("    operand 1 in \"a\" register rax  in 0\n"), "the dump does not print the input operand with its register");
   assert(text.contains("    operand 2 const \"k\"  in 1\n"), "the dump does not print the constant operand");
   assert(text.contains("    clobbers cc abi(C)\n") && text.contains("    options nomem\n"), "the dump does not print the clobbers and the options");
-  // A statement with no row is not refused yet: the lowering fills the rows first.
-  bare := _asm(usize(1));
-  assert((validate(&bare, Phase.Built).len() == usize(0)) && !dump_body(&bare).contains("  asm \""), "a body whose asm statement has no row yet is refused");
-  (mut(how) : usize) = usize(2);
+  (mut(how) : usize) = usize(1);
   while(how <= usize(12), how = (how + usize(1)), {
     refused := validate(&_asm(how), Phase.Built);
     _print(&refused);

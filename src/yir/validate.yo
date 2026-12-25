@@ -59,7 +59,8 @@
   Linkage,
   linkage_is_extern,
   AsmDirection,
-  AsmBlock
+  AsmBlock,
+  asm_of
 }
 :: import("./body.yo");
 { step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
@@ -263,9 +264,6 @@ _asm_misfit :: (
   });
   .None
 });
-/// The `asm` rows of `body` (rule V1): a row names the template of one
-/// `asm` statement, no two rows name one, and the row fits its statement
-/// (`_asm_misfit`). The statements are in range (`_v1_stmt` ran).
 /// V1 for `Body.slot_literals`: a row names a local of the body, once, and
 /// some statement fills the whole of that local with a `captures` record.
 _v1_slot_literals :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
@@ -325,6 +323,10 @@ _v1_slot_literals :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(
     });
   });
 });
+/// The `asm` rows of `body` (rule V1): every `asm` statement has a row, a
+/// row names the template of one `asm` statement, no two rows name one, and
+/// the row fits its statement (`_asm_misfit`). The statements are in range
+/// (`_v1_stmt` ran).
 _v1_asms :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   (mut(r) : usize) = usize(0);
   while(r < body.asms.len(), r = (r + usize(1)), {
@@ -361,6 +363,26 @@ _v1_asms :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len()
     if(!found, {
       _report(out, Rule.V1, .None, .None, `asm row ${r} names the template of no asm statement`);
     });
+  });
+  // Every asm statement has its row: a reader has nothing else to print it from.
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    match(
+      &body.stmts(s),
+      .Asm(template, _, _, _) => if(asm_of(body, template.*).is_none(), {
+        _report(out, Rule.V1, .Some(u32(s)), .None, `s${s}: the asm statement has no row`);
+      }),
+      .Assign(_, _) => (),
+      .Read(_) => (),
+      .Drop(_, _, _) => (),
+      .StorageDead(_) => (),
+      .Check(_, _, _) => (),
+      .Suspend(_, _, _, _) => (),
+      .Branch(_, _) => (),
+      .Jump(_) => (),
+      .Return => (),
+      .Diverge => ()
+    );
   });
 });
 /// The externs of `body` (rule V1): a linkage fits the header table; an
