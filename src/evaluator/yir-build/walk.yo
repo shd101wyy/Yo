@@ -76,7 +76,7 @@
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, TypePositions, TypeBinding, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, result_unions, capture_stores, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ TypeWalk, TypePositions, TypeBinding, BoundFlow, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, result_unions, capture_stores, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
@@ -302,6 +302,8 @@ BodySpec :: struct(
   (erased : bool) ?= false
 );
 derive(BodySpec, Clone);
+/// The key in `Lower.origin_ids` of a type variable's position.
+_variable_key :: (fn(slot : &VariableSlot, ensures(key.len() > slot.id.len())) -> (key : String))(`variable ${slot.id}.${slot.at}`);
 /// The lowering context of one body.
 ///
 /// - `b` is the body under construction. A family interns through it and
@@ -363,6 +365,8 @@ Lower :: struct(
   /// this instance (`bind_instance`): the tables of the signature are read
   /// from the function type's slots under them.
   bindings : ArrayList(TypeBinding),
+  /// What the bounds of an instance's type variables say of their origins.
+  bound_flows : ArrayList(BoundFlow),
   /// The origin names the instance's arguments brought in, each with the
   /// origin of the body it stands for (`_bring_in`): `.None` when it stands
   /// for several.
@@ -523,6 +527,7 @@ impl(
       inferring : false,
       lost_clause : false,
       bindings : ArrayList(TypeBinding).new(),
+      bound_flows : ArrayList(BoundFlow).new(),
       foreign : HashMap(String, Option(OriginId)).new(),
       param_tables : ArrayList(TypePositions).new(),
       param_locals : ArrayList(LocalId).new(),
@@ -821,7 +826,7 @@ impl(
   /// the variable's identity and printed with the binder's name (`'F.0`), so
   /// two variables of one body that are written alike stay two origins.
   _variable_origin : (fn(self : &mut Self, slot : &VariableSlot, ensures(usize(id) < self.b.body.signature.origins.len())) -> (id : OriginId))({
-    key := `variable ${slot.id}.${slot.at}`;
+    key := _variable_key(slot);
     match(
       self.origin_ids.get(&key).copied(),
       .Some(o) => {
@@ -980,6 +985,11 @@ impl(
     );
     self.bindings = match(
       bind_by_name(&slots, &of_types, &bound),
+      .Ok(found) => found,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
+    );
+    self.bound_flows = match(
+      bound_flows(&slots, &self.bindings),
       .Ok(found) => found,
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
     );
@@ -1254,11 +1264,33 @@ impl(
       );
     });
   }),
+  /// What the bounds of the type variables let the body put from one into
+  /// another (`bound_stores`): `feed(s, r)` with `S <: Sink(R)` stores `r` in
+  /// what `s` leads to, and each call of the function makes that true.
+  _enter_bound_stores : (fn(self : &mut Self, ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()))) -> unit)({
+    pairs := bound_stores(&self.param_tables, &self.bound_flows);
+    (mut(i) : usize) = usize(0);
+    while(i < pairs.len(), i = (i + usize(1)), {
+      // A position that is `'static` in this instance has no origin here.
+      match(
+        self.origin_ids.get(&_variable_key(&pairs(i).from)).copied(),
+        .Some(sub) => match(
+          self.origin_ids.get(&_variable_key(&pairs(i).into)).copied(),
+          .Some(sup) => if((sub != sup) && !self.b.body.signature.known.contains(&Known(sub : sub, sup : sup)), {
+            self.b.add_known(sub, sup);
+          }),
+          .None => ()
+        ),
+        .None => ()
+      );
+    });
+  }),
   /// The parameters are declared: enter the result's origin positions,
   /// read from the function type's result slot as a parameter's are from
   /// its own (`enter_param_origins`); what the signature names nowhere is
   /// `_enter_union`'s.
   signature_done : (fn(self : &mut Self, ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop)))({
+    self._enter_bound_stores();
     result := self.b.body.signature.result;
     match(
       &self.spec.fn_ty,
@@ -1294,7 +1326,7 @@ impl(
         // (`g := keep(f)` with `keep :: fn(generic(F : Type), f : F) -> F`
         // leaves `F` in the type of `g`) holds no origin of this body
         // there: an ordinary variable.
-        if(!in_signature && self.origin_ids.get(&`variable ${slot.id}.${slot.at}`).is_none(), {
+        if(!in_signature && self.origin_ids.get(&_variable_key(slot)).is_none(), {
           return(());
         });
         o := self._variable_origin(slot);
@@ -2414,7 +2446,7 @@ impl(
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
-    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _, as_built : _ } => bb.finish())
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, bound_flows : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _, as_built : _ } => bb.finish())
   )
 );
 // ---------------------------------------------------------------------------

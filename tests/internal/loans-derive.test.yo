@@ -8,7 +8,7 @@
 { println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, some_t_bounds, t_reference, t_reference_with_origin, t_origin_named, t_slice } :: import("../../src/types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, some_t_bounds, trait_t_body, t_reference, t_reference_with_origin, t_origin_named, t_slice } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_i32, t_i64, t_usize, t_type, t_ptr, t_array, t_some_t, t_dyn_simple, t_trait_simple, t_fn_trait_simple, t_future_trait_simple } :: import("../../src/types/creators.yo");
 { register_type_decl_module } :: import("../../src/types/guards.yo");
 { CaptureBorrow, register_capture_borrows } :: import("../../src/types/utils.yo");
@@ -100,6 +100,17 @@ _impl :: (fn(bound : &TypeValue) -> TypeValue)({
   mut(levels) := ArrayList(usize).new();
   levels.push(usize(0));
   Rc.new(TypeValueNode.SomeT(String.from("impl_id"), String.from("Impl"), usize(0), t_type(), some_t_bounds(_one(bound), levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).None, Option(TypeValue).None))
+});
+/// The type variable `name`, bounded by `bound`.
+_bounded :: (fn(name : &(str, static), bound : &TypeValue) -> TypeValue)({
+  mut(levels) := ArrayList(usize).new();
+  levels.push(usize(0));
+  Rc.new(TypeValueNode.SomeT(`${name}_id`, String.from(name), usize(1), t_type(), some_t_bounds(_one(bound), levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).None, Option(TypeValue).None))
+});
+/// `trait(take : (fn(self : &mut Self, arg : given) -> unit))`.
+_sink :: (fn(given : &TypeValue) -> TypeValue)({
+  take := _func("", "self arg", "", _two(&_mut_ty(&t_some_t(&String.from("Self"), usize(1))), given), &t_unit());
+  Rc.new(TypeValueNode.TraitT(String.from("Sink"), trait_t_body(ArrayList(String).new(), _strs("take"), _one(&take), ArrayList(TypeValue).new(), ArrayList(TypeValue).new()), String.from("sink_id"), Option(TypeValue).None, no_labels(), no_types()))
 });
 _closure_ty :: (fn() -> TypeValue)(_impl(&_fn_trait("Fn", "", _none(), &t_unit())));
 _dyn :: (fn() -> TypeValue)(t_dyn_simple(_one(&t_trait_simple(&String.from("Tr")))));
@@ -548,6 +559,31 @@ test("§4.6 a call: below a result's `&mut` is what the parameter's place holds,
   recv := _moved(&b2, c);
   _call(&mut b2, r2, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : Rc.clone(lends), def_sig : lends), &_l0());
   _same(_facts_of(b2), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?0\ns0 s0?0 -> _2.0\ns0 _1.1 = s0?1\ns0 s0?1 = _2.1\n", "c()");
+});
+test("§4.6 a call: what a bound relates may be stored, in the variable that a `&mut` lends", {
+  // `feed : (fn(generic(T, U), s : &mut T, r : U, where(T <: Sink(U))) -> unit)`
+  // at `T := Option(&i32)`, `U := &i32`.
+  u := t_some_t(&String.from("U"), usize(1));
+  held := _opt(&_ref_ty(&t_i32()));
+  call :=
+    (fn(t : &TypeValue, u : &TypeValue, held : &TypeValue, s_is_mut : bool) -> String)({
+      s_ty := (fn(is_mut : bool, of_ : &TypeValue) -> TypeValue)(if(is_mut, _mut_ty(of_), Rc.clone(of_)));
+      sig := _func("T U", "s r", "", _two(&s_ty(s_is_mut, t), u), &t_unit());
+      mut(b) := _new(&t_unit());
+      x := _local(&mut b, &s_ty(s_is_mut, held));
+      y := _local(&mut b, &_ref_ty(&t_i32()));
+      r := _local(&mut b, &t_unit());
+      f := _direct(&mut b, &sig, _two(held, &_ref_ty(&t_i32())));
+      _call(&mut b, r, f, &_l2(x, y));
+      _facts_of(b)
+    });
+  _same(call(&_bounded("T", &_sink(&u)), &u, &held, true), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?2 -> s0?1\ns0 _1.1 = s0?1\n", "`T <: Sink(U)`");
+  _same(call(&_bounded("T", &_fn_trait("FnMut", "arg", _one(&u), &t_unit())), &u, &held, true), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?2 -> s0?1\ns0 _1.1 = s0?1\n", "`T <: (FnMut(arg : U) -> unit)`");
+  // Nothing stored in a value given away is seen again; a function's result is
+  // not its argument.
+  _same(call(&_bounded("T", &_sink(&u)), &u, &held, false), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?1\n", "`s : T`");
+  _same(call(&_bounded("T", &_fn_trait("Fn", "", _none(), &u)), &u, &held, true), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?2\ns0 _1.1 = s0?1\n", "`T <: (Fn() -> U)`");
+  _same(call(&t_some_t(&String.from("T"), usize(1)), &u, &held, true), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?2\ns0 _1.1 = s0?1\n", "no bound");
 });
 test("§4.6 a call: a type variable that only the result has holds what the parameters hold", {
   // `collect : (fn(generic(T, U), self : T) -> U)`.
