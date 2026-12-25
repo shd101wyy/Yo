@@ -51,7 +51,7 @@
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
-{ type_carries_origin, get_all_some_types, type_has_no_open_some, resolution_chain_end } :: import("../../types/utils.yo");
+{ type_carries_origin, kept_some_types, none_is_open, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
 { OriginParamsFn, positions, type_view, open_variables, type_walk_new, type_walk_give } :: import("../loans/relate.yo");
@@ -625,7 +625,7 @@ _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.sc
 /// The type variables the function type `fn_ty` names and its own `forall`
 /// labels, added to `binders` once each.
 _binders_into :: (fn(fn_ty : &TypeValue, binders : &mut ArrayList(String), ensures(binders.len() >= old(binders.len()))) -> unit)({
-  somes := get_all_some_types(fn_ty);
+  somes := kept_some_types(fn_ty);
   (mut(i) : usize) = usize(0);
   while(i < somes.len(), i = (i + usize(1)), {
     match(
@@ -691,7 +691,7 @@ _bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.
     known := match(scope_variables(ast_expr_id(root), &info.env(), &binders(b)).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => .None);
     match(
       &known,
-      .Some(Rc(.TypeVal(ty))) => if(type_has_no_open_some(ty), {
+      .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(ty)), {
         names.push(binders(b).clone());
         types.push(Rc.clone(ty.*));
       }),
@@ -718,8 +718,8 @@ _bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.
 /// `io.async` instance (an opaque type the await graph names) nor an
 /// `Impl(...)` whose hidden type is not known yet. What `_open_reason`
 /// counts as a trial, asked of one type.
-_names_type_variable :: (fn(t : &TypeValue, ensures(!open || (get_all_some_types(t).len() > usize(0)))) -> (open : bool))({
-  somes := get_all_some_types(t);
+_names_type_variable :: (fn(t : &TypeValue, ensures(!open || (kept_some_types(t).len() > usize(0)))) -> (open : bool))({
+  somes := kept_some_types(t);
   (mut(i) : usize) = usize(0);
   while(i < somes.len(), i = (i + usize(1)), {
     chain_end := resolution_chain_end(&somes(i));
@@ -1053,7 +1053,7 @@ _holds_opaque :: (fn(body : &Body, ensures(!holds || (body.stmts.len() > usize(0
 /// future of an `io.async` instance: a type variable bound to nothing, or
 /// an `Impl(...)` with no hidden type. A hidden type is read for the
 /// variables it names in turn (a closure that captured the parameter).
-_names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (get_all_some_types(t).len() > usize(0)))) -> (open : bool))({
+_names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_some_types(t).len() > usize(0)))) -> (open : bool))({
   mut(work) := ArrayList(TypeValue).new();
   work.push(Rc.clone(t.*));
   // The variables whose hidden type is read already: it may name them.
@@ -1062,7 +1062,7 @@ _names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (get_all_so
     match(
       work.pop(),
       .Some(part) => {
-        somes := get_all_some_types(&part);
+        somes := kept_some_types(&part);
         (mut(i) : usize) = usize(0);
         while(i < somes.len(), i = (i + usize(1)), {
           chain_end := resolution_chain_end(&somes(i));
@@ -1137,7 +1137,7 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
     match(
       work.pop(),
       .Some(part) => {
-        somes := get_all_some_types(&part);
+        somes := kept_some_types(&part);
         (mut(i) : usize) = usize(0);
         while(i < somes.len(), i = (i + usize(1)), {
           hidden := resolution_chain_end(&somes(i));
@@ -1341,40 +1341,37 @@ yir_module_statement :: (fn(stmt : &AstExpr, ctx : &EvalContext, ensures(g_count
     }
   );
 });
-/// The dotted names under which the node `target` is written inside `e`,
-/// after `prefix`: the name a `::`, `:=` or `name : value` gives what it
+/// The dotted names under which the node `target` is written inside `e`: the
+/// name a `::`, `:=` or `name : value` gives what it
 /// binds, and the type an `impl(T, …)` is for. `.None` when `target` is not
 /// a node of `e`.
-_name_in :: (fn(e : &AstExpr, target : ExprId, prefix : &String, ensures(match(&r, .Some(n) => (n.len() >= prefix.len()), .None => true))) -> (r : Option(String)))({
+///
+/// The walk reads the whole definition for each body in it, so a name is made
+/// only on the way back from the node.
+_name_in :: (fn(e : &AstExpr, target : ExprId, ensures(!r.is_none() || (ast_expr_id(e) != target))) -> (r : Option(String)))({
   if(ast_expr_id(e) == target, {
-    return(.Some(prefix.clone()));
+    return(.Some(String.new()));
   });
   match(
     e,
     Rc(.Atom(_, _)) => .None,
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
-      head := match(func, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new());
-      first := if(args.len() > usize(0), match(&args(usize(0)), Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new()), String.new());
-      binds := ((args.len() == usize(2)) && ((head == "::") || (head == ":=") || (head == ":")));
-      inner := cond(
-        (first.len() == usize(0)) => prefix.clone(),
-        (!binds && (head != "impl")) => prefix.clone(),
-        (prefix.len() == usize(0)) => first,
-        true => `${prefix}.${first}`
-      );
-      match(
-        _name_in(func, target, prefix),
-        .Some(n) => {
-          return(.Some(n));
-        },
-        .None => ()
-      );
+      under := _name_in(func, target);
+      if(under.is_some(), {
+        return(under);
+      });
       (mut(i) : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
         match(
-          _name_in(&args(i), target, &inner),
+          _name_in(&args(i), target),
           .Some(n) => {
-            return(.Some(n));
+            first := match(&args(usize(0)), Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new());
+            names := match(
+              func,
+              Rc(.Atom(_, tok)) => ((tok.*.*.value.* == "impl") || ((args.len() == usize(2)) && ((tok.*.*.value.* == "::") || (tok.*.*.value.* == ":=") || (tok.*.*.value.* == ":")))),
+              Rc(.FnCall(_, _, _, _, _)) => false
+            );
+            return(cond((!names || (first.len() == usize(0))) => .Some(n), (n.len() == usize(0)) => .Some(first), true => .Some(`${first}.${n}`)));
           },
           .None => ()
         );
@@ -1412,7 +1409,7 @@ _remembered_name :: (fn(at : &String, ensures(match(&found, .Some(n) => (n.len()
 /// `dump:<file>` matches.
 _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : String))({
   at := token_position(&site_token(root));
-  written := match(current_forcing_def(), .Some(def) => _name_in(&def.*.expr(), ast_expr_id(root), &String.new()), .None => Option(String).None);
+  written := match(current_forcing_def(), .Some(def) => _name_in(&def.*.expr(), ast_expr_id(root)), .None => Option(String).None);
   match(
     written,
     .Some(n) => if(n.len() > usize(0), {
@@ -1442,7 +1439,7 @@ _mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, en
   declared := fn_result_pointee(fn_ty);
   given := info.ty();
   skip := (
-    has_any_control_flow(info.control_flow()) || is_never_type(&given) || is_void_type(&declared) || is_type_hierarchy_type(&declared) || (get_all_some_types(&declared).len() > usize(0)) || (get_all_some_types(&given).len() > usize(0)) || fn_result_is_ref(fn_ty)
+    has_any_control_flow(info.control_flow()) || is_never_type(&given) || is_void_type(&declared) || is_type_hierarchy_type(&declared) || (kept_some_types(&declared).len() > usize(0)) || (kept_some_types(&given).len() > usize(0)) || fn_result_is_ref(fn_ty)
   );
   !skip && !are_types_compatible(&given, &declared)
 });

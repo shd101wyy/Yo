@@ -46,7 +46,7 @@ pragma(Pragma.AllowUnsafe);
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
 { origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
-{ bump_type_ctor_epoch, type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
+{ bump_type_ctor_epoch, type_shape_epoch, type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions } :: import("./creators.yo");
 { TypeTag } :: import("./tags.yo");
 {
@@ -96,7 +96,7 @@ _c_len_1 :: (fn(m : &HashMap(String, ArrayList(CaptureBorrow))) -> usize)(m.len(
 _c_len_2 :: (fn(m : &HashMap(String, CaptureBorrow)) -> usize)(m.len());
 /// `HashMap(String, bool)` (1 use)
 _c_len_3 :: (fn(m : &HashMap(String, bool)) -> usize)(m.len());
-/// `ArrayList(TypeValue)` (1 use)
+/// `ArrayList(TypeValue)` (2 uses)
 _c_len_4 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 // ---------------------------------------------------------------------------
 // Target pointer size
@@ -3566,8 +3566,10 @@ _type_needs_drop_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u3
 /// `atomic_int`) or resolves, through its resolution chain, to a non-SomeT type. A
 /// rule that applies only to a concrete type must still apply to such a `t`
 /// (issues/fixed/an-atomic-field-exempts-an-iso-graph-from-rule-d9.md).
-type_has_no_open_some :: (fn(t : &TypeValue) -> bool)({
-  hno_somes := get_all_some_types(t);
+type_has_no_open_some :: (fn(t : &TypeValue) -> bool)(none_is_open(get_all_some_types(t)));
+/// Each of `hno_somes` is an extern opaque type or resolves to a type that is
+/// no SomeT: `type_has_no_open_some` of the type they were found in.
+none_is_open :: (fn(hno_somes : &ArrayList(TypeValue)) -> bool)({
   (hno_i : usize) = usize(0);
   while(hno_i < hno_somes.len(), {
     match(
@@ -4044,6 +4046,32 @@ get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
   visited_ids := ArrayList(TypeValue).new();
   _collect_some_types_into(ty, &mut acc, &mut visited_ids);
   acc
+});
+/// The type objects `kept_some_types` has read, sorted by address
+/// (`type_identity_slot`), and what it found in each.
+(g_some_types_read : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
+(g_some_types_found : RefCell(ArrayList(ArrayList(TypeValue)))) = RefCell(ArrayList(ArrayList(TypeValue))).new(ArrayList(ArrayList(TypeValue)).new());
+(mut(g_some_types_epoch) : u64) = u64(0);
+_SOME_TYPES_KEPT :: usize(1024);
+/// `get_all_some_types`, for the lowering of a body, which asks it of the
+/// types of the body's locals and of the slots of the functions it calls:
+/// those are few objects, asked again in body after body. What was found
+/// stands while no declaration finishes (`type_shape_epoch`). At most
+/// `_SOME_TYPES_KEPT` objects are held.
+kept_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
+  if((g_some_types_epoch != type_shape_epoch()) || (g_some_types_read.with(_c_len_4) >= _SOME_TYPES_KEPT), {
+    g_some_types_read.with_mut(read => read.clear());
+    g_some_types_found.with_mut(found => found.clear());
+    g_some_types_epoch = type_shape_epoch();
+  });
+  slot := g_some_types_read.with({ ty : &ty.* }(read) => type_identity_slot(read, ty));
+  if(g_some_types_read.with({ ty : &ty.*, &slot }(read) => type_identity_slot_holds(read, slot.*, ty)), {
+    return(g_some_types_found.with({ &slot }(found) => found(slot.*).clone()));
+  });
+  somes := get_all_some_types(ty);
+  g_some_types_read.with_mut({ slot, kept : Rc.clone(ty) }(read) => read.insert(slot, Rc.clone(kept)));
+  g_some_types_found.with_mut({ slot, kept : somes.clone() }(found) => found.insert(slot, kept.clone()));
+  somes
 });
 /// A value with nothing to transfer: no counted payload, implicitly
 /// copyable, and a type of its own (a value typed by a type variable or an
@@ -5569,7 +5597,7 @@ export(func_params_have_raw_some_type);
 
 export(fields_have_incompatible_contexts);
 export(type_somes_all_resolve_concrete);
-export(type_has_no_open_some);
+export(type_has_no_open_some, none_is_open, kept_some_types);
 export(is_bound_closure_identity, is_opaque_value_type);
 export(is_closure_capture_struct, mark_fnmut_capture_struct, capture_struct_typed_fnmut, capture_struct_is_fnmut);
 export(resolve_cell_chain, resolution_chain_end);
