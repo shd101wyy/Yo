@@ -87,11 +87,11 @@
   scope_variables
 } :: import("../../expr-info.yo");
 { closure_param_slot_trait, fv_capture_source, fv_source_count, fv_source_name, fv_source_val } :: import("../../env.yo");
-{ EvalValue, is_func_val, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
+{ EvalValue, is_func_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
-{ is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, is_unit_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, is_unit_type, is_unsized_str_type, unique_box_payload_type } :: import("../../types/guards.yo");
 {
   closure_fn_trait_of,
   dyn_dispatch_receiver_type,
@@ -120,7 +120,7 @@
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, head_of, lower_effect, lower_into, lower_operand_before, lower_place, lower_value, var_key } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_place, lower_value, var_key } :: import("./walk.yo");
 { field_index } :: import("./places.yo");
 // ---------------------------------------------------------------------------
 // Types
@@ -274,7 +274,9 @@ _runtime_sig :: (fn(declared : &TypeValue, flags : &ArrayList(bool), ensures(is_
   )
 });
 /// The signature `declared` (a `Func` or a closure trait over run-time
-/// parameters alone) at the call `node` of the arguments `args`.
+/// parameters alone) at the call `node` of the arguments `args`. Its types
+/// are the ones values are stored with (`stored_type`): a method called on
+/// an untyped table is specialized with the table's untyped type.
 _sig_at :: (
   fn(
     lx : &mut Lower,
@@ -292,7 +294,7 @@ _sig_at :: (
   (mut(i) : usize) = usize(0);
   while(i < all.len(), i = (i + usize(1)), {
     seen := try(lx.type_of(&args(i)));
-    slots.push(_closed_slot(&all(i), &seen));
+    slots.push(stored_type(&_closed_slot(&all(i), &seen), true));
   });
   node_ty := try(lx.type_of(node));
   declared_result := match(sig_result(declared), .Some(slot) => slot, .None => return(.Err(lx.fault("call-sig", `the callee's type is not a function type`, node))));
@@ -303,11 +305,12 @@ _sig_at :: (
     lx.note("call: a future's type is the node's, not the callee's opaque result");
   });
   future_open := (type_implements_future(&t_slot_pointee(&declared_result)) && _is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty));
-  result := cond(
+  open_result := cond(
     (future_open || _same_hidden_type(&declared_result, &node_ty)) => t_slot_with_pointee(&declared_result, &t_slot_pointee(&node_ty)),
     (_is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty)) => declared_result,
     true => _closed_slot(&declared_result, &node_ty)
   );
+  result := stored_type(&open_result, true);
   ty := match(
     declared,
     Rc(.Func({ meta : m, variadic_types : variadic })) => {
@@ -403,7 +406,7 @@ _static_of :: (fn(lx : &mut Lower, arg : &AstExpr, pointee : &TypeValue, ensures
     return(.None);
   });
   info := match(lx.info_opt(&named), .Some(i) => i, .None => return(.None));
-  ty := info.ty();
+  ty := run_time_type(&info);
   if(type_needs_drop(&ty) || !(_same_type(&ty, pointee) || is_comptime_int_type(&ty) || is_comptime_float_type(&ty)), {
     return(.None);
   });
@@ -429,7 +432,7 @@ _lower_ref_arg :: (
 )({
   arg := Rc.clone(&args(i));
   info := try(lx.info(&arg));
-  arg_ty := step_base(&info.ty());
+  arg_ty := step_base(&run_time_type(&info));
   pointee := t_slot_pointee(slot);
   is_mut := t_slot_is_mut_ref(slot);
   if(!is_mut, {
@@ -455,8 +458,9 @@ _lower_ref_arg :: (
     referent := lx.b.project(place, Step.DerefRef(is_mut : true));
     return(_lend(lx, referent, true, &arg, lends));
   });
-  // `"text"` at a `&str` slot is the reference itself.
-  is_text := is_comptime_string_type(&arg_ty);
+  // `"text"` at a `&str` slot is the reference itself. A string read out of a
+  // constant (`PAIR.0`) is typed as the `str` it refers to.
+  is_text := (is_comptime_string_type(&arg_ty) || (is_unsized_str_type(&arg_ty) && match(info.value(), .Some(v) => is_str_lit(&v), .None => false)));
   if(is_text && !is_mut && !t_slot_is_borrow(&pointee), {
     return(_text_at(lx, &arg, slot));
   });
@@ -948,7 +952,7 @@ _type_args_of :: (
           .None => return(.Err(lx.fault("type-argument", `nothing binds \`${name}\` of \`${_callee_name(node)}\` at this call`, node)))
         )
       );
-      entries.push(TypeArg(name : name, ty : ty));
+      entries.push(TypeArg(name : name, ty : stored_type(&ty, true)));
     });
   });
   (mut(k) : usize) = usize(0);
@@ -957,7 +961,7 @@ _type_args_of :: (
     if(is_type_param, {
       label := match(labels.get(k), .Some(l) => l, .None => return(.Err(lx.fault("type-argument", `a compile-time parameter of \`${_callee_name(node)}\` has no name`, node))));
       ty := match(_written_type(lx, node, &label, k), .Some(t) => t, .None => return(.Err(lx.fault("type-argument", `nothing gives the type parameter \`${label}\` of \`${_callee_name(node)}\` at this call`, node))));
-      entries.push(TypeArg(name : label, ty : ty));
+      entries.push(TypeArg(name : label, ty : stored_type(&ty, true)));
     });
   });
   .Ok(entries)
@@ -1343,7 +1347,7 @@ _trait_signature :: (
     );
     match(
       known,
-      .Some(ty) => entries.push(TypeArg(name : name, ty : ty)),
+      .Some(ty) => entries.push(TypeArg(name : name, ty : stored_type(&ty, true))),
       // A variable that only a struct's fields have is its declaration's.
       .None => if(_is_spelled(&written, &name), {
         return(.None);
@@ -1929,7 +1933,7 @@ lower_call :: (
     mut(nodes) := ArrayList(AstExpr).new();
     nodes.push(Rc.clone(callee));
     match(written.get(usize(0)).cloned(), .Some(at) => nodes.push(at), .None => return(.Err(lx.fault("shape", `an index has no argument`, node))));
-    return(_lower_array_index(lx, node, &nodes, &t_reference(&step_base(&info.ty()), false), want));
+    return(_lower_array_index(lx, node, &nodes, &t_reference(&step_base(&run_time_type(&info)), false), want));
   });
   // `!`, `~` and `-` on a primitive operand run the builtin: the evaluator
   // records the prelude's wrapper for them (`not`, `bit_not`, `neg`), or, in

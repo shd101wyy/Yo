@@ -39,7 +39,7 @@
 { step_base } :: import("../../yir/place-type.yo");
 { function_ref } :: import("./calls.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, lower_effect, lower_value, var_key } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, lower_effect, lower_value, stored_type, var_key } :: import("./walk.yo");
 // ---------------------------------------------------------------------------
 // The statements of a module
 // ---------------------------------------------------------------------------
@@ -201,13 +201,14 @@ _static_text :: (fn(value : &EvalValue, ensures(!is_str_lit(value) || (text.len(
 /// is still a `comptime_str`, else the node's own type. A literal passed to
 /// a `&str` slot is recorded as the `str` the slot lends (calls/helper.yo,
 /// decision 49 S2): what the program passes there is the reference to the
-/// literal's bytes, `&(str, static)` too.
+/// literal's bytes, `&(str, static)` too. So is a string read out of a
+/// constant (`PAIR.0`), whose node is typed as the `str` it refers to.
 _run_time_type :: (fn(info : &ExprInfo, ensures(!is_comptime_string_type(&ty))) -> (ty : TypeValue))({
   ty := match(expr_info_converted_runtime_type(info), .Some(converted) => converted, .None => info.ty());
   if(
-    is_comptime_string_type(&ty) || (is_comptime_string_type(&info.ty()) && is_unsized_str_type(&ty)),
+    is_comptime_string_type(&ty) || (is_unsized_str_type(&ty) && (is_comptime_string_type(&info.ty()) || match(info.value(), .Some(v) => is_str_lit(&v), .None => false))),
     t_reference_with_origin(&t_str(), false, &t_origin_static()),
-    step_base(&ty)
+    step_base(&stored_type(&ty, false))
   )
 });
 /// Whether a node whose value the evaluator knows is the address of a static

@@ -74,10 +74,10 @@
 { await_graph_instance_of } :: import("../async/await-analysis.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, TypePositions, TypeBinding, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, result_unions, capture_stores, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
-{ t_unit } :: import("../../types/creators.yo");
+{ TypeWalk, TypePositions, TypeBinding, BoundFlow, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, result_unions, capture_stores, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
 { type_requires_explicit_copy, get_all_some_types, resolution_chain_end } :: import("../../types/utils.yo");
@@ -302,6 +302,8 @@ BodySpec :: struct(
   (erased : bool) ?= false
 );
 derive(BodySpec, Clone);
+/// The key in `Lower.origin_ids` of a type variable's position.
+_variable_key :: (fn(slot : &VariableSlot, ensures(key.len() > slot.id.len())) -> (key : String))(`variable ${slot.id}.${slot.at}`);
 /// The lowering context of one body.
 ///
 /// - `b` is the body under construction. A family interns through it and
@@ -363,6 +365,8 @@ Lower :: struct(
   /// this instance (`bind_instance`): the tables of the signature are read
   /// from the function type's slots under them.
   bindings : ArrayList(TypeBinding),
+  /// What the bounds of an instance's type variables say of their origins.
+  bound_flows : ArrayList(BoundFlow),
   /// The origin names the instance's arguments brought in, each with the
   /// origin of the body it stands for (`_bring_in`): `.None` when it stands
   /// for several.
@@ -448,6 +452,102 @@ _start_sig :: (
     )
   )
 });
+/// `ty` as a value of it is stored when the program runs. The evaluator
+/// leaves the elements of a table untyped (`_NAMES :: ["ab", "cd"]` is an
+/// `Array(comptime_str, 2)`, `[1, 2]` an `Array(comptime_int, 2)`), and the
+/// fields of a record too. The program stores a `comptime_int` as an `i32`
+/// (one that does not fit is E1102), a `comptime_float` as an `f64` and a
+/// `comptime_str` as a `&(str, static)`: what codegen/utils/index.yo spells
+/// in C.
+///
+/// This is the one place with that rule. Each type that enters a body goes
+/// through it, and each type of a node that a place is compared with
+/// (`run_time_type`): a table and the read of its element then agree.
+///
+/// `whole` is false for a type whose own top may stay untyped: a known
+/// `5` takes the type of the slot it is stored in (`_type_const_as`). What
+/// an array, a slice, a tuple or a record holds has no such slot.
+stored_type :: (
+  fn(ty : &TypeValue, whole : bool, ensures(!whole || !(is_comptime_int_type(&stored) || is_comptime_float_type(&stored) || is_comptime_string_type(&stored)))) -> (stored : TypeValue)
+)(
+  cond(
+    is_comptime_int_type(ty) => if(whole, t_i32(), Rc.clone(ty)),
+    is_comptime_float_type(ty) => if(whole, t_f64(), Rc.clone(ty)),
+    is_comptime_string_type(ty) => if(whole, t_static_str_ref(), Rc.clone(ty)),
+    !_holds_untyped(ty) => Rc.clone(ty),
+    true => match(
+      ty,
+      Rc(.Array(element, length, length_var)) => Rc.new(TypeValueNode.Array(recur(element, true), length.*, length_var.clone())),
+      Rc(.SliceT(element)) => Rc.new(TypeValueNode.SliceT(recur(element, true))),
+      Rc(.Tuple(labels, types)) => Rc.new(TypeValueNode.Tuple(Rc.clone(labels), _stored_parts(types))),
+      Rc(.Struct({ id, name, field_labels, field_types, is_reference_semantics, is_atomic_rc, is_newtype, constructor_func_id, type_arguments, is_source_namespace })) => Rc.new(
+        TypeValueNode.Struct(
+          id : id.clone(),
+          name : name.clone(),
+          field_labels : Rc.clone(field_labels),
+          field_types : _stored_parts(field_types),
+          is_reference_semantics : is_reference_semantics.*,
+          is_atomic_rc : is_atomic_rc.*,
+          is_newtype : is_newtype.*,
+          constructor_func_id : constructor_func_id.clone(),
+          type_arguments : Rc.clone(type_arguments),
+          is_source_namespace : is_source_namespace.*
+        )
+      ),
+      Rc(.Reference(pointee, mutable, origin)) => t_reference_with_origin(&recur(pointee, whole), mutable.*, origin),
+      Rc(.Pointer(pointee)) => Rc.new(TypeValueNode.Pointer(recur(pointee, whole))),
+      Rc(.ValueSlot(inner)) => Rc.new(TypeValueNode.ValueSlot(recur(inner, whole))),
+      _ => Rc.clone(ty)
+    )
+  )
+);
+/// `stored_type` of each of `types`, the parts of a tuple or a record.
+_stored_parts :: (fn(types : &SharedList(TypeValue), ensures(parts.len() == types.len())) -> (parts : SharedList(TypeValue)))({
+  mut(out) := ArrayList(TypeValue).with_capacity(types.len());
+  (mut(i) : usize) = usize(0);
+  while(i < types.len(), i = (i + usize(1)), {
+    out.push(stored_type(&types.*.*.items(i), true));
+  });
+  shared_list(out)
+});
+/// Whether `ty` is untyped or holds an untyped part that `stored_type`
+/// reaches: through arrays, slices, tuples, records (the type of `.{ … }`,
+/// which has no name) and what is behind a reference. A type with a name
+/// declares its fields' types.
+_holds_untyped :: (fn(ty : &TypeValue, ensures(holds || !(is_comptime_int_type(ty) || is_comptime_float_type(ty) || is_comptime_string_type(ty)))) -> (holds : bool))(
+  cond(
+    (is_comptime_int_type(ty) || is_comptime_float_type(ty) || is_comptime_string_type(ty)) => true,
+    true => match(
+      ty,
+      Rc(.Array(element, _, _)) => recur(element),
+      Rc(.SliceT(element)) => recur(element),
+      Rc(.Tuple(_, types)) => _any_untyped(types),
+      Rc(.Struct({ name, field_types, is_reference_semantics, is_source_namespace })) => (name.is_empty() && !is_reference_semantics.* && !is_source_namespace.* && _any_untyped(field_types)),
+      Rc(.Reference(pointee, _, _)) => recur(pointee),
+      Rc(.Pointer(pointee)) => recur(pointee),
+      Rc(.ValueSlot(inner)) => recur(inner),
+      _ => false
+    )
+  )
+);
+/// `_holds_untyped` of one of `types`.
+_any_untyped :: (fn(types : &SharedList(TypeValue), ensures(!any || (types.len() > usize(0)))) -> (any : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < types.len(), i = (i + usize(1)), {
+    if(_holds_untyped(&types.*.*.items(i)), {
+      return(true);
+    });
+  });
+  false
+});
+/// The type the evaluator gave the node of `info`, as the program stores a
+/// value of it (`stored_type`). An untyped number or string stays untyped
+/// while its value is known, since the slot it is stored in types it; one
+/// whose value is not known was read from a table.
+run_time_type :: (fn(info : &ExprInfo, ensures(info.value().is_some() || !(is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || is_comptime_string_type(&ty)))) -> (ty : TypeValue))({
+  known := match(info.value(), .Some(v) => !is_unknown_val(&v), .None => false);
+  stored_type(&info.ty(), !known)
+});
 /// How many `&` a type starts with, through the slots and refinements a
 /// step looks through (`step_base`).
 ref_depth :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Reference(_, _, _)) => (depth > usize(0)), _ => true))) -> (depth : usize))({
@@ -498,7 +598,7 @@ impl(
   )({
     at := site_token(&spec.root);
     key := BodyKey(root : ast_expr_id(&spec.root), at : at.clone(), instance : spec.instance.clone(), function : spec.instance_fn.clone());
-    b := BodyBuilder.new(key, spec.name.clone(), spec.kind, result_ty, &at);
+    b := BodyBuilder.new(key, spec.name.clone(), spec.kind, &stored_type(result_ty, true), &at);
     mut(scopes) := ArrayList(Scope).new();
     scopes.push(Scope(region : u32(0), kind : RegionKind.Body, node : Rc.clone(spec.root), locals : ArrayList(LocalId).new()));
     mut(init) := ArrayList(bool).new();
@@ -523,6 +623,7 @@ impl(
       inferring : false,
       lost_clause : false,
       bindings : ArrayList(TypeBinding).new(),
+      bound_flows : ArrayList(BoundFlow).new(),
       foreign : HashMap(String, Option(OriginId)).new(),
       param_tables : ArrayList(TypePositions).new(),
       param_locals : ArrayList(LocalId).new(),
@@ -563,12 +664,13 @@ impl(
       .None => Rc.clone(ty.*)
     )
   ),
-  /// The type the evaluator gave `node` (`ExprInfo.ty`), read through
-  /// `opened`.
+  /// The type of `node` when the program runs (`run_time_type`), read through
+  /// `opened`. The two are independent: `stored_type` leaves an `Impl(...)`
+  /// as it is.
   type_of : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop)))(
     match(
       expr_info_table_get(&self.infos, record_id(node)),
-      .Some(i) => .Ok(self.opened(&i.ty())),
+      .Some(i) => .Ok(self.opened(&run_time_type(&i))),
       .None => .Err(self.fault("no-record", `the node \`${head_of(node)}\` has no ExprInfo`, node))
     )
   ),
@@ -636,7 +738,7 @@ impl(
       ensures((usize(l) == old(self.b.body.locals.len())) && (self.init.len() == self.b.body.locals.len()))
     ) -> (l : LocalId)
   )({
-    l := self.b.add_local(kind, &self.opened(ty), name, decl);
+    l := self.b.add_local(kind, &stored_type(&self.opened(ty), true), name, decl);
     owned := match(
       kind,
       .Param => false,
@@ -821,7 +923,7 @@ impl(
   /// the variable's identity and printed with the binder's name (`'F.0`), so
   /// two variables of one body that are written alike stay two origins.
   _variable_origin : (fn(self : &mut Self, slot : &VariableSlot, ensures(usize(id) < self.b.body.signature.origins.len())) -> (id : OriginId))({
-    key := `variable ${slot.id}.${slot.at}`;
+    key := _variable_key(slot);
     match(
       self.origin_ids.get(&key).copied(),
       .Some(o) => {
@@ -983,6 +1085,11 @@ impl(
       .Ok(found) => found,
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
     );
+    self.bound_flows = match(
+      bound_flows(&slots, &self.bindings),
+      .Ok(found) => found,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
+    );
     .Ok(())
   }),
   /// Record that position `k` of local `l` is the named origin `o`.
@@ -1064,8 +1171,8 @@ impl(
   /// `positions(T)`:
   ///
   /// - a position inside a type variable or `Self`: the variable's own named
-  ///   origin `'T.i`, the same in every local; where the instance binds the
-  ///   variable to a type that is `static` there, `'static`; in a local
+  ///   origin `'T.i`, the same in every local; where the local's own type
+  ///   in the instance is `static` there, `'static`; in a local
   ///   outside the signature, no row unless the signature entered that
   ///   origin (the variable is another function's);
   /// - `static`, and every position of a module-level binding: `'static`;
@@ -1177,14 +1284,23 @@ impl(
     local := self.b.body.locals(usize(l)).clone();
     label := match(&local.name, .Some(n) => n.clone(), .None => match(local.kind, .Result => String.from("result"), .Captures => String.from("captures"), _ => `_${l}`));
     unions := if(local.kind == LocalKind.Result, result_unions(&self.param_tables, table), ArrayList(ResultUnion).new());
+    // The local's own type, position by position, when it has the table's
+    // shape: what the evaluator typed the local with in THIS instance.
+    own := match(positions(&mut self.types, &type_view(&local.ty)), .Ok(t) => if(t.positions.len() == table.positions.len(), Option(TypePositions).Some(t), Option(TypePositions).None), .Err(_) => Option(TypePositions).None);
     (mut(k) : usize) = usize(0);
     while(k < table.positions.len(), k = (k + usize(1)), {
       p := table.positions(k).clone();
       // What the instance binds a type variable to is `static` at this
       // position (`A := &(str, static)`, the pointee of a `Dyn`): the
       // position is `'static`, as it is in every local of the instance,
-      // whose types are the substituted ones.
-      static_here := (p.variable.is_some() && is_static_origin(&p.origin));
+      // whose types are the substituted ones. The local's own type says so,
+      // not the value the binder has in the root's scope: two instances
+      // whose type arguments differ by an origin alone (`W(&(str, static))`
+      // and `W(&str)`) can read one value there, and the second would be
+      // given a `'static` it does not have
+      // (tests/origins/unsound/static-instance-method.yo). Where the two
+      // tables differ in shape the position keeps the variable's origin.
+      static_here := (p.variable.is_some() && match(&own, .Some(t) => is_static_origin(&t.positions(k).origin), .None => false));
       if(!p.per_call && static_here, {
         o := self._named_origin(String.from("static"), OriginKind.Static);
         self._row_named(l, k, o);
@@ -1245,11 +1361,33 @@ impl(
       );
     });
   }),
+  /// What the bounds of the type variables let the body put from one into
+  /// another (`bound_stores`): `feed(s, r)` with `S <: Sink(R)` stores `r` in
+  /// what `s` leads to, and each call of the function makes that true.
+  _enter_bound_stores : (fn(self : &mut Self, ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()))) -> unit)({
+    pairs := bound_stores(&self.param_tables, &self.bound_flows);
+    (mut(i) : usize) = usize(0);
+    while(i < pairs.len(), i = (i + usize(1)), {
+      // A position that is `'static` in this instance has no origin here.
+      match(
+        self.origin_ids.get(&_variable_key(&pairs(i).from)).copied(),
+        .Some(sub) => match(
+          self.origin_ids.get(&_variable_key(&pairs(i).into)).copied(),
+          .Some(sup) => if((sub != sup) && !self.b.body.signature.known.contains(&Known(sub : sub, sup : sup)), {
+            self.b.add_known(sub, sup);
+          }),
+          .None => ()
+        ),
+        .None => ()
+      );
+    });
+  }),
   /// The parameters are declared: enter the result's origin positions,
   /// read from the function type's result slot as a parameter's are from
   /// its own (`enter_param_origins`); what the signature names nowhere is
   /// `_enter_union`'s.
   signature_done : (fn(self : &mut Self, ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop)))({
+    self._enter_bound_stores();
     result := self.b.body.signature.result;
     match(
       &self.spec.fn_ty,
@@ -1285,7 +1423,7 @@ impl(
         // (`g := keep(f)` with `keep :: fn(generic(F : Type), f : F) -> F`
         // leaves `F` in the type of `g`) holds no origin of this body
         // there: an ordinary variable.
-        if(!in_signature && self.origin_ids.get(&`variable ${slot.id}.${slot.at}`).is_none(), {
+        if(!in_signature && self.origin_ids.get(&_variable_key(slot)).is_none(), {
           return(());
         });
         o := self._variable_origin(slot);
@@ -1848,7 +1986,7 @@ impl(
   wants_reference : (
     fn(self : &Self, node : &AstExpr, dest : PlaceId, requires(usize(dest) < self.b.body.places.len()), ensures(!wants || (self.b.body.places.len() > usize(0)))) -> (wants : bool)
   )({
-    node_ty := match(self.info_opt(node), .Some(i) => i.ty(), .None => return(false));
+    node_ty := match(self.info_opt(node), .Some(i) => run_time_type(&i), .None => return(false));
     match(place_type(&self.b.body, dest), .Ok(dest_ty) => (ref_depth(&dest_ty) == (ref_depth(&node_ty) + usize(1))), .Err(_) => false)
   }),
   /// A constant the evaluator typed at compile time (`5` is a
@@ -2405,7 +2543,7 @@ impl(
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
-    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _, as_built : _ } => bb.finish())
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, bound_flows : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _, as_built : _ } => bb.finish())
   )
 );
 // ---------------------------------------------------------------------------
@@ -2630,6 +2768,6 @@ build :: (
 )(
   match(g_build, .Some(f) => f(spec, infos), .None => __yo_panic("build called before set_build_fn"))
 );
-export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, future_start_due, unlowered_at_take, site_token);
+export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, stored_type, run_time_type, future_start_due, unlowered_at_take, site_token);
 export(set_lower_fn, set_build_fn, lower, lower_value, lower_place, lower_into, lower_effect, build);
 export(lowers_to_no_statement, lower_operand_before, lower_operands);

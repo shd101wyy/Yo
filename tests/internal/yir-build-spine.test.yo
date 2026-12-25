@@ -130,6 +130,12 @@ _PIECES :: "pieces :: (fn(x : i32, y : i32) -> usize)({\n  s := `${x.to_string()
 /// whose type is the substituted one. A placeholder `'A.0` there would
 /// make `b := a` a flow of `'A.0` into `static`.
 _STATICS :: "keep :: (fn(generic(A : Type), a : A, o : &mut Option(A)) -> unit)({\n  b := a;\n  o.* = .Some(b);\n});\nwhole :: (fn() -> unit)({\n  mut(o) := Option(&(str, static)).None;\n  keep(\"a\", &mut o);\n});\n";
+/// Two instances of one method whose receivers differ by an origin alone:
+/// the evaluator makes the impl once, so both read `T := &(str, static)`
+/// in the root's scope, and types `self` for each. The receiver of the
+/// second is `&W(&str)`, and its position inside `T` is `'T.0`, not
+/// `'static` (tests/origins/unsound/static-instance-method.yo).
+_SHARED :: "W :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : T, n : i32));\nimpl(generic(T : Type), W(T), get : (fn(self : &Self) -> Tuple(T, i32))((self.x, self.n)));\nwhole :: (fn(v : &str) -> i32)({\n  (g : &(str, static)) = \"abc\";\n  a := W(&(str, static))(x : g, n : i32(1));\n  b := W(&str)(x : v, n : i32(2));\n  (a.get().1 + b.get().1)\n});\n";
 /// A `::` constant has one object, of static storage: where a place is
 /// asked of it (the scrutinee of `match(&C, …)`) the place is `t.*` with
 /// `t = use(static C)`, not a copy of `C` in a temporary of the frame,
@@ -234,6 +240,18 @@ test("yir build, spine: what an instance binds a type variable to is `static` in
   });
   assert(!run.dumps.contains("'A.0"), "a position of `A` is a placeholder where the instance says `static`");
   assert(run.dumps.contains("      position 1 = 'static"), "the position of `o`'s `Option(A)` is not `'static`");
+});
+test("yir build, spine: an instance whose receiver is not `static` where another's is keeps the variable's origin", {
+  run := _lower("shared", _SHARED, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  // `whole` and the two instances of `get`; the trial of `get` is skipped.
+  if((run.bodies != usize(3)) || !run.dumps.contains("      position 1 = 'static") || !run.dumps.contains("      position 1 = 'T.0"), {
+    println(&run.dumps);
+  });
+  assert(run.bodies == usize(3), "the bodies are not `whole` and the two instances of `get`");
+  assert(run.dumps.contains("      position 1 = 'static"), "the receiver `&W(&(str, static))` is not `'static` inside `T`");
+  assert(run.dumps.contains("      position 1 = 'T.0"), "the receiver `&W(&str)` has no origin of `T` inside it");
 });
 test("yir build, spine: the place of a `::` constant is its static object", {
   run := _lower("lends", _LENDS, YirMode.All, io);
