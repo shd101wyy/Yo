@@ -1255,8 +1255,12 @@ _is_taken_as :: (fn(written : &TypeValue, inst : &TypeValue, ensures(!same || !t
 /// instantiated signature and `label` the member's name.
 ///
 /// `.None` keeps the impl's signature: the method is no trait's, the impl
-/// takes a parameter another way than the trait writes it, or a name the
-/// member uses has no binding here.
+/// takes a parameter another way than the trait writes it, a name the member
+/// uses has no binding here, or the trait's member names a binder of the impl
+/// besides `Self`. `impl(generic(p : Origin), Keep(p), Sink(&(i64, p))(…))`
+/// ties what `take(self : &mut Self, arg : &(i64, p))` stores to the receiver,
+/// and `Self` bound to `Keep(p)`'s type at the call would be a variable of
+/// its own: the impl's `self : &mut Keep(p)` says both.
 _trait_signature :: (
   fn(
     lx : &mut Lower,
@@ -1310,7 +1314,7 @@ _trait_signature :: (
   scope := if(through_bound, Option(EvalValue).None, Option(EvalValue).Some(Rc.clone(value)));
   mut(entries) := ArrayList(TypeArg).new();
   _push_impl_origins(lx, node, &scope, &written, &labels, &mut entries);
-  if(!_origins_are_bound(&written, &labels, &entries), {
+  if(!_origins_are_bound(&written, &labels, &entries) || (!through_bound && !entries.is_empty()), {
     return(.None);
   });
   binders := _binders_of(&written);
@@ -1324,6 +1328,9 @@ _trait_signature :: (
       if(match(own.get(k), .Some(l) => (l == name), .None => false), {
         mine = Option(usize).Some(k);
       });
+    });
+    if(!through_bound && mine.is_none() && (name != "Self") && _is_spelled(&written, &name), {
+      return(.None);
     });
     bound := match(
       mine,
