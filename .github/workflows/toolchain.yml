@@ -1,0 +1,141 @@
+name: Bundled toolchain
+
+# Builds `yo-cc`, the clang and lld that Yo will ship so that nobody installs a C compiler
+# (plans/backlog/BUNDLED_TOOLCHAIN.md): stage S0, Linux x86_64 only, from the LLVM source release that toolchain.lock pins.
+#
+# Run by hand. NOT a `merge-gate` need: LLVM takes hours on a hosted runner, and nothing in `yo` uses the result yet.
+# It publishes nothing: the toolchain is an artifact of the run.
+#
+# No Actions cache: the repository's 10 GB hold the compiler binaries that every battery restores.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [v0295/toolchain-s0]
+    paths:
+      - .github/workflows/toolchain.yml
+      - scripts/toolchain/**
+      - toolchain.lock
+
+concurrency:
+  group: toolchain-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  YO_RELEASE: v0.2.93
+
+jobs:
+  yo-cc:
+    name: yo-cc for x86_64-unknown-linux-musl
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The machine
+        run: nproc; free -m; df -h /
+      - name: Fetch the pinned LLVM source and check its hash
+        run: |
+          read -r _ version sha url < <(grep '^llvm ' toolchain.lock)
+          curl -fsSL --retry 3 --retry-connrefused -o "$RUNNER_TEMP/llvm.tar.xz" "$url"
+          echo "$sha  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/llvm"
+          tar xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/llvm" --strip-components=1
+          rm "$RUNNER_TEMP/llvm.tar.xz"
+          echo "LLVM_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          image=$(awk '$1 == "alpine" { print $4 "@sha256:" $3 }' toolchain.lock)
+          mkdir "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+          docker run --rm -v "$PWD:/w:ro" -w /w -v "$RUNNER_TEMP:/t" "$image" \
+            sh scripts/toolchain/build-yo-cc.sh /t/llvm /t/build /t/out
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/out"
+      - name: Size, and what the executable needs from its host
+        run: |
+          cd "$RUNNER_TEMP/out"
+          ./tree/bin/yo-cc --help || true
+          ./tree/bin/yo-cc clang --version
+          ./tree/bin/yo-cc ld.lld --version
+          file tree/bin/yo-cc
+          if readelf -lW tree/bin/yo-cc | grep -E 'INTERP|DYNAMIC'; then
+            echo "::error::yo-cc is not a static executable"; exit 1
+          fi
+          if readelf -sW yo-cc-musl-malloc tree/bin/yo-cc | grep -q ' UND [a-z]'; then
+            echo "::error::undefined symbols"; exit 1
+          fi
+          readelf -SW tree/bin/yo-cc
+          name=yo-toolchain-llvm$LLVM_VERSION-x86_64-unknown-linux-musl
+          mv tree "$name"
+          XZ_OPT='-9e -T0' tar cJf "$name.tar.xz" "$name"
+          tar czf "$name.tar.gz" "$name"
+          tar cf - "$name" | zstd -q -19 --long=27 -T0 -o "$name.tar.zst"
+          xz -9 -T0 -k -c "$name/bin/yo-cc" > yo-cc.xz
+          gzip -9 -c "$name/bin/yo-cc" > yo-cc.gz
+          {
+            echo "### yo-cc, LLVM $LLVM_VERSION, x86_64-unknown-linux-musl"
+            echo
+            echo "| What | Bytes |"
+            echo "| --- | --- |"
+            for f in "$name/bin/yo-cc" yo-cc.xz yo-cc.gz yo-cc-musl-malloc "$name.tar.xz" "$name.tar.gz" "$name.tar.zst"; do
+              echo "| \`$f\` | $(stat -c %s "$f") |"
+            done
+            echo
+            echo "| Phase | Seconds |"
+            echo "| --- | --- |"
+            awk -F'\t' '{ print "| " $1 " | " $2 " |" }' times.tsv
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h /; du -sh "$RUNNER_TEMP/build"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yo-cc-x86_64-unknown-linux-musl
+          path: |
+            ${{ runner.temp }}/out/*.tar.xz
+            ${{ runner.temp }}/out/yo-cc-musl-malloc
+            ${{ runner.temp }}/out/times.tsv
+          compression-level: 0
+          retention-days: 30
+
+  prove:
+    name: Compile and link with yo-cc alone
+    needs: yo-cc
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-cc-x86_64-unknown-linux-musl
+          path: ${{ runner.temp }}/artifact
+      - name: Install the released yo whose C is compiled
+        uses: ./.github/actions/install-seed
+        with:
+          version: ${{ env.YO_RELEASE }}
+      - name: Emit C with the released yo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/emitted" "$RUNNER_TEMP/tree"
+          for p in hello hello-mimalloc; do
+            yo compile scripts/toolchain/proof/$p.yo -t x86_64-unknown-linux-musl --emit-c --skip-c-compiler \
+              -o "$RUNNER_TEMP/emitted/$p" > /dev/null
+          done
+          ls -l "$RUNNER_TEMP/emitted"
+          gh release download "$YO_RELEASE" -p "yo-$YO_RELEASE-x86_64-unknown-linux-gnu.c.gz" -O "$RUNNER_TEMP/yo.c.gz"
+          gunzip "$RUNNER_TEMP/yo.c.gz"
+          tar xf "$RUNNER_TEMP"/artifact/yo-toolchain-*.tar.xz -C "$RUNNER_TEMP/tree" --strip-components=1
+          chmod +x "$RUNNER_TEMP/artifact/yo-cc-musl-malloc"
+          echo "YO_STD=$(dirname "$(dirname "$(realpath "$(command -v yo)")")")/std" >> "$GITHUB_ENV"
+      - name: Prove
+        run: |
+          alpine=$(awk '$1 == "alpine" { print $4 "@sha256:" $3 }' toolchain.lock)
+          YO_C="$RUNNER_TEMP/yo.c" YO_CC_PLAIN="$RUNNER_TEMP/artifact/yo-cc-musl-malloc" \
+            sh scripts/toolchain/prove-yo-cc.sh "$RUNNER_TEMP/tree" "$RUNNER_TEMP/proof" "$RUNNER_TEMP/emitted" \
+            debian:stable-slim "$alpine" scratch 2>&1 | tee "$RUNNER_TEMP/proof.log"
+          python3 -I scripts/toolchain/object-formats.py "$RUNNER_TEMP"/proof/out-debian-stable-slim/free* | tee -a "$RUNNER_TEMP/proof.log"
+          { echo '```'; grep -E '^(ok|fact|time|machine|peak|format)' "$RUNNER_TEMP/proof.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
