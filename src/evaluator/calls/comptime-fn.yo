@@ -24,7 +24,7 @@ pragma(Pragma.AllowUnsafe);
 { panic } :: import("std/assert");
 { ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
 { Variable, Environment, snapshot_env, get_variables_from_env, value_cell_of } :: import("../../env.yo");
-{ TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origins_in_order, type_spells_origin, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
+{ TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type } :: import("../../types/guards.yo");
@@ -1038,7 +1038,7 @@ _origin_type_args :: (
   (i : usize) = usize(0);
   while((i < arg_vals.len()) && (i < params.len()), i = (i + usize(1)), {
     t := match(&arg_vals(i), Rc(.TypeVal(Rc(.OriginSet(_, _)))) => t_unit(), Rc(.TypeVal(at)) => Rc.clone(at), _ => t_unit());
-    if(type_carries_origin(&t) || type_spells_origin(&t), {
+    if(type_carries_origin(&t) || type_has_origin_position(&t), {
       match(
         get_variables_from_env(callee_env, &params(i)).last().cloned(),
         .Some(binding) => {
@@ -1093,7 +1093,7 @@ _restamp_instance_origins :: (fn(v : EvalValue, arg_vals : &ArrayList(EvalValue)
   (carries : bool) = false;
   (i : usize) = usize(0);
   while((i < arg_vals.len()) && !carries, {
-    if(match(arg_vals.get(i).cloned(), .Some(Rc(.TypeVal(t))) => (type_carries_origin(&t) || type_spells_origin(&t)), _ => false), {
+    if(match(arg_vals.get(i).cloned(), .Some(Rc(.TypeVal(t))) => (type_carries_origin(&t) || type_has_origin_position(&t)), _ => false), {
       carries = true;
     });
     i = (i + usize(1));
