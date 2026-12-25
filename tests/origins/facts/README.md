@@ -38,6 +38,13 @@ Three pairs of 2026-12-25 are stores the tree checker does not see at a call, ea
 `where(F <: (FnMut(arg : R) -> unit))`) and `closure-param-outer-origin-store` (a closure whose parameter spells an
 outer origin). The pass rejects all three (the second since the tree of combined-12).
 
+`binder-*` (34 programs, 2026-12-25) are pairs that differ in one name: in `-p` the calling function's origin
+binder is `p`, the name of the binder of the impl whose method it calls, and in `-q` it is `q`. The tree checker
+reads the method result's origin as the caller's binder of that name, so of the nine rejecting shapes
+(`binder-list-enumerate`, `binder-method-*`) it accepts `-p` and rejects `-q`: nine `hole` rows, which name the
+issue on `v0294/iterator-origin-binder` by its stem until that branch lands. The eight right shapes (`binder-r-*`)
+are accepted under both names. The pass gives both programs of a pair one verdict (combined-12).
+
 `r01-loop-field-text-renamed` is `r01-loop-field-text` with its origin parameter named `q`: the tree checker
 accepts one and refuses the other, and both are right.
 
