@@ -1059,8 +1059,8 @@ impl(
   /// `positions(T)`:
   ///
   /// - a position inside a type variable or `Self`: the variable's own named
-  ///   origin `'T.i`, the same in every local; where the instance binds the
-  ///   variable to a type that is `static` there, `'static`; in a local
+  ///   origin `'T.i`, the same in every local; where the local's own type
+  ///   in the instance is `static` there, `'static`; in a local
   ///   outside the signature, no row unless the signature entered that
   ///   origin (the variable is another function's);
   /// - `static`, and every position of a module-level binding: `'static`;
@@ -1172,14 +1172,23 @@ impl(
     local := self.b.body.locals(usize(l)).clone();
     label := match(&local.name, .Some(n) => n.clone(), .None => match(local.kind, .Result => String.from("result"), .Captures => String.from("captures"), _ => `_${l}`));
     unions := if(local.kind == LocalKind.Result, result_unions(&self.param_tables, table), ArrayList(ResultUnion).new());
+    // The local's own type, position by position, when it has the table's
+    // shape: what the evaluator typed the local with in THIS instance.
+    own := match(positions(&mut self.types, &type_view(&local.ty)), .Ok(t) => if(t.positions.len() == table.positions.len(), Option(TypePositions).Some(t), Option(TypePositions).None), .Err(_) => Option(TypePositions).None);
     (mut(k) : usize) = usize(0);
     while(k < table.positions.len(), k = (k + usize(1)), {
       p := table.positions(k).clone();
       // What the instance binds a type variable to is `static` at this
       // position (`A := &(str, static)`, the pointee of a `Dyn`): the
       // position is `'static`, as it is in every local of the instance,
-      // whose types are the substituted ones.
-      static_here := (p.variable.is_some() && is_static_origin(&p.origin));
+      // whose types are the substituted ones. The local's own type says so,
+      // not the value the binder has in the root's scope: two instances
+      // whose type arguments differ by an origin alone (`W(&(str, static))`
+      // and `W(&str)`) can read one value there, and the second would be
+      // given a `'static` it does not have
+      // (tests/origins/unsound/static-instance-method.yo). Where the two
+      // tables differ in shape the position keeps the variable's origin.
+      static_here := (p.variable.is_some() && match(&own, .Some(t) => is_static_origin(&t.positions(k).origin), .None => false));
       if(!p.per_call && static_here, {
         o := self._named_origin(String.from("static"), OriginKind.Static);
         self._row_named(l, k, o);
