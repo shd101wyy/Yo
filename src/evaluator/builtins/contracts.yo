@@ -25,6 +25,8 @@
   ast_expr_is_fn_call_of,
   ast_expr_is_atom,
   BF_YO_CLAUSE_SCOPE,
+  an_invariant_reads_old,
+  mentions_old,
   BF_REQUIRES,
   BF_ENSURES,
   BF_INVARIANT,
@@ -76,7 +78,7 @@
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
 { snapshot_env, new_environment, make_environment, make_frame, generate_variable_id, capture_env_for, Frame, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, ClauseScope, register_clause_scope, clause_scope_of, trait_clause_scope_id } :: import("../../env.yo");
-{ EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, finished_walk_for, module_walk_force_env, mark_contract_signature, unmark_contract_signature } :: import("../context.yo");
+{ EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, resolve_pending_definition, finished_walk_for, module_walk_force_env, mark_contract_signature, unmark_contract_signature } :: import("../context.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_reference_with_origin, fn_result_slot, is_static_origin, t_origin_kind, t_origin_named, shared_list } :: import("../../types/definitions.yo");
 { is_static_view_slot, get_all_some_types } :: import("../../types/utils.yo");
@@ -86,7 +88,7 @@
 { type_display_name, type_to_string } :: import("../../types/string.yo");
 { is_function_type, is_type_0, is_type_kind } :: import("../../types/guards.yo");
 { t_type, t_some_t, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
-{ Token, TokenKind, TokenData } :: import("../../token.yo");
+{ Token, TokenKind, TokenData, spliced_token } :: import("../../token.yo");
 { is_yo_namespace_name, is_test_harness_module } :: import("../memory-safety.yo");
 { hook_register_refine_annotation } :: import("../values/type-trait-methods.yo");
 { ArrayList } :: import("std/collections/array-list");
@@ -1211,7 +1213,7 @@ check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &
 /// The message for a call of the contracted function `name` in a specification
 /// that never runs.
 _unrun_call_message :: (fn(name : &String, ensures(r.contains(name.as_str()))) -> (r : String))(
-  `'${name.*}' has a contract, so its body is not its meaning, and a specification that never runs cannot call it: the contract holds only for runs that return, and nothing runs this call. A 'requires' or an 'ensures' that is asserted at run time may call it. Here, use a 'logic' function, or remove the contract; a law can state claims about '${name.*}'`
+  `'${name.*}' has a contract, so its body is not its meaning, and a specification that never runs cannot call it: the contract holds only for runs that return, and nothing runs this call. A 'requires', an 'ensures' or a loop's 'invariant' that is asserted at run time may call it. Here, use a 'logic' function, or remove the contract; a law can state claims about '${name.*}'`
 );
 /// The place of a call in a clause: module, row, column and callee.
 _call_place :: (fn(call : &AstExpr, ensures(r.ends_with(_callee_text(call).as_str()))) -> (r : String))({
@@ -2034,15 +2036,10 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
     .Some(bb) => bb,
     .None => make_err_expr()
   );
-  evaluated_body := try(evaluate_expression_raw(&body, &cur_env, ctx));
+  _ := try(evaluate_expression_raw(&body, &cur_env, ctx));
+  // The scope around the quantifier goes on in this environment. The one the
+  // body recorded still holds the binders' frame.
   cur_env.pop_frame();
-  match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_body)),
-    .Some(info2) => {
-      cur_env = expr_info_adopt_env(&info2);
-    },
-    .None => ()
-  );
   out_info := new_expr_info(&cur_env, t_bool());
   out_info.set_value(Option(EvalValue).Some(create_unknown_val(t_bool())));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
@@ -5763,7 +5760,9 @@ _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old 
       .Some(ai) => match(
         ai.value(),
         .Some(Rc(.FuncVal(afv, _))) => !is_erased_fn(afv.*.func_id.clone()),
-        _ => true
+        // A ghost binding has no storage. Only a loop's `invariant` can name one:
+        // a signature's clause stands outside the body that binds it.
+        _ => match(find_variable_in_env(&ai.env(), &ast_expr_text(pred).*), .Some(v) => !v.*.is_ghost_binding(), .None => true)
       ),
       .None => true
     ),
@@ -5905,36 +5904,20 @@ in_clause_scope :: (fn(e : &AstExpr, scope : &Option(String), ensures(scope.is_s
 signature_part :: (fn(e : &AstExpr, ensures(ast_expr_id(&r) == ast_expr_id(e))) -> (r : AstExpr))(
   match(
     e,
-    Rc(.Atom(id, tok)) => Rc.new(AstExprNode.Atom(id.*, _spliced_token(&tok.*))),
+    Rc(.Atom(id, tok)) => Rc.new(AstExprNode.Atom(id.*, spliced_token(&tok.*))),
     Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
         new_args.push(recur(&args(i)));
       });
-      part := Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*), Rc.new(new_args), infix.*, _spliced_token(&tok.*)));
+      part := Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*), Rc.new(new_args), infix.*, spliced_token(&tok.*)));
       // A clause's guard is recorded by its head's token, and this one is new.
       if(ast_expr_is_fn_call_of(e, BK_COND, Option(usize).Some(usize(2))), {
         match(lookup_clause_check(e), .Some(check) => note_clause_check(&part, &check.label, check.clause), .None => ());
       });
       part
     }
-  )
-);
-_spliced_token :: (fn(tok : &Token, ensures(r.*.spliced)) -> (r : Token))(
-  Rc.new(
-    TokenData(
-      kind : tok.*.*.kind,
-      written : tok.*.*.written,
-      spliced : true,
-      value : Rc.clone(tok.*.*.value),
-      row : tok.*.*.row,
-      column : tok.*.*.column,
-      character : tok.*.*.character,
-      byte_offset : tok.*.*.byte_offset,
-      module_path : Rc.clone(tok.*.*.module_path),
-      input : Rc.clone(tok.*.*.input)
-    )
   )
 );
 /// The entry snapshots `name := e` of a clause's `old(e)` reads, each `e` in
@@ -7054,3 +7037,140 @@ step_clause_checked_at_sites :: (fn(clause : &AstExpr, in_erased_fn : bool) -> b
   !in_erased_fn && contract_is_step_clause(clause)
 );
 export(contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites);
+// ---------------------------------------------------------------------------
+// The run-time check of a loop's `invariant(p)`: its place in the loop is
+// `_place_loop_checks`' (expr.yo), its evaluation `evaluate_loop_check`'s
+// (exprs/while.yo).
+// ---------------------------------------------------------------------------
+/// The name that holds the value of an invariant's `old(e)`, taken at the
+/// function's entry: by the position of the `old`, which each copy of the loop
+/// keeps.
+_loop_entry_name :: (fn(old_call : &AstExpr, ensures(r.starts_with("__yo_loop_old_"))) -> (r : String))({
+  tok := ast_expr_token(old_call);
+  `__yo_loop_old_${tok.*.row.to_string()}_${tok.*.column.to_string()}`
+});
+/// `e` with every `old(...)` call replaced by what `with(call)` gives.
+_replace_old :: (fn(e : &AstExpr, with_name : bool, ensures(!with_name || !mentions_old(&r))) -> (r : AstExpr))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => Rc.clone(e.*),
+    Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
+      if(ast_expr_is_fn_call_of(e, BF_OLD, Option(usize).Some(usize(1))), {
+        return(if(with_name, _synth_atom(&_loop_entry_name(e), TokenKind.Identifier, tok), recur(&args(usize(0)), with_name)));
+      });
+      mut(replaced) := ArrayList(AstExpr).new();
+      for(args, a => replaced.push(recur(a, with_name)));
+      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*, with_name), Rc.new(replaced), infix.*, Rc.clone(tok.*)))
+    }
+  )
+);
+/// The guard that checks the condition `p` of an `invariant`, evaluated in
+/// `env`. `decided`: `p` is known to hold, so nothing is left to check.
+loop_check_guard :: (
+  fn(p : &AstExpr, decided : bool, is_comptime_fn : bool, ensures(!ast_expr_is_atom(&r))) -> (r : AstExpr)
+)(
+  _build_staged_assert_call(&_replace_old(&clone_expr_fresh_ids(p), true), p, &String.from("invariant failed"), is_comptime_fn, decided, &Option(String).None, &Option(AstExpr).None)
+);
+/// The first `old(...)` of `p` whose entry value `env` does not hold: the loop
+/// stands in no function's body.
+loop_entry_value_missing :: (fn(p : &AstExpr, env : &Environment, ensures(match(&r, .Some(o) => mentions_old(o), .None => true))) -> (r : Option(AstExpr)))(
+  match(
+    p,
+    Rc(.Atom(_, _)) => Option(AstExpr).None,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(p, BF_OLD, Option(usize).Some(usize(1))), {
+        return(if(find_variable_in_env(env, &_loop_entry_name(p)).is_some(), Option(AstExpr).None, Option(AstExpr).Some(Rc.clone(p.*))));
+      });
+      (found : Option(AstExpr)) = recur(&callee.*, env);
+      (i : usize) = usize(0);
+      while((i < args.len()) && found.is_none(), i = (i + usize(1)), {
+        found = recur(&args(i), env);
+      });
+      found
+    }
+  )
+);
+/// Whether a call in `p` names a `logic` function or a `lemma` that `env`
+/// binds: asked at a function's entry, where nothing in its loops has been
+/// evaluated and `_contract_clause_runs` knows a callee only by its module.
+_calls_erased_fn :: (fn(p : &AstExpr, env : &Environment, ensures(!r || !ast_expr_is_atom(p))) -> (r : bool))(
+  match(
+    p,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      name := if(ast_expr_is_atom(&callee.*), ast_expr_text(&callee.*).*.clone(), String.new());
+      bound := match(
+        find_variable_in_env(env, &name),
+        .Some(v) => Option(Variable).Some(v),
+        .None => match(resolve_pending_definition(&name, &ast_expr_token(p).*.module_path.*), .Resolved(v, _) => Option(Variable).Some(v), .NotPending => Option(Variable).None, .Error(_) => Option(Variable).None)
+      );
+      erased := match(
+        bound,
+        .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.FuncVal(fv, _))) => is_erased_fn(&fv.*.func_id), _ => false),
+        .None => false
+      );
+      erased || recur(&callee.*, env) || args.iter().any({ env }(a) => _calls_erased_fn(a, env))
+    }
+  )
+);
+/// Bind in `out` the entry value of each `old(...)` that a checked invariant of
+/// a loop of `e` reads. A function literal below has its own entry.
+_loop_entry_values_in :: (
+  fn(e : &AstExpr, env : &Environment, table : &ExprInfoTable, bind_op : &String, out : &mut ArrayList(AstExpr), ensures(out.len() >= old(out.len()))) -> unit
+)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => (),
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      if(_is_function_literal(e), {
+        return(());
+      });
+      in_loop := ast_expr_is_fn_call_of(e, BK_WHILE, Option(usize).None);
+      recur(&callee.*, env, table, bind_op, out);
+      for(args, a => {
+        if(in_loop && ast_expr_is_fn_call_of(a, BF_INVARIANT, Option(usize).Some(usize(1))), {
+          if(mentions_old(a) && ensures_is_runtime_checkable(a, table) && !_calls_erased_fn(a, env), {
+            _bind_entry_values_of(a, bind_op, out);
+          });
+        }, {
+          recur(a, env, table, bind_op, out);
+        });
+      });
+    }
+  )
+);
+_bind_entry_values_of :: (fn(e : &AstExpr, bind_op : &String, out : &mut ArrayList(AstExpr), ensures(out.len() >= old(out.len()))) -> unit)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => (),
+    Rc(.FnCall(_, callee, Rc(args), _, tok)) => {
+      if(ast_expr_is_fn_call_of(e, BF_OLD, Option(usize).Some(usize(1))), {
+        // `old(old(x))` is `old(x)`.
+        value := _replace_old(&clone_expr_fresh_ids(&args(usize(0))), false);
+        out.push(signature_part(&_build_binding(&_loop_entry_name(e), &value, tok, bind_op)));
+        return(());
+      });
+      recur(&callee.*, bind_op, out);
+      for(args, a => recur(a, bind_op, out));
+    }
+  )
+);
+/// `body`, the body of a function (or of a test) evaluated in `env`, with the
+/// values its loops' invariants read through `old(...)` taken first, as an
+/// `ensures`' are (`wrap_function_body_with_contracts`).
+with_loop_entry_values :: (
+  fn(body : &AstExpr, env : &Environment, ctx : &EvalContext, is_comptime_fn : bool, ensures(!in_ghost_context(ctx) || (ast_expr_id(&r) == ast_expr_id(body)))) -> (r : AstExpr)
+)({
+  if(!an_invariant_reads_old() || in_ghost_context(ctx), {
+    return(Rc.clone(body.*));
+  });
+  mut(stmts) := ArrayList(AstExpr).new();
+  _loop_entry_values_in(body, env, &ctx.expr_info_table, &String.from(if(is_comptime_fn, "::", ":=")), &mut stmts);
+  if(stmts.is_empty(), {
+    return(Rc.clone(body.*));
+  });
+  stmts.push(Rc.clone(body.*));
+  tok := ast_expr_token(body);
+  Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _synth_atom(&String.from(BK_BEGIN), TokenKind.Identifier, &tok), Rc.new(stmts), false, tok))
+});
+export(loop_check_guard, loop_entry_value_missing, with_loop_entry_values);

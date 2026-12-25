@@ -125,7 +125,9 @@ job, which exports Mathlib (§10); and an author who writes new mathematics in L
 `exists`, a `logic` call) is counted `unchecked` in the build's summary, which names the first five by function and
 line. The full list is the manual's: a clause
 that quantifies, uses `==>` or a std/spec ghost collection (`seq_*`, `seq_of`, `ms_*`, `set_*`, `str_bytes`),
-uses `distinct` or calls a `logic` function, and every `lemma`, `law`, `decreases` and `invariant`. Until K4,
+uses `distinct` or calls a `logic` function, and every `lemma`, `law` and `decreases`. (*Amended 2026-12-25: a
+loop's `invariant` left this list. One that can run is checked at the head of its loop, on entry and after every
+turn; `PROOF_KERNEL.invariant-runs`.*) Until K4,
 CI's tests check the ones in `tests/spec`, `std/spec` and `std/collections` with Z3. Anywhere else, and
 everywhere from K4 to K5, such a clause is type-checked and nothing else. So a function is specified only by a
 clause that runs, and the sweep of std adds no clause of this kind outside those three places.
@@ -179,8 +181,8 @@ the proposition, so a hole in Yo's kernel shows as a disagreement. It does not s
 right obligation for the Yo program: the walk and K4's encoder stay trusted. A goal closed by a trusted checker
 written in Yo (§8, question 2) has no term, and Lean sees it as an axiom.
 
-**Does the verification design change? Is `invariant` removed?** No. An invariant is owed by the rule for
-loops, not by Z3: Rattle, whose proofs a kernel checks, makes its authors write one for every loop
+**Does the verification design change? Is `invariant` removed?** No, and since v0.2.95 one that can run is also
+checked when the program runs. An invariant is owed by the rule for loops, not by Z3: Rattle, whose proofs a kernel checks, makes its authors write one for every loop
 ([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §3).
 
 | | Stays | Changes |
@@ -464,7 +466,7 @@ levers), with the kernel path or without it.
 - **The search is weaker than Z3.** More proof steps per function, and a proof takes more attempts. KS measures
   it early, K5's parity count is the measure after that, and K6 does not happen while it is short.
 - **The asserts cost run time, and erasing them waits for KE** (it read "for K6"; §11.2). An `old(...)` keeps a
-  copy. (An `invariant` does not run, as §3 says: this bullet said it did until 2026-12-24.) No plan records what that costs (A: grepped DEFAULT_ON_VERIFICATION,
+  copy, and an `invariant` that can run runs once more than its loop has turns. No plan records what that costs (A: grepped DEFAULT_ON_VERIFICATION,
   SAFE_MODE_5B_VERIFIED_GUARD_ELISION and PROVED_BY_DEFAULT for a measurement). K0 measures it (§8, question
   7).
 - **The walk stays trusted, and from K4 to K5 nothing judges a new obligation.** *Amended 2026-12-24: the trusted
@@ -677,7 +679,7 @@ value and a list of facts. It writes no YIR.
 | `assign(place, rvalue)` | the place's value becomes the rvalue's term. `prim` by one table of operators (§11.6, N6); `aggregate`, `discriminant`, `len` and `cast` by structure; `ref` and a write through a reference by the place they name |
 | `check(kind, operand, clause)` | emit the obligation *facts imply operand*; then add *operand* to the facts, whether it was proved or not, because a false one ends the process |
 | `branch` | each target takes the condition, or its negation, as a fact; values join where paths meet |
-| a `loop` region | every place the region assigns, or lends as `&mut`, becomes unknown at its head. A written `invariant` is a fact there only if KY proved it at the entry and around the back edge, since nothing runs it |
+| a `loop` region | every place the region assigns, or lends as `&mut`, becomes unknown at its head. An `invariant` that runs is a `check` at the head, so the row above serves it: an obligation at the entry and after a turn, and a fact from there on, proved or not. One that cannot run is a fact there only if KY proved it at the entry and around the back edge |
 | `call` | the result is unknown, and so is everything reachable through a `&mut` argument, every `global-mut`, and every place whose type holds an `UnsafeCell` and that an argument reaches (D18's frame, with the cells). Then the callee's running `ensures` are facts: its clause range (§11.4, Y2) is evaluated with the arguments and the result, its `old` snapshots in the state before the call. A small callee with no loop, no write and no check that can fail may be read as a definition instead |
 | `dyn`, `closure` and `indirect` calls | as a call with no contract, except a `dyn` member, which has its trait's contract |
 | a write through a raw pointer, `asm`, a call of an `extern` function that takes a pointer | every place whose address was taken becomes unknown; in the first version the checks after it in that body are `not attempted: raw-write` |
@@ -713,7 +715,7 @@ and Y6 are wanted by about 2027-01-02 for KY, Y2 and Y3 by v0.2.98 for KE.
 | Y2 | **A clause range.** The statements that compute one check's operand are consecutive and the `check` names the first. A validator rule: the range assigns only temporaries that nothing outside it reads, takes no `&mut` of an outside place, drops only its own temporaries, and holds no `suspend` | erasure is then a deletion the validator can re-check, the calls inside a clause go with it, and a callee's clause can be evaluated at a call site |
 | Y3 | An `old` snapshot is a local of kind `old` (§5.2 of LOWERED_IR has the kind; today only the name `__yo_contract_old_N` marks it), its statements are a range with the reason `old-value`, and it lists the checks that read it | the copy `old` keeps is removed when every check that reads it is |
 | Y4 | The body names its function (definition id and instance), and its signature has a table of the written clauses: id, kind, whether it runs (the classifier `_contract_clause_runs`), whether the function is `assumed()`, and the statements of its checks | the callee's contract at a call site; the status `cannot run` in the report; the rule of §11.5 for a trusted clause |
-| Y5 | A `loop` region carries its loop's node and the ids of its `invariant` and `decreases` clauses | the loop rule finds the invariant, which has no statement |
+| Y5 | A `loop` region carries its loop's node and the ids of its `invariant` and `decreases` clauses | the loop rule finds the invariant that cannot run, which has no statement (the row says which: `runs`) |
 | Y6 | A content hash of a body that leaves out the ids of one process | the cache; N4's equality between machines |
 
 Later, and not asked now: the kind `Assert` built for a user's `assert(...)`, which is an ordinary call today;
@@ -729,7 +731,8 @@ obligation used is enforced. A fact is enforced when it is one of these:
 - a running `ensures` of a callee, whose check the callee's printed body carries or has erased by this rule;
 - the function's own running `requires` (its check is at the entry, or was proved by the call site that chose the
   unchecked entry);
-- an `invariant` that was proved at the entry and around the back edge in this build.
+- an `invariant` that cannot run and was proved at the entry and around the back edge in this build. (One that
+  runs is an earlier `check` on the path.)
 
 Not enforced, so never a premise of an erasure, though the report may show a proof that rests on one and name it:
 a clause that cannot run and is not proved; the `ensures` of an `assumed()` function where no check runs it; a
@@ -743,7 +746,7 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 | `ensures`, at each exit | erased when proved | |
 | `assert`, and the guards for bounds, overflow, division and shift | erased when proved | they are `check` statements like the others |
 | `requires`, at the entry | kept; KE2 lets a direct call skip it | it is what makes the body's own premise true for every caller |
-| `invariant` | nothing to erase: it does not run. Proved, it is a premise | |
+| `invariant` | erased when proved at the entry and around the back edge, which is one `check` statement, at the loop's head. One that cannot run has nothing to erase; proved, it is a premise | the check stands where both edges into the head meet, so its proof is the loop rule's two obligations |
 | An `unwrap`, an `expect` | their check is a `requires` in std (`requires(self.is_some())`), so: kept at the entry, skipped by a proved call at KE2 | *corrected 2026-12-24: this row called them control flow* |
 | An index into a slice, an `ArrayList`, a `Deque` or a `String` | as a `requires`, from K-D14: `Index` and `IndexMut` state `requires(self.has_index(&idx))` and each container defines the observer. Until std's bodies change it is an `if` and a panic, and no step sees it | the ruling in `issues/fixed/2026-12-24-a-list-index-check-is-a-panic-and-no-step-proves-it.md` |
 | A `panic`, and an index by key into a map | not a check: control flow that ends the process. The report may later name one that its own body's facts prove unreachable; no precondition is inferred from it | a caller's proof never reads a contracted callee's body |

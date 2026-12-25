@@ -57,6 +57,8 @@ pragma(Pragma.AllowUnsafe);
   make_err_expr,
   for_desugar_site_of,
   while_parts,
+  loop_condition_as_written,
+  statements_as_written,
   ast_rewritten_node
 } :: import("../expr.yo");
 { TokenKind } :: import("../token.yo");
@@ -5974,7 +5976,7 @@ _loop_annotations :: (
           },
           .None => Option(AstExpr).None
         );
-        Option(LoopAnnotations).Some(LoopAnnotations(invariants : _invariant_conditions(&parts.invariants), decreases : measure, body : _loop_body_statements(&parts.body)))
+        Option(LoopAnnotations).Some(LoopAnnotations(invariants : _invariant_conditions(&parts.invariants), decreases : measure, body : statements_as_written(&_loop_body_statements(&parts.body))))
       },
       true => Option(LoopAnnotations).None
     ),
@@ -6311,7 +6313,7 @@ _for_expansion :: (fn(xp : &AstExpr) -> Option(ForExpansion))({
     return(Option(ForExpansion).None);
   });
   // The head condition of the `while` (GENERATORS G15b reads it).
-  cond_ast := Rc.clone(wparts.cond);
+  cond_ast := loop_condition_as_written(&wparts.cond);
   // The iterator step, `tmp := it.next()`: the statement before the `match`.
   (next_call : Option(AstExpr)) = Option(AstExpr).None;
   if(stmts.len() >= usize(2), {
@@ -6343,7 +6345,7 @@ _for_expansion :: (fn(xp : &AstExpr) -> Option(ForExpansion))({
   arm_body := _fn_call_args(&some_arm).get(usize(1)).cloned().unwrap();
   body := ArrayList(AstExpr).new();
   if(ast_expr_is_fn_call_of(&arm_body, "begin", Option(usize).None), {
-    bargs := _fn_call_args(&arm_body);
+    bargs := statements_as_written(&_fn_call_args(&arm_body));
     (bi : usize) = usize(0);
     while(bi < bargs.len(), {
       body.push(bargs.get(bi).cloned().unwrap().clone());
@@ -6713,7 +6715,7 @@ _while_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -
     _fail_subset(ctx, String.from("a loop in a definition walked for its meaning"), e);
     return(Option(VcTerm).None);
   });
-  _loop_core(ctx, e, &a, args.get(usize(0)).cloned(), Option(ForFrame).None)
+  _loop_core(ctx, e, &a, Option(AstExpr).Some(loop_condition_as_written(&parts.cond)), Option(ForFrame).None)
 });
 /// The invariant terms of a loop, in order; a `for` adds its own bound
 /// `idx <= len(list)`.

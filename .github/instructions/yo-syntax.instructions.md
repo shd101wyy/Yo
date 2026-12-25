@@ -1378,6 +1378,12 @@ increment :: (fn(n : &mut i32, requires(n.* < i32(100)), ensures(n.* == (old(n.*
   name what the binder binds; a name in it that the binder and the enclosing scope both bind is E0949 (rename
   one). `yo fmt` keeps a head written on one line and writes a head broken across lines one argument per line.
   There are no type invariants.
+- **An `invariant` that can run is checked at the head of its loop**: on entry before the condition is tested, and
+  after every turn, once the step has run (a `continue` too). A `break`, a `return` or a `try` that leaves does not
+  owe it. It fails with `invariant failed: <clause>`. `old(e)` there is `e` at the entry of the innermost function,
+  closure, `gen` or `coro` body; like an `ensures`' `old`, it copies `e`, so an `old` of a move-only value is E0901.
+  A `for` clause is checked before each element is taken and once at the end; one that names the binder is checked
+  at the start of each turn only.
 
 ```yo
 while(i < n, invariant((i >= i32(0)) && (i <= n)), invariant(acc >= i32(0)), decreases(n - i), {
@@ -1401,14 +1407,14 @@ for(usize(0) .. n, invariant(sum <= (i * n)), i => {
   `unproven`, and the unproven lemma itself fails the run), carries an `ensures` (and usually a `requires`), and its body ends normally on every path (no `panic`, no early `return`; a `while` needs
   `decreases`); `assumed()` with the body `()` makes it an axiom. Reports name them `logic@<file>:<row>` (a
   recursive one only) and `lemma@<file>:<row>`. `ghost_fn` is no builtin: it is an ordinary unbound name.
-- Code that never runs (a clause that cannot run, a loop `invariant`, a `decreases`, ghost bindings, `logic` and `lemma`
-  bodies, proof steps) never calls a function with a contract; a `requires` or `ensures` that is asserted at run time may,
+- Code that never runs (a clause that cannot run, a `decreases`, ghost bindings, `logic` and `lemma`
+  bodies, proof steps) never calls a function with a contract; a `requires`, `ensures` or `invariant` that is asserted at run time may,
   except its own function, directly or through another contract; and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
   lemma in its proof block: `law(fn(..., ensures(q)) -> unit, { lemma(args); })`.
 - No verification pragma exists: `pragma(Pragma.Verify);` and `pragma(Pragma.VerifyOrAssert);` are E0402
   (`yo fix` deletes the line). Every clause that can run is asserted at run time in every build. One that
   cannot run (a quantifier, `==>`, a std/spec ghost collection, `distinct`, a `logic` call; every `law`,
-  `lemma`, `decreases` and loop `invariant`) is type-checked and counted in the run's one
+  `lemma` and `decreases`) is type-checked and counted in the run's one
   `contracts: N clause(s) unchecked` report, which names the first five (an `accepts` that cannot run is E0948).
 - Refinement aliases live in `std/spec/` (`NonZero`, `Bounded`, `Positive`, …); run-time gates
   (`check_non_zero`, `check_bounded`) construct them from unrefined values.

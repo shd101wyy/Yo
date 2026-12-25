@@ -37,6 +37,7 @@
 //!   exits.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ ensures_is_runtime_checkable } :: import("../builtins/contracts.yo");
 { AstExpr, ast_expr_id, ast_expr_is_atom_of, ast_expr_is_fn_call_of, ast_expr_token, while_code_args, while_parts, BK_BEGIN, BK_COMPTIME } :: import("../../expr.yo");
 { expr_info_comptime_unrolled_bodies, expr_info_comptime_unrolled_steps, lookup_skipped_operand_drops } :: import("../../expr-info.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, shared_list } :: import("../../types/definitions.yo");
@@ -246,9 +247,9 @@ _lower_unrolled :: (
 });
 /// Name the loop of the region `region`, and give the body the clauses its
 /// head writes, one row a predicate in written order (PROOF_KERNEL §11.4,
-/// Y5). None of them runs: an `invariant` and a `decreases` are evaluated
-/// for their errors and types (`evaluate_loop_clause`), nothing splices a
-/// check of one, and the C emitter leaves them out (`while_code_args`).
+/// Y5). An `invariant` runs when it can, by the rule its check asks
+/// (`evaluate_loop_check`): the check is a statement of the region, at the
+/// loop's head. A `decreases` does not run.
 _declare_loop :: (
   fn(
     lx : &mut Lower,
@@ -262,7 +263,7 @@ _declare_loop :: (
   lx.b.add_loop(region, ast_expr_id(node), &ast_expr_token(node));
   for(&parts.invariants, clause => {
     for(_args_of(clause), p => {
-      _c := lx.b.add_loop_clause(region, .Invariant, ast_expr_id(&p), &ast_expr_token(&p), false);
+      _c := lx.b.add_loop_clause(region, .Invariant, ast_expr_id(&p), &ast_expr_token(&p), !lx.spec.erased && ensures_is_runtime_checkable(&p, &lx.infos));
     });
   });
   measures := match(&parts.decreases, .Some(clause) => _args_of(clause), .None => ArrayList(AstExpr).new());
@@ -281,8 +282,10 @@ _declare_loop :: (
 /// `continue` goes to it, a `break` or a `continue` written IN the test or
 /// the step is the enclosing loop's, and a test known to be `true` leaves no
 /// branch, so the end is reached by a `break` alone. The clauses of the head
-/// (`invariant`, `decreases`) have no code: they are rows of the body
-/// (`_declare_loop`).
+/// (`invariant`, `decreases`) are rows of the body (`_declare_loop`). An
+/// `invariant` that runs has its code in the test, or in the body when the
+/// test is `true`, where the desugar put its check (`_place_loop_checks`,
+/// src/expr.yo): its reads are read there as any others.
 lower_while :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({

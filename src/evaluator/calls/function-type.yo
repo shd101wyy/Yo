@@ -58,6 +58,7 @@ pragma(Pragma.AllowUnsafe);
 { comptime_int_value_misfit } :: import("../values/integer.yo");
 {
   wrap_function_body_with_contracts,
+  with_loop_entry_values,
   evaluated_measure_for_verify,
   is_inherited_clause,
   inherited_contract_of,
@@ -1531,7 +1532,7 @@ try_to_implement_function_by_function_type :: (
           });
         });
       });
-      body_expr := wrap_function_body_with_contracts(
+      contracted_body := wrap_function_body_with_contracts(
         &body_expr_yields,
         &ck_requires,
         &ck_ensures,
@@ -1551,6 +1552,9 @@ try_to_implement_function_by_function_type :: (
         &ck_scope,
         caller_site_param(&get_func_param_default_exprs(&contract_key), &param_labels.*.items)
       );
+      // What the invariants of the body's loops read through `old(...)` is
+      // taken at entry too.
+      body_expr := with_loop_entry_values(&contracted_body, caller_env, ctx, result_is_comptime_only);
       // Build param_type_names: for each param type, use the SomeT name (for generic
       // binding at call time) if the param type is a generic type variable, else "".
       param_type_names := ArrayList(String).new();
