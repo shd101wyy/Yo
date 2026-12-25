@@ -22,7 +22,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type, is_some_type } :: import("../../types/guards.yo");
@@ -492,6 +492,8 @@ _Call :: struct(
   /// what it does not declare is the body's.
   in_scope : bool,
   bindings : ArrayList(TypeBinding),
+  /// What the bounds say of the type variables that are associated types.
+  said : ArrayList(AssociatedOrigin),
   declared : SharedList(String),
   declared_vars : _Vars,
   labels : SharedList(String),
@@ -720,7 +722,7 @@ _named :: (
 _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is_result : bool, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(_Value, DeriveError))({
   view := TypeView(ty : Rc.clone(ty), bindings : c.bindings.clone());
   table := match(positions(&mut d.walk, &view), .Ok(t) => t, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
-  unions := if(is_result, result_unions(&c.tables, Option(usize).None, &table), ArrayList(ResultUnion).new());
+  unions := if(is_result, result_unions(&c.tables, Option(usize).None, &table, &c.said), ArrayList(ResultUnion).new());
   mut(at) := ArrayList(_Vars).new();
   (mut(i) : usize) = usize(0);
   while(i < table.positions.len(), i = (i + usize(1)), {
@@ -795,7 +797,7 @@ _cell_stores :: (fn(d : &mut _Derive, c : &_Call, params : &ArrayList(TypeValue)
 /// bounds of its signature `sig` say (`bound_flows`).
 _bound_stores :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
   flows := match(bound_flows(&_slots_of(sig), &c.bindings), .Ok(fs) => fs, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
-  pairs := bound_stores(&c.tables, &flows);
+  pairs := bound_stores(&c.tables, &flows, &c.said);
   (mut(i) : usize) = usize(0);
   while(i < pairs.len(), i = (i + usize(1)), {
     match(
@@ -839,35 +841,7 @@ _bindings_of :: (fn(sig : &TypeValue, args : &ArrayList(TypeArg), stmt : StmtId,
 /// What the type variables of the signature `def_sig` are in its instance `sig`,
 /// read off the two: a closure's slot carries no type arguments.
 _bindings_from :: (fn(def_sig : &TypeValue, sig : &TypeValue, stmt : StmtId, ensures(match(&r, .Ok(_) => true, .Err(e) => e.stmt.is_some()))) -> (r : Result(ArrayList(TypeBinding), DeriveError)))({
-  slots := _slots_of(def_sig);
-  mut(open) := ArrayList(TypeBinding).new();
-  (mut(i) : usize) = usize(0);
-  while(i < slots.len(), i = (i + usize(1)), {
-    vars := match(open_variables(&slots(i)), .Ok(vs) => vs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
-    (mut(v) : usize) = usize(0);
-    while(v < vars.len(), v = (v + usize(1)), {
-      match(
-        &vars(v),
-        Rc(.SomeT({ id, name })) => open.push(TypeBinding(id : id.clone(), ty : .None, as_ : name.clone(), whole : false)),
-        _ => ()
-      );
-    });
-  });
-  read := match(bind_from_instance(open, &slots, &_slots_of(sig)), .Ok(bs) => bs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
-  mut(names) := ArrayList(String).new();
-  mut(types) := ArrayList(TypeValue).new();
-  i = usize(0);
-  while(i < read.len(), i = (i + usize(1)), {
-    match(
-      &read(i).ty,
-      .Some(ty) => {
-        names.push(read(i).as_.clone());
-        types.push(Rc.clone(ty));
-      },
-      .None => ()
-    );
-  });
-  match(bind_by_name(&slots, &names, &types), .Ok(bs) => .Ok(bs), .Err(e) => .Err(_fault(stmt, .Shape(e))))
+  match(bindings_by_instance(&_slots_of(def_sig), &_slots_of(sig)), .Ok(bs) => .Ok(bs), .Err(e) => .Err(_fault(stmt, .Shape(e))))
 });
 /// The names in `args` that are bound to an origin.
 _origin_binders :: (fn(args : &ArrayList(TypeArg), ensures(names.len() <= args.len())) -> (names : ArrayList(String)))({
@@ -940,10 +914,12 @@ _call_by :: (
     v := d.facts.add_made_var(stmt);
     declared_vars.push(v);
   });
+  said := match(associated_origins(&mut d.walk, &_slots_of(sig), &bindings), .Ok(found) => found, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
   mut(c) := _Call(
     stmt : stmt,
     in_scope : in_scope,
     bindings : bindings,
+    said : said,
     declared : declared,
     declared_vars : declared_vars,
     labels : labels,
@@ -1573,15 +1549,16 @@ _union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps
   .Ok(())
 });
 /// What the pass is told beside the body. `origin_params` gives the names of a
-/// type constructor's origin parameters (`type_walk_new`), `literals` what the
+/// type constructor's origin parameters and `associated` what an impl writes for
+/// an associated type (`type_walk_new`), `literals` what the
 /// bodies of the literals in this one ask of them (`literal_stores`), and
 /// `std_path` is where std is, whose containers' destructors read nothing.
-Given :: struct(origin_params : Option(OriginParamsFn), literals : ArrayList(LiteralStores), std_path : String);
+Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(AssociatedTypeFn), literals : ArrayList(LiteralStores), std_path : String);
 /// The facts of `body`, a body as the builder finishes it.
 derive_facts :: (
   fn(body : &Body, given : &Given, requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
 )({
-  mut(d) := _Derive(walk : type_walk_new(given.origin_params), facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : given.literals.clone());
+  mut(d) := _Derive(walk : type_walk_new(given.origin_params, given.associated), facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : given.literals.clone());
   try(_locals(&mut d, body));
   (mut(s) : usize) = usize(0);
   while(s < body.stmts.len(), s = (s + usize(1)), {

@@ -76,7 +76,7 @@
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, t_refine_inner, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, TypePositions, TypeBinding, BoundFlow, TypeView, Position, PositionKind, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, holds_only_static, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ TypeWalk, TypePositions, TypeBinding, BoundFlow, AssociatedOrigin, associated_origins, TypeView, Position, PositionKind, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, holds_only_static, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
@@ -393,6 +393,8 @@ Lower :: struct(
   bindings : ArrayList(TypeBinding),
   /// What the bounds of an instance's type variables say of their origins.
   bound_flows : ArrayList(BoundFlow),
+  /// What they say of those that are associated types.
+  said : ArrayList(AssociatedOrigin),
   /// The origin names the instance's arguments brought in, each with the
   /// origin of the body it stands for (`_bring_in`): `.None` when it stands
   /// for several.
@@ -663,7 +665,7 @@ impl(
       label_init : ArrayList(Option(ArrayList(bool))).new(),
       literals : ArrayList(BodySpec).new(),
       events : ArrayList(String).new(),
-      types : type_walk_new(.Some(ctor_origin_param_names)),
+      types : type_walk_new(.Some(ctor_origin_param_names), .Some(associated_type_written)),
       origin_ids : HashMap(String, OriginId).new(),
       variable_tags : HashMap(String, String).new(),
       variable_names : HashMap(String, usize).new(),
@@ -671,6 +673,7 @@ impl(
       lost_clause : false,
       bindings : ArrayList(TypeBinding).new(),
       bound_flows : ArrayList(BoundFlow).new(),
+      said : ArrayList(AssociatedOrigin).new(),
       foreign : HashMap(String, Option(OriginId)).new(),
       param_tables : ArrayList(TypePositions).new(),
       param_locals : ArrayList(LocalId).new(),
@@ -1250,6 +1253,11 @@ impl(
       .Ok(found) => found,
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
     );
+    self.said = match(
+      associated_origins(&mut self.types, &slots, &self.bindings),
+      .Ok(found) => found,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
+    );
     self.bound_flows = match(
       bound_flows(&slots, &self.bindings),
       .Ok(found) => found,
@@ -1487,7 +1495,7 @@ impl(
       ensures(self.b.body.positions.len() >= old(self.b.body.positions.len()))
     ) -> unit
   )({
-    unions := if(kind == LocalKind.Result, result_unions(&self.param_tables, self._record_table(), table), ArrayList(ResultUnion).new());
+    unions := if(kind == LocalKind.Result, result_unions(&self.param_tables, self._record_table(), table, &self.said), ArrayList(ResultUnion).new());
     // `g : Impl(Tr)`, or a reference to one, in an instance that knows the
     // hidden type, when that holds nothing but `static`: what stands at the
     // opaque position is `'static` too, as it is for a type parameter bound
@@ -1711,7 +1719,7 @@ impl(
   /// another (`bound_stores`): `feed(s, r)` with `S <: Sink(R)` stores `r` in
   /// what `s` leads to, and each call of the function makes that true.
   _enter_bound_stores : (fn(self : &mut Self, ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()))) -> unit)({
-    pairs := bound_stores(&self.param_tables, &self.bound_flows);
+    pairs := bound_stores(&self.param_tables, &self.bound_flows, &self.said);
     (mut(i) : usize) = usize(0);
     while(i < pairs.len(), i = (i + usize(1)), {
       // A position that is `'static` in this instance has no origin here.

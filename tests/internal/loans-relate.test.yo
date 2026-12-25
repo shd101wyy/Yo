@@ -10,7 +10,7 @@
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, some_t_bounds, t_reference, t_reference_with_origin, t_origin_named, t_origin_static, t_origin_elided, t_origin_kind, is_static_origin, t_maybe_sized_kind, t_slice } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments } :: import("../../src/types/creators.yo");
 { CaptureBorrow, CaptureMode, capture_mode, register_capture_mode, register_capture_borrows, note_gen_struct, note_scoped_handle_type } :: import("../../src/types/utils.yo");
-{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, holds_only_static, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
+{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, holds_only_static, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, OriginKind, PlaceId, Step } :: import("../../src/yir/body.yo");
 { Facts, FactsError, Loan, STATIC_VAR, var_text, known_inside, facts_text } :: import("../../src/evaluator/loans/facts.yo");
@@ -119,7 +119,7 @@ _id_of :: (fn(t : &TypeValue) -> String)(match(t, Rc(.SomeT({ id })) => id.clone
 // ---------------------------------------------------------------------------
 // Reading answers
 // ---------------------------------------------------------------------------
-_new_walk :: (fn() -> TypeWalk)(type_walk_new(Option(OriginParamsFn).None));
+_new_walk :: (fn() -> TypeWalk)(type_walk_new(Option(OriginParamsFn).None, .None));
 /// Each position: its kind's letter, `=` when it is invariant, `~` when it is
 /// bound per call.
 _shown :: (fn(t : &TypePositions) -> String)({
@@ -306,7 +306,7 @@ test("§3 variance: what a cell holds is invariant, in a struct, in a list", {
 });
 test("§3 variance: a constructor's origin is as its fields place it", {
   // `Slot(p) :: struct(dst : &(mut)(Option(&(i32, p)), q), src : &(i32, q))`.
-  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q));
+  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q), .None);
   s := _struct("slot", "Slot", "ctor_slot", "dst src", _two(&_mut_ref(&_opt(&_ref(&t_i32(), "p")), "q"), &_ref(&t_i32(), "q")), _two(&_origin("x"), &_origin("y")), false);
   _same(match(positions(&mut w, &type_view(&s)), .Ok(ps) => _shown(&ps), .Err(e) => shape_error_text(&e)), "A= A ", "Slot(x, y)");
 });
@@ -390,7 +390,7 @@ test("§3 the order of `positions(T)`, which `Body.positions` has indices into",
   fields.push(t_ptr(&named("none")));
   fields.push(named("o9"));
   whole := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(fields)));
-  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q));
+  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q), .None);
   match(
     positions(&mut w, &type_view(&whole)),
     .Ok(ps) => {
@@ -506,7 +506,7 @@ test("§3 a field's positions: `V(q, p)` in `W(p, q)` holds the origins the othe
   // `W(p, q) :: struct(v : V(q, p))`: the field names W's parameters, V's
   // fields name V's.
   outer := _struct("w_swap", "W", "ctor_w_swap", "v", _one(&_view_two(&_origin("q"), &_origin("p"))), _two(&_origin("x"), &_origin("y")), false);
-  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q));
+  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q), .None);
   _same(_part_in(&mut w, &outer, TypeStep.Field(at : usize(0))), "[1 ][0 ]", "W's v");
   _same(_part_in(&mut w, &_view_two(&_origin("x"), &_origin("y")), TypeStep.Field(at : usize(0))), "[0 ]", "V's a");
   _same(_part_in(&mut w, &_view_two(&_origin("x"), &_origin("y")), TypeStep.Field(at : usize(1))), "[1 ]", "V's b");
@@ -624,7 +624,7 @@ test("§3 recursive types, PENDING THE `recur` WALL: a self shell of two origins
   }, _two(&_origin("x"), &_origin("y")), false);
   register_struct_final(&String.from("rec_two"), &n);
   stamp_struct_final_type_arguments(&String.from("rec_two"), &shared_list(_two(&_origin("x"), &_origin("y"))));
-  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q));
+  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q), .None);
   _same(_part_in(&mut w, &n, TypeStep.Field(at : usize(0))), "[0 ]", "a is p's");
   _same(_part_in(&mut w, &n, TypeStep.Field(at : usize(2))), "[0 1 ][0 1 ]", "next holds either at each");
 });
@@ -679,7 +679,7 @@ _unions_with :: (fn(params : &ArrayList(TypeValue), record : Option(usize), resu
     match(positions(&mut w, &type_view(&params(i))), .Ok(t) => tables.push(t), .Err(e) => return(shape_error_text(&e)));
   });
   table := match(positions(&mut w, &type_view(result)), .Ok(t) => t, .Err(e) => return(shape_error_text(&e)));
-  found := result_unions(&tables, record, &table);
+  found := result_unions(&tables, record, &table, &ArrayList(AssociatedOrigin).new());
   mut(out) := String.new();
   i = usize(0);
   while(i < found.len(), i = (i + usize(1)), {
@@ -696,7 +696,7 @@ _params_p_t :: (fn(ty : &TypeValue) -> ArrayList(String))(match(ty, Rc(.Struct({
 /// Each position that stands inside a reference and that reference's own,
 /// `inner<outer`.
 _inside_text :: (fn(ty : &TypeValue) -> String)({
-  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_t));
+  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_t), .None);
   pairs := match(inside_pairs(&mut w, &type_view(ty)), .Ok(ps) => ps, .Err(e) => return(shape_error_text(&e)));
   mut(out) := String.new();
   (mut(i) : usize) = usize(0);
@@ -1045,6 +1045,85 @@ _with_positions :: (fn(body : &Body, counts : &(str, static)) -> Result(Facts, F
     try(f.add_local(body, u32(cs(i).len())));
   });
   .Ok(f)
+});
+// ---------------------------------------------------------------------------
+// What a bound says of an associated type
+// ---------------------------------------------------------------------------
+/// The type variable `name`, bounded by `Iterator(Item := item)` when there is one.
+_iterates :: (fn(name : &(str, static), item : Option(TypeValue)) -> TypeValue)({
+  mut(bounds) := ArrayList(TypeValue).new();
+  mut(levels) := ArrayList(usize).new();
+  match(
+    item,
+    .Some(ty) => {
+      levels.push(usize(0));
+      bounds.push(
+        Rc.new(
+          TypeValueNode.TraitT(
+            String.from("Iterator"),
+            trait_t_body(_strs("Item"), ArrayList(String).new(), ArrayList(TypeValue).new(), ArrayList(TypeValue).new(), ArrayList(TypeValue).new()),
+            String.from("iterator_id"),
+            Option(TypeValue).None,
+            shared_list(_strs("Item")),
+            shared_list(_one(&ty))
+          )
+        )
+      );
+    },
+    .None => ()
+  );
+  Rc.new(TypeValueNode.SomeT(`${name}_id`, String.from(name), usize(1), t_type(), some_t_bounds(bounds, levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).None, Option(TypeValue).None))
+});
+/// `It(T, p) :: struct(at : &(T, p))`.
+_it :: (fn(t : &TypeValue, p : &TypeValue) -> TypeValue)(_struct("it", "It", "ctor_it", "at", _one(&_ref(t, "p")), _two(t, p), false));
+/// `Counted(I) :: struct(inner : I, at : usize)`.
+_counted :: (fn(i : &TypeValue) -> TypeValue)(_struct("counted", "Counted", "ctor_counted", "inner at", _two(i, &t_usize()), _one(i), false));
+_params_t_p :: (fn(ty : &TypeValue) -> ArrayList(String))(match(ty, Rc(.Struct({ id })) => if(id.* == "it", _strs(" p"), _strs("")), _ => ArrayList(String).new()));
+/// `impl(generic(T, p : Origin), It(T, p), Iterator(Item : &(T, p)))` and
+/// `impl(generic(I, A), where(I <: Iterator(Item := A)), Counted(I), Iterator(Item : Tuple(usize, A)))`.
+_items :: (fn(receiver : &TypeValue, _trait : &TypeValue, _label : &String) -> Option(TypeValue))({
+  t := _iterates("T", .None);
+  a := _iterates("A", .None);
+  i := _iterates("I", .Some(Rc.clone(a)));
+  match(
+    receiver,
+    Rc(.Struct({ id })) => if(id.* == "it", .Some(_func("self", "p", _one(&_it(&t, &_origin("p"))), &_ref(&t, "p"))), .Some(_func("self", "", _one(&_counted(&i)), &_tuple(&t_usize(), &a)))),
+    _ => .None
+  )
+});
+/// For `J <: Iterator(Item := B)` at `J := of_`, `B := item`: what each position
+/// of `B` holds, as `B`'s index and those of `J`.
+_items_of :: (fn(of_ : &TypeValue, item : &TypeValue, ask : Option(AssociatedTypeFn)) -> String)({
+  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_t_p), ask);
+  b := _iterates("B", .None);
+  slots := _two(&_iterates("J", .Some(Rc.clone(b))), &b);
+  mut(bindings) := ArrayList(TypeBinding).new();
+  bindings.push(type_binding(String.from("J_id"), of_));
+  bindings.push(type_binding(String.from("B_id"), item));
+  found := match(associated_origins(&mut w, &slots, &bindings), .Ok(x) => x, .Err(e) => return(shape_error_text(&e)));
+  mut(out) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < found.len(), i = (i + usize(1)), {
+    out.push_str(`${found(i).into.at}<`.as_str());
+    (mut(k) : usize) = usize(0);
+    while(k < found(i).from.len(), k = (k + usize(1)), {
+      out.push_str(`${found(i).from(k).at} `.as_str());
+    });
+  });
+  out
+});
+test("§4.6 bounds: an item holds what its iterator holds at the positions the impl names", {
+  held := _ref(&t_i32(), "q");
+  it := _it(&held, &_origin("list"));
+  item := _ref(&held, "list");
+  ask := Option(AssociatedTypeFn).Some(_items);
+  // Of `It(&(i32, q), list)` position 0 is `q` and 1 is `list`; of its item the
+  // other way round.
+  _same(_items_of(&it, &item, ask), "0<1 1<0 ", "the impl's own");
+  _same(_items_of(&_counted(&it), &_tuple(&t_usize(), &item), ask), "0<1 1<0 ", "through the bound of an adapter's impl");
+  _same(_items_of(&_counted(&_counted(&it)), &_tuple(&t_usize(), &_tuple(&t_usize(), &item)), ask), "0<1 1<0 ", "through two");
+  _same(_items_of(&it, &item, .None), "", "without the registry nothing is said");
+  _same(_items_of(&it, &t_i32(), ask), "", "an item that holds nothing");
 });
 test("§3 facts: a position is the named origin or the bound its body says, or a variable of its own", {
   body := _pick().finish();
