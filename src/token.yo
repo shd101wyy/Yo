@@ -109,6 +109,19 @@ Token :: Rc(TokenData);
 tokens_of_one_source :: (fn(a : &Token, b : &Token, ensures(!r || (a.*.*.spliced == b.*.*.spliced))) -> (r : bool))(
   (a.*.*.spliced == b.*.*.spliced) && (a.*.*.module_path == b.*.*.module_path)
 );
+/// The width of the token's text in runes, the unit of `character`.
+token_width :: (fn(t : &Token, ensures(usize(r) <= t.*.*.value.*.len())) -> (r : u32))({
+  text := t.*.*.value.*.as_bytes();
+  (n : u32) = u32(0);
+  (i : usize) = usize(0);
+  while(i < text.len(), i = (i + usize(1)), {
+    // A continuation byte (`10xxxxxx`) starts no rune.
+    if((text(i) & u8(192)) != u8(128), {
+      n = (n + u32(1));
+    });
+  });
+  n
+});
 is_operator_char :: (fn(c : rune) -> bool)(
   cond(
     (c.char == u32(61)) => true,
@@ -319,6 +332,7 @@ find_matching_bracket :: (fn(tokens : &ArrayList(Token), start : usize) -> Optio
 });
 export(
   tokens_of_one_source,
+  token_width,
   TokenKind,
   Token,
   TokenData,
