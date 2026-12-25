@@ -73,6 +73,10 @@ impl registers its members under the instance's id. The generic-impl registry is
   `(R <: Tr(A)).m`.
 - A bound `Gate(I)` over the function's own parameter names its instance in each specialization
   (`_trait_id_in_env`, `src/evaluator/calls/function.yo`).
+- An impl's value parameter is bound in the trait's arguments as the match bound it: `N` in `Eq(Self)` over
+  `Array(T, N)`, in `[Array(T, N)]`, and as `Tag(N)`. `Self` is the matched receiver. An argument that still names an
+  unbound value parameter is open (`type_mentions_open_parameter`), as `Wrap(Grid(T, N))` is for a nominal `Grid`:
+  any instance answers for it.
 
 A value argument that is no scalar (a struct, a function) is recorded as open, and two such instances are not told
 apart. Two generic impls that differ only there are refused as duplicates (E0612,
@@ -81,6 +85,7 @@ apart. Two generic impls that differ only there are refused as duplicates (E0612
 ## Tests
 
 - `tests/generic-trait-instance.test.yo`: the five cases, each beside its concrete form; an impl whose trait argument is
-  its binder; value and `unit` arguments; and the argument in the member's parameters as a control.
+  its binder; value and `unit` arguments; an impl's value parameter in each position, where `Array(u8, 4)` must not
+  answer for `Array(u8, 5)`; and the argument in the member's parameters as a control.
 - `tests/cli-cases/a-trait-clause-checks-its-own-instance`, mode `generic`: the program stops with
   `requires failed: self.open(): the gate is closed`.
