@@ -4047,31 +4047,62 @@ get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
   _collect_some_types_into(ty, &mut acc, &mut visited_ids);
   acc
 });
-/// The type objects `kept_some_types` has read, sorted by address
-/// (`type_identity_slot`), and what it found in each.
+/// What was found of one type object: its `get_all_some_types` and its
+/// `type_mentions_some_type`, each once it was asked for.
+_SomeTypes :: struct(all : Option(ArrayList(TypeValue)), mentions : Option(bool));
+/// The type objects `kept_some_types` and `kept_mentions_some_type` were asked
+/// about, sorted by address (`type_identity_slot`), and what is known of each.
 (g_some_types_read : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
-(g_some_types_found : RefCell(ArrayList(ArrayList(TypeValue)))) = RefCell(ArrayList(ArrayList(TypeValue))).new(ArrayList(ArrayList(TypeValue)).new());
+(g_some_types_known : RefCell(ArrayList(_SomeTypes))) = RefCell(ArrayList(_SomeTypes)).new(ArrayList(_SomeTypes).new());
 (mut(g_some_types_epoch) : u64) = u64(0);
 _SOME_TYPES_KEPT :: usize(1024);
-/// `get_all_some_types`, for the lowering of a body, which asks it of the
-/// types of the body's locals and of the slots of the functions it calls:
-/// those are few objects, asked again in body after body. What was found
-/// stands while no declaration finishes (`type_shape_epoch`). At most
-/// `_SOME_TYPES_KEPT` objects are held.
-kept_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
+/// The row of `ty`, a new one when it has none.
+_some_types_row :: (fn(ty : &TypeValue) -> usize)({
   if((g_some_types_epoch != type_shape_epoch()) || (g_some_types_read.with(_c_len_4) >= _SOME_TYPES_KEPT), {
     g_some_types_read.with_mut(read => read.clear());
-    g_some_types_found.with_mut(found => found.clear());
+    g_some_types_known.with_mut(known => known.clear());
     g_some_types_epoch = type_shape_epoch();
   });
   slot := g_some_types_read.with({ ty : &ty.* }(read) => type_identity_slot(read, ty));
-  if(g_some_types_read.with({ ty : &ty.*, &slot }(read) => type_identity_slot_holds(read, slot.*, ty)), {
-    return(g_some_types_found.with({ &slot }(found) => found(slot.*).clone()));
+  if(!g_some_types_read.with({ ty : &ty.*, &slot }(read) => type_identity_slot_holds(read, slot.*, ty)), {
+    g_some_types_read.with_mut({ slot, kept : Rc.clone(ty) }(read) => read.insert(slot, Rc.clone(kept)));
+    g_some_types_known.with_mut({ slot }(known) => known.insert(slot, _SomeTypes(all : .None, mentions : .None)));
   });
-  somes := get_all_some_types(ty);
-  g_some_types_read.with_mut({ slot, kept : Rc.clone(ty) }(read) => read.insert(slot, Rc.clone(kept)));
-  g_some_types_found.with_mut({ slot, kept : somes.clone() }(found) => found.insert(slot, kept.clone()));
-  somes
+  slot
+});
+/// `get_all_some_types`, for the lowering of a body and its validator, which
+/// ask it of the types of the body's locals and of the slots of the functions
+/// it calls: those are few objects, asked again in body after body. What was
+/// found stands while no declaration finishes (`type_shape_epoch`). At most
+/// `_SOME_TYPES_KEPT` objects are held.
+kept_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
+  row := _some_types_row(ty);
+  match(
+    g_some_types_known.with({ &row }(known) => known(row.*).all.clone()),
+    .Some(all) => all,
+    .None => {
+      all := get_all_some_types(ty);
+      g_some_types_known.with_mut({ row, kept : all.clone() }(known) => {
+        known(row).all = .Some(kept.clone());
+      });
+      all
+    }
+  )
+});
+/// `type_mentions_some_type`, kept as `kept_some_types` keeps its answer.
+kept_mentions_some_type :: (fn(ty : &TypeValue) -> bool)({
+  row := _some_types_row(ty);
+  match(
+    g_some_types_known.with({ &row }(known) => known(row.*).mentions),
+    .Some(mentions) => mentions,
+    .None => {
+      mentions := type_mentions_some_type(ty);
+      g_some_types_known.with_mut({ row, mentions }(known) => {
+        known(row).mentions = .Some(mentions);
+      });
+      mentions
+    }
+  )
 });
 /// A value with nothing to transfer: no counted payload, implicitly
 /// copyable, and a type of its own (a value typed by a type variable or an
@@ -5597,7 +5628,7 @@ export(func_params_have_raw_some_type);
 
 export(fields_have_incompatible_contexts);
 export(type_somes_all_resolve_concrete);
-export(type_has_no_open_some, none_is_open, kept_some_types);
+export(type_has_no_open_some, none_is_open, kept_some_types, kept_mentions_some_type);
 export(is_bound_closure_identity, is_opaque_value_type);
 export(is_closure_capture_struct, mark_fnmut_capture_struct, capture_struct_typed_fnmut, capture_struct_is_fnmut);
 export(resolve_cell_chain, resolution_chain_end);

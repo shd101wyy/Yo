@@ -1,0 +1,312 @@
+//! The sets of small numbers that the dataflow over a lowered body keeps: a
+//! fact is a number (a local, a place, a statement), a state is a set.
+//!
+//! A pass keeps a state for many statements, and two states that follow one
+//! another differ in a few facts. So a set is a tree whose nodes are shared:
+//! a copy of a set shares all of them, a change makes new the nodes on its
+//! one path, and where two sets meet the parts they share are not read. What
+//! a statement or a branch costs is what it changes, not how many facts the
+//! body has.
+{ ArrayList } :: import("std/collections/array-list");
+/// The words of a leaf, and the parts of a node above.
+_WIDTH :: usize(16);
+/// A part of a set. A part with no bit is mostly no node at all.
+_Node :: enum(Leaf(words : ArrayList(u64)), Inner(parts : ArrayList(Option(Rc(Self)))));
+derive(_Node, Clone);
+/// A fixed-size set of bits: one dataflow fact each. `grow` makes room for
+/// more.
+Bits :: struct(root : Option(Rc(_Node)), height : usize, size : usize);
+derive(Bits, Clone);
+/// How many nodes the sets have read or made: what the dataflow of a body
+/// costs. A test compares it for a body and one twice as large.
+(mut(g_nodes_touched) : usize) = usize(0);
+bits_nodes_touched :: (fn(ensures(touched == g_nodes_touched)) -> (touched : usize))(g_nodes_touched);
+/// How many bits a node at `height` holds; a leaf is at height 0.
+_span :: (fn(height : usize, ensures(bits >= (_WIDTH * usize(64)))) -> (bits : usize))((_WIDTH * usize(64)) << (height * usize(4)));
+_empty_node :: (fn(height : usize, ensures(match(&node, .Leaf(words) => ((height == usize(0)) && (words.len() == _WIDTH)), .Inner(parts) => ((height > usize(0)) && (parts.len() == _WIDTH))))) -> (node : _Node))({
+  (mut(i) : usize) = usize(0);
+  if(height == usize(0), {
+    mut(words) := ArrayList(u64).with_capacity(_WIDTH);
+    while(i < _WIDTH, i = (i + usize(1)), {
+      words.push(u64(0));
+    });
+    return(_Node.Leaf(words : words));
+  });
+  mut(parts) := ArrayList(Option(Rc(_Node))).with_capacity(_WIDTH);
+  while(i < _WIDTH, i = (i + usize(1)), {
+    parts.push(Option(Rc(_Node)).None);
+  });
+  _Node.Inner(parts : parts)
+});
+/// Bit `i` of the part `node` at `height`.
+_bit :: (fn(node : &Option(Rc(_Node)), height : usize, i : usize, requires(i < _span(height)), ensures(!on || node.is_some())) -> (on : bool))(
+  match(
+    node,
+    .None => false,
+    .Some(Rc(.Leaf(words))) => ((words(i / usize(64)) & (u64(1) << u64(i % usize(64)))) != u64(0)),
+    .Some(Rc(.Inner(parts))) => {
+      below := (height - usize(1));
+      recur(parts.index(i / _span(below)), below, i % _span(below))
+    }
+  )
+);
+/// Set or clear bit `i` of the part `node` at `height`. A node that another
+/// set shares is copied first.
+_put :: (fn(node : &mut Option(Rc(_Node)), height : usize, i : usize, on : bool, requires(i < _span(height)), ensures(node.is_some())) -> unit)({
+  g_nodes_touched = (g_nodes_touched + usize(1));
+  if(node.is_none(), {
+    node.* = .Some(Rc.new(_empty_node(height)));
+  });
+  match(node, .Some(handle) => _put_in(Rc.make_mut(handle), height, i, on), .None => ());
+});
+_put_in :: (fn(node : &mut _Node, height : usize, i : usize, on : bool, requires(i < _span(height)), ensures(i < _span(height))) -> unit)(
+  match(
+    node,
+    .Leaf(words) => {
+      w := (i / usize(64));
+      bit := (u64(1) << u64(i % usize(64)));
+      words(w) = if(on, words(w) | bit, words(w) & ~bit);
+    },
+    .Inner(parts) => {
+      below := (height - usize(1));
+      _put(parts.index_mut(i / _span(below)), below, i % _span(below), on);
+    }
+  )
+);
+/// A bit of the part `node` is set.
+_any :: (fn(node : &Option(Rc(_Node)), ensures(!any || node.is_some())) -> (any : bool))({
+  g_nodes_touched = (g_nodes_touched + usize(1));
+  match(
+    node,
+    .None => false,
+    .Some(Rc(.Leaf(words))) => {
+      (mut(w) : usize) = usize(0);
+      while((w < words.len()) && (words(w) == u64(0)), w = (w + usize(1)), ());
+      w < words.len()
+    },
+    .Some(Rc(.Inner(parts))) => {
+      (mut(p) : usize) = usize(0);
+      while((p < parts.len()) && !_any(parts.index(p)), p = (p + usize(1)), ());
+      p < parts.len()
+    }
+  )
+});
+/// `a` and `b` are one node, or none each.
+_shared :: (fn(a : &Option(Rc(_Node)), b : &Option(Rc(_Node)), ensures(!shared || (a.is_some() == b.is_some()))) -> (shared : bool))(
+  match(a, .None => b.is_none(), .Some(an) => match(b, .None => false, .Some(bn) => unsafe(__yo_ptr_eq(an, bn))))
+);
+/// The words two sets have together (`all`) or both (`!all`).
+_met_word :: (fn(a : u64, b : u64, all : bool, ensures(if(all, (met & a) == a, (met | a) == a))) -> (met : u64))(if(all, a | b, a & b));
+/// The part that two parts `a` and `b` at one height make together: the bits
+/// of either (`all`) or of both. `.None` when that is `a` as it is.
+_met :: (fn(a : &Option(Rc(_Node)), b : &Option(Rc(_Node)), all : bool, ensures(met.is_none() || a.is_some() || b.is_some())) -> (met : Option(Option(Rc(_Node)))))(
+  match(
+    a,
+    .None => cond((all && b.is_some() && _any(b)) => .Some(b.clone()), true => .None),
+    .Some(an) => match(
+      b,
+      .None => cond((!all && _any(a)) => .Some(Option(Rc(_Node)).None), true => .None),
+      .Some(bn) => match(_met_nodes(an, bn, all), .Some(met) => .Some(Option(Rc(_Node)).Some(met)), .None => .None)
+    )
+  )
+);
+/// `_met` of two nodes. The answer is `b` itself where it has the same bits.
+_met_nodes :: (fn(a : &Rc(_Node), b : &Rc(_Node), all : bool, ensures(g_nodes_touched >= old(g_nodes_touched))) -> (met : Option(Rc(_Node))))({
+  if(unsafe(__yo_ptr_eq(a, b)), {
+    return(.None);
+  });
+  g_nodes_touched = (g_nodes_touched + usize(1));
+  match(
+    a,
+    Rc(.Leaf(xs)) => match(
+      b,
+      Rc(.Leaf(ys)) => {
+        (mut(as_a) : bool) = true;
+        (mut(as_b) : bool) = true;
+        (mut(w) : usize) = usize(0);
+        while(w < xs.len(), w = (w + usize(1)), {
+          word := _met_word(xs(w), ys(w), all);
+          as_a = (as_a && (word == xs(w)));
+          as_b = (as_b && (word == ys(w)));
+        });
+        if(as_a, {
+          return(.None);
+        });
+        if(as_b, {
+          return(.Some(Rc.clone(b)));
+        });
+        mut(words) := ArrayList(u64).with_capacity(_WIDTH);
+        w = usize(0);
+        while(w < xs.len(), w = (w + usize(1)), {
+          words.push(_met_word(xs(w), ys(w), all));
+        });
+        .Some(Rc.new(_Node.Leaf(words : words)))
+      },
+      // Two nodes at one height are both leaves or neither.
+      Rc(.Inner(_)) => .None
+    ),
+    Rc(.Inner(xs)) => match(
+      b,
+      Rc(.Inner(ys)) => {
+        (mut(as_a) : bool) = true;
+        (mut(as_b) : bool) = true;
+        mut(parts) := ArrayList(Option(Rc(_Node))).with_capacity(_WIDTH);
+        (mut(p) : usize) = usize(0);
+        while(p < xs.len(), p = (p + usize(1)), {
+          part := match(
+            _met(xs.index(p), ys.index(p), all),
+            .Some(changed) => {
+              as_a = false;
+              changed
+            },
+            .None => xs(p).clone()
+          );
+          as_b = (as_b && _shared(&part, ys.index(p)));
+          parts.push(part);
+        });
+        cond(as_a => .None, as_b => .Some(Rc.clone(b)), true => .Some(Rc.new(_Node.Inner(parts : parts))))
+      },
+      Rc(.Leaf(_)) => .None
+    )
+  )
+});
+/// The first set bit of the part `node` at `height`, at or after `from`.
+_next :: (fn(node : &Option(Rc(_Node)), height : usize, from : usize, requires(from < _span(height)), ensures(match(at, .Some(i) => (i >= from), .None => true))) -> (at : Option(usize)))({
+  g_nodes_touched = (g_nodes_touched + usize(1));
+  match(
+    node,
+    .None => .None,
+    .Some(Rc(.Leaf(words))) => {
+      (mut(w) : usize) = (from / usize(64));
+      (mut(word) : u64) = (words(w) & (u64.MAX << u64(from % usize(64))));
+      while((word == u64(0)) && ((w + usize(1)) < words.len()), {
+        w = (w + usize(1));
+        word = words(w);
+      });
+      if(word == u64(0), {
+        return(.None);
+      });
+      (mut(b) : usize) = usize(0);
+      while(((word >> u64(b)) & u64(1)) == u64(0), {
+        b = (b + usize(1));
+      });
+      .Some((w * usize(64)) + b)
+    },
+    .Some(Rc(.Inner(parts))) => {
+      below := (height - usize(1));
+      (mut(p) : usize) = (from / _span(below));
+      (mut(start) : usize) = (from % _span(below));
+      while(p < parts.len(), p = (p + usize(1)), {
+        match(
+          _next(parts.index(p), below, start),
+          .Some(i) => {
+            return(.Some((p * _span(below)) + i));
+          },
+          .None => ()
+        );
+        start = usize(0);
+      });
+      .None
+    }
+  )
+});
+impl(
+  Bits,
+  /// `size` bits, all clear.
+  new : (fn(size : usize, ensures((b.size == size) && b.root.is_none() && (_span(b.height) >= size))) -> (b : Self))({
+    (mut(height) : usize) = usize(0);
+    while(_span(height) < size, {
+      height = (height + usize(1));
+    });
+    Self(root : .None, height : height, size : size)
+  }),
+  /// Make room for `size` bits: those that are new are clear.
+  grow : (fn(self : &mut Self, size : usize, requires(size >= self.size), ensures(self.size == size)) -> unit)({
+    while(_span(self.height) < size, {
+      self.height = (self.height + usize(1));
+      if(self.root.is_some(), {
+        mut(above) := _empty_node(self.height);
+        match(
+          &mut above,
+          .Inner(parts) => {
+            parts(usize(0)) = self.root.clone();
+          },
+          .Leaf(_) => ()
+        );
+        self.root = .Some(Rc.new(above));
+      });
+    });
+    self.size = size;
+  }),
+  /// Bit `i`.
+  get : (fn(self : &Self, i : usize, requires(i < self.size), ensures(!on || self.root.is_some())) -> (on : bool))(_bit(&self.root, self.height, i)),
+  /// Set bit `i`.
+  set : (fn(self : &mut Self, i : usize, requires(i < self.size), ensures(self.root.is_some())) -> unit)(
+    if(!self.get(i), _put(&mut self.root, self.height, i, true))
+  ),
+  /// Clear bit `i`.
+  clear : (fn(self : &mut Self, i : usize, requires(i < self.size), ensures(self.size == old(self.size))) -> unit)(
+    if(self.get(i), _put(&mut self.root, self.height, i, false))
+  ),
+  /// No bit is set.
+  is_empty : (fn(self : &Self, ensures(empty || self.root.is_some())) -> (empty : bool))(!_any(&self.root)),
+  /// Add every bit of `other`; true when a bit was added.
+  union_with : (fn(self : &mut Self, other : &Self, requires(self.size == other.size), ensures(!changed || self.root.is_some())) -> (changed : bool))(
+    self._take(_met(&self.root, &other.root, true))
+  ),
+  /// Keep only the bits `other` has too; true when a bit was removed.
+  intersect_with : (fn(self : &mut Self, other : &Self, requires(self.size == other.size), ensures(self.size == old(self.size))) -> (changed : bool))(
+    self._take(_met(&self.root, &other.root, false))
+  ),
+  _take : (fn(self : &mut Self, met : Option(Option(Rc(_Node))), ensures(self.size == old(self.size))) -> (changed : bool))(
+    match(
+      met,
+      .Some(root) => {
+        self.root = root;
+        true
+      },
+      .None => false
+    )
+  ),
+  /// The first set bit at or after `from`; `size` when there is none.
+  next_set : (fn(self : &Self, from : usize, ensures((at == self.size) || (at >= from))) -> (at : usize))(
+    if(from >= self.size, self.size, match(_next(&self.root, self.height, from), .Some(i) => i, .None => self.size))
+  ),
+  /// The set bits, ascending.
+  members : (fn(self : &Self, ensures(on.len() <= self.size)) -> (on : ArrayList(u32)))({
+    mut(on) := ArrayList(u32).new();
+    _push_members(&self.root, self.height, usize(0), &mut on);
+    on
+  })
+);
+/// Push the set bits of the part `node` at `height`, whose first bit is
+/// `base`.
+_push_members :: (fn(node : &Option(Rc(_Node)), height : usize, base : usize, on : &mut ArrayList(u32), ensures(on.len() >= old(on.len()))) -> unit)({
+  g_nodes_touched = (g_nodes_touched + usize(1));
+  match(
+    node,
+    .None => (),
+    .Some(Rc(.Leaf(words))) => {
+      (mut(w) : usize) = usize(0);
+      while(w < words.len(), w = (w + usize(1)), {
+        (mut(word) : u64) = words(w);
+        (mut(i) : usize) = (base + (w * usize(64)));
+        while(word != u64(0), {
+          if((word & u64(1)) != u64(0), {
+            on.push(u32(i));
+          });
+          word = (word >> u64(1));
+          i = (i + usize(1));
+        });
+      });
+    },
+    .Some(Rc(.Inner(parts))) => {
+      below := (height - usize(1));
+      (mut(p) : usize) = usize(0);
+      while(p < parts.len(), p = (p + usize(1)), {
+        _push_members(parts.index(p), below, base + (p * _span(below)), on);
+      });
+    }
+  );
+});
+export(Bits, bits_nodes_touched);

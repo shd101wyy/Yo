@@ -1,0 +1,80 @@
+//! What the dataflow of a body costs grows with the body and no faster
+//! (plans/backlog/LOWERED_IR.md §8.5).
+//!
+//! A program of `n` branches, each with an early return, is lowered in this
+//! process, and one of `2n`. The builder keeps what holds a value at each
+//! jump, the validator a state for each run of statements (rules V6, V7 and
+//! V8), and the solver what is live before each statement. Each of the three
+//! is measured by the nodes its sets read or made (`bits_nodes_touched`): a
+//! count that is the same on every machine. A state copied whole at every
+//! branch, or the statements after a join solved once for each arm, makes the
+//! second program cost four times the first.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ parse } :: import("../../src/parser.yo");
+{ mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
+{ Body, Phase } :: import("../../src/yir/body.yo");
+{ bits_nodes_touched } :: import("../../src/yir/bits.yo");
+{ build_graph } :: import("../../src/yir/graph.yo");
+{ LiveMode, liveness } :: import("../../src/yir/liveness.yo");
+{ validate, report_v8 } :: import("../../src/yir/validate.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
+/// Nodes touched while a program's one body was built (its own validation
+/// included), validated again with rule V8, and read for liveness.
+_Cost :: struct(stmts : usize, built : usize, validated : usize, live : usize);
+/// `pick`, with `branches` tests one after the other. Each holds a value with
+/// a name of its own, so the locals grow with the branches.
+_program :: (fn(branches : usize) -> String)({
+  mut(text) := String.from("pick :: (fn(a : i32, b : i32) -> i32)({\n");
+  (mut(i) : usize) = usize(0);
+  while(i < branches, i = (i + usize(1)), {
+    text.push_str(`  if(a == i32(${i}), {\n    v${i} := (b + i32(${i}));\n    if((v${i} > i32(3)) && (v${i} < i32(9)), {\n      return(v${i});\n    });\n  });\n`.as_str());
+  });
+  text.push_str("  i32(0)\n});\nexport(pick);\n");
+  text
+});
+_cost :: (fn(branches : usize, io : Io) -> _Cost)({
+  std_path := resolve_std_path();
+  yir_set_mode(YirMode.Off);
+  assert(mm_preload_prelude(&std_path, false, io).unwrap_or(false), "the prelude evaluates");
+  path := `tests/yir/growth-${branches}.yo`;
+  text := _program(branches);
+  exprs := match(
+    parse(&text, &path),
+    .Ok(parsed) => parsed,
+    .Err(e) => {
+      println(e);
+      panic("the program does not parse")
+    }
+  );
+  yir_keep_bodies(true);
+  yir_set_mode(YirMode.All);
+  before := bits_nodes_touched();
+  outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(&path, &std_path), &std_path, &exprs);
+  built := (bits_nodes_touched() - before);
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  bodies := yir_take_bodies();
+  assert(match(outcome, .Ok(o) => o.ok, .Err(_) => false) && yir_take_faults().is_empty() && (bodies.len() == usize(1)), "the program evaluates and its one body is lowered");
+  body := bodies.index(usize(0));
+  start := bits_nodes_touched();
+  assert(validate(body, Phase.Built).is_empty() && report_v8(body).is_empty(), "the body is valid");
+  validated := (bits_nodes_touched() - start);
+  graph := build_graph(body);
+  live_start := bits_nodes_touched();
+  _live := liveness(body, &graph, LiveMode.Origins);
+  _Cost(stmts : body.stmts.len(), built : built, validated : validated, live : bits_nodes_touched() - live_start)
+});
+test("yir growth: a body of twice the branches costs about twice the dataflow", {
+  one := _cost(usize(300), io);
+  two := _cost(usize(600), io);
+  println(`statements ${one.stmts} ${two.stmts}, built ${one.built} ${two.built}, validated ${one.validated} ${two.validated}, live ${one.live} ${two.live}`);
+  assert((two.stmts > ((one.stmts * usize(19)) / usize(10))) && (two.stmts < ((one.stmts * usize(21)) / usize(10))), "the second body is twice the first");
+  // Twice, and one level more of the sets' trees at most; a quadratic state
+  // is four times.
+  assert((two.built * usize(10)) < (one.built * usize(28)), "building");
+  assert((two.validated * usize(10)) < (one.validated * usize(28)), "validating");
+  assert((two.live * usize(10)) < (one.live * usize(28)), "liveness");
+});
