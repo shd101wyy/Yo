@@ -35,7 +35,7 @@
 { deferred_drop_target_variable, _codegen_name_of_variables, thin_deref_code } :: import("../utils/index.yo");
 { type_contains_rc_cell_or_move_only, type_is_sized, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { sm_local_field_name, sm_storage_id, sm_slot_of, sm_slot_of_variable, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
-{ Environment, get_variables_from_env, Variable, variable_moved_at_cleanup_point, variable_undone_moves, variable_slot_type, variable_value_type } :: import("../../env.yo");
+{ Environment, get_variables_from_env, Variable, variable_moved_at_cleanup_point, variable_moved_before_exit, SourceExtent, variable_undone_moves, variable_slot_type, variable_value_type } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { expr_info_converted_runtime_type, scope_variables, scope_release_mode, scope_release_note_mismatch, is_arm_keep_drop, is_reference_self_place } :: import("../../expr-info.yo");
@@ -389,10 +389,11 @@ _emit_loop_body_drops_before_exit :: (fn(context : &mut FunctionGenerationContex
                   // so the arm counts as a move for every other drop of it
                   // (issues/fixed/2026-12-21-an-early-return-in-a-match-arm-that-keeps-a-value-a-sibling-arm-moves-drops-it-twice.md).
                   exit_tok := ast_expr_token(exit_expr);
+                  exit_extent := SourceExtent(first : exit_tok.clone(), last : exit_tok.clone());
                   moved_here := match(
                     match(&exit_vars, .Some(xv) => xv.last().cloned(), .None => Option(Variable).None),
                     .Some(mv) => (
-                      match(mv.*.consumed_at_token(), .Some(ct) => ((ct.*.module_path == exit_tok.*.module_path) && (ct.*.character <= exit_tok.*.character)), .None => false) || variable_moved_at_cleanup_point(&mv, &exit_tok, !is_arm_keep_drop(ast_expr_id(&drop_expr)))
+                      match(mv.*.consumed_at_token(), .Some(ct) => ((ct.*.module_path == exit_tok.*.module_path) && variable_moved_before_exit(&mv, &ct, &exit_extent)), .None => false) || variable_moved_at_cleanup_point(&mv, &exit_extent, !is_arm_keep_drop(ast_expr_id(&drop_expr)))
                     ),
                     .None => false
                   );
@@ -1023,7 +1024,7 @@ _is_kept_move_site :: (fn(v : &Variable, tok : &Token) -> bool)({
   while(i < moves.len(), {
     match(
       moves.get(i).cloned(),
-      .Some(m) => if(!m.arm_drop && !m.after && (m.moved_at.*.module_path == tok.*.*.module_path) && (m.moved_at.*.row == tok.*.*.row) && (m.moved_at.*.column == tok.*.*.column), {
+      .Some(m) => if(!m.arm_drop && m.joined.is_none() && (m.moved_at.*.module_path == tok.*.*.module_path) && (m.moved_at.*.row == tok.*.*.row) && (m.moved_at.*.column == tok.*.*.column), {
         return(true);
       }),
       .None => ()
