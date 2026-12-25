@@ -91,7 +91,7 @@
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
-{ is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, is_unit_type, is_unsized_str_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_module_type, is_never_type, is_type_hierarchy_type, is_unit_type, is_unsized_str_type, unique_box_payload_type } :: import("../../types/guards.yo");
 {
   closure_fn_trait_of,
   dyn_dispatch_receiver_type,
@@ -1537,6 +1537,40 @@ _linkage_of :: (fn(lx : &mut Lower, declared : &TypeValue, ensures(!linkage_is_e
   headers := get_c_includes_for_extern(&name);
   if(headers.is_empty(), Linkage.CSymbol(symbol : name), lx.b.c_header(name, &headers))
 });
+/// Whether `node` names an extern function itself: a compile-time binding or
+/// a member of a module value. A variable or a field that holds one has the
+/// extern's type too, and may hold another by the time it is read.
+_names_extern :: (fn(lx : &Lower, node : &AstExpr, declared : &TypeValue, ensures(!names || is_function_type(declared))) -> (names : bool))({
+  if(match(declared, Rc(.Func({ meta : m })) => (m.*.*.is_extern.is_none() || m.*.*.extern_name.is_none()), _ => true), {
+    return(false);
+  });
+  match(
+    _member_of(node),
+    .Some(member) => match(lx.info_opt(&member.recv), .Some(info) => is_module_type(&step_base(&t_slot_pointee(&step_base(&info.ty())))), .None => false),
+    .None => match(lx.info_opt(node).and_then(info => info.source_variable()), .Some(v) => (!lx.has_local(&v) && v.*.is_compile_time_only()), .None => false)
+  )
+});
+/// The extern function that `node` names as a value (`apply(C.abs, n)`), as an
+/// entry of the body's table: the operand `fn`, which is the address of the
+/// symbol. `.None` for any other node, and for a builtin that codegen spells
+/// inline, which has no address.
+extern_ref :: (
+  fn(lx : &mut Lower, node : &AstExpr, ensures(match(&r, .Some(f) => (usize(f.*) < lx.b.body.fns.len()), .None => true))) -> (r : Option(FnRefId))
+)({
+  declared := match(lx.info_opt(node), .Some(info) => step_base(&info.ty()), .None => return(.None));
+  if(!_names_extern(lx, node, &declared), {
+    return(.None);
+  });
+  symbol := match(&declared, Rc(.Func({ meta : m })) => m.*.*.extern_name.clone().unwrap_or(String.new()), _ => return(.None));
+  if(is_builtin_yo_inline_function(&symbol), {
+    return(.None);
+  });
+  name := match(_member_of(node), .Some(member) => member.label.clone(), .None => head_of(node));
+  f := lx.b.add_fn(name, symbol, &declared, &declared, &ArrayList(TypeArg).new(), Option(String).None);
+  linkage := _linkage_of(lx, &declared);
+  lx.b.set_fn_linkage(f, linkage);
+  .Some(f)
+});
 /// A direct call of a function that is no function value here: an `extern`
 /// (`instance` is `.None` and `def` its symbol) or one nothing resolved.
 _call_named :: (
@@ -2059,7 +2093,9 @@ lower_call :: (
         sig := try(_sig_at(lx, node, &callee_ty, &args));
         _lower_alias(lx, node, &name, args.len(), &sig.slots, &args, want)
       },
-      true => _call_named(lx, node, &callee_ty, name, Option(String).None, &args, want)
+      _names_extern(lx, &callee, &callee_ty) => _call_named(lx, node, &callee_ty, name, Option(String).None, &args, want),
+      // `f` that holds a C function: what it holds now is called.
+      true => _call_indirect(lx, node, &callee, &callee_ty, &args, want)
     ),
     .None => {
       // `T.(==)(a, b)`: a member that is no field and that nothing resolved.
@@ -2080,4 +2116,4 @@ lower_call :: (
     }
   )
 });
-export(function_ref, lower_call);
+export(function_ref, extern_ref, lower_call);
