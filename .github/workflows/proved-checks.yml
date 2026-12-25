@@ -1,0 +1,79 @@
+name: Proved checks, a second kernel
+
+# `yo check --report` says `proved` when Yo's own kernel accepted a term. Here Lean's kernel judges the same terms
+# (plans/backlog/PROOF_KERNEL.md, section 11.6, net N5): `--proofs-to` writes each accepted theorem in Lean's export
+# format, and scripts/lean-slice/check-proofs.sh gives it to `addDecl` of the pinned Lean, with the constants of Lean's
+# own core and nothing of the slice that std ships.
+#
+# SCHEDULED + dispatchable, like kernel-arena.yml, and NOT a `merge-gate` need. A refused theorem means that Yo's kernel
+# accepted what Lean's does not, or that the slice states something else than Lean's core: an S1, to be filed.
+#
+# The seed version is read from test.yml, as in origins-generator.yml.
+
+on:
+  schedule:
+    # Nightly, 05:11 UTC, after the kernel arena.
+    - cron: "11 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: proved-checks
+  cancel-in-progress: true
+
+env:
+  APT_OPTS: "-o DPkg::Lock::Timeout=600 -o Acquire::Retries=3"
+
+permissions:
+  contents: read
+
+jobs:
+  second-kernel:
+    name: Lean's kernel on the proved checks of std and the fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v4
+        with:
+          ref: develop
+          submodules: recursive
+      - name: Add swap space
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+      - name: Install OpenSSL dev (for std/http in the compiler closure) and zstd
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
+          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config zstd
+      - name: Read the seed version from test.yml
+        id: seed
+        run: |
+          v=$(grep -hE '^[[:space:]]*SEED_VERSION: v' .github/workflows/test.yml | head -1 | awk '{print $2}')
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      # A cache hit when develop's battery built this tree already.
+      - name: Stage 1 (seed `yo build`, cached on the compiler's inputs)
+        uses: ./.github/actions/stage1-cached
+        with:
+          seed-version: ${{ steps.seed.outputs.version }}
+          disable-cache: ${{ vars.YO_CI_NO_BUILD_CACHE }}
+      - name: Prove the checks of std and of the fixtures
+        run: |
+          ./yo-stage1 check ./std --std-path ./std --report --proofs-to /tmp/std.ndjson > /tmp/std.txt
+          ./yo-stage1 check tests/spec/fixtures/valid tests/prove-yir --std-path ./std --report --proofs-to /tmp/fixtures.ndjson > /tmp/fixtures.txt
+      - name: Lean's kernel checks each theorem
+        run: |
+          bash scripts/lean-slice/check-proofs.sh /tmp/std.ndjson
+          bash scripts/lean-slice/check-proofs.sh /tmp/fixtures.ndjson
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proved-checks-${{ github.run_number }}
+          path: |
+            /tmp/std.txt
+            /tmp/fixtures.txt
+          if-no-files-found: ignore
+          retention-days: 30

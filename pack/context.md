@@ -559,8 +559,8 @@ gets a help line with the Yo spelling.
 
 ## Where to look next
 
-- `yo context --docs` lists manuals, `--doc INDEX` maps topics,
-  `--doc STRINGS` prints one. Contracts run as checks, not proofs;
+- `yo context --docs` lists manuals, `--doc INDEX` maps topics.
+  Contracts run; `check --report` shows which are proved;
   E0953 wants one (`--doc FORMAL_VERIFICATION`). One item a clause (E0957):
   `requires(a, "why"), requires(b)`; so `ensures`, `invariant`, `where`,
   `duck`. A `requires` on compile-time values is decided per call (E1109).

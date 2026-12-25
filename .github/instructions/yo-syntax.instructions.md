@@ -1341,8 +1341,8 @@ or `spare` is exempt (a safe-mode privilege token). Check with `yo public-safe-r
 
 ## Design-by-contract: `requires` / `ensures` / `invariant` / `ghost`
 
-Contracts lower to run-time `assert(...)` (`comptime_assert(...)` in comptime fns); no command proves them in
-this release (PROOF_KERNEL K0; `docs/en-US/FORMAL_VERIFICATION.md`).
+Contracts lower to run-time `assert(...)` (`comptime_assert(...)` in comptime fns), and a proved one runs
+all the same (`yo check --report`; `docs/en-US/FORMAL_VERIFICATION.md`).
 
 - **Clauses go in the parameter list in this enforced order**: `generic(...)`, parameters, `where(...)`,
   `requires(...)`, `ensures(...)`, `decreases(...)`, `assumed()`. Out of order is a syntax error ("X appears

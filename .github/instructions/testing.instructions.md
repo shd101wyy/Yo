@@ -327,6 +327,11 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
 - `yo check <file-or-dir>...` evaluates every path and prints how many contract clauses nothing checks at run
   time, with no codegen (the run fails when any file fails): much faster than `compile` for "does this still type-check?" and a bulk sanity pass
   (`yo check ./src`, `yo check ./std`) before any test.
+- `yo check <path> --report` also lists every check a function runs as `proved`, `runs` or `cannot run`
+  (`docs/en-US/FORMAL_VERIFICATION.md`). What guards the word `proved` (PROOF_KERNEL §11.6): a golden of the
+  rows (cli-case `check-report`), Z3 beside the kernel on the marked programs (`prove-yir*.test.yo`,
+  `YO_TEST_Z3=1`), `yo test <path> --prove-checks` (fails a test in which a proved check fails), and Lean's own
+  kernel on the theorems of `--proofs-to <file>` (`scripts/lean-slice/check-proofs.sh`, nightly).
 - **`check` stdout redirected to a file is block-buffered.** A log that stops at `parsing std/prelude.yo` is not a hang: a
   seed `check ./src` takes about 35-40 min under load.
 - **`check` misses codegen-enforced rules** (the hollow-`io.async`-body rule E0905): gate those with
