@@ -10,15 +10,16 @@
 { ArrayList } :: import("std/collections/array-list");
 { Token } :: import("../../token.yo");
 import("std/math");
-{ parse_raw_int, str_lit_unquote_bytes } :: import("../../utils.yo");
+{ str_lit_unquote_bytes } :: import("../../utils.yo");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
 { is_source_location_type } :: import("../../types/guards.yo");
-{ integer_layout, integer_value_fits_type, type_is_sized } :: import("../../types/utils.yo");
+{ integer_layout, type_is_sized } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, PlaceId, ConstId, Operand, OperandList, AggregateKind, PrimOp, CastKind, Rvalue, CheckFail, CheckShown } :: import("../../yir/body.yo");
 { step_base, operand_type, prim_arity } :: import("../../yir/place-type.yo");
 { IrType, I1, I32, I64, IrValue, IrFn, AbiAttr, Slot, FnAttr, BinaryOp, IntCompare, FloatCompare, OverflowOp } :: import("./writer.yo");
 { Why, Unprinted, unprinted, Printer, Hold, Kept, Held, layout_at, kept_of, load, store, offset_from, field_offset, payload_offset, spot_of, store_variant, variant_index } :: import("./places.yo");
+{ int_text, float_text, as_f32, static_address } :: import("./data.yo");
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
 /// What a raw pointer or a reference points at.
 _pointee :: (fn(base : &TypeValue) -> TypeValue)(
@@ -30,46 +31,6 @@ _pointee :: (fn(base : &TypeValue) -> TypeValue)(
 _no_text :: (fn(text : &String, ty : &TypeValue, ensures(u.why == Why.Constant)) -> (u : Unprinted))(
   unprinted(Why.Constant, `the constant ${text.*} of type ${type_to_string_for_message(ty)}`)
 );
-/// The decimal digits of the integer constant `text` of type `ty`, `.None`
-/// when it is no integer literal or no value of `ty`.
-_int_digits :: (fn(text : &String, ty : &TypeValue, ensures(match(&r, .Some(d) => (d.len() > usize(0)), .None => true))) -> (r : Option(String)))(
-  match(
-    parse_raw_int(text),
-    .Some(bits) => {
-      negative := text.starts_with("-");
-      magnitude := cond((!negative || (bits == i64(0))) => u64(bits), true => (~u64(bits) + u64(1)));
-      match(
-        integer_value_fits_type(negative, magnitude, ty),
-        .Some(true) => Option(String).Some(if(negative, `-${magnitude}`, `${magnitude}`)),
-        _ => Option(String).None
-      )
-    },
-    .None => .None
-  )
-);
-/// The value of the float constant `text`, `.None` when it is no float
-/// literal. The spelling of a NaN and an infinity is the host C library's
-/// (`nan`, `-nan(ind)`); a NaN's sign and payload are dropped, as the C
-/// backend drops them.
-_float_value :: (fn(text : &String, ensures(r.is_none() || (text.len() > usize(0)))) -> (r : Option(f64)))({
-  digits := text.replace(`_`, "").to_lowercase();
-  cond(
-    (digits.starts_with("nan") || digits.starts_with("-nan") || digits.starts_with("+nan")) => .Some(f64.NAN),
-    true => digits.parse(f64).ok()
-  )
-});
-/// `v` as an `f32`, `.None` when `v` lies exactly between two of them. There
-/// the digits `v` was read from may be on either side, so rounding `v` would
-/// round twice.
-_as_f32 :: (fn(v : f64, ensures(match(r, .Some(near) => ((near == f32(v)) || v.is_nan()), .None => true))) -> (r : Option(f32)))({
-  near := f32(v);
-  off := (f64(near) - v);
-  other := (v - off);
-  if((off != f64(0.0)) && (f64(f32(other)) == other), {
-    return(.None);
-  });
-  .Some(near)
-});
 /// The constant `text` of type `ty`: a value the evaluator printed
 /// (`value_to_string`), or for `made` one the lowering wrote.
 _literal :: (fn(p : &mut Printer, ty : &TypeValue, text : &String, made : bool, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
@@ -108,20 +69,20 @@ _literal :: (fn(p : &mut Printer, ty : &TypeValue, text : &String, made : bool, 
         ((word == I1) && (text.* == "true")) => .Ok(Held.Word(v : p.w.const_bool(true))),
         ((word == I1) && (text.* == "false")) => .Ok(Held.Word(v : p.w.const_bool(false))),
         true => match(
-          _int_digits(text, &base),
-          .Some(digits) => .Ok(Held.Word(v : p.w.const_decimal(word, digits.as_str()))),
+          int_text(text, &base),
+          .Some(n) => .Ok(Held.Word(v : p.w.const_decimal(word, if(n.negative, `-${n.magnitude}`, `${n.magnitude}`).as_str()))),
           .None => .Err(_no_text(text, ty))
         )
       ),
       .Ptr => .Err(_no_text(text, ty)),
       .Float => match(
-        _float_value(text).and_then(v => _as_f32(v)),
+        float_text(text).and_then(v => as_f32(v)),
         .Some(v) => .Ok(Held.Word(v : p.w.const_f32(v))),
         .None => .Err(_no_text(text, ty))
       ),
       // `long double` too: C's constant is a `double` that is widened.
       _ => match(
-        _float_value(text),
+        float_text(text),
         .Some(v) => {
           double := p.w.const_f64(v);
           .Ok(Held.Word(v : p.w.emit_float_cast(double, word)))
@@ -179,7 +140,7 @@ operand_value :: (fn(p : &mut Printer, body : &Body, operand : Operand, ensures(
     },
     .Const(id) => constant(p, body, id),
     .Func(f) => .Err(unprinted(Why.Call, `the address of ${body.fns.index(usize(f)).name}`)),
-    .Static(id) => .Err(unprinted(Why.Object, `the static ${body.statics.index(usize(id)).id}`))
+    .Static(id) => match(body.statics.get(usize(id)), .Some(held) => static_address(p, body, id, &held.ty), .None => .Err(_form(`there is no static ${id}`)))
   )
 );
 /// The value of an operand that is one IR value.
@@ -371,9 +332,13 @@ prim :: (fn(p : &mut Printer, body : &Body, op : PrimOp, ty : &TypeValue, list :
   match(
     (num, op),
     (.Address, .PtrDiff) => {
-      each := try(_stride(p, &a_ty));
-      if((each == usize(0)) || (b_num != _Num.Address), {
+      if(b_num != _Num.Address, {
         return(.Err(_no_meaning(op, &b_ty)));
+      });
+      each := try(_stride(p, &a_ty));
+      // The `check` before it has failed.
+      if(each == usize(0), {
+        return(.Ok(Held.Word(v : p.size(usize(0)))));
       });
       from := p.w.emit_ptr_to_int(x, word);
       to := p.w.emit_ptr_to_int(y, word);

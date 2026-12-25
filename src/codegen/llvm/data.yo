@@ -1,0 +1,297 @@
+//! What the program knows before it runs, as objects of the module: the
+//! numbers a constant's text says, and the bytes of a static
+//! (`Static.value` and `Body.data`, plans/backlog/LOWERED_IR.md §5.1).
+//!
+//! A static is one private constant. Its bytes are written here at the offsets
+//! of the layout module, a byte that no field covers as 0, and an address in
+//! it is a part the linker fills. Every target the compiler has is
+//! little-endian.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+import("std/math");
+{ parse_raw_int } :: import("../../utils.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ integer_value_fits_type } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ Body, StaticId, DataId, DataList, DataKind, AggregateKind } :: import("../../yir/body.yo");
+{ step_base } :: import("../../yir/place-type.yo");
+{ IrType, IrValue, DataPart, f64_bits } :: import("./writer.yo");
+{ Why, Unprinted, unprinted, Printer, KnownObject, Hold, Held, layout_at, kept_of, field_offset, payload_offset, tag_bytes } :: import("./places.yo");
+// ---------------------------------------------------------------------------
+// The numbers of a text
+// ---------------------------------------------------------------------------
+/// An integer constant: whether it is below 0, and its distance from 0.
+IntText :: struct(negative : bool, magnitude : u64);
+derive(IntText, Copy, Clone);
+/// The integer constant `text` of type `ty`, `.None` when it is no integer
+/// literal or no value of `ty`.
+int_text :: (fn(text : &String, ty : &TypeValue, ensures(match(n, .Some(it) => (!it.negative || text.starts_with("-")), .None => true))) -> (n : Option(IntText)))(
+  match(
+    parse_raw_int(text),
+    .Some(bits) => {
+      negative := text.starts_with("-");
+      magnitude := cond((!negative || (bits == i64(0))) => u64(bits), true => (~u64(bits) + u64(1)));
+      match(
+        integer_value_fits_type(negative, magnitude, ty),
+        .Some(true) => Option(IntText).Some(IntText(negative : negative, magnitude : magnitude)),
+        _ => Option(IntText).None
+      )
+    },
+    .None => .None
+  )
+);
+/// The value of the float constant `text`, `.None` when it is no float
+/// literal. The spelling of a NaN and an infinity is the host C library's
+/// (`nan`, `-nan(ind)`); a NaN's sign and payload are dropped, as the C
+/// backend drops them.
+float_text :: (fn(text : &String, ensures(r.is_none() || (text.len() > usize(0)))) -> (r : Option(f64)))({
+  digits := text.replace(`_`, "").to_lowercase();
+  cond(
+    (digits.starts_with("nan") || digits.starts_with("-nan") || digits.starts_with("+nan")) => .Some(f64.NAN),
+    true => digits.parse(f64).ok()
+  )
+});
+/// `v` as an `f32`, `.None` when `v` lies exactly between two of them. There
+/// the digits `v` was read from may be on either side, so rounding `v` would
+/// round twice.
+as_f32 :: (fn(v : f64, ensures(match(r, .Some(near) => ((near == f32(v)) || v.is_nan()), .None => true))) -> (r : Option(f32)))({
+  near := f32(v);
+  off := (f64(near) - v);
+  other := (v - off);
+  if((off != f64(0.0)) && (f64(f32(other)) == other), {
+    return(.None);
+  });
+  .Some(near)
+});
+/// The bits of `v` as an IEEE single.
+f32_bits :: (fn(v : f32, ensures(bits < u64(4294967296))) -> (bits : u64))({
+  wide := f64_bits(f64(v));
+  sign := ((wide >> u32(63)) << u32(31));
+  exponent := ((wide >> u32(52)) & u64(2047));
+  fraction := (wide & u64(4503599627370495));
+  cond(
+    (exponent == u64(0)) => sign,
+    (exponent == u64(2047)) => (sign | u64(2139095040) | (fraction >> u32(29))),
+    (exponent > u64(896)) => (sign | ((exponent - u64(896)) << u32(23)) | (fraction >> u32(29))),
+    // Below the smallest normal single: its fraction has no leading 1.
+    true => (sign | ((fraction | u64(4503599627370496)) >> u32(u64(926) - exponent)))
+  )
+});
+// ---------------------------------------------------------------------------
+// The bytes of an object
+// ---------------------------------------------------------------------------
+/// The address of `of` at the byte `at` of an object.
+_Link :: struct(at : usize, of : IrValue);
+derive(_Link, Copy, Clone);
+/// An object being written: its bytes, 0 where nothing is written yet, and
+/// the addresses in it in the order of their places.
+_Image :: struct(bytes : ArrayList(u8), links : ArrayList(_Link));
+impl(
+  _Image,
+  /// The low `size` bytes of `bits` at `at`, `above` in the bytes past the
+  /// eighth.
+  number : (fn(self : &mut Self, at : usize, size : usize, bits : u64, above : u8, requires((at + size) <= self.bytes.len()), ensures(self.bytes.len() == old(self.bytes.len()))) -> unit)({
+    (mut(i) : usize) = usize(0);
+    while(i < size, i = (i + usize(1)), {
+      self.bytes(at + i) = if(i < usize(8), u8((bits >> u32(i * usize(8))) & u64(255)), above);
+    });
+  }),
+  link : (fn(self : &mut Self, at : usize, of : IrValue, ensures(self.links.len() == (old(self.links.len()) + usize(1)))) -> unit)({
+    (mut(i) : usize) = self.links.len();
+    while((i > usize(0)) && (self.links(i - usize(1)).at > at), {
+      i = (i - usize(1));
+    });
+    self.links.insert(i, _Link(at : at, of : of));
+  }),
+  /// The parts of the object, an address being `wide` bytes.
+  parts : (fn(self : &Self, wide : usize, ensures(all.len() >= self.links.len())) -> (all : ArrayList(DataPart)))({
+    mut(all) := ArrayList(DataPart).new();
+    (mut(from) : usize) = usize(0);
+    for(&self.links, l => {
+      if(l.at > from, {
+        all.push(DataPart.Bytes(self.bytes(from .. l.at).to_owned()));
+      });
+      all.push(DataPart.Address(l.of));
+      from = (l.at + wide);
+    });
+    if(from < self.bytes.len(), {
+      all.push(DataPart.Bytes(self.bytes(from .. self.bytes.len()).to_owned()));
+    });
+    all
+  })
+);
+_form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
+_no_bytes :: (fn(text : &String, ty : &TypeValue, ensures(u.why == Why.Constant)) -> (u : Unprinted))(
+  unprinted(Why.Constant, `the constant ${text.*} of type ${type_to_string_for_message(ty)}`)
+);
+/// The scalar `text` of type `ty` at the byte `at`.
+_scalar :: (fn(p : &Printer, text : &String, ty : &TypeValue, image : &mut _Image, at : usize, ensures(image.links.len() == old(image.links.len()))) -> Result(unit, Unprinted))({
+  base := step_base(ty);
+  kept := try(kept_of(p, &base));
+  word := match(kept.hold, .Word(word) => word, _ => return(.Err(_no_bytes(text, ty))));
+  match(
+    word,
+    .Int(_) => cond(
+      (text.* == "true") => image.number(at, kept.size, u64(1), u8(0)),
+      (text.* == "false") => (),
+      true => match(
+        int_text(text, &base),
+        .Some(n) => image.number(at, kept.size, if(n.negative, ~n.magnitude + u64(1), n.magnitude), if(n.negative && (n.magnitude != u64(0)), u8(255), u8(0))),
+        .None => return(.Err(_no_bytes(text, ty)))
+      )
+    ),
+    .Float => match(
+      float_text(text).and_then(v => as_f32(v)),
+      .Some(v) => image.number(at, usize(4), f32_bits(v), u8(0)),
+      .None => return(.Err(_no_bytes(text, ty)))
+    ),
+    .Double => match(float_text(text), .Some(v) => image.number(at, usize(8), f64_bits(v), u8(0)), .None => return(.Err(_no_bytes(text, ty)))),
+    // A pointer's bits, and a `long double` that is wider than a `double`.
+    _ => return(.Err(_no_bytes(text, ty)))
+  );
+  .Ok(())
+});
+/// The number of elements an address of the object `value` carries.
+_length_of :: (fn(body : &Body, value : DataId) -> Option(usize))({
+  row := body.data.index(usize(value));
+  match(
+    &row.kind,
+    .Bytes(bytes) => .Some(bytes.len()),
+    _ => match(step_base(&row.ty), Rc(.Array(_, count, _)) => .Some(count), _ => .None)
+  )
+});
+/// The object of the static `id` whose bytes are `image`: one of the module's
+/// if another body had it.
+_object :: (fn(p : &mut Printer, id : &String, image : &_Image, align : usize, ensures(p.w.type_of_value(at) == IrType.Ptr)) -> (at : IrValue))({
+  mut(key) := `${id.*}\n${align}\n`;
+  for(&image.links, l => {
+    key.push_str(`${l.at}=${l.of.id}\n`.as_str());
+  });
+  for(&image.bytes, b => {
+    key.push_byte(b.*);
+  });
+  match(
+    p.objects.get(&key).copied(),
+    .Some(at) => at,
+    .None => {
+      at := if(image.links.is_empty(), p.w.bytes_data(image.bytes.as_slice(), align), {
+        parts := image.parts(usize(p.target.pointer_size_bits / u32(8)));
+        p.w.object_data(&parts, align)
+      });
+      p.objects.insert(key, at);
+      at
+    }
+  )
+});
+/// Write the known value `id` of `body` at the byte `at` of `image`.
+_datum :: (fn(p : &mut Printer, body : &Body, id : DataId, image : &mut _Image, at : usize, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  row := body.data.index(usize(id));
+  match(
+    &row.kind,
+    .Zeroed => .Ok(()),
+    .Scalar(text) => _scalar(p, text, &row.ty, image, at),
+    .Bytes(_) => .Err(_form(String.from("the bytes of a str are an object of their own"))),
+    .Parts(kind, parts) => _parts(p, body, kind.*, &row.ty, parts.*, image, at),
+    .Func(f) => .Err(unprinted(Why.Call, `the address of ${body.fns.index(usize(f.*)).name}`)),
+    .Address(s) => {
+      kept := try(kept_of(p, &row.ty));
+      match(
+        try(static_address(p, body, s.*, &row.ty)),
+        .Word(first) => image.link(at, first),
+        .Pair(first, _) => {
+          count := match(body.statics.index(usize(s.*)).value, .Some(v) => _length_of(body, v), .None => .None);
+          count_bits := match(count, .Some(n) => u64(n), .None => return(.Err(_form(String.from("an address of a static without a length")))));
+          second := match(kept.hold, .Pair(_, second) => second, _ => usize(0));
+          image.link(at, first);
+          image.number(at + second, usize(p.target.pointer_size_bits / u32(8)), count_bits, u8(0));
+        },
+        _ => ()
+      );
+      .Ok(())
+    }
+  )
+});
+/// Write the aggregate of `parts` at the byte `at` of `image`.
+_parts :: (
+  fn(p : &mut Printer, body : &Body, kind : AggregateKind, ty : &TypeValue, parts : DataList, image : &mut _Image, at : usize, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted)
+)({
+  base := step_base(ty);
+  refused := _form(`${type_to_string_for_message(ty)} is no known value of this kind`);
+  mut(each) := usize(0);
+  match(
+    kind,
+    .Variant(v) => match(try(tag_bytes(p, &base, usize(v))), .Some(tag) => image.number(at + tag.at, tag.size, u64(tag.value), u8(0)), .None => ()),
+    .Array => match(
+      &base,
+      Rc(.Array(elem, count, _)) => {
+        if(usize(parts.count) != count.*, {
+          return(.Err(refused));
+        });
+        each = try(layout_at(p, elem)).size;
+      },
+      _ => return(.Err(refused))
+    ),
+    .Captures => return(.Err(unprinted(Why.Closure, String.from("a capture record")))),
+    .ArrayFill => return(.Err(refused)),
+    _ => ()
+  );
+  for(usize(0) .. usize(parts.count), i => {
+    part := body.data_items(usize(parts.first) + i);
+    part_ty := Rc.clone(body.data.index(usize(part)).ty);
+    start := match(
+      kind,
+      .Array => (i * each),
+      .Variant(v) => try(payload_offset(p, &base, usize(v), i)),
+      .Union(_) => usize(0),
+      _ => try(field_offset(p, &base, i, &part_ty))
+    );
+    try(_datum(p, body, part, image, at + start));
+  });
+  .Ok(())
+});
+/// The address of the static `s` of `body` as a value of `ty`, a reference or
+/// a raw pointer. A wide one carries the object's length.
+static_address :: (fn(p : &mut Printer, body : &Body, s : StaticId, ty : &TypeValue, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  if((usize(s) >= body.statics.len()) || (usize(s) >= p.statics.len()), {
+    return(.Err(_form(`there is no static ${s}`)));
+  });
+  held := body.statics.index(usize(s));
+  value := match(
+    held.value,
+    .Some(value) => value,
+    .None => return(.Err(unprinted(Why.Object, `the static ${held.id}, whose bytes the body does not say`)))
+  );
+  row := body.data.index(usize(value));
+  at := match(
+    p.statics(usize(s)),
+    .Made(at) => at,
+    .Making => return(.Err(_form(`the static ${held.id} holds its own address`))),
+    .Unmade => {
+      p.statics(usize(s)) = KnownObject.Making;
+      made := match(
+        &row.kind,
+        .Bytes(bytes) => p.text(bytes),
+        _ => {
+          l := try(layout_at(p, &row.ty));
+          mut(image) := _Image(bytes : ArrayList(u8).new(), links : ArrayList(_Link).new());
+          image.bytes.resize(l.size, &u8(0));
+          try(_datum(p, body, value, &mut image, usize(0)));
+          _object(p, &held.id, &image, l.align)
+        }
+      );
+      p.statics(usize(s)) = KnownObject.Made(at : made);
+      made
+    }
+  );
+  match(
+    try(kept_of(p, ty)).hold,
+    .Word(word) => if(word == IrType.Ptr, .Ok(Held.Word(v : at)), .Err(_form(`an address of type ${type_to_string_for_message(ty)}`))),
+    .Pair(_, _) => match(
+      _length_of(body, value),
+      .Some(count) => .Ok(Held.Pair(first : at, second : p.size(count))),
+      .None => .Err(_form(`the static ${held.id} has no length`))
+    ),
+    _ => .Err(_form(`an address of type ${type_to_string_for_message(ty)}`))
+  )
+});
+export(IntText, int_text, float_text, as_f32, f32_bits, static_address);
