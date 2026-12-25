@@ -63,7 +63,7 @@
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { validate, report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
-{ YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
+{ YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head, runs_when_known } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
 { lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
@@ -438,51 +438,6 @@ _lower_known :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want
   });
   lower_const(lx, node)
 });
-/// Whether a head of class `kind` runs even when the evaluator knows the
-/// node's value: the heads `generate_func_call` routes before its
-/// known-value test.
-_runs_when_known :: (fn(kind : YirKind, ensures(runs || (kind != YirKind.Asm))) -> (runs : bool))(
-  match(
-    kind,
-    .Stmt(form) => match(
-      form,
-      .Block => false,
-      .Cond => false,
-      .Match => false,
-      .While => false,
-      .Consume => false,
-      .Downcast => false,
-      .PtrWrite => false,
-      .Bind => true,
-      .Declare => true,
-      .Assign => true,
-      .Return => true,
-      .And => true,
-      .Or => true,
-      .Break => true,
-      .Continue => true,
-      .Panic => true,
-      .Drop => true,
-      .DropInPlace => true,
-      .Yield => true
-    ),
-    .Runtime(_) => true,
-    .Asm => true,
-    .Aggregate(form) => match(form, .ArrayFill => true, .Captures => true, .Record => false, .Variant => false, .Tuple => false, .Array => false),
-    .Ref(form) => match(form, .ResumeArgument => true, .Shared => false, .Exclusive => false),
-    .Place(form) => match(form, .CaptureField => true, .Path => false, .StrByte => false, .PtrRead => false),
-    .Cast(cast) => match(cast, .DynErase => true, _ => false),
-    .NoStep(_) => false,
-    .NotSeen(_) => false,
-    .Const(_) => false,
-    .AddrOf(_) => false,
-    .Prim(_, _) => false,
-    .Len => false,
-    .As => false,
-    .Transparent => false,
-    .OrdinaryCall => false
-  )
-);
 /// Route a node by the class of its head to its family's entry.
 _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
   reach := Reach.Head(kind : kind);
@@ -633,7 +588,7 @@ lower_node :: (
   // 4. A head that runs whatever the evaluator knows of its value.
   match(
     kind_opt,
-    .Some(kind) => if(_runs_when_known(kind), {
+    .Some(kind) => if(runs_when_known(kind), {
       return(_route(lx, node, kind, want));
     }),
     .None => ()

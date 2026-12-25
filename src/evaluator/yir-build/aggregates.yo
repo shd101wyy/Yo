@@ -411,6 +411,29 @@ _ctor_parts :: (
   });
   .Ok(_Parts(nodes : nodes, fields : fields, defaults : defaults))
 });
+/// The arguments of the constructor call `node` in field order: what the
+/// evaluator recorded, and for a construction that it knows the value of and
+/// recorded none (`.Some(&LIMIT)`), what is written, when that fills each of the
+/// `count` fields.
+_recorded_fields :: (fn(lx : &Lower, node : &AstExpr, labels : &ArrayList(String), count : usize, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(ArrayList(AstExpr), Stop)))({
+  recorded := _recorded(lx, node);
+  written := _args_of(node);
+  if(recorded.is_ok() || (written.len() != count), {
+    return(recorded);
+  });
+  mut(in_order) := ArrayList(AstExpr).with_capacity(count);
+  (mut(f) : usize) = usize(0);
+  while(f < count, f = (f + usize(1)), {
+    (mut(i) : usize) = usize(0);
+    while(i < count, i = (i + usize(1)), {
+      label := _label_of(&written(i));
+      if(match(&label, .Some(name) => (_index_of(labels, name) == Option(usize).Some(f)), .None => (i == f)), {
+        in_order.push(if(label.is_some(), Rc.clone(&_args_of(&written(i))(usize(1))), Rc.clone(&written(i))));
+      });
+    });
+  });
+  if(in_order.len() == count, Result(ArrayList(AstExpr), Stop).Ok(in_order), recorded)
+});
 /// The operands of `parts` in field order, each evaluated at its written
 /// position and typed by its field (`slots`).
 _operands_of :: (
@@ -596,7 +619,7 @@ _lower_ctor :: (
       if(is_ref.*, {
         return(.Err(lx.unlowered(node)));
       });
-      recorded := try(_recorded(lx, node));
+      recorded := try(_recorded_fields(lx, node, &labels.*.*.items, fts.len()));
       declared := match(get_struct_fields(id), .Some(list) => list, .None => ArrayList(TypeField).new());
       parts := try(_ctor_parts(lx, node, &labels.*.*.items, &recorded, &declared));
       _build(lx, node, AggregateKind.Struct, &ty, &parts, &fts.*.*.items, want)
@@ -608,7 +631,7 @@ _lower_ctor :: (
       v := match(_built_variant(lx, node, &ty), .Some(i) => i, .None => return(.Err(lx.fault("aggregate-variant", `the constructor names no variant of \`${type_to_string(&ty)}\``, node))));
       slots := match(vfs.get(usize(v)), .Some(types) => types.*.items.clone(), .None => ArrayList(TypeValue).new());
       labels := match(vls.get(usize(v)), .Some(names) => names.*.items.clone(), .None => ArrayList(String).new());
-      recorded := try(_recorded(lx, node));
+      recorded := try(_recorded_fields(lx, node, &labels, slots.len()));
       parts := try(_ctor_parts(lx, node, &labels, &recorded, &ArrayList(TypeField).new()));
       _build(lx, node, AggregateKind.Variant(v : v), &ty, &parts, &slots, want)
     },
