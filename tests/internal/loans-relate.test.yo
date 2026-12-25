@@ -559,11 +559,24 @@ test("§3 a field's positions: a mark that came with what replaced a type variab
   _same(_part_of(&pair, TypeStep.Field(at : usize(0))), "[0 ]", "a is A's");
   _same(_part_of(&pair, TypeStep.Field(at : usize(1))), "[1 ][0 2 ]", "b's own is B's; what S holds is not told from A by its shape alone");
 });
-test("§3 a field's positions: a closure that returns a `T` may hold what `T` holds", {
+test("§3 a field's positions: what a `Dyn` in a field erases is `static`, whatever its trait names", {
+  // `G(T) :: struct(f : Box(Dyn(Fn() -> T)))`: the payload was erased as one
+  // that holds nothing that ends, so it has no `T` that ends to return.
   r := _ref(&t_i32(), "p");
   g := _struct("g_t", "G", "ctor_g", "f", _one(&_box(&t_dyn_simple(_one(&t_trait_simple(&String.from("Fn")))))), _one(&r), false);
-  _same(_positions_of(&g), "R H ", "T's, and what f holds");
-  _same(_part_of(&g, TypeStep.Field(at : usize(0))), "[0 1 ]", "f is both");
+  _same(_positions_of(&g), "R H ", "T's, and the static");
+  _same(_part_of(&g, TypeStep.Field(at : usize(0))), "[1 ]", "f is the static");
+  // `Hd(p) :: struct(d : &(Dyn(Tr), p))`: the lend is `p`'s, the payload is not.
+  d := t_reference_with_origin(&t_dyn_simple(_one(&t_trait_simple(&String.from("Tr")))), false, &_origin("p"));
+  h := _struct("hd_t", "Hd", "ctor_hd", "d", _one(&d), _one(&_origin("p")), false);
+  _same(_positions_of(&h), "A H ", "p's, and the static");
+  _same(_part_of(&h, TypeStep.Field(at : usize(0))), "[0 ][1 ]", "the lend and the payload");
+  mut(w) := _new_walk();
+  match(
+    positions(&mut w, &type_view(&h)),
+    .Ok(ps) => assert(_places_of(&ps.positions(usize(1))) == Option(usize).Some(usize(0)), "the payload's origin is `static`"),
+    .Err(e) => panic(&shape_error_text(&e))
+  );
 });
 test("§3 no silent hole: an instance of one id inside another is not skipped", {
   // A combinator applied twice nests under one id (`src/types/type-key.yo`).

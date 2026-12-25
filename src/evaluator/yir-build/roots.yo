@@ -27,7 +27,7 @@
 //!   The entry it names is built where a direct call's is (`function_ref` in
 //!   `calls.yo`).
 { String } :: import("std/string");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_text, ast_expr_token, BF_ADDRESS_OF, BK_BEGIN, BK_COLON } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_text, ast_expr_token, BF_ADDRESS_OF, BK_BEGIN, BK_COLON, BK_COND } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_converted_runtime_type, expr_info_table_get, expr_info_is_compile_time_only_assignment, get_module_level_init_exprs, is_mut_global, scope_variables } :: import("../../expr-info.yo");
 { Variable } :: import("../../env.yo");
 { EvalValue, is_func_val, is_str_lit, is_unknown_val, value_to_string } :: import("../../value.yo");
@@ -81,9 +81,40 @@ _is_recorded :: (fn(stmt : &AstExpr, ensures(!recorded || !ast_expr_is_atom(stmt
   });
   false
 });
+/// Whether the evaluator knows the condition `asked` to be true or false.
+_known_test :: (fn(asked : &AstExpr, infos : &ExprInfoTable, ensures(known.is_none() || expr_info_table_get(infos, ast_expr_id(asked)).is_some())) -> (known : Option(bool)))(
+  match(
+    expr_info_table_get(infos, ast_expr_id(asked)),
+    .Some(info) => match(info.value(), .Some(v) => match(v, Rc(.BoolVal(b)) => Option(bool).Some(b), _ => .None), .None => .None),
+    .None => .None
+  )
+);
+/// The body of the one arm of the `cond` `stmt` that can run, when its
+/// conditions were decided while compiling: the first one known to be true,
+/// with only known false ones before it. `.None` for any other statement.
+_decided_arm :: (fn(stmt : &AstExpr, infos : &ExprInfoTable, ensures(body.is_none() || !ast_expr_is_atom(stmt))) -> (body : Option(AstExpr)))({
+  if(!ast_expr_is_fn_call_of(stmt, BK_COND, .None), {
+    return(.None);
+  });
+  (mut(i) : usize) = usize(0);
+  (mut(left) : bool) = true;
+  while(left, i = (i + usize(1)), {
+    arm := match(_arg_of(stmt, i), .Some(a) => a, .None => return(.None));
+    asked := match(_arg_of(&arm, usize(0)), .Some(t) => t, .None => return(.None));
+    holds := match(_known_test(&asked, infos), .Some(h) => h, .None => return(.None));
+    if(holds, {
+      return(_arg_of(&arm, usize(1)));
+    });
+    left = _arg_of(stmt, i + usize(1)).is_some();
+  });
+  .None
+});
 /// What the evaluated statement `stmt` of a module is when the program runs.
 /// A statement is lost when its head is one that runs, the evaluator knows
-/// no value for it and did not run it, and it was not recorded.
+/// no value for it and did not run it, and it was not recorded. A `cond`
+/// decided while compiling is what its arm is, and a block that holds
+/// nothing but statements that do not run is one itself: that is how a
+/// module picks a `global_asm` by the target.
 module_statement_kind :: (
   fn(stmt : &AstExpr, infos : &ExprInfoTable, ensures((kind == ModuleStatement.Nothing) || !ast_expr_is_atom(stmt))) -> (kind : ModuleStatement)
 )({
@@ -97,6 +128,12 @@ module_statement_kind :: (
     Rc(.Atom(_, _)) => Option(YirKind).None
   );
   if(match(head, .Some(kind) => match(kind, .NoStep(_) => true, .Const(_) => true, _ => false), .None => false), {
+    return(ModuleStatement.Nothing);
+  });
+  if(match(_decided_arm(stmt, infos), .Some(body) => (recur(&body, infos) == ModuleStatement.Nothing), .None => false), {
+    return(ModuleStatement.Nothing);
+  });
+  if(ast_expr_is_fn_call_of(stmt, BK_BEGIN, .None) && _all_nothing(stmt, infos), {
     return(ModuleStatement.Nothing);
   });
   info := match(expr_info_table_get(infos, ast_expr_id(stmt)), .Some(i) => i, .None => return(ModuleStatement.Nothing));
@@ -116,6 +153,17 @@ module_statement_kind :: (
   );
   known := match(subject.value(), .Some(v) => !is_unknown_val(&v), .None => false);
   if(ran_while_compiling || known, ModuleStatement.Nothing, ModuleStatement.Lost)
+});
+/// Whether every statement of the block `block` is one that does not run.
+_all_nothing :: (fn(block : &AstExpr, infos : &ExprInfoTable, ensures(!all || !ast_expr_is_atom(block))) -> (all : bool))({
+  stmts := match(block, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(_, _)) => return(false));
+  (mut(i) : usize) = usize(0);
+  while(i < stmts.len(), i = (i + usize(1)), {
+    if(module_statement_kind(&stmts(i), infos) != ModuleStatement.Nothing, {
+      return(false);
+    });
+  });
+  true
 });
 /// What the fault `module-statement` says of a lost statement.
 lost_statement_text :: (fn(ensures(text.len() > usize(0))) -> (text : String))(

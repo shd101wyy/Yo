@@ -71,7 +71,6 @@
   BK_IF,
   BK_IMPLEMENTS,
   BK_MATCH,
-  BF_ADDRESS_OF,
   BK_COLON,
   BK_YO_ATOMIC_CELL
 } :: import("../../expr.yo");
@@ -88,7 +87,7 @@
 } :: import("../../expr-info.yo");
 { closure_param_slot_trait, fv_capture_source, fv_source_count, fv_source_name, fv_source_val } :: import("../../env.yo");
 { EvalValue, is_func_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
-{ find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
+{ find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_module_type, is_never_type, is_type_hierarchy_type, is_unit_type, is_unsized_str_type, unique_box_payload_type } :: import("../../types/guards.yo");
@@ -101,9 +100,9 @@
   type_has_no_open_some,
   type_is_sized,
   type_is_typed_fnmut_closure,
-  type_needs_drop,
   type_requires_explicit_copy,
-  spelled_origin_names
+  spelled_origin_names,
+  capture_struct_is_fnmut
 } :: import("../../types/utils.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { type_key } :: import("../../types/type-key.yo");
@@ -115,15 +114,15 @@
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
 { impl_member_trait } :: import("../values/impl.yo");
-{ Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
+{ BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
 { open_variables } :: import("../loans/relate.yo");
 { place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
 { literal_function } :: import("./aggregates.yo");
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_place, lower_value, var_key } :: import("./walk.yo");
-{ field_index } :: import("./places.yo");
+{ Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_place, lower_value } :: import("./walk.yo");
+{ field_index, static_lend } :: import("./places.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -390,36 +389,6 @@ _consumed_here :: (fn(lx : &Lower, arg : &AstExpr, ensures(!here || ast_expr_is_
     )
   )
 );
-/// The static object of a shared borrow of a constant the program names, at
-/// a slot over `pointee`: a `::` constant has one address, whether the
-/// borrow is the slot's (`f(LIMIT)`) or written (`f(&LIMIT)`). `.None` for
-/// anything else: a value that is not known, a variable of the body, a type
-/// with drop glue.
-_static_of :: (fn(lx : &mut Lower, arg : &AstExpr, pointee : &TypeValue, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Option(Operand))({
-  named := match(
-    arg,
-    Rc(.FnCall(_, _, Rc(inner), is_infix, _)) => cond(
-      (!is_infix.* && ast_expr_is_fn_call_of(arg, BF_ADDRESS_OF, Option(usize).Some(usize(1)))) => Rc.clone(&inner(usize(0))),
-      true => return(.None)
-    ),
-    Rc(.Atom(_, _)) => Rc.clone(arg)
-  );
-  if(!ast_expr_is_atom(&named), {
-    return(.None);
-  });
-  info := match(lx.info_opt(&named), .Some(i) => i, .None => return(.None));
-  ty := run_time_type(&info);
-  if(type_needs_drop(&ty) || !(_same_type(&ty, pointee) || is_comptime_int_type(&ty) || is_comptime_float_type(&ty)), {
-    return(.None);
-  });
-  value := match(info.value(), .Some(v) => v, .None => return(.None));
-  v := match(info.source_variable(), .Some(found) => found, .None => return(.None));
-  if(is_unknown_val(&value) || lx.has_local(&v), {
-    return(.None);
-  });
-  ref_ty := t_reference(pointee, false);
-  .Some(Operand.Static(id : lx.b.add_static(var_key(&v), &ref_ty, value_to_string(&value))))
-});
 /// The operand of `args(i)` at a slot `&P` or `&mut P`.
 _lower_ref_arg :: (
   fn(
@@ -438,7 +407,7 @@ _lower_ref_arg :: (
   pointee := t_slot_pointee(slot);
   is_mut := t_slot_is_mut_ref(slot);
   if(!is_mut, {
-    match(_static_of(lx, &arg, &pointee), .Some(object) => return(.Ok(object)), .None => ());
+    match(static_lend(lx, &arg, &pointee), .Some(object) => return(.Ok(object)), .None => ());
   });
   // The argument is a reference already, unless the slot lends a reference.
   if(t_slot_is_borrow(&arg_ty) && !_same_type(&arg_ty, &pointee), {
@@ -966,7 +935,9 @@ _type_args_of :: (
     is_type_param := (flags(k) && match(fn_param_slots(declared).get(k), .Some(slot) => is_type_hierarchy_type(&t_slot_pointee(&slot)), .None => false));
     if(is_type_param, {
       label := match(labels.get(k), .Some(l) => l, .None => return(.Err(lx.fault("type-argument", `a compile-time parameter of \`${_callee_name(node)}\` has no name`, node))));
-      ty := match(_written_type(lx, node, &label, k), .Some(t) => t, .None => return(.Err(lx.fault("type-argument", `nothing gives the type parameter \`${label}\` of \`${_callee_name(node)}\` at this call`, node))));
+      // One with no argument has its default, which the instance captures.
+      given := match(callee, .Some(value) => match(_captured(value, &label), .Some(Rc(.TypeVal(t))) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None), .None => Option(TypeValue).None);
+      ty := match(_written_type(lx, node, &label, k), .Some(t) => t, .None => match(given, .Some(t) => t, .None => return(.Err(lx.fault("type-argument", `nothing gives the type parameter \`${label}\` of \`${_callee_name(node)}\` at this call`, node)))));
       entries.push(TypeArg(name : label, ty : stored_type(&ty, true)));
     });
   });
@@ -1324,7 +1295,10 @@ _trait_signature :: (
   scope := if(through_bound, Option(EvalValue).None, Option(EvalValue).Some(Rc.clone(value)));
   mut(entries) := ArrayList(TypeArg).new();
   _push_impl_origins(lx, node, &scope, &written, &labels, &mut entries);
-  if(!_origins_are_bound(&written, &labels, &entries) || (!through_bound && !entries.is_empty()), {
+  // A default of the trait has the trait's own type, and no origin of the impl
+  // is in it.
+  is_default := (!through_bound && _is_spelled(&get_func_type(def), &String.from("Self")));
+  if(!_origins_are_bound(&written, &labels, &entries) || (!through_bound && !is_default && !entries.is_empty()), {
     return(.None);
   });
   binders := _binders_of(&written);
@@ -1555,7 +1529,7 @@ _call_function :: (
 });
 /// The call `node`, `recur(...)`, of the function whose body is lowered.
 /// `recorded` is the type the evaluator recorded for the call. A closure's
-/// own call needs its captures, which no `FnRef` carries: not lowered yet.
+/// own call is a closure call (`_call_own_closure`).
 _call_self :: (
   fn(
     lx : &mut Lower,
@@ -1568,7 +1542,10 @@ _call_self :: (
   ) -> Result(Lowered, Stop)
 )({
   instance := match(lx.spec.instance_fn.clone(), .Some(id) => id, .None => String.new());
-  if(instance.is_empty() || is_closure_fn(&instance), {
+  if(is_closure_fn(&instance), {
+    return(_call_own_closure(lx, node, &instance, recorded, args, want));
+  });
+  if(instance.is_empty(), {
     return(.Err(lx.unlowered_as(node, "recur of a literal")));
   });
   def := match(specialized_base_of(&instance), .Some(base) => base, .None => instance.clone());
@@ -1586,6 +1563,47 @@ _call_self :: (
   f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &flags), &sig.ty, &type_args, Option(String).Some(instance));
   try(_fill_slots(lx, args, &operands, f));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
+});
+/// The call `node`, `recur(...)`, in the body of the closure literal
+/// `instance`: a call of the closure whose record the body is lent, lent
+/// again as the body has it, `&` for `Fn` and `&mut` for `FnMut`. The body
+/// of an `FnOnce` owns its record and may have moved out of it: such a call
+/// is counted `unlowered: recur of a literal`. So is one in the body of a
+/// future or a generator (`recur of a future or a generator`): it is a plain
+/// call where the body never suspends, and a body that does has no function
+/// to call
+/// (issues/2026-12-25-recur-in-an-async-lambda-that-awaits-passes-check-and-emits-c-that-does-not-compile.md).
+_call_own_closure :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    instance : &String,
+    recorded : Option(TypeValue),
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  if(lx.b.body.kind != BodyKind.Closure, {
+    return(.Err(lx.unlowered_as(node, "recur of a future or a generator")));
+  });
+  captures := match(lx.b.body.signature.captures, .Some(l) => l, .None => return(.Err(lx.unlowered_as(node, "recur of a literal"))));
+  record := Rc.clone(lx.b.body.locals(usize(captures)).ty);
+  owned := (
+    is_fnonce_closure_fn(instance) || match(&record, Rc(.Struct({ id : id })) => is_fnonce_capture_struct(id), _ => false)
+  );
+  if(owned, {
+    return(.Err(lx.unlowered_as(node, "recur of a literal")));
+  });
+  at_call := _runtime_sig(&match(recorded, .Some(t) => t, .None => Rc.clone(lx.spec.fn_ty)), &get_func_param_comptime(instance));
+  sig := try(_sig_at(lx, node, &at_call, args));
+  is_mut := capture_struct_is_fnmut(&record);
+  mut(lends) := _no_lends();
+  place := lx.b.place_of(captures);
+  recv := try(_lend(lx, place, is_mut, node, &mut lends));
+  operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
+  _emit_call(lx, node, Callee.Closure(trait_ : if(is_mut, ClosureTrait.FnMut, ClosureTrait.Fn), recv : recv, sig : Rc.clone(sig.ty), def_sig : Rc.clone(sig.ty)), &operands, &sig.result, &lends, want)
 });
 /// Where the code of the function of type `declared` is: an extern's
 /// declaration says it, and any other function is the program's. A name that
