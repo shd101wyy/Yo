@@ -1112,6 +1112,9 @@ note_future_origins_exist :: (fn() -> unit)({
 /// (`note_opaque_result_origins`, at each call).
 (g_opaque_origin_ids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 (mut(g_opaque_origins_exist) : bool) = false;
+/// Set while an opaque type is read as its hidden type
+/// (`_layout_carries_origin`).
+(mut(g_reads_hidden_origins) : bool) = false;
 /// Which calls of the function that spells an `Impl(...)` result lend its value
 /// an origin.
 OpaqueLends :: enum(
@@ -1304,7 +1307,7 @@ _opaque_types_of_all :: (fn(ts : &SharedList(TypeValue), in_bounds : bool, out :
 /// The opaque value result `id` carries its callee's elided origin
 /// (`note_opaque_result_origins`).
 _opaque_carries_origin :: (fn(id : &String, resolution : &Option(TypeValue), ensures(!r || g_opaque_origins_exist)) -> (r : bool))(
-  g_opaque_origins_exist && (
+  g_opaque_origins_exist && !g_reads_hidden_origins && (
     g_opaque_origin_ids.with({ id : &id.* }(s) => s.contains(id))
     || match(_opaque_instance(id, resolution), .Some(k) => g_opaque_origin_ids.with({ &k }(s) => s.contains(k)), .None => false)
   )
@@ -6471,23 +6474,40 @@ mark_generic_independent :: (fn(err : &YoError, a : &TypeValue, b : &TypeValue) 
 });
 export(mark_generic_independent);
 export(type_identity_slot, type_identity_slot_holds, first_type_visit, spelled_origin_names);
-/// `t` carries an origin, or holds an opaque value whose function may lend one
-/// at some instance. The parameter ABI asks this and not `type_carries_origin`:
-/// an opaque type starts to carry an origin at the first call that lends it one
-/// (`note_opaque_result_origins`), and a body that was specialized before that
-/// call must agree with the prototype that is written after it.
-_abi_carries_origin :: (fn(t : &TypeValue, ensures(r || !type_carries_origin(t))) -> (r : bool))(
-  type_carries_origin(t) || (g_opaque_lends.with(m => (m.len() > usize(0))) && _holds_opaque_that_may_borrow(t))
-);
-_holds_opaque_that_may_borrow :: (fn(t : &TypeValue, ensures(!r || (opaque_types_text(t).len() > usize(0)))) -> (r : bool))({
+/// `t`, with every opaque type in it read as its hidden type, carries an origin.
+/// The parameter ABI asks this and not `type_carries_origin`: `fn(v : &T) -> T`
+/// is one C function for every opaque type over one hidden type, whether the
+/// function that made a value lent it something or not.
+_layout_carries_origin :: (fn(t : &TypeValue, ensures(!r || type_carries_origin(t))) -> (r : bool))({
+  g_reads_hidden_origins = true;
+  carries := type_carries_origin(t);
+  g_reads_hidden_origins = false;
+  carries
+});
+/// The result `r` of a function with the parameters `pts` holds an opaque value
+/// that the function makes and may lend one of them (`-> Option(Impl(...))`). One
+/// that a parameter names came in with an argument.
+_result_lends_opaque :: (fn(r : &TypeValue, pts : &SharedList(TypeValue), ensures(!lends || (opaque_types_text(r).len() > usize(0)))) -> (lends : bool))({
   held := ArrayList(TypeValue).new();
   met := ArrayList(TypeValue).new();
-  _opaque_types_in(t, false, &mut held, &mut met, u32(0));
+  _opaque_types_in(r, false, &mut held, &mut met, u32(0));
+  if(held.len() == usize(0), {
+    return(false);
+  });
+  given := ArrayList(TypeValue).new();
+  given_met := ArrayList(TypeValue).new();
+  _opaque_types_of_all(pts, true, &mut given, &mut given_met, u32(0));
+  given_ids := ArrayList(String).new();
+  for(&given, g => {
+    given_ids.push(_some_id(g));
+  });
   (any : bool) = false;
   for(&held, h => {
     id := _some_id(h);
     any = (
-      any || match(g_opaque_lends.with({ &id }(m) => m.get(id).copied()), .Some(.Always) => true, .Some(.AtSomeInstance) => true, _ => false)
+      any || (
+        !given_ids.contains(&id) && match(g_opaque_lends.with({ &id }(m) => m.get(id).copied()), .Some(.Always) => true, .Some(.AtSomeInstance) => true, _ => false)
+      )
     );
   });
   any
@@ -6508,10 +6528,10 @@ _holds_opaque_that_may_borrow :: (fn(t : &TypeValue, ensures(!r || (opaque_types
 /// the signature, resolved or not, so the definition and every call site
 /// agree
 /// (issues/fixed/2026-12-20-a-returned-closure-over-a-reference-parameter-reads-the-callees-dead-frame.md).
-_result_may_point_into_params :: (fn(r : &TypeValue) -> bool)(
+_result_may_point_into_params :: (fn(r : &TypeValue, pts : &SharedList(TypeValue), ensures(may || !t_slot_is_borrow(r))) -> (may : bool))(
   t_slot_is_borrow(r) || (
     !is_future_value_type(r) && (
-      _abi_carries_origin(r) || match(r, Rc(.SomeT({ name : rp_nm })) => (rp_nm.* == "Impl"), _ => false)
+      _layout_carries_origin(r) || match(r, Rc(.SomeT({ name : rp_nm })) => (rp_nm.* == "Impl"), _ => false) || _result_lends_opaque(r, pts)
     )
   )
 );
@@ -6546,7 +6566,7 @@ is_opaque_impl_type :: (fn(t : &TypeValue) -> bool)(_is_opaque_iterator_like_res
 _params_may_store_a_reference :: (fn(pts : &SharedList(TypeValue)) -> bool)({
   (i : usize) = usize(0);
   while(i < pts.len(), {
-    if(match(pts.get(i), .Some(s) => _abi_carries_origin(&t_slot_pointee(&s)), .None => false), {
+    if(match(pts.get(i), .Some(s) => _layout_carries_origin(&t_slot_pointee(&s)), .None => false), {
       return(true);
     });
     i = (i + usize(1));
@@ -6652,7 +6672,7 @@ fn_param_is_ptr_borrow :: (fn(fn_ty : &TypeValue, i : usize) -> bool)(
     Rc(.Func({ param_types : pb_pts, result : pb_r })) => match(
       pb_pts.get(i),
       .Some(pb_s) => (
-        t_slot_is_borrow(&pb_s) && !t_slot_is_mut_ref(&pb_s) && (!_dyn_pointee(&pb_s) && (_dyn_box_pointee(&pb_s) || slot_is_over_a_reference(&pb_s) || _pointee_is_fat(&t_slot_pointee(&pb_s)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_s), true) || _result_may_point_into_params(&pb_r.*) || (_params_may_store_a_reference(&pb_pts.*) || _slot_spells_static(&pb_s))))
+        t_slot_is_borrow(&pb_s) && !t_slot_is_mut_ref(&pb_s) && (!_dyn_pointee(&pb_s) && (_dyn_box_pointee(&pb_s) || slot_is_over_a_reference(&pb_s) || _pointee_is_fat(&t_slot_pointee(&pb_s)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_s), true) || _result_may_point_into_params(&pb_r.*, pb_pts) || (_params_may_store_a_reference(&pb_pts.*) || _slot_spells_static(&pb_s))))
       ),
       .None => false
     ),
@@ -6661,7 +6681,7 @@ fn_param_is_ptr_borrow :: (fn(fn_ty : &TypeValue, i : usize) -> bool)(
     Rc(.FnTraitT({ call_param_types : pb_cpts, call_result : pb_cr })) => match(
       pb_cpts.get(i),
       .Some(pb_cs) => (
-        t_slot_is_borrow(&pb_cs) && !t_slot_is_mut_ref(&pb_cs) && (!_dyn_pointee(&pb_cs) && (_dyn_box_pointee(&pb_cs) || slot_is_over_a_reference(&pb_cs) || _pointee_is_fat(&t_slot_pointee(&pb_cs)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_cs), true) || _result_may_point_into_params(&pb_cr.*) || (_params_may_store_a_reference(&pb_cpts.*) || _slot_spells_static(&pb_cs))))
+        t_slot_is_borrow(&pb_cs) && !t_slot_is_mut_ref(&pb_cs) && (!_dyn_pointee(&pb_cs) && (_dyn_box_pointee(&pb_cs) || slot_is_over_a_reference(&pb_cs) || _pointee_is_fat(&t_slot_pointee(&pb_cs)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_cs), true) || _result_may_point_into_params(&pb_cr.*, pb_cpts) || (_params_may_store_a_reference(&pb_cpts.*) || _slot_spells_static(&pb_cs))))
       ),
       .None => false
     ),
