@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
 (mut(g_future_origins_exist) : bool) = false;
 /// Capture-list borrow entries by capture-struct id (`register_capture_borrows`).
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
-{ origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
+{ origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, get_struct_field_comptime_flags, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
 { type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions } :: import("./creators.yo");
@@ -4767,6 +4767,29 @@ _aggregate_size :: (fn(fts : &ArrayList(TypeValue)) -> Option(usize))({
     true => Option(usize).Some(usize(_round_up(offset_bytes, max_align) * usize(8)))
   )
 });
+/// The types of the fields the C struct of `id` holds, when some field of it
+/// is a constant (`tag :: i32(7)`), which has no storage; none when every field
+/// has storage.
+_stored_field_types :: (
+  fn(id : &String, fts : &ArrayList(TypeValue), ensures(match(&r, .Some(kept) => (kept.len() <= fts.len()), .None => true))) -> (r : Option(ArrayList(TypeValue)))
+)(
+  match(
+    get_struct_field_comptime_flags(id),
+    .Some(flags) => cond(
+      flags.iter().any(f => f.*) => {
+        mut(kept) := ArrayList(TypeValue).new();
+        for(fts.indices(), i => {
+          if(!((i < flags.len()) && flags(i)), {
+            kept.push(Rc.clone(&fts(i)));
+          });
+        });
+        .Some(kept)
+      },
+      true => .None
+    ),
+    .None => .None
+  )
+);
 /// Size of a struct or tuple as the emitter DECLARES it. A `unit` field emits
 /// no member, so an aggregate whose every field is `unit` (or that has no
 /// fields) would be an EMPTY C struct — and an empty struct is not a portable
@@ -4910,7 +4933,7 @@ get_alignment_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
         s_ref.* => Option(usize).Some(usize(get_target_pointer_size_bytes())),
         _codegen_layout_struct(&sa_id.*) => Option(usize).None,
         (s_nt.* && (sfts.len() > usize(0))) => match(sfts.get(usize(0)), .Some(f0) => recur(&f0), .None => Option(usize).None),
-        true => _max_field_alignment(&sfts.*.*.items)
+        true => match(_stored_field_types(&sa_id.*, &sfts.*.*.items), .Some(kept) => _max_field_alignment(&kept), .None => _max_field_alignment(&sfts.*.*.items))
       ),
     // Tuple: max field alignment.
     Rc(.Tuple({ field_types : tfts })) => _max_field_alignment(&tfts.*.*.items),
@@ -5137,6 +5160,9 @@ get_size_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
     // the same cycle backstop as value enums (see `g_size_walk_stack`).
     Rc(.Struct({ id : s_sz_id, field_types : sfts, is_reference_semantics : s_ref, is_newtype : s_nt })) =>
       cond(
+        // The cell of an `Rc(Dyn(T))` is the fat pointer over its block
+        // (decision 49 S2), so the handle is two words.
+        is_dyn_cell_type(&ty) => Option(usize).Some(usize(u32(2) * get_target_pointer_size_bits())),
         s_ref.* => Option(usize).Some(usize(get_target_pointer_size_bits())),
         _codegen_layout_struct(&s_sz_id.*) => Option(usize).None,
         _size_walk_stack_has(s_sz_id.clone()) => Option(usize).None,
@@ -5145,7 +5171,7 @@ get_size_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
           g_size_walk_stack.with_mut({ s_sz_id_owned }(xs) => xs.push(s_sz_id_owned.clone()));
           out := cond(
             (s_nt.* && (sfts.len() > usize(0))) => match(sfts.get(usize(0)), .Some(f0) => recur(&f0), .None => Option(usize).None),
-            true => _c_aggregate_size(&sfts.*.*.items)
+            true => match(_stored_field_types(&s_sz_id.*, &sfts.*.*.items), .Some(kept) => _c_aggregate_size(&kept), .None => _c_aggregate_size(&sfts.*.*.items))
           );
           g_size_walk_stack.with_mut(xs => xs.pop());
           out
