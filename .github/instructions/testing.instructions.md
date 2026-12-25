@@ -34,6 +34,11 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
 - `scripts/test-name-shard.sh <yo> <file> <i> <n>` prints a `--test-name-pattern` for stripe `i` of `n` of one
   file's tests (escaped, anchored, checked against `--list`); CI splits `verifier-list-len.test.yo` with it.
 - Tests run under AddressSanitizer by default (leak detection on Linux).
+- **Look for a double free or a leak at `-O0`** (`yo test` does; `yo compile --optimize 0 --sanitize address`).
+  From `-O1` on clang removes a `malloc` whose block nobody reads, with its `free`s, before ASan is
+  added: `String.from("a literal")` dropped twice then runs clean, and a string built at run time does
+  not. A test that counts the runs of a `Drop` sees both at every level.
+  (`issues/2026-12-25-sanitize-address-misses-a-double-free-of-a-block-clang-removes.md`)
 - **The test binaries are compiled by whichever `yo` runs `yo test`.** Under the installed seed a test
   gets the SEED's codegen, and LeakSanitizer reports leaks the tree already fixed. Judge a leak or a
   codegen change with the tree's stage-1: `YO_STD=$PWD/std <stage-1> test <file> --parallel 1`.

@@ -52,6 +52,13 @@ Runtime C is emitted from backtick string literals in `src/codegen/`.
   preamble and the preamble's gate, then compile a probe whose `main` takes no `io`.
 - **Winsock errors never reach `errno`:** every socket-error site translates through `__yo_wsa_to_errno` (`runtime-io-windows.yo`), or `IoError.from_errno` reports "unknown I/O error (os error 10048)".
 
+## What a C type declaration holds: `src/layout/`
+
+- **The member list of a declared type is data**: `declared_shape(ty)` (`src/layout/shape.yo`) for a struct, a tuple, a union, an enum or a future interface, `array_shape`, `dyn_box_shape` and `future_value_shape` for the wrappers. `src/codegen/types/generation.yo` prints from it, and the layout engine (`layout_of`, `src/layout/layout.yo`) computes sizes and offsets from it. A change to what a declaration holds (a field added, erased or reordered) is made there, never in the printer.
+- **`YO_LAYOUT_CHECK=1 yo compile …`** (or `yo test`) ends the C declarations with a `_Static_assert` on the size, the alignment and each member offset of every declared type, and on the number `size_of` or `align_of` folds to where it differs. CI's language suites run with it on every platform. A failure names the C type and the number: the shape, the scalar table or `get_size_of_type` (`src/types/utils.yo`) is wrong, not the C.
+- **A new target, or a scalar type**, needs its row in `scalar_table` (`src/layout/layout.yo`): `scripts/check-layout.sh <yo>` puts every type of `tests/layout/corpus.yo` to `clang --target` for each supported triple.
+- An `io.async` state machine and its frame are still printed as text (`src/codegen/exprs/async.yo`); they have no shape.
+
 ## Spelling a Yo name in C: `__yo_v_` (src/codegen/utils/index.yo)
 
 Every Yo-derived LOCAL, PARAMETER, FIELD and enum VARIANT payload member is emitted with the prefix `__yo_v_` (`x` is `__yo_v_x`, `opt.value` is `opt.data.__yo_v_Some.__yo_v_value`): a header may define a macro of any spelling, so no Yo name is emitted bare (issues/fixed/emitted-c-identifiers-collide-with-header-macros.md).
