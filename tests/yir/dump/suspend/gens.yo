@@ -1,0 +1,49 @@
+// A `yield` of a `gen` body: the item goes through a hidden local that has the
+// origin rows of what the generator hands out, and the `yield` is a unit.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Pair :: struct(key : &String, at : usize);
+// A copied item, in a loop.
+count :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    (mut(i) : i32) = i32(0);
+    while(i < n, i = (i + i32(1)), {
+      yield(i);
+    });
+  })
+);
+// An owned item.
+names :: (fn() -> Impl(Iterator(Item := String)))(
+  gen(() => {
+    s := String.from("a");
+    yield(s);
+    yield(String.from("b"));
+  })
+);
+// A lent item: what the body borrowed at its making.
+lent :: (fn(xs : &ArrayList(String)) -> Impl(Iterator(Item := &String)))(
+  gen({ xs }() => {
+    (mut(i) : usize) = usize(0);
+    while(i < xs.len(), i = (i + usize(1)), {
+      yield(&xs(i));
+    });
+  })
+);
+// An item that holds a borrow.
+pairs :: (fn(xs : &ArrayList(String)) -> Impl(Iterator(Item := Pair)))(
+  gen({ xs }() => {
+    (mut(i) : usize) = usize(0);
+    while(i < xs.len(), i = (i + usize(1)), {
+      yield(Pair(key : &xs(i), at : i));
+    });
+  })
+);
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("x"));
+  for(count(i32(2)), _i => ());
+  for(names(), _s => ());
+  for(lent(&xs), _s => ());
+  for(pairs(&xs), _p => ());
+});
+export(main);
