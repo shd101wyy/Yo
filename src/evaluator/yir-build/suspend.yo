@@ -27,7 +27,7 @@
 { t_unit } :: import("../../types/creators.yo");
 { is_never_type, is_unit_type } :: import("../../types/guards.yo");
 { type_reaches_user_drop } :: import("../../types/utils.yo");
-{ BodyKind, DropWhy, LocalId, Operand, PlaceId, Rvalue, Step, Stmt, SuspendKind } :: import("../../yir/body.yo");
+{ BodyKind, DropWhy, LocalId, Operand, PlaceId, Reason, Rvalue, Step, Stmt, SuspendKind } :: import("../../yir/body.yo");
 { has_drop_glue, place_type } :: import("../../yir/place-type.yo");
 { is_io_await_call } :: import("../async/await-analysis.yo");
 { lower_call } :: import("./calls.yo");
@@ -160,7 +160,13 @@ _lower_yield :: (
   at := match(dest, .Some(place) => place, .None => return(.Ok(lx.deliver_unit(node, want))));
   match(
     yield_reference_mode(id),
-    .Some(is_mut) => return(.Ok(Lowered.At(place : lx.b.project(at, Step.DerefRef(is_mut : is_mut))))),
+    .Some(is_mut) => {
+      // As a statement it reads nothing: the argument is handed back unused.
+      if(want == Want.Effect, {
+        return(.Ok(Lowered.Done));
+      });
+      return(.Ok(Lowered.At(place : lx.b.project(at, Step.DerefRef(is_mut : is_mut)))));
+    },
     .None => ()
   );
   // A `yield` written as a statement ends the argument where it resumes
@@ -169,7 +175,7 @@ _lower_yield :: (
     ty := match(&takes, .Some(found) => Rc.clone(found), .None => t_unit());
     if(has_drop_glue(&ty), {
       uses := type_reaches_user_drop(&ty, &lx.spec.std_path);
-      _d := lx.emit(Stmt.Drop(place : at, why : DropWhy.Statement, uses_origins : uses), lx.node_prov(node));
+      _d := lx.emit(Stmt.Drop(place : at, why : DropWhy.Statement, uses_origins : uses), lx.synth_prov(node, Reason.DropStmt));
     });
     return(.Ok(match(want, .Effect => Lowered.Done, _ => Lowered.At(place : at))));
   });

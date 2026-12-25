@@ -945,14 +945,17 @@ _type_args_of :: (
     is_value := match(&bound, .Some(v) => (!is_type_val(v) && !is_unknown_val(v)), .None => false);
     if(!is_value, {
       known := match(&bound, .Some(v) => match(v, Rc(.TypeVal(t)) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None), .None => Option(TypeValue).None);
+      open := if(resolved, Option(TypeValue).None, _open_type(declared, &name));
+      // The member of an impl over `T` that is an extern with a `T` of its own
+      // (`JoinHandle(T).await`) has the impl's `T` in its type already: no
+      // type of the signature names the binder, and there is nothing to bind.
+      if(known.is_none() && open.is_none() && !resolved && callee.is_none(), {
+        continue;
+      });
       ty := match(
         known,
         .Some(t) => t,
-        .None => match(
-          if(resolved, Option(TypeValue).None, _open_type(declared, &name)),
-          .Some(open) => open,
-          .None => return(.Err(lx.fault("type-argument", `nothing binds \`${name}\` of \`${_callee_name(node)}\` at this call`, node)))
-        )
+        .None => match(open, .Some(t) => t, .None => return(.Err(lx.fault("type-argument", `nothing binds \`${name}\` of \`${_callee_name(node)}\` at this call`, node))))
       );
       entries.push(TypeArg(name : name, ty : stored_type(&ty, true)));
     });
