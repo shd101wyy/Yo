@@ -11,7 +11,7 @@ The Austral member of the candidate catalogues
 [`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md),
 [`KOTLIN_ADOPTION_CANDIDATES.md`](KOTLIN_ADOPTION_CANDIDATES.md)), with the same
 filter (§0 of the Rust document) and the same discipline: every idea ends with
-a verdict and a slot, and the catalogue is pull-only (`POST_VBD_PLAN.md` rule 4).
+a verdict and a slot, and the catalogue is pull-only (`plans/README.md`).
 It builds on three documents written the same day and repeats none of them:
 the gap audit ([`LANGUAGE_FEATURE_CANDIDATES.md`](LANGUAGE_FEATURE_CANDIDATES.md) §8: N3 must-consume types, N7 a restricted `Io`, N2 a package
 boundary), the Roc study ([`ROC_ADOPTION_CANDIDATES.md`](ROC_ADOPTION_CANDIDATES.md): RO1 sealed dependencies, RO2 a restricted `Io` as
