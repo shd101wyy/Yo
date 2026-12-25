@@ -845,6 +845,14 @@ With the three sites of E0909 going on, no row is `cut-short`. Before that there
 owned entry: in 21 the second is another code on the same line (E0923 where a spelled origin is widened, then E0911
 where the referent dies first), in 10 the same code on later lines, in one another code on the next line.
 
+**Measured again 2026-12-25** at 7bfa9915f2, on develop ca5ff5db39, over the 901 files that now expect an owned code:
+851 / 4 / 44 / 2 in the rows of the table above. The 4 are the files whose caller fails with E0909. The 2 stop in the YIR
+builder, which runs under the knob since #2745 (`static-value-result-returns-param`: rule `place-type`;
+`element-read-own-index`: rule `type-argument`); under `YO_YIR=survey` both record their expected code. `YO_BORROW_FACTS=1 yo
+check ./std` prints five lines, all `skip=abstract`: a trait default is checked a second time over an open `Self`
+(`_check_defaults_as_bounded`), which is a trial, and a rejection there reaches no one
+(`issues/2026-12-25-an-arrow-member-whose-future-captures-self-is-e0912.md`).
+
 A run of B2 checks one file a process. Checked together in one process, 11 of these files got another first code,
 with the knob and without it: a file's verdict depended on the files checked before it
 (`issues/check-of-the-tests-directory-leaks-state-between-files.md`).
