@@ -58,21 +58,22 @@
 // ---------------------------------------------------------------------------
 /// The name the program gave local `l`: `_` for `_ := v`, `.None` for a
 /// local that no source name has. A binding the parser or the evaluator made
-/// has no name in the body, and its token is the source's: `_`, or the `for`
-/// of the loop it serves.
+/// has no name of the program's, and its token is the source's: `_`, or the
+/// `for` of the loop it serves.
 _name :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(match(&name, .Some(n) => (n.len() > usize(0)), .None => true))) -> (name : Option(String)))({
   local := body.locals.index(usize(l));
   match(
     &local.name,
-    .Some(n) => cond((n.starts_with("__yo_") || (n.len() == usize(0))) => .None, true => .Some(n.clone())),
+    .Some(n) => cond((n.starts_with("__yo_") || (n.len() == usize(0)) || _is_cursor(body, l)) => .None, true => .Some(n.clone())),
     .None => if((local.kind == LocalKind.Named) && (local.decl.*.value.* == "_"), .Some(String.from("_")), .None)
   )
 });
 /// `l` is a hidden binding of a `for` loop: its cursor, which holds the
-/// loop's borrow of what it walks, or the item it has just been given.
-_is_cursor :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!cursor || body.locals(usize(l)).name.is_none())) -> (cursor : bool))({
+/// loop's borrow of what it walks, or the item it has just been given. The
+/// parser names them (`for_iter_var<n>`) and declares them at the `for`.
+_is_cursor :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!cursor || (body.locals(usize(l)).kind == LocalKind.Named))) -> (cursor : bool))({
   local := body.locals.index(usize(l));
-  local.name.is_none() && (local.kind == LocalKind.Named) && (local.decl.*.value.* == "for")
+  (local.kind == LocalKind.Named) && (local.decl.*.value.* == "for")
 });
 /// The callee of statement `s` by its name, when `s` evaluates a call: `push`
 /// for `xs.push(v)`.
