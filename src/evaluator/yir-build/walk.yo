@@ -76,7 +76,7 @@
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, TypePositions, TypeBinding, BoundFlow, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ TypeWalk, TypePositions, TypeBinding, BoundFlow, TypeView, Position, PositionKind, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
@@ -361,7 +361,8 @@ Lower :: struct(
   /// How many type variables of the body are written with each name.
   variable_names : HashMap(String, usize),
   /// A local is being declared whose type the program did not write
-  /// (`declare_inferred`): only a type variable's position gets a row.
+  /// (`declare_inferred`): only a type variable's position gets a row, and one
+  /// that the type's declaration spells `static`.
   inferring : bool,
   /// A clause the program wrote in this body left no row
   /// (`lose_clause`), so the body does not say that its rows are complete.
@@ -1560,7 +1561,10 @@ impl(
     // (`into_iter(ts)` is an `ArrayListIter(T, p)` with the `p` of the
     // iterator's declaration), and the text does not tell it from this body's
     // `p`; a `static` can be the impl's, where the call is read by its trait.
-    if(self.inferring && !in_signature, {
+    // A `static` that the type's own declaration spells (`struct(r : &(X, static))`)
+    // is in every value of it.
+    declared_static := ((p.kind == PositionKind.Held) && is_static_origin(&p.origin));
+    if(self.inferring && !in_signature && !declared_static, {
       self.note("origin row left out: an inferred position");
       return(());
     });
@@ -2603,7 +2607,7 @@ impl(
   )({
     (mut(i) : usize) = usize(0);
     while(i < self.literals.len(), i = (i + usize(1)), {
-      if((self.literals(i).kind == BodyKind.Closure) && (ast_expr_id(self.literals(i).root) == ast_expr_id(root)), {
+      if((self.literals(i).kind == BodyKind.Closure) && (ast_expr_id(&self.literals(i).root) == ast_expr_id(root)), {
         self.literals(i).def_fn_ty = .Some(Rc.clone(slot.*));
         self.literals(i).slot_args = .Some(args.clone());
         return(true);
