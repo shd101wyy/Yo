@@ -19,7 +19,7 @@
 { debug_knob } :: import("../../utils.yo");
 { TargetInfo, SUPPORTED_TARGETS, parse_target } :: import("../../target.yo");
 { TypeValue } :: import("../../types/definitions.yo");
-{ get_alignment_of_type, get_size_of_type } :: import("../../types/utils.yo");
+{ get_alignment_of_type, get_size_of_type, type_requires_comptime_modifier } :: import("../../types/utils.yo");
 { TypeShape, future_value_shape } :: import("../../layout/shape.yo");
 { TypeLayout, shape_layout } :: import("../../layout/layout.yo");
 { CUnit } :: import("../../layout/c-unit.yo");
@@ -84,7 +84,9 @@ _type_assertions :: (fn(declared : &DeclaredType, target : &TargetInfo, ensures(
       for(&nested, line => lines.push(line.clone()));
       match(
         &declared.value_type,
-        .Some(ty) => {
+        // A compile-time type folds to 0 whatever C spells for it
+        // (issues/2026-12-25-size-of-a-compile-time-array-of-strings-is-0-in-the-function-that-receives-one.md).
+        .Some(ty) => if(!type_requires_comptime_modifier(ty), {
           match(
             get_size_of_type(ty),
             .Some(bits) => if((bits / usize(8)) != layout.size, {
@@ -99,7 +101,7 @@ _type_assertions :: (fn(declared : &DeclaredType, target : &TargetInfo, ensures(
             }),
             .None => ()
           );
-        },
+        }),
         .None => ()
       );
     }
