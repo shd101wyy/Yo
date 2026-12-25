@@ -5,4 +5,4 @@ in the form Lean elaborated them to, and of `scripts/lean-slice/Yo/Lia.lean` of 
 are left out. `scripts/lean-slice/reduce.py` writes it.
 
 Lean 4 is Copyright Microsoft Corporation, the Lean FRO and the authors its source files name, and is released under the
-Apache License 2.0, whose text is in `LICENSE.md`.
+Apache License 2.0, whose text is in `lean-slice-license.md` beside this file.
