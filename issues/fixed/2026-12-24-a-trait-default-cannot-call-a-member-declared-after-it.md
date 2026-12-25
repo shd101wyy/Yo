@@ -38,7 +38,7 @@ Expected: it prints `3`. With `late` declared above `all` it does.
 
 A function default is evaluated once the trait has all its members and its `where` constraints (`_evaluate_member_default`). Its position among the members no longer matters. An associated type that a member's own signature names is still declared before that member.
 
-An `impl` that leaves two defaults out had the same order: it evaluated and registered them one at a time, so a default that calls a later default was E0610 there. It now registers every default it takes (`_mint_trait_default`, `src/evaluator/values/impl.yo`) before it evaluates the first.
+An `impl` that leaves two defaults out had the same order: it evaluated and registered them one at a time, so a default that calls a later default was E0610 there. It now registers every default it takes (`_take_trait_default`, `src/evaluator/values/impl.yo`) before it evaluates the first.
 
 ## Test
 

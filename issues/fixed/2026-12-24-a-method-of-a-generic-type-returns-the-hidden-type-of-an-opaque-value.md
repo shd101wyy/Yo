@@ -52,11 +52,13 @@ With `T` bound right, four more places put the hidden type back:
 
 ## Fix
 
-An opaque value type (`is_opaque_value_type`) binds as itself, and the substitutions leave it as it is. The tests that ask whether a type is still open ask `is_type_variable`, which is false of an opaque type. The C is the same: the type key of an instance reads the hidden type, so `peek` over `H(C)` and over `H(Impl(Num))` is one function. A memo whose answer names types carries the opaque types in its key (`opaque_types_text`), and `_result_with_body_type` drops the reference of a projection's body.
+An opaque value type (`is_opaque_value_type`) binds as itself, and the substitutions leave it as it is. The tests that ask whether a type is still open ask `is_type_variable`, which is false of an opaque type. The C is the same: the type key of an instance reads the hidden type, so `peek` over `H(C)` and over `H(Impl(Num))` is one function. A memo whose answer names types carries the opaque types in its key (`opaque_types_text`), and `_result_with_body_type` leaves the result alone unless the callee's own signature spells it.
 
 What the value is made of is still asked of the hidden type: the marker traits (`type_implements_trait`), the drop of a place in a generic body (`resolve_some_type_param_type`, `src/codegen/exprs/drop-dup.yo`), the C type to collect, and the vtable of a `Box(Dyn)`.
 
-Such a call now returns the `Impl(Num)` that another call declared, which the origin rule read as an opaque result of its own: `h.put(x)` takes `&mut self`, so every value of `mk` counted as holding a reference, and a later `HashMap(i32, type_of(mk(…)))` was E0909. `note_opaque_result_origins` leaves out an opaque type that the call was given, in an argument or a type argument.
+Such a call now returns the `Impl(Num)` that another call declared, which the origin rule read as an opaque result of its own: `h.put(x)` takes `&mut self`, so every value of `mk` counted as holding a reference, and a later `HashMap(i32, type_of(mk(…)))` was E0909. `note_opaque_result_origins` leaves out an opaque type that the call was given, in an argument or a type argument, and one whose own signature has no parameter that a reference could come through (`OpaqueLends`, `src/types/utils.yo`).
+
+`fn(v : &T) -> T` is one C function for every opaque type over one hidden type, so its parameter ABI reads an opaque type as the hidden one (`_layout_carries_origin`), whatever the calls that made the values lent.
 
 ## Test
 
