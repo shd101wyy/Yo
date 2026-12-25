@@ -5,7 +5,8 @@
 //!
 //! `YO_LLVM_CLANGS` names the clangs to try, with a `:` between two; without
 //! it the test takes the `clang` of the `PATH`. Every version the backend
-//! supports (18 to 22) is run before a change of the printer lands.
+//! supports (18 to 22) is run before a change of the printer lands, with
+//! `--timeout 600`: five of them take longer than a test's 60 s.
 // wasm has no processes to spawn.
 pragma(Pragma.SkipWasm);
 { String } :: import("std/string");
@@ -24,9 +25,10 @@ _report :: (fn(what : &String, out : &Output) -> String)(
   `${what}: exit ${out.status.code().unwrap_or(i32(-1))}\n${String.from_bytes(out.stdout.clone())}${String.from_bytes(out.stderr.clone())}`
 );
 test("llvm body: clang compiles the bodies and each operator gives the answer written for it", {
-  // Removed when it is dropped, once its two files are.
+  // Removed when it is dropped, once its three files are.
   dir := io.await(TempDir.new(io)).unwrap();
   ir := `${dir.path()}/bodies.ll`;
+  half := `${dir.path()}/bodies.o`;
   exe := `${dir.path()}/bodies`;
   p := build_bodies();
   named := env.var("YO_LLVM_CLANGS").unwrap_or(`clang`);
@@ -43,11 +45,12 @@ test("llvm body: clang compiles the bodies and each operator gives the answer wr
       true => version.substring(usize(0), version.find(".").unwrap()).parse(u32).unwrap()
     );
     io.await(fs_file.write_string(&ir, write_text(&p.w, major).as_str(), io)).unwrap();
+    // Compiled once: the levels are for the IR.
+    c_half := io.await(Command.new(clang.as_str()).arg("-O0").arg("-c").arg("tests/llvm/bodies.c").arg("-o").arg(half.as_str()).output(io)).unwrap();
+    assert(c_half.status.success(), _report(&clang, &c_half));
     for(&ArrayList(String).from([`-O0`, `-O2`]), level => {
       what := `${clang} (LLVM ${major}) ${level}`;
-      built := io.await(
-        Command.new(clang.as_str()).arg(level.as_str()).arg("-Wno-override-module").arg("tests/llvm/bodies.c").arg(ir.as_str()).arg("-lm").arg("-o").arg(exe.as_str()).output(io)
-      ).unwrap();
+      built := io.await(Command.new(clang.as_str()).arg(level.as_str()).arg("-Wno-override-module").arg(half.as_str()).arg(ir.as_str()).arg("-lm").arg("-o").arg(exe.as_str()).output(io)).unwrap();
       assert(built.status.success(), _report(&what, &built));
       ran := io.await(Command.new(exe.as_str()).output(io)).unwrap();
       assert(ran.status.success(), _report(&what, &ran));
@@ -58,6 +61,7 @@ test("llvm body: clang compiles the bodies and each operator gives the answer wr
     tried = (tried + usize(1));
   });
   io.await(remove_file(&ir, io)).unwrap();
+  io.await(remove_file(&half, io)).unwrap();
   io.await(remove_file(&exe, io)).unwrap();
   assert(tried > usize(0), "no clang was tried");
 });
