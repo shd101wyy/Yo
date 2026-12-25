@@ -112,7 +112,7 @@ pragma(Pragma.AllowUnsafe);
 { rejection_goes_on, loan_body_reopen, loan_body_end, loan_bodies_report } :: import("../loans/rejections.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
-{ TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
+{ TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_with_pointee, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_bool, t_with_resolution, t_some_t } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_some_type } :: import("../../types/guards.yo");
 { first_type_visit, type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_carries_origin, type_is_second_class, type_reaches_user_drop, note_gen_drop_uses_roots, note_gen_struct, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
@@ -139,7 +139,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { pattern_name_is_constant } :: import("../exprs/pattern-compile.yo");
 { add_comptime_var } :: import("../../env.yo");
-{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
+{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_projection_result_value, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
 { contract_reject_not_ghost_context, in_clause_scope, signature_part, snapshots_in_clause_scope, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
@@ -3492,7 +3492,15 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
   ret := match(
     &slot_ret,
     .Some(rt) => {
-      if(!is_never_type(&body_ty) && !is_some_type(&body_ty) && !are_types_compatible(&body_ty, rt), {
+      // A body whose `Return` is a reference ends in a place, as the body of a
+      // function with such a result does, and the node of that place has the
+      // type of its address.
+      tail_ty := match(
+        &body_ty,
+        Rc(.Pointer(pointee)) => if(t_slot_is_borrow(rt) && is_projection_result_value(&body, ctx), t_slot_with_pointee(rt, pointee), Rc.clone(body_ty)),
+        _ => Rc.clone(body_ty)
+      );
+      if(!is_never_type(&body_ty) && !is_some_type(&body_ty) && !are_types_compatible(&tail_ty, rt), {
         try(
           _raise(
             &ast_expr_token(&body),
