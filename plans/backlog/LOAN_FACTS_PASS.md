@@ -535,13 +535,8 @@ A local whose storage ends while a loan of it is live is C1 at the `storage_dead
 
 - **Rule 3** (decision 18): no loan of a place rooted at a `global-mut` local may be live across a `call` step
   (live after it). E0911.
-- **Rule 4**: at a statement during which other tasks may run no live loan may be rooted at a `global-mut` local or have crossed a
-  `deref-own(Rc|Arc)` step (kept as a flag of the loan when the path is cut). E0911. Such a statement is a `suspend(await)` or a call of one
-  of the run time's three blocking awaits (`other_tasks_may_run`, `src/yir/body.yo`). A call of a function that
-  awaits inside is not one: rule 3 refuses a loan of a `global-mut` place over every call, and an `Rc` or `Arc`
-  payload is read through a handle that the loan freezes. `tests/origins/unsound/task-behind-*` hold both checkers
-  to it. Rule 3 is asked at a `drop` too, which may run a user `Drop` that writes the place
-  (`tests/origins/facts/review/drop-writes-global-*`; the tree checker does not ask it there).
+- **Rule 4**: at a `suspend(await)` no live loan may be rooted at a `global-mut` local or have crossed a
+  `deref-own(Rc|Arc)` step (kept as a flag of the loan when the path is cut). E0911.
 - **G6** ([`GENERATORS`](../reference/GENERATORS.md); [`COROUTINES`](../reference/COROUTINES.md) C6): at a
   `suspend(yield)` no live loan may be rooted at a local of the generator's body, at a by-value capture, or at a
   `global-mut` local, or cross the deref of a `&mut` capture (E0942, the code `builtins/gen.yo` raises). A
