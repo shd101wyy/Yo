@@ -33,6 +33,7 @@ pragma(Pragma.AllowUnsafe);
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { AnyError } :: import("std/error");
+{ GenTypeInfo, gen_type_info, gen_type_info_of, record_gen_type, forget_gen_type } :: import("../shared/gen-types.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 {
   AstExpr,
@@ -326,38 +327,6 @@ gen_body_item :: (fn() -> Option(Option(TypeValue)))(
 // ---------------------------------------------------------------------------
 // The generator types
 // ---------------------------------------------------------------------------
-/// One generator type: the struct `ty` the compiler writes for a `gen`
-/// instance, its item, and what the codegen reads to lay its frame out and
-/// emit its step (src/codegen/exprs/gen.yo).
-GenTypeInfo :: struct(
-  ty : TypeValue,
-  /// A `coro` instance's type: its value implements `Coroutine(resume)`
-  /// (COROUTINES §1), not `Iterator`.
-  is_coro : bool,
-  /// What a `yield` hands out: a generator's item, a coroutine's `Yield`.
-  item : TypeValue,
-  /// A coroutine's `R` and `Return` (`unit` for a generator).
-  resume : TypeValue,
-  ret : TypeValue,
-  /// What one step answers: `Option(item)`, the result of `next`, or
-  /// `CoroutineState(item, ret)`, the result of `resume`.
-  option_ty : TypeValue,
-  /// The `gen` call's position, `module:row:col`.
-  site : String,
-  /// The closure literal's function id: its capture struct
-  /// (`get_closure_capture_info`) and its yield analysis
-  /// (`get_gen_yield_analysis`).
-  closure_fid : String,
-  /// The evaluated closure literal (its captures' initializers) and its body.
-  closure : AstExpr,
-  body : AstExpr,
-  /// The instance key: the call's position, the function specialization that
-  /// evaluated it (`enclosing_instance`), the capture struct and the item.
-  key : String
-);
-derive(GenTypeInfo, Clone);
-/// The generator types, by struct id.
-(g_gen_types : RefCell(HashMap(String, GenTypeInfo))) = RefCell(HashMap(String, GenTypeInfo)).new(HashMap(String, GenTypeInfo).new());
 /// The struct id of each instance key.
 (g_gen_type_of_key : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// The instance keys each module made: `mm_invalidate_document` drops a
@@ -438,7 +407,7 @@ purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
     match(
       g_gen_type_of_key.with_mut({ k : k.clone() }(m) => m.remove(&k)),
       .Some(sid) => {
-        _gi := g_gen_types.with_mut({ sid }(m) => m.remove(&sid));
+        forget_gen_type(&sid);
       },
       .None => ()
     );
@@ -449,45 +418,10 @@ purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
 /// never emits one as a closure function.
 (g_gen_closure_fids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 all_gen_closure_fids :: (fn() -> ArrayList(String))(g_gen_closure_fids.with(s => s.iter().cloned().collect(ArrayList(String))));
-/// The generator type `ty` is, when it is one (the struct itself, or an
-/// `Impl(...)` that resolves to it).
-gen_type_info_of :: (fn(ty : &TypeValue) -> Option(GenTypeInfo))({
-  (cur : TypeValue) = Rc.clone(ty);
-  (hops : usize) = usize(0);
-  while(hops < usize(64), hops = (hops + usize(1)), {
-    match(
-      &cur,
-      Rc(.Struct({ id : sid })) => {
-        return(g_gen_types.with({ sid : &sid.* }(m) => m.get(sid.clone()).cloned()));
-      },
-      _ => ()
-    );
-    match(
-      some_resolution(&cur),
-      .Some(n) => {
-        cur = n;
-      },
-      .None => return(Option(GenTypeInfo).None)
-    );
-  });
-  Option(GenTypeInfo).None
-});
 /// The result type of the suspendable body whose frame is `t`, when it is a
 /// coroutine's: what a `return(v)` in its step stores (COROUTINES C3).
 coro_result_type_of :: (fn(t : &TypeValue) -> Option(TypeValue))(
   match(gen_type_info_of(t), .Some(gi) => if(gi.is_coro, Option(TypeValue).Some(Rc.clone(gi.ret)), Option(TypeValue).None), .None => Option(TypeValue).None)
-);
-/// The generator type with struct id `struct_id`.
-gen_type_info :: (fn(struct_id : &String) -> Option(GenTypeInfo))(
-  g_gen_types.with({ struct_id : &struct_id.* }(m) => m.get(struct_id.clone()).cloned())
-);
-/// Every generator type registered, for the codegen's pre-pass.
-all_gen_type_infos :: (fn() -> ArrayList(GenTypeInfo))(
-  g_gen_types.with(m => {
-    out := ArrayList(GenTypeInfo).new();
-    for(m, (_k, v) => out.push(v.clone()));
-    out
-  })
 );
 // ---------------------------------------------------------------------------
 // The slot's item
@@ -1156,7 +1090,7 @@ _gens_held_by :: (fn(ty : &TypeValue, out : &mut ArrayList(String), met : &mut A
   match(
     ty,
     Rc(.Struct({ id : sid, field_types : fts })) => {
-      if(g_gen_types.with({ sid : &sid.* }(m) => m.contains_key(sid.clone())), {
+      if(gen_type_info(sid).is_some(), {
         out.push(sid.clone());
       });
       (i : usize) = usize(0);
@@ -1589,7 +1523,7 @@ _new_gen_type :: (fn(struct_id : &String, site : &String, shape : &_BodyShape, b
   info := GenTypeInfo(ty : Rc.clone(ty), is_coro : shape.is_coro, item : Rc.clone(item), resume : Rc.clone(shape.resume), ret : Rc.clone(shape.ret), option_ty : option_ty, site : site.clone(), closure_fid : String.new(), closure : make_err_expr(), body : make_err_expr(), key : String.new());
   // Registered before the impls are evaluated: their members' builtins read
   // the item from here.
-  g_gen_types.with_mut({ sid : struct_id.clone(), info }(m) => m.insert(sid, info));
+  record_gen_type(struct_id, info);
   // Its `Drop` impl below is the compiler's, not a written one.
   note_gen_struct(struct_id);
   // A generator is an `Iterator`; a coroutine a `Coroutine(R)` (COROUTINES
@@ -1635,18 +1569,18 @@ _gen_type_for :: (
   );
   ty := match(made, .Some(t) => Rc.clone(t), .None => try(_new_gen_type(&`${_shape_prefix(shape)}${fnv1a64(key).to_string()}`, site, shape, _captures_borrow(closure_fid), env, ctx)));
   struct_id := match(&ty, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.new());
-  g_gen_types.with_mut({ sid : &struct_id, closure_fid : &closure_fid.*, closure : &closure.*, body : &body.*, key : &key.* }(m) => match(
-    m.get(sid.clone()).cloned(),
+  match(
+    gen_type_info(&struct_id),
     .Some(gi0) => {
       mut(gi) := gi0;
       gi.closure_fid = closure_fid.clone();
       gi.closure = Rc.clone(closure.*);
       gi.body = Rc.clone(body.*);
       gi.key = key.clone();
-      m.insert(sid.clone(), gi);
+      record_gen_type(&struct_id, gi);
     },
     .None => ()
-  ));
+  );
   g_gen_type_of_key.with_mut({ k : key.clone(), sid : struct_id.clone() }(m) => m.insert(k, sid));
   owned_keys_record(&g_gen_keys_owned, key);
   _register_markers(&struct_id, closure_fid, body, frame_types, env, ctx);
@@ -5538,11 +5472,7 @@ export(
   leave_anonymous_body,
   reject_await_in_gen_body,
   gen_body_item,
-  GenTypeInfo,
-  gen_type_info,
-  gen_type_info_of,
   coro_result_type_of,
-  all_gen_type_infos,
   all_gen_closure_fids,
   evaluate_gen,
   evaluate_coro,

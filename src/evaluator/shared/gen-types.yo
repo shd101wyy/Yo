@@ -1,0 +1,90 @@
+//! The generator types: for each `gen` and `coro` instance, the struct the
+//! compiler writes for it and what its body hands out and takes. `gen.yo`
+//! fills the table; codegen, the verifier and the YIR builder read it. It
+//! stands apart from `gen.yo` because the builder is imported by the
+//! evaluator that `gen.yo` calls.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
+{ AstExpr } :: import("../../expr.yo");
+{ some_resolution } :: import("../../expr-info.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+/// One generator type: the struct `ty` the compiler writes for a `gen`
+/// instance, its item, and what the codegen reads to lay its frame out and
+/// emit its step (src/codegen/exprs/gen.yo).
+GenTypeInfo :: struct(
+  ty : TypeValue,
+  /// A `coro` instance's type: its value implements `Coroutine(resume)`
+  /// (COROUTINES §1), not `Iterator`.
+  is_coro : bool,
+  /// What a `yield` hands out: a generator's item, a coroutine's `Yield`.
+  item : TypeValue,
+  /// A coroutine's `R` and `Return` (`unit` for a generator).
+  resume : TypeValue,
+  ret : TypeValue,
+  /// What one step answers: `Option(item)`, the result of `next`, or
+  /// `CoroutineState(item, ret)`, the result of `resume`.
+  option_ty : TypeValue,
+  /// The `gen` call's position, `module:row:col`.
+  site : String,
+  /// The closure literal's function id: its capture struct
+  /// (`get_closure_capture_info`) and its yield analysis
+  /// (`get_gen_yield_analysis`).
+  closure_fid : String,
+  /// The evaluated closure literal (its captures' initializers) and its body.
+  closure : AstExpr,
+  body : AstExpr,
+  /// The instance key: the call's position, the function specialization that
+  /// evaluated it (`enclosing_instance`), the capture struct and the item.
+  key : String
+);
+derive(GenTypeInfo, Clone);
+/// The generator types, by struct id.
+(g_gen_types : RefCell(HashMap(String, GenTypeInfo))) = RefCell(HashMap(String, GenTypeInfo)).new(HashMap(String, GenTypeInfo).new());
+/// Record `info` as the generator type of the struct `struct_id`, in place of
+/// the one it had.
+record_gen_type :: (fn(struct_id : &String, info : GenTypeInfo, ensures(gen_type_info(struct_id).is_some())) -> unit)({
+  _old := g_gen_types.with_mut({ sid : struct_id.clone(), info }(m) => m.insert(sid, info));
+});
+/// Drop the generator type of the struct `struct_id`: its module is evaluated
+/// again.
+forget_gen_type :: (fn(struct_id : &String, ensures(gen_type_info(struct_id).is_none())) -> unit)({
+  _old := g_gen_types.with_mut({ sid : &struct_id.* }(m) => m.remove(sid));
+});
+/// The generator type `ty` is, when it is one (the struct itself, or an
+/// `Impl(...)` that resolves to it).
+gen_type_info_of :: (fn(ty : &TypeValue) -> Option(GenTypeInfo))({
+  (cur : TypeValue) = Rc.clone(ty);
+  (hops : usize) = usize(0);
+  while(hops < usize(64), hops = (hops + usize(1)), {
+    match(
+      &cur,
+      Rc(.Struct({ id : sid })) => {
+        return(g_gen_types.with({ sid : &sid.* }(m) => m.get(sid.clone()).cloned()));
+      },
+      _ => ()
+    );
+    match(
+      some_resolution(&cur),
+      .Some(n) => {
+        cur = n;
+      },
+      .None => return(Option(GenTypeInfo).None)
+    );
+  });
+  Option(GenTypeInfo).None
+});
+/// The generator type with struct id `struct_id`.
+gen_type_info :: (fn(struct_id : &String) -> Option(GenTypeInfo))(
+  g_gen_types.with({ struct_id : &struct_id.* }(m) => m.get(struct_id.clone()).cloned())
+);
+/// Every generator type registered, for the codegen's pre-pass.
+all_gen_type_infos :: (fn() -> ArrayList(GenTypeInfo))(
+  g_gen_types.with(m => {
+    out := ArrayList(GenTypeInfo).new();
+    for(m, (_k, v) => out.push(v.clone()));
+    out
+  })
+);
+export(GenTypeInfo, gen_type_info, gen_type_info_of, all_gen_type_infos, record_gen_type, forget_gen_type);
