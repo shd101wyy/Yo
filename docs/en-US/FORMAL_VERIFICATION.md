@@ -825,12 +825,12 @@ export(first, second);
 
 ```text
 $ yo check src/table.yo --report
-src/table.yo:1:36: at_least: requires: runs (it is checked at the function's entry, for every caller)
-src/table.yo:1:57: at_least: ensures: proved
-src/table.yo:1:84: at_least: overflow: proved
+src/table.yo:1:37: at_least: requires: runs (it is checked at the function's entry, for every caller)
+src/table.yo:1:58: at_least: ensures: proved
+src/table.yo:1:85: at_least: overflow: proved
 src/table.yo:2:31: first: requires of at_least: runs (no proof was found)
 src/table.yo:3:47: second: requires of at_least: proved
-contracts: 5 check(s), 3 proved (set @@SET@@); every check still runs
+contracts: 5 check(s), 3 proved (set f1568665); every check still runs
 ```
 
 `second` tests `n` before it calls `at_least`, so the callee's `requires` holds there.
