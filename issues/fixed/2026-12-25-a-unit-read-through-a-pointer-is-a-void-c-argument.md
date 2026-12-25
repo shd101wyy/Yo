@@ -40,7 +40,12 @@ error: passing 'void' to parameter of incompatible type 'uint8_t' (aka 'unsigned
 `__yo_ptr_read(p)` over a `*unit` emits `((void)(p))`, which has no value, and a `unit` parameter is a `uint8_t` in C (C
 has no `void` parameter). A plain read (`take(unsafe(p.*))`) passes the placeholder byte instead and compiles.
 
+A `unit` read through a call that returns a reference, `take(part(&s).*)`, is the place `(*part(&s))`, a `void`
+expression too. A method's arguments are generated apart from a function's, so `r.take(part(&s).*)` needs the same rule.
+
 ## Fix
 
 `__yo_ptr_read` and `__yo_ptr_write` of a `unit` run their operands as statements and emit no expression, like every
-other unit expression (`_run_for_effects`, `src/codegen/exprs/inline-fns.yo`). Test: `tests/unit-as-value-type.test.yo`.
+other unit expression (`_run_for_effects`, `src/codegen/exprs/inline-fns.yo`). A `unit` operand that a call names runs
+the call as a statement (`run_unit_place`) in `sequence_operand`, which every operand loop calls: the operands before it
+have run by then, and the operand is the placeholder. Test: `tests/unit-as-value-type.test.yo`.

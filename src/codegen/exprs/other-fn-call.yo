@@ -28,7 +28,7 @@
 { expr_contains_await, expr_contains_yield } :: import("../../expr-traversal.yo");
 { TokenKind } :: import("../../token.yo");
 { generate_yo_inline_function_call } :: import("./inline-fns.yo");
-{ _call_generate_expr, call_projection_mode, unsized_lend_pair_code, chain_leaf_pointer_code, _place_evaluation_runs_a_call, spliced_code_once, spill_to_c_local } :: import("./dispatch.yo");
+{ _call_generate_expr, call_projection_mode, unsized_lend_pair_code, chain_leaf_pointer_code, _place_evaluation_runs_a_call, spliced_code_once, spill_to_c_local, run_unit_place } :: import("./dispatch.yo");
 { is_reference_read } :: import("../../evaluator/utils.yo");
 { atom_read_is_referent_place } :: import("./atom.yo");
 { generate_call_deferred_drops } :: import("./return.yo");
@@ -505,12 +505,8 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
         if(arg_code.len() == usize(0), {
           return(String.from(""));
         });
-        // A `unit` read through a projection call (`part(&s).*`) is the place
-        // `(*part(&s))`, a `void` expression: the call runs as a statement and
-        // the argument is the same placeholder.
-        if(!param_is_ref && is_unit_type(&arg_ei.ty()), {
-          context.base.emitter.emit_string_line(`${indent}(void)(${if(arg_code.starts_with("(*") && arg_code.ends_with(")"), arg_code.substring(usize(2), arg_code.len() - usize(1)), arg_code.clone())});`);
-          return(String.from(""));
+        if(_is_unit_operand(arg, &arg_code, param_is_ref, context), {
+          return(_unit_operand_code(arg, &arg_code, indent, context));
         });
         is_comptime_only := _last_is_comptime_only(ast_expr_id(arg), &arg_ei.env(), vname.clone());
         // A slot read, or a consuming read of one (`_sm_consuming_read`
@@ -594,6 +590,18 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
     .None => _call_generate_expr(arg, indent.clone(), context)
   )
 );
+/// Whether operand `arg`, passed by value, is a `unit` with the C `code`: a
+/// place that a call names (`part(&s).*`), a `void` expression.
+_is_unit_operand :: (fn(arg : &AstExpr, code : &String, is_ptr : bool, context : &FunctionGenerationContext, ensures(!r || (code.len() > usize(0)))) -> (r : bool))(
+  !is_ptr && (code.len() > usize(0)) && match(context.base.get_expr_info(arg), .Some(ei) => is_unit_type(&ei.ty()), .None => false)
+);
+/// Such an operand is no C value. What it runs becomes a statement here, after
+/// those of the operands before it, and what stays is the empty code, which an
+/// operand loop fills with the placeholder of a `unit` parameter. A name runs
+/// nothing.
+_unit_operand_code :: (fn(arg : &AstExpr, code : &String, indent : &String, context : &mut FunctionGenerationContext, ensures(r.len() == usize(0))) -> (r : String))(
+  if(ast_expr_is_atom(&ast_rewritten_node(arg)), String.new(), run_unit_place(code, indent, context))
+);
 /// Operand sequencing. Codegen renders each operand of a call, an operator,
 /// a constructor or a tuple/array literal as a C expression, and an operand
 /// that needs statements (a call's result temp, a block body) emits
@@ -633,6 +641,9 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
 /// - a value whose type has no C spelling here (an unresolved `SomeType`).
 sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(AstExpr), index : usize, is_ptr : bool, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   n := operands.len();
+  if(_is_unit_operand(arg, &code, is_ptr, context), {
+    return(_unit_operand_code(arg, &code, indent, context));
+  });
   if(is_ptr || (code.len() == usize(0)) || ((index + usize(1)) >= n), {
     return(code);
   });
@@ -2662,7 +2673,8 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       (mut(dma) : usize) = usize(0);
       while(dma < dm_amped.len(), {
         dm_call.push_str(", ");
-        match(dm_amped.get(dma).cloned(), .Some(dac) => dm_call.push_str(dac.as_str()), .None => ());
+        // A `unit` argument emits no C: its slot takes the placeholder byte.
+        match(dm_amped.get(dma), .Some(dac) => if(dac.len() == usize(0), dm_call.push_str("0"), dm_call.push_str(dac.as_str())), .None => ());
         dma = (dma + usize(1));
       });
       dm_call.push_str(")");
