@@ -1,4 +1,5 @@
 { assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
 // `.V(..)` and `.V(_, _)` mean the same on a payload that has drops: each
 // pair of functions here differs only in that spelling, and leaves the same
 // trace. `yo fix <path> --rest-patterns` writes the first for the second.
@@ -178,7 +179,7 @@ test("in a task, across an await", {
     match(
       h,
       .Two(..) => {
-        io.await(io.async((_io : Io) => ()), io);
+        io.await(yield_now(io));
         note(u64(9));
       },
       _ => ()
@@ -190,7 +191,7 @@ test("in a task, across an await", {
     match(
       h,
       .Two(_, _) => {
-        io.await(io.async((_io : Io) => ()), io);
+        io.await(yield_now(io));
         note(u64(9));
       },
       _ => ()
@@ -198,10 +199,10 @@ test("in a task, across an await", {
     note(u64(8));
   });
   TRACE = u64(0);
-  io.await(rest, io);
+  io.await(rest);
   seen := TRACE;
   TRACE = u64(0);
-  io.await(wild, io);
+  io.await(wild);
   assert(seen == TRACE, "the same trace");
   assert(seen == u64(1298), "dropped as the arm is entered");
 });
