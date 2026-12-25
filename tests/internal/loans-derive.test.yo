@@ -601,6 +601,50 @@ test("§4.6 a call: a function trait that bounds a variable is a call that the c
   _call(&mut b, r, f, &_l2(g, y));
   _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?2 -> s0?1\ns0 s0?2 -> 'p\ns0 _1.1 = s0?1\n", "apply(&mut g, y)");
 });
+/// `Impl(bound)` that `hidden` fills.
+_filled :: (fn(bound : &TypeValue, hidden : &TypeValue) -> TypeValue)({
+  mut(levels) := ArrayList(usize).new();
+  levels.push(usize(0));
+  Rc.new(TypeValueNode.SomeT(String.from("impl_id"), String.from("Impl"), usize(0), t_type(), some_t_bounds(_one(bound), levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).Some(Rc.clone(hidden)), Option(TypeValue).None))
+});
+/// `r = apply(t, f)` with `apply : (fn(generic(T), t : &T, f : Impl(Fn(x : &T) -> T)) -> T)`
+/// at `T := Option(&i32)`; `f` is a function `fn(x : &Option(&i32)) -> Option(&i32)`
+/// or a closure.
+_applied :: (fn(is_function : bool) -> String)({
+  t := t_some_t(&String.from("T"), usize(1));
+  held := _opt(&_ref_ty(&t_i32()));
+  written := _fn_trait("Fn", "x", _one(&_ref_ty(&t)), &t);
+  at := _fn_trait("Fn", "x", _one(&_ref_ty(&held)), &held);
+  own := _func("", "x", "", _one(&_ref_ty(&held)), &held);
+  slot := if(is_function, _filled(&at, &own), _impl(&at));
+  def_sig := _func("T", "t f", "", _two(&_ref_ty(&t), &_impl(&written)), &t);
+  sig := _func("", "t f", "", _two(&_ref_ty(&held), &slot), &held);
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &_ref_ty(&held));
+  f := _local(&mut b, &if(is_function, own, slot));
+  r := _local(&mut b, &held);
+  mut(args) := ArrayList(TypeArg).new();
+  args.push(TypeArg(name : String.from("T"), ty : Rc.clone(held)));
+  callee := Callee.Direct(f : b.add_fn(String.from("apply"), String.from("apply"), &def_sig, &sig, &args, .None));
+  _call(&mut b, r, callee, &_l2(x, f));
+  _facts_of(b)
+});
+test("§5.4 N5 a function in a slot `Fn(x : &T) -> T`: its elided result takes the place that the call lends, a closure's does not", {
+  _same(_applied(true), "?", "apply(&h, lend)");
+  _same(_applied(false), "?", "apply(&h, x => …)");
+});
+test("§4.6 a function value in a parameter: its call is read by the slot as the definition writes it", {
+  // `f(t)` in `apply` at `T := Option(&i32)`: the result is at `T`, not at `t`.
+  t := t_some_t(&String.from("T"), usize(1));
+  held := _opt(&_ref_ty(&t_i32()));
+  mut(b) := _new(&t_unit());
+  f := _local(&mut b, &_func("", "x", "", _one(&_ref_ty(&held)), &held));
+  x := _local(&mut b, &_ref_ty(&held));
+  r := _local(&mut b, &held);
+  target := _moved(&b, f);
+  _call(&mut b, r, Callee.Indirect(target : target, def_sig : _fn_trait("Fn", "x", _one(&_ref_ty(&t)), &t)), &_l1(x));
+  _same(_facts_of(b), "?", "f(t)");
+});
 test("§4.6 a call: a type variable that only the result has holds what the parameters hold", {
   // `collect : (fn(generic(T, U), self : T) -> U)`.
   sig := _func("T U", "self", "", _one(&t_some_t(&String.from("T"), usize(1))), &t_some_t(&String.from("U"), usize(1)));

@@ -1657,7 +1657,7 @@ _positions_in :: (fn(params : &ArrayList(TypePositions), exact : bool, lent : bo
     (k : usize) = usize(0);
     while(k < params(i).positions.len(), k = (k + usize(1)), {
       p := params(i).positions(k).clone();
-      if(!p.per_call && (p.invariant || !exact) && (lent || !_is_elided_reference(&p)), {
+      if(!p.per_call && (p.invariant || !exact) && (lent || !is_elided_reference(&p)), {
         out.push(ParamPosition(param : i, at : k));
       });
     });
@@ -1666,7 +1666,7 @@ _positions_in :: (fn(params : &ArrayList(TypePositions), exact : bool, lent : bo
 });
 /// Whether `p` is a reference's own position that nothing names: a place lent to
 /// one call.
-_is_elided_reference :: (fn(p : &Position, ensures(!yes || p.variable.is_none())) -> (yes : bool))(
+is_elided_reference :: (fn(p : &Position, ensures(!yes || p.variable.is_none())) -> (yes : bool))(
   (p.kind == PositionKind.Reference) && p.variable.is_none() && match(&p.origin, Rc(.OriginSet(_, elided)) => elided.*, _ => false)
 );
 /// The type variables that stand somewhere in `ty` as the walk reads it, bound
@@ -1884,21 +1884,35 @@ bound_flows :: (
   });
   .Ok(flows)
 });
-/// A function trait that bounds a type variable of a signature, and what the
-/// variable is at the call: the callee may call `callee` as `bound` says.
-BoundCall :: struct(as_ : String, bound : TypeValue, callee : TypeValue);
+/// A function trait that a parameter of a signature is taken by, and what the
+/// call gives for it: the callee may call `callee` as `bound` says.
+BoundCall :: struct(
+  /// The variable of the call (`TypeBinding.as_`) that `bound` bounds; empty for
+  /// a parameter written `Impl(Fn…)`.
+  as_ : String,
+  /// The parameter that holds the function.
+  param : Option(usize),
+  bound : TypeValue,
+  callee : TypeValue
+);
 derive(BoundCall, Clone);
-/// The function traits that bound the variables of a signature, each once, for
-/// those that a function type or an `Impl(Fn…)` stands for. `bindings` gets the
-/// variables that a bound has under another id than the slots (`_one_with`).
+/// The calls that a signature's function traits let its callee make: one for
+/// each trait that bounds a variable which a function type or an `Impl(Fn…)`
+/// stands for, and one for each parameter written `Impl(Fn…)`, or a reference to
+/// one. `slots` are the definition's slots, `params` its parameters and `insts`
+/// the same at the call. `bindings` gets the variables that a bound has under
+/// another id than the slots (`_one_with`).
 bound_calls :: (
-  fn(slots : &ArrayList(TypeValue), bindings : &mut ArrayList(TypeBinding), ensures(match(&r, .Ok(calls) => (!bindings.is_empty() || calls.is_empty()), .Err(_) => true) && (bindings.len() >= old(bindings.len())))) -> (r : Result(ArrayList(BoundCall), ShapeError))
+  fn(
+    slots : &ArrayList(TypeValue),
+    params : &ArrayList(TypeValue),
+    insts : &ArrayList(TypeValue),
+    bindings : &mut ArrayList(TypeBinding),
+    ensures(match(&r, .Ok(calls) => calls.iter().all(c => match(&c.bound, Rc(.FnTraitT({ base_name : _ })) => true, _ => false)), .Err(_) => true) && (bindings.len() >= old(bindings.len())))
+  ) -> (r : Result(ArrayList(BoundCall), ShapeError))
 )({
   calls := ArrayList(BoundCall).new();
-  if(bindings.is_empty(), {
-    return(.Ok(calls));
-  });
-  met := try(_variables_in(slots));
+  met := if(bindings.is_empty(), ArrayList(TypeValue).new(), try(_variables_in(slots)));
   (i : usize) = usize(0);
   while(i < met.len(), i = (i + usize(1)), {
     at := match(_id_and_name(&met(i)), .Some((id, _)) => match(_binding_of(&id, &bindings.*), .Some(k) => k, .None => continue), .None => continue);
@@ -1907,27 +1921,68 @@ bound_calls :: (
     if(calls.iter().any({ as_ : &is_.as_ }(c) => (c.as_ == as_.*)), {
       continue;
     });
-    bounds := match(&met(i), Rc(.SomeT({ bounds : b })) => b.required(), _ => ArrayList(TypeValue).new());
-    (b : usize) = usize(0);
-    while(b < bounds.len(), b = (b + usize(1)), {
+    (param : Option(usize)) = .None;
+    (k : usize) = usize(0);
+    while(k < params.len(), k = (k + usize(1)), {
       match(
-        &bounds(b),
-        Rc(.FnTraitT({ call_param_types, call_result })) => {
-          parts := call_param_types.*.*.items.clone();
-          parts.push(Rc.clone(call_result));
-          named := try(_variables_in(&parts));
-          (v : usize) = usize(0);
-          while(v < named.len(), v = (v + usize(1)), {
-            _bind_as_named(&named(v), &met, bindings);
-          });
-          calls.push(BoundCall(as_ : is_.as_.clone(), bound : Rc.clone(bounds(b)), callee : Rc.clone(callee)));
-        },
-        _ => ()
+        _id_and_name(&_referent(&params(k))),
+        .Some((id, _)) => match(
+          _binding_of(&id, &bindings.*),
+          .Some(of_) => if(param.is_none() && (bindings(of_).as_ == is_.as_), {
+            param = .Some(k);
+          }),
+          .None => ()
+        ),
+        .None => ()
       );
+    });
+    try(_calls_by_bound(&met(i), &is_.as_, param, &callee, &met, bindings, &mut calls));
+  });
+  i = usize(0);
+  while((i < params.len()) && (i < insts.len()), i = (i + usize(1)), {
+    slot := _referent(&params(i));
+    if(match(&slot, Rc(.SomeT({ name })) => (name.* == "Impl"), _ => false), {
+      match(_function_of(&insts(i)), .Some(callee) => try(_calls_by_bound(&slot, &String.new(), .Some(i), &callee, &met, bindings, &mut calls)), .None => ());
     });
   });
   .Ok(calls)
 });
+/// One entry of `calls` for each function trait that the variable or `Impl`
+/// `slot` is bounded by.
+_calls_by_bound :: (
+  fn(
+    slot : &TypeValue,
+    as_ : &String,
+    param : Option(usize),
+    callee : &TypeValue,
+    met : &ArrayList(TypeValue),
+    bindings : &mut ArrayList(TypeBinding),
+    calls : &mut ArrayList(BoundCall),
+    ensures((bindings.len() >= old(bindings.len())) && (calls.len() >= old(calls.len())))
+  ) -> Result(unit, ShapeError)
+)({
+  bounds := match(slot, Rc(.SomeT({ bounds : b })) => b.required(), _ => ArrayList(TypeValue).new());
+  (b : usize) = usize(0);
+  while(b < bounds.len(), b = (b + usize(1)), {
+    match(
+      &bounds(b),
+      Rc(.FnTraitT({ call_param_types, call_result })) => {
+        parts := call_param_types.*.*.items.clone();
+        parts.push(Rc.clone(call_result));
+        named := try(_variables_in(&parts));
+        (v : usize) = usize(0);
+        while(v < named.len(), v = (v + usize(1)), {
+          _bind_as_named(&named(v), met, bindings);
+        });
+        calls.push(BoundCall(as_ : as_.clone(), param : param, bound : Rc.clone(bounds(b)), callee : Rc.clone(callee.*)));
+      },
+      _ => ()
+    );
+  });
+  .Ok(())
+});
+/// `ty` without the references it is behind.
+_referent :: (fn(ty : &TypeValue, ensures(match(&to, Rc(.Reference(_, _, _)) => false, _ => true))) -> (to : TypeValue))(match(ty, Rc(.Reference(inner, _, _)) => recur(inner), _ => Rc.clone(ty.*)));
 /// Bind the variable `v`, when nothing does, as the one of its name is.
 _bind_as_named :: (fn(v : &TypeValue, met : &ArrayList(TypeValue), bindings : &mut ArrayList(TypeBinding), ensures(bindings.len() <= (old(bindings.len()) + usize(1)))) -> unit)({
   (id, _) := match(_id_and_name(v), .Some(x) => x, .None => return(()));
@@ -1956,7 +2011,16 @@ _function_of :: (
     ty,
     Rc(.Func({ meta : _ })) => .Some(Rc.clone(ty)),
     Rc(.Reference(to, _, _)) => recur(to),
-    Rc(.SomeT({ bounds })) => {
+    Rc(.SomeT({ bounds, resolution })) => {
+      // A slot that a function fills hides a function type, whose signature is
+      // written; what hides a capture record has the trait's alone.
+      match(
+        resolution,
+        .Some(found) => if(match(found, Rc(.Func({ meta : _ })) => true, _ => false), {
+          return(.Some(Rc.clone(found)));
+        }),
+        .None => ()
+      );
       required := bounds.required();
       (b : usize) = usize(0);
       while(b < required.len(), b = (b + usize(1)), {
@@ -2655,4 +2719,4 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
   .Ok(TypePart(ty : Rc.clone(found.node.*.ty), positions : own, holders : holders))
 });
 export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, BoundFlow, BoundCall, VariableFlow, TypeView, TypePart, OriginParamsFn, TypeWalk);
-export(type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, positions, inside_pairs, static_positions, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text);
+export(type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, inside_pairs, static_positions, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text);
