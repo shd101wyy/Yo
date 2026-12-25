@@ -87,7 +87,7 @@
   scope_variables
 } :: import("../../expr-info.yo");
 { closure_param_slot_trait, fv_capture_source, fv_source_count, fv_source_name, fv_source_val } :: import("../../env.yo");
-{ EvalValue, is_func_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, is_func_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
@@ -116,7 +116,7 @@
 { get_func_param_comptime } :: import("../types/function.yo");
 { impl_member_trait } :: import("../values/impl.yo");
 { Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
-{ open_variables } :: import("../loans/relate.yo");
+{ TypeBinding, bind_from_instance, open_variables } :: import("../loans/relate.yo");
 { place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
 { literal_function } :: import("./aggregates.yo");
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
@@ -247,6 +247,7 @@ _own_sig :: (fn(lx : &Lower, declared : &TypeValue, ensures(is_function_type(&si
 /// A callee's signature at one call: `ty` over the run-time parameters
 /// alone, its slots and its result slot.
 _Sig :: struct(ty : TypeValue, slots : ArrayList(TypeValue), result : TypeValue);
+derive(_Sig, Clone);
 /// `declared` over its run-time parameters alone. `flags` says which of its
 /// parameters are compile-time ones: the evaluator's side table for the
 /// function that declares them (`get_func_param_comptime`). A
@@ -918,6 +919,7 @@ _type_args_of :: (
     lx : &mut Lower,
     node : &AstExpr,
     callee : &Option(EvalValue),
+    at_call : &Option(_Sig),
     declared : &TypeValue,
     flags : &ArrayList(bool),
     resolved : bool,
@@ -936,7 +938,11 @@ _type_args_of :: (
     if(_is_comptime_label(&labels, flags, &name), {
       continue;
     });
-    bound := match(callee, .Some(value) => _captured(value, &name), .None => _in_scope(lx, node, &name));
+    read := match(at_call, .Some(sig) => _read_at(declared, sig, &name), .None => Option(TypeValue).None);
+    bound := cond(
+      read.is_some() => read.map(t => Rc.new(EvalValueNode.TypeVal(t))),
+      true => match(callee, .Some(value) => _captured(value, &name), .None => _in_scope(lx, node, &name))
+    );
     // An associated type (`Output` of `_Self.Output`) that nothing binds is
     // no binder: it follows from what its variable is bound to.
     if(bound.is_none() && _is_associated(declared, &name), {
@@ -1389,7 +1395,7 @@ _enter_function :: (
   def_registered := get_func_type(&def);
   def_ty := if(is_function_type(&def_registered), def_registered, Rc.clone(declared));
   def_flags := get_func_param_comptime(&def);
-  type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &def_ty, &def_flags, base.is_some()));
+  type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &Option(_Sig).None, &def_ty, &def_flags, base.is_some()));
   .Ok(lx.b.add_fn(name, def, &_runtime_sig(&def_ty, &def_flags), sig, &type_args, Option(String).Some(fid)))
 });
 /// The function trait that `slot`, a parameter of a definition, is a function
@@ -1507,6 +1513,19 @@ _over_unsized_binders :: (fn(value : &EvalValue, sig : &TypeValue, ensures(is_fu
     _ => Rc.clone(sig.*)
   )
 });
+/// Which parameters of `declared`, the type of the function `fid`, are
+/// compile-time ones. An instance of a generic function that is called in its
+/// own body is registered with the definition's type until that body is
+/// evaluated, and the flags are the definition's.
+_flags_at :: (fn(fid : &String, declared : &TypeValue, ensures(is_function_type(declared) || (flags.len() == get_func_param_comptime(fid).len()))) -> (flags : ArrayList(bool)))({
+  own := get_func_param_comptime(fid);
+  if(!own.is_empty(), {
+    return(own);
+  });
+  base := match(specialized_base_of(fid), .Some(b) => b, .None => return(own));
+  theirs := get_func_param_comptime(&base);
+  if(is_function_type(declared) && (sig_params(declared).len() == theirs.len()), theirs, own)
+});
 /// The call `node` of the function `value` with the run-time arguments
 /// `args`. `recorded` is the callee's type where the evaluator recorded one
 /// for the node; the function's own registered type is preferred. `name` is
@@ -1530,7 +1549,7 @@ _call_function :: (
     is_function_type(&registered) => registered,
     true => match(recorded, .Some(t) => t, .None => return(.Err(lx.fault("call-sig", `the callee has no recorded function type`, node))))
   );
-  run_time := _over_unsized_binders(value, &_runtime_sig(&declared, &get_func_param_comptime(&fid)));
+  run_time := _over_unsized_binders(value, &_runtime_sig(&declared, &_flags_at(&fid, &declared)));
   is_own := match(lx.spec.instance_fn.as_ref(), .Some(id) => (id.* == fid), .None => false);
   sig := try(_sig_at(lx, node, &_with_body_result(lx, node, value, is_own, &run_time), args));
   match(
@@ -1581,7 +1600,7 @@ _call_self :: (
   sig := try(_sig_at(lx, node, &_own_sig(lx, &at_call), args));
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
-  type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &def_ty, &flags, instance != def));
+  type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).None, &def_ty, &flags, instance != def));
   f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &flags), &sig.ty, &type_args, Option(String).Some(instance));
   try(_fill_slots(lx, args, &operands, f));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
@@ -1659,6 +1678,88 @@ extern_ref :: (
 _takes_io_second :: (fn(symbol : &String, ensures(!takes || symbol.starts_with("__yo_io_"))) -> (takes : bool))(
   (symbol.* == "__yo_io_await") || (symbol.* == "__yo_io_spawn") || (symbol.* == "__yo_io_spawn_scoped")
 );
+/// `sig` with the type of the operand at each slot the declaration leaves open
+/// (`fut : Impl(Future(T))`). The evaluator's type of the argument is another
+/// one where a future borrows what it captures: its record holds addresses
+/// there and references here.
+_at_operands :: (
+  fn(lx : &Lower, declared : &TypeValue, sig : _Sig, operands : &ArrayList(Operand), ensures(r.slots.len() == old(sig.slots.len()))) -> (r : _Sig)
+)({
+  written := sig_params(declared);
+  mut(slots) := sig.slots.clone();
+  (mut(i) : usize) = usize(0);
+  while((i < slots.len()) && (i < written.len()) && (i < operands.len()), i = (i + usize(1)), {
+    if(!type_has_no_open_some(&written(i)) && !t_slot_is_borrow(&written(i)), {
+      match(
+        operand_type(&lx.b.body, operands(i)),
+        .Ok(t) => {
+          slots(i) = t;
+        },
+        .Err(_) => ()
+      );
+    });
+  });
+  match(
+    &sig.ty,
+    Rc(.Func(foralls, _, implicits, wheres, result, meta, variadic)) => _Sig(ty : Rc.new(TypeValueNode.Func(Rc.clone(foralls), shared_list(slots.clone()), Rc.clone(implicits), Rc.clone(wheres), Rc.clone(result), Rc.clone(meta), Rc.clone(variadic))), slots : slots, result : Rc.clone(sig.result)),
+    _ => sig.clone()
+  )
+});
+/// `operands` with every future among them moved: a call of the run time that
+/// takes a future ends it, whatever its type says about copies.
+_futures_moved :: (
+  fn(operands : ArrayList(Operand), slots : &ArrayList(TypeValue), ensures(moved.len() == old(operands.len()))) -> (moved : ArrayList(Operand))
+)({
+  mut(moved) := operands.clone();
+  (mut(i) : usize) = usize(0);
+  while((i < moved.len()) && (i < slots.len()), i = (i + usize(1)), {
+    if(!t_slot_is_borrow(&slots(i)) && type_implements_future(&slots(i)), {
+      match(
+        operands(i),
+        .Copy(place) => {
+          moved(i) = Operand.Move(place : place);
+        },
+        _ => ()
+      );
+    });
+  });
+  moved
+});
+/// The type the variable `name` of `declared` has at a call whose signature is
+/// `sig`: read off the slot or the result that names it. `.None` where neither
+/// says it.
+_read_at :: (fn(declared : &TypeValue, sig : &_Sig, name : &String, ensures(read.is_none() || is_function_type(declared))) -> (read : Option(TypeValue)))({
+  if(!is_function_type(declared), {
+    return(.None);
+  });
+  mut(open) := ArrayList(TypeBinding).new();
+  vars := _variables_of(declared);
+  (mut(i) : usize) = usize(0);
+  while(i < vars.len(), i = (i + usize(1)), {
+    match(
+      &vars(i),
+      Rc(.SomeT({ id : id, name : n })) => if((n.* == name.*) && (id.len() > usize(0)), {
+        open.push(TypeBinding(id : id.clone(), ty : .None, as_ : id.clone(), whole : false));
+      }),
+      _ => ()
+    );
+  });
+  mut(written) := sig_params(declared);
+  written.push(fn_result_slot(declared));
+  mut(insts) := sig.slots.clone();
+  insts.push(Rc.clone(sig.result));
+  if(open.is_empty() || (written.len() != insts.len()), {
+    return(.None);
+  });
+  bound := match(bind_from_instance(open, &written, &insts), .Ok(b) => b, .Err(_) => return(.None));
+  (mut(k) : usize) = usize(0);
+  while(k < bound.len(), k = (k + usize(1)), {
+    if(bound(k).ty.is_some(), {
+      return(bound(k).ty.clone());
+    });
+  });
+  .None
+});
 /// A direct call of a function that is no function value here: an `extern`
 /// (`instance` is `.None` and `def` its symbol) or one nothing resolved.
 _call_named :: (
@@ -1691,11 +1792,12 @@ _call_named :: (
     },
     true => try(_lower_args(lx, args, &sig.slots, &mut lends))
   );
-  type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, declared, &ArrayList(bool).new(), false));
-  f := lx.b.add_fn(_callee_name(node), def, declared, &sig.ty, &type_args, instance);
+  at_call := _at_operands(lx, declared, sig, &operands);
+  type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).Some(at_call.clone()), declared, &ArrayList(bool).new(), false));
+  f := lx.b.add_fn(_callee_name(node), def, declared, &at_call.ty, &type_args, instance);
   linkage := _linkage_of(lx, declared);
   lx.b.set_fn_linkage(f, linkage);
-  _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
+  _emit_call(lx, node, Callee.Direct(f : f), &_futures_moved(operands, &at_call.slots), &at_call.result, &lends, want)
 });
 // ---------------------------------------------------------------------------
 // A call through a `Dyn`
