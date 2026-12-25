@@ -1580,6 +1580,10 @@ canonical_module_path :: (fn(p : &String) -> String)({
   });
   Path.new(abs.as_str()).normalize().to_string()
 });
+/// Memo of `display_module_path`, by the path as a token spells it: the
+/// lowering asks for a position at every read of a variable, and each answer
+/// reads the working directory twice. The compiler never changes directory.
+(g_display_module_path_memo : RefCell(HashMap(String, Rc(String)))) = RefCell(HashMap(String, Rc(String))).new(HashMap(String, Rc(String)).new());
 /// The module path as an ID / DIAGNOSTIC spelling: `file://` stripped and,
 /// when the module lives under the working directory, relative to it.
 ///
@@ -1592,6 +1596,19 @@ canonical_module_path :: (fn(p : &String) -> String)({
 /// absolute path there makes every cached verdict machine-specific.
 /// See `issues/fixed/verify-report-fn-id-carries-file-scheme-absolute-path.md`.
 display_module_path :: (fn(p : &String) -> String)({
+  match(
+    g_display_module_path_memo.with({ p : &p.* }(m) => m.get(p).cloned()),
+    .Some(shown) => shown.*.clone(),
+    .None => {
+      shown := _display_module_path_of(p);
+      key := p.clone();
+      kept := Rc.new(shown.clone());
+      g_display_module_path_memo.with_mut({ key, kept }(m) => m.insert(key, kept));
+      shown
+    }
+  )
+});
+_display_module_path_of :: (fn(p : &String, ensures((shown.len() > usize(0)) || (p.len() == usize(0)))) -> (shown : String))({
   canon := canonical_module_path(p);
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.new());
   if(cwd_str.len() == usize(0), {
