@@ -13,8 +13,8 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string, bump_type_key_epoch, type_key_epoch } :: import("./string.yo");
 { resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, enum_is_recursive } :: import("./creators.yo");
 { is_type_hierarchy_type, is_unit_type, is_some_type, enum_decl_identity, is_prelude_enum_decl } :: import("./guards.yo");
-{ is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type, type_identity_slot, type_identity_slot_holds } :: import("./utils.yo");
-{ debug_knob } :: import("../utils.yo");
+{ is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type, type_mentions_open_parameter, type_identity_slot, type_identity_slot_holds } :: import("./utils.yo");
+{ debug_knob, parse_raw_int } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
 { panic } :: import("std/assert");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -1276,13 +1276,18 @@ nominal_instance_node_id :: (fn(t : &TypeValue) -> String)(
 /// (`register_trait_value_args`). No value's text is this one: a string's keeps
 /// its quotes.
 OPEN_VALUE_ARGUMENT :: "?";
+/// The text of an integer value argument written as `raw`: its value, so that
+/// `Tag(0x10)` is `Tag(16)`. `raw` itself where it does not fit an `i64`.
+integer_argument_text :: (fn(raw : &String, ensures(parse_raw_int(raw).is_some() || (r == raw.*))) -> (r : String))(
+  match(parse_raw_int(raw), .Some(n) => n.to_string(), .None => raw.clone())
+);
 /// The identity of a trait instance: its constructor, its type arguments
 /// (`Gate(bool)`) and its value arguments (`Tag(usize(3))`; `values` is
-/// `lookup_trait_value_args`' answer). Empty when an argument mentions a type
-/// variable or is an open value: such an instance is not told from another by
-/// its arguments.
+/// `lookup_trait_value_args`' answer). Empty when an argument mentions a
+/// parameter that is not bound, a type's or a value's (`Array(u8, N)`), or is an
+/// open value: such an instance is not told from another by its arguments.
 trait_instance_key :: (fn(ctor_fid : &String, args : &ArrayList(TypeValue), values : &ArrayList(String), ensures(!args.is_empty() || r.is_empty())) -> (r : String))({
-  if(args.is_empty() || args.iter().any(a => type_mentions_some_type(a)) || values.iter().any(v => (v.* == OPEN_VALUE_ARGUMENT)), {
+  if(args.is_empty() || args.iter().any(a => type_mentions_open_parameter(a)) || values.iter().any(v => (v.* == OPEN_VALUE_ARGUMENT)), {
     return(String.new());
   });
   out := ctor_fid.clone();
@@ -1296,5 +1301,5 @@ trait_instance_key :: (fn(ctor_fid : &String, args : &ArrayList(TypeValue), valu
   });
   out
 });
-export(type_key, OPEN_VALUE_ARGUMENT, trait_instance_key, stable_type_identity, _tk_resolve_arg_slot, enum_instance_node_id, nominal_instance_node_id);
+export(type_key, OPEN_VALUE_ARGUMENT, integer_argument_text, trait_instance_key, stable_type_identity, _tk_resolve_arg_slot, enum_instance_node_id, nominal_instance_node_id);
 export(TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled);

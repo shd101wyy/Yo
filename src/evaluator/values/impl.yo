@@ -110,7 +110,7 @@ pragma(Pragma.AllowUnsafe);
 { unsafe_claim_gate, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
 { type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer } :: import("../../types/utils.yo");
-{ type_key, trait_instance_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
+{ type_key, trait_instance_key, integer_argument_text, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
 { note_opaque_result } :: import("../../lowering-records.yo");
@@ -2593,7 +2593,7 @@ find_matching_generic_impl :: (
         try_match_generic_impl(concrete_type, &entry, env, true),
         // O7-b (GitHub #2215): an impl that ties an origin the bound leaves
         // fresh at each call does not satisfy it.
-        .Some(bs) => if(_entry_is_of_instance(&entry, &bs, trait_type), return(_o7b_entry_tie(&entry, trait_type).is_none())),
+        .Some(bs) => if(_entry_is_of_instance(&entry, concrete_type, &bs, trait_type), return(_o7b_entry_tie(&entry, trait_type).is_none())),
         .None => ()
       );
     });
@@ -3939,23 +3939,73 @@ MethodCandidate :: struct(
   owner : String
 );
 derive(MethodCandidate, Clone);
-/// The `trait_instance_key` of the trait `entry` implements, with the impl's
-/// binders bound to `bindings` (one per binder). Empty when the trait takes no
-/// argument, or one of them stays open.
-_entry_instance_key :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(TypeValue), ensures(r.is_empty() || !type_id_or_empty(&entry.trait_type).is_empty())) -> (r : String))({
+/// Whether the trait `entry` implements is one instance whatever the impl's
+/// binders are: it takes no argument, or none of them names a binder.
+_entry_names_instance :: (fn(entry : &GenericImplEntry, ensures(r || !type_id_or_empty(&entry.trait_type).is_empty())) -> (r : bool))({
+  id := type_id_or_empty(&entry.trait_type);
+  match(
+    lookup_trait_type_args(&id),
+    .Some(args) => !trait_instance_key(&entry.trait_key, &args, &lookup_trait_value_args(&id)).is_empty(),
+    .None => true
+  )
+});
+/// The value of the impl's binder number `k` in `values`, as text. None for a type
+/// binder.
+_binder_value_text :: (fn(values : &ArrayList(EvalValue), k : usize, ensures((k < values.len()) || r.is_none())) -> (r : Option(String)))(
+  match(values.get(k), .Some(Rc(.IntLit(raw))) => Option(String).Some(integer_argument_text(raw)), _ => Option(String).None)
+);
+/// The `trait_instance_key` of the trait `entry` implements, where the impl
+/// matched the receiver `concrete` with its binders bound to `bindings` and
+/// `values` (one of each per binder: `g_last_match_binding_vals`). Empty when the
+/// trait takes no argument, or one of them stays open: `Grid(T, N)` does for a
+/// value parameter `N`, except as `Self`, which is `concrete`.
+_entry_instance_key :: (fn(entry : &GenericImplEntry, concrete : &TypeValue, bindings : &ArrayList(TypeValue), values : &ArrayList(EvalValue), ensures(r.is_empty() || !type_id_or_empty(&entry.trait_type).is_empty())) -> (r : String))({
   id := type_id_or_empty(&entry.trait_type);
   if(id.is_empty(), {
     return(String.new());
   });
   args := match(lookup_trait_type_args(&id), .Some(a) => a, .None => return(String.new()));
+  mut(value_args) := lookup_trait_value_args(&id);
   mut(s) := subst_new();
   (k : usize) = usize(0);
   while((k < entry.forall_some_types.len()) && (k < bindings.len()), k = (k + usize(1)), {
-    match(&entry.forall_some_types(k), Rc(.SomeT({ name : n, frame_level : l })) => subst_add(&mut s, &n.*, l.*, &bindings(k)), _ => ());
+    match(
+      _binder_value_text(values, k),
+      // A value binder's entry in `bindings` is its type (`usize`), which is not
+      // what the argument is: it is bound as a length, and left a variable
+      // anywhere else.
+      .Some(text) => match(
+        parse_raw_int(&text),
+        .Some(n) => if(n >= i64(0), {
+          subst_add_len_var(&mut s, &entry.forall_names(k), usize(n));
+        }),
+        .None => ()
+      ),
+      .None => match(&entry.forall_some_types(k), Rc(.SomeT({ name : n, frame_level : l })) => subst_add(&mut s, &n.*, l.*, &bindings(k)), _ => ())
+    );
   });
+  subst_set_self(&mut s, &entry.receiver_type_pattern, concrete);
   bound := ArrayList(TypeValue).new();
-  for(&args, a => bound.push(substitute(&mut s, a)));
-  trait_instance_key(&entry.trait_key, &bound, &lookup_trait_value_args(&id))
+  (i : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    // The trait's own value argument, `Tag(N)`: recorded as the value's text, with
+    // `unit` among the types.
+    match(
+      _value_binder_named(entry, values, &args(i)),
+      .Some(text) => {
+        bound.push(t_unit());
+        value_args(i) = text;
+      },
+      .None => bound.push(substitute(&mut s, &args(i)))
+    );
+  });
+  trait_instance_key(&entry.trait_key, &bound, &value_args)
+});
+/// The value `values` gives the binder of `entry` that `arg` is. None when `arg`
+/// is not a value binder.
+_value_binder_named :: (fn(entry : &GenericImplEntry, values : &ArrayList(EvalValue), arg : &TypeValue, ensures(is_some_type(arg) || r.is_none())) -> (r : Option(String)))({
+  name := match(arg, Rc(.SomeT({ name : n })) => n.clone(), _ => return(Option(String).None));
+  match(entry.forall_names.iter().position(n => (n.* == name)), .Some(k) => _binder_value_text(values, k), .None => Option(String).None)
 });
 /// The id of the trait instance `c`'s impl implements: `Conv(u8)`'s, for an impl
 /// of `Conv(T)` matched at `T := u8`. The registry key when the program names
@@ -3984,12 +4034,13 @@ candidate_of_trait :: (fn(cands : &ArrayList(MethodCandidate), wanted : &TypeVal
 });
 /// Whether `entry`, matched with `bindings`, implements the instance `wanted` of
 /// its trait: `Gate(bool)` is not `Gate(i32)`. `true` where an argument on either
-/// side is open, which this does not judge.
-_entry_is_of_instance :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(TypeValue), wanted : &TypeValue, ensures(r || !type_id_or_empty(wanted).is_empty())) -> (r : bool))({
+/// side is open, which this does not judge. Asked right after the match, whose
+/// value binders it reads (`g_last_match_binding_vals`).
+_entry_is_of_instance :: (fn(entry : &GenericImplEntry, concrete : &TypeValue, bindings : &ArrayList(TypeValue), wanted : &TypeValue, ensures(r || !type_id_or_empty(wanted).is_empty())) -> (r : bool))({
   w_id := type_id_or_empty(wanted);
   w_args := match(lookup_trait_type_args(&w_id), .Some(a) => a, .None => return(true));
   w_key := trait_instance_key(&entry.trait_key, &w_args, &lookup_trait_value_args(&w_id));
-  own_key := _entry_instance_key(entry, bindings);
+  own_key := _entry_instance_key(entry, concrete, bindings, &g_last_match_binding_vals.with(xs => xs.clone()));
   w_key.is_empty() || own_key.is_empty() || (w_key == own_key)
 });
 // Memo for `_inject_forall_captures`: injections are ~99% duplicates (a
@@ -4487,10 +4538,7 @@ _find_methods_from_generic_impls_scan :: (
                 eprintln(`[fmg-get] recv_key=${type_key(resolved)} spec_key=${type_key(&fmg_spec_ty)} pattern=${type_key(&entry.receiver_type_pattern)}`);
               });
               entry_trait_id := type_id_or_empty(&entry.trait_type);
-              // A trait that takes no argument is its own instance.
-              names_instance := (
-                lookup_trait_type_args(&entry_trait_id).is_none() || !_entry_instance_key(&entry, &ArrayList(TypeValue).new()).is_empty()
-              );
+              names_instance := _entry_names_instance(&entry);
               results.push(
                 MethodCandidate(
                   method_type : fmg_spec_ty,
@@ -4507,7 +4555,7 @@ _find_methods_from_generic_impls_scan :: (
                   ),
                   instance_key : cond(
                     names_instance => String.new(),
-                    true => _entry_instance_key(&entry, &match_bindings)
+                    true => _entry_instance_key(&entry, resolved, &match_bindings, &match_binding_vals)
                   ),
                   owner : fmg_owner.clone()
                 )
