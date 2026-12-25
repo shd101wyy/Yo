@@ -60,8 +60,23 @@ registry keeps the origins its impl named (`_find_associated_type_in_impls`, and
 The refusing direction, a caller's LOCAL of that name, is
 `issues/2026-11-09-a-callers-local-named-like-an-impls-origin-breaks-the-methods-result.md`.
 
-## Fix direction
+## Fix
 
-Name hygiene, no new rule: a binder that no argument determined never reaches the caller's type under its spelling.
-Where the declared result or the impl's associated type names an impl binder, that origin is elided, as the callee's
-own are; the origins that came in with a type argument (`T := Tok(p)`) are the caller's and stay.
+Name hygiene, no new rule: what is newly refused was refused already under any other name.
+
+- `elide_callee_origin_names` also elides the origins the method's DEFINITION names in its result
+  (`_elide_declared_origins`, `src/evaluator/utils.yo`). It goes by position: where the definition has a type
+  variable (`Option(&(T, p))` at `T := Tok(p)`), the origin came with an argument, so it is the caller's and stays.
+  The definition is read through `specialized_base_of` (`_method_declared_result`, `src/evaluator/calls/function.yo`),
+  because a specialization's own type holds the caller's origins already.
+- An associated type read out of the impl registry gives the impl's binders a spelling no source can write (`p#@`)
+  before the type arguments go in (`_associated_type_for_callers`, `src/evaluator/values/impl.yo`).
+
+Not changed: a caller's LOCAL of that name is still E0951
+(`issues/2026-11-09-a-callers-local-named-like-an-impls-origin-breaks-the-methods-result.md`).
+
+## Test
+
+`tests/origins/unsound/impl-binder-name-{method-*,list-enumerate}.yo`, nine rows (`// expect: E0923`), each accepted
+before the fix. `impl-binder-name-right-*-pos.yo`, ten rows, are the right programs under both names, accepted before
+and after.
