@@ -235,11 +235,15 @@ _constant_part :: (fn(lx : &Lower, node : &AstExpr, ensures(match(&part, .Some(p
   part.steps.push(at);
   .Some(part)
 });
+/// Whether `ty` is the type of an untyped number, or of an array of them.
+_is_untyped_number :: (fn(ty : &TypeValue, ensures(!untyped || !is_function_type(ty))) -> (untyped : bool))(
+  match(ty, Rc(.Array(element, _, _)) => recur(&element.*), _ => (is_comptime_int_type(ty) || is_comptime_float_type(ty)))
+);
 /// The address of the whole object of the constant `v`, which holds `value` as
 /// a `ty`: one id is one object of the program. An untyped number is one
-/// object for each type it is lent at, so the id of a number says its type.
+/// object for each type it is lent at, so its id ends in that type.
 _constant_object :: (fn(lx : &mut Lower, v : &Variable, value : &EvalValue, ty : &TypeValue, ensures(match(address, .Static(_) => true, _ => false))) -> (address : Operand))({
-  id := match(value, Rc(.IntLit(_) | .FloatLit(_)) => `${var_key(v)} ${type_to_string(&step_base(ty))}`, _ => var_key(v));
+  id := if(_is_untyped_number(&variable_value_type(v)), `${var_key(v)} as ${type_key(&step_base(ty))}`, var_key(v));
   Operand.Static(id : lx.enter_static(id, &t_reference(ty, false), value_to_string(value), value))
 });
 /// The place of a part of a constant: the constant's object and the way into
