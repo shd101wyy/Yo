@@ -118,6 +118,7 @@
 { Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
 { open_variables } :: import("../loans/relate.yo");
 { place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
+{ literal_function } :: import("./aggregates.yo");
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
@@ -1388,6 +1389,63 @@ _enter_function :: (
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &def_ty, &def_flags, base.is_some()));
   .Ok(lx.b.add_fn(name, def, &_runtime_sig(&def_ty, &def_flags), sig, &type_args, Option(String).Some(fid)))
 });
+/// The function trait that `slot`, a parameter of a definition, is a function
+/// of: the one that its variable or its `Impl(...)` is bounded by. `.None` for
+/// another slot, and for a trait that spells an origin: that name is the
+/// callee's, and a body around the call has none for it.
+_trait_of_slot :: (
+  fn(
+    slot : &TypeValue,
+    ensures(match(&found, .Some(t) => match(t, Rc(.FnTraitT({ base_name : _ })) => true, _ => false), .None => true))
+  ) -> (found : Option(TypeValue))
+)({
+  bounds := match(slot, Rc(.SomeT({ bounds : b })) => b.required(), _ => return(.None));
+  (mut(only) : Option(TypeValue)) = .None;
+  (mut(i) : usize) = usize(0);
+  while(i < bounds.len(), i = (i + usize(1)), {
+    match(
+      &bounds(i),
+      Rc(.FnTraitT({ base_name : _ })) => {
+        if(only.is_some() || !spelled_origin_names(&bounds(i)).is_empty(), {
+          return(.None);
+        });
+        only = .Some(Rc.clone(bounds(i)));
+      },
+      _ => ()
+    );
+  });
+  only
+});
+/// Tell the body of each closure literal written as an argument of the call of
+/// `f` which slot it fills. The callee's definition says what the literal is
+/// called with and what its result holds, and a program writes neither in a
+/// literal; one that is bound to a name first is judged by its own type. A
+/// literal's record is a temporary of its own, which nothing else calls.
+_fill_slots :: (
+  fn(lx : &mut Lower, args : &ArrayList(AstExpr), operands : &ArrayList(Operand), f : FnRefId, requires((args.len() == operands.len()) && (usize(f) < lx.b.body.fns.len())), ensures(lx.literals.len() == old(lx.literals.len()))) -> Result(unit, Stop)
+)({
+  callee := lx.b.body.fns(usize(f)).clone();
+  slots := sig_params(&callee.def_sig);
+  mut(bound) := ArrayList(TypeArg).new();
+  (mut(a) : usize) = usize(0);
+  while(a < usize(callee.type_arg_count), a = (a + usize(1)), {
+    bound.push(lx.b.body.type_args(usize(callee.first_type_arg) + a).clone());
+  });
+  (mut(i) : usize) = usize(0);
+  while((i < args.len()) && (i < slots.len()), i = (i + usize(1)), {
+    if(!ast_expr_is_fn_call_of(&args(i), "=>", Option(usize).Some(usize(2))), {
+      continue;
+    });
+    slot := match(_trait_of_slot(&slots(i)), .Some(t) => t, .None => continue);
+    info := try(lx.info(&args(i)));
+    root := match(literal_function(&info), .Some(Rc(.FuncVal(data, _))) => Rc.clone(data.*.body), _ => continue);
+    held := match(&operands(i), .Move(at) => usize(at.*), .Copy(at) => usize(at.*), _ => continue);
+    if(lx.literal_fills(&root, &slot, &bound), {
+      lx.b.judge_by_slot(lx.b.body.places(held).local);
+    });
+  });
+  .Ok(())
+});
 /// The function `value` as an entry of the body's table where `node` names
 /// it and does not call it: the operand `fn` (the `roots` family's). `node`
 /// is any node whose known value is the function. A compile-time type
@@ -1486,6 +1544,7 @@ _call_function :: (
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
   f := try(_enter_function(lx, node, value, &declared, &sig.ty, name));
+  try(_fill_slots(lx, args, &operands, f));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
 });
 /// The call `node`, `recur(...)`, of the function whose body is lowered.
@@ -1519,6 +1578,7 @@ _call_self :: (
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &def_ty, &flags, instance != def));
   f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &flags), &sig.ty, &type_args, Option(String).Some(instance));
+  try(_fill_slots(lx, args, &operands, f));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
 });
 /// Where the code of the function of type `declared` is: an extern's

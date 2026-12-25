@@ -113,7 +113,7 @@
   prov_synth,
   token_position
 } :: import("../../yir/body.yo");
-{ place_type, step_base, step_type } :: import("../../yir/place-type.yo");
+{ place_type, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
 { YirKind } :: import("./kinds.yo");
 // ---------------------------------------------------------------------------
 // What a lowering is asked and what it answers
@@ -290,8 +290,12 @@ BodySpec :: struct(
   (instance_fn : Option(String)) ?= .None,
   /// In an instance, the function type of the DEFINITION (the registry's,
   /// by the original function's id): the slots the signature's origin rows
-  /// are read from (`Lower.definition_slot`).
+  /// are read from (`Lower.definition_slot`). In a literal written as an
+  /// argument, the slot that it fills, as the callee's definition writes it:
+  /// `Fn(x : &T) -> T` says that the result holds what `T` does and not `x`.
   (def_fn_ty : Option(TypeValue)) ?= .None,
+  /// In such a literal, what the variables of the slot are at the call.
+  (slot_args : ArrayList(TypeArg)) ?= ArrayList(TypeArg).new(),
   /// The function id under which the definition's signature is registered
   /// (its clauses, its parameters' type expressions): the published one,
   /// where `func_value` is a stand-in made for the evaluation of the body.
@@ -1151,7 +1155,7 @@ impl(
         while(d < declared.*.items.len(), d = (d + usize(1)), {
           slots.push(Rc.clone(&declared.*.items(d)));
         });
-        slots.push(fn_result_slot(&definition));
+        match(sig_result(&definition), .Some(found) => slots.push(found), .None => ());
       },
       .None => ()
     );
@@ -1313,7 +1317,7 @@ impl(
         params := fn_param_slots(&definition);
         match(params.*.items.get(i).cloned(), .Some(found) => found, .None => return(Rc.clone(own.*)))
       },
-      .None => fn_result_slot(&definition)
+      .None => match(sig_result(&definition), .Some(found) => found, .None => return(Rc.clone(own.*)))
     );
     wanted := match(positions(&mut self.types, &type_view(ty)), .Ok(t) => t.positions.len(), .Err(_) => return(Rc.clone(own.*)));
     view := TypeView(ty : Rc.clone(&declared), bindings : self.bindings.clone());
@@ -2590,6 +2594,22 @@ impl(
       true => .None
     )
   ),
+  /// The literal of `root` fills `slot`, a function trait as the callee's
+  /// definition writes it, whose variables are `args` at the call: its body is
+  /// judged by that. `false` when no literal of `root` waits.
+  literal_fills : (
+    fn(self : &mut Self, root : &AstExpr, slot : &TypeValue, args : &ArrayList(TypeArg), ensures(self.literals.len() == old(self.literals.len()))) -> (found : bool)
+  )({
+    (mut(i) : usize) = usize(0);
+    while(i < self.literals.len(), i = (i + usize(1)), {
+      if((self.literals(i).kind == BodyKind.Closure) && (ast_expr_id(self.literals(i).root) == ast_expr_id(root)), {
+        self.literals(i).def_fn_ty = .Some(Rc.clone(slot.*));
+        self.literals(i).slot_args = args.clone();
+        return(true);
+      });
+    });
+    false
+  }),
   /// The walk reached a closure, `io.async`, `gen` or `coro` literal whose
   /// capture record is the aggregate the caller just built: its body is
   /// lowered as a body of its own, with a `captures` local of type
