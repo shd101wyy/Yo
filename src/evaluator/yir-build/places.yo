@@ -28,7 +28,7 @@
 { LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, body_is_closed } :: import("../../yir/body.yo");
 { place_type, step_base, step_type, has_drop_glue } :: import("../../yir/place-type.yo");
 { YirKind, RefForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, head_of, var_key } :: import("./walk.yo");
+{ Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, stored_type, run_time_type, head_of, var_key } :: import("./walk.yo");
 /// Whether a binding named `name` of type `ty` is a C object that a
 /// `c_include` declared (`stdout`, `errno`, `SIZE_MAX`,
 /// `memory_order_release`): the registry holds every type declared under
@@ -142,14 +142,15 @@ place_of_variable :: (
 /// value's, as diagnostics print it, and its type the run-time type the
 /// evaluator converted the node to (`(z : i32) = 5` records `i32` for the
 /// `comptime_int` literal), else the node's. A constant still typed at
-/// compile time takes the type of the slot it is stored in (`deliver`).
+/// compile time takes the type of the slot it is stored in (`deliver`); the
+/// elements of a table have the types they are stored with (`stored_type`).
 lower_const :: (
   fn(lx : &mut Lower, node : &AstExpr, ensures(match(&r, .Ok(got) => match(got, .Value(_) => true, _ => false), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   info := try(lx.info(node));
   text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `a constant was asked of a node with no known value`, node))));
   ty := match(expr_info_converted_runtime_type(&info), .Some(converted) => converted, .None => info.ty());
-  .Ok(Lowered.Value(operand : Operand.Const(id : lx.b.add_const(ast_expr_id(node), &ty, text))))
+  .Ok(Lowered.Value(operand : Operand.Const(id : lx.b.add_const(ast_expr_id(node), &stored_type(&ty, false), text))))
 });
 /// The place of the `::` constant `node` names: a constant has one object,
 /// of static storage, and where a place is asked of it (the collection of
@@ -167,7 +168,7 @@ static_place :: (
   fn(lx : &mut Lower, node : &AstExpr, v : &Variable, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Option(PlaceId), Stop)
 )({
   info := try(lx.info(node));
-  ty := info.ty();
+  ty := run_time_type(&info);
   value := match(info.value(), .Some(known) => known, .None => return(.Ok(.None)));
   if(is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || is_comptime_string_type(&ty) || is_type_value(&info.value()) || is_function_type(&ty) || has_drop_glue(&ty), {
     return(.Ok(.None));
@@ -411,7 +412,7 @@ lower_path :: (
       // bare `&str` field): `_reference_field_read_place` in
       // exprs/property-access.yo. The referent is one `deref-ref` further.
       field_ty := try(_base_of(lx, place, node));
-      if(ref_depth(&field_ty) == (ref_depth(&info.ty()) + usize(1)), {
+      if(ref_depth(&field_ty) == (ref_depth(&run_time_type(&info)) + usize(1)), {
         place = lx.b.project(place, Step.DerefRef(is_mut : t_slot_is_mut_ref(&field_ty)));
       });
     }
