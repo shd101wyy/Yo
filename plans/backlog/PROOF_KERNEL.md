@@ -33,7 +33,7 @@ this document, *Estimate* a figure nobody has measured, *Judgment* an assessment
 
 K-D6 corrects two answers given to the maintainer on 2026-12-19, which said that mathematical integers in a
 clause were required before the freeze. They are not. From K0 the run-time assert is what a clause means, and a
-proof has to be about that same meaning. The freeze at v0.2.94 owes this plan no surface change.
+proof has to be about that same meaning. This plan needs no change to the language.
 
 ## 2. What it reverses
 
@@ -307,7 +307,7 @@ reachable: the theory is fixed and documented; `nanoda_lib` and `lean4lean` are 
 checkers to read, both under the Apache License 2.0, so a port carries their notice; and the arena's suite says
 yes or no for each of 248 exports without a person judging. Two things can break the schedule: a program of this
 size and shape will meet compiler bugs, each of which is filed and fixed first; and Mathlib's size is a test of
-memory and speed that the suite is not. None of them gates the freeze or v0.3.0: the kernel adds a command and a
+memory and speed that the suite is not. None of them gates v0.3.0: the kernel adds a command and a
 std module and changes nothing that exists, so a slip moves a sentence in the release notes and no date.
 
 **The spike (KS), and why it goes before K3 (maintainer, 2026-12-19; amended 2026-12-21 after issue #2597).** K3
@@ -528,7 +528,7 @@ version, time and memory on the same pinned export, measured in K3's job and pub
    performance and memory are optimized later), and a measurement there would mislead: std has 9 `ensures` and `src/` few, just
    before a spec becomes mandatory for 8,541 functions (issue #2597, finding 4). It is owed during the sweep of
    std, on a hot module specified at full density, split by kind (`requires`, `ensures`, the copies `old`
-   keeps). *Recommendation:* no setting that drops a kind of check is decided before the freeze. K-D2 stands:
+   keeps). *Recommendation:* no setting that drops a kind of check is decided before that measurement. K-D2 stands:
    every clause that can run is asserted in every build. A `requires` and the guard of a partial operation stay
    in every build whatever the numbers say, because they are what a caller's mistake meets.
 
@@ -644,7 +644,7 @@ this section is the later one; the rows it amends say so.
 | K-D10 | **Erasure is per check, and a premise counts only if something enforces it** (§11.5). A `requires` stays at its function's entry until a call site can choose an unchecked entry (KE2). No setting removes a check in a `yo test` build |
 | K-D11 | **A verdict is a function of the obligation, the compiler's version and the target.** Every limit is a count of steps and a constant of the version; no wall clock decides a verdict, so two machines print the same C. A build that erases prints how many checks it removed and the hash of that set |
 | K-D12 | **Z3 stays in CI until K6**, as tests only. The Lean encoder is added beside `encode.yo` and both read the VC IR; K4 no longer deletes `encode.yo` or `z3.yo`. It amends K-D2's "until K4" (the maintainer's option B of 2026-12-21). *Asked of the maintainer on 2026-12-24 and not answered yet: it reverses their decision, so until they answer nothing is built on it, and K4 is weeks away* |
-| K-D13 | **The freeze of v0.2.95 to v0.2.99 admits KR and KE.** Neither changes which programs are accepted or what one means, and with the default `keep` the C is unchanged. Neither holds a release of the YIR campaign |
+| K-D13 | **KR and KE land during the YIR campaign, v0.2.95 to v0.2.99.** (*Amended 2026-12-25:* it amended a feature freeze, and there is none, `AGENTS.never-freeze`.) Neither changes which programs are accepted or what one means, and with the default `keep` the C is unchanged. Neither holds a release of the YIR campaign |
 | K-D14 | **An index states its bound as a `requires`** (2026-12-24, on the coverage lane's question). `Index` gains an observer `has_index(self, idx : &Idx) -> bool` with the default `true`, `index` and `index_mut` state `requires(self.has_index(&idx), "index out of bounds")`, and `IndexMut` requires `Index`. std's positional containers define the observer and lose their `if` and panic; a map by key keeps the default. No precondition is inferred from a guard and a panic |
 
 ### 11.2 The stages

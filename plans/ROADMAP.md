@@ -35,7 +35,7 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.94 | **The surface of 0.3 freezes.** Raw operations need `unsafe(...)` and no file pragma grants them, a contract clause states one thing, and a package with a `spec-baseline.tsv` is held to written specs. YIR starts, off by default. | The open pieces listed below |
+| v0.2.94 | **Three rules an author meets.** Raw operations need `unsafe(...)` and no file pragma grants them, a contract clause states one thing, and a package with a `spec-baseline.tsv` is held to written specs. YIR starts, off by default. | The open pieces listed below |
 | v0.2.95 | **Every body that does not suspend is lowered to YIR**, and the loan-facts pass runs beside the borrow checker on every develop battery (B3). Neither changes a result yet. A list in an `ensures`, an `invariant`, or the `where` of a `trait` or a `derive` is refused (E0957). Every build checks Yo's own layout of each type against the C compiler's, the first step of the LLVM backend. | Checkpoint CK1 (§14.4). It also decides whether the printer goes on, or waits and v0.3.0 is cut after B4 |
 | v0.2.96 | **The loan-facts pass becomes the borrow checker** (B4) and closes the S1s that wait for it. The C of a body that does not suspend can be printed from YIR, behind a knob; so can its LLVM IR, with C for each function the LLVM printer lacks. | B4's gate ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.3); a late B4 holds v0.3.0 and not the printer |
 | v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. The LLVM printer builds the test suite and std on Linux with no function left to C. | The compiler builds itself through YIR alone |
@@ -43,7 +43,7 @@ v0.2.100; "G-L" is its gate for one platform
 | v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
 | v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, 20 develop batteries over 4 days |
 | v0.2.101 | Only if needed: **Windows flips**, and the release's own binaries are built through LLVM. | G-L on Windows. Holds v0.3.0 for neither: else v0.3.1 |
-| v0.3.0 | **The release that starts the 0.3 surface**: the notes for the whole v0.2 series and the docs pass. | LLVM has been the default for 4 days and 15 batteries. Between about 2027-02-01 and 2027-03-11 (a judgment, LLVM_BACKEND §8; two weeks later than without the backend). If G-L does not hold by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C |
+| v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. | LLVM has been the default for 4 days and 15 batteries. Between about 2027-02-01 and 2027-03-11 (a judgment, LLVM_BACKEND §8; two weeks later than without the backend). If G-L does not hold by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C |
 
 **LLVM becomes the default before v0.3.0, platform by platform, and the C
 backend stays maintained** (maintainer, 2026-12-25;
@@ -63,13 +63,13 @@ statement that nothing runs is E0410; the C integer types abort on overflow; the
 first bodies lowered to YIR (`YO_YIR`); and fixes of S1s and S2s in origins,
 drops and contracts.
 
-Open, in the freeze:
+Open:
 
 - `Pragma.AllowUnsafe` and the raw-pointer flow rule are deleted, and `Io` and `Allocator` keep their pointers private: step UA-B ([`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) §3, [`VERDICTS-133`](verdicts/VERDICTS-133-raw-pointer-flow-rule.md)).
 - The C compiler checks each used `c_include` declaration against its header, E0638 ([`VERDICTS-121`](verdicts/VERDICTS-121.md) Q4).
 - `Index` states its bound as a `requires`, so an index check can be proved ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md) K-D14).
 - std's `expect` and `expect_err` state their message as `requires(cond, msg)`'s (`VERDICTS-112.requires-message`).
-- A type definition names every origin it holds, rule O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)): built on a branch and on hold. If it misses the freeze, its §6 says who picks the release.
+- A type definition names every origin it holds, rule O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)): built on a branch and on hold until a ruling picks its release (its §6).
 
 Open fixes:
 
@@ -78,19 +78,19 @@ Open fixes:
 - An `Impl(Trait)` value keeps its type through every generic call (S1).
 - Two generic impls of one trait are told apart (S1), and a contracted generic function keeps its own locals (S2).
 
-Beside the freeze, and holding nothing: more of LOWERED_IR's steps 0 and 1, off by default, and the first proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KY (obligations from YIR) is open.
+Beside these, and holding nothing: more of LOWERED_IR's steps 0 and 1, off by default, and the first proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KY (obligations from YIR) is open.
 
 ### Rules until v0.3.0
 
-- **Three things freeze**: the syntax, the types, the std API and the contract rules at v0.2.94; which programs the borrow rules accept at v0.2.96; the printed C changes at v0.2.98 and nothing is promised of it ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14.8).
-- **v0.2.95 to v0.2.99 add no feature.** Three exceptions, and none changes a default: KR, KE ([`VERDICTS-136`](verdicts/VERDICTS-136-prove-and-erase-in-stages.md)), and `--backend` with `--emit-llvm` in v0.2.98 (VERDICTS-137).
-- **No new accepted origin surface until B3**, and from then the freeze holds it until after v0.3.0 ([`VERDICTS-130`](verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5).
+- **The language is never frozen**, at v0.3.0 or at any other release (maintainer, 2026-12-25; `AGENTS.never-freeze`). A change to the syntax, a type, std or a rule lands in the release it is ready for, under "Changing the language" below. Nothing is rushed into a release, or dropped from the plan, because a later one would be too late.
+- **What must be written in both emitters waits for v0.2.99**, when the old one is deleted: a new emitted form, a new builtin head, a change to where a drop runs that fixes no S1. It is a limit on double work, and an item worth the cost is let through ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14.8).
+- **No new accepted origin surface until B3** ([`VERDICTS-130`](verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5): the old borrow checker is being replaced, and a rule added to it is thrown away.
 - **An S1 whose fix would be a new rule in the old borrow checker waits for the pass** and is a known issue in each release's notes ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §12).
 - **When lanes or build slots are short**: first the step the YIR campaign is on, then the S1s that are fixed now, then the kernel track, then the LLVM lanes, then the rest. Once the frames step (v0.2.97) is merged, the LLVM lanes go before the kernel track except KR and KE, because v0.3.0 then waits for them (LOWERED_IR §14.8, §16.1).
 
 ## v0.3.0
 
-**The surface it starts with:** values and origins; errors as values with
+**The language it ships with:** values and origins; errors as values with
 `try`; `Io` as a value; a static `Impl(Future)` plus `BoxFuture`; `gen` and
 `coro`; `global_allocator`; `for` beside `while`, each with its
 `invariant(...)` in the head; `logic` and `lemma`, which nothing checks until
@@ -148,9 +148,10 @@ releases its gate needs (SERIES_0_3 §6).
 Small std and tool items fill any release, and six breaking changes wait for a
 verdict (SERIES_0_3 §7).
 
-### Changing the surface in 0.3.x
+### Changing the language
 
-v0.3.0 starts the 0.3 surface and does not close it. A breaking change needs a
+The language is never frozen, so this holds for every release, v0.2.x included.
+A breaking change needs a
 row in [`DECISIONS.tsv`](DECISIONS.tsv), a `yo fix` migration or a coded
 diagnostic that names the repair, the docs in the same PR, and a bullet under
 `### Breaking changes`; the fix of an S1 needs only the bullet. The full rule is
