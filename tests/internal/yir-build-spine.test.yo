@@ -96,9 +96,10 @@ _BLOCKS :: "same :: (fn(x : i32) -> i32)({\n  x\n});\ninner :: (fn(b : Box(i32),
 /// scrutinee, a tuple), and a returned reference is the evaluator's
 /// `addr_of`, a builtin: those places are in the families' goldens.
 _PLACES :: "Pair :: struct(a : i32, b : i32);\n(mut(g_count) : i32) = i32(0);\nfield :: (fn(p : Pair) -> i32)({\n  p.b\n});\nthrough :: (fn(p : &Pair) -> i32)({\n  p.b\n});\npointee :: (fn(r : &i32) -> i32)({\n  r.*\n});\ntwice :: (fn(r : &(&i32)) -> i32)({\n  r.*.*\n});\nowned :: (fn(b : Box(Pair)) -> i32)({\n  b.*.a\n});\nheld :: (fn(t : Tuple(&i32, &Pair)) -> i32)({\n  t.1.b\n});\nsecond :: (fn(t : Tuple(i32, bool)) -> bool)({\n  t.1\n});\ncount :: (fn() -> i32)({\n  g_count\n});\n";
-/// A field a struct names `*`, and the payload of a bare cell primitive, read
-/// and written: `deref-own`, as through the handle over it.
-_CELLS :: "pragma(Pragma.AllowUnsafe);\nStar :: struct((*) : i32);\nread :: (fn(s : &Star) -> i32)({\n  s.*.*\n});\nwrite :: (fn(s : &mut Star) -> unit)({\n  s.*.* = i32(3);\n});\ncell :: (fn() -> i32)({\n  c := unsafe(__yo_cell(i32))(i32(5), .None);\n  c.* = i32(6);\n  c.*\n});\ninside :: (fn(c : &unsafe(__yo_cell(Star))) -> i32)({\n  c.*.*.*\n});\n";
+/// A field a struct names `*`, the payload of a bare cell primitive, read
+/// and written (`deref-own`, as through the handle over it), and a field of
+/// an enum's one variant.
+_CELLS :: "pragma(Pragma.AllowUnsafe);\nStar :: struct((*) : i32);\nread :: (fn(s : &Star) -> i32)({\n  s.*.*\n});\nwrite :: (fn(s : &mut Star) -> unit)({\n  s.*.* = i32(3);\n});\ncell :: (fn() -> i32)({\n  c := unsafe(__yo_cell(i32))(i32(5), .None);\n  c.* = i32(6);\n  c.*\n});\ninside :: (fn(c : &unsafe(__yo_cell(Star))) -> i32)({\n  c.*.*.*\n});\nOnly :: enum(One(n : i32, m : i32));\nsole :: (fn(e : &Only) -> i32)({\n  e.m\n});\n";
 /// A raw pointer where a reference is wanted: the evaluator takes a `*(T)`
 /// as the value of a `-> &T` body (`ArrayList.index` answers
 /// `_ptr.add(idx)`) and records no step, so the delivery writes
@@ -190,11 +191,11 @@ test("yir build, spine: `e.f`, `e.*` through a reference, a `Box` and a referenc
   assert(run.bodies == usize(9), "a body of the program was not lowered");
   assert(_matches_golden("places", &run, io), "the dumps differ from tests/yir/dump/spine/places.yir");
 });
-test("yir build, spine: a field named `*` and the payload of a bare cell are places", {
+test("yir build, spine: a field named `*`, the payload of a bare cell and a field of an enum's one variant are places", {
   run := _lower("cells", _CELLS, YirMode.All, io);
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
-  assert(run.bodies == usize(4), "a body of the program was not lowered");
+  assert(run.bodies == usize(5), "a body of the program was not lowered");
   assert(_matches_golden("cells", &run, io), "the dumps differ from tests/yir/dump/spine/cells.yir");
 });
 test("yir build, spine: the origins of a signature's parameters are named", {

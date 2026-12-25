@@ -271,6 +271,30 @@ check_place_type :: (
     .Err(_) => .Err(lx.fault("place-type", `a step of the place does not fit the type it is applied to`, node))
   )
 });
+/// The first index of `label` in `labels`.
+_label_at :: (fn(labels : &ArrayList(String), label : &String, ensures(match(at, .Some(i) => (labels(usize(i)) == label.*), .None => true))) -> (at : Option(u32)))({
+  (mut(i) : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    if(labels(i) == label.*, {
+      return(Option(u32).Some(u32(i)));
+    });
+  });
+  .None
+});
+/// The step from a value of type `base` to its member `label`: a field
+/// (`field_index`), or a field of the variant of an enum that has ONE
+/// variant. With more, the value may hold another variant, and the form is
+/// not one a body can have.
+_member_step :: (fn(base : &TypeValue, label : &String, ensures(match(&step, .Some(s) => match(s, .Field(_) => true, .Payload(v, _) => (v.* == u32(0)), _ => false), .None => true))) -> (step : Option(Step)))(
+  match(
+    base,
+    Rc(.EnumT({ variant_field_labels : by_variant, is_reference_semantics : is_ref })) => cond(
+      (is_ref.* || (by_variant.*.items.len() != usize(1))) => Option(Step).None,
+      true => match(_label_at(&by_variant.*.items(usize(0)).*.items, label), .Some(i) => Option(Step).Some(Step.Payload(variant : u32(0), i : i)), .None => Option(Step).None)
+    ),
+    _ => match(field_index(base, label), .Some(i) => Option(Step).Some(Step.Field(i : i)), .None => Option(Step).None)
+  )
+);
 /// The index of the field `label` in the type `base` (already read through
 /// `step_base`): its position in a struct's or a union's labels, or in a
 /// tuple's, whose fields are also named by their number.
@@ -288,12 +312,7 @@ field_index :: (
     Rc(.Tuple(fl, _)) => Rc.clone(fl),
     _ => return(Option(u32).None)
   );
-  (mut(i) : usize) = usize(0);
-  while(i < labels.*.items.len(), i = (i + usize(1)), {
-    if(labels.*.items(i) == label.*, {
-      return(Option(u32).Some(u32(i)));
-    });
-  });
+  match(_label_at(&labels.*.items, label), .Some(i) => return(Option(u32).Some(i)), .None => ());
   // `t.0`: a tuple's field by its number.
   match(
     base,
@@ -418,13 +437,13 @@ lower_path :: (
         base = try(_base_of(lx, place, node));
         through = match(&base, Rc(.Reference(_, _, _)) => true, _ => false);
       });
-      index := match(field_index(&base, &label), .Some(i) => i, .None => return(.Err(lx.unlowered(node))));
+      step := match(_member_step(&base, &label), .Some(found) => found, .None => return(.Err(lx.unlowered(node))));
       // A field the type does not reach by one step (a counted cell's, whose
       // payload is behind `deref-own`) is not this form.
-      if(step_type(&lx.b.body, &base, Step.Field(i : index)).is_err(), {
+      if(step_type(&lx.b.body, &base, step).is_err(), {
         return(.Err(lx.unlowered(node)));
       });
-      place = lx.b.project(place, Step.Field(i : index));
+      place = lx.b.project(place, step);
       // A field that is a reference is typed as what it refers to, unless
       // the node is the field itself (a store's target, a lend's operand, a
       // bare `&str` field): `_reference_field_read_place` in
