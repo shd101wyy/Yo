@@ -25,9 +25,9 @@ it had wrong.
 
 Touches: LOWERED_IR.L-D1, LOWERED_IR.L-D7, TARGET_TRIPLES.rust-triple, PROOF_KERNEL.K-D13
 
-`L-D1` gains a reader. `L-D7`'s freeze stands, and a second reader of the form is stated not to be what it freezes
-(LOWERED_IR §16). `rust-triple` is kept: the backend is a flag, never a triple. `K-D13` is kept: the freeze of
-v0.2.95 to v0.2.99 admits one more thing, a second printer that changes no default.
+`L-D1` gains a reader. `L-D7`'s fixes-only rule for the old emitter stands, and a second reader of the form is stated
+not to fall under it (LOWERED_IR §16). `rust-triple` is kept: the backend is a flag, never a triple. `K-D13` is kept, without
+the freeze it amended (`AGENTS.never-freeze`).
 
 ## 1. The decisions
 
@@ -41,7 +41,7 @@ v0.2.95 to v0.2.99 admits one more thing, a second printer that changes no defau
 | LB-D6 | What stays C? | **Everything only C can say.** The runtime templates, mimalloc, every name of a `c_include` (a macro, an inline function, a renamed symbol), a varargs body, the `main` wrapper. They are in the C unit, which the C backend's own printers write (§3.5) |
 | LB-D7 | Undefined behaviour? | **The printer writes no flag, attribute or `unreachable` whose condition it has not established.** Each one it ever writes is a row of §3.6 with its proof and its switch |
 | LB-D8 | What of the facts C cannot say? | **None before v0.3.0.** `noalias`, `dereferenceable`, `!range` and `llvm.assume` are worth having (M: 3.1x on a struct updated through `&mut`), and each rests on the borrow checker or the prover being right. They come after B4 has decided for a release, each behind its own gate (§3.7) |
-| LB-D9 | A machine without clang? | **An error that names the two remedies, never a switch of backend.** The default backend is a function of the target alone. No toolchain is bundled before v0.3.0; `zig cc` reads IR (M), so a later bundle can be Zig's (§3.9) |
+| LB-D9 | A machine without clang? | **An error that names the two remedies, never a switch of backend.** The default backend is a function of the target alone. *Amended 2026-12-25:* Yo bundles its own clang and lld, the default driver ([`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md), VERDICTS-138); "no toolchain is bundled before v0.3.0" is deleted |
 | LB-D10 | When does it start? | **Now, beside the YIR campaign, as a reader of the form** with the status KY has (LOWERED_IR §16). It is one step behind the C printer and in no gate of the campaign. YIR gains four things while its lanes are open (§4) |
 
 ## 2. What "like Zig" means
@@ -130,7 +130,10 @@ in it, was read by LLVM 15, 17 and 18 to 23 (M): eight major versions. What is n
 with an error that names the construct (M): `getelementptr inbounds nuw` before 19, `captures(none)` before 20, the
 one-argument `llvm.lifetime` of 22 before 22, and the debug records (`#dbg_value`) that clang 19 writes, by 18. So
 the printer writes the old spelling wherever every reader takes it, and a spelling that must differ is a row keyed by
-the clang it will hand the file to (the driver already asks each compiler for its version).
+the clang it will hand the file to (the driver already asks each compiler for its version). In `text.yo` the table is
+`SPELLINGS`: every intrinsic and attribute the text names, each with one row from clang 18 on. No row for a newer clang
+exists, because none was needed (M: clang 18.1.8, 19.1.7, 20.1.8, 21.1.8 and 22.1.8 read one text that uses every
+instruction the writer has, at `-O0` and `-O2`, and the program gave C's answers; `zig cc` 0.16.0 too).
 
 **What the measurement says of bitcode.** The promise runs one way. Bitcode written by LLVM 15 was read by 15, 17 and 18
 to 23; bitcode written by 21 was refused by 18 (`Unknown attribute kind (102)`) (M). So the fallback, if it is built,
@@ -257,6 +260,11 @@ nothing to IR). So:
 
 Everything in §3.7 becomes such a row when its time comes.
 
+**Open, for `ll-debug` and the Windows gate:** a function with `nounwind` and without `uwtable` gets no unwind table (M:
+clang 21.1.8 for x86_64 Linux writes no `.eh_frame` for the writer's text, and writes one for the same text with `uwtable`
+and for C). clang's C front end adds the attribute there; the writer does not. Whoever needs a backtrace without debug
+information, or Windows x64's stack walk, adds it as a row.
+
 ### 3.7 Speed: what was missed, and why it waits
 
 The proposal said "performance is not a reason", from one loop. Measured again over six kernels (M, §11):
@@ -357,8 +365,10 @@ It never falls back to C by itself: a program must not change its backend becaus
 **The floor is clang 18**: the oldest whose driver, LTO and sanitizers were tried. The plain text was read back to
 LLVM 15 (M), so the floor can move down when a leg runs an older clang; it is not claimed before.
 
-**No bundle before v0.3.0.** A self-contained download is a separate piece of release engineering with its own gate,
-and the flip does not need it. When it is taken up, the candidates are Zig's own download as the toolchain (one file
+**The bundle is its own plan** (amended 2026-12-25): the maintainer decided that Yo ships its own clang and lld before
+v0.3.0, and [`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md) holds the design
+([`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md)). It is a separate piece of release engineering
+with its own gate, and the flip does not wait for it. The candidates weighed here were Zig's own download as the toolchain (one file
 per host with clang, lld and every libc; nothing to build; no ASan runtime; and Zig intends to move clang out of its
 main binary one day) and a clang and lld built per host. The proposal's "the bundle cannot be made from Zig" came from
 a wrong flag. Sizes in MB of 10^6 bytes (M, from LLVM's own release binaries of 23.1.5, which hold every target;
@@ -411,8 +421,7 @@ Emscripten's POSIX) is still needed for that, and W1's Yo runtime is unchanged. 
 
 ### 3.11 The surface
 
-The 0.3 freeze (v0.2.94) admits this by the maintainer's decision of 2026-12-25, as it admitted KR and KE: one flag,
-one build field, one emit flag, the error of §3.9. No syntax, no type, no std function a program calls.
+One flag, one build field, one emit flag, the error of §3.9. No syntax, no type, no std function a program calls.
 
 | Surface | Meaning |
 | --- | --- |
@@ -458,7 +467,7 @@ are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,0
 | --- | --- | --- | --- | --- |
 | `ll-layout` | `type_shape`, `layout_of`, the scalar table per triple, the `_Static_assert` oracle and its CI knob | `src/codegen/layout/`; the PR that makes `types/generation.yo` print from the shape, announced, byte-identical C | nothing; starts now | 1,200 to 2,000 |
 | `ll-abi` | the four families; the script that compares with clang's `declare` lines for every triple | `src/codegen/llvm/abi*.yo`, `scripts/abi-oracle.sh` | `ll-layout`; R1 | 1,200 to 2,000 |
-| `ll-writer` (one author; the interface of this plan) | the writer interface, the text serializer, the version table | `src/codegen/llvm/writer.yo`, `text.yo` | nothing; starts now | 600 to 1,000 |
+| `ll-writer` (one author; the interface of this plan) | the writer interface, the text serializer, the version table. **Landed** for v0.2.95: the interface is the comment of `writer.yo` and its methods, `tests/llvm/program.ll` shows its text, and `tests/internal/llvm-text-clang.test.yo` has a clang read, link and run it | `src/codegen/llvm/writer.yo`, `text.yo` | nothing | 1,650, with its comments and contracts (estimate: 600 to 1,000) |
 | `ll-body` (two or three lanes by family, as the C printer has) | places as offsets, operands, `prim`, `cast`, `check`, aggregates, calls, control flow from `graph.yo`, `drop` as a call of the glue | `src/codegen/llvm/{places,ops,calls,control}.yo` | the writer. Its tests build bodies with the `BodyBuilder` constructors, so they run on the seed with no stage 1; these files keep the import rule of `src/yir/` | 4,500 to 6,500 |
 | `ll-driver` | IR chunks in the chunked layout, the header's helpers made external in chunk 0, the clang command, the third entry of the switch, the fallback count | `src/codegen/llvm/driver.yo`; lines in `chunk-assembly.yo` and in the driver part of `src/cli.yo` | `p-reach` and the switch of the campaign (R4) | 1,000 to 2,000 |
 | `ll-boundary` | the `c_include` functions, C objects, `Foreign`, the facts probe and its cache | `src/codegen/llvm/boundary.yo`, `probe.yo` | A1 | 1,000 to 1,800 |
@@ -610,7 +619,8 @@ count of G-L starts again and the missing oracle is added first; a second one ho
 ## 9. Not measured, not verified
 
 - **The time `yo` takes to print IR**, and the size and compile time of the IR of Yo's own printer. §3.8 compares C with
-  the IR clang makes of the same C. Small programs, where the headers and the process start weigh more, and the
+  the IR clang makes of the same C. The writer alone, on a generated module of 705,000 instructions (33 MB of text), took
+  0.5 s to build the tables and 1.9 s to write the text (one run, a load of about 25). Small programs, where the headers and the process start weigh more, and the
   ThinLTO link are not measured either.
 - **A bundle of our own**: a clang and lld built from source for the targets Yo has. §3.9 has LLVM's own binaries.
 - **Windows**: nothing was run there. Linking IR for the MSVC triples, unwind tables, stack probes and thread-local
@@ -735,12 +745,13 @@ repeated here.
 1. **v0.3.0 moves by about two weeks** (§8), and it carries a default that is one to two weeks old. The C backend is
    one flag away for good, which is what makes that acceptable.
 2. **Windows may flip after v0.3.0** (§3.10).
-3. **No bundled toolchain before v0.3.0**, and a machine with only gcc gets an error (§3.9).
+3. A machine with only gcc gets an error (§3.9). ("No bundled toolchain before v0.3.0" stood here until 2026-12-25; the
+   maintainer overturned it, [`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md).)
 4. **The C ABI for Yo's own calls** (LB-D3, LB-D5): about 1,500 lines the proposal's design did not need, bought for
    mixing by function, `auto`, and one meaning for an exported symbol.
 5. **None of the facts that make programs faster before v0.3.0** (§3.7).
 6. **Text, not bitcode** (§3.2).
-7. **The freeze admits one flag and one build field** (§3.11).
+7. **The surface is one flag, one emit flag and one build field** (§3.11).
 
 ## 13. What changes in other documents
 

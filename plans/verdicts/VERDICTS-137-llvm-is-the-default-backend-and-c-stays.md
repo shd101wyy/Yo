@@ -1,5 +1,12 @@
 # VERDICTS-137: LLVM is the default backend before v0.3.0, and the C backend stays
 
+> **Amended 2026-12-25 by the maintainer**: "Lets bundle our own clang and linker like zig did". "No toolchain is
+> bundled before v0.3.0" (point 7, and row 3 of what may be overturned) no longer holds:
+> [`VERDICTS-138`](VERDICTS-138-the-bundled-toolchain.md).
+>
+> **Amended 2026-12-25 by the maintainer**: "lets not freeze the language. We should never freeze". Point 7 needs no
+> admission by a freeze; the flags and the field stand (`AGENTS.never-freeze`).
+
 **Status: decided by the design adviser, 2026-12-25, on three points the maintainer had already decided; the
 maintainer may overturn any row ("What the maintainer may overturn" lists them).** The plan is
 [`LLVM_BACKEND`](../backlog/LLVM_BACKEND.md). This file holds the ruling and its reasons.

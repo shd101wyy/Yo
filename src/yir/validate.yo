@@ -49,6 +49,8 @@
   RegionKind,
   LocalRole,
   local_role,
+  ClauseKind,
+  loop_row,
   AccessKind,
   Access,
   stmt_accesses,
@@ -59,7 +61,7 @@
 { step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
 { Bits, Graph, build_graph } :: import("./graph.yo");
 { LiveMode, liveness, live_across } :: import("./liveness.yo");
-{ place_text, prim_op_name, cast_kind_name, check_kind_name } :: import("./dump.yo");
+{ place_text, prim_op_name, cast_kind_name, check_kind_name, clause_kind_name } :: import("./dump.yo");
 // ---------------------------------------------------------------------------
 // Rules and violations
 // ---------------------------------------------------------------------------
@@ -170,7 +172,7 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
             .Direct(f) => (usize(f.*) < body.fns.len()),
             .Indirect(target) => _operand_in_range(body, target.*),
             .Dyn(member, recv) => ((usize(member.*) < body.members.len()) && _operand_in_range(body, recv.*)),
-            .Closure(_, recv, _) => _operand_in_range(body, recv.*),
+            .Closure(_, recv, _, _) => _operand_in_range(body, recv.*),
             .Runtime(_, _) => true
           );
           if(!callee_ok, {
@@ -218,6 +220,9 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
       });
       if(match(fail.shown, .Some(shown) => (!_operand_in_range(body, shown.found) || !_operand_in_range(body, shown.limit)), .None => false), {
         return(.Some(String.from("what it shows names an id the body does not have")));
+      });
+      if(match(fail.id, .Some(clause) => (usize(clause) >= body.signature.clauses.len()), .None => false), {
+        return(.Some(String.from("it names a clause the signature does not have")));
       });
     },
     .Suspend(_, _, value, dest) => {
@@ -415,6 +420,64 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
     if(!row_ok, {
       _report(out, Rule.V1, .None, .None, `position row ${i} names a local, an origin or a place list the body does not have`);
     });
+  });
+  // The loops and the written clauses: a loop row names a loop region that
+  // no row before it names; a clause is the signature's or a named loop's,
+  // and its index is its place among its owner's clauses.
+  i = usize(0);
+  while(i < body.loops.len(), i = (i + usize(1)), {
+    region := body.loops.index(i).region;
+    cond(
+      ((usize(region) >= body.regions.len()) || (body.regions(usize(region)).kind != RegionKind.Loop)) => _report(out, Rule.V1, .None, .None, `loop row ${i} names r${region}, which is not a loop region of the body`),
+      match(loop_row(body, region), .Some(first) => (first != i), .None => true) => _report(out, Rule.V1, .None, .None, `loop row ${i} is a second row of the loop region r${region}`),
+      true => ()
+    );
+  });
+  i = usize(0);
+  while(i < body.signature.clauses.len(), i = (i + usize(1)), {
+    clause := body.signature.clauses.index(i);
+    match(
+      clause.region,
+      .Some(region) => if(loop_row(body, region).is_none(), {
+        _report(out, Rule.V1, .None, .None, `clause c${i} is written at r${region}, which no loop row names`);
+      }),
+      .None => ()
+    );
+    (mut(place) : usize) = usize(0);
+    (mut(before) : usize) = usize(0);
+    while(before < i, before = (before + usize(1)), {
+      same := match(
+        body.signature.clauses.index(before).region,
+        .Some(theirs) => match(clause.region, .Some(ours) => (theirs == ours), .None => false),
+        .None => clause.region.is_none()
+      );
+      if(same, {
+        place = (place + usize(1));
+      });
+    });
+    if(usize(clause.index) != place, {
+      _report(out, Rule.V1, .None, .None, `clause c${i} has the index ${clause.index}, and ${place} clause(s) of its owner come before it`);
+    });
+    never_runs := match(clause.kind, .Requires => false, .Ensures => false, .Invariant => false, .Decreases => true, .Refinement => true, .Lemma => true);
+    if(clause.runs && never_runs, {
+      _report(out, Rule.V1, .None, .None, `clause c${i} is a decreases, a refinement or a lemma, recorded as one that runs`);
+    });
+    of_function := match(clause.kind, .Requires => false, .Ensures => false, .Invariant => false, .Decreases => false, .Refinement => true, .Lemma => true);
+    if(of_function && clause.region.is_some(), {
+      _report(out, Rule.V1, .None, .None, `clause c${i} is a refinement or a lemma written at a loop: both are the function's`);
+    });
+    match(
+      clause.about,
+      .Some(param) => cond(
+        (clause.kind != ClauseKind.Refinement) => _report(out, Rule.V1, .None, .None, `clause c${i} is about _${param} and is no refinement`),
+        (usize(param) >= body.locals.len()) => _report(out, Rule.V1, .None, .None, `clause c${i} is about a local the body does not have`),
+        (body.locals(usize(param)).kind != LocalKind.Param) => _report(out, Rule.V1, .None, .None, `clause c${i} is the promise of _${param}, which is not a parameter`),
+        true => ()
+      ),
+      .None => if(clause.kind == ClauseKind.Refinement, {
+        _report(out, Rule.V1, .None, .None, `clause c${i} is a refinement that names no parameter`);
+      })
+    );
   });
   // The lists and the other tables.
   i = usize(0);
@@ -806,9 +869,25 @@ _v3 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
 /// loans a reference holds is the loans pass's subject, not the form's, and
 /// a `ref` rvalue is typed here with the elided origin whatever its
 /// destination spells.
-_same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_type(a) && is_float_type(b)))) -> (same : bool))(
-  are_types_compatible_exact(&step_base(a), &step_base(b))
-);
+///
+/// A reference to a refinement is the reference to what it refines: the
+/// argument of a parameter `d : &refine(i32, p)` is a `&i32`, the two are
+/// one C type, and whether the predicate holds is the verifier's subject.
+/// So the pointees of two references of one mutability are compared the
+/// same way, and the refined type stays on the local and in the signature.
+_same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_type(a) && is_float_type(b)))) -> (same : bool))({
+  x := step_base(a);
+  y := step_base(b);
+  match(
+    &x,
+    Rc(.Reference(x_pointee, x_mut, _)) => match(
+      &y,
+      Rc(.Reference(y_pointee, y_mut, _)) => ((x_mut.* == y_mut.*) && recur(x_pointee, y_pointee)),
+      _ => are_types_compatible_exact(&x, &y)
+    ),
+    _ => are_types_compatible_exact(&x, &y)
+  )
+});
 /// An integer type: a fixed-width one, `usize`, `isize`, or a C integer.
 _is_int :: (fn(t : &TypeValue, ensures(!int || !is_float_type(t))) -> (int : bool))({
   base := step_base(t);
@@ -1095,7 +1174,14 @@ _v4_call :: (
     .Direct(_) => (),
     .Indirect(_) => (),
     .Dyn(_, recv) => operands.push(recv.*),
-    .Closure(trait_, recv, _) => {
+    .Closure(trait_, recv, slot_sig, def_sig) => {
+      if(!sig_is_callable(def_sig) || (sig_params(def_sig).len() != sig_params(slot_sig).len()), {
+        return(
+          .Some(
+            `a closure call's slot is written ${type_to_string_for_message(def_sig)} in the definition and is ${type_to_string_for_message(slot_sig)} here: both are a closure trait's call with one number of parameters`
+          )
+        );
+      });
       recv_ty := match(
         operand_type(body, recv.*),
         .Ok(t) => step_base(&t),
@@ -1244,6 +1330,29 @@ _v4_stmt :: (
         },
         .None => ()
       );
+      // The clause it tests is one of its kind, and one that runs.
+      match(
+        fail.id,
+        .Some(id) => {
+          clause := body.signature.clauses.index(usize(id));
+          kind_ok := match(
+            clause.kind,
+            .Requires => (kind.* == CheckKind.Requires),
+            .Ensures => (kind.* == CheckKind.Ensures),
+            .Invariant => (kind.* == CheckKind.Invariant),
+            .Decreases => false,
+            .Refinement => false,
+            .Lemma => false
+          );
+          if(!kind_ok, {
+            return(.Some(`a ${check_kind_name(kind.*)} check names the clause c${id}, ${clause_kind_name(clause.kind)} ${clause.index}`));
+          });
+          if(!clause.runs, {
+            return(.Some(`a check names the clause c${id}, which is recorded as one that cannot run`));
+          });
+        },
+        .None => ()
+      );
       // The site it reports is a value: an operand with a type that has one.
       match(
         fail.location,
@@ -1284,6 +1393,21 @@ _v4_stmt :: (
     .Diverge => .None
   )
 });
+/// `t` as written is an `Impl(…)`: an opaque type, through a by-value slot
+/// or a refinement and through no resolution. It is known by the reserved
+/// name the evaluator gives the wrapper, as `is_bound_closure_identity`
+/// (`src/types/utils.yo`) knows it. Not by having a hidden type: a binder
+/// of the definition can carry its binding as a resolution too, and that
+/// one is compared.
+_is_impl :: (fn(t : &TypeValue, ensures(!opaque || !is_bool_type(t))) -> (opaque : bool))(
+  match(
+    t,
+    Rc(.ValueSlot(inner)) => recur(inner),
+    Rc(.RefineT(inner, _)) => recur(inner),
+    Rc(.SomeT({ name : name })) => (name.* == "Impl"),
+    _ => false
+  )
+);
 /// Whether `inst` can be the slot type `def` of a definition's signature
 /// with the binders of `found` bound to its type arguments. The two types
 /// are walked together, so an `&` or a constructor too many is seen
@@ -1296,6 +1420,13 @@ _v4_stmt :: (
 _is_instance :: (
   fn(body : &Body, found : &FnRef, def : &TypeValue, inst : &TypeValue, ensures(ok || !is_bool_type(def) || !is_bool_type(inst))) -> (ok : bool)
 )({
+  // An `Impl(…)` hides a type of its own in the definition and in each
+  // instance (each is the closure of its own body), so the two resolutions
+  // are two types and both are right. It is read as written: `step_base`
+  // would follow the resolution and leave the capture record.
+  if(_is_impl(def), {
+    return(true);
+  });
   d := step_base(def);
   i := step_base(inst);
   if(match(&i, Rc(.SomeT({ id : _ })) => true, _ => false), {
@@ -1935,7 +2066,7 @@ _v7_taken :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len(
           .Direct(_) => (),
           .Indirect(_) => (),
           .Dyn(_, _) => (),
-          .Closure(trait_, recv, _) => match(
+          .Closure(trait_, recv, _, _) => match(
             trait_.*,
             .Fn => (),
             .FnMut => (),
@@ -2813,7 +2944,7 @@ report_v12 :: (fn(body : &Body, instances : &HashSet(String), ensures(body.compl
             .Err(e) => _report(&mut out, Rule.V12, .Some(u32(s)), .None, `s${s}: ${e.message}`)
           ),
           .Dyn(_, _) => (),
-          .Closure(_, _, _) => (),
+          .Closure(_, _, _, _) => (),
           .Runtime(_, _) => ()
         ),
         .Discriminant(_) => (),

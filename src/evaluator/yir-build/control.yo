@@ -37,12 +37,12 @@
 //!   exits.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ast_expr_id, ast_expr_is_atom_of, ast_expr_is_fn_call_of, while_code_args, BK_BEGIN, BK_COMPTIME } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom_of, ast_expr_is_fn_call_of, ast_expr_token, while_code_args, while_parts, BK_BEGIN, BK_COMPTIME } :: import("../../expr.yo");
 { expr_info_comptime_unrolled_bodies, expr_info_comptime_unrolled_steps, lookup_skipped_operand_drops } :: import("../../expr-info.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, shared_list } :: import("../../types/definitions.yo");
 { t_bool, t_never } :: import("../../types/creators.yo");
 { is_never_type } :: import("../../types/guards.yo");
-{ PlaceId, Label, LocalKind, Operand, Callee, RuntimeFn, Rvalue, DropWhy, Reason, RegionKind } :: import("../../yir/body.yo");
+{ PlaceId, Label, LocalKind, Operand, Callee, RuntimeFn, Rvalue, DropWhy, Reason, RegionKind, RegionId } :: import("../../yir/body.yo");
 { operand_type } :: import("../../yir/place-type.yo");
 { StmtForm } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, head_of, lower, lower_value, lower_into, lower_effect, lower_operands, lowers_to_no_statement } :: import("./walk.yo");
@@ -244,6 +244,33 @@ _lower_unrolled :: (
   lx.patch(end);
   .Ok(if(lx.reachable, lx.deliver_unit(node, want), Lowered.Never))
 });
+/// Name the loop of the region `region`, and give the body the clauses its
+/// head writes, one row a predicate in written order (PROOF_KERNEL §11.4,
+/// Y5). None of them runs: an `invariant` and a `decreases` are evaluated
+/// for their errors and types (`evaluate_loop_clause`), nothing splices a
+/// check of one, and the C emitter leaves them out (`while_code_args`).
+_declare_loop :: (
+  fn(
+    lx : &mut Lower,
+    region : RegionId,
+    node : &AstExpr,
+    requires((usize(region) < lx.b.body.regions.len()) && (lx.b.body.regions(usize(region)).kind == RegionKind.Loop)),
+    ensures(match(&r, .Ok(_) => (lx.b.body.loops.len() == (old(lx.b.body.loops.len()) + usize(1))), .Err(_) => true))
+  ) -> (r : Result(unit, Stop))
+)({
+  parts := match(while_parts(node), .Ok(p) => p, .Err(e) => return(.Err(lx.fault("shape", e.message.clone(), node))));
+  lx.b.add_loop(region, ast_expr_id(node), &ast_expr_token(node));
+  for(&parts.invariants, clause => {
+    for(_args_of(clause), p => {
+      _c := lx.b.add_loop_clause(region, .Invariant, ast_expr_id(&p), &ast_expr_token(&p), false);
+    });
+  });
+  measures := match(&parts.decreases, .Some(clause) => _args_of(clause), .None => ArrayList(AstExpr).new());
+  for(measures, m => {
+    _c := lx.b.add_loop_clause(region, .Decreases, ast_expr_id(&m), &ast_expr_token(&m), false);
+  });
+  .Ok(())
+});
 /// `while(test, step, body)`. The loop region holds the test, the body's
 /// arm, the step and the back edge; the block around it owns the test's
 /// temporary, which every iteration assigns again and the end of the loop
@@ -254,7 +281,8 @@ _lower_unrolled :: (
 /// `continue` goes to it, a `break` or a `continue` written IN the test or
 /// the step is the enclosing loop's, and a test known to be `true` leaves no
 /// branch, so the end is reached by a `break` alone. The clauses of the head
-/// (`invariant`, `decreases`) have no code.
+/// (`invariant`, `decreases`) have no code: they are rows of the body
+/// (`_declare_loop`).
 lower_while :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
@@ -262,6 +290,10 @@ lower_while :: (
   match(
     expr_info_comptime_unrolled_bodies(&info),
     .Some(bodies) => {
+      // No loop is left, so no region holds the row of an `invariant`.
+      if(match(while_parts(node), .Ok(p) => !p.invariants.is_empty(), .Err(_) => false), {
+        lx.lose_clause();
+      });
       steps := match(expr_info_comptime_unrolled_steps(&info), .Some(recorded) => recorded, .None => ArrayList(AstExpr).new());
       return(_lower_unrolled(lx, node, &bodies, &steps, want));
     },
@@ -278,7 +310,8 @@ lower_while :: (
   test_home := if(forever, Option(PlaceId).None, try(_test_home(lx, &test_node)));
   end := lx.forward_target();
   step_at := lx.forward_target();
-  _loop := lx.open_region(RegionKind.Loop, node);
+  region := lx.open_region(RegionKind.Loop, node);
+  try(_declare_loop(lx, region, node));
   head := lx.loop_head();
   if(!forever, {
     tested := try(_lower_test(lx, &test_node, test_home));

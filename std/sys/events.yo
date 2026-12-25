@@ -105,7 +105,7 @@ derive(PollHandle, Copy, Clone);
 /// There is no error return, so an allocation failure is not observable at
 /// this layer — see the module's Stability note.
 poll_init :: (fn(fd : i32, io : Io) -> PollHandle)(
-  PollHandle(unsafe(io.vtable.*.poll_init(io.ctx, fd)))
+  PollHandle(unsafe(io.raw_vtable().*.poll_init(io.raw_ctx(), fd)))
 );
 /// Start watching for `events` (an OR of `POLL_READABLE`, `POLL_WRITABLE`
 /// and `POLL_PRIORITIZED` — `POLL_DISCONNECT` is report-only). Returns 0 on
@@ -116,19 +116,19 @@ poll_init :: (fn(fd : i32, io : Io) -> PollHandle)(
 /// event loop ALIVE: a program whose only remaining work is a started poll
 /// will not exit.
 poll_start :: (fn(handle : PollHandle, events : i32, callback : PollCallback, user_data : *u8, io : Io) -> i32)(
-  unsafe(io.vtable.*.poll_start(io.ctx, handle.handle, events, unsafe.cast(&callback, *u8), user_data))
+  unsafe(io.raw_vtable().*.poll_start(io.raw_ctx(), handle.handle, events, unsafe.cast(&callback, *u8), user_data))
 );
 /// Stop watching and release the loop reference. Returns 0 on success,
 /// `-EINVAL` for a null handle. Idempotent: stopping a handle that is
 /// already stopped returns 0 without doing anything.
 poll_stop :: (fn(handle : PollHandle, io : Io) -> i32)(
-  unsafe(io.vtable.*.poll_stop(io.ctx, handle.handle))
+  unsafe(io.raw_vtable().*.poll_stop(io.raw_ctx(), handle.handle))
 );
 /// Stop (if needed) and FREE the handle. The `PollHandle` and every copy of
 /// it dangle afterwards. It does not close the descriptor — that is the
 /// caller's.
 poll_close :: (fn(handle : PollHandle, io : Io) -> unit)({
-  unsafe(io.vtable.*.poll_close(io.ctx, handle.handle));
+  unsafe(io.raw_vtable().*.poll_close(io.raw_ctx(), handle.handle));
 });
 // ============================================================================
 // FS Event Operations (sync wrappers around runtime callbacks)
@@ -151,7 +151,7 @@ derive(FsEventHandle, Copy, Clone);
 /// Allocate a filesystem-watch handle. No path is attached until
 /// `fs_event_start`, and as with `poll_init` there is no error return.
 fs_event_init :: (fn(io : Io) -> FsEventHandle)(
-  FsEventHandle(unsafe(io.vtable.*.fs_event_init(io.ctx)))
+  FsEventHandle(unsafe(io.raw_vtable().*.fs_event_init(io.raw_ctx())))
 );
 /// Start watching `path` — a directory or a single file. Returns 0 on
 /// success, a negative errno on failure (`-EINVAL` for a null path or
@@ -169,20 +169,20 @@ fs_event_init :: (fn(io : Io) -> FsEventHandle)(
 /// loop diffs to work out which entry changed, and `ReadDirectoryChangesW`
 /// on Windows.
 fs_event_start :: (fn(handle : FsEventHandle, path : *u8, flags : u32, callback : FsEventCallback, user_data : *u8, io : Io) -> i32)(
-  unsafe(io.vtable.*.fs_event_start(io.ctx, handle.handle, path, flags, unsafe.cast(&callback, *u8), user_data))
+  unsafe(io.raw_vtable().*.fs_event_start(io.raw_ctx(), handle.handle, path, flags, unsafe.cast(&callback, *u8), user_data))
 );
 /// Stop watching and release the loop reference, tearing down the platform
 /// watch (the inotify watch, the kqueue and its snapshot, the directory
 /// handle). Returns 0 on success, `-EINVAL` for a null handle; idempotent.
 fs_event_stop :: (fn(handle : FsEventHandle, io : Io) -> i32)(
-  unsafe(io.vtable.*.fs_event_stop(io.ctx, handle.handle))
+  unsafe(io.raw_vtable().*.fs_event_stop(io.raw_ctx(), handle.handle))
 );
 /// Stop (if needed) and FREE the handle. Every copy dangles afterwards.
 /// Calling this is what stops the loop calling back into memory the owner has
 /// dropped — `std/fs/watch`'s `Watcher` does it from `Drop` for exactly
 /// that reason.
 fs_event_close :: (fn(handle : FsEventHandle, io : Io) -> unit)({
-  unsafe(io.vtable.*.fs_event_close(io.ctx, handle.handle));
+  unsafe(io.raw_vtable().*.fs_event_close(io.raw_ctx(), handle.handle));
 });
 export(
   TTY_MODE_NORMAL,

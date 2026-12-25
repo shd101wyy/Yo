@@ -96,10 +96,48 @@ fcntl :: import("std/libc/fcntl"); // fcntl.open、fcntl.O_RDONLY
 
 如果你只是要把自己分配的缓冲区（例如按结构体大小开的 `ArrayList(u64)`）交给 C 函数，把参数
 拼写为 `*void`，并用 `(*void)(ptr)` 转换缓冲区指针：C 会把 `void *` 隐式转换为任意对象指针。
-不要把它拼写成缓冲区元素类型的指针。Yo 不会为 `c_include` 函数生成自己的原型——头文件里的
-原型是唯一的——所以与头文件不一致的参数类型在调用处就是不兼容的指针类型，C 编译步骤会在
-所有平台上用 `-Werror=incompatible-pointer-types` 拒绝它。用 `c_type` 拼写采纳 Yo 结构体（`Point : c_type("struct point")`，其中
+不要把它拼写成缓冲区元素类型的指针：指向的类型与头文件不同的指针会被拒绝（见下一节）。用 `c_type` 拼写采纳 Yo 结构体（`Point : c_type("struct point")`，其中
 `Point` 是一个 Yo `struct`）会把该 Yo 类型降低为该拼写。
+
+## 头文件检查声明
+
+Yo 不会为 `c_include` 成员生成自己的原型：头文件里的原型是唯一的。C 编译器会用它检查程序
+用到的每个声明，与头文件不一致的声明是错误 E0638，位置就在声明所在的行：
+
+```yo ignore
+{ abs : c_abs } :: c_include("<stdlib.h>", abs : (fn(x : f64) -> f64));
+//                                         ^^^ error[E0638]: the function `abs` is not declared as <stdlib.h> declares it
+//                                             note: the C compiler says: implicit conversion turns floating-point number into integer: 'double' to 'int'
+```
+
+规则是**值在传递时保持不变**，而不是类型完全相同：
+
+| 声明的成员 | 检查什么 |
+| --- | --- |
+| 函数 | 参数个数（可变参数函数的固定参数）、每个传入 C 的参数、从 C 传出的结果 |
+| 全局量或常量（`EOF : int`） | 从 C 传出的值 |
+| 由 `Name : Type` 采纳的 Yo 结构体 | 每个字段，双向；数组字段检查元素类型和大小 |
+
+- 更宽的结果可以通过：C 的 `int` 声明为 `i64` 或 `f64`。`-> unit` 可以用于任何结果；`bool` 可以
+  用于 `int`，读取的是 C 的真假值。
+- 更窄的结果（`size_t` 声明为 `i32`）、改变的符号性（`ssize_t` 声明为 `usize`）以及给整数参数用
+  浮点类型都会被拒绝。
+- 指针必须指向兼容的类型；所指类型上的 `const` 等限定符被忽略，因此 `const char *` 声明为 `*char`
+  可以通过。函数指针必须完全匹配，而接受 `const` 指针的 C 回调（如 `qsort` 的）没有 Yo 写法：
+  绑定你自己头文件中的一个包装函数，让它的回调接受 `void *`。
+- 头文件要求为常量的参数（例如 intrinsic 的立即数操作数）写作 `comptime(name) : T`：
+
+  ```yo
+  { _mm_shuffle_epi32 } :: c_include(
+    "<emmintrin.h>",
+    __m128i : Type,
+    _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
+  );
+  ```
+
+检查在 C 编译器运行的地方进行，即 `yo compile`、`yo build` 和 `yo test`；`yo check` 从不打开头文件。
+未使用的声明不受检查。不透明的 `Name : Type` 和 `c_type` 拼写没有值可检查。`extern("c", ...)`
+没有头文件，因此没有任何东西检查它：它的类型由作者负责。
 
 ## 字符串字面量与 C 字符串
 

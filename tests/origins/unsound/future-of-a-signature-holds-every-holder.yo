@@ -1,0 +1,24 @@
+// expect: E0909
+// The signature decides, not the body (O2): `_fwd` does not put `h` into its future, and the caller cannot see that.
+// Without a value that holds references in its captures the future would hold nothing (`future-holds-no-borrow-pos`).
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+H :: struct(r : &String);
+_work :: (fn(r : &String, io : Io) -> Impl(Future(unit)))(
+  io.async({ r }(io : Io) => {
+    println(`${r.*}`);
+  })
+);
+_fwd :: (fn(h : H, k : &String, io : Io) -> Impl(Future(unit)))({
+  println(`${h.r.*}`);
+  _work(k, io)
+});
+main :: (fn(io : Io) -> unit)({
+  k := String.from("k");
+  fut := {
+    y := String.from("a string of the block, long enough for the heap");
+    _fwd(H(r : &y), &k, io)
+  };
+  io.await(fut);
+});
+export(main);

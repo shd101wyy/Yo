@@ -8,7 +8,10 @@
 //! drop and an early return.
 //!
 //! No builder lowers a program yet, so every body is built through the
-//! constructors of `src/yir/body.yo`. The accepted body is `walk`:
+//! constructors of `src/yir/body.yo`. The accepted body is `walk`. Its
+//! signature has two written clauses, a `requires` that cannot run (c0) and
+//! the `ensures` its check tests (c1), and its loop an `invariant` (c2) and
+//! a `decreases` (c3), neither of which runs:
 //!
 //! ```yo ignore
 //! walk :: (fn(xs : &mut List, o : Opt, n : usize) -> usize)({
@@ -59,6 +62,12 @@
   CheckKind,
   CheckFail,
   CheckShown,
+  Clause,
+  ClauseKind,
+  ClauseId,
+  owner_clauses,
+  loop_row,
+  clause_checks,
   SuspendKind,
   Stmt,
   Reason,
@@ -70,7 +79,7 @@
   stmt_accesses
 }
 :: import("../../src/yir/body.yo");
-{ stmt_text, dump_body } :: import("../../src/yir/dump.yo");
+{ stmt_text, dump_body, function_id, clause_name, check_ids, body_hash } :: import("../../src/yir/dump.yo");
 { Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, validate_resolved, report_v8, report_v12 } :: import("../../src/yir/validate.yo");
 // ---------------------------------------------------------------------------
 // Tokens and types
@@ -207,6 +216,8 @@ _walk :: (fn(how : Break) -> Body)({
   xs := b.add_local(LocalKind.Param, &list_mut, .Some(String.from("xs")), &_tok(u32(1), u32(13)));
   o := b.add_local(LocalKind.Param, &opt, .Some(String.from("o")), &_tok(u32(1), u32(30)));
   n := b.add_local(LocalKind.Param, &t_usize(), .Some(String.from("n")), &_tok(u32(1), u32(39)));
+  b.add_clause(ClauseKind.Requires, usize(60), &_tok(u32(1), u32(45)), false);
+  kept := b.add_clause(ClauseKind.Ensures, usize(51), &_tok(u32(1), u32(47)), true);
   mut(push_labels) := ArrayList(String).new();
   push_labels.push(String.from("self"));
   push_labels.push(String.from("value"));
@@ -241,7 +252,10 @@ _walk :: (fn(how : Break) -> Body)({
     b.push(Stmt.Read(place : not_a_field), prov(usize(40), &_tok(u32(2), u32(3))));
   });
   // while(i < n, { i = (i + usize(1)); });
-  b.open_region(RegionKind.Loop);
+  whole_loop := b.open_region(RegionKind.Loop);
+  b.add_loop(whole_loop, usize(42), &_tok(u32(3), u32(3)));
+  b.add_loop_clause(whole_loop, ClauseKind.Invariant, usize(61), &_tok(u32(3), u32(12)), false);
+  b.add_loop_clause(whole_loop, ClauseKind.Decreases, usize(62), &_tok(u32(3), u32(30)), false);
   head := b.here();
   loop_body := b.new_label();
   after_loop := b.new_label();
@@ -321,7 +335,8 @@ _walk :: (fn(how : Break) -> Body)({
         clause : usize(51),
         message : cond((how == Break.CheckSaysNumber) => one, true => says),
         location : .Some(Operand.Copy(place : n_place)),
-        shown : cond((how == Break.CheckShowsOnEnsures) => .Some(CheckShown(found : Operand.Copy(place : i_place), limit : Operand.Copy(place : n_place))), true => .None)
+        shown : cond((how == Break.CheckShowsOnEnsures) => .Some(CheckShown(found : Operand.Copy(place : i_place), limit : Operand.Copy(place : n_place))), true => .None),
+        id : .Some(kept)
       )
     ),
     prov_synth(&_tok(u32(14), u32(3)), Reason.Contract)
@@ -634,16 +649,41 @@ _makes :: (fn(how : Wrong) -> Body)({
   b.push(Stmt.Return, prov(usize(42), &_tok(u32(4), u32(1))));
   b.finish()
 });
+/// `_0 = call closure(FnOnce, recv)(copy n)` with the slot `FnOnce(n :
+/// usize) -> usize`. `written` 0: the definition writes the same slot; 1: it
+/// writes `FnOnce(n : other) -> usize`; 2: `FnOnce(n : usize, m : usize) ->
+/// usize`.
+_once :: (fn(b : &mut BodyBuilder, recv : Operand, n_place : u32, result_place : u32, written : usize, other : &TypeValue) -> unit)({
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("n"));
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(t_usize());
+  sig := t_fn_trait(&String.from("FnOnce"), labels, slots, &t_usize(), ArrayList(String).new(), ArrayList(TypeValue).new());
+  mut(def_labels) := ArrayList(String).new();
+  def_labels.push(String.from("n"));
+  mut(def_slots) := ArrayList(TypeValue).new();
+  def_slots.push(cond((written == usize(1)) => Rc.clone(other), true => t_usize()));
+  if(written == usize(2), {
+    def_labels.push(String.from("m"));
+    def_slots.push(t_usize());
+  });
+  def_sig := t_fn_trait(&String.from("FnOnce"), def_labels, def_slots, &t_usize(), ArrayList(String).new(), ArrayList(TypeValue).new());
+  args := b.operand_list(&_operands(Operand.Copy(place : n_place), .None));
+  b.assign(result_place, Rvalue.Call(callee : Callee.Closure(trait_ : ClosureTrait.FnOnce, recv : recv, sig : sig, def_sig : def_sig), args : args), prov(usize(10), &_tok(u32(2), u32(3))));
+});
 /// A statement whose form takes its operand away whatever the operand's
 /// type: a call through `FnOnce` takes its receiver (decision 37), the
 /// start of a future takes the future's value, and an `await` takes the
 /// future it polls.
-Taken :: enum(Once, Start, Await);
+Taken :: enum(Once, OnceWritten, OnceTwo, Start, Await);
 derive(Taken, Copy, Clone, Eq(Taken));
 /// `takes :: (fn(f : Plain, n : usize) -> usize)(...)`, whose one statement
 /// takes `f` in the way `what` names. `Plain` has no field, so its type
 /// permits a copy; with `moved` the operand is the `move` the form
-/// requires, and without it is a `copy` (rule V7).
+/// requires, and without it is a `copy` (rule V7). `OnceWritten` is `Once`
+/// whose slot the definition writes over another type, as a generic body's
+/// `Impl(FnOnce(n : T) -> usize)` does at an instance; `OnceTwo` is `Once`
+/// whose definition writes the slot with two parameters (rule V4).
 _takes :: (fn(what : Taken, moved : bool) -> Body)({
   plain := _struct("yir_v_plain", "Plain", ArrayList(TypeValue).new(), false);
   started_ty := _struct("yir_v_started", "Started", ArrayList(TypeValue).new(), false);
@@ -657,15 +697,9 @@ _takes :: (fn(what : Taken, moved : bool) -> Body)({
   taken := cond(moved => Operand.Move(place : f_place), true => Operand.Copy(place : f_place));
   match(
     what,
-    .Once => {
-      mut(labels) := ArrayList(String).new();
-      labels.push(String.from("n"));
-      mut(slots) := ArrayList(TypeValue).new();
-      slots.push(t_usize());
-      sig := t_fn_trait(&String.from("FnOnce"), labels, slots, &t_usize(), ArrayList(String).new(), ArrayList(TypeValue).new());
-      args := b.operand_list(&_operands(Operand.Copy(place : n_place), .None));
-      b.assign(result_place, Rvalue.Call(callee : Callee.Closure(trait_ : ClosureTrait.FnOnce, recv : taken, sig : sig), args : args), prov(usize(10), &_tok(u32(2), u32(3))));
-    },
+    .Once => _once(&mut b, taken, n_place, result_place, usize(0), &plain),
+    .OnceWritten => _once(&mut b, taken, n_place, result_place, usize(1), &plain),
+    .OnceTwo => _once(&mut b, taken, n_place, result_place, usize(2), &plain),
     .Start => {
       started := b.add_local(LocalKind.Temp, &started_ty, .None, &_tok(u32(2), u32(3)));
       mut(labels) := ArrayList(String).new();
@@ -769,6 +803,18 @@ _cases :: (fn() -> ArrayList(_Case))({
   arm_outside_loop.regions(usize(2)).end = (arm_outside_loop.regions(usize(1)).end + u32(1));
   _case(&mut cases, "V1", "an arm that ends after the loop that holds it", arm_outside_loop);
   _case(&mut cases, "V1", "a jump to a label that was never bound", _unbound_jump());
+  mut(no_such_clause) := _walk(Break.Nothing);
+  no_such_clause.signature.clauses = ArrayList(Clause).new();
+  _case(&mut cases, "V1", "a check that names a clause the signature does not have", no_such_clause);
+  mut(loop_of_the_body) := _walk(Break.Nothing);
+  loop_of_the_body.loops(usize(0)).region = u32(0);
+  _case(&mut cases, "V1", "a loop row that names the body region", loop_of_the_body);
+  mut(misplaced_clause) := _walk(Break.Nothing);
+  misplaced_clause.signature.clauses(usize(3)).index = u32(0);
+  _case(&mut cases, "V1", "a loop's second clause with the index of its first", misplaced_clause);
+  mut(decreases_runs) := _walk(Break.Nothing);
+  decreases_runs.signature.clauses(usize(3)).runs = true;
+  _case(&mut cases, "V1", "a decreases clause recorded as one that runs", decreases_runs);
   // V2: targets and path ends.
   _case(&mut cases, "V2", "a backward jump that is not to a loop's head", _walk(Break.BackJump));
   _case(&mut cases, "V2", "a path that ends with no return", _walk(Break.NoReturn));
@@ -815,6 +861,12 @@ _cases :: (fn() -> ArrayList(_Case))({
   // V9: two-phase references.
   _case(&mut cases, "V9", "a two-phase ref that names a statement that is not its call", _walk(Break.NotACall));
   // V10: suspensions.
+  mut(other_kind) := _walk(Break.Nothing);
+  other_kind.signature.clauses(usize(1)).kind = ClauseKind.Requires;
+  _case(&mut cases, "V4", "an ensures check that names a requires clause", other_kind);
+  mut(cannot_run) := _walk(Break.Nothing);
+  cannot_run.signature.clauses(usize(1)).runs = false;
+  _case(&mut cases, "V4", "a check that names a clause recorded as one that cannot run", cannot_run);
   _case(&mut cases, "V10", "a suspend in a function body", _walk(Break.SuspendInFn));
   cases.push(_Case(name : "V10", what : "after the frames pass: no state number, and a local kept across a suspend outside the frame", body : _counter(false), phase : Phase.Emit));
   // V11: the flags.
@@ -1029,6 +1081,108 @@ test("yir validator: V8 accepts a match that consumes its scrutinee, whichever w
   kept := report_v8(&_consume(Consume.KeepsB));
   assert(kept.len() == usize(1), "a payload that one arm leaves in the scrutinee is one finding");
 });
+test("yir validator: a closure call carries its slot as the definition writes it: V4 wants one number of parameters, and the dump prints the written slot when it is another type", {
+  same := _takes(Taken.Once, true);
+  assert(validate(&same, Phase.Built).len() == usize(0), "a closure call whose two slots are one type is refused");
+  assert(!dump_body(&same).contains("written"), "the dump prints a written slot that is the instantiated one");
+  written := _takes(Taken.OnceWritten, true);
+  found := validate(&written, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a closure call whose definition writes the slot over another type is refused");
+  assert(dump_body(&written).contains("call closure(FnOnce, move _1, written "), "the dump does not print the slot the definition writes");
+  refused := validate(&_takes(Taken.OnceTwo, true), Phase.Built);
+  _print(&refused);
+  assert((refused.len() > usize(0)) && _only(&refused, "V4"), "a closure call whose definition writes another number of parameters is not refused under V4");
+});
+/// `lends :: (fn(a : &usize) -> unit)`, whose one statement copies `a` into
+/// a temporary of type `&refine(usize, p)`, as the argument of a refined
+/// parameter is passed. With `other` the temporary is `&refine(bool, p)`.
+_refined :: (fn(other : bool) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("lends"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(30)));
+  a := b.add_local(LocalKind.Param, &t_reference(&t_usize(), false), .Some(String.from("a")), &_tok(u32(1), u32(11)));
+  refined := Rc.new(TypeValueNode.RefineT(inner : cond(other => t_bool(), true => t_usize()), predicate_func_id : String.from("yir_v_pred")));
+  r := b.add_local(LocalKind.Temp, &t_reference(&refined, false), .None, &_tok(u32(2), u32(3)));
+  a_place := b.place_of(a);
+  r_place := b.place_of(r);
+  b.assign(r_place, Rvalue.Use(operand : Operand.Copy(place : a_place)), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : r), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(12), &_tok(u32(4), u32(1))));
+  b.finish()
+});
+test("yir validator: under V4 a reference to a refinement is the reference to what it refines", {
+  found := validate(&_refined(false), Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a `&usize` stored where a `&refine(usize, p)` is expected is refused");
+  refused := validate(&_refined(true), Phase.Built);
+  assert((refused.len() > usize(0)) && _only(&refused, "V4"), "a `&usize` stored where a `&refine(bool, p)` is expected is not refused under V4");
+});
+/// `safe :: (fn(d : &refine(usize, p), requires(forall …)) -> unit)`, which
+/// cites a lemma: the three facts the body assumes and does not check, as
+/// rows. `how` 0: right; 1: the refinement is recorded as one that runs; 2:
+/// it names no parameter; 3: it is about the temporary; 4: the `requires`
+/// is about the parameter; 5: the lemma runs; 6: the lemma is a loop's.
+_promised :: (fn(how : usize) -> Body)({
+  refined := Rc.new(TypeValueNode.RefineT(inner : t_usize(), predicate_func_id : String.from("yir_v_pred")));
+  mut(b) := BodyBuilder.new(_key(), String.from("safe"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(40)));
+  d := b.add_local(LocalKind.Param, &t_reference(&refined, false), .Some(String.from("d")), &_tok(u32(1), u32(11)));
+  r := b.add_local(LocalKind.Temp, &t_reference(&refined, false), .None, &_tok(u32(2), u32(3)));
+  promise := b.add_refinement(d, usize(70), &_tok(u32(1), u32(11)));
+  asked := b.add_clause(ClauseKind.Requires, usize(71), &_tok(u32(1), u32(30)), false);
+  cited := b.add_clause(ClauseKind.Lemma, usize(72), &_tok(u32(2), u32(9)), false);
+  d_place := b.place_of(d);
+  r_place := b.place_of(r);
+  b.assign(r_place, Rvalue.Use(operand : Operand.Copy(place : d_place)), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : r), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(12), &_tok(u32(4), u32(1))));
+  if(how == usize(0), {
+    b.record_clauses();
+  });
+  mut(body) := b.finish();
+  cond(
+    (how == usize(1)) => {
+      body.signature.clauses(usize(promise)).runs = true;
+    },
+    (how == usize(2)) => {
+      body.signature.clauses(usize(promise)).about = .None;
+    },
+    (how == usize(3)) => {
+      body.signature.clauses(usize(promise)).about = .Some(r);
+    },
+    (how == usize(4)) => {
+      body.signature.clauses(usize(asked)).about = .Some(d);
+    },
+    (how == usize(5)) => {
+      body.signature.clauses(usize(cited)).runs = true;
+    },
+    (how == usize(6)) => {
+      body.signature.clauses(usize(cited)).region = .Some(u32(0));
+    },
+    true => ()
+  );
+  body
+});
+test("yir validator: what a body assumes and does not check is three kinds of row: a refined parameter's promise, a requires that cannot run, a cited lemma", {
+  body := _promised(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body with a refinement row, a requires that cannot run and a lemma row is refused");
+  assert(clause_name(&body, u32(0)) == "refinement#0", "the name of the parameter's promise");
+  assert(clause_name(&body, u32(1)) == "requires#1", "the name of the requires");
+  assert(clause_name(&body, u32(2)) == "lemma#2", "the name of the cited lemma");
+  text := dump_body(&body);
+  assert(text.contains("clause c0  refinement 0  cannot-run  about _1  v.yo:1:11"), "the dump does not print the refinement row with its parameter");
+  assert(text.contains("clause c2  lemma 2  cannot-run  v.yo:2:9"), "the dump does not print the lemma row");
+  // Rows that are missing say nothing: a body says when it recorded them.
+  assert(body.signature.clauses_recorded && !text.contains("clauses not recorded"), "the body that recorded its rows does not say so");
+  unsaid := _promised(usize(1));
+  assert(!unsaid.signature.clauses_recorded && dump_body(&unsaid).contains("  clauses not recorded\n"), "the dump of a body whose builder did not say its rows are recorded does not show it");
+  assert(!_walk(Break.Nothing).signature.clauses_recorded, "a body is built with its rows recorded");
+  (mut(how) : usize) = usize(1);
+  while(how <= usize(6), how = (how + usize(1)), {
+    refused := validate(&_promised(how), Phase.Built);
+    assert((refused.len() > usize(0)) && _only(&refused, "V1"), `a body whose rows are wrong in way ${how} is not refused under V1`);
+  });
+});
 test("yir validator: V7 accepts a move where the statement's form takes the operand, at a type that could be copied", {
   mut(forms) := ArrayList(Taken).new();
   forms.push(Taken.Once);
@@ -1093,6 +1247,23 @@ test("yir validator: V4 takes a signature that is its definition's under the typ
     found := validate(bodies.index(i), Phase.Built);
     _print(&found);
     assert(found.len() == usize(0), "an instance of its definition's signature is refused");
+  });
+});
+test("yir validator: V4 takes an `Impl(...)` of a definition for the one each instance hides, whatever the two resolve to", {
+  // `size_c :: (fn(comptime(U) : Type) -> Impl(Fn() -> usize))(() => size_of(U))`: the
+  // definition's `Impl` is resolved to the closure of its own body, an instance's to its own.
+  of_definition := _impl_slot(.Some(_struct("capture_yir_d", "capture", ArrayList(TypeValue).new(), false)));
+  of_instance := _impl_slot(.Some(_struct("capture_yir_i", "capture", ArrayList(TypeValue).new(), false)));
+  mut(bodies) := ArrayList(Body).new();
+  bodies.push(_with_instance(&of_definition, &of_instance, &_t_is_str()));
+  // Below the top, and one whose instance is not resolved yet.
+  bodies.push(_with_instance(&t_reference(&of_definition, false), &t_reference(&of_instance, false), &_t_is_str()));
+  bodies.push(_with_instance(&of_definition, &_impl_slot(.None), &_t_is_str()));
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    found := validate(bodies.index(i), Phase.Built);
+    _print(&found);
+    assert(found.len() == usize(0), "an instance whose `Impl(...)` hides another type than its definition's is refused");
   });
 });
 test("yir validator: V4 takes C's long double as a floating-point number", {
@@ -1381,4 +1552,77 @@ test("yir validator: a value that merely lacks Copy has no drop glue, so no drop
   found := validate(&_ends(true), Phase.Built);
   _print(&found);
   assert((found.len() > usize(0)) && _only(&found, "V4"), "a drop of a Pair is not refused under V4");
+});
+test("yir validator: a check, a clause and a function have one name in every process, and a body one content hash", {
+  body := _walk(Break.Nothing);
+  assert(validate(&body, Phase.Built).len() == usize(0), "`walk` with its clauses and its loop named is refused");
+  assert(function_id(&body) == "v.yo:1:1:walk", "the function's name");
+  assert(clause_name(&body, u32(0)) == "requires#0", "the name of the signature's first clause");
+  assert(clause_name(&body, u32(1)) == "ensures#1", "the name of the signature's second clause");
+  assert(clause_name(&body, u32(2)) == "invariant#0@v.yo:3:3", "the name of the loop's first clause");
+  assert(clause_name(&body, u32(3)) == "decreases#1@v.yo:3:3", "the name of the loop's second clause");
+  whole_loop := match(loop_row(&body, u32(1)), .Some(row) => body.loops.index(row).region, .None => u32(0));
+  assert(whole_loop == u32(1), "the loop region r1 has no row");
+  assert(owner_clauses(&body, .None).len() == usize(2), "the signature wrote two clauses");
+  of_loop := owner_clauses(&body, .Some(whole_loop));
+  assert((of_loop.len() == usize(2)) && (of_loop(usize(0)) == u32(2)) && (of_loop(usize(1)) == u32(3)), "the loop wrote c2 and c3");
+  // The checks: the `ensures` by its clause, the guard by its kind and
+  // where it stands; no other statement has an id.
+  ids := check_ids(&body);
+  (mut(checks) : usize) = usize(0);
+  (mut(guard_at) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < body.stmts.len(), i = (i + usize(1)), {
+    match(
+      &body.stmts(i),
+      .Check(kind, _, _) => {
+        checks = (checks + usize(1));
+        wanted := cond((kind.* == CheckKind.Ensures) => "v.yo:1:1:walk/ensures#1", true => "v.yo:1:1:walk/bounds@v.yo:14:3");
+        assert(match(&ids(i), .Some(id) => (id.* == wanted), .None => false), "a check's id");
+        if(kind.* == CheckKind.Bounds, {
+          guard_at = i;
+        }, {
+          tests := clause_checks(&body, u32(1));
+          assert((tests.len() == usize(1)) && (usize(tests(usize(0))) == i), "the checks of the ensures clause");
+          assert(stmt_text(&body, &body.stmts(i)).starts_with("check(ensures c1, "), "the dump of a check that names its clause");
+        });
+      },
+      _ => assert(ids(i).is_none(), "a statement that is no check has a check's id")
+    );
+  });
+  assert(checks == usize(2), "`walk` has two checks");
+  assert(clause_checks(&body, u32(0)).len() == usize(0), "a clause that cannot run has a check");
+  // A second guard of one kind at one position is told apart by its order.
+  mut(twice) := _walk(Break.Nothing);
+  again := twice.stmts(guard_at).clone();
+  from := twice.provenance(guard_at).clone();
+  twice.stmts.push(again);
+  twice.provenance.push(from);
+  both := check_ids(&twice);
+  assert(match(&both(both.len() - usize(1)), .Some(id) => (id.* == "v.yo:1:1:walk/bounds@v.yo:14:3.1"), .None => false), "the id of a second guard at one position");
+  // The dump shows the clauses and the loop, and the hash is the dump's.
+  text := dump_body(&body);
+  assert(text.contains("  clause c0  requires 0  cannot-run  v.yo:1:45\n"), "the dump of a clause that cannot run");
+  assert(text.contains("  clause c1  ensures 1  runs  v.yo:1:47\n"), "the dump of a clause that runs");
+  assert(text.contains("  clause c2  invariant 0  cannot-run  loop r1  v.yo:3:12\n"), "the dump of a loop's clause");
+  assert(text.contains("  loop r1  v.yo:3:3\n"), "the dump of a loop row");
+  assert(!text.contains("  assumed\n"), "the dump of a function that is not assumed says assumed");
+  hash := body_hash(&body);
+  assert(hash.len() == usize(64), "the hash is 64 hex characters");
+  assert(body_hash(&_walk(Break.Nothing)) == hash, "two builds of one body have two hashes");
+  // What is one process's is not hashed: the node ids and the function id.
+  mut(other_process) := _walk(Break.Nothing);
+  other_process.key.root = usize(977);
+  other_process.key.function = .Some(String.from("fn#walk#7"));
+  other_process.signature.clauses(usize(0)).node = usize(978);
+  other_process.loops(usize(0)).node = usize(979);
+  assert(body_hash(&other_process) == hash, "a node id or a function id of one process changes the hash");
+  // What a reader of the body would see is: a clause's status, `assumed`.
+  mut(trusted) := _walk(Break.Nothing);
+  trusted.signature.assumed = true;
+  assert(dump_body(&trusted).contains("  assumed\n"), "the dump of an assumed function");
+  assert(body_hash(&trusted) != hash, "an assumed function has the hash of one that is not");
+  mut(runs_now) := _walk(Break.Nothing);
+  runs_now.signature.clauses(usize(2)).runs = true;
+  assert(body_hash(&runs_now) != hash, "a clause that runs has the hash of one that cannot");
 });

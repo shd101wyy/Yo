@@ -1239,7 +1239,7 @@ Existing gaps, found by these probes. None is introduced by the design; each mak
 
 ## 8. Phased plan
 
-Sizes are *Judgment*, in lane-weeks. Lanes are those of `plans/README.md`. The 0.3 surface freezes at v0.2.94; no piece here has language surface. Nothing here is on the roadmap.
+Sizes are *Judgment*, in lane-weeks. Lanes are those of `plans/README.md`. No piece here has language surface. Nothing here is on the roadmap.
 
 | Piece | Content | Size, lane | Slot | Depends on | Gate |
 | --- | --- | --- | --- | --- | --- |
