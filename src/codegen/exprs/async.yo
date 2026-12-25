@@ -38,7 +38,7 @@
 } :: import("../../types/guards.yo");
 { type_contains_some_type, type_needs_drop, fn_trait_call_func_type, type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle, type_is_sized } :: import("../../types/utils.yo");
 { io_call_operands } :: import("./await.yo");
-{ capture_list_entry_codes, constructor_operands_as_written, _names_assignable_function, sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
+{ capture_list_entry_codes, constructor_operands_as_written, _names_assignable_function, sequence_operand, operand_hold_type, operand_hold_field, operand_address_field, computed_place_address_type } :: import("./other-fn-call.yo");
 {
   CapturedVariable,
   CapturedVariableKind,
@@ -221,8 +221,23 @@ _join_names :: (fn(names : &ArrayList(String)) -> String)({
 /// An operand a later operand's `await` separates from its use: it is copied
 /// into the task's slot `operand_hold_field(expr_id)` before the suspension
 /// (`sequence_operand`, other-fn-call.yo).
-OperandHold :: struct(expr_id : usize, ty : TypeValue);
+///
+/// A place that a call names (`am(&mut y)` at a `&mut T` slot) is held by its
+/// address, in a slot of its own (`operand_address_field`): whether the
+/// operand's value or its address is taken is known where the call is emitted.
+OperandHold :: struct(expr_id : usize, ty : TypeValue, by_address : bool);
 derive(OperandHold, Clone);
+impl(OperandHold, field : (fn(self : &Self, ensures(label.len() > usize(0))) -> (label : String))(if(self.by_address, operand_address_field(self.expr_id), operand_hold_field(self.expr_id))));
+/// The operands of `holds` that are held by address, or those that are not.
+operand_hold_ids :: (fn(holds : &ArrayList(OperandHold), by_address : bool, ensures(ids.len() <= holds.len())) -> (ids : HashSet(usize)))({
+  mut(ids) := HashSet(usize).new();
+  for(holds, oh => {
+    if(oh.by_address == by_address, {
+      ids.insert(oh.expr_id);
+    });
+  });
+  ids
+});
 /// The operands of `body` that `sequence_operand` may hold across an await:
 /// every operand of a call, operator or constructor that precedes a later
 /// operand containing an `await`, in a walk that crosses the boundaries
@@ -264,8 +279,17 @@ _collect_operand_holds_list :: (fn(operands : &ArrayList(AstExpr), out : &mut Ar
             operand_hold_type(&op, context),
             .Some(ty) => {
               seen.insert(ast_expr_id(&op));
-              out.push(OperandHold(expr_id : ast_expr_id(&op), ty : ty));
+              out.push(OperandHold(expr_id : ast_expr_id(&op), ty : ty, by_address : false));
             },
+            .None => ()
+          );
+        });
+        if(later_awaits, {
+          match(
+            computed_place_address_type(&op, context),
+            .Some(address_ty) => if(!out.iter().any(h => (h.by_address && (h.expr_id == ast_expr_id(&op)))), {
+              out.push(OperandHold(expr_id : ast_expr_id(&op), ty : address_ty, by_address : true));
+            }),
             .None => ()
           );
         });
@@ -375,7 +399,7 @@ _collect_lent_holds :: (
         operand_hold_type(&op, context),
         .Some(ty) => if(!type_needs_drop(&ty), {
           seen.insert(ast_expr_id(&op));
-          out.push(OperandHold(expr_id : ast_expr_id(&op), ty : ty));
+          out.push(OperandHold(expr_id : ast_expr_id(&op), ty : ty, by_address : false));
         }),
         .None => ()
       );
@@ -622,7 +646,7 @@ emit_async_block_struct_definition :: (
     match(
       info.operand_holds.get(ohi).cloned(),
       .Some(oh) => {
-        fl.push(`  ${get_type_string(&oh.ty, &mut context.base)} ${operand_hold_field(oh.expr_id)};  // an operand held across a later await`);
+        fl.push(`  ${get_type_string(&oh.ty, &mut context.base)} ${oh.field()};  // an operand held across a later await`);
       },
       .None => ()
     );
@@ -3616,12 +3640,9 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
     .None => ()
   );
   saved_field_aliases := replace(&mut context.state_machine_field_aliases, Option(HashMap(String, String)).Some(merged_aliases));
-  hold_ids := HashSet(usize).new();
   block_holds := collect_operand_holds(&block.*.*.body_expr, context);
-  for(&block_holds, oh => {
-    hold_ids.insert(oh.expr_id);
-  });
-  saved_operand_holds := replace(&mut context.sm_operand_holds, Option(HashSet(usize)).Some(hold_ids));
+  saved_operand_holds := replace(&mut context.sm_operand_holds, Option(HashSet(usize)).Some(operand_hold_ids(&block_holds, false)));
+  saved_address_holds := replace(&mut context.sm_address_holds, Option(HashSet(usize)).Some(operand_hold_ids(&block_holds, true)));
   // Resume function (returns local-var drops). It is its own C function, so
   // it gets its own declared-name set and block-scope stack, seeded with its
   // one parameter `sm`, exactly as generate_function does for a body. The
@@ -3659,6 +3680,7 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
   context.state_machine_variables = saved_sm_vars;
   context.state_machine_field_aliases = saved_field_aliases;
   context.sm_operand_holds = saved_operand_holds;
+  context.sm_address_holds = saved_address_holds;
   context.base.emitter.emit_string_line(String.from(""));
   // Dispose function.
   generate_async_block_state_dispose_function(block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), block.*.*.dispose_function_name.clone(), &block.*.*.result_type, &block.*.*.capture_type, &filtered_analysis, &local_var_drops, &cbr.cross_boundary_ids, &await_future_temp_var_aliases, &overlapping_slot_aliases, &osr.slots, context);
@@ -4476,6 +4498,7 @@ export(
   frame_variables,
   frame_local_drop_lines,
   collect_operand_holds,
+  operand_hold_ids,
   OperandHold,
   _build_async_capture_struct_literal,
   _find_capture_type_c_name,

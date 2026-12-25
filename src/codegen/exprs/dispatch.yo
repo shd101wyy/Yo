@@ -210,6 +210,8 @@ shared_reference_deref_pointee :: (fn(callee : &AstExpr, context : &FunctionGene
 /// through a pointer temp
 /// (issues/fixed/2026-10-17-an-assignment-through-an-index-call-runs-the-call-twice.md);
 /// a fat pair whose two words are read goes through `spliced_code_once`.
+/// The evaluator may have rewritten `part(&s).*` to the call `part(&s)`, so the
+/// step is read from the rewritten node, as its operands are.
 _place_evaluation_runs_a_call :: (fn(e : &AstExpr, context : &FunctionGenerationContext, ensures(!r || !ast_expr_is_atom(&ast_rewritten_node(e)))) -> (r : bool))({
   runs := match(
     ast_rewritten_node(e),
@@ -217,7 +219,7 @@ _place_evaluation_runs_a_call :: (fn(e : &AstExpr, context : &FunctionGeneration
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
       // A field or deref step (`x.f`, `x.*`) renders its base plus a C
       // projection: only the base can call.
-      if(ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), {
+      if(ast_expr_is_fn_call_of(&ast_rewritten_node(e), BF_DOT, Option(usize).Some(usize(2))), {
         return(match(args.get(usize(0)).cloned(), .Some(b) => _place_evaluation_runs_a_call(&b, context), .None => false));
       });
       // Anything else is a call. The one pure spelling is an Index dispatch
