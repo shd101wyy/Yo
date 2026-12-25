@@ -16440,8 +16440,10 @@ capture_borrow_origin :: (fn(capture_ty : &TypeValue, env : &Environment, out : 
 /// `origin_of`'s, R-CALL over the arguments, which `bind` registers and
 /// `lend_through` reads. A method's result also names the binders of its impl
 /// (`impl(generic(p : Origin), Src(p), view : (fn(self : &Self) -> View(p)))`),
-/// which are the callee's scope as well (`_elide_declared_origins`).
-elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalContext) -> unit)({
+/// which are the callee's scope as well: `declared` is the result type of the
+/// method's own definition, `.None` for a call of no method
+/// (`_elide_declared_origins`).
+elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, declared : &Option(TypeValue), ctx : &EvalContext) -> unit)({
   ri := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(r)), .Some(i) => i, .None => return(()));
   if(!type_carries_origin(&ri.ty()), {
     return(());
@@ -16473,15 +16475,11 @@ elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalConte
   (changed : bool) = false;
   mut(new_ty) := _elide_origin_names(&ri.ty(), &scope, &mut changed, u32(0));
   match(
-    lookup_method_callee_value(ast_expr_id(call)),
-    .Some(Rc(.FuncVal(ec_fv, _))) => match(
-      &get_func_type(&ec_fv.*.func_id),
-      Rc(.Func({ result : ec_declared })) => {
-        new_ty = _elide_declared_origins(&new_ty, &ec_declared.*, &mut changed, u32(0));
-      },
-      _ => ()
-    ),
-    _ => ()
+    declared,
+    .Some(own) => {
+      new_ty = _elide_declared_origins(&new_ty, own, &mut changed, u32(0));
+    },
+    .None => ()
   );
   if(changed, {
     ri.set_ty(new_ty);
