@@ -67,7 +67,7 @@
 { is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
 { RefCell } :: import("std/sync/refcell");
 { Token } :: import("../../token.yo");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_transparent_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_transparent_node, ast_rewritten_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
 { EvalValue, is_unknown_val } :: import("../../value.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
@@ -76,10 +76,10 @@
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, TypePositions, TypeBinding, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, result_unions, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ TypeWalk, TypePositions, TypeBinding, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, result_unions, capture_stores, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
 { type_requires_explicit_copy, get_all_some_types, resolution_chain_end } :: import("../../types/utils.yo");
 {
   LocalId,
@@ -105,6 +105,7 @@
   BodyBuilder,
   OriginId,
   OriginKind,
+  Known,
   PositionOrigin,
   Access,
   stmt_accesses,
@@ -290,7 +291,15 @@ BodySpec :: struct(
   /// In an instance, the function type of the DEFINITION (the registry's,
   /// by the original function's id): the slots the signature's origin rows
   /// are read from (`Lower.definition_slot`).
-  (def_fn_ty : Option(TypeValue)) ?= .None
+  (def_fn_ty : Option(TypeValue)) ?= .None,
+  /// The function id under which the definition's signature is registered
+  /// (its clauses, its parameters' type expressions): the published one,
+  /// where `func_value` is a stand-in made for the evaluation of the body.
+  /// None where `func_value` is the function itself (a literal's).
+  (signature_fn : Option(String)) ?= .None,
+  /// The body is a `logic` function's or a `lemma`'s: it never runs, so no
+  /// clause of its signature does (`declare_clauses`, lowered.yo).
+  (erased : bool) ?= false
 );
 derive(BodySpec, Clone);
 /// The lowering context of one body.
@@ -347,6 +356,9 @@ Lower :: struct(
   /// A local is being declared whose type the program did not write
   /// (`declare_inferred`): its positions get no bound row.
   inferring : bool,
+  /// A clause the program wrote in this body left no row
+  /// (`lose_clause`), so the body does not say that its rows are complete.
+  lost_clause : bool,
   /// What the type variables of the body's function type are bound to in
   /// this instance (`bind_instance`): the tables of the signature are read
   /// from the function type's slots under them.
@@ -364,7 +376,22 @@ Lower :: struct(
   /// and that temporary (`_settle_operand`). A scheduled drop of the local
   /// met while it holds nothing drops the temporary, if that still holds
   /// the value: an exit in a later operand (`drops.yo`'s `place_drop`).
-  settled : HashMap(LocalId, LocalId)
+  settled : HashMap(LocalId, LocalId),
+  /// The body's own `Impl(...)` result carrying its hidden type, which the
+  /// builder read from the body (`build.yo`'s `_opened`). The evaluator
+  /// registers the function's type with it after the body's hook, and a
+  /// `SomeT`'s resolution is a value, so what the body itself recorded of
+  /// that result keeps the variable bare: the local of
+  /// `_r := f(n - i32(1))` in `f :: (fn(n : i32) -> Impl(Fn() -> i32))`.
+  /// `opened` reads such a type as this one.
+  own_hidden : Option(TypeValue),
+  /// The node `lower` was last asked for, with its own rewrite read and its
+  /// children as the program wrote them. The dispatch is given the view,
+  /// whose children are read through their rewrites: there a statement
+  /// `unsafe(e)` is `e`. A block reads its written statements from here
+  /// (`written_statements`), since the statement the emitter ends a
+  /// temporary at is the written one.
+  as_built : Option(AstExpr)
 );
 /// The key of a variable in `Lower.vars`: its name and where it was
 /// declared. Not its `id`, which a branch that reassigns it changes.
@@ -494,11 +521,14 @@ impl(
       variable_tags : HashMap(String, String).new(),
       variable_names : HashMap(String, usize).new(),
       inferring : false,
+      lost_clause : false,
       bindings : ArrayList(TypeBinding).new(),
       foreign : HashMap(String, Option(OriginId)).new(),
       param_tables : ArrayList(TypePositions).new(),
       param_locals : ArrayList(LocalId).new(),
-      settled : HashMap(LocalId, LocalId).new()
+      settled : HashMap(LocalId, LocalId).new(),
+      own_hidden : match(result_ty, Rc(.SomeT({ resolution : hidden })) => if(hidden.is_some(), Option(TypeValue).Some(Rc.clone(result_ty.*)), Option(TypeValue).None), _ => Option(TypeValue).None),
+      as_built : Option(AstExpr).None
     )
   }),
   // -------------------------------------------------------------------------
@@ -517,11 +547,28 @@ impl(
       .None => .Err(self.fault("no-record", `the node \`${head_of(node)}\` has no ExprInfo`, node))
     )
   ),
-  /// The type the evaluator gave `node` (`ExprInfo.ty`).
+  /// `ty`, or the same `Impl(...)` carrying its hidden type when `ty` is
+  /// the body's own result, which the evaluator recorded bare
+  /// (`own_hidden`). The top of a type alone: a type that holds the bare
+  /// variable below it stays open, and its body is counted
+  /// "skipped: unresolved Impl".
+  opened : (fn(self : &Self, ty : &TypeValue, ensures(is_some_type(&seen) == is_some_type(ty))) -> (seen : TypeValue))(
+    match(
+      &self.own_hidden,
+      .Some(own) => match(
+        ty,
+        Rc(.SomeT({ id : id, resolution : hidden })) => if(hidden.is_none() && match(own, Rc(.SomeT({ id : own_id })) => (own_id.* == id.*), _ => false), Rc.clone(own.*), Rc.clone(ty.*)),
+        _ => Rc.clone(ty.*)
+      ),
+      .None => Rc.clone(ty.*)
+    )
+  ),
+  /// The type the evaluator gave `node` (`ExprInfo.ty`), read through
+  /// `opened`.
   type_of : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop)))(
     match(
       expr_info_table_get(&self.infos, record_id(node)),
-      .Some(i) => .Ok(i.ty()),
+      .Some(i) => .Ok(self.opened(&i.ty())),
       .None => .Err(self.fault("no-record", `the node \`${head_of(node)}\` has no ExprInfo`, node))
     )
   ),
@@ -554,6 +601,23 @@ impl(
   synth_prov : (fn(self : &Self, node : &AstExpr, reason : Reason, ensures(p.reason.is_some())) -> (p : Provenance))(
     prov_synth(&ast_expr_token(node), reason)
   ),
+  /// The arguments of the call `node` as the program wrote them, one for
+  /// each argument `node` has: those of the node `lower` was last asked for
+  /// when that is `node` (`as_built`), and `node`'s own where a family
+  /// passed it on without `lower`. An atom has none.
+  written_statements : (
+    fn(self : &Self, node : &AstExpr, ensures(match(node, Rc(.FnCall(_, _, Rc(given), _, _)) => (written.len() == given.len()), Rc(.Atom(_, _)) => (written.len() == usize(0))))) -> (written : ArrayList(AstExpr))
+  )(
+    match(
+      node,
+      Rc(.FnCall(id, _, Rc(given), _, _)) => match(
+        &self.as_built,
+        .Some(Rc(.FnCall(built_id, _, Rc(built), _, _))) => if((built_id.* == id.*) && (built.len() == given.len()), built.clone(), given.clone()),
+        _ => given.clone()
+      ),
+      Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    )
+  ),
   // -------------------------------------------------------------------------
   // Locals
   // -------------------------------------------------------------------------
@@ -572,7 +636,7 @@ impl(
       ensures((usize(l) == old(self.b.body.locals.len())) && (self.init.len() == self.b.body.locals.len()))
     ) -> (l : LocalId)
   )({
-    l := self.b.add_local(kind, ty, name, decl);
+    l := self.b.add_local(kind, &self.opened(ty), name, decl);
     owned := match(
       kind,
       .Param => false,
@@ -1000,7 +1064,10 @@ impl(
   /// `positions(T)`:
   ///
   /// - a position inside a type variable or `Self`: the variable's own named
-  ///   origin `'T.i`, the same in every local;
+  ///   origin `'T.i`, the same in every local; where the instance binds the
+  ///   variable to a type that is `static` there, `'static`; in a local
+  ///   outside the signature, no row unless the signature entered that
+  ///   origin (the variable is another function's);
   /// - `static`, and every position of a module-level binding: `'static`;
   /// - one declared origin parameter `p`, the function's own or its impl's
   ///   (`_is_origin_binding`): `'p`;
@@ -1113,7 +1180,16 @@ impl(
     (mut(k) : usize) = usize(0);
     while(k < table.positions.len(), k = (k + usize(1)), {
       p := table.positions(k).clone();
-      if(!p.per_call, {
+      // What the instance binds a type variable to is `static` at this
+      // position (`A := &(str, static)`, the pointee of a `Dyn`): the
+      // position is `'static`, as it is in every local of the instance,
+      // whose types are the substituted ones.
+      static_here := (p.variable.is_some() && is_static_origin(&p.origin));
+      if(!p.per_call && static_here, {
+        o := self._named_origin(String.from("static"), OriginKind.Static);
+        self._row_named(l, k, o);
+      });
+      if(!p.per_call && !static_here, {
         (mut(own_union) : Option(ResultUnion)) = .None;
         (mut(u) : usize) = usize(0);
         while(u < unions.len(), u = (u + usize(1)), {
@@ -1124,9 +1200,49 @@ impl(
         match(own_union, .Some(found) => self._enter_union(l, k, &p, &found), .None => self._enter_position(l, local.kind, &label, k, &p));
       });
     });
+    if(local.kind == LocalKind.Captures, {
+      self._enter_capture_stores(l, table);
+    });
     if((local.kind == LocalKind.Param) || (local.kind == LocalKind.Captures), {
       self.param_tables.push(table.clone());
       self.param_locals.push(l);
+    });
+  }),
+  /// What the body of a literal may put from one of its captures into
+  /// another (LOAN_FACTS_PASS §5.6): for each pair relate.yo's
+  /// `capture_stores` gives over the capture record's table, the origin at
+  /// the first position is known to be held at the second, `sub ⊆ sup`.
+  /// `{ s : &mut slot, rx : &x }() => { s.* = .Some(rx); }` stores `rx` in
+  /// what `s` leads to, and the literal makes that true where it is made.
+  /// A pair grants nothing where a position has no named row, where the
+  /// second origin is `'static` (it holds everything already), or where the
+  /// two origins are one; a relation is entered once.
+  _enter_capture_stores : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      table : &TypePositions,
+      requires(usize(l) < self.b.body.locals.len()),
+      ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()), self.b.body.positions.len() == old(self.b.body.positions.len()))
+    ) -> unit
+  )({
+    pairs := capture_stores(table);
+    (mut(i) : usize) = usize(0);
+    while(i < pairs.len(), i = (i + usize(1)), {
+      match(
+        self._row_of(l, pairs(i).a),
+        .Some(.Named(sub)) => match(
+          self._row_of(l, pairs(i).b),
+          .Some(.Named(sup)) => {
+            granted := Known(sub : sub, sup : sup);
+            if((sub != sup) && (self.b.body.signature.origins(usize(sup)).kind != OriginKind.Static) && !self.b.body.signature.known.contains(&granted), {
+              self.b.add_known(sub, sup);
+            });
+          },
+          _ => ()
+        ),
+        _ => ()
+      );
     });
   }),
   /// The parameters are declared: enter the result's origin positions,
@@ -1163,6 +1279,15 @@ impl(
     match(
       &p.variable,
       .Some(slot) => {
+        // Outside the signature a type variable's position has a row only
+        // where the signature entered that variable's origin. A local
+        // whose type still names another function's variable
+        // (`g := keep(f)` with `keep :: fn(generic(F : Type), f : F) -> F`
+        // leaves `F` in the type of `g`) holds no origin of this body
+        // there: an ordinary variable.
+        if(!in_signature && self.origin_ids.get(&`variable ${slot.id}.${slot.at}`).is_none(), {
+          return(());
+        });
         o := self._variable_origin(slot);
         // What the instance's argument spells at this position is a name
         // of the place the instance was made in: in this body it is `o`.
@@ -2221,6 +2346,12 @@ impl(
   note_literal : (fn(self : &mut Self, literal : BodySpec, ensures(self.literals.len() == (old(self.literals.len()) + usize(1)))) -> unit)({
     self.literals.push(literal);
   }),
+  /// Say that a clause the program wrote has no row and no check in the body:
+  /// the `invariant` of a loop unrolled at compile time, which leaves no loop
+  /// to hold it. `Signature.clauses_recorded` stays false then.
+  lose_clause : (fn(self : &mut Self, ensures(self.lost_clause)) -> unit)({
+    self.lost_clause = true;
+  }),
   /// Record one event for the run's report: the builder counts it under
   /// `what` when the body is built (`[yir] <what>: <n>`).
   note : (fn(self : &mut Self, what : &(str, static), ensures(self.events.len() == (old(self.events.len()) + usize(1)))) -> unit)({
@@ -2274,7 +2405,7 @@ impl(
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
-    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _ } => bb.finish())
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _, as_built : _ } => bb.finish())
   )
 );
 // ---------------------------------------------------------------------------
@@ -2301,6 +2432,7 @@ lower :: (
   // A node an evaluator rewrite replaced is lowered as rewritten, as
   // codegen's `_call_generate_expr` emits it.
   seen := ast_rewritten_view(node);
+  lx.as_built = Option(AstExpr).Some(ast_rewritten_node(node));
   got := try(match(g_lower, .Some(f) => f(lx, &seen, want), .None => __yo_panic("lower called before set_lower_fn")));
   lx.deliver(&seen, got, want)
 });

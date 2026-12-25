@@ -328,7 +328,7 @@ ones := ~u8(0); // 正确：255
 | `Array(T, N)` / `s.as_bytes()(i)` 下标越界 | 中止：`index out of bounds: i not in [0, n) (at …)` |
 | 浮点 → 整数转换 | 饱和到目标类型的 MIN/MAX；`NaN` 变为 `0` |
 | 整数 → 更窄整数转换 | 截断 |
-| 浮点 `/` 与 `%` | IEEE 结果（`inf`、`nan`）；从不中止 |
+| 浮点 `+`、`-`、`*`、`/` 与 `%` | IEEE 结果（`inf`、`nan`），在每个目标平台上每次运算只舍入一次：`(a * b) + c` 从不融合为一次舍入，只舍入一次的形式是 `a.mul_add(b, c)`（`std/math`）。从不中止 |
 
 该行为在所有 `--optimize` 级别下完全一致。它也与编译期保持一致：对常量的同样表达式是编译错误，而到达 panic 的编译期函数也是编译错误，并携带其消息。按设计需要回绕的算术请调用 `wrapping_add`、`wrapping_sub` 或 `wrapping_mul`。完整规则（包括 `unwrap` 的前置条件）见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md)。
 
