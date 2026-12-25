@@ -4,7 +4,7 @@
 
 - Filed: 2026-12-25, found by the validator of the lowered bodies (rule V8 of `src/yir/validate.yo`) over `src/`.
 - Affects: the tree of develop `996e1a06e8`, whose emitted C the lowered bodies do not change (run under ASan). Status: fixed on `v0294/nested-return-leak`.
-- In the compiler itself: `src/evaluator/values/array.yo:48` (`elem_ty`), and likely `src/evaluator/builtins/build.yo:1006`, `src/evaluator/yir-build/builtins.yo:1189` and `src/evaluator/yir-build/calls.yo:1396`, which V8 names too.
+- In the compiler itself, by the C of `src/main.yo` before and after the fix: `evaluate_array_value` (`src/evaluator/values/array.yo`), `_lower_type_constant` and the function-reference lowering of `src/evaluator/yir-build/` (`builtins.yo`, `calls.yo`), and the compile-time `bool` and `string` builtins. V8 also names `src/evaluator/builtins/build.yo:1006`: that is another leak, `issues/2026-12-09-a-try-argument-leaks-when-a-later-argument-returns.md`, still open.
 
 ## Reproducer
 
