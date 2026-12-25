@@ -585,6 +585,22 @@ test("§4.6 a call: what a bound relates may be stored, in the variable that a `
   _same(call(&_bounded("T", &_fn_trait("Fn", "", _none(), &u)), &u, &held, true), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?2\ns0 _1.1 = s0?1\n", "`T <: (Fn() -> U)`");
   _same(call(&t_some_t(&String.from("T"), usize(1)), &u, &held, true), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?2\ns0 _1.1 = s0?1\n", "no bound");
 });
+test("§4.6 a call: a function trait that bounds a variable is a call that the callee may make", {
+  // `apply : (fn(generic(F, R), g : &mut F, arg : R, where(F <: (FnMut(arg : R) -> unit))) -> unit)`
+  // with a closure whose parameter is a `&(i32, p)` of this body.
+  u := t_some_t(&String.from("U"), usize(1));
+  of_ := _bounded("T", &_fn_trait("FnMut", "arg", _one(&u), &t_unit()));
+  sig := _func("T U", "g arg", "", _two(&_mut_ty(&of_), &u), &t_unit());
+  closure := _impl(&_fn_trait("FnMut", "v", _one(&_ref_in(&t_i32(), "p")), &t_unit()));
+  mut(b) := _new(&t_unit());
+  _p := b.add_origin(String.from("p"), OriginKind.Declared);
+  g := _local(&mut b, &_mut_ty(&closure));
+  y := _local(&mut b, &_ref_ty(&t_i32()));
+  r := _local(&mut b, &t_unit());
+  f := _direct(&mut b, &sig, _two(&closure, &_ref_ty(&t_i32())));
+  _call(&mut b, r, f, &_l2(g, y));
+  _same(_facts_of(b), "?", "apply(&mut g, y)");
+});
 test("§4.6 a call: a type variable that only the result has holds what the parameters hold", {
   // `collect : (fn(generic(T, U), self : T) -> U)`.
   sig := _func("T U", "self", "", _one(&t_some_t(&String.from("T"), usize(1))), &t_some_t(&String.from("U"), usize(1)));

@@ -1952,26 +1952,20 @@ _function_of :: (
     ensures(match(&f, .Some(t) => match(t, Rc(.Func({ meta : _ })) => true, Rc(.FnTraitT({ base_name : _ })) => true, _ => false), .None => true))
   ) -> (f : Option(TypeValue))
 )({
-  (at : TypeValue) = Rc.clone(ty);
-  while(true, {
-    match(
-      &at.clone(),
-      Rc(.Func({ meta : _ })) => return(.Some(at)),
-      Rc(.Reference(to, _, _)) => {
-        at = Rc.clone(to);
-      },
-      Rc(.SomeT({ bounds })) => {
-        required := bounds.required();
-        (b : usize) = usize(0);
-        while(b < required.len(), b = (b + usize(1)), {
-          match(&required(b), Rc(.FnTraitT({ base_name : _ })) => return(.Some(Rc.clone(required(b)))), _ => ());
-        });
-        return(.None);
-      },
-      _ => return(.None)
-    );
-  });
-  .None
+  match(
+    ty,
+    Rc(.Func({ meta : _ })) => .Some(Rc.clone(ty)),
+    Rc(.Reference(to, _, _)) => recur(to),
+    Rc(.SomeT({ bounds })) => {
+      required := bounds.required();
+      (b : usize) = usize(0);
+      while(b < required.len(), b = (b + usize(1)), {
+        match(&required(b), Rc(.FnTraitT({ base_name : _ })) => return(.Some(Rc.clone(required(b)))), _ => ());
+      });
+      .None
+    },
+    _ => .None
+  )
 });
 /// Whether `traits` has the trait `t`.
 _has_trait :: (fn(traits : &ArrayList(TypeValue), t : &TypeValue, ensures(!has || !traits.is_empty())) -> (has : bool))({
