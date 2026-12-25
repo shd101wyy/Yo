@@ -139,15 +139,20 @@ print_emit_report :: (fn() -> unit)({
 // ---------------------------------------------------------------------------
 // The bodies
 // ---------------------------------------------------------------------------
-/// What the lowering kept (`yir_take_kept`), by root: one entry for each
-/// instance of the root. An entry leaves the table when its function is
-/// written.
-(g_bodies : RefCell(HashMap(ExprId, ArrayList(Kept)))) = RefCell(HashMap(ExprId, ArrayList(Kept))).new(HashMap(ExprId, ArrayList(Kept)).new());
+/// What the lowering kept (`yir_take_kept`).
+_Bodies :: struct(
+  /// By root: one entry for each instance of the root. An entry leaves the
+  /// table when its function is written.
+  by_root : HashMap(ExprId, ArrayList(Kept)),
+  /// The roots a function id was lowered under (`BodyKey.function`).
+  roots : HashMap(String, ArrayList(ExprId))
+);
+(g_bodies : RefCell(_Bodies)) = RefCell(_Bodies).new(_Bodies(by_root : HashMap(ExprId, ArrayList(Kept)).new(), roots : HashMap(String, ArrayList(ExprId)).new()));
 /// Add `entry` to the entries of its root, in the place of one of the same
 /// instance: a body evaluated again is the one the later evaluation left.
-_add_entry :: (fn(table : &mut HashMap(ExprId, ArrayList(Kept)), entry : Kept, ensures(table.len() >= old(table.len()))) -> unit)({
+_add_entry :: (fn(bodies : &mut _Bodies, entry : Kept, ensures(bodies.by_root.len() >= old(bodies.by_root.len()))) -> unit)({
   key := kept_key(&entry);
-  mut(entries) := match(table.remove(&key.root), .Some(found) => found, .None => ArrayList(Kept).new());
+  mut(entries) := match(bodies.by_root.remove(&key.root), .Some(found) => found, .None => ArrayList(Kept).new());
   (mut(at) : Option(usize)) = .None;
   for(entries.indices(), i => {
     if(kept_key(entries.index(i)).instance == key.instance, {
@@ -161,21 +166,44 @@ _add_entry :: (fn(table : &mut HashMap(ExprId, ArrayList(Kept)), entry : Kept, e
     },
     .None => entries.push(entry)
   );
-  _none := table.insert(key.root, entries);
+  _none := bodies.by_root.insert(key.root, entries);
+  match(
+    &key.function,
+    .Some(id) => {
+      mut(roots) := match(bodies.roots.remove(id), .Some(known) => known, .None => ArrayList(ExprId).new());
+      if(!roots.contains(&key.root), {
+        roots.push(key.root);
+      });
+      _before := bodies.roots.insert(id.clone(), roots);
+    },
+    .None => ()
+  );
 });
-/// The lowered body of the function whose body is rooted at `root`, or why
-/// there is none.
+/// The entries of the function `func_id`, whose body codegen holds under
+/// `root`. The lowering's root is the body as evaluated, which is another
+/// node where the evaluator unwraps the body: of `unsafe(e)` it is `e`. Such
+/// a function is found by its id, when only one body was lowered under it.
+_entries_of :: (fn(bodies : &mut _Bodies, root : ExprId, func_id : &String, ensures(match(&found, .Some(list) => (list.len() > usize(0)), .None => true))) -> (found : Option(ArrayList(Kept))))({
+  match(bodies.by_root.remove(&root), .Some(list) => return(.Some(list)), .None => ());
+  roots := match(bodies.roots.get(func_id).cloned(), .Some(known) => known, .None => return(.None));
+  if(roots.len() != usize(1), {
+    return(.None);
+  });
+  bodies.by_root.remove(&roots(usize(0)))
+});
+/// The lowered body of the function `func_id`, whose body is rooted at
+/// `root`, or why there is none.
 ///
 /// Every specialization has nodes of its own (`BodyKey`), so a root has one
 /// entry. Two entries would be two instances, and nothing at the emission says
 /// which one is being written: that function goes to the tree emitter, under a
 /// reason of its own.
-_body_of :: (fn(root : ExprId, ensures(match(&r, .Ok(_) => true, .Err(why) => (why.why == Why.Unlowered)))) -> (r : Result(Body, Unprinted)))({
+_body_of :: (fn(root : ExprId, func_id : &String, ensures(match(&r, .Ok(_) => true, .Err(why) => (why.why == Why.Unlowered)))) -> (r : Result(Body, Unprinted)))({
   // Codegen evaluates bodies too: what they left joins the table.
   fresh := yir_take_kept();
-  entries := g_bodies.with_mut({ fresh, root }(table) => {
-    for(fresh, entry => _add_entry(table, entry));
-    table.remove(&root)
+  entries := g_bodies.with_mut({ fresh, root, func_id }(bodies) => {
+    for(fresh, entry => _add_entry(bodies, entry));
+    _entries_of(bodies, root, func_id)
   });
   mut(found) := match(entries, .Some(list) => list, .None => return(.Err(unprinted(Why.Unlowered, String.from("not judged")))));
   if(found.len() > usize(1), {
@@ -193,7 +221,7 @@ _body_of :: (fn(root : ExprId, ensures(match(&r, .Ok(_) => true, .Err(why) => (w
 // ---------------------------------------------------------------------------
 /// The lines of the function, or why it is left.
 _print :: (fn(root : &AstExpr, func_id : &String, function_type : &TypeValue, context : &mut FunctionGenerationContext, ensures(match(&r, .Ok(_) => true, .Err(missing) => (missing.len() > usize(0))))) -> (r : Result(ArrayList(CLine), ArrayList(Unprinted))))({
-  body := match(_body_of(ast_expr_id(root)), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
+  body := match(_body_of(ast_expr_id(root), func_id), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
   labels := match(function_type, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Err(ArrayList(Unprinted).from([unprinted(Why.Form, String.from("no function type")),]))));
   mut(names) := ArrayList(String).new();
   for(body.signature.params.indices(), i => {

@@ -45,6 +45,8 @@ _c_type :: (fn(ty : &TypeValue) -> String)({
     _ => `// Unknown type`
   )
 });
+/// The C type `ty` has in a prototype: a shared reference is `T*` there.
+_proto_type :: (fn(ty : &TypeValue) -> String)(match(ty, Rc(.Reference(pointee, _, _)) => `${_c_type(pointee)}*`, _ => _c_type(ty)));
 impl(
   _Names,
   CNames(
@@ -208,6 +210,14 @@ _lent :: (fn() -> Body)({
   _e := b.push(Stmt.Return, _at(u32(2)));
   _finish(b)
 });
+/// `fn(r : &i32) -> &i32`: a shared reference comes in and goes out as it is.
+_same :: (fn() -> Body)({
+  mut(b) := _start("same", &ArrayList(TypeValue).from([t_reference(&t_i32(), false),]), &t_reference(&t_i32(), false));
+  r := _copy(&b, u32(1));
+  _use(&mut b, u32(0), r, u32(1));
+  _e := b.push(Stmt.Return, _at(u32(1)));
+  _finish(b)
+});
 _sig :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> TypeValue)({
   mut(labels) := ArrayList(String).new();
   for(params.indices(), i => labels.push(`p${i}`));
@@ -236,12 +246,13 @@ _sig :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> TypeValue)({
   )
 });
 _symbol :: (fn(name : &str, params : ArrayList(TypeValue), result : TypeValue) -> CSymbol)(
-  CSymbol(name : name.to_owned(), sig : _sig(&params, &result), result : _c_type(&result), takes_captures : false)
+  CSymbol(name : name.to_owned(), sig : _sig(&params, &result), result : _proto_type(&result), takes_captures : false)
 );
 _symbols :: (fn() -> ArrayList(CSymbol))(
   ArrayList(CSymbol).from(
     [
       _symbol("lent", ArrayList(TypeValue).from([t_reference(&t_i32(), false), t_unit()]), t_i64()),
+      _symbol("same", ArrayList(TypeValue).from([t_reference(&t_i32(), false),]), t_reference(&t_i32(), false)),
       _symbol("poke", ArrayList(TypeValue).from([t_reference(&t_i32(), true),]), t_unit())
     ]
   )
@@ -270,6 +281,22 @@ _calls :: (fn() -> Body)({
   _e := b.push(Stmt.Return, _at(u32(3)));
   _finish(b)
 });
+/// `fn(r : &i32) -> i32`: the shared reference goes through `same`.
+_through :: (fn() -> Body)({
+  shared := t_reference(&t_i32(), false);
+  mut(b) := _start("through", &ArrayList(TypeValue).from([Rc.clone(&shared),]), &t_i32());
+  sig := _sig(&ArrayList(TypeValue).from([Rc.clone(&shared),]), &shared);
+  same := b.add_fn(`same`, `same`, &sig, &sig, &ArrayList(TypeArg).new(), .Some(`same`));
+  back := b.add_local(LocalKind.Temp, &shared, .None, &_tok(u32(1)));
+  args := b.operand_list(&ArrayList(Operand).from([_copy(&b, u32(1)),]));
+  _set(&mut b, back, Rvalue.Call(callee : Callee.Direct(f : same), args : args), u32(1));
+  whole := b.place_of(back);
+  pointee := b.project(whole, Step.DerefRef(is_mut : false));
+  _use(&mut b, u32(0), Operand.Copy(place : pointee), u32(1));
+  _dead(&mut b, back, u32(1));
+  _e := b.push(Stmt.Return, _at(u32(1)));
+  _finish(b)
+});
 // ---------------------------------------------------------------------------
 // The text
 // ---------------------------------------------------------------------------
@@ -282,7 +309,7 @@ _frame :: (fn(body : &Body) -> CFrame)({
     names.push(`p${i}`);
   });
   result := Rc.clone(body.locals.index(usize(body.signature.result)).ty);
-  CFrame(sig : _sig(&types, &result), param_names : names, result : _c_type(&result))
+  CFrame(sig : _sig(&types, &result), param_names : names, result : _proto_type(&result))
 });
 _print :: (fn(body : &Body) -> Result(ArrayList(CLine), ArrayList(Unprinted)))({
   mut(names) := _Names(symbols : _symbols());
@@ -297,7 +324,7 @@ _definition :: (fn(body : &Body) -> String)({
   mut(text) := `${frame.result} ${body.name}(`;
   for(params.indices(), i => {
     ty := Rc.clone(body.locals.index(usize(body.signature.params(i))).ty);
-    c_type := match(params(i).carries, .Lent => match(&ty, Rc(.Reference(pointee, _, _)) => _c_type(pointee), _ => `?`), _ => _c_type(&ty));
+    c_type := match(params(i).carries, .Lent => match(&ty, Rc(.Reference(pointee, _, _)) => _c_type(pointee), _ => `?`), _ => _proto_type(&ty));
     spelled := if(c_type == "void", `uint8_t`, c_type);
     text.push_str(`${if(i > usize(0), ", ", "")}${spelled} ${frame.param_names(i)}`.as_str());
   });
@@ -313,7 +340,7 @@ _definition :: (fn(body : &Body) -> String)({
   text.push_str("}\n");
   text
 });
-test("yir printer: the C of five bodies is its golden", {
+test("yir printer: the C of hand-built bodies is its golden", {
   mut(text) := `// Written by tests/internal/yir-printer.test.yo (YO_YIR_RECORD=1).
 #include <stdbool.h>
 #include <stdint.h>
@@ -322,14 +349,14 @@ test("yir printer: the C of five bodies is its golden", {
 #define __yo_abort abort
 void poke(int32_t* p) { *p += 1; }
 `;
-  for(ArrayList(Body).from([_pick(), _count_to(), _old_value(), _lent(), _calls()]), body => {
+  for(ArrayList(Body).from([_pick(), _count_to(), _old_value(), _lent(), _calls(), _same(), _through()]), body => {
     text.push_str(_definition(&body).as_str());
   });
   text.push_str(
     `int main(void) {
   int32_t x = 41;
   int32_t old = old_value(&x);
-  printf("%d %d %u %d %d %d\\n", pick(true, 3, 4), pick(false, 3, 4), count_to(300), old, x, calls(5) == INT64_MIN);
+  printf("%d %d %u %d %d %d %d\\n", pick(true, 3, 4), pick(false, 3, 4), count_to(300), old, x, calls(5) == INT64_MIN, through(x));
   return 0;
 }
 `.as_str()

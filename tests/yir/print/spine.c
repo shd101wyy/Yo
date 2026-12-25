@@ -82,9 +82,25 @@ int64_t calls(int32_t p0) {
   __yo_l0 = lent((*__yo_l3), 0); // 3
   return __yo_l0; // 4
 }
+int32_t* same(int32_t* p0) {
+  int32_t const * __yo_l0;
+  int32_t const * __yo_l1;
+  __yo_l1 = p0;
+  __yo_l0 = __yo_l1; // 2
+  return ((int32_t*)__yo_l0); // 2
+}
+int32_t through(int32_t p0) {
+  int32_t __yo_l0;
+  int32_t const * __yo_l1;
+  int32_t const * __yo_l2;
+  __yo_l1 = &p0;
+  __yo_l2 = same(((int32_t*)__yo_l1)); // 2
+  __yo_l0 = (*__yo_l2); // 2
+  return __yo_l0; // 2
+}
 int main(void) {
   int32_t x = 41;
   int32_t old = old_value(&x);
-  printf("%d %d %u %d %d %d\n", pick(true, 3, 4), pick(false, 3, 4), count_to(300), old, x, calls(5) == INT64_MIN);
+  printf("%d %d %u %d %d %d %d\n", pick(true, 3, 4), pick(false, 3, 4), count_to(300), old, x, calls(5) == INT64_MIN, through(x));
   return 0;
 }

@@ -39,7 +39,8 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Token } :: import("../../token.yo");
-{ TypeValue } :: import("../../types/definitions.yo");
+{ TypeValue, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
+{ type_is_sized } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { LocalId } :: import("../../yir/body.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
@@ -109,4 +110,11 @@ c_type_of :: (fn(n : &mut Dyn(CNames), ty : &TypeValue, ensures(match(&r, .Ok(fo
     true => .Ok(.Some(text))
   )
 });
-export(CValue, CPlace, CLocal, CLine, Printer, local_c_name, c_type_of);
+/// `code`, a value of type `ty`, as an argument or a result: a local spells
+/// `&T` as `T const *`, and a prototype spells it as `T*`.
+as_passed :: (fn(n : &mut Dyn(CNames), ty : &TypeValue, code : &String, ensures(passed.len() >= code.len())) -> (passed : String))({
+  pointee := t_slot_pointee(ty);
+  thin := (t_slot_is_borrow(ty) && !t_slot_is_mut_ref(ty) && type_is_sized(&pointee));
+  if(thin, `((${n.type_c_name(&pointee)}*)${code})`, code.clone())
+});
+export(CValue, CPlace, CLocal, CLine, Printer, local_c_name, c_type_of, as_passed);

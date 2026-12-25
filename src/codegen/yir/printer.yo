@@ -24,7 +24,7 @@
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { CNames } :: import("./names.yo");
 { c_params } :: import("../shared/prototype.yo");
-{ CValue, CLocal, CLine, Printer, local_c_name, c_type_of } :: import("./core.yo");
+{ CValue, CLocal, CLine, Printer, local_c_name, c_type_of, as_passed } :: import("./core.yo");
 { place, address } :: import("./places.yo");
 { operand, aggregate, discriminant, len_of, check, drop_place } :: import("./values.yo");
 { prim, cast } :: import("./ops.yo");
@@ -207,7 +207,10 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : Stmt
       result := p.locals.index(usize(body.signature.result)).clone();
       match(
         result,
-        .Var(name) => p.line(`return ${name};`.as_str()),
+        .Var(name) => {
+          ty := Rc.clone(body.locals.index(usize(body.signature.result)).ty);
+          p.line(`return ${as_passed(n, &ty, &name)};`.as_str());
+        },
         .Nothing => p.line("return;"),
         .Outside => return(.Err(unprinted(Why.Form, String.from("a result outside the function"))))
       );
