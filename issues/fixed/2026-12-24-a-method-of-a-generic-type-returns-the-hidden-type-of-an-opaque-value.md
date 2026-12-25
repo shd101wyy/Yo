@@ -2,7 +2,7 @@
 
 **Severity:** S1: wrong code. `xs(usize(0)).get()` on an `ArrayList` of `Impl(Num)` values runs the hidden type's own `get`, not `Num`'s. v0.2.92 is affected.
 
-**Fixed:** 2026-12-24, v0.2.94.
+**Fixed:** 2026-12-24, v0.2.95.
 
 Found 2026-12-24 by lane call-ref-reads, testing [the generic struct over an opaque value](2026-12-23-a-generic-struct-made-by-a-generic-function-shows-the-hidden-type-of-an-opaque-value.md). That fix covers a field read directly, `h.v`.
 

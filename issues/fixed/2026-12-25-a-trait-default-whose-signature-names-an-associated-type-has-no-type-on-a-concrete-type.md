@@ -2,7 +2,7 @@
 
 **Severity:** S2: a valid program is rejected, or emits invalid C. v0.2.93 is affected.
 
-**Fixed:** 2026-12-25, v0.2.94.
+**Fixed:** 2026-12-25, v0.2.95.
 
 Found 2026-12-25 by lane opaque-last, writing `tests/trait-default-order.test.yo`.
 

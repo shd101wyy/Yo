@@ -2,7 +2,7 @@
 
 **Severity:** S2: an invalid program is accepted. A caller can depend on the type an `Impl(Trait)` result hides, so changing the body of the function that returns it breaks the caller. The program that runs is the one written. v0.2.92 is affected.
 
-**Fixed:** 2026-12-25, v0.2.94.
+**Fixed:** 2026-12-25, v0.2.95.
 
 Found 2026-12-24 by lane call-ref-reads, writing down what `H(Impl(Num))` accepts for [the generic struct over an opaque value](2026-12-23-a-generic-struct-made-by-a-generic-function-shows-the-hidden-type-of-an-opaque-value.md).
 

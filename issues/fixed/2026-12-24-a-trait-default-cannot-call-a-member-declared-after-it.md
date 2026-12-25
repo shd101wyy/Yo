@@ -2,7 +2,7 @@
 
 **Severity:** S2: a valid program is rejected with a wrong message. Declaring the called member first is the workaround. v0.2.92 is affected.
 
-**Fixed:** 2026-12-24, v0.2.94.
+**Fixed:** 2026-12-24, v0.2.95.
 
 Found 2026-12-24 by lane call-ref-reads, writing `tests/trait-default-own-member.test.yo`.
 
