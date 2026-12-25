@@ -56,13 +56,14 @@
 :: import("../../expr-info.yo");
 { is_unknown_val } :: import("../../value.yo");
 { Variable, variable_slot_type, variable_value_type } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, no_labels, no_types, shared_list, t_reference, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, no_labels, no_types, shared_list, t_origin_spelled_names, t_reference, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
+{ positions, type_view } :: import("../loans/relate.yo");
 { t_ptr, t_unit, t_void } :: import("../../types/creators.yo");
 { is_atomic_counted_handle_type, is_counted_handle_type, is_unit_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_temp_variable_name } :: import("../../utils.yo");
+{ is_temp_variable_name, is_hidden_local_name } :: import("../../utils.yo");
 { lookup_arm_entry_drops, lookup_destructure_lends } :: import("../../pattern.yo");
 { consuming_destructure_source_at, variable_is_reference_binding } :: import("../utils.yo");
 { CastKind, Callee, DropWhy, LocalId, LocalKind, Operand, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt } :: import("../../yir/body.yo");
@@ -111,12 +112,34 @@ _bound_variable :: (fn(lx : &Lower, node : &AstExpr, atom : &AstExpr, ensures(ma
 _writes_type :: (fn(binder : &AstExpr, ensures(!writes || !ast_expr_is_atom(binder))) -> (writes : bool))(
   match(binder, Rc(.FnCall(_, _, Rc(args), _, _)) => (args.len() > usize(1)), Rc(.Atom(_, _)) => false)
 );
+/// Whether the right side of a binding writes the type of what it builds
+/// with an origin in it: a constructor application whose callee is itself
+/// an application that spells an origin argument (`Hp(z)(r : &z, n :
+/// i32(0))`). The holder declares that origin (VERDICTS-78 Q1 edge 4), as
+/// a written `(h : Hp(z))` does: a later store of a reference into the
+/// holder is held to it. A name the evaluator inferred from a referent
+/// (`r := &x`, `H(r : &z)`) declares nothing.
+_spells_origin :: (fn(lx : &mut Lower, rhs : &AstExpr, ensures(!spells || !ast_expr_is_atom(rhs))) -> (spells : bool))({
+  callee := match(rhs, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(_, _)) => return(false));
+  if(ast_expr_is_atom(&callee), {
+    return(false);
+  });
+  built := match(lx.info_opt(&callee), .Some(ci) => match(ci.value(), .Some(Rc(.TypeVal(ty))) => Rc.clone(&ty), _ => return(false)), .None => return(false));
+  table := match(positions(&mut lx.types, &type_view(&built)), .Ok(t) => t, .Err(_) => return(false));
+  (mut(k) : usize) = usize(0);
+  (mut(spells) : bool) = false;
+  while((k < table.positions.len()) && !spells, k = (k + usize(1)), {
+    at := table.positions(k).clone();
+    spells = match(t_origin_spelled_names(&at.origin), .Some(names) => (names.*.items.len() > usize(0)), .None => false);
+  });
+  spells
+});
 /// The local of the variable `v` that the binding `node` made. A name the evaluator made (`_`'s,
 /// an unbound part's, a pin's) is a hidden local. The origins of a type the
 /// program did not write (`written` false) bind nothing.
 _declare_bound :: (fn(lx : &mut Lower, node : &AstExpr, v : &Variable, written : bool, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(lx.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop)))({
   info := try(lx.info(node));
-  if(!is_temp_variable_name(&info.env().module_path().*, &v.*.*.name), {
+  if(!is_temp_variable_name(&info.env().module_path().*, &v.*.*.name) && !is_hidden_local_name(&v.*.*.name), {
     return(if(written, lx.declare(v, LocalKind.Named), lx.declare_inferred(v, LocalKind.Named)));
   });
   l := lx.hidden(LocalKind.Hidden, &variable_slot_type(v), &v.*.*.token);
@@ -355,7 +378,8 @@ _lower_binding :: (
     try(_bind_reference(lx, node, binder, rhs, &v));
     return(.Ok(_bound(lx, node, want)));
   });
-  l := try(_declare_bound(lx, node, &v, _writes_type(binder)));
+  written := (_writes_type(binder) || _spells_origin(lx, rhs));
+  l := try(_declare_bound(lx, node, &v, written));
   dest := lx.b.place_of(l);
   try(lower_into(lx, dest, rhs));
   .Ok(_bound(lx, node, want))

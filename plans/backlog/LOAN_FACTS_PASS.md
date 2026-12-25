@@ -554,14 +554,21 @@ parameter, a field. A binding with no annotation is an error today
 (`issues/2026-11-21-an-unannotated-closure-binding-says-expected-a-function-type-got-and-names-no-type.md`), so no
 local has "the literal's type". The slot is opaque: one position `π` (§3).
 
-- **At the literal**, `relate` puts each capture position into `π`: a flow for a covariant one (a by-value
-  capture, a `&` capture of a type with no cell), an equality for an invariant one (the pointee of a `&mut`
-  capture, anything under a cell). So `{ s : &mut slot, rx : &x }` makes `slot`'s position and `π` one class and
-  sends what `rx` holds into it: `slot` holds what the body can store through `s`, from the literal on, whatever
-  the body does and whenever it runs. That is VERDICTS-37's capture-store join, and it needs nothing from the
-  body. `slot = .None` after the closure's last use empties the class (H3; `closure-push-capture-then-clear`).
-- **In the literal's body** each capture position is a named origin, and `known(N ⊆ M)` holds between every two
-  of them: the slot has already merged them, so a store from one capture through another is not N1. A per-call
+- **At the literal**, every capture position flows into `π`, and what the body can store goes from capture to capture:
+  a flow `N → M` for each pair of `capture_stores` (`relate.yo`). `M` is an invariant position (the pointee of a
+  `&mut` capture, anything in a cell); `N` is any other position but the own position of a `&mut`. So
+  `{ s : &mut slot, rx : &x }` sends what `rx` holds into `slot`: `slot` holds what the body can store through `s`,
+  from the literal on, whatever the body does and whenever it runs. That is VERDICTS-37's capture-store join, and it
+  needs nothing from the body. `slot = .None` after the closure's last use empties the class (H3;
+  `closure-push-capture-then-clear`).
+  - Corrected 2026-12-25: the first text made `M` and `π` one class. The loan of `slot` goes into `π`, so `slot` held
+    a `&mut` loan of itself and every read of it after the closure was C1 (12 rows of `tests/origins/`). The own
+    position of a `&mut` capture is no source because the closure lends that place again at each call: a reference
+    made through it that stayed in another capture would be alive beside the next lend.
+  - `M` and `π` are one class still where another path than the closure's reaches `M` (`Position.shared`): what a
+    cell holds changes beside the closure, and the closure holds what is put there after the literal (§7, row 21).
+- **In the literal's body** each capture position is a named origin, and `known(N ⊆ M)` holds for the same pairs: the
+  literal has made the flow, so a store from one capture through another is not N1. A per-call
   parameter into a capture is N1 (E0923), and a loan of a body local into one is N2 (E0912), as O-3 has them. A
   capture into the result is judged against the origins the slot's signature gives the result (the corpus row
   `closure-returns-capture`: E0923).
