@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a valid program (`longdouble` implements `Rem`) passes `check` and fails as a C compiler error with no Yo diagnostic.
 
+**Status:** fixed with `fmodl`. Test: `tests/longdouble-cast.test.yo`.
+
 **Found:** 2026-11-26, lane v81-v87-ad (VERDICTS-87 PR D), while deleting `longdouble`'s bitwise impls.
 **Measured:** the released `yo 0.2.79` with its bundled std.
 
