@@ -468,13 +468,18 @@ _unit_part_early :: (fn(s : &_UnitField, early : bool) -> &unit)({
   assert(note.len() > usize(0), "a local to drop");
   &s.b
 });
-_unit_part_mut :: (fn(s : &mut _UnitField) -> &mut unit)(&mut s.b);
+_unit_part_mut :: (fn(s : &mut _UnitField) -> &mut unit)({
+  s.a = (s.a + i32(1));
+  &mut s.b
+});
 test("a function returns a reference to a unit", {
   mut(s) := _UnitField(a : i32(1), b : ());
   assert(_unit_part(&s).* == (), "an expression body");
   assert((_unit_part_early(&s, true).* == ()) && (_unit_part_early(&s, false).* == ()), "a return and a tail");
   _unit_part_mut(&mut s).* = ();
-  assert(s.a == i32(1), "the write touches nothing");
+  assert(s.a == i32(2), "a write through the call runs it once");
+  x := _unit_part_mut(&mut s).*;
+  assert((x == ()) && (s.a == i32(3)), "and so does a read into a local");
 });
 // A `unit` moved out of a pointer has no C value: as an argument it was the
 // `void` expression `((void)(p))`

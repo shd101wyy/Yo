@@ -505,6 +505,13 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
         if(arg_code.len() == usize(0), {
           return(String.from(""));
         });
+        // A `unit` read through a projection call (`part(&s).*`) is the place
+        // `(*part(&s))`, a `void` expression: the call runs as a statement and
+        // the argument is the same placeholder.
+        if(!param_is_ref && is_unit_type(&arg_ei.ty()), {
+          context.base.emitter.emit_string_line(`${indent}(void)(${if(arg_code.starts_with("(*") && arg_code.ends_with(")"), arg_code.substring(usize(2), arg_code.len() - usize(1)), arg_code.clone())});`);
+          return(String.from(""));
+        });
         is_comptime_only := _last_is_comptime_only(ast_expr_id(arg), &arg_ei.env(), vname.clone());
         // A slot read, or a consuming read of one (`_sm_consuming_read`
         // renders the slot plus its move marker): the value is already in
