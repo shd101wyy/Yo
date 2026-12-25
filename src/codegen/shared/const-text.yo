@@ -1,0 +1,52 @@
+//! What the text of a body's constant says (`Const.text`,
+//! `src/yir/body.yo`), for every printer of lowered bodies. No printer reads
+//! a constant's node or the evaluator's value.
+{ String } :: import("std/string");
+import("std/math");
+{ parse_raw_int } :: import("../../utils.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ integer_value_fits_type } :: import("../../types/utils.yo");
+/// The integer constant `text`: its sign and its magnitude.
+IntText :: struct(negative : bool, magnitude : u64);
+derive(IntText, Copy, Clone, Eq(IntText));
+/// The integer constant `text` of type `ty`, `.None` when it is no integer
+/// literal or no value of `ty`.
+int_text :: (fn(text : &String, ty : &TypeValue, ensures(match(r, .Some(n) => (!n.negative || text.starts_with("-")), .None => true))) -> (r : Option(IntText)))(
+  match(
+    parse_raw_int(text),
+    .Some(bits) => {
+      negative := text.starts_with("-");
+      magnitude := cond((!negative || (bits == i64(0))) => u64(bits), true => (~u64(bits) + u64(1)));
+      match(
+        integer_value_fits_type(negative, magnitude, ty),
+        .Some(true) => .Some(IntText(negative : negative, magnitude : magnitude)),
+        _ => .None
+      )
+    },
+    .None => .None
+  )
+);
+/// The value of the float constant `text`, `.None` when it is no float
+/// literal. The spelling of a NaN and an infinity is the host C library's
+/// (`nan`, `-nan(ind)`); a NaN's sign and payload are dropped, as the C
+/// backend drops them.
+float_text :: (fn(text : &String, ensures(r.is_none() || (text.len() > usize(0)))) -> (r : Option(f64)))({
+  digits := text.replace(`_`, "").to_lowercase();
+  cond(
+    (digits.starts_with("nan") || digits.starts_with("-nan") || digits.starts_with("+nan")) => .Some(f64.NAN),
+    true => digits.parse(f64).ok()
+  )
+});
+/// `v` as an `f32`, `.None` when `v` lies exactly between two of them. There
+/// the digits `v` was read from may be on either side, so rounding `v` would
+/// round twice.
+as_f32 :: (fn(v : f64, ensures(match(r, .Some(near) => ((near == f32(v)) || v.is_nan()), .None => true))) -> (r : Option(f32)))({
+  near := f32(v);
+  off := (f64(near) - v);
+  other := (v - off);
+  if((off != f64(0.0)) && (f64(f32(other)) == other), {
+    return(.None);
+  });
+  .Some(near)
+});
+export(IntText, int_text, float_text, as_f32);

@@ -27,61 +27,8 @@
 { TypeLayout, layout_of, shape_layout } :: import("../../layout/layout.yo");
 { Body, PlaceId, LocalId, LocalKind, Step } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { IrType, I1, I8, IrValue, IrBlock, BinaryOp, IntCompare, SwitchCase, Writer } :: import("./writer.yo");
-// ---------------------------------------------------------------------------
-// The answer "not by this printer"
-// ---------------------------------------------------------------------------
-/// What a body holds that the LLVM printer has no text for, as the count is
-/// kept. The first eight are families of their own (LLVM_BACKEND §5); the last
-/// four are a type, a constant, an operator or a body this family refuses.
-Why :: enum(
-  /// A call, or the address of a function, whose symbol the call family names.
-  Call,
-  Drop,
-  /// A closure's body or its capture record.
-  Closure,
-  /// An `async`, `gen` or `coro` body.
-  Suspend,
-  Asm,
-  /// What only C can say: a C object, a `Foreign` cast.
-  Extern,
-  /// An object outside the body: a module's binding, a static, a type's id.
-  Object,
-  /// What a vtable answers.
-  Dyn,
-  /// A signature with a parameter or a result that is no scalar.
-  Abi,
-  /// A type the layout module has no numbers for.
-  Layout,
-  /// A constant whose text does not say its bytes.
-  Constant,
-  /// An operator at types it has no meaning at, or a body the validator
-  /// refuses.
-  Form
-);
-derive(Why, Copy, Clone, Eq(Why));
-/// The key a count of `why` is kept under.
-why_name :: (fn(why : Why) -> &(str, static))(
-  match(
-    why,
-    .Call => "call",
-    .Drop => "drop",
-    .Closure => "closure",
-    .Suspend => "suspend",
-    .Asm => "asm",
-    .Extern => "extern",
-    .Object => "object",
-    .Dyn => "dyn",
-    .Abi => "abi",
-    .Layout => "layout",
-    .Constant => "constant",
-    .Form => "form"
-  )
-);
-/// Why a body is not printed: the kind that is counted, and what was met.
-Unprinted :: struct(why : Why, detail : String);
-derive(Unprinted, Clone);
-unprinted :: (fn(why : Why, detail : String, ensures(u.why == why)) -> (u : Unprinted))(Unprinted(why : why, detail : detail));
 // ---------------------------------------------------------------------------
 // The printer
 // ---------------------------------------------------------------------------
@@ -711,6 +658,6 @@ variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(
   p.w.start_block(joined);
   .Ok(p.w.emit_load(word, slot, usize(p.target.pointer_size_bits / u32(8))))
 });
-export(Why, why_name, Unprinted, unprinted, KnownObject, Printer);
+export(KnownObject, Printer);
 export(Hold, Kept, Held, layout_at, kept_of, load, store, offset_from);
 export(field_offset, payload_offset, Spot, slot_of, spot_of, TagBytes, tag_bytes, store_variant, variant_index);
