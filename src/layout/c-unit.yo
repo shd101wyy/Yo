@@ -1,0 +1,127 @@
+//! The layouts of `layout.yo` put to a C compiler: a C file that declares a
+//! set of shapes and asserts every size, alignment and offset computed for
+//! them on one target.
+//!
+//! The file needs `<stdbool.h>`, `<stddef.h>` and `<stdint.h>` only, which
+//! clang carries for every target, so `clang --target=<triple>
+//! -fsyntax-only -ffreestanding` judges it with no headers of the target
+//! installed. It checks the rules and the scalar table of a target. That a
+//! shape is what the C backend really declares is the other check, the
+//! assertions in the emitted C (`src/codegen/types/layout-check.yo`).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ TypeValue } :: import("../types/definitions.yo");
+{ type_key } :: import("../types/type-key.yo");
+{ TargetInfo } :: import("../target.yo");
+{ ScalarKind, TypeShape, type_shape } :: import("./shape.yo");
+{ TypeLayout, shape_layout } :: import("./layout.yo");
+/// A C file under construction. Each shape is a type `L<n>`; a type met a
+/// second time is the `L<n>` it had.
+CUnit :: struct(
+  target : TargetInfo,
+  text : String,
+  count : usize,
+  known : HashMap(String, String),
+  /// How many of the shapes have no layout: they are left out.
+  unknown : usize
+);
+_scalar_c_type :: (fn(kind : ScalarKind, unique : usize, ensures(r.len() > usize(0))) -> (r : String))(
+  match(
+    kind,
+    .Bool => `bool`,
+    .Int(bytes) => `int${u32(bytes) * u32(8)}_t`,
+    .Float(bytes) => cond((bytes == u8(4)) => `float`, true => `double`),
+    .CLong => `long`,
+    .CLongDouble => `long double`,
+    .Size => `size_t`,
+    .Pointer => `void*`,
+    .Tag(wide) => cond(wide => `enum { E${unique} = 4294967296 }`, true => `enum { E${unique} }`)
+  )
+);
+impl(
+  CUnit,
+  new : (fn(target : &TargetInfo) -> Self)(
+    CUnit(
+      target : target.clone(),
+      text : `// ${target.triple}\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n`,
+      count : usize(0),
+      known : HashMap(String, String).new(),
+      unknown : usize(0)
+    )
+  ),
+  _fresh : (fn(self : &mut Self, ensures(self.count == (old(self.count) + usize(1)))) -> String)({
+    self.count = (self.count + usize(1));
+    `L${self.count}`
+  }),
+  /// The C name of the type `ty`, declared on first use.
+  _type : (fn(self : &mut Self, ty : &TypeValue, ensures(r.len() > usize(0))) -> (r : String))({
+    key := type_key(ty);
+    match(self.known.get(&key).cloned(), .Some(name) => return(name), .None => ());
+    name := self.add(&type_shape(ty));
+    self.known.insert(key, name.clone());
+    name
+  }),
+  /// The declaration of a member `name` of shape `shape`.
+  _member : (fn(self : &mut Self, name : &String, shape : &TypeShape, ensures(r.len() > usize(0))) -> (r : String))(
+    match(
+      shape,
+      .Elements(elem, count) => `${self._type(elem)} ${name}[${count}];`,
+      .Tail(elem) => `${self._type(elem)} ${name}[];`,
+      .Same(ty) => `${self._type(ty)} ${name};`,
+      _ => `${self.add(shape)} ${name};`
+    )
+  ),
+  /// Declare `shape`, assert its layout, and answer the C name it got. A
+  /// shape with no layout gets a name and no declaration.
+  add : (fn(self : &mut Self, shape : &TypeShape, ensures(name.len() > usize(0))) -> (name : String))({
+    layout := match(
+      shape_layout(shape, &self.target),
+      .Ok(l) => l,
+      .Err(_) => {
+        self.unknown = (self.unknown + usize(1));
+        return(self._fresh());
+      }
+    );
+    (body : String) = match(
+      shape,
+      .Erased => String.from("struct {}"),
+      .Scalar(kind) => _scalar_c_type(kind.*, self.count),
+      .Same(ty) => self._type(ty),
+      .Record(_, members) => self._aggregate("struct", members),
+      .Overlay(_, members) => self._aggregate("union", members),
+      .Elements(_, _) => self._aggregate("struct", &_one(shape)),
+      .Tail(_) => self._aggregate("struct", &_one(shape)),
+      .Unknown(_) => String.new()
+    );
+    name := self._fresh();
+    self.text.push_str(`typedef ${body} ${name};\n`.as_str());
+    self._assert(&name, &layout, match(shape, .Erased => false, _ => true));
+    name
+  }),
+  _aggregate : (fn(self : &mut Self, keyword : &str, members : &ArrayList(TypeShape), ensures(r.len() > usize(0))) -> (r : String))({
+    mut(out) := `${keyword} {`;
+    (mut(i) : usize) = usize(0);
+    while(i < members.len(), i = (i + usize(1)), {
+      out.push_str(` ${self._member(&`m${i}`, &members(i))}`.as_str());
+    });
+    out.push_str(" }");
+    out
+  }),
+  _assert : (fn(self : &mut Self, name : &String, layout : &TypeLayout, sized : bool) -> unit)({
+    if(sized, {
+      self.text.push_str(`_Static_assert(sizeof(${name}) == ${layout.size}, "${name}: size ${layout.size}");\n`.as_str());
+      self.text.push_str(`_Static_assert(_Alignof(${name}) == ${layout.align}, "${name}: align ${layout.align}");\n`.as_str());
+    });
+    (mut(i) : usize) = usize(0);
+    while(i < layout.offsets.len(), i = (i + usize(1)), {
+      self.text.push_str(`_Static_assert(offsetof(${name}, m${i}) == ${layout.offsets(i)}, "${name}.m${i}: offset ${layout.offsets(i)}");\n`.as_str());
+    });
+  })
+);
+_one :: (fn(shape : &TypeShape) -> ArrayList(TypeShape))({
+  mut(xs) := ArrayList(TypeShape).new();
+  xs.push(shape.clone());
+  xs
+});
+export(CUnit);
