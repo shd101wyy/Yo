@@ -41,7 +41,7 @@ defaults:
 jobs:
   yo-cc:
     name: yo-cc for x86_64-unknown-linux-musl
-    if: (inputs.yo_cc_run || '51737923773') == ''
+    if: inputs.yo_cc_run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
@@ -114,7 +114,7 @@ jobs:
   prove:
     name: Compile and link with yo-cc alone
     needs: yo-cc
-    if: ${{ !cancelled() && (needs.yo-cc.result == 'success' || (inputs.yo_cc_run || '51737923773') != '') }}
+    if: ${{ !cancelled() && (needs.yo-cc.result == 'success' || inputs.yo_cc_run != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -125,7 +125,7 @@ jobs:
         with:
           name: yo-cc-x86_64-unknown-linux-musl
           path: ${{ runner.temp }}/artifact
-          run-id: ${{ (inputs.yo_cc_run || '51737923773') || github.run_id }}
+          run-id: ${{ inputs.yo_cc_run || github.run_id }}
           github-token: ${{ github.token }}
       - name: Install the released yo whose C is compiled
         uses: ./.github/actions/install-seed
@@ -145,8 +145,7 @@ jobs:
           gunzip "$RUNNER_TEMP/yo.c.gz"
           tar xf "$RUNNER_TEMP"/artifact/yo-toolchain-*.tar.xz -C "$RUNNER_TEMP/tree" --strip-components=1
           chmod +x "$RUNNER_TEMP/artifact/yo-cc-musl-malloc"
-          for n in ld.lld ld64.lld lld-link wasm-ld; do ln -sf yo-cc "$RUNNER_TEMP/tree/bin/$n"; done
-          echo "YO_STD=$(dirname "$(dirname "$(realpath "$(command -v yo)")")")/std" >> "$GITHUB_ENV"
+          echo "YO_RELEASED=$(dirname "$(dirname "$(realpath "$(command -v yo)")")")" >> "$GITHUB_ENV"
       - name: Prove
         run: |
           alpine=$(awk '$1 == "alpine" { print $4 "@sha256:" $3 }' toolchain.lock)

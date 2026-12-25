@@ -10,8 +10,8 @@
 # there with yo-cc alone against one sysroot: Alpine's musl, which is static. The name `scratch` runs the first steps in
 # an image with no file at all, so nothing but the kernel can help. Run from the repository root; needs docker.
 #
-# YO_C=<file>       also builds Yo itself from the released yo.c, in the first image, and that yo emits hello.yo's C
-#                   again. YO_STD names the std directory of that release.
+# YO_C=<file>       also builds Yo itself from the released yo.c, in the first image; that yo has to emit the C the
+#                   released yo emits. YO_RELEASED names the directory the release is unpacked in.
 # YO_CC_PLAIN=<file> with YO_C, also times the executable that is linked with musl's malloc and memcpy.
 set -eu
 
@@ -114,10 +114,13 @@ if [ "${1:-}" = --inside-yo-c ]; then
   /t/bin/yo-cc clang $F -O2 -DMI_BUILD_RELEASE -I/m/include -c /m/src/static.c -o /o/mi.o
   /t/bin/yo-cc clang $F -static /o/yo-O2.o /o/mi.o -lssl -lcrypto -lm -pthread -o /o/yo
   /o/yo --version
-  mkdir /o/hello
-  cd /o/hello
-  /o/yo compile /p/hello.yo --std-path /std --emit-c --skip-c-compiler -o hello >/dev/null
-  cmp hello.c /c/hello.c
+  # The released yo and this one, on one input at one path.
+  for yo in /release/bin/yo /o/yo; do
+    mkdir "/o/by-$(echo $yo | tr / -)"
+    cd "/o/by-$(echo $yo | tr / -)"
+    $yo compile /p/hello.yo --std-path /release/std --emit-c --skip-c-compiler -o hello >/dev/null
+  done
+  cmp /o/by--release-bin-yo/hello.c /o/by--o-yo/hello.c
   echo "ok: yo, built from yo.c by yo-cc, emits the C that the released yo emits"
   exit 0
 fi
@@ -174,6 +177,6 @@ if [ -n "${YO_C:-}" ]; then
   if [ -n "${YO_CC_PLAIN:-}" ]; then cp "$YO_CC_PLAIN" "$WORK/plain/yo-cc"; fi
   # shellcheck disable=SC2046 # the mounts are a word list
   docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp $(mounts "$out") -v "$WORK/plain:/plain:ro" \
-    -v "$(realpath "$YO_C"):/yo.c:ro" -v "$YO_STD:/std:ro" "$1" sh /prove.sh --inside-yo-c
+    -v "$(realpath "$YO_C"):/yo.c:ro" -v "$YO_RELEASED:/release:ro" "$1" sh /prove.sh --inside-yo-c
   echo "::endgroup::"
 fi
