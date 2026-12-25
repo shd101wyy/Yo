@@ -1,0 +1,196 @@
+//! A value that holds a C function is called through the value. The C name is on
+//! the function's type, so a call by that name ran the function the compiler saw
+//! stored last, whichever branch had run
+//! (issues/fixed/2026-12-25-a-call-through-a-variable-that-holds-a-c-function-calls-the-function-by-name.md).
+//!
+//! Each `pick_*(up, n)` holds `toupper` or `tolower`, chosen at run time.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ yield_now } :: import("std/async/waker");
+{ toupper : lib_upper } :: import("std/libc/ctype");
+C :: c_include(
+  "<ctype.h>",
+  toupper : (fn(c : i32) -> i32),
+  tolower : (fn(c : i32) -> i32)
+);
+S :: c_include(
+  "<stdio.h>",
+  snprintf : (fn(buffer : *char, size : usize, format : *char, ...) -> int)
+);
+extern("c", isdigit : (fn(c : i32) -> i32), isspace : (fn(c : i32) -> i32));
+F :: (fn(c : i32) -> i32);
+Holder :: struct(fun : F, k : i32);
+_check :: (fn(pick : (fn(up : bool, n : i32) -> i32), what : &str) -> unit)({
+  assert(pick(runtime(true), runtime(i32(97))) == i32(65), `${what}: toupper('a')`);
+  assert(pick(runtime(false), runtime(i32(66))) == i32(98), `${what}: tolower('B')`);
+});
+_yo_upper :: (fn(c : i32) -> i32)(c - i32(32));
+_typed :: (fn(up : bool, n : i32) -> i32)({
+  (mut(f) : F) = C.toupper;
+  if(!up, {
+    f = C.tolower;
+  });
+  unsafe(f(n))
+});
+_inferred :: (fn(up : bool, n : i32) -> i32)({
+  mut(f) := C.toupper;
+  if(!up, {
+    f = C.tolower;
+  });
+  unsafe(f(n))
+});
+_yo_or_c :: (fn(up : bool, n : i32) -> i32)({
+  (mut(f) : F) = _yo_upper;
+  if(!up, {
+    f = C.tolower;
+  });
+  unsafe(f(n))
+});
+_named_like_it :: (fn(up : bool, n : i32) -> i32)({
+  mut(toupper) := C.tolower;
+  if(up, {
+    toupper = C.toupper;
+  });
+  unsafe(toupper(n))
+});
+_branch_value :: (fn(up : bool, n : i32) -> i32)({
+  f := cond(up => C.toupper, true => C.tolower);
+  unsafe(f(n))
+});
+_match_value :: (fn(up : bool, n : i32) -> i32)({
+  f := match(up, true => C.toupper, false => C.tolower);
+  g := f;
+  unsafe(g(n))
+});
+_branch_callee :: (fn(up : bool, n : i32) -> i32)(
+  unsafe((cond(up => C.toupper, true => C.tolower))(n))
+);
+_array_element :: (fn(up : bool, n : i32) -> i32)({
+  fs := [C.toupper, C.tolower];
+  i := if(up, usize(0), usize(1));
+  unsafe((fs(i))(n))
+});
+_list_element :: (fn(up : bool, n : i32) -> i32)({
+  mut(fs) := ArrayList(F).new();
+  fs.push(C.toupper);
+  fs.push(C.tolower);
+  i := if(up, usize(0), usize(1));
+  (fs(i))(n)
+});
+_record_field :: (fn(up : bool, n : i32) -> i32)({
+  mut(r) := .{ fun : C.toupper };
+  if(!up, {
+    r.fun = C.tolower;
+  });
+  unsafe((r.fun)(n))
+});
+_struct_field :: (fn(up : bool, n : i32) -> i32)({
+  mut(h) := Holder(fun : C.toupper, k : i32(1));
+  if(!up, {
+    h.fun = C.tolower;
+  });
+  (h.fun)(n)
+});
+_through_a_reference :: (fn(up : bool, n : i32) -> i32)({
+  (mut(f) : F) = C.toupper;
+  if(!up, {
+    f = C.tolower;
+  });
+  r := &f;
+  unsafe((r.*)(n))
+});
+_call_it :: (fn(f : Impl(Fn() -> i32)) -> i32)(f());
+_captured :: (fn(up : bool, n : i32) -> i32)({
+  (mut(f) : F) = C.toupper;
+  if(!up, {
+    f = C.tolower;
+  });
+  _call_it({ f, n }() => unsafe(f(n)))
+});
+_apply :: (fn(f : F, n : i32) -> i32)(f(n));
+_argument :: (fn(up : bool, n : i32) -> i32)(if(up, _apply(C.toupper, n), _apply(C.tolower, n)));
+_choose :: (fn(up : bool) -> F)(if(up, C.toupper, C.tolower));
+_result :: (fn(up : bool, n : i32) -> i32)((_choose(up))(n));
+_same :: (fn(generic(T : Type), x : T) -> T)(x);
+_generic_result :: (fn(up : bool, n : i32) -> i32)({
+  mut(f) := _same(C.toupper);
+  if(!up, {
+    f = _same(C.tolower);
+  });
+  unsafe(f(n))
+});
+(mut(g_fun) : F) = C.toupper;
+_global :: (fn(up : bool, n : i32) -> i32)({
+  g_fun = C.toupper;
+  if(!up, {
+    g_fun = C.tolower;
+  });
+  unsafe(g_fun(n))
+});
+test("a variable that holds a C function", {
+  _check(_typed, "typed");
+  _check(_inferred, "inferred");
+  _check(_yo_or_c, "a Yo function or a C one");
+  _check(_named_like_it, "a variable with the C function's name");
+  _check(_through_a_reference, "through a reference");
+  _check(_captured, "captured by a closure");
+  _check(_generic_result, "from a generic function");
+  _check(_global, "a global");
+});
+test("the value of a branch", {
+  _check(_branch_value, "cond");
+  _check(_match_value, "match, copied");
+  _check(_branch_callee, "cond as the callee");
+});
+test("an element, a field, a parameter and a result", {
+  _check(_array_element, "array element");
+  _check(_list_element, "list element");
+  _check(_record_field, "record field");
+  _check(_struct_field, "struct field");
+  _check(_argument, "argument");
+  _check(_result, "result");
+});
+test("a loop calls the function it stored in the round before", {
+  (mut(f) : F) = C.toupper;
+  (mut(i) : i32) = i32(0);
+  mut(got) := ArrayList(i32).new();
+  while(i < i32(2), i = (i + i32(1)), {
+    got.push(unsafe(f(runtime(i32(97)))));
+    f = _yo_upper;
+  });
+  assert((got(usize(0)) == i32(65)) && (got(usize(1)) == i32(65)), "both rounds give 'A'");
+  f = C.tolower;
+  assert(unsafe(f(runtime(i32(65)))) == i32(97), "and the last store is read after the loop");
+});
+test("a variable that lives across an await", {
+  task := io.async((e : Io) => {
+    (mut(f) : F) = C.toupper;
+    if(runtime(false), {
+      f = C.tolower;
+    });
+    e.await(yield_now(e));
+    unsafe(f(runtime(i32(97))))
+  });
+  assert(io.await(task) == i32(65), "toupper after the suspension");
+});
+test("a compile-time name of a C function is the function", {
+  UP :: C.toupper;
+  assert(unsafe(UP(runtime(i32(97)))) == i32(65), "called");
+  assert(_apply(UP, runtime(i32(97))) == i32(65), "passed under a new name");
+  assert(_apply(lib_upper, runtime(i32(97))) == i32(65), "passed under an import's new name");
+  h := Holder(fun : lib_upper, k : i32(0));
+  assert((h.fun)(runtime(i32(97))) == i32(65), "stored under an import's new name");
+});
+test("an extern C function that is only passed is declared", {
+  assert(_apply(isdigit, runtime(i32(55))) != i32(0), "isdigit('7')");
+  f := isspace;
+  assert(unsafe(f(runtime(i32(32)))) != i32(0), "isspace(' ')");
+});
+test("a variadic C function is called as variadic through a variable", {
+  buffer := Array(u8, usize(32)).fill(u8(0));
+  print := S.snprintf;
+  at := unsafe(addr_of(buffer(usize(0))));
+  n := unsafe(print((*char)(at), usize(32), "%d,%d", runtime(i32(12)), runtime(i32(345))));
+  assert(i32(n) == i32(6), "the length of \"12,345\"");
+  assert((buffer(usize(0)) == u8(49)) && (buffer(usize(5)) == u8(53)), "'1' first and '5' last");
+});
