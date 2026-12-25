@@ -155,3 +155,15 @@ test("yir build, roots: the address of a constant inside another is refused", {
 test("yir build, roots: a constant of a C header is the C object, bound by an import or read off the module", {
   assert(_matches_golden("c-constant", io), "c-constant differs from its golden");
 });
+test("yir build, roots: a static's id says which object it is", {
+  assert(_matches_golden("object-ids", io), "object-ids differs from its golden");
+});
+// No rule of the validator can see a part that was given an id of its own.
+test("yir build, roots: a constant and a part of it lent in one body are one static", {
+  run := _run("object-ids", io);
+  assert(run.ok && run.faults.is_empty(), "the program does not lower");
+  from := run.dumps.find("body together ").expect("no body `together`");
+  rest := run.dumps.substring(from + usize(1), run.dumps.len());
+  body := match(rest.find("\nbody "), .Some(end) => rest.substring(usize(0), end), .None => rest);
+  assert(body.split("\n  static ").len() == usize(2), "the body has another number of static rows than one");
+});

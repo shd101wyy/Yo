@@ -17,7 +17,6 @@
 { TypeValue, SharedList, t_reference_with_origin, t_origin_static, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_str } :: import("../../types/creators.yo");
 { is_integer_type, is_float_type, is_bool_type, is_unit_type } :: import("../../types/guards.yo");
-{ are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { AggregateKind, DataId, DataKind, StaticId } :: import("../../yir/body.yo");
 { step_base } :: import("../../yir/place-type.yo");
@@ -182,46 +181,27 @@ _datum :: (
 });
 /// The types of a list, in order.
 _types_in :: (fn(list : &SharedList(TypeValue), ensures(types.len() == list.len())) -> (types : ArrayList(TypeValue)))(list.*.*.items.clone());
-/// The rows of an earlier static of the body that is the same object: the
-/// same name, text and type.
-_same_object :: (fn(lx : &Lower, s : usize, requires(s < lx.b.body.statics.len()), ensures(match(&held, .Some(_) => (s > usize(0)), .None => true))) -> (held : Option(DataId)))({
-  own := lx.b.body.statics.index(s);
-  (mut(i) : usize) = usize(0);
-  while(i < s, i = (i + usize(1)), {
-    other := lx.b.body.statics.index(i);
-    if(other.value.is_some() && (other.id == own.id) && (other.text == own.text) && are_types_compatible_exact(&other.ty, &own.ty), {
-      return(other.value);
-    });
-  });
-  .None
-});
 /// Give every static of the body its value (`Static.value`), when the walk
 /// has entered them all. The bytes of a string inside a constant are a
 /// static of their own, entered here and filled in its turn.
 fill_statics :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(unit, Stop))({
   (mut(s) : usize) = usize(0);
   while(s < lx.b.body.statics.len(), s = (s + usize(1)), {
+    pointee := t_slot_pointee(&step_base(&lx.b.body.statics(s).ty));
+    value := _object(&lx.static_values(s), &pointee);
+    rows := lx.b.body.data.len();
+    items := lx.b.body.data_items.len();
+    statics := lx.b.body.statics.len();
     match(
-      _same_object(lx, s),
-      .Some(held) => lx.b.set_static_value(u32(s), held),
-      .None => {
-        pointee := t_slot_pointee(&step_base(&lx.b.body.statics(s).ty));
-        value := _object(&lx.static_values(s), &pointee);
-        rows := lx.b.body.data.len();
-        items := lx.b.body.data_items.len();
-        statics := lx.b.body.statics.len();
-        match(
-          try(_datum(lx, &value, &pointee)),
-          .Made(id) => lx.b.set_static_value(u32(s), id),
-          .Missing(why) => {
-            // The parts that had a row are no one's now.
-            lx.b.body.data.truncate(rows);
-            lx.b.body.data_items.truncate(items);
-            lx.b.body.statics.truncate(statics);
-            lx.static_values.truncate(statics);
-            lx.note(why);
-          }
-        );
+      try(_datum(lx, &value, &pointee)),
+      .Made(id) => lx.b.set_static_value(u32(s), id),
+      .Missing(why) => {
+        // The parts that had a row are no one's now.
+        lx.b.body.data.truncate(rows);
+        lx.b.body.data_items.truncate(items);
+        lx.b.body.statics.truncate(statics);
+        lx.static_values.truncate(statics);
+        lx.note(why);
       }
     );
   });
