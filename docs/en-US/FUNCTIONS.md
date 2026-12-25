@@ -312,6 +312,16 @@ apply(x => (x + i32(1)), i32(3)); // 4 — the closure is checked after `v` fixe
 apply(x => true, i32(3)); // E0604: the closure's body is bool, T is i32
 ```
 
+Every argument is then checked against its parameter's type with the type parameters replaced, as if
+the type were written out:
+
+```yo
+or_else :: (fn(generic(A : Type), x : Option(A), other : A) -> A)(match(x, .Some(v) => v, .None => other));
+or_else(.Some(i32(1)), i32(2)); // 1
+or_else(.Some("a"), i32(2)); // E0601: A is i32, so `x` takes an Option(i32)
+or_else(i32(1), i32(2)); // E0601: an i32 is not an Option(i32)
+```
+
 A closure (`=>`) or function literal (`->`) argument is checked last, against the parameter type
 the other arguments solved. A type parameter that appears only in the result is fixed by the
 expected type; with none it is E0613:

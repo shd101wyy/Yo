@@ -1,0 +1,46 @@
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ args } :: import("std/env");
+{ ArrayList } :: import("std/collections/array-list");
+{ Deque } :: import("std/collections/deque");
+json :: import("std/encoding/json");
+{ JsonValue } :: json;
+/// A generic caller owes the bound's clause; an `Array(T, N)` reaches its own.
+at :: (fn(generic(C : Type), c : &C, i : usize, where(C <: Index(usize)(Output := i32))) -> i32)(c(i));
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("ok"));
+  (mut(xs) : ArrayList(i32)) = ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  (mut(dq) : Deque(i32)) = Deque(i32).new();
+  dq.push_back(i32(3));
+  arr := Array(i32, usize(4)).fill(i32(4));
+  s := `ab`;
+  (mut(v) : JsonValue) = json.parse("[5, 6]").unwrap();
+  null := JsonValue.Null;
+  // The last element of each is in bounds, and an index one past it is not.
+  xs(usize(1)) = i32(20);
+  println(`${xs(usize(1))} ${dq(usize(0))} ${at(&arr, usize(3))} ${s(usize(1))} ${s.byte_at(usize(1))}`);
+  println(v(usize(1)).as_i64().unwrap_or(i64(0)));
+  cond(
+    (which == "list") => println(&xs(usize(2))),
+    (which == "list-write") => {
+      xs(usize(2)) = i32(0);
+    },
+    (which == "deque") => println(&dq(usize(1))),
+    (which == "deque-write") => {
+      dq(usize(1)) = i32(0);
+    },
+    (which == "slice") => println(&xs.*(usize(2))),
+    (which == "array-generic") => println(at(&arr, usize(4))),
+    (which == "string") => println(&s(usize(2))),
+    (which == "byte-at") => println(s.byte_at(usize(2))),
+    (which == "json") => println(match(&v(usize(2)), .Null => true, _ => false)),
+    (which == "json-write") => {
+      v(usize(2)) = JsonValue.Null;
+    },
+    (which == "json-null") => println(match(&null(usize(0)), .Null => true, _ => false)),
+    true => ()
+  );
+});
+export(main);
