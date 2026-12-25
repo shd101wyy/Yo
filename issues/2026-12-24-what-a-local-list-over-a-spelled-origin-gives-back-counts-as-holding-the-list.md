@@ -2,7 +2,9 @@
 
 **Severity:** S2
 
-**Status:** OPEN. A right program that v0.2.93 accepts and develop refuses since #2723 (dbdf5e259b).
+**Status:** open until a test covers it; the programs below are accepted again. A right program that v0.2.93 accepts and develop refused since #2723 (dbdf5e259b).
+
+Checked 2026-12-25 on ca5ff5db39: the reproducer, `it.next()`, `w.pop()` and the returned `w.pop()` pass `yo check` and run clean under AddressSanitizer, and a `l.pop()` or `it.next()` that gives back a reference to a local of the function is still E0912. A lane build with develop up to #2765 (9dda76a7b4) refuses all four, so the change is in #2766 to #2768. It is most likely #2767 (a37c3428cc), which reads an element's origin behind the raw pointer of an `ArrayList`; no build separates the three. No test holds a list over a spelled origin that gives its element back: the `pop()` of `tests/origins/unsound/by-value-param-place-pos.yo` is over a type parameter and over an elided origin. The reproducer as an accepting row there closes this.
 
 ```yo
 f :: (fn(generic(p : Origin), t : &mut Option(&(i32, p)), x : &(i32, p)) -> unit)({
