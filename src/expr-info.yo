@@ -29,17 +29,21 @@
 { RefCell } :: import("std/sync/refcell");
 { hash_one } :: import("std/hash");
 { current_dir } :: import("std/env");
-{ TypeValue, TypeValueNode, no_types } :: import("./types/definitions.yo");
+{ TypeValue, TypeValueNode, no_types, t_refine_inner, t_slot_pointee } :: import("./types/definitions.yo");
 { type_intern_probe_record, type_intern_probe_report } :: import("./types/intern.yo");
-{ get_all_some_types } :: import("./types/utils.yo");
+{ get_all_some_types, resolution_chain_end } :: import("./types/utils.yo");
 { is_some_type } :: import("./types/guards.yo");
 { type_to_string } :: import("./types/string.yo");
-{ EvalValue, ValueCell } :: import("./value.yo");
+{ EvalValue, ValueCell, is_unknown_val } :: import("./value.yo");
 {
   AstExpr,
   ExprId,
   ast_expr_id,
-  transparent_operand_id
+  ast_expr_text,
+  ast_expr_is_fn_call_of,
+  transparent_operand_id,
+  BF_DOT,
+  BF_UNSAFE
 } :: import("./expr.yo");
 { cloned_expr_node_count, ast_expr_token, ast_expr_strip_borrow_marker } :: import("./expr.yo");
 { Environment, Variable, expr_info_env_snapshot, snapshot_env, snapshot_ring_stats, get_variables_from_env, get_variables_from_env_after, env_common_prefix_len, get_variables_from_env_before, copy_env_frames, make_environment } :: import("./env.yo");
@@ -3393,6 +3397,71 @@ scope_variables :: (fn(key : ExprId, env : &Environment, name : &String) -> Arra
   )
 );
 export(scope_variables);
+/// Does `callee`, whose type carries an extern function's C name, name that
+/// function itself? The name on the type is the one of the function a value
+/// was made from, so a call by it is right only where the callee names the
+/// function: a compile-time binding (`extern`, `::`, a destructured module),
+/// a member of a module, of a type or of a compile-time value, or a method.
+/// A variable, a parameter, a data field, an element, a call's result and a
+/// branch's value hold a function pointer, and the type says which function
+/// the evaluator met, not which one the value is at run time
+/// (issues/fixed/2026-12-25-a-call-through-a-variable-that-holds-a-c-function-calls-the-function-by-name.md).
+callee_names_extern :: (
+  fn(
+    callee : &AstExpr,
+    function_type : &TypeValue,
+    table : &ExprInfoTable,
+    ensures(!r || match(function_type, Rc(.Func({ meta : m })) => m.*.*.extern_name.is_some(), _ => false))
+  ) -> (r : bool)
+)({
+  (has_name, is_runtime_symbol) := match(
+    function_type,
+    Rc(.Func({ meta : m })) => match(
+      &m.*.*.extern_name,
+      .Some(en) => (true, en.starts_with("__yo_") && match(&m.*.*.is_extern, .Some(lang) => (lang.* == "yo"), .None => false)),
+      .None => (false, false)
+    ),
+    _ => (false, false)
+  );
+  // A runtime symbol of the compiler is a builtin the call site lowers: most
+  // have no C function to point at, and no program holds one in a variable.
+  if(is_runtime_symbol || !has_name, {
+    return(has_name);
+  });
+  match(
+    callee,
+    Rc(.Atom(_, tok)) => match(
+      expr_info_table_get(table, ast_expr_id(callee)),
+      .Some(ci) => match(scope_variables(ast_expr_id(callee), &ci.env(), &tok.*.*.value.*).last().cloned(), .Some(v) => v.*.is_compile_time_only(), .None => true),
+      .None => true
+    ),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(callee, BF_UNSAFE, Option(usize).Some(usize(1))) => recur(&args(usize(0)), function_type, table),
+      ast_expr_is_fn_call_of(callee, BF_DOT, Option(usize).Some(usize(2))) => {
+        label := ast_expr_text(&args(usize(1))).*.clone();
+        base := match(expr_info_table_get(table, ast_expr_id(&args(usize(0)))), .Some(bi) => bi, .None => return(true));
+        if(match(base.value(), .Some(v) => !is_unknown_val(&v), .None => false), {
+          return(true);
+        });
+        _names_no_data(&base.ty(), &label)
+      },
+      true => false
+    )
+  )
+});
+/// `label` of a value of type `ty` is no place that holds data: a member of a
+/// module, or a method.
+_names_no_data :: (fn(ty : &TypeValue, label : &String, ensures(!r || (label.* != "*"))) -> (r : bool))(
+  (label.* != "*") && match(
+    &resolution_chain_end(&t_refine_inner(&t_slot_pointee(ty))),
+    Rc(.Struct({ field_labels, is_source_namespace : sns })) => (sns.* || !field_labels.*.*.items.contains(label)),
+    Rc(.Union({ field_labels })) => !field_labels.*.*.items.contains(label),
+    Rc(.Tuple(_, _)) => false,
+    Rc(.Pointer(inner)) => recur(inner, label),
+    _ => true
+  )
+);
+export(callee_names_extern);
 export(note_stripped_statement, is_stripped_statement, emitted_block_statements, note_mut_lend_value, is_mut_lend_value);
 export(note_function_body_result, function_body_result, purge_function_body_results, function_body_result_count);
 export(Path, PathCollection, path_collection_new, path_collection_of_name, set_name_path_sharing);
