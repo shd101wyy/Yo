@@ -6486,7 +6486,9 @@ _layout_carries_origin :: (fn(t : &TypeValue, ensures(!r || type_carries_origin(
 });
 /// The result `r` of a function with the parameters `pts` holds an opaque value
 /// that the function makes and may lend one of them (`-> Option(Impl(...))`). One
-/// that a parameter names came in with an argument.
+/// whose hidden type a parameter's opaque type has came in with an argument: a
+/// specialization's signature can name the opaque types of two calls that
+/// share it.
 _result_lends_opaque :: (fn(r : &TypeValue, pts : &SharedList(TypeValue), ensures(!lends || (opaque_types_text(r).len() > usize(0)))) -> (lends : bool))({
   held := ArrayList(TypeValue).new();
   met := ArrayList(TypeValue).new();
@@ -6497,20 +6499,21 @@ _result_lends_opaque :: (fn(r : &TypeValue, pts : &SharedList(TypeValue), ensure
   given := ArrayList(TypeValue).new();
   given_met := ArrayList(TypeValue).new();
   _opaque_types_of_all(pts, true, &mut given, &mut given_met, u32(0));
-  given_ids := ArrayList(String).new();
+  given_keys := ArrayList(String).new();
   for(&given, g => {
-    given_ids.push(_some_id(g));
+    given_keys.push(_hidden_type_key(g));
   });
   (any : bool) = false;
   for(&held, h => {
     id := _some_id(h);
-    any = (
-      any || (
-        !given_ids.contains(&id) && match(g_opaque_lends.with({ &id }(m) => m.get(id).copied()), .Some(.Always) => true, .Some(.AtSomeInstance) => true, _ => false)
-      )
-    );
+    lent := match(g_opaque_lends.with({ &id }(m) => m.get(id).copied()), .Some(.Always) => true, .Some(.AtSomeInstance) => true, _ => false);
+    any = (any || (lent && !given_keys.contains(&_hidden_type_key(h))));
   });
   any
+});
+_hidden_type_key :: (fn(t : &TypeValue, ensures(key.len() > usize(0))) -> (key : String))({
+  visited := HashSet(String).new();
+  type_intern_key(&resolution_chain_end(t), usize(0), &mut visited)
 });
 /// The result slot `r` may point into a `&T` parameter: a borrow, or a
 /// type that carries an origin (`fn_param_is_ptr_borrow`). A borrowing
