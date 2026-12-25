@@ -665,6 +665,23 @@ K4 and K5 are no longer steps in front of the builds. K4 is what is left of the 
 ghost collections, `logic` as Lean definitions, `lemma` as theorems, and `yo check --lean-export`. K5 is the passes
 in §11.8's order. Both go on beside KR and KE and raise the count.
 
+> **KR as built (2026-12-25).** `src/verifier/prove.yo` gives one row for each check of a function of the package, in
+> each instance: KY's obligation, KL's prover, the kernel's verdict. `yo check --report` prints the rows, `--format json` and
+> `--explain <fn>` as named above; `yo compile --report` and `yo build --report` print the line, and `yo build` counts a
+> check two artifacts share once. The line says `every check still runs`, because it does.
+>
+> - A function's own `requires` is a row that `runs`. At a call the callee's `requires` is a row of its own, and can be proved.
+> - A row that is not proved says what the prover does not know. It never says "refuted": the search gives no values, and
+>   an obligation can fail on values that no run reaches (§11.5).
+> - The set's name is the first 8 digits of the sha256 of the proved rows' ids. An id has the position from the package's
+>   root, the kind, the instance's type and the sha256 of the obligation's text, so no absolute path and no clock is in it.
+> - There is no cache. If one is needed it holds only the answers "not proved", which can hide a proof and cannot make one.
+> - N1 is `tests/internal/verifier-lean.test.yo`; N2 and N3 are `prove-yir*.test.yo`, where Z3 now judges the kernel's answer
+>   to each obligation too; N4 is `yo test --prove-checks`; N6 is `prove-yir-ops.test.yo`.
+> - **N5's second kernel is Lean's own.** `--proofs-to` writes the accepted theorems in Lean's export format and
+>   `scripts/lean-slice/check-proofs.sh` gives each to `addDecl` of the pinned Lean, over Lean's compiled core.
+>   `nanoda_lib` was tried first: it does not read export format 3.2, which K-D15's Lean writes.
+
 **What can be proved, and what cannot, is one page**: [`VERIFICATION_COVERAGE`](../reference/VERIFICATION_COVERAGE.md),
 a row per construct with a fixture that shows it, checked by `scripts/check-verification-coverage.py`. Each step
 above edits its rows. At KR the part a user needs moves to `docs/en-US/FORMAL_VERIFICATION.md` and `docs/zh-CN/`, not
