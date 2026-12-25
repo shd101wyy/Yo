@@ -112,7 +112,9 @@ What the rule buys:
 gets value ids back; nothing above the writer formats a line. A bitcode serializer can then replace the text without a
 change to the printer. It is built when one of these happens: a clang release reads the subset differently and the
 version table cannot express it; the table passes about twenty rows; or reading text is measured as a real share of
-the compile (§9: not measured yet).
+the compile. The first measurement of that share (§3.8): text costs over bitcode 1.6% of an `-O2` compile (24 to 26 of
+1,600 billion instructions, 1 to 2 s for the whole compiler), 4% of the ThinLTO compile step, and 16% of an `-O0`
+compile from text (20 of 125, about 1 s).
 
 **The subset.** Opaque `ptr`, integer and float types, arrays and literal structs only where the C ABI passes or
 returns one, `alloca`, `load` and `store` with explicit alignment, `getelementptr i8` with a byte offset, the
@@ -124,15 +126,15 @@ authority in place of two, and it costs nothing (M: at `-O2` clang's own typed f
 `getelementptr i8`, and the byte `alloca` is split and removed as the typed one is).
 
 **The version table.** One conservative text, with atomics, thread-local storage, line metadata and a varargs call
-in it, was read by LLVM 15, 17 and 18 to 22 (M): eight major versions. What is newer is refused by an older reader
+in it, was read by LLVM 15, 17 and 18 to 23 (M): eight major versions. What is newer is refused by an older reader
 with an error that names the construct (M): `getelementptr inbounds nuw` before 19, `captures(none)` before 20, the
 one-argument `llvm.lifetime` of 22 before 22, and the debug records (`#dbg_value`) that clang 19 writes, by 18. So
 the printer writes the old spelling wherever every reader takes it, and a spelling that must differ is a row keyed by
 the clang it will hand the file to (the driver already asks each compiler for its version).
 
-**What the measurement says of bitcode.** The promise runs one way. Bitcode written by LLVM 15 was read by 15 to 22;
-bitcode written by 21 was refused by 18 (`Unknown attribute kind (102)`) (M). So the fallback, if it is built, writes
-the dialect of the oldest supported LLVM, as the text does.
+**What the measurement says of bitcode.** The promise runs one way. Bitcode written by LLVM 15 was read by 15, 17 and 18
+to 23; bitcode written by 21 was refused by 18 (`Unknown attribute kind (102)`) (M). So the fallback, if it is built,
+writes the dialect of the oldest supported LLVM, as the text does.
 
 **The triple and the data layout.** clang replaces a different triple with a warning and a different data layout
 **silently** (M: `p:32:32` on x86_64 gave rc 0). So the printer writes neither line and passes `--target`. That the
@@ -157,7 +159,8 @@ compiler does, from the declarations `types/generation.yo` prints, and a YIR con
 - **The oracle.** Behind a knob, then always in CI, the C backend prints
   `_Static_assert(sizeof(T) == n && _Alignof(T) == a, …)` and one `offsetof` per field. A wrong engine is then a C
   compile error on the leg whose triple it is wrong for: Linux, musl, macOS, Windows, arm64, both wasm targets. This
-  starts in v0.2.95, weeks before an IR function runs. (M: the compiler's own C declares about 13,800 structs.)
+  starts in v0.2.95, weeks before an IR function runs. (M: the compiler's own C declares about 13,800 structs, and
+  20,000 such asserts of size and alignment over its types added 1.3% to `clang -fsyntax-only` of it, 0.1 s.)
 - **The facts probe.** An extern type (`FILE`, `struct tm`, `pid_t`), a struct adopted under a `c_type` spelling and a
   type of the runtime's own header have the layout the header gives them. `yo` writes a C file that includes the
   headers and holds one array of `sizeof`, `_Alignof` and `offsetof` values, runs `clang -S -emit-llvm` on it and
@@ -284,7 +287,8 @@ frame is laid out after optimization and is smaller, and the two backends would 
   is needed (R: a token with module, row and column on every statement, a declaration token and an owning region on
   every local). Rung 1: `!DICompileUnit`, `!DIFile`, `!DISubprogram`, `!DILocation`, which give line tables,
   breakpoints and Yo positions in sanitizer reports (M: `#0 … in read_at /src/dbg.yo:3:5`; gdb stops at
-  `break m.yo:4` and prints a backtrace with Yo lines; about 150 bytes of text per function and 10 per instruction).
+  `break m.yo:4` and prints a backtrace with Yo lines; about 150 bytes of text per function, 51 per distinct position
+  and 10 per instruction).
   Rung 2: named locals with
   scalar and pointer types. Rung 3: aggregate types from `type_shape`. The flip needs rungs 1 and 2. The C path's
   `#line` shows C-level variables under mangled names today, so rung 2 is not a loss.
@@ -299,13 +303,30 @@ frame is laid out after optimization and is smaller, and the two backends would 
 - **LTO across the C unit** works (M: ThinLTO and full LTO inline C helpers into an IR function; with GNU ld and the
   plugin too; `zig cc -flto` too).
 - **Parallel and incremental builds** are the chunked layout as it is: N IR files, one clang each, the object cache
-  keyed by content, a ThinLTO link. [`PARALLEL_COMPILATION`](PARALLEL_COMPILATION.md) is not changed.
+  keyed by content, a ThinLTO link. IR splits as C does (M: the compiler's bitcode cut in 8 by `llvm-split` compiles at
+  `-O2` in 863 billion instructions in all against 1,564 whole, because no inlining crosses the pieces; the longest
+  piece is 205, 27 s of CPU). The chunked C was not measured beside it.
+  [`PARALLEL_COMPILATION`](PARALLEL_COMPILATION.md) is not changed.
 - **What moves from C to IR after the first printer**, in the order measurement gives: the counts of a cell and the
   panic entry (hot, and calls without LTO), constant data, the `dyn` wrappers, atomics, the drop glue. Each is a
   printer of its own, with the C twin kept for the C backend.
-- **Compile time** is not known yet (§9). The upper bound of the gain is the C front end's share of the C compile.
-  The first rows (M, one run each at a load of 26 to 30, so an order of size only): parsing and checking the
-  compiler's own C takes 54 s, and taking it to optimized IR takes 101 s.
+- **Compile time.** At `-O2` IR saves 1 to 3% of the C compile (with ThinLTO, nothing as text and 4%
+  as bitcode). At `-O0`, the default of `yo compile` (R), it saves 22% as text and 35% as bitcode. What
+  is saved is the C front end, and at `-O2` that is a small part: C to unoptimized IR is 107 of about 1,610 billion
+  instructions. (M: the compiler's own C, 141 MB, for x86_64 Linux, clang 21.1.8 on the Mac mini, two rounds; the IR is
+  clang's own from that C. Billions of instructions retired, because CPU seconds moved with the load: at `-O2` they
+  changed order between the rounds.)
+
+  | One file, `clang -c` | from C | from `.ll` | from `.bc` |
+  | --- | --- | --- | --- |
+  | `-O2` | 1,617 and 1,602 (214 to 226 s of CPU) | 1,591 and 1,590 | 1,567 and 1,564 |
+  | `-O2 -flto=thin`, without the link | 831 and 834 (103 to 114 s) | 827 and 835 | 797 and 799 |
+  | `-O0` | 161 and 162 (18 to 21 s) | 125 and 126 (11 to 12 s) | 105 and 105 (10 to 11 s) |
+
+  The peak of memory is about the same (1.6 to 1.8 GB at `-O2`). The `.ll` is 322 MB, 2.3 times the C; the `.bc` is 59
+  MB. **The time `yo` takes to print the text is unknown**, and the text of Yo's own printer will differ from clang's. A
+  ThinLTO object made from IR is larger (54.7 MB against 32.1): it keeps the names LLVM gives its new values, which
+  clang drops for C input only.
 
 ### 3.9 The toolchain
 
@@ -316,7 +337,7 @@ wasm it is `emcc`, which is clang. So the one user the flip changes is a Linux m
 
 | Compiler | Reads Yo's IR | Measured |
 | --- | --- | --- |
-| clang 18.1.8 to 22.1.8 | yes | M (mixing, sanitizers and LTO on 21.1.8; the probe line on 18, 21 and 22; the ABI oracle on 22) |
+| clang 18.1.8 to 22.1.8 | yes | M (mixing, sanitizers and LTO on 21.1.8; the probe line on 18 to 22; the ABI oracle on 22) |
 | Apple clang 21.0.0, arm64 macOS | yes, with and without ThinLTO | M (`adviser/hm.ll` on the Mac mini) |
 | `zig cc` 0.16.0 (clang 21.1.8 inside) | **yes, by the file's extension** (`x.ll`, `x.bc`); it refuses `-x ir`. Linked for `aarch64-linux-musl`, `x86_64-windows-gnu` and `aarch64-macos` from Linux. `-flto` with IR and C inlines the C. `-g` keeps the IR's lines. TSan links and reports; **ASan and MSan do not link** (Zig ships no runtime for them) | M, by the adviser and again by the measuring agent |
 | `emcc` 4.0.12 | yes | M |
@@ -339,14 +360,38 @@ LLVM 15 (M), so the floor can move down when a leg runs an older clang; it is no
 **No bundle before v0.3.0.** A self-contained download is a separate piece of release engineering with its own gate,
 and the flip does not need it. When it is taken up, the candidates are Zig's own download as the toolchain (one file
 per host with clang, lld and every libc; nothing to build; no ASan runtime; and Zig intends to move clang out of its
-main binary one day) and a clang and lld built per host. First sizes (M, partial): clang and lld from LLVM's own
-release for the host, stripped and compressed with xz, are 92 MB on Linux x64, 63 MB on macOS arm64 and 53 MB on
-Windows x64 with the headers and builtins, all before any libc. Zig's download is 51 to 96 MiB with a libc for every
-target (R: the proposal's figure from ziglang.org). The proposal's "the bundle cannot be made from Zig" came from a
-wrong flag.
+main binary one day) and a clang and lld built per host. The proposal's "the bundle cannot be made from Zig" came from
+a wrong flag. Sizes in MB of 10^6 bytes (M, from LLVM's own release binaries of 23.1.5, which hold every target;
+Zig 0.17.1 and Rust 1.101.0 from their download indexes, R):
+
+| Host | clang, lld, clang's headers, builtins: stripped | the same, xz | Zig's download, with every libc | `rustc` component, for scale |
+| --- | --- | --- | --- | --- |
+| Linux x86_64 | 407 | 92 | 57 | 85 |
+| Linux arm64 | 456 | 104 | 53 | 70 |
+| macOS arm64 | 307 | 64 | 54 | 51 |
+| macOS x86_64 | 283 | 66 | 60 | 61 |
+| Windows x64 | 206 | 53 | 100 (zip) | 78 |
+| Windows arm64 | 188 | 46 | 96 (zip) | 65 |
+
+The first two columns hold no libc: musl adds 3.4 MB packed (R: Alpine's `musl-dev`), macOS needs the SDK, Windows the
+CRT and SDK libraries. The sanitizer runtimes add 0.6 to 5 MB (LLVM ships none for Windows arm64). LLVM publishes no
+macOS x86_64 build after 20.1.7 (R), so that row is 20.1.7. About a quarter of clang's symbols belong to targets Yo does
+not have (M: 43 of 163 MB), and clang and lld each carry their own copy of LLVM, so a build of our own would be smaller;
+none was made. Alpine's packages, which share one `libLLVM`, are 112 MB packed.
 
 **Windows and macOS.** The MSVC triples keep meaning MSVC's libraries, linked by clang as today. The macOS SDK is the
-user's Xcode tools, as today. Yo ships neither, so no licence question arises in this plan.
+user's Xcode tools, as today. Yo ships neither, so no licence question arises in this plan. A later bundle meets two (R,
+the texts read on 2026-12-25; not legal advice):
+
+- **Apple.** The Xcode and Apple SDKs Agreement (`apple.com/legal/sla/docs/xcode.pdf`), section 2.7: "unless otherwise
+  expressly permitted by Apple in writing, You agree not to rent, lease, lend, upload to or host on any website or
+  server, sell, redistribute, or sublicense the Apple Software and Apple Services, in whole or in part". Zig's download
+  does hold a `libSystem.tbd` and 613 darwin headers; no statement of Zig or Apple about the `.tbd` was found.
+- **Microsoft.** The Windows SDK's list of redistributable files (`learn.microsoft.com/en-us/legal/windows-sdk/redist`):
+  the `.lib` files under `Lib\<version>\um` and `\ucrt` "may be distributed unmodified when built as part of your
+  program". Headers are not on the list, and the MSVC toolset's own `lib` directory is not on Visual Studio 2022's
+  (`learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution`). Zig, llvm-mingw and Rust's `-gnu` target ship
+  mingw-w64 in their place, under the Zope Public License 2.1.
 
 ### 3.10 Targets
 
@@ -564,10 +609,10 @@ count of G-L starts again and the missing oracle is added first; a second one ho
 
 ## 9. Not measured, not verified
 
-- **Compile time**: IR against C for a program the compiler's size (141 MB of C). Two rows exist (§3.8), from one
-  loaded run each; the comparison itself was still running when this was written. Until it is known this plan claims
-  no gain and no loss.
-- **Sizes of a toolchain bundle** per host, beyond the three first figures of §3.9. Not needed for the flip.
+- **The time `yo` takes to print IR**, and the size and compile time of the IR of Yo's own printer. §3.8 compares C with
+  the IR clang makes of the same C. Small programs, where the headers and the process start weigh more, and the
+  ThinLTO link are not measured either.
+- **A bundle of our own**: a clang and lld built from source for the targets Yo has. §3.9 has LLVM's own binaries.
 - **Windows**: nothing was run there. Linking IR for the MSVC triples, unwind tables, stack probes and thread-local
   storage are read, not tried.
 - **A clang driver older than 18** (LLVM 15 and 17 were tried through `llc` and `llvm-as` only), LLVM 16, and
@@ -635,21 +680,49 @@ repeated here.
 - **The facts probe (adviser, `probe.c`; its answers, R4).** One array of `sizeof`, `_Alignof`, `offsetof` and
   `__builtin_constant_p` values through `clang -S -emit-llvm -o -`: one line, the same from clang 18 to 22, 0.27 to
   0.42 s wall with four system headers.
-- **Versions (its §6).** `bash probes/q6/matrix.sh`: clang's own text and bitcode of each version read by each other
-  version (every newer one reads every older file; no older one reads a newer file with debug records), and the
-  conservative text and its bitcode over LLVM 15, 17 and 18 to 22.
-- **The ABI, 14 shapes (its §7).** `bash probes/q7/abi.sh` over six triples, with the line counts of clang's and
-  rustc's ABI files.
-- **Offsets, debug lines, wasm `main` (its answers R8, R11, R12).**
+- **Versions (its §6).** Each of clang 18 to 22 writes a seven-function C file as text and as bitcode (`-O2 -g -S` and
+  `-c -emit-llvm`), and each compiles all of them (`-O2 -c`). Every newer one reads every older file. Bitcode is refused
+  by every older version; text by 18 for 19 and later, by 19 for 21 and later, by 20 and 21 for 22. The conservative
+  text is one function with the constructs §3.2 names, `nocapture`, `dereferenceable`, `inbounds`, `!range`, `!prof`,
+  `freeze` and the two-argument `llvm.lifetime`: compiled by `llc -O2 -filetype=obj` of 15.0.7 and 17.0.6, by `clang -O2
+  -c` of 18 to 22 and of the official 23.1.5.
+- **The ABI, 14 shapes (its §7).** For six triples, `clang --target=<t> -O1 -Xclang -disable-llvm-passes -S -emit-llvm`
+  on one `void take(T)` and one `T give(void)` per shape, then the `declare` lines. The shapes: `{int}`, two and three
+  `int64_t`, two `double`, three `float`, `double` with `int64_t`, `char` with `short` and `int`, three `int`,
+  `char[3]`, an empty struct, a 16- and a 32-aligned one, a union, `__int128`. The line counts of rustc's files are `wc
+  -l` over `rustc_target/src/callconv` of 1.99.1.
+- **Offsets (its R8).** `getelementptr %T, ptr %p, i32 0, i32 2` and `getelementptr i8, ptr %p, i64 16` in two
+  functions, `alloca %T` and `alloca [24 x i8], align 8` in two more, through `clang -O2`: the same instructions in each
+  pair.
+- **Debug lines (its R11).** Two functions with rung 1's metadata, `clang -O0`, then `break m.yo:4`, `run` and `bt` in
+  gdb 16.
+- **wasm `main` (its R12).** One IR function under four names, linked by `emcc` 4.0.12 and by `zig cc -target
+  wasm32-wasi` (run by wasmtime 38). `main` runs under `emcc` only, `__main_void` under wasmtime only,
+  `__main_argc_argv` under both.
 - **The ABI oracle (adviser, `abi.c`).**
   `clang --target=<t> -ffreestanding -nostdinc -isystem $(clang -print-resource-dir)/include -S -emit-llvm -o - abi.c`,
   then read the `declare` lines: §3.4's table.
 - **Apple clang (adviser, `hm.ll`).** `clang -O2 hm.ll` and `clang -O2 -flto=thin hm.ll` on the Mac mini (Apple clang
   21.0.0, arm64): both run.
-- **First rows of compile time and of bundle sizes (its `probes/q1/q1.tsv` and `probes/q2/*.bundle`, not yet in its
-  report).** `clang -fsyntax-only` on the compiler's C: 54.3 s wall. `-O2 -emit-llvm`: 100.6 s. Official LLVM release
-  binaries, stripped, `xz`: clang 60.1 MB and lld 31.5 MB on Linux x64; 36.8 and 26.5 on macOS arm64; 52.5 MB for
-  clang, lld, headers and builtins on Windows x64.
+- **Compile time (its §1).** Input: the single C file of the compiler (`yo compile src/main.yo --std-path ./std --target
+  x86_64-unknown-linux-gnu --optimize 2 --skip-c-compiler --emit-c-to yo.c`), 141.2 MB, 1,859,864 lines. Machine: Mac
+  mini M4, shared, nixpkgs clang 21.1.8. With `F="--target=x86_64-unknown-linux-gnu -std=c11 -fno-strict-aliasing
+  -fwrapv -Wno-everything -fPIC"` plus the Linux headers, and `O` one of `-O0` and `-O2`: `clang $F $O -S -emit-llvm
+  -Xclang -disable-llvm-passes yo.c -o yo.ll` (`-c` in place of `-S` for `yo.bc`), then `/usr/bin/time -l clang … $O -c`
+  on `yo.c`, `yo.ll` and `yo.bc`; the row is "instructions retired". C to `.ll` takes 107 (12 to 16 s), `-fsyntax-only`
+  55, `.ll` to `.bc` 79. The three objects have the same size within 8 bytes (28.0 MB at `-O2`, 37.7 at `-O0`). On the
+  Linux box, one round at a load of 26 to 32: C to `.ll` 96.5 and the `-O2` compile from C 1,484, the same share (6.5%).
+- **Splitting (its R13).** `llvm-split -j8 yo.bc -o part` (83, 10 s), then `clang $F -O2 -c -x ir partN` one at a time,
+  no LTO: 102, 205, 87, 133, 78, 94, 84 and 80.
+- **The cost of the asserts (its R5).** The same C with 20,000 `_Static_assert(sizeof(struct T) == n, "")` and
+  `_Alignof` lines over 6,185 of its types, the numbers from clang: `-fsyntax-only` goes from 54.8 to 55.6 (three rounds
+  each, 8.1 against 8.2 s of CPU).
+- **Bundle sizes (its §2).** The archives `LLVM-23.1.5-Linux-X64.tar.zst` and its siblings from
+  `github.com/llvm/llvm-project/releases`, read with `zstd -dc --long=31`; `llvm-strip` on `bin/clang` and `bin/lld`;
+  one tar with `lib/clang/<version>/include` and the builtins, through `xz -9` (Linux x86_64) or `xz -6` (the others).
+  The shares per target: `llvm-nm -S` over the unstripped Linux clang, summed by the target's name in the symbol. Only
+  the Linux x86_64 clang was run; it needs glibc 2.34 and libstdc++. Alpine: the sizes in `APKINDEX` of edge (clang,
+  clang-libs, clang-headers, llvm-libs, lld-libs 23.1.8 and their C++ runtime).
 - **Counts (M).** `grep` over the compiler's own emitted C of 2026-12-25, 141 MB: about 13,800 struct declarations,
   about 44,000 function definitions, 139 uses of `_Alignas`.
 - **Sources read.** LLVM's Developer Policy, "IR Backwards Compatibility" (`llvm.org/docs/DeveloperPolicy.html`).
