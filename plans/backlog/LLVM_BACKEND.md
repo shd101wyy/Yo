@@ -130,7 +130,10 @@ in it, was read by LLVM 15, 17 and 18 to 23 (M): eight major versions. What is n
 with an error that names the construct (M): `getelementptr inbounds nuw` before 19, `captures(none)` before 20, the
 one-argument `llvm.lifetime` of 22 before 22, and the debug records (`#dbg_value`) that clang 19 writes, by 18. So
 the printer writes the old spelling wherever every reader takes it, and a spelling that must differ is a row keyed by
-the clang it will hand the file to (the driver already asks each compiler for its version).
+the clang it will hand the file to (the driver already asks each compiler for its version). In `text.yo` the table is
+`SPELLINGS`: every intrinsic and attribute the text names, each with one row from clang 18 on. No row for a newer clang
+exists, because none was needed (M: clang 18.1.8, 19.1.7, 20.1.8, 21.1.8 and 22.1.8 read one text that uses every
+instruction the writer has, at `-O0` and `-O2`, and the program gave C's answers; `zig cc` 0.16.0 too).
 
 **What the measurement says of bitcode.** The promise runs one way. Bitcode written by LLVM 15 was read by 15, 17 and 18
 to 23; bitcode written by 21 was refused by 18 (`Unknown attribute kind (102)`) (M). So the fallback, if it is built,
@@ -256,6 +259,11 @@ nothing to IR). So:
 | `zeroext`, `signext`, `sret`, `byval` | the C ABI, checked by §3.4's oracle | the first printer |
 
 Everything in §3.7 becomes such a row when its time comes.
+
+**Open, for `ll-debug` and the Windows gate:** a function with `nounwind` and without `uwtable` gets no unwind table (M:
+clang 21.1.8 for x86_64 Linux writes no `.eh_frame` for the writer's text, and writes one for the same text with `uwtable`
+and for C). clang's C front end adds the attribute there; the writer does not. Whoever needs a backtrace without debug
+information, or Windows x64's stack walk, adds it as a row.
 
 ### 3.7 Speed: what was missed, and why it waits
 
@@ -458,7 +466,7 @@ are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,0
 | --- | --- | --- | --- | --- |
 | `ll-layout` | `type_shape`, `layout_of`, the scalar table per triple, the `_Static_assert` oracle and its CI knob | `src/codegen/layout/`; the PR that makes `types/generation.yo` print from the shape, announced, byte-identical C | nothing; starts now | 1,200 to 2,000 |
 | `ll-abi` | the four families; the script that compares with clang's `declare` lines for every triple | `src/codegen/llvm/abi*.yo`, `scripts/abi-oracle.sh` | `ll-layout`; R1 | 1,200 to 2,000 |
-| `ll-writer` (one author; the interface of this plan) | the writer interface, the text serializer, the version table | `src/codegen/llvm/writer.yo`, `text.yo` | nothing; starts now | 600 to 1,000 |
+| `ll-writer` (one author; the interface of this plan) | the writer interface, the text serializer, the version table. **Landed** for v0.2.95: the interface is the comment of `writer.yo` and its methods, `tests/llvm/program.ll` shows its text, and `tests/internal/llvm-text-clang.test.yo` has a clang read, link and run it | `src/codegen/llvm/writer.yo`, `text.yo` | nothing | 1,650, with its comments and contracts (estimate: 600 to 1,000) |
 | `ll-body` (two or three lanes by family, as the C printer has) | places as offsets, operands, `prim`, `cast`, `check`, aggregates, calls, control flow from `graph.yo`, `drop` as a call of the glue | `src/codegen/llvm/{places,ops,calls,control}.yo` | the writer. Its tests build bodies with the `BodyBuilder` constructors, so they run on the seed with no stage 1; these files keep the import rule of `src/yir/` | 4,500 to 6,500 |
 | `ll-driver` | IR chunks in the chunked layout, the header's helpers made external in chunk 0, the clang command, the third entry of the switch, the fallback count | `src/codegen/llvm/driver.yo`; lines in `chunk-assembly.yo` and in the driver part of `src/cli.yo` | `p-reach` and the switch of the campaign (R4) | 1,000 to 2,000 |
 | `ll-boundary` | the `c_include` functions, C objects, `Foreign`, the facts probe and its cache | `src/codegen/llvm/boundary.yo`, `probe.yo` | A1 | 1,000 to 1,800 |
@@ -610,7 +618,8 @@ count of G-L starts again and the missing oracle is added first; a second one ho
 ## 9. Not measured, not verified
 
 - **The time `yo` takes to print IR**, and the size and compile time of the IR of Yo's own printer. §3.8 compares C with
-  the IR clang makes of the same C. Small programs, where the headers and the process start weigh more, and the
+  the IR clang makes of the same C. The writer alone, on a generated module of 705,000 instructions (33 MB of text), took
+  0.5 s to build the tables and 1.9 s to write the text (one run, a load of about 25). Small programs, where the headers and the process start weigh more, and the
   ThinLTO link are not measured either.
 - **A bundle of our own**: a clang and lld built from source for the targets Yo has. §3.9 has LLVM's own binaries.
 - **Windows**: nothing was run there. Linking IR for the MSVC triples, unwind tables, stack probes and thread-local
