@@ -3,7 +3,7 @@
 # pass's verdict beside the tree checker's, over every program of
 #   tests/origins/unsound/          (header `// expect: accept | E0xxx`)
 #   tests/origins/corpus.tsv        (column `expect`)
-#   tests/generators/corpus.tsv     (the rows of rules G6, G7, C6 and C16)
+#   tests/generators/corpus.tsv     (the rows of rules G2, G6, G7, C2, C6, C7 and C16)
 #   tests/origins/facts/review/     (header as `unsound`; programs the tree
 #                                   checker need not reject, so they are no
 #                                   part of scripts/origins-unsound.sh)
@@ -119,7 +119,7 @@ for set in "${sets[@]}"; do
     generators)
       while IFS=$'\t' read -r id rule _kind expect _anchor _twin today; do
         case "$id" in '' | '#'* | id) continue ;; esac
-        case "$rule" in G6 | G7 | C6 | C16) ;; *) continue ;; esac
+        case "$rule" in G2 | G6 | G7 | C2 | C6 | C7 | C16) ;; *) continue ;; esac
         printf 'generators/%s\t%s\t%s\n' "$id" "$(expect_of "$expect" "$today")" "tests/generators/corpus/$id.yo" >>"$units"
       done <tests/generators/corpus.tsv
       ;;

@@ -1488,7 +1488,10 @@ _judge_suspend :: (
         pair := held.pairs(i);
         atom := u32(pair & _ATOM_MASK);
         more = ((u32(pair >> u64(32)) == class) && (atom < t.static_atom));
-        if(more && (body.signature.origins(usize(atom - t.loan_count)).kind == OriginKind.PerResume), {
+        // Refused where it entered (a store into a capture, a global or an
+        // item), it is the same violation.
+        held_across := (more && (body.signature.origins(usize(atom - t.loan_count)).kind == OriginKind.PerResume));
+        if(held_across && !_refuses(body, facts, t, class, atom), {
           _note(raws, s, Rule.C16, Code.E0942);
         });
       });

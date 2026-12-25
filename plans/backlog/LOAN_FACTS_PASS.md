@@ -649,6 +649,9 @@ flow of the same placeholder is not".)
   two-phase receiver reserved before a `yield` in its arguments is such a live loan, so "no two-phase receiver in
   a `coro`" needs no rule. In a `coro`, no class that is live across the `yield` may hold the placeholder of a
   per-resume origin (C16: one rigid origin for the parameter and one for the value of each `yield` expression).
+  A placeholder that N1 or N3 refused where it entered the class (a store into a capture, a global or an item) is
+  the same violation and is not reported again at the `yield` (added 2026-12-26; test: "a resume argument that a store
+  may not keep is one violation").
   Every per-resume origin ends at every `yield`, so the statement needs no list of them (§3, "As built"), and
   "live" is V2's with its exception: a local that is used after the `yield` and whose type holds such a
   placeholder.

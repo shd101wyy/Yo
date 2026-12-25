@@ -1142,6 +1142,37 @@ _resumes :: (fn(kept_across : bool) -> _Built)({
   c.ret();
   c.done()
 });
+/// A `coro` whose parameter `a` is under a per-resume origin stores it in what
+/// it captured, and yields. `granted`: the capture's origin is known to hold
+/// the per-resume one, so the store is no violation and what is left is C16's.
+///
+/// ```text
+/// 1  captures = use(copy a)
+/// 2  d = suspend(yield, const)
+/// ```
+_keeps_argument :: (fn(granted : bool) -> _Built)({
+  mut(c) := _C.new("keeps_argument", BodyKind.Coroutine, u32(0));
+  a := c.local(LocalKind.Param, "a", u32(1));
+  captures := c.local(LocalKind.Captures, "captures", u32(1));
+  d := c.local(LocalKind.Hidden, "d", u32(1));
+  o_a := c.origin("r0", OriginKind.PerResume, a, u32(0));
+  o_c := c.origin("c", OriginKind.Capture, captures, u32(0));
+  c.origin("r1", OriginKind.PerResume, d, u32(0));
+  if(granted, {
+    c.b.add_known(o_a, o_c);
+  });
+  a_ := c.whole(a);
+  d_ := c.whole(d);
+  item := Operand.Const(id : c.konst);
+  c.at(u32(1));
+  s := c.cp(captures, a_);
+  c.flow(s, _p(a, u32(0)), _p(captures, u32(0)));
+  c.at(u32(2));
+  c.suspend(SuspendKind.Yield, .Some(item), .Some(d_));
+  c.at(u32(3));
+  c.ret();
+  c.done()
+});
 /// Two violations of two rules: the conflict of `_two_refs` on row 3, and
 /// a parameter returned under an origin it is not known to be inside on
 /// row 6.
@@ -2242,6 +2273,11 @@ test("loans solve: facts that are not the body's are an error, not an acceptance
 test("loans solve: a per-resume origin does not make its class live (V2), and what holds it may not cross a yield (C16)", {
   assert(_accepted(&_resumes(false)), "a coro that reads its argument before the next yield is refused");
   assert(_is(&_resumes(true), Switches.all(), "E0942@2:C16"), "a reference from the resume argument kept across a yield is not E0942");
+});
+test("loans solve: a resume argument that a store may not keep is one violation, at the store and not again at the next yield (C16)", {
+  assert(_is(&_keeps_argument(false), Switches.all(), "E0923@1:N1"), "the refused store is reported again at the yield");
+  assert(_is(&_keeps_argument(true), Switches.all(), "E0942@2:C16"), "a store that N1 allows hides the yield's violation");
+  assert(_is(&_keeps_argument(false), Switches.all().without(Rule.N1), "E0942@2:C16"), "with N1 off the yield does not see the argument");
 });
 test("loans solve: the save of an old value is deep only when the old value is read or its drop reads origins", {
   assert(_is(&_saves(true), Switches.all(), "E0911@4:C1"), "a deep save does not meet a loan taken through the place");
