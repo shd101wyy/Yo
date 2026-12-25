@@ -1,0 +1,271 @@
+//! The dump of a lowered body (plans/backlog/LOWERED_IR.md §6).
+//!
+//! No builder lowers a program yet, so the body of `pick`
+//! (plans/backlog/LOAN_FACTS_PASS.md §5.7) is built here through the
+//! constructors of `src/yir/body.yo`, and its dump is compared with the
+//! golden `tests/yir/dump/pick.yir`. The dump is a function of the body
+//! alone: two dumps, and the dumps of two builds, are the same bytes.
+//!
+//! ```yo ignore
+//! pick :: (fn(xs : &mut ArrayList(i32), c : bool) -> &mut i32)({
+//!   r := xs.first_mut();
+//!   if(c, {
+//!     return(r);
+//!   });
+//!   xs.push(i32(0));
+//!   xs.last_mut()
+//! });
+//! ```
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
+{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, t_reference } :: import("../../src/types/definitions.yo");
+{ t_i32, t_bool, t_unit } :: import("../../src/types/creators.yo");
+{
+  Body,
+  BodyKey,
+  BodyKind,
+  BodyBuilder,
+  TypeArg,
+  token_position,
+  Phase,
+  LocalKind,
+  Label,
+  Step,
+  Operand,
+  Callee,
+  RuntimeFn,
+  Rvalue,
+  Stmt,
+  Reason,
+  RegionKind,
+  OriginKind,
+  prov,
+  prov_synth
+}
+:: import("../../src/yir/body.yo");
+{ dump_body, stmt_text } :: import("../../src/yir/dump.yo");
+{ validate, report_v8 } :: import("../../src/yir/validate.yo");
+/// The token at `row`:`column` (both from 1, as an editor counts) of `t.yo`.
+_tok :: (fn(row : u32, column : u32) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : empty_token_text(),
+      row : (row - u32(1)),
+      column : (column - u32(1)),
+      character : u32(0),
+      module_path : Rc.new(String.from("t.yo")),
+      input : empty_token_text()
+    )
+  )
+);
+/// `fn(label : slot, ...) -> result`, with the slots as given.
+_fn_type :: (fn(labels : ArrayList(String), slots : ArrayList(TypeValue), result : &TypeValue) -> TypeValue)(
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      shared_list(slots),
+      no_types(),
+      no_types(),
+      Rc.clone(result),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : shared_list(labels),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : Option(String).None,
+          extern_name : Option(String).None,
+          variadic_label : Option(String).None,
+          variadic_comptime : false
+        )
+      ),
+      no_types()
+    )
+  )
+);
+/// `fn(self : self_ty) -> result`.
+_method_type :: (fn(self_ty : &TypeValue, result : &TypeValue) -> TypeValue)({
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("self"));
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(Rc.clone(self_ty));
+  _fn_type(labels, slots, result)
+});
+_operands :: (fn(first : Operand, second : Option(Operand)) -> ArrayList(Operand))({
+  mut(operands) := ArrayList(Operand).new();
+  operands.push(first);
+  match(second, .Some(operand) => operands.push(operand), .None => ());
+  operands
+});
+/// The body of `pick`, statement by statement as LOWERED_IR §6 lists it.
+_pick :: (fn() -> Body)({
+  list := Rc.new(TypeValueNode.Struct(String.from("yir_dump_list"), String.from("ArrayList(i32)"), no_labels(), no_types(), false, false, false, String.from(""), no_types(), false));
+  list_mut := t_reference(&list, true);
+  i32_mut := t_reference(&t_i32(), true);
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(1), at : _tok(u32(1), u32(1)), instance : String.from("")), String.from("pick"), BodyKind.Function, &i32_mut, &_tok(u32(1), u32(52)));
+  // The signature: `xs` and the result each have one reference position,
+  // and what goes in at `xs` may come out of the result.
+  xs := b.add_local(LocalKind.Param, &list_mut, .Some(String.from("xs")), &_tok(u32(1), u32(13)));
+  c := b.add_local(LocalKind.Param, &t_bool(), .Some(String.from("c")), &_tok(u32(1), u32(39)));
+  origin_xs := b.add_origin(String.from("xs"), OriginKind.Param);
+  origin_ret := b.add_origin(String.from("ret"), OriginKind.Result);
+  b.add_known(origin_xs, origin_ret);
+  b.add_position_origin(xs, u32(0), origin_xs);
+  b.add_position_origin(u32(0), u32(0), origin_ret);
+  // The callees.
+  no_type_args := ArrayList(TypeArg).new();
+  first_mut_sig := _method_type(&list_mut, &i32_mut);
+  first_mut := b.add_fn(String.from("first_mut"), String.from("ArrayList.first_mut"), &first_mut_sig, &first_mut_sig, &no_type_args, .Some(String.from("ArrayList(i32).first_mut")));
+  last_mut := b.add_fn(String.from("last_mut"), String.from("ArrayList.last_mut"), &first_mut_sig, &first_mut_sig, &no_type_args, .Some(String.from("ArrayList(i32).last_mut")));
+  mut(push_labels) := ArrayList(String).new();
+  push_labels.push(String.from("self"));
+  push_labels.push(String.from("value"));
+  mut(push_slots) := ArrayList(TypeValue).new();
+  push_slots.push(Rc.clone(list_mut));
+  push_slots.push(t_i32());
+  push_sig := _fn_type(push_labels, push_slots, &t_unit());
+  push := b.add_fn(String.from("push"), String.from("ArrayList.push"), &push_sig, &push_sig, &no_type_args, .Some(String.from("ArrayList(i32).push")));
+  zero := b.add_const(usize(20), &t_i32(), String.from("0"));
+  // The locals of the body's block.
+  r := b.add_local(LocalKind.Named, &i32_mut, .Some(String.from("r")), &_tok(u32(2), u32(3)));
+  t4 := b.add_local(LocalKind.Temp, &list_mut, .None, &_tok(u32(2), u32(8)));
+  t5 := b.add_local(LocalKind.Temp, &list_mut, .None, &_tok(u32(6), u32(3)));
+  t6 := b.add_local(LocalKind.Temp, &list_mut, .None, &_tok(u32(7), u32(3)));
+  result_place := b.place_of(u32(0));
+  xs_place := b.place_of(xs);
+  c_place := b.place_of(c);
+  r_place := b.place_of(r);
+  t4_place := b.place_of(t4);
+  t5_place := b.place_of(t5);
+  t6_place := b.place_of(t6);
+  xs_target := b.project(xs_place, Step.DerefRef(is_mut : true));
+  // r := xs.first_mut();
+  first_call := b.new_label();
+  b.assign(t4_place, Rvalue.Ref(is_mut : true, place : xs_target, activation : .Some(first_call)), prov(usize(10), &_tok(u32(2), u32(8))));
+  b.bind(first_call);
+  first_args := b.operand_list(&_operands(Operand.Move(place : t4_place), .None));
+  b.assign(r_place, Rvalue.Call(callee : Callee.Direct(f : first_mut), args : first_args), prov(usize(11), &_tok(u32(2), u32(8))));
+  b.push(Stmt.StorageDead(local : t4), prov(usize(11), &_tok(u32(2), u32(8))));
+  // if(c, { return(r); });
+  then_arm := b.new_label();
+  after_if := b.new_label();
+  mut(if_targets) := ArrayList(Label).new();
+  if_targets.push(then_arm);
+  if_targets.push(after_if);
+  b.branch(Operand.Copy(place : c_place), &if_targets, prov(usize(12), &_tok(u32(3), u32(3))));
+  b.open_region(RegionKind.Arm);
+  b.bind(then_arm);
+  b.assign(result_place, Rvalue.Use(operand : Operand.Move(place : r_place)), prov(usize(13), &_tok(u32(4), u32(5))));
+  b.push(Stmt.StorageDead(local : r), prov_synth(&_tok(u32(4), u32(5)), Reason.DropExit));
+  b.push(Stmt.Return, prov(usize(13), &_tok(u32(4), u32(5))));
+  b.close_region();
+  b.bind(after_if);
+  // xs.push(i32(0));
+  push_call := b.new_label();
+  b.assign(t5_place, Rvalue.Ref(is_mut : true, place : xs_target, activation : .Some(push_call)), prov(usize(14), &_tok(u32(6), u32(3))));
+  b.bind(push_call);
+  push_args := b.operand_list(&_operands(Operand.Move(place : t5_place), .Some(Operand.Const(id : zero))));
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : push), args : push_args), prov(usize(15), &_tok(u32(6), u32(3))));
+  b.push(Stmt.StorageDead(local : t5), prov(usize(15), &_tok(u32(6), u32(3))));
+  // xs.last_mut()
+  last_call := b.new_label();
+  b.assign(t6_place, Rvalue.Ref(is_mut : true, place : xs_target, activation : .Some(last_call)), prov(usize(16), &_tok(u32(7), u32(3))));
+  b.bind(last_call);
+  last_args := b.operand_list(&_operands(Operand.Move(place : t6_place), .None));
+  b.assign(result_place, Rvalue.Call(callee : Callee.Direct(f : last_mut), args : last_args), prov(usize(17), &_tok(u32(7), u32(3))));
+  b.push(Stmt.StorageDead(local : t6), prov(usize(17), &_tok(u32(7), u32(3))));
+  b.push(Stmt.StorageDead(local : r), prov_synth(&_tok(u32(8), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(18), &_tok(u32(8), u32(1))));
+  b.finish()
+});
+test("yir dump: the body of `pick` prints as tests/yir/dump/pick.yir", {
+  body := _pick();
+  text := dump_body(&body);
+  golden := io.await(fs_file.read_to_string(Path.new("tests/yir/dump/pick.yir"), io)).expect("tests/yir/dump/pick.yir is not readable (the cwd must be the repo root)");
+  if(text != golden, {
+    println("---- the dump ----");
+    println(&text);
+    println("---- end ----");
+  });
+  assert(text == golden, "the dump of `pick` differs from its golden");
+});
+test("yir dump: two dumps of a body, and the dumps of two builds of it, are the same bytes", {
+  first := _pick();
+  second := _pick();
+  once := dump_body(&first);
+  assert(once == dump_body(&first), "a second dump of the same body differs");
+  assert(once == dump_body(&second), "the dump of a second build differs");
+});
+test("yir dump: the validator accepts the body the golden shows", {
+  body := _pick();
+  found := validate(&body, Phase.Built);
+  (mut(i) : usize) = usize(0);
+  while(i < found.len(), i = (i + usize(1)), {
+    println(&found(i).message);
+  });
+  assert(found.len() == usize(0), "the validator refuses `pick`");
+  assert(report_v8(&body).len() == usize(0), "rule V8 has a finding in `pick`");
+});
+test("yir dump: a token of generated code prints its module as `auto-generated`, on one line", {
+  generated := Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : empty_token_text(),
+      row : u32(2),
+      column : u32(4),
+      character : u32(0),
+      module_path : Rc.new(String.from("auto-generated://\n// === START auto-generated code ===\n__yo_drop(x)\n// === END auto-generated code ===\n")),
+      input : empty_token_text()
+    )
+  );
+  assert(token_position(&generated) == "auto-generated:3:5", "the position of a generated token carries its source text");
+  assert(token_position(&_tok(u32(7), u32(3))) == "t.yo:7:3", "the position of a written token is not `<module>:<row>:<column>`");
+});
+/// `keep :: (fn(f : Work) -> Cell)({ slot := f; slot })`, where `Work` is an
+/// `io.async` instance's future value and `Cell` a slot that erases its
+/// future: the store into `slot` is the start into a temporary and then a
+/// move of the temporary.
+_keep :: (fn() -> Body)({
+  work := Rc.new(TypeValueNode.Struct(String.from("yir_dump_work"), String.from("Work"), no_labels(), no_types(), false, false, false, String.from(""), no_types(), false));
+  cell := Rc.new(TypeValueNode.Struct(String.from("yir_dump_cell"), String.from("Cell"), no_labels(), no_types(), false, false, false, String.from(""), no_types(), false));
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(2), at : _tok(u32(1), u32(1)), instance : String.from("")), String.from("keep"), BodyKind.Function, &cell, &_tok(u32(1), u32(24)));
+  f := b.add_local(LocalKind.Param, &work, .Some(String.from("f")), &_tok(u32(1), u32(13)));
+  slot := b.add_local(LocalKind.Named, &cell, .Some(String.from("slot")), &_tok(u32(2), u32(3)));
+  started := b.add_local(LocalKind.Temp, &cell, .None, &_tok(u32(2), u32(11)));
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("value"));
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(Rc.clone(work));
+  start_sig := _fn_type(labels, slots, &cell);
+  f_place := b.place_of(f);
+  slot_place := b.place_of(slot);
+  started_place := b.place_of(started);
+  result_place := b.place_of(u32(0));
+  start_args := b.operand_list(&_operands(Operand.Move(place : f_place), .None));
+  b.assign(started_place, Rvalue.Call(callee : Callee.Runtime(f : RuntimeFn.FutureStart, sig : start_sig), args : start_args), prov(usize(10), &_tok(u32(2), u32(11))));
+  b.assign(slot_place, Rvalue.Use(operand : Operand.Move(place : started_place)), prov(usize(11), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : started), prov(usize(11), &_tok(u32(2), u32(3))));
+  b.assign(result_place, Rvalue.Use(operand : Operand.Move(place : slot_place)), prov(usize(12), &_tok(u32(3), u32(3))));
+  b.push(Stmt.StorageDead(local : slot), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(13), &_tok(u32(4), u32(1))));
+  b.finish()
+});
+test("yir dump: a store of a future's value into a slot that erases it is the start, a call of the run time, and then the store", {
+  body := _keep();
+  assert(stmt_text(&body, &body.stmts(usize(0))) == "_3 = call runtime(future-start)(move _1)", "the start does not print as a call of the run time");
+  assert(stmt_text(&body, &body.stmts(usize(1))) == "_2 = use(move _3)", "the store after the start is not an ordinary move");
+  found := validate(&body, Phase.Built);
+  (mut(i) : usize) = usize(0);
+  while(i < found.len(), i = (i + usize(1)), {
+    println(&found(i).message);
+  });
+  assert(found.len() == usize(0), "the validator refuses a start and its store");
+  assert(report_v8(&body).len() == usize(0), "rule V8 has a finding in `keep`");
+});

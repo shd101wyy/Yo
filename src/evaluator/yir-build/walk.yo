@@ -1,0 +1,2503 @@
+//! The walk every family of the lowering hangs from: the lowering context
+//! (`Lower`), the four ways to lower a node (`lower_value`, `lower_place`,
+//! `lower_into`, `lower_effect`) and what no family does alone, which is
+//! locals, statements, regions and jump targets
+//! (plans/backlog/LOWERED_IR.md §14.4, the `spine` lane).
+//!
+//! The files of `src/evaluator/yir-build/` and who imports whom:
+//!
+//! - `kinds.yo`: the class of each call head. Imports nothing of the builder.
+//! - `walk.yo` (this file): the context and the indirection. Every family
+//!   file imports it, and it imports no family, `places.yo`, `drops.yo` or
+//!   `build.yo`: the dispatch is reached through a registered function
+//!   (`set_lower_fn`), as codegen reaches `_generate_expr` through
+//!   `src/codegen/exprs/dispatch.yo`.
+//! - `places.yo`: identifiers with their three readings, `e.f`, `e.*`, `&p`.
+//! - `drops.yo`: a block with its drops and storage ends, a one-expression
+//!   block, the drops of an exit, a statement's lent temporaries.
+//! - `bindings.yo`, `control.yo`, `match.yo`, `calls.yo`, `aggregates.yo`,
+//!   `builtins.yo`, `lowered.yo`, `roots.yo`, `suspend.yo`: one family each.
+//!   A family imports `walk.yo`, `kinds.yo`, `places.yo` and `drops.yo`, and
+//!   no other family: a node of another family is lowered through
+//!   `lower_value` and its three siblings.
+//! - `build.yo`: the hook, the knob, the dispatch (one `match` over
+//!   `kinds.yo`'s classes), the checks after a body is built. It imports
+//!   every file above and nothing imports it.
+//!
+//! What a family's entry function is given and gives back:
+//!
+//! ```yo ignore
+//! lower_bind :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want) -> Result(Lowered, Stop))
+//! ```
+//!
+//! `reach` says how the dispatch came to the family (`Reach`). `want` says what the caller will do with the node's value, and the entry
+//! may ignore it: it returns what the form naturally gives (`Lowered.Value`
+//! for an operand, `Lowered.At` for a place) and the walk adapts it, with a
+//! `copy` or `move`, a temporary or a store (`deliver`). It reads `want` to
+//! save a temporary: a call lowered for `Want.Into(dest)` writes
+//! `dest = call(…)` and returns `Lowered.Done`.
+//!
+//! The rules a family keeps:
+//!
+//! 1. Statements, locals, regions and jump targets are made through `Lower`
+//!    and never through `lx.b` directly: the walk tracks which locals a
+//!    region owns and whether the next statement can be reached. Places,
+//!    operand lists, constants, functions, statics and members are interned
+//!    through `lx.b` (`project`, `operand_list`, `add_const`, `add_fn`, …).
+//! 2. A sub-node is lowered with `lower_value`, `lower_place`, `lower_into`
+//!    or `lower_effect`, in evaluation order, each exactly once. The operands
+//!    of ONE statement (a call's, an aggregate's, a capture list's entries)
+//!    are lowered with `lower_operands` or `lower_operand_before`, and no
+//!    family bypasses them: an operand read from a place gets a temporary at
+//!    its own position when a later operand lowers to a statement
+//!    (`f(x, { x = 1; 2 })`, LOWERED_IR §14.12 item 9).
+//! 3. A local of the program is added with `Lower.declare`, which takes its
+//!    type and its origins from the declaration; a temporary with
+//!    `Lower.temp_for(node)` when it holds a node's value (the evaluator's
+//!    drop lists find it then) and with `Lower.temp` otherwise.
+//! 4. A region that gives a value assigns it to a place of an enclosing
+//!    region before it closes: a temporary made inside dies with it.
+//! 5. A form not reached yet returns `.Err(lx.unlowered(node))`. The body is
+//!    skipped and counted "unlowered: <head>"; nothing aborts.
+//! 6. What the records cannot explain is `.Err(lx.fault(rule, what, node))`:
+//!    the run aborts and names the rule, the body's key and the node.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
+{ RefCell } :: import("std/sync/refcell");
+{ Token } :: import("../../token.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_transparent_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
+{ ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
+{ EvalValue, is_unknown_val } :: import("../../value.yo");
+{ ctor_origin_param_names } :: import("../utils.yo");
+{ await_graph_instance_of } :: import("../async/await-analysis.yo");
+{ type_implements_future } :: import("../trait-checking.yo");
+{ Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
+{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
+{ type_to_string } :: import("../../types/string.yo");
+{ TypeWalk, TypePositions, TypeBinding, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, result_unions, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ t_unit } :: import("../../types/creators.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
+{ is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
+{ type_requires_explicit_copy, get_all_some_types, resolution_chain_end } :: import("../../types/utils.yo");
+{
+  LocalId,
+  PlaceId,
+  StmtId,
+  RegionId,
+  Label,
+  NO_STMT,
+  BodyKey,
+  BodyKind,
+  LocalKind,
+  Operand,
+  Rvalue,
+  Callee,
+  RuntimeFn,
+  Stmt,
+  Reason,
+  DropWhy,
+  Provenance,
+  Step,
+  RegionKind,
+  Body,
+  BodyBuilder,
+  OriginId,
+  OriginKind,
+  PositionOrigin,
+  Access,
+  stmt_accesses,
+  prov,
+  prov_synth,
+  token_position
+} :: import("../../yir/body.yo");
+{ place_type, step_base, step_type } :: import("../../yir/place-type.yo");
+{ YirKind } :: import("./kinds.yo");
+// ---------------------------------------------------------------------------
+// What a lowering is asked and what it answers
+// ---------------------------------------------------------------------------
+/// Why a walk ends before its body is built.
+///
+/// `Unlowered`: a head no family lowers yet. The body is skipped and counted
+/// "unlowered: <head>". `Fault`: the builder met what the evaluator's records
+/// do not explain (a variable with no local, a node with no `ExprInfo`, a
+/// place whose type is not the node's). The run aborts and prints `rule`,
+/// the body's key, `what` and `at`.
+Stop :: enum(Unlowered(head : String), Fault(rule : String, what : String, at : Token));
+derive(Stop, Clone);
+/// Where the last stop of `Lower.unlowered` was made, for the survey's
+/// listing (`unlowered_at_take`): at most one position.
+(g_unlowered_at : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+(mut(g_unlowered_n) : usize) = usize(0);
+_note_unlowered :: (fn(at : String, ensures(g_unlowered_n == usize(1))) -> unit)({
+  g_unlowered_at.with_mut({ at }(spots) => {
+    spots.clear();
+    spots.push(at.clone());
+  });
+  g_unlowered_n = usize(1);
+});
+_first_spot :: (fn(spots : &ArrayList(String), ensures(found.is_some() == (spots.len() > usize(0)))) -> (found : Option(String)))(spots.get(usize(0)).cloned());
+/// The position of the node the last `Lower.unlowered` stop names, taken:
+/// the next call answers `.None` until another stop is made. A family that
+/// builds its `Stop.Unlowered` itself leaves none.
+unlowered_at_take :: (fn(ensures((g_unlowered_n == usize(0)) && match(&at, .Some(spot) => !spot.is_empty(), .None => true))) -> (at : Option(String)))({
+  at := g_unlowered_at.with(_first_spot);
+  g_unlowered_at.with_mut(spots => spots.clear());
+  g_unlowered_n = usize(0);
+  at
+});
+/// The token a body rooted at `root` is keyed and named by: the root's own,
+/// and for a root the evaluator made (the wrapper of a body that is one
+/// expression, whose token is in `auto-generated`) the first token below it
+/// that is written in a file, so that the key carries the file of the
+/// expression the wrapper was made for.
+site_token :: (
+  fn(root : &AstExpr, ensures(!at.*.module_path.*.starts_with("auto-generated") || ast_expr_token(root).*.module_path.*.starts_with("auto-generated"))) -> (at : Token)
+)({
+  own := ast_expr_token(root);
+  if(!own.*.module_path.*.starts_with("auto-generated"), {
+    return(own);
+  });
+  match(_written_token(root), .Some(found) => found, .None => own)
+});
+_written_token :: (fn(e : &AstExpr, ensures(match(&r, .Some(t) => !t.*.*.module_path.*.starts_with("auto-generated"), .None => true))) -> (r : Option(Token)))({
+  own := ast_expr_token(e);
+  if(!own.*.module_path.*.starts_with("auto-generated"), {
+    return(.Some(own));
+  });
+  match(
+    e,
+    Rc(.Atom(_, _)) => .None,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      match(
+        _written_token(func),
+        .Some(found) => {
+          return(.Some(found));
+        },
+        .None => ()
+      );
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        match(
+          _written_token(&args(i)),
+          .Some(found) => {
+            return(.Some(found));
+          },
+          .None => ()
+        );
+      });
+      .None
+    }
+  )
+});
+/// Whether `stop` is a fault, which aborts the run, and not a form that is
+/// only counted.
+stop_is_fault :: (fn(stop : &Stop, ensures(is_fault != match(stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (is_fault : bool))(
+  match(stop, .Unlowered(_) => false, .Fault(_, _, _) => true)
+);
+/// What the caller will do with a node's value.
+///
+/// `Value`: read it as an operand of a statement. `Place`: name it as a
+/// place, to lend it, to project from it or to assign to it. `Into(dest)`:
+/// store it in `dest`, with no temporary between. `Effect`: nothing; the node
+/// is evaluated for what it does.
+Want :: enum(Value, Place, Into(dest : PlaceId), Effect);
+derive(Want, Copy, Clone, Eq(Want));
+/// What a lowering gives back.
+///
+/// `Value(operand)`: the node's value is this operand; nothing has stored it.
+/// `At(place)`: the node names this place; nothing has read it, and the
+/// reader chooses `copy` or `move` (`Lower.read`). `Done`: the want is
+/// satisfied: for `Want.Into` the value is in `dest`, for `Want.Effect`
+/// nothing is owed. A form may return `Done` only for those two wants.
+/// `Never`: control does not come back from the node (a `return`, a `break`,
+/// a `panic`, a value of type `never`); the statements after it are not
+/// emitted until a jump target is bound.
+Lowered :: enum(Value(operand : Operand), At(place : PlaceId), Done, Never);
+derive(Lowered, Copy, Clone, Eq(Lowered));
+/// How the dispatch reached a family's entry.
+///
+/// `Head(kind)`: by the class of the node's head (`yir_kind_of_head`).
+/// `Atom`: the node is an identifier. `TypeCallee`: a call whose callee
+/// evaluated to a type (a constructor, `Array(T, N)(a, b)`, `u32(x)` before
+/// its recorded cast). `ValueCallee`: a call whose head the table does not
+/// have and whose callee evaluated to a value that can be called or indexed
+/// (a function that is not a builtin, a closure, a function value, a `Dyn`
+/// member, `xs(i)` through `Index`, `__yo_cell(V)(v, alloc)`). `Await`:
+/// `io.await(f)` or a join handle's await, which have no head of their own.
+Reach :: enum(Head(kind : YirKind), Atom, TypeCallee, ValueCallee, Await);
+derive(Reach, Copy, Clone, Eq(Reach));
+/// A family's entry function: `build.yo`'s dispatch calls it for each node
+/// of the family's forms.
+FamilyFn :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want) -> Result(Lowered, Stop));
+/// The dispatch itself (`build.yo`'s `lower_node`).
+LowerFn :: (fn(lx : &mut Lower, node : &AstExpr, want : Want) -> Result(Lowered, Stop));
+/// What lowers a body: `build.yo`'s builder, reached by the `roots` family
+/// and by the walk of a literal's body.
+BuildFn :: (fn(spec : &BodySpec, infos : &ExprInfoTable) -> Result(Body, Stop));
+// ---------------------------------------------------------------------------
+// The lowering context
+// ---------------------------------------------------------------------------
+/// One open region of the walk and the locals whose storage it owns that are
+/// still live, in declaration order. `node` is the node the region lowers:
+/// its token is where the region's end is reported, and for a block its
+/// record carries the drops an exit through the region owes.
+Scope :: struct(region : RegionId, kind : RegionKind, node : AstExpr, locals : ArrayList(LocalId));
+derive(Scope, Clone);
+/// An enclosing loop: `depth` is the number of open scopes outside the
+/// loop's body arm (`Lower.depth` when the body arm was about to open), so
+/// that `break` and `continue` leave every scope deeper than it. `break_to`
+/// is bound after the loop region, `continue_to` at the loop's step.
+LoopFrame :: struct(depth : usize, break_to : Label, continue_to : Label);
+derive(LoopFrame, Copy, Clone, Eq(LoopFrame));
+/// A body to lower: its root node, what it is the body of, the name the dump
+/// prints, the instance (`BodyKey.instance`), the function type it was
+/// evaluated under (parameters, result, origins), for a literal's body the
+/// type of its capture record, the path of the standard library, which
+/// the type queries that find a user `Drop` need, and the body's own
+/// function value.
+BodySpec :: struct(
+  root : AstExpr,
+  kind : BodyKind,
+  name : String,
+  instance : String,
+  fn_ty : TypeValue,
+  captures_ty : Option(TypeValue),
+  /// The fields of the capture record that are borrowed captures (`{ &x }`,
+  /// `{ &mut x }`), by index. In `captures_ty` each is a `&T` or a `&mut T`,
+  /// never the raw pointer of the evaluator's own record: a path out of it
+  /// is then a `deref-ref`, which takes a loan, and not a `deref-raw`, which
+  /// takes none (`Lower.declare_captures` refuses the other).
+  borrowed_captures : ArrayList(u32),
+  std_path : String,
+  /// The body's own function value, when it is a function's or a literal's
+  /// body: its parameters' names where the literal writes them (`(a, b) ->
+  /// …`; none for a function written with its type first), one for each
+  /// label of `fn_ty` and in its order (a literal checked against a declared
+  /// type has the type's labels in `fn_ty` and its own names in its scope:
+  /// `impl(rune, Eq(rune)((==) : ((a, b) -> (a.char == b.char))))` binds `a`
+  /// and `b` under the labels `lhs` and `rhs`). In the body of a
+  /// specialization it is the ORIGINAL generic function: its id is the
+  /// definition's.
+  (func_value : Option(EvalValue)) ?= .None,
+  /// The function id of this body as a caller's `FnRef.instance` names it:
+  /// the specialization's in an instance of a generic function, the
+  /// function value's own otherwise; none for a body no call reaches by an
+  /// id (a module's initializer, a test). `recur` calls it, and the body's
+  /// key carries it (`BodyKey.function`).
+  (instance_fn : Option(String)) ?= .None,
+  /// In an instance, the function type of the DEFINITION (the registry's,
+  /// by the original function's id): the slots the signature's origin rows
+  /// are read from (`Lower.definition_slot`).
+  (def_fn_ty : Option(TypeValue)) ?= .None
+);
+derive(BodySpec, Clone);
+/// The lowering context of one body.
+///
+/// - `b` is the body under construction. A family interns through it and
+///   emits through the methods below.
+/// - `infos` is the table the evaluator filled for the body's nodes.
+/// - `scopes` is the region stack, outermost first; `scopes(0)` is the body.
+/// - `vars` maps a variable of the environment (its name and declaration
+///   token, `var_key`) to its local.
+/// - `loops` are the enclosing loops, outermost first.
+/// - `reachable`: the next statement emitted can be reached. False after a
+///   `return`, a `diverge`, a `jump` or a `branch`, until a target that some
+///   jump names is bound.
+/// - `init`, per local: it holds a value on every path to the next
+///   statement (assigned whole and not moved, dropped or dead since). An
+///   exit's drops are filtered by it (`drops.yo`).
+/// - `literals` are the literal bodies the walk reached (`note_literal`):
+///   the hook lowers each after this body is built.
+/// - `events` are what the walk met that the run's report counts (`note`):
+///   a scheduled drop left out for want of a local, an operand's temporary
+///   that turned out needed or not.
+Lower :: struct(
+  b : BodyBuilder,
+  infos : ExprInfoTable,
+  spec : BodySpec,
+  scopes : ArrayList(Scope),
+  vars : HashMap(String, LocalId),
+  loops : ArrayList(LoopFrame),
+  reachable : bool,
+  init : ArrayList(bool),
+  /// Per field of the capture record this body owns (empty when it owns
+  /// none): the field holds a value on every path to the next statement.
+  /// The record's size is set with the signature (`declare_captures`),
+  /// before any label is made.
+  capture_init : ArrayList(bool),
+  /// Per label: `capture_init` followed by `init` (`_state`) as the
+  /// reachable `jump`s and `branch`es that name it left them, met over
+  /// them; `.None` while none names it.
+  label_init : ArrayList(Option(ArrayList(bool))),
+  literals : ArrayList(BodySpec),
+  events : ArrayList(String),
+  /// What `positions(T)` has learnt of the types of this body's locals.
+  types : TypeWalk,
+  /// The named origins that are found by name: a declared origin parameter,
+  /// a type variable's position, `static`, the result's union.
+  origin_ids : HashMap(String, OriginId),
+  /// What a type variable's origins are written with, by the variable's
+  /// identity: its binder's name, and `F#2` for the second variable of the
+  /// body that is written `F`.
+  variable_tags : HashMap(String, String),
+  /// How many type variables of the body are written with each name.
+  variable_names : HashMap(String, usize),
+  /// A local is being declared whose type the program did not write
+  /// (`declare_inferred`): its positions get no bound row.
+  inferring : bool,
+  /// What the type variables of the body's function type are bound to in
+  /// this instance (`bind_instance`): the tables of the signature are read
+  /// from the function type's slots under them.
+  bindings : ArrayList(TypeBinding),
+  /// The origin names the instance's arguments brought in, each with the
+  /// origin of the body it stands for (`_bring_in`): `.None` when it stands
+  /// for several.
+  foreign : HashMap(String, Option(OriginId)),
+  /// The position tables the rows of the parameters and of the capture
+  /// record were entered from, in the order they were declared, and their
+  /// locals: what `result_unions` reads to say what the result holds.
+  param_tables : ArrayList(TypePositions),
+  param_locals : ArrayList(LocalId),
+  /// A whole local that an operand list moved into a settling temporary,
+  /// and that temporary (`_settle_operand`). A scheduled drop of the local
+  /// met while it holds nothing drops the temporary, if that still holds
+  /// the value: an exit in a later operand (`drops.yo`'s `place_drop`).
+  settled : HashMap(LocalId, LocalId)
+);
+/// The key of a variable in `Lower.vars`: its name and where it was
+/// declared. Not its `id`, which a branch that reassigns it changes.
+var_key :: (fn(v : &Variable, ensures(key.len() > v.*.*.name.len())) -> (key : String))(
+  `${v.*.*.name}@${token_position(&v.*.*.token)}/${v.*.*.token.*.character}`
+);
+/// The id a node's record is kept under: its own, and for the transparent
+/// wrap `unsafe(e)` its operand's, as codegen's `get_expr_info` reads it.
+record_id :: (fn(node : &AstExpr, ensures((id == ast_expr_id(node)) || ast_expr_is_fn_call_of(node, BF_UNSAFE, Option(usize).Some(usize(1))))) -> (id : ExprId))(
+  if(ast_expr_is_fn_call_of(node, BF_UNSAFE, Option(usize).Some(usize(1))), ast_expr_id(&ast_transparent_node(node)), ast_expr_id(node))
+);
+/// Whether storing a value of type `from` in a slot of type `slot` is the
+/// start of a future: `from` is an `io.async` instance's value, which has no
+/// cell yet (the await graph names its instance), and `slot` holds a cell:
+/// a future type that names no one instance (an erased `BoxFuture(T)`, an
+/// extern `IoFuture`, an `Impl(Future(T))` of no one future).
+future_start_due :: (fn(from : &TypeValue, slot : &TypeValue, ensures(!due || type_implements_future(slot))) -> (due : bool))(
+  await_graph_instance_of(from).is_some() && type_implements_future(slot) && await_graph_instance_of(slot).is_none()
+);
+/// The signature of a `future-start`: `fn(value : from) -> slot`, the value
+/// taken whole.
+_start_sig :: (
+  fn(
+    from : &TypeValue,
+    slot : &TypeValue,
+    ensures(match(&sig, Rc(.Func({ result : _ })) => true, _ => false))
+  ) -> (sig : TypeValue)
+)({
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("value"));
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(Rc.clone(from));
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      shared_list(slots),
+      no_types(),
+      no_types(),
+      Rc.clone(slot),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : shared_list(labels),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : Option(String).None,
+          extern_name : Option(String).None,
+          variadic_label : Option(String).None,
+          variadic_comptime : false
+        )
+      ),
+      no_types()
+    )
+  )
+});
+/// How many `&` a type starts with, through the slots and refinements a
+/// step looks through (`step_base`).
+ref_depth :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Reference(_, _, _)) => (depth > usize(0)), _ => true))) -> (depth : usize))({
+  (mut(cur) : TypeValue) = step_base(ty);
+  (mut(n) : usize) = usize(0);
+  (mut(going) : bool) = true;
+  while(going, {
+    next := match(&cur, Rc(.Reference(pointee, _, _)) => Option(TypeValue).Some(step_base(pointee)), _ => Option(TypeValue).None);
+    match(
+      next,
+      .Some(t) => {
+        cur = t;
+        n = (n + usize(1));
+      },
+      .None => {
+        going = false;
+      }
+    );
+  });
+  n
+});
+/// The name the counts give a node: its head (`=`, `cond`, `__yo_op_add`),
+/// the text of an atom, or `(call)` for a call whose callee is itself a call.
+head_of :: (fn(node : &AstExpr, ensures(head.len() > usize(0))) -> (head : String))(
+  match(
+    node,
+    Rc(.Atom(_, tok)) => if(tok.*.*.value.*.len() > usize(0), tok.*.*.value.*.clone(), String.from("(atom)")),
+    Rc(.FnCall(_, func, _, _, _)) => match(
+      func,
+      Rc(.Atom(_, tok)) => if(tok.*.*.value.*.len() > usize(0), tok.*.*.value.*.clone(), String.from("(call)")),
+      Rc(.FnCall(_, _, _, _, _)) => String.from("(call)")
+    )
+  )
+);
+impl(
+  Lower,
+  /// Start the body `spec` describes: region `r0` and its scope are open,
+  /// local `_0` is the result (of type `result_ty`), and the next statement
+  /// is reachable. The parameters and the capture record are added by the
+  /// builder (`build.yo`) with `declare`.
+  new : (
+    fn(
+      spec : BodySpec,
+      infos : &ExprInfoTable,
+      result_ty : &TypeValue,
+      ensures((lx.scopes.len() == usize(1)) && lx.reachable && (lx.b.body.locals.len() == usize(1)) && (lx.init.len() == usize(1)))
+    ) -> (lx : Self)
+  )({
+    at := site_token(&spec.root);
+    key := BodyKey(root : ast_expr_id(&spec.root), at : at.clone(), instance : spec.instance.clone(), function : spec.instance_fn.clone());
+    b := BodyBuilder.new(key, spec.name.clone(), spec.kind, result_ty, &at);
+    mut(scopes) := ArrayList(Scope).new();
+    scopes.push(Scope(region : u32(0), kind : RegionKind.Body, node : Rc.clone(spec.root), locals : ArrayList(LocalId).new()));
+    mut(init) := ArrayList(bool).new();
+    init.push(false);
+    Self(
+      b : b,
+      infos : infos.clone(),
+      spec : spec,
+      scopes : scopes,
+      vars : HashMap(String, LocalId).new(),
+      loops : ArrayList(LoopFrame).new(),
+      reachable : true,
+      init : init,
+      capture_init : ArrayList(bool).new(),
+      label_init : ArrayList(Option(ArrayList(bool))).new(),
+      literals : ArrayList(BodySpec).new(),
+      events : ArrayList(String).new(),
+      types : type_walk_new(.Some(ctor_origin_param_names)),
+      origin_ids : HashMap(String, OriginId).new(),
+      variable_tags : HashMap(String, String).new(),
+      variable_names : HashMap(String, usize).new(),
+      inferring : false,
+      bindings : ArrayList(TypeBinding).new(),
+      foreign : HashMap(String, Option(OriginId)).new(),
+      param_tables : ArrayList(TypePositions).new(),
+      param_locals : ArrayList(LocalId).new(),
+      settled : HashMap(LocalId, LocalId).new()
+    )
+  }),
+  // -------------------------------------------------------------------------
+  // The records of a node
+  // -------------------------------------------------------------------------
+  /// The evaluator's record of `node`, if it has one. `()` at the end of a
+  /// block and a node the evaluator never reached have none.
+  info_opt : (fn(self : &Self, node : &AstExpr, ensures(r.is_some() || expr_info_table_get(&self.infos, ast_expr_id(node)).is_none() || ast_expr_is_fn_call_of(node, BF_UNSAFE, Option(usize).Some(usize(1))))) -> (r : Option(ExprInfo)))(
+    expr_info_table_get(&self.infos, record_id(node))
+  ),
+  /// The evaluator's record of `node`; a fault when it has none.
+  info : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(ExprInfo, Stop)))(
+    match(
+      expr_info_table_get(&self.infos, record_id(node)),
+      .Some(i) => .Ok(i),
+      .None => .Err(self.fault("no-record", `the node \`${head_of(node)}\` has no ExprInfo`, node))
+    )
+  ),
+  /// The type the evaluator gave `node` (`ExprInfo.ty`).
+  type_of : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop)))(
+    match(
+      expr_info_table_get(&self.infos, record_id(node)),
+      .Some(i) => .Ok(i.ty()),
+      .None => .Err(self.fault("no-record", `the node \`${head_of(node)}\` has no ExprInfo`, node))
+    )
+  ),
+  /// The stop of a form no family lowers yet, named by `node`'s head.
+  unlowered : (fn(self : &Self, node : &AstExpr, ensures(match(&stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (stop : Stop))({
+    _note_unlowered(token_position(&ast_expr_token(node)));
+    Stop.Unlowered(head : head_of(node))
+  }),
+  /// The stop of a form that is counted under `head`, a name that is not
+  /// `node`'s own head ("(variable of an enclosing body)"): the survey
+  /// prints `node`'s position with it.
+  unlowered_as : (fn(self : &Self, node : &AstExpr, head : &(str, static), ensures(match(&stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (stop : Stop))({
+    _note_unlowered(token_position(&ast_expr_token(node)));
+    Stop.Unlowered(head : String.from(head))
+  }),
+  /// The stop of a walk that met what the records do not explain. `rule`
+  /// is a short stable name (`no-record`, `no-local`, `place-type`,
+  /// `move-copy`, a validator rule), `what` the sentence for the reader.
+  fault : (
+    fn(self : &Self, rule : &(str, static), what : String, node : &AstExpr, ensures(match(&stop, .Unlowered(_) => false, .Fault(_, _, _) => true))) -> (stop : Stop)
+  )(
+    Stop.Fault(rule : String.from(rule), what : what, at : ast_expr_token(node))
+  ),
+  /// The provenance of a statement that lowers `node`.
+  node_prov : (fn(self : &Self, node : &AstExpr, ensures(p.reason.is_none())) -> (p : Provenance))(
+    prov(ast_expr_id(node), &ast_expr_token(node))
+  ),
+  /// The provenance of a statement no node asked for, where `node` gave
+  /// rise to it (the block that ends, the exit, the assignment).
+  synth_prov : (fn(self : &Self, node : &AstExpr, reason : Reason, ensures(p.reason.is_some())) -> (p : Provenance))(
+    prov_synth(&ast_expr_token(node), reason)
+  ),
+  // -------------------------------------------------------------------------
+  // Locals
+  // -------------------------------------------------------------------------
+  /// The number of open scopes. A loop frame and an exit name a depth.
+  depth : (fn(self : &Self, ensures(d == self.scopes.len())) -> (d : usize))(self.scopes.len()),
+  /// Add a local to the body and, when the body owns its storage, to the
+  /// innermost scope's list, which is where its `storage_dead` comes from.
+  _add : (
+    fn(
+      self : &mut Self,
+      kind : LocalKind,
+      ty : &TypeValue,
+      name : Option(String),
+      decl : &Token,
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (self.scopes.len() > usize(0))),
+      ensures((usize(l) == old(self.b.body.locals.len())) && (self.init.len() == self.b.body.locals.len()))
+    ) -> (l : LocalId)
+  )({
+    l := self.b.add_local(kind, ty, name, decl);
+    owned := match(
+      kind,
+      .Param => false,
+      .Captures => false,
+      .Global => false,
+      .GlobalMut => false,
+      .Result => false,
+      .Frame => false,
+      .Named => true,
+      .Temp => true,
+      .Hidden => true,
+      .Old => true
+    );
+    if(owned, {
+      top := (self.scopes.len() - usize(1));
+      self.scopes(top).locals.push(l);
+    });
+    // A parameter, the capture record and a global hold a value on entry.
+    self.init.push(!owned);
+    l
+  }),
+  /// Add the local of a declaration: a parameter, a `:=` or typed binding, a
+  /// pattern binding, a module-level binding the body names, the capture
+  /// record. The type is the variable's slot type (`&T` for a reference
+  /// binding, never the pointee), the name and the declaration token are the
+  /// variable's, the storage is the innermost open region's (the body's for
+  /// a parameter, the capture record and a global), and the origins its type
+  /// spells or elides are entered in the body's origin table: no family
+  /// fills that table itself. The variable is then found by `local_of`.
+  ///
+  /// A variable declared twice is a fault: a loop body lowered once declares
+  /// each of its locals once.
+  declare : (
+    fn(
+      self : &mut Self,
+      v : &Variable,
+      kind : LocalKind,
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (kind != LocalKind.Temp) && (self.scopes.len() > usize(0))),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
+    ) -> (r : Result(LocalId, Stop))
+  )({
+    key := var_key(v);
+    if(self.vars.get(&key).is_some(), {
+      return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
+    });
+    ty := variable_slot_type(v);
+    l := self._add(kind, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    _old := self.vars.insert(key, l);
+    try(self.enter_origins(l));
+    .Ok(l)
+  }),
+  /// `declare` for a binding whose type the program did not write (`x := e`,
+  /// a pattern's binding): the origins its type names were inferred, so no
+  /// position of the local gets a bound row, and each is a plain variable. A
+  /// bound is what the program wrote over a place
+  /// (`(ra : &(i32, x)) = …`), which `declare` enters.
+  declare_inferred : (
+    fn(
+      self : &mut Self,
+      v : &Variable,
+      kind : LocalKind,
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (kind != LocalKind.Temp) && (self.scopes.len() > usize(0))),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true) && !self.inferring)
+    ) -> (r : Result(LocalId, Stop))
+  )({
+    self.inferring = true;
+    r := self.declare(v, kind);
+    self.inferring = false;
+    r
+  }),
+  /// Add the local of a parameter: as `declare` with `LocalKind.Param`, and
+  /// its origin rows are read from `sig`, the parameter's slot in the body's
+  /// function type (`enter_param_origins`).
+  declare_param : (
+    fn(
+      self : &mut Self,
+      v : &Variable,
+      sig : &TypeValue,
+      requires(self.scopes.len() > usize(0)),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
+    ) -> (r : Result(LocalId, Stop))
+  )({
+    key := var_key(v);
+    if(self.vars.get(&key).is_some(), {
+      return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
+    });
+    ty := variable_slot_type(v);
+    l := self._add(LocalKind.Param, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    _old := self.vars.insert(key, l);
+    try(self.enter_param_origins(l, sig));
+    .Ok(l)
+  }),
+  /// Add the local of a declaration that the evaluator gives the slot type
+  /// `T` and that holds a borrow: a pattern binding below a `Box`, an `Rc`,
+  /// an `Arc` or a raw pointer, which LOAN_FACTS_PASS §4.5 makes a
+  /// `b = ref(&, scrutinee.path)`. As `declare`, with the local typed `&T`
+  /// (`&mut T` with `is_mut`). An identifier that names the variable reads
+  /// the local through it (`places.yo`: the local's type has one `&` more
+  /// than the variable's slot type).
+  declare_borrowed : (
+    fn(
+      self : &mut Self,
+      v : &Variable,
+      kind : LocalKind,
+      is_mut : bool,
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (kind != LocalKind.Temp) && (self.scopes.len() > usize(0))),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
+    ) -> (r : Result(LocalId, Stop))
+  )({
+    key := var_key(v);
+    if(self.vars.get(&key).is_some(), {
+      return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
+    });
+    ty := t_reference(&variable_slot_type(v), is_mut);
+    l := self._add(kind, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    _old := self.vars.insert(key, l);
+    try(self.enter_origins(l));
+    .Ok(l)
+  }),
+  /// Add the capture record's local of a literal's body: `captures`, of the
+  /// record's type, with the body's storage and a value on entry. A
+  /// captured variable is a field of it. `borrowed` lists the fields that
+  /// are borrowed captures: a field among them that is not a reference in
+  /// `ty` is the fault `capture-borrow` (LOAN_FACTS_PASS §4.1: a place
+  /// through a raw pointer takes no loan, so every borrow through such a
+  /// capture would go unchecked). The body of an `FnOnce` literal with a
+  /// capture list owns the record (`BodyBuilder.own_captures`), and V8 asks
+  /// it to end the record's values before it returns.
+  declare_captures : (
+    fn(
+      self : &mut Self,
+      ty : &TypeValue,
+      borrowed : &ArrayList(u32),
+      at : &Token,
+      requires(self.scopes.len() > usize(0)),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
+    ) -> (r : Result(LocalId, Stop))
+  )({
+    (mut(i) : usize) = usize(0);
+    while(i < borrowed.len(), i = (i + usize(1)), {
+      is_reference := match(step_type(&self.b.body, ty, Step.Field(i : borrowed(i))), .Ok(field_ty) => (ref_depth(&field_ty) > usize(0)), .Err(_) => false);
+      if(!is_reference, {
+        return(.Err(Stop.Fault(rule : String.from("capture-borrow"), what : `field ${borrowed(i)} of the capture record is a borrowed capture and its type is not a reference`, at : Rc.clone(at))));
+      });
+    });
+    l := self._add(LocalKind.Captures, ty, .None, at);
+    // An `FnOnce` literal with a capture list owns its record; every other
+    // literal's body is lent it.
+    owned := (
+      match(&self.spec.instance_fn, .Some(id) => is_fnonce_closure_fn(id), .None => false) || match(ty, Rc(.Struct({ id : id })) => is_fnonce_capture_struct(id), _ => false)
+    );
+    if(owned && self.b.body.signature.captures.is_some(), {
+      self.b.own_captures();
+      // Each field holds a value on entry.
+      fields := match(&step_base(ty), Rc(.Struct({ field_labels : labels })) => labels.len(), _ => usize(0));
+      while(self.capture_init.len() < fields, {
+        self.capture_init.push(true);
+      });
+    });
+    try(self.enter_origins(l));
+    .Ok(l)
+  }),
+  // -------------------------------------------------------------------------
+  // The origin table
+  // -------------------------------------------------------------------------
+  /// The named origin `name` of the body, added the first time it is asked
+  /// for.
+  _named_origin : (fn(self : &mut Self, name : String, kind : OriginKind, ensures(usize(id) < self.b.body.signature.origins.len())) -> (id : OriginId))({
+    match(
+      self.origin_ids.get(&name).copied(),
+      .Some(o) => {
+        return(o);
+      },
+      .None => ()
+    );
+    o := self.b.add_origin(name.clone(), kind);
+    _old := self.origin_ids.insert(name, o);
+    o
+  }),
+  /// The origin of the position `slot.at` of a type variable, one per
+  /// variable and position however often the variable occurs. It is found by
+  /// the variable's identity and printed with the binder's name (`'F.0`), so
+  /// two variables of one body that are written alike stay two origins.
+  _variable_origin : (fn(self : &mut Self, slot : &VariableSlot, ensures(usize(id) < self.b.body.signature.origins.len())) -> (id : OriginId))({
+    key := `variable ${slot.id}.${slot.at}`;
+    match(
+      self.origin_ids.get(&key).copied(),
+      .Some(o) => {
+        return(o);
+      },
+      .None => ()
+    );
+    tag := match(
+      self.variable_tags.get(&slot.id).cloned(),
+      .Some(t) => t,
+      .None => {
+        // A variable no binder names is written with its identity.
+        written := cond((slot.name.len() == usize(0)) => slot.id.clone(), true => slot.name.clone());
+        nth := (self.variable_names.get(&written).copied().unwrap_or(usize(0)) + usize(1));
+        _n := self.variable_names.insert(written.clone(), nth);
+        t := cond((nth == usize(1)) => written, true => `${written}#${nth}`);
+        _t := self.variable_tags.insert(slot.id.clone(), t.clone());
+        t
+      }
+    );
+    o := self.b.add_origin(`${tag}.${slot.at}`, OriginKind.Declared);
+    _old := self.origin_ids.insert(key, o);
+    o
+  }),
+  /// Whether `name` is an origin parameter bound outside the body's own
+  /// function type: the binder of `impl(generic(p : Origin), S(p), …)`,
+  /// which each member's body sees as a compile-time binding of origin kind
+  /// in the scope its root stands in (values/impl.yo binds it abstractly, to
+  /// the origin that spells its own name). A parameter of the same name
+  /// hides it, as it does in the evaluator.
+  _is_origin_binding : (fn(self : &Self, name : &String, ensures(!bound || (name.len() > usize(0)))) -> (bound : bool))({
+    if(name.len() == usize(0), {
+      return(false);
+    });
+    env := match(expr_info_table_get(&self.infos, ast_expr_id(&self.spec.root)), .Some(i) => i.env(), .None => return(false));
+    match(
+      scope_variables(ast_expr_id(&self.spec.root), &env, name).last().cloned(),
+      .Some(v) => (v.*.is_compile_time_only() && is_origin_kind(&variable_slot_type(&v))),
+      .None => false
+    )
+  }),
+  /// Whether `name` is an origin parameter the body's function declares
+  /// (`generic(p : Origin)`).
+  _is_origin_label : (fn(self : &Self, name : &String, ensures(!declared || (name.len() > usize(0)))) -> (declared : bool))(
+    match(
+      &self.spec.fn_ty,
+      Rc(.Func({ meta : m })) => match(
+        &m.*.*.origin_labels,
+        .Some(ls) => {
+          (mut(i) : usize) = usize(0);
+          (mut(found) : bool) = false;
+          while(i < ls.*.*.items.len(), i = (i + usize(1)), {
+            if((name.len() > usize(0)) && (ls.*.*.items(i) == name.*), {
+              found = true;
+            });
+          });
+          found
+        },
+        .None => false
+      ),
+      _ => false
+    )
+  ),
+  /// The local the source names `name` here: the last declared of the
+  /// innermost open scope that has one, else a parameter.
+  _local_named : (fn(self : &Self, name : &String, ensures(match(l, .Some(x) => (usize(x) < self.b.body.locals.len()), .None => true))) -> (l : Option(LocalId)))({
+    (mut(s) : usize) = self.scopes.len();
+    while(s > usize(0), s = (s - usize(1)), {
+      (mut(i) : usize) = self.scopes(s - usize(1)).locals.len();
+      while(i > usize(0), i = (i - usize(1)), {
+        x := self.scopes(s - usize(1)).locals(i - usize(1));
+        if(match(self.b.body.locals(usize(x)).name.clone(), .Some(n) => (n == name.*), .None => false), {
+          return(.Some(x));
+        });
+      });
+    });
+    (mut(k) : usize) = usize(0);
+    while(k < self.b.body.signature.params.len(), k = (k + usize(1)), {
+      x := self.b.body.signature.params(k);
+      if(match(self.b.body.locals(usize(x)).name.clone(), .Some(n) => (n == name.*), .None => false), {
+        return(.Some(x));
+      });
+    });
+    .None
+  }),
+  /// The origin name `name`, which an argument of the instance spells, is
+  /// the origin `o` in this body. A name that two arguments bring in for
+  /// two origins stands for neither.
+  _bring_in : (fn(self : &mut Self, name : String, o : OriginId, ensures(self.foreign.len() >= old(self.foreign.len()))) -> unit)({
+    match(
+      self.foreign.get(&name).copied(),
+      .Some(known) => match(
+        known,
+        .Some(same) => if(same != o, {
+          _was := self.foreign.insert(name, Option(OriginId).None);
+        }),
+        .None => ()
+      ),
+      .None => {
+        _was := self.foreign.insert(name, Option(OriginId).Some(o));
+      }
+    );
+  }),
+  /// The body is an instance: the binders of its function are bound, by
+  /// name, to `types`. A type variable's binding is kept for the tables of
+  /// the signature (`enter_param_origins`), where a position inside it is
+  /// the variable's own origin `'T.k` in every slot. An origin binder stays
+  /// the declared `'p`, and each name its argument spells, which is a name
+  /// of the place the instance was made in, stands for it in this body.
+  bind_instance : (
+    fn(self : &mut Self, names : &ArrayList(String), types : &ArrayList(TypeValue), requires(names.len() == types.len()), ensures(match(&r, .Ok(_) => (!names.is_empty() || self.bindings.is_empty()), .Err(_) => true))) -> (r : Result(unit, Stop))
+  )({
+    mut(of_types) := ArrayList(String).new();
+    mut(bound) := ArrayList(TypeValue).new();
+    (mut(i) : usize) = usize(0);
+    while(i < names.len(), i = (i + usize(1)), {
+      match(
+        &types(i),
+        Rc(.OriginSet(_, _)) => match(
+          t_origin_spelled_names(&types(i)),
+          .Some(spelled) => {
+            o := self._named_origin(names(i).clone(), OriginKind.Declared);
+            (mut(n) : usize) = usize(0);
+            while(n < spelled.*.items.len(), n = (n + usize(1)), {
+              self._bring_in(spelled.*.items(n).clone(), o);
+            });
+          },
+          .None => ()
+        ),
+        _ => {
+          of_types.push(names(i).clone());
+          bound.push(Rc.clone(&types(i)));
+        }
+      );
+    });
+    mut(slots) := ArrayList(TypeValue).new();
+    params := fn_param_slots(&self.spec.fn_ty);
+    (mut(k) : usize) = usize(0);
+    while(k < params.*.items.len(), k = (k + usize(1)), {
+      slots.push(Rc.clone(&params.*.items(k)));
+    });
+    slots.push(fn_result_slot(&self.spec.fn_ty));
+    // The definition's slots hold the variables an instance's own type has
+    // replaced.
+    match(
+      self.spec.def_fn_ty.clone(),
+      .Some(definition) => {
+        declared := fn_param_slots(&definition);
+        (mut(d) : usize) = usize(0);
+        while(d < declared.*.items.len(), d = (d + usize(1)), {
+          slots.push(Rc.clone(&declared.*.items(d)));
+        });
+        slots.push(fn_result_slot(&definition));
+      },
+      .None => ()
+    );
+    self.bindings = match(
+      bind_by_name(&slots, &of_types, &bound),
+      .Ok(found) => found,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
+    );
+    .Ok(())
+  }),
+  /// Record that position `k` of local `l` is the named origin `o`.
+  _row_named : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      k : usize,
+      o : OriginId,
+      requires((usize(l) < self.b.body.locals.len()) && (usize(o) < self.b.body.signature.origins.len())),
+      ensures(self.b.body.positions.len() == (old(self.b.body.positions.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.b.add_position_origin(l, u32(k), o);
+  }),
+  /// The row of position `k` of local `l`, when one was entered.
+  _row_of : (fn(self : &Self, l : LocalId, k : usize, ensures(match(&row, .Some(_) => (self.b.body.positions.len() > usize(0)), .None => true))) -> (row : Option(PositionOrigin)))({
+    (mut(i) : usize) = usize(0);
+    while(i < self.b.body.positions.len(), i = (i + usize(1)), {
+      at := self.b.body.positions(i);
+      if((at.local == l) && (usize(at.position) == k), {
+        return(.Some(at.what));
+      });
+    });
+    .None
+  }),
+  /// Position `k` of the result, which the signature names nowhere
+  /// (`result_unions`, O2): it holds what each position of `u.from` holds.
+  /// An elided one is the body's `'result`, or `'result.in` when it is one
+  /// with them (`u.equal`: an invariant position below a reference, which
+  /// types a place the caller has); a type variable's keeps its own origin.
+  /// The `known` rows are entered once for each origin.
+  _enter_union : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      k : usize,
+      p : &Position,
+      u : &ResultUnion,
+      requires(usize(l) < self.b.body.locals.len()),
+      ensures(self.b.body.positions.len() == (old(self.b.body.positions.len()) + usize(1)))
+    ) -> unit
+  )({
+    before := self.b.body.signature.origins.len();
+    o := match(
+      &p.variable,
+      .Some(slot) => self._variable_origin(slot),
+      .None => self._named_origin(if(u.equal, String.from("result.in"), String.from("result")), OriginKind.Result)
+    );
+    mut(seen) := ArrayList(OriginId).new();
+    (mut(i) : usize) = usize(0);
+    while((usize(o) >= before) && (i < u.from.len()), i = (i + usize(1)), {
+      source := u.from(i);
+      held := if(source.param < self.param_locals.len(), self._row_of(self.param_locals(source.param), source.at), Option(PositionOrigin).None);
+      match(
+        held,
+        .Some(what) => match(
+          what,
+          .Named(n) => if((n != o) && !seen.contains(&n), {
+            seen.push(n);
+            self.b.add_known(n, o);
+            if(u.equal, {
+              self.b.add_known(o, n);
+            });
+          }),
+          .Bound(_) => ()
+        ),
+        .None => ()
+      );
+    });
+    self._row_named(l, k, o);
+  }),
+  /// Enter the origin positions of local `l`'s type in the body's origin
+  /// table (`Body.positions`, LOAN_FACTS_PASS §3 and §4.6). `declare` calls
+  /// it for every declared local and `signature_done` for the result; a
+  /// temporary and a hidden local have ordinary variables only.
+  ///
+  /// By what the position's type spells, with `k` its index in
+  /// `positions(T)`:
+  ///
+  /// - a position inside a type variable or `Self`: the variable's own named
+  ///   origin `'T.i`, the same in every local;
+  /// - `static`, and every position of a module-level binding: `'static`;
+  /// - one declared origin parameter `p`, the function's own or its impl's
+  ///   (`_is_origin_binding`): `'p`;
+  /// - elided, in a parameter: a fresh named origin `'<param>.<k>` (rigid);
+  ///   in the capture record, `'captures.<k>`; in any other local: no row,
+  ///   an ordinary variable;
+  /// - in the result, a position the signature names nowhere (elided, or a
+  ///   type variable's that no parameter has): what relate.yo's
+  ///   `result_unions` says of it over the tables of the parameters and of
+  ///   the capture record (`_enter_union`): `'result`, known to hold each
+  ///   named origin of theirs, or `'result.in`, known both ways with their
+  ///   invariant ones;
+  /// - several names, or a parameter's name, in a parameter or the result: a
+  ///   fresh named origin known to hold each origin parameter it names and
+  ///   every named origin of each parameter it names;
+  /// - the names of locals, in a local the source names: the bound, their
+  ///   places (a name that is a reference binding stands for that binding's
+  ///   own row); in a temporary or a hidden local, whose type is inferred:
+  ///   no row.
+  ///
+  /// A position bound at each call of a function type has no row. A spelled
+  /// name that is neither an origin parameter of this body's function or of
+  /// its impl nor a live local is, in a parameter, the result or the capture record, an
+  /// origin of the place the instance was made in, which reached the body
+  /// through a type argument: a declared origin of that name, with no known
+  /// relation, counted (`origin named from outside the body: …`). In any
+  /// other local such a name leaves the position without a row, as does a
+  /// bound that names an origin parameter beside a local; both are counted
+  /// (`origin row left out: …`).
+  enter_origins : (
+    fn(self : &mut Self, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
+  )({
+    local := self.b.body.locals(usize(l)).clone();
+    table := match(
+      positions(&mut self.types, &type_view(&local.ty)),
+      .Ok(t) => t,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl))))
+    );
+    self._enter_table(l, &table);
+    .Ok(())
+  }),
+  /// The slot the origin rows of a parameter (`at`: its index among the
+  /// function type's parameters) or of the result (`.None`) are read from,
+  /// for a local of type `ty` whose slot in the body's own function type is
+  /// `own`. In an instance it is the slot of the DEFINITION's function type
+  /// when that one has the positions of `ty` under the instance's bindings:
+  /// an instance's own type holds, in a receiver's slot, the origin
+  /// arguments of the call that first made the instance (`&mut
+  /// StringSplit(str, origin(_), origin(separator))`), and they are the
+  /// impl's binders whatever that call wrote (`StringSplit(P, p, q)`).
+  definition_slot : (
+    fn(self : &mut Self, at : Option(usize), own : &TypeValue, ty : &TypeValue, ensures(self.b.body.positions.len() == old(self.b.body.positions.len()))) -> (slot : TypeValue)
+  )({
+    definition := match(self.spec.def_fn_ty.clone(), .Some(d) => d, .None => return(Rc.clone(own.*)));
+    declared := match(
+      at,
+      .Some(i) => {
+        params := fn_param_slots(&definition);
+        match(params.*.items.get(i).cloned(), .Some(found) => found, .None => return(Rc.clone(own.*)))
+      },
+      .None => fn_result_slot(&definition)
+    );
+    wanted := match(positions(&mut self.types, &type_view(ty)), .Ok(t) => t.positions.len(), .Err(_) => return(Rc.clone(own.*)));
+    view := TypeView(ty : Rc.clone(&declared), bindings : self.bindings.clone());
+    fits := match(positions(&mut self.types, &view), .Ok(t) => (t.positions.len() == wanted), .Err(_) => false);
+    if(fits, declared, Rc.clone(own.*))
+  }),
+  /// `enter_origins` for a parameter or the result: the positions are those
+  /// of the local's type, and what stands at each is read from `sig`, its
+  /// slot in the body's function type, under the instance's bindings
+  /// (`bind_instance`). The evaluator keeps a declared origin there
+  /// (`p : &(Pair, o)`) and binds the parameter's variable with an elided
+  /// one; and a position inside a type argument is there the variable's
+  /// own, the same in every slot. A slot with another number of positions
+  /// than the local's type is not read: the local's own type is, and it is
+  /// counted.
+  enter_param_origins : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      sig : &TypeValue,
+      requires(usize(l) < self.b.body.locals.len()),
+      ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))
+    ) -> (r : Result(unit, Stop))
+  )({
+    local := self.b.body.locals(usize(l)).clone();
+    own := match(
+      positions(&mut self.types, &type_view(&local.ty)),
+      .Ok(t) => t,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl))))
+    );
+    slot := TypeView(ty : Rc.clone(sig.*), bindings : self.bindings.clone());
+    same_shape := match(positions(&mut self.types, &slot), .Ok(declared) => (declared.positions.len() == own.positions.len()), .Err(_) => false);
+    if(!same_shape, {
+      self.note("origin rows read from the variable: the slot in the function type has another shape");
+      self._enter_table(l, &own);
+      return(.Ok(()));
+    });
+    declared := match(positions(&mut self.types, &slot), .Ok(t) => t, .Err(_) => own);
+    self._enter_table(l, &declared);
+    .Ok(())
+  }),
+  /// Enter the rows of the local `l` for the positions of `table`.
+  _enter_table : (
+    fn(self : &mut Self, l : LocalId, table : &TypePositions, requires(usize(l) < self.b.body.locals.len()), ensures(self.b.body.positions.len() >= old(self.b.body.positions.len()))) -> unit
+  )({
+    local := self.b.body.locals(usize(l)).clone();
+    label := match(&local.name, .Some(n) => n.clone(), .None => match(local.kind, .Result => String.from("result"), .Captures => String.from("captures"), _ => `_${l}`));
+    unions := if(local.kind == LocalKind.Result, result_unions(&self.param_tables, table), ArrayList(ResultUnion).new());
+    (mut(k) : usize) = usize(0);
+    while(k < table.positions.len(), k = (k + usize(1)), {
+      p := table.positions(k).clone();
+      if(!p.per_call, {
+        (mut(own_union) : Option(ResultUnion)) = .None;
+        (mut(u) : usize) = usize(0);
+        while(u < unions.len(), u = (u + usize(1)), {
+          if(unions(u).at == k, {
+            own_union = .Some(unions(u).clone());
+          });
+        });
+        match(own_union, .Some(found) => self._enter_union(l, k, &p, &found), .None => self._enter_position(l, local.kind, &label, k, &p));
+      });
+    });
+    if((local.kind == LocalKind.Param) || (local.kind == LocalKind.Captures), {
+      self.param_tables.push(table.clone());
+      self.param_locals.push(l);
+    });
+  }),
+  /// The parameters are declared: enter the result's origin positions,
+  /// read from the function type's result slot as a parameter's are from
+  /// its own (`enter_param_origins`); what the signature names nowhere is
+  /// `_enter_union`'s.
+  signature_done : (fn(self : &mut Self, ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop)))({
+    result := self.b.body.signature.result;
+    match(
+      &self.spec.fn_ty,
+      Rc(.Func({ meta : _ })) => {
+        own := fn_result_slot(&self.spec.fn_ty);
+        result_ty := Rc.clone(self.b.body.locals(usize(result)).ty);
+        slot := self.definition_slot(.None, &own, &result_ty);
+        self.enter_param_origins(result, &slot)
+      },
+      _ => self.enter_origins(result)
+    )
+  }),
+  /// One position of `enter_origins`.
+  _enter_position : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      kind : LocalKind,
+      label : &String,
+      k : usize,
+      p : &Position,
+      requires(usize(l) < self.b.body.locals.len()),
+      ensures(self.b.body.positions.len() <= (old(self.b.body.positions.len()) + usize(1)))
+    ) -> unit
+  )({
+    in_signature := ((kind == LocalKind.Param) || (kind == LocalKind.Result) || (kind == LocalKind.Captures));
+    match(
+      &p.variable,
+      .Some(slot) => {
+        o := self._variable_origin(slot);
+        // What the instance's argument spells at this position is a name
+        // of the place the instance was made in: in this body it is `o`.
+        if(in_signature, {
+          match(
+            t_origin_spelled_names(&p.origin),
+            .Some(spelled) => {
+              (mut(n) : usize) = usize(0);
+              while(n < spelled.*.items.len(), n = (n + usize(1)), {
+                self._bring_in(spelled.*.items(n).clone(), o);
+              });
+            },
+            .None => ()
+          );
+        });
+        self._row_named(l, k, o);
+        return(());
+      },
+      .None => ()
+    );
+    if((kind == LocalKind.Global) || (kind == LocalKind.GlobalMut) || is_static_origin(&p.origin), {
+      o := self._named_origin(String.from("static"), OriginKind.Static);
+      self._row_named(l, k, o);
+      return(());
+    });
+    fresh_kind := match(kind, .Result => OriginKind.Result, .Captures => OriginKind.Capture, _ => OriginKind.Param);
+    names := match(
+      t_origin_spelled_names(&p.origin),
+      .Some(ns) => ns,
+      .None => {
+        match(
+          &p.origin,
+          // An elided position: of a parameter or of the capture record,
+          // an origin of its own (the result's are `_enter_union`'s).
+          Rc(.OriginSet(_, _)) => if(in_signature, {
+            o := self.b.add_origin(`${label}.${k}`, fresh_kind);
+            self._row_named(l, k, o);
+          }),
+          // An origin parameter of a constructor, still unbound: rigid in
+          // the signature, where a caller promises it; in any other local
+          // it is no name of the body (`a := h.r` with the field's type
+          // `&(T, o)`), and the position stays an ordinary variable.
+          _ => if(in_signature, {
+            o := self._named_origin(type_to_string(&p.origin), OriginKind.Declared);
+            self._row_named(l, k, o);
+          })
+        );
+        return(())
+      }
+    );
+    mut(declared) := ArrayList(OriginId).new();
+    mut(named) := ArrayList(LocalId).new();
+    mut(lent) := ArrayList(PlaceId).new();
+    (mut(i) : usize) = usize(0);
+    while(i < names.*.items.len(), i = (i + usize(1)), {
+      name := names.*.items(i).clone();
+      if(self._is_origin_label(&name) || self._is_origin_binding(&name), {
+        o := self._named_origin(name, OriginKind.Declared);
+        declared.push(o);
+      }, {
+        // A name an argument of the instance brought in is never a local
+        // of the body.
+        match(
+          self.foreign.get(&name).copied(),
+          .Some(brought) => {
+            match(
+              brought,
+              .Some(o) => declared.push(o),
+              .None => {
+                self.note("origin row left out: a name that two arguments of the instance brought in");
+                return(());
+              }
+            );
+            continue;
+          },
+          .None => ()
+        );
+        match(
+          self._local_named(&name),
+          // A name that is a reference binding means what the binding
+          // holds: the position takes the binding's own row.
+          .Some(x) => cond(
+            (ref_depth(&self.b.body.locals(usize(x)).ty) == usize(0)) => named.push(x),
+            true => match(
+              self._row_of(x, usize(0)),
+              .Some(what) => match(
+                what,
+                .Named(held) => declared.push(held),
+                .Bound(places) => {
+                  (mut(at) : u32) = places.first;
+                  while(at < (places.first + places.count), at = (at + u32(1)), {
+                    lent.push(self.b.body.place_lists(usize(at)));
+                  });
+                }
+              ),
+              .None => {
+                self.note("origin row left out: a spelled name is a reference binding with no row of its own");
+                return(());
+              }
+            )
+          ),
+          // In the signature: an origin of the place an instance was made
+          // in, which reached this body through a type argument
+          // (`IterMap(I, B, F).next` with an item `&(str, p)`): rigid here,
+          // with no known relation. In any other local the name is none of
+          // the body's, and the position stays an ordinary variable.
+          .None => {
+            if(!in_signature, {
+              self.note("origin row left out: a spelled name is neither an origin parameter of the body nor a live local");
+              return(());
+            });
+            self.note("origin named from outside the body: a spelled name is neither an origin parameter of the body nor a live local");
+            o := self._named_origin(name, OriginKind.Declared);
+            declared.push(o);
+          }
+        );
+      });
+    });
+    cond(
+      (named.is_empty() && lent.is_empty() && (declared.len() == usize(1))) => {
+        only := declared(usize(0));
+        self._row_named(l, k, only);
+      },
+      in_signature => {
+        o := self.b.add_origin(`${label}.${k}`, fresh_kind);
+        (mut(d) : usize) = usize(0);
+        while(d < declared.len(), d = (d + usize(1)), {
+          sub := declared(d);
+          self.b.add_known(sub, o);
+        });
+        (mut(row) : usize) = usize(0);
+        rows := self.b.body.positions.len();
+        while(row < rows, row = (row + usize(1)), {
+          at := self.b.body.positions(row);
+          (mut(n) : usize) = usize(0);
+          (mut(is_named) : bool) = false;
+          while(n < named.len(), n = (n + usize(1)), {
+            is_named = (is_named || (named(n) == at.local));
+          });
+          match(
+            at.what,
+            .Named(held) => if(is_named, {
+              self.b.add_known(held, o);
+            }),
+            .Bound(_) => ()
+          );
+        });
+        self._row_named(l, k, o);
+      },
+      !declared.is_empty() => self.note("origin row left out: a bound that names an origin parameter beside a local"),
+      // A bound is what the program wrote over a place. The type of a
+      // temporary or a hidden local is inferred, and so is that of a binding
+      // declared with `declare_inferred`: its position is a plain variable.
+      ((kind != LocalKind.Named) || self.inferring) => self.note("origin row left out: an inferred position"),
+      true => {
+        mut(places) := lent.clone();
+        (mut(n) : usize) = usize(0);
+        while(n < named.len(), n = (n + usize(1)), {
+          at := self.b.place_of(named(n));
+          places.push(at);
+        });
+        self.b.add_position_bound(l, u32(k), &places);
+      }
+    );
+  }),
+  /// The local of a variable `declare` or `bind_temp` entered; a fault when
+  /// it has none. A module-level binding is entered by `places.yo` the first
+  /// time the body names it.
+  local_of : (fn(self : &Self, v : &Variable, ensures(match(&r, .Ok(l) => (usize(l.*) < self.b.body.locals.len()), .Err(_) => true))) -> (r : Result(LocalId, Stop)))(
+    match(
+      self.vars.get(&var_key(v)).copied(),
+      .Some(l) => .Ok(l),
+      .None => .Err(Stop.Fault(rule : String.from("no-local"), what : `the variable \`${v.*.*.name}\` has no local`, at : Rc.clone(v.*.*.token)))
+    )
+  ),
+  /// Whether `v` has a local in this body.
+  has_local : (fn(self : &Self, v : &Variable, ensures(!has || (self.vars.len() > usize(0)))) -> (has : bool))(self.vars.get(&var_key(v)).is_some()),
+  /// A temporary of type `ty` for the sub-expression at `token`, owned by
+  /// the innermost open region. Use `temp_for` when it holds a node's value.
+  temp : (
+    fn(self : &mut Self, ty : &TypeValue, token : &Token, requires(self.scopes.len() > usize(0)), ensures(usize(l) == old(self.b.body.locals.len()))) -> (l : LocalId)
+  )(self._add(LocalKind.Temp, ty, .None, token)),
+  /// A local no source name has (`LocalKind.Hidden`: a `for` cursor, a step
+  /// pin, a scrutinee, a `keeps` or `unbound` part, a `try` payload) or the
+  /// value an assignment replaced (`LocalKind.Old`), owned by the innermost
+  /// open region.
+  hidden : (
+    fn(
+      self : &mut Self,
+      kind : LocalKind,
+      ty : &TypeValue,
+      token : &Token,
+      requires(((kind == LocalKind.Hidden) || (kind == LocalKind.Old)) && (self.scopes.len() > usize(0))),
+      ensures(usize(l) == old(self.b.body.locals.len()))
+    ) -> (l : LocalId)
+  )(self._add(kind, ty, .None, token)),
+  /// The temporary that holds `node`'s value: its type is `ExprInfo.ty`, its
+  /// token the node's. When the evaluator minted a temporary for the node
+  /// (`ExprInfo.variable_name`), that variable is bound to the local, so the
+  /// drop the evaluator scheduled for it finds the local.
+  temp_for : (
+    fn(self : &mut Self, node : &AstExpr, requires(self.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop))
+  )({
+    ty := try(self.type_of(node));
+    l := self._add(LocalKind.Temp, &ty, .None, &ast_expr_token(node));
+    self._bind_minted(node, l);
+    .Ok(l)
+  }),
+  /// `temp_for(node)` with the type given: a `ref` rvalue's temporary holds
+  /// a reference where the node is typed as a raw pointer.
+  _temp_of : (fn(self : &mut Self, node : &AstExpr, ty : &TypeValue, requires(self.scopes.len() > usize(0)), ensures(usize(l) == old(self.b.body.locals.len()))) -> (l : LocalId))({
+    l := self._add(LocalKind.Temp, ty, .None, &ast_expr_token(node));
+    self._bind_minted(node, l);
+    l
+  }),
+  /// Bind the temporary the evaluator minted for `node`, if any, to `l`:
+  /// the variable `ExprInfo.variable_name` names in the node's own scope,
+  /// when it has no local yet. An identifier's record names the identifier's
+  /// own variable (its `source_variable`), which is no minted temporary: it
+  /// has a local, or it is a `::` value known at compile time, and then
+  /// each mention has a temporary of its own (bound to the variable, the
+  /// first one would be read by a later mention after its region closed).
+  _bind_minted : (fn(self : &mut Self, node : &AstExpr, l : LocalId, ensures(self.b.body.locals.len() == old(self.b.body.locals.len()))) -> unit)({
+    match(
+      expr_info_table_get(&self.infos, ast_expr_id(node)),
+      .Some(i) => match(
+        i.variable_name(),
+        .Some(name) => match(
+          scope_variables(ast_expr_id(node), &i.env(), &name).last().cloned(),
+          .Some(v) => {
+            key := var_key(&v);
+            own := match(i.source_variable(), .Some(named) => (var_key(&named) == key), .None => false);
+            if(!own && self.vars.get(&key).is_none(), {
+              _old := self.vars.insert(key, l);
+            });
+          },
+          .None => ()
+        ),
+        .None => ()
+      ),
+      .None => ()
+    );
+  }),
+  /// Bind the variable `v` to the existing local `l`: a temporary the
+  /// evaluator minted whose value a family stored in a local of its own.
+  bind_temp : (
+    fn(self : &mut Self, v : &Variable, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(self.vars.len() >= old(self.vars.len()))) -> unit
+  )({
+    _old := self.vars.insert(var_key(v), l);
+  }),
+  /// The place of the body's result, local `_0`.
+  result_place : (fn(self : &Self, ensures(usize(p) < self.b.body.places.len())) -> (p : PlaceId))(self.b.place_of(u32(0))),
+  /// The constant `()` at `node`.
+  unit_const : (fn(self : &mut Self, node : &AstExpr, ensures(match(operand, .Const(_) => true, _ => false))) -> (operand : Operand))(
+    Operand.Const(id : self.b.add_const(ast_expr_id(node), &t_unit(), String.from("()")))
+  ),
+  /// The operand that reads the whole of `place` for `node`: `copy` where
+  /// the place's type is `Copy`, `move` otherwise (the place's and not the
+  /// node's: a reference read as itself is a `&T` where the node is typed
+  /// `T`). A value is never copied
+  /// implicitly, so this is the evaluator's decision, and it is compared
+  /// with the evaluator's record where the record can be read back: a
+  /// `move` of a whole variable that cannot be assigned again, which the
+  /// evaluator never marked moved (`consumed_at_token`, and no move undone
+  /// at a join), is the fault `move-copy`. A variable that can be assigned
+  /// again loses its mark when it is, so the record does not decide there.
+  read : (
+    fn(
+      self : &Self,
+      place : PlaceId,
+      node : &AstExpr,
+      requires(usize(place) < self.b.body.places.len()),
+      ensures(match(&r, .Ok(operand) => match(operand, .Copy(p) => (p.* == place), .Move(p) => (p.* == place), _ => false), .Err(_) => true))
+    ) -> (r : Result(Operand, Stop))
+  )({
+    record := try(self.info(node));
+    ty := match(place_type(&self.b.body, place), .Ok(t) => t, .Err(_) => record.ty());
+    if(!type_requires_explicit_copy(&ty), {
+      return(.Ok(Operand.Copy(place : place)));
+    });
+    whole := (self.b.body.places(usize(place)).step_count == u32(0));
+    match(
+      record.source_variable(),
+      .Some(v) => {
+        if(whole && !v.*.is_reassignable() && !v.*.is_module_level() && v.*.consumed_at_token().is_none() && variable_undone_moves(&v).is_empty(), {
+          return(.Err(self.fault("move-copy", `the walk moves \`${v.*.name}\`, which the evaluator never marked moved`, node)));
+        });
+      },
+      .None => ()
+    );
+    .Ok(Operand.Move(place : place))
+  }),
+  // -------------------------------------------------------------------------
+  // Statements
+  // -------------------------------------------------------------------------
+  /// Emit a statement with its provenance and return its id. Where the next
+  /// statement cannot be reached (after a `return`, a `diverge`, a `jump`)
+  /// nothing is emitted and the id is `NO_STMT`.
+  ///
+  /// A `Jump`, a `Branch`, a `Return` and a `Diverge` go through `jump`,
+  /// `branch`, `ret` and `diverge`, which keep `reachable` right.
+  emit : (
+    fn(
+      self : &mut Self,
+      stmt : Stmt,
+      provenance : Provenance,
+      requires(self.scopes.len() > usize(0)),
+      ensures((s == NO_STMT) || (usize(s) == old(self.b.body.stmts.len())))
+    ) -> (s : StmtId)
+  )({
+    if(!self.reachable, {
+      return(NO_STMT);
+    });
+    s := self.b.push(stmt, provenance);
+    self._note_accesses(s);
+    s
+  }),
+  /// Follow statement `s` in `init`: a store to a whole local gives it a
+  /// value; a move, a drop and a `storage_dead` of a whole local take it.
+  _note_accesses : (fn(self : &mut Self, s : StmtId, requires(usize(s) < self.b.body.stmts.len()), ensures(self.init.len() == old(self.init.len()))) -> unit)({
+    mut(accesses) := ArrayList(Access).new();
+    stmt_accesses(&self.b.body, s, &mut accesses);
+    (mut(i) : usize) = usize(0);
+    while(i < accesses.len(), i = (i + usize(1)), {
+      pl := self.b.body.places(usize(accesses(i).place));
+      if((pl.step_count == u32(0)) && (usize(pl.local) < self.init.len()), {
+        match(
+          accesses(i).kind,
+          .Assign => {
+            self.init(usize(pl.local)) = true;
+          },
+          .Move => {
+            self.init(usize(pl.local)) = false;
+          },
+          .Drop(_) => {
+            self.init(usize(pl.local)) = false;
+          },
+          .StorageDead => {
+            self.init(usize(pl.local)) = false;
+          },
+          .Copy => (),
+          .Read => (),
+          .Index => (),
+          .Ref(_) => (),
+          .AddrOf => ()
+        );
+      });
+      // The capture record this body owns: a move or a drop of the whole
+      // record takes every field's value, and of one field that field's.
+      owned_record := ((self.capture_init.len() > usize(0)) && match(self.b.body.signature.captures, .Some(c) => (c == pl.local), .None => false));
+      holds := match(accesses(i).kind, .Assign => Option(bool).Some(true), .Move => Option(bool).Some(false), .Drop(_) => Option(bool).Some(false), _ => Option(bool).None);
+      match(
+        holds,
+        .Some(now) => cond(
+          (owned_record && (pl.step_count == u32(0))) => {
+            (mut(k) : usize) = usize(0);
+            while(k < self.capture_init.len(), k = (k + usize(1)), {
+              self.capture_init(k) = now;
+            });
+          },
+          (owned_record && (pl.step_count == u32(1))) => match(
+            self.b.body.steps(usize(pl.first_step)),
+            .Field(k) => if(usize(k) < self.capture_init.len(), {
+              self.capture_init(usize(k)) = now;
+            }),
+            _ => ()
+          ),
+          true => ()
+        ),
+        .None => ()
+      );
+    });
+  }),
+  /// Whether field `k` of the capture record this body owns holds a value
+  /// on every path to the next statement. `false` in a body that owns no
+  /// record.
+  capture_holds : (fn(self : &Self, k : u32, ensures(!holds || (usize(k) < self.capture_init.len()))) -> (holds : bool))(
+    (usize(k) < self.capture_init.len()) && self.capture_init(usize(k))
+  ),
+  /// `capture_init` followed by `init`: what a label keeps.
+  _state : (fn(self : &Self, ensures(state.len() == (self.capture_init.len() + self.init.len()))) -> (state : ArrayList(bool)))({
+    mut(state) := self.capture_init.clone();
+    (mut(i) : usize) = usize(0);
+    while(i < self.init.len(), i = (i + usize(1)), {
+      state.push(self.init(i));
+    });
+    state
+  }),
+  /// Whether local `l` holds a value on every path to the next statement.
+  is_init : (fn(self : &Self, l : LocalId, ensures(!holds || (usize(l) < self.init.len()))) -> (holds : bool))(
+    (usize(l) < self.init.len()) && self.init(usize(l))
+  ),
+  /// Emit `dest = rv`.
+  assign : (
+    fn(self : &mut Self, dest : PlaceId, rv : Rvalue, provenance : Provenance, requires(self.scopes.len() > usize(0)), ensures((s == NO_STMT) || (usize(s) == old(self.b.body.stmts.len())))) -> (s : StmtId)
+  )(self.emit(Stmt.Assign(dest : .Some(dest), rv : rv), provenance)),
+  /// Emit an rvalue evaluated for its effect. Its type is `unit` or `never`.
+  eval : (fn(self : &mut Self, rv : Rvalue, provenance : Provenance, requires(self.scopes.len() > usize(0)), ensures((s == NO_STMT) || (usize(s) == old(self.b.body.stmts.len())))) -> (s : StmtId))(
+    self.emit(Stmt.Assign(dest : .None, rv : rv), provenance)
+  ),
+  /// Whether a value of type `from` stored in `dest` is a raw pointer in a
+  /// reference's slot, and the reference's mode: `.Some(is_mut)` for a
+  /// `*(T)` stored in a `&T` or a `&mut T`. The evaluator takes the pointer
+  /// as the reference there (the body of `ArrayList.index` answers
+  /// `_ptr.add(idx)` for its `-> &T`) and no node records the step:
+  /// `reborrow_raw` writes it.
+  pointer_as_reference : (
+    fn(
+      self : &Self,
+      from : &TypeValue,
+      dest : PlaceId,
+      requires(usize(dest) < self.b.body.places.len()),
+      ensures(match(&mode, .Some(_) => match(from, Rc(.Pointer(_)) => true, _ => false), .None => true))
+    ) -> (mode : Option(bool))
+  )({
+    pointee := match(from, Rc(.Pointer(inner)) => Rc.clone(inner), _ => return(.None));
+    match(
+      place_type(&self.b.body, dest),
+      .Ok(slot) => match(&slot, Rc(.Reference(referent, is_mut, _)) => if(are_types_compatible(&pointee, referent), Option(bool).Some(is_mut.*), Option(bool).None), _ => Option(bool).None),
+      .Err(_) => .None
+    )
+  }),
+  /// Store in `dest` the reference to what the raw pointer in `at` points
+  /// at: `dest = ref(at.*raw)` (`pointer_as_reference`). Noted "a raw
+  /// pointer stored as a reference".
+  reborrow_raw : (
+    fn(
+      self : &mut Self,
+      at : PlaceId,
+      is_mut : bool,
+      dest : PlaceId,
+      node : &AstExpr,
+      requires(self.scopes.len() > usize(0)),
+      ensures(self.events.len() == (old(self.events.len()) + usize(1)))
+    ) -> unit
+  )({
+    pointee := self.b.project(at, Step.DerefRaw);
+    _s := self.assign(dest, Rvalue.Ref(is_mut : is_mut, place : pointee, activation : .None), self.node_prov(node));
+    self.note("a raw pointer stored as a reference");
+  }),
+  /// The rvalue `rv` is `node`'s value: deliver it as `want` asks.
+  /// `Into(dest)` stores it in `dest`. `Value` and `Place` store it in
+  /// `temp_for(node)` and give the temporary. `Effect` evaluates it without
+  /// a destination when the node's type is `unit` or `never`, and otherwise
+  /// stores it in `temp_for(node)`, whose drop the evaluator scheduled.
+  deliver_rvalue : (
+    fn(self : &mut Self, node : &AstExpr, rv : Rvalue, want : Want, requires(self.scopes.len() > usize(0)), ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))) -> Result(Lowered, Stop)
+  )({
+    recorded := try(self.type_of(node));
+    // A `ref` is a reference whatever type the evaluator gave its node: a
+    // borrow in a value position (`&view.*` with `view` a raw pointer, the
+    // tail of a body that returns a reference) is typed `*(T)`.
+    ty := match(&rv, .Ref(is_mut, _, _) => match(&recorded, Rc(.Pointer(pointee)) => t_reference(pointee, is_mut.*), _ => Rc.clone(recorded)), _ => Rc.clone(recorded));
+    p := self.node_prov(node);
+    match(
+      want,
+      .Into(dest) => {
+        // A future's value that the slot would hold as a cell is started
+        // between the two (`start_future`).
+        slot := match(place_type(&self.b.body, dest), .Ok(dest_ty) => dest_ty, .Err(_) => ty.clone());
+        // A `ref` is the reference already, whatever type the evaluator
+        // gave its node (`addr_of(place)` is typed `*(T)`): neither a
+        // future's value nor a pointer to borrow through.
+        is_ref := match(&rv, .Ref(_, _, _) => true, _ => false);
+        if(!is_ref && future_start_due(&ty, &slot), {
+          t := try(self.temp_for(node));
+          at := self.b.place_of(t);
+          _made := self.assign(at, rv, self.node_prov(node));
+          started := try(self.start_future(Operand.Move(place : at), &ty, &slot, node));
+          _stored := self.assign(dest, Rvalue.Use(operand : started), p);
+          return(.Ok(Lowered.Done));
+        });
+        // A raw pointer in a reference's slot is borrowed through.
+        match(
+          if(is_ref, Option(bool).None, self.pointer_as_reference(&ty, dest)),
+          .Some(is_mut) => {
+            t := try(self.temp_for(node));
+            at := self.b.place_of(t);
+            _made := self.assign(at, rv, self.node_prov(node));
+            self.reborrow_raw(at, is_mut, dest, node);
+            return(.Ok(Lowered.Done));
+          },
+          .None => ()
+        );
+        _s := self.assign(dest, rv, p);
+        .Ok(Lowered.Done)
+      },
+      .Effect => {
+        if(is_unit_type(&ty) || is_never_type(&ty), {
+          _s := self.eval(rv, p);
+          return(.Ok(Lowered.Done));
+        });
+        t := self._temp_of(node, &ty);
+        _s := self.assign(self.b.place_of(t), rv, p);
+        .Ok(Lowered.Done)
+      },
+      .Value => {
+        t := self._temp_of(node, &ty);
+        at := self.b.place_of(t);
+        _s := self.assign(at, rv, p);
+        .Ok(Lowered.Value(operand : try(self.read(at, node))))
+      },
+      .Place => {
+        t := self._temp_of(node, &ty);
+        at := self.b.place_of(t);
+        _s := self.assign(at, rv, p);
+        .Ok(Lowered.At(place : at))
+      }
+    )
+  }),
+  /// A form whose value is `()` has finished: for `Into(dest)` the unit is
+  /// stored in `dest`, and otherwise the value is the constant.
+  deliver_unit : (
+    fn(self : &mut Self, node : &AstExpr, want : Want, requires(self.scopes.len() > usize(0)), ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))) -> (r : Lowered)
+  )({
+    u := self.unit_const(node);
+    match(
+      want,
+      .Into(dest) => {
+        _s := self.assign(dest, Rvalue.Use(operand : u), self.node_prov(node));
+        Lowered.Done
+      },
+      .Effect => Lowered.Done,
+      .Value => Lowered.Value(operand : u),
+      .Place => Lowered.Value(operand : u)
+    )
+  }),
+  /// The place of the reference that `place` is seen through: `p` for
+  /// `p.*ref`, and `.None` for a place whose last step is not a `deref-ref`.
+  reference_of : (
+    fn(self : &mut Self, place : PlaceId, requires(usize(place) < self.b.body.places.len()), ensures(match(r, .Some(p) => (usize(p) < self.b.body.places.len()), .None => true))) -> (r : Option(PlaceId))
+  )({
+    pl := self.b.body.places(usize(place));
+    if(pl.step_count == u32(0), {
+      return(.None);
+    });
+    last := self.b.body.steps(usize((pl.first_step + pl.step_count) - u32(1)));
+    match(
+      last,
+      .DerefRef(_) => (),
+      _ => {
+        return(.None);
+      }
+    );
+    mut(steps) := ArrayList(Step).new();
+    (mut(i) : u32) = u32(0);
+    while((i + u32(1)) < pl.step_count, i = (i + u32(1)), {
+      steps.push(self.b.body.steps(usize(pl.first_step + i)));
+    });
+    .Some(self.b.place(pl.local, &steps))
+  }),
+  /// Whether `dest` is a slot for the reference itself where the evaluator
+  /// typed `node` as what the reference refers to: the slot's type has one
+  /// `&` more than the node's (`r := xs.first()` with `r : &T` and the call
+  /// typed `T`). `deliver` then stores the reference (`reference_of`), and a
+  /// form that makes the reference in one statement (a call that returns
+  /// one) may assign it to `dest` and answer `Done`.
+  wants_reference : (
+    fn(self : &Self, node : &AstExpr, dest : PlaceId, requires(usize(dest) < self.b.body.places.len()), ensures(!wants || (self.b.body.places.len() > usize(0)))) -> (wants : bool)
+  )({
+    node_ty := match(self.info_opt(node), .Some(i) => i.ty(), .None => return(false));
+    match(place_type(&self.b.body, dest), .Ok(dest_ty) => (ref_depth(&dest_ty) == (ref_depth(&node_ty) + usize(1))), .Err(_) => false)
+  }),
+  /// A constant the evaluator typed at compile time (`5` is a
+  /// `comptime_int`) and that no conversion was recorded for takes the type
+  /// of the slot it is stored in (`x := 5`). A constant is entered once per
+  /// use, so its row is retyped in place.
+  _type_const_as : (fn(self : &mut Self, operand : Operand, dest : PlaceId, requires(usize(dest) < self.b.body.places.len()), ensures(self.b.body.consts.len() == old(self.b.body.consts.len()))) -> unit)({
+    match(
+      operand,
+      .Const(id) => {
+        old_ty := Rc.clone(self.b.body.consts(usize(id)).ty);
+        if(is_comptime_int_type(&old_ty) || is_comptime_float_type(&old_ty) || is_comptime_string_type(&old_ty), {
+          match(
+            place_type(&self.b.body, dest),
+            .Ok(dest_ty) => {
+              self.b.body.consts(usize(id)).ty = dest_ty;
+            },
+            .Err(_) => ()
+          );
+        });
+      },
+      _ => ()
+    );
+  }),
+  /// The start of a future (LOWERED_IR §5.3, census row AS9). `value`, of
+  /// type `from`, is about to be stored in a slot of type `slot`. No store
+  /// starts a future: when a start is due (`future_start_due`) this writes
+  /// `t = call runtime(future-start)(move value)`, whose signature goes from
+  /// `from` to `slot`, and gives `t`, moved, for the slot to take. Any other
+  /// pair gives `value` back. A start written here has no allocator: only
+  /// `io.spawn(f, alloc : a)` and `BoxFuture.new(f, alloc : a)` place one,
+  /// and they write their own call. Counted "future-start at a slot".
+  start_future : (
+    fn(
+      self : &mut Self,
+      value : Operand,
+      from : &TypeValue,
+      slot : &TypeValue,
+      node : &AstExpr,
+      requires(self.scopes.len() > usize(0)),
+      ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))
+    ) -> Result(Operand, Stop)
+  )({
+    if(!future_start_due(from, slot), {
+      return(.Ok(value));
+    });
+    match(&value, .Move(_) => (), _ => return(.Err(self.fault("future-start", `the value of a future that is started is not moved`, node))));
+    self.note("future-start at a slot");
+    t := self.temp(slot, &ast_expr_token(node));
+    at := self.b.place_of(t);
+    mut(operands) := ArrayList(Operand).new();
+    operands.push(value);
+    args := self.b.operand_list(&operands);
+    _s := self.assign(at, Rvalue.Call(callee : Callee.Runtime(f : RuntimeFn.FutureStart, sig : _start_sig(from, slot)), args : args), self.node_prov(node));
+    .Ok(Operand.Move(place : at))
+  }),
+  /// `operand`, which is `node`'s value, as `dest` takes it: started when
+  /// `dest` holds a cell and the value is not one yet (`start_future`).
+  _started_for : (
+    fn(
+      self : &mut Self,
+      operand : Operand,
+      dest : PlaceId,
+      node : &AstExpr,
+      requires(self.scopes.len() > usize(0)),
+      ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))
+    ) -> Result(Operand, Stop)
+  )({
+    from := try(self.type_of(node));
+    match(place_type(&self.b.body, dest), .Ok(slot) => self.start_future(operand, &from, &slot, node), .Err(_) => .Ok(operand))
+  }),
+  /// Adapt what a lowering of `node` gave (`got`) to what was wanted: a
+  /// place read as an operand (`read`), an operand stored in a temporary to
+  /// be a place, either stored in `dest`, a place evaluated for its effect
+  /// as a `read` statement. A place seen through a reference and stored in a
+  /// slot for the reference stores the reference (`wants_reference`), and a
+  /// compile-time-typed constant takes its slot's type (`_type_const_as`).
+  /// `Never` stays `Never`.
+  deliver : (
+    fn(self : &mut Self, node : &AstExpr, got : Lowered, want : Want, requires(self.scopes.len() > usize(0)), ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))) -> Result(Lowered, Stop)
+  )(
+    match(
+      got,
+      .Never => .Ok(Lowered.Never),
+      .Done => match(
+        want,
+        .Into(_) => .Ok(Lowered.Done),
+        .Effect => .Ok(Lowered.Done),
+        .Value => .Err(self.fault("deliver", `\`${head_of(node)}\` answered Done where a value was wanted`, node)),
+        .Place => .Err(self.fault("deliver", `\`${head_of(node)}\` answered Done where a place was wanted`, node))
+      ),
+      .Value(operand) => match(
+        want,
+        .Value => .Ok(got),
+        .Effect => .Ok(Lowered.Done),
+        .Into(dest) => {
+          // A raw pointer in a reference's slot is borrowed through.
+          as_ref := match(self.info_opt(node), .Some(i) => self.pointer_as_reference(&i.ty(), dest), .None => Option(bool).None);
+          match(
+            as_ref,
+            .Some(is_mut) => {
+              t := try(self.temp_for(node));
+              at := self.b.place_of(t);
+              _made := self.assign(at, Rvalue.Use(operand : operand), self.node_prov(node));
+              self.reborrow_raw(at, is_mut, dest, node);
+              return(.Ok(Lowered.Done));
+            },
+            .None => ()
+          );
+          self._type_const_as(operand, dest);
+          stored := try(self._started_for(operand, dest, node));
+          _s := self.assign(dest, Rvalue.Use(operand : stored), self.node_prov(node));
+          .Ok(Lowered.Done)
+        },
+        .Place => {
+          t := try(self.temp_for(node));
+          at := self.b.place_of(t);
+          _s := self.assign(at, Rvalue.Use(operand : operand), self.node_prov(node));
+          .Ok(Lowered.At(place : at))
+        }
+      ),
+      .At(place) => match(
+        want,
+        .Place => .Ok(got),
+        .Value => .Ok(Lowered.Value(operand : try(self.read(place, node)))),
+        .Into(dest) => {
+          // A raw pointer in a reference's slot is borrowed through.
+          as_ref := match(place_type(&self.b.body, place), .Ok(held) => self.pointer_as_reference(&held, dest), .Err(_) => Option(bool).None);
+          match(
+            as_ref,
+            .Some(is_mut) => {
+              self.reborrow_raw(place, is_mut, dest, node);
+              return(.Ok(Lowered.Done));
+            },
+            .None => ()
+          );
+          // A slot for the reference itself takes it, not what it refers to.
+          from := if(self.wants_reference(node, dest), match(self.reference_of(place), .Some(seen_through) => seen_through, .None => place), place);
+          operand := try(self.read(from, node));
+          stored := try(self._started_for(operand, dest, node));
+          _s := self.assign(dest, Rvalue.Use(operand : stored), self.node_prov(node));
+          .Ok(Lowered.Done)
+        },
+        .Effect => {
+          _s := self.emit(Stmt.Read(place : place), self.node_prov(node));
+          .Ok(Lowered.Done)
+        }
+      )
+    )
+  ),
+  // -------------------------------------------------------------------------
+  // Regions
+  // -------------------------------------------------------------------------
+  /// Open a region of kind `kind` inside the innermost open one, for the
+  /// node `at`. The locals added until it closes are its own.
+  open_region : (
+    fn(
+      self : &mut Self,
+      kind : RegionKind,
+      at : &AstExpr,
+      requires((kind != RegionKind.Body) && (self.scopes.len() > usize(0))),
+      ensures(self.scopes.len() == (old(self.scopes.len()) + usize(1)))
+    ) -> (r : RegionId)
+  )({
+    r := self.b.open_region(kind);
+    self.scopes.push(Scope(region : r, kind : kind, node : Rc.clone(at.*), locals : ArrayList(LocalId).new()));
+    r
+  }),
+  /// Close the innermost open region. Where its end can be reached its
+  /// locals that are still live die first, the last declared first, each
+  /// right after its own drop (`_end_scopes`). The region's drops are emitted
+  /// before: a block emits them with `drops.yo`'s `scope_end_drops` and then
+  /// closes.
+  close_region : (
+    fn(self : &mut Self, requires(self.scopes.len() > usize(1)), ensures(self.scopes.len() == (old(self.scopes.len()) - usize(1)))) -> (r : RegionId)
+  )({
+    self._end_scopes(self.scopes.len() - usize(1), Reason.DropScope);
+    self.scopes.pop();
+    self.b.close_region()
+  }),
+  /// The whole local a scope's end drops with statement `s`: `drop(l, why)`
+  /// for a scope's end, an arm's end or an exit.
+  _end_drop_of : (fn(self : &Self, s : usize, requires(s < self.b.body.stmts.len()), ensures(match(&l, .Some(found) => (usize(found.*) < self.b.body.locals.len()), .None => true))) -> (l : Option(LocalId)))(
+    match(
+      &self.b.body.stmts(s),
+      .Drop(place, why, _) => {
+        pl := self.b.body.places(usize(place.*));
+        at_end := ((why.* == DropWhy.Scope) || (why.* == DropWhy.ArmEnd) || (why.* == DropWhy.Exit));
+        cond((at_end && (pl.step_count == u32(0)) && (usize(pl.local) < self.b.body.locals.len())) => Option(LocalId).Some(pl.local), true => Option(LocalId).None)
+      },
+      _ => Option(LocalId).None
+    )
+  ),
+  /// Whether statement `s` is an end drop of one field of the capture
+  /// record: the body of an `FnOnce` literal ends what it captured after its
+  /// locals and its parameters.
+  _ends_capture : (fn(self : &Self, s : usize, requires(s < self.b.body.stmts.len()), ensures(!is_one || self.b.body.signature.captures.is_some())) -> (is_one : bool))(
+    match(
+      &self.b.body.stmts(s),
+      .Drop(place, why, _) => {
+        pl := self.b.body.places(usize(place.*));
+        at_end := ((why.* == DropWhy.Scope) || (why.* == DropWhy.ArmEnd) || (why.* == DropWhy.Exit));
+        at_end && (pl.step_count == u32(1)) && match(self.b.body.signature.captures, .Some(c) => (c == pl.local), .None => false)
+      },
+      _ => false
+    )
+  ),
+  /// Where the drops of the scopes that end now start: the first statement
+  /// of the run of end drops (`_end_drop_of`, and `_ends_capture`, which
+  /// ends no local) the body ends with. No jump
+  /// target and no region's bound lies after the run's first statement (an
+  /// unbound label is `NO_STMT`, past every statement), so the run can be
+  /// emitted again with storage ends between its drops.
+  _end_run : (fn(self : &Self, ensures(first <= self.b.body.stmts.len())) -> (first : usize))({
+    n := self.b.body.stmts.len();
+    (mut(first) : usize) = n;
+    while((first > usize(0)) && (self._end_drop_of(first - usize(1)).is_some() || self._ends_capture(first - usize(1))), {
+      first = (first - usize(1));
+    });
+    if(first == n, {
+      return(n);
+    });
+    (mut(k) : usize) = usize(0);
+    while(k < self.b.labels.len(), k = (k + usize(1)), {
+      at := usize(self.b.labels(k));
+      if((at > first) && (at <= n), {
+        first = at;
+      });
+    });
+    (mut(r) : usize) = usize(0);
+    while(r < self.b.body.regions.len(), r = (r + usize(1)), {
+      opens := usize(self.b.body.regions(r).first);
+      if((opens > first) && (opens <= n), {
+        first = opens;
+      });
+      closes := usize(self.b.body.regions(r).end);
+      if((closes > first) && (closes <= n), {
+        first = closes;
+      });
+    });
+    first
+  }),
+  /// The scopes deeper than `depth` end here: each of their live locals
+  /// dies, innermost scope first and in a scope the last declared first, and
+  /// a local that is dropped dies right after its drop (LOAN_FACTS_PASS
+  /// §4.4), so a local declared after a holder is dead when the holder's
+  /// drop runs. The drops were emitted just before, in the evaluator's
+  /// order (`_end_run`): they are taken off and emitted again in that order,
+  /// each after the storage ends of the locals that come before its own and
+  /// owe no later drop, and followed by its local's. The scopes keep their
+  /// lists: an exit leaves a scope on one path only.
+  _end_scopes : (fn(self : &mut Self, depth : usize, reason : Reason, requires(depth <= self.scopes.len()), ensures(self.scopes.len() == old(self.scopes.len()))) -> unit)({
+    if(!self.reachable, {
+      return(());
+    });
+    mut(ending) := ArrayList(LocalId).new();
+    mut(ends) := ArrayList(Provenance).new();
+    (mut(i) : usize) = self.scopes.len();
+    while(i > depth, i = (i - usize(1)), {
+      at := ast_expr_token(&self.scopes(i - usize(1)).node);
+      (mut(k) : usize) = self.scopes(i - usize(1)).locals.len();
+      while(k > usize(0), k = (k - usize(1)), {
+        ending.push(self.scopes(i - usize(1)).locals(k - usize(1)));
+        ends.push(prov_synth(&at, reason));
+      });
+    });
+    first := self._end_run();
+    mut(targets) := ArrayList(Option(LocalId)).new();
+    mut(drops) := ArrayList(Stmt).new();
+    mut(whys) := ArrayList(Provenance).new();
+    (mut(s) : usize) = first;
+    (mut(any) : bool) = false;
+    while(s < self.b.body.stmts.len(), s = (s + usize(1)), {
+      target := self._end_drop_of(s);
+      any = (any || match(target, .Some(l) => ending.contains(&l), .None => false));
+      targets.push(target);
+      drops.push(self.b.body.stmts(s).clone());
+      whys.push(self.b.body.provenance(s).clone());
+    });
+    mut(done) := ArrayList(bool).new();
+    while(done.len() < ending.len(), {
+      done.push(false);
+    });
+    if(any, {
+      while(self.b.body.stmts.len() > first, {
+        _s := self.b.body.stmts.pop();
+        _p := self.b.body.provenance.pop();
+      });
+      (mut(j) : usize) = usize(0);
+      while(j < drops.len(), j = (j + usize(1)), {
+        (mut(own) : usize) = ending.len();
+        match(
+          targets(j),
+          .Some(l) => {
+            (mut(e) : usize) = usize(0);
+            while((e < ending.len()) && (own == ending.len()), e = (e + usize(1)), {
+              if((ending(e) == l) && !done(e), {
+                own = e;
+              });
+            });
+          },
+          .None => ()
+        );
+        (mut(e) : usize) = usize(0);
+        (mut(held) : bool) = false;
+        while((own < ending.len()) && (e < own) && !held, e = (e + usize(1)), {
+          if(!done(e), {
+            (mut(later) : usize) = (j + usize(1));
+            while((later < drops.len()) && !held, later = (later + usize(1)), {
+              held = match(targets(later), .Some(l) => (l == ending(e)), .None => false);
+            });
+            if(!held, {
+              _d := self.emit(Stmt.StorageDead(local : ending(e)), ends(e).clone());
+              done(e) = true;
+            });
+          });
+        });
+        _again := self.emit(drops(j).clone(), whys(j).clone());
+        if(own < ending.len(), {
+          _d := self.emit(Stmt.StorageDead(local : ending(own)), ends(own).clone());
+          done(own) = true;
+        });
+      });
+    });
+    (mut(e) : usize) = usize(0);
+    while(e < ending.len(), e = (e + usize(1)), {
+      if(!done(e), {
+        _d := self.emit(Stmt.StorageDead(local : ending(e)), ends(e).clone());
+      });
+    });
+  }),
+  /// An exit leaves every scope deeper than `depth` (`0`: a `return`, which
+  /// leaves the body too; a loop frame's `depth`: a `break` or `continue`).
+  /// Emits the `storage_dead` of each live local of those scopes, innermost
+  /// scope first, each dropped local's right after its drop (`_end_scopes`),
+  /// and closes none of them. The exit's drops are emitted before
+  /// (`drops.yo`'s `exit_drops`), its `jump` or `return` after.
+  leave_scopes : (
+    fn(self : &mut Self, depth : usize, requires(depth <= self.scopes.len()), ensures(self.scopes.len() == old(self.scopes.len()))) -> unit
+  )({
+    self._end_scopes(depth, Reason.DropExit);
+  }),
+  /// End the storage of `l` now, before its region's end: a temporary the
+  /// statement lent dies right after its statement. The region's end and
+  /// every later exit leave it out.
+  end_storage : (
+    fn(self : &mut Self, l : LocalId, provenance : Provenance, requires((usize(l) < self.b.body.locals.len()) && (self.scopes.len() > usize(0))), ensures(self.scopes.len() == old(self.scopes.len()))) -> unit
+  )({
+    (mut(i) : usize) = self.scopes.len();
+    while(i > usize(0), i = (i - usize(1)), {
+      (mut(k) : usize) = usize(0);
+      while(k < self.scopes(i - usize(1)).locals.len(), k = (k + usize(1)), {
+        if(self.scopes(i - usize(1)).locals(k) == l, {
+          _removed := self.scopes(i - usize(1)).locals.remove(k);
+          _s := self.emit(Stmt.StorageDead(local : l), provenance);
+          return(());
+        });
+      });
+    });
+  }),
+  // -------------------------------------------------------------------------
+  // Jump targets
+  // -------------------------------------------------------------------------
+  /// A jump target that is not emitted yet. `patch` binds it. It must end
+  /// as one of the three kinds of target of LOWERED_IR §5.4: the first
+  /// statement of an arm nested directly in the current region or the
+  /// statement after that arm, or the statement after an enclosing region.
+  forward_target : (fn(self : &mut Self, ensures(self.label_init.len() > usize(l))) -> (l : Label))({
+    l := self.b.new_label();
+    while(self.label_init.len() <= usize(l), {
+      self.label_init.push(Option(ArrayList(bool)).None);
+    });
+    l
+  }),
+  /// A `jump` or `branch` that can be reached names `label`: meet
+  /// `capture_init` and `init` into what the label has seen.
+  _reach : (fn(self : &mut Self, label : Label, requires(usize(label) < self.label_init.len()), ensures(self.label_init(usize(label)).is_some())) -> unit)({
+    now := self._state();
+    met := match(
+      &self.label_init(usize(label)),
+      .Some(seen) => {
+        mut(m) := ArrayList(bool).with_capacity(now.len());
+        (mut(i) : usize) = usize(0);
+        while(i < now.len(), i = (i + usize(1)), {
+          m.push(now(i) && (i < seen.len()) && seen(i));
+        });
+        m
+      },
+      .None => now
+    );
+    self.label_init(usize(label)) = .Some(met);
+  }),
+  /// Bind `label` to the next statement emitted. That statement is reachable
+  /// when the statement before it falls through or some reachable `jump` or
+  /// `branch` names the label, and a local or a field of the capture record
+  /// holds a value there when it does on each of those paths.
+  patch : (fn(self : &mut Self, label : Label, requires(usize(label) < self.label_init.len()), ensures(self.reachable || !old(self.reachable))) -> unit)({
+    self.b.bind(label);
+    seen := self.label_init(usize(label)).clone();
+    match(
+      seen,
+      .Some(at_jumps) => {
+        fields := self.capture_init.len();
+        (mut(k) : usize) = usize(0);
+        while(k < fields, k = (k + usize(1)), {
+          from_jumps := ((k < at_jumps.len()) && at_jumps(k));
+          self.capture_init(k) = if(self.reachable, self.capture_init(k) && from_jumps, from_jumps);
+        });
+        (mut(i) : usize) = usize(0);
+        while(i < self.init.len(), i = (i + usize(1)), {
+          from_jumps := (((fields + i) < at_jumps.len()) && at_jumps(fields + i));
+          self.init(i) = if(self.reachable, self.init(i) && from_jumps, from_jumps);
+        });
+        self.reachable = true;
+      },
+      .None => ()
+    );
+  }),
+  /// A target bound to the next statement emitted: a loop's head, which the
+  /// back edge names. The only backward target a body has. What holds a
+  /// value at the head is what does on entry: the evaluator refuses a loop
+  /// whose body takes a value the next iteration reads.
+  loop_head : (fn(self : &mut Self, ensures(self.label_init.len() > usize(l))) -> (l : Label))({
+    l := self.forward_target();
+    self.b.bind(l);
+    l
+  }),
+  /// Emit `jump label`. The next statement is not reachable.
+  jump : (fn(self : &mut Self, label : Label, provenance : Provenance, requires((usize(label) < self.label_init.len()) && (self.scopes.len() > usize(0))), ensures(!self.reachable)) -> (s : StmtId))({
+    if(!self.reachable, {
+      return(NO_STMT);
+    });
+    self._reach(label);
+    s := self.b.jump(label, provenance);
+    self.reachable = false;
+    s
+  }),
+  /// Emit `branch operand -> labels`: two targets on a `bool` (true, then
+  /// false), one a variant on a temporary a `discriminant` assigned. The
+  /// next statement is reachable only as a target.
+  branch : (
+    fn(self : &mut Self, operand : Operand, labels : &ArrayList(Label), provenance : Provenance, requires(self.scopes.len() > usize(0)), ensures(!self.reachable)) -> (s : StmtId)
+  )({
+    if(!self.reachable, {
+      return(NO_STMT);
+    });
+    s := self.b.branch(operand, labels, provenance);
+    self._note_accesses(s);
+    (mut(i) : usize) = usize(0);
+    while(i < labels.len(), i = (i + usize(1)), {
+      if(usize(labels(i)) < self.label_init.len(), {
+        self._reach(labels(i));
+      });
+    });
+    self.reachable = false;
+    s
+  }),
+  /// Emit `return`. The result is assigned and the exit's drops and storage
+  /// ends are emitted before it (`drops.yo`'s `exit_drops`, `leave_scopes`).
+  ret : (fn(self : &mut Self, provenance : Provenance, requires(self.scopes.len() > usize(0)), ensures(!self.reachable)) -> (s : StmtId))({
+    s := self.emit(Stmt.Return, provenance);
+    self.reachable = false;
+    s
+  }),
+  /// Emit `diverge`: the process ends here and no drop runs.
+  diverge : (fn(self : &mut Self, provenance : Provenance, requires(self.scopes.len() > usize(0)), ensures(!self.reachable)) -> (s : StmtId))({
+    s := self.emit(Stmt.Diverge, provenance);
+    self.reachable = false;
+    s
+  }),
+  // -------------------------------------------------------------------------
+  // Loops and literals
+  // -------------------------------------------------------------------------
+  /// Enter a loop whose body arm is about to open: `break` goes to
+  /// `break_to`, `continue` to `continue_to`, and both leave every scope
+  /// deeper than the current depth.
+  push_loop : (fn(self : &mut Self, break_to : Label, continue_to : Label, ensures(self.loops.len() == (old(self.loops.len()) + usize(1)))) -> unit)({
+    self.loops.push(LoopFrame(depth : self.scopes.len(), break_to : break_to, continue_to : continue_to));
+  }),
+  /// Leave the innermost loop.
+  pop_loop : (fn(self : &mut Self, requires(self.loops.len() > usize(0)), ensures(self.loops.len() == (old(self.loops.len()) - usize(1)))) -> unit)({
+    _f := self.loops.pop();
+  }),
+  /// The innermost enclosing loop, if the walk is inside one.
+  innermost_loop : (fn(self : &Self, ensures(r.is_some() == (self.loops.len() > usize(0)))) -> (r : Option(LoopFrame)))(
+    cond(
+      (self.loops.len() > usize(0)) => .Some(self.loops(self.loops.len() - usize(1))),
+      true => .None
+    )
+  ),
+  /// The walk reached a closure, `io.async`, `gen` or `coro` literal whose
+  /// capture record is the aggregate the caller just built: its body is
+  /// lowered as a body of its own, with a `captures` local of type
+  /// `captures_ty`, once this body is built.
+  note_literal : (fn(self : &mut Self, literal : BodySpec, ensures(self.literals.len() == (old(self.literals.len()) + usize(1)))) -> unit)({
+    self.literals.push(literal);
+  }),
+  /// Record one event for the run's report: the builder counts it under
+  /// `what` when the body is built (`[yir] <what>: <n>`).
+  note : (fn(self : &mut Self, what : &(str, static), ensures(self.events.len() == (old(self.events.len()) + usize(1)))) -> unit)({
+    self.events.push(String.from(what));
+  }),
+  /// Name, for `Body.closed`, each type variable of a local's type that is
+  /// the future of an `io.async` instance itself
+  /// (`BodyBuilder.name_future_instance`): an opaque type with no chain_end
+  /// type that the await graph names. A chain_end type is read for the
+  /// variables it names in turn, as `body_is_closed` reads it. Called
+  /// before `finish` and before a walk that stopped is asked whether its
+  /// locals are closed.
+  name_future_instances : (fn(self : &mut Self, ensures(self.b.body.future_instances.len() >= old(self.b.body.future_instances.len()))) -> unit)({
+    mut(work) := ArrayList(TypeValue).new();
+    (mut(l) : usize) = usize(0);
+    while(l < self.b.body.locals.len(), l = (l + usize(1)), {
+      work.push(Rc.clone(self.b.body.locals(l).ty));
+    });
+    // The variables whose hidden type is read already: it may name them.
+    mut(seen) := ArrayList(String).new();
+    while(work.len() > usize(0), {
+      match(
+        work.pop(),
+        .Some(part) => {
+          somes := get_all_some_types(&part);
+          (mut(i) : usize) = usize(0);
+          while(i < somes.len(), i = (i + usize(1)), {
+            chain_end := resolution_chain_end(&somes(i));
+            match(
+              &chain_end,
+              Rc(.SomeT({ id : end })) => if(await_graph_instance_of(&chain_end).is_some(), {
+                self.b.name_future_instance(end.clone());
+              }),
+              _ => ()
+            );
+            match(
+              &somes(i),
+              Rc(.SomeT({ id : id })) => if(!seen.contains(id), {
+                seen.push(id.clone());
+                work.push(chain_end);
+              }),
+              _ => ()
+            );
+          });
+        },
+        .None => ()
+      );
+    });
+  }),
+  /// Finish the body: every region still open is closed and every target
+  /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
+  /// and the events are read from `literals` and `events` before.
+  finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _ } => bb.finish())
+  )
+);
+// ---------------------------------------------------------------------------
+// The four ways to lower a node
+// ---------------------------------------------------------------------------
+(mut(g_lower) : Option(LowerFn)) = Option(LowerFn).None;
+(mut(g_build) : Option(BuildFn)) = Option(BuildFn).None;
+/// Register the dispatch (`build.yo`'s `lower_node`). Called once, before
+/// the first body is lowered.
+set_lower_fn :: (fn(f : LowerFn, ensures(match(g_lower, .Some(_) => true, .None => false))) -> unit)({
+  g_lower = Option(LowerFn).Some(f);
+});
+/// Register the builder of a body (`build.yo`'s `build_body`).
+set_build_fn :: (fn(f : BuildFn, ensures(match(g_build, .Some(_) => true, .None => false))) -> unit)({
+  g_build = Option(BuildFn).Some(f);
+});
+/// Lower `node` through the dispatch and give back what its form gave,
+/// adapted to `want`. A family that forwards its own want (a transparent
+/// wrapper, a block's tail, an arm) calls this; every other caller uses one
+/// of the four functions below.
+lower :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  // A node an evaluator rewrite replaced is lowered as rewritten, as
+  // codegen's `_call_generate_expr` emits it.
+  seen := ast_rewritten_view(node);
+  got := try(match(g_lower, .Some(f) => f(lx, &seen, want), .None => __yo_panic("lower called before set_lower_fn")));
+  lx.deliver(&seen, got, want)
+});
+/// Lower `node` and give its value as an operand: a constant, a `copy` or a
+/// `move` of a place, or of the temporary its statement assigned. Where
+/// control does not come back from the node the operand is a `()` that no
+/// statement will read, since nothing after it is emitted.
+lower_value :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Operand, Stop)
+)(
+  match(
+    try(lower(lx, node, Want.Value)),
+    .Value(operand) => .Ok(operand),
+    .Never => .Ok(lx.unit_const(node)),
+    .At(_) => .Err(lx.fault("deliver", `a place was left where a value was wanted`, node)),
+    .Done => .Err(lx.fault("deliver", `nothing was left where a value was wanted`, node))
+  )
+);
+/// Lower `node` and give the place it names, through a temporary when the
+/// node is not a place (R-TEMP). Where control does not come back the place
+/// is the result's, which no statement will touch.
+lower_place :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(PlaceId, Stop)
+)(
+  match(
+    try(lower(lx, node, Want.Place)),
+    .At(place) => .Ok(place),
+    .Never => .Ok(lx.result_place()),
+    .Value(_) => .Err(lx.fault("deliver", `a value was left where a place was wanted`, node)),
+    .Done => .Err(lx.fault("deliver", `nothing was left where a place was wanted`, node))
+  )
+);
+/// Lower `node` and assign its value to `dest`, with no temporary between
+/// when the node's form can write its destination.
+lower_into :: (
+  fn(
+    lx : &mut Lower,
+    dest : PlaceId,
+    node : &AstExpr,
+    requires((lx.scopes.len() > usize(0)) && (usize(dest) < lx.b.body.places.len())),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(unit, Stop)
+)({
+  _got := try(lower(lx, node, Want.Into(dest : dest)));
+  .Ok(())
+});
+/// Lower `node` for what it does: its value is used by nothing. A place is
+/// a `read`, a value with drop glue goes to its temporary, a `unit` leaves
+/// no statement of its own.
+lower_effect :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+)({
+  _got := try(lower(lx, node, Want.Effect));
+  .Ok(())
+});
+/// Whether `node` lowers to no statement: a constant, an identifier, or a
+/// path of fields and dereferences from one that no record rewrote. Any
+/// other node is taken to lower to a statement. The answer is given before
+/// the node is lowered and never asks what the node may change.
+lowers_to_no_statement :: (fn(lx : &Lower, node : &AstExpr, ensures(!free || expr_info_table_get(&lx.infos, ast_expr_id(node)).is_some())) -> (free : bool))(
+  match(
+    expr_info_table_get(&lx.infos, ast_expr_id(node)),
+    .Some(i) => cond(
+      (expr_info_lowered_to(&i).is_some() || lookup_lowering(ast_expr_id(node)).is_some()) => false,
+      match(i.value(), .Some(v) => !is_unknown_val(&v), .None => false) => true,
+      true => match(
+        node,
+        Rc(.Atom(_, _)) => true,
+        Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
+          ((args.len() == usize(2)) && match(func, Rc(.Atom(_, tok)) => (tok.*.*.value.* == BF_DOT), Rc(.FnCall(_, _, _, _, _)) => false)) => match(
+            args.get(usize(0)).cloned(),
+            .Some(object) => lowers_to_no_statement(lx, &object),
+            .None => false
+          ),
+          true => false
+        )
+      )
+    ),
+    .None => false
+  )
+);
+/// An operand of a statement, and whether it was put in a temporary to be
+/// settled against the operands after it.
+_Settled :: struct(operand : Operand, in_temp : bool);
+derive(_Settled, Copy, Clone);
+/// `lower_operand_before`, which also says whether it made the temporary.
+_settle_operand :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    later : &ArrayList(AstExpr),
+    from : usize,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(_Settled, Stop)
+)({
+  operand := try(lower_value(lx, node));
+  (mut(settle) : bool) = false;
+  (mut(j) : usize) = from;
+  while(j < later.len(), j = (j + usize(1)), {
+    if(!lowers_to_no_statement(lx, &later(j)), {
+      settle = true;
+    });
+  });
+  if(!settle, {
+    return(.Ok(_Settled(operand : operand, in_temp : false)));
+  });
+  place := match(
+    operand,
+    .Copy(p) => p,
+    .Move(p) => p,
+    .Const(_) => return(.Ok(_Settled(operand : operand, in_temp : false))),
+    .Func(_) => return(.Ok(_Settled(operand : operand, in_temp : false))),
+    .Static(_) => return(.Ok(_Settled(operand : operand, in_temp : false)))
+  );
+  pl := lx.b.body.places(usize(place));
+  // A temporary read whole is settled already: nothing else names it.
+  if((pl.step_count == u32(0)) && (lx.b.body.locals(usize(pl.local)).kind == LocalKind.Temp), {
+    return(.Ok(_Settled(operand : operand, in_temp : false)));
+  });
+  ty := try(lx.type_of(node));
+  t := lx.temp(&ty, &ast_expr_token(node));
+  at := lx.b.place_of(t);
+  p := lx.node_prov(node);
+  _s := lx.assign(at, Rvalue.Use(operand : operand), p);
+  // A whole local's value now lives in the temporary: where the evaluator
+  // drops the local before the statement runs, the temporary is dropped.
+  moved_whole := match(operand, .Move(_) => (pl.step_count == u32(0)), _ => false);
+  if(moved_whole, {
+    _before := lx.settled.insert(pl.local, t);
+  });
+  .Ok(_Settled(operand : try(lx.read(at, node)), in_temp : true))
+});
+/// Lower `node` as one operand of a statement whose later operands are
+/// `later(from)`, `later(from + 1)`, …: the value is settled at the node's
+/// own position. An operand read from a place of the program is copied or
+/// moved into a temporary here when any of those later operands lowers to a
+/// statement (`lowers_to_no_statement` is false for it), so that the
+/// statement reads what the place held before they ran. For a statement
+/// whose operands are not all values (a call with a lent receiver): the
+/// family lowers each value operand through here, in order.
+lower_operand_before :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    later : &ArrayList(AstExpr),
+    from : usize,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Operand, Stop)
+)({
+  settled := try(_settle_operand(lx, node, later, from));
+  if(settled.in_temp, {
+    lx.note("operand temporary");
+  });
+  .Ok(settled.operand)
+});
+/// Lower the operands of one statement in order (a call's, an aggregate's,
+/// a capture list's entries), each settled against the ones after it
+/// (`lower_operand_before`). A temporary made for an operand after which no
+/// later operand emitted a statement was not needed: the test that asked
+/// for it is made before the later operands are lowered. Both cases are
+/// counted (`operand temporary`, `operand temporary: not needed`).
+lower_operands :: (
+  fn(
+    lx : &mut Lower,
+    nodes : &ArrayList(AstExpr),
+    requires(lx.scopes.len() > usize(0)),
+    ensures(match(&r, .Ok(operands) => (operands.len() == nodes.len()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(Operand), Stop))
+)({
+  mut(operands) := ArrayList(Operand).with_capacity(nodes.len());
+  // Per operand put in a temporary: the statement count right after it.
+  mut(after) := ArrayList(usize).new();
+  (mut(i) : usize) = usize(0);
+  while(i < nodes.len(), i = (i + usize(1)), {
+    settled := try(_settle_operand(lx, &nodes(i), nodes, i + usize(1)));
+    operands.push(settled.operand);
+    if(settled.in_temp, {
+      after.push(lx.b.body.stmts.len());
+    });
+  });
+  end := lx.b.body.stmts.len();
+  (mut(k) : usize) = usize(0);
+  while(k < after.len(), k = (k + usize(1)), {
+    lx.note(if(after(k) == end, "operand temporary: not needed", "operand temporary"));
+  });
+  .Ok(operands)
+});
+/// Lower the body `spec` describes, from the records in `infos`: the
+/// `roots` family's way to the builder, for a module-level initializer, a
+/// test body and the harness's `main`.
+build :: (
+  fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(match(&r, .Ok(body) => (body.provenance.len() == body.stmts.len()), .Err(_) => true))) -> (r : Result(Body, Stop))
+)(
+  match(g_build, .Some(f) => f(spec, infos), .None => __yo_panic("build called before set_build_fn"))
+);
+export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, future_start_due, unlowered_at_take, site_token);
+export(set_lower_fn, set_build_fn, lower, lower_value, lower_place, lower_into, lower_effect, build);
+export(lowers_to_no_statement, lower_operand_before, lower_operands);

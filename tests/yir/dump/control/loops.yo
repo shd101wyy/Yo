@@ -1,0 +1,107 @@
+//! Loops whose test, step or body holds what must be dropped or borrows from
+//! outside the loop, and a loop unrolled at compile time.
+T :: struct(id : i32);
+impl(T, Drop(drop : (fn(self : &mut Self) -> unit)(())));
+mk :: (fn(n : i32) -> T)(T(id : n));
+take :: (fn(t : T) -> i32)(t.id);
+lend :: (fn(t : &T, fail : bool) -> Result(i32, i32))(cond(fail => .Err(t.id), true => .Ok(t.id)));
+/// The test and the step each make a temporary; the body moves its local
+/// on one path, and a `continue` and a `break` drop it on the others.
+temporaries :: (fn(n : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(mk(i).id < n, i = (i + mk(i32(1)).id), {
+    t := mk(i);
+    if(t.id == i32(3), {
+      continue;
+    });
+    if(t.id == i32(7), {
+      break;
+    });
+    _k := take(t);
+  });
+  i
+});
+/// A `try` in the operand of a `return`, from inside the loop.
+returns :: (fn(stop : i32, fail : bool) -> Result(i32, i32))({
+  (mut(i) : i32) = i32(0);
+  (mut(sum) : i32) = i32(0);
+  while(i < i32(4), {
+    t := mk(i);
+    if(i == stop, {
+      return(.Ok(try(lend(&t, fail))));
+    });
+    sum = (sum + take(t));
+    i = (i + i32(1));
+  });
+  .Ok(sum)
+});
+/// Three copies, no loop: a `break` leaves the copies that are left.
+unrolled :: (fn(k : i32) -> i32)({
+  (mut(sum) : i32) = i32(0);
+  mut(i) :: i32(0);
+  while(comptime(i < i32(3)), i = (i + i32(1)), {
+    t := mk(i);
+    if(t.id == k, {
+      break;
+    });
+    sum = (sum + take(t));
+  });
+  sum
+});
+/// The step of an unrolled loop: it runs after each copy, a `continue` of
+/// the copy goes to it, and a `return` in it leaves the function.
+stepped :: (fn(a : bool, k : i32) -> i32)({
+  (mut(sum) : i32) = i32(0);
+  mut(i) :: i32(0);
+  while(comptime(i < i32(2)), {
+    i = (i + i32(1));
+    if(sum == k, {
+      return(sum);
+    });
+    sum = (sum + mk(i).id);
+  }, {
+    t := mk(i);
+    if(a, {
+      continue;
+    });
+    _k := take(t);
+  });
+  sum
+});
+Node :: struct(n : i32, next : Option(Box(Self)));
+/// The step points the cursor at the next node.
+advance :: (fn(list : &Node) -> i32)({
+  (mut(cur) : Option(&Node)) = .Some(list);
+  (mut(sum) : i32) = i32(0);
+  while(cur.is_some(), cur = match(cur, .Some(t) => match(&t.next, .Some(b) => .Some(&b.*.*), .None => .None), .None => .None), {
+    match(
+      cur,
+      .Some(t) => {
+        sum = (sum + t.n);
+      },
+      .None => ()
+    );
+  });
+  sum
+});
+Holder :: struct(r : Option(&i32));
+/// The step stores a borrow that the next iteration's body reads.
+stores :: (fn(v : &i32) -> i32)({
+  mut(last) := Holder(r : Option(&i32).None);
+  (mut(i) : i32) = i32(0);
+  (mut(sum) : i32) = i32(0);
+  while(i < i32(2), {
+    i = (i + i32(1));
+    last = Holder(r : .Some(v));
+  }, {
+    match(
+      last.r,
+      .Some(kept) => {
+        sum = (sum + kept.*);
+      },
+      .None => ()
+    );
+  });
+  sum
+});
+export(temporaries, returns, unrolled, stepped, advance, stores);

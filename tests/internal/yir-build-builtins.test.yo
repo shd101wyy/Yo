@@ -1,0 +1,140 @@
+//! The `builtins` family of the YIR builder
+//! (src/evaluator/yir-build/builtins.yo): each program holds functions whose
+//! body is one builtin call, so that no other family's form is needed, and
+//! the dumps of its bodies are compared with a golden in
+//! `tests/yir/dump/builtins/`. A dump that differs is printed between two
+//! marker lines, from which a golden is reviewed and written.
+//!
+//! The programs name the builtins themselves (`__yo_op_add`), which needs an
+//! unsafe-capable module. The operators as programs write them (`x + y`) are
+//! calls of a function that is one builtin: the `calls` family's.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ analyze_document, AnalyzeOutcome } :: import("../../src/lsp/diagnostics.yo");
+{ mm_set_open_document, mm_invalidate_document, resolve_std_path } :: import("../../src/module-manager.yo");
+{ token_position } :: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_report } :: import("../../src/evaluator/yir-build/build.yo");
+
+/// What one lowered program left: whether its evaluation was clean, the
+/// dumps of its own bodies in the order they were lowered, how many bodies
+/// those are, and every fault line of the run.
+_Run :: struct(ok : bool, dumps : String, bodies : usize, faults : ArrayList(String));
+
+/// Evaluate `text` as the module `tests/yir/dump/builtins/<name>.yo` under
+/// `mode`. The prelude is evaluated first with the knob off: its bodies are
+/// not the program's.
+_lower :: (fn(name : &(str, static), text : &(str, static), mode : YirMode, io : Io) -> _Run)({
+  std_path := resolve_std_path();
+  yir_set_mode(YirMode.Off);
+  warm_path := String.from("tests/yir/dump/builtins/warm.yo");
+  warm_text := String.from("warm :: i32(0);\n");
+  mm_set_open_document(warm_path.clone(), warm_text.clone());
+  _i0 := mm_invalidate_document(warm_path.clone());
+  mut(warm) := ArrayList(AnalyzeOutcome).new();
+  _d0 := analyze_document(&warm_path, &warm_text, &std_path, io, &mut warm);
+  path := `tests/yir/dump/builtins/${name}.yo`;
+  source := String.from(text);
+  mm_set_open_document(path.clone(), source.clone());
+  _i1 := mm_invalidate_document(path.clone());
+  _b0 := yir_take_bodies();
+  _f0 := yir_take_faults();
+  yir_keep_bodies(true);
+  yir_set_mode(mode);
+  mut(out) := ArrayList(AnalyzeOutcome).new();
+  _d1 := analyze_document(&path, &source, &std_path, io, &mut out);
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  bodies := yir_take_bodies();
+  mut(dumps) := String.new();
+  (mut(n) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    if(token_position(&bodies(i).key.at).find(&path).is_some(), {
+      dumps.push_str(dump_body(&bodies(i)).as_str());
+      n = (n + usize(1));
+    });
+  });
+  _Run(ok : match(out.get(usize(0)).cloned(), .Some(oc) => oc.ok, .None => false), dumps : dumps, bodies : n, faults : yir_take_faults())
+});
+/// Print the fault lines of a run and say whether it had none.
+_no_fault :: (fn(run : &_Run) -> bool)({
+  (mut(i) : usize) = usize(0);
+  while(i < run.faults.len(), i = (i + usize(1)), {
+    println(&run.faults(i));
+  });
+  run.faults.is_empty()
+});
+/// Compare the dumps of a run with `tests/yir/dump/builtins/<name>.yir`.
+_matches_golden :: (fn(name : &(str, static), run : &_Run, io : Io) -> bool)({
+  golden_path := `tests/yir/dump/builtins/${name}.yir`;
+  golden := io.await(fs_file.read_to_string(Path.new(golden_path.as_str()), io)).unwrap_or(String.new());
+  if(run.dumps != golden, {
+    println(`---- the dumps of ${name} (${run.bodies} bodies) ----`);
+    println(&run.dumps);
+    println("---- end ----");
+  });
+  run.dumps == golden
+});
+
+/// Whether each of the program's `wanted` bodies was lowered. When one was
+/// not, print the dumps there are and the builder's counts, which name the
+/// head a body stopped at.
+_all_lowered :: (fn(run : &_Run, wanted : usize) -> bool)({
+  if(run.bodies != wanted, {
+    println(&run.dumps);
+    println(`${run.bodies} of ${wanted} bodies; the run's counts:`);
+    println(yir_report());
+  });
+  run.bodies == wanted
+});
+/// Arithmetic: a check and then the total operator; a comparison, a bitwise operator, a wrapping one and a float one have no check.
+_OPERATORS :: "pragma(Pragma.AllowUnsafe);\nCode :: enum(Ok = 200, Missing = 404);\nadd :: (fn(x : i32, y : i32) -> i32)({\n  unsafe(__yo_op_add(x, y))\n});\nsub :: (fn(x : usize, y : usize) -> usize)({\n  unsafe(__yo_op_sub(x, y))\n});\nmul :: (fn(x : u8, y : u8) -> u8)({\n  unsafe(__yo_op_mul(x, y))\n});\nadd_wrap :: (fn(x : i32, y : i32) -> i32)({\n  unsafe(__yo_op_add_wrap(x, y))\n});\nadd_float :: (fn(x : f64, y : f64) -> f64)({\n  unsafe(__yo_op_add(x, y))\n});\ndiv_signed :: (fn(x : i32, y : i32) -> i32)({\n  unsafe(__yo_op_div(x, y))\n});\nrem_unsigned :: (fn(x : u64, y : u64) -> u64)({\n  unsafe(__yo_op_mod(x, y))\n});\ndiv_float :: (fn(x : f32, y : f32) -> f32)({\n  unsafe(__yo_op_div(x, y))\n});\nneg_signed :: (fn(x : i64) -> i64)({\n  unsafe(__yo_op_neg(x))\n});\nneg_float :: (fn(x : f64) -> f64)({\n  unsafe(__yo_op_neg(x))\n});\nshl_unsigned :: (fn(x : u16, n : u32) -> u16)({\n  unsafe(__yo_op_bit_left_shift(x, n))\n});\nshr_signed_count :: (fn(x : i64, n : i32) -> i64)({\n  unsafe(__yo_op_bit_right_shift(x, n))\n});\nless :: (fn(x : &i32, y : &i32) -> bool)({\n  unsafe(__yo_op_lt(x, y))\n});\nsame :: (fn(x : bool, y : bool) -> bool)({\n  unsafe(__yo_op_eq(&x, &y))\n});\nsame_variant :: (fn(x : &Code, y : &Code) -> bool)({\n  unsafe(__yo_op_eq(x, y))\n});\nearlier_variant :: (fn(x : &Code, y : &Code) -> bool)({\n  unsafe(__yo_op_lt(x, y))\n});\nflip :: (fn(x : bool) -> bool)({\n  unsafe(__yo_op_not(x))\n});\nmask :: (fn(x : u32, y : u32) -> u32)({\n  unsafe(__yo_op_bit_and(x, y))\n});\ninvert :: (fn(x : u8) -> u8)({\n  unsafe(__yo_op_bit_complement(x))\n});\nnested :: (fn(x : i32, y : i32) -> i32)({\n  unsafe(__yo_op_add(__yo_op_mul(x, y), i32(1)))\n});\n";
+/// Casts between the scalar types, of an enum by index and by a written discriminant, and between addresses.
+_CASTS :: "pragma(Pragma.AllowUnsafe);\n{ pid_t } :: import(\"std/libc/unistd\");\n{ atomic_bool } :: import(\"std/libc/stdatomic\");\nCallback :: (fn(x : i32) -> i32);\nDir :: enum(Up, Down);\nCode :: enum(Ok = 200, Missing = 404);\nwiden :: (fn(x : i32) -> i64)({\n  unsafe(__yo_as(&x, i64))\n});\nnarrow :: (fn(x : i64) -> u8)({\n  unsafe(__yo_as(&x, u8))\n});\nto_float :: (fn(x : i32) -> f64)({\n  unsafe(__yo_as(&x, f64))\n});\nto_int :: (fn(x : f64) -> i32)({\n  unsafe(__yo_as(&x, i32))\n});\nshorter_float :: (fn(x : f64) -> f32)({\n  unsafe(__yo_as(&x, f32))\n});\nto_long_double :: (fn(x : f64) -> longdouble)({\n  unsafe(__yo_as(&x, longdouble))\n});\nfrom_c_type :: (fn(x : pid_t) -> u32)({\n  unsafe(__yo_as(&x, u32))\n});\nto_c_type :: (fn(x : bool) -> atomic_bool)({\n  unsafe(__yo_as(&x, atomic_bool))\n});\nsame_type :: (fn(x : i32) -> i32)({\n  unsafe(__yo_as(&x, i32))\n});\nby_index :: (fn(d : &Dir) -> i32)({\n  unsafe(__yo_as(d, i32))\n});\nby_value :: (fn(c : &Code) -> i32)({\n  unsafe(__yo_as(c, i32))\n});\nother_pointee :: (fn(p : *i32) -> *u8)({\n  unsafe(__yo_as(&p, *u8))\n});\naddress_bits :: (fn(p : *i32) -> usize)({\n  unsafe(__yo_as(&p, usize))\n});\nfrom_bits :: (fn(n : usize) -> *i32)({\n  unsafe(__yo_as(&n, *i32))\n});\nfrom_nullable :: (fn(p : ?*void) -> *i32)({\n  unsafe(__yo_as(&p, *i32))\n});\nfrom_function :: (fn(f : Callback) -> *u8)({\n  unsafe(__yo_as(&f, *u8))\n});\nfrom_handle :: (fn(r : &Rc(i32)) -> *i32)({\n  unsafe(__yo_as(r, *i32))\n});\nfrom_handle_erased :: (fn(r : &Rc(i32)) -> *void)({\n  unsafe(__yo_as(r, *void))\n});\nthin :: (fn(s : *[u8]) -> *u8)({\n  unsafe(__yo_as(&s, *u8))\n});\n";
+/// Raw reads and writes, addresses, elements behind their bounds check, fat references and what measures them.
+_MEMORY :: "pragma(Pragma.AllowUnsafe);\nPair :: struct(a : i32, b : i32);\ntake :: (fn(p : *Box(i32)) -> Box(i32))({\n  unsafe(__yo_ptr_read(p))\n});\nput :: (fn(p : *Box(i32), v : Box(i32)) -> unit)({\n  unsafe(__yo_ptr_write(p, v))\n});\nmove_over :: (fn(to : *Box(i32), from : *Box(i32)) -> unit)({\n  unsafe(__yo_ptr_write(to, __yo_ptr_read(from)))\n});\nfield_address :: (fn(p : &mut Pair) -> *i32)({\n  unsafe(addr_of(p.b))\n});\nfield_borrow :: (fn(p : &Pair) -> &i32)({\n  &p.b\n});\nfield_borrow_mut :: (fn(p : &mut Pair) -> &mut i32)({\n  &mut p.a\n});\nseen :: (fn(p : *i32, q : &i32) -> &i32)({\n  p\n});\nnext :: (fn(p : *i32, n : usize) -> *i32)({\n  unsafe(__yo_ptr_add(&p, n))\n});\napart :: (fn(p : *i32, q : *i32) -> isize)({\n  unsafe(__yo_ptr_diff(&p, &q))\n});\nsame_address :: (fn(p : *i32, q : *i32) -> bool)({\n  unsafe(__yo_ptr_eq(&p, &q))\n});\nsame_handle :: (fn(r : Rc(i32), q : &Rc(i32)) -> bool)({\n  unsafe(__yo_ptr_eq(&r, q))\n});\nelement :: (fn(xs : *Array(i32, 4), i : usize) -> *i32)({\n  unsafe(__yo_array_index(xs, i))\n});\nbyte :: (fn(s : &str, i : usize) -> u8)({\n  unsafe(__yo_str_byte(s, i))\n});\nstr_length :: (fn(s : &str) -> usize)({\n  unsafe(__yo_str_len(s))\n});\nstr_address :: (fn(s : &str) -> *u8)({\n  unsafe(__yo_str_ptr(s))\n});\nslice_length :: (fn(xs : &[i32]) -> usize)({\n  __yo_slice_len(xs)\n});\nslice_address :: (fn(xs : &mut [i32]) -> *i32)({\n  __yo_slice_ptr(xs)\n});\nuninit_address :: (fn(u : &mut MaybeUninit(i32)) -> *i32)({\n  unsafe(__yo_maybe_uninit_as_ptr(MaybeUninit(i32), i32, addr_of(u.*)))\n});\nslice_of :: (fn(p : *i32, n : usize) -> *[i32])({\n  unsafe(__yo_slice_from_raw_parts(p, n))\n});\ntext_of :: (fn(p : *u8, n : usize) -> &(str, static))({\n  unsafe(__yo_str_from_raw_parts(p, n))\n});\nview :: (fn(xs : &Array(i32, 4)) -> &[i32])({\n  &unsize(xs).*\n});\nbytes_of :: (fn(xs : *[i32]) -> usize)({\n  size_of_val(xs)\n});\n";
+/// A drop the program writes, a transparent wrapper, the run-time calls and the constants of a type.
+_RELEASE :: "pragma(Pragma.AllowUnsafe);\nPlain :: struct(a : i32);\nend :: (fn(b : Box(i32)) -> unit)({\n  consume(b)\n});\nend_plain :: (fn(p : Plain) -> unit)({\n  consume(p)\n});\nend_plain_in_place :: (fn(p : *Plain) -> unit)({\n  unsafe(__yo_drop_in_place(p))\n});\nend_in_place :: (fn(p : *Box(i32)) -> unit)({\n  unsafe(__yo_drop_in_place(p))\n});\nplain :: (fn(n : i32) -> i32)({\n  the(i32, n)\n});\ncount_up :: (fn(p : *void) -> unit)({\n  unsafe(__yo_incr_rc(p))\n});\nforget :: (fn(r : &Rc(i32)) -> unit)({\n  unsafe(__yo_rc_forget_payload(r))\n});\nidentity :: (fn() -> usize)({\n  type_id(i32)\n});\n";
+/// `asm`: no operand, an output that is the value, an input and an output variable, an `inout`, two outputs, one that does not return.
+_ASSEMBLY :: "pragma(Pragma.AllowUnsafe);\nnop :: (fn() -> unit)({\n  unsafe(asm(\"nop\"))\n});\none :: (fn() -> i32)({\n  unsafe(asm(\"mov {0}, 1\", out(reg, i32)))\n});\nplus :: (fn(x : i32) -> i32)({\n  unsafe(asm(\"lea {0}, [{1} + 5]\", out(reg, i32), in(reg, x), asm_options(intel_syntax)))\n});\nbump :: (fn(x : i32) -> i32)({\n  unsafe(asm(\"inc {0}\", inout(reg, x), clobber(\"cc\")))\n});\nboth :: (fn(x : i32) -> Tuple(i32, i32))({\n  unsafe(asm(\"mov {0}, {2}\", \"mov {1}, {2}\", out(reg, i32), out(reg, i32), in(reg, x)))\n});\ntrap :: (fn() -> unit)({\n  unsafe(asm(\"ud2\", asm_options(noreturn)))\n});\n";
+
+test("yir build, builtins: operators", {
+  run := _lower("operators", _OPERATORS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(_all_lowered(&run, usize(20)), "a body of the program was not lowered");
+  assert(_matches_golden("operators", &run, io), "the dumps differ from tests/yir/dump/builtins/operators.yir");
+});
+test("yir build, builtins: casts", {
+  run := _lower("casts", _CASTS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(_all_lowered(&run, usize(19)), "a body of the program was not lowered");
+  assert(_matches_golden("casts", &run, io), "the dumps differ from tests/yir/dump/builtins/casts.yir");
+});
+test("yir build, builtins: memory", {
+  run := _lower("memory", _MEMORY, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(_all_lowered(&run, usize(22)), "a body of the program was not lowered");
+  assert(_matches_golden("memory", &run, io), "the dumps differ from tests/yir/dump/builtins/memory.yir");
+});
+test("yir build, builtins: release", {
+  run := _lower("release", _RELEASE, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(_all_lowered(&run, usize(8)), "a body of the program was not lowered");
+  assert(_matches_golden("release", &run, io), "the dumps differ from tests/yir/dump/builtins/release.yir");
+});
+test("yir build, builtins: assembly", {
+  run := _lower("assembly", _ASSEMBLY, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(_all_lowered(&run, usize(6)), "a body of the program was not lowered");
+  assert(_matches_golden("assembly", &run, io), "the dumps differ from tests/yir/dump/builtins/assembly.yir");
+});

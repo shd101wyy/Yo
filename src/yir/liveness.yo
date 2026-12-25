@@ -1,0 +1,282 @@
+//! Which locals are live at each statement of a lowered body
+//! (plans/backlog/LOAN_FACTS_PASS.md §5.1 rule V1, §6.5).
+//!
+//! A local is live at a statement when some path from it uses the local
+//! before assigning it whole: a backward dataflow over `graph.yo`, with no
+//! look-ahead frame, no table of binding sites and no cap on the statements
+//! read. Two readers ask, and what counts as a use differs (`LiveMode`):
+//!
+//! - the loans solver asks whether what a local's references point at may
+//!   still be read (`Origins`, rule V1 as §5.1 states it);
+//! - the frames pass and rule V10 ask whether the local's value must still
+//!   exist (`Value`): a local that is only dropped after a suspension is
+//!   kept across it all the same.
+//!
+//! Every function here needs a body whose ids are in range (rule V1 of the
+//! validator).
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, LocalId, PlaceId, StmtId, LocalKind, AccessKind, Access, stmt_accesses } :: import("./body.yo");
+{ Bits, Graph } :: import("./graph.yo");
+/// What counts as a use of a local.
+///
+/// `Origins` is LOAN_FACTS_PASS §5.1 rule V1. A use is a `copy`, `move`,
+/// `read`, `ref` or `addr_of` of a place rooted at the local, an index by
+/// it, a `drop` whose glue reaches a user `Drop` (`uses-origins`: a holder
+/// is live to such a drop), and a store or a `drop` of any kind at a place
+/// whose path goes through a pointer or an index, since the pointer is read
+/// to reach the place (`r.* = v` uses `r`). A store to a path of `field`
+/// and `payload` steps is not a use, nor is a `drop` there whose glue reads
+/// no origin. The save of an assignment's old value (`old = use(move p)`,
+/// the destination a whole local of kind `old`) is a use of `p`'s local only
+/// when the save is deep: when `old` is itself live after it (§5.3).
+///
+/// `Value`: every access is a use but the two that leave the local without
+/// a value before them, a whole assignment and a `storage_dead`.
+LiveMode :: enum(Origins, Value);
+derive(LiveMode, Copy, Clone, Eq(LiveMode));
+/// The locals live at the entry of each statement: `entry(s)` has bit `l`
+/// when local `l` is live before `s` runs.
+Liveness :: struct(mode : LiveMode, locals : usize, entry : ArrayList(Bits));
+/// A store or a `drop` at `place` reads a pointer or an index to reach it:
+/// its path has a step that is not `field` or `payload`.
+_reaches_through :: (
+  fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool)
+)({
+  pl := body.places(usize(place));
+  (mut(i) : u32) = u32(0);
+  while(i < pl.step_count, i = (i + u32(1)), {
+    reads := match(
+      body.steps(usize(pl.first_step + i)),
+      .Field(_) => false,
+      .Payload(_, _) => false,
+      .Index(_) => true,
+      .DerefRef(_) => true,
+      .DerefOwn(_) => true,
+      .DerefRaw => true
+    );
+    if(reads, {
+      return(true);
+    });
+  });
+  false
+});
+// What an access does to its place's local, read backwards.
+_NOTHING :: usize(0);
+_USE :: usize(1);
+_NO_VALUE_BEFORE :: usize(2);
+_effect :: (fn(body : &Body, mode : LiveMode, access : Access, requires(usize(access.place) < body.places.len()), ensures(effect <= usize(2))) -> (effect : usize))({
+  whole := (body.places(usize(access.place)).step_count == u32(0));
+  by_value := (mode == LiveMode.Value);
+  match(
+    access.kind,
+    .Copy => _USE,
+    .Move => _USE,
+    .Read => _USE,
+    .Index => _USE,
+    .Ref(_) => _USE,
+    .AddrOf => _USE,
+    .Assign => cond(
+      whole => _NO_VALUE_BEFORE,
+      (by_value || _reaches_through(body, access.place)) => _USE,
+      true => _NOTHING
+    ),
+    .Drop(uses_origins) => cond(
+      (by_value || uses_origins || _reaches_through(body, access.place)) => _USE,
+      true => _NOTHING
+    ),
+    .StorageDead => _NO_VALUE_BEFORE
+  )
+});
+/// The `old` local that statement `s` saves an assignment's old value in:
+/// `s` is `old = use(move p)` and its destination is a whole local of kind
+/// `old`. `.None` for any other statement.
+old_value_save :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(saved, .Some(l) => (usize(l) < body.locals.len()), .None => true))) -> (saved : Option(LocalId)))(
+  match(
+    &body.stmts(usize(s)),
+    .Assign(dest, rv) => match(
+      dest,
+      .Some(d) => {
+        pl := body.places(usize(d.*));
+        saves := match(
+          rv,
+          .Use(operand) => match(operand.*, .Copy(_) => false, .Move(_) => true, .Const(_) => false, .Func(_) => false, .Static(_) => false),
+          .Ref(_, _, _) => false,
+          .AddrOf(_) => false,
+          .Aggregate(_, _, _) => false,
+          .Call(_, _) => false,
+          .Discriminant(_) => false,
+          .Len(_) => false,
+          .Prim(_, _, _) => false,
+          .Cast(_, _, _) => false,
+          .Opaque(_, _, _) => false
+        );
+        cond(
+          (saves && (pl.step_count == u32(0)) && (usize(pl.local) < body.locals.len()) && (body.locals(usize(pl.local)).kind == LocalKind.Old)) => Option(LocalId).Some(pl.local),
+          true => Option(LocalId).None
+        )
+      },
+      .None => .None
+    ),
+    .Read(_) => .None,
+    .Drop(_, _, _) => .None,
+    .StorageDead(_) => .None,
+    .Check(_, _, _) => .None,
+    .Suspend(_, _, _, _) => .None,
+    .Asm(_, _, _, _) => .None,
+    .Branch(_, _) => .None,
+    .Jump(_) => .None,
+    .Return => .None,
+    .Diverge => .None
+  )
+);
+/// Turn `state`, the locals live after the accesses `accesses(from)` up to
+/// `accesses(to)` of statement `s`, into the locals live before them.
+_before :: (
+  fn(body : &Body, mode : LiveMode, s : StmtId, accesses : &ArrayList(Access), from : usize, to : usize, state : &mut Bits, requires((usize(s) < body.stmts.len()) && (to <= accesses.len())), ensures(state.size == old(state.size))) -> unit
+)({
+  // A save that nobody reads is not a use of what it saves.
+  shallow_save := match(
+    old_value_save(body, s),
+    .Some(saved_in) => ((mode == LiveMode.Origins) && !state.get(usize(saved_in))),
+    .None => false
+  );
+  (mut(a) : usize) = to;
+  while(a > from, {
+    a = (a - usize(1));
+    access := accesses(a);
+    l := usize(body.places(usize(access.place)).local);
+    effect := cond(
+      (shallow_save && (access.kind == AccessKind.Move)) => _NOTHING,
+      true => _effect(body, mode, access)
+    );
+    cond(
+      (effect == _USE) => state.set(l),
+      (effect == _NO_VALUE_BEFORE) => state.clear(l),
+      true => ()
+    );
+  });
+});
+impl(
+  Liveness,
+  /// Local `l` is live before statement `s` runs.
+  live_before : (fn(self : &Self, s : StmtId, l : LocalId, requires((usize(s) < self.entry.len()) && (usize(l) < self.locals)), ensures(!live || (self.locals > usize(0)))) -> (live : bool))(
+    self.entry(usize(s)).get(usize(l))
+  ),
+  /// The locals live after statement `s`: those live before some successor.
+  after : (fn(self : &Self, graph : &Graph, s : StmtId, requires((usize(s) + usize(1)) < graph.succ_first.len()), ensures(live.size == self.locals)) -> (live : Bits))({
+    mut(live) := Bits.new(self.locals);
+    (mut(k) : usize) = usize(0);
+    while(k < graph.succ_count(s), k = (k + usize(1)), {
+      live.union_with(self.entry.index(usize(graph.succ_at(s, k))));
+    });
+    live
+  }),
+  /// Local `l` is live after statement `s`.
+  live_after : (
+    fn(self : &Self, graph : &Graph, s : StmtId, l : LocalId, requires(((usize(s) + usize(1)) < graph.succ_first.len()) && (usize(l) < self.locals)), ensures(!live || (self.locals > usize(0)))) -> (live : bool)
+  )({
+    (mut(k) : usize) = usize(0);
+    while(k < graph.succ_count(s), k = (k + usize(1)), {
+      if(self.entry(usize(graph.succ_at(s, k))).get(usize(l)), {
+        return(true);
+      });
+    });
+    false
+  })
+);
+/// The liveness of `body`'s locals under `mode`, over `graph`
+/// (`build_graph(body)`).
+liveness :: (
+  fn(body : &Body, graph : &Graph, mode : LiveMode, requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures((live.entry.len() == body.stmts.len()) && (live.locals == body.locals.len()))) -> (live : Liveness)
+)({
+  n := body.stmts.len();
+  locals := body.locals.len();
+  mut(live) := Liveness(mode : mode, locals : locals, entry : ArrayList(Bits).with_capacity(n + usize(1)));
+  mut(work) := ArrayList(StmtId).with_capacity(n + usize(1));
+  (mut(s) : usize) = usize(0);
+  while(s < n, s = (s + usize(1)), {
+    live.entry.push(Bits.new(locals));
+    work.push(u32(s));
+  });
+  mut(accesses) := ArrayList(Access).new();
+  while(work.len() > usize(0), {
+    cur := match(work.pop(), .Some(w) => w, .None => u32(0));
+    mut(state) := live.after(graph, cur);
+    accesses.clear();
+    stmt_accesses(body, cur, &mut accesses);
+    _before(body, mode, cur, &accesses, usize(0), accesses.len(), &mut state);
+    if(live.entry.index_mut(usize(cur)).union_with(&state), {
+      (mut(k) : usize) = usize(0);
+      while(k < graph.pred_count(cur), k = (k + usize(1)), {
+        work.push(graph.pred_at(cur, k));
+      });
+    });
+  });
+  live
+});
+/// The locals live across the suspension of statement `s`: after its value
+/// is read and before its destination is stored (a `suspend` is one
+/// statement with a value and a destination, and the store happens when the
+/// body is entered again). For a statement that is not a `suspend`: the
+/// locals live after it.
+live_across :: (
+  fn(body : &Body, graph : &Graph, live : &Liveness, s : StmtId, requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())), ensures(across.size == live.locals)) -> (across : Bits)
+)({
+  mut(across) := live.after(graph, s);
+  // How many of the statement's accesses belong to the value: the reads of
+  // its path's indexes and the `copy` or `move` itself.
+  value_place := match(
+    &body.stmts(usize(s)),
+    .Assign(_, _) => Option(Option(PlaceId)).None,
+    .Read(_) => Option(Option(PlaceId)).None,
+    .Drop(_, _, _) => Option(Option(PlaceId)).None,
+    .StorageDead(_) => Option(Option(PlaceId)).None,
+    .Check(_, _, _) => Option(Option(PlaceId)).None,
+    .Suspend(_, _, value, _) => Option(Option(PlaceId)).Some(
+      match(
+        value,
+        .Some(operand) => match(
+          operand.*,
+          .Copy(place) => Option(PlaceId).Some(place),
+          .Move(place) => Option(PlaceId).Some(place),
+          .Const(_) => Option(PlaceId).None,
+          .Func(_) => Option(PlaceId).None,
+          .Static(_) => Option(PlaceId).None
+        ),
+        .None => Option(PlaceId).None
+      )
+    ),
+    .Asm(_, _, _, _) => Option(Option(PlaceId)).None,
+    .Branch(_, _) => Option(Option(PlaceId)).None,
+    .Jump(_) => Option(Option(PlaceId)).None,
+    .Return => Option(Option(PlaceId)).None,
+    .Diverge => Option(Option(PlaceId)).None
+  );
+  match(
+    value_place,
+    .Some(value) => {
+      mut(accesses) := ArrayList(Access).new();
+      stmt_accesses(body, s, &mut accesses);
+      (mut(of_value) : usize) = usize(0);
+      match(
+        value,
+        .Some(_) => {
+          // The value's own access is the first `copy` or `move`.
+          (mut(a) : usize) = usize(0);
+          (mut(looking) : bool) = true;
+          while(looking && (a < accesses.len()), a = (a + usize(1)), {
+            if((accesses(a).kind == AccessKind.Copy) || (accesses(a).kind == AccessKind.Move), {
+              of_value = (a + usize(1));
+              looking = false;
+            });
+          });
+        },
+        .None => ()
+      );
+      _before(body, live.mode, s, &accesses, of_value, accesses.len(), &mut across);
+    },
+    .None => ()
+  );
+  across
+});
+export(LiveMode, Liveness, old_value_save, liveness, live_across);

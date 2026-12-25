@@ -4,7 +4,7 @@
 
 - Filed: 2026-12-17 from the Austral study (`plans/backlog/AUSTRAL_ADOPTION_CANDIDATES.md` §9, F3).
 - Status: open. Reproduced 2026-12-17 on the tree binary `yo 0.2.89` (a stage 1 of `92858b5c8`).
-- Related: an uncoded raw-pointer error is a known class (`issues/2026-11-25-for-over-a-collections-iter-reports-an-uncoded-raw-pointer-error-at-a-desugar-temporary.md`). The second text is also for the `Pragma.AllowUnsafe` deletion sweep (UA-B of `plans/verdicts/VERDICTS-112-delete-allow-unsafe.md`; `plans/backlog/POST_VBD_PLAN.md` v0.2.93).
+- Related: an uncoded raw-pointer error is a known class (`issues/2026-11-25-for-over-a-collections-iter-reports-an-uncoded-raw-pointer-error-at-a-desugar-temporary.md`). The second text is also for the `Pragma.AllowUnsafe` deletion sweep (UA-B of `plans/verdicts/VERDICTS-112-delete-allow-unsafe.md`; `plans/ROADMAP.md` v0.2.94).
 
 ## Reproducers
 

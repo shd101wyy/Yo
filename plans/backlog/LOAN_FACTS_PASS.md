@@ -115,7 +115,12 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   later step on the pass); under the knob's default (`YO_YIR=loans`), a body with no `ref` step and no parameter or
   local whose type has an origin position ("no facts for a body that holds no loan"; `YO_YIR=all` lowers it, for
   the drop comparison and YIR's coverage); a body whose evaluation failed with an error the pass does not own
-  (a test that expects a type error, or a body that fails after a muted rejection).
+  (a test that expects a type error, or a body that fails after a muted rejection), and a body inside the argument
+  of a `comptime_expect_error` (`skipped: expected error`; 3 in the std survey of 2026-12-25); a body with a local
+  whose type is an `Impl(...)` that is not known yet, because the body binds the result of its own recursive call
+  (`skipped: unresolved Impl`; 31 there). The last is a real body and not a trial: the loan pass gives no verdict on
+  it, so before the pass decides (B4), and before the C is printed from YIR, each such body is lowered once its
+  hidden type is known.
 - **Test bodies are evaluated by `yo test` only**, so B1's coverage gate and B3's job run the language tests with
   `yo test`, not `yo check`.
 - **Knobs.** `YO_BORROW_FACTS=1`: build, solve, and print one line per body,
@@ -195,7 +200,10 @@ dropped type (O3, "Drops that use no root"): only then does the drop read what t
 
 **From a type to its origin positions** (`relate.yo`). `positions(T)` lists the origin positions of `T` in one fixed
 order, by one `match` over the type constructors with no `_` arm: a reference has its own position and then its
-pointee's; a struct, enum, tuple, array, `Box`, cell and container have their arguments' and fields'; a type
+pointee's; a struct, enum, tuple, array, `Box`, cell and container have their arguments' and fields' (corrected
+2026-12-24: a struct's or an enum's are its arguments', then one for each thing it holds and names nowhere, an
+elided `&` of a field or what a closure in a field holds, since O2 gives each its own origin; a field's
+positions *are* some of these, so the type of a place is read with `part`, which says which); a type
 variable and `Self` have the positions of what they are bound to, and in a signature they are opaque (one set of
 positions for all occurrences of the variable); a literal's capture record has its captures' positions; a value
 seen through an opaque type (`Impl(...)`, `Dyn(...)`, a `Future`, a generator's type) has one position, "what it
@@ -204,7 +212,9 @@ walks two types of one shape and emits a flow per covariant pair and an equality
 capture record to the opaque slot it fills sends every capture position into the one position, by a flow or, for
 an invariant capture position, an equality (§5.6). Invariant (O3 step 3): under a `&mut` pointee, under an
 `UnsafeCell` payload (so every std cell), in a function type's parameter position, and a constructor's origin
-parameter whose fields place it so. Two types of different shapes **abort the builder**: the evaluator typed a node
+parameter whose fields place it so. A type's reference to itself carries no arguments, so until `recur` with other
+origin arguments is refused, each origin there may be any of the constructor's (added 2026-12-24). Two types of
+different shapes that no named rule relates **abort the builder**: the evaluator typed a node
 wrongly, and an empty relation would hide it.
 
 ## 4. The lowering
@@ -267,7 +277,7 @@ is met, and they get no lowering.
 | `__yo_coro_arg()` (kinds 14) | `builtins/gen.yo` | `ref(&, a)`, with `a` the `hidden` local that holds the argument of the resume in progress: the `dest` of the last `yield`'s `suspend`, or the parameter before the first. It is a loan of a local of the body, so G6 judges it with no rule of its own, and the form has no run-time function for it |
 | `__yo_maybe_uninit_new`, `_as_ptr`, `_assume_init` (kinds 15) | | zeroed bytes of the destination's type (a `prim` with no operand); a raw pointer to the storage, as `addr_of`; a `use(move)` under another type |
 | `unsize(p)` (kinds 7) | `builtins/sizeof.yo` (`evaluate_unsize`) | a cast from `&Array(T, N)` to `&[T]`, `&mut` likewise, or from a struct whose tail is an array to its tail-unsized twin. The result carries the operand's origin. The two types have different shapes on purpose, so `relate` has one rule for this pair and does not abort: the reference's own position to the reference's own, and the element type's positions pairwise. It is the only cast with a rule of its own |
-| `dyn(p)`, `upcast`, a cast | | a `use`; the positions are related as for an `assign` |
+| `dyn(p)`, `upcast`, a cast | | a `use`; the positions are related as for an `assign`. Corrected 2026-12-24: a cast of a number, or to or from a raw pointer, relates nothing, since its two types have two shapes and one side has no position; a cast between a newtype and what it wraps relates the wrapped field |
 | `downcast(d, T)` (kinds 17) | `codegen/exprs/downcast.yo` | not a `use`. The type id in `d`'s table (a `prim`), its comparison, a `branch`, and in the arm that holds the payload a `cast` of the kind "`Dyn` to its payload", which is legal only after that test; then an `aggregate` in each arm (`Option` or `Result`). In the owning form the box is moved into either side. A value target that owns anything is copied by the `clone` of the `Dyn`'s `Clone` evidence, which is a `call`. The payload's positions are related to the target type's in the arm that holds it |
 
 ### 4.2 The recorded lowerings
@@ -278,24 +288,37 @@ A node with a recorded lowering is lowered **as that node** and never as written
 
 | Recorded at | What the node becomes |
 | --- | --- |
-| `builtins/try.yo` | `try(e)`: the `match` on `Result`/`Option` whose failure arm is a `return` |
+| `builtins/try.yo` | `try(e)`: `{ s := e; __yo_try_match(s) }`, whose second statement is recorded in turn as the `match` on `Result`/`Option` whose failure arm is a `return` |
+| `builtins/panic.yo` (`evaluate_source_location`) | `source_location()`: the `SourceLocation` constructor with the site's numbers |
+| `builtins/derive.yo` (`evaluate_shape_form`) | `Type.fold_fields(…)` and the other shape forms: the code for the type's shape |
 | `utils/closure.yo` (`_expand_clone_to`), `calls/function.yo` | `recv.clone()`: the structural clone's expansion, or the receiver itself for a `Copy` value and a `&str` view |
 | `calls/numeric-type.yo`, `calls/pointer-type.yo` | a cast: its `__yo_as` node |
 | `exprs/assignment.yo` (the rewritten assignment), `evaluate_reference_assign` | the assignment the evaluator evaluated in its place; R-ASSIGN's two-statement block |
 | `exprs/assignment.yo` (`lower_unreached_contract_exit`) | an exit binding whose value never arrives: its right side alone |
-| `builtins/contracts.yo` | a run-time `requires`/`ensures`: `cond({ P } => (), true => panic)`. The exit binding of a function that returns a reference (`_bind_contract_exit_reference`) is an ordinary local the clauses read |
+| `builtins/contracts.yo` (`evaluate_clause_scope`) | `__yo_clause_scope(id, e)`, a part of an inherited clause: `e` as a block of its own |
 | `exprs/initialization-assignment.yo` (the binder node) | the step pin's handle |
 | `exprs/match.yo` (the arm's info) | the arm's test |
-| `builtins/ptr-fns.yo` | the evaluated argument |
+| `builtins/ptr-fns.yo` | a reference result written as a call that turned out to call no projection: that call, the evaluated argument of the marked `addr_of` |
 | `builtins/panic.yo` (`g_source_location_expansions`, a table of its own) | `source_location()`: the constructor call of the prelude's `SourceLocation` (kinds 21) |
-| `builtins/contracts.yo` (`evaluate_clause_scope`) | `__yo_clause_scope("<id>", e)`: `e` as a block of its own (kinds 21) |
 | `builtins/derive.yo` | a shape form: the code the form lowers to over the type's shape (kinds 21) |
 | `exprs/initialization-assignment.yo` (the re-point by move; the annotated reference binding) | the node evaluated in the statement's place. These two set `lowered_to` and make no `record_lowering`, as R-ASSIGN's does, so a later evaluation that overwrites the node's `ExprInfo` leaves no durable record: the builder aborts when a node of these kinds has neither (kinds 21) |
 
-Four more records decide how codegen reads a reference at an R-TAIL or R-ASSIGN leaf, and the builder reads them
-too (`src/expr-info.yo`): `is_chain_ref_binding` and `is_chain_ref_binding_leaf`, keyed by **token**;
-`is_repoint_value_source` and `is_reference_read_init`, keyed by node id. A token is class I's key, so for these
-two the builder checks the answer instead of trusting it:
+`scripts/check-yir-records.sh` fails when a function records a lowering that the head of
+`src/evaluator/yir-build/lowered.yo` does not name. A closure's `clone()` has no such record: its own node
+carries the new capture record (`capture_field_inits`), so it is lowered as an aggregate.
+
+**A clause that runs is no recorded lowering.** A run-time `requires` or `ensures` is spliced into the body as
+`cond({ P } => (), true => panic)`, and `note_clause_check` records its clause by the token of the guard's head,
+whose handle every fresh-id copy of the body keeps. The builder lowers it as `check(kind, P, clause)`. The exit
+binding of a function that returns a reference (`_bind_contract_exit_reference`) is an ordinary local that the
+clauses read.
+
+Four more records decide how codegen spells a reference at an R-TAIL or R-ASSIGN leaf (`src/expr-info.yo`):
+`is_chain_ref_binding` and `is_chain_ref_binding_leaf`, keyed by **token**; `is_repoint_value_source` and
+`is_reference_read_init`, keyed by node id. The builder reads none of them. They say whether the C of a leaf is
+the pointer `p` or the place `(*p)`, and in the lowered form that is a type: `is_reference_read` says which
+reading the evaluator gave the node, and a slot with one `&` more than the node takes the reference the place is
+seen through. The check below refuses a wrong reading.
 
 **The place-type check.** For every lowered place the builder computes its type from the local's slot type and the
 path, and aborts when it differs from the node's `ExprInfo.ty`. `r` and `r.deref-ref` are the same atom in the
@@ -349,18 +372,21 @@ local is an index and cannot fail to resolve.
 - **The scrutinee** (decision 26). Consuming: `scrut = use(move e)` into a `hidden` local. `match(&e, …)` and
   `match(&mut e, …)`: `scrut = ref(mode, e)`, and a temporary `e` is lent. A scrutinee that is a reference binding
   is matched through it (`deref-ref`). A `Copy` one is copied.
-- **Per arm tried, in this order: the test, the bindings, the guard, `branch`.** The test is the arm's recorded
-  one (`lowered_to` on the arm's info), as `read`s of the discriminant and compared places. The bindings are made
+- **Per arm tried, in this order: the test, the bindings, the guard, `branch`.** The test is made from the arm's
+  compiled pattern (`lookup_match_arms`): a `discriminant` and a `branch` per variant pattern, and for a constant or
+  a range the comparison the evaluator typed over a hidden subject (no arm has a `lowered_to`). When each variant of
+  one enum place has an arm that needs no second look, the match is one `branch` on the variant. The bindings are made
   before the guard runs, and an arm whose guard fails hands the scrutinee to the next arm, which binds again
   (`match.yo`, `_commit_guard_copies`); a guard may copy a binding and may not move one (`reject_guard_moves`).
   The guard is a one-expression block.
 - **The bindings**, each an `assign` to a local:
   a consuming arm `b = use(move scrut.path)`; a binding below a `Box`, `Rc` or `Arc` pattern
   (`_ArmOwnership.borrowed`) `b = ref(&, scrut.path)`; a borrowed scrutinee `b = ref(mode, e.path)`, and a
-  payload that is itself a reference `b = use(copy e.path)`; `(x := p)` a copy. The parts a consuming pattern does
+  payload that is itself a reference `b = use(copy e.path)`; `(x := p)` a copy where the type is `Copy`, and where the
+  arm owns the value a move, after which `p` looks into `x`. The parts a consuming pattern does
   not bind are `hidden` locals dropped when the arm is entered (`unbound`), and a handle the pattern looks through
   is one kept to the arm's end (`keeps`).
-- **A scrutinee known at compile time** selects one arm and only that arm is lowered; its payload names are
+- **A scrutinee known at compile time** selects one arm (`lookup_match_pick`) and only that arm is lowered; its payload names are
   run-time locals (`MATCH_PATTERN_MATCHING.known-scrutinee`). The facts are built after evaluation, so a folded
   `match` is straight-line steps (class E).
 
@@ -372,8 +398,22 @@ once, by `relate`. There is no table of "what a payload holds".
 - **In the body.** Every origin position of a parameter's type and of the result type is a named origin: a declared
   name is itself; an elided position of a parameter is a fresh rigid one (O2); an elided position written in the
   result is one named origin `R` with `known(N ⊆ R)` for every position `N` of the reference-holding parameters
-  (O2's union). A position inside a type variable or `Self` is that variable's own, the same in every occurrence,
-  and gets no union.
+  (O2's union). A position inside a type variable or `Self` is that variable's own, the same in every occurrence.
+  Corrected 2026-12-24: it is in the union too (the first text said it "gets no union"). In
+  `f :: (fn(generic(T : Type), t : &T, where(T <: Tr)) -> &i32)(t.get())` at a `T` that holds a `&x`, the result can
+  be that `&x`; without `known(T's position ⊆ R)` the body is E0923, and without the flow at the call `x` could be
+  written while the result lives, which the checker refuses today (E0911) and Rust does too (a well-formed `&'a T`
+  gives `T: 'a`). Both halves are rows: `tests/origins/unsound/elided-result-of-a-type-variable.yo` and `-pos.yo`.
+- **A result under a reference (added 2026-12-24).** An elided position of the result that is invariant and stands
+  below a reference is not `R`. In `slot :: (fn(p : &mut Option(&i32)) -> &mut Option(&i32))(p)` it types a place of
+  the caller's, and `put(slot(&mut s), &y)` stores into `s`. It is one origin of its own, with `known` both ways
+  between it and each invariant position of the parameters, so what is stored through the result reaches the
+  argument. When the parameters have no such position it is `R`.
+- **A type variable that only the result has (added 2026-12-24)**: `C` of `collect`, `R` of a `Fn() -> R`. Each of its
+  positions holds what every parameter's do: `known(N ⊆ C's position)` in the body, a flow at the call. As first
+  written it got a fresh variable and nothing else, and `s.split_whitespace().collect(ArrayList(&str))` held no loan
+  of `s`. `result_unions` (`relate.yo`) is the one answer to both rows, for the body and for the call. A closure's
+  capture record counts as one parameter.
 - **At a call.** The signature read is the **definition's** (`original_func_value`), never a specialization's
   slots (class S). Each declared origin parameter, each elided position and each position of a type argument gets
   one fresh variable for the call; every operand's type is related to its instantiated parameter type and the
@@ -585,7 +625,11 @@ mode from its holder. **Expressed by choice 3, with no rule of its own.**
 
 An origin under a cell is invariant (K1): `relate` emits an equality, so a holder lent `&` to a callee that may
 store through the cell is in one class with the callee's instantiated position, and what the other operands carry
-reaches the holder at the `call` step. That is `lend_through`'s write-back.
+reaches the holder at the `call` step. That is `lend_through`'s write-back. Where the signature elides both, nothing
+relates the operand to the cell (`set :: (fn(self : &Uc, v : Option(&i32)) -> unit)` with an `UnsafeCell` in `Uc`), and
+the store is in unsafe code, which no body shows. So a call adds the flows (2026-12-24): through a `&` to a type with an
+`UnsafeCell` in it, each position of another parameter flows into each invariant position of the pointee that has its
+type (`_cell_stores`, `derive.yo`; `_slot_may_store_through` is the checker's).
 
 ### 6.3 The capture rules
 
@@ -624,7 +668,10 @@ scanned, and a pattern binding, a destructured name and an operator's result are
 
 - Origins in types and signatures: O1 well-formedness, O2 elision, whether an impl member's origins fit its trait
   member's (O7-c, [`VERDICTS-131`](../verdicts/VERDICTS-131-what-an-impl-member-may-return.md)). The pass checks a
-  body against the named origins it is handed. A wrong signature is not found by it (§7, rows 2 and 13).
+  body against the named origins it is handed. A wrong signature is not found by it (§7, rows 2 and 13). A function
+  value at a slot of a function type is the same question, one signature against another (`fn-value-static-param-at-slot`,
+  `-static-result-at-slot`, `-related-params-at-slot` in `tests/origins/unsound/`): the evaluator compares them, and the
+  operand's type in the body is the slot's (added 2026-12-24).
 - `Escapable`, `Send`, `Sync` (E0909); a write through a `&` borrow (E0908) or an `Rc` (E0919); the `mut` markers
   (E0917); a `mut(G)` lent to a call (E0916); moves (E0901, E0907); the reference read rule (E0926). **The codes
   the pass owns are E0910, E0911, E0912, E0923 and E0942**, and no other.
@@ -788,8 +835,16 @@ freed memory; this lane did not repeat the sanitizer runs); every program of row
   rules of its own (`lookup_skipped_operand_drops`, `lookup_immediate_old_value_drop`, the lent-temporary flush,
   the arm-end and exit lists). The step pin's order, the `&&`/`||` drops, the contract lowerings and `try` were
   read at their recording sites and not traced through codegen.
-- **Module-level initializers** are not function bodies and do not come through the hook. Whether one can hold a
-  loan the checker judges today was not read; B1's coverage gate decides it.
+- **Module-level initializers** (settled 2026-12-24). Each statement the module walk records for the module's
+  initialization (`x := e`, `(x : T) = e`, `x = e` on a global) is one body of kind `init`, lowered by a hook of its
+  own in the module walk (`yir_module_statement`), and the pass runs on it as on any body. Today it can hold few
+  loans: a global's type carries no origin but `static` (E0909), a named borrow (`y := &p`) is refused outside a
+  function body, and a binding inside an initializer's block is judged as a global, so it can hold no reference,
+  cannot be moved, and cannot be lent when it is `mut` (E0916). What is left are the borrows lent to calls, which the
+  checker judges there (E0910), and the references a `match` binds. No program was found that the checker accepts
+  there and that is unsound. When a block's bindings become locals
+  (`issues/2026-12-24-a-local-of-a-module-level-initializers-block-is-undeclared-in-the-c.md`), an initializer holds
+  the loans a function body does, and the pass needs no change.
 - **The codes and sites.** E0910 against E0911 and E0912 against E0911 are decided by different facts than
   today. Hence the `code` and `site` kinds.
 - **Reasons to stop.** The ruling's first, a rule of the design with no fact: §6 found none by reading, and the

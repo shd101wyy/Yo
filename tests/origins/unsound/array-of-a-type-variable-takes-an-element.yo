@@ -1,0 +1,21 @@
+// expect: E0911
+// `f` stores what `x` holds in the array.
+// issues/fixed/2026-12-24-an-array-of-a-type-parameter-gives-its-caller-nothing.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+S :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E, w : i32));
+f :: (fn(generic(T : Type), d : &mut Array(Option(T), usize(2)), x : &S(T), where(T <: Copy)) -> unit)({
+  d(usize(0)) = .Some(x.v);
+});
+main :: (fn() -> unit)({
+  a := Box.new(i32(1));
+  mut(o) := Option(&i32).Some(&a.*);
+  {
+    b := Box.new(i32(2));
+    mut(l) := [Option(&i32).None, Option(&i32).None];
+    f(&mut l, &S(&i32)(v : &b.*, w : i32(1)));
+    o = l(usize(0));
+  };
+  match(o, .Some(r) => println(r), .None => ());
+});
+export(main);

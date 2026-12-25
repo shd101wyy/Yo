@@ -6,7 +6,7 @@
 >
 > **Placed 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** CP0 and then CP2f are one of the ordered themes of the 0.3.x series in [`ROADMAP`](../ROADMAP.md) ("Fast programs"), with no release number.
 
-> **Trued 2026-12-16:** VBD closed in v0.2.82 and still no CP item has landed (no commit since 2026-10-10 names one). Unscheduled: [`POST_VBD_PLAN`](POST_VBD_PLAN.md) lane C, with no release in the roadmap.
+> **Trued 2026-12-16:** VBD closed in v0.2.82 and still no CP item has landed (no commit since 2026-10-10 names one). Unscheduled then; placed 2026-12-22 (the note above).
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: deferred until VBD completes (maintainer: no perf work during VBD); nothing landed. Superseded in part 2026-11-07: CP2c and CP2e are void (decision 46 `Rc` read-only; decision 48 no collector), CP2d is built (`RefCell`), CP2b retargets to G2's `impl(&C, IntoIterator)` cursors, CP1a builds on `&mut T` (decision 43). Entry points after VBD: CP0, then CP2f.
 

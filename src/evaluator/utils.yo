@@ -12166,8 +12166,8 @@ _generic_call_result_origin_names :: (fn(call : &AstExpr, meta_ty : &TypeValue, 
   names
 });
 /// The identities of the type variables (`generic(T : Type)`'s `SomeT`s) a
-/// definition's slot type mentions, through type arguments and tuple fields,
-/// and through references when `through_refs`. A by-value result holds the
+/// definition's slot type mentions, through type arguments, tuple fields and
+/// elements, and through references when `through_refs`. A by-value result holds the
 /// binders it mentions outside every reference (`-> Option(T)` holds `T`'s
 /// references; `-> Option(&(T, p))` points where `p` says).
 type_var_ids_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u32, through_refs : bool) -> unit)({
@@ -12193,6 +12193,8 @@ type_var_ids_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u3
         match(tv_eargs.get(ei), .Some(ea) => type_var_ids_of(&ea, out, depth + u32(1), through_refs), .None => ());
       });
     },
+    Rc(.Array(element : tv_el)) => type_var_ids_of(&tv_el.*, out, depth + u32(1), through_refs),
+    Rc(.SliceT(tv_el)) => type_var_ids_of(&tv_el.*, out, depth + u32(1), through_refs),
     Rc(.Tuple({ field_types : tv_fields })) => {
       (fi : usize) = usize(0);
       while(fi < tv_fields.len(), fi = (fi + usize(1)), {
@@ -16337,6 +16339,9 @@ value_origin_names :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) 
       .Some(rt) => match(
         get_variables_from_env(env, rt.place.root_name.clone()).last().cloned(),
         .Some(rv) => cond(
+          _is_own_frame_parameter_place(&rv, &rt.place, env) => if(!out.contains(&rv.*.name), {
+            out.push(rv.*.name.clone());
+          }),
           is_body_parameter(&rv, env) => origin_param_names_of(&match(param_declared_origin_slot(&rv, env, ctx), .Some(ds) => ds, .None => variable_slot_type(&rv)), &mut out, u32(0)),
           !rv.*.is_module_level() => match(
             borrow_capture_outer(rv.*.id()),
@@ -16612,7 +16617,7 @@ _bind_join_subset_check :: (fn(variable : &Variable, holder_ty : &TypeValue, hol
         (rt_is_local : bool) = if(rt.place.own_storage, {
           rt_names.push(rt.place.root_name.clone());
           true
-        }, _subset_root_names_into(&rt.place.root_name, env, ctx, &mut rt_names, u32(0)));
+        }, _subset_root_names_into(&rt.place, env, ctx, &mut rt_names, u32(0)));
         (ni : usize) = usize(0);
         while(!(rt.place.path_only && rt_is_local) && (ni < rt_names.len()), {
           v_name := match(rt_names.get(ni).cloned(), .Some(n) => n, .None => String.new());
@@ -16628,15 +16633,29 @@ _bind_join_subset_check :: (fn(variable : &Variable, holder_ty : &TypeValue, hol
   });
   .Ok(())
 });
-/// The names a value rooted at the binding `name` holds, for a holder's
-/// containment check: a parameter's slot names; a capture-list borrow's
+/// `place`, rooted at the parameter `v` of the body being evaluated, is `v`'s own
+/// storage: a parameter taken by value is a place of this function's frame, which
+/// ends with the call, as a local of the body is. Not a place `v` only led to.
+_is_own_frame_parameter_place :: (
+  fn(
+    v : &Variable,
+    place : &LocalBorrowPlace,
+    env : &Environment,
+    ensures(!r || !place.path_only)
+  ) -> (r : bool)
+)(
+  !place.path_only && (is_body_parameter(v, env) && !t_slot_is_borrow(&variable_slot_type(v)))
+);
+/// The names a value rooted at the place `at` holds, for a holder's
+/// containment check: a parameter's slot names, or its own when the place is
+/// its own storage (`_is_own_frame_parameter_place`); a capture-list borrow's
 /// outer place; a local reference binding's referents, each named the same
 /// way (`r := &x` holds `x`: a holder declared over `x` accepts `.Some(r)`);
-/// else the local itself. `true` when a local of this function is among
+/// else the local itself. `true` when a place of this function's frame is among
 /// them (a store through a parameter is E0912 then).
 _subset_root_names_into :: (
   fn(
-    name : &String,
+    at : &LocalBorrowPlace,
     env : &Environment,
     ctx : &EvalContext,
     names : &mut ArrayList(String),
@@ -16647,8 +16666,12 @@ _subset_root_names_into :: (
 )({
   (is_local : bool) = false;
   match(
-    get_variables_from_env(env, name.clone()).last().cloned(),
+    get_variables_from_env(env, at.root_name.clone()).last().cloned(),
     .Some(rv) => cond(
+      _is_own_frame_parameter_place(&rv, at, env) => {
+        names.push(rv.*.name.clone());
+        is_local = true;
+      },
       is_body_parameter(&rv, env) => origin_param_names_of(&match(param_declared_origin_slot(&rv, env, ctx), .Some(ds) => ds, .None => variable_slot_type(&rv)), names, u32(0)),
       !rv.*.is_module_level() => match(
         borrow_capture_outer(rv.*.id()),
@@ -16662,7 +16685,7 @@ _subset_root_names_into :: (
           }, {
             (ri : usize) = usize(0);
             while(ri < referents.len(), ri = (ri + usize(1)), {
-              if((referents(ri).place.root_name != name.*) && recur(&referents(ri).place.root_name, env, ctx, names, depth + u32(1)), {
+              if((referents(ri).place.root_name != at.root_name) && recur(&referents(ri).place, env, ctx, names, depth + u32(1)), {
                 is_local = true;
               });
             });
@@ -19908,6 +19931,29 @@ _invariant_type_argument_pairs :: (
 _ctor_param_name_at :: (fn(ty : &TypeValue, i : usize) -> Option(String))(
   match(_ctor_value_of(ty), .Some(Rc(.FuncVal(cp_fv, _))) => cp_fv.*.params.get(i).cloned(), _ => Option(String).None)
 );
+/// The names of the origin parameters of the constructor that made the
+/// instance `ty`, by type argument: the parameter's name where the argument
+/// is an origin (a spelled or elided set, or an `Origin` variable), and an
+/// empty string where it is a type or the constructor is not registered.
+/// Empty for a type that is no struct or enum. It is what the loan-facts
+/// pass's type walk asks of the evaluator (`OriginParamsFn` in
+/// `loans/relate.yo`): a field that spells `p` is then read as the argument
+/// at `p`'s place and not as any origin argument of the instance.
+ctor_origin_param_names :: (
+  fn(
+    ty : &TypeValue,
+    ensures(match(ty, Rc(.Struct({ id : _ })) => true, Rc(.EnumT({ id : _ })) => true, _ => (names.len() == usize(0))))
+  ) -> (names : ArrayList(String))
+)({
+  mut(names) := ArrayList(String).new();
+  tas := match(ty, Rc(.Struct({ type_arguments : st_a })) => Rc.clone(st_a), Rc(.EnumT({ type_arguments : en_a })) => Rc.clone(en_a), _ => return(names));
+  (mut(i) : usize) = usize(0);
+  while(i < tas.len(), i = (i + usize(1)), {
+    is_origin := match(tas.get(i), .Some(arg) => match(&arg, Rc(.OriginSet(_, _)) => true, Rc(.SomeT({ parent_type : kind })) => is_origin_kind(kind), _ => false), .None => false);
+    names.push(if(is_origin, match(_ctor_param_name_at(ty, i), .Some(name) => name, .None => String.new()), String.new()));
+  });
+  names
+});
 /// The registered type constructor whose call produced the instance `ty`
 /// (`_ctor_param_name_at`'s lookup); `.None` for any other type or an
 /// unregistered constructor.
@@ -20632,5 +20678,6 @@ export(
   is_projection_result_value
 );
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
+export(ctor_origin_param_names);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);
 export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, place_root_binding, place_root_require_writable);

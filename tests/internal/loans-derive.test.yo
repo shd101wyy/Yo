@@ -1,0 +1,783 @@
+//! Tests for `src/evaluator/loans/derive.yo`: from a finished body to the
+//! tables of the loan-facts pass. The bodies are built by hand, statement by
+//! statement, as the builder makes them, and the tables are compared as text
+//! (`facts_text`): `_2.0` is position 0 of local 2, `'xs` a named origin,
+//! `s1?0` the first variable that statement 1 makes. Each name says the row of
+//! `plans/backlog/LOAN_FACTS_PASS.md` it pins.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, some_t_bounds, t_reference, t_reference_with_origin, t_origin_named, t_slice } :: import("../../src/types/definitions.yo");
+{ t_unit, t_bool, t_i32, t_i64, t_usize, t_type, t_ptr, t_array, t_some_t, t_dyn_simple, t_trait_simple, t_fn_trait_simple, t_future_trait_simple } :: import("../../src/types/creators.yo");
+{ register_type_decl_module } :: import("../../src/types/guards.yo");
+{ CaptureBorrow, register_capture_borrows } :: import("../../src/types/utils.yo");
+{ Token, placeholder_token } :: import("../../src/token.yo");
+{ BodyBuilder, TypeArg, BodyKey, BodyKind, LocalKind, LocalId, OriginKind, PlaceId, Step, OwnKind, Operand, OperandList, AggregateKind, CastKind, Rvalue, Callee, ClosureTrait, RuntimeFn, Stmt, SuspendKind, Provenance } :: import("../../src/yir/body.yo");
+{ OriginParamsFn } :: import("../../src/evaluator/loans/relate.yo");
+{ facts_text } :: import("../../src/evaluator/loans/facts.yo");
+{ derive_facts, derive_error_text } :: import("../../src/evaluator/loans/derive.yo");
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+_strs :: (fn(text : &(str, static)) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  mut(word) := String.new();
+  bytes := String.from(text);
+  (mut(i) : usize) = usize(0);
+  while(i < bytes.len(), i = (i + usize(1)), {
+    c := bytes.byte_at(i);
+    if(c == u8(32), {
+      out.push(word.clone());
+      word = String.new();
+    }, word.push_byte(c));
+  });
+  if(!word.is_empty(), out.push(word));
+  out
+});
+_one :: (fn(a : &TypeValue) -> ArrayList(TypeValue))({
+  mut(out) := ArrayList(TypeValue).new();
+  out.push(Rc.clone(a));
+  out
+});
+_two :: (fn(a : &TypeValue, b : &TypeValue) -> ArrayList(TypeValue))({
+  mut(out) := _one(a);
+  out.push(Rc.clone(b));
+  out
+});
+_none :: (fn() -> ArrayList(TypeValue))(ArrayList(TypeValue).new());
+_ref_ty :: (fn(t : &TypeValue) -> TypeValue)(t_reference(t, false));
+_mut_ty :: (fn(t : &TypeValue) -> TypeValue)(t_reference(t, true));
+_ref_in :: (fn(t : &TypeValue, names : &(str, static)) -> TypeValue)(t_reference_with_origin(t, false, &t_origin_named(&shared_list(_strs(names)))));
+_struct :: (fn(id : &(str, static), name : &(str, static), ctor : &(str, static), labels : &(str, static), fields : ArrayList(TypeValue), args : ArrayList(TypeValue), newtype_ : bool) -> TypeValue)(
+  Rc.new(TypeValueNode.Struct(String.from(id), String.from(name), shared_list(_strs(labels)), shared_list(fields), false, false, newtype_, String.from(ctor), shared_list(args), false))
+);
+_opt :: (fn(t : &TypeValue) -> TypeValue)({
+  mut(variants) := ArrayList(SharedList(TypeValue)).new();
+  variants.push(no_types());
+  variants.push(shared_list(_one(t)));
+  mut(labels) := ArrayList(SharedList(String)).new();
+  labels.push(no_labels());
+  labels.push(shared_list(_strs("value")));
+  mut(discriminants) := ArrayList(i64).new();
+  discriminants.push(i64(0));
+  discriminants.push(i64(1));
+  Rc.new(TypeValueNode.EnumT(String.from("option_t"), String.from("Option"), shared_list(_strs("None Some")), shared_list(variants), Option(String).None, shared_list(labels), shared_list(discriminants), false, false, shared_list(_one(t))))
+});
+_list :: (fn(t : &TypeValue) -> TypeValue)(_struct("list_t", "ArrayList(T)", "ctor_list", "_ptr _length", _two(&_opt(&t_ptr(t)), &t_usize()), _one(t), false));
+_box :: (fn(t : &TypeValue) -> TypeValue)(_struct("box_t", "Box(T)", "ctor_box", "_cell", _one(&t_ptr(t)), _one(t), true));
+/// `fn(generic(T), labels(i) : params(i)) -> result`.
+_func :: (fn(binders : &(str, static), labels : &(str, static), origins : &(str, static), params : ArrayList(TypeValue), result : &TypeValue) -> TypeValue)(
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      shared_list(params),
+      no_types(),
+      no_types(),
+      Rc.clone(result),
+      Rc.new(
+        FuncMeta(
+          forall_labels : shared_list(_strs(binders)),
+          param_labels : shared_list(_strs(labels)),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : Option(String).None,
+          extern_name : Option(String).None,
+          variadic_label : Option(String).None,
+          variadic_comptime : false,
+          origin_labels : Option(SharedList(String)).Some(shared_list(_strs(origins)))
+        )
+      ),
+      no_types()
+    )
+  )
+);
+_fn_trait :: (fn(name : &(str, static), labels : &(str, static), params : ArrayList(TypeValue), result : &TypeValue) -> TypeValue)(
+  Rc.new(TypeValueNode.FnTraitT(String.from(name), shared_list(_strs(labels)), shared_list(params), Rc.clone(result), no_labels(), no_types()))
+);
+_impl :: (fn(bound : &TypeValue) -> TypeValue)({
+  mut(levels) := ArrayList(usize).new();
+  levels.push(usize(0));
+  Rc.new(TypeValueNode.SomeT(String.from("impl_id"), String.from("Impl"), usize(0), t_type(), some_t_bounds(_one(bound), levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).None, Option(TypeValue).None))
+});
+_closure_ty :: (fn() -> TypeValue)(_impl(&_fn_trait("Fn", "", _none(), &t_unit())));
+_dyn :: (fn() -> TypeValue)(t_dyn_simple(_one(&t_trait_simple(&String.from("Tr")))));
+// ---------------------------------------------------------------------------
+// Bodies
+// ---------------------------------------------------------------------------
+_tok :: (fn() -> Token)(placeholder_token());
+_why :: (fn() -> Provenance)(Provenance(node : .None, written : .None, token : _tok(), reason : .None));
+_new :: (fn(result : &TypeValue) -> BodyBuilder)(BodyBuilder.new(BodyKey(root : usize(0), at : _tok(), instance : String.new()), String.from("b"), BodyKind.Function, result, &_tok()));
+_local :: (fn(b : &mut BodyBuilder, ty : &TypeValue) -> LocalId)(b.add_local(LocalKind.Named, ty, .None, &_tok()));
+/// A parameter whose position 0 is the named origin `name`.
+_param :: (fn(b : &mut BodyBuilder, ty : &TypeValue, name : &(str, static)) -> LocalId)({
+  l := b.add_local(LocalKind.Param, ty, .Some(String.from(name)), &_tok());
+  o := b.add_origin(String.from(name), OriginKind.Param);
+  b.add_position_origin(l, u32(0), o);
+  l
+});
+_at :: (fn(b : &mut BodyBuilder, l : LocalId, step : Step) -> PlaceId)({
+  whole := b.place_of(l);
+  b.project(whole, step)
+});
+_ops :: (fn(b : &mut BodyBuilder, locals : &ArrayList(LocalId)) -> OperandList)({
+  mut(list) := ArrayList(Operand).new();
+  (mut(i) : usize) = usize(0);
+  while(i < locals.len(), i = (i + usize(1)), {
+    p := b.place_of(locals(i));
+    list.push(Operand.Move(p));
+  });
+  b.operand_list(&list)
+});
+_l0 :: (fn() -> ArrayList(LocalId))(ArrayList(LocalId).new());
+_l1 :: (fn(a : LocalId) -> ArrayList(LocalId))({
+  mut(out) := _l0();
+  out.push(a);
+  out
+});
+_l2 :: (fn(a : LocalId, c : LocalId) -> ArrayList(LocalId))({
+  mut(out) := _l1(a);
+  out.push(c);
+  out
+});
+/// `into = move from`.
+_use :: (fn(b : &mut BodyBuilder, into : LocalId, from : LocalId) -> unit)({
+  d := b.place_of(into);
+  s := b.place_of(from);
+  _s := b.assign(d, Rvalue.Use(operand : Operand.Move(s)), _why());
+});
+/// `into = &place`, `into = &mut place`.
+_lend :: (fn(b : &mut BodyBuilder, into : LocalId, place : PlaceId, is_mut : bool) -> unit)({
+  d := b.place_of(into);
+  _s := b.assign(d, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), _why());
+});
+_cast :: (fn(b : &mut BodyBuilder, into : LocalId, from : LocalId, kind : CastKind) -> unit)({
+  d := b.place_of(into);
+  s := b.place_of(from);
+  ty := Rc.clone(b.body.locals(usize(into)).ty);
+  _s := b.assign(d, Rvalue.Cast(kind : kind, operand : Operand.Move(s), ty : ty), _why());
+});
+_make :: (fn(b : &mut BodyBuilder, into : LocalId, kind : AggregateKind, ty : &TypeValue, parts : &ArrayList(LocalId)) -> unit)({
+  d := b.place_of(into);
+  ops := _ops(b, parts);
+  _s := b.assign(d, Rvalue.Aggregate(kind : kind, ty : Rc.clone(ty), operands : ops), _why());
+});
+_call :: (fn(b : &mut BodyBuilder, into : LocalId, callee : Callee, args : &ArrayList(LocalId)) -> unit)({
+  d := b.place_of(into);
+  ops := _ops(b, args);
+  _s := b.assign(d, Rvalue.Call(callee : callee, args : ops), _why());
+});
+/// A callee whose binders are all named `T` or `U`, in this order.
+_direct :: (fn(b : &mut BodyBuilder, def_sig : &TypeValue, types : ArrayList(TypeValue)) -> Callee)({
+  mut(args) := ArrayList(TypeArg).new();
+  (mut(i) : usize) = usize(0);
+  while(i < types.len(), i = (i + usize(1)), {
+    args.push(TypeArg(name : if(i == usize(0), String.from("T"), String.from("U")), ty : Rc.clone(types(i))));
+  });
+  Callee.Direct(f : b.add_fn(String.from("f"), String.from("f"), def_sig, def_sig, &args, .None))
+});
+_moved :: (fn(b : &BodyBuilder, l : LocalId) -> Operand)(Operand.Move(b.place_of(l)));
+_no_params :: (fn() -> Option(OriginParamsFn))(Option(OriginParamsFn).None);
+_facts_of :: (fn(b : BodyBuilder) -> String)({
+  body := b.finish();
+  match(derive_facts(&body, _no_params()), .Ok(f) => facts_text(&body, &f), .Err(e) => derive_error_text(&e))
+});
+_same :: (fn(actual : String, expected : &(str, static), what : &(str, static)) -> unit)(
+  if(actual != String.from(expected), {
+    println(&`${what}: expected\n${expected}\ngot\n${actual}`);
+    assert(false, what);
+  })
+);
+// ---------------------------------------------------------------------------
+// §5.7
+// ---------------------------------------------------------------------------
+test("§5.7 `pick`: the loans and the flows the section lists", {
+  xs_ty := _list(&t_i32());
+  t := t_some_t(&String.from("T"), usize(1));
+  first_mut := _func("T", "self", "", _one(&_mut_ty(&_list(&t))), &_mut_ty(&t));
+  push_ := _func("T", "self value", "", _two(&_mut_ty(&_list(&t)), &t), &t_unit());
+  mut(b) := _new(&_mut_ty(&t_i32()));
+  xs := _param(&mut b, &_mut_ty(&xs_ty), "xs");
+  c := b.add_local(LocalKind.Param, &t_bool(), .Some(String.from("c")), &_tok());
+  ret := b.add_origin(String.from("ret"), OriginKind.Result);
+  b.add_position_origin(u32(0), u32(0), ret);
+  b.add_known(u32(0), ret);
+  r := _local(&mut b, &_mut_ty(&t_i32()));
+  t0 := _local(&mut b, &_mut_ty(&xs_ty));
+  t1 := _local(&mut b, &_mut_ty(&xs_ty));
+  t2 := _local(&mut b, &_mut_ty(&xs_ty));
+  lent := _at(&mut b, xs, Step.DerefRef(is_mut : true));
+  lend :=
+    (fn(b : &mut BodyBuilder, into : LocalId, place : PlaceId) -> unit)({
+      at := b.new_label();
+      d := b.place_of(into);
+      _s := b.assign(d, Rvalue.Ref(is_mut : true, place : place, activation : .Some(at)), _why());
+      b.bind(at);
+    });
+  // s0, s1: `r := xs.first_mut()`.
+  lend(&mut b, t0, lent);
+  f := _direct(&mut b, &first_mut, _one(&t_i32()));
+  _call(&mut b, r, f, &_l1(t0));
+  // s2: `if(c, …)`; s3, s4: `return(r)`.
+  yes := b.new_label();
+  no := b.new_label();
+  mut(labels) := ArrayList(u32).new();
+  labels.push(yes);
+  labels.push(no);
+  c_place := b.place_of(c);
+  _b := b.branch(Operand.Copy(c_place), &labels, _why());
+  b.bind(yes);
+  _use(&mut b, u32(0), r);
+  _r := b.push(Stmt.Return, _why());
+  b.bind(no);
+  // s5, s6: `xs.push(0)`.
+  lend(&mut b, t1, lent);
+  zero := b.add_const(usize(0), &t_i32(), String.from("0"));
+  g := _direct(&mut b, &push_, _one(&t_i32()));
+  mut(args) := ArrayList(Operand).new();
+  args.push(_moved(&b, t1));
+  args.push(Operand.Const(zero));
+  list := b.operand_list(&args);
+  _s := b.eval(Rvalue.Call(callee : g, args : list), _why());
+  // s7, s8: `xs.last_mut()`.
+  lend(&mut b, t2, lent);
+  h := _direct(&mut b, &first_mut, _one(&t_i32()));
+  _call(&mut b, u32(0), h, &_l1(t2));
+  _e := b.push(Stmt.Return, _why());
+  _same(
+    _facts_of(b),
+    "L0 s0 &mut _1.*mut -> _4.0 until s1\nL1 s5 &mut _1.*mut -> _5.0 until s6\nL2 s7 &mut _1.*mut -> _6.0 until s8\ns0 'xs -> _4.0\ns1 _4.0 -> s1?0\ns1 s1?0 -> s1?1\ns1 s1?1 -> _3.0\ns3 _3.0 -> 'ret\ns5 'xs -> _5.0\ns6 _5.0 -> s6?0\ns7 'xs -> _6.0\ns8 _6.0 -> s8?0\ns8 s8?0 -> s8?1\ns8 s8?1 -> 'ret\n",
+    "pick"
+  );
+});
+// ---------------------------------------------------------------------------
+// `ref`
+// ---------------------------------------------------------------------------
+test("§5.3 R1: a reborrow takes the origins of the references it goes through, up to the first `&`", {
+  // `x : &mut &mut i32` and `y : &mut & &mut i32`.
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &_mut_ty(&_mut_ty(&t_i32())));
+  y := _local(&mut b, &_mut_ty(&_ref_ty(&_mut_ty(&t_i32()))));
+  r := _local(&mut b, &_mut_ty(&t_i32()));
+  s := _local(&mut b, &_ref_ty(&t_i32()));
+  mut_step := Step.DerefRef(is_mut : true);
+  x1 := _at(&mut b, x, mut_step);
+  x2 := b.project(x1, mut_step);
+  _lend(&mut b, r, x2, true);
+  y1 := _at(&mut b, y, mut_step);
+  y2 := b.project(y1, Step.DerefRef(is_mut : false));
+  y3 := b.project(y2, mut_step);
+  _lend(&mut b, s, y3, false);
+  _same(
+    _facts_of(b),
+    "L0 s0 &mut _1.*mut.*mut -> _3.0\nL1 s1 &_2.*mut.*.*mut -> _4.0\ns0 _1.1 -> _3.0\ns0 _1.0 -> _3.0\ns1 _2.2 -> _4.0\ns1 _2.1 -> _4.0\n",
+    "both"
+  );
+});
+test("§3 variance: what a place holds is behind its `&` by a flow and behind its `&mut` by an equality", {
+  held := _opt(&_ref_ty(&t_i32()));
+  mut(b) := _new(&t_unit());
+  h := _local(&mut b, &held);
+  r := _local(&mut b, &_ref_ty(&held));
+  m := _local(&mut b, &_mut_ty(&held));
+  whole := b.place_of(h);
+  _lend(&mut b, r, whole, false);
+  _lend(&mut b, m, whole, true);
+  _same(_facts_of(b), "L0 s0 &_1 -> _2.0\nL1 s1 &mut _1 -> _3.0\ns0 _1.0 -> _2.1\ns1 _1.0 = _3.1\n", "both");
+});
+test("§4.1 an identifier: a loan of an unmarked global is of nothing, one of a `mut` global is a loan", {
+  mut(b) := _new(&t_unit());
+  g := b.add_local(LocalKind.Global, &t_i32(), .Some(String.from("G")), &_tok());
+  m := b.add_local(LocalKind.GlobalMut, &t_i32(), .Some(String.from("M")), &_tok());
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  s := _local(&mut b, &_ref_ty(&t_i32()));
+  gp := b.place_of(g);
+  mp := b.place_of(m);
+  _lend(&mut b, r, gp, false);
+  _lend(&mut b, s, mp, false);
+  _same(_facts_of(b), "L0 s1 &_2 -> _4.0\n", "the `mut` one");
+});
+test("§4.1 raw pointers: a place through `deref-raw` takes no loan and gives no origin", {
+  mut(b) := _new(&t_unit());
+  p := _local(&mut b, &t_ptr(&_ref_ty(&t_i32())));
+  r := _local(&mut b, &_ref_ty(&_ref_ty(&t_i32())));
+  v := _local(&mut b, &_ref_ty(&t_i32()));
+  at := _at(&mut b, p, Step.DerefRaw);
+  _lend(&mut b, r, at, false);
+  d := b.place_of(v);
+  _s := b.assign(d, Rvalue.Use(operand : Operand.Copy(at)), _why());
+  _same(_facts_of(b), "", "nothing");
+});
+// ---------------------------------------------------------------------------
+// Places
+// ---------------------------------------------------------------------------
+test("§3 a place: a field's positions are the local's, and a store to it is into them", {
+  pair := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(_two(&_ref_ty(&t_i32()), &_ref_ty(&t_i64())))));
+  mut(b) := _new(&t_unit());
+  t := _local(&mut b, &pair);
+  x := _local(&mut b, &_ref_ty(&t_i64()));
+  y := _local(&mut b, &_ref_ty(&t_i64()));
+  second := _at(&mut b, t, Step.Field(i : u32(1)));
+  xp := b.place_of(x);
+  yp := b.place_of(y);
+  _s := b.assign(second, Rvalue.Use(operand : Operand.Copy(xp)), _why());
+  _t := b.assign(yp, Rvalue.Use(operand : Operand.Copy(second)), _why());
+  _same(_facts_of(b), "s0 _2.0 -> _1.1\ns1 _1.1 -> _3.0\n", "the second field");
+});
+test("§3 a place: a payload below a `Box`, an element, a byte", {
+  mut(b) := _new(&t_unit());
+  h := _local(&mut b, &_box(&_opt(&_ref_ty(&t_i32()))));
+  a := _local(&mut b, &t_array(&_ref_ty(&t_i32()), usize(2)));
+  i := _local(&mut b, &t_usize());
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  o := _at(&mut b, h, Step.DerefOwn(handle : OwnKind.Box));
+  payload := b.project(o, Step.Payload(variant : u32(1), i : u32(0)));
+  element := _at(&mut b, a, Step.Index(at : i));
+  rp := b.place_of(r);
+  _s := b.assign(rp, Rvalue.Use(operand : Operand.Copy(payload)), _why());
+  _t := b.assign(rp, Rvalue.Use(operand : Operand.Copy(element)), _why());
+  _same(_facts_of(b), "s0 _1.0 -> _4.0\ns1 _2.0 -> _4.0\n", "both");
+});
+test("§5.3 a field of a union is a step any other field overlaps, in every place of the body", {
+  either := Rc.new(TypeValueNode.Union(String.from("u"), shared_list(_strs("a b")), shared_list(_two(&_ref_ty(&t_i32()), &t_i64()))));
+  pair := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(_two(&t_i32(), &either))));
+  mut(b) := _new(&t_unit());
+  t := _local(&mut b, &pair);
+  r := _local(&mut b, &_mut_ty(&either));
+  // The steps of each place, in a row: `t.1` 0; `t.1.a` 1, 2; `r.*` 3;
+  // `r.*.b` 4, 5. The tuple's field is no union's.
+  second := _at(&mut b, t, Step.Field(i : u32(1)));
+  below := b.project(second, Step.Field(i : u32(0)));
+  seen := _at(&mut b, r, Step.DerefRef(is_mut : true));
+  // No statement names this one.
+  _unread := b.project(seen, Step.Field(i : u32(1)));
+  _s := b.push(Stmt.Read(place : below), _why());
+  _same(_facts_of(b), "union step 2\nunion step 5\n", "each path's own");
+});
+// ---------------------------------------------------------------------------
+// `aggregate`
+// ---------------------------------------------------------------------------
+test("§4.1 a constructor: each operand flows to its field", {
+  pair := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(_two(&_ref_ty(&t_i32()), &_ref_ty(&t_i64())))));
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  y := _local(&mut b, &_ref_ty(&t_i64()));
+  t := _local(&mut b, &pair);
+  o := _local(&mut b, &_opt(&_ref_ty(&t_i32())));
+  _make(&mut b, t, AggregateKind.Tuple, &pair, &_l2(x, y));
+  _make(&mut b, o, AggregateKind.Variant(v : u32(1)), &_opt(&_ref_ty(&t_i32())), &_l1(x));
+  _make(&mut b, o, AggregateKind.Variant(v : u32(0)), &_opt(&_ref_ty(&t_i32())), &_l0());
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?1\ns0 s0?0 -> _3.0\ns0 s0?1 -> _3.1\ns1 _1.0 -> s1?0\ns1 s1?0 -> _4.0\ns2 s2?0 -> _4.0\n", "a tuple, `Some`, `None`");
+});
+test("§4.1 a union literal: its one operand flows to the field it writes", {
+  either := Rc.new(TypeValueNode.Union(String.from("u"), shared_list(_strs("a b")), shared_list(_two(&_ref_ty(&t_i32()), &_ref_ty(&t_i64())))));
+  mut(b) := _new(&t_unit());
+  y := _local(&mut b, &_ref_ty(&t_i64()));
+  u := _local(&mut b, &either);
+  _make(&mut b, u, AggregateKind.Union(i : u32(1)), &either, &_l1(y));
+  _same(_facts_of(b), "s0 _1.0 -> s0?1\ns0 s0?0 -> _2.0\ns0 s0?1 -> _2.1\n", "the second field");
+});
+_borrow_of :: (fn(label : &(str, static), is_mut : bool) -> CaptureBorrow)(
+  CaptureBorrow(label : String.from(label), is_mut : is_mut, root_id : usize(0), root_name : String.from(label), path : ArrayList(String).new(), root_is_value_param : false, through_value : false, assumed : false, site : String.new())
+);
+/// `{ s : &mut slot, rx : &x }`, `slot : Option(&i32)`, `x : &i32`.
+_record :: (fn(id : &(str, static)) -> TypeValue)({
+  mut(bs) := ArrayList(CaptureBorrow).new();
+  bs.push(_borrow_of("s", true));
+  bs.push(_borrow_of("rx", false));
+  register_capture_borrows(String.from(id), &bs);
+  _struct(id, "", "", "s rx", _two(&t_ptr(&_opt(&_ref_ty(&t_i32()))), &t_ptr(&_ref_ty(&t_i32()))), _none(), false)
+});
+test("§5.6 a literal and its slot: `slot`'s position is one with the closure's, and `rx`'s flows into it", {
+  mut(b) := _new(&t_unit());
+  slot := _local(&mut b, &_opt(&_ref_ty(&t_i32())));
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  s := _local(&mut b, &_mut_ty(&_opt(&_ref_ty(&t_i32()))));
+  rx := _local(&mut b, &_ref_ty(&_ref_ty(&t_i32())));
+  c := _local(&mut b, &_closure_ty());
+  sp := b.place_of(slot);
+  xp := b.place_of(x);
+  _lend(&mut b, s, sp, true);
+  _lend(&mut b, rx, xp, false);
+  _make(&mut b, c, AggregateKind.Captures, &_record("capture_d1"), &_l2(s, rx));
+  _same(
+    _facts_of(b),
+    "L0 s0 &mut _1 -> _3.0\nL1 s1 &_2 -> _4.0\ns1 _2.0 -> _4.1\ns2 _3.0 -> s2?0\ns2 _4.0 -> s2?2\ns2 _4.1 -> s2?3\ns2 s2?0 -> _5.0\ns2 s2?2 -> _5.0\ns2 s2?3 -> _5.0\ns0 _1.0 = _3.1\ns2 _3.1 = s2?1\ns2 s2?1 = _5.0\n",
+    "the literal"
+  );
+});
+test("§5.6 a borrow that no entry shows is a fault of the body", {
+  mut(b) := _new(&t_unit());
+  s := _local(&mut b, &_mut_ty(&_opt(&_ref_ty(&t_i32()))));
+  c := _local(&mut b, &_closure_ty());
+  _make(&mut b, c, AggregateKind.Captures, &_record("capture_d2"), &_l1(s));
+  _same(_facts_of(b), "s0: the capture record holds a borrow that no entry shows", "one entry of two");
+  // In the literal's body the record's field is reached as the reference it is.
+  mut(raw) := _new(&t_unit());
+  cap := raw.add_local(LocalKind.Captures, &_record("capture_d3"), .None, &_tok());
+  r := _local(&mut raw, &_ref_ty(&t_i32()));
+  field := _at(&mut raw, cap, Step.Field(i : u32(1)));
+  through := raw.project(field, Step.DerefRaw);
+  rp := raw.place_of(r);
+  _s := raw.assign(rp, Rvalue.Use(operand : Operand.Copy(through)), _why());
+  _same(_facts_of(raw), "s0: a borrowed capture is reached through a raw pointer", "through a raw pointer");
+});
+// ---------------------------------------------------------------------------
+// `cast`
+// ---------------------------------------------------------------------------
+test("§4.1 a cast: a number's and a raw pointer's carry nothing, though the two types differ", {
+  mut(b) := _new(&t_unit());
+  n := _local(&mut b, &t_i32());
+  w := _local(&mut b, &t_i64());
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  p := _local(&mut b, &t_ptr(&t_i32()));
+  _cast(&mut b, w, n, CastKind.IntToInt);
+  _cast(&mut b, p, r, CastKind.RefToPtr);
+  // `atomic_bool(false)`: C converts between a scalar and an extern type.
+  c := _local(&mut b, &Rc.new(TypeValueNode.ExternOpaqueT(String.from("extern_t"), String.from("atomic_bool"))));
+  _cast(&mut b, c, n, CastKind.Foreign);
+  _cast(&mut b, p, c, CastKind.Foreign);
+  _same(_facts_of(b), "", "nothing");
+});
+test("§4.1 a cast: `unsize`, `dyn(p)` and a newtype keep what the operand holds", {
+  arr := t_array(&_ref_ty(&t_i32()), usize(2));
+  new_ := _struct("nt", "N", "", "_value", _one(&_ref_ty(&t_i32())), _none(), true);
+  mut(b) := _new(&t_unit());
+  a := _local(&mut b, &_mut_ty(&arr));
+  s := _local(&mut b, &_mut_ty(&t_slice(&_ref_ty(&t_i32()))));
+  d := _local(&mut b, &_mut_ty(&_dyn()));
+  n := _local(&mut b, &new_);
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  _cast(&mut b, s, a, CastKind.Unsize);
+  _cast(&mut b, d, a, CastKind.DynErase);
+  _cast(&mut b, r, n, CastKind.Transparent);
+  _cast(&mut b, n, r, CastKind.Transparent);
+  _same(_facts_of(b), "s0 _1.0 -> _2.0\ns1 _1.0 -> _3.0\ns2 _4.0 -> _5.0\ns3 _5.0 -> _4.0\ns0 _1.1 = _2.1\ns1 _1.1 = _3.1\n", "all four");
+});
+// ---------------------------------------------------------------------------
+// `call`
+// ---------------------------------------------------------------------------
+test("§4.6 a call: each position of a type argument has one variable, the same in every slot", {
+  t := t_some_t(&String.from("T"), usize(1));
+  sig := _func("T", "a b", "", _two(&t, &t), &t);
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  y := _local(&mut b, &_ref_ty(&t_i32()));
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  f := _direct(&mut b, &sig, _one(&_ref_ty(&t_i32())));
+  _call(&mut b, r, f, &_l2(x, y));
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?0\ns0 s0?0 -> _3.0\n", "f(T)(x, y)");
+});
+test("§4.6 a call: a declared origin is one variable, an elided position its own", {
+  // `fn(generic(p : Origin), a : &(i32, p), b : &(i32, p), c : &i32) -> &(i32, p)`.
+  mut(params) := _two(&_ref_in(&t_i32(), "p"), &_ref_in(&t_i32(), "p"));
+  params.push(_ref_ty(&t_i32()));
+  sig := _func("", "a b c", "p", params, &_ref_in(&t_i32(), "p"));
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  y := _local(&mut b, &_ref_ty(&t_i32()));
+  z := _local(&mut b, &_ref_ty(&t_i32()));
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  f := _direct(&mut b, &sig, _none());
+  mut(args) := _l2(x, y);
+  args.push(z);
+  _call(&mut b, r, f, &args);
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?0\ns0 _3.0 -> s0?1\ns0 s0?0 -> _4.0\n", "z's is not in the result");
+});
+test("§4.6 a call: a result that names a parameter holds what it holds, an elided one what they all hold", {
+  a_ty := _ref_ty(&_opt(&_ref_ty(&t_i32())));
+  named := _func("", "a b", "", _two(&a_ty, &_ref_ty(&t_i32())), &_ref_in(&t_i32(), "a"));
+  elided := _func("", "a b", "", _two(&a_ty, &_ref_ty(&t_i32())), &_ref_ty(&t_i32()));
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &a_ty);
+  y := _local(&mut b, &_ref_ty(&t_i32()));
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  f := _direct(&mut b, &named, _none());
+  g := _direct(&mut b, &elided, _none());
+  _call(&mut b, r, f, &_l2(x, y));
+  _call(&mut b, r, g, &_l2(x, y));
+  _same(
+    _facts_of(b),
+    "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 _2.0 -> s0?2\ns0 s0?0 -> s0?3\ns0 s0?1 -> s0?3\ns0 s0?3 -> _3.0\ns1 _1.0 -> s1?0\ns1 _1.1 -> s1?1\ns1 _2.0 -> s1?2\ns1 s1?0 -> s1?3\ns1 s1?1 -> s1?3\ns1 s1?2 -> s1?3\ns1 s1?3 -> _3.0\n",
+    "both"
+  );
+});
+test("§4.6 a call: an elided result also holds what a type variable's value holds", {
+  // `fn(generic(T), t : &T) -> &i32` at `T := Option(&i32)`.
+  t := t_some_t(&String.from("T"), usize(1));
+  sig := _func("T", "t", "", _one(&_ref_ty(&t)), &_ref_ty(&t_i32()));
+  arg := _opt(&_ref_ty(&t_i32()));
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &_ref_ty(&arg));
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  f := _direct(&mut b, &sig, _one(&arg));
+  _call(&mut b, r, f, &_l1(x));
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\n", "T's position too");
+});
+test("§4.6 a call: below a result's `&mut` is what the parameter's place holds, both ways", {
+  // `slot : (fn(p : &mut Option(&i32)) -> &mut Option(&i32))`: a store through
+  // the result is a store into `p`'s place.
+  slot := _mut_ty(&_opt(&_ref_ty(&t_i32())));
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &slot);
+  r := _local(&mut b, &slot);
+  f := _direct(&mut b, &_func("", "p", "", _one(&slot), &slot), _none());
+  _call(&mut b, r, f, &_l1(x));
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\ns0 _1.1 = s0?1\ns0 s0?1 = s0?3\ns0 s0?3 = _2.1\n", "slot(&mut s)");
+  // A closure lends what it captured.
+  lends := _fn_trait("Fn", "", _none(), &slot);
+  mut(b2) := _new(&t_unit());
+  c := _local(&mut b2, &_ref_ty(&_impl(&lends)));
+  r2 := _local(&mut b2, &slot);
+  recv := _moved(&b2, c);
+  _call(&mut b2, r2, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : lends), &_l0());
+  _same(_facts_of(b2), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?0\ns0 s0?0 -> _2.0\ns0 _1.1 = s0?1\ns0 s0?1 = _2.1\n", "c()");
+});
+test("§4.6 a call: a type variable that only the result has holds what the parameters hold", {
+  // `collect : (fn(generic(T, U), self : T) -> U)`.
+  sig := _func("T U", "self", "", _one(&t_some_t(&String.from("T"), usize(1))), &t_some_t(&String.from("U"), usize(1)));
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  r := _local(&mut b, &_list(&_ref_ty(&t_i32())));
+  f := _direct(&mut b, &sig, _two(&_ref_ty(&t_i32()), &_list(&_ref_ty(&t_i32()))));
+  _call(&mut b, r, f, &_l1(x));
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _2.0\n", "collect(ArrayList(&i32))");
+});
+test("§6.2 a call: through a `&` to a type with a cell in it, the callee may store what it is given", {
+  // `Uc :: struct(slot : UnsafeCell(Option(&i32)), n : &bool)`,
+  // `set : (fn(self : &Uc, v : Option(&i32), n : &bool) -> unit)`.
+  held := _opt(&_ref_ty(&t_i32()));
+  cell := _struct("cell_u", "UnsafeCell(T)", "ctor_unsafe_cell", "_value", _one(&held), _one(&held), true);
+  uc := _struct("uc", "Uc", "", "slot n", _two(&cell, &_ref_ty(&t_bool())), _none(), false);
+  mut(params) := _two(&_ref_ty(&uc), &held);
+  params.push(_ref_ty(&t_bool()));
+  set := _func("", "self v n", "", params, &t_unit());
+  mut(b) := _new(&t_unit());
+  s := _local(&mut b, &_ref_ty(&uc));
+  v := _local(&mut b, &held);
+  n := _local(&mut b, &_ref_ty(&t_bool()));
+  r := _local(&mut b, &t_unit());
+  mut(args) := _l2(s, v);
+  args.push(n);
+  f := _direct(&mut b, &set, _none());
+  _call(&mut b, r, f, &args);
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.2 -> s0?2\ns0 _2.0 -> s0?3\ns0 _3.0 -> s0?4\ns0 s0?3 -> s0?1\ns0 _1.1 = s0?1\n", "`v` into the cell, `n` nowhere");
+});
+test("§6.3 a closure call: an elided result takes the receiver's loan and what the closure holds, a spelled one the parameter's", {
+  elided := _fn_trait("Fn", "a", _one(&_ref_ty(&t_i32())), &_ref_ty(&t_i32()));
+  named := _fn_trait("Fn", "a", _one(&_ref_ty(&t_i32())), &_ref_in(&t_i32(), "a"));
+  mut(b) := _new(&t_unit());
+  c := _local(&mut b, &_ref_ty(&_impl(&elided)));
+  a := _local(&mut b, &_ref_ty(&t_i32()));
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  recv := _moved(&b, c);
+  _call(&mut b, r, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : elided), &_l1(a));
+  _call(&mut b, r, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : named), &_l1(a));
+  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 _1.0 -> s0?1\ns0 _1.1 -> s0?1\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> _3.0\n", "both");
+});
+test("§4.1 `Dyn` dispatch: the trait's `Self` is the receiver, and a result holds what the `Dyn` holds", {
+  self_ := t_some_t(&String.from("Self"), usize(1));
+  sig := _func("", "self", "", _one(&_ref_ty(&self_)), &_ref_ty(&t_i32()));
+  mut(b) := _new(&t_unit());
+  d := _local(&mut b, &_ref_ty(&_dyn()));
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  m := b.add_member(String.from("tr"), String.from("get"), &sig);
+  recv := _moved(&b, d);
+  _call(&mut b, r, Callee.Dyn(member : m, recv : recv), &_l0());
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\n", "d.get()");
+});
+test("§4.1 a call of the run time: a cell holds its payload and not its allocator, an item what the frame's captures do", {
+  payload := _ref_ty(&t_i32());
+  handle := _box(&payload);
+  cell_sig := _func("", "", "", _two(&payload, &_ref_ty(&t_i32())), &handle);
+  next_sig := _func("", "", "", _one(&_mut_ty(&_closure_ty())), &_opt(&payload));
+  mut(b) := _new(&t_unit());
+  v := _local(&mut b, &payload);
+  alloc := _local(&mut b, &_ref_ty(&t_i32()));
+  h := _local(&mut b, &handle);
+  g := _local(&mut b, &_mut_ty(&_closure_ty()));
+  item := _local(&mut b, &_opt(&payload));
+  _call(&mut b, h, Callee.Runtime(f : RuntimeFn.CellNew, sig : cell_sig), &_l2(v, alloc));
+  _call(&mut b, item, Callee.Runtime(f : RuntimeFn.GenNext, sig : next_sig), &_l1(g));
+  _same(_facts_of(b), "s0 _1.0 -> _3.0\ns1 _4.1 -> _5.0\n", "both");
+});
+test("§4.1 a call of the run time: an item goes to no `static` position, which its `yield` was checked for", {
+  item_ty := _opt(&_ref_ty(&_dyn()));
+  next_sig := _func("", "", "", _one(&_mut_ty(&_closure_ty())), &item_ty);
+  mut(b) := _new(&t_unit());
+  g := _local(&mut b, &_mut_ty(&_closure_ty()));
+  item := _local(&mut b, &item_ty);
+  _call(&mut b, item, Callee.Runtime(f : RuntimeFn.GenNext, sig : next_sig), &_l1(g));
+  _same(_facts_of(b), "s0 _1.1 -> _2.0\n", "Option(&Dyn(Tr))");
+});
+test("§4.1 a call of the run time: the counted cell itself holds its payload, before a handle wraps it", {
+  payload := _ref_ty(&t_i32());
+  cell := Rc.new(TypeValueNode.Struct(String.from("cell_t"), String.from("__yo_cell(V)"), shared_list(_strs("_value")), shared_list(_one(&payload)), true, false, false, String.from("__yo_cell"), shared_list(_one(&payload)), false));
+  mut(b) := _new(&t_unit());
+  v := _local(&mut b, &payload);
+  c := _local(&mut b, &cell);
+  _call(&mut b, c, Callee.Runtime(f : RuntimeFn.CellNew, sig : _func("", "", "", _one(&payload), &cell)), &_l1(v));
+  _same(_facts_of(b), "s0 _1.0 -> _2.0\n", "the cell");
+});
+test("§4.1 a call of the run time: its types are of the body's scope and may name a parameter of the body", {
+  // `__yo_panic(msg)` with `msg : &str`: the message is a `&(str, msg)`.
+  mut(b) := _new(&t_unit());
+  msg := _param(&mut b, &_ref_ty(&t_i32()), "msg");
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  r := _local(&mut b, &t_unit());
+  sig := _func("", "", "", _one(&_ref_in(&t_i32(), "msg")), &t_unit());
+  _call(&mut b, r, Callee.Runtime(f : RuntimeFn.Panic, sig : Rc.clone(sig)), &_l1(msg));
+  _call(&mut b, r, Callee.Runtime(f : RuntimeFn.Panic, sig : sig), &_l1(x));
+  _same(_facts_of(b), "s1 _2.0 -> 'msg\n", "the parameter's own origin");
+});
+test("§4.1 the start of a future: a box makes `static` what its value holds, a slot that hides it holds it", {
+  // The value's type is the record of what the body captured: two references.
+  // Its position 2 is behind the `&mut`, where the hidden code can write what
+  // else it captured, so the slot's position is equal to it.
+  item := _ref_ty(&t_i32());
+  value := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(_two(&item, &_mut_ty(&item)))));
+  register_type_decl_module(&String.from("box_future_t"), &String.from("std/prelude.yo"));
+  boxed := _struct("box_future_t", "BoxFuture(T)", "ctor_box_future", "__yo_box_future", _one(&t_ptr(&item)), _one(&item), false);
+  slot := _impl(&t_future_trait_simple(&String.from("Future"), &t_i32()));
+  mut(b) := _new(&t_unit());
+  v := _local(&mut b, &value);
+  w := _local(&mut b, &value);
+  alloc := _local(&mut b, &item);
+  c := _local(&mut b, &boxed);
+  s := _local(&mut b, &slot);
+  _call(&mut b, c, Callee.Runtime(f : RuntimeFn.FutureStart, sig : _func("", "", "", _two(&value, &item), &boxed)), &_l2(v, alloc));
+  _call(&mut b, s, Callee.Runtime(f : RuntimeFn.FutureStart, sig : _func("", "", "", _two(&value, &item), &slot)), &_l2(w, alloc));
+  _same(
+    _facts_of(b),
+    "s0 _1.0 -> static\ns0 _1.1 -> static\ns0 _1.2 -> static\ns1 _2.0 -> _5.0\ns1 _2.1 -> _5.0\ns1 _2.2 = _5.0\n",
+    "the box, then the slot; neither holds the allocator"
+  );
+});
+test("§4.6 a call: a union in the result is an origin of its own, so its parts are not one under a `&mut`", {
+  // `fn(generic(p : Origin, q : Origin), a : &(i32, p), b : &(i32, q)) -> &mut &(i32, (p, q))`.
+  sig := _func("", "a b", "p q", _two(&_ref_in(&t_i32(), "p"), &_ref_in(&t_i32(), "q")), &_mut_ty(&_ref_in(&t_i32(), "p q")));
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  y := _local(&mut b, &_ref_ty(&t_i32()));
+  r := _local(&mut b, &_mut_ty(&_ref_ty(&t_i32())));
+  f := _direct(&mut b, &sig, _none());
+  _call(&mut b, r, f, &_l2(x, y));
+  _same(
+    _facts_of(b),
+    "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?1\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?0 -> s0?3\ns0 s0?1 -> s0?3\ns0 s0?2 -> _3.0\ns0 s0?3 = _3.1\n",
+    "the elided outer origin, then the union"
+  );
+});
+test("§4.1 a function value: read by its type, and it holds nothing", {
+  sig := _func("", "a", "", _one(&_ref_ty(&t_i32())), &_ref_ty(&t_i32()));
+  mut(b) := _new(&t_unit());
+  f := _local(&mut b, &sig);
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  target := _moved(&b, f);
+  _call(&mut b, r, Callee.Indirect(target : target), &_l1(x));
+  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\n", "the argument's alone");
+});
+test("§4.6 a closure's signature is in the body's scope: its origins and type variables are the body's", {
+  // `c : &Impl(Fn(a : &(i32, p)) -> T)` in a body that declares `p` and `T`.
+  t := t_some_t(&String.from("T"), usize(1));
+  sig := _fn_trait("Fn", "a", _one(&_ref_in(&t_i32(), "p")), &t);
+  mut(b) := _new(&t_unit());
+  p := b.add_origin(String.from("p"), OriginKind.Declared);
+  v := b.add_origin(String.from("T.0"), OriginKind.Declared);
+  c := _local(&mut b, &_ref_ty(&_impl(&sig)));
+  x := _local(&mut b, &t);
+  b.add_position_origin(x, u32(0), v);
+  a := _local(&mut b, &_ref_ty(&t_i32()));
+  b.add_position_origin(a, u32(0), p);
+  a2 := _local(&mut b, &_ref_ty(&t_i32()));
+  o := _local(&mut b, &_opt(&t));
+  r := _local(&mut b, &t);
+  recv := _moved(&b, c);
+  _call(&mut b, r, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : sig), &_l1(a2));
+  _use(&mut b, a2, a);
+  _make(&mut b, o, AggregateKind.Variant(v : u32(1)), &_opt(&t), &_l1(r));
+  _same(_facts_of(b), "s0 _4.0 -> 'p\ns0 'T.0 -> _6.0\ns1 'p -> _4.0\ns2 _6.0 -> s2?0\ns2 s2?0 -> _5.0\n", "p and T");
+});
+test("§4.6 a binder of the impl: the variable in a type's arguments is bound, not only the one in its fields", {
+  // `first : (fn(xs : &ArrayList(T)) -> &T)` of `impl(generic(T), ArrayList(T), …)`,
+  // called with `T = i32`. The fields of `ArrayList(T)` have the declaration's
+  // `T`, whose id is not the impl's.
+  of_decl := t_some_t(&String.from("T"), usize(1));
+  of_impl := t_some_t(&String.from("T"), usize(1));
+  open_list := _struct("list_t", "ArrayList(T)", "ctor_list", "_ptr _length", _two(&_opt(&t_ptr(&of_decl)), &t_usize()), _one(&of_impl), false);
+  sig := _func("", "xs", "", _one(&_ref_ty(&open_list)), &_ref_ty(&of_impl));
+  mut(b) := _new(&t_unit());
+  xs := _local(&mut b, &_ref_ty(&_list(&t_i32())));
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  f := _direct(&mut b, &sig, _one(&t_i32()));
+  _call(&mut b, r, f, &_l1(xs));
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _2.0\n", "first(&xs)");
+});
+test("§4.6 a signature the body does not complete is an error", {
+  t := t_some_t(&String.from("T"), usize(1));
+  sig := _func("T", "a", "", _one(&t), &t_unit());
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &t_i32());
+  u := _local(&mut b, &t_unit());
+  f := _direct(&mut b, &sig, _none());
+  _call(&mut b, u, f, &_l1(x));
+  _same(_facts_of(b), "s0: the callee has no type for its type parameter T", "no type for T");
+  mut(b2) := _new(&t_unit());
+  x2 := _local(&mut b2, &t_i32());
+  u2 := _local(&mut b2, &t_unit());
+  f2 := _direct(&mut b2, &sig, _one(&t_i32()));
+  _call(&mut b2, u2, f2, &_l2(x2, x2));
+  _same(_facts_of(b2), "s0: 2 operands for 1 parameters", "one operand too many");
+  mut(b3) := _new(&t_unit());
+  x3 := _local(&mut b3, &_ref_ty(&t_i32()));
+  u3 := _local(&mut b3, &t_unit());
+  f3 := _direct(&mut b3, &_func("", "a", "", _one(&_ref_in(&t_i32(), "q")), &t_unit()), _none());
+  _call(&mut b3, u3, f3, &_l1(x3));
+  _same(_facts_of(b3), "s0: the origin q is not in scope", "an origin nobody declares");
+});
+// ---------------------------------------------------------------------------
+// `suspend`, `opaque`
+// ---------------------------------------------------------------------------
+test("§4.1 `io.await`: the result holds what the future holds", {
+  mut(b) := _new(&t_unit());
+  fut := _local(&mut b, &_impl(&t_future_trait_simple(&String.from("Future"), &_ref_ty(&t_i32()))));
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  value := _moved(&b, fut);
+  dest := b.place_of(r);
+  _s := b.push(Stmt.Suspend(kind : SuspendKind.Await, state : .None, value : .Some(value), dest : .Some(dest)), _why());
+  _same(_facts_of(b), "s0 _1.0 -> _2.0\n", "await");
+});
+test("§4.1 `yield`: its value is in a named origin, or the body is not judged", {
+  yielded :=
+    (fn(is_named : bool) -> String)({
+      mut(b) := _new(&t_unit());
+      item := _local(&mut b, &_ref_ty(&t_i32()));
+      if(is_named, {
+        o := b.add_origin(String.from("item"), OriginKind.Result);
+        b.add_position_origin(item, u32(0), o);
+      });
+      value := _moved(&b, item);
+      _s := b.push(Stmt.Suspend(kind : SuspendKind.Yield, state : .None, value : .Some(value), dest : .None), _why());
+      _facts_of(b)
+    });
+  _same(yielded(true), "", "named");
+  _same(yielded(false), "s0: the value of a yield is in no named origin", "not named");
+});
+test("§8.2 an `opaque` rvalue has no facts", {
+  mut(b) := _new(&t_unit());
+  r := _local(&mut b, &_ref_ty(&t_i32()));
+  d := b.place_of(r);
+  ops := _ops(&mut b, &_l0());
+  _s := b.assign(d, Rvalue.Opaque(node : usize(0), ty : _ref_ty(&t_i32()), operands : ops), _why());
+  _same(_facts_of(b), "s0: an opaque rvalue", "not lowered");
+});
+test("§3 a constant holds no loan, also where its type is invariant", {
+  mut(b) := _new(&t_unit());
+  m := _local(&mut b, &_opt(&_mut_ty(&_ref_ty(&t_i32()))));
+  c := b.add_const(usize(0), &_opt(&_mut_ty(&_ref_ty(&t_i32()))), String.from("None"));
+  d := b.place_of(m);
+  _s := b.assign(d, Rvalue.Use(operand : Operand.Const(c)), _why());
+  _same(_facts_of(b), "", "`.None`");
+});
