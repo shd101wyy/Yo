@@ -3,7 +3,7 @@
 **Severity:** S1 — `yo check` accepts a safe function that stores a loan of one parameter into a result declared over another origin, when the caller's origin parameter has the name the impl gave its own. The result outlives what it points into: heap-use-after-free under ASan. `p` is the name std's impls and most code use.
 
 **Found:** 2026-12-25, by lane `v94-iterator-origin-binder`, while looking for the accepting direction of
-`issues/2026-12-25-a-loop-over-a-list-is-judged-by-the-name-of-the-functions-origin-parameter.md`. It predates that
+`issues/fixed/2026-12-25-a-loop-over-a-list-is-judged-by-the-name-of-the-functions-origin-parameter.md`. It predates that
 regression: v0.2.93 and develop `a8d06cbef0` both accept it.
 
 ## Reproducer
