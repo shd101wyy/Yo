@@ -50,6 +50,8 @@ CheckRow :: struct(
   status : CheckStatus,
   /// Why it is not proved, or "".
   why : String,
+  /// What the prover does not know at this check.
+  unknown : ArrayList(String),
   /// The functions with a contract whose bodies the proof reads.
   through : ArrayList(String),
   /// The check's name in any process, with the sha256 of its obligation's
@@ -99,6 +101,9 @@ _gap_text :: (fn(gap : &String, ensures((r.len() > usize(0)) || gap.is_empty()))
     (gap.* == "shared-write") => `a write to memory that a shared reference reads`,
     (gap.* == "global") => `the value of a global`,
     (gap.* == "join") => `a value that differs between two paths`,
+    ((gap.* == "constant") || (gap.* == "conversion") || (gap.* == "operator") || (gap.* == "operand")) => `an operation of a form that is not followed`,
+    ((gap.* == "aggregate") || (gap.* == "element") || (gap.* == "unset")) => `a part of a compound value`,
+    (gap.* == "branch") => `which way a branch goes`,
     (gap.* == "drop") => `what a destructor does`,
     (gap.* == "suspends") => `what happens while the function is suspended`,
     (gap.* == "asm") => `what inline assembly does`,
@@ -107,16 +112,16 @@ _gap_text :: (fn(gap : &String, ensures((r.len() > usize(0)) || gap.is_empty()))
     true => `a value of a form that is not followed (${gap.*})`
   )
 });
-/// `gaps` as one phrase. A call whose body was not read leaves its result
+/// `gaps`, each once. A call whose body was not read leaves its result
 /// unknown too, and that is said once.
-_gaps_text :: (fn(gaps : &ArrayList(String), ensures(gaps.is_empty() || (r.len() > usize(0)))) -> (r : String))({
+_gaps_text :: (fn(gaps : &ArrayList(String), ensures(r.len() <= gaps.len())) -> (r : ArrayList(String)))({
   mut(out) := ArrayList(String).new();
   named := gaps.iter().any(g => (g.starts_with("callee") && g.contains(": ")));
   for(gaps, gap => {
     text := _gap_text(gap);
     if(!(named && (gap.* == "callee")) && !out.contains(&text), out.push(text));
   });
-  out.join(", ")
+  out
 });
 /// `at` with its file written from the root of its package, so that it is the
 /// same text on every machine. A file outside a package has its name alone.
@@ -231,6 +236,7 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
   kind := kind_text(c.kind);
   mut(key) := String.new();
   mut(by) := ArrayList(String).new();
+  mut(unknown) := ArrayList(String).new();
   verdict := if(
     (c.kind == CheckKind.Requires) && c.callee.is_none(),
     _Verdict(proved : false, why : `it is checked at the function's entry, for every caller`),
@@ -246,7 +252,10 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
           .Ok(g) => {
             key = sha256_hex(&g.text().into_bytes());
             v := judge.ask(g, &key);
-            if(v.proved || lost.is_empty(), v, _Verdict(proved : false, why : `${v.why}; the prover does not know ${_gaps_text(lost)}`))
+            if(!v.proved, {
+              unknown = _gaps_text(lost);
+            });
+            v
           }
         )
       }
@@ -260,6 +269,7 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
     callee : c.callee.clone(),
     status : if(verdict.proved, CheckStatus.Proved, CheckStatus.Runs),
     why : verdict.why.clone(),
+    unknown : unknown,
     through : by,
     id : `${places.portable(&c.at)} ${kind} ${nth} ${instance} ${key}`
   )
@@ -316,6 +326,7 @@ unchecked_rows :: (fn(ids : &ArrayList(String), ensures(r.len() == ids.len())) -
         callee : .None,
         status : CheckStatus.CannotRun,
         why : `nothing checks it at run time, and no command proves it in this release`,
+        unknown : ArrayList(String).new(),
         through : ArrayList(String).new(),
         id : id.clone()
       )
@@ -353,11 +364,23 @@ sort_rows :: (fn(rows : &mut ArrayList(CheckRow), ensures(rows.len() == old(rows
 _what_text :: (fn(row : &CheckRow, ensures(r.len() >= row.kind.len())) -> (r : String))(
   match(&row.callee, .Some(c) => `${row.kind} of ${c.*}`, .None => row.kind.clone())
 );
+/// How many of the things the prover does not know a line of the report names.
+_NAMED :: usize(3);
+/// Why `row` is not proved, on one line.
+_why_text :: (fn(row : &CheckRow, ensures(r.len() >= row.why.len())) -> (r : String))({
+  n := row.unknown.len();
+  named := row.unknown.iter().take(_NAMED).map(u => u.clone()).collect(ArrayList(String)).join(", ");
+  cond(
+    (n == usize(0)) => row.why.clone(),
+    (n > _NAMED) => `${row.why}; the prover does not know ${named} and ${n - _NAMED} more`,
+    true => `${row.why}; the prover does not know ${named}`
+  )
+});
 /// The report as text, one line for each row.
 rows_text :: (fn(rows : &ArrayList(CheckRow), ensures(rows.is_empty() == r.is_empty())) -> (r : String))({
   mut(out) := ArrayList(String).new();
   for(rows, row => {
-    why := if(row.why.is_empty(), String.new(), ` (${row.why})`);
+    why := if(row.why.is_empty(), String.new(), ` (${_why_text(row)})`);
     of := if(row.instance.is_empty(), String.new(), ` in ${row.instance}`);
     who := if(row.function.is_empty(), String.new(), `${row.function}: `);
     out.push(`${row.at}: ${who}${_what_text(row)}${of}: ${status_text(row.status)}${why}`);
@@ -387,6 +410,7 @@ rows_json :: (fn(p : &Proofs, rows : &ArrayList(CheckRow), unchecked : usize, en
     _field(&mut keys, &mut vals, "callee", match(&row.callee, .Some(c) => JsonValue.Str(value : c.clone()), .None => JsonValue.Null));
     _field(&mut keys, &mut vals, "status", JsonValue.Str(value : status_text(row.status)));
     _field(&mut keys, &mut vals, "why", JsonValue.Str(value : row.why.clone()));
+    _field(&mut keys, &mut vals, "unknown", _strings_json(&row.unknown));
     _field(&mut keys, &mut vals, "through", _strings_json(&row.through));
     checks.push(JsonValue.Object(keys : keys, values : vals));
   });
@@ -414,6 +438,7 @@ row_explained :: (fn(row : &CheckRow, ensures(r.len() > usize(0))) -> (r : Strin
   mut(out) := `${row.at}: ${_what_text(row)}: ${status_text(row.status)}`;
   if(!row.instance.is_empty(), out.push_str(`\n  instance: ${row.instance}`.as_str()));
   if(!row.why.is_empty(), out.push_str(`\n  why: ${row.why}`.as_str()));
+  for(&row.unknown, u => out.push_str(`\n  the prover does not know ${u}`.as_str()));
   if(!row.through.is_empty(), out.push_str(`\n  reads the body of: ${row.through.join(", ")}`.as_str()));
   out
 });
@@ -461,12 +486,17 @@ proofs_lines :: (fn(p : &Proofs, ensures(r.len() >= p.rows.len())) -> (r : Array
     cells.push(_cell(&row.kind));
     cells.push(match(&row.callee, .Some(c) => _cell(c), .None => String.new()));
     cells.push(_cell(&row.why));
-    cells.push(_cell(&row.through.join(", ")));
+    cells.push(_cell(&row.unknown.join("; ")));
+    cells.push(_cell(&row.through.join("; ")));
     cells.push(_cell(&row.id));
     out.push(cells.join("\t"));
   });
   out
 });
+/// The texts that were joined into `cell` with "; ".
+_cell_items :: (fn(cell : &String, ensures(cell.is_empty() == r.is_empty())) -> (r : ArrayList(String)))(
+  if(cell.is_empty(), ArrayList(String).new(), cell.split("; ").map(c => c.to_string()).collect(ArrayList(String)))
+);
 /// Adds what `line` says to `into`, a row only when `seen` does not have its
 /// id. `false` for a line that `proofs_lines` did not write.
 read_proofs_line :: (fn(line : &str, into : &mut Proofs, seen : &mut HashSet(String), ensures(into.rows.len() >= old(into.rows.len()))) -> (r : bool))({
@@ -475,13 +505,12 @@ read_proofs_line :: (fn(line : &str, into : &mut Proofs, seen : &mut HashSet(Str
     into.closed = cells(usize(1)).clone();
     return(true);
   });
-  if((cells.len() != usize(10)) || (cells(usize(0)) != _ROW), {
+  if((cells.len() != usize(11)) || (cells(usize(0)) != _ROW), {
     return(false);
   });
-  if(!seen.insert(cells(usize(9)).clone()), {
+  if(!seen.insert(cells(usize(10)).clone()), {
     return(true);
   });
-  through := if(cells(usize(8)).is_empty(), ArrayList(String).new(), cells(usize(8)).split(", ").map(c => c.to_string()).collect(ArrayList(String)));
   into.rows.push(
     CheckRow(
       at : cells(usize(2)).clone(),
@@ -491,8 +520,9 @@ read_proofs_line :: (fn(line : &str, into : &mut Proofs, seen : &mut HashSet(Str
       callee : if(cells(usize(6)).is_empty(), Option(String).None, Option(String).Some(cells(usize(6)).clone())),
       status : if(cells(usize(1)) == status_text(CheckStatus.Proved), CheckStatus.Proved, CheckStatus.Runs),
       why : cells(usize(7)).clone(),
-      through : through,
-      id : cells(usize(9)).clone()
+      unknown : _cell_items(&cells(usize(8))),
+      through : _cell_items(&cells(usize(9))),
+      id : cells(usize(10)).clone()
     )
   );
   true

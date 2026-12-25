@@ -26,6 +26,7 @@ _row :: (fn(at : &str, instance : &str, status : CheckStatus) -> CheckRow)(
     callee : .None,
     status : status,
     why : if(status == CheckStatus.Proved, String.new(), `no proof was found`),
+    unknown : ArrayList(String).new(),
     through : ArrayList(String).new(),
     id : `${at} ${instance}`
   )
@@ -68,6 +69,8 @@ test("rows survive the way from a compile to the build, each once", {
   from.rows(usize(0)).callee = .Some(`at_least`);
   from.rows(usize(0)).through.push(`f`);
   from.rows(usize(0)).through.push(`g`);
+  from.rows(usize(2)).unknown.push(`what \`f\` does, which is recursive`);
+  from.rows(usize(2)).unknown.push(`what a loop does`);
   mut(to) := no_proofs();
   mut(seen) := HashSet(String).new();
   lines := proofs_lines(&from);
@@ -85,4 +88,13 @@ test("the summary says that every check still runs, and why nothing could be pro
   assert(said.ends_with("; every check still runs; 4 clause(s) unchecked"), &said);
   p.closed = `no slice`;
   assert(proofs_summary(&p, usize(0)).ends_with("; nothing could be proved: no slice"), "the reason ends the line");
+});
+test("a line names three of the things that are not known, and says how many more there are", {
+  mut(p) := _two();
+  p.rows(usize(2)).unknown = "a b c d e".split(" ").map(u => u.to_string()).collect(ArrayList(String));
+  none := ArrayList(String).new();
+  text := report_text(&p, &none, false, &Option(String).None).ok().expect("a report");
+  assert(text.contains("no proof was found; the prover does not know a, b, c and 2 more)"), "three are named");
+  all := report_text(&p, &none, false, &Option(String).Some(`push`)).ok().expect("a report");
+  assert(all.contains("the prover does not know e"), "--explain names all");
 });
