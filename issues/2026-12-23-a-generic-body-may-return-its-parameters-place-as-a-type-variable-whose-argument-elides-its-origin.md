@@ -49,6 +49,31 @@ Rule O3-tv (VERDICTS-135 §5): a position the definition writes as a type variab
 
 **Planned, 2026-12-23.** The generic-body half (`….yo`, `…-generic-impl.yo`, and an impl header that elides, which O7-d walls until then) is planned for v0.2.93 if its census is small. The slot half is a known issue in v0.2.93: O2-d closes `…-fn-slot-hidden.yo` and `…-closure-slot-hidden.yo` in v0.2.94, where the definition hides the origin, and `…-fn-slot.yo` stays open.
 
+## State, 2026-12-25 (a known issue of v0.2.94)
+
+The tree checker accepts all five accepted repros on develop (`996e1a06e8`), and under ASan each is a
+heap-use-after-free on a build of `8bb4715883`. No fix lands in the tree checker
+(`plans/backlog/LOAN_FACTS_PASS.md` §12): the loans pass closes both halves at B4.
+
+| Half | Repros | The pass on the combined tree `9122147601` | Who closes it |
+| --- | --- | --- | --- |
+| The generic body | `….yo`, `…-generic-impl.yo` | E0923 in the instance of the callee, rule N1: the borrow of the parameter reaches a position of `T` | the pass as it is, at B4 |
+| The slot | `…-fn-slot.yo`, `…-fn-slot-hidden.yo` | E0923 in the instance of `apply`, for the wrong reason: the same entry refuses a function that lends nothing, because the call through the function value reads the slot's result as elided at the instance | the pass, before B4 (decided 2026-12-25) |
+| The slot | `…-closure-slot-hidden.yo` | accepted: the closure's body is judged with an elided result, the instance by the slot as written | the pass, before B4 |
+
+Rule O2-d (`VERDICTS-135`), which was to close the two `hidden` slot repros in v0.2.94, comes after B4 (the
+ruling of 2026-12-25 on the named-origins branch) and closes none of them in time. The pass takes the slot half
+instead, with three pieces: a call through a function value carries its type as the definition writes it
+(`Callee.Indirect.def_sig`), a slot's parameter that is a reference of its own is a place lent for one call (a
+`lent` row of the facts), and solver rule N5 refuses the call when that place reaches a variable that outlives
+it. A function is judged by its signature, so one that copies what its parameter holds is refused with one that
+lends it when both are written `fn(x : &H) -> H`; the accepted spelling names the origin (`H(p)`).
+
+The rows: `tests/origins/facts/review/typevar-result-lends-parameter.yo` and `typevar-result-lends-receiver.yo`
+(the generic body), `fn-slot-elided-lend.yo`, `fn-slot-hidden-lend.yo`, `fn-slot-hidden-copy.yo` and
+`closure-slot-hidden-lend.yo` (the slot), with accepted twins beside them. They stand in `review/` and not in
+`tests/origins/unsound/` because the tree checker accepts them.
+
 ## Test
 
 The repros as must-reject rows in `tests/origins/unsound/`, with a body that returns `t.b` as the accept control.

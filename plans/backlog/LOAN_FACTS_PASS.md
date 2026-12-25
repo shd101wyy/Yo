@@ -1133,5 +1133,11 @@ with no condition have no test of this file's rules yet: each needs its `unsound
 candidates for a row of the ablation run (§8.3), because the rule that finds each is one this file states and
 nothing has executed.
 
+Added 2026-12-25, an S1 filed after that census:
+
+| Stem | Class | By, or why not the pass's |
+| --- | --- | --- |
+| `a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin` | waits | the generic body: N1 in the instance, where a position of `T` is a named origin (§4.6). The slot (`Impl(Fn(x : &T) -> T)` filled by a function or a closure that lends its parameter): N5, the place a slot lends for one call may not reach a variable that outlives the call; added to the pass before B4 because rule O2-d, which was to close it, comes after B4. Its rows are in `tests/origins/facts/review/`, since the tree checker accepts them |
+
 Not classed: the S1s whose docs are on a lane's branch and not on develop. The coordinator classes each by the
 table when its doc arrives.

@@ -49,15 +49,19 @@ holds), which waits for B4 because the tree checker refuses them and the pass ac
 (P5) and `holder-copy-through-reference-returned` (P6). They cannot stand in `tests/origins/unsound/`, whose accept
 programs the tree checker must accept; here each has a `precision` row, so the gate fails if the pass refuses one.
 
-`fn-slot-hidden-lend` and `closure-slot-hidden-lend` are the slot half of the open S1 on a result written with a
-type variable: a function or a closure that lends its parameter fills a slot `Impl(Fn(x : &T) -> T)` at a `T` whose
-definition hides its origin. The tree checker accepts both. A closure literal has no written signature, so its body
-decides, and `closure-slot-hidden-lend-pos` is its accepted twin. A function is judged by its signature:
-`fn-slot-hidden-copy` copies what its parameter holds and is refused with `fn-slot-hidden-lend`, because the two are
-one type; the accepted twin is `fn-slot-named-copy-pos`, where the holder names its origin and the result is written
-over it (the tree checker refuses that one). On combined-11 the pass accepts the lending closure and has its entry
-for the two functions in the instance of the generic function, not at the call: the three fail the gate until the
-pass is right about them.
+`typevar-result-lends-parameter` (with its accepted twin `-pos`) and `typevar-result-lends-receiver` are the
+generic-body half of the open S1 on a result written with a type variable: the tree checker accepts both and the
+pass rejects both in the instance of the callee.
+
+`fn-slot-hidden-lend`, `fn-slot-elided-lend` and `closure-slot-hidden-lend` are the slot half of that S1: a
+function or a closure that lends its parameter fills a slot `Impl(Fn(x : &T) -> T)` at a `T` whose definition hides
+its origin (`-elided-`: whose type argument elides it). The tree checker accepts all three. A closure literal has no
+written signature, so its body decides, and `closure-slot-hidden-lend-pos` is its accepted twin. A function is
+judged by its signature: `fn-slot-hidden-copy` copies what its parameter holds and is refused with
+`fn-slot-hidden-lend`, because the two are one type; the accepted twin is `fn-slot-named-copy-pos`, where the holder
+names its origin and the result is written over it (the tree checker refuses that one). On combined-11 the pass
+accepts the lending closure and has its entry for the three functions in the instance of the generic function, not
+at the call: the four fail the gate until the pass is right about them.
 
 ## `DISAGREEMENTS.tsv`
 
