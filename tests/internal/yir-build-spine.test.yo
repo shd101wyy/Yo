@@ -136,6 +136,12 @@ _STATICS :: "keep :: (fn(generic(A : Type), a : A, o : &mut Option(A)) -> unit)(
 /// second is `&W(&str)`, and its position inside `T` is `'T.0`, not
 /// `'static` (tests/origins/unsound/static-instance-method.yo).
 _SHARED :: "W :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : T, n : i32));\nimpl(generic(T : Type), W(T), get : (fn(self : &Self) -> Tuple(T, i32))((self.x, self.n)));\nwhole :: (fn(v : &str) -> i32)({\n  (g : &(str, static)) = \"abc\";\n  a := W(&(str, static))(x : g, n : i32(1));\n  b := W(&str)(x : v, n : i32(2));\n  (a.get().1 + b.get().1)\n});\n";
+/// One instance, one origin for a position of `T`: `dst`'s own type says
+/// `T` is `&(X, static)`, and the evaluator typed `v` with an elided
+/// origin, because the argument is a parameter of the caller. Both are
+/// `'static`, in either order of the parameters
+/// (tests/origins/unsound/static-generic-fn-store-pos.yo).
+_STORED :: "X :: struct(n : i32);\nkeep :: (fn(generic(T : Type), dst : &mut Option(T), v : T) -> unit)({\n  dst.* = .Some(v);\n});\nkeep_first :: (fn(generic(T : Type), v : T, dst : &mut Option(T)) -> unit)({\n  dst.* = .Some(v);\n});\nfill :: (fn(slot : &mut Option(&(X, static)), g : &(X, static)) -> unit)({\n  keep(slot, g);\n  keep_first(g, slot);\n});\n";
 /// A `::` constant has one object, of static storage: where a place is
 /// asked of it (the scrutinee of `match(&C, …)`) the place is `t.*` with
 /// `t = use(static C)`, not a copy of `C` in a temporary of the frame,
@@ -256,6 +262,18 @@ test("yir build, spine: an instance whose receiver is not `static` where another
   assert(run.bodies == usize(3), "the bodies are not `whole` and the two instances of `get`");
   assert(run.dumps.contains("      position 1 = 'static"), "the receiver `&W(&(str, static))` is not `'static` inside `T`");
   assert(run.dumps.contains("      position 1 = 'T.0"), "the receiver `&W(&str)` has no origin of `T` inside it");
+});
+test("yir build, spine: a type variable's position is `static` in every parameter of an instance when it is in one", {
+  run := _lower("stored", _STORED, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  // `fill` and the instances of `keep` and `keep_first`; the trials are skipped.
+  if((run.bodies != usize(3)) || run.dumps.contains("'T.0") || !run.dumps.contains("      position 1 = 'static"), {
+    println(&run.dumps);
+  });
+  assert(run.bodies == usize(3), "the bodies are not `fill` and the two instances");
+  assert(!run.dumps.contains("'T.0"), "a parameter keeps the variable's origin where another's own type is `static`");
+  assert(run.dumps.contains("      position 1 = 'static"), "the position of `dst`'s `Option(T)` is not `'static`");
 });
 test("yir build, spine: the place of a `::` constant is its static object", {
   run := _lower("lends", _LENDS, YirMode.All, io);
