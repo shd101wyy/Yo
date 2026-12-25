@@ -20,7 +20,7 @@
 { t_u8 } :: import("../../types/creators.yo");
 { type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands } :: import("../../yir/body.yo");
+{ Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, inside_pairs, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -999,14 +999,21 @@ _bound_call :: (
         .None => _signature_call(d, body, &call.callee, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), receiver, &operands, &into, c.stmt)
       )
     },
-    // A closure's result is elided in its type, and the program wrote no other:
-    // its body is judged by the slot it fills, so it gives what the bound says.
-    _ => {
+    // A literal written as the argument: its body is judged by the slot that it
+    // fills, so it gives what the bound says. Any other closure is judged by
+    // its own type, which gives what that says.
+    _ => if(match(call.param.and_then(k => given.get(k).copied()), .Some(operand) => _is_judged_by_slot(body, operand), .None => false), {
       try(_signature_call(d, body, &call.callee, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), receiver.clone(), &operands, &Option(_Value).None, c.stmt));
       _closure_gives(d, c, first, &receiver, &to);
       .Ok(())
-    }
+    }, _signature_call(d, body, &call.callee, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), receiver, &operands, &Option(_Value).Some(to), c.stmt))
   )
+});
+/// Whether `operand` is the record of a literal that fills the slot it is
+/// given to.
+_is_judged_by_slot :: (fn(body : &Body, operand : Operand, ensures(!yes || !body.slot_literals.is_empty())) -> (yes : bool))({
+  place := match(operand, .Copy(p) => body.places(usize(p)), .Move(p) => body.places(usize(p)), _ => return(false));
+  (place.step_count == u32(0)) && judged_by_slot(body, place.local)
 });
 /// Enter that each reference of its own in the parameters of a bound, whose
 /// tables are those of `c` from `first` on, holds a place lent for this call.

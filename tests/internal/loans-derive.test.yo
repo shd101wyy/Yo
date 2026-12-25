@@ -609,8 +609,8 @@ _filled :: (fn(bound : &TypeValue, hidden : &TypeValue) -> TypeValue)({
 });
 /// `r = apply(t, f)` with `apply : (fn(generic(T), t : &T, f : Impl(Fn(x : &T) -> T)) -> T)`
 /// at `T := Option(&i32)`; `f` is a function `fn(x : &Option(&i32)) -> Option(&i32)`
-/// or a closure.
-_applied :: (fn(is_function : bool) -> String)({
+/// or a closure, a literal written as the argument when `is_literal`.
+_applied :: (fn(is_function : bool, is_literal : bool) -> String)({
   t := t_some_t(&String.from("T"), usize(1));
   held := _opt(&_ref_ty(&t_i32()));
   written := _fn_trait("Fn", "x", _one(&_ref_ty(&t)), &t);
@@ -622,6 +622,7 @@ _applied :: (fn(is_function : bool) -> String)({
   mut(b) := _new(&t_unit());
   x := _local(&mut b, &_ref_ty(&held));
   f := _local(&mut b, &if(is_function, own, slot));
+  if(is_literal, b.judge_by_slot(f));
   r := _local(&mut b, &held);
   mut(args) := ArrayList(TypeArg).new();
   args.push(TypeArg(name : String.from("T"), ty : Rc.clone(held)));
@@ -629,9 +630,10 @@ _applied :: (fn(is_function : bool) -> String)({
   _call(&mut b, r, callee, &_l2(x, f));
   _facts_of(b)
 });
-test("§5.4 N5 a function in a slot `Fn(x : &T) -> T`: its elided result takes the place that the call lends, a closure's does not", {
-  _same(_applied(true), "?", "apply(&h, lend)");
-  _same(_applied(false), "?", "apply(&h, x => …)");
+test("§5.4 N5 a function in a slot `Fn(x : &T) -> T`: its elided result takes the place that the call lends, a literal's does not", {
+  _same(_applied(true, false), "?", "apply(&h, lend)");
+  _same(_applied(false, false), "?", "g := x => …; apply(&h, g)");
+  _same(_applied(false, true), "?", "apply(&h, x => …)");
 });
 test("§4.6 a function value in a parameter: its call is read by the slot as the definition writes it", {
   // `f(t)` in `apply` at `T := Option(&i32)`: the result is at `T`, not at `t`.
