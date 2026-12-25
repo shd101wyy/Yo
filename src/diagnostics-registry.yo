@@ -79,6 +79,7 @@ json :: import("std/encoding/json");
   E_GENERIC_BOUND_MISSING,
   E_NOT_DERIVABLE,
   E_SHAPE_FORM,
+  E_IMPL_ARGUMENT,
   E_NEVER_FULLY_EVALUATED,
   E_FORWARD_REFERENCE,
   E_MOVED_ON_SOME_PATHS,
@@ -2106,6 +2107,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "E :: enum(A, B(w : i32));\nfirst :: (fn(e : E) -> usize)(Type.variant_index(&e));\nexport(first);\n",
       "`Type.variant_index` reads the active variant of an enum; `P` is a struct, `E` an enum.",
       "`Type.variant_index` 读取枚举的当前变体；`P` 是结构体，`E` 是枚举。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_IMPL_ARGUMENT,
+      "an argument of an `impl` gives it nothing",
+      "`impl` 的一个参数没有给出任何内容",
+      "After its receiver, an `impl` takes members `name : value`, traits with their members `Trait(name : value)`, negative impls `!(Trait)` and clauses. This argument is none of them, gives a member a second time, or is a `where(...)` on an `impl` without type parameters.",
+      "在接收者之后，`impl` 接受成员 `name : value`、带成员的 trait `Trait(name : value)`、否定 impl `!(Trait)` 以及子句。这个参数不属于其中任何一种，或者重复给出了同一个成员，或者是写在没有类型参数的 `impl` 上的 `where(...)`。",
+      "A member is given with `:`, as a record's field is. `name :: value` defines a name in a block or a module, so inside an `impl` it would give no member; where the trait has a default for `name`, the default would run in its place. A trait is always applied to its members: `Trait()` when all of them have defaults, `Conv(i32)(...)` when the trait takes an argument. One member has one value, so a second `name : value` in the same `impl` or the same trait entry is this error too. A `where(...)` bounds the type parameters that `generic(...)` declares at the start of the `impl`; without them it has nothing to bound.",
+      "成员用 `:` 给出，与记录的字段一样。`name :: value` 是在代码块或模块中定义名字，因此写在 `impl` 里不会给出任何成员；如果 trait 为 `name` 提供了默认实现，运行的就会是默认实现。trait 总是要应用到它的成员上：所有成员都有默认实现时写 `Trait()`，trait 带参数时写 `Conv(i32)(...)`。一个成员只有一个值，因此在同一个 `impl` 或同一个 trait 条目中第二次写出 `name : value` 也是这个错误。`where(...)` 约束的是 `impl` 开头 `generic(...)` 声明的类型参数；没有类型参数，它就没有可约束的对象。",
+      "Area :: trait((area : (fn(self : &Self) -> i32)) ?= (self -> i32(0)));\nP :: struct(w : i32, h : i32);\nimpl(P, Area(area :: (self -> (self.w * self.h))));\nexport(P);\n",
+      "Area :: trait((area : (fn(self : &Self) -> i32)) ?= (self -> i32(0)));\nP :: struct(w : i32, h : i32);\nimpl(P, Area(area : (self -> (self.w * self.h))));\nexport(P);\n",
+      "`area ::` gives the trait no member, so its default would answer; `area :` gives it this one.",
+      "`area ::` 没有给 trait 任何成员，运行的会是默认实现；`area :` 才给出这个成员。"
     )
   );
   // ── Internal codegen (E13xx) and CLI/build/deps (E15xx) ──────────────────
