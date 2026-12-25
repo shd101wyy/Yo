@@ -14,7 +14,7 @@
 fs_file :: import("std/fs/file");
 { parse_target, set_current_target } :: import("../../src/target.yo");
 { TypeValue, t_reference, t_slice } :: import("../../src/types/definitions.yo");
-{ t_unit, t_bool, t_u8, t_i8, t_i32, t_i64, t_f32, t_usize, t_ptr, t_str, t_extern_opaque, t_dyn_simple, t_func_simple } :: import("../../src/types/creators.yo");
+{ t_unit, t_bool, t_u8, t_i8, t_i32, t_i64, t_f32, t_usize, t_ptr, t_str, t_extern_opaque, t_dyn_simple, t_func_simple, t_array } :: import("../../src/types/creators.yo");
 { set_target_pointer_size } :: import("../../src/types/utils.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, Step, Operand, Rvalue, AggregateKind, Callee, CastKind, ConstKind, DataId, DataKind, DropWhy, PlaceId, PrimOp, Stmt, SuspendKind, TypeArg } :: import("../../src/yir/body.yo");
 { CLANG_FLOOR, write_text } :: import("../../src/codegen/llvm/text.yo");
@@ -193,23 +193,23 @@ _all_left :: (fn() -> ArrayList(_Left))({
       })
     )
   );
-  number := t_ptr(&t_u8());
+  number := (fn() -> TypeValue)(t_ptr(&t_u8()));
   pair := t_array(&t_u8(), usize(2));
-  all.push(_left("300 in a u8 static", Why.Constant, _static_with(number, number, b => scalar_of(b, &t_u8(), "300"))));
+  all.push(_left("300 in a u8 static", Why.Constant, _static_with(number(), number(), b => scalar_of(b, &t_u8(), "300"))));
   all.push(
     _left(
       "an array of one part too few",
       Why.Form,
       _static_with(t_ptr(&pair), t_ptr(&pair), { pair : &pair }(b) => {
-        one := scalar_of(b, &t_u8(), "1");
-        parts_of(b, AggregateKind.Array, pair, &ArrayList(DataId).from([one,]))
+        part := scalar_of(b, &t_u8(), "1");
+        parts_of(b, AggregateKind.Array, pair, &ArrayList(DataId).from([part,]))
       })
     )
   );
-  all.push(_left("a capture record in a static", Why.Closure, _static_with(number, number, b => parts_of(b, AggregateKind.Captures, &mixed(), &ArrayList(DataId).new()))));
-  all.push(_left("a static that holds its own address", Why.Form, _static_with(t_ptr(&number), t_ptr(&number), { number : &number }(b) => b.add_data(number, DataKind.Address(s : u32(0))))));
+  all.push(_left("a capture record in a static", Why.Closure, _static_with(number(), number(), b => parts_of(b, AggregateKind.Captures, &mixed(), &ArrayList(DataId).new()))));
+  all.push(_left("a static that holds its own address", Why.Form, _static_with(t_ptr(&number()), t_ptr(&number()), b => b.add_data(&t_ptr(&t_u8()), DataKind.Address(s : u32(0))))));
   all.push(_left("a slice of a number", Why.Form, _static_with(t_reference(&t_slice(&t_u8()), false), t_usize(), b => scalar_of(b, &t_u8(), "1"))));
-  all.push(_left("a static that is not there", Why.Form, _with(no_fields(), Rc.clone(number), _b => Rvalue.Use(operand : Operand.Static(id : u32(9))))));
+  all.push(_left("a static that is not there", Why.Form, _with(no_fields(), number(), _b => Rvalue.Use(operand : Operand.Static(id : u32(9))))));
   all.push(
     _left(
       "a type id",
