@@ -10,6 +10,7 @@
 { AstExpr } :: import("../../expr.yo");
 { some_resolution } :: import("../../expr-info.yo");
 { TypeValue } :: import("../../types/definitions.yo");
+{ is_function_type } :: import("../../types/guards.yo");
 /// One generator type: the struct `ty` the compiler writes for a `gen`
 /// instance, its item, and what the codegen reads to lay its frame out and
 /// emit its step (src/codegen/exprs/gen.yo).
@@ -54,7 +55,7 @@ forget_gen_type :: (fn(struct_id : &String, ensures(gen_type_info(struct_id).is_
 });
 /// The generator type `ty` is, when it is one (the struct itself, or an
 /// `Impl(...)` that resolves to it).
-gen_type_info_of :: (fn(ty : &TypeValue) -> Option(GenTypeInfo))({
+gen_type_info_of :: (fn(ty : &TypeValue, ensures(found.is_none() || !is_function_type(ty))) -> (found : Option(GenTypeInfo)))({
   (cur : TypeValue) = Rc.clone(ty);
   (hops : usize) = usize(0);
   while(hops < usize(64), hops = (hops + usize(1)), {
@@ -76,11 +77,12 @@ gen_type_info_of :: (fn(ty : &TypeValue) -> Option(GenTypeInfo))({
   Option(GenTypeInfo).None
 });
 /// The generator type with struct id `struct_id`.
-gen_type_info :: (fn(struct_id : &String) -> Option(GenTypeInfo))(
+gen_type_info :: (fn(struct_id : &String, ensures(match(&found, .Some(g) => !is_function_type(&g.ty), .None => true))) -> (found : Option(GenTypeInfo)))(
   g_gen_types.with({ struct_id : &struct_id.* }(m) => m.get(struct_id.clone()).cloned())
 );
+_type_count :: (fn(types : &HashMap(String, GenTypeInfo), ensures(n == types.len())) -> (n : usize))(types.len());
 /// Every generator type registered, for the codegen's pre-pass.
-all_gen_type_infos :: (fn() -> ArrayList(GenTypeInfo))(
+all_gen_type_infos :: (fn(ensures(infos.len() == g_gen_types.with(_type_count))) -> (infos : ArrayList(GenTypeInfo)))(
   g_gen_types.with(m => {
     out := ArrayList(GenTypeInfo).new();
     for(m, (_k, v) => out.push(v.clone()));
