@@ -42,7 +42,13 @@ An elided parameter is judged: `tests/origins/unsound/h2b-closure-bound-fnmut.yo
 
 ## Root cause
 
-Not found yet. What the two programs show: the literal's body is allowed to
+In the tree checker, not looked into further: the literal's body is allowed to
 store the argument because its parameter spells `p`, and no call of the closure
-checks its argument against `p`. Whether the loans pass refuses the program is
-not measured.
+checks its argument against `p`. No rule is added there. The loans pass, which
+replaces it, decides.
+
+Measured on the combined tree 0840a1a91f with `YO_BORROW_FACTS=1 YO_YIR=all`,
+the programs reduced to `i64` and no imports: the pass refuses `g(&b)`
+(E0912 at `fill`) and accepts the same program with `b` declared in the caller.
+It accepts `apply(&mut g, &b)`, which is the bound of
+`issues/2026-12-25-a-store-through-a-where-bound-is-not-seen-at-the-call.md`.

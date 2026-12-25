@@ -53,10 +53,15 @@ by nothing. The bound `S <: Sink(R)` does: at the call `S := Hold(&String)` and
 - Tree checker: it accepts the call; which rule should have read the bound is
   not looked into.
 - Loans pass: `src/evaluator/loans/derive.yo` instantiates the callee's
-  variables one by one and does not read the bounds of its function type. (Read
-  from the code; the program has not been run through the pass.)
+  variables one by one and does not read the bounds of its function type.
+  Measured on the combined tree 0840a1a91f (`YO_BORROW_FACTS=1 YO_YIR=all`, the
+  program reduced to `i64` and no imports): the pass accepts it, as it accepts
+  the control with `a` declared outside the block.
 
-A bound over a function trait (`F <: FnMut(arg : R)`) is the same question.
+A bound over a function trait is the same: with `F <: (FnMut(arg : R) -> unit)`
+the pass accepts `apply(&mut g, &b)`, where `g` stores its argument.
+
+The pass is where it gets fixed; no rule is added to the tree checker.
 
 ## Beside it, fixed
 
