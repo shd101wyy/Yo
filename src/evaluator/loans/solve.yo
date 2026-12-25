@@ -49,6 +49,8 @@
   RegionKind,
   AccessKind,
   Access,
+  CheckKind,
+  Reason,
   stmt_accesses,
   LocalRole,
   local_role
@@ -56,8 +58,6 @@
 :: import("../../yir/body.yo");
 { Bits, Graph } :: import("../../yir/graph.yo");
 { LiveMode, Liveness, old_value_save, liveness, live_across } :: import("../../yir/liveness.yo");
-{ place_type, step_base } :: import("../../yir/place-type.yo");
-{ is_integer_type, is_float_type, is_bool_type } :: import("../../types/guards.yo");
 { VarId, LoanId, Loan, Facts, STATIC_VAR, known_inside } :: import("./facts.yo");
 // ---------------------------------------------------------------------------
 // Rules, switches, entries
@@ -1099,6 +1099,36 @@ _ends_storage :: (
   });
   false
 });
+/// Statement `s` belongs to an `ensures` clause that runs: the first check of a
+/// clause from `s` on is an `ensures`. The clause is judged where the body
+/// exits, before anybody else goes on: what it reads while a `&mut` of the
+/// same place is live (in the result, or in what a parameter leads to) is
+/// what the caller finds there.
+_in_exit_clause :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!inside || match(body.provenance(usize(s)).reason, .Some(why) => (why == Reason.Contract), .None => false))) -> (inside : bool))({
+  if(!match(body.provenance(usize(s)).reason, .Some(why) => (why == Reason.Contract), .None => false), {
+    return(false);
+  });
+  (mut(at) : usize) = usize(s);
+  while(at < body.stmts.len(), at = (at + usize(1)), {
+    match(
+      &body.stmts(at),
+      .Check(kind, _, _) => match(
+        kind.*,
+        .Ensures => return(true),
+        .Requires => return(false),
+        .Invariant => return(false),
+        .Assert => (),
+        .Bounds => (),
+        .Overflow => (),
+        .DivZero => (),
+        .Shift => (),
+        .Narrow => ()
+      ),
+      _ => ()
+    );
+  });
+  false
+});
 /// The access is one a scope's end makes, and not one the program wrote: a
 /// `storage_dead`, or the `drop` of a statement that stands at its block's
 /// end, on an exit or at the end of a `match` arm.
@@ -1488,7 +1518,10 @@ _judge_suspend :: (
         pair := held.pairs(i);
         atom := u32(pair & _ATOM_MASK);
         more = ((u32(pair >> u64(32)) == class) && (atom < t.static_atom));
-        if(more && (body.signature.origins(usize(atom - t.loan_count)).kind == OriginKind.PerResume), {
+        // Refused where it entered (a store into a capture, a global or an
+        // item), it is the same violation.
+        held_across := (more && (body.signature.origins(usize(atom - t.loan_count)).kind == OriginKind.PerResume));
+        if(held_across && !_refuses(body, facts, t, class, atom), {
           _note(raws, s, Rule.C16, Code.E0942);
         });
       });
@@ -1496,32 +1529,22 @@ _judge_suspend :: (
   });
 });
 /// Whether the local of `access` is still needed once the operands of its
-/// statement are read. A number or a `bool` read through a path is not: the
-/// value carries no origin, so nothing of the local is in it. A whole local
-/// that is assigned or whose storage ends is not read at all. Everything
-/// else is: an operand that may carry an origin is in the callee's hands,
-/// and a store through a path is made after the call returns.
-_needed_past_operands :: (fn(body : &Body, access : Access, requires(usize(access.place) < body.places.len()), ensures(needed || !_is_ref(access.kind))) -> (needed : bool))({
-  whole := (body.places(usize(access.place)).step_count == u32(0));
-  plain := (
-    !whole && match(
-      place_type(body, access.place),
-      .Ok(ty) => {
-        base := step_base(&ty);
-        is_integer_type(&base) || is_float_type(&base) || is_bool_type(&base)
-      },
-      .Err(_) => false
-    )
-  );
+/// statement are read. An operand whose type has no origin position is not
+/// (`Facts.bare`): the call has its own copy, and nothing of the local is in
+/// it. A whole local that is assigned or whose storage ends is not read at
+/// all. Everything else is: an operand that may carry an origin is in the
+/// callee's hands, and a store through a path is made after the call returns.
+_needed_past_operands :: (fn(body : &Body, facts : &Facts, access : Access, requires(usize(access.place) < body.places.len()), ensures(needed || !_is_ref(access.kind))) -> (needed : bool))({
+  bare := ((usize(access.place) < facts.bare.size) && facts.bare.get(usize(access.place)));
   match(
     access.kind,
-    .Copy => !plain,
-    .Move => !plain,
-    .Read => !plain,
+    .Copy => !bare,
+    .Move => !bare,
+    .Read => true,
     .Index => true,
     .Ref(_) => true,
     .AddrOf => true,
-    .Assign => !whole,
+    .Assign => (body.places(usize(access.place)).step_count != u32(0)),
     .Drop(_) => true,
     .StorageDead => false
   )
@@ -1529,10 +1552,11 @@ _needed_past_operands :: (fn(body : &Body, access : Access, requires(usize(acces
 /// The locals whose loans an activation at `s` is judged against (§5.3,
 /// C2): those live after `s` that were live before it, and those an access
 /// of `s` still needs once its operands are read. A holder whose last use
-/// is a number read through it in an earlier operand is not among them.
+/// is an operand read through it that carries no origin is not among them.
 _at_activation :: (
   fn(
     body : &Body,
+    facts : &Facts,
     graph : &Graph,
     live : &Liveness,
     s : StmtId,
@@ -1551,7 +1575,7 @@ _at_activation :: (
   while(a < accesses.len(), a = (a + usize(1)), {
     access := accesses(a);
     local := usize(body.places(usize(access.place)).local);
-    if((local < at.size) && _needed_past_operands(body, access), {
+    if((local < at.size) && _needed_past_operands(body, facts, access), {
       at.set(local);
     });
   });
@@ -1597,10 +1621,11 @@ _judge_before :: (
         // lazy pass, where every loan is held everywhere, must not judge it
         // there. In a loop an earlier turn made it.
         own_ref := (_is_ref(access.kind) && !t.in_loop.get(usize(s)));
+        clause_read := (!touch.writes && _in_exit_clause(body, s));
         ends_storage := _ends_storage(body, s, access);
         scope_end := _at_scope_end(body, s, access);
         (mut(k) : usize) = usize(0);
-        while(k < loans.len(), k = (k + usize(1)), {
+        while(!clause_read && (k < loans.len()), k = (k + usize(1)), {
           loan := facts.loans(usize(loans(k)));
           its_own := (own_ref && (loan.stmt == s));
           strong := (loan.is_mut && !_reserved(loan, s));
@@ -1624,7 +1649,7 @@ _judge_before :: (
     if(t.switches.has(Rule.C2) && (first < last), {
       // An activation is a deep write of the loan's place, made once the
       // operands of `s` are read. It does not judge its own loan.
-      during := _at_activation(body, graph, live, s);
+      during := _at_activation(body, facts, graph, live, s);
       during_classes := _live_classes(facts, t, &during);
       during_loans := _live_loans(t, held, &during_classes);
       (mut(i) : usize) = first;

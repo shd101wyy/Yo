@@ -36,6 +36,9 @@
   Rvalue,
   DropWhy,
   SuspendKind,
+  CheckKind,
+  CheckFail,
+  Reason,
   Stmt,
   TypeArg,
   Linkage,
@@ -435,6 +438,49 @@ _two_refs :: (fn(read_first : bool) -> _Built)({
   c.ret();
   c.done()
 });
+/// `r`, a `&mut` of `x`, is live after a check that reads `x` through a lend:
+///
+/// ```text
+/// 2  r = ref(&mut, x)
+/// 3  y = ref(&, x)      of the clause when `marked`; x = const when `writes`
+/// 4  read y.*
+/// 4  check(kind, const)
+/// 5  read r.*
+/// ```
+_clause :: (fn(kind : CheckKind, marked : bool, writes : bool) -> _Built)({
+  mut(c) := _C.new("clause", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  y := c.local(LocalKind.Named, "y", u32(1));
+  x_ := c.whole(x);
+  r_star := c.deref(r, true);
+  y_star := c.deref(y, false);
+  c.at(u32(1));
+  c.set(x);
+  c.at(u32(2));
+  c.ref_(r, true, x_);
+  from := c.b.body.stmts.len();
+  c.at(u32(3));
+  if(writes, {
+    c.set(x);
+  }, {
+    c.ref_(y, false, x_);
+    c.at(u32(4));
+    c.read(y_star);
+  });
+  c.at(u32(4));
+  mark := c.here();
+  c.b.push(Stmt.Check(kind : kind, operand : Operand.Const(id : c.konst), fail : CheckFail(clause : usize(41), message : c.konst, location : .None, shown : .None)), mark);
+  (mut(s) : usize) = from;
+  while(marked && (s < c.b.body.provenance.len()), s = (s + usize(1)), {
+    p := c.b.body.provenance(s).clone();
+    c.b.body.provenance(s) = Provenance(node : p.node, written : p.written, token : Rc.clone(p.token), reason : .Some(Reason.Contract));
+  });
+  c.at(u32(5));
+  c.read(r_star);
+  c.ret();
+  c.done()
+});
 /// Two shared borrows of `x` while `r`, a `&mut` of it, is live: on one row
 /// or on two.
 _three_refs :: (fn(one_row : bool) -> _Built)({
@@ -619,7 +665,7 @@ _two_phase :: (fn(read_in_argument : bool) -> _Built)({
 /// 3  t0 = ref(&mut, x)  two-phase, until the call of row 3
 /// 3  call(f, move t0, copy h.* | copy h)
 /// ```
-_two_phase_holder :: (fn(reads_number : bool) -> _Built)({
+_two_phase_holder :: (fn(through : bool, bare : bool) -> _Built)({
   mut(c) := _C.new("two_phase_holder", BodyKind.Function, u32(0));
   x := c.local(LocalKind.Named, "x", u32(0));
   h := c.local_ref(LocalKind.Named, "h");
@@ -636,10 +682,15 @@ _two_phase_holder :: (fn(reads_number : bool) -> _Built)({
   c.at(u32(3));
   c.ref2(t0, x_, call);
   c.bind(call);
-  c.call(.None, &_l2(_mv(t0_), Operand.Copy(place : if(reads_number, behind, h_))));
+  c.call(.None, &_l2(_mv(t0_), Operand.Copy(place : if(through, behind, h_))));
   c.at(u32(4));
   c.ret();
-  c.done()
+  mut(built) := c.done();
+  // The facts of what an operand's type holds, which the derivation writes.
+  if(bare, {
+    built.facts.bare.set(usize(behind));
+  });
+  built
 });
 /// `.{ a : &mut x, b : &x }`: the second operand's `ref` meets the first's
 /// loan, which only an operand temporary of the aggregate holds.
@@ -1139,6 +1190,37 @@ _resumes :: (fn(kept_across : bool) -> _Built)({
     c.suspend(SuspendKind.Yield, .Some(item), .Some(d_));
   });
   c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// A `coro` whose parameter `a` is under a per-resume origin stores it in what
+/// it captured, and yields. `granted`: the capture's origin is known to hold
+/// the per-resume one, so the store is no violation and what is left is C16's.
+///
+/// ```text
+/// 1  captures = use(copy a)
+/// 2  d = suspend(yield, const)
+/// ```
+_keeps_argument :: (fn(granted : bool) -> _Built)({
+  mut(c) := _C.new("keeps_argument", BodyKind.Coroutine, u32(0));
+  a := c.local(LocalKind.Param, "a", u32(1));
+  captures := c.local(LocalKind.Captures, "captures", u32(1));
+  d := c.local(LocalKind.Hidden, "d", u32(1));
+  o_a := c.origin("r0", OriginKind.PerResume, a, u32(0));
+  o_c := c.origin("c", OriginKind.Capture, captures, u32(0));
+  c.origin("r1", OriginKind.PerResume, d, u32(0));
+  if(granted, {
+    c.b.add_known(o_a, o_c);
+  });
+  a_ := c.whole(a);
+  d_ := c.whole(d);
+  item := Operand.Const(id : c.konst);
+  c.at(u32(1));
+  s := c.cp(captures, a_);
+  c.flow(s, _p(a, u32(0)), _p(captures, u32(0)));
+  c.at(u32(2));
+  c.suspend(SuspendKind.Yield, .Some(item), .Some(d_));
+  c.at(u32(3));
   c.ret();
   c.done()
 });
@@ -2243,12 +2325,24 @@ test("loans solve: a per-resume origin does not make its class live (V2), and wh
   assert(_accepted(&_resumes(false)), "a coro that reads its argument before the next yield is refused");
   assert(_is(&_resumes(true), Switches.all(), "E0942@2:C16"), "a reference from the resume argument kept across a yield is not E0942");
 });
+test("loans solve: a resume argument that a store may not keep is one violation, at the store and not again at the next yield (C16)", {
+  assert(_is(&_keeps_argument(false), Switches.all(), "E0923@1:N1"), "the refused store is reported again at the yield");
+  assert(_is(&_keeps_argument(true), Switches.all(), "E0942@2:C16"), "a store that N1 allows hides the yield's violation");
+  assert(_is(&_keeps_argument(false), Switches.all().without(Rule.N1), "E0942@2:C16"), "with N1 off the yield does not see the argument");
+});
 test("loans solve: the save of an old value is deep only when the old value is read or its drop reads origins", {
   assert(_is(&_saves(true), Switches.all(), "E0911@4:C1"), "a deep save does not meet a loan taken through the place");
   assert(_accepted(&_saves(false)), "a save nothing reads meets a loan behind a reference");
   assert(_is(&_saves(true), Switches.all().without(Rule.OldSave), ""), "with the save's depth off a deep save still rejects");
   assert(_is(&_frees(true), Switches.all(), "E0911@5:C1"), "a right side that frees what the old value's drop reads is accepted (probe a1)");
   assert(_accepted(&_frees(false)), "a right side that replaces what a dead old value pointed at is refused");
+});
+test("loans solve: an `ensures` may read what the result borrows with `&mut`, and no other clause or statement may (C1)", {
+  assert(_accepted(&_clause(CheckKind.Ensures, true, false)), "a read of an ensures clause is refused");
+  assert(_is(&_clause(CheckKind.Ensures, false, false), Switches.all(), "E0911@3:C1"), "a statement before an ensures check is taken for the clause's");
+  assert(_is(&_clause(CheckKind.Invariant, true, false), Switches.all(), "E0911@3:C1"), "an invariant's read is taken for an exit's");
+  assert(_is(&_clause(CheckKind.Assert, true, false), Switches.all(), "E0911@3:C1"), "a clause with no ensures check is taken for one");
+  assert(_is(&_clause(CheckKind.Ensures, true, true), Switches.all(), "E0911@3:C1"), "a write inside a clause is not judged");
 });
 test("loans solve: a suspend is judged after its value is read and before its destination is stored", {
   assert(_is(&_awaits(u32(0)), Switches.all(), "E0911@3:rule-4"), "a loan through an Rc held across an await is not E0911");
@@ -2334,11 +2428,12 @@ test("loans solve: an access through a raw pointer reads the pointer", {
 });
 test("loans solve: C2, a two-phase operand is a shared loan until its call", {
   assert(_is(&_two_phase(false), Switches.all(), "E0910@2:C2"), "`f(&mut x, &x)` is not E0910 at the call");
-  // An operand that reads a number through a holder carries no origin: the
-  // holder has ended when the call begins. The holder itself as an operand
-  // is live at the activation.
-  assert(_accepted(&_two_phase_holder(true)), "`f(&mut x, h.*)`, the last use of `h`, is refused");
-  assert(_is(&_two_phase_holder(false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h)` is not E0911 at the call");
+  // An operand read through a holder whose type has no origin position
+  // carries none: the holder has ended when the call begins. One that may
+  // carry an origin, and the holder itself, are live at the activation.
+  assert(_accepted(&_two_phase_holder(true, true)), "`f(&mut x, h.*)`, the last use of `h`, is refused");
+  assert(_is(&_two_phase_holder(true, false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h.*)` with an origin in `h.*` is not E0911 at the call");
+  assert(_is(&_two_phase_holder(false, false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h)` is not E0911 at the call");
   assert(_accepted(&_two_phase(true)), "`x.push(x.len())` is refused");
   assert(_accepted(&_repoint_in_argument()), "a receiver re-pointed in an argument is refused (probe e3)");
 });

@@ -11,8 +11,8 @@ YO_BORROW_FACTS a body that either side rejects prints one line:
 and two lines stand outside every body: `[loan-facts] signature checker=<code>
 at <token>` and `[loan-facts] executed checker=<code> at <token>`.
 
-A unit is a program of a corpus (every body of one `yo check`) or one body of
-a larger run. The manifest names the units:
+A unit is a program of a corpus (every body of one `yo check`) or a whole
+`yo check` of a tree (`run/src`, `run/std`). The manifest names the units:
 
   <id> TAB <expect> TAB <log>        expect: accept | E0xxx | - (none)
 
@@ -62,6 +62,12 @@ RULES = [
     "classes", "H1", "H2", "H3", "H4", "old-save", "C1", "C2", "N1", "N2", "N3", "N4",
     "rule-3", "rule-4", "G6", "C16", "lazy", "N5",
 ]
+
+
+def is_tree_run(ident):
+    """Whether a unit is the check of a whole tree (`run/src`). It is judged by its
+    bodies that have a verdict, and its rows only where the manifest has it."""
+    return ident.startswith("run/")
 
 
 def line_of(position):
@@ -430,12 +436,16 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
         report.unjudged.append((ident, unit.expect, [key for _state, key in unjudged]))
         if not allow_no_verdict:
             report.fail(ident, f"the pass has no verdict ({unjudged[0][0]}) on {unjudged[0][1]}")
-        return
+        if not is_tree_run(ident):
+            return
 
-    checker = dedupe([e for body in unit.bodies.values() for e in body.checker])
-    passed = dedupe([e for body in unit.bodies.values() for e in body.passed])
+    # In the check of a whole tree a body the pass did not judge is counted
+    # above and compared with nothing.
+    bodies = [b for b in unit.bodies.values() if not (is_tree_run(ident) and (b.pass_state == "-" or b.pass_state.startswith("skip:")))]
+    checker = dedupe([e for body in bodies for e in body.checker])
+    passed = dedupe([e for body in bodies for e in body.passed])
     unreached = set()
-    for body in unit.bodies.values():
+    for body in bodies:
         unreached |= body.unreached
 
     # (1) Entry by entry.
@@ -595,7 +605,9 @@ def run(manifest, ledger, gate, allow_no_verdict, partial=False, excuse_known=Fa
     for row in rows:
         report.count("row:" + row.kind)
         if row.ident not in units:
-            if not partial:
+            if is_tree_run(row.ident):
+                report.count("not-run:" + row.ident)
+            elif not partial:
                 report.failures.append(f"ledger line {row.number}: `{row.ident}` is not a unit of this run")
         elif not row.used:
             report.failures.append(f"ledger line {row.number}: the row explains nothing now (the two sides agree, or its entries are gone)")
@@ -637,6 +649,7 @@ def self_test():
         # (id, expect, lines)
         ("agree", "E0911", "[loan-facts] a.yo:1:1#7 instance=- checker=E0911@a.yo:4:8 pass=E0911@a.yo:4:3:C1 needs=H1,C1"),
         ("both-accept", "accept", ""),
+        ("run/src", "accept", "[loan-facts] v.yo:1:1#7 instance=- checker=ACCEPT pass=skip:unlowered\n[loan-facts] v.yo:9:1#7 instance=- checker=ACCEPT pass=E0912@v.yo:9:4:N2"),
         ("same-line", "E0923", "[loan-facts] b.yo:1:1#7 instance=- checker=E0923@b.yo:3:5 then=E0911@b.yo:3:9 pass=E0923@b.yo:3:5:N1"),
         ("no-row", "E0911", "[loan-facts] c.yo:1:1#7 instance=- checker=E0911@c.yo:4:8 pass=ACCEPT"),
         ("precision", "E0911", "[loan-facts] d.yo:1:1#7 instance=- checker=E0911@d.yo:4:8 then=E0911@d.yo:6:8 pass=ACCEPT"),
@@ -686,6 +699,8 @@ def self_test():
         "dead\tE0911@dead.yo:5\t-\tdesign\tdead-after:dead.yo:4\t",
         "dead-outside\tE0911@dead.yo:8\t-\tdesign\tdead-after:dead.yo:4\t",
         "dead-not-listed\tE0911@dead.yo:5\t-\tdesign\tdead-after:dead.yo:4\t",
+        "run/src\t-\tE0912@v.yo:9\tpass-bug\tthe source is right\t",
+        "run/std\t-\tE0912@w.yo:9\tpass-bug\tnot in this manifest\t",
     ]) + "\n"
     expected = {
         "no-row: the checker's E0911@c.yo:4 has no pair and no row (precision, pass-bug, site, code or follow-on)",
@@ -693,6 +708,7 @@ def self_test():
         "no-verdict: the pass has no verdict (skip:facts:unlowered) on l.yo:1:1",
         "signature-other-code: the pass says accept and the row expects E0911, with no row for the difference",
         "silent: nothing shows that the pass ran in this process (no `[yir] lowered:` or `[yir] pass:` count): no line is not an accept",
+        "run/src: the pass has no verdict (skip:unlowered) on v.yo:1:1",
         "skipped-own: the pass has no verdict (skip:unlowered) on s.yo:1:1",
         "skipped-own-lined: the pass has no verdict (skip:unlowered) on u.yo:1:1",
         "pass-only: the pass's E0911@t.yo:5:C1 has no pair and no row (hole, pass-bug, site, code or follow-on)",
@@ -724,7 +740,7 @@ def self_test():
         manifest = os.path.join(scratch, "manifest.tsv")
         with open(manifest, "w", encoding="utf-8") as handle:
             for ident, expect, lines in cases:
-                log = os.path.join(scratch, ident + ".log")
+                log = os.path.join(scratch, ident.replace("/", "_") + ".log")
                 with open(log, "w", encoding="utf-8") as out:
                     out.write(lines + "\n" + ("" if ident == "silent" else "[yir] lowered: 1\n[yir] pass: accept: 1\n"))
                 handle.write(f"{ident}\t{expect}\t{log}\n")
@@ -759,9 +775,9 @@ def self_test():
         print(f"self-test: a failure that did not come: {failure}")
         ok = False
     wanted_counts = {
-        "agree:accept": 4, "agree:reject": 7, "explained": 7, "same-line": 1, "marked:n-follow-on": 2,
+        "agree:accept": 4, "agree:reject": 7, "explained": 7, "not-run:run/std": 1, "same-line": 1, "marked:n-follow-on": 2,
         "excused:n-follow-on": 1, "marked:unreached": 3, "excused:unreached": 1, "cut-short": 1, "signature": 3, "not-owned": 1,
-        "no-verdict:skip:facts:unlowered": 1, "no-verdict:skip:unlowered": 2, "no-verdict-elsewhere:skip:unlowered": 2,
+        "no-verdict:skip:facts:unlowered": 1, "no-verdict:skip:unlowered": 3, "no-verdict-elsewhere:skip:unlowered": 2,
         "no-verdict-elsewhere:skip:refused": 2, "silent": 1,
     }
     for name, count in wanted_counts.items():

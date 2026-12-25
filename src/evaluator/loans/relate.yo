@@ -50,10 +50,10 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
-{ TypeValue, SharedList, is_origin_kind, is_static_origin, t_origin_elided, t_origin_static, t_reference } :: import("../../types/definitions.yo");
+{ TypeValue, SharedList, is_origin_kind, is_static_origin, t_origin_elided, t_origin_static, t_reference, t_reference_with_origin } :: import("../../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell, struct_final_type_arguments, enum_final_recorded_args, is_substituted_shell } :: import("../../types/creators.yo");
 { cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
-{ CaptureBorrow, capture_struct_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
+{ CaptureBorrow, CaptureMode, capture_mode, capture_struct_borrows, collect_type_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_shape_epoch, type_to_string } :: import("../../types/string.yo");
 // ---------------------------------------------------------------------------
@@ -601,9 +601,9 @@ _variable_node :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeVal
   .Ok(_standing_for(&_inner(_Head.Variable, `variable:${id}`, t, own, ArrayList(Rc(_Node)).new(), cx), &is_))
 });
 /// Whether a borrow is recorded for the capture `label`, and an exclusive one.
-_CaptureMode :: struct(recorded : bool, exclusive : bool);
-_capture_mode :: (fn(borrows : &ArrayList(CaptureBorrow), label : &String, ensures(!m.exclusive || m.recorded)) -> (m : _CaptureMode))({
-  mut(m) := _CaptureMode(recorded : false, exclusive : false);
+_LabelBorrow :: struct(recorded : bool, exclusive : bool);
+_label_borrow :: (fn(borrows : &ArrayList(CaptureBorrow), label : &String, ensures(!m.exclusive || m.recorded)) -> (m : _LabelBorrow))({
+  mut(m) := _LabelBorrow(recorded : false, exclusive : false);
   (i : usize) = usize(0);
   while(i < borrows.len(), i = (i + usize(1)), {
     if(borrows(i).label == label.*, {
@@ -613,11 +613,30 @@ _capture_mode :: (fn(borrows : &ArrayList(CaptureBorrow), label : &String, ensur
   });
   m
 });
+/// Whether two entries record one borrow: the entries of a captured closure are
+/// copied into the record of the closure that captures it.
+_same_borrow :: (fn(a : &CaptureBorrow, b : &CaptureBorrow, ensures(!r || (a.is_mut == b.is_mut))) -> (r : bool))(
+  (a.label == b.label) && (a.root_name == b.root_name) && (a.root_id == b.root_id) && (a.is_mut == b.is_mut) && (a.site == b.site)
+);
+/// Whether a position is in `n`, its own or below it.
+_has_position :: (fn(n : &Rc(_Node), ensures(r || n.*.*.own.is_empty())) -> (r : bool))({
+  if(!n.*.*.own.is_empty(), {
+    return(true);
+  });
+  (i : usize) = usize(0);
+  while(i < n.*.*.children.len(), i = (i + usize(1)), {
+    if(recur(&n.*.*.children(i)), {
+      return(true);
+    });
+  });
+  false
+});
 /// A closure literal's capture record. A borrowed capture's field is a raw
-/// pointer (`src/evaluator/values/anonymous-function.yo`), and the borrows
-/// recorded for the record say its mode. A place the evaluator could not name
-/// has none (`_capture_origin_borrows` skips it), so every pointer field is read
-/// as a reference, exclusive unless the recorded borrows are all shared.
+/// pointer (`src/evaluator/values/anonymous-function.yo`) and is read as the
+/// reference it is; a raw pointer captured by value is what its type says
+/// (`capture_mode`). A pointer field without a recorded mode is not known to be
+/// one, and is read as a reference, exclusive unless the borrows recorded for
+/// the record are all shared.
 _record :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => (n.*.*.head == _Head.Record), .Err(_) => true))) -> (r : Result(Rc(_Node), ShapeError)))({
   (id, labels, types) := match(
     t,
@@ -626,28 +645,48 @@ _record :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => (n.*.
   );
   borrows := match(capture_struct_borrows(&id), .Some(bs) => bs, .None => ArrayList(CaptureBorrow).new());
   children := ArrayList(Rc(_Node)).new();
+  // The borrows a captured value came with: they are its field's.
+  carried := ArrayList(CaptureBorrow).new();
   (i : usize) = usize(0);
   while(i < types.len(), i = (i + usize(1)), {
-    mode := _capture_mode(&borrows, &labels.get(i).unwrap_or(String.new()));
+    label := labels.get(i).unwrap_or(String.new());
     match(
       types.get(i),
       .Some(field) => {
-        held := match(&field, Rc(.Pointer(to)) => t_reference(to, mode.exclusive || !mode.recorded), _ => Rc.clone(field));
-        children.push(try(_node(&held, cx)));
+        held := match(
+          &field,
+          Rc(.Pointer(to)) => match(
+            capture_mode(&id, &label),
+            .Some(.ByValue) => Rc.clone(field),
+            .Some(.Borrowed(is_mut, is_static)) => if(is_static, t_reference_with_origin(to, is_mut, &t_origin_static()), t_reference(to, is_mut)),
+            .None => {
+              borrow := _label_borrow(&borrows, &label);
+              t_reference(to, borrow.exclusive || !borrow.recorded)
+            }
+          ),
+          _ => Rc.clone(field)
+        );
+        child := try(_node(&held, cx));
+        if(!borrows.is_empty() && _has_position(&child), collect_type_borrows(&field, &mut carried));
+        children.push(child);
       },
       .None => ()
     );
   });
-  // A borrow of a name that is no field is held by the record all the same.
+  // A borrow that no field shows is held by the record all the same.
   own := ArrayList(_Own).new();
   (b : usize) = usize(0);
   while((b < borrows.len()) && own.is_empty(), b = (b + usize(1)), {
-    (is_field : bool) = false;
+    (shown : bool) = false;
     (k : usize) = usize(0);
     while(k < labels.len(), k = (k + usize(1)), {
-      is_field = (is_field || match(labels.get(k), .Some(l) => (l == borrows(b).label), .None => false));
+      shown = (shown || match(labels.get(k), .Some(l) => (l == borrows(b).label), .None => false));
     });
-    if(!is_field, {
+    k = usize(0);
+    while(!shown && (k < carried.len()), k = (k + usize(1)), {
+      shown = _same_borrow(&carried(k), &borrows(b));
+    });
+    if(!shown, {
       own.push(_own_at(&_below(cx, true), PositionKind.Held, &t_origin_elided()));
     });
   });
@@ -2229,7 +2268,7 @@ _Rule :: enum(
   /// A compile-time number or string: it borrows no place.
   Literal,
   /// Into an opaque type: a closure literal's record into its `Impl(Fn)` slot
-  /// (§5.6), `dyn(p)`, a result behind `Impl(...)`. Every position into the one.
+  /// (§5.6), a `gen` or `coro` literal's into its frame's type, `dyn(p)`, a result behind `Impl(...)`. Every position into the one.
   Hide,
   /// `downcast` out of a `Dyn`: what the one position holds may be at any.
   Downcast,
@@ -2260,8 +2299,15 @@ _rule_of :: (fn(a : &Rc(_Node), b : &Rc(_Node), ensures((a.*.*.head != _Head.Nev
     .Payload => return(_Rule.Hide),
     .Type(_) => return(_Rule.Hide),
     .Implementor => return(_Rule.Hide),
-    // The type of one body's frame: that body's alone.
-    .Frame(id) => match(_hidden_by(a), .Frame(other) => return(if(id == other, _Rule.Shape, _Rule.Differ)), _ => ()),
+    // The type of one body's frame: that body's alone, and what its literal's
+    // record fills where the slot has that type itself (`c := coro(…)`).
+    .Frame(id) => match(
+      _hidden_by(a),
+      .Frame(other) => return(if(id == other, _Rule.Shape, _Rule.Differ)),
+      _ => if(a.*.*.head == _Head.Record, {
+        return(_Rule.Hide);
+      })
+    ),
     .Nothing => ()
   );
   match(

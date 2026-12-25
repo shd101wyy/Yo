@@ -381,6 +381,27 @@ test("§5.3 a field of a union is a step any other field overlaps, in every plac
   _s := b.push(Stmt.Read(place : below), _why());
   _same(_facts_of(b), "union step 2\nunion step 5\n", "each path's own");
 });
+test("§5.3 C2: an operand is bare when its type has no origin position", {
+  // `row : &(Sig, &i32)`: a struct of a number, and a reference.
+  sig := _struct("sig_b1", "Sig", "", "id", _one(&t_i32()), ArrayList(TypeValue).new(), false);
+  row := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(_two(&sig, &_ref_ty(&t_i32())))));
+  mut(b) := _new(&t_unit());
+  h := _local(&mut b, &_ref_ty(&row));
+  x := _local(&mut b, &sig);
+  y := _local(&mut b, &_ref_ty(&t_i32()));
+  behind := _at(&mut b, h, Step.DerefRef(is_mut : false));
+  number := b.project(behind, Step.Field(i : u32(0)));
+  view := b.project(behind, Step.Field(i : u32(1)));
+  xp := b.place_of(x);
+  yp := b.place_of(y);
+  _s := b.assign(xp, Rvalue.Use(operand : Operand.Copy(number)), _why());
+  _t := b.assign(yp, Rvalue.Use(operand : Operand.Copy(view)), _why());
+  body := b.finish();
+  bare := match(derive_facts(&body, _no_params()), .Ok(f) => f.bare.clone(), .Err(_) => panic("the body has no facts"));
+  assert(bare.get(usize(number)), "a `Copy` struct of a number");
+  assert(!bare.get(usize(view)), "a reference");
+  assert(!bare.get(usize(xp)), "a place no operand names");
+});
 // ---------------------------------------------------------------------------
 // `aggregate`
 // ---------------------------------------------------------------------------
