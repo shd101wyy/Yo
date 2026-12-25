@@ -1,0 +1,818 @@
+//! What a body computes: constants, operands, the operators (`PrimOp`), the
+//! conversions (`CastKind`), aggregates, and the failing side of a `check`
+//! (plans/backlog/LLVM_BACKEND.md §3.6).
+//!
+//! The meaning of each operator is the comment of `PrimOp` and `CastKind` in
+//! `src/yir/body.yo`, and nothing is added to it: no flag is written, a
+//! division and a shift stand behind the `check` before them, and an operator
+//! at types the comment gives it no meaning at is `Unprinted`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Token } :: import("../../token.yo");
+import("std/math");
+{ parse_raw_int, str_lit_unquote_bytes } :: import("../../utils.yo");
+{ TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
+{ is_source_location_type } :: import("../../types/guards.yo");
+{ integer_layout, integer_value_fits_type, type_is_sized } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ Body, PlaceId, ConstId, Operand, OperandList, AggregateKind, PrimOp, CastKind, Rvalue, CheckFail, CheckShown } :: import("../../yir/body.yo");
+{ step_base, operand_type, prim_arity } :: import("../../yir/place-type.yo");
+{ IrType, I1, I32, I64, IrValue, IrFn, AbiAttr, Slot, FnAttr, BinaryOp, IntCompare, FloatCompare, OverflowOp } :: import("./writer.yo");
+{ Why, Unprinted, unprinted, Printer, Hold, Kept, Held, layout_at, kept_of, load, store, offset_from, field_offset, payload_offset, spot_of, store_variant, variant_index } :: import("./places.yo");
+_form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
+/// What a raw pointer or a reference points at.
+_pointee :: (fn(base : &TypeValue) -> TypeValue)(
+  match(base, Rc(.Pointer(pointee)) => Rc.clone(pointee), Rc(.Reference(pointee, _, _)) => Rc.clone(pointee), _ => Rc.clone(base))
+);
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+_no_text :: (fn(text : &String, ty : &TypeValue, ensures(u.why == Why.Constant)) -> (u : Unprinted))(
+  unprinted(Why.Constant, `the constant ${text.*} of type ${type_to_string_for_message(ty)}`)
+);
+/// The decimal digits of the integer constant `text` of type `ty`, `.None`
+/// when it is no integer literal or no value of `ty`.
+_int_digits :: (fn(text : &String, ty : &TypeValue, ensures(match(&r, .Some(d) => (d.len() > usize(0)), .None => true))) -> (r : Option(String)))(
+  match(
+    parse_raw_int(text),
+    .Some(bits) => {
+      negative := text.starts_with("-");
+      magnitude := cond((!negative || (bits == i64(0))) => u64(bits), true => (~u64(bits) + u64(1)));
+      match(
+        integer_value_fits_type(negative, magnitude, ty),
+        .Some(true) => Option(String).Some(if(negative, `-${magnitude}`, `${magnitude}`)),
+        _ => Option(String).None
+      )
+    },
+    .None => .None
+  )
+);
+/// The value of the float constant `text`, `.None` when it is no float
+/// literal. The spelling of a NaN and an infinity is the host C library's
+/// (`nan`, `-nan(ind)`); a NaN's sign and payload are dropped, as the C
+/// backend drops them.
+_float_value :: (fn(text : &String, ensures(r.is_none() || (text.len() > usize(0)))) -> (r : Option(f64)))({
+  digits := text.replace(`_`, "").to_lowercase();
+  cond(
+    (digits.starts_with("nan") || digits.starts_with("-nan") || digits.starts_with("+nan")) => .Some(f64.NAN),
+    true => digits.parse(f64).ok()
+  )
+});
+/// `v` as an `f32`, `.None` when `v` lies exactly between two of them. There
+/// the digits `v` was read from may be on either side, so rounding `v` would
+/// round twice.
+_as_f32 :: (fn(v : f64, ensures(match(r, .Some(near) => ((near == f32(v)) || v.is_nan()), .None => true))) -> (r : Option(f32)))({
+  near := f32(v);
+  off := (f64(near) - v);
+  other := (v - off);
+  if((off != f64(0.0)) && (f64(f32(other)) == other), {
+    return(.None);
+  });
+  .Some(near)
+});
+/// The constant `text` of type `ty`: a value the evaluator printed
+/// (`value_to_string`), or for `made` one the lowering wrote.
+_literal :: (fn(p : &mut Printer, ty : &TypeValue, text : &String, made : bool, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  base := step_base(ty);
+  kept := try(kept_of(p, &base));
+  // `.Red`, the only text of an enum value whose parts are all in it.
+  fieldless := match(
+    &base,
+    Rc(.EnumT({ variant_names, variant_fields })) => {
+      (mut(found) : Option(usize)) = .None;
+      for(usize(0) .. variant_names.len(), i => {
+        named := match(variant_names.get_cloned(i), .Some(n) => (`.${n}` == text.*), .None => false);
+        if(named && match(variant_fields.get(i), .Some(f) => (f.len() == usize(0)), .None => false), {
+          found = .Some(i);
+        });
+      });
+      match(found, .Some(_) => found, .None => return(.Err(_no_text(text, ty))))
+    },
+    _ => Option(usize).None
+  );
+  match(
+    fieldless,
+    .Some(v) => {
+      at := p.w.emit_alloca(kept.size, kept.align);
+      try(store_variant(p, &base, v, at));
+      return(.Ok(load(p, &kept, at)));
+    },
+    .None => ()
+  );
+  match(
+    kept.hold,
+    .Nothing => .Ok(Held.Nothing),
+    .Word(word) => match(
+      word,
+      .Int(_) => cond(
+        ((word == I1) && (text.* == "true")) => .Ok(Held.Word(v : p.w.const_bool(true))),
+        ((word == I1) && (text.* == "false")) => .Ok(Held.Word(v : p.w.const_bool(false))),
+        true => match(
+          _int_digits(text, &base),
+          .Some(digits) => .Ok(Held.Word(v : p.w.const_decimal(word, digits.as_str()))),
+          .None => .Err(_no_text(text, ty))
+        )
+      ),
+      .Ptr => .Err(_no_text(text, ty)),
+      .Float => match(
+        _float_value(text).and_then(v => _as_f32(v)),
+        .Some(v) => .Ok(Held.Word(v : p.w.const_f32(v))),
+        .None => .Err(_no_text(text, ty))
+      ),
+      // `long double` too: C's constant is a `double` that is widened.
+      _ => match(
+        _float_value(text),
+        .Some(v) => {
+          double := p.w.const_f64(v);
+          .Ok(Held.Word(v : p.w.emit_float_cast(double, word)))
+        },
+        .None => .Err(_no_text(text, ty))
+      )
+    ),
+    .Pair(_, _) => {
+      pointee := _pointee(&base);
+      is_text := match(&pointee, Rc(.Str) => true, Rc(.ComptimeString) => true, _ => false);
+      quoted := ((text.len() >= usize(2)) && text.starts_with("\"") && text.ends_with("\""));
+      if(!is_text || (!made && !quoted), {
+        return(.Err(_no_text(text, ty)));
+      });
+      bytes := if(made, text.clone(), str_lit_unquote_bytes(text));
+      first := p.text(&bytes);
+      .Ok(Held.Pair(first : first, second : p.size(bytes.len())))
+    },
+    .Block => .Err(_no_text(text, ty))
+  )
+});
+/// The number `n` as a constant of the integer type `ty`.
+_number :: (fn(p : &mut Printer, n : usize, ty : &TypeValue, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))(_literal(p, ty, &`${n}`, true));
+constant :: (fn(p : &mut Printer, body : &Body, id : ConstId, requires(usize(id) < body.consts.len()), ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  row := body.consts.index(usize(id));
+  match(
+    &row.kind,
+    .Value => _literal(p, &row.ty, &row.text, false),
+    .Made => _literal(p, &row.ty, &row.text, true),
+    .SizeOf(of) => _number(p, try(layout_at(p, of)).size, &row.ty),
+    .AlignOf(of) => _number(p, try(layout_at(p, of)).align, &row.ty),
+    .TypeId(of) => .Err(unprinted(Why.Object, `the type id of ${type_to_string_for_message(of)}`))
+  )
+});
+// ---------------------------------------------------------------------------
+// Operands
+// ---------------------------------------------------------------------------
+type_of_operand :: (fn(body : &Body, operand : Operand) -> Result(TypeValue, Unprinted))(
+  match(operand_type(body, operand), .Ok(ty) => .Ok(ty), .Err(e) => .Err(_form(e.message.clone())))
+);
+/// The value of `operand`. A move and a copy read the same bytes: what a move
+/// leaves behind is not read again.
+operand_value :: (fn(p : &mut Printer, body : &Body, operand : Operand, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))(
+  match(
+    operand,
+    .Copy(place) => {
+      spot := try(spot_of(p, body, place));
+      kept := try(kept_of(p, &spot.ty));
+      .Ok(load(p, &kept, spot.at))
+    },
+    .Move(place) => {
+      spot := try(spot_of(p, body, place));
+      kept := try(kept_of(p, &spot.ty));
+      .Ok(load(p, &kept, spot.at))
+    },
+    .Const(id) => constant(p, body, id),
+    .Func(f) => .Err(unprinted(Why.Call, `the address of ${body.fns.index(usize(f)).name}`)),
+    .Static(id) => .Err(unprinted(Why.Object, `the static ${body.statics.index(usize(id)).id}`))
+  )
+);
+/// The value of an operand that is one IR value.
+operand_word :: (fn(p : &mut Printer, body : &Body, operand : Operand, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))(
+  match(
+    try(operand_value(p, body, operand)),
+    .Word(v) => .Ok(v),
+    _ => .Err(_form(String.from("an operand is no scalar")))
+  )
+);
+// ---------------------------------------------------------------------------
+// Operators
+// ---------------------------------------------------------------------------
+/// What an operator sees of its operands' type.
+_Num :: enum(Int(signed : bool), Float, Bool, Address, Other);
+derive(_Num, Copy, Clone, Eq(_Num));
+_num_of :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Layout)))) -> (r : Result(_Num, Unprinted)))({
+  base := step_base(ty);
+  kept := try(kept_of(p, &base));
+  .Ok(
+    match(
+      kept.hold,
+      .Word(word) => match(
+        word,
+        .Int(_) => cond(
+          (word == I1) => _Num.Bool,
+          true => match(integer_layout(&base), .Some(l) => _Num.Int(signed : l.signed), .None => _Num.Other)
+        ),
+        .Ptr => match(&base, Rc(.Pointer(_)) => _Num.Address, _ => _Num.Other),
+        _ => _Num.Float
+      ),
+      _ => _Num.Other
+    )
+  )
+});
+/// The operand `i` of `list`.
+_at :: (fn(body : &Body, list : OperandList, i : u32, requires(i < list.count)) -> Operand)(body.operands(usize(list.first + i)));
+_no_meaning :: (fn(op : PrimOp, ty : &TypeValue, ensures(u.why == Why.Form)) -> (u : Unprinted))(
+  _form(`an operator of ${prim_arity(op)} operands has no meaning at ${type_to_string_for_message(ty)}`)
+);
+/// The bytes between two elements behind the pointer type `ty`.
+_stride :: (fn(p : &Printer, ty : &TypeValue) -> Result(usize, Unprinted))(
+  .Ok(try(layout_at(p, &_pointee(&step_base(ty)))).size)
+);
+/// `a op b` for the operators that take two values of one type and give one.
+_arithmetic :: (fn(op : PrimOp, num : _Num) -> Option(BinaryOp))(
+  match(
+    num,
+    .Int(signed) => match(
+      op,
+      .Add => .Some(BinaryOp.Add),
+      .Sub => .Some(BinaryOp.Sub),
+      .Mul => .Some(BinaryOp.Mul),
+      .Div => .Some(if(signed, BinaryOp.SDiv, BinaryOp.UDiv)),
+      .Rem => .Some(if(signed, BinaryOp.SRem, BinaryOp.URem)),
+      .BitAnd => .Some(BinaryOp.And),
+      .BitOr => .Some(BinaryOp.Or),
+      .BitXor => .Some(BinaryOp.Xor),
+      .Shl => .Some(BinaryOp.Shl),
+      .Shr => .Some(if(signed, BinaryOp.AShr, BinaryOp.LShr)),
+      _ => .None
+    ),
+    .Bool => match(
+      op,
+      .BitAnd => .Some(BinaryOp.And),
+      .BitOr => .Some(BinaryOp.Or),
+      .BitXor => .Some(BinaryOp.Xor),
+      _ => .None
+    ),
+    .Float => match(
+      op,
+      .Add => .Some(BinaryOp.FAdd),
+      .Sub => .Some(BinaryOp.FSub),
+      .Mul => .Some(BinaryOp.FMul),
+      .Div => .Some(BinaryOp.FDiv),
+      .Rem => .Some(BinaryOp.FRem),
+      _ => .None
+    ),
+    _ => .None
+  )
+);
+/// The comparison `op` is of integers, `signed` or not. A `bool` and an
+/// address compare as unsigned numbers.
+_int_compare :: (fn(op : PrimOp, signed : bool) -> Option(IntCompare))(
+  match(
+    op,
+    .Eq => .Some(IntCompare.Eq),
+    .Ne => .Some(IntCompare.Ne),
+    .Lt => .Some(if(signed, IntCompare.SLt, IntCompare.ULt)),
+    .Le => .Some(if(signed, IntCompare.SLe, IntCompare.ULe)),
+    .Gt => .Some(if(signed, IntCompare.SGt, IntCompare.UGt)),
+    .Ge => .Some(if(signed, IntCompare.SGe, IntCompare.UGe)),
+    _ => .None
+  )
+);
+_float_compare :: (fn(op : PrimOp) -> Option(FloatCompare))(
+  match(
+    op,
+    .Eq => .Some(FloatCompare.Eq),
+    .Ne => .Some(FloatCompare.Ne),
+    .Lt => .Some(FloatCompare.Lt),
+    .Le => .Some(FloatCompare.Le),
+    .Gt => .Some(FloatCompare.Gt),
+    .Ge => .Some(FloatCompare.Ge),
+    _ => .None
+  )
+);
+/// Whether the exact result fits, for the three operators that ask.
+_fits :: (fn(op : PrimOp) -> Option(OverflowOp))(
+  match(op, .AddFits => .Some(OverflowOp.Add), .SubFits => .Some(OverflowOp.Sub), .MulFits => .Some(OverflowOp.Mul), _ => .None)
+);
+/// The size or the alignment of what the fat pointer `fat` of type `ty` points
+/// at. The size of a struct with an unsized tail is its tail's offset plus the
+/// tail's bytes, rounded up to the struct's alignment.
+_of_val :: (fn(p : &mut Printer, ty : &TypeValue, fat : Held, wants_size : bool, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+  pointee := step_base(&_pointee(&step_base(ty)));
+  if(type_is_sized(&pointee), {
+    l := try(layout_at(p, &pointee));
+    return(.Ok(p.size(if(wants_size, l.size, l.align))));
+  });
+  len := match(fat, .Pair(_, second) => second, _ => return(.Err(_form(`${type_to_string_for_message(ty)} is no fat pointer`))));
+  match(
+    &pointee,
+    Rc(.Str) => .Ok(if(wants_size, len, p.size(usize(1)))),
+    Rc(.SliceT(elem)) => {
+      l := try(layout_at(p, elem));
+      if(!wants_size, {
+        return(.Ok(p.size(l.align)));
+      });
+      each := p.size(l.size);
+      .Ok(p.w.emit_binary(BinaryOp.Mul, len, each))
+    },
+    Rc(.Struct({ field_types })) => {
+      whole := try(layout_at(p, &pointee));
+      if(!wants_size, {
+        return(.Ok(p.size(whole.align)));
+      });
+      last := (field_types.len() - usize(1));
+      tail := match(field_types.get(last), .Some(t) => t, .None => return(.Err(_form(String.from("an unsized struct without a field")))));
+      start := try(field_offset(p, &pointee, last, &tail));
+      // The tail's own size, by the same rule.
+      inner := try(recur(p, &Rc.new(TypeValueNode.Pointer(Rc.clone(tail))), fat, true));
+      extra := p.size(start + (whole.align - usize(1)));
+      padded := p.w.emit_binary(BinaryOp.Add, inner, extra);
+      low := p.size(whole.align - usize(1));
+      mask := p.w.emit_not(low);
+      .Ok(p.w.emit_binary(BinaryOp.And, padded, mask))
+    },
+    _ => .Err(unprinted(Why.Dyn, `the size of ${type_to_string_for_message(&pointee)}`))
+  )
+});
+/// The value of `op` on `list`, of type `ty`.
+prim :: (fn(p : &mut Printer, body : &Body, op : PrimOp, ty : &TypeValue, list : OperandList, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  if(usize(list.count) != prim_arity(op), {
+    return(.Err(_form(`an operator of ${prim_arity(op)} operands has ${list.count}`)));
+  });
+  if(op == PrimOp.Zeroed, {
+    return(.Ok(Held.Zero));
+  });
+  first := _at(body, list, u32(0));
+  a_ty := try(type_of_operand(body, first));
+  a := try(operand_value(p, body, first));
+  b := if(list.count == u32(2), try(operand_value(p, body, _at(body, list, u32(1)))), Held.Nothing);
+  // The operators over a fat pointer.
+  match(
+    op,
+    .DataPtr => return(match(a, .Pair(address, _) => .Ok(Held.Word(v : address)), _ => .Err(_no_meaning(op, &a_ty)))),
+    .FatFromParts => return(match((a, b), (.Word(address), .Word(len)) => .Ok(Held.Pair(first : address, second : len)), _ => .Err(_no_meaning(op, &a_ty)))),
+    .SizeOfVal => return(.Ok(Held.Word(v : try(_of_val(p, &a_ty, a, true))))),
+    .AlignOfVal => return(.Ok(Held.Word(v : try(_of_val(p, &a_ty, a, false))))),
+    .DynTypeId => return(.Err(unprinted(Why.Dyn, String.from("the type id in a vtable")))),
+    _ => ()
+  );
+  num := try(_num_of(p, &a_ty));
+  x := match(a, .Word(v) => v, _ => return(.Err(_no_meaning(op, &a_ty))));
+  // One operand.
+  match(
+    op,
+    .Neg => return(if(match(num, .Int(_) => true, .Float => true, _ => false), .Ok(Held.Word(v : p.w.emit_neg(x))), .Err(_no_meaning(op, &a_ty)))),
+    .Not => return(if(num == _Num.Bool, .Ok(Held.Word(v : p.w.emit_not(x))), .Err(_no_meaning(op, &a_ty)))),
+    .BitNot => return(if(match(num, .Int(_) => true, _ => false), .Ok(Held.Word(v : p.w.emit_not(x))), .Err(_no_meaning(op, &a_ty)))),
+    _ => ()
+  );
+  second := _at(body, list, u32(1));
+  b_ty := try(type_of_operand(body, second));
+  b_num := try(_num_of(p, &b_ty));
+  y := match(b, .Word(v) => v, _ => return(.Err(_no_meaning(op, &b_ty))));
+  word := p.word;
+  match(
+    (num, op),
+    (.Address, .PtrDiff) => {
+      each := try(_stride(p, &a_ty));
+      if((each == usize(0)) || (b_num != _Num.Address), {
+        return(.Err(_no_meaning(op, &b_ty)));
+      });
+      from := p.w.emit_ptr_to_int(x, word);
+      to := p.w.emit_ptr_to_int(y, word);
+      bytes := p.w.emit_binary(BinaryOp.Sub, from, to);
+      width := p.size(each);
+      return(.Ok(Held.Word(v : p.w.emit_binary(BinaryOp.SDiv, bytes, width))));
+    },
+    _ => ()
+  );
+  // A count is an integer of any type.
+  count_signed := match(b_num, .Int(signed) => signed, _ => false);
+  if((op == PrimOp.PtrAdd) || (op == PrimOp.PtrSub), {
+    if((num != _Num.Address) || match(b_num, .Int(_) => false, _ => true), {
+      return(.Err(_no_meaning(op, &a_ty)));
+    });
+    each := try(_stride(p, &a_ty));
+    count := p.w.emit_int_cast(y, word, count_signed);
+    width := p.size(each);
+    bytes := p.w.emit_binary(BinaryOp.Mul, count, width);
+    moved := if(op == PrimOp.PtrSub, p.w.emit_neg(bytes), bytes);
+    return(.Ok(Held.Word(v : p.w.emit_index(x, moved))));
+  });
+  if((op == PrimOp.Shl) || (op == PrimOp.Shr), {
+    shift := match(_arithmetic(op, num), .Some(s) => s, .None => return(.Err(_no_meaning(op, &a_ty))));
+    if(match(b_num, .Int(_) => false, _ => true), {
+      return(.Err(_no_meaning(op, &b_ty)));
+    });
+    width := p.w.type_of_value(x);
+    count := p.w.emit_int_cast(y, width, count_signed);
+    return(.Ok(Held.Word(v : p.w.emit_binary(shift, x, count))));
+  });
+  if((num != b_num) || (p.w.type_of_value(x) != p.w.type_of_value(y)), {
+    return(.Err(_no_meaning(op, &b_ty)));
+  });
+  match(
+    _arithmetic(op, num),
+    .Some(binary) => {
+      return(.Ok(Held.Word(v : p.w.emit_binary(binary, x, y))));
+    },
+    .None => ()
+  );
+  signed := match(num, .Int(s) => s, _ => false);
+  match(
+    _fits(op),
+    .Some(checked) => {
+      if(match(num, .Int(_) => false, _ => true), {
+        return(.Err(_no_meaning(op, &a_ty)));
+      });
+      done := p.w.emit_overflow(checked, signed, x, y);
+      return(.Ok(Held.Word(v : p.w.emit_not(done.overflowed))));
+    },
+    .None => ()
+  );
+  if(num == _Num.Float, {
+    return(match(_float_compare(op), .Some(c) => .Ok(Held.Word(v : p.w.emit_compare_float(c, x, y))), .None => .Err(_no_meaning(op, &a_ty))));
+  });
+  match(
+    _int_compare(op, signed),
+    .Some(c) => if(num == _Num.Other, .Err(_no_meaning(op, &a_ty)), .Ok(Held.Word(v : p.w.emit_compare_int(c, x, y)))),
+    .None => .Err(_no_meaning(op, &a_ty))
+  )
+});
+// ---------------------------------------------------------------------------
+// Conversions
+// ---------------------------------------------------------------------------
+/// How many elements the array at the tail of `ty` has: an array itself, or a
+/// struct whose last field is one.
+_tail_count :: (fn(ty : &TypeValue) -> Option(usize))(
+  match(
+    step_base(ty),
+    Rc(.Array(_, count, _)) => .Some(count),
+    Rc(.Struct({ field_types, is_reference_semantics })) => cond(
+      (is_reference_semantics || (field_types.len() == usize(0))) => .None,
+      true => match(field_types.get(field_types.len() - usize(1)), .Some(last) => recur(&last), .None => .None)
+    ),
+    _ => .None
+  )
+);
+/// The value of `operand` converted to `ty`.
+cast :: (fn(p : &mut Printer, body : &Body, kind : CastKind, operand : Operand, ty : &TypeValue, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  match(
+    kind,
+    .Foreign => return(.Err(unprinted(Why.Extern, `the conversion to ${type_to_string_for_message(ty)} is C's`))),
+    .DynErase => return(.Err(unprinted(Why.Dyn, String.from("a vtable")))),
+    .DynUpcast => return(.Err(unprinted(Why.Dyn, String.from("a vtable")))),
+    .DynDowncast => return(.Err(unprinted(Why.Dyn, String.from("the box behind a Dyn")))),
+    _ => ()
+  );
+  from_ty := try(type_of_operand(body, operand));
+  held := try(operand_value(p, body, operand));
+  from := try(kept_of(p, &from_ty));
+  to := try(kept_of(p, ty));
+  refused := _form(`no conversion from ${type_to_string_for_message(&from_ty)} to ${type_to_string_for_message(ty)}`);
+  // The conversions that keep the bits.
+  if((kind == CastKind.PtrToPtr) || (kind == CastKind.RefToPtr) || (kind == CastKind.Transparent), {
+    return(if((from.hold == to.hold) && (from.size == to.size), .Ok(held), .Err(refused)));
+  });
+  v := match(held, .Word(w) => w, _ => return(.Err(refused)));
+  if(kind == CastKind.Unsize, {
+    is_slice := match(step_base(&_pointee(&step_base(ty))), Rc(.DynT(_, _, _, _)) => false, _ => true);
+    return(
+      match(
+        _tail_count(&_pointee(&step_base(&from_ty))),
+        .Some(count) => match(
+          to.hold,
+          .Pair(_, _) => if(is_slice, .Ok(Held.Pair(first : v, second : p.size(count))), .Err(refused)),
+          _ => .Err(refused)
+        ),
+        .None => .Err(refused)
+      )
+    );
+  });
+  a := try(_num_of(p, &from_ty));
+  b := try(_num_of(p, ty));
+  target := match(to.hold, .Word(t) => t, _ => return(.Err(refused)));
+  word := p.word;
+  match(
+    kind,
+    .IntToInt => match((a, b), (.Int(signed), .Int(_)) => .Ok(Held.Word(v : p.w.emit_int_cast(v, target, signed))), _ => .Err(refused)),
+    .IntToFloat => match((a, b), (.Int(signed), .Float) => .Ok(Held.Word(v : p.w.emit_int_to_float(v, target, signed))), _ => .Err(refused)),
+    .FloatToInt => match((a, b), (.Float, .Int(signed)) => .Ok(Held.Word(v : p.w.emit_float_to_int(v, target, signed))), _ => .Err(refused)),
+    .FloatToFloat => match((a, b), (.Float, .Float) => .Ok(Held.Word(v : p.w.emit_float_cast(v, target))), _ => .Err(refused)),
+    .BoolToInt => match((a, b), (.Bool, .Int(_)) => .Ok(Held.Word(v : p.w.emit_int_cast(v, target, false))), _ => .Err(refused)),
+    .PtrToInt => match((a, b), (.Address, .Int(_)) => .Ok(Held.Word(v : p.w.emit_ptr_to_int(v, target))), _ => .Err(refused)),
+    .IntToPtr => match(
+      (a, b),
+      (.Int(signed), .Address) => {
+        address := p.w.emit_int_cast(v, word, signed);
+        .Ok(Held.Word(v : p.w.emit_int_to_ptr(address)))
+      },
+      _ => .Err(refused)
+    ),
+    _ => .Err(refused)
+  )
+});
+// ---------------------------------------------------------------------------
+// Aggregates
+// ---------------------------------------------------------------------------
+/// Store the operands `list` as the fields of the value at `at`, field `i` of
+/// type `fields(i)` at the byte `starts(i)`.
+_store_fields :: (
+  fn(p : &mut Printer, body : &Body, list : OperandList, fields : &ArrayList(TypeValue), starts : &ArrayList(usize), at : IrValue, requires(fields.len() == starts.len()), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted)
+)({
+  if(usize(list.count) != fields.len(), {
+    return(.Err(_form(`an aggregate of ${fields.len()} fields has ${list.count} operands`)));
+  });
+  (mut(i) : u32) = u32(0);
+  while(i < list.count, i = (i + u32(1)), {
+    v := try(operand_value(p, body, _at(body, list, i)));
+    kept := try(kept_of(p, &fields(usize(i))));
+    beside := offset_from(p, at, starts(usize(i)));
+    try(store(p, v, &kept, beside));
+  });
+  .Ok(())
+});
+/// A new array at `at` whose `count` elements are all `v`.
+_fill :: (fn(p : &mut Printer, v : Held, kept : &Kept, count : usize, at : IrValue, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  bytes := usize(p.target.pointer_size_bits / u32(8));
+  word := p.word;
+  counter := p.w.emit_alloca(bytes, bytes);
+  zero := p.size(usize(0));
+  p.w.emit_store(zero, counter, bytes);
+  head := p.w.new_block();
+  step := p.w.new_block();
+  done := p.w.new_block();
+  p.w.emit_br(head);
+  p.w.start_block(head);
+  i := p.w.emit_load(word, counter, bytes);
+  end := p.size(count);
+  more := p.w.emit_compare_int(IntCompare.ULt, i, end);
+  p.w.emit_cond_br(more, step, done);
+  p.w.start_block(step);
+  each := p.size(kept.size);
+  offset := p.w.emit_binary(BinaryOp.Mul, i, each);
+  beside := p.w.emit_index(at, offset);
+  try(store(p, v, kept, beside));
+  one := p.size(usize(1));
+  next := p.w.emit_binary(BinaryOp.Add, i, one);
+  p.w.emit_store(next, counter, bytes);
+  p.w.emit_br(head);
+  p.w.start_block(done);
+  .Ok(())
+});
+/// The value of an aggregate. It is built in a slot of its own, so that an
+/// operand may read the place the value goes to (`p = (p.1, p.0)`).
+_aggregate :: (fn(p : &mut Printer, body : &Body, kind : AggregateKind, ty : &TypeValue, list : OperandList, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  base := step_base(ty);
+  refused := _form(`${type_to_string_for_message(ty)} is no aggregate of this kind`);
+  mut(fields) := ArrayList(TypeValue).new();
+  mut(starts) := ArrayList(usize).new();
+  kept := try(kept_of(p, &base));
+  if(kept.hold == Hold.Nothing, {
+    return(.Ok(Held.Nothing));
+  });
+  at := p.w.emit_alloca(kept.size, kept.align);
+  match(
+    kind,
+    .Captures => return(.Err(unprinted(Why.Closure, String.from("a capture record")))),
+    .Struct => match(
+      &base,
+      Rc(.Struct({ field_types, is_reference_semantics })) => {
+        if(is_reference_semantics.*, {
+          return(.Err(unprinted(Why.Call, `the allocation of ${type_to_string_for_message(ty)}`)));
+        });
+        for(usize(0) .. field_types.len(), i => {
+          field := field_types.get(i).unwrap();
+          starts.push(try(field_offset(p, &base, i, &field)));
+          fields.push(field);
+        });
+      },
+      _ => return(.Err(refused))
+    ),
+    .Tuple => match(
+      &base,
+      Rc(.Tuple({ field_types })) => {
+        for(usize(0) .. field_types.len(), i => {
+          field := field_types.get(i).unwrap();
+          starts.push(try(field_offset(p, &base, i, &field)));
+          fields.push(field);
+        });
+      },
+      _ => return(.Err(refused))
+    ),
+    .Union(i) => match(
+      &base,
+      Rc(.Union({ field_types })) => match(
+        field_types.get(usize(i)),
+        .Some(field) => {
+          starts.push(usize(0));
+          fields.push(field);
+        },
+        .None => return(.Err(refused))
+      ),
+      _ => return(.Err(refused))
+    ),
+    .Variant(v) => match(
+      &base,
+      Rc(.EnumT({ variant_fields })) => {
+        try(store_variant(p, &base, usize(v), at));
+        payload := match(variant_fields.get(usize(v)), .Some(f) => f, .None => return(.Err(refused)));
+        for(usize(0) .. payload.len(), i => {
+          fields.push(payload.get(i).unwrap());
+          starts.push(try(payload_offset(p, &base, usize(v), i)));
+        });
+      },
+      _ => return(.Err(refused))
+    ),
+    .Array => match(
+      &base,
+      Rc(.Array(elem, count, _)) => {
+        each := try(layout_at(p, elem)).size;
+        if(usize(list.count) != count.*, {
+          return(.Err(refused));
+        });
+        for(usize(0) .. count.*, i => {
+          fields.push(Rc.clone(elem));
+          starts.push(i * each);
+        });
+      },
+      _ => return(.Err(refused))
+    ),
+    .ArrayFill => match(
+      &base,
+      Rc(.Array(elem, count, _)) => {
+        if(list.count != u32(1), {
+          return(.Err(refused));
+        });
+        v := try(operand_value(p, body, _at(body, list, u32(0))));
+        each := try(kept_of(p, elem));
+        try(_fill(p, v, &each, count.*, at));
+        return(.Ok(Held.Block(at : at)));
+      },
+      _ => return(.Err(refused))
+    )
+  );
+  try(_store_fields(p, body, list, &fields, &starts, at));
+  .Ok(Held.Block(at : at))
+});
+// ---------------------------------------------------------------------------
+// Rvalues
+// ---------------------------------------------------------------------------
+/// The pointer to `place`: fat where the place is unsized.
+_address :: (fn(p : &mut Printer, body : &Body, place : PlaceId, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  spot := try(spot_of(p, body, place));
+  .Ok(
+    match(
+      spot.more,
+      .Some(more) => Held.Pair(first : spot.at, second : more),
+      .None => Held.Word(v : spot.at)
+    )
+  )
+});
+/// The value `rv` computes. Every place it names is read now.
+rvalue :: (fn(p : &mut Printer, body : &Body, rv : &Rvalue, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))(
+  match(
+    rv,
+    .Use(operand) => operand_value(p, body, operand.*),
+    .Ref(_, place, _) => _address(p, body, place.*),
+    .AddrOf(place) => _address(p, body, place.*),
+    .Aggregate(kind, ty, list) => _aggregate(p, body, kind.*, ty, list.*),
+    .Call(_, _) => .Err(unprinted(Why.Call, String.from("a call"))),
+    .Discriminant(place) => {
+      spot := try(spot_of(p, body, place.*));
+      .Ok(Held.Word(v : try(variant_index(p, &spot))))
+    },
+    .Len(place) => {
+      spot := try(spot_of(p, body, place.*));
+      match(
+        (step_base(&spot.ty), spot.more),
+        (Rc(.Array(_, count, _)), _) => .Ok(Held.Word(v : p.size(count))),
+        (Rc(.SliceT(_)), .Some(len)) => .Ok(Held.Word(v : len)),
+        (Rc(.Str), .Some(len)) => .Ok(Held.Word(v : len)),
+        _ => .Err(_form(`${type_to_string_for_message(&spot.ty)} has no length`))
+      )
+    },
+    .Prim(op, ty, list) => prim(p, body, op.*, ty, list.*),
+    .Cast(kind, operand, ty) => cast(p, body, kind.*, operand.*, ty),
+    .Opaque(_, ty, _) => .Err(_form(`a value of type ${type_to_string_for_message(ty)} the lowering left in the tree`))
+  )
+);
+// ---------------------------------------------------------------------------
+// The failing side of a check
+// ---------------------------------------------------------------------------
+/// The name of the function a failed `check` calls.
+CHECK_FAILED :: "__yo_ir_check_failed";
+/// A failed `check` calls one function of the C unit, which chunk 0 defines
+/// (lane `ll-driver`) and which does what the C backend writes at each check:
+///
+/// ```c
+/// _Noreturn void __yo_ir_check_failed(const uint8_t* message, size_t message_len,
+///                                     const uint8_t* file, size_t file_len,
+///                                     uint32_t line, uint32_t column,
+///                                     uint32_t shown, uint64_t found, uint64_t limit);
+/// ```
+///
+/// It flushes `stdout`, prints `<message> (at <file>:<line>:<column>)` and a
+/// newline to `stderr`, and calls `__yo_abort`. When `shown` is not 0, the
+/// message is followed by `: <found> not in [0, <limit>)`, the two numbers
+/// unsigned for 1 and signed for 2. No text ends in a NUL.
+check_failed :: (fn(p : &mut Printer, ensures(p.w.fns(usize(f.id)).attrs.contains(&FnAttr.NoReturn))) -> (f : IrFn))({
+  plain := (fn(ty : IrType) -> Slot)(Slot(ty : ty, abi : AbiAttr.None));
+  word := p.word;
+  sig := p.w.signature(
+    &ArrayList(Slot).from([plain(IrType.Ptr), plain(word), plain(IrType.Ptr), plain(word), plain(I32), plain(I32), plain(I32), plain(I64), plain(I64)]),
+    plain(IrType.Void),
+    false
+  );
+  p.w.declare_fn(CHECK_FAILED, sig, &ArrayList(FnAttr).from([FnAttr.NoReturn, FnAttr.Cold]))
+});
+/// The site a failed check reports: the four arguments of `check_failed` after
+/// the message.
+_site :: (fn(p : &mut Printer, body : &Body, location : Option(Operand), token : &Token, args : &mut ArrayList(IrValue), ensures(args.len() >= old(args.len()))) -> Result(unit, Unprinted))({
+  place := match(
+    location,
+    .None => {
+      path := (p.site_path)(&token.*.*.module_path.*);
+      args.push(p.text(&path));
+      args.push(p.size(path.len()));
+      args.push(p.w.const_int(I32, i64(token.*.*.row) + i64(1)));
+      args.push(p.w.const_int(I32, i64(token.*.*.column) + i64(1)));
+      return(.Ok(()));
+    },
+    .Some(.Copy(place)) => place,
+    .Some(.Move(place)) => place,
+    .Some(_) => return(.Err(unprinted(Why.Constant, String.from("a constant source location"))))
+  );
+  spot := try(spot_of(p, body, place));
+  base := step_base(&spot.ty);
+  fields := match(&base, Rc(.Struct({ field_types })) => field_types.clone(), _ => return(.Err(_form(String.from("a check's location is no SourceLocation")))));
+  if(!is_source_location_type(&base), {
+    return(.Err(_form(String.from("a check's location is no SourceLocation"))));
+  });
+  for(usize(0) .. usize(3), i => {
+    field := fields.get(i).unwrap();
+    start := try(field_offset(p, &base, i, &field));
+    kept := try(kept_of(p, &field));
+    beside := offset_from(p, spot.at, start);
+    match(
+      load(p, &kept, beside),
+      .Pair(first, second) => {
+        args.push(first);
+        args.push(second);
+      },
+      .Word(v) => args.push(v),
+      _ => return(.Err(_form(String.from("a field of a SourceLocation is no scalar"))))
+    );
+  });
+  .Ok(())
+});
+/// The tested value and its limit, as `check_failed` takes them.
+_shown :: (fn(p : &mut Printer, body : &Body, shown : Option(CheckShown), args : &mut ArrayList(IrValue), ensures(args.len() >= old(args.len()))) -> Result(unit, Unprinted))({
+  pair := match(
+    shown,
+    .Some(s) => s,
+    .None => {
+      args.push(p.w.const_int(I32, i64(0)));
+      args.push(p.w.const_int(I64, i64(0)));
+      args.push(p.w.const_int(I64, i64(0)));
+      return(.Ok(()));
+    }
+  );
+  num := try(_num_of(p, &try(type_of_operand(body, pair.found))));
+  signed := match(num, .Int(s) => s, _ => return(.Err(_form(String.from("a check shows a value that is no integer")))));
+  if(try(_num_of(p, &try(type_of_operand(body, pair.limit)))) != num, {
+    return(.Err(_form(String.from("a check shows a value and a limit of two types"))));
+  });
+  found := try(operand_word(p, body, pair.found));
+  limit := try(operand_word(p, body, pair.limit));
+  args.push(p.w.const_int(I32, if(signed, i64(2), i64(1))));
+  args.push(p.w.emit_int_cast(found, I64, signed));
+  args.push(p.w.emit_int_cast(limit, I64, signed));
+  .Ok(())
+});
+/// `check(operand)` at `token`: go on when it is true, and otherwise report
+/// `fail` and end the process. What the report reads is read there alone.
+check :: (fn(p : &mut Printer, body : &Body, operand : Operand, fail : &CheckFail, token : &Token, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  holds := try(operand_word(p, body, operand));
+  if(p.w.type_of_value(holds) != I1, {
+    return(.Err(_form(String.from("a check tests a value that is no bool"))));
+  });
+  passed := p.w.new_block();
+  failed := p.w.new_block();
+  p.w.emit_cond_br(holds, passed, failed);
+  p.w.start_block(failed);
+  mut(args) := ArrayList(IrValue).new();
+  match(
+    try(constant(p, body, fail.message)),
+    .Pair(text, len) => {
+      args.push(text);
+      args.push(len);
+    },
+    _ => return(.Err(_form(String.from("a check's message is no string"))))
+  );
+  try(_site(p, body, fail.location, token, &mut args));
+  try(_shown(p, body, fail.shown, &mut args));
+  f := check_failed(p);
+  p.w.emit_call(f, &args);
+  p.w.emit_unreachable();
+  p.w.start_block(passed);
+  .Ok(())
+});
+export(constant, type_of_operand, operand_value, operand_word, prim, cast, rvalue, CHECK_FAILED, check_failed, check);
