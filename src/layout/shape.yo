@@ -182,7 +182,7 @@ impl(
     match(self, { names, shapes } => TypeShape.Overlay(names : names, members : shapes))
   ),
   /// The record, or the record of the dummy byte when there is no member.
-  record_or_dummy : (fn(self : Self) -> TypeShape)(
+  record_or_dummy : (fn(self : Self, ensures(match(&r, .Record(_, members) => (members.len() > usize(0)), _ => false))) -> (r : TypeShape))(
     cond(
       (self.shapes.len() == usize(0)) => {
         mut(dummy) := Self.new();
@@ -418,7 +418,7 @@ some_t_requires_future :: (fn(t : &TypeValue) -> bool)(
 );
 /// The extern type a future type variable stands for (`IoFuture` over
 /// `__yo_io_future_t`): it is heap-backed, so its value is a pointer.
-_is_extern_future :: (fn(t : &TypeValue) -> bool)(
+_is_extern_future :: (fn(t : &TypeValue, ensures(!r || is_some_type(t))) -> (r : bool))(
   match(
     t,
     Rc(.SomeT({ resolution : .Some(r) })) => cond(
@@ -441,7 +441,7 @@ is_erased_type :: (fn(ty : &TypeValue) -> bool)(
   match(_representation_of(ty), Rc(.Unit) => true, Rc(.Void) => true, Rc(.Never) => true, _ => false)
 );
 /// A pointer to `pointee`: thin, or the pair an unsized pointee needs.
-_pointer_shape :: (fn(pointee : &TypeValue) -> TypeShape)(
+_pointer_shape :: (fn(pointee : &TypeValue, ensures(!type_is_sized(pointee) || match(&r, .Scalar(_) => true, _ => false))) -> (r : TypeShape))(
   cond(
     type_is_sized(pointee) => _scalar(.Pointer),
     true => match(
