@@ -431,9 +431,21 @@ once, by `relate`. There is no table of "what a payload holds".
   slots (class S). Each declared origin parameter, each elided position and each position of a type argument gets
   one fresh variable for the call; every operand's type is related to its instantiated parameter type and the
   instantiated result type to the destination's, all at the `call` step. A callee's body is never consulted
-  (O3: "a `&mut` argument is an exclusive access whatever the callee does with it").
+  (O3: "a `&mut` argument is an exclusive access whatever the callee does with it"), but for the row after next.
 - An opaque result (`Impl(...)`, a future, a generator) of a function with reference parameters holds every one of
   them (G7, Q4): its one position takes a flow from each.
+- **An opaque result of a function the call names holds what the function's body gave it** (the exception to both
+  rows above, ruled 2026-12-25; every `Impl(...)`: a future, a closure, a generator). `result_origins`
+  (`loans/result.yo`) follows the callee's own facts back from the one position of `_0`, every flow taken to hold
+  everywhere, to the origins of its signature. The hook notes the answer for each body that returns an `Impl(...)`,
+  whether or not the body holds a loan, and a call that names the function enters it in the body's table beside the
+  callee's signature (`FnRef.result_holds`, `yir-build/results.yo`): origin parameters by name, any other origin by
+  the parameters that hold it, nothing for a result that borrows nothing. `derive` reads that field alone, never the
+  callee. The callee is judged before its caller is lowered, because the caller needs the type the result hides. The
+  first row stands where there is no body to read: a function value, a trait's member through a bound, a cycle, a
+  callee the pass has no verdict on (a `Dyn`'s method and a function pointer cannot return an `Impl(...)`, E0632).
+  The tree checker has the same rule for futures and closures and not for generators, so there the pass accepts
+  more. Rows: `result-holds-*` in `tests/origins/facts/review/`.
 
 ## 5. The solver
 
@@ -822,7 +834,7 @@ another source first. The tests are the ones that hold the rule.
 | whether a binding is `&` or `&mut` (`variable_is_mut_borrow`, 17 callers: E0908, E0926, the `match` mode, the receiver mode) | `LocalBorrowInfo.is_mut` | the mode of the binding's own reference type, which `variable_set_reference_mut` writes at every binding site already; `g_borrow_capture_outer` stays for a capture-list entry |
 | a write through a `&` local borrow (`local_borrow_require_writable`) | a table row to know that the root is a local borrow, and its declaration for the note | the root's slot type (`local_borrow_root_is_shared_reference` decides already) and `Variable.token` |
 | a write through a `&` payload (`_check_capture_borrow_write`) | `g_ref_payload_sources` | the same table: it is filled by `match`, not by the checker |
-| **a borrowing future's origin**: the call's type names the parameters its result holds (`_stamp_future_origin`), and YIR and the pass read that type | `return_check` (`_note_fn_future_result_roots`, by `origin_of`) and `g_future_roots` | the first thing B4 needs. The parameters a hidden result holds are in the pass's own answer for the callee's body: the named origins in the class of `_0`. Until that is wired, `origin_of` and `_note_fn_future_result_roots` stay |
+| **a borrowing future's origin**: the call's type names the parameters its result holds (`_stamp_future_origin`), and the rules of the async runtime read that type | `return_check` (`_note_fn_future_result_roots`, by `origin_of`) and `g_future_roots` | the pass does not read the stamp: it has its own answer, `FnRef.result_holds` (§4.6), which is in the tree before the switch (§8.5 item 1). The stamp stays for the checks of the async runtime (`_check_future_call_lends` and those beside it, O8), and takes its names from the same note once `origin_of` goes. Tests: `result-holds-*` in `tests/origins/facts/review/` |
 | a closure or a future that outlives what it borrows, when it leaves a block or is bound outside it (`note_second_class_binding`, `reject_second_class_result_outliving`) | `origin_of` | E0909 becomes the pass's E0911 (the end of the storage) and E0912 (a return): the same question for a holder of any type. The type-level rows of E0909 above stay |
 | a module-level place borrowed across a `yield` (`_check_live_across`) | `local_borrows_live_at` | the pass's G6, so E0916 becomes E0942 at a `yield` |
 | a projection call that borrows no argument (`_bind_projection_result`) | the roots of the binding | E0951 from the signature and the arguments' modes, which the function has without the roots |
@@ -1074,23 +1086,25 @@ does not record. A list the builder misread is a bug of the builder and stops no
 The switch and the deletion are separate commits, so the switch can be reverted alone. Each commit type-checks.
 `scripts/yir-b4-list.py` lists the raises; the counts are a reachability sweep over `src/` at `3a0f2b8b0f`.
 
-1. **The switch.** `YO_BORROW_FACTS=errors` becomes the only behaviour: the pass's errors (`loans/decide.yo`,
+1. **What an opaque result holds comes from the callee's body** (§4.6; before the switch, ruled 2026-12-25). Without it
+   the switch refuses three bodies of our own source that lend a local to a callee which copies it. No verdict of
+   the tree checker changes.
+2. **The switch.** `YO_BORROW_FACTS=errors` becomes the only behaviour: the pass's errors (`loans/decide.yo`,
    `loans/explain.yo`) end a body, a rejection of the checker with an owned code is dropped. A body with no verdict is
    an internal compiler error (`E_INTERNAL_COMPILER_ERROR`), never an accept. With it: the rows of `corpus.tsv`, `DIVERGENCES.tsv` and
    `DISAGREEMENTS.tsv` that turn, the tests of §8.3's precision rows, and the manual (both languages).
-2. **The second table of §6.6**, one commit a row, each with the row's tests. The future's origin is first: it changes
-   what the pass reads.
-3. **The raises and what only they use**: the checks of `check_call_loans`, `check_literal_element_loans`,
+3. **The rest of the second table of §6.6**, one commit a row, each with the row's tests.
+4. **The raises and what only they use**: the checks of `check_call_loans`, `check_literal_element_loans`,
    `check_tuple_element_lends`, `require_capture_borrow_exclusivity`, `_check_awaited_future`, `_check_coro_body`,
    `_check_item_origin`, `_projection_root_error`'s owned rows, `return_check`, `_closure_result_origin_check`,
    `reject_used_assignment_loan` with `g_loan_assignments`, the `static` checks, `lend_through`. They write no state
    but the row of a future's origin, so nothing else changes. @TRIAL
-4. **The tables and what feeds them**: `g_local_borrows`, `g_local_borrow_joins`, `g_local_borrow_match_places`, the
+5. **The tables and what feeds them**: `g_local_borrows`, `g_local_borrow_joins`, `g_local_borrow_match_places`, the
    receiver marks, the flow regions and exits, the statement aliases, the look-ahead (`local_borrow_range_of`), the
    loop replay (`g_lb_loop*`), the joins (`bind`, `bind_join`, `place_write_join`, `store_through_mut_join`), the
-   accesses (`access_*`, `local_borrow_access*`), the capture joins and rule P's pin. With 3: about 10,500 lines.
-5. **`origin_of`** and `ExprInfo.origin`, once 2 has taken its last readers. With 3 and 4: about 11,500 lines, 390 definitions.
-6. **The comparison's own plumbing**: `loans/rejections.yo`, `loan_body_begin/end/reopen`, `rejection_goes_on` in
+   accesses (`access_*`, `local_borrow_access*`), the capture joins and rule P's pin. With 4: about 10,500 lines.
+6. **`origin_of`** and `ExprInfo.origin`, once 3 has taken its last readers. With 4 and 5: about 11,500 lines, 390 definitions.
+7. **The comparison's own plumbing**: `loans/rejections.yo`, `loan_body_begin/end/reopen`, `rejection_goes_on` in
    `raise_flow_violation`, `raise_rejection` and `gen.yo`'s `_raise`, the `[loan-facts]` line, `YO_BORROW_FACTS*`,
    `scripts/check-origin-sinks.sh`, `scripts/yir-facts-gate.sh` and their CI steps. `YO_BORROW_FACTS_SHOW` stays: it
    is how a verdict is traced to its facts.

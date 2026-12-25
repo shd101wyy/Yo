@@ -1,0 +1,20 @@
+// expect: accept
+{ String } :: import("std/string");
+{ Path } :: import("std/path");
+// A temporary lent through a method's argument, forwarded by a second helper.
+_walk_with :: (fn(root : &Path, depth : &usize, io : Io) -> Impl(Future(usize)))({
+  text := root.to_string();
+  n := depth.*;
+  io.async((e : Io) => (text.len() + n))
+});
+walk :: (fn(generic(P : Type), root : &P, io : Io, where(P <: ToPath)) -> Impl(Future(usize)))(
+  _walk_with(&root.to_path(), &usize(3), io)
+);
+ToPath :: trait(to_path : (fn(self : &Self) -> Path));
+impl(String, ToPath(to_path : (fn(self : &Self) -> Path)(Path.new(self.as_str()))));
+main :: (fn(io : Io) -> unit)({
+  s := String.from("a/b");
+  got := io.await(walk(&s, io));
+  _ := got;
+});
+export(main);

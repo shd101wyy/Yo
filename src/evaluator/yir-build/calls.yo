@@ -122,6 +122,7 @@
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
+{ noted_result } :: import("./results.yo");
 { Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value, var_key } :: import("./walk.yo");
 { field_index } :: import("./places.yo");
 // ---------------------------------------------------------------------------
@@ -1366,7 +1367,8 @@ _trait_signature :: (
 /// definition's signature, what its binders are bound to, its instance.
 /// `declared` is its own type, for a definition that registered none. A
 /// method of a trait is entered with the trait's signature
-/// (`_trait_signature`); `def` stays the impl's.
+/// (`_trait_signature`); `def` stays the impl's. With it goes what its body
+/// gave an opaque result (`noted_result`).
 _enter_function :: (
   fn(
     lx : &mut Lower,
@@ -1383,15 +1385,26 @@ _enter_function :: (
   def := match(&base, .Some(b) => b.clone(), .None => fid.clone());
   match(
     _trait_signature(lx, node, value, &def, sig, &name),
-    .Some(w) => return(.Ok(lx.b.add_fn(name, def, &w.sig, sig, &w.type_args, Option(String).Some(fid)))),
+    .Some(w) => {
+      f := lx.b.add_fn(name, def, &w.sig, sig, &w.type_args, Option(String).Some(fid.clone()));
+      _say_what_it_holds(lx, f, noted_result(&w.sig, &fid, sig, &w.type_args, false));
+      return(.Ok(f));
+    },
     .None => ()
   );
   def_registered := get_func_type(&def);
   def_ty := if(is_function_type(&def_registered), def_registered, Rc.clone(declared));
   def_flags := get_func_param_comptime(&def);
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &def_ty, &def_flags, base.is_some()));
-  .Ok(lx.b.add_fn(name, def, &_runtime_sig(&def_ty, &def_flags), sig, &type_args, Option(String).Some(fid)))
+  def_sig := _runtime_sig(&def_ty, &def_flags);
+  f := lx.b.add_fn(name, def, &def_sig, sig, &type_args, Option(String).Some(fid.clone()));
+  _say_what_it_holds(lx, f, noted_result(&def_sig, &fid, sig, &type_args, true));
+  .Ok(f)
 });
+/// Enter what the opaque result of `f` holds, when its body was judged.
+_say_what_it_holds :: (fn(lx : &mut Lower, f : FnRefId, holds : Option(ArrayList(String)), requires(usize(f) < lx.b.body.fns.len()), ensures(lx.b.body.fns.len() == old(lx.b.body.fns.len()))) -> unit)(
+  match(holds, .Some(names) => lx.b.set_fn_result_holds(f, names), .None => ())
+);
 /// The function trait that `slot`, a parameter of a definition, is a function
 /// of: the one that its variable or its `Impl(...)` is bounded by. `.None` for
 /// another slot, and for a trait that spells an origin: that name is the

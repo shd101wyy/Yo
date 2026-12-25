@@ -1,0 +1,21 @@
+// expect: E0912
+{ String } :: import("std/string");
+// A trait's member through a bound: no body to read.
+Worker :: trait(work : (fn(self : &Self, text : &String, io : Io) -> Impl(Future(usize))));
+W :: struct(n : usize);
+impl(
+  W,
+  Worker(
+    work : (fn(self : &Self, text : &String, io : Io) -> Impl(Future(usize)))(io.async({ self, text }(e : Io) => (text.len() + self.n)))
+  )
+);
+_outer :: (fn(generic(T : Type), w : &T, io : Io, where(T <: Worker)) -> Impl(Future(usize)))({
+  local := String.from("twelve");
+  w.work(&local, io)
+});
+main :: (fn(io : Io) -> unit)({
+  w := W(n : usize(1));
+  got := io.await(_outer(&w, io));
+  _ := got;
+});
+export(main);

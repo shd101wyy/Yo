@@ -300,6 +300,13 @@ derive(CObject, Clone);
 /// `linkage` says where the callee's code is (`Linkage`). An extern has no
 /// `instance`, its `def` is the name its declaration gives it and its two
 /// signatures are one type; how it is called is read from `linkage` alone.
+///
+/// `result_holds` is what the callee's body gave its opaque result
+/// (`Impl(...)`), when the loans pass has judged that body: the origin
+/// parameters of `def_sig` and the parameters, by name, whose loans it
+/// holds, none for a result that borrows nothing. `.None` when no body was
+/// read, and then the result may hold what every parameter does. The dump
+/// leaves it out.
 FnRef :: struct(
   name : String,
   def : String,
@@ -308,7 +315,8 @@ FnRef :: struct(
   first_type_arg : u32,
   type_arg_count : u32,
   instance : Option(String),
-  (linkage : Linkage) ?= .Yo
+  (linkage : Linkage) ?= .Yo,
+  (result_holds : Option(ArrayList(String))) ?= .None
 );
 derive(FnRef, Clone);
 /// A static object a body takes the address of: a string literal's bytes, a
@@ -1850,6 +1858,10 @@ impl(
   /// linkage its declaration gives it.
   set_fn_linkage : (fn(self : &mut Self, f : FnRefId, linkage : Linkage, requires(usize(f) < self.body.fns.len()), ensures(self.body.fns.len() == old(self.body.fns.len()))) -> unit)({
     self.body.fns(usize(f)).linkage = linkage;
+  }),
+  /// What the opaque result of `f` holds (`FnRef.result_holds`).
+  set_fn_result_holds : (fn(self : &mut Self, f : FnRefId, names : ArrayList(String), requires(usize(f) < self.body.fns.len()), ensures(self.body.fns.len() == old(self.body.fns.len()))) -> unit)({
+    self.body.fns(usize(f)).result_holds = .Some(names);
   }),
   /// The `global` local `local` stands for a C object whose linkage is
   /// `linkage` (`CObject`): said once, when the local is entered.
