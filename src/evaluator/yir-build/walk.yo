@@ -748,14 +748,20 @@ impl(
   )(
     Stop.Fault(rule : String.from(rule), what : what, at : ast_expr_token(node))
   ),
+  /// The token of a statement that lowers `node`. The wrapper the evaluator puts
+  /// around a body that is one expression has none in the file, and the
+  /// expression stands for it (`site_token`).
+  _token_of : (fn(self : &Self, node : &AstExpr, ensures((ast_expr_id(node) == ast_expr_id(&self.spec.root)) || (at.*.row == ast_expr_token(node).*.row))) -> (at : Token))(
+    if(ast_expr_id(node) == ast_expr_id(&self.spec.root), site_token(node), ast_expr_token(node))
+  ),
   /// The provenance of a statement that lowers `node`.
   node_prov : (fn(self : &Self, node : &AstExpr, ensures(p.reason.is_none())) -> (p : Provenance))(
-    prov(ast_expr_id(node), &ast_expr_token(node))
+    prov(ast_expr_id(node), &self._token_of(node))
   ),
   /// The provenance of a statement no node asked for, where `node` gave
   /// rise to it (the block that ends, the exit, the assignment).
   synth_prov : (fn(self : &Self, node : &AstExpr, reason : Reason, ensures(p.reason.is_some())) -> (p : Provenance))(
-    prov_synth(&ast_expr_token(node), reason)
+    prov_synth(&self._token_of(node), reason)
   ),
   /// The arguments of the call `node` as the program wrote them, one for
   /// each argument `node` has: those of the node `lower` was last asked for

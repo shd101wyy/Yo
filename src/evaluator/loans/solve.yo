@@ -389,7 +389,7 @@ _NONE :: u32(4294967295);
 /// Per place: `nf`, the length of its normal form (§5.3: the path up to and
 /// with its first `index` step, and without its first `deref-own` or
 /// `deref-raw` step and what follows); `raw`, its path goes through a raw
-/// pointer. Per step of `Body.steps`: `union_step`, it is a field of a
+/// pointer; `refs_past_cut`, it goes through a reference past the normal form. Per step of `Body.steps`: `union_step`, it is a field of a
 /// union.
 ///
 /// Per loan, of its whole path: `through_ref`, it crosses a `deref-ref`;
@@ -418,6 +418,7 @@ _Tables :: struct(
   bounds : ArrayList(ArrayList(VarId)),
   nf : ArrayList(u32),
   raw : Bits,
+  refs_past_cut : Bits,
   union_step : Bits,
   through_ref : Bits,
   shared_first : Bits,
@@ -695,6 +696,7 @@ _tables :: (
   // The places.
   mut(nf) := ArrayList(u32).with_capacity(body.places.len() + usize(1));
   mut(raw) := Bits.new(body.places.len());
+  mut(refs_past_cut) := Bits.new(body.places.len());
   i = usize(0);
   while(i < body.places.len(), i = (i + usize(1)), {
     place := body.places(i);
@@ -709,7 +711,9 @@ _tables :: (
         .Index(_) => if(uncut, {
           cut = (k + u32(1));
         }),
-        .DerefRef(_) => (),
+        .DerefRef(_) => if(!uncut, {
+          refs_past_cut.set(i);
+        }),
         .DerefOwn(_) => if(uncut, {
           cut = k;
         }),
@@ -841,6 +845,7 @@ _tables :: (
     bounds : bounds,
     nf : nf,
     raw : raw,
+    refs_past_cut : refs_past_cut,
     union_step : union_step,
     through_ref : through_ref,
     shared_first : shared_first,
@@ -969,6 +974,11 @@ _live_loans :: (fn(t : &_Tables, held : &Held, classes : &ArrayList(u32), ensure
 /// paths that part at two fields of one union overlap as well: the access
 /// is judged as an access of the union, with `rest` the loan's steps after
 /// the union.
+///
+/// The normal form ends at a container or a handle, whose storage is one unit.
+/// What a reference in that storage points at is not part of it, so `rest` has
+/// the loan's steps past its cut too, unless the access goes through a
+/// reference past its own cut: then the two paths may meet there.
 _overlaps :: (
   fn(
     body : &Body,
@@ -987,6 +997,7 @@ _overlaps :: (
   });
   a := t.nf(usize(access));
   b := t.nf(usize(loan));
+  end := if(t.refs_past_cut.get(usize(access)), b, q.step_count);
   common := if(a < b, a, b);
   // Where `rest` starts: at the end of the access's path, or at the union
   // the two paths part in.
@@ -1003,7 +1014,7 @@ _overlaps :: (
     });
   });
   i = rest;
-  while(i < b, i = (i + u32(1)), {
+  while(i < end, i = (i + u32(1)), {
     apart := match(
       body.steps(usize(q.first_step + i)),
       .Field(_) => false,

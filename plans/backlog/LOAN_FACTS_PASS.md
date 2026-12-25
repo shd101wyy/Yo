@@ -495,7 +495,11 @@ above. The first pass may only accept.
 ### 5.3 Places, depths and conflicts
 
 - **Normal form of a path**: cut after the first `index` step and before the first `deref-own` step. Elements of
-  one container overlap, and below an owning handle the handle is the unit (decision 18 rule 2, O9).
+  one container overlap, and below an owning handle the handle is the unit (decision 18 rule 2, O9). The cut is of
+  the storage: a `deref-ref` of the loan's path past the cut still counts in `rest` below, since what a reference in
+  a `Box` or a list points at is not in the `Box` or the list. When the access goes through a reference past its own
+  cut too, the two may meet there and only the cut paths are compared (row `field-origin-at-instance-deep-pos`,
+  `by_box`; added 2026-12-26).
 - **Overlap** of an access at place `p` with a loan of place `q`, both in normal form. If `q` is a prefix of `p`:
   always. If `p` is a proper prefix of `q`, with `rest` the steps of `q` after `p`:
 

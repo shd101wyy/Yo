@@ -2675,6 +2675,38 @@ test("§5.3 C1: a `drop` that stops short of the reference a loan goes through d
   assert(!run(false).entries.is_empty(), "a destructor that may follow the reference meets the loan");
   assert(run(true).entries.is_empty(), "the drop of what stands beside the reference is judged as a drop of it");
 });
+test("§5.3 a loan of what a reference in a `Box` points at is not of the `Box`", {
+  // 2  p = ref(<the place>)   3  what `last` says, of `b`   4  read p.*
+  // `last` 0: storage_dead(b)   1: assign b.*.f0.*.f1
+  run := (fn(through : bool, is_mut : bool, last : u32) -> Verdict)({
+    mut(c) := _C.new("past", BodyKind.Function, u32(0));
+    b := c.local(LocalKind.Named, "b", u32(1));
+    p := c.local(LocalKind.Named, "p", u32(1));
+    b_ := c.whole(b);
+    boxed := c.project(b_, Step.DerefOwn(handle : OwnKind.Box));
+    held := c.field(boxed, u32(0));
+    behind := c.project(held, Step.DerefRef(is_mut : is_mut));
+    part := c.field(behind, u32(1));
+    p_star := c.deref(p, is_mut);
+    c.at(u32(1));
+    c.set(b);
+    c.at(u32(2));
+    c.ref_(p, is_mut, if(through, part, held));
+    c.at(u32(3));
+    if(last == u32(0), {
+      c.dead(b);
+    }, {
+      c.set_at(part);
+    });
+    c.at(u32(4));
+    c.read(p_star);
+    c.ret();
+    _run(&c.done(), Switches.all())
+  });
+  assert(run(true, false, u32(0)).entries.is_empty(), "the end of the `Box` ends what a reference in it points at");
+  assert(!run(false, false, u32(0)).entries.is_empty(), "a loan of the `Box`'s own field outlives it");
+  assert(!run(true, true, u32(1)).entries.is_empty(), "a write through the reference in the `Box` misses a loan through it");
+});
 test("§5.6 a literal's body asks its literal for what it puts from one capture into another, and for nothing else", {
   assert(_asked(&_mixes(_Mixes.Nothing)) == "", "a body that stores nothing asks for something");
   assert(_asked(&_mixes(_Mixes.Branch)) == "a<s ", "a store under a branch");
