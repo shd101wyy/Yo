@@ -992,7 +992,7 @@ _bound_call :: (
     &call.callee,
     Rc(.Func({ meta : _ })) => {
       into := Option(_Value).Some(to);
-      held := match(call.param.and_then(k => given.get(k).copied()), .Some(operand) => _function_held(body, operand), .None => Option(FnRefId).None);
+      held := match(_given_to(call, given), .Some(operand) => _function_held(body, operand), .None => Option(FnRefId).None);
       match(
         held,
         .Some(f) => _function_call(d, body, f, &operands, &ArrayList(Operand).new(), &into, c.stmt),
@@ -1002,13 +1002,18 @@ _bound_call :: (
     // A literal written as the argument: its body is judged by the slot that it
     // fills, so it gives what the bound says. Any other closure is judged by
     // its own type, which gives what that says.
-    _ => if(match(call.param.and_then(k => given.get(k).copied()), .Some(operand) => _is_judged_by_slot(body, operand), .None => false), {
+    _ => if(match(_given_to(call, given), .Some(operand) => _is_judged_by_slot(body, operand), .None => false), {
       try(_signature_call(d, body, &call.callee, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), receiver.clone(), &operands, &Option(_Value).None, c.stmt));
       _closure_gives(d, c, first, &receiver, &to);
       .Ok(())
     }, _signature_call(d, body, &call.callee, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), receiver, &operands, &Option(_Value).Some(to), c.stmt))
   )
 });
+/// The operand that the call of the outer function gives to the parameter that
+/// `call` calls.
+_given_to :: (fn(call : &BoundCall, given : &ArrayList(Operand), ensures(operand.is_none() || call.param.is_some())) -> (operand : Option(Operand)))(
+  match(call.param, .Some(k) => given.get(k).copied(), .None => .None)
+);
 /// Whether `operand` is the record of a literal that fills the slot it is
 /// given to.
 _is_judged_by_slot :: (fn(body : &Body, operand : Operand, ensures(!yes || !body.slot_literals.is_empty())) -> (yes : bool))({
