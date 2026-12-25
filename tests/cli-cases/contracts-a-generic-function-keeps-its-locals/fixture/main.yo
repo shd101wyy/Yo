@@ -1,0 +1,67 @@
+//! Each line is a result and the drops counted since the line before.
+{ println } :: import("std/fmt");
+(mut(g_drops) : i32) = i32(0);
+D :: struct(n : i32);
+impl(
+  D,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + self.n);
+    })
+  )
+);
+_show :: (fn(result : i32) -> unit)({
+  drops := g_drops;
+  g_drops = i32(0);
+  println(`${result} drops ${drops}`);
+});
+with_ensures :: (fn(generic(T : Type), t : T, k : i32, ensures(r < i32(1000))) -> (r : i32))({
+  outer := D(n : i32(1));
+  if(k > i32(0), {
+    inner := D(n : i32(10));
+    return(inner.n);
+  });
+  outer.n
+});
+with_requires :: (fn(generic(T : Type), t : T, k : i32, requires(k < i32(1000))) -> (r : i32))({
+  first := D(n : i32(1));
+  second := D(n : i32(10));
+  match(k, 0 => return(first.n), _ => return(second.n))
+});
+Holder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T, count : i32));
+impl(
+  generic(T : Type),
+  Holder(T),
+  counted : (fn(self : &Self, k : i32, ensures(r >= i32(0))) -> (r : i32))({
+    kept := D(n : i32(100));
+    while(k > i32(0), {
+      return(kept.n);
+    });
+    self.count
+  })
+);
+/// No contract, and the names of the locals above.
+plain :: (fn(k : i32) -> i32)({
+  outer := D(n : i32(1));
+  first := D(n : i32(10));
+  if(k > i32(0), return(outer.n));
+  first.n
+});
+apply :: (fn(f : Impl(Fn() -> i32)) -> i32)(f());
+captures :: (fn(k : i32) -> i32)({
+  second := (k + i32(1));
+  apply({ second }() => second)
+});
+main :: (fn() -> unit)({
+  _show(with_ensures(true, runtime(i32(1))));
+  _show(with_ensures(true, runtime(i32(0))));
+  _show(with_requires(true, runtime(i32(0))));
+  _show(with_requires(true, runtime(i32(5))));
+  h := Holder(bool)(value : true, count : i32(7));
+  _show(h.counted(runtime(i32(1))));
+  _show(h.counted(runtime(i32(0))));
+  _show(plain(runtime(i32(1))));
+  _show(plain(runtime(i32(0))));
+  _show(captures(runtime(i32(4))));
+});
+export(main);

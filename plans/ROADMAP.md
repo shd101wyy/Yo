@@ -15,52 +15,70 @@ contracts on every function and a kernel that checks their proofs
 ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md): the kernel is in the tree, and no
 build proves with it yet).
 
-## Now: v0.2.94 to v0.2.99, then v0.3.0
+## Now: v0.2.94 to v0.2.100, then v0.3.0
 
 Last published: v0.2.93 (2026-12-24), release notes:
 <https://github.com/shd101wyy/Yo/releases/tag/v0.2.93>.
 
 A row is a target, not a gate. A release that only bumps the seed or carries
-S1 fixes takes the next number and the rows below move; v0.2.100 follows
-v0.2.99.
+S1 fixes takes the next number and the rows below move. After v0.2.99 comes
+v0.2.100.
 
 YIR is the lowered form of a function body, one explicit list of steps that the
 borrow checker, the C printer and the prover all read. Its plan is
 [`LOWERED_IR`](backlog/LOWERED_IR.md) §14. "B3" and "B4" are steps of the new
 borrow checker, the loan-facts pass
-([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)).
+([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)). The LLVM backend is a second
+printer of YIR, written beside these steps and holding none of them before
+v0.2.100; "G-L" is its gate for one platform
+([`LLVM_BACKEND`](backlog/LLVM_BACKEND.md) §7.2).
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.94 | **The surface of 0.3 freezes.** Raw operations need `unsafe(...)` and no file pragma grants them, a contract clause states one thing, and a package with a `spec-baseline.tsv` is held to written specs. YIR starts, off by default. | The open pieces listed below |
-| v0.2.95 | **Every body that does not suspend is lowered to YIR**, and the loan-facts pass runs beside the borrow checker on every develop battery (B3). Neither changes a result yet. A list in an `ensures`, an `invariant`, or the `where` of a `trait` or a `derive` is refused (E0957). | Checkpoint CK1 (§14.4). It also decides whether the printer goes on, or waits and v0.3.0 is cut after B4 |
-| v0.2.96 | **The loan-facts pass becomes the borrow checker** (B4) and closes the S1s that wait for it. The C of a body that does not suspend can be printed from YIR, behind a knob. | B4's gate ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.3); a late B4 holds v0.3.0 and not the printer |
-| v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. | The compiler builds itself through YIR alone |
-| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. The builds report which checks they proved (step KR). | Gate G-b (§14.5). KR has its own gate and holds no release |
-| v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
-| v0.3.0 | **The release that starts the 0.3 surface**: the notes for the whole v0.2 series and the docs pass. | v0.2.99. The LLVM backend below. Without it the range was 2027-01-22 to 2027-02-20 (a judgment, §14.2); the new one comes with its plan |
+| v0.2.94 | **Three rules an author meets.** Raw operations need `unsafe(...)` and no file pragma grants them, a contract clause states one thing, and a package with a `spec-baseline.tsv` is held to written specs. YIR starts, off by default. | The open pieces listed below |
+| v0.2.95 | **Every body that does not suspend is lowered to YIR**, and the loan-facts pass runs beside the borrow checker on every develop battery (B3). Neither changes a result yet. A list in an `ensures`, an `invariant`, or the `where` of a `trait` or a `derive` is refused (E0957). Every build checks Yo's own layout of each type against the C compiler's, the first step of the LLVM backend. | Checkpoint CK1 (§14.4). It also decides whether the printer goes on, or waits and v0.3.0 is cut after B4 |
+| v0.2.96 | **The loan-facts pass becomes the borrow checker** (B4) and closes the S1s that wait for it. The C of a body that does not suspend can be printed from YIR, behind a knob; so can its LLVM IR, with C for each function the LLVM printer lacks. | B4's gate ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.3); a late B4 holds v0.3.0 and not the printer |
+| v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. The LLVM printer builds the test suite and std on Linux with no function left to C. | The compiler builds itself through YIR alone |
+| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. The builds report which checks they proved (step KR). `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5). KR has its own gate and holds no release |
+| v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
+| v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, 20 develop batteries over 4 days |
+| v0.2.101 | Only if needed: **Windows flips**, and the release's own binaries are built through LLVM. | G-L on Windows. Holds v0.3.0 for neither: else v0.3.1 |
+| v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. | LLVM has been the default for 4 days and 15 batteries. Between about 2027-02-01 and 2027-03-11 (a judgment, LLVM_BACKEND §8; two weeks later than without the backend). If G-L does not hold by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C |
 
-**An LLVM backend becomes the default before v0.3.0, and the C backend stays
-maintained** (maintainer, 2026-12-25). It is a second reader of YIR. Its rows
-join this table when its plan lands
-([#2738](https://github.com/shd101wyy/Yo/pull/2738)).
+**LLVM becomes the default before v0.3.0, platform by platform, and the C
+backend stays maintained** (maintainer, 2026-12-25;
+[`VERDICTS-137`](verdicts/VERDICTS-137-llvm-is-the-default-backend-and-c-stays.md)).
+`yo` writes LLVM IR as text and clang compiles it. No LLVM is linked into `yo`,
+so `yo.c` still builds with any C compiler. The two wasm targets stay on C until
+after v0.3.0, and nothing that needs the borrow checker to be right to make a
+program faster (`noalias`) is switched on before it.
+
+**Yo brings its own C toolchain, so nobody installs a C compiler** (maintainer,
+2026-12-25; [`VERDICTS-138`](verdicts/VERDICTS-138-the-bundled-toolchain.md),
+[`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md)): one executable of our own
+with clang and lld, and the C library of every bundled target, as a separate
+download that the installer fetches. Its build is measured in v0.2.95; Linux
+hosts in v0.2.97, macOS in v0.2.98, Windows in v0.2.99 with `-gnullvm` as a
+Windows host's default target, and Emscripten fetched on first use in v0.2.100.
+Each stage has the gate G-T on a machine with no C compiler, and none holds a
+release.
 
 ### v0.2.94, piece by piece
 
 Merged: one condition per clause with `yo fix --one-clause` (E0957); the
-written-spec rule (E0953); a receiver typed by a type parameter calls the
-parameter's own method; a top-level statement that nothing runs is E0410; the C
-integer types abort on overflow; the first bodies lowered to YIR (`YO_YIR`); and
-fixes of S1s and S2s in origins, drops and contracts.
+written-spec rule (E0953) with `yo fix <path> --spec-baseline`, which ends S6c
+([`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) §3); a receiver
+typed by a type parameter calls the parameter's own method; a top-level
+statement that nothing runs is E0410; the C integer types abort on overflow; the
+first bodies lowered to YIR (`YO_YIR`); and fixes of S1s and S2s in origins,
+drops and contracts.
 
-Open, in the freeze:
+Open:
 
 - `Pragma.AllowUnsafe` and the raw-pointer flow rule are deleted, and `Io` and `Allocator` keep their pointers private: step UA-B ([`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) §3, [`VERDICTS-133`](verdicts/VERDICTS-133-raw-pointer-flow-rule.md)).
-- `yo fix <path> --spec-baseline` writes a package's baseline: the last part of S6c ([`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) §3).
 - The C compiler checks each used `c_include` declaration against its header, E0638 ([`VERDICTS-121`](verdicts/VERDICTS-121.md) Q4).
 - `Index` states its bound as a `requires`, so an index check can be proved ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md) K-D14).
 - std's `expect` and `expect_err` state their message as `requires(cond, msg)`'s (`VERDICTS-112.requires-message`).
-- A type definition names every origin it holds, rule O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)): built on a branch and on hold. If it misses the freeze, its §6 says who picks the release.
 
 Open fixes:
 
@@ -69,19 +87,19 @@ Open fixes:
 - An `Impl(Trait)` value keeps its type through every generic call (S1).
 - Two generic impls of one trait are told apart (S1), and a contracted generic function keeps its own locals (S2).
 
-Beside the freeze, and holding nothing: more of LOWERED_IR's steps 0 and 1, off by default, and the first two proof steps, KS (the search, measured) and KY (obligations from YIR).
+Beside these, and holding nothing: more of LOWERED_IR's steps 0 and 1, off by default, and the first proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KY (obligations from YIR) is open.
 
 ### Rules until v0.3.0
 
-- **Three things freeze**: the syntax, the types, the std API and the contract rules at v0.2.94; which programs the borrow rules accept at v0.2.96; the printed C changes at v0.2.98 and nothing is promised of it ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14.8).
-- **v0.2.95 to v0.2.99 add no feature.** KR and KE are the two exceptions; with the defaults they change neither the C nor which programs are accepted ([`VERDICTS-136`](verdicts/VERDICTS-136-prove-and-erase-in-stages.md)).
-- **No new accepted origin surface until B3**, and from then the freeze holds it until after v0.3.0 ([`VERDICTS-130`](verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5).
+- **The language is never frozen**, at v0.3.0 or at any other release (maintainer, 2026-12-25; `AGENTS.never-freeze`). A change to the syntax, a type, std or a rule lands in the release it is ready for, under "Changing the language" below. Nothing is rushed into a release, or dropped from the plan, because a later one would be too late.
+- **What must be written in both emitters waits for v0.2.99**, when the old one is deleted: a new emitted form, a new builtin head, a change to where a drop runs that fixes no S1. It is a limit on double work, and an item worth the cost is let through ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14.8).
+- **No new accepted origin surface until B3** ([`VERDICTS-130`](verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5): the old borrow checker is being replaced, and a rule added to it is thrown away.
 - **An S1 whose fix would be a new rule in the old borrow checker waits for the pass** and is a known issue in each release's notes ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §12).
-- **When lanes or build slots are short**: first the step the YIR campaign is on, then the S1s that are fixed now, then the kernel track, then the rest (LOWERED_IR §14.8).
+- **When lanes or build slots are short**: first the step the YIR campaign is on, then the S1s that are fixed now, then the kernel track, then the LLVM lanes, then the rest. Once the frames step (v0.2.97) is merged, the LLVM lanes go before the kernel track except KR and KE, because v0.3.0 then waits for them (LOWERED_IR §14.8, §16.1).
 
 ## v0.3.0
 
-**The surface it starts with:** values and origins; errors as values with
+**The language it ships with:** values and origins; errors as values with
 `try`; `Io` as a value; a static `Impl(Future)` plus `BoxFuture`; `gen` and
 `coro`; `global_allocator`; `for` beside `while`, each with its
 `invariant(...)` in the head; `logic` and `lemma`, which nothing checks until
@@ -121,6 +139,10 @@ v0.3.2), then parity (K6), and after it written specs by default (S6d) and
 proved by default (S7). K6, S6d and S7 have no date
 ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md) §11.2, SERIES_0_3 §5).
 
+**The LLVM backend after v0.3.0**, in any release whose gate holds: Windows if it
+missed v0.2.101, and the two wasm targets (LLVM_BACKEND §3.10). A stage of the
+bundled toolchain that missed v0.3.0 lands the same way (BUNDLED_TOOLCHAIN §10).
+
 **Then, in this order.** A theme has no number and no date, and takes the
 releases its gate needs (SERIES_0_3 §6).
 
@@ -128,16 +150,17 @@ releases its gate needs (SERIES_0_3 §6).
 2. **One lowering**: the last analyses that walk the tree read YIR ([`LOWERED_IR`](backlog/LOWERED_IR.md) L8).
 3. **The agent loop**: a resident checker, `yo diff`, `yo rename`, an ambient report ([`AGENT_ONLY_POSITION`](backlog/AGENT_ONLY_POSITION.md)).
 4. **Executors**: `io.spawn_send`, `std/async/executor`, a simulation executor, `global_io` ([`USER_DEFINED_IO_EXECUTORS`](backlog/USER_DEFINED_IO_EXECUTORS.md)).
-5. **Fast programs**: counters, then a range pass over the overflow and index guards ([`CODEGEN_PERFORMANCE`](backlog/CODEGEN_PERFORMANCE.md)).
+5. **Fast programs**: counters, then a range pass over the overflow and index guards ([`CODEGEN_PERFORMANCE`](backlog/CODEGEN_PERFORMANCE.md)); then what LLVM can use and C cannot say (`noalias` on `&mut`), each behind its own gate (LLVM_BACKEND §3.7).
 6. **No libc on Linux** by default ([`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md)).
 7. **Packages**: a package boundary, an orphan rule, a capability allow list, tarballs and mirrors ([`PACKAGE_SOURCES_AND_MIRRORS`](backlog/PACKAGE_SOURCES_AND_MIRRORS.md)).
 
 Small std and tool items fill any release, and six breaking changes wait for a
 verdict (SERIES_0_3 §7).
 
-### Changing the surface in 0.3.x
+### Changing the language
 
-v0.3.0 starts the 0.3 surface and does not close it. A breaking change needs a
+The language is never frozen, so this holds for every release, v0.2.x included.
+A breaking change needs a
 row in [`DECISIONS.tsv`](DECISIONS.tsv), a `yo fix` migration or a coded
 diagnostic that names the repair, the docs in the same PR, and a bullet under
 `### Breaking changes`; the fix of an S1 needs only the bullet. The full rule is

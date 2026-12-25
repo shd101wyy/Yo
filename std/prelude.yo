@@ -335,7 +335,8 @@ AllocatorVTable :: struct(
 );
 /// An allocator value: an opaque context plus an immortal vtable. Two words,
 /// copied freely; it is not reference counted, because an allocator must not
-/// itself need an allocator.
+/// itself need an allocator. The words are private to std: `Allocator.from` and
+/// `Allocator.from_raw` (`std/allocator`) build one over an `AllocOps` state.
 Allocator :: struct(
   ctx : ?*void,
   vtable : *AllocatorVTable
@@ -357,7 +358,9 @@ export(AllocatorVTable, Allocator);
 Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : ?Sized,
-    index : (fn(self : &Self, idx : Idx) -> &Self.Output)
+    /// Whether `idx` names an element. The default says the contract states no bound.
+    (has_index : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    index : (fn(self : &Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &Self.Output)
   )
 );
 /// IndexMut trait — the write half of `Index`: `container(idx) = v`, a field
@@ -367,7 +370,10 @@ Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
 IndexMut :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : Type,
-    index_mut : (fn(self : &mut Self, idx : Idx) -> &mut Self.Output)
+    index_mut : (
+      fn(self : &mut Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &mut Self.Output
+    ),
+    where(Self <: Index(Idx))
   )
 );
 export(Index, IndexMut);
@@ -7612,6 +7618,7 @@ impl(
   Array(T, N),
   Index(usize)(
     Output : T,
+    has_index : (fn(self : &Self, _idx : &usize) -> bool)(true),
     index : (fn(self : &Self, idx : usize) -> &Self.Output)(
       unsafe(__yo_array_index(addr_of(self.*), idx))
     )
@@ -8005,6 +8012,7 @@ impl(
   [T],
   Index(usize)(
     Output : T,
+    has_index : (fn(self : &Self, _idx : &usize) -> bool)(true),
     index : (fn(self : &Self, idx : usize) -> &Self.Output)({
       if(idx >= __yo_slice_len(self), {
         __yo_panic("slice: index out of bounds");
@@ -8138,6 +8146,7 @@ impl(
   [T],
   Index(Range(usize))(
     Output : [T],
+    has_index : (fn(self : &Self, _idx : &Range(usize)) -> bool)(true),
     index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)({
       n := __yo_slice_len(self);
       e := cond((r.end > n) => n, true => r.end);
@@ -8151,6 +8160,7 @@ impl(
   ),
   Index(RangeInclusive(usize))(
     Output : [T],
+    has_index : (fn(self : &Self, _idx : &RangeInclusive(usize)) -> bool)(true),
     index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)({
       n := __yo_slice_len(self);
       e := cond(((r.end + usize(1)) > n) => n, true => (r.end + usize(1)));
@@ -8314,6 +8324,7 @@ impl(
   str,
   Index(Range(usize))(
     Output : str,
+    has_index : (fn(self : &Self, _idx : &Range(usize)) -> bool)(true),
     index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)({
       e := cond((r.end > self.len()) => self.len(), true => r.end);
       st := cond((r.start > e) => e, true => r.start);
@@ -8326,6 +8337,7 @@ impl(
   str,
   Index(RangeInclusive(usize))(
     Output : str,
+    has_index : (fn(self : &Self, _idx : &RangeInclusive(usize)) -> bool)(true),
     index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)({
       e := cond(((r.end + usize(1)) > self.len()) => self.len(), true => (r.end + usize(1)));
       st := cond((r.start > e) => e, true => r.start);
@@ -11728,6 +11740,7 @@ impl(
   Array(T, N),
   Index(Range(usize))(
     Output : [T],
+    has_index : (fn(self : &Self, _idx : &Range(usize)) -> bool)(true),
     index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)(& (self.*.*)(r))
   )
 );
@@ -11736,6 +11749,7 @@ impl(
   Array(T, N),
   Index(RangeInclusive(usize))(
     Output : [T],
+    has_index : (fn(self : &Self, _idx : &RangeInclusive(usize)) -> bool)(true),
     index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)(& (self.*.*)(r))
   )
 );
@@ -15136,8 +15150,8 @@ export(IoVTable);
 /// (`println`, `Instant.now`, `sleep_blocking`).
 ///
 /// An `Io` is valid only on the thread whose loop `ctx` names, which is what
-/// `!Send` and `!Sync` enforce. In safe code it is an opaque handle: it is
-/// passed and copied, never constructed.
+/// `!Send` and `!Sync` enforce. It is an opaque handle: its two words are
+/// private to std, and `Io.from_raw` is the one way to build one from them.
 Io :: struct(
   /// The loop this `Io` names, opaque to everyone but its table.
   ctx : ?*void,
@@ -15161,6 +15175,20 @@ extern(
 );
 impl(
   Io,
+  /// The `Io` over a hand-made executor: `vtable` with `ctx` as the first
+  /// argument of each of its operations. Nothing is checked: the table and
+  /// what `ctx` points at must outlive every copy of the value and every task
+  /// started under it, and must not move while either exists. It takes raw
+  /// pointers, so a call is written inside `unsafe(...)`.
+  from_raw : (
+    fn(ctx : ?*void, vtable : *IoVTable, ensures(r.ctx == ctx, r.vtable == vtable)) -> (r : Io)
+  )(Io(ctx : ctx, vtable : vtable)),
+  /// The loop this `Io` names: the first argument of every operation of
+  /// `raw_vtable()`.
+  raw_ctx : (fn(self : Self, ensures(r == self.ctx)) -> (r : ?*void))(self.ctx),
+  /// The operations of this `Io`:
+  /// `unsafe(io.raw_vtable().*.now(io.raw_ctx()))`.
+  raw_vtable : (fn(self : Self, ensures(r == self.vtable)) -> (r : *IoVTable))(self.vtable),
   /// Create a `Future` from an async closure. Nothing runs until the future
   /// is awaited or spawned. The closure takes the `Io` the task runs under,
   /// the one that awaits or spawns it (`io : Io`, by value).

@@ -1663,6 +1663,18 @@ private_member_blocked :: (
   if(!is_private_member_name(label.clone()) || label.starts_with(String.from("___")), {
     return(false);
   });
+  _hidden_from(decl_module_opt, access_module)
+});
+/// True when a private member of a type declared in `decl_module_opt` is out
+/// of reach of code in `access_module`.
+_hidden_from :: (
+  fn(
+    decl_module_opt : &Option(String),
+    access_module : &String,
+    // With no declaring module on record nothing is hidden.
+    ensures(!r || decl_module_opt.is_some())
+  ) -> (r : bool)
+)({
   // A synthesized token has no lexical module — `synthetic_token`,
   // `placeholder_token`'s `"_"`, and the `auto-generated://` pseudo-path
   // `generate_expr_from_code` stamps on code the compiler writes for itself
@@ -1679,4 +1691,38 @@ private_member_blocked :: (
     .None => false
   )
 });
+/// The two words of the prelude's `Io` and `Allocator` are private, though
+/// their names carry no `_`: the v0.2.93 seed finds them by the names `ctx` and
+/// `vtable`. std spells them `_ctx` and `_vtable`, and this goes, once
+/// `SEED_VERSION` is v0.2.94 or later
+/// (plans/backlog/SEED_VERSION_AUTOMATION.md).
+_is_handle_word :: (
+  fn(
+    struct_name : &String,
+    label : &String,
+    decl_module_opt : &Option(String),
+    ensures(!r || !is_private_member_name(label))
+  ) -> (r : bool)
+)(
+  ((label.* == "ctx") || (label.* == "vtable"))
+  && ((struct_name.* == "Io") || (struct_name.* == "Allocator"))
+  && match(decl_module_opt, .Some(d) => d.ends_with("prelude.yo"), .None => false)
+);
+/// `private_member_blocked` for the field `label` of the struct or union
+/// `struct_name`.
+private_field_blocked :: (
+  fn(
+    struct_name : &String,
+    label : &String,
+    decl_module_opt : &Option(String),
+    access_module : &String,
+    ensures(!r || decl_module_opt.is_some())
+  ) -> (r : bool)
+)(
+  cond(
+    _is_handle_word(struct_name, label, decl_module_opt) => _hidden_from(decl_module_opt, access_module),
+    true => private_member_blocked(label, decl_module_opt, access_module)
+  )
+);
+export(private_field_blocked);
 export(canonical_module_path, canonical_module_dir, display_module_path, is_private_member_name, member_visible_from, private_member_blocked);

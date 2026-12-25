@@ -94,7 +94,7 @@ timer :: import("std/sys/timer");
 
 **每个操作都接收 `Io`。** 操作（`openat`、`read`、`accept`、`sleep` 等）把一个 `Io` 作为最后
 一个参数。操作是冷 future（`Impl(Future(i32))`）：在被 await 时才通过 await 它的任务的 `Io`
-表提交（`e.vtable.*.read(e.ctx, op, …)`，即 prelude 的 `IoVTable`），创建后从未 await 的操作什么也不做。
+表提交（`e.raw_vtable().*.read(e.raw_ctx(), op, …)`，即 prelude 的 `IoVTable`），创建后从未 await 的操作什么也不做。
 条目在 `op` 中启动操作，`op` 是 await 它的帧中的一个 `IoOp`，所以被 await 的操作不做任何分配。
 `events.yo` 中的监视注册（`poll_*`、`fs_event_*`）也接收 `Io`，并立即调用它的表。在创建操作的地方就 await 它：
 
