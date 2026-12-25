@@ -1068,7 +1068,11 @@ _names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (get_all_so
 /// it (`pass: accept`, `pass: reject`, `pass: skip:<why>`). `loans` is the
 /// instance that record keys the body by, none for a body it does not open
 /// (a module-level statement). A half no record takes is printed on a line
-/// of its own, so that no verdict of the pass is lost.
+/// of its own, so that no verdict of the pass is lost. A body that has no
+/// lowered form (`skip:unlowered`, `skip:refused`) gets its line as a
+/// rejection does: the checker's accept beside no verdict of the pass is not
+/// an agreement, and with no line it would read as one. `skip:open` has
+/// none: an open body is judged at each of its instances.
 _give_half :: (fn(root : &AstExpr, loans : &Option(String), text : String, rejects : bool, detail : &Option(String), ensures(g_counted > old(g_counted))) -> unit)({
   word := cond(
     rejects => String.from("pass: reject"),
@@ -1077,10 +1081,11 @@ _give_half :: (fn(root : &AstExpr, loans : &Option(String), text : String, rejec
   );
   _count(word);
   match(detail, .Some(why) => eprintln(`[loan-facts-detail] ${_key_text(root)}: ${why}`), .None => ());
-  taken := match(loans, .Some(instance) => loan_body_set_pass(ast_expr_id(root), instance, text.clone(), rejects), .None => false);
+  shown := (rejects || (text == "pass=skip:unlowered") || (text == "pass=skip:refused"));
+  taken := match(loans, .Some(instance) => loan_body_set_pass(ast_expr_id(root), instance, text.clone(), shown), .None => false);
   if(!taken, {
     _count(String.from("pass: no record of the checker's for the body"));
-    if(rejects, {
+    if(shown, {
       eprintln(`[loan-pass-only] ${_key_text(root)} ${text}`);
     });
   });
