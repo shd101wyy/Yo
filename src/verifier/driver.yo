@@ -22,7 +22,7 @@ json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
 { sha256_hex } :: import("std/crypto/sha256");
 { get_global_cache_dir } :: import("../cache.yo");
-{ find_manifest } :: import("../manifest.yo");
+{ package_root } :: import("../manifest.yo");
 { Path } :: import("std/path");
 { VcQuery, VcSort, VcSortNode, VcTerm, VcTermNode, VcOp, new_vc_query, vc_eq } :: import("./terms.yo");
 {
@@ -2132,26 +2132,6 @@ _report_id_row :: (fn(fn_id : &String) -> Option(usize))({
   last := match(parts.get(parts.len() - usize(1)).cloned(), .Some(r) => r, .None => return(Option(usize).None));
   match(last.parse(u64).ok(), .Some(n) => Option(usize).Some(usize(n)), .None => Option(usize).None)
 });
-/// The directory of a path (`/a/b` of `/a/b/c.yo`).
-_dir_of :: (fn(p : &String) -> String)(
-  match(Path.new(p.as_str()).parent(), .Some(d) => d.to_string(), .None => String.from("."))
-);
-/// The package root of a module (§2.4 item 9): the std root for a std
-/// module, else the directory of the nearest `yo.toml`; `.None` outside a
-/// package.
-_spec_package_root :: (fn(module_abs : &String, std_root : &Option(String)) -> Option(String))({
-  match(
-    std_root,
-    .Some(sr) => {
-      canon_sr := canonical_module_path(sr);
-      if(module_abs.starts_with(`${canon_sr}/`), {
-        return(Option(String).Some(canon_sr));
-      });
-    },
-    .None => ()
-  );
-  match(find_manifest(&_dir_of(module_abs)), .Some(m) => Option(String).Some(_dir_of(&m)), .None => Option(String).None)
-});
 /// A baseline file's lines, `<module>\t<name>` → reason (empty for debt).
 /// `.None` when the file does not exist.
 read_spec_baseline :: (fn(path : &String) -> Option(HashMap(String, String)))({
@@ -2279,7 +2259,7 @@ _place_report :: (fn(rp : &mut VerifyFnReport, module_path : &String, entry : &O
     .None => ()
   );
   match(
-    _spec_package_root(&module_abs, &cfg.std_root),
+    package_root(&module_abs, &cfg.std_root),
     .Some(root) => {
       rel := match(Path.new(module_abs.as_str()).strip_prefix(Path.new(root.as_str())), .Some(r) => r.to_string(), .None => module_abs.clone());
       rp.spec_package = Option(String).Some(root.clone());
@@ -2742,7 +2722,7 @@ judge_written_specs :: (
   none := ArrayList(usize).new();
   for(modules, m => {
     path := canonical_module_path(m);
-    root := _spec_package_root(&path, &cfg.std_root).unwrap_or(String.new());
+    root := package_root(&path, &cfg.std_root).unwrap_or(String.new());
     if(!root.is_empty() && !path.ends_with(".test.yo"), {
       if(lines_of.get(&root).is_none(), {
         baseline_path := `${root}/${SPEC_BASELINE_FILENAME}`;
@@ -4105,7 +4085,6 @@ export(
   SpecBaselineLine,
   SpecJudgement,
   judge_written_specs,
-  _spec_package_root,
   spec_baseline_lines,
   VerifySummary,
   summarize_verify_reports,

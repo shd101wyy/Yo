@@ -1,0 +1,235 @@
+//! What the checks of a package come to: `proved`, `runs` or `cannot run`
+//! (plans/backlog/PROOF_KERNEL.md §11.2, step KR).
+//!
+//!     lowered bodies -> yir/gen.yo: one obligation for each check
+//!                    -> lean/prove.yo: a term, and the kernel's verdict on it
+//!                    -> one `CheckRow` for each check
+//!
+//! `proved` has one meaning: the kernel accepted a term for the check's
+//! obligation in this process. Nothing here removes a check: a proved one
+//! runs like every other.
+//!
+//! A verdict depends on the obligation, the compiler's version and the
+//! target. The limits are counts of steps; no clock is read. Two obligations
+//! with one text (`Graph.text`, which names no variable and no place) are one
+//! question, asked once.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ Path } :: import("std/path");
+{ sha256_hex } :: import("std/crypto/sha256");
+{ canonical_module_path } :: import("../utils.yo");
+{ CheckKind } :: import("../yir/body.yo");
+{ package_root } :: import("../manifest.yo");
+{ Bodies, CheckAnswer, CheckObligation, body_obligations } :: import("./yir/gen.yo");
+{ Graph } :: import("./lean/graph.yo");
+{ slice_file } :: import("./lean/slice.yo");
+{ Prover, Outcome, Reason, default_limits } :: import("./lean/prove.yo");
+/// `Proved`: the kernel accepted a proof, and the check runs all the same.
+/// `Runs`: the check runs, and `CheckRow.why` says why it is not proved.
+/// `CannotRun`: nothing checks the clause at run time.
+CheckStatus :: enum(Proved, Runs, CannotRun);
+derive(CheckStatus, Copy, Clone, Eq(CheckStatus));
+status_text :: (fn(s : CheckStatus, ensures(r.len() > usize(0))) -> (r : String))(
+  match(s, .Proved => `proved`, .Runs => `runs`, .CannotRun => `cannot run`)
+);
+/// One check of the package, in one instance of its function.
+CheckRow :: struct(
+  /// Where it is, as a diagnostic spells it: `<file>:<row>:<column>`.
+  at : String,
+  function : String,
+  /// The type of the instance when the function is generic, or "".
+  instance : String,
+  kind : String,
+  /// The function whose `requires` the call at `at` owes.
+  callee : Option(String),
+  status : CheckStatus,
+  /// Why it is not proved, or "".
+  why : String,
+  /// The functions with a contract whose bodies the proof reads.
+  through : ArrayList(String),
+  /// The check's name in any process, with the sha256 of its obligation's
+  /// text: no node id, no absolute path.
+  id : String
+);
+derive(CheckRow, Clone);
+kind_text :: (fn(kind : CheckKind, ensures(r.len() > usize(0))) -> (r : String))(
+  match(
+    kind,
+    .Requires => `requires`,
+    .Ensures => `ensures`,
+    .Invariant => `invariant`,
+    .Assert => `assert`,
+    .Bounds => `bounds`,
+    .Overflow => `overflow`,
+    .DivZero => `division`,
+    .Shift => `shift`,
+    .Narrow => `narrow`
+  )
+);
+/// `at` with its file written from the root of its package, so that it is the
+/// same text on every machine. A file outside a package has its name alone.
+_Places :: struct(std_path : String, of : HashMap(String, String));
+impl(
+  _Places,
+  _file : (fn(self : &Self, file : &String, ensures((r.len() > usize(0)) || file.is_empty())) -> (r : String))({
+    path := canonical_module_path(file);
+    match(
+      package_root(&path, &Option(String).Some(self.std_path.clone())),
+      .Some(root) => match(Path.new(path.as_str()).strip_prefix(Path.new(root.as_str())), .Some(rel) => rel.to_string().replace("\\", "/"), .None => file.clone()),
+      .None => match(Path.new(path.as_str()).file_name(), .Some(n) => n.to_string(), .None => file.clone())
+    )
+  }),
+  portable : (fn(self : &mut Self, at : &String, ensures((r.len() > usize(0)) || at.is_empty())) -> (r : String))({
+    parts := at.split(":").map(p => p.to_string()).collect(ArrayList(String));
+    if((parts.len() < usize(3)) || at.starts_with("auto-generated:"), {
+      return(at.clone());
+    });
+    n := parts.len();
+    file := parts.iter().take(n - usize(2)).map(p => p.clone()).collect(ArrayList(String)).join(":");
+    short := match(
+      self.of.get(&file).cloned(),
+      .Some(s) => s,
+      .None => {
+        s := self._file(&file);
+        _new := self.of.insert(file, s.clone());
+        s
+      }
+    );
+    `${short}:${parts(n - usize(2))}:${parts(n - usize(1))}`
+  })
+);
+/// A verdict of this process, kept for the next obligation with that text.
+_Verdict :: struct(proved : bool, why : String);
+derive(_Verdict, Clone);
+/// What the kernel's prover says of obligations, each distinct one once.
+_Judge :: struct(
+  prover : Option(Prover),
+  /// Why there is no prover, or "".
+  closed : String,
+  known : HashMap(String, _Verdict)
+);
+impl(
+  _Judge,
+  open : (fn(std_path : &String, io : Io, ensures(r.prover.is_some() || !r.closed.is_empty())) -> (r : Self))(
+    match(
+      Prover.shipped(&slice_file(std_path.as_str()), io),
+      .Ok(p) => Self(prover : .Some(p), closed : String.new(), known : HashMap(String, _Verdict).new()),
+      .Err(why) => Self(prover : .None, closed : why, known : HashMap(String, _Verdict).new())
+    )
+  ),
+  /// The verdict on `g`, whose text has the sha256 `key`.
+  ask : (fn(self : &mut Self, g : Graph, key : &String, ensures(r.proved || !r.why.is_empty())) -> (r : _Verdict))({
+    match(
+      self.known.get(key).cloned(),
+      .Some(v) => {
+        return(v);
+      },
+      .None => ()
+    );
+    v := match(
+      &mut self.prover,
+      .None => _Verdict(proved : false, why : `nothing is proved in this run`),
+      .Some(p) => match(
+        p.prove_graph(g, default_limits()),
+        .Proved(_, _, _) => _Verdict(proved : true, why : String.new()),
+        .NotProved(reason, _) => _Verdict(
+          proved : false,
+          why : match(
+            reason,
+            .NotEncoded(why) => `the prover does not read it: ${why}`,
+            .Open(why) => if(why == "no refutation", `no proof was found`, `no proof was found (${why})`),
+            .Refused(e) => `the kernel refused the proof: ${e}`
+          )
+        )
+      )
+    );
+    _new := self.known.insert(key.clone(), v.clone());
+    v
+  })
+);
+/// What came of a run's checks.
+Proofs :: struct(
+  rows : ArrayList(CheckRow),
+  /// Why nothing could be proved, when the prover did not open.
+  closed : String,
+  /// How many different obligations were asked.
+  asked : usize
+);
+derive(Proofs, Clone);
+/// The type of the instance `text` names (`BodyKey.instance` is an id of one
+/// machine, a space and the type), or "".
+_instance_type :: (fn(text : &String, ensures(r.len() <= text.len())) -> (r : String))(
+  match(text.find(" "), .Some(n) => text.substring(n + usize(1), text.len()), .None => String.new())
+);
+_row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b : usize, nth : usize, name : &String, c : &CheckObligation, requires(b < bodies.all.len()), ensures((r.status == CheckStatus.Proved) || !r.why.is_empty())) -> (r : CheckRow))({
+  instance := _instance_type(&bodies.all(b).key.instance);
+  kind := kind_text(c.kind);
+  mut(key) := String.new();
+  mut(by) := ArrayList(String).new();
+  verdict := if(
+    (c.kind == CheckKind.Requires) && c.callee.is_none(),
+    _Verdict(proved : false, why : `it is checked at the function's entry, for every caller`),
+    match(
+      &c.answer,
+      .Unreached => _Verdict(proved : false, why : `no path was followed to it`),
+      .NotAttempted(why) => _Verdict(proved : false, why : `not attempted: ${why}`),
+      .Query(q, lost, through) => {
+        by = through.clone();
+        match(
+          Graph.of(q),
+          .Err(why) => _Verdict(proved : false, why : `the prover does not read it: ${why}`),
+          .Ok(g) => {
+            key = sha256_hex(&g.text().into_bytes());
+            v := judge.ask(g, &key);
+            if(v.proved || lost.is_empty(), v, _Verdict(proved : false, why : `${v.why}; not known at this point: ${lost.join(", ")}`))
+          }
+        )
+      }
+    )
+  );
+  CheckRow(
+    at : c.at.clone(),
+    function : name.clone(),
+    instance : instance.clone(),
+    kind : kind.clone(),
+    callee : c.callee.clone(),
+    status : if(verdict.proved, CheckStatus.Proved, CheckStatus.Runs),
+    why : verdict.why.clone(),
+    through : by,
+    id : `${places.portable(&c.at)} ${kind} ${nth} ${instance} ${key}`
+  )
+});
+/// The checks of the bodies `which` of `bodies`, each with what came of it.
+/// The other bodies are there to be read at a call.
+prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &String, io : Io, ensures(!which.is_empty() || r.rows.is_empty())) -> (r : Proofs))({
+  mut(rows) := ArrayList(CheckRow).new();
+  if(which.is_empty(), {
+    return(Proofs(rows : rows, closed : String.new(), asked : usize(0)));
+  });
+  mut(judge) := _Judge.open(std_path, io);
+  mut(places) := _Places(std_path : std_path.clone(), of : HashMap(String, String).new());
+  // A body that was evaluated twice has its checks twice.
+  mut(seen) := HashSet(String).new();
+  for(which, b => {
+    found := body_obligations(bodies, b.*);
+    for(found.checks.indices(), nth => {
+      row := _row_of(&mut judge, &mut places, bodies, b.*, nth, &found.name, &found.checks(nth));
+      if(seen.insert(row.id.clone()), rows.push(row));
+    });
+  });
+  Proofs(rows : rows, closed : judge.closed.clone(), asked : judge.known.len())
+});
+proved_count :: (fn(rows : &ArrayList(CheckRow), ensures(r <= rows.len())) -> (r : usize))(
+  rows.iter().filter(row => (row.status == CheckStatus.Proved)).count()
+);
+/// The name of the set of proved checks: the first 8 digits of the sha256 of
+/// their ids, sorted. Two machines that prove the same checks print the same.
+proved_set :: (fn(rows : &ArrayList(CheckRow), ensures(r.len() == usize(8))) -> (r : String))({
+  mut(ids) := ArrayList(String).new();
+  for(rows, row => if(row.status == CheckStatus.Proved, ids.push(row.id.clone())));
+  ids.sort();
+  sha256_hex(&ids.join("\n").into_bytes()).substring(usize(0), usize(8))
+});
+export(CheckStatus, status_text, CheckRow, kind_text, Proofs, prove_checks, proved_count, proved_set);

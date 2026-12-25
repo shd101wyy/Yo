@@ -42,6 +42,7 @@ pragma(Pragma.AllowUnsafe);
 { parse_lock_file, find_lock_entry } :: import("./lock-file.yo");
 { get_global_cache_dir, store_tree_dir } :: import("./cache.yo");
 { E_INVALID_PACKAGE_NAME } :: import("./diagnostics.yo");
+{ canonical_module_path } :: import("./utils.yo");
 /// The manifest's file name, looked up in the entry file's directory and every
 /// directory above it.
 MANIFEST_FILENAME :: "yo.toml";
@@ -249,6 +250,23 @@ find_manifest :: (fn(start_dir : &String) -> Option(String))({
     );
   });
   Option(String).None
+});
+/// The package root of the module at the absolute path `module_abs`: the std
+/// root for a std module, else the directory of the nearest `yo.toml`; `.None`
+/// outside a package.
+package_root :: (fn(module_abs : &String, std_root : &Option(String), ensures(match(&r, .Some(root) => !root.is_empty(), .None => true))) -> (r : Option(String)))({
+  match(
+    std_root,
+    .Some(sr) => {
+      canon_sr := canonical_module_path(sr);
+      if(module_abs.starts_with(`${canon_sr}/`), {
+        return(Option(String).Some(canon_sr));
+      });
+    },
+    .None => ()
+  );
+  manifest := try(find_manifest(&Path.new(module_abs.as_str()).parent().map(d => d.to_string()).unwrap_or(String.from("."))));
+  Path.new(manifest.as_str()).parent().map(d => d.to_string())
 });
 // ---------------------------------------------------------------------------
 // Parsing
@@ -921,6 +939,7 @@ export(
   ManifestDependency,
   Manifest,
   find_manifest,
+  package_root,
   parse_manifest,
   _is_valid_package_name,
   _invalid_package_name_message,

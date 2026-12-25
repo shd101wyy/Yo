@@ -107,7 +107,7 @@ pragma(Pragma.AllowUnsafe);
 { file_exists_sync } :: import("./manifest.yo");
 { yir_on, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path } :: import("./utils.yo");
-{ MANIFEST_FILENAME, find_manifest, load_manifest, read_file_sync } :: import("./manifest.yo");
+{ MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
 { run_kernel } :: import("./kernel-command.yo");
 { run_context } :: import("./context-command.yo");
@@ -117,7 +117,7 @@ pragma(Pragma.AllowUnsafe);
 { generate_public_safe_report, format_public_safe_report, public_safe_report_to_json } :: import("./public-safe-report.yo");
 { HashMap } :: import("std/collections/hash-map");
 { remove_store_tree, gc_store } :: import("./fetch.yo");
-{ unchecked_clause_ids, unchecked_clauses_report, judge_written_specs, spec_baseline_lines, read_spec_baseline, spec_baseline_reason, _spec_package_root, SPEC_BASELINE_FILENAME } :: import("./verifier/driver.yo");
+{ unchecked_clause_ids, unchecked_clauses_report, judge_written_specs, spec_baseline_lines, read_spec_baseline, spec_baseline_reason, SPEC_BASELINE_FILENAME } :: import("./verifier/driver.yo");
 { set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
@@ -1590,14 +1590,14 @@ _run_fix_unsafe_wraps :: (
 });
 /// The comment that opens a `spec-baseline.tsv` this compiler writes.
 _SPEC_BASELINE_HEADER :: "# The functions of this package that have no written spec.\n# One line per function: <module>\\t<name>[\\t<reason>]; <name> `*` covers every function of the\n# module, and a <module> ending in `/` every module under it.\n# A line with a reason is a waiver; one without is debt. The file may only shrink:\n# `yo fix <path> --spec-baseline` removes the lines that name no such function, and adds none.\n";
-/// The package `path` is in, by its root (`_spec_package_root`): a directory
+/// The package `path` is in, by its root (`package_root`): a directory
 /// that holds the `yo.toml` is in that package.
 _package_of_path :: (fn(path : &String, std_path : &String, io : Io, ensures(match(&r, .Ok(root) => !root.is_empty(), .Err(_) => true))) -> (r : Result(String, AnyError)))({
   full := canonical_module_path(&_resolve_for_match(path));
   meta := try(io.await(metadata(Path.new(path.as_str()), io)));
   probe := if(meta.is_dir(), `${full}/_`, full);
   match(
-    _spec_package_root(&probe, &Option(String).Some(std_path.clone())),
+    package_root(&probe, &Option(String).Some(std_path.clone())),
     .Some(root) => .Ok(root),
     .None => .Err(dyn(Box.new(`fix: ${path} is in no package: a ${SPEC_BASELINE_FILENAME} stands beside a yo.toml, and there is none above it`)))
   )
@@ -1629,7 +1629,7 @@ _run_fix_spec_baseline :: (fn(paths : &ArrayList(String), excludes : &ArrayList(
   for(&try(collect_check_files(&root, excludes, io)), f => {
     path := canonical_module_path(f);
     rel := match(Path.new(path.as_str()).strip_prefix(Path.new(root.as_str())), .Some(r) => r.to_string(), .None => path.clone());
-    own := match(_spec_package_root(&path, &Option(String).Some(std_path.clone())), .Some(of) => (of == root), .None => false);
+    own := match(package_root(&path, &Option(String).Some(std_path.clone())), .Some(of) => (of == root), .None => false);
     if(own && !f.ends_with(".test.yo") && spec_baseline_reason(&waived, &rel, &String.from("*")).is_none(), {
       files.push(f.clone());
       modules.push(path);
