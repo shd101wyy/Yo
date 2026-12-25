@@ -63,7 +63,7 @@
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_temp_variable_name, is_hidden_local_name } :: import("../../utils.yo");
+{ is_temp_variable_name } :: import("../../utils.yo");
 { lookup_arm_entry_drops, lookup_destructure_lends } :: import("../../pattern.yo");
 { consuming_destructure_source_at, variable_is_reference_binding } :: import("../utils.yo");
 { CastKind, Callee, DropWhy, LocalId, LocalKind, Operand, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt } :: import("../../yir/body.yo");
@@ -134,12 +134,14 @@ _spells_origin :: (fn(lx : &mut Lower, rhs : &AstExpr, ensures(!spells || !ast_e
   });
   spells
 });
-/// The local of the variable `v` that the binding `node` made. A name the evaluator made (`_`'s,
-/// an unbound part's, a pin's) is a hidden local. The origins of a type the
-/// program did not write (`written` false) bind nothing.
+/// The local of the variable `v` that the binding `node` made. A temporary
+/// the evaluator named (an unbound part's) is a hidden local; a variable it
+/// minted (`_`'s, a pin's) is one too, which `Lower.declare` sees to. The
+/// origins of a type the program did not write (`written` false) bind
+/// nothing.
 _declare_bound :: (fn(lx : &mut Lower, node : &AstExpr, v : &Variable, written : bool, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(lx.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop)))({
   info := try(lx.info(node));
-  if(!is_temp_variable_name(&info.env().module_path().*, &v.*.*.name) && !is_hidden_local_name(&v.*.*.name), {
+  if(!is_temp_variable_name(&info.env().module_path().*, &v.*.*.name), {
     return(if(written, lx.declare(v, LocalKind.Named), lx.declare_inferred(v, LocalKind.Named)));
   });
   l := lx.hidden(LocalKind.Hidden, &variable_slot_type(v), &v.*.*.token);

@@ -47,6 +47,8 @@ ConstId :: u32;
 FnRefId :: u32;
 /// An index into `Body.statics`.
 StaticId :: u32;
+/// An index into `Body.data`. Printed `dN`.
+DataId :: u32;
 /// An index into `Body.members`.
 MemberId :: u32;
 /// An index into `Signature.origins`.
@@ -308,9 +310,38 @@ derive(FnRef, Clone);
 /// A static object a body takes the address of: a string literal's bytes, a
 /// compile-time constant that is addressed, a vtable. `id` is the name the
 /// evaluator gives it, `ty` the type of the operand (a pointer or a
-/// reference with the `static` origin) and `text` what the dump prints.
-Static :: struct(id : String, ty : TypeValue, text : String);
+/// reference with the `static` origin) and `text` what the dump prints in
+/// the operand. `value` is what the object holds, a row of `Body.data` whose
+/// type is `ty`'s pointee: with it a reader writes the object from the body
+/// alone. `.None` until the lowering says it (`BodyBuilder.set_static_value`);
+/// a reader that needs the bytes of such a static does not print the body.
+Static :: struct(id : String, ty : TypeValue, text : String, (value : Option(DataId)) ?= .None);
 derive(Static, Clone);
+/// A range of `Body.data_items`: the parts of one known value, in order.
+DataList :: struct(first : u32, count : u32);
+derive(DataList, Copy, Clone, Eq(DataList));
+/// What a value that is known before the program runs is, as data
+/// (LOWERED_IR §5.1; asked by the LLVM reader, 2026-12-25).
+///
+/// - `Scalar`: an integer, a float, a boolean or a raw pointer's bits.
+///   `text` is read in the row's type as a constant's text is (`Const`).
+/// - `Bytes`: the bytes of a `str`, as they are in memory: no quotes, no
+///   escapes, no terminator.
+/// - `Parts`: a struct, a tuple, an array, a variant of an enum or a field
+///   of a union, built as the `aggregate` rvalue of the same kind builds it
+///   from operands of the parts' types (`AggregateKind`); the parts are
+///   earlier rows.
+/// - `Func`: the address of a function of the body's `fns`.
+/// - `Address`: the address of static `s` of the body, in the row's type, a
+///   reference or a raw pointer. A wide one (`&str`, a slice) has the
+///   object's length as its second word: the number of bytes of a `Bytes`,
+///   of elements of an array.
+/// - `Zeroed`: every byte of the type is 0 (`prim(zeroed)`).
+DataKind :: enum(Scalar(text : String), Bytes(bytes : String), Parts(kind : AggregateKind, parts : DataList), Func(f : FnRefId), Address(s : StaticId), Zeroed);
+derive(DataKind, Clone);
+/// One known value: its type and what it is.
+Data :: struct(ty : TypeValue, kind : DataKind);
+derive(Data, Clone);
 /// A trait member called through a `Dyn`: the trait's id, the member's label
 /// and the member's signature as the trait declares it (a `Func` type whose
 /// first parameter is the receiver).
@@ -364,7 +395,14 @@ RuntimeFn :: enum(
 derive(RuntimeFn, Copy, Clone, Eq(RuntimeFn));
 /// What a `call` calls. `Direct` names an entry of `Body.fns`. `Indirect`
 /// calls the function value its operand holds, whose type is the exact
-/// function type. `Dyn` calls a trait member through the receiver operand's
+/// function type; `def_sig` is that type as the DEFINITION writes it when
+/// the value is, or is read out of, a parameter of a generic body
+/// (`f : (fn(x : &T) -> T)` at `T := H`: the operand's type says `H` twice
+/// and only `def_sig` says that the result is the type variable, so it holds
+/// what `T` holds and not the reference `x`). Anywhere else `def_sig` is the
+/// operand's own type. The loans pass reads the call from `def_sig`, as it
+/// reads a `Closure`'s; rule V4 wants both callable with one number of
+/// parameters. `Dyn` calls a trait member through the receiver operand's
 /// vtable. `Closure` calls a closure through its trait; `sig` is the trait's
 /// `call` member as the slot's type instantiates it (an `FnTraitT`), and
 /// `def_sig` the same member as the DEFINITION writes the slot: when the
@@ -380,7 +418,7 @@ derive(RuntimeFn, Copy, Clone, Eq(RuntimeFn));
 /// the builtin's type as the evaluator typed this call (a `Func`).
 Callee :: enum(
   Direct(f : FnRefId),
-  Indirect(target : Operand),
+  Indirect(target : Operand, def_sig : TypeValue),
   Dyn(member : MemberId, recv : Operand),
   Closure(trait_ : ClosureTrait, recv : Operand, sig : TypeValue, def_sig : TypeValue),
   Runtime(f : RuntimeFn, sig : TypeValue)
@@ -466,9 +504,22 @@ derive(AggregateKind, Copy, Clone, Eq(AggregateKind));
 ///   pointee's size. The result is inside the object the operand points
 ///   into, or one element past its end: the `unsafe(...)` that wrote the
 ///   operation promised so, and outside that the operator has no meaning.
+///   Over a pointee of size 0 (`*unit`, which generic code reaches:
+///   `HashSet(T)` is `HashMap(T, unit)`) they leave the address as it is;
+///   the count is still evaluated, and no reader moves such a pointer by a
+///   byte, as C does for `void*`.
 ///   `PtrDiff` takes two pointers into one object and is the exact count of
 ///   elements between them; two that are not a whole number of elements
-///   apart, or not of one object, have none.
+///   apart, or not of one object, have none. Over a pointee of size 0 it
+///   has no answer at all, and it is never 0 silently: the lowering guards
+///   it as it guards a division, with a `check` of kind `div-zero` (the
+///   divisor is the pointee's size) whose operand is the constant false at
+///   such an instance and whose message is "pointer difference over a
+///   zero-sized type". The `PtrDiff` after that check never runs, and a
+///   reader prints a value of its type for it without dividing.
+///   A pointee with no size at all (`*void`, an opaque extern type) reaches
+///   none of the three: the evaluator refuses the operation, whose help
+///   says to cast to `*u8`, so no body has one.
 PrimOp :: enum(
   Add,
   Sub,
@@ -580,6 +631,138 @@ Rvalue :: enum(
 );
 derive(Rvalue, Clone);
 // ---------------------------------------------------------------------------
+// Inline assembly
+// ---------------------------------------------------------------------------
+/// The direction of an `asm` operand, with Rust's names: `In` is read, `Out`
+/// is written and may be written before every input is read, `LateOut` is
+/// written after every input is read (so it may share a register with one),
+/// `InOut` and `InLateOut` are both in one register. `Const` is a
+/// compile-time integer and `Sym` a function, each written into the
+/// template's text and held in no register.
+AsmDirection :: enum(In, Out, LateOut, InOut, InLateOut, Const, Sym);
+derive(AsmDirection, Copy, Clone, Eq(AsmDirection));
+/// Where an operand lives. `Class` is a register class by the name the
+/// program writes (`reg`, `reg_byte`, `reg_abcd`, `xmm_reg`, `ymm_reg`,
+/// `imm`, `mem`), `Register` one register by its name (`"rax"`), `Raw` a
+/// constraint of the C compiler as written (`raw("rm")`; the direction adds
+/// what it adds). A `Const` and a `Sym` operand live `Nowhere`. What a class
+/// or a register is on the target is the reader's table, not the body's.
+AsmWhere :: enum(Class(name : String), Register(name : String), Raw(constraint : String), Nowhere);
+derive(AsmWhere, Clone);
+/// One operand of an `asm`, in the order written, which is the order a
+/// positional placeholder counts in. `name` is what a `{name}` placeholder
+/// calls it. `input` is the index, in the statement's `ins`, of the value
+/// it is given (`In`, `InOut`, `InLateOut`; for a `Const` the constant, for
+/// a `Sym` the `Func` operand), and `output` the index, in the statement's
+/// `outs`, of the place it writes (`Out`, `LateOut`, `InOut`, `InLateOut`).
+/// Its type is that operand's or that place's.
+AsmOperand :: struct(direction : AsmDirection, name : Option(String), place : AsmWhere, input : Option(u32), output : Option(u32));
+derive(AsmOperand, Clone);
+/// A piece of an `asm` template: literal text, with `{{`, `}}` and `%`
+/// already the characters they stand for, or the operand at `index` among
+/// the block's operands with the register modifier the program wrote
+/// (`{0:w}`), none when it wrote none. No reader parses braces.
+AsmPiece :: enum(Text(text : String), Operand(index : u32, modifier : Option(String)));
+derive(AsmPiece, Clone);
+/// What an `asm` changes besides its outputs: `Name` is `"memory"`, `"cc"`
+/// or a register, as `clobber(…)` lists it, and `Abi` every register a
+/// function of that calling convention may change (`clobber_abi("C")`),
+/// which registers those are being the target's.
+AsmClobber :: enum(Name(name : String), Abi(name : String));
+derive(AsmClobber, Clone);
+/// The options of an `asm` (`asm_options(…)`). `pure`: the block may be
+/// dropped or merged when its outputs are unused; without it the block is
+/// always emitted. `intel_syntax`: the template is in Intel syntax.
+/// `noreturn` is the statement's own `noreturn`. The other four are what
+/// the program states of the block and no reader has to act on.
+AsmOptions :: struct(pure : bool, intel_syntax : bool, noreturn : bool, nomem : bool, readonly : bool, nostack : bool, preserves_flags : bool);
+derive(AsmOptions, Copy, Clone, Eq(AsmOptions));
+/// All of one `asm` statement that is not its operands' values and its
+/// outputs' places: the row of `Body.asms` whose `template` is the
+/// statement's template constant, which no two statements share. With it a
+/// reader prints the block from the body alone, and the tree's `asm` node
+/// is not read again (LOWERED_IR §5.3).
+AsmBlock :: struct(template : ConstId, pieces : ArrayList(AsmPiece), operands : ArrayList(AsmOperand), clobbers : ArrayList(AsmClobber), options : AsmOptions);
+derive(AsmBlock, Clone);
+/// The pieces of the template `text` (the program's strings, joined with
+/// newlines) over operands named `names`, in written order. `{name}` and
+/// `{N}` are an operand, `{name:mod}` the same with a modifier, `{{` and
+/// `}}` a literal brace, a lone `}` itself, and every other character is
+/// literal. The error says which placeholder names no operand or is not
+/// closed; the evaluator has refused such a program already.
+asm_pieces :: (
+  fn(text : &String, names : &ArrayList(Option(String)), ensures(match(&r, .Ok(pieces) => (text.len() == usize(0) == (pieces.len() == usize(0))), .Err(why) => (why.len() > usize(0))))) -> (r : Result(ArrayList(AsmPiece), String))
+)({
+  mut(pieces) := ArrayList(AsmPiece).new();
+  mut(run) := String.new();
+  n := text.len();
+  (mut(i) : usize) = usize(0);
+  while(i < n, {
+    c := match(text.get_byte(i), .Some(b) => b, .None => u8(0));
+    next := match(text.get_byte(i + usize(1)), .Some(b) => b, .None => u8(0));
+    cond(
+      ((c == u8(123)) && (next == u8(123))) => {
+        run.push_byte(u8(123));
+        i = (i + usize(2));
+      },
+      (c == u8(123)) => {
+        mut(key) := String.new();
+        mut(modifier) := String.new();
+        (mut(seen_colon) : bool) = false;
+        (mut(closed) : bool) = false;
+        i = (i + usize(1));
+        while((i < n) && !closed, {
+          b := match(text.get_byte(i), .Some(x) => x, .None => u8(0));
+          cond(
+            (b == u8(125)) => {
+              closed = true;
+            },
+            seen_colon => modifier.push_byte(b),
+            (b == u8(58)) => {
+              seen_colon = true;
+            },
+            true => key.push_byte(b)
+          );
+          i = (i + usize(1));
+        });
+        if(!closed, {
+          return(.Err(`the placeholder {${key} is not closed`));
+        });
+        (mut(found) : Option(usize)) = match(key.parse(usize).ok(), .Some(at) => if(at < names.len(), Option(usize).Some(at), Option(usize).None), .None => Option(usize).None);
+        (mut(k) : usize) = usize(0);
+        while(found.is_none() && (k < names.len()), k = (k + usize(1)), {
+          if(match(&names(k), .Some(name) => (name.* == key), .None => false), {
+            found = Option(usize).Some(k);
+          });
+        });
+        match(
+          found,
+          .Some(at) => {
+            if(run.len() > usize(0), {
+              pieces.push(AsmPiece.Text(text : run.clone()));
+              run = String.new();
+            });
+            pieces.push(AsmPiece.Operand(index : u32(at), modifier : if(modifier.len() > usize(0), Option(String).Some(modifier), Option(String).None)));
+          },
+          .None => return(.Err(`the placeholder {${key}} names no operand`))
+        );
+      },
+      (c == u8(125)) => {
+        run.push_byte(u8(125));
+        i = (i + if(next == u8(125), usize(2), usize(1)));
+      },
+      true => {
+        run.push_byte(c);
+        i = (i + usize(1));
+      }
+    );
+  });
+  if(run.len() > usize(0), {
+    pieces.push(AsmPiece.Text(text : run));
+  });
+  .Ok(pieces)
+});
+// ---------------------------------------------------------------------------
 // Statements
 // ---------------------------------------------------------------------------
 /// Why a `drop` stands where it stands: at its block's end, on an exit
@@ -640,6 +823,9 @@ derive(SuspendKind, Copy, Clone, Eq(SuspendKind));
 /// `discriminant` of an enum place with exactly `targets.count` variants. `Asm` is an inline-assembly statement: its
 /// template is a constant's text, `ins` are read in order, each place of
 /// `outs` is then written whole, and one that does not return ends its path.
+/// What else the block is (its operands' directions and registers, the
+/// template in pieces, the clobbers, the options) is the row of `Body.asms`
+/// that names the template (`AsmBlock`, `asm_of`).
 /// `Diverge` ends the process and runs no drop: it follows a `panic` (a
 /// call of `RuntimeFn.Panic` with the message and the location) and any
 /// other call of type `never`.
@@ -796,6 +982,19 @@ derive(Rejection, Clone);
 /// row (`BodyBuilder.name_externs`). While it is false a `Yo` linkage and a
 /// `global` local with no row say nothing: the callee may be an extern and
 /// the local a C object all the same.
+///
+/// `slot_literals` names the locals that hold the record of a closure
+/// literal whose body is judged by the slot the literal is given to, as the
+/// callee's definition writes that slot (LOAN_FACTS_PASS §4.6): the literal
+/// stands where a parameter of the callee wants a function value, so what
+/// its result may hold is what the slot says and no more. A record that is
+/// not named here is judged as now, by the literal's own body. Only the
+/// loans pass reads the table; to every other reader such a local is the
+/// record it holds.
+///
+/// `data` holds the values that are known before the program runs and that
+/// a reader must write out as an object: what a static holds
+/// (`Static.value`). `data_items` is the table `DataList` ranges over.
 Body :: struct(
   key : BodyKey,
   name : String,
@@ -824,9 +1023,35 @@ Body :: struct(
   loops : ArrayList(LoopRow),
   headers : ArrayList(String),
   c_objects : ArrayList(CObject),
+  asms : ArrayList(AsmBlock),
+  slot_literals : ArrayList(LocalId),
+  data : ArrayList(Data),
+  data_items : ArrayList(DataId),
   (externs_named : bool) ?= false
 );
+/// Whether local `l` holds the record of a literal that is judged by the
+/// slot it is given to (`Body.slot_literals`).
+judged_by_slot :: (fn(body : &Body, l : LocalId, ensures(!judged || (body.slot_literals.len() > usize(0)))) -> (judged : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.slot_literals.len(), i = (i + usize(1)), {
+    if(body.slot_literals.index(i).* == l, {
+      return(true);
+    });
+  });
+  false
+});
 derive(Body, Clone);
+/// The row of `Body.asms` of the `asm` statement whose template constant is
+/// `template`: its index, `.None` when the body has none for it.
+asm_of :: (fn(body : &Body, template : ConstId, ensures(match(found, .Some(at) => (at < body.asms.len()), .None => true))) -> (found : Option(usize)))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.asms.len(), i = (i + usize(1)), {
+    if(body.asms.index(i).template == template, {
+      return(.Some(i));
+    });
+  });
+  .None
+});
 /// What the C object that local `l` stands for is, `.None` when `l` is no C
 /// object of the body (or the body has not named its externs yet).
 c_object_of :: (
@@ -908,7 +1133,7 @@ call_operands :: (
   match(
     callee,
     .Direct(_) => (),
-    .Indirect(target) => out.push(target.*),
+    .Indirect(target, _) => out.push(target.*),
     .Dyn(_, recv) => out.push(recv.*),
     .Closure(_, recv, _, _) => out.push(recv.*),
     .Runtime(_, _) => ()
@@ -1229,7 +1454,11 @@ impl(
         future_instances : ArrayList(String).new(),
         loops : ArrayList(LoopRow).new(),
         headers : ArrayList(String).new(),
-        c_objects : ArrayList(CObject).new()
+        c_objects : ArrayList(CObject).new(),
+        asms : ArrayList(AsmBlock).new(),
+        slot_literals : ArrayList(LocalId).new(),
+        data : ArrayList(Data).new(),
+        data_items : ArrayList(DataId).new()
       ),
       open : ArrayList(RegionId).new(),
       interned : HashMap(String, PlaceId).new(),
@@ -1566,6 +1795,31 @@ impl(
   )({
     self.body.c_objects.push(CObject(local : local, linkage : linkage));
   }),
+  /// The record that local `local` holds is a literal's, and the literal is
+  /// judged by the slot it is given to (`Body.slot_literals`): said once,
+  /// where the lowering gives the record to the call.
+  judge_by_slot : (
+    fn(self : &mut Self, local : LocalId, requires(usize(local) < self.body.locals.len()), ensures(self.body.slot_literals.len() == (old(self.body.slot_literals.len()) + usize(1)))) -> unit
+  )({
+    self.body.slot_literals.push(local);
+  }),
+  /// Say what the `asm` statement whose template constant is `template`
+  /// is, beside its values and its places (`AsmBlock`): once for a
+  /// statement, where the statement is emitted.
+  add_asm : (
+    fn(
+      self : &mut Self,
+      template : ConstId,
+      pieces : ArrayList(AsmPiece),
+      operands : ArrayList(AsmOperand),
+      clobbers : ArrayList(AsmClobber),
+      options : AsmOptions,
+      requires(usize(template) < self.body.consts.len()),
+      ensures(self.body.asms.len() == (old(self.body.asms.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.body.asms.push(AsmBlock(template : template, pieces : pieces, operands : operands, clobbers : clobbers, options : options));
+  }),
   /// Every extern callee of the body has its linkage and every C object
   /// its row (`Body.externs_named`): the builder says so once, when the
   /// body's last statement is lowered.
@@ -1576,6 +1830,36 @@ impl(
   add_static : (fn(self : &mut Self, id : String, ty : &TypeValue, text : String, ensures(usize(sid) == old(self.body.statics.len()))) -> (sid : StaticId))({
     self.body.statics.push(Static(id : id, ty : Rc.clone(ty), text : text));
     u32(self.body.statics.len() - usize(1))
+  }),
+  /// Add the parts of a known value, in order (`DataList`).
+  data_list : (
+    fn(self : &mut Self, items : &ArrayList(DataId), ensures((usize(list.count) == items.len()) && (usize(list.first + list.count) == self.body.data_items.len()))) -> (list : DataList)
+  )({
+    first := u32(self.body.data_items.len());
+    (mut(i) : usize) = usize(0);
+    while(i < items.len(), i = (i + usize(1)), {
+      self.body.data_items.push(items(i));
+    });
+    DataList(first : first, count : u32(items.len()))
+  }),
+  /// Add a known value of type `ty` (`Data`); the parts of a `Parts` are
+  /// added first.
+  add_data : (fn(self : &mut Self, ty : &TypeValue, kind : DataKind, ensures(usize(id) == old(self.body.data.len()))) -> (id : DataId))({
+    self.body.data.push(Data(ty : Rc.clone(ty), kind : kind));
+    u32(self.body.data.len() - usize(1))
+  }),
+  /// Say what static `s` holds: the known value `value`, whose type is the
+  /// pointee of the static's type.
+  set_static_value : (
+    fn(
+      self : &mut Self,
+      s : StaticId,
+      value : DataId,
+      requires((usize(s) < self.body.statics.len()) && (usize(value) < self.body.data.len())),
+      ensures(self.body.statics.len() == old(self.body.statics.len()))
+    ) -> unit
+  )({
+    self.body.statics(usize(s)).value = .Some(value);
   }),
   /// Add a trait member a `Dyn` call names (`DynMember`).
   add_member : (
@@ -1898,7 +2182,9 @@ export(LocalId, PlaceId, StmtId, RegionId, ConstId, FnRefId, StaticId, MemberId,
 export(BodyKey, token_position, body_key, body_key_of);
 export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
-export(HeaderList, Linkage, linkage_is_extern, CObject, c_object_of);
+export(HeaderList, Linkage, linkage_is_extern, CObject, c_object_of, judged_by_slot);
+export(DataId, DataList, DataKind, Data);
+export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, AsmBlock, asm_pieces, asm_of);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);

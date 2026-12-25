@@ -690,7 +690,7 @@ _Record :: struct(ty : TypeValue, operands : ArrayList(Operand), borrowed : Arra
 _Held :: struct(operand : Operand, ty : TypeValue);
 /// The function value of the literal whose record is `info`; none for the
 /// clone of a closure, a record built from another one.
-_literal_function :: (fn(info : &ExprInfo) -> Option(EvalValue))(
+literal_function :: (fn(info : &ExprInfo, ensures(f.is_some() || expr_info_closure_function_value(info).is_none())) -> (f : Option(EvalValue)))(
   match(
     expr_info_closure_function_value(info),
     .Some(v) => Option(EvalValue).Some(v),
@@ -804,7 +804,7 @@ _capture_record :: (
   fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(record) => (record.borrowed.len() <= record.operands.len()), .Err(_) => true))) -> (r : Result(_Record, Stop))
 )({
   info := try(lx.info(node));
-  fid := match(_literal_function(&info), .Some(Rc(.FuncVal(data, _))) => data.*.func_id.clone(), _ => String.new());
+  fid := match(literal_function(&info), .Some(Rc(.FuncVal(data, _))) => data.*.func_id.clone(), _ => String.new());
   own := match(
     expr_info_capture_type(&info),
     .Some(t) => Option(TypeValue).Some(t),
@@ -890,7 +890,7 @@ _capture_record :: (
 /// clone of a closure has no body.
 _note_body :: (fn(lx : &mut Lower, node : &AstExpr, kind : BodyKind, record : &_Record, ensures(lx.literals.len() >= old(lx.literals.len()))) -> Result(unit, Stop))({
   info := try(lx.info(node));
-  function := _literal_function(&info);
+  function := literal_function(&info);
   match(
     function.clone(),
     .Some(Rc(.FuncVal(data, _))) => {
@@ -1284,4 +1284,4 @@ lower_aggregate :: (
     .Await => .Err(lx.unlowered(node))
   )
 );
-export(lower_aggregate);
+export(lower_aggregate, literal_function);

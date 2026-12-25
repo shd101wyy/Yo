@@ -318,8 +318,7 @@ part's net (twin corpus, mutation score, fixpoint, cache oracle), then the known
 it from the manual.
 
 **Cost and risk.** S, docs. The risk is a page that promises more than the verifier delivers, which the claim
-markers (SV `:82-84`) exist to prevent. No surface, so the freeze at v0.2.94 (`plans/ROADMAP.md:30`) is not
-touched; the page lives in `plans/`, because the manual describes only the current language.
+markers (SV `:82-84`) exist to prevent. No language change; the page lives in `plans/`, because the manual describes only the current language.
 
 **Verdict: adopt, S. Confidence 90%.** Enforcement: its numbers carry claim markers (SV `:76-107`);
 `scripts/check-issue-refs.sh` for the issues it names. Affects: SV's Trust section; DoV D13's "what a build
@@ -919,8 +918,7 @@ one place where purity is a matter of logic.
 
 It is a design decision, so it is a question doc:
 [`should a compile-time function be pure`](../../issues/questions/2026-12-19-should-a-compile-time-function-be-pure.md).
-It narrows what is accepted, so it belongs before the freeze at v0.2.94 (`plans/ROADMAP.md:31`) or not until
-1.0.
+It narrows what is accepted, so it lands as a breaking change, in any release (`AGENTS.never-freeze`).
 
 **What would change it.** A use of module-level compile-time state that an argument cannot replace. None is in
 the tree.

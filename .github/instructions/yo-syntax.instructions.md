@@ -1241,8 +1241,8 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   - every `extern "c"` call, and a runtime extern (`__yo_*`) outside the std tree (inside it rule P judges
     the call by its declared signature);
   - **rule P**: a call whose callee's declared signature takes a type that exposes `*(T)` (`p.add(n)`,
-    `drop_in_place(p)`, `read_one(p)`); a type parameter and a `_`-private field expose nothing, and `Io` and
-    `Allocator` are exempt (`_rule_p_takes_raw_pointer`, `src/evaluator/calls/function.yo`);
+    `drop_in_place(p)`, `read_one(p)`); a type parameter and a `_`-private field expose nothing, nor do `Io` and
+    `Allocator`, whose two words are private to std (`_rule_p_takes_raw_pointer`, `src/evaluator/calls/function.yo`);
   - the destroying and ownership builtins (`__yo_drop_in_place`, the RC release/incr forms,
     `__yo_capture_field`), the cell primitives, and a manual `Send`/`Sync` claim, written
     `unsafe(impl(T, Send()))`.
@@ -1251,6 +1251,11 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
 - An `unsafe(...)` that admits no raw operation is **E1002**; text evaluated once per instance (a generic
   specialization, a trait default body) is not judged by one instance. A trait impl for a type that exposes
   a pointer holds no `unsafe(...)` (**E1003**, rule T): make the field `_`-private.
+- The compiler follows no raw pointer: a value with a private one is stored, pushed and returned freely, and
+  the author who wrote `unsafe(...)` answers for it (VERDICTS-133). `Io` and `Allocator` are such values. An
+  `Allocator` comes from `Allocator.from(&STATE)` or `unsafe(Allocator.from_raw(p))`, a hand-made `Io` from
+  `unsafe(Io.from_raw(ctx, vtable))`; `raw_ctx()` and `raw_vtable()` read the two words. A type that hands one
+  out over its own storage does it in a function on `state : *Self`, so the caller writes the `unsafe(...)`.
 - A borrow through a pointer wraps the borrow: `r := unsafe(&p.*)`, `(r : &T) = unsafe(&p.*)`, a
   projection's `unsafe(&p.*)` result (the desugar peels the wrap, `peeled_unsafe_wrap_of`, `src/expr.yo`).
 - `pragma(Pragma.AllowUnsafe);` is accepted and ignored. `yo fix <path> --unsafe-wraps` adds the missing

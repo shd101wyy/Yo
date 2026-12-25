@@ -1,0 +1,178 @@
+//! A type that implements one generic trait at two arguments, `Look(bool)` and
+//! `Look(usize)`: a clause of a member of `Look(Idx)` calls that instance's own
+//! members, and so does a member's body where the arguments say which one it is
+//! (issues/fixed/2026-12-24-a-trait-clause-that-calls-a-sibling-member-resolves-it-at-another-instance-of-the-trait.md).
+{ assert } :: import("std/assert");
+Look :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    (has : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    at : (fn(self : &Self, idx : Idx, requires(self.has(&idx), "no such element")) -> i32)
+  )
+);
+/// Neither impl writes `has`.
+_BothDefault :: struct(v : i32);
+impl(_BothDefault, Look(bool)(at : (fn(self : &Self, idx : bool) -> i32)(cond(idx => self.v, true => i32(0)))));
+impl(_BothDefault, Look(usize)(at : (fn(self : &Self, idx : usize) -> i32)(self.v + i32(idx))));
+test("a clause calls the trait's own instance when every observer is the default", {
+  a := _BothDefault(v : i32(7));
+  assert(a.at(true) == i32(7), "Look(bool)");
+  assert(a.at(usize(2)) == i32(9), "Look(usize)");
+});
+/// The second impl writes `has`, below the member whose clause calls it.
+_SecondWritten :: struct(v : i32);
+impl(_SecondWritten, Look(bool)(at : (fn(self : &Self, idx : bool) -> i32)(cond(idx => self.v, true => i32(0)))));
+impl(
+  _SecondWritten,
+  Look(usize)(
+    at : (fn(self : &Self, idx : usize) -> i32)(self.v + i32(idx)),
+    has : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(3))
+  )
+);
+/// The first impl writes `has`; the second keeps the default.
+_FirstWritten :: struct(v : i32);
+impl(
+  _FirstWritten,
+  Look(usize)(
+    has : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(3)),
+    at : (fn(self : &Self, idx : usize) -> i32)(self.v + i32(idx))
+  )
+);
+impl(_FirstWritten, Look(bool)(at : (fn(self : &Self, idx : bool) -> i32)(cond(idx => self.v, true => i32(0)))));
+test("one impl writes the observer and the other keeps the default", {
+  a := _SecondWritten(v : i32(7));
+  assert(a.at(true) == i32(7), "Look(bool), then Look(usize)");
+  assert(a.at(usize(2)) == i32(9), "Look(bool), then Look(usize)");
+  b := _FirstWritten(v : i32(7));
+  assert(b.at(true) == i32(7), "Look(usize), then Look(bool)");
+  assert(b.at(usize(2)) == i32(9), "Look(usize), then Look(bool)");
+  assert(!b.has(&usize(3)), "the written observer");
+  assert(b.has(&true), "the default observer");
+});
+/// Two instances whose observers have ONE signature: nothing but the trait that
+/// declares the clause says which one it calls.
+Gate :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    (open : (fn(self : &Self) -> bool)) ?= (self -> true),
+    pass : (fn(self : &Self, idx : Idx, requires(self.open())) -> i32)
+  )
+);
+_OneClosed :: struct(v : i32);
+impl(_OneClosed, Gate(bool)(open : (fn(self : &Self) -> bool)(false), pass : (fn(self : &Self, idx : bool) -> i32)(i32(0))));
+impl(_OneClosed, Gate(usize)(pass : (fn(self : &Self, idx : usize) -> i32)(self.v)));
+_OtherClosed :: struct(v : i32);
+impl(_OtherClosed, Gate(usize)(pass : (fn(self : &Self, idx : usize) -> i32)(self.v)));
+impl(_OtherClosed, Gate(bool)(open : (fn(self : &Self) -> bool)(false), pass : (fn(self : &Self, idx : bool) -> i32)(i32(0))));
+test("two observers of one signature: the clause's trait decides", {
+  a := _OneClosed(v : i32(7));
+  assert(a.pass(usize(0)) == i32(7), "Gate(bool) is closed, Gate(usize) is not");
+  b := _OtherClosed(v : i32(8));
+  assert(b.pass(usize(0)) == i32(8), "registered the other way round");
+});
+/// The write half names the read half's observer, as `IndexMut` does `Index`'s.
+LookMut :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    put : (fn(self : &mut Self, idx : Idx, v : i32, requires(self.has(&idx), "no such element")) -> unit),
+    where(Self <: Look(Idx))
+  )
+);
+_Written :: struct(v : i32);
+impl(_Written, Look(bool)(at : (fn(self : &Self, idx : bool) -> i32)(self.v)));
+impl(
+  _Written,
+  LookMut(usize)(
+    put : (fn(self : &mut Self, idx : usize, v : i32) -> unit)({
+      self.v = (v + i32(idx));
+    })
+  )
+);
+impl(_Written, Look(usize)(at : (fn(self : &Self, idx : usize) -> i32)(self.v + i32(idx))));
+impl(
+  _Written,
+  LookMut(bool)(
+    put : (fn(self : &mut Self, idx : bool, v : i32) -> unit)({
+      self.v = v;
+    })
+  )
+);
+test("a clause that calls a supertrait's member", {
+  (mut(a) : _Written) = _Written(v : i32(7));
+  a.put(usize(1), i32(4));
+  assert(a.at(usize(0)) == i32(5), "LookMut(usize)");
+  a.put(true, i32(3));
+  assert(a.at(false) == i32(3), "LookMut(bool)");
+});
+_Pair :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T, n : i32));
+impl(generic(T : Type), _Pair(T), Look(bool)(at : (fn(self : &Self, idx : bool) -> i32)(self.n)));
+impl(
+  generic(T : Type),
+  _Pair(T),
+  Look(usize)(
+    at : (fn(self : &Self, idx : usize) -> i32)(self.n + i32(idx)),
+    has : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(3))
+  )
+);
+impl(generic(T : Type), _Pair(T), Look(i32)(at : (fn(self : &Self, idx : i32) -> i32)(self.n - idx)));
+test("the impls are generic", {
+  a := _Pair(u8)(a : u8(1), n : i32(7));
+  assert(a.at(true) == i32(7), "Look(bool)");
+  assert(a.at(usize(2)) == i32(9), "Look(usize)");
+  assert(a.at(i32(2)) == i32(5), "Look(i32)");
+});
+/// Members without a clause, whose bodies call the sibling.
+Rank :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    (weight : (fn(self : &Self, idx : &Idx) -> i32)) ?= ((self, idx) -> i32(1)),
+    rank : (fn(self : &Self, idx : Idx) -> i32)
+  )
+);
+_Ranked :: struct(v : i32);
+impl(
+  _Ranked,
+  Rank(bool)(
+    rank : (fn(self : &Self, idx : bool) -> i32)(self.v * self.weight(&idx)),
+    weight : (fn(self : &Self, idx : &bool) -> i32)(i32(10))
+  )
+);
+impl(_Ranked, Rank(usize)(rank : (fn(self : &Self, idx : usize) -> i32)(self.v * self.weight(&idx))));
+impl(
+  _Ranked,
+  Rank(u8)(
+    rank : (fn(self : &Self, idx : u8) -> i32)(self.v * Self.weight(self, &idx)),
+    weight : (fn(self : &Self, idx : &u8) -> i32)(i32(100))
+  )
+);
+test("a member's body calls its own instance's sibling", {
+  a := _Ranked(v : i32(2));
+  assert(a.rank(true) == i32(20), "Rank(bool), written below");
+  assert(a.rank(usize(0)) == i32(2), "Rank(usize), the default");
+  assert(a.rank(u8(0)) == i32(200), "Rank(u8), through Self");
+});
+/// The same trait with the instance named in the clause.
+Named :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    (has : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    at : (fn(self : &Self, idx : Idx, requires((Self <: Named(Idx)).has(self, &idx))) -> i32)
+  )
+);
+_NamedBoth :: struct(v : i32);
+impl(_NamedBoth, Named(bool)(at : (fn(self : &Self, idx : bool) -> i32)(cond(idx => self.v, true => i32(0)))));
+impl(
+  _NamedBoth,
+  Named(usize)(
+    at : (fn(self : &Self, idx : usize) -> i32)(self.v + i32(idx)),
+    has : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(3))
+  )
+);
+test("a clause that names the instance, with the default observer and with a written one", {
+  a := _NamedBoth(v : i32(7));
+  assert(a.at(true) == i32(7), "Named(bool), the default");
+  assert(a.at(usize(2)) == i32(9), "Named(usize), written below");
+});
+/// The clause is written for a by-value `idx`; the error names the parameter.
+_Mistyped :: struct(v : i32);
+test("a member whose parameter is not the trait's is refused at the member, not at the trait's clause", {
+  comptime_expect_error(
+    impl(_Mistyped, Look(usize)(at : (fn(self : &Self, idx : &usize) -> i32)(self.v))),
+    "but the trait requires usize"
+  );
+});

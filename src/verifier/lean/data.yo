@@ -1,0 +1,217 @@
+//! What an obligation says of its datatypes, and the values that are not one
+//! number: `graph.yo` takes them apart, so its nodes are integers and truth
+//! values only.
+//!
+//! A value of a datatype is which constructor it has, and the fields of each
+//! constructor. For a value that is not known all of these are variables, so a
+//! field of a constructor that the value does not have is a variable too, the same
+//! at each reading. That is the meaning SMT-LIB gives it.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ VcSort, VcSortNode } :: import("../terms.yo");
+/// An s-expression of a datatype's declaration.
+_Sx :: enum(Atom(text : String), List(items : ArrayList(Self)));
+_space :: (fn(b : u8, ensures(r == ((b == u8(32)) || (b == u8(10))))) -> (r : bool))((b == u8(32)) || (b == u8(10)));
+/// Reads one s-expression of `s` from `at` on, and moves `at` past it.
+_read :: (fn(s : &String, at : &mut usize, ensures(at.* >= old(at.*))) -> (r : Option(_Sx)))({
+  while((at.* < s.len()) && _space(s.byte_at(at.*)), {
+    at.* = (at.* + usize(1));
+  });
+  if(at.* >= s.len(), {
+    return(.None);
+  });
+  if(s.byte_at(at.*) == u8(40), {
+    at.* = (at.* + usize(1));
+    mut(items) := ArrayList(_Sx).new();
+    while(true, {
+      while((at.* < s.len()) && _space(s.byte_at(at.*)), {
+        at.* = (at.* + usize(1));
+      });
+      if(at.* >= s.len(), {
+        return(.None);
+      });
+      if(s.byte_at(at.*) == u8(41), {
+        at.* = (at.* + usize(1));
+        return(.Some(.List(items : items)));
+      });
+      items.push(try(_read(s, at)));
+    });
+  });
+  from := at.*;
+  while((at.* < s.len()) && !_space(s.byte_at(at.*)) && (s.byte_at(at.*) != u8(40)) && (s.byte_at(at.*) != u8(41)), {
+    at.* = (at.* + usize(1));
+  });
+  if(at.* == from, .None, .Some(.Atom(text : s.substring(from, at.*))))
+});
+_sort :: (fn(x : &_Sx, ensures(match(x, .List(items) => (r.is_none() || (items.len() >= usize(2))), .Atom(_) => r.is_some()))) -> (r : Option(VcSort)))(
+  match(
+    x,
+    .Atom(t) => .Some(Rc.new(if(t.* == "Bool", VcSortNode.BoolS, VcSortNode.DataS(name : t.clone())))),
+    .List(items) => {
+      if(items.len() < usize(2), {
+        return(.None);
+      });
+      match(
+        &items(usize(0)),
+        .Atom(h) => cond(
+          ((h.* == "_") && (items.len() == usize(3))) => match(
+            &items(usize(2)),
+            .Atom(w) => match(w.parse(usize), .Ok(n) => .Some(Rc.new(VcSortNode.BvS(width : n))), .Err(_) => .None),
+            .List(_) => .None
+          ),
+          (h.* == "Seq") => {
+            e := try(_sort(&items(usize(1))));
+            .Some(Rc.new(VcSortNode.SeqS(elem : e)))
+          },
+          ((h.* == "Array") && (items.len() == usize(3))) => {
+            d := try(_sort(&items(usize(1))));
+            e := try(_sort(&items(usize(2))));
+            .Some(Rc.new(VcSortNode.FunS(domain : d, range : e)))
+          },
+          true => .None
+        ),
+        .List(_) => .None
+      )
+    }
+  )
+);
+/// One constructor: its name, and the accessor and the sort of each field.
+Con :: struct(name : String, accessors : ArrayList(String), fields : ArrayList(VcSort));
+derive(Con, Clone);
+/// Reads the fields `((<accessor> <sort>) ...)` into `c`, and answers whether they
+/// have that form.
+_fields :: (fn(xs : &ArrayList(_Sx), c : &mut Con, ensures(!ok || (c.fields.len() == (old(c.fields.len()) + xs.len())))) -> (ok : bool))({
+  for(xs, x => {
+    match(
+      x,
+      .List(f) => {
+        if(f.len() != usize(2), {
+          return(false);
+        });
+        name := match(&f(usize(0)), .Atom(t) => t.clone(), .List(_) => return(false));
+        sort := match(_sort(&f(usize(1))), .Some(s) => s, .None => return(false));
+        c.accessors.push(name);
+        c.fields.push(sort);
+      },
+      .Atom(_) => return(false)
+    );
+  });
+  true
+});
+/// Field `at` of the constructor `con`.
+Field :: struct(con : String, at : usize);
+derive(Field, Clone);
+/// The datatypes of a query: the constructors of each, in their order.
+Datatypes :: struct(
+  _cons : HashMap(String, ArrayList(Con)),
+  /// The datatype that a constructor belongs to.
+  _owner : HashMap(String, String),
+  /// The field that an accessor names.
+  _access : HashMap(String, Field)
+);
+derive(Datatypes, Clone);
+impl(
+  Datatypes,
+  new : (fn(ensures(r._cons.is_empty())) -> (r : Self))(
+    Self(_cons : HashMap(String, ArrayList(Con)).new(), _owner : HashMap(String, String).new(), _access : HashMap(String, Field).new())
+  ),
+  /// Reads an entry of `VcQuery.datatypes`: `<name>|`, then each constructor's name,
+  /// with `((<accessor> <sort>) ...)` after it when it has fields. An entry of
+  /// another form is left out: a goal that needs it is not encoded.
+  read : (fn(self : &mut Self, entry : &String, ensures(self._cons.len() >= old(self._cons.len()))) -> unit)({
+    bar := match(entry.find("|"), .Some(b) => b, .None => return());
+    name := entry.substring(usize(0), bar);
+    (mut(at) : usize) = (bar + usize(1));
+    mut(cons) := ArrayList(Con).new();
+    while(entry.substring(at, entry.len()).trim().len() > usize(0), {
+      match(
+        _read(entry, &mut at),
+        .Some(.Atom(t)) => cons.push(Con(name : t, accessors : ArrayList(String).new(), fields : ArrayList(VcSort).new())),
+        .Some(.List(xs)) => {
+          n := cons.len();
+          if((n == usize(0)) || !_fields(&xs, &mut cons(n - usize(1))), {
+            return();
+          });
+        },
+        // A constructor that is not read would make the last one mean more.
+        .None => return()
+      );
+    });
+    for(&cons, c => {
+      _ := self._owner.insert(c.name.clone(), name.clone());
+      for(c.accessors.indices(), i => {
+        _ := self._access.insert(c.accessors(i).clone(), Field(con : c.name.clone(), at : i));
+      });
+    });
+    if(!cons.is_empty(), {
+      _ := self._cons.insert(name, cons);
+    });
+  }),
+  field : (fn(self : &Self, accessor : &String, ensures(r.is_some() == self._access.contains_key(accessor))) -> (r : Option(Field)))(
+    self._access.get(accessor).cloned()
+  ),
+  of_name : (fn(self : &Self, name : &String, ensures(match(&r, .Some(cs) => !cs.is_empty(), .None => true))) -> (r : Option(ArrayList(Con))))(
+    self._cons.get(name).cloned()
+  ),
+  owner : (fn(self : &Self, con : &String, ensures(r.is_some() == self._owner.contains_key(con))) -> (r : Option(String)))(
+    self._owner.get(con).cloned()
+  )
+);
+/// A value of an obligation.
+Sym :: enum(
+  /// An integer or a truth value: a node of the graph.
+  Bits(node : u32),
+  /// A value that is not known. Two with one key are one value.
+  Free(key : String, sort : VcSort),
+  Build(con : String, args : ArrayList(Rc(Self))),
+  /// `yes` when the node `test` is true.
+  Merge(test : u32, yes : Rc(Self), no : Rc(Self)),
+  /// The array `of`, with `value` at `at`.
+  Store(of : Rc(Self), at : Rc(Self), value : Rc(Self)),
+  /// The array that has `value` everywhere.
+  Const(value : Rc(Self), sort : VcSort)
+);
+/// The longest key. A longer one is a limit, not an answer.
+MAX_KEY :: usize(20000);
+_joined :: (fn(tag : &str, parts : &ArrayList(String), ensures(r.len() >= tag.len())) -> (r : String))({
+  mut(out) := String.new();
+  out.push_str(tag);
+  for(parts, p => {
+    out.push_str("(");
+    out.push_str(p.as_str());
+    out.push_str(")");
+  });
+  out
+});
+/// The name of the value `s`: equal for the same construction only.
+key_of :: (fn(s : &Rc(Sym), ensures(match(&r, .Ok(k) => (k.len() <= MAX_KEY), .Err(_) => true))) -> (r : Result(String, String)))({
+  mut(parts) := ArrayList(String).new();
+  (tag : String) = match(
+    s,
+    Rc(.Bits(n)) => `#${n.*}`,
+    Rc(.Free(k, _)) => k.clone(),
+    Rc(.Build(c, args)) => {
+      for(args, a => parts.push(try(key_of(a))));
+      `!${c}`
+    },
+    Rc(.Merge(t, a, b)) => {
+      parts.push(try(key_of(a)));
+      parts.push(try(key_of(b)));
+      `?${t.*}`
+    },
+    Rc(.Store(a, i, v)) => {
+      parts.push(try(key_of(a)));
+      parts.push(try(key_of(i)));
+      parts.push(try(key_of(v)));
+      `=store`
+    },
+    Rc(.Const(v, _)) => {
+      parts.push(try(key_of(v)));
+      `=const`
+    }
+  );
+  out := _joined(tag.as_str(), &parts);
+  if(out.len() > MAX_KEY, .Err(`limit: the size of a value`), .Ok(out))
+});
+export(Con, Field, Datatypes, Sym, key_of);

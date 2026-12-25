@@ -1,6 +1,6 @@
 # References as first-class types with origins: the `Origin` kind, `&(T, p)`, and declared place sets
 
-> **Trued 2026-11-07 (plans audit after VBD):** Status: ACTIVE design of decision 43 (2026-11-07): O1–O10 are authoritative. Landed: N0, N1 (#1641–#1806), N2a/N2b/N2b-r, N2g-0, N3-0, N3-1. Remaining inside VBD: G1 (v0.2.76) and G2 (v0.2.77, landed except the blanket `&T` impls, v0.2.78 per VERDICTS-49), G3 (v0.2.78). **Re-placed 2026-11-13 (VERDICTS-58 decision 9; schedule §5g):** N2c–N2f never landed in v0.2.77 (the container/cell wall, E0909, stands), and N2c–N2f, P4 and P5 are now post-VBD, the first items of `POST_VBD_PLAN.md`'s lane A (v0.2.80–v0.2.81): the audit recommends no new accepted surface before its clusters close, each such surface multiplies their positions, and v0.2.79's evaluator is reserved for the three-tree retype. They are walls, not gaps in the claim. Enforcement completeness and Rust parity live in BORROW_CHECKER_COMPLETENESS.md. Examples spelled `View(T, p)` read as decision 49's `&([T], p)`, and `Dyn` as a cell reads as `Box(Dyn(T, p))`. Move to plans/reference/ once G3 lands.
+> **Trued 2026-11-07 (plans audit after VBD):** Status: ACTIVE design of decision 43 (2026-11-07): O1–O10 are authoritative. Landed: N0, N1 (#1641–#1806), N2a/N2b/N2b-r, N2g-0, N3-0, N3-1. Remaining inside VBD: G1 (v0.2.76) and G2 (v0.2.77, landed except the blanket `&T` impls, v0.2.78 per VERDICTS-49), G3 (v0.2.78). **Re-placed 2026-11-13 (VERDICTS-58 decision 9; schedule §5g):** N2c–N2f never landed in v0.2.77 (the container/cell wall, E0909, stands), and N2c–N2f, P4 and P5 are now post-VBD, planned then for v0.2.80–v0.2.81 (what is left of them is in the theme "Rust-parity borrows" of [`SERIES_0_3`](SERIES_0_3.md) §6): the audit recommends no new accepted surface before its clusters close, each such surface multiplies their positions, and v0.2.79's evaluator is reserved for the three-tree retype. They are walls, not gaps in the claim. Enforcement completeness and Rust parity live in BORROW_CHECKER_COMPLETENESS.md. Examples spelled `View(T, p)` read as decision 49's `&([T], p)`, and `Dyn` as a cell reads as `Box(Dyn(T, p))`. Move to plans/reference/ once G3 lands.
 
 **New accepted surface waits (2026-12-22, VERDICTS-130):** nothing widens what origins accept until step B3 of
 VERDICTS-130 runs: a loan-facts pass, nightly beside the checker, as its second opinion. The rest of N2 (N2c–N2f) waits for
@@ -803,6 +803,15 @@ parameter):
   its checked-call set are deleted; the closure half stays (VERDICTS-14 Q3).
   A parameter-level origin over-freezes a field capture, which is sound (O3's
   accepted over-freeze).
+- **What a returned future holds (2026-12-25).** A reference that a body reads
+  out of a parameter (`h.r`, `t.0`, `xs(i)`, a local bound to one) has no root
+  there, since it is the caller's, so the body's roots cannot say which
+  parameter the future holds. A borrowing future that a function returns
+  therefore holds what every parameter that holds references holds, by the
+  signature (O2's union, as a generator's result does), besides the parameters
+  the body's roots name. A future whose captures and operands carry no origin
+  holds nothing. At the call, a lent place gives the future the place and what
+  the place holds.
 
 ### O9. `Rc`/`Arc`: read-only, borrowable through the handle, never carrying origins inside
 

@@ -1,0 +1,22 @@
+// expect: accept
+// A list keeps its elements behind a raw pointer; the origin of the element type is read through it. The
+// function's origin parameter has the name of no binder of std (issues/fixed/2026-12-25-a-loop-over-a-list-is-judged-by-the-name-of-the-functions-origin-parameter.md).
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Tok :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(text : &(str, p), kind : i32));
+names :: (fn(generic(q : Origin), ts : &ArrayList(Tok(q))) -> ArrayList(&(str, q)))({
+  mut(out) := ArrayList(&str).new();
+  for(ts, t => {
+    out.push(t.text);
+  });
+  out
+});
+main :: (fn() -> unit)({
+  a := String.from("alpha beta gamma");
+  mut(ts) := ArrayList(Tok(a)).new();
+  ts.push(Tok(a)(text : a.as_str(), kind : i32(1)));
+  m := names(&ts);
+  println(m(usize(0)));
+});
+export(main);

@@ -8,7 +8,7 @@
 { println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, some_t_bounds, trait_t_body, t_reference, t_reference_with_origin, t_origin_named, t_slice } :: import("../../src/types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, some_t_bounds, trait_t_body, t_reference, t_reference_with_origin, t_origin_named, t_slice, t_binder_slot } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_i32, t_i64, t_usize, t_type, t_ptr, t_array, t_some_t, t_dyn_simple, t_trait_simple, t_fn_trait_simple, t_future_trait_simple } :: import("../../src/types/creators.yo");
 { register_type_decl_module } :: import("../../src/types/guards.yo");
 { CaptureBorrow, register_capture_borrows } :: import("../../src/types/utils.yo");
@@ -601,6 +601,56 @@ test("§4.6 a call: a function trait that bounds a variable is a call that the c
   _call(&mut b, r, f, &_l2(g, y));
   _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?2 -> s0?1\ns0 s0?2 -> 'p\ns0 _1.1 = s0?1\n", "apply(&mut g, y)");
 });
+/// `Impl(bound)` that `hidden` fills.
+_filled :: (fn(bound : &TypeValue, hidden : &TypeValue) -> TypeValue)({
+  mut(levels) := ArrayList(usize).new();
+  levels.push(usize(0));
+  Rc.new(TypeValueNode.SomeT(String.from("impl_id"), String.from("Impl"), usize(0), t_type(), some_t_bounds(_one(bound), levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).Some(Rc.clone(hidden)), Option(TypeValue).None))
+});
+/// `r = apply(t, f)` with `apply : (fn(generic(T), t : &T, f : Impl(Fn(x : &T) -> T)) -> T)`
+/// at `T := Option(&i32)`; `f` is a function `fn(x : &Option(&i32)) -> Option(&i32)`
+/// or a closure, a literal written as the argument when `is_literal`.
+_applied :: (fn(is_function : bool, is_literal : bool) -> String)({
+  t := t_some_t(&String.from("T"), usize(1));
+  held := _opt(&_ref_ty(&t_i32()));
+  written := _fn_trait("Fn", "x", _one(&_ref_ty(&t)), &t);
+  at := _fn_trait("Fn", "x", _one(&_ref_ty(&held)), &held);
+  own := _func("", "x", "", _one(&_ref_ty(&held)), &held);
+  slot := if(is_function, _filled(&at, &own), _impl(&at));
+  def_sig := _func("T", "t f", "", _two(&_ref_ty(&t), &t_binder_slot(&_impl(&written))), &t);
+  sig := _func("", "t f", "", _two(&_ref_ty(&held), &slot), &held);
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &_ref_ty(&held));
+  f := _local(&mut b, &if(is_function, own, slot));
+  if(is_literal, b.judge_by_slot(f));
+  r := _local(&mut b, &held);
+  mut(args) := ArrayList(TypeArg).new();
+  args.push(TypeArg(name : String.from("T"), ty : Rc.clone(held)));
+  callee := Callee.Direct(f : b.add_fn(String.from("apply"), String.from("apply"), &def_sig, &sig, &args, .None));
+  _call(&mut b, r, callee, &_l2(x, f));
+  _facts_of(b)
+});
+test("§5.4 N5 a function in a slot `Fn(x : &T) -> T`: its elided result takes the place that the call lends", {
+  _same(_applied(true, false), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 _2.2 -> s0?2\ns0 s0?1 -> _3.0\ns0 s0?3 -> s0?4\ns0 s0?1 -> s0?5\ns0 s0?5 -> s0?4\ns0 s0?2 -> s0?6\ns0 s0?4 -> s0?6\ns0 s0?5 -> s0?6\ns0 s0?6 -> s0?1\ns0 _2.0 = s0?2\ns0 _2.1 = s0?2\nlent s0 s0?3\n", "apply(&h, lend)");
+});
+test("§5.4 N5 a closure bound to a name first is read by its own type, as a function is", {
+  _same(_applied(false, false), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?1 -> _3.0\ns0 s0?3 -> s0?4\ns0 s0?1 -> s0?5\ns0 s0?5 -> s0?4\ns0 s0?2 -> s0?6\ns0 s0?4 -> s0?6\ns0 s0?5 -> s0?6\ns0 s0?6 -> s0?1\nlent s0 s0?3\n", "g := x => …; apply(&h, g)");
+});
+test("§5.4 a literal written as the argument gives what the slot says, and not the place that the call lends", {
+  _same(_applied(false, true), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?1 -> _3.0\ns0 s0?3 -> s0?4\ns0 s0?1 -> s0?5\ns0 s0?5 -> s0?4\nlent s0 s0?3\n", "apply(&h, x => …)");
+});
+test("§4.6 a function value in a parameter: its call is read by the slot as the definition writes it", {
+  // `f(t)` in `apply` at `T := Option(&i32)`: the result is at `T`, not at `t`.
+  t := t_some_t(&String.from("T"), usize(1));
+  held := _opt(&_ref_ty(&t_i32()));
+  mut(b) := _new(&t_unit());
+  f := _local(&mut b, &_func("", "x", "", _one(&_ref_ty(&held)), &held));
+  x := _local(&mut b, &_ref_ty(&held));
+  r := _local(&mut b, &held);
+  target := _moved(&b, f);
+  _call(&mut b, r, Callee.Indirect(target : target, def_sig : _fn_trait("Fn", "x", _one(&_ref_ty(&t)), &t)), &_l1(x));
+  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 _2.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 s0?1 -> _3.0\n", "f(t)");
+});
 test("§4.6 a call: a type variable that only the result has holds what the parameters hold", {
   // `collect : (fn(generic(T, U), self : T) -> U)`.
   sig := _func("T U", "self", "", _one(&t_some_t(&String.from("T"), usize(1))), &t_some_t(&String.from("U"), usize(1)));
@@ -743,7 +793,7 @@ test("§4.1 a function value: read by its type, and it holds nothing", {
   x := _local(&mut b, &_ref_ty(&t_i32()));
   r := _local(&mut b, &_ref_ty(&t_i32()));
   target := _moved(&b, f);
-  _call(&mut b, r, Callee.Indirect(target : target), &_l1(x));
+  _call(&mut b, r, Callee.Indirect(target : target, def_sig : Rc.clone(&sig)), &_l1(x));
   _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\n", "the argument's alone");
 });
 /// A call of a function value that holds `fn(generic(T), d : &mut T, v : T)` at
@@ -769,7 +819,7 @@ _through_a_value :: (fn(twice : bool) -> String)({
   });
   _use(&mut b, g, f);
   target := _moved(&b, g);
-  _call(&mut b, r, Callee.Indirect(target : target), &_l2(x, y));
+  _call(&mut b, r, Callee.Indirect(target : target, def_sig : Rc.clone(&sig)), &_l2(x, y));
   _facts_of(b)
 });
 test("§4.1 a function value: the one function a local can hold is read by its definition", {

@@ -1112,7 +1112,7 @@ because the lanes and the build slots it takes are the ones the builder and the 
 | --- | --- | --- |
 | **now** | the pass never owns it (§6.6): method resolution, a compile-time value, a contract, `asm`, an internal error; a rule about a signature, a trait or a type | fixed where it is |
 | **wall** | the pass will own it, and a wall that fails closed is a few lines with no new rule | the wall now; B4 lifts it |
-| **lands** | the pass will own it, and a fix is written and READY before the v0.2.94 freeze | it lands; no successor is started. One that misses the freeze waits |
+| **lands** | the pass will own it, and a fix is written and READY before v0.2.94 is cut | it lands; no successor is started. One that misses the cut waits |
 | **waits** | the pass will own it, and the fix would be a new rule in `origin_of`, `return_check`, the look-ahead, the loop replay, the join table or the capture join | the issue doc, and a row in `tests/origins/unsound/` with its `expect`. It is a known issue in the notes of every release until B4 closes it |
 
 A waiting S1 costs a row, and the row is B2's gate: the pass must reject it, at the line the doc names. A
@@ -1141,13 +1141,13 @@ this file that finds it, applied by hand as in §7.
 | `an-element-read-out-of-a-list-is-taken-for-a-static-value` | lands | the call's result position and N3: no root set that can be empty |
 | `a-static-holder-in-a-loop-takes-what-its-source-is-given-later-in-the-loop` | lands | §6.4 and N3 |
 | `a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin` | lands | §7 row 3 |
-| `a-by-value-holder-parameter-is-returned-under-an-origin-it-does-not-have` | waits, unless a fix is READY by the freeze | §7 row 1: N1 |
+| `a-by-value-holder-parameter-is-returned-under-an-origin-it-does-not-have` | waits, unless a fix is READY by the v0.2.94 cut | §7 row 1: N1 |
 | `a-value-of-one-type-parameter-stored-as-another-is-no-flow-at-the-call` | waits | in the instance's body the positions of `T` and of `U` are two named origins (§4.6), and the store is N1 |
 | `a-closure-called-twice-moves-a-loan-between-its-captures-unseen` | waits | §5.6: the captures' positions are one class with the slot's, so there is no join to repeat |
 | `a-loan-stored-into-a-borrowed-cell-ends-at-the-cells-own-last-use` | waits | §5.1 V2: a class is live while any member's local is, and a `&` to a cell is an equality (§6.2) |
 | `a-mut-in-a-tuple-lent-to-a-call-keeps-the-store-from-its-target` | waits | `relate` on the tuple's type at the call: the `&mut` field's pointee is an equality with the target's position |
 
-Ten are fixed now, two get a wall, six land if READY by the freeze, five wait. The four rows marked "waits"
+Ten are fixed now, two get a wall, six land if READY by the cut, five wait. The four rows marked "waits"
 with no condition have no test of this file's rules yet: each needs its `unsound/` row, and the last three are
 candidates for a row of the ablation run (§8.3), because the rule that finds each is one this file states and
 nothing has executed.
