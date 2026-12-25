@@ -1025,7 +1025,8 @@ _origin :: (fn(body : &Body, o : OriginId, requires(usize(o) < body.signature.or
     .Param => _param_origin(body, o),
     .PerCall => _param_origin(body, o),
     .Capture => String.from("the origin of a capture"),
-    .PerResume => String.from("the resume argument's origin")
+    .PerResume => String.from("the resume argument's origin"),
+    .Item => String.from("the origin of what a `yield` hands out")
   )
 });
 _param_origin :: (fn(body : &Body, o : OriginId, requires(usize(o) < body.signature.origins.len()), ensures(text.len() > usize(0))) -> (text : String))(
@@ -1250,6 +1251,22 @@ _mismatch :: (
 )({
   at := _at(body, entry.stmt);
   held := _held(body, facts, what);
+  if(match(by, .Named(n) => (body.signature.origins(usize(n)).kind == OriginKind.Item), _ => false), {
+    word := if(body.kind == BodyKind.Coroutine, "coroutine", "generator");
+    mut(d) := _Draft.new(&at, `This \`yield\` hands out a value holding ${held}: what is yielded outlives the step that yields it, and the places of the body move with the ${word}.`);
+    match(
+      what,
+      .Loan(id) => {
+        made := _at(body, facts.loans(usize(id)).stmt);
+        if(!_same_spot(&made, &at), {
+          d.note(&made, `${_what(body, facts.loans(usize(id)).place)} is borrowed here:`);
+        });
+      },
+      .Origin(_) => ()
+    );
+    d.repair(`yield a value (\`x.clone()\`, \`x.*\` for a \`Copy\` value), or yield a reference into a place outside the ${word}, which the body captures by reference`);
+    return(d);
+  });
   sink := _sink(body, entry.stmt);
   verb := match(
     &sink,

@@ -582,6 +582,11 @@ Checked wherever a flow or `H2` puts something into a class with a named member 
 - **N2.** A loan whose place is rooted at a local of this body and crosses no `deref-ref`: E0912 (the storage
   dies with the frame). A loan that crosses one stays, and since `M` is live at every later step the place it was
   reborrowed through is exclusive or frozen to the body's end (`REFERENCES_AND_ORIGINS.param-store-reborrow`).
+  **What a `yield` hands out has its own kind of origin, `OriginKind.Item`** (ruling of 2026-12-25). It is live at
+  every step as a result is, for the consumer may keep an item past the next resume; so one `&mut` place handed out
+  twice is C1 in the body. Three things differ from a result: the code is E0923 (G2, C2); in a `coro` a loan whose
+  first `deref-ref` is a `&mut` is refused as well (C2: the reborrow names the capture); and a loan refused on its
+  way into the item is not reported again by G6 at the `suspend`. A `coro`'s final value is a result.
 - **N3.** `static` is a named origin nothing is `known` to be inside: any placeholder is E0923, and a loan of the
   frame's own storage (N2's test) is E0912. A loan that crosses a `deref-ref` stays, as under N2: the reference it
   was reborrowed through gives its own origin beside it, and that is what is judged (`ref(&, x.*)` of
@@ -642,7 +647,10 @@ flow of the same placeholder is not".)
   (Ruling of 2026-12-24; it read "live across a `call` step (live after it)". Today's checker accepts the `drop`
   form, an expected `hole` row. Test: "rule 3, no loan of a mutable global is live after a call or a drop".)
 - **Rule 4**: at a `suspend(await)` no live loan may be rooted at a `global-mut` local or have crossed a
-  `deref-own(Rc|Arc)` step (kept as a flag of the loan when the path is cut). E0911.
+  `deref-own(Rc|Arc)` step (kept as a flag of the loan when the path is cut). E0911. The same at an await that
+  blocks: `io.await` outside an `io.async` body and a join handle's `await` are calls of the run time, and it runs
+  other tasks until the value is there (`other_tasks_may_run`, `src/yir/body.yo`; ruling of 2026-12-25). What only
+  the call's destination holds is not live while it waits. A call of a function that awaits inside is not judged.
 - **G6** ([`GENERATORS`](../reference/GENERATORS.md); [`COROUTINES`](../reference/COROUTINES.md) C6): at a
   `suspend(yield)` no live loan may be rooted at a `global-mut` local, or be of the frame's storage: a place
   rooted at a local of the body, a by-value capture included, whose path crosses no `deref-ref`. In a `coro`
