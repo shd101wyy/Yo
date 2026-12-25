@@ -961,6 +961,43 @@ _is_prefix :: (
   });
   true
 });
+/// Numbers by group: group `g` holds `members(first(g))` up to
+/// `members(first(g + 1))`, in ascending order.
+_Groups :: struct(first : ArrayList(u32), members : ArrayList(u32));
+/// The numbers `0` to `group_of.len() - 1` by the group each names. One whose
+/// group is not below `groups` is in none.
+_grouped :: (
+  fn(group_of : &ArrayList(usize), groups : usize, ensures((r.first.len() == (groups + usize(1))) && (r.members.len() <= group_of.len()))) -> (r : _Groups)
+)({
+  mut(first) := ArrayList(u32).with_capacity(groups + usize(2));
+  (mut(g) : usize) = usize(0);
+  while(g <= groups, g = (g + usize(1)), {
+    first.push(u32(0));
+  });
+  mut(members) := ArrayList(u32).with_capacity(group_of.len() + usize(1));
+  (mut(i) : usize) = usize(0);
+  while(i < group_of.len(), i = (i + usize(1)), {
+    if(group_of(i) < groups, {
+      first(group_of(i) + usize(1)) = (first(group_of(i) + usize(1)) + u32(1));
+      members.push(u32(0));
+    });
+  });
+  mut(fill) := ArrayList(u32).with_capacity(groups + usize(1));
+  g = usize(0);
+  while(g < groups, g = (g + usize(1)), {
+    first(g + usize(1)) = (first(g + usize(1)) + first(g));
+    fill.push(first(g));
+  });
+  i = usize(0);
+  while(i < group_of.len(), i = (i + usize(1)), {
+    at := group_of(i);
+    if(at < groups, {
+      members(usize(fill(at))) = u32(i);
+      fill(at) = (fill(at) + u32(1));
+    });
+  });
+  _Groups(first : first, members : members)
+});
 _make_cx :: (
   fn(body : &Body, ensures((cx.roles.len() == body.locals.len()) && (cx.types.len() == body.places.len()) && (cx.acc_first.len() == (body.stmts.len() + usize(1))))) -> (cx : _Cx)
 )({
@@ -981,32 +1018,18 @@ _make_cx :: (
   });
   acc_first.push(u32(acc.len()));
   // The locals each region owns, and the places of each local.
-  mut(owned_first) := ArrayList(u32).with_capacity(body.regions.len() + usize(2));
-  mut(owned) := ArrayList(LocalId).new();
-  (mut(r) : usize) = usize(0);
-  while(r < body.regions.len(), r = (r + usize(1)), {
-    owned_first.push(u32(owned.len()));
-    l = usize(0);
-    while(l < locals, l = (l + usize(1)), {
-      if((usize(body.locals(l).storage) == r) && (roles(l) == LocalRole.Owned), {
-        owned.push(u32(l));
-      });
-    });
-  });
-  owned_first.push(u32(owned.len()));
-  mut(local_places_first) := ArrayList(u32).with_capacity(locals + usize(2));
-  mut(local_places) := ArrayList(PlaceId).with_capacity(places + usize(1));
+  mut(region_of) := ArrayList(usize).with_capacity(locals + usize(1));
   l = usize(0);
   while(l < locals, l = (l + usize(1)), {
-    local_places_first.push(u32(local_places.len()));
-    (mut(p) : usize) = usize(0);
-    while(p < places, p = (p + usize(1)), {
-      if(usize(body.places(p).local) == l, {
-        local_places.push(u32(p));
-      });
-    });
+    region_of.push(if(roles(l) == LocalRole.Owned, usize(body.locals(l).storage), usize.MAX));
   });
-  local_places_first.push(u32(local_places.len()));
+  { first : owned_first, members : owned } := _grouped(&region_of, body.regions.len());
+  mut(local_of) := ArrayList(usize).with_capacity(places + usize(1));
+  (mut(q) : usize) = usize(0);
+  while(q < places, q = (q + usize(1)), {
+    local_of.push(usize(body.places(q).local));
+  });
+  { first : local_places_first, members : local_places } := _grouped(&local_of, locals);
   mut(types) := ArrayList(Option(TypeValue)).with_capacity(places + usize(1));
   mut(untracked) := Bits.new(places);
   (mut(p) : usize) = usize(0);
@@ -1265,6 +1288,9 @@ _v3 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
 /// So the pointees of two references of one mutability are compared the
 /// same way, and the refined type stays on the local and in the signature.
 _same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_type(a) && is_float_type(b)))) -> (same : bool))({
+  if(unsafe(__yo_ptr_eq(a, b)), {
+    return(true);
+  });
   x := step_base(a);
   y := step_base(b);
   match(
@@ -2041,10 +2067,50 @@ _v5 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
 _Transfer :: (fn(body : &Body, cx : &_Cx, s : StmtId, state : &mut Bits, out : &mut ArrayList(Violation), reporting : bool) -> unit);
 /// What the edge from `s` to `t` does to the state after `s`.
 _Edge :: (fn(body : &Body, cx : &_Cx, s : StmtId, t : StmtId, state : &mut Bits, out : &mut ArrayList(Violation), reporting : bool) -> unit);
+/// Statement `s` has one successor, which is entered from `s` alone: the
+/// two are steps of one run. The body's entry enters `s0` too.
+_runs_on :: (fn(graph : &Graph, s : StmtId, requires((usize(s) + usize(1)) < graph.succ_first.len()), ensures(!on || (graph.succ_count(s) == usize(1)))) -> (on : bool))({
+  if(graph.succ_count(s) != usize(1), {
+    return(false);
+  });
+  t := graph.succ_at(s, usize(0));
+  (t != u32(0)) && (graph.pred_count(t) == usize(1))
+});
+/// Take `state` from the state before `first` to the state after the last
+/// statement of the run `first` starts, and return that statement.
+_run_through :: (
+  fn(
+    body : &Body,
+    cx : &_Cx,
+    first : StmtId,
+    state : &mut Bits,
+    transfer : _Transfer,
+    edge : _Edge,
+    out : &mut ArrayList(Violation),
+    reporting : bool,
+    requires((usize(first) + usize(1)) < cx.graph.succ_first.len()),
+    ensures(!_runs_on(&cx.graph, last))
+  ) -> (last : StmtId)
+)({
+  (mut(s) : StmtId) = first;
+  transfer(body, cx, s, state, out, reporting);
+  while(_runs_on(&cx.graph, s), {
+    t := cx.graph.succ_at(s, usize(0));
+    edge(body, cx, s, t, state, out, reporting);
+    s = t;
+    transfer(body, cx, s, state, out, reporting);
+  });
+  s
+});
 /// Solve a forward dataflow problem over the statements `s0` reaches, then
 /// report. `init` is the state on entry. Where paths meet the states are
 /// joined by union (`may`: a fact holds on some path) or by intersection (a
 /// fact holds on every path).
+///
+/// A state is kept for the first statement of each run and not for the
+/// others (`_runs_on`), and the first statement that waits is taken first.
+/// Most jumps are forward, so a place where many arms meet waits until each
+/// of them has reached it, and what follows is not solved once an arm.
 _solve_forward :: (
   fn(
     body : &Body,
@@ -2061,51 +2127,68 @@ _solve_forward :: (
   if(n == usize(0), {
     return();
   });
-  mut(states) := ArrayList(Bits).with_capacity(n + usize(1));
+  mut(states) := ArrayList(Bits).new();
+  // One more than the place in `states` of the state before each statement;
+  // 0 for one that no path has reached, or inside a run.
+  mut(kept) := ArrayList(usize).with_capacity(n + usize(1));
   (mut(i) : usize) = usize(0);
   while(i < n, i = (i + usize(1)), {
-    states.push(Bits.new(init.size));
+    kept.push(usize(0));
   });
-  mut(seen) := Bits.new(n);
-  mut(work) := ArrayList(StmtId).new();
+  mut(waiting) := Bits.new(n);
   mut(quiet) := ArrayList(Violation).new();
-  states(usize(0)) = init.clone();
-  seen.set(usize(0));
-  work.push(u32(0));
-  while(work.len() > usize(0), {
-    s := match(work.pop(), .Some(w) => w, .None => u32(0));
-    mut(state) := states(usize(s)).clone();
-    transfer(body, cx, s, &mut state, &mut quiet, false);
+  states.push(init.clone());
+  kept(usize(0)) = usize(1);
+  (mut(first) : usize) = usize(0);
+  waiting.set(first);
+  while(first < n, {
+    waiting.clear(first);
+    mut(state) := states(kept(first) - usize(1)).clone();
+    last := _run_through(body, cx, u32(first), &mut state, transfer, edge, &mut quiet, false);
+    // No statement before `first` waits, unless it is put there now.
+    (mut(from) : usize) = first;
     (mut(k) : usize) = usize(0);
-    while(k < cx.graph.succ_count(s), k = (k + usize(1)), {
-      t := cx.graph.succ_at(s, k);
+    while(k < cx.graph.succ_count(last), k = (k + usize(1)), {
+      t := usize(cx.graph.succ_at(last, k));
       mut(along) := state.clone();
-      edge(body, cx, s, t, &mut along, &mut quiet, false);
+      edge(body, cx, last, u32(t), &mut along, &mut quiet, false);
       changed := cond(
-        !seen.get(usize(t)) => {
-          states(usize(t)) = along;
-          seen.set(usize(t));
+        (kept(t) == usize(0)) => {
+          states.push(along);
+          kept(t) = states.len();
           true
         },
-        may => states.index_mut(usize(t)).union_with(&along),
-        true => states.index_mut(usize(t)).intersect_with(&along)
+        may => states.index_mut(kept(t) - usize(1)).union_with(&along),
+        true => states.index_mut(kept(t) - usize(1)).intersect_with(&along)
       );
       if(changed, {
-        work.push(t);
+        waiting.set(t);
+        if(t < from, {
+          from = t;
+        });
+      });
+    });
+    first = waiting.next_set(from);
+  });
+  mut(found) := ArrayList(Violation).new();
+  (mut(s) : usize) = usize(0);
+  while(s < n, s = (s + usize(1)), {
+    if(kept(s) != usize(0), {
+      mut(state) := states(kept(s) - usize(1)).clone();
+      last := _run_through(body, cx, u32(s), &mut state, transfer, edge, &mut found, true);
+      (mut(k) : usize) = usize(0);
+      while(k < cx.graph.succ_count(last), k = (k + usize(1)), {
+        mut(along) := state.clone();
+        edge(body, cx, last, cx.graph.succ_at(last, k), &mut along, &mut found, true);
       });
     });
   });
-  (mut(s) : usize) = usize(0);
-  while(s < n, s = (s + usize(1)), {
-    if(seen.get(s), {
-      mut(state) := states(s).clone();
-      transfer(body, cx, u32(s), &mut state, out, true);
-      (mut(k) : usize) = usize(0);
-      while(k < cx.graph.succ_count(u32(s)), k = (k + usize(1)), {
-        mut(along) := state.clone();
-        edge(body, cx, u32(s), cx.graph.succ_at(u32(s), k), &mut along, out, true);
-      });
-    });
+  // A run can go on at a later statement than the next run starts at: the
+  // violations are told in statement order.
+  found.sort_by(&mut ((a, b) => a.stmt.unwrap_or(u32(0)).cmp(&b.stmt.unwrap_or(u32(0)))));
+  i = usize(0);
+  while(i < found.len(), i = (i + usize(1)), {
+    out.push(found.index(i).clone());
   });
 });
 _no_edge :: (fn(body : &Body, cx : &_Cx, s : StmtId, t : StmtId, state : &mut Bits, out : &mut ArrayList(Violation), reporting : bool, ensures(out.len() == old(out.len()))) -> unit)(

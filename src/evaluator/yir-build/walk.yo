@@ -80,7 +80,7 @@
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
-{ first_type_visit, type_requires_explicit_copy, get_all_some_types, resolution_chain_end } :: import("../../types/utils.yo");
+{ first_type_visit, type_requires_explicit_copy, kept_some_types, resolution_chain_end } :: import("../../types/utils.yo");
 {
   LocalId,
   PlaceId,
@@ -454,19 +454,11 @@ impl(
   /// How many variables have a local.
   len : (fn(self : &Self, ensures(n == self.rows.len())) -> (n : usize))(self.rows.len()),
   _row_of : (fn(self : &Self, v : &Variable, ensures(match(at, .Some(i) => (i < self.rows.len()), .None => true))) -> (at : Option(usize)))({
-    (mut(next) : Option(usize)) = self.last_at.get(&_place_number(v)).copied();
-    while(true, {
-      match(
-        next,
-        .Some(i) => {
-          if(same_variable(&self.rows(i).v, v), {
-            return(.Some(i));
-          });
-          next = self.rows(i).before;
-        },
-        .None => return(.None)
-      );
+    (mut(row) : Option(usize)) = self.last_at.get(&_place_number(v)).copied();
+    while(match(row, .Some(i) => !same_variable(&self.rows(i).v, v), .None => false), {
+      row = match(row, .Some(i) => self.rows(i).before, .None => .None);
     });
+    row
   }),
   /// The local of `v`.
   get : (fn(self : &Self, v : &Variable, ensures(l.is_none() || (self.rows.len() > usize(0)))) -> (l : Option(LocalId)))(
@@ -496,8 +488,7 @@ impl(
         kept.insert(&self.rows(i).v, self.rows(i).l);
       });
     });
-    self.rows = kept.rows;
-    self.last_at = kept.last_at;
+    self.* = kept;
   })
 );
 /// The id a node's record is kept under: its own, and for the transparent
@@ -2776,7 +2767,7 @@ impl(
       match(
         work.pop(),
         .Some(part) => if(first_type_visit(&mut met, &part), {
-          somes := get_all_some_types(&part);
+          somes := kept_some_types(&part);
           (mut(i) : usize) = usize(0);
           while(i < somes.len(), i = (i + usize(1)), {
             chain_end := resolution_chain_end(&somes(i));

@@ -81,6 +81,26 @@ impl(
     });
     changed
   }),
+  /// The first set bit at or after `from`; `size` when there is none.
+  next_set : (fn(self : &Self, from : usize, ensures((at == self.size) || ((at >= from) && self.get(at)))) -> (at : usize))({
+    (mut(w) : usize) = (from / usize(64));
+    if(w >= self.words.len(), {
+      return(self.size);
+    });
+    (mut(word) : u64) = (self.words(w) & (u64.MAX << u64(from % usize(64))));
+    while((word == u64(0)) && ((w + usize(1)) < self.words.len()), {
+      w = (w + usize(1));
+      word = self.words(w);
+    });
+    if(word == u64(0), {
+      return(self.size);
+    });
+    (mut(b) : usize) = usize(0);
+    while(((word >> u64(b)) & u64(1)) == u64(0), {
+      b = (b + usize(1));
+    });
+    (w * usize(64)) + b
+  }),
   /// The same bits as `other`.
   same_as : (fn(self : &Self, other : &Self, ensures(!same || (self.size == other.size))) -> (same : bool))({
     if(self.size != other.size, {
