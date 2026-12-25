@@ -51,7 +51,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
 { ExprId } :: import("../../expr.yo");
-{ TypeValue, SharedList, is_origin_kind, is_static_origin, t_origin_elided, t_origin_static, t_reference, t_reference_with_origin } :: import("../../types/definitions.yo");
+{ TypeValue, SharedList, is_origin_kind, is_static_origin, t_origin_elided, t_origin_spelled_names, t_origin_static, t_reference, t_reference_with_origin } :: import("../../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell, struct_final_type_arguments, enum_final_recorded_args, is_substituted_shell } :: import("../../types/creators.yo");
 { cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_some_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
 { CaptureBorrow, CaptureMode, capture_mode, capture_struct_borrows, collect_type_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type, resolution_chain_end, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
@@ -2435,8 +2435,9 @@ associated_origins :: (
         if(try(positions(w, &into)).positions.iter().all(p => p.per_call), {
           continue;
         });
+        written := ask(&ty, &bounds(b), &labels(k));
         match(
-          ask(&ty, &bounds(b), &labels(k)),
+          written,
           .Some(sig) => match(
             _said_by(w, &sig, &TypeView(ty : Rc.clone(met(i)), bindings : bindings.clone()), &ty, &into, &item),
             .Ok(found) => {
@@ -2507,30 +2508,30 @@ _said_by :: (
   // What the impl's own bounds say: the `A` of `impl(generic(I, A), where(I <:
   // Iterator(Item := A)), IterEnumerate(I), …)`.
   within := try(associated_origins(w, &slots, &bound));
-  has := try(positions(w, of_)).positions;
-  names := try(positions(w, &own)).positions;
-  gets := try(positions(w, into)).positions;
-  hands := try(positions(w, &gives)).positions;
+  has := try(positions(w, of_));
+  names := try(positions(w, &own));
+  gets := try(positions(w, into));
+  hands := try(positions(w, &gives));
   to_own := try(relate(w, of_, &own, false));
   to_into := try(relate(w, &gives, into, false));
   (s : usize) = usize(0);
-  while(s < gets.len(), s = (s + usize(1)), {
-    slot := match(&gets(s).variable, .Some(v) => v.clone(), .None => continue);
+  while(s < gets.positions.len(), s = (s + usize(1)), {
+    slot := match(&gets.positions(s).variable, .Some(v) => v.clone(), .None => continue);
     mut(from) := ArrayList(VariableSlot).new();
-    (known : bool) = !gets(s).per_call;
+    (known : bool) = !gets.positions(s).per_call;
     (paired : bool) = false;
     (q : usize) = usize(0);
     while(q < to_into.len(), q = (q + usize(1)), {
       if(to_into(q).b == s, {
         paired = true;
         match(
-          _sources(&hands(to_into(q).a), &names, &within),
+          _sources(&hands.positions(to_into(q).a), &names.positions, &within),
           .Some(sources) => {
             (p : usize) = usize(0);
             while(p < to_own.len(), p = (p + usize(1)), {
               if(sources.contains(&to_own(p).b), {
                 match(
-                  &has(to_own(p).a).variable,
+                  &has.positions(to_own(p).a).variable,
                   .Some(v) => if(!from.contains(v), from.push(v.clone())),
                   .None => {
                     known = false;
