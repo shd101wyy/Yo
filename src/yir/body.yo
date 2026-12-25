@@ -28,6 +28,7 @@
 { AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../expr.yo");
 { display_module_path } :: import("../utils.yo");
 { TypeValue } :: import("../types/definitions.yo");
+{ are_types_compatible_exact } :: import("../types/compatibility.yo");
 { get_all_some_types, resolution_chain_end } :: import("../types/utils.yo");
 // ---------------------------------------------------------------------------
 // Ids
@@ -309,7 +310,11 @@ FnRef :: struct(
 derive(FnRef, Clone);
 /// A static object a body takes the address of: a string literal's bytes, a
 /// compile-time constant that is addressed, a vtable. `id` is the name the
-/// evaluator gives it, `ty` the type of the operand (a pointer or a
+/// evaluator gives it, and one id is one object, always a whole one: a body has
+/// one row for it, however often it names it. A part of a constant has no row
+/// of its own. In a statement `&P.b.n` is a place through the reference to `P`:
+/// `t = use(static P)`, `ref(&, t.*.b.n)`; in data it is `DataKind.Address`
+/// with a path. `ty` the type of the operand (a pointer or a
 /// reference with the `static` origin) and `text` what the dump prints in
 /// the operand. `value` is what the object holds, a row of `Body.data` whose
 /// type is `ty`'s pointee: with it a reader writes the object from the body
@@ -333,11 +338,13 @@ derive(DataList, Copy, Clone, Eq(DataList));
 ///   earlier rows.
 /// - `Func`: the address of a function of the body's `fns`.
 /// - `Address`: the address of static `s` of the body, in the row's type, a
-///   reference or a raw pointer. A wide one (`&str`, a slice) has the
+///   reference or a raw pointer. `path` leads to a part of it: at each step the
+///   index of a field of a struct or a tuple, in the type's own order, or of an
+///   element of an array (`part_type`). Empty: the whole object. A wide one (`&str`, a slice) has the
 ///   object's length as its second word: the number of bytes of a `Bytes`,
 ///   of elements of an array.
 /// - `Zeroed`: every byte of the type is 0 (`prim(zeroed)`).
-DataKind :: enum(Scalar(text : String), Bytes(bytes : String), Parts(kind : AggregateKind, parts : DataList), Func(f : FnRefId), Address(s : StaticId), Zeroed);
+DataKind :: enum(Scalar(text : String), Bytes(bytes : String), Parts(kind : AggregateKind, parts : DataList), Func(f : FnRefId), Address(s : StaticId, path : ArrayList(u32)), Zeroed);
 derive(DataKind, Clone);
 /// One known value: its type and what it is.
 Data :: struct(ty : TypeValue, kind : DataKind);
@@ -1826,8 +1833,16 @@ impl(
   name_externs : (fn(self : &mut Self, ensures(self.body.externs_named)) -> unit)({
     self.body.externs_named = true;
   }),
-  /// Add a static object the body takes the address of (`Static`).
-  add_static : (fn(self : &mut Self, id : String, ty : &TypeValue, text : String, ensures(usize(sid) == old(self.body.statics.len()))) -> (sid : StaticId))({
+  /// The static object `id` the body takes the address of (`Static`): the row
+  /// it has already, or a new one. An object has one type, so an id asked for
+  /// at a second type gets a second row, which rule V1 refuses.
+  add_static : (fn(self : &mut Self, id : String, ty : &TypeValue, text : String, ensures((usize(sid) < self.body.statics.len()) && (self.body.statics.len() <= (old(self.body.statics.len()) + usize(1))))) -> (sid : StaticId))({
+    (mut(i) : usize) = usize(0);
+    while(i < self.body.statics.len(), i = (i + usize(1)), {
+      if((self.body.statics(i).id == id) && are_types_compatible_exact(&self.body.statics(i).ty, ty), {
+        return(u32(i));
+      });
+    });
     self.body.statics.push(Static(id : id, ty : Rc.clone(ty), text : text));
     u32(self.body.statics.len() - usize(1))
   }),

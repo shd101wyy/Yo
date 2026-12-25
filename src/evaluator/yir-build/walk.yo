@@ -2692,6 +2692,7 @@ impl(
   }),
   /// Enter the static object `id` of the known value `value` (`Static`):
   /// `ty` is the type of its address and `text` what the dump prints for it.
+  /// An object the body names already has its row and its value.
   enter_static : (
     fn(
       self : &mut Self,
@@ -2699,11 +2700,13 @@ impl(
       ty : &TypeValue,
       text : String,
       value : &EvalValue,
-      ensures((usize(s) == old(self.b.body.statics.len())) && (self.static_values.len() == (old(self.static_values.len()) + usize(1))))
+      ensures((usize(s) < self.b.body.statics.len()) && (self.static_values.len() <= (old(self.static_values.len()) + usize(1))))
     ) -> (s : StaticId)
   )({
-    self.static_values.push(Rc.clone(value.*));
-    self.b.add_static(id, ty, text)
+    rows := self.b.body.statics.len();
+    s := self.b.add_static(id, ty, text);
+    if(self.b.body.statics.len() > rows, self.static_values.push(Rc.clone(value.*)));
+    s
   }),
   /// Record one event for the run's report: the builder counts it under
   /// `what` when the body is built (`[yir] <what>: <n>`).
