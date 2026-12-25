@@ -18,6 +18,7 @@ fs_file :: import("std/fs/file");
 { mm_set_open_document, mm_invalidate_document, resolve_std_path } :: import("../../src/module-manager.yo");
 { token_position } :: import("../../src/yir/body.yo");
 { dump_body } :: import("../../src/yir/dump.yo");
+{ set_current_target, parse_target, host_target } :: import("../../src/target.yo");
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_report } :: import("../../src/evaluator/yir-build/build.yo");
 
 /// What one lowered program left: whether its evaluation was clean, the
@@ -104,7 +105,10 @@ _RELEASE :: "pragma(Pragma.AllowUnsafe);\nPlain :: struct(a : i32);\nend :: (fn(
 _ASSEMBLY :: "pragma(Pragma.AllowUnsafe);\nnop :: (fn() -> unit)({\n  unsafe(asm(\"nop\"))\n});\none :: (fn() -> i32)({\n  unsafe(asm(\"mov {0}, 1\", out(reg, i32)))\n});\nplus :: (fn(x : i32) -> i32)({\n  unsafe(asm(\"lea {0}, [{1} + 5]\", out(reg, i32), in(reg, x), asm_options(intel_syntax)))\n});\nbump :: (fn(x : i32) -> i32)({\n  unsafe(asm(\"inc {0}\", inout(reg, x), clobber(\"cc\")))\n});\nboth :: (fn(x : i32) -> Tuple(i32, i32))({\n  unsafe(asm(\"mov {0}, {2}\", \"mov {1}, {2}\", out(reg, i32), out(reg, i32), in(reg, x)))\n});\ntrap :: (fn() -> unit)({\n  unsafe(asm(\"ud2\", asm_options(noreturn)))\n});\n";
 /// The row of an `asm`: every operand kind, every place, names and
 /// positions, modifiers, literal braces, clobbers, every option, and two blocks of one text.
-_OPERANDS :: "pragma(Pragma.AllowUnsafe);\nhelper :: (fn() -> unit)({\n  ()\n});\nclasses :: (fn(a : i32, b : i64, c : i32, d : f64) -> i64)({\n  unsafe(asm(\"# {0} {1:l} {2:e} {3}\", \"movq {b}, {o}\", out(\"o\", reg, i64), in(\"a\", reg_byte, a), in(\"c\", reg_abcd, c), in(\"d\", xmm_reg, d), in(\"b\", mem, b)))\n});\nwide :: (fn(d : f64) -> f64)({\n  unsafe(asm(\"vmovapd {0}, {1}\", in(ymm_reg, d), lateout(ymm_reg, f64)))\n});\nvariable :: (fn(x : i32) -> i32)({\n  total : i32;\n  unsafe(asm(\"movl {1}, {0}\", out(reg, total), in(reg, x)));\n  total\n});\nlate :: (fn(n : i32) -> i32)({\n  unsafe(asm(\"imull $3, {n}, {triple}\", lateout(\"triple\", reg, i32), in(\"n\", reg, n)))\n});\nupdates :: (fn(x : i32, y : i32, z : i32) -> Tuple(i32, i32, i32))({\n  unsafe(asm(\"incl {0}\", \"incl {1}\", \"incl {2}\", inout(reg, x), inlateout(\"y\", reg, y), ref(mem, z)))\n});\nanywhere :: (fn(x : i32) -> i32)({\n  unsafe(asm(\"movl {0}, {1}\", in(x), out(i32)))\n});\nregisters :: (fn(n : i64) -> i64)({\n  unsafe(asm(\"movq {rdi}, {ret}\", lateout(\"ret\", \"rax\", i64), in(\"nr\", \"rax\", i64(1)), in(\"rdi\", n), out(\"rdx\", _), clobber(\"rcx\", \"r11\", memory, cc)))\n});\nconstraint :: (fn(x : i32) -> i32)({\n  unsafe(asm(\"movl {0}, {1}\", in(raw(\"rm\"), x), out(\"o\", raw(\"r\"), i32)))\n});\nliterals :: (fn() -> i32)({\n  unsafe(asm(\"movl ${n}, {0} # {{{0}}} 100%\", out(reg, i32), const_val(\"n\", i32(42)), in(imm, i32(7))))\n});\nsymbol :: (fn() -> unit)({\n  unsafe(asm(\"call {f}\", \"call {1}\", sym(\"f\", helper), sym(helper), clobber_abi(\"C\"), clobber(\"rbx\")))\n});\nstated :: (fn(x : i32) -> i32)({\n  unsafe(asm(\"mov {0}, {1}\", lateout(reg, i32), in(reg, x), asm_options(pure, nomem, readonly, nostack, preserves_flags, intel_syntax)))\n});\ndefaults :: (fn() -> unit)({\n  unsafe(asm(\"nop\", asm_options(volatile, att_syntax)))\n});\nstop :: (fn() -> i32)({\n  unsafe(asm(\"ud2\", asm_options(noreturn, nostack)))\n});\ntwice :: (fn() -> unit)({\n  unsafe(asm(\"nop\", clobber(\"cc\")));\n  unsafe(asm(\"nop\", clobber(\"memory\")))\n});\n";
+_OPERANDS :: "pragma(Pragma.AllowUnsafe);\nhelper :: (fn() -> unit)({\n  ()\n});\nclasses :: (fn(a : i32, b : i64, c : i32, d : f64) -> i64)({\n  unsafe(asm(\"# {0} {1:l} {2:e} {3}\", \"movq {b}, {o}\", out(\"o\", reg, i64), in(\"a\", reg_byte, a), in(\"c\", reg_abcd, c), in(\"d\", xmm_reg, d), in(\"b\", mem, b)))\n});\nwide :: (fn(d : f64) -> f64)({\n  unsafe(asm(\"vmovapd {0}, {1}\", in(ymm_reg, d), lateout(ymm_reg, f64)))\n});\nvariable :: (fn(x : i32) -> i32)({\n  total : i32;\n  unsafe(asm(\"movl {1}, {0}\", out(reg, total), in(reg, x)));\n  total\n});\nlate :: (fn(n : i32) -> i32)({\n  unsafe(asm(\"imull $3, {n}, {triple}\", lateout(\"triple\", reg, i32), in(\"n\", reg, n)))\n});\nupdates :: (fn(x : i32, y : i32, z : i32) -> Tuple(i32, i32, i32))({\n  unsafe(asm(\"incl {0}\", \"incl {1}\", \"incl {2}\", inout(reg, x), inlateout(\"y\", reg, y), ref(mem, z)))\n});\nanywhere :: (fn(x : i32) -> i32)({\n  unsafe(asm(\"movl {0}, {1}\", in(x), out(i32)))\n});\nconstraint :: (fn(x : i32) -> i32)({\n  unsafe(asm(\"movl {0}, {1}\", in(raw(\"rm\"), x), out(\"o\", raw(\"r\"), i32)))\n});\nliterals :: (fn() -> i32)({\n  unsafe(asm(\"movl ${n}, {0} # {{{0}}} 100%\", out(reg, i32), const_val(\"n\", i32(42)), in(imm, i32(7))))\n});\nsymbol :: (fn() -> unit)({\n  unsafe(asm(\"call {f}\", \"call {1}\", sym(\"f\", helper), sym(helper), clobber_abi(\"C\"), clobber(\"rbx\")))\n});\nstated :: (fn(x : i32) -> i32)({\n  unsafe(asm(\"mov {0}, {1}\", lateout(reg, i32), in(reg, x), asm_options(pure, nomem, readonly, nostack, preserves_flags, intel_syntax)))\n});\ndefaults :: (fn() -> unit)({\n  unsafe(asm(\"nop\", asm_options(volatile, att_syntax)))\n});\nstop :: (fn() -> i32)({\n  unsafe(asm(\"ud2\", asm_options(noreturn, nostack)))\n});\ntwice :: (fn() -> unit)({\n  unsafe(asm(\"nop\", clobber(\"cc\")));\n  unsafe(asm(\"nop\", clobber(\"memory\")))\n});\n";
+/// The operands that live in one register by its name, which only an x86 target has: a name
+/// beside the register, the register as the name, an output nothing takes.
+_REGISTERS :: "pragma(Pragma.AllowUnsafe);\nregisters :: (fn(n : i64) -> i64)({\n  unsafe(asm(\"movq {rdi}, {ret}\", lateout(\"ret\", \"rax\", i64), in(\"nr\", \"rax\", i64(1)), in(\"rdi\", n), out(\"rdx\", _), clobber(\"rcx\", \"r11\", memory, cc)))\n});\n";
 
 test("yir build, builtins: operators", {
   run := _lower("operators", _OPERATORS, YirMode.All, io);
@@ -145,6 +149,21 @@ test("yir build, builtins: operands", {
   run := _lower("operands", _OPERANDS, YirMode.All, io);
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
-  assert(_all_lowered(&run, usize(15)), "a body of the program was not lowered");
+  assert(_all_lowered(&run, usize(14)), "a body of the program was not lowered");
   assert(_matches_golden("operands", &run, io), "the dumps differ from tests/yir/dump/builtins/operands.yir");
+});
+test("yir build, builtins: registers", {
+  match(
+    parse_target(String.from("x86_64-unknown-linux-gnu")),
+    .Ok(t) => {
+      set_current_target(&t);
+    },
+    .Err(_) => assert(false, "x86_64-unknown-linux-gnu must parse")
+  );
+  run := _lower("registers", _REGISTERS, YirMode.All, io);
+  set_current_target(host_target());
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(_all_lowered(&run, usize(1)), "a body of the program was not lowered");
+  assert(_matches_golden("registers", &run, io), "the dumps differ from tests/yir/dump/builtins/registers.yir");
 });
