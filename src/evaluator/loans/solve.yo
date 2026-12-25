@@ -54,7 +54,8 @@
   local_role
 }
 :: import("../../yir/body.yo");
-{ Bits, Graph } :: import("../../yir/graph.yo");
+{ Graph } :: import("../../yir/graph.yo");
+{ Bits } :: import("../../yir/bits.yo");
 { LiveMode, Liveness, old_value_save, liveness, live_across } :: import("../../yir/liveness.yo");
 { place_type, step_base } :: import("../../yir/place-type.yo");
 { is_integer_type, is_float_type, is_bool_type } :: import("../../types/guards.yo");
@@ -891,30 +892,12 @@ _judge_lents :: (fn(facts : &Facts, t : &_Tables, raws : &mut ArrayList(u64), en
 // ---------------------------------------------------------------------------
 // What is live (V2), and what overlaps (§5.3)
 // ---------------------------------------------------------------------------
-/// The indexes that are set in `bits`, ascending.
-_set_bits :: (fn(bits : &Bits, ensures(on.len() <= bits.size)) -> (on : ArrayList(u32)))({
-  mut(on) := ArrayList(u32).new();
-  (mut(w) : usize) = usize(0);
-  while(w < bits.words.len(), w = (w + usize(1)), {
-    word := bits.words(w);
-    if(word != u64(0), {
-      (mut(b) : usize) = usize(0);
-      while(b < usize(64), b = (b + usize(1)), {
-        i := ((w * usize(64)) + b);
-        if((i < bits.size) && ((word & (u64(1) << u64(b))) != u64(0)), {
-          on.push(u32(i));
-        });
-      });
-    });
-  });
-  on
-});
 /// V2: the classes that are live where the locals `locals` are: those live
 /// at every statement, and those with a position of a live local.
 _live_classes :: (fn(facts : &Facts, t : &_Tables, locals : &Bits, ensures(classes.len() >= t.always_list.len())) -> (classes : ArrayList(u32)))({
   mut(classes) := t.always_list.clone();
   mut(seen) := Bits.new(t.class_count);
-  on := _set_bits(locals);
+  on := locals.members();
   (mut(i) : usize) = usize(0);
   while(i < on.len(), i = (i + usize(1)), {
     l := usize(on(i));
@@ -947,7 +930,7 @@ _live_loans :: (fn(t : &_Tables, held : &Held, classes : &ArrayList(u32), ensure
       });
     });
   });
-  _set_bits(&on)
+  on.members()
 });
 /// An access at `access` overlaps a loan of `loan`, both in normal form
 /// (§5.3). When the loan's place is a prefix of the access's: always. When

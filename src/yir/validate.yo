@@ -64,7 +64,8 @@
 }
 :: import("./body.yo");
 { step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
-{ Bits, Graph, build_graph } :: import("./graph.yo");
+{ Graph, build_graph } :: import("./graph.yo");
+{ Bits } :: import("./bits.yo");
 { LiveMode, liveness, live_across } :: import("./liveness.yo");
 { place_text, prim_op_name, cast_kind_name, check_kind_name, clause_kind_name } :: import("./dump.yo");
 // ---------------------------------------------------------------------------
@@ -906,6 +907,9 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
 // ---------------------------------------------------------------------------
 // What the dataflow rules share
 // ---------------------------------------------------------------------------
+/// Numbers by group: group `g` holds `members(first(g))` up to
+/// `members(first(g + 1))`, in ascending order.
+_Groups :: struct(first : ArrayList(u32), members : ArrayList(u32));
 /// Tables derived once from a body rule V1 accepts. `acc` holds every
 /// statement's accesses (`stmt_accesses`), statement `s`'s from
 /// `acc_first(s)` up to `acc_first(s + 1)`. `owned` holds, per region, the
@@ -921,6 +925,9 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
 /// `fact_size` counts both.
 _Cx :: struct(
   graph : Graph,
+  /// The `arm` regions by the statement they start at and the one after them:
+  /// for each statement, twice the region for a start, one more for an end.
+  arm_edges : _Groups,
   roles : ArrayList(LocalRole),
   acc_first : ArrayList(u32),
   acc : ArrayList(Access),
@@ -961,9 +968,6 @@ _is_prefix :: (
   });
   true
 });
-/// Numbers by group: group `g` holds `members(first(g))` up to
-/// `members(first(g + 1))`, in ascending order.
-_Groups :: struct(first : ArrayList(u32), members : ArrayList(u32));
 /// The numbers `0` to `group_of.len() - 1` by the group each names. One whose
 /// group is not below `groups` is in none.
 _grouped :: (
@@ -1024,6 +1028,14 @@ _make_cx :: (
     region_of.push(if(roles(l) == LocalRole.Owned, usize(body.locals(l).storage), usize.MAX));
   });
   { first : owned_first, members : owned } := _grouped(&region_of, body.regions.len());
+  mut(edge_of) := ArrayList(usize).with_capacity((body.regions.len() * usize(2)) + usize(1));
+  (mut(r) : usize) = usize(0);
+  while(r < body.regions.len(), r = (r + usize(1)), {
+    is_arm := (body.regions(r).kind == RegionKind.Arm);
+    edge_of.push(if(is_arm, usize(body.regions(r).first), usize.MAX));
+    edge_of.push(if(is_arm, usize(body.regions(r).end), usize.MAX));
+  });
+  arm_edges := _grouped(&edge_of, n + usize(1));
   mut(local_of) := ArrayList(usize).with_capacity(places + usize(1));
   (mut(q) : usize) = usize(0);
   while(q < places, q = (q + usize(1)), {
@@ -1123,6 +1135,7 @@ _make_cx :: (
     roles : roles,
     acc_first : acc_first,
     acc : acc,
+    arm_edges : arm_edges,
     owned_first : owned_first,
     owned : owned,
     local_places_first : local_places_first,
@@ -1203,11 +1216,10 @@ _target_allowed :: (
   if(t <= s, {
     return(false);
   });
-  (mut(r) : usize) = usize(0);
-  while(r < body.regions.len(), r = (r + usize(1)), {
-    reg := body.regions(r);
-    nested := match(reg.parent, .Some(parent) => (parent == innermost), .None => false);
-    if(nested && (reg.kind == RegionKind.Arm) && ((reg.first == t) || (reg.end == t)), {
+  (mut(k) : usize) = usize(cx.arm_edges.first(usize(t)));
+  while(k < usize(cx.arm_edges.first(usize(t) + usize(1))), k = (k + usize(1)), {
+    reg := body.regions(usize(cx.arm_edges.members(k)) / usize(2));
+    if(match(reg.parent, .Some(parent) => (parent == innermost), .None => false), {
       return(true);
     });
   });

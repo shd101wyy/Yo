@@ -114,6 +114,7 @@
   token_position,
   TypeArg
 } :: import("../../yir/body.yo");
+{ Bits } :: import("../../yir/bits.yo");
 { place_type, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
 { YirKind } :: import("./kinds.yo");
 // ---------------------------------------------------------------------------
@@ -319,6 +320,26 @@ _variable_key :: (fn(slot : &VariableSlot, ensures(key.len() > slot.id.len())) -
 is_minted :: (
   fn(v : &Variable, ensures(!minted || !v.*.*.token.*.written || (v.*.*.token.*.value.* != v.*.*.name))) -> (minted : bool)
 )(v.*.*.name.starts_with("__yo_") && !(v.*.*.token.*.written && (v.*.*.token.*.value.* == v.*.*.name)));
+/// What holds a value where a jump leaves: `Lower.capture_init` and
+/// `Lower.init` there.
+_Held :: struct(captures : ArrayList(bool), locals : Bits);
+derive(_Held, Clone);
+impl(
+  _Held,
+  /// Keep what holds a value in `other` too. A local declared after one of
+  /// the two was taken holds none in it.
+  meet : (fn(self : &mut Self, other : &Self, ensures(self.captures.len() == old(self.captures.len()))) -> unit)({
+    (mut(k) : usize) = usize(0);
+    while(k < self.captures.len(), k = (k + usize(1)), {
+      self.captures(k) = (self.captures(k) && (k < other.captures.len()) && other.captures(k));
+    });
+    size := if(self.locals.size > other.locals.size, self.locals.size, other.locals.size);
+    self.locals.grow(size);
+    mut(theirs) := other.locals.clone();
+    theirs.grow(size);
+    _lost := self.locals.intersect_with(&theirs);
+  })
+);
 /// The lowering context of one body.
 ///
 /// - `b` is the body under construction. A family interns through it and
@@ -347,16 +368,16 @@ Lower :: struct(
   vars : VarMap,
   loops : ArrayList(LoopFrame),
   reachable : bool,
-  init : ArrayList(bool),
+  init : Bits,
   /// Per field of the capture record this body owns (empty when it owns
   /// none): the field holds a value on every path to the next statement.
   /// The record's size is set with the signature (`declare_captures`),
   /// before any label is made.
   capture_init : ArrayList(bool),
-  /// Per label: `capture_init` followed by `init` (`_state`) as the
-  /// reachable `jump`s and `branch`es that name it left them, met over
-  /// them; `.None` while none names it.
-  label_init : ArrayList(Option(ArrayList(bool))),
+  /// Per label: `capture_init` and `init` as the reachable `jump`s and
+  /// `branch`es that name it left them, met over them; `.None` while none
+  /// names it.
+  label_init : ArrayList(Option(_Held)),
   literals : ArrayList(BodySpec),
   events : ArrayList(String),
   /// What `positions(T)` has learnt of the types of this body's locals.
@@ -682,7 +703,7 @@ impl(
       spec : BodySpec,
       infos : &ExprInfoTable,
       result_ty : &TypeValue,
-      ensures((lx.scopes.len() == usize(1)) && lx.reachable && (lx.b.body.locals.len() == usize(1)) && (lx.init.len() == usize(1)))
+      ensures((lx.scopes.len() == usize(1)) && lx.reachable && (lx.b.body.locals.len() == usize(1)) && (lx.init.size == usize(1)))
     ) -> (lx : Self)
   )({
     at := site_token(&spec.root);
@@ -690,8 +711,7 @@ impl(
     b := BodyBuilder.new(key, spec.name.clone(), spec.kind, &stored_type(result_ty, true), &at);
     mut(scopes) := ArrayList(Scope).new();
     scopes.push(Scope(region : u32(0), kind : RegionKind.Body, node : Rc.clone(spec.root), locals : ArrayList(LocalId).new()));
-    mut(init) := ArrayList(bool).new();
-    init.push(false);
+    init := Bits.new(usize(1));
     Self(
       b : b,
       infos : infos.clone(),
@@ -702,7 +722,7 @@ impl(
       reachable : true,
       init : init,
       capture_init : ArrayList(bool).new(),
-      label_init : ArrayList(Option(ArrayList(bool))).new(),
+      label_init : ArrayList(Option(_Held)).new(),
       literals : ArrayList(BodySpec).new(),
       events : ArrayList(String).new(),
       types : type_walk_take(.Some(ctor_origin_param_names)),
@@ -828,7 +848,7 @@ impl(
       name : Option(String),
       decl : &Token,
       requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (self.scopes.len() > usize(0))),
-      ensures((usize(l) == old(self.b.body.locals.len())) && (self.init.len() == self.b.body.locals.len()))
+      ensures((usize(l) == old(self.b.body.locals.len())) && (self.init.size == self.b.body.locals.len()))
     ) -> (l : LocalId)
   )({
     l := self.b.add_local(kind, &stored_type(&self.opened(ty), true), name, decl);
@@ -850,7 +870,8 @@ impl(
       self.scopes(top).locals.push(l);
     });
     // A parameter, the capture record and a global hold a value on entry.
-    self.init.push(!owned);
+    self.init.grow(usize(l) + usize(1));
+    if(!owned, self.init.set(usize(l)));
     l
   }),
   /// Add the local of a declaration: a parameter, a `:=` or typed binding, a
@@ -905,7 +926,7 @@ impl(
       kind : LocalKind,
       ty : &TypeValue,
       requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (self.scopes.len() > usize(0))),
-      ensures((usize(l) == old(self.b.body.locals.len())) && (self.init.len() == self.b.body.locals.len()))
+      ensures((usize(l) == old(self.b.body.locals.len())) && (self.init.size == self.b.body.locals.len()))
     ) -> (l : LocalId)
   )({
     if(!is_minted(v), {
@@ -1980,27 +2001,19 @@ impl(
   }),
   /// Follow statement `s` in `init`: a store to a whole local gives it a
   /// value; a move, a drop and a `storage_dead` of a whole local take it.
-  _note_accesses : (fn(self : &mut Self, s : StmtId, requires(usize(s) < self.b.body.stmts.len()), ensures(self.init.len() == old(self.init.len()))) -> unit)({
+  _note_accesses : (fn(self : &mut Self, s : StmtId, requires(usize(s) < self.b.body.stmts.len()), ensures(self.init.size == old(self.init.size))) -> unit)({
     mut(accesses) := ArrayList(Access).new();
     stmt_accesses(&self.b.body, s, &mut accesses);
     (mut(i) : usize) = usize(0);
     while(i < accesses.len(), i = (i + usize(1)), {
       pl := self.b.body.places(usize(accesses(i).place));
-      if((pl.step_count == u32(0)) && (usize(pl.local) < self.init.len()), {
+      if((pl.step_count == u32(0)) && (usize(pl.local) < self.init.size), {
         match(
           accesses(i).kind,
-          .Assign => {
-            self.init(usize(pl.local)) = true;
-          },
-          .Move => {
-            self.init(usize(pl.local)) = false;
-          },
-          .Drop(_) => {
-            self.init(usize(pl.local)) = false;
-          },
-          .StorageDead => {
-            self.init(usize(pl.local)) = false;
-          },
+          .Assign => self.init.set(usize(pl.local)),
+          .Move => self.init.clear(usize(pl.local)),
+          .Drop(_) => self.init.clear(usize(pl.local)),
+          .StorageDead => self.init.clear(usize(pl.local)),
           .Copy => (),
           .Read => (),
           .Index => (),
@@ -2040,18 +2053,9 @@ impl(
   capture_holds : (fn(self : &Self, k : u32, ensures(!holds || (usize(k) < self.capture_init.len()))) -> (holds : bool))(
     (usize(k) < self.capture_init.len()) && self.capture_init(usize(k))
   ),
-  /// `capture_init` followed by `init`: what a label keeps.
-  _state : (fn(self : &Self, ensures(state.len() == (self.capture_init.len() + self.init.len()))) -> (state : ArrayList(bool)))({
-    mut(state) := self.capture_init.clone();
-    (mut(i) : usize) = usize(0);
-    while(i < self.init.len(), i = (i + usize(1)), {
-      state.push(self.init(i));
-    });
-    state
-  }),
   /// Whether local `l` holds a value on every path to the next statement.
-  is_init : (fn(self : &Self, l : LocalId, ensures(!holds || (usize(l) < self.init.len()))) -> (holds : bool))(
-    (usize(l) < self.init.len()) && self.init(usize(l))
+  is_init : (fn(self : &Self, l : LocalId, ensures(!holds || (usize(l) < self.init.size))) -> (holds : bool))(
+    (usize(l) < self.init.size) && self.init.get(usize(l))
   ),
   /// Emit `dest = rv`.
   assign : (
@@ -2592,27 +2596,20 @@ impl(
   forward_target : (fn(self : &mut Self, ensures(self.label_init.len() > usize(l))) -> (l : Label))({
     l := self.b.new_label();
     while(self.label_init.len() <= usize(l), {
-      self.label_init.push(Option(ArrayList(bool)).None);
+      self.label_init.push(Option(_Held).None);
     });
     l
   }),
   /// A `jump` or `branch` that can be reached names `label`: meet
   /// `capture_init` and `init` into what the label has seen.
   _reach : (fn(self : &mut Self, label : Label, requires(usize(label) < self.label_init.len()), ensures(self.label_init(usize(label)).is_some())) -> unit)({
-    now := self._state();
-    met := match(
+    mut(now) := _Held(captures : self.capture_init.clone(), locals : self.init.clone());
+    match(
       &self.label_init(usize(label)),
-      .Some(seen) => {
-        mut(m) := ArrayList(bool).with_capacity(now.len());
-        (mut(i) : usize) = usize(0);
-        while(i < now.len(), i = (i + usize(1)), {
-          m.push(now(i) && (i < seen.len()) && seen(i));
-        });
-        m
-      },
-      .None => now
+      .Some(seen) => now.meet(seen),
+      .None => ()
     );
-    self.label_init(usize(label)) = .Some(met);
+    self.label_init(usize(label)) = .Some(now);
   }),
   /// Bind `label` to the next statement emitted. That statement is reachable
   /// when the statement before it falls through or some reachable `jump` or
@@ -2624,17 +2621,14 @@ impl(
     match(
       seen,
       .Some(at_jumps) => {
-        fields := self.capture_init.len();
-        (mut(k) : usize) = usize(0);
-        while(k < fields, k = (k + usize(1)), {
-          from_jumps := ((k < at_jumps.len()) && at_jumps(k));
-          self.capture_init(k) = if(self.reachable, self.capture_init(k) && from_jumps, from_jumps);
+        mut(from_jumps) := at_jumps;
+        if(self.reachable, {
+          here := _Held(captures : self.capture_init.clone(), locals : self.init.clone());
+          from_jumps.meet(&here);
         });
-        (mut(i) : usize) = usize(0);
-        while(i < self.init.len(), i = (i + usize(1)), {
-          from_jumps := (((fields + i) < at_jumps.len()) && at_jumps(fields + i));
-          self.init(i) = if(self.reachable, self.init(i) && from_jumps, from_jumps);
-        });
+        from_jumps.locals.grow(self.init.size);
+        self.init = from_jumps.locals.clone();
+        self.capture_init = from_jumps.captures.clone();
         self.reachable = true;
       },
       .None => ()
