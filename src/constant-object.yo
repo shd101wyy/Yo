@@ -24,18 +24,20 @@
 { TokenKind } :: import("./token.yo");
 { AstExpr, ast_expr_id, ast_expr_text, ast_expr_is_fn_call_of, ast_rewritten_node, ast_expr_strip_unsafe, ast_expr_strip_borrow_marker, BF_DOT, BF_YO_ARRAY_INDEX } :: import("./expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, scope_variables } :: import("./expr-info.yo");
-{ parse_raw_int, stable_decl_key, fnv1a64 } :: import("./utils.yo");
+{ parse_raw_int, display_module_path, fnv1a64 } :: import("./utils.yo");
 /// The object of the constant `v`: the one an import or an instance recorded
 /// on it (`variable_set_constant_object`), else its name and where it is
 /// declared. Not its `id`, which another evaluation of the declaration
-/// changes.
+/// changes. The module's path is relative to the working directory when it
+/// lies under it, so the key, which names YIR's statics, does not say where a
+/// project is checked out.
 constant_object_key :: (fn(v : &Variable, ensures(key.len() > usize(0))) -> (key : String))(
   match(
     variable_constant_object(v),
     .Some(recorded) => recorded,
     .None => {
       at := Rc.clone(v.*.*.token);
-      `${v.*.*.name}@${stable_decl_key(&at.*.module_path.*, usize(at.*.row), usize(at.*.column))}`
+      `${v.*.*.name}@${display_module_path(&at.*.module_path.*)}@${at.*.row.to_string()}:${at.*.column.to_string()}`
     }
   )
 );
@@ -120,7 +122,13 @@ _part_index :: (
   )
 );
 /// The info of `e`, through `unsafe(...)`.
-_info_of :: (fn(e : &AstExpr, infos : &ExprInfoTable) -> Option(ExprInfo))(expr_info_table_get(infos, ast_expr_id(&ast_expr_strip_unsafe(e))));
+_info_of :: (
+  fn(
+    e : &AstExpr,
+    infos : &ExprInfoTable,
+    ensures((ast_expr_id(&ast_expr_strip_unsafe(e)) != ast_expr_id(e)) || (r.is_some() == expr_info_table_get(infos, ast_expr_id(e)).is_some()))
+  ) -> (r : Option(ExprInfo))
+)(expr_info_table_get(infos, ast_expr_id(&ast_expr_strip_unsafe(e))));
 /// The compile-time variable that the name `e` reads.
 _constant_named :: (fn(e : &AstExpr, infos : &ExprInfoTable, ensures(match(&r, .Some(v) => v.*.*.is_compile_time_only(), .None => true))) -> (r : Option(Variable)))(
   match(
