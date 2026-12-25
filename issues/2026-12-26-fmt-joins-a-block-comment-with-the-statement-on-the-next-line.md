@@ -4,20 +4,20 @@
 
 ## Reproducer
 
-```yo
+```yo ignore
 /* The forms the fix rewrites. */
 plain :: (fn() -> unit)(());
 ```
 
 `yo fmt a.yo` writes (no space between `*/` and `plain`):
 
-```yo
+```yo ignore
 /* The forms the fix rewrites. */plain :: (fn() -> unit)(());
 ```
 
 and a second `yo fmt a.yo` changes it again:
 
-```yo
+```yo ignore
 /* The forms the fix rewrites. */ plain :: (fn() -> unit)(());
 ```
 
