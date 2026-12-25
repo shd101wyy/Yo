@@ -14,7 +14,7 @@
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { int_text, float_text, as_f32 } :: import("../shared/const-text.yo");
 { IrType, IrValue, DataPart, f64_bits } :: import("./writer.yo");
-{ Printer, KnownObject, Hold, Held, layout_at, kept_of, field_offset, payload_offset, tag_bytes } :: import("./places.yo");
+{ Printer, KnownObject, Hold, Held, layout_at, kept_of, load, field_offset, payload_offset, tag_bytes } :: import("./places.yo");
 // ---------------------------------------------------------------------------
 // The bits of a number
 // ---------------------------------------------------------------------------
@@ -204,6 +204,21 @@ _parts :: (
   });
   .Ok(())
 });
+/// The object of the known value `value` of `body`, `name` being what the
+/// program calls it.
+_known_object :: (fn(p : &mut Printer, body : &Body, value : DataId, name : &String, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+  row := body.data.index(usize(value));
+  match(
+    &row.kind,
+    .Bytes(bytes) => return(.Ok(p.text(bytes))),
+    _ => ()
+  );
+  l := try(layout_at(p, &row.ty));
+  mut(image) := _Image(bytes : ArrayList(u8).new(), links : ArrayList(_Link).new());
+  image.bytes.resize(l.size, &u8(0));
+  try(_datum(p, body, value, &mut image, usize(0)));
+  .Ok(_object(p, name, &image, l.align))
+});
 /// The address of the static `s` of `body` as a value of `ty`, a reference or
 /// a raw pointer. A wide one carries the object's length.
 static_address :: (fn(p : &mut Printer, body : &Body, s : StaticId, ty : &TypeValue, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
@@ -216,24 +231,13 @@ static_address :: (fn(p : &mut Printer, body : &Body, s : StaticId, ty : &TypeVa
     .Some(value) => value,
     .None => return(.Err(unprinted(Why.Object, `the static ${held.id}, whose bytes the body does not say`)))
   );
-  row := body.data.index(usize(value));
   at := match(
     p.statics(usize(s)),
     .Made(at) => at,
     .Making => return(.Err(_form(`the static ${held.id} holds its own address`))),
     .Unmade => {
       p.statics(usize(s)) = KnownObject.Making;
-      made := match(
-        &row.kind,
-        .Bytes(bytes) => p.text(bytes),
-        _ => {
-          l := try(layout_at(p, &row.ty));
-          mut(image) := _Image(bytes : ArrayList(u8).new(), links : ArrayList(_Link).new());
-          image.bytes.resize(l.size, &u8(0));
-          try(_datum(p, body, value, &mut image, usize(0)));
-          _object(p, &held.id, &image, l.align)
-        }
-      );
+      made := try(_known_object(p, body, value, &held.id));
       p.statics(usize(s)) = KnownObject.Made(at : made);
       made
     }
@@ -249,4 +253,21 @@ static_address :: (fn(p : &mut Printer, body : &Body, s : StaticId, ty : &TypeVa
     _ => .Err(_form(`an address of type ${type_to_string_for_message(ty)}`))
   )
 });
-export(f32_bits, static_address);
+/// The value of the constant whose data is `value`. An aggregate is an object
+/// of the module, which nothing writes: whoever stores the value copies it.
+known_constant :: (fn(p : &mut Printer, body : &Body, value : DataId, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  if(usize(value) >= body.data.len(), {
+    return(.Err(_form(`there is no known value ${value}`)));
+  });
+  row := body.data.index(usize(value));
+  match(
+    &row.kind,
+    .Address(s) => static_address(p, body, s.*, &row.ty),
+    _ => {
+      kept := try(kept_of(p, &row.ty));
+      at := try(_known_object(p, body, value, &String.new()));
+      .Ok(load(p, &kept, at))
+    }
+  )
+});
+export(f32_bits, static_address, known_constant);
