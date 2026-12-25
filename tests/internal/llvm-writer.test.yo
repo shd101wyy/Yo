@@ -1,0 +1,414 @@
+//! The LLVM writer and its text (`src/codegen/llvm/writer.yo`, `text.yo`,
+//! plans/backlog/LLVM_BACKEND.md §3.2 and §3.6): modules built through the
+//! interface and their text, the version table, and every misuse it refuses.
+//!
+//! The text of `tests/llvm/program.yo` is the golden `tests/llvm/program.ll`.
+//! To write it again: `YO_LLVM_RECORD=1 yo test <this file>`, then read the
+//! difference and run `tests/internal/llvm-text-clang.test.yo`, which has clang
+//! compile and run it.
+//!
+//! A refusal is a panic, so each one runs in a child: this binary again with
+//! `YO_LLVM_MISUSE` set (the runner's `YO_TEST_INDEX` is inherited).
+pragma(Pragma.AllowUnsafe);
+// wasm has no processes to spawn.
+pragma(Pragma.SkipWasm);
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert, assert_eq } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ env, current_exe } :: import("std/env");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ Command } :: import("std/process/command");
+{ exit, _Exit } :: import("std/libc/stdlib");
+{ signal, SIGABRT } :: import("std/libc/signal");
+import("std/math");
+{
+  IrType,
+  I1,
+  I8,
+  I32,
+  I64,
+  IrValue,
+  IrBlock,
+  IrFn,
+  IrSig,
+  MetaId,
+  AbiAttr,
+  Slot,
+  FnAttr,
+  BinaryOp,
+  IntCompare,
+  SwitchCase,
+  f64_bits,
+  Writer
+} :: import("../../src/codegen/llvm/writer.yo");
+{ CLANG_FLOOR, SPELLINGS, Construct, spelling, write_text } :: import("../../src/codegen/llvm/text.yo");
+{ build_program } :: import("../llvm/program.yo");
+_slot :: (fn(ty : IrType) -> Slot)(Slot(ty : ty, abi : AbiAttr.None));
+_no_attrs :: (fn() -> ArrayList(FnAttr))(ArrayList(FnAttr).new());
+/// `name`, a function from two `I32` to `result`, declared.
+_declare :: (fn(w : &mut Writer, name : &str, result : IrType) -> IrFn)({
+  sig := w.signature(&ArrayList(Slot).from([_slot(I32), _slot(I32)]), _slot(result), false);
+  w.declare_fn(name, sig, &_no_attrs())
+});
+// ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+test("llvm writer: a function with a branch and a stack slot made outside the entry block", {
+  mut(w) := Writer.new();
+  f := _declare(&mut w, "larger", I32);
+  w.begin_fn(f);
+  a := w.param(u32(0));
+  b := w.param(u32(1));
+  yes := w.new_block();
+  no := w.new_block();
+  is_more := w.emit_compare_int(IntCompare.SGt, a, b);
+  w.emit_cond_br(is_more, yes, no);
+  w.start_block(yes);
+  slot := w.emit_alloca(usize(4), usize(4));
+  w.set_location(.Some(MetaId(id : u32(9))));
+  w.emit_store(a, slot, usize(4));
+  r := w.emit_load(I32, slot, usize(4));
+  w.set_location(.None);
+  w.emit_ret(r);
+  w.start_block(no);
+  w.emit_ret(b);
+  w.end_fn();
+  assert_eq(
+    &write_text(&w, CLANG_FLOOR),
+    &`define i32 @larger(i32 %v0, i32 %v1) nounwind {
+b0:
+  %v3 = alloca [4 x i8], align 4
+  %v2 = icmp sgt i32 %v0, %v1
+  br i1 %v2, label %b1, label %b2
+b1:
+  store i32 %v0, ptr %v3, align 4, !dbg !9
+  %v4 = load i32, ptr %v3, align 4, !dbg !9
+  ret i32 %v4
+b2:
+  ret i32 %v1
+}
+`
+  );
+});
+test("llvm writer: symbols, constants of the file and declarations", {
+  mut(w) := Writer.new();
+  w.extern_data("stderr");
+  w.extern_data("stderr");
+  w.bytes_data("a\"\\\n~".as_bytes(), usize(16));
+  double_pair := w.array_type(usize(2), IrType.Double);
+  empty := w.struct_type(&ArrayList(IrType).new());
+  params := ArrayList(Slot).from([Slot(ty : double_pair, abi : AbiAttr.AlignStack(usize(8))), _slot(empty)]);
+  sig := w.signature(&params, Slot(ty : I8, abi : AbiAttr.SignExt), true);
+  f := w.declare_fn("9 lives", sig, &ArrayList(FnAttr).from([FnAttr.NoReturn, FnAttr.Cold]));
+  assert(w.declare_fn("9 lives", sig, &ArrayList(FnAttr).from([FnAttr.NoReturn, FnAttr.Cold])) == f, "one symbol is one function");
+  nothing := w.signature(&ArrayList(Slot).new(), _slot(IrType.Void), true);
+  w.declare_fn("a.$_Z", nothing, &_no_attrs());
+  assert_eq(
+    &write_text(&w, CLANG_FLOOR),
+    &`@stderr = external global i8
+@.d1 = private constant [5 x i8] c"a\\22\\5C\\0A~", align 16
+declare signext i8 @"9 lives"([2 x double] alignstack(8), {}, ...) nounwind noreturn cold
+declare void @a.$_Z(...) nounwind
+`
+  );
+});
+test("llvm writer: an integer constant is in the signed range of its type, and a type or a signature is one id", {
+  mut(w) := Writer.new();
+  f := _declare(&mut w, "constants", IrType.Void);
+  w.begin_fn(f);
+  slot := w.emit_alloca(usize(16), usize(16));
+  i128 := IrType.Int(u32(128));
+  spelled := ArrayList(IrValue).from(
+    [
+      w.const_decimal(I8, "255"),
+      w.const_decimal(I8, "-128"),
+      w.const_decimal(I8, "128"),
+      w.const_decimal(I8, "-0"),
+      w.const_decimal(I64, "18446744073709551615"),
+      w.const_decimal(i128, "170141183460469231731687303715884105728"),
+      w.const_int(I64, i64.MIN),
+      w.const_zero(i128),
+      w.const_null()
+    ]
+  );
+  for(&spelled, v => w.emit_store(v.*, slot, usize(1)));
+  w.emit_ret_void();
+  w.end_fn();
+  text := write_text(&w, CLANG_FLOOR);
+  mut(stored) := ArrayList(String).new();
+  for(text.lines(), line => if(line.contains("store"), {
+    comma := line.find(",").unwrap();
+    stored.push(String.from(&line(usize(2)..comma)));
+  }));
+  assert_eq(
+    &stored.join("; "),
+    &`store i8 -1; store i8 -128; store i8 -128; store i8 0; store i64 -1; store i128 -170141183460469231731687303715884105728; store i64 -9223372036854775808; store i128 0; store ptr null`
+  );
+  assert(w.array_type(usize(2), I64) == w.array_type(usize(2), I64), "one array type is one id");
+  assert(w.array_type(usize(2), I64) != w.array_type(usize(3), I64), "two array types are two");
+  assert(_declare(&mut w, "constants", IrType.Void) == f, "one signature is one id");
+});
+test("llvm writer: the bits of a double", {
+  assert_eq(&f64_bits(f64(1.0)), &u64(4607182418800017408));
+  assert_eq(&f64_bits(f64(0.1)), &u64(4591870180066957722));
+  assert_eq(&f64_bits(f64(-2.5)), &u64(13836183955189006336));
+  assert_eq(&f64_bits(f64(0.0)), &u64(0));
+  assert_eq(&f64_bits(f64(-0.0)), &u64(9223372036854775808));
+  // The smallest subnormal, the largest one, the smallest normal, the largest.
+  assert_eq(&f64_bits(f64(5.0e-324)), &u64(1));
+  assert_eq(&f64_bits(f64(2.225073858507201e-308)), &u64(4503599627370495));
+  assert_eq(&f64_bits(f64(2.2250738585072014e-308)), &u64(4503599627370496));
+  assert_eq(&f64_bits(f64(1.7976931348623157e308)), &u64(9218868437227405311));
+  assert_eq(&f64_bits(-f64.INFINITY), &u64(18442240474082181120));
+  assert_eq(&f64_bits(f64.NAN), &u64(9221120237041090560));
+});
+test("llvm writer: the text of the program is its golden, one text for every clang", {
+  w := build_program(true);
+  text := write_text(&w, CLANG_FLOOR);
+  path := Path.new("tests/llvm/program.ll");
+  if(env.var("YO_LLVM_RECORD").is_ok(), {
+    io.await(fs_file.write_string(&path, text.as_str(), io)).expect("the golden is not writable");
+  });
+  golden := io.await(fs_file.read_to_string(&path, io)).expect("the golden is not readable (the cwd must be the repo root)");
+  if(golden != text, {
+    println(&text);
+  });
+  assert(golden == text, "the text is not tests/llvm/program.ll");
+  assert(write_text(&w, u32(22)) == text, "clang 22 is given another text");
+  // §3.6: what no printer can ask for.
+  for(&ArrayList(String).from([` nsw`, ` nuw`, `inbounds`, `noalias`, `undef`, `poison`, `tbaa`, ` fast`, `contract`, `target `, `%struct`]), word => {
+    assert(!text.contains(word.as_str()), `the text has "${word}"`);
+  });
+});
+test("llvm text: the version table has each construct at the floor, and no spelling twice in a row", {
+  (mut(i) : usize) = usize(0);
+  while(i < SPELLINGS.len(), i = (i + usize(1)), {
+    row := SPELLINGS(i);
+    assert(row.since >= CLANG_FLOOR, "a row is older than the floor");
+    assert(!spelling(row.what, CLANG_FLOOR).is_empty(), "a construct has no row at the floor");
+    (mut(k) : usize) = usize(0);
+    while(k < i, k = (k + usize(1)), {
+      other := SPELLINGS(k);
+      if(other.what == row.what, {
+        assert(other.since < row.since, "the rows of a construct are not in order");
+        assert(other.text.to_owned() != row.text.to_owned(), "a row repeats the spelling before it");
+      });
+    });
+  });
+  assert_eq(&spelling(Construct.MemCpy, u32(22)), &`llvm.memcpy.p0.p0`);
+});
+// ---------------------------------------------------------------------------
+// Refusals
+// ---------------------------------------------------------------------------
+/// A misuse by name and a part of the message that refuses it.
+_Misuse :: struct(name : String, message : String);
+_misuses :: (fn() -> ArrayList(_Misuse))(
+  ArrayList(_Misuse).from(
+    [
+      _Misuse(name : `value-of-another-function`, message : `emit_ret in @g: the value %v2 belongs to @f`),
+      _Misuse(name : `block-of-another-function`, message : `emit_br in @g: the block b1 belongs to @f`),
+      _Misuse(name : `operand-types`, message : `emit_binary in @f: an operand is i64 where i32 is wanted`),
+      _Misuse(name : `float-operator-on-integers`, message : `emit_binary in @f: the operator does not take i32`),
+      _Misuse(name : `store-address`, message : `emit_store in @f: an operand is i32 where ptr is wanted`),
+      _Misuse(name : `load-i1`, message : `emit_load in @f: i1 is no whole number of bytes; a bool in memory is an i8`),
+      _Misuse(name : `alignment`, message : `emit_load in @f: the alignment 3 is not a power of two`),
+      _Misuse(name : `condition`, message : `emit_cond_br in @f: an operand is i32 where i1 is wanted`),
+      _Misuse(name : `return-type`, message : `emit_ret in @f: an operand is i64 where i32 is wanted`),
+      _Misuse(name : `return-void`, message : `emit_ret_void in @f: the function returns i32`),
+      _Misuse(name : `argument-count`, message : `emit_call in @f: 1 arguments for 2 parameters`),
+      _Misuse(name : `argument-type`, message : `emit_call in @f: an operand is ptr where i32 is wanted`),
+      _Misuse(name : `variadic-argument`, message : `emit_call in @f: variadic argument 0 is i8, which C promotes`),
+      _Misuse(name : `after-terminator`, message : `emit_neg in @f: no block is open`),
+      _Misuse(name : `no-terminator-at-the-next-block`, message : `start_block in @f: the block b0 has no terminator`),
+      _Misuse(name : `no-terminator-at-the-end`, message : `end_fn in @f: the block b0 has no terminator`),
+      _Misuse(name : `block-never-started`, message : `end_fn in @f: the block b1 was made and never started`),
+      _Misuse(name : `block-started-twice`, message : `start_block in @f: the block b1 was started already`),
+      _Misuse(name : `jump-to-entry`, message : `emit_br in @f: the entry block is no jump target`),
+      _Misuse(name : `unreachable`, message : `emit_unreachable in @f: the instruction before is no call of a NoReturn function`),
+      _Misuse(name : `duplicate-case`, message : `emit_switch in @f: two cases are -1`),
+      _Misuse(name : `wide-constant`, message : `const_decimal in @f: 256 does not fit i8`),
+      _Misuse(name : `narrow-constant`, message : `const_decimal in @f: -129 does not fit i8`),
+      _Misuse(name : `no-number`, message : `const_decimal in @f: "12x" is no decimal integer`),
+      _Misuse(name : `no-part`, message : `emit_extract in @f: { i64, i32 } has no part 2`),
+      _Misuse(name : `two-signatures`, message : `declare_fn in @f: @f was declared with another signature or other attributes`),
+      _Misuse(name : `function-and-data`, message : `extern_data in @f: @f is a function already`),
+      _Misuse(name : `two-bodies`, message : `begin_fn in the module: @f has a body already`),
+      _Misuse(name : `two-functions-at-once`, message : `begin_fn in @f: the function before is not ended`),
+      _Misuse(name : `variadic-body`, message : `begin_fn in the module: @v is variadic; its body stays C`),
+      _Misuse(name : `sret-of-a-result`, message : `signature in @f: sret is the first parameter, a ptr, of a function that returns void`),
+      _Misuse(name : `unfinished-text`, message : `LLVM text: the function @f is not ended`),
+      _Misuse(name : `old-clang`, message : `LLVM text: clang 17 is older than 18`)
+    ]
+  )
+);
+/// Do the misuse `name`. It must not return.
+_misuse :: (fn(name : &str) -> unit)({
+  mut(w) := Writer.new();
+  f := _declare(&mut w, "f", I32);
+  w.begin_fn(f);
+  a := w.param(u32(0));
+  b := w.param(u32(1));
+  wide := w.const_int(I64, i64(1));
+  null := w.const_null();
+  args_v := ArrayList(Slot).new();
+  variadic := w.signature(&args_v, _slot(IrType.Void), true);
+  v := w.declare_fn("v", variadic, &_no_attrs());
+  cond(
+    (name == "value-of-another-function") => {
+      sum := w.emit_binary(BinaryOp.Add, a, b);
+      w.emit_ret(sum);
+      w.end_fn();
+      g := _declare(&mut w, "g", I32);
+      w.begin_fn(g);
+      w.emit_ret(sum);
+    },
+    (name == "block-of-another-function") => {
+      block := w.new_block();
+      w.emit_br(block);
+      w.start_block(block);
+      w.emit_ret(a);
+      w.end_fn();
+      g := _declare(&mut w, "g", I32);
+      w.begin_fn(g);
+      w.emit_br(block);
+    },
+    (name == "operand-types") => {
+      w.emit_binary(BinaryOp.Add, a, wide);
+    },
+    (name == "float-operator-on-integers") => {
+      w.emit_binary(BinaryOp.FAdd, a, b);
+    },
+    (name == "store-address") => w.emit_store(a, b, usize(4)),
+    (name == "load-i1") => {
+      w.emit_load(I1, null, usize(1));
+    },
+    (name == "alignment") => {
+      w.emit_load(I32, null, usize(3));
+    },
+    (name == "condition") => {
+      block := w.new_block();
+      w.emit_cond_br(a, block, block);
+    },
+    (name == "return-type") => w.emit_ret(wide),
+    (name == "return-void") => w.emit_ret_void(),
+    (name == "argument-count") => {
+      w.emit_call(f, &ArrayList(IrValue).from([a,]));
+    },
+    (name == "argument-type") => {
+      w.emit_call(f, &ArrayList(IrValue).from([a, null]));
+    },
+    (name == "variadic-argument") => {
+      small := w.emit_int_cast(a, I8, true);
+      w.emit_call(v, &ArrayList(IrValue).from([small,]));
+    },
+    (name == "after-terminator") => {
+      w.emit_ret(a);
+      w.emit_neg(a);
+    },
+    (name == "no-terminator-at-the-next-block") => {
+      block := w.new_block();
+      w.start_block(block);
+    },
+    (name == "no-terminator-at-the-end") => w.end_fn(),
+    (name == "block-never-started") => {
+      w.new_block();
+      w.emit_ret(a);
+      w.end_fn();
+    },
+    (name == "block-started-twice") => {
+      block := w.new_block();
+      w.emit_br(block);
+      w.start_block(block);
+      w.emit_ret(a);
+      w.start_block(block);
+    },
+    // The entry block is the first of the module here.
+    (name == "jump-to-entry") => w.emit_br(IrBlock(id : u32(0))),
+    (name == "unreachable") => {
+      w.emit_call(v, &ArrayList(IrValue).new());
+      w.emit_unreachable();
+    },
+    (name == "duplicate-case") => {
+      block := w.new_block();
+      one := w.const_decimal(I32, "-1");
+      two := w.const_decimal(I32, "4294967295");
+      w.emit_switch(a, block, &ArrayList(SwitchCase).from([SwitchCase(value : one, target : block), SwitchCase(value : two, target : block)]));
+    },
+    (name == "wide-constant") => {
+      w.const_decimal(I8, "256");
+    },
+    (name == "narrow-constant") => {
+      w.const_decimal(I8, "-129");
+    },
+    (name == "no-number") => {
+      w.const_decimal(I8, "12x");
+    },
+    (name == "no-part") => {
+      pair := w.struct_type(&ArrayList(IrType).from([I64, I32]));
+      loaded := w.emit_load(pair, null, usize(8));
+      w.emit_extract(loaded, u32(2));
+    },
+    (name == "two-signatures") => {
+      _declare(&mut w, "f", I64);
+    },
+    (name == "function-and-data") => {
+      w.extern_data("f");
+    },
+    (name == "two-bodies") => {
+      w.emit_ret(a);
+      w.end_fn();
+      w.begin_fn(f);
+    },
+    (name == "two-functions-at-once") => {
+      g := _declare(&mut w, "g", I32);
+      w.begin_fn(g);
+    },
+    (name == "variadic-body") => {
+      w.emit_ret(a);
+      w.end_fn();
+      w.begin_fn(v);
+    },
+    (name == "sret-of-a-result") => {
+      out := Slot(ty : IrType.Ptr, abi : AbiAttr.SRet(usize(8), usize(8)));
+      w.signature(&ArrayList(Slot).from([out,]), _slot(I32), false);
+    },
+    (name == "unfinished-text") => {
+      write_text(&w, CLANG_FLOOR);
+    },
+    (name == "old-clang") => {
+      w.emit_ret(a);
+      w.end_fn();
+      write_text(&w, u32(17));
+    },
+    true => println("no such misuse")
+  );
+});
+// A child leaves from its `SIGABRT` handler, so no core is dumped
+// (issues/fixed/2026-12-25-the-c-int-abort-tests-time-out-writing-core-dumps.md).
+_leave_without_a_core :: (fn(sig : int) -> unit)({
+  unsafe(_Exit(sig));
+});
+test("llvm writer: each misuse is refused with a message that names the function and the call", {
+  match(
+    env.var("YO_LLVM_MISUSE"),
+    .Ok(name) => {
+      _ := unsafe(signal(SIGABRT, _leave_without_a_core));
+      _misuse(name.as_str());
+      unsafe(exit(int(0)));
+    },
+    .Err(_) => ()
+  );
+  exe := current_exe().unwrap().to_string();
+  mut(wrong) := usize(0);
+  for(_misuses(), m => {
+    out := io.await(Command.new(exe.as_str()).env("YO_LLVM_MISUSE", m.name.as_str()).output(io)).unwrap();
+    stderr := String.from_bytes(out.stderr.clone());
+    if((out.status.code() != Option(i32).Some(i32(SIGABRT))) || !stderr.contains(m.message.as_str()), {
+      println(`${m.name}: wanted "${m.message}", got ${stderr}`);
+      wrong = (wrong + usize(1));
+    });
+  });
+  assert(wrong == usize(0), `${wrong} misuses were not refused as they should be`);
+});

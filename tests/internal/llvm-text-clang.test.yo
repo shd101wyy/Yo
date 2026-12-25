@@ -1,0 +1,73 @@
+//! The text of the LLVM writer in the hands of clang: `tests/llvm/program.yo`
+//! is written for a clang, parsed and verified by it, linked with
+//! `tests/llvm/program.c`, and run. The C half calls each function and
+//! compares its answers with C's own, so a wrong spelling, a wrong flag and a
+//! wrong ABI attribute all show.
+//!
+//! `YO_LLVM_CLANGS` names the clangs to try, with a `:` between two; without
+//! it the test takes the `clang` of the `PATH`. Every version the backend
+//! supports (18 to 22) is run before a change of the text lands.
+// wasm has no processes to spawn.
+pragma(Pragma.SkipWasm);
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ env } :: import("std/env");
+{ platform, Platform, arch, Arch } :: import("std/process");
+fs_file :: import("std/fs/file");
+{ remove_file } :: import("std/fs/dir");
+{ TempDir } :: import("std/fs/temp");
+{ Command, Output } :: import("std/process/command");
+{ write_text } :: import("../../src/codegen/llvm/text.yo");
+{ build_program } :: import("../llvm/program.yo");
+/// The clangs to try.
+_clangs :: (fn() -> ArrayList(String))({
+  mut(found) := ArrayList(String).new();
+  for(env.var("YO_LLVM_CLANGS").unwrap_or(`clang`).split(":"), c => found.push(c.to_owned()));
+  found
+});
+/// What a run left, for a message.
+_report :: (fn(what : &String, out : &Output) -> String)(
+  `${what}: exit ${out.status.code().unwrap_or(i32(-1))}\n${String.from_bytes(out.stdout.clone())}${String.from_bytes(out.stderr.clone())}`
+);
+test("llvm text: clang compiles the program, links it with C and it gives C's answers", {
+  // The System V functions of the program are for x86-64 outside Windows.
+  system_v := ((arch == Arch.X86_64) && (platform != Platform.Windows));
+  // Removed when it is dropped, once its two files are.
+  dir := io.await(TempDir.new(io)).unwrap();
+  ir := `${dir.path()}/program.ll`;
+  exe := `${dir.path()}/program`;
+  w := build_program(system_v);
+  mut(tried) := usize(0);
+  for(_clangs(), clang => {
+    asked := io.await(Command.new(clang.as_str()).arg("-dumpversion").output(io)).expect(`${clang} does not run`.as_str());
+    version := String.from_bytes(asked.stdout.clone());
+    named := io.await(Command.new(clang.as_str()).arg("--version").output(io)).unwrap();
+    // Apple's version numbers are not LLVM's: its clang gets the floor's text.
+    major := cond(
+      String.from_bytes(named.stdout.clone()).contains("Apple") => u32(18),
+      true => version.trim().split(".").next().unwrap().parse(u32).unwrap()
+    );
+    io.await(fs_file.write_string(&ir, write_text(&w, major).as_str(), io)).unwrap();
+    for(&ArrayList(String).from([`-O0`, `-O2`]), level => {
+      what := `${clang} (LLVM ${major}) ${level}`;
+      mut(cc) := Command.new(clang.as_str()).arg(level.as_str()).arg("-Wall").arg("-Werror").arg("-Wno-override-module");
+      if(system_v, {
+        cc = cc.arg("-DSYSTEM_V");
+      });
+      built := io.await(cc.arg("tests/llvm/program.c").arg(ir.as_str()).arg("-lm").arg("-o").arg(exe.as_str()).output(io)).unwrap();
+      assert(built.status.success(), _report(&what, &built));
+      ran := io.await(Command.new(exe.as_str()).output(io)).unwrap();
+      answers := String.from_bytes(ran.stdout.clone());
+      assert((ran.status.code() == Option(i32).Some(i32(7))) && (answers == `panic: the sum "overflows" at 42\n`), _report(&what, &ran));
+      trapped := io.await(Command.new(exe.as_str()).arg("trap").output(io)).unwrap();
+      assert((trapped.status.code() == Option(i32).Some(i32(9))) && trapped.stdout.is_empty(), _report(&what, &trapped));
+      println(&what);
+    });
+    tried = (tried + usize(1));
+  });
+  io.await(remove_file(&ir, io)).unwrap();
+  io.await(remove_file(&exe, io)).unwrap();
+  assert(tried > usize(0), "no clang was tried");
+});

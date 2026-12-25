@@ -26,6 +26,12 @@
 //! against this writer's tables, so an id of another `Writer` is refused only
 //! when it happens not to fit.
 //!
+//! **Linkage.** Every function, defined or declared, and every `extern_data`
+//! object has external linkage and default visibility, as the prototypes of
+//! the C chunks have, so an IR chunk and a C chunk call each other by name. A
+//! declaration also links against a helper that chunk 0 defines with hidden
+//! visibility. Only the constants of `bytes_data` are private to their file.
+//!
 //! This directory's core imports `std/`, `src/types/`, `src/yir/` and the
 //! layout module, and nothing of the evaluator (LOWERED_IR §16.1 item 5).
 { String } :: import("std/string");
@@ -94,8 +100,10 @@ NO_FN :: u32(4294967295);
 /// and `SignExt`: the caller widens a small integer. `SRet`: the pointer is
 /// where the callee writes its result. `ByVal`: the pointer is the caller's
 /// copy, passed on the stack. The two memory ones state the size and the
-/// alignment of the type, which is all a target reads of it.
-AbiAttr :: enum(None, ZeroExt, SignExt, SRet(size : usize, align : usize), ByVal(size : usize, align : usize));
+/// alignment of the type, which is all a target reads of it. `AlignStack`: the
+/// alignment of an argument that goes on the stack, which AAPCS64 states for a
+/// struct of floats.
+AbiAttr :: enum(None, ZeroExt, SignExt, SRet(size : usize, align : usize), ByVal(size : usize, align : usize), AlignStack(align : usize));
 derive(AbiAttr, Copy, Clone, Eq(AbiAttr));
 /// A parameter or a result: its type and what the ABI says of it.
 Slot :: struct(ty : IrType, abi : AbiAttr);
@@ -167,8 +175,8 @@ derive(Rows, Copy, Clone);
 SwitchCase :: struct(value : IrValue, target : IrBlock);
 derive(SwitchCase, Copy, Clone);
 /// One instruction. `Offset` is `getelementptr i8`: `base` plus a signed count
-/// of bytes. `Br` to `Trap` end a block; `Trap` stops the process and never
-/// goes on. `Unreachable` follows a call that does not return and nothing
+/// of bytes. `Trap` stops the process. `Br` to `Unreachable` end a block;
+/// `Unreachable` follows a `Trap` or a call that does not return, and nothing
 /// else.
 Inst :: enum(
   Load(address : IrValue, align : usize),
@@ -184,12 +192,12 @@ Inst :: enum(
   Call(target : CallTarget, sig : IrSig, args : Rows),
   MemCpy(dest : IrValue, dest_align : usize, src : IrValue, src_align : usize, len : IrValue),
   MemSet(dest : IrValue, align : usize, byte : IrValue, len : IrValue),
+  Trap,
   Br(target : IrBlock),
   CondBr(cond_ : IrValue, then : IrBlock, otherwise : IrBlock),
   Switch(value : IrValue, default : IrBlock, cases : Rows),
   Ret(value : Option(IrValue)),
-  Unreachable,
-  Trap
+  Unreachable
 );
 derive(Inst, Copy, Clone);
 /// An instruction, the value it defines and the location it stands at.
@@ -471,7 +479,8 @@ impl(
           if(p.ty != IrType.Ptr, {
             _refuse(self, op, `byval on parameter ${i}, which is ${self.type_text(p.ty)} and not a ptr`);
           });
-        }
+        },
+        .AlignStack(align) => self._expect_align(op, align)
       );
     });
     match(
@@ -480,7 +489,8 @@ impl(
       .ZeroExt => self._expect_extended(op, result.ty),
       .SignExt => self._expect_extended(op, result.ty),
       .SRet(_, _) => _refuse(self, op, String.from("sret is a parameter's, not the result's")),
-      .ByVal(_, _) => _refuse(self, op, String.from("byval is a parameter's, not the result's"))
+      .ByVal(_, _) => _refuse(self, op, String.from("byval is a parameter's, not the result's")),
+      .AlignStack(_) => _refuse(self, op, String.from("alignstack is a parameter's, not the result's"))
     );
     sig := Signature(params : params.clone(), result : result, variadic : variadic);
     for(self.sigs.indices(), i => {
@@ -563,9 +573,9 @@ impl(
   }),
   /// The address of a constant of this file that holds `bytes`, a constant. A
   /// C string's NUL is the caller's to add.
-  bytes_data : (fn(self : &mut Self, bytes : &ArrayList(u8), align : usize, ensures((self.data.len() == (old(self.data.len()) + usize(1))) && (self.values(usize(v.id)).ty == IrType.Ptr))) -> (v : IrValue))({
+  bytes_data : (fn(self : &mut Self, bytes : &[u8], align : usize, ensures((self.data.len() == (old(self.data.len()) + usize(1))) && (self.values(usize(v.id)).ty == IrType.Ptr))) -> (v : IrValue))({
     self._expect_align("bytes_data", align);
-    self.data.push(DataRow.Bytes(bytes.clone(), align));
+    self.data.push(DataRow.Bytes(bytes.to_owned(), align));
     self._value(IrType.Ptr, NO_FN, ValueDef.DataAddr(u32(self.data.len() - usize(1))))
   }),
   // -------------------------------------------------------------------------
@@ -1147,7 +1157,8 @@ impl(
   /// Stop the process here.
   emit_trap : (fn(self : &mut Self, ensures(self._open.is_none())) -> unit)({
     self._expect_open("emit_trap");
-    self._end_block(Inst.Trap);
+    self._effect(Inst.Trap);
+    self._end_block(Inst.Unreachable);
   })
 );
 export(IrType, I1, I8, I16, I32, I64, I128, AggregateType);
