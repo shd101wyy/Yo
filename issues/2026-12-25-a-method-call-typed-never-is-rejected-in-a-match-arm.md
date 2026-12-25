@@ -11,7 +11,10 @@ Filed 2026-12-25 by lane `ll-writer` (LLVM_BACKEND), whose writer refused a misu
 ```yo
 { panic } :: import("std/assert");
 W :: struct(n : i32);
-impl(W, stop : (fn(self : &Self) -> never)({ panic("stop") }));
+impl(
+  W,
+  stop : (fn(self : &Self) -> never)({ panic("stop") })
+);
 a :: (fn(w : &W, r : Option(i32)) -> i32)(match(r, .Some(v) => v, .None => w.stop()));
 main :: (fn() -> unit)({
   w := W(n : i32(1));
