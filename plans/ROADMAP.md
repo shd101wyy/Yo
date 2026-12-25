@@ -38,7 +38,7 @@ v0.2.100; "G-L" is its gate for one platform
 | v0.2.94 | **Three rules an author meets.** Raw operations need `unsafe(...)` and no file pragma grants them, a contract clause states one thing, and a package with a `spec-baseline.tsv` is held to written specs. YIR starts, off by default. | The open pieces listed below |
 | v0.2.95 | **Every body that does not suspend is lowered to YIR**, and the loan-facts pass runs beside the borrow checker on every develop battery (B3). Neither changes a result yet. A list in an `ensures`, an `invariant`, or the `where` of a `trait` or a `derive` is refused (E0957). Every build checks Yo's own layout of each type against the C compiler's, the first step of the LLVM backend. | Checkpoint CK1 (§14.4). It also decides whether the printer goes on, or waits and v0.3.0 is cut after B4 |
 | v0.2.96 | **The loan-facts pass becomes the borrow checker** (B4) and closes the S1s that wait for it. The C of a body that does not suspend can be printed from YIR, behind a knob; so can its LLVM IR, with C for each function the LLVM printer lacks. | B4's gate ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.3); a late B4 holds v0.3.0 and not the printer |
-| v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. The LLVM printer builds the test suite and std on Linux with no function left to C. | The compiler builds itself through YIR alone |
+| v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. The LLVM printer builds the test suite and std on Linux with no function left to C. | The compiler builds itself through YIR alone |
 | v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. The builds report which checks they proved (step KR). `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5). KR has its own gate and holds no release |
 | v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
 | v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, 20 develop batteries over 4 days |
@@ -69,7 +69,6 @@ Open:
 - The C compiler checks each used `c_include` declaration against its header, E0638 ([`VERDICTS-121`](verdicts/VERDICTS-121.md) Q4).
 - `Index` states its bound as a `requires`, so an index check can be proved ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md) K-D14).
 - std's `expect` and `expect_err` state their message as `requires(cond, msg)`'s (`VERDICTS-112.requires-message`).
-- A type definition names every origin it holds, rule O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)): built on a branch and on hold until a ruling picks its release (its §6).
 
 Open fixes:
 
