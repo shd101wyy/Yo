@@ -1,0 +1,54 @@
+//! The names a printed body takes from the rest of the C program: the one
+//! door between the C printer of lowered bodies and the registries of
+//! codegen (plans/backlog/LOWERED_IR.md §14.4, `p-spine`).
+//!
+//! A printer file calls `CNames` and imports nothing of the evaluator and no
+//! `CodeGenContext`. The compiler's implementation is `context.yo`; a test
+//! of a hand-built body brings its own. What is asked here is the C program
+//! (how it spells a type, which symbol it gave a function), never the
+//! program that was compiled: a fact about that one is the body's
+//! (`src/yir/body.yo`), and one that is missing is asked of the form.
+{ String } :: import("std/string");
+{ Token } :: import("../../token.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+/// A function of the program as its prototype was written.
+CSymbol :: struct(
+  name : String,
+  /// The `Func` type the prototype was written from. A call spells its
+  /// operands from this type and its own signature must agree with it
+  /// (`calls.yo`).
+  sig : TypeValue,
+  /// The C type the prototype returns, `void` for none.
+  result : String,
+  /// Its first C parameter is the capture record.
+  takes_captures : bool
+);
+derive(CSymbol, Clone);
+CNames :: trait(
+  /// The C type of a value of type `ty`: `void` for a type without values
+  /// or bytes to pass (`unit`, `never`).
+  type_c_name : (fn(self : &mut Self, ty : &TypeValue) -> String),
+  /// The symbol of the function `FnRef.instance` names, `.None` when the
+  /// program defines none.
+  fn_symbol : (fn(self : &mut Self, instance : &String) -> Option(CSymbol)),
+  /// What that function is as a value: its name, or the thunk a
+  /// function-typed slot calls it through.
+  fn_value : (fn(self : &mut Self, instance : &String) -> Option(String)),
+  /// The drop glue of `ty`: the C function `static void <name>(T* place)`
+  /// that ends the value at `place`, printed once for each type. Both
+  /// printers call it, and its body is the leaves the tree emitter prints
+  /// inline (`generate_drop_code_for_value`), so a type's drop is written
+  /// once.
+  ///
+  /// Asked only of a type that `has_drop_glue` (`src/yir/place-type.yo`)
+  /// says has glue: that is the answer to "does anything run", and it prints
+  /// nothing. The value is whole. A value that lost a part to a move has no
+  /// `drop` statement of its own: the body drops the parts that are left, one
+  /// statement each. The name is made here and nowhere else, since the C type
+  /// does not tell two types apart (`Box(T)` and `Option(Box(T))` are one
+  /// pointer, and only one of them may be null).
+  drop_glue : (fn(self : &mut Self, ty : &TypeValue) -> String),
+  /// `file:line:column` as a panic prints it.
+  panic_site : (fn(self : &Self, at : &Token) -> String)
+);
+export(CSymbol, CNames);

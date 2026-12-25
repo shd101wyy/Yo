@@ -1,0 +1,24 @@
+//! What a body reaches (lane `p-reach`, plans/backlog/LOWERED_IR.md §14.4
+//! step 2): the functions and the types that have to be in the C program for
+//! the body's text to compile, read from its tables and not from the tree.
+//!
+//! Written so far, as the example: the functions.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, linkage_is_extern } :: import("../../yir/body.yo");
+/// The instances of the program's functions that `body` calls or takes the
+/// address of, each once, in the order the body first names them.
+reached_functions :: (fn(body : &Body, ensures(instances.len() <= body.fns.len())) -> (instances : ArrayList(String)))({
+  mut(instances) := ArrayList(String).new();
+  for(&body.fns, f => {
+    match(
+      &f.instance,
+      .Some(id) => if(!linkage_is_extern(&f.linkage) && !instances.contains(id), {
+        instances.push(id.clone());
+      }),
+      .None => ()
+    );
+  });
+  instances
+});
+export(reached_functions);

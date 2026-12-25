@@ -49,6 +49,7 @@
 { codegen_fatal, codegen_report_error } :: import("../constants.yo");
 { replace } :: import("std/mem");
 { trace_body_begin, trace_body_end, trace_scope_end } :: import("../utils/drop-trace.yo");
+{ print_function_via_yir, print_emit_report } :: import("../yir/switch.yo");
 
 // Insert `attr_line` on its own line immediately before the FIRST declaration
 // of `c_name` (clang requires the GNU error attribute on the first
@@ -652,7 +653,9 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       context.base.emitter.declared_ref = Option(Rc(RefCell(HashSet(String)))).Some(Rc.clone(context.base.declared_c_var_names));
       context.base.emitter.scope_ref = Option(Rc(RefCell(ArrayList(String)))).Some(Rc.clone(context.base.declared_scopes));
       trace_body_begin(&body_box, &func_id, c_function_name);
-      generate_function_body(&body_box, &function_type, String.from("  "), context);
+      if(!print_function_via_yir(&body_box, &func_id, &function_type, c_function_name, context), {
+        generate_function_body(&body_box, &function_type, String.from("  "), context);
+      });
       trace_scope_end(&body_box, context);
       trace_body_end();
       context.base.emitter.declared_ref = prev_emitter_ref;
@@ -992,6 +995,7 @@ generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)
     );
     fi = (fi + usize(1));
   });
+  print_emit_report();
 });
 /// The C argument list for the `__yo_user_main` call: the calling thread's
 /// native Io (`__yo_io_native()`) for an `io : Io` parameter, every other

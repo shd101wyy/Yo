@@ -1,0 +1,112 @@
+//! What the files of the C printer share: the state of one body being
+//! printed, a value and a place as C text, and the lines written
+//! (plans/backlog/LOWERED_IR.md §14.4 step 2).
+//!
+//! **The files**, each with one owner; an import goes down this list only:
+//!
+//! - `src/codegen/shared/`: data with no text of C or IR, for this printer and
+//!   the LLVM one: the reasons (`unprinted.yo`), a constant's text
+//!   (`const-text.yo`), the C prototype (`prototype.yo`);
+//! - `names.yo`, `core.yo`, `printer.yo`, `switch.yo`, `context.yo`:
+//!   `p-spine`;
+//! - `places.yo`: `p-places`;
+//! - `values.yo` (operands, constants, aggregates, `check`, `drop`):
+//!   `p-values`; imports `places.yo`;
+//! - `ops.yo` (`prim`, `cast`): `p-ops`; imports `values.yo`;
+//! - `calls.yo`: `p-calls`; imports `values.yo`;
+//! - `collect.yo`: `p-reach`.
+//!
+//! **What every file keeps**
+//!
+//! 1. A function answers `Unprinted` for what it has no text for. It never
+//!    guesses, and it writes no comment in place of code.
+//! 2. **A `CValue`'s text does not outlive the statement it was made for.**
+//!    The text of a `copy` or a `move` is a read that happens where C
+//!    evaluates it. So the statement that computes a value stores it in its
+//!    own local before the next statement begins, and no text is kept in
+//!    `Printer`, returned to `printer.yo` for later, or spliced into another
+//!    statement. Otherwise a read moves past a later write
+//!    (`t = copy x; x = 1; use(t)` would read the new `x`).
+//! 3. Within one statement the operands are places and constants, so their
+//!    texts may stand in one C expression in any order. A statement that
+//!    needs a C statement of its own first writes it with `Printer.line`, in
+//!    the order the form gives (LOWERED_IR §5.3).
+//! 4. A fact the body does not hold is asked of the form's owner. No file
+//!    here reads the tree or a table of the evaluator; `CNames` answers for
+//!    the C program alone.
+//! 5. Every `match` over an enum of `src/yir/body.yo` is written without a
+//!    `_` arm.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Token } :: import("../../token.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ LocalId } :: import("../../yir/body.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ CNames } :: import("./names.yo");
+/// A value as C text, for the statement being printed and no longer (rule 2).
+CValue :: enum(
+  /// A value of a type without bytes: no C expression stands for it.
+  Nothing,
+  /// A `void` expression that has to run.
+  Effect(code : String),
+  /// An expression of the value's C type.
+  Code(code : String)
+);
+derive(CValue, Clone);
+/// A place as a C lvalue, parenthesized as a postfix operator needs it, and
+/// its type.
+CPlace :: struct(code : String, ty : TypeValue);
+derive(CPlace, Clone);
+/// Where a local of the body is in C.
+CLocal :: enum(
+  /// Its type has no bytes.
+  Nothing,
+  /// The C local `name`, declared where its storage begins.
+  Var(name : String),
+  /// Outside the function: a global, a C object, the capture record.
+  Outside
+);
+derive(CLocal, Clone);
+/// One line of C, with the source position of the statement it is part of;
+/// `.None` for a line of the printer's own.
+CLine :: struct(text : String, at : Option(Token));
+derive(CLine, Clone);
+/// One body being printed.
+Printer :: struct(
+  /// Where each local of the body is.
+  locals : ArrayList(CLocal),
+  lines : ArrayList(CLine),
+  /// The blocks open, for the indentation.
+  depth : usize,
+  /// The position given to the lines written.
+  at : Option(Token)
+);
+impl(
+  Printer,
+  new : (fn(ensures((p.lines.len() == usize(0)) && (p.depth == usize(1)))) -> (p : Self))(
+    Self(locals : ArrayList(CLocal).new(), lines : ArrayList(CLine).new(), depth : usize(1), at : .None)
+  ),
+  /// Write `text` as a line of the statement being printed.
+  line : (fn(self : &mut Self, text : &str, ensures(self.lines.len() == (old(self.lines.len()) + usize(1)))) -> unit)({
+    mut(whole) := String.new();
+    for(usize(0) .. self.depth, _i => {
+      whole.push_str("  ");
+    });
+    whole.push_str(text);
+    self.lines.push(CLine(text : whole, at : self.at.clone()));
+  })
+);
+/// The C name of the local `l`. A parameter has one too: the prologue stores
+/// it there. No name of the program is spelled so (E0407).
+local_c_name :: (fn(l : LocalId, ensures(name.starts_with("__yo_l"))) -> (name : String))(`__yo_l${l}`);
+/// The C type of a value of type `ty`, `.None` for one without bytes.
+c_type_of :: (fn(n : &mut Dyn(CNames), ty : &TypeValue, ensures(match(&r, .Ok(found) => match(found, .Some(t) => (t.len() > usize(0)), .None => true), .Err(u) => (u.why == Why.Layout)))) -> (r : Result(Option(String), Unprinted)))({
+  text := n.type_c_name(ty);
+  cond(
+    (text == "void") => .Ok(.None),
+    ((text.len() == usize(0)) || text.starts_with("//")) => .Err(unprinted(Why.Layout, `no C type for ${type_to_string_for_message(ty)}`)),
+    true => .Ok(.Some(text))
+  )
+});
+export(CValue, CPlace, CLocal, CLine, Printer, local_c_name, c_type_of);

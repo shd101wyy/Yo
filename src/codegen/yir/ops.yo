@@ -1,0 +1,78 @@
+//! The operators (`PrimOp`) and the conversions (`CastKind`) as C (lane
+//! `p-ops`, plans/backlog/LOWERED_IR.md §14.4 step 2).
+//!
+//! The meaning of each is the comment at its enum in `src/yir/body.yo`. A
+//! runtime entry an operator calls is a row of a table: its C name, its
+//! signature, a macro over a type name or not (§16.3 R3).
+//!
+//! Written so far, as the example: on two integers the comparisons, the
+//! bitwise operators and the wrapping `+`, `-`, `*`; on `bool` `!`, the
+//! comparisons, `&`, `|` and `^`.
+{ String } :: import("std/string");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ is_integer_type } :: import("../../types/guards.yo");
+{ Body, Operand, OperandList, PrimOp, CastKind } :: import("../../yir/body.yo");
+{ step_base, operand_type, prim_arity } :: import("../../yir/place-type.yo");
+{ prim_op_name, cast_kind_name } :: import("../../yir/dump.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ CNames } :: import("./names.yo");
+{ CValue, Printer, c_type_of } :: import("./core.yo");
+{ operand } :: import("./values.yo");
+/// The type an operator is applied at, as far as its C differs.
+_Num :: enum(Int, Bool, Other);
+derive(_Num, Copy, Clone, Eq(_Num));
+_num_of :: (fn(ty : &TypeValue) -> _Num)({
+  base := step_base(ty);
+  cond(
+    is_integer_type(&base) => _Num.Int,
+    match(&base, Rc(.BoolT) => true, _ => false) => _Num.Bool,
+    true => _Num.Other
+  )
+});
+/// The C operator between two operands of `num`, `.None` for one that is not
+/// written yet or takes one operand.
+_infix :: (fn(op : PrimOp, num : _Num, ensures((num != _Num.Other) || r.is_none())) -> (r : Option(&(str, static))))({
+  both := match(
+    op,
+    .Eq => "==",
+    .Ne => "!=",
+    .Lt => "<",
+    .Le => "<=",
+    .Gt => ">",
+    .Ge => ">=",
+    .BitAnd => "&",
+    .BitOr => "|",
+    .BitXor => "^",
+    _ => ""
+  );
+  integers := match(op, .Add => "+", .Sub => "-", .Mul => "*", _ => "");
+  cond(
+    (num == _Num.Other) => .None,
+    (both.len() > usize(0)) => .Some(both),
+    ((num == _Num.Int) && (integers.len() > usize(0))) => .Some(integers),
+    true => .None
+  )
+});
+/// `op` on `list`, a value of type `ty`.
+prim :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, op : PrimOp, ty : &TypeValue, list : OperandList, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  not_written := unprinted(Why.Prim, String.from(prim_op_name(op)));
+  if((list.count == u32(0)) || (usize(list.count) != prim_arity(op)), {
+    return(.Err(not_written));
+  });
+  first := body.operands(usize(list.first));
+  num := match(operand_type(body, first), .Ok(t) => _num_of(&t), .Err(e) => return(.Err(unprinted(Why.Form, e.message.clone()))));
+  a := match(try(operand(p, n, body, first)), .Code(code) => code, _ => return(.Err(not_written)));
+  if((op == PrimOp.Not) && (num == _Num.Bool), {
+    return(.Ok(CValue.Code(code : `(!${a})`)));
+  });
+  infix := match(_infix(op, num), .Some(text) => text, .None => return(.Err(not_written)));
+  b := match(try(operand(p, n, body, body.operands(usize(list.first + u32(1))))), .Code(code) => code, _ => return(.Err(not_written)));
+  // C computes a narrow type as `int`: the conversion takes the low bits.
+  c_type := match(try(c_type_of(n, ty)), .Some(t) => t, .None => return(.Err(not_written)));
+  .Ok(CValue.Code(code : `((${c_type})(${a} ${infix} ${b}))`))
+});
+/// `source` converted to `ty`.
+cast :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, kind : CastKind, source : Operand, ty : &TypeValue, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))(
+  .Err(unprinted(if(kind == CastKind.Foreign, Why.Extern, Why.Cast), String.from(cast_kind_name(kind))))
+);
+export(prim, cast);

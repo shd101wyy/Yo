@@ -1,0 +1,77 @@
+//! The answer "not by this printer": why a printer of lowered bodies has no
+//! text for one. The two printers (`src/codegen/yir/`, `src/codegen/llvm/`)
+//! share the reasons, so that one count compares them
+//! (plans/backlog/LOWERED_IR.md §16.3 R4).
+//!
+//! Imports `std/` alone.
+{ String } :: import("std/string");
+/// What a body holds that a printer has no text for, as the count is kept.
+Why :: enum(
+  /// A call, or the address of a function.
+  Call,
+  Drop,
+  /// A closure's body or its capture record.
+  Closure,
+  /// An `async`, `gen` or `coro` body.
+  Suspend,
+  Asm,
+  /// What only C can say: a C object, a `Foreign` cast.
+  Extern,
+  /// An object outside the body: a module's binding, a static, a type's id.
+  Object,
+  /// What a vtable answers.
+  Dyn,
+  /// A signature the printer does not pass or return.
+  Abi,
+  /// A type the printer has no layout or no C name for.
+  Layout,
+  /// A constant whose text does not say its bytes.
+  Constant,
+  /// A step of a path.
+  Place,
+  /// An `aggregate`, a `discriminant` or a `len`.
+  Aggregate,
+  /// An operator.
+  Prim,
+  /// A conversion.
+  Cast,
+  Check,
+  /// A callee that has no symbol in this program.
+  Reach,
+  /// The evaluator's body has no lowered form.
+  Unlowered,
+  /// A body the validator refuses, or a statement at types it has no meaning
+  /// at.
+  Form
+);
+derive(Why, Copy, Clone, Eq(Why));
+/// The key a count of `why` is kept under.
+why_name :: (fn(why : Why) -> &(str, static))(
+  match(
+    why,
+    .Call => "call",
+    .Drop => "drop",
+    .Closure => "closure",
+    .Suspend => "suspend",
+    .Asm => "asm",
+    .Extern => "extern",
+    .Object => "object",
+    .Dyn => "dyn",
+    .Abi => "abi",
+    .Layout => "layout",
+    .Constant => "constant",
+    .Place => "place",
+    .Aggregate => "aggregate",
+    .Prim => "prim",
+    .Cast => "cast",
+    .Check => "check",
+    .Reach => "reach",
+    .Unlowered => "unlowered",
+    .Form => "form"
+  )
+);
+/// Why a body is not printed: the kind that is counted, and what was met.
+Unprinted :: struct(why : Why, detail : String);
+derive(Unprinted, Clone);
+unprinted :: (fn(why : Why, detail : String, ensures(u.why == why)) -> (u : Unprinted))(Unprinted(why : why, detail : detail));
+export(Why, why_name, Unprinted, unprinted);

@@ -1,0 +1,329 @@
+//! One function as C from its lowered body (lane `p-spine`,
+//! plans/backlog/LOWERED_IR.md §14.4 step 2): the prologue, the locals, the
+//! statements, and the regions as nested blocks. `core.yo` has the rules of
+//! the directory.
+//!
+//! The text goes between the `{` and the `}` of the definition: the
+//! prototype is written by `functions/declarations.yo`, for this printer and
+//! for the tree emitter alike. A body is printed whole or not at all.
+//!
+//! **Control flow.** A region that has a statement is a `{ }`, and a local is
+//! declared, without an initializer, at the start of the block of the region
+//! that owns its storage. A `branch` and a `jump` are a `goto`, so the C
+//! follows the form's own targets and no `break` or `else` is guessed. A
+//! label stands outside the blocks that begin at its statement: the block is
+//! entered from its top, and a sanitizer sees its locals' lifetimes. At a
+//! loop's head it stands inside the blocks around the loop, whose locals
+//! live on.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ Body, local_role, RegionId, RegionKind, StmtId, Stmt, Rvalue, Operand, TargetList } :: import("../../yir/body.yo");
+{ step_base, operand_type } :: import("../../yir/place-type.yo");
+{ Graph, build_graph } :: import("../../yir/graph.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ CNames } :: import("./names.yo");
+{ c_params } :: import("../shared/prototype.yo");
+{ CValue, CLocal, CLine, Printer, local_c_name, c_type_of } :: import("./core.yo");
+{ place, address } :: import("./places.yo");
+{ operand, aggregate, discriminant, len_of, check, drop_place } :: import("./values.yo");
+{ prim, cast } :: import("./ops.yo");
+{ call } :: import("./calls.yo");
+/// The definition a body is printed into: its prototype as it was written.
+CFrame :: struct(
+  /// The `Func` type the prototype was written from.
+  sig : TypeValue,
+  /// The C names of its parameters, in the order of `sig`.
+  param_names : ArrayList(String),
+  /// The C type it returns, `void` for none.
+  result : String
+);
+derive(CFrame, Clone);
+/// Why `body` is not one this printer starts, `.None` when it is.
+_refused :: (fn(body : &Body, g : &Graph) -> Option(Unprinted))(
+  cond(
+    !body.closed => .Some(unprinted(Why.Form, String.from("the body is open"))),
+    !body.complete => .Some(unprinted(Why.Form, String.from("the body holds an opaque operator"))),
+    (body.rejections.len() > usize(0)) => .Some(unprinted(Why.Form, String.from("the evaluator rejected the body"))),
+    ((body.stmts.len() == usize(0)) || (g.falls_off.len() > usize(0))) => .Some(unprinted(Why.Form, String.from("the body falls off its end"))),
+    true => match(
+      body.kind,
+      .Function => .None,
+      .Init => .None,
+      .Test => .None,
+      .Closure => .Some(unprinted(Why.Closure, String.from("a closure's body"))),
+      .Async => .Some(unprinted(Why.Suspend, String.from("an async body"))),
+      .Generator => .Some(unprinted(Why.Suspend, String.from("a gen body"))),
+      .Coroutine => .Some(unprinted(Why.Suspend, String.from("a coro body")))
+    )
+  )
+);
+/// Say where each local is.
+_place_locals :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, ensures(r.is_err() || (p.locals.len() == (old(p.locals.len()) + body.locals.len())))) -> (r : Result(unit, Unprinted)))({
+  for(body.locals.indices(), l => {
+    outside := match(local_role(body, u32(l)), .Param => false, .Result => false, .Owned => false, .Captures => true, .Global => true);
+    where_ := cond(
+      outside => CLocal.Outside,
+      true => match(try(c_type_of(n, &body.locals.index(l).ty)), .Some(_) => CLocal.Var(name : local_c_name(u32(l))), .None => CLocal.Nothing)
+    );
+    p.locals.push(where_);
+  });
+  .Ok(())
+});
+/// Declare the locals whose storage region `r` owns.
+_declare :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, r : RegionId, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  for(body.locals.indices(), l => {
+    if(body.locals.index(l).storage == r, {
+      name := match(&p.locals(l), .Var(name) => Option(String).Some(name.clone()), .Nothing => .None, .Outside => .None);
+      match(
+        (name, try(c_type_of(n, &body.locals.index(l).ty))),
+        (.Some(c_name), .Some(c_type)) => p.line(`${c_type} ${c_name};`.as_str()),
+        _ => ()
+      );
+    });
+  });
+  .Ok(())
+});
+/// Store each C parameter in the local of the Yo parameter it carries.
+_prologue :: (fn(p : &mut Printer, body : &Body, frame : &CFrame, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  params := c_params(&frame.sig, false);
+  if((params.len() != body.signature.params.len()) || (params.len() != frame.param_names.len()), {
+    return(.Err(unprinted(Why.Abi, `the prototype has ${params.len()} parameters and the body ${body.signature.params.len()}`)));
+  });
+  for(params.indices(), i => {
+    into := p.locals.index(usize(body.signature.params(i))).clone();
+    from := frame.param_names.index(i);
+    match(
+      into,
+      .Nothing => (),
+      .Outside => return(.Err(unprinted(Why.Form, String.from("a parameter outside the function")))),
+      .Var(name) => match(
+        params(i).carries,
+        .Value => p.line(`${name} = ${from};`.as_str()),
+        .Lent => p.line(`${name} = &${from};`.as_str()),
+        .Function => return(.Err(unprinted(Why.Abi, String.from("a parameter that is a function")))),
+        .Captures => return(.Err(unprinted(Why.Closure, String.from("a capture record"))))
+      )
+    );
+  });
+  .Ok(())
+});
+_rvalue :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, rv : &Rvalue, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))(
+  match(
+    rv,
+    .Use(o) => operand(p, n, body, o.*),
+    .Ref(_, at, _) => .Ok(CValue.Code(code : try(address(p, n, body, at.*)))),
+    .AddrOf(at) => .Ok(CValue.Code(code : try(address(p, n, body, at.*)))),
+    .Aggregate(kind, ty, operands) => aggregate(p, n, body, kind.*, ty, operands.*),
+    .Call(callee, args) => call(p, n, body, callee, args.*),
+    .Discriminant(at) => discriminant(p, n, body, at.*),
+    .Len(at) => len_of(p, n, body, at.*),
+    .Prim(op, ty, operands) => prim(p, n, body, op.*, ty, operands.*),
+    .Cast(kind, source, ty) => cast(p, n, body, kind.*, source.*, ty),
+    .Opaque(_, _, _) => .Err(unprinted(Why.Form, String.from("an opaque operator")))
+  )
+);
+_goto :: (fn(target : StmtId, ensures(text.starts_with("goto "))) -> (text : String))(`goto __yo_s${target};`);
+/// The targets statement `s` names with a `goto`: all of a `branch`'s and a
+/// `jump`'s but the one that is the next statement anyway.
+_gotos :: (fn(body : &Body, s : StmtId, ensures(targets.len() <= (body.targets.len() + usize(1)))) -> (targets : ArrayList(StmtId)))({
+  mut(targets) := ArrayList(StmtId).new();
+  match(
+    &body.stmts(usize(s)),
+    .Branch(_, list) => for(list.first .. (list.first + list.count), i => {
+      t := body.targets(usize(i));
+      if((t != (s + u32(1))) || (list.count != u32(2)), {
+        targets.push(t);
+      });
+    }),
+    .Jump(t) => if(t.* != (s + u32(1)), {
+      targets.push(t.*);
+    }),
+    _ => ()
+  );
+  targets
+});
+/// `branch` at `s`: on a `bool`, to the first target when it is true; on a
+/// variant's index, to the target it counts.
+_branch :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : StmtId, tested : Operand, targets : TargetList, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  code := match(try(operand(p, n, body, tested)), .Code(text) => text, _ => return(.Err(unprinted(Why.Form, String.from("a branch on no value")))));
+  is_bool := match(operand_type(body, tested), .Ok(t) => match(&step_base(&t), Rc(.BoolT) => true, _ => false), .Err(e) => return(.Err(unprinted(Why.Form, e.message.clone()))));
+  first := usize(targets.first);
+  if(!is_bool, {
+    p.line(`switch (${code}) {`.as_str());
+    for(usize(0) .. usize(targets.count), i => {
+      p.line(`case ${i}: ${_goto(body.targets(first + i))}`.as_str());
+    });
+    p.line("default: __yo_abort();");
+    p.line("}");
+    return(.Ok(()));
+  });
+  if(targets.count != u32(2), {
+    return(.Err(unprinted(Why.Form, `a branch on a bool has ${targets.count} targets`)));
+  });
+  yes := body.targets(first);
+  no := body.targets(first + usize(1));
+  next := (s + u32(1));
+  cond(
+    (yes == no) => if(yes != next, p.line(_goto(yes).as_str())),
+    (yes == next) => p.line(`if (!${code}) ${_goto(no)}`.as_str()),
+    (no == next) => p.line(`if (${code}) ${_goto(yes)}`.as_str()),
+    true => p.line(`if (${code}) ${_goto(yes)} else ${_goto(no)}`.as_str())
+  );
+  .Ok(())
+});
+/// Statement `s`. Its value, if any, is in its local when this returns
+/// (`core.yo` rule 2).
+_statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : StmtId, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))(
+  match(
+    &body.stmts(usize(s)),
+    .Assign(dest, rv) => {
+      value := try(_rvalue(p, n, body, rv));
+      into := match(dest, .Some(at) => try(place(p, n, body, at.*)), .None => .None);
+      match(
+        (value, into),
+        (.Code(code), .Some(at)) => p.line(`${at.code} = ${code};`.as_str()),
+        // A value nobody takes: a call's still runs.
+        (.Code(code), .None) => p.line(`(void)${code};`.as_str()),
+        (.Effect(code), .None) => p.line(`${code};`.as_str()),
+        (.Nothing, .None) => (),
+        (_, .Some(at)) => return(.Err(unprinted(Why.Form, `${at.code} is given no value`)))
+      );
+      .Ok(())
+    },
+    // An access whose value no statement uses.
+    .Read(_) => .Ok(()),
+    .Drop(at, _, _) => drop_place(p, n, body, at.*),
+    .StorageDead(_) => .Ok(()),
+    .Check(kind, tested, fail) => check(p, n, body, kind.*, tested.*, fail, &body.provenance.index(usize(s)).token),
+    .Suspend(_, _, _, _) => .Err(unprinted(Why.Suspend, String.from("a suspension"))),
+    .Asm(_, _, _, _) => .Err(unprinted(Why.Asm, String.from("an asm statement"))),
+    .Branch(tested, targets) => _branch(p, n, body, s, tested.*, targets.*),
+    .Jump(target) => {
+      if(target.* != (s + u32(1)), p.line(_goto(target.*).as_str()));
+      .Ok(())
+    },
+    .Return => {
+      result := p.locals.index(usize(body.signature.result)).clone();
+      match(
+        result,
+        .Var(name) => p.line(`return ${name};`.as_str()),
+        .Nothing => p.line("return;"),
+        .Outside => return(.Err(unprinted(Why.Form, String.from("a result outside the function"))))
+      );
+      .Ok(())
+    },
+    // It follows a call that does not return.
+    .Diverge => {
+      p.line("__yo_abort();");
+      .Ok(())
+    }
+  )
+);
+/// The result local has the C type the prototype returns.
+_check_result :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &CFrame) -> Result(unit, Unprinted))({
+  ty := Rc.clone(body.locals.index(usize(body.signature.result)).ty);
+  c_type := match(try(c_type_of(n, &ty)), .Some(t) => t, .None => String.from("void"));
+  // A reference is `T const *` as a local and `T*` as a result.
+  same := ((c_type == frame.result) || (t_slot_is_borrow(&ty) && (frame.result != "void")));
+  if(same, .Ok(()), .Err(unprinted(Why.Abi, `the prototype returns ${frame.result} and the body ${c_type}`)))
+});
+/// Where the label of a statement stands among the regions that begin at it,
+/// given outermost first: before the innermost loop of them, else before
+/// all.
+_label_depth :: (fn(body : &Body, opening : &ArrayList(RegionId), ensures((at == usize(0)) || (at < opening.len()))) -> (at : usize))({
+  (mut(at) : usize) = usize(0);
+  for(opening.indices(), i => {
+    if(body.regions(usize(opening(i))).kind == RegionKind.Loop, {
+      at = i;
+    });
+  });
+  at
+});
+/// The statements with their labels and blocks. What a statement has no text
+/// for goes to `missing` and the walk goes on, so that the count says all
+/// that keeps the body from being printed.
+_statements :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, g : &Graph, missing : &mut ArrayList(Unprinted), ensures(missing.len() >= old(missing.len()))) -> unit)({
+  mut(labelled) := ArrayList(bool).new();
+  for(body.stmts.indices(), _i => {
+    labelled.push(false);
+  });
+  for(body.stmts.indices(), s => {
+    if(g.reachable.get(s), {
+      for(&_gotos(body, u32(s)), t => {
+        labelled(usize(t.*)) = true;
+      });
+    });
+  });
+  // The regions open, innermost last. Region 0 is the function's block.
+  mut(open) := ArrayList(RegionId).new();
+  (mut(next_region) : usize) = usize(1);
+  for(body.stmts.indices(), s => {
+    while((open.len() > usize(0)) && (usize(body.regions(usize(open(open.len() - usize(1)))).end) <= s), {
+      open.pop();
+      p.at = .None;
+      p.depth = (p.depth - usize(1));
+      p.line("}");
+    });
+    mut(opening) := ArrayList(RegionId).new();
+    while((next_region < body.regions.len()) && (usize(body.regions(next_region).first) <= s), next_region = (next_region + usize(1)), {
+      if(usize(body.regions(next_region).end) > s, {
+        opening.push(u32(next_region));
+      });
+    });
+    label_at := _label_depth(body, &opening);
+    for(usize(0) .. (opening.len() + usize(1)), i => {
+      p.at = .None;
+      if(labelled(s) && (i == label_at), p.line(`__yo_s${s}: ;`.as_str()));
+      if(i < opening.len(), {
+        r := opening(i);
+        p.line("{");
+        p.depth = (p.depth + usize(1));
+        open.push(r);
+        match(_declare(p, n, body, r), .Ok(_) => (), .Err(why) => missing.push(why));
+      });
+    });
+    if(g.reachable.get(s), {
+      p.at = .Some(Rc.clone(body.provenance.index(s).token));
+      match(_statement(p, n, body, u32(s)), .Ok(_) => (), .Err(why) => missing.push(why));
+    });
+  });
+  p.at = .None;
+  while(open.len() > usize(0), {
+    open.pop();
+    p.depth = (p.depth - usize(1));
+    p.line("}");
+  });
+});
+/// The lines of `body` in the definition `frame`, or everything this printer
+/// has no text for in it.
+print_body :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &CFrame, ensures(match(&r, .Ok(_) => true, .Err(missing) => (missing.len() > usize(0))))) -> (r : Result(ArrayList(CLine), ArrayList(Unprinted))))({
+  mut(missing) := ArrayList(Unprinted).new();
+  g := build_graph(body);
+  match(
+    _refused(body, &g),
+    .Some(why) => {
+      missing.push(why);
+      return(.Err(missing));
+    },
+    .None => ()
+  );
+  mut(p) := Printer.new();
+  match(
+    _place_locals(&mut p, n, body),
+    .Ok(_) => (),
+    .Err(why) => {
+      missing.push(why);
+      return(.Err(missing));
+    }
+  );
+  match(_check_result(n, body, frame), .Ok(_) => (), .Err(why) => missing.push(why));
+  match(_declare(&mut p, n, body, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
+  match(_prologue(&mut p, body, frame), .Ok(_) => (), .Err(why) => missing.push(why));
+  _statements(&mut p, n, body, &g, &mut missing);
+  if(missing.len() > usize(0), {
+    return(.Err(missing));
+  });
+  match(p, { locals : _, lines : lines, depth : _, at : _ } => .Ok(lines))
+});
+export(CFrame, print_body);

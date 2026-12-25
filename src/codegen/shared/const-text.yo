@@ -1,0 +1,28 @@
+//! What the text of a body's constant says (`Const.text`,
+//! `src/yir/body.yo`), for every printer of lowered bodies. No printer reads
+//! a constant's node or the evaluator's value.
+{ String } :: import("std/string");
+{ parse_raw_int } :: import("../../utils.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ integer_value_fits_type } :: import("../../types/utils.yo");
+/// The integer constant `text`: its sign and its magnitude.
+IntText :: struct(negative : bool, magnitude : u64);
+derive(IntText, Copy, Clone, Eq(IntText));
+/// The integer constant `text` of type `ty`, `.None` when it is no integer
+/// literal or no value of `ty`.
+int_text :: (fn(text : &String, ty : &TypeValue, ensures(match(r, .Some(n) => (!n.negative || text.starts_with("-")), .None => true))) -> (r : Option(IntText)))(
+  match(
+    parse_raw_int(text),
+    .Some(bits) => {
+      negative := text.starts_with("-");
+      magnitude := cond((!negative || (bits == i64(0))) => u64(bits), true => (~u64(bits) + u64(1)));
+      match(
+        integer_value_fits_type(negative, magnitude, ty),
+        .Some(true) => .Some(IntText(negative : negative, magnitude : magnitude)),
+        _ => .None
+      )
+    },
+    .None => .None
+  )
+);
+export(IntText, int_text);

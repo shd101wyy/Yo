@@ -1,0 +1,59 @@
+//! The C prototype of a function as data (plans/backlog/LOWERED_IR.md §16.3
+//! R1): the parameters that exist, in order, and what each carries. The
+//! prologue of a body and every call site read this list and decide nothing
+//! themselves; the LLVM printer lowers the same list by the target's ABI.
+//!
+//! No C text is made here. Imports `std/` and `src/types/`.
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue, slot_pointee_at, t_slot_is_borrow, fn_param_slots } :: import("../../types/definitions.yo");
+{ is_function_type, is_dyn_type } :: import("../../types/guards.yo");
+{ fn_abi_param_is_ptr, type_is_sized } :: import("../../types/utils.yo");
+/// What a C parameter carries.
+Carries :: enum(
+  /// The value of the Yo parameter's own type; a reference is an address, or
+  /// the fat pair over an unsized value.
+  Value,
+  /// A copy of the value a `&T` parameter lends. The reference is the address
+  /// of the C parameter, and the caller passes the value.
+  Lent,
+  /// A function, whatever the slot's mode: its C type is a function pointer.
+  Function,
+  /// The capture record of the closure, by address.
+  Captures
+);
+derive(Carries, Copy, Clone, Eq(Carries));
+/// One C parameter. `yo` is the parameter of the Yo signature it passes, and
+/// `.None` for one the convention adds.
+CParam :: struct(yo : Option(usize), carries : Carries);
+derive(CParam, Copy, Clone, Eq(CParam));
+/// How a parameter in the slot `slot` is passed; `is_ptr` is its flag of
+/// `fn_abi_param_is_ptr`.
+_carries :: (fn(slot : &TypeValue, pointee : &TypeValue, is_ptr : bool, ensures(c != Carries.Captures)) -> (c : Carries))(
+  cond(
+    is_function_type(pointee) => Carries.Function,
+    !t_slot_is_borrow(slot) => Carries.Value,
+    // The pair over a `Dyn` is the reference itself, and no flag says so.
+    (is_ptr || is_dyn_type(pointee) || !type_is_sized(pointee)) => Carries.Value,
+    true => Carries.Lent
+  )
+);
+/// The C parameters of a function of type `sig` (a `Func`); `takes_captures`
+/// when it is a closure's.
+c_params :: (fn(sig : &TypeValue, takes_captures : bool, ensures(params.len() == (fn_param_slots(sig).len() + if(takes_captures, usize(1), usize(0))))) -> (params : ArrayList(CParam)))({
+  mut(params) := ArrayList(CParam).new();
+  if(takes_captures, {
+    params.push(CParam(yo : .None, carries : Carries.Captures));
+  });
+  slots := fn_param_slots(sig);
+  flags := fn_abi_param_is_ptr(sig);
+  for(usize(0) .. slots.len(), i => {
+    carries := match(
+      (slots.get(i), slot_pointee_at(&slots, i)),
+      (.Some(slot), .Some(pointee)) => _carries(&slot, &pointee, match(flags.get(i).copied(), .Some(b) => b, .None => false)),
+      _ => Carries.Value
+    );
+    params.push(CParam(yo : .Some(i), carries : carries));
+  });
+  params
+});
+export(Carries, CParam, c_params);

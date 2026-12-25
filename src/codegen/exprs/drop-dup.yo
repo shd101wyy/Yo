@@ -152,6 +152,39 @@ _closure_value_type :: (fn(t : &TypeValue) -> TypeValue)({
   cvt_r := resolve_cell_chain(t);
   if(is_closure_capture_struct(&cvt_r), cvt_r, Rc.clone(t))
 });
+/// Define the drop function `fn_name` over a value of the C type `c_type`,
+/// which its body reaches as `(*__yo_v)`. The body is the code section of
+/// `scratch`, the emitter it was generated under.
+define_drop_fn :: (fn(fn_name : &String, c_type : &String, scratch : &Emitter, context : &mut FunctionGenerationContext, ensures(context.base.value_enum_rc_defs.len() > old(context.base.value_enum_rc_defs.len()))) -> unit)({
+  // Anything the walk declared or included goes where it went before the
+  // walk was outlined: the emitter that was current.
+  if(scratch.headers.len() > usize(0), {
+    context.base.emitter.emit_header_string(&scratch.headers);
+  });
+  if(scratch.declarations.len() > usize(0), {
+    context.base.emitter.emit_declaration_string(&scratch.declarations);
+  });
+  context.base.value_enum_rc_protos.push_str(`static inline void ${fn_name.clone()}(void* __yo_p);\n`.as_str());
+  mut(def) := `static inline void ${fn_name.clone()}(void* __yo_p) {\n  ${c_type}* __yo_v = (${c_type}*)__yo_p;\n`;
+  // Indent the body one level: emitted C closes a file-scope body with `}`
+  // at column 0 and indents everything inside it (chunk assembly relies on it).
+  body_lines := scratch.code.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
+  (mut(bi) : usize) = usize(0);
+  while(bi < body_lines.len(), {
+    match(
+      body_lines.get(bi).cloned(),
+      .Some(bl) => if(bl.len() > usize(0), {
+        def.push_str("  ");
+        def.push_str(bl.as_str());
+        def.push_str("\n");
+      }),
+      .None => ()
+    );
+    bi = (bi + usize(1));
+  });
+  def.push_str("}\n");
+  context.base.value_enum_rc_defs.push_str(def.as_str());
+});
 /// The C name of the per-type drop function of a TAGGED value enum,
 /// generating it on first use.
 ///
@@ -237,34 +270,7 @@ _value_enum_rc_fn :: (fn(concrete_type : &TypeValue, context : &mut FunctionGene
     _ => ()
   );
   scratch := replace(&mut context.base.emitter, saved);
-  // Anything the walk declared or included goes where it went before the
-  // walk was outlined: the emitter that was current.
-  if(scratch.headers.len() > usize(0), {
-    context.base.emitter.emit_header_string(&scratch.headers);
-  });
-  if(scratch.declarations.len() > usize(0), {
-    context.base.emitter.emit_declaration_string(&scratch.declarations);
-  });
-  context.base.value_enum_rc_protos.push_str(`static inline void ${fn_name.clone()}(void* __yo_p);\n`.as_str());
-  mut(def) := `static inline void ${fn_name.clone()}(void* __yo_p) {\n  ${c_type}* __yo_v = (${c_type}*)__yo_p;\n`;
-  // Indent the body one level: emitted C closes a file-scope body with `}`
-  // at column 0 and indents everything inside it (chunk assembly relies on it).
-  body_lines := scratch.code.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
-  (mut(bi) : usize) = usize(0);
-  while(bi < body_lines.len(), {
-    match(
-      body_lines.get(bi).cloned(),
-      .Some(bl) => if(bl.len() > usize(0), {
-        def.push_str("  ");
-        def.push_str(bl.as_str());
-        def.push_str("\n");
-      }),
-      .None => ()
-    );
-    bi = (bi + usize(1));
-  });
-  def.push_str("}\n");
-  context.base.value_enum_rc_defs.push_str(def.as_str());
+  define_drop_fn(&fn_name, &c_type, &scratch, context);
   fn_name
 });
 /// Generate drop code for a value of any type (recursive for arrays/tuples).
@@ -876,6 +882,7 @@ generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, ind
   )
 );
 export(
+  define_drop_fn,
   _looks_like_minted_temp,
   counted_handle_retain_code,
   get_dispose_function_for_type,

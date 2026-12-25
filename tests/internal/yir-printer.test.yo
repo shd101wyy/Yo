@@ -1,0 +1,403 @@
+//! The C printer of lowered bodies (`src/codegen/yir/`,
+//! plans/backlog/LOWERED_IR.md §14.4 step 2), on bodies built by hand: their
+//! text against `tests/yir/print/spine.c`, which is a C file of its own, and
+//! every reason a body is left to the tree emitter.
+//!
+//! Imports nothing of the evaluator and no codegen context: the names come
+//! from `_Names`. The golden is written again by
+//! `YO_YIR_RECORD=1 yo test <this file>`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ env } :: import("std/env");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
+{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, t_reference } :: import("../../src/types/definitions.yo");
+{ t_unit, t_bool, t_i32, t_i64, t_u16, t_usize, t_str } :: import("../../src/types/creators.yo");
+{ Body, BodyBuilder, BodyKey, BodyKind, LocalKind, LocalId, PlaceId, Label, Step, Operand, Rvalue, PrimOp, CastKind, DropWhy, Stmt, RegionKind, Callee, TypeArg, Provenance, prov } :: import("../../src/yir/body.yo");
+{ step_base } :: import("../../src/yir/place-type.yo");
+{ validate } :: import("../../src/yir/validate.yo");
+{ Phase } :: import("../../src/yir/body.yo");
+{ Why, why_name, Unprinted } :: import("../../src/codegen/shared/unprinted.yo");
+{ Carries, c_params } :: import("../../src/codegen/shared/prototype.yo");
+{ CNames, CSymbol } :: import("../../src/codegen/yir/names.yo");
+{ CLine } :: import("../../src/codegen/yir/core.yo");
+{ CFrame, print_body } :: import("../../src/codegen/yir/printer.yo");
+{ reached_functions } :: import("../../src/codegen/yir/collect.yo");
+// ---------------------------------------------------------------------------
+// The C program around a body
+// ---------------------------------------------------------------------------
+/// The names of a C program that has the functions `symbols`, by instance.
+_Names :: struct(symbols : ArrayList(CSymbol));
+_c_type :: (fn(ty : &TypeValue) -> String)({
+  base := step_base(ty);
+  match(
+    &base,
+    Rc(.Unit) => `void`,
+    Rc(.BoolT) => `bool`,
+    Rc(.Usize) => `size_t`,
+    Rc(.Str) => `__yo_str`,
+    Rc(.Int(bits, signed)) => `${if(signed.*, "", "u")}int${bits.*}_t`,
+    Rc(.Reference(pointee, is_mut, _)) => if(is_mut.*, `${recur(pointee)}*`, `${recur(pointee)} const *`),
+    Rc(.Pointer(pointee)) => `${recur(pointee)}*`,
+    _ => `// Unknown type`
+  )
+});
+impl(
+  _Names,
+  CNames(
+    type_c_name : ((self : &mut Self, ty : &TypeValue) -> _c_type(ty)),
+    fn_symbol : (
+      (self : &mut Self, instance : &String) -> {
+        for(&self.symbols, s => {
+          if(s.name == instance.*, {
+            return(.Some(s.clone()));
+          });
+        });
+        .None
+      }
+    ),
+    fn_value : ((self : &mut Self, instance : &String) -> .None),
+    drop_glue : ((self : &mut Self, ty : &TypeValue) -> String.new()),
+    panic_site : ((self : &Self, at : &Token) -> String.new())
+  )
+);
+// ---------------------------------------------------------------------------
+// Bodies
+// ---------------------------------------------------------------------------
+_tok :: (fn(row : u32) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : empty_token_text(),
+      row : row,
+      column : u32(0),
+      character : u32(0),
+      module_path : Rc.new(String.from("spine.yo")),
+      input : empty_token_text()
+    )
+  )
+);
+/// The provenance of a statement at line `row`, counted from 0.
+_at :: (fn(row : u32) -> Provenance)(prov(usize(1), &_tok(row)));
+/// A body of kind `kind` with the parameters `_1`, `_2`, ….
+_start_kind :: (fn(name : &str, kind : BodyKind, params : &ArrayList(TypeValue), result : &TypeValue) -> BodyBuilder)({
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(1), at : _tok(u32(0)), instance : String.new()), name.to_owned(), kind, result, &_tok(u32(0)));
+  for(params, ty => {
+    _l := b.add_local(LocalKind.Param, ty, .None, &_tok(u32(0)));
+  });
+  b
+});
+_start :: (fn(name : &str, params : &ArrayList(TypeValue), result : &TypeValue) -> BodyBuilder)(_start_kind(name, BodyKind.Function, params, result));
+/// A copy of the whole local `l`.
+_copy :: (fn(b : &BodyBuilder, l : LocalId) -> Operand)(Operand.Copy(place : b.place_of(l)));
+_number :: (fn(b : &mut BodyBuilder, ty : &TypeValue, text : &str) -> Operand)(Operand.Const(id : b.add_const(usize(1), ty, text.to_owned())));
+_set :: (fn(b : &mut BodyBuilder, l : LocalId, rv : Rvalue, row : u32) -> unit)({
+  into := b.place_of(l);
+  _s := b.assign(into, rv, _at(row));
+});
+_use :: (fn(b : &mut BodyBuilder, l : LocalId, o : Operand, row : u32) -> unit)(_set(b, l, Rvalue.Use(operand : o), row));
+_prim :: (fn(b : &mut BodyBuilder, op : PrimOp, ty : &TypeValue, operands : &ArrayList(Operand)) -> Rvalue)({
+  list := b.operand_list(operands);
+  Rvalue.Prim(op : op, ty : Rc.clone(ty), operands : list)
+});
+_two :: (fn(yes : Label, no : Label) -> ArrayList(Label))(ArrayList(Label).from([yes, no]));
+_finish :: (fn(b : BodyBuilder) -> Body)({
+  mut(whole) := b;
+  whole.name_externs();
+  whole.finish()
+});
+/// `fn(c : bool, a : i32, b : i32) -> i32`: `cond(c => a, true => b)`.
+_pick :: (fn() -> Body)({
+  mut(b) := _start("pick", &ArrayList(TypeValue).from([t_bool(), t_i32(), t_i32()]), &t_i32());
+  yes := b.new_label();
+  no := b.new_label();
+  end := b.new_label();
+  c := _copy(&b, u32(1));
+  x := _copy(&b, u32(2));
+  y := _copy(&b, u32(3));
+  _r := b.open_region(RegionKind.Block);
+  _s := b.branch(c, &_two(yes, no), _at(u32(1)));
+  _r1 := b.open_region(RegionKind.Arm);
+  b.bind(yes);
+  _use(&mut b, u32(0), x, u32(2));
+  _j := b.jump(end, _at(u32(2)));
+  _c1 := b.close_region();
+  _r2 := b.open_region(RegionKind.Arm);
+  b.bind(no);
+  _use(&mut b, u32(0), y, u32(3));
+  _c2 := b.close_region();
+  _c0 := b.close_region();
+  b.bind(end);
+  _e := b.push(Stmt.Return, _at(u32(4)));
+  _finish(b)
+});
+/// `fn(n : u16) -> u16`: a loop that counts to `n` with a local of its body.
+/// The loop begins with its block, and its head's label stands inside it.
+_count_to :: (fn() -> Body)({
+  mut(b) := _start("count_to", &ArrayList(TypeValue).from([t_u16(),]), &t_u16());
+  zero := _number(&mut b, &t_u16(), "0");
+  one := _number(&mut b, &t_u16(), "1");
+  _use(&mut b, u32(0), zero, u32(1));
+  _r := b.open_region(RegionKind.Block);
+  _rl := b.open_region(RegionKind.Loop);
+  head := b.here();
+  body := b.new_label();
+  out := b.new_label();
+  more := b.add_local(LocalKind.Temp, &t_bool(), .None, &_tok(u32(2)));
+  compare := _prim(&mut b, PrimOp.Lt, &t_bool(), &ArrayList(Operand).from([_copy(&b, u32(0)), _copy(&b, u32(1))]));
+  _set(&mut b, more, compare, u32(2));
+  tested := _copy(&b, more);
+  _s := b.branch(tested, &_two(body, out), _at(u32(2)));
+  _ra := b.open_region(RegionKind.Arm);
+  b.bind(body);
+  next := b.add_local(LocalKind.Named, &t_u16(), .Some(`next`), &_tok(u32(3)));
+  sum := _prim(&mut b, PrimOp.Add, &t_u16(), &ArrayList(Operand).from([_copy(&b, u32(0)), one]));
+  _set(&mut b, next, sum, u32(3));
+  moved := _copy(&b, next);
+  _use(&mut b, u32(0), moved, u32(4));
+  _d := b.push(Stmt.StorageDead(local : next), _at(u32(4)));
+  _ca := b.close_region();
+  _j := b.jump(head, _at(u32(2)));
+  _cl := b.close_region();
+  _cb := b.close_region();
+  b.bind(out);
+  _e := b.push(Stmt.Return, _at(u32(5)));
+  _finish(b)
+});
+/// `fn(p : &mut i32) -> i32`: the old value, read before the store. A printer
+/// that spliced the read into the `return` would answer 1.
+_old_value :: (fn() -> Body)({
+  mut(b) := _start("old_value", &ArrayList(TypeValue).from([t_reference(&t_i32(), true),]), &t_i32());
+  whole := b.place_of(u32(1));
+  pointee := b.project(whole, Step.DerefRef(is_mut : true));
+  t := b.add_local(LocalKind.Temp, &t_i32(), .None, &_tok(u32(1)));
+  _use(&mut b, t, Operand.Copy(place : pointee), u32(1));
+  one := _number(&mut b, &t_i32(), "1");
+  _s := b.assign(pointee, Rvalue.Use(operand : one), _at(u32(2)));
+  before := _copy(&b, t);
+  _use(&mut b, u32(0), before, u32(3));
+  _e := b.push(Stmt.Return, _at(u32(3)));
+  _finish(b)
+});
+/// `fn(r : &i32, u : unit) -> i64`: a parameter the caller lends a copy of, one
+/// without bytes, and the constant no C literal spells.
+_lent :: (fn() -> Body)({
+  mut(b) := _start("lent", &ArrayList(TypeValue).from([t_reference(&t_i32(), false), t_unit()]), &t_i64());
+  whole := b.place_of(u32(1));
+  pointee := b.project(whole, Step.DerefRef(is_mut : false));
+  least := _number(&mut b, &t_i64(), "-9223372036854775808");
+  zero := _number(&mut b, &t_i32(), "0");
+  is_zero := b.add_local(LocalKind.Temp, &t_bool(), .None, &_tok(u32(1)));
+  compare := _prim(&mut b, PrimOp.Eq, &t_bool(), &ArrayList(Operand).from([Operand.Copy(place : pointee), zero]));
+  _set(&mut b, is_zero, compare, u32(1));
+  unit_place := b.place_of(u32(2));
+  _s := b.push(Stmt.Read(place : unit_place), _at(u32(1)));
+  _use(&mut b, u32(0), least, u32(2));
+  _e := b.push(Stmt.Return, _at(u32(2)));
+  _finish(b)
+});
+_sig :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> TypeValue)({
+  mut(labels) := ArrayList(String).new();
+  for(params.indices(), i => labels.push(`p${i}`));
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      shared_list(params.clone()),
+      no_types(),
+      no_types(),
+      Rc.clone(result),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : shared_list(labels),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : .None,
+          extern_name : .None,
+          variadic_label : .None,
+          variadic_comptime : false
+        )
+      ),
+      no_types()
+    )
+  )
+});
+_symbol :: (fn(name : &str, params : ArrayList(TypeValue), result : TypeValue) -> CSymbol)(
+  CSymbol(name : name.to_owned(), sig : _sig(&params, &result), result : _c_type(&result), takes_captures : false)
+);
+_symbols :: (fn() -> ArrayList(CSymbol))(
+  ArrayList(CSymbol).from(
+    [
+      _symbol("lent", ArrayList(TypeValue).from([t_reference(&t_i32(), false), t_unit()]), t_i64()),
+      _symbol("poke", ArrayList(TypeValue).from([t_reference(&t_i32(), true),]), t_unit())
+    ]
+  )
+);
+/// `fn(x : i32) -> i64`: lends `x` to `poke`, for its effect, and to `lent`.
+_calls :: (fn() -> Body)({
+  mut(b) := _start("calls", &ArrayList(TypeValue).from([t_i32(),]), &t_i64());
+  poke_sig := _sig(&ArrayList(TypeValue).from([t_reference(&t_i32(), true),]), &t_unit());
+  lent_sig := _sig(&ArrayList(TypeValue).from([t_reference(&t_i32(), false), t_unit()]), &t_i64());
+  none := ArrayList(TypeArg).new();
+  poke := b.add_fn(`poke`, `poke`, &poke_sig, &poke_sig, &none, .Some(`poke`));
+  lent := b.add_fn(`lent`, `lent`, &lent_sig, &lent_sig, &none, .Some(`lent`));
+  _again := b.add_fn(`lent`, `lent`, &lent_sig, &lent_sig, &none, .Some(`lent`));
+  x := b.place_of(u32(1));
+  to_poke := b.add_local(LocalKind.Temp, &t_reference(&t_i32(), true), .None, &_tok(u32(1)));
+  _set(&mut b, to_poke, Rvalue.Ref(is_mut : true, place : x, activation : .None), u32(1));
+  poke_args := b.operand_list(&ArrayList(Operand).from([Operand.Move(place : b.place_of(to_poke)),]));
+  _s := b.eval(Rvalue.Call(callee : Callee.Direct(f : poke), args : poke_args), _at(u32(1)));
+  to_lent := b.add_local(LocalKind.Temp, &t_reference(&t_i32(), false), .None, &_tok(u32(2)));
+  _set(&mut b, to_lent, Rvalue.Ref(is_mut : false, place : x, activation : .None), u32(2));
+  nothing := _number(&mut b, &t_unit(), "()");
+  lent_args := b.operand_list(&ArrayList(Operand).from([Operand.Move(place : b.place_of(to_lent)), nothing]));
+  _set(&mut b, u32(0), Rvalue.Call(callee : Callee.Direct(f : lent), args : lent_args), u32(2));
+  _e := b.push(Stmt.Return, _at(u32(3)));
+  _finish(b)
+});
+// ---------------------------------------------------------------------------
+// The text
+// ---------------------------------------------------------------------------
+/// The parameters of `body` as its prototype spells them.
+_frame :: (fn(body : &Body) -> CFrame)({
+  mut(types) := ArrayList(TypeValue).new();
+  mut(names) := ArrayList(String).new();
+  for(body.signature.params.indices(), i => {
+    types.push(Rc.clone(body.locals.index(usize(body.signature.params(i))).ty));
+    names.push(`p${i}`);
+  });
+  result := Rc.clone(body.locals.index(usize(body.signature.result)).ty);
+  CFrame(sig : _sig(&types, &result), param_names : names, result : _c_type(&result))
+});
+_print :: (fn(body : &Body) -> Result(ArrayList(CLine), ArrayList(Unprinted)))({
+  mut(names) := _Names(symbols : _symbols());
+  print_body(dyn(&mut names), body, &_frame(body))
+});
+/// The definition of `body`, each line with the row of its statement.
+_definition :: (fn(body : &Body) -> String)({
+  broken := validate(body, Phase.Built);
+  assert(broken.len() == usize(0), `the body of ${body.name} is not valid: ${if(broken.len() > usize(0), broken(usize(0)).message.clone(), String.new())}`);
+  frame := _frame(body);
+  params := c_params(&frame.sig, false);
+  mut(text) := `${frame.result} ${body.name}(`;
+  for(params.indices(), i => {
+    ty := Rc.clone(body.locals.index(usize(body.signature.params(i))).ty);
+    c_type := match(params(i).carries, .Lent => match(&ty, Rc(.Reference(pointee, _, _)) => _c_type(pointee), _ => `?`), _ => _c_type(&ty));
+    spelled := if(c_type == "void", `uint8_t`, c_type);
+    text.push_str(`${if(i > usize(0), ", ", "")}${spelled} ${frame.param_names(i)}`.as_str());
+  });
+  text.push_str(") {\n");
+  match(
+    _print(body),
+    .Ok(lines) => for(&lines, l => {
+      row := match(&l.at, .Some(at) => ` // ${at.*.*.row + u32(1)}`, .None => String.new());
+      text.push_str(`${l.text}${row}\n`.as_str());
+    }),
+    .Err(missing) => assert(false, `${body.name} is not printed: ${why_name(missing(usize(0)).why)}: ${missing(usize(0)).detail}`)
+  );
+  text.push_str("}\n");
+  text
+});
+test("yir printer: the C of six bodies is its golden", {
+  mut(text) := `// Written by tests/internal/yir-printer.test.yo (YO_YIR_RECORD=1).
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#define __yo_abort abort
+void poke(int32_t* p) { *p += 1; }
+`;
+  for(ArrayList(Body).from([_pick(), _count_to(), _old_value(), _lent(), _calls()]), body => {
+    text.push_str(_definition(&body).as_str());
+  });
+  text.push_str(
+    `int main(void) {
+  int32_t x = 41;
+  int32_t old = old_value(&x);
+  printf("%d %d %u %d %d %d\\n", pick(true, 3, 4), pick(false, 3, 4), count_to(300), old, x, calls(5) == INT64_MIN);
+  return 0;
+}
+`.as_str()
+  );
+  file := Path.new("tests/yir/print/spine.c");
+  if(env.var("YO_YIR_RECORD").is_ok(), {
+    io.await(fs_file.write_string(&file, text.as_str(), io)).expect("the golden is not writable");
+  });
+  golden := io.await(fs_file.read_to_string(&file, io)).expect("the golden is not readable (the cwd must be the repo root)");
+  if(golden != text, {
+    println(&text);
+  });
+  assert(golden == text, "the text is not tests/yir/print/spine.c");
+});
+// ---------------------------------------------------------------------------
+// What is left to the tree emitter
+// ---------------------------------------------------------------------------
+_whys :: (fn(body : &Body) -> String)({
+  mut(text) := String.new();
+  match(
+    _print(body),
+    .Ok(_) => (),
+    .Err(missing) => for(&missing, m => {
+      text.push_str(`${why_name(m.why)}: ${m.detail}\n`.as_str());
+    })
+  );
+  text
+});
+test("yir printer: a body with statements it has no text for is not printed, and says all of them", {
+  mut(b) := _start("left", &ArrayList(TypeValue).from([t_i32(), t_str()]), &t_i32());
+  s := b.place_of(u32(2));
+  _d := b.push(Stmt.Drop(place : s, why : DropWhy.Scope, uses_origins : false), _at(u32(1)));
+  x := _copy(&b, u32(1));
+  _set(&mut b, u32(0), Rvalue.Cast(kind : CastKind.IntToInt, operand : x, ty : t_i32()), u32(2));
+  sig := _sig(&ArrayList(TypeValue).new(), &t_unit());
+  gone := b.add_fn(`gone`, `gone`, &sig, &sig, &ArrayList(TypeArg).new(), .Some(`gone`));
+  args := b.no_operands();
+  _c := b.eval(Rvalue.Call(callee : Callee.Direct(f : gone), args : args), _at(u32(3)));
+  _e := b.push(Stmt.Return, _at(u32(4)));
+  whys := _whys(&_finish(b));
+  assert(whys == "form: a drop of a value without glue\ncast: int-to-int\nreach: gone has no C definition\n", whys);
+});
+test("yir printer: a definition that does not agree with the body is not filled in", {
+  body := _pick();
+  mut(names) := _Names(symbols : _symbols());
+  mut(short) := _frame(&body);
+  _p := short.param_names.pop();
+  assert(print_body(dyn(&mut names), &body, &short).is_err(), "a parameter without a name");
+  mut(other) := _frame(&body);
+  other.result = `void*`;
+  match(
+    print_body(dyn(&mut names), &body, &other),
+    .Ok(_) => assert(false, "the prototype returns another type"),
+    .Err(missing) => assert(missing(usize(0)).why == Why.Abi, "the prototype's result is the reason")
+  );
+});
+test("yir printer: a closure's body and an async body are not started", {
+  for(&ArrayList(BodyKind).from([BodyKind.Closure, BodyKind.Async]), kind => {
+    mut(b) := _start_kind("left", kind.*, &ArrayList(TypeValue).new(), &t_unit());
+    _e := b.push(Stmt.Return, _at(u32(0)));
+    whys := _whys(&_finish(b));
+    assert(whys == if(kind.* == BodyKind.Closure, "closure: a closure's body\n", "suspend: an async body\n"), whys);
+  });
+});
+// ---------------------------------------------------------------------------
+// The data beside the text
+// ---------------------------------------------------------------------------
+test("yir printer: what each C parameter carries", {
+  sig := _sig(&ArrayList(TypeValue).from([t_i32(), t_reference(&t_i32(), false), t_reference(&t_i32(), true), t_reference(&t_str(), false), _sig(&ArrayList(TypeValue).new(), &t_unit())]), &t_unit());
+  params := c_params(&sig, true);
+  want := ArrayList(Carries).from([Carries.Captures, Carries.Value, Carries.Lent, Carries.Value, Carries.Value, Carries.Function]);
+  assert(params.len() == want.len(), "the capture record and five parameters");
+  for(params.indices(), i => {
+    assert(params(i).carries == want(i), `parameter ${i}`);
+  });
+  assert(params(usize(0)).yo.is_none() && (params(usize(1)).yo == Option(usize).Some(usize(0))), "the convention's parameter is no Yo parameter");
+});
+test("yir printer: the functions a body reaches, each once", {
+  reached := reached_functions(&_calls());
+  assert(reached.len() == usize(2), `${reached.len()} functions`);
+  assert((reached(usize(0)) == "poke") && (reached(usize(1)) == "lent"), "in the order the body names them");
+});

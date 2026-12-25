@@ -3,7 +3,7 @@
 //! The function-prototype/declaration emitters.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ TypeValue, TypeValueNode, no_types, no_labels, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, fn_result_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, SharedList, no_types, no_labels, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, fn_result_pointee } :: import("../../types/definitions.yo");
 { is_function_type, is_reference_struct_type, is_cell_primitive_type, is_reference_enum_type, is_unit_type, is_some_type, is_function_type_hard_generic, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_box_future_type } :: import("../../types/guards.yo");
 { type_contains_some_type, func_params_have_raw_some_type, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { type_contains_some_type_for_codegen_param, type_implements_future } :: import("../../evaluator/trait-checking.yo");
@@ -16,6 +16,16 @@
 { opaque_result_of } :: import("../../lowering-records.yo");
 { check_opaque_result_record } :: import("../utils/record-check.yo");
 { replace } :: import("std/mem");
+/// The C name a prototype gives parameter `i`: the source label (sanitized),
+/// so that the signature matches the body's references to the parameter (the
+/// atom emitter emits the source name), and `param<i>` for an unlabeled one.
+prototype_param_name :: (fn(labels : &SharedList(String), i : usize, ensures(name.len() > usize(0))) -> (name : String))(
+  match(
+    labels.get_cloned(i),
+    .Some(lbl) => if(lbl.len() > usize(0), sanitize_for_c_identifier(&lbl, false), `param${i}`),
+    .None => `param${i}`
+  )
+);
 /// Generate a C function prototype string `<ret> <cName>(<params>)`.
 ///
 /// `override_return_type` (`.Some(s)` overrides the computed return type) and
@@ -58,23 +68,7 @@ generate_function_prototype :: (
           params.push_str(", ");
         });
         pt := match(slot_pointee_at(&param_types.*, i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        // Use the source parameter label (sanitized) so the C signature matches
-        // the body's references to that parameter (the atom emitter emits the
-        // source name). Falls back to
-        // `paramN` for an unlabeled parameter.
-        pname := match(
-          param_labels.get_cloned(i),
-          .Some(lbl) => if(lbl.len() > usize(0), sanitize_for_c_identifier(lbl.clone(), false), {
-            mut(p) := String.from("param");
-            p.push_str(i.to_string().as_str());
-            p
-          }),
-          .None => {
-            mut(p) := String.from("param");
-            p.push_str(i.to_string().as_str());
-            p
-          }
-        );
+        pname := prototype_param_name(&param_labels, i);
         cond(
           is_function_type(&pt) => {
             // Function-pointer parameter: <ret> (*paramN)(<paramTypes>).
@@ -931,4 +925,4 @@ generate_function_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   generate_closure_vtable_declarations(context);
   context.emitter.emit_declaration_line("");
 });
-export(generate_function_prototype, _return_type_override, fn_value_c_name, generate_function_declaration, generate_object_constructor_declarations, generate_closure_constructor_declarations, generate_capture_dispose_function_declarations, generate_closure_vtable_declarations, generate_function_declarations, should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, static_dispatch_callee_return_type, internal_function_linkage);
+export(prototype_param_name, generate_function_prototype, _return_type_override, fn_value_c_name, generate_function_declaration, generate_object_constructor_declarations, generate_closure_constructor_declarations, generate_capture_dispose_function_declarations, generate_closure_vtable_declarations, generate_function_declarations, should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, static_dispatch_callee_return_type, internal_function_linkage);

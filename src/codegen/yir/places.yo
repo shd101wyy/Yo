@@ -1,0 +1,59 @@
+//! A place as a C lvalue, and the rvalues that take its address (lane
+//! `p-places`, plans/backlog/LOWERED_IR.md §14.4 step 2).
+//!
+//! A step maps to a C member through the type's shape (`src/layout/shape.yo`,
+//! §16.3 R2), never through a name built here. Written so far, as the
+//! example: a local, and `.*` over a sized type.
+{ String } :: import("std/string");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ type_is_sized } :: import("../../types/utils.yo");
+{ Body, PlaceId, Step } :: import("../../yir/body.yo");
+{ step_type } :: import("../../yir/place-type.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ CNames } :: import("./names.yo");
+{ CPlace, CLocal, Printer, c_type_of } :: import("./core.yo");
+_step :: (fn(detail : &str, ensures(u.why == Why.Place)) -> (u : Unprinted))(unprinted(Why.Place, detail.to_owned()));
+/// `(*code)`, for a pointee of type `ty` that a thin pointer reaches.
+_deref :: (fn(code : &String, ty : &TypeValue) -> Result(String, Unprinted))(
+  if(type_is_sized(ty), .Ok(`(*${code})`), .Err(_step("a deref to an unsized value")))
+);
+/// The place `id`, `.None` when its type has no bytes (then nothing is read or
+/// written there).
+place :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(match(&r, .Ok(found) => match(found, .Some(at) => (at.code.len() > usize(0)), .None => true), .Err(_) => true))) -> (r : Result(Option(CPlace), Unprinted)))({
+  row := body.places(usize(id));
+  (mut(ty) : TypeValue) = Rc.clone(body.locals.index(usize(row.local)).ty);
+  (mut(code) : String) = match(
+    &p.locals(usize(row.local)),
+    .Var(name) => name.clone(),
+    // `&unit` is a pointer, so only a whole local has no name.
+    .Nothing => return(if(row.step_count == u32(0), .Ok(.None), .Err(_step("a step on a value without bytes")))),
+    .Outside => return(.Err(unprinted(Why.Object, String.from("a local outside the function"))))
+  );
+  for(row.first_step .. (row.first_step + row.step_count), s => {
+    step := body.steps(usize(s));
+    next := match(step_type(body, &ty, step), .Ok(t) => t, .Err(message) => return(.Err(unprinted(Why.Form, message))));
+    code = match(
+      step,
+      .Field(_) => return(.Err(_step("a field"))),
+      .Payload(_, _) => return(.Err(_step("a payload"))),
+      .Index(_) => return(.Err(_step("an index"))),
+      .DerefRef(_) => try(_deref(&code, &next)),
+      .DerefOwn(_) => return(.Err(_step("a deref of an owning handle"))),
+      .DerefRaw => try(_deref(&code, &next))
+    );
+    ty = next;
+  });
+  if(try(c_type_of(n, &ty)).is_none(), {
+    return(.Ok(.None));
+  });
+  .Ok(.Some(CPlace(code : code, ty : ty)))
+});
+/// The address of the place `id`: `ref` and `addr_of`.
+address :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(match(&r, .Ok(code) => (code.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
+  match(
+    try(place(p, n, body, id)),
+    .Some(at) => if(type_is_sized(&at.ty), .Ok(`(&${at.code})`), .Err(_step("the address of an unsized value"))),
+    .None => .Err(_step("the address of a value without bytes"))
+  )
+);
+export(place, address);

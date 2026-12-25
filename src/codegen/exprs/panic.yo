@@ -2,6 +2,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_token } :: import("../../expr.yo");
+{ Token } :: import("../../token.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { _c_string_literal } :: import("./comptime-value.yo");
@@ -30,13 +31,14 @@ set_panic_std_root :: (fn(std_path : &String) -> unit)({
     r.* = root.clone();
   });
 });
-/// ` (at file:line:column)` for the token of `expr`, the file spelled as a
+/// `file:line:column` of `at` as a panic prints it, the file spelled as a
 /// `SourceLocation` spells it.
-_baked_site :: (fn(expr : &AstExpr) -> String)({
-  tok := ast_expr_token(expr);
+panic_site_text :: (fn(at : &Token, ensures(r.len() >= usize(4))) -> (r : String))({
   root := g_panic_std_root.with(r => r.clone());
-  ` (at ${source_display_path(&tok.*.module_path.*, &root)}:${(usize(tok.*.row) + usize(1))}:${(usize(tok.*.column) + usize(1))})`
+  `${source_display_path(&at.*.*.module_path.*, &root)}:${(usize(at.*.*.row) + usize(1))}:${(usize(at.*.*.column) + usize(1))}`
 });
+/// ` (at file:line:column)` for the token of `expr`.
+_baked_site :: (fn(expr : &AstExpr) -> String)(` (at ${panic_site_text(&ast_expr_token(expr))})`);
 /// `panic(...)`: emit a stderr message (if any) + abort(), then return an
 /// unreachable type-correct dummy value (`*(T*)NULL`) so the C compiles
 /// (panic never returns).
@@ -195,4 +197,4 @@ generate_panic :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   out.push_str("*)NULL))");
   out
 });
-export(generate_panic, set_panic_std_root);
+export(generate_panic, set_panic_std_root, panic_site_text);

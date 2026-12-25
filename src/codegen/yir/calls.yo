@@ -1,0 +1,87 @@
+//! A `call` as C (lane `p-calls`, plans/backlog/LOWERED_IR.md §14.4 step 2).
+//!
+//! What a call passes is read from the callee's prototype as data
+//! (`c_params`, §16.3 R1), the list the callee's prologue reads. Written so
+//! far, as the example: a direct call of a function of the program.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ Body, FnRef, Callee, OperandList } :: import("../../yir/body.yo");
+{ sig_result } :: import("../../yir/place-type.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ CNames } :: import("./names.yo");
+{ CParam, c_params } :: import("../shared/prototype.yo");
+{ CValue, Printer, c_type_of } :: import("./core.yo");
+{ operand } :: import("./values.yo");
+_other :: (fn(detail : &str, ensures(u.why == Why.Call)) -> (u : Unprinted))(unprinted(Why.Call, detail.to_owned()));
+/// Whether two prototypes pass the same.
+_same_params :: (fn(a : &ArrayList(CParam), b : &ArrayList(CParam), ensures(!same || (a.len() == b.len()))) -> (same : bool))({
+  if(a.len() != b.len(), {
+    return(false);
+  });
+  for(a.indices(), i => {
+    if(a(i) != b(i), {
+      return(false);
+    });
+  });
+  true
+});
+/// The call of the program's function `f`.
+_direct :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, args : OperandList, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  instance := match(&f.instance, .Some(id) => id.clone(), .None => return(.Err(unprinted(Why.Form, `the callee ${f.name} names no instance`))));
+  symbol := match(n.fn_symbol(&instance), .Some(s) => s, .None => return(.Err(unprinted(Why.Reach, `${f.name} has no C definition`))));
+  if(symbol.takes_captures, {
+    return(.Err(unprinted(Why.Closure, `the closure ${f.name}`)));
+  });
+  // The definition's prologue read its own type: the two must pass alike.
+  params := c_params(&symbol.sig, false);
+  if(!_same_params(&params, &c_params(&f.sig, false)) || (params.len() != usize(args.count)), {
+    return(.Err(unprinted(Why.Abi, `the call and the definition of ${f.name} pass differently`)));
+  });
+  mut(code) := `${symbol.name}(`;
+  for(params.indices(), i => {
+    if(i > usize(0), {
+      code.push_str(", ");
+    });
+    value := try(operand(p, n, body, body.operands(usize(args.first) + i)));
+    match(
+      (params(i).carries, value),
+      (.Value, .Code(text)) => code.push_str(text.as_str()),
+      // A parameter without bytes is one dead byte in C.
+      (.Value, .Nothing) => code.push_str("0"),
+      (.Lent, .Code(text)) => code.push_str(`(*${text})`.as_str()),
+      _ => return(.Err(unprinted(Why.Abi, `parameter ${i} of ${f.name}`)))
+    );
+  });
+  code.push_str(")");
+  result := match(sig_result(&f.sig), .Some(slot) => slot, .None => return(.Err(unprinted(Why.Form, `${f.name} is no function`))));
+  match(
+    try(c_type_of(n, &result)),
+    .None => if(symbol.result == "void", .Ok(CValue.Effect(code : code)), .Err(unprinted(Why.Abi, `${f.name} returns ${symbol.result}`))),
+    // `T*` and `T const *`: the prototype of a function that returns a
+    // reference has no `const`.
+    .Some(c_type) => if((symbol.result == c_type) || (t_slot_is_borrow(&result) && (symbol.result != "void")), .Ok(CValue.Code(code : code)), .Err(unprinted(Why.Abi, `${f.name} returns ${symbol.result}, not ${c_type}`)))
+  )
+});
+/// The call of `callee` with the operands `args`; `Effect` when it returns
+/// nothing.
+call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, callee : &Callee, args : OperandList, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))(
+  match(
+    callee,
+    .Direct(id) => {
+      f := body.fns.index(usize(id.*));
+      match(
+        &f.linkage,
+        .Yo => _direct(p, n, body, f, args),
+        .CSymbol(_) => .Err(_other("an extern function")),
+        .CHeader(_, _) => .Err(_other("a function of a C header")),
+        .Runtime(_) => .Err(_other("a function of the runtime"))
+      )
+    },
+    .Indirect(_, _) => .Err(_other("an indirect call")),
+    .Dyn(_, _) => .Err(_other("a call through a Dyn")),
+    .Closure(_, _, _, _) => .Err(_other("a closure's call")),
+    .Runtime(_, _) => .Err(_other("a call of the runtime"))
+  )
+);
+export(call);

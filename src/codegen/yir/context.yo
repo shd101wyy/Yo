@@ -1,0 +1,56 @@
+//! `CNames` over the compiler's codegen context: what the C printer of
+//! lowered bodies asks of the C program, answered by the registries and the
+//! leaf functions the tree emitter uses too, so that a program may mix the two
+//! function by function (plans/backlog/LOWERED_IR.md §8.2).
+{ String } :: import("std/string");
+{ replace } :: import("std/mem");
+{ Emitter } :: import("../../emitter.yo");
+{ Token } :: import("../../token.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ get_func_type, is_closure_fn } :: import("../../function-value.yo");
+{ get_type_string, c_symbol_name } :: import("../utils/index.yo");
+{ FunctionGenerationContext } :: import("../functions/context.yo");
+{ should_skip_function_codegen, emitted_return_type_string, fn_value_c_name } :: import("../functions/declarations.yo");
+{ generate_drop_code_for_value, define_drop_fn } :: import("../exprs/drop-dup.yo");
+{ panic_site_text } :: import("../exprs/panic.yo");
+{ CNames, CSymbol } :: import("./names.yo");
+/// The function a call of `instance` names, when a definition of it is
+/// printed.
+_fn_symbol :: (fn(context : &mut FunctionGenerationContext, instance : &String, ensures(match(&r, .Some(s) => (s.name.len() > usize(0)), .None => true))) -> (r : Option(CSymbol)))({
+  entry := match(context.base.get_function_entry(instance), .Some(found) => found, .None => return(.None));
+  if((entry.c_name.len() == usize(0)) || should_skip_function_codegen(instance, &entry.c_name, &entry.value), {
+    return(.None);
+  });
+  result := match(emitted_return_type_string(instance, &mut context.base), .Some(text) => text, .None => return(.None));
+  .Some(CSymbol(name : entry.c_name.clone(), sig : get_func_type(instance), result : result, takes_captures : is_closure_fn(instance)))
+});
+/// The drop glue of `ty`, defined on its first use (`CNames.drop_glue`). Two
+/// types that share a C type get two names, told apart by a number in the
+/// order of first use.
+_drop_glue :: (fn(context : &mut FunctionGenerationContext, ty : &TypeValue, ensures(name.starts_with("__yo_drop_glue_"))) -> (name : String))({
+  key := type_key(ty);
+  match(context.base.drop_glue_names.get(&key).cloned(), .Some(known) => return(known), .None => ());
+  c_type := get_type_string(ty, &mut context.base);
+  name := `__yo_drop_glue_${context.base.drop_glue_names.len()}_${c_symbol_name(&c_type)}`;
+  // Named before its body is made: a field may reach this type again.
+  _before := context.base.drop_glue_names.insert(key, name.clone());
+  saved := replace(&mut context.base.emitter, Emitter.new());
+  rest := generate_drop_code_for_value(&`(*__yo_v)`, ty, context);
+  if(rest.len() > usize(0), {
+    context.base.emitter.emit_string_line(&`${rest};`);
+  });
+  scratch := replace(&mut context.base.emitter, saved);
+  define_drop_fn(&name, &c_type, &scratch, context);
+  name
+});
+impl(
+  FunctionGenerationContext,
+  CNames(
+    type_c_name : ((self : &mut Self, ty : &TypeValue) -> get_type_string(ty, &mut self.base)),
+    fn_symbol : ((self : &mut Self, instance : &String) -> _fn_symbol(self, instance)),
+    fn_value : ((self : &mut Self, instance : &String) -> fn_value_c_name(instance, &mut self.base)),
+    drop_glue : ((self : &mut Self, ty : &TypeValue) -> _drop_glue(self, ty)),
+    panic_site : ((self : &Self, at : &Token) -> panic_site_text(at))
+  )
+);

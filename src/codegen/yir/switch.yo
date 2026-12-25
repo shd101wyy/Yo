@@ -1,0 +1,254 @@
+//! Which printer writes a function (plans/backlog/LOWERED_IR.md §14.4 step 2,
+//! §16.3 R4): `YO_EMIT_VIA=tree|auto|yir`, read once.
+//!
+//! - `tree`, the default: the tree emitter alone. Nothing here runs.
+//! - `auto`: the C printer from the lowered body, and the tree emitter for a
+//!   body it has no text for, counted with every reason.
+//! - `yir`: the C printer alone. A function it leaves is an error.
+//!
+//! The printers are a list, tried in order (`_printers`). The LLVM printer is
+//! one more entry, in front, when `YO_BACKEND` asks for it.
+//!
+//! The counts are printed on stderr when the functions are written, for `auto`
+//! and `yir`:
+//!
+//! ```text
+//! [emit] yir: printed 12 of 340
+//! [emit] yir: left check: 201, alone 88
+//! ```
+//!
+//! `left check: 201, alone 88`: 201 bodies hold a `check`, and 88 of them hold
+//! nothing else the printer has no text for. `YO_EMIT_REPORT=1` adds a line
+//! for each reason of each body.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
+{ eprint, eprintln } :: import("std/fmt");
+{ panic } :: import("std/assert");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
+{ debug_knob } :: import("../../utils.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ Body, token_position } :: import("../../yir/body.yo");
+{ Kept, kept_key, yir_take_kept } :: import("../../evaluator/yir-build/build.yo");
+{ FunctionGenerationContext } :: import("../functions/context.yo");
+{ emitted_return_type_string, prototype_param_name } :: import("../functions/declarations.yo");
+{ codegen_user_error } :: import("../constants.yo");
+{ Why, why_name, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ CLine } :: import("./core.yo");
+{ CFrame, print_body } :: import("./printer.yo");
+import("./context.yo");
+/// The three answers of `YO_EMIT_VIA`.
+EmitVia :: enum(Tree, Auto, Yir);
+derive(EmitVia, Copy, Clone, Eq(EmitVia));
+emit_via_of :: (fn(value : &Option(String), ensures(value.is_some() || (via == .Some(EmitVia.Tree)))) -> (via : Option(EmitVia)))(
+  match(
+    value,
+    .None => .Some(EmitVia.Tree),
+    .Some(v) => cond(
+      (v.* == "tree") => .Some(EmitVia.Tree),
+      (v.* == "auto") => .Some(EmitVia.Auto),
+      (v.* == "yir") => .Some(EmitVia.Yir),
+      true => .None
+    )
+  )
+);
+(g_via : EmitVia) = match(emit_via_of(&debug_knob(`YO_EMIT_VIA`)), .Some(via) => via, .None => panic("YO_EMIT_VIA is tree, auto or yir"));
+/// A printer of one function.
+_By :: enum(
+  /// C from the lowered body.
+  Yir,
+  /// The tree emitter (`generate_function_body`).
+  Tree
+);
+derive(_By, Copy, Clone, Eq(_By));
+/// The printers `via` tries, in order.
+_printers :: (fn(via : EmitVia, ensures(list.len() > usize(0))) -> (list : ArrayList(_By)))(
+  match(
+    via,
+    .Tree => ArrayList(_By).from([_By.Tree,]),
+    .Auto => ArrayList(_By).from([_By.Yir, _By.Tree]),
+    .Yir => ArrayList(_By).from([_By.Yir,])
+  )
+);
+// ---------------------------------------------------------------------------
+// The counts
+// ---------------------------------------------------------------------------
+/// How many bodies hold what `why` names, and how many of them nothing else.
+_Left :: struct(why : String, bodies : usize, alone : usize);
+derive(_Left, Clone);
+_Report :: struct(functions : usize, printed : usize, left : ArrayList(_Left));
+derive(_Report, Clone);
+_new_report :: (fn(ensures(r.functions == usize(0))) -> (r : _Report))(_Report(functions : usize(0), printed : usize(0), left : ArrayList(_Left).new()));
+(g_report : RefCell(_Report)) = RefCell(_Report).new(_new_report());
+/// The key `missing` is counted under. The bodies without a lowered form are
+/// told apart by the lowering's own reason.
+_left_key :: (fn(missing : &Unprinted, ensures(key.len() > usize(0))) -> (key : String))(
+  if(missing.why == Why.Unlowered, `unlowered (${missing.detail})`, String.from(why_name(missing.why)))
+);
+/// The keys of `missing`, each once.
+_left_keys :: (fn(missing : &ArrayList(Unprinted), ensures(keys.len() <= missing.len())) -> (keys : ArrayList(String)))({
+  mut(keys) := ArrayList(String).new();
+  for(missing, m => {
+    key := _left_key(m);
+    if(!keys.contains(&key), {
+      keys.push(key);
+    });
+  });
+  keys
+});
+/// Count one body the printer left for `keys`.
+_count_left :: (fn(report : &mut _Report, keys : &ArrayList(String), ensures(report.functions == (old(report.functions) + usize(1)))) -> unit)({
+  report.functions = (report.functions + usize(1));
+  alone := if(keys.len() == usize(1), usize(1), usize(0));
+  for(keys, key => {
+    (mut(at) : Option(usize)) = .None;
+    for(report.left.indices(), i => {
+      if(report.left.index(i).why == key.*, {
+        at = .Some(i);
+      });
+    });
+    match(
+      at,
+      .Some(i) => {
+        report.left(i).bodies = (report.left(i).bodies + usize(1));
+        report.left(i).alone = (report.left(i).alone + alone);
+      },
+      .None => report.left.push(_Left(why : key.clone(), bodies : usize(1), alone : alone))
+    );
+  });
+});
+/// Print the counts of the run and begin new ones. Nothing under `tree`.
+print_emit_report :: (fn() -> unit)({
+  if(g_via == EmitVia.Tree, {
+    return(());
+  });
+  report := g_report.with(r => r.clone());
+  g_report.with_mut(r => {
+    r.* = _new_report();
+  });
+  mut(text) := `[emit] yir: printed ${report.printed} of ${report.functions}\n`;
+  mut(rows) := report.left.clone();
+  rows.sort_by((a, b) => b.bodies.cmp(&a.bodies));
+  for(&rows, row => {
+    text.push_str(`[emit] yir: left ${row.why}: ${row.bodies}, alone ${row.alone}\n`.as_str());
+  });
+  eprint(&text);
+});
+// ---------------------------------------------------------------------------
+// The bodies
+// ---------------------------------------------------------------------------
+/// What the lowering kept (`yir_take_kept`), by root: one entry for each
+/// instance of the root. An entry leaves the table when its function is
+/// written.
+(g_bodies : RefCell(HashMap(ExprId, ArrayList(Kept)))) = RefCell(HashMap(ExprId, ArrayList(Kept))).new(HashMap(ExprId, ArrayList(Kept)).new());
+/// Add `entry` to the entries of its root, in the place of one of the same
+/// instance: a body evaluated again is the one the later evaluation left.
+_add_entry :: (fn(table : &mut HashMap(ExprId, ArrayList(Kept)), entry : Kept, ensures(table.len() >= old(table.len()))) -> unit)({
+  key := kept_key(&entry);
+  mut(entries) := match(table.remove(&key.root), .Some(found) => found, .None => ArrayList(Kept).new());
+  (mut(at) : Option(usize)) = .None;
+  for(entries.indices(), i => {
+    if(kept_key(entries.index(i)).instance == key.instance, {
+      at = .Some(i);
+    });
+  });
+  match(
+    at,
+    .Some(i) => {
+      entries(i) = entry;
+    },
+    .None => entries.push(entry)
+  );
+  _none := table.insert(key.root, entries);
+});
+/// The lowered body of the function whose body is rooted at `root`, or why
+/// there is none.
+///
+/// Every specialization has nodes of its own (`BodyKey`), so a root has one
+/// entry. Two entries would be two instances, and nothing at the emission says
+/// which one is being written: that function goes to the tree emitter, under a
+/// reason of its own.
+_body_of :: (fn(root : ExprId) -> Result(Body, Unprinted))({
+  // Codegen evaluates bodies too: what they left joins the table.
+  fresh := yir_take_kept();
+  entries := g_bodies.with_mut({ fresh, root }(table) => {
+    for(fresh, entry => _add_entry(table, entry));
+    table.remove(&root)
+  });
+  mut(found) := match(entries, .Some(list) => list, .None => return(.Err(unprinted(Why.Unlowered, String.from("not judged")))));
+  if(found.len() > usize(1), {
+    return(.Err(unprinted(Why.Unlowered, String.from("two instances share the root"))));
+  });
+  match(
+    found.pop(),
+    .Some(.Lowered(body, leaks)) => if(leaks, .Err(unprinted(Why.Unlowered, String.from("a finding of rule V8"))), .Ok(body)),
+    .Some(.Not(_, _, _, why)) => .Err(unprinted(Why.Unlowered, why)),
+    .None => .Err(unprinted(Why.Unlowered, String.from("not judged")))
+  )
+});
+// ---------------------------------------------------------------------------
+// One function
+// ---------------------------------------------------------------------------
+/// The lines of the function, or why it is left.
+_print :: (fn(root : &AstExpr, func_id : &String, function_type : &TypeValue, context : &mut FunctionGenerationContext, ensures(match(&r, .Ok(_) => true, .Err(missing) => (missing.len() > usize(0))))) -> (r : Result(ArrayList(CLine), ArrayList(Unprinted))))({
+  body := match(_body_of(ast_expr_id(root)), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
+  labels := match(function_type, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Err(ArrayList(Unprinted).from([unprinted(Why.Form, String.from("no function type")),]))));
+  mut(names) := ArrayList(String).new();
+  for(body.signature.params.indices(), i => {
+    names.push(prototype_param_name(&labels, i));
+  });
+  result := match(emitted_return_type_string(func_id, &mut context.base), .Some(text) => text, .None => String.from("void"));
+  frame := CFrame(sig : Rc.clone(function_type), param_names : names, result : result);
+  print_body(dyn(context), &body, &frame)
+});
+/// Write the body of the function `c_name`, whose tree is `root`, from its
+/// lowered form. False when nothing was written and the tree emitter has to:
+/// under `tree` always.
+print_function_via_yir :: (fn(root : &AstExpr, func_id : &String, function_type : &TypeValue, c_name : &String, context : &mut FunctionGenerationContext, ensures(!written || (g_via != EmitVia.Tree))) -> (written : bool))({
+  for(_printers(g_via), by => {
+    match(
+      by,
+      .Tree => return(false),
+      .Yir => match(
+        _print(root, func_id, function_type, context),
+        .Ok(lines) => {
+          _write(&lines, context);
+          g_report.with_mut(r => {
+            r.functions = (r.functions + usize(1));
+            r.printed = (r.printed + usize(1));
+          });
+          return(true);
+        },
+        .Err(missing) => {
+          keys := _left_keys(&missing);
+          g_report.with_mut({ keys }(r) => _count_left(r, &keys));
+          if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
+            for(&missing, m => {
+              eprintln(`[emit] yir: left ${c_name} at ${token_position(&ast_expr_token(root))}: ${why_name(m.why)}: ${m.detail}`);
+            });
+          });
+          if(g_via == EmitVia.Yir, {
+            codegen_user_error(&ast_expr_token(root), &`YO_EMIT_VIA=yir: the function ${c_name} is not printed from its lowered body: ${why_name(missing(usize(0)).why)}: ${missing(usize(0)).detail}`);
+          });
+        }
+      )
+    );
+  });
+  // Under `yir`: the error stands, and no other printer is asked.
+  true
+});
+/// Write `lines` to the code section, each under the source position of its
+/// statement.
+_write :: (fn(lines : &ArrayList(CLine), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
+  em := &mut context.base.emitter;
+  // The tree emitter's record of open blocks and declared names, which it
+  // reads back from the text.
+  em.declared_ref = .None;
+  em.scope_ref = .None;
+  for(lines, l => {
+    match(&l.at, .Some(at) => em.set_yo_line_position(&at.*.*.module_path.*, at.*.*.row), .None => ());
+    em.emit_string_line(&l.text);
+  });
+});
+export(EmitVia, emit_via_of, print_function_via_yir, print_emit_report);
