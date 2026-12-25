@@ -52,7 +52,7 @@ A type can have the following **Kind**:
 - `ulong` (C unsigned long type)
 - `longlong` (C long long type)
 - `ulonglong` (C unsigned long long type)
-- `longdouble` (C long double type)
+- `longdouble` (C long double type). Its precision is the target's: 64 bits on x86-64 Linux and macOS, 113 on arm64 Linux and wasm32, and 53, a `double`, on arm64 macOS and with Microsoft's C compiler
 - `void` (C void type, mainly used for pointers like `*(void)`)
 
 #### Type universes:
