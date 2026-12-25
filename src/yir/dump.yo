@@ -12,8 +12,8 @@
 //!
 //! The layout, top to bottom: the header; the key; the signature's locals;
 //! the named origins and what is known between them; `assumed`, the written
-//! clauses, the externs (a callee or a C object with its linkage) and the
-//! loops, when the body has any; the rejections; one
+//! clauses, the externs (a callee or a C object with its linkage), the
+//! `asm` blocks and the loops, when the body has any; the rejections; one
 //! line a local; the regions indented, each with its statement range, and
 //! one line a statement with its provenance in the last two columns (the
 //! reason, when any statement has one, and the position).
@@ -52,9 +52,11 @@
   loop_row,
   token_position,
   Linkage,
-  linkage_is_extern
+  linkage_is_extern,
+  AsmBlock
 }
 :: import("./body.yo");
+{ callee_sig } :: import("./place-type.yo");
 // The name functions below have no `ensures`: a function with one cannot
 // return a `&(str, static)` literal
 // (issues/2026-12-22-a-string-literal-body-under-an-ensures-has-type-str.md).
@@ -318,6 +320,58 @@ linkage_text :: (fn(body : &Body, linkage : &Linkage, ensures(text.len() >= usiz
     .Runtime(symbol) => `runtime ${symbol}`
   )
 );
+/// The rows of an `asm` block as the dump prints them under its header line:
+/// the template in pieces, one line an operand, the clobbers, the options.
+_asm_text :: (fn(block : &AsmBlock, ensures(text.starts_with("    template") && text.ends_with("\n"))) -> (text : String))({
+  mut(text) := String.from("    template");
+  (mut(i) : usize) = usize(0);
+  while(i < block.pieces.len(), i = (i + usize(1)), {
+    match(
+      &block.pieces(i),
+      .Text(literal) => text.push_str(` text(${literal.replace("\n", "\\n")})`.as_str()),
+      .Operand(index, modifier) => text.push_str(match(modifier, .Some(m) => ` {${index.*}:${m}}`, .None => ` {${index.*}}`).as_str())
+    );
+  });
+  text.push_str("\n");
+  i = usize(0);
+  while(i < block.operands.len(), i = (i + usize(1)), {
+    operand := block.operands.index(i);
+    direction := match(operand.direction, .In => "in", .Out => "out", .LateOut => "lateout", .InOut => "inout", .InLateOut => "inlateout", .Const => "const", .Sym => "sym");
+    text.push_str(`    operand ${i} ${direction}`.as_str());
+    match(&operand.name, .Some(name) => text.push_str(` "${name}"`.as_str()), .None => ());
+    match(
+      &operand.place,
+      .Class(name) => text.push_str(` class ${name}`.as_str()),
+      .Register(name) => text.push_str(` register ${name}`.as_str()),
+      .Raw(constraint) => text.push_str(` raw ${constraint}`.as_str()),
+      .Nowhere => ()
+    );
+    match(operand.input, .Some(at) => text.push_str(`  in ${at}`.as_str()), .None => ());
+    match(operand.output, .Some(at) => text.push_str(`  out ${at}`.as_str()), .None => ());
+    text.push_str("\n");
+  });
+  if(block.clobbers.len() > usize(0), {
+    text.push_str("    clobbers");
+    i = usize(0);
+    while(i < block.clobbers.len(), i = (i + usize(1)), {
+      match(&block.clobbers(i), .Name(name) => text.push_str(` ${name}`.as_str()), .Abi(name) => text.push_str(` abi(${name})`.as_str()));
+    });
+    text.push_str("\n");
+  });
+  o := block.options;
+  if(o.pure || o.intel_syntax || o.noreturn || o.nomem || o.readonly || o.nostack || o.preserves_flags, {
+    text.push_str("    options");
+    text.push_str(if(o.pure, " pure", ""));
+    text.push_str(if(o.intel_syntax, " intel_syntax", ""));
+    text.push_str(if(o.noreturn, " noreturn", ""));
+    text.push_str(if(o.nomem, " nomem", ""));
+    text.push_str(if(o.readonly, " readonly", ""));
+    text.push_str(if(o.nostack, " nostack", ""));
+    text.push_str(if(o.preserves_flags, " preserves_flags", ""));
+    text.push_str("\n");
+  });
+  text
+});
 /// The operands of a list, separated by `, `.
 _operands_text :: (fn(body : &Body, list : OperandList, ensures((list.count > u32(0)) || (text.len() == usize(0)))) -> (text : String))({
   mut(text) := String.new();
@@ -339,7 +393,14 @@ _callee_text :: (fn(body : &Body, callee : &Callee, ensures(text.len() >= usize(
   match(
     callee,
     .Direct(f) => match(body.fns.get(usize(f.*)), .Some(found) => found.name.clone(), .None => `fn?${f.*}`),
-    .Indirect(target) => `indirect(${operand_text(body, target.*)})`,
+    .Indirect(target, def_sig) => {
+      written := type_to_string_for_message(def_sig);
+      own := match(callee_sig(body, callee), .Ok(sig) => type_to_string_for_message(&sig), .Err(_) => written.clone());
+      cond(
+        (written == own) => `indirect(${operand_text(body, target.*)})`,
+        true => `indirect(${operand_text(body, target.*)}, written ${written})`
+      )
+    },
     .Dyn(member, recv) => match(
       body.members.get(usize(member.*)),
       .Some(found) => `dyn(${found.label}, ${operand_text(body, recv.*)})`,
@@ -655,6 +716,14 @@ dump_body :: (fn(body : &Body, ensures(text.len() > usize(0))) -> (text : String
   });
   if(unnamed && !body.externs_named, {
     text.push_str("  externs not named\n");
+  });
+  // The `asm` blocks: what each is beside the values and places its
+  // statement lists.
+  (mut(ai) : usize) = usize(0);
+  while(ai < body.asms.len(), ai = (ai + usize(1)), {
+    block := body.asms.index(ai);
+    text.push_str(match(body.consts.get(usize(block.template)), .Some(c) => `  asm ${c.text}\n`, .None => `  asm ?${block.template}\n`).as_str());
+    text.push_str(_asm_text(block).as_str());
   });
   (mut(wi) : usize) = usize(0);
   while(wi < body.loops.len(), wi = (wi + usize(1)), {
