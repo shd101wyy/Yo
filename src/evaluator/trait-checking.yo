@@ -18,7 +18,7 @@ pragma(Pragma.AllowUnsafe);
 { HashMap } :: import("std/collections/hash-map");
 { AnyError } :: import("std/error");
 { panic } :: import("std/assert");
-{ TypeValue, TypeValueNode, FuncMeta, t_refine_inner, no_types, no_labels, SharedList, shared_list, slot_pointee_at, slot_pointees, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, fn_param_slots, TYPE_WALK_MAX_DEPTH } :: import("../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, t_refine_inner, no_types, no_labels, SharedList, shared_list, slot_pointee_at, slot_pointees, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, fn_param_slots, fn_result_slot, TYPE_WALK_MAX_DEPTH } :: import("../types/definitions.yo");
 {
   is_function_type,
   is_some_type,
@@ -91,7 +91,7 @@ pragma(Pragma.AllowUnsafe);
 { expr_info_table_get, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
 { result_chain_leaves_into, type_argument_is_invariant, _unlabeled_value } :: import("./utils.yo");
 { format_error_message_with_help, with_code } :: import("../error.yo");
-{ AstExpr, ast_expr_is_fn_call_of, ast_expr_strip_borrow_marker } :: import("../expr.yo");
+{ AstExpr, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_strip_borrow_marker } :: import("../expr.yo");
 { raise_flow_violation } :: import("../types/flowability.yo");
 { E_ORIGIN_MISMATCH, E_TRAIT_NOT_IMPLEMENTED } :: import("../diagnostics.yo");
 {
@@ -3233,10 +3233,14 @@ _param_mode_spelling :: (fn(label : &String, ty : &Option(TypeValue), is_ref : b
 ///   * a concrete `fn(...)` slot (no type variable anywhere in it) against a
 ///     concrete argument, by `are_types_compatible`: the whole signature, so
 ///     a function returning `i32` or a non-function cannot fill a slot whose
-///     type says otherwise. Generic slots bind by synthesis and are left to it.
-/// A closure LITERAL adopts the slot's modes when it is typed against it, so
-/// it always agrees.
-function_value_slot_mismatch :: (fn(expected : &TypeValue, given : &TypeValue) -> Option(String))({
+///     type says otherwise. Generic slots bind by synthesis and are left to it;
+///   * a concrete `Fn(...)` slot (`Impl(Fn(...))`, `Dyn(Fn(...))`) against the
+///     concrete signature of a function or a closure, the same way.
+/// A closure LITERAL (`is_slot_typed_literal`) adopts the slot's modes when it
+/// is typed against it, so it always agrees; so do its parameter types, which
+/// `evaluate_anonymous_function_implementation` compares where they are
+/// written, and only its result is judged here.
+function_value_slot_mismatch :: (fn(expected : &TypeValue, given : &TypeValue, given_is_literal : bool) -> Option(String))({
   match(
     _sig_modes_of(expected),
     .Some(fm_e) => match(
@@ -3271,8 +3275,38 @@ function_value_slot_mismatch :: (fn(expected : &TypeValue, given : &TypeValue) -
   && !are_types_compatible(given, expected), {
     return(Option(String).Some(String.from("")));
   });
+  // An `Fn(...)` slot is called with ITS parameters and its result is read at
+  // ITS type, so a function value or a closure typed with another signature
+  // does not fill it.
+  if(!is_function_type(expected), {
+    match(
+      _signature_func_of(expected),
+      .Some(slot_sig) => match(
+        _signature_func_of(given),
+        .Some(own_sig) => if((get_all_some_types(&slot_sig).len() == usize(0)) && (get_all_some_types(&own_sig).len() == usize(0)), {
+          slot_result := fn_result_slot(&slot_sig);
+          own_result := fn_result_slot(&own_sig);
+          fills := if(
+            given_is_literal,
+            t_slot_is_borrow(&slot_result) || t_slot_is_borrow(&own_result) || are_types_compatible(&own_result, &slot_result),
+            are_types_compatible(&own_sig, &slot_sig)
+          );
+          if(!fills, {
+            return(Option(String).Some(String.from("")));
+          });
+        }),
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
   Option(String).None
 });
+/// Is `e` a function or closure literal (`x => …`, `x -> …`), whose parameters
+/// take their types from the slot it is written in?
+is_slot_typed_literal :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  ast_expr_is_fn_call_of(e, "=>", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, "->", Option(usize).Some(usize(2)))
+);
 /// The function type a function-typed slot or value stands for: a `fn(...)`
 /// type itself, or the call signature of the `Fn(...)` trait an
 /// `Impl(Fn(...))`, a `Dyn(Fn(...))` or a closure carries.
@@ -4096,7 +4130,7 @@ export(is_coroutine_trait, coroutine_bound_text);
 export(type_implements_fn);
 export(resolve_assoc_type_for_target);
 export(extract_fn_trait_from_type);
-export(type_is_callable_shaped, fn_constrained_param_requires_callable, fn_argument_not_callable_message, function_value_slot_mismatch, function_value_origin_mismatch, raise_function_value_origin_mismatch);
+export(type_is_callable_shaped, fn_constrained_param_requires_callable, fn_argument_not_callable_message, function_value_slot_mismatch, is_slot_typed_literal, function_value_origin_mismatch, raise_function_value_origin_mismatch);
 export(impl_param_unmet_trait, impl_argument_unmet_trait_message, bound_origin_tie_reason, FunctionArgMarkers, judge_function_argument_markers);
 export(type_implements_future);
 export(type_contains_some_type_for_codegen_param);
