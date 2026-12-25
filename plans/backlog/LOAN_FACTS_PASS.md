@@ -429,6 +429,17 @@ once, by `relate`. There is no table of "what a payload holds".
   written it got a fresh variable and nothing else, and `s.split_whitespace().collect(ArrayList(&str))` held no loan
   of `s`. `result_unions` (`relate.yo`) is the one answer to both rows, for the body and for the call. A closure's
   capture record counts as one parameter.
+- **A type variable that a bound says is an associated type (added 2026-12-26)**: `A` in `where(I <: Iterator(Item :=
+  A))`. A function has an `A` only out of the `I` it was given, and the impl of `I` writes what that is: `Item : &(T, p)`
+  for `ArrayListIter(T, p)`. So a position of `A` holds what `I` holds at the positions the impl names there, and not
+  everything `I` holds: the item's own reference holds the loan of the list, and the `text : &(str, q)` of a token in
+  it holds `q` alone. As first written the loan of the list was in both, and `for(ts.iter().enumerate(), e =>
+  out.push(e.1.text))` was a false E0923. `associated_origins` (`relate.yo`) follows the positions, through the bounds of
+  the impl itself for an adapter of an adapter; the evaluator's registry gives the impl as it is written
+  (`associated_type_written`), never a specialization's. `result_unions` and `bound_stores` take the answer, so the body's
+  rows and the call's flows stay one. Where the impl is not known, or writes an elided origin, the position holds
+  everything as before. Rows: `element-origin-behind-a-pointer-enumerate-pos`, `review/adapters-of-adapters-item{,-pos}`,
+  `review/enumerate-item-reference-outlives-the-list`.
 - **At a call.** The signature read is the **definition's** (`original_func_value`), never a specialization's
   slots (class S). Each declared origin parameter, each elided position and each position of a type argument gets
   one fresh variable for the call; every operand's type is related to its instantiated parameter type and the
