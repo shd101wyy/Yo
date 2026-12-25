@@ -416,6 +416,49 @@ derive(AggregateKind, Copy, Clone, Eq(AggregateKind));
 /// An rvalue states its result type, and rule V4 checks it against the
 /// operator. The census of the `BF_*` heads
 /// (`src/evaluator/yir-build/kinds.yo`) asks for additions.
+///
+/// **What each operator means.** No operator has a meaning that the
+/// target's C compiler chooses: a reader that writes C gets these meanings
+/// from C and `-fwrapv`, and any other reader writes each one out. Two
+/// things only C answers: the cast `Foreign`, and a `SizeOf` or `AlignOf`
+/// constant of an extern C type. The width and signedness of a C interop
+/// integer (`int`, `long`, `char`) and the format of `long double` are the
+/// target's, one answer for each triple, and no compiler's choice.
+///
+/// - Integers are two's complement at the width of their type. `Add`,
+///   `Sub`, `Mul` and `Neg` give the low bits of the exact result, for a
+///   signed type too. `AddFits`, `SubFits` and `MulFits` have no trap and
+///   no wrap: they are the truth of "the exact result is a value of the
+///   type".
+/// - `Div` rounds toward zero and `Rem` is what it leaves, with the sign of
+///   the dividend. A zero divisor never reaches either, nor does `MIN` with
+///   `-1` reach a signed one: the lowering puts a `check(div-zero)` and, for
+///   a signed type, a `check(overflow)` before them. A reader that drops a
+///   check it has proved may then rely on the operands it proved, and on
+///   nothing else: where no check stands and none was proved, the operator
+///   has no meaning at those operands, and a printer must not invent one.
+/// - `Shl` drops the bits shifted out and fills with zero. `Shr` fills with
+///   zero on an unsigned type and with the sign bit on a signed one
+///   (arithmetic). A count below zero or of the width or more never reaches
+///   them: `check(shift)` stands before, under the rule above.
+/// - `BitAnd`, `BitOr`, `BitXor` and `BitNot` are bitwise on integers; on
+///   `bool` the first three are the logical ones without a short circuit,
+///   and `Not` is the other value.
+/// - `f32` and `f64` are IEEE 754 binary32 and binary64, round to nearest
+///   even, no trap: `Div` by zero is an infinity or a NaN and `Rem` is C's `fmod`.
+///   `Eq` to `Ge` are the ordered comparisons, false when an operand is a
+///   NaN, and `Ne` is true then.
+/// - `Eq` to `Ge` on two integers compare their values in the type's
+///   signedness; on `bool`, false is below true; on two raw pointers they
+///   compare the ADDRESSES as unsigned numbers, whatever objects the two
+///   point into (a comparison of pointers is safe code).
+/// - `PtrAdd` and `PtrSub` move the address by the count times the
+///   pointee's size. The result is inside the object the operand points
+///   into, or one element past its end: the `unsafe(...)` that wrote the
+///   operation promised so, and outside that the operator has no meaning.
+///   `PtrDiff` takes two pointers into one object and is the exact count of
+///   elements between them; two that are not a whole number of elements
+///   apart, or not of one object, have none.
 PrimOp :: enum(
   Add,
   Sub,
@@ -465,6 +508,25 @@ derive(PrimOp, Copy, Clone, Eq(PrimOp));
 /// over `pid_t : Type`): the C compiler converts the value, and the body
 /// does not know the extern type's width or class, so it is none of the
 /// numeric kinds and not the same bytes.
+///
+/// **What each numeric conversion means**, by the same rule as the
+/// operators: none is left to the target's C compiler but `Foreign`.
+///
+/// - `IntToInt` to a narrower type keeps the low bits; to a wider one it
+///   extends by the SOURCE's signedness (zero for unsigned, the sign bit for
+///   signed); at one width it keeps the bits.
+/// - `IntToFloat` is the nearest float, ties to even. `FloatToFloat`
+///   widens exactly and narrows to the nearest, ties to even; a value
+///   beyond the narrower type's range is an infinity, and a NaN stays one.
+/// - `FloatToInt` rounds toward zero and SATURATES: a value below the
+///   type's `MIN` is `MIN`, one above its `MAX` is `MAX`, and a NaN is 0.
+///   It never traps and has no undefined operand.
+/// - `BoolToInt` is 0 for false and 1 for true.
+/// - `PtrToInt` is the address as a number of the pointer's width and
+///   `IntToPtr` the pointer whose address the number is. What may be read
+///   or written through an `IntToPtr` result is the `unsafe(...)` code's
+///   to know; the conversion itself has every operand.
+/// - `PtrToPtr`, `RefToPtr` and `Transparent` keep the bits.
 CastKind :: enum(
   IntToInt,
   IntToFloat,
