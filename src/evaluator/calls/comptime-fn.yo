@@ -22,11 +22,11 @@ pragma(Pragma.AllowUnsafe);
 { AstExpr, ast_expr_token, ast_expr_id, ast_expr_to_string, ast_expr_is_atom_of, make_err_expr, clone_expr_fresh_ids, next_global_expr_id } :: import("../../expr.yo");
 { register_type_display_name, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_shape_epoch, type_to_string } :: import("../../types/string.yo");
 { panic } :: import("std/assert");
-{ trait_instance_key, integer_argument_text, OPEN_VALUE_ARGUMENT } :: import("../../types/type-key.yo");
+{ trait_instance_key, no_value_bindings, integer_argument_text } :: import("../../types/type-key.yo");
 { ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_value_args, register_trait_instance, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
 { Variable, Environment, snapshot_env, get_variables_from_env, value_cell_of } :: import("../../env.yo");
 { TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
-{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
+{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_values_differ, some_binder_kind_name, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
@@ -275,7 +275,7 @@ _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> b
   if((a_sid.len() > usize(0)) && (b_sid.len() > usize(0)), {
     a_cf := match(lookup_struct_ctor_fid(&a_sid), .Some(f) => f, .None => String.from(""));
     b_cf := match(lookup_struct_ctor_fid(&b_sid), .Some(f) => f, .None => String.from(""));
-    if((a_cf.len() > usize(0)) && (a_cf == b_cf), {
+    if((a_cf.len() > usize(0)) && (a_cf == b_cf) && !nominal_values_differ(&a_sid, &b_sid), {
       a_ta := match(aty, Rc(.Struct({ type_arguments : t })) => Rc.clone(t), _ => no_types());
       b_ta := match(bty, Rc(.Struct({ type_arguments : t })) => Rc.clone(t), _ => no_types());
       if((a_ta.len() == b_ta.len()) && (a_ta.len() > usize(0)), {
@@ -300,7 +300,7 @@ _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> b
   if((a_eid.len() > usize(0)) && (b_eid.len() > usize(0)), {
     a_ecf := lookup_enum_cfid(&a_eid);
     b_ecf := lookup_enum_cfid(&b_eid);
-    if((a_ecf.len() > usize(0)) && (a_ecf == b_ecf), {
+    if((a_ecf.len() > usize(0)) && (a_ecf == b_ecf) && !nominal_values_differ(&a_eid, &b_eid), {
       a_vf := match(aty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
       b_vf := match(bty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
       if(a_vf.len() == b_vf.len(), {
@@ -1019,11 +1019,15 @@ _ctor_result_is_own :: (
 /// (which is part of a type's identity) marked as the argument's own
 /// (`t_origin_of_argument`).
 _OriginTypeArgs :: struct(bindings : ArrayList(Variable), args : ArrayList(EvalValue), marked : ArrayList(EvalValue));
-/// A trait constructor's argument as `register_trait_value_args` records it: the
+/// A constructor's argument as `register_trait_value_args` and
+/// `register_nominal_value_args` record it: the
 /// text of a scalar, nothing for a type, and `OPEN_VALUE_ARGUMENT` for the rest.
 _trait_value_argument :: (fn(arg : &EvalValue, ensures(!r.is_empty() || !is_unknown_val(arg))) -> (r : String))(
   match(
     arg,
+    // A value parameter of a generic impl is a type variable where its receiver
+    // and its trait are evaluated.
+    Rc(.TypeVal(Rc(.SomeT({ id })))) => if(some_binder_kind_name(id).is_some(), String.from(OPEN_VALUE_ARGUMENT), String.new()),
     Rc(.TypeVal(_)) => String.new(),
     Rc(.IntLit(raw)) => integer_argument_text(raw),
     Rc(.BoolVal(_) | .FloatLit(_) | .StrLit(_)) => value_to_string(arg),
@@ -1034,6 +1038,11 @@ _trait_value_argument :: (fn(arg : &EvalValue, ensures(!r.is_empty() || !is_unkn
     _ => String.from(OPEN_VALUE_ARGUMENT)
   )
 );
+_value_arguments :: (fn(args : &ArrayList(EvalValue), ensures(r.len() == args.len())) -> (r : ArrayList(String)))({
+  out := ArrayList(String).new();
+  for(args, a => out.push(_trait_value_argument(a)));
+  out
+});
 /// The type arguments of a constructor's call that hold an origin, with their
 /// parameters' bindings in `callee_env`. None for a constructor of traits: a
 /// trait's members carry its arguments' origins (O7-c).
@@ -2019,6 +2028,7 @@ evaluate_comptime_fn_call :: (
         // (self-recursive shells, memoized embedders) — see expr-info.yo.
         register_struct_ctor_fid(sid.clone(), func_id_str.clone());
         stamp_struct_final_type_arguments(sid.clone(), &inst_type_args);
+        register_nominal_value_args(&sid, &_value_arguments(&all_arg_vals));
         register_struct_ctor_value(&func_id_str, function_value);
         stamped_name := if((sname.len() == usize(0)) && (ctfe_box_name.len() > usize(0)), ctfe_box_name.clone(), sname.clone());
         Rc.new(
@@ -2042,6 +2052,7 @@ evaluate_comptime_fn_call :: (
       // instance that reports the same arguments.
       Rc(.EnumT(eid, enm, evns, evfs, esvn, evfl, edis, eirs, eiar, etas)) => if((etas.len() == usize(0)) && ((inst_type_args.len() > usize(0)) && !eid.starts_with("enum_decl_")), {
         stamp_enum_final_type_arguments(eid.clone(), &inst_type_args, ctor_phantom_flags(func_id_str.clone(), inst_type_args.len()));
+        register_nominal_value_args(&eid, &_value_arguments(&all_arg_vals));
         Rc.new(EvalValueNode.TypeVal(Rc.new(TypeValueNode.EnumT(eid.clone(), enm.clone(), Rc.clone(evns), Rc.clone(evfs), esvn.clone(), Rc.clone(evfl), Rc.clone(edis), eirs, eiar, inst_type_args.clone()))))
       }, Rc.clone(return_value)),
       // Trait returns: record the constructor funcId so the generic-impl
@@ -2054,10 +2065,9 @@ evaluate_comptime_fn_call :: (
         .None => {
           register_trait_ctor_fid(ct_trait_id.clone(), func_id_str.clone());
           register_trait_type_args(ct_trait_id.clone(), &inst_type_args.*.items);
-          ct_values := ArrayList(String).new();
-          for(&all_arg_vals, av => ct_values.push(_trait_value_argument(av)));
+          ct_values := _value_arguments(&all_arg_vals);
           register_trait_value_args(ct_trait_id.clone(), &ct_values);
-          ct_instance := trait_instance_key(&func_id_str, &inst_type_args.*.items, &ct_values);
+          ct_instance := trait_instance_key(&func_id_str, &inst_type_args.*.items, &ct_values, &no_value_bindings());
           if(!ct_instance.is_empty(), {
             register_trait_instance(&ct_instance, &ct_trait_id);
           });

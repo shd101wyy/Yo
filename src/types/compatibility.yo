@@ -12,7 +12,7 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, fn_trait_base_serves } :: import("./definitions.yo");
-{ type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name } :: import("./creators.yo");
+{ type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name, nominal_values_differ } :: import("./creators.yo");
 { is_int_type, is_float_type, is_some_type, is_dyn_type, is_never_type, is_numeric_type, is_bool_type } :: import("./guards.yo");
 { type_to_string } :: import("./string.yo");
 { type_contains_some_type, get_all_some_types, resolve_cell_chain, is_bound_closure_identity } :: import("./utils.yo");
@@ -932,6 +932,9 @@ _compat_impl :: (
     Rc(.Struct({ id : aid, name : aname, field_labels : alabels, field_types : atypes, is_reference_semantics : aref, is_atomic_rc : aatomic, is_newtype : anew, constructor_func_id : acfid, type_arguments : ata })) => match(
       expected,
       Rc(.Struct({ id : eid, name : ename, field_labels : elabels, field_types : etypes, is_reference_semantics : eref, is_atomic_rc : eatomic, is_newtype : enew, constructor_func_id : ecfid, type_arguments : eta })) => cond(
+      // `_Grid(u8, 4)` is not `_Grid(u8, 5)`. Their type arguments, compared below,
+      // do not hold the value, and a field need not mention it.
+      ((acfid.len() > usize(0)) && (acfid.* == ecfid.*) && nominal_values_differ(aid, eid)) => false, 
       // Lenient: name equality, with EMPTY names as wildcards — types
       // reconstructed from values (type_of_eval_value) and pre-stamping
       // instantiations carry "" while `::`-bound types are now STAMPED
@@ -1256,6 +1259,8 @@ _compat_impl :: (
         // spelling: a module-level and a CTFE-minted rendition of ONE
         // declaration carry different ids and must keep comparing equal.
         enum_decls_differ(&aid, &eid) => false, 
+        // Nor is an enum over the value 4 one over 5.
+        nominal_values_differ(&aid, &eid) => false, 
         // Lenient mode: equal (or empty) names, EXCEPT when the variant
         // payloads disagree concretely — `Result(i32, AErr)` and
         // `Result(i32, BErr)` are both "Result" but carry different error

@@ -179,6 +179,8 @@ _mix_array_4 :: (fn(generic(X : Type), x : &X, where(X <: Mix(Array(u8, 4), usiz
 _mix_array_5 :: (fn(generic(X : Type), x : &X, where(X <: Mix(Array(u8, 5), usize(0)))) -> i32)(x.mix());
 _tag_0x4 :: (fn(generic(X : Type), x : &X, where(X <: Tag(usize(0x4)))) -> i32)(x.tag());
 _wrap_grid :: (fn(generic(X : Type), x : &X, where(X <: Wrap(_Grid(u8, usize(4))))) -> i32)(x.wrap());
+_wrap_grid_5 :: (fn(generic(X : Type), x : &X, where(X <: Wrap(_Grid(u8, usize(5))))) -> i32)(x.wrap());
+_wrap_u8 :: (fn(generic(X : Type), x : &X, where(X <: Wrap(u8))) -> i32)(x.wrap());
 test("the receiver's length is in the trait's argument", {
   a := Array(u8, 4)(u8(1), u8(2), u8(3), u8(4));
   b := Array(u8, 5)(u8(1), u8(2), u8(3), u8(4), u8(5));
@@ -196,11 +198,17 @@ test("the receiver's length is in the trait's argument", {
   comptime_expect_error(_tag_3(&a), "does not implement");
   comptime_expect_error((Array(u8, 4) <: Tag(usize(5))).tag(&a), "does not implement");
   assert(_wrap_grid(&a) == i32(6), "Wrap(_Grid(u8, 4))");
+  comptime_expect_error(_wrap_grid(&b), "does not implement");
+  assert(_wrap_grid_5(&b) == i32(6), "Wrap(_Grid(u8, 5))");
+  comptime_expect_error(_wrap_grid_5(&a), "does not implement");
+  comptime_expect_error(_wrap_u8(&a), "does not implement");
 });
 test("the value parameter of a nominal receiver is in the trait's argument", {
   g := _Grid(u8, usize(4))(cells : Array(u8, 4)(u8(1), u8(2), u8(3), u8(4)));
   h := _Grid(u8, usize(5))(cells : Array(u8, 5)(u8(1), u8(2), u8(3), u8(4), u8(5)));
   assert(_un_self(&g) == i32(3), "Un(Self)");
+  assert(_un_self(&h) == i32(3), "Un(Self), of the other length");
+  comptime_expect_error(_un_of(&g, &h), "does not implement");
   assert(_mix_array_4(&g) == i32(4), "Mix(Array(u8, 4), 0)");
   comptime_expect_error(_mix_array_4(&h), "does not implement");
   comptime_expect_error(_mix_array_5(&g), "does not implement");
@@ -209,12 +217,17 @@ test("the value parameter of a nominal receiver is in the trait's argument", {
   r := _Row(usize(4))(cells : Array(u8, 4)(u8(1), u8(2), u8(3), u8(4)));
   q := _Row(usize(5))(cells : Array(u8, 5)(u8(1), u8(2), u8(3), u8(4), u8(5)));
   assert(_un_self(&r) == i32(5), "one value parameter, Un(Self)");
+  assert(_un_self(&q) == i32(5), "one value parameter, Un(Self), of the other length");
+  comptime_expect_error(_un_of(&r, &q), "does not implement");
 });
 /// The bound's argument is over the function's own value parameter. The members of
 /// `Over` name the argument, or the two impls are one (E0612).
 Over :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(over : (fn(self : &Self) -> i32), with : (fn(self : &Self, a : &A) -> unit)));
 impl(_Plain, Over(Array(u8, 4))(over : (fn(self : &Self) -> i32)(i32(4)), with : (fn(self : &Self, a : &Array(u8, 4)) -> unit)(())));
 impl(_Plain, Over(Array(u8, 5))(over : (fn(self : &Self) -> i32)(i32(5)), with : (fn(self : &Self, a : &Array(u8, 5)) -> unit)(())));
+impl(_Plain, Over(_Grid(u8, usize(4)))(over : (fn(self : &Self) -> i32)(i32(14)), with : (fn(self : &Self, a : &_Grid(u8, usize(4))) -> unit)(())));
+impl(_Plain, Over(_Grid(u8, usize(5)))(over : (fn(self : &Self) -> i32)(i32(15)), with : (fn(self : &Self, a : &_Grid(u8, usize(5))) -> unit)(())));
+_over_grid :: (fn(generic(X : Type, N : usize), x : &X, _a : &Array(u8, N), where(X <: Over(_Grid(u8, N)))) -> i32)(x.over());
 _over :: (fn(generic(X : Type, N : usize), x : &X, _a : &Array(u8, N), where(X <: Over(Array(u8, N)))) -> i32)(x.over());
 _over_t :: (fn(generic(X : Type, T : Type, N : usize), x : &X, _a : &Array(T, N), where(X <: Over(Array(T, N)))) -> i32)(x.over());
 _over_hidden :: (fn(generic(X : Type, N : usize), x : &X, _a : &Array(u8, N), where(X <: Over(Array(u8, N)))) -> i32)({
@@ -229,5 +242,7 @@ test("the bound's argument is over the function's value parameter", {
   assert(_over(&p, &b) == i32(5), "Over(Array(u8, 5))");
   assert(_over_t(&p, &a) == i32(4), "Over(Array(T, 4))");
   assert(_over_t(&p, &b) == i32(5), "Over(Array(T, 5))");
+  assert(_over_grid(&p, &a) == i32(14), "Over(_Grid(u8, 4))");
+  assert(_over_grid(&p, &b) == i32(15), "Over(_Grid(u8, 5))");
   assert(_over_hidden(&p, &b) == i32(5), "beside an inner function's parameter of its name");
 });

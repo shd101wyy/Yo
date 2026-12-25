@@ -194,3 +194,33 @@ test("a recursion at a growing instantiation is E1106; a countdown from 100 runs
   comptime_expect_error(_pr_f(generic(usize(0)), usize(3)), "specializing `_pr_f` is 128 instantiations deep");
   assert(_pr_count(generic(usize(100)), usize(0)) == usize(100), "100 nested instantiations of `_pr_count`");
 });
+// Two instances of one constructor over different values are two types, inside
+// another instance and where no field mentions the value
+// (issues/fixed/2026-12-26-two-instances-over-different-values-are-one-type-argument.md).
+_VGrid :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(struct(cells : Array(T, N)));
+_VOpt :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(enum(Full(cells : Array(T, N)), Empty));
+_VTag :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(struct(v : T));
+_VIn :: (fn(comptime(A) : Type) -> comptime(Type))(struct(inner : A));
+_v_in_5 :: (fn(x : &_VIn(_VGrid(u8, usize(5)))) -> usize)(x.inner.cells.len());
+_v_opt_5 :: (fn(x : &_VIn(_VOpt(u8, usize(5)))) -> usize)(match(&x.inner, .Full(cells) => cells.len(), .Empty => usize(0)));
+_v_tag_5 :: (fn(x : &_VTag(u8, usize(5))) -> u8)(x.v);
+test("two instances over different values are two types", {
+  a := _VIn(_VGrid(u8, usize(4)))(inner : _VGrid(u8, usize(4))(cells : Array(u8, 4)(u8(1), u8(2), u8(3), u8(4))));
+  b := _VIn(_VGrid(u8, usize(5)))(inner : _VGrid(u8, usize(5))(cells : Array(u8, 5)(u8(1), u8(2), u8(3), u8(4), u8(5))));
+  assert(a.inner.cells.len() == usize(4), "the instance over 4");
+  assert(_v_in_5(&b) == usize(5), "the instance over 5");
+  comptime_expect_error(_v_in_5(&a), "Incompatible types");
+  e := _VIn(_VOpt(u8, usize(4)))(inner : .Empty);
+  f := _VIn(_VOpt(u8, usize(5)))(inner : .Full(cells : Array(u8, 5)(u8(1), u8(2), u8(3), u8(4), u8(5))));
+  assert(_v_opt_5(&f) == usize(5), "an enum over 5");
+  comptime_expect_error(_v_opt_5(&e), "Incompatible types");
+  four := _VTag(u8, usize(4))(v : u8(1));
+  five := _VTag(u8, usize(5))(v : u8(2));
+  assert((_v_tag_5(&five) == u8(2)) && (four.v == u8(1)), "a value that no field mentions");
+  comptime_expect_error(_v_tag_5(&four), "Incompatible types");
+  mut(xs) := ArrayList(_VGrid(u8, usize(4))).new();
+  xs.push(_VGrid(u8, usize(4))(cells : Array(u8, 4)(u8(1), u8(2), u8(3), u8(4))));
+  mut(ys) := ArrayList(_VGrid(u8, usize(5))).new();
+  ys.push(_VGrid(u8, usize(5))(cells : Array(u8, 5)(u8(1), u8(2), u8(3), u8(4), u8(5))));
+  assert((xs(usize(0)).cells(usize(3)) == u8(4)) && (ys(usize(0)).cells(usize(4)) == u8(5)), "two lists");
+});

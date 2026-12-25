@@ -6136,18 +6136,20 @@ unknown_variant_message :: (fn(variant : &String, enum_ty : &TypeValue, variants
 });
 export(dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_type_has_vtable_slot, dyn_dispatch_receiver_type, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, dyn_upcast_note, is_bare_callable_into_dyn_fn, is_dyn_fn_slot, same_name_note, string_literal_slot_help, unknown_field_message, unknown_field_code, unknown_variant_message);
 export(deref_miss_note, unknown_field_through_deref_message);
-/// The names that stand for a length in `ty`: the `N` of `Array(u8, N)`, on its own
-/// or in a type built from it. Not in a struct or an enum, whose fields keep their
-/// constructor's names, nor in a function type, which can bind its own.
-array_length_names :: (fn(ty : &TypeValue, ensures(!is_some_type(ty) || r.is_empty())) -> (r : ArrayList(String)))({
+/// The names in `ty` that a value parameter can have: a length (`Array(u8, N)`) and
+/// an argument of an instance (`_Grid(T, N)`, where `T` is reported too). Not in the
+/// fields of a struct or an enum, which keep their constructor's names, nor in a
+/// function type, which can bind its own.
+value_parameter_names :: (fn(ty : &TypeValue, ensures(!is_some_type(ty) || (r.len() == usize(1)))) -> (r : ArrayList(String)))({
   out := ArrayList(String).new();
   pending := ArrayList(TypeValue).new();
   pending.push(Rc.clone(ty));
   (i : usize) = usize(0);
-  while(i < pending.len(), i = (i + usize(1)), {
+  while((i < pending.len()) && (i < usize(4096)), i = (i + usize(1)), {
     t := Rc.clone(pending(i));
     match(
       &t,
+      Rc(.SomeT({ name })) => out.push(name.clone()),
       Rc(.Array(element : el, length_var : lv)) => {
         if(!lv.is_empty(), out.push(lv.clone()));
         pending.push(Rc.clone(el));
@@ -6156,13 +6158,14 @@ array_length_names :: (fn(ty : &TypeValue, ensures(!is_some_type(ty) || r.is_emp
       Rc(.Pointer(p)) => pending.push(Rc.clone(p)),
       Rc(.Reference(pointee : p)) => pending.push(Rc.clone(p)),
       Rc(.ValueSlot(p)) => pending.push(Rc.clone(p)),
-      Rc(.Tuple(_, field_types : fts)) => for(&fts.*.*.items, f => pending.push(Rc.clone(f))),
+      Rc(.Tuple(_, field_types : parts)) => for(&parts.*.*.items, f => pending.push(Rc.clone(f))),
+      Rc(.Struct({ type_arguments : parts }) | .EnumT({ type_arguments : parts })) => for(&parts.*.*.items, f => pending.push(Rc.clone(f))),
       _ => ()
     );
   });
   out
 });
-export(array_length_names);
+export(value_parameter_names);
 /// `err` with its primary diagnostic marked `generic_independent` when
 /// neither `a` nor `b` contains a type variable: a mismatch between two such
 /// types holds under every instantiation of an enclosing generic, so a
