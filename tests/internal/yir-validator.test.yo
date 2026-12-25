@@ -683,7 +683,8 @@ _known :: (fn(how : usize) -> Body)({
   if(how == usize(1), {
     return(b.finish());
   });
-  bytes := b.add_data(&cond((how == usize(4)) => t_usize(), true => t_str()), DataKind.Bytes(bytes : String.from("a\"b")));
+  bytes_ty := cond((how == usize(4)) => t_usize(), true => t_str());
+  bytes := b.add_data(&bytes_ty, DataKind.Bytes(bytes : String.from("a\"b")));
   seven := b.add_data(&t_usize(), DataKind.Scalar(text : String.from("7")));
   address := b.add_data(&text_ty, DataKind.Address(s : cond((how == usize(3)) => u32(9), true => bytes_static)));
   mut(items) := ArrayList(u32).new();
@@ -717,8 +718,8 @@ test("yir validator: what a static holds is data in the body: bytes, scalars, pa
   while(how <= usize(7), how = (how + usize(1)), {
     refused := validate(&_known(how), Phase.Built);
     _print(&refused);
-    rule := cond(((how == usize(2)) || (how == usize(3)) || (how == usize(7))) => "V1", true => "V4");
-    assert((refused.len() > usize(0)) && _only(&refused, rule), `a body whose known value is wrong in way ${how} is not refused under ${rule}`);
+    structural := ((how == usize(2)) || (how == usize(3)) || (how == usize(7)));
+    assert((refused.len() > usize(0)) && cond(structural => _only(&refused, "V1"), true => _only(&refused, "V4")), `a body whose known value is wrong in way ${how} is not refused under its rule`);
   });
 });
 /// `g` holds a capture record and `n` a number. `how` 0: `g` is a literal

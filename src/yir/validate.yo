@@ -270,8 +270,9 @@ _asm_misfit :: (
 _v1_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   (mut(d) : usize) = usize(0);
   while(d < body.data.len(), d = (d + usize(1)), {
+    row := body.data.index(d);
     match(
-      &body.data.index(d).kind,
+      &row.kind,
       .Parts(_, parts) => if(!_list_in_range(parts.first, parts.count, body.data_items.len()), {
         _report(out, Rule.V1, .None, .None, `known value d${d} has parts outside the table`);
       }, {
@@ -295,10 +296,11 @@ _v1_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len()
   });
   (mut(s) : usize) = usize(0);
   while(s < body.statics.len(), s = (s + usize(1)), {
+    object := body.statics.index(s);
     match(
-      &body.statics.index(s).value,
+      &object.value,
       .Some(v) => if(usize(v.*) >= body.data.len(), {
-        _report(out, Rule.V1, .None, .None, `static ${s} (${body.statics.index(s).id}) holds a known value the body does not have`);
+        _report(out, Rule.V1, .None, .None, `static ${s} (${object.id}) holds a known value the body does not have`);
       }),
       .None => ()
     );
@@ -319,7 +321,8 @@ _v4_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len()
         mut(types) := ArrayList(TypeValue).new();
         (mut(k) : usize) = usize(0);
         while(k < usize(parts.count), k = (k + usize(1)), {
-          types.push(Rc.clone(&body.data.index(usize(body.data_items(usize(parts.first) + k))).ty));
+          part := body.data.index(usize(body.data_items(usize(parts.first) + k)));
+          types.push(Rc.clone(&part.ty));
         });
         _v4_aggregate(kind.*, &row.ty, &types)
       },
@@ -335,7 +338,8 @@ _v4_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len()
     match(
       &object.value,
       .Some(v) => {
-        held := &body.data.index(usize(v.*)).ty;
+        holds := body.data.index(usize(v.*));
+        held := &holds.ty;
         fits := match(&step_base(&object.ty), Rc(.Reference(pointee, _, _)) => _same_type(pointee, held), Rc(.Pointer(pointee)) => _same_type(pointee, held), _ => false);
         if(!fits, {
           _report(
