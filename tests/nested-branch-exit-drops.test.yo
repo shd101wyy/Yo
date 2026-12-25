@@ -1286,3 +1286,118 @@ test("a failed `try` that ends an arm of an async body", {
     _nbe_once(b);
   });
 });
+/// A `match` over a value known only at run time.
+_nbe_x09 :: (fn(o : Option(i32), five : i32) -> Result(i32, i32))({
+  e := _nbe_tok();
+  got := match(o, .Some(k) => try(_nbe_try_take(k == i32(1), e, five)), .None => i32(0));
+  .Ok(got)
+});
+_nbe_some :: (fn(k : i32) -> Option(i32))(cond((k > i32(0)) => .Some(k), true => .None));
+test("a failed `try` that ends an arm of a `match`", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(3), k = (k + i32(1)), {
+    b := g_nbe_dropped;
+    _r := _nbe_x09(_nbe_some(k), i32(5));
+    _nbe_once(b);
+  });
+});
+/// The exit is in a middle arm; the arms beside it take the local or keep it.
+_nbe_l06 :: (fn(k : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(1), i = (i + i32(1)), {
+    e := _nbe_tok();
+    _g := cond((k == i32(0)) => _nbe_take(e), (k == i32(1)) => break, (k == i32(2)) => _nbe_take(e), true => i32(0));
+  });
+  i
+});
+_nbe_l07 :: (fn(k : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(1), i = (i + i32(1)), {
+    e := _nbe_tok();
+    _g := cond((k == i32(0)) => _nbe_take(e), (k == i32(1)) => continue, (k == i32(2)) => _nbe_take(e), true => i32(0));
+  });
+  i
+});
+/// The middle arm takes the local and then leaves.
+_nbe_l08 :: (fn(k : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(1), i = (i + i32(1)), {
+    e := _nbe_tok();
+    _g := cond(
+      (k == i32(0)) => i32(0),
+      (k == i32(1)) => {
+        _x := _nbe_take(e);
+        break;
+      },
+      (k == i32(2)) => {
+        _x := _nbe_take(e);
+        continue;
+      },
+      true => _nbe_take(e)
+    );
+  });
+  i
+});
+test("`break` and `continue` out of a middle arm", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(4), k = (k + i32(1)), {
+    b := g_nbe_dropped;
+    _r := _nbe_l06(k);
+    _nbe_once(b);
+    b2 := g_nbe_dropped;
+    _r2 := _nbe_l07(k);
+    _nbe_once(b2);
+    b3 := g_nbe_dropped;
+    _r3 := _nbe_l08(k);
+    _nbe_once(b3);
+  });
+});
+_nbe_gen :: (fn(k : i32, five : i32) -> Impl(Iterator(Item := Result(i32, i32))))(
+  gen({ k, five }() => {
+    e := _nbe_tok();
+    yield(.Ok(i32(0)));
+    got := cond((k > i32(0)) => try(_nbe_try_take(k == i32(1), e, five)), true => i32(0));
+    yield(.Ok(got));
+  })
+);
+test("a failed `try` that ends an arm of a `gen` body", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(3), k = (k + i32(1)), {
+    b := g_nbe_dropped;
+    (mut(items) : i32) = i32(0);
+    for(_nbe_gen(k, i32(5)), _item => {
+      items = (items + i32(1));
+    });
+    assert(items == i32(2), "the generator gives two items");
+    _nbe_once(b);
+  });
+});
+_NbeHolder :: struct(t : NbeTok, n : i32);
+_nbe_grow :: (fn(h : _NbeHolder, fail : bool, io : Io) -> Impl(Future(Result(_NbeHolder, i32))))(
+  io.async({ h, fail }(io : Io) => {
+    io.await(io.async((io : Io) => ()));
+    if(fail, {
+      return(.Err(h.n));
+    });
+    .Ok(h)
+  })
+);
+/// A local that an awaited call takes in one arm, and that is given a new
+/// value by either arm.
+_nbe_async_reassign :: (fn(k : i32, io : Io) -> Impl(Future(Result(i32, i32))))(
+  io.async({ k }(io : Io) => {
+    o := _nbe_some(k);
+    mut(h) := _NbeHolder(t : _nbe_tok(), n : i32(1));
+    io.await(io.async((io : Io) => ()));
+    h = match(o, .Some(m) => try(io.await(_nbe_grow(h, m == i32(1), io))), .None => h);
+    .Ok(h.n)
+  })
+);
+test("a failed `try` of an awaited call that took a local which either arm gives back", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(3), k = (k + i32(1)), {
+    b := g_nbe_dropped;
+    _r := io.await(_nbe_async_reassign(k, io));
+    _nbe_once(b);
+  });
+});
