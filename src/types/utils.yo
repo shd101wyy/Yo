@@ -46,7 +46,7 @@ pragma(Pragma.AllowUnsafe);
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
 { origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
-{ type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
+{ bump_type_ctor_epoch, type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions } :: import("./creators.yo");
 { TypeTag } :: import("./tags.yo");
 {
@@ -663,6 +663,7 @@ register_capture_borrows :: (fn(struct_id : &String, borrows : &ArrayList(Captur
   borrows_owned := borrows.clone();
   struct_id_owned := struct_id.clone();
   g_capture_borrows.with_mut({ borrows_owned, struct_id_owned }(m) => m.insert(struct_id_owned, borrows_owned.clone()));
+  bump_type_ctor_epoch();
 });
 /// The root name of the borrow entry every `ScopedJoinHandle` carries (the
 /// AFA-4c ruling, D2; plans/backlog/ALLOCATION_FREE_ASYNC.md §2): "the frame
@@ -1211,6 +1212,7 @@ note_gen_struct :: (fn(struct_id : &String) -> unit)({
   g_gen_struct_ids.with_mut({ k }(s) => {
     s.insert(k);
   });
+  bump_type_ctor_epoch();
 });
 /// Is `ty` a generator or coroutine type (`note_gen_struct`)?
 is_gen_struct_type :: (fn(ty : &TypeValue) -> bool)(
