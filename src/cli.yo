@@ -4188,8 +4188,8 @@ _mimalloc_object_key :: (
 /// `<cache>/objects/<key>.o`, compiled on a miss. mimalloc is one C file that
 /// no program changes and that takes clang seconds at `-O2`, so every program
 /// shares the object (issues/fixed/2026-12-25-every-build-that-links-mimalloc-compiles-it-again.md).
-/// `.None` when the preprocessor or the cache directory cannot be used: the
-/// link line then compiles the source itself.
+/// `.None` when the preprocessor, the cache directory or the compile fails: the
+/// link line then compiles the source itself, and reports what is wrong with it.
 _mimalloc_object :: (
   fn(plan : &CcPlan, io : Io, ensures(match(&r, .Ok(.Some(obj)) => obj.ends_with(".o"), _ => true))) -> (r : Result(Option(String), AnyError))
 )({
@@ -4225,11 +4225,9 @@ _mimalloc_object :: (
   if(plan.verbose, {
     _print_cc_argv(plan.cc.clone(), &argv);
   });
-  st := try(io.await(_cc_command(plan.cc.clone(), &argv).status(io)));
-  if(st.raw != i32(0), {
-    return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${st.code().unwrap_or(i32(-1)).to_string()}) on ${plan.mimalloc_source}`))));
-  });
-  if(io.await(rename(Path.new(partial.as_str()), Path.new(obj.as_str()), io)).is_err(), {
+  // Captured, not shown: a failure is reported by the link line's own compile.
+  done := try(io.await(_cc_command(plan.cc.clone(), &argv).output(io)));
+  if((done.status.raw != i32(0)) || io.await(rename(Path.new(partial.as_str()), Path.new(obj.as_str()), io)).is_err(), {
     return(.Ok(.None));
   });
   if(plan.verbose, {
