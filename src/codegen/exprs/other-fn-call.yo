@@ -505,7 +505,7 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
         if(arg_code.len() == usize(0), {
           return(String.from(""));
         });
-        if(_is_unit_operand(arg, &arg_code, context), {
+        if(_is_unit_operand(arg, &arg_code, param_is_ref, context), {
           return(_unit_operand_code(arg, &arg_code, indent, context));
         });
         is_comptime_only := _last_is_comptime_only(ast_expr_id(arg), &arg_ei.env(), vname.clone());
@@ -591,10 +591,12 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
   )
 );
 /// Whether operand `arg` is a `unit` with the C `code`: a place that a call
-/// names (`part(&s).*`), a `void` expression. A reference parameter takes no
-/// address of it either (`_apply_ref_amp` passes a null pointer).
-_is_unit_operand :: (fn(arg : &AstExpr, code : &String, context : &FunctionGenerationContext, ensures(!r || (code.len() > usize(0)))) -> (r : bool))(
-  (code.len() > usize(0)) && match(context.base.get_expr_info(arg), .Some(ei) => is_unit_type(&ei.ty()), .None => false)
+/// names (`part(&s).*`), a `void` expression. An operand passed by address
+/// (`is_ptr`) is one while its code is that place, `(*part_mut(&s))`: a
+/// reference parameter takes no address of it (`_apply_ref_amp` passes a null
+/// pointer). A reference field's is the address already (`place_addr_code`).
+_is_unit_operand :: (fn(arg : &AstExpr, code : &String, is_ptr : bool, context : &FunctionGenerationContext, ensures(!r || (code.len() > usize(0)))) -> (r : bool))(
+  (code.len() > usize(0)) && (!is_ptr || code.starts_with("(*")) && match(context.base.get_expr_info(arg), .Some(ei) => is_unit_type(&ei.ty()), .None => false)
 );
 /// Such an operand is no C value. What it runs becomes a statement here, after
 /// those of the operands before it, and what stays is the empty code, which an
@@ -643,7 +645,7 @@ _unit_operand_code :: (fn(arg : &AstExpr, code : &String, indent : &String, cont
 /// - a value whose type has no C spelling here (an unresolved `SomeType`).
 sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(AstExpr), index : usize, is_ptr : bool, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   n := operands.len();
-  if(_is_unit_operand(arg, &code, context), {
+  if(_is_unit_operand(arg, &code, is_ptr, context), {
     return(_unit_operand_code(arg, &code, indent, context));
   });
   if((code.len() == usize(0)) || ((index + usize(1)) >= n), {
