@@ -264,6 +264,97 @@ _asm_misfit :: (
   });
   .None
 });
+/// V1 for `Body.data`: the parts of a known value are in the table and are
+/// earlier rows, a function and a static it names are the body's, and what a
+/// static holds is a row.
+_v1_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(d) : usize) = usize(0);
+  while(d < body.data.len(), d = (d + usize(1)), {
+    row := body.data.index(d);
+    match(
+      &row.kind,
+      .Parts(_, parts) => if(!_list_in_range(parts.first, parts.count, body.data_items.len()), {
+        _report(out, Rule.V1, .None, .None, `known value d${d} has parts outside the table`);
+      }, {
+        (mut(k) : usize) = usize(0);
+        while(k < usize(parts.count), k = (k + usize(1)), {
+          if(usize(body.data_items(usize(parts.first) + k)) >= d, {
+            _report(out, Rule.V1, .None, .None, `part ${k} of known value d${d} is no earlier value`);
+          });
+        });
+      }),
+      .Func(f) => if(usize(f.*) >= body.fns.len(), {
+        _report(out, Rule.V1, .None, .None, `known value d${d} is a function the body does not have`);
+      }),
+      .Address(s) => if(usize(s.*) >= body.statics.len(), {
+        _report(out, Rule.V1, .None, .None, `known value d${d} is the address of a static the body does not have`);
+      }),
+      .Scalar(_) => (),
+      .Bytes(_) => (),
+      .Zeroed => ()
+    );
+  });
+  (mut(s) : usize) = usize(0);
+  while(s < body.statics.len(), s = (s + usize(1)), {
+    object := body.statics.index(s);
+    match(
+      &object.value,
+      .Some(v) => if(usize(v.*) >= body.data.len(), {
+        _report(out, Rule.V1, .None, .None, `static ${s} (${object.id}) holds a known value the body does not have`);
+      }),
+      .None => ()
+    );
+  });
+});
+/// V4 for `Body.data`: a known value fits its type, a `Parts` as the
+/// aggregate of its kind does (`_v4_aggregate`), and what a static holds has
+/// the type the static's operand points at. Rule V1 holds.
+_v4_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(d) : usize) = usize(0);
+  while(d < body.data.len(), d = (d + usize(1)), {
+    row := body.data.index(d);
+    (why : Option(String)) = match(
+      &row.kind,
+      .Scalar(_) => cond(_is_scalar(&row.ty) => .None, true => .Some(String.from("a scalar is an integer, a float, a boolean or a raw pointer"))),
+      .Bytes(_) => cond(match(&step_base(&row.ty), Rc(.Str) => true, _ => false) => .None, true => .Some(String.from("bytes are a `str`"))),
+      .Parts(kind, parts) => {
+        mut(types) := ArrayList(TypeValue).new();
+        (mut(k) : usize) = usize(0);
+        while(k < usize(parts.count), k = (k + usize(1)), {
+          part := body.data.index(usize(body.data_items(usize(parts.first) + k)));
+          types.push(Rc.clone(&part.ty));
+        });
+        _v4_aggregate(kind.*, &row.ty, &types)
+      },
+      .Func(_) => cond(match(&step_base(&row.ty), Rc(.Func({ result : _ })) => true, _ => false) => .None, true => .Some(String.from("the address of a function has a function type"))),
+      .Address(_) => cond((_is_ref(&row.ty) || _is_ptr(&row.ty)) => .None, true => .Some(String.from("the address of a static is a reference or a raw pointer"))),
+      .Zeroed => .None
+    );
+    match(why, .Some(w) => _report(out, Rule.V4, .None, .None, `known value d${d} of type ${type_to_string_for_message(&row.ty)}: ${w}`), .None => ());
+  });
+  (mut(s) : usize) = usize(0);
+  while(s < body.statics.len(), s = (s + usize(1)), {
+    object := body.statics.index(s);
+    match(
+      &object.value,
+      .Some(v) => {
+        holds := body.data.index(usize(v.*));
+        held := &holds.ty;
+        fits := match(&step_base(&object.ty), Rc(.Reference(pointee, _, _)) => _same_type(pointee, held), Rc(.Pointer(pointee)) => _same_type(pointee, held), _ => false);
+        if(!fits, {
+          _report(
+            out,
+            Rule.V4,
+            .None,
+            .None,
+            `static ${s} (${object.id}) has type ${type_to_string_for_message(&object.ty)} and holds a value of type ${type_to_string_for_message(held)}`
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+});
 /// V1 for `Body.slot_literals`: a row names a local of the body, once, and
 /// some statement fills the whole of that local with a `captures` record.
 _v1_slot_literals :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
@@ -801,6 +892,7 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
   _v1_externs(body, out);
   _v1_asms(body, out);
   _v1_slot_literals(body, out);
+  _v1_data(body, out);
   // The statements.
   (mut(s) : usize) = usize(0);
   while(s < n, s = (s + usize(1)), {
@@ -2720,6 +2812,7 @@ validate :: (fn(body : &Body, phase : Phase, ensures((body.regions.len() > usize
   typed := (out.len() == before_v3);
   if(typed, {
     _v4(body, &cx, &mut out);
+    _v4_data(body, &mut out);
   });
   _v5(body, &mut out);
   _v6(body, &cx, &mut out);

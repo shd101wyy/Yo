@@ -47,6 +47,7 @@
   TypeArg,
   FnRef,
   AggregateKind,
+  DataKind,
   Phase,
   LocalKind,
   Label,
@@ -661,6 +662,65 @@ _makes :: (fn(how : Wrong) -> Body)({
   b.push(Stmt.StorageDead(local : g), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
   b.push(Stmt.Return, prov(usize(42), &_tok(u32(4), u32(1))));
   b.finish()
+});
+/// A body that only returns and has two statics: the bytes of `"a\"b"`, and
+/// a `Pair(n : usize, s : &str)` whose second field is the address of the
+/// first static. `how` 0: right;
+/// 1: no static has a value; 2: a part is no earlier row; 3: the address is
+/// of a static the body does not have; 4: the bytes have the type `usize`;
+/// 5: the pair has one part; 6: the pair's static holds the bytes; 7: the
+/// static holds a row the body does not have.
+_known :: (fn(how : usize) -> Body)({
+  text_ty := t_reference(&t_str(), false);
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  fields.push(Rc.clone(&text_ty));
+  pair := _struct("yir_v_pair", "Pair", fields, false);
+  mut(b) := BodyBuilder.new(_key(), String.from("known"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  bytes_static := b.add_static(String.from("s_text"), &text_ty, String.from("\"a\\\"b\""));
+  pair_static := b.add_static(String.from("s_pair"), &t_reference(&pair, false), String.from("Pair(n: 7, s: \"a\\\"b\")"));
+  b.push(Stmt.Return, prov(usize(10), &_tok(u32(2), u32(1))));
+  if(how == usize(1), {
+    return(b.finish());
+  });
+  bytes_ty := cond((how == usize(4)) => t_usize(), true => t_str());
+  bytes := b.add_data(&bytes_ty, DataKind.Bytes(bytes : String.from("a\"b")));
+  seven := b.add_data(&t_usize(), DataKind.Scalar(text : String.from("7")));
+  address := b.add_data(&text_ty, DataKind.Address(s : cond((how == usize(3)) => u32(9), true => bytes_static)));
+  mut(items) := ArrayList(u32).new();
+  items.push(seven);
+  if(how != usize(5), {
+    items.push(cond((how == usize(2)) => u32(3), true => address));
+  });
+  parts := b.data_list(&items);
+  whole := b.add_data(&pair, DataKind.Parts(kind : AggregateKind.Struct, parts : parts));
+  b.set_static_value(bytes_static, bytes);
+  b.set_static_value(pair_static, cond((how == usize(6)) => bytes, true => whole));
+  mut(body) := b.finish();
+  if(how == usize(7), {
+    body.statics(usize(0)).value = .Some(u32(99));
+  });
+  body
+});
+test("yir validator: what a static holds is data in the body: bytes, scalars, parts and addresses, each fitting its type, printed by the dump", {
+  body := _known(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body whose statics hold their values is refused");
+  text := dump_body(&body);
+  assert(text.contains("  data d0  str  bytes \"a\\\"b\"\n"), "the dump does not print the bytes escaped");
+  assert(text.contains("  data d1  usize  scalar 7\n"), "the dump does not print the scalar");
+  assert(text.contains("  address s_text\n") && text.contains("  struct(d1, d2)\n"), "the dump does not print the address and the parts");
+  assert(text.contains("  static s_text  d0\n") && text.contains("  static s_pair  d3\n"), "the dump does not print what each static holds");
+  bare := _known(usize(1));
+  assert((validate(&bare, Phase.Built).len() == usize(0)) && !dump_body(&bare).contains("  data d"), "a body whose statics have no value yet is refused");
+  (mut(how) : usize) = usize(2);
+  while(how <= usize(7), how = (how + usize(1)), {
+    refused := validate(&_known(how), Phase.Built);
+    _print(&refused);
+    structural := ((how == usize(2)) || (how == usize(3)) || (how == usize(7)));
+    assert((refused.len() > usize(0)) && cond(structural => _only(&refused, "V1"), true => _only(&refused, "V4")), `a body whose known value is wrong in way ${how} is not refused under its rule`);
+  });
 });
 /// `g` holds a capture record and `n` a number. `how` 0: `g` is a literal
 /// judged by its slot; 1: no local is; 2: `n` is said to be one; 3: `g` is
