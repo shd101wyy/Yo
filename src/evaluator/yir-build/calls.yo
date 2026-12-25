@@ -93,7 +93,6 @@
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_module_type, is_never_type, is_type_hierarchy_type, is_unit_type, is_unsized_str_type, unique_box_payload_type } :: import("../../types/guards.yo");
 {
-  capture_struct_is_fnmut,
   closure_fn_trait_of,
   dyn_dispatch_receiver_type,
   dyn_type_has_vtable_slot,
@@ -116,7 +115,7 @@
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
 { impl_member_trait } :: import("../values/impl.yo");
-{ BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
+{ Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
 { open_variables } :: import("../loans/relate.yo");
 { place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
 { literal_function } :: import("./aggregates.yo");
@@ -1550,41 +1549,6 @@ _call_function :: (
   try(_fill_slots(lx, args, &operands, f));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
 });
-/// Whether a call of the literal whose capture record is `record` borrows the
-/// record exclusively: the literal is typed `FnMut(...)`, or a capture is a
-/// `&mut`. The body may then write its captures, so a loan of one is not live
-/// across the call.
-_record_is_exclusive :: (fn(record : &TypeValue, ensures(!exclusive || !is_function_type(record))) -> (exclusive : bool))(
-  capture_struct_is_fnmut(record) || match(record, Rc(.Struct({ field_types : fields })) => fields.*.items.iter().any(f => t_slot_is_mut_ref(f)), _ => false)
-);
-/// `recur(...)` in the body of a closure literal: a call of the closure whose
-/// captures the body has, with the record it was called with as the receiver,
-/// lent as the literal's trait lends it. The evaluator refuses it in a body
-/// that owns its captures (`FnOnce`). The body of a future or of a generator
-/// is entered through its frame, and a `recur` there has no closure to call.
-_call_own_literal :: (
-  fn(
-    lx : &mut Lower,
-    node : &AstExpr,
-    args : &ArrayList(AstExpr),
-    want : Want,
-    requires(lx.scopes.len() > usize(0)),
-    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
-  ) -> Result(Lowered, Stop)
-)({
-  captures := match(lx.b.body.signature.captures, .Some(l) => l, .None => return(.Err(lx.unlowered_as(node, "recur of a literal with no capture record"))));
-  if(lx.spec.kind != BodyKind.Closure, {
-    return(.Err(lx.unlowered_as(node, "recur of a future or a generator")));
-  });
-  declared := Rc.clone(lx.spec.fn_ty);
-  sig := try(_sig_at(lx, node, &declared, args));
-  mut(lends) := _no_lends();
-  is_mut := _record_is_exclusive(&step_base(&lx.b.body.locals(usize(captures)).ty));
-  place := lx.b.place_of(captures);
-  recv := try(_lend(lx, place, is_mut, node, &mut lends));
-  operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
-  _emit_call(lx, node, Callee.Closure(trait_ : if(is_mut, ClosureTrait.FnMut, ClosureTrait.Fn), recv : recv, sig : Rc.clone(sig.ty), def_sig : Rc.clone(sig.ty)), &operands, &sig.result, &lends, want)
-});
 /// The call `node`, `recur(...)`, of the function whose body is lowered.
 /// `recorded` is the type the evaluator recorded for the call. A closure's
 /// own call needs its captures, which no `FnRef` carries: not lowered yet.
@@ -1601,7 +1565,7 @@ _call_self :: (
 )({
   instance := match(lx.spec.instance_fn.clone(), .Some(id) => id, .None => String.new());
   if(instance.is_empty() || is_closure_fn(&instance), {
-    return(_call_own_literal(lx, node, args, want));
+    return(.Err(lx.unlowered_as(node, "recur of a literal")));
   });
   def := match(specialized_base_of(&instance), .Some(base) => base, .None => instance.clone());
   registered := get_func_type(&def);
