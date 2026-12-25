@@ -305,8 +305,11 @@ _as_saturating_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context :
   });
   layout := match(integer_layout(&ty), .Some(l) => l, .None => return(Option(String).None));
   ct := get_type_string(&ty, &mut context.base);
-  signed_call := `__yo_sat_i64((double)(${a}), ${layout.c_min}, ${layout.c_max})`;
-  unsigned_call := `__yo_sat_u64((double)(${a}), ${layout.c_max})`;
+  // An `f32` is exact as a `double`, a `longdouble` is not (53 bits of an
+  // x87 value's 64, of a binary128 value's 113), so it has its own helpers.
+  src_is_long := match(&sty, .Some(s) => is_long_double_type(s), .None => false);
+  signed_call := if(src_is_long, `__yo_sat_i64l((${a}), ${layout.c_min}, ${layout.c_max})`, `__yo_sat_i64((double)(${a}), ${layout.c_min}, ${layout.c_max})`);
+  unsigned_call := if(src_is_long, `__yo_sat_u64l((${a}), ${layout.c_max})`, `__yo_sat_u64((double)(${a}), ${layout.c_max})`);
   // A fixed 64-bit target is the helper's own return type.
   Option(String).Some(
     match(
