@@ -115,7 +115,7 @@ first := s.chars().next(); // Option(rune)
 ## 元素访问：`s(i)` 与 `byte_at(i)`
 
 `byte_at(i)` 返回偏移 `i` 处的**字节**（`u8`）—— 对 UTF-8 缓冲区的字节级访问，
-没有边界要求 —— 越界时 panic。`get_byte(i)` 是带检查的形式：越界返回 `.None`
+不要求 rune 边界 —— 并要求 `i < s.len()`。`get_byte(i)` 是带检查的形式：越界返回 `.None`
 （对应 Rust 的 `s.as_bytes().get(i)`）。两者都就地读取字符串。解码用 `at(i)`。
 
 `s(i)` 读取同一个字节：`String` 实现 `Output : u8` 的 `Index(usize)`，且不实现

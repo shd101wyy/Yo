@@ -7601,8 +7601,8 @@ impl(
   Array(T, N),
   Index(usize)(
     Output : T,
-    has_index : (fn(self : &Self, _idx : &usize) -> bool)(true),
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)(
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(N > idx.*),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "array: index out of bounds")) -> &Self.Output)(
       unsafe(__yo_array_index(addr_of(self.*), idx))
     )
   )
@@ -7612,7 +7612,9 @@ impl(
   Array(T, N),
   IndexMut(usize)(
     Output : T,
-    index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)(
+    index_mut : (
+      fn(self : &mut Self, idx : usize, requires(self.has_index(&idx), "array: index out of bounds")) -> &mut Self.Output
+    )(
       unsafe(__yo_array_index(addr_of(self.*), idx))
     )
   )
@@ -7988,38 +7990,34 @@ impl(
     unsafe((&mut a.*, &mut b.*))
   })
 );
-/// `xs(i)` reads element `i` of a slice; an index at or past `len()` panics
-/// (safe mode checks every subscript), as on `ArrayList`.
+/// `xs(i)` reads element `i` of a slice, and requires `i < len()`, as on
+/// `ArrayList`.
 impl(
   generic(T : Type),
   [T],
   Index(usize)(
     Output : T,
-    has_index : (fn(self : &Self, _idx : &usize) -> bool)(true),
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)({
-      if(idx >= __yo_slice_len(self), {
-        __yo_panic("slice: index out of bounds");
-      });
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < __yo_slice_len(self)),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "slice: index out of bounds")) -> &Self.Output)({
       p := __yo_slice_ptr(self);
-      // SAFETY: `idx < len`, so the element is inside the slice, which the
+      // SAFETY: the clause is `idx < len`, so the element is inside the slice, which the
       // `&Self` receiver keeps alive.
       __yo_ptr_add(&p, idx)
     })
   )
 );
-/// `xs(i) = v` writes element `i` of a `&mut [T]`; an index at or past
-/// `len()` panics, as `Index`'s does.
+/// `xs(i) = v` writes element `i` of a `&mut [T]`, and requires `i < len()`,
+/// as `Index` does.
 impl(
   generic(T : Type),
   [T],
   IndexMut(usize)(
     Output : T,
-    index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)({
-      if(idx >= __yo_slice_len(self), {
-        __yo_panic("slice: index out of bounds");
-      });
+    index_mut : (
+      fn(self : &mut Self, idx : usize, requires(self.has_index(&idx), "slice: index out of bounds")) -> &mut Self.Output
+    )({
       p := __yo_slice_ptr(self);
-      // SAFETY: `idx < len`, so the element is inside the slice, which the
+      // SAFETY: the clause is `idx < len`, so the element is inside the slice, which the
       // `&mut Self` receiver lends exclusively.
       __yo_ptr_add(&p, idx)
     })
