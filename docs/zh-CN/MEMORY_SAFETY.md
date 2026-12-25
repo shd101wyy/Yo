@@ -328,7 +328,7 @@ export(main);
 ```yo
 match(
   self._ptr,
-  // SAFETY: idx has been bounds-checked above (idx < self._length);
+  // SAFETY: the clause `requires(self.has_index(&idx))` is idx < self._length;
   // _ptr points at the Rc-managed heap buffer, alive while self
   // holds the Rc.
   .Some(_ptr) => _ptr.add(idx),
