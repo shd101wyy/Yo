@@ -1,0 +1,155 @@
+//! The knob `YO_LAYOUT_CHECK`: every C compile checks the layout engine.
+//!
+//! With the knob set (to any value) the emitted C ends its declarations with a
+//! `_Static_assert` on the size, the alignment and each member offset
+//! `src/layout/layout.yo` computes for each type the backend declared, so a
+//! disagreement with the C compiler of the target is a compile error that
+//! names the type, the member and the number. Where the evaluator folds
+//! `size_of` or `align_of` to another number than the engine's, that number is
+//! asserted too. A type the engine has no answer for is a comment that says
+//! why.
+//!
+//! `YO_LAYOUT_CHECK=dump` also prints the same types to stderr as one C file
+//! per target (`src/layout/c-unit.yo`), each headed `// layout unit <triple>`:
+//! what `scripts/check-layout.sh` gives to `clang --target`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ eprintln } :: import("std/fmt");
+{ debug_knob } :: import("../../utils.yo");
+{ TargetInfo, SUPPORTED_TARGETS, parse_target } :: import("../../target.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ get_alignment_of_type, get_size_of_type, type_requires_comptime_modifier } :: import("../../types/utils.yo");
+{ TypeShape, future_value_shape } :: import("../../layout/shape.yo");
+{ TypeLayout, shape_layout } :: import("../../layout/layout.yo");
+{ CUnit } :: import("../../layout/c-unit.yo");
+{ CodeGenContext, member_c_name } :: import("../utils/index.yo");
+/// A type the backend declared. `value_type` is the type whose values have
+/// this layout, none for a block only a pointer reaches.
+DeclaredType :: struct(c_name : String, shape : TypeShape, value_type : Option(TypeValue));
+(g_layout_check : bool) = debug_knob(`YO_LAYOUT_CHECK`).is_some();
+(g_layout_dump : bool) = match(debug_knob(`YO_LAYOUT_CHECK`), .Some(v) => (v == "dump"), .None => false);
+(g_declared_types : RefCell(ArrayList(DeclaredType))) = RefCell(ArrayList(DeclaredType)).new(ArrayList(DeclaredType).new());
+/// Record that the C type `c_name` was declared from `shape`. Nothing without
+/// the knob.
+note_declared_type :: (fn(c_name : &String, shape : &TypeShape, value_type : Option(TypeValue)) -> unit)(
+  if(g_layout_check, {
+    declared := DeclaredType(c_name : c_name.clone(), shape : shape.clone(), value_type : value_type);
+    g_declared_types.with_mut({ declared }(xs) => xs.push(declared));
+  })
+);
+/// The assertions on the members of `shape`, declared at `base` bytes into
+/// `c_name` under the designator `path` (empty for the type itself).
+_member_assertions :: (fn(c_name : &String, path : &String, base : usize, shape : &TypeShape, target : &TargetInfo, ensures(path.is_empty() || (lines.len() >= usize(0)))) -> (lines : ArrayList(String)))({
+  mut(lines) := ArrayList(String).new();
+  match(
+    (shape_layout(shape, target), _inline_members(shape)),
+    (.Ok(layout), .Some(parts)) => {
+      { names, members } := parts;
+      for(members.indices(), i => {
+        member := `${path}${names(i)}`;
+        at := (base + layout.offsets(i));
+        lines.push(`_Static_assert(offsetof(${c_name}, ${member}) == ${at}, "layout: ${c_name}.${member} is at ${at}");`);
+        // The count header is asserted once, as `__yo_ref_header_t`.
+        if(names(i) != "header", {
+          nested := _member_assertions(c_name, &`${member}.`, at, &members(i), target);
+          for(&nested, line => lines.push(line.clone()));
+        });
+      });
+    },
+    _ => ()
+  );
+  lines
+});
+_InlineMembers :: struct(names : ArrayList(String), members : ArrayList(TypeShape));
+/// The members spelled inside `shape` itself, with their C names.
+_inline_members :: (fn(shape : &TypeShape, ensures(match(&r, .Some(m) => (m.names.len() == m.members.len()), .None => true))) -> (r : Option(_InlineMembers)))(
+  match(
+    shape,
+    (.Record(names, members) | .Overlay(names, members)) => .Some(_InlineMembers(names : names.iter().map(n => member_c_name(n)).collect(ArrayList(String)), members : members.clone())),
+    _ => .None
+  )
+);
+/// The assertions on one declared type.
+_type_assertions :: (fn(declared : &DeclaredType, target : &TargetInfo, ensures(lines.len() > usize(0))) -> (lines : ArrayList(String)))({
+  mut(lines) := ArrayList(String).new();
+  c_name := &declared.c_name;
+  match(
+    shape_layout(&declared.shape, target),
+    .Err(why) => lines.push(`// layout of ${c_name} is not checked: ${why.replace(String.from("\n"), " ")}`),
+    .Ok(layout) => {
+      lines.push(`_Static_assert(sizeof(${c_name}) == ${layout.size}, "layout: ${c_name} has ${layout.size} bytes");`);
+      lines.push(`_Static_assert(_Alignof(${c_name}) == ${layout.align}, "layout: ${c_name} is aligned to ${layout.align}");`);
+      nested := _member_assertions(c_name, &String.new(), usize(0), &declared.shape, target);
+      for(&nested, line => lines.push(line.clone()));
+      match(
+        &declared.value_type,
+        // A compile-time type folds to 0 whatever C spells for it
+        // (issues/2026-12-25-size-of-a-compile-time-array-is-0-in-the-function-that-receives-one.md).
+        .Some(ty) => if(!type_requires_comptime_modifier(ty), {
+          match(
+            get_size_of_type(ty),
+            .Some(bits) => if((bits / usize(8)) != layout.size, {
+              lines.push(`_Static_assert(sizeof(${c_name}) == ${bits / usize(8)}, "size_of(${c_name}) folds to ${bits / usize(8)}");`);
+            }),
+            .None => ()
+          );
+          match(
+            get_alignment_of_type(ty),
+            .Some(align) => if(align != layout.align, {
+              lines.push(`_Static_assert(_Alignof(${c_name}) == ${align}, "align_of(${c_name}) folds to ${align}");`);
+            }),
+            .None => ()
+          );
+        }),
+        .None => ()
+      );
+    }
+  );
+  lines
+});
+/// The targets a dump covers: the ones `yo compile --target` lists, and one
+/// of each 32-bit ABI its grammar admits beside them.
+_DUMP_TARGETS :: "i686-unknown-linux-gnu, i686-pc-windows-msvc, i686-pc-windows-gnu, arm-unknown-linux-gnu, aarch64-pc-windows-gnu";
+_dump_units :: (fn(targets : &str) -> unit)(
+  for(
+    targets.split(","),
+    triple => match(
+      parse_target(&String.from(triple.trim())),
+      .Ok(target) => {
+        mut(unit_file) := CUnit.new(&target);
+        n := g_declared_types.with(xs => xs.len());
+        (mut(i) : usize) = usize(0);
+        while(i < n, i = (i + usize(1)), {
+          _name := unit_file.add(&g_declared_types.with({ i }(xs) => xs(i).shape.clone()));
+        });
+        eprintln(`// layout unit ${target.triple}\n${unit_file.text}`);
+      },
+      .Err(why) => eprintln(`// layout unit: ${why}`)
+    )
+  )
+);
+/// Close the declarations with the assertions on every declared type. Nothing
+/// without the knob.
+emit_layout_assertions :: (fn(context : &mut CodeGenContext, ensures(context.types.len() == old(context.types.len()))) -> unit)(
+  if(g_layout_check, {
+    context.emitter.emit_declaration_line("// === Layout assertions (YO_LAYOUT_CHECK) ===");
+    for(
+      &context.future_values,
+      (c_name, info) => if(info.body_emitted, {
+        note_declared_type(c_name, &future_value_shape(&info.capture_type, &info.lent_labels, &info.lent_types), .None);
+      })
+    );
+    n := g_declared_types.with(xs => xs.len());
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      lines := g_declared_types.with({ i, target : &context.target_info }(xs) => _type_assertions(&xs(i), target));
+      for(&lines, line => context.emitter.emit_declaration_string_line(line));
+    });
+    if(g_layout_dump, {
+      _dump_units(SUPPORTED_TARGETS);
+      _dump_units(_DUMP_TARGETS);
+    });
+  })
+);
+export(note_declared_type, emit_layout_assertions);
