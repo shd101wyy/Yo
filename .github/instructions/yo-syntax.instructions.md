@@ -485,8 +485,9 @@ main :: (fn() -> unit)({
   read-only — writing through it, passing it to `&mut`, a writing method or `z := &mut y.f` is E0908.
 - **Live until LAST USE, and it freezes its place** (E0911): under `&` no write/move of the place, a place
   inside it or one containing it; under `&mut` no access except through the borrow. Sibling fields are free
-  (`a := &mut p.x; b := &mut p.y;`); below an `Rc`/`Arc` the CELL is the unit; a loop that mentions the
-  borrow keeps it live for the whole loop; a borrow of a borrow keeps its source live; a borrow of a
+  (`a := &mut p.x; b := &mut p.y;`); below an `Rc`/`Arc` the CELL is the unit; liveness follows the paths, not the text (a use
+  in one arm freezes nothing in another), and a whole assignment ends the borrows the binding held (`r = &b`,
+  `h = .Some(&b)`); a loop that uses the borrow before assigning it again keeps it live for the whole loop; a borrow of a borrow keeps its source live; a borrow of a
   module-level place may not be live across a call, and one through a cell or module-level place not across
   an `await`.
 - **Accepted places:** a whole variable, a field path rooted at a value struct, a field path through an
@@ -499,8 +500,9 @@ main :: (fn() -> unit)({
   (`match(cur, .Some(n) => { cur = &mut n.next; }, .None => ())`; a unique `Box` on the way is a free step,
   so the mutable list is `Option(Box(Node))`; an `Rc` list walks only with `&`, E0919), or a place of another
   variable (`cur = &mut other.f`, a new loan: `mut(other)` for `&mut`; `cur` used after `other`'s scope is
-  E0911). Rejected: a call result, an index, a `.*` step, a binding of a by-value `match(cur.*, …)`. `n` is
-  frozen after `cur = &mut n.next`; a re-point is E0911 while a borrow derived from `cur` lives.
+  E0911). A call that takes `cur` steps it too: `cur = step(cur)`. Rejected: an index, a `.*` step, a binding of a
+  by-value `match(cur.*, …)`. `n` is frozen after `cur = &mut n.next` while `cur` is used later; a borrow made
+  through the old target stays valid after a re-point.
 - **A local borrow never crosses the function boundary** (E0912): `return(y)`, `return(y.f)`, or a body
   result that is the borrow. Copy out (`v := y.*; v`); `y.len()`, `xs(i)` and operations produce values and
   are fine.

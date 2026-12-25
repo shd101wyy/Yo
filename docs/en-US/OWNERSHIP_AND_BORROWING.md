@@ -539,7 +539,9 @@ export(main);
 ### A borrow lives until its last use
 
 A reference is live from where it is made to its last use, not to the end
-of its scope. While it is live, its place is **frozen**:
+of its scope. "Last use" is read along the paths the program can take: a
+borrow is live at a statement when some path from there reaches a use of it.
+While it is live, its place is **frozen**:
 
 - under `&`: the place, every place inside it and every place containing it
   are neither written nor moved;
@@ -556,8 +558,14 @@ z := y.*; // ... because y is used here
 Moving the write after `z := y.*` makes the program legal: `y` is dead by
 then. A few more rules decide liveness:
 
+- A use in one arm of an `if`, `cond` or `match` does not freeze the place in
+  the others, in whichever order the arms are written.
+- A whole assignment to a binding ends the borrows it held: after `r = &b`
+  nothing holds the place `r` pointed at before, and after `h = .Some(&b)`
+  nothing holds what `h` was made with.
 - A loop that uses a reference keeps it live for the whole loop, because the
-  next iteration uses it again.
+  next iteration uses it again, unless each iteration assigns it before that
+  use.
 - A value the loop body takes from a holder before it stores into that holder
   (`n := last;` at the top, `last = .Some(s.as_str())` at the bottom) holds,
   from the second iteration on, what the store put there: writing `s` while
@@ -683,15 +691,16 @@ export(main);
   does not touch what it points at. A write, read or call through `cur` (or
   a write to the place it borrows, `list.head`) while `n` is still used
   later is E0911.
-- After the re-point, `cur` holds a place inside `n`, so a later use of `n`
-  is E0911.
+- After the re-point, `cur` holds a place inside `n`, so a use of `n` is
+  E0911 while `cur` is still used later.
 - The declared place stays frozen for the whole walk: `list.head = .None`
   mid-walk is E0911.
 - A re-point to an unrelated place (`cur = &mut other.head`) is a new loan,
   checked as a declaration is: `other` needs `mut` for `&mut`, and `cur` may
   not be used after `other`'s scope ends.
-- A re-point while a borrow derived from `cur`'s current target is still
-  live is E0911.
+- A re-point ends `cur`'s borrow of its old target, so a cursor may step
+  through a call that takes it: `cur = step(cur)`. A borrow made through the
+  old target (`v := &mut cur.value`) stays valid after it.
 - An `Rc` payload is read-only, so a `&mut` walk needs `Box` cells; a `&`
   walk works over `Option(Rc(Node))` as well.
 
@@ -1365,9 +1374,6 @@ See [THREAD_SAFETY.md](./THREAD_SAFETY.md) and
 The checker is conservative in a few places: it rejects some programs that
 are safe:
 
-- A re-point through a `match` binding keeps the binding and the cursor
-  exclusive longer than needed: use the binding before the re-point, or put
-  the arm that writes it before the arm that re-points.
 - A local reference to an immutable module-level binding is rejected across a
   call.
 
