@@ -320,6 +320,7 @@ program of 13 lines:
 So the runtime templates are not where the time is, and mimalloc at `-O2` was. Since v0.2.95 it is compiled once for
 each C compiler and set of flags: `_mimalloc_object` (`src/cli.yo`) keeps its object in `<cache>/objects/`, keyed by the
 compiler and its version, the flags and the preprocessed source, and a later build links it.
+The 15.5 s are the loaded box's: the same compile takes 1.9 s on a free GitHub runner (S0, clang 22.1.8).
 
 **The ruling (BT-D8).**
 
