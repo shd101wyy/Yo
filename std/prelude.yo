@@ -335,7 +335,8 @@ AllocatorVTable :: struct(
 );
 /// An allocator value: an opaque context plus an immortal vtable. Two words,
 /// copied freely; it is not reference counted, because an allocator must not
-/// itself need an allocator.
+/// itself need an allocator. The words are private to std: `Allocator.from` and
+/// `Allocator.from_raw` (`std/allocator`) build one over an `AllocOps` state.
 Allocator :: struct(
   ctx : ?*void,
   vtable : *AllocatorVTable
@@ -15136,8 +15137,8 @@ export(IoVTable);
 /// (`println`, `Instant.now`, `sleep_blocking`).
 ///
 /// An `Io` is valid only on the thread whose loop `ctx` names, which is what
-/// `!Send` and `!Sync` enforce. In safe code it is an opaque handle: it is
-/// passed and copied, never constructed.
+/// `!Send` and `!Sync` enforce. It is an opaque handle: its two words are
+/// private to std, and `Io.from_raw` is the one way to build one from them.
 Io :: struct(
   /// The loop this `Io` names, opaque to everyone but its table.
   ctx : ?*void,
@@ -15161,6 +15162,20 @@ extern(
 );
 impl(
   Io,
+  /// The `Io` over a hand-made executor: `vtable` with `ctx` as the first
+  /// argument of each of its operations. Nothing is checked: the table and
+  /// what `ctx` points at must outlive every copy of the value and every task
+  /// started under it, and must not move while either exists. It takes raw
+  /// pointers, so a call is written inside `unsafe(...)`.
+  from_raw : (
+    fn(ctx : ?*void, vtable : *IoVTable, ensures(r.ctx == ctx, r.vtable == vtable)) -> (r : Io)
+  )(Io(ctx : ctx, vtable : vtable)),
+  /// The loop this `Io` names: the first argument of every operation of
+  /// `raw_vtable()`.
+  raw_ctx : (fn(self : Self, ensures(r == self.ctx)) -> (r : ?*void))(self.ctx),
+  /// The operations of this `Io`:
+  /// `unsafe(io.raw_vtable().*.now(io.raw_ctx()))`.
+  raw_vtable : (fn(self : Self, ensures(r == self.vtable)) -> (r : *IoVTable))(self.vtable),
   /// Create a `Future` from an async closure. Nothing runs until the future
   /// is awaited or spawned. The closure takes the `Io` the task runs under,
   /// the one that awaits or spawns it (`io : Io`, by value).

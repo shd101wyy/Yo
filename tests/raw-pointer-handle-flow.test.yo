@@ -1,57 +1,67 @@
-//! Which values with a private raw pointer the flow rule judges
-//! (VERDICTS-133). This file writes no `unsafe(...)`. The rule judges the
-//! prelude's `Allocator` and `Io`, and a value holding one: storing or
-//! returning one past the state it names is rejected
-//! (tests/allocator-parameter.test.yo has the `Allocator` rows). Any other type
-//! with a private pointer is its author's to answer for, and moves freely.
+//! A value with a private raw pointer moves freely (VERDICTS-133): the
+//! compiler does not follow the pointer, and the author who wrote
+//! `unsafe(...)` answers for it. `Io` is one of them: its two words are
+//! private to std, `Io.from_raw` is the door that builds one, and a type that
+//! hands out an `Io` over its own storage takes a raw pointer, so its caller
+//! writes the `unsafe(...)`.
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { sleep } :: import("std/time/sleep");
 { yield_now } :: import("std/async/waker");
 { Duration } :: import("std/time/duration");
 { Loop, Num, NumView } :: import("./fixtures/raw-pointer-handles.yo");
-// An `Io` built from a local's state, stored where it outlives the state.
-comptime_expect_error(
-  (fn(io : Io) -> unit)({
-    mut(stale) := io;
-    {
-      l := Loop.new(io);
-      stale = l.io();
-    };
-    _ := stale;
-  }),
-  "carries a raw pointer in its representation"
-);
-comptime_expect_error(
-  (fn(io : Io) -> unit)({
-    mut(keep) := ArrayList(Io).new();
-    {
-      l := Loop.new(io);
-      keep.push(l.io());
-    };
-    _ := keep;
-  }),
-  "to a call that can store it through 'keep'"
-);
-comptime_expect_error(
-  (fn(io : Io) -> Io)({
+test("only from_raw builds an Io, and its words are private", {
+  comptime_expect_error({
+    _forged := Io(ctx : .None, vtable : io.raw_vtable());
+  }, "field \"ctx\" is private");
+  comptime_expect_error({
+    _v := io.vtable;
+  }, "is private to its declaring module");
+  comptime_expect_error({
+    mut(copy) := io;
+    copy.ctx = .None;
+  }, "is private to its declaring module");
+  comptime_expect_error({
+    { ctx } := io;
+    _ := ctx;
+  }, "it is private");
+  comptime_expect_error({
+    _forged := Io.from_raw(.None, io.raw_vtable());
+  }, "takes a raw pointer");
+  comptime_expect_error({
     l := Loop.new(io);
-    return(l.io());
-  }),
-  "carries a raw pointer in its representation"
-);
-// A module-level binding outlives every caller's argument.
+    _i := Loop.io(unsafe(addr_of(l)));
+  }, "takes a raw pointer");
+  same := unsafe(Io.from_raw(io.raw_ctx(), io.raw_vtable()));
+  assert(same.raw_ctx() == io.raw_ctx(), "from_raw keeps the loop");
+  same.await(yield_now(same));
+});
 mut(_KEPT_IO) := Option(Io).None;
-comptime_expect_error(
-  (fn(io : Io) -> unit)({
-    _KEPT_IO = .Some(io);
-  }),
-  "carries a raw pointer in its representation"
-);
+_keep_module_io :: (fn(io : Io) -> unit)({
+  _KEPT_IO = .Some(io);
+});
+_returned_io :: (fn(io : Io) -> Option(Io))({
+  copy := io;
+  return(.Some(copy));
+});
+test("an Io is stored, pushed and returned like any value", {
+  mut(outer) := io;
+  mut(keep) := ArrayList(Io).new();
+  {
+    inner := io;
+    outer = inner;
+    keep.push(inner);
+  };
+  assert(outer.raw_ctx() == keep(usize(0)).raw_ctx(), "stored out of the inner block");
+  assert(_returned_io(io).unwrap().raw_ctx() == io.raw_ctx(), "returned through a local");
+  _keep_module_io(io);
+  assert(_KEPT_IO.unwrap().raw_ctx() == io.raw_ctx(), "kept at module level");
+  _KEPT_IO = .None;
+});
 test("an Io naming a local's state is used within that state's scope", {
   l := Loop.new(io);
-  mut(kept) := l.io();
-  kept = l.io();
+  mut(kept) := unsafe(Loop.io(addr_of(l)));
+  kept = unsafe(Loop.io(addr_of(l)));
   kept.await(sleep(Duration.from_millis(i64(86400000)), kept));
   assert(l.sleeps() == i32(1), `the sleep reached the loop: ${l.sleeps()}`);
 });
@@ -98,10 +108,9 @@ _turn :: (fn(n : &mut i32, io : Io) -> unit)({
   io.await(yield_now(io));
   n.* = (n.* + i32(1));
 });
-// No `Io` fits in an `i32`, so the flow rule has nothing to say about it, and
-// the lend itself is what is refused
+// The lend of a module-level place is refused, whatever is passed beside it
 // (issues/fixed/2026-12-23-an-io-passed-beside-a-global-counter-is-reported-as-stored-in-it.md).
-test("an Io passed beside a `&mut` to a module-level number is no store of the Io", {
+test("an Io is passed beside a `&mut` to a number", {
   comptime_expect_error(_turn(&mut g_turns, io), "no run-time borrow flag");
   mut(turns) := i32(0);
   _turn(&mut turns, io);
@@ -111,6 +120,9 @@ mut(g_kept_io) := Option(Io).None;
 _keep_io :: (fn(into : &mut Option(Io), io : Io) -> unit)({
   into.* = .Some(io);
 });
-test("an Io passed beside a `&mut` to a module-level place that can hold it is refused", {
-  comptime_expect_error(_keep_io(&mut g_kept_io, io), "a call that can store it through");
+test("an Io is stored through a `&mut` place that can hold it", {
+  comptime_expect_error(_keep_io(&mut g_kept_io, io), "no run-time borrow flag");
+  mut(kept) := Option(Io).None;
+  _keep_io(&mut kept, io);
+  assert(kept.is_some(), "a local place is lent beside the Io");
 });

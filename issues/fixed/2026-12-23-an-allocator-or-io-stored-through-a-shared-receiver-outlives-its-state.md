@@ -2,7 +2,7 @@
 
 **Severity:** S1: code without `unsafe(...)` checks clean and reads freed memory.
 
-- **Status:** open. Closes when the flow rule is deleted with UA-B (VERDICTS-133), not by widening the gate: `Allocator.from_raw` becomes the one door, and its caller writes `unsafe(...)`.
+- **Status:** fixed in v0.2.94 by UA-B (VERDICTS-133, VERDICTS-112): the flow rule is deleted, the words of an `Allocator` and an `Io` are private to std, and the raw doors (`Allocator.from_raw(p)`, `Io.from_raw(ctx, vtable)`) take a raw pointer. So `Counting.allocator` takes `state : *Self`, and the reproducers' `c.allocator()` does not compile without `unsafe(...)`, which is where the author promises the lifetime. Tests: `tests/allocator-parameter.test.yo` and `tests/raw-pointer-handle-flow.test.yo` ("only a door builds an Allocator", "only from_raw builds an Io").
 - **Found:** 2026-12-23, by the design review of the raw-pointer flow rule. Reproduced with the published v0.2.91.
 
 ## Reproducers
