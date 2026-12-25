@@ -131,9 +131,9 @@ derive(ValueDef, Clone);
 /// number among that function's values, and where it comes from.
 ValueRow :: struct(ty : IrType, owner : u32, number : u32, def : ValueDef);
 derive(ValueRow, Clone);
-/// A piece of a constant: bytes, or the address of a function or of another
-/// object, as wide as a pointer.
-DataPart :: enum(Bytes(bytes : ArrayList(u8)), Address(of : IrValue));
+/// A piece of a constant: bytes, or an address as wide as a pointer, `offset`
+/// bytes into another object or at a function.
+DataPart :: enum(Bytes(bytes : ArrayList(u8)), Address(of : IrValue, offset : usize));
 derive(DataPart, Clone);
 /// An object outside the functions. `Extern` is a symbol the C unit defines.
 /// The other two are constants of this file no other file can name; the parts
@@ -605,8 +605,8 @@ impl(
       part => match(
         part,
         .Bytes(_) => (),
-        .Address(of) => {
-          fixed := match(&self.values(usize(of.id)).def, .FnAddr(_) => true, .DataAddr(_) => true, _ => false);
+        .Address(of, offset) => {
+          fixed := match(&self.values(usize(of.id)).def, .FnAddr(_) => (offset.* == usize(0)), .DataAddr(_) => true, _ => false);
           if(!fixed, {
             _refuse(self, op, String.from("a part is an address no linker knows"));
           });

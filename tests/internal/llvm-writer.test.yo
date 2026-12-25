@@ -110,14 +110,14 @@ test("llvm writer: symbols, constants of the file and declarations", {
   // Bytes that are all 0 are not written out, and an address is where it is
   // put, on a boundary of its own size or not.
   zeros := DataPart.Bytes(ArrayList(u8).from([u8(0), u8(0), u8(0)]));
-  w.object_data(&ArrayList(DataPart).from([zeros, DataPart.Address(text), DataPart.Address(w.fn_address(f)), DataPart.Bytes(ArrayList(u8).from([u8(7),]))]), usize(8));
+  w.object_data(&ArrayList(DataPart).from([zeros, DataPart.Address(text, usize(3)), DataPart.Address(w.fn_address(f), usize(0)), DataPart.Bytes(ArrayList(u8).from([u8(7),]))]), usize(8));
   nothing := w.signature(&ArrayList(Slot).new(), _slot(IrType.Void), true);
   w.declare_fn("a.$_Z", nothing, &_no_attrs());
   assert_eq(
     &write_text(&w, CLANG_FLOOR),
     &`@stderr = external global i8
 @.d1 = private constant [5 x i8] c"a\\22\\5C\\0A~", align 16
-@.d2 = private constant <{ [3 x i8], ptr, ptr, [1 x i8] }> <{ [3 x i8] zeroinitializer, ptr @.d1, ptr @"9 lives", [1 x i8] c"\\07" }>, align 8
+@.d2 = private constant <{ [3 x i8], ptr, ptr, [1 x i8] }> <{ [3 x i8] zeroinitializer, ptr getelementptr (i8, ptr @.d1, i64 3), ptr @"9 lives", [1 x i8] c"\\07" }>, align 8
 declare signext i8 @"9 lives"([2 x double] alignstack(8), {}, ...) nounwind noreturn cold
 declare void @a.$_Z(...) nounwind
 `
@@ -389,7 +389,7 @@ _misuse :: (fn(name : &str) -> unit)({
     },
     (name == "address-of-a-slot") => {
       slot := w.emit_alloca(usize(4), usize(4));
-      w.object_data(&ArrayList(DataPart).from([DataPart.Address(slot),]), usize(8));
+      w.object_data(&ArrayList(DataPart).from([DataPart.Address(slot, usize(0)),]), usize(8));
     },
     (name == "two-signatures") => {
       _declare(&mut w, "f", I64);
