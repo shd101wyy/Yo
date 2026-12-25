@@ -103,6 +103,9 @@ _prim :: (fn(b : &mut BodyBuilder, op : PrimOp, ty : &TypeValue, operands : &Arr
   list := b.operand_list(operands);
   Rvalue.Prim(op : op, ty : Rc.clone(ty), operands : list)
 });
+_dead :: (fn(b : &mut BodyBuilder, l : LocalId, row : u32) -> unit)({
+  _s := b.push(Stmt.StorageDead(local : l), _at(row));
+});
 _two :: (fn(yes : Label, no : Label) -> ArrayList(Label))(ArrayList(Label).from([yes, no]));
 _finish :: (fn(b : BodyBuilder) -> Body)({
   mut(whole) := b;
@@ -145,12 +148,12 @@ _count_to :: (fn() -> Body)({
   _rl := b.open_region(RegionKind.Loop);
   head := b.here();
   body := b.new_label();
-  out := b.new_label();
+  stop := b.new_label();
   more := b.add_local(LocalKind.Temp, &t_bool(), .None, &_tok(u32(2)));
   compare := _prim(&mut b, PrimOp.Lt, &t_bool(), &ArrayList(Operand).from([_copy(&b, u32(0)), _copy(&b, u32(1))]));
   _set(&mut b, more, compare, u32(2));
   tested := _copy(&b, more);
-  _s := b.branch(tested, &_two(body, out), _at(u32(2)));
+  _s := b.branch(tested, &_two(body, stop), _at(u32(2)));
   _ra := b.open_region(RegionKind.Arm);
   b.bind(body);
   next := b.add_local(LocalKind.Named, &t_u16(), .Some(`next`), &_tok(u32(3)));
@@ -158,12 +161,16 @@ _count_to :: (fn() -> Body)({
   _set(&mut b, next, sum, u32(3));
   moved := _copy(&b, next);
   _use(&mut b, u32(0), moved, u32(4));
-  _d := b.push(Stmt.StorageDead(local : next), _at(u32(4)));
+  _dead(&mut b, next, u32(4));
   _ca := b.close_region();
+  _dead(&mut b, more, u32(2));
   _j := b.jump(head, _at(u32(2)));
+  _rs := b.open_region(RegionKind.Arm);
+  b.bind(stop);
+  _dead(&mut b, more, u32(2));
+  _cs := b.close_region();
   _cl := b.close_region();
   _cb := b.close_region();
-  b.bind(out);
   _e := b.push(Stmt.Return, _at(u32(5)));
   _finish(b)
 });
@@ -179,6 +186,7 @@ _old_value :: (fn() -> Body)({
   _s := b.assign(pointee, Rvalue.Use(operand : one), _at(u32(2)));
   before := _copy(&b, t);
   _use(&mut b, u32(0), before, u32(3));
+  _dead(&mut b, t, u32(3));
   _e := b.push(Stmt.Return, _at(u32(3)));
   _finish(b)
 });
@@ -196,6 +204,7 @@ _lent :: (fn() -> Body)({
   unit_place := b.place_of(u32(2));
   _s := b.push(Stmt.Read(place : unit_place), _at(u32(1)));
   _use(&mut b, u32(0), least, u32(2));
+  _dead(&mut b, is_zero, u32(2));
   _e := b.push(Stmt.Return, _at(u32(2)));
   _finish(b)
 });
@@ -251,11 +260,13 @@ _calls :: (fn() -> Body)({
   _set(&mut b, to_poke, Rvalue.Ref(is_mut : true, place : x, activation : .None), u32(1));
   poke_args := b.operand_list(&ArrayList(Operand).from([Operand.Move(place : b.place_of(to_poke)),]));
   _s := b.eval(Rvalue.Call(callee : Callee.Direct(f : poke), args : poke_args), _at(u32(1)));
+  _dead(&mut b, to_poke, u32(1));
   to_lent := b.add_local(LocalKind.Temp, &t_reference(&t_i32(), false), .None, &_tok(u32(2)));
   _set(&mut b, to_lent, Rvalue.Ref(is_mut : false, place : x, activation : .None), u32(2));
   nothing := _number(&mut b, &t_unit(), "()");
   lent_args := b.operand_list(&ArrayList(Operand).from([Operand.Move(place : b.place_of(to_lent)), nothing]));
   _set(&mut b, u32(0), Rvalue.Call(callee : Callee.Direct(f : lent), args : lent_args), u32(2));
+  _dead(&mut b, to_lent, u32(2));
   _e := b.push(Stmt.Return, _at(u32(3)));
   _finish(b)
 });
@@ -302,7 +313,7 @@ _definition :: (fn(body : &Body) -> String)({
   text.push_str("}\n");
   text
 });
-test("yir printer: the C of six bodies is its golden", {
+test("yir printer: the C of five bodies is its golden", {
   mut(text) := `// Written by tests/internal/yir-printer.test.yo (YO_YIR_RECORD=1).
 #include <stdbool.h>
 #include <stdint.h>
