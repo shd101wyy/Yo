@@ -1,0 +1,1154 @@
+//! Regression tests: an exit (`return`, `break`, `continue`, a failed `try`)
+//! that is the last thing in a branch, beside an arm that moves a local. The
+//! exit, the branch and a `return` around the branch then all end at one
+//! token, and ordering them by that token alone left the local undropped at
+//! the inner exit
+//! (issues/fixed/2026-12-25-a-return-beside-a-move-in-a-nested-branch-leaks-the-local.md)
+//! or dropped it again at the outer one
+//! (issues/fixed/2026-12-25-a-return-over-a-branch-that-ends-in-a-return-drops-a-moved-local-again.md).
+//! Each row counts the drops of one token on every path, so a second drop
+//! fails as a missing one does.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+(mut(g_nbe_dropped) : i32) = i32(0);
+NbeTok :: struct(n : i32, s : String);
+impl(
+  NbeTok,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_nbe_dropped = (g_nbe_dropped + i32(1));
+    })
+  )
+);
+_nbe_tok :: (fn() -> NbeTok)(NbeTok(n : i32(1), s : String.from("a heap string owned by the token")));
+_nbe_take :: (fn(t : NbeTok) -> i32)(t.n);
+_nbe_num :: (fn(fail : bool) -> Result(i32, i32))(cond(fail => .Err(i32(9)), true => .Ok(i32(1))));
+_nbe_text :: (fn(s : &str) -> Result(i32, i32))(cond(s.is_empty() => .Ok(i32(0)), true => .Err(i32(1))));
+_nbe_noop :: (fn() -> unit)(());
+/// Every path drops the one token it makes once.
+_nbe_once :: (fn(before : i32) -> unit)(assert((g_nbe_dropped - before) == i32(1), "the token is dropped once"));
+/// The issue's shape.
+_nbe_s01 :: (fn(k : i32) -> Option(NbeTok))({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => Option(NbeTok).None, true => cond((k == i32(1)) => Option(NbeTok).Some(e), true => return(.None)));
+  got
+});
+/// The other outer arm moves it as well.
+_nbe_s02 :: (fn(k : i32) -> Option(NbeTok))({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => Option(NbeTok).Some(e), true => cond((k == i32(1)) => Option(NbeTok).Some(e), true => return(.None)));
+  got
+});
+/// Match in place of cond.
+_nbe_s03 :: (fn(k : i32) -> Option(NbeTok))({
+  e := _nbe_tok();
+  got := match(k, i32(0) => Option(NbeTok).None, _ => match(k, i32(1) => Option(NbeTok).Some(e), _ => return(.None)));
+  got
+});
+/// Two levels deeper.
+_nbe_s04 :: (fn(k : i32) -> Option(NbeTok))({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => Option(NbeTok).None, true => cond((k == i32(1)) => Option(NbeTok).None, true => cond((k == i32(2)) => Option(NbeTok).None, true => cond((k == i32(3)) => Option(NbeTok).Some(e), true => return(.None)))));
+  got
+});
+/// The move two levels deeper than the return's sibling arm.
+_nbe_s05 :: (fn(k : i32) -> Option(NbeTok))({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => Option(NbeTok).None, true => cond((k < i32(4)) => cond((k == i32(1)) => Option(NbeTok).None, true => cond((k == i32(2)) => Option(NbeTok).Some(e), true => Option(NbeTok).None)), true => return(.None)));
+  got
+});
+/// The return is not the last arm.
+_nbe_s07 :: (fn(k : i32) -> Option(NbeTok))({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => Option(NbeTok).None, true => cond((k == i32(1)) => return(.None), true => Option(NbeTok).Some(e)));
+  got
+});
+/// Statement ifs.
+_nbe_s08 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  if(k == i32(0), {
+    _nbe_noop();
+  }, {
+    if(k == i32(1), {
+      _x := _nbe_take(e);
+    }, {
+      return(i32(7));
+    });
+  });
+  i32(8)
+});
+/// One branch alone.
+_nbe_s09 :: (fn(k : i32) -> Option(NbeTok))({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => Option(NbeTok).Some(e), true => return(.None));
+  got
+});
+/// Two returns.
+_nbe_s17 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => _nbe_take(e), true => cond((k == i32(1)) => return(i32(4)), (k == i32(2)) => _nbe_take(e), true => cond((k == i32(3)) => i32(5), true => return(i32(6)))));
+  got
+});
+/// A bare return.
+_nbe_t10 :: (fn(k : i32) -> unit)({
+  e := _nbe_tok();
+  _g := cond((k == i32(0)) => i32(0), true => cond((k == i32(1)) => _nbe_take(e), true => return));
+});
+/// A value whose move is in the condition.
+_nbe_t13 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => i32(0), true => cond((_nbe_take(e) == k) => i32(1), true => return(i32(3))));
+  got
+});
+/// Two locals, one moved by each arm.
+_nbe_t15 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  f := _nbe_tok();
+  got := cond((k == i32(0)) => i32(0), true => cond((k == i32(1)) => _nbe_take(e), (k == i32(2)) => _nbe_take(f), true => return(i32(3))));
+  got
+});
+/// Short circuit.
+_nbe_t16 :: (fn(k : i32) -> bool)({
+  e := _nbe_tok();
+  got := ((k > i32(0)) && cond((k == i32(1)) => (_nbe_take(e) == i32(1)), true => return(false)));
+  got
+});
+test("a `return` that ends a nested branch, beside a move", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(5), k = (k + i32(1)), {
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s01(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s02(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s03(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s04(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s05(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s07(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s08(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s09(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s17(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t10(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t13(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t15(k);
+      };
+      assert((g_nbe_dropped - b) == i32(2), "each token is dropped once");
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t16(k);
+      };
+      _nbe_once(b);
+    };
+  });
+});
+/// An outer return whose operand is a branch that ends in a return; the value is moved later.
+_nbe_t01 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  if(k == i32(0), {
+    _nbe_noop();
+  }, {
+    return(cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+  });
+  _nbe_take(e)
+});
+/// The same, never moved later.
+_nbe_t02 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  if(k == i32(0), {
+    _nbe_noop();
+  }, {
+    return(cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+  });
+  i32(4)
+});
+/// The same, moved by the sibling arm.
+_nbe_t03 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => _nbe_take(e), true => return(cond((k == i32(1)) => _nbe_take(e), true => return(i32(3)))));
+  got
+});
+/// No outer branch.
+_nbe_t04 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  return(cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+});
+/// The operand's other arm keeps the value, a third returns last.
+_nbe_t05 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  if(k == i32(0), {
+    _nbe_noop();
+  }, {
+    return(cond((k == i32(1)) => _nbe_take(e), (k == i32(2)) => i32(5), true => return(i32(3))));
+  });
+  _nbe_take(e)
+});
+_nbe_t06 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => _nbe_take(e), true => return(cond((k == i32(1)) => _nbe_take(e), (k == i32(2)) => i32(5), true => return(i32(3)))));
+  got
+});
+/// Three levels of return.
+_nbe_w14 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  if(k == i32(0), {
+    _nbe_noop();
+  }, {
+    return(cond((k == i32(1)) => _nbe_take(e), true => return(cond((k == i32(2)) => _nbe_take(e), true => return(i32(3))))));
+  });
+  _nbe_take(e)
+});
+/// The moved branch in a loop whose variable is outside it.
+_nbe_w18 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  while(true, {
+    if(k == i32(9), {
+      continue;
+    });
+    return(cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+  });
+  i32(4)
+});
+_nbe_w19 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  while(true, {
+    if(k > i32(0), {
+      return(cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+    });
+    _z := _nbe_take(e);
+    break;
+  });
+  i32(4)
+});
+test("a `return` whose operand is a branch that ends in a `return`", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(5), k = (k + i32(1)), {
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t01(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t02(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t03(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t04(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t05(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t06(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w14(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w18(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w19(k);
+      };
+      _nbe_once(b);
+    };
+  });
+});
+/// The return's operand holds the branch that moves.
+_nbe_s10 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => i32(0), true => return(cond((k == i32(1)) => _nbe_take(e), true => i32(3))));
+  got
+});
+_nbe_s11 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => _nbe_take(e), true => return(cond((k == i32(1)) => _nbe_take(e), true => i32(3))));
+  got
+});
+_nbe_s12 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  if(k == i32(0), {
+    _nbe_noop();
+  }, {
+    return(cond((k == i32(1)) => _nbe_take(e), true => i32(3)));
+  });
+  _nbe_take(e)
+});
+/// The return's own arm moved it.
+_nbe_s13 :: (fn(k : i32) -> Option(NbeTok))({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => Option(NbeTok).None, true => cond((k == i32(1)) => Option(NbeTok).Some(e), true => return(.Some(e))));
+  got
+});
+_nbe_s14 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  got := cond(
+    (k == i32(0)) => i32(0),
+    true => cond(
+      (k == i32(1)) => _nbe_take(e),
+      true => {
+        x := _nbe_take(e);
+        return(x);
+      }
+    )
+  );
+  got
+});
+/// Moved on some paths before the return in the same arm.
+_nbe_s15 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  got := cond(
+    (k == i32(0)) => i32(0),
+    true => cond(
+      (k == i32(1)) => _nbe_take(e),
+      true => {
+        if(k == i32(2), {
+          _x := _nbe_take(e);
+        });
+        return(i32(3));
+      }
+    )
+  );
+  got
+});
+/// Every arm of an inner branch moves, then return.
+_nbe_s16 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  got := cond(
+    (k == i32(0)) => i32(0),
+    true => cond(
+      (k == i32(1)) => _nbe_take(e),
+      true => {
+        x := cond((k == i32(2)) => _nbe_take(e), true => _nbe_take(e));
+        return(x);
+      }
+    )
+  );
+  got
+});
+/// The operand's arm moves the value and returns; the other arm's value is returned.
+_nbe_t07 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  if(k == i32(0), {
+    _nbe_noop();
+  }, {
+    return(
+      cond(
+        (k == i32(1)) => {
+          x := _nbe_take(e);
+          return(x);
+        },
+        true => i32(3)
+      )
+    );
+  });
+  _nbe_take(e)
+});
+_nbe_t08 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  got := cond(
+    (k == i32(0)) => _nbe_take(e),
+    true => return(
+      cond(
+        (k == i32(1)) => {
+          x := _nbe_take(e);
+          return(x);
+        },
+        true => i32(3)
+      )
+    )
+  );
+  got
+});
+test("a `return` over a branch that moves, or after a move in its own arm", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(5), k = (k + i32(1)), {
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s10(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s11(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s12(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s13(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s14(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s15(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s16(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t07(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t08(k);
+      };
+      _nbe_once(b);
+    };
+  });
+});
+/// Try as the return.
+_nbe_s06 :: (fn(k : i32) -> Result(i32, i32))({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => i32(0), true => cond((k == i32(1)) => _nbe_take(e), true => try(_nbe_num(k == i32(2)))));
+  .Ok(got)
+});
+/// A try whose operand is an atom.
+_nbe_t09 :: (fn(k : i32) -> Result(i32, i32))({
+  e := _nbe_tok();
+  r := _nbe_num(k == i32(2));
+  got := cond((k == i32(0)) => i32(0), true => cond((k == i32(1)) => _nbe_take(e), true => try(r)));
+  .Ok(got)
+});
+/// Try over a branch that moves.
+_nbe_t11 :: (fn(k : i32) -> Result(i32, i32))({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => _nbe_take(e), true => try(cond((k == i32(1)) => Result(i32, i32).Err(_nbe_take(e)), true => _nbe_num(k == i32(2)))));
+  .Ok(got)
+});
+_nbe_t12 :: (fn(k : i32) -> Result(i32, i32))({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => _nbe_take(e), true => try(cond((k == i32(1)) => Result(i32, i32).Err(_nbe_take(e)), true => return(.Err(i32(3))))));
+  .Ok(got)
+});
+/// A try inside the last, diverging arm.
+_nbe_w08 :: (fn(k : i32) -> Result(i32, i32))({
+  e := _nbe_tok();
+  r := _nbe_num(k == i32(2));
+  got := cond((k == i32(0)) => i32(0), true => cond((k == i32(1)) => _nbe_take(e), true => return(.Ok(try(r)))));
+  .Ok(got)
+});
+/// Moved, then a try at the end of the arm.
+_nbe_w09 :: (fn(k : i32) -> Result(i32, i32))({
+  e := _nbe_tok();
+  r := _nbe_num(k == i32(2));
+  got := cond(
+    (k == i32(0)) => i32(0),
+    true => {
+      _x := _nbe_take(e);
+      try(r)
+    }
+  );
+  .Ok(got)
+});
+_nbe_w10 :: (fn(k : i32) -> Result(i32, i32))({
+  e := _nbe_tok();
+  r := _nbe_num(k == i32(2));
+  if(k > i32(0), {
+    _x := _nbe_take(e);
+    return(.Ok(try(r)));
+  });
+  .Ok(_nbe_take(e))
+});
+/// A try over a branch that moves and ends in a try.
+_nbe_w11 :: (fn(k : i32) -> Result(i32, i32))({
+  e := _nbe_tok();
+  r := Result(Result(i32, i32), i32).Err(i32(1));
+  if(k == i32(0), {
+    _nbe_noop();
+  }, {
+    return(.Ok(try(cond((k == i32(1)) => Result(i32, i32).Err(_nbe_take(e)), true => try(r)))));
+  });
+  .Ok(_nbe_take(e))
+});
+_nbe_w20 :: (fn(k : i32) -> Result(i32, i32))({
+  e := _nbe_tok();
+  if(k > i32(0), {
+    _x := try(_nbe_text("日本語日本語日本語日本語日本語"));
+  });
+  _y := _nbe_take(e);
+  .Ok(i32(1))
+});
+test("a failed `try` as the exit", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(5), k = (k + i32(1)), {
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s06(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t09(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t11(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t12(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w08(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w09(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w10(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w11(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w20(k);
+      };
+      _nbe_once(b);
+    };
+  });
+});
+/// Break and continue: a local of the loop body.
+_nbe_l01 :: (fn(k : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(1), i = (i + i32(1)), {
+    e := _nbe_tok();
+    _g := cond(
+      (k == i32(0)) => i32(0),
+      true => cond(
+        (k == i32(1)) => _nbe_take(e),
+        true => {
+          break;
+        }
+      )
+    );
+  });
+  i
+});
+_nbe_l02 :: (fn(k : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(1), i = (i + i32(1)), {
+    e := _nbe_tok();
+    _g := cond(
+      (k == i32(0)) => i32(0),
+      true => cond(
+        (k == i32(1)) => _nbe_take(e),
+        true => {
+          continue;
+        }
+      )
+    );
+  });
+  i
+});
+_nbe_l03 :: (fn(k : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(1), i = (i + i32(1)), {
+    e := _nbe_tok();
+    _g := match(k, i32(0) => _nbe_take(e), _ => match(k, i32(1) => _nbe_take(e), i32(2) => break, _ => continue));
+  });
+  i
+});
+/// Return from a loop body.
+_nbe_l04 :: (fn(k : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(1), i = (i + i32(1)), {
+    e := _nbe_tok();
+    _g := cond((k == i32(0)) => i32(0), true => cond((k == i32(1)) => _nbe_take(e), true => return(i32(9))));
+  });
+  i
+});
+/// Moved, then break in the same arm.
+_nbe_l05 :: (fn(k : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(1), i = (i + i32(1)), {
+    e := _nbe_tok();
+    _g := cond(
+      (k == i32(0)) => i32(0),
+      true => cond(
+        (k == i32(1)) => _nbe_take(e),
+        true => {
+          _x := _nbe_take(e);
+          break;
+        }
+      )
+    );
+  });
+  i
+});
+/// The arm keeps the value and ends in a break.
+_nbe_w06 :: (fn(k : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(1), i = (i + i32(1)), {
+    e := _nbe_tok();
+    _g := cond((k == i32(0)) => _nbe_take(e), true => cond((k == i32(1)) => i32(0), true => break));
+  });
+  i
+});
+_nbe_w07 :: (fn(k : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(1), i = (i + i32(1)), {
+    e := _nbe_tok();
+    if(k == i32(0), {
+      _x := _nbe_take(e);
+    }, {
+      if(k == i32(1), {
+        i = (i + i32(0));
+      }, {
+        continue;
+      });
+    });
+  });
+  i
+});
+/// Return in the last arm of a branch in a while condition's body, value outside the loop.
+_nbe_t17 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  while(true, {
+    cond(
+      (k == i32(0)) => {
+        _x := _nbe_take(e);
+        break;
+      },
+      true => cond(
+        (k == i32(1)) => {
+          _x := _nbe_take(e);
+          break;
+        },
+        true => return(i32(3))
+      )
+    );
+  });
+  i32(4)
+});
+test("`break` and `continue` as the exit", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(5), k = (k + i32(1)), {
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_l01(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_l02(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_l03(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_l04(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_l05(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w06(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w07(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t17(k);
+      };
+      _nbe_once(b);
+    };
+  });
+});
+/// A loop that moves the value, last in a `return` operand.
+_nbe_w01 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  if(k == i32(0), {
+    _nbe_noop();
+  }, {
+    return({
+      while(true, {
+        _x := _nbe_take(e);
+        break;
+      });
+      i32(1)
+    });
+  });
+  _nbe_take(e)
+});
+_nbe_w02 :: (fn(k : i32) -> unit)({
+  e := _nbe_tok();
+  if(k == i32(0), {
+    _nbe_noop();
+  }, {
+    return({
+      while(true, {
+        _x := _nbe_take(e);
+        break;
+      });
+    });
+  });
+  _y := _nbe_take(e);
+});
+/// A loop in one arm moves it, a later arm returns.
+_nbe_w03 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  got := cond(
+    (k == i32(0)) => {
+      while(true, {
+        _x := _nbe_take(e);
+        break;
+      });
+      i32(1)
+    },
+    true => return(i32(3))
+  );
+  got
+});
+_nbe_w04 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  if(k == i32(0), {
+    while(true, {
+      _x := _nbe_take(e);
+      break;
+    });
+  }, {
+    return(i32(3));
+  });
+  i32(4)
+});
+/// Nested, the loop is the end of an inner arm.
+_nbe_w05 :: (fn(k : i32) -> i32)({
+  e := _nbe_tok();
+  if(k < i32(2), {
+    if(k == i32(0), {
+      while(true, {
+        _x := _nbe_take(e);
+        break;
+      });
+    }, {
+      return(i32(3));
+    });
+  }, {
+    return(i32(5));
+  });
+  i32(4)
+});
+test("a loop that moves the local beside an exit", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(5), k = (k + i32(1)), {
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w01(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w02(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w03(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w04(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w05(k);
+      };
+      _nbe_once(b);
+    };
+  });
+});
+/// A run-time ensures at each exit.
+_nbe_w12 :: (fn(k : i32, ensures(r < i32(100))) -> (r : i32))({
+  e := _nbe_tok();
+  if(k == i32(0), {
+    _nbe_noop();
+  }, {
+    return(cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+  });
+  _nbe_take(e)
+});
+_nbe_w13 :: (fn(k : i32, ensures(r < i32(100))) -> (r : i32))({
+  e := _nbe_tok();
+  got := cond((k == i32(0)) => i32(0), true => cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+  got
+});
+test("a run-time `ensures` at the exits", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(5), k = (k + i32(1)), {
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w12(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w13(k);
+      };
+      _nbe_once(b);
+    };
+  });
+});
+/// Closures.
+_nbe_w15 :: (fn(k : i32) -> i32)({
+  (f : Impl(Fn(k : i32) -> i32)) = (
+    k => {
+      e := _nbe_tok();
+      got := cond((k == i32(0)) => i32(0), true => cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+      got
+    }
+  );
+  f(k)
+});
+_nbe_w16 :: (fn(k : i32) -> i32)({
+  (f : Impl(Fn(k : i32) -> i32)) = (
+    k => {
+      e := _nbe_tok();
+      if(k == i32(0), {
+        _nbe_noop();
+      }, {
+        return(cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+      });
+      _nbe_take(e)
+    }
+  );
+  f(k)
+});
+test("the exits of a closure body", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(5), k = (k + i32(1)), {
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w15(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w16(k);
+      };
+      _nbe_once(b);
+    };
+  });
+});
+/// An owned parameter.
+_nbe_s18 :: (fn(e : NbeTok, k : i32) -> i32)({
+  got := cond((k == i32(0)) => i32(0), true => cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+  got
+});
+/// Match on a consumed scrutinee.
+_nbe_t14 :: (fn(k : i32) -> i32)({
+  e := Option(NbeTok).Some(_nbe_tok());
+  got := cond((k == i32(0)) => i32(0), true => match(e, .Some(x) => _nbe_take(x), .None => return(i32(3))));
+  got
+});
+/// Match with a payload binding moved.
+_nbe_w21 :: (fn(k : i32) -> i32)({
+  o := Option(NbeTok).Some(_nbe_tok());
+  match(o, .Some(e) => cond((k == i32(0)) => i32(0), true => cond((k == i32(1)) => _nbe_take(e), true => return(i32(3)))), .None => i32(9))
+});
+_nbe_w22 :: (fn(k : i32) -> i32)({
+  o := Option(NbeTok).Some(_nbe_tok());
+  match(
+    o,
+    .Some(e) => {
+      if(k == i32(0), {
+        _nbe_noop();
+      }, {
+        return(cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+      });
+      _nbe_take(e)
+    },
+    .None => i32(9)
+  )
+});
+test("an owned parameter and a `match` arm's payload", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(5), k = (k + i32(1)), {
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_s18(_nbe_tok(), k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_t14(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w21(k);
+      };
+      _nbe_once(b);
+    };
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w22(k);
+      };
+      _nbe_once(b);
+    };
+  });
+});
+/// A reassignment after the branch.
+_nbe_w17 :: (fn(k : i32) -> i32)({
+  (mut(e) : NbeTok) = _nbe_tok();
+  b := g_nbe_dropped;
+  _g := cond((k == i32(0)) => _nbe_take(e), true => cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+  e = _nbe_tok();
+  _y := _nbe_take(e);
+  g_nbe_dropped = (b + i32(1));
+  i32(1)
+});
+test("a local given a new value after the branch", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(5), k = (k + i32(1)), {
+    {
+      b := g_nbe_dropped;
+      {
+        _r := _nbe_w17(k);
+      };
+      _nbe_once(b);
+    };
+  });
+});
+_nbe_async :: (fn(k : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ k }(io : Io) => {
+    e := _nbe_tok();
+    io.await(io.async((io : Io) => ()));
+    got := cond((k == i32(0)) => i32(0), true => cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+    got
+  })
+);
+_nbe_async_outer :: (fn(k : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ k }(io : Io) => {
+    e := _nbe_tok();
+    io.await(io.async((io : Io) => ()));
+    if(k == i32(0), {
+      _nbe_noop();
+    }, {
+      return(cond((k == i32(1)) => _nbe_take(e), true => return(i32(3))));
+    });
+    _nbe_take(e)
+  })
+);
+test("the exits of an async body", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(3), k = (k + i32(1)), {
+    b := g_nbe_dropped;
+    _r := io.await(_nbe_async(k, io));
+    _nbe_once(b);
+    b2 := g_nbe_dropped;
+    _r2 := io.await(_nbe_async_outer(k, io));
+    _nbe_once(b2);
+  });
+});
