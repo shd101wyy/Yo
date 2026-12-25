@@ -1309,21 +1309,21 @@ clear_type_binding_names :: (fn() -> unit)({
 /// annotation at impl-eval time (or via env lookup at body-env-build time)
 /// triggers lazy module resolution mid-import-cycle — measured 160/247 and
 /// 238/247 there — so registration is NAME-only and resolution below is
-/// PURE: builtin scalar names, no env involvement. Keyed by
-/// `<name>@<frame level>` (the SomeT's identity pair); cleared when the
-/// impl's evaluation finishes.
+/// PURE: builtin scalar names, no env involvement. Keyed by the binder's
+/// SomeT id: `B : bool` of one impl says nothing of a `B : Type` elsewhere.
+/// Cleared when the impl's evaluation finishes.
 (_some_binder_kinds : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 register_some_binder_kind :: (
-  fn(name : &String, lvl : usize, kind_name : &String) -> unit
+  fn(some_id : &String, kind_name : &String) -> unit
 )({
   // Owned captures (`with_mut`'s callback is a by-value parameter).
-  sbk_key := `${name}@${lvl.to_string()}`;
+  sbk_key := some_id.clone();
   sbk_val := kind_name.clone();
   _some_binder_kinds.with_mut({ sbk_key, sbk_val }(m) => m.insert(sbk_key, sbk_val));
 });
-clear_some_binder_kind :: (fn(name : &String, lvl : usize) -> unit)({
+clear_some_binder_kind :: (fn(some_id : &String) -> unit)({
   // Owned capture (`with_mut`'s callback is a by-value parameter).
-  cbk_key := `${name}@${lvl.to_string()}`;
+  cbk_key := some_id.clone();
   _some_binder_kinds.with_mut({ cbk_key }(m) => m.remove(&cbk_key));
 });
 /// Definition-time-trial flag STORAGE. The flag's semantics and public
@@ -1338,12 +1338,17 @@ trial_flag_set :: (fn(v : bool) -> bool)({
   g_in_def_time_trial_cell = v;
   prev
 });
+/// The type name an impl-level VALUE binder (`impl(generic(N : usize), ...)`)
+/// was declared with; `.None` for a type binder.
+some_binder_kind_name :: (fn(some_id : &String, ensures(r.is_some() || resolve_some_binder_kind(some_id).is_none())) -> (r : Option(String)))(
+  _some_binder_kinds.with({ some_id : &some_id.* }(m) => m.get(some_id).cloned())
+);
 /// PURE resolution: builtin scalar names only — a non-builtin annotation
 /// returns `.None` and the binder keeps its (SomeT) binding. `Type` never
 /// registers, so type binders are unaffected.
-resolve_some_binder_kind :: (fn(name : &String, lvl : usize) -> Option(TypeValue))(
+resolve_some_binder_kind :: (fn(some_id : &String) -> Option(TypeValue))(
   match(
-    _some_binder_kinds.with({ name : &name.*, lvl }(m) => m.get(`${name}@${lvl.to_string()}`).cloned()),
+    _some_binder_kinds.with({ some_id : &some_id.* }(m) => m.get(some_id).cloned()),
     .Some(kind_name) => cond(
       (kind_name == "usize") => Option(TypeValue).Some(t_usize()),
       (kind_name == "isize") => Option(TypeValue).Some(t_isize()),
@@ -1512,6 +1517,7 @@ export(
   trial_flag_get,
   trial_flag_set,
   clear_some_binder_kind,
+  some_binder_kind_name,
   resolve_some_binder_kind,
   t_c_ulonglong,
   t_c_longdouble,
