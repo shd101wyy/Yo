@@ -255,8 +255,8 @@ Cheapest of all — one file in THIS repo, no companion repos:
       `aarch64-linux`, `x86_64-darwin`, `aarch64-darwin`.
 - [ ] Build from the per-target single-file C (`yo-v<version>-<triple>.c.gz`,
       `plans/reference/PORTABLE_C_DISTRIBUTION.md`) with `install.sh`'s
-      `--from-source` flag set (`cc -std=c11 -fno-strict-aliasing -fwrapv -O2
-      yo.c -lpthread -lm`), and lay out `bin/yo` + `std/` (+ `pack/`,
+      `--from-source` flag set (`cc -std=c11 -fno-strict-aliasing -fwrapv
+      -ffp-contract=off -O2 yo.c -lpthread -lm`), and lay out `bin/yo` + `std/` (+ `pack/`,
       `docs/en-US/`, `.github/skills/`) as siblings under `$out` — the walk-up
       then finds `$out/std`. std comes from the release source tarball, with
       the `*.test.yo` siblings deleted exactly as `install.sh` does.

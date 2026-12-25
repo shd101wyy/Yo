@@ -97,6 +97,9 @@ Code outside `unsafe(...)` gets these guarantees. When you change one, keep the 
 - **Comptime.** `unwrap` is not comptime-evaluable; use `comptime_unwrap` / `comptime_unwrap_err` (legal everywhere). A `__yo_panic` reached by a LIVE compile-time execution is `compile-time panic: <msg>` (`evaluate_panic`); a body is live when every argument is known and no untaken arm of an enclosing comptime body contains the call (`FuncOrAsyncBlockCtx.ctfe_live`, `EvalContext.ctfe_untaken_arm_depth`). Do not key a comptime diagnostic on `ctx.is_executing && !ctx.is_validating_function_definition` alone: a comptime call inside a runtime body runs in a validating context.
 - **Traps** (rc 134, `file:line:col` in the message, identical at every `-O`; every trap is defined behavior): fixed-`Array` and `str.bytes` index out of bounds, integer `/`/`%` by zero, `MIN / -1`, `+ - *` overflow and `-MIN` on every width, a shift count ≥ the width. Comptime rejects all of these at compile time.
 - **Wrapping and saturation are explicit.** Arithmetic that wraps by design calls `wrapping_add` / `wrapping_sub` / `wrapping_mul`; a hash, PRNG, checksum or atomic helper using plain `+`/`*` traps on its first large input. Float→int casts saturate (NaN → 0); int→int narrowing truncates.
+- **A float operator rounds once per operation, on every target.** `(a * b) + c` is two roundings and is never fused;
+  `mul_add` is the one-rounding form. The driver passes `-ffp-contract=off`, and so must every script or workflow that
+  compiles Yo-emitted C by hand. A lowering may put a temporary anywhere in a float expression.
 - **Aborts are silent.** A task ends Aborted (state -2) only through its handle: `JoinHandle.abort()`, or a dropped `ScopedJoinHandle`. Reading the Aborted state observes it silently (`JoinHandle.await` → `.None`, `state()`, `is_finished()`); nothing is printed and nothing is registered.
 
 ## Parallelism rules (`plans/reference/PARALLELISM_RULES.md`)
