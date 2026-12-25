@@ -29,7 +29,7 @@ The same holds without a write: `addr_of(A) == addr_of(B)` is true for `A :: i32
 
 `CodeGenContext.comptime_pointer_static` (`src/codegen/utils/index.yo`) names the static object of an addressed constant by its content: the key is `<C type>=<initializer>`. Two constants with the same type and initializer get one `__yo_cptr_<n>`. The object is not `const`, and std writes to such objects.
 
-In std, `_REPORT_SLOT` of `std/heap/tlsf.yo` and `_REPORT_SLOT` of `std/heap/debug.yo` are both `atomic_size_t(usize(0))`. A program with `global_allocator :: Debug(unsafe(Tlsf(addr_of(_REGION), report_at_exit : true)), report_at_exit : true);` stored both heaps' addresses in one slot. On v0.2.93 it prints one report, with the wrong heap's counts, and never exits: the other report waits for a lock that it reads out of the wrong record.
+In std, `_REPORT_SLOT` of `std/heap/tlsf.yo` and `_REPORT_SLOT` of `std/heap/debug.yo` are both `atomic_size_t(usize(0))`. A program with `global_allocator :: Debug(unsafe(Tlsf(addr_of(_REGION), report_at_exit : true)), report_at_exit : true);` stored both heaps' addresses in one slot. On v0.2.93 it prints the report of `Debug`, whose address was stored last, and never exits: the report of `Tlsf` reads its lock out of `Debug`'s counts and waits for it.
 
 Three more faults of the same address came out of the tests:
 

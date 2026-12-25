@@ -17,10 +17,10 @@
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
 { TypeValue, t_slot_is_borrow, t_slot_pointee } :: import("./types/definitions.yo");
-{ is_array_type, is_module_type } :: import("./types/guards.yo");
+{ is_array_type, is_module_type, is_comptime_int_type, is_comptime_float_type } :: import("./types/guards.yo");
 { type_key } :: import("./types/type-key.yo");
 { EvalValue, EvalValueNode, ValueCell, ConstantPlace, ConstantStep, value_cell_new, is_unknown_val, is_func_val, is_type_val, is_module_val } :: import("./value.yo");
-{ Variable, variable_constant_object } :: import("./env.yo");
+{ Variable, variable_constant_object, variable_value_type } :: import("./env.yo");
 { TokenKind } :: import("./token.yo");
 { AstExpr, ast_expr_id, ast_expr_text, ast_expr_is_fn_call_of, ast_rewritten_node, ast_expr_strip_unsafe, ast_expr_strip_borrow_marker, BF_DOT, BF_YO_ARRAY_INDEX } :: import("./expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, scope_variables } :: import("./expr-info.yo");
@@ -64,15 +64,20 @@ member_object :: (fn(module_type : &TypeValue, label : &String, ensures(r.is_non
     _ => .None
   )
 );
-/// The place that is the whole object `key`, whose value `root` holds.
-_whole_object :: (fn(key : String, root : ValueCell, ensures(place.*.steps.is_empty())) -> (place : Rc(ConstantPlace)))(
-  Rc.new(ConstantPlace(object : key, root : root, steps : ArrayList(ConstantStep).new()))
+/// Whether `ty` is the type of an untyped number, or of an array of them.
+_is_untyped_number :: (fn(ty : &TypeValue, ensures(!r || !t_slot_is_borrow(ty))) -> (r : bool))(
+  match(ty, Rc(.Array(element, _, _)) => recur(&element.*), _ => (is_comptime_int_type(ty) || is_comptime_float_type(ty)))
+);
+/// The place that is the whole object `key` of a constant of type `ty`, whose
+/// value `root` holds.
+_whole_object :: (fn(key : String, ty : &TypeValue, root : ValueCell, ensures(place.*.steps.is_empty())) -> (place : Rc(ConstantPlace)))(
+  Rc.new(ConstantPlace(object : key, is_untyped : _is_untyped_number(ty), root : root, steps : ArrayList(ConstantStep).new()))
 );
 /// The part `index` of the aggregate at `place`, whose type is `aggregate`.
 _part_of :: (fn(place : &Rc(ConstantPlace), aggregate : &TypeValue, index : usize, ensures(part.*.steps.len() == (place.*.*.steps.len() + usize(1)))) -> (part : Rc(ConstantPlace)))({
   mut(steps) := place.*.*.steps.clone();
   steps.push(ConstantStep(aggregate : Rc.clone(aggregate.*), index : index));
-  Rc.new(ConstantPlace(object : place.*.*.object.clone(), root : Rc.clone(place.*.*.root), steps : steps))
+  Rc.new(ConstantPlace(object : place.*.*.object.clone(), is_untyped : place.*.*.is_untyped, root : Rc.clone(place.*.*.root), steps : steps))
 });
 /// A cell that holds `value` alone.
 _cell_of :: (fn(value : &EvalValue, ensures(cell.len() == usize(1))) -> (cell : ValueCell))({
@@ -81,20 +86,26 @@ _cell_of :: (fn(value : &EvalValue, ensures(cell.len() == usize(1))) -> (cell : 
   value_cell_new(held)
 });
 /// The type of what a read of a slot of type `ty` yields.
-_referent_type :: (fn(ty : &TypeValue) -> TypeValue)(
+_referent_type :: (fn(ty : &TypeValue, ensures(t_slot_is_borrow(ty) || (is_array_type(&r) == is_array_type(ty)))) -> (r : TypeValue))(
   if(t_slot_is_borrow(ty), t_slot_pointee(ty), Rc.clone(ty.*))
 );
 /// The compile-time index `e` is.
-_index_of :: (fn(e : &AstExpr, infos : &ExprInfoTable) -> Option(usize))(
+_index_of :: (fn(e : &AstExpr, infos : &ExprInfoTable, ensures(r.is_none() || _info_of(e, infos).is_some())) -> (r : Option(usize)))(
   match(
-    expr_info_table_get(infos, ast_expr_id(&ast_expr_strip_unsafe(e))),
+    _info_of(e, infos),
     .Some(info) => match(info.value(), .Some(Rc(.IntLit(raw))) => match(parse_raw_int(&raw), .Some(n) => .Some(usize(n)), .None => .None), _ => .None),
     .None => .None
   )
 );
 /// The position of the field `label` in a struct, or of the element `label`
 /// in a tuple.
-_part_index :: (fn(aggregate : &TypeValue, label : &String) -> Option(usize))(
+_part_index :: (
+  fn(
+    aggregate : &TypeValue,
+    label : &String,
+    ensures(match(aggregate, Rc(.Struct({ field_labels })) => match(&r, .Some(i) => (i.* < field_labels.len()), .None => true), _ => true))
+  ) -> (r : Option(usize))
+)(
   match(
     aggregate,
     Rc(.Struct({ field_labels })) => {
@@ -126,12 +137,13 @@ _constant_named :: (fn(e : &AstExpr, infos : &ExprInfoTable, ensures(match(&r, .
 );
 /// The constant that the slot `e` reads lends: `r` bound to a lend, or the
 /// field of a constant (`HOLDER.r`).
-_lent_by :: (fn(e : &AstExpr, infos : &ExprInfoTable) -> Option(Rc(ConstantPlace)))({
+_lent_by :: (fn(e : &AstExpr, infos : &ExprInfoTable, ensures(match(&r, .Some(place) => !place.*.object.is_empty(), .None => true))) -> (r : Option(Rc(ConstantPlace))))({
+  node := ast_rewritten_node(e);
   slot := match(
-    ast_rewritten_node(e),
+    &node,
     Rc(.Atom(_, _)) => match(_constant_named(e, infos), .Some(v) => v.*.value().get_slot(usize(0)), .None => return(.None)),
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
-      if(!ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), {
+      if(!ast_expr_is_fn_call_of(&node, BF_DOT, Option(usize).Some(usize(2))), {
         return(.None);
       });
       owner := match(_info_of(&args(usize(0)), infos), .Some(i) => i, .None => return(.None));
@@ -144,24 +156,25 @@ _lent_by :: (fn(e : &AstExpr, infos : &ExprInfoTable) -> Option(Rc(ConstantPlace
 /// Which place of which constant `e` names, or `.None` when it names none:
 /// `C`, `C.f`, `C.0`, `C(i)`, `m.C`, `T.C`, `P.*` of a constant pointer, and
 /// a field or a name that lends a constant.
-constant_place_of :: (fn(e : &AstExpr, infos : &ExprInfoTable) -> Option(Rc(ConstantPlace)))({
+constant_place_of :: (fn(e : &AstExpr, infos : &ExprInfoTable, ensures(match(&r, .Some(place) => !place.*.object.is_empty(), .None => true))) -> (r : Option(Rc(ConstantPlace))))({
   place := ast_expr_strip_unsafe(&ast_expr_strip_borrow_marker(&ast_expr_strip_unsafe(e)));
   match(_lent_by(&place, infos), .Some(lent) => return(.Some(lent)), .None => ());
+  node := ast_rewritten_node(&place);
   match(
-    ast_rewritten_node(&place),
+    &node,
     Rc(.Atom(_, _)) => match(
       _constant_named(&place, infos),
-      .Some(v) => if(match(v.*.value().get(usize(0)), .Some(value) => !is_unknown_val(&value), .None => false), Option(Rc(ConstantPlace)).Some(_whole_object(constant_object_key(&v), v.*.value())), .None),
+      .Some(v) => if(match(v.*.value().get(usize(0)), .Some(value) => !is_unknown_val(&value), .None => false), Option(Rc(ConstantPlace)).Some(_whole_object(constant_object_key(&v), &variable_value_type(&v), v.*.value())), .None),
       .None => .None
     ),
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
-      if(!ast_expr_is_fn_call_of(&place, BF_DOT, Option(usize).Some(usize(2))), {
+      if(!ast_expr_is_fn_call_of(&node, BF_DOT, Option(usize).Some(usize(2))), {
         // `a(i)`, as written or as the array builtin it is lowered to.
-        is_builtin := ast_expr_is_fn_call_of(&place, BF_YO_ARRAY_INDEX, Option(usize).Some(usize(2)));
+        is_builtin := ast_expr_is_fn_call_of(&node, BF_YO_ARRAY_INDEX, Option(usize).Some(usize(2)));
         if(!is_builtin && (args.len() != usize(1)), {
           return(.None);
         });
-        indexed := if(is_builtin, Rc.clone(&args(usize(0))), Rc.clone(callee));
+        indexed := if(is_builtin, Rc.clone(&args(usize(0))), Rc.clone(callee.*));
         array_ty := match(_info_of(&indexed, infos), .Some(i) => _referent_type(&i.ty()), .None => return(.None));
         index := match(_index_of(&args(args.len() - usize(1)), infos), .Some(i) => i, .None => return(.None));
         return(if(is_array_type(&array_ty), match(recur(&indexed, infos), .Some(whole) => Option(Rc(ConstantPlace)).Some(_part_of(&whole, &array_ty, index)), .None => .None), .None));
@@ -181,7 +194,7 @@ constant_place_of :: (fn(e : &AstExpr, infos : &ExprInfoTable) -> Option(Rc(Cons
         member,
         .Some(key) => {
           info := match(expr_info_table_get(infos, ast_expr_id(&place)), .Some(i) => i, .None => return(.None));
-          return(match(info.value(), .Some(value) => if(is_constant_data(&value), Option(Rc(ConstantPlace)).Some(_whole_object(key, _cell_of(&value))), .None), .None => .None));
+          return(match(info.value(), .Some(value) => if(is_constant_data(&value), Option(Rc(ConstantPlace)).Some(_whole_object(key, &info.ty(), _cell_of(&value))), .None), .None => .None));
         },
         .None => ()
       );
@@ -193,6 +206,18 @@ constant_place_of :: (fn(e : &AstExpr, infos : &ExprInfoTable) -> Option(Rc(Cons
     }
   )
 });
+/// The id of the object that `place` lies in, when the place has the type
+/// `ty`: the constant's key, and for an untyped number the type of the whole
+/// constant there, since an object has one layout.
+constant_object_id :: (fn(place : &ConstantPlace, ty : &TypeValue, ensures(id.starts_with(place.object.as_str()))) -> (id : String))(
+  if(place.is_untyped, `${place.object} as ${type_key(&constant_root_type(place, ty))}`, place.object.clone())
+);
+/// The type of the whole constant that `place` lies in, when the place has
+/// the type `ty`.
+constant_root_type :: (fn(place : &ConstantPlace, ty : &TypeValue, ensures(!place.steps.is_empty() || (is_array_type(&r) == is_array_type(ty)))) -> (r : TypeValue))(
+  if(place.steps.is_empty(), Rc.clone(ty.*), Rc.clone(place.steps(usize(0)).aggregate))
+);
+export(constant_object_id, constant_root_type);
 /// What a reference slot of a compile-time aggregate holds for the argument
 /// `arg` whose value is `value`: the value with the constant that `arg`
 /// lends, or `value` as it is when `arg` names none.
@@ -207,7 +232,7 @@ lent_slot_value :: (fn(value : Option(EvalValue), arg : &AstExpr, infos : &ExprI
 /// constants they point to, for the name of a function specialized over one:
 /// a body made for `addr_of(A)` is not the one for an equal `B`. Empty for a
 /// value that addresses no constant.
-constant_identity_text :: (fn(value : &EvalValue) -> String)({
+constant_identity_text :: (fn(value : &EvalValue, ensures(r.is_empty() || r.starts_with("_at_"))) -> (r : String))({
   at_place := (fn(place : &Rc(ConstantPlace)) -> String)({
     mut(path) := place.*.*.object.clone();
     for(&place.*.*.steps, step => path.push_str(`.${step.*.index}`.as_str()));

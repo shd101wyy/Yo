@@ -27,6 +27,7 @@
   can_optimize_as_simple_enum
 } :: import("../utils/index.yo");
 { fn_value_c_name } :: import("../functions/declarations.yo");
+{ constant_object_id, constant_root_type } :: import("../../constant-object.yo");
 /// C integer-literal suffix for an integer type (ValueTag suffix logic, driven
 /// by the threaded type).
 _int_suffix :: (fn(ty : &TypeValue) -> &(str, static))(
@@ -232,7 +233,7 @@ _static_address :: (fn(object : &String, value : &EvalValue, ty : &TypeValue, pa
   )
 );
 /// The C path of one step into an aggregate.
-_step_path :: (fn(step : &ConstantStep) -> String)(
+_step_path :: (fn(step : &ConstantStep, ensures(path.is_empty() || path.starts_with("."))) -> (path : String))(
   match(
     &step.aggregate,
     // A newtype is its one field in C.
@@ -257,8 +258,7 @@ constant_place_address :: (
   while(i < place.steps.len(), i = (i + usize(1)), {
     path.push_str(_step_path(&place.steps(i)).as_str());
   });
-  root_ty := if(place.steps.is_empty(), Rc.clone(ty.*), Rc.clone(place.steps(usize(0)).aggregate));
-  _static_address(&place.object, &root, &root_ty, &path, context)
+  _static_address(&constant_object_id(place, ty), &root, &constant_root_type(place, ty), &path, context)
 });
 /// The C code of `value` as a part (a payload, a field, an element) of a
 /// compile-time aggregate, in a slot of type `ty`. A slot that holds a
@@ -712,9 +712,16 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
     // type of the aggregate it points into, and the WHOLE aggregate becomes
     // the static, so pointer arithmetic across an array stays inside it
     // (issues/fixed/address-of-an-element-of-a-compile-time-constant-emits-a-placeholder.md).
-    Rc(.PtrVal(cell, index, aggregate, named)) => match(
+    //
+    // A place of a `::` constant is the address of that constant's object.
+    Rc(.PtrVal(_, _, _, .Some(place))) => match(
       ty,
-      Rc(.Pointer(pointee)) => if(named.is_some(), match(named, .Some(place) => constant_place_address(&place.*.*, &pointee.*, context), .None => String.new()), match(
+      Rc(.Pointer(pointee)) => constant_place_address(&place.*.*, &pointee.*, context),
+      _ => String.from("/* skip generating value */")
+    ),
+    Rc(.PtrVal(cell, index, aggregate, .None)) => match(
+      ty,
+      Rc(.Pointer(pointee)) => match(
         cell.get(usize(0)),
         .Some(target) => match(
           aggregate,
@@ -746,7 +753,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
           }
         ),
         .None => String.from("/* skip generating value */")
-      )),
+      ),
       _ => String.from("/* skip generating value */")
     ),
     // A slot's lend is `_component_code`'s; where the slot is not a
