@@ -8484,10 +8484,13 @@ _has_member_of_trait :: (fn(receiver_id : &String, label : &String, trait_id : &
 /// `impl(receiver, Tr(A)(…))` is evaluated, a member of `Tr(A)` that is not
 /// registered yet (it is written after the member being evaluated, or left to
 /// its default) hides behind the same member of an earlier `Tr(B)`:
-/// `self.ok(&idx)` in `Tr(usize)`'s member found `Tr(bool)`'s alone. The
+/// `self.ok(&idx)` in `Tr(usize)`'s member found `Tr(bool)`'s alone. And a
+/// generic impl takes the trait's defaults only after its written members, so
+/// the lookup finds nothing where those are evaluated at the definition: an
+/// impl generic over an origin alone has no open type to wait for. The
 /// result is `Tr(A)`'s member, evaluated here if it has to be, when `known`
 /// lacks it and it is a candidate: `bound_traits` names `Tr(A)`, or, with none
-/// named, `known` holds the member of another instance of `Tr`.
+/// named, `known` is empty or holds the member of another instance of `Tr`.
 in_flight_instance_members :: (
   fn(receiver : &TypeValue, label : &String, known : &ArrayList(MethodEntry), bound_traits : &ArrayList(String), ensures(match(members.last(), .Some(m) => (m.label == label.*), .None => true))) -> (members : ArrayList(MethodEntry))
 )({
@@ -8496,7 +8499,7 @@ in_flight_instance_members :: (
   hdr := match(impl_in_flight_header_at(stack_idx), .Some(h) => h, .None => return(own));
   trait_id := hdr.current_trait_type_id.clone();
   ctor := lookup_trait_ctor_fid(&trait_id);
-  (is_candidate : bool) = bound_traits.contains(&trait_id);
+  (is_candidate : bool) = (bound_traits.contains(&trait_id) || (known.is_empty() && bound_traits.is_empty()));
   for(&known, m => {
     if((m.source_trait_id == trait_id) || (m.source_trait_id.is_empty() && bound_traits.is_empty()), {
       return(own);
