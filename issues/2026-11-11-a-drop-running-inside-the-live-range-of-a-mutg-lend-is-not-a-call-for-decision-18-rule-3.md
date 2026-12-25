@@ -1,10 +1,52 @@
 # A `Drop` running inside the live range of a `mut(G)` lend is not a call for decision 18 rule 3
 
-**Severity:** S2. While `y := &G` is live, an explicit call is E0911, but a destructor that runs at an inner block's
-end or at a reassignment is not counted: its `Drop` writes `G`, and two reads through the same live `&` return
-different values (`before=1 after=101`). No memory error with a scalar global; with an owning payload the same gap
-is only reachable today through a `match(y, …)` arm binding, the separately filed arm-binding hole (ledger
-B-F2). Pre-existing: v0.2.76 accepts both reproducers and rejects the explicit call.
+**Severity:** S1 (raised from S2 on 2026-12-25). While a loan of a module-level place is live, an explicit call is
+E0911, but a destructor that runs at an inner block's end or at a reassignment is not counted. Where the place is
+behind a `Box`, its `Drop` can free what the loan refers to, and the program is a heap-use-after-free that `yo check`
+accepts. With a scalar global nothing is freed, and two reads through one live `&` return different values
+(`before=1 after=101`). The scalar form is accepted since v0.2.76 at the latest, the `Box` form by v0.2.93 and by the
+v0.2.94 release code.
+
+**Waits for the loans pass** (`plans/backlog/LOWERED_IR.md` §14.6), which asks rule 3 at a `drop` as at a call: on
+the tree of combined-12 it refuses each program of `tests/origins/facts/review/drop-writes-global-*` that expects
+E0911, at the drop. The old checker gets no fix of its own.
+
+## The use-after-free (2026-12-25)
+
+```yo
+{ println } :: import("std/fmt");
+P :: struct(n : i64, pad : i64);
+(mut(g) : Box(P)) = Box.new(P(n : i64(11), pad : i64(1)));
+W :: struct(k : i64);
+impl(
+  W,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g = Box.new(P(n : self.k, pad : i64(2)));
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(o) := Option(W).Some(W(k : i64(33)));
+  r := &g.*.n;
+  o = .None;
+  x := r.*;
+  println(&x);
+});
+export(main);
+```
+
+```text
+$ yo check box.yo                                                   # accepted
+$ yo compile box.yo --cc clang --optimize 1 --sanitize address -o t && ./t
+==ERROR: AddressSanitizer: heap-use-after-free
+READ of size 8 … 0 bytes inside of 16-byte region
+```
+
+The drop at a block's end, and a `Drop` that awaits a task that writes `g`, report the same. The table's last row
+below says that a loan through a `Box` was refused when this was filed; it is accepted now, and that is how the gap reaches
+freed memory. Through an `Rc` the program is accepted and runs right, since codegen pins the handle at the `Rc` step.
+A use of the loan in a call (`println(r)`) is refused for that call and hides the gap.
 
 Found 2026-11-11 by the ownership / borrowing / origin audit
 (`plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md` §3 A44). Confirmed on develop `64f33c710`. Sibling:

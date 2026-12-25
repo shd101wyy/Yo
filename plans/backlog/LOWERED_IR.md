@@ -311,7 +311,7 @@ statement  assign(place?, rvalue)            with no place: evaluated for its ef
            check(kind, operand, clause)      kind: requires | ensures | invariant | assert | bounds | overflow |
                                              div-zero | shift | narrow; false ends the process
            suspend(kind, state?, value?, place?)
-                                             kind: await | yield. value: the future, moved, or the item.
+                                             kind: await(io) | yield. value: the future, moved, or the item.
                                              place: the await's result, or the next resume's argument.
                                              The state number is the frames pass's
            asm(template, ins, outs, noreturn)
@@ -964,7 +964,7 @@ the one file §4.3 named, so that each family of forms has an owner.
 | `builtins` | the `BF_*` builtins as `prim`, `cast`, calls of the runtime, `asm`, the parallelism entries | `yir-build/builtins.yo` |
 | `lowered` | the recorded lowerings (`LOAN_FACTS_PASS.md` §4.2): `try`, the clone expansion, the rewritten assignments, a run-time clause as `check`, the step pin | `yir-build/lowered.yo` |
 | `roots` | module-level initializers, statics, test bodies and the harness's `main` | `yir-build/roots.yo` |
-| `suspend` | `await` and `yield` as `suspend` statements. No frame. (An assignment has one order everywhere since `LOAN_FACTS_PASS.md` §4.1 was corrected, so a state machine has no save order of its own) | `yir-build/suspend.yo` |
+| `suspend` | `io.await` in an `io.async` body and `yield` as `suspend` statements; the argument of a resume. An await that blocks (`io.await` in any other body, a join handle's await) is a call of the run time's function and no `suspend` (V10). No frame. (An assignment has one order everywhere since `LOAN_FACTS_PASS.md` §4.1 was corrected, so a state machine has no save order of its own) | `yir-build/suspend.yo` |
 | `derive`, `solve` | the pass's tables from a finished body; the solver, a port of `tests/origins/model.yo` to §5 of `LOAN_FACTS_PASS.md` | `src/evaluator/loans/derive.yo`, `solve.yo` |
 | `ledger` | the knob's lines, `report.yo`, `DISAGREEMENTS.tsv` and `DROPS.tsv` with their compare scripts, B2's corpus gate and its ablation run, the CI jobs | `src/evaluator/loans/report.yo`, `tests/origins/facts/`, `scripts/yir-*.sh`, the jobs in `.github/workflows/` |
 | `mirror` | `scripts/yir-gate.sh`, `tests/yir/known-failing.tsv`, and the twin of every fix that lands in the tree emitter or the drop elaboration (§14.7) | those two files |
