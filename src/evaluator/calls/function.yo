@@ -94,7 +94,7 @@ pragma(Pragma.AllowUnsafe);
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, default_argument_self, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
 { is_io_async_call, is_io_await_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
-{ Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
+{ Substitution, subst_new, subst_add, subst_add_len_var, substitute } :: import("../../types/substitution.yo");
 { t_unit, t_type, t_usize, t_comptime_int, t_comptime_float, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions, some_binder_kind_name, resolve_some_binder_kind } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
 { EvalValue, EvalValueNode, FuncValData, type_of_eval_value, is_type_val, is_unknown_val, is_func_val, is_module_val, create_runtime_unknown_val_with_name, lookup_enum_cfid, shared_values, value_cell_new } :: import("../../value.yo");
@@ -143,7 +143,7 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_is_sized, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
+{ type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, array_length_names, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text, adopt_comptime_slot_type } :: import("../values/integer.yo");
 { type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, is_label_read_by_trait_clause, MethodEntry, bound_method_site, note_bound_member_sig } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
@@ -476,6 +476,19 @@ _type_bound_to_name :: (fn(name : &String, env : &Environment, ensures(r.is_none
     .None => Option(TypeValue).None
   )
 );
+/// The length that the innermost binding of `name` in `env` holds: `4` for the `N`
+/// of a specialization at `Array(u8, 4)`.
+_length_bound_to_name :: (fn(name : &String, env : &Environment, ensures(r.is_none() || !get_variables_from_env(env, name).is_empty())) -> (r : Option(usize)))(
+  match(
+    get_variables_from_env(env, name).last().cloned(),
+    .Some(v) => match(
+      v.*.value().get(usize(0)),
+      .Some(Rc(.IntLit(raw))) => match(parse_raw_int(&raw), .Some(n) => if(n >= i64(0), Option(usize).Some(usize(n)), Option(usize).None), .None => Option(usize).None),
+      _ => Option(usize).None
+    ),
+    .None => Option(usize).None
+  )
+);
 /// The trait `tid` as `env` binds its arguments: the bound `Gate(I)` is
 /// `Gate(bool)` in a specialization at `I := bool`. `tid` itself when it has no
 /// open argument, or names no instance here. `by_name`: a parameter that `env`
@@ -502,13 +515,19 @@ _trait_id_in_env :: (fn(tid : &String, env : &Environment, by_name : bool, ensur
         _ => ()
       )
     );
+    // A length has no identity beside its name.
+    if(by_name, {
+      lengths := array_length_names(a);
+      for(&lengths, n => match(_length_bound_to_name(n, env), .Some(len) => subst_add_len_var(&mut s, n, len), .None => ()));
+    });
   });
   bound_args := ArrayList(TypeValue).new();
   for(&args, a => bound_args.push(substitute(&mut s, a)));
   lookup_trait_instance(&trait_instance_key(&ctor, &bound_args, &lookup_trait_value_args(tid))).unwrap_or(tid.clone())
 });
 /// Every type variable in the arguments of the traits `tids` is what `env` binds
-/// its name to.
+/// its name to, and no length in them is the name of a value that `env` knows: such
+/// a value hides the parameter.
 _trait_args_named_in :: (fn(tids : &ArrayList(String), env : &Environment, ensures(!tids.is_empty() || r)) -> (r : bool))({
   (all : bool) = true;
   for(tids, tid => {
@@ -527,6 +546,7 @@ _trait_args_named_in :: (fn(tids : &ArrayList(String), env : &Environment, ensur
           _ => ()
         )
       );
+      all = (all && array_length_names(a).iter().all(n => _length_bound_to_name(n, env).is_none()));
     });
   });
   all

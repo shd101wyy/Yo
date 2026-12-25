@@ -210,3 +210,24 @@ test("the value parameter of a nominal receiver is in the trait's argument", {
   q := _Row(usize(5))(cells : Array(u8, 5)(u8(1), u8(2), u8(3), u8(4), u8(5)));
   assert(_un_self(&r) == i32(5), "one value parameter, Un(Self)");
 });
+/// The bound's argument is over the function's own value parameter. The members of
+/// `Over` name the argument, or the two impls are one (E0612).
+Over :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(over : (fn(self : &Self) -> i32), with : (fn(self : &Self, a : &A) -> unit)));
+impl(_Plain, Over(Array(u8, 4))(over : (fn(self : &Self) -> i32)(i32(4)), with : (fn(self : &Self, a : &Array(u8, 4)) -> unit)(())));
+impl(_Plain, Over(Array(u8, 5))(over : (fn(self : &Self) -> i32)(i32(5)), with : (fn(self : &Self, a : &Array(u8, 5)) -> unit)(())));
+_over :: (fn(generic(X : Type, N : usize), x : &X, _a : &Array(u8, N), where(X <: Over(Array(u8, N)))) -> i32)(x.over());
+_over_t :: (fn(generic(X : Type, T : Type, N : usize), x : &X, _a : &Array(T, N), where(X <: Over(Array(T, N)))) -> i32)(x.over());
+_over_hidden :: (fn(generic(X : Type, N : usize), x : &X, _a : &Array(u8, N), where(X <: Over(Array(u8, N)))) -> i32)({
+  inner :: (fn(generic(N : usize), _b : &Array(bool, N)) -> usize)(N);
+  cond((inner(&Array(bool, 1)(true)) == usize(1)) => x.over(), true => i32(0))
+});
+test("the bound's argument is over the function's value parameter", {
+  p := _Plain(n : i32(7));
+  a := Array(u8, 4)(u8(1), u8(2), u8(3), u8(4));
+  b := Array(u8, 5)(u8(1), u8(2), u8(3), u8(4), u8(5));
+  assert(_over(&p, &a) == i32(4), "Over(Array(u8, 4))");
+  assert(_over(&p, &b) == i32(5), "Over(Array(u8, 5))");
+  assert(_over_t(&p, &a) == i32(4), "Over(Array(T, 4))");
+  assert(_over_t(&p, &b) == i32(5), "Over(Array(T, 5))");
+  assert(_over_hidden(&p, &b) == i32(5), "beside an inner function's parameter of its name");
+});
