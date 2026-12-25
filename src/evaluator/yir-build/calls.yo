@@ -111,10 +111,11 @@
 { is_builtin_yo_inline_function } :: import("../../codegen/constants.yo");
 { specialized_base_of } :: import("../builtins/contracts.yo");
 { bound_member_sig, get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
+{ get_c_includes_for_extern } :: import("../exprs/c-include.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
 { impl_member_trait } :: import("../values/impl.yo");
-{ Callee, ClosureTrait, DropWhy, FnRefId, Label, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed } :: import("../../yir/body.yo");
+{ Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
 { open_variables } :: import("../loans/relate.yo");
 { place_type, sig_is_variadic, sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
@@ -1520,6 +1521,22 @@ _call_self :: (
   f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &flags), &sig.ty, &type_args, Option(String).Some(instance));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
 });
+/// Where the code of the function of type `declared` is: an extern's
+/// declaration says it, and any other function is the program's. A name that
+/// headers declare may be a macro or an inline function, so it is never given
+/// as a linker's symbol.
+_linkage_of :: (fn(lx : &mut Lower, declared : &TypeValue, ensures(!linkage_is_extern(&linkage) || is_function_type(declared))) -> (linkage : Linkage))({
+  (language, name) := match(
+    declared,
+    Rc(.Func({ meta : m })) => match(&m.*.*.is_extern, .Some(l) => match(&m.*.*.extern_name, .Some(n) => (l.clone(), n.clone()), .None => return(.Yo)), .None => return(.Yo)),
+    _ => return(.Yo)
+  );
+  if(language != "c", {
+    return(.Runtime(symbol : name));
+  });
+  headers := get_c_includes_for_extern(&name);
+  if(headers.is_empty(), Linkage.CSymbol(symbol : name), lx.b.c_header(name, &headers))
+});
 /// A direct call of a function that is no function value here: an `extern`
 /// (`instance` is `.None` and `def` its symbol) or one nothing resolved.
 _call_named :: (
@@ -1540,6 +1557,8 @@ _call_named :: (
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, declared, &ArrayList(bool).new(), false));
   f := lx.b.add_fn(_callee_name(node), def, declared, &sig.ty, &type_args, instance);
+  linkage := _linkage_of(lx, declared);
+  lx.b.set_fn_linkage(f, linkage);
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
 });
 // ---------------------------------------------------------------------------

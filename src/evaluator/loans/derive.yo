@@ -22,7 +22,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bound_flows, bound_stores, open_variables, positions, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, BoundCall, open_variables, positions, inside_pairs, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type } :: import("../../types/guards.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
@@ -554,6 +554,19 @@ _out_of_params :: (fn(d : &mut _Derive, c : &_Call, ensures(d.facts.vars.len() =
   });
   v
 });
+/// What a result's position of a type variable that no parameter has holds: what
+/// `union_` names, and what a called closure holds. Not a place lent to this one
+/// call, the closure's own among them, which the variable cannot name.
+_out_of_union :: (fn(d : &mut _Derive, c : &_Call, union_ : &ResultUnion, ensures(d.facts.vars.len() == (old(d.facts.vars.len()) + usize(1)))) -> VarId)({
+  v := d.facts.add_made_var(c.stmt);
+  _flows_into(d, &c.receiver.holds, v, c.stmt);
+  (mut(i) : usize) = usize(0);
+  while(i < union_.from.len(), i = (i + usize(1)), {
+    p := union_.from(i);
+    _flows_into(d, &c.params(p.param)(p.at), v, c.stmt);
+  });
+  v
+});
 /// A result's position in a place of the caller's (`ResultUnion.equal`): one
 /// with what the places that the parameters lend hold, and that a closure
 /// borrows.
@@ -575,7 +588,7 @@ _unnamed_result :: (fn(d : &mut _Derive, c : &mut _Call, p : &Position, union_ :
     return(_in_a_lent_place(d, c, union_));
   });
   if(p.variable.is_some(), {
-    return(_out_of_params(d, c));
+    return(_out_of_union(d, c, union_));
   });
   match(c.elided, .Some(v) => return(v), .None => ());
   v := _out_of_params(d, c);
@@ -854,9 +867,22 @@ _declared_origins :: (
   });
   shared_list(all)
 });
+/// What stands inside a reference in parameter `i`'s type, `ty`, is held at that
+/// reference too (`inside_pairs`): the callee's body knows it, and the call
+/// makes it true.
+_held_inside :: (fn(d : &mut _Derive, c : &_Call, i : usize, ty : &TypeValue, requires(i < c.params.len()), ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  view := TypeView(ty : Rc.clone(ty), bindings : c.bindings.clone());
+  pairs := match(inside_pairs(&mut d.walk, &view), .Ok(ps) => ps, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
+  (mut(k) : usize) = usize(0);
+  while(k < pairs.len(), k = (k + usize(1)), {
+    _pair_all(d, &c.params(i)(pairs(k).a), &c.params(i)(pairs(k).b), false, c.stmt);
+  });
+  .Ok(())
+});
 /// `into = call(sig, operands)`: every operand goes to its parameter and the
-/// result to its place, all at the call.
-_signature_call :: (
+/// result to its place, all at the call. The answer is the call's reading of
+/// `sig`.
+_call_by :: (
   fn(
     d : &mut _Derive,
     body : &Body,
@@ -869,7 +895,7 @@ _signature_call :: (
     into : &Option(_Value),
     stmt : StmtId,
     ensures(d.facts.vars.len() >= old(d.facts.vars.len()))
-  ) -> Result(unit, DeriveError)
+  ) -> Result(_Call, DeriveError)
 )({
   params := sig_params(sig);
   result := match(sig_result(sig), .Some(r) => r, .None => return(.Err(_fault(stmt, .NoSignature))));
@@ -904,6 +930,7 @@ _signature_call :: (
   while(i < params.len(), i = (i + usize(1)), {
     slot := try(_slot(d, body, &mut c, &params(i), false));
     match(&operands(i), .Some(v) => try(_carry(d, v, &slot, stmt)), .None => ());
+    try(_held_inside(d, &c, i, &params(i)));
   });
   _cell_stores(d, &c, &params);
   try(_bound_stores(d, &c, sig));
@@ -911,10 +938,51 @@ _signature_call :: (
     into,
     .Some(dest) => {
       slot := try(_slot(d, body, &mut c, &result, true));
-      _carry(d, &slot, dest, stmt)
+      try(_carry(d, &slot, dest, stmt));
     },
-    .None => .Ok(())
-  )
+    .None => ()
+  );
+  .Ok(c)
+});
+_signature_call :: (
+  fn(
+    d : &mut _Derive,
+    body : &Body,
+    sig : &TypeValue,
+    in_scope : bool,
+    bindings : ArrayList(TypeBinding),
+    binders : &ArrayList(String),
+    receiver : _Receiver,
+    operands : &ArrayList(Option(_Value)),
+    into : &Option(_Value),
+    stmt : StmtId,
+    ensures(d.facts.vars.len() >= old(d.facts.vars.len()))
+  ) -> Result(unit, DeriveError)
+)({
+  _c := try(_call_by(d, body, sig, in_scope, bindings, binders, receiver, operands, into, stmt));
+  .Ok(())
+});
+/// The call that a bound lets the callee of `c` make (`bound_calls`): its
+/// arguments are what the bound writes, over the variables of `c`, and the
+/// function's own type says where they go. `apply(&mut g, &b)` with
+/// `F <: (FnMut(arg : R) -> unit)` gives `&b` to `g`, whose parameter may be a
+/// `&(T, p)` of this body.
+_bound_call :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, call : &BoundCall, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  (types, result) := match(&call.bound, Rc(.FnTraitT({ call_param_types, call_result })) => (Rc.clone(call_param_types), Rc.clone(call_result)), _ => return(.Ok(())));
+  mut(operands) := ArrayList(Option(_Value)).new();
+  (mut(i) : usize) = usize(0);
+  while(i < types.len(), i = (i + usize(1)), {
+    operands.push(.Some(try(_slot(d, body, c, &types.*.items(i), false))));
+  });
+  mut(receiver) := _no_receiver();
+  i = usize(0);
+  while(i < c.variables.len(), i = (i + usize(1)), {
+    if(c.variables(i).slot.id == call.as_, {
+      receiver.holds.push(c.variables(i).is_);
+    });
+  });
+  (into : Option(_Value)) = .Some(try(_slot(d, body, c, &result, false)));
+  _signature_call(d, body, &call.callee, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), receiver, &operands, &into, c.stmt)
 });
 /// The operands after the callee's own.
 _rest :: (fn(operands : &ArrayList(Option(_Value)), ensures(operands.is_empty() || (rest.len() == (operands.len() - usize(1))))) -> (rest : ArrayList(Option(_Value))))({
@@ -1013,7 +1081,14 @@ _function_call :: (
   });
   by_name := try(_bindings_of(&callee_fn.def_sig, &types, stmt));
   bindings := match(bind_from_instance(by_name, &_slots_of(&callee_fn.def_sig), &_slots_of(&callee_fn.sig)), .Ok(bs) => bs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
-  _signature_call(d, body, &callee_fn.def_sig, false, bindings, &_origin_binders(&types), _no_receiver(), operands, into, stmt)
+  mut(all) := bindings;
+  calls := match(bound_calls(&_slots_of(&callee_fn.def_sig), &mut all), .Ok(cs) => cs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  mut(c) := try(_call_by(d, body, &callee_fn.def_sig, false, all, &_origin_binders(&types), _no_receiver(), operands, into, stmt));
+  (mut(b) : usize) = usize(0);
+  while(b < calls.len(), b = (b + usize(1)), {
+    try(_bound_call(d, body, &mut c, &calls(b)));
+  });
+  .Ok(())
 });
 /// What a statement puts into a local.
 _Put :: enum(

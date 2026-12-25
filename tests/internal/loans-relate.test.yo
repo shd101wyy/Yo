@@ -10,7 +10,7 @@
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, some_t_bounds, t_reference, t_reference_with_origin, t_origin_named, t_origin_static, t_origin_elided, t_origin_kind, t_maybe_sized_kind, t_slice } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments } :: import("../../src/types/creators.yo");
 { CaptureBorrow, register_capture_borrows, note_gen_struct, note_scoped_handle_type } :: import("../../src/types/utils.yo");
-{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
+{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, OriginKind, PlaceId, Step } :: import("../../src/yir/body.yo");
 { Facts, FactsError, Loan, STATIC_VAR, var_text, known_inside, facts_text } :: import("../../src/evaluator/loans/facts.yo");
@@ -677,6 +677,40 @@ _unions_of :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> String
   });
   out
 });
+_params_p_t :: (fn(ty : &TypeValue) -> ArrayList(String))(match(ty, Rc(.Struct({ id : _ })) => _strs("p T"), _ => ArrayList(String).new()));
+/// Each position that stands inside a reference and that reference's own,
+/// `inner<outer`.
+_inside_text :: (fn(ty : &TypeValue) -> String)({
+  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_t));
+  pairs := match(inside_pairs(&mut w, &type_view(ty)), .Ok(ps) => ps, .Err(e) => return(shape_error_text(&e)));
+  mut(out) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < pairs.len(), i = (i + usize(1)), {
+    out.push_str(`${pairs(i).a}<${pairs(i).b} `.as_str());
+  });
+  out
+});
+test("§5.4 N1: what stands inside a reference is held at that reference too", {
+  r := _ref(&t_i32(), "");
+  _same(_inside_text(&r), "", "`&i32`");
+  _same(_inside_text(&_ref(&_opt(&r), "")), "1<0 ", "`&Option(&i32)`");
+  _same(_inside_text(&_mut_ref(&_ref(&r, ""), "")), "2<1 1<0 2<0 ", "`&mut & &i32`");
+  _same(_inside_text(&_tuple(&r, &_ref(&r, ""))), "2<1 ", "`(&i32, & &i32)`: one beside the other says nothing");
+  _same(_inside_text(&t_ptr(&_ref(&r, ""))), "", "`ptr(& &i32)`");
+  // `Names(p, T) :: struct(xs : &(ArrayList(T), p))`: the field says it.
+  names := _struct("names", "Names", "ctor_names", "xs", _one(&_ref(&_list(&r), "p")), _two(&_origin("p"), &r), false);
+  _same(_inside_text(&names), "1<0 ", "`Names(p, &i32)`");
+  _same(_inside_text(&_ref(&names, "")), "2<1 1<0 2<0 ", "`&Names(p, &i32)`");
+  // A field beside the reference says nothing.
+  pair := _struct("beside", "Beside", "ctor_beside", "a b", _two(&_ref(&t_i32(), "p"), &r), _two(&_origin("p"), &r), false);
+  _same(_inside_text(&pair), "", "`Beside(p, &i32)`");
+});
+test("§4.6 a call: a result's type variable that no parameter has names no place lent to the call", {
+  mut(params) := _two(&t_reference(&_opt(&_ref(&t_i32(), "q")), true), &_ref(&t_i32(), "p"));
+  params.push(t_reference(&t_i32(), false));
+  _same(_unions_of(&params, &t_some_t(&String.from("U"), usize(1))), "0<0.1 1.0 ", "`U`: the elided references are left out");
+  _same(_unions_of(&params, &t_reference(&t_i32(), false)), "0<0.0 0.1 1.0 2.0 ", "an elided result has them");
+});
 /// What a literal's body may put from one capture into another, `from>to` by
 /// position, then `!` and the positions a closure only holds.
 _stores_of :: (fn(captures : ArrayList(TypeValue)) -> String)({
@@ -743,7 +777,7 @@ test("§4.6 a result: a type variable no parameter has holds what the parameters
   // `collect(generic(C), self : Self) -> C`.
   t := t_some_t(&String.from("T"), usize(1));
   c := t_some_t(&String.from("C"), usize(1));
-  _same(_unions_of(&_two(&t, &t_reference(&t_i32(), false)), &c), "0<0.0 1.0 ", "C");
+  _same(_unions_of(&_two(&t, &t_reference(&t_i32(), false)), &c), "0<0.0 ", "C, without the elided reference");
   _same(_unions_of(&_two(&t, &t_reference(&t_i32(), false)), &_opt(&t)), "", "T, which a parameter has");
 });
 // ---------------------------------------------------------------------------
