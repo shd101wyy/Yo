@@ -1896,8 +1896,8 @@ _call_dyn :: (
 /// `items` without its first.
 _tail :: (fn(generic(T : Type), items : &ArrayList(T), where(T <: Clone)) -> ArrayList(T))(items.iter().skip(usize(1)).map(item => item.clone()).collect(ArrayList(T)));
 /// A signature `fn(receiver, …) -> result` for a member whose declaration
-/// names the erased `Self`.
-_member_sig :: (fn(slots : ArrayList(TypeValue), result : &TypeValue, ensures(is_function_type(&sig))) -> (sig : TypeValue))(
+/// names the erased `Self`; `labels` name the slots, or nothing does.
+_member_sig :: (fn(labels : ArrayList(String), slots : ArrayList(TypeValue), result : &TypeValue, ensures(is_function_type(&sig))) -> (sig : TypeValue))(
   Rc.new(
     TypeValueNode.Func(
       no_types(),
@@ -1908,7 +1908,7 @@ _member_sig :: (fn(slots : ArrayList(TypeValue), result : &TypeValue, ensures(is
       Rc.new(
         FuncMeta(
           forall_labels : no_labels(),
-          param_labels : no_labels(),
+          param_labels : shared_list(labels),
           implicit_labels : no_labels(),
           result_is_comptime_only : false,
           has_variadic : false,
@@ -1945,7 +1945,7 @@ _try_dyn_member :: (
     node_ty := try(lx.type_of(node));
     mut(slots) := ArrayList(TypeValue).new();
     slots.push(t_reference(&dyn_ty, false));
-    got := try(_call_dyn(lx, node, String.from("Clone"), String.from("clone"), &_member_sig(slots, &node_ty), &nodes, want));
+    got := try(_call_dyn(lx, node, String.from("Clone"), String.from("clone"), &_member_sig(ArrayList(String).new(), slots, &node_ty), &nodes, want));
     return(.Ok(.Some(got)));
   });
   if(!dyn_type_has_vtable_slot(&dyn_ty, &member.label), {
@@ -2108,12 +2108,15 @@ _call_closure :: (
     mut(slots) := ArrayList(TypeValue).new();
     slots.push(t_reference(&dyn_ty, name != "Fn"));
     params := sig_params(declared);
+    // A result may name a parameter (`Fn(x : &str) -> &(str, x)`).
+    mut(labels) := match(declared, Rc(.FnTraitT({ call_param_labels })) => call_param_labels.*.*.items.clone(), _ => ArrayList(String).new());
+    labels.insert(usize(0), String.from("self"));
     (mut(i) : usize) = usize(0);
     while(i < params.len(), i = (i + usize(1)), {
       slots.push(Rc.clone(&params(i)));
     });
     result := match(sig_result(declared), .Some(slot) => slot, .None => return(.Err(lx.fault("call-sig", `a closure's trait has no result`, node))));
-    member := _member_sig(slots, &result);
+    member := _member_sig(labels, slots, &result);
     mut(nodes) := args.clone();
     nodes.insert(usize(0), Rc.clone(callee));
     got := try(_call_dyn(lx, node, name, String.from("call"), &member, &nodes, want));
@@ -2218,7 +2221,7 @@ _call_cell :: (
   slots.push(try(lx.type_of(&args(usize(1)))));
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &slots, &mut lends));
-  callee := Callee.Runtime(f : if(is_atomic, RuntimeFn.AtomicCellNew, RuntimeFn.CellNew), sig : _member_sig(slots, &cell_ty));
+  callee := Callee.Runtime(f : if(is_atomic, RuntimeFn.AtomicCellNew, RuntimeFn.CellNew), sig : _member_sig(ArrayList(String).new(), slots, &cell_ty));
   _emit_call(lx, node, callee, &operands, &cell_ty, &lends, want)
 });
 // ---------------------------------------------------------------------------
@@ -2299,7 +2302,7 @@ lower_call :: (
     mut(slots) := ArrayList(TypeValue).new();
     slots.push(t_reference(&src_ty, false));
     slots.push(dst_ty);
-    return(_call_dyn(lx, node, String.from("Clone"), String.from("clone_into"), &_member_sig(slots, &node_ty), &args, want));
+    return(_call_dyn(lx, node, String.from("Clone"), String.from("clone_into"), &_member_sig(ArrayList(String).new(), slots, &node_ty), &args, want));
   });
   member := _member_of(&callee);
   match(

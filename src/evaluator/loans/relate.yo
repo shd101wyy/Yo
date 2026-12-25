@@ -1571,6 +1571,66 @@ positions :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .Ok(t) =
   slots := try(_slots(w, &n, &_no_frame()));
   .Ok(_table(&slots))
 });
+/// Whether every reference that has position `at` of a type points at a value
+/// whose type is no reference, whatever its variables stand for: the `&mut` in
+/// `W(p) :: struct(m : &mut(ArrayList(i32), p))` for `p`. False when no reference
+/// is found, and when the types on the way are nested too deep to be read.
+points_at_values :: (fn(w : &mut TypeWalk, view : &TypeView, at : usize) -> Result(bool, ShapeError))({
+  (found : bool) = false;
+  yes := try(_all_at_values(w, view, at, usize(0), &mut found));
+  .Ok(yes && found)
+});
+_all_at_values :: (
+  fn(w : &mut TypeWalk, view : &TypeView, at : usize, depth : usize, found : &mut bool, ensures(match(&r, .Ok(yes) => (!yes.* || (depth <= usize(8))), .Err(_) => true))) -> (r : Result(bool, ShapeError))
+)({
+  if(depth > usize(8), {
+    return(.Ok(false));
+  });
+  table := try(positions(w, view));
+  own := match(table.positions.get(at), .Some(p) => p.clone(), .None => return(.Ok(false)));
+  if(own.kind == PositionKind.Reference, {
+    // The table has a position once, by the first place that has it: the type
+    // itself, or a part of it that is no struct and no enum.
+    found.* = true;
+    return(.Ok(match(&own.of, Rc(.Reference(to, _, _)) => !_is_or_hides_reference(to), _ => false)));
+  });
+  if((own.kind != PositionKind.Argument) && (own.kind != PositionKind.Held), {
+    return(.Ok(false));
+  });
+  steps := _steps_of(&view.ty);
+  (s : usize) = usize(0);
+  while(s < steps.len(), s = (s + usize(1)), {
+    inner := try(part(w, view, &steps(s)));
+    (k : usize) = usize(0);
+    while(k < inner.holders.len(), k = (k + usize(1)), {
+      if(inner.holders(k).contains(&at) && !try(recur(w, &TypeView(ty : Rc.clone(inner.ty), bindings : view.bindings.clone()), k, depth + usize(1), found)), {
+        return(.Ok(false));
+      });
+    });
+  });
+  .Ok(!steps.is_empty())
+});
+_is_or_hides_reference :: (fn(ty : &TypeValue, ensures(yes || !is_some_type(ty))) -> (yes : bool))({
+  base := _referent_slot(ty);
+  is_some_type(&base) || match(&base, Rc(.Reference(_, _, _)) => true, _ => false)
+});
+/// `ty`, or what a slot hands by value.
+_referent_slot :: (fn(ty : &TypeValue) -> TypeValue)(match(ty, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(ty.*)));
+/// The steps to each part of a struct, a tuple or an enum.
+_steps_of :: (fn(ty : &TypeValue) -> ArrayList(TypeStep))({
+  steps := ArrayList(TypeStep).new();
+  match(
+    &_referent_slot(ty),
+    Rc(.Struct({ field_types })) => for(usize(0) .. field_types.len(), i => steps.push(TypeStep.Field(at : i))),
+    Rc(.Tuple(_, fields)) => for(usize(0) .. fields.len(), i => steps.push(TypeStep.Field(at : i))),
+    Rc(.EnumT({ variant_fields })) => for(usize(0) .. variant_fields.len(), v => {
+      count := match(variant_fields.get(v), .Some(fields) => fields.len(), .None => usize(0));
+      for(usize(0) .. count, i => steps.push(TypeStep.Payload(variant : v, at : i)));
+    }),
+    _ => ()
+  );
+  steps
+});
 /// Whether a value of type `ty` holds nothing that ends: no position of it is an
 /// origin other than `static`. One bound at each call of a function type is no
 /// place the value holds. False for a type that is still open, and for one whose
@@ -3182,4 +3242,4 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
   .Ok(TypePart(ty : Rc.clone(found.node.*.ty), positions : own, holders : holders))
 });
 export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, StoresAsked, LiteralStores, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, BoundFlow, BoundCall, VariableFlow, TypeView, TypePart, OriginParamsFn, TypeWalk);
-export(AssociatedTypeFn, AssociatedOrigin, associated_origins, bindings_by_instance, type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, is_exclusive_capture, relate, part, shape_error_text);
+export(AssociatedTypeFn, AssociatedOrigin, associated_origins, bindings_by_instance, type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, is_exclusive_capture, relate, part, points_at_values, shape_error_text);

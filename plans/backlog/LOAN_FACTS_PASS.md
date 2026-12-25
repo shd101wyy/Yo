@@ -614,7 +614,8 @@ Checked wherever a flow or `H2` puts something into a class with a named member 
   `spelled-holder-free-fn-store-pos`, `spelled-holder-method-store-pos`; added 2026-12-25). A reborrow through two
   references, `&mut x.*.*` with `x = &mut r` and `r = &mut xs`, holds the loan of `r` too (R1), for as long as it
   lives. It points at `xs` and not at `r`, so a loan of a place that holds a reference is not judged at a bound
-  position that points at a value (`OriginVar.to_value`; rows `outer-borrow-local-pos` and, with another list behind
+  position that points at a value (`OriginVar.to_value`; for the origin of a holder, `W(xs)`, every reference in its
+  fields that has it: `points_at_values`; rows `outer-borrow-local-pos` and, with another list behind
   `r`, `review/bound-reborrow-of-another-place`; added 2026-12-26).
 
 - **N5** (added 2026-12-25, for the slot half of the S1
@@ -802,7 +803,8 @@ R-CLOSURE-CALL is a `call` of the trait's `call` member, `self : &Self` for `Fn`
 itself writes (`x : &i32`, `x : Option(&i32)`; not one of a type variable, since the literal's own instance of it may
 hold nothing), the result holds what the parameters hold and nothing else: a body that returns a capture is refused
 (E0923, N1, `closure-returns-capture`), and the call takes neither what the closure holds nor its loan, so two
-results of one `FnMut` may live side by side. Where no parameter can lend (`Fn() -> Option(&i32)`), the result takes
+results of one `FnMut` may live side by side. A closure behind a `Dyn` is called the same way: its
+`call` member is read without its receiver (`_closure_member`, `derive.yo`; row `closure-call-static-pos`). Where no parameter can lend (`Fn() -> Option(&i32)`), the result takes
 the receiver's loan **for `Fn` and `FnMut` alike** and what the closure holds (`π`): it may point at whatever the
 closure can reach, so the closure stays borrowed while the result lives, and two live results of one `FnMut` conflict
 on it (decision 37). The first text gave the receiver's loan to `FnMut` only; with a by-value capture that let

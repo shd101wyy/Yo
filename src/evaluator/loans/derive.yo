@@ -16,13 +16,13 @@
 //! Imports `src/yir/`, `relate.yo` and `src/types/`, nothing of the evaluator.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ TypeValue, is_static_origin, t_origin_spelled_names, t_reference, no_labels, SharedList, shared_list } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, is_static_origin, t_origin_spelled_names, t_reference, no_labels, no_types, SharedList, shared_list } :: import("../../types/definitions.yo");
 { t_u8 } :: import("../../types/creators.yo");
 { type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
+{ Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type, is_some_type } :: import("../../types/guards.yo");
@@ -1287,6 +1287,46 @@ _function_held :: (fn(body : &Body, target : Operand, ensures(match(&f, .Some(id
   });
   .None
 });
+/// The loan that the closure `recv` is lent by for its call, and what it holds.
+_closure_receiver :: (fn(recv : &Option(_Value), ensures(recv.is_some() || r.holds.is_empty())) -> (r : _Receiver))(
+  match(
+    recv,
+    .Some(v) => match(
+      step_base(&v.view.ty),
+      Rc(.Reference(_, _, _)) => _Receiver(loan : v.at(usize(0)).clone(), holds : _all_of(v, usize(1))),
+      _ => _Receiver(loan : _Vars.new(), holds : _all_of(v, usize(0)))
+    ),
+    .None => _no_receiver()
+  )
+);
+/// The slot that a call of a closure behind a `Dyn` is made by: the signature of
+/// the trait's member without its receiver, so that the call is read as that of
+/// the closure itself (§6.3). `.None` for a member of any other trait; a closure
+/// trait's id is its name.
+_closure_member :: (
+  fn(
+    member : &DynMember,
+    ensures(match(&slot, .Some(t) => match(t, Rc(.FnTraitT({ base_name })) => (base_name.* == member.trait_id), _ => false), .None => true))
+  ) -> (slot : Option(TypeValue))
+)({
+  if((member.trait_id != "Fn") && (member.trait_id != "FnMut") && (member.trait_id != "FnOnce"), {
+    return(.None);
+  });
+  (labels, result) := match(&member.sig, Rc(.Func({ meta, result })) => (meta.*.*.param_labels.*.*.items.clone(), Rc.clone(result)), _ => return(.None));
+  params := sig_params(&member.sig);
+  .Some(
+    Rc.new(
+      TypeValueNode.FnTraitT(
+        member.trait_id.clone(),
+        shared_list(labels.iter().skip(usize(1)).cloned().collect(ArrayList(String))),
+        shared_list(params.iter().skip(usize(1)).cloned().collect(ArrayList(TypeValue))),
+        result,
+        no_labels(),
+        no_types()
+      )
+    )
+  )
+});
 _call :: (
   fn(d : &mut _Derive, body : &Body, callee : &Callee, args : OperandList, into : &Option(_Value), stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError)
 )({
@@ -1308,6 +1348,11 @@ _call :: (
     },
     .Dyn(member, _) => {
       sig := Rc.clone(body.members(usize(member.*)).sig);
+      match(
+        _closure_member(body.members.index(usize(member.*))),
+        .Some(slot) => return(_signature_call(d, body, &slot, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), _closure_receiver(&_first(&operands)), &_rest(&operands), into, stmt)),
+        .None => ()
+      );
       // The trait's `Self` is the `Dyn` the receiver is.
       mut(own) := ArrayList(TypeArg).new();
       params := sig_params(&sig);
@@ -1325,18 +1370,8 @@ _call :: (
       _signature_call(d, body, &sig, true, bindings, &ArrayList(String).new(), _no_receiver(), &operands, into, stmt)
     },
     .Closure(_, _, sig, def_sig) => {
-      recv := _first(&operands);
-      receiver := match(
-        &recv,
-        .Some(v) => match(
-          step_base(&v.view.ty),
-          Rc(.Reference(_, _, _)) => _Receiver(loan : v.at(usize(0)).clone(), holds : _all_of(v, usize(1))),
-          _ => _Receiver(loan : _Vars.new(), holds : _all_of(v, usize(0)))
-        ),
-        .None => _no_receiver()
-      );
       bindings := try(_bindings_from(def_sig, sig, stmt));
-      _signature_call(d, body, def_sig, true, bindings, &ArrayList(String).new(), receiver, &_rest(&operands), into, stmt)
+      _signature_call(d, body, def_sig, true, bindings, &ArrayList(String).new(), _closure_receiver(&_first(&operands)), &_rest(&operands), into, stmt)
     },
     .Runtime(f, sig) => _runtime_call(d, body, f.*, sig, &operands, into, stmt)
   )
@@ -1462,17 +1497,12 @@ _locals :: (fn(d : &mut _Derive, body : &Body, ensures(match(&r, .Ok(_) => (d.fa
         .None => ()
       );
       // What a reference at a bound position points at (N4).
-      if(d.facts.vars(usize(v)).bound.is_some() && (at.kind == PositionKind.Reference), {
-        d.facts.vars(usize(v)).to_value = match(&at.of, Rc(.Reference(target, _, _)) => _is_plain_value(&target.*), _ => false);
+      if(d.facts.vars(usize(v)).bound.is_some(), {
+        d.facts.vars(usize(v)).to_value = match(points_at_values(&mut d.walk, &type_view(&body.locals(l).ty), p), .Ok(yes) => yes, .Err(e) => return(.Err(DeriveError(stmt : .None, why : .Shape(e)))));
       });
     });
   });
   .Ok(())
-});
-/// Whether `ty` is a type that is no reference whatever its variables stand for.
-_is_plain_value :: (fn(ty : &TypeValue, ensures(!plain || !is_some_type(ty))) -> (plain : bool))({
-  base := step_base(ty);
-  !is_some_type(&base) && match(&base, Rc(.Reference(_, _, _)) => false, _ => true)
 });
 /// Fills `Facts.spared`. A `drop` runs the destructors of what the value holds,
 /// and stops at a reference; a destructor of the type of a value may read what

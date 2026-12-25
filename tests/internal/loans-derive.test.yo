@@ -819,7 +819,7 @@ test("§6.2 a call: through a `&` to a type with a cell in it, the callee may st
   _call(&mut b, r, f, &args);
   _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.2 -> s0?2\ns0 s0?1 -> s0?0\ns0 s0?2 -> s0?0\ns0 _2.0 -> s0?3\ns0 _3.0 -> s0?4\ns0 s0?3 -> s0?1\ns0 _1.1 = s0?1\n", "`v` into the cell, `n` nowhere");
 });
-test("§6.3 a closure call: an elided result takes the receiver's loan and what the closure holds, a spelled one the parameter's", {
+test("§6.3 a closure call: an elided result takes what the slot's parameters hold, a spelled one the parameter's, and nothing of the closure", {
   elided := _fn_trait("Fn", "a", _one(&_ref_ty(&t_i32())), &_ref_ty(&t_i32()));
   named := _fn_trait("Fn", "a", _one(&_ref_ty(&t_i32())), &_ref_in(&t_i32(), "a"));
   mut(b) := _new(&t_unit());
@@ -829,7 +829,27 @@ test("§6.3 a closure call: an elided result takes the receiver's loan and what 
   recv := _moved(&b, c);
   _call(&mut b, r, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : Rc.clone(elided), def_sig : elided), &_l1(a));
   _call(&mut b, r, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : Rc.clone(named), def_sig : named), &_l1(a));
-  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 _1.0 -> s0?1\ns0 _1.1 -> s0?1\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> _3.0\n", "both");
+  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> _3.0\n", "both");
+});
+test("§6.3 a closure behind a `Dyn` is called as the closure is", {
+  number := _ref_ty(&t_i32());
+  self_ := _ref_ty(&_dyn());
+  mut(b) := _new(&t_unit());
+  c := _local(&mut b, &self_);
+  a := _local(&mut b, &number);
+  r := _local(&mut b, &number);
+  recv := _moved(&b, c);
+  elided := b.add_member(String.from("Fn"), String.from("call"), &_func("", "self a", "", _two(&self_, &number), &number));
+  named := b.add_member(String.from("Fn"), String.from("call"), &_func("", "self a", "", _two(&self_, &number), &_ref_in(&t_i32(), "a")));
+  bare := b.add_member(String.from("Fn"), String.from("call"), &_func("", "self", "", _one(&self_), &number));
+  _call(&mut b, r, Callee.Dyn(member : elided, recv : recv), &_l1(a));
+  _call(&mut b, r, Callee.Dyn(member : named, recv : recv), &_l1(a));
+  _call(&mut b, r, Callee.Dyn(member : bare, recv : recv), &_l0());
+  _same(
+    _facts_of(b),
+    "s0 _2.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> _3.0\ns2 _1.0 -> s2?0\ns2 _1.1 -> s2?0\ns2 s2?0 -> _3.0\n",
+    "with a parameter that lends, with a named one, with none"
+  );
 });
 test("§4.1 `Dyn` dispatch: the trait's `Self` is the receiver, and a result holds what the `Dyn` holds", {
   self_ := t_some_t(&String.from("Self"), usize(1));
