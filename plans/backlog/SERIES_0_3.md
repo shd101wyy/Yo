@@ -48,7 +48,7 @@ answer to that question of VERDICTS-128.
 - A nightly job compiles generated safe programs under the sanitizers, two C compilers and two optimization levels,
   and files what it finds (step 5 of VERDICTS-128). It runs from here on.
 - [`VERDICTS-132`](../verdicts/VERDICTS-132-literal-component-reference.md) step 2: such a component or argument is
-  the reference. Its gate, B3, is met before v0.3.0, and the freeze holds the step until this release.
+  the reference. Its gate, B3, is met before v0.3.0; it is placed here because the YIR campaign has the lanes until then.
 
 **The package.**
 
@@ -281,7 +281,7 @@ ends.
 | Homebrew, Scoop, deb, rpm and nix channels ([`PACKAGE_MANAGER_DISTRIBUTION`](PACKAGE_MANAGER_DISTRIBUTION.md)) | Each waits for a first request; `install.sh` and `yo version` serve until then |
 | [`STABLE_C_ABI`](STABLE_C_ABI.md) | Waits for the first Yo library shipped to another language |
 | [`GITHUB_LINGUIST_SUPPORT`](GITHUB_LINGUIST_SUPPORT.md) | Linguist's popularity bar is not met |
-| [`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md) | Researched; the route through C works; no verdict on its §3. Its W2, the lowered form, is LOWERED_IR and is placed in v0.2.95 to v0.2.99; the emitter (W3) is not |
+| [`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md) | Its emitter (W3) is superseded: WebAssembly without Emscripten goes through LLVM ([`LLVM_BACKEND`](LLVM_BACKEND.md) §3.10). Its W2, the lowered form, is LOWERED_IR, in v0.2.95 to v0.2.99. W0 and W1 (its runtime) stay with it |
 | [`COALESCING_OPERATOR`](COALESCING_OPERATOR.md) (`a ?? b`) | Paused by the maintainer on 2026-12-24 |
 | [`SICP_IN_YO`](../archive/SICP_IN_YO.md) | A writing project, not language work; archived, its open std gaps are in LANGUAGE_FEATURE_CANDIDATES §9 |
 | [`RF2_USER_DERIVE`](RF2_USER_DERIVE.md) | Parked by VERDICTS-99 until a real trait with many implementing types asks |
