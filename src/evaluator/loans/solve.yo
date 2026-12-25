@@ -45,7 +45,7 @@
   LocalKind,
   OriginKind,
   Step,
-  SuspendKind,
+  other_tasks_may_run,
   RegionKind,
   AccessKind,
   Access,
@@ -1207,14 +1207,14 @@ _reserved :: (fn(loan : Loan, s : StmtId, ensures(!reserved || loan.is_mut)) -> 
   loan.is_mut && match(loan.activation, .Some(at) => ((loan.stmt < s) && (s <= at)), .None => false)
 );
 /// What the rules ask of a statement's form.
-_Shape :: struct(call : bool, aggregate : bool, drop : bool, two_phase : bool, suspend : Option(SuspendKind), fills : Option(LocalId));
+_Shape :: struct(call : bool, aggregate : bool, drop : bool, two_phase : bool, suspends : bool, fills : Option(LocalId));
 derive(_Shape, Copy, Clone);
 /// `call`, `aggregate`: the rvalue it evaluates. `drop`: it is a `drop`
 /// statement. `two_phase`: it is the
-/// `ref` of a two-phase `&mut` operand. `suspend`: its kind. `fills`: the
+/// `ref` of a two-phase `&mut` operand. `suspends`: it is a `suspend`. `fills`: the
 /// temporary it assigns whole.
 _shape :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!(shape.call && shape.aggregate))) -> (shape : _Shape))({
-  (mut(shape) : _Shape) = _Shape(call : false, aggregate : false, drop : false, two_phase : false, suspend : .None, fills : .None);
+  (mut(shape) : _Shape) = _Shape(call : false, aggregate : false, drop : false, two_phase : false, suspends : false, fills : .None);
   match(
     &body.stmts(usize(s)),
     .Assign(dest, rv) => {
@@ -1254,8 +1254,8 @@ _shape :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), e
     },
     .StorageDead(_) => (),
     .Check(_, _, _) => (),
-    .Suspend(kind, _, _, _) => {
-      shape.suspend = .Some(kind.*);
+    .Suspend(_, _, _, _) => {
+      shape.suspends = true;
     },
     .Asm(_, _, _, _) => (),
     .Branch(_, _) => (),
@@ -1432,6 +1432,37 @@ _conflict_code :: (
 _of_frame :: (
   fn(body : &Body, facts : &Facts, t : &_Tables, loan : LoanId, requires(usize(loan) < facts.loans.len()), ensures(!frame || (body.locals(usize(body.places(usize(facts.loans(usize(loan)).place)).local)).kind != LocalKind.GlobalMut))) -> (frame : bool)
 )((_storage(body, facts.loans(usize(loan)).place) == _Storage.Frame) && !t.through_ref.get(usize(loan)));
+/// What N2 reports for `loan` in a class whose named member is `origin`, or
+/// `.None` when the loan may be there. A loan of the frame's own storage
+/// leaves the body: E0912 for a result, E0923 for an item, what a `yield`
+/// hands out (G2, C2). A `coro` may not hand out a reborrow whose first
+/// `deref-ref` is a `&mut` either (C2: it names the capture).
+_n2_refuses :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, origin : OriginId, loan : LoanId, requires((usize(loan) < facts.loans.len()) && (usize(origin) < body.signature.origins.len())), ensures(!match(code, .Some(c) => (c == Code.E0911), .None => false))) -> (code : Option(Code))
+)({
+  is_item := (body.signature.origins(usize(origin)).kind == OriginKind.Item);
+  of_frame := _of_frame(body, facts, t, loan);
+  exclusive := ((_storage(body, facts.loans(usize(loan)).place) == _Storage.Frame) && t.through_ref.get(usize(loan)) && !t.shared_first.get(usize(loan)));
+  cond(
+    !t.switches.has(Rule.N2) => .None,
+    is_item => if(of_frame || (exclusive && (body.kind == BodyKind.Coroutine)), Option(Code).Some(Code.E0923), Option(Code).None),
+    of_frame => .Some(Code.E0912),
+    true => .None
+  )
+});
+/// N2 refuses `loan` in class `class`: under one of its named members.
+_n2_refuses_class :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, class : usize, loan : LoanId, requires((usize(loan) < facts.loans.len()) && (class < t.named.len())), ensures(!refused || !t.named.index(class).is_empty())) -> (refused : bool)
+)({
+  names := t.named.index(class);
+  (mut(k) : usize) = usize(0);
+  while(k < names.len(), k = (k + usize(1)), {
+    if(_n2_refuses(body, facts, t, names(k), loan).is_some(), {
+      return(true);
+    });
+  });
+  false
+});
 /// Every class that holds `loan` live is one N2 or N3 judges, and refused
 /// the loan where it entered (§5.4): the end of the storage the loan is of
 /// is then the same violation, and not a second entry.
@@ -1444,7 +1475,7 @@ _refused_on_entry :: (
     class := usize(classes(c));
     if(held.has(classes(c), loan), {
       by_n3 := (t.has_static.get(class) && t.switches.has(Rule.N3) && _of_frame(body, facts, t, loan));
-      by_n2 := (!t.named.index(class).is_empty() && t.switches.has(Rule.N2) && _of_frame(body, facts, t, loan));
+      by_n2 := _n2_refuses_class(body, facts, t, class, loan);
       if(!(by_n2 || by_n3), {
         return(false);
       });
@@ -1482,8 +1513,31 @@ _held_by :: (
   });
   Cause.Conflict(loan : loan, access : access, holders : holders, named : named)
 });
-/// Rule 4, G6 and C16 at the `suspend` statement `s`, on what is live after
-/// its value is read and before its destination is stored (§5.5).
+/// The locals live while statement `s`, a `suspend` or an await that blocks,
+/// waits: after its operands are read and before its destination is stored.
+_live_while_waiting :: (
+  fn(body : &Body, graph : &Graph, live : &Liveness, s : StmtId, requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())), ensures(locals.size == live.locals)) -> (locals : Bits)
+)({
+  mut(locals) := live_across(body, graph, live, s);
+  match(
+    &body.stmts(usize(s)),
+    .Assign(dest, _) => match(
+      dest,
+      .Some(d) => {
+        place := body.places(usize(d.*));
+        if(place.step_count == u32(0), {
+          locals.clear(usize(place.local));
+        });
+      },
+      .None => ()
+    ),
+    _ => ()
+  );
+  locals
+});
+/// Rule 4, G6 and C16 at statement `s`, a `suspend` or an await that blocks
+/// (`other_tasks_may_run`), on what is live while it waits (§5.5). `at_yield`:
+/// it is a `suspend(yield)`.
 _judge_suspend :: (
   fn(
     body : &Body,
@@ -1493,28 +1547,29 @@ _judge_suspend :: (
     live : &Liveness,
     held : &Held,
     s : StmtId,
-    kind : SuspendKind,
+    at_yield : bool,
     out : &mut _Notes,
     requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())),
     ensures(out.raws.len() >= old(out.raws.len()))
   ) -> unit
 )({
-  across := live_across(body, graph, live, s);
+  across := _live_while_waiting(body, graph, live, s);
   classes := _live_classes(facts, t, &across);
   loans := _live_loans(t, held, &classes);
   (mut(k) : usize) = usize(0);
   while(k < loans.len(), k = (k + usize(1)), {
     id := usize(loans(k));
     storage := _storage(body, facts.loans(id).place);
-    match(
-      kind,
-      .Await => if(t.switches.has(Rule.Rule4) && ((storage == _Storage.GlobalMut) || t.shared_cell.get(id)), {
+    cond(
+      !at_yield => if(t.switches.has(Rule.Rule4) && ((storage == _Storage.GlobalMut) || t.shared_cell.get(id)), {
         _note(out, s, Rule.Rule4, Code.E0911);
         if(out.keep, {
           out.because(_key(s, Rule.Rule4, Code.E0911), _held_by(t, held, &classes, &across, loans(k), .None));
         });
       }),
-      .Yield => {
+      // Its put into the item is the same violation, reported there (N2).
+      _refused_on_entry(body, facts, t, held, &classes, loans(k)) => (),
+      true => {
         // The frame may move while the body is suspended, so no loan of
         // its own storage is held across. A reborrow points outside it; a
         // `coro` may not hold one whose first `deref-ref` is a `&mut` (C6).
@@ -1529,7 +1584,7 @@ _judge_suspend :: (
       }
     );
   });
-  if((kind == SuspendKind.Yield) && t.switches.has(Rule.C16), {
+  if(at_yield && t.switches.has(Rule.C16), {
     (mut(c) : usize) = usize(0);
     while(c < classes.len(), c = (c + usize(1)), {
       class := classes(c);
@@ -1708,7 +1763,10 @@ _judge_before :: (
       });
     });
   });
-  match(shape.suspend, .Some(kind) => _judge_suspend(body, graph, facts, t, live, held, s, kind, out), .None => ());
+  waits := other_tasks_may_run(body, s);
+  if(waits || shape.suspends, {
+    _judge_suspend(body, graph, facts, t, live, held, s, !waits, out);
+  });
 });
 /// Rule 3 at statement `s`: no loan rooted at a `global-mut` local is live
 /// after a `call`, whatever its callee, or after a `drop`, whose glue may
@@ -1784,7 +1842,7 @@ _refuse :: (fn(out : &mut _Notes, t : &_Tables, s : StmtId, rule : Rule, code : 
 /// N1 to N4 for one atom that statement `s` puts into class `class`
 /// (§5.4). Into a class with a named member `M`: a placeholder `⌈N⌉` needs
 /// `known(N ⊆ M)` (N1, E0923), and a loan may not be of the frame's own
-/// storage (N2, E0912). Into the class of `static`: no placeholder (E0923)
+/// storage (N2, E0912, or E0923 where `M` is an item's: `_n2_refuses`). Into the class of `static`: no placeholder (E0923)
 /// and no loan of the frame's own storage (E0912) (N3); a loan of what a
 /// reference points at stands for that reference's origin, which flows
 /// beside it and is judged itself, and a module-level binding's storage is
@@ -1812,9 +1870,7 @@ _judge_put :: (
     while(k < names.len(), k = (k + usize(1)), {
       cond(
         is_loan => {
-          if(t.switches.has(Rule.N2) && _of_frame(body, facts, t, atom), {
-            _refuse(out, t, s, Rule.N2, Code.E0912, atom, Fixed.Named(id : names(k)));
-          });
+          match(_n2_refuses(body, facts, t, names(k), atom), .Some(code) => _refuse(out, t, s, Rule.N2, code, atom, Fixed.Named(id : names(k))), .None => ());
         },
         is_static => (),
         true => if(t.switches.has(Rule.N1) && !known_inside(body, atom - t.loan_count, names(k)), {

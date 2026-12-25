@@ -1,0 +1,63 @@
+// A `yield` of a `coro` body: what the next resume passes in arrives in a
+// hidden local. Where it is a reference, or holds one, its origin is that one
+// resume's.
+{ String } :: import("std/string");
+World :: struct(load : i64);
+Feed :: struct(world : &World, n : i64);
+// The argument is a number, bound at each `yield`.
+mean :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    mut(sum) := first;
+    mut(x) := yield(sum);
+    while(x >= i64(0), {
+      sum = (sum + x);
+      x = yield(sum);
+    });
+    sum
+  })
+);
+// An owned argument: bound, dropped where the resume enters, and passed on.
+lines :: (fn() -> Impl(Coroutine(String)(Yield := usize, Return := String)))(
+  coro((first : String) => {
+    second := yield(first.len());
+    yield(second.len());
+    yield(usize(0))
+  })
+);
+// A reference: the value of the `yield` is the place it refers to.
+watch :: (fn() -> Impl(Coroutine(&mut World)(Yield := i64, Return := unit)))(
+  coro((w : &mut World) => {
+    before := w.load;
+    next := yield(before);
+    a := next.load;
+    yield(a);
+  })
+);
+// A struct that holds a borrow.
+fed :: (fn() -> Impl(Coroutine(Feed)(Yield := i64, Return := i64)))(
+  coro((f : Feed) => {
+    g := yield(f.n);
+    g.world.load
+  })
+);
+// No argument.
+ticks :: (fn() -> Impl(Coroutine(unit)(Yield := i32, Return := unit)))(
+  coro(() => {
+    yield(i32(1));
+    yield(i32(2));
+  })
+);
+main :: (fn() -> unit)({
+  mut(m) := mean();
+  _a := m.resume(i64(1));
+  mut(l) := lines();
+  _b := l.resume(String.from("a"));
+  mut(world) := World(load : i64(1));
+  mut(w) := watch();
+  _c := w.resume(&mut world);
+  mut(f) := fed();
+  _d := f.resume(Feed(world : &world, n : i64(2)));
+  mut(t) := ticks();
+  _e := t.resume(());
+});
+export(main);

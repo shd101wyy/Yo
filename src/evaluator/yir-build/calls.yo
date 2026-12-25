@@ -122,7 +122,7 @@
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_place, lower_value, var_key } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value, var_key } :: import("./walk.yo");
 { field_index } :: import("./places.yo");
 // ---------------------------------------------------------------------------
 // Types
@@ -945,14 +945,17 @@ _type_args_of :: (
     is_value := match(&bound, .Some(v) => (!is_type_val(v) && !is_unknown_val(v)), .None => false);
     if(!is_value, {
       known := match(&bound, .Some(v) => match(v, Rc(.TypeVal(t)) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None), .None => Option(TypeValue).None);
+      open := if(resolved, Option(TypeValue).None, _open_type(declared, &name));
+      // The member of an impl over `T` that is an extern with a `T` of its own
+      // (`JoinHandle(T).await`) has the impl's `T` in its type already: no
+      // type of the signature names the binder, and there is nothing to bind.
+      if(known.is_none() && open.is_none() && !resolved && callee.is_none(), {
+        continue;
+      });
       ty := match(
         known,
         .Some(t) => t,
-        .None => match(
-          if(resolved, Option(TypeValue).None, _open_type(declared, &name)),
-          .Some(open) => open,
-          .None => return(.Err(lx.fault("type-argument", `nothing binds \`${name}\` of \`${_callee_name(node)}\` at this call`, node)))
-        )
+        .None => match(open, .Some(t) => t, .None => return(.Err(lx.fault("type-argument", `nothing binds \`${name}\` of \`${_callee_name(node)}\` at this call`, node))))
       );
       entries.push(TypeArg(name : name, ty : stored_type(&ty, true)));
     });
@@ -1651,6 +1654,11 @@ extern_ref :: (
   lx.b.set_fn_linkage(f, linkage);
   .Some(f)
 });
+/// Whether the run time's function `symbol` is a method of `Io` whose receiver
+/// is its second parameter: the future it starts or waits for is the first.
+_takes_io_second :: (fn(symbol : &String, ensures(!takes || symbol.starts_with("__yo_io_"))) -> (takes : bool))(
+  (symbol.* == "__yo_io_await") || (symbol.* == "__yo_io_spawn") || (symbol.* == "__yo_io_spawn_scoped")
+);
 /// A direct call of a function that is no function value here: an `extern`
 /// (`instance` is `.None` and `def` its symbol) or one nothing resolved.
 _call_named :: (
@@ -1668,7 +1676,21 @@ _call_named :: (
 )({
   sig := try(_sig_at(lx, node, declared, args));
   mut(lends) := _no_lends();
-  operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
+  // The receiver of `io.spawn(f)` runs before `f`, as every receiver does, and
+  // the evaluator records it after the future (`io_call_operands`, codegen).
+  receiver_second := (_takes_io_second(&def) && (args.len() >= usize(2)) && (sig.slots.len() >= usize(2)));
+  operands := cond(
+    receiver_second => {
+      mut(ordered) := args.clone();
+      mut(slots) := sig.slots.clone();
+      ordered.swap(usize(0), usize(1));
+      slots.swap(usize(0), usize(1));
+      mut(lowered) := try(_lower_args(lx, &ordered, &slots, &mut lends));
+      lowered.swap(usize(0), usize(1));
+      lowered
+    },
+    true => try(_lower_args(lx, args, &sig.slots, &mut lends))
+  );
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, declared, &ArrayList(bool).new(), false));
   f := lx.b.add_fn(_callee_name(node), def, declared, &sig.ty, &type_args, instance);
   linkage := _linkage_of(lx, declared);
@@ -2234,6 +2256,10 @@ lower_call :: (
           recv := lx.info_opt(&_of_witness(&m.recv));
           recv_ty := match(&recv, .Some(i) => step_base(&t_slot_pointee(&step_base(&i.ty()))), .None => t_unit());
           if(field_index(&recv_ty, &m.label).is_none(), {
+            // The operands are lowered for what their types say: the state
+            // argument of `T.alloc(p, …)` is a `*T`, which makes the body one
+            // of an abstract trial.
+            _operands := try(lower_operands(lx, &args));
             of_variable := match(&recv, .Some(i) => match(i.value(), .Some(Rc(.TypeVal(t))) => !type_has_no_open_some(&t), _ => false), .None => false);
             return(.Err(if(of_variable && body_is_closed(&lx.b.body), lx.unlowered_as(node, "a member of a type variable"), lx.fault("no-callee", `nothing resolves the member \`${m.label}\``, node))));
           });

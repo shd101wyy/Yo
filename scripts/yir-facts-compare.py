@@ -542,8 +542,12 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
 
     # What the corpus expects of the pass (§8.3, B2).
     verdict = first_p.code if first_p else "accept"
+    # The check of an impl member's signature stays: a unit that expects its
+    # code has it, whatever bodies it lists beside it, and `signature` counts it.
+    if verdict == "accept" and unit.expect in unit.signature and not report.failed(ident):
+        return
     if unit.expect not in ("-", "") and verdict != unit.expect and not report.failed(ident):
-        if not any(r.used and r.kind in ("precision", "code", "site", "hole", "follow-on") for r in my_rows):
+        if not any(r.used and r.kind in ("precision", "code", "site", "hole", "follow-on", "pass-bug", "facts-wrong") for r in my_rows):
             report.fail(ident, f"the pass says {verdict} and the row expects {unit.expect}, with no row for the difference")
     if report.failed(ident):
         return
@@ -644,6 +648,8 @@ def self_test():
         ("cut", "E0912", "[loan-facts] j.yo:1:1#7 instance=- checker=E0912@j.yo:3:1 pass=- skip=failed:E0909"),
         ("unrouted", "E0911", "error[E0911]: a conflict"),
         ("signature", "E0923", "[loan-facts] signature checker=E0923 at k.yo:2:3"),
+        ("signature-and-bodies", "E0923", "[loan-facts] signature checker=E0923 at s.yo:2:3\n[loan-facts] s.yo:9:1#7 instance=- checker=ACCEPT pass=ACCEPT"),
+        ("signature-other-code", "E0911", "[loan-facts] signature checker=E0923 at t.yo:2:3\n[loan-facts] t.yo:9:1#7 instance=- checker=ACCEPT pass=ACCEPT"),
         ("not-owned", "E0909", "error[E0909]: second class"),
         ("no-verdict", "E0911", "[loan-facts] l.yo:1:1#7 instance=- checker=E0911@l.yo:4:8 pass=skip:facts:unlowered"),
         ("stale", "E0911", "[loan-facts] m.yo:1:1#7 instance=- checker=E0911@m.yo:4:8 pass=E0911@m.yo:4:1:C1"),
@@ -685,6 +691,7 @@ def self_test():
         "no-row: the checker's E0911@c.yo:4 has no pair and no row (precision, pass-bug, site, code or follow-on)",
         "unrouted: E0911 was raised and no [loan-facts] line names it: a raise site that is not routed",
         "no-verdict: the pass has no verdict (skip:facts:unlowered) on l.yo:1:1",
+        "signature-other-code: the pass says accept and the row expects E0911, with no row for the difference",
         "silent: nothing shows that the pass ran in this process (no `[yir] lowered:` or `[yir] pass:` count): no line is not an accept",
         "skipped-own: the pass has no verdict (skip:unlowered) on s.yo:1:1",
         "skipped-own-lined: the pass has no verdict (skip:unlowered) on u.yo:1:1",
@@ -753,7 +760,7 @@ def self_test():
         ok = False
     wanted_counts = {
         "agree:accept": 4, "agree:reject": 7, "explained": 7, "same-line": 1, "marked:n-follow-on": 2,
-        "excused:n-follow-on": 1, "marked:unreached": 3, "excused:unreached": 1, "cut-short": 1, "signature": 1, "not-owned": 1,
+        "excused:n-follow-on": 1, "marked:unreached": 3, "excused:unreached": 1, "cut-short": 1, "signature": 3, "not-owned": 1,
         "no-verdict:skip:facts:unlowered": 1, "no-verdict:skip:unlowered": 2, "no-verdict-elsewhere:skip:unlowered": 2,
         "no-verdict-elsewhere:skip:refused": 2, "silent": 1,
     }
