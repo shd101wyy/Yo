@@ -3,7 +3,8 @@
 **Severity:** S3 — both refusals are correct, but neither can be looked up with `yo explain`, and the second teaches a pragma that is scheduled for deletion.
 
 - Filed: 2026-12-17 from the Austral study (`plans/backlog/AUSTRAL_ADOPTION_CANDIDATES.md` §9, F3).
-- Status: open. Reproduced 2026-12-17 on the tree binary `yo 0.2.89` (a stage 1 of `92858b5c8`).
+- Status: fixed. The first refusal is gone with the rule that made it (UA-B, VERDICTS-133, v0.2.94: the compiler follows no raw pointer, and an `Io` keeps its two words private). The second is E1001 since UA-A (v0.2.93) and names `unsafe(...)`; the pragma it advised is deleted (UA-B). Tests: `tests/raw-pointer-handle-flow.test.yo`, `tests/cli-cases/io-native-safe-code`.
+- Reproduced 2026-12-17 on the tree binary `yo 0.2.89` (a stage 1 of `92858b5c8`).
 - Related: an uncoded raw-pointer error is a known class (`issues/2026-11-25-for-over-a-collections-iter-reports-an-uncoded-raw-pointer-error-at-a-desugar-temporary.md`). The second text is also for the `Pragma.AllowUnsafe` deletion sweep (UA-B of `plans/verdicts/VERDICTS-112-delete-allow-unsafe.md`; `plans/ROADMAP.md` v0.2.94).
 
 ## Reproducers

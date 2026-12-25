@@ -102,6 +102,15 @@ is the design, and its steps carry UW:
   rules there. RV-1's count is its own file, `unsafe-baseline.tsv`
   (`yo unsafe-report <dir> --write-baseline`), which `yo build` checks for the
   building package's modules and std's.
+- **UA-B as built** (v0.2.94). `Pragma.AllowUnsafe` names no variant: a leftover line is
+  E0402, and `yo fix` deletes it; in a fetched dependency's file the help names the
+  package and its version instead. The compiler's registry of pragma files is deleted, and
+  `yo unsafe-report` no longer counts them. `Io` and `Allocator` have private words, read
+  and built through doors (`Io.from_raw`, `Allocator.from_raw`, `raw_ctx()`,
+  `raw_vtable()`; VERDICTS-112, "As built"). The raw-pointer flow rule is deleted
+  (VERDICTS-133). Left: E1002 over the union of a generic body's instances, the rename
+  of the four fields to `_ctx` and `_vtable` once the seed is v0.2.94, and the deletion
+  of `yo fix --unsafe-wraps` one release later.
 
 ## 4. The transition
 
