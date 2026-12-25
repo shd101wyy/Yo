@@ -1661,7 +1661,7 @@ admitted KY on 2026-12-24 for that reason. The LLVM printer has the same status:
 3. It is in no gate of the campaign: not CK1, G-a, G-b or G-c. A red LLVM leg holds none of v0.2.95 to v0.2.99.
 4. For lanes and build slots §14.8's order reads: the serial link the chain is on, the S1s that are fixed now, the
    kernel track, the LLVM lanes, then everything else. From the merge of L6 the LLVM lanes go before the kernel
-   track, because v0.3.0 then waits for them.
+   track, because v0.3.0 then waits for them, except KR and KE: those two stay ahead of the LLVM lanes.
 5. Its core (`src/codegen/llvm/{writer,text,places,ops,calls,control}.yo`) keeps the import rule of `src/yir/`: std,
    `src/types/`, `src/yir/` and the layout module, nothing of the evaluator and no `CodeGenContext`. So its tests
    build bodies with the constructors and run on the seed with no stage 1.

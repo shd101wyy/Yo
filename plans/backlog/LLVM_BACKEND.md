@@ -237,6 +237,11 @@ nothing to IR). So:
 - Every `load` and `store` states the alignment `layout_of` gives. A float-to-integer cast is the saturating intrinsic
   (the language says so; R: `docs/en-US/SYNTAX.md`). A shift and a division sit behind their checks.
 - No lifetime marker, except under ASan (§3.8).
+- No `contract` or other fast-math flag: a floating-point operator rounds once per operation, as in Rust, and a fused
+  result comes only from `mul_add`. The C path did not keep this when the plan was written (M: clang's default
+  `-ffp-contract=on` fuses `((a * b) + c)` into one `fmadd` on arm64 and leaves it alone when a temporary stands
+  between the steps, so 0.1 * 10.0 - 1.0 is 5.6e-17 one way and 0 the other). The C backend gets `-ffp-contract=off`
+  in v0.2.94; without it the two backends, and the two C printers, would print different numbers from one body.
 
 **Each thing beyond this is a row here before it is written**, with what establishes it:
 
@@ -435,8 +440,9 @@ adds no twin to any fix, and KY was admitted beside the campaign on those terms 
    each, announced: the shape in `types/generation.yo`, the external helpers in `chunk-assembly.yo`, the third entry of
    the switch.
 3. It is in no gate of the campaign. A red LLVM leg holds no release before v0.2.100.
-4. For build slots it comes after the campaign's serial link and the S1s that are fixed now. Until L6 merges it comes
-   after the kernel track too; from then on it is on v0.3.0's critical path and goes before it.
+4. For build slots it comes after the campaign's serial link, the S1s that are fixed now, and KR and KE, which the
+   maintainer asked for "as soon as possible" the day before this plan. Until L6 merges it comes after the rest of
+   the kernel track too; from then on it is on v0.3.0's critical path and goes before that rest.
 
 | From | The backend can | Because |
 | --- | --- | --- |
@@ -535,8 +541,8 @@ upper half.
 **What moves or is cut because of it.**
 
 - v0.3.0, as above.
-- KR and KE of the kernel track (targets v0.2.98 and v0.2.99) may slip a release each: from L6 on, the LLVM lanes take
-  build slots before the kernel track (§6, item 4). KE already had "else v0.3.1".
+- The kernel track beyond KR and KE (K3, K4 onward) waits longer for build slots from L6 on (§6, item 4). KR and KE
+  keep their targets, v0.2.98 and v0.2.99, and go first; KE already had "else v0.3.1".
 - [`CODEGEN_PERFORMANCE`](CODEGEN_PERFORMANCE.md): its non-goal is deleted and CP1a is replaced (§3.7). CP0 and CP2f
   are unchanged.
 - [`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md) W3 is superseded as the route (§3.10). Nothing was scheduled.
