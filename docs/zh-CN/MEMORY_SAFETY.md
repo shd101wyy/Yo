@@ -98,7 +98,7 @@ impl(
 
 ## `unwrap` 和 `expect` 写明了它们的前提
 
-`Option` 或 `Result` 上的 `.unwrap()` 和 `.expect(...)` 带有前置条件 `requires(self.is_some())`（或 `is_ok()`），`.unwrap_err()` 和 `.expect_err(...)` 带有 `requires(self.is_err())`。接收者不满足前置条件的调用会在调用者所在的行 panic，在每种构建中都是如此。报告给出的是失败的前置条件；传给 `expect` 的消息是写给阅读这个调用的人的说明，不会被打印。接收者的类型已经说明"这可能失败"，所以在你无法说明失败不会发生的地方，请处理失败情形：
+`Option` 或 `Result` 上的 `.unwrap()` 和 `.expect(...)` 带有前置条件 `requires(self.is_some())`（或 `is_ok()`），`.unwrap_err()` 和 `.expect_err(...)` 带有 `requires(self.is_err())`。接收者不满足前置条件的调用会在调用者所在的行 panic，在每种构建中都是如此。报告给出失败的前置条件，`expect` 和 `expect_err` 会在它后面打印自己的消息：`requires failed: self.is_some(): no scores (at app.yo:7:22)`。接收者的类型已经说明"这可能失败"，所以在你无法说明失败不会发生的地方，请处理失败情形：
 
 ```yo
 // `scores` 为空时 panic：
