@@ -78,6 +78,9 @@ pragma(Pragma.AllowUnsafe);
   BF_DROP,
   BK_BORROW_MUT,
   ast_expr_strip_borrow_marker,
+  projection_call_tail_mode,
+  projection_tail_is_read,
+  projection_tail_mode,
   while_code_args
 } :: import("../../expr.yo");
 {
@@ -137,7 +140,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { pattern_name_is_constant } :: import("../exprs/pattern-compile.yo");
 { add_comptime_var } :: import("../../env.yo");
-{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_projection_result_value, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
+{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, result_chain_leaves_into, variable_is_reference_binding, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
 { contract_reject_not_ghost_context, in_clause_scope, signature_part, snapshots_in_clause_scope, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
@@ -3325,6 +3328,49 @@ _coro_closure_type :: (fn(has_param : bool, resume : &TypeValue, ret : &Option(T
   types.push(match(ret, .Some(t) => Rc.clone(t), .None => t_some_t(&String.from("__yo_coro_return"), usize(0))));
   _eval_type_code(&if(has_param, String.from("Impl(FnOnce(first : __yo_coro_resume_ty) -> __yo_coro_return_ty)"), String.from("Impl(FnOnce() -> __yo_coro_return_ty)")), &names, &types, env, ctx)
 });
+/// Whether each result position of `body`, whose value is an address, names a
+/// reference: a place written `&x`, a reference binding, or a call that
+/// returns one. A raw pointer the program holds is an address too and is none
+/// of them, whether it is a binding's or a call's.
+_ends_in_references :: (fn(body : &AstExpr, ctx : &EvalContext, ensures(!all || !ast_expr_is_atom(body))) -> (all : bool))({
+  mut(leaves) := ArrayList(AstExpr).new();
+  result_chain_leaves_into(body, &mut leaves, true, ctx);
+  (mut(all) : bool) = !leaves.is_empty();
+  (mut(i) : usize) = usize(0);
+  while(all && (i < leaves.len()), i = (i + usize(1)), {
+    // A block whose tail names one of its own bindings is a leaf itself.
+    whole := Rc.clone(leaves(i));
+    leaf := match(
+      &whole,
+      Rc(.FnCall(_, _, Rc(stmts), _, _)) => if(ast_expr_is_fn_call_of(&whole, BK_BEGIN, Option(usize).None), stmts.last().cloned().unwrap_or(Rc.clone(whole)), Rc.clone(whole)),
+      Rc(.Atom(_, _)) => Rc.clone(whole)
+    );
+    ends := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&leaf)), .Some(info) => is_never_type(&info.ty()), .None => false);
+    given := match(&leaf, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
+    all = match(
+      given,
+      .Some(arg) => cond(
+        ends => true,
+        // `name`, rewritten to the address of `name.*`.
+        projection_tail_is_read(&leaf) => match(
+          &arg,
+          Rc(.FnCall(_, _, Rc(read), _, _)) => match(
+            read.get(usize(0)).and_then({ ctx }(name) => expr_info_table_get(&ctx.expr_info_table, ast_expr_id(name))),
+            .Some(info) => match(info.source_variable(), .Some(v) => variable_is_reference_binding(&v), .None => false),
+            // A reference binding is read by its address, and its name is not
+            // evaluated.
+            .None => true
+          ),
+          Rc(.Atom(_, _)) => false
+        ),
+        projection_call_tail_mode(&leaf).is_some() => projection_call_mode_of(&arg, ctx).is_some(),
+        true => projection_tail_mode(&leaf).is_some()
+      ),
+      .None => false
+    );
+  });
+  all
+});
 evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   tok := ast_expr_token(expr);
   closure := try(_check_coro_form(expr, &tok));
@@ -3491,7 +3537,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
       // type of its address.
       tail_ty := match(
         &body_ty,
-        Rc(.Pointer(pointee)) => if(t_slot_is_borrow(rt) && is_projection_result_value(&body, ctx), t_slot_with_pointee(rt, pointee), Rc.clone(body_ty)),
+        Rc(.Pointer(pointee)) => if(t_slot_is_borrow(rt) && _ends_in_references(&body, ctx), t_slot_with_pointee(rt, pointee), Rc.clone(body_ty)),
         _ => Rc.clone(body_ty)
       );
       if(!is_never_type(&body_ty) && !is_some_type(&body_ty) && !are_types_compatible(&tail_ty, rt), {
