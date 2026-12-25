@@ -28,7 +28,7 @@
 { AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../expr.yo");
 { display_module_path } :: import("../utils.yo");
 { TypeValue } :: import("../types/definitions.yo");
-{ get_all_some_types, resolution_chain_end } :: import("../types/utils.yo");
+{ first_type_visit, get_all_some_types, resolution_chain_end } :: import("../types/utils.yo");
 // ---------------------------------------------------------------------------
 // Ids
 // ---------------------------------------------------------------------------
@@ -2134,9 +2134,11 @@ _type_is_closed :: (fn(ty : &TypeValue, instances : &ArrayList(String), ensures(
 /// No local's type names an open type variable, the body's
 /// `future_instances` being none: what `Body.closed` says.
 body_is_closed :: (fn(body : &Body, ensures(closed || (body.locals.len() > usize(0)))) -> (closed : bool))({
+  // Many locals share a type: each is read once.
+  mut(met) := ArrayList(TypeValue).new();
   (mut(i) : usize) = usize(0);
   while(i < body.locals.len(), i = (i + usize(1)), {
-    if(!_type_is_closed(&body.locals(i).ty, &body.future_instances), {
+    if(first_type_visit(&mut met, &body.locals(i).ty) && !_type_is_closed(&body.locals(i).ty, &body.future_instances), {
       return(false);
     });
   });

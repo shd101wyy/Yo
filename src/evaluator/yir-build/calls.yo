@@ -86,7 +86,7 @@
   lookup_method_callee_value,
   scope_variables
 } :: import("../../expr-info.yo");
-{ closure_param_slot_trait, fv_capture_source, fv_source_count, fv_source_name, fv_source_val } :: import("../../env.yo");
+{ closure_param_slot_trait, fv_capture_source, fv_source_count, fv_source_last_named, fv_source_val } :: import("../../env.yo");
 { EvalValue, is_func_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
@@ -690,13 +690,7 @@ _captured :: (fn(value : &EvalValue, name : &String, ensures(found.is_none() || 
     value,
     Rc(.FuncVal(data, caps)) => {
       source := fv_capture_source(data.as_ref());
-      (mut(i) : usize) = fv_source_count(&source, caps);
-      while(i > usize(0), i = (i - usize(1)), {
-        if(fv_source_name(&source, i - usize(1)) == name.*, {
-          return(fv_source_val(&source, caps, i - usize(1)));
-        });
-      });
-      .None
+      match(fv_source_last_named(&source, fv_source_count(&source, caps), name), .Some(i) => fv_source_val(&source, caps, i), .None => .None)
     },
     _ => .None
   )
