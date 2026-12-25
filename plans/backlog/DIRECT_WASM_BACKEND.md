@@ -348,7 +348,7 @@ phase ends green on its own gate and leaves the tree shippable.
 Ordering: W0 and W1 are independent of W2 and useful on their own (a
 smaller toolchain for WASI users, a std that needs no libc on wasm, and
 NO_LIBC P2/P3 progress). W2 is the critical path and the main risk. W3
-needs W1 and W2. W4 needs W3. W2 can start any time after the 0.3 freeze;
+needs W1 and W2. W4 needs W3. W2 can start at any time;
 it should not overlap a large codegen campaign, because every codegen PR
 during W2 lands on a moving lowering.
 

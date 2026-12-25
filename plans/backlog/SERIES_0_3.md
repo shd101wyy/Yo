@@ -48,7 +48,7 @@ answer to that question of VERDICTS-128.
 - A nightly job compiles generated safe programs under the sanitizers, two C compilers and two optimization levels,
   and files what it finds (step 5 of VERDICTS-128). It runs from here on.
 - [`VERDICTS-132`](../verdicts/VERDICTS-132-literal-component-reference.md) step 2: such a component or argument is
-  the reference. Its gate, B3, is met before v0.3.0, and the freeze holds the step until this release.
+  the reference. Its gate, B3, is met before v0.3.0; it is placed here because the YIR campaign has the lanes until then.
 
 **The package.**
 

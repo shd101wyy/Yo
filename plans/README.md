@@ -17,6 +17,8 @@ doc.
 
 The binding decisions are rows of [`DECISIONS.tsv`](DECISIONS.tsv). A proposal (a plan or an `issues/questions/` doc) first runs `scripts/decisions-for.sh <subject>…` on its subjects, and names the rows it would change in a `Touches: <id>, <id>` line, which `scripts/check-decisions.sh` checks.
 
+A plan or verdict written before 2026-12-25 may say "the 0.3 freeze", "before the freeze" or "after the freeze". There is no freeze, at any release ([`DECISIONS.tsv`](DECISIONS.tsv), `AGENTS.never-freeze`): read such a slot as the order the work was planned in.
+
 ## Active
 
 CI_ONE_HOUR's phases are the active plan. Everything else is in `backlog/`,

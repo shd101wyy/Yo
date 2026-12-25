@@ -22,8 +22,8 @@ Touches: LOAN_FACTS_PASS.B0, VERDICTS-130.no-new-origin-surface-until-b3
 The first row's rule stands. What changes is where its tables live and what its size limit means (§4, §10). The
 second row's rule stands too, and §14.6 says how an open S1 is handled under it until the pass decides.
 
-The form is internal. It adds no syntax, no type and no diagnostic code a user meets, so the 0.3 freeze does not
-bind it. Read on `origin/develop` `f61a86e46a`; every count below is from that tree and §13 has the commands.
+The form is internal. It adds no syntax, no type and no diagnostic code a user meets.
+Read on `origin/develop` `f61a86e46a`; every count below is from that tree and §13 has the commands.
 Nothing was built or run. *Judgment* marks an assessment, and every size and every lane-week in this file is one.
 
 ## 1. The decisions
@@ -720,7 +720,7 @@ a release.
 Its six questions:
 
 1. **One artefact?** Yes. No reason was found for a printer of P1's own: P1 has no release, and neither it nor W2
-   lands before the freeze.
+   lands before v0.3.0.
 2. **Is the reading of P4 right?** Yes, with the correction in row 2.
 3. **Is finding 7 worth a sentence?** Yes.
 4. **Kernel-evaluated definitions, or a checker in Yo whose rules carry proofs?** *Judgment:* the second, by the
@@ -859,7 +859,7 @@ the next number and the rows below move by one; after v0.2.99 comes v0.2.100.
 | Release | Scope | Cut when |
 | --- | --- | --- |
 | v0.2.93 | unchanged. Nothing of this plan merges before its tag, except documents | as planned |
-| v0.2.94 | unchanged (S6c, UA-B, O2-d with O2-e, static in holders, the 0.3 feature freeze). Beside it, **step 0**, all off by default: `src/yir/`, the routed rejections, `YO_DROP_TRACE`, the head census, `relate`. Its notes list, as known issues, the S1s that wait for the pass (§14.6) | as planned |
+| v0.2.94 | unchanged (S6c, UA-B, O2-d with O2-e, static in holders). Beside it, **step 0**, all off by default: `src/yir/`, the routed rejections, `YO_DROP_TRACE`, the head census, `relate`. Its notes list, as known issues, the S1s that wait for the pass (§14.6) | as planned |
 | v0.2.95 | **Lowered** (step 1: L1 with L3, B1, B2). Every body that does not suspend lowers complete; the validator with V8 enforced; `yo check --emit-yir`; the solver passes B2's gate; the second opinion and the drop comparison run on every develop battery (B3). The waiting S1s are still known issues in its notes, each now with the pass's verdict on its corpus row | CK1 |
 | v0.2.96 | **The pass decides** (B4): the tree checker's tables, look-ahead, loop replay and pins are deleted, and each waiting S1 is closed by a row the pass rejects. **Printed, behind the knob** (step 2: L4, L5): `YO_EMIT_VIA=auto` prints every non-suspending function from YIR, closures and `dyn` included, and the twin compilers agree | B4's gate (§14.6); step 2's exit |
 | v0.2.97 | **Frames, behind the knob** (step 3: L6). `YO_EMIT_VIA=yir` with no fallback compiles the suite, std, the example projects and the compiler; the fixpoint holds under it | step 3's exit |
@@ -1011,17 +1011,17 @@ steps 1 and 2 need (§14.10).
 | --- | --- |
 | The pass never owns it: method resolution, a compile-time value, a contract, `asm`, an internal error; a rule about a signature, a trait or a type (O1, O2, O7, an associated type's bound, `static` in a type, `Send` and `Escapable`) | fixed now, where it is |
 | The pass will own it, and a wall that fails closed is a few lines with no new rule | the wall now; the pass lifts it |
-| The pass will own it, and a fix is written and READY before the v0.2.94 freeze | it lands; no successor is started |
+| The pass will own it, and a fix is written and READY before v0.2.94 is cut | it lands; no successor is started |
 | The pass will own it, and the fix would be a new rule in `origin_of`, `return_check`, the look-ahead, the loop replay, the join table or the capture join | **it waits for the pass**: the issue doc, and a row in `tests/origins/unsound/` with its `expect`, which is B2's gate. It is a known issue in the notes of every release until the pass closes it |
 
 The 23 S1 docs open on develop at `177afb9393` are classed in `LOAN_FACTS_PASS.md` §12: ten are fixed now (eight
 the pass never sees, two rules about a signature), two get a wall, six are in flight and land if they are READY
-by the freeze, five wait. **The five that wait**, by their stems: `a-value-of-one-type-parameter-stored-as-another-is-no-flow-at-the-call`,
+by the cut, five wait. **The five that wait**, by their stems: `a-value-of-one-type-parameter-stored-as-another-is-no-flow-at-the-call`,
 `a-closure-called-twice-moves-a-loan-between-its-captures-unseen`,
 `a-loan-stored-into-a-borrowed-cell-ends-at-the-cells-own-last-use`,
 `a-mut-in-a-tuple-lent-to-a-call-keeps-the-store-from-its-target`, and
 `a-by-value-holder-parameter-is-returned-under-an-origin-it-does-not-have` unless a fix for it is READY by the
-freeze. An in-flight fix that misses the freeze joins them.
+cut. An in-flight fix that misses it joins them.
 
 **What the pass closes by construction**, in VERDICTS-130's classes: L, F, I, W, P, A and E cannot be written; R
 and S are one rule each; most of O becomes one total walk of types. It does not close X and D, nor a signature
@@ -1053,24 +1053,25 @@ lanes `aggregates`, the lanes on exits and drops `control` and `lowered`, the la
 `loans-relate` and `derive`, the lanes on a parameter's calling convention `p-calls`, the authors of the
 allocation-free async and of `gen` step 3.
 
-### 14.8 What freezes when, and what goes on beside the campaign
+### 14.8 What waits for the campaign, and what goes on beside it
 
-Three things freeze, at three releases. The 0.3 surface is the first two together.
+*Amended 2026-12-25.* This section froze the syntax, the types, std and the contract rules at v0.2.94 and the
+accepted programs at v0.2.96. The maintainer: "lets not freeze the language. We should never freeze". The language
+is frozen at no release (`AGENTS.never-freeze`), and a change to it lands when it is ready, during the campaign too.
+What is left here is the order of work.
 
-| What | Freezes at | After that it changes only by |
-| --- | --- | --- |
-| Syntax, types, the std API, the diagnostics of every rule but the five borrow codes, the contract rules (S6c is the last item) | v0.2.94, as planned | the fix of an S1, as the roadmap's rule for 0.3.x has it |
-| Which programs the borrow rules accept (E0910, E0911, E0912, E0923, E0942) | v0.2.96, with B4 | the fix of a hole. B4 itself is the last planned change: its notes list, under "Breaking changes", the programs it newly rejects (each waiting S1) and the shapes it newly accepts (`a2`, `a3`, `a7`, `e1`) |
-| The C the compiler prints | v0.2.98 | nothing is promised of it ([`STABLE_C_ABI`](STABLE_C_ABI.md) is not in 0.3.x); v0.2.98's notes show the same function under both emitters |
+- **Which programs the borrow rules accept** (E0910, E0911, E0912, E0923, E0942) changes with B4, in v0.2.96. Its
+  notes list, under "Breaking changes", the programs it newly rejects (each waiting S1) and the shapes it newly
+  accepts (`a2`, `a3`, `a7`, `e1`). P1b-2, P4 to P7, the rest of N2, Origin projection and VERDICTS-132's step 2
+  are built on the pass, so they come after B4; the roadmap places them after v0.3.0 because the campaign has the
+  lanes, and one may start earlier when a lane is free.
+- **The C the compiler prints** changes in v0.2.98, and nothing is promised of it
+  ([`STABLE_C_ABI`](STABLE_C_ABI.md) is not in 0.3.x). The notes show the same function under both emitters.
 
-So v0.2.95 to v0.2.99 add no feature. What origins accept does not widen with B4 beyond those four shapes:
-P1b-2, P4 to P7, the rest of N2, Origin projection and VERDICTS-132's step 2 stay where the roadmap has them,
-after v0.3.0, on the pass.
-
-**Not started between the v0.2.94 freeze and v0.2.99**: a new emitted form, a new builtin head, a change to where
-drops are scheduled that is not an S1 fix, a feature of the async runtime's step code, and the performance items
-that touch `expr-info.yo` or codegen. The freeze already says most of this, which is one reason the window fits
-here better than inside 0.3.x.
+**What waits for v0.2.99, because it would be written in two emitters and one of them is then deleted**: a new
+emitted form, a new builtin head, a change to where drops are scheduled that is not an S1 fix, a feature of the
+async runtime's step code, and the performance items that touch `expr-info.yo` or codegen. It is a limit on double
+work: an item worth the cost is let through, with its twin (§14.7).
 
 **What goes on beside it.**
 
@@ -1144,8 +1145,8 @@ default, where the tree emitter has nine weeks and 215 fixes behind it and its S
 between 4 and 10). The same lanes are finding several S1s a day in the incumbent checker, and the machines are
 already full. And v0.3.0 moves by one to two months for a form no user sees.
 
-What answers it: after v0.3.0 the campaign shares the tree with the 0.3.x features, where today a feature freeze
-is in place; B4 changes the accepted programs, which is cheapest before the surface release; no user outside the
+What answers it: after v0.3.0 the campaign shares the tree with the 0.3.x features, where today it has most of the
+lanes; no user outside the
 repository exists; every fix made to the tree checker and the tree emitter from now on is paid twice or thrown
 away; and the oracles are the strongest the project will ever have for this, because the incumbent still exists.
 

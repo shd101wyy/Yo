@@ -25,9 +25,9 @@ it had wrong.
 
 Touches: LOWERED_IR.L-D1, LOWERED_IR.L-D7, TARGET_TRIPLES.rust-triple, PROOF_KERNEL.K-D13
 
-`L-D1` gains a reader. `L-D7`'s freeze stands, and a second reader of the form is stated not to be what it freezes
-(LOWERED_IR §16). `rust-triple` is kept: the backend is a flag, never a triple. `K-D13` is kept: the freeze of
-v0.2.95 to v0.2.99 admits one more thing, a second printer that changes no default.
+`L-D1` gains a reader. `L-D7`'s fixes-only rule for the old emitter stands, and a second reader of the form is stated
+not to fall under it (LOWERED_IR §16). `rust-triple` is kept: the backend is a flag, never a triple. `K-D13` is kept, without
+the freeze it amended (`AGENTS.never-freeze`).
 
 ## 1. The decisions
 
@@ -419,8 +419,7 @@ Emscripten's POSIX) is still needed for that, and W1's Yo runtime is unchanged. 
 
 ### 3.11 The surface
 
-The 0.3 freeze (v0.2.94) admits this by the maintainer's decision of 2026-12-25, as it admitted KR and KE: one flag,
-one build field, one emit flag, the error of §3.9. No syntax, no type, no std function a program calls.
+One flag, one build field, one emit flag, the error of §3.9. No syntax, no type, no std function a program calls.
 
 | Surface | Meaning |
 | --- | --- |
@@ -749,7 +748,7 @@ repeated here.
    mixing by function, `auto`, and one meaning for an exported symbol.
 5. **None of the facts that make programs faster before v0.3.0** (§3.7).
 6. **Text, not bitcode** (§3.2).
-7. **The freeze admits one flag and one build field** (§3.11).
+7. **The surface is one flag, one emit flag and one build field** (§3.11).
 
 ## 13. What changes in other documents
 
