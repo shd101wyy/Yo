@@ -41,7 +41,7 @@ the freeze it amended (`AGENTS.never-freeze`).
 | LB-D6 | What stays C? | **Everything only C can say.** The runtime templates, mimalloc, every name of a `c_include` (a macro, an inline function, a renamed symbol), a varargs body, the `main` wrapper. They are in the C unit, which the C backend's own printers write (§3.5) |
 | LB-D7 | Undefined behaviour? | **The printer writes no flag, attribute or `unreachable` whose condition it has not established.** Each one it ever writes is a row of §3.6 with its proof and its switch |
 | LB-D8 | What of the facts C cannot say? | **None before v0.3.0.** `noalias`, `dereferenceable`, `!range` and `llvm.assume` are worth having (M: 3.1x on a struct updated through `&mut`), and each rests on the borrow checker or the prover being right. They come after B4 has decided for a release, each behind its own gate (§3.7) |
-| LB-D9 | A machine without clang? | **An error that names the two remedies, never a switch of backend.** The default backend is a function of the target alone. No toolchain is bundled before v0.3.0; `zig cc` reads IR (M), so a later bundle can be Zig's (§3.9) |
+| LB-D9 | A machine without clang? | **An error that names the two remedies, never a switch of backend.** The default backend is a function of the target alone. *Amended 2026-12-25:* Yo bundles its own clang and lld, the default driver ([`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md), VERDICTS-138); "no toolchain is bundled before v0.3.0" is deleted |
 | LB-D10 | When does it start? | **Now, beside the YIR campaign, as a reader of the form** with the status KY has (LOWERED_IR §16). It is one step behind the C printer and in no gate of the campaign. YIR gains four things while its lanes are open (§4) |
 
 ## 2. What "like Zig" means
@@ -365,8 +365,10 @@ It never falls back to C by itself: a program must not change its backend becaus
 **The floor is clang 18**: the oldest whose driver, LTO and sanitizers were tried. The plain text was read back to
 LLVM 15 (M), so the floor can move down when a leg runs an older clang; it is not claimed before.
 
-**No bundle before v0.3.0.** A self-contained download is a separate piece of release engineering with its own gate,
-and the flip does not need it. When it is taken up, the candidates are Zig's own download as the toolchain (one file
+**The bundle is its own plan** (amended 2026-12-25): the maintainer decided that Yo ships its own clang and lld before
+v0.3.0, and [`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md) holds the design
+([`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md)). It is a separate piece of release engineering
+with its own gate, and the flip does not wait for it. The candidates weighed here were Zig's own download as the toolchain (one file
 per host with clang, lld and every libc; nothing to build; no ASan runtime; and Zig intends to move clang out of its
 main binary one day) and a clang and lld built per host. The proposal's "the bundle cannot be made from Zig" came from
 a wrong flag. Sizes in MB of 10^6 bytes (M, from LLVM's own release binaries of 23.1.5, which hold every target;
@@ -743,7 +745,8 @@ repeated here.
 1. **v0.3.0 moves by about two weeks** (§8), and it carries a default that is one to two weeks old. The C backend is
    one flag away for good, which is what makes that acceptable.
 2. **Windows may flip after v0.3.0** (§3.10).
-3. **No bundled toolchain before v0.3.0**, and a machine with only gcc gets an error (§3.9).
+3. A machine with only gcc gets an error (§3.9). ("No bundled toolchain before v0.3.0" stood here until 2026-12-25; the
+   maintainer overturned it, [`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md).)
 4. **The C ABI for Yo's own calls** (LB-D3, LB-D5): about 1,500 lines the proposal's design did not need, bought for
    mixing by function, `auto`, and one meaning for an exported symbol.
 5. **None of the facts that make programs faster before v0.3.0** (§3.7).
