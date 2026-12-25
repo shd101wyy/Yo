@@ -1,0 +1,101 @@
+//! The lowering of bindings and assignments
+//! (`src/evaluator/yir-build/bindings.yo`).
+//!
+//! Each program of `tests/yir/dump/bind/` is evaluated in this process with
+//! the builder on, and the dump of its function `probe` is compared with the
+//! golden beside it (`<name>.yir`). A golden is changed by hand from what a
+//! failing run prints, after reading it against
+//! plans/backlog/LOAN_FACTS_PASS.md §4.1. The programs call functions, index
+//! arrays and make closures, so every family of the builder takes part.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+{ read_to_string } :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ mm_load_file, mm_preload_prelude, mm_invalidate_document, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
+{ Body } :: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
+/// Evaluate the program at `path` with the builder on and return the bodies
+/// it lowered. The fault of a refused body is printed; the body is missing
+/// from the list, so its golden does not match.
+_lower_program :: (fn(path : &String, std_path : &String, io : Io) -> ArrayList(Body))({
+  _inv := mm_invalidate_document(path.clone());
+  yir_set_mode(YirMode.All);
+  yir_keep_bodies(true);
+  outcome := mm_load_file(path, std_path, false, io).expect("the program is not readable (the cwd must be the repo root)");
+  yir_set_mode(YirMode.Off);
+  why := match(_take_load_error(), .Some(rendered) => rendered, .None => String.new());
+  faults := yir_take_faults();
+  (mut(i) : usize) = usize(0);
+  while(i < faults.len(), i = (i + usize(1)), {
+    println(&faults(i));
+  });
+  assert(outcome.ok, `${path} does not evaluate: ${why}`);
+  yir_take_bodies()
+});
+/// The dump of the function `probe` of the program `name`, empty when it
+/// was not lowered.
+_dump_of :: (fn(name : &str, std_path : &String, io : Io) -> String)({
+  path := `tests/yir/dump/bind/${name}.yo`;
+  bodies := _lower_program(&path, std_path, io);
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    text := dump_body(&bodies(i));
+    if(text.starts_with(`body probe `), {
+      return(text);
+    });
+  });
+  String.new()
+});
+/// Lower the program `name` and compare the dump of its `probe` with its
+/// golden; the dump is printed when they differ.
+_matches_golden :: (fn(name : &str, std_path : &String, io : Io) -> bool)({
+  text := _dump_of(name, std_path, io);
+  golden_path := `tests/yir/dump/bind/${name}.yir`;
+  golden := io.await(read_to_string(Path.new(golden_path.as_str()), io)).unwrap_or(String.new());
+  if(text.is_empty(), {
+    println(`---- ${name}.yir: no body was lowered`);
+  });
+  if(text != golden, {
+    println(`---- ${name}.yir ----\n${text}---- end ----`);
+  });
+  !text.is_empty() && (text == golden)
+});
+/// How many of this family's programs do not match their goldens.
+_mismatches :: (fn(std_path : &String, io : Io) -> usize)({
+  mut(names) := ArrayList(&(str, static)).new();
+  names.push("binding");
+  names.push("assign-plain");
+  names.push("assign-field");
+  names.push("assign-in-its-right-side");
+  names.push("assign-value");
+  names.push("assign-plain-struct");
+  names.push("assign-consume");
+  names.push("assign-block-value");
+  names.push("assign-call-place");
+  names.push("assign-index-call");
+  names.push("borrow");
+  names.push("borrow-slice");
+  names.push("write-through");
+  names.push("repoint");
+  names.push("repoint-move");
+  names.push("reference-result");
+  names.push("destructure");
+  names.push("closure");
+  (mut(wrong) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    if(!_matches_golden(names(i), std_path, io), {
+      wrong = (wrong + usize(1));
+    });
+  });
+  wrong
+});
+test("each binding and assignment form lowers as its golden shows", {
+  std_path := resolve_std_path();
+  assert(mm_preload_prelude(&std_path, false, io).expect("the prelude is not readable"), "the prelude must load");
+  wrong := _mismatches(&std_path, io);
+  assert(wrong == usize(0), `${wrong} dump(s) differ from their goldens`);
+});

@@ -194,6 +194,9 @@ impl(
 /// `a := &x.a; b := &x.b`, VERDICTS-76 Q2), keyed by its `:=` node: codegen
 /// emits them in place of the destructuring.
 (g_destructure_lends : RefCell(HashMap(usize, ArrayList(AstExpr)))) = RefCell(HashMap(usize, ArrayList(AstExpr))).new(HashMap(usize, ArrayList(AstExpr)).new());
+/// The arm the evaluator picked at compile time, by its `=>` node
+/// (`register_match_pick`).
+(g_match_picks : RefCell(HashMap(usize, usize))) = RefCell(HashMap(usize, usize)).new(HashMap(usize, usize).new());
 register_match_arms :: (fn(match_id : usize, arms : &ArrayList(Arm)) -> unit)({
   if(!match_arms_table_enabled(), {
     return(());
@@ -215,6 +218,7 @@ purge_match_arms :: (fn(ids : &ArrayList(usize)) -> unit)({
         _rm := g_match_modes.with_mut(m => m.remove(&id));
         _rd := g_arm_entry_drops.with_mut(m => m.remove(&id));
         _rl := g_destructure_lends.with_mut(m => m.remove(&id));
+        _rp := g_match_picks.with_mut(m => m.remove(&id));
       },
       .None => ()
     );
@@ -260,6 +264,39 @@ register_match_mode :: (fn(match_id : usize, mode : u8) -> unit)({
   record_owned_expr_id(match_id);
 });
 lookup_match_mode :: (fn(match_id : usize) -> u8)(match(g_match_modes.with(m => m.get(&match_id).copied()), .Some(m) => m, .None => MATCH_MODE_BORROW));
+/// What `lookup_match_pick` answers for a match node that was evaluated
+/// twice and picked two different arms: no node has this id.
+MATCH_PICK_CONFLICT :: usize(4294967295);
+/// Record the arm the evaluation of the match node `match_id` picked at
+/// compile time (a known scrutinee, and a guard that does not hang on the
+/// run): `pick` is the arm's `=>` node, `.None` when the arm is picked when
+/// the program runs. The evaluator joins the moves of that arm alone, while
+/// `case_executed` is set on every later arm that would match too.
+///
+/// A specialization and each copy of an unrolled loop's body are clones with
+/// ids of their own (`clone_expr_fresh_ids`), so each has its own record. A
+/// node evaluated again keeps what its last evaluation says, and two
+/// evaluations that pick different arms leave `MATCH_PICK_CONFLICT`. The YIR
+/// builder reads it (`src/evaluator/yir-build/match.yo`), and neither the
+/// evaluator nor the C emitter does.
+register_match_pick :: (fn(match_id : usize, pick : Option(usize)) -> unit)({
+  if(!codegen_tables_enabled(), {
+    return(());
+  });
+  match(
+    pick,
+    .None => {
+      _r := g_match_picks.with_mut(m => m.remove(&match_id));
+    },
+    .Some(arm_id) => {
+      before := lookup_match_pick(match_id);
+      kept := match(before, .Some(seen) => cond((seen == arm_id) => arm_id, true => MATCH_PICK_CONFLICT), .None => arm_id);
+      _old := g_match_picks.with_mut(m => m.insert(match_id, kept));
+      record_owned_expr_id(match_id);
+    }
+  );
+});
+lookup_match_pick :: (fn(match_id : usize) -> Option(usize))(g_match_picks.with(m => m.get(&match_id).copied()));
 register_arm_entry_drops :: (fn(arm_id : usize, drops : &ArrayList(AstExpr)) -> unit)({
   if(!codegen_tables_enabled(), {
     return(());
@@ -2126,7 +2163,7 @@ pattern_test_exprs :: (fn(p : &Pattern, out : &mut ArrayList(AstExpr)) -> unit)(
   );
 });
 export(Pattern, Arm, register_match_arms, lookup_match_arms, purge_match_arms, match_arms_entry_count);
-export(MATCH_MODE_BORROW, MATCH_MODE_CONSUME, MATCH_MODE_MUT, MATCH_MODE_REF, MATCH_MODE_REF_TEMP, match_mode_binds_refs, register_match_mode, lookup_match_mode, register_arm_entry_drops, lookup_arm_entry_drops, register_destructure_lends, lookup_destructure_lends, pattern_position_is_cell, pattern_binding_atoms);
+export(MATCH_MODE_BORROW, MATCH_MODE_CONSUME, MATCH_MODE_MUT, MATCH_MODE_REF, MATCH_MODE_REF_TEMP, match_mode_binds_refs, register_match_mode, lookup_match_mode, MATCH_PICK_CONFLICT, register_match_pick, lookup_match_pick, register_arm_entry_drops, lookup_arm_entry_drops, register_destructure_lends, lookup_destructure_lends, pattern_position_is_cell, pattern_binding_atoms);
 export(pattern_bindings, pattern_is_irrefutable, pattern_to_string);
 export(match_missing_witness, ArmReach, arm_reachability, pattern_test_exprs, variant_group_covers);
 export(gadt_branch_reachable, gadt_resolve_tca_entry, norm_position_type, is_pattern_cell_type, variant_field_types);

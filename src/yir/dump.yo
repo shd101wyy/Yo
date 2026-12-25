@@ -1,0 +1,701 @@
+//! The text of a lowered body (plans/backlog/LOWERED_IR.md §6).
+//!
+//! `dump_body` is a function of the body alone: an id prints as stored, a
+//! type through the printer the diagnostics use
+//! (`type_to_string_for_message`), a token as `<module>:<row>:<column>`.
+//! Two calls on one body give the same bytes, so a golden file is a test.
+//! A node id is per process and is never printed.
+//!
+//! The dump is what a person reads when the validator refuses a body, so it
+//! prints any body, one whose ids are out of range included: an id with
+//! nothing behind it prints with a `?`.
+//!
+//! The layout, top to bottom: the header; the key; the signature's locals;
+//! the named origins and what is known between them; the rejections; one
+//! line a local; the regions indented, each with its statement range, and
+//! one line a statement with its provenance in the last two columns (the
+//! reason, when any statement has one, and the position).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ type_to_string_for_message } :: import("../types/string.yo");
+{
+  Body,
+  BodyKind,
+  Phase,
+  LocalKind,
+  PlaceId,
+  StmtId,
+  NO_STMT,
+  Operand,
+  OperandList,
+  RuntimeFn,
+  Callee,
+  PrimOp,
+  CastKind,
+  Rvalue,
+  DropWhy,
+  CheckKind,
+  Stmt,
+  Reason,
+  RegionKind,
+  OriginKind,
+  token_position
+}
+:: import("./body.yo");
+// The name functions below have no `ensures`: a function with one cannot
+// return a `&(str, static)` literal
+// (issues/2026-12-22-a-string-literal-body-under-an-ensures-has-type-str.md).
+/// A body kind as the dump prints it.
+body_kind_name :: (fn(kind : BodyKind) -> &(str, static))(
+  match(
+    kind,
+    .Function => "fn",
+    .Closure => "closure",
+    .Async => "async",
+    .Generator => "gen",
+    .Coroutine => "coro",
+    .Init => "init",
+    .Test => "test"
+  )
+);
+/// A phase as the dump prints it.
+phase_name :: (fn(phase : Phase) -> &(str, static))(
+  match(phase, .Built => "built", .Checked => "checked", .Emit => "emit")
+);
+/// A local's kind as the dump prints it.
+local_kind_name :: (fn(kind : LocalKind) -> &(str, static))(
+  match(
+    kind,
+    .Param => "param",
+    .Named => "named",
+    .Temp => "temp",
+    .Hidden => "hidden",
+    .Old => "old",
+    .Captures => "captures",
+    .Result => "result",
+    .Global => "global",
+    .GlobalMut => "global-mut",
+    .Frame => "frame"
+  )
+);
+/// A region's kind as the dump prints it.
+region_kind_name :: (fn(kind : RegionKind) -> &(str, static))(
+  match(kind, .Body => "body", .Block => "block", .Arm => "arm", .Loop => "loop")
+);
+/// A named origin's kind as the dump prints it.
+origin_kind_name :: (fn(kind : OriginKind) -> &(str, static))(
+  match(
+    kind,
+    .Declared => "declared",
+    .Param => "param",
+    .Result => "result",
+    .Capture => "capture",
+    .PerCall => "per-call",
+    .PerResume => "per-resume",
+    .Static => "static"
+  )
+);
+/// A statement's reason as the dump prints it, without the brackets.
+reason_name :: (fn(reason : Reason) -> &(str, static))(
+  match(
+    reason,
+    .DropScope => "drop-scope",
+    .DropExit => "drop-exit",
+    .DropArm => "drop-arm",
+    .DropStmt => "drop-stmt",
+    .OldValue => "old-value",
+    .Try => "try",
+    .Contract => "contract",
+    .CloneExpansion => "clone-expansion",
+    .StepPin => "step-pin",
+    .GuardRebind => "guard-rebind",
+    .Frame => "frame"
+  )
+);
+/// Why a drop stands where it stands, as the dump prints it.
+drop_why_name :: (fn(why : DropWhy) -> &(str, static))(
+  match(
+    why,
+    .Scope => "scope",
+    .Exit => "exit",
+    .OldValue => "old-value",
+    .ArmEnd => "arm",
+    .Statement => "statement",
+    .Consume => "consume"
+  )
+);
+/// A check's kind as the dump prints it.
+check_kind_name :: (fn(kind : CheckKind) -> &(str, static))(
+  match(
+    kind,
+    .Requires => "requires",
+    .Ensures => "ensures",
+    .Invariant => "invariant",
+    .Assert => "assert",
+    .Bounds => "bounds",
+    .Overflow => "overflow",
+    .DivZero => "div-zero",
+    .Shift => "shift",
+    .Narrow => "narrow"
+  )
+);
+/// A primitive operator as the dump prints it.
+prim_op_name :: (fn(op : PrimOp) -> &(str, static))(
+  match(
+    op,
+    .Add => "add",
+    .Sub => "sub",
+    .Mul => "mul",
+    .Div => "div",
+    .Rem => "rem",
+    .Neg => "neg",
+    .AddFits => "add-fits",
+    .SubFits => "sub-fits",
+    .MulFits => "mul-fits",
+    .Eq => "eq",
+    .Ne => "ne",
+    .Lt => "lt",
+    .Le => "le",
+    .Gt => "gt",
+    .Ge => "ge",
+    .Not => "not",
+    .BitAnd => "bit-and",
+    .BitOr => "bit-or",
+    .BitXor => "bit-xor",
+    .BitNot => "bit-not",
+    .Shl => "shl",
+    .Shr => "shr",
+    .PtrAdd => "ptr-add",
+    .PtrSub => "ptr-sub",
+    .PtrDiff => "ptr-diff",
+    .DataPtr => "data-ptr",
+    .FatFromParts => "fat-from-parts",
+    .SizeOfVal => "size-of-val",
+    .AlignOfVal => "align-of-val",
+    .DynTypeId => "dyn-type-id",
+    .Zeroed => "zeroed"
+  )
+);
+/// A cast's kind as the dump prints it.
+cast_kind_name :: (fn(kind : CastKind) -> &(str, static))(
+  match(
+    kind,
+    .IntToInt => "int-to-int",
+    .IntToFloat => "int-to-float",
+    .FloatToInt => "float-to-int",
+    .FloatToFloat => "float-to-float",
+    .BoolToInt => "bool-to-int",
+    .PtrToPtr => "ptr-to-ptr",
+    .PtrToInt => "ptr-to-int",
+    .IntToPtr => "int-to-ptr",
+    .RefToPtr => "ref-to-ptr",
+    .Unsize => "unsize",
+    .DynErase => "dyn-erase",
+    .DynUpcast => "dyn-upcast",
+    .DynDowncast => "dyn-downcast",
+    .Transparent => "transparent",
+    .Foreign => "foreign"
+  )
+);
+/// A run-time function as the dump prints it.
+runtime_fn_name :: (fn(f : RuntimeFn) -> &(str, static))(
+  match(
+    f,
+    .RcIncr => "rc-incr",
+    .RcDecr => "rc-decr",
+    .RcIncrAtomic => "rc-incr-atomic",
+    .RcDecrAtomic => "rc-decr-atomic",
+    .RcForgetPayload => "rc-forget-payload",
+    .CellNew => "cell-new",
+    .AtomicCellNew => "atomic-cell-new",
+    .GenNext => "gen-next",
+    .GenDrop => "gen-drop",
+    .CoroResume => "coro-resume",
+    .FutureStart => "future-start",
+    .Panic => "panic",
+    .MsSleep => "ms-sleep",
+    .Errno => "errno",
+    .GetRandom => "getrandom",
+    .Arc4RandomBuf => "arc4random-buf",
+    .BcryptGenRandom => "bcrypt-gen-random",
+    .GetEntropy => "getentropy",
+    .VaStart => "va-start"
+  )
+);
+/// A statement id as the dump prints it: `sN`, or `s?` for a target no
+/// label was bound to.
+_stmt_name :: (fn(s : StmtId, ensures(name.len() >= usize(2))) -> (name : String))(
+  cond((s == NO_STMT) => String.from("s?"), true => `s${s}`)
+);
+/// Pad `text` with spaces to `width` bytes.
+_pad :: (fn(text : &mut String, width : usize, ensures(text.len() >= width)) -> unit)({
+  while(text.len() < width, {
+    text.push_str(" ");
+  });
+});
+/// A place as the dump prints it: `_N` and its path, `.fI` for a field,
+/// `.vV.I` for a payload, `[_N]` for an index, `.*` and `.*mut` through a
+/// reference, `.*box`, `.*rc` and `.*arc` through an owning handle, `.*raw`
+/// through a raw pointer.
+place_text :: (fn(body : &Body, place : PlaceId, ensures(text.len() >= usize(2))) -> (text : String))({
+  pl := match(
+    body.places.get(usize(place)).copied(),
+    .Some(found) => found,
+    .None => {
+      return(`place?${place}`);
+    }
+  );
+  mut(text) := `_${pl.local}`;
+  (mut(i) : u32) = u32(0);
+  while(i < pl.step_count, i = (i + u32(1)), {
+    match(
+      body.steps.get(usize(pl.first_step + i)).copied(),
+      .Some(step) => match(
+        step,
+        .Field(f) => text.push_str(`.f${f}`.as_str()),
+        .Payload(v, f) => text.push_str(`.v${v}.${f}`.as_str()),
+        .Index(at) => text.push_str(`[_${at}]`.as_str()),
+        .DerefRef(is_mut) => text.push_str(if(is_mut, ".*mut", ".*")),
+        .DerefOwn(handle) => text.push_str(match(handle, .Box => ".*box", .Rc => ".*rc", .Arc => ".*arc")),
+        .DerefRaw => text.push_str(".*raw")
+      ),
+      .None => text.push_str(".?")
+    );
+  });
+  text
+});
+/// An operand as the dump prints it: `copy <place>`, `move <place>`,
+/// `const <type> <text>`, `fn <name>`, `static <text>`.
+operand_text :: (fn(body : &Body, operand : Operand, ensures(text.len() >= usize(4))) -> (text : String))(
+  match(
+    operand,
+    .Copy(place) => `copy ${place_text(body, place)}`,
+    .Move(place) => `move ${place_text(body, place)}`,
+    .Const(id) => match(
+      body.consts.get(usize(id)),
+      .Some(c) => `const ${type_to_string_for_message(&c.ty)} ${c.text}`,
+      .None => `const ?${id}`
+    ),
+    .Func(f) => match(body.fns.get(usize(f)), .Some(found) => `fn ${found.name}`, .None => `fn ?${f}`),
+    .Static(id) => match(body.statics.get(usize(id)), .Some(found) => `static ${found.text}`, .None => `static ?${id}`)
+  )
+);
+/// The operands of a list, separated by `, `.
+_operands_text :: (fn(body : &Body, list : OperandList, ensures((list.count > u32(0)) || (text.len() == usize(0)))) -> (text : String))({
+  mut(text) := String.new();
+  (mut(i) : u32) = u32(0);
+  while(i < list.count, i = (i + u32(1)), {
+    if(i > u32(0), {
+      text.push_str(", ");
+    });
+    match(
+      body.operands.get(usize(list.first + i)).copied(),
+      .Some(operand) => text.push_str(operand_text(body, operand).as_str()),
+      .None => text.push_str("operand?")
+    );
+  });
+  text
+});
+/// A callee as the dump prints it, before the call's operands.
+_callee_text :: (fn(body : &Body, callee : &Callee, ensures(text.len() >= usize(1))) -> (text : String))(
+  match(
+    callee,
+    .Direct(f) => match(body.fns.get(usize(f.*)), .Some(found) => found.name.clone(), .None => `fn?${f.*}`),
+    .Indirect(target) => `indirect(${operand_text(body, target.*)})`,
+    .Dyn(member, recv) => match(
+      body.members.get(usize(member.*)),
+      .Some(found) => `dyn(${found.label}, ${operand_text(body, recv.*)})`,
+      .None => `dyn(member?${member.*}, ${operand_text(body, recv.*)})`
+    ),
+    .Closure(trait_, recv, _) => `closure(${match(trait_.*, .Fn => "Fn", .FnMut => "FnMut", .FnOnce => "FnOnce")}, ${operand_text(body, recv.*)})`,
+    .Runtime(f, _) => `runtime(${runtime_fn_name(f.*)})`
+  )
+);
+/// An rvalue as the dump prints it.
+rvalue_text :: (fn(body : &Body, rv : &Rvalue, ensures(text.len() >= usize(4))) -> (text : String))(
+  match(
+    rv,
+    .Use(operand) => `use(${operand_text(body, operand.*)})`,
+    .Ref(is_mut, place, activation) => {
+      mut(text) := `ref(${if(is_mut.*, "&mut", "&")}, ${place_text(body, place.*)})`;
+      match(activation, .Some(at) => text.push_str(` two-phase ${_stmt_name(at.*)}`.as_str()), .None => ());
+      text
+    },
+    .AddrOf(place) => `addr_of(${place_text(body, place.*)})`,
+    .Aggregate(kind, ty, operands) => {
+      kind_text := match(
+        kind.*,
+        .Struct => String.from("struct"),
+        .Variant(v) => `variant(${v})`,
+        .Tuple => String.from("tuple"),
+        .Array => String.from("array"),
+        .ArrayFill => String.from("array-fill"),
+        .Captures => String.from("captures"),
+        .Union(i) => `union(${i})`
+      );
+      `aggregate ${kind_text} ${type_to_string_for_message(ty)}(${_operands_text(body, operands.*)})`
+    },
+    .Call(callee, args) => `call ${_callee_text(body, callee)}(${_operands_text(body, args.*)})`,
+    .Discriminant(place) => `discriminant(${place_text(body, place.*)})`,
+    .Len(place) => `len(${place_text(body, place.*)})`,
+    .Prim(op, _, operands) => cond(
+      (operands.count == u32(0)) => `prim(${prim_op_name(op.*)})`,
+      true => `prim(${prim_op_name(op.*)}, ${_operands_text(body, operands.*)})`
+    ),
+    .Cast(kind, operand, ty) => `cast(${cast_kind_name(kind.*)}, ${operand_text(body, operand.*)}, ${type_to_string_for_message(ty)})`,
+    .Opaque(_, _, operands) => `opaque(${_operands_text(body, operands.*)})`
+  )
+);
+/// A statement as the dump prints it, without its id and its provenance.
+stmt_text :: (fn(body : &Body, stmt : &Stmt, ensures(text.len() >= usize(4))) -> (text : String))(
+  match(
+    stmt,
+    .Assign(dest, rv) => match(
+      dest,
+      .Some(place) => `${place_text(body, place.*)} = ${rvalue_text(body, rv)}`,
+      .None => rvalue_text(body, rv)
+    ),
+    .Read(place) => `read ${place_text(body, place.*)}`,
+    .Drop(place, why, uses_origins) => cond(
+      uses_origins.* => `drop(${place_text(body, place.*)}, ${drop_why_name(why.*)}, uses-origins)`,
+      true => `drop(${place_text(body, place.*)}, ${drop_why_name(why.*)})`
+    ),
+    .StorageDead(local) => `storage_dead _${local.*}`,
+    .Check(kind, operand, fail) => {
+      mut(text) := `check(${check_kind_name(kind.*)}, ${operand_text(body, operand.*)}, `;
+      match(body.consts.get(usize(fail.message)), .Some(c) => text.push_str(c.text.as_str()), .None => text.push_str(`?${fail.message}`.as_str()));
+      match(fail.location, .Some(site) => text.push_str(`, at ${operand_text(body, site)}`.as_str()), .None => ());
+      match(fail.shown, .Some(shown) => text.push_str(`, shows ${operand_text(body, shown.found)} < ${operand_text(body, shown.limit)}`.as_str()), .None => ());
+      text.push_str(")");
+      text
+    },
+    .Suspend(kind, state, value, dest) => {
+      mut(text) := match(dest, .Some(place) => `${place_text(body, place.*)} = `, .None => String.new());
+      text.push_str(match(kind.*, .Await => "suspend(await", .Yield => "suspend(yield"));
+      match(value, .Some(operand) => text.push_str(`, ${operand_text(body, operand.*)}`.as_str()), .None => ());
+      match(state, .Some(n) => text.push_str(`, state ${n.*}`.as_str()), .None => ());
+      text.push_str(")");
+      text
+    },
+    .Asm(template, ins, outs, noreturn) => {
+      mut(text) := match(body.consts.get(usize(template.*)), .Some(c) => `asm(${c.text}; in: ${_operands_text(body, ins.*)}; out: `, .None => `asm(?${template.*}; in: ${_operands_text(body, ins.*)}; out: `);
+      (mut(i) : u32) = u32(0);
+      while(i < outs.count, i = (i + u32(1)), {
+        if(i > u32(0), {
+          text.push_str(", ");
+        });
+        match(
+          body.place_lists.get(usize(outs.first + i)).copied(),
+          .Some(place) => text.push_str(place_text(body, place).as_str()),
+          .None => text.push_str("place?")
+        );
+      });
+      text.push_str(if(noreturn.*, ") noreturn", ")"));
+      text
+    },
+    .Branch(operand, targets) => {
+      mut(text) := `branch ${operand_text(body, operand.*)} ->`;
+      (mut(i) : u32) = u32(0);
+      while(i < targets.count, i = (i + u32(1)), {
+        text.push_str(if(i > u32(0), " | ", " "));
+        match(
+          body.targets.get(usize(targets.first + i)).copied(),
+          .Some(target) => text.push_str(_stmt_name(target).as_str()),
+          .None => text.push_str("s?")
+        );
+      });
+      text
+    },
+    .Jump(target) => `jump ${_stmt_name(target.*)}`,
+    .Return => String.from("return"),
+    .Diverge => String.from("diverge")
+  )
+);
+/// One line of the statement table before its columns are aligned: the
+/// indented id and text, the reason and the position. A region's header has
+/// no position.
+_Line :: struct(left : String, reason : String, position : String);
+/// The line of statement `s`, indented by `indent` spaces.
+_stmt_line :: (fn(body : &Body, s : usize, indent : usize, id_width : usize, ensures(line.left.len() >= indent)) -> (line : _Line))({
+  mut(left) := String.new();
+  _pad(&mut left, indent);
+  mut(id) := `s${s}`;
+  _pad(&mut id, id_width);
+  left.push_str(id.as_str());
+  left.push_str(" ");
+  match(body.stmts.get(s), .Some(stmt) => left.push_str(stmt_text(body, stmt).as_str()), .None => left.push_str("?"));
+  match(
+    body.provenance.get(s),
+    .Some(p) => _Line(
+      left : left,
+      reason : match(p.reason, .Some(reason) => `[${reason_name(reason)}]`, .None => String.new()),
+      position : token_position(&p.token)
+    ),
+    .None => _Line(left : left, reason : String.new(), position : String.from("?"))
+  )
+});
+/// A region's header line: its id, its kind and its statement range
+/// (`s4..s6`, both ends included; `(empty)` for a region with none).
+_region_line :: (fn(body : &Body, r : usize, indent : usize, ensures(line.left.len() >= indent)) -> (line : _Line))({
+  mut(left) := String.new();
+  _pad(&mut left, indent);
+  match(
+    body.regions.get(r).copied(),
+    .Some(reg) => {
+      left.push_str(`r${r} ${region_kind_name(reg.kind)} `.as_str());
+      if(reg.first < reg.end, {
+        left.push_str(`s${reg.first}..s${reg.end - u32(1)}`.as_str());
+      }, {
+        left.push_str("(empty)");
+      });
+    },
+    .None => left.push_str(`r${r} ?`.as_str())
+  );
+  _Line(left : left, reason : String.new(), position : String.new())
+});
+/// The first child of region `r` that is not printed yet and starts at or
+/// before statement `s`, in table order.
+_next_child :: (
+  fn(body : &Body, r : usize, s : usize, printed_regions : &ArrayList(bool), ensures(match(child, .Some(c) => (c < body.regions.len()), .None => true))) -> (child : Option(usize))
+)({
+  (mut(c) : usize) = usize(0);
+  while((c < body.regions.len()) && (c < printed_regions.len()), c = (c + usize(1)), {
+    candidate := body.regions(c);
+    is_child := match(candidate.parent, .Some(parent) => (usize(parent) == r), .None => false);
+    if(is_child && !printed_regions(c) && (usize(candidate.first) <= s), {
+      return(.Some(c));
+    });
+  });
+  .None
+});
+/// Push the lines of region `r` and of everything nested in it: its header,
+/// then its statements in order, each child region where it starts. A
+/// region is printed once (`printed_regions`), so a table whose parents form
+/// a cycle still ends.
+_region_lines :: (
+  fn(
+    body : &Body,
+    r : usize,
+    indent : usize,
+    id_width : usize,
+    printed_regions : &mut ArrayList(bool),
+    printed_stmts : &mut ArrayList(bool),
+    lines : &mut ArrayList(_Line),
+    requires(r < printed_regions.len()),
+    ensures(printed_regions(r) && (lines.len() > old(lines.len())))
+  ) -> unit
+)({
+  printed_regions(r) = true;
+  lines.push(_region_line(body, r, indent));
+  reg := match(
+    body.regions.get(r).copied(),
+    .Some(found) => found,
+    .None => {
+      return();
+    }
+  );
+  (mut(s) : usize) = usize(reg.first);
+  (mut(more) : bool) = true;
+  while(more, {
+    match(
+      _next_child(body, r, s, printed_regions),
+      .Some(c) => {
+        _region_lines(body, c, indent + usize(2), id_width, printed_regions, printed_stmts, lines);
+        child_end := usize(body.regions(c).end);
+        if(child_end > s, {
+          s = child_end;
+        });
+      },
+      .None => {
+        if((s < usize(reg.end)) && (s < body.stmts.len()) && (s < printed_stmts.len()), {
+          if(!printed_stmts(s), {
+            printed_stmts(s) = true;
+            lines.push(_stmt_line(body, s, indent + usize(2), id_width));
+          });
+          s = (s + usize(1));
+        }, {
+          more = false;
+        });
+      }
+    );
+  });
+});
+/// The text of `body`: see the head of this file for the layout.
+dump_body :: (fn(body : &Body, ensures(text.len() > usize(0))) -> (text : String))({
+  mut(text) := `body ${body.name}  kind=${body_kind_name(body.kind)}  ${if(body.closed, "closed", "open")}  ${if(body.complete, "complete", "incomplete")}  phase=${phase_name(body.phase)}\n`;
+  text.push_str(`  key ${token_position(&body.key.at)}`.as_str());
+  if(body.key.instance.len() > usize(0), {
+    text.push_str(`  instance ${body.key.instance}`.as_str());
+  });
+  text.push_str("\n");
+  // The signature.
+  mut(params) := String.from("  params");
+  (mut(pi) : usize) = usize(0);
+  while(pi < body.signature.params.len(), pi = (pi + usize(1)), {
+    params.push_str(` _${body.signature.params(pi)}`.as_str());
+  });
+  params.push_str(`  result _${body.signature.result}`.as_str());
+  match(
+    body.signature.captures,
+    .Some(c) => {
+      params.push_str(`  captures _${c}`.as_str());
+      if(body.signature.captures_owned, {
+        params.push_str(" owned");
+      });
+    },
+    .None => ()
+  );
+  text.push_str(params.as_str());
+  text.push_str("\n");
+  if(body.signature.origins.len() > usize(0), {
+    text.push_str("  named");
+    (mut(oi) : usize) = usize(0);
+    while(oi < body.signature.origins.len(), oi = (oi + usize(1)), {
+      origin := body.signature.origins.index(oi);
+      text.push_str(` '${origin.name}(${origin_kind_name(origin.kind)})`.as_str());
+    });
+    text.push_str("\n");
+  });
+  if(body.signature.known.len() > usize(0), {
+    text.push_str("  known");
+    (mut(ki) : usize) = usize(0);
+    while(ki < body.signature.known.len(), ki = (ki + usize(1)), {
+      known := body.signature.known(ki);
+      sub := match(body.signature.origins.get(usize(known.sub)), .Some(o) => o.name.clone(), .None => `?${known.sub}`);
+      sup := match(body.signature.origins.get(usize(known.sup)), .Some(o) => o.name.clone(), .None => `?${known.sup}`);
+      text.push_str(if(ki > usize(0), ", ", " "));
+      text.push_str(`'${sub} <= '${sup}`.as_str());
+    });
+    text.push_str("\n");
+  });
+  (mut(ri) : usize) = usize(0);
+  while(ri < body.rejections.len(), ri = (ri + usize(1)), {
+    rejection := body.rejections.index(ri);
+    text.push_str(`  rejected ${rejection.code} ${token_position(&rejection.token)}\n`.as_str());
+  });
+  // The locals, in aligned columns: id, kind, name, type, region, position.
+  mut(heads) := ArrayList(String).new();
+  mut(types) := ArrayList(String).new();
+  (mut(type_width) : usize) = usize(0);
+  (mut(kind_width) : usize) = usize(0);
+  (mut(name_width) : usize) = usize(0);
+  (mut(li) : usize) = usize(0);
+  while(li < body.locals.len(), li = (li + usize(1)), {
+    local := body.locals.index(li);
+    kind_len := local_kind_name(local.kind).len();
+    if(kind_len > kind_width, {
+      kind_width = kind_len;
+    });
+    name_len := match(&local.name, .Some(n) => n.len(), .None => usize(0));
+    if(name_len > name_width, {
+      name_width = name_len;
+    });
+  });
+  id_digits := `${body.locals.len()}`.len();
+  li = usize(0);
+  while(li < body.locals.len(), li = (li + usize(1)), {
+    local := body.locals.index(li);
+    mut(head) := `  _${li}`;
+    _pad(&mut head, usize(4) + id_digits);
+    head.push_str(local_kind_name(local.kind));
+    _pad(&mut head, usize(5) + id_digits + kind_width);
+    match(&local.name, .Some(n) => head.push_str(n.as_str()), .None => ());
+    _pad(&mut head, usize(5) + id_digits + kind_width + name_width);
+    shown := type_to_string_for_message(&local.ty);
+    if(shown.len() > type_width, {
+      type_width = shown.len();
+    });
+    heads.push(head);
+    types.push(shown);
+  });
+  li = usize(0);
+  while(li < body.locals.len(), li = (li + usize(1)), {
+    local := body.locals.index(li);
+    mut(line) := heads(li).clone();
+    line.push_str(" : ");
+    line.push_str(types(li).as_str());
+    _pad(&mut line, usize(8) + id_digits + kind_width + name_width + type_width);
+    line.push_str(`  r${local.storage}  ${token_position(&local.decl)}\n`.as_str());
+    text.push_str(line.as_str());
+    // The origin positions of this local that are a named origin or a bound.
+    (mut(row) : usize) = usize(0);
+    while(row < body.positions.len(), row = (row + usize(1)), {
+      position := body.positions(row);
+      if(usize(position.local) == li, {
+        text.push_str(`      position ${position.position} `.as_str());
+        match(
+          position.what,
+          .Named(origin) => text.push_str(match(body.signature.origins.get(usize(origin)), .Some(o) => `= '${o.name}`, .None => `= '?${origin}`).as_str()),
+          .Bound(places) => {
+            text.push_str("bound");
+            (mut(bi) : u32) = u32(0);
+            while(bi < places.count, bi = (bi + u32(1)), {
+              text.push_str(if(bi > u32(0), ", ", " "));
+              match(
+                body.place_lists.get(usize(places.first + bi)).copied(),
+                .Some(place) => text.push_str(place_text(body, place).as_str()),
+                .None => text.push_str("place?")
+              );
+            });
+          }
+        );
+        text.push_str("\n");
+      });
+    });
+  });
+  // The regions and the statements.
+  mut(lines) := ArrayList(_Line).new();
+  mut(printed_regions) := ArrayList(bool).new();
+  mut(printed_stmts) := ArrayList(bool).new();
+  (mut(k) : usize) = usize(0);
+  while(k < body.regions.len(), k = (k + usize(1)), {
+    printed_regions.push(false);
+  });
+  k = usize(0);
+  while(k < body.stmts.len(), k = (k + usize(1)), {
+    printed_stmts.push(false);
+  });
+  id_width := (`${body.stmts.len()}`.len() + usize(2));
+  // Region 0 and what it holds, then any region its tree does not reach
+  // (a table rule V1 refuses), then any statement no region printed.
+  k = usize(0);
+  while(k < body.regions.len(), k = (k + usize(1)), {
+    if(!printed_regions(k), {
+      _region_lines(body, k, usize(2), id_width, &mut printed_regions, &mut printed_stmts, &mut lines);
+    });
+  });
+  k = usize(0);
+  while(k < body.stmts.len(), k = (k + usize(1)), {
+    if(!printed_stmts(k), {
+      lines.push(_stmt_line(body, k, usize(2), id_width));
+    });
+  });
+  (mut(left_width) : usize) = usize(0);
+  (mut(reason_width) : usize) = usize(0);
+  k = usize(0);
+  while(k < lines.len(), k = (k + usize(1)), {
+    if((lines(k).position.len() > usize(0)) && (lines(k).left.len() > left_width), {
+      left_width = lines(k).left.len();
+    });
+    if(lines(k).reason.len() > reason_width, {
+      reason_width = lines(k).reason.len();
+    });
+  });
+  k = usize(0);
+  while(k < lines.len(), k = (k + usize(1)), {
+    mut(line) := lines(k).left.clone();
+    if(lines(k).position.len() > usize(0), {
+      _pad(&mut line, left_width + usize(2));
+      if(reason_width > usize(0), {
+        line.push_str(lines(k).reason.as_str());
+        _pad(&mut line, left_width + usize(4) + reason_width);
+      });
+      line.push_str(lines(k).position.as_str());
+    });
+    line.push_str("\n");
+    text.push_str(line.as_str());
+  });
+  text
+});
+export(dump_body, place_text, operand_text, rvalue_text, stmt_text);
+export(body_kind_name, phase_name, local_kind_name, region_kind_name, origin_kind_name, reason_name, drop_why_name, check_kind_name, prim_op_name, cast_kind_name, runtime_fn_name);

@@ -24,6 +24,7 @@
 { get_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, get_variable_name_for_codegen_at, borrow_capture_place_is_fat, unsized_place_fat_code } :: import("../utils/index.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { static_dispatch_callee_return_type } :: import("../functions/declarations.yo");
+{ trace_drop_at, trace_variable_drop } :: import("../utils/drop-trace.yo");
 /// True if `s` is all ASCII digits (non-empty).
 _all_digits :: (fn(s : &String) -> bool)({
   // BYTE count — the loop reads byte_at; String.len() counts RUNES
@@ -272,9 +273,11 @@ _generate_inout_local_binding :: (
     lookup_local_borrow_step_pin(ast_expr_id(lhs)),
     .Some(sp) => if(!is_unit_type(&variable_value_type(&sp)), {
       mut(sp_decl) := indent.clone();
-      sp_decl.push_str(match(_sm_local_slot(&sp, context), .Some(slot) => slot, .None => get_variable_type_string(&variable_value_type(&sp), sp.*.name.clone(), &mut context.base)).as_str());
+      sp_slot := _sm_local_slot(&sp, context);
+      sp_decl.push_str(match(sp_slot.clone(), .Some(slot) => slot, .None => get_variable_type_string(&variable_value_type(&sp), sp.*.name.clone(), &mut context.base)).as_str());
       sp_decl.push_str(" = NULL;");
       context.base.emitter.emit_string_line(&sp_decl);
+      match(&sp_slot, .Some(slot) => _clear_sm_move_flag(slot, indent.clone(), context), .None => ());
     }),
     .None => ()
   );
@@ -288,11 +291,13 @@ _generate_inout_local_binding :: (
         .Some(pin_expr) => {
           pin_code := _call_generate_expr(&pin_expr, indent.clone(), context);
           mut(pin_decl) := indent.clone();
-          pin_decl.push_str(match(_sm_local_slot(&pin_var, context), .Some(slot) => slot, .None => get_variable_type_string(&variable_value_type(&pin_var), pin_var.*.name.clone(), &mut context.base)).as_str());
+          pin_slot := _sm_local_slot(&pin_var, context);
+          pin_decl.push_str(match(pin_slot.clone(), .Some(slot) => slot, .None => get_variable_type_string(&variable_value_type(&pin_var), pin_var.*.name.clone(), &mut context.base)).as_str());
           pin_decl.push_str(" = ");
           pin_decl.push_str(counted_handle_retain_code(&pin_code, &variable_value_type(&pin_var), context).as_str());
           pin_decl.push_str(";");
           context.base.emitter.emit_string_line(&pin_decl);
+          match(&pin_slot, .Some(slot) => _clear_sm_move_flag(slot, indent.clone(), context), .None => ());
         },
         .None => ()
       ),
@@ -417,6 +422,7 @@ generate_local_borrow_repoint :: (fn(expr : &AstExpr, indent : &String, context 
           context.base.emitter.emit_string_line(`${indent}{`);
           emit_text1 := `${indent}  ${get_variable_type_string(&variable_value_type(&sp), tmp.clone(), &mut context.base)} = ${counted_handle_retain_code(&cell_code, &variable_value_type(&sp), context)};`;
           context.base.emitter.emit_string_line(&emit_text1);
+          trace_variable_drop("step-pin", expr, &sp, &sp_slot);
           emit_text2 := `${indent}  ${generate_drop_code_for_value(sp_slot.clone(), &variable_value_type(&sp), context)};`;
           context.base.emitter.emit_string_line(&emit_text2);
           context.base.emitter.emit_string_line(`${indent}  ${sp_slot} = ${tmp};`);
@@ -540,6 +546,7 @@ generate_initialization_assignment :: (fn(expr : &AstExpr, indent : &String, con
         .Some(eds) => for(&eds, ed => {
           if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(ed)), {
             context.emitted_deferred_drop_ids.insert(ast_expr_id(ed));
+            trace_drop_at("unbound", expr, ed);
             ed_code := _call_generate_expr(ed, indent.clone(), context);
             if(ed_code.len() > usize(0), {
               context.base.emitter.emit_string_line(`${indent.clone()}${ed_code};`);

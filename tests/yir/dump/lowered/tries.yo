@@ -1,0 +1,23 @@
+// `try(e)` is the `match` that unwraps `e` or returns the failure.
+{ String } :: import("std/string");
+half :: (fn(n : i32) -> Option(i32))(if((n % i32(2)) == i32(0), Option(i32).Some(n / i32(2)), Option(i32).None));
+quarter :: (fn(n : i32) -> Option(i32))({
+  h := try(half(n));
+  half(h)
+});
+sum :: (fn(a : i32, b : i32) -> Option(i32))(Option(i32).Some(try(half(a)) + try(half(b))));
+named :: (fn(n : i32) -> Result(String, String))(if(n > i32(0), .Ok(String.from("up")), .Err(String.from("down"))));
+twice :: (fn(n : i32) -> Result(String, String))({
+  a := try(named(n));
+  b := try(named(n + i32(1)));
+  .Ok(`${a}${b}`)
+});
+// The payload is a reference, and `try` yields it.
+Pair :: struct(a : i32, b : i32);
+pick :: (fn(p : &Pair, second : bool) -> Option(&i32))(if(second, Option(&i32).Some(&p.b), Option(&i32).None));
+read :: (fn(p : &Pair) -> Option(i32))({
+  r := try(pick(p, true));
+  Option(i32).Some(r.*)
+});
+// The failure's `return` is an exit of a contracted body.
+checked :: (fn(n : i32, ensures(r.is_none() || (n > i32(1)))) -> (r : Option(i32)))(Option(i32).Some(try(half(n))));
