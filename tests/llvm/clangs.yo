@@ -1,0 +1,35 @@
+//! The clangs the tests of the LLVM text run.
+//!
+//! `YO_LLVM_CLANGS` names them, with a `:` between two; without it there is
+//! one, the `clang` of the `PATH`. Every version the backend supports (18 to
+//! 22) is run before a change of the text or of the printer lands, with
+//! `--timeout 600`: on a loaded machine five of them can pass a test's 60 s.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ env } :: import("std/env");
+{ Command, Output } :: import("std/process/command");
+/// A clang to run and the LLVM its text is written for.
+Clang :: struct(command : String, major : u32);
+derive(Clang, Clone);
+clangs :: (fn(io : Io) -> ArrayList(Clang))({
+  mut(found) := ArrayList(Clang).new();
+  named := env.var("YO_LLVM_CLANGS").unwrap_or(`clang`);
+  for(named.split(":"), one => {
+    command := one.to_owned();
+    asked := io.await(Command.new(command.as_str()).arg("--version").output(io)).expect(`${command} does not run`.as_str());
+    dumped := io.await(Command.new(command.as_str()).arg("-dumpversion").output(io)).unwrap();
+    version := String.from_bytes(dumped.stdout.clone());
+    // Apple's version numbers are not LLVM's: its clang gets the floor's text.
+    major := cond(
+      String.from_bytes(asked.stdout.clone()).contains("Apple") => u32(18),
+      true => version.substring(usize(0), version.find(".").unwrap()).parse(u32).unwrap()
+    );
+    found.push(Clang(command : command, major : major));
+  });
+  found
+});
+/// What a run left, for a message.
+report :: (fn(what : &String, out : &Output) -> String)(
+  `${what}: exit ${out.status.code().unwrap_or(i32(-1))}\n${String.from_bytes(out.stdout.clone())}${String.from_bytes(out.stderr.clone())}`
+);
+export(Clang, clangs, report);

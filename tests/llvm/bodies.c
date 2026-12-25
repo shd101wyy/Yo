@@ -280,7 +280,7 @@ typedef struct { const void *ptr; usize len; } Fat;
 typedef struct { u64 f0; u8 f1; u16 f2[]; } Tailed;
 
 _Bool eq_ptr(void *, void *); _Bool ne_ptr(void *, void *); _Bool lt_ptr(void *, void *); _Bool le_ptr(void *, void *); _Bool gt_ptr(void *, void *); _Bool ge_ptr(void *, void *);
-Mixed *ptr_add(Mixed *, usize); Mixed *ptr_sub(Mixed *, usize); isize ptr_diff(Mixed *, Mixed *);
+Mixed *ptr_add(Mixed *, usize); Mixed *ptr_sub(Mixed *, usize); isize ptr_diff(Mixed *, Mixed *); void *unit_add(void *, usize); isize unit_diff(void *, void *);
 usize cast_ptr_usize(void *); u8 cast_ptr_u8(void *); u64 cast_ptr_u64(void *); void *cast_usize_ptr(usize); void *cast_i32_ptr(i32); void *cast_u32_ptr(u32);
 u8 *cast_ptr_ptr(i32 *); i32 *cast_ref_ptr(i32 *); f64 cast_meters_f64(f64);
 static void pointers(void) {
@@ -288,6 +288,7 @@ static void pointers(void) {
   void *high = (void *)(UINTPTR_MAX - 15), *low = (void *)(usize)16;
   ORDER(ptr, low, high) ORDER(ptr, (void *)0, low) ORDER(ptr, (void *)&m[0], (void *)&m[1]) SAME(ptr, high)
   EXPECT(ptr_add(m, 3) == &m[3] && ptr_sub(&m[3], 2) == &m[1] && ptr_add(m, 0) == m);
+  EXPECT(unit_add(m, 9) == m && unit_diff(&m[1], m) == 0);
   EXPECT(ptr_diff(&m[3], &m[0]) == 3 && ptr_diff(&m[1], &m[3]) == -2 && ptr_diff(m, m) == 0);
   EXPECT(cast_ptr_usize((void *)(usize)0xf1234567) == 0xf1234567 && cast_ptr_u8((void *)(usize)0x1234) == 0x34 && cast_ptr_u64((void *)(usize)0xf0000000) == 0xf0000000);
   EXPECT(cast_usize_ptr(0xf1234567) == (void *)(usize)0xf1234567 && cast_i32_ptr(-1) == (void *)UINTPTR_MAX && cast_u32_ptr(0xffffffff) == (void *)(usize)0xffffffff);
@@ -502,6 +503,23 @@ static void checks(void) {
   EXPECT(n == 0);
 }
 
+typedef struct { u8 f0; Fat f1, f2; const i32 *f3, *f4, *f5; union { i64 f0; f32 f1; } f6; i32 f7; i16 f8[3]; _Bool f9; } Known;
+const i32 *known_seven(void); void known_all(Known *);
+static void statics(void) {
+  Known k;
+  memset(&k, 0xEE, sizeof k);
+  known_all(&k);
+  EXPECT(k.f0 == 255 && *(u8 *)&k.f9 == 1);
+  EXPECT(k.f1.len == 5 && !memcmp(k.f1.ptr, "a\"\\0b", 5));
+  const i32 *list = k.f2.ptr;
+  EXPECT(k.f2.len == 3 && list[0] == -1 && list[1] == 2 && list[2] == INT32_MAX);
+  // One static is one object, whichever body names it.
+  EXPECT(*k.f3 == 7 && k.f3 == k.f4 && k.f3 == known_seven() && k.f5 == NULL);
+  // The bytes of the union past the float are 0.
+  EXPECT(k.f6.f1 == 0.5f && k.f6.f0 == 0x3F000000 && k.f7 == -1);
+  EXPECT(k.f8[0] == 0 && k.f8[1] == 0 && k.f8[2] == 0);
+}
+
 #ifndef __wasm__
 static void stopped(int signal_number) { (void)signal_number; _Exit(9); }
 #endif
@@ -523,7 +541,7 @@ int main(int argc, char **argv) {
   RUN_SIGNED(i8) RUN_SIGNED(i16) RUN_SIGNED(i32) RUN_SIGNED(i64) RUN_SIGNED(isize) RUN_SIGNED(clong)
   RUN_UNSIGNED(u8) RUN_UNSIGNED(u16) RUN_UNSIGNED(u32) RUN_UNSIGNED(u64) RUN_UNSIGNED(usize)
   PLAIN_CHAR();
-  bools(); floats(); int_to_int(); numeric(); long_doubles(); pointers(); places(); aggregates(); constants(); checks();
+  bools(); floats(); int_to_int(); numeric(); long_doubles(); pointers(); places(); aggregates(); constants(); statics(); checks();
   printf("%d wrong of %d\n", wrong, asked);
   return wrong != 0;
 }

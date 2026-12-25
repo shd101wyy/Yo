@@ -1,0 +1,292 @@
+//! A program without a call in its functions, which two printers answer: the C
+//! backend compiles this file into `tests/internal/llvm-values-clang.test.yo`,
+//! and the LLVM body printer prints the same functions from their lowered
+//! bodies. Each function of `cases` takes one number and gives one, and is
+//! defined for every number.
+pragma(Pragma.AllowUnsafe);
+{ ArrayList } :: import("std/collections/array-list");
+// ---------------------------------------------------------------------------
+// Structs, tuples, arrays
+// ---------------------------------------------------------------------------
+Small :: struct(a : u8, b : i16, c : bool);
+derive(Small, Copy, Clone);
+Wide :: struct(tag : u8, big : i64, small : Small, ratio : f32, last : u8);
+derive(Wide, Copy, Clone);
+Meters :: struct(value : f64);
+derive(Meters, Copy, Clone);
+Holed :: struct(a : i32, gap : unit, b : i32);
+derive(Holed, Copy, Clone);
+Pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(first : A, second : B));
+fields :: (fn(n : i64) -> i64)({
+  w := Wide(tag : u8(7), big : n, small : Small(a : u8(1), b : i16(-2), c : (n > i64(2))), ratio : f32(0.5), last : u8(9));
+  w.big + i64(w.tag) + i64(w.small.b) + (if(w.small.c, i64(100), i64(200)) + i64(w.last))
+});
+copied :: (fn(n : i64) -> i64)({
+  a := Small(a : u8(3), b : i16(n), c : false);
+  mut(b) := a;
+  b.b = i16(-5);
+  b.c = true;
+  (i64(a.b) * i64(1000)) + (i64(b.b) + if(a.c == b.c, i64(1), i64(0)))
+});
+written :: (fn(n : i64) -> i64)({
+  mut(w) := Wide(tag : u8(0), big : i64(0), small : Small(a : u8(0), b : i16(0), c : false), ratio : f32(0.0), last : u8(0));
+  w.small.b = i16(n);
+  w.ratio = (f32(n) * f32(1.5));
+  w.small = Small(a : (w.small.a + u8(4)), b : w.small.b, c : !w.small.c);
+  i64(w.ratio) + ((i64(w.small.a) * i64(w.small.b)) + if(w.small.c, i64(50), i64(0)))
+});
+one_field :: (fn(n : i64) -> i64)({
+  m := Meters(value : (f64(n) / f64(4.0)));
+  back := m;
+  i64(back.value * f64(8.0))
+});
+holed :: (fn(n : i64) -> i64)({
+  h := Holed(a : i32(n), gap : (), b : i32(3));
+  i64(h.a) - i64(h.b)
+});
+swapped :: (fn(n : i64) -> i64)({
+  mut(t) := (n, n + i64(1));
+  t = (t.1, t.0);
+  (t.0 * i64(10)) + t.1
+});
+rotated :: (fn(n : i64) -> i64)({
+  mut(t) := (n, (u8(2), f64(3.0)), false);
+  t.1.0 = (t.1.0 + u8(1));
+  t = (i64(t.1.1), (u8(n & i64(15)), f64(t.1.0)), true);
+  (t.0 * i64(100)) + i64(t.1.0) + (i64(t.1.1) + if(t.2, i64(1000), i64(0)))
+});
+generic_pair :: (fn(n : i64) -> i64)({
+  p := Pair(i8, Pair(i64, u16))(first : i8(n & i64(63)), second : Pair(i64, u16)(first : n, second : u16(65535)));
+  i64(p.first) + p.second.first + i64(p.second.second)
+});
+listed :: (fn(n : i64) -> i64)({
+  mut(xs) := [i32(1), i32(2), i32(3), i32(4)];
+  i := usize(n & i64(3));
+  xs(i) = i32(n);
+  (mut(sum) : i64) = i64(0);
+  (mut(k) : usize) = usize(0);
+  while(k < usize(4), k = (k + usize(1)), {
+    each := xs(k);
+    sum = ((sum * i64(7)) + i64(each));
+  });
+  sum
+});
+table :: (fn(n : i64) -> i64)({
+  mut(rows) := [[Small(a : u8(1), b : i16(2), c : true), Small(a : u8(3), b : i16(4), c : false)], [Small(a : u8(5), b : i16(6), c : false), Small(a : u8(7), b : i16(8), c : true)]];
+  i := usize(n & i64(1));
+  rows(i)(usize(1)).b = i16(n);
+  row := rows(i);
+  (i64(row(usize(0)).a) * i64(100)) + (i64(row(usize(1)).b) + if(rows(usize(1))(i).c, i64(5000), i64(0)))
+});
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+Color :: enum(Red, Green, Blue);
+derive(Color, Copy, Clone);
+Level :: enum(Low = 10, Mid = 20, High = -30);
+derive(Level, Copy, Clone);
+Shape :: enum(Empty, Circle(radius : f64), Box(w : u8, h : i64, solid : bool), Tagged(color : Color, level : Level), Note(gap : unit, n : i16));
+derive(Shape, Copy, Clone);
+_shape_number :: (fn(n : i64) -> i64)({
+  k := (n & i64(7));
+  s := cond(
+    (k == i64(0)) => Shape.Empty,
+    (k == i64(1)) => Shape.Circle(radius : (f64(n) + f64(0.25))),
+    (k == i64(2)) => Shape.Box(w : u8(200), h : (n * i64(1000000007)), solid : true),
+    (k == i64(3)) => Shape.Tagged(color : Color.Blue, level : Level.High),
+    (k == i64(4)) => Shape.Tagged(color : Color.Green, level : Level.Mid),
+    true => Shape.Note(gap : (), n : i16(n))
+  );
+  held := s;
+  match(
+    held,
+    .Empty => i64(-1),
+    .Circle(radius) => i64(radius * f64(4.0)),
+    .Box(w, h, solid) => if(solid, h + i64(w), h),
+    .Tagged(color, level) => {
+      c := match(color, .Red => i64(1), .Green => i64(2), .Blue => i64(3));
+      l := match(level, .Low => i64(10), .Mid => i64(20), .High => i64(30));
+      (c * i64(100)) + l
+    },
+    .Note(_, m) => (i64(m) * i64(2))
+  )
+});
+changed :: (fn(n : i64) -> i64)({
+  mut(s) := Shape.Box(w : u8(1), h : n, solid : false);
+  match(
+    &mut s,
+    .Box(w, h, solid) => {
+      w.* = u8(9);
+      h.* = (h.* * i64(3));
+      solid.* = (n > i64(1));
+    },
+    _ => ()
+  );
+  match(&s, .Box(w, h, solid) => ((i64(w.*) + h.*) + if(solid.*, i64(70), i64(0))), _ => i64(-9))
+});
+optional :: (fn(n : i64) -> i64)({
+  (a : Option(i32)) = if(n > i64(0), .Some(i32(n)), .None);
+  (b : Option(Option(bool))) = cond((n == i64(0)) => .None, (n < i64(0)) => .Some(.None), true => .Some(.Some((n & i64(1)) == i64(1))));
+  x := match(a, .Some(v) => i64(v), .None => i64(-100));
+  y := match(b, .None => i64(1), .Some(.None) => i64(2), .Some(.Some(true)) => i64(3), .Some(.Some(false)) => i64(4));
+  (x * i64(10)) + y
+});
+borrowed :: (fn(n : i64) -> i64)({
+  held := (n, i64(5));
+  (r : Option(&i64)) = if((n & i64(1)) == i64(0), .Some(&held.0), .None);
+  match(r, .Some(at) => (at.* * i64(2)), .None => held.1)
+});
+either :: (fn(n : i64) -> i64)({
+  (r : Result(u8, f64)) = if(n > i64(2), .Ok(u8(n)), .Err(f64(n) - f64(0.5)));
+  match(r, .Ok(v) => (i64(v) + i64(1000)), .Err(e) => i64(e * f64(2.0)))
+});
+// ---------------------------------------------------------------------------
+// References, slots in a loop
+// ---------------------------------------------------------------------------
+through :: (fn(n : i64) -> i64)({
+  mut(w) := Wide(tag : u8(1), big : n, small : Small(a : u8(2), b : i16(3), c : true), ratio : f32(1.0), last : u8(4));
+  {
+    s := &mut w.small;
+    s.b = i16(n * i64(2));
+    s.a = u8(77);
+  };
+  r := &w;
+  i64(r.small.a) + i64(r.small.b) + (r.big + i64(r.last))
+});
+looped :: (fn(n : i64) -> i64)({
+  (mut(total) : i64) = i64(0);
+  (mut(i) : i64) = i64(0);
+  while(i < i64(6), i = (i + i64(1)), {
+    fresh := [i, n, i * n];
+    shape := if((i & i64(1)) == i64(0), Shape.Circle(radius : f64(i)), Shape.Empty);
+    part := match(shape, .Circle(radius) => i64(radius), _ => fresh(usize(1)));
+    if(i == i64(4), {
+      total = (total + i64(10000));
+      continue;
+    });
+    total = ((total * i64(3)) + (part + fresh(usize(2))));
+  });
+  total
+});
+// ---------------------------------------------------------------------------
+// Statics
+// ---------------------------------------------------------------------------
+Named :: struct(name : &(str, static), n : i32);
+derive(Named, Copy, Clone);
+Mixed :: struct(a : i8, b : u64, c : f32, d : f64, e : bool, f : i16, g : usize);
+derive(Mixed, Copy, Clone);
+_NUMS :: [i32(11), i32(-22), i32(33), i32(-44), i32(55)];
+_MIXED :: Mixed(a : i8(-128), b : u64(18446744073709551615), c : f32(0.1), d : f64(-1.0e300), e : true, f : i16(-2), g : usize(12345));
+_TUPLE :: (u8(1), (i64(-2), ()), f32(-0.0));
+_NAMES :: ["ab", "", "q\"\\z\t"];
+_NAMED :: [Named(name : "first", n : i32(3)), Named(name : "second", n : i32(-4))];
+_SHAPES :: [Shape.Empty, Shape.Circle(radius : f64(2.5)), Shape.Box(w : u8(3), h : i64(-9000000000), solid : true), Shape.Tagged(color : Color.Green, level : Level.High), Shape.Note(gap : (), n : i16(-7))];
+_SOME :: Option(i32).Some(i32(9));
+_NONE :: Option(i32).None;
+_ANSWER :: i64(42);
+_TINY :: [f32(1.0e-45), f32(1.17549435e-38), f32(3.4028235e38), f32(-1.5)];
+_ZEROS :: [i64(0), i64(0), i64(0)];
+static_scalar :: (fn(n : i64) -> i64)(match(&_ANSWER, at => (at.* + n)));
+static_nums :: (fn(n : i64) -> i64)(match(&_NUMS, all => i64(all.*(usize(n & i64(3))))));
+static_mixed :: (fn(n : i64) -> i64)(
+  match(
+    &_MIXED,
+    m => cond(
+      (n == i64(0)) => i64(m.*.a),
+      (n == i64(1)) => if(m.*.b == u64(18446744073709551615), i64(1), i64(0)),
+      (n == i64(2)) => i64(m.*.c * f32(1.0e9)),
+      (n == i64(3)) => i64(m.*.d / f64(1.0e290)),
+      (n == i64(4)) => if(m.*.e, i64(5), i64(6)),
+      (n == i64(5)) => i64(m.*.f),
+      true => i64(m.*.g)
+    )
+  )
+);
+static_tuple :: (fn(n : i64) -> i64)(match(&_TUPLE, t => (n + i64(t.*.0) + (t.*.1.0 * if((f32(1.0) / t.*.2) < f32(0.0), i64(10), i64(20))))));
+_byte :: (fn(n : i64) -> i64)({
+  i := usize(n & i64(1));
+  match(
+    &_NAMES,
+    all => {
+      s := all.*(i * usize(2));
+      p := unsafe(__yo_str_ptr(s));
+      i64(unsafe(p.*)) + (i64(unsafe(__yo_str_len(s))) * i64(1000))
+    }
+  )
+});
+static_named :: (fn(n : i64) -> i64)(
+  match(
+    &_NAMED,
+    all => {
+      it := all.*(usize(n & i64(1)));
+      name := it.name;
+      (i64(unsafe(__yo_str_len(name))) * i64(100)) + i64(it.n)
+    }
+  )
+);
+static_shape :: (fn(n : i64) -> i64)(
+  match(
+    &_SHAPES,
+    all => match(
+      &all.*(usize((n & i64(7)) % i64(5))),
+      .Empty => i64(-1),
+      .Circle(radius) => i64(radius.* * f64(4.0)),
+      .Box(w, h, solid) => if(solid.*, h.* + i64(w.*), h.*),
+      .Tagged(color, level) => match((color.*, level.*), (.Green, .High) => i64(77), _ => i64(78)),
+      .Note(_, m) => i64(m.*)
+    )
+  )
+);
+static_option :: (fn(n : i64) -> i64)({
+  a := match(&_SOME, .Some(v) => i64(v.*), .None => i64(0));
+  b := match(&_NONE, .Some(v) => i64(v.*), .None => i64(-50));
+  a + b + n
+});
+static_tiny :: (fn(n : i64) -> i64)(
+  match(
+    &_TINY,
+    all => {
+      v := f64(all.*(usize(n & i64(3))));
+      cond((v < f64(0.0)) => i64(v * f64(2.0)), (v > f64(1.0)) => i64(v / f64(1.0e25)), true => i64((v * f64(1.0e50)) / f64(10.0)))
+    }
+  )
+);
+static_zeros :: (fn(n : i64) -> i64)(match(&_ZEROS, all => (all.*(usize(n & i64(1))) + n)));
+/// What a case is called, and the function.
+Case :: struct(name : &(str, static), run : (fn(n : i64) -> i64));
+derive(Case, Copy, Clone);
+/// The cases, in the order both answers are written.
+cases :: (fn() -> ArrayList(Case))(
+  ArrayList(Case).from(
+    [
+      Case(name : "fields", run : fields),
+      Case(name : "copied", run : copied),
+      Case(name : "written", run : written),
+      Case(name : "one_field", run : one_field),
+      Case(name : "holed", run : holed),
+      Case(name : "swapped", run : swapped),
+      Case(name : "rotated", run : rotated),
+      Case(name : "generic_pair", run : generic_pair),
+      Case(name : "listed", run : listed),
+      Case(name : "table", run : table),
+      Case(name : "_shape_number", run : _shape_number),
+      Case(name : "changed", run : changed),
+      Case(name : "optional", run : optional),
+      Case(name : "borrowed", run : borrowed),
+      Case(name : "either", run : either),
+      Case(name : "through", run : through),
+      Case(name : "looped", run : looped),
+      Case(name : "static_scalar", run : static_scalar),
+      Case(name : "static_nums", run : static_nums),
+      Case(name : "static_mixed", run : static_mixed),
+      Case(name : "static_tuple", run : static_tuple),
+      Case(name : "_byte", run : _byte),
+      Case(name : "static_named", run : static_named),
+      Case(name : "static_shape", run : static_shape),
+      Case(name : "static_option", run : static_option),
+      Case(name : "static_tiny", run : static_tiny),
+      Case(name : "static_zeros", run : static_zeros)
+    ]
+  )
+);
+export(Case, cases);

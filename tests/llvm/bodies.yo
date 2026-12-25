@@ -47,6 +47,9 @@
   Operand,
   AggregateKind,
   Rvalue,
+  DataId,
+  DataKind,
+  StaticId,
   PrimOp,
   CastKind,
   CheckKind,
@@ -281,6 +284,11 @@ _operators :: (fn(p : &mut Printer) -> unit)({
   _prim(p, `ptr_add`, PrimOp.PtrAdd, &ArrayList(TypeValue).from([Rc.clone(element), t_usize()]), &element);
   _prim(p, `ptr_sub`, PrimOp.PtrSub, &ArrayList(TypeValue).from([Rc.clone(element), t_usize()]), &element);
   _prim(p, `ptr_diff`, PrimOp.PtrDiff, &_two(&element), &t_isize());
+  // Elements without a size: an offset moves by nothing, and the difference
+  // stands behind a `check` that has failed.
+  nothing := t_ptr(&t_unit());
+  _prim(p, `unit_add`, PrimOp.PtrAdd, &ArrayList(TypeValue).from([Rc.clone(nothing), t_usize()]), &nothing);
+  _prim(p, `unit_diff`, PrimOp.PtrDiff, &_two(&nothing), &t_isize());
 });
 /// The conversions between each two scalar types: `cast_<from>_<to>`.
 _conversions :: (fn(p : &mut Printer) -> unit)({
@@ -696,6 +704,79 @@ _loops :: (fn(p : &mut Printer) -> unit)({
   c.push(Stmt.Return, at());
   put(p, c.finish());
 });
+// ---------------------------------------------------------------------------
+// Statics
+// ---------------------------------------------------------------------------
+/// The static `id` of `b`, which holds `value`: its address, of type `ty`.
+static_of :: (fn(b : &mut BodyBuilder, id : &str, ty : &TypeValue, value : DataId) -> StaticId)({
+  s := b.add_static(id.to_owned(), ty, id.to_owned());
+  b.set_static_value(s, value);
+  s
+});
+scalar_of :: (fn(b : &mut BodyBuilder, ty : &TypeValue, text : &str) -> DataId)(b.add_data(ty, DataKind.Scalar(text : text.to_owned())));
+parts_of :: (fn(b : &mut BodyBuilder, kind : AggregateKind, ty : &TypeValue, parts : &ArrayList(DataId)) -> DataId)({
+  list := b.data_list(parts);
+  b.add_data(ty, DataKind.Parts(kind : kind, parts : list))
+});
+/// `Bits`: a union of a number and a float.
+bits :: (fn() -> TypeValue)(union_of("Bits", ArrayList(TypeValue).from([t_i64(), t_f32()])));
+/// `Known`: an address of each kind between the bytes of the other members.
+known :: (fn() -> TypeValue)(
+  struct_of(
+    "Known",
+    ArrayList(TypeValue).from(
+      [t_u8(), t_reference(&t_str(), false), t_reference(&t_slice(&t_i32()), false), t_ptr(&t_i32()), maybe(), last(), bits(), color(), t_array(&t_i16(), usize(3)), t_bool()]
+    ),
+    false,
+    false
+  )
+);
+/// `known_seven()`: the address of a static another body holds as well.
+known_seven :: (fn() -> Body)({
+  mut(b) := start("known_seven", &no_fields(), &t_ptr(&t_i32()));
+  value := scalar_of(&mut b, &t_i32(), "7");
+  seven := static_of(&mut b, "seven", &t_ptr(&t_i32()), value);
+  give(b, Rvalue.Use(operand : Operand.Static(id : seven)))
+});
+/// `known_all(out)`: a copy of a static of type `Known`.
+known_all :: (fn() -> Body)({
+  mut(b) := start("known_all", &_one(&t_ptr(&known())), &t_unit());
+  seven_value := scalar_of(&mut b, &t_i32(), "7");
+  seven := static_of(&mut b, "seven", &t_ptr(&t_i32()), seven_value);
+  text_value := b.add_data(&t_str(), DataKind.Bytes(bytes : `a"\\0b`));
+  text := static_of(&mut b, "text", &t_reference(&t_str(), false), text_value);
+  mut(numbers) := ArrayList(DataId).new();
+  for(&ArrayList(String).from([`-1`, `2`, `2147483647`]), n => numbers.push(scalar_of(&mut b, &t_i32(), n.as_str())));
+  list_ty := t_array(&t_i32(), usize(3));
+  list_value := parts_of(&mut b, AggregateKind.Array, &list_ty, &numbers);
+  list := static_of(&mut b, "list", &t_reference(&list_ty, false), list_value);
+  half := scalar_of(&mut b, &t_f32(), "0.5");
+  address := b.add_data(&t_ptr(&t_i32()), DataKind.Address(s : seven));
+  members := ArrayList(DataId).from(
+    [
+      scalar_of(&mut b, &t_u8(), "255"),
+      b.add_data(&t_reference(&t_str(), false), DataKind.Address(s : text)),
+      b.add_data(&t_reference(&t_slice(&t_i32()), false), DataKind.Address(s : list)),
+      address,
+      parts_of(&mut b, AggregateKind.Variant(v : u32(1)), &maybe(), &ArrayList(DataId).from([address,])),
+      parts_of(&mut b, AggregateKind.Variant(v : u32(1)), &last(), &ArrayList(DataId).new()),
+      parts_of(&mut b, AggregateKind.Union(i : u32(1)), &bits(), &ArrayList(DataId).from([half,])),
+      parts_of(&mut b, AggregateKind.Variant(v : u32(1)), &color(), &ArrayList(DataId).new()),
+      b.add_data(&t_array(&t_i16(), usize(3)), DataKind.Zeroed),
+      scalar_of(&mut b, &t_bool(), "true")
+    ]
+  );
+  whole := parts_of(&mut b, AggregateKind.Struct, &known(), &members);
+  all := static_of(&mut b, "all", &t_ptr(&known()), whole);
+  held := b.add_local(LocalKind.Temp, &t_ptr(&known()), .None, &tok(u32(0), u32(0)));
+  into := b.place_of(held);
+  b.assign(into, Rvalue.Use(operand : Operand.Static(id : all)), at());
+  from := path(&mut b, held, &ArrayList(Step).from([Step.DerefRaw,]));
+  out := path(&mut b, u32(1), &ArrayList(Step).from([Step.DerefRaw,]));
+  b.assign(out, Rvalue.Use(operand : Operand.Copy(place : from)), at());
+  b.push(Stmt.Return, at());
+  b.finish()
+});
 /// `slice_at(s, i)`: the field `f1` of an element behind a fat pointer.
 slice_at :: (fn() -> Body)({
   slice := t_reference(&t_slice(&mixed()), false);
@@ -715,6 +796,8 @@ build_bodies :: (fn() -> Printer)({
   _constants(&mut p);
   _checks(&mut p);
   _loops(&mut p);
+  put(&mut p, known_seven());
+  put(&mut p, known_all());
   p
 });
-export(tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, new_printer, build_bodies);
+export(tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, static_of, scalar_of, parts_of, known_all, new_printer, build_bodies);
