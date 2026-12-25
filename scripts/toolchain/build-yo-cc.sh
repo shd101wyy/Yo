@@ -111,8 +111,12 @@ ninja -C "$BUILD/builtins" -j "$JOBS" install
 phase "builtins"
 
 # What two more tools would add: a symbolizer for the stack traces of a sanitizer, and dsymutil for macOS debug builds.
-cmake -B "$BUILD/llvm" -DLLVM_TOOL_LLVM_SYMBOLIZER_BUILD=ON -DLLVM_TOOL_DSYMUTIL_BUILD=ON >/dev/null
-ninja -C "$BUILD/llvm" -j "$JOBS" llvm-driver
-llvm-strip -o "$OUT/yo-cc-more-tools" "$BUILD/llvm/bin/llvm"
-phase "two more tools"
+# A measurement: when it fails, the toolchain above is still whole.
+if cmake -S "$SRC/llvm" -B "$BUILD/llvm" -DLLVM_TOOL_LLVM_SYMBOLIZER_BUILD=ON -DLLVM_TOOL_DSYMUTIL_BUILD=ON >/dev/null &&
+  ninja -C "$BUILD/llvm" -j "$JOBS" llvm-driver &&
+  llvm-strip -o "$OUT/yo-cc-more-tools" "$BUILD/llvm/bin/llvm"; then
+  phase "two more tools"
+else
+  echo "::warning::the size with two more tools was not measured"
+fi
 find "$TREE" \( -name '*.a' -o -name 'clang_rt*' \) -exec ls -l {} +
