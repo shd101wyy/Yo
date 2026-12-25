@@ -1,0 +1,24 @@
+{ println } :: import("std/fmt");
+{ yield_now } :: import("std/async/waker");
+Empty :: struct();
+Held :: enum(Zst(a : Empty, b : i32), Arr(a : Array(i32, usize(0)), b : i32), Num(a : u8, b : i32), Text(a : String));
+tag :: (fn(h : &Held) -> i32)(match(h, .Zst(..) => i32(1), .Arr(..) => i32(2), .Num(..) => i32(3), .Text(..) => i32(4)));
+some :: (fn(o : &Option(Box(i32))) -> i32)(match(o, .Some(..) => i32(5), .None => i32(0)));
+main :: (fn(io : Io) -> unit)({
+  println(tag(&Held.Zst(Empty(), i32(1))));
+  println(tag(&Held.Text(String.from("t"))));
+  println(some(&Option(Box(i32)).Some(Box.new(i32(1)))));
+  task := io.async((io : Io) => {
+    h := Held.Num(u8(1), i32(2));
+    match(
+      h,
+      .Num(..) => {
+        io.await(yield_now(io));
+        println(i32(7));
+      },
+      _ => ()
+    );
+  });
+  io.await(task);
+});
+export(main);
