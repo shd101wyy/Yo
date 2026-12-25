@@ -777,6 +777,44 @@ known_all :: (fn() -> Body)({
   b.push(Stmt.Return, at());
   b.finish()
 });
+/// `<name>(out)`: `*out` is the constant whose data `make` gives.
+_constant_data :: (fn(name : &str, ty : TypeValue, make : Impl(Fn(b : &mut BodyBuilder) -> DataId)) -> Body)({
+  mut(b) := start(name, &_one(&t_ptr(&ty)), &t_unit());
+  value := make(&mut b);
+  c := b.add_const(usize(1), &ty, `the text says nothing`);
+  b.set_const_value(c, value);
+  out := path(&mut b, u32(1), &ArrayList(Step).from([Step.DerefRaw,]));
+  b.assign(out, Rvalue.Use(operand : Operand.Const(id : c)), at());
+  b.push(Stmt.Return, at());
+  b.finish()
+});
+/// A constant that is bytes, one that is a word and one that is a pair.
+_known_constants :: (fn(p : &mut Printer) -> unit)({
+  put(
+    p,
+    _constant_data("known_wide", shape(), b => {
+      parts := ArrayList(DataId).from([scalar_of(b, &t_u8(), "250"), b.add_data(&t_unit(), DataKind.Zeroed), scalar_of(b, &t_i64(), "-2")]);
+      parts_of(b, AggregateKind.Variant(v : u32(3)), &shape(), &parts)
+    })
+  );
+  put(
+    p,
+    _constant_data("known_some", maybe(), b => {
+      seven_value := scalar_of(b, &t_i32(), "7");
+      seven := static_of(b, "seven", &t_ptr(&t_i32()), seven_value);
+      address := b.add_data(&t_ptr(&t_i32()), DataKind.Address(s : seven));
+      parts_of(b, AggregateKind.Variant(v : u32(1)), &maybe(), &ArrayList(DataId).from([address,]))
+    })
+  );
+  put(
+    p,
+    _constant_data("known_text", t_reference(&t_str(), false), b => {
+      bytes := b.add_data(&t_str(), DataKind.Bytes(bytes : `five.`));
+      text := static_of(b, "text", &t_reference(&t_str(), false), bytes);
+      b.add_data(&t_reference(&t_str(), false), DataKind.Address(s : text))
+    })
+  );
+});
 /// `slice_at(s, i)`: the field `f1` of an element behind a fat pointer.
 slice_at :: (fn() -> Body)({
   slice := t_reference(&t_slice(&mixed()), false);
@@ -798,6 +836,7 @@ build_bodies :: (fn() -> Printer)({
   _loops(&mut p);
   put(&mut p, known_seven());
   put(&mut p, known_all());
+  _known_constants(&mut p);
   p
 });
 export(tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, static_of, scalar_of, parts_of, known_all, new_printer, build_bodies);

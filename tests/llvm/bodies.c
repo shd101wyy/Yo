@@ -504,7 +504,7 @@ static void checks(void) {
 }
 
 typedef struct { u8 f0; Fat f1, f2; const i32 *f3, *f4, *f5; union { i64 f0; f32 f1; } f6; i32 f7; i16 f8[3]; _Bool f9; } Known;
-const i32 *known_seven(void); void known_all(Known *);
+const i32 *known_seven(void); void known_all(Known *); void known_wide(Shape *); void known_some(const i32 **); void known_text(Fat *);
 static void statics(void) {
   Known k;
   memset(&k, 0xEE, sizeof k);
@@ -517,6 +517,12 @@ static void statics(void) {
   EXPECT(*k.f3 == 7 && k.f3 == k.f4 && k.f3 == known_seven() && k.f5 == NULL);
   // The bytes of the union past the float are 0.
   EXPECT(k.f6.f1 == 0.5f && k.f6.f0 == 0x3F000000 && k.f7 == -1);
+  Shape s;
+  const i32 *some = NULL;
+  Fat text = {NULL, 0};
+  known_wide(&s); known_some(&some); known_text(&text);
+  EXPECT(s.tag == 3 && s.data.wide.f0 == 250 && s.data.wide.f2 == -2);
+  EXPECT(some == k.f3 && text.len == 5 && !memcmp(text.ptr, "five.", 5));
   EXPECT(k.f8[0] == 0 && k.f8[1] == 0 && k.f8[2] == 0);
 }
 

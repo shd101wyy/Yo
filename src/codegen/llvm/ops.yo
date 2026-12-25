@@ -20,7 +20,7 @@
 { int_text, float_text, as_f32 } :: import("../shared/const-text.yo");
 { IrType, I1, I32, I64, IrValue, IrFn, AbiAttr, Slot, FnAttr, BinaryOp, IntCompare, FloatCompare, OverflowOp } :: import("./writer.yo");
 { Printer, Hold, Kept, Held, layout_at, kept_of, load, store, offset_from, field_offset, payload_offset, spot_of, store_variant, variant_index } :: import("./places.yo");
-{ static_address } :: import("./data.yo");
+{ static_address, known_constant } :: import("./data.yo");
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
 /// What a raw pointer or a reference points at.
 _pointee :: (fn(base : &TypeValue) -> TypeValue)(
@@ -111,7 +111,8 @@ constant :: (fn(p : &mut Printer, body : &Body, id : ConstId, requires(usize(id)
   row := body.consts.index(usize(id));
   match(
     &row.kind,
-    .Value => _literal(p, &row.ty, &row.text, false),
+    // Without data the text says the value: a scalar's always does.
+    .Value => match(row.value, .Some(value) => known_constant(p, body, value), .None => _literal(p, &row.ty, &row.text, false)),
     .Made => _literal(p, &row.ty, &row.text, true),
     .SizeOf(of) => _number(p, try(layout_at(p, of)).size, &row.ty),
     .AlignOf(of) => _number(p, try(layout_at(p, of)).align, &row.ty),
