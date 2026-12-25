@@ -115,6 +115,10 @@ _maker :: (fn(body : &Body, l : LocalId, ensures(match(s, .Some(at) => (usize(at
   });
   .None
 });
+/// Local `l` is a reference (`r := &x`, a parameter `r : &T`).
+_is_reference_local :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!is || (usize(l) < body.locals.len()))) -> (is : bool))(
+  match(&step_base(&body.locals(usize(l)).ty), Rc(.Reference(_, _, _)) => true, _ => false)
+);
 /// Local `l` in a sentence: its name in backquotes, or what it is. A value
 /// with no name is named by the call that made it, and a reference with no
 /// name by the place it borrows.
@@ -149,8 +153,16 @@ _who :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), e
         .Assign(_, rv) => match(
           rv,
           .Ref(is_mut, place, _) => {
-            // A value with no name that was made before this one.
             root := body.places(usize(place.*)).local;
+            // `r` handed to a call is lent on as `&r.*`: it is `r` that borrows.
+            match(
+              _name(body, root),
+              .Some(n) => if((_place(body, place.*) == `${n}.*`) && _is_reference_local(body, root), {
+                return(`\`${n}\``);
+              }),
+              .None => ()
+            );
+            // A value with no name that was made before this one.
             if((root < l) && _name(body, root).is_none() && (local_role(body, root) == LocalRole.Owned), recur(body, root), `the \`${if(is_mut.*, "&mut", "&")}\` of \`${_place(body, place.*)}\``)
           },
           .Aggregate(kind, _, _) => match(kind.*, .Captures => String.from("the closure"), _ => String.from("the value built here")),
