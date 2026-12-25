@@ -1,0 +1,100 @@
+//! A refinement `refine(T, p)` inside another type, behind a pointer and
+//! behind a reference (issues/fixed/2026-12-25-a-refinement-inside-another-type-is-not-equal-to-itself.md,
+//! issues/fixed/2026-12-25-a-function-cannot-return-a-reference-to-a-refined-type.md),
+//! and what `refine` takes as its arguments
+//! (issues/fixed/2026-12-25-refine-accepts-an-argument-that-is-no-type-or-no-predicate.md).
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ Positive } :: import("std/spec/numeric");
+Pos :: refine(i32, logic((fn(x : i32) -> bool)(x > i32(0))));
+Small :: refine(i32, logic((fn(x : i32) -> bool)(x < i32(10))));
+
+test("a list of a refined type is a parameter, and its methods are found", {
+  total :: (fn(xs : &ArrayList(Pos)) -> i32)({
+    (sum : i32) = i32(0);
+    for(xs.iter(), x => {
+      sum = (sum + x.*);
+    });
+    sum
+  });
+  count :: (fn(xs : &ArrayList(Positive(i32))) -> usize)(xs.len());
+  xs := ArrayList(Pos).new();
+  xs.push(i32(3));
+  xs.push(i32(4));
+  assert(total(&xs) == i32(7), "the sum");
+  assert(xs(usize(1)) == i32(4), "an index");
+  ys := ArrayList(Positive(i32)).new();
+  ys.push(i32(1));
+  assert(count(&ys) == usize(1), "an alias of std");
+});
+test("a map with a refined value is a parameter", {
+  value_of :: (fn(m : &HashMap(i32, Pos), key : i32) -> i32)(match(m.get(key), .Some(v) => v.*, .None => i32(0)));
+  m := HashMap(i32, Pos).new();
+  m.insert(i32(1), i32(5));
+  assert(value_of(&m, i32(1)) == i32(5), "the value");
+});
+test("a raw pointer to a refined type is passed, returned and moved", {
+  same :: (fn(p : *Pos) -> *Pos)(p);
+  xs := Array(Pos, usize(2)).fill(i32(8));
+  xs(usize(1)) = i32(9);
+  p := (*Pos)(unsafe(addr_of(xs)));
+  q := unsafe(same(p).add(usize(1)));
+  assert(unsafe(q.*) == i32(9), "the second element");
+  assert(unsafe(q.offset_from(p)) == isize(1), "the distance");
+});
+test("a function returns a reference to a refined type", {
+  Holder :: struct(at : Pos);
+  back :: (fn(p : &Pos) -> &Pos)(p);
+  again :: (fn(p : &Pos) -> &Pos)(&p.*);
+  field :: (fn(h : &mut Holder) -> &mut Pos)(&mut h.at);
+  read :: (fn(p : &Pos) -> i32)(p.*);
+  (x : Pos) = i32(6);
+  assert(read(&back(&x).*) == i32(6), "a parameter");
+  assert(again(&x).* == i32(6), "its place");
+  mut(h) := Holder(at : i32(1));
+  field(&mut h).* = i32(2);
+  assert(h.at == i32(2), "a field");
+  c := (fn(p : &Pos) -> &Pos)(p);
+  assert(c(&x).* == i32(6), "a function value");
+});
+test("a refinement of a refinement", {
+  Both :: refine(Pos, logic((fn(x : i32) -> bool)(x < i32(10))));
+  Three :: refine(Both, logic((fn(x : i32) -> bool)(x != i32(5))));
+  first :: (fn(xs : &ArrayList(Three)) -> usize)(xs.len());
+  xs := ArrayList(Three).new();
+  assert(first(&xs) == usize(0), "no element");
+});
+test("two predicates over one type are two types inside another type", {
+  comptime_expect_error({
+    count :: (fn(xs : &ArrayList(Pos)) -> usize)(xs.len());
+    xs := ArrayList(Small).new();
+    count(&xs)
+  }, "ArrayList(refine(i32");
+  comptime_expect_error({
+    count :: (fn(xs : &ArrayList(Pos)) -> usize)(xs.len());
+    xs := ArrayList(i32).new();
+    count(&xs)
+  }, "ArrayList(refine(i32");
+});
+test("the first argument of `refine` is a type and the second a predicate over it", {
+  comptime_expect_error({
+    T :: refine(i32(1));
+  }, "the first argument of refine(T, p) must be a type");
+  comptime_expect_error({
+    T :: refine(i32, true);
+  }, "the refinement predicate must be a 'logic' function over i32, and this is a value of type");
+  comptime_expect_error({
+    T :: refine(i32, logic((fn(x : i32, y : i32) -> bool)(x < y)));
+  }, "must have one parameter, the value it judges, and this one has 2");
+  comptime_expect_error({
+    T :: refine(i32, logic((fn(x : i32) -> i32)(x)));
+  }, "must return bool, and this one returns i32");
+  comptime_expect_error({
+    T :: refine(i32, logic((fn(x : bool) -> bool)(x)));
+  }, "judges a value of type bool, and the refined type is i32");
+  comptime_expect_error({
+    T :: refine(i32, (fn(x : i32) -> bool)(x > i32(0)));
+  }, "the refinement predicate must be a 'logic' function");
+});
