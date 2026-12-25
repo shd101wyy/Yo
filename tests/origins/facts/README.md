@@ -73,7 +73,7 @@ One row for each difference that the rules below do not excuse. Columns, separat
 
 | Column | Holds |
 | --- | --- |
-| `id` | the unit: `unsound/<name>`, `corpus/<id>`, `generators/<id>`, `review/<name>` for a program of a corpus; `<module>:<row>:<column> <instance>` for a body of `./src`, `./std` or a test. Never a `#<node>` |
+| `id` | the unit: `unsound/<name>`, `corpus/<id>`, `generators/<id>`, `review/<name>` for a program of a corpus; `run/src` or `run/std` for the check of a whole tree, whose bodies without a verdict are counted and whose rows are judged only where the manifest has the run. Never a `#<node>` |
 | `checker` | the checker's entry the row is about, `<code>@<module>:<row>`; `-` when it has none |
 | `pass` | the pass's entry, the same way; `ACCEPT` or `-` when it has none |
 | `kind` | one of the kinds below |
