@@ -18,7 +18,7 @@ pragma(Pragma.AllowUnsafe);
 _F :: struct(f : (fn(size : usize) -> ?*void));
 main :: (fn() -> unit)({
   b := _F(f : c_malloc); // the renamed C function as a value
-  p := unsafe(b.f(usize(16)));
+  p := b.f(usize(16));
   consume(p);
 });
 export(main);
