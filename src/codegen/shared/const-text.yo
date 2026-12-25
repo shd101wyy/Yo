@@ -10,7 +10,9 @@ import("std/math");
 IntText :: struct(negative : bool, magnitude : u64);
 derive(IntText, Copy, Clone, Eq(IntText));
 /// The integer constant `text` of type `ty`, `.None` when it is no integer
-/// literal or no value of `ty`.
+/// literal or no value of `ty`. The evaluator carries an integer above
+/// `i64.MAX` as its `i64` bit pattern (`parse_raw_int`), so a text below 0 of
+/// a type that holds every `u64` is that integer: `-1` is `u64.MAX`.
 int_text :: (fn(text : &String, ty : &TypeValue, ensures(match(r, .Some(n) => (!n.negative || text.starts_with("-")), .None => true))) -> (r : Option(IntText)))(
   match(
     parse_raw_int(text),
@@ -18,8 +20,9 @@ int_text :: (fn(text : &String, ty : &TypeValue, ensures(match(r, .Some(n) => (!
       negative := text.starts_with("-");
       magnitude := cond((!negative || (bits == i64(0))) => u64(bits), true => (~u64(bits) + u64(1)));
       match(
-        integer_value_fits_type(negative, magnitude, ty),
-        .Some(true) => .Some(IntText(negative : negative, magnitude : magnitude)),
+        (integer_value_fits_type(negative, magnitude, ty), integer_value_fits_type(false, u64.MAX, ty)),
+        (.Some(true), _) => .Some(IntText(negative : negative, magnitude : magnitude)),
+        (_, .Some(true)) => .Some(IntText(negative : false, magnitude : u64(bits))),
         _ => .None
       )
     },
