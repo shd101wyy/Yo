@@ -81,7 +81,7 @@ pragma(Pragma.AllowUnsafe);
 }
 :: import("./guards.yo");
 { Token } :: import("../token.yo");
-{ Arch, Os, get_current_target, is_target_linux, is_target_windows } :: import("../target.yo");
+{ Abi, Arch, Os, get_current_target, is_target_linux, is_target_windows } :: import("../target.yo");
 { format_error_message, format_error_message_with_help, with_code, YoError } :: import("../error.yo");
 { suggest_name, E_FIELD_NOT_FOUND, E_MODULE_FIELD_NOT_FOUND, E_BORROW_ESCAPES, E_UNSIZED_BY_VALUE, E_TRIVIAL_DROP_BOUND, Diagnostic } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
@@ -4821,6 +4821,28 @@ _variant_storage_field_types :: (fn(fts : &SharedList(TypeValue)) -> ArrayList(T
   });
   kept
 });
+/// Whether the C `enum` of these discriminants is wider than an `int`. clang
+/// and gcc give an enum `unsigned int`, or `int` when a value is negative, and
+/// an 8-byte type when that does not hold every value. The MSVC ABI keeps
+/// `int` whatever the values (`enum_tag_bytes`).
+enum_tag_is_wide :: (fn(discriminants : &ArrayList(i64), ensures(!r || (discriminants.len() > usize(0)))) -> (r : bool))({
+  (low : i64) = i64(0);
+  (high : i64) = i64(0);
+  for(discriminants, d => {
+    low = low.min(d.*);
+    high = high.max(d.*);
+  });
+  cond(
+    (low < i64(0)) => ((low < i64(-2147483648)) || (high > i64(2147483647))),
+    true => (high > i64(4294967295))
+  )
+});
+/// Whether the current target has the MSVC ABI.
+_target_is_msvc :: (fn() -> bool)(match(get_current_target().abi, .Some(a) => (a == Abi.Msvc), .None => false));
+/// The size, and the alignment, of an enum's tag at the current target.
+enum_tag_bytes :: (fn(discriminants : &ArrayList(i64), ensures((r == usize(4)) || (r == usize(8)))) -> (r : usize))(
+  cond((enum_tag_is_wide(discriminants) && !_target_is_msvc()) => usize(8), true => usize(4))
+);
 /// Return the alignment of `ty` in bytes, or `.None` if not statically known.
 /// Recurses into itself
 /// via `recur` and into the field helpers defined just above.
@@ -4898,7 +4920,7 @@ get_alignment_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
     // handle); otherwise the max alignment across all variants' fields. The
     // `e_ref` short-circuit matches the struct branch and prevents an infinite
     // walk of a recursive ref-enum whose variant field is typed `Self`.
-    Rc(.EnumT({ variant_fields : evf, is_reference_semantics : e_ref })) => cond(
+    Rc(.EnumT({ variant_fields : evf, variant_discriminants : e_discs, is_reference_semantics : e_ref })) => cond(
       e_ref.* => Option(usize).Some(usize(get_target_pointer_size_bytes())),
       // Lowered to the bare pointer (NULL = the empty variant), as codegen emits it.
       can_optimize_as_nullable_pointer(&ty).is_some() => Option(usize).Some(usize(get_target_pointer_size_bytes())),
@@ -4922,18 +4944,18 @@ get_alignment_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
         });
         cond(
           unknown => Option(usize).None,
-          // The C representation carries an int-typed tag (`__yo_tN_tag tag;`
-          // — a C enum, 4 bytes / 4-aligned on every supported target), so a
+          // The C representation carries a tag (`__yo_tN_tag tag;` — a C enum,
+          // `enum_tag_bytes`: an `int` unless a discriminant needs more), so a
           // value-semantics enum is at least 4-aligned REGARDLESS of its
-          // payload alignments. The size arm below already assumes this
-          // (`struct_align_bits = max(32, …)`). DELIBERATE tag inclusion:
+          // payload alignments. The size arm below assumes the same
+          // (`struct_align_bits`). DELIBERATE tag inclusion:
           // an alignment walk that omits the tag makes an enum whose
           // payloads align below 4 (e.g. Array(u16, 8) → 2)
           // report alignment 2, a struct embedding it then skips C's tail
           // padding (evaluator 22 B vs C 24 B), and every sizeof-based buffer
           // walk over such structs corrupts the heap —
           // issues/fixed/enum-alignment-ignores-tag-heap-corruption.md.
-          true => Option(usize).Some(_max_usize(acc, usize(4)))
+          true => Option(usize).Some(_max_usize(acc, enum_tag_bytes(&e_discs.*.*.items)))
         )
       }
     ),
@@ -4952,7 +4974,7 @@ _size_walk_stack_has :: (fn(id : &String) -> bool)(g_size_walk_stack.with({ id :
 /// The value-enum size computation (tag + largest variant payload), factored
 /// out of `get_size_of_type`'s `.EnumT` arm so the arm can bracket it with the
 /// cycle stack push/pop.
-_enum_value_size :: (fn(evf : &SharedList(SharedList(TypeValue))) -> Option(usize))({
+_enum_value_size :: (fn(evf : &SharedList(SharedList(TypeValue)), discriminants : &ArrayList(i64)) -> Option(usize))({
   (max_data : usize) = usize(0);
   (max_align_bits : usize) = usize(0);
   (unknown : bool) = false;
@@ -4983,16 +5005,17 @@ _enum_value_size :: (fn(evf : &SharedList(SharedList(TypeValue))) -> Option(usiz
   cond(
     unknown => Option(usize).None,
     true => {
-      // The tag is the C enum `__yo_tN_tag` (an `int`: 4 bytes on every
-      // supported target), whatever the variant count, so a payload aligned
+      // The tag is the C enum `__yo_tN_tag` (an `int`, or 8 bytes for a
+      // discriminant no `int` holds: `enum_tag_bytes`), whatever the variant
+      // count, so a payload aligned
       // below 4 starts at offset 4: `Option(bool)` is 8 bytes in C. Sizing the
       // tag by the variant count made it 4 here, and `Box.new`'s
       // `size_of(T)`-byte allocation of a struct holding such fields was
       // shorter than the C struct written into it
       // (issues/fixed/2026-11-05-an-enum-with-a-payload-aligned-below-4-is-sized-with-a-one-byte-tag.md).
-      tag_bits := usize(32);
+      tag_bits := (enum_tag_bytes(discriminants) * usize(8));
       data_align_bits := _max_usize(max_align_bits, usize(8));
-      struct_align_bits := _max_usize(usize(32), data_align_bits);
+      struct_align_bits := _max_usize(tag_bits, data_align_bits);
       // Pad tag end up to data alignment, add data, then pad total to
       // struct alignment (all in bits; alignments are byte multiples ×8).
       after_tag := _round_up(tag_bits, data_align_bits);
@@ -5089,8 +5112,11 @@ get_size_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
     // `Array(unit, N)`: the wrapper has no `data` member, only the one-byte
     // `_zst_dummy` (`_emit_array_wrapper`) — see `_c_aggregate_size` for why an
     // empty struct is not usable.
+    // `Array(T, 0)` is a struct whose one member takes no room (`T data[0]`):
+    // no bytes, and 4 on the MSVC ABI.
     Rc(.Array({ element : el, length : n })) => cond(
       is_unit_type(&el.*) => Option(usize).Some(usize(8)),
+      ((n.* == usize(0)) && _target_is_msvc()) => Option(usize).Some(usize(32)),
       true => match(
         recur(&el.*),
         .Some(elem_bits) => .Some(elem_bits * n.*),
@@ -5154,7 +5180,7 @@ get_size_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
     // payload, with alignment. The `e_ref` short-circuit matches the struct
     // branch — without it the variant-field walk
     // recurses forever on a recursive ref-enum (variant field typed `Self`).
-    Rc(.EnumT({ id : e_sz_id, variant_fields : evf, is_reference_semantics : e_ref })) => {
+    Rc(.EnumT({ id : e_sz_id, variant_fields : evf, variant_discriminants : e_discs, is_reference_semantics : e_ref })) => {
       // The stack test runs BEFORE the cond: an arm is a closure, and
       // capturing `e_sz_id` (a `&String`) to clone it inside one is a copy.
       sz_in_stack := _size_walk_stack_has(e_sz_id.clone());
@@ -5171,7 +5197,7 @@ get_size_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
         true => {
           e_sz_id_owned := e_sz_id.clone();
           g_size_walk_stack.with_mut({ e_sz_id_owned }(xs) => xs.push(e_sz_id_owned));
-          out := _enum_value_size(&evf.*);
+          out := _enum_value_size(&evf.*, &e_discs.*.*.items);
           g_size_walk_stack.with_mut(xs => xs.pop());
           out
         }
@@ -5508,7 +5534,7 @@ _type_exposes_raw_pointer :: (
   )
 });
 export(enum_phantom_type_arg_somes, enum_phantom_type_args_masked);
-export(note_codegen_layout_struct);
+export(note_codegen_layout_struct, enum_tag_is_wide, enum_tag_bytes);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
 export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow);
