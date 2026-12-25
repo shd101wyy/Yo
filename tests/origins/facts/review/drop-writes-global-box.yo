@@ -1,0 +1,24 @@
+// expect: E0911
+// issues/2026-11-11-a-drop-running-inside-the-live-range-of-a-mutg-lend-is-not-a-call-for-decision-18-rule-3.md
+// The `Drop` that the overwrite runs frees the cell `r` borrows. The tree checker accepts it, and the run
+// is a heap-use-after-free under ASan.
+{ println } :: import("std/fmt");
+P :: struct(n : i64, pad : i64);
+(mut(g) : Box(P)) = Box.new(P(n : i64(11), pad : i64(1)));
+W :: struct(k : i64);
+impl(
+  W,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g = Box.new(P(n : self.k, pad : i64(2)));
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(o) := Option(W).Some(W(k : i64(33)));
+  r := &g.*.n;
+  o = .None;
+  x := r.*;
+  println(&x);
+});
+export(main);
