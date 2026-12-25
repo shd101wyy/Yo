@@ -47,7 +47,7 @@
 //! which the `roots` lane lowers.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_CORO, BF_DOT, BF_GEN } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_ADDRESS_OF, BF_CORO, BF_DOT, BF_GEN } :: import("../../expr.yo");
 {
   ExprInfo,
   CaptureFieldInit,
@@ -412,6 +412,11 @@ _ctor_parts :: (
   });
   .Ok(_Parts(nodes : nodes, fields : fields, defaults : defaults))
 });
+/// The component `node` as the evaluator records it: `X` for an `&X` that has
+/// no record of its own, since the evaluator reads the operator with the slot.
+_as_recorded :: (fn(lx : &Lower, node : &AstExpr, ensures((ast_expr_id(&part) == ast_expr_id(node)) || ast_expr_is_fn_call_of(node, BF_ADDRESS_OF, Option(usize).Some(usize(1))))) -> (part : AstExpr))(
+  if(lx.info_opt(node).is_none() && ast_expr_is_fn_call_of(node, BF_ADDRESS_OF, Option(usize).Some(usize(1))), Rc.clone(&_args_of(node)(usize(0))), Rc.clone(node.*))
+);
 /// The arguments of the constructor call `node` in field order: what the
 /// evaluator recorded, and for a construction that it knows the value of and
 /// recorded none (`.Some(&LIMIT)`), what is written, when that fills each of the
@@ -429,7 +434,7 @@ _recorded_fields :: (fn(lx : &Lower, node : &AstExpr, labels : &ArrayList(String
     while(i < count, i = (i + usize(1)), {
       label := _label_of(&written(i));
       if(match(&label, .Some(name) => (_index_of(labels, name) == Option(usize).Some(f)), .None => (i == f)), {
-        in_order.push(if(label.is_some(), Rc.clone(&_args_of(&written(i))(usize(1))), Rc.clone(&written(i))));
+        in_order.push(_as_recorded(lx, &if(label.is_some(), Rc.clone(&_args_of(&written(i))(usize(1))), Rc.clone(&written(i)))));
       });
     });
   });
