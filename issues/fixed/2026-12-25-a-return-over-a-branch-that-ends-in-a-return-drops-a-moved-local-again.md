@@ -1,10 +1,31 @@
-# A `return` over a branch that ends in a `return` drops a local again that the branch moved
+# A failed `try` at the end of an arm drops a local again that the arm gave away; so does a `return` over a branch that ends in a `return`
 
 **Severity:** S1 (a double free in safe code)
 **Status:** fixed on `v0294/nested-return-leak`
 **Found:** 2026-12-25, beside `2026-12-25-a-return-beside-a-move-in-a-nested-branch-leaks-the-local.md`
 
 ## Reproducer
+
+An arm that is not the last ends in a `try` whose operand takes a local. When the call fails, the exit drops the local again:
+
+```yo
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+parse :: (fn(s : String, limit : usize) -> Result(usize, usize))(cond((s.len() > limit) => .Err(limit), true => .Ok(s.len())));
+f :: (fn(k : i32, limit : usize) -> Result(usize, usize))({
+  e := `a long enough text to be on the heap ${k}`;
+  n := cond((k > i32(0)) => try(parse(e, limit)), true => usize(0));
+  .Ok(n)
+});
+main :: (fn() -> unit)({
+  match(f(i32(1), usize(5)), .Ok(n) => println(`ok: ${n}`), .Err(l) => println(`too long: ${l}`));
+});
+export(main);
+```
+
+The arm can be one of an `if`, a `cond` or a `match` whose condition is known only at run time, in a function, a `gen` or an `io.async` body, and the local can be moved earlier in the arm.
+
+The second shape is a `return` over a branch that ends in a `return`:
 
 ```yo
 { String } :: import("std/string");
@@ -23,32 +44,15 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`yo compile --optimize 0 --sanitize address` with v0.2.93, then the program:
+`yo compile --optimize 0 --sanitize address` with v0.2.93, then either program:
 
 ```
 ERROR: AddressSanitizer: attempting double-free
 ```
 
-It needs all of these: a `return` whose operand is a `cond`, `match` or `if`; an arm of it that moves the local; a last arm that ends in another `return`; and a branch around the outer `return`. No code in `src/`, `std/` or `tests/` had this shape.
+The second shape needs all of these: a `return` whose operand is a `cond`, `match` or `if`; an arm of it that moves the local; a last arm that ends in another `return`; and a branch around the outer `return`. No code in `src/`, `std/` or `tests/` had this shape.
 
-The same fault has a more ordinary shape: an arm that is not the last, ending in a `try` whose operand takes the local. When the call fails, the exit drops the local again:
-
-```yo
-{ String } :: import("std/string");
-{ println } :: import("std/fmt");
-parse :: (fn(s : String, limit : usize) -> Result(usize, usize))(cond((s.len() > limit) => .Err(limit), true => .Ok(s.len())));
-f :: (fn(k : i32, limit : usize) -> Result(usize, usize))({
-  e := `a long enough text to be on the heap ${k}`;
-  n := cond((k > i32(0)) => try(parse(e, limit)), true => usize(0));
-  .Ok(n)
-});
-main :: (fn() -> unit)({
-  match(f(i32(1), usize(5)), .Ok(n) => println(`ok: ${n}`), .Err(l) => println(`too long: ${l}`));
-});
-export(main);
-```
-
-The compiler had it in four functions, each on an error path: `evaluate_expression` (`et_ty`), `Lower.deliver_rvalue` (`p` and `rv`), the evaluation of a call's arguments in `src/evaluator/calls/function.yo` (`evaled_arg0`), and `yo build`'s evaluation of the build files of dependencies (`registry`).
+The compiler had the first shape in four functions, each on an error path: `evaluate_expression` (`et_ty`), `Lower.deliver_rvalue` (`p` and `rv`), the evaluation of a call's arguments in `src/evaluator/calls/function.yo` (`evaled_arg0`), and `yo build`'s evaluation of the build files of dependencies (`registry`).
 
 On v0.2.93, bind the branch's result first, then return it or `try` it:
 
