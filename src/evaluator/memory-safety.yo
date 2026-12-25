@@ -22,7 +22,7 @@ pragma(Pragma.AllowUnsafe);
 { builtin_type_keyword, is_env_first_c_type_name } :: import("../types/creators.yo");
 { AnyError } :: import("std/error");
 { EvalContext } :: import("./context.yo");
-{ raise_flow_violation, set_flowable_vouch_fn } :: import("../types/flowability.yo");
+{ raise_flow_violation } :: import("../types/flowability.yo");
 { RefCell } :: import("std/sync/refcell");
 { find_manifest, load_manifest } :: import("../manifest.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
@@ -149,8 +149,7 @@ _clear_pragma_for_module :: (fn(module_path : &String) -> unit)({
 // A raw operation (a pointer read or write, pointer arithmetic, `addr_of`, a
 // reinterpret cast, `asm(...)`, a union member read, an FFI or runtime-extern
 // call, a destroying or ownership builtin, a call that passes a raw pointer by
-// rule P, an unaudited write shared across threads, a raw-pointer-carrying
-// value stored past what the flow rule can see, a `Send` or `Sync` claim) is
+// rule P, an unaudited write shared across threads, a `Send` or `Sync` claim) is
 // an error unless it is written inside an `unsafe(...)` call. The region is
 // LEXICAL: the operation's token lies between the parentheses of an
 // `unsafe(` written in the same module. A generic body evaluated at its
@@ -400,20 +399,6 @@ unsafe_region_was_used :: (
   key := `${head_tok.*.*.module_path.*}#${head_tok.*.*.byte_offset.to_string()}`;
   g_unsafe_regions_used.with({ key : &key }(s) => s.contains(key))
 });
-/// Does an `unsafe(...)` written around `tok` vouch for the value there, which
-/// the flow rule (`is_flowable_expr`) cannot root? The region is then marked
-/// used. Text the compiler synthesized vouches for nothing.
-unsafe_region_vouches :: (
-  fn(
-    tok : &Token,
-    // Only written text has a region.
-    ensures(!r || (tok.*.*.byte_offset > u32(0)))
-  ) -> (r : bool)
-)(_unsafe_region_around(tok, false).is_some() && unsafe_region_admits(tok));
-_flowable_vouch_init := (fn() -> bool)({
-  set_flowable_vouch_fn(unsafe_region_vouches);
-  true
-})();
 /// Forget the regions read from `module_path` (an edited document).
 _clear_unsafe_regions_for :: (fn(module_path : &String) -> unit)({
   _r := g_unsafe_regions.with_mut({ k : module_path.clone() }(m) => m.remove(&k));

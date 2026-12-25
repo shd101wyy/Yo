@@ -14,8 +14,8 @@
 **Status: DECIDED 2026-11-13 — backlog. Nothing here starts before VALUES_BY_DEFAULT
 closes (v0.2.79).** The maintainer set the goal ("Yo should be fully proven: compiler
 correctness proved end to end") and accepted the four verdicts in §1. This is a
-separate lane. It does not displace lane E's phase 4
-([`POST_VBD_PLAN.md`](POST_VBD_PLAN.md)), and it does not replace the verifier.
+separate track with no release ([`SERIES_0_3`](SERIES_0_3.md) §5). It does not displace
+the kernel track, and it does not replace the verifier.
 
 This document reverses one recorded non-goal: *semantic preservation*. It leaves every
 other non-goal of [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md),
@@ -422,7 +422,7 @@ exist ([`SELF_VERIFICATION.md`](SELF_VERIFICATION.md), "The vacuity gate" and "T
   non-goal.
 - `issues/questions/2026-11-04-should-yo-check-externally-proved-lean-theorems-for-obligations-z3-cannot-close.md`:
   option D is no longer blocked by a non-goal; its recommendation (B) is untouched.
-- [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md), [`../ROADMAP.md`](../ROADMAP.md) and
+- [`SERIES_0_3.md`](SERIES_0_3.md), [`../ROADMAP.md`](../ROADMAP.md) and
   [`../README.md`](../README.md): the lane entry.
 
 ## 11. Open questions

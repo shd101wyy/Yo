@@ -63,7 +63,7 @@ _record :: (fn(s : *registry.Slot) -> *_Record)((*_Record)(unsafe(registry.state
 // allocator's owner record and none of the child's. Caller holds the slot.
 _child_alloc :: (fn(r : *_Record, size : usize, align : usize) -> ?*void)({
   child := unsafe(r.*.child);
-  unsafe(child.vtable.*.alloc(child.ctx, size, align))
+  unsafe(child.raw_vtable().*.alloc(child.raw_ctx(), size, align))
 });
 _fail_alloc :: (fn(ticket : usize, size : usize, align : usize) -> ?*void)({
   s := registry.enter(ticket, _STALE_ALLOC);
@@ -92,7 +92,7 @@ _fail_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) -> 
     .Some(p) => {
       s := registry.enter(ticket, _STALE_FREE);
       child := unsafe(_record(s).*.child);
-      unsafe(child.vtable.*.free(child.ctx, .Some(p), size, align));
+      unsafe(child.raw_vtable().*.free(child.raw_ctx(), .Some(p), size, align));
       unsafe(registry.count_free(s, size));
       unsafe(registry.leave(s));
     },
@@ -115,7 +115,7 @@ _fail_realloc :: (fn(ticket : usize, ptr : ?*void, old_size : usize, new_size : 
           child := unsafe(r.*.child);
           unsafe(
             match(
-              child.vtable.*.realloc(child.ctx, .Some(p), old_size, new_size, align),
+              child.raw_vtable().*.realloc(child.raw_ctx(), .Some(p), old_size, new_size, align),
               .Some(q) => {
                 unsafe(r.*.realloc_index = (unsafe(r.*.realloc_index) + usize(1)));
                 registry.count_resize(s, old_size, new_size);

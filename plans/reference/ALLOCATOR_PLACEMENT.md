@@ -2,7 +2,7 @@
 
 > **Trued 2026-11-07 (plans audit after VBD):** Decided 2026-10-24. Trued 2026-11-07: A1 (#1572), A2 (#1613), B1 (#1614) and B2 (B2a with allocator v2, B2b #1757) have landed, and the `Box` layout L2/L3 ride decision 49 S2 (v0.2.78/v0.2.79). Step C, the root `global_allocator` declaration, has not started; it moved to `plans/backlog/ZIG_STYLE_ALLOCATORS.md` §7 (phase C0) on 2026-11-24, with its §6 C, §7 C tests, §9, §10.1 C1–C3 and C5–C7 and §11.2–§11.3. Examples spelled `rc(...)` predate static-argument inference B3: read them as `Rc.new(...)`.
 
-> **Amended 2026-12-11 ([`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md); planned, lands with UA-B):** `Pragma.AllowUnsafe` is deleted before the 0.3 freeze. A user allocator is then built with `Allocator.from_raw(ctx, vtable)` inside `unsafe(...)`, not with a struct literal (`Allocator`'s fields become `_ctx` and `_vtable`), and passing an `Allocator` needs no privilege: its pointers are private. Until UA-B lands, the text below describes the tree.
+> **Amended 2026-12-11 ([`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md); landed with UA-B, v0.2.94):** `Pragma.AllowUnsafe` is deleted. A user allocator is built with `Allocator.from(&STATE)`, or with `Allocator.from_raw(state)` inside `unsafe(...)`, never with a struct literal: `Allocator`'s two words are private to std, so passing one needs no wrap. Every "file with the pragma" below reads "a call inside `unsafe(...)`".
 
 > **Status: Landed (A1, A2, B1, B2); step C moved to `plans/backlog/ZIG_STYLE_ALLOCATORS.md`.** Decided 2026-10-24
 > (maintainer adopted the advisor's verdict). A1 is #1572 (merged; it ships in v0.2.70). A2 and B1 are implemented
@@ -602,8 +602,9 @@ impl(
 impl(
   Counting,
   new : (fn() -> Self)(Counting(live : AtomicUsize.new(usize(0)))),
-  // A state on the stack: `from_raw`, under the contract below.
-  allocator : (fn(self : &mut Self) -> Allocator)(Allocator.from_raw(addr_of(self.*))),
+  // A state on the stack: `from_raw`, under the contract below. The caller
+  // hands in the address, so its `unsafe(...)` makes the promise.
+  allocator : (fn(state : *Self) -> Allocator)(unsafe(Allocator.from_raw(state))),
   live_blocks : (fn(self : &Self) -> usize)(self.live.load(MemoryOrder.Relaxed))
 );
 impl(
@@ -619,7 +620,7 @@ SHARED := Counting.new();
 
 main :: (fn() -> unit)({
   mut(c) := Counting.new();
-  a := c.allocator();
+  a := unsafe(Counting.allocator(addr_of(c)));
   {
     n := Rc.new(i32(7), alloc : .Some(a));
     mut(xs) := ArrayList(i32).with_capacity(usize(8), alloc : .Some(a));
@@ -754,10 +755,9 @@ mechanical backstop. The contract: *the state outlives every block it handed out
 value, and it does not move while either exists.* A local that is never moved, a module-level `:=` global or a
 `Box` all qualify. The backstop is the `Drop` above. Every `free` arrives through the owner prefix, so `live` is
 exact, and a state that dies with `live != 0` panics at the right place. Locals drop in reverse order, so `xs` and
-`n` are released before `c`. The copies are checked in safe files: the raw-pointer flowability gate keeps a
-`c.allocator()` value out of every place that outlives `c` (an assignment, a store through a reference, a call that
-can store it through a `&mut` argument, a return; placement writes no place), since
-`issues/fixed/2026-11-24-an-allocator-value-outlives-its-state-through-a-reference-store-a-call-argument-or-a-push.md`.
+`n` are released before `c`. The copies are not checked: an `Allocator` is stored
+and returned like any other value (VERDICTS-133, which deleted the raw-pointer flow rule in v0.2.94), so a method that
+hands out an `Allocator` over its own storage takes `state : *Self` and its caller's `unsafe(...)` makes the promise.
 Origins give a compile-time version only to the real arena (`ZIG_STYLE_ALLOCATORS.md` §4), whose handles are not
 `Escapable`. An `Allocator` value is escapable by design, so it never gets one. A generation table is not proposed
 for a user's allocator: it only turns a dangling pointer into a late panic. std's own non-static allocators

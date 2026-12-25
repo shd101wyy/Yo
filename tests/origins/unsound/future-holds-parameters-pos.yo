@@ -1,0 +1,102 @@
+// expect: accept
+// The futures of the `future-holds-*` rows over a string that outlives them, two at once over one holder, and a
+// holder of a `&mut` lent twice in turn.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+H :: struct(r : &String);
+_work :: (fn(r : &String, io : Io) -> Impl(Future(unit)))(
+  io.async({ r }(io : Io) => {
+    println(`${r.*}`);
+  })
+);
+_workh :: (fn(h : H, io : Io) -> Impl(Future(unit)))(
+  io.async({ h }(io : Io) => {
+    println(`${h.r.*}`);
+  })
+);
+_wt :: (fn(generic(T : Type), t : T, io : Io) -> Impl(Future(unit)))(
+  io.async({ t }(io : Io) => {
+    _k := &t;
+    println("t");
+  })
+);
+_field :: (fn(h : H, io : Io) -> Impl(Future(unit)))(_work(h.r, io));
+_tuple :: (fn(t : Tuple(&String, i32), io : Io) -> Impl(Future(unit)))(_work(t.0, io));
+_number :: (fn(r : &i32, io : Io) -> Impl(Future(unit)))(
+  io.async({ r }(io : Io) => {
+    println(`${r.*}`);
+  })
+);
+_list :: (fn(xs : ArrayList(&i32), io : Io) -> Impl(Future(unit)))({
+  r := xs(usize(0));
+  _number(r, io)
+});
+_renamed :: (fn(g : H, io : Io) -> Impl(Future(unit)))(_workh(g, io));
+_rebuilt :: (fn(g : H, io : Io) -> Impl(Future(unit)))(_workh(H(r : g.r), io));
+_variable :: (fn(generic(U : Type), u : U, io : Io) -> Impl(Future(unit)))(_wt(u, io));
+_local :: (fn(h : H, io : Io) -> Impl(Future(unit)))({
+  r := h.r;
+  io.async({ r }(io : Io) => {
+    println(`${r.*}`);
+  })
+});
+_nested :: (fn(h : H, io : Io) -> Impl(Future(unit)))(
+  io.async({ h }(io : Io) => {
+    io.await(_work(h.r, io));
+  })
+);
+impl(H, go : (fn(self : &Self, io : Io) -> Impl(Future(unit)))(_work(self.r, io)));
+M :: struct(m : &mut String);
+impl(
+  M,
+  add : (fn(self : &mut Self, io : Io) -> Impl(Future(unit)))(
+    io.async({ self }(io : Io) => {
+      self.m.push_str("x");
+    })
+  ),
+  size : (fn(self : &Self, io : Io) -> Impl(Future(unit)))(
+    io.async({ self }(io : Io) => {
+      println(`${self.m.len()}`);
+    })
+  )
+);
+main :: (fn(io : Io) -> unit)({
+  y := String.from("a string of main, long enough for the heap");
+  n := i32(5);
+  mut(l) := ArrayList(&i32).new();
+  l.push(&n);
+  f1 := _field(H(r : &y), io);
+  f2 := _tuple((&y, i32(1)), io);
+  f3 := _list(l, io);
+  f4 := _renamed(H(r : &y), io);
+  f5 := _rebuilt(H(r : &y), io);
+  f6 := _variable(&y, io);
+  f7 := _local(H(r : &y), io);
+  f8 := _nested(H(r : &y), io);
+  io.await(f1);
+  io.await(f2);
+  io.await(f3);
+  io.await(f4);
+  io.await(f5);
+  io.await(f6);
+  io.await(f7);
+  io.await(f8);
+  h := H(r : &y);
+  a := h.go(io);
+  b := h.go(io);
+  io.await(a);
+  io.await(b);
+  mut(z) := String.from("z");
+  {
+    mut(m) := M(m : &mut z);
+    io.await(m.add(io));
+    io.await(m.add(io));
+    c := m.size(io);
+    d := m.size(io);
+    io.await(c);
+    io.await(d);
+  };
+  println(`${z}`);
+});
+export(main);

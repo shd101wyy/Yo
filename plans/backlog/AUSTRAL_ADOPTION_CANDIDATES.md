@@ -2,7 +2,7 @@
 
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** AU22 landed: a panic ends the process (row `ERRORS_AS_VALUES.panic-ends-the-process`, VERDICTS-121), so Q1 is answered. F4's two help texts went with `sink` (#2531). The other twenty open candidates are not built; AU1 to AU6, AU8 and AU33 live with the must-consume question (`issues/questions/2026-12-16-should-yo-have-must-consume-linear-types.md`).
 
-> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. The language is never frozen (`AGENTS.never-freeze`): a change that had to land "before the freeze or in 0.4" lands in any release, under the roadmap's rule for a breaking change.
 
 **Status:** BACKLOG — research (Fable, 2026-12-16); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (a language-lessons study of Austral). Intended path: `plans/backlog/AUSTRAL_ADOPTION_CANDIDATES.md`.
 
@@ -11,7 +11,7 @@ The Austral member of the candidate catalogues
 [`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md),
 [`KOTLIN_ADOPTION_CANDIDATES.md`](KOTLIN_ADOPTION_CANDIDATES.md)), with the same
 filter (§0 of the Rust document) and the same discipline: every idea ends with
-a verdict and a slot, and the catalogue is pull-only (`POST_VBD_PLAN.md` rule 4).
+a verdict and a slot, and the catalogue is pull-only (`plans/README.md`).
 It builds on three documents written the same day and repeats none of them:
 the gap audit ([`LANGUAGE_FEATURE_CANDIDATES.md`](LANGUAGE_FEATURE_CANDIDATES.md) §8: N3 must-consume types, N7 a restricted `Io`, N2 a package
 boundary), the Roc study ([`ROC_ADOPTION_CANDIDATES.md`](ROC_ADOPTION_CANDIDATES.md): RO1 sealed dependencies, RO2 a restricted `Io` as
@@ -22,8 +22,8 @@ scoped thread does). Where an Austral idea is one of those, the row says
 **Rulings respected.** Errors are values (`ERRORS_AS_VALUES.no-handlers`). A
 panic ends the process (`docs/en-US/ERROR_HANDLING.md:273`). No macros. `sink`
 is being deleted. `for` stays (VERDICTS-120). Verification overhead does not
-gate a feature (`DEFAULT_ON_VERIFICATION.D16`). The 0.3 surface freezes at
-v0.2.94, so a slot is 0.3.x, 0.4 or later unless the item adds no surface.
+gate a feature (`DEFAULT_ON_VERIFICATION.D16`). The language is
+never frozen (`AGENTS.never-freeze`), so a slot below is an order of work.
 
 **Sources and their limits.** Read on 2026-12-16: the Austral specification,
 three of Fernando Borretti's posts and seven files of the compiler's
@@ -640,7 +640,7 @@ the root package, and anything inside an accepted `unsafe` block.
 | 4 | AU12: a ticketed `Io` behind a door | M | EX-3 | A paragraph in EX §15.4: the registry kind, and the answer for a task that outlives the door |
 | 5 | AU21, AU22: the taxonomy and the panic row | S | nothing | The decision row and P6's sentence now; the page at v0.3.0's docs pass |
 
-Next after these: AU16 (take the surface baseline at the freeze), AU27 (build
+Next after these: AU16 (take the surface baseline), AU27 (build
 `todo()`, which L4 already calls one PR), AU18 (the implicit-call list in the
 docs pass), AU25 (a message for a stack overflow), and AU17's one change (run
 DM-4's census before v0.2.94).

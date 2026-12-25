@@ -9,7 +9,7 @@
 //! and awaits it (`__yo_io_op_future(op)`), so an operation that is made and
 //! never awaited is never submitted. Every operation takes an `Io` as its last
 //! argument, and the await that submits it calls the awaiting task's `Io`
-//! table (`e.vtable.*.<op>(e.ctx, op, …)`, `IoVTable` in the prelude), so the
+//! table (`e.raw_vtable().*.<op>(e.raw_ctx(), op, …)`, `IoVTable` in the prelude), so the
 //! `Io` of the task that awaits decides which event loop and reactor the
 //! operation goes to (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md` §2).
 //! This module holds the executor's operations (`park`, `yield_now`,
@@ -42,7 +42,7 @@ pragma(Pragma.AllowUnsafe);
 park :: (fn(token : *u8, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     op := __yo_io_op_new();
-    unsafe(e.vtable.*.park(e.ctx, op, token));
+    unsafe(e.raw_vtable().*.park(e.raw_ctx(), op, token));
     e.await(unsafe(__yo_io_op_future(op)))
   })
 );
@@ -54,7 +54,7 @@ park :: (fn(token : *u8, io : Io) -> Impl(Future(i32)))(
 yield_now :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     op := __yo_io_op_new();
-    unsafe(e.vtable.*.yield_now(e.ctx, op));
+    unsafe(e.raw_vtable().*.yield_now(e.raw_ctx(), op));
     e.await(unsafe(__yo_io_op_future(op)))
   })
 );

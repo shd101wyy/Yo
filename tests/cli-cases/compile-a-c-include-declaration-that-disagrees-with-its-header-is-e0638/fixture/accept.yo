@@ -1,0 +1,51 @@
+// Every declaration here keeps every value, so nothing is refused: the
+// header's own types, a `*char` for a `const char *`, a wider result, a
+// result nobody reads, a variadic's fixed parameters, a field per kind of C
+// field, a function used as a value, and a constant operand. `labs` is wrong
+// and unused, so nothing checks it: `Half.labs` is a Yo function of the same
+// name and type.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ abs : c_abs } :: c_include("<stdlib.h>", abs : (fn(x : int) -> int));
+{ printf } :: c_include("<stdio.h>", printf : (fn(format : *char, ...) -> unit));
+{ strlen, strerror } :: c_include("<string.h>", strlen : (fn(s : *char) -> usize), strerror : (fn(code : int) -> *char));
+{ INT_MAX } :: c_include("<limits.h>", INT_MAX : i64);
+Sample :: struct(n : int, name : *char, v : Array(f32, usize(2)), grid : Array(Array(int, usize(3)), usize(2)), scale : (fn(x : i32) -> i32));
+{ twice, BIG_LIMIT, sample_make, shift_left } :: c_include(
+  "\"pt.h\"",
+  Sample : Type,
+  sample_make : (fn() -> Sample),
+  twice : (fn(n : int) -> i64),
+  BIG_LIMIT : i32,
+  shift_left : (fn(x : i32, comptime(n) : i32) -> i32)
+);
+positive :: (fn(x : int) -> int)({
+  { abs : body_abs, labs : _labs } :: c_include("<stdlib.h>", abs : (fn(x : int) -> int), labs : (fn(x : f64) -> f64));
+  unsafe(body_abs(x))
+});
+Half :: struct(of : f64);
+impl(Half, labs : (fn(x : f64) -> f64)(x / f64(2.0)));
+apply :: (fn(f : (fn(x : int) -> int), x : int) -> int)(f(x));
+main :: (fn() -> unit)({
+  a := positive(unsafe(c_abs(int(-7))));
+  println(&a);
+  b := apply(c_abs, int(-8));
+  println(&b);
+  t := unsafe(twice(int(21)));
+  println(&t);
+  n := unsafe(strlen(unsafe(strerror(int(0)))));
+  if(n > usize(0), println("strerror has a text"));
+  m := INT_MAX;
+  println(&m);
+  k := BIG_LIMIT;
+  println(&k);
+  w := unsafe(shift_left(i32(5), i32(3)));
+  println(&w);
+  h := Half.labs(f64(9.0));
+  if(h == f64(4.5), println("a Yo labs"));
+  s := unsafe(sample_make());
+  sn := s.n;
+  println(&sn);
+  unsafe(printf("%d\n", int(9)));
+});
+export(main);

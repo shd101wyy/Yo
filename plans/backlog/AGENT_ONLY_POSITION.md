@@ -377,6 +377,7 @@ Nothing here adds language surface before the v0.2.90 freeze, and no ROADMAP row
 | Id | Item | State today | Rides on, or owner |
 | --- | --- | --- | --- |
 | B4 | An evals corpus with a harness manifest and a public table | Not built as specified: there is no `evals/` directory; four per-feature kits exist (`scripts/eval/surface`, `coroutines`, `generators`, `async-generators`); its `--strict` oracle is gone | the oracle is now the hidden tests of the verification audit's eval design; any model run needs an approved spend |
+| corpus | A corpus of idiomatic Yo examples, published for pretraining (from the archived `POST_VBD_PLAN` phase 5, recorded here 2026-12-25) | Not built, not scheduled | none |
 | B5 | A repo-shape gate with token caps | In part: the pack's byte cap only (`scripts/check-docs.py`) | none |
 | B6.1 | `par2`, structured fork-join in std | Not built | BORROW_CHECKER_COMPLETENESS P6 (scoped threads) |
 | queue | `yo gate <paths>` | Not built | FL-5 |
