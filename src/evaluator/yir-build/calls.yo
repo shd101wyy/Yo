@@ -108,14 +108,14 @@
 { type_key } :: import("../../types/type-key.yo");
 // The one list of the builtins codegen emits inline: what makes a wrapper.
 { is_builtin_yo_inline_function } :: import("../../codegen/constants.yo");
-{ specialized_base_of } :: import("../builtins/contracts.yo");
+{ call_default_arg, specialized_base_of } :: import("../builtins/contracts.yo");
 { bound_member_sig, get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
 { get_c_includes_for_extern } :: import("../exprs/c-include.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
 { impl_member_trait } :: import("../values/impl.yo");
 { BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
-{ open_variables } :: import("../loans/relate.yo");
+{ TypeBinding, bind_from_instance, open_variables } :: import("../loans/relate.yo");
 { place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
 { literal_function } :: import("./aggregates.yo");
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
@@ -772,7 +772,8 @@ _open_type :: (fn(sig : &TypeValue, name : &String, ensures(ty.is_none() || is_f
   .None
 });
 /// The type the call `node` gives the compile-time parameter `label`, the
-/// parameter `at` of its callee: the argument written for it.
+/// parameter `at` of its callee: the argument written for it, or the default
+/// that the call was evaluated with (`(comptime(T) : Type) ?= Self`).
 _written_type :: (fn(lx : &Lower, node : &AstExpr, label : &String, at : usize, ensures(ty.is_none() || ast_expr_is_fn_call(node))) -> (ty : Option(TypeValue)))({
   // `S.f` named and not called writes no argument.
   if(ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))), {
@@ -797,7 +798,7 @@ _written_type :: (fn(lx : &Lower, node : &AstExpr, label : &String, at : usize, 
     );
   });
   skipped := if(has_receiver, usize(1), usize(0));
-  arg := match(found, .Some(a) => a, .None => if((at >= skipped) && ((at - skipped) < written.len()), Rc.clone(&written(at - skipped)), return(.None)));
+  arg := match(found, .Some(a) => a, .None => if((at >= skipped) && ((at - skipped) < written.len()), Rc.clone(&written(at - skipped)), match(call_default_arg(ast_expr_id(node), at), .Some(a) => a, .None => return(.None))));
   match(
     lx.info_opt(&arg),
     .Some(info) => match(info.value(), .Some(v) => match(&v, Rc(.TypeVal(t)) => .Some(Rc.clone(t)), _ => .None), .None => .None),
@@ -914,11 +915,13 @@ _type_args_of :: (
     is_value := match(&bound, .Some(v) => (!is_type_val(v) && !is_unknown_val(v)), .None => false);
     if(!is_value, {
       known := match(&bound, .Some(v) => match(v, Rc(.TypeVal(t)) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None), .None => Option(TypeValue).None);
+      // The default of a trait's member, in an impl generic over an origin
+      // alone, captures no `Self`: the instance's own type says it.
       ty := match(
         known,
         .Some(t) => t,
         .None => match(
-          if(resolved, Option(TypeValue).None, _open_type(declared, &name)),
+          if(resolved, _read_off_instance(declared, callee, &name), _open_type(declared, &name)),
           .Some(open) => open,
           .None => return(.Err(lx.fault("type-argument", `nothing binds \`${name}\` of \`${_callee_name(node)}\` at this call`, node)))
         )
@@ -938,6 +941,15 @@ _type_args_of :: (
     });
   });
   .Ok(entries)
+});
+/// The type the variable `name` of the definition's type `declared` has in the
+/// instance `callee`, read off the instance's own type.
+_read_off_instance :: (fn(declared : &TypeValue, callee : &Option(EvalValue), name : &String, ensures(read.is_none() || callee.is_some())) -> (read : Option(TypeValue)))({
+  own := match(callee, .Some(value) => get_func_type(&_func_id_of(value)), .None => return(.None));
+  if(!is_function_type(&own), {
+    return(.None);
+  });
+  _read_at(declared, &_Sig(ty : Rc.clone(&own), slots : sig_params(&own), result : fn_result_slot(&own)), name)
 });
 /// The id of the function `value`, empty for any other value.
 _func_id_of :: (fn(value : &EvalValue, ensures((id.len() == usize(0)) || is_func_val(value))) -> (id : String))(
@@ -1668,6 +1680,41 @@ extern_ref :: (
   linkage := _linkage_of(lx, &declared);
   lx.b.set_fn_linkage(f, linkage);
   .Some(f)
+});
+/// The type the variable `name` of `declared` has at a call whose signature is
+/// `sig`: read off the slot or the result that names it. `.None` where neither
+/// says it.
+_read_at :: (fn(declared : &TypeValue, sig : &_Sig, name : &String, ensures(read.is_none() || is_function_type(declared))) -> (read : Option(TypeValue)))({
+  if(!is_function_type(declared), {
+    return(.None);
+  });
+  mut(open) := ArrayList(TypeBinding).new();
+  vars := _variables_of(declared);
+  (mut(i) : usize) = usize(0);
+  while(i < vars.len(), i = (i + usize(1)), {
+    match(
+      &vars(i),
+      Rc(.SomeT({ id : id, name : n })) => if((n.* == name.*) && (id.len() > usize(0)), {
+        open.push(TypeBinding(id : id.clone(), ty : .None, as_ : id.clone(), whole : false));
+      }),
+      _ => ()
+    );
+  });
+  mut(written) := sig_params(declared);
+  written.push(fn_result_slot(declared));
+  mut(insts) := sig.slots.clone();
+  insts.push(Rc.clone(sig.result));
+  if(open.is_empty() || (written.len() != insts.len()), {
+    return(.None);
+  });
+  bound := match(bind_from_instance(open, &written, &insts), .Ok(b) => b, .Err(_) => return(.None));
+  (mut(k) : usize) = usize(0);
+  while(k < bound.len(), k = (k + usize(1)), {
+    if(bound(k).ty.is_some(), {
+      return(bound(k).ty.clone());
+    });
+  });
+  .None
 });
 /// A direct call of a function that is no function value here: an `extern`
 /// (`instance` is `.None` and `def` its symbol) or one nothing resolved.
