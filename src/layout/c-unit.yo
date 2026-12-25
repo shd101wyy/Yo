@@ -2,10 +2,9 @@
 //! set of shapes and asserts every size, alignment and offset computed for
 //! them on one target.
 //!
-//! The file needs `<stdbool.h>`, `<stddef.h>` and `<stdint.h>` only, which
-//! clang carries for every target, so `clang --target=<triple>
-//! -fsyntax-only -ffreestanding` judges it with no headers of the target
-//! installed. It checks the rules and the scalar table of a target. That a
+//! The file includes nothing (clang and gcc predefine the integer types it
+//! names), so `clang --target=<triple> -fsyntax-only` judges it with no
+//! headers of the target installed. It checks the rules and the scalar table of a target. That a
 //! shape is what the C backend really declares is the other check, the
 //! assertions in the emitted C (`src/codegen/types/layout-check.yo`).
 { String } :: import("std/string");
@@ -29,12 +28,12 @@ CUnit :: struct(
 _scalar_c_type :: (fn(kind : ScalarKind, unique : usize, ensures(r.len() > usize(0))) -> (r : String))(
   match(
     kind,
-    .Bool => `bool`,
-    .Int(bytes) => `int${u32(bytes) * u32(8)}_t`,
+    .Bool => `_Bool`,
+    .Int(bytes) => `__INT${u32(bytes) * u32(8)}_TYPE__`,
     .Float(bytes) => cond((bytes == u8(4)) => `float`, true => `double`),
     .CLong => `long`,
     .CLongDouble => `long double`,
-    .Size => `size_t`,
+    .Size => `__SIZE_TYPE__`,
     .Pointer => `void*`,
     .Tag(wide) => cond(wide => `enum { E${unique} = 4294967296 }`, true => `enum { E${unique} }`)
   )
@@ -44,7 +43,7 @@ impl(
   new : (fn(target : &TargetInfo) -> Self)(
     CUnit(
       target : target.clone(),
-      text : `// ${target.triple}\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n`,
+      text : `// ${target.triple}\n`,
       count : usize(0),
       known : HashMap(String, String).new(),
       unknown : usize(0)
@@ -115,7 +114,7 @@ impl(
     });
     (mut(i) : usize) = usize(0);
     while(i < layout.offsets.len(), i = (i + usize(1)), {
-      self.text.push_str(`_Static_assert(offsetof(${name}, m${i}) == ${layout.offsets(i)}, "${name}.m${i}: offset ${layout.offsets(i)}");\n`.as_str());
+      self.text.push_str(`_Static_assert(__builtin_offsetof(${name}, m${i}) == ${layout.offsets(i)}, "${name}.m${i}: offset ${layout.offsets(i)}");\n`.as_str());
     });
   })
 );
