@@ -419,7 +419,7 @@ _holder :: (fn(body : &Body, graph : &Graph, holders : &ArrayList(LocalId), s : 
     named := (_name(body, l).is_some() || _is_cursor(body, l));
     // Smaller is better: a named binding, then a use after `s`, then the
     // nearest use.
-    rank := (((if(named, u64(0), u64(1)) << u64(40)) | (match(use, .Some(u) => if(u.stmt > s, u64(0), u64(1)), .None => u64(2)) << u64(36)) | match(use, .Some(u) => u64(u.stmt), .None => u64(0))));
+    rank := ((if(named, u64(0), u64(1)) << u64(40)) | (match(use, .Some(u) => if(u.stmt > s, u64(0), u64(1)), .None => u64(2)) << u64(36)) | match(use, .Some(u) => u64(u.stmt), .None => u64(0)));
     if(best.is_none() || (rank < best_rank), {
       best = .Some(_Holder(local : l, use : use));
       best_rank = rank;
@@ -429,12 +429,10 @@ _holder :: (fn(body : &Body, graph : &Graph, holders : &ArrayList(LocalId), s : 
 });
 /// A value of type `ty` may hold a reference: it is one, or it is no plain
 /// number, `bool` or `unit`.
-_may_hold :: (fn(ty : &TypeValue, ensures(!holds || !is_bool_type(ty))) -> (holds : bool))(
-  {
-    base := step_base(ty);
-    !(is_integer_type(&base) || is_float_type(&base) || is_bool_type(&base) || is_unit_type(&base))
-  }
-);
+_may_hold :: (fn(ty : &TypeValue, ensures(!holds || !is_bool_type(ty))) -> (holds : bool))({
+  base := step_base(ty);
+  !(is_integer_type(&base) || is_float_type(&base) || is_bool_type(&base) || is_unit_type(&base))
+});
 // ---------------------------------------------------------------------------
 // How a borrow came to its holder
 // ---------------------------------------------------------------------------
@@ -677,6 +675,48 @@ _operand_of :: (fn(body : &Body, holder : &_Holder, s : StmtId, requires(usize(s
   is_one := match(&body.stmts(usize(reader)), .Assign(_, rv) => match(rv, .Call(_, _) => true, .Aggregate(_, _, _) => true, _ => false), _ => false);
   if(is_one, Option(StmtId).Some(reader), Option(StmtId).None)
 });
+/// The binding whose value the operand `l` is: `q` where `q` itself is written
+/// as the argument and lent again to the call.
+_operand_name :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(match(&name, .Some(n) => (n.len() > usize(0)), .None => true))) -> (name : Option(String)))({
+  match(
+    _name(body, l),
+    .Some(n) => {
+      return(.Some(n));
+    },
+    .None => ()
+  );
+  from := match(
+    _maker(body, l),
+    .Some(m) => match(
+      &body.stmts(usize(m)),
+      .Assign(_, rv) => match(
+        rv,
+        .Use(value) => match(value.*, .Copy(p) => Option(PlaceId).Some(p), .Move(p) => Option(PlaceId).Some(p), _ => .None),
+        .Ref(_, p, _) => if(_is_reference_place(body, p.*), Option(PlaceId).Some(p.*), .None),
+        _ => .None
+      ),
+      _ => Option(PlaceId).None
+    ),
+    .None => Option(PlaceId).None
+  );
+  match(from, .Some(p) => _name(body, body.places(usize(p)).local), .None => .None)
+});
+/// The place `p` is reached through a reference: a `ref` of it lends again
+/// what the reference holds.
+_is_reference_place :: (fn(body : &Body, p : PlaceId, requires(usize(p) < body.places.len()), ensures(!yes || (body.places(usize(p)).step_count > u32(0)))) -> (yes : bool))({
+  place := body.places(usize(p));
+  (place.step_count > u32(0)) && match(body.steps(usize(place.first_step)), .DerefRef(_) => true, _ => false)
+});
+/// The one that keeps the borrow is a value with no name, an operand of a
+/// call or an element of a literal that is still to be made: the program sees
+/// two arguments of one call, whatever the callee is given of the first.
+_is_operands_alone :: (fn(body : &Body, graph : &Graph, holders : &ArrayList(LocalId), s : StmtId, requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())), ensures(!alone || !holders.is_empty())) -> (alone : bool))(
+  match(
+    _holder(body, graph, holders, s),
+    .Some(h) => (_name(body, h.local).is_none() && !_is_cursor(body, h.local) && match(h.use, .Some(u) => ((u.stmt >= s) && !u.by_drop), .None => false) && _operand_of(body, &h, s).is_some()),
+    .None => false
+  )
+);
 /// E0910: two operands of one call, or two elements of one literal.
 _operands :: (
   fn(body : &Body, graph : &Graph, facts : &Facts, entry : &Entry, loan : LoanId, access : &Option(Access), holders : &ArrayList(LocalId), requires((usize(entry.stmt) < body.stmts.len()) && ((usize(entry.stmt) + usize(1)) < graph.succ_first.len()) && (usize(loan) < facts.loans.len())), ensures(d.help.is_some())) -> (d : _Draft)
@@ -687,27 +727,25 @@ _operands :: (
   touched := match(access, .Some(a) => _what(body, a.place), .None => held.clone());
   verb := _verb(body, s, access, entry.rule);
   (mut(at) : Option(StmtId)) = .None;
+  (mut(name) : Option(String)) = .None;
   (mut(i) : usize) = usize(0);
   while(at.is_none() && (i < holders.len()), i = (i + usize(1)), {
+    name = _operand_name(body, holders(i));
     use := if(_read_by(body, s).contains(holders.index(i)), Option(_Use).Some(_Use(stmt : s, by_drop : false)), _next_use(body, graph, holders(i), s));
     at = _operand_of(body, &_Holder(local : holders(i), use : use), s);
   });
   literal := match(at, .Some(c) => match(&body.stmts(usize(c)), .Assign(_, rv) => match(rv, .Aggregate(kind, _, _) => (kind.* != AggregateKind.Captures), _ => false), _ => false), .None => false);
-  mut(d) := if(
-    literal,
+  mut(d) := if(literal, _Draft.new(
+    &_refused_at(body, facts, entry, access),
+    `Cannot ${verb} ${touched} here: an earlier element of the same literal borrows ${held} with ${_mode(l.is_mut)}, and the literal holds that borrow from the moment the element is evaluated, so its value would refer to a place this element ${if(l.is_mut, "also reaches", "has changed")}.`
+  ), {
+    callee := match(at, .Some(c) => match(_callee_name(body, c), .Some(f) => ` to \`${f}\``, .None => String.new()), .None => String.new());
     _Draft.new(
       &_refused_at(body, facts, entry, access),
-      `Cannot ${verb} ${touched} here: an earlier element of the same literal borrows ${held} with ${_mode(l.is_mut)}, and the literal holds that borrow from the moment the element is evaluated, so its value would refer to a place this element ${if(l.is_mut, "also reaches", "has changed")}.`
-    ),
-    {
-      callee := match(at, .Some(c) => match(_callee_name(body, c), .Some(f) => ` to \`${f}\``, .None => String.new()), .None => String.new());
-      _Draft.new(
-        &_refused_at(body, facts, entry, access),
-        `Cannot ${verb} ${touched} here: another argument of the same call${callee} borrows ${held} with ${_mode(l.is_mut)}, and the call holds that borrow from the moment the argument is evaluated until it returns, so the callee would reach one place through both.`
-      )
-    }
-  );
-  d.note(&_at(body, l.stmt), `${held} is borrowed for the ${if(literal, "literal", "call")} here:`);
+      `Cannot ${verb} ${touched} here: ${match(&name, .Some(n) => `\`${n}\`, `, .None => String.new())}another argument of the same call${callee}${if(name.is_some(), ",", "")} borrows ${held} with ${_mode(l.is_mut)}, and the call holds that borrow from the moment the argument is evaluated until it returns, so the callee would reach one place through both.`
+    )
+  });
+  d.note(&_at(body, l.stmt), match(&name, .Some(n) => `${held} is borrowed for \`${n}\` here:`, .None => `${held} is borrowed for the ${if(literal, "literal", "call")} here:`));
   what := if(literal, "literal", "call");
   d.repair(
     if(
@@ -777,7 +815,8 @@ _outlived :: (
   root_name := _name(body, root);
   held := _what(body, l.place);
   end_at := _at(body, ends);
-  chosen := _holder(body, graph, holders, ends);
+  // The local whose storage ends is no holder to name: its own `drop` reads it.
+  chosen := match(_holder(body, graph, holders, ends), .Some(h) => if(h.local == root, Option(_Holder).None, Option(_Holder).Some(h)), .None => .None);
   at := _at(body, l.stmt);
   holder := match(
     chosen,
@@ -1117,7 +1156,7 @@ _escapes :: (
   mut(d) := match(
     &sink,
     .Result => _Draft.new(&at, `Cannot return a value holding ${_held(body, facts, Atom.Loan(id : loan))}: ${why}, and a result may point only into what the caller passed in.`),
-    .Place(p) => _Draft.new(&at, `Cannot store a reference to ${held} through \`${_place(body, p.*)}\`: that place belongs to the caller and outlives this call, while ${why}.`),
+    .Place(p) => if(local_role(body, body.places(usize(p.*)).local) == LocalRole.Global, _Draft.new(&at, `Cannot store a reference to ${held} in the module-level \`${_place(body, p.*)}\`, which lives as long as the program, while ${why}.`), _Draft.new(&at, `Cannot store a reference to ${held} through \`${_place(body, p.*)}\`: that place belongs to the caller and outlives this call, while ${why}.`)),
     .Capture(p) => _Draft.new(&at, `Cannot store a reference to ${held} into \`${_place(body, p.*)}\`: the capture outlives this call, while ${why}.`),
     .Call(f) => _Draft.new(&at, `Cannot let \`${f}\` keep a reference to ${held}: what it stores it in outlives this call, while ${why}.`),
     .Binding(b) => _Draft.new(&at, `Cannot keep a reference to ${held} in ${_who(body, b.*)}: its type says it outlives this call, while ${why}.`)
@@ -1131,6 +1170,7 @@ _escapes :: (
     cond(
       ((role == LocalRole.Param) && whole && is_ref) => `return ${who} itself, the reference, or take the parameter as a reference to a reference and pass that on`,
       ((role == LocalRole.Param) && is_result) => `take it by reference, \`${_name(body, root).unwrap_or(String.from("x"))} : &T\`, and name it in the result's origin (\`-> &(T, ${_name(body, root).unwrap_or(String.from("x"))})\`), or return an owned value`,
+      match(&sink, .Place(p) => (local_role(body, body.places(usize(p.*)).local) == LocalRole.Global), _ => false) => String.from("store an owned value (`.clone()`), or a reference to an immutable module-level binding (`&G`), which lives as long"),
       is_result => String.from("return an owned value (move it out, or `.clone()` what the reference points at), or build the result over a place that a parameter refers to"),
       true => String.from("store an owned value instead (`.clone()`), or a reference the caller passed in")
     )
@@ -1159,7 +1199,56 @@ _one_origin :: (fn(body : &Body, a : OriginId, b : OriginId, ensures(text.is_non
   });
   left := if(first.local < second.local, first, second);
   right := if(first.local < second.local, second, first);
+  // A literal's parameter types come from its slot, and it has no origin
+  // parameters of its own.
+  if(body.signature.captures.is_some(), {
+    if((local_role(body, left.local) != LocalRole.Param) || (local_role(body, right.local) != LocalRole.Param), {
+      return(.Some(`make the captured holder a parameter of the literal, and declare one origin for both on the enclosing function (\`generic(p : Origin)\`), spelled in the slot's type: \`Fn(v : &(T, p), s : &mut Option(&(T, p)))\``));
+    });
+    return(.Some(`the literal's parameter types come from its slot: declare one origin on the enclosing function (\`generic(p : Origin)\`) and spell it in the slot's type, \`Fn(${_declared_over(body, left)}, ${_declared_over(body, right)})\``));
+  });
   .Some(`declare one origin for both: \`generic(p : Origin), ${_declared_over(body, left)}, ${_declared_over(body, right)}\``)
+});
+/// The statement that made the origins of two holders one, and the other one.
+_Join :: struct(stmt : StmtId, other : LocalId);
+/// Where the binding that `sink` fills was made one with the holder whose
+/// bound `by` is: the first equality that joins their variables. `.None` when
+/// the bound is the binding's own.
+_made_one_with :: (fn(body : &Body, facts : &Facts, sink : &_Sink, by : Fixed, ensures(match(&join, .Some(j) => (usize(j.stmt) < body.stmts.len()), .None => true))) -> (join : Option(_Join)))({
+  mine := match(sink, .Binding(b) => b.*, _ => return(.None));
+  v := match(by, .Bound(b) => b, _ => return(.None));
+  other := match(facts.vars(usize(v)).owner, .Position(l, _) => l, _ => return(.None));
+  if((other == mine) || ((usize(mine) + usize(1)) >= facts.first_position.len()), {
+    return(.None);
+  });
+  mut(reached) := Bits.new(facts.vars.len());
+  (mut(k) : usize) = usize(facts.first_position(usize(mine)));
+  while(k < usize(facts.first_position(usize(mine) + usize(1))), k = (k + usize(1)), {
+    reached.set(usize(facts.position_vars(k)));
+  });
+  // The equalities are in the order of the statements; what one of them joins
+  // may reach back through an earlier one.
+  (mut(last) : usize) = usize(0);
+  while(last < facts.equalities.len(), last = (last + usize(1)), {
+    (mut(changed) : bool) = true;
+    while(changed, {
+      changed = false;
+      (mut(i) : usize) = usize(0);
+      while(i <= last, i = (i + usize(1)), {
+        e := facts.equalities(i);
+        if(reached.get(usize(e.a)) != reached.get(usize(e.b)), {
+          reached.set(usize(e.a));
+          reached.set(usize(e.b));
+          changed = true;
+        });
+      });
+    });
+    if(reached.get(usize(v)), {
+      at := facts.equalities(last).stmt;
+      return(if(usize(at) < body.stmts.len(), Option(_Join).Some(_Join(stmt : at, other : other)), .None));
+    });
+  });
+  .None
 });
 /// E0923 of N1 to N4: `what` goes where the origin `by` does not admit it.
 _mismatch :: (
@@ -1177,6 +1266,25 @@ _mismatch :: (
     .Binding(b) => `keep a value in ${_who(body, b.*)}`
   );
   is_result := match(&sink, .Result => true, _ => false);
+  // The holder's own type admits it, and a call made what it holds one with
+  // what another holder does.
+  match(
+    _made_one_with(body, facts, &sink, by),
+    .Some(j) => {
+      other := _who(body, j.other);
+      mine := match(&sink, .Binding(b) => _who(body, b.*), _ => String.from("the first"));
+      f := match(_callee_name(body, j.stmt), .Some(n) => `\`${n}\``, .None => String.from("this"));
+      over := match(by, .Bound(v) => _bound(body, facts, v), _ => other.clone());
+      mut(d) := _Draft.new(
+        &_at(body, j.stmt),
+        `Cannot give ${mine} and ${other} to ${f} together: it may move what one holds into the other, so both must be declared over one origin, and ${mine} holds ${held} while ${other} is declared over ${over}.`
+      );
+      d.note(&at, `${mine} takes ${held} here:`);
+      d.repair(`declare both over the union of the places (\`&(T, (a, b))\`), or call ${f} with holders of one origin`);
+      return(d);
+    },
+    .None => ()
+  );
   mut(d) := match(
     by,
     .Static => _Draft.new(&at, `Cannot ${verb} that holds ${held}: the type there is declared over the empty origin \`static\`, which admits only values that borrow no place.`),
@@ -1302,6 +1410,7 @@ explain :: (
   fn(body : &Body, graph : &Graph, facts : &Facts, trail : &Trail, entry : &Entry, requires((usize(entry.stmt) < body.stmts.len()) && (graph.succ_first.len() == (body.stmts.len() + usize(1)))), ensures(!err.diagnostics.is_empty())) -> (err : YoError)
 )({
   mut(at) := entry.clone();
+  (mut(code) : Code) = entry.code;
   d := match(
     &entry.why,
     .Some(why) => {
@@ -1316,7 +1425,10 @@ explain :: (
           true => match(
             entry.ends,
             .Some(ends) => _outlived(body, graph, facts, trail, &at, ends, loan.*, holders),
-            .None => _conflict(body, graph, facts, trail, &at, loan.*, access, holders, named)
+            .None => if(_is_operands_alone(body, graph, holders, entry.stmt), {
+              code = Code.E0910;
+              _operands(body, graph, facts, &at, loan.*, access, holders)
+            }, _conflict(body, graph, facts, trail, &at, loan.*, access, holders, named))
           )
         ),
         .Refused(what, by) => match(
@@ -1331,6 +1443,6 @@ explain :: (
     },
     .None => _Draft.new(&_at(body, entry.stmt), String.from("The borrow checker refuses this, and says no reason: this is a fault of the compiler."))
   );
-  with_code(&format_error_messages_with_help(&d.entries, &d.help), _code_constant(entry.code))
+  with_code(&format_error_messages_with_help(&d.entries, &d.help), _code_constant(code))
 });
 export(explain);

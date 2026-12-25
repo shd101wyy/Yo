@@ -76,6 +76,7 @@
 { lower_recorded, declare_clauses, declare_promise, note_citation, is_clause_check, lower_clause_check } :: import("./lowered.yo");
 { module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand } :: import("./roots.yo");
 { lower_suspend } :: import("./suspend.yo");
+{ has_opaque_result, note_result } :: import("./results.yo");
 // ---------------------------------------------------------------------------
 // The knob and the counts
 // ---------------------------------------------------------------------------
@@ -956,7 +957,9 @@ _register :: (fn(ensures(g_registered)) -> unit)({
 });
 /// Whether a body holds what the loans pass reads: a `ref` statement, or a
 /// local whose type has an origin position. Under `YO_YIR=loans` a body
-/// with neither is counted "skipped: no loan".
+/// with neither is counted "skipped: no loan", unless it returns an
+/// `Impl(...)`: its callers read what that holds from the body
+/// (`note_result`).
 _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(0)))) -> (holds : bool))({
   (mut(i) : usize) = usize(0);
   while(i < body.locals.len(), i = (i + usize(1)), {
@@ -1259,7 +1262,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
             _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None);
           });
         },
-        ((g_level == u8(1)) && !_holds_a_loan(&built.body)) => _count(String.from("skipped: no loan")),
+        ((g_level == u8(1)) && !_holds_a_loan(&built.body) && !has_opaque_result(&built.body)) => _count(String.from("skipped: no loan")),
         true => {
           (valid : bool) = _validated(&built.body, &spec.root);
           if(!valid, {
@@ -1270,6 +1273,9 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
             return(());
           });
           _count(String.from("lowered"));
+          if(borrow_facts_on() || pass_decides(), {
+            note_result(&built.body, .Some(ctor_origin_param_names));
+          });
           cond(
             pass_decides() => match(
               decide(&built.body, .Some(ctor_origin_param_names)),
@@ -1481,7 +1487,8 @@ _mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, en
 ///   whose hidden type is not known yet: `_open_reason`);
 /// - "skipped: abstract trial" (a definition-time trial of a generic body:
 ///   a local's type names an open type variable);
-/// - "skipped: no loan" (under `loans`, `_holds_a_loan` is false).
+/// - "skipped: no loan" (under `loans`, `_holds_a_loan` is false and the
+///   result is no `Impl(...)`).
 ///
 /// A body with a head no family lowers yet is counted
 /// "unlowered: <head>". A built body is validated (`_validated`). A fault

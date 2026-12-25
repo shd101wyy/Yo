@@ -209,3 +209,9 @@ the check of an impl member's signature against its trait's raises the same code
 last column names the definitions outside the list that use it, which for a raise are the call sites to edit.
 The list is a superset to read: a raise that also computes what the evaluator keeps loses its rejection and
 keeps the rest. It is printed, not stored, because the tree checker still changes; `--summary` counts by file.
+
+`result-holds-*` (2026-12-25) are about what an `Impl(...)` result holds, which the pass reads from the callee's
+body (LOAN_FACTS_PASS §4.6): the accepted ones lend a local to a callee that copies it, or change a place the result
+does not hold, for a future, a closure and a generator; each has a twin where the result does hold the place. The
+tree checker refuses the two accepted generators, `result-holds-none-generator` and
+`result-holds-one-parameter-generator`.
