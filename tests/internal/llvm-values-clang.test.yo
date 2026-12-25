@@ -52,6 +52,7 @@ test("llvm values: the functions of values.yo give the C backend's answers", {
   mut(p) := new_printer();
   mut(names) := ArrayList(String).new();
   mut(wanted) := String.new();
+  mut(left) := usize(0);
   (mut(i) : usize) = usize(0);
   while(i < all.len(), i = (i + usize(1)), {
     name := String.from(all(i).name);
@@ -61,13 +62,21 @@ test("llvm values: the functions of values.yo give the C backend's answers", {
     for(&program.bodies, body => {
       if(body.name == name, {
         printed = (printed + usize(1));
-        match(print_body(&mut p, body, name.as_str()), .Ok(_) => (), .Err(why) => assert(false, `${name} is not printed: ${why_name(why.why)}: ${why.detail}`));
+        match(
+          print_body(&mut p, body, name.as_str()),
+          .Ok(_) => (),
+          .Err(why) => {
+            println(`${name} is not printed: ${why_name(why.why)}: ${why.detail}`);
+            left = (left + usize(1));
+          }
+        );
       });
     });
     assert(printed == usize(1), `${name} has ${printed} bodies`);
     names.push(name);
   });
   assert(!names.is_empty(), "there is no case");
+  assert(left == usize(0), `${left} functions are not printed`);
   // Removed when it is dropped, once its three files are.
   dir := io.await(TempDir.new(io)).unwrap();
   half := `${dir.path()}/half.c`;
