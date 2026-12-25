@@ -1,0 +1,527 @@
+//! Lean terms in the kernel's store: the proposition an obligation states, over
+//! Lean core's own declarations, and the proof term of a certificate.
+//!
+//! The proposition of a graph with the variables `x1 .. xn`, the premises
+//! `p1 .. pk` and the goal `g` is
+//!
+//!     ∀ x1 .. xn, p1 = true → .. → pk = true → g = true
+//!
+//! where a machine integer is a `BitVec w`, a truth value a `Bool`, and each
+//! operator the core function with its SMT-LIB meaning (`BitVec.smtUDiv`, which
+//! is all ones for a zero divisor, and the rest alike).
+{ ArrayList } :: import("std/collections/array-list");
+{ BigNat } :: import("std/big-nat");
+{ Store, ANONYMOUS, EMPTY, ZERO, T_PI, T_LAM } :: import("../../kernel/store.yo");
+{ NONE } :: import("../../kernel/tables.yo");
+{ dotted } :: import("../../kernel/native.yo");
+{ Scratch, bind } :: import("../../kernel/subst.yo");
+{ Z } :: import("./num.yo");
+{ Lin } :: import("./simplex.yo");
+{ Item, Cert, F_HYP, F_EQ, F_ITE, F_CMP, F_SIGN, F_MODU, F_MODS } :: import("./search.yo");
+{
+  Graph,
+  Node,
+  N_BVAR,
+  N_BLIT,
+  N_NOT,
+  N_AND,
+  N_OR,
+  N_BEQ,
+  N_BITE,
+  N_EQ,
+  N_VAR,
+  N_LIT,
+  N_ITE,
+  N_NEG,
+  N_BNOT,
+  N_SHL,
+  N_ASHR,
+  N_ZEXT,
+  N_EXT
+} :: import("./graph.yo");
+/// The names of Lean core that a proposition or a proof names by itself.
+CORE_NAMES :: [
+  "Nat",
+  "Bool",
+  "Bool.true",
+  "Bool.false",
+  "Eq",
+  "Eq.refl",
+  "BitVec",
+  "BitVec.ofNat",
+  "BitVec.toNat",
+  "Bool.not",
+  "Bool.and",
+  "Bool.or",
+  "Decidable.decide",
+  "instDecidableEqBool",
+  "instDecidableEqBitVec",
+  "cond",
+  "BitVec.slt",
+  "BitVec.sle",
+  "BitVec.ult",
+  "BitVec.ule",
+  "BitVec.add",
+  "BitVec.sub",
+  "BitVec.mul",
+  "BitVec.neg",
+  "BitVec.not",
+  "BitVec.and",
+  "BitVec.or",
+  "BitVec.xor",
+  "BitVec.smtUDiv",
+  "BitVec.umod",
+  "BitVec.smtSDiv",
+  "BitVec.srem",
+  "BitVec.shiftLeft",
+  "BitVec.ushiftRight",
+  "BitVec.sshiftRight",
+  "BitVec.setWidth",
+  "BitVec.signExtend",
+  "BitVec.extractLsb'",
+  "Int",
+  "Int.ofNat",
+  "Int.negSucc",
+  "List.nil",
+  "List.cons",
+  "Lean.RArray.leaf",
+  "Lean.RArray.branch"
+];
+/// The names of `scripts/lean-slice/Yo/Lia.lean` that a proof names. The
+/// constructors of `Nd` and `Fact` are in the order of the `N_` and `F_` numbers.
+_NODES :: [
+  "unk",
+  "bvar",
+  "blit",
+  "not",
+  "and",
+  "or",
+  "beq",
+  "bite",
+  "slt",
+  "sle",
+  "ult",
+  "ule",
+  "eq",
+  "var",
+  "lit",
+  "ite",
+  "add",
+  "sub",
+  "mul",
+  "neg",
+  "not'",
+  "and'",
+  "or'",
+  "xor'",
+  "udiv",
+  "umod",
+  "sdiv",
+  "srem",
+  "shl",
+  "lshr",
+  "ashr",
+  "zext",
+  "sext",
+  "ext"
+];
+_FACTS :: ["base", "pos", "hyp", "cmp", "sign", "modu", "mods", "zero", "eq", "ite"];
+/// The operators of two integers, or of one, from `N_ADD` on.
+_BITS :: [
+  "add",
+  "sub",
+  "mul",
+  "neg",
+  "not",
+  "and",
+  "or",
+  "xor",
+  "smtUDiv",
+  "umod",
+  "smtSDiv",
+  "srem",
+  "shiftLeft",
+  "ushiftRight",
+  "sshiftRight"
+];
+/// What an obligation is in Lean.
+Statement :: struct(
+  prop : u32,
+  /// The variables and the premises as free variables, outermost first.
+  _vars : ArrayList(u32),
+  _from : usize,
+  /// The value of each node.
+  _values : ArrayList(u32)
+);
+/// The constant `name` of the namespace `space` at level 0, or at none.
+_const :: (fn(st : &mut Store, space : &str, name : &str, ensures(st.term(r).a != ANONYMOUS)) -> (r : u32))({
+  (mut(n) : u32) = dotted(st, space);
+  for(name.split("."), part => {
+    n = st.name_lit(n, part);
+  });
+  st.constant(n, EMPTY)
+});
+/// A constant with one universe parameter, at 0 or 1.
+_at_level :: (fn(st : &mut Store, name : &str, one : bool, ensures(st.term(r).a != ANONYMOUS)) -> (r : u32))({
+  n := dotted(st, name);
+  l := if(one, st.level_succ(ZERO), ZERO);
+  ls := st.list1(l);
+  st.constant(n, ls)
+});
+_core :: (fn(st : &mut Store, name : &str, ensures(st.term(r).a != ANONYMOUS)) -> (r : u32))({
+  n := dotted(st, name);
+  st.constant(n, EMPTY)
+});
+_app :: (fn(generic(N : usize), st : &mut Store, f : u32, xs : Array(u32, N), ensures((N == usize(0)) || (r != f))) -> (r : u32))({
+  (mut(t) : u32) = f;
+  for(xs, x => {
+    t = st.app(t, x);
+  });
+  t
+});
+_nat :: (fn(st : &mut Store, n : u32, ensures(st.is_nat(r))) -> (r : u32))(st.nat_small(u64(n)));
+_int_term :: (fn(st : &mut Store, z : &Z, ensures(!st.is_nat(r))) -> (r : u32))(
+  if(z.neg, {
+    // `Int.negSucc n` is `-n - 1`.
+    n := st.nat(z.mag.sub(&BigNat.one()));
+    f := _core(st, "Int.negSucc");
+    st.app(f, n)
+  }, {
+    n := st.nat(z.mag.clone());
+    f := _core(st, "Int.ofNat");
+    st.app(f, n)
+  })
+);
+_truth_term :: (fn(st : &mut Store, b : bool, ensures(!st.is_nat(r))) -> (r : u32))(_core(st, if(b, "Bool.true", "Bool.false")));
+_bits :: (fn(st : &mut Store, w : u32, ensures(!st.is_nat(r))) -> (r : u32))({
+  f := _core(st, "BitVec");
+  n := _nat(st, w);
+  st.app(f, n)
+});
+/// `a = b` in the type `ty`.
+_eq :: (fn(st : &mut Store, ty : u32, a : u32, b : u32, ensures(st.term(r).b == b)) -> (r : u32))({
+  f := _at_level(st, "Eq", true);
+  _app(st, f, [ty, a, b])
+});
+/// `t = true`.
+_holds :: (fn(st : &mut Store, t : u32, ensures(st.term(r).a != t)) -> (r : u32))({
+  ty := _core(st, "Bool");
+  yes := _truth_term(st, true);
+  _eq(st, ty, t, yes)
+});
+/// The value of node `n`, over the values of the nodes before it.
+_value :: (fn(st : &mut Store, g : &Graph, vs : &ArrayList(u32), n : Node, ensures(usize(r) < st.term_count())) -> (r : u32))({
+  a := if((n.op >= N_NOT) && (n.op != N_LIT) && (n.op != N_VAR), vs(usize(n.a)), NONE);
+  b := if((n.op >= N_AND) && (n.op != N_LIT) && (n.op != N_VAR) && (usize(n.b) < vs.len()), vs(usize(n.b)), NONE);
+  cond(
+    (n.op == N_BLIT) => _truth_term(st, n.a == u32(1)),
+    (n.op == N_LIT) => {
+      f := _core(st, "BitVec.ofNat");
+      w := _nat(st, n.w);
+      v := st.nat_small(n.lit);
+      _app(st, f, [w, v])
+    },
+    (n.op == N_NOT) => {
+      f := _core(st, "Bool.not");
+      st.app(f, a)
+    },
+    (n.op == N_AND) => {
+      f := _core(st, "Bool.and");
+      _app(st, f, [a, b])
+    },
+    (n.op == N_OR) => {
+      f := _core(st, "Bool.or");
+      _app(st, f, [a, b])
+    },
+    ((n.op == N_BEQ) || (n.op == N_EQ)) => {
+      // `decide (a = b)` with core's own decision procedure.
+      ty := if(n.op == N_BEQ, _core(st, "Bool"), _bits(st, n.v));
+      p := _eq(st, ty, a, b);
+      by := if(n.op == N_BEQ, {
+        f := _core(st, "instDecidableEqBool");
+        _app(st, f, [a, b])
+      }, {
+        f := _core(st, "instDecidableEqBitVec");
+        w := _nat(st, n.v);
+        _app(st, f, [w, a, b])
+      });
+      f := _core(st, "Decidable.decide");
+      _app(st, f, [p, by])
+    },
+    ((n.op == N_BITE) || (n.op == N_ITE)) => {
+      ty := if(n.op == N_BITE, _core(st, "Bool"), _bits(st, n.w));
+      f := _at_level(st, "cond", true);
+      _app(st, f, [ty, a, b, vs(usize(n.c))])
+    },
+    (n.op < N_EQ) => {
+      f := _const(st, "BitVec", _NODES(usize(n.op)));
+      w := _nat(st, n.v);
+      _app(st, f, [w, a, b])
+    },
+    (n.op == N_EXT) => {
+      f := _core(st, "BitVec.extractLsb'");
+      v := _nat(st, n.v);
+      lo := _nat(st, n.b);
+      w := _nat(st, n.w);
+      _app(st, f, [v, lo, w, a])
+    },
+    (n.op >= N_ZEXT) => {
+      f := _core(st, if(n.op == N_ZEXT, "BitVec.setWidth", "BitVec.signExtend"));
+      v := _nat(st, n.v);
+      w := _nat(st, n.w);
+      _app(st, f, [v, w, a])
+    },
+    true => {
+      f := _const(st, "BitVec", _BITS(usize(n.op - N_ITE) - usize(1)));
+      w := _nat(st, n.w);
+      one := _app(st, f, [w, a]);
+      cond(
+        _is_unary(n.op) => one,
+        ((n.op >= N_SHL) && (n.op <= N_ASHR)) => {
+          // The core shifts take a natural number of places.
+          t := _core(st, "BitVec.toNat");
+          by := _app(st, t, [w, b]);
+          st.app(one, by)
+        },
+        true => st.app(one, b)
+      )
+    }
+  )
+});
+_is_unary :: (fn(op : u8, ensures(r == ((op == N_NEG) || (op == N_BNOT)))) -> (r : bool))((op == N_NEG) || (op == N_BNOT));
+/// The proposition of `g`.
+state :: (fn(st : &mut Store, sc : &mut Scratch, g : &Graph, ensures(!st.term(r.prop).has_fvar && (r._values.len() == g.nodes.len()))) -> (r : Statement))({
+  mut(vars) := ArrayList(u32).new();
+  mut(vs) := ArrayList(u32).new();
+  for(&g.nodes, n0 => {
+    n := n0.*;
+    v := if((n.op == N_VAR) || (n.op == N_BVAR), {
+      ty := if(n.op == N_VAR, _bits(st, n.w), _core(st, "Bool"));
+      x := st.name_lit(ANONYMOUS, "x");
+      name := st.name_of_num(x, u64(n.a));
+      f := st.fvar(name, u8(0), ty, NONE);
+      vars.push(f);
+      f
+    }, _value(st, g, &vs, n));
+    vs.push(v);
+  });
+  from := vars.len();
+  for(&g.premises, p => {
+    ty := _holds(st, vs(usize(p.*)));
+    h := st.name_lit(ANONYMOUS, "h");
+    f := st.fvar(h, u8(0), ty, NONE);
+    vars.push(f);
+  });
+  goal := _holds(st, vs(usize(g.goal)));
+  prop := bind(st, sc, T_PI, &vars, goal, false);
+  Statement(prop : prop, _vars : vars, _from : from, _values : vs)
+});
+_lia :: (fn(st : &mut Store, name : &str, ensures(st.term(r).a != ANONYMOUS)) -> (r : u32))(_const(st, "Yo.Lia", name));
+/// The table of `leaves` as an `RArray`: the entries from `lo` up to `hi`.
+_table :: (fn(st : &mut Store, ty : u32, leaves : &ArrayList(u32), lo : usize, hi : usize, requires((lo < hi) && (hi <= leaves.len())), ensures(usize(r) < st.term_count())) -> (r : u32))(
+  if((hi - lo) == usize(1), {
+    f := _at_level(st, "Lean.RArray.leaf", false);
+    _app(st, f, [ty, leaves(lo)])
+  }, {
+    mid := ((lo + hi) / usize(2));
+    a := _table(st, ty, leaves, lo, mid);
+    b := _table(st, ty, leaves, mid, hi);
+    f := _at_level(st, "Lean.RArray.branch", false);
+    p := _nat(st, u32(mid));
+    _app(st, f, [ty, p, a, b])
+  })
+);
+_node :: (fn(st : &mut Store, n : Node, ensures(usize(r) < st.term_count())) -> (r : u32))({
+  f := _const(st, "Yo.Lia.Nd", _NODES(usize(n.op)));
+  w := _nat(st, n.w);
+  v := _nat(st, n.v);
+  a := _nat(st, n.a);
+  b := _nat(st, n.b);
+  c := _nat(st, n.c);
+  cond(
+    (n.op == N_BVAR) => f,
+    (n.op == N_BLIT) => {
+      t := _truth_term(st, n.a == u32(1));
+      st.app(f, t)
+    },
+    (n.op == N_NOT) => st.app(f, a),
+    (n.op <= N_BEQ) => _app(st, f, [a, b]),
+    (n.op == N_BITE) => _app(st, f, [a, b, c]),
+    (n.op <= N_EQ) => _app(st, f, [v, a, b]),
+    (n.op == N_VAR) => st.app(f, w),
+    (n.op == N_LIT) => {
+      l := st.nat_small(n.lit);
+      _app(st, f, [w, l])
+    },
+    (n.op == N_ITE) => _app(st, f, [w, a, b, c]),
+    (n.op == N_EXT) => _app(st, f, [w, v, b, a]),
+    (n.op >= N_ZEXT) => _app(st, f, [w, v, a]),
+    _is_unary(n.op) => _app(st, f, [w, a]),
+    true => _app(st, f, [w, a, b])
+  )
+});
+_form :: (fn(st : &mut Store, l : &Lin, ensures(usize(r) < st.term_count())) -> (r : u32))({
+  c := _int_term(st, &l.c);
+  end := _lia(st, "Lin.c");
+  (mut(t) : u32) = st.app(end, c);
+  more := _lia(st, "Lin.t");
+  (mut(i) : usize) = l.terms.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    k := _int_term(st, &l.terms(i).k);
+    a := _nat(st, l.terms(i).atom);
+    t = _app(st, more, [k, a, t]);
+  });
+  t
+});
+_list :: (fn(st : &mut Store, ty : u32, xs : &ArrayList(u32), ensures(usize(r) < st.term_count())) -> (r : u32))({
+  nil := _at_level(st, "List.nil", false);
+  (mut(t) : u32) = st.app(nil, ty);
+  cons := _at_level(st, "List.cons", false);
+  (mut(i) : usize) = xs.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    t = _app(st, cons, [ty, xs(i), t]);
+  });
+  t
+});
+/// One summand. `cases` holds the numbers of the cases around it, outermost
+/// first; the checker counts them from the innermost.
+_item :: (fn(st : &mut Store, x : &Item, cases : &ArrayList(u32), ensures(usize(r) < st.term_count())) -> (r : u32))({
+  f := _const(st, "Yo.Lia.Fact", _FACTS(usize(x.kind)));
+  free := (x.kind >= F_SIGN);
+  c := if(free, _int_term(st, &x.c), st.nat(x.c.mag.clone()));
+  h := st.app(f, c);
+  cond(
+    (x.kind == F_HYP) => {
+      at := match(cases.index_of(&x.i), .Some(k) => (cases.len() - usize(1) - k), .None => __yo_panic("lean: a case that is not open"));
+      n := _nat(st, u32(at));
+      st.app(h, n)
+    },
+    ((x.kind == F_CMP) || (x.kind == F_SIGN) || (x.kind == F_MODU) || (x.kind == F_MODS)) => {
+      i := _nat(st, x.i);
+      st.app(h, i)
+    },
+    ((x.kind == F_EQ) || (x.kind == F_ITE)) => {
+      i := _nat(st, x.i);
+      s := _truth_term(st, x.k == u32(1));
+      _app(st, h, [i, s])
+    },
+    true => {
+      i := _nat(st, x.i);
+      k := _nat(st, x.k);
+      _app(st, h, [i, k])
+    }
+  )
+});
+_cert :: (fn(st : &mut Store, c : &Rc(Cert), cases : &mut ArrayList(u32), ensures(cases.len() == old(cases.len()))) -> (r : u32))(
+  match(
+    c,
+    Rc(.Goal) => _lia(st, "Cert.goal"),
+    Rc(.Prem(at)) => {
+      f := _lia(st, "Cert.prem");
+      k := _nat(st, at.*);
+      st.app(f, k)
+    },
+    Rc(.Split(node, yes, no)) => {
+      f := _lia(st, "Cert.split");
+      i := _nat(st, node.*);
+      a := _cert(st, yes, cases);
+      b := _cert(st, no, cases);
+      _app(st, f, [i, a, b])
+    },
+    Rc(.Ne(node, signed, id, greater, less)) => {
+      f := _lia(st, "Cert.ne");
+      i := _nat(st, node.*);
+      s := _truth_term(st, signed.*);
+      cases.push(id.*);
+      a := _cert(st, greater, cases);
+      b := _cert(st, less, cases);
+      _ := cases.pop();
+      _app(st, f, [i, s, a, b])
+    },
+    Rc(.Cut(form, id, yes, no)) => {
+      f := _lia(st, "Cert.cut");
+      l := _form(st, form);
+      cases.push(id.*);
+      a := _cert(st, yes, cases);
+      b := _cert(st, no, cases);
+      _ := cases.pop();
+      _app(st, f, [l, a, b])
+    },
+    Rc(.Sum(items)) => {
+      f := _lia(st, "Cert.sum");
+      mut(xs) := ArrayList(u32).new();
+      for(items, x => {
+        t := _item(st, x, cases);
+        xs.push(t);
+      });
+      ty := _lia(st, "Fact");
+      l := _list(st, ty, &xs);
+      st.app(f, l)
+    }
+  )
+);
+/// The proof term of `s.prop` that the certificate `c` gives.
+prove_term :: (fn(st : &mut Store, sc : &mut Scratch, g : &Graph, s : &Statement, c : &Rc(Cert), ensures(!st.term(r).has_fvar)) -> (r : u32))({
+  n := g.nodes.len();
+  node_ty := _lia(st, "Nd");
+  val_ty := _lia(st, "Val");
+  bool_val := _lia(st, "Val.bool");
+  bits_val := _lia(st, "Val.bv");
+  mut(nodes) := ArrayList(u32).new();
+  mut(values) := ArrayList(u32).new();
+  for(g.nodes.indices(), i => {
+    nd := g.nodes(i);
+    t := _node(st, nd);
+    nodes.push(t);
+    v := if(nd.w == u32(0), st.app(bool_val, s._values(i)), {
+      w := _nat(st, nd.w);
+      _app(st, bits_val, [w, s._values(i)])
+    });
+    values.push(v);
+  });
+  table := _table(st, node_ty, &nodes, usize(0), n);
+  vals := _table(st, val_ty, &values, usize(0), n);
+  // Each value is what its node says: by definition.
+  dnil := _lia(st, "dnil");
+  (mut(defs) : u32) = _app(st, dnil, [table, vals]);
+  dcons := _lia(st, "dcons");
+  refl := _at_level(st, "Eq.refl", true);
+  for(g.nodes.indices(), i => {
+    at := _nat(st, u32(i));
+    same := _app(st, refl, [val_ty, values(i)]);
+    defs = _app(st, dcons, [table, vals, at, same, defs]);
+  });
+  nat_ty := _core(st, "Nat");
+  pnil := _lia(st, "pnil");
+  pcons := _lia(st, "pcons");
+  (mut(prems) : u32) = st.app(pnil, vals);
+  mut(ids) := ArrayList(u32).new();
+  for(&g.premises, p => {
+    t := _nat(st, p.*);
+    ids.push(t);
+  });
+  (mut(rest) : u32) = {
+    none := ArrayList(u32).new();
+    _list(st, nat_ty, &none)
+  };
+  cons := _at_level(st, "List.cons", false);
+  (mut(k) : usize) = ids.len();
+  while(k > usize(0), {
+    k = (k - usize(1));
+    prems = _app(st, pcons, [vals, ids(k), rest, s._vars(s._from + k), prems]);
+    rest = _app(st, cons, [nat_ty, ids(k), rest]);
+  });
+  mut(cases) := ArrayList(u32).new();
+  cert := _cert(st, c, &mut cases);
+  bool_ty := _core(st, "Bool");
+  yes := _truth_term(st, true);
+  computed := _app(st, refl, [bool_ty, yes]);
+  f := _lia(st, "prove");
+  size := _nat(st, u32(n));
+  goal := _nat(st, g.goal);
+  body := _app(st, f, [size, table, vals, rest, goal, cert, defs, prems, computed]);
+  bind(st, sc, T_LAM, &s._vars, body, false)
+});
+export(CORE_NAMES, Statement, state, prove_term);

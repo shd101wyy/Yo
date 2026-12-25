@@ -58,7 +58,7 @@ _logging_alloc :: (fn(ticket : usize, size : usize, align : usize) -> ?*void)({
   level := unsafe(r.*.level);
   p := unsafe(
     match(
-      child.vtable.*.alloc(child.ctx, size, align),
+      child.raw_vtable().*.alloc(child.raw_ctx(), size, align),
       .Some(q) => {
         registry.count_alloc(s, size);
         Option(*void).Some(q)
@@ -82,7 +82,7 @@ _logging_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) 
       s := registry.enter(ticket, _STALE_FREE);
       child := unsafe(_record(s).*.child);
       level := unsafe(_record(s).*.level);
-      unsafe(child.vtable.*.free(child.ctx, .Some(p), size, align));
+      unsafe(child.raw_vtable().*.free(child.raw_ctx(), .Some(p), size, align));
       unsafe(registry.count_free(s, size));
       unsafe(registry.leave(s));
       cond(
@@ -104,7 +104,7 @@ _logging_realloc :: (fn(ticket : usize, ptr : ?*void, old_size : usize, new_size
       level := unsafe(r.*.level);
       q := unsafe(
         match(
-          child.vtable.*.realloc(child.ctx, .Some(p), old_size, new_size, align),
+          child.raw_vtable().*.realloc(child.raw_ctx(), .Some(p), old_size, new_size, align),
           .Some(m) => {
             registry.count_resize(s, old_size, new_size);
             Option(*void).Some(m)

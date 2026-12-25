@@ -1889,8 +1889,7 @@ expr_info_table_retain_keys :: (fn(table : &ExprInfoTable, keep : &HashSet(usize
 //
 // Maps a method-CALL expr id → the resolved method's `Func` type. Populated
 // during method dispatch (evaluator/calls/function.yo, where the resolved
-// `method_info.method_ty` is known) and read by the flowability R3 check
-// (types/flowability.yo) as a FALLBACK when the `.`/2 method-callee sub-expr
+// `method_info.method_ty` is known) and read as a FALLBACK when the `.`/2 method-callee sub-expr
 // has no ExprInfo of its own. The callee node is never annotated with the
 // method Func type, and writing it INTO that node's ExprInfo is destructive
 // (the node's ExprInfo means property/field-access info — doing so regressed
@@ -3135,6 +3134,44 @@ fid_fully_specialized :: (fn(fid : &String) -> bool)({
   calls := match(g_fid_rtcalls.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
   (specs > usize(0)) && (specs >= calls)
 });
+// The type a function's body evaluated to, kept past its module's ExprInfo
+// table. A call of a function that declares an `Impl(...)` result reads the
+// callee's body stamp to say what the result hides (calls/function.yo).
+// `check` gives each demand-loaded module its own table and drops it when the
+// module is done, so a call that another module evaluates found no stamp, took
+// the callee for a function still being evaluated and left its result bare,
+// where `compile`, with one table, resolved it
+// (issues/fixed/2026-12-25-under-check-a-call-of-an-imported-function-keeps-its-impl-result-unresolved.md).
+// The loader keeps the stamp's type here while the table is alive
+// (`summarize_function_bodies`), for the functions that declare such a result.
+(g_function_body_results : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+/// Keep `body_ty` as the type the body of function `fid` evaluated to.
+note_function_body_result :: (
+  fn(fid : &String, body_ty : &TypeValue, ensures(g_function_body_results.with(m => m.len()) >= old(g_function_body_results.with(m => m.len())))) -> unit
+)({
+  key := fid.clone();
+  kept := Rc.clone(body_ty.*);
+  _old := g_function_body_results.with_mut({ key, kept }(m) => m.insert(key.clone(), Rc.clone(&kept)));
+});
+/// The type the body of function `fid` evaluated to, when its module's
+/// evaluation kept it (`note_function_body_result`).
+function_body_result :: (fn(fid : &String, ensures(r.is_none() || (g_function_body_results.with(m => m.len()) > usize(0)))) -> (r : Option(TypeValue)))(
+  g_function_body_results.with({ fid : &fid.* }(m) => m.get(fid).cloned())
+);
+/// Forget the kept body results of `fids` (`mm_invalidate_document`: the
+/// functions of a module that is evaluated afresh).
+purge_function_body_results :: (
+  fn(fids : &ArrayList(String), ensures(g_function_body_results.with(m => m.len()) <= old(g_function_body_results.with(m => m.len())))) -> unit
+)({
+  (i : usize) = usize(0);
+  while(i < fids.len(), i = (i + usize(1)), {
+    gone := fids(i).clone();
+    _r := g_function_body_results.with_mut({ gone }(m) => m.remove(&gone));
+  });
+});
+/// How many body results are kept (the LSP plateau probe, and
+/// `YO_DEBUG_BODY_SUMMARY`).
+function_body_result_count :: (fn(ensures(n == g_function_body_results.with(m => m.len()))) -> (n : usize))(g_function_body_results.with(m => m.len()));
 // Lowering side-table: the node a call was rewritten to (e.g. a runtime cast →
 // its `__yo_as` node), keyed by the call's expr id. Codegen lowers such a
 // call ONLY via `ExprInfo.lowered_to` (generation.yo) — but that per-pass
@@ -3358,6 +3395,7 @@ scope_variables :: (fn(key : ExprId, env : &Environment, name : &String) -> Arra
 );
 export(scope_variables);
 export(note_stripped_statement, is_stripped_statement, emitted_block_statements, note_mut_lend_value, is_mut_lend_value);
+export(note_function_body_result, function_body_result, purge_function_body_results, function_body_result_count);
 export(Path, PathCollection, path_collection_new, path_collection_of_name, set_name_path_sharing);
 export(path_contains_path, path_conflicts_with_path, path_collection_conflicts_with_path_collection);
 export(ControlFlowKind, ControlFlowFlags);

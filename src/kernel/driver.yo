@@ -227,10 +227,16 @@ _decl_name :: (fn(st : &Store, d : &Decl, ensures(r.len() > usize(0))) -> (r : S
     .Inductives(b) => if(b.types.is_empty(), String.from("an empty block"), name_text(st, b.types(usize(0)).head.name))
   )
 );
+/// A checked environment, with what was said of the file it came from.
+_Checked :: struct(ck : Checker, rep : Report);
 /// Checks the export `src`. `allowed` lists the axioms it may state, each as its
 /// parts with dots between them, or is `.None` for any. A part with a dot in it,
 /// or a number, cannot be listed: such an axiom is not one a list can mean.
 check_export :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures((r.line == usize(0)) || !src.is_empty())) -> (r : Report))({
+  { ck : _, rep } := _check(src, allowed);
+  rep
+});
+_check :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures((r.rep.line == usize(0)) || !src.is_empty())) -> (r : _Checked))({
   mut(rep) := Report.new();
   mut(ck) := Checker.new(Store.new());
   nat := Native.new(&mut ck);
@@ -288,6 +294,36 @@ check_export :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), 
   rep.exporter = rd.exporter.clone();
   rep.lean = rd.lean.clone();
   rep.format = rd.format.clone();
-  rep
+  _Checked(ck : ck, rep : rep)
 });
-export(name_text, Report, check_export);
+/// An export that was checked and stays in memory, so that further
+/// propositions about its constants can be judged.
+Session :: struct(ck : Checker, rep : Report);
+impl(
+  Session,
+  /// Checks the export `src` as `check_export` does, and keeps it when it is
+  /// accepted. Otherwise the answer is what was found.
+  open : (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures(match(&r, .Ok(s) => (s.rep.verdict() == Verdict.Accepted), .Err(e) => (e.verdict() != Verdict.Accepted)))) -> (r : Result(Self, Report)))({
+    { ck, rep } := _check(src, allowed);
+    if(rep.verdict() == Verdict.Accepted, .Ok(Self(ck : ck, rep : rep)), .Err(rep))
+  }),
+  /// Judges whether `proof` proves the proposition `prop`, as a theorem of the
+  /// export would be judged. Both are terms of `ck.st`. Nothing is added to the
+  /// environment. A free variable is refused: it would be an assumption that the
+  /// proposition does not show.
+  judge : (fn(self : &mut Self, prop : u32, proof : u32, ensures(r.is_err() || !(self.ck.st.term(prop).has_fvar || self.ck.st.term(proof).has_fvar))) -> (r : Result(unit, KernelError)))({
+    if(self.ck.st.term(prop).has_fvar || self.ck.st.term(proof).has_fvar, {
+      return(.Err(.FreeVariable));
+    });
+    self.ck.start(EMPTY);
+    l := try(self.ck.universe(prop));
+    if(!level_is_zero(&self.ck.st, l), {
+      return(.Err(.TheoremNotProp));
+    });
+    ty := try(self.ck.check(proof));
+    if(try(self.ck.def_eq(ty, prop)), .Ok(()), .Err(.DeclTypeMismatch))
+  }),
+  /// How many judgements the last `judge` took: the same on every machine.
+  steps : (fn(self : &Self, ensures(r == self.ck._steps)) -> (r : u64))(self.ck._steps)
+);
+export(name_text, Report, Session, check_export);

@@ -46,6 +46,7 @@
 { set_lookup_assoc_const } :: import("../../types/substitution.yo");
 { EvalValue } :: import("../../value.yo");
 { AstExpr } :: import("../../expr.yo");
+{ Token } :: import("../../token.yo");
 { canonical_module_path, debug_knob, set_current_owner, owner_logs_enabled, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { RefCell } :: import("std/sync/refcell");
@@ -642,6 +643,27 @@ get_type_trait_methods_for_type :: (
     .None => ArrayList(MethodEntry).new()
   )
 );
+/// The key of a method call's site: the method name's source position
+/// (`module:row:col`), which every clone of the body shares.
+bound_method_site :: (fn(method_tok : &Token, ensures(site.len() > usize(3))) -> (site : String))(
+  `${method_tok.*.*.module_path.*}:${method_tok.*.*.row.to_string()}:${method_tok.*.*.column.to_string()}`
+);
+/// Per site of `g_bound_method_sites` (calls/function.yo), the member's signature as the one bound
+/// that has it gives it (`Iterator(Item := T)`'s `next` returns `Option(T)`);
+/// `.None` where two bounds do.
+(g_bound_member_sigs : RefCell(HashMap(String, Option(TypeValue)))) = RefCell(HashMap(String, Option(TypeValue))).new(HashMap(String, Option(TypeValue)).new());
+/// The signature of the member that the call of the method named at `method_tok`
+/// reaches through a bound, over the variables of the generic body the call is
+/// in. `.None` for a receiver whose type is no type parameter, and where two
+/// bounds have the member.
+bound_member_sig :: (fn(method_tok : &Token) -> Option(TypeValue))(
+  g_bound_member_sigs.with({ site : bound_method_site(method_tok) }(m) => m.get(site.clone()).cloned()).unwrap_or(.None)
+);
+/// Record what `bound_member_sig` answers for the call at `site`.
+note_bound_member_sig :: (fn(site : String, sig : Option(TypeValue), ensures(!g_bound_member_sigs.with(m => m.is_empty()))) -> unit)(
+  g_bound_member_sigs.with_mut({ site, sig }(m) => m.insert(site.clone(), sig.clone()))
+);
+export(bound_method_site, bound_member_sig, note_bound_member_sig);
 /// PROVISIONAL (in-flight) trait-method entries. While
 /// `try_to_implement_trait_with_arguments_by_trait_type` evaluates an impl's
 /// member expressions, a member body that calls back into the impl's own
@@ -1059,6 +1081,9 @@ register_trait_method_contracts :: (
 /// written at trait-field evaluation (types/trait.yo), in either member order.
 (_trait_observer_shaped : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 (_trait_clause_read : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// The members a clause of some trait's member calls on a `Self`-typed
+/// parameter, by name alone.
+(_clause_read_labels : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 /// Record that the member `label` of `trait_id` has an observer's signature.
 note_trait_observer_shaped :: (fn(trait_id : &String, label : &String) -> unit)({
   key := (trait_id.clone() + String.from("::") + label.clone());
@@ -1068,7 +1093,10 @@ note_trait_observer_shaped :: (fn(trait_id : &String, label : &String) -> unit)(
 note_trait_clause_read :: (fn(trait_id : &String, label : &String) -> unit)({
   key := (trait_id.clone() + String.from("::") + label.clone());
   _trait_clause_read.with_mut({ key }(s) => s.insert(key.clone()));
+  _clause_read_labels.with_mut({ label : label.clone() }(s) => s.insert(label));
 });
+/// Whether a clause of some trait's member calls a member `label` on `Self`.
+is_label_read_by_trait_clause :: (fn(label : &String, ensures(!r || _clause_read_labels.with(s => (s.len() > usize(0))))) -> (r : bool))(_clause_read_labels.with({ label : &label.* }(s) => s.contains(label)));
 /// Whether the member `label` of `trait_id` is an observer (OB1).
 trait_member_is_observer :: (fn(trait_id : &String, label : &String) -> bool)({
   key := (trait_id.clone() + String.from("::") + label.clone());
@@ -1307,6 +1335,7 @@ export(
   register_trait_method_contracts,
   note_trait_observer_shaped,
   note_trait_clause_read,
+  is_label_read_by_trait_clause,
   trait_member_is_observer,
   trait_method_requires,
   trait_method_ensures,

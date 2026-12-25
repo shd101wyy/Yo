@@ -196,6 +196,7 @@ pragma(Pragma.AllowUnsafe);
   expr_info_capture_type,
   has_any_control_flow,
   some_resolution,
+  function_body_result,
   record_spec_instantiation,
   expr_info_index_trait_ptr_type,
   note_lent_temporary,
@@ -251,7 +252,7 @@ pragma(Pragma.AllowUnsafe);
   evaluate_origin_argument
 } :: import("../types/function.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
-{ D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
+{ D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow } :: import("../exprs/assignment.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, with_notes_at, YoError, note_diagnostic_of_token } :: import("../../error.yo");
 { is_std_module_path, unsafe_region_admits } :: import("../memory-safety.yo");
@@ -3358,7 +3359,9 @@ specialized_body_result :: (fn(spec_func_id : &String) -> Option(TypeValue))({
 /// the module whose evaluation evaluated the body, and `check` drops that table
 /// when the module finishes; a call in a later module that the cache serves
 /// reads the specialization's record instead (`specialized_body_result`), so it
-/// gets the resolution the call that minted it got. `.None` when neither holds.
+/// gets the resolution the call that minted it got; a function that is no
+/// specialization has what its own module kept of its body
+/// (`function_body_result`). `.None` when none holds.
 specialized_body_type :: (fn(ctx : &EvalContext, fvd : &Rc(FuncValData)) -> Option(TypeValue))({
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&fvd.*.*.body)),
@@ -3373,7 +3376,7 @@ specialized_body_type :: (fn(ctx : &EvalContext, fvd : &Rc(FuncValData)) -> Opti
       );
       Option(TypeValue).Some(bt)
     },
-    .None => specialized_body_result(&fvd.*.*.func_id)
+    .None => match(specialized_body_result(&fvd.*.*.func_id), .Some(of_instance) => Option(TypeValue).Some(of_instance), .None => function_body_result(&fvd.*.*.func_id))
   )
 });
 /// Specializations minted while a recording is open
@@ -10024,9 +10027,6 @@ try_to_call_function_with_arguments :: (
         )
       );
       try(require_valid_ref_argument_places(&vrf_param_is_ref.*.items, &vrf_param_is_owning.*.items, vrf_future_callee, ast_expr_id(expr), &vrf_param_labels.*.items, &adjusted_args, &caller_env_m, ctx));
-      // A raw-pointer-carrying argument the callee can store through a `&mut`
-      // argument must outlive that place.
-      try(require_raw_ptr_arguments_outlive_written_places(&vrf_param_is_ref.*.items, expr, &adjusted_args, &match(func_type, Rc(.Func({ result : _ })) => Option(AstExpr).None, _ => Option(AstExpr).Some(Rc.clone(callee_expr.*))), &caller_env_m, ctx));
       // A closure value's call lends the closure itself (its receiver,
       // decision 38 B): it joins the overlap test.
       try(require_capture_borrow_exclusivity(&vrf_param_is_ref.*.items, &vrf_param_is_owning.*.items, &adjusted_args, match(func_type, Rc(.Func({ result : _ })) => Option(AstExpr).None, _ => Option(AstExpr).Some(Rc.clone(callee_expr.*))), &caller_env_m, ctx));

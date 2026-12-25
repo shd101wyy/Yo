@@ -1,0 +1,377 @@
+//! A module built through the writer interface (`src/codegen/llvm/writer.yo`)
+//! that uses every instruction, attribute and constant the writer has. Its
+//! text is `program.ll` beside this file; `program.c` is the C half, which
+//! calls each function and says what is wrong
+//! (`tests/internal/llvm-writer.test.yo`, `tests/internal/llvm-text-clang.test.yo`).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+import("std/math");
+{
+  IrType,
+  I1,
+  I8,
+  I16,
+  I32,
+  I64,
+  I128,
+  IrValue,
+  IrFn,
+  IrSig,
+  AbiAttr,
+  Slot,
+  FnAttr,
+  BinaryOp,
+  IntCompare,
+  FloatCompare,
+  OverflowOp,
+  SwitchCase,
+  Writer
+} :: import("../../src/codegen/llvm/writer.yo");
+/// A slot with no ABI attribute.
+_plain :: (fn(ty : IrType) -> Slot)(Slot(ty : ty, abi : AbiAttr.None));
+_no_attrs :: (fn() -> ArrayList(FnAttr))(ArrayList(FnAttr).new());
+/// The signature of plain slots.
+_sig :: (fn(w : &mut Writer, params : ArrayList(IrType), result : IrType) -> IrSig)({
+  mut(slots) := ArrayList(Slot).new();
+  for(&params, p => slots.push(_plain(p.*)));
+  w.signature(&slots, _plain(result), false)
+});
+/// Declare and begin `name`.
+_begin :: (fn(w : &mut Writer, name : &str, params : ArrayList(IrType), result : IrType) -> IrFn)({
+  sig := _sig(w, params, result);
+  f := w.declare_fn(name, sig, &_no_attrs());
+  w.begin_fn(f);
+  f
+});
+/// `i64 yo_sum(ptr data, i64 n)`: a loop over locals in memory, a call of a
+/// function that does not return behind an overflow check.
+_sum :: (fn(w : &mut Writer) -> unit)({
+  params := ArrayList(Slot).from([_plain(IrType.Ptr), _plain(I32)]);
+  panic_sig := w.signature(&params, _plain(IrType.Void), false);
+  on_overflow := w.declare_fn("yo_test_panic", panic_sig, &ArrayList(FnAttr).from([FnAttr.NoReturn, FnAttr.Cold]));
+  message := w.bytes_data(String.from("the sum \"overflows\"\u0000").as_bytes(), usize(1));
+  _begin(w, "yo_sum", ArrayList(IrType).from([IrType.Ptr, I64]), I64);
+  data := w.param(u32(0));
+  n := w.param(u32(1));
+  zero := w.const_int(I64, i64(0));
+  one := w.const_int(I64, i64(1));
+  eight := w.const_int(I64, i64(8));
+  total := w.emit_alloca(usize(8), usize(8));
+  at := w.emit_alloca(usize(8), usize(8));
+  w.emit_store(zero, total, usize(8));
+  w.emit_store(zero, at, usize(8));
+  head := w.new_block();
+  body := w.new_block();
+  next := w.new_block();
+  overflow := w.new_block();
+  done := w.new_block();
+  w.emit_br(head);
+  w.start_block(head);
+  i := w.emit_load(I64, at, usize(8));
+  more := w.emit_compare_int(IntCompare.SLt, i, n);
+  w.emit_cond_br(more, body, done);
+  w.start_block(body);
+  by := w.emit_binary(BinaryOp.Mul, i, eight);
+  element := w.emit_index(data, by);
+  x := w.emit_load(I64, element, usize(8));
+  before := w.emit_load(I64, total, usize(8));
+  sum := w.emit_overflow(OverflowOp.Add, true, before, x);
+  w.emit_cond_br(sum.overflowed, overflow, next);
+  w.start_block(next);
+  w.emit_store(sum.value, total, usize(8));
+  i1 := w.emit_binary(BinaryOp.Add, i, one);
+  w.emit_store(i1, at, usize(8));
+  w.emit_br(head);
+  w.start_block(overflow);
+  line := w.const_int(I32, i64(42));
+  w.emit_call(on_overflow, &ArrayList(IrValue).from([message, line]));
+  w.emit_unreachable();
+  w.start_block(done);
+  r := w.emit_load(I64, total, usize(8));
+  w.emit_ret(r);
+  w.end_fn();
+});
+/// `void yo_make(ptr sret, i64 a, i8 signext b)` writes the C struct
+/// `{ int64_t a; int32_t b; int64_t c; }` with `c` the sum of the others, by
+/// way of a zeroed local.
+_make :: (fn(w : &mut Writer) -> unit)({
+  out := Slot(ty : IrType.Ptr, abi : AbiAttr.SRet(usize(24), usize(8)));
+  small := Slot(ty : I8, abi : AbiAttr.SignExt);
+  sig := w.signature(&ArrayList(Slot).from([out, _plain(I64), small]), _plain(IrType.Void), false);
+  f := w.declare_fn("yo_make", sig, &_no_attrs());
+  w.begin_fn(f);
+  local := w.emit_alloca(usize(24), usize(8));
+  size := w.const_int(I64, i64(24));
+  zero := w.const_int(I8, i64(0));
+  w.emit_memset(local, usize(8), zero, size);
+  a := w.param(u32(1));
+  b := w.emit_int_cast(w.param(u32(2)), I32, true);
+  field_a := w.emit_offset(local, usize(0));
+  w.emit_store(a, field_a, usize(8));
+  field_b := w.emit_offset(local, usize(8));
+  w.emit_store(b, field_b, usize(4));
+  wide := w.emit_int_cast(b, I64, true);
+  c := w.emit_binary(BinaryOp.Add, a, wide);
+  field_c := w.emit_offset(local, usize(16));
+  w.emit_store(c, field_c, usize(8));
+  w.emit_memcpy(w.param(u32(0)), usize(8), local, usize(8), size);
+  w.emit_ret_void();
+  w.end_fn();
+});
+/// `i32 yo_classify(i32)`: 1 for 7, 2 for -1 (written 4294967295), a trap
+/// for 99, else 0.
+_classify :: (fn(w : &mut Writer) -> unit)({
+  _begin(w, "yo_classify", ArrayList(IrType).from([I32,]), I32);
+  seven := w.new_block();
+  minus := w.new_block();
+  dead := w.new_block();
+  other := w.new_block();
+  c7 := w.const_int(I32, i64(7));
+  c_minus := w.const_decimal(I32, "4294967295");
+  c99 := w.const_int(I32, i64(99));
+  w.emit_switch(
+    w.param(u32(0)),
+    other,
+    &ArrayList(SwitchCase).from([SwitchCase(value : c7, target : seven), SwitchCase(value : c_minus, target : minus), SwitchCase(value : c99, target : dead)])
+  );
+  w.start_block(seven);
+  one := w.const_int(I32, i64(1));
+  w.emit_ret(one);
+  w.start_block(minus);
+  two := w.const_int(I32, i64(2));
+  w.emit_ret(two);
+  w.start_block(dead);
+  w.emit_trap();
+  w.start_block(other);
+  zero := w.const_zero(I32);
+  w.emit_ret(zero);
+  w.end_fn();
+});
+/// `yo_ops_i32(a, b, out)` stores the result of every integer operator, and
+/// `yo_ops_f64(a, b, out)` of every floating-point one, in the order the enum
+/// lists them.
+_operators :: (fn(w : &mut Writer) -> unit)({
+  _begin(w, "yo_ops_i32", ArrayList(IrType).from([I32, I32, IrType.Ptr]), IrType.Void);
+  a := w.param(u32(0));
+  b := w.param(u32(1));
+  mut(results) := ArrayList(IrValue).new();
+  integer := ArrayList(BinaryOp).from(
+    [
+      BinaryOp.Add,
+      BinaryOp.Sub,
+      BinaryOp.Mul,
+      BinaryOp.UDiv,
+      BinaryOp.SDiv,
+      BinaryOp.URem,
+      BinaryOp.SRem,
+      BinaryOp.Shl,
+      BinaryOp.LShr,
+      BinaryOp.AShr,
+      BinaryOp.And,
+      BinaryOp.Or,
+      BinaryOp.Xor
+    ]
+  );
+  for(&integer, op => results.push(w.emit_binary(op.*, a, b)));
+  results.push(w.emit_neg(a));
+  results.push(w.emit_not(a));
+  compares := ArrayList(IntCompare).from(
+    [
+      IntCompare.Eq,
+      IntCompare.Ne,
+      IntCompare.ULt,
+      IntCompare.ULe,
+      IntCompare.UGt,
+      IntCompare.UGe,
+      IntCompare.SLt,
+      IntCompare.SLe,
+      IntCompare.SGt,
+      IntCompare.SGe
+    ]
+  );
+  for(&compares, op => {
+    bit := w.emit_compare_int(op.*, a, b);
+    results.push(w.emit_int_cast(bit, I32, false));
+  });
+  checked := ArrayList(OverflowOp).from([OverflowOp.Add, OverflowOp.Sub, OverflowOp.Mul]);
+  for(&checked, op => {
+    signed := w.emit_overflow(op.*, true, a, b);
+    results.push(w.emit_int_cast(signed.overflowed, I32, false));
+    unsigned := w.emit_overflow(op.*, false, a, b);
+    fits := w.emit_not(unsigned.overflowed);
+    results.push(w.emit_int_cast(fits, I32, false));
+  });
+  for(results.indices(), i => {
+    place := w.emit_offset(w.param(u32(2)), i * usize(4));
+    w.emit_store(results(i), place, usize(4));
+  });
+  w.emit_ret_void();
+  w.end_fn();
+  _begin(w, "yo_ops_f64", ArrayList(IrType).from([IrType.Double, IrType.Double, IrType.Ptr]), IrType.Void);
+  x := w.param(u32(0));
+  y := w.param(u32(1));
+  mut(floats) := ArrayList(IrValue).new();
+  floating := ArrayList(BinaryOp).from([BinaryOp.FAdd, BinaryOp.FSub, BinaryOp.FMul, BinaryOp.FDiv, BinaryOp.FRem]);
+  for(&floating, op => floats.push(w.emit_binary(op.*, x, y)));
+  floats.push(w.emit_neg(x));
+  float_compares := ArrayList(FloatCompare).from([FloatCompare.Eq, FloatCompare.Ne, FloatCompare.Lt, FloatCompare.Le, FloatCompare.Gt, FloatCompare.Ge]);
+  for(&float_compares, op => {
+    bit := w.emit_compare_float(op.*, x, y);
+    floats.push(w.emit_int_to_float(bit, IrType.Double, false));
+  });
+  short := w.emit_float_cast(x, IrType.Float);
+  floats.push(w.emit_float_cast(short, IrType.Double));
+  tenth := w.const_f32(f32(0.1));
+  floats.push(w.emit_float_cast(tenth, IrType.Double));
+  constants := ArrayList(f64).from([f64(0.1), f64(-0.0), f64(5.0e-324), f64(1.0e-310), f64.INFINITY, f64(1.7976931348623157e308)]);
+  for(&constants, c => floats.push(w.const_f64(c.*)));
+  for(floats.indices(), i => {
+    place := w.emit_offset(w.param(u32(2)), i * usize(8));
+    w.emit_store(floats(i), place, usize(8));
+  });
+  w.emit_ret_void();
+  w.end_fn();
+});
+/// The conversions between an integer, a float and an address, and 128 bits.
+_conversions :: (fn(w : &mut Writer) -> unit)({
+  _begin(w, "yo_to_i32", ArrayList(IrType).from([IrType.Double,]), I32);
+  s := w.emit_float_to_int(w.param(u32(0)), I32, true);
+  w.emit_ret(s);
+  w.end_fn();
+  _begin(w, "yo_to_u32", ArrayList(IrType).from([IrType.Float,]), I32);
+  u := w.emit_float_to_int(w.param(u32(0)), I32, false);
+  w.emit_ret(u);
+  w.end_fn();
+  _begin(w, "yo_from_i64", ArrayList(IrType).from([I64,]), IrType.Double);
+  d := w.emit_int_to_float(w.param(u32(0)), IrType.Double, true);
+  w.emit_ret(d);
+  w.end_fn();
+  // The high half of a 64 by 64 bit product, by way of 128 bits, plus the low
+  // half of the largest 128-bit number, which is -1.
+  _begin(w, "yo_mul_high", ArrayList(IrType).from([I64, I64]), I64);
+  a := w.emit_int_cast(w.param(u32(0)), I128, false);
+  b := w.emit_int_cast(w.param(u32(1)), I128, false);
+  product := w.emit_binary(BinaryOp.Mul, a, b);
+  by := w.const_int(I128, i64(64));
+  shifted := w.emit_binary(BinaryOp.LShr, product, by);
+  max := w.const_decimal(I128, "340282366920938463463374607431768211455");
+  less := w.emit_binary(BinaryOp.Add, shifted, max);
+  high := w.emit_int_cast(less, I64, false);
+  w.emit_ret(high);
+  w.end_fn();
+  // The address one byte on, by way of an integer; null for null.
+  _begin(w, "yo_next_byte", ArrayList(IrType).from([IrType.Ptr,]), IrType.Ptr);
+  p := w.param(u32(0));
+  null := w.const_null();
+  is_null := w.emit_compare_int(IntCompare.Eq, p, null);
+  empty := w.new_block();
+  full := w.new_block();
+  w.emit_cond_br(is_null, empty, full);
+  w.start_block(empty);
+  w.emit_ret(null);
+  w.start_block(full);
+  n := w.emit_ptr_to_int(p, I64);
+  one := w.const_int(I64, i64(1));
+  n1 := w.emit_binary(BinaryOp.Add, n, one);
+  q := w.emit_int_to_ptr(n1);
+  w.emit_ret(q);
+  w.end_fn();
+});
+/// Calls: `zeroext` and `signext` both ways, an indirect one, a variadic one,
+/// one that returns a struct in registers, and a C object by its symbol.
+_calls :: (fn(w : &mut Writer) -> unit)({
+  zero_ext := Slot(ty : I1, abi : AbiAttr.ZeroExt);
+  sign_ext := Slot(ty : I16, abi : AbiAttr.SignExt);
+  less := w.signature(&ArrayList(Slot).from([sign_ext, sign_ext]), zero_ext, false);
+  yo_less := w.declare_fn("yo_less", less, &_no_attrs());
+  w.begin_fn(yo_less);
+  is_less := w.emit_compare_int(IntCompare.SLt, w.param(u32(0)), w.param(u32(1)));
+  w.emit_ret(is_less);
+  w.end_fn();
+  // i64 yo_apply(int64_t (*f)(int64_t), i64 x): f(f(x)), counted in the C
+  // object `yo_test_count`.
+  unary := _sig(w, ArrayList(IrType).from([I64,]), I64);
+  count := w.extern_data("yo_test_count");
+  _begin(w, "yo_apply", ArrayList(IrType).from([IrType.Ptr, I64]), I64);
+  once := w.emit_call_indirect(w.param(u32(0)), unary, &ArrayList(IrValue).from([w.param(u32(1)),])).unwrap();
+  twice := w.emit_call_indirect(w.param(u32(0)), unary, &ArrayList(IrValue).from([once,])).unwrap();
+  old_count := w.emit_load(I32, count, usize(4));
+  two := w.const_int(I32, i64(2));
+  new_count := w.emit_binary(BinaryOp.Add, old_count, two);
+  w.emit_store(new_count, count, usize(4));
+  w.emit_ret(twice);
+  w.end_fn();
+  // ptr yo_less_address(): the address of a function of this file.
+  _begin(w, "yo_less_address", ArrayList(IrType).new(), IrType.Ptr);
+  address := w.fn_address(yo_less);
+  w.emit_ret(address);
+  w.end_fn();
+  // i32 yo_print(ptr out, i64 n, i32 x, double y) formats with the variadic
+  // `yo_test_print` of the C half.
+  print_params := ArrayList(Slot).from([_plain(IrType.Ptr), _plain(I64), _plain(IrType.Ptr)]);
+  print := w.signature(&print_params, _plain(I32), true);
+  yo_test_print := w.declare_fn("yo_test_print", print, &_no_attrs());
+  format := w.bytes_data(String.from("%d|%.2f|%%\n\u0000").as_bytes(), usize(1));
+  _begin(w, "yo_print", ArrayList(IrType).from([IrType.Ptr, I64, I32, IrType.Double]), I32);
+  written := w.emit_call(yo_test_print, &ArrayList(IrValue).from([w.param(u32(0)), w.param(u32(1)), format, w.param(u32(2)), w.param(u32(3))])).unwrap();
+  w.emit_ret(written);
+  w.end_fn();
+});
+/// The shapes System V x86-64 gives a struct: `byval` on the stack, two
+/// registers as `{ i64, i32 }`, two floats as a vector.
+_system_v :: (fn(w : &mut Writer) -> unit)({
+  copy := Slot(ty : IrType.Ptr, abi : AbiAttr.ByVal(usize(24), usize(8)));
+  total := w.signature(&ArrayList(Slot).from([copy,]), _plain(I64), false);
+  yo_total := w.declare_fn("yo_total", total, &_no_attrs());
+  w.begin_fn(yo_total);
+  s := w.param(u32(0));
+  a := w.emit_load(I64, s, usize(8));
+  at_c := w.emit_offset(s, usize(16));
+  c := w.emit_load(I64, at_c, usize(8));
+  sum := w.emit_binary(BinaryOp.Add, a, c);
+  w.emit_ret(sum);
+  w.end_fn();
+  pair := w.struct_type(&ArrayList(IrType).from([I64, I32]));
+  to_pair := _sig(w, ArrayList(IrType).from([I64,]), pair);
+  yo_test_pair := w.declare_fn("yo_test_pair", to_pair, &_no_attrs());
+  _begin(w, "yo_pair", ArrayList(IrType).from([I64,]), pair);
+  got := w.emit_call(yo_test_pair, &ArrayList(IrValue).from([w.param(u32(0)),])).unwrap();
+  first := w.emit_extract(got, u32(0));
+  second := w.emit_extract(got, u32(1));
+  slot := w.emit_alloca(usize(16), usize(8));
+  negated := w.emit_neg(first);
+  w.emit_store(negated, slot, usize(8));
+  at_second := w.emit_offset(slot, usize(8));
+  w.emit_store(second, at_second, usize(4));
+  result := w.emit_load(pair, slot, usize(8));
+  w.emit_ret(result);
+  w.end_fn();
+  two_floats := w.vector_type(u32(2), IrType.Float);
+  _begin(w, "yo_swap_floats", ArrayList(IrType).from([two_floats,]), two_floats);
+  room := w.emit_alloca(usize(8), usize(4));
+  w.emit_store(w.param(u32(0)), room, usize(4));
+  x := w.emit_load(IrType.Float, room, usize(4));
+  at_y := w.emit_offset(room, usize(4));
+  y := w.emit_load(IrType.Float, at_y, usize(4));
+  w.emit_store(y, room, usize(4));
+  w.emit_store(x, at_y, usize(4));
+  swapped := w.emit_load(two_floats, room, usize(4));
+  w.emit_ret(swapped);
+  w.end_fn();
+});
+/// The whole module. `system_v` adds the functions whose ABI is System V
+/// x86-64's alone.
+build_program :: (fn(system_v : bool) -> Writer)({
+  mut(w) := Writer.new();
+  _sum(&mut w);
+  _make(&mut w);
+  _classify(&mut w);
+  _operators(&mut w);
+  _conversions(&mut w);
+  _calls(&mut w);
+  if(system_v, {
+    _system_v(&mut w);
+  });
+  w
+});
+export(build_program);

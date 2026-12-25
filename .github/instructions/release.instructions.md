@@ -22,7 +22,7 @@ description: "Use when cutting, resuming or publishing a Yo release: the green-b
 
     Send `tag_name` on every draft PATCH (a body-only PATCH resets it to `untagged-…`, and the publish job finds the draft by `tag_name == "v<version>" and .draft`). Re-read it and confirm `draft: true`.
 - **Update `plans/ROADMAP.md` right after publishing, in a docs PR.**
-  - Remove the release's row from the "Now" table and update the `Last published:` line (version, date, release-notes link); the roadmap keeps no table of shipped releases.
+  - Remove the release's row from the "Now" table, and its "piece by piece" list, and update the `Last published:` line (version, date, release-notes link); the roadmap keeps no table of shipped releases.
   - Move each item that slipped to the next release's row, and update its plan doc's status line in the same PR.
   - Bump the `**Updated**` date.
   - Keep the table in one piece: a blank line under its header ends it, and the rows render as text.

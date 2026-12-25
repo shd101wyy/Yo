@@ -1,6 +1,8 @@
 # VERDICTS-133 — the raw-pointer flow rule judges `Allocator` and `Io` only for one release, then is deleted (design advisor Fable, 2026-12-23)
 
-Status: **Adopted 2026-12-23 by the coordinator, under the maintainer's standing delegation to Fable.** The first half lands with VERDICTS-112 Generation A (v0.2.93): `flow_rule_judges` (`src/types/utils.yo`), the raw iterators that borrow their collection, and the manual text. The deletion of the rule is Generation B's. The registry row is `VERDICTS-133` in `plans/DECISIONS.tsv`. The issues it answers are `issues/2026-12-23-an-allocator-or-io-stored-through-a-shared-receiver-outlives-its-state.md` (row 2, open until the deletion) and `issues/fixed/2026-12-23-a-raw-iterator-outlives-or-survives-a-change-of-its-collection.md` (row 7).
+**Landed in full, v0.2.94 (UA-B):** the rule is deleted (`flow_rule_judges`, the five gate sites, `require_raw_ptr_arguments_outlive_written_places`, and `is_flowable_expr` with its options, which had no other caller), and `Counting.allocator` takes `state : *Self`.
+
+Status: **Adopted 2026-12-23 by the coordinator, under the maintainer's standing delegation to Fable.** The first half lands with VERDICTS-112 Generation A (v0.2.93): `flow_rule_judges` (`src/types/utils.yo`), the raw iterators that borrow their collection, and the manual text. The deletion of the rule is Generation B's. The registry row is `VERDICTS-133` in `plans/DECISIONS.tsv`. The issues it answers are `issues/fixed/2026-12-23-an-allocator-or-io-stored-through-a-shared-receiver-outlives-its-state.md` (row 2, closed by the deletion) and `issues/fixed/2026-12-23-a-raw-iterator-outlives-or-survives-a-change-of-its-collection.md` (row 7).
 
 The ruling follows as delivered. Branch names and the binary `yo-r3f` are the lane's.
 

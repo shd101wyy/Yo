@@ -556,14 +556,21 @@ parameter, a field. A binding with no annotation is an error today
 (`issues/2026-11-21-an-unannotated-closure-binding-says-expected-a-function-type-got-and-names-no-type.md`), so no
 local has "the literal's type". The slot is opaque: one position `π` (§3).
 
-- **At the literal**, `relate` puts each capture position into `π`: a flow for a covariant one (a by-value
-  capture, a `&` capture of a type with no cell), an equality for an invariant one (the pointee of a `&mut`
-  capture, anything under a cell). So `{ s : &mut slot, rx : &x }` makes `slot`'s position and `π` one class and
-  sends what `rx` holds into it: `slot` holds what the body can store through `s`, from the literal on, whatever
-  the body does and whenever it runs. That is VERDICTS-37's capture-store join, and it needs nothing from the
-  body. `slot = .None` after the closure's last use empties the class (H3; `closure-push-capture-then-clear`).
-- **In the literal's body** each capture position is a named origin, and `known(N ⊆ M)` holds between every two
-  of them: the slot has already merged them, so a store from one capture through another is not N1. A per-call
+- **At the literal**, every capture position flows into `π`, and what the body can store goes from capture to capture:
+  a flow `N → M` for each pair of `capture_stores` (`relate.yo`). `M` is an invariant position (the pointee of a
+  `&mut` capture, anything in a cell); `N` is any other position but the own position of a `&mut`. So
+  `{ s : &mut slot, rx : &x }` sends what `rx` holds into `slot`: `slot` holds what the body can store through `s`,
+  from the literal on, whatever the body does and whenever it runs. That is VERDICTS-37's capture-store join, and it
+  needs nothing from the body. `slot = .None` after the closure's last use empties the class (H3;
+  `closure-push-capture-then-clear`).
+  - Corrected 2026-12-25: the first text made `M` and `π` one class. The loan of `slot` goes into `π`, so `slot` held
+    a `&mut` loan of itself and every read of it after the closure was C1 (12 rows of `tests/origins/`). The own
+    position of a `&mut` capture is no source because the closure lends that place again at each call: a reference
+    made through it that stayed in another capture would be alive beside the next lend.
+  - `M` and `π` are one class still where another path than the closure's reaches `M` (`Position.shared`): what a
+    cell holds changes beside the closure, and the closure holds what is put there after the literal (§7, row 21).
+- **In the literal's body** each capture position is a named origin, and `known(N ⊆ M)` holds for the same pairs: the
+  literal has made the flow, so a store from one capture through another is not N1. A per-call
   parameter into a capture is N1 (E0923), and a loan of a body local into one is N2 (E0912), as O-3 has them. A
   capture into the result is judged against the origins the slot's signature gives the result (the corpus row
   `closure-returns-capture`: E0923).
@@ -988,7 +995,7 @@ because the lanes and the build slots it takes are the ones the builder and the 
 | --- | --- | --- |
 | **now** | the pass never owns it (§6.6): method resolution, a compile-time value, a contract, `asm`, an internal error; a rule about a signature, a trait or a type | fixed where it is |
 | **wall** | the pass will own it, and a wall that fails closed is a few lines with no new rule | the wall now; B4 lifts it |
-| **lands** | the pass will own it, and a fix is written and READY before the v0.2.94 freeze | it lands; no successor is started. One that misses the freeze waits |
+| **lands** | the pass will own it, and a fix is written and READY before v0.2.94 is cut | it lands; no successor is started. One that misses the cut waits |
 | **waits** | the pass will own it, and the fix would be a new rule in `origin_of`, `return_check`, the look-ahead, the loop replay, the join table or the capture join | the issue doc, and a row in `tests/origins/unsound/` with its `expect`. It is a known issue in the notes of every release until B4 closes it |
 
 A waiting S1 costs a row, and the row is B2's gate: the pass must reject it, at the line the doc names. A
@@ -1017,13 +1024,13 @@ this file that finds it, applied by hand as in §7.
 | `an-element-read-out-of-a-list-is-taken-for-a-static-value` | lands | the call's result position and N3: no root set that can be empty |
 | `a-static-holder-in-a-loop-takes-what-its-source-is-given-later-in-the-loop` | lands | §6.4 and N3 |
 | `a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin` | lands | §7 row 3 |
-| `a-by-value-holder-parameter-is-returned-under-an-origin-it-does-not-have` | waits, unless a fix is READY by the freeze | §7 row 1: N1 |
+| `a-by-value-holder-parameter-is-returned-under-an-origin-it-does-not-have` | waits, unless a fix is READY by the v0.2.94 cut | §7 row 1: N1 |
 | `a-value-of-one-type-parameter-stored-as-another-is-no-flow-at-the-call` | waits | in the instance's body the positions of `T` and of `U` are two named origins (§4.6), and the store is N1 |
 | `a-closure-called-twice-moves-a-loan-between-its-captures-unseen` | waits | §5.6: the captures' positions are one class with the slot's, so there is no join to repeat |
 | `a-loan-stored-into-a-borrowed-cell-ends-at-the-cells-own-last-use` | waits | §5.1 V2: a class is live while any member's local is, and a `&` to a cell is an equality (§6.2) |
 | `a-mut-in-a-tuple-lent-to-a-call-keeps-the-store-from-its-target` | waits | `relate` on the tuple's type at the call: the `&mut` field's pointee is an equality with the target's position |
 
-Ten are fixed now, two get a wall, six land if READY by the freeze, five wait. The four rows marked "waits"
+Ten are fixed now, two get a wall, six land if READY by the cut, five wait. The four rows marked "waits"
 with no condition have no test of this file's rules yet: each needs its `unsound/` row, and the last three are
 candidates for a row of the ablation run (§8.3), because the rule that finds each is one this file states and
 nothing has executed.

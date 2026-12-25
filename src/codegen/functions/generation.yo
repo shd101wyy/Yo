@@ -29,7 +29,7 @@
 { is_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { is_target_posix, is_target_windows } :: import("../../target.yo");
 { get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
-{ declare_c_var_name, push_declared_scope, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value } :: import("../utils/index.yo");
+{ declare_c_var_name, push_declared_scope, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, handle_word_label, entry_param_c_value } :: import("../utils/index.yo");
 { FunctionGenerationContext } :: import("./context.yo");
 { check_opaque_result_record } :: import("../utils/record-check.yo");
 { generate_function_prototype, should_skip_function_codegen, _return_type_override, internal_function_linkage } :: import("./declarations.yo");
@@ -1166,9 +1166,9 @@ emit_io_native_definitions :: (fn(context : &mut CodeGenContext) -> unit)({
   });
   out.push_str(`${if(context.chunk_mode, String.new(), String.from("static "))}${vt_c} __yo_io_native_vtable = {\n${inits}};\n`.as_str());
   io_shell := resolve_struct_shell(&io);
-  ctx_ty := match(_io_field_type(&io_shell, "ctx"), .Some(t) => t, .None => t_unit());
-  io_body.push_str(`  io.${c_field_name(&io_shell, &String.from("ctx"))} = (${get_type_string(&ctx_ty, context)})__yo_async_loop_self_ptr();\n`.as_str());
-  io_body.push_str(`  io.${c_field_name(&io_shell, &String.from("vtable"))} = &__yo_io_native_vtable;\n`.as_str());
+  ctx_ty := match(_io_field_type(&io_shell, &handle_word_label(&io_shell, "ctx")), .Some(t) => t, .None => t_unit());
+  io_body.push_str(`  io.${c_field_name(&io_shell, &handle_word_label(&io_shell, "ctx"))} = (${get_type_string(&ctx_ty, context)})__yo_async_loop_self_ptr();\n`.as_str());
+  io_body.push_str(`  io.${c_field_name(&io_shell, &handle_word_label(&io_shell, "vtable"))} = &__yo_io_native_vtable;\n`.as_str());
   out.push_str(
     `static ${io_c.clone()} __yo_io_native(void) {
   ${io_c} io;
@@ -1180,13 +1180,13 @@ ${io_body}  return io;
   context.emitter.emit_string(&out);
 });
 /// The type of `io`'s runtime field `label`.
-_io_field_type :: (fn(io : &TypeValue, label : &(str, static)) -> Option(TypeValue))({
+_io_field_type :: (fn(io : &TypeValue, label : &String) -> Option(TypeValue))({
   fields := get_runtime_struct_fields(io);
   (i : usize) = usize(0);
   while(i < fields.len(), {
     match(
       fields.get(i).cloned(),
-      .Some(f) => if(f.label == label, {
+      .Some(f) => if(f.label == label.*, {
         return(Option(TypeValue).Some(f.ty.clone()));
       }),
       .None => ()

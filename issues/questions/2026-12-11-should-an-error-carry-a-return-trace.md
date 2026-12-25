@@ -2,7 +2,7 @@
 
 **Kind:** design question — an open decision, not a defect.
 
-**Status:** OPEN — surfaced 2026-12-11 by the audit of GitHub #2406 (`plans/verdicts/VERDICTS-108-audit-issues-2401-2406.md` §7.3). `ZIG_ADOPTION_CANDIDATES.md` Z2's verdict is "adopt together with `try`", written when `try` was ruled but not landed; `try(expr)` landed in v0.2.83, and nothing is scheduled. Z2 is not in the ROADMAP, `POST_VBD_PLAN.md` or `ERRORS_AS_VALUES.md`.
+**Status:** OPEN — surfaced 2026-12-11 by the audit of GitHub #2406 (`plans/verdicts/VERDICTS-108-audit-issues-2401-2406.md` §7.3). `ZIG_ADOPTION_CANDIDATES.md` Z2's verdict is "adopt together with `try`", written when `try` was ruled but not landed; `try(expr)` landed in v0.2.83, and nothing is scheduled. Z2 is unscheduled (`plans/ROADMAP.md`, "Not in 0.3.x").
 
 ## What happens
 
@@ -18,4 +18,4 @@ The panic-site plan changes what a trace is made of. [#2403's `SourceLocation`](
 
 ## Recommendation
 
-Option 2 after 0.3, designed together with J1 so the two share one `SourceLocation` list and one switch. It is the more valuable of this question's pair under errors as values: Zig's own claim is that it is the single best debugging feature of an error-value language, and `try` removed the one place a stack trace came from (an unwinding handler). It must not start before `caller_location()` (v0.2.88) and std's `loc` adoption (v0.2.89) have landed, since it builds on them, and the 0.3 freeze (v0.2.90) is full. Decide the concrete-`E` question first: a trace that only attaches to `AnyError` is a partial answer a reader will mistake for a full one. Z2's text in `ZIG_ADOPTION_CANDIDATES.md` is rewritten on the then-current machinery when it is taken up.
+Option 2 after 0.3, designed together with J1 so the two share one `SourceLocation` list and one switch. It is the more valuable of this question's pair under errors as values: Zig's own claim is that it is the single best debugging feature of an error-value language, and `try` removed the one place a stack trace came from (an unwinding handler). It must not start before `caller_location()` (v0.2.88) and std's `loc` adoption (v0.2.89) have landed, since it builds on them. Decide the concrete-`E` question first: a trace that only attaches to `AnyError` is a partial answer a reader will mistake for a full one. Z2's text in `ZIG_ADOPTION_CANDIDATES.md` is rewritten on the then-current machinery when it is taken up.
