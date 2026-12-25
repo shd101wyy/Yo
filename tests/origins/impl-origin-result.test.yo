@@ -291,3 +291,22 @@ comptime_expect_error(
   ),
   "in the places of origin `q`, which that origin does not name"
 );
+// A trait argument is said before any call, so it names no place that one call
+// is lent: `IoConv(&i32)` cannot be `IoOwned`'s when the method returns a loan of
+// `self`. A caller through a bound sees `U` alone, and `U` has no tie to `s`;
+// the loan facts of a call rest on this rule (`_is_elided_reference` in
+// `src/evaluator/loans/relate.yo`).
+IoConv :: (fn(comptime(U) : Type) -> comptime(Trait))(trait(conv : (fn(self : &Self) -> U)));
+IoOwned :: struct(n : i32);
+comptime_expect_error(
+  impl(IoOwned, IoConv(&i32)(conv : (fn(self : &Self) -> &i32)(&self.n))),
+  "never a place lent to one call"
+);
+IoView :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(n : &(i32, p)));
+impl(generic(p : Origin), IoView(p), IoConv(&(i32, p))(conv : (fn(self : &Self) -> &(i32, p))(&self.n.*)));
+io_conv_through :: (fn(generic(S : Type, U : Type), s : &S, where(S <: IoConv(U))) -> U)(s.conv());
+test("A trait argument names the impl's origin, and a bound's caller keeps it", {
+  x := i32(3);
+  (r : &(i32, x)) = io_conv_through(&IoView(x)(n : &x));
+  assert(r.* == i32(3), "the result outlives the holder, not `x`");
+});
