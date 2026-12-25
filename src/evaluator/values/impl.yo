@@ -8878,6 +8878,8 @@ evaluate_module_value :: (
       (fp_is_origin : bool) = false;
       // A `T : ?Sized` binder (decision 49) mints a variable of that kind.
       (fp_maybe_sized : bool) = false;
+      // The type a VALUE binder (`N : usize`) spells.
+      (value_kind_name : Option(String)) = Option(String).None;
       // Extract name: `T : Type` colon pair or plain atom `T`.
       (param_name_opt : Option(String)) = if(ast_expr_is_fn_call(&fp_expr) && ast_expr_is_fn_call_of(&fp_expr, BK_COLON, .Some(usize(2))), {
         colon_args2 := match(
@@ -8886,8 +8888,8 @@ evaluate_module_value :: (
           Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
         );
         lhs2 := match(colon_args2.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
-        // Register the binder's declared KIND, name-only (no evaluation —
-        // resolution happens purely in _build_def_time_body_env; see
+        // The binder's declared KIND, name-only (no evaluation, resolution
+        // happens purely in _build_def_time_body_env; see
         // resolve_some_binder_kind in types/creators.yo). Only value-binder
         // kinds matter, so `: Type` is skipped.
         rhs2 := match(colon_args2.get(usize(1)).cloned(), .Some(e) => e, .None => make_err_expr());
@@ -8923,7 +8925,7 @@ evaluate_module_value :: (
             fp_is_origin = true;
           }, {
             if(rhs2_name != "Type", {
-              register_some_binder_kind(ast_expr_token(&lhs2).*.value.*.clone(), frame_lvl, &rhs2_name);
+              value_kind_name = Option(String).Some(rhs2_name);
               forall_value_binders.push(ast_expr_token(&lhs2).*.value.*.clone());
             });
           });
@@ -8941,6 +8943,7 @@ evaluate_module_value :: (
       // Create a SomeT for this parameter.
       fp_kind := if(fp_maybe_sized, t_maybe_sized_kind(), t_type());
       some_ty := t_some_t_of_kind(&param_name_str, frame_lvl, &fp_kind);
+      match(&value_kind_name, .Some(vk_n) => match(&some_ty, Rc(.SomeT({ id : vk_id })) => register_some_binder_kind(vk_id, vk_n), _ => ()), .None => ());
       tv := create_type_value(&some_ty);
       // Add TypeVal(SomeT) to forall_env so receiver type evaluation sees it.
       add_variable_to_env(
@@ -9480,12 +9483,8 @@ evaluate_module_value :: (
     // clearing an unregistered name is a no-op, so type binders are fine).
     {
       (sbk_i : usize) = usize(0);
-      while(sbk_i < forall_names.len(), {
-        match(
-          forall_names.get(sbk_i).cloned(),
-          .Some(sbk_n) => clear_some_binder_kind(&sbk_n, frame_lvl),
-          .None => ()
-        );
+      while(sbk_i < forall_some_types.len(), {
+        match(forall_some_types.get(sbk_i).cloned(), .Some(Rc(.SomeT({ id : sbk_id }))) => clear_some_binder_kind(&sbk_id), _ => ());
         sbk_i = (sbk_i + usize(1));
       });
     };

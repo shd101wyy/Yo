@@ -94,7 +94,7 @@
 { is_io_async_call, is_io_await_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
-{ t_unit, t_type, t_usize, t_comptime_int, t_comptime_float, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions } :: import("../../types/creators.yo");
+{ t_unit, t_type, t_usize, t_comptime_int, t_comptime_float, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions, some_binder_kind_name, resolve_some_binder_kind } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
 { EvalValue, EvalValueNode, FuncValData, type_of_eval_value, is_type_val, is_unknown_val, is_func_val, is_module_val, create_runtime_unknown_val_with_name, lookup_enum_cfid, shared_values, value_cell_new } :: import("../../value.yo");
 { stable_module_id, stable_func_id, private_member_blocked, private_field_blocked, debug_knob, parse_raw_int, is_temp_variable_name } :: import("../../utils.yo");
@@ -137,13 +137,13 @@
   rprobe_stats_on,
   enclosing_instance
 } :: import("../context.yo");
-{ is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
+{ is_never_type, is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_is_sized, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
-{ check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text } :: import("../values/integer.yo");
+{ check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text, adopt_comptime_slot_type } :: import("../values/integer.yo");
 { type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, is_label_read_by_trait_clause, MethodEntry, bound_method_site, note_bound_member_sig } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -185,7 +185,7 @@
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
 { place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_blanket_providers, find_generic_impl_method_entries } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
-{ as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, _evaluate_argument, bound_self_type } :: import("./helper.yo");
+{ settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, _evaluate_argument, bound_self_type } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { specialized_base_of, check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
@@ -3923,26 +3923,31 @@ _rre_reevaluate_return_type :: (
 )(
   match(
     get_func_return_type_expr(func_id.clone()),
-    .Some(rre_expr) => {
-      rre_prev_fnty := ctx.is_evaluating_function_type;
-      ctx.is_evaluating_function_type = true;
-      rre_prev_self := ctx.self_type.clone();
-      match(
-        _rre_dot_receiver_type(callee, ctx),
-        .Some(rre_rs) => {
-          ctx.self_type = Option(TypeValue).Some(rre_rs);
-        },
-        .None => ()
-      );
-      rre_out := ArrayList(TypeValue).new();
-      _trial_eval_ret_type_expr(clone_expr_fresh_ids(&rre_expr), call_env, ctx, &mut rre_out);
-      ctx.is_evaluating_function_type = rre_prev_fnty;
-      ctx.self_type = rre_prev_self;
-      rre_out.get(usize(0)).cloned()
-    },
+    .Some(rre_expr) => _rre_reevaluate_signature_type(&rre_expr, callee, call_env, ctx),
     .None => Option(TypeValue).None
   )
 );
+/// The type `type_expr`, a type expression of the callee's signature, has in
+/// the call's bound env (`_rre_reevaluate_return_type`).
+_rre_reevaluate_signature_type :: (
+  fn(type_expr : &AstExpr, callee : &AstExpr, call_env : &Environment, ctx : &mut EvalContext, ensures(ctx.is_evaluating_function_type == old(ctx.is_evaluating_function_type))) -> Option(TypeValue)
+)({
+  rre_prev_fnty := ctx.is_evaluating_function_type;
+  ctx.is_evaluating_function_type = true;
+  rre_prev_self := ctx.self_type.clone();
+  match(
+    _rre_dot_receiver_type(callee, ctx),
+    .Some(rre_rs) => {
+      ctx.self_type = Option(TypeValue).Some(rre_rs);
+    },
+    .None => ()
+  );
+  rre_out := ArrayList(TypeValue).new();
+  _trial_eval_ret_type_expr(clone_expr_fresh_ids(type_expr), call_env, ctx, &mut rre_out);
+  ctx.is_evaluating_function_type = rre_prev_fnty;
+  ctx.self_type = rre_prev_self;
+  rre_out.get(usize(0)).cloned()
+});
 /// Resolve unresolved Array `length_var`s in `ty` by structurally matching it
 /// against the concrete `self_ty` (the receiver of a `comptime(Self)` method).
 /// Wherever `ty` has `Array(_, _, lvar)` with a non-empty `lvar` and `self_ty`
@@ -8857,49 +8862,6 @@ _scratch_len_binding :: (fn(se : &Environment, name : &String) -> Option(String)
     .None => Option(String).None
   )
 });
-/// Is every type variable still unresolved in `t` (in the
-/// `type_contains_some_type` sense) a `generic(...)` binder the CALLER has in
-/// scope and has not bound: its name is a variable of `env` whose value is
-/// that very SomeT (same id)? Inside a generic caller's definition-time trial
-/// such a binder is rigid. Binding the callee's binder to it is what the
-/// name-match arm already does for a whole-type parameter (`v : U` with a `T`
-/// argument binds `U := T`). A fresh placeholder (a `.None` literal's
-/// payload variable, a callee's own binder) is not a caller binder, so it is
-/// still left to the later fallbacks.
-_fv_type_vars_are_callers_binders :: (fn(env : &Environment, t : &TypeValue) -> bool)({
-  somes := get_all_some_types(t);
-  match(t, Rc(.SomeT({ id : _ })) => somes.push(Rc.clone(t)), _ => ());
-  (any_open : bool) = false;
-  (si : usize) = usize(0);
-  while(si < somes.len(), {
-    st := match(somes.get(si).cloned(), .Some(s) => s, .None => t_unit());
-    si = (si + usize(1));
-    if(!type_contains_some_type(&st), {
-      continue;
-    });
-    any_open = true;
-    (is_caller_binder : bool) = match(
-      st,
-      Rc(.SomeT({ id : st_id, name : st_name })) => {
-        vars := get_variables_from_env(env, &st_name);
-        match(
-          vars.last().cloned(),
-          .Some(v) => match(
-            v.*.value().get(usize(0)),
-            .Some(Rc(.TypeVal(Rc(.SomeT({ id : bound_id, resolution : bound_res }))))) => ((bound_id == st_id) && bound_res.is_none()),
-            _ => false
-          ),
-          .None => false
-        )
-      },
-      _ => false
-    );
-    if(!is_caller_binder, {
-      return(false);
-    });
-  });
-  any_open
-});
 /// A binder's CONCRETE binding in a structural-inference scratch env, or
 /// `.None` while it is unbound or still a type variable.
 _scratch_concrete_binding :: (fn(se : &Environment, name : &String) -> Option(TypeValue))({
@@ -10367,6 +10329,369 @@ _gbc_call_bound_type :: (
   });
   out
 });
+/// A call's solved type binders: each `generic(...)` binder and each
+/// `comptime(T) : Type` parameter, with the type this call gave it.
+/// `complete`: no `generic(...)` binder is missing.
+_FvBinders :: struct(names : ArrayList(String), types : ArrayList(TypeValue), complete : bool);
+_fv_binder_type :: (fn(b : &_FvBinders, name : &String, ensures(r.is_none() || b.names.contains(name))) -> (r : Option(TypeValue)))({
+  (i : usize) = usize(0);
+  while(i < b.names.len(), i = (i + usize(1)), {
+    if(b.names(i) == name.*, {
+      return(b.types.get(i).cloned());
+    });
+  });
+  .None
+});
+/// Does a value have the type `t`: no open type variable, no open length?
+_fv_type_is_closed :: (fn(t : &TypeValue, ensures(!r || !is_some_type(t))) -> (r : bool))(
+  !is_some_type(t) && !type_contains_some_type_deep(t) && !_type_has_array_len_var(t)
+);
+/// The value type of parameter `pi` as its signature spells it, evaluated
+/// where the call's binders have their types. `.None` while a binder is
+/// missing there: its name could be one of the callee's module.
+_fv_reevaluate_parameter_type :: (
+  fn(func_id : &String, pi : usize, binders : &_FvBinders, is_borrow : bool, callee : &AstExpr, call_env : &Environment, ctx : &mut EvalContext, ensures(r.is_none() || binders.complete)) -> (r : Option(TypeValue))
+)({
+  if(!binders.complete, {
+    return(.None);
+  });
+  match(
+    get_func_param_type_exprs(func_id).get(pi).cloned(),
+    .Some(.Some(te)) => match(
+      _rre_reevaluate_signature_type(&te, callee, call_env, ctx),
+      .Some(t) => Option(TypeValue).Some(if(is_borrow, t_slot_pointee(&t), t)),
+      .None => Option(TypeValue).None
+    ),
+    _ => Option(TypeValue).None
+  )
+});
+/// Does the expression `e` spell one of `names`?
+_fv_expression_names :: (fn(e : &AstExpr, names : &ArrayList(String), ensures(!r || (names.len() > usize(0)))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => names.contains(&ast_expr_token(e).*.value.*),
+    Rc(.FnCall({ func : f, args : fargs })) => {
+      if(_fv_expression_names(&f.*, names), {
+        return(true);
+      });
+      for(&fargs.*.*, a => {
+        if(_fv_expression_names(a, names), {
+          return(true);
+        });
+      });
+      false
+    }
+  )
+);
+/// The type arguments in `t` that are type variables no field carries
+/// (`Tag(A)` over `struct(n : i32)`): the open part of a phantom type.
+_fv_phantom_somes :: (fn(t : &TypeValue, ensures((r.len() == usize(0)) || is_some_type(&r(usize(0))))) -> (r : ArrayList(TypeValue)))({
+  out := ArrayList(TypeValue).new();
+  _collect_type_arg_somes(t, &mut out, ArrayList(String).new());
+  out
+});
+/// The value type parameter `pi` (declared by `slot`) takes its argument at:
+/// the declared one with every solved binder replaced by its type.
+/// Substitution solves a type built of types. What it leaves open (an
+/// associated type, a constructor binder applied, a length inside a nominal
+/// type) and an `Impl(...)` bound that names a binder are read from the
+/// parameter's type expression.
+_fv_solve_parameter_type :: (
+  fn(slot : &TypeValue, binders : &_FvBinders, func_id : &String, pi : usize, callee : &AstExpr, call_env : &Environment, ctx : &mut EvalContext, ensures((binders.names.len() > usize(0)) || (is_some_type(&r) == is_some_type(&t_slot_pointee(slot))))) -> (r : TypeValue)
+)({
+  declared := t_slot_pointee(slot);
+  if(binders.names.len() == usize(0), {
+    return(declared);
+  });
+  match(
+    &declared,
+    Rc(.SomeT({ name : dn })) => match(
+      _fv_binder_type(binders, dn),
+      .Some(bt) => {
+        return(bt);
+      },
+      .None => ()
+    ),
+    _ => ()
+  );
+  // `x : Tag(A)` names a binder that no field of the type shows.
+  names_binder := match(
+    get_func_param_type_exprs(func_id).get(pi).cloned(),
+    .Some(.Some(te)) => _fv_expression_names(&te, &binders.names),
+    _ => false
+  );
+  if(!names_binder && !is_some_type(&declared) && _fv_type_is_closed(&declared) && !is_function_type(&declared), {
+    return(declared);
+  });
+  somes := collect_somes_with_fn_sigs(&declared);
+  mut(phantoms) := if(names_binder, _fv_phantom_somes(&declared), ArrayList(TypeValue).new());
+  // A payload's `Tag(A)` inside `Option(Tag(A))` may record no type arguments
+  // of its own, and substitution leaves such a node as it is.
+  if(phantoms.len() > usize(0), {
+    match(
+      _fv_reevaluate_parameter_type(func_id, pi, binders, t_slot_is_borrow(slot), callee, call_env, ctx),
+      .Some(t) => if(_fv_type_is_closed(&t) && !_type_names_binder(&t, &binders.names), {
+        return(t);
+      }),
+      .None => ()
+    );
+  });
+  somes.append(&mut phantoms);
+  sub := subst_new();
+  for(
+    somes,
+    st => match(
+      st,
+      Rc(.SomeT({ name : sn, frame_level : sl })) => match(
+        _fv_binder_type(binders, &sn),
+        .Some(bt) => subst_add(&mut sub, &sn, sl, &bt),
+        .None => ()
+      ),
+      _ => ()
+    )
+  );
+  solved := if(is_some_type(&declared), _substitute_wrapper_carriers(&mut sub, &declared), substitute(&mut sub, &declared));
+  if(_fv_type_is_closed(&solved) && (!names_binder || !_type_names_binder(&solved, &binders.names)), {
+    return(solved);
+  });
+  // The expression of `Impl(Fn(v : T) -> U)` at `T := &X` reads as a lend of an
+  // `X`; the substituted bound keeps the by-value slot.
+  if(is_some_type(&solved) && extract_fn_trait_from_type(&solved).is_some() && !_type_names_binder(&solved, &binders.names), {
+    return(solved);
+  });
+  match(_fv_reevaluate_parameter_type(func_id, pi, binders, t_slot_is_borrow(slot), callee, call_env, ctx), .Some(t) => t, .None => solved)
+});
+/// The declared type of the impl-level VALUE binder an argument names: `usize`
+/// for the `N` of `impl(generic(T : Type, N : usize), Grid(T, N), ...)`. The
+/// impl's header binds `N` as a type variable, which is no type of a value.
+/// `.None` for any other argument.
+_fv_value_binder_type :: (fn(info : &ExprInfo, env : &Environment, ensures(r.is_none() || is_type_kind(&info.ty()))) -> (r : Option(TypeValue)))(
+  match(
+    info.value(),
+    (.Some(Rc(.TypeVal(Rc(.SomeT({ id : vid }))))) && is_type_kind(&info.ty())) => match(
+      resolve_some_binder_kind(&vid),
+      .Some(k) => Option(TypeValue).Some(k),
+      .None => match(
+        some_binder_kind_name(&vid),
+        .Some(kn) => match(
+          get_variables_from_env(env, &kn).last().cloned(),
+          .Some(kv) => match(kv.*.value().get(usize(0)), .Some(Rc(.TypeVal(k))) => Option(TypeValue).Some(Rc.clone(k)), _ => Option(TypeValue).None),
+          .None => Option(TypeValue).None
+        ),
+        .None => Option(TypeValue).None
+      )
+    ),
+    _ => Option(TypeValue).None
+  )
+);
+/// Does `t`, an open parameter type, fail to unify with the argument's type?
+_fv_open_type_refuses :: (fn(t : &TypeValue, aty : &TypeValue, env : &Environment, ensures(!is_never_type(aty) || !r)) -> (r : bool))({
+  if(is_never_type(aty), {
+    return(false);
+  });
+  checked := ArrayList(TypePair).new();
+  (synth_opts : Option(SynthesizeOptions)) = Option(SynthesizeOptions).None;
+  match(
+    synthesize_types(t, &new_environment(Rc.clone(env.module_path())), aty, env, &mut checked, &synth_opts),
+    .Ok(_) => !are_types_compatible(aty, t),
+    .Err(_) => true
+  )
+});
+/// Was an argument of the type `aty` read at a parameter type that still named
+/// a binder of the call (`Option(A)` for `.None`)?
+_fv_argument_is_open :: (fn(aty : &TypeValue, forall_names : &ArrayList(String), binders : &_FvBinders, ensures(!r || !is_some_type(aty))) -> (r : bool))(
+  !is_some_type(aty) && (_type_names_binder(aty, forall_names) || _type_names_binder(aty, &binders.names))
+);
+/// The argument type check of a call through a function value: every supplied
+/// argument is acceptable at its parameter's SOLVED type, by one rule for a
+/// parameter whose type names a binder and for one that names none. `infos`
+/// and `args` (the evaluated arguments) are parallel to `slots`, the declared
+/// parameters, over the first `n`.
+///
+/// - a solved type that is closed takes the argument by flow
+///   (`are_types_compatible`);
+/// - one still open (`b : &Meters(A)` where nothing gives `A` a type) must
+///   unify with the argument: inference drops the unifier's error, so an
+///   `&i32` there only left `A` unbound;
+/// - a parameter that IS a `generic(...)` binder took its type from the
+///   argument (`_forall_types_conflict` compares two that share one);
+/// - an argument whose own type is open is judged where its type variables
+///   have types (a generic body's specialization); an untyped literal at a
+///   closed type and an `Impl(...)` parameter are
+///   `check_argument_for_parameter`'s, and a function value is judged by its
+///   slot's rule (`function_value_slot_mismatch`).
+///
+/// It runs for a call with a compile-time result too
+/// (issues/fixed/2026-12-25-a-parameter-built-over-a-type-variable-accepts-an-argument-of-any-type.md).
+_fv_check_arguments :: (
+  fn(
+    call : &AstExpr,
+    callee : &AstExpr,
+    func_id : &String,
+    labels : &SharedList(String),
+    slots : &SharedList(TypeValue),
+    solved_types : &ArrayList(TypeValue),
+    binders : &_FvBinders,
+    // A where-clause solved a binder after `solved_types` were made.
+    solve_again : bool,
+    forall_names : &ArrayList(String),
+    param_ct : &ArrayList(bool),
+    infos : &ArrayList(ExprInfo),
+    args : &ArrayList(AstExpr),
+    n : usize,
+    env : &Environment,
+    call_env : &Environment,
+    ctx : &mut EvalContext,
+    ensures(ctx.is_evaluating_function_type == old(ctx.is_evaluating_function_type))
+  ) -> Result(unit, AnyError)
+)({
+  (i : usize) = usize(0);
+  while((i < n) && (i < infos.len()) && (i < solved_types.len()) && (i < slots.len()), i = (i + usize(1)), {
+    slot := match(slots.get(i), .Some(s) => s, .None => t_unit());
+    if(match(t_slot_pointee(&slot), Rc(.SomeT({ name : bn })) => forall_names.contains(&bn), _ => false), {
+      continue;
+    });
+    info := infos(i).clone();
+    arg := match(args.get(i).cloned(), .Some(a) => a, .None => Rc.clone(call.*));
+    tok := ast_expr_token(&arg);
+    // An array constant of untyped elements is a constant of the solved array
+    // type, E1102 for an element that does not fit it.
+    if(is_array_type(&info.ty()) && _fv_type_is_closed(&solved_types(i)), try(adopt_comptime_slot_type(&arg, &solved_types(i), ctx)));
+    aty := match(
+      expr_info_capture_type(&info),
+      .Some(ct) => ct,
+      .None => match(_fv_value_binder_type(&info, env), .Some(bt) => bt, .None => Rc.clone(info.ty()))
+    );
+    (pty : TypeValue) = Rc.clone(solved_types(i));
+    if(solve_again && !_fv_type_is_closed(&pty), {
+      pty = _fv_solve_parameter_type(&slot, binders, func_id, i, callee, call_env, ctx);
+      try(check_argument_for_parameter(&match(labels.get_cloned(i), .Some(l) => l, .None => String.new()), &pty, match(param_ct.get(i).copied(), .Some(c) => c, .None => false), &info.ty(), &info, &tok, &arg, env, ctx));
+    });
+    // The argument was read before anything solved the binders in its type.
+    aty_open := (type_contains_some_type_deep(&aty) && !_fv_type_vars_are_callers_binders(env, &aty));
+    if((aty_open && !is_some_type(&aty)) || _fv_argument_is_open(&aty, forall_names, binders), {
+      if((_fv_type_is_closed(&pty) || _fv_type_vars_are_callers_binders(env, &pty)) && try(settle_open_argument(&arg, &pty, ctx)), {
+        continue;
+      });
+      if(aty_open && (_mentions_forall_binder(&aty, forall_names) || _mentions_forall_binder(&aty, &binders.names)), {
+        return(.Err(unsolved_argument_error(&arg, &aty)));
+      });
+    });
+    // A FUNCTION-typed slot has its own rule: a function value fills it only
+    // when its modes and, for a concrete slot, its whole signature are the
+    // slot's.
+    if(is_function_type(&pty), {
+      misfit := match(
+        function_value_slot_mismatch(&pty, &info.ty()),
+        .Some(note) => Option(String).Some(note),
+        // Nothing gave the slot's binder a type, and the function's type is
+        // no instance of the slot's.
+        .None => if(!_fv_type_is_closed(&pty) && is_function_type(&info.ty()) && _fv_open_type_refuses(&pty, &info.ty(), env), Option(String).Some(String.new()), Option(String).None)
+      );
+      match(
+        misfit,
+        .Some(fv_note) => {
+          try(
+            raise_flow_violation(
+              mark_generic_independent(
+                format_error_message(&tok, `Incompatible types:\n- Expected: ${type_to_string(&pty)}\n- Given   : ${type_to_string(&info.ty())}${fv_note}`),
+                &pty,
+                &info.ty()
+              ),
+              ctx
+            )
+          );
+        },
+        .None => ()
+      );
+      continue;
+    });
+    if(is_some_type(&pty) || is_some_type(&aty) || type_contains_some_type_deep(&aty) || is_function_type(&aty), {
+      continue;
+    });
+    // A type at a type's parameter: a trait or a function type is `Type(1)`
+    // and `Type` takes it, and an unsized one is E0619's.
+    if(is_type_parameter_type(&pty) && is_type_parameter_type(&aty), {
+      continue;
+    });
+    closed := _fv_type_is_closed(&pty);
+    if(closed && (is_comptime_int_type(&aty) || is_comptime_float_type(&aty) || is_comptime_string_type(&aty)), {
+      continue;
+    });
+    // A `&str` value at a `&str` slot is the `str` it refers to (decision 49
+    // S2, `check_argument_for_parameter`).
+    if(is_str_reference_type(&aty) && is_unsized_str_type(&pty) && !is_reference_self_place(ast_expr_id(&arg)), {
+      continue;
+    });
+    // r1 (VERDICTS-75 row (b)): an argument that IS the reference the slot
+    // takes (a receiver or value typed `&String` at a `&String` slot) is the
+    // slot's value, not a place the slot lends. A LEND is not that value:
+    // `&r` of a reference binding (a self place) or any recorded lend of a
+    // place typed `&String` is a `&&String` (P3).
+    solved_slot := t_slot_with_pointee(&slot, &pty);
+    if(t_slot_is_borrow(&aty) && are_types_compatible(&aty, &solved_slot) && expr_info_converted_runtime_type(&info).is_none() && !is_reference_self_place(ast_expr_id(&arg)), {
+      continue;
+    });
+    if(if(closed, are_types_compatible(&aty, &pty), !_fv_open_type_refuses(&pty, &aty, env)), {
+      continue;
+    });
+    // Substitution keeps the declaration's own instance of a constructor;
+    // the type expression gives the canonical one, which the message names.
+    if(closed && (binders.names.len() > usize(0)), {
+      match(
+        _fv_reevaluate_parameter_type(func_id, i, binders, t_slot_is_borrow(&slot), callee, call_env, ctx),
+        .Some(t) => if(_fv_type_is_closed(&t), {
+          pty = t;
+        }),
+        .None => ()
+      );
+      if(are_types_compatible(&aty, &pty), {
+        continue;
+      });
+    });
+    // Always a hard error: the flow-violation channel makes an async closure
+    // body's swallow re-raise it at check time.
+    msg := `Cannot unify incompatible types:\nExpected: "${type_to_string(&pty)}"\nGiven: "${type_to_string(&aty)}"${dyn_upcast_note(&pty, &aty)}${dyn_conversion_note(&pty, &aty, env)}${same_name_note(&pty, &aty)}`;
+    // `&r` / `&mut r` of a reference binding lends `r` itself, a `&&T`
+    // (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7 P3), and nothing
+    // coerces it to the referent the slot takes.
+    if(is_reference_self_place(ast_expr_id(&arg)) && are_types_compatible(&t_slot_pointee(&aty), &pty), {
+      sig := if(t_slot_is_mut_ref(&slot), "&mut ", "&");
+      name := ast_place_text(&arg);
+      try(
+        raise_flow_violation(
+          with_code(
+            format_error_message_with_help(
+              &tok,
+              `\`${sig}${name}\` lends the reference \`${name}\` itself (a \`${sig}${type_to_string(&aty)}\`), and the parameter takes \`${sig}${type_to_string(&pty)}\`: nothing coerces a reference to a reference into a reference to its referent.`,
+              Option(String).Some(`lend the value \`${name}\` refers to with \`${sig}${name}.*\`, or pass \`${name}\` itself`)
+            ),
+            E_INCOMPATIBLE_TYPES
+          ),
+          ctx
+        )
+      );
+    });
+    // `&b` of a `Box(Dyn(T))` at a `&Dyn(T)` slot lends the box, not the
+    // object (family (d), `legacy_box_dyn_lend`): E0601 with the `&b.*` help.
+    if(try(legacy_box_dyn_lend(&solved_slot, &aty, &arg, &tok, &String.from("The parameter"), ctx)), {
+      continue;
+    });
+    // A `&String` at a `&str` slot: E0601 with the `as_str()` repair; any
+    // other `Deref` view is lent with `&b.*`.
+    try(
+      raise_flow_violation(
+        match(
+          as_str_view_error(&arg, &aty, &pty, &msg, env),
+          .Some(asv) => asv,
+          .None => format_error_message_with_help(&tok, &msg, _deref_view_lend_help(&aty, &pty, &arg, env))
+        ),
+        ctx
+      )
+    );
+  });
+  .Ok(())
+});
 _evaluate_funcval_runtime_call :: (
   fn(
     expr : &AstExpr,
@@ -10388,189 +10713,6 @@ _evaluate_funcval_runtime_call :: (
     fv_d3_pending : &ArrayList(D3PendingInout)
   ) -> Result(AstExpr, AnyError)
 )({
-  // ARGUMENT TYPE CHECK — the step this branch never performed.
-  //
-  // `_evaluate_funcval_runtime_call` is the runtime-return branch of the
-  // FuncVal arm (entered whenever the callee's return is neither a `Type` nor
-  // comptime — most ordinary calls). It was split out of
-  // `evaluate_function_call` for -O0 frame size as "pure code motion", and
-  // across its 327 lines it calls NEITHER
-  // `try_to_call_function_with_arguments` NOR
-  // `check_if_function_parameter_matches_argument`: it mirrors only that
-  // function's Step-4 comptime coercion. So
-  // `f :: (fn(x : i32) -> i32)(x); f(true)` was ACCEPTED and codegen emitted
-  // `yo_id_NNNN((int32_t)(true))` instead of throwing "Cannot unify
-  // incompatible types: Expected i32, Given bool". See
-  // issues/fixed/yo-self-arg-type-check-bypassed.md.
-  //
-  // It runs HERE, on the unconditional path, and NOT in the per-argument loop
-  // further down: that loop builds the SPECIALIZATION argument list, so a
-  // non-generic callee (exactly the reproducer) skips it entirely.
-  //
-  // Deliberately CONSERVATIVE — this branch is on the hot path for nearly every
-  // call, and the supplied-argument list does not always line up index-for-index
-  // with the declared parameters (receiver / implicit / defaulted params shift
-  // it). Checks only when:
-  //   * the declared parameter count EQUALS the evaluated-argument count, so the
-  //     alignment is unambiguous;
-  //   * the declared parameter type is CONCRETE — a SomeT, or a type containing
-  //     one, is a generic slot bound by synthesis elsewhere;
-  //   * the ARGUMENT type is concrete and not comptime — a comptime literal
-  //     argument is checked against its parameter at the binding loop in
-  //     `evaluate_function_call` (the one index-aligned site), and a SomeT
-  //     argument is resolved elsewhere.
-  match(
-    callee_func_type_opt,
-    .Some(_ac_cft) => match(
-      _ac_cft,
-      Rc(.Func({ param_types : _ac_pts })) => if(_ac_pts.len() == evaled_arg_infos.len(), {
-        (_ac_i : usize) = usize(0);
-        while(_ac_i < evaled_arg_infos.len(), {
-          match(
-            evaled_arg_infos.get(_ac_i).cloned(),
-            .Some(_ac_ai) => {
-              _ac_aty := match(expr_info_capture_type(&_ac_ai), .Some(_ac_ct) => _ac_ct, .None => Rc.clone(_ac_ai.ty()));
-              match(
-                slot_pointee_at(&_ac_pts.*, _ac_i),
-                .Some(_ac_pty) => {
-                  // A FUNCTION-typed parameter is a callback slot: its forall
-                  // vars sit INSIDE the Func (`fn(e : E2) -> T2`) and
-                  // `type_contains_some_type` does not see through a Func, so
-                  // they would read as concrete. Those bindings are made by
-                  // synthesis / closure typing, not here — measured: without
-                  // this guard the check wrongly rejects
-                  // `fn(e : E2) -> T2  vs  fn(e : LogBundle) -> unit` and two
-                  // siblings, breaking async_await and
-                  // codegen-bootstrap/effect-polymorphism-forall-infer.
-                  // DEEP predicate here — a top-level-only
-                  // variant read `Tuple(0:T,1:Y)` as CONCRETE and this gate
-                  // then wrongly rejected `Tuple(T,Y)` vs `Tuple(i32,bool)`
-                  // — tests/fn.test.yo arm 9, generic tuple_func).
-                  _ac_p_generic := (
-                    is_some_type(&_ac_pty) || type_contains_some_type_deep(&_ac_pty)
-                    || is_function_type(&_ac_pty)
-                  );
-                  _ac_a_generic := (
-                    is_some_type(&_ac_aty) || type_contains_some_type_deep(&_ac_aty)
-                    || is_function_type(&_ac_aty)
-                  );
-                  _ac_a_comptime := (
-                    is_comptime_int_type(&_ac_aty) || is_comptime_float_type(&_ac_aty)
-                    || is_comptime_string_type(&_ac_aty)
-                  );
-                  // A `&str` value at a `&str` slot is the `str` it refers
-                  // to (decision 49 S2, `check_argument_for_parameter`).
-                  _ac_str_place := (is_str_reference_type(&_ac_aty) && is_unsized_str_type(&_ac_pty) && !is_reference_self_place(ast_expr_id(&match(runtime_arg_exprs.get(_ac_i).cloned(), .Some(_ac_sp) => _ac_sp, .None => expr.clone()))));
-                  // r1 (VERDICTS-75 row (b)): the argument IS the reference
-                  // the slot takes — a receiver or value typed `&String` at a
-                  // `&String` slot — so it is the slot's value, not a place
-                  // the slot lends ("a receiver that is itself a reference
-                  // value needs no borrow"). A LEND is not that value: `&r`
-                  // of a reference binding (a self place) or any recorded
-                  // lend of a place typed `&String` is a `&&String` (P3).
-                  _ac_slot_value := match(
-                    _ac_pts.get(_ac_i),
-                    .Some(_ac_sl) => (
-                      t_slot_is_borrow(&_ac_aty) && are_types_compatible(&_ac_aty, &_ac_sl)
-                      && expr_info_converted_runtime_type(&_ac_ai).is_none()
-                      && !is_reference_self_place(ast_expr_id(&match(runtime_arg_exprs.get(_ac_i).cloned(), .Some(_ac_sv) => _ac_sv, .None => expr.clone())))
-                    ),
-                    .None => false
-                  );
-                  if(!_ac_p_generic && !_ac_a_generic && !_ac_a_comptime && !_ac_str_place && !_ac_slot_value
-                  && !are_types_compatible(&_ac_aty, &_ac_pty), {
-                    // C19: a concrete/concrete argument-type mismatch (e.g. C
-                    // `int` where `i32` is declared) is ALWAYS a hard error.
-                    // Flag the flow-violation channel so an async-closure-body
-                    // swallow re-raises it at check time instead of leaving
-                    // codegen an unresolved receiver type it splices verbatim
-                    // into C. Same guard as C18 / helper.yo's overload re-raise.
-                    _ac_mmsg := `Cannot unify incompatible types:\nExpected: "${type_to_string(&_ac_pty)}"\nGiven: "${type_to_string(&_ac_aty)}"${dyn_upcast_note(&_ac_pty, &_ac_aty)}${dyn_conversion_note(&_ac_pty, &_ac_aty, env)}${same_name_note(&_ac_pty, &_ac_aty)}`;
-                    // Reported at the ARGUMENT (index-aligned with the infos here).
-                    _ac_arg := match(runtime_arg_exprs.get(_ac_i).cloned(), .Some(_ac_ae) => _ac_ae, .None => expr.clone());
-                    _ac_tok := ast_expr_token(&_ac_arg);
-                    // `&r` / `&mut r` of a reference binding lends `r` itself, a
-                    // `&&T` (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7
-                    // P3), and nothing coerces it to the referent the slot takes.
-                    if(is_reference_self_place(ast_expr_id(&_ac_arg)) && are_types_compatible(&t_slot_pointee(&_ac_aty), &_ac_pty), {
-                      _ac_sig := if(match(fn_param_mut_ref_flags(&_ac_cft.*).get(_ac_i), .Some(m) => m, .None => false), "&mut ", "&");
-                      _ac_name := ast_place_text(&_ac_arg);
-                      try(
-                        raise_flow_violation(
-                          with_code(
-                            format_error_message_with_help(
-                              &_ac_tok,
-                              `\`${_ac_sig}${_ac_name}\` lends the reference \`${_ac_name}\` itself (a \`${_ac_sig}${type_to_string(&_ac_aty)}\`), and the parameter takes \`${_ac_sig}${type_to_string(&_ac_pty)}\`: nothing coerces a reference to a reference into a reference to its referent.`,
-                              Option(String).Some(`lend the value \`${_ac_name}\` refers to with \`${_ac_sig}${_ac_name}.*\`, or pass \`${_ac_name}\` itself`)
-                            ),
-                            E_INCOMPATIBLE_TYPES
-                          ),
-                          ctx
-                        )
-                      );
-                    });
-                    // `&b` of a `Box(Dyn(T))` at a `&Dyn(T)` slot lends the box,
-                    // not the object (family (d), `legacy_box_dyn_lend`):
-                    // E0601 with the `&b.*` help.
-                    _ac_box_lend := match(
-                      _ac_pts.get(_ac_i),
-                      .Some(_ac_slot) => try(legacy_box_dyn_lend(&_ac_slot, &_ac_aty, &_ac_arg, &_ac_tok, &String.from("The parameter"), ctx)),
-                      .None => false
-                    );
-                    if(!_ac_box_lend, {
-                      // A `&String` at a `&str` slot: E0601 with the
-                      // `as_str()` repair; any other `Deref` view is lent
-                      // with `&b.*`.
-                      try(
-                        raise_flow_violation(
-                          match(
-                            as_str_view_error(&_ac_arg, &_ac_aty, &_ac_pty, &_ac_mmsg, env),
-                            .Some(_ac_asv) => _ac_asv,
-                            .None => format_error_message_with_help(&_ac_tok, &_ac_mmsg, _deref_view_lend_help(&_ac_aty, &_ac_pty, &_ac_arg, env))
-                          ),
-                          ctx
-                        )
-                      );
-                    });
-                  });
-                  // A FUNCTION-typed slot skips the check above (its type
-                  // variables live inside the Func), so its own rule runs
-                  // here: a function value fills it only when its modes — and,
-                  // for a concrete slot, its whole signature — are the slot's
-                  // (`function_value_slot_mismatch`, the rule the shared
-                  // `check_argument_for_parameter` applies on the other paths).
-                  if(is_function_type(&_ac_pty) && !_ac_a_comptime, {
-                    match(
-                      function_value_slot_mismatch(&_ac_pty, &_ac_ai.ty()),
-                      .Some(_ac_fv_note) => {
-                        _ac_fv_tok := ast_expr_token(match(runtime_arg_exprs.get(_ac_i).cloned(), .Some(_ac_ae) => _ac_ae, .None => Rc.clone(expr.*)));
-                        try(
-                          raise_flow_violation(
-                            mark_generic_independent(
-                              format_error_message(&_ac_fv_tok, `Incompatible types:\n- Expected: ${type_to_string(&_ac_pty)}\n- Given   : ${type_to_string(&_ac_ai.ty())}${_ac_fv_note}`),
-                              &_ac_pty,
-                              &_ac_ai.ty()
-                            ),
-                            ctx
-                          )
-                        );
-                      },
-                      .None => ()
-                    );
-                  });
-                },
-                .None => ()
-              );
-            },
-            .None => ()
-          );
-          _ac_i = (_ac_i + usize(1));
-        });
-      }),
-      _ => ()
-    ),
-    .None => ()
-  );
   // The generic-bounds check (census and E0634): a type variable passed
   // where the callee requires a bound, or to a callee's `duck(...)` binder.
   // The abstract-spec arm below mints the specialization without validating
@@ -16840,6 +16982,8 @@ _evaluate_function_call_unanchored :: (
         });
         // Evaluate all arguments.
         evaled_arg_infos := ArrayList(ExprInfo).new();
+        // The evaluated argument expressions, parallel to it.
+        evaled_arg_exprs := ArrayList(AstExpr).new();
         // Runtime arg EXPRESSIONS in order — codegen reads
         // `ei.runtime_arg_exprs_in_order` to materialize the call's C arguments.
         // This compiler treats all regular params as runtime (helper.yo:1879), so every
@@ -17354,6 +17498,7 @@ _evaluate_function_call_unanchored :: (
                 .None => Rc.clone(arg_info)
               )
             );
+            evaled_arg_exprs.push(Rc.clone(evaled_arg));
             fv_eai_idx.push(ai);
             // A COMPTIME variadic's trailing args (indices >= n_p) are not C
             // arguments either — `rt_ct_flags_args` only covers the FIXED
@@ -17476,6 +17621,7 @@ _evaluate_function_call_unanchored :: (
         });
         if(fv_reordered, {
           evaled_arg_infos = _fv_restore_order_infos(&evaled_arg_infos, &fv_eai_idx);
+          evaled_arg_exprs = _fv_restore_order_exprs(&evaled_arg_exprs, &fv_eai_idx);
           runtime_arg_exprs = _fv_restore_order_exprs(&runtime_arg_exprs, &fv_rt_idx);
         });
         ctx.is_inside_io_async_call = prev_io_async_ctx;
@@ -17879,6 +18025,9 @@ _evaluate_function_call_unanchored :: (
         // binds `msg` to the literal "Assertion failed.", which the
         // `panic(msg)` in the body requires.
         param_vars := ArrayList(Variable).new();
+        // Each parameter's solved type (`_fv_solve_parameter_type`).
+        fv_solved_types := ArrayList(TypeValue).new();
+        fv_binders := _FvBinders(names : fa_bound_names.clone(), types : fa_bound_types.clone(), complete : (fa_bound_names.len() >= n_forall));
         (pi : usize) = usize(0);
         while(pi < n_p, {
           pname := match(param_names.get(pi).cloned(), .Some(n) => n, .None => String.from(""));
@@ -17918,35 +18067,16 @@ _evaluate_function_call_unanchored :: (
           // touching comptime type-parameter args (e.g.
           // a `(fn(comptime(T):Type)->…)(Option(*(T)))`-style alias), which must keep
           // their `Type` value so `*(T)` resolves.
-          bind_decl_pt := match(slot_pointee_at(&fv_param_types, pi), .Some(t) => t, .None => t_unit());
-          // Resolve a generic-`SomeT` declared param type to its concrete binding
-          // BY NAME via fa_bound_names/types (built in the inference loop just
-          // above — e.g. `T`→`str`). A frame-keyed env lookup misses here because
-          // the param's SomeT carries the function's DEFINITION frame level, not
-          // the call frame. With the resolved concrete type, the comptime_str→
-          // runtime coercion below fires for a generic VALUE param too, so `v` binds
-          // as `str` (not comptime_str) — without it, in-body `v.to_string()`
-          // dispatches against comptime_str (→ i32) and throws "Cannot unify i32 and
-          // str" while specializing println/print (Gap-6).
-          resolved_decl_pt := cond(
-            is_some_type(&bind_decl_pt) => {
-              sname := match(&bind_decl_pt, Rc(.SomeT({ name : sn })) => sn.clone(), _ => String.from(""));
-              (rt : TypeValue) = Rc.clone(bind_decl_pt);
-              (rk : usize) = usize(0);
-              (rn : usize) = fa_bound_names.len();
-              while(rk < rn, {
-                bn := match(fa_bound_names.get(rk).cloned(), .Some(s) => s, .None => String.from(""));
-                if((sname.len() > usize(0)) && (bn == sname), {
-                  rt = match(fa_bound_types.get(rk).cloned(), .Some(t) => t, .None => Rc.clone(bind_decl_pt));
-                  rk = rn;
-                }, {
-                  rk = (rk + usize(1));
-                });
-              });
-              rt
-            },
-            true => bind_decl_pt
-          );
+          // The declared type with the binders solved so far in it: a literal
+          // is lowered to it, so `v : T` binds a `"hi"` as `str`, not as
+          // `comptime_str` (whose `to_string` is `i32`'s).
+          resolved_decl_pt := _fv_solve_parameter_type(&match(fv_param_types.get(pi), .Some(t) => t, .None => t_unit()), &fv_binders, &func_id_fv, pi, &func_expr, &fresh_env, ctx);
+          fv_solved_types.push(Rc.clone(resolved_decl_pt));
+          // A shorthand read at the open `Option(A)` is bound at the solved type:
+          // a phantom `A` has no field that would give it one later.
+          if((pi < n_supplied_reg) && _fv_type_is_closed(&resolved_decl_pt) && _fv_argument_is_open(&arg_info.ty(), &forall_names, &fv_binders), {
+            _settled := try(settle_open_argument(&match(evaled_arg_exprs.get(pi).cloned(), .Some(ae) => ae, .None => Rc.clone(expr.*)), &resolved_decl_pt, ctx));
+          });
           (bind_ty : TypeValue) = Rc.clone(arg_info.ty());
           (bind_val : Option(EvalValue)) = arg_info.value();
           // A concrete arg value binds the param compile-time-only (the
@@ -18033,37 +18163,6 @@ _evaluate_function_call_unanchored :: (
           if(is_str_reference_type(&arg_info.ty()) && is_unsized_str_type(&resolved_decl_pt) && !written_lend_of_place(&_unlabeled_argument(&match(fv_args.get(pi).cloned(), .Some(wl_ae) => wl_ae, .None => Rc.clone(expr.*))), ctx), {
             bind_ty = resolved_decl_pt.clone();
           });
-          // With an EXPLICIT call-site type application, the resolved param
-          // type is authoritative — every argument must be checked against
-          // it and `pick(generic(i32), u8(1), ...)` rejected. This
-          // inline arm bound args UNCHECKED, so the mismatch evaluated
-          // "successfully"; comptime_expect_error then threw its
-          // expected-an-error diagnostic, the def-time wall swallowed it,
-          // and the whole enclosing body hollowed
-          // (issues/fixed/yo-self-explicit-call-site-generic-args.md).
-          // Narrowly scoped to the explicit-generic case; guarded off
-          // degenerate/def-eval shapes (unit args, fn-typed args, params
-          // that still carry a SomeT after resolution).
-          if(fv_forall_arg_exprs.is_some() && (pi < n_supplied_reg) && !type_contains_some_type_deep(&resolved_decl_pt), {
-            etc_arg_ty := Rc.clone(arg_info.ty());
-            etc_skip := (is_unit_type(&etc_arg_ty) || is_function_type(&etc_arg_ty) || is_fn_trait_type(&etc_arg_ty) || is_some_type(&etc_arg_ty));
-            if(!etc_skip && !are_types_compatible(&etc_arg_ty, &resolved_decl_pt), {
-              return(
-                .Err(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(match(fv_args.get(pi).cloned(), .Some(ae) => ae, .None => Rc.clone(expr.*))),
-                        `Incompatible type with expected type:
-- Expected: ${type_to_string(&resolved_decl_pt)}
-- Actual  : ${type_to_string(&etc_arg_ty)}`
-                      )
-                    )
-                  )
-                )
-              );
-            });
-          });
           p_is_ref := match(fv_param_is_ref.get(pi), .Some(b) => b, .None => false);
           // Bind via add_parameter_to_env (NOT add_variable_to_env, which
           // hardcodes is_ref=false) so a `name : &mut T` param carries
@@ -18118,6 +18217,15 @@ _evaluate_function_call_unanchored :: (
               param_vars.push(Rc.clone(v));
             },
             .None => ()
+          );
+          // A `comptime(T) : Type` parameter is a binder of the later ones.
+          match(
+            bind_val,
+            .Some(Rc(.TypeVal(ct_t))) => if(is_ct, {
+              fv_binders.names.push(pname.clone());
+              fv_binders.types.push(Rc.clone(ct_t));
+            }),
+            _ => ()
           );
           pi = (pi + usize(1));
         });
@@ -18227,6 +18335,7 @@ _evaluate_function_call_unanchored :: (
         // non-type values in `fresh_env`, and the guard skips that state
         // (see reapply_where_clause_exprs_for_call in helper.yo).
         try(reapply_where_clause_exprs_for_call(func_id_fv.clone(), &fresh_env, ctx));
+        fv_solved_with := fv_binders.names.len();
         // The where-clause bound the placeholders: record them as bound so the
         // specialization and the return type see them.
         (wp_i : usize) = usize(0);
@@ -18236,12 +18345,18 @@ _evaluate_function_call_unanchored :: (
           match(
             forall_binding_now(&fresh_env, wp_label.clone()),
             .Some(wp_ty) => {
+              fv_binders.names.push(wp_label.clone());
+              fv_binders.types.push(Rc.clone(wp_ty));
               fa_bound_names.push(wp_label);
               fa_bound_types.push(wp_ty);
             },
             .None => ()
           );
         });
+        fv_solve_again := (fv_binders.names.len() > fv_solved_with);
+        // Every binder nothing solved has a placeholder by now.
+        fv_binders.complete = true;
+        try(_fv_check_arguments(expr, &func_expr, &func_id_fv, &fv_param_labels, &fv_param_types, &fv_solved_types, &fv_binders, fv_solve_again, &forall_names, &fv_param_ct, &evaled_arg_infos, &evaled_arg_exprs, n_supplied_reg, env, &fresh_env, ctx));
         // Set function body context on ctx.
         // We need the declared return type from the callee's type (if available).
         ret_type := match(
