@@ -55,7 +55,9 @@
   Access,
   stmt_accesses,
   body_is_closed,
-  body_is_complete
+  body_is_complete,
+  Linkage,
+  linkage_is_extern
 }
 :: import("./body.yo");
 { step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
@@ -136,6 +138,67 @@ _operand_in_range :: (fn(body : &Body, operand : Operand, ensures(ok || (body.pl
 _list_in_range :: (fn(first : u32, count : u32, len : usize, ensures(!ok || (usize(first) <= len))) -> (ok : bool))(
   (usize(first) + usize(count)) <= len
 );
+/// What of `linkage` does not fit the body's header table, as a sentence;
+/// `.None` when it fits. A name that headers declare has one at least.
+_v1_linkage :: (fn(body : &Body, linkage : &Linkage, ensures(match(&why, .Some(w) => (w.len() > usize(0)), .None => true))) -> (why : Option(String)))(
+  match(
+    linkage,
+    .Yo => .None,
+    .CSymbol(symbol) => if(symbol.is_empty(), .Some(String.from("a C symbol with no name")), .None),
+    .CHeader(spelling, headers) => cond(
+      spelling.is_empty() => .Some(String.from("a header's name with no spelling")),
+      (headers.count == u32(0)) => .Some(`\`${spelling}\` is declared by no header`),
+      !_list_in_range(headers.first, headers.count, body.headers.len()) => .Some(`the headers of \`${spelling}\` are outside the header table`),
+      true => .None
+    ),
+    .Runtime(symbol) => if(symbol.is_empty(), .Some(String.from("a symbol of the run time with no name")), .None)
+  )
+);
+/// The externs of `body` (rule V1): a linkage fits the header table; an
+/// extern callee has no instance and its `sig` is an extern's; a C object's
+/// row names a `global` local, once, and says what the object is. Once the
+/// body says its externs are named (`Body.externs_named`), a callee whose
+/// `sig` is an extern's has a linkage that says so.
+_v1_externs :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(i) : usize) = usize(0);
+  while(i < body.fns.len(), i = (i + usize(1)), {
+    found := body.fns.index(i);
+    match(_v1_linkage(body, &found.linkage), .Some(why) => _report(out, Rule.V1, .None, .None, `function ${i} (${found.name}): ${why}`), .None => ());
+    typed_extern := match(&found.sig, Rc(.Func({ meta : meta })) => meta.*.*.is_extern.is_some(), _ => false);
+    named_extern := linkage_is_extern(&found.linkage);
+    if(named_extern && found.instance.is_some(), {
+      _report(out, Rule.V1, .None, .None, `function ${i} (${found.name}) is an extern by its linkage and names an instance`);
+    });
+    if(named_extern && !typed_extern, {
+      _report(out, Rule.V1, .None, .None, `function ${i} (${found.name}) is an extern by its linkage and its signature is no extern's`);
+    });
+    if(body.externs_named && typed_extern && !named_extern, {
+      _report(out, Rule.V1, .None, .None, `function ${i} (${found.name}) has an extern's signature and the body, which says its externs are named, gives it no linkage`);
+    });
+  });
+  i = usize(0);
+  while(i < body.c_objects.len(), i = (i + usize(1)), {
+    row := body.c_objects.index(i);
+    if(usize(row.local) >= body.locals.len(), {
+      _report(out, Rule.V1, .None, .None, `C object ${i} is a local the body does not have`);
+    }, {
+      kind := body.locals.index(usize(row.local)).kind;
+      if((kind != LocalKind.Global) && (kind != LocalKind.GlobalMut), {
+        _report(out, Rule.V1, .None, .Some(row.local), `C object ${i} is _${row.local}, which is no global`);
+      });
+      (mut(k) : usize) = usize(0);
+      while(k < i, k = (k + usize(1)), {
+        if(body.c_objects.index(k).local == row.local, {
+          _report(out, Rule.V1, .None, .Some(row.local), `C objects ${k} and ${i} are both _${row.local}`);
+        });
+      });
+    });
+    if(!linkage_is_extern(&row.linkage), {
+      _report(out, Rule.V1, .None, .None, `C object ${i} has the program's own linkage`);
+    });
+    match(_v1_linkage(body, &row.linkage), .Some(why) => _report(out, Rule.V1, .None, .None, `C object ${i}: ${why}`), .None => ());
+  });
+});
 /// What of statement `s` is out of range, as a sentence; `.None` when all
 /// of it is in range.
 _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(match(&why, .Some(w) => (w.len() > usize(0)), .None => true))) -> (why : Option(String)))({
@@ -504,6 +567,7 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
       _report(out, Rule.V1, .None, .None, `function ${i} has type arguments outside the type-argument table`);
     });
   });
+  _v1_externs(body, out);
   // The statements.
   (mut(s) : usize) = usize(0);
   while(s < n, s = (s + usize(1)), {
@@ -2917,7 +2981,13 @@ report_v12 :: (fn(body : &Body, instances : &HashSet(String), ensures(body.compl
   (mut(f) : usize) = usize(0);
   while(f < body.fns.len(), f = (f + usize(1)), {
     found := body.fns.index(f);
-    is_extern := match(&found.sig, Rc(.Func({ meta : meta })) => meta.*.*.is_extern.is_some(), _ => false);
+    // Until the body says its externs are named, the signature's mark is
+    // all that says a callee is one.
+    is_extern := (
+      linkage_is_extern(&found.linkage) || (
+        !body.externs_named && match(&found.sig, Rc(.Func({ meta : meta })) => meta.*.*.is_extern.is_some(), _ => false)
+      )
+    );
     resolved := match(&found.instance, .Some(id) => instances.contains(id), .None => false);
     if(!is_extern && !resolved, {
       _report(&mut out, Rule.V12, .None, .None, `the callee ${found.name} names no instance that exists and is not an extern`);
