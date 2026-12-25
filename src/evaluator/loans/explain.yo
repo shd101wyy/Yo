@@ -39,6 +39,7 @@
   AggregateKind,
   Stmt,
   DropWhy,
+  Reason,
   SuspendKind,
   RegionKind,
   AccessKind,
@@ -612,6 +613,11 @@ _note_use :: (fn(d : &mut _Draft, body : &Body, holder : &_Holder, s : StmtId, l
 _is_operand_ref :: (fn(body : &Body, s : StmtId, ensures(!is || (usize(s) < body.stmts.len()))) -> (is : bool))(
   match(body.stmts.get(usize(s)), .Some(stmt) => match(stmt, .Assign(_, rv) => match(rv, .Ref(is_mut, _, activation) => (is_mut.* && activation.is_some()), _ => false), _ => false), .None => false)
 );
+/// Statement `s` takes the value that an assignment replaces out of its
+/// place, to drop it after the new one is written.
+_takes_old_value :: (fn(body : &Body, s : StmtId, ensures(!takes || (usize(s) < body.provenance.len()))) -> (takes : bool))(
+  match(body.provenance.get(usize(s)), .Some(p) => match(p.reason, .Some(r) => (r == Reason.OldValue), .None => false), .None => false)
+);
 /// What an access does, as a verb. The `&mut` of a call's operand is a write:
 /// it is what the callee takes it for.
 _verb :: (fn(body : &Body, s : StmtId, access : &Option(Access), rule : Rule) -> &(str, static))(
@@ -622,7 +628,7 @@ _verb :: (fn(body : &Body, s : StmtId, access : &Option(Access), rule : Rule) ->
       .Some(a) => match(
         a.kind,
         .Copy => "read",
-        .Move => "move",
+        .Move => if(_takes_old_value(body, s), "write", "move"),
         .Read => "read",
         .Index => "read",
         .Ref(is_mut) => cond(
@@ -943,7 +949,10 @@ _across :: (
   at := _at(body, s);
   (d : _Draft) = cond(
     (entry.rule == Rule.Rule3) => {
-      callee := match(_callee_name(body, s), .Some(f) => `call \`${f}\``, .None => String.from("run this `drop`"));
+      callee := cond(
+        (at.*.value.* == "for") => String.from("run this `for` loop"),
+        true => match(_callee_name(body, s), .Some(f) => `call \`${f}\``, .None => String.from("run this `drop`"))
+      );
       mut(r3) := _Draft.new(&at, `Cannot ${callee} while ${who} is live: ${who} borrows ${held}, a \`mut\` module-level place, and the code that runs here can reach a module-level place by its name.`);
       r3.repair(String.from("end the borrow before the call, or copy the value into a local, work on the local, and assign it back after the call"));
       r3
