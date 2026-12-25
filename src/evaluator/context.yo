@@ -3978,7 +3978,7 @@ pop_impl_in_flight :: (fn() -> unit)({
 /// (issues/fixed/2026-12-18-a-derive-copy-below-a-function-that-copies-an-element-is-not-forced.md).
 /// The head is named only while some copy-kind impl is pending. True when
 /// one was forced. It sits after `g_impls_in_flight`, the runtime binding
-/// `_impl_in_flight_for_head` reads.
+/// `impl_in_flight_for_head` reads.
 force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
   if(g_pending_copy_kind_heads.with(_c_len_2) == usize(0), {
     return(false);
@@ -3995,7 +3995,7 @@ force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
   // `derive(T, Eq(T), Hash, Clone)` registers `Clone`, fails its
   // `Copy: Clone` check (tests/derive.test.yo's `Flags`). The head stays
   // recorded, so a copy after the registration forces it.
-  if(_impl_in_flight_for_head(&type_name), {
+  if(impl_in_flight_for_head(&type_name), {
     return(false);
   });
   type_name_owned := type_name.clone();
@@ -4006,7 +4006,7 @@ force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
   copy_forced || clone_forced
 });
 /// Is an impl whose receiver head is `type_name` being registered now?
-_impl_in_flight_for_head :: (fn(type_name : &String) -> bool)({
+impl_in_flight_for_head :: (fn(type_name : &String, ensures(!r || (g_impls_in_flight.with(_c_len_5) > usize(0)))) -> (r : bool))({
   (i : usize) = g_impls_in_flight.with(_c_len_5);
   while(i > usize(0), {
     i = (i - usize(1));
@@ -4765,6 +4765,7 @@ export(
   ImplInFlightHeader,
   push_impl_in_flight,
   pop_impl_in_flight,
+  impl_in_flight_for_head,
   truncate_impls_in_flight,
   ForcingDepths,
   forcing_depths,
