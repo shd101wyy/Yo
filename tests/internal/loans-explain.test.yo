@@ -151,9 +151,10 @@ _conflict :: (fn() -> _W)({
   w
 });
 test("loans explain: a conflict names the refused access, the borrow and the later use", {
+  text := _conflict().errors();
   _is(
-    &_conflict().errors(),
-    "E0911@4 Cannot write `x` here: `p` borrows `x` with `&` and is still live, and under `&` the borrowed place is neither written nor moved.\n| 3 `p` borrows `x` here:\n| 5 and is used again here:\n? move this statement after `p`'s last use\n",
+    &text,
+    "E0911@4 Cannot write `x` here: `p` borrows `x` with `&` and is still live, and a `&` borrow freezes its place: while it is live, `x`, the places inside it and the places containing it are not written or moved.\n| 3 `p` borrows `x` here:\n| 5 and is used again here, so it is live at the access:\n? make the access after the last use of `p`, or take `p` with `&mut` and write through it\n",
     "a write under a live `&`"
   );
 });
@@ -168,7 +169,8 @@ test("loans explain: storage that ends under a borrow names the borrowed local, 
   w.dead(x);
   at := w.through(p, false);
   w.read(at);
-  _is(&w.errors(), "", "a borrow that outlives a block's local");
+  text := w.errors();
+  _is(&text, "", "a borrow that outlives a block's local");
 });
 /// `-> &usize` whose value is `&x`.
 test("loans explain: a returned borrow of a local names the local and what to return", {
@@ -180,7 +182,8 @@ test("loans explain: a returned borrow of a local names the local and what to re
   px := w.whole(x);
   w.lend(u32(0), false, px);
   w.dead(x);
-  _is(&w.errors(), "", "a reference to a local returned");
+  text := w.errors();
+  _is(&text, "", "a reference to a local returned");
 });
 /// Nothing is said of a body the pass accepts.
 test("loans explain: an accepted body has no error", {
@@ -193,5 +196,6 @@ test("loans explain: an accepted body has no error", {
   at := w.through(p, true);
   w.read(at);
   w.zero(x);
-  _is(&w.errors(), "", "the borrow ends before the write");
+  text := w.errors();
+  _is(&text, "", "the borrow ends before the write");
 });
