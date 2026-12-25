@@ -637,7 +637,7 @@ impl(
       }
     );
   }),
-  _loc_type : (fn(self : &Self, body : &Body, loc : &Loc, ensures(ty.is_none() || (loc.path.len() >= usize(0)))) -> (ty : Option(TypeValue)))({
+  _loc_type : (fn(self : &Self, body : &Body, loc : &Loc, ensures(ty.is_none() || (self.types.len() > usize(0)) || match(loc.root, .Ref(_) => true, .Local(_) => false))) -> (ty : Option(TypeValue)))({
     (mut(ty) : TypeValue) = try(self.root_type(loc.root));
     (mut(i) : usize) = usize(0);
     while(i < loc.path.len(), i = (i + usize(1)), {
@@ -1270,7 +1270,7 @@ impl(
           self.write_loc(body, st, &_Resolved(loc : loc.clone(), exact : true, raw : false), &hidden);
         }, {
           // Through a `&` a callee writes only what a cell in it reaches.
-          reach := self._shared_reach(&ty);
+          reach := reach_of(&t_reference(&ty, false));
           self.forget(st, reach);
         });
       },
@@ -1286,8 +1286,6 @@ impl(
       }
     )
   ),
-  /// What a callee with a `&` to a value of type `ty` may write.
-  _shared_reach : (fn(self : &Self, ty : &TypeValue, ensures(self.types.len() == self.types.len())) -> (r : Reach))(reach_of(&t_reference(ty, false))),
   /// The value of an rvalue, and what computing it does to the state.
   rvalue : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, rv : &Rvalue, ensures(st.facts.len() >= old(st.facts.len()))) -> (v : Option(Val)))({
     ty := try(rvalue_type(body, rv).ok());
