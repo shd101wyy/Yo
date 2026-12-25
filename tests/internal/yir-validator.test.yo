@@ -723,6 +723,57 @@ test("yir validator: what a static holds is data in the body: bytes, scalars, pa
     assert((refused.len() > usize(0)) && cond(structural => _only(&refused, "V1"), true => _only(&refused, "V4")), `a body whose known value is wrong in way ${how} is not refused under its rule`);
   });
 });
+/// A body that only returns and has three constants: a `Pair(n : usize, s :
+/// usize)`, a number and a `()`. `how` 0: the pair has its data and the body
+/// says that its constants are valued; 1: no data, and the body does not say
+/// it; 2: no data, and it does; 3: the number has data; 4: the pair's data is
+/// a row the body does not have; 5: the pair's data is a number's.
+_valued :: (fn(how : usize) -> Body)({
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  fields.push(t_usize());
+  pair := _struct("yir_v_numbers", "Numbers", fields, false);
+  mut(b) := BodyBuilder.new(_key(), String.from("valued"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  whole := b.add_const(usize(30), &pair, String.from("Numbers(a: 7, b: 7)"));
+  number := b.add_const(usize(31), &t_usize(), String.from("7"));
+  b.add_const(usize(32), &t_unit(), String.from("()"));
+  b.push(Stmt.Return, prov(usize(10), &_tok(u32(2), u32(1))));
+  if(how != usize(1), {
+    b.value_consts();
+  });
+  if((how == usize(1)) || (how == usize(2)), {
+    return(b.finish());
+  });
+  seven := b.add_data(&t_usize(), DataKind.Scalar(text : String.from("7")));
+  mut(items) := ArrayList(u32).new();
+  items.push(seven);
+  items.push(seven);
+  parts := b.data_list(&items);
+  both := b.add_data(&pair, DataKind.Parts(kind : AggregateKind.Struct, parts : parts));
+  b.set_const_value(whole, cond((how == usize(5)) => seven, true => both));
+  if(how == usize(3), {
+    b.set_const_value(number, seven);
+  });
+  mut(body) := b.finish();
+  if(how == usize(4), {
+    body.consts(usize(whole)).value = .Some(u32(99));
+  });
+  body
+});
+test("yir validator: a constant that is no scalar is data in the body, of its own type, once the body says its constants are valued", {
+  body := _valued(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body whose pair constant has its data is refused");
+  assert(dump_body(&body).contains("  constant Numbers(a: 7, b: 7)  d1\n"), "the dump does not print what the constant is");
+  assert(validate(&_valued(usize(1)), Phase.Built).len() == usize(0), "a constant with no data is refused in a body that does not say its constants are valued");
+  (mut(how) : usize) = usize(2);
+  while(how <= usize(5), how = (how + usize(1)), {
+    refused := validate(&_valued(how), Phase.Built);
+    _print(&refused);
+    assert((refused.len() > usize(0)) && _only(&refused, if(how == usize(5), "V4", "V1")), `a body whose constant is wrong in way ${how} is not refused under its rule`);
+  });
+});
 /// `g` holds a capture record and `n` a number. `how` 0: `g` is a literal
 /// judged by its slot; 1: no local is; 2: `n` is said to be one; 3: `g` is
 /// said twice; 4: the row names a local the body does not have.
