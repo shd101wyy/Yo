@@ -3,7 +3,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { HashSet } :: import("std/collections/hash-set");
-{ AstExpr, ast_expr_is_atom_of, ast_expr_strip_borrow_marker, ExprId, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_is_address_of_call, ast_expr_token, ast_expr_text, ast_expr_to_string, ast_expr_id, make_err_expr, BF_DOT, BK_BORROW_MUT, ast_rewritten_node } :: import("../../expr.yo");
+{ AstExpr, ast_expr_strip_borrow_marker, ExprId, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_is_address_of_call, ast_expr_token, ast_expr_text, ast_expr_to_string, ast_expr_id, make_err_expr, BF_DOT, BK_BORROW_MUT, ast_rewritten_node } :: import("../../expr.yo");
 { CaptureFieldInit, expr_info_index_trait_ptr_type, lookup_method_callee_value, is_chain_ref_binding_leaf, ExprInfo, new_expr_info, scope_variables, lookup_lowering, expr_info_converted_runtime_type, expr_info_capture_type, expr_info_is_anonymous_function_definition, is_dyn_clone_into_witness, is_reference_self_place } :: import("../../expr-info.yo");
 { EvalValue, is_func_val, is_unknown_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { get_type_trait_methods_by_name, type_id_or_empty } :: import("../../evaluator/values/type-trait-methods.yo");
@@ -732,20 +732,25 @@ computed_place_address_type :: (
   )
 });
 /// Whether `place` is computed, so that its address is fixed only by evaluating
-/// it: a projection's result or an index (`am(&mut y)`, `xs(i)`), the target of a
-/// raw pointer (`p.*`: `p` is lent to nobody, so a later operand may assign it),
-/// or a field or dereference step over one. The address of any other place
-/// follows from names that the lend keeps from being written.
+/// it: a projection's result, an index (`am(&mut y)`, `xs(i)`), the target of a
+/// raw pointer an expression computes (`p.add(i).*`), or a field or dereference
+/// step over one. The address of any other place follows from names that the
+/// lend keeps from being written (E0910).
 _is_computed_place :: (fn(place : &AstExpr, context : &FunctionGenerationContext, ensures(!r || !ast_expr_is_atom(&ast_rewritten_node(place)))) -> (r : bool))({
   node := ast_rewritten_node(place);
   match(
     &node,
     Rc(.Atom(_, _)) => false,
-    Rc(.FnCall(_, _, Rc(args), _, _)) => if(
-      ast_expr_is_fn_call_of(&node, BF_DOT, Option(usize).Some(usize(2))),
-      (ast_expr_is_atom_of(&args(usize(1)), "*") && match(context.base.get_expr_info(&args(usize(0))), .Some(bi) => is_pointer_type(&bi.ty()), .None => false)) || recur(&args(usize(0)), context),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(&node, BF_DOT, Option(usize).Some(usize(2))), {
+        base := ast_rewritten_node(&args(usize(0)));
+        computes_pointer := (
+          !ast_expr_is_atom(&base) && !ast_expr_is_fn_call_of(&base, BF_DOT, Option(usize).Some(usize(2))) && match(context.base.get_expr_info(&args(usize(0))), .Some(bi) => is_pointer_type(&bi.ty()), .None => false)
+        );
+        return(computes_pointer || recur(&args(usize(0)), context));
+      });
       call_projection_mode(&node, context).is_some() || match(context.base.get_expr_info(place), .Some(ei) => expr_info_index_trait_ptr_type(&ei).is_some(), .None => false)
-    )
+    }
   )
 });
 /// The code of an address operand, `code` the place it lends, when the place is

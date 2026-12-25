@@ -43,7 +43,7 @@ And `takes(unit_of(&mut s))`, a call that returns `&mut unit` lent to a paramete
 C gives the arguments of a call no order, and an operand that needs C statements emits them while it is generated. `sequence_operand` (`src/codegen/exprs/other-fn-call.yo`) therefore copies an operand into a local when a later operand may change what it reads. It missed these operands in three ways:
 
 - `_operand_may_write` took the operands of a node from the evaluator's rewritten form and its shape from the written one. `ar(&x).*` is rewritten to the call `ar(&x)`, so the call was read as a dereference step over `&x`, which writes nothing. `_place_evaluation_runs_a_call` and three more readers had the same mismatch.
-- An operand passed by address was left as it is. That is right for a place with a name, whose address does not change. The address of a place that a call names, or that an index computes, was taken after the later operands had run.
+- An operand passed by address was left as it is. That is right for a place with a name, whose address does not change. The address of a place that a call names, or that an index or a computed raw pointer finds (`base.add(i).*`), was taken after the later operands had run.
 - An operand whose code still runs a call was kept inline when the later operands only read.
 
 A `unit` place has no address, so a null pointer was passed in place of the call.

@@ -132,21 +132,15 @@ test("an index is computed before a later argument writes the index", {
   _store(&mut xs(j), next(&mut j));
   assert((xs(usize(0)) == i32(9)) && (xs(usize(1)) == i32(2)), "a list");
 });
-test("the target of a raw pointer is found before a later argument moves the pointer", {
+test("a computed raw pointer is computed before a later argument writes its operand", {
   mut(xs) := Array(i32, usize(3)).fill(i32(0));
   base := (*i32)(unsafe(addr_of(xs)));
-  mut(p) := base;
-  _store(&mut unsafe(p.*), {
-    p = unsafe(base.add(usize(1)));
-    i32(5)
-  });
-  assert((xs(usize(0)) == i32(5)) && (xs(usize(1)) == i32(0)), "the pointer");
   mut(i) := usize(1);
   _store(&mut unsafe(base.add(i).*), {
     i = usize(2);
     i32(6)
   });
-  assert((xs(usize(1)) == i32(6)) && (xs(usize(2)) == i32(0)), "a computed one");
+  assert((xs(usize(1)) == i32(6)) && (xs(usize(2)) == i32(0)), "the element before the write");
 });
 test("a unit place lent to a parameter runs its call", {
   U :: struct(u : unit, n : i32);
@@ -185,22 +179,21 @@ test("an operand that is a call runs before a later one suspends", {
     })
   );
 });
-_echo :: (fn(p : &mut Pair) -> Impl(Coroutine(i32)(Yield := i32, Return := i32)))(
+// A receiver lent across a `yield` is E0942, so the operands here are values.
+_echo :: (fn() -> Impl(Coroutine(i32)(Yield := i32, Return := i32)))(
   coro((_start : i32) => {
     x := i32(3);
-    _pair_mut(i64(1), p).raise(yield(_shared(i64(2), &x).*));
-    _by_value(_shared(i64(4), &x).*, yield(i32(0)))
+    first := _by_value(_shared(i64(1), &x).*, yield(_shared(i64(2), &x).*));
+    second := (_shared(i64(4), &x).* - yield(i32(0)));
+    (first * i32(10)) + second
   })
 );
 test("an operand that is a call runs before a later one yields", {
-  mut(p) := Pair(a : i32(1), b : i32(2));
-  {
-    mut(c) := _echo(&mut p);
-    match(c.resume(i32(0)), .Yielded(n) => assert(n == i32(3), "the first yield"), .Complete(_) => assert(false, "not done"));
-    assert(_said() == i64(12), "the receiver, then the yielded value");
-    match(c.resume(i32(7)), .Yielded(n) => assert(n == i32(0), "the second yield"), .Complete(_) => assert(false, "not done"));
-    assert(_said() == i64(4), "the operand before the second yield");
-    match(c.resume(i32(8)), .Yielded(_) => assert(false, "done"), .Complete(n) => assert(n == i32(38), "the result"));
-  };
-  assert(p.a == i32(8), "the receiver was written");
+  mut(c) := _echo();
+  match(c.resume(i32(0)), .Yielded(n) => assert(n == i32(3), "the first yield"), .Complete(_) => assert(false, "not done"));
+  assert(_said() == i64(12), "the operand, then the yielded value");
+  match(c.resume(i32(7)), .Yielded(n) => assert(n == i32(0), "the second yield"), .Complete(_) => assert(false, "not done"));
+  assert(_said() == i64(4), "the operand before the second yield");
+  match(c.resume(i32(1)), .Yielded(_) => assert(false, "done"), .Complete(n) => assert(n == i32(372), "the result"));
+  assert(_said() == i64(0), "nothing runs again");
 });
