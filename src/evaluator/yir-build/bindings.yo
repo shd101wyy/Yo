@@ -37,10 +37,13 @@
   AstExpr,
   ast_expr_id,
   ast_expr_is_atom,
+  ast_expr_is_atom_of,
   ast_expr_is_fn_call_of,
   ast_expr_is_local_borrow_mode_call,
   ast_expr_text,
   ast_expr_token,
+  BF_ADDRESS_OF,
+  BK_BORROW_MUT,
   BK_COLON
 }
 :: import("../../expr.yo");
@@ -69,7 +72,7 @@
 { CastKind, Callee, DropWhy, LocalId, LocalKind, Operand, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt } :: import("../../yir/body.yo");
 { has_drop_glue, place_type, step_base } :: import("../../yir/place-type.yo");
 { YirKind, StmtForm } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, lower_effect, lower_into, lower_operand_before, lower_place, ref_depth } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, head_of, lower_effect, lower_into, lower_operand_before, lower_place, ref_depth } :: import("./walk.yo");
 { field_index, lower_const, place_of_variable } :: import("./places.yo");
 { drop_target, place_drop } :: import("./drops.yo");
 // ---------------------------------------------------------------------------
@@ -135,25 +138,49 @@ _declares :: (fn(atom : &AstExpr, v : &Variable, ensures(!r || (ast_expr_token(a
 _writes_type :: (fn(binder : &AstExpr, ensures(!writes || !ast_expr_is_atom(binder))) -> (writes : bool))(
   match(binder, Rc(.FnCall(_, _, Rc(args), _, _)) => (args.len() > usize(1)), Rc(.Atom(_, _)) => false)
 );
-/// Whether the right side of a binding writes the type of what it builds
-/// with an origin in it: a constructor application whose callee is itself
-/// an application that spells an origin argument (`Hp(z)(r : &z, n :
-/// i32(0))`). The holder declares that origin (VERDICTS-78 Q1 edge 4), as
-/// a written `(h : Hp(z))` does: a later store of a reference into the
-/// holder is held to it. A name the evaluator inferred from a referent
-/// (`r := &x`, `H(r : &z)`) declares nothing.
-_spells_origin :: (fn(lx : &mut Lower, rhs : &AstExpr, ensures(!spells || !ast_expr_is_atom(rhs))) -> (spells : bool))({
-  callee := match(rhs, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(_, _)) => return(false));
-  if(ast_expr_is_atom(&callee), {
-    return(false);
+/// The type expression that the right side `rhs` of a binding builds a value
+/// of, where `rhs` writes one: `T` in `T(…)`, `T.V(…)` and `T.V`, with `T` an
+/// application (`Hp(z)`, `Option(&(X, static))`). `.None` for anything else:
+/// a bare name says nothing beside the type it names.
+_type_written :: (fn(rhs : &AstExpr, ensures(match(&t, .Some(e) => !ast_expr_is_atom(e), .None => true))) -> (t : Option(AstExpr)))({
+  callee := match(rhs, Rc(.FnCall(_, func, _, _, _)) => if(head_of(rhs) == ".", Rc.clone(rhs.*), Rc.clone(func)), Rc(.Atom(_, _)) => return(.None));
+  named := match(&callee, Rc(.FnCall(_, _, Rc(args), _, _)) => if(head_of(&callee) == ".", args.get(usize(0)).cloned(), Option(AstExpr).Some(Rc.clone(callee))), Rc(.Atom(_, _)) => return(.None));
+  match(named, .Some(e) => if(ast_expr_is_atom(&e), Option(AstExpr).None, Option(AstExpr).Some(e)), .None => .None)
+});
+/// Whether the type expression `e` writes an origin that is no name: a
+/// `static` argument, or the second argument of a `&(T, o)`, where `()` is
+/// `static` too.
+_writes_static :: (fn(e : &AstExpr, ensures(!writes || !ast_expr_is_atom(e))) -> (writes : bool))({
+  args := match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(false));
+  if((ast_expr_is_fn_call_of(e, BF_ADDRESS_OF, .None) || ast_expr_is_fn_call_of(e, BK_BORROW_MUT, .None)) && (args.len() > usize(1)), {
+    return(true);
   });
-  built := match(lx.info_opt(&callee), .Some(ci) => match(ci.value(), .Some(Rc(.TypeVal(ty))) => Rc.clone(&ty), _ => return(false)), .None => return(false));
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    if(ast_expr_is_atom_of(&args(i), "static") || recur(&args(i)), {
+      return(true);
+    });
+  });
+  false
+});
+/// Whether the right side of a binding writes the type of what it builds
+/// with an origin in it: a construction from an application that spells an
+/// origin (`Hp(z)(r : &z, n : i32(0))`, `Option(&(X, static)).None`). The
+/// holder declares that origin (VERDICTS-78 Q1 edge 4), as a written
+/// `(h : Hp(z))` does: a later store of a reference into the holder is held
+/// to it. A name the evaluator inferred from a referent (`r := &x`, `H(r :
+/// &z)`) declares nothing, and neither does a `static` that is only in what
+/// a type variable of an instance stands for.
+_spells_origin :: (fn(lx : &mut Lower, rhs : &AstExpr, ensures(!spells || !ast_expr_is_atom(rhs))) -> (spells : bool))({
+  spelled := match(_type_written(rhs), .Some(t) => t, .None => return(false));
+  built := match(lx.info_opt(&spelled), .Some(ci) => match(ci.value(), .Some(Rc(.TypeVal(ty))) => Rc.clone(&ty), _ => return(false)), .None => return(false));
   table := match(positions(&mut lx.types, &type_view(&built)), .Ok(t) => t, .Err(_) => return(false));
+  has_static := _writes_static(&spelled);
   (mut(k) : usize) = usize(0);
   (mut(spells) : bool) = false;
   while((k < table.positions.len()) && !spells, k = (k + usize(1)), {
     at := table.positions(k).clone();
-    spells = match(t_origin_spelled_names(&at.origin), .Some(names) => (names.*.items.len() > usize(0)), .None => false);
+    spells = match(t_origin_spelled_names(&at.origin), .Some(names) => ((names.*.items.len() > usize(0)) || has_static), .None => false);
   });
   spells
 });

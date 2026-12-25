@@ -14,6 +14,7 @@
 //! `check_place_type` compares each lowered place with the node's
 //! `ExprInfo.ty`: a wrong reading fails closed.
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 { is_function_type, is_module_type, cell_handle_view, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
 { AstExpr, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
 { is_reference_self_place, is_mut_global, expr_info_converted_runtime_type, expr_info_index_trait_ptr_type, lookup_method_callee_type, get_extern_c_global_types, extern_c_global_c_name } :: import("../../expr-info.yo");
@@ -266,7 +267,7 @@ check_place_type :: (
         is_function_type(&node_ty) && match(&step_base(&ty), Rc(.Struct({ id : _ })) => true, _ => false)
       ),
       .Ok(()),
-      .Err(lx.fault("place-type", `the place has type \`${type_to_string(&ty)}\` and the node \`${type_to_string(&node_ty)}\``, node))
+      .Err(lx.fault("place-type", `the place, a local of type \`${type_to_string(&lx.b.body.locals(usize(lx.b.body.places(usize(place)).local)).ty)}\`, has type \`${type_to_string(&ty)}\` and the node \`${type_to_string(&node_ty)}\``, node))
     ),
     .Err(_) => .Err(lx.fault("place-type", `a step of the place does not fit the type it is applied to`, node))
   )
@@ -289,8 +290,12 @@ _member_step :: (fn(base : &TypeValue, label : &String, ensures(match(&step, .So
   match(
     base,
     Rc(.EnumT({ variant_field_labels : by_variant, is_reference_semantics : is_ref })) => cond(
-      (is_ref.* || (by_variant.*.items.len() != usize(1))) => Option(Step).None,
-      true => match(_label_at(&by_variant.*.items(usize(0)).*.items, label), .Some(i) => Option(Step).Some(Step.Payload(variant : u32(0), i : i)), .None => Option(Step).None)
+      (is_ref.* || (by_variant.len() != usize(1))) => Option(Step).None,
+      true => match(
+        by_variant.get(usize(0)),
+        .Some(labels) => match(_label_at(&labels.*.items, label), .Some(i) => Option(Step).Some(Step.Payload(variant : u32(0), i : i)), .None => Option(Step).None),
+        .None => Option(Step).None
+      )
     ),
     _ => match(field_index(base, label), .Some(i) => Option(Step).Some(Step.Field(i : i)), .None => Option(Step).None)
   )
