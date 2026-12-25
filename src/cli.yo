@@ -147,7 +147,7 @@ pragma(Pragma.AllowUnsafe);
   _take_load_error
 } :: import("./module-manager.yo");
 { record_input_file, reset_input_files, input_files, input_file_entries, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
-{ coded_error_diagnostic_of_token, YoError, ExitWith, render_any_error, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
+{ coded_error_diagnostic_of_token, YoError, yo_error_from_diagnostics, ExitWith, render_any_error, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
 { E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_NO_WRITTEN_SPEC } :: import("./diagnostics.yo");
 { Diagnostic, Span, Severity } :: import("./diagnostics.yo");
 { set_strict_test_bodies } :: import("./evaluator/exprs/test.yo");
@@ -192,7 +192,7 @@ pragma(Pragma.AllowUnsafe);
 { is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_prelude_join_handle_struct, is_box_future_type, box_future_output, unique_box_payload_type, type_decl_module } :: import("./types/guards.yo");
 { type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
-{ get_needs_intel_asm_syntax, get_uses_parallelism, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
+{ get_needs_intel_asm_syntax, get_uses_parallelism, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
 { ref_spill_counter_reset } :: import("./codegen/exprs/other-fn-call.yo");
 { closure_capture_counter_reset } :: import("./codegen/exprs/closures.yo");
 { panic, assert } :: import("std/assert");
@@ -4022,6 +4022,7 @@ _compile_chunks_parallel :: (
     force_recompile : bool,
     hits_out : &mut ArrayList(usize),
     verbose : bool,
+    ffi_checks : &ArrayList(Diagnostic),
     io : Io
   ) -> Result(ArrayList(String), AnyError)
 )({
@@ -4092,7 +4093,7 @@ _compile_chunks_parallel :: (
         seq = seq.arg(cf.as_str());
         seq = seq.arg("-o");
         seq = seq.arg(obj.as_str());
-        sst := try(io.await(seq.status(io)));
+        sst := try(_run_c_compiler(&seq, ffi_checks, false, io));
         if(sst.raw != i32(0), {
           return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${sst.code().unwrap_or(i32(-1)).to_string()}) on ${cf}`))))
         });
@@ -4120,7 +4121,7 @@ _compile_chunks_parallel :: (
       try(io.await(write_string(Path.new(script_path.as_str()), script.as_str(), io)));
       mut(shcmd) := Command.new("sh");
       shcmd = shcmd.arg(script_path.as_str());
-      shst := try(io.await(shcmd.status(io)));
+      shst := try(_run_c_compiler(&shcmd, ffi_checks, false, io));
       if(shst.raw != i32(0), {
         return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${shst.code().unwrap_or(i32(-1)).to_string()}) compiling chunks — see ${script_path}`))))
       });
@@ -4509,12 +4510,15 @@ CcPlan :: struct(
   /// (`_chunk_jobs_for_memory`); an explicit `--jobs` is kept as given.
   chunk_max_bytes : usize,
   jobs_memory_capped : bool,
-  /// [`--line-directives`] Capture the link/compile leg's stderr instead of
-  /// letting it stream, so a failure can be re-rendered as structured
-  /// diagnostics (the `#line` directives make the C compiler report `.yo`
-  /// positions). Set for the whole plan because the exec handoff
+  /// [`--line-directives`] Render a failure of the link/compile leg as
+  /// structured diagnostics (the `#line` directives make the C compiler
+  /// report `.yo` positions). Set for the whole plan because the exec handoff
   /// (`__cc-plan`) re-runs it in a fresh image.
   capture_cc : bool,
+  /// The E0638 of each header checker in the emitted C, in checker order
+  /// (`get_ffi_check_errors`): what `_run_c_compiler` reports when the C
+  /// compiler refuses one.
+  ffi_checks : ArrayList(Diagnostic),
   /// [`-v/--verbose`] Print every C-compiler invocation ("Compiling with: …")
   /// before it runs, so a flag's presence in the argv (a sanitizer, an
   /// include path) is assertable from any log. Serialized like `capture_cc`:
@@ -4542,6 +4546,7 @@ _new_cc_plan :: (fn(mode : u8, cc : &String, c_path : &String, output : &String)
     chunk_max_bytes : usize(0),
     jobs_memory_capped : false,
     capture_cc : false,
+    ffi_checks : get_ffi_check_errors(),
     verbose : false,
     obj_path : String.new(),
     ar_out : String.new()
@@ -4588,6 +4593,33 @@ _cc_plan_push_list :: (fn(out : &mut String, key : &(str, static), items : &Arra
     i = (i + usize(1));
   });
 });
+/// One header checker's E0638 as a plan value: its fields split by tabs, the
+/// source line (the only one that may hold a tab) last.
+_ffi_check_serialize :: (fn(d : &Diagnostic, ensures(text.ends_with(&d.source_line))) -> (text : String))(
+  `${d.code.clone().unwrap_or(String.new())}\t${d.span.row.to_string()}\t${d.span.col.to_string()}\t${d.span.len.to_string()}\t${d.span.path}\t${d.message}\t${d.help.clone().unwrap_or(String.new())}\t${d.source_line}`
+);
+_ffi_check_parse :: (fn(text : &String, ensures(refusal.code.is_some() && text.ends_with(&refusal.source_line))) -> (refusal : Diagnostic))({
+  parts := text.split("\t").map(piece => piece.to_string()).collect(ArrayList(String));
+  source_line := parts(usize(7)).clone();
+  (i : usize) = usize(8);
+  while(i < parts.len(), i = (i + usize(1)), {
+    source_line.push_str("\t");
+    source_line.push_str(parts(i).as_str());
+  });
+  Diagnostic(
+    code : Option(String).Some(parts(usize(0)).clone()),
+    severity : Severity.Error,
+    message : parts(usize(5)).clone(),
+    span : Span(
+      path : parts(usize(4)).clone(),
+      row : usize(parts(usize(1)).parse(u64).unwrap_or(u64(0))),
+      col : usize(parts(usize(2)).parse(u64).unwrap_or(u64(0))),
+      len : usize(parts(usize(3)).parse(u64).unwrap_or(u64(0)))
+    ),
+    source_line : source_line,
+    help : Option(String).Some(parts(usize(6)).clone())
+  )
+});
 /// Serialize a plan: a version line, then one `<key> <escaped value>` line per
 /// scalar and per list item.
 _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
@@ -4607,10 +4639,17 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
   _cc_plan_push_list(&mut out, "chunk_flag", &plan.chunk_flags);
   _cc_plan_push_list(&mut out, "chunk_file", &plan.chunk_files);
   _cc_plan_push_list(&mut out, "chunk_hash", &plan.chunk_hashes);
+  checks := ArrayList(String).new();
+  (fi : usize) = usize(0);
+  while(fi < plan.ffi_checks.len(), fi = (fi + usize(1)), {
+    checks.push(_ffi_check_serialize(&plan.ffi_checks(fi)));
+  });
+  _cc_plan_push_list(&mut out, "ffi_check", &checks);
   out
 });
 _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
   plan := _new_cc_plan(_CC_PLAN_EXE, String.new(), String.new(), String.new());
+  plan.ffi_checks = ArrayList(Diagnostic).new();
   lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   if(match(lines.get(usize(0)).cloned(), .Some(l) => (l != "yo-cc-plan 1"), .None => true), {
     return(.Err(dyn(Box.new(String.from("compile: not a yo-cc-plan 1 file")))));
@@ -4669,6 +4708,9 @@ _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
           },
           (key == "chunk_hash") => {
             plan.chunk_hashes.push(val);
+          },
+          (key == "ffi_check") => {
+            plan.ffi_checks.push(_ffi_check_parse(&val));
           },
           true => {
             return(.Err(dyn(Box.new(`compile: unknown yo-cc-plan key "${key}"`))));
@@ -4942,6 +4984,116 @@ _report_captured_cc_stderr :: (fn(captured_err : &ArrayList(u8)) -> unit)({
     emit_rendered_text(render_diagnostics_for_mode(&diags));
   });
 });
+/// The index in the name of the header checker (`__yo_ffi_chk_<i>_<name>`)
+/// that `line` mentions.
+_ffi_checker_index :: (fn(line : &String, ensures(index.is_none() || line.contains("__yo_ffi_chk_"))) -> (index : Option(usize)))({
+  marker := String.from("__yo_ffi_chk_");
+  at := match(line.find(marker.clone()), .Some(i) => (i + marker.len()), .None => return(Option(usize).None));
+  (end : usize) = at;
+  while((end < line.len()) && (line.byte_at(end) >= u8(48)) && (line.byte_at(end) <= u8(57)), {
+    end = (end + usize(1));
+  });
+  match(line.substring(at, end).parse(u64).ok(), .Some(n) => Option(usize).Some(usize(n)), .None => Option(usize).None)
+});
+/// The header checkers a failed C compile refused (VERDICTS-121 Q4): the
+/// E0638 of each, at the Yo declaration, followed by a note per sentence of
+/// the C compiler. clang and the compilers built on it name the checker in
+/// the excerpt under the error; gcc names it in the `In function '…':` line
+/// above. Empty when the C failed for another reason.
+_ffi_check_failures :: (
+  fn(cc_stderr : &String, ffi_checks : &ArrayList(Diagnostic), ensures(!ffi_checks.is_empty() || errors.is_empty())) -> (errors : ArrayList(Diagnostic))
+)({
+  sentences := ArrayList(ArrayList(String)).new();
+  (fi : usize) = usize(0);
+  while(fi < ffi_checks.len(), fi = (fi + usize(1)), {
+    sentences.push(ArrayList(String).new());
+  });
+  lines := cc_stderr.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
+  // gcc's current function, and the error whose excerpt is being read.
+  (in_checker : Option(usize)) = Option(usize).None;
+  (pending : Option(String)) = Option(String).None;
+  (li : usize) = usize(0);
+  while(li < lines.len(), li = (li + usize(1)), {
+    // A C compiler on Windows ends its lines with CRLF.
+    line := lines(li).trim_end().to_string();
+    index := _ffi_checker_index(&line);
+    (refused : Option(usize)) = Option(usize).None;
+    match(
+      _parse_cc_diagnostic_line(&line),
+      .Some(d) => {
+        pending = match(d.severity, .Error => Option(String).Some(d.message.clone()), _ => Option(String).None);
+        refused = in_checker;
+      },
+      .None => cond(
+        (line.contains(": In function ") || line.contains(": At top level:")) => {
+          in_checker = index;
+        },
+        true => {
+          refused = index;
+        }
+      )
+    );
+    match(
+      refused,
+      .Some(k) => match(
+        pending.take(),
+        .Some(message) => if(k < sentences.len(), {
+          // The flag that makes it an error is the checker's own.
+          said := match(message.rfind(" [-W"), .Some(at) => message.substring(usize(0), at), .None => message);
+          if(!sentences(k).contains(&said), {
+            sentences(k).push(said);
+          });
+        }),
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  errors := ArrayList(Diagnostic).new();
+  (ci : usize) = usize(0);
+  while(ci < ffi_checks.len(), ci = (ci + usize(1)), {
+    if(!sentences(ci).is_empty(), {
+      errors.push(ffi_checks(ci).clone());
+      (si : usize) = usize(0);
+      while(si < sentences(ci).len(), si = (si + usize(1)), {
+        errors.push(Diagnostic(code : Option(String).None, severity : Severity.Note, message : `the C compiler says: ${sentences(ci)(si)}`, span : ffi_checks(ci).span.clone(), source_line : String.new()));
+      });
+    });
+  });
+  errors
+});
+/// Run a C-compiler command and give its status. Its stderr is captured: when
+/// it refuses a header checker, the error is that declaration's E0638 and no
+/// generated C is shown; otherwise the output is printed as it was written,
+/// or, with `mapped` (`--line-directives`), a failure's is rendered as
+/// diagnostics.
+_run_c_compiler :: (
+  fn(
+    cmd : &Command,
+    ffi_checks : &ArrayList(Diagnostic),
+    mapped : bool,
+    io : Io,
+    ensures(match(&run, .Ok(status) => (status.success() || (status.raw != i32(0))), .Err(_) => true))
+  ) -> (run : Result(ExitStatus, AnyError))
+)({
+  out := try(io.await(cmd.output(io)));
+  failed := (out.status.raw != i32(0));
+  if(failed, {
+    errors := _ffi_check_failures(&String.from_bytes(out.stderr.clone()), ffi_checks);
+    if(!errors.is_empty(), {
+      return(.Err(dyn(Box.new(yo_error_from_diagnostics(&errors)))));
+    });
+  });
+  if(out.stdout.len() > usize(0), {
+    print(String.from_bytes(out.stdout.clone()));
+  });
+  cond(
+    (failed && mapped) => _report_captured_cc_stderr(&out.stderr),
+    (out.stderr.len() > usize(0)) => eprint(String.from_bytes(out.stderr.clone())),
+    true => ()
+  );
+  .Ok(out.status)
+});
 /// Run a plan: the C-compiler half of `run_compile`, unchanged in behaviour
 /// wherever it runs.
 _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
@@ -4950,7 +5102,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     if(plan.verbose, {
       _print_cc_argv(cc.clone(), &plan.argv);
     });
-    cst := try(io.await(_cc_command(cc.clone(), &plan.argv).status(io)));
+    cst := try(_run_c_compiler(&_cc_command(cc.clone(), &plan.argv), &plan.ffi_checks, false, io));
     if(cst.raw != i32(0), {
       return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${cst.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))))
     });
@@ -4990,6 +5142,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
         false,
         &mut chunk_hits,
         plan.verbose,
+        &plan.ffi_checks,
         io
       )
     );
@@ -4997,29 +5150,10 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     chunk_used_cache = match(chunk_hits.get(usize(0)).copied(), .Some(h) => (h > usize(0)), .None => false);
   });
   prof_link_t0 := Instant.now();
-  // [`--line-directives`] capture the leg's stderr so a failure re-renders as
-  // structured diagnostics (`_report_captured_cc_stderr`); a success keeps C
-  // warnings visible by printing what was captured.
-  (link_st : ExitStatus) = ExitStatus(raw : i32(0));
   if(plan.verbose, {
     _print_cc_argv(cc.clone(), &plan.argv);
   });
-  if(plan.capture_cc, {
-    cap := try(io.await(_cc_command(cc.clone(), &plan.argv).output(io)));
-    link_st = cap.status;
-    if(link_st.raw != i32(0), {
-      _report_captured_cc_stderr(cap.stderr.clone());
-    }, {
-      if(cap.stderr.len() > usize(0), {
-        emit_chatter(String.from_bytes(cap.stderr.clone()));
-      });
-      if(cap.stdout.len() > usize(0), {
-        print(String.from_bytes(cap.stdout.clone()));
-      });
-    });
-  }, {
-    link_st = try(io.await(_cc_command(cc.clone(), &plan.argv).status(io)));
-  });
+  link_st := try(_run_c_compiler(&_cc_command(cc.clone(), &plan.argv), &plan.ffi_checks, plan.capture_cc, io));
   profile_record_phase(
     if(chunked, String.from("link"), String.from("cc compile+link")),
     prof_link_t0.elapsed().as_nanos()
@@ -5044,13 +5178,14 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
           true,
           &mut retry_hits,
           plan.verbose,
+          &plan.ffi_checks,
           io
         )
       );
       if(plan.verbose, {
         _print_cc_argv(cc.clone(), &plan.argv);
       });
-      st2 := try(io.await(_cc_command(cc.clone(), &plan.argv).status(io)));
+      st2 := try(_run_c_compiler(&_cc_command(cc.clone(), &plan.argv), &plan.ffi_checks, false, io));
       if(st2.raw != i32(0), {
         return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${st2.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))));
       });
@@ -5084,6 +5219,11 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
         exec_cstrs.push(exe.to_string().to_cstr());
         exec_cstrs.push(String.from("__cc-plan").to_cstr());
         exec_cstrs.push(plan_path.to_cstr());
+        // The two global flags that decide how a refusal of the C is rendered.
+        exec_cstrs.push(String.from("--error-format").to_cstr());
+        exec_cstrs.push(error_format().to_cstr());
+        exec_cstrs.push(String.from("--color").to_cstr());
+        exec_cstrs.push(String.from(if(color_enabled(), "always", "never")).to_cstr());
         _exec_argv(&exec_cstrs);
       },
       // No executable path to re-exec: keep the step in this process.
@@ -7210,6 +7350,20 @@ _current_rss_mb_windows :: (fn() -> usize)({
     .None => usize(0)
   )
 });
+/// The environment block a child or a new image inherits. Apple's <unistd.h>
+/// does not declare `environ`.
+_environ_block :: (fn(ensures(cond((platform == Platform.Macos) => true, true => (block == (*void)(environ))))) -> (block : *void))(
+  (*void)(
+    cond(
+      (platform == Platform.Macos) => {
+        { _NSGetEnviron } :: import("std/libc/darwin");
+        // SAFETY: the C library returns the address of its environment pointer.
+        unsafe(_NSGetEnviron().*)
+      },
+      true => environ
+    )
+  )
+);
 /// §7 item 4: replace THIS process's image with `argv` via execve — the
 /// clean generation boundary (a waiting parent RETAINS its evaluator
 /// universe; only a fresh image releases it). Same pid, stdio inherited,
@@ -7241,7 +7395,7 @@ _exec_argv :: (fn(exec_cstrs : &ArrayList(ArrayList(u8))) -> unit)({
       // is a hard -Werror there, while `void*` converts to any object
       // pointer implicitly on every platform
       // (issues/fixed/windows-ucrt-execve-const-qualifiers-break-self-build.md).
-      status := unsafe(execve((*char)(prog), (*void)(exec_buf), (*void)(environ)));
+      status := unsafe(execve((*char)(prog), (*void)(exec_buf), _environ_block()));
       eprintln(`exec-restart: execve failed rc=${status.to_string()} — exiting instead`);
       unsafe(exit(int(1)));
     },
@@ -7584,7 +7738,7 @@ _run_test_posix :: (
     posix_spawn_file_actions_init : (fn(actions : *void) -> int),
     posix_spawn_file_actions_destroy : (fn(actions : *void) -> int),
     posix_spawn_file_actions_adddup2 : (fn(actions : *void, fd : int, new_fd : int) -> int),
-    posix_spawn_file_actions_addopen : (fn(actions : *void, fd : int, path : *char, flags : int, mode : int) -> int),
+    posix_spawn_file_actions_addopen : (fn(actions : *void, fd : int, path : *char, flags : int, mode : u16) -> int),
     posix_spawnattr_init : (fn(attr : *void) -> int),
     posix_spawnattr_destroy : (fn(attr : *void) -> int),
     posix_spawnattr_setflags : (fn(attr : *void, flags : i16) -> int),
@@ -7654,7 +7808,7 @@ _run_test_posix :: (
   // a test gets /dev/null there, and keeps a piped or redirected stdin.
   dev_null := String.from("/dev/null").to_cstr();
   if(is_terminal(&Stream.Stdin), {
-    _f1 := unsafe(posix_spawn_file_actions_addopen(actions, int(0), (*char)(dev_null.ptr().unwrap()), int(0), int(0)));
+    _f1 := unsafe(posix_spawn_file_actions_addopen(actions, int(0), (*char)(dev_null.ptr().unwrap()), int(0), u16(0)));
   });
   _f2 := unsafe(posix_spawn_file_actions_adddup2(actions, int(fds(usize(1))), int(1)));
   _f3 := unsafe(posix_spawn_file_actions_adddup2(actions, int(fds(usize(3))), int(2)));
@@ -7672,7 +7826,7 @@ _run_test_posix :: (
       actions,
       attr,
       (*void)(argv.ptr().unwrap()),
-      (*void)(environ)
+      _environ_block()
     )
   );
   _f4 := unsafe(posix_spawn_file_actions_destroy(actions));

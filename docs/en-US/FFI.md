@@ -109,10 +109,55 @@ When you only need to hand the C function a buffer you allocated yourself
 (an `ArrayList(u64)` sized to the struct, say), spell the parameter `*void`
 and cast the buffer pointer with `(*void)(ptr)`: C converts `void *` to any
 object pointer implicitly. Do not spell it as a pointer to the buffer's
-element type. Yo emits no prototype for a `c_include` function — the header's
-is the only one — so a parameter type that disagrees with the header is an
-incompatible pointer type at the call, and the C compile step rejects it
-with `-Werror=incompatible-pointer-types` on every platform.
+element type: a pointer to another type than the header's is refused (next
+section).
+
+## The header checks the declaration
+
+Yo emits no prototype for a `c_include` member: the header's is the only one.
+The C compiler checks every declaration a program uses against it, and a
+declaration that does not agree is error E0638 at its own line:
+
+```yo ignore
+{ abs : c_abs } :: c_include("<stdlib.h>", abs : (fn(x : f64) -> f64));
+//                                         ^^^ error[E0638]: the function `abs` is not declared as <stdlib.h> declares it
+//                                             note: the C compiler says: implicit conversion turns floating-point number into integer: 'double' to 'int'
+```
+
+The rule is that **a value keeps its value** where it moves, not that the types
+are the same:
+
+| Declared member | What is checked |
+| --- | --- |
+| A function | Its number of parameters (the fixed ones of a variadic), each argument on its way into C, the result on its way out |
+| A global or a constant (`EOF : int`) | Its value on the way out of C |
+| A Yo struct adopted by `Name : Type` | Each field, both ways; an array field by its element type and its size |
+
+- A wider result passes: `i64` or `f64` for a C `int`. So does `-> unit` for any
+  result, and `bool` for an `int`, which reads C's truth value.
+- A narrower result (`i32` for `size_t`), a changed signedness (`usize` for
+  `ssize_t`) and a floating type for an integer parameter are refused.
+- Pointers must point to compatible types; `const` and the other qualifiers of
+  the pointee are ignored, so `*char` passes for `const char *`. A function
+  pointer must match in full, and a C callback that takes a `const` pointer
+  (`qsort`'s) has no Yo spelling: bind a wrapper from a header of your own,
+  whose callback takes `void *`.
+- A parameter that the header needs as a constant, such as the immediate operand
+  of an intrinsic, is written `comptime(name) : T`:
+
+  ```yo
+  { _mm_shuffle_epi32 } :: c_include(
+    "<emmintrin.h>",
+    __m128i : Type,
+    _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
+  );
+  ```
+
+The check runs where the C compiler does, in `yo compile`, `yo build` and
+`yo test`; `yo check` never opens the header. An unused declaration is not
+checked. An opaque `Name : Type` and a `c_type` spelling hold no value to check.
+`extern("c", ...)` has no header, so nothing checks it: its types are its
+author's responsibility.
 
 ## String literals and C strings
 

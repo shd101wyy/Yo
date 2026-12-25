@@ -140,7 +140,7 @@ What shipped, and where each piece lives:
 - **Tests**: `tests/internal/line_directives.test.yo` (the emitter counter +
   chunk rewrite, with a self-consistency oracle — a restore's number must
   equal the physical line of the line after it) and the
-  `line-directives-c-error` cli-case (a `c_include` prototype mismatch whose
+  `line-directives-c-error` cli-case (an `asm` template no assembler knows, whose
   C error re-renders with a `--> main.yo` anchor).
 
 Still deferred, deliberately:

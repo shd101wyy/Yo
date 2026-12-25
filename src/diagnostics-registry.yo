@@ -75,6 +75,7 @@ json :: import("std/encoding/json");
   E_ERASED_FUTURE_RESULT,
   E_TRAIT_MEMBER_WITHOUT_CONTRACT,
   E_OBSERVER_FORM,
+  E_C_HEADER_MISMATCH,
   E_GENERIC_BOUND_MISSING,
   E_NOT_DERIVABLE,
   E_SHAPE_FORM,
@@ -2045,6 +2046,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "Counter :: trait(\n  count : (fn(self : &Self) -> i64),\n  tick : (fn(self : &mut Self, ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)\n);\nSteps :: struct(n : i64);\nimpl(\n  Steps,\n  Counter(\n    count : (fn(self : &Self) -> i64)(self.n),\n    tick : (fn(self : &mut Self) -> unit)({\n      self.n = (self.n + i64(1));\n    })\n  )\n);\n",
       "`count` returns the field that `tick` advances, so the clause reads the state directly.",
       "`count` 返回 `tick` 推进的字段，因此子句直接读取该状态。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_C_HEADER_MISMATCH,
+      "a `c_include` declaration does not agree with its C header",
+      "`c_include` 声明与它的 C 头文件不一致",
+      "The C compiler refused the declared type of a `c_include` function, global or field of an adopted struct: a value would change between the declared type and the header's, the pointer types are incompatible, the arity is wrong, or the header has no such name.",
+      "C 编译器拒绝了 `c_include` 中某个函数、全局量或被采用结构体字段的声明类型：值在声明类型与头文件类型之间会改变、指针类型不兼容、参数个数错误，或者头文件中没有这个名字。",
+      "C converts numbers silently, so `abs` declared over `f64` would drop the fraction of its argument. For every `c_include` declaration a program uses, the C compiler therefore checks that each value keeps its value where it moves: arguments into C, results and globals out of C, the fields of an adopted struct both ways. The types need not be the header's own: `i64` or `f64` for a C `int` result passes, `*char` passes for `const char *`, and `-> unit` drops any result. A narrower result, a changed signedness, a floating type for an integer parameter and a wrong number of parameters do not pass. A parameter that the header needs as a constant (the immediate operand of an intrinsic) is written `comptime(name) : T`. The note quotes the C compiler. `compile`, `build` and `test` report this error; `check` does not run the C compiler and cannot. An `extern(\"c\", ...)` declaration has no header and is not checked.",
+      "C 会静默地转换数值，因此把 `abs` 声明为作用于 `f64` 会丢掉参数的小数部分。所以对程序用到的每个 `c_include` 声明，C 编译器都会检查每个值在传递方向上保持不变：参数传入 C，结果与全局量从 C 传出，被采用结构体的字段则双向检查。类型不必与头文件完全相同：C 的 `int` 结果声明为 `i64` 或 `f64` 可以通过，`const char *` 声明为 `*char` 可以通过，`-> unit` 可以丢弃任何结果。更窄的结果、改变的符号性、给整数参数用浮点类型以及错误的参数个数都不能通过。头文件要求为常量的参数（intrinsic 的立即数操作数）写作 `comptime(name) : T`。注记引用 C 编译器的原话。`compile`、`build` 和 `test` 会报告此错误；`check` 不运行 C 编译器，因此无法报告。`extern(\"c\", ...)` 声明没有头文件，不受检查。",
+      "pragma(Pragma.AllowUnsafe);\n{ println } :: import(\"std/fmt\");\n{ abs : c_abs } :: c_include(\"<stdlib.h>\", abs : (fn(x : f64) -> f64));\nmain :: (fn() -> unit)({\n  r := unsafe(c_abs(f64(-2.5)));\n  println(&r);\n});\nexport(main);\n",
+      "pragma(Pragma.AllowUnsafe);\n{ println } :: import(\"std/fmt\");\n{ abs : c_abs } :: c_include(\"<stdlib.h>\", abs : (fn(x : int) -> int));\nmain :: (fn() -> unit)({\n  r := unsafe(c_abs(int(-2)));\n  println(&r);\n});\nexport(main);\n",
+      "C's `abs` takes and returns an `int`, so the first program would print `2` for `-2.5`. The declaration over `int` says what the header says.",
+      "C 的 `abs` 接受并返回 `int`，因此第一个程序会对 `-2.5` 打印 `2`。基于 `int` 的声明与头文件一致。"
     )
   );
   out.push(
