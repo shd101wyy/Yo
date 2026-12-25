@@ -100,7 +100,7 @@ note_result :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures
 /// its own, or one of its impl's, which `type_args` binds.
 _is_declared :: (fn(sig : &TypeValue, type_args : &ArrayList(TypeArg), name : &String, ensures(!yes || (name.len() >= usize(0)))) -> (yes : bool))({
   own := match(sig, Rc(.Func({ meta })) => match(&meta.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels()), _ => no_labels());
-  own.contains(name) || type_args.iter().any({ name }(a) => ((a.*.name == name.*) && match(&a.*.ty, Rc(.OriginSet(_, _)) => true, _ => false)))
+  own.*.items.contains(name) || type_args.iter().any({ name }(a) => ((a.*.name == name.*) && match(&a.*.ty, Rc(.OriginSet(_, _)) => true, _ => false)))
 });
 /// What the opaque result of the function `function` holds, called with the
 /// instance's signature `sig`, as names in its definition's, `def_sig`: origin
@@ -119,7 +119,7 @@ noted_result :: (fn(def_sig : &TypeValue, function : &String, sig : &TypeValue, 
   mut(names) := ArrayList(String).new();
   (mut(i) : usize) = usize(0);
   while(i < held.len(), i = (i + usize(1)), {
-    declared := match(&held(i).declared, .Some(name) => if(is_own && _is_declared(def_sig, type_args, name), Option(String).Some(name.clone()), .None), .None => .None);
+    (declared : Option(String)) = match(&held(i).declared, .Some(name) => if(is_own && _is_declared(def_sig, type_args, name), Option(String).Some(name.clone()), Option(String).None), .None => Option(String).None);
     match(
       declared,
       .Some(name) => if(!names.contains(&name), {

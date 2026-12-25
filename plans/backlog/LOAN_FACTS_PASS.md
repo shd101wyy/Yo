@@ -1098,7 +1098,9 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    `check_tuple_element_lends`, `require_capture_borrow_exclusivity`, `_check_awaited_future`, `_check_coro_body`,
    `_check_item_origin`, `_projection_root_error`'s owned rows, `return_check`, `_closure_result_origin_check`,
    `reject_used_assignment_loan` with `g_loan_assignments`, the `static` checks, `lend_through`. They write no state
-   but the row of a future's origin, so nothing else changes. @TRIAL
+   but the row of a future's origin, so nothing else changes. A trial of
+   2026-12-25 on a throwaway branch at `a8ee70acc4` deleted them: 190 definitions, 6,530 lines out and 242 in over 15
+   files, and `yo check ./src` passes on all 325 files. It was type-checked and not built, and no test was run on it.
 5. **The tables and what feeds them**: `g_local_borrows`, `g_local_borrow_joins`, `g_local_borrow_match_places`, the
    receiver marks, the flow regions and exits, the statement aliases, the look-ahead (`local_borrow_range_of`), the
    loop replay (`g_lb_loop*`), the joins (`bind`, `bind_join`, `place_write_join`, `store_through_mut_join`), the
