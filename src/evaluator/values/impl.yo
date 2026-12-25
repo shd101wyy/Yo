@@ -6882,31 +6882,13 @@ _list_with_origins_mapped :: (fn(ts : &SharedList(TypeValue), map : &_OriginName
   });
   Option(SharedList(TypeValue)).Some(shared_list(out))
 });
-/// The type of field `label` of `holder` (a struct instance or a tuple) as a
-/// part of that value: a struct's field types name their constructor's own
-/// origin parameters (`all : ArrayList(&(T, p))` in `Seen(p)`) and mark the
-/// origins of its type parameters (`t_origin_of_argument`), and the instance
-/// binds both by position (`Seen(n)`: `ArrayList(&(T, n))`). A field type
-/// `_with_origins_mapped` cannot rewrite is read as it is written.
-_field_type_at_instance :: (
-  fn(
-    holder : &TypeValue,
-    label : &String,
-    // Only a struct or a tuple has a field to read.
-    ensures(match(holder, Rc(.Struct({ id : _ })) => true, Rc(.Tuple(_, _)) => true, _ => r.is_none()))
-  ) -> (r : Option(TypeValue))
-)({
-  (labels, types) := match(
-    holder,
-    Rc(.Struct({ field_labels : fi_sl, field_types : fi_st })) => (Rc.clone(fi_sl), Rc.clone(fi_st)),
-    Rc(.Tuple({ field_labels : fi_tl, field_types : fi_tt })) => (Rc.clone(fi_tl), Rc.clone(fi_tt)),
-    _ => return(Option(TypeValue).None)
-  );
-  (at : usize) = usize(0);
-  while((at < types.len()) && !(match(labels.get_cloned(at), .Some(l) => (l == label.*), .None => false) || (at.to_string() == label.*)), at = (at + usize(1)), ());
-  field := match(types.get(at), .Some(t) => t, .None => return(Option(TypeValue).None));
+/// What the origins that the field types of a struct instance over `args`
+/// name stand for: a field type names its constructor's own origin parameters
+/// (`all : ArrayList(&(T, p))` in `Seen(p)`) and marks the origins of its type
+/// parameters (`t_origin_of_argument`), and the instance `holder` binds both by
+/// position.
+_instance_origin_map :: (fn(holder : &TypeValue, args : &SharedList(TypeValue), ensures(map.names.len() == map.origins.len())) -> (map : _OriginNameMap))({
   mut(map) := _OriginNameMap(names : ArrayList(String).new(), origins : ArrayList(TypeValue).new(), elided : t_origin_elided());
-  args := match(holder, Rc(.Struct({ type_arguments : fi_ta })) => Rc.clone(fi_ta), _ => return(Option(TypeValue).Some(field)));
   (i : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
     match(
@@ -6938,21 +6920,48 @@ _field_type_at_instance :: (
       .None => ()
     );
   });
-  Option(TypeValue).Some(match(_with_origins_mapped(&field, &map, u32(0)), .Some(mapped) => mapped, .None => field))
+  map
+});
+/// The type of field `label` of `holder` (a struct instance or a tuple) as a
+/// part of that value (`_instance_origin_map`: of `Seen(n)`, `all` is an
+/// `ArrayList(&(T, n))`). A field type `_with_origins_mapped` cannot rewrite is
+/// read as it is written.
+_field_type_at_instance :: (
+  fn(
+    holder : &TypeValue,
+    label : &String,
+    // Only a struct or a tuple has a field to read.
+    ensures(match(holder, Rc(.Struct({ id : _ })) => true, Rc(.Tuple(_, _)) => true, _ => r.is_none()))
+  ) -> (r : Option(TypeValue))
+)({
+  (labels, types) := match(
+    holder,
+    Rc(.Struct({ field_labels : fi_sl, field_types : fi_st })) => (Rc.clone(fi_sl), Rc.clone(fi_st)),
+    Rc(.Tuple({ field_labels : fi_tl, field_types : fi_tt })) => (Rc.clone(fi_tl), Rc.clone(fi_tt)),
+    _ => return(Option(TypeValue).None)
+  );
+  (at : usize) = usize(0);
+  while((at < types.len()) && !(match(labels.get_cloned(at), .Some(l) => (l == label.*), .None => false) || (at.to_string() == label.*)), at = (at + usize(1)), ());
+  field := match(types.get(at), .Some(t) => t, .None => return(Option(TypeValue).None));
+  args := match(holder, Rc(.Struct({ type_arguments : fi_ta })) => Rc.clone(fi_ta), _ => return(Option(TypeValue).Some(field)));
+  Option(TypeValue).Some(match(_with_origins_mapped(&field, &_instance_origin_map(holder, &args), u32(0)), .Some(mapped) => mapped, .None => field))
 });
 /// The field types of the struct instance `ty` as `_field_type_at_instance`
-/// reads each; none for any other type.
+/// reads each; none for any other type. The instance's map is made once: a
+/// module is a struct of all its members, and every `{ a, b } :: import(...)`
+/// reads them.
 field_types_at_instance :: (
   fn(
     ty : &TypeValue,
-    ensures(match(ty, Rc(.Struct({ field_types : own })) => (r.len() <= own.len()), _ => (r.len() == usize(0))))
+    ensures(match(ty, Rc(.Struct({ field_types : own })) => (r.len() == own.len()), _ => (r.len() == usize(0))))
   ) -> (r : SharedList(TypeValue))
 )({
+  (written, args) := match(ty, Rc(.Struct({ field_types : fa_own, type_arguments : fa_args })) => (Rc.clone(fa_own), Rc.clone(fa_args)), _ => return(no_types()));
+  map := _instance_origin_map(ty, &args);
   out := ArrayList(TypeValue).new();
-  written := match(ty, Rc(.Struct({ field_types : fa_own })) => Rc.clone(fa_own), _ => no_types());
   (i : usize) = usize(0);
   while(i < written.len(), i = (i + usize(1)), {
-    match(_field_type_at_instance(ty, &i.to_string()), .Some(t) => out.push(t), .None => ());
+    match(written.get(i), .Some(field) => out.push(match(_with_origins_mapped(&field, &map, u32(0)), .Some(mapped) => mapped, .None => field)), .None => ());
   });
   shared_list(out)
 });
