@@ -81,6 +81,7 @@
   Linkage,
   CObject,
   c_object_of,
+  judged_by_slot,
   AsmDirection,
   AsmWhere,
   AsmOperand,
@@ -660,6 +661,60 @@ _makes :: (fn(how : Wrong) -> Body)({
   b.push(Stmt.StorageDead(local : g), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
   b.push(Stmt.Return, prov(usize(42), &_tok(u32(4), u32(1))));
   b.finish()
+});
+/// `g` holds a capture record and `n` a number. `how` 0: `g` is a literal
+/// judged by its slot; 1: no local is; 2: `n` is said to be one; 3: `g` is
+/// said twice; 4: the row names a local the body does not have.
+_slotted :: (fn(how : usize) -> Body)({
+  mut(record_fields) := ArrayList(TypeValue).new();
+  record_fields.push(t_usize());
+  record := _struct("yir_v_record", "Record", record_fields, false);
+  generated := _struct("yir_v_gen", "Gen", ArrayList(TypeValue).new(), false);
+  note_gen_struct(&String.from("yir_v_gen"));
+  mut(b) := BodyBuilder.new(_key(), String.from("slotted"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  one := b.add_const(usize(30), &t_usize(), String.from("1"));
+  g := b.add_local(LocalKind.Named, &generated, .Some(String.from("g")), &_tok(u32(2), u32(3)));
+  n := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("n")), &_tok(u32(3), u32(3)));
+  g_place := b.place_of(g);
+  n_place := b.place_of(n);
+  captured := b.operand_list(&_operands(Operand.Const(id : one), .None));
+  b.assign(g_place, Rvalue.Aggregate(kind : AggregateKind.Captures, ty : Rc.clone(record), operands : captured), prov(usize(40), &_tok(u32(2), u32(3))));
+  b.assign(n_place, Rvalue.Use(operand : Operand.Const(id : one)), prov(usize(41), &_tok(u32(3), u32(3))));
+  cond(
+    (how == usize(0)) => b.judge_by_slot(g),
+    (how == usize(2)) => b.judge_by_slot(n),
+    (how == usize(3)) => {
+      b.judge_by_slot(g);
+      b.judge_by_slot(g);
+    },
+    (how == usize(4)) => b.judge_by_slot(g),
+    true => ()
+  );
+  b.push(Stmt.StorageDead(local : n), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
+  b.push(Stmt.StorageDead(local : g), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(42), &_tok(u32(4), u32(1))));
+  mut(body) := b.finish();
+  if(how == usize(4), {
+    body.slot_literals(usize(0)) = u32(99);
+  });
+  body
+});
+test("yir validator: a literal that is judged by its slot is named in the body: the row is a local a captures record fills, once, and the dump prints it", {
+  body := _slotted(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body that names a literal judged by its slot is refused");
+  assert(dump_body(&body).contains("  slot literal _1\n"), "the dump does not print the literal that is judged by its slot");
+  assert(judged_by_slot(&body, u32(1)) && !judged_by_slot(&body, u32(2)), "the table is read as another local's");
+  plain := _slotted(usize(1));
+  assert(validate(&plain, Phase.Built).len() == usize(0), "a body with no such literal is refused");
+  assert(!dump_body(&plain).contains("slot literal") && !judged_by_slot(&plain, u32(1)), "a body with no such literal prints one");
+  (mut(how) : usize) = usize(2);
+  while(how <= usize(4), how = (how + usize(1)), {
+    refused := validate(&_slotted(how), Phase.Built);
+    _print(&refused);
+    assert((refused.len() > usize(0)) && _only(&refused, "V1"), `a body whose slot literal is wrong in way ${how} is not refused under V1`);
+  });
 });
 /// `_0 = call closure(FnOnce, recv)(copy n)` with the slot `FnOnce(n :
 /// usize) -> usize`. `written` 0: the definition writes the same slot; 1: it

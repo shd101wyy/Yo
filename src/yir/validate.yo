@@ -266,6 +266,65 @@ _asm_misfit :: (
 /// The `asm` rows of `body` (rule V1): a row names the template of one
 /// `asm` statement, no two rows name one, and the row fits its statement
 /// (`_asm_misfit`). The statements are in range (`_v1_stmt` ran).
+/// V1 for `Body.slot_literals`: a row names a local of the body, once, and
+/// some statement fills the whole of that local with a `captures` record.
+_v1_slot_literals :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(r) : usize) = usize(0);
+  while(r < body.slot_literals.len(), r = (r + usize(1)), {
+    l := body.slot_literals.index(r).*;
+    if(usize(l) >= body.locals.len(), {
+      _report(out, Rule.V1, .None, .None, `slot literal ${r} is a local the body does not have`);
+    }, {
+      (mut(k) : usize) = usize(0);
+      while(k < r, k = (k + usize(1)), {
+        if(body.slot_literals.index(k).* == l, {
+          _report(out, Rule.V1, .None, .Some(l), `slot literals ${k} and ${r} are both _${l}`);
+        });
+      });
+      (mut(filled) : bool) = false;
+      (mut(s) : usize) = usize(0);
+      while(s < body.stmts.len(), s = (s + usize(1)), {
+        match(
+          &body.stmts(s),
+          .Assign(dest, rv) => match(
+            dest,
+            .Some(d) => if((usize(d.*) < body.places.len()) && (body.places(usize(d.*)).local == l) && (body.places(usize(d.*)).step_count == u32(0)), {
+              match(
+                rv,
+                .Aggregate(kind, _, _) => if(kind.* == AggregateKind.Captures, {
+                  filled = true;
+                }),
+                .Use(_) => (),
+                .Ref(_, _, _) => (),
+                .AddrOf(_) => (),
+                .Call(_, _) => (),
+                .Discriminant(_) => (),
+                .Len(_) => (),
+                .Prim(_, _, _) => (),
+                .Cast(_, _, _) => (),
+                .Opaque(_, _, _) => ()
+              );
+            }),
+            .None => ()
+          ),
+          .Read(_) => (),
+          .Drop(_, _, _) => (),
+          .StorageDead(_) => (),
+          .Check(_, _, _) => (),
+          .Suspend(_, _, _, _) => (),
+          .Asm(_, _, _, _) => (),
+          .Branch(_, _) => (),
+          .Jump(_) => (),
+          .Return => (),
+          .Diverge => ()
+        );
+      });
+      if(!filled, {
+        _report(out, Rule.V1, .None, .Some(l), `slot literal ${r} is _${l}, which no statement fills with a captures record`);
+      });
+    });
+  });
+});
 _v1_asms :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   (mut(r) : usize) = usize(0);
   while(r < body.asms.len(), r = (r + usize(1)), {
@@ -719,6 +778,7 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
   });
   _v1_externs(body, out);
   _v1_asms(body, out);
+  _v1_slot_literals(body, out);
   // The statements.
   (mut(s) : usize) = usize(0);
   while(s < n, s = (s + usize(1)), {
