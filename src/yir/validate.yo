@@ -22,7 +22,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, SharedList } :: import("../types/definitions.yo");
-{ is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
+{ is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type, is_dyn_type } :: import("../types/guards.yo");
 { type_requires_explicit_copy, is_gen_struct_type, type_mentions_some_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
@@ -1264,6 +1264,10 @@ _v3 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
 /// one C type, and whether the predicate holds is the verifier's subject.
 /// So the pointees of two references of one mutability are compared the
 /// same way, and the refined type stays on the local and in the signature.
+///
+/// The labels of a tuple are names for its fields and no part of what it is:
+/// `(t2 : Tuple(a : i32, b : bool)) = t` copies the value of `t : Tuple(i32,
+/// bool)`. Two tuples are one type when their fields are, in order.
 _same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_type(a) && is_float_type(b)))) -> (same : bool))({
   x := step_base(a);
   y := step_base(b);
@@ -1272,6 +1276,18 @@ _same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_typ
     Rc(.Reference(x_pointee, x_mut, _)) => match(
       &y,
       Rc(.Reference(y_pointee, y_mut, _)) => ((x_mut.* == y_mut.*) && recur(x_pointee, y_pointee)),
+      _ => are_types_compatible_exact(&x, &y)
+    ),
+    Rc(.Tuple(_, x_fields)) => match(
+      &y,
+      Rc(.Tuple(_, y_fields)) => {
+        (mut(equal) : bool) = (x_fields.len() == y_fields.len());
+        (mut(i) : usize) = usize(0);
+        while(equal && (i < x_fields.len()), i = (i + usize(1)), {
+          equal = match(x_fields.get(i), .Some(xf) => match(y_fields.get(i), .Some(yf) => recur(&xf, &yf), .None => false), .None => false);
+        });
+        equal
+      },
       _ => are_types_compatible_exact(&x, &y)
     ),
     _ => are_types_compatible_exact(&x, &y)
@@ -1453,14 +1469,19 @@ _v4_cast :: (fn(kind : CastKind, from : &TypeValue, to : &TypeValue, ensures(mat
     .IntToPtr => (_is_int(from) && _is_ptr(to)),
     .RefToPtr => (_is_ref(from) && _is_ptr(to)),
     .Unsize => _same_pointer_kind(from, to),
-    .DynErase => _same_pointer_kind(from, to),
-    .DynUpcast => _same_pointer_kind(from, to),
+    .DynErase => (_same_pointer_kind(from, to) && _views_a_dyn(to)),
+    .DynUpcast => (_same_pointer_kind(from, to) && _views_a_dyn(to)),
     .DynDowncast => _same_pointer_kind(from, to),
     .Transparent => true,
     .Foreign => ((_is_extern(from) && (_is_scalar(to) || _is_extern(to))) || (_is_scalar(from) && _is_extern(to)))
   );
   cond(ok => .None, true => .Some(`cast(${name}) from ${type_to_string_for_message(from)} to ${type_to_string_for_message(to)}: the kind does not fit these types`))
 });
+/// Whether `ty`, where it is a reference, is one to a `Dyn` itself: not to a
+/// reference to one.
+_views_a_dyn :: (fn(ty : &TypeValue, ensures(views || _is_ref(ty))) -> (views : bool))(
+  match(&step_base(ty), Rc(.Reference(to, _, _)) => is_dyn_type(&step_base(to)), _ => true)
+);
 /// Both are references of one mutability, both raw pointers, or neither is
 /// a reference or a raw pointer (two owning handles): a cast that keeps the
 /// pointer kind.

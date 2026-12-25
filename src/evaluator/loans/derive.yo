@@ -709,10 +709,19 @@ _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is
     mut(vars) := _Vars.new();
     match(
       &p.variable,
-      .Some(slot) => if(!p.per_call, {
-        v := _variable_of(d, c, &p, slot, &union_);
-        vars.push(v);
-      }),
+      // What is behind a `Dyn` holds nothing that ends, whichever variable the
+      // `Dyn` came through (`next() -> Option(Item)` at `Item := &Dyn(T)`), and
+      // so does what a declaration says is `static`. The first rests on E0909
+      // at the erasure. A `static` of a `Reference` or an `Argument` is not read
+      // here: the variable's binding is inferred, and no store was judged by it.
+      .Some(slot) => cond(
+        p.per_call => (),
+        (is_result && ((p.kind == PositionKind.Opaque) || (p.kind == PositionKind.Held)) && is_static_origin(&p.origin)) => vars.push(STATIC_VAR),
+        true => {
+          v := _variable_of(d, c, &p, slot, &union_);
+          vars.push(v);
+        }
+      ),
       .None => cond(
         p.per_call => (),
         is_static_origin(&p.origin) => vars.push(STATIC_VAR),

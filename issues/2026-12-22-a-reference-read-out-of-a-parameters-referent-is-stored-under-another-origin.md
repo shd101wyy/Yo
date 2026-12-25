@@ -46,6 +46,11 @@ whole as `Option(&(L, p))`, a nested holder's `s.h.r`, a list element's `l.index
 method. The first was run under ASan: heap-use-after-free. None of them needs the struct and the function to use one name
 for two origins.
 
+A list taken by value is one more (2026-12-25, on ca5ff5db39): with `t : &mut Option(&(T, p))` and `v : ArrayList(&(T, q))`,
+each of `t.* = w.pop()` for `w := v`, `t.* = it.next()` for `it := v.into_iter()`, `for(v, e => { t.* = .Some(e); })` and
+`t.* = .Some(v(usize(0)))` is accepted. All four were run under ASan, on v0.2.93 as well: stack-use-after-scope. With `p` in
+both types the wrong call is E0911.
+
 Refused over `q`, correctly (E0923): `a.* = b.*`, `t := b.*; a.* = t`, `a.r = b.*`, a by-value `s`'s `a.* = s.r`, and the elided form (`a : &mut &i32, b : &mut &i32`, `a.* = b.*`).
 
 Refused over both `q` and `p`: `a.* = &s.r.*` and the result `&s.r.*`. The `p` half is a separate bug, `issues/2026-12-22-a-shared-reborrow-through-a-reference-field-is-held-to-the-holders-origin.md`. `a.* = .Some(&mut s.m.*)` is refused over both too, and that is right: an exclusive reborrow through `s` cannot outlive the borrow of `s`.
