@@ -71,7 +71,6 @@
   BK_IF,
   BK_IMPLEMENTS,
   BK_MATCH,
-  BF_ADDRESS_OF,
   BK_COLON,
   BK_YO_ATOMIC_CELL
 } :: import("../../expr.yo");
@@ -101,7 +100,6 @@
   type_has_no_open_some,
   type_is_sized,
   type_is_typed_fnmut_closure,
-  type_needs_drop,
   type_requires_explicit_copy,
   spelled_origin_names,
   capture_struct_is_fnmut
@@ -123,8 +121,8 @@
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_place, lower_value, var_key } :: import("./walk.yo");
-{ field_index } :: import("./places.yo");
+{ Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_place, lower_value } :: import("./walk.yo");
+{ field_index, static_lend } :: import("./places.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -391,36 +389,6 @@ _consumed_here :: (fn(lx : &Lower, arg : &AstExpr, ensures(!here || ast_expr_is_
     )
   )
 );
-/// The static object of a shared borrow of a constant the program names, at
-/// a slot over `pointee`: a `::` constant has one address, whether the
-/// borrow is the slot's (`f(LIMIT)`) or written (`f(&LIMIT)`). `.None` for
-/// anything else: a value that is not known, a variable of the body, a type
-/// with drop glue.
-_static_of :: (fn(lx : &mut Lower, arg : &AstExpr, pointee : &TypeValue, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Option(Operand))({
-  named := match(
-    arg,
-    Rc(.FnCall(_, _, Rc(inner), is_infix, _)) => cond(
-      (!is_infix.* && ast_expr_is_fn_call_of(arg, BF_ADDRESS_OF, Option(usize).Some(usize(1)))) => Rc.clone(&inner(usize(0))),
-      true => return(.None)
-    ),
-    Rc(.Atom(_, _)) => Rc.clone(arg)
-  );
-  if(!ast_expr_is_atom(&named), {
-    return(.None);
-  });
-  info := match(lx.info_opt(&named), .Some(i) => i, .None => return(.None));
-  ty := run_time_type(&info);
-  if(type_needs_drop(&ty) || !(_same_type(&ty, pointee) || is_comptime_int_type(&ty) || is_comptime_float_type(&ty)), {
-    return(.None);
-  });
-  value := match(info.value(), .Some(v) => v, .None => return(.None));
-  v := match(info.source_variable(), .Some(found) => found, .None => return(.None));
-  if(is_unknown_val(&value) || lx.has_local(&v), {
-    return(.None);
-  });
-  ref_ty := t_reference(pointee, false);
-  .Some(Operand.Static(id : lx.b.add_static(var_key(&v), &ref_ty, value_to_string(&value))))
-});
 /// The operand of `args(i)` at a slot `&P` or `&mut P`.
 _lower_ref_arg :: (
   fn(
@@ -439,7 +407,7 @@ _lower_ref_arg :: (
   pointee := t_slot_pointee(slot);
   is_mut := t_slot_is_mut_ref(slot);
   if(!is_mut, {
-    match(_static_of(lx, &arg, &pointee), .Some(object) => return(.Ok(object)), .None => ());
+    match(static_lend(lx, &arg, &pointee), .Some(object) => return(.Ok(object)), .None => ());
   });
   // The argument is a reference already, unless the slot lends a reference.
   if(t_slot_is_borrow(&arg_ty) && !_same_type(&arg_ty, &pointee), {

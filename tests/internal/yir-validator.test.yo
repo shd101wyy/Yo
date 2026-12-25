@@ -38,7 +38,7 @@
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../src/expr.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference, some_t_bounds_empty } :: import("../../src/types/definitions.yo");
-{ t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, t_extern_opaque, generate_some_type_id } :: import("../../src/types/creators.yo");
+{ t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, t_extern_opaque, t_dyn_simple, t_trait_simple, generate_some_type_id } :: import("../../src/types/creators.yo");
 { note_gen_struct, type_needs_drop, type_contains_rc_cell_or_move_only, set_type_lacks_copy_fn, set_move_only_nominal_fn, note_move_only_possible, mark_fnmut_capture_struct } :: import("../../src/types/utils.yo");
 {
   Body,
@@ -1851,6 +1851,15 @@ test("yir validator: V4 takes C's conversion between a scalar and an extern C ty
   assert(_only(&validate(&_cast_of(CastKind.Foreign, &t_usize(), &t_bool()), Phase.Built), "V4"), "a foreign cast between two types the body knows is not refused under V4");
   assert(_only(&validate(&_cast_of(CastKind.Foreign, &pid, &t_unit()), Phase.Built), "V4"), "a foreign cast to a type that is no scalar is not refused under V4");
   assert(_only(&validate(&_cast_of(CastKind.IntToInt, &pid, &t_usize()), Phase.Built), "V4"), "an extern C type is taken for an integer");
+});
+test("yir validator: V4 takes `dyn(&v)` as a reference to the `Dyn` itself, and not to a reference to one", {
+  mut(traits) := ArrayList(TypeValue).new();
+  traits.push(t_trait_simple(&String.from("Tr")));
+  lent := t_reference(&t_dyn_simple(traits), false);
+  taken := validate(&_cast_of(CastKind.DynErase, &t_reference(&t_usize(), false), &lent), Phase.Built);
+  _print(&taken);
+  assert(taken.len() == usize(0), "`&usize` erased to `&Dyn(Tr)` is refused");
+  assert(_only(&validate(&_cast_of(CastKind.DynErase, &t_reference(&t_usize(), false), &t_reference(&lent, false)), Phase.Built), "V4"), "`&usize` erased to `&&Dyn(Tr)` is not refused under V4");
 });
 /// The `Copy` question as the evaluator answers it for one type of this
 /// file: `Pair` is plain data and is not `Copy`.

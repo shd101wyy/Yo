@@ -1162,12 +1162,11 @@ _link_of :: (fn(f : &_Frame, s : &_Slot, ensures(!s.own.per_call || r.is_some())
     return(Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : false)));
   });
   if(is_static_origin(&s.own.origin), {
-    // What a `Dyn` erases holds nothing that ends, but its trait may name an
-    // argument (`f : Box(Dyn(Fn() -> T))` returns a `T`), and the walk does not
-    // read the trait: such a field stays unsaid (`_unsaid_link`).
-    if((s.own.kind == PositionKind.Opaque) && s.from.is_empty() && !_every_argument(f).is_empty(), {
-      return(.None);
-    });
+    // What a `Dyn` erases holds nothing that ends: the evaluator refuses any
+    // other payload at the erasure (E0909). The `&` of a `&Dyn(T)` is another
+    // position, with the loan of the place it lends. That
+    // its trait names an argument (`f : Box(Dyn(Fn() -> T))` returns a `T`)
+    // changes nothing, for the payload has no `T` that ends to return.
     return(Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : s.from.is_empty())));
   });
   spelled := match(&s.own.origin, Rc(.OriginSet(places, elided)) => if(elided.*, Option(SharedList(String)).None, Option(SharedList(String)).Some(Rc.clone(places))), _ => Option(SharedList(String)).None);
@@ -1199,8 +1198,8 @@ _link_of :: (fn(f : &_Frame, s : &_Slot, ensures(!s.own.per_call || r.is_some())
   if(s.from.is_empty(), Option(_Link).None, Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : false)))
 });
 /// The link of a position whose type does not say what it is. What an opaque
-/// value or an unbound variable holds may be an argument's (`f : Box(Dyn(Fn() ->
-/// T))` returns a `T`), so it is every argument; any other is one no field
+/// value or an unbound variable holds may be an argument's (`f : Impl(Fn() ->
+/// T)` returns a `T`), so it is every argument; any other is one no field
 /// claimed (`free`). Each is besides something the instance holds unnamed, which
 /// is found in `held` or entered there.
 _unsaid_link :: (

@@ -47,7 +47,7 @@
 //! which the `roots` lane lowers.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_ADDRESS_OF, BF_CORO, BF_DOT, BF_GEN } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_CORO, BF_DOT, BF_GEN } :: import("../../expr.yo");
 {
   ExprInfo,
   CaptureFieldInit,
@@ -66,15 +66,15 @@
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_enum_type, is_function_type, is_some_type, is_struct_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ capture_struct_borrows, is_gen_struct_type, type_needs_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ capture_struct_borrows, is_gen_struct_type, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { is_io_async_call } :: import("../async/await-analysis.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
 { TypeField, get_struct_fields, is_capture_field_binding } :: import("../types/field.yo");
 { AggregateKind, BodyKind, CastKind, ConstKind, Label, LocalKind, Operand, OperandList, OwnKind, PlaceId, PrimOp, RegionKind, Rvalue, Step } :: import("../../yir/body.yo");
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { AggregateForm, PlaceForm, StmtForm, YirKind } :: import("./kinds.yo");
-{ lower_identifier, lower_path, place_of_variable } :: import("./places.yo");
-{ BodySpec, Lower, Lowered, Reach, Stop, Want, lower_operand_before, lower_place, lower_value, lowers_to_no_statement, ref_depth, run_time_type, var_key } :: import("./walk.yo");
+{ lower_identifier, lower_path, place_of_variable, static_lend } :: import("./places.yo");
+{ BodySpec, Lower, Lowered, Reach, Stop, Want, lower_operand_before, lower_place, lower_value, lowers_to_no_statement, ref_depth, run_time_type } :: import("./walk.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -222,23 +222,6 @@ _named_place :: (
     _ => lower_place(lx, node)
   )
 });
-/// The address of the constant `node` names, a `::` binding of type
-/// `pointee`, or an untyped number, which takes that type: one static object,
-/// whoever lends it. `.None` when `node` names no such constant.
-_static_of :: (fn(lx : &mut Lower, node : &AstExpr, pointee : &TypeValue, ensures(address.is_none() || ast_expr_is_atom(node))) -> (address : Option(Operand)))({
-  if(!ast_expr_is_atom(node), {
-    return(.None);
-  });
-  info := match(lx.info_opt(node), .Some(i) => i, .None => return(.None));
-  v := match(info.source_variable(), .Some(sv) => sv, .None => return(.None));
-  value := match(info.value(), .Some(known) => known, .None => return(.None));
-  ty := run_time_type(&info);
-  fits := (is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || _same_type(&ty, pointee));
-  if(!fits || is_unknown_val(&value) || lx.has_local(&v) || type_needs_drop(pointee), {
-    return(.None);
-  });
-  .Some(Operand.Static(id : lx.b.add_static(var_key(&v), &t_reference(pointee, false), value_to_string(&value))))
-});
 /// The operand of component `at` of `nodes` at a slot `&P` or `&mut P`.
 _reference_operand :: (
   fn(
@@ -259,16 +242,8 @@ _reference_operand :: (
   if(known && !_names_local(lx, &node), {
     // A `::` constant that is lent has one address, `&LIMIT` written or not.
     if(!is_mut, {
-      lent := match(
-        &node,
-        Rc(.FnCall(_, _, Rc(inner), _, _)) => cond(
-          ast_expr_is_fn_call_of(&node, BF_ADDRESS_OF, Option(usize).Some(usize(1))) => Rc.clone(&inner(usize(0))),
-          true => Rc.clone(&node)
-        ),
-        Rc(.Atom(_, _)) => Rc.clone(&node)
-      );
       match(
-        _static_of(lx, &lent, &pointee),
+        static_lend(lx, &node, &pointee),
         .Some(object) => {
           return(.Ok(object));
         },
@@ -1055,10 +1030,15 @@ _dyn_in :: (
 });
 /// `rv` makes the reference of type `ref_ty` that `node`, typed as what it
 /// refers to, stands for (`dyn(&v)`, an `upcast` through a reference): a
-/// slot for the reference takes it, and anything else sees through it.
+/// slot for the reference takes it, and anything else sees through it. A node
+/// typed as the reference (`.Some(dyn(&v))` at a payload `&Dyn(T)`) is that
+/// reference, as any other value is.
 _deliver_reference :: (
   fn(lx : &mut Lower, node : &AstExpr, ref_ty : &TypeValue, rv : Rvalue, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
+  if(t_slot_is_borrow(&try(lx.type_of(node))), {
+    return(lx.deliver_rvalue(node, rv, want));
+  });
   p := lx.node_prov(node);
   match(
     want,
@@ -1090,7 +1070,7 @@ _lower_erase :: (
   match(
     mode,
     .Some(is_mut) => {
-      ref_ty := t_reference(&ty, is_mut);
+      ref_ty := t_reference(&t_slot_pointee(&ty), is_mut);
       _deliver_reference(lx, node, &ref_ty, Rvalue.Cast(kind : CastKind.DynErase, operand : operand, ty : Rc.clone(ref_ty)), want)
     },
     .None => lx.deliver_rvalue(node, Rvalue.Cast(kind : CastKind.DynErase, operand : operand, ty : Rc.clone(ty)), want)
@@ -1113,7 +1093,7 @@ _lower_upcast :: (
       });
       place := try(_dyn_in(lx, from, &source));
       operand := try(_lend(lx, place, is_mut, &source));
-      ref_ty := t_reference(&ty, is_mut);
+      ref_ty := t_reference(&t_slot_pointee(&ty), is_mut);
       _deliver_reference(lx, node, &ref_ty, Rvalue.Cast(kind : CastKind.DynUpcast, operand : operand, ty : Rc.clone(ref_ty)), want)
     },
     .None => {
