@@ -2352,10 +2352,14 @@ _codegen_name_of_variables :: (fn(variable_name : &String, variables : &ArrayLis
       // tracked in the g_extern_c_globals registry). Either way, keep the REAL
       // C name (skip the `__yo_c_reserved_` reserved-word prefix). A runtime
       // variable that holds a C function has the same type and its own name.
-      extern_c_fn_name := if(
-        variable.*.is_compile_time_only(),
-        match(&variable_value_type(&variable), Rc(.Func({ meta : __fm1 })) => match(&__fm1.*.*.is_extern, .Some(lang) => if(lang.* == "c", __fm1.*.*.extern_name.clone(), Option(String).None), .None => .None), _ => .None),
-        .None
+      extern_c_fn_name := match(
+        &variable_value_type(&variable),
+        Rc(.Func({ meta : __fm1 })) => match(
+          &__fm1.*.*.is_extern,
+          .Some(lang) => if((lang.* == "c") && variable.*.is_compile_time_only(), __fm1.*.*.extern_name.clone(), Option(String).None),
+          .None => Option(String).None
+        ),
+        _ => Option(String).None
       );
       // The registry is NAME-keyed, but the rule is per-RESOLVED-variable
       // (extern-ness rides the TYPE):
