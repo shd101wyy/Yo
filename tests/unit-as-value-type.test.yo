@@ -455,3 +455,67 @@ test("a generic tail call forwards T = unit", {
   (mut(n) : i32) = i32(4);
   assert((_fwd_default(&mut n) == i32(4)) && (n == i32(0)), "the same at i32");
 });
+// A `-> &unit` function returns the address like any other reference, where
+// its body used to be emitted as a statement and the C function ended with no
+// `return`
+// (issues/fixed/2026-12-25-a-function-that-returns-a-reference-to-a-unit-emits-no-return.md).
+_unit_part :: (fn(s : &_UnitField) -> &unit)(&s.b);
+_unit_part_early :: (fn(s : &_UnitField, early : bool) -> &unit)({
+  if(early, {
+    return(&s.b);
+  });
+  note := String.from("released before the end");
+  assert(note.len() > usize(0), "a local to drop");
+  &s.b
+});
+_unit_part_mut :: (fn(s : &mut _UnitField) -> &mut unit)(&mut s.b);
+test("a function returns a reference to a unit", {
+  mut(s) := _UnitField(a : i32(1), b : ());
+  assert(_unit_part(&s).* == (), "an expression body");
+  assert((_unit_part_early(&s, true).* == ()) && (_unit_part_early(&s, false).* == ()), "a return and a tail");
+  _unit_part_mut(&mut s).* = ();
+  assert(s.a == i32(1), "the write touches nothing");
+});
+// A `unit` moved out of a pointer has no C value: as an argument it was the
+// `void` expression `((void)(p))`
+// (issues/fixed/2026-12-25-a-unit-read-through-a-pointer-is-a-void-c-argument.md).
+_pointer_asked :: (fn(p : *unit, asked : &mut i32) -> *unit)({
+  asked.* = (asked.* + i32(1));
+  p
+});
+test("a unit moved out of and into a pointer runs its operands once", {
+  x := i32(5);
+  p := (*unit)(unsafe(addr_of(x)));
+  assert(_takes_unit(unsafe(__yo_ptr_read(p))) == i32(7), "as an argument");
+  mut(asked) := i32(0);
+  assert(unsafe(_takes_unit(__yo_ptr_read(_pointer_asked(p, &mut asked)))) == i32(7), "a computed pointer");
+  assert(asked == i32(1), "computed once");
+  held := unsafe(__yo_ptr_read(p));
+  unsafe(__yo_ptr_write(_pointer_asked(p, &mut asked), held));
+  assert((asked == i32(2)) && (x == i32(5)), "and nothing is written");
+});
+_units :: (fn(n : usize) -> ArrayList(unit))({
+  mut(xs) := ArrayList(unit).new();
+  mut(i) := usize(0);
+  while(i < n, {
+    xs.push(());
+    i = (i + usize(1));
+  });
+  xs
+});
+test("every list operation compiles and counts at T = unit", {
+  mut(xs) := _units(usize(10));
+  mut(seen) := usize(0);
+  for(xs.iter(), _x => {
+    seen = (seen + usize(1));
+  });
+  assert(seen == usize(10), "iter");
+  assert(xs(usize(3)) == (), "an index");
+  assert(xs.clone().len() == usize(10), "clone");
+  gone := xs.drain(usize(2) .. usize(5));
+  assert((gone.len() == usize(3)) && (xs.len() == usize(7)), "drain");
+  tail := xs.split_off(usize(4));
+  assert((tail.len() == usize(3)) && (xs.len() == usize(4)), "split_off");
+  xs.truncate(usize(1));
+  assert(xs.len() == usize(1), "truncate");
+});
