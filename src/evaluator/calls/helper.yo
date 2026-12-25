@@ -226,7 +226,7 @@ pragma(Pragma.AllowUnsafe);
   are_types_compatible_exact
 } :: import("../../types/compatibility.yo");
 { clause_message_of } :: import("../clause-message.yo");
-{ register_specialized_base, record_call_default_arg, own_spec_context_of, requires_is_runtime_checkable, requires_names_runtime_value, requires_runtime_names } :: import("../builtins/contracts.yo");
+{ note_forward_reference, register_specialized_base, record_call_default_arg, own_spec_context_of, requires_is_runtime_checkable, requires_names_runtime_value, requires_runtime_names } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
 {
   evaluate_function_parameter_type_again,
@@ -3906,23 +3906,26 @@ _build_forward_ref_funcval :: (
     func_val,
     .Some(fv) => match(
       fv,
-      Rc(.FuncVal(__fvm1, _)) => Rc.new(
-        EvalValueNode.FuncVal(
-          Rc.new(
-            FuncValData(
-              forall_names : __fvm1.*.*.forall_names.clone(),
-              params : __fvm1.*.*.params.clone(),
-              param_type_names : __fvm1.*.*.param_type_names.clone(),
-              evidence_params : __fvm1.*.*.evidence_params.clone(),
-              body : make_err_expr(),
-              cap_names : ArrayList(String).new(),
-              cap_tys : ArrayList(TypeValue).new(),
-              func_id : specialized_func_id.clone()
-            )
-          ),
-          no_values()
+      Rc(.FuncVal(__fvm1, _)) => {
+        note_forward_reference(specialized_func_id, &__fvm1.*.*.func_id);
+        Rc.new(
+          EvalValueNode.FuncVal(
+            Rc.new(
+              FuncValData(
+                forall_names : __fvm1.*.*.forall_names.clone(),
+                params : __fvm1.*.*.params.clone(),
+                param_type_names : __fvm1.*.*.param_type_names.clone(),
+                evidence_params : __fvm1.*.*.evidence_params.clone(),
+                body : make_err_expr(),
+                cap_names : ArrayList(String).new(),
+                cap_tys : ArrayList(TypeValue).new(),
+                func_id : specialized_func_id.clone()
+              )
+            ),
+            no_values()
+          )
         )
-      ),
+      },
       _ => Rc.new(EvalValueNode.UnitVal)
     ),
     .None => Rc.new(EvalValueNode.UnitVal)
