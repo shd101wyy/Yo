@@ -6,9 +6,9 @@
 # Compiles the corpus (tests/layout/corpus.yo) once with YO_LAYOUT_CHECK=dump:
 #   1. the emitted C, compiled for this machine and run: the assertions in it
 #      say that what the C backend declared has the layout the engine computed;
-#   2. one C unit per target, printed to stderr: clang --target=<triple>
-#      -ffreestanding judges it with no headers of the target installed, so the
-#      rules and the scalar table of every supported target are checked here.
+#   2. one C unit per target, printed to stderr: clang --target=<triple> judges
+#      it with no headers of the target installed, so the rules and the scalar
+#      table of every supported target are checked here.
 # A unit covers the types of this compile, laid out for the other target; that
 # the C backend declares the same there is what the native legs of CI check.
 set -euo pipefail
@@ -17,7 +17,8 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 program=${2:-$here/tests/layout/corpus.yo}
 out=$(mktemp -d "${TMPDIR:-/tmp}/check-layout.XXXXXX")
 trap 'rm -rf "$out"' EXIT
-# A wrapped clang (nix) adds the host's flags, which another target rejects.
+# A nix-wrapped clang adds the host's flags, which another target rejects: name
+# the unwrapped one (/nix/store/…-clang-21…/bin/clang).
 clang=${CHECK_LAYOUT_CLANG:-clang}
 
 if ! YO_LAYOUT_CHECK=dump "$yo" compile "$program" --std-path "$here/std" --cc clang -o "$out/corpus" 2> "$out/err"; then
@@ -29,7 +30,7 @@ fi
 
 awk -v out="$out" '
   /^\/\/ layout unit / { n = $4; sub(/:$/, "", n); f = out "/" n ".c"; print n > (out "/targets") ; next }
-  f && /^(typedef|_Static_assert|#include|\/\/)/ { print > f; next }
+  f && /^(typedef|_Static_assert|\/\/)/ { print > f; next }
   { f = "" }
 ' "$out/err"
 
@@ -47,7 +48,7 @@ while read -r triple; do
   if [ "$asserts" -lt 100 ]; then
     echo "FAIL $triple: only $asserts assertions"
     fails=$((fails + 1))
-  elif "$clang" --target="$llvm" -std=c11 -ffreestanding -fsyntax-only "$out/$triple.c" 2> "$out/log"; then
+  elif "$clang" --target="$llvm" -std=c11 -fsyntax-only "$out/$triple.c" 2> "$out/log"; then
     echo "ok   $triple ($asserts assertions)"
   else
     echo "FAIL $triple"
