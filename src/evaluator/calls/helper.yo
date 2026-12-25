@@ -76,6 +76,7 @@
   mark_closure_param_slot_trait,
   new_environment,
   variable_value_type,
+  variable_slot_type,
   variable_set_is_imm_borrow,
   variable_set_is_ref,
   variable_set_is_value_rebind,
@@ -129,6 +130,7 @@
   type_implements_fn,
   type_implements_trait_bool,
   resolve_assoc_type_for_target,
+  bound_item_origin_violation,
   extract_fn_trait_from_type,
   extract_future_trait_from_type,
   type_is_callable_shaped,
@@ -256,7 +258,7 @@
 { synthesized_drop_expr } :: import("../../parser.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, with_notes_at, YoError, note_diagnostic_of_token, primary_diagnostic_code } :: import("../../error.yo");
 { is_std_module_path, unsafe_region_admits } :: import("../memory-safety.yo");
-{ E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_CANNOT_INFER, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, Diagnostic, Span } :: import("../../diagnostics.yo");
+{ E_ORIGIN_MISMATCH, E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_CANNOT_INFER, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, Diagnostic, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, flag_flow_violation, flow_violation_pending, flow_violation_error, propagate_def_time_errors, raise_flow_violation } :: import("../../types/flowability.yo");
 {
   get_closure_body_type,
@@ -7455,6 +7457,36 @@ create_specialization_at_call :: (
 // ---------------------------------------------------------------------------
 // validate_where_constraints_for_call
 // ---------------------------------------------------------------------------
+/// The clause `wce` of a callee against the associated types of the type its
+/// parameter is bound to, origin by origin (`bound_item_origin_violation`).
+/// The type check that decides the clause compares types without origins.
+_check_bound_item_origins :: (fn(wce : &WhereConstraintEntry, func_id : &String, callee_env : &Environment, tok : &Token, ensures(match(&r, .Err(e) => e.*.is(YoError), .Ok(..) => true))) -> (r : Result(unit, AnyError)))({
+  if(!match(&wce.trait_ty, Rc(.TraitT({ assoc_constraint_types : at })) => (at.len() > usize(0)), _ => false), {
+    return(.Ok(()));
+  });
+  target := match(get_variables_from_env(callee_env, &wce.lhs_label).last().cloned(), .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(()))), .None => return(.Ok(())));
+  func_ty := get_func_type(func_id);
+  labels := match(&func_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
+  shared := fn_param_slots(&func_ty);
+  slots := ArrayList(TypeValue).new();
+  args := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < shared.len(), i = (i + usize(1)), {
+    slots.push(shared.get(i).unwrap_or(t_unit()));
+    args.push(match(get_variables_from_env(callee_env, &labels.get_cloned(i).unwrap_or(String.new())).last().cloned(), .Some(v) => variable_slot_type(&v), .None => t_unit()));
+  });
+  if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+    (di : usize) = usize(0);
+    while(di < slots.len(), di = (di + usize(1)), {
+      eprintln(`[bound-item] ${type_to_string(&wce.trait_ty)} param ${type_to_string(&slots(di))} arg ${type_to_string(&args(di))}`);
+    });
+  });
+  match(
+    bound_item_origin_violation(&target, &wce.trait_ty, &slots, &args, callee_env),
+    .Some(m) => .Err(dyn(Box.new(with_code(format_error_message(tok, &m), E_ORIGIN_MISMATCH)))),
+    .None => .Ok(())
+  )
+});
 /// Validate the registered where-clause constraints of `func_id` against the
 /// parameter bindings now present in `callee_env`. Every function's
 /// where-clause constraints are re-applied at each call site once parameters
@@ -7492,6 +7524,9 @@ validate_where_constraints_for_call :: (
         continue;
       }
     );
+    if(!wce.is_negated, {
+      try(_check_bound_item_origins(&wce, func_id, callee_env, tok));
+    });
     // Marker traits only: a TraitT none of whose fields is function-typed.
     trait_is_marker := match(
       &wce.trait_ty,

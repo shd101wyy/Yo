@@ -3,7 +3,7 @@
 **Severity:** S1 — a safe program is accepted by `yo check` and reads freed memory: an `IntoIterator` impl may declare an `Item` its `IntoIter` does not yield, and a generic function typed by `C.Item` hands out the iterator's borrow as `static`.
 
 - Filed: 2026-12-22, found while fixing `issues/fixed/2026-12-22-an-impls-associated-type-may-leave-out-an-origin-its-members-result-holds.md`, which covers a member's result and parameters and not this.
-- Status: open. Present in v0.2.91.
+- Status: fixed 2026-12-23. Present in v0.2.91.
 
 ## Reproducer
 
@@ -32,8 +32,16 @@ The trait's `where(Self.X <: Bound)` is stamped as a bound on the associated typ
 
 ## Fix
 
-After a trait entry's associated types are evaluated (`_eval_entry_associated_types`, `src/evaluator/values/impl.yo`), check each one against the bounds its binder carries, with `Self` and the sibling associated types read in: the type must implement the trait, and an `Item := T` constraint must be the same type with the same origins at every position (`_type_origin_excess` with an exact position compares them).
+`_check_associated_type_bounds` (`src/evaluator/values/impl.yo`) runs once an impl is registered whole. It reads each bound the trait puts on an associated type at the impl (`Self` and the associated types replaced by what the impl gives), and `associated_type_bound_violation_msg` (`src/evaluator/trait-checking.yo`) checks it: the type implements the bound's trait (E0602), and each associated type the bound names is the same type (E0602) over the same origins (E0923). A bound on `Self` that names an associated type is checked the same way.
+
+The origins must be equal where the bound's trait takes the associated type in (`_associated_type_is_covariant`). Where it only hands the type out, as `Iterator` does, an item that lives longer than the declared one is accepted.
+
+The trait's bounds are recorded where its `where` is read (`register_trait_assoc_bound`). They cannot be read off the type variable the associated type is declared as: a function's own `where(I.Item <: Hash)` stamps its bound on that variable too.
+
+The check found three impls in std that promised more than they gave: `IntoIterator` for `BTreeMap(K, V)`, `OrderedMap(K, V)` and `PriorityQueue(T)` left out the `Clone` that their iterators need. Each states it now.
+
+A call's `where` had the same gap: `issues/fixed/2026-12-23-a-calls-bound-does-not-compare-the-origins-of-an-associated-type.md`.
 
 ## Test
 
-The reproducer as a must-reject row in `tests/origins/unsound/`, with an accept control whose `Item` is `&(i32, p)`, and the two type mismatches above as `comptime_expect_error` cases.
+`tests/origins/unsound/o7c-bound-item-*.yo` and `tests/impl-associated-type-bound.test.yo`.

@@ -737,6 +737,10 @@ export(main);
   `Item : &(i32, static)`，或 `next` 返回对 `self` 某个字段的借用，该成员是 E0923。各项的书写顺序无关紧要。
 - 关联类型中省略来源的引用（`Item : &i32`）代表 `Self` 与 trait 实参所携带的来源；它们不携带任何来源时即为
   `static`。trait 实参中省略来源的引用（`Tr(&i32)`）是一个独立的来源，成员的任何结果都不能从它借用。
+- 对关联类型的约束也约束它的来源，无论约束写在 trait 上（`where(Self.Items <: Iterator(Item := Self.Item))`，
+  在每个 impl 处检查），还是写在调用的 `where` 中：`where(C <: Iterator(Item := &(i32, static)))` 拒绝元素
+  借用局部变量的 `C`（E0923）。约束所用的 trait 只交出该元素时（如 `Iterator`），接受比约束要求活得更久的元素；
+  有成员接收它时，来源必须相同。
 - 要借出接收者自身存储的成员，需要一个由成员自己写出引用的 trait，如
   `Index.index(self : &Self, i) -> &Output`。否则请返回一个值。
 - 返回 `Self` 的成员要求 impl 头部写出 `Self` 的每个来源。对 `H :: struct(r : &i32)`，

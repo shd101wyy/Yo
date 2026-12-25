@@ -30,6 +30,7 @@ import("std/fmt");
   clone_expr_fresh_ids,
   BK_WHERE,
   BK_TRAIT,
+  BF_DOT,
   BK_COMPTIME,
   BK_COLON,
   BK_ASSIGN,
@@ -66,7 +67,7 @@ import("std/fmt");
 { _add_where_clause_constraint, _trait_has_receiver, get_func_requires_exprs, get_func_ensures_exprs, get_func_return_label, get_func_decreases_expr, SignatureSource, throw_bound_in_kind_slot } :: import("./function.yo");
 { ArrayList } :: import("std/collections/array-list");
 { stable_type_id } :: import("../../utils.yo");
-{ register_trait_default, register_trait_method_contracts, note_trait_observer_shaped, note_trait_clause_read } :: import("../values/type-trait-methods.yo");
+{ register_trait_default, reset_trait_assoc_bounds, register_trait_assoc_bound, register_trait_method_contracts, note_trait_observer_shaped, note_trait_clause_read } :: import("../values/type-trait-methods.yo");
 // ---------------------------------------------------------------------------
 // Local data structures
 // ---------------------------------------------------------------------------
@@ -281,6 +282,18 @@ _lhs_should_defer_for_pending :: (
   // `Self.X` and any other property/call shape — defer.
   true
 });
+/// The associated type that the subject `lhs` of a trait's `where` names, as `X`
+/// or `Self.X`.
+_own_associated_type_label :: (fn(lhs : &AstExpr, ensures(r.is_none() || ast_expr_is_atom(lhs) || ast_expr_is_fn_call_of(lhs, BF_DOT, .Some(usize(2))))) -> (r : Option(String)))(
+  cond(
+    ast_expr_is_atom(lhs) => Option(String).Some(ast_expr_text(lhs).*.clone()),
+    ast_expr_is_fn_call_of(lhs, BF_DOT, .Some(usize(2))) => {
+      parts := _fn_call_args(lhs);
+      if(ast_expr_is_atom(&parts(usize(0))) && (ast_expr_text(&parts(usize(0))).* == "Self") && ast_expr_is_atom(&parts(usize(1))), Option(String).Some(ast_expr_text(&parts(usize(1))).*.clone()), Option(String).None)
+    },
+    true => Option(String).None
+  )
+);
 // ---------------------------------------------------------------------------
 // _parse_trait_where_clauses
 // ---------------------------------------------------------------------------
@@ -475,6 +488,13 @@ _parse_trait_where_clauses :: (
             bump_type_shape_epoch();
           },
           _ => ()
+        );
+      });
+      if(!is_neg, {
+        match(
+          _own_associated_type_label(&lhs_expr),
+          .Some(label) => match(trait_ty, Rc(.TraitT({ id : ab_id })) => register_trait_assoc_bound(ab_id, &label, &trait_ty2), _ => ()),
+          .None => ()
         );
       });
       // Add constraint to SomeT's required/negative trait lists
@@ -1304,6 +1324,7 @@ evaluate_trait_type :: (
   // module cannot renumber it.
   decl_tok := ast_expr_token(expr);
   trait_id := stable_type_id(String.from("trait_"), &decl_tok.*.module_path.*, usize(decl_tok.*.row), usize(decl_tok.*.column));
+  reset_trait_assoc_bounds(&trait_id);
   // The trait's node is minted before its body is evaluated: the body names
   // the trait itself (`SelfTrait`, `Self.X` through `ctx.self_trait_type`, a
   // member typed over `Dyn(SelfTrait)`). Its members and `where(Self <: X)`

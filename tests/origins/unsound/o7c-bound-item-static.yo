@@ -1,0 +1,22 @@
+// expect: E0923
+// An impl's `Item` is `static` where its `IntoIter` yields a borrow of `p` (issues/fixed/2026-12-22-an-impls-associated-type-is-not-checked-against-the-traits-bound-on-it.md).
+{ println } :: import("std/fmt");
+{ System } :: import("std/heap/system");
+global_allocator :: System;
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(xs : &(i32, p)));
+impl(generic(p : Origin), W(p), Iterator(Item : &(i32, p), next : (fn(self : &mut Self) -> Option(&(i32, p)))(.Some(self.xs))));
+Sr :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(xs : &(i32, p)));
+first :: (fn(generic(C : Type), c : C, where(C <: IntoIterator)) -> Option(C.Item))({
+  mut(it) := c.into_iter();
+  it.next()
+});
+impl(generic(p : Origin), Sr(p), IntoIterator(Item : &(i32, static), IntoIter : W(p), into_iter : (fn(self : Self) -> W(p))(W(p)(xs : self.xs))));
+main :: (fn() -> unit)({
+  (mut(slot) : Option(&(i32, static))) = .None;
+  {
+    b := Box.new(i32(5));
+    slot = first(Sr(b)(xs : &b.*));
+  };
+  match(slot, .Some(r) => println(&r.*), .None => ());
+});
+export(main);

@@ -905,6 +905,13 @@ export(main);
   origins `Self` and the trait arguments carry, and for `static` when they
   carry none. An elided reference in a trait argument (`Tr(&i32)`) is an origin
   of its own, which no result of the member can borrow from.
+- A bound on an associated type holds over its origins too, both where a trait
+  writes it (`where(Self.Items <: Iterator(Item := Self.Item))`, checked at each
+  impl) and where a call's `where` does: `where(C <: Iterator(Item := &(i32,
+  static)))` refuses a `C` whose items borrow a local (E0923). An item that
+  lives longer than the bound asks for is accepted when the bound's trait only
+  hands it out, as `Iterator` does; when a member takes it in, the origins are
+  the same.
 - A member that lends its receiver's own storage needs a trait whose member
   writes the reference itself, as `Index.index(self : &Self, i) -> &Output`
   does. Otherwise return a value.

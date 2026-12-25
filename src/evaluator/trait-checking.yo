@@ -83,7 +83,7 @@
   type_identity_slot_holds,
 } :: import("../types/utils.yo");
 { type_to_string, type_key_epoch } :: import("../types/string.yo");
-{ force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
+{ force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_impls_of_trait, force_pending_copy_kind_impls_of, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
 { Environment, get_where_clause_constraints_for_some_type, new_environment, get_variables_from_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
@@ -115,7 +115,14 @@
   type_has_user_clone_impl,
   fn_result_origin_wider,
   fn_static_origin_excess,
-  impl_bound_origin_tie
+  impl_bound_origin_tie,
+  impl_associated_type_at,
+  open_pattern_query_begin,
+  open_pattern_query_restore,
+  associated_type_origin_excess,
+  associated_type_wanted_at_call,
+  type_origin_names,
+  set_associated_type_bound_fn
 }
 :: import("./values/impl.yo");
 {
@@ -924,6 +931,61 @@ _bound_assoc_type :: (fn(target_type : &TypeValue, trait_id : &String, label : &
   });
   Option(TypeValue).None
 });
+/// The associated type `label` that `target` gives as a `trait_type`, its
+/// origins read at `target`: from its own bound, or from its impl of THAT
+/// trait (`impl_associated_type_at`).
+trait_associated_type :: (fn(target : &TypeValue, trait_type : &TypeValue, label : &String, env : &Environment, ensures(r.is_none() || !_trait_type_id(trait_type).is_empty())) -> (r : Option(TypeValue)))({
+  trait_id := _trait_type_id(trait_type);
+  if(trait_id.is_empty(), {
+    return(Option(TypeValue).None);
+  });
+  match(_bound_assoc_type(target, &trait_id, label, env), .Some(t) => Option(TypeValue).Some(t), .None => impl_associated_type_at(target, trait_type, label, env))
+});
+/// The origin `target`'s `label` holds where the bound's `wanted` spells
+/// `static` (`where(C <: Iterator(Item := &(i32, static)))`). A generic body
+/// keeps the item as one that borrows nothing, and types are compared
+/// without their origins.
+static_item_excess :: (fn(target : &TypeValue, trait_type : &TypeValue, label : &String, wanted : &TypeValue, env : &Environment, ensures(r.is_none() || match(wanted, Rc(.Unit) => false, _ => true))) -> (r : Option(String)))(
+  if(type_origin_names(wanted).contains(`static`), _item_excess_at_call(target, trait_type, label, wanted, &ArrayList(TypeValue).new(), &ArrayList(TypeValue).new(), env), Option(String).None)
+);
+/// The origin `target`'s `label` holds that a callee's bound does not admit
+/// at one call. `wanted` spells an origin of the callee; where a parameter
+/// (`slots`, with the call's `args`) spells it too, it is the origin the
+/// argument has: the callee may store the item there, or return it as one.
+_item_excess_at_call :: (fn(target : &TypeValue, trait_type : &TypeValue, label : &String, wanted : &TypeValue, slots : &ArrayList(TypeValue), args : &ArrayList(TypeValue), env : &Environment, ensures(r.is_none() || match(wanted, Rc(.Unit) => false, _ => true))) -> (r : Option(String)))({
+  if(type_origin_names(wanted).is_empty(), {
+    return(Option(String).None);
+  });
+  given := match(trait_associated_type(target, trait_type, label, env), .Some(t) => t, .None => return(Option(String).Some(String.from("?"))));
+  associated_type_origin_excess(&given, &associated_type_wanted_at_call(wanted, &given, slots, args), trait_type, label)
+});
+/// Why the type `target` bound to a callee's type parameter does not meet
+/// its bound `bound` at a call whose arguments are `args` (the types the
+/// parameters `slots` were given): an associated type of its impl borrows
+/// from an origin the bound's own does not admit (`_item_excess_at_call`).
+bound_item_origin_violation :: (fn(target : &TypeValue, bound : &TypeValue, slots : &ArrayList(TypeValue), args : &ArrayList(TypeValue), env : &Environment, ensures(r.is_none() || !_trait_type_id(bound).is_empty())) -> (r : Option(String)))({
+  (labels, types) := match(bound, Rc(.TraitT({ assoc_constraint_labels : bl, assoc_constraint_types : bt })) => (Rc.clone(bl), Rc.clone(bt)), _ => return(Option(String).None));
+  if(_trait_type_id(bound).is_empty(), {
+    return(Option(String).None);
+  });
+  (i : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    label := labels.get_cloned(i).unwrap_or(String.new());
+    wanted := types.get(i).unwrap_or(Rc.new(TypeValueNode.Unit));
+    match(
+      _item_excess_at_call(target, bound, &label, &wanted, slots, args, env),
+      .Some(o) => {
+        return(
+          Option(String).Some(
+            `Type \`${type_to_string(target)}\` does not meet the bound \`${type_to_string(bound)}\` at this call: its \`${label}\` borrows from \`${o}\`, and the origin the bound spells there is one the call's arguments or \`static\` fix, which does not name it. The callee may keep the item where that origin lives, past what \`${o}\` points into.`
+          )
+        );
+      },
+      .None => ()
+    );
+  });
+  Option(String).None
+});
 /// Resolve one associated type (`label`) for `target_type` through the SAME
 /// two channels `_check_associated_type_constraints` uses: the type-trait-
 /// methods registry (durable impl-provided assoc registrations) first, then
@@ -1050,7 +1112,7 @@ _check_associated_type_constraints :: (
         // against resolved `i32` missed the concrete-vs-SomeT wildcard rule
         // and the whole trait check reported "does not implement Iterator"
         // (the tests/closure_capture_rc_leak `any` where-clause).
-        if(!are_types_compatible(&resolved, &constraint_ty), {
+        if(!are_types_compatible(&resolved, &constraint_ty) || static_item_excess(target_type, trait_type, &label, &constraint_ty, env).is_some(), {
           ok = false;
         }, {
           // Propagate SomeType bindings from constraint matching
@@ -2670,6 +2732,77 @@ check_self_constraints_violation_msg :: (
   );
   Option(ImplRuleViolation).None
 });
+/// `type_implements_trait_bool` for an associated type as an impl spells it,
+/// over the impl's own type parameters: a generic impl covers `W(T)` for a `T`
+/// that stays open. A pending impl is not evaluated under the open query,
+/// which leaves out the durable registrations of a match.
+_impl_item_implements :: (fn(item : &TypeValue, plain : &TypeValue, env : &Environment, ensures(!r || match(plain, Rc(.Unit) => false, _ => true))) -> (r : bool))({
+  was := open_pattern_query_begin();
+  holds := type_implements_trait_bool(item, plain, env);
+  open_pattern_query_restore(was);
+  holds
+});
+/// Whether the associated type `given_ty` of an impl meets `bound`, one of
+/// the bounds its trait puts on it, both read at the impl
+/// (`_check_associated_type_bounds`, values/impl.yo): it implements the
+/// bound's trait, and each associated type the bound names
+/// (`Iterator(Item := T)`) is the same type over the same origins.
+associated_type_bound_violation_msg :: (
+  fn(
+    given_ty : &TypeValue,
+    bound : &TypeValue,
+    env : &Environment,
+    ensures(match(&r, .Some(v) => !v.message.is_empty(), .None => true))
+  ) -> (r : Option(ImplRuleViolation))
+)({
+  (plain, labels, wanted) := match(
+    bound,
+    Rc(.TraitT(bn, bb, bid, bic, bl, bt)) => (Rc.new(TypeValueNode.TraitT(bn.clone(), Rc.clone(bb), bid.clone(), bic.clone(), no_labels(), no_types())), Rc.clone(bl), Rc.clone(bt)),
+    _ => (Rc.clone(bound), no_labels(), no_types())
+  );
+  shown := type_to_string(given_ty);
+  if(!_impl_item_implements(given_ty, &plain, env), {
+    trait_name := match(bound, Rc(.TraitT({ name : tn })) => tn.clone(), _ => String.new());
+    // An instance of a type constructor may have no name of its own; the text
+    // before its arguments is the constructor's.
+    named := type_head_name_for_impl_forcing(given_ty);
+    head := if(named.is_empty(), match(shown.find("("), .Some(paren) => shown.substring(usize(0), paren), .None => shown.clone()), named);
+    match(
+      force_pending_impls_of_trait(&head, &trait_name),
+      .Error({ msg : ab_msg }) => {
+        return(_uncoded_violation(ab_msg));
+      },
+      _ => ()
+    );
+    if(!_impl_item_implements(given_ty, &plain, env), {
+      return(_coded_violation(`\`${shown}\` does not implement it.`, E_TRAIT_NOT_IMPLEMENTED));
+    });
+  });
+  (i : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    label := labels.get_cloned(i).unwrap_or(String.new());
+    want := wanted.get(i).unwrap_or(Rc.new(TypeValueNode.Unit));
+    was := open_pattern_query_begin();
+    read := trait_associated_type(given_ty, bound, &label, env);
+    open_pattern_query_restore(was);
+    given := match(
+      read,
+      .Some(t) => t,
+      .None => return(_coded_violation(`the \`${label}\` of \`${shown}\` cannot be read here.`, E_TRAIT_NOT_IMPLEMENTED))
+    );
+    if(!are_types_compatible(&given, &want) || !are_types_compatible(&want, &given), {
+      return(_coded_violation(`\`${shown}\` has \`${label} : ${type_to_string(&given)}\`, not \`${type_to_string(&want)}\`.`, E_TRAIT_NOT_IMPLEMENTED));
+    });
+    match(
+      associated_type_origin_excess(&given, &want, bound, &label),
+      .Some(o) => {
+        return(_coded_violation(`the \`${label} : ${type_to_string(&given)}\` of \`${shown}\` and \`${type_to_string(&want)}\` differ in the origin \`${o}\`: generic code, typed by the one, would keep a borrow past what the other points into.`, E_ORIGIN_MISMATCH));
+      },
+      .None => ()
+    );
+  });
+  Option(ImplRuleViolation).None
+});
 // ---------------------------------------------------------------------------
 // type_implements_comptime
 // ---------------------------------------------------------------------------
@@ -4068,6 +4201,7 @@ _trait_checking_init := (fn() -> bool)({
   set_type_implements_trait_full_fn(_type_implements_trait_full_adapter);
   set_register_trait_value_fn(register_type_trait_value);
   set_check_self_constraints_fn(check_self_constraints_violation_msg);
+  set_associated_type_bound_fn(associated_type_bound_violation_msg);
   set_receiver_kind_trait_fn(receiver_kind_trait_violation_msg);
   set_move_only_nominal_fn(Option(MoveOnlyNominalFn).Some(nominal_declares_move_only));
   set_generic_owner_drop_fn(Option(GenericOwnerDropFn).Some(generic_instantiation_declares_drop));
@@ -4093,7 +4227,7 @@ export(deref_target_type, is_deref_handle, deref_owner_target, implements_deref_
 export(set_flip_prelude_env, flip_prelude_env, push_copy_pending, copy_pending_mark, truncate_copy_pending);
 export(is_coroutine_trait, coroutine_bound_text);
 export(type_implements_fn);
-export(resolve_assoc_type_for_target);
+export(resolve_assoc_type_for_target, bound_item_origin_violation);
 export(extract_fn_trait_from_type);
 export(type_is_callable_shaped, fn_constrained_param_requires_callable, fn_argument_not_callable_message, function_value_slot_mismatch, function_value_origin_mismatch, raise_function_value_origin_mismatch);
 export(impl_param_unmet_trait, impl_argument_unmet_trait_message, bound_origin_tie_reason, FunctionArgMarkers, judge_function_argument_markers);

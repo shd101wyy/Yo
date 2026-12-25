@@ -1,0 +1,28 @@
+// expect: E0923
+// A callee stores the item into a parameter over the bound's origin (issues/fixed/2026-12-23-a-calls-bound-does-not-compare-the-origins-of-an-associated-type.md).
+{ println } :: import("std/fmt");
+{ System } :: import("std/heap/system");
+global_allocator :: System;
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(xs : &(i32, p)));
+impl(generic(p : Origin), W(p), Iterator(Item : &(i32, p), next : (fn(self : &mut Self) -> Option(&(i32, p)))(.Some(self.xs))));
+S :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &(i32, p)));
+fill :: (fn(generic(C : Type, p : Origin), s : &mut S(p), c : &mut C, where(C <: Iterator(Item := &(i32, p)))) -> unit)(
+  match(
+    c.next(),
+    .Some(r) => {
+      s.at = r;
+    },
+    .None => ()
+  )
+);
+main :: (fn() -> unit)({
+  a := i32(1);
+  mut(s) := S(a)(at : &a);
+  {
+    b := Box.new(i32(5));
+    mut(w) := W(b)(xs : &b.*);
+    fill(&mut s, &mut w);
+  };
+  println(&s.at.*);
+});
+export(main);
