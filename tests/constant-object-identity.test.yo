@@ -1,0 +1,190 @@
+//! A `::` constant is one object: every address of it is the same one, and no
+//! other constant has it, whatever its value. Two constants with one type and
+//! one value were one C object, so a write through the address of one changed
+//! the other
+//! (issues/fixed/2026-12-26-two-constants-with-equal-initializers-are-one-object-in-the-emitted-c.md).
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+{ atomic_size_t, atomic_store_size_t, atomic_load_size_t, memory_order_seq_cst } :: import("std/libc/stdatomic");
+{ SHARED, TWIN, LENDS_SHARED, shared_here, twin_here } :: import("./constant-objects/constants.yo");
+{ SHARED : RENAMED } :: import("./constant-objects/constants.yo");
+{ SHARED : RELAYED } :: import("./constant-objects/relay.yo");
+constants :: import("./constant-objects/constants.yo");
+relay :: import("./constant-objects/relay.yo");
+_same :: (fn(a : *i32, b : *i32) -> bool)(a == b);
+/// The address a reference to a constant holds.
+_at :: (fn(r : &(i32, static)) -> *i32)(unsafe(addr_of(r.*)));
+// ---- a write ---------------------------------------------------------------
+_HITS :: atomic_size_t(usize(0));
+_MISSES :: atomic_size_t(usize(0));
+_store :: (fn(at : *atomic_size_t, v : usize) -> unit)(unsafe(atomic_store_size_t(at, v, memory_order_seq_cst)));
+_load :: (fn(at : *atomic_size_t) -> usize)(unsafe(atomic_load_size_t(at, memory_order_seq_cst)));
+test("A write through the address of one constant leaves an equal one alone", {
+  unsafe(_store(addr_of(_HITS), usize(5)));
+  assert(unsafe(_load(addr_of(_HITS))) == usize(5), "the constant written");
+  assert(unsafe(_load(addr_of(_MISSES))) == usize(0), "the other one");
+});
+// ---- scalars, structs, arrays, tuples, strings -----------------------------
+_A :: i32(9);
+_B :: i32(9);
+_Pt :: struct(x : i32, y : i32);
+_Line :: struct(from : _Pt, to : _Pt);
+_P :: _Pt(x : i32(1), y : i32(1));
+_Q :: _Pt(x : i32(1), y : i32(1));
+_L :: _Line(from : _Pt(x : i32(1), y : i32(1)), to : _Pt(x : i32(1), y : i32(1)));
+_XS :: Array(i32, usize(3))(i32(4), i32(4), i32(4));
+_YS :: Array(i32, usize(3))(i32(4), i32(4), i32(4));
+_T :: (i32(4), i32(4));
+_U :: (i32(4), i32(4));
+_S :: "abc";
+_R :: "abc";
+test("Equal scalars are two objects", {
+  assert(unsafe(_same(addr_of(_A), addr_of(_A))), "one constant has one address");
+  assert(!unsafe(_same(addr_of(_A), addr_of(_B))), "two constants have two");
+});
+test("Equal strings are two objects", {
+  assert(unsafe(addr_of(_S)) == unsafe(addr_of(_S)), "one constant has one address");
+  assert(unsafe(addr_of(_S)) != unsafe(addr_of(_R)), "two constants have two");
+});
+test("A field's address is inside the constant's object", {
+  assert(unsafe(addr_of(_P)) != unsafe(addr_of(_Q)), "two equal structs");
+  assert(unsafe(_same((*i32)(addr_of(_P)), addr_of(_P.x))), "the first field starts the struct");
+  assert(unsafe(_same(addr_of(_P.y), addr_of(_P.y))), "a field has one address");
+  assert(!unsafe(_same(addr_of(_P.y), addr_of(_Q.y))), "the other struct's field has another");
+  unsafe({
+    addr_of(_P.y).* = i32(8);
+    ()
+  });
+  assert(unsafe(addr_of(_P).*.y) == i32(8), "a write through the field's address is the struct's");
+  assert(unsafe(addr_of(_Q).*.y) == i32(1), "and not the equal struct's");
+});
+test("A nested field's address is inside the outermost constant", {
+  assert(unsafe(_same((*i32)(addr_of(_L)), addr_of(_L.from.x))), "the first leaf starts the object");
+  assert(!unsafe(_same(addr_of(_L.from.y), addr_of(_L.to.y))), "equal parts are apart");
+  assert(unsafe(_same(addr_of(_L.to.x), (*i32)(addr_of(_L.to)))), "a part and its first field");
+});
+test("An element's address is inside the constant array", {
+  (i : usize) = usize(1);
+  assert(unsafe(_same(addr_of(_XS(usize(1))), addr_of(_XS(i)))), "a known index and a run-time one");
+  assert(!unsafe(_same(addr_of(_XS(i)), addr_of(_YS(i)))), "the equal array's element is another");
+  assert(!unsafe(_same(addr_of(_XS(usize(1))), addr_of(_YS(usize(1))))), "and at a known index");
+  assert(!unsafe(_same(addr_of(_XS(usize(0))), addr_of(_XS(usize(1))))), "two elements");
+});
+test("An element's address is inside the constant tuple", {
+  assert(unsafe(_same(addr_of(_T.1), addr_of(_T.1))), "an element has one address");
+  assert(!unsafe(_same(addr_of(_T.1), addr_of(_U.1))), "the equal tuple's element is another");
+});
+// ---- references ------------------------------------------------------------
+_LENDS_A :: Option(&(i32, static)).Some(&_A);
+_LENDS_B :: Option(&(i32, static)).Some(&_B);
+_LENDS_FIELD :: Option(&(i32, static)).Some(&_L.to.y);
+_Holder :: struct(r : &(i32, static), p : *i32);
+_HOLDS_A :: _Holder(r : &_A, p : unsafe(addr_of(_A)));
+_HOLDS_B :: _Holder(r : &_B, p : unsafe(addr_of(_B)));
+_POINTS_A :: unsafe(addr_of(_A));
+_POINTS_B :: unsafe(addr_of(_B));
+_payload :: (fn(o : Option(&(i32, static))) -> *i32)(match(o, .Some(r) => _at(r), .None => __yo_panic("no payload")));
+test("&C as an argument is the address of C's object", {
+  assert(unsafe(_same(_at(&_A), addr_of(_A))), "the first");
+  assert(unsafe(_same(_at(&_B), addr_of(_B))), "the second");
+  assert(unsafe(_same(_at(&_L.to.y), addr_of(_L.to.y))), "a nested field");
+  assert(unsafe(_same(_at(&_XS(usize(2))), addr_of(_XS(usize(2))))), "an element");
+});
+test("&C inside a constant is the address of C's object", {
+  assert(unsafe(_same(_payload(_LENDS_A), addr_of(_A))), "in a variant");
+  assert(unsafe(_same(_payload(_LENDS_B), addr_of(_B))), "in an equal variant");
+  assert(unsafe(_same(_payload(_LENDS_FIELD), addr_of(_L.to.y))), "a nested field");
+  assert(unsafe(_same(_at(_HOLDS_A.r), addr_of(_A))), "in a struct");
+  assert(unsafe(_same(_at(_HOLDS_B.r), addr_of(_B))), "in an equal struct");
+});
+test("&C in a value built where it is used is the address of C's object", {
+  assert(unsafe(_same(_payload(.Some(&_A)), addr_of(_A))), "the first");
+  assert(unsafe(_same(_payload(.Some(&_B)), addr_of(_B))), "the second");
+});
+test("addr_of(C) inside a constant is the address of C's object", {
+  assert(unsafe(_same(_HOLDS_A.p, addr_of(_A))), "in a struct");
+  assert(unsafe(_same(_HOLDS_B.p, addr_of(_B))), "in an equal struct");
+  assert(unsafe(_same(_POINTS_A, addr_of(_A))), "alone");
+  assert(unsafe(_same(_POINTS_B, addr_of(_B))), "alone, the equal one");
+});
+_through :: (fn(comptime(p) : *i32) -> *i32)(p);
+_lent_through :: (fn(comptime(o) : Option(&(i32, static))) -> *i32)(_payload(o));
+test("A function specialized over an address has one body for each constant", {
+  assert(unsafe(_same(_through(addr_of(_A)), addr_of(_A))), "a pointer");
+  assert(unsafe(_same(_through(addr_of(_B)), addr_of(_B))), "a pointer to the equal constant");
+  assert(unsafe(_same(_lent_through(.Some(&_A)), addr_of(_A))), "a reference");
+  assert(unsafe(_same(_lent_through(.Some(&_B)), addr_of(_B))), "a reference to the equal constant");
+});
+// ---- modules ---------------------------------------------------------------
+test("An imported constant is the exporter's object under every name", {
+  assert(unsafe(_same(addr_of(SHARED), shared_here())), "imported");
+  assert(unsafe(_same(addr_of(RENAMED), shared_here())), "renamed");
+  assert(unsafe(_same(addr_of(RELAYED), shared_here())), "exported again by another module");
+  assert(unsafe(_same(addr_of(constants.SHARED), shared_here())), "through the module's name");
+  assert(unsafe(_same(addr_of(relay.SHARED), shared_here())), "through the name of the module that exports it again");
+  assert(unsafe(_same(_payload(LENDS_SHARED), shared_here())), "lent by a constant of the exporter");
+  assert(unsafe(_same(addr_of(TWIN), twin_here())), "the equal one");
+  assert(!unsafe(_same(addr_of(SHARED), addr_of(TWIN))), "which is another object");
+});
+_ALIAS :: SHARED;
+test("A constant defined as another one is an object of its own", {
+  assert(!unsafe(_same(addr_of(_ALIAS), shared_here())), "a second object");
+  assert(unsafe(_same(addr_of(_ALIAS), addr_of(_ALIAS))), "with one address");
+});
+_Limits :: struct(n : i32);
+impl(_Limits, LOW : i32(9), HIGH : i32(9));
+test("Two associated constants of a type are two objects", {
+  assert(unsafe(_same(addr_of(_Limits.LOW), addr_of(_Limits.LOW))), "one constant has one address");
+  assert(!unsafe(_same(addr_of(_Limits.LOW), addr_of(_Limits.HIGH))), "the equal one has another");
+});
+// ---- functions -------------------------------------------------------------
+_slot_of :: (fn(generic(T : Type), _x : T) -> *i32)({
+  slot :: i32(9);
+  unsafe(addr_of(slot))
+});
+_call :: (fn(f : Impl(Fn(k : i32) -> *i32)) -> *i32)(f(i32(0)));
+_Pair :: struct(own : *i32, from_literal : *i32);
+_both_of :: (fn(generic(T : Type), _x : T) -> _Pair)({
+  slot :: i32(9);
+  _Pair(own : unsafe(addr_of(slot)), from_literal : unsafe(_call(_k => unsafe(addr_of(slot)))))
+});
+test("A constant of a generic function is one object for each instance", {
+  assert(unsafe(_same(_slot_of(i32(1)), _slot_of(i32(2)))), "two calls of one instance");
+  assert(!unsafe(_same(_slot_of(i32(1)), _slot_of(i64(1)))), "two instances");
+});
+test("A literal names the constant of the instance it is written in", {
+  narrow := _both_of(i32(1));
+  wide := _both_of(i64(1));
+  assert(unsafe(_same(narrow.own, narrow.from_literal)), "the first instance");
+  assert(unsafe(_same(wide.own, wide.from_literal)), "the second instance");
+  assert(!unsafe(_same(narrow.own, wide.own)), "are apart");
+});
+_Cell :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  _Cell(T),
+  slot : (fn(self : &Self) -> *i32)({
+    slot :: i32(9);
+    _ := &self.v;
+    unsafe(addr_of(slot))
+  })
+);
+test("A constant of a generic type's method is one object for each instance", {
+  a := _Cell(i32)(v : i32(1));
+  b := _Cell(i32)(v : i32(2));
+  c := _Cell(bool)(v : true);
+  assert(unsafe(_same(a.slot(), b.slot())), "two values of one type");
+  assert(!unsafe(_same(a.slot(), c.slot())), "two types");
+});
+_in_one :: (fn() -> *i32)({
+  slot :: i32(9);
+  unsafe(addr_of(slot))
+});
+_in_two :: (fn() -> *i32)({
+  slot :: i32(9);
+  unsafe(addr_of(slot))
+});
+test("Constants of two functions with one name are two objects", {
+  assert(unsafe(_same(_in_one(), _in_one())), "one function");
+  assert(!unsafe(_same(_in_one(), _in_two())), "two functions");
+});

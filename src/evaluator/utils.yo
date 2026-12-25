@@ -6453,37 +6453,40 @@ _extent_of :: (fn(e : &AstExpr, ensures(r.first.*.character <= r.last.*.characte
   SourceExtent(first : _first_token_of(e, &tok), last : _last_token_of(e, &tok))
 });
 /// Give the constant `v`, just defined, an object of its own in each instance
-/// of the functions it is written in (src/constant-object.yo): the functions
-/// being specialized now whose body holds the declaration.
+/// of the functions it is written in (src/constant-object.yo), and in each
+/// copy of a loop unrolled at compile time: the functions being specialized
+/// now whose body holds the declaration.
 note_constant_instance :: (fn(v : &Variable, ctx : &EvalContext) -> unit)({
   if(!match(v.*.*.value().get(usize(0)), .Some(value) => is_constant_data(&value), .None => false), {
     return(());
   });
+  at := Rc.clone(v.*.*.token);
+  declared := constant_object_key(v);
+  mut(key) := declared.clone();
   match(
-    &ctx.currently_specializing_function_stack,
-    .Some(stack) => {
-      at := v.*.*.token;
-      mut(key) := constant_object_key(v);
-      (mut(is_instance) : bool) = false;
-      for(stack, sf => {
-        match(
-          &sf.*.original_func_value,
-          Rc(.FuncVal(data, _)) => {
-            body := _extent_of(&data.*.*.body);
-            if(tokens_of_one_source(&body.first, &at) && (body.first.*.character <= at.*.character) && (at.*.character <= body.last.*.character), {
-              is_instance = true;
-              key = `${key} of ${sf.*.specialized_func_id} ${sf.*.impl_bindings_sig}`;
-            });
-          },
-          _ => ()
-        );
-      });
-      if(is_instance, {
-        variable_set_constant_object(v, key);
-      });
-    },
+    &ctx.is_evaluating_loop_body,
+    .Some(loop_ctx) => key.push_str(loop_ctx.copy.as_str()),
     .None => ()
   );
+  match(
+    &ctx.currently_specializing_function_stack,
+    .Some(stack) => for(stack, sf => {
+      match(
+        &sf.*.original_func_value,
+        Rc(.FuncVal(data, _)) => {
+          body := _extent_of(&data.*.*.body);
+          if(tokens_of_one_source(&body.first, &at) && (body.first.*.character <= at.*.character) && (at.*.character <= body.last.*.character), {
+            key.push_str(` of ${sf.*.specialized_func_id} ${sf.*.impl_bindings_sig}`.as_str());
+          });
+        },
+        _ => ()
+      );
+    }),
+    .None => ()
+  );
+  if(key != declared, {
+    variable_set_constant_object(v, key);
+  });
 });
 /// Keep the move of `v` at `ct`, which lies in `whole` (an arm's body, a
 /// loop), along the paths of `whole` that run through it (see

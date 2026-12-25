@@ -34,7 +34,7 @@ constant_object_key :: (fn(v : &Variable, ensures(key.len() > usize(0))) -> (key
     variable_constant_object(v),
     .Some(recorded) => recorded,
     .None => {
-      at := v.*.*.token;
+      at := Rc.clone(v.*.*.token);
       `${v.*.*.name}@${stable_decl_key(&at.*.module_path.*, usize(at.*.row), usize(at.*.column))}`
     }
   )
@@ -65,11 +65,11 @@ member_object :: (fn(module_type : &TypeValue, label : &String, ensures(r.is_non
   )
 );
 /// The place that is the whole object `key`, whose value `root` holds.
-_whole_object :: (fn(key : String, root : ValueCell, ensures(place.*.*.steps.is_empty())) -> (place : Rc(ConstantPlace)))(
+_whole_object :: (fn(key : String, root : ValueCell, ensures(place.*.steps.is_empty())) -> (place : Rc(ConstantPlace)))(
   Rc.new(ConstantPlace(object : key, root : root, steps : ArrayList(ConstantStep).new()))
 );
 /// The part `index` of the aggregate at `place`, whose type is `aggregate`.
-_part_of :: (fn(place : &Rc(ConstantPlace), aggregate : &TypeValue, index : usize, ensures(part.*.*.steps.len() == (place.*.*.steps.len() + usize(1)))) -> (part : Rc(ConstantPlace)))({
+_part_of :: (fn(place : &Rc(ConstantPlace), aggregate : &TypeValue, index : usize, ensures(part.*.steps.len() == (place.*.*.steps.len() + usize(1)))) -> (part : Rc(ConstantPlace)))({
   mut(steps) := place.*.*.steps.clone();
   steps.push(ConstantStep(aggregate : Rc.clone(aggregate.*), index : index));
   Rc.new(ConstantPlace(object : place.*.*.object.clone(), root : Rc.clone(place.*.*.root), steps : steps))
@@ -151,7 +151,7 @@ constant_place_of :: (fn(e : &AstExpr, infos : &ExprInfoTable) -> Option(Rc(Cons
     ast_rewritten_node(&place),
     Rc(.Atom(_, _)) => match(
       _constant_named(&place, infos),
-      .Some(v) => if(match(v.*.value().get(usize(0)), .Some(value) => !is_unknown_val(&value), .None => false), .Some(_whole_object(constant_object_key(&v), v.*.value())), .None),
+      .Some(v) => if(match(v.*.value().get(usize(0)), .Some(value) => !is_unknown_val(&value), .None => false), Option(Rc(ConstantPlace)).Some(_whole_object(constant_object_key(&v), v.*.value())), .None),
       .None => .None
     ),
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
@@ -161,33 +161,33 @@ constant_place_of :: (fn(e : &AstExpr, infos : &ExprInfoTable) -> Option(Rc(Cons
         if(!is_builtin && (args.len() != usize(1)), {
           return(.None);
         });
-        array := if(is_builtin, Rc.clone(&args(usize(0))), Rc.clone(callee));
-        array_ty := match(_info_of(&array, infos), .Some(i) => _referent_type(&i.ty()), .None => return(.None));
+        indexed := if(is_builtin, Rc.clone(&args(usize(0))), Rc.clone(callee));
+        array_ty := match(_info_of(&indexed, infos), .Some(i) => _referent_type(&i.ty()), .None => return(.None));
         index := match(_index_of(&args(args.len() - usize(1)), infos), .Some(i) => i, .None => return(.None));
-        return(if(is_array_type(&array_ty), match(recur(&array, infos), .Some(whole) => .Some(_part_of(&whole, &array_ty, index)), .None => .None), .None));
+        return(if(is_array_type(&array_ty), match(recur(&indexed, infos), .Some(whole) => Option(Rc(ConstantPlace)).Some(_part_of(&whole, &array_ty, index)), .None => .None), .None));
       });
       owner := match(_info_of(&args(usize(0)), infos), .Some(i) => i, .None => return(.None));
       label := ast_expr_text(&args(usize(1))).*.clone();
       if(label == "*", {
-        return(match(owner.value(), .Some(Rc(.PtrVal(_, _, _, target))) => target, _ => _lent_by(&args(usize(0)), infos)));
+        return(match(owner.value(), .Some(Rc(.PtrVal(_, _, _, target))) => target.clone(), _ => _lent_by(&args(usize(0)), infos)));
       });
       // The member of a module or a type is an object of its own.
       owner_ty := _referent_type(&owner.ty());
       member := cond(
         is_module_type(&owner_ty) => member_object(&owner_ty, &label),
-        true => match(owner.value(), .Some(Rc(.TypeVal(t))) => .Some(`${type_key(&t)}.${label}`), _ => Option(String).None)
+        true => match(owner.value(), .Some(Rc(.TypeVal(t))) => Option(String).Some(`${type_key(&t)}.${label}`), _ => Option(String).None)
       );
       match(
         member,
         .Some(key) => {
           info := match(expr_info_table_get(infos, ast_expr_id(&place)), .Some(i) => i, .None => return(.None));
-          return(match(info.value(), .Some(value) => if(is_constant_data(&value), .Some(_whole_object(key, _cell_of(&value))), .None), .None => .None));
+          return(match(info.value(), .Some(value) => if(is_constant_data(&value), Option(Rc(ConstantPlace)).Some(_whole_object(key, _cell_of(&value))), .None), .None => .None));
         },
         .None => ()
       );
       match(
         _part_index(&owner_ty, &label),
-        .Some(index) => match(recur(&args(usize(0)), infos), .Some(whole) => .Some(_part_of(&whole, &owner_ty, index)), .None => .None),
+        .Some(index) => match(recur(&args(usize(0)), infos), .Some(whole) => Option(Rc(ConstantPlace)).Some(_part_of(&whole, &owner_ty, index)), .None => .None),
         .None => .None
       )
     }
@@ -198,8 +198,8 @@ constant_place_of :: (fn(e : &AstExpr, infos : &ExprInfoTable) -> Option(Rc(Cons
 /// lends, or `value` as it is when `arg` names none.
 lent_slot_value :: (fn(value : Option(EvalValue), arg : &AstExpr, infos : &ExprInfoTable, ensures(r.is_some() == old(value.is_some()))) -> (r : Option(EvalValue)))(
   match(
-    &value,
-    .Some(target) => match(constant_place_of(arg, infos), .Some(place) => .Some(Rc.new(EvalValueNode.LentVal(target : Rc.clone(target), place : place))), .None => value),
+    constant_place_of(arg, infos),
+    .Some(place) => match(value, .Some(target) => .Some(Rc.new(EvalValueNode.LentVal(target : target, place : place))), .None => .None),
     .None => value
   )
 );

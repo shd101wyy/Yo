@@ -1028,14 +1028,14 @@ evaluate_address_call :: (
       match(
         cref,
         .ArrayRef(elements, index) =>
-          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(elements)))), index.*, agg_ty, const_place)),
+          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(elements)))), index.*, agg_ty, const_place.clone())),
         .ComptimeListRef(elements, index) =>
-          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ComptimeListVal(Rc.clone(elements)))), index.*, agg_ty, const_place)),
+          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ComptimeListVal(Rc.clone(elements)))), index.*, agg_ty, const_place.clone())),
         .StructRef(field_values, field_index) =>
           // Treat field_values as an array to enable indexed access.
-          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(field_values)))), field_index.*, agg_ty, const_place)),
+          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(field_values)))), field_index.*, agg_ty, const_place.clone())),
         .TupleRef(fields, field_index) =>
-          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(fields)))), field_index.*, agg_ty, const_place))
+          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(fields)))), field_index.*, agg_ty, const_place.clone()))
       )
     ),
     .None => Option(EvalValue).None
@@ -1063,7 +1063,7 @@ evaluate_address_call :: (
       // Only an executing (CTFE) evaluation addresses the cell.
       .Some(src_var) => if(
         (src_var.*.value().len() > usize(0)) && (!(src_var.*.is_parameter() && !src_var.*.is_compile_time_only()) || ctx.is_executing),
-        Option(EvalValue).Some(Rc.new(EvalValueNode.PtrVal(Rc.clone(src_var.*.value()), usize(0), .None, const_place))),
+        Option(EvalValue).Some(Rc.new(EvalValueNode.PtrVal(Rc.clone(src_var.*.value()), usize(0), .None, const_place.clone()))),
         Option(EvalValue).None
       ),
       .None => Option(EvalValue).None
@@ -1071,12 +1071,11 @@ evaluate_address_call :: (
   );
   // A field of a constant struct (`addr_of(C.f)`) has no `comptime_ref` in
   // code that runs: its address is known all the same.
-  ptr_place_val_opt := match(
-    ptr_mutable_place_val_opt,
-    .Some(_) => ptr_mutable_place_val_opt,
-    .None => match(
+  ptr_place_val_opt := cond(
+    ptr_mutable_place_val_opt.is_some() => ptr_mutable_place_val_opt,
+    true => match(
       arg_info.value(),
-      .Some(part) => if(const_place.is_some() && !ctx.is_executing && is_constant_data(&part), Option(EvalValue).Some(Rc.new(EvalValueNode.PtrVal(_cell1(&part), usize(0), .None, const_place))), Option(EvalValue).None),
+      .Some(part) => if(const_place.is_some() && !ctx.is_executing && is_constant_data(&part), Option(EvalValue).Some(Rc.new(EvalValueNode.PtrVal(_cell1(&part), usize(0), .None, const_place.clone()))), Option(EvalValue).None),
       .None => Option(EvalValue).None
     )
   );
