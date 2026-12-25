@@ -34,6 +34,7 @@
 { note_left_out_drop } :: import("../utils/record-check.yo");
 { Emitter } :: import("../../emitter.yo");
 { get_type_string, get_deferred_drop_target_atom_name, get_deferred_drop_target_atom, deferred_drop_target_variable, is_deferred_drop_for_closure_capture, get_enum_variant_c_name, sanitize_for_c_identifier, c_variant_member_name, can_optimize_as_nullable_pointer, get_runtime_struct_fields, type_key, scope_stack_contains, future_value_info } :: import("../utils/index.yo");
+{ trace_carrier_drop, trace_drop_at } :: import("../utils/drop-trace.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { sm_slot_of } :: import("../async/state-machine-naming.yo");
 { replace } :: import("std/mem");
@@ -706,6 +707,7 @@ generate_deferred_drop_expressions :: (
                 if(!skip_capture && !undeclared_temp, {
                   sc_skip := match(get_deferred_drop_target_atom_name(&drop_expr), .Some(t) => take_short_circuit_handled(context, &t), .None => false);
                   if(!sc_skip, {
+                    trace_carrier_drop(expr, &drop_expr);
                     code := _call_generate_expr(&drop_expr, indent.clone(), context);
                     // Record unconditionally, emit conditionally: an
                     // enum/Option-typed target lowers to a multi-line `switch`
@@ -853,6 +855,7 @@ generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, ind
                 .None => false
               );
               if(!skip_undeclared && !released_elsewhere, {
+                trace_drop_at("exit", expr, &drop_expr);
                 code := _call_generate_expr(&drop_expr, indent.clone(), context);
                 if(code.len() > usize(0), {
                   line := indent.clone();

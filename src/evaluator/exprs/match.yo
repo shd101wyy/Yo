@@ -128,6 +128,7 @@ pragma(Pragma.AllowUnsafe);
   variant_field_types,
   pattern_position_is_cell,
   register_match_mode,
+  register_match_pick,
   register_arm_entry_drops,
   MATCH_MODE_BORROW,
   MATCH_MODE_REF,
@@ -1542,6 +1543,8 @@ _evaluate_match_impl :: (
   // Arm loop state
   arms := ArrayList(Arm).new();
   bodies := ArrayList(AstExpr).new();
+  // Per entry of `bodies`: its arm's `=>` node (`register_match_pick`).
+  body_arm_ids := ArrayList(usize).new();
   (result_type_em : Option(TypeValue)) = Option(TypeValue).None;
   // Arms of type `never`: no part in the join, they adopt its type after it
   // (Phase 3.6; the cond twin is in exprs/cond.yo).
@@ -2361,6 +2364,7 @@ _evaluate_match_impl :: (
         );
       });
       bodies.push(Rc.clone(evaluated_body));
+      body_arm_ids.push(ast_expr_id(&arm_expr));
       // Track the compile-time selected arm: the first arm whose pattern
       // matches the known value and whose guard does not fail.
       if(matched_body_idx.is_none() && !ct_undecidable, {
@@ -2501,6 +2505,7 @@ _evaluate_match_impl :: (
       true => match_mode
     )
   );
+  register_match_pick(ast_expr_id(expr), match(matched_body_idx, .Some(picked) => body_arm_ids.get(picked).copied(), .None => Option(usize).None));
   // ---------------------------------------------------------------------------
   // Variant-tag group coverage (soundness of the classic `case TAG:` shape)
   //

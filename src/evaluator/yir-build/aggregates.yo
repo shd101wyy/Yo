@@ -1,0 +1,1287 @@
+//! Aggregates (the `aggregates` lane): constructors of structs, enums and
+//! arrays, records, tuples, array literals and `Array.fill`; closure,
+//! `io.async`, `gen` and `coro` literals as capture records; `dyn(p)`,
+//! `upcast` and `downcast` (LOAN_FACTS_PASS §4.1, §5.6).
+//!
+//! **Order.** An aggregate's operands are the fields in the type's own
+//! order, and they are EVALUATED in the order the source writes them:
+//! `P(y : a(), x : b())` runs `a` first. The evaluator's record
+//! (`runtime_arg_exprs_in_order`) is in field order, so the written order is
+//! read from the call's own arguments (`_ctor_parts`). A field left to its
+//! default is evaluated last: its value is a constant.
+//!
+//! **A component meets its slot** (`_slot_operand`). At a by-value field the
+//! component is read. At a field of type `&P` a component that names a `P`
+//! is lent, `t = ref(mode, place)`, at its own position, and a component
+//! that is a reference already is stored: a temporary moved, a `&` copied, a
+//! named `&mut` reborrowed unless the evaluator recorded that this component
+//! consumes it. The rule is the calls lane's for an argument, without the
+//! two-phase borrow: no statement activates it, so the loan starts where the
+//! component is written.
+//!
+//! **A literal is its capture record** (`_capture_record`): an aggregate of
+//! the captures, and the literal's body noted for a body of its own.
+//!
+//! - A capture list gives each entry's initializer, evaluated in the order
+//!   written. A field the list does not write (a record another evaluation
+//!   made larger) is an implicit capture.
+//! - Without a list the fields are variables, found by their declaration
+//!   site and never by name alone: a name inside the literal can hide them.
+//! - A literal lent to a `&Impl(...)` slot that captures something without
+//!   an implicit copy borrows ALL its captures (decision 22), which no
+//!   written entry shows: the record has a `&T` field for each and the loans
+//!   are statements here.
+//!
+//! The record's type is the evaluator's with each borrowed field a `&T` or a
+//! `&mut T` where the evaluator's own has a `*T`: a place through a raw
+//! pointer takes no loan. It keeps the evaluator's id, so the two compare
+//! equal.
+//!
+//! **Not lowered**, each answered "unlowered" and counted: a constructor of
+//! a type with reference semantics (a counted cell is a call of the run
+//! time), a literal stored in a place typed as a bare function (`Want.Place`
+//! gives it as a temporary of the record's own type, which a binding takes
+//! its type from), a capability captured by an `io.async` body
+//! (`is_effect_param`), and an `upcast` or a `downcast` of a `Dyn` held by
+//! value. A function literal `->` captures nothing: it is a function value,
+//! which the `roots` lane lowers.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_ADDRESS_OF, BF_CORO, BF_DOT, BF_GEN } :: import("../../expr.yo");
+{
+  ExprInfo,
+  CaptureFieldInit,
+  downcast_reference_mode,
+  expr_info_capture_field_inits,
+  expr_info_capture_type,
+  expr_info_closure_function_value,
+  scope_variables,
+  unsize_reference_mode
+} :: import("../../expr-info.yo");
+{ Variable } :: import("../../env.yo");
+{ EvalValue, is_func_val, is_unknown_val, value_to_string } :: import("../../value.yo");
+{ get_closure_capture_info, get_func_type } :: import("../../function-value.yo");
+{ TypeValue, TypeValueNode, shared_list, t_reference, t_refine_inner, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
+{ t_bool, t_usize, t_with_resolution } :: import("../../types/creators.yo");
+{ is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_enum_type, is_function_type, is_some_type, is_struct_type } :: import("../../types/guards.yo");
+{ are_types_compatible_exact } :: import("../../types/compatibility.yo");
+{ type_to_string } :: import("../../types/string.yo");
+{ capture_struct_borrows, is_gen_struct_type, type_needs_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ is_io_async_call } :: import("../async/await-analysis.yo");
+{ closure_literal_is_borrowed } :: import("../context.yo");
+{ TypeField, get_struct_fields, is_capture_field_binding } :: import("../types/field.yo");
+{ AggregateKind, BodyKind, CastKind, ConstKind, Label, LocalKind, Operand, OperandList, OwnKind, PlaceId, PrimOp, RegionKind, Rvalue, Step } :: import("../../yir/body.yo");
+{ place_type, step_base, step_type } :: import("../../yir/place-type.yo");
+{ AggregateForm, PlaceForm, StmtForm, YirKind } :: import("./kinds.yo");
+{ lower_identifier, lower_path, place_of_variable } :: import("./places.yo");
+{ BodySpec, Lower, Lowered, Reach, Stop, Want, lower_operand_before, lower_place, lower_value, lowers_to_no_statement, ref_depth, var_key } :: import("./walk.yo");
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+/// `a` and `b` are one type, origins aside: rule V4's comparison.
+_same_type :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
+  are_types_compatible_exact(&step_base(a), &step_base(b))
+);
+/// The type of `place`; a fault at `node` when a step of it does not fit.
+_type_of_place :: (
+  fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
+)(
+  match(
+    place_type(&lx.b.body, place),
+    .Ok(ty) => .Ok(step_base(&ty)),
+    .Err(why) => .Err(lx.fault("place-type", `a step of the place does not fit: ${why.message}`, node))
+  )
+);
+/// Whether `place` is the whole of a temporary: nothing else names it.
+_is_temporary :: (fn(lx : &Lower, place : PlaceId, requires(usize(place) < lx.b.body.places.len()), ensures(!temporary || (lx.b.body.places(usize(place)).step_count == u32(0)))) -> (temporary : bool))({
+  pl := lx.b.body.places(usize(place));
+  (pl.step_count == u32(0)) && (lx.b.body.locals(usize(pl.local)).kind == LocalKind.Temp)
+});
+/// The arguments of the call `node`.
+_args_of :: (fn(node : &AstExpr, ensures(!ast_expr_is_atom(node) || (args.len() == usize(0)))) -> (args : ArrayList(AstExpr)))(
+  match(node, Rc(.FnCall(_, _, Rc(list), _, _)) => list.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
+);
+/// The list of one operand.
+_one :: (fn(lx : &mut Lower, operand : Operand, ensures(list.count == u32(1))) -> (list : OperandList))({
+  mut(operands) := ArrayList(Operand).new();
+  operands.push(operand);
+  lx.b.operand_list(&operands)
+});
+// ---------------------------------------------------------------------------
+// Components
+// ---------------------------------------------------------------------------
+/// A constant the evaluator typed at compile time takes the type `slot` of
+/// the field it fills.
+_type_const :: (fn(lx : &mut Lower, operand : Operand, slot : &TypeValue, ensures(lx.b.body.consts.len() == old(lx.b.body.consts.len()))) -> unit)(
+  match(
+    operand,
+    .Const(id) => {
+      ty := Rc.clone(lx.b.body.consts(usize(id)).ty);
+      if(is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || is_comptime_string_type(&ty), {
+        lx.b.body.consts(usize(id)).ty = Rc.clone(slot);
+      });
+    },
+    _ => ()
+  )
+);
+/// `place` lent for `node`: `t = ref(mode, place)`, and the operand is `t`.
+_lend :: (
+  fn(
+    lx : &mut Lower,
+    place : PlaceId,
+    is_mut : bool,
+    node : &AstExpr,
+    requires((lx.scopes.len() > usize(0)) && (usize(place) < lx.b.body.places.len())),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Operand, Stop)
+)({
+  ty := try(_type_of_place(lx, place, node));
+  t := lx.temp(&t_reference(&ty, is_mut), &ast_expr_token(node));
+  at := lx.b.place_of(t);
+  p := lx.node_prov(node);
+  _s := lx.assign(at, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), p);
+  .Ok(if(is_mut, Operand.Move(place : at), Operand.Copy(place : at)))
+});
+/// The operand that copies the whole of `place`, settled at the position of
+/// component `at` of `nodes`: a later component that lowers to a statement
+/// may write the place, so the copy goes to a temporary first.
+_copy_before :: (
+  fn(
+    lx : &mut Lower,
+    place : PlaceId,
+    nodes : &ArrayList(AstExpr),
+    at : usize,
+    requires((lx.scopes.len() > usize(0)) && (at < nodes.len()) && (usize(place) < lx.b.body.places.len())),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Operand, Stop)
+)({
+  (mut(j) : usize) = (at + usize(1));
+  (mut(settle) : bool) = false;
+  while(j < nodes.len(), j = (j + usize(1)), {
+    settle = (settle || !lowers_to_no_statement(lx, &nodes(j)));
+  });
+  if(!settle || _is_temporary(lx, place), {
+    return(.Ok(Operand.Copy(place : place)));
+  });
+  ty := try(_type_of_place(lx, place, &nodes(at)));
+  t := lx.temp(&ty, &ast_expr_token(&nodes(at)));
+  dest := lx.b.place_of(t);
+  p := lx.node_prov(&nodes(at));
+  _s := lx.assign(dest, Rvalue.Use(operand : Operand.Copy(place : place)), p);
+  lx.note("operand temporary");
+  .Ok(Operand.Copy(place : dest))
+});
+/// Whether the evaluator recorded that `node`, a name, is where its variable
+/// is moved.
+_consumed_here :: (fn(lx : &Lower, node : &AstExpr, ensures(!here || ast_expr_is_atom(node))) -> (here : bool))(
+  cond(
+    !ast_expr_is_atom(node) => false,
+    true => match(
+      lx.info_opt(node),
+      .Some(info) => match(
+        info.source_variable(),
+        .Some(v) => match(
+          v.*.consumed_at_token(),
+          .Some(at) => {
+            own := ast_expr_token(node);
+            (at.*.row == own.*.row) && (at.*.column == own.*.column) && (at.*.module_path.* == own.*.module_path.*)
+          },
+          .None => false
+        ),
+        .None => false
+      ),
+      .None => false
+    )
+  )
+);
+/// Whether `node` is a name that has a local here, or a path from one: a
+/// place, whatever the evaluator knows of its value.
+_names_local :: (fn(lx : &Lower, node : &AstExpr, ensures(!local || ast_expr_is_atom(node) || ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))))) -> (local : bool))(
+  match(
+    node,
+    Rc(.Atom(_, _)) => match(lx.info_opt(node), .Some(info) => match(info.source_variable(), .Some(v) => lx.has_local(&v), .None => false), .None => false),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))) => match(args.get(usize(0)).cloned(), .Some(object) => recur(lx, &object), .None => false),
+      true => false
+    )
+  )
+);
+/// The place `node` names. A path from a local is that place even when the
+/// evaluator knows its value (`&p.x` with `p := P(x : 1)`): a constant has
+/// no address to lend.
+_named_place :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(PlaceId, Stop)
+)({
+  if(!_names_local(lx, node), {
+    return(lower_place(lx, node));
+  });
+  got := if(ast_expr_is_atom(node), try(lower_identifier(lx, node)), try(lower_path(lx, node, PlaceForm.Path)));
+  match(
+    got,
+    .At(place) => .Ok(place),
+    _ => lower_place(lx, node)
+  )
+});
+/// The address of the constant `node` names, a `::` binding of type
+/// `pointee`, or an untyped number, which takes that type: one static object,
+/// whoever lends it. `.None` when `node` names no such constant.
+_static_of :: (fn(lx : &mut Lower, node : &AstExpr, pointee : &TypeValue, ensures(address.is_none() || ast_expr_is_atom(node))) -> (address : Option(Operand)))({
+  if(!ast_expr_is_atom(node), {
+    return(.None);
+  });
+  info := match(lx.info_opt(node), .Some(i) => i, .None => return(.None));
+  v := match(info.source_variable(), .Some(sv) => sv, .None => return(.None));
+  value := match(info.value(), .Some(known) => known, .None => return(.None));
+  ty := info.ty();
+  fits := (is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || _same_type(&ty, pointee));
+  if(!fits || is_unknown_val(&value) || lx.has_local(&v) || type_needs_drop(pointee), {
+    return(.None);
+  });
+  .Some(Operand.Static(id : lx.b.add_static(var_key(&v), &t_reference(pointee, false), value_to_string(&value))))
+});
+/// The operand of component `at` of `nodes` at a slot `&P` or `&mut P`.
+_reference_operand :: (
+  fn(
+    lx : &mut Lower,
+    nodes : &ArrayList(AstExpr),
+    at : usize,
+    slot : &TypeValue,
+    requires((lx.scopes.len() > usize(0)) && (at < nodes.len())),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Operand, Stop)
+)({
+  node := Rc.clone(&nodes(at));
+  info := try(lx.info(&node));
+  pointee := t_slot_pointee(slot);
+  is_mut := t_slot_is_mut_ref(slot);
+  known := match(info.value(), .Some(v) => !is_unknown_val(&v), .None => false);
+  // A value with no place of its own: a literal, a `::` constant.
+  if(known && !_names_local(lx, &node), {
+    // A `::` constant that is lent has one address, `&LIMIT` written or not.
+    if(!is_mut, {
+      lent := match(
+        &node,
+        Rc(.FnCall(_, _, Rc(inner), _, _)) => cond(
+          ast_expr_is_fn_call_of(&node, BF_ADDRESS_OF, Option(usize).Some(usize(1))) => Rc.clone(&inner(usize(0))),
+          true => Rc.clone(&node)
+        ),
+        Rc(.Atom(_, _)) => Rc.clone(&node)
+      );
+      match(
+        _static_of(lx, &lent, &pointee),
+        .Some(object) => {
+          return(.Ok(object));
+        },
+        .None => ()
+      );
+    });
+    operand := try(lower_value(lx, &node));
+    const_ty := match(operand, .Const(id) => Option(TypeValue).Some(Rc.clone(lx.b.body.consts(usize(id)).ty)), _ => Option(TypeValue).None);
+    ty := match(const_ty, .Some(t) => t, .None => return(.Ok(operand)));
+    // `"text"` at a `&str` field, and a constant that is a reference.
+    if(is_comptime_string_type(&ty) || _same_type(&ty, slot), {
+      _type_const(lx, operand, slot);
+      return(.Ok(operand));
+    });
+    _type_const(lx, operand, &pointee);
+    t := lx.temp(&pointee, &ast_expr_token(&node));
+    home := lx.b.place_of(t);
+    p := lx.node_prov(&node);
+    _s := lx.assign(home, Rvalue.Use(operand : operand), p);
+    return(_lend(lx, home, is_mut, &node));
+  });
+  place := try(_named_place(lx, &node));
+  if(!lx.reachable, {
+    return(.Ok(lx.unit_const(&node)));
+  });
+  ty := try(_type_of_place(lx, place, &node));
+  // How many `&` the place has says which it is. That the types agree is
+  // rule V4's to say, of a body with no open type variable.
+  held := ref_depth(&ty);
+  wanted := ref_depth(slot);
+  if((held + usize(1)) == wanted, {
+    return(_lend(lx, place, is_mut, &node));
+  });
+  if(held != wanted, {
+    return(.Err(lx.fault("reference-slot", `the place has type \`${type_to_string(&ty)}\` and fills a field of type \`${type_to_string(slot)}\``, &node)));
+  });
+  // The component is a reference already.
+  held_mut := t_slot_is_mut_ref(&ty);
+  cond(
+    (!held_mut && !is_mut) => _copy_before(lx, place, nodes, at),
+    (held_mut && is_mut && (_is_temporary(lx, place) || _consumed_here(lx, &node))) => .Ok(Operand.Move(place : place)),
+    true => {
+      referent := lx.b.project(place, Step.DerefRef(is_mut : held_mut));
+      _lend(lx, referent, is_mut, &node)
+    }
+  )
+});
+/// The operand of component `at` of `nodes`, which fills a field of type
+/// `slot`, settled against the components after it.
+_slot_operand :: (
+  fn(
+    lx : &mut Lower,
+    nodes : &ArrayList(AstExpr),
+    at : usize,
+    slot : &TypeValue,
+    requires((lx.scopes.len() > usize(0)) && (at < nodes.len())),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Operand, Stop)
+)({
+  slot_ty := step_base(slot);
+  if(t_slot_is_borrow(&slot_ty), {
+    return(_reference_operand(lx, nodes, at, &slot_ty));
+  });
+  operand := try(lower_operand_before(lx, &nodes(at), nodes, at + usize(1)));
+  _type_const(lx, operand, slot);
+  .Ok(operand)
+});
+// ---------------------------------------------------------------------------
+// Constructors
+// ---------------------------------------------------------------------------
+/// The components of an aggregate in the order they are evaluated, and the
+/// field each fills; and the fields left to a default whose node has no
+/// record here.
+_Parts :: struct(nodes : ArrayList(AstExpr), fields : ArrayList(usize), defaults : ArrayList(_Default));
+/// A field left to its default. The evaluator records the default's node
+/// where the struct is defined, which is another table than the body's when
+/// the struct comes from another module; the value is on the field itself,
+/// and is known (`?=` takes nothing else).
+_Default :: struct(field : usize, node : AstExpr, value : EvalValue);
+/// Components written in field order: a tuple's, an array's, a record's.
+_parts_in_order :: (fn(nodes : ArrayList(AstExpr), ensures(parts.nodes.len() == parts.fields.len())) -> (parts : _Parts))({
+  mut(fields) := ArrayList(usize).with_capacity(nodes.len());
+  (mut(i) : usize) = usize(0);
+  while(i < nodes.len(), i = (i + usize(1)), {
+    fields.push(i);
+  });
+  _Parts(nodes : nodes, fields : fields, defaults : ArrayList(_Default).new())
+});
+/// The label of the written argument `label : value`.
+_label_of :: (fn(arg : &AstExpr, ensures(label.is_none() || !ast_expr_is_atom(arg))) -> (label : Option(String)))({
+  if(!ast_expr_is_fn_call_of(arg, ":", Option(usize).Some(usize(2))), {
+    return(Option(String).None);
+  });
+  parts := _args_of(arg);
+  .Some(ast_expr_token(&parts(usize(0))).*.value.*.clone())
+});
+/// The index of `label` in `labels`.
+_index_of :: (fn(labels : &ArrayList(String), label : &String, ensures(match(index, .Some(i) => (i < labels.len()), .None => true))) -> (index : Option(usize)))({
+  (mut(i) : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    if(labels(i) == label.*, {
+      return(Option(usize).Some(i));
+    });
+  });
+  Option(usize).None
+});
+/// The components of the constructor call `node` over the fields `labels`:
+/// the written arguments first, in the order written, then each field no
+/// argument fills, whose record is its default. `recorded` is the
+/// evaluator's list, one node per field, and `declared` the fields as the
+/// struct declares them (none for a variant, whose fields have no default).
+_ctor_parts :: (
+  fn(
+    lx : &Lower,
+    node : &AstExpr,
+    labels : &ArrayList(String),
+    recorded : &ArrayList(AstExpr),
+    declared : &ArrayList(TypeField),
+    ensures(match(&r, .Ok(parts) => (parts.nodes.len() == parts.fields.len()), .Err(_) => true))
+  ) -> (r : Result(_Parts, Stop))
+)({
+  written := _args_of(node);
+  mut(nodes) := ArrayList(AstExpr).with_capacity(recorded.len());
+  mut(fields) := ArrayList(usize).with_capacity(recorded.len());
+  mut(filled) := ArrayList(bool).with_capacity(recorded.len());
+  mut(defaults) := ArrayList(_Default).new();
+  (mut(f) : usize) = usize(0);
+  while(f < recorded.len(), f = (f + usize(1)), {
+    filled.push(false);
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < written.len(), i = (i + usize(1)), {
+    field := match(
+      _label_of(&written(i)),
+      .Some(name) => match(_index_of(labels, &name), .Some(k) => k, .None => recorded.len()),
+      .None => i
+    );
+    if((field >= recorded.len()) || filled(field), {
+      return(.Err(lx.fault("aggregate-field", `argument ${i.to_string()} of the constructor fills no field of the type`, node)));
+    });
+    filled(field) = true;
+    nodes.push(Rc.clone(&recorded(field)));
+    fields.push(field);
+  });
+  f = usize(0);
+  while(f < recorded.len(), f = (f + usize(1)), {
+    if(!filled(f), {
+      default := Rc.clone(&recorded(f));
+      known := match(
+        declared.get(f),
+        .Some(field) => if(field.default_value.is_some(), field.default_value.clone(), field.assigned_value.clone()),
+        .None => Option(EvalValue).None
+      );
+      match(
+        known,
+        .Some(value) => if(lx.info_opt(&default).is_none(), {
+          defaults.push(_Default(field : f, node : default, value : value));
+          continue;
+        }),
+        .None => ()
+      );
+      nodes.push(Rc.clone(&recorded(f)));
+      fields.push(f);
+    });
+  });
+  .Ok(_Parts(nodes : nodes, fields : fields, defaults : defaults))
+});
+/// The operands of `parts` in field order, each evaluated at its written
+/// position and typed by its field (`slots`).
+_operands_of :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    parts : &_Parts,
+    slots : &ArrayList(TypeValue),
+    requires((lx.scopes.len() > usize(0)) && (parts.nodes.len() == parts.fields.len())),
+    ensures(match(&r, .Ok(operands) => (operands.len() == slots.len()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(Operand), Stop))
+)({
+  components := (parts.nodes.len() + parts.defaults.len());
+  if(components != slots.len(), {
+    return(.Err(lx.fault("aggregate-arity", `the type has ${slots.len().to_string()} fields and the record ${components.to_string()} components`, node)));
+  });
+  mut(written) := ArrayList(Operand).with_capacity(slots.len());
+  (mut(i) : usize) = usize(0);
+  while(i < parts.nodes.len(), i = (i + usize(1)), {
+    operand := try(_slot_operand(lx, &parts.nodes, i, &slots(parts.fields(i))));
+    written.push(operand);
+  });
+  mut(fields) := parts.fields.clone();
+  i = usize(0);
+  while(i < parts.defaults.len(), i = (i + usize(1)), {
+    // A function has no constant: its operand names an entry of `Body.fns`,
+    // which is made from the node's record.
+    if(is_func_val(&parts.defaults(i).value), {
+      return(.Err(lx.unlowered(node)));
+    });
+    field := parts.defaults(i).field;
+    text := value_to_string(&parts.defaults(i).value);
+    written.push(Operand.Const(id : lx.b.add_const(ast_expr_id(&parts.defaults(i).node), &step_base(&slots(field)), text)));
+    fields.push(field);
+  });
+  mut(operands) := ArrayList(Operand).with_capacity(slots.len());
+  (mut(f) : usize) = usize(0);
+  while(f < slots.len(), f = (f + usize(1)), {
+    (mut(k) : usize) = usize(0);
+    while(k < fields.len(), k = (k + usize(1)), {
+      if(fields(k) == f, {
+        operands.push(written(k));
+      });
+    });
+  });
+  if(operands.len() != slots.len(), {
+    return(.Err(lx.fault("aggregate-field", `a field of the type is filled twice or not at all`, node)));
+  });
+  .Ok(operands)
+});
+/// Build the aggregate of `kind` and type `ty` from `parts` and give it as
+/// `want` asks.
+_build :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    kind : AggregateKind,
+    ty : &TypeValue,
+    parts : &_Parts,
+    slots : &ArrayList(TypeValue),
+    want : Want,
+    requires((lx.scopes.len() > usize(0)) && (parts.nodes.len() == parts.fields.len())),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  operands := try(_operands_of(lx, node, parts, slots));
+  if(!lx.reachable, {
+    return(.Ok(Lowered.Never));
+  });
+  list := lx.b.operand_list(&operands);
+  lx.deliver_rvalue(node, Rvalue.Aggregate(kind : kind, ty : Rc.clone(ty), operands : list), want)
+});
+/// The components the evaluator recorded for `node`.
+_recorded :: (fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(ArrayList(AstExpr), Stop)))({
+  info := try(lx.info(node));
+  match(
+    &info.runtime_arg_exprs_in_order(),
+    .Some(list) => .Ok(list.clone()),
+    .None => .Err(lx.fault("aggregate-record", `the evaluator recorded no components for the aggregate`, node))
+  )
+});
+/// The index of the variant `name` (with or without its leading `.`) of the
+/// enum `base`.
+_variant_index :: (fn(base : &TypeValue, name : &String, ensures(index.is_none() || is_enum_type(base))) -> (index : Option(u32)))({
+  clean := if(name.starts_with("."), name.substring(usize(1), name.len()), name.clone());
+  names := match(base, Rc(.EnumT({ variant_names : ns })) => Rc.clone(ns), _ => return(Option(u32).None));
+  match(_index_of(&names.*.items, &clean), .Some(i) => Option(u32).Some(u32(i)), .None => Option(u32).None)
+});
+/// The variant the enum type `ty` was narrowed to.
+_selected :: (fn(ty : &TypeValue, ensures(variant.is_none() || !is_struct_type(ty))) -> (variant : Option(String)))(
+  match(&step_base(ty), Rc(.EnumT({ selected_variant_name : s })) => s.clone(), _ => Option(String).None)
+);
+/// The variant `node` (`.V`, `.V(…)`, `E.V(…)`) builds: the one its value
+/// holds, else the one its type or its callee's type selected.
+_built_variant :: (fn(lx : &Lower, node : &AstExpr, base : &TypeValue, ensures(index.is_none() || is_enum_type(base))) -> (index : Option(u32)))({
+  info := match(lx.info_opt(node), .Some(i) => i, .None => return(Option(u32).None));
+  by_value := match(info.value(), .Some(Rc(.EnumVal(name, _))) => Option(String).Some(name.clone()), _ => Option(String).None);
+  callee := match(node, Rc(.FnCall(_, func, _, _, _)) => lx.info_opt(func), Rc(.Atom(_, _)) => Option(ExprInfo).None);
+  by_callee := match(&callee, .Some(ci) => match(ci.value(), .Some(Rc(.TypeVal(ty))) => _selected(&ty), _ => Option(String).None), .None => Option(String).None);
+  name := cond(
+    by_value.is_some() => by_value,
+    _selected(&info.ty()).is_some() => _selected(&info.ty()),
+    true => by_callee
+  );
+  match(&name, .Some(n) => _variant_index(base, n), .None => Option(u32).None)
+});
+/// The type a constructor call builds: the call's own when it is the
+/// callee's struct over the closures its fields received, else the callee's.
+_constructed :: (fn(callee_ty : &TypeValue, node_ty : &TypeValue, ensures(!is_struct_type(callee_ty) || is_struct_type(&built))) -> (built : TypeValue))(
+  match(
+    callee_ty,
+    Rc(.Struct({ id : c })) => match(
+      node_ty,
+      Rc(.Struct({ id : n })) => if((c.len() > usize(0)) && (c.* == n.*), Rc.clone(node_ty), Rc.clone(callee_ty)),
+      _ => Rc.clone(callee_ty)
+    ),
+    _ => Rc.clone(node_ty)
+  )
+);
+/// `[a, b]` and `Array(T, N)(a, b)`.
+_lower_array :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  ty := step_base(&try(lx.type_of(node)));
+  elem := match(&ty, Rc(.Array(e, _, _)) => Rc.clone(e), _ => return(.Err(lx.fault("aggregate-type", `an array literal is typed \`${type_to_string(&ty)}\``, node))));
+  parts := _parts_in_order(try(_recorded(lx, node)));
+  mut(slots) := ArrayList(TypeValue).with_capacity(parts.nodes.len());
+  (mut(i) : usize) = usize(0);
+  while(i < parts.nodes.len(), i = (i + usize(1)), {
+    slots.push(Rc.clone(elem));
+  });
+  _build(lx, node, AggregateKind.Array, &ty, &parts, &slots, want)
+});
+/// `U(field : v)`: a union holds the one field its constructor writes.
+_lower_union :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    ty : &TypeValue,
+    labels : &ArrayList(String),
+    slots : &ArrayList(TypeValue),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  written := _args_of(node);
+  recorded := try(_recorded(lx, node));
+  field := match(
+    written.get(usize(0)),
+    .Some(arg) => match(_label_of(arg), .Some(name) => _index_of(labels, &name), .None => Option(usize).Some(usize(0))),
+    .None => Option(usize).None
+  );
+  i := match(field, .Some(f) => f, .None => return(.Err(lx.fault("aggregate-field", `the constructor of a union names no field of it`, node))));
+  if((i >= recorded.len()) || (i >= slots.len()), {
+    return(.Err(lx.fault("aggregate-field", `the constructor of a union names no field of it`, node)));
+  });
+  mut(nodes) := ArrayList(AstExpr).new();
+  nodes.push(Rc.clone(&recorded(i)));
+  mut(slot) := ArrayList(TypeValue).new();
+  slot.push(Rc.clone(&slots(i)));
+  _build(lx, node, AggregateKind.Union(i : u32(i)), ty, &_parts_in_order(nodes), &slot, want)
+});
+/// A call whose callee is a type: `P(…)`, `.V(…)`, `E.V(…)`,
+/// `Array(T, N)(…)`, and `F(e)` with `F` an `Impl(Fn(…))`, which is the
+/// closure literal of body `e`.
+_lower_ctor :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  if(expr_info_closure_function_value(&try(lx.info(node))).is_some(), {
+    return(_lower_literal(lx, node, node, BodyKind.Closure, want));
+  });
+  node_ty := step_base(&try(lx.type_of(node)));
+  callee_ty := match(
+    node,
+    Rc(.FnCall(_, func, _, _, _)) => match(try(lx.info(func)).value(), .Some(Rc(.TypeVal(ty))) => step_base(&ty), _ => Rc.clone(node_ty)),
+    Rc(.Atom(_, _)) => Rc.clone(node_ty)
+  );
+  ty := _constructed(&callee_ty, &node_ty);
+  match(
+    &ty,
+    Rc(.Struct({ id : id, field_labels : labels, field_types : fts, is_reference_semantics : is_ref })) => {
+      if(is_ref.*, {
+        return(.Err(lx.unlowered(node)));
+      });
+      recorded := try(_recorded(lx, node));
+      declared := match(get_struct_fields(id), .Some(list) => list, .None => ArrayList(TypeField).new());
+      parts := try(_ctor_parts(lx, node, &labels.*.*.items, &recorded, &declared));
+      _build(lx, node, AggregateKind.Struct, &ty, &parts, &fts.*.*.items, want)
+    },
+    Rc(.EnumT({ variant_fields : vfs, variant_field_labels : vls, is_reference_semantics : is_ref })) => {
+      if(is_ref.*, {
+        return(.Err(lx.unlowered(node)));
+      });
+      v := match(_built_variant(lx, node, &ty), .Some(i) => i, .None => return(.Err(lx.fault("aggregate-variant", `the constructor names no variant of \`${type_to_string(&ty)}\``, node))));
+      slots := match(vfs.get(usize(v)), .Some(types) => types.*.items.clone(), .None => ArrayList(TypeValue).new());
+      labels := match(vls.get(usize(v)), .Some(names) => names.*.items.clone(), .None => ArrayList(String).new());
+      recorded := try(_recorded(lx, node));
+      parts := try(_ctor_parts(lx, node, &labels, &recorded, &ArrayList(TypeField).new()));
+      _build(lx, node, AggregateKind.Variant(v : v), &ty, &parts, &slots, want)
+    },
+    Rc(.Array(_, _, _)) => _lower_array(lx, node, want),
+    Rc(.Union(_, labels, fts)) => _lower_union(lx, node, &ty, &labels.*.*.items, &fts.*.*.items, want),
+    _ => .Err(lx.unlowered(node))
+  )
+});
+/// `(a, b)` and `_(x : a, y : b)`.
+_lower_record :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  ty := step_base(&try(lx.type_of(node)));
+  parts := _parts_in_order(try(_recorded(lx, node)));
+  match(
+    &ty,
+    Rc(.Tuple(_, fts)) => _build(lx, node, AggregateKind.Tuple, &ty, &parts, &fts.*.*.items, want),
+    Rc(.Struct({ field_types : fts })) => _build(lx, node, AggregateKind.Struct, &ty, &parts, &fts.*.*.items, want),
+    _ => .Err(lx.fault("aggregate-type", `a tuple or a record is typed \`${type_to_string(&ty)}\``, node))
+  )
+});
+/// `__yo_array_fill(T, v)`: one operand, evaluated once and copied into
+/// every element. An element without an implicit copy has no such fill.
+_lower_fill :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  ty := step_base(&try(lx.type_of(node)));
+  elem := match(&ty, Rc(.Array(e, _, _)) => Rc.clone(e), _ => return(.Err(lx.fault("aggregate-type", `a fill is typed \`${type_to_string(&ty)}\``, node))));
+  if(type_requires_explicit_copy(&elem), {
+    return(.Err(lx.fault("array-fill", `an element of type \`${type_to_string(&elem)}\` cannot be copied into every place`, node)));
+  });
+  args := _args_of(node);
+  mut(nodes) := ArrayList(AstExpr).new();
+  match(args.get(usize(1)).cloned(), .Some(value) => nodes.push(value), .None => return(.Err(lx.fault("shape", `a fill has no value`, node))));
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(elem);
+  _build(lx, node, AggregateKind.ArrayFill, &ty, &_parts_in_order(nodes), &slots, want)
+});
+/// `.V`, a variant without fields whose value the evaluator does not know.
+_lower_unit_variant :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  ty := step_base(&try(lx.type_of(node)));
+  v := match(_built_variant(lx, node, &ty), .Some(i) => i, .None => return(.Err(lx.unlowered(node))));
+  _build(lx, node, AggregateKind.Variant(v : v), &ty, &_parts_in_order(ArrayList(AstExpr).new()), &ArrayList(TypeValue).new(), want)
+});
+// ---------------------------------------------------------------------------
+// Capture records
+// ---------------------------------------------------------------------------
+/// A literal's capture record: its type, its operands in field order, and
+/// the fields that are borrowed captures.
+_Record :: struct(ty : TypeValue, operands : ArrayList(Operand), borrowed : ArrayList(u32));
+/// A captured value and the type of the field that holds it.
+_Held :: struct(operand : Operand, ty : TypeValue);
+/// The function value of the literal whose record is `info`; none for the
+/// clone of a closure, a record built from another one.
+_literal_function :: (fn(info : &ExprInfo) -> Option(EvalValue))(
+  match(
+    expr_info_closure_function_value(info),
+    .Some(v) => Option(EvalValue).Some(v),
+    .None => match(info.value(), .Some(v) => if(is_func_val(&v), Option(EvalValue).Some(v), Option(EvalValue).None), .None => Option(EvalValue).None)
+  )
+);
+/// The mode of the borrow entry `label` of the capture record `id`: `true`
+/// for `&mut`. The entry's own borrow is the first the evaluator recorded
+/// under its label; what a reborrow goes through comes after it.
+_entry_mode :: (fn(id : &String, label : &String, ensures(is_mut.is_none() || capture_struct_borrows(id).is_some())) -> (is_mut : Option(bool)))({
+  borrows := match(capture_struct_borrows(id), .Some(list) => list, .None => return(Option(bool).None));
+  (mut(i) : usize) = usize(0);
+  while(i < borrows.len(), i = (i + usize(1)), {
+    if(borrows(i).label == label.*, {
+      return(Option(bool).Some(borrows(i).is_mut));
+    });
+  });
+  Option(bool).None
+});
+/// The borrow entry `at` of a capture list, whose field refers to a
+/// `pointee`: `{ &x }` and `{ y : &mut p }` lend the place, and `{ r }` of a
+/// reference binding copies the `&` or moves the `&mut` itself.
+_borrow_entry :: (
+  fn(
+    lx : &mut Lower,
+    inits : &ArrayList(AstExpr),
+    at : usize,
+    pointee : &TypeValue,
+    mode : Option(bool),
+    requires((lx.scopes.len() > usize(0)) && (at < inits.len())),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(_Held, Stop)
+)({
+  node := Rc.clone(&inits(at));
+  place := try(_named_place(lx, &node));
+  ty := try(_type_of_place(lx, place, &node));
+  if(_same_type(&ty, pointee), {
+    is_mut := match(mode, .Some(m) => m, .None => return(.Err(lx.fault("capture-mode", `the evaluator recorded no mode for a borrowed capture`, &node))));
+    operand := try(_lend(lx, place, is_mut, &node));
+    return(.Ok(_Held(operand : operand, ty : t_reference(pointee, is_mut))));
+  });
+  if(!t_slot_is_borrow(&ty) || !_same_type(&t_slot_pointee(&ty), pointee), {
+    return(.Err(lx.fault("capture-type", `a captured place has type \`${type_to_string(&ty)}\` and its field refers to a \`${type_to_string(pointee)}\``, &node)));
+  });
+  held_mut := t_slot_is_mut_ref(&ty);
+  operand := if(held_mut, Operand.Move(place : place), try(_copy_before(lx, place, inits, at)));
+  .Ok(_Held(operand : operand, ty : t_reference(pointee, held_mut)))
+});
+/// The variable the field `label` of the capture record `id` holds, at the
+/// literal `node`: the binding of that name the evaluator recorded for the
+/// field by its declaration site.
+_captured_variable :: (fn(lx : &Lower, node : &AstExpr, id : &String, label : &String, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(Variable, Stop)))({
+  info := try(lx.info(node));
+  found := scope_variables(ast_expr_id(node), &info.env(), label);
+  (mut(i) : usize) = found.len();
+  while(i > usize(0), i = (i - usize(1)), {
+    v := Rc.clone(&found(i - usize(1)));
+    site := `${v.*.token.*.module_path.*}:${v.*.token.*.row.to_string()}:${v.*.token.*.column.to_string()}`;
+    if(!v.*.is_compile_time_only() && is_capture_field_binding(id, label, &site), {
+      return(.Ok(v));
+    });
+  });
+  .Err(lx.fault("capture-binding", `no binding in scope is the one the capture \`${label}\` was recorded for`, node))
+});
+/// The implicit capture of field `label`, of the evaluator's type `field`:
+/// a copy or a move of the variable, or with `is_lent` a loan of it. A
+/// reference binding is captured as what it refers to.
+_implicit_capture :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    id : &String,
+    label : &String,
+    field : &TypeValue,
+    is_lent : bool,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(_Held, Stop)
+)({
+  v := try(_captured_variable(lx, node, id, label));
+  storage := try(place_of_variable(lx, &v, node));
+  ty := try(_type_of_place(lx, storage, node));
+  through := (t_slot_is_borrow(&ty) && !_same_type(&ty, field));
+  captured := if(through, t_slot_pointee(&ty), Rc.clone(ty));
+  if(!_same_type(&captured, field), {
+    return(.Err(lx.fault("capture-type", `the captured variable \`${label}\` has type \`${type_to_string(&ty)}\` and its field \`${type_to_string(field)}\``, node)));
+  });
+  held_mut := t_slot_is_mut_ref(&ty);
+  place := if(through, lx.b.project(storage, Step.DerefRef(is_mut : held_mut)), storage);
+  if(is_lent, {
+    // The body of a literal without a list writes no capture of its own
+    // (E0913), but it writes through a `&mut` binding.
+    is_mut := (through && held_mut);
+    operand := try(_lend(lx, place, is_mut, node));
+    return(.Ok(_Held(operand : operand, ty : t_reference(field, is_mut))));
+  });
+  .Ok(_Held(operand : if(type_requires_explicit_copy(field), Operand.Move(place : place), Operand.Copy(place : place)), ty : Rc.clone(field)))
+});
+/// The struct `base` with the field types `types`.
+_with_fields :: (fn(base : &TypeValue, types : ArrayList(TypeValue), ensures(is_struct_type(&ty) == is_struct_type(base))) -> (ty : TypeValue))(
+  match(
+    base,
+    Rc(.Struct(id, name, labels, _, is_ref, is_atomic, is_newtype, ctor, type_args, is_ns)) => Rc.new(
+      TypeValueNode.Struct(id.clone(), name.clone(), Rc.clone(labels), shared_list(types), is_ref.*, is_atomic.*, is_newtype.*, ctor.clone(), Rc.clone(type_args), is_ns.*)
+    ),
+    _ => Rc.clone(base)
+  )
+);
+/// The capture record of the literal `node`.
+_capture_record :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(record) => (record.borrowed.len() <= record.operands.len()), .Err(_) => true))) -> (r : Result(_Record, Stop))
+)({
+  info := try(lx.info(node));
+  fid := match(_literal_function(&info), .Some(Rc(.FuncVal(data, _))) => data.*.func_id.clone(), _ => String.new());
+  own := match(
+    expr_info_capture_type(&info),
+    .Some(t) => Option(TypeValue).Some(t),
+    .None => match(get_closure_capture_info(&fid), .Some(c) => Option(TypeValue).Some(Rc.clone(c.capture_type)), .None => Option(TypeValue).None)
+  );
+  base := match(own, .Some(t) => step_base(&t), .None => return(.Err(lx.fault("capture-record", `the evaluator recorded no capture record for the literal`, node))));
+  id := match(&base, Rc(.Struct({ id : sid })) => sid.clone(), _ => return(.Err(lx.fault("capture-record", `the capture record is typed \`${type_to_string(&base)}\``, node))));
+  labels := match(&base, Rc(.Struct({ field_labels : l })) => l.*.*.items.clone(), _ => ArrayList(String).new());
+  fields := match(&base, Rc(.Struct({ field_types : t })) => t.*.*.items.clone(), _ => ArrayList(TypeValue).new());
+  (mut(types) : ArrayList(TypeValue)) = fields.clone();
+  mut(held) := ArrayList(Option(Operand)).with_capacity(fields.len());
+  mut(is_borrowed) := ArrayList(bool).with_capacity(fields.len());
+  (mut(f) : usize) = usize(0);
+  while(f < fields.len(), f = (f + usize(1)), {
+    held.push(Option(Operand).None);
+    is_borrowed.push(false);
+  });
+  // The entries of a capture list, in the order written.
+  entries := match(expr_info_capture_field_inits(&info), .Some(list) => list, .None => ArrayList(CaptureFieldInit).new());
+  mut(inits) := ArrayList(AstExpr).with_capacity(entries.len());
+  (mut(e) : usize) = usize(0);
+  while(e < entries.len(), e = (e + usize(1)), {
+    inits.push(Rc.clone(entries(e).init));
+  });
+  e = usize(0);
+  while(e < entries.len(), e = (e + usize(1)), {
+    at := match(_index_of(&labels, &entries(e).label), .Some(i) => i, .None => return(.Err(lx.fault("capture-field", `the capture record has no field \`${entries(e).label}\``, node))));
+    field := Rc.clone(&fields(at));
+    // The evaluator's record holds a borrow as a raw pointer.
+    pointee := match(&step_base(&field), Rc(.Pointer(p)) => Option(TypeValue).Some(Rc.clone(p)), _ => Option(TypeValue).None);
+    match(
+      &pointee,
+      .Some(p) => if(entries(e).is_borrow, {
+        mode := _entry_mode(&id, &entries(e).label);
+        got := try(_borrow_entry(lx, &inits, e, p, mode));
+        held(at) = Option(Operand).Some(got.operand);
+        types(at) = Rc.clone(got.ty);
+        is_borrowed(at) = true;
+        continue;
+      }),
+      .None => ()
+    );
+    if(entries(e).is_borrow, {
+      return(.Err(lx.fault("capture-type", `the borrowed capture \`${entries(e).label}\` has a field of type \`${type_to_string(&field)}\``, node)));
+    });
+    operand := try(_slot_operand(lx, &inits, e, &field));
+    held(at) = Option(Operand).Some(operand);
+  });
+  // The implicit captures: every field no entry filled.
+  (mut(lent) : bool) = false;
+  if(closure_literal_is_borrowed(node), {
+    f = usize(0);
+    while(f < fields.len(), f = (f + usize(1)), {
+      lent = (lent || (held(f).is_none() && type_requires_explicit_copy(&fields(f))));
+    });
+  });
+  registered := match(get_struct_fields(&id), .Some(list) => list, .None => ArrayList(TypeField).new());
+  f = usize(0);
+  while(f < fields.len(), f = (f + usize(1)), {
+    if(held(f).is_none(), {
+      if((f < registered.len()) && registered(f).is_effect_param, {
+        return(.Err(lx.unlowered(node)));
+      });
+      got := try(_implicit_capture(lx, node, &id, &labels(f), &fields(f), lent));
+      held(f) = Option(Operand).Some(got.operand);
+      types(f) = Rc.clone(got.ty);
+      is_borrowed(f) = lent;
+    });
+  });
+  mut(operands) := ArrayList(Operand).with_capacity(fields.len());
+  mut(borrowed) := ArrayList(u32).new();
+  f = usize(0);
+  while(f < held.len(), f = (f + usize(1)), {
+    match(held(f), .Some(operand) => operands.push(operand), .None => ());
+    if(is_borrowed(f), {
+      borrowed.push(u32(f));
+    });
+  });
+  .Ok(_Record(ty : _with_fields(&base, types), operands : operands, borrowed : borrowed))
+});
+/// Hand the body of the literal `node`, whose record is `record`, to the
+/// builder: it is lowered as a body of its own once this one is built. The
+/// clone of a closure has no body.
+_note_body :: (fn(lx : &mut Lower, node : &AstExpr, kind : BodyKind, record : &_Record, ensures(lx.literals.len() >= old(lx.literals.len()))) -> Result(unit, Stop))({
+  info := try(lx.info(node));
+  function := _literal_function(&info);
+  match(
+    function.clone(),
+    .Some(Rc(.FuncVal(data, _))) => {
+      root := Rc.clone(data.*.body);
+      // A literal with `generic` parameters of its own is evaluated at its
+      // calls, and none of them is this one.
+      if(lx.info_opt(&root).is_none(), {
+        lx.note("literal: a body evaluated at its calls is not lowered");
+        return(.Ok(()));
+      });
+      name := `${lx.spec.name}.${match(kind, .Async => String.from("async"), .Generator => String.from("gen"), .Coroutine => String.from("coro"), _ => String.from("closure"))}`;
+      spec := BodySpec(
+        root : root,
+        kind : kind,
+        name : name,
+        instance : lx.spec.instance.clone(),
+        fn_ty : get_func_type(&data.*.func_id),
+        captures_ty : .Some(Rc.clone(record.ty)),
+        borrowed_captures : record.borrowed.clone(),
+        std_path : lx.spec.std_path.clone(),
+        func_value : function
+      );
+      lx.note_literal(spec);
+    },
+    _ => ()
+  );
+  .Ok(())
+});
+/// Whether a slot of type `ty` takes a capture record of any type: it hides
+/// what it holds. The validator's rule V4 for a record and its slot.
+_hides_its_value :: (fn(ty : &TypeValue, ensures(!hides || !is_struct_type(ty))) -> (hides : bool))(
+  match(
+    &step_base(ty),
+    Rc(.SomeT({ id : _ })) => true,
+    Rc(.DynT(_, _, _, _)) => true,
+    Rc(.FnTraitT({ base_name : _ })) => true,
+    Rc(.FutureTraitT({ base_name : _ })) => true,
+    _ => false
+  )
+);
+/// Give the capture record `rv` of type `ty` as `node`'s value. Two literals
+/// are held in a temporary that is not of the node's type, and which is the
+/// temporary the evaluator minted for the node: one the evaluator typed as a
+/// bare function, in a temporary of the record's own type, and one that
+/// borrows its captures (`borrows`), in a temporary of the node's type that
+/// hides `ty`. The evaluator's own type hides a record that owns them, and
+/// the temporary drops nothing.
+_deliver_record :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    ty : &TypeValue,
+    borrows : bool,
+    rv : Rvalue,
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  // Not its `step_base`, which is what the type hides.
+  node_ty := t_refine_inner(&try(lx.type_of(node)));
+  stored := match(want, .Into(_) => true, _ => false);
+  opened := (borrows && !stored && is_some_type(&node_ty));
+  slot := match(want, .Into(dest) => try(_type_of_place(lx, dest, node)), _ => Rc.clone(node_ty));
+  if(!opened && (_hides_its_value(&slot) || is_gen_struct_type(&step_base(&slot)) || _same_type(&slot, ty)), {
+    return(lx.deliver_rvalue(node, rv, want));
+  });
+  // A slot that hides another record: the abstract trial of a generic body,
+  // whose literal the evaluator gave a second record.
+  if(stored && is_some_type(&t_refine_inner(&slot)), {
+    return(.Err(lx.fault("capture-type", `the slot \`${type_to_string(&slot)}\` hides another capture record than the literal's`, node)));
+  });
+  if(stored || (!opened && !is_function_type(&step_base(&node_ty))), {
+    return(.Err(lx.unlowered(node)));
+  });
+  t := lx.temp(&if(opened, t_with_resolution(&node_ty, ty), Rc.clone(ty)), &ast_expr_token(node));
+  info := try(lx.info(node));
+  match(
+    info.variable_name(),
+    .Some(name) => match(
+      scope_variables(ast_expr_id(node), &info.env(), &name).last().cloned(),
+      .Some(v) => if(!lx.has_local(&v), {
+        lx.bind_temp(&v, t);
+      }),
+      .None => ()
+    ),
+    .None => ()
+  );
+  at := lx.b.place_of(t);
+  p := lx.node_prov(node);
+  _s := lx.assign(at, rv, p);
+  .Ok(
+    match(
+      want,
+      .Place => Lowered.At(place : at),
+      .Effect => Lowered.Done,
+      _ => Lowered.Value(operand : if(type_requires_explicit_copy(ty), Operand.Move(place : at), Operand.Copy(place : at)))
+    )
+  )
+});
+/// The value of `node` is the capture record of `literal`: the literal
+/// itself, or the closure an `io.async`, a `gen` or a `coro` is made of.
+_lower_literal :: (
+  fn(lx : &mut Lower, node : &AstExpr, literal : &AstExpr, kind : BodyKind, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  record := try(_capture_record(lx, literal));
+  if(!lx.reachable, {
+    return(.Ok(Lowered.Never));
+  });
+  try(_note_body(lx, literal, kind, &record));
+  list := lx.b.operand_list(&record.operands);
+  _deliver_record(lx, node, &record.ty, record.borrowed.len() > usize(0), Rvalue.Aggregate(kind : AggregateKind.Captures, ty : Rc.clone(record.ty), operands : list), want)
+});
+/// `(x) => e`, `{ … }(x) => e`, the clone of a closure, `gen(…)`,
+/// `coro(…)`. A `->` literal is a function value and is not sent here.
+_lower_captures :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)(
+  cond(
+    ast_expr_is_fn_call_of(node, BF_GEN, Option(usize).None) => _lower_made_of(lx, node, BodyKind.Generator, want),
+    ast_expr_is_fn_call_of(node, BF_CORO, Option(usize).None) => _lower_made_of(lx, node, BodyKind.Coroutine, want),
+    true => _lower_literal(lx, node, node, BodyKind.Closure, want)
+  )
+);
+/// `io.async(…)`, `gen(…)` and `coro(…)`: the closure they are made of is
+/// the component the evaluator recorded.
+_lower_made_of :: (
+  fn(lx : &mut Lower, node : &AstExpr, kind : BodyKind, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  recorded := try(_recorded(lx, node));
+  match(
+    recorded.get(usize(0)).cloned(),
+    .Some(literal) => _lower_literal(lx, node, &literal, kind, want),
+    .None => .Err(lx.fault("aggregate-record", `the evaluator recorded no closure for \`${ast_expr_token(node).*.value.*}\``, node))
+  )
+});
+// ---------------------------------------------------------------------------
+// Dyn
+// ---------------------------------------------------------------------------
+/// The `Dyn` that `from`, a place of `node`'s value, holds: through its
+/// references and its owning handle.
+_dyn_in :: (
+  fn(lx : &mut Lower, from : PlaceId, node : &AstExpr, requires(usize(from) < lx.b.body.places.len()), ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(PlaceId, Stop)
+)({
+  (mut(place) : PlaceId) = from;
+  (mut(ty) : TypeValue) = try(_type_of_place(lx, place, node));
+  while(!is_dyn_type(&ty), {
+    step := match(
+      &ty,
+      Rc(.Reference(_, is_mut, _)) => Step.DerefRef(is_mut : is_mut.*),
+      _ => cond(
+        step_type(&lx.b.body, &ty, Step.DerefOwn(handle : OwnKind.Box)).is_ok() => Step.DerefOwn(handle : OwnKind.Box),
+        step_type(&lx.b.body, &ty, Step.DerefOwn(handle : OwnKind.Rc)).is_ok() => Step.DerefOwn(handle : OwnKind.Rc),
+        step_type(&lx.b.body, &ty, Step.DerefOwn(handle : OwnKind.Arc)).is_ok() => Step.DerefOwn(handle : OwnKind.Arc),
+        true => return(.Err(lx.fault("dyn-place", `a \`${type_to_string(&ty)}\` holds no \`Dyn\``, node)))
+      )
+    );
+    place = lx.b.project(place, step);
+    ty = try(_type_of_place(lx, place, node));
+  });
+  .Ok(place)
+});
+/// `rv` makes the reference of type `ref_ty` that `node`, typed as what it
+/// refers to, stands for (`dyn(&v)`, an `upcast` through a reference): a
+/// slot for the reference takes it, and anything else sees through it.
+_deliver_reference :: (
+  fn(lx : &mut Lower, node : &AstExpr, ref_ty : &TypeValue, rv : Rvalue, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  p := lx.node_prov(node);
+  match(
+    want,
+    .Into(dest) => if(lx.wants_reference(node, dest), {
+      _s := lx.assign(dest, rv, p);
+      return(.Ok(Lowered.Done));
+    }),
+    _ => ()
+  );
+  t := lx.temp(ref_ty, &ast_expr_token(node));
+  at := lx.b.place_of(t);
+  _s := lx.assign(at, rv, lx.node_prov(node));
+  .Ok(Lowered.At(place : lx.b.project(at, Step.DerefRef(is_mut : t_slot_is_mut_ref(ref_ty)))))
+});
+/// `dyn(&v)` and `dyn(&mut v)`: the reference to `v` into the same over a
+/// `Dyn`. `dyn(Box.new(v))` and the other owning handles: the handle moved
+/// into the same over a `Dyn`.
+_lower_erase :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  ty := try(lx.type_of(node));
+  mode := unsize_reference_mode(ast_expr_id(node));
+  parts := if(mode.is_some(), _args_of(node), try(_recorded(lx, node)));
+  source := match(parts.get(usize(0)).cloned(), .Some(e) => e, .None => return(.Err(lx.fault("shape", `a \`dyn\` has no operand`, node))));
+  operand := try(lower_value(lx, &source));
+  if(!lx.reachable, {
+    return(.Ok(Lowered.Never));
+  });
+  match(
+    mode,
+    .Some(is_mut) => {
+      ref_ty := t_reference(&ty, is_mut);
+      _deliver_reference(lx, node, &ref_ty, Rvalue.Cast(kind : CastKind.DynErase, operand : operand, ty : Rc.clone(ref_ty)), want)
+    },
+    .None => lx.deliver_rvalue(node, Rvalue.Cast(kind : CastKind.DynErase, operand : operand, ty : Rc.clone(ty)), want)
+  )
+});
+/// `upcast(d, Dyn(…))`: a reference to the `Dyn` of `d` into one over fewer
+/// traits, or the owning handle `d` moved into the same over it.
+_lower_upcast :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  ty := try(lx.type_of(node));
+  args := _args_of(node);
+  source := match(args.get(usize(0)).cloned(), .Some(e) => e, .None => return(.Err(lx.fault("shape", `an \`upcast\` has no operand`, node))));
+  match(
+    unsize_reference_mode(ast_expr_id(node)),
+    .Some(is_mut) => {
+      from := try(_named_place(lx, &source));
+      if(!lx.reachable, {
+        return(.Ok(Lowered.Never));
+      });
+      place := try(_dyn_in(lx, from, &source));
+      operand := try(_lend(lx, place, is_mut, &source));
+      ref_ty := t_reference(&ty, is_mut);
+      _deliver_reference(lx, node, &ref_ty, Rvalue.Cast(kind : CastKind.DynUpcast, operand : operand, ty : Rc.clone(ref_ty)), want)
+    },
+    .None => {
+      if(is_dyn_type(&step_base(&ty)), {
+        return(.Err(lx.unlowered(node)));
+      });
+      operand := try(lower_value(lx, &source));
+      if(!lx.reachable, {
+        return(.Ok(Lowered.Never));
+      });
+      lx.deliver_rvalue(node, Rvalue.Cast(kind : CastKind.DynUpcast, operand : operand, ty : Rc.clone(ty)), want)
+    }
+  )
+});
+/// `operand` in a temporary of its own, whole.
+_in_temporary :: (
+  fn(lx : &mut Lower, operand : Operand, ty : &TypeValue, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> PlaceId
+)({
+  held := match(operand, .Move(p) => Option(PlaceId).Some(p), .Copy(p) => Option(PlaceId).Some(p), _ => Option(PlaceId).None);
+  match(
+    held,
+    .Some(p) => if(_is_temporary(lx, p), {
+      return(p);
+    }),
+    .None => ()
+  );
+  t := lx.temp(ty, &ast_expr_token(node));
+  at := lx.b.place_of(t);
+  prov := lx.node_prov(node);
+  _s := lx.assign(at, Rvalue.Use(operand : operand), prov);
+  at
+});
+/// `downcast(d, V)`: the test of the type id in the vtable of `d`'s `Dyn`,
+/// and in each arm the variant it gives.
+///
+/// - Through a reference: `.Some(cast(ref(mode, d)))`, a view of the
+///   payload where it lives, or `.None`.
+/// - Of an owned `Box(Dyn(…))`: the box moved, as `.Ok(Box(V))` or back as
+///   `.Err(Box(Dyn(…)))`.
+///
+/// A copy out of a `Dyn` held by value, `Option(V)`, is not lowered.
+_lower_downcast :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  ty := step_base(&try(lx.type_of(node)));
+  args := _args_of(node);
+  if(args.len() != usize(2), {
+    return(.Err(lx.fault("shape", `a \`downcast\` has two operands`, node)));
+  });
+  subject := Rc.clone(&args(usize(0)));
+  target := match(try(lx.info(&args(usize(1)))).value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Err(lx.fault("shape", `a \`downcast\` names no type`, node))));
+  mode := downcast_reference_mode(ast_expr_id(node));
+  hit := match(_variant_index(&ty, &String.from(if(mode.is_some(), "Some", "Ok"))), .Some(v) => v, .None => return(.Err(lx.unlowered(node))));
+  miss := match(_variant_index(&ty, &String.from(if(mode.is_some(), "None", "Err"))), .Some(v) => v, .None => return(.Err(lx.unlowered(node))));
+  payload_ty := match(
+    &ty,
+    Rc(.EnumT({ variant_fields : vfs })) => match(vfs.get(usize(hit)), .Some(fields) => fields.get(usize(0)), .None => Option(TypeValue).None),
+    _ => Option(TypeValue).None
+  );
+  view_ty := match(payload_ty, .Some(t) => t, .None => return(.Err(lx.fault("shape", `a \`downcast\` gives a variant without a payload`, node))));
+  home := match(
+    want,
+    .Into(dest) => dest,
+    _ => {
+      t := try(lx.temp_for(node));
+      lx.b.place_of(t)
+    }
+  );
+  outside := lx.depth();
+  _whole := lx.open_region(RegionKind.Block, node);
+  held := if(mode.is_some(), try(_named_place(lx, &subject)), {
+    operand := try(lower_value(lx, &subject));
+    subject_ty := try(lx.type_of(&subject));
+    _in_temporary(lx, operand, &subject_ty, &subject)
+  });
+  if(!lx.reachable, {
+    _c := lx.close_region();
+    return(.Ok(Lowered.Never));
+  });
+  payload := try(_dyn_in(lx, held, &subject));
+  // The test.
+  seen := try(_lend(lx, payload, false, &subject));
+  id_list := _one(lx, seen);
+  id_temp := lx.temp(&t_usize(), &ast_expr_token(node));
+  id_at := lx.b.place_of(id_temp);
+  p := lx.node_prov(node);
+  _i := lx.assign(id_at, Rvalue.Prim(op : PrimOp.DynTypeId, ty : t_usize(), operands : id_list), p.clone());
+  wanted := lx.b.add_const_of(ConstKind.TypeId(of : Rc.clone(target)), ast_expr_id(node), &t_usize(), `type_id(${type_to_string(&target)})`);
+  mut(pair) := ArrayList(Operand).new();
+  pair.push(Operand.Copy(place : id_at));
+  pair.push(Operand.Const(id : wanted));
+  pair_list := lx.b.operand_list(&pair);
+  is_temp := lx.temp(&t_bool(), &ast_expr_token(node));
+  is_at := lx.b.place_of(is_temp);
+  _t := lx.assign(is_at, Rvalue.Prim(op : PrimOp.Eq, ty : t_bool(), operands : pair_list), p.clone());
+  entry := lx.forward_target();
+  next := lx.forward_target();
+  end := lx.forward_target();
+  mut(targets) := ArrayList(Label).new();
+  targets.push(entry);
+  targets.push(next);
+  _b := lx.branch(Operand.Copy(place : is_at), &targets, p.clone());
+  // The payload is a `V`.
+  lx.patch(entry);
+  _arm := lx.open_region(RegionKind.Arm, node);
+  from := match(mode, .Some(is_mut) => try(_lend(lx, payload, is_mut, &subject)), .None => Operand.Move(place : held));
+  view_temp := lx.temp(&view_ty, &ast_expr_token(node));
+  view_at := lx.b.place_of(view_temp);
+  _v := lx.assign(view_at, Rvalue.Cast(kind : CastKind.DynDowncast, operand : from, ty : Rc.clone(view_ty)), p.clone());
+  view_list := _one(lx, if(type_requires_explicit_copy(&view_ty), Operand.Move(place : view_at), Operand.Copy(place : view_at)));
+  _h := lx.assign(home, Rvalue.Aggregate(kind : AggregateKind.Variant(v : hit), ty : Rc.clone(ty), operands : view_list), p.clone());
+  lx.leave_scopes(outside);
+  _j := lx.jump(end, p.clone());
+  _a := lx.close_region();
+  // It is not.
+  lx.patch(next);
+  miss_list := if(mode.is_some(), lx.b.no_operands(), _one(lx, Operand.Move(place : held)));
+  _m := lx.assign(home, Rvalue.Aggregate(kind : AggregateKind.Variant(v : miss), ty : Rc.clone(ty), operands : miss_list), p);
+  _c := lx.close_region();
+  lx.patch(end);
+  .Ok(match(want, .Into(_) => Lowered.Done, .Effect => Lowered.Done, _ => Lowered.At(place : home)))
+});
+// ---------------------------------------------------------------------------
+// The entry
+// ---------------------------------------------------------------------------
+/// The family's entry (`walk.yo`'s `FamilyFn`). The dispatch calls it with
+/// `Reach.Head(YirKind.Aggregate(form))`, `Reach.Head(YirKind.Cast(kind))`
+/// with `kind` one of `DynErase`, `DynUpcast` and `DynDowncast`,
+/// `Reach.Head(YirKind.Stmt(StmtForm.Downcast))`, `Reach.TypeCallee` (a call
+/// whose callee evaluated to a type), or `Reach.ValueCallee` for
+/// `io.async(…)` and for the clone of a closure (`c.clone()`, whose record
+/// is a new one built from `c`'s). A literal's body is not lowered here: the entry builds the
+/// capture record and calls `Lower.note_literal`.
+lower_aggregate :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    reach : Reach,
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)(
+  match(
+    reach,
+    .TypeCallee => _lower_ctor(lx, node, want),
+    .ValueCallee => if(is_io_async_call(node), _lower_made_of(lx, node, BodyKind.Async, want), _lower_literal(lx, node, node, BodyKind.Closure, want)),
+    .Head(kind) => match(
+      kind,
+      .Aggregate(form) => match(
+        form,
+        .Record => _lower_record(lx, node, want),
+        .Tuple => _lower_record(lx, node, want),
+        .Array => _lower_array(lx, node, want),
+        .ArrayFill => _lower_fill(lx, node, want),
+        .Variant => _lower_unit_variant(lx, node, want),
+        .Captures => _lower_captures(lx, node, want)
+      ),
+      .Cast(cast) => cond(
+        (cast == CastKind.DynErase) => _lower_erase(lx, node, want),
+        (cast == CastKind.DynUpcast) => _lower_upcast(lx, node, want),
+        true => .Err(lx.unlowered(node))
+      ),
+      .Stmt(form) => if(form == StmtForm.Downcast, _lower_downcast(lx, node, want), .Err(lx.unlowered(node))),
+      _ => .Err(lx.unlowered(node))
+    ),
+    .Atom => .Err(lx.unlowered(node)),
+    .Await => .Err(lx.unlowered(node))
+  )
+);
+export(lower_aggregate);

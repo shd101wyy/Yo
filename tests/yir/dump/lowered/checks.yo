@@ -1,0 +1,43 @@
+// A `requires` or an `ensures` that runs is one `check` with its clause.
+{ ArrayList } :: import("std/collections/array-list");
+flag :: (fn(on : bool, requires(on)) -> unit)({});
+clamp :: (fn(x : i32, lo : i32, hi : i32, requires(lo <= hi), ensures((r >= lo) && (r <= hi))) -> (r : i32))({
+  if(x < lo, {
+    return(lo);
+  });
+  if(x > hi, hi, x)
+});
+bump :: (fn(n : &mut i32, requires(n.* < i32(100)), ensures(n.* == (old(n.*) + i32(1)))) -> unit)({
+  n.* = (n.* + i32(1));
+});
+// Each instance evaluates a copy of the body, and the copy's guard is still a
+// check.
+first :: (fn(generic(T : Type), xs : &ArrayList(T), where(T <: Copy), requires(xs.len() > usize(0)), ensures(r.is_some())) -> (r : Option(T)))(xs.get(usize(0)).copied());
+firsts :: (fn(a : &ArrayList(i32), b : &ArrayList(u8)) -> bool)(first(a).is_some() && first(b).is_some());
+// A clause decided when the instance is made leaves nothing.
+wide :: (fn(comptime(n) : usize, x : i32, requires(n > usize(0))) -> i32)(x);
+decided :: (fn(x : i32) -> i32)(wide(usize(4), x));
+// A `cond` the clause itself is, at the guard's own position, stays a `cond`.
+either :: (fn(a : bool, b : bool, requires(cond(a => b, true => a))) -> unit)({});
+// A reference result under an `ensures`: the exit's binding is a reference.
+Pair :: struct(a : i32, b : i32);
+larger :: (fn(p : &Pair, ensures(r.* >= p.a)) -> (r : &i32))(if(p.a < p.b, &p.b, &p.a));
+// An exit whose value never arrives.
+never_back :: (fn(n : i32, ensures(r > n)) -> (r : i32))(__yo_panic("no"));
+both_return :: (fn(n : i32, ensures(r > n)) -> (r : i32))({
+  if(n > i32(0), {
+    return(n + i32(1));
+  }, {
+    return(i32(1));
+  });
+});
+// A pattern in an `ensures` declares its variable at every exit.
+halved :: (fn(n : i32, ensures(match(&r, .Some(h) => (h.* < n), .None => true))) -> (r : Option(i32)))({
+  if(n <= i32(0), {
+    return(.None);
+  });
+  .Some(n / i32(2))
+});
+// An inherited clause is read in the scope it was declared in.
+Measured :: trait(size : (fn(self : &Self, ensures(r >= i32(0))) -> (r : i32)));
+impl(Pair, Measured(size : (fn(self : &Self) -> i32)(self.a)));

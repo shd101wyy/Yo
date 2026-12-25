@@ -42,6 +42,7 @@
 { Pattern, Arm, lookup_match_arms, pattern_binding_atoms, lookup_match_mode, lookup_arm_entry_drops, pattern_position_is_cell, MATCH_MODE_MUT, MATCH_MODE_BORROW, MATCH_MODE_REF, MATCH_MODE_REF_TEMP, match_mode_binds_refs, MATCH_MODE_CONSUME } :: import("../../pattern.yo");
 { arm_is_classic } :: import("../../evaluator/exprs/pattern-compile.yo");
 { replace } :: import("std/mem");
+{ trace_drop_at, trace_scope_end } :: import("../utils/drop-trace.yo");
 /// True for an ASCII word byte ([A-Za-z0-9_]).
 _is_word_byte :: (fn(b : u8) -> bool)(
   ((b >= u8(97)) && (b <= u8(122))) || ((b >= u8(65)) && (b <= u8(90))) || ((b >= u8(48)) && (b <= u8(57))) || (b == u8(95))
@@ -483,6 +484,7 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
     tail_exits := ((n > usize(0)) && match(begin_args.get(n - usize(1)).cloned(), .Some(fe) => _tail_exit_released_drops(&fe, context), .None => false));
     if(!tail_exits, {
       generate_deferred_drop_expressions(body_expr, indent.clone(), context);
+      trace_scope_end(body_expr, context);
     });
     context.pending_deferred_drops = prev_pending;
     final_code
@@ -534,6 +536,7 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
       });
       code
     });
+    trace_scope_end(body_expr, context);
     context.pending_deferred_drops = prev_pending;
     out
   })
@@ -2448,6 +2451,7 @@ _gen_general_match :: (fn(expr : &AstExpr, arms : &ArrayList(Arm), indent : &Str
                   eds.get(edi).cloned(),
                   .Some(ed) => if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(&ed)), {
                     context.emitted_deferred_drop_ids.insert(ast_expr_id(&ed));
+                    trace_drop_at("unbound", &arm.arm_expr, &ed);
                     ed_code := _call_generate_expr(&ed, body_indent.clone(), context);
                     if(ed_code.len() > usize(0), {
                       context.base.emitter.emit_string_line(`${body_indent.clone()}${ed_code};`);

@@ -1,0 +1,272 @@
+//! Roots (plans/backlog/LOWERED_IR.md §5.1): what a program runs that no
+//! function body holds.
+//!
+//! - **A module-level initializer** is a body of kind `init`, one a
+//!   statement: `x := e`, `(x : T) = e`, or `x = e` on a binding of the
+//!   module. Its root is the statement, its result `()`, and the binding is
+//!   a `global` local, which has no `storage_dead` and no drop: the value is
+//!   moved into storage that outlives the program's `main`. The right side
+//!   is finished before the store, since what it calls may read the binding,
+//!   which is zeroed until then. The bodies run in the order the evaluator
+//!   recorded the statements (`get_module_level_init_exprs`), before `main`;
+//!   a `thread_local`'s runs at its first use on each thread.
+//! - **Any other statement of a module that would run** (`f();`,
+//!   `p.a = v;`, `if(…)`, `while(…)`, `{ a, b } := f();`) is one the
+//!   evaluator should have refused, since nothing records it and the program
+//!   would never run it: the fault `module-statement`
+//!   (`module_statement_kind`).
+//! - **A `test` body** is a body of kind `test` whose one parameter is the
+//!   `io` the evaluator puts in its scope. The batch that `yo test` compiles
+//!   holds the same bodies as arms of its `main`, which is a function like
+//!   any other.
+//! - **The operand `static(id)`** is the address of an object that lives as
+//!   long as the program: a string literal's bytes, or a constant that is
+//!   lent. Its type is always a `&` with the `static` origin.
+//! - **The operand `fn(id)`** is a function used as a value: one that is
+//!   named, a member of a type, or a `->` literal, which captures nothing.
+//!   The entry it names is built where a direct call's is (`function_ref` in
+//!   `calls.yo`).
+{ String } :: import("std/string");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_text, ast_expr_token, BF_ADDRESS_OF, BK_BEGIN, BK_COLON } :: import("../../expr.yo");
+{ ExprInfo, ExprInfoTable, expr_info_converted_runtime_type, expr_info_table_get, expr_info_is_compile_time_only_assignment, get_module_level_init_exprs, is_mut_global, scope_variables } :: import("../../expr-info.yo");
+{ Variable } :: import("../../env.yo");
+{ EvalValue, is_func_val, is_str_lit, is_unknown_val, value_to_string } :: import("../../value.yo");
+{ TypeValue, t_origin_static, t_reference_with_origin, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
+{ t_str } :: import("../../types/creators.yo");
+{ is_comptime_string_type, is_unsized_str_type } :: import("../../types/guards.yo");
+{ str_lit_unquote_bytes } :: import("../../utils.yo");
+{ LocalKind, Operand, token_position } :: import("../../yir/body.yo");
+{ step_base } :: import("../../yir/place-type.yo");
+{ function_ref } :: import("./calls.yo");
+{ YirKind, yir_kind_of_head } :: import("./kinds.yo");
+{ Lower, Lowered, Reach, Stop, Want, lower_effect, lower_value, var_key } :: import("./walk.yo");
+// ---------------------------------------------------------------------------
+// The statements of a module
+// ---------------------------------------------------------------------------
+/// What a statement of a module is when the program runs.
+///
+/// `Nothing`: a declaration, or what the evaluator ran while compiling.
+/// `Init`: an initializer the evaluator recorded, a body of kind `init`.
+/// `Lost`: it would run and nothing records it, so the evaluator should have
+/// refused it.
+ModuleStatement :: enum(Nothing, Init, Lost);
+derive(ModuleStatement, Copy, Clone, Eq(ModuleStatement));
+/// Argument `i` of `node`, `.None` for an atom or a missing argument.
+_arg_of :: (fn(node : &AstExpr, i : usize, ensures(arg.is_none() || !ast_expr_is_atom(node))) -> (arg : Option(AstExpr)))(
+  match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(i).cloned(), Rc(.Atom(_, _)) => .None)
+);
+/// The name a binding statement binds: the atom left of `:=`, or `x` of
+/// `(x : T) = e`. `.None` for a destructuring, an assignment and any other
+/// statement.
+_bound_name :: (fn(stmt : &AstExpr, ensures(match(&name, .Some(a) => ast_expr_is_atom(a), .None => true))) -> (name : Option(AstExpr)))({
+  left := match(_arg_of(stmt, usize(0)), .Some(l) => l, .None => return(.None));
+  name := cond(
+    (ast_expr_is_fn_call_of(stmt, ":=", .Some(usize(2))) && ast_expr_is_atom(&left)) => Option(AstExpr).Some(left),
+    (ast_expr_is_fn_call_of(stmt, "=", .Some(usize(2))) && ast_expr_is_fn_call_of(&left, BK_COLON, .Some(usize(2)))) => _arg_of(&left, usize(0)),
+    true => Option(AstExpr).None
+  );
+  match(name, .Some(a) => if(ast_expr_is_atom(&a), Option(AstExpr).Some(a), Option(AstExpr).None), .None => .None)
+});
+/// Whether the evaluator recorded `stmt` for the module's initialization.
+_is_recorded :: (fn(stmt : &AstExpr, ensures(!recorded || !ast_expr_is_atom(stmt))) -> (recorded : bool))({
+  if(ast_expr_is_atom(stmt), {
+    return(false);
+  });
+  inits := get_module_level_init_exprs();
+  (mut(i) : usize) = inits.len();
+  while(i > usize(0), i = (i - usize(1)), {
+    if(ast_expr_id(&inits(i - usize(1))) == ast_expr_id(stmt), {
+      return(true);
+    });
+  });
+  false
+});
+/// What the evaluated statement `stmt` of a module is when the program runs.
+/// A statement is lost when its head is one that runs, the evaluator knows
+/// no value for it and did not run it, and it was not recorded.
+module_statement_kind :: (
+  fn(stmt : &AstExpr, infos : &ExprInfoTable, ensures((kind == ModuleStatement.Nothing) || !ast_expr_is_atom(stmt))) -> (kind : ModuleStatement)
+)({
+  args := match(stmt, Rc(.FnCall(_, _, Rc(a), _, _)) => a.len(), Rc(.Atom(_, _)) => return(ModuleStatement.Nothing));
+  if(_is_recorded(stmt), {
+    return(ModuleStatement.Init);
+  });
+  head := match(
+    stmt,
+    Rc(.FnCall(_, func, _, infix, _)) => match(func, Rc(.Atom(_, tok)) => yir_kind_of_head(&tok.*.*.value.*, args, infix.*).ok(), Rc(.FnCall(_, _, _, _, _)) => Option(YirKind).None),
+    Rc(.Atom(_, _)) => Option(YirKind).None
+  );
+  if(match(head, .Some(kind) => match(kind, .NoStep(_) => true, .Const(_) => true, _ => false), .None => false), {
+    return(ModuleStatement.Nothing);
+  });
+  info := match(expr_info_table_get(infos, ast_expr_id(stmt)), .Some(i) => i, .None => return(ModuleStatement.Nothing));
+  ran_while_compiling := match(expr_info_is_compile_time_only_assignment(&info), .Some(only) => only, .None => false);
+  // A `:=` or `=` node is `()` whatever it binds, so another node says
+  // whether the evaluator knows the value: the bound name, or the right side
+  // of a destructuring. Any other statement says itself.
+  says := match(
+    _bound_name(stmt),
+    .Some(name) => Option(AstExpr).Some(name),
+    .None => if(ast_expr_is_fn_call_of(stmt, ":=", .Some(usize(2))), _arg_of(stmt, usize(1)), Option(AstExpr).None)
+  );
+  subject := match(
+    &says,
+    .Some(node) => match(expr_info_table_get(infos, ast_expr_id(node)), .Some(ni) => ni, .None => info),
+    .None => info
+  );
+  known := match(subject.value(), .Some(v) => !is_unknown_val(&v), .None => false);
+  if(ran_while_compiling || known, ModuleStatement.Nothing, ModuleStatement.Lost)
+});
+/// What the fault `module-statement` says of a lost statement.
+lost_statement_text :: (fn(ensures(text.len() > usize(0))) -> (text : String))(
+  `a statement at the top level of a module that nothing records, so the program would never run it: the evaluator should have refused it`
+);
+/// The name the dump gives the initializer `stmt`: what stands left of `:=`
+/// or `=`, without its type.
+initializer_name :: (fn(stmt : &AstExpr, ensures(name.len() > usize(0))) -> (name : String))({
+  left := match(_arg_of(stmt, usize(0)), .Some(l) => l, .None => Rc.clone(stmt.*));
+  atom := match(_arg_of(&left, usize(0)), .Some(a) => a, .None => left);
+  text := ast_expr_token(&atom).*.value.*.clone();
+  if(text.len() > usize(0), text, token_position(&ast_expr_token(stmt)))
+});
+// ---------------------------------------------------------------------------
+// The bodies
+// ---------------------------------------------------------------------------
+/// The innermost variable `name` in the scope `node` was recorded in.
+_variable_at :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(match(&r, .Ok(v) => (v.*.*.name.len() == name.len()), .Err(_) => true))) -> (r : Result(Variable, Stop)))({
+  info := try(lx.info(node));
+  match(
+    scope_variables(ast_expr_id(node), &info.env(), name).last().cloned(),
+    .Some(v) => .Ok(v),
+    .None => .Err(lx.fault("no-variable", `\`${name}\` has no variable in the scope of the body's root`, node))
+  )
+});
+/// The body of the module-level initializer `stmt` (`BodyKind.Init`). A
+/// binding declares its global and stores the finished right side in it. An
+/// assignment to a global that has a value is lowered as any assignment: the
+/// right side, the save of the old value, the store. The result is `()`.
+/// The temporaries of the statement are on its own drop list, which
+/// `build.yo` places after this as it does for every root.
+lower_init :: (
+  fn(lx : &mut Lower, stmt : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+)({
+  match(
+    _bound_name(stmt),
+    .Some(name) => {
+      rhs := match(_arg_of(stmt, usize(1)), .Some(r) => r, .None => return(.Err(lx.fault("shape", `an initializer has no right side`, stmt))));
+      v := try(_variable_at(lx, stmt, &ast_expr_text(&name).*));
+      kind := if(is_mut_global(&v.*.token.*.module_path.*, &v.*.name), LocalKind.GlobalMut, LocalKind.Global);
+      global := try(lx.declare(&v, kind));
+      value := try(lower_value(lx, &rhs));
+      if(lx.reachable, {
+        dest := lx.b.place_of(global);
+        _stored := try(lx.deliver(&rhs, Lowered.Value(operand : value), Want.Into(dest : dest)));
+      });
+    },
+    .None => try(lower_effect(lx, stmt))
+  );
+  if(lx.reachable, {
+    result := lx.result_place();
+    _unit := lx.deliver_unit(stmt, Want.Into(dest : result));
+  });
+  .Ok(())
+});
+/// Declare the parameter of the `test` body rooted at `root`: the `io` that
+/// `evaluate_test` puts in the body's scope. It is marked compile-time only
+/// there and has no known value; the program that runs the test passes it to
+/// `main`.
+declare_test_io :: (
+  fn(lx : &mut Lower, root : &AstExpr, ensures(match(&r, .Ok(_) => (lx.b.body.signature.params.len() == (old(lx.b.body.signature.params.len()) + usize(1))), .Err(_) => true))) -> (r : Result(unit, Stop))
+)({
+  v := try(_variable_at(lx, root, &String.from("io")));
+  _io := try(lx.declare(&v, LocalKind.Param));
+  .Ok(())
+});
+// ---------------------------------------------------------------------------
+// The operands
+// ---------------------------------------------------------------------------
+/// `value` on one line, as the dump prints a static object: a string
+/// literal quoted with its escapes, anything else as diagnostics print it.
+/// The raw text of a literal's value has the quotes and no escapes.
+_static_text :: (fn(value : &EvalValue, ensures(!is_str_lit(value) || (text.len() >= usize(2)))) -> (text : String))({
+  raw := value_to_string(value);
+  if(!is_str_lit(value), {
+    return(raw);
+  });
+  inner := str_lit_unquote_bytes(&raw).replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t");
+  `"${inner}"`
+});
+/// The type a string literal or a constant has when the program runs: what
+/// the evaluator converted the node to, `&(str, static)` for a literal that
+/// is still a `comptime_str`, else the node's own type. A literal passed to
+/// a `&str` slot is recorded as the `str` the slot lends (calls/helper.yo,
+/// decision 49 S2): what the program passes there is the reference to the
+/// literal's bytes, `&(str, static)` too.
+_run_time_type :: (fn(info : &ExprInfo, ensures(!is_comptime_string_type(&ty))) -> (ty : TypeValue))({
+  ty := match(expr_info_converted_runtime_type(info), .Some(converted) => converted, .None => info.ty());
+  if(
+    is_comptime_string_type(&ty) || (is_comptime_string_type(&info.ty()) && is_unsized_str_type(&ty)),
+    t_reference_with_origin(&t_str(), false, &t_origin_static()),
+    step_base(&ty)
+  )
+});
+/// Whether a node whose value the evaluator knows is the address of a static
+/// object: its run-time type is a `&T`.
+is_static_address :: (fn(info : &ExprInfo, ensures(is_address || !is_comptime_string_type(&info.ty()) || expr_info_converted_runtime_type(info).is_some())) -> (is_address : bool))(t_slot_is_borrow(&_run_time_type(info)));
+/// The node that says what `node` is: the last expression of a block, which
+/// the evaluator gives the block's value, and `node` itself otherwise.
+_says :: (fn(node : &AstExpr, ensures(!ast_expr_is_fn_call_of(&says, BK_BEGIN, .None) || !ast_expr_is_atom(node))) -> (says : AstExpr))({
+  (mut(at) : AstExpr) = Rc.clone(node.*);
+  while(ast_expr_is_fn_call_of(&at, BK_BEGIN, .None), {
+    last := match(&at, Rc(.FnCall(_, _, Rc(args), _, _)) => args.last().cloned(), Rc(.Atom(_, _)) => .None);
+    match(
+      last,
+      .Some(inner) => {
+        at = inner;
+      },
+      .None => return(at)
+    );
+  });
+  at
+});
+/// The name of the static object `node` is the address of: for a named
+/// constant its variable's key, so that every lend of `C` in a body names
+/// one object, for a string literal its text, and otherwise the node's
+/// position.
+_static_id :: (fn(lx : &Lower, node : &AstExpr, value : &EvalValue, ensures(id.len() > usize(0))) -> (id : String))({
+  says := _says(node);
+  object := if(ast_expr_is_fn_call_of(&says, BF_ADDRESS_OF, .Some(usize(1))), match(_arg_of(&says, usize(0)), .Some(o) => o, .None => says), says);
+  named := match(lx.info_opt(&object), .Some(info) => info.source_variable(), .None => Option(Variable).None);
+  cond(
+    named.is_some() => match(&named, .Some(v) => var_key(v), .None => token_position(&ast_expr_token(node))),
+    is_str_lit(value) => _static_text(value),
+    true => token_position(&ast_expr_token(node))
+  )
+});
+/// The family's entry (`walk.yo`'s `FamilyFn`). The dispatch calls it with
+/// `Reach.Atom` or `Reach.Head(_)`: a node whose known value is a function
+/// (the operand `fn`) or the address of a static object, as a string
+/// literal's bytes are (the operand `static`): `is_static_address`.
+lower_root_operand :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    _reach : Reach,
+    _want : Want,
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  info := try(lx.info(node));
+  value := match(info.value(), .Some(v) => v, .None => return(.Err(lx.fault("no-value", `a constant was asked of a node with no known value`, node))));
+  if(is_func_val(&value), {
+    return(.Ok(Lowered.Value(operand : Operand.Func(f : try(function_ref(lx, &_says(node), &value))))));
+  });
+  ty := _run_time_type(&info);
+  if(!t_slot_is_borrow(&ty) || t_slot_is_mut_ref(&ty), {
+    return(.Err(lx.fault("static", `the address of a static object is a \`&T\``, node)));
+  });
+  static_ty := t_reference_with_origin(&t_slot_pointee(&ty), false, &t_origin_static());
+  id := _static_id(lx, node, &value);
+  .Ok(Lowered.Value(operand : Operand.Static(id : lx.b.add_static(id, &static_ty, _static_text(&value)))))
+});
+export(ModuleStatement, module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand);

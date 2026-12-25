@@ -2096,6 +2096,20 @@ set_force_pending_def_fn :: (fn(f : ForcePendingDefFn) -> unit)({
   g_force_pending_def_fn = Option(ForcePendingDefFn).Some(f);
   ()
 });
+/// What the module walk tells the YIR builder: a statement of a module was
+/// evaluated and, when it initializes a module-level binding, recorded with
+/// its drops. The walk reaches the builder through this slot because the
+/// builder's imports lead back to the walk (`await-analysis.yo`,
+/// `trait-checking.yo`, `impl.yo`).
+ModuleStatementFn :: (fn(stmt : &AstExpr, ctx : &EvalContext) -> unit);
+(mut(g_module_statement_fn) : Option(ModuleStatementFn)) = Option(ModuleStatementFn).None;
+set_module_statement_fn :: (fn(f : ModuleStatementFn, ensures(match(g_module_statement_fn, .Some(_) => true, .None => false))) -> unit)({
+  g_module_statement_fn = Option(ModuleStatementFn).Some(f);
+});
+/// Run what `set_module_statement_fn` registered; nothing before that.
+module_statement_evaluated :: (fn(stmt : &AstExpr, ctx : &EvalContext, ensures(match(g_module_statement_fn, .Some(_) => true, .None => false) == old(match(g_module_statement_fn, .Some(_) => true, .None => false)))) -> unit)(
+  match(g_module_statement_fn, .Some(f) => f(stmt, ctx), .None => ())
+);
 // --- Rules D1 + D4 for function VALUES (plans/reference/PARALLELISM_RULES.md) ---
 // Whether a function-like type (`fn(...)`, a closure's `Impl(Fn...)`) holds a
 // marker trait depends on the VALUE: a function value is `Send` iff its
@@ -4615,6 +4629,8 @@ export(
   PendingResolution,
   PendingImplOutcome,
   set_force_pending_def_fn,
+  set_module_statement_fn,
+  module_statement_evaluated,
   set_function_value_marker_fn,
   call_function_value_marker,
   set_closure_capture_marker_fn,
