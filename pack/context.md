@@ -558,8 +558,8 @@ gets a help line with the Yo spelling.
 ## Where to look next
 
 - `yo context --docs` lists manuals, `--doc INDEX` maps topics,
-  `--doc STRINGS` prints one. Contracts are checked at run time, not proved
-  (`--doc FORMAL_VERIFICATION`). One item a clause (E0957), repeated:
+  `--doc STRINGS` prints one. Contracts run as checks, not proofs;
+  E0953 wants one (`--doc FORMAL_VERIFICATION`). One item a clause (E0957):
   `requires(a, "why"), requires(b)`; so `ensures`, `invariant`, `where`,
   `duck`. A `requires` on compile-time values is decided per call (E1109).
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is

@@ -2714,13 +2714,15 @@ _is_read_by_a_clause :: (fn(name : &String, members : &ArrayList(AstExpr), ensur
 /// The written-spec rule over the modules `modules` a command read as its
 /// own, whose functions are `tasks` and the generic `generics`
 /// (`SpecOnlyFn`). It applies in a package that has a baseline file
-/// (`SPEC_BASELINE_FILENAME`); a file in no package owes nothing.
+/// (`SPEC_BASELINE_FILENAME`), and in the package at `adopted`, which is about
+/// to get one; a file in no package owes nothing.
 judge_written_specs :: (
   fn(
     tasks : &ArrayList(VerifyTask),
     generics : &ArrayList(SpecOnlyFn),
     modules : &ArrayList(String),
     std_root : &String,
+    adopted : &Option(String),
     ensures((modules.len() > usize(0)) || (r.stale.len() == usize(0)))
   ) -> (r : SpecJudgement)
 )({
@@ -2744,7 +2746,9 @@ judge_written_specs :: (
     if(!root.is_empty() && !path.ends_with(".test.yo"), {
       if(lines_of.get(&root).is_none(), {
         baseline_path := `${root}/${SPEC_BASELINE_FILENAME}`;
-        lines := spec_baseline_lines(&baseline_path);
+        adopts := match(adopted, .Some(a) => (a.* == root), .None => false);
+        read := spec_baseline_lines(&baseline_path);
+        lines := if(read.is_none() && adopts, Option(ArrayList(SpecBaselineLine)).Some(ArrayList(SpecBaselineLine).new()), read);
         _ := lines_of.insert(root.clone(), match(&lines, .Some(ls) => Option(HashMap(String, ArrayList(SpecBaselineLine))).Some(_lines_by_module(ls)), .None => Option(HashMap(String, ArrayList(SpecBaselineLine))).None));
         _ := st.baselines.insert(root.clone(), read_spec_baseline(&baseline_path));
       });
@@ -4101,6 +4105,7 @@ export(
   SpecBaselineLine,
   SpecJudgement,
   judge_written_specs,
+  _spec_package_root,
   spec_baseline_lines,
   VerifySummary,
   summarize_verify_reports,
