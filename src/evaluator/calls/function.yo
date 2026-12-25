@@ -189,7 +189,7 @@ pragma(Pragma.AllowUnsafe);
 { as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, _evaluate_argument, bound_self_type } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
-{ check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
+{ specialized_base_of, check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
 { create_unknown_val, create_unknown_val_with_name, is_runtime_only_unknown_val, value_to_string } :: import("../../value.yo");
 /// Named call-result unknown: promotes a Type-universe result to
@@ -14250,6 +14250,24 @@ _origin_names_text :: (fn(names : &SharedList(String)) -> String)({
 _call_is_user_code :: (fn(mp : &String, ctx : &EvalContext, ensures(!r || !is_auto_generated_expansion(Option(String).Some(mp.clone())))) -> (r : bool))(
   !(is_auto_generated_expansion(Option(String).Some(mp.clone())) || is_std_module_path(mp, ctx.std_path.clone()))
 );
+/// The result type the definition of the method `call` calls declares, its type
+/// variables unbound: a specialization's own type holds its arguments' origins,
+/// which are the caller's. `.None` when it calls no recorded method.
+_method_declared_result :: (fn(call : &AstExpr, ensures(r.is_none() || !ast_expr_is_atom(call))) -> (r : Option(TypeValue)))(
+  match(
+    call,
+    Rc(.Atom(_, _)) => Option(TypeValue).None,
+    Rc(.FnCall(_, _, _, _, _)) => match(
+      lookup_method_callee_value(ast_expr_id(call)),
+      .Some(Rc(.FuncVal(md_fv, _))) => match(
+        &get_func_type(&specialized_base_of(&md_fv.*.func_id).unwrap_or(md_fv.*.func_id.clone())),
+        Rc(.Func({ result : md_r })) => Option(TypeValue).Some(Rc.clone(md_r)),
+        _ => Option(TypeValue).None
+      ),
+      _ => Option(TypeValue).None
+    )
+  )
+);
 /// What every evaluated call `call` (`evaluated` its node after evaluation) is
 /// judged by: its arguments' lends against each other and, in the user's code,
 /// against the origins the callee's parameters spell (`lend_through`).
@@ -14274,7 +14292,7 @@ check_call_loans :: (
   try(_check_call_cell_root_overlap(&lends, env, ctx));
   try(_check_call_global_lends(call, &lends, evaluated, env, ctx));
   if(user_code, {
-    elide_callee_origin_names(call, evaluated, ctx);
+    elide_callee_origin_names(call, evaluated, &_method_declared_result(call), ctx);
     try(lend_through(call, env, ctx));
     if(origin_totality_audit_on(), {
       _audit_lend_through(call, env, ctx);
