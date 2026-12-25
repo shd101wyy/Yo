@@ -2,6 +2,10 @@
 
 **Severity:** S2 — a C function bound through a libc module (`std/libc/...`) under a new name, then used as a value (a record field, a function argument), is emitted under the new name, so the C compile fails with `error: '<alias>' undeclared` on a valid program.
 
+**Fixed:** 2026-12-25, v0.2.94: a compile-time name of a C function is emitted as the C name its type carries
+(`_codegen_name_of_variables`, `src/codegen/utils/index.yo`). Test: `tests/c-function-value.test.yo` ("a compile-time name
+of a C function is the function").
+
 Found 2026-12-06 (lane v85-zsa, ZIG_STYLE_ALLOCATORS A1) while writing `std/sys/pages.yo`: its first draft bound `mmap` under a rename, and the emitted C did not compile. The module keeps the plain names. Reproduced on v0.2.84 and on the batch-1 union's stage 1 (`integ/v0285-b1` `8341f8109`).
 
 ## Reproducer

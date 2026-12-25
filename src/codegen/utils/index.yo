@@ -2346,11 +2346,17 @@ _codegen_name_of_variables :: (fn(variable_name : &String, variables : &ArrayLis
   cond(
     (n > usize(0)) => {
       variable := match(variables.get(n - usize(1)).cloned(), .Some(v) => v, .None => return(sanitize_for_c_identifier(variable_name.clone(), false)));
-      // Extern-C: a Func with is_extern="c", OR a c_include'd GLOBAL symbol
+      // Extern-C: a compile-time name of a C function (its type carries the C
+      // name, which a rename does not change), OR a c_include'd GLOBAL symbol
       // (`stdout`/`stderr` — non-Func, so it can't carry is_extern on its type;
       // tracked in the g_extern_c_globals registry). Either way, keep the REAL
-      // C name (skip the `__yo_c_reserved_` reserved-word prefix).
-      is_extern_c_fn := match(&variable_value_type(&variable), Rc(.Func({ meta : __fm1 })) => match(&__fm1.*.*.is_extern, .Some(lang) => (lang.* == "c"), .None => false), _ => false);
+      // C name (skip the `__yo_c_reserved_` reserved-word prefix). A runtime
+      // variable that holds a C function has the same type and its own name.
+      extern_c_fn_name := if(
+        variable.*.is_compile_time_only(),
+        match(&variable_value_type(&variable), Rc(.Func({ meta : __fm1 })) => match(&__fm1.*.*.is_extern, .Some(lang) => if(lang.* == "c", __fm1.*.*.extern_name.clone(), Option(String).None), .None => .None), _ => .None),
+        .None
+      );
       // The registry is NAME-keyed, but the rule is per-RESOLVED-variable
       // (extern-ness rides the TYPE):
       // a LOCAL binding that merely shares the name (IoError.from_errno's
@@ -2361,11 +2367,11 @@ _codegen_name_of_variables :: (fn(variable_name : &String, variables : &ArrayLis
       // variable's type against the global's DECLARED type to restore the
       // per-variable semantics.
       is_extern_c_glob := extern_c_global_matches(variable.*.name.clone(), &variable_value_type(&variable));
-      is_extern_c := (is_extern_c_fn || is_extern_c_glob);
+      is_extern_c := (extern_c_fn_name.is_some() || is_extern_c_glob);
       // A global bound under a Yo alias (`{ stdout : out } :: c_include(...)`)
       // is emitted by its C symbol, not by the alias
       // (plans/reference/C_INCLUDE_EXTERN_MODULE_VALUE.md §3.4).
-      c_symbol := if(is_extern_c_glob, extern_c_global_c_name(variable.*.name.clone()), variable.*.name.clone());
+      c_symbol := match(extern_c_fn_name, .Some(fn_name) => fn_name, .None => if(is_extern_c_glob, extern_c_global_c_name(variable.*.name.clone()), variable.*.name.clone()));
       var_name := sanitize_for_c_identifier(&c_symbol, is_extern_c);
       // A generated fn_* name shadowing a local → prefer the original name.
       if((var_name != variable_name.*) && var_name.starts_with(String.from("fn_yo_id_")), {
