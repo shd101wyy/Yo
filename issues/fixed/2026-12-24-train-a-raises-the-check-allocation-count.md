@@ -23,7 +23,7 @@ sampling one (a stack every 1999th or 9973rd call); its total is exact:
 
 @@TABLE@@
 
-The compiler does more work: @@WORK@@. The tree it checks grew too: @@TREE@@.
+The compiler does more work: 2217712739 calls before and 2375867251 after over the same tree, +7.1%. The tree it checks grew too: @@TREE.
 
 Two of the nineteen fixes own 135.9M of the 158.2M calls that the new compiler adds over one tree:
 
@@ -46,4 +46,5 @@ The rest is about 1% of the count, spread: no other function that #2723 adds mak
 `field_types_at_instance` makes the instance's origin map once and maps each field in one pass. `CtfeArgFacts` holds the
 ids of a type argument's abstract variables in place of the bit "has one": two lists that differ cover the old test (only
 one side has any) and the new one, so one test replaces two. No judgement changes. Over the same tree the count is
-2242127728.
+2242127728. On develop 947d19dbdb the ratchet goes from
+2598502264 to 2434772037 (-6.3%).
