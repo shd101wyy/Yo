@@ -15,6 +15,16 @@ rules on §3.**
 > `suspend` stays a numbered statement and the printer jumps to its label, so the resume dispatch as regions is a
 > pass this backend writes when it is built.
 
+> **Amended 2026-12-25 ([`LLVM_BACKEND`](LLVM_BACKEND.md), [`VERDICTS-137`](../verdicts/VERDICTS-137-llvm-is-the-default-backend-and-c-stays.md)):**
+> an LLVM backend becomes the default before v0.3.0. It changes three things here. W3, an encoder of Yo's own, is no
+> longer the route to WebAssembly without Emscripten: LLVM's WebAssembly backend is, through clang with a WASI sysroot
+> or `zig cc` (measured that day: `emcc` compiles IR text beside C and the result runs under node; `zig cc -target
+> wasm32-wasi` links IR). §2's rejection of "LLVM as a library" stands and is that plan's too: `yo` writes IR text and
+> a clang process compiles it. And D7's dispatch as regions has no reader left until W3 is taken up again, because
+> LLVM takes any control-flow graph. W0 (the runtime without Emscripten's POSIX) and W1 (the runtime in Yo) are
+> unchanged, and W0 is what the LLVM route needs first. Both wasm targets stay on the C backend until that plan's
+> gate holds for them, after v0.3.0. The study below stays a record.
+
 Touches: TARGET_TRIPLES.rust-triple
 
 That row is kept, not changed: the backend is a flag, not a triple (D1).
