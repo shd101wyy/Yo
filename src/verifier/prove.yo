@@ -28,6 +28,7 @@ json :: import("std/encoding/json");
 { Graph } :: import("./lean/graph.yo");
 { slice_file } :: import("./lean/slice.yo");
 { Prover, Outcome, Reason, default_limits } :: import("./lean/prove.yo");
+{ Writer } :: import("../kernel/writer.yo");
 /// `Proved`: the kernel accepted a proof, and the check runs all the same.
 /// `Runs`: the check runs, and `CheckRow.why` says why it is not proved.
 /// `CannotRun`: nothing checks the clause at run time.
@@ -110,15 +111,21 @@ _Judge :: struct(
   prover : Option(Prover),
   /// Why there is no prover, or "".
   closed : String,
-  known : HashMap(String, _Verdict)
+  known : HashMap(String, _Verdict),
+  /// The accepted theorems as records for another checker (net N5), when they
+  /// are asked for.
+  records : Option(Writer)
 );
 impl(
   _Judge,
-  open : (fn(std_path : &String, io : Io, ensures(r.prover.is_some() || !r.closed.is_empty())) -> (r : Self))(
+  open : (fn(std_path : &String, record : bool, io : Io, ensures(r.prover.is_some() || !r.closed.is_empty())) -> (r : Self))(
     match(
       Prover.shipped(&slice_file(std_path.as_str()), io),
-      .Ok(p) => Self(prover : .Some(p), closed : String.new(), known : HashMap(String, _Verdict).new()),
-      .Err(why) => Self(prover : .None, closed : why, known : HashMap(String, _Verdict).new())
+      .Ok(p) => {
+        records := if(record, Option(Writer).Some(Writer.new(p.session.ck.st.mark())), Option(Writer).None);
+        Self(prover : .Some(p), closed : String.new(), known : HashMap(String, _Verdict).new(), records : records)
+      },
+      .Err(why) => Self(prover : .None, closed : why, known : HashMap(String, _Verdict).new(), records : .None)
     )
   ),
   /// The verdict on `g`, whose text has the sha256 `key`.
@@ -135,7 +142,11 @@ impl(
       .None => _Verdict(proved : false, why : `nothing is proved in this run`),
       .Some(p) => match(
         p.prove_graph(g, default_limits()),
-        .Proved(_, _, _) => _Verdict(proved : true, why : String.new()),
+        .Proved(prop, term, _) => {
+          // The two are terms of the prover's store until its next question.
+          match(&mut self.records, .Some(w) => w.theorem(&p.session.ck.st, key, prop, term), .None => ());
+          _Verdict(proved : true, why : String.new())
+        },
         .NotProved(reason, _) => _Verdict(
           proved : false,
           why : match(
@@ -157,7 +168,10 @@ Proofs :: struct(
   /// Why nothing could be proved, when the prover did not open.
   closed : String,
   /// How many different obligations were asked.
-  asked : usize
+  asked : usize,
+  /// The accepted theorems in Lean's export format (`src/kernel/writer.yo`),
+  /// or "" when they were not asked for.
+  records : String
 );
 derive(Proofs, Clone);
 /// The type of the instance `text` names (`BodyKey.instance` is an id of one
@@ -204,13 +218,14 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
   )
 });
 /// The checks of the bodies `which` of `bodies`, each with what came of it.
-/// The other bodies are there to be read at a call.
-prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &String, io : Io, ensures(!which.is_empty() || r.rows.is_empty())) -> (r : Proofs))({
+/// The other bodies are there to be read at a call. With `record` the accepted
+/// theorems come with it.
+prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &String, record : bool, io : Io, ensures(!which.is_empty() || r.rows.is_empty())) -> (r : Proofs))({
   mut(rows) := ArrayList(CheckRow).new();
   if(which.is_empty(), {
-    return(Proofs(rows : rows, closed : String.new(), asked : usize(0)));
+    return(no_proofs());
   });
-  mut(judge) := _Judge.open(std_path, io);
+  mut(judge) := _Judge.open(std_path, record, io);
   mut(places) := _Places(std_path : std_path.clone(), of : HashMap(String, String).new());
   // A body that was evaluated twice has its checks twice.
   mut(seen) := HashSet(String).new();
@@ -221,7 +236,7 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
       if(seen.insert(row.id.clone()), rows.push(row));
     });
   });
-  Proofs(rows : rows, closed : judge.closed.clone(), asked : judge.known.len())
+  Proofs(rows : rows, closed : judge.closed.clone(), asked : judge.known.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()))
 });
 proved_count :: (fn(rows : &ArrayList(CheckRow), ensures(r <= rows.len())) -> (r : usize))(
   rows.iter().filter(row => (row.status == CheckStatus.Proved)).count()
@@ -354,5 +369,135 @@ row_explained :: (fn(row : &CheckRow, ensures(r.len() > usize(0))) -> (r : Strin
   if(!row.through.is_empty(), out.push_str(`\n  reads the body of: ${row.through.join(", ")}`.as_str()));
   out
 });
+/// The report of `p` and of the unchecked clauses `ids`, in the order of the
+/// source: as JSON when `json`, and of the function `explain` alone when that
+/// is given. `.Err` when that function has no check.
+report_text :: (fn(p : &Proofs, ids : &ArrayList(String), json : bool, explain : &Option(String), ensures(r.is_ok() || explain.is_some())) -> (r : Result(String, String)))({
+  mut(rows) := p.rows.clone();
+  rows.extend(unchecked_rows(ids));
+  sort_rows(&mut rows);
+  match(
+    explain,
+    .Some(name) => {
+      mut(of) := ArrayList(CheckRow).new();
+      for(rows, row => if(row_is_of(&row, name), of.push(row)));
+      if(of.is_empty(), {
+        return(.Err(`no function named \`${name.*}\` has a check in the files given`));
+      });
+      .Ok(if(json, rows_json(p, &of, ids.len()), of.iter().map(row => row_explained(row)).collect(ArrayList(String)).join("\n")))
+    },
+    .None => .Ok(if(json, rows_json(p, &rows, ids.len()), rows_text(&rows)))
+  )
+});
+// ---------------------------------------------------------------------------
+// From one process to another
+// ---------------------------------------------------------------------------
+// `yo build` compiles each artifact in a process of its own, and prints one
+// report for all. A compile hands its rows over as lines of its
+// `--contracts-notice` file, beside the ids of the unchecked clauses.
+_ROW :: "CHECK";
+_CLOSED :: "NOT-PROVING";
+_cell :: (fn(s : &String, ensures(!r.contains("\t") && !r.contains("\n"))) -> (r : String))(s.replace("\t", " ").replace("\n", " "));
+/// `p` as lines, one for each row, and one that says why nothing could be
+/// proved when that is so.
+proofs_lines :: (fn(p : &Proofs, ensures(r.len() >= p.rows.len())) -> (r : ArrayList(String)))({
+  mut(out) := ArrayList(String).new();
+  if(!p.closed.is_empty(), out.push(`${_CLOSED}\t${_cell(&p.closed)}`));
+  for(&p.rows, row => {
+    mut(cells) := ArrayList(String).new();
+    cells.push(_ROW.to_string());
+    cells.push(status_text(row.status));
+    cells.push(_cell(&row.at));
+    cells.push(_cell(&row.function));
+    cells.push(_cell(&row.instance));
+    cells.push(_cell(&row.kind));
+    cells.push(match(&row.callee, .Some(c) => _cell(c), .None => String.new()));
+    cells.push(_cell(&row.why));
+    cells.push(_cell(&row.through.join(", ")));
+    cells.push(_cell(&row.id));
+    out.push(cells.join("\t"));
+  });
+  out
+});
+/// Adds what `line` says to `into`, a row only when `seen` does not have its
+/// id. `false` for a line that `proofs_lines` did not write.
+read_proofs_line :: (fn(line : &str, into : &mut Proofs, seen : &mut HashSet(String), ensures(into.rows.len() >= old(into.rows.len()))) -> (r : bool))({
+  cells := line.split("\t").map(c => c.to_string()).collect(ArrayList(String));
+  if((cells.len() == usize(2)) && (cells(usize(0)) == _CLOSED), {
+    into.closed = cells(usize(1)).clone();
+    return(true);
+  });
+  if((cells.len() != usize(10)) || (cells(usize(0)) != _ROW), {
+    return(false);
+  });
+  if(!seen.insert(cells(usize(9)).clone()), {
+    return(true);
+  });
+  through := if(cells(usize(8)).is_empty(), ArrayList(String).new(), cells(usize(8)).split(", ").map(c => c.to_string()).collect(ArrayList(String)));
+  into.rows.push(
+    CheckRow(
+      at : cells(usize(2)).clone(),
+      function : cells(usize(3)).clone(),
+      instance : cells(usize(4)).clone(),
+      kind : cells(usize(5)).clone(),
+      callee : if(cells(usize(6)).is_empty(), Option(String).None, Option(String).Some(cells(usize(6)).clone())),
+      status : if(cells(usize(1)) == status_text(CheckStatus.Proved), CheckStatus.Proved, CheckStatus.Runs),
+      why : cells(usize(7)).clone(),
+      through : through,
+      id : cells(usize(9)).clone()
+    )
+  );
+  true
+});
+// ---------------------------------------------------------------------------
+// A proved check that fails (net N4)
+// ---------------------------------------------------------------------------
+/// The places of `p` where every check is proved, in each instance of its
+/// function: a program that has only these checks prints none of them as the
+/// place of a failure.
+proved_places :: (fn(p : &Proofs, ensures(r.len() <= p.rows.len())) -> (r : HashSet(String)))({
+  mut(proved) := HashSet(String).new();
+  for(&p.rows, row => if(row.status == CheckStatus.Proved, {
+    _ := proved.insert(_canonical_place(&row.at));
+  }));
+  for(&p.rows, row => if(row.status != CheckStatus.Proved, {
+    _ := proved.remove(&_canonical_place(&row.at));
+  }));
+  proved
+});
+/// `at` (`<file>:<row>:<column>`) with the file's one spelling.
+_canonical_place :: (fn(at : &String, ensures((r.len() > usize(0)) || at.is_empty())) -> (r : String))({
+  parts := at.split(":").map(p => p.to_string()).collect(ArrayList(String));
+  if(parts.len() < usize(3), {
+    return(at.clone());
+  });
+  n := parts.len();
+  file := parts.iter().take(n - usize(2)).map(p => p.clone()).collect(ArrayList(String)).join(":");
+  `${canonical_module_path(&file)}:${parts(n - usize(2))}:${parts(n - usize(1))}`
+});
+/// The place in `places` that `output`, what a program printed, names as that
+/// of a failed check. Every check ends the process with `(at <place>)`.
+proved_check_that_failed :: (fn(output : &String, places : &HashSet(String), ensures(match(&r, .Some(at) => output.contains(at.as_str()), .None => true))) -> (r : Option(String)))({
+  pieces := output.split("(at ").map(p => p.to_string()).collect(ArrayList(String));
+  (mut(i) : usize) = usize(1);
+  while(i < pieces.len(), i = (i + usize(1)), {
+    match(
+      pieces(i).find(")"),
+      .Some(end) => {
+        at := pieces(i).substring(usize(0), end);
+        if(places.contains(&_canonical_place(&at)), {
+          return(.Some(at));
+        });
+      },
+      .None => ()
+    );
+  });
+  .None
+});
+no_proofs :: (fn(ensures(r.rows.is_empty() && r.closed.is_empty())) -> (r : Proofs))(
+  Proofs(rows : ArrayList(CheckRow).new(), closed : String.new(), asked : usize(0), records : String.new())
+);
 export(CheckStatus, status_text, CheckRow, kind_text, Proofs, prove_checks, proved_count, proved_set);
-export(unchecked_rows, proofs_summary, sort_rows, rows_text, rows_json, row_is_of, row_explained);
+export(proofs_summary, report_text);
+export(proofs_lines, read_proofs_line, no_proofs);
+export(proved_places, proved_check_that_failed);

@@ -120,7 +120,7 @@ pragma(Pragma.AllowUnsafe);
 { unchecked_clause_ids, unchecked_clauses_report, judge_written_specs, spec_baseline_lines, read_spec_baseline, spec_baseline_reason, SPEC_BASELINE_FILENAME } :: import("./verifier/driver.yo");
 { Bodies } :: import("./verifier/yir/gen.yo");
 { BodyKind } :: import("./yir/body.yo");
-{ CheckRow, Proofs, prove_checks, unchecked_rows, proofs_summary, sort_rows, rows_text, rows_json, row_is_of, row_explained } :: import("./verifier/prove.yo");
+{ Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed } :: import("./verifier/prove.yo");
 { set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
@@ -943,9 +943,11 @@ _keep_bodies_to_prove :: (fn(ensures(yir_on())) -> unit)({
 /// Prove what can be proved of the checks written in the modules the command
 /// reads as its own (PROOF_KERNEL §11.2, KR). The other bodies, std's among
 /// them, are read where one of these calls them. A test's body and what a
-/// test file declares are run, not proved. The bodies are dropped, and no
+/// test file declares are run, not proved. With `every` the checks of all
+/// bodies are proved, tests and std included (net N4), and with `record` the
+/// theorems are written down (net N5). The bodies are dropped, and no
 /// further one is lowered.
-_prove_kept_bodies :: (fn(std_path : &String, io : Io, ensures(!yir_on())) -> (r : Proofs))({
+_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, io : Io, ensures(!yir_on())) -> (r : Proofs))({
   yir_set_mode(YirMode.Off);
   yir_keep_bodies(false);
   _faults := yir_take_faults();
@@ -953,10 +955,11 @@ _prove_kept_bodies :: (fn(std_path : &String, io : Io, ensures(!yir_on())) -> (r
   mut(which) := ArrayList(usize).new();
   for(yir_take_bodies(), body => {
     file := body.key.at.*.module_path.*.clone();
-    if((body.kind != BodyKind.Test) && _is_verify_target(&file) && !file.ends_with(".test.yo"), which.push(bodies.all.len()));
+    own := ((body.kind != BodyKind.Test) && _is_verify_target(&file) && !file.ends_with(".test.yo"));
+    if(every || own, which.push(bodies.all.len()));
     bodies.add(body);
   });
-  prove_checks(&bodies, &which, std_path, io)
+  prove_checks(&bodies, &which, std_path, record, io)
 });
 /// Print what `yo check --report` found on stdout, and forget the unchecked
 /// clauses, whose rows are part of it. The summary goes to stderr, as the
@@ -965,41 +968,30 @@ _print_check_report :: (fn(proofs : &Proofs, opts : &_ReportOptions, ensures(g_u
   ids := g_unchecked_clause_ids.clone();
   g_unchecked_clause_ids = ArrayList(String).new();
   g_unchecked_clause_seen = HashSet(String).new();
-  mut(rows) := proofs.rows.clone();
-  rows.extend(unchecked_rows(&ids));
-  sort_rows(&mut rows);
-  match(
-    &opts.explain,
-    .Some(name) => {
-      mut(of) := ArrayList(CheckRow).new();
-      for(rows, row => if(row_is_of(&row, name), of.push(row)));
-      rows = of;
-      if(rows.is_empty(), {
-        return(.Err(dyn(Box.new(`check: no function named \`${name.*}\` has a check in the files given`))));
-      });
-    },
-    .None => ()
+  text := match(
+    report_text(proofs, &ids, opts.json, &opts.explain),
+    .Ok(t) => t,
+    .Err(why) => {
+      return(.Err(dyn(Box.new(`check: ${why}`))));
+    }
   );
-  cond(
-    opts.json => println(&rows_json(proofs, &rows, ids.len())),
-    opts.explain.is_some() => for(&rows, row => println(&row_explained(row))),
-    !rows.is_empty() => println(&rows_text(&rows)),
-    true => ()
-  );
+  if(!text.is_empty(), println(&text));
   eprintln(&proofs_summary(proofs, ids.len()));
   .Ok(())
 });
 /// Report the unchecked clauses collected so far, then forget them: their count
 /// and the first few on stderr when there are any, or, when `yo build` runs this compile
 /// (`--contracts-notice <path>`), their ids into `path`, one per line, so the
-/// build counts each clause once over all its artifacts.
-_report_unchecked_clauses :: (fn(notice_to : &Option(String), io : Io) -> Result(unit, AnyError))({
-  ids := g_unchecked_clause_ids.clone();
+/// build counts each clause once over all its artifacts. After them the rows
+/// of `proofs`, when the compile proved anything.
+_report_unchecked_clauses :: (fn(notice_to : &Option(String), proofs : &Option(Proofs), io : Io) -> Result(unit, AnyError))({
+  mut(ids) := g_unchecked_clause_ids.clone();
   g_unchecked_clause_ids = ArrayList(String).new();
   g_unchecked_clause_seen = HashSet(String).new();
   match(
     notice_to,
     .Some(path) => {
+      match(proofs, .Some(p) => ids.extend(proofs_lines(p)), .None => ());
       try(io.await(write_string(Path.new(path.as_str()), ids.join("\n").as_str(), io)));
     },
     .None => if(ids.len() > usize(0), eprintln(unchecked_clauses_report(&ids)))
@@ -3467,6 +3459,8 @@ run_check :: (
   (report : bool) = false;
   (report_json : bool) = false;
   (explain : Option(String)) = .None;
+  // `--proofs-to <file>`: the accepted theorems, for another checker (N5).
+  (proofs_to : Option(String)) = .None;
   (ai : usize) = usize(2);
   while(ai < argv.len(), {
     a := argv(ai).clone();
@@ -3504,6 +3498,10 @@ run_check :: (
         report_json = (format == "json");
         ai = (ai + usize(2));
       },
+      (a == "--proofs-to") => {
+        proofs_to = .Some(try(_arg_val_req(argv, ai, String.from("--proofs-to"))));
+        ai = (ai + usize(2));
+      },
       (a == "--explain") => {
         explain = .Some(try(_arg_val_req(argv, ai, String.from("--explain"))));
         ai = (ai + usize(2));
@@ -3525,8 +3523,8 @@ run_check :: (
   if(target_paths.len() == usize(0), {
     return(.Err(dyn(Box.new(`check: missing input file. Usage: yo check <input.yo | dir>...`))));
   });
-  if(!report && (report_json || explain.is_some()), {
-    return(.Err(dyn(Box.new(`check: --format and --explain go with --report`))));
+  if(!report && (report_json || explain.is_some() || proofs_to.is_some()), {
+    return(.Err(dyn(Box.new(`check: --format, --explain and --proofs-to go with --report`))));
   });
   // Every path is checked, in argument order, each file once
   // (issues/fixed/2026-11-26-yo-check-with-several-file-arguments-checks-only-the-last-and-exits-0.md).
@@ -3615,8 +3613,12 @@ run_check :: (
   });
   if(
     report,
-    try(_print_check_report(&_prove_kept_bodies(&std_path, io), &_ReportOptions(json : report_json, explain : explain))),
-    try(_report_unchecked_clauses(&Option(String).None, io))
+    {
+      proofs := _prove_kept_bodies(&std_path, false, proofs_to.is_some(), io);
+      match(&proofs_to, .Some(path) => try(io.await(write_string(Path.new(path.as_str()), proofs.records.as_str(), io))), .None => ());
+      try(_print_check_report(&proofs, &_ReportOptions(json : report_json, explain : explain)));
+    },
+    try(_report_unchecked_clauses(&Option(String).None, &Option(Proofs).None, io))
   );
   if(total > usize(1), {
     passed := (total - failed);
@@ -5522,6 +5524,11 @@ run_compile :: (
   // `--contracts-notice <path>`: where the unchecked clauses' ids go when
   // `yo build` runs this compile (it prints one line per build).
   (contracts_notice_to : Option(String)) = Option(String).None;
+  // `--report`: prove what can be proved of the checks and list them
+  // (PROOF_KERNEL §11.2, KR). `--report-every-module`: of every body the
+  // program has, tests and std included (net N4).
+  (report : bool) = false;
+  (report_every : bool) = false;
   // `--emcc-environment <web|node>`: sets the emcc environment codegen option.
   // It needs a CLI flag because build_runner SHELLS OUT to `compile` instead of
   // calling codegen in-process, so the value needs a flag to travel on.
@@ -5650,6 +5657,15 @@ run_compile :: (
       (a_name == "--verify-package") => {
         verify_package = Option(String).Some(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
         ai = (ai + _opt_step(&a_val));
+      },
+      (a == "--report") => {
+        report = true;
+        ai = (ai + usize(1));
+      },
+      (a == "--report-every-module") => {
+        report = true;
+        report_every = true;
+        ai = (ai + usize(1));
       },
       (a_name == "--test-harness") => {
         th_raw := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
@@ -6213,6 +6229,7 @@ run_compile :: (
       );
     });
     mm_set_shared_expr_info_table(&shared_info_table);
+    if(report, _keep_bodies_to_prove());
     // Ensure the prelude env is cached (provides std types to the evaluator).
     // Quiet: `compile` has no `check:` chatter.
     // A prelude that fails to evaluate is the root cause of everything that
@@ -6360,7 +6377,16 @@ run_compile :: (
     // checks at run time are reported in one line.
     prof_verify_t0 := Instant.now();
     contracts_ok := _run_contract_verification(&String.new());
-    try(_report_unchecked_clauses(&contracts_notice_to, io));
+    proofs := if(report, Option(Proofs).Some(_prove_kept_bodies(&std_path, report_every, false, io)), Option(Proofs).None);
+    match(
+      &proofs,
+      .Some(p) => if(
+        contracts_notice_to.is_some(),
+        try(_report_unchecked_clauses(&contracts_notice_to, &proofs, io)),
+        try(_print_check_report(p, &_ReportOptions(json : false, explain : .None)))
+      ),
+      .None => try(_report_unchecked_clauses(&contracts_notice_to, &proofs, io))
+    );
     if(!contracts_ok, {
       _compile_fail(watch_mode, int(1));
       return(.Ok(()));
@@ -8404,10 +8430,18 @@ run_test :: (
   // compiles + the exec-restart RSS valve (see the gate note at the batch
   // site); the default is the proven child-process spawn.
   (test_in_process : bool) = proc_env.var("YO_TEST_IN_PROCESS").is_ok();
+  // `--prove-checks` (net N4 of PROOF_KERNEL §11.6): each batch's compile also
+  // proves the checks of every body it has, and a test that fails one of the
+  // proved ones fails the run.
+  (test_prove : bool) = false;
   (ai : usize) = usize(2);
   while(ai < argv.len(), {
     a := argv(ai).clone();
     cond(
+      (a == "--prove-checks") => {
+        test_prove = true;
+        ai = (ai + usize(1));
+      },
       ((a == "--bail") || (a == "-b")) => {
         bail = true;
         ai = (ai + usize(1));
@@ -8616,9 +8650,14 @@ run_test :: (
   if(list_only, {
     fork_workers = usize(0);
   });
+  // A batch compiled in a process of its own lowers every body it has.
+  if(test_prove, {
+    fork_workers = usize(0);
+  });
   if(fork_workers > usize(0), {
     test_in_process = true;
   });
+  test_in_process = (test_in_process && !test_prove);
   // §7 step 3 (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md): the batch
   // compiles run IN PROCESS under this one evaluator — prelude and std
   // evaluate once and every later batch's import closure is a cache hit
@@ -9266,6 +9305,12 @@ run_test :: (
           cargv.push(String.from("--sanitize"));
           cargv.push(san_choice.clone());
         });
+        proofs_path := `${batch_base}.proofs`;
+        if(test_prove, {
+          cargv.push(String.from("--report-every-module"));
+          cargv.push(String.from("--contracts-notice"));
+          cargv.push(proofs_path.clone());
+        });
         (batch_failed : bool) = false;
         if(test_in_process, {
           g_compile_watch_failed = false;
@@ -9322,6 +9367,21 @@ run_test :: (
           if(bail, {
             bailed = true;
           });
+        });
+        mut(places) := HashSet(String).new();
+        if(test_prove && !batch_failed, {
+          mut(proofs) := no_proofs();
+          mut(rows_seen) := HashSet(String).new();
+          text := try(io.await(read_to_string(Path.new(proofs_path.as_str()), io)));
+          for(text.split("\n"), line => {
+            _ := read_proofs_line(line, &mut proofs, &mut rows_seen);
+          });
+          if(!proofs.closed.is_empty(), {
+            return(.Err(dyn(Box.new(`test: --prove-checks proves nothing: ${proofs.closed}`))));
+          });
+          places = proved_places(&proofs);
+          println(`  ${proofs_summary(&proofs, usize(0))}; ${places.len()} place(s) watched`);
+          try(io.await(remove_file(Path.new(proofs_path.as_str()), io)));
         });
         // Run each test: YO_TEST_INDEX in the PARENT env (the spawn runtime
         // passes environ through when envp is NULL). The ASan run environment
@@ -9456,7 +9516,9 @@ run_test :: (
           has_debug_alloc_leak := (leak_verdict && ((test_allocator == "debug") && ((t_exit.unwrap_or(i32(-1)) == i32(23)) && combined.contains("debug allocator: leak check failed"))));
           has_leak := (has_asan_leak || has_debug_alloc_leak);
           test_ms := (test_t0.elapsed().as_nanos() / i64(1000000));
-          if((t_status == i32(0)) && (!has_leak && !timed_out), {
+          // A test may expect a check to fail; none may expect a proved one to.
+          broken := proved_check_that_failed(&combined, &places);
+          if((t_status == i32(0)) && (!has_leak && !timed_out && broken.is_none()), {
             passed = (passed + usize(1));
             if(json_lines, {
               println(`{"event":"test","file":"${_json_escape(file.clone())}","name":"${_json_escape(t.name.clone())}","status":"passed","duration_ms":${test_ms.to_string()}}`);
@@ -9472,6 +9534,7 @@ run_test :: (
           }, {
             failed = (failed + usize(1));
             err_msg := cond(
+              broken.is_some() => `a proved check failed: ${broken.clone().unwrap_or(String.new())}\n${combined}`,
               timed_out => `${_test_timeout_message(&t.name, &file, test_timeout_s, outlived_exit)}\n${combined}`,
               has_leak => `Memory leak detected:\n${combined}`,
               true => `Test failed with exit code ${t_status.to_string()}\n${combined}`
@@ -11158,6 +11221,7 @@ run_build_cmd :: (
   (dry_run : bool) = false;
   (verbose : bool) = false;
   (summary : bool) = false;
+  (report : bool) = false;
   (package : Option(String)) = Option(String).None;
   (locked : bool) = false;
   // `YO_OFFLINE=1` is `--offline` for every invocation (a sandbox, CI,
@@ -11241,6 +11305,9 @@ run_build_cmd :: (
       (arg == "--summary") => {
         summary = true;
       },
+      (arg == "--report") => {
+        report = true;
+      },
       // §4.6: `-p <name>` builds a workspace MEMBER rather than the project
       // here. The name is the member's `[package] name`, not its directory —
       // that is what a member is called everywhere else (`import("name")`,
@@ -11299,7 +11366,7 @@ run_build_cmd :: (
         );
       },
       arg.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`build: unknown option '${arg}'. Usage: yo build [steps..] [--build-file <path>] [--list-steps] [--list-options] [-p <member>] [-j N] [--dry-run] [--locked] [--offline] [--verbose] [--summary] [-- <run args>]`))));
+        return(.Err(dyn(Box.new(`build: unknown option '${arg}'. Usage: yo build [steps..] [--build-file <path>] [--list-steps] [--list-options] [-p <member>] [-j N] [--dry-run] [--locked] [--offline] [--verbose] [--summary] [--report] [-- <run args>]`))));
       },
       true => {
         steps.push(arg);
@@ -11346,6 +11413,7 @@ run_build_cmd :: (
     verbose : verbose,
     watch_in_process : watch,
     summary : summary,
+    report : report,
     defines : defines,
     locked : locked,
     offline : offline,
@@ -12517,6 +12585,7 @@ Options:
   --emit-c                  Print the generated C to stdout and stop
   --emit-c-to <path>        Write the generated C to <path> instead of <output>.c
   --emit-deps <path>        Write the files this compile read, one per line
+  --report                  List every check of the entry file: proved, runs or cannot run
   --contracts-notice <path> Write the unchecked clauses to <path>, not to stderr (yo build reports them once)
   --verify-package <root>   Count the unchecked clauses of every module of the package at <root> (not std, not a dependency), not only the entry's (yo build passes it)
   --skip-c-compiler         Generate C but skip the C compile
@@ -12575,6 +12644,7 @@ Examples:
   --emit-c                  把生成的 C 打印到 stdout 然后停止
   --emit-c-to <path>        把生成的 C 写到 <path>，代替 <output>.c
   --emit-deps <path>        把本次编译读取的文件逐行写入该文件
+  --report                  列出入口文件的每一项检查：proved、runs 或 cannot run
   --contracts-notice <path> 把未检查的子句写入该文件而非在 stderr 打印一行（yo build 只打印一行）
   --verify-package <root>   统计 <root> 处包的每个模块（不含 std 与依赖）中未检查的子句，而不只是入口的（yo build 会传入）
   --skip-c-compiler         只生成 C，跳过 C 编译
@@ -12617,6 +12687,7 @@ Options:
   -p, --package <name>      Build this workspace member instead of the project here
   -j, --jobs <N>            Run up to N nodes of a DAG level at once (default 1)
   --summary                 Print the build summary tree
+  --report                  List every check of the package: proved, runs or cannot run
   --dry-run                 Resolve the build graph without running it
   --build-file <path>       Use an alternate build.yo
   --cc, --c-compiler <cc>   C compiler to use
@@ -12648,6 +12719,7 @@ Examples:
   -p, --package <name>      构建工作区中的该成员，而不是当前目录的项目
   -j, --jobs <N>            同一 DAG 层级最多同时运行 N 个节点（默认 1）
   --summary                 打印构建摘要树
+  --report                  列出本包的每一项检查：proved、runs 或 cannot run
   --dry-run                 只解析构建图，不实际执行
   --build-file <path>       使用其他 build.yo
   --cc, --c-compiler <cc>   使用的 C 编译器
@@ -12704,6 +12776,8 @@ Options:
   --allocator debug         Check every test binary's heap: a double free aborts,
                             and a test that ends with live blocks fails
   --disable-sanitize        Skip AddressSanitizer linkage
+  --prove-checks            Prove what can be proved of every check first, and fail a
+                            test that fails a proved one
   -k, --keep-generated-files  Keep generated batch files
   --profile                 Print per-phase timing
   --std-path <dir>          Override the std library directory
@@ -12753,6 +12827,7 @@ Examples:
   --allocator debug         检查每个测试二进制的堆：重复释放会中止，
                             结束时仍有存活块的测试失败
   --disable-sanitize        跳过 AddressSanitizer 链接
+  --prove-checks            先证明每一项能证明的检查；测试触发已证明的检查即失败
   -k, --keep-generated-files  保留生成的批次文件
   --profile                 打印分阶段耗时
   --std-path <dir>          覆盖标准库目录
@@ -12920,6 +12995,7 @@ Options:
   --report                  List every check of the files: proved, runs or cannot run
   --format <text|json>      The form of the report
   --explain <fn>            With --report: the checks of one function, with the reasons
+  --proofs-to <file>        With --report: write the accepted theorems in Lean's export format
   --watch                   Re-check on source changes
   --watch-once              One watch iteration (for scripting)
   --poll-ms <ms>            Watch poll interval
@@ -12942,6 +13018,7 @@ Examples:
   --report                  列出这些文件的每一项检查：proved、runs 或 cannot run
   --format <text|json>      报告的格式
   --explain <fn>            与 --report 同用：某个函数的检查及原因
+  --proofs-to <file>        与 --report 同用：以 Lean 的导出格式写出被接受的定理
   --watch                   源码变化时重新检查
   --watch-once              只做一轮监听检查（供脚本使用）
   --poll-ms <ms>            监听轮询间隔

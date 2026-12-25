@@ -11,6 +11,7 @@ _(env : warm_dbg_env) :: import("std/env");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { unchecked_clauses_report } :: import("./verifier/driver.yo");
+{ Proofs, no_proofs, proofs_summary, read_proofs_line, report_text } :: import("./verifier/prove.yo");
 { HashMap } :: import("std/collections/hash-map");
 { AnyError } :: import("std/error");
 { Path } :: import("std/path");
@@ -97,6 +98,9 @@ BuildOptions :: struct(
   c_compiler : Option(String),
   sysroot : Option(String),
   summary : bool,
+  /// `--report`: prove what can be proved of the package's checks and list
+  /// them after the last step.
+  report : bool,
   /// `--locked`: fail if fetching dependencies would change `yo.lock`.
   locked : bool,
   /// `--offline`: fail if fetching dependencies would need the network.
@@ -156,6 +160,8 @@ ExecutionContext :: struct(
   verbose : bool,
   dry_run : bool,
   summary : bool,
+  /// `--report`.
+  report : bool,
   /// Everything after `--` on the `yo build` command line: the arguments a
   /// `run` step hands to the program it runs. `BuildRunStep.args` was always
   /// empty and there was no way to pass any (the plan's B9).
@@ -1514,6 +1520,9 @@ _manifest_stamp_entries :: (
 /// artifacts import counts once.
 (mut(g_build_unchecked) : ArrayList(String)) = ArrayList(String).new();
 (mut(g_build_unchecked_seen) : HashSet(String)) = HashSet(String).new();
+/// What this build's compiles proved (`--report`), each check once.
+(mut(g_build_proofs) : Proofs) = no_proofs();
+(mut(g_build_proofs_seen) : HashSet(String)) = HashSet(String).new();
 /// Add the clause ids a compile wrote to its `--contracts-notice` file. The
 /// file stays beside the artifact, so a cached artifact's clauses count too;
 /// a compile that wrote none (it failed first) adds nothing.
@@ -1523,25 +1532,41 @@ _collect_contracts_notice :: (fn(path : &String) -> unit)({
   // Copied out and written back: a mutable global lends no `&mut` (E0916).
   mut(ids) := g_build_unchecked.clone();
   mut(seen) := g_build_unchecked_seen.clone();
+  mut(proofs) := g_build_proofs.clone();
+  mut(rows_seen) := g_build_proofs_seen.clone();
   for(&lines, l => {
-    id := l.trim().to_string();
-    if((id.len() > usize(0)) && seen.insert(id.clone()), ids.push(id));
+    if(!read_proofs_line(l.as_str(), &mut proofs, &mut rows_seen), {
+      id := l.trim().to_string();
+      if((id.len() > usize(0)) && seen.insert(id.clone()), ids.push(id));
+    });
   });
   g_build_unchecked = ids;
   g_build_unchecked_seen = seen;
+  g_build_proofs = proofs;
+  g_build_proofs_seen = rows_seen;
 });
 /// Print the build's one report when any clause is unchecked, after its last
 /// step or before a failed step ends it, then forget the ids (a `--watch`
-/// round starts over).
-_report_build_unchecked_clauses :: (fn() -> unit)({
+/// round starts over). With `report` the list of the package's checks, and
+/// one line that counts them.
+_report_build_unchecked_clauses :: (fn(report : bool) -> unit)({
   // Copied out: a mutable global lends no `&Self` either (E0916).
   mut(ids) := g_build_unchecked.clone();
   // The ids came in the order the artifacts finished: name the same ones
   // every time.
   ids.sort();
-  if(ids.len() > usize(0), {
-    eprintln(unchecked_clauses_report(&ids));
-  });
+  cond(
+    report => {
+      proofs := g_build_proofs.clone();
+      text := report_text(&proofs, &ids, false, &Option(String).None).unwrap_or(String.new());
+      if(!text.is_empty(), println(&text));
+      eprintln(&proofs_summary(&proofs, ids.len()));
+    },
+    (ids.len() > usize(0)) => eprintln(unchecked_clauses_report(&ids)),
+    true => ()
+  );
+  g_build_proofs = no_proofs();
+  g_build_proofs_seen = HashSet(String).new();
   g_build_unchecked = ArrayList(String).new();
   g_build_unchecked_seen = HashSet(String).new();
 });
@@ -1940,6 +1965,9 @@ compile_artifact :: (
       cmd = cmd.arg(verify_package_root(&ctx.*.project_dir).as_str());
     }, {
       cmd = cmd.arg("--no-verify");
+    });
+    if(ctx.*.report && (artifact.package_name.len() == usize(0)), {
+      cmd = cmd.arg("--report");
     });
     // Forward the parent's `--std-path` override to the child compile.
     match(
@@ -3206,7 +3234,7 @@ execute_step :: (
       // issues/warm-compile-selfcheck.md), so without this the watch driver
       // could never survive long enough to observe a fix landing.
       if(!ctx.*.watch_round, {
-        _report_build_unchecked_clauses();
+        _report_build_unchecked_clauses(ctx.*.report);
         unsafe(exit(int(1)));
       });
     });
@@ -3551,6 +3579,7 @@ run_build :: (
         verbose : owned_options.verbose,
         dry_run : owned_options.dry_run,
         summary : owned_options.summary,
+        report : owned_options.report,
         run_args : owned_options.run_args.clone(),
         jobs : owned_options.jobs,
         in_process_compile_fn : g_in_process_compile_fn,
@@ -3575,7 +3604,7 @@ run_build :: (
       try(e.await(execute_step(&step_name, Rc.clone(ctx), owned_options.dry_run, e)));
       i = (i + usize(1));
     });
-    _report_build_unchecked_clauses();
+    _report_build_unchecked_clauses(owned_options.report);
     .Ok(())
   })
 });

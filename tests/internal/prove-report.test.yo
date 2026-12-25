@@ -1,0 +1,88 @@
+//! The report of a package's checks (`src/verifier/prove.yo`, PROOF_KERNEL
+//! §11.2, KR), and the watch over proved checks in a test run (net N4).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ assert } :: import("std/assert");
+{
+  CheckRow,
+  CheckStatus,
+  Proofs,
+  no_proofs,
+  proofs_lines,
+  proofs_summary,
+  proved_check_that_failed,
+  proved_places,
+  proved_set,
+  read_proofs_line,
+  report_text
+} :: import("../../src/verifier/prove.yo");
+_row :: (fn(at : &str, instance : &str, status : CheckStatus) -> CheckRow)(
+  CheckRow(
+    at : at.to_string(),
+    function : `Stack.push`,
+    instance : instance.to_string(),
+    kind : `overflow`,
+    callee : .None,
+    status : status,
+    why : if(status == CheckStatus.Proved, String.new(), `no proof was found`),
+    through : ArrayList(String).new(),
+    id : `${at} ${instance}`
+  )
+);
+_proofs :: (fn(rows : ArrayList(CheckRow)) -> Proofs)({
+  mut(p) := no_proofs();
+  p.rows = rows;
+  p
+});
+_two :: (fn() -> Proofs)({
+  mut(rows) := ArrayList(CheckRow).new();
+  rows.push(_row("src/a.yo:12:5", "i32", CheckStatus.Proved));
+  rows.push(_row("src/a.yo:3:7", "i32", CheckStatus.Proved));
+  rows.push(_row("src/a.yo:3:7", "u8", CheckStatus.Runs));
+  _proofs(rows)
+});
+test("a proved check that fails is found in what the program printed", {
+  places := proved_places(&_two());
+  // A place that one instance leaves open may fail in that instance.
+  assert(places.len() == usize(1), "the place with an open instance is not watched");
+  assert(proved_check_that_failed(&`integer addition overflow (at src/a.yo:12:5)`, &places).is_some(), "it is watched by its place");
+  assert(proved_check_that_failed(&`ok (x)\nensures failed: r (at ./src/a.yo:12:5)\n`, &places).is_some(), "in either spelling of the file");
+  assert(proved_check_that_failed(&`integer addition overflow (at src/a.yo:3:7)`, &places).is_none(), "an open check may fail");
+  assert(proved_check_that_failed(&`integer addition overflow (at src/b.yo:12:5)`, &places).is_none(), "and one of another file");
+  assert(proved_check_that_failed(&`src/a.yo:12:5: a warning (at `, &places).is_none(), "a place alone is no failure");
+});
+test("the name of a set depends on what is proved, not on the order", {
+  one := _two();
+  mut(turned) := ArrayList(CheckRow).new();
+  turned.push(one.rows(usize(2)).clone());
+  turned.push(one.rows(usize(1)).clone());
+  turned.push(one.rows(usize(0)).clone());
+  assert(proved_set(&one.rows) == proved_set(&turned), "two orders have one name");
+  _ := turned.pop();
+  assert(proved_set(&one.rows) != proved_set(&turned), "a check less has another");
+});
+test("rows survive the way from a compile to the build, each once", {
+  mut(from) := _two();
+  from.closed = `no slice`;
+  from.rows(usize(0)).callee = .Some(`at_least`);
+  from.rows(usize(0)).through.push(`f`);
+  from.rows(usize(0)).through.push(`g`);
+  mut(to) := no_proofs();
+  mut(seen) := HashSet(String).new();
+  lines := proofs_lines(&from);
+  for(&lines, l => assert(read_proofs_line(l.as_str(), &mut to, &mut seen), "a line of the report is read"));
+  for(&lines, l => assert(read_proofs_line(l.as_str(), &mut to, &mut seen), "and read again"));
+  assert(!read_proofs_line("fn@src/a.yo:1:1 ensures#0", &mut to, &mut seen), "a clause's id is no row");
+  assert(to.rows.len() == usize(3), "each row once");
+  none := ArrayList(String).new();
+  assert(report_text(&to, &none, true, &.None).ok() == report_text(&from, &none, true, &.None).ok(), "the report is the same");
+});
+test("the summary says that every check still runs, and why nothing could be proved", {
+  mut(p) := _two();
+  said := proofs_summary(&p, usize(4));
+  assert(said.starts_with("contracts: 3 check(s), 2 proved (set "), &said);
+  assert(said.ends_with("; every check still runs; 4 clause(s) unchecked"), &said);
+  p.closed = `no slice`;
+  assert(proofs_summary(&p, usize(0)).ends_with("; nothing could be proved: no slice"), "the reason ends the line");
+});

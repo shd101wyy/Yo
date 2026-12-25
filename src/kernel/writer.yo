@@ -1,0 +1,204 @@
+//! Writes terms of a store as records of Lean's export format (`reader.yo` reads
+//! them), so that another checker can judge what this kernel accepted
+//! (plans/backlog/PROOF_KERNEL.md §11.6, N5).
+//!
+//! The numbers of names, levels and terms start where an empty file's do, and the
+//! records have no header: `scripts/lean-slice/join-proofs.py` puts them behind an
+//! export that declares the constants they name.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+json :: import("std/encoding/json");
+{ JsonValue } :: import("std/encoding/json");
+{
+  Store,
+  Mark,
+  ANONYMOUS,
+  ZERO,
+  L_SUCC,
+  L_MAX,
+  L_IMAX,
+  T_BVAR,
+  T_SORT,
+  T_CONST,
+  T_APP,
+  T_LAM,
+  T_PI,
+  T_LET,
+  T_PROJ,
+  T_NAT,
+  T_BIGNAT,
+  T_STR
+} :: import("./store.yo");
+/// The numbers given to ids of one arena. Ids below `base` name the same thing
+/// for as long as the store lives; the others are forgotten with each theorem.
+_Numbers :: struct(kept : HashMap(u32, usize), local : HashMap(u32, usize), next : usize);
+impl(
+  _Numbers,
+  /// The first number is `next`.
+  _new : (fn(next : usize, ensures(r.next == next)) -> (r : Self))(
+    Self(kept : HashMap(u32, usize).new(), local : HashMap(u32, usize).new(), next : next)
+  ),
+  _get : (fn(self : &Self, id : u32, ensures(match(r, .Some(n) => (n < self.next), .None => true))) -> (r : Option(usize)))(
+    match(self.kept.get(&id).copied(), .Some(n) => .Some(n), .None => self.local.get(&id).copied())
+  ),
+  _give : (fn(self : &mut Self, id : u32, base : usize, ensures((self.next == (r + usize(1))) && (r == old(self.next)))) -> (r : usize))({
+    n := self.next;
+    self.next = (n + usize(1));
+    if(usize(id) < base, {
+      _ := self.kept.insert(id, n);
+    }, {
+      _ := self.local.insert(id, n);
+    });
+    n
+  })
+);
+Writer :: struct(
+  /// The records, one per line.
+  out : String,
+  /// How many theorems they hold.
+  theorems : usize,
+  _names : _Numbers,
+  _levels : _Numbers,
+  _terms : _Numbers,
+  /// The part of the store that stays.
+  _base : Mark
+);
+_text :: (fn(st : &Store, bytes : u32, ensures(r.starts_with("\""))) -> (r : String))({
+  mut(b) := ArrayList(u8).new();
+  (mut(i) : usize) = usize(0);
+  while(i < st.bytes_len(bytes), i = (i + usize(1)), b.push(st.byte_at(bytes, i)));
+  json.stringify(JsonValue.Str(value : String.from_bytes(b)))
+});
+_info_text :: (fn(info : u8, ensures(r.len() > usize(0))) -> (r : String))(
+  cond((info == u8(0)) => `default`, (info == u8(1)) => `implicit`, (info == u8(2)) => `strictImplicit`, true => `instImplicit`)
+);
+impl(
+  Writer,
+  /// A writer for terms of a store whose part before `base` is never released.
+  new : (fn(base : Mark, ensures(r.out.is_empty() && (r.theorems == usize(0)))) -> (r : Self))(
+    Self(out : String.new(), theorems : usize(0), _names : _Numbers._new(usize(1)), _levels : _Numbers._new(usize(1)), _terms : _Numbers._new(usize(0)), _base : base)
+  ),
+  _line : (fn(self : &mut Self, line : String, ensures(self.out.len() > old(self.out.len()))) -> unit)({
+    self.out.push_str(line.as_str());
+    self.out.push_str("\n");
+  }),
+  _name : (fn(self : &mut Self, st : &Store, id : u32, ensures(r < self._names.next)) -> (r : usize))({
+    if(id == ANONYMOUS, {
+      return(usize(0));
+    });
+    match(
+      self._names._get(id),
+      .Some(n) => {
+        return(n);
+      },
+      .None => ()
+    );
+    name := st.name(id);
+    pre := recur(&mut self.*, st, name.prefix);
+    n := self._names._give(id, self._base.names);
+    self._line(if(name.is_num, `{"in":${n},"num":{"i":${st.name_num(name.part)},"pre":${pre}}}`, `{"in":${n},"str":{"pre":${pre},"str":${_text(st, name.part)}}}`));
+    n
+  }),
+  _level : (fn(self : &mut Self, st : &Store, id : u32, ensures(r < self._levels.next)) -> (r : usize))({
+    if(id == ZERO, {
+      return(usize(0));
+    });
+    match(
+      self._levels._get(id),
+      .Some(n) => {
+        return(n);
+      },
+      .None => ()
+    );
+    l := st.level(id);
+    what := cond(
+      (l.kind == L_SUCC) => `"succ":${recur(&mut self.*, st, l.a)}`,
+      ((l.kind == L_MAX) || (l.kind == L_IMAX)) => {
+        a := recur(&mut self.*, st, l.a);
+        b := recur(&mut self.*, st, l.b);
+        `"${if(l.kind == L_MAX, "max", "imax")}":[${a},${b}]`
+      },
+      true => `"param":${self._name(st, l.a)}`
+    );
+    n := self._levels._give(id, self._base.levels);
+    self._line(`{"il":${n},${what}}`);
+    n
+  }),
+  _children : (fn(st : &Store, id : u32, ensures(r.len() <= usize(3))) -> (r : ArrayList(u32)))({
+    t := st.term(id);
+    mut(out) := ArrayList(u32).new();
+    cond(
+      ((t.kind == T_APP) || (t.kind == T_LAM) || (t.kind == T_PI) || (t.kind == T_LET)) => {
+        out.push(t.a);
+        out.push(t.b);
+        if(t.kind == T_LET, out.push(t.c));
+      },
+      (t.kind == T_PROJ) => out.push(t.c),
+      true => ()
+    );
+    out
+  }),
+  _record : (fn(self : &mut Self, st : &Store, id : u32, ensures(self._terms.next == (old(self._terms.next) + usize(1)))) -> unit)({
+    t := st.term(id);
+    what := cond(
+      (t.kind == T_APP) => `"app":{"arg":${self._terms._get(t.b).unwrap_or(usize(0))},"fn":${self._terms._get(t.a).unwrap_or(usize(0))}}`,
+      (t.kind == T_BVAR) => `"bvar":${t.a}`,
+      (t.kind == T_SORT) => `"sort":${self._level(st, t.a)}`,
+      (t.kind == T_CONST) => {
+        mut(us) := ArrayList(String).new();
+        (mut(i) : usize) = usize(0);
+        while(i < st.list_len(t.b), i = (i + usize(1)), us.push(self._level(st, st.list_at(t.b, i)).to_string()));
+        `"const":{"name":${self._name(st, t.a)},"us":[${us.join(",")}]}`
+      },
+      ((t.kind == T_LAM) || (t.kind == T_PI)) => {
+        name := self._name(st, t.d);
+        `"${if(t.kind == T_LAM, "lam", "forallE")}":{"binderInfo":"${_info_text(t.info)}","body":${self._terms._get(t.b).unwrap_or(usize(0))},"name":${name},"type":${self._terms._get(t.a).unwrap_or(usize(0))}}`
+      },
+      (t.kind == T_LET) => {
+        name := self._name(st, t.d);
+        `"letE":{"body":${self._terms._get(t.c).unwrap_or(usize(0))},"name":${name},"nondep":false,"type":${self._terms._get(t.a).unwrap_or(usize(0))},"value":${self._terms._get(t.b).unwrap_or(usize(0))}}`
+      },
+      (t.kind == T_PROJ) => `"proj":{"idx":${t.b},"struct":${self._terms._get(t.c).unwrap_or(usize(0))},"typeName":${self._name(st, t.a)}}`,
+      ((t.kind == T_NAT) || (t.kind == T_BIGNAT)) => `"natVal":"${st.nat_value(id)}"`,
+      (t.kind == T_STR) => `"strVal":${_text(st, t.a)}`,
+      true => __yo_panic("kernel: a term that no export has")
+    );
+    n := self._terms._give(id, self._base.terms);
+    self._line(`{"ie":${n},${what}}`);
+  }),
+  /// Writes `id` and what it is made of, and returns its number. A part has a
+  /// smaller id than the whole, so the parts are written in the order of
+  /// their ids.
+  _term : (fn(self : &mut Self, st : &Store, id : u32, ensures(r < self._terms.next)) -> (r : usize))({
+    mut(todo) := ArrayList(u32).new();
+    mut(seen) := HashMap(u32, bool).new();
+    todo.push(id);
+    (mut(at) : usize) = usize(0);
+    while(at < todo.len(), at = (at + usize(1)), {
+      for(Self._children(st, todo(at)), c => {
+        if(self._terms._get(c).is_none() && seen.insert(c, true).is_none(), todo.push(c));
+      });
+    });
+    todo.sort();
+    for(&todo, t => if(self._terms._get(t.*).is_none(), self._record(st, t.*)));
+    self._terms._get(id).unwrap_or(usize(0))
+  }),
+  /// Writes the theorem `Yo.Proved.<name>`: `proof` proves `prop`.
+  theorem : (fn(self : &mut Self, st : &Store, name : &String, prop : u32, proof : u32, ensures(self.theorems == (old(self.theorems) + usize(1)))) -> unit)({
+    self._names.local.clear();
+    self._levels.local.clear();
+    self._terms.local.clear();
+    ty := self._term(st, prop);
+    value := self._term(st, proof);
+    first := self._names.next;
+    self._line(`{"in":${first},"str":{"pre":0,"str":"Yo"}}`);
+    self._line(`{"in":${first + usize(1)},"str":{"pre":${first},"str":"Proved"}}`);
+    self._line(`{"in":${first + usize(2)},"str":{"pre":${first + usize(1)},"str":"${name}"}}`);
+    self._names.next = (first + usize(3));
+    n := (first + usize(2));
+    self._line(`{"thm":{"all":[${n}],"levelParams":[],"name":${n},"type":${ty},"value":${value}}}`);
+    self.theorems = (self.theorems + usize(1));
+  })
+);
+export(Writer);

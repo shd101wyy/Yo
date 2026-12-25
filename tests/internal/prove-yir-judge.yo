@@ -1,7 +1,8 @@
 //! The judge of the generator of proof obligations over lowered bodies
 //! (`src/verifier/yir/gen.yo`), for the `prove-yir*.test.yo` files: it lowers
 //! files in this process, asks Z3 each obligation, and holds the answers
-//! against the marks in a program's text.
+//! against the marks in a program's text. The kernel's prover is asked too:
+//! what it proves Z3 must call `unsat` (net N3 of PROOF_KERNEL §11.6).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
@@ -17,6 +18,9 @@ fs_file :: import("std/fs/file");
 { Bodies, CheckAnswer, body_obligations } :: import("../../src/verifier/yir/gen.yo");
 { set_verify_target_paths } :: import("../../src/evaluator/builtins/contracts.yo");
 { default_encode_options, encode_content, encode_script } :: import("../../src/verifier/encode.yo");
+{ slice_file } :: import("../../src/verifier/lean/slice.yo");
+{ Prover, default_limits } :: import("../../src/verifier/lean/prove.yo");
+{ VcQuery } :: import("../../src/verifier/terms.yo");
 { discover_z3, parse_z3_sexprs, run_z3_scripts, z3_check_sat_of, z3_error_before_verdict } :: import("../../src/verifier/z3.yo");
 env_is_on :: (fn(name : &str) -> bool)(match(env.var(name), .Ok(v) => (v == "1"), .Err(_) => false));
 /// Evaluate `path` with the YIR builder on and add every body that was
@@ -71,10 +75,14 @@ kind_name :: (fn(kind : CheckKind, ensures(name.len() > usize(0))) -> (name : St
     .Narrow => `narrow`
   )
 );
+/// Whether the kernel accepts a proof of `q`.
+kernel_proves :: (fn(p : &mut Prover, q : &VcQuery) -> bool)(match(p.prove(q, default_limits()), .Proved(_, _, _) => true, .NotProved(_, _) => false));
 /// The obligations of the bodies `which`, each with Z3's answer when `solve`
-/// is true. The `requires` at a function's own entry is its callers' to keep
-/// and is left out.
-judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool) -> ArrayList(Judged))({
+/// is true. One that the kernel proves and Z3 calls `sat` is a solver error,
+/// `wrongly proved`, which no mark and no list allows. The `requires` at a
+/// function's own entry is its callers' to keep and is left out.
+judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool, prover : &mut Prover) -> ArrayList(Judged))({
+  mut(by_kernel) := ArrayList(bool).new();
   opts := default_encode_options();
   mut(out) := ArrayList(Judged).new();
   mut(scripts) := ArrayList(String).new();
@@ -96,6 +104,7 @@ judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool) -
             if(solve, {
               losts.push(lost.join(", "));
               asked.push(out.len());
+              by_kernel.push(kernel_proves(prover, q));
               scripts.push(encode_script(q, opts.clone()));
               query = encode_content(q);
             });
@@ -123,6 +132,8 @@ judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool) -
         said := match(z3_error_before_verdict(&forms), .Some(_) => String.new(), .None => z3_check_sat_of(&forms).unwrap_or(String.new()));
         cond(
           (said == "unsat") => String.from("proved"),
+          // A solver that ran out of time refutes nothing.
+          ((said == "sat") && by_kernel(i)) => String.from("solver error: wrongly proved by the kernel"),
           ((said == "sat") && losts(i).is_empty()) => String.from("refuted"),
           (said == "sat") => `open: ${losts(i)}`,
           (said == "unknown") => String.from("unproven"),
@@ -134,6 +145,8 @@ judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool) -
   });
   out
 });
+/// The prover on the slice that std ships.
+open_prover :: (fn(io : Io) -> Prover)(Prover.shipped(&slice_file(resolve_std_path().as_str()), io).expect("std ships the slice"));
 /// The bodies written in the file `path`.
 bodies_of :: (fn(bodies : &Bodies, path : &String, ensures(which.len() <= bodies.all.len())) -> (which : ArrayList(usize)))({
   own := `${path}:`;
@@ -171,7 +184,8 @@ judge_program :: (fn(path : &String, bodies : &mut Bodies, io : Io) -> bool)({
     return(false);
   });
   solve := env_is_on("YO_TEST_Z3");
-  judged := judge_bodies(bodies, &bodies_of(bodies, path), solve);
+  mut(prover) := open_prover(io);
+  judged := judge_bodies(bodies, &bodies_of(bodies, path), solve, &mut prover);
   println(`${path}: ${judged.len()} checks`);
   mut(unproved) := ArrayList(usize).new();
   (mut(good) : bool) = !judged.is_empty();
@@ -253,6 +267,7 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
   });
   names.sort();
   mut(bodies) := Bodies.new();
+  mut(prover) := open_prover(io);
   mut(bad) := usize(0);
   mut(asked) := usize(0);
   (mut(n) : usize) = usize(0);
@@ -263,7 +278,7 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
     path := `tests/spec/fixtures/${name}`;
     text := io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).unwrap_or(String.new());
     loaded := lower_file(&path, &mut bodies, io);
-    judged := judge_bodies(&bodies, &bodies_of(&bodies, &path), true);
+    judged := judge_bodies(&bodies, &bodies_of(&bodies, &path), true, &mut prover);
     mut(open) := ArrayList(String).new();
     for(&judged, j => {
       if((j.answer != "proved") && (j.answer != "unreached"), open.push(`${row_of(&j.at, &path) + usize(1)} ${kind_name(j.kind)}: ${j.answer}`));
@@ -272,6 +287,7 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
       !loaded => "not-a-program",
       judged.is_empty() => "no-check",
       open.is_empty() => "all-proved",
+      judged.iter().any(j => j.answer.starts_with("solver error")) => "solver-error",
       judged.iter().any(j => (j.answer == "refuted")) => "refuted",
       true => "unproved"
     );
@@ -297,4 +313,4 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
   println(`${asked} fixtures, ${bad} not as they must be`);
   (asked > usize(0)) && (bad == usize(0))
 });
-export(sweep_fixtures, env_is_on, lower_file, Judged, kind_name, judge_bodies, bodies_of, row_of, judge_program);
+export(kernel_proves, open_prover, sweep_fixtures, env_is_on, lower_file, Judged, kind_name, judge_bodies, bodies_of, row_of, judge_program);
