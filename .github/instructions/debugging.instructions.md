@@ -142,6 +142,12 @@ A name `inner=false` in `[cap-fb]` that survives `[cap-track]`, appears in `[cap
 - **`YO_SCOPE_RELEASE`**: `compile` releases a body's recorded envs at scope exit and answers codegen name lookups from records (rules in `c-codegen.instructions.md`). `=off` keeps every env: right with `off`, wrong by default means a record is missing or wrong. `=shadow` checks each `scope_variables` answer against the records and prints `[scope-release] ... mismatch=N` and `[scope-release-kind] <count> <kind>` (`sv`, `rec`, or `fallback`). Branch `wip/scope-release-sitetag` (one commit; rebase it) tags each call site with `file:line`.
 - **`yo compile -v` prints every C-compiler invocation** (`Compiling with: <cc> <argv…>`); `yo test -v` forwards it. Grep it to prove a flag (a sanitizer, an include path) reached cc.
 
+### Which printer wrote a function: `YO_EMIT_VIA`
+
+`YO_EMIT_VIA=auto` writes a function's C from its lowered body where the C printer (`src/codegen/yir/`) has text for all of it, and from the tree emitter elsewhere; `yir` makes a function the printer leaves an error; `tree` is the default. Under `auto` and `yir` stderr gets `[emit] yir: printed N of M` and one line per reason: `left check: 201, alone 88` is 201 bodies that hold a `check`, 88 of which hold nothing else that is missing. `YO_EMIT_REPORT=1` adds a line for each body: printed, or each reason it was left.
+
+To tell which emitter a miscompile belongs to, compile under both. In the C, a printed body names its locals `__yo_l<N>` and its labels `__yo_s<N>`, after the locals and statements of `YO_YIR=dump:<name>`.
+
 ### Naming `yo_id_…` frames: `YO_DEBUG_FN_ORIGIN=1`
 
 Emitted C names are position hashes (`yo_id_<hash><occurrence>`). With `YO_DEBUG_FN_ORIGIN=1` every definition is preceded by `/* yo-origin <module>:<line> <c name> */`; `scripts/bootstrap/fid_name_map.py fresh.c fidmap.tsv` turns those into `fidmap.tsv` (`<c name>\t<file>:<line>\t<name>`) for `sample` profiles and rc-event reports.

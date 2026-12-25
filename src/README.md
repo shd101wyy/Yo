@@ -47,6 +47,8 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `codegen/parallelism/` | The thread runtime |
 | `codegen/c/allocator-debug.yo` | The heap behind `yo test --allocator debug` |
 | `codegen/chunk-assembly.yo` | Chunked C output |
+| `codegen/yir/` | The C printer of a lowered body, one function at a time, behind `YO_EMIT_VIA=auto\|yir` ([`LOWERED_IR.md`](../plans/backlog/LOWERED_IR.md) §14.4 step 2): `core.yo` (the rules of the directory and what a printed value, place and local are), `names.yo` (`CNames`, all it asks of the C program; `context.yo` answers from the codegen context), `printer.yo` (locals, regions, statements), `places.yo`, `values.yo`, `ops.yo`, `calls.yo`, `collect.yo` (what a body reaches), `switch.yo` (which printer writes a function, and the counts) |
+| `codegen/shared/` | Data the printers of a lowered body share: `prototype.yo` (a function's C parameters), `const-text.yo` (integer constants), `unprinted.yo` (why a printer leaves a body) |
 | `codegen/llvm/` | The LLVM backend ([`LLVM_BACKEND.md`](../plans/backlog/LLVM_BACKEND.md)), reached by `tests/internal/llvm-*.test.yo` alone: `writer.yo` (the interface a printer builds a module through; it refuses a misuse), `text.yo` (the module as IR text, and the spellings by clang version) |
 
 ## Subcommands and tools

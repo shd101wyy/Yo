@@ -1,0 +1,59 @@
+//! Functions the spine of the YIR printer prints by itself, called from ones
+//! it leaves, and the other way round (LOWERED_IR §8.2: a program may mix the
+//! two emitters function by function).
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+pick :: (fn(c : bool, a : i32, b : i32) -> i32)(cond(c => a, true => b));
+less :: (fn(a : u8, b : u8) -> bool)(a < b);
+/// A loop whose body has a local, a `break` and a `continue`.
+steps :: (fn(limit : u32) -> u32)({
+  (mut(n) : u32) = u32(0);
+  (mut(odd) : u32) = u32(0);
+  while(true, {
+    if(n >= limit, {
+      break;
+    });
+    next := n.wrapping_add(u32(1));
+    n = next;
+    if((next & u32(1)) == u32(0), {
+      continue;
+    });
+    odd = odd.wrapping_add(next);
+  });
+  odd
+});
+/// The old value is read before the store.
+swap_in :: (fn(p : &mut i32, v : i32) -> i32)({
+  before := p.*;
+  p.* = v;
+  before
+});
+read_ref :: (fn(r : &i64) -> i64)(r.*);
+Noisy :: struct(n : i32);
+impl(Noisy, Drop(drop : (fn(self : &mut Self) -> unit)(println(`drop ${self.n}`))));
+Wide :: struct(a : String, b : i64, c : Noisy);
+/// One root, two instances: each has a size and a drop of its own.
+choose :: (fn(generic(T : Type), c : bool, a : T, b : T) -> T)(cond(c => a, true => b));
+forget_one :: (fn(generic(T : Type), a : T, b : T) -> T)({
+  _gone := a;
+  b
+});
+main :: (fn() -> unit)({
+  println(`pick ${pick(true, i32(3), i32(4))} ${pick(false, i32(3), i32(4))}`);
+  println(`less ${less(u8(200), u8(100))} ${less(u8(100), u8(200))}`);
+  println(`steps ${steps(u32(10))}`);
+  (mut(x) : i32) = i32(7);
+  before := swap_in(&mut x, i32(8));
+  println(`swap ${before} ${x}`);
+  y := i64(-5);
+  println(`ref ${read_ref(&y)}`);
+  a := choose(true, Noisy(n : i32(1)), Noisy(n : i32(2)));
+  println(`chose ${a.n}`);
+  w := choose(false, Wide(a : `one`, b : i64(1), c : Noisy(n : i32(3))), Wide(a : `two`, b : i64(2), c : Noisy(n : i32(4))));
+  println(`chose ${w.a} ${w.b} ${w.c.n}`);
+  s := forget_one(`left`, `kept`);
+  n := forget_one(Noisy(n : i32(5)), Noisy(n : i32(6)));
+  println(`kept ${s} ${n.n}`);
+  println(`char ${choose(true, i32(9), i32(10))}`);
+});
+export(main);
