@@ -4751,7 +4751,7 @@ _hoist_resume_old :: (fn(e : &AstExpr, a_name : &String, through_ref : bool, nam
   )
 );
 /// `e` with every `return(x)` of this body (not of a nested literal)
-/// replaced by `{ __yo_cv_ret := x; <checks>; return(__yo_cv_ret) }`.
+/// replaced by `{ __yo_cv_ret := x; return({ <checks>; __yo_cv_ret }) }`.
 /// `.None` when `e` has no such `return`. A node rebuilt around a replaced
 /// `return` keeps its id, as `_check_yields_in`'s do: the verifier walks the
 /// body as written, typed through this spliced body (CV-1b).
@@ -4820,16 +4820,21 @@ _unit_expr :: (fn(at : &Token) -> AstExpr)(
 /// The name a coroutine's checked result is bound to.
 _CORO_RET :: "__yo_cv_ret";
 /// The statements that check the result `x` and complete with it:
-/// `__yo_cv_ret := x; <checks>; return(__yo_cv_ret)`.
+/// `__yo_cv_ret := x; return({ <checks>; __yo_cv_ret })`. The checks stand in
+/// the `return`'s value, as an `ensures`'s do, so they run after its drops of
+/// the body's locals (`emit_drops_before_exit_check` in
+/// src/codegen/exprs/return.yo). `x` stands outside it: it can suspend.
 _completion_stmts :: (fn(x : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &Option(AstExpr), at : &Token) -> ArrayList(AstExpr))({
   stmts := ArrayList(AstExpr).new();
   stmts.push(contract_typed_binding(&String.from(_CORO_RET), ret_ty, x, at));
+  checked := ArrayList(AstExpr).new();
   (ki : usize) = usize(0);
   while(ki < checks.len(), ki = (ki + usize(1)), {
-    stmts.push(_fresh_check(&checks(ki)));
+    checked.push(_fresh_check(&checks(ki)));
   });
+  checked.push(contract_synth_atom(&String.from(_CORO_RET), at));
   r_args := ArrayList(AstExpr).new();
-  r_args.push(contract_synth_atom(&String.from(_CORO_RET), at));
+  r_args.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), at), Rc.new(checked), false, Rc.clone(at.*))));
   stmts.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_RETURN), at), Rc.new(r_args), false, Rc.clone(at.*))));
   stmts
 });
