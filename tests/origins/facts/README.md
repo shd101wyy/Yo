@@ -43,6 +43,22 @@ outer origin). The pass rejects the first and the third; the second fails the ga
 `r01-loop-field-text-renamed` is `r01-loop-field-text` with its origin parameter named `q`: the tree checker
 accepts one and refuses the other, and both are right.
 
+Four right programs of 2026-12-25 are entry conditions of rule O2-d (a type definition names every origin it
+holds), which waits for B4 because the tree checker refuses them and the pass accepts them:
+`static-field-beside-named-origin` and `static-field-beside-generic-field` (P1), `member-self-result-assigned-twice`
+(P5) and `holder-copy-through-reference-returned` (P6). They cannot stand in `tests/origins/unsound/`, whose accept
+programs the tree checker must accept; here each has a `precision` row, so the gate fails if the pass refuses one.
+
+`fn-slot-hidden-lend` and `closure-slot-hidden-lend` are the slot half of the open S1 on a result written with a
+type variable: a function or a closure that lends its parameter fills a slot `Impl(Fn(x : &T) -> T)` at a `T` whose
+definition hides its origin. The tree checker accepts both. A closure literal has no written signature, so its body
+decides, and `closure-slot-hidden-lend-pos` is its accepted twin. A function is judged by its signature:
+`fn-slot-hidden-copy` copies what its parameter holds and is refused with `fn-slot-hidden-lend`, because the two are
+one type; the accepted twin is `fn-slot-named-copy-pos`, where the holder names its origin and the result is written
+over it (the tree checker refuses that one). On combined-11 the pass accepts the lending closure and has its entry
+for the two functions in the instance of the generic function, not at the call: the three fail the gate until the
+pass is right about them.
+
 ## `DISAGREEMENTS.tsv`
 
 One row for each difference that the rules below do not excuse. Columns, separated by tabs:
