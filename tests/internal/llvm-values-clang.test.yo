@@ -1,0 +1,105 @@
+//! The functions of `tests/llvm/values.yo`, answered by both backends. This
+//! file calls them, so the C backend compiles them; their lowered bodies are
+//! printed by the LLVM body printer (`src/codegen/llvm/`), compiled by each
+//! clang of `tests/llvm/clangs.yo` and called with the same numbers. The two
+//! lists of answers are one text.
+// wasm has no processes to spawn.
+pragma(Pragma.SkipWasm);
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+fs_file :: import("std/fs/file");
+{ remove_file } :: import("std/fs/dir");
+{ TempDir } :: import("std/fs/temp");
+{ Command } :: import("std/process/command");
+{ why_name } :: import("../../src/codegen/llvm/places.yo");
+{ print_body } :: import("../../src/codegen/llvm/control.yo");
+{ write_text } :: import("../../src/codegen/llvm/text.yo");
+{ new_printer } :: import("../llvm/bodies.yo");
+{ clangs, report } :: import("../llvm/clangs.yo");
+{ lower_file } :: import("../llvm/lower.yo");
+{ cases } :: import("../llvm/values.yo");
+/// The numbers each function is called with: from `_FIRST` up to `_END`.
+_FIRST :: i64(-3);
+_END :: i64(12);
+/// The C half: a call of each function with each number, one answer a line.
+_c_half :: (fn(names : &ArrayList(String)) -> String)({
+  mut(text) := String.from("#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n");
+  text.push_str(
+    "_Noreturn void __yo_ir_check_failed(const uint8_t* m, size_t n, const uint8_t* f, size_t k, uint32_t l, uint32_t c, uint32_t s, uint64_t a, uint64_t b) {\n  (void)s; (void)a; (void)b;\n  printf(\"%.*s (at %.*s:%u:%u)\\n\", (int)n, (const char*)m, (int)k, (const char*)f, l, c);\n  exit(3);\n}\n"
+  );
+  mut(calls) := String.new();
+  for(names, name => {
+    text.push_str(`int64_t ${name}(int64_t);\n`.as_str());
+    calls.push_str(`  for (int64_t n = ${_FIRST}; n < ${_END}; n++) printf("${name} %lld %lld\\n", (long long)n, (long long)${name}(n));\n`.as_str());
+  });
+  text.push_str(`int main(void) {\n${calls}  return 0;\n}\n`.as_str());
+  text
+});
+_lines :: (fn(text : &String) -> ArrayList(String))({
+  mut(all) := ArrayList(String).new();
+  for(text.lines(), line => all.push(line.to_owned()));
+  all
+});
+test("llvm values: the functions of values.yo give the C backend's answers", {
+  program := lower_file(&`tests/llvm/values.yo`, io);
+  assert(program.ok, "values.yo is not evaluated");
+  for(&program.faults, fault => println(fault));
+  assert(program.faults.is_empty(), "a body of values.yo is not lowered");
+  // The C backend's answers, and the LLVM module.
+  all := cases();
+  mut(p) := new_printer();
+  mut(names) := ArrayList(String).new();
+  mut(wanted) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < all.len(), i = (i + usize(1)), {
+    name := String.from(all(i).name);
+    run := all(i).run;
+    for(_FIRST .. _END, n => wanted.push_str(`${name} ${n} ${run(n)}\n`.as_str()));
+    mut(printed) := usize(0);
+    for(&program.bodies, body => {
+      if(body.name == name, {
+        printed = (printed + usize(1));
+        match(print_body(&mut p, body, name.as_str()), .Ok(_) => (), .Err(why) => assert(false, `${name} is not printed: ${why_name(why.why)}: ${why.detail}`));
+      });
+    });
+    assert(printed == usize(1), `${name} has ${printed} bodies`);
+    names.push(name);
+  });
+  assert(!names.is_empty(), "there is no case");
+  // Removed when it is dropped, once its three files are.
+  dir := io.await(TempDir.new(io)).unwrap();
+  half := `${dir.path()}/half.c`;
+  ir := `${dir.path()}/values.ll`;
+  exe := `${dir.path()}/values`;
+  io.await(fs_file.write_string(&half, _c_half(&names).as_str(), io)).unwrap();
+  tried := clangs(io);
+  for(&tried, clang => {
+    io.await(fs_file.write_string(&ir, write_text(&p.w, clang.major).as_str(), io)).unwrap();
+    for(&ArrayList(String).from([`-O0`, `-O2`]), level => {
+      what := `${clang.command} (LLVM ${clang.major}) ${level}`;
+      built := io.await(Command.new(clang.command.as_str()).arg(level.as_str()).arg("-Wno-override-module").arg(half.as_str()).arg(ir.as_str()).arg("-lm").arg("-o").arg(exe.as_str()).output(io)).unwrap();
+      assert(built.status.success(), report(&what, &built));
+      ran := io.await(Command.new(exe.as_str()).output(io)).unwrap();
+      assert(ran.status.success(), report(&what, &ran));
+      answers := String.from_bytes(ran.stdout.clone());
+      if(answers != wanted, {
+        theirs := _lines(&answers);
+        ours := _lines(&wanted);
+        for(ours.indices(), k => {
+          got := theirs.get(k).cloned().unwrap_or(String.new());
+          if(got != ours(k), {
+            println(`C: ${ours(k)}, LLVM: ${got}`);
+          });
+        });
+      });
+      assert(answers == wanted, `${what}: other answers than C's`);
+      println(`${what}: ${names.len()} functions, the same answers`);
+    });
+  });
+  io.await(remove_file(&half, io)).unwrap();
+  io.await(remove_file(&ir, io)).unwrap();
+  io.await(remove_file(&exe, io)).unwrap();
+  assert(!tried.is_empty(), "no clang was tried");
+});

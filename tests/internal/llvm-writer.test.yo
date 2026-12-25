@@ -38,11 +38,13 @@ import("std/math");
   FnAttr,
   BinaryOp,
   IntCompare,
+  DataPart,
   SwitchCase,
   f64_bits,
   Writer
 } :: import("../../src/codegen/llvm/writer.yo");
 { CLANG_FLOOR, SPELLINGS, Construct, spelling, write_text } :: import("../../src/codegen/llvm/text.yo");
+{ f32_bits } :: import("../../src/codegen/llvm/data.yo");
 { build_program } :: import("../llvm/program.yo");
 _slot :: (fn(ty : IrType) -> Slot)(Slot(ty : ty, abi : AbiAttr.None));
 _no_attrs :: (fn() -> ArrayList(FnAttr))(ArrayList(FnAttr).new());
@@ -95,19 +97,24 @@ test("llvm writer: symbols, constants of the file and declarations", {
   mut(w) := Writer.new();
   w.extern_data("stderr");
   w.extern_data("stderr");
-  w.bytes_data("a\"\\\n~".as_bytes(), usize(16));
+  text := w.bytes_data("a\"\\\n~".as_bytes(), usize(16));
   double_pair := w.array_type(usize(2), IrType.Double);
   empty := w.struct_type(&ArrayList(IrType).new());
   params := ArrayList(Slot).from([Slot(ty : double_pair, abi : AbiAttr.AlignStack(usize(8))), _slot(empty)]);
   sig := w.signature(&params, Slot(ty : I8, abi : AbiAttr.SignExt), true);
   f := w.declare_fn("9 lives", sig, &ArrayList(FnAttr).from([FnAttr.NoReturn, FnAttr.Cold]));
   assert(w.declare_fn("9 lives", sig, &ArrayList(FnAttr).from([FnAttr.NoReturn, FnAttr.Cold])) == f, "one symbol is one function");
+  // Bytes that are all 0 are not written out, and an address is where it is
+  // put, on a boundary of its own size or not.
+  zeros := DataPart.Bytes(ArrayList(u8).from([u8(0), u8(0), u8(0)]));
+  w.object_data(&ArrayList(DataPart).from([zeros, DataPart.Address(text), DataPart.Address(w.fn_address(f)), DataPart.Bytes(ArrayList(u8).from([u8(7),]))]), usize(8));
   nothing := w.signature(&ArrayList(Slot).new(), _slot(IrType.Void), true);
   w.declare_fn("a.$_Z", nothing, &_no_attrs());
   assert_eq(
     &write_text(&w, CLANG_FLOOR),
     &`@stderr = external global i8
 @.d1 = private constant [5 x i8] c"a\\22\\5C\\0A~", align 16
+@.d2 = private constant <{ [3 x i8], ptr, ptr, [1 x i8] }> <{ [3 x i8] zeroinitializer, ptr @.d1, ptr @"9 lives", [1 x i8] c"\\07" }>, align 8
 declare signext i8 @"9 lives"([2 x double] alignstack(8), {}, ...) nounwind noreturn cold
 declare void @a.$_Z(...) nounwind
 `
@@ -165,6 +172,18 @@ test("llvm writer: the bits of a double", {
   assert_eq(&f64_bits(f64(1.7976931348623157e308)), &u64(9218868437227405311));
   assert_eq(&f64_bits(-f64.INFINITY), &u64(18442240474082181120));
   assert_eq(&f64_bits(f64.NAN), &u64(9221120237041090560));
+});
+test("llvm writer: the bits of a single", {
+  assert_eq(&f32_bits(f32(1.0)), &u64(1065353216));
+  assert_eq(&f32_bits(f32(-0.1)), &u64(3184315597));
+  assert_eq(&f32_bits(f32(-0.0)), &u64(2147483648));
+  // The smallest subnormal, the largest one, the smallest normal, the largest.
+  assert_eq(&f32_bits(f32(1.0e-45)), &u64(1));
+  assert_eq(&f32_bits(f32(1.1754942e-38)), &u64(8388607));
+  assert_eq(&f32_bits(f32(1.17549435e-38)), &u64(8388608));
+  assert_eq(&f32_bits(f32(3.4028235e38)), &u64(2139095039));
+  assert_eq(&f32_bits(f32(-f64.INFINITY)), &u64(4286578688));
+  assert_eq(&f32_bits(f32(f64.NAN)), &u64(2143289344));
 });
 test("llvm writer: the text of the program is its golden, one text for every clang", {
   w := build_program(true);
@@ -234,6 +253,7 @@ _misuses :: (fn() -> ArrayList(_Misuse))(
       _Misuse(name : `narrow-constant`, message : `const_decimal in @f: -129 does not fit i8`),
       _Misuse(name : `no-number`, message : `const_decimal in @f: "12x" is no decimal integer`),
       _Misuse(name : `no-part`, message : `emit_extract in @f: { i64, i32 } has no part 2`),
+      _Misuse(name : `address-of-a-slot`, message : `object_data in @f: a part is an address no linker knows`),
       _Misuse(name : `two-signatures`, message : `declare_fn in @f: @f was declared with another signature or other attributes`),
       _Misuse(name : `function-and-data`, message : `extern_data in @f: @f is a function already`),
       _Misuse(name : `two-bodies`, message : `begin_fn in the module: @f has a body already`),
@@ -352,6 +372,10 @@ _misuse :: (fn(name : &str) -> unit)({
       pair := w.struct_type(&ArrayList(IrType).from([I64, I32]));
       loaded := w.emit_load(pair, null, usize(8));
       w.emit_extract(loaded, u32(2));
+    },
+    (name == "address-of-a-slot") => {
+      slot := w.emit_alloca(usize(4), usize(4));
+      w.object_data(&ArrayList(DataPart).from([DataPart.Address(slot),]), usize(8));
     },
     (name == "two-signatures") => {
       _declare(&mut w, "f", I64);
