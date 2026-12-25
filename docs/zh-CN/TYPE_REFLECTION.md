@@ -429,7 +429,7 @@ export(main);
   impl(generic(T : Type), where(T <: Total), Wrapper(T), Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field))));
   ```
 
-- 对裸类型变量 `T` 使用形式报 E0634：没有任何约束提供类型的字段。列在 `duck(T)` 中的参数改为在每次实例化时折叠。
+- 对裸类型变量 `T` 使用形式报 E0634：没有任何约束提供类型的字段。由 `duck(T)` 指出的参数改为在每次实例化时折叠。
 - 带有 `_` 私有字段的结构体只能在声明它的模块及同目录的兄弟模块中折叠（E0405）。形式写法不对（操作数没有借出、辅助函数不是具名函数、把结构体交给 `Type.variant_index`）报 E0636。
 
 ### 成对读取、复制与构造

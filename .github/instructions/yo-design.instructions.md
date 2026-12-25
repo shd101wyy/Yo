@@ -349,7 +349,7 @@ A method called on a value whose type is a type parameter is one of the methods 
 
 ## Operator traits use associated type Output
 
-All operator traits (Add, Sub, Mul, Div, Rem, BitAnd, BitOr, BitXor, Shl, Shr, Exponentiation, Neg, BitNot) declare `Output` as an **associated type**, not a parameter, as `Index` does. Binary traits take `Rhs` as a type parameter. Operands are BY VALUE, as in Rust's `Add::add(self, rhs)`; only `Eq`, `Ord`, `ComptimeEq` and `ComptimeOrd` borrow (`lhs : &Self, rhs : &Rhs`). An impl writes exactly the trait's modes and provides `Output` explicitly. Unary traits (Neg, BitNot) are parameterless; comptime variants add `where(Self <: Comptime, Self.Output <: Comptime)`.
+All operator traits (Add, Sub, Mul, Div, Rem, BitAnd, BitOr, BitXor, Shl, Shr, Exponentiation, Neg, BitNot) declare `Output` as an **associated type**, not a parameter, as `Index` does. Binary traits take `Rhs` as a type parameter. Operands are BY VALUE, as in Rust's `Add::add(self, rhs)`; only `Eq`, `Ord`, `ComptimeEq` and `ComptimeOrd` borrow (`lhs : &Self, rhs : &Rhs`). An impl writes exactly the trait's modes and provides `Output` explicitly. Unary traits (Neg, BitNot) are parameterless; comptime variants add `where(Self <: Comptime), where(Self.Output <: Comptime)`.
 
 ```yo
 Add :: (fn(comptime(Rhs) : Type) -> comptime(Trait))(
@@ -371,7 +371,8 @@ ComptimeAdd :: (fn(comptime(Rhs) : Type, where(Rhs <: Comptime)) -> comptime(Tra
   trait(
     Output : Type,
     (+) : (fn(comptime(lhs) : Self, comptime(rhs) : Rhs) -> comptime(Self.Output)),
-    where(Self <: Comptime, Self.Output <: Comptime)
+    where(Self <: Comptime),
+    where(Self.Output <: Comptime)
   )
 );
 ```

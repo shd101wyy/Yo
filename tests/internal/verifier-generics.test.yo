@@ -212,17 +212,17 @@ test("a duck performer is reported as checked per instantiation", {
   );
 });
 
-// VERDICTS-114 F3: a generic function's clause that does not evaluate is not
-// dropped. `claims_three` reads a supertrait's member through a subtrait
-// bound, which its definition cannot resolve (v0.2.89); its only clause is
-// false, and it was reported `ok — no obligations`. It is not proved: its
-// contract is asserted at run time, with the reason.
-test("a generic function's clause that does not evaluate is runtime-checked with the reason", {
+// VERDICTS-114 F3: the clause of `claims_three` reads a supertrait's member
+// through a subtrait bound. Until v0.2.94 it did not evaluate, was dropped, and
+// the function was reported `ok — no obligations`. It evaluates now; the walk
+// does not read `size` through the subtrait yet, so the false claim is asserted
+// at run time and never `ok`.
+test("a false clause over a supertrait's member is not proved", {
   if(!_have_z3(), {
     return(());
   });
   reports := _load_reports(
-    String.from("./tests/spec/fixtures/negative/generic-subtrait-clause-unevaluated.yo"),
+    String.from("./tests/spec/fixtures/negative/generic-supertrait-clause-false.yo"),
     io,
     true
   );
@@ -230,10 +230,9 @@ test("a generic function's clause that does not evaluate is runtime-checked with
   (mut(i) : usize) = usize(0);
   while(i < reports.len(), {
     rp := reports(i).clone();
-    if(rp.fn_id.ends_with(String.from(":31")), {
+    if(rp.fn_id.ends_with(String.from(":29")), {
       found = true;
       assert(rp.outcome == "runtime-checked", `claims_three is not proved, got: [${_reports_dump(&reports)}]`);
-      assert(rp.subset_construct.contains(String.from("does not evaluate at the function's own types")), `the report names the clause, got: [${_reports_dump(&reports)}]`);
     });
     i = (i + usize(1));
   });

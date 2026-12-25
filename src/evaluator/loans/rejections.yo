@@ -20,9 +20,10 @@
 { env } :: import("std/env");
 { eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_transparent_node } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_transparent_node } :: import("../../expr.yo");
 { YoError, primary_diagnostic_code } :: import("../../error.yo");
 { display_module_path } :: import("../../utils.yo");
+{ body_key } :: import("../../yir/body.yo");
 { Span, E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
 // Read once, at module init: every body and every rejection asks.
 (g_borrow_facts : bool) = env.var("YO_BORROW_FACTS").is_ok();
@@ -75,12 +76,6 @@ derive(_LoanBody, Clone);
 _report_module :: (fn(path : &String, ensures(!path.starts_with("auto-generated://") || (shown == "auto-generated"))) -> (shown : String))(
   if(path.starts_with("auto-generated://"), String.from("auto-generated"), display_module_path(path))
 );
-/// The key a report names a body by: its root node's position and id. The id
-/// joins the lines of one process only.
-_body_key :: (fn(root : &AstExpr, ensures(key.len() > usize(0))) -> (key : String))({
-  tok := ast_expr_token(root);
-  `${_report_module(&tok.*.module_path.*)}:${(usize(tok.*.row) + usize(1)).to_string()}:${(usize(tok.*.column) + usize(1)).to_string()}#${ast_expr_id(root).to_string()}`
-});
 _rejection_site :: (fn(r : &LoanRejection, ensures(site.len() > usize(0))) -> (site : String))(
   `${_report_module(&r.at.path)}:${(r.at.row + usize(1)).to_string()}:${(r.at.col + usize(1)).to_string()}`
 );
@@ -214,7 +209,7 @@ _body_line :: (fn(body : &_LoanBody, ensures(line.starts_with("[loan-facts] ")))
     .Some(code) => ` skip=failed:${code}`,
     .None => match(body.kind, .Abstract => String.from(" skip=abstract"), _ => String.new())
   );
-  `[loan-facts] ${_body_key(&body.root)} instance=${instance} checker=${checker}${_later_rejections(&body.rejections)} ${half}${skip}`
+  `[loan-facts] ${body_key(&body.root)} instance=${instance} checker=${checker}${_later_rejections(&body.rejections)} ${half}${skip}`
 });
 /// The code and the token of `err`'s first diagnostic.
 _first_rejection :: (fn(err : &YoError, ensures(first.is_none() || !err.diagnostics.is_empty())) -> (first : Option(LoanRejection)))(

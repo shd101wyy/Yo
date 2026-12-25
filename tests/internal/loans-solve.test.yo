@@ -13,6 +13,7 @@
 { assert } :: import("std/assert");
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { t_usize } :: import("../../src/types/creators.yo");
+{ t_reference } :: import("../../src/types/definitions.yo");
 {
   Body,
   BodyKey,
@@ -92,6 +93,12 @@ impl(
   local : (fn(self : &mut Self, kind : LocalKind, name : &str, positions : u32) -> LocalId)({
     l := self.b.add_local(kind, &t_usize(), .Some(String.from(name)), &_tok(self.row));
     self.counts.push(positions);
+    l
+  }),
+  /// A local of type `&usize`, with its one position.
+  local_ref : (fn(self : &mut Self, kind : LocalKind, name : &str) -> LocalId)({
+    l := self.b.add_local(kind, &t_reference(&t_usize(), false), .Some(String.from(name)), &_tok(self.row));
+    self.counts.push(u32(1));
     l
   }),
   /// A new named origin, which position `position` of `local` is.
@@ -579,6 +586,36 @@ _two_phase :: (fn(read_in_argument : bool) -> _Built)({
     c.bind(call);
     c.call(.None, &_l2(_mv(t0_), _mv(t1_)));
   });
+  c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// C2 and an operand that reads a number through a holder:
+/// `f(&mut x, h.*)`, or `f(&mut x, h)`.
+///
+/// ```text
+/// 2  h = ref(&, x)                       `h : &usize`
+/// 3  t0 = ref(&mut, x)  two-phase, until the call of row 3
+/// 3  call(f, move t0, copy h.* | copy h)
+/// ```
+_two_phase_holder :: (fn(reads_number : bool) -> _Built)({
+  mut(c) := _C.new("two_phase_holder", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  h := c.local_ref(LocalKind.Named, "h");
+  t0 := c.local(LocalKind.Temp, "t0", u32(1));
+  x_ := c.whole(x);
+  h_ := c.whole(h);
+  t0_ := c.whole(t0);
+  behind := c.deref(h, false);
+  call := c.label();
+  c.at(u32(1));
+  c.set(x);
+  c.at(u32(2));
+  c.ref_(h, false, x_);
+  c.at(u32(3));
+  c.ref2(t0, x_, call);
+  c.bind(call);
+  c.call(.None, &_l2(_mv(t0_), Operand.Copy(place : if(reads_number, behind, h_))));
   c.at(u32(4));
   c.ret();
   c.done()
@@ -2144,6 +2181,11 @@ test("loans solve: an access through a raw pointer reads the pointer", {
 });
 test("loans solve: C2, a two-phase operand is a shared loan until its call", {
   assert(_is(&_two_phase(false), Switches.all(), "E0910@2:C2"), "`f(&mut x, &x)` is not E0910 at the call");
+  // An operand that reads a number through a holder carries no origin: the
+  // holder has ended when the call begins. The holder itself as an operand
+  // is live at the activation.
+  assert(_accepted(&_two_phase_holder(true)), "`f(&mut x, h.*)`, the last use of `h`, is refused");
+  assert(_is(&_two_phase_holder(false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h)` is not E0911 at the call");
   assert(_accepted(&_two_phase(true)), "`x.push(x.len())` is refused");
   assert(_accepted(&_repoint_in_argument()), "a receiver re-pointed in an argument is refused (probe e3)");
 });

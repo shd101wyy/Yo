@@ -651,3 +651,23 @@ test("a recursive function with decreases and no contract is classed transparent
   uses := _report_at(&reports, usize(12));
   assert(uses.outcome == "ok", `uses proves through halves's definition, got '${uses.outcome}'`);
 });
+// A report's class follows the form of the body, as E0953 does, and not the
+// walk's outcome: a one-expression function that the walk cannot enter has no
+// baseline line, and must not fail for it
+// (issues/fixed/2026-12-25-the-verifier-report-calls-a-one-expression-definition-unspecified.md).
+test("a one-expression function outside the subset is its own definition, and a loop is not (no solver needed)", {
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/definition-the-walk-cannot-enter.yo"), io, true);
+  for([usize(19), usize(21)], row => {
+    mut(rp) := _report_at(&reports, row);
+    assert(rp.outcome == "outside-subset", `row ${row.to_string()} is outside the subset, got '${rp.outcome}'`);
+    cls := rp.spec_class.clone().unwrap_or(String.new());
+    assert(cls == "transparent", `row ${row.to_string()} is specified by its definition, got class '${cls}'`);
+    rp.baseline = Option(String).Some(String.from("absent"));
+    assert(!verify_report_is_failure(&rp), "a definition owes no baseline line");
+  });
+  mut(looped) := _report_at(&reports, usize(10));
+  looped_cls := looped.spec_class.clone().unwrap_or(String.new());
+  assert(looped_cls == "unspecified", `a loop is no definition, got class '${looped_cls}'`);
+  looped.baseline = Option(String).Some(String.from("absent"));
+  assert(verify_report_is_failure(&looped), "and it fails when the baseline file does not name it");
+});

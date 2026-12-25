@@ -52,8 +52,8 @@
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_carries_origin, get_all_some_types, type_has_no_open_some, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ EvalContext, current_forcing_def, enclosing_instance } :: import("../context.yo");
-{ positions, type_view } :: import("../loans/relate.yo");
+{ EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
+{ positions, type_view, open_variables } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
 { Body, BodyKind, LocalKind, Phase, Step, body_is_closed, token_position } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
@@ -72,7 +72,7 @@
 { lower_call } :: import("./calls.yo");
 { lower_aggregate } :: import("./aggregates.yo");
 { lower_builtin } :: import("./builtins.yo");
-{ lower_recorded, is_clause_check, lower_clause_check } :: import("./lowered.yo");
+{ lower_recorded, declare_clauses, declare_promise, note_citation, is_clause_check, lower_clause_check } :: import("./lowered.yo");
 { module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand } :: import("./roots.yo");
 { lower_suspend } :: import("./suspend.yo");
 // ---------------------------------------------------------------------------
@@ -410,7 +410,10 @@ _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, req
   reach := Reach.Head(kind : kind);
   match(
     kind,
-    .NoStep(_) => .Ok(lx.deliver_unit(node, want)),
+    .NoStep(_) => {
+      note_citation(lx, node);
+      .Ok(lx.deliver_unit(node, want))
+    },
     .NotSeen(_) => .Err(lx.fault("not-seen", `the head \`${head_of(node)}\` is one the builder never lowers`, node)),
     .Const(form) => match(form, .Unit => .Ok(lx.deliver_unit(node, want)), .SizeOf => lower_builtin(lx, node, reach, want), .AlignOf => lower_builtin(lx, node, reach, want), .TypeId => lower_builtin(lx, node, reach, want)),
     .Place(form) => match(form, .Path => lower_path(lx, node, form), .CaptureField => lower_path(lx, node, form), .StrByte => lower_builtin(lx, node, reach, want), .PtrRead => lower_builtin(lx, node, reach, want)),
@@ -747,7 +750,8 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
             slots.*.items.get(i).cloned(),
             .Some(sig) => {
               read := lx.definition_slot(.Some(i), &sig, &variable_slot_type(&v));
-              _l := try(lx.declare_param(&v, &read));
+              l := try(lx.declare_param(&v, &read));
+              declare_promise(lx, l, i, &sig);
             },
             .None => {
               _l := try(lx.declare(&v, LocalKind.Param));
@@ -867,6 +871,7 @@ _walk :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stm
     },
     .None => ()
   );
+  declare_clauses(lx);
   try(lx.signature_done());
   root := Rc.clone(lx.spec.root);
   if(lx.spec.kind == BodyKind.Init, {
@@ -877,6 +882,10 @@ _walk :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stm
   });
   try(scope_end_drops(lx, &root));
   lx.leave_scopes(usize(0));
+  // The walk added the last row, a cited lemma's or a loop's.
+  if(!lx.lost_clause, {
+    lx.b.record_clauses();
+  });
   // The body's own `return` is the root's: no reason stands for it.
   at_end := lx.node_prov(&root);
   _s := lx.ret(at_end);
@@ -999,6 +1008,41 @@ _holds_opaque :: (fn(body : &Body, ensures(!holds || (body.stmts.len() > usize(0
   });
   opaque
 });
+/// Whether `t` names a variable with nothing behind it that is not the
+/// future of an `io.async` instance: a type variable bound to nothing, or
+/// an `Impl(...)` with no hidden type. A hidden type is read for the
+/// variables it names in turn (a closure that captured the parameter).
+_names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (get_all_some_types(t).len() > usize(0)))) -> (open : bool))({
+  mut(work) := ArrayList(TypeValue).new();
+  work.push(Rc.clone(t.*));
+  // The variables whose hidden type is read already: it may name them.
+  mut(seen) := ArrayList(String).new();
+  while(work.len() > usize(0), {
+    match(
+      work.pop(),
+      .Some(part) => {
+        somes := get_all_some_types(&part);
+        (mut(i) : usize) = usize(0);
+        while(i < somes.len(), i = (i + usize(1)), {
+          chain_end := resolution_chain_end(&somes(i));
+          if(is_some_type(&chain_end) && await_graph_instance_of(&chain_end).is_none(), {
+            return(true);
+          });
+          match(
+            &somes(i),
+            Rc(.SomeT({ id : id })) => if(!seen.contains(id), {
+              seen.push(id.clone());
+              work.push(chain_end);
+            }),
+            _ => ()
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+  false
+});
 /// Hand the pass's half `half` of the line of the body rooted at `root` to
 /// the record of the checker's rejections (`loan_body_set_pass`), and count
 /// it (`pass: accept`, `pass: reject`, `pass: skip:<why>`). `loans` is the
@@ -1023,8 +1067,10 @@ _give_half :: (fn(root : &AstExpr, loans : &Option(String), text : String, rejec
 });
 /// Under what a built body whose locals are not closed is counted:
 /// "skipped: abstract trial" when a local's type names an open type
-/// variable, a binder bound to nothing; "skipped: unresolved Impl" when
-/// every open variable is an `Impl(...)` whose hidden type is not known yet.
+/// variable, a binder bound to nothing, or a parameter's type an
+/// `Impl(...)`, which each caller binds; "skipped: unresolved Impl" when
+/// every open variable is an `Impl(...)` in a local that is no parameter
+/// and whose hidden type is not known yet (listed by the survey).
 /// That one is no trial: a function that binds the result of its own
 /// recursive call (`_r := f(n - i32(1))` with `f` returning `Impl(Fn…)`)
 /// types the local before its own hidden type is known. The walk is
@@ -1033,6 +1079,11 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
   mut(work) := ArrayList(TypeValue).new();
   (mut(l) : usize) = usize(0);
   while(l < body.locals.len(), l = (l + usize(1)), {
+    // An `Impl(...)` in a parameter's type is the caller's: the function
+    // is instantiated for each argument, and this body is its trial.
+    if((body.locals(l).kind == LocalKind.Param) && _names_type_variable_or_impl(&body.locals(l).ty), {
+      return(String.from("skipped: abstract trial"));
+    });
     work.push(Rc.clone(body.locals(l).ty));
   });
   mut(seen) := ArrayList(String).new();
@@ -1066,10 +1117,34 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
   });
   String.from("skipped: unresolved Impl")
 });
-/// Lower the body `spec` describes, validate it and count it; then the
-/// literal bodies its walk reached, each as a body of its own. Under
-/// `YO_BORROW_FACTS` the loans pass judges each (`report_body`), and
-/// `loans` says which record of the checker's takes its half (`_give_half`).
+/// Whether a parameter of `body` is typed over a type variable bound to
+/// nothing that a type ARGUMENT names: `self : &Tag(T)` in a member of
+/// `impl(generic(T : Type), Tag(T), …)`. Such a body is the definition's
+/// trial, as one whose parameter has a field of type `T` is, but
+/// `body_is_closed` reads a struct through its fields and `Tag` has none of
+/// type `T`, so the body counts as closed. relate.yo's `open_variables`
+/// reads the arguments; a variable it finds is judged as `_open_reason`
+/// judges one (`_names_type_variable`).
+_trial_by_argument :: (fn(body : &Body, ensures(!trial || (body.locals.len() > usize(0)))) -> (trial : bool))({
+  (mut(l) : usize) = usize(0);
+  while(l < body.locals.len(), l = (l + usize(1)), {
+    if(body.locals(l).kind == LocalKind.Param, {
+      named := match(open_variables(&body.locals(l).ty), .Ok(vs) => vs, .Err(_) => ArrayList(TypeValue).new());
+      (mut(v) : usize) = usize(0);
+      while(v < named.len(), v = (v + usize(1)), {
+        if(_names_type_variable(&named(v)), {
+          return(true);
+        });
+      });
+    });
+  });
+  false
+});
+/// Lower the body `spec` describes, validate it and count it; then, unless
+/// it is a trial, the literal bodies its walk reached, each as a body of its
+/// own. Under `YO_BORROW_FACTS` the loans pass judges each (`report_body`),
+/// and `loans` says which record of the checker's takes its half
+/// (`_give_half`).
 _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Option(String), ensures(g_counted >= old(g_counted))) -> unit)({
   // No position of an earlier body's stop is read as this one's.
   _stale := unlowered_at_take();
@@ -1087,8 +1162,13 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
           return(());
         }
       );
+      // A trial's literals wait with it: an instance's walk reaches them again
+      // with its own types. No other walk reaches those of a body that is open
+      // by an unresolved `Impl(...)` alone, and each is judged by its own.
+      open_by := if(built.body.closed, String.new(), _open_reason(&built.body));
+      trial := (_trial_by_argument(&built.body) || (open_by == "skipped: abstract trial"));
       (mut(i) : usize) = usize(0);
-      while(i < built.literals.len(), i = (i + usize(1)), {
+      while(!trial && (i < built.literals.len()), i = (i + usize(1)), {
         _lower_and_count(&built.literals(i), infos, loans);
       });
       (mut(e) : usize) = usize(0);
@@ -1099,8 +1179,28 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
         _count(built.events(e).clone());
       });
       cond(
+        trial => {
+          _count(String.from("skipped: abstract trial"));
+          if(borrow_facts_on(), {
+            _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None);
+          });
+        },
         !built.body.closed => {
-          _count(_open_reason(&built.body));
+          if(g_survey, {
+            eprintln(`[yir] skipped unresolved Impl: body ${_key_text(&spec.root)}`);
+          });
+          // A dump shows such a body as `open`, with the local whose type
+          // names the bare `Impl(...)`: it is not lowered, and what keeps
+          // it open is read there.
+          wanted := g_dump.clone();
+          match(
+            wanted,
+            .Some(name) => if((name.len() == usize(0)) || built.body.name.find(&name).is_some(), {
+              eprintln(dump_body(&built.body));
+            }),
+            .None => ()
+          );
+          _count(open_by);
           if(borrow_facts_on(), {
             _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None);
           });
@@ -1396,7 +1496,9 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     std_path : ctx.std_path.clone(),
     func_value : fb.func_value.clone(),
     instance_fn : instance_fn,
-    def_fn_ty : match(definition, .Some(d) => if(is_function_type(&d), Option(TypeValue).Some(d), Option(TypeValue).None), .None => Option(TypeValue).None)
+    def_fn_ty : match(definition, .Some(d) => if(is_function_type(&d), Option(TypeValue).Some(d), Option(TypeValue).None), .None => Option(TypeValue).None),
+    signature_fn : own_id,
+    erased : in_ghost_context(ctx)
   );
   _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).Some(enclosing_instance(ctx)));
 });

@@ -1,0 +1,239 @@
+//! The aborts of the checked operators on the C interop types, and of the
+//! narrow fixed-width operations that were not checked. Each case re-runs this
+//! test binary with `YO_C_INT_PROBE` and `YO_C_INT_OP` set (the runner's `YO_TEST_INDEX` is
+//! inherited, so the child runs the same test), and the child does the one
+//! operation that must not return
+//! (issues/fixed/2026-12-24-arithmetic-on-the-c-integer-types-is-not-checked.md).
+pragma(Pragma.AllowUnsafe);
+// wasm has no processes to spawn.
+pragma(Pragma.SkipWasm);
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ env, current_exe } :: import("std/env");
+{ ArrayList } :: import("std/collections/array-list");
+{ Command } :: import("std/process/command");
+{ exit, _Exit } :: import("std/libc/stdlib");
+{ signal, SIGABRT } :: import("std/libc/signal");
+{
+  CHAR_BIT,
+  CHAR_MIN,
+  CHAR_MAX,
+  SHRT_MIN,
+  SHRT_MAX,
+  USHRT_MAX,
+  INT_MIN,
+  INT_MAX,
+  UINT_MAX,
+  LONG_MIN,
+  LONG_MAX,
+  ULONG_MAX,
+  LLONG_MIN,
+  LLONG_MAX,
+  ULLONG_MAX
+} :: import("std/libc/limits");
+_add_msg :: "integer addition overflow (at ";
+_sub_msg :: "integer subtraction overflow (at ";
+_mul_msg :: "integer multiplication overflow (at ";
+_neg_msg :: "integer negation overflow (at ";
+_zero_msg :: "integer division or remainder by zero (at ";
+_min_msg :: "integer division or remainder by zero (MIN / -1) (at ";
+/// Run the signed operation `op` on the bounds of `T`; returning at all is the
+/// failure.
+_signed_probe :: (
+  fn(
+    generic(T : Type),
+    op : String,
+    lo : T,
+    hi : T,
+    one : T,
+    where(T <: (Add(T)(Output := T), Sub(T)(Output := T), Mul(T)(Output := T), Div(T)(Output := T), Rem(T)(Output := T), Neg(Output := T), Eq(T), Copy))
+  ) -> unit
+)({
+  zero := (one - one);
+  two := (one + one);
+  neg_one := (zero - one);
+  r := cond(
+    (op == "add-high") => (hi + one),
+    (op == "add-low") => (lo + neg_one),
+    (op == "sub-low") => (lo - one),
+    (op == "sub-high") => (hi - neg_one),
+    (op == "mul-high") => (hi * two),
+    (op == "mul-min") => (lo * neg_one),
+    (op == "neg") => -lo,
+    (op == "div-zero") => (hi / zero),
+    (op == "rem-zero") => (hi % zero),
+    (op == "div-min") => (lo / neg_one),
+    (op == "rem-min") => (lo % neg_one),
+    true => zero
+  );
+  if(r == zero, println("returned 0"), println("returned"));
+});
+_unsigned_probe :: (
+  fn(
+    generic(T : Type),
+    op : String,
+    hi : T,
+    one : T,
+    where(T <: (Add(T)(Output := T), Sub(T)(Output := T), Mul(T)(Output := T), Div(T)(Output := T), Rem(T)(Output := T), Eq(T), Copy))
+  ) -> unit
+)({
+  zero := (one - one);
+  two := (one + one);
+  r := cond(
+    (op == "add-high") => (hi + one),
+    (op == "sub-low") => (zero - one),
+    (op == "mul-high") => (hi * two),
+    (op == "mul-square") => (hi * hi),
+    (op == "div-zero") => (hi / zero),
+    (op == "rem-zero") => (hi % zero),
+    true => zero
+  );
+  if(r == zero, println("returned 0"), println("returned"));
+});
+_char_probe :: (fn(op : String) -> unit)({
+  lo := char(CHAR_MIN);
+  hi := char(CHAR_MAX);
+  one := char(1);
+  zero := (one - one);
+  two := (one + one);
+  r := cond(
+    (op == "add-high") => (hi + one),
+    (op == "sub-low") => (lo - one),
+    (op == "mul-high") => (hi * two),
+    // Signed `char` has no `-MIN`; unsigned `char` has no `-1`.
+    (op == "neg") => cond((CHAR_MIN < int(0)) => -lo, true => -one),
+    (op == "div-zero") => (hi / zero),
+    (op == "rem-zero") => (hi % zero),
+    true => zero
+  );
+  if(r == zero, println("returned 0"), println("returned"));
+});
+_shift_probe :: (fn(generic(T : Type), one : T, count : int) -> unit)({
+  r := unsafe(__yo_op_bit_left_shift(one, count));
+  _ := r;
+  println("returned");
+});
+_probe :: (fn(ty : String, op : String) -> unit)(
+  cond(
+    (ty == "char") => _char_probe(op),
+    (ty == "short") => _signed_probe(op, SHRT_MIN, SHRT_MAX, short(1)),
+    (ty == "ushort") => _unsigned_probe(op, USHRT_MAX, ushort(1)),
+    (ty == "int") => _signed_probe(op, INT_MIN, INT_MAX, int(1)),
+    (ty == "uint") => _unsigned_probe(op, UINT_MAX, uint(1)),
+    (ty == "long") => _signed_probe(op, LONG_MIN, LONG_MAX, long(1)),
+    (ty == "ulong") => _unsigned_probe(op, ULONG_MAX, ulong(1)),
+    (ty == "longlong") => _signed_probe(op, LLONG_MIN, LLONG_MAX, longlong(1)),
+    (ty == "ulonglong") => _unsigned_probe(op, ULLONG_MAX, ulonglong(1)),
+    (ty == "u8") => _unsigned_probe(op, u8.MAX, u8(1)),
+    (ty == "u16") => _unsigned_probe(op, u16.MAX, u16(1)),
+    (ty == "u32") => _unsigned_probe(op, u32.MAX, u32(1)),
+    (ty == "usize") => _unsigned_probe(op, usize.MAX, usize(1)),
+    (ty == "i8") => _signed_probe(op, i8.MIN, i8.MAX, i8(1)),
+    (ty == "i16") => _signed_probe(op, i16.MIN, i16.MAX, i16(1)),
+    (ty == "shift-int") => _shift_probe(int(1), int(size_of(int)) * CHAR_BIT),
+    (ty == "shift-long") => _shift_probe(long(1), int(size_of(long)) * CHAR_BIT),
+    (ty == "shift-ushort") => _shift_probe(ushort(1), int(16)),
+    true => println("unknown probe")
+  )
+);
+// Spawn this binary again as the probe `ty` `op` and require the abort.
+_expect_abort :: (fn(ty : &str, op : &str, message : &str, io : Io) -> Impl(Future(unit)))({
+  exe := current_exe().unwrap().to_string();
+  mut(cmd) := Command.new(exe.as_str()).env("YO_C_INT_PROBE", ty).env("YO_C_INT_OP", op);
+  what := `${ty} ${op}`;
+  expected := String.from(message);
+  io.async({ cmd, what, expected, io }(e : Io) => {
+    out := e.await(cmd.output(io)).unwrap();
+    stderr := String.from_bytes(out.stderr.clone());
+    report := `${what}: ${stderr}`;
+    // The probe left from its SIGABRT handler, so `abort()` is what ended it.
+    assert(match(out.status.code(), .Some(c) => (c == i32(SIGABRT)), .None => false), report.as_str());
+    assert(stderr.contains(expected.clone()), report.as_str());
+    assert(stderr.contains(`c-int-arithmetic-abort.test.yo:`), report.as_str());
+  })
+});
+// A probe leaves from its `SIGABRT` handler, with the signal's number as its
+// exit code, so no core is dumped. A core of this binary holds the main
+// thread's whole stack: through a piped `core_pattern`, which ignores
+// `ulimit -c`, one probe then took 10 s to die with `YO_MAIN_STACK_MB=4096`
+// (the arm64 CI job), and 138 ms with an 8 MB stack
+// (issues/fixed/2026-12-25-the-c-int-abort-tests-time-out-writing-core-dumps.md).
+_leave_without_a_core :: (fn(sig : int) -> unit)({
+  unsafe(_Exit(sig));
+});
+/// The child's half: with the variables set, run the probe and exit cleanly if
+/// it returns, so the parent sees the missing abort.
+_run_probe_if_asked :: (fn() -> unit)(
+  match(
+    env.var("YO_C_INT_PROBE"),
+    .Ok(ty) => {
+      _ := unsafe(signal(SIGABRT, _leave_without_a_core));
+      _probe(ty, env.var("YO_C_INT_OP").unwrap());
+      unsafe(exit(int(0)));
+    },
+    .Err(_) => ()
+  )
+);
+test("signed C types abort on overflow, a zero divisor and MIN / -1", {
+  _run_probe_if_asked();
+  (types : Array(&(str, static), usize(4))) = ["short", "int", "long", "longlong"];
+  mut(i) := usize(0);
+  while(i < usize(4), i = (i + usize(1)), {
+    ty := types(i);
+    io.await(_expect_abort(ty, "add-high", _add_msg, io));
+    io.await(_expect_abort(ty, "add-low", _add_msg, io));
+    io.await(_expect_abort(ty, "sub-low", _sub_msg, io));
+    io.await(_expect_abort(ty, "sub-high", _sub_msg, io));
+    io.await(_expect_abort(ty, "mul-high", _mul_msg, io));
+    io.await(_expect_abort(ty, "mul-min", _mul_msg, io));
+    io.await(_expect_abort(ty, "neg", _neg_msg, io));
+    io.await(_expect_abort(ty, "div-zero", _zero_msg, io));
+    io.await(_expect_abort(ty, "rem-zero", _zero_msg, io));
+    io.await(_expect_abort(ty, "div-min", _min_msg, io));
+    io.await(_expect_abort(ty, "rem-min", _min_msg, io));
+  });
+});
+test("unsigned C types abort on overflow and a zero divisor", {
+  _run_probe_if_asked();
+  (types : Array(&(str, static), usize(4))) = ["ushort", "uint", "ulong", "ulonglong"];
+  mut(i) := usize(0);
+  while(i < usize(4), i = (i + usize(1)), {
+    ty := types(i);
+    io.await(_expect_abort(ty, "add-high", _add_msg, io));
+    io.await(_expect_abort(ty, "sub-low", _sub_msg, io));
+    io.await(_expect_abort(ty, "mul-high", _mul_msg, io));
+    io.await(_expect_abort(ty, "mul-square", _mul_msg, io));
+    io.await(_expect_abort(ty, "div-zero", _zero_msg, io));
+    io.await(_expect_abort(ty, "rem-zero", _zero_msg, io));
+  });
+});
+test("char aborts on overflow and a zero divisor", {
+  _run_probe_if_asked();
+  io.await(_expect_abort("char", "add-high", _add_msg, io));
+  io.await(_expect_abort("char", "sub-low", _sub_msg, io));
+  io.await(_expect_abort("char", "mul-high", _mul_msg, io));
+  io.await(_expect_abort("char", "neg", _neg_msg, io));
+  io.await(_expect_abort("char", "div-zero", _zero_msg, io));
+  io.await(_expect_abort("char", "rem-zero", _zero_msg, io));
+});
+test("a shift count of the width aborts on a C type", {
+  _run_probe_if_asked();
+  io.await(_expect_abort("shift-int", "shl", "shift count out of range: 32 not in [0, 32) (at ", io));
+  io.await(_expect_abort("shift-ushort", "shl", "shift count out of range: 16 not in [0, 16) (at ", io));
+  io.await(_expect_abort("shift-long", "shl", "shift count out of range: ", io));
+});
+test("narrow fixed-width multiplication and MIN / -1 abort", {
+  _run_probe_if_asked();
+  (types : Array(&(str, static), usize(4))) = ["u8", "u16", "u32", "usize"];
+  mut(i) := usize(0);
+  while(i < usize(4), i = (i + usize(1)), {
+    ty := types(i);
+    io.await(_expect_abort(ty, "mul-high", _mul_msg, io));
+    io.await(_expect_abort(ty, "mul-square", _mul_msg, io));
+  });
+  io.await(_expect_abort("i8", "div-min", _min_msg, io));
+  io.await(_expect_abort("i8", "rem-min", _min_msg, io));
+  io.await(_expect_abort("i16", "div-min", _min_msg, io));
+  io.await(_expect_abort("i16", "rem-min", _min_msg, io));
+});

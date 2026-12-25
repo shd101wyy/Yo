@@ -24,7 +24,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_DROP } :: import("../../expr.yo");
 {
-  emitted_block_statements,
+  is_stripped_statement,
   expr_info_early_return_only_deferred_drop_expressions,
   has_any_control_flow,
   is_fnonce_capture_drop,
@@ -171,7 +171,7 @@ scope_end_drops :: (
 /// out. The caller assigns the result before, and calls
 /// `Lower.leave_scopes(depth)` and emits its `return` or `jump` after.
 exit_drops :: (
-  fn(lx : &mut Lower, exit : &AstExpr, depth : usize, requires(depth <= lx.scopes.len(), lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, exit : &AstExpr, depth : usize, requires((depth <= lx.scopes.len()) && (lx.scopes.len() > usize(0))), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
 )({
   own := match(lx.info_opt(exit), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
   (mut(o) : usize) = usize(0);
@@ -414,7 +414,7 @@ lower_scoped :: (
     node : &AstExpr,
     kind : RegionKind,
     want : Want,
-    requires(kind != RegionKind.Body, lx.scopes.len() > usize(0)),
+    requires((kind != RegionKind.Body) && (lx.scopes.len() > usize(0))),
     ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))
   ) -> (r : Result(Lowered, Stop))
 )({
@@ -450,9 +450,12 @@ _out_of_region :: (
 /// (`scope_end_drops`) and the storage ends of its locals.
 ///
 /// The statements are the ones the evaluator kept
-/// (`emitted_block_statements`), up to the first with no record or that
-/// always exits: nothing after it runs. A statement that is not the last is
-/// lowered for its effect and ends with `statement_end`. The block's value
+/// (`is_stripped_statement` names the others), up to the first with no
+/// record or that always exits: nothing after it runs. A statement that is
+/// not the last is lowered for its effect and ends with `statement_end`,
+/// which is given the statement as the program wrote it
+/// (`Lower.written_statements`): `unsafe(f(g().as_str()));` ends its
+/// temporary at the `unsafe`, where the emitter does. The block's value
 /// leaves through `want`, as `lower_scoped` has it.
 lower_block :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
@@ -460,7 +463,17 @@ lower_block :: (
   ty := try(lx.type_of(node));
   no_value := (is_unit_type(&ty) || is_never_type(&ty));
   home := try(_home_of(lx, node, want, no_value));
-  stmts := emitted_block_statements(match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()));
+  all := match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  written := lx.written_statements(node);
+  stmts := ArrayList(AstExpr).new();
+  sites := ArrayList(AstExpr).new();
+  (mut(j) : usize) = usize(0);
+  while(j < all.len(), j = (j + usize(1)), {
+    if(!is_stripped_statement(ast_expr_id(&all(j))), {
+      stmts.push(Rc.clone(&all(j)));
+      sites.push(Rc.clone(&written(j)));
+    });
+  });
   _r := lx.open_region(RegionKind.Block, node);
   (mut(got) : Lowered) = Lowered.Done;
   (mut(i) : usize) = usize(0);
@@ -476,7 +489,7 @@ lower_block :: (
       },
       true => {
         try(lower_effect(lx, &stmt));
-        try(statement_end(lx, node, &stmt, &stmts(i + usize(1)), first));
+        try(statement_end(lx, node, &sites(i), &sites(i + usize(1)), first));
       }
     );
     stop = exits;

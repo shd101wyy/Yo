@@ -243,14 +243,14 @@ y := identity(true); // 类型推断：y: bool
 add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> T)(x + y);
 ```
 
-`duck(T, ...)` 子句与 `where(...)` 写在一起，列出若干类型参数：函数体对它们的使用改为在每次实例化时检查，
-正如契约模型之前所有泛型函数体那样；这些参数的 `where` 约束仍然适用。函数签名、类型构造器签名和 `impl`
-头部都接受它（`impl(generic(T : Type), duck(T), Soa(T), ...)`）。每一项都必须是该签名声明的类型参数：
+`duck(T)` 子句与 `where(...)` 写在一起，每个类型参数写一个：函数体对它所指参数的使用改为在每次实例化时
+检查；该参数的 `where` 约束仍然适用。函数签名、类型构造器签名和 `impl`
+头部都接受它（`impl(generic(T : Type), duck(T), Soa(T), ...)`）。它所指的必须是该签名声明的类型参数：
 `generic(...)` 中的类型参数或 `comptime(T) : Type` 参数。值参数、值或 origin 参数、未声明的名字、空的
 `duck()` 以及 trait 成员的 `Self` 都报 E0629。`duck` 具有传染性：在定义处检查的函数体不能把自己的类型
-变量传给被调用方的 `duck` 参数（E0634）；调用方要把该变量列入自己的 `duck(...)`。以 `duck` 参数为接收者的
+变量传给被调用方的 `duck` 参数（E0634）；调用方要为该变量写上自己的 `duck(...)`。以 `duck` 参数为接收者的
 blanket impl（`impl(generic(U : Type), duck(U), U, ...)`）不向在定义处检查的函数体提供任何东西：这样的函数体要把
-该 impl 的 trait 声明为约束（`where(T <: Tr)`），若是固有成员，则把它的类型变量列入自己的 `duck(...)`。
+该 impl 的 trait 声明为约束（`where(T <: Tr)`），若是固有成员，则为它的类型变量写上自己的 `duck(...)`。
 
 ```yo
 { println } :: import("std/fmt");
@@ -353,7 +353,7 @@ compare_and_add :: (
 （`A <: Add(A)`），这个约束会在 `A` 绑定之后检查：
 
 ```yo
-sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item := A), A <: Add(A))) -> A)(
+sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item := A)), where(A <: Add(A))) -> A)(
   it.fold(zero, (acc, x) => (acc + x))
 );
 total := sum(list.into_iter(), i32(0)); // A = i32

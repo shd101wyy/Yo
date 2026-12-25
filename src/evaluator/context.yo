@@ -238,12 +238,12 @@ LoopBodyCtx :: struct(
   /// `continue` (a way back to its condition).
   break_states : ArrayList(LoopFlowSnapshot),
   continue_states : ArrayList(LoopFlowSnapshot),
-  /// The `invariant(...)` clause of a `for` loop's head (VERDICTS-123 ruling
-  /// 4), `.None` for any other loop. The clause may name what the loop's
+  /// The `invariant(...)` clauses of a `for` loop's head (VERDICTS-123 ruling
+  /// 4), empty for any other loop. A clause may name what the loop's
   /// binder binds, so it is evaluated where the binder is in scope: at the
   /// `.Some(binder)` arm of the `match` the `for` desugared to
   /// (`evaluate_match`), over the scope the loop stands in plus the binder.
-  for_clause : Option(AstExpr)
+  for_clauses : ArrayList(AstExpr)
 );
 derive(LoopBodyCtx, Clone);
 // ---------------------------------------------------------------------------
@@ -2763,7 +2763,7 @@ classify_pending_def :: (fn(e : &AstExpr, index : usize) -> Option(PendingDef))(
     true => Option(PendingDef).None
   )
 );
-/// The target type argument of `derive([generic(...)], [where(...)], T,
+/// The target type argument of `derive([generic(...)], [where(...)]..., T,
 /// Trait...)` — the argument `evaluate_derive` evaluates as the target — when
 /// at least one trait argument follows it.
 _derive_target :: (fn(e : &AstExpr) -> Option(AstExpr))(
@@ -2774,7 +2774,7 @@ _derive_target :: (fn(e : &AstExpr) -> Option(AstExpr))(
       if(match(dargs.get(ti).cloned(), .Some(a) => ast_expr_is_fn_call_of(&a, BK_GENERIC, .None), .None => false), {
         ti = (ti + usize(1));
       });
-      if(match(dargs.get(ti).cloned(), .Some(a) => ast_expr_is_fn_call_of(&a, BK_WHERE, .None), .None => false), {
+      while(match(dargs.get(ti), .Some(a) => ast_expr_is_fn_call_of(a, BK_WHERE, .None), .None => false), {
         ti = (ti + usize(1));
       });
       cond(
@@ -3446,22 +3446,6 @@ adopt_resolved_definition :: (fn(env : &Environment, var : &Variable, module_fra
   );
   idx
 });
-/// The right-hand side of `name`'s module-level definition while nothing has
-/// forced it. Reading it forces nothing.
-unforced_definition_rhs :: (fn(name : &String, module_path : &String, ensures(r.is_none() || _active_walk_for(module_path).is_some())) -> (r : Option(AstExpr)))(
-  match(
-    _active_walk_for(module_path),
-    .Some(walk) => match(
-      _find_def_by_name(&walk.*.defs, name, false),
-      .Some(def) => cond(
-        match(def.*.state(), .Unforced => true, _ => false) => match(def.*.expr(), Rc(.FnCall(_, _, Rc(pair), _, _)) => pair.get(usize(1)).cloned(), Rc(.Atom(_, _)) => .None),
-        true => .None
-      ),
-      .None => .None
-    ),
-    .None => .None
-  )
-);
 /// The identifier-miss hook (§4.2). `module_path` is the identifier TOKEN's
 /// module path — the module whose definitions the name can refer to (a macro
 /// expanded elsewhere still names its definition site's module).
@@ -4243,27 +4227,6 @@ impl_forcible_field_at :: (fn(index : usize, label : &String) -> Option(ImplPend
     found
   })
 );
-/// The value written for the member `label` of the innermost impl in flight,
-/// when that impl is on a type with the head `head` and nothing has forced the
-/// member. Reading it forces nothing.
-unforced_sibling_member_value :: (fn(head : &String, label : &String, ensures(r.is_none() || (impl_in_flight_len() > usize(0)))) -> (r : Option(AstExpr)))({
-  depth := impl_in_flight_len();
-  if(depth == usize(0), {
-    return(.None);
-  });
-  index := (depth - usize(1));
-  if(!g_impls_in_flight.with({ index, head : &head.* }(xs) => ((index < xs.len()) && (type_head_name_for_impl_forcing(&xs(index).receiver_ty) == head.*))), {
-    return(.None);
-  });
-  match(
-    impl_forcible_field_at(index, label),
-    .Some(field) => cond(
-      match(field.state, .Unforced => true, _ => false) => match(&field.colon_expr, Rc(.FnCall(_, _, Rc(pair), _, _)) => pair.get(usize(1)).cloned(), Rc(.Atom(_, _)) => .None),
-      true => .None
-    ),
-    .None => .None
-  )
-});
 /// The DIRECT field at impl argument `top_index`, if that argument is a
 /// pending colon pair — `impl_direct_field_at`'s INDEX.
 impl_direct_field_index_at :: (fn(index : usize, top_index : usize) -> Option(usize))(
@@ -4425,7 +4388,7 @@ fn_def_site_applies :: (fn(site : &FnDefSite, env : &Environment) -> bool)(
 );
 /// Record the id the function whose body `ctx` evaluates is published under
 /// (`FuncOrAsyncBlockCtx.published_fn_id`).
-set_published_fn_id :: (fn(ctx : &mut EvalContext, fn_id : &String) -> unit)({
+set_published_fn_id :: (fn(ctx : &mut EvalContext, fn_id : &String, ensures(match(&ctx.is_evaluating_function_body_or_async_block, .Some(published_in) => published_in.published_fn_id.is_some(), .None => true))) -> unit)({
   match(
     ctx.is_evaluating_function_body_or_async_block.clone(),
     .Some(fb) => {
@@ -4735,7 +4698,6 @@ export(
   truncate_module_walks,
   truncate_forcing_stack,
   resolve_pending_definition,
-  unforced_definition_rhs,
   adopt_resolved_definition,
   ImplFieldState,
   ImplPendingField,
@@ -4753,7 +4715,6 @@ export(
   impl_in_flight_field_phase_a_at,
   impl_in_flight_ctx_copy_at,
   impl_in_flight_len,
-  unforced_sibling_member_value,
   sync_in_flight_ctx_at,
   _mutate_impl_in_flight_at,
   _in_flight_env_at,

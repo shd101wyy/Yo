@@ -63,7 +63,7 @@
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_temp_variable_name } :: import("../../utils.yo");
+{ is_temp_variable_name, is_hidden_local_name } :: import("../../utils.yo");
 { lookup_arm_entry_drops, lookup_destructure_lends } :: import("../../pattern.yo");
 { consuming_destructure_source_at, variable_is_reference_binding } :: import("../utils.yo");
 { CastKind, Callee, DropWhy, LocalId, LocalKind, Operand, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt } :: import("../../yir/body.yo");
@@ -139,7 +139,7 @@ _spells_origin :: (fn(lx : &mut Lower, rhs : &AstExpr, ensures(!spells || !ast_e
 /// program did not write (`written` false) bind nothing.
 _declare_bound :: (fn(lx : &mut Lower, node : &AstExpr, v : &Variable, written : bool, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(lx.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop)))({
   info := try(lx.info(node));
-  if(!is_temp_variable_name(&info.env().module_path().*, &v.*.*.name), {
+  if(!is_temp_variable_name(&info.env().module_path().*, &v.*.*.name) && !is_hidden_local_name(&v.*.*.name), {
     return(if(written, lx.declare(v, LocalKind.Named), lx.declare_inferred(v, LocalKind.Named)));
   });
   l := lx.hidden(LocalKind.Hidden, &variable_slot_type(v), &v.*.*.token);
@@ -197,7 +197,7 @@ _drop_now :: (
 /// evaluator put a reference value there (`a = m`, which it rewrote to
 /// `a`'s re-point).
 _store_reference :: (
-  fn(lx : &mut Lower, node : &AstExpr, dest : PlaceId, slot : &TypeValue, rhs : &AstExpr, lends : bool, requires(lx.scopes.len() > usize(0), usize(dest) < lx.b.body.places.len()), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, dest : PlaceId, slot : &TypeValue, rhs : &AstExpr, lends : bool, requires((lx.scopes.len() > usize(0)) && (usize(dest) < lx.b.body.places.len())), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   rhs_ty := try(lx.type_of(rhs));
   if(!lends || are_types_compatible_exact(&rhs_ty, slot), {
@@ -433,7 +433,7 @@ _part_step :: (fn(source : &TypeValue, label : &String, ensures(match(step, .Som
 /// source is bound as its `&` reborrow. A `_` that takes nothing has no
 /// local.
 _bind_parts :: (
-  fn(lx : &mut Lower, node : &AstExpr, pattern : &AstExpr, src : PlaceId, parts : &ArrayList(RuntimeDestructuring), requires(lx.scopes.len() > usize(0), usize(src) < lx.b.body.places.len()), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, pattern : &AstExpr, src : PlaceId, parts : &ArrayList(RuntimeDestructuring), requires((lx.scopes.len() > usize(0)) && (usize(src) < lx.b.body.places.len())), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   src_ty := try(_type_of_place(lx, src, pattern));
   p := lx.node_prov(node);

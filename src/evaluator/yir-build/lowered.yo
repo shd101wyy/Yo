@@ -53,6 +53,7 @@
   ast_expr_token,
   projection_call_tail_mode,
   BF_DOT,
+  BF_GHOST,
   BF_PANIC,
   BF_SOURCE_LOCATION,
   BF_TRY,
@@ -66,8 +67,11 @@
   BK_INIT_ASSIGN
 } :: import("../../expr.yo");
 { is_contract_exit_name, lookup_clause_check } :: import("../../expr-info.yo");
-{ t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ CheckFail, CheckKind, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
+{ TypeValue, origin_parts, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ is_function_type } :: import("../../types/guards.yo");
+{ BodyKind, CheckFail, CheckKind, ClauseId, LocalId, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
+{ ensures_spliced_flags, is_lemma_fn, requires_enforced_flags } :: import("../builtins/contracts.yo");
+{ get_func_decreases_expr, get_func_ensures_exprs, get_func_param_type_exprs, get_func_requires_exprs, has_func_assumed_body } :: import("../types/function.yo");
 { Lower, Lowered, Stop, Want, lower, lower_effect, lower_place, lower_value } :: import("./walk.yo");
 { lower_const } :: import("./places.yo");
 { lower_scoped } :: import("./drops.yo");
@@ -313,6 +317,143 @@ lower_recorded :: (
   .Ok(got)
 });
 // ---------------------------------------------------------------------------
+// The clauses the signature writes
+// ---------------------------------------------------------------------------
+/// Give the body the clauses its function's signature writes, in written
+/// order (`Signature.clauses`), and say when the function is `assumed()`. A
+/// signature has one order, `requires`, `ensures`, `decreases`; another is
+/// an error. They are read by the definition's id (`_signature_id`), so an
+/// instance has its definition's clauses, and a literal that takes its
+/// contract from a trait's member has the member's. A body that is no
+/// function's has none, and a function's without an id does not say that its
+/// rows are complete.
+///
+/// `runs` is the splice's own answer (`requires_enforced_flags`,
+/// `ensures_spliced_flags`). A clause about the steps of a generator or a
+/// coroutine does not run in this body: its checks are in the literal's.
+declare_clauses :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.clauses.len() >= old(lx.b.body.signature.clauses.len()))) -> unit)({
+  id := match(
+    _signature_id(lx),
+    .Some(registered) => registered,
+    .None => {
+      if(lx.spec.kind == BodyKind.Function, lx.lose_clause());
+      return(());
+    }
+  );
+  if(has_func_assumed_body(&id), {
+    lx.b.assume();
+  });
+  pre := get_func_requires_exprs(&id);
+  pre_runs := requires_enforced_flags(&pre, lx.spec.erased, &lx.infos);
+  for(pre.indices(), i => {
+    _c := lx.b.add_clause(.Requires, ast_expr_id(&pre(i)), &ast_expr_token(&pre(i)), pre_runs(i));
+  });
+  post := get_func_ensures_exprs(&id);
+  post_runs := ensures_spliced_flags(&post, lx.spec.erased, &lx.infos);
+  for(post.indices(), i => {
+    _c := lx.b.add_clause(.Ensures, ast_expr_id(&post(i)), &ast_expr_token(&post(i)), post_runs(i));
+  });
+  match(
+    get_func_decreases_expr(&id),
+    .Some(measure) => {
+      _c := lx.b.add_clause(.Decreases, ast_expr_id(&measure), &ast_expr_token(&measure), false);
+    },
+    .None => ()
+  );
+});
+/// The id under which the signature of the body's function is registered
+/// (`BodySpec.signature_fn`, else its own function value's). In an instance
+/// it is the definition's. `.None` for a body that is no function's.
+_signature_id :: (fn(lx : &Lower, ensures(lx.spec.signature_fn.is_none() || id.is_some())) -> (id : Option(String)))(
+  match(
+    &lx.spec.signature_fn,
+    .Some(registered) => .Some(registered.clone()),
+    .None => match(&lx.spec.func_value, .Some(Rc(.FuncVal(data, _))) => .Some(data.*.*.func_id.clone()), _ => .None)
+  )
+);
+/// Whether a value of type `ty` carries a refinement's promise: `ty` is a
+/// `refine(T, p)`, refers to one, or has one among its elements, its type
+/// arguments or its fields. What a raw pointer points at is not asked.
+_is_refined :: (fn(ty : &TypeValue, ensures(!refined || !is_function_type(ty))) -> (refined : bool))({
+  mut(work) := ArrayList(TypeValue).new();
+  work.push(Rc.clone(ty.*));
+  mut(seen) := HashSet(String).new();
+  while(work.len() > usize(0), {
+    next := work.remove(work.len() - usize(1));
+    parts := origin_parts(&next);
+    for(parts.*.items.indices(), i => work.push(Rc.clone(parts.*.items(i))));
+    match(
+      &next,
+      Rc(.RefineT(_, predicate)) => if(predicate.len() > usize(0), {
+        return(true);
+      }),
+      Rc(.Reference(pointee, _, _)) => work.push(Rc.clone(pointee.*)),
+      Rc(.ValueSlot(held)) => work.push(Rc.clone(held.*)),
+      Rc(.Struct({ id : id, field_types : fields })) => if(id.is_empty() || seen.insert(id.clone()), {
+        for(fields.*.*.items.indices(), i => work.push(Rc.clone(fields.*.*.items(i))));
+      }),
+      Rc(.EnumT({ id : id, variant_fields : variants })) => if(id.is_empty() || seen.insert(id.clone()), {
+        for(variants.*.*.items.indices(), v => {
+          for(variants.*.*.items(v).*.items.indices(), i => work.push(Rc.clone(variants.*.*.items(v).*.items(i))));
+        });
+      }),
+      _ => ()
+    );
+  });
+  false
+});
+/// Give the body the promise of its parameter `param`, the `i`-th label of
+/// the function type, whose slot there is `slot`: a row when the slot is
+/// refined (`_is_refined`). The local's own type has no refinement left. Its
+/// caller owes the promise and the body uses it. Called in the order of the
+/// parameters and before `declare_clauses`, which is the written order.
+declare_promise :: (
+  fn(
+    lx : &mut Lower,
+    param : LocalId,
+    i : usize,
+    slot : &TypeValue,
+    requires((usize(param) < lx.b.body.locals.len()) && (lx.b.body.locals(usize(param)).kind == LocalKind.Param)),
+    ensures(lx.b.body.signature.clauses.len() >= old(lx.b.body.signature.clauses.len()))
+  ) -> unit
+)({
+  if(!_is_refined(slot), {
+    return(());
+  });
+  declared := match(_signature_id(lx), .Some(id) => get_func_param_type_exprs(&id).get(i).cloned(), .None => .None);
+  node := match(&declared, .Some(.Some(e)) => ast_expr_id(e), _ => ast_expr_id(&lx.spec.root));
+  at := Rc.clone(lx.b.body.locals(usize(param)).decl);
+  _c := lx.b.add_refinement(param, node, &at);
+});
+/// Give the body the fact of the lemma that the specification statement
+/// `node` cites: `ghost(lem(…))`, or `ghost(k := lem(…))`, which names the
+/// lemma's ghost value. The evaluator allows a lemma's call in no other
+/// place of a body. Any other specification leaves no row.
+note_citation :: (fn(lx : &mut Lower, node : &AstExpr, ensures(lx.b.body.signature.clauses.len() >= old(lx.b.body.signature.clauses.len()))) -> unit)({
+  if(!ast_expr_is_fn_call_of(node, BF_GHOST, Option(usize).Some(usize(1))), {
+    return(());
+  });
+  steps := _args_of(node);
+  bound := if(ast_expr_is_fn_call_of(&steps(usize(0)), BK_INIT_ASSIGN, Option(usize).Some(usize(2))), _args_of(&steps(usize(0))), steps);
+  cited := Rc.clone(bound(bound.len() - usize(1)));
+  callee := match(&cited, Rc(.FnCall(_, func, _, _, _)) => lx.info_opt(func), Rc(.Atom(_, _)) => return(()));
+  is_lemma := match(callee, .Some(info) => match(info.value(), .Some(Rc(.FuncVal(data, _))) => is_lemma_fn(&data.*.func_id), _ => false), .None => false);
+  if(is_lemma, {
+    _c := lx.b.add_clause(.Lemma, ast_expr_id(&cited), &ast_expr_token(&cited), false);
+  });
+});
+/// The clause of the body's signature whose predicate is the node `clause`,
+/// if the signature has it: a check in a generator's body is of a clause of
+/// the function around it.
+_clause_id :: (fn(lx : &Lower, clause : ExprId, ensures(match(id, .Some(c) => (lx.b.body.signature.clauses(usize(c)).node == clause), .None => true))) -> (id : Option(ClauseId)))({
+  for(lx.b.body.signature.clauses.indices(), i => {
+    if(lx.b.body.signature.clauses(i).node == clause, {
+      return(.Some(u32(i)));
+    });
+  });
+  .None
+});
+// ---------------------------------------------------------------------------
 // A clause that runs
 // ---------------------------------------------------------------------------
 /// Whether `node` is the guard a contract clause's run-time check was
@@ -351,7 +492,7 @@ _check_fail :: (
     _ => return(.Err(lx.fault("clause-check", `the message of a check is no constant`, guard)))
   );
   location := match(says.get(usize(1)).cloned(), .Some(site) => Option(Operand).Some(try(lower_value(lx, &site))), .None => Option(Operand).None);
-  .Ok(CheckFail(clause : clause, message : message, location : location, shown : .None))
+  .Ok(CheckFail(clause : clause, message : message, location : location, shown : .None, id : _clause_id(lx, clause)))
 });
 /// Forget the variables declared from the local `first` on. An `ensures` is
 /// checked at each exit, from copies whose tokens are one: a pattern in it
@@ -405,4 +546,4 @@ lower_clause_check :: (
   );
   .Ok(lx.deliver_unit(node, want))
 });
-export(lower_recorded, is_clause_check, lower_clause_check);
+export(lower_recorded, declare_clauses, declare_promise, note_citation, is_clause_check, lower_clause_check);

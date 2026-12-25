@@ -4960,7 +4960,6 @@ _format_generic_impl_signature :: (fn(entry : &GenericImplEntry) -> String)({
     parts.push(`generic(${fa_parts.join(", ")})`);
   });
   if(entry.where_constraint_some_types.len() > usize(0), {
-    w_parts := ArrayList(String).new();
     (wi : usize) = usize(0);
     while(wi < entry.where_constraint_some_types.len(), {
       w_name := match(
@@ -4973,10 +4972,9 @@ _format_generic_impl_signature :: (fn(entry : &GenericImplEntry) -> String)({
         .Some(wt) => type_to_string(&wt),
         .None => String.from("")
       );
-      w_parts.push(`${w_name} <: ${w_trait}`);
+      parts.push(`where(${w_name} <: ${w_trait})`);
       wi = (wi + usize(1));
     });
-    parts.push(`where(${w_parts.join(", ")})`);
   });
   parts.push(type_to_string(&entry.receiver_type_pattern));
   if(_type_name_for_doc(&entry.trait_type).len() > usize(0), {
@@ -6693,8 +6691,8 @@ _impl_self_result_origin_wall :: (fn(actual : &TypeValue, receiver_ty : &TypeVal
   hidden := nominal_has_hidden_origin(receiver_ty);
   .Err(
     dyn(
-      Box.new(
-        with_code(
+      Box.new({
+        signature_err := with_code(
           format_error_message_with_help(
             name_tok,
             `Type "${shown}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}" returns \`${type_to_string(&fn_result_slot(&declared))}\`, and \`Self\` holds a reference whose origin the impl header ${if(hidden, String.from("does not name"), String.from("leaves elided"))}. A caller that knows only the trait takes the result to borrow nothing of the call, and this member could lend its parameter \`${label}\` through it.`,
@@ -6707,8 +6705,10 @@ _impl_self_result_origin_wall :: (fn(actual : &TypeValue, receiver_ty : &TypeVal
             )
           ),
           E_ORIGIN_MISMATCH
-        )
-      )
+        );
+        note_signature_rejection(&signature_err);
+        signature_err
+      })
     )
   )
 });
@@ -8268,7 +8268,7 @@ _collect_impl_where_constraints :: (
     out_traits : &mut ArrayList(TypeValue)
   ) -> Result(unit, AnyError)
 )({
-  try(check_where_clause_form(where_expr));
+  try(check_where_clause_form(where_expr, false));
   where_args := match(
     where_expr,
     Rc(.FnCall(_, _, Rc(wa), _, _)) => wa.clone(),

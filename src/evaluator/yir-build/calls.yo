@@ -338,7 +338,7 @@ _lend :: (
     is_mut : bool,
     node : &AstExpr,
     lends : &mut _Lends,
-    requires(lx.scopes.len() > usize(0), usize(place) < lx.b.body.places.len()),
+    requires((lx.scopes.len() > usize(0)) && (usize(place) < lx.b.body.places.len())),
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Operand, Stop)
 )({
@@ -423,7 +423,7 @@ _lower_ref_arg :: (
     i : usize,
     slot : &TypeValue,
     lends : &mut _Lends,
-    requires(lx.scopes.len() > usize(0), i < args.len()),
+    requires((lx.scopes.len() > usize(0)) && (i < args.len())),
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Operand, Stop)
 )({
@@ -510,7 +510,7 @@ _lower_args :: (
     args : &ArrayList(AstExpr),
     slots : &ArrayList(TypeValue),
     lends : &mut _Lends,
-    requires(lx.scopes.len() > usize(0), slots.len() <= args.len()),
+    requires((lx.scopes.len() > usize(0)) && (slots.len() <= args.len())),
     ensures(match(&r, .Ok(operands) => (operands.len() == args.len()), .Err(_) => true))
   ) -> (r : Result(ArrayList(Operand), Stop))
 )({
@@ -1110,7 +1110,7 @@ _lower_alias :: (
     slots : &ArrayList(TypeValue),
     args : &ArrayList(AstExpr),
     want : Want,
-    requires(lx.scopes.len() > usize(0), slots.len() <= args.len()),
+    requires((lx.scopes.len() > usize(0)) && (slots.len() <= args.len())),
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({
@@ -1237,6 +1237,15 @@ _origins_are_bound :: (fn(written : &TypeValue, labels : &SharedList(String), en
   });
   true
 });
+/// Whether the slot `inst` of an impl's member is a reference where the
+/// trait's slot `written` is one, and none where the trait writes `Self`.
+_is_taken_as :: (fn(written : &TypeValue, inst : &TypeValue, ensures(!same || !t_slot_is_borrow(written) || t_slot_is_borrow(inst))) -> (same : bool))(
+  cond(
+    t_slot_is_borrow(written) => (t_slot_is_borrow(inst) && (t_slot_is_mut_ref(written) == t_slot_is_mut_ref(inst))),
+    match(&step_base(written), Rc(.SomeT({ name : n })) => (n.* == "Self"), _ => false) => !t_slot_is_borrow(inst),
+    true => true
+  )
+);
 /// The signature the caller at `node` reads the method `value` by, when the
 /// method is a trait's: the member as the bound writes it where the receiver
 /// is typed by a type parameter (`v.nxt()` with `where(S <: Src(T))` is `->
@@ -1245,8 +1254,13 @@ _origins_are_bound :: (fn(written : &TypeValue, labels : &SharedList(String), en
 /// elided result holds all that its parameters hold. `sig` is the call's
 /// instantiated signature and `label` the member's name.
 ///
-/// `.None` keeps the impl's signature: the method is no trait's, or a name
-/// the member uses has no binding here.
+/// `.None` keeps the impl's signature: the method is no trait's, the impl
+/// takes a parameter another way than the trait writes it, a name the member
+/// uses has no binding here, or the trait's member names a binder of the impl
+/// besides `Self`. `impl(generic(p : Origin), Keep(p), Sink(&(i64, p))(…))`
+/// ties what `take(self : &mut Self, arg : &(i64, p))` stores to the receiver,
+/// and `Self` bound to `Keep(p)`'s type at the call would be a variable of
+/// its own: the impl's `self : &mut Keep(p)` says both.
 _trait_signature :: (
   fn(
     lx : &mut Lower,
@@ -1286,13 +1300,21 @@ _trait_signature :: (
   if(match(&step_base(&t_slot_pointee(&slots(usize(0)))), Rc(.SomeT({ name : n })) => (n.* != "Self"), _ => true), {
     return(.None);
   });
+  // An impl on a `Copy` type may take by value what the trait writes `&Self`:
+  // its own signature is what the operands meet.
+  (mut(p) : usize) = usize(0);
+  while(p < slots.len(), p = (p + usize(1)), {
+    if(!_is_taken_as(&slots(p), &insts(p)), {
+      return(.None);
+    });
+  });
   self_ty := step_base(&t_slot_pointee(&insts(usize(0))));
   labels := match(&written, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
   impl_own := match(&get_func_type(def), Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
   scope := if(through_bound, Option(EvalValue).None, Option(EvalValue).Some(Rc.clone(value)));
   mut(entries) := ArrayList(TypeArg).new();
   _push_impl_origins(lx, node, &scope, &written, &labels, &mut entries);
-  if(!_origins_are_bound(&written, &labels, &entries), {
+  if(!_origins_are_bound(&written, &labels, &entries) || (!through_bound && !entries.is_empty()), {
     return(.None);
   });
   binders := _binders_of(&written);
@@ -1306,6 +1328,9 @@ _trait_signature :: (
       if(match(own.get(k), .Some(l) => (l == name), .None => false), {
         mine = Option(usize).Some(k);
       });
+    });
+    if(!through_bound && mine.is_none() && (name != "Self") && _is_spelled(&written, &name), {
+      return(.None);
     });
     bound := match(
       mine,
@@ -1568,7 +1593,7 @@ _call_dyn :: (
     member : &TypeValue,
     args : &ArrayList(AstExpr),
     want : Want,
-    requires(lx.scopes.len() > usize(0), args.len() > usize(0)),
+    requires((lx.scopes.len() > usize(0)) && (args.len() > usize(0))),
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({

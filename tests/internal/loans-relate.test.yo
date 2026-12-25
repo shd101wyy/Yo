@@ -542,6 +542,23 @@ test("§3 a field's positions: a mark inside what a type variable is bound to is
   slot := mark(&t, "#0.0");
   _same(_part_of(&_option("option_bound", &slot, _one(&slot)), TypeStep.Payload(variant : usize(1), at : usize(0))), "[0 ][1 ]", "`&T` in `Option(&T)`");
 });
+test("§3 a field's positions: a mark that came with what replaced a type variable is another instance's", {
+  // The payload of `Option(&T)` read at the instance: `T` is `S(&str)` there,
+  // spelled out, and brings the mark that `S`'s field has.
+  mark :=
+    (fn(pointee : &TypeValue, text : &(str, static)) -> TypeValue)(
+      Rc.new(TypeValueNode.Reference(pointee : Rc.clone(pointee), mutable : false, origin : Rc.new(TypeValueNode.OriginSet(places : shared_list(_strs(text)), is_elided : true))))
+    );
+  held := mark(&t_i32(), "#0.0");
+  s := _struct("s_put", "S", "ctor_s_put", "v", _one(&held), _one(&held), false);
+  t := t_with_resolution(&t_some_t(&String.from("T"), usize(1)), &s);
+  _same(_part_of(&_option("option_put", &mark(&s, "#0.0"), _one(&mark(&t, "#0.0"))), TypeStep.Payload(variant : usize(1), at : usize(0))), "[0 ][1 ]", "`&S(&str)` in `Option(&T)`");
+  // `Pair(A, B)` at `A := &i32`, `B := &S(&i32)`: `S`'s mark names the first
+  // position of the first argument, which the shape around it is not.
+  pair := _struct("pair_put", "Pair", "ctor_pair_put", "a b", _two(&held, &mark(&s, "#1.0")), _two(&held, &mark(&s, "#0.0")), false);
+  _same(_part_of(&pair, TypeStep.Field(at : usize(0))), "[0 ]", "a is A's");
+  _same(_part_of(&pair, TypeStep.Field(at : usize(1))), "[1 ][0 2 ]", "b's own is B's; what S holds is not told from A by its shape alone");
+});
 test("§3 a field's positions: a closure that returns a `T` may hold what `T` holds", {
   r := _ref(&t_i32(), "p");
   g := _struct("g_t", "G", "ctor_g", "f", _one(&_box(&t_dyn_simple(_one(&t_trait_simple(&String.from("Fn")))))), _one(&r), false);

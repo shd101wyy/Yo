@@ -381,8 +381,8 @@ contracted body is proved against the member's contract once, in its own task.
   F3): a generic function's clause is soft-evaluated at its own types, and one that fails was dropped, so a
   function whose only clause read a supertrait's member through a subtrait bound was `ok — no obligations`. The
   failure now rides the task (`VerifyTask.clause_failure`) and the driver reports `subset-error` with the error;
-  `tests/spec/fixtures/negative/generic-subtrait-clause-unevaluated.yo`. Reading the supertrait's member through the
-  subtrait bound is v0.2.89 (LH-3).
+  `tests/spec/fixtures/negative/generic-supertrait-clause-false.yo`. Since v0.2.94 that clause evaluates, and a clause
+  that uses a member no bound provides is E0634, so no fixture reaches the report any more.
 - **What stays outside:** a member whose trait declares no clause; a `duck(...)` body, now reported as "checked at
   each instantiation, not proved at its definition" instead of an untyped body; laws a bound states without a
   member call; a struct handler (the struct subset, S5).

@@ -1,0 +1,35 @@
+{ println } :: import("std/fmt");
+// requires(a, b) in a comment stays as written.
+clamp :: (
+  fn(
+    x : i32,
+    lo : i32,
+    hi : i32,
+    requires(
+      // The interval is not empty.
+      lo <= hi,
+      "lo is above hi", // the caller's mistake
+      x > i32(-1000), // far below
+      x < i32(1000),
+    ),
+    ensures(r >= lo, r <= hi)
+  ) -> (r : i32)
+)(cond((x < lo) => lo, (x > hi) => hi, true => x));
+pick :: (fn(generic(T : Type, U : Type), a : &T, _b : &U, where(T <: (Clone, Runtime), U <: Clone), duck(T, U)) -> T)(a.clone());
+Pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));
+derive(generic(A : Type, B : Type), Pair(A, B), where(A <: Clone, B <: Clone), Clone);
+impl(generic(A : Type, B : Type), where(A <: Clone, B <: Clone), Pair(A, B), first : (fn(self : &Self) -> A)(self.a.clone()));
+walk :: (fn(i : u32, j : u32, decreases(i, j)) -> u32)(
+  cond((i == u32(0)) => j, (j == u32(0)) => walk(i - u32(1), u32(1)), true => walk(i, j - u32(1)))
+);
+main :: (fn() -> unit)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(3), i = (i + i32(1)), invariant(i >= i32(0), i <= i32(3)), decreases(i32(3) - i), {
+    println("requires(a, b)");
+  });
+  println(clamp(i32(5), i32(0), i32(3)));
+  println(pick(&i32(1), &i32(2)));
+  println(Pair(i32, i32)(a : i32(1), b : i32(2)).first());
+  println(walk(u32(1), u32(1)));
+});
+export(main);

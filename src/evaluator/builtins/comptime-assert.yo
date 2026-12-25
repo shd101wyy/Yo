@@ -8,6 +8,7 @@
   AstExpr,
   ast_expr_token,
   ast_expr_id,
+  ast_expr_is_atom,
   ast_expr_to_string
 } :: import("../../expr.yo");
 {
@@ -28,11 +29,12 @@
 { TypeValue } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
 { is_unit_type } :: import("../../types/guards.yo");
-{ is_bool_type } :: import("../../types/guards.yo");
+{ is_bool_type, is_str_type, is_comptime_string_type } :: import("../../types/guards.yo");
 { format_error_message } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { AnyError } :: import("std/error");
 { witness_as_bool_note } :: import("../utils.yo");
+{ clause_head_of_check, condition_type_error, message_type_error } :: import("../clause-message.yo");
 /// The text of the evaluated message argument `msg`, empty when it has no value.
 _assert_message_text :: (fn(msg : &AstExpr, ctx : &EvalContext, ensures(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(msg)).is_some() || (r.len() == usize(0)))) -> (r : String))(
   match(
@@ -52,6 +54,27 @@ _assert_message_text :: (fn(msg : &AstExpr, ctx : &EvalContext, ensures(expr_inf
     .None => String.from("")
   )
 );
+/// The message a `requires` carries, the third argument of its check, is a
+/// `&str`. Its type is judged wherever the check is; its value is read on
+/// failure only.
+_check_clause_message_type :: (fn(check : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(r.is_ok() || !ast_expr_is_atom(check))) -> (r : Result(unit, AnyError)))({
+  message := match(check, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(2)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
+  match(
+    &message,
+    .Some(msg) => {
+      evaluated := try(evaluate_expression_raw(msg, env, ctx));
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+        .Some(info) => if(!is_str_type(&info.ty()) && !is_comptime_string_type(&info.ty()), {
+          return(.Err(message_type_error(msg, &info.ty())));
+        }),
+        .None => ()
+      );
+    },
+    .None => ()
+  );
+  .Ok(())
+});
 /// Raise the assertion failure, using the optional second argument as the
 /// message. Shared by the executing path and the validation path — a
 /// `comptime_assert` whose condition is a CONCRETE `false` is a failure in
@@ -137,6 +160,7 @@ evaluate_comptime_assert :: (
           arg_info_opt,
           .Some(ai) => {
             if(!is_bool_type(&ai.ty()) && !is_unknown_val(match(ai.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal))), {
+              match(clause_head_of_check(expr), .Some(head) => return(.Err(condition_type_error(&arg_expr, &head, &ai.ty()))), .None => ());
               return(
                 .Err(
                   dyn(
@@ -175,6 +199,7 @@ evaluate_comptime_assert :: (
       },
       .None => ()
     );
+    try(_check_clause_message_type(expr, env, ctx));
     // Return type: use expectedType if provided; else unit.
     (ret_type : TypeValue) = match(
       &ctx.expected_type,
@@ -238,6 +263,9 @@ evaluate_comptime_assert :: (
     }
   );
   if(!is_bool_val(&arg_val), {
+    if(!is_bool_type(&arg_info.ty()), {
+      match(clause_head_of_check(expr), .Some(head) => return(.Err(condition_type_error(&arg_expr, &head, &arg_info.ty()))), .None => ());
+    });
     return(
       .Err(
         dyn(
@@ -253,6 +281,13 @@ evaluate_comptime_assert :: (
   });
   bool_val := match(arg_val, Rc(.BoolVal(b)) => b, _ => false);
   if(bool_val, {
+    // The message of a `requires` that holds is typed, and not run: a second
+    // condition written there is not one more thing the check reads.
+    was_executing := ctx.is_executing;
+    ctx.is_executing = false;
+    typed := _check_clause_message_type(expr, env, ctx);
+    ctx.is_executing = was_executing;
+    try(typed);
     // Assertion passed — return unit.
     out_info := new_expr_info(env, t_unit());
     out_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));

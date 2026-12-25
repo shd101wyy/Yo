@@ -22,7 +22,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, open_variables, positions, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bound_flows, bound_stores, open_variables, positions, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type } :: import("../../types/guards.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
@@ -749,6 +749,29 @@ _cell_stores :: (fn(d : &mut _Derive, c : &_Call, params : &ArrayList(TypeValue)
     });
   });
 });
+/// What the callee may store of one type variable in another, for what the
+/// bounds of its signature `sig` say (`bound_flows`).
+_bound_stores :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  flows := match(bound_flows(&_slots_of(sig), &c.bindings), .Ok(fs) => fs, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
+  pairs := bound_stores(&c.tables, &flows);
+  (mut(i) : usize) = usize(0);
+  while(i < pairs.len(), i = (i + usize(1)), {
+    match(
+      _find_slot(&c.variables, &pairs(i).from),
+      .Some(from) => match(
+        _find_slot(&c.variables, &pairs(i).into),
+        .Some(into) => {
+          mut(held) := _Vars.new();
+          held.push(from);
+          _flows_into(d, &held, into, c.stmt);
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  .Ok(())
+});
 /// The parameters' types and the result's.
 _slots_of :: (
   fn(
@@ -883,6 +906,7 @@ _signature_call :: (
     match(&operands(i), .Some(v) => try(_carry(d, v, &slot, stmt)), .None => ());
   });
   _cell_stores(d, &c, &params);
+  try(_bound_stores(d, &c, sig));
   match(
     into,
     .Some(dest) => {
