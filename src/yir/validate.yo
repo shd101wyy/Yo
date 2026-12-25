@@ -44,7 +44,6 @@
   PrimOp,
   CastKind,
   CheckKind,
-  SuspendKind,
   Reason,
   RegionKind,
   LocalRole,
@@ -610,7 +609,10 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
         return(.Some(String.from("it names a clause the signature does not have")));
       });
     },
-    .Suspend(_, _, value, dest) => {
+    .Suspend(kind, _, value, dest) => {
+      if(match(kind.*, .Await(io) => !_operand_in_range(body, io), .Yield => false), {
+        return(.Some(String.from("its `io` names an id the body does not have")));
+      });
       if(match(value, .Some(operand) => !_operand_in_range(body, operand.*), .None => false), {
         return(.Some(String.from("its value names an id the body does not have")));
       });
@@ -1762,7 +1764,7 @@ _v4_stmt :: (
         .None => .None
       )
     },
-    .Suspend(kind, _, value, _) => cond((value.is_none() && (kind.* == SuspendKind.Await)) => .Some(String.from("suspend(await) names no future")), true => .None),
+    .Suspend(kind, _, value, _) => cond((value.is_none() && match(kind.*, .Await(_) => true, .Yield => false)) => .Some(String.from("suspend(await) names no future")), true => .None),
     .Asm(_, _, _, _) => .None,
     .Branch(operand, targets) => match(
       operand_type(body, operand.*),
@@ -2483,9 +2485,7 @@ _v7_taken :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len(
       .Check(_, _, _) => (),
       .Suspend(kind, _, value, _) => match(
         value,
-        .Some(operand) => if(kind.* == SuspendKind.Await, {
-          _v7_must_move(body, s, operand.*, "the future an await polls", out);
-        }),
+        .Some(operand) => match(kind.*, .Await(_) => _v7_must_move(body, s, operand.*, "the future an await polls", out), .Yield => ()),
         .None => ()
       ),
       .Asm(_, _, _, _) => (),
