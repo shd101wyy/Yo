@@ -525,7 +525,7 @@ test("§4.6 a call: a result that names a parameter holds what it holds, an elid
   _call(&mut b, r, g, &_l2(x, y));
   _same(
     _facts_of(b),
-    "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 _2.0 -> s0?2\ns0 s0?0 -> s0?3\ns0 s0?1 -> s0?3\ns0 s0?3 -> _3.0\ns1 _1.0 -> s1?0\ns1 _1.1 -> s1?1\ns1 _2.0 -> s1?2\ns1 s1?0 -> s1?3\ns1 s1?1 -> s1?3\ns1 s1?2 -> s1?3\ns1 s1?3 -> _3.0\n",
+    "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?0 -> s0?3\ns0 s0?1 -> s0?3\ns0 s0?3 -> _3.0\ns1 _1.0 -> s1?0\ns1 _1.1 -> s1?1\ns1 s1?1 -> s1?0\ns1 _2.0 -> s1?2\ns1 s1?0 -> s1?3\ns1 s1?1 -> s1?3\ns1 s1?2 -> s1?3\ns1 s1?3 -> _3.0\n",
     "both"
   );
 });
@@ -539,7 +539,7 @@ test("§4.6 a call: an elided result also holds what a type variable's value hol
   r := _local(&mut b, &_ref_ty(&t_i32()));
   f := _direct(&mut b, &sig, _one(&arg));
   _call(&mut b, r, f, &_l1(x));
-  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\n", "T's position too");
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\n", "T's position too");
 });
 test("§4.6 a call: below a result's `&mut` is what the parameter's place holds, both ways", {
   // `slot : (fn(p : &mut Option(&i32)) -> &mut Option(&i32))`: a store through
@@ -550,7 +550,7 @@ test("§4.6 a call: below a result's `&mut` is what the parameter's place holds,
   r := _local(&mut b, &slot);
   f := _direct(&mut b, &_func("", "p", "", _one(&slot), &slot), _none());
   _call(&mut b, r, f, &_l1(x));
-  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\ns0 _1.1 = s0?1\ns0 s0?1 = s0?3\ns0 s0?3 = _2.1\n", "slot(&mut s)");
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\ns0 _1.1 = s0?1\ns0 s0?1 = s0?3\ns0 s0?3 = _2.1\n", "slot(&mut s)");
   // A closure lends what it captured.
   lends := _fn_trait("Fn", "", _none(), &slot);
   mut(b2) := _new(&t_unit());
@@ -577,7 +577,7 @@ test("§4.6 a call: what a bound relates may be stored, in the variable that a `
       _call(&mut b, r, f, &_l2(x, y));
       _facts_of(b)
     });
-  _same(call(&_bounded("T", &_sink(&u)), &u, &held, true), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?2 -> s0?1\ns0 _1.1 = s0?1\n", "`T <: Sink(U)`");
+  _same(call(&_bounded("T", &_sink(&u)), &u, &held, true), "s0 _1.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?2 -> s0?1\ns0 _1.1 = s0?1\n", "`T <: Sink(U)`");
   _same(call(&_bounded("T", &_fn_trait("FnMut", "arg", _one(&u), &t_unit())), &u, &held, true), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?2 -> s0?1\ns0 _1.1 = s0?1\n", "`T <: (FnMut(arg : U) -> unit)`");
   // Nothing stored in a value given away is seen again; a function's result is
   // not its argument.
@@ -599,7 +599,7 @@ test("§4.6 a call: a function trait that bounds a variable is a call that the c
   r := _local(&mut b, &t_unit());
   f := _direct(&mut b, &sig, _two(&closure, &_ref_ty(&t_i32())));
   _call(&mut b, r, f, &_l2(g, y));
-  _same(_facts_of(b), "?", "apply(&mut g, y)");
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?2 -> s0?1\ns0 s0?2 -> 'p\ns0 _1.1 = s0?1\n", "apply(&mut g, y)");
 });
 test("§4.6 a call: a type variable that only the result has holds what the parameters hold", {
   // `collect : (fn(generic(T, U), self : T) -> U)`.
@@ -629,7 +629,7 @@ test("§6.2 a call: through a `&` to a type with a cell in it, the callee may st
   args.push(n);
   f := _direct(&mut b, &set, _none());
   _call(&mut b, r, f, &args);
-  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.2 -> s0?2\ns0 _2.0 -> s0?3\ns0 _3.0 -> s0?4\ns0 s0?3 -> s0?1\ns0 _1.1 = s0?1\n", "`v` into the cell, `n` nowhere");
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.2 -> s0?2\ns0 s0?1 -> s0?0\ns0 s0?2 -> s0?0\ns0 _2.0 -> s0?3\ns0 _3.0 -> s0?4\ns0 s0?3 -> s0?1\ns0 _1.1 = s0?1\n", "`v` into the cell, `n` nowhere");
 });
 test("§6.3 a closure call: an elided result takes the receiver's loan and what the closure holds, a spelled one the parameter's", {
   elided := _fn_trait("Fn", "a", _one(&_ref_ty(&t_i32())), &_ref_ty(&t_i32()));
@@ -652,7 +652,7 @@ test("§4.1 `Dyn` dispatch: the trait's `Self` is the receiver, and a result hol
   m := b.add_member(String.from("tr"), String.from("get"), &sig);
   recv := _moved(&b, d);
   _call(&mut b, r, Callee.Dyn(member : m, recv : recv), &_l0());
-  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\n", "d.get()");
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\n", "d.get()");
 });
 test("§4.1 a call of the run time: a cell holds its payload and not its allocator, an item what the frame's captures do", {
   payload := _ref_ty(&t_i32());
@@ -773,7 +773,7 @@ _through_a_value :: (fn(twice : bool) -> String)({
   _facts_of(b)
 });
 test("§4.1 a function value: the one function a local can hold is read by its definition", {
-  _same(_through_a_value(false), "s2 _3.0 -> s2?0\ns2 _4.0 -> s2?1\ns1 _1.0 = _2.0\ns1 _1.1 = _2.1\ns1 _1.2 = _2.2\ns2 _3.1 = s2?1\n", "both are at `T`");
+  _same(_through_a_value(false), "s2 _3.0 -> s2?0\ns2 s2?1 -> s2?0\ns2 _4.0 -> s2?1\ns1 _1.0 = _2.0\ns1 _1.1 = _2.1\ns1 _1.2 = _2.2\ns2 _3.1 = s2?1\n", "both are at `T`");
   _same(_through_a_value(true), "s3 _3.0 -> s3?0\ns3 _4.0 -> s3?2\ns2 _1.0 = _2.0\ns2 _1.1 = _2.1\ns2 _1.2 = _2.2\ns3 _3.1 = s3?1\n", "read by its type");
 });
 test("§4.6 a closure's signature is in the body's scope: its origins and type variables are the body's", {
@@ -810,7 +810,7 @@ test("§4.6 a closure's signature: the definition's slot says which positions ar
   r := _local(&mut b, &_opt(&at));
   recv := _moved(&b, c);
   _call(&mut b, r, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : sig, def_sig : def_sig), &_l1(x));
-  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 _2.1 -> s0?1\ns0 s0?1 -> _3.0\n", "at `T`");
+  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 _2.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 s0?1 -> _3.0\n", "at `T`");
 });
 test("§4.6 a closure called in an instance: an origin its type names from outside is one variable for the call", {
   // `self._f(item)` at `item : &(str, q)`, in a body with no `q`.
