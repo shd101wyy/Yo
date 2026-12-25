@@ -33,10 +33,47 @@ joined :: (fn(io : Io) -> Impl(Future(i32)))(
     h.await().unwrap_or(i32(0))
   })
 );
+// A future that borrows what it captures: its record holds references, and the
+// await takes it whichever kind of wait it is.
+borrowing :: (fn(io : Io) -> i32)({
+  mut(k) := i32(5);
+  a := io.await(io.async({ &k }(_e : Io) => k.*));
+  io.await(
+    io.async({ &mut k }(_e : Io) => {
+      k.* = (k.* + i32(1));
+    })
+  );
+  a + k
+});
+borrowing_task :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    k := i32(6);
+    e.await(e.async({ &k }(_g : Io) => k.*))
+  })
+);
+// The run time's function has a type variable `T`, which is not the module's
+// type of that name.
+T :: struct(id : i32);
+shadowed :: (fn(io : Io) -> i32)({
+  t := T(id : io.await(number(i32(7), io)));
+  t.id
+});
+// A loop that never runs waits for nothing.
+waits_never :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((e : Io) => {
+    while(false, {
+      e.await(nothing(e));
+    });
+  })
+);
 main :: (fn(io : Io) -> unit)({
   _a := io.await(suspended(io));
   _b := io.await(receiver_first(io));
   _c := blocking(io);
   _d := io.await(joined(io));
+  _e := borrowing(io);
+  _f := io.await(borrowing_task(io));
+  _g := shadowed(io);
+  io.await(waits_never(io));
 });
 export(main);

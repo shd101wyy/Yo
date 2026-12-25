@@ -305,16 +305,19 @@ lower_while :: (
   });
   test_node := _strip_comptime(&parts(usize(0)));
   body := Rc.clone(parts(parts.len() - usize(1)));
-  forever := (_known_bool(&lx.*, &test_node) == Option(bool).Some(true));
+  known := _known_bool(&lx.*, &test_node);
+  forever := (known == Option(bool).Some(true));
+  skipped := (known == Option(bool).Some(false));
   _around := lx.open_region(RegionKind.Block, node);
-  test_home := if(forever, Option(PlaceId).None, try(_test_home(lx, &test_node)));
+  test_home := if(known.is_some(), Option(PlaceId).None, try(_test_home(lx, &test_node)));
   end := lx.forward_target();
   step_at := lx.forward_target();
   region := lx.open_region(RegionKind.Loop, node);
   try(_declare_loop(lx, region, node));
   head := lx.loop_head();
   if(!forever, {
-    tested := try(_lower_test(lx, &test_node, test_home));
+    // The evaluator records no value for the literal of `while(false, …)`.
+    tested := cond(skipped => _bool_const(lx, &test_node, false), true => try(_lower_test(lx, &test_node, test_home)));
     entry := lx.forward_target();
     branch_bool(lx, &test_node, tested, entry, end);
     lx.patch(entry);
