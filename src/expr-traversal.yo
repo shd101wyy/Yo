@@ -28,6 +28,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_fn_call_of,
   ast_call_args_unmarked,
   is_function_boundary_arrow,
+  is_function_literal,
   nested_body_capture_list,
   make_err_expr,
   BK_BREAK,
@@ -38,6 +39,8 @@ pragma(Pragma.AllowUnsafe);
   BK_WHILE,
   BK_FOR,
   BK_CONTINUE,
+  BK_IMPL_UPPER,
+  ast_expr_is_fn_call,
   BF_YIELD,
   BF_GEN,
   BF_CORO
@@ -707,12 +710,19 @@ _body_site_key :: (fn(body : &AstExpr) -> String)({
   tok := ast_expr_token(body);
   `${canonical_module_path(&tok.*.module_path.*)}:${tok.*.row.to_string()}:${tok.*.column.to_string()}`
 });
+/// `Impl(Fn(...) -> R)(body)`, a closure literal written with its type.
+_is_applied_impl :: (fn(e : &AstExpr, ensures(!applied || ast_expr_is_fn_call(e))) -> (applied : bool))(
+  match(e, Rc(.FnCall(_, callee, _, _, _)) => ast_expr_is_fn_call_of(&callee.*, BK_IMPL_UPPER, Option(usize).Some(usize(1))), Rc(.Atom(..)) => false)
+);
+/// A literal an `io.async` call may be written with, whose body is then the
+/// future's.
+is_io_async_body_literal :: (fn(e : &AstExpr, ensures(!literal || ast_expr_is_fn_call(e))) -> (literal : bool))(is_function_literal(e) || _is_applied_impl(e));
 /// Record the closure body of the `io.async` call `call`, which the
 /// evaluator is about to evaluate.
 note_io_async_body_site :: (fn(call : &AstExpr) -> unit)(
   match(
     ast_call_args_unmarked(call).get(usize(0)).cloned(),
-    .Some(closure) => if(is_function_boundary_arrow(&closure), {
+    .Some(closure) => if(is_io_async_body_literal(&closure), {
       match(
         function_boundary_body(&closure),
         .Some(body) => {
@@ -733,6 +743,7 @@ is_io_async_body_site :: (fn(body : &AstExpr) -> bool)({
   g_io_async_body_sites.with({ k }(m) => m.contains_key(&k))
 });
 export(
+  is_io_async_body_literal,
   note_io_async_body_site,
   is_io_async_body_site,
   expr_tree_contains_return,

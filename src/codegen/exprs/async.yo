@@ -36,7 +36,7 @@
   is_dyn_type,
   is_rc_type
 } :: import("../../types/guards.yo");
-{ type_contains_some_type, type_needs_drop, fn_trait_call_func_type, type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle, type_is_sized } :: import("../../types/utils.yo");
+{ is_closure_capture_struct, type_contains_some_type, type_needs_drop, fn_trait_call_func_type, type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle, type_is_sized } :: import("../../types/utils.yo");
 { io_call_operands } :: import("./await.yo");
 { capture_list_entry_codes, constructor_operands_as_written, _names_assignable_function, sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
 {
@@ -69,6 +69,8 @@
   push_declared_scope,
   type_key,
   get_type_string,
+  erased_future_result_type_string,
+  ImplClosureCallInfo,
   can_optimize_as_nullable_pointer,
   get_variable_type_string,
   get_variable_name_for_codegen_at,
@@ -87,6 +89,8 @@
   unsized_place_fat_code,
   borrow_capture_stores_pair
 } :: import("../utils/index.yo");
+{ resolve_some_type_to_concrete } :: import("./closures.yo");
+{ generate_function_prototype } :: import("../functions/declarations.yo");
 { Environment } :: import("../../env.yo");
 {
   FunctionGenerationContext,
@@ -829,7 +833,7 @@ emit_frame_prototypes :: (fn(prefix : &String, result_c : &String, future_value 
 /// parent's await runs it in a C local of its own step instead of starting a
 /// cell (`_emit_sync_child_start`, state-machine.yo).
 _emit_sync_frame :: (
-  fn(struct_name : &String, fv : &FutureValueInfo, site : &String, result_type : &TypeValue, result_type_c_name : &String, ccn : &String, eff_capture_type : &Option(TypeValue), sync_param_slots : &ArrayList(SyncParamSlot), cfn : &String, closure_param_args : &String, capture_inline_lines : &ArrayList(String), context : &mut FunctionGenerationContext) -> unit
+  fn(struct_name : &String, fv : &FutureValueInfo, site : &String, result_type : &TypeValue, result_type_c_name : &String, ccn : &String, eff_capture_type : &Option(TypeValue), sync_param_slots : &ArrayList(SyncParamSlot), cfn : &String, call_args : &String, capture_inline_lines : &ArrayList(String), context : &mut FunctionGenerationContext) -> unit
 )({
   frame_t := frame_c_type(struct_name);
   result_c := if(is_unit_type(result_type), String.from("uint8_t"), result_type_c_name.clone());
@@ -869,9 +873,9 @@ _emit_sync_frame :: (
   context.base.emitter.emit_declaration_string_line(`static inline int ${struct_name.*}_step(${frame_t.clone()}* sm, ${result_c.clone()}* __yo_res, __yo_future_header_t* __yo_task) {`);
   context.base.emitter.emit_declaration_line("  (void)__yo_task; (void)__yo_res;");
   if(!is_unit_type(result_type), {
-    context.base.emitter.emit_declaration_string_line(`  *__yo_res = ${cfn.*}(&sm->__capture${closure_param_args.*});`);
+    context.base.emitter.emit_declaration_string_line(`  *__yo_res = ${cfn.*}(${call_args.*});`);
   }, {
-    context.base.emitter.emit_declaration_string_line(`  ${cfn.*}(&sm->__capture${closure_param_args.*});`);
+    context.base.emitter.emit_declaration_string_line(`  ${cfn.*}(${call_args.*});`);
   });
   context.base.emitter.emit_declaration_line("  return __YO_STEP_READY;");
   context.base.emitter.emit_declaration_line("}");
@@ -3776,10 +3780,27 @@ _io_async_capture_type :: (fn(expr : &AstExpr, ei : &ExprInfo, context : &Functi
   );
   match(
     expr,
-    Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(oa) => match(context.base.get_expr_info(&oa), .Some(oei) => expr_info_capture_type(&oei), .None => .None), .None => .None),
+    Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(oa) => match(context.base.get_expr_info(&oa), .Some(oei) => _operand_record(&oei), .None => .None), .None => .None),
     _ => .None
   )
 });
+/// The implementation of the closure value whose type is `ty`: a closure bound
+/// to a name or taken as a parameter.
+_closure_value_impl :: (fn(ty : &TypeValue, context : &FunctionGenerationContext, ensures(r.is_none() || (context.base.impl_closure_call_map.len() > usize(0)))) -> (r : Option(ImplClosureCallInfo)))(
+  match(resolve_some_type_to_concrete(ty), Rc(.Struct({ id : i })) => context.base.impl_closure_call_map.get(&i).cloned(), _ => Option(ImplClosureCallInfo).None)
+);
+/// What the future of `io.async(f)` holds of the operand `f`, whose record is
+/// `info`: a closure's capture struct, or a function value itself, typed as the
+/// function
+/// (issues/fixed/2026-12-24-io-async-of-a-fn-literal-is-an-internal-compiler-error.md).
+_operand_record :: (fn(info : &ExprInfo, ensures(held.is_some() || !is_function_type(&info.ty()))) -> (held : Option(TypeValue)))(
+  cond(
+    expr_info_capture_type(info).is_some() => expr_info_capture_type(info),
+    is_function_type(&info.ty()) => Option(TypeValue).Some(Rc.clone(info.ty())),
+    is_closure_capture_struct(&resolve_some_type_to_concrete(&info.ty())) => Option(TypeValue).Some(resolve_some_type_to_concrete(&info.ty())),
+    true => Option(TypeValue).None
+  )
+);
 /// Register the future value of the `io.async` call `expr`, whose cell is
 /// `struct_name` (`FutureValueInfo`, AFA-2), as its future type's C type.
 _register_io_async_future_value :: (fn(expr : &AstExpr, ei : &ExprInfo, async_block_id : &String, struct_name : &String, context : &mut FunctionGenerationContext) -> unit)({
@@ -4133,24 +4154,37 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
     ),
     .None => ()
   );
-  closure_function_c_name := match(
-    closure_fn_val,
-    .Some(fv) => match(fv, Rc(.FuncVal(__fvd6, _)) => match(context.base.get_function_entry(&__fvd6.*.func_id), .Some(e) => Option(String).Some(e.c_name.clone()), .None => Option(String).None), _ => Option(String).None),
-    .None => Option(String).None
-  );
   eff_capture_type := match(
     expr_info_capture_type(&cei),
     .Some(c) => Option(TypeValue).Some(c),
-    .None => match(orig_closure_ei, .Some(oe) => expr_info_capture_type(&oe), .None => Option(TypeValue).None)
+    .None => match(&orig_closure_ei, .Some(oe) => _operand_record(oe), .None => _operand_record(&cei))
   );
-  capture_c_name := match(&eff_capture_type, .Some(cap_ty) => Option(String).Some(_find_capture_type_c_name(&cap_ty.*, context)), .None => Option(String).None);
+  // A function value is called through the pointer the future holds, and takes
+  // no capture struct.
+  held_function := match(&eff_capture_type, .Some(held) => if(is_function_type(held), Option(TypeValue).Some(Rc.clone(held)), Option(TypeValue).None), .None => Option(TypeValue).None);
+  closure_value := if(closure_fn_val.is_none(), _closure_value_impl(&cei.ty(), context), Option(ImplClosureCallInfo).None);
+  closure_function_c_name := match(
+    &held_function,
+    .Some(hf) => {
+      hf_result := match(hf, Rc(.Func({ result : hr })) => erased_future_result_type_string(&t_slot_pointee(&hr.*), &mut context.base), _ => Option(String).None);
+      Option(String).Some(`((${generate_function_prototype(hf, String.from("(*)"), &mut context.base, &hf_result, false)})sm->__capture)`)
+    },
+    .None => match(
+      &closure_fn_val,
+      .Some(fv) => match(fv, Rc(.FuncVal(__fvd6, _)) => match(context.base.get_function_entry(&__fvd6.*.*.func_id), .Some(e) => Option(String).Some(e.c_name.clone()), .None => Option(String).None), _ => Option(String).None),
+      .None => match(&closure_value, .Some(cv) => Option(String).Some(cv.function_c_name.clone()), .None => Option(String).None)
+    )
+  );
+  capture_c_name := match(&eff_capture_type, .Some(cap_ty) => Option(String).Some(if(held_function.is_some(), get_type_string(cap_ty, &mut context.base), _find_capture_type_c_name(&cap_ty.*, context))), .None => Option(String).None);
   capture_field_count := match(&eff_capture_type, .Some(cap_ty) => match(cap_ty, Rc(.Struct({ field_labels : fl })) => fl.len(), _ => usize(0)), .None => usize(0));
   cfn := match(closure_function_c_name, .Some(n) => n, .None => return(codegen_fatal_expr(String.from("no closure FUNCTION for io.async sync path"))));
   ccn := match(capture_c_name, .Some(n) => n, .None => return(codegen_fatal_expr(String.from("no CAPTURE type for io.async sync path"))));
   // Discover the closure's runtime parameters (non-comptime; its `io`).
   // Func.param_types already excludes comptime params.
   sync_param_slots := ArrayList(SyncParamSlot).new();
-  closure_call_type := Rc.clone(cei.ty());
+  // A literal written with its type (`Impl(Fn(io : Io) -> T)(body)`) is typed
+  // by that type; its function type is the closure's own.
+  closure_call_type := match(&closure_fn_val, .Some(Rc(.FuncVal(ct_fvd, _))) => if(is_function_type(&cei.ty()), Rc.clone(cei.ty()), get_func_type(&ct_fvd.*.*.func_id)), _ => match(&closure_value, .Some(cv) => get_func_type(&cv.closure_fid), .None => Rc.clone(cei.ty())));
   match(
     &closure_call_type,
     Rc(.Func({ param_types : pts })) => {
@@ -4182,7 +4216,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   context.base.emitter.emit_declaration_line("};");
   context.base.emitter.emit_declaration_line("");
   // Build resume call args: the runtime params from their slots.
-  closure_param_args := String.from("");
+  call_args := if(held_function.is_some(), String.new(), String.from("&sm->__capture"));
   shim_args := ArrayList(String).new();
   (si2 : usize) = usize(0);
   while(si2 < sync_param_slots.len(), {
@@ -4196,7 +4230,10 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
     si2 = (si2 + usize(1));
   });
   if(shim_args.len() > usize(0), {
-    closure_param_args = `, ${_join_names(&shim_args)}`;
+    if(call_args.len() > usize(0), {
+      call_args.push_str(", ");
+    });
+    call_args.push_str(_join_names(&shim_args).as_str());
   });
   sync_vt_io_offset := future_vt_io_offset(&struct_name, &match(sync_param_slots.get(usize(0)).cloned(), .Some(s0) => Option(String).Some(s0.field_name.clone()), .None => Option(String).None));
   context.base.emitter.emit_declaration_line("");
@@ -4204,9 +4241,9 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   context.base.emitter.emit_declaration_string_line(`void ${resume_function_name.clone()}(void* ptr) {`);
   context.base.emitter.emit_declaration_string_line(`  ${struct_name.clone()}* sm = (${struct_name.clone()}*)ptr;`);
   if(!is_unit_type(&result_type), {
-    context.base.emitter.emit_declaration_string_line(`  sm->result = ${cfn.clone()}(&sm->__capture${closure_param_args.clone()});`);
+    context.base.emitter.emit_declaration_string_line(`  sm->result = ${cfn.clone()}(${call_args.clone()});`);
   }, {
-    context.base.emitter.emit_declaration_string_line(`  ${cfn.clone()}(&sm->__capture${closure_param_args.clone()});`);
+    context.base.emitter.emit_declaration_string_line(`  ${cfn.clone()}(${call_args.clone()});`);
   });
   context.base.emitter.emit_declaration_line("  sm->state = -1;");
   context.base.emitter.emit_declaration_line("  void (*continuation)(void*) = sm->continuation_fn;");
@@ -4368,86 +4405,91 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   context.base.emitter.emit_declaration_string_line(_placed_future_constructor(&struct_name, &fv, &String.from("__YO_AS_SYNC_CELLS")));
   context.base.emitter.emit_declaration_line("");
   sync_site := _block_site(expr);
-  _emit_sync_frame(&struct_name, &fv, &sync_site, &result_type, &result_type_c_name, &ccn, &eff_capture_type, &sync_param_slots, &cfn, &closure_param_args, &capture_inline_lines, context);
+  _emit_sync_frame(&struct_name, &fv, &sync_site, &result_type, &result_type_c_name, &ccn, &eff_capture_type, &sync_param_slots, &cfn, &call_args, &capture_inline_lines, context);
   result_var := sanitize_for_c_identifier(match(&ei.variable_name(), .Some(n) => n.clone(), .None => `__io_async_result_${ast_expr_id(expr).to_string()}`), false);
   var_type_and_name := get_variable_type_string(&future_type, result_var.clone(), &mut context.base);
   // The captures. For a no-capture closure the capture struct is empty, so
   // the closure value (an anon-fn function reference) is NOT a capture
   // struct — initialize the empty capture directly. With captures,
   // `closure_code` is the capture-struct value.
-  capture_value := if(capture_field_count == usize(0), `(${ccn.clone()}){0}`, {
-    // Build the capture-struct literal `(<cap>){ .field = field, ... }` from the
-    // capture struct's field labels — each captured field is the same-named
-    // variable in scope at the io.async call site. (The closure `value` is a
-    // function reference, not a capture struct, so it cannot be used here.)
-    cap_labels := match(&eff_capture_type, .Some(ct) => match(ct, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels()), .None => no_labels());
-    cap_types := match(&eff_capture_type, .Some(ct) => match(ct, Rc(.Struct({ field_types : ftys })) => Rc.clone(ftys), _ => no_types()), .None => no_types());
-    lit := String.from("(");
-    lit.push_str(ccn.as_str());
-    lit.push_str("){ ");
-    (cli : usize) = usize(0);
-    (lit_first : bool) = true;
-    while(cli < cap_labels.len(), {
-      // A unit field is erased from the capture struct: no initializer.
-      if(match(cap_types.get(cli), .Some(ft) => is_unit_type(&ft), .None => false), {
+  capture_value := cond(
+    held_function.is_some() => `(${ccn.clone()})(${closure_code})`,
+    closure_value.is_some() => closure_code.clone(),
+    (capture_field_count == usize(0)) => `(${ccn.clone()}){0}`,
+    true => {
+      // Build the capture-struct literal `(<cap>){ .field = field, ... }` from the
+      // capture struct's field labels — each captured field is the same-named
+      // variable in scope at the io.async call site. (The closure `value` is a
+      // function reference, not a capture struct, so it cannot be used here.)
+      cap_labels := match(&eff_capture_type, .Some(ct) => match(ct, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels()), .None => no_labels());
+      cap_types := match(&eff_capture_type, .Some(ct) => match(ct, Rc(.Struct({ field_types : ftys })) => Rc.clone(ftys), _ => no_types()), .None => no_types());
+      lit := String.from("(");
+      lit.push_str(ccn.as_str());
+      lit.push_str("){ ");
+      (cli : usize) = usize(0);
+      (lit_first : bool) = true;
+      while(cli < cap_labels.len(), {
+        // A unit field is erased from the capture struct: no initializer.
+        if(match(cap_types.get(cli), .Some(ft) => is_unit_type(&ft), .None => false), {
+          cli = (cli + usize(1));
+          continue;
+        });
+        if(!lit_first, {
+          lit.push_str(", ");
+        });
+        lit_first = false;
+        lbl := match(cap_labels.get_cloned(cli), .Some(l) => l, .None => String.from(""));
+        lbl_c := sanitize_for_c_identifier(lbl.clone(), false);
+        lit.push_str(".");
+        lit.push_str(lbl_c.as_str());
+        lit.push_str(" = ");
+        // A captured field is normally the same-named variable in scope at the
+        // io.async call site. When the call sits INSIDE another closure whose
+        // OWN captures hold the name, it is only reachable through the enclosing
+        // capture context (`((<cap>*)closure_context)->name`) — nested async
+        // blocks emitted `.total = total` as an undeclared identifier. PRECEDENCE
+        // (the v11 lesson, issues/retired/yo-self-async-emission-cluster.md): an
+        // IN-SCOPE C local/param wins — the captures side-table can hold names
+        // that are REAL C parameters of the current fn (the SM's `io`
+        // parameter), and rewriting those referenced a nonexistent capture field.
+        lbl_in_scope := context.base.declared_scopes.*.with({ &lbl_c }(ds_s) => scope_stack_contains(ds_s, lbl_c.clone()));
+        lbl_read := cond(
+          lbl_in_scope => lbl_c.clone(),
+          match(
+            &context.current_closure_captures,
+            .Some(caps9) => caps9.contains(lbl.clone()),
+            .None => false
+          ) => match(
+            &context.current_closure_capture_type_c_name,
+            .Some(ecap9) => `((${ecap9}*)closure_context)->${sanitize_for_c_identifier(lbl.clone(), false)}`,
+            .None => `closure_context->${sanitize_for_c_identifier(lbl.clone(), false)}`
+          ),
+          // Inside an ENCLOSING state machine (a sync io.async future built in
+          // an async while-loop body), the captured variable is an SM field —
+          // map it through the sm-> alias/capture resolution. A bare label
+          // referenced identifiers that do not exist in the resume fn ("use of
+          // undeclared identifier 'i'/'a'/'responses'", sync-future-in-SM arms).
+          true => match(
+            _generate_sm_atom(expr, lbl.clone(), context),
+            .Some(sm_lbl) => sm_lbl,
+            .None => lbl_c.clone()
+          )
+        );
+        lit.push_str(lbl_read.as_str());
         cli = (cli + usize(1));
-        continue;
       });
-      if(!lit_first, {
-        lit.push_str(", ");
-      });
-      lit_first = false;
-      lbl := match(cap_labels.get_cloned(cli), .Some(l) => l, .None => String.from(""));
-      lbl_c := sanitize_for_c_identifier(lbl.clone(), false);
-      lit.push_str(".");
-      lit.push_str(lbl_c.as_str());
-      lit.push_str(" = ");
-      // A captured field is normally the same-named variable in scope at the
-      // io.async call site. When the call sits INSIDE another closure whose
-      // OWN captures hold the name, it is only reachable through the enclosing
-      // capture context (`((<cap>*)closure_context)->name`) — nested async
-      // blocks emitted `.total = total` as an undeclared identifier. PRECEDENCE
-      // (the v11 lesson, issues/retired/yo-self-async-emission-cluster.md): an
-      // IN-SCOPE C local/param wins — the captures side-table can hold names
-      // that are REAL C parameters of the current fn (the SM's `io`
-      // parameter), and rewriting those referenced a nonexistent capture field.
-      lbl_in_scope := context.base.declared_scopes.*.with({ &lbl_c }(ds_s) => scope_stack_contains(ds_s, lbl_c.clone()));
-      lbl_read := cond(
-        lbl_in_scope => lbl_c.clone(),
-        match(
-          &context.current_closure_captures,
-          .Some(caps9) => caps9.contains(lbl.clone()),
-          .None => false
-        ) => match(
-          &context.current_closure_capture_type_c_name,
-          .Some(ecap9) => `((${ecap9}*)closure_context)->${sanitize_for_c_identifier(lbl.clone(), false)}`,
-          .None => `closure_context->${sanitize_for_c_identifier(lbl.clone(), false)}`
-        ),
-        // Inside an ENCLOSING state machine (a sync io.async future built in
-        // an async while-loop body), the captured variable is an SM field —
-        // map it through the sm-> alias/capture resolution. A bare label
-        // referenced identifiers that do not exist in the resume fn ("use of
-        // undeclared identifier 'i'/'a'/'responses'", sync-future-in-SM arms).
-        true => match(
-          _generate_sm_atom(expr, lbl.clone(), context),
-          .Some(sm_lbl) => sm_lbl,
-          .None => lbl_c.clone()
-        )
-      );
-      lit.push_str(lbl_read.as_str());
-      cli = (cli + usize(1));
-    });
-    lit.push_str(" }");
-    // `closure_code` — when the closure arg has captures — is the stack temp
-    // the closure emitter built for its capture struct (`__capture_<fid>_N`,
-    // exprs/closures.yo), which owns every captured value. Install THAT: the
-    // future owns it and the dispose releases it. Re-copying the fields from
-    // their names (the label literal) left that temp orphaned — one leaked
-    // reference per captured value per io.async call
-    // (issues/fixed/io-async-closure-captures-never-released.md). The literal
-    // stays as the fallback for a closure value that is not a capture temp.
-    if(closure_code.starts_with(String.from("__capture_")), closure_code.clone(), lit)
-  });
+      lit.push_str(" }");
+      // `closure_code` — when the closure arg has captures — is the stack temp
+      // the closure emitter built for its capture struct (`__capture_<fid>_N`,
+      // exprs/closures.yo), which owns every captured value. Install THAT: the
+      // future owns it and the dispose releases it. Re-copying the fields from
+      // their names (the label literal) left that temp orphaned — one leaked
+      // reference per captured value per io.async call
+      // (issues/fixed/io-async-closure-captures-never-released.md). The literal
+      // stays as the fallback for a closure value that is not a capture temp.
+      if(closure_code.starts_with(String.from("__capture_")), closure_code.clone(), lit)
+    }
+  );
   _emit_future_value_init(&var_type_and_name, &result_var, &fv, &Option(String).Some(capture_value), indent, context);
   result_var
 });

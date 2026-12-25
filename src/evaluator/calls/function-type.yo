@@ -116,6 +116,9 @@ pragma(Pragma.AllowUnsafe);
 { stable_func_id, display_module_path, debug_knob } :: import("../../utils.yo");
 { register_func_type, get_func_type, mark_fn_unemittable } :: import("../../function-value.yo");
 { note_opaque_result } :: import("../../lowering-records.yo");
+{ is_io_async_body_site } :: import("../../expr-traversal.yo");
+{ register_await_points } :: import("../async/await-analysis.yo");
+{ make_captureless_closure } :: import("../utils/closure.yo");
 { get_all_some_types, is_static_view_slot, fn_param_is_ptr_borrow, is_bare_callable_into_dyn_fn, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { are_types_compatible, are_types_compatible_invariant } :: import("../../types/compatibility.yo");
 { format_error_message, yo_error_from_diagnostics, YoError, with_code_carried, primary_diagnostic_code } :: import("../../error.yo");
@@ -1403,6 +1406,7 @@ try_to_implement_function_by_function_type :: (
       // The literal's body node: a `logic(...)` or `lemma(...)` being defined
       // names its report id by it (`erased_fn_report_head`).
       body_id := ast_expr_id(&body_expr_unprojected);
+      is_async_body := is_io_async_body_site(&body_expr_unprojected);
       // Decision 24: a projection's body yields a place with the sigil of its
       // result's mode; each result position becomes the marked
       // `addr_of(place)` (`rewrite_projection_tails`), so the body produces
@@ -2473,7 +2477,16 @@ try_to_implement_function_by_function_type :: (
           });
           match(
             flow_out.get(usize(0)),
-            .Some(or_body) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(or_body)), .Some(or_info) => note_opaque_result(ast_expr_id(&fb), &result_box, &or_info.ty()), .None => ()),
+            .Some(or_body) => {
+              match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(or_body)), .Some(or_info) => note_opaque_result(ast_expr_id(&fb), &result_box, &or_info.ty()), .None => ());
+              // The literal an `io.async` call is written with is that
+              // future's body
+              // (issues/fixed/2026-12-24-io-async-of-a-fn-literal-is-an-internal-compiler-error.md).
+              if(is_async_body, {
+                make_captureless_closure(&fn_val_id, function_type, &info, caller_env, &tok, ctx);
+                _ := register_await_points(&fn_val_id, or_body, &ctx.expr_info_table);
+              });
+            },
             .None => ()
           );
           // When the declared return type is a SomeType (Impl(...)) with no
