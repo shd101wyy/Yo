@@ -299,6 +299,8 @@ frame is laid out after optimization and is smaller, and the two backends would 
   panic entry (hot, and calls without LTO), constant data, the `dyn` wrappers, atomics, the drop glue. Each is a
   printer of its own, with the C twin kept for the C backend.
 - **Compile time** is not known yet (§9). The upper bound of the gain is the C front end's share of the C compile.
+  The first rows (M, one run each at a load of 26 to 30, so an order of size only): parsing and checking the
+  compiler's own C takes 54 s, and taking it to optimized IR takes 101 s.
 
 ### 3.9 The toolchain
 
@@ -332,8 +334,11 @@ LLVM 15 (M), so the floor can move down when a leg runs an older clang; it is no
 **No bundle before v0.3.0.** A self-contained download is a separate piece of release engineering with its own gate,
 and the flip does not need it. When it is taken up, the candidates are Zig's own download as the toolchain (one file
 per host with clang, lld and every libc; nothing to build; no ASan runtime; and Zig intends to move clang out of its
-main binary one day) and a clang and lld built per host. Their sizes are in §9 as not measured. The proposal's "the
-bundle cannot be made from Zig" came from a wrong flag.
+main binary one day) and a clang and lld built per host. First sizes (M, partial): clang and lld from LLVM's own
+release for the host, stripped and compressed with xz, are 92 MB on Linux x64, 63 MB on macOS arm64 and 53 MB on
+Windows x64 with the headers and builtins, all before any libc. Zig's download is 51 to 96 MiB with a libc for every
+target (R: the proposal's figure from ziglang.org). The proposal's "the bundle cannot be made from Zig" came from a
+wrong flag.
 
 **Windows and macOS.** The MSVC triples keep meaning MSVC's libraries, linked by clang as today. The macOS SDK is the
 user's Xcode tools, as today. Yo ships neither, so no licence question arises in this plan.
@@ -553,9 +558,10 @@ count of G-L starts again and the missing oracle is added first; a second one ho
 
 ## 9. Not measured, not verified
 
-- **Compile time**: the C front end's share of the compile of the compiler's own C (141 MB), and IR against C at that
-  size. Requested of the measuring agent. Until it is known this plan claims no gain and no loss.
-- **Sizes of a toolchain bundle** per host. Not needed for the flip.
+- **Compile time**: IR against C for a program the compiler's size (141 MB of C). Two rows exist (§3.8), from one
+  loaded run each; the comparison itself was still running when this was written. Until it is known this plan claims
+  no gain and no loss.
+- **Sizes of a toolchain bundle** per host, beyond the three first figures of §3.9. Not needed for the flip.
 - **Windows**: nothing was run there. Linking IR for the MSVC triples, unwind tables, stack probes and thread-local
   storage are read, not tried.
 - **A clang driver older than 18** (LLVM 15 and 17 were tried through `llc` and `llvm-as` only), LLVM 16, and
@@ -634,6 +640,10 @@ repeated here.
   then read the `declare` lines: §3.4's table.
 - **Apple clang (adviser, `hm.ll`).** `clang -O2 hm.ll` and `clang -O2 -flto=thin hm.ll` on the Mac mini (Apple clang
   21.0.0, arm64): both run.
+- **First rows of compile time and of bundle sizes (its `probes/q1/q1.tsv` and `probes/q2/*.bundle`, not yet in its
+  report).** `clang -fsyntax-only` on the compiler's C: 54.3 s wall. `-O2 -emit-llvm`: 100.6 s. Official LLVM release
+  binaries, stripped, `xz`: clang 60.1 MB and lld 31.5 MB on Linux x64; 36.8 and 26.5 on macOS arm64; 52.5 MB for
+  clang, lld, headers and builtins on Windows x64.
 - **Counts (M).** `grep` over the compiler's own emitted C of 2026-12-25, 141 MB: about 13,800 struct declarations,
   about 44,000 function definitions, 139 uses of `_Alignas`.
 - **Sources read.** LLVM's Developer Policy, "IR Backwards Compatibility" (`llvm.org/docs/DeveloperPolicy.html`).
