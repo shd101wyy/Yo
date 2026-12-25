@@ -10,6 +10,11 @@ name: Bundled toolchain
 
 on:
   workflow_dispatch:
+    inputs:
+      yo_cc_run:
+        description: "Prove the yo-cc of this earlier run (its id) and build nothing. Empty: build."
+        required: false
+        default: ""
   push:
     branches: [v0295/toolchain-s0]
     paths:
@@ -23,13 +28,20 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read # the artifact of an earlier run
 
 env:
   YO_RELEASE: v0.2.93
 
+# `bash` by name turns `pipefail` on: a proof that fails must not pass because its output goes through `tee`.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   yo-cc:
     name: yo-cc for x86_64-unknown-linux-musl
+    if: (inputs.yo_cc_run || '51737923773') == ''
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
@@ -80,7 +92,7 @@ jobs:
             echo
             echo "| What | Bytes |"
             echo "| --- | --- |"
-            for f in "$name/bin/yo-cc" yo-cc.xz yo-cc.gz yo-cc-musl-malloc "$name.tar.xz" "$name.tar.gz" "$name.tar.zst"; do
+            for f in "$name/bin/yo-cc" yo-cc.xz yo-cc.gz yo-cc-musl-malloc yo-cc-more-tools "$name.tar.xz" "$name.tar.gz" "$name.tar.zst"; do
               echo "| \`$f\` | $(stat -c %s "$f") |"
             done
             echo
@@ -102,6 +114,7 @@ jobs:
   prove:
     name: Compile and link with yo-cc alone
     needs: yo-cc
+    if: ${{ !cancelled() && (needs.yo-cc.result == 'success' || (inputs.yo_cc_run || '51737923773') != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -112,6 +125,8 @@ jobs:
         with:
           name: yo-cc-x86_64-unknown-linux-musl
           path: ${{ runner.temp }}/artifact
+          run-id: ${{ (inputs.yo_cc_run || '51737923773') || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Install the released yo whose C is compiled
         uses: ./.github/actions/install-seed
         with:
@@ -130,6 +145,7 @@ jobs:
           gunzip "$RUNNER_TEMP/yo.c.gz"
           tar xf "$RUNNER_TEMP"/artifact/yo-toolchain-*.tar.xz -C "$RUNNER_TEMP/tree" --strip-components=1
           chmod +x "$RUNNER_TEMP/artifact/yo-cc-musl-malloc"
+          for n in ld.lld ld64.lld lld-link wasm-ld; do ln -sf yo-cc "$RUNNER_TEMP/tree/bin/$n"; done
           echo "YO_STD=$(dirname "$(dirname "$(realpath "$(command -v yo)")")")/std" >> "$GITHUB_ENV"
       - name: Prove
         run: |

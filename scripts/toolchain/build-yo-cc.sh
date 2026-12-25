@@ -7,8 +7,10 @@
 #
 # Writes into <output dir>:
 #   tree/bin/yo-cc              the executable, stripped, linked with mimalloc and scripts/musl-fastmem.c
+#   tree/bin/ld.lld, …          symbolic links to it: clang looks for a linker by file name
 #   tree/lib/clang/<major>/     clang's headers; compiler-rt's builtins and start objects for x86_64 musl
 #   yo-cc-musl-malloc           the same objects linked with musl's own malloc and memcpy, to compare speed
+#   yo-cc-more-tools            the same with llvm-symbolizer and dsymutil, to know what they would add
 #   times.tsv                   seconds of each phase
 #
 # YO_CC_CONFIGURE_ONLY=1 stops after the configure step: a check of the options that takes a minute.
@@ -82,6 +84,7 @@ phase "compile and link"
 
 MAJOR=$(ls "$BUILD/llvm/lib/clang")
 llvm-strip -o "$TREE/bin/yo-cc" "$BUILD/llvm/bin/llvm"
+for name in ld.lld ld64.lld lld-link wasm-ld; do ln -s yo-cc "$TREE/bin/$name"; done
 mkdir -p "$TREE/lib/clang/$MAJOR"
 cp -R "$BUILD/llvm/lib/clang/$MAJOR/include" "$TREE/lib/clang/$MAJOR/"
 
@@ -106,4 +109,10 @@ cmake -G Ninja -S "$SRC/compiler-rt/lib/builtins" -B "$BUILD/builtins" \
   -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON -DCOMPILER_RT_INSTALL_PATH="$TREE/lib/clang/$MAJOR"
 ninja -C "$BUILD/builtins" -j "$JOBS" install
 phase "builtins"
+
+# What two more tools would add: a symbolizer for the stack traces of a sanitizer, and dsymutil for macOS debug builds.
+cmake -B "$BUILD/llvm" -DLLVM_TOOL_LLVM_SYMBOLIZER_BUILD=ON -DLLVM_TOOL_DSYMUTIL_BUILD=ON >/dev/null
+ninja -C "$BUILD/llvm" -j "$JOBS" llvm-driver
+llvm-strip -o "$OUT/yo-cc-more-tools" "$BUILD/llvm/bin/llvm"
+phase "two more tools"
 find "$TREE" \( -name '*.a' -o -name 'clang_rt*' \) -exec ls -l {} +

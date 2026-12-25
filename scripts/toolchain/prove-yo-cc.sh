@@ -24,11 +24,11 @@ if [ "${1:-}" = --inside ]; then
   fail() { echo "FAIL: $*"; exit 1; }
   is() { [ "$2" = "$3" ] || fail "$1 printed '$2', not '$3'"; echo "ok: $1"; }
   ran() { echo "ok: $1"; }
+  # Alpine's `date` has no nanoseconds: no time is printed there.
   timed() {
-    name=$1; shift; t0=$(date +%s%N 2>/dev/null || echo 0)
+    name=$1; shift; t0=$(date +%s%N)
     "$@" || fail "$name"
-    case $t0 in *N) t0=0 ;; esac
-    echo "time: $name $((($(date +%s%N) - t0) / 1000000)) ms"
+    [ -z "$(date +%N)" ] || echo "time: $name: $((($(date +%s%N) - t0) / 1000000)) ms"
   }
 
   for t in cc gcc clang c99 tcc ld ld.lld ld.bfd as ar; do
@@ -46,26 +46,25 @@ if [ "${1:-}" = --inside ]; then
   WANT="yo-cc 42 3 1.414 22906492245"
   is "C and IR, compiled and linked in two steps" "$(./hello-two-steps)" "$WANT"
 
-  # 2. One command. clang looks for a FILE named ld.lld, and the multicall executable has another name.
-  if $T clang $F -O2 -static /p/hello.c /p/add.ll -lm -pthread -o hello-no-name 2>no-name.log; then
+  # 2. One command. clang looks for a FILE named ld.lld, in its own directory first, so the tree holds that name as a
+  # symbolic link. Without the link, clang does not find the linker that is in the same executable.
+  mkdir alone
+  cp $T alone/yo-cc
+  if alone/yo-cc clang -resource-dir "$(dirname "$(dirname "$B")")" $F -O2 -static /p/hello.c /p/add.ll -lm -pthread -o hello-no-name 2>no-name.log; then
     echo "fact: clang links with no file named ld.lld"
   else
-    echo "fact: clang does not link with no file named ld.lld: $(tail -1 no-name.log)"
+    echo "fact: clang does not link with no file named ld.lld: $(grep -i 'ld\.lld\|execute' no-name.log | head -1)"
   fi
-  mkdir names
-  for n in ld.lld ld64.lld lld-link wasm-ld; do ln -s $T names/$n; done
-  F1="$F -B/o/names"
-  Y1="$Y -B/o/names"
-  $T clang $F1 -O2 -static /p/hello.c /p/add.ll -lm -pthread -o hello-one-step
-  is "C and IR, one command, with a symbolic link named ld.lld" "$(./hello-one-step)" "$WANT"
-  $T clang $F1 -O2 -flto=thin -static /p/hello.c /p/add.ll -lm -pthread -o hello-lto
+  $T clang $F -O2 -static /p/hello.c /p/add.ll -lm -pthread -o hello-one-step
+  is "C and IR, one command, with the link named ld.lld" "$(./hello-one-step)" "$WANT"
+  $T clang $F -O2 -flto=thin -static /p/hello.c /p/add.ll -lm -pthread -o hello-lto
   is "C and IR, ThinLTO" "$(./hello-lto)" "$WANT"
-  $T clang $F1 -O2 -static-pie /p/hello.c /p/add.ll -lm -pthread -o hello-pie
+  $T clang $F -O2 -static-pie /p/hello.c /p/add.ll -lm -pthread -o hello-pie
   is "C and IR, static-pie" "$(./hello-pie)" "$WANT"
 
   # 3. The archive tools.
   $T llvm-ar rcs libadd.a add.o
-  $T clang $F1 -static hello.o libadd.a -lm -pthread -o hello-ar
+  $T clang $F -static hello.o libadd.a -lm -pthread -o hello-ar
   is "an archive made by llvm-ar" "$(./hello-ar)" "$WANT"
   $T llvm-objcopy --strip-all hello-ar hello-stripped
   is "an executable stripped by llvm-objcopy" "$(./hello-stripped)" "$WANT"
@@ -74,12 +73,12 @@ if [ "${1:-}" = --inside ]; then
   ran "an import library from llvm-dlltool ($(wc -c <libk.a) bytes)"
 
   # 4. The C that a released yo emits.
-  timed "the emitted C of hello.yo, -O0, compile and link" $T clang $Y1 -O0 /c/hello.c -lm -pthread -o yo-hello-O0
+  timed "the emitted C of hello.yo, -O0, compile and link" $T clang $Y -O0 /c/hello.c -lm -pthread -o yo-hello-O0
   is "the emitted C of hello.yo, -O0" "$(./yo-hello-O0)" "hello 2 16"
-  timed "the emitted C of hello.yo, -O2, compile and link" $T clang $Y1 -O2 /c/hello.c -lm -pthread -o yo-hello
+  timed "the emitted C of hello.yo, -O2, compile and link" $T clang $Y -O2 /c/hello.c -lm -pthread -o yo-hello
   is "the emitted C of hello.yo, -O2" "$(./yo-hello)" "hello 2 16"
-  timed "mimalloc's static.c, -O2" $T clang $Y1 -O2 -DMI_BUILD_RELEASE -I/m/include -c /m/src/static.c -o mi.o
-  $T clang $Y1 -O2 -I/m/include /c/hello-mimalloc.c mi.o -lm -pthread -o yo-hello-mi
+  timed "mimalloc's static.c, -O2" $T clang $Y -O2 -DMI_BUILD_RELEASE -I/m/include -c /m/src/static.c -o mi.o
+  $T clang $Y -O2 -I/m/include /c/hello-mimalloc.c mi.o -lm -pthread -o yo-hello-mi
   is "the emitted C of hello-mimalloc.yo, -O2" "$(./yo-hello-mi)" "hello 2 16"
 
   # 5. The other object formats, with no C library: what lld and the two other targets can do before their sysroots.
@@ -95,16 +94,14 @@ if [ "${1:-}" = --inside ]; then
     ran "PE $a, linked by lld-link"
   done
   $T clang --target=arm64-apple-macos11 -O2 -ffreestanding -c /p/free.c -o free-macos.o
-  $T ld64.lld -arch arm64 -platform_version macos 11.0 11.0 -lSystem -L/p -o free-macos free-macos.o
+  $T ld64.lld -arch arm64 -platform_version macos 11.0 11.0 -e _entry -lSystem -L/p -o free-macos free-macos.o
   ran "Mach-O arm64, linked by ld64.lld"
   exit 0
 fi
 
 # --inside-yo-c: Yo from its published C. The sysroot holds Alpine's static OpenSSL as well.
 if [ "${1:-}" = --inside-yo-c ]; then
-  mkdir -p /tmp/names
-  ln -s /t/bin/yo-cc /tmp/names/ld.lld
-  F="--target=x86_64-unknown-linux-musl --sysroot=/s -B/tmp/names -std=c11 -fno-strict-aliasing -fwrapv -w"
+  F="--target=x86_64-unknown-linux-musl --sysroot=/s -std=c11 -fno-strict-aliasing -fwrapv -w"
   for cc in /t/bin/yo-cc /plain/yo-cc; do
     [ -e $cc ] || continue
     for O in 0 2; do
@@ -153,7 +150,7 @@ for image in "$@"; do
   if [ "$image" = scratch ]; then
     tar cf - -T /dev/null | docker import - yo-cc-scratch >/dev/null
     run() { docker run --rm --network none --user "$(id -u):$(id -g)" $(mounts "$out") yo-cc-scratch "$@"; }
-    run /t/bin/yo-cc clang --target=x86_64-unknown-linux-musl --sysroot=/s -O2 -c /c/hello.c -o /o/hello.o
+    run /t/bin/yo-cc clang --target=x86_64-unknown-linux-musl --sysroot=/s -w -O2 -c /c/hello.c -o /o/hello.o
     b=$(run /t/bin/yo-cc clang --target=x86_64-unknown-linux-musl -print-libgcc-file-name)
     run /t/bin/yo-cc ld.lld -static -o /o/hello /s/usr/lib/crt1.o /s/usr/lib/crti.o /o/hello.o \
       --start-group "$b" /s/usr/lib/libc.a --end-group /s/usr/lib/crtn.o
