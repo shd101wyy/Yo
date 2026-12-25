@@ -13949,6 +13949,30 @@ _slot_held_into :: (
     true => _origin_of_into(s, env, ctx, out)
   )
 );
+/// What the lent place `place` holds: its holder's roots, or for a reference
+/// binding those of the place it refers to. Empty for a place whose type
+/// carries no origin.
+lent_place_held_roots :: (
+  fn(
+    place : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    ensures((r.len() == usize(0)) || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(place)).is_some())
+  ) -> (r : ArrayList(OriginRootPlace))
+)({
+  (mut(out) : ArrayList(OriginRootPlace)) = ArrayList(OriginRootPlace).new();
+  carries := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(place)), .Some(pi) => type_carries_origin(&pi.ty()), .None => false);
+  if(!carries, {
+    return(out);
+  });
+  is_binding := (ast_expr_is_atom(place) && match(get_variables_from_env(env, ast_expr_token(place).*.value.*.clone()).last().cloned(), .Some(v) => variable_is_reference_binding(&v), .None => false));
+  if(is_binding, {
+    _known := _deref_read_held_into(place, env, ctx, &mut out);
+    return(out);
+  });
+  _origin_of_into(place, env, ctx, &mut out);
+  out
+});
 /// What an element of the collection `base` holds: what `base` holds, never
 /// `base` itself. Through a local reference to the collection (`r := &xs`,
 /// `r(i)`) it is what the collection it refers to holds.
@@ -19572,7 +19596,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
       // A returned borrowing future names the parameters its places are
       // rooted at (R-CALL for `Impl(Future)` results, decision 43 step 4):
       // recorded for the call sites, which map them to their arguments.
-      if(is_future_value_type(&ri.ty()), {
+      if(is_future_value_type(&ri.ty()) && type_carries_origin(&ri.ty()), {
         _note_fn_future_result_roots(&roots, env, ctx);
       });
       match(&rc_ft, .Some(cr_t) => try(_return_check_invariant_origins(e, &fn_result_slot(&cr_t.*), &ri.ty(), ctx)), .None => ());
@@ -19582,9 +19606,46 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
   try(_return_check_drop_param(e, env, ctx));
   .Ok(())
 });
+/// The value of the body's parameter `v` holds references of the caller: its
+/// type, or its referent's for a `&` or `&mut` parameter, carries an origin.
+_parameter_holds_origins :: (fn(v : &Variable, ensures(!r || v.*.*.is_parameter())) -> (r : bool))({
+  held := variable_value_type(v);
+  v.*.*.is_parameter() && !v.*.*.is_compile_time_only() && (type_carries_origin(&held) || type_holds_closure_loans(&held))
+});
+/// The parameters of the function whose body is being evaluated that hold
+/// references of the caller. `origin_of` gives such a reference no root when
+/// the body reads it out (`h.r`, `t.0`, `xs(i)`, `self.r`, a local bound to
+/// one), so the roots of a future the body makes cannot show which of these
+/// parameters it holds. The signature decides: a borrowing future holds what
+/// every one of them holds (O2's union; G7).
+origin_holding_parameters :: (
+  fn(env : &Environment, ctx : &EvalContext, ensures(ctx.is_evaluating_function_body_or_async_block.is_some() || (r.len() == usize(0)))) -> (r : ArrayList(String))
+)({
+  out := ArrayList(String).new();
+  ft := match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(fb) => match(&fb.func_type, .Some(t) => Rc.clone(t), .None => return(out)),
+    .None => return(out)
+  );
+  labels := _body_param_labels(&ft, ctx);
+  (i : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    name := match(labels.get_cloned(i), .Some(l) => l, .None => continue);
+    match(
+      get_variables_from_env(env, name.clone()).last().cloned(),
+      .Some(v) => if(_parameter_holds_origins(&v), {
+        out.push(name);
+      }),
+      .None => ()
+    );
+  });
+  out
+});
 /// Record the parameters among `roots` (the returned future's roots, judged
-/// by `return_check`) for the function whose body is being evaluated. Every
-/// `return` and the tail add theirs: the result may be any of them.
+/// by `return_check`) for the function whose body is being evaluated, and
+/// with them the parameters that hold references
+/// (`origin_holding_parameters`). Every `return` and the tail add theirs: the
+/// result may be any of them.
 _note_fn_future_result_roots :: (fn(roots : &ArrayList(OriginRootPlace), env : &Environment, ctx : &EvalContext) -> unit)({
   fid := match(
     &ctx.is_evaluating_function_body_or_async_block,
@@ -19613,7 +19674,7 @@ _note_fn_future_result_roots :: (fn(roots : &ArrayList(OriginRootPlace), env : &
   if(keys.len() == usize(0), {
     return(());
   });
-  names := ArrayList(String).new();
+  names := origin_holding_parameters(env, ctx);
   (ri : usize) = usize(0);
   while(ri < roots.len(), ri = (ri + usize(1)), {
     rn := roots(ri).place.root_name.clone();
@@ -20402,7 +20463,7 @@ _origin_name_sets_equal :: (fn(a : &SharedList(String), b : &SharedList(String))
   });
   true
 });
-export(FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, invariant_origin_names);
+export(FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, origin_holding_parameters, lent_place_held_roots, invariant_origin_names);
 /// Record that the pattern binding `var_id` binds a reference payload of
 /// `scrutinee`'s value.
 note_ref_payload_source :: (fn(var_id : usize, scrutinee : &AstExpr) -> unit)({

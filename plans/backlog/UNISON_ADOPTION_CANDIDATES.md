@@ -2,7 +2,7 @@
 
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** UN2 landed: F1 is fixed (#2539), so "fix F1 before v0.2.93" in §0 and §8 is done, and UN3's first half with it. F7 is out of date (`scripts/check-doc-blocks.py` runs in `test.yml`), and so is F6 (AGENTS.md names no `yo.lock` version any more). UN26 is built in part (doc-comment blocks are parsed in CI, not compiled and run). The other candidates are not built.
 
-> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. The language is never frozen (`AGENTS.never-freeze`): a change that had to land "before the freeze or in 0.4" lands in any release, under the roadmap's rule for a breaking change.
 
 **Status:** BACKLOG — research (Fable, 2026-12-16); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (a language-lessons study of Unison). Intended path: `plans/backlog/UNISON_ADOPTION_CANDIDATES.md`.
 
@@ -28,8 +28,8 @@ panic ends the process. No macros (`REMOVE_MACROS.D1`). No effects: `ctl` and
 (`docs/en-US/CAPABILITIES.md:12`), and only the non-effect lessons of Unison's
 abilities are counted here. `sink` is being deleted. `for` stays.
 Verification overhead does not gate a feature. Explicit over implicit. No
-backward-compatibility scaffolding. The 0.3 surface freezes at v0.2.94, so a
-slot is 0.3.x, 0.4 or later unless the item adds no language surface.
+backward-compatibility scaffolding. The language is never frozen
+(`AGENTS.never-freeze`), so a slot below is an order of work.
 
 **Sources and their limits.** Read on 2026-12-16 and 2026-12-17: the Unison
 documentation site, five posts of its blog, the 2.0.0 release notes, four pull

@@ -1,5 +1,12 @@
 # VERDICTS-135 — a type definition names every origin it holds (O2-d); until it does, a wall at the impl (O7-d) (design advisor Fable, 2026-12-23)
 
+> **Amended 2026-12-25** (the design adviser, at the maintainer's word "lets do what Fable would suggest"): O2-e and
+> O2-d land in the first release after B4, as two PRs, and hold no release. Three of §6's conditions (P1, P5, P6) are
+> right programs that the loan-facts pass accepts and the tree checker refuses, and a fix in the tree checker would be
+> thrown away. `H(_)` is also new accepted origin surface, which waits for B3. §6's "v0.2.94" and its freeze no longer
+> hold (`AGENTS.never-freeze`). Both diagnostics, for a definition and for a bare constructor, carry a `yo fix` repair,
+> or the PR says why not.
+
 Status: **Adopted 2026-12-23 by the coordinator, under the maintainer's standing delegation to Fable.** O7-d (§4) lands in v0.2.93 with this file. O2-d (§3) lands in v0.2.94 on the entry conditions of §6. The rules are in [`REFERENCES_AND_ORIGINS`](../backlog/REFERENCES_AND_ORIGINS.md) §2; the registry rows are `REFERENCES_AND_ORIGINS.O7-d` and `REFERENCES_AND_ORIGINS.O2-d`. The issue it answers is `issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md`; the wider fault of §0 and §5 is `issues/2026-12-23-a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin.md`.
 
 **Note, 2026-12-23, on §4 (what can lend).** "Any parameter whose type is or holds a reference" includes a parameter typed by a type variable of the member's own, or by an `Impl(…)`: `make : fn(self : Self, f : Impl(Fn() -> Self)) -> Self` can return what the closure lends. A type variable that the impl's `Self` mentions is not one of these: what it holds, `Self` names. Counted with the built rule (2026-12-23): `std`, `src` and markdown-yo have no refusal, and `tests/` has none

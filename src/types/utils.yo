@@ -5393,9 +5393,6 @@ derive(_ReprMemoEntry, Clone);
 /// computed under a cut depends on the path, so it is not memoized. A `true`
 /// is exact either way.
 (mut(g_repr_cut) : bool) = false;
-/// Set during `flow_rule_judges`: the walk looks for the prelude's `Allocator`
-/// and `Io`, and any other raw pointer counts for nothing.
-(mut(g_repr_handles_only) : bool) = false;
 _repr_path_contains :: (fn(ty : &TypeValue) -> bool)({
   (i : usize) = usize(0);
   while(i < g_repr_path.with(_c_len_4), {
@@ -5447,7 +5444,6 @@ _type_repr_contains_raw_ptr :: (fn(ty : &TypeValue, depth : usize) -> bool)(
       g_repr_cut = true;
       false
     },
-    (g_repr_handles_only && (is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty))) => true,
     is_reference_struct_type(ty) => false,
     is_dyn_type(ty) => false,
     // The unique `Box`'s cell pointer is an owned cell, not a raw view: it
@@ -5473,7 +5469,7 @@ _type_repr_contains_raw_ptr :: (fn(ty : &TypeValue, depth : usize) -> bool)(
     ),
     true => match(
       ty,
-      Rc(.Pointer(_)) => !g_repr_handles_only,
+      Rc(.Pointer(_)) => true,
       // str is the builtin view of STATIC string bytes (immortal backing) —
       // it carries a pointer, but never a dangling one.
       Rc(.Str) => false,
@@ -5580,21 +5576,6 @@ type_representation_contains_raw_ptr :: (fn(ty : &TypeValue) -> bool)({
   _repr_memo_reset();
   _type_repr_contains_raw_ptr(ty, usize(1024))
 });
-/// The types the flow rule judges (VERDICTS-133): the prelude's `Allocator` and
-/// `Io`, and a value holding one in its own storage. Each names state it does
-/// not own and carries no origin, and code outside `unsafe(...)` builds one
-/// through its owner's method, so storing or returning one is accepted only
-/// into a place its source outlives. Every other type with a private pointer
-/// is answered for by the author who wrote `unsafe(...)`. The two names, and
-/// this rule with them, go when `from_raw` is the one door (UA-B).
-flow_rule_judges :: (fn(ty : &TypeValue, ensures(cond((is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty)) => r, true => true))) -> (r : bool))({
-  _repr_memo_reset();
-  g_repr_handles_only = true;
-  judged := _type_repr_contains_raw_ptr(ty, usize(1024));
-  g_repr_handles_only = false;
-  _repr_memo_reset();
-  judged
-});
 /// Rule P of VERDICTS-112: does a caller holding a `ty` name a raw pointer?
 /// A pointer does, and so does a reference, `Option`, tuple, array, slice,
 /// union or enum payload of one, and a struct with such a field that is not
@@ -5604,8 +5585,8 @@ flow_rule_judges :: (fn(ty : &TypeValue, ensures(cond((is_prelude_allocator_stru
 /// payload exposes. A component whose type is one of `opaque`, the type
 /// arguments a signature spelled as type parameters, exposes nothing:
 /// generic code exposes nothing, whatever it is instantiated with. The
-/// prelude's `Io` and `Allocator` expose nothing for one release (UA-A); UA-B
-/// makes their fields private behind `from_raw`.
+/// prelude's `Io` and `Allocator` expose nothing: their words are private,
+/// though the names carry no `_` yet (`private_field_blocked`, src/utils.yo).
 type_exposes_raw_pointer :: (
   fn(
     ty : &TypeValue,
@@ -5711,124 +5692,6 @@ _type_exposes_raw_pointer :: (
     _ => false
   )
 });
-/// Internal: sibling of `_type_repr_contains_raw_ptr` that ALSO treats
-/// `object`/`Dyn` as a "yes" leaf — used by the slice-flowability arg-source
-/// check.
-_type_provides_slice_source :: (fn(ty : &TypeValue, depth : usize) -> bool)(
-  cond(
-    (depth == usize(0)) => {
-      g_repr_cut = true;
-      false
-    },
-    is_reference_struct_type(ty) => true,
-    is_dyn_type(ty) => true,
-    true => match(
-      ty,
-      Rc(.Pointer(_)) => true,
-      Rc(.Struct({ id : sid, field_types : fts })) => {
-        key := `slice:struct:${sid}`;
-        match(
-          _repr_memo_lookup(key.clone(), ty),
-          .Some(memo) => memo,
-          .None => {
-            if(_repr_path_contains(ty), {
-              g_repr_cut = true;
-              return(false);
-            });
-            outer_cut := g_repr_cut;
-            g_repr_cut = false;
-            g_repr_path.with_mut({ ty : Rc.clone(ty) }(xs) => xs.push(Rc.clone(ty)));
-            (i : usize) = usize(0);
-            (found : bool) = false;
-            while((i < fts.len()) && !found, {
-              ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-              if(recur(&ft, depth - usize(1)), {
-                found = true;
-              });
-              i = (i + usize(1));
-            });
-            _ := g_repr_path.with_mut(xs => xs.pop());
-            if(found || !g_repr_cut, {
-              _repr_memo_store(&key, ty, found);
-            });
-            g_repr_cut = (g_repr_cut || outer_cut);
-            found
-          }
-        )
-      },
-      Rc(.Tuple({ field_types : fts })) => {
-        (i : usize) = usize(0);
-        (found : bool) = false;
-        while((i < fts.len()) && !found, {
-          ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-          if(recur(&ft, depth - usize(1)), {
-            found = true;
-          });
-          i = (i + usize(1));
-        });
-        found
-      },
-      Rc(.Union({ field_types : fts })) => {
-        (i : usize) = usize(0);
-        (found : bool) = false;
-        while((i < fts.len()) && !found, {
-          ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-          if(recur(&ft, depth - usize(1)), {
-            found = true;
-          });
-          i = (i + usize(1));
-        });
-        found
-      },
-      Rc(.EnumT({ id : eid, variant_fields : vfs })) => {
-        key := `slice:enum:${eid}`;
-        match(
-          _repr_memo_lookup(key.clone(), ty),
-          .Some(memo) => memo,
-          .None => {
-            if(_repr_path_contains(ty), {
-              g_repr_cut = true;
-              return(false);
-            });
-            outer_cut := g_repr_cut;
-            g_repr_cut = false;
-            g_repr_path.with_mut({ ty : Rc.clone(ty) }(xs) => xs.push(Rc.clone(ty)));
-            (vi : usize) = usize(0);
-            (found : bool) = false;
-            while((vi < vfs.len()) && !found, {
-              vf := match(vfs.get(vi), .Some(f) => f, .None => no_types());
-              (fi : usize) = usize(0);
-              while((fi < vf.len()) && !found, {
-                ft := match(vf.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-                if(recur(&ft, depth - usize(1)), {
-                  found = true;
-                });
-                fi = (fi + usize(1));
-              });
-              vi = (vi + usize(1));
-            });
-            _ := g_repr_path.with_mut(xs => xs.pop());
-            if(found || !g_repr_cut, {
-              _repr_memo_store(&key, ty, found);
-            });
-            g_repr_cut = (g_repr_cut || outer_cut);
-            found
-          }
-        )
-      },
-      Rc(.SliceT(el)) => recur(&el.*, depth - usize(1)),
-      Rc(.Array({ element : el })) => recur(&el.*, depth - usize(1)),
-      _ => false
-    )
-  )
-);
-/// May `ty` provide the source storage for a returned slice's pointer? Like
-/// `type_representation_contains_raw_ptr`, but `object`/`Dyn` ALSO count.
-/// Public entry.
-type_may_provide_slice_source :: (fn(ty : &TypeValue) -> bool)({
-  _repr_memo_reset();
-  _type_provides_slice_source(ty, usize(1024))
-});
 export(enum_phantom_type_arg_somes, enum_phantom_type_args_masked);
 export(note_codegen_layout_struct);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
@@ -5897,7 +5760,7 @@ export(type_contains_some_type_deep);
 export(type_mentions_impl_fn_or_future, is_future_value_type);
 export(fn_type_unrepresentable_impl, fn_type_unrepresentable_impl_message, fn_type_unrepresentable_impl_help);
 export(get_size_of_type, get_alignment_of_type);
-export(flow_rule_judges, type_representation_contains_raw_ptr, type_exposes_raw_pointer, type_may_provide_slice_source);
+export(type_representation_contains_raw_ptr, type_exposes_raw_pointer);
 /// Does `ty` mention a trait's `Self` (a SomeT named `Self`)?
 _mentions_trait_self :: (fn(ty : &TypeValue) -> bool)({
   somes := get_all_some_types(ty);

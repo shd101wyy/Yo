@@ -2,7 +2,7 @@
 
 **Severity:** S1: a program whose own file has no `unsafe(...)` checks clean and is a heap use after free.
 
-- **Status:** open. The repair waits for `issues/2026-11-25-a-stream-combinator-on-a-type-reaching-a-future-returning-fn-field-calls-an-unemitted-function.md`.
+- **Status:** fixed in v0.2.94 by UA-B (VERDICTS-112, VERDICTS-133). An `Io` over state that can die comes only from `Io.from_raw`, whose contract is that the state outlives every copy of the value; the copy a `Watcher` keeps until its drop is one of them (`watch`'s doc says so). `Loop.io` takes `state : *Self`, so neither reproducer compiles without `unsafe(...)`, where that promise is made. Test: `tests/raw-pointer-handle-flow.test.yo` ("only from_raw builds an Io").
 - **Found:** 2026-12-23, by the census of std types with a private raw pointer (VERDICTS-133, evidence item 2).
 - **Who meets it:** only a program with a Yo-written `Io` whose state can die. The native `Io` that `main`, a `Thread` and a pool task receive names its thread's loop.
 

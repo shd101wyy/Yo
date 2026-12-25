@@ -1059,6 +1059,9 @@ register_trait_method_contracts :: (
 /// written at trait-field evaluation (types/trait.yo), in either member order.
 (_trait_observer_shaped : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 (_trait_clause_read : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// The members a clause of some trait's member calls on a `Self`-typed
+/// parameter, by name alone.
+(_clause_read_labels : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 /// Record that the member `label` of `trait_id` has an observer's signature.
 note_trait_observer_shaped :: (fn(trait_id : &String, label : &String) -> unit)({
   key := (trait_id.clone() + String.from("::") + label.clone());
@@ -1068,7 +1071,10 @@ note_trait_observer_shaped :: (fn(trait_id : &String, label : &String) -> unit)(
 note_trait_clause_read :: (fn(trait_id : &String, label : &String) -> unit)({
   key := (trait_id.clone() + String.from("::") + label.clone());
   _trait_clause_read.with_mut({ key }(s) => s.insert(key.clone()));
+  _clause_read_labels.with_mut({ label : label.clone() }(s) => s.insert(label));
 });
+/// Whether a clause of some trait's member calls a member `label` on `Self`.
+is_label_read_by_trait_clause :: (fn(label : &String, ensures(!r || _clause_read_labels.with(s => (s.len() > usize(0))))) -> (r : bool))(_clause_read_labels.with({ label : &label.* }(s) => s.contains(label)));
 /// Whether the member `label` of `trait_id` is an observer (OB1).
 trait_member_is_observer :: (fn(trait_id : &String, label : &String) -> bool)({
   key := (trait_id.clone() + String.from("::") + label.clone());
@@ -1309,6 +1315,7 @@ export(
   register_trait_method_contracts,
   note_trait_observer_shaped,
   note_trait_clause_read,
+  is_label_read_by_trait_clause,
   trait_member_is_observer,
   trait_method_requires,
   trait_method_ensures,

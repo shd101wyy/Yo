@@ -52,7 +52,7 @@ The study ranks N3's neighbours too: a panic ends the process (decided 2026-12-1
 
 ## Recommendation
 
-Investigate option 2 in 0.3.x; do not decide it now (the 0.3 surface is fixed at the v0.2.94 freeze, and this adds surface). It read "build it in 0.4": there is no v0.4.x (`plans/verdicts/VERDICTS-128-the-0-3-x-series.md`), so a build has no release until a verdict adopts it and `plans/ROADMAP.md` names one. The first steps are cheap and decide whether a design doc is worth writing:
+Investigate option 2 in 0.3.x; do not decide it now: the evidence below is missing. It read "build it in 0.4": there is no v0.4.x (`plans/verdicts/VERDICTS-128-the-0-3-x-series.md`), so a build has no release until a verdict adopts it and `plans/ROADMAP.md` names one. The first steps are cheap and decide whether a design doc is worth writing:
 
 - Read `E_SCOPED_TASK_NOT_JOINED`'s implementation (`src/diagnostics.yo:584`, raised from `src/evaluator/utils.yo`) and state what keys it to one type.
 - A census of std types whose `Drop` discards a `Result` or blocks (`std/fs/file.yo`, `std/net/tcp.yo`, `std/net/udp.yo`, `std/fs/temp.yo`) and of types documented as "call `x` before dropping".
