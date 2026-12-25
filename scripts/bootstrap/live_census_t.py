@@ -14,7 +14,7 @@ no dispose_fn are never decremented — their rows are CEILINGS.
 Usage:
   yo compile src/main.yo --emit-c --skip-c-compiler --std-path ./std --optimize 2 -o /tmp/re/fresh.c
   python3 scripts/bootstrap/live_census_t.py /tmp/re/fresh.c /tmp/re/census.c /tmp/re/census_dump.txt
-  clang -std=c11 -fno-strict-aliasing -fwrapv -w -O1 -I$(brew --prefix openssl@3)/include \
+  clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O1 -I$(brew --prefix openssl@3)/include \
         -o /tmp/re/yo_census /tmp/re/census.c -L$(brew --prefix openssl@3)/lib -lssl -lcrypto -lm
   /tmp/re/yo_census check src/main.yo --std-path ./std      # writes census_dump.txt at exit
   sort -k1,1nr /tmp/re/census_dump.txt | head            # join slot → name via census.c.map

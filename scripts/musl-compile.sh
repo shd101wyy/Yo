@@ -52,7 +52,7 @@ test -f /usr/lib/libssl.a || {
 }
 
 if [ "$MODE" = legacy ]; then
-  cc -std=c11 -fno-strict-aliasing -fwrapv -w -O2 \
+  cc -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
     "$SRC" vendor/mimalloc/src/static.c \
     -I vendor/mimalloc/include -DMI_BUILD_RELEASE \
     -static -lssl -lcrypto -lpthread -lm \
@@ -84,7 +84,7 @@ if [ "$ARCH" = x86_64 ]; then
 fi
 
 # shellcheck disable=SC2086 # FASTMEM is empty or one path
-clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 -U_FORTIFY_SOURCE \
+clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 -U_FORTIFY_SOURCE \
   "$SRC" vendor/mimalloc/src/static.c $FASTMEM \
   -I vendor/mimalloc/include -DMI_BUILD_RELEASE \
   -static -lssl -lcrypto -lpthread -lm \

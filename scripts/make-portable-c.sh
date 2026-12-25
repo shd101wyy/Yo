@@ -63,7 +63,7 @@ directive " * Contains one complete C translation unit per supported platform;"
 directive " * the preprocessor selects the one matching your machine."
 directive " *"
 directive " * Build (Linux/macOS):"
-directive " *   cc -std=c11 -fno-strict-aliasing -fwrapv -w -O2 yo.c -o yo -lpthread -lm"
+directive " *   cc -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 yo.c -o yo -lpthread -lm"
 directive " */"
 
 directive "#if defined(_WIN32)"

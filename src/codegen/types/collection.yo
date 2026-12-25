@@ -35,6 +35,7 @@
   is_some_type,
   is_function_type,
   is_array_type,
+  is_unit_type,
   get_adopted_extern_c_type
 } :: import("../../types/guards.yo");
 { type_contains_some_type, origin_beyond_n2b, type_is_comptime_only } :: import("../../types/utils.yo");
@@ -45,14 +46,43 @@
   type_key,
   get_type_string,
   get_runtime_struct_fields,
-  function_c_name
+  function_c_name,
+  c_field_name,
+  FfiCheck,
+  FfiCheckForm
 } :: import("../utils/index.yo");
+{ ffi_field_token } :: import("../../evaluator/exprs/c-include.yo");
 // Cross-file cycle: functions/collection imports collect_type from here; we
 // import its find-fn through the indirection call-through (which reads a
 // runtime-set global, so it does not reference find_function_calls_in_expr at
 // import time). The circular-import loader resolves the top-level exports.
 { _call_find_function_calls_in_expr, set_collect_type_fn } :: import("../functions/collection.yo");
 { RefCell } :: import("std/sync/refcell");
+/// Record the header check of each field of the adopted struct `owner`.
+_add_ffi_field_checks :: (fn(owner : &TypeValue, header : &String, context : &mut CodeGenContext, ensures(context.ffi_checks.len() >= old(context.ffi_checks.len()))) -> unit)({
+  fields := get_runtime_struct_fields(owner);
+  (i : usize) = usize(0);
+  while(i < fields.len(), i = (i + usize(1)), {
+    f := fields(i).clone();
+    match(
+      ffi_field_token(owner, &f.label),
+      // A `unit` field has no C member.
+      .Some(tok) => if(!is_unit_type(&f.ty), {
+        context.add_ffi_check(
+          FfiCheck(
+            form : FfiCheckForm.Field(owner : Rc.clone(owner)),
+            c_name : c_field_name(owner, &f.label),
+            ty : Rc.clone(f.ty),
+            token : tok,
+            header : header.clone(),
+            const_args : ArrayList(Option(EvalValue)).new()
+          )
+        );
+      }),
+      .None => ()
+    );
+  });
+});
 /// Intern map for generated C type names. `TypeValue` has no numeric `.id` to
 /// derive a short stable `context.types[id].cName` from, so the codegen C name
 /// was historically the
@@ -364,6 +394,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
         get_adopted_extern_c_type(&type),
         .Some(adopted) => {
           context.register_type(&tk, &type, adopted.c_name.clone(), Option(String).Some(adopted.c_header.clone()));
+          _add_ffi_field_checks(&type, &adopted.c_header, context);
         },
         .None => {
           c_name := _intern_type_c_name(tk.clone());
