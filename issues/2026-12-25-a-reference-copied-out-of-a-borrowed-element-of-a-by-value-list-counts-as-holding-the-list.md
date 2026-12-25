@@ -68,7 +68,7 @@ Between v0.2.93 and #2723 develop has no change of the compiler.
 
 ## Root cause
 
-Not traced. The item of a borrowed loop is a `&(&(i32, p), v)`, and the error names `v`: the copy `e.*` is judged by the place the outer reference points into, and not by the origin that the inner one spells. The neighbour is `issues/2026-12-24-what-a-local-list-over-a-spelled-origin-gives-back-counts-as-holding-the-list.md`, whose programs are accepted again at ca5ff5db39 while these are not.
+Not traced. The item of a borrowed loop is a `&(&(i32, p), v)`, and the error names `v`: the copy `e.*` is judged by the place the outer reference points into, and not by the origin that the inner one spells. The neighbour is `issues/fixed/2026-12-24-what-a-local-list-over-a-spelled-origin-gives-back-counts-as-holding-the-list.md`, whose programs are accepted again at ca5ff5db39 while these are not.
 
 ## Test
 
