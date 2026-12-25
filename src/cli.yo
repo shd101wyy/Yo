@@ -953,9 +953,10 @@ _keep_bodies_to_prove :: (fn(ensures(yir_on())) -> unit)({
 /// them, are read where one of these calls them. A test's body and what a
 /// test file declares are run, not proved. With `every` the checks of all
 /// bodies are proved, tests and std included (net N4), and with `record` the
-/// theorems are written down (net N5). The bodies are dropped, and no
+/// theorems are written down (net N5). `known` has the verdicts of earlier
+/// compiles of one `yo test --prove-checks`. The bodies are dropped, and no
 /// further one is lowered.
-_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, io : Io, ensures(!yir_on())) -> (r : Proofs))({
+_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, io : Io, ensures(!yir_on())) -> (r : Proofs))({
   yir_set_mode(YirMode.Off);
   yir_keep_bodies(false);
   _faults := yir_take_faults();
@@ -967,7 +968,7 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, io : 
     if(every || own, which.push(bodies.all.len()));
     bodies.add(body);
   });
-  prove_checks(&bodies, &which, std_path, record, io)
+  prove_checks(&bodies, &which, std_path, record, known, io)
 });
 /// Print what `yo check --report` found on stdout, and forget the unchecked
 /// clauses, whose rows are part of it. The summary goes to stderr, as the
@@ -3626,7 +3627,7 @@ run_check :: (
   if(
     report,
     {
-      proofs := _prove_kept_bodies(&std_path, false, proofs_to.is_some(), io);
+      proofs := _prove_kept_bodies(&std_path, false, proofs_to.is_some(), &String.new(), io);
       match(&proofs_to, .Some(path) => try(io.await(write_string(Path.new(path.as_str()), proofs.records.as_str(), io))), .None => ());
       try(_print_check_report(&proofs, &_ReportOptions(json : report_json, explain : explain)));
     },
@@ -5541,6 +5542,10 @@ run_compile :: (
   // program has, tests and std included (net N4).
   (report : bool) = false;
   (report_every : bool) = false;
+  // `--known-verdicts <path>`: what earlier compiles of one `yo test
+  // --prove-checks` were told, so that std's checks are not proved again in
+  // each batch.
+  (known_verdicts : Option(String)) = .None;
   // `--emcc-environment <web|node>`: sets the emcc environment codegen option.
   // It needs a CLI flag because build_runner SHELLS OUT to `compile` instead of
   // calling codegen in-process, so the value needs a flag to travel on.
@@ -5678,6 +5683,10 @@ run_compile :: (
         report = true;
         report_every = true;
         ai = (ai + usize(1));
+      },
+      (a_name == "--known-verdicts") => {
+        known_verdicts = .Some(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
+        ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--test-harness") => {
         th_raw := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
@@ -6389,7 +6398,8 @@ run_compile :: (
     // checks at run time are reported in one line.
     prof_verify_t0 := Instant.now();
     contracts_ok := _run_contract_verification(&String.new());
-    proofs := if(report, Option(Proofs).Some(_prove_kept_bodies(&std_path, report_every, false, io)), Option(Proofs).None);
+    known := match(&known_verdicts, .Some(path) => try(io.await(read_to_string(Path.new(path.as_str()), io))), .None => String.new());
+    proofs := if(report, Option(Proofs).Some(_prove_kept_bodies(&std_path, report_every, false, &known, io)), Option(Proofs).None);
     match(
       &proofs,
       .Some(p) => if(
@@ -8670,6 +8680,8 @@ run_test :: (
     test_in_process = true;
   });
   test_in_process = (test_in_process && !test_prove);
+  // What the prover said in the batches so far (`--known-verdicts`).
+  mut(verdicts) := String.new();
   // §7 step 3 (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md): the batch
   // compiles run IN PROCESS under this one evaluator — prelude and std
   // evaluate once and every later batch's import closure is a cache hit
@@ -9322,6 +9334,12 @@ run_test :: (
           cargv.push(String.from("--report-every-module"));
           cargv.push(String.from("--contracts-notice"));
           cargv.push(proofs_path.clone());
+          if(!verdicts.is_empty(), {
+            known_path := `${batch_base}.verdicts`;
+            try(io.await(write_string(Path.new(known_path.as_str()), verdicts.as_str(), io)));
+            cargv.push(String.from("--known-verdicts"));
+            cargv.push(known_path);
+          });
         });
         (batch_failed : bool) = false;
         if(test_in_process, {
@@ -9394,6 +9412,8 @@ run_test :: (
           places = proved_places(&proofs);
           println(`  ${proofs_summary(&proofs, usize(0))}; ${places.len()} place(s) watched`);
           try(io.await(remove_file(Path.new(proofs_path.as_str()), io)));
+          if(!verdicts.is_empty(), try(io.await(remove_file(Path.new(`${batch_base}.verdicts`.as_str()), io))));
+          for(&proofs.verdicts, v => verdicts.push_str(`${v}\n`.as_str()));
         });
         // Run each test: YO_TEST_INDEX in the PARENT env (the spawn runtime
         // passes environ through when envp is NULL). The ASan run environment

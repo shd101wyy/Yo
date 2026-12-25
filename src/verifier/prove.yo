@@ -231,26 +231,43 @@ _names_of :: (fn(bodies : &Bodies, which : &ArrayList(usize), ensures(r.len() ==
 /// A verdict of this process, kept for the next obligation with that text.
 _Verdict :: struct(proved : bool, why : String);
 derive(_Verdict, Clone);
+_VERDICT :: "VERDICT";
+_verdict_line :: (fn(key : &String, v : &_Verdict, ensures(r.starts_with(_VERDICT))) -> (r : String))(
+  `${_VERDICT}\t${key}\t${if(v.proved, "proved", "runs")}\t${_cell(&v.why)}`
+);
+/// The verdicts that `text` has a line for, by the sha256 of their obligation.
+_read_verdicts :: (fn(text : &String, ensures(!text.is_empty() || r.is_empty())) -> (r : HashMap(String, _Verdict)))({
+  mut(out) := HashMap(String, _Verdict).new();
+  for(text.split("\n"), line => {
+    cells := line.split("\t").map(c => c.to_string()).collect(ArrayList(String));
+    if((cells.len() == usize(4)) && (cells(usize(0)) == _VERDICT), {
+      _ := out.insert(cells(usize(1)).clone(), _Verdict(proved : (cells(usize(2)) == "proved"), why : cells(usize(3)).clone()));
+    });
+  });
+  out
+});
 /// What the kernel's prover says of obligations, each distinct one once.
 _Judge :: struct(
   prover : Option(Prover),
   /// Why there is no prover, or "".
   closed : String,
   known : HashMap(String, _Verdict),
+  /// Those of them that this process asked, as lines (`_verdict_line`).
+  fresh : ArrayList(String),
   /// The accepted theorems as records for another checker (net N5), when they
   /// are asked for.
   records : Option(Writer)
 );
 impl(
   _Judge,
-  open : (fn(std_path : &String, record : bool, io : Io, ensures(r.prover.is_some() || !r.closed.is_empty())) -> (r : Self))(
+  open : (fn(std_path : &String, record : bool, known : &String, io : Io, ensures(r.prover.is_some() || !r.closed.is_empty())) -> (r : Self))(
     match(
       Prover.shipped(&slice_file(std_path.as_str()), io),
       .Ok(p) => {
         records := if(record, Option(Writer).Some(Writer.new(p.session.ck.st.mark())), Option(Writer).None);
-        Self(prover : .Some(p), closed : String.new(), known : HashMap(String, _Verdict).new(), records : records)
+        Self(prover : .Some(p), closed : String.new(), known : _read_verdicts(known), fresh : ArrayList(String).new(), records : records)
       },
-      .Err(why) => Self(prover : .None, closed : why, known : HashMap(String, _Verdict).new(), records : .None)
+      .Err(why) => Self(prover : .None, closed : why, known : HashMap(String, _Verdict).new(), fresh : ArrayList(String).new(), records : .None)
     )
   ),
   /// The verdict on `g`, whose text has the sha256 `key`.
@@ -283,6 +300,7 @@ impl(
         )
       )
     );
+    self.fresh.push(_verdict_line(key, &v));
     _new := self.known.insert(key.clone(), v.clone());
     v
   })
@@ -296,7 +314,9 @@ Proofs :: struct(
   asked : usize,
   /// The accepted theorems in Lean's export format (`src/kernel/writer.yo`),
   /// or "" when they were not asked for.
-  records : String
+  records : String,
+  /// The verdicts of the obligations this process asked, one line for each.
+  verdicts : ArrayList(String)
 );
 derive(Proofs, Clone);
 /// The type of the instance `text` names (`BodyKey.instance` is an id of one
@@ -349,13 +369,15 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
 });
 /// The checks of the bodies `which` of `bodies`, each with what came of it.
 /// The other bodies are there to be read at a call. With `record` the accepted
-/// theorems come with it.
-prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &String, record : bool, io : Io, ensures(!which.is_empty() || r.rows.is_empty())) -> (r : Proofs))({
+/// theorems come with it. `known` has the lines of `Proofs.verdicts` of earlier
+/// processes, whose obligations are not asked again: `yo test --prove-checks`
+/// alone passes any, from the compiles of its own run.
+prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &String, record : bool, known : &String, io : Io, ensures(!which.is_empty() || r.rows.is_empty())) -> (r : Proofs))({
   mut(rows) := ArrayList(CheckRow).new();
   if(which.is_empty(), {
     return(no_proofs());
   });
-  mut(judge) := _Judge.open(std_path, record, io);
+  mut(judge) := _Judge.open(std_path, record, known, io);
   mut(places) := _Places(std_path : std_path.clone(), of : HashMap(String, String).new());
   // A body that was evaluated twice has its checks twice.
   mut(seen) := HashSet(String).new();
@@ -367,7 +389,7 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
       if(seen.insert(row.id.clone()), rows.push(row));
     });
   });
-  Proofs(rows : rows, closed : judge.closed.clone(), asked : judge.known.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()))
+  Proofs(rows : rows, closed : judge.closed.clone(), asked : judge.fresh.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()), verdicts : judge.fresh.clone())
 });
 proved_count :: (fn(rows : &ArrayList(CheckRow), ensures(r <= rows.len())) -> (r : usize))(
   rows.iter().filter(row => (row.status == CheckStatus.Proved)).count()
@@ -549,6 +571,7 @@ _cell :: (fn(s : &String, ensures(!r.contains("\t") && !r.contains("\n"))) -> (r
 /// proved when that is so.
 proofs_lines :: (fn(p : &Proofs, ensures(r.len() >= p.rows.len())) -> (r : ArrayList(String)))({
   mut(out) := ArrayList(String).new();
+  out.extend(p.verdicts.clone());
   if(!p.closed.is_empty(), out.push(`${_CLOSED}\t${_cell(&p.closed)}`));
   for(&p.rows, row => {
     mut(cells) := ArrayList(String).new();
@@ -577,6 +600,10 @@ read_proofs_line :: (fn(line : &str, into : &mut Proofs, seen : &mut HashSet(Str
   cells := line.split("\t").map(c => c.to_string()).collect(ArrayList(String));
   if((cells.len() == usize(2)) && (cells(usize(0)) == _CLOSED), {
     into.closed = cells(usize(1)).clone();
+    return(true);
+  });
+  if((cells.len() == usize(4)) && (cells(usize(0)) == _VERDICT), {
+    into.verdicts.push(line.to_string());
     return(true);
   });
   if((cells.len() != usize(11)) || (cells(usize(0)) != _ROW), {
@@ -647,7 +674,7 @@ proved_check_that_failed :: (fn(output : &String, places : &HashSet(String), ens
   .None
 });
 no_proofs :: (fn(ensures(r.rows.is_empty() && r.closed.is_empty())) -> (r : Proofs))(
-  Proofs(rows : ArrayList(CheckRow).new(), closed : String.new(), asked : usize(0), records : String.new())
+  Proofs(rows : ArrayList(CheckRow).new(), closed : String.new(), asked : usize(0), records : String.new(), verdicts : ArrayList(String).new())
 );
 export(CheckStatus, status_text, CheckRow, kind_text, Proofs, prove_checks, proved_count, proved_set);
 export(proofs_summary, report_text);
