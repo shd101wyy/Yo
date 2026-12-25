@@ -33,6 +33,7 @@ import("std/fmt");
 { ExprInfo, new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_set_doc_comment } :: import("../../expr-info.yo");
 { Environment, snapshot_env, env_adopt } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
+{ Token } :: import("../../token.yo");
 { EvalValue, EvalValueNode, is_unknown_val } :: import("../../value.yo");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
 { is_some_type, is_tuple_type, is_struct_type, is_module_type, is_trait_type } :: import("../../types/guards.yo");
@@ -79,7 +80,10 @@ TypeField :: struct(
   /// is built (`instantiate_field_default`); `default_value` is `.None` when
   /// it names `Self`.
   (default_env : Option(Environment)) ?= Option(Environment).None,
-  (assigned_value_expr : Option(AstExpr)) ?= Option(AstExpr).None
+  (assigned_value_expr : Option(AstExpr)) ?= Option(AstExpr).None,
+  /// The label's token, where E0638 points for a field of a struct that a
+  /// `c_include` adopts; `.None` for a field with no written label.
+  (label_token : Option(Token)) ?= Option(Token).None
 );
 derive(TypeField, Clone);
 /// Result type for evaluate_type_field.
@@ -824,9 +828,9 @@ evaluate_type_field :: (
   );
   // --- Look up doc_comment for the returned TypeField ---
   final_doc_comment := match(
-    label_expr,
+    &label_expr,
     .Some(le) => {
-      doc_key := doc_comment_lookup_key_from_token(ast_expr_token(&le));
+      doc_key := doc_comment_lookup_key_from_token(ast_expr_token(le));
       match(
         &ctx.doc_comment_lookup,
         .Some(lookup) => lookup.get(&doc_key).cloned(),
@@ -845,7 +849,8 @@ evaluate_type_field :: (
     is_effect_param : false,
     default_value_expr : default_value_expr,
     default_env : default_env,
-    assigned_value_expr : assigned_value_expr
+    assigned_value_expr : assigned_value_expr,
+    label_token : match(&label_expr, .Some(le) => Option(Token).Some(ast_expr_token(le)), .None => Option(Token).None)
   );
   .Ok(EvalTypeFieldResult(field : field, env : env))
 });

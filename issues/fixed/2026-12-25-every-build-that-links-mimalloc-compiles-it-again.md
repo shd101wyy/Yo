@@ -1,7 +1,7 @@
 # Every build that links mimalloc compiles it again
 
-**Severity:** S3 — a program that declares `global_allocator :: Mimalloc;` pays for one more compile of a 15,396-line C
-file on every build.
+**Severity:** S3 — a program that declares `global_allocator :: Mimalloc;` pays for one more compile of mimalloc's
+15,396 lines of C on every build.
 
 Measured 2026-12-25 at `-O2`: 15.5 s with clang 21.1.7 on a loaded 32-thread machine
 (`plans/backlog/BUNDLED_TOOLCHAIN.md` §9), and 1.9 s with clang 22.1.8 on a free GitHub runner.

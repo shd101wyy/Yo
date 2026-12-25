@@ -35,7 +35,7 @@ and one line per function:  fid gross ceiling_same_type ceiling_same_size ceilin
 Usage:
   yo compile src/main.yo --emit-c --skip-c-compiler --std-path ./std --optimize 2 > /tmp/re/fresh.c
   python3 scripts/bootstrap/reuse_census_t.py /tmp/re/fresh.c /tmp/re/reuse.c /tmp/re/reuse_dump.txt
-  clang -std=c11 -fno-strict-aliasing -fwrapv -w -O1 -I$(brew --prefix openssl@3)/include \
+  clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O1 -I$(brew --prefix openssl@3)/include \
         -o /tmp/re/yo_reuse /tmp/re/reuse.c -L$(brew --prefix openssl@3)/lib -lssl -lcrypto -lm
   /tmp/re/yo_reuse check src/main.yo --std-path ./std      # writes reuse_dump.txt at exit
   python3 scripts/bootstrap/reuse_report.py /tmp/re/reuse_dump.txt /tmp/re/reuse.c

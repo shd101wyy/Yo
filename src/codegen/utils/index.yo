@@ -48,6 +48,8 @@
 { type_key } :: import("../../types/type-key.yo");
 { Environment, Variable, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { Emitter } :: import("../../emitter.yo");
+{ Token } :: import("../../token.yo");
+{ Diagnostic } :: import("../../diagnostics.yo");
 { guard_site_is_proved } :: import("../../evaluator/builtins/contracts.yo");
 { is_std_module_path } :: import("../../evaluator/memory-safety.yo");
 { TargetInfo } :: import("../../target.yo");
@@ -70,6 +72,16 @@ mark_uses_parallelism :: (fn() -> unit)({
   g_uses_parallelism = true;
 });
 get_uses_parallelism :: (fn() -> bool)(g_uses_parallelism);
+// The same channel for the header checkers (VERDICTS-121 Q4): element `i` is
+// the E0638 of the checker `__yo_ffi_chk_<i>_…`, which the driver reports when
+// the C compiler refuses that checker. Set by each compile.
+(g_ffi_check_errors : RefCell(ArrayList(Diagnostic))) = RefCell(ArrayList(Diagnostic)).new(ArrayList(Diagnostic).new());
+set_ffi_check_errors :: (fn(errors : ArrayList(Diagnostic)) -> unit)({
+  g_ffi_check_errors.with_mut({ errors }(slot) => {
+    slot.* = errors;
+  });
+});
+get_ffi_check_errors :: (fn(ensures((errors.len() == usize(0)) || errors(usize(0)).code.is_some())) -> (errors : ArrayList(Diagnostic)))(g_ffi_check_errors.with(slot => slot.clone()));
 // TLS runtime flag (D6): set when any __yo_tls_ extern is called, read by
 // generate_async_runtime to emit the TLS backend only for programs that use
 // it. Same lifetime reasoning as g_uses_parallelism above.
@@ -120,6 +132,17 @@ _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 // ===========================================================================
 CodegenTypeEntry :: struct(ty : TypeValue, c_name : String, c_include : Option(String));
 derive(CodegenTypeEntry, Clone);
+/// What a header checker does with the C name (VERDICTS-121 Q4): call the
+/// function, call the function its value designates (`(f)(…)`, which a macro
+/// of the same name does not replace), read the global, or read and write the
+/// field `c_name` of the adopted struct `owner`.
+FfiCheckForm :: enum(Call, Value, Global, Field(owner : TypeValue));
+/// One declaration to check against its header: the C name, the declared
+/// type, where it is declared, and the constant a call passes for each
+/// `comptime(...)` parameter (empty when the declaration has none).
+FfiCheck :: struct(form : FfiCheckForm, c_name : String, ty : TypeValue, token : Token, header : String, const_args : ArrayList(Option(EvalValue)));
+derive(FfiCheckForm, Clone);
+derive(FfiCheck, Clone);
 CodegenExternFnEntry :: struct(ty : TypeValue, c_name : String, c_include : Option(String));
 impl(
   CodegenExternFnEntry,
@@ -311,10 +334,15 @@ CodeGenContext :: struct(
   function_order : ArrayList(String),
   /// Extern functions (keyed by TypeId string).
   extern_functions : HashMap(String, CodegenExternFnEntry),
-  /// The `c_include` globals whose header checker is emitted
-  /// (`emit_ffi_header_checkers`; C name → declared type), filled only when
-  /// `YO_DEBUG_FFI_CHECK` is set (VERDICTS-121 Q4 census).
-  ffi_check_globals : HashMap(String, TypeValue),
+  /// The `c_include` declarations the program uses, in the order the
+  /// collection meets them, each checked once against its header
+  /// (`emit_ffi_header_checkers`). `ffi_check_keys` holds what is recorded.
+  ffi_checks : ArrayList(FfiCheck),
+  ffi_check_keys : HashSet(String),
+  /// The atoms met so far that name a `c_include` member and do not use it as
+  /// a value: a call's callee, the names a definition binds, the members a
+  /// `c_include` lists.
+  ffi_non_value_atoms : HashSet(ExprId),
   /// Array struct types that need to be generated (keyed by C name).
   array_struct_types : HashMap(String, ArrayStructInfo),
   /// C header files that need to be included.
@@ -549,7 +577,9 @@ impl(
       registered_c_names : HashSet(String).new(),
       function_order : ArrayList(String).new(),
       extern_functions : HashMap(String, CodegenExternFnEntry).new(),
-      ffi_check_globals : HashMap(String, TypeValue).new(),
+      ffi_checks : ArrayList(FfiCheck).new(),
+      ffi_check_keys : HashSet(String).new(),
+      ffi_non_value_atoms : HashSet(ExprId).new(),
       array_struct_types : HashMap(String, ArrayStructInfo).new(),
       c_includes : HashSet(String).new(),
       emitter : emitter,
@@ -837,6 +867,14 @@ impl(
   )({
     self.extern_functions.insert(id.clone(), CodegenExternFnEntry(ty : Rc.clone(ty), c_name : c_name.clone(), c_include : c_include_.clone()));
     ()
+  }),
+  /// Record one header check, unless `check.token`'s declaration already has
+  /// one of its form.
+  add_ffi_check : (fn(self : &mut Self, check : FfiCheck, ensures(self.ffi_checks.len() >= old(self.ffi_checks.len()))) -> unit)({
+    key := `${match(&check.form, .Call => "call", .Value => "value", .Global => "global", .Field(_) => "field")}:${check.token.*.module_path.*}:${check.token.*.row.to_string()}:${check.token.*.column.to_string()}:${check.c_name}`;
+    if(self.ffi_check_keys.insert(key), {
+      self.ffi_checks.push(check);
+    });
   }),
   /// Register an array struct type (idempotent).
   register_array_struct_type : (
@@ -3023,6 +3061,10 @@ export(
   mark_uses_parallelism,
   get_uses_parallelism,
   get_needs_intel_asm_syntax,
+  FfiCheck,
+  FfiCheckForm,
+  set_ffi_check_errors,
+  get_ffi_check_errors,
   set_on_demand_declare_fn,
   fresh_local_counts_reset,
   note_line_position,
