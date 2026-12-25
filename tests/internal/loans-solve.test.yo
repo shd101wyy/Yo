@@ -1,0 +1,2433 @@
+//! The solver of the loan-facts pass (`src/evaluator/loans/solve.yo`;
+//! plans/backlog/LOAN_FACTS_PASS.md §5).
+//!
+//! No builder lowers a program yet, so each body is built through the
+//! constructors of `src/yir/body.yo`, and its facts are written by hand
+//! through `Facts`' own functions: the solver is tested without `derive.yo`.
+//! The solver reads no type, so every local is a `usize`, and its origin
+//! positions are a count. Each statement is given a row, and a verdict is
+//! compared as text, one `code@row:rule` per entry.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
+{ t_usize } :: import("../../src/types/creators.yo");
+{ t_reference } :: import("../../src/types/definitions.yo");
+{
+  Body,
+  BodyKey,
+  BodyKind,
+  BodyBuilder,
+  LocalKind,
+  LocalId,
+  PlaceId,
+  StmtId,
+  ConstId,
+  OriginId,
+  Label,
+  OriginKind,
+  OwnKind,
+  RegionKind,
+  Step,
+  Operand,
+  Callee,
+  AggregateKind,
+  Rvalue,
+  DropWhy,
+  SuspendKind,
+  Stmt,
+  TypeArg,
+  Linkage,
+  Provenance,
+  prov
+}
+:: import("../../src/yir/body.yo");
+{ Graph, build_graph } :: import("../../src/yir/graph.yo");
+{ Facts, Loan } :: import("../../src/evaluator/loans/facts.yo");
+{ Rule, rule_name, Switches, code_text, Entry, Verdict, solve } :: import("../../src/evaluator/loans/solve.yo");
+// ---------------------------------------------------------------------------
+// Building a body and its facts
+// ---------------------------------------------------------------------------
+_tok :: (fn(row : u32) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : empty_token_text(),
+      row : row,
+      column : u32(0),
+      character : u32(0),
+      module_path : Rc.new(String.from("s.yo")),
+      input : empty_token_text()
+    )
+  )
+);
+_key :: (fn() -> BodyKey)(BodyKey(root : usize(1), at : _tok(u32(0)), instance : String.from("")));
+/// A variable of the facts: position `position` of a local's type, or the
+/// `k`-th variable a statement made for itself.
+_V :: enum(P(local : LocalId, position : u32), M(k : u32));
+derive(_V, Copy, Clone);
+_p :: (fn(local : LocalId, position : u32) -> _V)(_V.P(local : local, position : position));
+/// A row of the facts, written when its statement is pushed and added once
+/// the body is finished.
+_Op :: enum(Loan(stmt : StmtId, into : _V), Pair(from : _V, into : _V, invariant_ : bool, stmt : StmtId), Made(stmt : StmtId), Lent(stmt : StmtId, var : _V));
+derive(_Op, Copy, Clone);
+/// A body with its graph and its facts.
+_Built :: struct(body : Body, graph : Graph, facts : Facts);
+/// A body being written. `counts` has each local's number of origin
+/// positions, `row` the row the next statement is given.
+_C :: struct(b : BodyBuilder, counts : ArrayList(u32), ops : ArrayList(_Op), made : u32, row : u32, konst : ConstId);
+impl(
+  _C,
+  /// A body named `name`, whose result local `_0` has `result_positions`
+  /// origin positions.
+  new : (fn(name : &str, kind : BodyKind, result_positions : u32) -> Self)({
+    mut(b) := BodyBuilder.new(_key(), String.from(name), kind, &t_usize(), &_tok(u32(0)));
+    konst := b.add_const(usize(30), &t_usize(), String.from("1"));
+    mut(counts) := ArrayList(u32).new();
+    counts.push(result_positions);
+    Self(b : b, counts : counts, ops : ArrayList(_Op).new(), made : u32(0), row : u32(0), konst : konst)
+  }),
+  at : (fn(self : &mut Self, row : u32) -> unit)({
+    self.row = row;
+  }),
+  here : (fn(self : &Self) -> Provenance)(prov(usize(40), &_tok(self.row))),
+  local : (fn(self : &mut Self, kind : LocalKind, name : &str, positions : u32) -> LocalId)({
+    l := self.b.add_local(kind, &t_usize(), .Some(String.from(name)), &_tok(self.row));
+    self.counts.push(positions);
+    l
+  }),
+  /// A local of type `&usize`, with its one position.
+  local_ref : (fn(self : &mut Self, kind : LocalKind, name : &str) -> LocalId)({
+    l := self.b.add_local(kind, &t_reference(&t_usize(), false), .Some(String.from(name)), &_tok(self.row));
+    self.counts.push(u32(1));
+    l
+  }),
+  /// A new named origin, which position `position` of `local` is.
+  origin : (fn(self : &mut Self, name : &str, kind : OriginKind, of : LocalId, position : u32) -> OriginId)({
+    o := self.b.add_origin(String.from(name), kind);
+    self.b.add_position_origin(of, position, o);
+    o
+  }),
+  whole : (fn(self : &Self, l : LocalId) -> PlaceId)(self.b.place_of(l)),
+  /// `l.*`, through a `&mut` when `is_mut`.
+  deref : (fn(self : &mut Self, l : LocalId, is_mut : bool) -> PlaceId)({
+    base := self.b.place_of(l);
+    self.b.project(base, Step.DerefRef(is_mut : is_mut))
+  }),
+  field : (fn(self : &mut Self, base : PlaceId, i : u32) -> PlaceId)(self.b.project(base, Step.Field(i : i))),
+  project : (fn(self : &mut Self, base : PlaceId, next : Step) -> PlaceId)(self.b.project(base, next)),
+  /// `place = use(const)`
+  set_at : (fn(self : &mut Self, place : PlaceId) -> StmtId)({
+    mark := self.here();
+    self.b.assign(place, Rvalue.Use(operand : Operand.Const(id : self.konst)), mark)
+  }),
+  /// `l = use(const)`
+  set : (fn(self : &mut Self, l : LocalId) -> StmtId)({
+    place := self.b.place_of(l);
+    self.set_at(place)
+  }),
+  /// `place = use(move src)`
+  mv_at : (fn(self : &mut Self, place : PlaceId, src : LocalId) -> StmtId)({
+    mark := self.here();
+    from := self.b.place_of(src);
+    self.b.assign(place, Rvalue.Use(operand : Operand.Move(place : from)), mark)
+  }),
+  /// `dest = use(move src)`
+  mv : (fn(self : &mut Self, dest : LocalId, src : LocalId) -> StmtId)({
+    place := self.b.place_of(dest);
+    self.mv_at(place, src)
+  }),
+  /// `dest = use(copy src)`
+  cp : (fn(self : &mut Self, dest : LocalId, src : PlaceId) -> StmtId)({
+    mark := self.here();
+    place := self.b.place_of(dest);
+    self.b.assign(place, Rvalue.Use(operand : Operand.Copy(place : src)), mark)
+  }),
+  /// `dest = ref(mode, place)`, and its loan into position 0 of `dest`.
+  ref_ : (fn(self : &mut Self, dest : LocalId, is_mut : bool, place : PlaceId) -> StmtId)({
+    mark := self.here();
+    d := self.b.place_of(dest);
+    s := self.b.assign(d, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), mark);
+    self.ops.push(_Op.Loan(stmt : s, into : _p(dest, u32(0))));
+    s
+  }),
+  /// `dest = ref(&mut, place)` of a two-phase operand, activated at the
+  /// statement `until` is bound to.
+  ref2 : (fn(self : &mut Self, dest : LocalId, place : PlaceId, until : Label) -> StmtId)({
+    mark := self.here();
+    d := self.b.place_of(dest);
+    s := self.b.assign(d, Rvalue.Ref(is_mut : true, place : place, activation : .Some(until)), mark);
+    self.ops.push(_Op.Loan(stmt : s, into : _p(dest, u32(0))));
+    s
+  }),
+  /// `[dest =] call(f, args)`
+  call : (fn(self : &mut Self, dest : Option(PlaceId), args : &ArrayList(Operand)) -> StmtId)({
+    mark := self.here();
+    list := self.b.operand_list(args);
+    rv := Rvalue.Call(callee : Callee.Indirect(target : Operand.Const(id : self.konst), def_sig : t_usize()), args : list);
+    match(dest, .Some(d) => self.b.assign(d, rv, mark), .None => self.b.eval(rv, mark))
+  }),
+  /// `dest = call(<the run time's symbol>, move fut)`
+  call_runtime : (fn(self : &mut Self, dest : LocalId, symbol : &str, fut : LocalId) -> StmtId)({
+    mark := self.here();
+    d := self.b.place_of(dest);
+    from := self.b.place_of(fut);
+    f := self.b.add_fn(String.from("await"), String.from(symbol), &t_usize(), &t_usize(), &ArrayList(TypeArg).new(), .None);
+    self.b.set_fn_linkage(f, Linkage.Runtime(symbol : String.from(symbol)));
+    list := self.b.operand_list(&_l1(_mv(from)));
+    self.b.assign(d, Rvalue.Call(callee : Callee.Direct(f : f), args : list), mark)
+  }),
+  /// `dest = aggregate(tuple, args)`
+  tuple : (fn(self : &mut Self, dest : PlaceId, args : &ArrayList(Operand)) -> StmtId)({
+    mark := self.here();
+    list := self.b.operand_list(args);
+    self.b.assign(dest, Rvalue.Aggregate(kind : AggregateKind.Tuple, ty : t_usize(), operands : list), mark)
+  }),
+  read : (fn(self : &mut Self, place : PlaceId) -> StmtId)({
+    mark := self.here();
+    self.b.push(Stmt.Read(place : place), mark)
+  }),
+  dead : (fn(self : &mut Self, l : LocalId) -> StmtId)({
+    mark := self.here();
+    self.b.push(Stmt.StorageDead(local : l), mark)
+  }),
+  drop_ : (fn(self : &mut Self, l : LocalId, uses_origins : bool) -> StmtId)({
+    mark := self.here();
+    place := self.b.place_of(l);
+    self.b.push(Stmt.Drop(place : place, why : DropWhy.Scope, uses_origins : uses_origins), mark)
+  }),
+  drop_why : (fn(self : &mut Self, l : LocalId, why : DropWhy) -> StmtId)({
+    mark := self.here();
+    place := self.b.place_of(l);
+    self.b.push(Stmt.Drop(place : place, why : why, uses_origins : false), mark)
+  }),
+  drop_at : (fn(self : &mut Self, place : PlaceId) -> StmtId)({
+    mark := self.here();
+    self.b.push(Stmt.Drop(place : place, why : DropWhy.Scope, uses_origins : false), mark)
+  }),
+  suspend : (fn(self : &mut Self, kind : SuspendKind, value : Option(Operand), dest : Option(PlaceId)) -> StmtId)({
+    mark := self.here();
+    self.b.push(Stmt.Suspend(kind : kind, state : .None, value : value, dest : dest), mark)
+  }),
+  ret : (fn(self : &mut Self) -> StmtId)({
+    mark := self.here();
+    self.b.push(Stmt.Return, mark)
+  }),
+  label : (fn(self : &mut Self) -> Label)(self.b.new_label()),
+  bind : (fn(self : &mut Self, l : Label) -> unit)({
+    self.b.bind(l);
+  }),
+  /// `branch(copy on) -> yes | no`
+  branch : (fn(self : &mut Self, on : LocalId, yes : Label, no : Label) -> StmtId)({
+    mark := self.here();
+    place := self.b.place_of(on);
+    mut(targets) := ArrayList(Label).new();
+    targets.push(yes);
+    targets.push(no);
+    self.b.branch(Operand.Copy(place : place), &targets, mark)
+  }),
+  jump : (fn(self : &mut Self, l : Label) -> StmtId)({
+    mark := self.here();
+    self.b.jump(l, mark)
+  }),
+  loop_open : (fn(self : &mut Self) -> unit)({
+    self.b.open_region(RegionKind.Loop);
+  }),
+  loop_close : (fn(self : &mut Self) -> unit)({
+    self.b.close_region();
+  }),
+  /// A flow `from ⊆ into` at `stmt`.
+  flow : (fn(self : &mut Self, stmt : StmtId, from : _V, into : _V) -> unit)({
+    self.ops.push(_Op.Pair(from : from, into : into, invariant_ : false, stmt : stmt));
+  }),
+  /// An equality at `stmt`.
+  equal : (fn(self : &mut Self, stmt : StmtId, a : _V, b : _V) -> unit)({
+    self.ops.push(_Op.Pair(from : a, into : b, invariant_ : true, stmt : stmt));
+  }),
+  /// A variable `stmt` makes for itself.
+  fresh : (fn(self : &mut Self, stmt : StmtId) -> _V)({
+    self.ops.push(_Op.Made(stmt : stmt));
+    self.made = (self.made + u32(1));
+    _V.M(k : (self.made - u32(1)))
+  }),
+  /// `var` holds a place that `stmt` lends for the call alone.
+  lent : (fn(self : &mut Self, stmt : StmtId, var : _V) -> unit)({
+    self.ops.push(_Op.Lent(stmt : stmt, var : var));
+  }),
+  /// The body, finished, with its graph and the facts written for it.
+  done : (fn(self : Self) -> _Built)({
+    { b, counts, ops } := self;
+    body := b.finish();
+    graph := build_graph(&body);
+    mut(facts) := Facts.new(&body);
+    (mut(i) : usize) = usize(0);
+    while(i < counts.len(), i = (i + usize(1)), {
+      match(facts.add_local(&body, counts(i)), .Ok(_) => (), .Err(_) => assert(false, "a test's positions do not fit its body"));
+    });
+    mut(made) := ArrayList(u32).new();
+    i = usize(0);
+    while(i < ops.len(), i = (i + usize(1)), {
+      match(
+        ops(i),
+        .Loan(stmt, into) => {
+          v := _var(&facts, &made, into);
+          match(
+            &body.stmts(usize(stmt)),
+            .Assign(_, rv) => match(
+              rv,
+              .Ref(is_mut, place, activation) => {
+                facts.add_loan(Loan(stmt : stmt, is_mut : is_mut.*, place : place.*, into : v, activation : activation.*));
+              },
+              _ => ()
+            ),
+            _ => ()
+          );
+        },
+        .Pair(from, into, invariant_, stmt) => {
+          a := _var(&facts, &made, from);
+          b2 := _var(&facts, &made, into);
+          facts.add_pair(a, b2, invariant_, stmt);
+        },
+        .Made(stmt) => made.push(facts.add_made_var(stmt)),
+        .Lent(stmt, var) => {
+          v := _var(&facts, &made, var);
+          facts.lend(stmt, v);
+        }
+      );
+    });
+    _Built(body : body, graph : graph, facts : facts)
+  })
+);
+_var :: (fn(facts : &Facts, made : &ArrayList(u32), v : _V) -> u32)(
+  match(v, .P(local, position) => facts.position_var(local, position), .M(k) => made(usize(k)))
+);
+_mv :: (fn(place : PlaceId) -> Operand)(Operand.Move(place : place));
+_l0 :: (fn() -> ArrayList(Operand))(ArrayList(Operand).new());
+_l1 :: (fn(a : Operand) -> ArrayList(Operand))({
+  mut(list) := ArrayList(Operand).new();
+  list.push(a);
+  list
+});
+_l2 :: (fn(a : Operand, b : Operand) -> ArrayList(Operand))({
+  mut(list) := ArrayList(Operand).new();
+  list.push(a);
+  list.push(b);
+  list
+});
+// ---------------------------------------------------------------------------
+// Solving and comparing
+// ---------------------------------------------------------------------------
+_run :: (fn(built : &_Built, switches : Switches) -> Verdict)(
+  match(
+    solve(&built.body, &built.graph, &built.facts, switches),
+    .Ok(verdict) => verdict,
+    .Err(why) => {
+      println(&why);
+      assert(false, "the facts of a test do not fit its body");
+      Verdict(entries : ArrayList(Entry).new(), solved_twice : false)
+    }
+  )
+);
+/// A verdict as text: `code@row:rule` per entry, in order, with `+` after
+/// the rule of an entry the solver marked as a follow-on, and `/row` after
+/// an entry that stands where its loan was made: the row of the statement
+/// at which the storage ends.
+_text :: (fn(body : &Body, verdict : &Verdict) -> String)({
+  mut(text) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < verdict.entries.len(), i = (i + usize(1)), {
+    if(i > usize(0), {
+      text.push_str(" ");
+    });
+    row := verdict.entries(i).token.*.row;
+    text.push_str(`${code_text(verdict.entries(i).code)}@${row}:${rule_name(verdict.entries(i).rule)}`.as_str());
+    if(verdict.entries(i).follow_on, {
+      text.push_str("+");
+    });
+    match(
+      verdict.entries(i).ends,
+      .Some(at) => text.push_str(`/${body.provenance(usize(at)).token.*.row}`.as_str()),
+      .None => ()
+    );
+  });
+  text
+});
+/// The solver's entries for `built` under `switches` are `want`, and they
+/// are the same without the lazy pass.
+_is :: (fn(built : &_Built, switches : Switches, want : &str) -> bool)({
+  got := _text(&built.body, &_run(built, switches));
+  slow := _text(&built.body, &_run(built, switches.without(Rule.Lazy)));
+  if((got != String.from(want)) || (slow != String.from(want)), {
+    println(`${built.body.name}: want "${want}", got "${got}", without the lazy pass "${slow}"`);
+  });
+  (got == String.from(want)) && (slow == String.from(want))
+});
+_accepted :: (fn(built : &_Built) -> bool)(_is(built, Switches.all(), ""));
+_twice :: (fn(built : &_Built) -> bool)(_run(built, Switches.all()).solved_twice);
+/// The rules that reject.
+_rejecting :: (fn() -> ArrayList(Rule))({
+  mut(rules) := ArrayList(Rule).new();
+  rules.push(Rule.Classes);
+  rules.push(Rule.C1);
+  rules.push(Rule.C2);
+  rules.push(Rule.N1);
+  rules.push(Rule.N2);
+  rules.push(Rule.N3);
+  rules.push(Rule.N4);
+  rules.push(Rule.N5);
+  rules.push(Rule.Rule3);
+  rules.push(Rule.Rule4);
+  rules.push(Rule.G6);
+  rules.push(Rule.C16);
+  rules
+});
+/// `built` has the entries `want`, all of `rule`: with `rule` off it has
+/// none, and with any other rejecting rule off it has the same.
+_only :: (fn(built : &_Built, rule : Rule, want : &str) -> bool)({
+  rules := _rejecting();
+  (mut(ok) : bool) = _is(built, Switches.all(), want);
+  (mut(i) : usize) = usize(0);
+  while(i < rules.len(), i = (i + usize(1)), {
+    left := if(rules(i) == rule, "", want);
+    if(!_is(built, Switches.all().without(rules(i)), left), {
+      println(`  with ${rule_name(rules(i))} off`);
+      ok = false;
+    });
+  });
+  ok
+});
+// ---------------------------------------------------------------------------
+// The bodies
+// ---------------------------------------------------------------------------
+/// ```text
+/// 1  x = 1
+/// 2  r = ref(&mut, x)
+/// 3  y = ref(&, x)          4 when `r` is read first
+/// 4  read r.*               3 when `r` is read first
+/// 5  read y.*
+/// ```
+_two_refs :: (fn(read_first : bool) -> _Built)({
+  mut(c) := _C.new("two_refs", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  y := c.local(LocalKind.Named, "y", u32(1));
+  x_ := c.whole(x);
+  r_star := c.deref(r, true);
+  y_star := c.deref(y, false);
+  c.at(u32(1));
+  c.set(x);
+  c.at(u32(2));
+  c.ref_(r, true, x_);
+  if(read_first, {
+    c.at(u32(3));
+    c.read(r_star);
+    c.at(u32(4));
+    c.ref_(y, false, x_);
+  }, {
+    c.at(u32(3));
+    c.ref_(y, false, x_);
+    c.at(u32(4));
+    c.read(r_star);
+  });
+  c.at(u32(5));
+  c.read(y_star);
+  c.ret();
+  c.done()
+});
+/// Two shared borrows of `x` while `r`, a `&mut` of it, is live: on one row
+/// or on two.
+_three_refs :: (fn(one_row : bool) -> _Built)({
+  mut(c) := _C.new("three_refs", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  y := c.local(LocalKind.Named, "y", u32(1));
+  z := c.local(LocalKind.Named, "z", u32(1));
+  x_ := c.whole(x);
+  r_star := c.deref(r, true);
+  c.at(u32(1));
+  c.set(x);
+  c.at(u32(2));
+  c.ref_(r, true, x_);
+  c.at(u32(3));
+  c.ref_(y, false, x_);
+  c.at(if(one_row, u32(3), u32(4)));
+  c.ref_(z, false, x_);
+  c.at(u32(5));
+  c.read(r_star);
+  c.ret();
+  c.done()
+});
+/// What ends `x` while `r` is read later: its storage's end, a `drop` the
+/// program wrote, or the `drop` at the end of a `match` arm.
+///
+/// ```text
+/// 1  x = 1
+/// 2  r = ref(&, x)
+/// 3  storage_dead x              or drop(x, consume), or drop(x, arm-end)
+/// 4  read r.*
+/// ```
+_dangles :: (fn(how : Option(DropWhy)) -> _Built)({
+  mut(c) := _C.new("dangles", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  x_ := c.whole(x);
+  r_star := c.deref(r, false);
+  c.at(u32(1));
+  c.set(x);
+  c.at(u32(2));
+  c.ref_(r, false, x_);
+  c.at(u32(3));
+  match(
+    how,
+    .Some(why) => {
+      c.drop_why(x, why);
+    },
+    .None => {
+      c.dead(x);
+    }
+  );
+  c.at(u32(4));
+  c.read(r_star);
+  c.ret();
+  c.done()
+});
+/// The two depths (§5.3), on a loan of `r.*.f0` held by `p`:
+///
+/// ```text
+/// 1  x = 1
+/// 2  r = ref(mode, x)
+/// 3  p = ref(&, r.*.f0)          r's origin flows into p's (R1)
+/// 4  q = use(move r)             or `storage_dead r`
+/// 5  read p.*
+/// ```
+_through :: (fn(is_mut : bool, moves : bool) -> _Built)({
+  mut(c) := _C.new("through", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  p := c.local(LocalKind.Named, "p", u32(1));
+  q := c.local(LocalKind.Named, "q", u32(1));
+  x_ := c.whole(x);
+  r_star := c.deref(r, is_mut);
+  inner := c.field(r_star, u32(0));
+  p_star := c.deref(p, false);
+  c.at(u32(1));
+  c.set(x);
+  c.at(u32(2));
+  c.ref_(r, is_mut, x_);
+  c.at(u32(3));
+  s := c.ref_(p, false, inner);
+  c.flow(s, _p(r, u32(0)), _p(p, u32(0)));
+  c.at(u32(4));
+  if(moves, {
+    m := c.mv(q, r);
+    c.flow(m, _p(r, u32(0)), _p(q, u32(0)));
+  }, {
+    c.dead(r);
+  });
+  c.at(u32(5));
+  c.read(p_star);
+  c.ret();
+  c.done()
+});
+/// The normal form (§5.3): a loan of one place and a store to another.
+/// `shape` 0: two elements of one array; 1: two fields behind one `Box`;
+/// 2: two fields of one struct.
+///
+/// ```text
+/// 2  p = ref(&, one)
+/// 3  other = 1
+/// 4  read p.*
+/// ```
+_parts :: (fn(shape : u32) -> _Built)({
+  mut(c) := _C.new("parts", BodyKind.Function, u32(0));
+  xs := c.local(LocalKind.Named, "xs", u32(0));
+  i := c.local(LocalKind.Named, "i", u32(0));
+  j := c.local(LocalKind.Named, "j", u32(0));
+  p := c.local(LocalKind.Named, "p", u32(1));
+  xs_ := c.whole(xs);
+  boxed := c.project(xs_, Step.DerefOwn(handle : OwnKind.Box));
+  one := cond(
+    (shape == u32(0)) => c.project(xs_, Step.Index(at : i)),
+    (shape == u32(1)) => c.field(boxed, u32(0)),
+    true => c.field(xs_, u32(0))
+  );
+  other := cond(
+    (shape == u32(0)) => c.project(xs_, Step.Index(at : j)),
+    (shape == u32(1)) => c.field(boxed, u32(1)),
+    true => c.field(xs_, u32(1))
+  );
+  p_star := c.deref(p, false);
+  c.at(u32(1));
+  c.set(xs);
+  c.set(i);
+  c.set(j);
+  c.at(u32(2));
+  c.ref_(p, false, one);
+  c.at(u32(3));
+  c.set_at(other);
+  c.at(u32(4));
+  c.read(p_star);
+  c.ret();
+  c.done()
+});
+/// C2. `f(&mut x, &x)`, or `x.push(x.len())` when the second borrow is
+/// read in the argument:
+///
+/// ```text
+/// 2  t0 = ref(&mut, x)  two-phase, until the call of row 2
+/// 3  t1 = ref(&, x)
+/// 3  t2 = call(len, move t1)             only when read in the argument
+/// 2  call(f, move t0, move t1 | move t2)
+/// ```
+_two_phase :: (fn(read_in_argument : bool) -> _Built)({
+  mut(c) := _C.new("two_phase", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  t0 := c.local(LocalKind.Temp, "t0", u32(1));
+  t1 := c.local(LocalKind.Temp, "t1", u32(1));
+  t2 := c.local(LocalKind.Temp, "t2", u32(0));
+  x_ := c.whole(x);
+  t0_ := c.whole(t0);
+  t1_ := c.whole(t1);
+  t2_ := c.whole(t2);
+  call := c.label();
+  c.at(u32(1));
+  c.set(x);
+  c.at(u32(2));
+  c.ref2(t0, x_, call);
+  c.at(u32(3));
+  c.ref_(t1, false, x_);
+  if(read_in_argument, {
+    c.call(.Some(t2_), &_l1(_mv(t1_)));
+    c.at(u32(2));
+    c.bind(call);
+    c.call(.None, &_l2(_mv(t0_), _mv(t2_)));
+  }, {
+    c.at(u32(2));
+    c.bind(call);
+    c.call(.None, &_l2(_mv(t0_), _mv(t1_)));
+  });
+  c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// C2 and an operand that reads a number through a holder:
+/// `f(&mut x, h.*)`, or `f(&mut x, h)`.
+///
+/// ```text
+/// 2  h = ref(&, x)                       `h : &usize`
+/// 3  t0 = ref(&mut, x)  two-phase, until the call of row 3
+/// 3  call(f, move t0, copy h.* | copy h)
+/// ```
+_two_phase_holder :: (fn(reads_number : bool) -> _Built)({
+  mut(c) := _C.new("two_phase_holder", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  h := c.local_ref(LocalKind.Named, "h");
+  t0 := c.local(LocalKind.Temp, "t0", u32(1));
+  x_ := c.whole(x);
+  h_ := c.whole(h);
+  t0_ := c.whole(t0);
+  behind := c.deref(h, false);
+  call := c.label();
+  c.at(u32(1));
+  c.set(x);
+  c.at(u32(2));
+  c.ref_(h, false, x_);
+  c.at(u32(3));
+  c.ref2(t0, x_, call);
+  c.bind(call);
+  c.call(.None, &_l2(_mv(t0_), Operand.Copy(place : if(reads_number, behind, h_))));
+  c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// `.{ a : &mut x, b : &x }`: the second operand's `ref` meets the first's
+/// loan, which only an operand temporary of the aggregate holds.
+///
+/// ```text
+/// 2  t0 = ref(&mut, x)
+/// 3  t1 = ref(&, x)
+/// 4  agg = aggregate(move t0, move t1)
+/// 5  read agg
+/// ```
+_aggregate :: (fn() -> _Built)({
+  mut(c) := _C.new("aggregate", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  t0 := c.local(LocalKind.Temp, "t0", u32(1));
+  t1 := c.local(LocalKind.Temp, "t1", u32(1));
+  agg := c.local(LocalKind.Named, "agg", u32(2));
+  x_ := c.whole(x);
+  t0_ := c.whole(t0);
+  t1_ := c.whole(t1);
+  agg_ := c.whole(agg);
+  c.at(u32(1));
+  c.set(x);
+  c.at(u32(2));
+  c.ref_(t0, true, x_);
+  c.at(u32(3));
+  c.ref_(t1, false, x_);
+  c.at(u32(4));
+  s := c.tuple(agg_, &_l2(_mv(t0_), _mv(t1_)));
+  c.flow(s, _p(t0, u32(0)), _p(agg, u32(0)));
+  c.flow(s, _p(t1, u32(0)), _p(agg, u32(1)));
+  c.at(u32(5));
+  c.read(agg_);
+  c.ret();
+  c.done()
+});
+/// N1. `(fn(a : &T) -> &T)(a)`, with `'a ⊆ 'ret` known or not:
+///
+/// ```text
+/// 2  _0 = use(move a)       'a flows into 'ret
+/// ```
+_returns_param :: (fn(known : bool) -> _Built)({
+  mut(c) := _C.new("returns_param", BodyKind.Function, u32(1));
+  a := c.local(LocalKind.Param, "a", u32(1));
+  o_a := c.origin("a", OriginKind.Param, a, u32(0));
+  o_ret := c.origin("ret", OriginKind.Result, u32(0), u32(0));
+  if(known, {
+    c.b.add_known(o_a, o_ret);
+  });
+  c.at(u32(2));
+  s := c.mv(u32(0), a);
+  c.flow(s, _p(a, u32(0)), _p(u32(0), u32(0)));
+  c.at(u32(3));
+  c.ret();
+  c.done()
+});
+/// N2. A reference is returned. `shape` 0: to a by-value parameter; 1: to a
+/// local, which is then dropped and whose storage ends; 2: a reborrow through a parameter; 3: to
+/// a by-value capture of a closure; 4: to a reference's own slot, inside a
+/// value.
+///
+/// ```text
+/// 1  x = 1                       shapes 1 and 4
+/// 2  _0 = ref(&, …)              shape 4: t = ref(&, x); _0 = aggregate(move t)
+/// 3  drop(x); storage_dead x     shape 1
+/// ```
+_returns_ref :: (fn(shape : u32) -> _Built)({
+  mut(c) := _C.new("returns_ref", if(shape == u32(3), BodyKind.Closure, BodyKind.Function), u32(1));
+  x := c.local(
+    cond((shape == u32(0)) => LocalKind.Param, (shape == u32(2)) => LocalKind.Param, (shape == u32(3)) => LocalKind.Captures, true => LocalKind.Named),
+    "x",
+    if(shape == u32(2), u32(1), u32(0))
+  );
+  t := c.local(LocalKind.Temp, "t", u32(1));
+  o_ret := c.origin("ret", OriginKind.Result, u32(0), u32(0));
+  x_ := c.whole(x);
+  t_ := c.whole(t);
+  result := c.whole(u32(0));
+  x_star := c.deref(x, false);
+  behind := c.field(x_star, u32(0));
+  captured := c.field(x_, u32(0));
+  if(shape == u32(2), {
+    o_x := c.origin("x", OriginKind.Param, x, u32(0));
+    c.b.add_known(o_x, o_ret);
+  });
+  if((shape == u32(1)) || (shape == u32(4)), {
+    c.at(u32(1));
+    c.set(x);
+  });
+  c.at(u32(2));
+  cond(
+    (shape == u32(2)) => {
+      s := c.ref_(u32(0), false, behind);
+      c.flow(s, _p(x, u32(0)), _p(u32(0), u32(0)));
+    },
+    (shape == u32(3)) => {
+      c.ref_(u32(0), false, captured);
+    },
+    (shape == u32(4)) => {
+      c.ref_(t, false, x_);
+      s := c.tuple(result, &_l1(_mv(t_)));
+      c.flow(s, _p(t, u32(0)), _p(u32(0), u32(0)));
+    },
+    true => {
+      c.ref_(u32(0), false, x_);
+    }
+  );
+  c.at(u32(3));
+  if(shape == u32(1), {
+    c.drop_(x, false);
+    c.dead(x);
+  });
+  c.ret();
+  c.done()
+});
+/// N3. The result's origin is `static`. `shape` 0: it is given a loan of
+/// the frame; 1: a parameter's origin; 2: a module-level binding's
+/// reference; 3: a loan of what a `&(T, static)` parameter points at
+/// (`x : &(T, static)`, `_0 = ref(&, x.*)`); 4: a loan of a module-level
+/// binding.
+_into_static :: (fn(shape : u32) -> _Built)({
+  mut(c) := _C.new("into_static", BodyKind.Function, u32(1));
+  x := c.local(LocalKind.Param, "x", if((shape == u32(1)) || (shape == u32(3)), u32(1), u32(0)));
+  g := c.local(LocalKind.Global, "g", u32(1));
+  static_ := c.origin("static", OriginKind.Static, u32(0), u32(0));
+  x_ := c.whole(x);
+  g_ := c.whole(g);
+  if(shape == u32(1), {
+    c.origin("x", OriginKind.Param, x, u32(0));
+  });
+  if(shape == u32(3), {
+    c.b.add_position_origin(x, u32(0), static_);
+  });
+  c.at(u32(2));
+  cond(
+    (shape == u32(0)) => {
+      c.ref_(u32(0), false, x_);
+    },
+    (shape == u32(1)) => {
+      s := c.mv(u32(0), x);
+      c.flow(s, _p(x, u32(0)), _p(u32(0), u32(0)));
+    },
+    (shape == u32(2)) => {
+      s := c.cp(u32(0), g_);
+      c.flow(s, _p(g, u32(0)), _p(u32(0), u32(0)));
+    },
+    (shape == u32(3)) => {
+      behind := c.deref(x, false);
+      s := c.ref_(u32(0), false, behind);
+      c.flow(s, _p(x, u32(0)), _p(u32(0), u32(0)));
+    },
+    true => {
+      c.ref_(u32(0), false, g_);
+    }
+  );
+  c.at(u32(3));
+  c.ret();
+  c.done()
+});
+/// N4. `(ra : &(i32, x)) = &…`: a loan of `x.f0`, or of `y`.
+_bound :: (fn(inside : bool) -> _Built)({
+  mut(c) := _C.new("bound", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  y := c.local(LocalKind.Named, "y", u32(0));
+  ra := c.local(LocalKind.Named, "ra", u32(1));
+  x_ := c.whole(x);
+  y_ := c.whole(y);
+  part := c.field(x_, u32(0));
+  ra_star := c.deref(ra, false);
+  mut(places) := ArrayList(PlaceId).new();
+  places.push(x_);
+  c.b.add_position_bound(ra, u32(0), &places);
+  c.at(u32(1));
+  c.set(x);
+  c.set(y);
+  c.at(u32(2));
+  c.ref_(ra, false, if(inside, part, y_));
+  c.at(u32(3));
+  c.read(ra_star);
+  c.ret();
+  c.done()
+});
+/// N4 through a reference. `q := &…` of `x.f0` or of `y`, and
+/// `(ra : &(i32, x)) = &q.*`: the loan of `q.*` crosses a `deref-ref`, and
+/// `q`'s origin flows beside it.
+///
+/// ```text
+/// 2  q = ref(&, x.f0)        or `ref(&, y)`
+/// 3  ra = ref(&, q.*)
+/// 4  read(ra.*)
+/// ```
+_bound_through :: (fn(inside : bool) -> _Built)({
+  mut(c) := _C.new("bound_through", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  y := c.local(LocalKind.Named, "y", u32(0));
+  q := c.local(LocalKind.Named, "q", u32(1));
+  ra := c.local(LocalKind.Named, "ra", u32(1));
+  x_ := c.whole(x);
+  y_ := c.whole(y);
+  part := c.field(x_, u32(0));
+  behind := c.deref(q, false);
+  ra_star := c.deref(ra, false);
+  mut(places) := ArrayList(PlaceId).new();
+  places.push(x_);
+  c.b.add_position_bound(ra, u32(0), &places);
+  c.at(u32(1));
+  c.set(x);
+  c.set(y);
+  c.at(u32(2));
+  c.ref_(q, false, if(inside, part, y_));
+  c.at(u32(3));
+  s := c.ref_(ra, false, behind);
+  c.flow(s, _p(q, u32(0)), _p(ra, u32(0)));
+  c.at(u32(4));
+  c.read(ra_star);
+  c.ret();
+  c.done()
+});
+/// Rule 3. `r := &mut G.f0`, a call or a drop, and a store through `r`
+/// before or after it:
+///
+/// ```text
+/// 1  r = ref(&mut, G.f0)
+/// 2  call(f)                 or `drop(d)`; 3 when the store is first
+/// 3  r.* = 1                 2 when the store is first
+/// ```
+_global :: (fn(across : bool, by_drop : bool) -> _Built)({
+  mut(c) := _C.new("global", BodyKind.Function, u32(0));
+  g := c.local(LocalKind.GlobalMut, "G", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  d := c.local(LocalKind.Named, "d", u32(0));
+  g_ := c.whole(g);
+  part := c.field(g_, u32(0));
+  r_star := c.deref(r, true);
+  c.at(u32(1));
+  c.set(d);
+  c.ref_(r, true, part);
+  if(!across, {
+    c.at(u32(2));
+    c.set_at(r_star);
+  });
+  c.at(if(across, u32(2), u32(3)));
+  if(by_drop, {
+    c.drop_(d, false);
+  }, {
+    c.call(.None, &_l0());
+  });
+  if(across, {
+    c.at(u32(3));
+    c.set_at(r_star);
+  });
+  c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// C1 and rule 3 on one row with one code: `y := &G.f0` and a call while
+/// `r`, a `&mut` of `G.f0`, is live.
+_global_twice :: (fn() -> _Built)({
+  mut(c) := _C.new("global_twice", BodyKind.Function, u32(0));
+  g := c.local(LocalKind.GlobalMut, "G", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  y := c.local(LocalKind.Named, "y", u32(1));
+  g_ := c.whole(g);
+  part := c.field(g_, u32(0));
+  r_star := c.deref(r, true);
+  c.at(u32(1));
+  c.ref_(r, true, part);
+  c.at(u32(2));
+  c.ref_(y, false, part);
+  c.call(.None, &_l0());
+  c.at(u32(3));
+  c.set_at(r_star);
+  c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// Rule 4, and a `suspend` as one statement. A loan through an `Rc`, of
+/// `h.*.f0`. `shape` 0: `p` holds it across the `await`; 1: `p` is read
+/// before it; 2: only the awaited future holds it, and its result takes it;
+/// 3: only the destination held it.
+///
+/// ```text
+/// 2  p = ref(&, h.*.f0)            shape 2: fut = …; shape 3: t = …
+/// 3  t = suspend(await, move fut)  4 in shape 1
+/// 4  read p.*                      3 in shape 1; shapes 2 and 3: read t
+/// ```
+_awaits :: (fn(shape : u32) -> _Built)(_awaits_by(shape, .None));
+/// `_awaits`, or the same body with a call of the run time's `blocks` in the
+/// place of its `suspend`.
+_awaits_by :: (fn(shape : u32, blocks : Option(&(str, static))) -> _Built)({
+  mut(c) := _C.new("awaits", if(blocks.is_some(), BodyKind.Function, BodyKind.Async), u32(0));
+  h := c.local(LocalKind.Named, "h", u32(0));
+  p := c.local(LocalKind.Named, "p", u32(1));
+  fut := c.local(LocalKind.Temp, "fut", u32(1));
+  t := c.local(LocalKind.Named, "t", u32(1));
+  h_ := c.whole(h);
+  fut_ := c.whole(fut);
+  t_ := c.whole(t);
+  cell := c.project(h_, Step.DerefOwn(handle : OwnKind.Rc));
+  inner := c.field(cell, u32(0));
+  p_star := c.deref(p, false);
+  c.at(u32(1));
+  c.set(h);
+  if(shape != u32(2), {
+    c.set(fut);
+  });
+  c.at(u32(2));
+  c.ref_(cond((shape == u32(2)) => fut, (shape == u32(3)) => t, true => p), false, inner);
+  if(shape == u32(1), {
+    c.at(u32(3));
+    c.read(p_star);
+  });
+  c.at(if(shape == u32(1), u32(4), u32(3)));
+  s := match(blocks, .Some(symbol) => c.call_runtime(t, symbol, fut), .None => c.suspend(SuspendKind.Await(io : Operand.Const(id : c.konst)), .Some(_mv(fut_)), .Some(t_)));
+  if(shape == u32(2), {
+    c.flow(s, _p(fut, u32(0)), _p(t, u32(0)));
+  });
+  c.at(u32(4));
+  cond(
+    (shape == u32(0)) => {
+      c.read(p_star);
+    },
+    (shape == u32(1)) => (),
+    true => {
+      c.read(t_);
+    }
+  );
+  c.ret();
+  c.done()
+});
+/// G6. A loan `p` holds across a `yield` of a `gen` or of a `coro`.
+/// `shape` 0: of a local; 1: through a `&` capture; 2: through a `&mut`
+/// capture; 3: of a by-value capture; 4: through a `&` that a local holds.
+///
+/// ```text
+/// 1  x = 1                    shape 4: r = use(copy captures.f0)
+/// 2  p = ref(&, …)
+/// 3  suspend(yield, const)
+/// 4  read p.*
+/// ```
+_yields :: (fn(shape : u32, in_coro : bool) -> _Built)({
+  mut(c) := _C.new("yields", if(in_coro, BodyKind.Coroutine, BodyKind.Generator), u32(0));
+  captures := c.local(LocalKind.Captures, "captures", u32(1));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  p := c.local(LocalKind.Named, "p", u32(1));
+  c.origin("c", OriginKind.Capture, captures, u32(0));
+  x_ := c.whole(x);
+  captures_ := c.whole(captures);
+  captured := c.field(captures_, u32(0));
+  shared := c.project(captured, Step.DerefRef(is_mut : false));
+  behind_shared := c.field(shared, u32(0));
+  exclusive := c.project(captured, Step.DerefRef(is_mut : true));
+  behind_exclusive := c.field(exclusive, u32(0));
+  r_star := c.deref(r, false);
+  behind_r := c.field(r_star, u32(0));
+  p_star := c.deref(p, false);
+  item := Operand.Const(id : c.konst);
+  c.at(u32(1));
+  c.set(x);
+  if(shape == u32(4), {
+    s := c.cp(r, captured);
+    c.flow(s, _p(captures, u32(0)), _p(r, u32(0)));
+  });
+  c.at(u32(2));
+  cond(
+    (shape == u32(0)) => {
+      c.ref_(p, false, x_);
+    },
+    (shape == u32(1)) => {
+      s := c.ref_(p, false, behind_shared);
+      c.flow(s, _p(captures, u32(0)), _p(p, u32(0)));
+    },
+    (shape == u32(2)) => {
+      s := c.ref_(p, false, behind_exclusive);
+      c.flow(s, _p(captures, u32(0)), _p(p, u32(0)));
+    },
+    (shape == u32(3)) => {
+      c.ref_(p, false, captured);
+    },
+    true => {
+      s := c.ref_(p, false, behind_r);
+      c.flow(s, _p(r, u32(0)), _p(p, u32(0)));
+    }
+  );
+  c.at(u32(3));
+  c.suspend(SuspendKind.Yield, .Some(item), .None);
+  c.at(u32(4));
+  c.read(p_star);
+  c.ret();
+  c.done()
+});
+/// What a body hands out: two items, each assigned to a hidden local under
+/// the item's origin and then yielded. `shape` 0: a reference to a local,
+/// once; 1: a reborrow through a `&mut` capture, once; 2: the same `&mut`
+/// place twice; 3: two `&mut` fields; 4: a shared reborrow of a place that is
+/// written before the next `yield`; 5: 2 in a loop with one `yield`; 6: a
+/// reborrow through a `&` capture, twice.
+///
+/// ```text
+/// 2  i = ref(…)       3  suspend(yield, move i)
+/// 4  j = ref(…)       5  suspend(yield, move j)      shape 4: 4  place = const
+/// ```
+_hands_out :: (fn(shape : u32, in_coro : bool) -> _Built)({
+  mut(c) := _C.new("hands_out", if(in_coro, BodyKind.Coroutine, BodyKind.Generator), u32(0));
+  captures := c.local(LocalKind.Captures, "captures", u32(1));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  i := c.local(LocalKind.Hidden, "i", u32(1));
+  j := c.local(LocalKind.Hidden, "j", u32(1));
+  on := c.local(LocalKind.Named, "on", u32(0));
+  o_c := c.origin("c", OriginKind.Capture, captures, u32(0));
+  o_item := c.origin("item", OriginKind.Item, i, u32(0));
+  c.b.add_position_origin(j, u32(0), o_item);
+  c.b.add_known(o_c, o_item);
+  x_ := c.whole(x);
+  i_ := c.whole(i);
+  j_ := c.whole(j);
+  captures_ := c.whole(captures);
+  captured := c.field(captures_, u32(0));
+  behind := c.project(captured, Step.DerefRef(is_mut : (shape != u32(6))));
+  one := c.field(behind, u32(0));
+  two := c.field(behind, u32(1));
+  c.at(u32(1));
+  c.set(x);
+  c.set(on);
+  again := c.label();
+  out := c.label();
+  if(shape == u32(5), {
+    c.loop_open();
+    c.bind(again);
+  });
+  c.at(u32(2));
+  if(shape == u32(0), {
+    c.ref_(i, false, x_);
+  }, {
+    s := c.ref_(i, (shape != u32(4)) && (shape != u32(6)), one);
+    c.flow(s, _p(captures, u32(0)), _p(i, u32(0)));
+  });
+  c.at(u32(3));
+  c.suspend(SuspendKind.Yield, .Some(_mv(i_)), .None);
+  if(shape == u32(5), {
+    body_ := c.label();
+    c.at(u32(4));
+    c.branch(on, body_, out);
+    c.bind(body_);
+    c.jump(again);
+    c.loop_close();
+    c.bind(out);
+  });
+  if((shape >= u32(2)) && (shape != u32(5)), {
+    c.at(u32(4));
+    if(shape == u32(4), {
+      c.set_at(one);
+    }, {
+      s := c.ref_(j, shape != u32(6), if(shape == u32(3), two, one));
+      c.flow(s, _p(captures, u32(0)), _p(j, u32(0)));
+      c.at(u32(5));
+      c.suspend(SuspendKind.Yield, .Some(_mv(j_)), .None);
+    });
+  });
+  c.at(u32(6));
+  c.dead(x);
+  c.ret();
+  c.done()
+});
+/// C16 and V2's exception. A `coro` whose parameter `a` is under a
+/// per-resume origin copies it to `kept`, and reads `kept` after its
+/// `yield` or before it:
+///
+/// ```text
+/// 1  kept = use(copy a)
+/// 2  d = suspend(yield, const)     3 when `kept` is read first
+/// 3  read kept.*                   2 when `kept` is read first
+/// ```
+_resumes :: (fn(kept_across : bool) -> _Built)({
+  mut(c) := _C.new("resumes", BodyKind.Coroutine, u32(0));
+  a := c.local(LocalKind.Param, "a", u32(1));
+  kept := c.local(LocalKind.Named, "kept", u32(1));
+  d := c.local(LocalKind.Hidden, "d", u32(1));
+  c.origin("r0", OriginKind.PerResume, a, u32(0));
+  c.origin("r1", OriginKind.PerResume, d, u32(0));
+  a_ := c.whole(a);
+  d_ := c.whole(d);
+  kept_star := c.deref(kept, false);
+  item := Operand.Const(id : c.konst);
+  c.at(u32(1));
+  s := c.cp(kept, a_);
+  c.flow(s, _p(a, u32(0)), _p(kept, u32(0)));
+  if(kept_across, {
+    c.at(u32(2));
+    c.suspend(SuspendKind.Yield, .Some(item), .Some(d_));
+    c.at(u32(3));
+    c.read(kept_star);
+  }, {
+    c.at(u32(2));
+    c.read(kept_star);
+    c.at(u32(3));
+    c.suspend(SuspendKind.Yield, .Some(item), .Some(d_));
+  });
+  c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// Two violations of two rules: the conflict of `_two_refs` on row 3, and
+/// a parameter returned under an origin it is not known to be inside on
+/// row 6.
+_two_violations :: (fn() -> _Built)({
+  mut(c) := _C.new("two_violations", BodyKind.Function, u32(1));
+  a := c.local(LocalKind.Param, "a", u32(1));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  y := c.local(LocalKind.Named, "y", u32(1));
+  c.origin("a", OriginKind.Param, a, u32(0));
+  c.origin("ret", OriginKind.Result, u32(0), u32(0));
+  x_ := c.whole(x);
+  r_star := c.deref(r, true);
+  y_star := c.deref(y, false);
+  c.at(u32(1));
+  c.set(x);
+  c.at(u32(2));
+  c.ref_(r, true, x_);
+  c.at(u32(3));
+  c.ref_(y, false, x_);
+  c.at(u32(4));
+  c.read(r_star);
+  c.at(u32(5));
+  c.read(y_star);
+  c.at(u32(6));
+  s := c.mv(u32(0), a);
+  c.flow(s, _p(a, u32(0)), _p(u32(0), u32(0)));
+  c.at(u32(7));
+  c.ret();
+  c.done()
+});
+/// Classes. Two parameters' origins are made one by an equality:
+///
+/// ```text
+/// 2  a = use(move b)        'a = 'b
+/// ```
+_made_one :: (fn(known : bool) -> _Built)({
+  mut(c) := _C.new("made_one", BodyKind.Function, u32(0));
+  a := c.local(LocalKind.Param, "a", u32(1));
+  b := c.local(LocalKind.Param, "b", u32(1));
+  o_a := c.origin("a", OriginKind.Param, a, u32(0));
+  o_b := c.origin("b", OriginKind.Param, b, u32(0));
+  if(known, {
+    c.b.add_known(o_a, o_b);
+    c.b.add_known(o_b, o_a);
+  });
+  c.at(u32(2));
+  s := c.mv(a, b);
+  c.equal(s, _p(a, u32(0)), _p(b, u32(0)));
+  c.at(u32(3));
+  c.ret();
+  c.done()
+});
+/// The old value's save (§5.3), with a loan the right side takes through
+/// the place being assigned (`w = { q = &w.*.f0; … }`):
+///
+/// ```text
+/// 2  w = ref(&mut, xs)
+/// 3  q = ref(&, w.*.f0)
+/// 4  t = ref(&mut, ys)
+/// 4  old = use(move w)
+/// 4  w = use(move t)
+/// 4  drop(old[, uses-origins])
+/// 5  read q.*
+/// ```
+_saves :: (fn(deep : bool) -> _Built)({
+  mut(c) := _C.new("saves", BodyKind.Function, u32(0));
+  xs := c.local(LocalKind.Named, "xs", u32(0));
+  ys := c.local(LocalKind.Named, "ys", u32(0));
+  w := c.local(LocalKind.Named, "w", u32(1));
+  q := c.local(LocalKind.Named, "q", u32(1));
+  t := c.local(LocalKind.Temp, "t", u32(1));
+  saved := c.local(LocalKind.Old, "old", u32(1));
+  xs_ := c.whole(xs);
+  ys_ := c.whole(ys);
+  w_star := c.deref(w, true);
+  inner := c.field(w_star, u32(0));
+  q_star := c.deref(q, false);
+  c.at(u32(1));
+  c.set(xs);
+  c.set(ys);
+  c.at(u32(2));
+  c.ref_(w, true, xs_);
+  c.at(u32(3));
+  s := c.ref_(q, false, inner);
+  c.flow(s, _p(w, u32(0)), _p(q, u32(0)));
+  c.at(u32(4));
+  c.ref_(t, true, ys_);
+  save := c.mv(saved, w);
+  c.flow(save, _p(w, u32(0)), _p(saved, u32(0)));
+  store := c.mv(w, t);
+  c.flow(store, _p(t, u32(0)), _p(w, u32(0)));
+  c.drop_(saved, deep);
+  c.at(u32(5));
+  c.read(q_star);
+  c.ret();
+  c.done()
+});
+/// The review's probe `a1`: the right side frees what the old value's
+/// `Drop` reads (`w = G(t : { a = String.from("q"); b.as_str() })`).
+///
+/// ```text
+/// 3  w = ref(&, a)
+/// 5  olda = use(move a); a = 1; drop(olda)        the right side's block
+/// 6  t = ref(&, b)
+/// 4  old = use(move w); w = use(move t); drop(old[, uses-origins])
+/// ```
+_frees :: (fn(deep : bool) -> _Built)({
+  mut(c) := _C.new("frees", BodyKind.Function, u32(0));
+  a := c.local(LocalKind.Named, "a", u32(0));
+  b := c.local(LocalKind.Named, "b", u32(0));
+  w := c.local(LocalKind.Named, "w", u32(1));
+  t := c.local(LocalKind.Temp, "t", u32(1));
+  saved := c.local(LocalKind.Old, "old", u32(1));
+  saved_a := c.local(LocalKind.Old, "olda", u32(0));
+  a_ := c.whole(a);
+  b_ := c.whole(b);
+  c.at(u32(1));
+  c.set(a);
+  c.at(u32(2));
+  c.set(b);
+  c.at(u32(3));
+  c.ref_(w, false, a_);
+  c.at(u32(5));
+  c.mv(saved_a, a);
+  c.set(a);
+  c.drop_(saved_a, false);
+  c.at(u32(6));
+  c.ref_(t, false, b_);
+  c.at(u32(4));
+  save := c.mv(saved, w);
+  c.flow(save, _p(w, u32(0)), _p(saved, u32(0)));
+  store := c.mv(w, t);
+  c.flow(store, _p(t, u32(0)), _p(w, u32(0)));
+  c.drop_(saved, deep);
+  c.at(u32(7));
+  c.ret();
+  c.done()
+});
+/// The review's probe `a3`, accepted: `w` held `a`, is assigned again, and
+/// `a` is then replaced while `w` is live to its drop.
+///
+/// ```text
+/// 2  w = ref(&, c)
+/// 3  t1 = ref(&, a); old1 = use(move w); w = use(move t1); drop(old1, uses-origins)
+/// 4  t2 = ref(&, b); old2 = use(move w); w = use(move t2); drop(old2, uses-origins)
+/// 5  olda = use(move a); a = 1; drop(olda)
+/// 6  drop(w, uses-origins)
+/// ```
+_replaced :: (fn() -> _Built)({
+  mut(c) := _C.new("replaced", BodyKind.Function, u32(0));
+  a := c.local(LocalKind.Named, "a", u32(0));
+  b := c.local(LocalKind.Named, "b", u32(0));
+  third := c.local(LocalKind.Named, "c", u32(0));
+  w := c.local(LocalKind.Named, "w", u32(1));
+  t1 := c.local(LocalKind.Temp, "t1", u32(1));
+  t2 := c.local(LocalKind.Temp, "t2", u32(1));
+  old1 := c.local(LocalKind.Old, "old1", u32(1));
+  old2 := c.local(LocalKind.Old, "old2", u32(1));
+  saved_a := c.local(LocalKind.Old, "olda", u32(0));
+  a_ := c.whole(a);
+  b_ := c.whole(b);
+  third_ := c.whole(third);
+  c.at(u32(1));
+  c.set(a);
+  c.set(b);
+  c.set(third);
+  c.at(u32(2));
+  c.ref_(w, false, third_);
+  c.at(u32(3));
+  c.ref_(t1, false, a_);
+  s1 := c.mv(old1, w);
+  c.flow(s1, _p(w, u32(0)), _p(old1, u32(0)));
+  s2 := c.mv(w, t1);
+  c.flow(s2, _p(t1, u32(0)), _p(w, u32(0)));
+  c.drop_(old1, true);
+  c.at(u32(4));
+  c.ref_(t2, false, b_);
+  s3 := c.mv(old2, w);
+  c.flow(s3, _p(w, u32(0)), _p(old2, u32(0)));
+  s4 := c.mv(w, t2);
+  c.flow(s4, _p(t2, u32(0)), _p(w, u32(0)));
+  c.drop_(old2, true);
+  c.at(u32(5));
+  c.mv(saved_a, a);
+  c.set(a);
+  c.drop_(saved_a, false);
+  c.at(u32(6));
+  c.drop_(w, true);
+  c.ret();
+  c.done()
+});
+/// H3 with an equality (§9's least sure rule): `t := &mut h` makes `h`'s
+/// position and `t`'s pointee position one class.
+///
+/// ```text
+/// 3  t = ref(&mut, h)            h.0 = t.1
+/// 4  ta = ref(&, a)
+/// 5  t.* = use(move ta)          ta.0 flows into t.1
+/// 6  h = 1
+/// 7  a = 1
+/// 8  read t.*                    only when the view stays live
+/// 9  read h
+/// ```
+_view :: (fn(view_live : bool) -> _Built)({
+  mut(c) := _C.new("view", BodyKind.Function, u32(0));
+  a := c.local(LocalKind.Named, "a", u32(0));
+  h := c.local(LocalKind.Named, "h", u32(1));
+  t := c.local(LocalKind.Named, "t", u32(2));
+  ta := c.local(LocalKind.Temp, "ta", u32(1));
+  a_ := c.whole(a);
+  h_ := c.whole(h);
+  t_star := c.deref(t, true);
+  c.at(u32(1));
+  c.set(a);
+  c.at(u32(2));
+  c.set(h);
+  c.at(u32(3));
+  s := c.ref_(t, true, h_);
+  c.equal(s, _p(h, u32(0)), _p(t, u32(1)));
+  c.at(u32(4));
+  c.ref_(ta, false, a_);
+  c.at(u32(5));
+  store := c.mv_at(t_star, ta);
+  c.flow(store, _p(ta, u32(0)), _p(t, u32(1)));
+  c.at(u32(6));
+  c.set(h);
+  c.at(u32(7));
+  c.set(a);
+  if(view_live, {
+    c.at(u32(8));
+    c.read(t_star);
+  });
+  c.at(u32(9));
+  c.read(h_);
+  c.ret();
+  c.done()
+});
+/// A class with a named member is never emptied: a parameter is assigned
+/// whole and then returned.
+///
+/// ```text
+/// 2  p = use(move q)        'q ⊆ 'p is known
+/// 3  _0 = use(move p)       'q ⊆ 'ret is known, 'p ⊆ 'ret is not
+/// ```
+_param_assigned :: (fn() -> _Built)({
+  mut(c) := _C.new("param_assigned", BodyKind.Function, u32(1));
+  p := c.local(LocalKind.Param, "p", u32(1));
+  q := c.local(LocalKind.Param, "q", u32(1));
+  o_p := c.origin("p", OriginKind.Param, p, u32(0));
+  o_q := c.origin("q", OriginKind.Param, q, u32(0));
+  o_ret := c.origin("ret", OriginKind.Result, u32(0), u32(0));
+  c.b.add_known(o_q, o_p);
+  c.b.add_known(o_q, o_ret);
+  c.at(u32(2));
+  s := c.mv(p, q);
+  c.flow(s, _p(q, u32(0)), _p(p, u32(0)));
+  c.at(u32(3));
+  r := c.mv(u32(0), p);
+  c.flow(r, _p(p, u32(0)), _p(u32(0), u32(0)));
+  c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// H4: a loan through `r` is gone when `r` is assigned whole.
+///
+/// ```text
+/// 1  r = ref(&mut, x)
+/// 2  p = ref(&, r.*.f0)
+/// 3  t = ref(&mut, y); r = use(move t)
+/// 4  r.*.f0 = 1
+/// 5  read p.*
+/// ```
+_repoints :: (fn() -> _Built)({
+  mut(c) := _C.new("repoints", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  y := c.local(LocalKind.Named, "y", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  p := c.local(LocalKind.Named, "p", u32(1));
+  t := c.local(LocalKind.Temp, "t", u32(1));
+  x_ := c.whole(x);
+  y_ := c.whole(y);
+  r_star := c.deref(r, true);
+  inner := c.field(r_star, u32(0));
+  p_star := c.deref(p, false);
+  c.at(u32(1));
+  c.set(x);
+  c.set(y);
+  c.ref_(r, true, x_);
+  c.at(u32(2));
+  s := c.ref_(p, false, inner);
+  c.flow(s, _p(r, u32(0)), _p(p, u32(0)));
+  c.at(u32(3));
+  c.ref_(t, true, y_);
+  store := c.mv(r, t);
+  c.flow(store, _p(t, u32(0)), _p(r, u32(0)));
+  c.at(u32(4));
+  c.set_at(inner);
+  c.at(u32(5));
+  c.read(p_star);
+  c.ret();
+  c.done()
+});
+/// A walk of a list through one `&mut` (`cur = &mut cur.*.next` in a
+/// loop), and the cursor returned:
+///
+/// ```text
+/// 1  cur = use(move head)
+/// 2  branch(c) -> 3 | 4                    the loop's head
+/// 3  cur = ref(&mut, cur.*.f0); jump 2
+/// 4  _0 = use(move cur)
+/// ```
+_walks :: (fn(known : bool) -> _Built)({
+  mut(c) := _C.new("walks", BodyKind.Function, u32(1));
+  head := c.local(LocalKind.Param, "head", u32(1));
+  on := c.local(LocalKind.Param, "c", u32(0));
+  cur := c.local(LocalKind.Named, "cur", u32(1));
+  o_head := c.origin("h", OriginKind.Param, head, u32(0));
+  o_ret := c.origin("ret", OriginKind.Result, u32(0), u32(0));
+  if(known, {
+    c.b.add_known(o_head, o_ret);
+  });
+  cur_star := c.deref(cur, true);
+  next := c.field(cur_star, u32(0));
+  c.at(u32(1));
+  s := c.mv(cur, head);
+  c.flow(s, _p(head, u32(0)), _p(cur, u32(0)));
+  body := c.label();
+  exit := c.label();
+  c.loop_open();
+  top := c.label();
+  c.bind(top);
+  c.at(u32(2));
+  c.branch(on, body, exit);
+  c.bind(body);
+  c.at(u32(3));
+  c.ref_(cur, true, next);
+  c.jump(top);
+  c.loop_close();
+  c.bind(exit);
+  c.at(u32(4));
+  r := c.mv(u32(0), cur);
+  c.flow(r, _p(cur, u32(0)), _p(u32(0), u32(0)));
+  c.ret();
+  c.done()
+});
+/// `while(c, { v.push(&mut x) })`: the loan the second turn makes is the
+/// one `v` holds from the first.
+///
+/// ```text
+/// 2  branch(c) -> 3 | 4
+/// 3  t0 = ref(&mut, v)  two-phase;  t1 = ref(&mut, x)  two-phase
+/// 3  call(push, move t0, move t1);  jump 2        t1.0 flows into v's element position
+/// 4  read v
+/// ```
+_stores_in_loop :: (fn() -> _Built)({
+  mut(c) := _C.new("stores_in_loop", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  v := c.local(LocalKind.Named, "v", u32(1));
+  on := c.local(LocalKind.Param, "c", u32(0));
+  t0 := c.local(LocalKind.Temp, "t0", u32(2));
+  t1 := c.local(LocalKind.Temp, "t1", u32(1));
+  x_ := c.whole(x);
+  v_ := c.whole(v);
+  t0_ := c.whole(t0);
+  t1_ := c.whole(t1);
+  c.at(u32(1));
+  c.set(x);
+  c.set(v);
+  body := c.label();
+  exit := c.label();
+  call := c.label();
+  c.loop_open();
+  top := c.label();
+  c.bind(top);
+  c.at(u32(2));
+  c.branch(on, body, exit);
+  c.bind(body);
+  c.at(u32(3));
+  s := c.ref2(t0, v_, call);
+  c.equal(s, _p(v, u32(0)), _p(t0, u32(1)));
+  c.ref2(t1, x_, call);
+  c.bind(call);
+  push := c.call(.None, &_l2(_mv(t0_), _mv(t1_)));
+  c.flow(push, _p(t1, u32(0)), _p(t0, u32(1)));
+  c.jump(top);
+  c.loop_close();
+  c.bind(exit);
+  c.at(u32(4));
+  c.read(v_);
+  c.ret();
+  c.done()
+});
+/// `while(c, { xs.push(xs.len()) })`.
+_reads_in_loop :: (fn() -> _Built)({
+  mut(c) := _C.new("reads_in_loop", BodyKind.Function, u32(0));
+  xs := c.local(LocalKind.Named, "xs", u32(0));
+  on := c.local(LocalKind.Param, "c", u32(0));
+  t0 := c.local(LocalKind.Temp, "t0", u32(1));
+  t1 := c.local(LocalKind.Temp, "t1", u32(1));
+  t2 := c.local(LocalKind.Temp, "t2", u32(0));
+  xs_ := c.whole(xs);
+  t0_ := c.whole(t0);
+  t1_ := c.whole(t1);
+  t2_ := c.whole(t2);
+  c.at(u32(1));
+  c.set(xs);
+  body := c.label();
+  exit := c.label();
+  call := c.label();
+  c.loop_open();
+  top := c.label();
+  c.bind(top);
+  c.at(u32(2));
+  c.branch(on, body, exit);
+  c.bind(body);
+  c.at(u32(3));
+  c.ref2(t0, xs_, call);
+  c.ref_(t1, false, xs_);
+  c.call(.Some(t2_), &_l1(_mv(t1_)));
+  c.bind(call);
+  c.call(.None, &_l2(_mv(t0_), _mv(t2_)));
+  c.jump(top);
+  c.loop_close();
+  c.bind(exit);
+  c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// §5.7's `pick`:
+///
+/// ```text
+/// 1  t0 = ref(&mut, xs.*)  two-phase;  r = call(first_mut, move t0)
+/// 2  branch(c) -> 3 | 4
+/// 3  _0 = use(move r); return
+/// 4  t1 = ref(&mut, xs.*)  two-phase;  call(push, move t1, const)
+/// 5  t2 = ref(&mut, xs.*)  two-phase;  _0 = call(last_mut, move t2); return
+/// ```
+_pick :: (fn() -> _Built)({
+  mut(c) := _C.new("pick", BodyKind.Function, u32(1));
+  xs := c.local(LocalKind.Param, "xs", u32(1));
+  on := c.local(LocalKind.Param, "c", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  t0 := c.local(LocalKind.Temp, "t0", u32(1));
+  t1 := c.local(LocalKind.Temp, "t1", u32(1));
+  t2 := c.local(LocalKind.Temp, "t2", u32(1));
+  o_xs := c.origin("xs", OriginKind.Param, xs, u32(0));
+  o_ret := c.origin("ret", OriginKind.Result, u32(0), u32(0));
+  c.b.add_known(o_xs, o_ret);
+  xs_star := c.deref(xs, true);
+  result := c.whole(u32(0));
+  r_ := c.whole(r);
+  t0_ := c.whole(t0);
+  t1_ := c.whole(t1);
+  t2_ := c.whole(t2);
+  one := Operand.Const(id : c.konst);
+  first_call := c.label();
+  push_call := c.label();
+  last_call := c.label();
+  then_ := c.label();
+  else_ := c.label();
+  c.at(u32(1));
+  s0 := c.ref2(t0, xs_star, first_call);
+  c.flow(s0, _p(xs, u32(0)), _p(t0, u32(0)));
+  c.bind(first_call);
+  s1 := c.call(.Some(r_), &_l1(_mv(t0_)));
+  made1 := c.fresh(s1);
+  c.flow(s1, _p(t0, u32(0)), made1);
+  c.flow(s1, made1, _p(r, u32(0)));
+  c.at(u32(2));
+  c.branch(on, then_, else_);
+  c.bind(then_);
+  c.at(u32(3));
+  s3 := c.mv(u32(0), r);
+  c.flow(s3, _p(r, u32(0)), _p(u32(0), u32(0)));
+  c.ret();
+  c.bind(else_);
+  c.at(u32(4));
+  s5 := c.ref2(t1, xs_star, push_call);
+  c.flow(s5, _p(xs, u32(0)), _p(t1, u32(0)));
+  c.bind(push_call);
+  s6 := c.call(.None, &_l2(_mv(t1_), one));
+  made2 := c.fresh(s6);
+  c.flow(s6, _p(t1, u32(0)), made2);
+  c.at(u32(5));
+  s7 := c.ref2(t2, xs_star, last_call);
+  c.flow(s7, _p(xs, u32(0)), _p(t2, u32(0)));
+  c.bind(last_call);
+  s8 := c.call(.Some(result), &_l1(_mv(t2_)));
+  made3 := c.fresh(s8);
+  c.flow(s8, _p(t2, u32(0)), made3);
+  c.flow(s8, made3, _p(u32(0), u32(0)));
+  c.ret();
+  c.done()
+});
+/// The review's probes `b4` and `b5` (§7 row 20): the value of an
+/// assignment expression is the old value, and holds what it held.
+///
+/// ```text
+/// 1  t1 = ref(&, a); h = use(move t1)
+/// 2  t2 = ref(&, b); old = use(move h); h = use(move t2); prev = use(move old)
+/// 3  olda = use(move a); a = 1          4 when `prev` is read first
+/// 4  read prev                          3 when `prev` is read first
+/// ```
+_assignment_value :: (fn(read_first : bool) -> _Built)({
+  mut(c) := _C.new("assignment_value", BodyKind.Function, u32(0));
+  a := c.local(LocalKind.Named, "a", u32(0));
+  b := c.local(LocalKind.Named, "b", u32(0));
+  h := c.local(LocalKind.Named, "h", u32(1));
+  prev := c.local(LocalKind.Named, "prev", u32(1));
+  t1 := c.local(LocalKind.Temp, "t1", u32(1));
+  t2 := c.local(LocalKind.Temp, "t2", u32(1));
+  saved := c.local(LocalKind.Old, "old", u32(1));
+  saved_a := c.local(LocalKind.Old, "olda", u32(0));
+  a_ := c.whole(a);
+  b_ := c.whole(b);
+  prev_ := c.whole(prev);
+  c.at(u32(1));
+  c.set(a);
+  c.set(b);
+  c.ref_(t1, false, a_);
+  s1 := c.mv(h, t1);
+  c.flow(s1, _p(t1, u32(0)), _p(h, u32(0)));
+  c.at(u32(2));
+  c.ref_(t2, false, b_);
+  s2 := c.mv(saved, h);
+  c.flow(s2, _p(h, u32(0)), _p(saved, u32(0)));
+  s3 := c.mv(h, t2);
+  c.flow(s3, _p(t2, u32(0)), _p(h, u32(0)));
+  s4 := c.mv(prev, saved);
+  c.flow(s4, _p(saved, u32(0)), _p(prev, u32(0)));
+  if(read_first, {
+    c.at(u32(3));
+    c.read(prev_);
+    c.at(u32(4));
+    c.mv(saved_a, a);
+    c.set(a);
+  }, {
+    c.at(u32(3));
+    c.mv(saved_a, a);
+    c.set(a);
+    c.at(u32(4));
+    c.read(prev_);
+  });
+  c.at(u32(5));
+  c.ret();
+  c.done()
+});
+/// The review's probe `e1`: a store through `r := &mut x` after a
+/// reference into `x` was taken. The store is a use of `r` (V1).
+///
+/// ```text
+/// 2  r = ref(&mut, x)
+/// 3  y = ref(&, x.payload)
+/// 4  r.* = 1
+/// 5  read y.*
+/// ```
+_store_through :: (fn() -> _Built)({
+  mut(c) := _C.new("store_through", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  y := c.local(LocalKind.Named, "y", u32(1));
+  x_ := c.whole(x);
+  payload := c.project(x_, Step.Payload(variant : u32(0), i : u32(0)));
+  r_star := c.deref(r, true);
+  y_star := c.deref(y, false);
+  c.at(u32(1));
+  c.set(x);
+  c.at(u32(2));
+  c.ref_(r, true, x_);
+  c.at(u32(3));
+  c.ref_(y, false, payload);
+  c.at(u32(4));
+  c.set_at(r_star);
+  c.at(u32(5));
+  c.read(y_star);
+  c.ret();
+  c.done()
+});
+/// The review's probe `e3`, accepted and sound: `_two(&mut x.*, { x = &mut b; 0 })`.
+///
+/// ```text
+/// 1  x = ref(&mut, a)
+/// 2  t0 = ref(&mut, x.*)  two-phase
+/// 3  t1 = ref(&mut, b); x = use(move t1)
+/// 2  call(_two, move t0, const)
+/// 5  read a; read b
+/// ```
+_repoint_in_argument :: (fn() -> _Built)({
+  mut(c) := _C.new("repoint_in_argument", BodyKind.Function, u32(0));
+  a := c.local(LocalKind.Named, "a", u32(0));
+  b := c.local(LocalKind.Named, "b", u32(0));
+  x := c.local(LocalKind.Named, "x", u32(1));
+  t0 := c.local(LocalKind.Temp, "t0", u32(1));
+  t1 := c.local(LocalKind.Temp, "t1", u32(1));
+  a_ := c.whole(a);
+  b_ := c.whole(b);
+  t0_ := c.whole(t0);
+  x_star := c.deref(x, true);
+  one := Operand.Const(id : c.konst);
+  call := c.label();
+  c.at(u32(1));
+  c.set(a);
+  c.set(b);
+  c.ref_(x, true, a_);
+  c.at(u32(2));
+  s := c.ref2(t0, x_star, call);
+  c.flow(s, _p(x, u32(0)), _p(t0, u32(0)));
+  c.at(u32(3));
+  c.ref_(t1, true, b_);
+  store := c.mv(x, t1);
+  c.flow(store, _p(t1, u32(0)), _p(x, u32(0)));
+  c.at(u32(2));
+  c.bind(call);
+  c.call(.None, &_l2(_mv(t0_), one));
+  c.at(u32(5));
+  c.read(a_);
+  c.read(b_);
+  c.ret();
+  c.done()
+});
+/// §7 row 21 (the review's `c10`): a closure captures two cells, so their
+/// positions and the closure's are one class, and what one cell is given
+/// the other may hand out.
+///
+/// ```text
+/// 2  r1 = ref(&, out); r2 = ref(&, cell); cl = aggregate(move r1, move r2)     out.0 = cl.0 = cell.0
+/// 3  t = ref(&, y); call(set, move t)                                          t.0 flows into cell.0
+/// 4  call(cl)
+/// 5  storage_dead y
+/// 6  read out
+/// ```
+_cells :: (fn() -> _Built)({
+  mut(c) := _C.new("cells", BodyKind.Function, u32(0));
+  out := c.local(LocalKind.Named, "out", u32(1));
+  cell := c.local(LocalKind.Named, "cell", u32(1));
+  cl := c.local(LocalKind.Named, "cl", u32(1));
+  y := c.local(LocalKind.Named, "y", u32(0));
+  t := c.local(LocalKind.Temp, "t", u32(1));
+  r1 := c.local(LocalKind.Temp, "r1", u32(1));
+  r2 := c.local(LocalKind.Temp, "r2", u32(1));
+  out_ := c.whole(out);
+  cell_ := c.whole(cell);
+  cl_ := c.whole(cl);
+  y_ := c.whole(y);
+  t_ := c.whole(t);
+  r1_ := c.whole(r1);
+  r2_ := c.whole(r2);
+  c.at(u32(1));
+  c.set(out);
+  c.set(cell);
+  c.set(y);
+  c.at(u32(2));
+  c.ref_(r1, false, out_);
+  c.ref_(r2, false, cell_);
+  literal := c.tuple(cl_, &_l2(_mv(r1_), _mv(r2_)));
+  c.flow(literal, _p(r1, u32(0)), _p(cl, u32(0)));
+  c.flow(literal, _p(r2, u32(0)), _p(cl, u32(0)));
+  c.equal(literal, _p(out, u32(0)), _p(cl, u32(0)));
+  c.equal(literal, _p(cell, u32(0)), _p(cl, u32(0)));
+  c.at(u32(3));
+  c.ref_(t, false, y_);
+  set := c.call(.None, &_l1(_mv(t_)));
+  c.flow(set, _p(t, u32(0)), _p(cell, u32(0)));
+  c.at(u32(4));
+  c.call(.None, &_l1(Operand.Copy(place : cl_)));
+  c.at(u32(5));
+  c.dead(y);
+  c.at(u32(6));
+  c.read(out_);
+  c.ret();
+  c.done()
+});
+/// §7 row 9: an argument lent through a call, and another argument that
+/// takes the lender whole (`outer(&x.*.f0, inner(x))`).
+///
+/// ```text
+/// 2  t0 = ref(&, x.*.f0); t1 = call(inner, move x); call(outer, move t0, move t1)
+/// ```
+_lent_then_moved :: (fn() -> _Built)({
+  mut(c) := _C.new("lent_then_moved", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Param, "x", u32(1));
+  t0 := c.local(LocalKind.Temp, "t0", u32(1));
+  t1 := c.local(LocalKind.Temp, "t1", u32(0));
+  c.origin("x", OriginKind.Param, x, u32(0));
+  x_ := c.whole(x);
+  t0_ := c.whole(t0);
+  t1_ := c.whole(t1);
+  x_star := c.deref(x, true);
+  inner := c.field(x_star, u32(0));
+  c.at(u32(2));
+  s := c.ref_(t0, false, inner);
+  c.flow(s, _p(x, u32(0)), _p(t0, u32(0)));
+  c.call(.Some(t1_), &_l1(_mv(x_)));
+  c.call(.None, &_l2(_mv(t0_), _mv(t1_)));
+  c.at(u32(3));
+  c.ret();
+  c.done()
+});
+/// `f(&({ z : &z }() => …), &mut z)`: a closure literal lent by `&`
+/// beside a `&mut` of what it captures. The literal is a temporary that a
+/// `ref` reads; when its drop reads its origins it is live to that drop.
+/// With `kept` the reference to it is a named local, read after the call.
+///
+/// ```text
+/// 2  t0 = ref(&, z); lit = aggregate(move t0); t1 = ref(&, lit)       kept: k = ref(&, lit)
+/// 2  t2 = ref(&mut, z)  two-phase
+/// 2  call(f, move t1, move t2)                                         kept: copy k
+/// 3  read k                              kept
+/// 2  drop(lit, uses-origins)             or `storage_dead lit`; 3 when kept
+/// ```
+_lent_literal :: (fn(drops : bool, kept : bool) -> _Built)({
+  mut(c) := _C.new("lent_literal", BodyKind.Function, u32(0));
+  z := c.local(LocalKind.Named, "z", u32(0));
+  t0 := c.local(LocalKind.Temp, "t0", u32(1));
+  lit := c.local(LocalKind.Temp, "lit", u32(1));
+  t1 := c.local(if(kept, LocalKind.Named, LocalKind.Temp), "t1", u32(2));
+  t2 := c.local(LocalKind.Temp, "t2", u32(1));
+  z_ := c.whole(z);
+  t0_ := c.whole(t0);
+  lit_ := c.whole(lit);
+  t1_ := c.whole(t1);
+  t2_ := c.whole(t2);
+  call := c.label();
+  c.at(u32(1));
+  c.set(z);
+  c.at(u32(2));
+  c.ref_(t0, false, z_);
+  literal := c.tuple(lit_, &_l1(_mv(t0_)));
+  c.flow(literal, _p(t0, u32(0)), _p(lit, u32(0)));
+  lend := c.ref_(t1, false, lit_);
+  c.flow(lend, _p(lit, u32(0)), _p(t1, u32(1)));
+  c.ref2(t2, z_, call);
+  c.bind(call);
+  c.call(.None, &_l2(if(kept, Operand.Copy(place : t1_), _mv(t1_)), _mv(t2_)));
+  if(kept, {
+    c.at(u32(3));
+    c.read(t1_);
+  });
+  if(drops, {
+    c.drop_(lit, true);
+  }, {
+    c.dead(lit);
+  });
+  c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// An access through a raw pointer is a read of the pointer (§5.3).
+///
+/// ```text
+/// 2  r = ref(mode, ptr)
+/// 3  ptr.* = 1                through the raw pointer `ptr`
+/// 4  read r.*
+/// ```
+_raw :: (fn(is_mut : bool) -> _Built)({
+  mut(c) := _C.new("raw", BodyKind.Function, u32(0));
+  ptr := c.local(LocalKind.Named, "ptr", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  ptr_ := c.whole(ptr);
+  behind := c.project(ptr_, Step.DerefRaw);
+  r_star := c.deref(r, is_mut);
+  c.at(u32(1));
+  c.set(ptr);
+  c.at(u32(2));
+  c.ref_(r, is_mut, ptr_);
+  c.at(u32(3));
+  c.set_at(behind);
+  c.at(u32(4));
+  c.read(r_star);
+  c.ret();
+  c.done()
+});
+/// A union (§5.3): a loan of one place of `u` and a store to another,
+/// with the first step of each marked as a union's field or not.
+/// `shape` 0: `u.f0` and `u.f1`; 1: `u.f0.f0` and `u.f1.f1`; 2: `u.f0.f0`
+/// and `u.f0.f1`, one field of the union; 3: a loan of `u.f0.*.f0`, behind
+/// a reference the union holds, and a store to `u.f1`.
+///
+/// ```text
+/// 2  p = ref(&, one)
+/// 3  other = 1
+/// 4  read p.*
+/// ```
+_union :: (fn(shape : u32, marked : bool) -> _Built)({
+  mut(c) := _C.new("union", BodyKind.Function, u32(0));
+  u := c.local(LocalKind.Named, "u", u32(0));
+  p := c.local(LocalKind.Named, "p", u32(1));
+  u_ := c.whole(u);
+  first := c.field(u_, u32(0));
+  second := c.field(u_, u32(1));
+  first_first := c.field(first, u32(0));
+  first_second := c.field(first, u32(1));
+  second_second := c.field(second, u32(1));
+  behind := c.project(first, Step.DerefRef(is_mut : false));
+  behind_first := c.field(behind, u32(0));
+  one := cond((shape == u32(0)) => first, (shape == u32(3)) => behind_first, true => first_first);
+  other := cond((shape == u32(0)) => second, (shape == u32(1)) => second_second, (shape == u32(2)) => first_second, true => second);
+  p_star := c.deref(p, false);
+  c.at(u32(1));
+  c.set(u);
+  c.at(u32(2));
+  c.ref_(p, false, one);
+  c.at(u32(3));
+  c.set_at(other);
+  c.at(u32(4));
+  c.read(p_star);
+  c.ret();
+  mut(built) := c.done();
+  if(marked, {
+    // The first step of every place rooted at `u` is a field of the union.
+    (mut(i) : usize) = usize(0);
+    while(i < built.body.places.len(), i = (i + usize(1)), {
+      place := built.body.places(i);
+      if((place.local == u) && (place.step_count > u32(0)), {
+        built.facts.union_steps.push(place.first_step);
+      });
+    });
+    built.facts.union_steps.sort();
+  });
+  built
+});
+/// The end of a local's storage after a reference to it was returned
+/// (§5.4). `shape` 0: `x` is dropped, another local's drop and storage end
+/// come between, and `x`'s storage ends; 1: only a field of `x` is dropped
+/// before its storage ends; 2: a local `r` holds the loan as well and is
+/// read afterwards; 3: `x` is a by-value parameter, dropped before the
+/// `return`.
+///
+/// ```text
+/// 2  _0 = ref(&, x)                      shape 2: r = ref(&, x); _0 = use(copy r)
+/// 3  drop(x); storage_dead x             shape 1: drop(x.f0)
+/// 4  read r.*                            shape 2
+/// ```
+_ends :: (fn(shape : u32) -> _Built)({
+  mut(c) := _C.new("ends", BodyKind.Function, u32(1));
+  x := c.local(if(shape == u32(3), LocalKind.Param, LocalKind.Named), "x", u32(0));
+  y := c.local(LocalKind.Named, "y", u32(0));
+  r := c.local(LocalKind.Named, "r", u32(1));
+  c.origin("ret", OriginKind.Result, u32(0), u32(0));
+  x_ := c.whole(x);
+  part := c.field(x_, u32(0));
+  r_ := c.whole(r);
+  r_star := c.deref(r, false);
+  c.at(u32(1));
+  if(shape != u32(3), {
+    c.set(x);
+  });
+  c.set(y);
+  c.at(u32(2));
+  if(shape == u32(2), {
+    c.ref_(r, false, x_);
+    s := c.cp(u32(0), r_);
+    c.flow(s, _p(r, u32(0)), _p(u32(0), u32(0)));
+  }, {
+    c.ref_(u32(0), false, x_);
+  });
+  c.at(u32(3));
+  cond(
+    (shape == u32(1)) => {
+      c.drop_at(part);
+      c.dead(x);
+    },
+    (shape == u32(3)) => {
+      c.drop_(y, false);
+      c.dead(y);
+      c.drop_(x, false);
+    },
+    true => {
+      c.drop_(x, false);
+      c.drop_(y, false);
+      c.dead(y);
+      c.dead(x);
+    }
+  );
+  c.at(u32(4));
+  if(shape == u32(2), {
+    c.read(r_star);
+  });
+  c.ret();
+  c.done()
+});
+/// §7 row 4: a `match` payload bound through a `Box`, and the scrutinee
+/// replaced in the arm.
+///
+/// ```text
+/// 2  p = ref(&, s.payload.*)
+/// 3  olds = use(move s); s = 1
+/// 4  read p.*
+/// ```
+_payload :: (fn() -> _Built)({
+  mut(c) := _C.new("payload", BodyKind.Function, u32(0));
+  s := c.local(LocalKind.Named, "s", u32(0));
+  p := c.local(LocalKind.Named, "p", u32(1));
+  saved := c.local(LocalKind.Old, "olds", u32(0));
+  s_ := c.whole(s);
+  payload := c.project(s_, Step.Payload(variant : u32(0), i : u32(0)));
+  boxed := c.project(payload, Step.DerefOwn(handle : OwnKind.Box));
+  p_star := c.deref(p, false);
+  c.at(u32(1));
+  c.set(s);
+  c.at(u32(2));
+  c.ref_(p, false, boxed);
+  c.at(u32(3));
+  c.mv(saved, s);
+  c.set(s);
+  c.at(u32(4));
+  c.read(p_star);
+  c.ret();
+  c.done()
+});
+/// §7 row 3: a reference read out of a parameter's referent
+/// (`b : &&(T, q)`) is stored through another parameter
+/// (`a : &mut Option(&(T, p))`), with `q` the same origin as `p` or not.
+///
+/// ```text
+/// 2  t = ref(&, b.*.*); a.* = use(move t)     b.1 flows into t.0 (R1), t.0 into a.1
+/// ```
+_stored_under :: (fn(same : bool) -> _Built)({
+  mut(c) := _C.new("stored_under", BodyKind.Function, u32(0));
+  a := c.local(LocalKind.Param, "a", u32(2));
+  b := c.local(LocalKind.Param, "b", u32(2));
+  t := c.local(LocalKind.Temp, "t", u32(1));
+  c.origin("a", OriginKind.Param, a, u32(0));
+  o_p := c.origin("p", OriginKind.Declared, a, u32(1));
+  c.origin("b", OriginKind.Param, b, u32(0));
+  if(same, {
+    c.b.add_position_origin(b, u32(1), o_p);
+  }, {
+    c.origin("q", OriginKind.Declared, b, u32(1));
+  });
+  a_star := c.deref(a, true);
+  b_star := c.deref(b, false);
+  b_star_star := c.project(b_star, Step.DerefRef(is_mut : false));
+  c.at(u32(2));
+  s := c.ref_(t, false, b_star_star);
+  c.flow(s, _p(b, u32(1)), _p(t, u32(0)));
+  store := c.mv_at(a_star, t);
+  c.flow(store, _p(t, u32(0)), _p(a, u32(1)));
+  c.at(u32(3));
+  c.ret();
+  c.done()
+});
+/// A placeholder that passes through a class that refused it, and then
+/// flows into the last class directly (`'p ⊆ 'r` is the one inclusion
+/// known):
+///
+/// ```yo ignore
+/// passes_through :: (fn(forall(q, p, r), x : &(&(T, q)), y : &mut(&(T, p)), z : &mut(&(T, r)), where(p <: r)) -> unit)({
+///   y.* = &(x.*.*);   // 2: 'q into 'p, refused by N1
+///   z.* = &(y.*.*);   // 3: what 'p holds into 'r: 'p may, the 'q that line 2 let in may not
+///   z.* = &(x.*.*);   // 4: 'q into 'r, refused by N1 on its own
+/// });
+/// ```
+_passes_through :: (fn() -> _Built)({
+  mut(c) := _C.new("passes_through", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Param, "x", u32(2));
+  y := c.local(LocalKind.Param, "y", u32(2));
+  z := c.local(LocalKind.Param, "z", u32(2));
+  t := c.local(LocalKind.Temp, "t", u32(1));
+  u := c.local(LocalKind.Temp, "u", u32(1));
+  v := c.local(LocalKind.Temp, "v", u32(1));
+  c.origin("x", OriginKind.Param, x, u32(0));
+  c.origin("q", OriginKind.Declared, x, u32(1));
+  c.origin("y", OriginKind.Param, y, u32(0));
+  o_p := c.origin("p", OriginKind.Declared, y, u32(1));
+  c.origin("z", OriginKind.Param, z, u32(0));
+  o_r := c.origin("r", OriginKind.Declared, z, u32(1));
+  c.b.add_known(o_p, o_r);
+  x_star := c.deref(x, false);
+  x_target := c.project(x_star, Step.DerefRef(is_mut : false));
+  y_star := c.deref(y, true);
+  y_target := c.project(y_star, Step.DerefRef(is_mut : false));
+  z_star := c.deref(z, true);
+  c.at(u32(2));
+  from_x := c.ref_(t, false, x_target);
+  c.flow(from_x, _p(x, u32(1)), _p(t, u32(0)));
+  into_y := c.mv_at(y_star, t);
+  c.flow(into_y, _p(t, u32(0)), _p(y, u32(1)));
+  c.at(u32(3));
+  from_y := c.ref_(u, false, y_target);
+  c.flow(from_y, _p(y, u32(1)), _p(u, u32(0)));
+  through := c.mv_at(z_star, u);
+  c.flow(through, _p(u, u32(0)), _p(z, u32(1)));
+  c.at(u32(4));
+  again := c.ref_(v, false, x_target);
+  c.flow(again, _p(x, u32(1)), _p(v, u32(0)));
+  direct := c.mv_at(z_star, v);
+  c.flow(direct, _p(v, u32(0)), _p(z, u32(1)));
+  c.at(u32(5));
+  c.ret();
+  c.done()
+});
+// ---------------------------------------------------------------------------
+// The ruling of 2026-12-24: every rejection, in order, one for a code on a line
+// ---------------------------------------------------------------------------
+test("loans solve: an entry of N1 that exists only because a refused put entered its class is marked, and a direct flow of the same placeholder is not", {
+  built := _passes_through();
+  assert(_is(&built, Switches.all(), "E0923@2:N1 E0923@3:N1+ E0923@4:N1"), "line 3 is not the one entry marked as a follow-on");
+  assert(_is(&_returns_param(false), Switches.all(), "E0923@2:N1"), "a body's only N entry is marked");
+});
+test("loans solve: two violations of two rules are two entries in program order", {
+  built := _two_violations();
+  assert(_is(&built, Switches.all(), "E0911@3:C1 E0923@6:N1"), "two violations are not two entries in program order");
+  assert(_is(&built, Switches.all().without(Rule.C1), "E0923@6:N1"), "with C1 off the other rule's entry is not the only one left");
+  assert(_is(&built, Switches.all().without(Rule.N1), "E0911@3:C1"), "with N1 off the other rule's entry is not the only one left");
+});
+test("loans solve: one violation is exactly one entry", {
+  assert(_is(&_two_refs(false), Switches.all(), "E0911@3:C1"), "one conflict is not one entry");
+  assert(_is(&_returns_param(false), Switches.all(), "E0923@2:N1"), "one flow into a named origin is not one entry");
+  assert(_is(&_returns_ref(u32(0)), Switches.all(), "E0912@2:N2"), "one loan of the frame in a named origin is not one entry");
+});
+test("loans solve: one entry for a code on a line, named by the first rule in the order of section 5", {
+  assert(_is(&_three_refs(true), Switches.all(), "E0911@3:C1"), "two conflicts on one row are not one entry");
+  assert(_is(&_three_refs(false), Switches.all(), "E0911@3:C1 E0911@4:C1"), "one code on two rows is not two entries");
+  twice := _global_twice();
+  assert(_is(&twice, Switches.all(), "E0911@2:C1"), "C1 and rule 3 on one row are not one entry named C1");
+  assert(_is(&twice, Switches.all().without(Rule.C1), "E0911@2:rule-3"), "with C1 off the entry is not rule 3's");
+});
+test("loans solve: each rule's switch removes that rule's entries and no other", {
+  assert(_only(&_made_one(false), Rule.Classes, "E0923@2:classes"), "classes");
+  assert(_only(&_two_refs(false), Rule.C1, "E0911@3:C1"), "C1");
+  assert(_only(&_two_phase(false), Rule.C2, "E0910@2:C2"), "C2");
+  assert(_only(&_returns_param(false), Rule.N1, "E0923@2:N1"), "N1");
+  assert(_only(&_returns_ref(u32(0)), Rule.N2, "E0912@2:N2"), "N2");
+  assert(_only(&_into_static(u32(0)), Rule.N3, "E0912@2:N3"), "N3");
+  assert(_only(&_bound(false), Rule.N4, "E0923@2:N4"), "N4");
+  assert(_only(&_global(true, false), Rule.Rule3, "E0911@2:rule-3"), "rule 3");
+  assert(_only(&_awaits(u32(0)), Rule.Rule4, "E0911@3:rule-4"), "rule 4");
+  assert(_only(&_yields(u32(0), false), Rule.G6, "E0942@3:G6"), "G6");
+  assert(_only(&_resumes(true), Rule.C16, "E0942@2:C16"), "C16");
+});
+/// N5. A call through a slot `Fn(x : &T) -> T`, as the caller's body has it:
+/// the slot lends `x` a place for the call alone, and what fills the slot
+/// says where that place goes.
+///
+/// ```text
+/// 2  r = call(f, move a)     made: ?0 the place lent to `x`, ?1 the slot's result
+/// ```
+///
+/// `shape` 0: what fills the slot lends its parameter (`?0 -> ?1`), and the
+/// call hands the result on (`?1 -> r`); 1: it copies what the parameter
+/// holds (`a -> ?1 -> r`); 2: it lends its parameter and the call hands the
+/// result nowhere; 3: the lent place is one variable with `r`'s (an
+/// equality); 4: the row names a position of `r`, which no statement made.
+_slot :: (fn(shape : u32) -> _Built)({
+  mut(c) := _C.new("slot", BodyKind.Function, u32(0));
+  a := c.local_ref(LocalKind.Param, "a");
+  r := c.local_ref(LocalKind.Named, "r");
+  c.at(u32(2));
+  dest := c.whole(r);
+  from := c.whole(a);
+  s := c.call(.Some(dest), &_l1(_mv(from)));
+  lent := c.fresh(s);
+  result := c.fresh(s);
+  cond(
+    (shape == u32(0)) => {
+      c.lent(s, lent);
+      c.flow(s, lent, result);
+      c.flow(s, result, _p(r, u32(0)));
+    },
+    (shape == u32(1)) => {
+      c.lent(s, lent);
+      c.flow(s, _p(a, u32(0)), result);
+      c.flow(s, result, _p(r, u32(0)));
+    },
+    (shape == u32(2)) => {
+      c.lent(s, lent);
+      c.flow(s, lent, result);
+    },
+    (shape == u32(3)) => {
+      c.lent(s, lent);
+      c.equal(s, lent, _p(r, u32(0)));
+    },
+    true => c.lent(s, _p(r, u32(0)))
+  );
+  c.at(u32(3));
+  c.ret();
+  c.done()
+});
+test("loans solve: N5, a place lent for one call may not reach a variable that outlives the call", {
+  assert(_only(&_slot(u32(0)), Rule.N5, "E0923@2:N5"), "a lent place that the call hands on to its result");
+  assert(_accepted(&_slot(u32(1))), "a slot whose result holds what the argument holds is refused");
+  assert(_accepted(&_slot(u32(2))), "a lent place that stays in the call's own variables is refused");
+  assert(_only(&_slot(u32(3)), Rule.N5, "E0923@2:N5"), "a lent place that is one variable with a local's position");
+  outside := _slot(u32(4));
+  assert(solve(&outside.body, &outside.graph, &outside.facts, Switches.all()).is_err(), "a lent row in a variable its statement did not make was judged");
+});
+test("loans solve: facts that are not the body's are an error, not an acceptance", {
+  mine := _two_refs(true);
+  other := _dangles(.None);
+  r := solve(&mine.body, &mine.graph, &other.facts, Switches.all());
+  assert(r.is_err(), "the facts of another body were judged");
+});
+// ---------------------------------------------------------------------------
+// The three corrections of 2026-12-23
+// ---------------------------------------------------------------------------
+test("loans solve: a per-resume origin does not make its class live (V2), and what holds it may not cross a yield (C16)", {
+  assert(_accepted(&_resumes(false)), "a coro that reads its argument before the next yield is refused");
+  assert(_is(&_resumes(true), Switches.all(), "E0942@2:C16"), "a reference from the resume argument kept across a yield is not E0942");
+});
+test("loans solve: the save of an old value is deep only when the old value is read or its drop reads origins", {
+  assert(_is(&_saves(true), Switches.all(), "E0911@4:C1"), "a deep save does not meet a loan taken through the place");
+  assert(_accepted(&_saves(false)), "a save nothing reads meets a loan behind a reference");
+  assert(_is(&_saves(true), Switches.all().without(Rule.OldSave), ""), "with the save's depth off a deep save still rejects");
+  assert(_is(&_frees(true), Switches.all(), "E0911@5:C1"), "a right side that frees what the old value's drop reads is accepted (probe a1)");
+  assert(_accepted(&_frees(false)), "a right side that replaces what a dead old value pointed at is refused");
+});
+test("loans solve: a suspend is judged after its value is read and before its destination is stored", {
+  assert(_is(&_awaits(u32(0)), Switches.all(), "E0911@3:rule-4"), "a loan through an Rc held across an await is not E0911");
+  assert(_accepted(&_awaits(u32(1))), "a loan through an Rc that ends before the await is refused");
+  assert(_accepted(&_awaits(u32(2))), "a loan only the awaited future holds is live across its own await");
+  assert(_accepted(&_awaits(u32(3))), "a loan only the destination held is live across the await that assigns it");
+});
+// ---------------------------------------------------------------------------
+// The rules of §5
+// ---------------------------------------------------------------------------
+test("loans solve: two named origins made one need known both ways (classes)", {
+  assert(_is(&_made_one(false), Switches.all(), "E0923@2:classes"), "two origins made one without known are not E0923");
+  assert(_accepted(&_made_one(true)), "two origins known inside each other may not be made one");
+  assert(!_twice(&_made_one(false)), "a body the class rule rejects went through the lazy pass");
+});
+test("loans solve: H3 with an equality empties a class only when no member is live", {
+  dead := _view(false);
+  assert(_accepted(&dead), "a class is not emptied after its other member's last use");
+  assert(_twice(&dead), "the lazy pass accepts a body that needs a kill");
+  assert(_is(&dead, Switches.all().without(Rule.H3), "E0911@7:C1"), "without H3 the class still does not hold the loan");
+  assert(_is(&_view(true), Switches.all(), "E0911@6:C1 E0911@7:C1"), "a class is emptied while a member's view is live");
+  assert(_is(&_param_assigned(), Switches.all(), "E0923@3:N1"), "a class with a named member was emptied");
+});
+test("loans solve: H3 empties the class of a holder that is assigned again (probe a3)", {
+  built := _replaced();
+  assert(_accepted(&built), "a holder assigned again still holds its first loan");
+  assert(_twice(&built), "the lazy pass accepts a body that needs a kill");
+  assert(_is(&built, Switches.all().without(Rule.H3), "E0911@5:C1"), "without H3 the holder does not keep its loans");
+});
+test("loans solve: H4 ends a loan through a reference that is assigned whole", {
+  built := _repoints();
+  assert(_accepted(&built), "a loan through a re-pointed reference still stands");
+  assert(_twice(&built), "the lazy pass accepts a body that needs a kill");
+  assert(_is(&built, Switches.all().without(Rule.H4), "E0911@4:C1"), "without H4 the loan is gone all the same");
+});
+test("loans solve: a list walk through one mutable reference keeps what the cursor held", {
+  assert(_accepted(&_walks(true)), "a walk by `cur = &mut cur.*.next` conflicts with itself");
+  assert(_is(&_walks(false), Switches.all(), "E0923@4:N1"), "the cursor lost its parameter's origin when it was re-pointed through itself");
+});
+test("loans solve: a loan is judged at its own ref inside a loop, where an earlier turn made it", {
+  stored := _stores_in_loop();
+  assert(_is(&stored, Switches.all(), "E0911@3:C1"), "two mutable borrows of one place stored by two turns are accepted");
+  assert(_accepted(&_reads_in_loop()), "a two-phase receiver in a loop conflicts with itself");
+  assert(!_twice(&_reads_in_loop()), "the lazy pass rejects `xs.push(xs.len())` in a loop");
+});
+test("loans solve: C1, a live loan and an access that overlaps it", {
+  assert(_is(&_two_refs(false), Switches.all(), "E0911@3:C1"), "a shared borrow while a mutable one is live is accepted");
+  assert(_accepted(&_two_refs(true)), "a shared borrow after a mutable one's last use is refused");
+  assert(_is(&_dangles(.None), Switches.all(), "E0911@2:C1/3"), "storage that ends while a loan of it is live is accepted, or its entry is not where the loan was made");
+  assert(_is(&_dangles(.Some(DropWhy.ArmEnd)), Switches.all(), "E0911@2:C1/3"), "a drop at the end of a `match` arm is not judged where the loan was made");
+  assert(_is(&_dangles(.Some(DropWhy.Consume)), Switches.all(), "E0911@3:C1"), "a drop the program wrote is not judged where it stands");
+  assert(_is(&_store_through(), Switches.all(), "E0911@3:C1"), "a store through a mutable reference is not a use of it (probe e1)");
+  assert(_is(&_payload(), Switches.all(), "E0911@3:C1"), "a payload bound through a box does not freeze the scrutinee (row 4)");
+  assert(_is(&_assignment_value(false), Switches.all(), "E0911@3:C1"), "the value of an assignment holds no loan (probe b4)");
+  assert(_accepted(&_assignment_value(true)), "the value of an assignment read before the write is refused (probe b5)");
+  assert(_is(&_cells(), Switches.all(), "E0911@3:C1/5"), "what one captured cell is given is not held by the other (probe c10)");
+});
+test("loans solve: the normal form of a path and the two depths", {
+  assert(_is(&_parts(u32(0)), Switches.all(), "E0911@3:C1"), "two elements of one array do not overlap");
+  assert(_is(&_parts(u32(1)), Switches.all(), "E0911@3:C1"), "two places behind one Box do not overlap");
+  assert(_accepted(&_parts(u32(2))), "two fields of one struct overlap");
+  assert(_is(&_through(true, true), Switches.all(), "E0911@4:C1"), "a move of a mutable reference does not reach a loan behind it");
+  assert(_accepted(&_through(false, true)), "a move of a shared reference reaches a loan behind it");
+  assert(_accepted(&_through(true, false)), "the end of a reference's storage reaches a loan behind it");
+});
+test("loans solve: two fields of one union overlap", {
+  assert(_is(&_union(u32(0), true), Switches.all(), "E0911@3:C1"), "two fields of one union do not overlap");
+  assert(_accepted(&_union(u32(0), false)), "two fields of one struct overlap");
+  assert(_is(&_union(u32(1), true), Switches.all(), "E0911@3:C1"), "places under two fields of one union do not overlap");
+  assert(_accepted(&_union(u32(2), true)), "two fields under one field of a union overlap");
+  assert(_accepted(&_union(u32(3), true)), "a store to a union's field reaches a loan behind a reference in another field");
+});
+test("loans solve: the end of a local's storage is not a second entry for a loan N2 refused", {
+  assert(_is(&_ends(u32(0)), Switches.all(), "E0912@2:N2"), "the drop of a whole local and its storage's end are a second entry");
+  assert(_is(&_ends(u32(0)), Switches.all().without(Rule.N2), "E0911@2:C1/3"), "with N2 off the storage's end is not judged by C1");
+  assert(_is(&_ends(u32(1)), Switches.all(), "E0911@2:C1/3 E0912@2:N2"), "the drop of a field is taken for the end of the local's storage");
+  assert(_is(&_ends(u32(2)), Switches.all(), "E0911@2:C1/3 E0912@2:N2"), "a loan that another class holds live is not judged at the storage's end");
+  assert(_is(&_ends(u32(3)), Switches.all(), "E0912@2:N2"), "the exit drop of a by-value parameter is a second entry");
+});
+test("loans solve: an access through a raw pointer reads the pointer", {
+  assert(_accepted(&_raw(false)), "a store through a raw pointer is a write of the pointer");
+  assert(_is(&_raw(true), Switches.all(), "E0911@3:C1"), "a store through a raw pointer is not a read of the pointer");
+});
+test("loans solve: C2, a two-phase operand is a shared loan until its call", {
+  assert(_is(&_two_phase(false), Switches.all(), "E0910@2:C2"), "`f(&mut x, &x)` is not E0910 at the call");
+  // An operand that reads a number through a holder carries no origin: the
+  // holder has ended when the call begins. The holder itself as an operand
+  // is live at the activation.
+  assert(_accepted(&_two_phase_holder(true)), "`f(&mut x, h.*)`, the last use of `h`, is refused");
+  assert(_is(&_two_phase_holder(false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h)` is not E0911 at the call");
+  assert(_accepted(&_two_phase(true)), "`x.push(x.len())` is refused");
+  assert(_accepted(&_repoint_in_argument()), "a receiver re-pointed in an argument is refused (probe e3)");
+});
+test("loans solve: E0910 when only operand temporaries of the call or aggregate hold the loan", {
+  assert(_is(&_aggregate(), Switches.all(), "E0910@3:C1"), "two operands of one aggregate are not E0910");
+  assert(_is(&_lent_then_moved(), Switches.all(), "E0910@2:C1"), "an argument lent and then moved by a later argument is not E0910 (row 9)");
+  // A temporary that only a `ref` filling an operand reads counts as an
+  // operand: a literal lent by `&`, whether or not it is live to its drop.
+  assert(_is(&_lent_literal(false, false), Switches.all(), "E0910@2:C2"), "a closure literal lent by `&` beside a `&mut` of its capture is not E0910");
+  assert(_is(&_lent_literal(true, false), Switches.all(), "E0910@2:C2"), "a closure literal that is live to its drop, lent beside a `&mut` of its capture, is not E0910");
+  assert(_is(&_lent_literal(true, true), Switches.all(), "E0911@2:C2"), "a reference to a literal that is kept after the call is an operand temporary");
+});
+test("loans solve: N1, a placeholder into a named origin needs known", {
+  assert(_is(&_returns_param(false), Switches.all(), "E0923@2:N1"), "a parameter returned under an origin it is not inside is accepted");
+  assert(_accepted(&_returns_param(true)), "a parameter returned under an origin it is inside is refused");
+  assert(_is(&_stored_under(false), Switches.all(), "E0923@2:N1"), "a reference stored under another origin is accepted (row 3)");
+  assert(_accepted(&_stored_under(true)), "a reference stored under its own origin is refused (row 3's twin)");
+});
+test("loans solve: N2, a loan of the frame's storage may not reach a named origin", {
+  assert(_is(&_returns_ref(u32(0)), Switches.all(), "E0912@2:N2"), "a reference to a parameter's storage is returned");
+  assert(_accepted(&_returns_ref(u32(2))), "a reborrow through a parameter may not be returned");
+  assert(!_twice(&_returns_ref(u32(2))), "a body that returns a reborrow is solved twice");
+  assert(_is(&_returns_ref(u32(3)), Switches.all(), "E0912@2:N2"), "a reference to a by-value capture is returned (probe f1)");
+  assert(_is(&_returns_ref(u32(4)), Switches.all(), "E0912@2:N2"), "a reference to a reference's own slot is returned inside a value (row 6)");
+  // The result's class is live at every statement and still holds the loan
+  // when the local is dropped and its storage ends: the same violation.
+  assert(_is(&_returns_ref(u32(1)), Switches.all(), "E0912@2:N2"), "a returned reference to a local is a second entry where the local's storage ends");
+  assert(_is(&_returns_ref(u32(1)), Switches.all().without(Rule.N2), "E0911@2:C1/3"), "with N2 off the storage's end is not judged by C1");
+});
+test("loans solve: N3, nothing flows into static", {
+  assert(_is(&_into_static(u32(0)), Switches.all(), "E0912@2:N3"), "a loan under static is accepted");
+  assert(_is(&_into_static(u32(1)), Switches.all(), "E0923@2:N3"), "a parameter's origin under static is accepted");
+  assert(_accepted(&_into_static(u32(2))), "a module-level binding's reference is not static");
+  // What N3 refuses of a loan is the frame's storage, as N2 does: a loan
+  // of what a reference points at stands for that reference's origin, which
+  // flows beside it and is judged as a placeholder or by its own loans.
+  assert(_accepted(&_into_static(u32(3))), "a reborrow of what a `&(T, static)` parameter points at is refused under static");
+  assert(_accepted(&_into_static(u32(4))), "a loan of a module-level binding is refused under static");
+});
+test("loans solve: N4, a bound variable takes only loans of its places", {
+  assert(_is(&_bound(false), Switches.all(), "E0923@2:N4"), "a loan of another place enters a bound variable");
+  assert(_accepted(&_bound(true)), "a loan of a part of the bound's place is refused");
+  // A loan of what a reference points at stands for that reference's
+  // origin, which flows beside it and is judged by its own loans.
+  assert(_accepted(&_bound_through(true)), "a reborrow through a reference that holds a loan of the bound's place is refused");
+  assert(_is(&_bound_through(false), Switches.all(), "E0923@3:N4"), "a reborrow through a reference that holds a loan of another place enters a bound variable");
+});
+test("loans solve: rule 3, no loan of a mutable global is live after a call or a drop", {
+  assert(_is(&_global(true, false), Switches.all(), "E0911@2:rule-3"), "a loan of a mutable global is live across a call");
+  assert(_accepted(&_global(false, false)), "a loan of a mutable global that ends before the call is refused");
+  assert(_is(&_global(true, true), Switches.all(), "E0911@2:rule-3"), "a loan of a mutable global is live across a drop");
+  assert(_accepted(&_global(false, true)), "a loan of a mutable global that ends before the drop is refused");
+});
+test("loans solve: G6, no loan of the frame's storage is live across a yield", {
+  assert(_is(&_yields(u32(0), false), Switches.all(), "E0942@3:G6"), "a loan of a local is live across a gen's yield");
+  assert(_is(&_yields(u32(0), true), Switches.all(), "E0942@3:G6"), "a loan of a local is live across a coro's yield");
+  assert(_accepted(&_yields(u32(1), false)), "a loan through a shared capture is refused across a gen's yield");
+  assert(_accepted(&_yields(u32(1), true)), "a loan through a shared capture is refused across a coro's yield");
+  assert(_is(&_yields(u32(3), false), Switches.all(), "E0942@3:G6"), "a loan of a by-value capture is live across a yield");
+  assert(_accepted(&_yields(u32(4), false)), "a loan through a shared reference a local holds is refused across a yield");
+});
+test("loans solve: a reference to the body's own storage is no item of a yield, and is one entry (G2, C2)", {
+  assert(_is(&_hands_out(u32(0), false), Switches.all(), "E0923@2:N2"), "a gen hands out a reference to its local");
+  assert(_is(&_hands_out(u32(0), true), Switches.all(), "E0923@2:N2"), "a coro hands out a reference to its local");
+  assert(_accepted(&_hands_out(u32(1), false)), "a gen may not hand out a reborrow through a mutable capture");
+  assert(_is(&_hands_out(u32(1), true), Switches.all(), "E0923@2:N2"), "a coro hands out a reborrow through a mutable capture");
+});
+test("loans solve: an item is live for the rest of the body, so no place is handed out twice", {
+  assert(_is(&_hands_out(u32(2), false), Switches.all(), "E0911@4:C1"), "one place is handed out twice with &mut");
+  assert(_accepted(&_hands_out(u32(3), false)), "two fields are not handed out each once");
+  assert(_is(&_hands_out(u32(4), false), Switches.all(), "E0911@4:C1"), "a place is written after a reference to it was handed out");
+  assert(_is(&_hands_out(u32(5), false), Switches.all(), "E0911@2:C1"), "one place is handed out with &mut on every turn of a loop");
+  assert(_accepted(&_hands_out(u32(6), false)) && _accepted(&_hands_out(u32(6), true)), "a shared reference through a shared capture is not handed out twice");
+});
+test("loans solve: rule 4 holds at an await that blocks as at one that suspends", {
+  assert(_is(&_awaits_by(u32(0), .Some("__yo_io_await")), Switches.all(), "E0911@3:rule-4"), "a loan through an Rc is held across a blocking io.await");
+  assert(_is(&_awaits_by(u32(0), .Some("__yo_join_handle_await")), Switches.all(), "E0911@3:rule-4"), "a loan through an Rc is held across a join handle's await");
+  assert(_is(&_awaits_by(u32(0), .Some("__yo_scoped_join_handle_await")), Switches.all(), "E0911@3:rule-4"), "a loan through an Rc is held across a scoped join handle's await");
+  assert(_accepted(&_awaits_by(u32(0), .Some("__yo_io_spawn"))), "a call that waits for nothing is judged by rule 4");
+  assert(_accepted(&_awaits_by(u32(1), .Some("__yo_io_await"))), "a loan that ends before a blocking await is refused");
+  assert(_accepted(&_awaits_by(u32(2), .Some("__yo_io_await"))), "a loan only the awaited future holds is refused at its own await");
+  assert(_accepted(&_awaits_by(u32(3), .Some("__yo_io_await"))), "a loan only the destination held is refused at the await that assigns it");
+});
+test("loans solve: a reborrow through a mutable capture is held across a gen's yield (G6) and not across a coro's (C6)", {
+  assert(_accepted(&_yields(u32(2), false)), "a reborrow through a mutable capture is refused across a gen's yield");
+  assert(_is(&_yields(u32(2), true), Switches.all(), "E0942@3:G6"), "a reborrow through a mutable capture is live across a coro's yield");
+});
+test("loans solve: pick is accepted, and is solved twice", {
+  built := _pick();
+  assert(_accepted(&built), "pick is refused");
+  assert(_twice(&built), "pick is not solved twice");
+});

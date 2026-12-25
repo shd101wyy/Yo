@@ -1,0 +1,16 @@
+// expect: E0923
+// fn-slot-hidden-lend with a function that copies what its parameter holds: it reads no freed memory, and it is refused with `lend` because the two are one type, `fn(x : &H) -> H`, whose elided result may hold `x` (issues/2026-12-23-a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin.md).
+{ println } :: import("std/fmt");
+H :: struct(own : Box(i32), r : &i32);
+copy :: (fn(x : &H) -> H)(H(own : Box.new(x.own.*), r : x.r));
+apply :: (fn(generic(T : Type), t : &T, f : Impl(Fn(x : &T) -> T)) -> T)(f(t));
+main :: (fn() -> unit)({
+  n := i32(3);
+  mut(keep) := H(own : Box.new(i32(2)), r : &n);
+  {
+    h := H(own : Box.new(i32(7)), r : &n);
+    keep = apply(&h, copy);
+  };
+  println(&keep.r.*);
+});
+export(main);

@@ -571,6 +571,15 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   `YO=<binary>` runs `YO_AUDIT_ORIGIN_TOTALITY=1 yo check` over `./src`, `./std`, the corpus and the
   reference tests: the `[origin-totality]` count (`sink`, `untyped`, `depth`) must be 0, and every target
   but the corpus must check cleanly. `./src` needs `yo install` first on a fresh clone.
+- The loans pass's ledgers (`tests/origins/facts/README.md`; CI job `yir-ledgers`, whose legs past `tools`
+  run only while the repository variable `YO_CI_YIR_LEDGERS` is 1). `YO=<binary> bash
+  scripts/yir-facts-gate.sh` checks every program of the three corpora under `YO_BORROW_FACTS` and compares
+  the pass's rejections with the checker's against `DISAGREEMENTS.tsv` (`--ablation` for the rules each
+  program needs); `scripts/yir-drop-compare.sh` compiles the accepted programs and the language tests under
+  `YO_DROP_TRACE` and `YO_YIR` and compares the emitter's drops with the lowered body's against `DROPS.tsv`;
+  `scripts/yir-lower-all.sh` adds up the builder's `[yir]` counts over `./src`, `./std` and the tests. Each
+  keeps its logs under `OUT=<dir>`; the first two take `SHARD=i/n` and `JOBS=<n>`, and their comparison
+  tools (`yir-facts-compare.py`, `yir-drop-compare.py`) have a `--self-test`.
 
 ## The proof kernel's gate: the Lean Kernel Arena's suite
 

@@ -14,6 +14,7 @@
 { AnyError } :: import("std/error");
 { is_type_val } :: import("../value.yo");
 { EvalContext } :: import("../evaluator/context.yo");
+{ borrow_facts_on, rejection_goes_on, unowned_rejection_goes_on } :: import("../evaluator/loans/rejections.yo");
 { TypeValue, t_refine_inner } :: import("./definitions.yo");
 { is_counted_handle_type, is_reference_enum_type, is_weak_handle_type, unique_box_payload_type } :: import("./guards.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("./creators.yo");
@@ -128,15 +129,40 @@ propagate_def_time_errors :: (fn() -> bool)(
 /// candidates are filtered), in `comptime_expect_error` propagate mode (the
 /// throw itself reaches that catch), or when an earlier rejection is pending
 /// (the first one is the one to report).
+/// Under `YO_BORROW_FACTS` a rejection the loan-facts pass owns is recorded
+/// instead, and this returns `.Ok` (`rejection_goes_on`).
 raise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext) -> Result(unit, AnyError))({
+  if(!propagate_def_time_errors() && rejection_goes_on(err, ctx.is_in_function_call_checking_phase), {
+    return(.Ok(()));
+  });
+  _flag_and_raise(err, ctx)
+});
+/// `raise_flow_violation` for a rule the loan-facts pass does not own, at a site
+/// that only checks: under `YO_BORROW_FACTS` evaluation goes on past it in a
+/// body that already recorded a rejection the pass owns.
+raise_unowned_violation :: (fn(err : &YoError, ctx : &EvalContext, ensures(raised.is_err() || borrow_facts_on())) -> (raised : Result(unit, AnyError)))({
+  if(!propagate_def_time_errors() && unowned_rejection_goes_on(err, ctx.is_in_function_call_checking_phase), {
+    return(.Ok(()));
+  });
+  _flag_and_raise(err, ctx)
+});
+_flag_and_raise :: (fn(err : &YoError, ctx : &EvalContext, ensures(raised.is_err())) -> (raised : Result(unit, AnyError)))({
   if(!ctx.is_in_function_call_checking_phase && !propagate_def_time_errors() && !flow_violation_pending(), {
     flag_flow_violation(err);
   });
-  return(.Err(dyn(Box.new(err.clone()))));
+  .Err(dyn(Box.new(err.clone())))
+});
+/// Raise `err` without flagging it, or go on past it under `YO_BORROW_FACTS`
+/// as `raise_flow_violation` does.
+raise_rejection :: (fn(err : &YoError, ctx : &EvalContext, ensures(raised.is_err() || borrow_facts_on())) -> (raised : Result(unit, AnyError)))({
+  if(!propagate_def_time_errors() && rejection_goes_on(err, ctx.is_in_function_call_checking_phase), {
+    return(.Ok(()));
+  });
+  .Err(dyn(Box.new(err.clone())))
 });
 /// Re-raise `err`, the rejection a definition-time trial swallowed, from that
-/// trial's caller: clear the flag the trial left, then raise it again through
-/// `raise_flow_violation`, which flags it anew.
+/// trial's caller: clear the flag the trial left, then raise it again, flagged
+/// anew. The body that raised it has failed, so nothing goes on past it here.
 ///
 /// Re-flagging is what carries the error through an ENCLOSING trial. A
 /// definition can sit inside another definition's trial (a function literal
@@ -147,8 +173,7 @@ raise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext) -> Result(unit, 
 /// (issues/fixed/unwind-type-mismatch-in-an-io-async-body-handler-is-swallowed.md).
 reraise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext) -> Result(unit, AnyError))({
   clear_flow_violation();
-  try(raise_flow_violation(err, ctx));
-  .Ok(())
+  _flag_and_raise(err, ctx)
 });
 /// Look up the evaluated `ExprInfo` for `expr`.
 _info :: (fn(ctx : &EvalContext, expr : &AstExpr) -> Option(ExprInfo))(
@@ -1011,6 +1036,8 @@ export(
   flow_violation_pending,
   flow_violation_error,
   raise_flow_violation,
+  raise_unowned_violation,
+  raise_rejection,
   reraise_flow_violation,
   alias_group_root,
   require_ref_own_argument_exclusivity,

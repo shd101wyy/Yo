@@ -1,0 +1,53 @@
+// expect: accept
+// From the parked lane deref-store-root (v0292/deref-store-root). What the element borrows outlives the holder; the argument it is read out of does not have to.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Bx(E),
+  take_from : (fn(self : &mut Self, o : &Self) -> unit)({
+    self.v = o.v;
+  }),
+  through_local : (fn(self : &mut Self, o : &Self) -> unit)({
+    k := o.v;
+    self.v = k;
+  }),
+  twice : (fn(self : &mut Self, o : &Self) -> unit)({
+    self.take_from(o);
+    self.take_from(o);
+  })
+);
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(xs) := T.new();
+  xs.push(i32(7));
+  mut(dst) := Bx(&T)(v : &base);
+  {
+    src := Bx(&T)(v : &xs);
+    dst.take_from(&src);
+  };
+  assert(dst.v(usize(0)) == i32(7), "method");
+  {
+    src := Bx(&T)(v : &xs);
+    s := &src;
+    dst.twice(s);
+  };
+  assert(dst.v(usize(0)) == i32(7), "through a method and a local reference");
+  {
+    src := Bx(&T)(v : &base);
+    dst.through_local(&src);
+  };
+  assert(dst.v(usize(0)) == i32(1), "through a local");
+  mut(l) := ArrayList(&T).new();
+  {
+    mut(z) := ArrayList(&T).new();
+    z.push(&base);
+    l.append(&mut z);
+  };
+  assert(l(usize(0))(usize(0)) == i32(1), "append");
+});
+export(main);

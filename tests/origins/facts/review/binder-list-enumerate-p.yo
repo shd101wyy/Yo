@@ -1,0 +1,25 @@
+// expect: E0923
+// Binder hygiene: the calling function's origin binder is named `p`, as the binder of the impl whose method it calls; `binder-list-enumerate-q` differs in that name alone (issue 2026-12-25-a-method-results-origin-is-read-as-the-callers-own-binder-of-the-same-name).
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+Own :: struct(text : String);
+items :: (fn(generic(p : Origin), ts : &ArrayList(Own), other : &(Own, p)) -> ArrayList(&(Own, p)))({
+  mut(out) := ArrayList(&Own).new();
+  out.push(other);
+  for(ts.iter().enumerate(), e => {
+    out.push(e.1);
+  });
+  out
+});
+main :: (fn() -> unit)({
+  a := Own(text : String.from("alpha alpha alpha alpha alpha alpha"));
+  mut(m) := ArrayList(&Own).new();
+  {
+    mut(ts) := ArrayList(Own).new();
+    ts.push(Own(text : String.from("beta beta beta beta beta beta beta")));
+    m = items(&ts, &a);
+  };
+  println(&m(usize(1)).text);
+});
+export(main);

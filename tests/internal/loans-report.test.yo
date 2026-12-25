@@ -1,0 +1,221 @@
+//! The pass's half of a body's `[loan-facts]` line
+//! (plans/backlog/LOAN_FACTS_PASS.md §8.1; `src/evaluator/loans/report.yo`).
+//!
+//! No program is lowered here: each body is built through the constructors
+//! of `src/yir/body.yo`, and `judge` runs the derivation and the solver over
+//! it, as the hook does under `YO_BORROW_FACTS`.
+//!
+//! ```yo ignore
+//! two :: (fn() -> unit)({
+//!   mut(x) := usize(0);
+//!   p := &mut x;
+//!   q := &mut x;   // E0911: `p` is read below
+//!   read(p.*);
+//! });
+//! ```
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
+{ t_reference } :: import("../../src/types/definitions.yo");
+{ t_usize, t_unit, t_some_t } :: import("../../src/types/creators.yo");
+{ Body, BodyKey, BodyKind, BodyBuilder, LocalKind, Step, Operand, Rvalue, Stmt, DropWhy, SuspendKind, Reason, prov, prov_synth } :: import("../../src/yir/body.yo");
+{ OriginParamsFn } :: import("../../src/evaluator/loans/relate.yo");
+{ Rule, Switches, Code, Entry } :: import("../../src/evaluator/loans/solve.yo");
+{ Judgement, PassHalf, judge, pass_half, switches_without, shown_facts, report_body, drop_lines } :: import("../../src/evaluator/loans/report.yo");
+/// The token at `row`:`column` (both from 1) of `t.yo`.
+_tok :: (fn(row : u32, column : u32) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : empty_token_text(),
+      row : (row - u32(1)),
+      column : (column - u32(1)),
+      character : u32(0),
+      module_path : Rc.new(String.from("t.yo")),
+      input : empty_token_text()
+    )
+  )
+);
+/// How `two` is built.
+Shape :: enum(
+  /// As the head of this file has it: the second `&mut x` conflicts.
+  Conflict,
+  /// Without the read of `p`: accepted.
+  Accepted,
+  /// Accepted, with a read after the `return`.
+  DeadCode,
+  /// Accepted, with a read after the `return` on the `return`'s own line.
+  MixedLine,
+  /// A local whose type is a type variable.
+  OpenType,
+  /// The first statement is an `opaque` rvalue.
+  NotLowered
+);
+derive(Shape, Copy, Clone, Eq(Shape));
+_two :: (fn(shape : Shape) -> Body)({
+  usize_mut := t_reference(&t_usize(), true);
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(1), at : _tok(u32(1), u32(1)), instance : String.from("")), String.from("two"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(18)));
+  x := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("x")), &_tok(u32(2), u32(7)));
+  p := b.add_local(LocalKind.Named, &usize_mut, .Some(String.from("p")), &_tok(u32(3), u32(3)));
+  q := b.add_local(LocalKind.Named, &usize_mut, .Some(String.from("q")), &_tok(u32(4), u32(3)));
+  if(shape == Shape.OpenType, {
+    _open := b.add_local(LocalKind.Named, &t_some_t(&String.from("T"), usize(0)), .Some(String.from("t")), &_tok(u32(2), u32(3)));
+  });
+  zero := b.add_const(usize(20), &t_usize(), String.from("0"));
+  x_place := b.place_of(x);
+  p_place := b.place_of(p);
+  q_place := b.place_of(q);
+  p_target := b.project(p_place, Step.DerefRef(is_mut : true));
+  no_operands := b.operand_list(&ArrayList(Operand).new());
+  b.assign(
+    x_place,
+    cond(
+      (shape == Shape.NotLowered) => Rvalue.Opaque(node : usize(10), ty : t_usize(), operands : no_operands),
+      true => Rvalue.Use(operand : Operand.Const(id : zero))
+    ),
+    prov(usize(10), &_tok(u32(2), u32(3)))
+  );
+  b.assign(p_place, Rvalue.Ref(is_mut : true, place : x_place, activation : .None), prov(usize(11), &_tok(u32(3), u32(8))));
+  b.assign(q_place, Rvalue.Ref(is_mut : true, place : x_place, activation : .None), prov(usize(12), &_tok(u32(4), u32(8))));
+  if(shape == Shape.Conflict, {
+    b.push(Stmt.Read(place : p_target), prov(usize(13), &_tok(u32(5), u32(3))));
+  });
+  b.push(Stmt.StorageDead(local : q), prov(usize(14), &_tok(u32(6), u32(1))));
+  b.push(Stmt.StorageDead(local : p), prov(usize(14), &_tok(u32(6), u32(1))));
+  b.push(Stmt.StorageDead(local : x), prov(usize(14), &_tok(u32(6), u32(1))));
+  b.push(Stmt.Return, prov(usize(14), &_tok(u32(6), u32(1))));
+  if(shape == Shape.DeadCode, {
+    b.push(Stmt.Read(place : x_place), prov(usize(15), &_tok(u32(9), u32(3))));
+    b.push(Stmt.Return, prov(usize(15), &_tok(u32(9), u32(3))));
+  });
+  if(shape == Shape.MixedLine, {
+    b.push(Stmt.Read(place : x_place), prov(usize(15), &_tok(u32(6), u32(12))));
+    b.push(Stmt.Return, prov(usize(15), &_tok(u32(6), u32(12))));
+  });
+  b.finish()
+});
+_half :: (fn(shape : Shape, switches : Switches) -> PassHalf)({
+  body := _two(shape);
+  pass_half(&judge(&body, Option(OriginParamsFn).None, switches, false))
+});
+_is :: (fn(half : &PassHalf, text : &(str, static), rejects : bool, what : &(str, static)) -> unit)({
+  if(half.text != text, {
+    println(&half.text);
+  });
+  assert(half.text == text, what);
+  assert(half.rejects == rejects, what);
+});
+test("loans report: an accepted body is `pass=ACCEPT`, and a rejected one lists its entries with their rule", {
+  _is(&_half(Shape.Accepted, Switches.all()), "pass=ACCEPT", false, "a body with no conflict");
+  _is(&_half(Shape.Conflict, Switches.all()), "pass=E0911@t.yo:4:8:C1", true, "a second `&mut` while the first is read later");
+});
+test("loans report: an ablation run names its rules, and a name that is no rule is an error", {
+  off := match(switches_without(&String.from("C1, rule-3")), .Ok(s) => s, .Err(_) => Switches.all());
+  assert(!off.has(Rule.C1) && !off.has(Rule.Rule3) && off.has(Rule.C2), "`C1, rule-3` switches off those two rules alone");
+  _is(&_half(Shape.Conflict, off), "pass=ACCEPT", false, "the conflict with C1 off");
+  assert(match(switches_without(&String.new()), .Ok(s) => (s == Switches.all()), .Err(_) => false), "no name: every rule on");
+  assert(switches_without(&String.from("C1,c9")).is_err(), "`c9` is no rule");
+});
+test("loans report: an ablation run names the rules a body needs, and no other run does", {
+  body := _two(Shape.Conflict);
+  half := pass_half(&judge(&body, Option(OriginParamsFn).None, Switches.all(), true));
+  _is(&half, "pass=E0911@t.yo:4:8:C1 needs=H1,C1", true, "the conflict needs the loan (H1) and the conflict rule (C1)");
+  accepted := _two(Shape.Accepted);
+  _is(&pass_half(&judge(&accepted, Option(OriginParamsFn).None, Switches.all(), true)), "pass=ACCEPT", false, "an accepted body that no rule's absence changes");
+});
+test("loans report: the lines no path reaches are listed, since the solver did not judge them", {
+  _is(&_half(Shape.DeadCode, Switches.all()), "pass=ACCEPT unreached=t.yo:9", false, "a read after the return");
+});
+test("loans report: a line is unreached only when every statement of it is", {
+  _is(&_half(Shape.MixedLine, Switches.all()), "pass=ACCEPT", false, "line 6 holds the `return`, which a path reaches, and a read after it, which none does");
+});
+test("loans report: a body the pass cannot judge says why in one word, and keeps the whole reason", {
+  open := _half(Shape.OpenType, Switches.all());
+  _is(&open, "pass=skip:open", false, "a body with a type variable");
+  assert(open.detail.is_none(), "an open body needs no further reason");
+  opaque := _half(Shape.NotLowered, Switches.all());
+  _is(&opaque, "pass=skip:facts:unlowered", false, "a body with an opaque rvalue");
+  assert(opaque.detail.is_some(), "a body with no facts keeps the derivation's reason");
+});
+test("loans report: an entry the solver marks as a follow-on is written with `+`, and none is marked by its position", {
+  mut(entries) := ArrayList(Entry).new();
+  entries.push(Entry(code : Code.E0923, token : _tok(u32(3), u32(5)), rule : Rule.N1, stmt : u32(2), follow_on : false, ends : .None));
+  entries.push(Entry(code : Code.E0911, token : _tok(u32(4), u32(5)), rule : Rule.C1, stmt : u32(3), follow_on : false, ends : .None));
+  entries.push(Entry(code : Code.E0923, token : _tok(u32(7), u32(5)), rule : Rule.N1, stmt : u32(6), follow_on : true, ends : .None));
+  entries.push(Entry(code : Code.E0923, token : _tok(u32(8), u32(5)), rule : Rule.N1, stmt : u32(7), follow_on : false, ends : .None));
+  half := pass_half(&Judgement.Judged(entries : entries, unreached : ArrayList(String).new(), needs : ArrayList(Rule).new()));
+  _is(
+    &half,
+    "pass=E0923@t.yo:3:5:N1 pass-then=E0911@t.yo:4:5:C1 pass-then=E0923@t.yo:7:5:N1+ pass-then=E0923@t.yo:8:5:N1",
+    true,
+    "four entries: the third exists only because of the first, the fourth is a violation of its own"
+  );
+});
+test("loans report: the hook's entry reads the knobs, which are unset here", {
+  body := _two(Shape.Conflict);
+  _is(&report_body(&body, Option(OriginParamsFn).None), "pass=E0911@t.yo:4:8:C1", true, "every rule on and no ablation");
+});
+/// A body that suspends while `x` is held, and then drops it:
+///
+/// ```yo ignore
+/// held :: (fn(using(io : IO)) -> unit)({
+///   x := usize(0);
+///   io.await(step(usize(0)));
+///   read(x);
+/// });
+/// ```
+_held :: (fn() -> Body)({
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(7), at : _tok(u32(1), u32(1)), instance : String.from("T = i32")), String.from("held"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(18)));
+  x := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("x")), &_tok(u32(2), u32(3)));
+  t := b.add_local(LocalKind.Temp, &t_usize(), .None, &_tok(u32(3), u32(12)));
+  zero := b.add_const(usize(20), &t_usize(), String.from("0"));
+  x_place := b.place_of(x);
+  t_place := b.place_of(t);
+  b.assign(x_place, Rvalue.Use(operand : Operand.Const(id : zero)), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.assign(t_place, Rvalue.Use(operand : Operand.Const(id : zero)), prov(usize(11), &_tok(u32(3), u32(12))));
+  b.push(Stmt.Suspend(kind : SuspendKind.Await(io : Operand.Const(id : zero)), state : .None, value : .Some(Operand.Move(place : t_place)), dest : .None), prov(usize(12), &_tok(u32(3), u32(3))));
+  b.push(Stmt.Read(place : x_place), prov(usize(13), &_tok(u32(4), u32(3))));
+  b.push(Stmt.Drop(place : x_place, why : DropWhy.Scope, uses_origins : false), prov_synth(&_tok(u32(5), u32(1)), Reason.DropScope));
+  b.push(Stmt.StorageDead(local : t), prov_synth(&_tok(u32(5), u32(1)), Reason.DropScope));
+  b.push(Stmt.StorageDead(local : x), prov_synth(&_tok(u32(5), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(14), &_tok(u32(5), u32(1))));
+  b.finish()
+});
+test("loans report: a body's drop lines name each drop, each storage end and what a suspension holds, under the body's key", {
+  text := drop_lines(&_held());
+  want := "[yir-drops] t.yo:1:1#7 body instance=T = i32\n[yir-drops] t.yo:1:1#7 slots why=await node=12@t.yo:3:3 locals=x@t.yo:2:3 temps=-\n[yir-drops] t.yo:1:1#7 drop why=scope target=x@t.yo:2:3 kind=named node=-@t.yo:5:1 place=_1\n[yir-drops] t.yo:1:1#7 storage-dead why=drop-scope target=-@t.yo:3:12 kind=temp node=-@t.yo:5:1\n[yir-drops] t.yo:1:1#7 storage-dead why=drop-scope target=x@t.yo:2:3 kind=named node=-@t.yo:5:1\n";
+  if(text != want, {
+    println(&text);
+  });
+  assert(text == want, "the five lines of `held`: the awaited temporary is read before the suspension and is not held across it");
+});
+/// A body no path of which returns:
+///
+/// ```yo ignore
+/// stops :: (fn() -> never)(panic("stop"));
+/// ```
+_stops :: (fn() -> Body)({
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(9), at : _tok(u32(1), u32(1)), instance : String.new()), String.from("stops"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(18)));
+  b.push(Stmt.Diverge, prov(usize(30), &_tok(u32(2), u32(3))));
+  b.finish()
+});
+test("loans report: a body's drop lines name where it ends the process, and say so when no path of it returns", {
+  text := drop_lines(&_stops());
+  want := "[yir-drops] t.yo:1:1#9 body instance=-\n[yir-drops] t.yo:1:1#9 diverge node=30@t.yo:2:3\n[yir-drops] t.yo:1:1#9 never node=-@t.yo:1:1\n";
+  if(text != want, {
+    println(&text);
+  });
+  assert(text == want, "the three lines of `stops`");
+  assert(!drop_lines(&_held()).contains(" never "), "a body that returns is said never to");
+});
+test("loans report: the facts a body's verdict came from are printed under the body's key and name", {
+  text := shown_facts(&_two(Shape.Conflict), Option(OriginParamsFn).None);
+  println(&text);
+  assert(text.starts_with("[loan-facts-show] t.yo:1:1#1 two\nL0 s"), "the first line names the body, and its first loan follows");
+  assert(text.contains("\nL1 s"), "the second `&mut` is a loan of its own");
+  open := shown_facts(&_two(Shape.NotLowered), Option(OriginParamsFn).None);
+  println(&open);
+  assert(open.starts_with("[loan-facts-show] t.yo:1:1#1 two\n") && !open.contains("\nL0 s"), "a body the derivation refuses shows the reason, not facts");
+});
