@@ -52,7 +52,7 @@
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_carries_origin, get_all_some_types, type_has_no_open_some, resolution_chain_end } :: import("../../types/utils.yo");
-{ type_to_string } :: import("../../types/string.yo");
+{ yc, type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
 { OriginParamsFn, positions, type_view, open_variables, type_walk_new, type_walk_give } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
@@ -1192,6 +1192,11 @@ _trial_by_argument :: (fn(body : &Body, ensures(!trial || (body.locals.len() > u
 /// and `loans` says which record of the checker's takes its half
 /// (`_give_half`).
 _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Option(String), ensures(g_counted >= old(g_counted))) -> unit)({
+  yc(`begin ${_key_text(&spec.root)}`);
+  _lower_and_count_(spec, infos, loans);
+  yc(String.from("end"));
+});
+_lower_and_count_ :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Option(String), ensures(g_counted >= old(g_counted))) -> unit)({
   // No position of an earlier body's stop is read as this one's.
   _stale := unlowered_at_take();
   match(
@@ -1208,6 +1213,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
           return(());
         }
       );
+      yc(`built ${built.body.stmts.len()} ${built.body.locals.len()} ${built.body.places.len()}`);
       // A trial's literals wait with it: an instance's walk reaches them again
       // with its own types. No other walk reaches those of a body that is open
       // by an unresolved `Impl(...)` alone, and each is judged by its own.
@@ -1253,7 +1259,9 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
         },
         ((g_level == u8(1)) && !_holds_a_loan(&built.body)) => _count(String.from("skipped: no loan")),
         true => {
+          yc(String.from("screened"));
           (valid : bool) = _validated(&built.body, &spec.root);
+          yc(String.from("validated"));
           if(!valid, {
             _count(String.from("refused"));
             if(borrow_facts_on(), {
