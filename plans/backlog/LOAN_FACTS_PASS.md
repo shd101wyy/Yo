@@ -777,7 +777,13 @@ scanned, and a pattern binding, a destructured name and an operator's result are
   body against the named origins it is handed. A wrong signature is not found by it (§7, rows 2 and 13). A function
   value at a slot of a function type is the same question, one signature against another (`fn-value-static-param-at-slot`,
   `-static-result-at-slot`, `-related-params-at-slot` in `tests/origins/unsound/`): the evaluator compares them, and the
-  operand's type in the body is the slot's (added 2026-12-24).
+  operand's type in the body is the slot's (added 2026-12-24). One such rule the pass RESTS on and does not check: a
+  trait argument is said before any call, so it names no place that one call is lent. An impl whose trait argument is
+  a reference with no origin while its member returns a loan of `self` (`impl(IoOwned, IoConv(&i32)(conv : (fn(self :
+  &Self) -> &i32)(&self.n)))`) is refused where it is written (E0923, "never a place lent to one call"), and the
+  spelled form (`IoConv(&(i32, p))` on `IoView(p)`) is accepted. A caller through a bound sees `U` alone, so the facts
+  of such a call give the result no tie to the receiver (`_is_elided_reference` in `relate.yo`); without the rule
+  that would be an unsound accept. `tests/origins/impl-origin-result.test.yo` holds both programs (added 2026-12-25).
 - `Escapable`, `Send`, `Sync` (E0909); a write through a `&` borrow (E0908) or an `Rc` (E0919); the `mut` markers
   (E0917); a `mut(G)` lent to a call (E0916); moves (E0901, E0907); the reference read rule (E0926). **The codes
   the pass owns are E0910, E0911, E0912, E0923 and E0942**, and no other.
