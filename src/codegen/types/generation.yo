@@ -10,7 +10,6 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { HashMap } :: import("std/collections/hash-map");
-{ RefCell } :: import("std/sync/refcell");
 { TypeValue, TypeValueNode, no_types, no_labels, t_refine_inner } :: import("../../types/definitions.yo");
 { is_unit_type, is_struct_type, is_enum_type, is_tuple_type, is_reference_struct_type, is_newtype_type, is_dyn_type, is_union_type, is_future_trait_type, is_function_type, is_fn_trait_type, is_some_type, is_array_type } :: import("../../types/guards.yo");
 { type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member } :: import("../../types/utils.yo");
@@ -20,22 +19,20 @@
 { is_target_windows, is_target_macos } :: import("../../target.yo");
 {
   CodeGenContext,
-  RuntimeStructField,
   get_type_string,
   dyn_slot_param_abi_string,
   dyn_slot_result_abi_string,
   dyn_concrete_c_name,
-  get_runtime_struct_fields,
   sanitize_for_c_identifier,
-  c_variant_member_name,
+  member_c_name,
   can_optimize_as_nullable_pointer,
-  can_optimize_as_simple_enum,
   type_key,
   future_value_info,
   ensure_future_value_field,
   flush_future_value_structs
 } :: import("../utils/index.yo");
 { DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
+{ MemberName, TypeShape, can_optimize_as_simple_enum, declared_shape, declared_struct_fields, array_shape, dyn_box_shape, register_gen_frame_fields } :: import("../../layout/shape.yo");
 /// True when array-wrapper name `a` must be emitted before `b`: shorter
 /// names first (an OUTER wrapper's name is `Array_<child>_<len>` — strictly
 /// longer than its child's name, so length-ascending is dependency order),
@@ -95,12 +92,8 @@ _array_wrapper_names_sorted :: (fn(context : &CodeGenContext) -> ArrayList(Strin
   });
   sorted_keys
 });
-/// The one member a struct/tuple/array wrapper gets when every field was
-/// erased. An EMPTY C struct is not a portable zero-sized type: clang gives it
-/// 0 bytes on GNU targets but 4 on the MSVC ABI (`*-windows-msvc`), so a
-/// container of such an aggregate was under-allocated on Windows. One byte lays
-/// out identically everywhere; `_c_aggregate_size` (src/types/utils.yo) reports
-/// exactly this byte.
+/// The one member an aggregate gets when every field was erased (`ZST_DUMMY`,
+/// src/layout/shape.yo).
 _emit_zst_dummy :: (fn(context : &mut CodeGenContext) -> unit)(
   context.emitter.emit_declaration_line("  uint8_t _zst_dummy; // member-less aggregate: 1 byte on every target (an empty struct is 4 on MSVC, 0 on GNU)")
 );
@@ -110,13 +103,15 @@ _emit_array_wrapper :: (fn(context : &mut CodeGenContext, name : &String) -> uni
     context.array_struct_types.get(name.clone()).cloned(),
     .Some(info) => {
       context.emitter.emit_declaration_line("typedef struct { // Array wrapper struct");
-      // `Array(unit, N)`: the element is zero-sized, so there is no `data`
-      // member (`void data[N]` is not C); the wrapper carries the dummy byte.
-      if(info.child_type != "void", {
-        context.emitter.emit_declaration_string_line(`  ${info.child_type} data[${info.length.to_string()}];`);
-      }, {
-        _emit_zst_dummy(context);
-      });
+      match(
+        array_shape(&info.element, usize(info.length)),
+        .Record(_, members) => match(
+          members.get(usize(0)),
+          .Some(.Elements(_, count)) => context.emitter.emit_declaration_string_line(`  ${info.child_type} data[${count}];`),
+          _ => _emit_zst_dummy(context)
+        ),
+        _ => ()
+      );
       context.emitter.emit_declaration_string_line(`} ${name};`);
       context.emitter.emit_declaration_line("");
     },
@@ -190,15 +185,13 @@ generate_str_type_declaration :: (fn(context : &mut CodeGenContext) -> unit)({
   context.emitter.emit_declaration_line("} __yo_slice_t;");
   context.emitter.emit_declaration_line("");
 });
-/// Emit `  <type> <name>;` for each runtime struct field.
-/// (Defined before generate_struct_declaration — Yo has no forward references.)
-/// Resolve every runtime field's C type string BEFORE the enclosing aggregate's
-/// opening line is emitted.
+/// Resolve the C type string of every member of `shape` BEFORE the enclosing
+/// aggregate's opening line is emitted.
 ///
 /// `get_type_string` can fire the ON-DEMAND declaration hook
 /// (`_on_demand_collect_and_declare`, src/codegen/codegen-c.yo), which writes a
 /// `typedef` and a full type body straight into the DECLARATION buffer. Called
-/// from inside `_emit_runtime_fields`, that append lands between the
+/// while the aggregate is open, that append lands between the
 /// `struct X_struct {` line and the field that demanded it — a storage-class
 /// specifier inside a struct body, which is not legal C:
 ///
@@ -211,96 +204,68 @@ generate_str_type_declaration :: (fn(context : &mut CodeGenContext) -> unit)({
 /// Resolving the strings first moves any such declaration ahead of the
 /// aggregate, where it belongs. The results are discarded: `get_type_string` is
 /// idempotent and the hook guards re-entry with `on_demand_body_cnames`, so the
-/// second call inside `_emit_runtime_fields` emits nothing new.
+/// second call inside `_emit_member` emits nothing new.
 ///
 /// Hit by the first function in the tree to take an `Impl(Future(T))` as a
 /// PARAMETER and capture it in an `io.async` closure — the capture struct's
 /// field was the Future interface type's first use
-/// (issues/fixed/an-async-closure-capturing-a-future-parameter-emits-a-nested-typedef.md).
-_prewarm_runtime_field_types :: (fn(fields : &ArrayList(RuntimeStructField), context : &mut CodeGenContext) -> unit)({
-  n := fields.len();
-  (i : usize) = usize(0);
-  while(i < n, {
-    match(
-      fields.get(i).cloned(),
-      .Some(field) => if(!is_unit_type(&field.ty), {
-        get_type_string(&field.ty, context);
-        // A future value field names its struct by value.
-        ensure_future_value_field(&field.ty, context);
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-});
-_emit_runtime_fields :: (fn(fields : &ArrayList(RuntimeStructField), context : &mut CodeGenContext) -> bool)({
-  n := fields.len();
-  (i : usize) = usize(0);
-  (emitted : bool) = false;
-  while(i < n, {
-    match(
-      fields.get(i).cloned(),
-      // A `unit` field is a zero-sized type and emits NO member — C struct
-      // members are accessed by name, so erasing one shifts nothing. Every
-      // consumer of the layout skips the same fields: the `__yo_new_` ctor's
-      // parameters and stores (functions/constructors.yo, declarations.yo),
-      // the ctor call and the value-struct compound literal
-      // (exprs/other-fn-call.yo, exprs/comptime-value.yo), and a read of the
-      // field (exprs/property-access.yo). A struct whose every field is `unit`
-      // is an empty C struct (GNU extension, sizeof 0 — same as Rust).
-      .Some(field) => if(!is_unit_type(&field.ty), {
-        fname := sanitize_for_c_identifier(field.label.clone(), false);
-        match(
-          t_refine_inner(&field.ty),
-          // A tail `[E]` (decision 49): a C flexible array member, laid out
-          // where the sized instance's `Array(E, N)` wrapper is (the wrapper
-          // has `E`'s alignment), so a pointer to either reads the same
-          // prefix. A `[unit]` tail has no storage.
-          Rc(.SliceT(tail_elem)) => if(!is_unit_type(&tail_elem), {
-            tes := get_type_string(&tail_elem, context);
-            context.emitter.emit_declaration_string_line(`  ${tes} ${fname}[];`);
-            emitted = true;
-          }),
-          _ => {
-            fts := get_type_string(&field.ty, context);
-            context.emitter.emit_declaration_string_line(`  ${fts} ${fname};`);
-            emitted = true;
-          }
-        );
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  emitted
-});
-/// Generate a struct/object declaration. Newtypes lower to a typedef;
-/// reference-semantics structs carry the RC header.
-/// The frame of each generator type, by its struct id
-/// (plans/backlog/GENERATORS.md §6): a generator's type has no field of its
-/// own in the language, and its C struct is the frame the codegen lays out
-/// (exprs/gen.yo, `preregister_gen_frames`), before the type declarations.
-(g_gen_frame_fields : RefCell(HashMap(String, ArrayList(RuntimeStructField)))) = RefCell(HashMap(String, ArrayList(RuntimeStructField))).new(HashMap(String, ArrayList(RuntimeStructField)).new());
-/// Record the frame fields of the generator type `struct_id`.
-register_gen_frame_fields :: (fn(struct_id : &String, fields : ArrayList(RuntimeStructField)) -> unit)({
-  g_gen_frame_fields.with_mut({ k : struct_id.clone(), fields }(m) => m.insert(k, fields));
-});
-/// The C fields of the struct type `ty`: a generator type's frame, any other
-/// struct's runtime fields.
-_c_struct_fields :: (fn(ty : &TypeValue) -> ArrayList(RuntimeStructField))(
+/// (issues/fixed/an-async-closure-capturing-a-future-parameter-emits-a-nested-typedef.md) —
+/// and by an enum's payload
+/// (issues/fixed/an-io-async-future-stored-in-an-enum-payload-emits-a-nested-typedef.md).
+_prewarm_member_types :: (fn(shape : &TypeShape, context : &mut CodeGenContext, ensures(context.types.len() >= old(context.types.len()))) -> unit)(
   match(
-    match(ty, Rc(.Struct({ id : sid })) => g_gen_frame_fields.with({ sid : &sid.* }(m) => m.get(sid.clone()).cloned()), _ => Option(ArrayList(RuntimeStructField)).None),
-    .Some(fs) => fs,
-    .None => get_runtime_struct_fields(ty)
+    shape,
+    .Same(ty) => {
+      get_type_string(ty, context);
+      // A future value field names its struct by value.
+      ensure_future_value_field(ty, context);
+    },
+    .Tail(elem) => {
+      get_type_string(elem, context);
+    },
+    .Record(_, members) => for(members, m => _prewarm_member_types(m, context)),
+    .Overlay(_, members) => for(members, m => _prewarm_member_types(m, context)),
+    .Erased => (),
+    .Scalar(_) => (),
+    .Elements(_, _) => (),
+    .Unknown(_) => ()
   )
 );
+/// Emit the line of each member of an aggregate declared as `c_name`, in
+/// order. A member that is no Yo type is the count header, an enum's tag or
+/// data union, or the dummy byte.
+_emit_members :: (fn(names : &ArrayList(MemberName), members : &ArrayList(TypeShape), indent : &str, c_name : &String, atomic_rc : bool, context : &mut CodeGenContext, ensures(context.types.len() >= old(context.types.len()))) -> unit)(
+  for(members.indices(), i => {
+    match(
+      &members(i),
+      .Same(ty) => {
+        fts := get_type_string(ty, context);
+        context.emitter.emit_declaration_string_line(`${indent}${fts} ${member_c_name(&names(i))};`);
+      },
+      // A tail `[E]` (decision 49) is a C flexible array member.
+      .Tail(elem) => {
+        tes := get_type_string(elem, context);
+        context.emitter.emit_declaration_string_line(`${indent}${tes} ${member_c_name(&names(i))}[];`);
+      },
+      .Record(_, _) => {
+        header_word := if(atomic_rc, "Atomic r", "R");
+        context.emitter.emit_declaration_string_line(`${indent}__yo_ref_header_t header; // ${header_word}eference count header`);
+      },
+      .Scalar(.Tag(_)) => context.emitter.emit_declaration_string_line(`${indent}${c_name}_tag tag;`),
+      .Overlay(_, _) => context.emitter.emit_declaration_string_line(`${indent}${c_name}_data data;`),
+      _ => _emit_zst_dummy(context)
+    );
+  })
+);
+/// Generate a struct/object declaration. Newtypes lower to a typedef;
+/// reference-semantics structs carry the RC header.
 generate_struct_declaration :: (fn(struct_type : &TypeValue, c_name : &String, context : &mut CodeGenContext) -> unit)(
   match(
     struct_type,
-    Rc(.Struct({ name, field_types, is_reference_semantics, is_atomic_rc, is_newtype })) => {
+    Rc(.Struct({ name, is_reference_semantics, is_atomic_rc })) => match(
+      declared_shape(struct_type),
       // Newtype: zero-cost typedef over the single underlying type.
-      if(is_newtype.* && (field_types.len() == usize(1)), {
-        underlying := match(field_types.get(usize(0)), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+      .Same(underlying) => {
         uts := get_type_string(&underlying, context);
         // `get_type_string` renders a type that has no C form as the LINE
         // COMMENT `// Unknown type: …` (utils/index.yo). Interpolated into
@@ -324,30 +289,21 @@ generate_struct_declaration :: (fn(struct_type : &TypeValue, c_name : &String, c
         });
         context.emitter.emit_declaration_string_line(`typedef ${uts} ${c_name}; // ${name} : ${type_to_string(struct_type)} (newtype - zero-cost abstraction)`);
         context.emitter.emit_declaration_line("");
-        return(());
-      });
-      runtime_fields := _c_struct_fields(struct_type);
-      // Before ANY line of this struct is emitted — see the helper's header.
-      _prewarm_runtime_field_types(&runtime_fields, context);
-      cond(
-        is_reference_semantics.* => {
-          atomic_word := if(is_atomic_rc.*, "atomic ", "");
-          header_word := if(is_atomic_rc.*, "Atomic r", "R");
-          context.emitter.emit_declaration_string_line(`struct ${c_name}_struct { // ${name} : ${type_to_string(struct_type)} (${atomic_word}reference counted)`);
-          context.emitter.emit_declaration_string_line(`  __yo_ref_header_t header; // ${header_word}eference count header`);
-          _rf := _emit_runtime_fields(&runtime_fields, context);
-          context.emitter.emit_declaration_line("};");
-        },
-        true => {
-          context.emitter.emit_declaration_string_line(`struct ${c_name}_struct { // ${name} : ${type_to_string(struct_type)}`);
-          if(!_emit_runtime_fields(&runtime_fields, context), {
-            _emit_zst_dummy(context);
-          });
-          context.emitter.emit_declaration_line("};");
-        }
-      );
-      context.emitter.emit_declaration_line("");
-    },
+      },
+      (shape := .Record(names, members)) => {
+        // Before ANY line of this struct is emitted — see the helper's header.
+        _prewarm_member_types(&shape, context);
+        counted := cond(
+          is_reference_semantics.* => ` (${if(is_atomic_rc.*, "atomic ", "")}reference counted)`,
+          true => String.new()
+        );
+        context.emitter.emit_declaration_string_line(`struct ${c_name}_struct { // ${name} : ${type_to_string(struct_type)}${counted}`);
+        _emit_members(&names, &members, "  ", c_name, is_atomic_rc.*, context);
+        context.emitter.emit_declaration_line("};");
+        context.emitter.emit_declaration_line("");
+      },
+      _ => ()
+    ),
     _ => ()
   )
 );
@@ -355,8 +311,8 @@ generate_struct_declaration :: (fn(struct_type : &TypeValue, c_name : &String, c
 /// a dummy byte).
 generate_tuple_declaration :: (fn(tuple_type : &TypeValue, c_name : &String, context : &mut CodeGenContext) -> unit)(
   match(
-    tuple_type,
-    Rc(.Tuple({ field_types })) => {
+    declared_shape(tuple_type),
+    (shape := .Record(names, members)) => {
       // A NAMED struct tag, not an anonymous `typedef struct {...} T;`, so the
       // forward-declaration pass in `generate_type_declarations` can declare
       // the name ahead of any struct that holds a POINTER to this tuple. It
@@ -364,35 +320,9 @@ generate_tuple_declaration :: (fn(tuple_type : &TypeValue, c_name : &String, con
       // `__yo_t2* _ptr;` above the `typedef ... __yo_t2;` that named it —
       // "unknown type name '__yo_t2'"
       // (issues/fixed/tuple-type-has-no-forward-declaration.md).
-      n := field_types.len();
-      // A future value element names its struct by value: declare it before
-      // the tuple opens (as `_prewarm_runtime_field_types` does for a struct).
-      (mut(pi) : usize) = usize(0);
-      while(pi < n, pi = (pi + usize(1)), {
-        match(field_types.get(pi), .Some(pft) => ensure_future_value_field(&pft, context), .None => ());
-      });
+      _prewarm_member_types(&shape, context);
       context.emitter.emit_declaration_string_line(`struct ${c_name}_struct { // ${type_to_string(tuple_type)}`);
-      (i : usize) = usize(0);
-      (emitted : bool) = false;
-      while(i < n, {
-        match(
-          field_types.get(i),
-          // As for struct fields: a `unit` element is zero-sized and emits no
-          // member; `_N` keeps its declaration index, so accesses stay aligned.
-          .Some(ft) => if(!is_unit_type(&ft), {
-            fts := get_type_string(&ft, context);
-            context.emitter.emit_declaration_string_line(`  ${fts} _${i.to_string()};`);
-            emitted = true;
-          }),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      // A zero-field or all-`unit` tuple would be an empty struct — not portable
-      // (see _emit_zst_dummy).
-      if(!emitted, {
-        _emit_zst_dummy(context);
-      });
+      _emit_members(&names, &members, "  ", c_name, false, context);
       context.emitter.emit_declaration_line("};");
       context.emitter.emit_declaration_line("");
     },
@@ -403,26 +333,16 @@ generate_tuple_declaration :: (fn(tuple_type : &TypeValue, c_name : &String, con
 generate_union_declaration :: (fn(union_type : &TypeValue, c_name : &String, context : &mut CodeGenContext) -> unit)(
   match(
     union_type,
-    Rc(.Union({ name, field_labels, field_types })) => {
-      context.emitter.emit_declaration_string_line(`typedef union { // ${name} : ${type_to_string(union_type)}`);
-      n := field_types.len();
-      (i : usize) = usize(0);
-      while(i < n, {
-        label := match(field_labels.get_cloned(i), .Some(l) => l, .None => String.from(""));
-        match(
-          field_types.get(i),
-          .Some(ft) => {
-            fts := get_type_string(&ft, context);
-            fname := sanitize_for_c_identifier(&label, false);
-            context.emitter.emit_declaration_string_line(`  ${fts} ${fname};`);
-          },
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      context.emitter.emit_declaration_string_line(`} ${c_name};`);
-      context.emitter.emit_declaration_line("");
-    },
+    Rc(.Union({ name })) => match(
+      declared_shape(union_type),
+      .Overlay(names, members) => {
+        context.emitter.emit_declaration_string_line(`typedef union { // ${name} : ${type_to_string(union_type)}`);
+        _emit_members(&names, &members, "  ", c_name, false, context);
+        context.emitter.emit_declaration_string_line(`} ${c_name};`);
+        context.emitter.emit_declaration_line("");
+      },
+      _ => ()
+    ),
     _ => ()
   )
 );
@@ -454,143 +374,71 @@ _emit_enum_tags :: (fn(c_name : &String, variant_names : &ArrayList(String), var
 generate_enum_declaration :: (fn(enum_type : &TypeValue, c_name : &String, context : &mut CodeGenContext) -> unit)(
   match(
     enum_type,
-    Rc(.EnumT({ name, variant_names, variant_fields, variant_field_labels, variant_discriminants, is_reference_semantics, is_atomic_rc })) => {
+    Rc(.EnumT({ name, variant_names, variant_discriminants, is_reference_semantics, is_atomic_rc })) => match(
+      declared_shape(enum_type),
       // Nullable-pointer optimization.
-      match(
-        can_optimize_as_nullable_pointer(enum_type),
-        .Some(ptr_type) => {
-          pts := get_type_string(&ptr_type, context);
-          context.emitter.emit_declaration_string_line(`typedef ${pts} ${c_name}; // ${name} : ${type_to_string(enum_type)} (optimized as nullable pointer)`);
-          context.emitter.emit_declaration_line("");
-          return(());
-        },
-        .None => ()
-      );
+      .Same(ptr_type) => {
+        pts := get_type_string(&ptr_type, context);
+        context.emitter.emit_declaration_string_line(`typedef ${pts} ${c_name}; // ${name} : ${type_to_string(enum_type)} (optimized as nullable pointer)`);
+        context.emitter.emit_declaration_line("");
+      },
       // Simple C enum (all variants fieldless).
-      if(can_optimize_as_simple_enum(enum_type), {
+      .Scalar(_) => {
         context.emitter.emit_declaration_string_line(`typedef enum { // ${name} : ${type_to_string(enum_type)} (optimized as simple enum)`);
         _emit_enum_tags(c_name, &variant_names.*.*.items, &variant_discriminants.*.*.items, context);
         context.emitter.emit_declaration_string_line(`} ${c_name};`);
         context.emitter.emit_declaration_line("");
-        return(());
-      });
-      // Tag enum.
-      tag_enum_name := String.from("");
-      tag_enum_name.push_str(c_name.as_str());
-      tag_enum_name.push_str("_tag");
-      context.emitter.emit_declaration_line("typedef enum {");
-      _emit_enum_tags(c_name, &variant_names.*.*.items, &variant_discriminants.*.*.items, context);
-      context.emitter.emit_declaration_string_line(`} ${tag_enum_name};`);
-      context.emitter.emit_declaration_line("");
-      // Data union (struct per variant with non-unit fields). When NO variant
-      // has a non-unit field the union would be EMPTY, and an empty union is not
-      // portable: 0 bytes on GNU targets, 4 on the MSVC ABI — so `{ tag; data }`
-      // was 8 bytes on Windows while the layout model (tag only) said 4, and
-      // every container of an `enum(A(u : unit), B)`-shaped enum was
-      // under-allocated there (issues/fixed/empty-enum-data-union-is-4-bytes-on-msvc.md).
-      // Such an enum gets no union and no `data` member: it IS its tag.
-      variant_union_name := String.from("");
-      variant_union_name.push_str(c_name.as_str());
-      variant_union_name.push_str("_data");
-      (union_has_members : bool) = false;
-      nv := variant_names.len();
-      (pvi : usize) = usize(0);
-      while(pvi < nv, {
-        pfields := match(variant_fields.get(pvi), .Some(f) => f, .None => no_types());
-        (pfi : usize) = usize(0);
-        while(pfi < pfields.len(), {
-          match(
-            pfields.get(pfi),
-            .Some(ft) => if(!is_unit_type(&ft), {
-              union_has_members = true;
-              // Resolve the payload's type string BEFORE the union opens: the
-              // resolution may fire an on-demand declaration into the same
-              // buffer, and inside the open union it is a nested `typedef`
-              // ("type name does not allow storage class to be specified").
-              // The enum twin of `_prewarm_runtime_field_types`
-              // (issues/fixed/an-io-async-future-stored-in-an-enum-payload-emits-a-nested-typedef.md).
-              get_type_string(&ft, context);
-              ensure_future_value_field(&ft, context);
-            }),
-            .None => ()
-          );
-          pfi = (pfi + usize(1));
-        });
-        pvi = (pvi + usize(1));
-      });
-      if(union_has_members, {
-        context.emitter.emit_declaration_line("typedef union {");
-      });
-      (vi : usize) = usize(0);
-      while(vi < nv, {
-        fields := match(variant_fields.get(vi), .Some(f) => f, .None => no_types());
-        labels := match(variant_field_labels.get(vi), .Some(l) => l, .None => no_labels());
-        // Count non-unit fields.
-        (non_unit : usize) = usize(0);
-        nf := fields.len();
-        (cfi : usize) = usize(0);
-        while(cfi < nf, {
-          match(
-            fields.get(cfi),
-            .Some(ft) => if(!is_unit_type(&ft), {
-              non_unit = (non_unit + usize(1));
-            }),
-            .None => ()
-          );
-          cfi = (cfi + usize(1));
-        });
-        if(non_unit > usize(0), {
-          vname := match(variant_names.get_cloned(vi), .Some(v) => v, .None => String.from(""));
-          context.emitter.emit_declaration_line("  struct {");
-          (fi : usize) = usize(0);
-          while(fi < nf, {
-            match(
-              fields.get(fi),
-              .Some(ft) => if(!is_unit_type(&ft), {
-                label := match(labels.get_cloned(fi), .Some(l) => l, .None => String.from(""));
-                fts := get_type_string(&ft, context);
-                fname := sanitize_for_c_identifier(&label, false);
-                context.emitter.emit_declaration_string_line(`    ${fts} ${fname};`);
-              }),
-              .None => ()
-            );
-            fi = (fi + usize(1));
-          });
-          context.emitter.emit_declaration_string_line(`  } ${c_variant_member_name(vname.clone())};`);
-        });
-        vi = (vi + usize(1));
-      });
-      if(union_has_members, {
-        context.emitter.emit_declaration_string_line(`} ${variant_union_name};`);
+      },
+      (shape := .Record(names, members)) => {
+        // Tag enum.
+        context.emitter.emit_declaration_line("typedef enum {");
+        _emit_enum_tags(c_name, &variant_names.*.*.items, &variant_discriminants.*.*.items, context);
+        context.emitter.emit_declaration_string_line(`} ${c_name}_tag;`);
         context.emitter.emit_declaration_line("");
-      });
-      // Tagged-union struct. A reference-semantics enum (`ref(enum(…))`) is a
-      // heap-allocated, RC-managed handle (like a reference-semantics struct):
-      // prepend the reference-count header, and the `${c_name}` typedef is a
-      // pointer to this struct (get_type_string returns `${c_name}*`) — the
-      // same layout as the struct reference-semantics branch.
-      // plans/archive/REF_REFERENCE_SEMANTICS.md.
-      if(is_reference_semantics.*, {
-        atomic_tag := if(is_atomic_rc.*, String.from("atomic "), String.from(""));
-        header_tag := if(is_atomic_rc.*, String.from("Atomic r"), String.from("R"));
-        context.emitter.emit_declaration_string_line(`struct ${c_name}_struct { // ${name} : ${type_to_string(enum_type)} (${atomic_tag}reference counted)`);
-        context.emitter.emit_declaration_string_line(`  __yo_ref_header_t header; // ${header_tag}eference count header`);
-        context.emitter.emit_declaration_string_line(`  ${tag_enum_name} tag;`);
-        if(union_has_members, {
-          context.emitter.emit_declaration_string_line(`  ${variant_union_name} data;`);
-        });
+        _prewarm_member_types(&shape, context);
+        // Data union: a struct per variant that has a field with storage.
+        for(
+          &members,
+          m => match(
+            m,
+            .Overlay(payload_names, payloads) => {
+              context.emitter.emit_declaration_line("typedef union {");
+              for(
+                payloads.indices(),
+                vi => match(
+                  &payloads(vi),
+                  .Record(field_names, field_shapes) => {
+                    context.emitter.emit_declaration_line("  struct {");
+                    _emit_members(field_names, field_shapes, "    ", c_name, false, context);
+                    context.emitter.emit_declaration_string_line(`  } ${member_c_name(&payload_names(vi))};`);
+                  },
+                  _ => ()
+                )
+              );
+              context.emitter.emit_declaration_string_line(`} ${c_name}_data;`);
+              context.emitter.emit_declaration_line("");
+            },
+            _ => ()
+          )
+        );
+        // Tagged-union struct. A reference-semantics enum (`ref(enum(…))`) is a
+        // heap-allocated, RC-managed handle (like a reference-semantics
+        // struct): its shape starts with the reference-count header, and the
+        // `${c_name}` typedef is a pointer to this struct (get_type_string
+        // returns `${c_name}*`) — the same layout as the struct
+        // reference-semantics branch.
+        // plans/archive/REF_REFERENCE_SEMANTICS.md.
+        counted := cond(
+          is_reference_semantics.* => ` (${if(is_atomic_rc.*, "atomic ", "")}reference counted)`,
+          true => String.new()
+        );
+        context.emitter.emit_declaration_string_line(`struct ${c_name}_struct { // ${name} : ${type_to_string(enum_type)}${counted}`);
+        _emit_members(&names, &members, "  ", c_name, is_atomic_rc.*, context);
         context.emitter.emit_declaration_line("};");
         context.emitter.emit_declaration_line("");
-        return(());
-      });
-      context.emitter.emit_declaration_string_line(`struct ${c_name}_struct { // ${name} : ${type_to_string(enum_type)}`);
-      context.emitter.emit_declaration_string_line(`  ${tag_enum_name} tag;`);
-      if(union_has_members, {
-        context.emitter.emit_declaration_string_line(`  ${variant_union_name} data;`);
-      });
-      context.emitter.emit_declaration_line("};");
-      context.emitter.emit_declaration_line("");
-    },
+      },
+      _ => ()
+    ),
     _ => ()
   )
 );
@@ -1861,6 +1709,28 @@ generate_dyn_declaration :: (fn(type : &TypeValue, c_name : &String, context : &
   context.emitter.emit_declaration_string_line(`} ${vtable_name};`);
   context.emitter.emit_declaration_line("");
 });
+/// Emit the box of a `dyn(...)` payload of type `concrete`, and its
+/// constructor's and dispose's prototypes. A `unit` payload stores no member;
+/// its constructor takes the one-byte by-value `unit` (functions/dyn.yo, the
+/// box functions).
+emit_dyn_box_declaration :: (fn(concrete : &TypeValue, box_name : &String, context : &mut CodeGenContext, ensures(context.types.len() >= old(context.types.len()))) -> unit)({
+  value_str := get_type_string(concrete, context);
+  context.emitter.emit_declaration_line("typedef struct {");
+  context.emitter.emit_declaration_line("  __yo_ref_header_t header;");
+  (param_str : String) = match(
+    dyn_box_shape(concrete),
+    (.Record(_, members) && (members.len() == usize(2))) => {
+      context.emitter.emit_declaration_string_line(`  ${value_str} value;`);
+      value_str
+    },
+    _ => `uint8_t`
+  );
+  context.emitter.emit_declaration_string_line(`} ${box_name};`);
+  context.emitter.emit_declaration_line("");
+  context.emitter.emit_declaration_string_line(`static ${box_name}* __yo_new_${box_name}(${param_str} value);`);
+  context.emitter.emit_declaration_string_line(`static void __yo_dispose_${box_name}(void* ptr);`);
+  context.emitter.emit_declaration_line("");
+});
 /// Generate box types (RC-header-wrapped value structs) + their ctor/dispose
 /// declarations for every dyn() implementation.
 generate_dyn_box_types :: (fn(context : &mut CodeGenContext) -> unit)({
@@ -1897,21 +1767,7 @@ generate_dyn_box_types :: (fn(context : &mut CodeGenContext) -> unit)({
         if(!generated.contains(box_name.clone()), {
           generated.insert(box_name.clone());
           context.dyn_box_typedefs.insert(box_name.clone());
-          value_str := get_type_string(&concrete, context);
-          // A `unit` payload stores no member; its constructor takes the
-          // one-byte by-value `unit` (functions/dyn.yo, the box functions).
-          is_unit_payload := (value_str == "void");
-          param_str := if(is_unit_payload, String.from("uint8_t"), value_str.clone());
-          context.emitter.emit_declaration_line("typedef struct {");
-          context.emitter.emit_declaration_line("  __yo_ref_header_t header;");
-          if(!is_unit_payload, {
-            context.emitter.emit_declaration_string_line(`  ${value_str} value;`);
-          });
-          context.emitter.emit_declaration_string_line(`} ${box_name};`);
-          context.emitter.emit_declaration_line("");
-          context.emitter.emit_declaration_string_line(`static ${box_name}* __yo_new_${box_name}(${param_str} value);`);
-          context.emitter.emit_declaration_string_line(`static void __yo_dispose_${box_name}(void* ptr);`);
-          context.emitter.emit_declaration_line("");
+          emit_dyn_box_declaration(&concrete, &box_name, context);
         });
       },
       .None => ()
@@ -1932,17 +1788,16 @@ generate_dyn_box_types :: (fn(context : &mut CodeGenContext) -> unit)({
 /// future PARAMETER is not one: its function is specialized per future
 /// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1).
 generate_future_trait_declaration :: (fn(type : &TypeValue, c_name : &String, context : &mut CodeGenContext) -> unit)({
-  result_type := match(type, Rc(.FutureTraitT({ output : ftd_o })) => ftd_o.clone(), _ => return(()));
-  context.emitter.emit_declaration_string_line(`struct ${c_name.clone()}_struct { // Generic Future interface for ${type_to_string(type)}`);
-  context.emitter.emit_declaration_string_line(String.from("  __YO_FUTURE_PREFIX  // header, state (0 cold, -1 completed, -2 aborted), type operations, waiter"));
-  if(is_unit_type(&result_type), {
-    context.emitter.emit_declaration_string_line(String.from("  uint8_t result;"));
-  }, {
-    result_c := get_type_string(&result_type, context);
-    context.emitter.emit_declaration_string_line(`  ${result_c.clone()} result;`);
-  });
-  context.emitter.emit_declaration_string_line(String.from("};"));
-  context.emitter.emit_declaration_string_line(String.from(""));
+  (result_c : String) = match(
+    declared_shape(type),
+    .Record(_, members) => match(members.last(), .Some(.Same(result_type)) => get_type_string(result_type, context), _ => `uint8_t`),
+    _ => return(())
+  );
+  context.emitter.emit_declaration_string_line(`struct ${c_name}_struct { // Generic Future interface for ${type_to_string(type)}`);
+  context.emitter.emit_declaration_line("  __YO_FUTURE_PREFIX  // header, state (0 cold, -1 completed, -2 aborted), type operations, waiter");
+  context.emitter.emit_declaration_string_line(`  ${result_c} result;`);
+  context.emitter.emit_declaration_line("};");
+  context.emitter.emit_declaration_line("");
 });
 /// The C names `generate_type_declarations` still owes a definition for: the
 /// array wrappers themselves plus every nominal type its topological pass will
@@ -2174,7 +2029,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
         dset := HashSet(String).new();
         cond(
           (e.kind == "struct") => {
-            rfs := _c_struct_fields(&e.ty);
+            rfs := declared_struct_fields(&e.ty);
             nf := rfs.len();
             (fi : usize) = usize(0);
             while(fi < nf, {
@@ -2506,5 +2361,6 @@ export(
   _emit_type_runtime_preamble,
   generate_type_declarations,
   register_gen_frame_fields,
+  emit_dyn_box_declaration,
   generate_dyn_box_types
 );
