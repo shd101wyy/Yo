@@ -83,7 +83,7 @@
   type_identity_slot_holds,
 } :: import("../types/utils.yo");
 { type_to_string, type_key_epoch } :: import("../types/string.yo");
-{ force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
+{ force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, copy_kind_forces_declined, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
 { Environment, get_where_clause_constraints_for_some_type, new_environment, get_variables_from_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
@@ -1571,6 +1571,7 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   // A `Copy` impl or derive of the type further down the module is forced
   // first: the answer decides how this copy is evaluated, and the forcing
   // registers the impl and moves the epoch the memo below is recorded under.
+  declined_before := copy_kind_forces_declined();
   _ := force_pending_copy_kind_impls_of(&ty);
   progress_key := key.clone();
   g_lacks_copy_in_progress.with_mut({ progress_key }(xs) => xs.push(progress_key));
@@ -1586,6 +1587,11 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
     )
   );
   _ := g_lacks_copy_in_progress.with_mut(xs => xs.pop());
+  // An impl of the type, or of a part of it, is being registered with its
+  // `Copy` derive still pending: the answer is asked again after that.
+  if(copy_kind_forces_declined() != declined_before, {
+    return(answer);
+  });
   // The query itself may force pending impls (and bump the epoch); record
   // the answer under the epoch it was computed at.
   if(g_lacks_copy_memo_epoch != trait_impl_epoch(), {

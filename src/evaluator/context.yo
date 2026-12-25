@@ -3970,6 +3970,12 @@ pop_impl_in_flight :: (fn() -> unit)({
   g_impls_in_flight.with_mut(xs => xs.pop());
   ()
 });
+/// How often `force_pending_copy_kind_impls_of` left a pending impl alone
+/// because its type is being registered. An answer about a type's copy kind
+/// given across such a refusal holds only until the registration ends, so it
+/// is not remembered (`type_lacks_copy_for_flip`).
+(mut(g_copy_kind_forces_declined) : usize) = usize(0);
+copy_kind_forces_declined :: (fn(ensures(n == g_copy_kind_forces_declined)) -> (n : usize))(g_copy_kind_forces_declined);
 /// Force the unforced pending impls and derives of `ty`'s head that name
 /// `Copy` or `Clone` (plans/reference/VALUES_AND_OWNERSHIP.md decision 36): a
 /// type's copy kind decides how every copy of it is evaluated, so a
@@ -3996,6 +4002,7 @@ force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
   // `Copy: Clone` check (tests/derive.test.yo's `Flags`). The head stays
   // recorded, so a copy after the registration forces it.
   if(impl_in_flight_for_head(&type_name), {
+    g_copy_kind_forces_declined = (g_copy_kind_forces_declined + usize(1));
     return(false);
   });
   type_name_owned := type_name.clone();
@@ -4805,6 +4812,7 @@ export(
   force_pending_move_only_impls,
   move_only_impls_pending,
   force_pending_copy_kind_impls_of,
+  copy_kind_forces_declined,
   note_borrowing_argument,
   closure_literal_is_borrowed,
   CopyTraitBlockersFn,
