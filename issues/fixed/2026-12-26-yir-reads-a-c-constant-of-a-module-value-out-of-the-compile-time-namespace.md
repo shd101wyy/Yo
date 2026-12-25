@@ -2,7 +2,7 @@
 
 **Severity:** S3 — no user-visible effect: YIR runs only under `YO_YIR`, and a reader that needs the static's data refuses the body.
 
-**Status:** open. Found with the survey of statics without data (`static without data: a value that is not known`), 2 bodies in `./src` (`src/manifest.yo:72`, `src/verifier/z3.yo:100`) and 0 in `./std`.
+**Status:** fixed: `lower_path` asks `_c_member` (`src/evaluator/yir-build/places.yo`), which names the C object. Test: `tests/yir/dump/roots/c-constant.yo`. Found with the survey of statics without data (`static without data: a value that is not known`), 2 bodies in `./src` (`src/manifest.yo:72`, `src/verifier/z3.yo:100`) and 0 in `./std`.
 
 ## Reproducer
 

@@ -50,6 +50,42 @@ _is_extern_object :: (fn(name : &String, ty : &TypeValue, ensures(!is_extern || 
   });
   false
 });
+/// Where the C object that a `c_include` declares as `name` is: the name C
+/// source writes and the headers that declare it, or, for the object the run
+/// time defines and no header declares, that name as the run time's.
+_c_linkage :: (fn(lx : &mut Lower, name : &String, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Unlowered(_) => true, .Fault(_, _, _) => false)))) -> (r : Result(Linkage, Stop)))({
+  spelling := extern_c_global_c_name(name);
+  headers := get_c_includes_for_extern(&spelling);
+  if(headers.is_empty() && !spelling.starts_with("__yo_"), {
+    return(.Err(lx.unlowered_as(node, "(C object that no header declares)")));
+  });
+  .Ok(if(headers.is_empty(), Linkage.Runtime(symbol : spelling), lx.b.c_header(spelling, &headers)))
+});
+/// The place of the C object that the member `label` of a module value names
+/// (`fcntl.O_RDONLY`): a `global` local, as for the name bound by an import.
+/// The module value is a compile-time namespace that no program holds. `.None`
+/// when the member is no C object.
+_c_member :: (
+  fn(lx : &mut Lower, node : &AstExpr, label : &String, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(.Some(at)) => (usize(at.*) < lx.b.body.places.len()), _ => true))) -> (r : Result(Option(PlaceId), Stop))
+)({
+  ty := try(lx.type_of(node));
+  if(!_is_extern_object(label, &ty), {
+    return(.Ok(.None));
+  });
+  key := `C object ${label}`;
+  known := lx.vars.get(&key).copied();
+  match(
+    known,
+    .Some(object) => .Ok(.Some(lx.b.place_of(object))),
+    .None => {
+      linkage := try(_c_linkage(lx, label, node));
+      object := lx._add(LocalKind.Global, &ty, .Some(label.clone()), &ast_expr_token(node));
+      _old := lx.vars.insert(key, object);
+      lx.b.add_c_object(object, linkage);
+      .Ok(.Some(lx.b.place_of(object)))
+    }
+  )
+});
 /// The local of the variable `v`, which `node` names: the one its
 /// declaration entered, or for a module-level binding a `global` local
 /// (`global-mut` when the binding is `mut`), entered the first time the body
@@ -85,15 +121,8 @@ local_of_variable :: (
   if(!v.*.*.is_module_level() && v.*.*.is_compile_time_only(), {
     ty := variable_value_type(v);
     if(_is_extern_object(&v.*.*.name, &ty), {
-      spelling := extern_c_global_c_name(&v.*.*.name);
-      headers := get_c_includes_for_extern(&spelling);
-      if(headers.is_empty() && !spelling.starts_with("__yo_"), {
-        return(.Err(lx.unlowered_as(node, "(C object that no header declares)")));
-      });
+      linkage := try(_c_linkage(lx, &v.*.*.name, node));
       object := try(lx.declare(v, LocalKind.Global));
-      // The linkage is bound first: `c_header` and `add_c_object` both take
-      // the builder.
-      linkage := if(headers.is_empty(), Linkage.Runtime(symbol : spelling), lx.b.c_header(spelling, &headers));
       lx.b.add_c_object(object, linkage);
       return(.Ok(object));
     });
@@ -414,6 +443,15 @@ lower_path :: (
     return(lower_identifier(lx, node));
   });
   label := match(args.get(usize(1)).cloned(), .Some(l) => ast_expr_token(&l).*.value.*.clone(), .None => return(.Err(lx.fault("shape", `a path has no label`, node))));
+  if(of_module, {
+    match(
+      try(_c_member(lx, node, &label)),
+      .Some(object) => {
+        return(.Ok(Lowered.At(place : object)));
+      },
+      .None => ()
+    );
+  });
   // `T.BITS` with a value the evaluator does not know: a member of a type
   // variable in a body that is tried at its definition. Such a body is a
   // trial (`build.yo`'s `_build`); in a closed one the form is counted.
