@@ -3873,6 +3873,12 @@ _specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &St
     .None => Option(TypeValue).None
   )
 );
+/// Whether the specialization `specialized_func_id` is being minted: its body
+/// is under evaluation somewhere up the specializing stack, so nothing of the
+/// body has a type yet.
+specialization_is_pending :: (fn(ctx : &EvalContext, specialized_func_id : &String, ensures(ctx.currently_specializing_function_stack.is_some() || !pending)) -> (pending : bool))(
+  match(&ctx.currently_specializing_function_stack, .Some(stk) => stk.iter().any({ specialized_func_id : &specialized_func_id.* }(si) => (si.specialized_func_id == specialized_func_id.*)), .None => false)
+);
 /// A reference VALUE passed to a borrow slot whose declared pointee names no
 /// binder and is not itself a reference (`name : &str` given a `&str` or a
 /// string literal) is the reference itself, not a place lent to the slot:
@@ -3921,6 +3927,30 @@ _in_progress_specialization_type :: (fn(func_type : &TypeValue, runtime_param_ty
       Option(TypeValue).Some(Rc.new(TypeValueNode.Func(no_types(), shared_list(ip_slots), Rc.clone(ip_it), Rc.clone(ip_wt), t_slot_with_pointee(&ip_res.*, ret), Rc.new(ip_m), no_types())))
     }, Option(TypeValue).None),
     _ => Option(TypeValue).None
+  )
+);
+/// `fn_ty` without the parameters `is_comptime` marks, which are no parameters
+/// of the C function: a call passes the others, and reads the slot of each by
+/// its place among them
+/// (issues/fixed/2026-12-26-a-recursion-past-a-comptime-parameter-lends-its-arguments-at-the-wrong-slots.md).
+_runtime_signature :: (fn(fn_ty : &TypeValue, is_comptime : &ArrayList(bool), ensures(is_function_type(&r) == is_function_type(fn_ty))) -> (r : TypeValue))(
+  match(
+    fn_ty,
+    Rc(.Func(rs_forall, rs_params, rs_implicit, rs_where, rs_result, rs_meta, rs_variadic)) => {
+      slots := ArrayList(TypeValue).new();
+      labels := ArrayList(String).new();
+      (mut(i) : usize) = usize(0);
+      while(i < rs_params.len(), i = (i + usize(1)), {
+        if(!match(is_comptime.get(i).copied(), .Some(flag) => flag, .None => false), {
+          match(rs_params.get(i), .Some(slot) => slots.push(slot), .None => ());
+          match(rs_meta.*.*.param_labels.get_cloned(i), .Some(label) => labels.push(label), .None => ());
+        });
+      });
+      mut(meta) := rs_meta.*.*.clone();
+      meta.param_labels = shared_list(labels);
+      Rc.new(TypeValueNode.Func(Rc.clone(rs_forall), shared_list(slots), Rc.clone(rs_implicit), Rc.clone(rs_where), Rc.clone(rs_result), Rc.new(meta), Rc.clone(rs_variadic)))
+    },
+    _ => Rc.clone(fn_ty)
   )
 );
 /// Per parameter, whether the specialization's body reads a `&T` one through a
@@ -4785,7 +4815,7 @@ create_specialized_function_inline :: (
                 if(!is_function_type(&get_func_type(&specialized_func_id)), {
                   match(
                     _in_progress_specialization_type(func_type, &runtime_param_tys, &ip_ret),
-                    .Some(ip_ty) => register_func_type(&specialized_func_id, &ip_ty),
+                    .Some(ip_ty) => register_func_type(&specialized_func_id, &_runtime_signature(&ip_ty, &spec_param_ct_flags)),
                     .None => ()
                   );
                 });
@@ -11158,14 +11188,12 @@ try_to_call_function_with_arguments :: (
           ),
           String.new()
         );
-        // Direct self-recursion (callee is the innermost specialization, SAME
-        // instantiation): left to the existing skip + `recur` machinery
-        // (unchanged behavior).
-        is_recursive_spec := match(
-          &ctx.currently_specializing_function,
-          .Some(spec_info) => ((spec_info.original_func_id == callee_fid_g) && (spec_info.impl_bindings_sig == callee_bindings_sig)),
-          .None => false
-        );
+        // Direct recursion (the callee is the innermost specialization) is the
+        // mint's to answer, below: it refers to the specialization being minted
+        // when the arguments ask for that one (`_specialization_in_progress`),
+        // and mints another when they do not
+        // (issues/fixed/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function.md).
+        // `recur` does not come here (`skip_specialization`).
         // MUTUAL recursion (callee is being specialized higher up, not innermost):
         // forward-reference the in-progress specialization instead of re-specializing
         // it (which never terminates and overflows the stack in the unified stage-2
@@ -11186,7 +11214,7 @@ try_to_call_function_with_arguments :: (
           }),
           .None => ()
         );
-        if(!is_recursive_spec && !mutual_is_some && is_concrete_fv, {
+        if(!mutual_is_some && is_concrete_fv, {
           fv2 := match(func_val, .Some(v) => Rc.clone(v.*), .None => Rc.new(EvalValueNode.UnitVal));
           if(spec_func_val.is_none(), {
             try(reject_runtime_comptime_arguments(&fv2, &call_av.args, &tok, ctx));
@@ -11278,7 +11306,7 @@ export(_try_call_fn_with_args_trapped);
 forall_binding_now :: (fn(env : &Environment, label : &String) -> Option(TypeValue))(_forall_binding_now(env, label));
 export(closure_argument_owned_type);
 export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter);
-export(specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialized_body_type, specialization_flat_capture_count, specialization_capture_value_count);
+export(specialization_is_pending, specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialized_body_type, specialization_flat_capture_count, specialization_capture_value_count);
 export(reject_runtime_comptime_arguments, runtime_value_for_comptime_param);
 export(resolve_param_types_from_expected);
 export(check_if_function_parameter_matches_argument, reference_argument_as_referent, as_str_view_error, settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error);
