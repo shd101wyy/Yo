@@ -115,15 +115,17 @@ release already uses (R: `release.yml`): `ubuntu-latest`, the arm64 Ubuntu runne
 driver that was just built; they do not depend on the host. The result is published as the assets of a release tag
 `toolchain-<id>` in this repository. That release is the cache: nothing is rebuilt until the pin changes.
 
-**Measured (S0, Linux x86_64):** 1 h 54 min to compile and link on `ubuntu-latest` (3,343 build steps), 1 h 58 min for
-the whole job. That is a third of the six-hour limit, so the job needs no split and no cache between runs. Actions'
-cache would not serve in any case: the repository's battery already fills its 10 GB. The build takes 4 GB of disk. The
-other five hosts are not measured. No money is spent at any step.
+**Measured (S0, Linux x86_64):** 70, 97 and 114 minutes to compile and link in three runs on `ubuntu-latest` (3,343
+build steps). The longest whole job took 1 h 58 min, a third of the six-hour limit, so the job needs no split and no
+cache between runs. Actions' cache would not serve in any case: the repository's battery already fills its 10 GB. The
+build takes 4 GB of disk. The other five hosts are not measured. No money is spent at any step.
 
 **How the Linux build is made** (`scripts/toolchain/build-yo-cc.sh`, in the Alpine image that `toolchain.lock` pins):
 Alpine's clang and libstdc++, a static link, no LTO. Musl's malloc and its x86_64 `memcpy` are replaced by mimalloc and
-`scripts/musl-fastmem.c`, as in Yo's own release: the same objects compile `yo.c` at `-O2` in 205 s with them and in
-243 s without (S0).
+`scripts/musl-fastmem.c`, as in Yo's own release: `yo-cc` compiles `yo.c` at `-O2` in 205 s with them and in 243 s
+without, and in 268 s and 328 s on another runner (S0). Two builds of one
+day gave the same executable, byte for byte (S0). The image is pinned and Alpine's packages are not, so a later build
+can link another libstdc++, zlib or zstd; S1 pins them before anything is published.
 
 ## 5. The C library of each target
 
@@ -281,6 +283,7 @@ compiler-rt's runtimes are built by the same workflow and shipped for the host's
 | the same with clang's headers and compiler-rt's x86_64 builtins | 27.0 | S0, `tar.xz`; 41.7 as `.tar.gz`, 29.5 as `.tar.zst` |
 | The sysroots of all bundled targets, built | 15 to 25 | E; 9.6 as sources (M) |
 | Sanitizer runtimes | 0.6 to 4.8 | M |
+| `llvm-symbolizer` and `dsymutil` inside `yo-cc` | 1.0 raw | S0; S1 decides: without a symbolizer a sanitizer's stack trace has no function names or lines |
 | **One host's toolchain** | **43 to 57** | E: 27 (S0) and the two rows above, as `.tar.xz` |
 | Zig's download, for scale | 53 to 60, Windows 96 to 100 | M |
 
@@ -312,7 +315,7 @@ compiler-rt's runtimes are built by the same workflow and shipped for the host's
   getters of `c_include` names) is compiled by the same `yo-cc` in the same invocation. One invocation that mixes C,
   `.ll` and `.bc` is measured on clang 21 (R: `measurements.md` section 4).
 - **The flags for IR text.** clang 22 reads the backend's plain subset, with no triple and no data layout line, and warns
-  "overriding the module target triple" once for each `.ll` file; `yo` passes `-Wno-override-module` (S0).
+  "overriding the module target triple" once for each `.ll` file (S0); `yo` passes `-Wno-override-module`.
 - **LTO** is ThinLTO through lld on every host, where today its spelling depends on the compiler found.
 - **A bitcode serializer** (LB-D2's fallback) becomes safe on the default path, because the reader's version is known.
 - **The flip and the bundle do not share a release on one platform.** G-L counts batteries of one compiler; changing
@@ -416,14 +419,14 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 - **The bundle of LLVM's own binaries, the licence texts, Zig's and Rust's downloads:** measured for LLVM_BACKEND
   (`~/Workspace/Yo-wt/coord-logs/v94/llvm/measurements.md`, section 2), not repeated.
 
-**Stage S0** (LLVM 22.1.8; the runs of the workflow are the logs, FINALRUN):
+**Stage S0** (LLVM 22.1.8; runs 51737923773, 51756214344 and 51775804791 of the workflow):
 
 - `scripts/toolchain/prove-yo-cc.sh` runs `yo-cc` in containers with no C compiler, no linker, no C headers and no
   network: `debian:stable-slim`, Alpine, and an image with no file at all. One sysroot, Alpine's musl 1.2.6 package.
 - In the first two it compiles and links C with a `.ll` file, in one command and in two, with ThinLTO and as
   static-pie; uses `llvm-ar`, `llvm-objcopy` and `llvm-dlltool`; builds the C that yo v0.2.93 emits for a program on
   each of the two heaps; and runs every result. In the empty image it compiles, links and runs that emitted C.
-- It builds yo v0.2.93 itself from the released `yo.c` (138 MB): 17 s at `-O0`, 205 s at `-O2`, and the yo it built
+- It builds yo v0.2.93 itself from the released `yo.c` (138 MB): 17 to 27 s at `-O0`, 205 to 268 s at `-O2`, and the yo it built
   emits the C that the released one emits.
 - With no sysroot, it links an ELF aarch64, a WebAssembly, a PE x86_64, a PE aarch64 and a Mach-O arm64 file. The
   Mach-O file carries an ad hoc signature without being asked. None of those five was run.
