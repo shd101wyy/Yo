@@ -2918,17 +2918,26 @@ unmark_contract_signature :: (fn() -> unit)({
   _ := g_contract_signature_ids.with_mut(xs => xs.pop());
 });
 is_contract_signature :: (fn(id : usize, ensures(!r || (g_contract_signature_ids.with(xs => xs.len()) > usize(0)))) -> (r : bool))(g_contract_signature_ids.with(xs => xs.contains(&id)));
+/// The key the walk of a module's statements `begin_exprs` is kept under,
+/// while it runs and once it is finished (`finished_walk_for`): the module
+/// path of the first statement's token, `env`'s for a module with no
+/// statement. That is the `file://` cache key for a demand-loaded module and
+/// the path as typed for an entry, so whoever looks a module's own walk up
+/// asks here for the key and does not spell one.
+module_walk_key :: (fn(begin_exprs : &ArrayList(AstExpr), env : &Environment) -> String)(
+  match(
+    begin_exprs.get(usize(0)).cloned(),
+    .Some(first) => ast_expr_token(&first).*.module_path.*.clone(),
+    .None => env.module_path().*.clone()
+  )
+);
 /// Start a walk: pre-scan `begin_exprs`, push the walk record. A previous
 /// finished-walk table for this module (an LSP re-check) is dropped so stale
 /// Variables are never served during the re-evaluation.
 begin_module_walk :: (
   fn(begin_exprs : &ArrayList(AstExpr), env : &Environment, module_frame_id : usize, ctx : &EvalContext) -> ModuleWalk
 )({
-  module_path := match(
-    begin_exprs.get(usize(0)).cloned(),
-    .Some(first) => ast_expr_token(&first).*.module_path.*.clone(),
-    .None => env.module_path().*.clone()
-  );
+  module_path := module_walk_key(begin_exprs, env);
   // Owned key (`with_mut`'s callback is a by-value parameter); the walk below
   // re-clones from `module_path` itself.
   fw_key := module_path.clone();
@@ -4639,6 +4648,7 @@ export(
   enclosing_instance,
   enter_default_copy,
   begin_module_walk,
+  module_walk_key,
   register_module_anchors,
   mark_dot_callee,
   mark_contract_signature,
