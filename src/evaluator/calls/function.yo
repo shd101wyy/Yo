@@ -93,7 +93,7 @@ pragma(Pragma.AllowUnsafe);
 { instance_field_types, instance_payload_types, TYPE_WALK_MAX_DEPTH, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, default_argument_self, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
 { is_io_async_call, is_io_await_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
-{ reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
+{ reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, recursive_instance_result, gen_type_info_of } :: import("../builtins/gen.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { t_unit, t_type, t_usize, t_comptime_int, t_comptime_float, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions, some_binder_kind_name, resolve_some_binder_kind } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
@@ -186,7 +186,7 @@ pragma(Pragma.AllowUnsafe);
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
 { place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_blanket_providers, find_generic_impl_method_entries } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
-{ settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, _evaluate_argument, bound_self_type } :: import("./helper.yo");
+{ settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, specialization_is_pending, _evaluate_argument, bound_self_type } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
@@ -11142,6 +11142,7 @@ _evaluate_funcval_runtime_call :: (
       _ => ()
     );
   });
+  unbridged_ret := Rc.clone(resolved_ret);
   // One SomeT-with-resolution level of the body type is unwrapped first,
   // as the async delegation wrappers require.
   // Not when the result is the CALLER's own unbound binder (a `-> T` callee
@@ -11678,7 +11679,17 @@ _evaluate_funcval_runtime_call :: (
             // (issues/fixed/2026-12-03-a-future-value-is-handled-as-a-cell-where-its-type-is-the-declared-result.md).
             attach_temp_variable_to_expr(expr, true, ctx);
           }),
-          .None => ()
+          // The specialization's body is still being evaluated: a recursive
+          // call at the same instance. What the bridge above read is another
+          // evaluation of the function's body (its definition's), whose
+          // future, generator or coroutine is not this instance's
+          // (issues/fixed/2026-12-22-a-recursive-generator-with-a-type-parameter-does-not-compile.md).
+          .None => if(specialization_is_pending(ctx, &spec_fid), {
+            resolved_ret = match(try(recursive_instance_result(&spec_fid, &unbridged_ret, ctx)), .Some(rb_g) => rb_g, .None => Rc.clone(unbridged_ret));
+            out_rt.set_ty(Rc.clone(resolved_ret));
+            out_rt.set_value(Option(EvalValue).Some(_call_result_unknown(&resolved_ret, env)));
+            attach_temp_variable_to_expr(expr, true, ctx);
+          })
         ),
         _ => ()
       );
@@ -19522,7 +19533,15 @@ _evaluate_function_call_unanchored :: (
                     await_graph_note_function(&m_bfvd.*.func_id, &m_conc);
                     m_out_ty = t_with_resolution(&m_out_ty, &m_conc);
                   }),
-                  .None => ()
+                  // The method's own body is being evaluated: a recursive
+                  // call, which a `gen` or `coro` body types.
+                  .None => match(
+                    match(try(recursive_instance_result(&m_bfvd.*.func_id, &m_out_ty, ctx)), .Some(m_g) => Option(TypeValue).Some(m_g), .None => try(recursive_gen_result(&m_bfvd.*.func_id, &m_out_ty, &callee_env, ctx))),
+                    .Some(m_pending) => {
+                      m_out_ty = m_pending;
+                    },
+                    .None => ()
+                  )
                 ),
                 _ => ()
               ),
