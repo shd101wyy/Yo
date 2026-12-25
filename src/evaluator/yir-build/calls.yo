@@ -1651,6 +1651,11 @@ extern_ref :: (
   lx.b.set_fn_linkage(f, linkage);
   .Some(f)
 });
+/// Whether the run time's function `symbol` is a method of `Io` whose receiver
+/// is its second parameter: the future it starts or waits for is the first.
+_takes_io_second :: (fn(symbol : &String, ensures(!takes || symbol.starts_with("__yo_io_"))) -> (takes : bool))(
+  (symbol.* == "__yo_io_await") || (symbol.* == "__yo_io_spawn") || (symbol.* == "__yo_io_spawn_scoped")
+);
 /// A direct call of a function that is no function value here: an `extern`
 /// (`instance` is `.None` and `def` its symbol) or one nothing resolved.
 _call_named :: (
@@ -1668,7 +1673,21 @@ _call_named :: (
 )({
   sig := try(_sig_at(lx, node, declared, args));
   mut(lends) := _no_lends();
-  operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
+  // The receiver of `io.spawn(f)` runs before `f`, as every receiver does, and
+  // the evaluator records it after the future (`io_call_operands`, codegen).
+  receiver_second := (_takes_io_second(&def) && (args.len() >= usize(2)) && (sig.slots.len() >= usize(2)));
+  operands := cond(
+    receiver_second => {
+      mut(ordered) := args.clone();
+      mut(slots) := sig.slots.clone();
+      ordered.swap(usize(0), usize(1));
+      slots.swap(usize(0), usize(1));
+      mut(lowered) := try(_lower_args(lx, &ordered, &slots, &mut lends));
+      lowered.swap(usize(0), usize(1));
+      lowered
+    },
+    true => try(_lower_args(lx, args, &sig.slots, &mut lends))
+  );
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, declared, &ArrayList(bool).new(), false));
   f := lx.b.add_fn(_callee_name(node), def, declared, &sig.ty, &type_args, instance);
   linkage := _linkage_of(lx, declared);

@@ -304,7 +304,12 @@ BodySpec :: struct(
   (signature_fn : Option(String)) ?= .None,
   /// The body is a `logic` function's or a `lemma`'s: it never runs, so no
   /// clause of its signature does (`declare_clauses`, lowered.yo).
-  (erased : bool) ?= false
+  (erased : bool) ?= false,
+  /// In the body of a `gen` or a `coro`, the type of what each `yield` hands
+  /// out, and the type of what a resume passes in (`unit` in a `gen`): the
+  /// generator's own type says both (`GenTypeInfo`).
+  (item_ty : Option(TypeValue)) ?= .None,
+  (resume_ty : Option(TypeValue)) ?= .None
 );
 derive(BodySpec, Clone);
 /// The key in `Lower.origin_ids` of a type variable's position.
@@ -417,6 +422,12 @@ Lower :: struct(
   /// `_r := f(n - i32(1))` in `f :: (fn(n : i32) -> Impl(Fn() -> i32))`.
   /// `opened` reads such a type as this one.
   own_hidden : Option(TypeValue),
+  /// The first local that took a yielded item (`item_local`): the others
+  /// have its origin rows.
+  item : Option(LocalId),
+  /// The local that holds the argument of the resume in progress, while the
+  /// work of a resume's entry is lowered (`suspend.yo`).
+  resume_arg : Option(LocalId),
   /// The node `lower` was last asked for, with its own rewrite read and its
   /// children as the program wrote them. The dispatch is given the view,
   /// whose children are read through their rewrites: there a statement
@@ -660,6 +671,8 @@ impl(
       pending_slots : ArrayList(TypeValue).new(),
       static_slots : ArrayList(String).new(),
       settled : HashMap(LocalId, LocalId).new(),
+      item : Option(LocalId).None,
+      resume_arg : Option(LocalId).None,
       own_hidden : match(result_ty, Rc(.SomeT({ resolution : hidden })) => if(hidden.is_some(), Option(TypeValue).Some(Rc.clone(result_ty.*)), Option(TypeValue).None), _ => Option(TypeValue).None),
       as_built : Option(AstExpr).None
     )
@@ -1258,11 +1271,15 @@ impl(
   /// An elided one is the body's `'result`, or `'result.in` when it is one
   /// with them (`u.equal`: an invariant position below a reference, which
   /// types a place the caller has); a type variable's keeps its own origin.
-  /// The `known` rows are entered once for each origin.
+  /// The `known` rows are entered once for each origin. The item a `yield`
+  /// hands out is read the same way, with `'yield.item` for `'result`: `label`
+  /// is the name and `out` the kind.
   _enter_union : (
     fn(
       self : &mut Self,
       l : LocalId,
+      label : &String,
+      out : OriginKind,
       k : usize,
       p : &Position,
       u : &ResultUnion,
@@ -1274,7 +1291,7 @@ impl(
     o := match(
       &p.variable,
       .Some(slot) => self._variable_origin(slot),
-      .None => self._named_origin(if(u.equal, String.from("result.in"), String.from("result")), OriginKind.Result)
+      .None => self._named_origin(if(u.equal, `${label.*}.in`, label.clone()), out)
     );
     mut(seen) := ArrayList(OriginId).new();
     (mut(i) : usize) = usize(0);
@@ -1347,12 +1364,7 @@ impl(
   enter_origins : (
     fn(self : &mut Self, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
   )({
-    local := self.b.body.locals(usize(l)).clone();
-    table := match(
-      positions(&mut self.types, &type_view(&local.ty)),
-      .Ok(t) => t,
-      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl))))
-    );
+    table := try(self._table_of(l));
     self._enter_table(l, &table);
     .Ok(())
   }),
@@ -1423,7 +1435,41 @@ impl(
   )({
     local := self.b.body.locals(usize(l)).clone();
     label := match(&local.name, .Some(n) => n.clone(), .None => match(local.kind, .Result => String.from("result"), .Captures => String.from("captures"), _ => `_${l}`));
-    unions := if(local.kind == LocalKind.Result, result_unions(&self.param_tables, table), ArrayList(ResultUnion).new());
+    // What a resume passes to a `coro` is lent for that one resume.
+    per_resume := ((local.kind == LocalKind.Param) && (self.spec.kind == BodyKind.Coroutine));
+    fresh := cond(
+      (local.kind == LocalKind.Result) => OriginKind.Result,
+      (local.kind == LocalKind.Captures) => OriginKind.Capture,
+      per_resume => OriginKind.PerResume,
+      true => OriginKind.Param
+    );
+    self._enter_rows(l, local.kind, &label, fresh, table);
+    if(local.kind == LocalKind.Captures, {
+      self._enter_capture_stores(l, table);
+    });
+    // A result and an item hold nothing that one resume lends (COROUTINES
+    // C16), so the parameter of a `coro` is none of what they may hold.
+    if(((local.kind == LocalKind.Param) && !per_resume) || (local.kind == LocalKind.Captures), {
+      self.param_tables.push(table.clone());
+      self.param_locals.push(l);
+    });
+  }),
+  /// Enter the rows of the local `l`, read as one of kind `kind`, for the
+  /// positions of `table`. A position that needs an origin of its own gets one
+  /// of kind `fresh`, named after `label`.
+  _enter_rows : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      kind : LocalKind,
+      label : &String,
+      fresh : OriginKind,
+      table : &TypePositions,
+      requires(usize(l) < self.b.body.locals.len()),
+      ensures(self.b.body.positions.len() >= old(self.b.body.positions.len()))
+    ) -> unit
+  )({
+    unions := if(kind == LocalKind.Result, result_unions(&self.param_tables, table), ArrayList(ResultUnion).new());
     (mut(k) : usize) = usize(0);
     while(k < table.positions.len(), k = (k + usize(1)), {
       p := table.positions(k).clone();
@@ -1447,16 +1493,67 @@ impl(
             own_union = .Some(unions(u).clone());
           });
         });
-        match(own_union, .Some(found) => self._enter_union(l, k, &p, &found), .None => self._enter_position(l, local.kind, &label, k, &p));
+        match(own_union, .Some(found) => self._enter_union(l, label, fresh, k, &p, &found), .None => self._enter_position(l, kind, label, fresh, k, &p));
       });
     });
-    if(local.kind == LocalKind.Captures, {
-      self._enter_capture_stores(l, table);
+  }),
+  /// The hidden local that takes the item of the `yield` at `token`. The item
+  /// is what the body hands out, so its positions are read as a result's
+  /// (`result_unions` over the capture record): `'yield.item` holds what the
+  /// captures hold, and nothing that a resume lends. One set of origins serves
+  /// every `yield` of the body, since each hands out the one item type.
+  item_local : (
+    fn(self : &mut Self, ty : &TypeValue, token : &Token, requires(self.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop))
+  )({
+    l := self._add(LocalKind.Hidden, ty, .None, token);
+    match(
+      self.item,
+      .Some(first) => {
+        (mut(i) : usize) = usize(0);
+        rows := self.b.body.positions.len();
+        while(i < rows, i = (i + usize(1)), {
+          row := self.b.body.positions(i);
+          match(row.what, .Named(o) => if(row.local == first, self._row_named(l, usize(row.position), o)), .Bound(_) => ());
+        });
+      },
+      .None => {
+        table := try(self._table_of(l));
+        self._enter_rows(l, LocalKind.Result, &String.from("yield.item"), OriginKind.Result, &table);
+        self.item = .Some(l);
+      }
+    );
+    .Ok(l)
+  }),
+  /// The hidden local that takes the argument of the resume that enters after
+  /// the `yield` at `token`: its positions are lent for that one resume
+  /// (`OriginKind.PerResume`), an origin set of its own for each `yield`. With
+  /// `kept` the body owns its storage, and otherwise the innermost region: the
+  /// checks of a clause read the argument until the next `yield`, wherever
+  /// that one stands.
+  resume_local : (
+    fn(self : &mut Self, ty : &TypeValue, token : &Token, kept : bool, requires(self.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop))
+  )({
+    l := self._add(LocalKind.Hidden, ty, .None, token);
+    top := (self.scopes.len() - usize(1));
+    if(kept && (top > usize(0)), {
+      _moved := self.scopes(top).locals.pop();
+      self.scopes(usize(0)).locals.push(l);
+      self.b.body.locals(usize(l)).storage = self.scopes(usize(0)).region;
     });
-    if((local.kind == LocalKind.Param) || (local.kind == LocalKind.Captures), {
-      self.param_tables.push(table.clone());
-      self.param_locals.push(l);
-    });
+    table := try(self._table_of(l));
+    self._enter_rows(l, LocalKind.Param, &`resume.${l}`, OriginKind.PerResume, &table);
+    own := Rc.clone(self.b.body.locals(usize(l)).ty);
+    try(self._enter_inside(l, &own));
+    .Ok(l)
+  }),
+  /// The origin positions of the type of the local `l`.
+  _table_of : (fn(self : &mut Self, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(self.b.body.positions.len() == old(self.b.body.positions.len()))) -> Result(TypePositions, Stop))({
+    local := self.b.body.locals(usize(l)).clone();
+    match(
+      positions(&mut self.types, &type_view(&local.ty)),
+      .Ok(t) => .Ok(t),
+      .Err(e) => .Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl)))
+    )
   }),
   /// What the body of a literal may put from one of its captures into
   /// another (LOAN_FACTS_PASS §5.6): for each pair relate.yo's
@@ -1566,13 +1663,15 @@ impl(
       _ => self.enter_origins(result)
     )
   }),
-  /// One position of `enter_origins`.
+  /// One position of `enter_origins`, of the local `l` read as one of kind
+  /// `kind`; an origin it adds is of kind `fresh_kind` and named after `label`.
   _enter_position : (
     fn(
       self : &mut Self,
       l : LocalId,
       kind : LocalKind,
       label : &String,
+      fresh_kind : OriginKind,
       k : usize,
       p : &Position,
       requires(usize(l) < self.b.body.locals.len()),
@@ -1629,7 +1728,6 @@ impl(
       self._row_named(l, k, o);
       return(());
     });
-    fresh_kind := match(kind, .Result => OriginKind.Result, .Captures => OriginKind.Capture, _ => OriginKind.Param);
     names := match(
       t_origin_spelled_names(&p.origin),
       .Some(ns) => ns,

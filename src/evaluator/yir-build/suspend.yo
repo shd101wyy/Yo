@@ -1,10 +1,201 @@
-//! Suspensions (the `suspend` lane): `io.await(f)` and a join handle's await, `yield(e)`, the resume argument of a
-//! `coro` (LOAN_FACTS_PASS §4.1, §5.5). No frame and no state number.
+//! Suspensions (the `suspend` lane): `io.await(f)`, `yield(e)` and the resume
+//! argument of a `coro` (LOAN_FACTS_PASS §4.1, §5.5). No frame and no state
+//! number.
 //!
-//! Not written yet: every node answers "unlowered", which skips its body and
-//! counts its head.
-{ AstExpr } :: import("../../expr.yo");
-{ Lower, Lowered, Reach, Stop, Want } :: import("./walk.yo");
+//! A body suspends at an `io.await` in an `io.async` body and at a `yield`.
+//! Any other await blocks: `io.await` in a plain function, a closure or a test,
+//! and a join handle's `await` anywhere, run the event loop until the future is
+//! ready and come back to the same activation. Such an await is a call of the
+//! run time's function, which `calls` lowers, and `other_tasks_may_run`
+//! (`src/yir/body.yo`) names it for the rule that asks.
+//!
+//! What a `yield` hands out goes through a hidden local that has the origin
+//! rows of the item (`Lower.item_local`), and what a resume passes in arrives
+//! in one that has rows of its own (`Lower.resume_local`): the loan rules at a
+//! `yield` are read off those rows.
+{ ArrayList } :: import("std/collections/array-list");
+{
+  AstExpr,
+  ast_expr_id,
+  ast_expr_is_fn_call_of,
+  ast_expr_token,
+  BF_ADDRESS_OF,
+  BK_BORROW_MUT
+} :: import("../../expr.yo");
+{ is_discarded_yield, yield_entry_block, yield_reference_mode } :: import("../../expr-info.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ t_unit } :: import("../../types/creators.yo");
+{ is_never_type, is_unit_type } :: import("../../types/guards.yo");
+{ type_reaches_user_drop } :: import("../../types/utils.yo");
+{ BodyKind, DropWhy, LocalId, Operand, PlaceId, Rvalue, Step, Stmt, SuspendKind } :: import("../../yir/body.yo");
+{ has_drop_glue, place_type } :: import("../../yir/place-type.yo");
+{ is_io_await_call } :: import("../async/await-analysis.yo");
+{ lower_call } :: import("./calls.yo");
+{ Lower, Lowered, Reach, Stop, Want, future_start_due, lower_effect, lower_into, lower_operand_before, lower_place, lower_value } :: import("./walk.yo");
+/// The arguments the evaluator recorded for `node`, in evaluation-record order.
+_recorded_args :: (fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(args) => (args.len() > usize(0)), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), Stop)))({
+  info := try(lx.info(node));
+  args := info.runtime_arg_exprs_in_order().unwrap_or(ArrayList(AstExpr).new());
+  if(args.is_empty(), {
+    return(.Err(lx.fault("call-args", `the evaluator recorded no run-time arguments for the suspension`, node)));
+  });
+  .Ok(args)
+});
+/// `io.await(f)` in an `io.async` body: `dest = suspend(await, io, f)`. The
+/// receiver runs first, as in every call, then the future, which the await
+/// takes. A unit result has no destination.
+_lower_await :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  args := try(_recorded_args(lx, node));
+  if(args.len() != usize(2), {
+    return(.Err(lx.fault("call-args", `an await has ${args.len()} run-time arguments, not a future and an \`Io\``, node)));
+  });
+  io := try(lower_operand_before(lx, &args(usize(1)), &args, usize(0)));
+  given := try(lower_value(lx, &args(usize(0))));
+  if(!lx.reachable, {
+    return(.Ok(Lowered.Never));
+  });
+  // The await ends the future whatever its type says about copies.
+  future := match(given, .Copy(place) => Operand.Move(place : place), _ => given);
+  kind := SuspendKind.Await(io : io);
+  ty := try(lx.type_of(node));
+  p := lx.node_prov(node);
+  if(is_never_type(&ty) || is_unit_type(&ty), {
+    _s := lx.emit(Stmt.Suspend(kind : kind, state : .None, value : .Some(future), dest : .None), p.clone());
+    if(is_never_type(&ty), {
+      _d := lx.diverge(p);
+      return(.Ok(Lowered.Never));
+    });
+    return(.Ok(lx.deliver_unit(node, want)));
+  });
+  // The slot takes the result itself where nothing has to be made of it first.
+  straight := match(
+    want,
+    .Into(dest) => {
+      starts := match(place_type(&lx.b.body, dest), .Ok(slot) => future_start_due(&ty, &slot), .Err(_) => false);
+      if(starts || lx.pointer_as_reference(&ty, dest).is_some(), Option(PlaceId).None, Option(PlaceId).Some(dest))
+    },
+    _ => Option(PlaceId).None
+  );
+  match(
+    straight,
+    .Some(dest) => {
+      _s := lx.emit(Stmt.Suspend(kind : kind, state : .None, value : .Some(future), dest : .Some(dest)), p);
+      .Ok(Lowered.Done)
+    },
+    .None => {
+      t := try(lx.temp_for(node));
+      at := lx.b.place_of(t);
+      _s := lx.emit(Stmt.Suspend(kind : kind, state : .None, value : .Some(future), dest : .Some(at)), p);
+      .Ok(match(want, .Effect => Lowered.Done, _ => Lowered.At(place : at)))
+    }
+  )
+});
+/// The item `yield(e)` hands out, as the operand of its `suspend`, which takes
+/// it out of the item's local: nothing the body lends is live across the
+/// `yield` for the item's sake. `yield(&x)` and `yield(&mut x)` lend the place
+/// `x`, any other argument is a value. The item is stored at the `yield`'s own
+/// token, where a loan that may not leave the body is reported.
+_lower_item :: (
+  fn(lx : &mut Lower, node : &AstExpr, written : &AstExpr, arg : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Operand, Stop)
+)({
+  item_ty := match(&lx.spec.item_ty, .Some(ty) => Rc.clone(ty), .None => return(.Err(lx.fault("yield-item", `the body has a \`yield\` and no item type`, node))));
+  one := Option(usize).Some(usize(1));
+  is_mut := ast_expr_is_fn_call_of(written, BK_BORROW_MUT, one);
+  if(is_mut || ast_expr_is_fn_call_of(written, BF_ADDRESS_OF, one), {
+    place := try(lower_place(lx, arg));
+    item := try(lx.item_local(&item_ty, &ast_expr_token(node)));
+    at := lx.b.place_of(item);
+    _s := lx.assign(at, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), lx.node_prov(node));
+    return(lx.read(at, node));
+  });
+  if(is_unit_type(&item_ty), {
+    return(lower_value(lx, arg));
+  });
+  // The value is computed where it is written and stored at the `yield`.
+  t := lx.temp(&item_ty, &ast_expr_token(arg));
+  from := lx.b.place_of(t);
+  try(lower_into(lx, from, arg));
+  item := try(lx.item_local(&item_ty, &ast_expr_token(node)));
+  at := lx.b.place_of(item);
+  value := try(lx.read(from, node));
+  _s := lx.assign(at, Rvalue.Use(operand : value), lx.node_prov(node));
+  lx.read(at, node)
+});
+/// `yield(e)`: `resume = suspend(yield, item)`, then the work of the resume
+/// that enters there (the checks and snapshots of an `accepts` clause), then
+/// the argument it brought as the value of the `yield`. A `gen` takes no
+/// argument, and a unit argument has no local.
+_lower_yield :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  written := match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
+  first := match(written, .Some(e) => e, .None => return(.Err(lx.fault("shape", `a \`yield\` has no argument`, node))));
+  args := try(_recorded_args(lx, node));
+  item := try(_lower_item(lx, node, &first, &args(usize(0))));
+  if(!lx.reachable, {
+    return(.Ok(Lowered.Never));
+  });
+  id := ast_expr_id(node);
+  entry := yield_entry_block(id);
+  takes := match(&lx.spec.resume_ty, .Some(ty) => if((lx.spec.kind == BodyKind.Coroutine) && !is_unit_type(ty), Option(TypeValue).Some(Rc.clone(ty)), Option(TypeValue).None), .None => Option(TypeValue).None);
+  resumed := match(
+    &takes,
+    .Some(ty) => Option(LocalId).Some(try(lx.resume_local(ty, &ast_expr_token(node), entry.is_some()))),
+    .None => Option(LocalId).None
+  );
+  dest := match(resumed, .Some(l) => Option(PlaceId).Some(lx.b.place_of(l)), .None => Option(PlaceId).None);
+  _s := lx.emit(Stmt.Suspend(kind : SuspendKind.Yield, state : .None, value : .Some(item), dest : dest), lx.node_prov(node));
+  match(
+    &entry,
+    .Some(work) => {
+      outer := lx.resume_arg;
+      lx.resume_arg = resumed;
+      try(lower_effect(lx, work));
+      lx.resume_arg = outer;
+    },
+    .None => ()
+  );
+  at := match(dest, .Some(place) => place, .None => return(.Ok(lx.deliver_unit(node, want))));
+  match(
+    yield_reference_mode(id),
+    .Some(is_mut) => return(.Ok(Lowered.At(place : lx.b.project(at, Step.DerefRef(is_mut : is_mut))))),
+    .None => ()
+  );
+  // A `yield` written as a statement ends the argument where it resumes
+  // (COROUTINES C9).
+  if(is_discarded_yield(id), {
+    ty := match(&takes, .Some(found) => Rc.clone(found), .None => t_unit());
+    if(has_drop_glue(&ty), {
+      uses := type_reaches_user_drop(&ty, &lx.spec.std_path);
+      _d := lx.emit(Stmt.Drop(place : at, why : DropWhy.Statement, uses_origins : uses), lx.node_prov(node));
+    });
+    return(.Ok(match(want, .Effect => Lowered.Done, _ => Lowered.At(place : at))));
+  });
+  match(resumed, .Some(l) => lx._bind_minted(node, l), .None => ());
+  .Ok(Lowered.At(place : at))
+});
+/// `__yo_coro_arg()`: `ref(&, l)` of the local that holds the argument of the
+/// resume in progress, which is the one its `yield` filled, and at the start of
+/// the body the parameter. A `coro` that takes no argument has neither.
+_lower_resume_argument :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  held := match(lx.resume_arg, .Some(l) => Option(LocalId).Some(l), .None => lx.b.body.signature.params.get(usize(0)).copied());
+  at := match(
+    held,
+    .Some(l) => lx.b.place_of(l),
+    .None => {
+      t := lx.temp(&t_unit(), &ast_expr_token(node));
+      place := lx.b.place_of(t);
+      nothing := lx.unit_const(node);
+      _s := lx.assign(place, Rvalue.Use(operand : nothing), lx.node_prov(node));
+      place
+    }
+  );
+  lx.deliver_rvalue(node, Rvalue.Ref(is_mut : false, place : at, activation : .None), want)
+});
 /// The family's entry (`walk.yo`'s `FamilyFn`). The dispatch calls it with
 /// `Reach.Await`, `Reach.Head(YirKind.Stmt(StmtForm.Yield))` or
 /// `Reach.Head(YirKind.Ref(RefForm.ResumeArgument))`.
@@ -12,9 +203,22 @@ lower_suspend :: (
   fn(
     lx : &mut Lower,
     node : &AstExpr,
-    _reach : Reach,
-    _want : Want,
+    reach : Reach,
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
-)(.Err(lx.unlowered(node)));
+)(
+  match(
+    reach,
+    .Await => if(is_io_await_call(node) && (lx.spec.kind == BodyKind.Async), _lower_await(lx, node, want), lower_call(lx, node, Reach.ValueCallee, want)),
+    .Head(kind) => match(
+      kind,
+      .Stmt(_) => _lower_yield(lx, node, want),
+      .Ref(_) => _lower_resume_argument(lx, node, want),
+      _ => .Err(lx.unlowered(node))
+    ),
+    _ => .Err(lx.unlowered(node))
+  )
+);
 export(lower_suspend);
