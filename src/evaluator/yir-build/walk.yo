@@ -356,7 +356,7 @@ Lower :: struct(
   /// How many type variables of the body are written with each name.
   variable_names : HashMap(String, usize),
   /// A local is being declared whose type the program did not write
-  /// (`declare_inferred`): its positions get no bound row.
+  /// (`declare_inferred`): only a type variable's position gets a row.
   inferring : bool,
   /// A clause the program wrote in this body left no row
   /// (`lose_clause`), so the body does not say that its rows are complete.
@@ -791,9 +791,9 @@ impl(
     .Ok(l)
   }),
   /// `declare` for a binding whose type the program did not write (`x := e`,
-  /// a pattern's binding): the origins its type names were inferred, so no
-  /// position of the local gets a bound row, and each is a plain variable. A
-  /// bound is what the program wrote over a place
+  /// a pattern's binding): the origins its type names were inferred, so only a
+  /// type variable's position of the local gets a row, and every other one is a
+  /// plain variable. A bound is what the program wrote over a place
   /// (`(ra : &(i32, x)) = …`), which `declare` enters.
   declare_inferred : (
     fn(
@@ -856,7 +856,10 @@ impl(
     ty := t_reference(&variable_slot_type(v), is_mut);
     l := self._add(kind, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
     _old := self.vars.insert(key, l);
-    try(self.enter_origins(l));
+    self.inferring = true;
+    entered := self.enter_origins(l);
+    self.inferring = false;
+    try(entered);
     .Ok(l)
   }),
   /// Add the capture record's local of a literal's body: `captures`, of the
@@ -1178,8 +1181,9 @@ impl(
   ///   origin (the variable is another function's);
   /// - `static`, and every position of a module-level binding: `'static`;
   /// - one declared origin parameter `p`, the function's own or its impl's
-  ///   (`_is_origin_binding`): `'p`; no row in a local whose type the program
-  ///   did not write (`declare_inferred`);
+  ///   (`_is_origin_binding`): `'p`;
+  /// - neither of these two in a local whose type the program did not write
+  ///   (`declare_inferred`, `declare_borrowed`): no row;
   /// - elided, in a parameter: a fresh named origin `'<param>.<k>` (rigid);
   ///   in the capture record, `'captures.<k>`; in any other local: no row,
   ///   an ordinary variable;
@@ -1480,6 +1484,15 @@ impl(
       },
       .None => ()
     );
+    // What a local holds whose type the program did not write is known from the
+    // statement that fills it. A name in that type can be the CALLEE's own
+    // (`into_iter(ts)` is an `ArrayListIter(T, p)` with the `p` of the
+    // iterator's declaration), and the text does not tell it from this body's
+    // `p`; a `static` can be the impl's, where the call is read by its trait.
+    if(self.inferring && !in_signature, {
+      self.note("origin row left out: an inferred position");
+      return(());
+    });
     if((kind == LocalKind.Global) || (kind == LocalKind.GlobalMut) || is_static_origin(&p.origin), {
       o := self._named_origin(String.from("static"), OriginKind.Static);
       self._row_named(l, k, o);
@@ -1579,11 +1592,6 @@ impl(
       });
     });
     cond(
-      // The type of a value that a call gave can have the CALLEE's own name
-      // (`into_iter(ts)` is an `ArrayListIter(T, p)` with the `p` of the
-      // iterator's declaration), and the text does not tell it from this
-      // body's `p`. What the value holds is known from the call.
-      (self.inferring && !in_signature) => self.note("origin row left out: an inferred position"),
       (named.is_empty() && lent.is_empty() && (declared.len() == usize(1))) => {
         only := declared(usize(0));
         self._row_named(l, k, only);
