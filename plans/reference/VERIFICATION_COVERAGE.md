@@ -229,7 +229,6 @@ uses. A line leaves this table when a file in the tree shows it.
 | BIT-3 | Today, CI | CI: `&`, bitwise or and `^` were each proved |
 | FLT-1 | Today, CI | CI: refused, a float parameter is outside its subset |
 | FLT-2 | CI | Refused, as FLT-1 |
-| BND-2 | Today | `ArrayList: index out of bounds` stopped the program |
 | STR-2 | Today | `starts_with` and `<` as expected |
 | OPT-5 | CI | Not settled: that release refused the program for another reason (E0611) |
 | OPT-6 | Today, CI | CI: refused, a struct parameter is outside its subset |
