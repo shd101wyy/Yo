@@ -619,7 +619,7 @@ comptime_expect_error(
     l1.head = .None;
     _b := d.is_some();
   }),
-  "Cannot move `l1.head` here: `d` borrows `l1.head` with `&mut` and is still live"
+  "Cannot write `l1.head` here: `d` borrows `l1.head` with `&mut` and is still live"
 );
 comptime_expect_error(
   the_declared_place_stays_frozen_mid_walk :: (fn() -> unit)({
@@ -637,7 +637,7 @@ comptime_expect_error(
     });
     cur.* = .None;
   }),
-  "Cannot write `l1.head` here"
+  "Cannot write `l1.head` here: `cur` borrows `l1.head` with `&mut` and is still live"
 );
 
 // --- Rejected: a borrow crosses the function boundary (E0912) ----------------
@@ -815,7 +815,7 @@ comptime_expect_error(
     (mut(o) : Option(i32)) = .Some(i32(2));
     cur := &mut o;
     probe := o.is_none();
-    f := (() => cur.is_none());
+    (f : Impl(Fn() -> bool)) = ({ cur }() => cur.is_none());
     f();
     probe;
     ()
@@ -1046,7 +1046,7 @@ comptime_expect_error(
     });
     cur.* = .None;
   }),
-  "Cannot write `l1.head` here"
+  "Cannot write `l1.head` here: `cur` borrows `l1.head` with `&mut` and is still live"
 );
 // As above: the read through `cur` under the live `&mut` binding `n` is
 // E0911 before the re-point (VERDICTS-71 rule (c)); the outside-an-arm twin
@@ -1065,7 +1065,7 @@ comptime_expect_error(
       .None => ()
     );
   }),
-  "Cannot read `cur.*` here: `n` borrows `cur.*`"
+  "Cannot read `cur.*` here: `n` borrows `cur` with `&mut` and is still live"
 );
 box_walk_repoint_while_a_derived_borrow_outside_an_arm_is_live :: (fn() -> unit)({
   mut(l1) := BList(head : .None);
@@ -1089,7 +1089,7 @@ comptime_expect_error(
       cur,
       .Some(n) => {
         cur = &mut n.*.*.next;
-        seen = n.value;
+        seen = n.*.*.value;
       },
       .None => ()
     );
@@ -1292,7 +1292,7 @@ comptime_expect_error(
     res = .Some(&x);
     res
   }),
-  "Cannot return a value holding `x`"
+  "Cannot return a value holding a reference to `x`: `x` is a local of this function, whose storage ends with the call"
 );
 // A typed declaration `(h : T) = v` is a holder binding as `h := v` is
 // (issues/fixed/2026-11-09-a-typed-declaration-is-not-a-holder-binding.md):
@@ -1304,7 +1304,7 @@ comptime_expect_error(
     s = String.from("x");
     _ := h;
   }),
-  "Cannot write `s` here"
+  "Cannot write `s` here: `h` borrows `s` with `&` and is still live"
 );
 comptime_expect_error(
   _typed_holder_scope :: (fn() -> unit)({
@@ -1315,7 +1315,7 @@ comptime_expect_error(
     };
     _ := h;
   }),
-  "scope ends with its block"
+  "Cannot keep a reference to `inner` in `h`: `inner` ends with its block"
 );
 // Two-phase borrows with a named `&` (plans/backlog/BORROW_CHECKER_COMPLETENESS.md
 // §7 P9): a `&mut` argument, the receiver included, is reserved where it is
@@ -1370,7 +1370,7 @@ comptime_expect_error(
     r := &xs;
     _tp_push_list(&mut xs, r);
   }),
-  "Cannot write `xs` here: `r` borrows `xs`"
+  "Cannot write `xs` here: `r` borrows `xs` with `&` and is still live"
 );
 comptime_expect_error(
   two_phase_reference_argument_before_rejected :: (fn() -> unit)({
@@ -1378,7 +1378,7 @@ comptime_expect_error(
     r := &xs;
     _tp_list_push(r, &mut xs);
   }),
-  "Cannot write `xs` here: `r` borrows `xs`"
+  "Cannot write `xs` here: `r` borrows `xs` with `&` and is still live"
 );
 comptime_expect_error(
   two_phase_call_result_reference_argument_rejected :: (fn() -> unit)({
@@ -1386,7 +1386,7 @@ comptime_expect_error(
     a := _tp_id(&xs);
     _tp_list_push(a, &mut xs);
   }),
-  "Cannot write `xs` here: `a` borrows `xs`"
+  "Cannot write `xs` here: `a` borrows `xs` with `&` and is still live"
 );
 comptime_expect_error(
   two_phase_holder_argument_rejected :: (fn() -> unit)({
@@ -1419,7 +1419,7 @@ comptime_expect_error(
     q := &xs;
     _tp_push_ref(&mut xs, _tp_first(q));
   }),
-  "Cannot write `xs` here: `q` borrows `xs`"
+  "Cannot write `xs` here: another argument of the same call to `_tp_push_ref` borrows `xs` with `&`, and the call holds that borrow from the moment the argument is evaluated until it returns, so the callee would reach one place through both"
 );
 test("a holder read for a value in a later argument does not conflict with the &mut argument", {
   mut(xs) := ArrayList(i32).new();
@@ -1449,13 +1449,13 @@ comptime_expect_error(
       hs.clear();
     });
   }),
-  "which an earlier argument of the same call lends to it"
+  "Cannot move `hs` here: another argument of the same call to `with_mut` borrows `hs` with `&`, and the call holds that borrow from the moment the argument is evaluated until it returns, so the callee would reach one place through both"
 );
 comptime_expect_error(
   element_lent_container_cleared_through_a_live_mut_borrow_rejected :: (fn() -> unit)({
     mut(hs) := ArrayList(RefCell(String)).new();
     r := &mut hs;
-    hs(usize(0)).with_mut(v => {
+    hs(usize(0)).with_mut({ r }(v) => {
       r.clear();
     });
   }),
