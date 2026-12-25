@@ -12,7 +12,7 @@ Usage:
   yo compile src/main.yo --emit-c-to /tmp/re/fresh.c --skip-c-compiler --std-path ./std --optimize 2
   python3 scripts/bootstrap/live_census_t.py /tmp/re/fresh.c /tmp/re/c1.c /tmp/re/census_dump.txt
   python3 scripts/bootstrap/heap_walk_census_t.py /tmp/re/c1.c /tmp/re/c2.c /tmp/re/heap_dump.txt
-  clang -std=c11 -fno-strict-aliasing -fwrapv -w -O1 -I$(brew --prefix openssl@3)/include \
+  clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O1 -I$(brew --prefix openssl@3)/include \
         -o /tmp/re/yo_census /tmp/re/c2.c -L$(brew --prefix openssl@3)/lib -lssl -lcrypto -lm
   /tmp/re/yo_census check src/main.yo --std-path ./std   # writes heap_dump.txt at exit
 Rows: `T <live> <type>` (+ length histogram for ArrayList shapes),
