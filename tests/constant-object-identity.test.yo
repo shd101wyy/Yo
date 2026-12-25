@@ -188,3 +188,21 @@ test("Constants of two functions with one name are two objects", {
   assert(unsafe(_same(_in_one(), _in_one())), "one function");
   assert(!unsafe(_same(_in_one(), _in_two())), "two functions");
 });
+/// The address of the constant of copy `wanted` of an unrolled loop.
+_slot_of_copy :: (fn(wanted : i32) -> *i32)({
+  (mut(found) : *i32) = unsafe(addr_of(_A));
+  mut(i) :: i32(0);
+  while(comptime(i < i32(3)), {
+    slot :: i32(9);
+    if(wanted == i, {
+      found = unsafe(addr_of(slot));
+    });
+    i = (i + i32(1));
+  });
+  found
+});
+test("A constant of an unrolled loop is one object for each copy", {
+  assert(unsafe(_same(_slot_of_copy(i32(1)), _slot_of_copy(i32(1)))), "one copy");
+  assert(!(unsafe(_same(_slot_of_copy(i32(0)), _slot_of_copy(i32(1))))), "the first copy and the second");
+  assert(!(unsafe(_same(_slot_of_copy(i32(1)), _slot_of_copy(i32(2))))), "the second and the third");
+});

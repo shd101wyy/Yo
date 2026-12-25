@@ -1268,7 +1268,10 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   not a lending argument, scrutinee, local borrow or capture entry (a field store, `(&x).m()`, a variadic C
   argument) is an error naming `addr_of(x)`.
 - **`addr_of(K)` of a compile-time constant** (`K :: P(...)`, `addr_of(A(i))`, `addr_of(K.f)`) points at
-  static storage and may be returned and stored; a constant holding reference-counted values cannot be
+  static storage and may be returned and stored. Each `::` that defines a constant is one object, whichever
+  import names it, and two constants with equal values are two; a `::` in a generic function is one object for
+  each instance. A write through the address is seen through every other address of that constant, not by a read
+  of its name, which is the compile-time value. A constant holding reference-counted values cannot be
   addressed (bind it with `:=`).
 - Raw slices: `*[T]` (decision 49), read with `__yo_slice_ptr` / `__yo_slice_len`, built with
   `__yo_slice_from_raw_parts`. A safe buffer parameter is a borrowed slice `buf : &mut [u8]`, passed as
