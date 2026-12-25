@@ -3,7 +3,7 @@
 **Severity:** S1: a generic function runs another instance's impl, with no diagnostic. A type passes for another one, and a
 valid program that uses both is refused.
 
-**Status:** OPEN. Found 2026-12-26 while looking for the cause of
+**Status:** FIXED (v0.2.95). Found 2026-12-26 while looking for the cause of
 [the bound that does not compare such an argument](2026-12-26-a-bound-does-not-compare-a-trait-argument-that-is-a-type-with-a-value-parameter.md).
 The published v0.2.93 has every case below.
 
@@ -31,3 +31,20 @@ nowhere, so two instances over different values have the same type arguments:
   (`_ctfe_types_era_equal`, `src/evaluator/calls/comptime-fn.yo`), so `W(G(u8, 5))` is the instance made for `W(G(u8, 4))`.
 - `are_types_compatible` (`src/types/compatibility.yo`) compares the type arguments and then the fields. When no field
   mentions the value, nothing differs. The specialization cache asks the same question.
+- `type_key` (`src/types/type-key.yo`) renders the type arguments and the fields, so the method caches had one entry for
+  both.
+
+## Fix
+
+- The constructor's mint records the value arguments of the instance, by its id (`register_nominal_value_args`,
+  `src/types/creators.yo`). An unbound value parameter is recorded as open.
+- The memo, `are_types_compatible` and `type_key` read the record. The memo takes a known value and an open one for two
+  arguments; compatibility does not tell them apart, since a definition's copy of a type can hold the open one.
+- The memo compares the names of unbound lengths too: `Un(Array(u8, N))` in a bound was the first `Un(Array(u8, 4))` of the
+  module.
+- An impl of `P(T, 4)` no longer answers for `P(u8, 5)` (`_root_shapes_could_match`, `src/evaluator/values/impl.yo`).
+
+## Tests
+
+`tests/generic-instantiation-compat.test.yo`: "two instances over different values are two types", and "a function and a
+method specialized for two values run each its own impl".
