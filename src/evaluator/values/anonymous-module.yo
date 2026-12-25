@@ -100,6 +100,7 @@ pragma(Pragma.AllowUnsafe);
   ExpectedTypeCtx
 } :: import("../context.yo");
 { stable_sns_module_id } :: import("../../utils.yo");
+{ constant_object_key, is_constant_data, member_object, record_member_object } :: import("../../constant-object.yo");
 { registration_owner, set_registration_owner } :: import("./type-trait-methods.yo");
 { loading_key_for_module } :: import("../module-loader.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -358,6 +359,9 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
   field_types := ArrayList(TypeValue).new();
   module_names := ArrayList(String).new();
   module_vals := ArrayList(EvalValue).new();
+  // The objects of the exported constants, by member name.
+  member_names := ArrayList(String).new();
+  member_objects := ArrayList(String).new();
   (partial_error : Option(String)) = Option(String).None;
   (should_stop : bool) = false;
   // P0 forward-reference plumbing (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.6):
@@ -690,6 +694,14 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                               field_types.push(Rc.clone(ext_type));
                               module_names.push(ext_label.clone());
                               module_vals.push(Rc.clone(ext_val));
+                              match(
+                                member_object(&ext_mod_type, &ext_label),
+                                .Some(object) => {
+                                  member_names.push(ext_label.clone());
+                                  member_objects.push(object);
+                                },
+                                .None => ()
+                              );
                               // Set ExprInfo on export_expr (last field wins).
                               out_info := new_expr_info(&env, &ext_type);
                               out_info.set_value(.Some(ext_val));
@@ -914,6 +926,10 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                       field_labels.push(variable_name.clone());
                       field_types.push(variable_value_type(&the_var));
                       module_names.push(variable_name.clone());
+                      if(is_constant_data(&the_val), {
+                        member_names.push(variable_name.clone());
+                        member_objects.push(constant_object_key(&the_var));
+                      });
                       module_vals.push(the_val);
                       // Set ExprInfo on export_expr
                       out_info := new_expr_info(&env, &variable_value_type(&the_var));
@@ -1058,6 +1074,10 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
   // plans/archive/MODULE_AS_STRUCT_ALIGNMENT.md.
   sns_id := stable_sns_module_id(&env.module_path().*);
   register_sns_module(sns_id.clone(), &env.module_path().*);
+  (mut(mo) : usize) = usize(0);
+  while(mo < member_objects.len(), mo = (mo + usize(1)), {
+    record_member_object(&sns_id, &member_names(mo), member_objects(mo).clone());
+  });
   module_type := Rc.new(
     TypeValueNode.Struct(
       sns_id.clone(),

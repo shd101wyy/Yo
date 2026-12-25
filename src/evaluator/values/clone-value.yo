@@ -44,7 +44,7 @@ clone_value :: (fn(v : &EvalValue, preserve_pointer_refs : bool) -> EvalValue)(
     // around the cloned pointee (no aliasing dedup between cloned cells —
     // there is no identity-keyed map for `ValueCell`s, and CTFE-check
     // isolation only needs the copy).
-    Rc(.PtrVal(target_value : tgt_cell, target_index : idx, aggregate_ty : agg)) =>
+    Rc(.PtrVal(target_value : tgt_cell, target_index : idx, aggregate_ty : agg, place : place)) =>
       cond(
         preserve_pointer_refs => Rc.clone(v.*),
         true => {
@@ -56,15 +56,18 @@ clone_value :: (fn(v : &EvalValue, preserve_pointer_refs : bool) -> EvalValue)(
             },
             .None => ()
           );
-          Rc.new(EvalValueNode.PtrVal(target_value : value_cell_new(cv_new_cell), target_index : idx.*, aggregate_ty : agg.clone()))
+          Rc.new(EvalValueNode.PtrVal(target_value : value_cell_new(cv_new_cell), target_index : idx.*, aggregate_ty : agg.clone(), place : place.*.clone()))
         }
       ),
+    // LentVal — the copy lends the same constant
+    Rc(.LentVal(target : target, place : place)) =>
+      Rc.new(EvalValueNode.LentVal(target : recur(&target.*, preserve_pointer_refs), place : Rc.clone(place.*))),
     // EnumVal — recursively clone each field
     Rc(.EnumVal(variant : vname, fields : flds)) => {
       new_fields := ArrayList(EvalValue).new();
       i := usize(0);
       while(i < flds.len(), {
-        elem := match(flds.get(i), .Some(e) => e, .None => Rc.new(EvalValueNode.UnitVal));
+        elem := match(flds.get_slot(i), .Some(e) => e, .None => Rc.new(EvalValueNode.UnitVal));
         new_fields.push(recur(&elem, preserve_pointer_refs));
         i = (i + usize(1));
       });
@@ -75,7 +78,7 @@ clone_value :: (fn(v : &EvalValue, preserve_pointer_refs : bool) -> EvalValue)(
       new_fvals := ArrayList(EvalValue).new();
       i := usize(0);
       while(i < fvals.len(), {
-        elem := match(fvals.get(i), .Some(e) => e, .None => Rc.new(EvalValueNode.UnitVal));
+        elem := match(fvals.get_slot(i), .Some(e) => e, .None => Rc.new(EvalValueNode.UnitVal));
         new_fvals.push(recur(&elem, preserve_pointer_refs));
         i = (i + usize(1));
       });
@@ -86,7 +89,7 @@ clone_value :: (fn(v : &EvalValue, preserve_pointer_refs : bool) -> EvalValue)(
       new_fields := ArrayList(EvalValue).new();
       i := usize(0);
       while(i < flds.len(), {
-        elem := match(flds.get(i), .Some(e) => e, .None => Rc.new(EvalValueNode.UnitVal));
+        elem := match(flds.get_slot(i), .Some(e) => e, .None => Rc.new(EvalValueNode.UnitVal));
         new_fields.push(recur(&elem, preserve_pointer_refs));
         i = (i + usize(1));
       });
@@ -97,7 +100,7 @@ clone_value :: (fn(v : &EvalValue, preserve_pointer_refs : bool) -> EvalValue)(
       new_elems := ArrayList(EvalValue).new();
       i := usize(0);
       while(i < elems.len(), {
-        elem := match(elems.get(i), .Some(e) => e, .None => Rc.new(EvalValueNode.UnitVal));
+        elem := match(elems.get_slot(i), .Some(e) => e, .None => Rc.new(EvalValueNode.UnitVal));
         new_elems.push(recur(&elem, preserve_pointer_refs));
         i = (i + usize(1));
       });
@@ -124,7 +127,7 @@ clone_value :: (fn(v : &EvalValue, preserve_pointer_refs : bool) -> EvalValue)(
       new_elems := ArrayList(EvalValue).new();
       i := usize(0);
       while(i < elems.len(), {
-        elem := match(elems.get(i), .Some(e) => e, .None => Rc.new(EvalValueNode.UnitVal));
+        elem := match(elems.get_slot(i), .Some(e) => e, .None => Rc.new(EvalValueNode.UnitVal));
         new_elems.push(recur(&elem, preserve_pointer_refs));
         i = (i + usize(1));
       });

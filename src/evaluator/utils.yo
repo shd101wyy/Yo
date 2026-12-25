@@ -126,6 +126,7 @@ pragma(Pragma.AllowUnsafe);
   SourceExtent,
   variable_move_extent,
   variable_record_undone_move,
+  variable_set_constant_object,
   variable_has_undone_move,
   is_fn_capture_value_binding,
   is_capture_list_value_binding,
@@ -144,6 +145,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../env.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../types/env-lookup.yo");
 { Token, TokenKind, TokenData, tokens_of_one_source } :: import("../token.yo");
+{ constant_object_key, is_constant_data } :: import("../constant-object.yo");
 { EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, FuncOrAsyncBlockKind, copy_trait_blockers_via_hook, type_head_name_for_impl_forcing, in_ghost_context } :: import("./context.yo");
 { atof, strtof } :: import("std/libc/stdlib");
 {
@@ -6450,6 +6452,39 @@ _extent_of :: (fn(e : &AstExpr, ensures(r.first.*.character <= r.last.*.characte
   tok := ast_expr_token(e);
   SourceExtent(first : _first_token_of(e, &tok), last : _last_token_of(e, &tok))
 });
+/// Give the constant `v`, just defined, an object of its own in each instance
+/// of the functions it is written in (src/constant-object.yo): the functions
+/// being specialized now whose body holds the declaration.
+note_constant_instance :: (fn(v : &Variable, ctx : &EvalContext) -> unit)({
+  if(!match(v.*.*.value().get(usize(0)), .Some(value) => is_constant_data(&value), .None => false), {
+    return(());
+  });
+  match(
+    &ctx.currently_specializing_function_stack,
+    .Some(stack) => {
+      at := v.*.*.token;
+      mut(key) := constant_object_key(v);
+      (mut(is_instance) : bool) = false;
+      for(stack, sf => {
+        match(
+          &sf.*.original_func_value,
+          Rc(.FuncVal(data, _)) => {
+            body := _extent_of(&data.*.*.body);
+            if(tokens_of_one_source(&body.first, &at) && (body.first.*.character <= at.*.character) && (at.*.character <= body.last.*.character), {
+              is_instance = true;
+              key = `${key} of ${sf.*.specialized_func_id} ${sf.*.impl_bindings_sig}`;
+            });
+          },
+          _ => ()
+        );
+      });
+      if(is_instance, {
+        variable_set_constant_object(v, key);
+      });
+    },
+    .None => ()
+  );
+});
 /// Keep the move of `v` at `ct`, which lies in `whole` (an arm's body, a
 /// loop), along the paths of `whole` that run through it (see
 /// `_keep_undone_move`). When `ct` is the end of a branch or loop in `whole`
@@ -8139,7 +8174,8 @@ export(
   find_rc_value_owner_relationship,
   is_valid_variable_name,
   set_expr_as_consumed,
-  adopt_never_type
+  adopt_never_type,
+  note_constant_instance
 );
 /// True when the innermost function body under evaluation belongs to a
 /// function DECLARED to return a compile-time value (`-> comptime(T)`,
