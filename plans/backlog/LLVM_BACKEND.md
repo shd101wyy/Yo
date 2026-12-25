@@ -149,7 +149,7 @@ native legs is C. The release binaries are built through C until a gate of their
 
 ### 3.3 Layout
 
-**Landed for v0.2.95: `src/layout/`** (`shape.yo`, `layout.yo`, `c-unit.yo`), the first three points below. It is not
+**Landed for v0.2.94: `src/layout/`** (`shape.yo`, `layout.yo`, `c-unit.yo`), the first three points below. It is not
 under `src/codegen/`, because the evaluator's `size_of` is to read it too. Until then `get_size_of_type`
 (`src/types/utils.yo`) stays a second model, which the oracle compares with the first. Without a shape so far: an
 `io.async` state machine and its frame (A3) and a `Dyn` vtable.
@@ -470,7 +470,7 @@ are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,0
 
 | Lane | Builds | Owns | Needs | Size |
 | --- | --- | --- | --- | --- |
-| `ll-layout` | `type_shape`, `layout_of`, the scalar table per triple, the `_Static_assert` oracle and its CI knob. **Landed** for v0.2.95: `YO_LAYOUT_CHECK` on the language suites of every leg, `scripts/check-layout.sh` for every triple | `src/layout/`, `src/codegen/types/layout-check.yo`; `types/generation.yo` prints from the shape, byte-identical C | nothing | 1,045, with its comments and contracts (estimate: 1,200 to 2,000) |
+| `ll-layout` | `type_shape`, `layout_of`, the scalar table per triple, the `_Static_assert` oracle and its CI knob. **Landed** for v0.2.94: `YO_LAYOUT_CHECK` on the language suites of every leg, `scripts/check-layout.sh` for every triple | `src/layout/`, `src/codegen/types/layout-check.yo`; `types/generation.yo` prints from the shape, byte-identical C | nothing | 1,045, with its comments and contracts (estimate: 1,200 to 2,000) |
 | `ll-abi` | the four families; the script that compares with clang's `declare` lines for every triple | `src/codegen/llvm/abi*.yo`, `scripts/abi-oracle.sh` | `ll-layout`; R1 | 1,200 to 2,000 |
 | `ll-writer` (one author; the interface of this plan) | the writer interface, the text serializer, the version table. **Landed** for v0.2.95: the interface is the comment of `writer.yo` and its methods, `tests/llvm/program.ll` shows its text, and `tests/internal/llvm-text-clang.test.yo` has a clang read, link and run it | `src/codegen/llvm/writer.yo`, `text.yo` | nothing | 1,650, with its comments and contracts (estimate: 600 to 1,000) |
 | `ll-body` (two or three lanes by family, as the C printer has) | places as offsets, operands, `prim`, `cast`, `check`, aggregates, calls, control flow from `graph.yo`, `drop` as a call of the glue | `src/codegen/llvm/{places,ops,calls,control}.yo` | the writer. Its tests build bodies with the `BodyBuilder` constructors, so they run on the seed with no stage 1; these files keep the import rule of `src/yir/` | 4,500 to 6,500 |
