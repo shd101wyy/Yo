@@ -13,10 +13,11 @@
 { register_type_decl_module } :: import("../../src/types/guards.yo");
 { CaptureBorrow, register_capture_borrows } :: import("../../src/types/utils.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
-{ BodyBuilder, TypeArg, BodyKey, BodyKind, LocalKind, LocalId, OriginKind, PlaceId, Step, OwnKind, Operand, OperandList, AggregateKind, CastKind, Rvalue, Callee, ClosureTrait, RuntimeFn, Stmt, SuspendKind, Provenance } :: import("../../src/yir/body.yo");
-{ OriginParamsFn } :: import("../../src/evaluator/loans/relate.yo");
+{ Body, Known, prov, BodyBuilder, TypeArg, BodyKey, BodyKind, LocalKind, LocalId, OriginKind, PlaceId, Step, OwnKind, Operand, OperandList, AggregateKind, CastKind, Rvalue, Callee, ClosureTrait, RuntimeFn, Stmt, SuspendKind, Provenance } :: import("../../src/yir/body.yo");
+{ OriginParamsFn, PositionPair, StoresAsked, LiteralStores } :: import("../../src/evaluator/loans/relate.yo");
 { facts_text } :: import("../../src/evaluator/loans/facts.yo");
 { derive_facts, derive_error_text } :: import("../../src/evaluator/loans/derive.yo");
+{ stores_asked } :: import("../../src/evaluator/loans/report.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -192,7 +193,7 @@ _moved :: (fn(b : &BodyBuilder, l : LocalId) -> Operand)(Operand.Move(b.place_of
 _no_params :: (fn() -> Option(OriginParamsFn))(Option(OriginParamsFn).None);
 _facts_of :: (fn(b : BodyBuilder) -> String)({
   body := b.finish();
-  match(derive_facts(&body, _no_params()), .Ok(f) => facts_text(&body, &f), .Err(e) => derive_error_text(&e))
+  match(derive_facts(&body, _no_params(), &ArrayList(LiteralStores).new()), .Ok(f) => facts_text(&body, &f), .Err(e) => derive_error_text(&e))
 });
 _same :: (fn(actual : String, expected : &(str, static), what : &(str, static)) -> unit)(
   if(actual != String.from(expected), {
@@ -397,7 +398,7 @@ test("§5.3 C2: an operand is bare when its type has no origin position", {
   _s := b.assign(xp, Rvalue.Use(operand : Operand.Copy(number)), _why());
   _t := b.assign(yp, Rvalue.Use(operand : Operand.Copy(view)), _why());
   body := b.finish();
-  bare := match(derive_facts(&body, _no_params()), .Ok(f) => f.bare.clone(), .Err(_) => panic("the body has no facts"));
+  bare := match(derive_facts(&body, _no_params(), &ArrayList(LiteralStores).new()), .Ok(f) => f.bare.clone(), .Err(_) => panic("the body has no facts"));
   assert(bare.get(usize(number)), "a `Copy` struct of a number");
   assert(!bare.get(usize(view)), "a reference");
   assert(!bare.get(usize(xp)), "a place no operand names");
@@ -453,6 +454,93 @@ test("§5.6 a literal and its slot: what `rx` holds flows into `slot`, and the l
     "L0 s0 &mut _1 -> _3.0\nL1 s1 &_2 -> _4.0\ns1 _2.0 -> _4.1\ns2 _3.0 -> s2?0\ns2 _4.0 -> s2?2\ns2 _4.1 -> s2?3\ns2 s2?2 -> s2?1\ns2 s2?3 -> s2?1\ns2 s2?0 -> _5.0\ns2 s2?1 -> _5.0\ns2 s2?2 -> _5.0\ns2 s2?3 -> _5.0\ns0 _1.0 = _3.1\ns2 _3.1 = s2?1\n",
     "the literal"
   );
+});
+/// The flows between the captures of `{ s : &mut slot, rx : &x }`, made by the
+/// node 7, when `literals` say what its body asks.
+_between :: (fn(id : &(str, static), literals : ArrayList(LiteralStores)) -> String)({
+  mut(b) := _new(&t_unit());
+  slot := _local(&mut b, &_opt(&_ref_ty(&t_i32())));
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  s := _local(&mut b, &_mut_ty(&_opt(&_ref_ty(&t_i32()))));
+  rx := _local(&mut b, &_ref_ty(&_ref_ty(&t_i32())));
+  c := _local(&mut b, &_closure_ty());
+  sp := b.place_of(slot);
+  xp := b.place_of(x);
+  _lend(&mut b, s, sp, true);
+  _lend(&mut b, rx, xp, false);
+  d := b.place_of(c);
+  ops := _ops(&mut b, &_l2(s, rx));
+  _s := b.assign(d, Rvalue.Aggregate(kind : AggregateKind.Captures, ty : _record(id), operands : ops), prov(usize(7), &_tok()));
+  body := b.finish();
+  text := match(derive_facts(&body, _no_params(), &literals), .Ok(f) => facts_text(&body, &f), .Err(e) => derive_error_text(&e));
+  mut(out) := String.new();
+  if(text.contains("s2 s2?2 -> s2?1\n"), {
+    out.push_str("2>1 ");
+  });
+  if(text.contains("s2 s2?3 -> s2?1\n"), {
+    out.push_str("3>1 ");
+  });
+  assert(text.contains("s2 s2?1 -> _5.0\n") && text.contains("s2 s2?3 -> _5.0\n"), "a capture does not go into the closure");
+  out
+});
+_says :: (fn(node : usize, positions : usize, from : Option(usize)) -> LiteralStores)({
+  mut(pairs) := ArrayList(PositionPair).new();
+  match(from, .Some(a) => pairs.push(PositionPair(a : a, b : usize(1), invariant : false)), .None => ());
+  LiteralStores(node : node, asked : .Some(StoresAsked(positions : positions, pairs : pairs)))
+});
+test("§5.6 a literal makes the flows between its captures that its body asks for, and all of them when nothing says which", {
+  _same(_between("capture_f1", ArrayList(LiteralStores).new()), "2>1 3>1 ", "nothing said");
+  mut(one) := ArrayList(LiteralStores).new();
+  one.push(_says(usize(7), usize(4), .Some(usize(3))));
+  _same(_between("capture_f2", one.clone()), "3>1 ", "one pair");
+  mut(none) := ArrayList(LiteralStores).new();
+  none.push(_says(usize(7), usize(4), .None));
+  _same(_between("capture_f3", none.clone()), "", "none");
+  // Another literal's answer is not this one's.
+  mut(other) := ArrayList(LiteralStores).new();
+  other.push(_says(usize(8), usize(4), .None));
+  _same(_between("capture_f4", other), "2>1 3>1 ", "another node");
+  // A node lowered twice has two bodies.
+  one.push(_says(usize(7), usize(4), .Some(usize(2))));
+  _same(_between("capture_f5", one), "2>1 3>1 ", "two bodies");
+  none.push(LiteralStores(node : usize(7), asked : .None));
+  _same(_between("capture_f6", none), "2>1 3>1 ", "one of two has no verdict");
+  mut(shape) := ArrayList(LiteralStores).new();
+  shape.push(_says(usize(7), usize(3), .None));
+  _same(_between("capture_f7", shape), "2>1 3>1 ", "a record of another shape");
+});
+_asked_text :: (fn(body : &Body, asked : &ArrayList(Known)) -> String)(
+  match(
+    stores_asked(body, _no_params(), asked),
+    .Some({ positions, pairs }) => {
+      mut(out) := `${positions}:`;
+      (mut(i) : usize) = usize(0);
+      while(i < pairs.len(), i = (i + usize(1)), {
+        out.push_str(` ${pairs(i).a}>${pairs(i).b}`.as_str());
+      });
+      out
+    },
+    .None => String.from("none")
+  )
+);
+test("§5.6 what a body asks, as positions of its capture record: the rows it relied on and what no row leaves to the literal", {
+  // The record's positions: 0 the loan of `slot`, 1 what `slot` holds, 2 the
+  // loan of `x`, 3 what `x` holds.
+  mut(b) := _new(&t_unit());
+  cap := b.add_local(LocalKind.Captures, &_record("capture_g1"), .None, &_tok());
+  s := b.add_origin(String.from("s"), OriginKind.Capture);
+  rx := b.add_origin(String.from("rx"), OriginKind.Capture);
+  x := b.add_origin(String.from("x"), OriginKind.Capture);
+  b.add_position_origin(cap, u32(1), s);
+  b.add_position_origin(cap, u32(2), rx);
+  b.add_position_origin(cap, u32(3), x);
+  b.add_known_by_literal(rx, s);
+  b.add_known_by_literal(x, s);
+  body := b.finish();
+  _same(_asked_text(&body, &ArrayList(Known).new()), "4:", "nothing asked");
+  mut(asked) := ArrayList(Known).new();
+  asked.push(Known(sub : x, sup : s, by_literal : true));
+  _same(_asked_text(&body, &asked), "4: 3>1", "one row");
 });
 test("§5.6 a borrow that no entry shows is a fault of the body", {
   mut(b) := _new(&t_unit());

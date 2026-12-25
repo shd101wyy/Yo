@@ -57,7 +57,7 @@
 { type_carries_origin, get_all_some_types, type_has_no_open_some, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
-{ positions, type_view, open_variables } :: import("../loans/relate.yo");
+{ StoresAsked, LiteralStores, positions, type_view, open_variables } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
 { Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, token_position } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
@@ -1280,8 +1280,11 @@ _trial_by_argument :: (fn(body : &Body, ensures(!trial || (body.locals.len() > u
 /// it is a trial, the literal bodies its walk reached, each as a body of its
 /// own. Under `YO_BORROW_FACTS` the loans pass judges each (`report_body`),
 /// and `loans` says which record of the checker's takes its half
-/// (`_give_half`).
-_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Option(String), ensures(g_counted >= old(g_counted))) -> unit)({
+/// (`_give_half`). A literal's body is judged before the body that holds it,
+/// and the result is what it asks of its literal, which that body needs;
+/// `.None` when it has no verdict.
+_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Option(String), ensures(g_counted >= old(g_counted))) -> Option(StoresAsked))({
+  (mut(stores) : Option(StoresAsked)) = .None;
   // No position of an earlier body's stop is read as this one's.
   _stale := unlowered_at_take();
   match(
@@ -1295,7 +1298,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
           if(borrow_facts_on(), {
             _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None);
           });
-          return(());
+          return(.None);
         }
       );
       // A trial's literals wait with it: an instance's walk reaches them again
@@ -1303,9 +1306,11 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
       // by an unresolved `Impl(...)` alone, and each is judged by its own.
       open_by := if(built.body.closed, String.new(), _open_reason(&built.body));
       trial := (_trial_by_argument(&built.body) || (open_by == "skipped: abstract trial"));
+      mut(literals) := ArrayList(LiteralStores).new();
       (mut(i) : usize) = usize(0);
       while(!trial && (i < built.literals.len()), i = (i + usize(1)), {
-        _lower_and_count(&built.literals(i), infos, loans);
+        asked := _lower_and_count(&built.literals(i), infos, loans);
+        match(built.literals(i).made_at, .Some(node) => literals.push(LiteralStores(node : node, asked : asked)), .None => ());
       });
       (mut(e) : usize) = usize(0);
       while(e < built.events.len(), e = (e + usize(1)), {
@@ -1351,12 +1356,13 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
               if(borrow_facts_on(), {
                 _give_half(&spec.root, loans, String.from("pass=skip:refused"), false, &Option(String).None);
               });
-              return(());
+              return(.None);
             }
           );
           _count(String.from("lowered"));
           if(borrow_facts_on(), {
-            half := report_body(&built.body, .Some(ctor_origin_param_names));
+            half := report_body(&built.body, .Some(ctor_origin_param_names), &literals);
+            stores = half.stores.clone();
             _give_half(&spec.root, loans, half.text.clone(), half.rejects, &half.detail);
           });
           if(g_drop_lines, {
@@ -1401,6 +1407,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
       }
     )
   );
+  stores
 });
 /// The hook of the module walk (`evaluate_anonymous_module_begin_exprs`):
 /// the statement `stmt` of a module was evaluated and, when it initializes a
@@ -1426,7 +1433,7 @@ yir_module_statement :: (fn(stmt : &AstExpr, ctx : &EvalContext, ensures(g_count
         borrowed_captures : ArrayList(u32).new(),
         std_path : ctx.std_path.clone()
       );
-      _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).None);
+      _asked := _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).None);
     },
     .Lost => {
       _fault(&String.from("module-statement"), stmt, &lost_statement_text(), &token_position(&ast_expr_token(stmt)));
@@ -1639,7 +1646,7 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     _count_none(&spec, String.from("skipped: mistyped body"));
     return(());
   });
-  _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).Some(enclosing_instance(ctx)));
+  _asked := _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).Some(enclosing_instance(ctx)));
 });
 export(YirMode, CountRow, yir_on, yir_set_mode, yir_mode, yir_keep_bodies, Kept, kept_key, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement);

@@ -22,7 +22,8 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, inside_pairs, slot_lends, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type } :: import("../../types/guards.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
@@ -101,7 +102,7 @@ derive(_Value, Clone);
 _OfVariable :: struct(slot : VariableSlot, is_ : VarId);
 derive(_OfVariable, Clone);
 /// The state of one derivation.
-_Derive :: struct(walk : TypeWalk, facts : Facts, variables : ArrayList(_OfVariable));
+_Derive :: struct(walk : TypeWalk, facts : Facts, variables : ArrayList(_OfVariable), literals : ArrayList(LiteralStores));
 _fault :: (fn(stmt : StmtId, why : DeriveFault, ensures(e.stmt.is_some())) -> (e : DeriveError))(DeriveError(stmt : .Some(stmt), why : why));
 _add_var :: (fn(vars : &mut _Vars, v : VarId, ensures(vars.len() >= old(vars.len()))) -> unit)(
   if(!vars.contains(&v), vars.push(v))
@@ -353,12 +354,12 @@ _ref :: (
 // An `aggregate`
 // ---------------------------------------------------------------------------
 /// The capture record `made` goes to the slot `into` its literal fills (§5.6):
-/// what the body may put from one capture into another is there from here on,
+/// what its body puts from one capture into another is there from here on,
 /// and an opaque slot's one position holds what every capture does.
-_fill_slot :: (fn(d : &mut _Derive, made : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+_fill_slot :: (fn(d : &mut _Derive, node : Option(ExprId), made : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
   record := match(positions(&mut d.walk, &made.view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
   slot := match(positions(&mut d.walk, &into.view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
-  stores := capture_stores(&record);
+  stores := literal_stores(&record, node, &d.literals);
   (mut(k) : usize) = usize(0);
   while(k < stores.len(), k = (k + usize(1)), {
     _pair_all(d, &made.at(stores(k).a), &made.at(stores(k).b), false, stmt);
@@ -418,7 +419,7 @@ _aggregate :: (
   if(_all_of(&made, usize(0)).len() != shown.len(), {
     return(.Err(_fault(stmt, .HiddenBorrow)));
   });
-  _fill_slot(d, &made, into, stmt)
+  _fill_slot(d, body.provenance(usize(stmt)).node, &made, into, stmt)
 });
 // ---------------------------------------------------------------------------
 // A `cast`
@@ -1512,9 +1513,9 @@ _union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps
 /// The facts of `body`, a body as the builder finishes it. `origin_params` gives
 /// the names of a type constructor's origin parameters (`type_walk_new`).
 derive_facts :: (
-  fn(body : &Body, origin_params : Option(OriginParamsFn), requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
+  fn(body : &Body, origin_params : Option(OriginParamsFn), literals : &ArrayList(LiteralStores), requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
 )({
-  mut(d) := _Derive(walk : type_walk_new(origin_params), facts : Facts.new(body), variables : ArrayList(_OfVariable).new());
+  mut(d) := _Derive(walk : type_walk_new(origin_params), facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : literals.clone());
   try(_locals(&mut d, body));
   (mut(s) : usize) = usize(0);
   while(s < body.stmts.len(), s = (s + usize(1)), {

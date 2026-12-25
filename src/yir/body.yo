@@ -896,7 +896,11 @@ derive(OriginKind, Copy, Clone, Eq(OriginKind));
 NamedOrigin :: struct(name : String, kind : OriginKind);
 derive(NamedOrigin, Clone);
 /// What the signature grants between two named origins: `sub ⊆ sup`.
-Known :: struct(sub : OriginId, sup : OriginId);
+/// `by_literal`: nothing makes the row true but the literal the body belongs
+/// to, by a flow between two of its captures, and it makes it only for the
+/// pairs the body asks for (LOAN_FACTS_PASS §5.6). A row that is also granted
+/// some other way is not one.
+Known :: struct(sub : OriginId, sup : OriginId, (by_literal : bool) ?= false);
 derive(Known, Copy, Clone, Eq(Known));
 /// What an origin position of a local's type is, when it is not an ordinary
 /// variable of the loans pass: a named origin of the signature (a
@@ -1968,6 +1972,19 @@ impl(
     ) -> unit
   )({
     self.body.signature.known.push(Known(sub : sub, sup : sup));
+  }),
+  /// Record `sub ⊆ sup` between two captures, which the literal makes true
+  /// where the body asks for it (`Known.by_literal`).
+  add_known_by_literal : (
+    fn(
+      self : &mut Self,
+      sub : OriginId,
+      sup : OriginId,
+      requires((usize(sub) < self.body.signature.origins.len()) && (usize(sup) < self.body.signature.origins.len())),
+      ensures(self.body.signature.known.len() == (old(self.body.signature.known.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.body.signature.known.push(Known(sub : sub, sup : sup, by_literal : true));
   }),
   /// Say that origin position `position` of local `local`'s type is the
   /// named origin `origin` (`PositionRow`).

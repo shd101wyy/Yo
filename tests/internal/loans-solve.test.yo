@@ -41,6 +41,7 @@
   Reason,
   Stmt,
   TypeArg,
+  Known,
   Linkage,
   Provenance,
   prov
@@ -328,7 +329,7 @@ _run :: (fn(built : &_Built, switches : Switches) -> Verdict)(
     .Err(why) => {
       println(&why);
       assert(false, "the facts of a test do not fit its body");
-      Verdict(entries : ArrayList(Entry).new(), solved_twice : false)
+      Verdict(entries : ArrayList(Entry).new(), solved_twice : false, asked : ArrayList(Known).new())
     }
   )
 );
@@ -1276,6 +1277,92 @@ _made_one :: (fn(known : bool) -> _Built)({
   c.at(u32(3));
   c.ret();
   c.done()
+});
+/// What the body of a literal does with its captures `a`, `b` and `s`, each
+/// under an origin of its own; the literal can make `'a ⊆ 's`, `'b ⊆ 's`,
+/// `'s ⊆ 'a` and `'s ⊆ 'b` true.
+_Mixes :: enum(
+  /// Nothing.
+  Nothing,
+  /// `s = a`, by a local, where a branch goes one way.
+  Branch,
+  /// `s = a`, on the second turn of a loop: the local that is stored is given
+  /// `a` after the store.
+  Turn,
+  /// The local held `b` once, and is given `a` before the store.
+  Again,
+  /// `s` and `a` are made one.
+  One,
+  /// `s = a`, where the signature grants that without the literal.
+  Granted
+);
+derive(_Mixes, Copy, Clone, Eq(_Mixes));
+_mixes :: (fn(how : _Mixes) -> _Built)({
+  mut(c) := _C.new("mixes", BodyKind.Closure, u32(0));
+  on := c.local(LocalKind.Param, "on", u32(0));
+  captures := c.local(LocalKind.Captures, "captures", u32(3));
+  t := c.local(LocalKind.Named, "t", u32(1));
+  a := c.origin("a", OriginKind.Capture, captures, u32(0));
+  b := c.origin("b", OriginKind.Capture, captures, u32(1));
+  s := c.origin("s", OriginKind.Capture, captures, u32(2));
+  if(how == _Mixes.Granted, c.b.add_known(a, s), c.b.add_known_by_literal(a, s));
+  c.b.add_known_by_literal(b, s);
+  c.b.add_known_by_literal(s, a);
+  c.b.add_known_by_literal(s, b);
+  whole := c.whole(captures);
+  from_a := c.field(whole, u32(0));
+  from_b := c.field(whole, u32(1));
+  into_s := c.field(whole, u32(2));
+  yes := c.label();
+  no := c.label();
+  c.at(u32(1));
+  given := c.cp(t, if((how == _Mixes.Nothing) || (how == _Mixes.Turn) || (how == _Mixes.Again), from_b, from_a));
+  c.flow(given, _p(captures, if((how == _Mixes.Nothing) || (how == _Mixes.Turn) || (how == _Mixes.Again), u32(1), u32(0))), _p(t, u32(0)));
+  cond(
+    (how == _Mixes.Nothing) => (),
+    (how == _Mixes.One) => c.equal(given, _p(captures, u32(0)), _p(captures, u32(2))),
+    (how == _Mixes.Turn) => {
+      c.loop_open();
+      c.bind(no);
+      c.at(u32(2));
+      kept := c.mv_at(into_s, t);
+      c.flow(kept, _p(t, u32(0)), _p(captures, u32(2)));
+      c.at(u32(3));
+      next := c.cp(t, from_a);
+      c.flow(next, _p(captures, u32(0)), _p(t, u32(0)));
+      c.branch(on, no, yes);
+      c.loop_close();
+      c.bind(yes);
+    },
+    true => {
+      if(how == _Mixes.Again, {
+        c.at(u32(2));
+        next := c.cp(t, from_a);
+        c.flow(next, _p(captures, u32(0)), _p(t, u32(0)));
+      });
+      c.branch(on, yes, no);
+      c.bind(yes);
+      c.at(u32(3));
+      kept := c.mv_at(into_s, t);
+      c.flow(kept, _p(t, u32(0)), _p(captures, u32(2)));
+      c.bind(no);
+    }
+  );
+  c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// What a body asks of its literal, `sub<sup` by name.
+_asked :: (fn(built : &_Built) -> String)({
+  verdict := _run(built, Switches.all());
+  assert(verdict.entries.is_empty(), "a store the literal can make true is refused");
+  mut(text) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < verdict.asked.len(), i = (i + usize(1)), {
+    row := verdict.asked(i);
+    text.push_str(`${built.body.signature.origins(usize(row.sub)).name}<${built.body.signature.origins(usize(row.sup)).name} `.as_str());
+  });
+  text
 });
 /// The old value's save (§5.3), with a loan the right side takes through
 /// the place being assigned (`w = { q = &w.*.f0; … }`):
@@ -2525,4 +2612,12 @@ test("loans solve: pick is accepted, and is solved twice", {
   built := _pick();
   assert(_accepted(&built), "pick is refused");
   assert(_twice(&built), "pick is not solved twice");
+});
+test("§5.6 a literal's body asks its literal for what it puts from one capture into another, and for nothing else", {
+  assert(_asked(&_mixes(_Mixes.Nothing)) == "", "a body that stores nothing asks for something");
+  assert(_asked(&_mixes(_Mixes.Branch)) == "a<s ", "a store under a branch");
+  assert(_asked(&_mixes(_Mixes.Turn)) == "b<s a<s ", "a store on the second turn of a loop");
+  assert(_asked(&_mixes(_Mixes.Again)) == "a<s ", "what the stored local held before is not stored");
+  assert(_asked(&_mixes(_Mixes.One)) == "a<s s<a ", "two captures made one");
+  assert(_asked(&_mixes(_Mixes.Granted)) == "", "what the signature grants is not the literal's");
 });

@@ -302,6 +302,11 @@ BodySpec :: struct(
   /// where `func_value` is a stand-in made for the evaluation of the body.
   /// None where `func_value` is the function itself (a literal's).
   (signature_fn : Option(String)) ?= .None,
+  /// The node whose value a literal's body is the body of, as the statement
+  /// that makes its capture record names it: the literal, or the
+  /// `io.async(…)`, `gen(…)` or `coro(…)` around it. What the body asks of its
+  /// captures goes back to that statement (`LiteralStores`).
+  (made_at : Option(ExprId)) ?= .None,
   /// The body is a `logic` function's or a `lemma`'s: it never runs, so no
   /// clause of its signature does (`declare_clauses`, lowered.yo).
   (erased : bool) ?= false,
@@ -1608,7 +1613,8 @@ impl(
   /// what `s` leads to, and the literal makes that true where it is made.
   /// A pair grants nothing where a position has no named row, where the
   /// second origin is `'static` (it holds everything already), or where the
-  /// two origins are one; a relation is entered once.
+  /// two origins are one; a relation is entered once. The literal makes only
+  /// the rows the body asks for true (`Known.by_literal`).
   _enter_capture_stores : (
     fn(
       self : &mut Self,
@@ -1618,15 +1624,16 @@ impl(
       ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()), self.b.body.positions.len() == old(self.b.body.positions.len()))
     ) -> unit
   )({
-    self._grant(l, &capture_stores(table));
+    self._grant(l, &capture_stores(table), true);
   }),
   /// For each of `pairs`, positions of the local `l`: the origin at `a` is known
-  /// to be held at `b`.
+  /// to be held at `b`. `by_literal`: `Known.by_literal`.
   _grant : (
     fn(
       self : &mut Self,
       l : LocalId,
       pairs : &ArrayList(PositionPair),
+      by_literal : bool,
       requires(usize(l) < self.b.body.locals.len()),
       ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()), self.b.body.positions.len() == old(self.b.body.positions.len()))
     ) -> unit
@@ -1638,9 +1645,8 @@ impl(
         .Some(.Named(sub)) => match(
           self._row_of(l, pairs(i).b),
           .Some(.Named(sup)) => {
-            granted := Known(sub : sub, sup : sup);
-            if((sub != sup) && (self.b.body.signature.origins(usize(sup)).kind != OriginKind.Static) && !self.b.body.signature.known.contains(&granted), {
-              self.b.add_known(sub, sup);
+            if((sub != sup) && (self.b.body.signature.origins(usize(sup)).kind != OriginKind.Static), {
+              self._know(sub, sup, by_literal);
             });
           },
           _ => ()
@@ -1648,6 +1654,28 @@ impl(
         _ => ()
       );
     });
+  }),
+  /// `sub ⊆ sup` is known: a row for it, once. A row that only the literal
+  /// made true is an ordinary one from the first other grant on.
+  _know : (
+    fn(
+      self : &mut Self,
+      sub : OriginId,
+      sup : OriginId,
+      by_literal : bool,
+      requires((usize(sub) < self.b.body.signature.origins.len()) && (usize(sup) < self.b.body.signature.origins.len())),
+      ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()))
+    ) -> unit
+  )({
+    (mut(i) : usize) = usize(0);
+    while(i < self.b.body.signature.known.len(), i = (i + usize(1)), {
+      row := self.b.body.signature.known(i);
+      if((row.sub == sub) && (row.sup == sup), {
+        self.b.body.signature.known(i).by_literal = (row.by_literal && by_literal);
+        return(());
+      });
+    });
+    if(by_literal, self.b.add_known_by_literal(sub, sup), self.b.add_known(sub, sup));
   }),
   /// What stands inside a reference in the type of the parameter `l`, read from
   /// its slot `sig`, is held at that reference too (`inside_pairs`): `xs :
@@ -1666,7 +1694,7 @@ impl(
     // (`enter_param_origins`).
     declared := match(positions(&mut self.types, &slot), .Ok(t) => t.positions.len(), .Err(_) => usize(0));
     own := match(positions(&mut self.types, &type_view(&self.b.body.locals(usize(l)).ty)), .Ok(t) => t.positions.len(), .Err(_) => usize(0));
-    if(declared == own, self._grant(l, &pairs));
+    if(declared == own, self._grant(l, &pairs, false));
     .Ok(())
   }),
   /// What the bounds of the type variables let the body put from one into
@@ -1681,8 +1709,8 @@ impl(
         self.origin_ids.get(&_variable_key(&pairs(i).from)).copied(),
         .Some(sub) => match(
           self.origin_ids.get(&_variable_key(&pairs(i).into)).copied(),
-          .Some(sup) => if((sub != sup) && !self.b.body.signature.known.contains(&Known(sub : sub, sup : sup)), {
-            self.b.add_known(sub, sup);
+          .Some(sup) => if(sub != sup, {
+            self._know(sub, sup, false);
           }),
           .None => ()
         ),

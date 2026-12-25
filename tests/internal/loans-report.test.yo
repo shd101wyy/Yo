@@ -20,8 +20,8 @@
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { t_reference } :: import("../../src/types/definitions.yo");
 { t_usize, t_unit, t_some_t } :: import("../../src/types/creators.yo");
-{ Body, BodyKey, BodyKind, BodyBuilder, LocalKind, Step, Operand, Rvalue, Stmt, DropWhy, SuspendKind, Reason, prov, prov_synth } :: import("../../src/yir/body.yo");
-{ OriginParamsFn } :: import("../../src/evaluator/loans/relate.yo");
+{ Known, Body, BodyKey, BodyKind, BodyBuilder, LocalKind, Step, Operand, Rvalue, Stmt, DropWhy, SuspendKind, Reason, prov, prov_synth } :: import("../../src/yir/body.yo");
+{ OriginParamsFn, LiteralStores } :: import("../../src/evaluator/loans/relate.yo");
 { Rule, Switches, Code, Entry } :: import("../../src/evaluator/loans/solve.yo");
 { Judgement, PassHalf, judge, pass_half, switches_without, shown_facts, report_body, drop_lines } :: import("../../src/evaluator/loans/report.yo");
 /// The token at `row`:`column` (both from 1) of `t.yo`.
@@ -98,7 +98,7 @@ _two :: (fn(shape : Shape) -> Body)({
 });
 _half :: (fn(shape : Shape, switches : Switches) -> PassHalf)({
   body := _two(shape);
-  pass_half(&judge(&body, Option(OriginParamsFn).None, switches, false))
+  pass_half(&judge(&body, Option(OriginParamsFn).None, &ArrayList(LiteralStores).new(), switches, false))
 });
 _is :: (fn(half : &PassHalf, text : &(str, static), rejects : bool, what : &(str, static)) -> unit)({
   if(half.text != text, {
@@ -120,10 +120,10 @@ test("loans report: an ablation run names its rules, and a name that is no rule 
 });
 test("loans report: an ablation run names the rules a body needs, and no other run does", {
   body := _two(Shape.Conflict);
-  half := pass_half(&judge(&body, Option(OriginParamsFn).None, Switches.all(), true));
+  half := pass_half(&judge(&body, Option(OriginParamsFn).None, &ArrayList(LiteralStores).new(), Switches.all(), true));
   _is(&half, "pass=E0911@t.yo:4:8:C1 needs=H1,C1", true, "the conflict needs the loan (H1) and the conflict rule (C1)");
   accepted := _two(Shape.Accepted);
-  _is(&pass_half(&judge(&accepted, Option(OriginParamsFn).None, Switches.all(), true)), "pass=ACCEPT", false, "an accepted body that no rule's absence changes");
+  _is(&pass_half(&judge(&accepted, Option(OriginParamsFn).None, &ArrayList(LiteralStores).new(), Switches.all(), true)), "pass=ACCEPT", false, "an accepted body that no rule's absence changes");
 });
 test("loans report: the lines no path reaches are listed, since the solver did not judge them", {
   _is(&_half(Shape.DeadCode, Switches.all()), "pass=ACCEPT unreached=t.yo:9", false, "a read after the return");
@@ -145,7 +145,7 @@ test("loans report: an entry the solver marks as a follow-on is written with `+`
   entries.push(Entry(code : Code.E0911, token : _tok(u32(4), u32(5)), rule : Rule.C1, stmt : u32(3), follow_on : false, ends : .None));
   entries.push(Entry(code : Code.E0923, token : _tok(u32(7), u32(5)), rule : Rule.N1, stmt : u32(6), follow_on : true, ends : .None));
   entries.push(Entry(code : Code.E0923, token : _tok(u32(8), u32(5)), rule : Rule.N1, stmt : u32(7), follow_on : false, ends : .None));
-  half := pass_half(&Judgement.Judged(entries : entries, unreached : ArrayList(String).new(), needs : ArrayList(Rule).new()));
+  half := pass_half(&Judgement.Judged(entries : entries, unreached : ArrayList(String).new(), needs : ArrayList(Rule).new(), asked : ArrayList(Known).new()));
   _is(
     &half,
     "pass=E0923@t.yo:3:5:N1 pass-then=E0911@t.yo:4:5:C1 pass-then=E0923@t.yo:7:5:N1+ pass-then=E0923@t.yo:8:5:N1",
@@ -155,7 +155,7 @@ test("loans report: an entry the solver marks as a follow-on is written with `+`
 });
 test("loans report: the hook's entry reads the knobs, which are unset here", {
   body := _two(Shape.Conflict);
-  _is(&report_body(&body, Option(OriginParamsFn).None), "pass=E0911@t.yo:4:8:C1", true, "every rule on and no ablation");
+  _is(&report_body(&body, Option(OriginParamsFn).None, &ArrayList(LiteralStores).new()), "pass=E0911@t.yo:4:8:C1", true, "every rule on and no ablation");
 });
 /// A body that suspends while `x` is held, and then drops it:
 ///
@@ -211,11 +211,11 @@ test("loans report: a body's drop lines name where it ends the process, and say 
   assert(!drop_lines(&_held()).contains(" never "), "a body that returns is said never to");
 });
 test("loans report: the facts a body's verdict came from are printed under the body's key and name", {
-  text := shown_facts(&_two(Shape.Conflict), Option(OriginParamsFn).None);
+  text := shown_facts(&_two(Shape.Conflict), Option(OriginParamsFn).None, &ArrayList(LiteralStores).new());
   println(&text);
   assert(text.starts_with("[loan-facts-show] t.yo:1:1#1 two\nL0 s"), "the first line names the body, and its first loan follows");
   assert(text.contains("\nL1 s"), "the second `&mut` is a loan of its own");
-  open := shown_facts(&_two(Shape.NotLowered), Option(OriginParamsFn).None);
+  open := shown_facts(&_two(Shape.NotLowered), Option(OriginParamsFn).None, &ArrayList(LiteralStores).new());
   println(&open);
   assert(open.starts_with("[loan-facts-show] t.yo:1:1#1 two\n") && !open.contains("\nL0 s"), "a body the derivation refuses shows the reason, not facts");
 });

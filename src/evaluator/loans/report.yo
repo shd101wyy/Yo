@@ -73,11 +73,11 @@
 { ArrayList } :: import("std/collections/array-list");
 { env } :: import("std/env");
 { eprint } :: import("std/fmt");
-{ Body, Phase, LocalKind, token_position } :: import("../../yir/body.yo");
+{ Body, Known, OriginId, OriginKind, Phase, LocalKind, token_position } :: import("../../yir/body.yo");
 { build_graph } :: import("../../yir/graph.yo");
 { LiveMode, liveness, live_across } :: import("../../yir/liveness.yo");
 { place_text, local_kind_name, drop_why_name, reason_name } :: import("../../yir/dump.yo");
-{ OriginParamsFn } :: import("./relate.yo");
+{ OriginParamsFn, PositionPair, StoresAsked, LiteralStores, type_walk_new, type_view, positions, capture_stores } :: import("./relate.yo");
 { facts_text } :: import("./facts.yo");
 { DeriveFault, derive_error_text, derive_facts } :: import("./derive.yo");
 { Rule, rule_name, all_rules, Switches, code_text, Entry, solve } :: import("./solve.yo");
@@ -99,9 +99,9 @@ derive(Skip, Clone);
 /// What the pass says of one body: its rejections in program order (none:
 /// it is accepted) and the lines of the statements no path reaches, or why
 /// it has no verdict. `needs` is filled by an ablation run alone: the rules
-/// that change the entries when they are switched off.
+/// that change the entries when they are switched off. `asked`: `Verdict.asked`.
 Judgement :: enum(
-  Judged(entries : ArrayList(Entry), unreached : ArrayList(String), needs : ArrayList(Rule)),
+  Judged(entries : ArrayList(Entry), unreached : ArrayList(String), needs : ArrayList(Rule), asked : ArrayList(Known)),
   Skipped(why : Skip)
 );
 derive(Judgement, Clone);
@@ -158,9 +158,10 @@ _same_entries :: (fn(a : &ArrayList(Entry), b : &ArrayList(Entry), ensures(!same
 });
 /// Run the pass over `body` with `switches`. With `ablate` it is solved
 /// again with each rule that is on switched off in turn, and the rules
-/// that change its entries are kept (§8.3).
+/// that change its entries are kept (§8.3). `literals`: what the bodies of the
+/// literals in `body` ask of them (`literal_stores`).
 judge :: (
-  fn(body : &Body, origin_params : Option(OriginParamsFn), switches : Switches, ablate : bool, ensures(match(&j, .Judged(entries, _, needs) => ((entries.is_empty() || (body.stmts.len() > usize(0))) && (ablate || needs.is_empty())), .Skipped(_) => true))) -> (j : Judgement)
+  fn(body : &Body, origin_params : Option(OriginParamsFn), literals : &ArrayList(LiteralStores), switches : Switches, ablate : bool, ensures(match(&j, .Judged(entries, _, needs, _) => ((entries.is_empty() || (body.stmts.len() > usize(0))) && (ablate || needs.is_empty())), .Skipped(_) => true))) -> (j : Judgement)
 )({
   if(!body.closed, {
     return(.Skipped(why : Skip.Open));
@@ -169,7 +170,7 @@ judge :: (
     return(.Skipped(why : Skip.NotBuilt));
   });
   facts := match(
-    derive_facts(body, origin_params),
+    derive_facts(body, origin_params, literals),
     .Ok(found) => found,
     .Err(e) => {
       return(.Skipped(why : Skip.Facts(word : String.from(_fault_word(&e.why)), text : derive_error_text(&e))));
@@ -192,7 +193,7 @@ judge :: (
           });
         });
       });
-      .Judged(entries : verdict.entries.clone(), unreached : _unreached(body), needs : needs)
+      .Judged(entries : verdict.entries.clone(), unreached : _unreached(body), needs : needs, asked : verdict.asked.clone())
     },
     .Err(why) => .Skipped(why : Skip.Misfit(why : why))
   )
@@ -216,14 +217,16 @@ _fault_word :: (fn(fault : &DeriveFault) -> &(str, static))(
 );
 /// The pass's half of a line. `rejects`: the pass has an entry, so the line
 /// is printed even when the checker recorded nothing. `detail`: the whole
-/// reason of a skip, which does not fit a word of the line.
-PassHalf :: struct(text : String, rejects : bool, detail : Option(String));
+/// reason of a skip, which does not fit a word of the line. `stores`: in a
+/// literal's body with a verdict, what it asks of its literal
+/// (`stores_asked`).
+PassHalf :: struct(text : String, rejects : bool, detail : Option(String), (stores : Option(StoresAsked)) ?= .None);
 derive(PassHalf, Clone);
 /// Write the half of `j`.
 pass_half :: (fn(j : &Judgement, ensures(half.text.starts_with("pass=") && (!half.rejects || half.detail.is_none()))) -> (half : PassHalf))(
   match(
     j,
-    .Judged(entries, unreached, needs) => {
+    .Judged(entries, unreached, needs, _) => {
       mut(text) := String.from("pass=");
       if(entries.is_empty(), {
         text.push_str("ACCEPT");
@@ -308,10 +311,10 @@ switches_without :: (fn(names : &String, ensures(match(&r, .Ok(s) => ((names.len
 /// The facts of `body` as `YO_BORROW_FACTS_SHOW` prints them: a line that
 /// names the body by its key and its name, then the facts one a line
 /// (`facts_text`), or the reason the derivation gave none.
-shown_facts :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures(text.starts_with("[loan-facts-show] ") && text.ends_with("\n"))) -> (text : String))({
+shown_facts :: (fn(body : &Body, origin_params : Option(OriginParamsFn), literals : &ArrayList(LiteralStores), ensures(text.starts_with("[loan-facts-show] ") && text.ends_with("\n"))) -> (text : String))({
   mut(text) := `[loan-facts-show] ${token_position(&body.key.at)}#${body.key.root} ${body.name}\n`;
   match(
-    derive_facts(body, origin_params),
+    derive_facts(body, origin_params, literals),
     .Ok(facts) => text.push_str(facts_text(body, &facts).as_str()),
     .Err(e) => {
       text.push_str(derive_error_text(&e).as_str());
@@ -320,6 +323,61 @@ shown_facts :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures
   );
   text
 });
+/// The pairs of `capture_stores` that the literal of `body` has to make true,
+/// as positions of its capture record: those `asked` has, and those that
+/// `Signature.known` does not leave to the literal's word: two positions of
+/// one origin, or one with none. A store into `static` needs no flow: the
+/// body that makes one is refused. `.None` when the body has no capture
+/// record or the record's type cannot be read.
+stores_asked :: (
+  fn(body : &Body, origin_params : Option(OriginParamsFn), asked : &ArrayList(Known), ensures(stores.is_none() || body.signature.captures.is_some())) -> (stores : Option(StoresAsked))
+)({
+  l := match(body.signature.captures, .Some(found) => found, .None => return(.None));
+  mut(walk) := type_walk_new(origin_params);
+  record := match(positions(&mut walk, &type_view(&body.locals(usize(l)).ty)), .Ok(t) => t, .Err(_) => return(.None));
+  mut(origins) := ArrayList(Option(OriginId)).new();
+  (mut(i) : usize) = usize(0);
+  while(i < record.positions.len(), i = (i + usize(1)), {
+    origins.push(.None);
+  });
+  i = usize(0);
+  while(i < body.positions.len(), i = (i + usize(1)), {
+    row := body.positions(i);
+    if((row.local == l) && (usize(row.position) < origins.len()), {
+      match(
+        row.what,
+        .Named(origin) => {
+          origins(usize(row.position)) = .Some(origin);
+        },
+        .Bound(_) => ()
+      );
+    });
+  });
+  every := capture_stores(&record);
+  mut(pairs) := ArrayList(PositionPair).new();
+  i = usize(0);
+  while(i < every.len(), i = (i + usize(1)), {
+    wanted := match(
+      origins(every(i).a),
+      .Some(sub) => match(
+        origins(every(i).b),
+        .Some(sup) => {
+          mine := Known(sub : sub, sup : sup, by_literal : true);
+          cond(
+            body.signature.known.contains(&mine) => asked.contains(&mine),
+            true => (body.signature.origins(usize(sup)).kind != OriginKind.Static)
+          )
+        },
+        .None => true
+      ),
+      .None => true
+    );
+    if(wanted, {
+      pairs.push(every(i));
+    });
+  });
+  .Some(StoresAsked(positions : record.positions.len(), pairs : pairs))
+});
 /// The pass's half for `body`, as the hook asks for it under
 /// `YO_BORROW_FACTS`: every rule on but those `YO_BORROW_FACTS_OFF` names
 /// (`H3,rule-3`), and with `YO_BORROW_FACTS_ABLATE` the rules the body
@@ -327,13 +385,18 @@ shown_facts :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures
 /// misspelled run is not read as a run. `YO_BORROW_FACTS_SHOW=<name>`
 /// prints the facts of each closed body of that name first (`*`: of every
 /// body), which is how a verdict is traced to the facts it came from.
-report_body :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures(half.text.starts_with("pass="))) -> (half : PassHalf))({
+report_body :: (fn(body : &Body, origin_params : Option(OriginParamsFn), literals : &ArrayList(LiteralStores), ensures(half.text.starts_with("pass="))) -> (half : PassHalf))({
   if(body.closed && (body.phase == Phase.Built) && ((g_show == String.from("*")) || (!g_show.is_empty() && (g_show == body.name))), {
-    eprint(&shown_facts(body, origin_params));
+    eprint(&shown_facts(body, origin_params, literals));
   });
   match(
     switches_without(&g_off),
-    .Ok(switches) => pass_half(&judge(body, origin_params, switches, g_ablate)),
+    .Ok(switches) => {
+      j := judge(body, origin_params, literals, switches, g_ablate);
+      mut(half) := pass_half(&j);
+      half.stores = match(&j, .Judged(_, _, _, asked) => stores_asked(body, origin_params, asked), .Skipped(_) => .None);
+      half
+    },
     .Err(why) => PassHalf(text : String.from("pass=skip:knob"), rejects : false, detail : .Some(why))
   )
 });
@@ -424,4 +487,4 @@ drop_lines :: (fn(body : &Body, requires(body.provenance.len() == body.stmts.len
   });
   text
 });
-export(Skip, Judgement, PassHalf, judge, pass_half, switches_without, shown_facts, report_body, drop_lines);
+export(Skip, Judgement, PassHalf, judge, pass_half, switches_without, shown_facts, stores_asked, report_body, drop_lines);

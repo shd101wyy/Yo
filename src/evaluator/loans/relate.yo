@@ -50,6 +50,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
+{ ExprId } :: import("../../expr.yo");
 { TypeValue, SharedList, is_origin_kind, is_static_origin, t_origin_elided, t_origin_static, t_reference, t_reference_with_origin } :: import("../../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell, struct_final_type_arguments, enum_final_recorded_args, is_substituted_shell } :: import("../../types/creators.yo");
 { cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_some_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
@@ -1681,7 +1682,8 @@ _is_exclusive :: (fn(p : &Position, ensures(!r || p.invariant)) -> (r : bool))(p
 /// What the body of a literal may put from one of its captures into another
 /// (LOAN_FACTS_PASS §5.6), `record` the positions of its capture record: for
 /// each pair, what the first position holds may be at the second. The body has
-/// it as `known`, and the literal makes it true by a flow, for the same pairs.
+/// it as `known`, and the literal makes the pairs the body asks for true by a
+/// flow (`literal_stores`).
 ///
 /// - A store goes to an invariant position; the pointee of a `&` is not written.
 /// - The own position of a `&mut` is no source: the closure lends it again at
@@ -1706,6 +1708,56 @@ capture_stores :: (
     });
   });
   pairs
+});
+/// What a literal's body puts from one of its captures into another: the pairs
+/// of `capture_stores` it asks its literal for. `positions` is how many
+/// positions the capture record has.
+StoresAsked :: struct(positions : usize, pairs : ArrayList(PositionPair));
+derive(StoresAsked, Clone);
+/// What the body of the literal at `node` (`BodySpec.made_at`) asks. `.None`:
+/// that body has no verdict, so nothing says that it leaves a pair out.
+LiteralStores :: struct(node : ExprId, asked : Option(StoresAsked));
+derive(LiteralStores, Clone);
+/// The flows that the literal at `node` makes between its captures, `record`
+/// the positions of its capture record: the pairs its body asks for, and every
+/// pair of `capture_stores` when `literals` does not say which those are. A
+/// node that is lowered twice has two bodies, and both ask.
+literal_stores :: (
+  fn(record : &TypePositions, node : Option(ExprId), literals : &ArrayList(LiteralStores), ensures(pairs.is_empty() || (record.positions.len() > usize(1)))) -> (pairs : ArrayList(PositionPair))
+)({
+  every := capture_stores(record);
+  mut(asked) := ArrayList(PositionPair).new();
+  (mut(said) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < literals.len(), i = (i + usize(1)), {
+    if(node == Option(ExprId).Some(literals(i).node), {
+      match(
+        literals(i).asked.clone(),
+        .Some({ positions : count, pairs }) => {
+          if(count != record.positions.len(), {
+            return(every);
+          });
+          said = true;
+          (mut(k) : usize) = usize(0);
+          while(k < pairs.len(), k = (k + usize(1)), {
+            asked.push(pairs(k));
+          });
+        },
+        .None => return(every)
+      );
+    });
+  });
+  if(!said, {
+    return(every);
+  });
+  mut(kept) := ArrayList(PositionPair).new();
+  (mut(k) : usize) = usize(0);
+  while(k < every.len(), k = (k + usize(1)), {
+    if(asked.contains(&every(k)), {
+      kept.push(every(k));
+    });
+  });
+  kept
 });
 /// Whether a closure's one position is only to hold what position `at` of its
 /// capture record holds, and not to be one with it: nothing gets to `at` while
@@ -2804,5 +2856,5 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
   });
   .Ok(TypePart(ty : Rc.clone(found.node.*.ty), positions : own, holders : holders))
 });
-export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, BoundFlow, BoundCall, VariableFlow, TypeView, TypePart, OriginParamsFn, TypeWalk);
-export(type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, is_exclusive_capture, relate, part, shape_error_text);
+export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, StoresAsked, LiteralStores, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, BoundFlow, BoundCall, VariableFlow, TypeView, TypePart, OriginParamsFn, TypeWalk);
+export(type_walk_new, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, is_exclusive_capture, relate, part, shape_error_text);
