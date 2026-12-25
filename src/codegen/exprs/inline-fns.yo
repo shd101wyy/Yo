@@ -434,34 +434,21 @@ _arg_is_unit :: (fn(expr : &AstExpr, i : usize, context : &FunctionGenerationCon
     .None => false
   )
 );
-/// The operands of a builtin whose `unit` result touches no memory, kept
-/// for their effects: `((void)(a), (void)(b))`. An operand that emits no C
-/// (a unit value) is skipped; with none left, the call emits no C either,
-/// like every other unit expression.
-_void_effects :: (fn(args : &ArrayList(String)) -> String)({
-  parts := ArrayList(String).new();
+/// Run the operands of a builtin whose `unit` result touches no memory, for
+/// their effects: one `(void)(a);` statement each. An operand that emits no C
+/// (a unit value) is skipped. The call itself then emits no C, like every
+/// other unit expression: as an argument it is the placeholder byte of a
+/// `unit` parameter, where a `void` expression is not C
+/// (issues/fixed/2026-12-25-a-unit-read-through-a-pointer-is-a-void-c-argument.md).
+_run_for_effects :: (fn(args : &ArrayList(String), indent : &String, context : &mut FunctionGenerationContext, ensures(r.len() == usize(0))) -> (r : String))({
   i := usize(0);
   while(i < args.len(), i = (i + usize(1)), {
     a := _a(args, i);
     if(a.len() > usize(0), {
-      parts.push(`(void)(${a})`);
+      context.base.emitter.emit_string_line(`${indent}(void)(${a});`);
     });
   });
-  cond(
-    (parts.len() == usize(0)) => String.from(""),
-    true => {
-      out := String.from("(");
-      j := usize(0);
-      while(j < parts.len(), j = (j + usize(1)), {
-        if(j > usize(0), {
-          out.push_str(", ");
-        });
-        out.push_str(_a(&parts, j).as_str());
-      });
-      out.push_str(")");
-      out
-    }
-  )
+  String.new()
 });
 /// Whether `__yo_as`'s source operand is a tagged (non-simple) enum.
 _as_source_is_tagged_enum :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> bool)(
@@ -569,7 +556,7 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
     // value emits no C), so the move reads nothing: only the pointer operand
     // is evaluated.
     (function_name.* == BF_YO_PTR_READ) => cond(
-      match(context.base.get_expr_info(expr), .Some(rei) => is_unit_type(&rei.ty()), .None => false) => _void_effects(args),
+      match(context.base.get_expr_info(expr), .Some(rei) => is_unit_type(&rei.ty()), .None => false) => _run_for_effects(args, indent, context),
       true => {
         out := String.from("(*(");
         out.push_str(_a(args, usize(0)).as_str());
@@ -581,7 +568,7 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
     // not dropped, so it must have been moved out (or never initialized). A
     // `unit` value writes nothing; both operands are still evaluated.
     (function_name.* == BF_YO_PTR_WRITE) => cond(
-      _arg_is_unit(expr, usize(1), context) => _void_effects(args),
+      _arg_is_unit(expr, usize(1), context) => _run_for_effects(args, indent, context),
       true => {
         out := String.from("(*(");
         out.push_str(_a(args, usize(0)).as_str());
