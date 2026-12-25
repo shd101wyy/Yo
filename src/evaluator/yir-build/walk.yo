@@ -304,6 +304,13 @@ BodySpec :: struct(
 derive(BodySpec, Clone);
 /// The key in `Lower.origin_ids` of a type variable's position.
 _variable_key :: (fn(slot : &VariableSlot, ensures(key.len() > slot.id.len())) -> (key : String))(`variable ${slot.id}.${slot.at}`);
+/// Whether the parser or the evaluator minted the variable `v`
+/// (`__yo_tpl_<n>`, `__yo_try_s_<n>`, `__yo_contract_ret_<n>`,
+/// `__yo_contract_old_<n>`, `__yo_discard_<n>`, `__yo_pin_<n>`): its name is
+/// in the `__yo_` namespace and the lexer did not make its binder's token
+/// (`TokenData.written`), the fact E0407 is judged by. The prefix alone is
+/// not the test: std may bind a `__yo_` name it wrote.
+is_minted :: (fn(v : &Variable, ensures(!minted || !v.*.*.token.*.written)) -> (minted : bool))(v.*.*.name.starts_with("__yo_") && !v.*.*.token.*.written);
 /// The lowering context of one body.
 ///
 /// - `b` is the body under construction. A family interns through it and
@@ -376,6 +383,10 @@ Lower :: struct(
   /// locals: what `result_unions` reads to say what the result holds.
   param_tables : ArrayList(TypePositions),
   param_locals : ArrayList(LocalId),
+  /// The locals of the variables the evaluator minted (`is_minted`), by the
+  /// variable's name: such a local has no name in the body, and an origin
+  /// that spells the name still means it (`_local_named`).
+  minted : HashMap(String, LocalId),
   /// The parameters `declare_param` added whose rows are not entered yet,
   /// each with its slot in the function type (`enter_param_rows`).
   pending_params : ArrayList(LocalId),
@@ -635,6 +646,7 @@ impl(
       foreign : HashMap(String, Option(OriginId)).new(),
       param_tables : ArrayList(TypePositions).new(),
       param_locals : ArrayList(LocalId).new(),
+      minted : HashMap(String, LocalId).new(),
       pending_params : ArrayList(LocalId).new(),
       pending_slots : ArrayList(TypeValue).new(),
       static_slots : ArrayList(String).new(),
@@ -782,6 +794,14 @@ impl(
   ///
   /// A variable declared twice is a fault: a loop body lowered once declares
   /// each of its locals once.
+  ///
+  /// A name the program did not write is no name of the body: a variable
+  /// the parser or the evaluator minted (`is_minted`) gets a local with no
+  /// name, `hidden` where it would be `named` (`_add_declared`), and the
+  /// rows of a local whose type the program did not write
+  /// (`declare_inferred`). A counter in a name would make two dumps of one
+  /// program differ, and a minted local with a name would be read as a
+  /// written position by the bound rows.
   declare : (
     fn(
       self : &mut Self,
@@ -796,10 +816,35 @@ impl(
       return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
     });
     ty := variable_slot_type(v);
-    l := self._add(kind, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    l := self._add_declared(v, kind, &ty);
     _old := self.vars.insert(key, l);
-    try(self.enter_origins(l));
+    was := self.inferring;
+    self.inferring = (was || is_minted(v));
+    entered := self.enter_origins(l);
+    self.inferring = was;
+    try(entered);
     .Ok(l)
+  }),
+  /// `_add` for the local of the variable `v`, of type `ty`: its name and
+  /// declaration token are the variable's. A minted variable's local has no
+  /// name and is `hidden` where `kind` says `named`; its name is kept
+  /// beside the body (`Lower.minted`) for an origin that spells it.
+  _add_declared : (
+    fn(
+      self : &mut Self,
+      v : &Variable,
+      kind : LocalKind,
+      ty : &TypeValue,
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (self.scopes.len() > usize(0))),
+      ensures((usize(l) == old(self.b.body.locals.len())) && (self.init.len() == self.b.body.locals.len()))
+    ) -> (l : LocalId)
+  )({
+    if(!is_minted(v), {
+      return(self._add(kind, ty, .Some(v.*.*.name.clone()), &v.*.*.token));
+    });
+    l := self._add(if(kind == LocalKind.Named, LocalKind.Hidden, kind), ty, .None, &v.*.*.token);
+    _old := self.minted.insert(v.*.*.name.clone(), l);
+    l
   }),
   /// `declare` for a binding whose type the program did not write (`x := e`,
   /// a pattern's binding): the origins its type names were inferred, so only a
@@ -839,7 +884,7 @@ impl(
       return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
     });
     ty := variable_slot_type(v);
-    l := self._add(LocalKind.Param, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    l := self._add_declared(v, LocalKind.Param, &ty);
     _old := self.vars.insert(key, l);
     self.pending_params.push(l);
     self.pending_slots.push(Rc.clone(sig.*));
@@ -925,7 +970,7 @@ impl(
       return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
     });
     ty := t_reference(&variable_slot_type(v), is_mut);
-    l := self._add(kind, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    l := self._add_declared(v, kind, &ty);
     _old := self.vars.insert(key, l);
     self.inferring = true;
     entered := self.enter_origins(l);
@@ -1063,8 +1108,16 @@ impl(
     )
   ),
   /// The local the source names `name` here: the last declared of the
-  /// innermost open scope that has one, else a parameter.
+  /// innermost open scope that has one, else a parameter. A minted name,
+  /// which no local carries, is its variable's local (`Lower.minted`).
   _local_named : (fn(self : &Self, name : &String, ensures(match(l, .Some(x) => (usize(x) < self.b.body.locals.len()), .None => true))) -> (l : Option(LocalId)))({
+    match(
+      self.minted.get(name).copied(),
+      .Some(found) => if(usize(found) < self.b.body.locals.len(), {
+        return(.Some(found));
+      }),
+      .None => ()
+    );
     (mut(s) : usize) = self.scopes.len();
     while(s > usize(0), s = (s - usize(1)), {
       (mut(i) : usize) = self.scopes(s - usize(1)).locals.len();

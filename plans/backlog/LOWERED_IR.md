@@ -258,6 +258,15 @@ as arms of its `main`, an ordinary function.
   source name if it has one, its declaration token, and the region that owns its storage. Kinds: `param`, `named`,
   `temp`, `hidden`, `old`, `captures`, `result`, `global`, `global-mut` (as `LOAN_FACTS_PASS` §3), and `frame`
   from L6.
+- **A name the program did not write is no name of the body.** A variable the parser or the evaluator minted
+  (`__yo_tpl_<n>`, `__yo_try_s_<n>`, `__yo_contract_ret_<n>`, `__yo_contract_old_<n>`, `__yo_discard_<n>`, …) is a
+  `hidden` local with no name, entered in one place, `Lower.declare`; an `old` local keeps its kind and has no name
+  either. Minted means: the name is in the `__yo_` namespace and the lexer did not make its token
+  (`TokenData.written` is false), the fact E0407 is judged by. The prefix alone would be the same test in a user
+  module, where no binder of any form may be spelled `__yo_` (`tests/reserved-yo-namespace.test.yo`), and it is not
+  the same in std, which may bind one. A counter in a name would make two dumps of one program differ, and a minted
+  local with a name would be read as a written position by the bound rows of the loan facts; without one it is an
+  inferred position.
 - **A place** is a local and a path. Steps: `field(i)`, `payload(variant, i)`, `index(local)`, `deref-ref(&)`,
   `deref-ref(&mut)`, `deref-own(Box|Rc|Arc)`, `deref-raw`. `index` names the local that holds the index, which the
   loans pass ignores and an emitter needs. A user `Deref` or `Index` impl is a call, not a step. Places are
