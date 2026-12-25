@@ -1290,7 +1290,7 @@ Released v0.2.90; not re-run on develop.
 | --- | --- | --- | --- |
 | A `try` that converts through a `From` impl makes its function a `subset-error` | `v01` | S3 (a lost proof, sound) | `issues/2026-12-18-a-try-that-converts-through-from-is-outside-the-verifier-subset.md` |
 | A bound's member that returns a `Result` is outside the subset in a generic body; with a loop the report says "a compiler defect" | `v06`, `v06b` | S3 | `issues/2026-12-18-a-bound-member-that-returns-a-result-is-outside-the-verifier-subset.md` |
-| Two generic impls of `From` over different binders of one type constructor are accepted, and the second is never found | `p02`, `i2_min` | S3 | `issues/2026-12-18-two-generic-from-impls-over-different-binders-are-accepted-and-the-second-is-never-found.md` |
+| Two generic impls of `From` over different binders of one type constructor are accepted, and the second is never found | `p02`, `i2_min` | S3 | `issues/fixed/2026-12-18-two-generic-from-impls-over-different-binders-are-accepted-and-the-second-is-never-found.md` |
 
 ## Probes
 

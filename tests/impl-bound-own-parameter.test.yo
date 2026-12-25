@@ -1,0 +1,54 @@
+// A generic impl's bound over its own parameter (`where(T <: Eq(T))`) is judged
+// where the impl is asked for: `Box(Plain)` has no `Eq` when `Plain` has none. It
+// was skipped, and the error came from the impl's body, if at all
+// (issues/fixed/2026-12-24-a-generic-impls-bound-that-names-its-own-parameter-is-not-judged.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+_Plain :: struct(n : i32);
+_My :: (fn(comptime(V) : Type) -> comptime(Type))(struct(v : V));
+impl(generic(T : Type), where(T <: Eq(T)), _My(T), Eq(_My(T))((==) : ((lhs, rhs) -> (lhs.v == rhs.v))));
+_same :: (fn(generic(T : Type), a : &T, b : &T, where(T <: Eq(T))) -> bool)(a.* == b.*);
+_wants :: (fn(generic(T : Type), a : &T, where(T <: Eq(T))) -> bool)(true);
+_ordered :: (fn(generic(T : Type), a : &T, where(T <: Ord(T))) -> bool)(true);
+test("a payload without `Eq`", {
+  p := _Plain(n : i32(1));
+  comptime_expect_error(_wants(&p), "does not implement required trait");
+  m := _My(_Plain)(v : _Plain(n : i32(1)));
+  comptime_expect_error(_wants(&m), "does not implement required trait");
+  mm := _My(_My(_Plain))(v : _My(_Plain)(v : _Plain(n : i32(1))));
+  comptime_expect_error(_wants(&mm), "does not implement required trait");
+  b := Box.new(_Plain(n : i32(1)));
+  comptime_expect_error(_wants(&b), "does not implement required trait");
+  comptime_expect_error(_ordered(&b), "does not implement required trait");
+  o := Option(_Plain).Some(_Plain(n : i32(1)));
+  comptime_expect_error(_wants(&o), "does not implement required trait");
+  r := Rc.new(_Plain(n : i32(1)));
+  comptime_expect_error(_wants(&r), "does not implement required trait");
+  assert(!Type.impls(_My(_Plain), Eq(_My(_Plain))), "the trait query says so too");
+});
+_Tree :: enum(Leaf, Node(left : Box(Self), v : i32));
+derive(_Tree, Eq(_Tree));
+_in_box :: (fn(generic(U : Type), a : &Box(U), where(U <: Eq(U))) -> bool)(_wants(a));
+_in_option_box :: (fn(generic(U : Type), a : &Option(Box(U)), where(U <: Eq(U))) -> bool)(_wants(a));
+test("a payload with `Eq`", {
+  m := _My(i32)(v : i32(1));
+  assert(_same(&m, &_My(i32)(v : i32(1))), "a user type");
+  mm := _My(_My(i32))(v : _My(i32)(v : i32(1)));
+  assert(_wants(&mm), "nested");
+  assert(Type.impls(_My(i32), Eq(_My(i32))), "the trait query");
+  b := Box.new(i32(1));
+  assert(_wants(&b) && _ordered(&b) && _in_box(&b), "Box, and through a generic body");
+  assert(_wants(&Option(String).Some(String.from("a"))), "Option of a String");
+  assert(_wants(&ArrayList(Box(i32)).new()), "a list of boxes");
+  assert(_in_option_box(&Option(Box(i32)).None), "two impls deep in a generic body");
+  t := _Tree.Node(left : Box.new(_Tree.Leaf), v : i32(1));
+  assert(_same(&t, &t) && _wants(&Box.new(_Tree.Leaf)), "a recursive type");
+});
+// The impl that meets the bound may stand below the use.
+_Later :: struct(n : i32);
+_boxed_later :: (fn(a : &Box(_Later)) -> bool)(_wants(a));
+test("a payload whose `Eq` stands below", {
+  assert(_boxed_later(&Box.new(_Later(n : i32(1)))), "a derive further down");
+});
+derive(_Later, Eq(_Later));

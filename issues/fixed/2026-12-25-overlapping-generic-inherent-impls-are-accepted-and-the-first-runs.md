@@ -36,3 +36,9 @@ impls (E0616, `docs/en-US/TRAITS.md`, "Coherence").
 `_check_generic_impl_coherence` (`src/evaluator/values/impl.yo`) compares inherent generic impls by a text of the
 receiver, the bounds and the member name, so only identical headers collide. `_drop_where_failed_candidates` leaves
 out an impl whose bounds fail; when both hold, the first candidate is taken.
+
+## Fix
+
+Fixed 2026-12-25 (v0.2.95): a member that two overlapping inherent impls define is E0612 at the second one, which names
+the member and the shared type. Over one receiver with two bounds, the call on a type that meets both is E0616, as for
+blanket impls. Test: `tests/impl-overlap.test.yo`.

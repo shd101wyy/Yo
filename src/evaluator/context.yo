@@ -18,7 +18,7 @@
 { note_move_only_possible, is_drop_trait_name } :: import("../types/utils.yo");
 { is_function_type } :: import("../types/guards.yo");
 { type_key } :: import("../types/type-key.yo");
-{ EvalValue } :: import("../value.yo");
+{ EvalValue, lookup_enum_cfid } :: import("../value.yo");
 { Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, invalidate_frame_index, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
 {
   AstExpr,
@@ -50,7 +50,7 @@
   BF_LOGIC,
   BF_LEMMA
 } :: import("../expr.yo");
-{ PathCollection, path_collection_new, ExprInfoTable, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo } :: import("../expr-info.yo");
+{ PathCollection, path_collection_new, ExprInfoTable, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo, struct_effective_ctor_fid, lookup_trait_ctor_fid } :: import("../expr-info.yo");
 { Token } :: import("../token.yo");
 { YoError } :: import("../error.yo");
 { AnyError } :: import("std/error");
@@ -1356,6 +1356,9 @@ PendingDefLive :: struct(
   /// (`is_impl` is set too) that declares no member labels — the generated
   /// impls do, and only once it runs.
   is_derive : bool,
+  /// The names that an `impl`'s receiver name is an alias of, read off the
+  /// module (`_alias_targets`): `P` for `impl(Q, …)` beside `Q :: P`.
+  alias_of : ArrayList(String),
   state : PendingDefState,
   failure : Option(String),
   /// Phase A (§4.3): the FuncVal + Func type that
@@ -1441,6 +1444,18 @@ impl(
       l.is_derive = v;
     })
   ),
+  set_alias_of : (fn(self : &Self, v : ArrayList(String)) -> unit)(
+    self.live.with_mut({ v }(l) => {
+      l.alias_of = v;
+    })
+  ),
+  /// Whether this is an `impl` or a `derive` whose receiver is written with
+  /// the type name `type_name`, or with an alias of it.
+  is_impl_of : (fn(self : &Self, type_name : &String, ensures(!r || self.is_impl)) -> (r : bool))(
+    self.is_impl && (
+      (self.name == type_name.*) || self.live.with({ type_name : &type_name.* }(l) => l.alias_of.contains(type_name))
+    )
+  ),
   state : (fn(self : &Self) -> PendingDefState)(self.live.with(_vh_pdf_state)),
   set_state : (fn(self : &Self, v : PendingDefState) -> unit)(
     self.live.with_mut(l => {
@@ -1492,6 +1507,7 @@ new_pending_def :: (fn(name : &String, expr : &AstExpr, index : usize, is_impl :
           expr : Rc.clone(expr.*),
           row : usize(ast_expr_token(expr).*.row),
           is_derive : false,
+          alias_of : ArrayList(String).new(),
           state : PendingDefState.Unforced,
           failure : Option(String).None,
           phase_a_value : Option(EvalValue).None,
@@ -2118,6 +2134,15 @@ set_after_impl_statement_fn :: (fn(f : AfterImplStatementFn, ensures(match(g_aft
 after_impl_statement :: (fn(ensures(r.is_ok() || match(g_after_impl_statement_fn, .Some(_) => true, .None => false))) -> (r : Result(unit, AnyError)))(
   match(g_after_impl_statement_fn, .Some(f) => f(), .None => .Ok(()))
 );
+/// What the end of a module file's walk asks: `judge_overlaps_to_ask`
+/// (values/impl.yo, whose imports lead back to the walk).
+ModuleEndFn :: (fn() -> Option(AnyError));
+(mut(g_module_end_fn) : Option(ModuleEndFn)) = Option(ModuleEndFn).None;
+set_module_end_fn :: (fn(f : ModuleEndFn) -> unit)({
+  g_module_end_fn = Option(ModuleEndFn).Some(f);
+});
+/// The error that the finished walk of a module file has, if any.
+judge_module_end :: (fn() -> Option(AnyError))(match(g_module_end_fn, .Some(f) => f(), .None => Option(AnyError).None));
 /// What the module walk tells the YIR builder: a statement of a module was
 /// evaluated and, when it initializes a module-level binding, recorded with
 /// its drops. The walk reaches the builder through this slot because the
@@ -2527,7 +2552,7 @@ _register_pending_answers :: (
       in_definition := match(&declared, .Some(d) => match(d.*.*.state(), .Done => false, _ => true), .None => false);
       for(usize(0) .. walk.*.defs.len(), di => {
         def := Rc.clone(walk.*.defs(di));
-        is_target := (def.*.is_impl && match(def.*.state(), .Unforced => true, _ => false) && ((def.*.name == type_name.*) || def.*.name.is_empty()) && answers(&def.*.expr()));
+        is_target := (def.*.is_impl && match(def.*.state(), .Unforced => true, _ => false) && (def.*.is_impl_of(type_name) || def.*.name.is_empty()) && answers(&def.*.expr()));
         cond(
           !is_target => (),
           in_definition => {
@@ -2595,7 +2620,7 @@ pending_impl_denies :: (fn(type_name : &String, trait_name : &String, ensures(!r
   for(
     &walks,
     walk => for(&walk.*.*.defs, def => {
-      denies = (denies || (def.*.*.is_impl && (def.*.*.name == type_name.*) && _impl_expr_denied_traits(&def.*.*.expr()).contains(trait_name)));
+      denies = (denies || (def.*.*.is_impl_of(type_name) && _impl_expr_denied_traits(&def.*.*.expr()).contains(trait_name)));
     })
   );
   denies
@@ -2608,20 +2633,25 @@ pending_impl_denies :: (fn(type_name : &String, trait_name : &String, ensures(!r
 _impl_expr_names_copy_kind :: (fn(e : &AstExpr) -> bool)(
   _impl_expr_names_trait(e, &String.from("Copy")) || _impl_expr_names_trait(e, &String.from("Clone"))
 );
-_make_pending_def :: (fn(name : &String, e : &AstExpr, index : usize, is_impl : bool) -> Option(PendingDef))({
-  if(is_impl && _impl_expr_declares_move_only(e), {
+/// Note the receiver name `name` of the pending `impl` or `derive` `e` among
+/// the types whose move-only status or copy kind a pending statement decides.
+_note_pending_impl_head :: (fn(name : &String, e : &AstExpr) -> unit)({
+  if(_impl_expr_declares_move_only(e), {
     name_owned := name.clone();
     g_pending_move_only_heads.with_mut({ name_owned }(m) => m.insert(name_owned.clone(), true));
     note_move_only_possible();
   });
-  if(is_impl && _impl_expr_names_copy_kind(e), {
+  if(_impl_expr_names_copy_kind(e), {
     copy_head := name.clone();
     g_pending_copy_kind_heads.with_mut({ copy_head }(m) => m.insert(copy_head.clone(), true));
   });
-  if(is_impl && _impl_expr_denies(e), {
+  if(_impl_expr_denies(e), {
     denied_head := name.clone();
     g_pending_negative_heads.with_mut({ denied_head }(m) => m.insert(denied_head.clone(), true));
   });
+});
+_make_pending_def :: (fn(name : &String, e : &AstExpr, index : usize, is_impl : bool) -> Option(PendingDef))({
+  if(is_impl, _note_pending_impl_head(name, e));
   Option(PendingDef).Some(new_pending_def(name, e, index, is_impl))
 });
 /// The member names an `extern(...)` statement declares: the label of each
@@ -2825,10 +2855,14 @@ classify_pending_def :: (fn(e : &AstExpr, index : usize) -> Option(PendingDef))(
             // Case 2 (`impl(generic(...), Receiver, ...)`) names the receiver
             // second; Case 3 (`impl(Receiver, ...)`) first.
             a0 := match(iargs.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(e.*));
-            // A `duck(...)` clause between `generic(...)` and the receiver
-            // is not the receiver.
+            // The clauses between `generic(...)` and the receiver are not the
+            // receiver.
             (recv_i : usize) = usize(1);
-            while(match(iargs.get(recv_i).cloned(), .Some(a) => ast_expr_is_fn_call_of(&a, BK_DUCK, .None), .None => false), recv_i = (recv_i + usize(1)), ());
+            while(
+              match(iargs.get(recv_i), .Some(a) => (ast_expr_is_fn_call_of(a, BK_DUCK, .None) || ast_expr_is_fn_call_of(a, BK_WHERE, .None)), .None => false),
+              recv_i = (recv_i + usize(1)),
+              ()
+            );
             recv := cond(
               ast_expr_is_fn_call_of(&a0, BK_GENERIC, .None) => match(iargs.get(recv_i).cloned(), .Some(a) => a, .None => Rc.clone(e.*)),
               true => a0
@@ -3022,6 +3056,76 @@ module_walk_key :: (
     .None => env.module_path().*.clone()
   )
 );
+/// Record in `aliases` that `new_name` is written for the type `target` names.
+_note_alias :: (fn(aliases : &mut HashMap(String, String), new_name : &AstExpr, target : &AstExpr, ensures(aliases.len() >= old(aliases.len()))) -> unit)({
+  head := impl_receiver_head_name(target);
+  if(ast_expr_is_atom(new_name) && !head.is_empty(), {
+    _ := aliases.insert(ast_expr_token(new_name).*.value.*.clone(), head);
+  });
+});
+/// What each name of the module that is written as another type name stands for:
+/// `X` for `Y` in `Y :: X`, `Y :: m.X`, `Y :: X(i32)` and
+/// `{ X : Y } :: import(…)`. Read off the syntax, because an `impl` is pending
+/// before anything is evaluated, so `P :: struct(…)` is read as an alias of
+/// `struct`; no type has that name.
+_alias_targets :: (fn(begin_exprs : &ArrayList(AstExpr), ensures(!begin_exprs.is_empty() || (r.len() == usize(0)))) -> (r : HashMap(String, String)))({
+  out := HashMap(String, String).new();
+  for(
+    begin_exprs,
+    e => match(
+      e,
+      Rc(.FnCall(_, _, Rc(sides), _, _)) => if(ast_expr_is_fn_call_of(e, BK_CONST, .Some(usize(2))), {
+        match(
+          &sides(usize(0)),
+          Rc(.FnCall(_, _, Rc(fields), _, _)) => if(ast_expr_is_fn_call_of(&sides(usize(0)), BK_ANON_STRUCT, .None), {
+            for(
+              fields,
+              f => match(
+                f,
+                Rc(.FnCall(_, _, Rc(pair), _, _)) => if(ast_expr_is_fn_call_of(f, BK_COLON, .Some(usize(2))), {
+                  _note_alias(&mut out, &pair(usize(1)), &pair(usize(0)));
+                }),
+                Rc(.Atom(..)) => ()
+              )
+            );
+          }),
+          Rc(.Atom(..)) => _note_alias(&mut out, &sides(usize(0)), &sides(usize(1)))
+        );
+      }),
+      Rc(.Atom(..)) => ()
+    )
+  );
+  out
+});
+/// Give each pending `impl` of `defs` the names its receiver's is an alias of.
+_resolve_impl_receivers :: (fn(defs : &ArrayList(PendingDef), begin_exprs : &ArrayList(AstExpr)) -> unit)({
+  (has_impl : bool) = false;
+  for(
+    defs,
+    d => if(d.*.*.is_impl, {
+      has_impl = true;
+    })
+  );
+  if(!has_impl, {
+    return();
+  });
+  aliases := _alias_targets(begin_exprs);
+  for(
+    defs,
+    d => if(d.*.*.is_impl, {
+      names := ArrayList(String).new();
+      (next : Option(String)) = aliases.get(&d.*.*.name).cloned();
+      // `A :: B; B :: A;` is reported where it is evaluated.
+      while(match(&next, .Some(n) => !names.contains(n), .None => false), {
+        name := next.unwrap_or(String.new());
+        _note_pending_impl_head(&name, &d.*.*.expr());
+        next = aliases.get(&name).cloned();
+        names.push(name);
+      });
+      if(!names.is_empty(), d.*.*.set_alias_of(names));
+    })
+  );
+});
 /// Start a walk: pre-scan `begin_exprs`, push the walk record. A previous
 /// finished-walk table for this module (an LSP re-check) is dropped so stale
 /// Variables are never served during the re-evaluation.
@@ -3052,6 +3156,7 @@ begin_module_walk :: (
     );
     i = (i + usize(1));
   });
+  _resolve_impl_receivers(&defs, begin_exprs);
   // The module frame OBJECT (the walker pushed it immediately before calling
   // here — it is `env`'s last frame and carries `module_frame_id`). Held for
   // Phase 3b's post-walk re-forces: the walker pops the frame from `env` when
@@ -3713,7 +3818,7 @@ force_pending_impls_for_type_name :: (fn(type_name : &String, missed : &Option(S
   while(fi < g_forcing_stack.with(_c_len_4), {
     match(
       g_forcing_stack.with(xs => xs.get(fi).cloned()),
-      .Some(fd) => if((fd.*.is_impl && !fd.*.is_derive()) && (fd.*.name == type_name.*), {
+      .Some(fd) => if(!fd.*.is_derive() && fd.*.is_impl_of(type_name), {
         if(match(missed, .Some(m) => _impl_expr_declares(&fd.*.expr(), &m.*), .None => true), {
           return(PendingImplOutcome.NoneForced);
         });
@@ -3795,11 +3900,11 @@ _impl_expr_names_trait :: (fn(expr : &AstExpr, trait_name : &String) -> bool)(
 /// statement outlasts its record in `g_impls_in_flight`. A derive in flight is
 /// not such a statement: each impl it generates registers whole.
 _impl_is_forcing :: (fn(type_name : &String, ensures(!r || (g_forcing_stack.with(_c_len_4) > usize(0)))) -> (r : bool))(
-  g_forcing_stack.with({ type_name }(xs) => xs.iter().any({ type_name }(d) => (d.*.*.is_impl && !d.*.*.is_derive() && (d.*.*.name == type_name.*))))
+  g_forcing_stack.with({ type_name }(xs) => xs.iter().any({ type_name }(d) => (!d.*.*.is_derive() && d.*.*.is_impl_of(type_name))))
 );
 /// Is an `impl` or a `derive` statement of `type_name` being evaluated?
 impl_or_derive_is_forcing :: (fn(type_name : &String, ensures(!r || (g_forcing_stack.with(_c_len_4) > usize(0)))) -> (r : bool))(
-  g_forcing_stack.with({ type_name }(xs) => xs.iter().any({ type_name }(d) => (d.*.*.is_impl && (d.*.*.name == type_name.*))))
+  g_forcing_stack.with({ type_name }(xs) => xs.iter().any({ type_name }(d) => d.*.*.is_impl_of(type_name)))
 );
 /// Force the Unforced pending impls and derives of `type_name` that name the
 /// trait `trait_name`, across the active walks, as
@@ -3872,7 +3977,7 @@ _force_pending_impls_pass :: (fn(type_name : &String, declaring : &Option(String
           match(
             walk.*.defs.get(di).cloned(),
             .Some(def) => {
-              is_target := (def.*.is_impl && (def.*.is_derive() || !derives_only) && match(def.*.state(), .Unforced => true, _ => false) && ((def.*.name == type_name.*) || (def.*.name.len() == usize(0))) && match(declaring, .Some(m) => _impl_expr_declares(&def.*.expr(), &m.*), .None => true) && match(naming, .Some(tn) => _impl_expr_names_trait(&def.*.expr(), &tn.*), .None => true));
+              is_target := (def.*.is_impl && (def.*.is_derive() || !derives_only) && match(def.*.state(), .Unforced => true, _ => false) && (def.*.is_impl_of(type_name) || (def.*.name.len() == usize(0))) && match(declaring, .Some(m) => _impl_expr_declares(&def.*.expr(), &m.*), .None => true) && match(naming, .Some(tn) => _impl_expr_names_trait(&def.*.expr(), &tn.*), .None => true));
               if(is_target, {
                 match(
                   force_pending_def(&walk, &def),
@@ -3903,10 +4008,21 @@ _force_pending_impls_pass :: (fn(type_name : &String, declaring : &Option(String
 /// struct/enum/union/trait (a generic instantiation's `Name(args)` spelling
 /// is cut at the paren), looked up through pointers (method dispatch
 /// auto-derefs the receiver). A declared type resolved from its self-shell
-/// is nameless and answers with its binding's name (`type_binding_name`).
+/// is nameless and answers with its binding's name (`type_binding_name`). An
+/// instance of a type constructor (`Box2(i32)`) answers with the constructor's
+/// name, the head of `impl(Box2(i32), …)` and `impl(generic(T : Type), Box2(T), …)`.
 /// Empty for anything unnamed (SomeT, primitives, tuples, …) — no impl is
 /// forced for those.
 type_head_name_for_impl_forcing :: (fn(ty : &TypeValue) -> String)({
+  constructor := match(
+    ty,
+    Rc(.Struct(..)) => type_binding_name(&struct_effective_ctor_fid(ty)),
+    Rc(.EnumT({ id : ctor_eid })) => type_binding_name(&lookup_enum_cfid(&ctor_eid.*)),
+    _ => Option(String).None
+  );
+  if(constructor.is_some(), {
+    return(constructor.unwrap_or(String.new()));
+  });
   raw := match(
     ty,
     Rc(.Struct({ id : sid, name : sn })) => cond(
@@ -3918,7 +4034,11 @@ type_head_name_for_impl_forcing :: (fn(ty : &TypeValue) -> String)({
       true => match(type_binding_name(&eid.*), .Some(b) => b, .None => String.new())
     ),
     Rc(.Union(un, _, _)) => un.clone(),
-    Rc(.TraitT(tn, _, _, _, _, _)) => tn.clone(),
+    // `Eq(T)` has no name of its own: its constructor's binding does.
+    Rc(.TraitT({ name : tn, id : tid })) => cond(
+      !tn.is_empty() => tn.clone(),
+      true => match(lookup_trait_ctor_fid(&tid.*), .Some(fid) => type_binding_name(&fid).unwrap_or(String.new()), .None => String.new())
+    ),
     Rc(.Pointer(pointee)) => recur(&pointee.*),
     // `[T]` is `Slice(T)`, the head an `impl([T], …)` is pending under
     // (decision 49).
@@ -4784,6 +4904,8 @@ export(
   PendingResolution,
   PendingImplOutcome,
   set_force_pending_def_fn,
+  set_module_end_fn,
+  judge_module_end,
   set_module_statement_fn,
   module_statement_evaluated,
   set_function_value_marker_fn,

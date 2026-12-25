@@ -199,12 +199,23 @@ A type implements a trait at most once, in the whole program. Each of these is e
 - a second `impl(P, Summary(...))`, in the same module or another one;
 - an impl of a trait that an imported module or the prelude already implements for that type,
   such as `impl(i32, Display(...))`;
-- a blanket impl (`impl(generic(T : Type), where(T <: Bound), T, Summary(...))`) together with a
-  concrete impl of `Summary` for a type that satisfies `Bound`, in either order.
+- a generic impl together with another impl of the same trait that shares a type with it, in either
+  order: `impl(generic(T : Type), G(T), Summary(...))` beside `impl(G(i32), Summary(...))` or
+  `impl(generic(T : Type), G(Option(T)), Summary(...))`, and `H(T, i32)` beside `H(i32, T)`, which
+  share `H(i32, i32)`. One generic impl overlaps itself in the same way: `From(X)` and `From(Y)` for
+  `Either(X, Y)` are one impl twice for `Either(i32, i32)`.
 
 Yo has no specialization, so a more specific impl does not override a general one. Two instantiations of a
-generic trait are different traits (`Eq(String)` and `Eq(str)`), and blanket impls whose bounds
-do not overlap are fine.
+generic trait are different traits (`Eq(String)` and `Eq(str)`), and so are two values of a trait's or a
+type's argument (`Grid(T, usize(3))` and `Grid(T, usize(4))`).
+
+Bounds keep two impls apart only when no shared type can meet them: `impl(generic(T : Type), where(T <: Bound), T, Summary(...))`
+stands beside `impl(generic(T : Type), G(T), Summary(...))` while no impl gives any `G(T)` the trait
+`Bound`, and an impl that does is E0612, wherever it is written. Two impls with one receiver and two
+bounds (`where(T <: A)` and `where(T <: B)` over one `G(T)`) are E0612, since a later type may meet both.
+
+Two inherent impls may cover one type when they define different members. A member that both define is
+E0612 as well: `impl(generic(T : Type), G(T), m : ...)` beside `impl(G(i32), m : ...)`.
 
 An inherent blanket impl, one whose receiver is a bare type variable
 (`impl(generic(T : Type), where(T <: Bound), T, m : ...)`), defines `m` on every type that meets
@@ -216,7 +227,7 @@ either order:
 - a concrete inherent `m` (`impl(P, m : ...)`) on a type that satisfies `Bound`;
 - an `m` that one of the impl's own `where` traits, or their supertraits, declares.
 
-Two inherent blanket impls whose bounds are unrelated may both define `m`: `std`'s `Iterator` and
+Two inherent impls over one receiver, blanket or not, whose bounds are unrelated may both define `m`: `std`'s `Iterator` and
 `Stream` combinators both define `map`. A call is ambiguous only on a receiver that meets both
 bounds, and the ambiguity is an error at that call, never the impl registered first: a concrete
 receiver's `x.m()` is E0616, naming both impls, and a generic body whose bounds entail both is

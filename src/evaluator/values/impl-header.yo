@@ -1,0 +1,331 @@
+/// Whether the headers of two `impl`s can name one type: first-order
+/// unification over types (plans/reference/TRAIT_COHERENCE.md, "Overlap").
+///
+/// A header is a receiver type and the trait's arguments. Its variables are the
+/// impl's type parameters, renamed to `HEADER_VARIABLE` names so that the two
+/// impls share none. Where a type says too little to tell two headers apart (a
+/// type constructor applied to an unknown argument, a value argument that is not
+/// known), they unify: such a pair is refused where it is written, never left
+/// to whichever impl was registered first.
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ TypeValue, TypeValueNode, t_refine_inner } :: import("../../types/definitions.yo");
+{ type_to_string } :: import("../../types/string.yo");
+{ Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
+{ OPEN_VALUE_ARGUMENT } :: import("../../types/type-key.yo");
+{ struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../../expr-info.yo");
+{ type_mentions_some_type, get_all_some_types } :: import("../../types/utils.yo");
+{ is_some_type } :: import("../../types/guards.yo");
+{ lookup_enum_cfid } :: import("../../value.yo");
+/// The prefix of a header variable's name. No type parameter is spelled so.
+HEADER_VARIABLE :: "$";
+/// The types that a unification has bound its variables to.
+HeaderBindings :: struct(names : ArrayList(String), types : ArrayList(TypeValue));
+derive(HeaderBindings, Clone);
+header_bindings_new :: (fn() -> HeaderBindings)(HeaderBindings(names : ArrayList(String).new(), types : ArrayList(TypeValue).new()));
+/// The name of `t` when it is a header variable.
+header_variable_name :: (fn(t : &TypeValue, ensures(match(&r, .Some(n) => n.starts_with(HEADER_VARIABLE), .None => true))) -> (r : Option(String)))(
+  match(t, Rc(.SomeT({ name })) => cond(name.starts_with(HEADER_VARIABLE) => Option(String).Some(name.clone()), true => Option(String).None), _ => Option(String).None)
+);
+/// `t`, or what `b` binds it to when it is a header variable.
+_header_root :: (fn(t : &TypeValue, b : &HeaderBindings, ensures(header_variable_name(&r).is_none() || header_variable_name(t).is_some())) -> (r : TypeValue))({
+  (cur : TypeValue) = Rc.clone(t.*);
+  (steps : usize) = usize(0);
+  // Each step reads another binding, and a variable is bound once.
+  while(steps <= b.names.len(), steps = (steps + usize(1)), {
+    name := match(header_variable_name(&cur), .Some(n) => n, .None => return(cur));
+    match(
+      b.names.iter().position(n => (n.* == name)),
+      .Some(i) => {
+        cur = Rc.clone(b.types(i));
+      },
+      .None => return(cur)
+    );
+  });
+  cur
+});
+/// `t` with every variable that `b` binds replaced.
+header_applied :: (fn(t : &TypeValue, b : &HeaderBindings, ensures(header_variable_name(&r).is_none() || header_variable_name(t).is_some())) -> (r : TypeValue))({
+  mut(s) := subst_new();
+  for(usize(0) .. b.names.len(), i => subst_add(&mut s, &b.names(i), usize(0), &b.types(i)));
+  (cur : TypeValue) = Rc.clone(t.*);
+  // A binding may name a variable bound later.
+  for(usize(0) .. b.names.len(), _ => {
+    cur = substitute(&mut s, &cur);
+  });
+  cur
+});
+/// A nominal root's declaration identity, independent of how the type is
+/// spelled: the generic constructor's func id for an instantiation (`GenBox(T)`
+/// and `GB(T)` after `GB :: GenBox` share it), else the declaration-stable id
+/// of a module-level declaration (`struct_decl_…`, `enum_decl_…`). `.None`,
+/// "cannot tell", for a root that is not nominal or whose id is minted per
+/// instantiation without a recorded constructor, and for unions (their ids
+/// are minted per evaluation). A printed name is not an identity: an alias
+/// prints differently, and two files' `Wrap` print alike.
+nominal_root_identity :: (fn(t : &TypeValue) -> Option(String))(
+  match(
+    t,
+    Rc(.Struct({ id : nr_sid, is_source_namespace : nr_sns })) => cond(
+      nr_sns.* => Option(String).None,
+      true => _decl_identity_of(struct_effective_ctor_fid(t), &nr_sid.*, `struct_decl_`)
+    ),
+    Rc(.EnumT(id : nr_eid)) => _decl_identity_of(lookup_enum_cfid(&nr_eid.*), &nr_eid.*, `enum_decl_`),
+    _ => Option(String).None
+  )
+);
+_decl_identity_of :: (fn(ctor_fid : String, type_id_ : &String, stable_prefix : String, ensures(ctor_fid.is_empty() || r.is_some())) -> (r : Option(String)))(
+  cond(
+    (ctor_fid.len() > usize(0)) => Option(String).Some(`ctor:${ctor_fid}`),
+    type_id_.starts_with(&stable_prefix) => Option(String).Some(`type:${type_id_}`),
+    true => Option(String).None
+  )
+);
+_is_unit :: (fn(t : &TypeValue) -> bool)(match(t, Rc(.Unit) => true, _ => false));
+_is_origin_argument :: (fn(t : &TypeValue) -> bool)(match(t, Rc(.OriginSet(..)) => true, _ => false));
+_is_unread :: (fn(t : &TypeValue) -> bool)(match(t, Rc(.SomeT(..) | .TypeAppT(..)) => true, _ => false));
+/// Whether two trait objects can be one type. Their traits' arguments are
+/// recorded over the parameters of the impl that wrote them, not over header
+/// variables, so an open argument matches any other.
+_dyns_unify :: (fn(a : &ArrayList(TypeValue), b : &ArrayList(TypeValue), ensures(!r || (a.len() == b.len()))) -> (r : bool))({
+  if(a.len() != b.len(), {
+    return(false);
+  });
+  for(usize(0) .. a.len(), i => {
+    (a_id, b_id) := (_trait_id(&a(i)), _trait_id(&b(i)));
+    if(a_id != b_id, {
+      a_ctor := lookup_trait_ctor_fid(&a_id).unwrap_or(a_id.clone());
+      b_ctor := lookup_trait_ctor_fid(&b_id).unwrap_or(b_id.clone());
+      if(a_ctor != b_ctor, {
+        return(false);
+      });
+      open := (_has_open_argument(&a_id) || _has_open_argument(&b_id));
+      if(!open && (type_to_string(&a(i)) != type_to_string(&b(i))), {
+        return(false);
+      });
+    });
+  });
+  true
+});
+_trait_id :: (fn(t : &TypeValue) -> String)(match(t, Rc(.TraitT({ id })) => id.clone(), _ => String.new()));
+_has_open_argument :: (fn(trait_id : &String) -> bool)(
+  match(lookup_trait_type_args(trait_id), .Some(args) => args.iter().any(t => type_mentions_some_type(t)), .None => false)
+);
+/// The type arguments of an instance of a type constructor. A value argument is
+/// recorded as `unit`.
+_instance_arguments :: (fn(t : &TypeValue) -> ArrayList(TypeValue))(
+  match(
+    t,
+    Rc(.Struct({ type_arguments : tas })) => tas.*.*.items.clone(),
+    Rc(.EnumT({ type_arguments : tas })) => tas.*.*.items.clone(),
+    _ => ArrayList(TypeValue).new()
+  )
+);
+/// Whether `t` is written with a value argument, at any depth: `Grid(T, usize(3))`.
+_has_value_argument :: (fn(t : &TypeValue) -> bool)(_instance_arguments(t).iter().any(a => (_is_unit(a) || _has_value_argument(a))));
+/// Whether a value argument of `pattern`, an impl's receiver, is another one in
+/// `concrete`: `Grid(T, usize(3))` does not cover `Grid(i32, usize(4))`. The type
+/// arguments of the two have to be unified by the caller.
+header_values_exclude :: (fn(pattern : &TypeValue, concrete : &TypeValue, ensures(!r || _has_value_argument(pattern))) -> (r : bool))({
+  mut(bs) := header_bindings_new();
+  _has_value_argument(pattern) && !unify_headers(pattern, concrete, &mut bs)
+});
+/// The header variables that `t` holds, each named once. An instance is read by
+/// its arguments: the walk over fields leaves out a parameter no field uses.
+header_variables :: (fn(t : &TypeValue, ensures(!is_some_type(t) || (r.len() <= usize(1)))) -> (r : ArrayList(String)))({
+  out := ArrayList(String).new();
+  todo := ArrayList(TypeValue).new();
+  todo.push(Rc.clone(t.*));
+  (i : usize) = usize(0);
+  while(i < todo.len(), i = (i + usize(1)), {
+    cur := Rc.clone(todo(i));
+    parts := match(
+      &cur,
+      Rc(.Reference(p, _, _)) => _one(p),
+      Rc(.Pointer(p)) => _one(p),
+      Rc(.SliceT(p)) => _one(p),
+      Rc(.ValueSlot(p)) => _one(p),
+      Rc(.Array(p, _, _)) => _one(p),
+      _ => _instance_arguments(&cur)
+    );
+    if(parts.is_empty(), {
+      for(&get_all_some_types(&cur), v => match(header_variable_name(v), .Some(n) => if(!out.contains(&n), out.push(n)), .None => ()));
+    }, {
+      todo.extend(parts);
+    });
+  });
+  out
+});
+_one :: (fn(t : &TypeValue, ensures(r.len() == usize(1))) -> (r : ArrayList(TypeValue)))({
+  out := ArrayList(TypeValue).new();
+  out.push(Rc.clone(t.*));
+  out
+});
+/// `t` for a message, each header variable and each value argument as `_`. An
+/// instance keeps the text it was written with through a substitution, so its
+/// arguments are printed here.
+shown_header_type :: (fn(t : &TypeValue, ensures(!r.is_empty())) -> (r : String))({
+  if(header_variable_name(t).is_some() || _is_unit(t), {
+    return(String.from("_"));
+  });
+  args := _instance_arguments(t);
+  if(!args.is_empty(), {
+    written := type_to_string(t);
+    head := match(written.find("("), .Some(paren) => written.substring(usize(0), paren), .None => written);
+    shown := ArrayList(String).new();
+    for(&args, a => shown.push(recur(a)));
+    return(`${head}(${shown.join(", ")})`);
+  });
+  match(
+    t,
+    Rc(.Reference(p, m, _)) => if(m.*, `&mut ${recur(p)}`, `&${recur(p)}`),
+    Rc(.Pointer(p)) => `*${recur(p)}`,
+    Rc(.SliceT(p)) => `[${recur(p)}]`,
+    _ => type_to_string(t)
+  )
+});
+/// Whether `name` occurs in `t` under `b`: `T` and `G(T)` name no common type.
+_occurs :: (fn(name : &String, t : &TypeValue, b : &HeaderBindings) -> bool)(header_variables(&header_applied(t, b)).contains(name));
+/// Unify `a` with `b`, extending `bs`. `false` when no type is both.
+unify_headers :: (fn(a : &TypeValue, b : &TypeValue, bs : &mut HeaderBindings, ensures(bs.names.len() == bs.types.len())) -> (r : bool))(_unify(a, b, bs, u32(0)));
+/// `unify_headers` for two lists, position by position. Lists of two lengths are
+/// two readings of one declaration, which does not tell them apart.
+unify_header_lists :: (fn(a : &ArrayList(TypeValue), b : &ArrayList(TypeValue), bs : &mut HeaderBindings, ensures(bs.names.len() == bs.types.len())) -> (r : bool))(_unify_lists(a, b, bs, u32(0)));
+/// Whether the value arguments of two trait instances
+/// (`lookup_trait_value_args`) can be the same: a known value beside another
+/// known one is not.
+header_values_agree :: (fn(a : &ArrayList(String), b : &ArrayList(String), ensures((a.len() != b.len()) || !a.is_empty() || r)) -> (r : bool))({
+  (all : bool) = true;
+  (i : usize) = usize(0);
+  while((i < a.len()) && (i < b.len()), i = (i + usize(1)), {
+    known := ((a(i) != OPEN_VALUE_ARGUMENT) && (b(i) != OPEN_VALUE_ARGUMENT));
+    all = (all && (!known || (a(i) == b(i))));
+  });
+  all
+});
+_unify_lists :: (fn(a : &ArrayList(TypeValue), b : &ArrayList(TypeValue), bs : &mut HeaderBindings, depth : u32, ensures(bs.names.len() == bs.types.len())) -> (r : bool))({
+  (i : usize) = usize(0);
+  while((i < a.len()) && (i < b.len()), i = (i + usize(1)), {
+    if(!_unify(&a(i), &b(i), bs, depth + u32(1)), {
+      return(false);
+    });
+  });
+  true
+});
+/// The type arguments and the fields of two instances of one declaration. A
+/// value argument (`Array`'s length in `Grid(T, usize(3))`) is recorded as
+/// `unit`, so where both sides have `unit` the fields tell the two apart.
+_unify_instances :: (
+  fn(a_args : &ArrayList(TypeValue), b_args : &ArrayList(TypeValue), a_fields : &ArrayList(TypeValue), b_fields : &ArrayList(TypeValue), bs : &mut HeaderBindings, depth : u32, ensures(bs.names.len() == bs.types.len())) -> (r : bool)
+)({
+  (has_values : bool) = false;
+  (i : usize) = usize(0);
+  while((i < a_args.len()) && (i < b_args.len()), i = (i + usize(1)), {
+    has_values = (has_values || (_is_unit(&a_args(i)) && _is_unit(&b_args(i))));
+    if(!_unify(&a_args(i), &b_args(i), bs, depth + u32(1)), {
+      return(false);
+    });
+  });
+  // A recursive type's shell has no fields.
+  !has_values || (a_fields.len() != b_fields.len()) || _unify_lists(a_fields, b_fields, bs, depth)
+});
+_unify :: (fn(left : &TypeValue, right : &TypeValue, bs : &mut HeaderBindings, depth : u32, ensures(bs.names.len() == bs.types.len())) -> (r : bool))({
+  // Deeper than any header is written: a recursive type's fields.
+  if(depth > u32(24), {
+    return(true);
+  });
+  a := t_refine_inner(&_header_root(left, bs));
+  b := t_refine_inner(&_header_root(right, bs));
+  match(
+    (header_variable_name(&a), header_variable_name(&b)),
+    (.Some(an), .Some(bn)) => {
+      if(an != bn, {
+        bs.names.push(an);
+        bs.types.push(b);
+      });
+      return(true);
+    },
+    (.Some(an), .None) => {
+      if(_occurs(&an, &b, bs), {
+        return(false);
+      });
+      bs.names.push(an);
+      bs.types.push(b);
+      return(true);
+    },
+    (.None, .Some(bn)) => {
+      if(_occurs(&bn, &a, bs), {
+        return(false);
+      });
+      bs.names.push(bn);
+      bs.types.push(a);
+      return(true);
+    },
+    (.None, .None) => ()
+  );
+  // An origin never chooses an impl.
+  if(_is_origin_argument(&a) || _is_origin_argument(&b), {
+    return(true);
+  });
+  // A type variable of another scope, or a type constructor variable applied
+  // (`F(A)`), stands for a type this cannot read.
+  if(_is_unread(&a) || _is_unread(&b), {
+    return(true);
+  });
+  match(
+    &a,
+    Rc(.Struct({ id : a_id, field_types : a_fts, type_arguments : a_tas })) => match(
+      &b,
+      Rc(.Struct({ id : b_id, field_types : b_fts, type_arguments : b_tas })) => cond(
+        !_same_nominal(&a, &b, a_id, b_id) => false,
+        true => _unify_instances(&a_tas.*.*.items, &b_tas.*.*.items, &a_fts.*.*.items, &b_fts.*.*.items, bs, depth)
+      ),
+      _ => false
+    ),
+    Rc(.EnumT({ id : a_id, variant_fields : a_vfs, type_arguments : a_tas })) => match(
+      &b,
+      Rc(.EnumT({ id : b_id, variant_fields : b_vfs, type_arguments : b_tas })) => cond(
+        !_same_nominal(&a, &b, a_id, b_id) => false,
+        true => {
+          a_fts := ArrayList(TypeValue).new();
+          b_fts := ArrayList(TypeValue).new();
+          for(&a_vfs.*.*.items, v => for(&v.*.*.items, t => a_fts.push(Rc.clone(t.*))));
+          for(&b_vfs.*.*.items, v => for(&v.*.*.items, t => b_fts.push(Rc.clone(t.*))));
+          _unify_instances(&a_tas.*.*.items, &b_tas.*.*.items, &a_fts, &b_fts, bs, depth)
+        }
+      ),
+      _ => false
+    ),
+    Rc(.Pointer(ap)) => match(&b, Rc(.Pointer(bp)) => recur(&ap.*, &bp.*, bs, depth + u32(1)), _ => false),
+    Rc(.SliceT(ap)) => match(&b, Rc(.SliceT(bp)) => recur(&ap.*, &bp.*, bs, depth + u32(1)), _ => false),
+    Rc(.ValueSlot(ap)) => match(&b, Rc(.ValueSlot(bp)) => recur(&ap.*, &bp.*, bs, depth + u32(1)), _ => recur(&ap.*, &b, bs, depth + u32(1))),
+    Rc(.ComptimeListT(ap)) => match(&b, Rc(.ComptimeListT(bp)) => recur(&ap.*, &bp.*, bs, depth + u32(1)), _ => false),
+    Rc(.Reference(ap, am, _)) => match(&b, Rc(.Reference(bp, bm, _)) => ((am.* == bm.*) && recur(&ap.*, &bp.*, bs, depth + u32(1))), _ => false),
+    Rc(.Array(ae, an, av)) => match(
+      &b,
+      Rc(.Array(be, bn, bv)) => (((an.* == bn.*) || !av.is_empty() || !bv.is_empty()) && recur(&ae.*, &be.*, bs, depth + u32(1))),
+      _ => false
+    ),
+    Rc(.Tuple(_, af)) => match(
+      &b,
+      Rc(.Tuple(_, bf)) => ((af.len() == bf.len()) && _unify_lists(&af.*.*.items, &bf.*.*.items, bs, depth)),
+      _ => false
+    ),
+    Rc(.Func({ param_types : aps, result : ar })) => match(
+      &b,
+      Rc(.Func({ param_types : bps, result : br })) => ((aps.len() == bps.len()) && _unify_lists(&aps.*.*.items, &bps.*.*.items, bs, depth) && recur(&ar.*, &br.*, bs, depth + u32(1))),
+      _ => false
+    ),
+    Rc(.DynT({ required_trait_types : ats })) => match(
+      &b,
+      Rc(.DynT({ required_trait_types : bts })) => _dyns_unify(&ats.*.*.items, &bts.*.*.items),
+      _ => false
+    ),
+    _ => (type_to_string(&a) == type_to_string(&b))
+  )
+});
+/// Whether two structs or two enums are instances of one declaration.
+_same_nominal :: (fn(a : &TypeValue, b : &TypeValue, a_id : &String, b_id : &String) -> bool)(
+  match((nominal_root_identity(a), nominal_root_identity(b)), (.Some(x), .Some(y)) => (x == y), _ => (a_id.* == b_id.*))
+);
+export(header_values_exclude, HEADER_VARIABLE, HeaderBindings, header_bindings_new, header_variable_name, header_variables, shown_header_type, header_applied, nominal_root_identity, unify_headers, unify_header_lists, header_values_agree);

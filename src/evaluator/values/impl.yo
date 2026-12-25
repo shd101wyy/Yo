@@ -88,7 +88,6 @@
   note_inherent_method_site,
   note_trait_impl_site,
   trait_impl_site_of,
-  forget_trait_impl_site_if_from,
   get_type_trait_methods_by_name,
   get_visible_type_trait_methods_by_name,
   get_assoc_type_entries,
@@ -116,6 +115,7 @@
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
 { note_opaque_result } :: import("../../lowering-records.yo");
+{ header_values_exclude, HEADER_VARIABLE, HeaderBindings, header_bindings_new, header_applied, header_variable_name, header_variables, shown_header_type, nominal_root_identity, unify_headers, unify_header_lists, header_values_agree } :: import("./impl-header.yo");
 { EvalValue, EvalValueNode, FuncValData, create_type_value, create_unknown_val, lookup_enum_cfid, no_values, shared_values, lookup_type_ctor_value } :: import("../../value.yo");
 {
   EvalContext,
@@ -335,6 +335,9 @@ _TakenReceiver :: struct(receiver_ty : TypeValue, trait_name : String, member : 
 /// O7-b's prefilter (`_o7b_note_impl`): the base trait keys some impl of
 /// which spells an origin in its trait's members.
 (g_o7b_spelled_keys : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// The pairs of impls that only a bound keeps apart (`_impls_overlap`).
+(g_excluded_overlaps : RefCell(ArrayList(_ExcludedOverlap))) = RefCell(ArrayList(_ExcludedOverlap)).new(ArrayList(_ExcludedOverlap).new());
+(g_overlaps_to_ask : RefCell(ArrayList(_OverlapToAsk))) = RefCell(ArrayList(_OverlapToAsk)).new(ArrayList(_OverlapToAsk).new());
 (g_concrete_trait_impls : RefCell(ArrayList(ConcreteTraitImpl))) = RefCell(ArrayList(ConcreteTraitImpl)).new(ArrayList(ConcreteTraitImpl).new());
 (g_concrete_trait_impl_owners : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 /// A registered CONCRETE inherent member (`impl(P, k : ...)`): its receiver,
@@ -687,8 +690,7 @@ register_generic_impl :: (fn(entry : &GenericImplEntry) -> unit)({
 /// Undo `register_generic_impl` and the side notes that preceded it for an
 /// impl whose registration a LATER check rejected
 /// (`_check_generic_copy_clone_exclusion`): drop the bucket entry with its
-/// owner slot, the `generic` coherence site and the hand-written-`Clone`
-/// site, and bump the trait-impl epoch so dispatch caches re-derive. Without
+/// owner slot and the hand-written-`Clone` site, and bump the trait-impl epoch so dispatch caches re-derive. Without
 /// this, the `comptime_expect_error` catch leaves the rejected impl
 /// answering `Type.impls` and dispatch for the rest of the compile
 /// (issues/fixed/2026-10-16-a-generic-impl-rejected-under-comptime-expect-error-stays-registered.md).
@@ -735,9 +737,6 @@ _undo_generic_impl_registration :: (fn(entry : &GenericImplEntry) -> unit)({
     },
     .None => ()
   );
-  // The coherence site coherence noted for this entry (guarded by the site:
-  // a key another impl owns stays).
-  forget_trait_impl_site_if_from(String.from("generic"), &_generic_impl_trait_site_shape(entry), &entry.site);
   // A hand-written `Clone` the exclusion check itself recorded just before
   // throwing on it.
   g_hand_written_clone_sites.with_mut({ entry : entry.clone() }(m) => m.remove(entry.site.clone()));
@@ -784,6 +783,8 @@ purge_generic_impls_owned_by :: (fn(owner : &String) -> unit)({
     return(());
   });
   gbc_purge_blanket_impls_owned_by(owner);
+  // A walk that ended with an error left its questions.
+  g_overlaps_to_ask.with_mut({ owner }(xs) => xs.retain({ owner }(a) => (a.owner != owner.*)));
   // A purge changes what the registries answer: move the trait-impl epoch so
   // the dispatch caches (`g_ctor_method_cache`,
   // `find_methods_from_generic_impls`) re-derive. This purge is LSP-only in
@@ -2026,6 +2027,10 @@ try_match_generic_impl :: (
     });
     return(Option(ArrayList(TypeValue)).None);
   });
+  // Synthesis binds type arguments and does not compare values.
+  if(header_values_exclude(&entry.receiver_type_pattern, &resolved_concrete), {
+    return(Option(ArrayList(TypeValue)).None);
+  });
   if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
     eprintln(`[tm-try] recv=${type_id_or_empty(&resolved_concrete)} pat=${type_id_or_empty(&entry.receiver_type_pattern)} trial=${in_def_time_trial().to_string()}`);
   });
@@ -2243,6 +2248,9 @@ try_match_generic_impl :: (
       pwi = (pwi + usize(1));
     });
   };
+  // The binders the receiver does not fix.
+  left_open := ArrayList(TypeValue).new();
+  for(usize(0) .. n_forall, i => if(pre_where_bindings(i).is_none(), left_open.push(Rc.clone(entry.forall_some_types(i)))));
   (wc_ok : bool) = true;
   {
     (wcj : usize) = usize(0);
@@ -2259,8 +2267,17 @@ try_match_generic_impl :: (
             // The adapter writes the post-constraint bindings into match_env
             // IN PLACE (env.frames swap) — see the hook's doc above.
             (wcj_impl : bool) = wcj_f(&wcj_bound, &wcj_trait, &match_env);
+            // The trait predicate judges a clause over the impl's own binders
+            // too (`T <: Eq(T)`), once the clause's subject is a type without
+            // type variables: `Box(Plain) <: Eq(Box(Plain))` needs
+            // `Plain <: Eq(Plain)`. In a generic body the subject may be
+            // open, and the instance is judged. A clause over a binder that
+            // the receiver does not fix (`C <: Feed(R)`) binds it, and is not
+            // judged here.
+            wcj_judged := (_is_marker_trait(&wcj_trait) || _where_trait_mentions_no_forall(&wcj_trait, &entry.forall_some_types));
             wcj_enforced := (
-              ((enforce_all_where || _is_blanket_receiver_pattern(&entry.receiver_type_pattern)) && (_is_marker_trait(&wcj_trait) || _where_trait_mentions_no_forall(&wcj_trait, &entry.forall_some_types)))
+              ((enforce_all_where || _is_blanket_receiver_pattern(&entry.receiver_type_pattern)) && wcj_judged)
+              || (enforce_all_where && !type_mentions_some_type(&wcj_bound) && _where_trait_mentions_no_forall(&wcj_trait, &left_open))
               || is_some_type(&entry.receiver_type_pattern)
             );
             // Lazy impls (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.4): the
@@ -3244,43 +3261,36 @@ _check_concrete_impl_coherence :: (fn(receiver_ty : &TypeValue, trait_ty : &Type
   if(base.len() == usize(0), {
     return(.Ok(()));
   });
-  bucket := _generic_impl_bucket(&base);
-  (bi : usize) = usize(0);
-  while(bi < bucket.len(), {
-    match(
-      bucket.get(bi).cloned(),
-      .Some(ge) => if(ge.site != site.*, {
-        match(
-          try_match_generic_impl(receiver_ty, &ge, env, true),
-          .Some(ge_b) => if(_trait_instances_agree(&ge, &ge_b, trait_ty), {
-            return(
-              .Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      tok,
-                      `Trait "${type_to_string(trait_ty)}" is already implemented for type "${type_to_string(receiver_ty)}" by the generic impl at ${ge.site}, which covers it. A type implements a trait at most once; there is no specialization.`
-                    )
-                  )
+  own := _concrete_impl_header(receiver_ty, trait_ty, site);
+  no_member := String.new();
+  for(
+    &_generic_headers_of(&base, &no_member, receiver_ty, &String.from("l")),
+    other => if(other.site != site.*, {
+      if(_impls_overlap(&base, &no_member, other, &own, env).is_some(), {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  tok,
+                  `Trait "${type_to_string(trait_ty)}" is already implemented for type "${type_to_string(receiver_ty)}" by the generic impl at ${other.site}, which covers it. A type implements a trait at most once; there is no specialization.`
                 )
               )
-            );
-          }),
-          .None => ()
+            )
+          )
         );
-      }),
-      .None => ()
-    );
-    bi = (bi + usize(1));
-  });
+      });
+    })
+  );
   _o7b_note_impl(&base, trait_ty);
-  g_concrete_trait_impls.with_mut({ base, receiver_ty : Rc.clone(receiver_ty), site : site.clone(), trait_ty : Rc.clone(trait_ty) }(xs) => xs.push(ConcreteTraitImpl(base_key : base.clone(), receiver_ty : Rc.clone(receiver_ty), trait_ty : Rc.clone(trait_ty), site : site.clone())));
+  g_concrete_trait_impls.with_mut({ base : base.clone(), receiver_ty : Rc.clone(receiver_ty), site : site.clone(), trait_ty : Rc.clone(trait_ty) }(xs) => xs.push(ConcreteTraitImpl(base_key : base.clone(), receiver_ty : Rc.clone(receiver_ty), trait_ty : Rc.clone(trait_ty), site : site.clone())));
   g_concrete_trait_impl_owners.with_mut(xs => xs.push(registration_owner()));
+  _note_overlap_claim(&base, &own, env, tok);
   .Ok(())
 });
 /// A canonical DECLARATION-IDENTITY render of `t`, for the generic-impl
 /// coherence keys: every nominal type contributes the identity
-/// `_nominal_root_identity` computes for a root — the generic constructor's
+/// `nominal_root_identity` computes for a root — the generic constructor's
 /// func id for an instantiation (`Wrap(T)` and `WA(T)` after `WA :: Wrap`
 /// share it), else the declaration-stable id — instead of its printed name,
 /// and every type argument, method signature and payload recurses the same
@@ -3300,9 +3310,9 @@ _decl_identity_key_of :: (fn(t : &TypeValue, depth : usize) -> String)(
       t,
       Rc(.Struct({ id : di_sid, type_arguments : di_tas, is_source_namespace : di_sns })) => cond(
         di_sns.* => `|ns:${di_sid.clone()}`,
-        true => `|s:${match(_nominal_root_identity(t), .Some(rid) => rid, .None => di_sid.clone())}${_decl_identity_key_of_list(&di_tas.*.*.items, depth + usize(1))}`
+        true => `|s:${match(nominal_root_identity(t), .Some(rid) => rid, .None => di_sid.clone())}${_decl_identity_key_of_list(&di_tas.*.*.items, depth + usize(1))}`
       ),
-      Rc(.EnumT(id : di_eid, type_arguments : di_etas)) => `|e:${match(_nominal_root_identity(t), .Some(rid) => rid, .None => di_eid.clone())}${_decl_identity_key_of_list(&di_etas.*.*.items, depth + usize(1))}`,
+      Rc(.EnumT(id : di_eid, type_arguments : di_etas)) => `|e:${match(nominal_root_identity(t), .Some(rid) => rid, .None => di_eid.clone())}${_decl_identity_key_of_list(&di_etas.*.*.items, depth + usize(1))}`,
       Rc(.Union(name : di_uname)) => `|u:${di_uname.clone()}`,
       // A trait contributes its own base key plus its method signatures'
       // types, where a trait instance's arguments live (`From(Meters)` is
@@ -3339,51 +3349,22 @@ _decl_identity_key_of_list :: (fn(ts : &ArrayList(TypeValue), depth : usize) -> 
 });
 /// Could the receiver patterns `a` and `b` name one type? Never when both
 /// roots are nominal types from different declarations
-/// (`_nominal_root_identity`). Otherwise the root-shape prefilter decides (a
+/// (`nominal_root_identity`). Otherwise the root-shape prefilter decides (a
 /// type variable or a structural root may match anything of its shape).
 _receiver_patterns_could_overlap :: (fn(a : &TypeValue, b : &TypeValue) -> bool)({
   if(!_root_shapes_could_match(a, b), {
     return(false);
   });
   match(
-    _nominal_root_identity(a),
-    .Some(ro_a) => match(_nominal_root_identity(b), .Some(ro_b) => (ro_a == ro_b), .None => true),
+    nominal_root_identity(a),
+    .Some(ro_a) => match(nominal_root_identity(b), .Some(ro_b) => (ro_a == ro_b), .None => true),
     .None => true
   )
 });
-/// A nominal root's declaration identity, independent of how the type is
-/// spelled: the generic constructor's func id for an instantiation (`GenBox(T)`
-/// and `GB(T)` after `GB :: GenBox` share it), else the declaration-stable id
-/// of a module-level declaration (`struct_decl_…`, `enum_decl_…`). `.None` —
-/// "cannot tell" — for a root that is not nominal or whose id is minted per
-/// instantiation without a recorded constructor, and for unions (their ids
-/// are minted per evaluation). A printed name is not an identity: an alias
-/// prints differently, and two files' `Wrap` print alike.
-_nominal_root_identity :: (fn(t : &TypeValue) -> Option(String))(
-  match(
-    t,
-    Rc(.Struct({ id : nr_sid, is_source_namespace : nr_sns })) => cond(
-      nr_sns.* => Option(String).None,
-      true => _decl_identity_of(struct_effective_ctor_fid(t), &nr_sid.*, `struct_decl_`)
-    ),
-    Rc(.EnumT(id : nr_eid)) => _decl_identity_of(lookup_enum_cfid(&nr_eid.*), &nr_eid.*, `enum_decl_`),
-    _ => Option(String).None
-  )
-);
-_decl_identity_of :: (fn(ctor_fid : String, type_id_ : &String, stable_prefix : String) -> Option(String))(
-  cond(
-    (ctor_fid.len() > usize(0)) => Option(String).Some(`ctor:${ctor_fid}`),
-    type_id_.starts_with(&stable_prefix) => Option(String).Some(`type:${type_id_}`),
-    true => Option(String).None
-  )
-);
 /// Two substitutions of an impl's forall binders: `canon` renames them by
 /// position (`$0`, `$1`, …) so two impls that differ only in binder names
 /// compare equal, and `shown` strips their constraint lists so a diagnostic
-/// prints `HashSet(T)`, not the SomeT's whole bound set. Shared by
-/// `_check_generic_impl_coherence` and `_generic_impl_trait_site_shape` (the
-/// undo of a rejected registration must rebuild the EXACT key coherence
-/// noted).
+/// prints `HashSet(T)`, not the SomeT's whole bound set.
 _canon_shown_substs :: (fn(entry : &GenericImplEntry) -> Tuple(Substitution, Substitution))({
   canon := subst_new();
   shown := subst_new();
@@ -3405,20 +3386,311 @@ _canon_shown_substs :: (fn(entry : &GenericImplEntry) -> Tuple(Substitution, Sub
   });
   (canon, shown)
 });
-/// The trait-impl site key body `_check_generic_impl_coherence` notes for a
-/// generic TRAIT impl (`type_id` is `"generic"`): the canonically-substituted
-/// receiver and trait, each with its nominal declarations' modules, plus the
-/// trait key. Rebuilt verbatim by `_undo_generic_impl_registration`.
-/// The receiver and the trait key by DECLARATION IDENTITY
-/// (`_decl_identity_key_of`): the printed shape split one declaration's
-/// spellings apart — an alias receiver (`WA(T)` vs `Wrap(T)`), a binder
-/// rename (`Option(U)` vs `Option(T)`) — so a duplicate generic impl was
-/// accepted with two impls of one trait for one type, and the unregistration
-/// rollback (`_undo_generic_impl_registration`) must rebuild the SAME key.
-_generic_impl_trait_site_shape :: (fn(entry : &GenericImplEntry) -> String)({
-  (canon, _shown_unused) := _canon_shown_substs(entry);
-  mut(canon_w) := _subst_clone(&canon);
-  `${_decl_identity_key_of(substitute(&mut canon_w, &entry.receiver_type_pattern), usize(0))}\n${_decl_identity_key_of(substitute(&mut canon_w, &entry.trait_type), usize(0))}|${entry.trait_key}`
+/// The header of an impl as the overlap check reads it: the receiver and the
+/// trait's arguments, over header variables when the impl is generic.
+_ImplHeader :: struct(
+  receiver : TypeValue,
+  trait_args : ArrayList(TypeValue),
+  trait_values : ArrayList(String),
+  /// The where-clauses: each one's subject, renamed, and its trait, whose
+  /// arguments are read under `renamed`.
+  subjects : ArrayList(TypeValue),
+  bounds : ArrayList(TypeValue),
+  renamed : Substitution,
+  site : String
+);
+/// The header of the generic impl `entry`, its parameters renamed to variables
+/// that start with `tag`: two headers with two tags share none.
+_generic_impl_header :: (fn(entry : &GenericImplEntry, tag : &String, ensures(r.site == entry.site)) -> (r : _ImplHeader))({
+  mut(renamed) := subst_new();
+  for(
+    usize(0) .. entry.forall_some_types.len(),
+    i => match(
+      &entry.forall_some_types(i),
+      Rc(.SomeT({ name : n, frame_level : l, parent_type : kind })) => subst_add(&mut renamed, &n.*, l.*, &t_some_t_of_kind(&`${HEADER_VARIABLE}${tag}${i}.`, usize(0), kind)),
+      _ => ()
+    )
+  );
+  receiver := substitute(&mut renamed, &entry.receiver_type_pattern);
+  subjects := ArrayList(TypeValue).new();
+  for(&entry.where_constraint_some_types, w => subjects.push(substitute(&mut renamed, w)));
+  _ImplHeader(
+    receiver : receiver,
+    trait_args : _trait_args_under(&entry.trait_type, &renamed),
+    trait_values : lookup_trait_value_args(&type_id_or_empty(&entry.trait_type)),
+    subjects : subjects,
+    bounds : entry.where_constraint_traits.clone(),
+    renamed : renamed,
+    site : entry.site.clone()
+  )
+});
+/// The header of an impl without type parameters.
+_plain_header :: (fn(receiver_ty : &TypeValue, args : &ArrayList(TypeValue), values : &ArrayList(String), site : &String) -> _ImplHeader)(
+  _ImplHeader(
+    receiver : Rc.clone(receiver_ty.*),
+    trait_args : args.clone(),
+    trait_values : values.clone(),
+    subjects : ArrayList(TypeValue).new(),
+    bounds : ArrayList(TypeValue).new(),
+    renamed : subst_new(),
+    site : site.clone()
+  )
+);
+_concrete_impl_header :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeValue, site : &String) -> _ImplHeader)({
+  id := type_id_or_empty(trait_ty);
+  _plain_header(receiver_ty, &lookup_trait_type_args(&id).unwrap_or(ArrayList(TypeValue).new()), &lookup_trait_value_args(&id), site)
+});
+/// The type arguments of `trait_ty` (`X` of `From(X)`) under `s`.
+_trait_args_under :: (fn(trait_ty : &TypeValue, s : &Substitution, ensures(lookup_trait_type_args(&type_id_or_empty(trait_ty)).is_some() || r.is_empty())) -> (r : ArrayList(TypeValue)))({
+  mut(own) := _subst_clone(s);
+  out := ArrayList(TypeValue).new();
+  match(lookup_trait_type_args(&type_id_or_empty(trait_ty)), .Some(args) => for(&args, a => out.push(substitute(&mut own, a))), .None => ());
+  out
+});
+/// A claim that no impl made when it was asked: `subject` implements the trait
+/// `base` at the arguments `args`. An overlap that depends on it is asked again
+/// when an impl that could make it is registered. `any`: every impl of `base`
+/// asks it again, because the answer was not read off the impls' headers.
+_AbsentImpl :: struct(base : String, subject : TypeValue, args : ArrayList(TypeValue), values : ArrayList(String), any : bool);
+derive(_AbsentImpl, Clone);
+/// Two impls of the trait `base` whose headers name a common type, kept apart by
+/// a where-clause that no type of the overlap meets. For two inherent impls
+/// `base` is empty and `member` the name both define.
+_ExcludedOverlap :: struct(base : String, member : String, first : String, second : String, absent : _AbsentImpl);
+derive(_ExcludedOverlap, Clone);
+/// The pair number `pair` of `g_excluded_overlaps`, whose claim an impl at `tok`
+/// may make. It is asked again at the end of the module `owner`, which
+/// registered that impl: an impl or a negative impl below it can change the
+/// answer.
+_OverlapToAsk :: struct(pair : usize, tok : Token, env : Environment, owner : String);
+derive(_OverlapToAsk, Clone);
+_c_len_overlaps :: (fn(xs : &ArrayList(_ExcludedOverlap)) -> usize)(xs.len());
+/// The registered generic impls of the trait `base` whose receiver could be
+/// `receiver` by its root, renamed under `tag`; of the inherent ones (an empty
+/// `base`), those that define `member`.
+_generic_headers_of :: (fn(base : &String, member : &String, receiver : &TypeValue, tag : &String, ensures(_impl_bucket_index(base).is_some() || r.is_empty())) -> (r : ArrayList(_ImplHeader)))({
+  out := ArrayList(_ImplHeader).new();
+  bi := match(_impl_bucket_index(base), .Some(i) => i, .None => return(out));
+  n := g_impl_registry_entry_lists.with({ bi }(xs) => cond((bi < xs.len()) => xs(bi).len(), true => usize(0)));
+  for(usize(0) .. n, ei => {
+    // Read in place: copying every entry of a bucket for each impl would be
+    // most of the check's cost.
+    near := g_impl_registry_entry_lists.with({ bi, ei, receiver, member }(xs) => (_receiver_patterns_could_overlap(&xs(bi)(ei).receiver_type_pattern, receiver) && (member.is_empty() || xs(bi)(ei).field_names.contains(member))));
+    if(near, {
+      out.push(g_impl_registry_entry_lists.with({ bi, ei, tag }(xs) => _generic_impl_header(&xs(bi)(ei), tag)));
+    });
+  });
+  out
+});
+/// `_generic_headers_of` for the impls without type parameters.
+_concrete_headers_of :: (fn(base : &String, member : &String, receiver : &TypeValue, ensures(r.len() <= (g_concrete_inherent_members.with(_c_len_cim) + g_concrete_trait_impls.with(_c_len_5)))) -> (r : ArrayList(_ImplHeader)))({
+  out := ArrayList(_ImplHeader).new();
+  if(base.is_empty(), {
+    for(usize(0) .. g_concrete_inherent_members.with(_c_len_cim), ci => {
+      near := g_concrete_inherent_members.with({ ci, member, receiver }(xs) => ((xs(ci).name == member.*) && _receiver_patterns_could_overlap(&xs(ci).receiver_ty, receiver)));
+      if(near, {
+        out.push(g_concrete_inherent_members.with({ ci }(xs) => _concrete_impl_header(&xs(ci).receiver_ty, &t_unit(), &xs(ci).site)));
+      });
+    });
+    return(out);
+  });
+  for(usize(0) .. g_concrete_trait_impls.with(_c_len_5), ci => {
+    near := g_concrete_trait_impls.with({ ci, base, receiver }(xs) => ((xs(ci).base_key == base.*) && _receiver_patterns_could_overlap(&xs(ci).receiver_ty, receiver)));
+    if(near, {
+      out.push(g_concrete_trait_impls.with({ ci }(xs) => _concrete_impl_header(&xs(ci).receiver_ty, &xs(ci).trait_ty, &xs(ci).site)));
+    });
+  });
+  out
+});
+/// Every registered impl of `_generic_headers_of` and `_concrete_headers_of`.
+_headers_of :: (fn(base : &String, member : &String, receiver : &TypeValue, tag : &String, ensures((generic_impl_entry_count() > usize(0)) || r.iter().all(h => h.bounds.is_empty()))) -> (r : ArrayList(_ImplHeader)))({
+  out := _generic_headers_of(base, member, receiver, tag);
+  out.extend(_concrete_headers_of(base, member, receiver));
+  out
+});
+/// The bindings under which the headers `a` and `b` are one; `.None` when no
+/// type and trait instance is both.
+_headers_unify :: (fn(a : &_ImplHeader, b : &_ImplHeader, ensures(header_values_agree(&a.trait_values, &b.trait_values) || r.is_none())) -> (r : Option(HeaderBindings)))({
+  mut(bs) := header_bindings_new();
+  if(!header_values_agree(&a.trait_values, &b.trait_values) || !unify_headers(&a.receiver, &b.receiver, &mut bs) || !unify_header_lists(&a.trait_args, &b.trait_args, &mut bs), {
+    return(Option(HeaderBindings).None);
+  });
+  // A bare `T : Type` takes sized types only (decision 49).
+  cond(
+    ((_takes_only_sized(a) && _is_unsized_under(&a.receiver, &bs)) || (_takes_only_sized(b) && _is_unsized_under(&b.receiver, &bs))) => Option(HeaderBindings).None,
+    true => Option(HeaderBindings).Some(bs)
+  )
+});
+_takes_only_sized :: (fn(h : &_ImplHeader) -> bool)(
+  match(&h.receiver, Rc(.SomeT({ parent_type : kind })) => !is_maybe_sized_kind(kind), _ => false)
+);
+_is_unsized_under :: (fn(t : &TypeValue, bs : &HeaderBindings) -> bool)({
+  applied := header_applied(t, bs);
+  !is_some_type(&applied) && !type_is_sized(&applied)
+});
+/// How many impls a where-clause's answer may go through: `Option(Box(…))`.
+_OVERLAP_CLAUSE_DEPTH :: u32(6);
+/// The first where-clause of `h` that no type of the overlap `bs` meets, as the
+/// claims whose absence shows it. Empty when each clause may hold.
+_excluding_clause :: (fn(h : &_ImplHeader, bs : &HeaderBindings, env : &Environment, depth : u32, ensures(!h.bounds.is_empty() || r.is_empty())) -> (r : ArrayList(_AbsentImpl)))({
+  for(usize(0) .. h.bounds.len(), i => {
+    absent := _claim_absent(&header_applied(&h.subjects(i), bs), &h.bounds(i), &h.renamed, bs, env, depth);
+    if(!absent.is_empty(), {
+      return(absent);
+    });
+  });
+  ArrayList(_AbsentImpl).new()
+});
+/// Why no instance of `subject` implements `trait_ty` (its arguments under
+/// `renamed` and `bs`): the claims an impl would have to make. Empty when one
+/// may, which is the answer wherever this cannot tell.
+_claim_absent :: (fn(subject : &TypeValue, trait_ty : &TypeValue, renamed : &Substitution, bs : &HeaderBindings, env : &Environment, depth : u32, ensures(!is_some_type(subject) || r.is_empty())) -> (r : ArrayList(_AbsentImpl)))({
+  out := ArrayList(_AbsentImpl).new();
+  base := get_base_trait_key(trait_ty);
+  if(is_some_type(subject) || base.is_empty() || (depth > _OVERLAP_CLAUSE_DEPTH), {
+    return(out);
+  });
+  args := ArrayList(TypeValue).new();
+  for(&_trait_args_under(trait_ty, renamed), a => args.push(header_applied(a, bs)));
+  values := lookup_trait_value_args(&type_id_or_empty(trait_ty));
+  claim := _AbsentImpl(base : base.clone(), subject : Rc.clone(subject.*), args : args.clone(), values : values.clone(), any : false);
+  // The impls of a declared type are written ones; what implements a builtin
+  // type or a marker, the trait check answers, for a type without variables.
+  if(nominal_root_identity(subject).is_none() || _is_marker_trait(trait_ty), {
+    if(type_mentions_some_type(subject) || args.iter().any(a => type_mentions_some_type(a)), {
+      return(out);
+    });
+    mut(s) := _subst_clone(renamed);
+    for(usize(0) .. bs.names.len(), i => subst_add(&mut s, &bs.names(i), usize(0), &bs.types(i)));
+    c_env := snapshot_env(env);
+    c_env.push_frame(false);
+    holds := match(g_type_implements_trait_full_fn, .Some(f) => f(subject, trait_ty, &c_env), .None => true);
+    if(!holds && !_param_clause_holds(subject, trait_ty, &s, env), {
+      mut(asked) := claim;
+      asked.any = true;
+      out.push(asked);
+    });
+    return(out);
+  });
+  goal := _plain_header(subject, &args, &values, &String.new());
+  out.push(claim);
+  makers := _headers_of(&base, &String.new(), subject, &`c${depth}_`);
+  for(
+    &makers,
+    h => match(
+      _headers_unify(h, &goal),
+      .None => (),
+      .Some(own_bs) => {
+        deeper := _excluding_clause(h, &own_bs, env, depth + u32(1));
+        if(deeper.is_empty(), {
+          return(ArrayList(_AbsentImpl).new());
+        });
+        for(&deeper, d => out.push(d.clone()));
+      }
+    )
+  );
+  out
+});
+/// The type that the impls `a` and `b` of the trait `base` (or of the inherent
+/// member `member`) both cover, when there is one. When a where-clause alone
+/// keeps them apart, what it depends on is recorded, so that an impl registered
+/// later asks again (`_note_overlap_claim`): the answer is the same in every
+/// order of the impls.
+_impls_overlap :: (fn(base : &String, member : &String, a : &_ImplHeader, b : &_ImplHeader, env : &Environment, ensures(header_values_agree(&a.trait_values, &b.trait_values) || r.is_none())) -> (r : Option(TypeValue)))(
+  match(
+    _headers_unify(a, b),
+    .None => Option(TypeValue).None,
+    .Some(bs) => {
+      (absent : ArrayList(_AbsentImpl)) = _excluding_clause(a, &bs, env, u32(0));
+      if(absent.is_empty(), {
+        absent = _excluding_clause(b, &bs, env, u32(0));
+      });
+      if(absent.is_empty(), {
+        return(Option(TypeValue).Some(header_applied(&a.receiver, &bs)));
+      });
+      for(&absent, x => {
+        noted := _ExcludedOverlap(base : base.clone(), member : member.clone(), first : a.site.clone(), second : b.site.clone(), absent : x.clone());
+        g_excluded_overlaps.with_mut({ noted }(xs) => xs.push(noted));
+      });
+      Option(TypeValue).None
+    }
+  )
+);
+/// The header of the impl of `base` at `site`, if it is still registered (a
+/// rejected impl is not, nor one of a module that is evaluated again).
+_header_at :: (fn(base : &String, member : &String, site : &String, near : &TypeValue, tag : &String, ensures(match(&r, .Some(h) => (h.site == site.*), .None => true))) -> (r : Option(_ImplHeader)))({
+  for(
+    _headers_of(base, member, near, tag),
+    h => if(h.site == site.*, {
+      return(Option(_ImplHeader).Some(h));
+    })
+  );
+  .None
+});
+/// Note the excluded overlaps that depend on a claim which `made`, an impl of
+/// `base` registered now, may make (`judge_overlaps_to_ask`).
+_note_overlap_claim :: (fn(base : &String, made : &_ImplHeader, env : &Environment, tok : &Token, ensures((g_excluded_overlaps.with(_c_len_overlaps) > usize(0)) || (g_overlaps_to_ask.with(xs => xs.len()) == old(g_overlaps_to_ask.with(xs => xs.len()))))) -> unit)(
+  for(
+    usize(0) .. g_excluded_overlaps.with(_c_len_overlaps),
+    i => if(g_excluded_overlaps.with({ i, base }(xs) => (xs(i).absent.base == base.*)), {
+      claim := g_excluded_overlaps.with({ i }(xs) => xs(i).absent.clone());
+      if(claim.any || _headers_unify(made, &_plain_header(&claim.subject, &claim.args, &claim.values, &String.new())).is_some(), {
+        ask := _OverlapToAsk(pair : i, tok : tok.clone(), env : snapshot_env(env), owner : registration_owner());
+        g_overlaps_to_ask.with_mut({ ask }(xs) => xs.push(ask));
+      });
+    })
+  )
+);
+/// Judge the overlaps that the impls of the module `registration_owner()` may
+/// have made: E0612 at the impl through which two others now cover one type.
+/// Called when the walk of a module file ends.
+judge_overlaps_to_ask :: (fn(ensures(r.is_none() || (old(g_overlaps_to_ask.with(xs => xs.len())) > usize(0)))) -> (r : Option(AnyError)))({
+  owner := registration_owner();
+  mine := ArrayList(_OverlapToAsk).new();
+  rest := ArrayList(_OverlapToAsk).new();
+  for(g_overlaps_to_ask.replace(ArrayList(_OverlapToAsk).new()), a => if(a.owner == owner, mine.push(a), rest.push(a)));
+  g_overlaps_to_ask.with_mut({ rest }(xs) => xs.extend(rest));
+  asked := ArrayList(String).new();
+  anything := t_some_t(String.from(HEADER_VARIABLE), usize(0));
+  for(&mine, a => {
+    pair := a.pair;
+    x := g_excluded_overlaps.with({ pair }(xs) => xs(pair).clone());
+    name := `${x.member}\n${x.first}\n${x.second}`;
+    if(!asked.contains(&name), {
+      asked.push(name);
+      match(
+        (_header_at(&x.base, &x.member, &x.first, &anything, &String.from("l")), _header_at(&x.base, &x.member, &x.second, &anything, &String.from("r"))),
+        (.Some(first), .Some(second)) => match(
+          _impls_overlap(&x.base, &x.member, &first, &second, &a.env),
+          .Some(both) => {
+            return(
+              Option(AnyError).Some(
+                dyn(
+                  Box.new(
+                    with_code(
+                      format_error_message_with_help(
+                        &a.tok,
+                        &if(
+                          x.member.is_empty(),
+                          `With this impl, two impls of one trait cover the type "${shown_header_type(&both)}": ${x.first} and ${x.second}. A type implements a trait at most once; there is no specialization.`,
+                          `With this impl, two inherent impls define "${x.member}" for the type "${shown_header_type(&both)}": ${x.first} and ${x.second}. A type has one inherent member of a name; there is no specialization.`
+                        ),
+                        &Option(String).Some(String.from("a bound of one of the two kept them apart until this impl met it; narrow one of them, or leave this impl out"))
+                      ),
+                      E_CONFLICTING_IMPL
+                    )
+                  )
+                )
+              )
+            );
+          },
+          .None => ()
+        ),
+        _ => ()
+      );
+    });
+  });
+  .None
 });
 /// The impl's forall binders mapped to what the match bound them to (an
 /// unbound or abstract one is left out).
@@ -3574,9 +3846,11 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
   mut(shown_w) := _subst_clone(&shown);
   shown_receiver := type_to_string(substitute(&mut shown_w, &entry.receiver_type_pattern));
   if(!match(&entry.trait_type, Rc(.TraitT(_, _, _, _, _, _)) => true, _ => false) && is_some_type(&entry.receiver_type_pattern), {
-    return(_check_inherent_blanket_coherence(entry, env, tok, &shown_receiver));
+    try(_check_inherent_blanket_coherence(entry, env, tok, &shown_receiver));
+    return(_check_inherent_overlap(entry, env, tok));
   });
   if(!match(&entry.trait_type, Rc(.TraitT(_, _, _, _, _, _)) => true, _ => false), {
+    try(_check_inherent_overlap(entry, env, tok));
     // An INHERENT generic impl: the duplicate-inherent-method rule
     // (plans/reference/FUNCTION_OVERLOADING_POLICY.md) for a generic
     // receiver. Keyed on the receiver pattern AND the where-clause, so
@@ -3622,61 +3896,89 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
     });
     return(.Ok(()));
   });
-  // The receiver and the trait key by DECLARATION IDENTITY
-  // (`_generic_impl_trait_site_shape` → `_decl_identity_key_of`): the
-  // printed shape split one declaration's spellings apart — an alias
-  // receiver (`WA(T)` vs `Wrap(T)`), a binder rename (`Option(U)` vs
-  // `Option(T)`) — so a duplicate generic impl was accepted with two impls
-  // of one trait for one type
-  // (issues/fixed/2026-10-17-a-duplicate-generic-trait-impl-spelled-differently-is-accepted.md).
-  shape := _generic_impl_trait_site_shape(entry);
-  match(
-    note_trait_impl_site(String.from("generic"), &shape, &entry.site),
-    .Some(prev) => {
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                tok,
-                `Trait "${type_to_string(substitute(&mut shown_w, &entry.trait_type))}" is already implemented for type "${shown_receiver}" (first impl: ${prev}). A type implements a trait at most once.`
-              )
-            )
-          )
-        )
-      );
-    },
-    .None => ()
-  );
-  (ci : usize) = usize(0);
-  while(ci < g_concrete_trait_impls.with(_c_len_5), {
-    match(
-      g_concrete_trait_impls.with({ ci }(xs) => xs.get(ci).cloned()),
-      .Some(cr) => if((cr.base_key == entry.trait_key) && (cr.site != entry.site), {
-        match(
-          try_match_generic_impl(&cr.receiver_ty, entry, env, true),
-          .Some(cr_b) => if(_trait_instances_agree(entry, &cr_b, &cr.trait_ty), {
-            return(
-              .Err(
-                dyn(
-                  Box.new(
+  own := _generic_impl_header(entry, &String.from("r"));
+  no_member := String.new();
+  others := _headers_of(&entry.trait_key, &no_member, &own.receiver, &String.from("l"));
+  for(
+    &others,
+    other => if(other.site != entry.site, {
+      match(
+        _impls_overlap(&entry.trait_key, &no_member, other, &own, env),
+        .Some(both) => {
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
                     format_error_message(
                       tok,
-                      `Trait "${type_to_string(&cr.trait_ty)}" is already implemented for type "${type_to_string(&cr.receiver_ty)}" (first impl: ${cr.site}), and this generic impl covers it too. A type implements a trait at most once; there is no specialization.`
-                    )
+                      `Trait "${type_to_string(substitute(&mut shown_w, &entry.trait_type))}" is already implemented for type "${shown_header_type(&both)}" (first impl: ${other.site}), and this generic impl covers it too. A type implements a trait at most once; there is no specialization.`
+                    ),
+                    E_CONFLICTING_IMPL
                   )
                 )
               )
-            );
-          }),
+            )
+          );
+        },
+        .None => ()
+      );
+    })
+  );
+  .Ok(())
+});
+/// Register the generic impl `entry`, which its coherence check admitted.
+_register_checked_generic_impl :: (fn(entry : &GenericImplEntry, env : &Environment, tok : &Token, ensures(generic_impl_entry_count() > usize(0))) -> unit)({
+  register_generic_impl(entry);
+  _note_overlap_claim(&entry.trait_key, &_generic_impl_header(entry, &String.from("n")), env, tok);
+});
+/// An inherent generic impl over a constructed receiver (`G(Option(T))`) may not
+/// define a member that an impl over an overlapping one (`G(T)`, a blanket `T`,
+/// or `G(Option(i32))` itself) defines. Two impls over one receiver may, under
+/// different bounds: a type that meets both makes the call an error
+/// (`inherent_impl_providers`).
+_check_inherent_overlap :: (fn(entry : &GenericImplEntry, env : &Environment, tok : &Token, ensures(!entry.field_names.is_empty() || r.is_ok())) -> (r : Result(unit, AnyError)))({
+  own := _generic_impl_header(entry, &String.from("r"));
+  for(&entry.field_names, member => {
+    others := _headers_of(&entry.trait_key, member, &own.receiver, &String.from("l"));
+    for(
+      &others,
+      other => if((other.site != entry.site) && !_one_receiver(other, &own), {
+        match(
+          _impls_overlap(&entry.trait_key, member, other, &own, env),
+          .Some(both) => return(.Err(dyn(Box.new(_inherent_overlap_error(tok, member, &both, &other.site))))),
           .None => ()
         );
-      }),
-      .None => ()
+      })
     );
-    ci = (ci + usize(1));
   });
   .Ok(())
+});
+/// E0612 at the later of two inherent impls that define `member` for one type.
+_inherent_overlap_error :: (fn(tok : &Token, member : &String, both : &TypeValue, first : &String, ensures(!r.diagnostics.is_empty())) -> (r : YoError))(
+  with_code(
+    format_error_message_with_help(
+      tok,
+      `Method "${member.*}" is already defined for the type "${shown_header_type(both)}" by the inherent impl at ${first.*}, and this impl covers the type too. A type has one inherent member of a name; there is no specialization.`,
+      Option(String).Some(String.from("give one member another name, or provide it through a trait"))
+    ),
+    E_CONFLICTING_IMPL
+  )
+);
+/// Whether `a` and `b` have one receiver, the parameters renamed.
+_one_receiver :: (fn(a : &_ImplHeader, b : &_ImplHeader, ensures(!r || (header_variables(&a.receiver).len() == header_variables(&b.receiver).len()))) -> (r : bool))({
+  mut(bs) := header_bindings_new();
+  if(!unify_headers(&a.receiver, &b.receiver, &mut bs), {
+    return(false);
+  });
+  // The unifier renames variables: each is bound to a variable, and no two to
+  // one.
+  (renames : bool) = true;
+  for(&bs.types, t => {
+    renames = (renames && header_variable_name(&header_applied(t, &bs)).is_some());
+  });
+  n := header_variables(&header_applied(&a.receiver, &bs)).len();
+  renames && (n == header_variables(&a.receiver).len()) && (n == header_variables(&b.receiver).len())
 });
 /// Coherence at an inherent BLANKET impl, one whose receiver is a bare type
 /// variable (`impl(generic(T), where(T <: A), T, m : ...)`). Such an impl
@@ -3781,24 +4083,30 @@ _bounds_entail_all :: (fn(a : &ArrayList(TypeValue), b : &ArrayList(TypeValue)) 
   });
   ok
 });
-/// The inherent blanket impls over a bare type variable that define `name`,
-/// copied out of the unit-key bucket. Each entry is tested in place, so only a
-/// match is copied: `inherent_blanket_providers` runs for every method call
+/// The inherent generic impls that define `name`, copied out of the unit-key
+/// bucket; with `blankets_only`, those over a bare type variable. Each entry is tested in place, so only a
+/// match is copied: `inherent_impl_providers` runs for every method call
 /// with two inherent candidates, and copying the whole bucket there
 /// (`_generic_impl_bucket`, then each entry again) was most of GCM-3's extra
 /// allocation calls in `check src/main.yo`.
-_inherent_blankets_defining :: (fn(name : &String) -> ArrayList(GenericImplEntry))({
+_inherent_generics_defining :: (
+  fn(
+    name : &String,
+    blankets_only : bool,
+    ensures(r.iter().all({ name }(e) => e.field_names.contains(name)))
+  ) -> (r : ArrayList(GenericImplEntry))
+)({
   key := get_trait_key(&t_unit());
   (ki : usize) = usize(0);
   while(ki < g_impl_registry_keys.with(_c_len_2), ki = (ki + usize(1)), {
     if(g_impl_registry_keys.with({ ki, key : &key }(xs) => (xs(ki) == key.*)), {
       return(
-        g_impl_registry_entry_lists.with({ ki, name }(ls) => {
+        g_impl_registry_entry_lists.with({ ki, name, blankets_only }(ls) => {
           mut(out) := ArrayList(GenericImplEntry).new();
           if(ki < ls.len(), {
             (bi : usize) = usize(0);
             while(bi < ls(ki).len(), bi = (bi + usize(1)), {
-              if(is_some_type(&ls(ki)(bi).receiver_type_pattern) && ls(ki)(bi).field_names.contains(name), {
+              if((!blankets_only || is_some_type(&ls(ki)(bi).receiver_type_pattern)) && ls(ki)(bi).field_names.contains(name), {
                 out.push(ls(ki)(bi).clone());
               });
             });
@@ -3814,10 +4122,10 @@ _inherent_blankets_defining :: (fn(name : &String) -> ArrayList(GenericImplEntry
 /// that defines `name` and whose receiver bounds entail `own`, or are entailed
 /// by them (rule (a) of `_check_inherent_blanket_coherence`). Two such impls
 /// whose bounds are unrelated (`Iterator` and `Stream`) may share a name: a
-/// type that meets both makes a call of it E0616 (`inherent_blanket_providers`)
+/// type that meets both makes a call of it E0616 (`inherent_impl_providers`)
 /// and a generic body whose bounds entail both makes it E0634 (`ambiguous`).
 _inherent_blanket_overlapping :: (fn(entry : &GenericImplEntry, own : &ArrayList(TypeValue), name : &String) -> Option(String))({
-  bucket := _inherent_blankets_defining(name);
+  bucket := _inherent_generics_defining(name, true);
   (out : Option(String)) = Option(String).None;
   (bi : usize) = usize(0);
   while((bi < bucket.len()) && out.is_none(), bi = (bi + usize(1)), {
@@ -3834,21 +4142,15 @@ _inherent_blanket_overlapping :: (fn(entry : &GenericImplEntry, own : &ArrayList
   });
   out
 });
-/// The sites of the inherent blanket impls over a bare type variable that
-/// define `name` and cover `receiver_ty`: two or more make a call of `name`
-/// on it ambiguous (E0616, `_select_matching_overload`).
-inherent_blanket_providers :: (fn(receiver_ty : &TypeValue, name : &String, env : &Environment) -> ArrayList(String))({
-  bucket := _inherent_blankets_defining(name);
+/// The sites of the inherent generic impls that define `name` and cover
+/// `receiver_ty`, their where-clauses included: two or more make a call of
+/// `name` on it ambiguous (E0616, `_select_matching_overload`).
+inherent_impl_providers :: (fn(receiver_ty : &TypeValue, name : &String, env : &Environment, ensures(r.is_empty() || (generic_impl_entry_count() > usize(0)))) -> (r : ArrayList(String)))({
   mut(out) := ArrayList(String).new();
-  (bi : usize) = usize(0);
-  while(bi < bucket.len(), bi = (bi + usize(1)), {
-    match(
-      bucket.get(bi).cloned(),
-      .Some(ge) => if(!out.contains(&ge.site) && try_match_generic_impl(receiver_ty, &ge, env, true).is_some(), {
-        out.push(ge.site.clone());
-      }),
-      .None => ()
-    );
+  for(&_inherent_generics_defining(name, false), ge => {
+    if(!out.contains(&ge.site) && try_match_generic_impl(receiver_ty, ge, env, true).is_some(), {
+      out.push(ge.site.clone());
+    });
   });
   out
 });
@@ -3870,17 +4172,27 @@ _inherent_shadow_error :: (fn(tok : &Token, name : &String, receiver_ty : &TypeV
 /// `receiver_ty` (at `site`) that a registered inherent blanket impl covers is
 /// E0612. Records the member for a blanket impl registered later.
 _check_concrete_inherent_coherence :: (fn(receiver_ty : &TypeValue, name : &String, site : &String, env : &Environment, tok : &Token) -> Result(unit, AnyError))({
-  bucket := _inherent_blankets_defining(name);
-  (bi : usize) = usize(0);
-  while(bi < bucket.len(), bi = (bi + usize(1)), {
-    match(
-      bucket.get(bi).cloned(),
-      .Some(ge) => if(try_match_generic_impl(receiver_ty, &ge, env, true).is_some(), {
-        return(.Err(dyn(Box.new(_inherent_shadow_error(tok, name, receiver_ty, site, &ge.site)))));
-      }),
+  key := get_trait_key(&t_unit());
+  own := _concrete_impl_header(receiver_ty, &t_unit(), site);
+  for(
+    &_generic_headers_of(&key, name, receiver_ty, &String.from("l")),
+    other => match(
+      _impls_overlap(&key, name, other, &own, env),
+      .Some(both) => return(
+        .Err(
+          dyn(
+            Box.new(
+              cond(
+                header_variable_name(&other.receiver).is_some() => _inherent_shadow_error(tok, name, receiver_ty, site, &other.site),
+                true => _inherent_overlap_error(tok, name, &both, &other.site)
+              )
+            )
+          )
+        )
+      ),
       .None => ()
-    );
-  });
+    )
+  );
   // Compared in place: a copied member is three copies per element per
   // registration.
   (known : bool) = false;
@@ -9746,10 +10058,10 @@ evaluate_module_value :: (
           // 10. where_constraint_some_types
           impl_where_traits.clone(),
           // 11. where_constraint_traits
-          _impl_site_string(ast_expr_token(expr)) // 12. site
+          _impl_site_string(ast_expr_token(&mf_expr)) // 12. site
         );
-        try(_check_generic_impl_coherence(&g_entry, &forall_env, ast_expr_token(expr)));
-        register_generic_impl(&g_entry);
+        try(_check_generic_impl_coherence(&g_entry, &forall_env, ast_expr_token(&mf_expr)));
+        _register_checked_generic_impl(&g_entry, &forall_env, ast_expr_token(&mf_expr));
         note_generic_move_only_impl(&g_entry);
         // The exclusion check must run AFTER registration (at a `Copy` impl
         // it re-asks whether each hand-written generic `Clone` receiver is
@@ -9816,7 +10128,7 @@ evaluate_module_value :: (
       _impl_site_string(ast_expr_token(expr)) // 12. site
     );
     try(_check_generic_impl_coherence(&entry, &forall_env, ast_expr_token(expr)));
-    register_generic_impl(&entry);
+    _register_checked_generic_impl(&entry, &forall_env, ast_expr_token(expr));
     try(_judge_taken_receivers());
     // Return the original local_env (without the generic frame leaked into scope).
     out_info := new_expr_info(&local_env, t_unit());
@@ -11294,7 +11606,7 @@ export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
 export(find_matching_generic_impl, type_send_is_claimed);
 export(get_base_trait_key);
-export(find_methods_from_generic_impls, find_generic_impl_method_entries, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, inherent_blanket_providers);
+export(find_methods_from_generic_impls, find_generic_impl_method_entries, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, inherent_impl_providers, judge_overlaps_to_ask);
 export(find_associated_type_from_generic_impls);
 export(is_concrete_impl_being_registered);
 export(mark_concrete_impl_being_registered);

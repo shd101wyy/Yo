@@ -24,3 +24,9 @@ error[E0612]: Trait "Un" is already implemented for type "_G(T, 4)" (first impl:
 The header's text (`_decl_identity_key_of`, `src/evaluator/values/impl.yo`) names a nominal type by its constructor and
 its type arguments. A value argument is recorded there as `unit`, so the two receivers have one text. Their fields
 differ, `Array(T, 3)` and `Array(T, 4)`, and are not compared.
+
+## Fix
+
+Fixed 2026-12-25 (v0.2.95): where two receivers have a value argument, their fields are compared, so `Array(T, 3)` and
+`Array(T, 4)` keep them apart. A value argument that no field uses is recorded nowhere in the type, so two such impls are
+still E0612. Test: `tests/impl-overlap.test.yo`.

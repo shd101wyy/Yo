@@ -39,7 +39,7 @@ One rule for every question that an impl decides and no miss repairs: before it 
 
 A statement that cannot be registered yet waits: while its type is being defined, and for `Copy` and `Clone` while another impl of the type is being registered. A waiting `!Send` or `Drop` answers by its syntax. No answer given while a statement waits is remembered (`pending_answers_waited`).
 
-A type is found by its name, so two forms are not covered by this change: an `impl` through an alias of the type (`Q :: P; impl(Q, !Send)`), and one for a type constructor's type (`impl(generic(T : Type), G(T), !Send)`), whose instances have no name. Both are the lookup of `issues/2026-12-24-a-later-impl-of-a-type-constructors-type-is-not-found.md`.
+A type is found by its name. An `impl` through an alias of the type (`Q :: P; impl(Q, !Send)`) and one for a type constructor's type (`impl(generic(T : Type), G(T), !Send)`) are found by the lookup of `issues/fixed/2026-12-24-a-later-impl-of-a-type-constructors-type-is-not-found.md`. Test: `tests/impl-after-use.test.yo`.
 
 ## Tests
 

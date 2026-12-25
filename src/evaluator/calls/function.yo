@@ -187,7 +187,7 @@
   try_to_convert_to_numeric_type
 } :: import("./numeric-type.yo");
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
-{ place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_blanket_providers, find_generic_impl_method_entries } :: import("../values/impl.yo");
+{ place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_impl_providers, find_generic_impl_method_entries } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
 { settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, _evaluate_argument, bound_self_type } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
@@ -4536,10 +4536,9 @@ _select_matching_overload :: (
     match(
       inh_hi,
       .Some(ih) => {
-        // Two inherent blanket impls over a bare type variable whose
-        // unrelated bounds the receiver meets both (`Iterator` and `Stream`'s
-        // `map`) both supply the call: which one runs is no meaning, so it is
-        // E0616, naming both impls
+        // Two inherent impls over one receiver whose bounds the type meets
+        // both (`Iterator` and `Stream`'s `map`) both supply the call: which
+        // one runs is no meaning, so it is E0616, naming both impls
         // (issues/fixed/2026-12-08-two-inherent-blanket-impls-may-define-one-member-and-a-concrete-member-may-shadow-a-blanket.md).
         if(inh_count > usize(1), {
           ib_recv := match(
@@ -4551,9 +4550,9 @@ _select_matching_overload :: (
             ib_recv,
             .Some(ib_ty) => {
               ib_name := match(base.all_hits.get(ih).cloned(), .Some(w) => w.label.clone(), .None => String.new());
-              ib_sites := inherent_blanket_providers(&ib_ty, &ib_name, env);
+              ib_sites := inherent_impl_providers(&ib_ty, &ib_name, env);
               if(ib_sites.len() > usize(1), {
-                ib_message := `The call to "${ib_name}" is ambiguous: the inherent blanket impls at ${ib_sites.join(" and ")} both supply it for ${type_to_string(&ib_ty)}, which meets the bounds of each, and nothing says which one is meant.`;
+                ib_message := `The call to "${ib_name}" is ambiguous: the inherent impls at ${ib_sites.join(" and ")} both supply it for ${type_to_string(&ib_ty)}, which meets the bounds of each, and nothing says which one is meant.`;
                 ib_help := `an inherent member has no qualified form: give one impl's member another name, or move it into a trait, whose member \`(${type_to_string(&ib_ty)} <: Tr).${ib_name}(...)\` names`;
                 return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(func_expr), &ib_message, Option(String).Some(ib_help)), E_AMBIGUOUS_METHOD)))));
               });

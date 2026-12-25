@@ -122,7 +122,7 @@
 } :: import("../../types/utils.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { type_to_string, register_type_display_name, type_display_name } :: import("../../types/string.yo");
-{ is_unit_type, is_comptime_int_type, is_counted_handle_type, is_struct_type, is_tuple_type, is_enum_type, is_pointer_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_comptime_int_type, is_counted_handle_type, is_struct_type, is_tuple_type, is_enum_type, is_pointer_type, is_type_hierarchy_type } :: import("../../types/guards.yo");
 { check_comptime_int_value_fits } :: import("../values/integer.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_messages, TokenAndError, with_code, YoError } :: import("../../error.yo");
 { E_COMPTIME_RUNTIME_BINDING, E_LOCAL_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL, E_PROJECTION_BORROWS_NO_ARGUMENT } :: import("../../diagnostics.yo");
@@ -3619,6 +3619,14 @@ ${rhs_str}`
             .Some(new_ty) => Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(Rc.clone(new_ty)))),
             .None => rhs_value_opt.clone()
           )
+        },
+        // A function that returns a type names its instances
+        // (`type_head_name_for_impl_forcing`).
+        Rc(.FuncVal(fv_data, _)) => {
+          if(match(&lhs_type, Rc(.Func({ result : fv_res })) => is_type_hierarchy_type(&t_slot_pointee(fv_res)), _ => false), {
+            register_type_binding_name(&fv_data.*.func_id, &ast_expr_token(&actual_lhs).*.value.*);
+          });
+          rhs_value_opt.clone()
         },
         _ => rhs_value_opt.clone()
       ),

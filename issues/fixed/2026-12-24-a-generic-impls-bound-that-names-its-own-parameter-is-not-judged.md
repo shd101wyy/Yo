@@ -79,3 +79,11 @@ the impl's own parameter. That trait is no type's, so the clause is left unjudge
 
 With the fix, in `tests/`: `comptime_expect_error` for the reproducer with `Box`, `Option`, `Rc` and the user's `My`, each
 naming E0602, beside the accepted `My(i32)`.
+
+## Fix
+
+Fixed 2026-12-25 (v0.2.95). `try_match_generic_impl` left out every clause whose trait still named a type variable after
+the substitution test, and it tested the stored trait. A clause over the impl's own parameters is now judged with the
+parameters replaced by what the match bound them to, whenever the answer is asked for with the clauses enforced and the
+bound type is known. Where the bound type is still open, the clause waits for the instance. Test:
+`tests/impl-bound-own-parameter.test.yo`.
