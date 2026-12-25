@@ -580,6 +580,138 @@ Rvalue :: enum(
 );
 derive(Rvalue, Clone);
 // ---------------------------------------------------------------------------
+// Inline assembly
+// ---------------------------------------------------------------------------
+/// The direction of an `asm` operand, with Rust's names: `In` is read, `Out`
+/// is written and may be written before every input is read, `LateOut` is
+/// written after every input is read (so it may share a register with one),
+/// `InOut` and `InLateOut` are both in one register. `Const` is a
+/// compile-time integer and `Sym` a function, each written into the
+/// template's text and held in no register.
+AsmDirection :: enum(In, Out, LateOut, InOut, InLateOut, Const, Sym);
+derive(AsmDirection, Copy, Clone, Eq(AsmDirection));
+/// Where an operand lives. `Class` is a register class by the name the
+/// program writes (`reg`, `reg_byte`, `reg_abcd`, `xmm_reg`, `ymm_reg`,
+/// `imm`, `mem`), `Register` one register by its name (`"rax"`), `Raw` a
+/// constraint of the C compiler as written (`raw("rm")`; the direction adds
+/// what it adds). A `Const` and a `Sym` operand live `Nowhere`. What a class
+/// or a register is on the target is the reader's table, not the body's.
+AsmWhere :: enum(Class(name : String), Register(name : String), Raw(constraint : String), Nowhere);
+derive(AsmWhere, Clone);
+/// One operand of an `asm`, in the order written, which is the order a
+/// positional placeholder counts in. `name` is what a `{name}` placeholder
+/// calls it. `input` is the index, in the statement's `ins`, of the value
+/// it is given (`In`, `InOut`, `InLateOut`; for a `Const` the constant, for
+/// a `Sym` the `Func` operand), and `output` the index, in the statement's
+/// `outs`, of the place it writes (`Out`, `LateOut`, `InOut`, `InLateOut`).
+/// Its type is that operand's or that place's.
+AsmOperand :: struct(direction : AsmDirection, name : Option(String), place : AsmWhere, input : Option(u32), output : Option(u32));
+derive(AsmOperand, Clone);
+/// A piece of an `asm` template: literal text, with `{{`, `}}` and `%`
+/// already the characters they stand for, or the operand at `index` among
+/// the block's operands with the register modifier the program wrote
+/// (`{0:w}`), none when it wrote none. No reader parses braces.
+AsmPiece :: enum(Text(text : String), Operand(index : u32, modifier : Option(String)));
+derive(AsmPiece, Clone);
+/// What an `asm` changes besides its outputs: `Name` is `"memory"`, `"cc"`
+/// or a register, as `clobber(…)` lists it, and `Abi` every register a
+/// function of that calling convention may change (`clobber_abi("C")`),
+/// which registers those are being the target's.
+AsmClobber :: enum(Name(name : String), Abi(name : String));
+derive(AsmClobber, Clone);
+/// The options of an `asm` (`asm_options(…)`). `pure`: the block may be
+/// dropped or merged when its outputs are unused; without it the block is
+/// always emitted. `intel_syntax`: the template is in Intel syntax.
+/// `noreturn` is the statement's own `noreturn`. The other four are what
+/// the program states of the block and no reader has to act on.
+AsmOptions :: struct(pure : bool, intel_syntax : bool, noreturn : bool, nomem : bool, readonly : bool, nostack : bool, preserves_flags : bool);
+derive(AsmOptions, Copy, Clone, Eq(AsmOptions));
+/// All of one `asm` statement that is not its operands' values and its
+/// outputs' places: the row of `Body.asms` whose `template` is the
+/// statement's template constant, which no two statements share. With it a
+/// reader prints the block from the body alone, and the tree's `asm` node
+/// is not read again (LOWERED_IR §5.3).
+AsmBlock :: struct(template : ConstId, pieces : ArrayList(AsmPiece), operands : ArrayList(AsmOperand), clobbers : ArrayList(AsmClobber), options : AsmOptions);
+derive(AsmBlock, Clone);
+/// The pieces of the template `text` (the program's strings, joined with
+/// newlines) over operands named `names`, in written order. `{name}` and
+/// `{N}` are an operand, `{name:mod}` the same with a modifier, `{{` and
+/// `}}` a literal brace, a lone `}` itself, and every other character is
+/// literal. The error says which placeholder names no operand or is not
+/// closed; the evaluator has refused such a program already.
+asm_pieces :: (
+  fn(text : &String, names : &ArrayList(Option(String)), ensures(match(&r, .Ok(pieces) => (text.len() == usize(0) == (pieces.len() == usize(0))), .Err(why) => (why.len() > usize(0))))) -> (r : Result(ArrayList(AsmPiece), String))
+)({
+  mut(pieces) := ArrayList(AsmPiece).new();
+  mut(run) := String.new();
+  n := text.len();
+  (mut(i) : usize) = usize(0);
+  while(i < n, {
+    c := match(text.get_byte(i), .Some(b) => b, .None => u8(0));
+    next := match(text.get_byte(i + usize(1)), .Some(b) => b, .None => u8(0));
+    cond(
+      ((c == u8(123)) && (next == u8(123))) => {
+        run.push_byte(u8(123));
+        i = (i + usize(2));
+      },
+      (c == u8(123)) => {
+        mut(key) := String.new();
+        mut(modifier) := String.new();
+        (mut(seen_colon) : bool) = false;
+        (mut(closed) : bool) = false;
+        i = (i + usize(1));
+        while((i < n) && !closed, {
+          b := match(text.get_byte(i), .Some(x) => x, .None => u8(0));
+          cond(
+            (b == u8(125)) => {
+              closed = true;
+            },
+            seen_colon => modifier.push_byte(b),
+            (b == u8(58)) => {
+              seen_colon = true;
+            },
+            true => key.push_byte(b)
+          );
+          i = (i + usize(1));
+        });
+        if(!closed, {
+          return(.Err(`the placeholder {${key} is not closed`));
+        });
+        (mut(found) : Option(usize)) = match(key.parse(usize).ok(), .Some(at) => if(at < names.len(), Option(usize).Some(at), Option(usize).None), .None => Option(usize).None);
+        (mut(k) : usize) = usize(0);
+        while(found.is_none() && (k < names.len()), k = (k + usize(1)), {
+          if(match(&names(k), .Some(name) => (name.* == key), .None => false), {
+            found = Option(usize).Some(k);
+          });
+        });
+        match(
+          found,
+          .Some(at) => {
+            if(run.len() > usize(0), {
+              pieces.push(AsmPiece.Text(text : run.clone()));
+              run = String.new();
+            });
+            pieces.push(AsmPiece.Operand(index : u32(at), modifier : if(modifier.len() > usize(0), Option(String).Some(modifier), Option(String).None)));
+          },
+          .None => return(.Err(`the placeholder {${key}} names no operand`))
+        );
+      },
+      (c == u8(125)) => {
+        run.push_byte(u8(125));
+        i = (i + if(next == u8(125), usize(2), usize(1)));
+      },
+      true => {
+        run.push_byte(c);
+        i = (i + usize(1));
+      }
+    );
+  });
+  if(run.len() > usize(0), {
+    pieces.push(AsmPiece.Text(text : run));
+  });
+  .Ok(pieces)
+});
+// ---------------------------------------------------------------------------
 // Statements
 // ---------------------------------------------------------------------------
 /// Why a `drop` stands where it stands: at its block's end, on an exit
@@ -640,6 +772,9 @@ derive(SuspendKind, Copy, Clone, Eq(SuspendKind));
 /// `discriminant` of an enum place with exactly `targets.count` variants. `Asm` is an inline-assembly statement: its
 /// template is a constant's text, `ins` are read in order, each place of
 /// `outs` is then written whole, and one that does not return ends its path.
+/// What else the block is (its operands' directions and registers, the
+/// template in pieces, the clobbers, the options) is the row of `Body.asms`
+/// that names the template (`AsmBlock`, `asm_of`).
 /// `Diverge` ends the process and runs no drop: it follows a `panic` (a
 /// call of `RuntimeFn.Panic` with the message and the location) and any
 /// other call of type `never`.
@@ -824,9 +959,21 @@ Body :: struct(
   loops : ArrayList(LoopRow),
   headers : ArrayList(String),
   c_objects : ArrayList(CObject),
+  asms : ArrayList(AsmBlock),
   (externs_named : bool) ?= false
 );
 derive(Body, Clone);
+/// The row of `Body.asms` of the `asm` statement whose template constant is
+/// `template`: its index, `.None` when the body has none for it.
+asm_of :: (fn(body : &Body, template : ConstId, ensures(match(found, .Some(at) => (at < body.asms.len()), .None => true))) -> (found : Option(usize)))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.asms.len(), i = (i + usize(1)), {
+    if(body.asms.index(i).template == template, {
+      return(.Some(i));
+    });
+  });
+  .None
+});
 /// What the C object that local `l` stands for is, `.None` when `l` is no C
 /// object of the body (or the body has not named its externs yet).
 c_object_of :: (
@@ -1229,7 +1376,8 @@ impl(
         future_instances : ArrayList(String).new(),
         loops : ArrayList(LoopRow).new(),
         headers : ArrayList(String).new(),
-        c_objects : ArrayList(CObject).new()
+        c_objects : ArrayList(CObject).new(),
+        asms : ArrayList(AsmBlock).new()
       ),
       open : ArrayList(RegionId).new(),
       interned : HashMap(String, PlaceId).new(),
@@ -1566,6 +1714,23 @@ impl(
   )({
     self.body.c_objects.push(CObject(local : local, linkage : linkage));
   }),
+  /// Say what the `asm` statement whose template constant is `template`
+  /// is, beside its values and its places (`AsmBlock`): once for a
+  /// statement, where the statement is emitted.
+  add_asm : (
+    fn(
+      self : &mut Self,
+      template : ConstId,
+      pieces : ArrayList(AsmPiece),
+      operands : ArrayList(AsmOperand),
+      clobbers : ArrayList(AsmClobber),
+      options : AsmOptions,
+      requires(usize(template) < self.body.consts.len()),
+      ensures(self.body.asms.len() == (old(self.body.asms.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.body.asms.push(AsmBlock(template : template, pieces : pieces, operands : operands, clobbers : clobbers, options : options));
+  }),
   /// Every extern callee of the body has its linkage and every C object
   /// its row (`Body.externs_named`): the builder says so once, when the
   /// body's last statement is lowered.
@@ -1899,6 +2064,7 @@ export(BodyKey, token_position, body_key, body_key_of);
 export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
 export(HeaderList, Linkage, linkage_is_extern, CObject, c_object_of);
+export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, AsmBlock, asm_pieces, asm_of);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);

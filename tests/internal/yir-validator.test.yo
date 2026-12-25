@@ -80,7 +80,15 @@
   HeaderList,
   Linkage,
   CObject,
-  c_object_of
+  c_object_of,
+  AsmDirection,
+  AsmWhere,
+  AsmOperand,
+  AsmPiece,
+  AsmClobber,
+  AsmOptions,
+  asm_pieces,
+  asm_of
 }
 :: import("../../src/yir/body.yo");
 { stmt_text, dump_body, function_id, clause_name, check_ids, body_hash } :: import("../../src/yir/dump.yo");
@@ -1307,6 +1315,112 @@ test("yir validator: an extern is named as one in the body: a callee by its link
     refused := validate(&_externs(how), Phase.Built);
     _print(&refused);
     assert((refused.len() > usize(0)) && _only(&refused, "V1"), `a body whose externs are wrong in way ${how} is not refused under V1`);
+  });
+});
+/// The names of the three operands of `_asm`, in written order.
+_asm_names :: (fn() -> ArrayList(Option(String)))({
+  mut(names) := ArrayList(Option(String)).new();
+  names.push(Option(String).Some(String.from("sum")));
+  names.push(Option(String).Some(String.from("a")));
+  names.push(Option(String).Some(String.from("k")));
+  names
+});
+/// `sum := asm("movl {a}, {sum}", "addl ${k}, {0:e}", out("sum", reg, usize), in("a", "rax", x), const_val("k", 3), clobber("cc"), clobber_abi("C"))`
+/// as a body: the statement reads `x` and the constant and writes `sum`, and
+/// its row says the rest. `how` builds the row wrong in one way; 0 builds it
+/// right and 1 leaves the row out.
+_asm :: (fn(how : usize) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("add3"), BodyKind.Function, &t_usize(), &_tok(u32(1), u32(20)));
+  x := b.add_local(LocalKind.Param, &t_usize(), .Some(String.from("x")), &_tok(u32(1), u32(8)));
+  sum := b.add_local(LocalKind.Temp, &t_usize(), .None, &_tok(u32(2), u32(3)));
+  template := b.add_const(usize(20), &t_str(), String.from("\"movl {a}, {sum}\", \"addl ${k}, {0:e}\""));
+  other := b.add_const(usize(21), &t_str(), String.from("\"nop\""));
+  three := b.add_const(usize(22), &t_usize(), String.from("3"));
+  x_place := b.place_of(x);
+  sum_place := b.place_of(sum);
+  result_place := b.place_of(u32(0));
+  ins := b.operand_list(&_operands(Operand.Copy(place : x_place), .Some(if(how == usize(11), Operand.Copy(place : x_place), Operand.Const(id : three)))));
+  mut(written) := ArrayList(u32).new();
+  written.push(sum_place);
+  outs := b.place_list(&written);
+  pieces := asm_pieces(&String.from("movl {a}, {sum}\naddl ${k}, {0:e}"), &_asm_names()).expect("the template of `_asm` does not parse");
+  mut(operands) := ArrayList(AsmOperand).new();
+  operands.push(AsmOperand(direction : AsmDirection.Out, name : .Some(String.from("sum")), place : AsmWhere.Class(name : String.from("reg")), input : if(how == usize(4), Option(u32).Some(u32(0)), Option(u32).None), output : .Some(u32(0))));
+  operands.push(
+    AsmOperand(
+      direction : AsmDirection.In,
+      name : .Some(String.from(if(how == usize(9), "sum", "a"))),
+      place : AsmWhere.Register(name : String.from("rax")),
+      input : cond((how == usize(3)) => Option(u32).None, (how == usize(5)) => Option(u32).Some(u32(1)), true => Option(u32).Some(u32(0))),
+      output : .None
+    )
+  );
+  if(how != usize(12), {
+    operands.push(
+      AsmOperand(
+        direction : AsmDirection.Const,
+        name : .Some(String.from("k")),
+        place : if(how == usize(6), AsmWhere.Class(name : String.from("imm")), AsmWhere.Nowhere),
+        input : .Some(if(how == usize(5), u32(0), u32(1))),
+        output : .None
+      )
+    );
+  });
+  mut(clobbers) := ArrayList(AsmClobber).new();
+  clobbers.push(AsmClobber.Name(name : String.from("cc")));
+  clobbers.push(AsmClobber.Abi(name : String.from("C")));
+  options := AsmOptions(pure : false, intel_syntax : false, noreturn : (how == usize(8)), nomem : true, readonly : false, nostack : false, preserves_flags : false);
+  b.push(Stmt.Asm(template : template, ins : ins, outs : outs, noreturn : false), prov(usize(20), &_tok(u32(2), u32(10))));
+  if(how != usize(1), {
+    b.add_asm(if(how == usize(10), other, template), pieces.clone(), operands.clone(), clobbers.clone(), options);
+  });
+  if(how == usize(2), {
+    b.add_asm(template, pieces, operands, clobbers, options);
+  });
+  b.assign(result_place, Rvalue.Use(operand : Operand.Copy(place : sum_place)), prov(usize(23), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : sum), prov(usize(23), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(24), &_tok(u32(3), u32(1))));
+  mut(body) := b.finish();
+  if(how == usize(7), {
+    body.asms(usize(0)).pieces(usize(1)) = AsmPiece.Operand(index : u32(9), modifier : .None);
+  });
+  body
+});
+test("yir validator: an asm statement's row holds its operands, its template in pieces, its clobbers and its options, so no reader goes back to the node", {
+  // The template: a name, a position with a modifier, literal braces, and `%` and `$` as themselves.
+  mut(two) := ArrayList(Option(String)).new();
+  two.push(Option(String).None);
+  two.push(Option(String).Some(String.from("n")));
+  parsed := asm_pieces(&String.from("a {{b}} {0:w} 100% {n}"), &two).expect("a template with every kind of piece does not parse");
+  assert(parsed.len() == usize(4), "the template is not text, an operand, text, an operand");
+  assert(match(&parsed(usize(0)), .Text(text) => (text.* == "a {b} "), .Operand(_, _) => false), "`{{` and `}}` are not the braces they stand for");
+  assert(match(&parsed(usize(1)), .Operand(index, modifier) => ((index.* == u32(0)) && match(modifier, .Some(m) => (m.* == "w"), .None => false)), .Text(_) => false), "`{0:w}` is not operand 0 with the modifier `w`");
+  assert(match(&parsed(usize(2)), .Text(text) => (text.* == " 100% "), .Operand(_, _) => false), "`%` is not literal");
+  assert(match(&parsed(usize(3)), .Operand(index, modifier) => ((index.* == u32(1)) && modifier.is_none()), .Text(_) => false), "`{n}` is not the operand named `n`");
+  assert(asm_pieces(&String.from("mov {x}, {0}"), &two).is_err(), "a placeholder that names no operand parses");
+  assert(asm_pieces(&String.from("mov {0"), &two).is_err(), "a placeholder that is not closed parses");
+  assert(asm_pieces(&String.new(), &two).expect("an empty template does not parse").len() == usize(0), "an empty template has a piece");
+  body := _asm(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body whose asm statement has its row is refused");
+  assert(match(asm_of(&body, u32(0)), .Some(at) => (body.asms.index(at).operands.len() == usize(3)), .None => false), "the statement's row is not found by its template");
+  assert(asm_of(&body, u32(1)).is_none(), "a constant that is no template has a row");
+  text := dump_body(&body);
+  assert(text.contains("  asm \"movl {a}, {sum}\", \"addl ${k}, {0:e}\"\n"), "the dump does not head the block by its template");
+  assert(text.contains("    template text(movl ) {1} text(, ) {0} text(\\naddl $) {2} text(, ) {0:e}\n"), "the dump does not print the template in pieces");
+  assert(text.contains("    operand 0 out \"sum\" class reg  out 0\n"), "the dump does not print the output operand");
+  assert(text.contains("    operand 1 in \"a\" register rax  in 0\n"), "the dump does not print the input operand with its register");
+  assert(text.contains("    operand 2 const \"k\"  in 1\n"), "the dump does not print the constant operand");
+  assert(text.contains("    clobbers cc abi(C)\n") && text.contains("    options nomem\n"), "the dump does not print the clobbers and the options");
+  // A statement with no row is not refused yet: the lowering fills the rows first.
+  bare := _asm(usize(1));
+  assert((validate(&bare, Phase.Built).len() == usize(0)) && !dump_body(&bare).contains("  asm \""), "a body whose asm statement has no row yet is refused");
+  (mut(how) : usize) = usize(2);
+  while(how <= usize(12), how = (how + usize(1)), {
+    refused := validate(&_asm(how), Phase.Built);
+    _print(&refused);
+    assert((refused.len() > usize(0)) && _only(&refused, "V1"), `a body whose asm row is wrong in way ${how} is not refused under V1`);
   });
 });
 test("yir validator: V7 accepts a move where the statement's form takes the operand, at a type that could be copied", {
