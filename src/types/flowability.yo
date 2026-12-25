@@ -150,7 +150,11 @@ raise_unowned_violation :: (fn(err : &YoError, ctx : &EvalContext, ensures(raise
 /// pass does not own whatever its code is (LOAN_FACTS_PASS.md §6.6): it is
 /// raised under every knob.
 raise_signature_violation :: (fn(err : &YoError, ctx : &EvalContext, ensures(raised.is_err())) -> (raised : Result(unit, AnyError)))({
-  note_signature_rejection(err);
+  // In an overload trial it only filters a candidate, and inside a
+  // `comptime_expect_error` it is what the program expects: neither has a line.
+  if(!ctx.is_in_function_call_checking_phase && !propagate_def_time_errors(), {
+    note_signature_rejection(err);
+  });
   _flag_and_raise(err, ctx)
 });
 _flag_and_raise :: (fn(err : &YoError, ctx : &EvalContext, ensures(raised.is_err())) -> (raised : Result(unit, AnyError)))({
