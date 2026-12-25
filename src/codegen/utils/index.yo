@@ -29,7 +29,7 @@
 { RefCell } :: import("std/sync/refcell");
 { HashMap } :: import("std/collections/hash-map");
 { fnv1a64, stable_id_module_path } :: import("../../utils.yo");
-{ TypeValue, TypeValueNode, get_struct_field_comptime_flags, no_labels, t_slot_pointee, fn_param_slots, fn_result_pointee, fn_result_is_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, no_labels, t_slot_pointee, fn_param_slots, fn_result_pointee, fn_result_is_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
 {
   can_optimize_as_nullable_pointer,
   is_some_type,
@@ -53,6 +53,7 @@
 { guard_site_is_proved } :: import("../../evaluator/builtins/contracts.yo");
 { is_std_module_path } :: import("../../evaluator/memory-safety.yo");
 { TargetInfo } :: import("../../target.yo");
+{ MemberName, TypeShape, RuntimeStructField, get_runtime_struct_fields, can_optimize_as_simple_enum, some_t_requires_future, future_value_shape, register_named_shape, named_shape } :: import("../../layout/shape.yo");
 // Module-level mirror of `needs_intel_asm_syntax` (the per-run context flag):
 // main.yo builds the C-compiler command AFTER compile_module returns only the
 // C source, so the flag needs an out-of-band channel.
@@ -190,7 +191,7 @@ impl(
     )
   )
 );
-ArrayStructInfo :: struct(child_type : String, length : i64);
+ArrayStructInfo :: struct(child_type : String, element : TypeValue, length : i64);
 derive(ArrayStructInfo, Clone);
 /// A `dyn()` usage: a concrete type used with a specific dyn trait. `dyn_type`
 /// is the DynT; `concrete_type` is the user type; `data_type` is what is
@@ -274,6 +275,7 @@ impl(
     )
   )
 );
+_future_value_shape_of :: (fn(info : &FutureValueInfo) -> TypeShape)(future_value_shape(&info.capture_type, &info.lent_labels, &info.lent_types));
 /// The frame of one `io.async` instance (plans/backlog/ALLOCATION_FREE_ASYNC.md
 /// §3, AFA-3): the state machine without the task prefix, which a parent
 /// embeds in its await slot instead of starting a cell. `prefix` is the
@@ -723,14 +725,16 @@ impl(
     fn(self : &mut Self, id : &String, ty : &TypeValue, c_name : &String, c_include_ : &Option(String)) -> unit
   )({
     self.types.insert(id.clone(), CodegenTypeEntry(ty : Rc.clone(ty), c_name : c_name.clone(), c_include : c_include_.clone()));
-    ()
+    // A future's value is a type variable to every reader of its type, so its
+    // shape is recorded under the variable's key (src/layout/shape.yo).
+    match(self.future_values.get(c_name), .Some(fv) => register_named_shape(id, _future_value_shape_of(fv)), .None => ());
   }),
   /// Alias an EVOLVED type_key render to an already-registered key (the
   /// stable-identity dedup in collect_type). One level only — the target is
   /// always a PRIMARY registered key.
   register_type_alias : (fn(self : &mut Self, alias_id : &String, target_id : &String) -> unit)({
     self.type_key_aliases.insert(alias_id.clone(), target_id.clone());
-    ()
+    match(named_shape(target_id), .Some(shape) => register_named_shape(alias_id, shape), .None => ());
   }),
   /// Look up a registered type entry by id (following one alias level).
   get_type_entry : (fn(self : &Self, id : &String) -> Option(CodegenTypeEntry))(
@@ -878,9 +882,9 @@ impl(
   }),
   /// Register an array struct type (idempotent).
   register_array_struct_type : (
-    fn(self : &mut Self, c_name : &String, child_type : &String, length : i64) -> unit
+    fn(self : &mut Self, c_name : &String, child_type : &String, element : &TypeValue, length : i64) -> unit
   )({
-    self.array_struct_types.insert(c_name.clone(), ArrayStructInfo(child_type : child_type.clone(), length : length));
+    self.array_struct_types.insert(c_name.clone(), ArrayStructInfo(child_type : child_type.clone(), element : Rc.clone(element), length : length));
     ()
   }),
   /// True if an array struct type with this C name is registered.
@@ -893,13 +897,6 @@ impl(
     ()
   })
 );
-// ===========================================================================
-// Runtime struct fields (get_runtime_struct_fields).
-// The `Struct` variant has no per-field comptime flag, so the flags live in a
-// side-table keyed by struct id (registered at construction in
-// evaluator/types/struct.yo). A struct with no side-table entry is treated as
-// all-runtime. See issues/retired/codegen-port-type-model-gaps.md Gap 1.
-// ===========================================================================
 /// Whether the struct id `sid` was declared in a module of the std tree at
 /// `std_path` (`stable_id_module_path`). A struct id carries only the last
 /// two path segments of its module, so an id prefix would miss std's `Io`
@@ -907,39 +904,6 @@ impl(
 /// `std`; the minting module's path does not.
 _is_std_declared_struct :: (fn(sid : &String, std_path : &String) -> bool)(
   match(stable_id_module_path(sid), .Some(mp) => is_std_module_path(&mp, std_path), .None => false)
-);
-/// A runtime (non-comptime-only) struct field: its label and type, in
-/// declaration order.
-RuntimeStructField :: struct(label : String, ty : TypeValue);
-derive(RuntimeStructField, Clone);
-/// The runtime (non-comptime-only) fields of a struct type, in declaration
-/// order. Non-struct types yield an empty
-/// list. A struct with no registered comptime-flags is treated as all-runtime.
-get_runtime_struct_fields :: (fn(struct_type : &TypeValue) -> ArrayList(RuntimeStructField))(
-  match(
-    struct_type,
-    Rc(.Struct({ id, field_labels, field_types })) => {
-      mut(result) := ArrayList(RuntimeStructField).new();
-      flags_opt := get_struct_field_comptime_flags(id.clone());
-      n := field_types.len();
-      (mut(fi) : usize) = usize(0);
-      while(fi < n, {
-        is_comptime := match(
-          flags_opt.clone(),
-          .Some(flags) => match(flags.get(fi).copied(), .Some(f) => f, .None => false),
-          .None => false
-        );
-        if(!is_comptime, {
-          label := match(field_labels.get_cloned(fi), .Some(l) => l, .None => String.from(""));
-          ty := match(field_types.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-          result.push(RuntimeStructField(label : label, ty : ty));
-        });
-        fi = (fi + usize(1));
-      });
-      result
-    },
-    _ => ArrayList(RuntimeStructField).new()
-  )
 );
 /// C keywords and common macros that must be avoided as identifiers.
 _build_c_reserved_words :: (fn() -> HashSet(String))({
@@ -1295,6 +1259,10 @@ c_field_name :: (fn(owner : &TypeValue, label : &String) -> String)(
 c_variant_member_name :: (fn(variant : &String) -> String)(
   sanitize_for_c_identifier(variant, false)
 );
+/// The C name of a member of a declared aggregate (src/layout/shape.yo).
+member_c_name :: (fn(name : &MemberName) -> String)(
+  match(name, .Yo(label) => sanitize_for_c_identifier(label, false), .Fixed(n) => n.clone())
+);
 /// A name the compiler generated, emitted as is (see sanitize_for_c_identifier).
 /// A leading digit is a numeric literal some atom paths hand over (`i32(1)`'s
 /// `1`); no Yo identifier starts with one.
@@ -1575,40 +1543,6 @@ nullable_arm_payload_binder :: (fn(case_value : &AstExpr) -> Option(AstExpr))({
     .None => Option(AstExpr).None
   )
 });
-/// Check if an enum can be optimized as a simple C enum (all variants have no
-/// data members and there is at least one variant).
-can_optimize_as_simple_enum :: (fn(t : &TypeValue) -> bool)(
-  match(
-    t,
-    Rc(.EnumT({ variant_fields, is_reference_semantics })) => {
-      // Reference-semantics enums (`ref(enum(...))`) are heap RC objects:
-      // constructors write obj->header.ref_count and match lowers to
-      // switch(obj->tag) — those sites don't follow the collapse, so a
-      // payload-free ref enum must NOT collapse to a bare C enum
-      // (issues/fixed/fieldless-ref-enum-simple-enum-collapse.md).
-      if(is_reference_semantics.*, {
-        return(false);
-      });
-      (mut(all_empty) : bool) = true;
-      n := variant_fields.len();
-      (mut(vi) : usize) = usize(0);
-      while(vi < n, {
-        match(
-          variant_fields.get(vi),
-          .Some(fields) => {
-            if(fields.len() > usize(0), {
-              all_empty = false;
-            });
-          },
-          .None => ()
-        );
-        vi = (vi + usize(1));
-      });
-      all_empty && (n > usize(0))
-    },
-    _ => false
-  )
-);
 // ===========================================================================
 // Type lowering (get_type_string family). The optimizer helpers above
 // precede get_type_string because Yo has no forward references.
@@ -1658,37 +1592,8 @@ _lookup_named_c_type :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> St
 /// SomeT resolution goes through the env+substitute scheme — `SomeT` carries
 /// no mutable resolved-concrete codegen field (Gap 6,
 /// issues/retired/codegen-port-type-model-gaps.md).
-/// Local Future check for the SomeT `get_type_string` fallback: true iff the
-/// SomeT's required traits contain a `FutureTraitT` (the SomeT shape of
-/// `Impl(Future(T))`). Kept local so this foundational module does not
-/// import the evaluator's trait_checking.
-_some_t_requires_future :: (fn(t : &TypeValue) -> bool)(
-  match(
-    t,
-    Rc(.SomeT({ bounds : rtts_bnd })) => {
-      rtts := rtts_bnd.required();
-      (mut(found) : bool) = false;
-      (mut(i) : usize) = usize(0);
-      n := rtts.len();
-      while((i < n) && !found, {
-        match(
-          rtts.get(i).cloned(),
-          .Some(Rc(.FutureTraitT(_, _, _))) => {
-            found = true;
-          },
-          .Some(_) => (),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      found
-    },
-    _ => false
-  )
-);
-
 /// The `FutureTraitT` among a SomeT's required traits, if any (the trait
-/// carried by `Impl(Future(T))`). Companion to `_some_t_requires_future`;
+/// carried by `Impl(Future(T))`). Companion to `some_t_requires_future`;
 /// local structural extraction so this foundational module does not import
 /// the evaluator's trait_checking.
 _extract_future_trait_of_some_t :: (fn(t : &TypeValue) -> Option(TypeValue))(
@@ -1936,7 +1841,7 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
         array_type_name.push_str("_");
         array_type_name.push_str(length.to_string().as_str());
         if(!context.has_array_struct_type(array_type_name.clone()), {
-          context.register_array_struct_type(array_type_name.clone(), &element_type_string, i64(length.*));
+          context.register_array_struct_type(array_type_name.clone(), &element_type_string, &element.*, i64(length.*));
         });
         array_type_name
       },
@@ -1973,7 +1878,7 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
         // ("returning '__yo_io_future_t *' from a function with incompatible
         // result type '__yo_io_future_t'") once Impl's Concrete(T) support
         // started stamping the resolution.
-        if(_some_t_requires_future(t), {
+        if(some_t_requires_future(t), {
           match(
             &rct,
             Rc(.ExternOpaqueT(_, gts_ec)) => {
@@ -2004,7 +1909,7 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
           // future) — never `void*`, so sync-await polling sites
           // still read `->state`/`->result` on a real struct.
           .None => if(
-            _some_t_requires_future(t),
+            some_t_requires_future(t),
             match(
               _extract_future_trait_of_some_t(t),
               .Some(gft_ftt) => _future_interface_pointer(&gft_ftt, context),
@@ -2222,7 +2127,7 @@ scope_stack_contains :: (fn(stack : &ArrayList(String), cn : &String) -> bool)({
 /// whose value is already a cell included: an extern future (`IoFuture`) and
 /// a slot that erases its future (`__yo_future_trait_*`).
 future_value_info :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> Option(FutureValueInfo))(
-  if(_some_t_requires_future(t), {
+  if(some_t_requires_future(t), {
     c_name := get_type_string(t, context);
     context.future_values.get(&c_name).cloned()
   }, Option(FutureValueInfo).None)
@@ -2294,15 +2199,14 @@ ensure_future_value_struct :: (fn(c_name : &String, context : &mut CodeGenContex
   mut(lines) := ArrayList(String).new();
   lines.push(`struct ${c_name.clone()}_struct {`);
   match(
-    &info.capture_type,
-    .Some(ct) => lines.push(`  ${get_type_string(ct, context)} __capture;`),
-    // A future with no captures still needs a C value; it reads nothing.
-    .None => lines.push(String.from("  char __yo_unused;"))
+    _future_value_shape_of(&info),
+    .Record(names, members) => for(names.indices(), i => {
+      name := member_c_name(&names(i));
+      // A future with no captures still needs a C value; it reads nothing.
+      lines.push(match(&members(i), .Same(ty) => `  ${get_type_string(ty, context)} ${name};`, _ => `  char ${name};`));
+    }),
+    _ => ()
   );
-  (mut(i) : usize) = usize(0);
-  while(i < info.lent_labels.len(), i = (i + usize(1)), {
-    lines.push(`  ${get_type_string(&info.lent_types(i), context)} __yo_lent_${info.lent_labels(i).clone()};`);
-  });
   lines.push(String.from("};"));
   (mut(j) : usize) = usize(0);
   while(j < lines.len(), j = (j + usize(1)), {
@@ -2312,7 +2216,7 @@ ensure_future_value_struct :: (fn(c_name : &String, context : &mut CodeGenContex
 /// Before a type whose field `ft` holds a future value by value is declared,
 /// declare the value.
 ensure_future_value_field :: (fn(ft : &TypeValue, context : &mut CodeGenContext) -> unit)(
-  if(_some_t_requires_future(ft), {
+  if(some_t_requires_future(ft), {
     fcn := get_type_string(ft, context);
     if(context.future_values.contains_key(fcn.clone()), {
       ensure_future_value_struct(&fcn, context);
@@ -3042,6 +2946,7 @@ export(
   c_symbol_name,
   c_field_name,
   c_variant_member_name,
+  member_c_name,
   extern_c_global_matches,
   scope_stack_contains,
   is_function_value_with_only_builtin_yo_inline_function_call,

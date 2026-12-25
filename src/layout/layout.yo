@@ -1,0 +1,165 @@
+//! The size, the alignment and the member offsets of every type, by the C
+//! rules of a target: the numbers the target's C compiler gives the
+//! declarations `src/codegen/types/generation.yo` prints, so a backend that
+//! hands no struct to a C compiler lays each type out the same.
+//!
+//! The rules are the ones of the System V, AAPCS, Apple, Windows and
+//! WebAssembly ABIs for aggregates without bit-fields: a member goes to the
+//! next multiple of its alignment, an aggregate is as aligned as its most
+//! aligned member and its size is a multiple of that. What differs per target
+//! is the table `scalar_table` and one rule of the MSVC ABI
+//! (`ScalarTable.empty_aggregate`).
+//!
+//! The C backend is the oracle: under `YO_LAYOUT_CHECK` it prints a
+//! `_Static_assert` for every number computed here
+//! (`src/codegen/types/layout-check.yo`), and `scripts/check-layout.sh` puts
+//! the same types to clang for every supported target (`c-unit.yo`).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue } :: import("../types/definitions.yo");
+{ TargetInfo, Arch, Os, Abi } :: import("../target.yo");
+{ ScalarKind, TypeShape, type_shape } :: import("./shape.yo");
+/// What a target decides about its scalars, in bytes.
+ScalarTable :: struct(
+  /// A pointer, `size_t` and `intptr_t`: size and alignment.
+  pointer : usize,
+  /// C `long`: size and alignment.
+  c_long : usize,
+  /// The alignment of an 8-byte integer or float inside an aggregate: 4 on
+  /// the 32-bit x86 System V ABI, 8 everywhere else.
+  align_of_8 : usize,
+  long_double_size : usize,
+  long_double_align : usize,
+  /// Whether an `enum` with a value outside `int` and `unsigned int` is widened to 8 bytes.
+  enums_widen : bool,
+  /// The size of an aggregate whose members take no room (`T data[0]`): 0,
+  /// and 4 on the MSVC ABI, whatever its alignment.
+  empty_aggregate : usize
+);
+derive(ScalarTable, Copy, Clone);
+/// The table of `target`, measured with clang 21 (`scripts/check-layout.sh`).
+scalar_table :: (fn(target : &TargetInfo, ensures((r.pointer == usize(4)) || (r.pointer == usize(8)))) -> (r : ScalarTable))({
+  windows := (target.os == Os.Windows);
+  msvc := (windows && match(target.abi, .Some(a) => (a == Abi.Msvc), .None => false));
+  (pointer : usize) = match(target.arch, .X86_64 => usize(8), .Aarch64 => usize(8), .X86 => usize(4), .Arm => usize(4), .Wasm32 => usize(4));
+  // `long double`: x87's 80 bits padded out on x86, IEEE quad on 64-bit Arm
+  // ELF and WebAssembly, `double` where the ABI has no wider type. Emscripten
+  // aligns its 16 bytes to 8.
+  (ld_size : usize) = cond(
+    msvc => usize(8),
+    true => match(
+      target.arch,
+      .X86_64 => usize(16),
+      .X86 => usize(12),
+      .Aarch64 => cond((windows || (target.os == Os.Macos)) => usize(8), true => usize(16)),
+      .Arm => usize(8),
+      .Wasm32 => usize(16)
+    )
+  );
+  ScalarTable(
+    pointer : pointer,
+    c_long : cond(windows => usize(4), true => pointer),
+    align_of_8 : cond(((target.arch == Arch.X86) && !windows) => usize(4), true => usize(8)),
+    long_double_size : ld_size,
+    long_double_align : cond((ld_size == usize(12)) => usize(4), (target.os == Os.Emscripten) => usize(8), true => ld_size),
+    enums_widen : !msvc,
+    empty_aggregate : cond(msvc => usize(4), true => usize(0))
+  )
+});
+/// Where a type lies in memory, in bytes. `offsets` has the offset of each
+/// member of its shape, in order: none for a scalar, one per member for a
+/// record, and 0 for each member of an overlay.
+TypeLayout :: struct(size : usize, align : usize, offsets : ArrayList(usize));
+derive(TypeLayout, Clone);
+_sized :: (fn(size : usize, align : usize) -> TypeLayout)(TypeLayout(size : size, align : align, offsets : ArrayList(usize).new()));
+/// The layout of a scalar.
+scalar_layout :: (fn(kind : ScalarKind, table : &ScalarTable, ensures((r.align > usize(0)) && ((r.size % r.align) == usize(0)))) -> (r : TypeLayout))(
+  match(
+    kind,
+    .Bool => _sized(usize(1), usize(1)),
+    .Int(bytes) => _sized(usize(bytes), usize(bytes).min(table.align_of_8)),
+    .Float(bytes) => _sized(usize(bytes), usize(bytes).min(table.align_of_8)),
+    .CLong => _sized(table.c_long, table.c_long),
+    .CLongDouble => _sized(table.long_double_size, table.long_double_align),
+    .Size => _sized(table.pointer, table.pointer),
+    .Pointer => _sized(table.pointer, table.pointer),
+    .Tag(wide) => cond((wide && table.enums_widen) => _sized(usize(8), table.align_of_8), true => _sized(usize(4), usize(4)))
+  )
+);
+/// `n` rounded up to a multiple of `align`.
+_round_up :: (fn(n : usize, align : usize, requires(align > usize(0)), ensures((r >= n) && ((r % align) == usize(0)))) -> (r : usize))((((n + align) - usize(1)) / align) * align);
+/// How many types may lie inside one another by value. A type that contains
+/// itself by value is refused where it is defined; the bound turns one that
+/// got through into an answer instead of a stack overflow.
+_MAX_NESTING :: u32(512);
+_layout_type :: (fn(ty : &TypeValue, table : &ScalarTable, depth : u32) -> Result(TypeLayout, String))(
+  _layout_shape(&type_shape(ty), table, depth)
+);
+_layout_shape :: (fn(shape : &TypeShape, table : &ScalarTable, depth : u32, ensures(match(&r, .Ok(l) => (l.align > usize(0)), .Err(why) => (why.len() > usize(0))))) -> (r : Result(TypeLayout, String)))({
+  if(depth > _MAX_NESTING, {
+    return(.Err(`more than ${_MAX_NESTING} types lie inside one another by value`));
+  });
+  match(
+    shape,
+    .Erased => .Ok(_sized(usize(0), usize(1))),
+    .Scalar(kind) => .Ok(scalar_layout(kind.*, table)),
+    .Same(ty) => _layout_type(ty, table, depth + u32(1)),
+    .Elements(elem, count) => {
+      e := try(_layout_type(elem, table, depth + u32(1)));
+      match(
+        e.size.checked_mul(count.*),
+        .Some(size) => .Ok(_sized(size, e.align)),
+        .None => .Err(`${count} elements of ${e.size} bytes do not fit the address space`)
+      )
+    },
+    .Tail(elem) => {
+      e := try(_layout_type(elem, table, depth + u32(1)));
+      .Ok(_sized(usize(0), e.align))
+    },
+    .Record(_, members) => {
+      (mut(end) : usize) = usize(0);
+      (mut(align) : usize) = usize(1);
+      mut(offsets) := ArrayList(usize).new();
+      (mut(i) : usize) = usize(0);
+      while(i < members.len(), i = (i + usize(1)), {
+        m := try(_layout_shape(&members(i), table, depth + u32(1)));
+        at := _round_up(end, m.align);
+        offsets.push(at);
+        end = (at + m.size);
+        align = align.max(m.align);
+      });
+      .Ok(_aggregate(end, align, offsets, table))
+    },
+    .Overlay(_, members) => {
+      (mut(end) : usize) = usize(0);
+      (mut(align) : usize) = usize(1);
+      mut(offsets) := ArrayList(usize).new();
+      (mut(i) : usize) = usize(0);
+      while(i < members.len(), i = (i + usize(1)), {
+        m := try(_layout_shape(&members(i), table, depth + u32(1)));
+        offsets.push(usize(0));
+        end = end.max(m.size);
+        align = align.max(m.align);
+      });
+      .Ok(_aggregate(end, align, offsets, table))
+    },
+    .Unknown(why) => .Err(why.clone())
+  )
+});
+/// An aggregate whose members end at `end`. On the MSVC ABI one that takes no
+/// room is 4 bytes and keeps its alignment, so its size need not be a multiple
+/// of it (`struct { int64_t data[0]; }`: 4 bytes, aligned to 8).
+_aggregate :: (fn(end : usize, align : usize, offsets : ArrayList(usize), table : &ScalarTable) -> TypeLayout)(
+  TypeLayout(size : cond((end == usize(0)) => table.empty_aggregate, true => _round_up(end, align)), align : align, offsets : offsets)
+);
+/// The layout of what `shape` describes, on `target`.
+shape_layout :: (fn(shape : &TypeShape, target : &TargetInfo) -> Result(TypeLayout, String))(
+  _layout_shape(shape, &scalar_table(target), u32(0))
+);
+/// The layout of a value of `ty` on `target`. `.Err` says why the compiler
+/// has no answer: the type holds one the C compiler lays out (an extern type,
+/// a struct adopted from a header), an open type variable, or an unsized type.
+layout_of :: (fn(ty : &TypeValue, target : &TargetInfo) -> Result(TypeLayout, String))(
+  shape_layout(&type_shape(ty), target)
+);
+export(ScalarTable, scalar_table, TypeLayout, scalar_layout, shape_layout, layout_of);
