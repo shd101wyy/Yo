@@ -66,7 +66,7 @@ impl(
       if(l.at > from, {
         all.push(DataPart.Bytes(self.bytes(from .. l.at).to_owned()));
       });
-      all.push(DataPart.Address(l.of));
+      all.push(DataPart.Address(l.of, usize(0)));
       from = (l.at + wide);
     });
     if(from < self.bytes.len(), {
@@ -231,6 +231,13 @@ static_address :: (fn(p : &mut Printer, body : &Body, s : StaticId, ty : &TypeVa
     .Some(value) => value,
     .None => return(.Err(unprinted(Why.Object, `the static ${held.id}, whose bytes the body does not say`)))
   );
+  refused := _form(`an address of type ${type_to_string_for_message(ty)}`);
+  count := match(
+    try(kept_of(p, ty)).hold,
+    .Word(word) => if(word == IrType.Ptr, Option(usize).None, return(.Err(refused))),
+    .Pair(_, _) => match(_length_of(body, value), .Some(n) => .Some(n), .None => return(.Err(_form(`the static ${held.id} has no length`)))),
+    _ => return(.Err(refused))
+  );
   at := match(
     p.statics(usize(s)),
     .Made(at) => at,
@@ -242,16 +249,7 @@ static_address :: (fn(p : &mut Printer, body : &Body, s : StaticId, ty : &TypeVa
       made
     }
   );
-  match(
-    try(kept_of(p, ty)).hold,
-    .Word(word) => if(word == IrType.Ptr, .Ok(Held.Word(v : at)), .Err(_form(`an address of type ${type_to_string_for_message(ty)}`))),
-    .Pair(_, _) => match(
-      _length_of(body, value),
-      .Some(count) => .Ok(Held.Pair(first : at, second : p.size(count))),
-      .None => .Err(_form(`the static ${held.id} has no length`))
-    ),
-    _ => .Err(_form(`an address of type ${type_to_string_for_message(ty)}`))
-  )
+  .Ok(match(count, .Some(n) => Held.Pair(first : at, second : p.size(n)), .None => Held.Word(v : at)))
 });
 /// The value of the constant whose data is `value`. An aggregate is an object
 /// of the module, which nothing writes: whoever stores the value copies it.

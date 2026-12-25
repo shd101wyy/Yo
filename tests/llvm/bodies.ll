@@ -1,6 +1,10 @@
 ; x86_64-unknown-linux-gnu
 @.d0 = private constant [25 x i8] c"integer addition overflow", align 1
 @.d1 = private constant [13 x i8] c"src/bodies.yo", align 1
+@.d2 = private constant [5 x i8] c"a\22\5C0b", align 1
+@.d3 = private constant [12 x i8] c"\FF\FF\FF\FF\02\00\00\00\FF\FF\FF\7F", align 4
+@.d4 = private constant [4 x i8] c"\07\00\00\00", align 4
+@.d5 = private constant <{ [8 x i8], ptr, [8 x i8], ptr, [8 x i8], ptr, ptr, [32 x i8] }> <{ [8 x i8] c"\FF\00\00\00\00\00\00\00", ptr @.d2, [8 x i8] c"\05\00\00\00\00\00\00\00", ptr @.d3, [8 x i8] c"\03\00\00\00\00\00\00\00", ptr @.d4, ptr @.d4, [32 x i8] c"\00\00\00\00\00\00\00\00\00\00\00?\00\00\00\00\FF\FF\FF\FF\00\00\00\00\00\00\01\00\00\00\00\00" }>, align 8
 define i32 @checked_add(i32 %v0, i32 %v1) nounwind {
 b0:
   %v2 = alloca [4 x i8], align 4
@@ -102,6 +106,18 @@ b0:
   %v14 = load i64, ptr %v13, align 8
   ret i64 %v14
 }
+define void @known_all(ptr %v0) nounwind {
+b0:
+  %v1 = alloca [8 x i8], align 8
+  %v2 = alloca [8 x i8], align 8
+  %v5 = alloca [0 x i8], align 1
+  store ptr %v0, ptr %v1, align 8
+  store ptr @.d5, ptr %v2, align 8
+  %v3 = load ptr, ptr %v2, align 8
+  %v4 = load ptr, ptr %v1, align 8
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %v4, ptr align 8 %v3, i64 88, i1 false)
+  ret void
+}
 define signext i8 @narrow(i64 %v0) nounwind {
 b0:
   %v1 = alloca [8 x i8], align 8
@@ -115,9 +131,14 @@ b0:
 }
 declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)
 declare void @llvm.trap()
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 ; wasm32-wasip1
 @.d0 = private constant [25 x i8] c"integer addition overflow", align 1
 @.d1 = private constant [13 x i8] c"src/bodies.yo", align 1
+@.d2 = private constant [5 x i8] c"a\22\5C0b", align 1
+@.d3 = private constant [12 x i8] c"\FF\FF\FF\FF\02\00\00\00\FF\FF\FF\7F", align 4
+@.d4 = private constant [4 x i8] c"\07\00\00\00", align 4
+@.d5 = private constant <{ [4 x i8], ptr, [4 x i8], ptr, [4 x i8], ptr, ptr, [28 x i8] }> <{ [4 x i8] c"\FF\00\00\00", ptr @.d2, [4 x i8] c"\05\00\00\00", ptr @.d3, [4 x i8] c"\03\00\00\00", ptr @.d4, ptr @.d4, [28 x i8] c"\00\00\00\00\00\00\00?\00\00\00\00\FF\FF\FF\FF\00\00\00\00\00\00\01\00\00\00\00\00" }>, align 8
 define i32 @checked_add(i32 %v0, i32 %v1) nounwind {
 b0:
   %v2 = alloca [4 x i8], align 4
@@ -219,6 +240,18 @@ b0:
   %v14 = load i64, ptr %v13, align 8
   ret i64 %v14
 }
+define void @known_all(ptr %v0) nounwind {
+b0:
+  %v1 = alloca [4 x i8], align 4
+  %v2 = alloca [4 x i8], align 4
+  %v5 = alloca [0 x i8], align 1
+  store ptr %v0, ptr %v1, align 4
+  store ptr @.d5, ptr %v2, align 4
+  %v3 = load ptr, ptr %v2, align 4
+  %v4 = load ptr, ptr %v1, align 4
+  call void @llvm.memcpy.p0.p0.i32(ptr align 8 %v4, ptr align 8 %v3, i32 56, i1 false)
+  ret void
+}
 define signext i8 @narrow(i64 %v0) nounwind {
 b0:
   %v1 = alloca [8 x i8], align 8
@@ -232,3 +265,4 @@ b0:
 }
 declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)
 declare void @llvm.trap()
+declare void @llvm.memcpy.p0.p0.i32(ptr, ptr, i32, i1)
