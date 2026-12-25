@@ -1,120 +1,13 @@
 //! The control-flow graph of a lowered body: the successors and
 //! predecessors of each statement, from the statement order and the targets
-//! (plans/backlog/LOWERED_IR.md §5.4), and the bit sets the dataflow passes
-//! over it keep (`validate.yo`, `liveness.yo`).
+//! (plans/backlog/LOWERED_IR.md §5.4). The dataflow passes over it
+//! (`validate.yo`, `liveness.yo`) keep their states as `bits.yo`'s sets.
 //!
 //! The graph is a table derived from a body, not a form of its own. Every
 //! function here needs a body whose ids are in range (rule V1).
 { ArrayList } :: import("std/collections/array-list");
 { Body, StmtId, RegionId, Stmt } :: import("./body.yo");
-/// A fixed-size set of bits: one dataflow fact each.
-Bits :: struct(words : ArrayList(u64), size : usize);
-derive(Bits, Clone);
-impl(
-  Bits,
-  /// `size` bits, all clear.
-  new : (fn(size : usize, ensures((b.size == size) && ((b.words.len() * usize(64)) >= size))) -> (b : Self))({
-    n := ((size + usize(63)) / usize(64));
-    mut(words) := ArrayList(u64).with_capacity(n + usize(1));
-    (mut(i) : usize) = usize(0);
-    while(i < n, i = (i + usize(1)), {
-      words.push(u64(0));
-    });
-    Self(words : words, size : size)
-  }),
-  /// `size` bits, all set.
-  full : (fn(size : usize, ensures((b.size == size) && ((size == usize(0)) || (b.words(usize(0)) != u64(0))))) -> (b : Self))({
-    mut(b) := Self.new(size);
-    (mut(i) : usize) = usize(0);
-    while(i < size, i = (i + usize(1)), {
-      b.set(i);
-    });
-    b
-  }),
-  /// Bit `i`.
-  get : (fn(self : &Self, i : usize, requires(i < self.size), ensures(!on || (self.words(i / usize(64)) != u64(0)))) -> (on : bool))(
-    (self.words(i / usize(64)) & (u64(1) << u64(i % usize(64)))) != u64(0)
-  ),
-  /// Set bit `i`.
-  set : (fn(self : &mut Self, i : usize, requires(i < self.size), ensures((self.words(i / usize(64)) & (u64(1) << u64(i % usize(64)))) != u64(0))) -> unit)({
-    w := (i / usize(64));
-    self.words(w) = (self.words(w) | (u64(1) << u64(i % usize(64))));
-  }),
-  /// Clear bit `i`.
-  clear : (fn(self : &mut Self, i : usize, requires(i < self.size), ensures((self.words(i / usize(64)) & (u64(1) << u64(i % usize(64)))) == u64(0))) -> unit)({
-    w := (i / usize(64));
-    self.words(w) = (self.words(w) & ~(u64(1) << u64(i % usize(64))));
-  }),
-  /// No bit is set.
-  is_empty : (fn(self : &Self, ensures(!empty || (self.words.len() == usize(0)) || (self.words(usize(0)) == u64(0)))) -> (empty : bool))({
-    (mut(i) : usize) = usize(0);
-    while(i < self.words.len(), i = (i + usize(1)), {
-      if(self.words(i) != u64(0), {
-        return(false);
-      });
-    });
-    true
-  }),
-  /// Add every bit of `other`; true when a bit was added.
-  union_with : (fn(self : &mut Self, other : &Self, requires(self.size == other.size), ensures(self.words.len() == old(self.words.len()))) -> (changed : bool))({
-    (mut(changed) : bool) = false;
-    (mut(i) : usize) = usize(0);
-    while(i < self.words.len(), i = (i + usize(1)), {
-      merged := (self.words(i) | other.words(i));
-      if(merged != self.words(i), {
-        self.words(i) = merged;
-        changed = true;
-      });
-    });
-    changed
-  }),
-  /// Keep only the bits `other` has too; true when a bit was removed.
-  intersect_with : (fn(self : &mut Self, other : &Self, requires(self.size == other.size), ensures(self.words.len() == old(self.words.len()))) -> (changed : bool))({
-    (mut(changed) : bool) = false;
-    (mut(i) : usize) = usize(0);
-    while(i < self.words.len(), i = (i + usize(1)), {
-      merged := (self.words(i) & other.words(i));
-      if(merged != self.words(i), {
-        self.words(i) = merged;
-        changed = true;
-      });
-    });
-    changed
-  }),
-  /// The first set bit at or after `from`; `size` when there is none.
-  next_set : (fn(self : &Self, from : usize, ensures((at == self.size) || ((at >= from) && self.get(at)))) -> (at : usize))({
-    (mut(w) : usize) = (from / usize(64));
-    if(w >= self.words.len(), {
-      return(self.size);
-    });
-    (mut(word) : u64) = (self.words(w) & (u64.MAX << u64(from % usize(64))));
-    while((word == u64(0)) && ((w + usize(1)) < self.words.len()), {
-      w = (w + usize(1));
-      word = self.words(w);
-    });
-    if(word == u64(0), {
-      return(self.size);
-    });
-    (mut(b) : usize) = usize(0);
-    while(((word >> u64(b)) & u64(1)) == u64(0), {
-      b = (b + usize(1));
-    });
-    (w * usize(64)) + b
-  }),
-  /// The same bits as `other`.
-  same_as : (fn(self : &Self, other : &Self, ensures(!same || (self.size == other.size))) -> (same : bool))({
-    if(self.size != other.size, {
-      return(false);
-    });
-    (mut(i) : usize) = usize(0);
-    while(i < self.words.len(), i = (i + usize(1)), {
-      if(self.words(i) != other.words(i), {
-        return(false);
-      });
-    });
-    true
-  })
-);
+{ Bits } :: import("./bits.yo");
 /// Where control goes after statement `s`, pushed to `out`: the next
 /// statement for one that completes, the targets of a `branch` (each once),
 /// the target of a `jump`, nothing after a `return`, a `diverge` or an `asm`
@@ -367,4 +260,4 @@ build_graph :: (
     falls_off : falls_off
   )
 });
-export(Bits, stmt_successors, stmt_falls_through, stmt_is_exit, Graph, stmt_regions, region_within, build_graph);
+export(stmt_successors, stmt_falls_through, stmt_is_exit, Graph, stmt_regions, region_within, build_graph);
