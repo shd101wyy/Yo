@@ -1,22 +1,20 @@
-# `size_of(T)` is 0 in a function that receives a compile-time array by value
+# `size_of(T)` is 0 in a function that receives an array of compile-time strings by value
 
-**Severity:** S2 — a generic function called with a `::` array of string or integer literals reads 0 for the size of its own parameter.
+**Severity:** S2 — a generic function called with a `::` array of string literals reads 0 for the size of its own 32-byte parameter.
 
-Found by the layout assertions (`YO_LAYOUT_CHECK`) on `tests/array.test.yo`, `basic`, `comptime`,
-`comptime-overflow`, `comptime-slots` and `unsafe-operand`.
+Found by the layout assertions (`YO_LAYOUT_CHECK`) on `tests/array.test.yo`.
 
 ```yo
 { println } :: import("std/fmt");
 WORDS :: ["ac", "ad"];
-NUMS :: [1, 2];
 id :: (fn(generic(T : Type), x : T) -> usize)(size_of(T));
 main :: (fn(io : Io) -> unit)({
-  println(`${id(WORDS)} ${id(NUMS)} ${id("ab")} ${id(i32(3))}`);
+  println(`${id(WORDS)} ${id("ab")} ${id(i32(3))}`);
 });
 export(main);
 ```
 
-Prints `0 0 16 4`. 32, 8, 16 and 4 are the sizes of the four parameters in the emitted C.
+Prints `0 16 4`. 32, 16 and 4 are the sizes of the three parameters in the emitted C.
 
 ## Root cause
 
@@ -24,8 +22,7 @@ A string literal given to a parameter of type `T` is converted to its run-time t
 `T = str`. An array of them is not: `id(WORDS)` has `T = Array(comptime_str, 2)`, a type that exists at compile time
 only. The C backend spells its element `__yo_str` (`get_type_string`, `src/codegen/utils/index.yo`) and passes
 `Array___yo_str_2`, 32 bytes. `get_size_of_type` (`src/types/utils.yo`) answers 0 for `comptime_str`, so 0 for the array;
-`align_of` answers 1 where C has 8. `NUMS` is the same with `Array(comptime_int, 2)` and `Array_int32_t_2`, and so is a
-tuple of compile-time values.
+`align_of` answers 1 where C has 8.
 
 The containers of `std` do not reach it: `ArrayList(T).new()`, `Box.new` and `Rc.new` refuse the type ("Expected
 "comptime" for compile-time known value binding", "a cell's payload is a run-time value"). A function that allocates
