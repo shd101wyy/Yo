@@ -30,7 +30,7 @@ export(main);
 
 ```text
 error[E0912]: Cannot return a value holding `self`: the origin names a local of this function, and a result may name only origin parameters or reference-typed parameters' places.
-  --> 2026-12-25-an-arrow-member-whose-future-captures-self-is-e0912.yo:5:34
+  --> 2026-12-25-an-arrow-member-whose-future-captures-self-is-e0912.yo:9:23
 ```
 
 | The member | Verdict |
