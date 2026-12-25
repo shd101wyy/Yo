@@ -1,0 +1,156 @@
+//! Two impls of one trait over different arguments, whose members have one
+//! signature: the instance that a clause, a bound or a `<:` names is the one
+//! that runs, and a call that names none is E0616. The generic impls
+//! (`_Generic(T)`) have a concrete control (`_Plain`), and `Look` has its
+//! argument in the member's parameters, where the argument chooses
+//! (issues/fixed/2026-12-25-a-clause-of-a-generic-impl-runs-the-observer-of-the-first-instance-of-the-trait.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+Gate :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    (open : (fn(self : &Self) -> bool)) ?= (self -> true),
+    pass : (fn(self : &Self, idx : Idx, requires(self.open(), "the gate is closed")) -> i32)
+  )
+);
+_Generic :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T, n : i32));
+/// The closed gate is registered first, so it is the one a lookup that knows
+/// only the trait's constructor finds.
+impl(
+  generic(T : Type),
+  _Generic(T),
+  Gate(bool)(
+    open : (fn(self : &Self) -> bool)(self.n > i32(100)),
+    pass : (fn(self : &Self, idx : bool) -> i32)(i32(0))
+  )
+);
+impl(generic(T : Type), _Generic(T), Gate(usize)(pass : (fn(self : &Self, idx : usize) -> i32)(self.n + i32(idx))));
+_Plain :: struct(n : i32);
+impl(
+  _Plain,
+  Gate(bool)(
+    open : (fn(self : &Self) -> bool)(self.n > i32(100)),
+    pass : (fn(self : &Self, idx : bool) -> i32)(i32(0))
+  )
+);
+impl(_Plain, Gate(usize)(pass : (fn(self : &Self, idx : usize) -> i32)(self.n + i32(idx))));
+_open_for_bool :: (fn(generic(X : Type), x : &X, where(X <: Gate(bool))) -> bool)(x.open());
+_open_for_usize :: (fn(generic(X : Type), x : &X, where(X <: Gate(usize))) -> bool)(x.open());
+_open_for :: (fn(generic(X : Type, I : Type), x : &X, _idx : I, where(X <: Gate(I))) -> bool)(x.open());
+test("an inherited clause calls its own instance's observer", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  assert(g.pass(usize(2)) == i32(9), "Gate(usize) is open, though Gate(bool) is closed");
+  p := _Plain(n : i32(7));
+  assert(p.pass(usize(2)) == i32(9), "concrete");
+});
+test("`(R <: Tr(A)).m` is the member of the instance it names", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  assert((_Generic(u8) <: Gate(bool)).open(&g) == false, "Gate(bool)");
+  assert((_Generic(u8) <: Gate(usize)).open(&g), "Gate(usize)");
+  p := _Plain(n : i32(7));
+  assert((_Plain <: Gate(bool)).open(&p) == false, "concrete, Gate(bool)");
+  assert((_Plain <: Gate(usize)).open(&p), "concrete, Gate(usize)");
+});
+test("a call through a bound is the member of the bound's instance", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  assert(!_open_for_bool(&g), "Gate(bool)");
+  assert(_open_for_usize(&g), "Gate(usize)");
+  assert(!_open_for(&g, true), "Gate(I) at bool");
+  assert(_open_for(&g, usize(0)), "Gate(I) at usize");
+  p := _Plain(n : i32(7));
+  assert(!_open_for_bool(&p), "concrete, Gate(bool)");
+  assert(_open_for_usize(&p), "concrete, Gate(usize)");
+  assert(!_open_for(&p, true), "concrete, Gate(I) at bool");
+  assert(_open_for(&p, usize(0)), "concrete, Gate(I) at usize");
+});
+test("a call that names no instance is ambiguous", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  comptime_expect_error(g.open(), "is ambiguous");
+  p := _Plain(n : i32(7));
+  comptime_expect_error(p.open(), "is ambiguous");
+});
+test("a bound that no impl meets is refused", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  comptime_expect_error(_open_for(&g, i32(0)), "does not implement");
+  p := _Plain(n : i32(7));
+  comptime_expect_error(_open_for(&p, i32(0)), "does not implement");
+});
+/// An impl whose trait argument is the impl's own binder, beside one that names
+/// a type: the instance is known where the binder is bound.
+_Mixed :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T, n : i32));
+impl(generic(T : Type), _Mixed(T), Gate(ArrayList(T))(open : (fn(self : &Self) -> bool)(false), pass : (fn(self : &Self, idx : ArrayList(T)) -> i32)(i32(0))));
+impl(generic(T : Type), _Mixed(T), Gate(usize)(pass : (fn(self : &Self, idx : usize) -> i32)(self.n)));
+test("the trait's argument is the impl's binder", {
+  m := _Mixed(u8)(a : u8(1), n : i32(7));
+  assert(m.pass(usize(0)) == i32(7), "the clause");
+  assert((_Mixed(u8) <: Gate(ArrayList(u8))).open(&m) == false, "named, over the binder");
+  assert((_Mixed(u8) <: Gate(usize)).open(&m), "named, over a type");
+  assert(_open_for_usize(&m), "a bound");
+  comptime_expect_error((_Mixed(u8) <: Gate(ArrayList(i32))).open(&m), "does not implement");
+});
+/// The trait's argument is in the observer's parameters.
+Look :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    (has : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    at : (fn(self : &Self, idx : Idx, requires(self.has(&idx), "no such element")) -> i32)
+  )
+);
+impl(
+  generic(T : Type),
+  _Generic(T),
+  Look(bool)(
+    has : (fn(self : &Self, idx : &bool) -> bool)(idx.*),
+    at : (fn(self : &Self, idx : bool) -> i32)(self.n)
+  )
+);
+impl(generic(T : Type), _Generic(T), Look(usize)(at : (fn(self : &Self, idx : usize) -> i32)(self.n + i32(idx))));
+_has :: (fn(generic(X : Type), x : &X, where(X <: Look(bool))) -> bool)(x.has(&false));
+test("the argument in the parameters still chooses", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  assert(g.at(true) == i32(7), "Look(bool)");
+  assert(g.at(usize(1)) == i32(8), "Look(usize)");
+  assert(!g.has(&false), "a call that names no instance");
+  assert(!_has(&g), "a bound");
+  assert((_Generic(u8) <: Look(bool)).has(&g, &false) == false, "named");
+});
+/// An inner function's parameter hides the bound's: the bound's instance is not
+/// looked up under the inner one's name.
+_open_hidden :: (fn(generic(X : Type, I : Type), x : &X, _idx : I, where(X <: Gate(I))) -> bool)({
+  inner :: (fn(generic(I : Type), _i : I) -> usize)(usize(1));
+  (inner(true) == usize(1)) && x.open()
+});
+test("the bound's argument beside an inner function's parameter of its name", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  assert(!_open_hidden(&g, true), "Gate(I) at bool");
+  assert(_open_hidden(&g, usize(0)), "Gate(I) at usize");
+});
+/// A trait over a value, and over a type and a value: the value is part of the
+/// instance too.
+Tag :: (fn(comptime(N) : usize) -> comptime(Trait))(trait(tag : (fn(self : &Self) -> i32)));
+Mix :: (fn(comptime(A) : Type, comptime(N) : usize) -> comptime(Trait))(trait(mix : (fn(self : &Self) -> i32)));
+Un :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(un : (fn(self : &Self) -> i32)));
+impl(generic(T : Type), _Generic(T), Tag(usize(3))(tag : (fn(self : &Self) -> i32)(i32(3))));
+impl(generic(T : Type), _Generic(T), Mix(T, usize(3))(mix : (fn(self : &Self) -> i32)(i32(3))));
+impl(generic(T : Type), _Generic(T), Un(unit)(un : (fn(self : &Self) -> i32)(i32(1))));
+impl(_Plain, Tag(usize(3))(tag : (fn(self : &Self) -> i32)(i32(3))));
+_tag_3 :: (fn(generic(X : Type), x : &X, where(X <: Tag(usize(3)))) -> i32)(x.tag());
+_tag_4 :: (fn(generic(X : Type), x : &X, where(X <: Tag(usize(4)))) -> i32)(x.tag());
+_mix_u8_3 :: (fn(generic(X : Type), x : &X, where(X <: Mix(u8, usize(3)))) -> i32)(x.mix());
+_mix_u8_4 :: (fn(generic(X : Type), x : &X, where(X <: Mix(u8, usize(4)))) -> i32)(x.mix());
+_mix_bool_3 :: (fn(generic(X : Type), x : &X, where(X <: Mix(bool, usize(3)))) -> i32)(x.mix());
+_un_unit :: (fn(generic(X : Type), x : &X, where(X <: Un(unit))) -> i32)(x.un());
+_un_bool :: (fn(generic(X : Type), x : &X, where(X <: Un(bool))) -> i32)(x.un());
+test("a value argument, and a `unit` one, are part of the instance", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  assert(_tag_3(&g) == i32(3), "Tag(3)");
+  comptime_expect_error(_tag_4(&g), "does not implement");
+  assert(_mix_u8_3(&g) == i32(3), "Mix(u8, 3)");
+  assert((_Generic(u8) <: Mix(u8, usize(3))).mix(&g) == i32(3), "Mix(u8, 3), named");
+  comptime_expect_error(_mix_u8_4(&g), "does not implement");
+  comptime_expect_error(_mix_bool_3(&g), "does not implement");
+  comptime_expect_error((_Generic(u8) <: Mix(u8, usize(4))).mix(&g), "does not implement");
+  assert(_un_unit(&g) == i32(1), "Un(unit)");
+  comptime_expect_error(_un_bool(&g), "does not implement");
+  p := _Plain(n : i32(7));
+  assert(_tag_3(&p) == i32(3), "concrete, Tag(3)");
+  comptime_expect_error(_tag_4(&p), "does not implement");
+});

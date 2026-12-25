@@ -2994,6 +2994,48 @@ register_trait_ctor_head :: (fn(trait_id : &String, head : &String) -> unit)({
 lookup_trait_ctor_head :: (fn(trait_id : &String) -> Option(String))(
   g_trait_ctor_heads.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned())
 );
+/// The value arguments of a parameterized trait, by trait id: the position's
+/// text (`3` for `Tag(usize(3))`), empty where the argument is a type, and
+/// `OPEN_VALUE_ARGUMENT` (`types/type-key.yo`) where the value is not known or
+/// has no text that tells it from another. `g_trait_type_args` holds `unit` at
+/// such a position. First stamp wins.
+(g_trait_value_args : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
+/// Record the value arguments of the trait with `trait_id` (first wins).
+register_trait_value_args :: (fn(trait_id : &String, values : &ArrayList(String)) -> unit)({
+  if(!g_trait_value_args.with({ trait_id : &trait_id.* }(m) => m.contains_key(trait_id)), {
+    trait_id_owned := trait_id.clone();
+    values_owned := values.clone();
+    g_trait_value_args.with_mut({ trait_id_owned, values_owned }(m) => m.insert(trait_id_owned, values_owned));
+  });
+});
+/// The value arguments of the trait `trait_id` (`register_trait_value_args`);
+/// none when it is no parameterized trait's mint.
+lookup_trait_value_args :: (
+  fn(
+    trait_id : &String,
+    ensures(r.is_empty() || g_trait_value_args.with({ trait_id : &trait_id.* }(m) => m.contains_key(trait_id)))
+  ) -> (r : ArrayList(String))
+)(
+  g_trait_value_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned()).unwrap_or(ArrayList(String).new())
+);
+/// The id of each trait instance over concrete arguments, by
+/// `trait_instance_key` (`types/type-key.yo`): `Conv(u8)`'s id, which an
+/// `impl(generic(T : Type), P(T), Conv(T)(…))` implements at `T := u8`. The last mint wins:
+/// a constructor evaluated again mints anew.
+(g_trait_instances : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// Record that the instance `key` is the trait `trait_id`.
+register_trait_instance :: (fn(key : &String, trait_id : &String) -> unit)({
+  key_owned := key.clone();
+  id_owned := trait_id.clone();
+  g_trait_instances.with_mut({ key_owned, id_owned }(m) => m.insert(key_owned, id_owned));
+});
+/// The id of the trait instance `key`, if the program names that instance.
+lookup_trait_instance :: (fn(key : &String, ensures(r.is_none() || !key.is_empty())) -> (r : Option(String)))(
+  cond(
+    key.is_empty() => Option(String).None,
+    true => g_trait_instances.with({ key : &key.* }(m) => m.get(key).cloned())
+  )
+);
 /// Forget every recorded instantiation. Called where a COLD compile resets
 /// the id counters (`stable_occurrence_reset`, `run_compile`): trait ids are
 /// occurrence-shaped, so a later compile in the same process (the LSP,
@@ -3003,6 +3045,8 @@ lookup_trait_ctor_head :: (fn(trait_id : &String) -> Option(String))(
 /// keeps a duplicate bound (`_wcc_same_instantiation` answers false).
 reset_trait_type_args :: (fn() -> unit)({
   g_trait_type_args.with_mut(m => m.clear());
+  g_trait_value_args.with_mut(m => m.clear());
+  g_trait_instances.with_mut(m => m.clear());
   g_trait_ctor_heads.with_mut(m => m.clear());
   ()
 });
@@ -3512,6 +3556,10 @@ export(
   register_trait_ctor_fid,
   lookup_trait_ctor_fid,
   register_trait_type_args,
+  register_trait_value_args,
+  lookup_trait_value_args,
+  register_trait_instance,
+  lookup_trait_instance,
   lookup_trait_type_args,
   register_trait_ctor_head,
   lookup_trait_ctor_head,
