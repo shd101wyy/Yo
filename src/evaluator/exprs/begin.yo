@@ -99,7 +99,7 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { borrow_facts_on, LoanBodyKind, loan_body_begin, loan_body_end, loan_bodies_report } :: import("../loans/rejections.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
-{ type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
+{ type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types, type_has_no_open_some } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -2045,12 +2045,13 @@ _reject_brace_block_for_struct :: (fn(expr : &AstExpr, result : Option(TypeValue
   )
 );
 /// Whether the loan-facts pass judges the body `ctx` evaluates. A generic
-/// body's definition-time trial is abstract; a specialization is when its call
-/// left a type variable open.
+/// body's definition-time trial is abstract, and so is a trait default's check
+/// over an open `Self` (`_check_defaults_as_bounded`); a specialization is when
+/// its call left a type variable open.
 _loan_body_kind :: (fn(ctx : &EvalContext, ensures(match(&kind, .Executed => true, _ => (ctx.ctfe_depth == usize(0))))) -> (kind : LoanBodyKind))(
   cond(
     (ctx.ctfe_depth > usize(0)) => .Executed,
-    match(&ctx.currently_specializing_function, .Some(si) => !si.is_concrete, .None => in_def_time_trial()) => .Abstract,
+    match(&ctx.currently_specializing_function, .Some(si) => !si.is_concrete, .None => (in_def_time_trial() || match(&ctx.self_type, .Some(st) => !type_has_no_open_some(st), .None => false))) => .Abstract,
     true => .Judged
   )
 );
