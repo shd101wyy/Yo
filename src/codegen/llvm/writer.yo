@@ -1,0 +1,1159 @@
+//! The LLVM writer: the interface every printer of the LLVM backend builds a
+//! module through (plans/backlog/LLVM_BACKEND.md §3.2).
+//!
+//! A printer calls `declare_fn`, `begin_fn`, `emit_load`, `emit_call`,
+//! `emit_br`, …, and gets ids back. Nothing above this file formats a line of
+//! IR: the calls fill the tables of a `Writer`, and a serializer reads the
+//! tables. `text.yo` is the one serializer today; a bitcode one would read the
+//! same tables.
+//!
+//! **What it can say is what §3.2 and §3.6 allow, and no more.** There is no
+//! way to ask for `nsw`, `nuw`, `inbounds`, `noalias`, a fast-math flag,
+//! `undef`, `poison`, a named struct type, a target triple or a data layout.
+//! An operator wraps. A field is a byte offset (`emit_offset`), a local is an
+//! `alloca` of bytes, and every access states its alignment.
+//!
+//! **What it leaves to its caller**, because no table here shows it: a
+//! division or a remainder by zero, `MIN / -1`, and a shift by the width or
+//! more are undefined in LLVM and stand behind their checks; a value is used
+//! only where its definition dominates it; an `alloca` is stored before it is
+//! loaded; the two areas of `emit_memcpy` are the same or do not overlap.
+//!
+//! **What it refuses**, with a panic that names the function and the call: a
+//! value or a block of another function, a type that does not fit, an
+//! instruction where no block is open, a block with no terminator, a constant
+//! that does not fit its type, one symbol declared two ways. An id is checked
+//! against this writer's tables, so an id of another `Writer` is refused only
+//! when it happens not to fit.
+//!
+//! This directory's core imports `std/`, `src/types/`, `src/yir/` and the
+//! layout module, and nothing of the evaluator (LOWERED_IR §16.1 item 5).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ BigNat } :: import("std/big-nat");
+{ panic } :: import("std/assert");
+import("std/math");
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+/// A type of the IR. An integer has no sign: the operator or the attribute
+/// says one. `X86Fp80` and `Fp128` are what `long double` is on some targets.
+/// `Aggregate` is an entry of `Writer.aggregates`; equal types have equal ids,
+/// so `==` on `IrType` is type equality.
+IrType :: enum(Void, Int(bits : u32), Float, Double, X86Fp80, Fp128, Ptr, Aggregate(id : u32));
+derive(IrType, Copy, Clone, Eq(IrType));
+/// The integer types a printer names most. `I1` is a condition; a `bool` in
+/// memory is an `I8`.
+I1 :: IrType.Int(u32(1));
+I8 :: IrType.Int(u32(8));
+I16 :: IrType.Int(u32(16));
+I32 :: IrType.Int(u32(32));
+I64 :: IrType.Int(u32(64));
+I128 :: IrType.Int(u32(128));
+/// A type with parts. It exists for the C ABI, which passes and returns some
+/// structs as `{ i64, i32 }`, `[2 x i64]` or `<2 x float>`, and for the result
+/// of an overflow intrinsic. A Yo struct in memory is bytes, never one of
+/// these.
+AggregateType :: enum(
+  Array(count : usize, element : IrType),
+  Struct(fields : ArrayList(IrType)),
+  Vector(count : u32, element : IrType)
+);
+derive(AggregateType, Clone, Eq(AggregateType));
+// ---------------------------------------------------------------------------
+// Ids
+// ---------------------------------------------------------------------------
+/// An index into `Writer.values`: a parameter, the result of an instruction,
+/// or a constant. A constant belongs to the module and may be used in every
+/// function; the others belong to their function.
+IrValue :: struct(id : u32);
+derive(IrValue, Copy, Clone, Eq(IrValue));
+/// An index into `Writer.blocks`.
+IrBlock :: struct(id : u32);
+derive(IrBlock, Copy, Clone, Eq(IrBlock));
+/// An index into `Writer.fns`.
+IrFn :: struct(id : u32);
+derive(IrFn, Copy, Clone, Eq(IrFn));
+/// An index into `Writer.sigs`.
+IrSig :: struct(id : u32);
+derive(IrSig, Copy, Clone, Eq(IrSig));
+/// The number of a metadata node. The place debug information goes: the node
+/// table is the debug printer's (lane `ll-debug`), an instruction only names
+/// its location.
+MetaId :: struct(id : u32);
+derive(MetaId, Copy, Clone, Eq(MetaId));
+/// The owner of a value that belongs to the module, and the current function
+/// when none is being written.
+NO_FN :: u32(4294967295);
+// ---------------------------------------------------------------------------
+// Signatures
+// ---------------------------------------------------------------------------
+/// What the C ABI says of a parameter or a result beside its type. `ZeroExt`
+/// and `SignExt`: the caller widens a small integer. `SRet`: the pointer is
+/// where the callee writes its result. `ByVal`: the pointer is the caller's
+/// copy, passed on the stack. The two memory ones state the size and the
+/// alignment of the type, which is all a target reads of it.
+AbiAttr :: enum(None, ZeroExt, SignExt, SRet(size : usize, align : usize), ByVal(size : usize, align : usize));
+derive(AbiAttr, Copy, Clone, Eq(AbiAttr));
+/// A parameter or a result: its type and what the ABI says of it.
+Slot :: struct(ty : IrType, abi : AbiAttr);
+derive(Slot, Copy, Clone, Eq(Slot));
+/// A function type after the C ABI. A `variadic` one can be called and not
+/// defined: the body of a variadic function stays C.
+Signature :: struct(params : ArrayList(Slot), result : Slot, variadic : bool);
+derive(Signature, Clone, Eq(Signature));
+/// What a printer states of a function. `nounwind` is on every function and is
+/// not listed. The sanitizer attributes are the next variants (lane
+/// `ll-checks`); a serializer matches this without a `_` arm.
+FnAttr :: enum(NoReturn, Cold);
+derive(FnAttr, Copy, Clone, Eq(FnAttr));
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+/// Where a value comes from. `Param(i)` and `Result` are a function's. `Int`
+/// holds a decimal in the signed range of its type, so equal constants have
+/// equal digits. `Float` holds the bits of the value as an IEEE double, for a
+/// `Float` too. `Zero` is all bytes zero.
+ValueDef :: enum(Param(i : u32), Result, Int(digits : String), Float(bits : u64), Zero, FnAddr(f : IrFn), DataAddr(id : u32));
+derive(ValueDef, Clone);
+/// A value: its type, the function it belongs to (`NO_FN` for a constant), its
+/// number among that function's values, and where it comes from.
+ValueRow :: struct(ty : IrType, owner : u32, number : u32, def : ValueDef);
+derive(ValueRow, Clone);
+/// An object outside the functions. `Extern` is a symbol the C unit defines.
+/// `Bytes` is a constant of this file no other file can name.
+DataRow :: enum(Extern(name : String), Bytes(bytes : ArrayList(u8), align : usize));
+derive(DataRow, Clone);
+/// What a symbol name stands for.
+Symbol :: enum(Fn(f : IrFn), Data(address : IrValue));
+derive(Symbol, Copy, Clone);
+// ---------------------------------------------------------------------------
+// Instructions
+// ---------------------------------------------------------------------------
+/// The two-operand instructions. The integer ones wrap; `Shl`, `LShr`, `AShr`
+/// and the four divisions are undefined on the operands a `check` rejects.
+/// The `F` ones are IEEE, one rounding each; `FRem` is C's `fmod`.
+BinaryOp :: enum(Add, Sub, Mul, UDiv, SDiv, URem, SRem, Shl, LShr, AShr, And, Or, Xor, FAdd, FSub, FMul, FDiv, FRem);
+derive(BinaryOp, Copy, Clone, Eq(BinaryOp));
+/// The comparisons of two integers or two pointers. `U` is unsigned, `S`
+/// signed; pointers compare as unsigned addresses.
+IntCompare :: enum(Eq, Ne, ULt, ULe, UGt, UGe, SLt, SLe, SGt, SGe);
+derive(IntCompare, Copy, Clone, Eq(IntCompare));
+/// The comparisons of two floats, with C's answers for a NaN: `Ne` is true
+/// and every other one is false.
+FloatCompare :: enum(Eq, Ne, Lt, Le, Gt, Ge);
+derive(FloatCompare, Copy, Clone, Eq(FloatCompare));
+/// The conversions. The two `Sat` ones clamp to the integer's range and give 0
+/// for a NaN, as Yo's cast does; LLVM's plain ones are undefined there and are
+/// not offered.
+CastOp :: enum(Trunc, ZExt, SExt, FPTrunc, FPExt, UIToFP, SIToFP, FPToUISat, FPToSISat, PtrToInt, IntToPtr);
+derive(CastOp, Copy, Clone, Eq(CastOp));
+/// The operators that have an overflow intrinsic.
+OverflowOp :: enum(Add, Sub, Mul);
+derive(OverflowOp, Copy, Clone, Eq(OverflowOp));
+/// What `emit_overflow` gives: the wrapped result, and an `I1` that is true
+/// when the exact result does not fit.
+Overflow :: struct(value : IrValue, overflowed : IrValue);
+derive(Overflow, Copy, Clone);
+/// What a call calls.
+CallTarget :: enum(Direct(f : IrFn), Indirect(address : IrValue));
+derive(CallTarget, Copy, Clone);
+/// A run of rows of one table of the `Writer`.
+Rows :: struct(first : u32, count : u32);
+derive(Rows, Copy, Clone);
+/// One arm of a switch: an integer constant and where it goes.
+SwitchCase :: struct(value : IrValue, target : IrBlock);
+derive(SwitchCase, Copy, Clone);
+/// One instruction. `Offset` is `getelementptr i8`: `base` plus a signed count
+/// of bytes. `Br` to `Trap` end a block; `Trap` stops the process and never
+/// goes on. `Unreachable` follows a call that does not return and nothing
+/// else.
+Inst :: enum(
+  Load(address : IrValue, align : usize),
+  Store(value : IrValue, address : IrValue, align : usize),
+  Offset(base : IrValue, bytes : IrValue),
+  Binary(op : BinaryOp, a : IrValue, b : IrValue),
+  FNeg(a : IrValue),
+  CompareInt(op : IntCompare, a : IrValue, b : IrValue),
+  CompareFloat(op : FloatCompare, a : IrValue, b : IrValue),
+  Cast(op : CastOp, a : IrValue),
+  CheckedOp(op : OverflowOp, signed : bool, a : IrValue, b : IrValue),
+  Extract(a : IrValue, index : u32),
+  Call(target : CallTarget, sig : IrSig, args : Rows),
+  MemCpy(dest : IrValue, dest_align : usize, src : IrValue, src_align : usize, len : IrValue),
+  MemSet(dest : IrValue, align : usize, byte : IrValue, len : IrValue),
+  Br(target : IrBlock),
+  CondBr(cond_ : IrValue, then : IrBlock, otherwise : IrBlock),
+  Switch(value : IrValue, default : IrBlock, cases : Rows),
+  Ret(value : Option(IrValue)),
+  Unreachable,
+  Trap
+);
+derive(Inst, Copy, Clone);
+/// An instruction, the value it defines and the location it stands at.
+InstRow :: struct(inst : Inst, result : Option(IrValue), location : Option(MetaId));
+derive(InstRow, Copy, Clone);
+/// A slot of a function's stack frame: `size` bytes at `align`.
+AllocaRow :: struct(address : IrValue, size : usize, align : usize);
+derive(AllocaRow, Copy, Clone);
+/// `Made` by `new_block`, `Open` from `start_block`, `Closed` by its
+/// terminator.
+BlockState :: enum(Made, Open, Closed);
+derive(BlockState, Copy, Clone, Eq(BlockState));
+/// A block: its function, its number there (the entry is 0), and its
+/// instructions `[first, end)`.
+BlockRow :: struct(owner : u32, number : u32, state : BlockState, first : u32, end : u32);
+derive(BlockRow, Copy, Clone);
+/// What a function with a body has: its parameters (`first_param` and on), its
+/// stack slots, and its blocks in the order they were started.
+BodyRow :: struct(first_param : u32, allocas : Rows, blocks : Rows);
+derive(BodyRow, Copy, Clone);
+/// A function: a declaration until `end_fn` gives it a body.
+FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow));
+derive(FnRow, Clone);
+// ---------------------------------------------------------------------------
+// Helpers of the checks
+// ---------------------------------------------------------------------------
+/// An alignment LLVM takes: a power of two.
+_is_align :: (fn(align : usize, ensures(!r || (align > usize(0)))) -> (r : bool))((align != usize(0)) && ((align & (align - usize(1))) == usize(0)));
+_is_int :: (fn(ty : IrType, ensures(!r || (ty != IrType.Ptr))) -> (r : bool))(match(ty, .Int(_) => true, _ => false));
+/// The width of a floating-point type, 0 for any other.
+_float_bits :: (fn(ty : IrType, ensures(bits <= u32(128))) -> (bits : u32))(
+  match(ty, .Float => u32(32), .Double => u32(64), .X86Fp80 => u32(80), .Fp128 => u32(128), _ => u32(0))
+);
+/// The bits of `v` as an IEEE double, by exact arithmetic. Every NaN gives the
+/// quiet one.
+f64_bits :: (fn(v : f64, ensures(v.is_nan() || ((bits >> u32(63)) == u64(1) == v.is_sign_negative()))) -> (bits : u64))({
+  sign := if(v.is_sign_negative(), u64(9223372036854775808), u64(0));
+  magnitude := if(v.is_sign_negative(), -v, v);
+  if(v.is_nan(), {
+    return(u64(9221120237041090560));
+  });
+  if(magnitude == f64.INFINITY, {
+    return(sign | u64(9218868437227405312));
+  });
+  if(magnitude == f64(0.0), {
+    return(sign);
+  });
+  mut(m) := magnitude;
+  // The biased exponent of 1.0.
+  mut(e) := u64(1023);
+  while(m >= f64(2.0), {
+    m = (m / f64(2.0));
+    e = (e + u64(1));
+  });
+  while((m < f64(1.0)) && (e > u64(1)), {
+    m = (m * f64(2.0));
+    e = (e - u64(1));
+  });
+  two52 := f64(4503599627370496.0);
+  cond(
+    // A subnormal: the exponent field is 0 and no bit is implied.
+    (m < f64(1.0)) => (sign | u64(m * two52)),
+    true => (sign | (e << u32(52)) | u64((m - f64(1.0)) * two52))
+  )
+});
+// ---------------------------------------------------------------------------
+// The writer
+// ---------------------------------------------------------------------------
+/// A module under construction. A printer uses the methods; the tables are for
+/// the serializer.
+Writer :: struct(
+  aggregates : ArrayList(AggregateType),
+  sigs : ArrayList(Signature),
+  fns : ArrayList(FnRow),
+  data : ArrayList(DataRow),
+  symbols : HashMap(String, Symbol),
+  values : ArrayList(ValueRow),
+  blocks : ArrayList(BlockRow),
+  insts : ArrayList(InstRow),
+  allocas : ArrayList(AllocaRow),
+  args : ArrayList(IrValue),
+  cases : ArrayList(SwitchCase),
+  /// The blocks of every function in the order they were started.
+  order : ArrayList(IrBlock),
+  /// The function being written, `NO_FN` between two.
+  current : u32,
+  _open : Option(IrBlock),
+  _location : Option(MetaId),
+  _value_count : u32,
+  _first_param : u32,
+  _first_block : u32,
+  _first_alloca : u32,
+  _first_order : u32
+);
+/// Stop: the printer called `op` wrongly, as `why` says. A function and no
+/// method: a match arm takes a `never` call of the one and not of the other
+/// (issues/2026-12-25-a-method-call-typed-never-is-rejected-in-a-match-arm.md).
+_refuse :: (fn(w : &Writer, op : &str, why : String) -> never)({
+  place := if(w.current == NO_FN, String.from("the module"), `@${w.fns(usize(w.current)).name}`);
+  panic(`LLVM writer: ${op} in ${place}: ${why}`)
+});
+impl(
+  Writer,
+  new : (fn(ensures((w.fns.len() == usize(0)) && (w.current == NO_FN))) -> (w : Self))(
+    Self(
+      aggregates : ArrayList(AggregateType).new(),
+      sigs : ArrayList(Signature).new(),
+      fns : ArrayList(FnRow).new(),
+      data : ArrayList(DataRow).new(),
+      symbols : HashMap(String, Symbol).new(),
+      values : ArrayList(ValueRow).new(),
+      blocks : ArrayList(BlockRow).new(),
+      insts : ArrayList(InstRow).new(),
+      allocas : ArrayList(AllocaRow).new(),
+      args : ArrayList(IrValue).new(),
+      cases : ArrayList(SwitchCase).new(),
+      order : ArrayList(IrBlock).new(),
+      current : NO_FN,
+      _open : .None,
+      _location : .None,
+      _value_count : u32(0),
+      _first_param : u32(0),
+      _first_block : u32(0),
+      _first_alloca : u32(0),
+      _first_order : u32(0)
+    )
+  ),
+  // -------------------------------------------------------------------------
+  // Checks
+  // -------------------------------------------------------------------------
+  /// `ty` as IR text spells it.
+  type_text : (fn(self : &Self, ty : IrType, ensures(text.len() > usize(0))) -> (text : String))(
+    match(
+      ty,
+      .Void => String.from("void"),
+      .Int(bits) => `i${bits}`,
+      .Float => String.from("float"),
+      .Double => String.from("double"),
+      .X86Fp80 => String.from("x86_fp80"),
+      .Fp128 => String.from("fp128"),
+      .Ptr => String.from("ptr"),
+      .Aggregate(id) => match(
+        &self.aggregates(usize(id)),
+        .Array(count, element) => `[${count.*} x ${recur(self, element.*)}]`,
+        .Vector(count, element) => `<${count.*} x ${recur(self, element.*)}>`,
+        .Struct(fields) => {
+          mut(text) := String.from("{");
+          for(fields.indices(), i => {
+            text.push_str(if(i == usize(0), " ", ", "));
+            text.push_str(recur(self, fields(i)).as_str());
+          });
+          text.push_str(if(fields.is_empty(), "}", " }"));
+          text
+        }
+      )
+    )
+  ),
+  /// The type of `v`, which must be a constant or a value of the function
+  /// being written.
+  _use : (fn(self : &Self, op : &str, v : IrValue, ensures(ty == self.values(usize(v.id)).ty)) -> (ty : IrType))({
+    if(usize(v.id) >= self.values.len(), {
+      _refuse(self, op, `there is no value ${v.id}`);
+    });
+    owner := self.values(usize(v.id)).owner;
+    if((owner != NO_FN) && (owner != self.current), {
+      _refuse(self, op, `the value %v${self.values(usize(v.id)).number} belongs to @${self.fns(usize(owner)).name}`);
+    });
+    self.values(usize(v.id)).ty
+  }),
+  /// `v` is usable here and has type `want`.
+  _expect : (fn(self : &Self, op : &str, v : IrValue, want : IrType) -> unit)({
+    have := self._use(op, v);
+    if(have != want, {
+      _refuse(self, op, `an operand is ${self.type_text(have)} where ${self.type_text(want)} is wanted`);
+    });
+  }),
+  _expect_align : (fn(self : &Self, op : &str, align : usize) -> unit)(
+    if(!_is_align(align), {
+      _refuse(self, op, `the alignment ${align} is not a power of two`);
+    })
+  ),
+  /// A block is open: an instruction may be written.
+  _expect_open : (fn(self : &Self, op : &str) -> unit)(
+    if(self._open.is_none(), {
+      _refuse(self, op, String.from("no block is open (the last one has its terminator, or no function was begun)"));
+    })
+  ),
+  /// `block` may be jumped to from here. The entry block may not: LLVM gives
+  /// it no predecessor.
+  _expect_target : (fn(self : &Self, op : &str, block : IrBlock) -> unit)({
+    if(usize(block.id) >= self.blocks.len(), {
+      _refuse(self, op, `there is no block ${block.id}`);
+    });
+    row := self.blocks(usize(block.id));
+    if(row.owner != self.current, {
+      _refuse(self, op, `the block b${row.number} belongs to @${self.fns(usize(row.owner)).name}`);
+    });
+    if(row.number == u32(0), {
+      _refuse(self, op, String.from("the entry block is no jump target"));
+    });
+  }),
+  /// `ty` can be loaded and stored: whole bytes, all the way down.
+  _expect_memory : (fn(self : &Self, op : &str, ty : IrType) -> unit)(
+    match(
+      ty,
+      .Void => _refuse(self, op, String.from("void has no value in memory")),
+      .Int(bits) => if((bits % u32(8)) != u32(0), {
+        _refuse(self, op, `i${bits} is no whole number of bytes; a bool in memory is an i8`);
+      }),
+      .Aggregate(id) => match(
+        &self.aggregates(usize(id)),
+        .Array(_, element) => recur(self, op, element.*),
+        .Vector(_, element) => recur(self, op, element.*),
+        .Struct(fields) => for(fields, f => recur(self, op, f.*))
+      ),
+      .Float => (),
+      .Double => (),
+      .X86Fp80 => (),
+      .Fp128 => (),
+      .Ptr => ()
+    )
+  ),
+  // -------------------------------------------------------------------------
+  // Types and signatures
+  // -------------------------------------------------------------------------
+  _aggregate : (fn(self : &mut Self, ty : AggregateType, ensures((t != IrType.Void) && (self.aggregates.len() > usize(0)))) -> (t : IrType))({
+    for(self.aggregates.indices(), i => {
+      if(self.aggregates(i) == ty, {
+        return(IrType.Aggregate(u32(i)));
+      });
+    });
+    self.aggregates.push(ty);
+    IrType.Aggregate(u32(self.aggregates.len() - usize(1)))
+  }),
+  /// `[count x element]`.
+  array_type : (fn(self : &mut Self, count : usize, element : IrType, ensures(t != IrType.Void)) -> (t : IrType))({
+    if(element == IrType.Void, {
+      _refuse(self, "array_type", String.from("an element is void"));
+    });
+    self._aggregate(AggregateType.Array(count, element))
+  }),
+  /// `{ field, … }`, a literal struct with the target's padding.
+  struct_type : (fn(self : &mut Self, fields : &ArrayList(IrType), ensures(t != IrType.Void)) -> (t : IrType))({
+    if(fields.contains(&IrType.Void), {
+      _refuse(self, "struct_type", String.from("a field is void"));
+    });
+    self._aggregate(AggregateType.Struct(fields.clone()))
+  }),
+  /// `<count x element>`: System V passes two floats of a struct as one.
+  vector_type : (fn(self : &mut Self, count : u32, element : IrType, ensures(t != IrType.Void)) -> (t : IrType))({
+    if((count == u32(0)) || (!_is_int(element) && (_float_bits(element) == u32(0))), {
+      _refuse(self, "vector_type", `no vector of ${count} ${self.type_text(element)}`);
+    });
+    self._aggregate(AggregateType.Vector(count, element))
+  }),
+  /// The signature `result(params…)`. Equal signatures have equal ids.
+  signature : (
+    fn(self : &mut Self, params : &ArrayList(Slot), result : Slot, variadic : bool, ensures((usize(sig.id) < self.sigs.len()) && (self.sigs(usize(sig.id)).result == result))) -> (sig : IrSig)
+  )({
+    op := "signature";
+    for(params.indices(), i => {
+      p := params(i);
+      if(p.ty == IrType.Void, {
+        _refuse(self, op, `parameter ${i} is void`);
+      });
+      match(
+        p.abi,
+        .None => (),
+        .ZeroExt => self._expect_extended(op, p.ty),
+        .SignExt => self._expect_extended(op, p.ty),
+        .SRet(_, align) => {
+          self._expect_align(op, align);
+          if((i != usize(0)) || (p.ty != IrType.Ptr) || (result.ty != IrType.Void), {
+            _refuse(self, op, String.from("sret is the first parameter, a ptr, of a function that returns void"));
+          });
+        },
+        .ByVal(_, align) => {
+          self._expect_align(op, align);
+          if(p.ty != IrType.Ptr, {
+            _refuse(self, op, `byval on parameter ${i}, which is ${self.type_text(p.ty)} and not a ptr`);
+          });
+        }
+      );
+    });
+    match(
+      result.abi,
+      .None => (),
+      .ZeroExt => self._expect_extended(op, result.ty),
+      .SignExt => self._expect_extended(op, result.ty),
+      .SRet(_, _) => _refuse(self, op, String.from("sret is a parameter's, not the result's")),
+      .ByVal(_, _) => _refuse(self, op, String.from("byval is a parameter's, not the result's"))
+    );
+    sig := Signature(params : params.clone(), result : result, variadic : variadic);
+    for(self.sigs.indices(), i => {
+      if(self.sigs(i) == sig, {
+        return(IrSig(id : u32(i)));
+      });
+    });
+    self.sigs.push(sig);
+    IrSig(id : u32(self.sigs.len() - usize(1)))
+  }),
+  _expect_extended : (fn(self : &Self, op : &str, ty : IrType) -> unit)(
+    if(!_is_int(ty), {
+      _refuse(self, op, `zeroext or signext on ${self.type_text(ty)}, which is no integer`);
+    })
+  ),
+  // -------------------------------------------------------------------------
+  // Symbols
+  // -------------------------------------------------------------------------
+  _value : (fn(self : &mut Self, ty : IrType, owner : u32, def : ValueDef, ensures((usize(v.id) == old(self.values.len())) && (self.values(usize(v.id)).ty == ty))) -> (v : IrValue))({
+    number := self._value_count;
+    if(owner != NO_FN, {
+      self._value_count = (number + u32(1));
+    });
+    self.values.push(ValueRow(ty : ty, owner : owner, number : number, def : def));
+    IrValue(id : u32(self.values.len() - usize(1)))
+  }),
+  _expect_name : (fn(self : &Self, op : &str, name : &str) -> unit)(
+    if(name.is_empty() || name.starts_with("."), {
+      _refuse(self, op, `"${name}" is no symbol name`);
+    })
+  ),
+  /// The function `name`. It is a declaration until `begin_fn` and `end_fn`
+  /// give it a body. Asking again with the same signature and attributes gives
+  /// the same function; with others it is refused.
+  declare_fn : (fn(self : &mut Self, name : &str, sig : IrSig, attrs : &ArrayList(FnAttr), ensures((usize(f.id) < self.fns.len()) && (self.fns(usize(f.id)).sig == sig))) -> (f : IrFn))({
+    op := "declare_fn";
+    self._expect_name(op, name);
+    if(usize(sig.id) >= self.sigs.len(), {
+      _refuse(self, op, `there is no signature ${sig.id}`);
+    });
+    match(
+      self.symbols.get(name).copied(),
+      .Some(.Fn(f)) => {
+        same := ((self.fns(usize(f.id)).sig == sig) && (self.fns(usize(f.id)).attrs == attrs.*));
+        if(!same, {
+          _refuse(self, op, `@${name} was declared with another signature or other attributes`);
+        });
+        f
+      },
+      .Some(.Data(_)) => _refuse(self, op, `@${name} is a data symbol already`),
+      .None => {
+        f := IrFn(id : u32(self.fns.len()));
+        address := self._value(IrType.Ptr, NO_FN, ValueDef.FnAddr(f));
+        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None));
+        self.symbols.insert(String.from(name), Symbol.Fn(f));
+        f
+      }
+    )
+  }),
+  /// The address of `f`, a constant.
+  fn_address : (fn(self : &Self, f : IrFn, requires(usize(f.id) < self.fns.len()), ensures(self.values(usize(v.id)).ty == IrType.Ptr)) -> (v : IrValue))(
+    self.fns(usize(f.id)).address
+  ),
+  /// The address of the object `name` that the C unit defines, a constant.
+  /// Its type is not said: an access states its own type and alignment.
+  extern_data : (fn(self : &mut Self, name : &str, ensures(self.values(usize(v.id)).ty == IrType.Ptr)) -> (v : IrValue))({
+    op := "extern_data";
+    self._expect_name(op, name);
+    match(
+      self.symbols.get(name).copied(),
+      .Some(.Data(address)) => address,
+      .Some(.Fn(_)) => _refuse(self, op, `@${name} is a function already`),
+      .None => {
+        self.data.push(DataRow.Extern(String.from(name)));
+        address := self._value(IrType.Ptr, NO_FN, ValueDef.DataAddr(u32(self.data.len() - usize(1))));
+        self.symbols.insert(String.from(name), Symbol.Data(address));
+        address
+      }
+    )
+  }),
+  /// The address of a constant of this file that holds `bytes`, a constant. A
+  /// C string's NUL is the caller's to add.
+  bytes_data : (fn(self : &mut Self, bytes : &ArrayList(u8), align : usize, ensures((self.data.len() == (old(self.data.len()) + usize(1))) && (self.values(usize(v.id)).ty == IrType.Ptr))) -> (v : IrValue))({
+    self._expect_align("bytes_data", align);
+    self.data.push(DataRow.Bytes(bytes.clone(), align));
+    self._value(IrType.Ptr, NO_FN, ValueDef.DataAddr(u32(self.data.len() - usize(1))))
+  }),
+  // -------------------------------------------------------------------------
+  // Constants
+  // -------------------------------------------------------------------------
+  /// The integer `digits` (a decimal, with a `-` or without) of type `ty`. It
+  /// may be in the signed or in the unsigned range of the type: `255` and `-1`
+  /// are one `I8`. LLVM's reader cuts a wider constant without a word, so one
+  /// that fits neither range is refused here.
+  const_decimal : (fn(self : &mut Self, ty : IrType, digits : &str, ensures(self.values(usize(v.id)).ty == ty)) -> (v : IrValue))({
+    op := "const_decimal";
+    bits := match(
+      ty,
+      .Int(n) => n,
+      _ => _refuse(self, op, `${self.type_text(ty)} is no integer type`)
+    );
+    negative := digits.starts_with("-");
+    magnitude := match(
+      BigNat.from_str_radix(&digits(if(negative, usize(1), usize(0)) .. digits.len()), u32(10)),
+      .Ok(n) => n,
+      .Err(_) => _refuse(self, op, `"${digits}" is no decimal integer`)
+    );
+    half := BigNat.one().shl(bits - u32(1));
+    full := BigNat.one().shl(bits);
+    if(if(negative, magnitude > half, magnitude >= full), {
+      _refuse(self, op, `${digits} does not fit i${bits}`);
+    });
+    normal := cond(
+      magnitude.is_zero() => String.from("0"),
+      negative => `-${magnitude}`,
+      (magnitude >= half) => `-${full.sub(&magnitude)}`,
+      true => `${magnitude}`
+    );
+    self._value(ty, NO_FN, ValueDef.Int(normal))
+  }),
+  /// The integer `value` of type `ty`, as `const_decimal` reads it.
+  const_int : (fn(self : &mut Self, ty : IrType, value : i64, ensures(self.values(usize(v.id)).ty == ty)) -> (v : IrValue))(self.const_decimal(ty, `${value}`.as_str())),
+  /// The `I1` constant `value`.
+  const_bool : (fn(self : &mut Self, value : bool, ensures(self.values(usize(v.id)).ty == I1)) -> (v : IrValue))(self.const_int(I1, if(value, i64(1), i64(0)))),
+  const_f64 : (fn(self : &mut Self, value : f64, ensures(self.values(usize(v.id)).ty == IrType.Double)) -> (v : IrValue))(
+    self._value(IrType.Double, NO_FN, ValueDef.Float(f64_bits(value)))
+  ),
+  const_f32 : (fn(self : &mut Self, value : f32, ensures(self.values(usize(v.id)).ty == IrType.Float)) -> (v : IrValue))(
+    self._value(IrType.Float, NO_FN, ValueDef.Float(f64_bits(f64(value))))
+  ),
+  /// The value of `ty` whose bytes are all zero.
+  const_zero : (fn(self : &mut Self, ty : IrType, ensures(self.values(usize(v.id)).ty == ty)) -> (v : IrValue))(
+    match(
+      ty,
+      .Void => _refuse(self, "const_zero", String.from("void has no value")),
+      .Int(_) => self.const_int(ty, i64(0)),
+      _ => self._value(ty, NO_FN, ValueDef.Zero)
+    )
+  ),
+  /// The null pointer.
+  const_null : (fn(self : &mut Self, ensures(self.values(usize(v.id)).ty == IrType.Ptr)) -> (v : IrValue))(self.const_zero(IrType.Ptr)),
+  // -------------------------------------------------------------------------
+  // Functions and blocks
+  // -------------------------------------------------------------------------
+  /// Start the body of `f`. Its entry block is open.
+  begin_fn : (fn(self : &mut Self, f : IrFn, ensures((self.current == f.id) && self._open.is_some())) -> unit)({
+    op := "begin_fn";
+    if(self.current != NO_FN, {
+      _refuse(self, op, String.from("the function before is not ended"));
+    });
+    if(usize(f.id) >= self.fns.len(), {
+      _refuse(self, op, `there is no function ${f.id}`);
+    });
+    if(self.fns(usize(f.id)).body.is_some(), {
+      _refuse(self, op, `@${self.fns(usize(f.id)).name} has a body already`);
+    });
+    sig := self.sigs(usize(self.fns(usize(f.id)).sig.id)).clone();
+    if(sig.variadic, {
+      _refuse(self, op, `@${self.fns(usize(f.id)).name} is variadic; its body stays C`);
+    });
+    self.current = f.id;
+    self._location = .None;
+    self._value_count = u32(0);
+    self._first_param = u32(self.values.len());
+    self._first_block = u32(self.blocks.len());
+    self._first_alloca = u32(self.allocas.len());
+    self._first_order = u32(self.order.len());
+    for(sig.params.indices(), i => {
+      self._value(sig.params(i).ty, f.id, ValueDef.Param(u32(i)));
+    });
+    entry := self.new_block();
+    self.start_block(entry);
+  }),
+  /// Parameter `i` of the function being written, `sret` and `byval` ones
+  /// counted.
+  param : (fn(self : &Self, i : u32, ensures(self.values(usize(v.id)).owner == self.current)) -> (v : IrValue))({
+    if(self.current == NO_FN, {
+      _refuse(self, "param", String.from("no function was begun"));
+    });
+    if(usize(i) >= self.sigs(usize(self.fns(usize(self.current)).sig.id)).params.len(), {
+      _refuse(self, "param", `there is no parameter ${i}`);
+    });
+    IrValue(id : (self._first_param + i))
+  }),
+  /// End the function being written. Every block it made is written and has
+  /// its terminator.
+  end_fn : (fn(self : &mut Self, ensures(self.current == NO_FN)) -> unit)({
+    op := "end_fn";
+    if(self.current == NO_FN, {
+      _refuse(self, op, String.from("no function was begun"));
+    });
+    (mut(i) : usize) = usize(self._first_block);
+    while(i < self.blocks.len(), i = (i + usize(1)), {
+      match(
+        self.blocks(i).state,
+        .Made => _refuse(self, op, `the block b${self.blocks(i).number} was made and never started`),
+        .Open => _refuse(self, op, `the block b${self.blocks(i).number} has no terminator`),
+        .Closed => ()
+      );
+    });
+    self.fns(usize(self.current)).body = .Some(
+      BodyRow(
+        first_param : self._first_param,
+        allocas : Rows(first : self._first_alloca, count : (u32(self.allocas.len()) - self._first_alloca)),
+        blocks : Rows(first : self._first_order, count : (u32(self.order.len()) - self._first_order))
+      )
+    );
+    self.current = NO_FN;
+  }),
+  /// A new block of the function being written, to jump to now and to start
+  /// later.
+  new_block : (fn(self : &mut Self, ensures((usize(b.id) == old(self.blocks.len())) && (self.blocks(usize(b.id)).state == BlockState.Made))) -> (b : IrBlock))({
+    if(self.current == NO_FN, {
+      _refuse(self, "new_block", String.from("no function was begun"));
+    });
+    self.blocks.push(BlockRow(owner : self.current, number : (u32(self.blocks.len()) - self._first_block), state : BlockState.Made, first : u32(0), end : u32(0)));
+    IrBlock(id : u32(self.blocks.len() - usize(1)))
+  }),
+  /// Write into `block` from here on. The block before has its terminator:
+  /// nothing falls through.
+  start_block : (fn(self : &mut Self, block : IrBlock, ensures(self.blocks(usize(block.id)).state == BlockState.Open)) -> unit)({
+    op := "start_block";
+    match(
+      self._open,
+      .Some(before) => _refuse(self, op, `the block b${self.blocks(usize(before.id)).number} has no terminator`),
+      .None => ()
+    );
+    if((usize(block.id) >= self.blocks.len()) || (self.blocks(usize(block.id)).owner != self.current), {
+      _refuse(self, op, `the block ${block.id} is not of this function`);
+    });
+    if(self.blocks(usize(block.id)).state != BlockState.Made, {
+      _refuse(self, op, `the block b${self.blocks(usize(block.id)).number} was started already`);
+    });
+    self.blocks(usize(block.id)).state = BlockState.Open;
+    self.blocks(usize(block.id)).first = u32(self.insts.len());
+    self._open = .Some(block);
+    self.order.push(block);
+  }),
+  /// Whether an instruction can be written: false after a terminator, until
+  /// the next `start_block`.
+  is_open : (fn(self : &Self, ensures(r == self._open.is_some())) -> (r : bool))(self._open.is_some()),
+  /// The location the instructions from here on stand at, none after
+  /// `begin_fn`.
+  set_location : (fn(self : &mut Self, location : Option(MetaId), ensures(self._location == location)) -> unit)({
+    self._location = location;
+  }),
+  /// The type of `v`.
+  type_of_value : (fn(self : &Self, v : IrValue, ensures(ty == self.values(usize(v.id)).ty)) -> (ty : IrType))(self._use("type_of_value", v)),
+  // -------------------------------------------------------------------------
+  // Pushing
+  // -------------------------------------------------------------------------
+  _effect : (fn(self : &mut Self, inst : Inst, ensures(self.insts.len() == (old(self.insts.len()) + usize(1)))) -> unit)({
+    self.insts.push(InstRow(inst : inst, result : .None, location : self._location));
+  }),
+  _define : (fn(self : &mut Self, inst : Inst, ty : IrType, ensures((self.insts.len() == (old(self.insts.len()) + usize(1))) && (self.values(usize(v.id)).ty == ty))) -> (v : IrValue))({
+    v := self._value(ty, self.current, ValueDef.Result);
+    self.insts.push(InstRow(inst : inst, result : .Some(v), location : self._location));
+    v
+  }),
+  /// Write the terminator `inst`: the open block is closed.
+  _end_block : (fn(self : &mut Self, inst : Inst, ensures(self._open.is_none())) -> unit)({
+    self._effect(inst);
+    match(
+      self._open,
+      .Some(b) => {
+        self.blocks(usize(b.id)).state = BlockState.Closed;
+        self.blocks(usize(b.id)).end = u32(self.insts.len());
+      },
+      .None => ()
+    );
+    self._open = .None;
+  }),
+  // -------------------------------------------------------------------------
+  // Memory
+  // -------------------------------------------------------------------------
+  /// A stack slot of `size` bytes at `align`: its address. The slot is the
+  /// whole call's, wherever this is called: it goes to the entry block, so a
+  /// loop does not grow the stack. Its bytes hold nothing until stored.
+  emit_alloca : (fn(self : &mut Self, size : usize, align : usize, ensures(self.values(usize(address.id)).ty == IrType.Ptr)) -> (address : IrValue))({
+    op := "emit_alloca";
+    self._expect_open(op);
+    self._expect_align(op, align);
+    address := self._value(IrType.Ptr, self.current, ValueDef.Result);
+    self.allocas.push(AllocaRow(address : address, size : size, align : align));
+    address
+  }),
+  /// The `ty` at `address`, which is a multiple of `align`. An `I1` is not
+  /// loaded: load an `I8` and compare it with 0.
+  emit_load : (fn(self : &mut Self, ty : IrType, address : IrValue, align : usize, ensures(self.values(usize(v.id)).ty == ty)) -> (v : IrValue))({
+    op := "emit_load";
+    self._expect_open(op);
+    self._expect(op, address, IrType.Ptr);
+    self._expect_align(op, align);
+    self._expect_memory(op, ty);
+    self._define(Inst.Load(address, align), ty)
+  }),
+  /// Write `value` at `address`, which is a multiple of `align`. An `I1` is
+  /// not stored: widen it to an `I8`.
+  emit_store : (fn(self : &mut Self, value : IrValue, address : IrValue, align : usize, ensures(self.insts.len() == (old(self.insts.len()) + usize(1)))) -> unit)({
+    op := "emit_store";
+    self._expect_open(op);
+    self._expect_memory(op, self._use(op, value));
+    self._expect(op, address, IrType.Ptr);
+    self._expect_align(op, align);
+    self._effect(Inst.Store(value, address, align));
+  }),
+  /// `base` plus `bytes` bytes, known now: a field, by the offset the layout
+  /// module gives. 0 gives `base` itself.
+  emit_offset : (fn(self : &mut Self, base : IrValue, bytes : usize, ensures(self.values(usize(address.id)).ty == IrType.Ptr)) -> (address : IrValue))({
+    if(bytes == usize(0), {
+      self._expect("emit_offset", base, IrType.Ptr);
+      return(base);
+    });
+    by := self.const_int(I64, i64(bytes));
+    self.emit_index(base, by)
+  }),
+  /// `base` plus `bytes` bytes, a signed `I32` or `I64` computed at run time:
+  /// an element, its index already multiplied by the element's size.
+  emit_index : (fn(self : &mut Self, base : IrValue, bytes : IrValue, ensures(self.values(usize(address.id)).ty == IrType.Ptr)) -> (address : IrValue))({
+    op := "emit_index";
+    self._expect_open(op);
+    self._expect(op, base, IrType.Ptr);
+    self._expect_length(op, bytes);
+    self._define(Inst.Offset(base, bytes), IrType.Ptr)
+  }),
+  /// `v` is a count of bytes: the target's `usize`.
+  _expect_length : (fn(self : &Self, op : &str, v : IrValue) -> unit)({
+    ty := self._use(op, v);
+    if((ty != I32) && (ty != I64), {
+      _refuse(self, op, `a count of bytes is i32 or i64, not ${self.type_text(ty)}`);
+    });
+  }),
+  /// Copy `len` bytes from `src` to `dest`. The two areas are the same or do
+  /// not overlap.
+  emit_memcpy : (
+    fn(self : &mut Self, dest : IrValue, dest_align : usize, src : IrValue, src_align : usize, len : IrValue, ensures(self.insts.len() == (old(self.insts.len()) + usize(1)))) -> unit
+  )({
+    op := "emit_memcpy";
+    self._expect_open(op);
+    self._expect(op, dest, IrType.Ptr);
+    self._expect_align(op, dest_align);
+    self._expect(op, src, IrType.Ptr);
+    self._expect_align(op, src_align);
+    self._expect_length(op, len);
+    self._effect(Inst.MemCpy(dest, dest_align, src, src_align, len));
+  }),
+  /// Set `len` bytes at `dest` to `byte`, an `I8`.
+  emit_memset : (fn(self : &mut Self, dest : IrValue, align : usize, byte : IrValue, len : IrValue, ensures(self.insts.len() == (old(self.insts.len()) + usize(1)))) -> unit)({
+    op := "emit_memset";
+    self._expect_open(op);
+    self._expect(op, dest, IrType.Ptr);
+    self._expect_align(op, align);
+    self._expect(op, byte, I8);
+    self._expect_length(op, len);
+    self._effect(Inst.MemSet(dest, align, byte, len));
+  }),
+  // -------------------------------------------------------------------------
+  // Arithmetic, comparisons, conversions
+  // -------------------------------------------------------------------------
+  /// `a op b`. Both have one type, an integer or, for an `F` operator, a
+  /// float; the result has it too.
+  emit_binary : (fn(self : &mut Self, bin : BinaryOp, a : IrValue, b : IrValue, ensures(self.values(usize(v.id)).ty == self.values(usize(a.id)).ty)) -> (v : IrValue))({
+    op := "emit_binary";
+    self._expect_open(op);
+    ty := self._use(op, a);
+    self._expect(op, b, ty);
+    floating := match(
+      bin,
+      .FAdd => true,
+      .FSub => true,
+      .FMul => true,
+      .FDiv => true,
+      .FRem => true,
+      .Add => false,
+      .Sub => false,
+      .Mul => false,
+      .UDiv => false,
+      .SDiv => false,
+      .URem => false,
+      .SRem => false,
+      .Shl => false,
+      .LShr => false,
+      .AShr => false,
+      .And => false,
+      .Or => false,
+      .Xor => false
+    );
+    if(!if(floating, _float_bits(ty) != u32(0), _is_int(ty)), {
+      _refuse(self, op, `the operator does not take ${self.type_text(ty)}`);
+    });
+    self._define(Inst.Binary(bin, a, b), ty)
+  }),
+  /// `-a`: an integer wraps, a float changes its sign bit.
+  emit_neg : (fn(self : &mut Self, a : IrValue, ensures(self.values(usize(v.id)).ty == self.values(usize(a.id)).ty)) -> (v : IrValue))({
+    self._expect_open("emit_neg");
+    ty := self._use("emit_neg", a);
+    if(_float_bits(ty) != u32(0), {
+      return(self._define(Inst.FNeg(a), ty));
+    });
+    zero := self.const_zero(ty);
+    self.emit_binary(BinaryOp.Sub, zero, a)
+  }),
+  /// Every bit of the integer `a` flipped; for an `I1`, `not`.
+  emit_not : (fn(self : &mut Self, a : IrValue, ensures(self.values(usize(v.id)).ty == self.values(usize(a.id)).ty)) -> (v : IrValue))({
+    ones := self.const_int(self._use("emit_not", a), i64(-1));
+    self.emit_binary(BinaryOp.Xor, a, ones)
+  }),
+  /// Compare two integers of one type or two pointers: an `I1`.
+  emit_compare_int : (fn(self : &mut Self, cmp : IntCompare, a : IrValue, b : IrValue, ensures(self.values(usize(v.id)).ty == I1)) -> (v : IrValue))({
+    op := "emit_compare_int";
+    self._expect_open(op);
+    ty := self._use(op, a);
+    self._expect(op, b, ty);
+    if(!_is_int(ty) && (ty != IrType.Ptr), {
+      _refuse(self, op, `${self.type_text(ty)} is no integer and no ptr`);
+    });
+    self._define(Inst.CompareInt(cmp, a, b), I1)
+  }),
+  /// Compare two floats of one type: an `I1`.
+  emit_compare_float : (fn(self : &mut Self, cmp : FloatCompare, a : IrValue, b : IrValue, ensures(self.values(usize(v.id)).ty == I1)) -> (v : IrValue))({
+    op := "emit_compare_float";
+    self._expect_open(op);
+    ty := self._use(op, a);
+    self._expect(op, b, ty);
+    self._expect_float(op, ty);
+    self._define(Inst.CompareFloat(cmp, a, b), I1)
+  }),
+  _expect_float : (fn(self : &Self, op : &str, ty : IrType) -> unit)(
+    if(_float_bits(ty) == u32(0), {
+      _refuse(self, op, `${self.type_text(ty)} is no floating-point type`);
+    })
+  ),
+  /// The width of the integer type `ty`.
+  _int_bits : (fn(self : &Self, op : &str, ty : IrType, ensures(ty == IrType.Int(bits))) -> (bits : u32))(
+    match(
+      ty,
+      .Int(bits) => bits,
+      _ => _refuse(self, op, `${self.type_text(ty)} is no integer type`)
+    )
+  ),
+  /// The integer `a` as the integer type `to`: cut, or widened by its sign
+  /// when `signed` is true and with zeros when it is not. `a` itself when the
+  /// width is the same.
+  emit_int_cast : (fn(self : &mut Self, a : IrValue, to : IrType, signed : bool, ensures(self.values(usize(v.id)).ty == to)) -> (v : IrValue))({
+    op := "emit_int_cast";
+    self._expect_open(op);
+    from := self._int_bits(op, self._use(op, a));
+    bits := self._int_bits(op, to);
+    cond(
+      (from == bits) => a,
+      (bits < from) => self._define(Inst.Cast(CastOp.Trunc, a), to),
+      signed => self._define(Inst.Cast(CastOp.SExt, a), to),
+      true => self._define(Inst.Cast(CastOp.ZExt, a), to)
+    )
+  }),
+  /// The float `a` as the floating-point type `to`, rounded to nearest. `a`
+  /// itself when the type is the same.
+  emit_float_cast : (fn(self : &mut Self, a : IrValue, to : IrType, ensures(self.values(usize(v.id)).ty == to)) -> (v : IrValue))({
+    op := "emit_float_cast";
+    self._expect_open(op);
+    from := self._use(op, a);
+    self._expect_float(op, from);
+    self._expect_float(op, to);
+    cond(
+      (from == to) => a,
+      (_float_bits(to) < _float_bits(from)) => self._define(Inst.Cast(CastOp.FPTrunc, a), to),
+      true => self._define(Inst.Cast(CastOp.FPExt, a), to)
+    )
+  }),
+  /// The integer `a`, read as signed or as unsigned, as the floating-point
+  /// type `to`.
+  emit_int_to_float : (fn(self : &mut Self, a : IrValue, to : IrType, signed : bool, ensures(self.values(usize(v.id)).ty == to)) -> (v : IrValue))({
+    op := "emit_int_to_float";
+    self._expect_open(op);
+    self._int_bits(op, self._use(op, a));
+    self._expect_float(op, to);
+    self._define(Inst.Cast(if(signed, CastOp.SIToFP, CastOp.UIToFP), a), to)
+  }),
+  /// The float `a` as the integer type `to`, cut towards zero, clamped to the
+  /// signed or the unsigned range, 0 for a NaN.
+  emit_float_to_int : (fn(self : &mut Self, a : IrValue, to : IrType, signed : bool, ensures(self.values(usize(v.id)).ty == to)) -> (v : IrValue))({
+    op := "emit_float_to_int";
+    self._expect_open(op);
+    self._expect_float(op, self._use(op, a));
+    self._int_bits(op, to);
+    self._define(Inst.Cast(if(signed, CastOp.FPToSISat, CastOp.FPToUISat), a), to)
+  }),
+  /// The address `a` as the integer type `to`.
+  emit_ptr_to_int : (fn(self : &mut Self, a : IrValue, to : IrType, ensures(self.values(usize(v.id)).ty == to)) -> (v : IrValue))({
+    op := "emit_ptr_to_int";
+    self._expect_open(op);
+    self._expect(op, a, IrType.Ptr);
+    self._int_bits(op, to);
+    self._define(Inst.Cast(CastOp.PtrToInt, a), to)
+  }),
+  /// The integer `a` as an address.
+  emit_int_to_ptr : (fn(self : &mut Self, a : IrValue, ensures(self.values(usize(v.id)).ty == IrType.Ptr)) -> (v : IrValue))({
+    op := "emit_int_to_ptr";
+    self._expect_open(op);
+    self._int_bits(op, self._use(op, a));
+    self._define(Inst.Cast(CastOp.IntToPtr, a), IrType.Ptr)
+  }),
+  /// `a op b` on two integers of one type, with whether the exact result fits:
+  /// what a checked operator and `AddFits`, `SubFits` and `MulFits` read.
+  emit_overflow : (
+    fn(self : &mut Self, checked : OverflowOp, signed : bool, a : IrValue, b : IrValue, ensures((self.values(usize(r.value.id)).ty == self.values(usize(a.id)).ty) && (self.values(usize(r.overflowed.id)).ty == I1))) -> (r : Overflow)
+  )({
+    op := "emit_overflow";
+    self._expect_open(op);
+    ty := self._use(op, a);
+    self._expect(op, b, ty);
+    self._int_bits(op, ty);
+    pair := self.struct_type(&ArrayList(IrType).from([ty, I1]));
+    both := self._define(Inst.CheckedOp(checked, signed, a, b), pair);
+    Overflow(value : self.emit_extract(both, u32(0)), overflowed : self.emit_extract(both, u32(1)))
+  }),
+  /// Part `index` of a struct or an array the C ABI returned.
+  emit_extract : (fn(self : &mut Self, a : IrValue, index : u32, ensures(self.values(usize(v.id)).ty != IrType.Void)) -> (v : IrValue))({
+    op := "emit_extract";
+    self._expect_open(op);
+    ty := self._use(op, a);
+    part := match(
+      ty,
+      .Aggregate(id) => match(
+        &self.aggregates(usize(id)),
+        .Struct(fields) => fields.get(usize(index)).copied(),
+        .Array(count, element) => if(usize(index) < count.*, Option(IrType).Some(element.*), Option(IrType).None),
+        .Vector(_, _) => Option(IrType).None
+      ),
+      _ => Option(IrType).None
+    );
+    match(
+      part,
+      .Some(t) => self._define(Inst.Extract(a, index), t),
+      .None => _refuse(self, op, `${self.type_text(ty)} has no part ${index}`)
+    )
+  }),
+  // -------------------------------------------------------------------------
+  // Calls
+  // -------------------------------------------------------------------------
+  _call : (fn(self : &mut Self, op : &str, target : CallTarget, sig : IrSig, args : &ArrayList(IrValue), ensures(r.is_some() == (self.sigs(usize(sig.id)).result.ty != IrType.Void))) -> (r : Option(IrValue)))({
+    self._expect_open(op);
+    want := self.sigs(usize(sig.id)).clone();
+    fixed := want.params.len();
+    if((args.len() < fixed) || (!want.variadic && (args.len() != fixed)), {
+      _refuse(self, op, `${args.len()} arguments for ${fixed} parameters`);
+    });
+    first := u32(self.args.len());
+    for(args.indices(), i => {
+      if(i < fixed, self._expect(op, args(i), want.params(i).ty), {
+        // C widens what it passes to `...`; the caller of this has done it.
+        narrow := match(self._use(op, args(i)), .Int(bits) => (bits < u32(32)), .Float => true, _ => false);
+        if(narrow, {
+          _refuse(self, op, `variadic argument ${i} is ${self.type_text(self._use(op, args(i)))}, which C promotes`);
+        });
+      });
+      self.args.push(args(i));
+    });
+    inst := Inst.Call(target, sig, Rows(first : first, count : u32(args.len())));
+    if(want.result.ty == IrType.Void, {
+      self._effect(inst);
+      return(.None);
+    });
+    .Some(self._define(inst, want.result.ty))
+  }),
+  /// Call `f` with `args`, the arguments after the C ABI: one for each slot
+  /// of its signature, then the promoted ones of a variadic function. The
+  /// result, or none for a function that returns void.
+  emit_call : (fn(self : &mut Self, f : IrFn, args : &ArrayList(IrValue), ensures(r.is_some() == (self.sigs(usize(self.fns(usize(f.id)).sig.id)).result.ty != IrType.Void))) -> (r : Option(IrValue)))({
+    if(usize(f.id) >= self.fns.len(), {
+      _refuse(self, "emit_call", `there is no function ${f.id}`);
+    });
+    self._call("emit_call", CallTarget.Direct(f), self.fns(usize(f.id)).sig, args)
+  }),
+  /// Call the function at `address`, whose signature is `sig`.
+  emit_call_indirect : (fn(self : &mut Self, address : IrValue, sig : IrSig, args : &ArrayList(IrValue), ensures(r.is_some() == (self.sigs(usize(sig.id)).result.ty != IrType.Void))) -> (r : Option(IrValue)))({
+    op := "emit_call_indirect";
+    if(usize(sig.id) >= self.sigs.len(), {
+      _refuse(self, op, `there is no signature ${sig.id}`);
+    });
+    self._expect(op, address, IrType.Ptr);
+    self._call(op, CallTarget.Indirect(address), sig, args)
+  }),
+  // -------------------------------------------------------------------------
+  // Terminators
+  // -------------------------------------------------------------------------
+  emit_br : (fn(self : &mut Self, target : IrBlock, ensures(self._open.is_none())) -> unit)({
+    self._expect_open("emit_br");
+    self._expect_target("emit_br", target);
+    self._end_block(Inst.Br(target));
+  }),
+  /// Go to `then` when the `I1` `condition` is true, to `otherwise` when not.
+  emit_cond_br : (fn(self : &mut Self, condition : IrValue, then : IrBlock, otherwise : IrBlock, ensures(self._open.is_none())) -> unit)({
+    op := "emit_cond_br";
+    self._expect_open(op);
+    self._expect(op, condition, I1);
+    self._expect_target(op, then);
+    self._expect_target(op, otherwise);
+    self._end_block(Inst.CondBr(condition, then, otherwise));
+  }),
+  /// Go to the target of the case that equals `value`, to `default` when none
+  /// does. A switch on a tag whose cases are all there still has a default,
+  /// and that block traps (§3.6).
+  emit_switch : (fn(self : &mut Self, value : IrValue, default : IrBlock, cases : &ArrayList(SwitchCase), ensures(self._open.is_none())) -> unit)({
+    op := "emit_switch";
+    self._expect_open(op);
+    ty := self._use(op, value);
+    self._int_bits(op, ty);
+    self._expect_target(op, default);
+    first := u32(self.cases.len());
+    mut(seen) := HashSet(String).new();
+    for(cases, c => {
+      self._expect(op, c.value, ty);
+      self._expect_target(op, c.target);
+      digits := match(
+        &self.values(usize(c.value.id)).def,
+        .Int(d) => d.clone(),
+        _ => _refuse(self, op, String.from("a case is no integer constant"))
+      );
+      if(!seen.insert(digits.clone()), {
+        _refuse(self, op, `two cases are ${digits}`);
+      });
+      self.cases.push(c.*);
+    });
+    self._end_block(Inst.Switch(value, default, Rows(first : first, count : u32(cases.len()))));
+  }),
+  /// Return `value`, of the result type of the signature.
+  emit_ret : (fn(self : &mut Self, value : IrValue, ensures(self._open.is_none())) -> unit)({
+    self._expect_open("emit_ret");
+    self._expect("emit_ret", value, self._result_type());
+    self._end_block(Inst.Ret(.Some(value)));
+  }),
+  /// Return from a function whose signature returns void.
+  emit_ret_void : (fn(self : &mut Self, ensures(self._open.is_none())) -> unit)({
+    self._expect_open("emit_ret_void");
+    if(self._result_type() != IrType.Void, {
+      _refuse(self, "emit_ret_void", `the function returns ${self.type_text(self._result_type())}`);
+    });
+    self._end_block(Inst.Ret(.None));
+  }),
+  /// The result type of the function being written.
+  _result_type : (fn(self : &Self, requires(self.current != NO_FN), ensures(ty == self.sigs(usize(self.fns(usize(self.current)).sig.id)).result.ty)) -> (ty : IrType))(
+    self.sigs(usize(self.fns(usize(self.current)).sig.id)).result.ty
+  ),
+  /// End the block after a call that does not return. It is refused after
+  /// anything but a direct call of a `NoReturn` function: where nothing says
+  /// so, `emit_trap` ends a block that is never left.
+  emit_unreachable : (fn(self : &mut Self, ensures(self._open.is_none())) -> unit)({
+    op := "emit_unreachable";
+    self._expect_open(op);
+    first := match(self._open, .Some(b) => usize(self.blocks(usize(b.id)).first), .None => usize(0));
+    after_no_return := (
+      (self.insts.len() > first) && match(
+        self.insts(self.insts.len() - usize(1)).inst,
+        .Call(.Direct(f), _, _) => self.fns(usize(f.id)).attrs.contains(&FnAttr.NoReturn),
+        _ => false
+      )
+    );
+    if(!after_no_return, {
+      _refuse(self, op, String.from("the instruction before is no call of a NoReturn function"));
+    });
+    self._end_block(Inst.Unreachable);
+  }),
+  /// Stop the process here.
+  emit_trap : (fn(self : &mut Self, ensures(self._open.is_none())) -> unit)({
+    self._expect_open("emit_trap");
+    self._end_block(Inst.Trap);
+  })
+);
+export(IrType, I1, I8, I16, I32, I64, I128, AggregateType);
+export(IrValue, IrBlock, IrFn, IrSig, MetaId, NO_FN);
+export(AbiAttr, Slot, Signature, FnAttr);
+export(ValueDef, ValueRow, DataRow, Symbol);
+export(BinaryOp, IntCompare, FloatCompare, CastOp, OverflowOp, Overflow, CallTarget, Rows, SwitchCase, Inst);
+export(InstRow, AllocaRow, BlockState, BlockRow, BodyRow, FnRow);
+export(f64_bits, Writer);
