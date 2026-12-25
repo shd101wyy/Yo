@@ -6,7 +6,9 @@ thread closure that calls a function of `lib.yo` at all (E0602). No invalid prog
 summary is read as "may write" and as "unknown body".
 
 **Status:** FIXED 2026-12-25 on `v0294/entry-module-summaries`. Regression test: the cli case
-`check-an-entry-module-imported-by-a-later-file-keeps-its-summaries`.
+`check-an-entry-module-imported-by-a-later-file-keeps-its-summaries` (the accepted programs in both orders, the
+refused ones with `lib.yo` first); `check-a-caller-is-refused-for-what-a-function-of-a-later-file-does` holds the
+refused ones in the other order, which v0.2.93 already judged right.
 
 **Found:** 2026-12-25 by the `ir-spine` lane: under `check ./std` the YIR builder left five bodies of
 `std/fs/file.yo` and `std/fs/dir.yo` unlowered that it lowers when `std/fs/walker.yo` is checked alone.
