@@ -3569,7 +3569,7 @@ _type_needs_drop_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u3
 type_has_no_open_some :: (fn(t : &TypeValue) -> bool)(none_is_open(get_all_some_types(t)));
 /// Each of `hno_somes` is an extern opaque type or resolves to a type that is
 /// no SomeT: `type_has_no_open_some` of the type they were found in.
-none_is_open :: (fn(hno_somes : &ArrayList(TypeValue)) -> bool)({
+none_is_open :: (fn(hno_somes : &ArrayList(TypeValue), ensures(closed || !hno_somes.is_empty())) -> (closed : bool))({
   (hno_i : usize) = usize(0);
   while(hno_i < hno_somes.len(), {
     match(
@@ -4057,7 +4057,7 @@ _SomeTypes :: struct(all : Option(ArrayList(TypeValue)), mentions : Option(bool)
 (mut(g_some_types_epoch) : u64) = u64(0);
 _SOME_TYPES_KEPT :: usize(1024);
 /// The row of `ty`, a new one when it has none.
-_some_types_row :: (fn(ty : &TypeValue) -> usize)({
+_some_types_row :: (fn(ty : &TypeValue, ensures(row < _SOME_TYPES_KEPT)) -> (row : usize))({
   if((g_some_types_epoch != type_shape_epoch()) || (g_some_types_read.with(_c_len_4) >= _SOME_TYPES_KEPT), {
     g_some_types_read.with_mut(read => read.clear());
     g_some_types_known.with_mut(known => known.clear());
@@ -4075,7 +4075,7 @@ _some_types_row :: (fn(ty : &TypeValue) -> usize)({
 /// it calls: those are few objects, asked again in body after body. What was
 /// found stands while no declaration finishes (`type_shape_epoch`). At most
 /// `_SOME_TYPES_KEPT` objects are held.
-kept_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
+kept_some_types :: (fn(ty : &TypeValue, ensures(g_some_types_epoch == type_shape_epoch())) -> ArrayList(TypeValue))({
   row := _some_types_row(ty);
   match(
     g_some_types_known.with({ &row }(known) => known(row.*).all.clone()),
@@ -4090,7 +4090,7 @@ kept_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
   )
 });
 /// `type_mentions_some_type`, kept as `kept_some_types` keeps its answer.
-kept_mentions_some_type :: (fn(ty : &TypeValue) -> bool)({
+kept_mentions_some_type :: (fn(ty : &TypeValue, ensures(g_some_types_epoch == type_shape_epoch())) -> bool)({
   row := _some_types_row(ty);
   match(
     g_some_types_known.with({ &row }(known) => known(row.*).mentions),
