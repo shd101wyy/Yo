@@ -16370,8 +16370,18 @@ value_origin_names :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) 
 /// see a value that borrows.
 note_opaque_call_result :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalContext) -> unit)({
   ri := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(r)), .Some(i) => i, .None => return(()));
-  ids := match(projection_call_callee_type(call, ctx), .Some(ft) => opaque_result_ids(&ft, &ri.ty()), .None => ArrayList(String).new());
-  if(ids.len() > usize(0), note_opaque_result_origins(&ids, &_types_given_to_call(call, ctx)));
+  ft := match(projection_call_callee_type(call, ctx), .Some(t) => t, .None => return(()));
+  ids := opaque_result_ids(&ft, &ri.ty());
+  if(ids.len() > usize(0), {
+    given := _types_given_to_call(call, ctx);
+    // A receiver may be typed by its parameter alone (`v.clone()`).
+    slots := fn_param_slots(&ft);
+    (i : usize) = usize(0);
+    while(i < slots.len(), i = (i + usize(1)), {
+      match(slots.get(i), .Some(s) => given.push(s), .None => ());
+    });
+    note_opaque_result_origins(&ids, &given);
+  });
 });
 /// The types the call `written` was given: those of its arguments, and those it
 /// was passed as values, an argument (`f(generic(T), x)`) or a static call's

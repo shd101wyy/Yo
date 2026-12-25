@@ -37,7 +37,7 @@
   is_array_type,
   get_adopted_extern_c_type
 } :: import("../../types/guards.yo");
-{ is_opaque_value_type, resolution_chain_end, type_contains_some_type, origin_beyond_n2b, type_is_comptime_only } :: import("../../types/utils.yo");
+{ is_opaque_value_type, opaque_types_text, resolution_chain_end, type_contains_some_type, origin_beyond_n2b, type_is_comptime_only } :: import("../../types/utils.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { stable_type_identity } :: import("../../types/type-key.yo");
 {
@@ -609,7 +609,12 @@ collect_types_from_function_type :: (fn(function_type : &TypeValue, context : &m
         match(forall_types.get(fi), .Some(ft) => collect_type(&ft, context), .None => ());
         fi = (fi + usize(1));
       });
-      collect_type(&t_slot_pointee(&result.*), context);
+      // A result that shows an opaque type names the hidden type of the
+      // definition's own trial. The body, walked apart, and each call have the
+      // instance's.
+      if(opaque_types_text(&t_slot_pointee(&result.*)).len() == usize(0), {
+        collect_type(&t_slot_pointee(&result.*), context);
+      });
     },
     _ => ()
   )

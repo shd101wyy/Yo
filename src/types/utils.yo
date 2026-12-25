@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
 (mut(g_future_origins_exist) : bool) = false;
 /// Capture-list borrow entries by capture-struct id (`register_capture_borrows`).
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
-{ origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
+{ origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, fn_result_slot, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
 { type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions } :: import("./creators.yo");
@@ -1138,9 +1138,42 @@ opaque_result_ids :: (fn(ft : &TypeValue, result_ty : &TypeValue, ensures(_fn_ha
   });
   out
 });
+/// Per id of an opaque value result, whether a call of its function may lend it
+/// an origin: the signature that spells the `Impl(...)` has a parameter one could
+/// come through, at some instance. `mk : fn(n : i32) -> Impl(Num)` has none, so a
+/// call that returns such a value was given it (`v.clone()` in a generic body,
+/// `pop`, an iterator's `next`).
+(g_opaque_results_may_borrow : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+/// Record the opaque value results of the signature `ft`, just evaluated
+/// (`g_opaque_results_may_borrow`). The first signature to show an id spells it;
+/// one that shows it later has it for a type parameter.
+note_declared_opaque_results :: (
+  fn(ft : &TypeValue, ensures(g_opaque_results_may_borrow.with(m => m.len()) >= old(g_opaque_results_may_borrow.with(m => m.len())))) -> unit
+)({
+  ids := ArrayList(String).new();
+  met := ArrayList(TypeValue).new();
+  _opaque_result_ids(&t_slot_pointee(&fn_result_slot(ft)), false, &mut ids, &mut met, u32(0));
+  if(ids.len() == usize(0), {
+    return(());
+  });
+  slots := fn_param_slots(ft);
+  (may : bool) = false;
+  (i : usize) = usize(0);
+  while((i < slots.len()) && !may, i = (i + usize(1)), {
+    may = match(slots.get(i), .Some(s) => (t_slot_is_borrow(&s) || (type_carries_origin(&s) || (get_all_some_types(&t_slot_pointee(&s)).len() > usize(0)))), .None => false);
+  });
+  g_opaque_results_may_borrow.with_mut({ ids, may }(m) => {
+    for(&ids, id => {
+      if(m.get(id).is_none(), {
+        m.insert(id.clone(), may);
+      });
+    });
+  });
+});
 /// Record the opaque value results `ids` (`opaque_result_ids`) as carrying an
-/// origin, except those the call was given in `given`, the types of its
-/// arguments and the types it was passed. A given one is not the callee's:
+/// origin, except those whose signature lends none
+/// (`g_opaque_results_may_borrow`) and those the call was given in `given`, the
+/// types of its arguments and the types it was passed. A given one is not the callee's:
 /// `xs.pop()` on an `ArrayList(Impl(Num))` returns the `Impl(Num)` that the call
 /// which made the element declared, and that call recorded it
 /// (issues/fixed/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
@@ -1152,7 +1185,7 @@ note_opaque_result_origins :: (fn(ids : &ArrayList(String), given : &ArrayList(T
   });
   own := ArrayList(String).new();
   for(ids, id => {
-    if(!given_ids.contains(id), {
+    if(!given_ids.contains(id) && g_opaque_results_may_borrow.with({ id : &id.* }(m) => m.get(id).copied()).unwrap_or(true), {
       own.push(id.clone());
     });
   });
@@ -5727,7 +5760,7 @@ export(enum_phantom_type_arg_somes, enum_phantom_type_args_masked);
 export(note_codegen_layout_struct);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
-export(future_origin_names, note_future_origins_exist, opaque_result_ids, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow);
+export(future_origin_names, note_future_origins_exist, opaque_result_ids, note_declared_opaque_results, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow);
 export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);

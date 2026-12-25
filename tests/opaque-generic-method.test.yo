@@ -16,6 +16,7 @@ impl(
   get : (fn(self : &Self) -> i32)(self.n + i32(1000)),
   only : (fn(self : &Self) -> i32)(i32(77))
 );
+derive(C, Clone);
 impl(
   C,
   Num(
@@ -99,6 +100,11 @@ list :: (fn(generic(T : Type), a : T, b : T) -> ArrayList(T))({
 seq :: (fn(generic(T : Type), xs : ArrayList(T)) -> Seq(T))(Seq(T)(xs : xs));
 first :: (fn(generic(T : Type), xs : &ArrayList(T)) -> &T)(xs.index(usize(0)));
 ident :: (fn(generic(T : Type), v : T) -> T)(v);
+// The body calls a method that returns `T`.
+dup :: (fn(generic(T : Type), v : &T, where(T <: Clone)) -> T)(v.clone());
+mkc :: (fn(n : i32) -> Impl(Num, Clone))(C(n : n));
+word :: (fn(s : String) -> Impl(Display, Clone))(s);
+evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))((i32(0) .. n).filter(x => ((x.* % i32(2)) == i32(0))));
 sends :: (fn(generic(T : Type), v : &T, where(T <: Send)) -> i32)(i32(1));
 // The hidden type of one function, reached by more than one `return` and from
 // more than one instance.
@@ -233,6 +239,33 @@ test("in a generic caller", {
   assert(first(&xs).get() == i32(5), "its result");
   assert(total(&xs) == i32(16), "its body");
 });
+count :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    yield(n);
+  })
+);
+twice :: (fn(r : Rc(i32)) -> Impl(Iterator(Item := i32)))(
+  gen({ r }() => {
+    yield(r.*);
+    yield(r.*);
+  })
+);
+test("a method in a generic body that returns the type parameter", {
+  o := mkc(i32(5));
+  p := dup(&o);
+  assert((p.get() == i32(5)) && (dup(&dup(&p)).get() == i32(5)), "`clone`");
+  w := word(`ab`);
+  v := dup(&w);
+  assert(`${v}${w}` == `abab`, "with a drop");
+});
+test("an adapter of an iterator that hides a closure", {
+  assert(evens(i32(7)).map(x => (x * i32(2))).sum() == i32(24), "`map`");
+  (mut(sum) : i32) = i32(0);
+  for(evens(i32(5)).skip(usize(1)), x => {
+    sum = (sum + x);
+  });
+  assert(sum == i32(6), "`skip`");
+});
 test("a reference to one, as a value", {
   o := mk(i32(5));
   r := ident(&o);
@@ -253,6 +286,8 @@ test("a marker trait is judged on the hidden type", {
   s := mks(`a`);
   assert((sends(&o) == i32(1)) && (sends(&hold(s)) == i32(1)), "`Send`");
   comptime_expect_error(sends(&mkr(i32(1))), "Send");
+  assert(sends(&count(i32(1))) == i32(1), "a generator");
+  comptime_expect_error(sends(&twice(Rc.new(i32(1)))), "Send");
 });
 test("a `Box(Dyn)` of one that another function made", {
   d := boxed();
