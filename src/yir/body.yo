@@ -473,9 +473,22 @@ derive(AggregateKind, Copy, Clone, Eq(AggregateKind));
 ///   pointee's size. The result is inside the object the operand points
 ///   into, or one element past its end: the `unsafe(...)` that wrote the
 ///   operation promised so, and outside that the operator has no meaning.
+///   Over a pointee of size 0 (`*unit`, which generic code reaches:
+///   `HashSet(T)` is `HashMap(T, unit)`) they leave the address as it is;
+///   the count is still evaluated, and no reader moves such a pointer by a
+///   byte, as C does for `void*`.
 ///   `PtrDiff` takes two pointers into one object and is the exact count of
 ///   elements between them; two that are not a whole number of elements
-///   apart, or not of one object, have none.
+///   apart, or not of one object, have none. Over a pointee of size 0 it
+///   has no answer at all, and it is never 0 silently: the lowering guards
+///   it as it guards a division, with a `check` of kind `div-zero` (the
+///   divisor is the pointee's size) whose operand is the constant false at
+///   such an instance and whose message is "pointer difference over a
+///   zero-sized type". The `PtrDiff` after that check never runs, and a
+///   reader prints a value of its type for it without dividing.
+///   A pointee with no size at all (`*void`, an opaque extern type) reaches
+///   none of the three: the evaluator refuses the operation, whose help
+///   says to cast to `*u8`, so no body has one.
 PrimOp :: enum(
   Add,
   Sub,

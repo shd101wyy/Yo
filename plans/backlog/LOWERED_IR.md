@@ -316,6 +316,17 @@ and a position of its type, the named origin or the bound that position has, so 
 elision of a signature or resolves an origin by its name; `assign` may have no destination; `asm` is a statement; `array-fill` is an aggregate
 of N elements from one operand.
 
+**An operator means one thing, and it is written at the operator** (asked by the LLVM reader, 2026-12-25, A4): the
+comments of `PrimOp` and `CastKind` in `src/yir/body.yo` state each meaning, and no reader takes one from its target
+language except for `Foreign` and for the size and alignment of an extern type. Three of them were decided where the
+C path had another answer. A floating-point operator rounds once and two are never fused. A float cast to an integer
+is taken from the value it has, also when that is a C `long double`. Pointer arithmetic counts in elements of the
+pointee's size (ruling of 2026-12-25): over a pointee of size 0 (`*unit`, which generic code reaches, since
+`HashSet(T)` is `HashMap(T, unit)`) `PtrAdd` and `PtrSub` leave the address as it is and still evaluate the count,
+and `PtrDiff`, which has no answer there, stands behind a `check` of kind `div-zero` that fails with "pointer
+difference over a zero-sized type", never a silent 0; over a pointee with no size at all (`*void`, an opaque extern
+type) the three are refused by the evaluator and are in no body.
+
 **An `asm` statement is whole in the body** (asked by the LLVM reader, 2026-12-25, A2). Beside the values it reads and
 the places it writes, the row of `asms` that names its template has: the operands in written order, each with its
 direction (`in`, `out`, `lateout`, `inout`, `inlateout`, `const`, `sym`), its name, where it lives (a register class
