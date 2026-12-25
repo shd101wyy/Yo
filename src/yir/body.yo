@@ -212,6 +212,46 @@ derive(Const, Clone);
 /// never a missing entry.
 TypeArg :: struct(name : String, ty : TypeValue);
 derive(TypeArg, Clone);
+/// A range of `Body.headers`: the headers that declare one C name, in the
+/// order the program included them.
+HeaderList :: struct(first : u32, count : u32);
+derive(HeaderList, Copy, Clone, Eq(HeaderList));
+/// Where a function's code or an object's storage is. The body says it, so
+/// that no reader tells an extern apart by looking a name up in a registry
+/// of the evaluator, and a reader that does not write C knows what it must
+/// ask C for.
+///
+/// - `Yo`: a body of the program (`FnRef.instance` names it).
+/// - `CSymbol`: `extern("c", …)`. `symbol` is the linker's name; the
+///   program declares it itself and no header does.
+/// - `CHeader`: `c_include("<h>", …)`. `spelling` is what C source writes
+///   and `headers` the headers that declare it, one at least. It may be a
+///   function, a macro, an inline function, an enumerator or an lvalue macro
+///   (`errno`, `EAGAIN`, `stdout`, `SIZE_MAX`), so it is NOT a linker
+///   symbol: only C code that includes the headers can call it, read it or
+///   take its address.
+/// - `Runtime`: `extern("Yo", …)` and the objects of Yo's run time.
+///   `symbol` is the run time's name for it.
+Linkage :: enum(Yo, CSymbol(symbol : String), CHeader(spelling : String, headers : HeaderList), Runtime(symbol : String));
+derive(Linkage, Clone);
+/// Whether `linkage` is not the program's own: the thing is an extern.
+linkage_is_extern :: (fn(linkage : &Linkage, ensures(is_extern == match(linkage, .Yo => false, _ => true))) -> (is_extern : bool))(
+  match(
+    linkage,
+    .Yo => false,
+    .CSymbol(_) => true,
+    .CHeader(_, _) => true,
+    .Runtime(_) => true
+  )
+);
+/// A C object a body names (`errno`, `stdout`, `EAGAIN`, `SIZE_MAX`, the
+/// run time's allocator): `local` is the `global` local that stands for it
+/// and `linkage` says what it is, never `Yo`. Its storage is not the
+/// program's: it holds a value on entry and the body never ends it, which is
+/// all the loans pass needs of it and why it is a `global` local to every
+/// reader that does not print it.
+CObject :: struct(local : LocalId, linkage : Linkage);
+derive(CObject, Clone);
 /// A function a body calls or takes the address of. `def` is the
 /// DEFINITION's function id and `def_sig` its signature, with its origin
 /// parameters: the loans pass reads a call from these and never from a
@@ -247,6 +287,10 @@ derive(TypeArg, Clone);
 /// the trait's member does not), when a name the member uses has no
 /// binding at the call, or when the impl takes a parameter another way
 /// than the trait writes it.
+///
+/// `linkage` says where the callee's code is (`Linkage`). An extern has no
+/// `instance`, its `def` is the name its declaration gives it and its two
+/// signatures are one type; how it is called is read from `linkage` alone.
 FnRef :: struct(
   name : String,
   def : String,
@@ -254,7 +298,8 @@ FnRef :: struct(
   sig : TypeValue,
   first_type_arg : u32,
   type_arg_count : u32,
-  instance : Option(String)
+  instance : Option(String),
+  (linkage : Linkage) ?= .Yo
 );
 derive(FnRef, Clone);
 /// A static object a body takes the address of: a string literal's bytes, a
@@ -371,6 +416,49 @@ derive(AggregateKind, Copy, Clone, Eq(AggregateKind));
 /// An rvalue states its result type, and rule V4 checks it against the
 /// operator. The census of the `BF_*` heads
 /// (`src/evaluator/yir-build/kinds.yo`) asks for additions.
+///
+/// **What each operator means.** No operator has a meaning that the
+/// target's C compiler chooses: a reader that writes C gets these meanings
+/// from C and `-fwrapv`, and any other reader writes each one out. Two
+/// things only C answers: the cast `Foreign`, and a `SizeOf` or `AlignOf`
+/// constant of an extern C type. The width and signedness of a C interop
+/// integer (`int`, `long`, `char`) and the format of `long double` are the
+/// target's, one answer for each triple, and no compiler's choice.
+///
+/// - Integers are two's complement at the width of their type. `Add`,
+///   `Sub`, `Mul` and `Neg` give the low bits of the exact result, for a
+///   signed type too. `AddFits`, `SubFits` and `MulFits` have no trap and
+///   no wrap: they are the truth of "the exact result is a value of the
+///   type".
+/// - `Div` rounds toward zero and `Rem` is what it leaves, with the sign of
+///   the dividend. A zero divisor never reaches either, nor does `MIN` with
+///   `-1` reach a signed one: the lowering puts a `check(div-zero)` and, for
+///   a signed type, a `check(overflow)` before them. A reader that drops a
+///   check it has proved may then rely on the operands it proved, and on
+///   nothing else: where no check stands and none was proved, the operator
+///   has no meaning at those operands, and a printer must not invent one.
+/// - `Shl` drops the bits shifted out and fills with zero. `Shr` fills with
+///   zero on an unsigned type and with the sign bit on a signed one
+///   (arithmetic). A count below zero or of the width or more never reaches
+///   them: `check(shift)` stands before, under the rule above.
+/// - `BitAnd`, `BitOr`, `BitXor` and `BitNot` are bitwise on integers; on
+///   `bool` the first three are the logical ones without a short circuit,
+///   and `Not` is the other value.
+/// - `f32` and `f64` are IEEE 754 binary32 and binary64, round to nearest
+///   even, no trap: `Div` by zero is an infinity or a NaN and `Rem` is C's `fmod`.
+///   `Eq` to `Ge` are the ordered comparisons, false when an operand is a
+///   NaN, and `Ne` is true then.
+/// - `Eq` to `Ge` on two integers compare their values in the type's
+///   signedness; on `bool`, false is below true; on two raw pointers they
+///   compare the ADDRESSES as unsigned numbers, whatever objects the two
+///   point into (a comparison of pointers is safe code).
+/// - `PtrAdd` and `PtrSub` move the address by the count times the
+///   pointee's size. The result is inside the object the operand points
+///   into, or one element past its end: the `unsafe(...)` that wrote the
+///   operation promised so, and outside that the operator has no meaning.
+///   `PtrDiff` takes two pointers into one object and is the exact count of
+///   elements between them; two that are not a whole number of elements
+///   apart, or not of one object, have none.
 PrimOp :: enum(
   Add,
   Sub,
@@ -420,6 +508,25 @@ derive(PrimOp, Copy, Clone, Eq(PrimOp));
 /// over `pid_t : Type`): the C compiler converts the value, and the body
 /// does not know the extern type's width or class, so it is none of the
 /// numeric kinds and not the same bytes.
+///
+/// **What each numeric conversion means**, by the same rule as the
+/// operators: none is left to the target's C compiler but `Foreign`.
+///
+/// - `IntToInt` to a narrower type keeps the low bits; to a wider one it
+///   extends by the SOURCE's signedness (zero for unsigned, the sign bit for
+///   signed); at one width it keeps the bits.
+/// - `IntToFloat` is the nearest float, ties to even. `FloatToFloat`
+///   widens exactly and narrows to the nearest, ties to even; a value
+///   beyond the narrower type's range is an infinity, and a NaN stays one.
+/// - `FloatToInt` rounds toward zero and SATURATES: a value below the
+///   type's `MIN` is `MIN`, one above its `MAX` is `MAX`, and a NaN is 0.
+///   It never traps and has no undefined operand.
+/// - `BoolToInt` is 0 for false and 1 for true.
+/// - `PtrToInt` is the address as a number of the pointer's width and
+///   `IntToPtr` the pointer whose address the number is. What may be read
+///   or written through an `IntToPtr` result is the `unsafe(...)` code's
+///   to know; the conversion itself has every operand.
+/// - `PtrToPtr`, `RefToPtr` and `Transparent` keep the bits.
 CastKind :: enum(
   IntToInt,
   IntToFloat,
@@ -672,6 +779,13 @@ derive(Rejection, Clone);
 /// a variable is a closed type though no resolution stands behind it, and
 /// only the evaluator's await graph knows which they are, so the builder
 /// names them (`BodyBuilder.name_future_instance`).
+///
+/// `headers` is the table `HeaderList` ranges over. `c_objects` has one row
+/// for each C object the body names (`CObject`). `externs_named`: the
+/// builder gave every extern callee its `linkage` and every C object its
+/// row (`BodyBuilder.name_externs`). While it is false a `Yo` linkage and a
+/// `global` local with no row say nothing: the callee may be an extern and
+/// the local a C object all the same.
 Body :: struct(
   key : BodyKey,
   name : String,
@@ -697,9 +811,25 @@ Body :: struct(
   members : ArrayList(DynMember),
   rejections : ArrayList(Rejection),
   future_instances : ArrayList(String),
-  loops : ArrayList(LoopRow)
+  loops : ArrayList(LoopRow),
+  headers : ArrayList(String),
+  c_objects : ArrayList(CObject),
+  (externs_named : bool) ?= false
 );
 derive(Body, Clone);
+/// What the C object that local `l` stands for is, `.None` when `l` is no C
+/// object of the body (or the body has not named its externs yet).
+c_object_of :: (
+  fn(body : &Body, l : LocalId, ensures(linkage.is_none() || (body.c_objects.len() > usize(0)))) -> (linkage : Option(Linkage))
+)({
+  (mut(i) : usize) = usize(0);
+  while(i < body.c_objects.len(), i = (i + usize(1)), {
+    if(body.c_objects.index(i).local == l, {
+      return(.Some(body.c_objects.index(i).linkage.clone()));
+    });
+  });
+  .None
+});
 /// What a local is to its body, whatever its kind has become: `Frame` keeps
 /// no trace of what the local was, and the signature does.
 LocalRole :: enum(Param, Result, Captures, Global, Owned);
@@ -1087,7 +1217,9 @@ impl(
         members : ArrayList(DynMember).new(),
         rejections : ArrayList(Rejection).new(),
         future_instances : ArrayList(String).new(),
-        loops : ArrayList(LoopRow).new()
+        loops : ArrayList(LoopRow).new(),
+        headers : ArrayList(String).new(),
+        c_objects : ArrayList(CObject).new()
       ),
       open : ArrayList(RegionId).new(),
       interned : HashMap(String, PlaceId).new(),
@@ -1392,6 +1524,43 @@ impl(
       )
     );
     u32(self.body.fns.len() - usize(1))
+  }),
+  /// The linkage of a name that headers declare (`Linkage.CHeader`):
+  /// `spelling` is what C source writes, `headers` the headers that declare
+  /// it, in the order the program included them.
+  c_header : (
+    fn(
+      self : &mut Self,
+      spelling : String,
+      headers : &ArrayList(String),
+      requires(headers.len() > usize(0)),
+      ensures(self.body.headers.len() == (old(self.body.headers.len()) + headers.len()))
+    ) -> (linkage : Linkage)
+  )({
+    first := u32(self.body.headers.len());
+    (mut(i) : usize) = usize(0);
+    while(i < headers.len(), i = (i + usize(1)), {
+      self.body.headers.push(headers.index(i).clone());
+    });
+    Linkage.CHeader(spelling : spelling, headers : HeaderList(first : first, count : u32(headers.len())))
+  }),
+  /// Say where the code of function `f` is: an extern callee gets the
+  /// linkage its declaration gives it.
+  set_fn_linkage : (fn(self : &mut Self, f : FnRefId, linkage : Linkage, requires(usize(f) < self.body.fns.len()), ensures(self.body.fns.len() == old(self.body.fns.len()))) -> unit)({
+    self.body.fns(usize(f)).linkage = linkage;
+  }),
+  /// The `global` local `local` stands for a C object whose linkage is
+  /// `linkage` (`CObject`): said once, when the local is entered.
+  add_c_object : (
+    fn(self : &mut Self, local : LocalId, linkage : Linkage, requires((usize(local) < self.body.locals.len()) && linkage_is_extern(&linkage)), ensures(self.body.c_objects.len() == (old(self.body.c_objects.len()) + usize(1)))) -> unit
+  )({
+    self.body.c_objects.push(CObject(local : local, linkage : linkage));
+  }),
+  /// Every extern callee of the body has its linkage and every C object
+  /// its row (`Body.externs_named`): the builder says so once, when the
+  /// body's last statement is lowered.
+  name_externs : (fn(self : &mut Self, ensures(self.body.externs_named)) -> unit)({
+    self.body.externs_named = true;
   }),
   /// Add a static object the body takes the address of (`Static`).
   add_static : (fn(self : &mut Self, id : String, ty : &TypeValue, text : String, ensures(usize(sid) == old(self.body.statics.len()))) -> (sid : StaticId))({
@@ -1719,6 +1888,7 @@ export(LocalId, PlaceId, StmtId, RegionId, ConstId, FnRefId, StaticId, MemberId,
 export(BodyKey, token_position, body_key, body_key_of);
 export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
+export(HeaderList, Linkage, linkage_is_extern, CObject, c_object_of);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);
