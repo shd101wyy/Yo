@@ -77,7 +77,7 @@ Spelling (what parses) lives in `yo-syntax.instructions.md`; this file holds sem
 ## Pointers
 
 - `Pointer` works in compile-time and runtime contexts (`Runtime` and `Comptime` traits in `prelude.yo`).
-- Comparison is plain `==`/`!=`/`<`/`<=`/`>`/`>=` (address identity). Arithmetic is `p.add(n)`, `p.sub(n)`, `p.offset_from(q)` (inside `unsafe(...)`).
+- Comparison is plain `==`/`!=`/`<`/`<=`/`>`/`>=` (address identity). Arithmetic is `p.add(n)`, `p.sub(n)`, `p.offset_from(q)` (inside `unsafe(...)`), in elements of `size_of(T)` bytes: over a type of size 0 `add` and `sub` do not move and `offset_from` panics; `*void`, an opaque extern pointee and an unsized one are E0639.
 - No NULL in Yo. A nullable pointer is `?*T` (two tokens, `?` + `*`) or `Option(*T)`; `Option(*T).None` is emitted as NULL.
 
 ## Unsafe operations
