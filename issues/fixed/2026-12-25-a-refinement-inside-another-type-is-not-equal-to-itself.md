@@ -27,10 +27,17 @@ These are two different declarations with the same name.
 
 A raw pointer has it too: `id :: (fn(p : *R) -> *R)(p)` is E0604, "Function body has type `*(refine(i32, @70000000))`, but the declared result type is `*(refine(i32, @70000000))`", and `p.add(n)` on a `*R` is E0605.
 
+With that alone repaired, `xs.push(i32(3))` on an `ArrayList(R)` was still E0601: "Incompatible types for field "value": Expected: *(refine(i32, @53000000)), Given: *(i32)".
+
 ## Cause
 
 `_compat_impl` (`src/types/compatibility.yo`) compares two types by their node. The functions that call it take the outermost refinement off both sides first, so a refined parameter or result is judged as its plain type. A refinement under another type constructor reached `_compat_impl` itself, which had no arm for `RefineT`: the last arm said the two types differ.
 
+The second error has another source. A binding erases the refinement of its type (`src/env.yo`), so in a generic body the address of a `value : T` is a `*(i32)` where the declared type says `*(R)`.
+
 ## Fix
 
-An arm for `RefineT`: two refinements inside another type are one type when the predicate and the refined type are the same. `ArrayList(R)` and `ArrayList(i32)` stay two types, as the C they emit is.
+- Two refinements inside another type are one type when the predicate and the refined type are the same. `ArrayList(R)` and `ArrayList(i32)` stay two types.
+- Behind a pointer or a reference the refinement is erased, as it is at a binding: `*(R)` is `*(i32)`. `type_key` spells the two alike, so a type that holds such a pointer has one C type.
+- `t_refine_inner` takes every refinement off, not only the outermost of `refine(refine(T, p), q)`.
+- `type_key` spells a refinement by its predicate's whole id. It used the last eight characters, of which only two differ between two predicates, so two containers could share a key.

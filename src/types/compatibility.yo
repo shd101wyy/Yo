@@ -755,20 +755,23 @@ _compat_impl :: (
       Rc(.SliceT(es_elem)) => recur(&as_elem.*, &es_elem.*, _exact_mode(mode), visited),
       _ => false
     ),
-    // Pointer children always use require_exact=true
+    // Pointer children always use require_exact=true. The pointee's refinement
+    // is erased: a binding has the plain type (env.yo), so the address of a
+    // refined one is a `*(T)`.
     Rc(.Pointer(ainner)) => match(
       expected,
-      Rc(.Pointer(einner)) => recur(&ainner.*, &einner.*, _exact_mode(mode), visited),
+      Rc(.Pointer(einner)) => recur(&t_refine_inner(&ainner.*), &t_refine_inner(&einner.*), _exact_mode(mode), visited),
       _ => false
     ),
     // A reference: same mode, and the pointee compared exactly through a
     // `&mut` (invariant), by `mode` through a `&` (REFERENCES_AND_ORIGINS O3).
+    // The pointee's refinement is erased, as behind a pointer.
     // The origin is not compared: origins are erased from type identity
     // (decision 43 step 1). A parameter slot never reaches here — the `Func`
     // and `FnTraitT` arms compare slot modes and pointees themselves.
     Rc(.Reference(ar_pointee, ar_mut, _)) => match(
       expected,
-      Rc(.Reference(er_pointee, er_mut, _)) => ((ar_mut.* == er_mut.*) && recur(&ar_pointee.*, &er_pointee.*, if(ar_mut.*, _exact_mode(mode), mode), visited)),
+      Rc(.Reference(er_pointee, er_mut, _)) => ((ar_mut.* == er_mut.*) && recur(&t_refine_inner(&ar_pointee.*), &t_refine_inner(&er_pointee.*), if(ar_mut.*, _exact_mode(mode), mode), visited)),
       _ => false
     ),
     // The `Origin` kind, and an origin argument of a type constructor's
@@ -1526,9 +1529,10 @@ _compat_impl :: (
         _ => false
       )
     },
-    // A refinement inside another type (`ArrayList(Positive(i32))`, `*(R)`) is
-    // the refinement by the same predicate over the same type, and nothing
-    // else. The entries below erase the outermost one.
+    // A refinement inside another type (`ArrayList(Positive(i32))`) is the
+    // refinement by the same predicate over the same type, and nothing else.
+    // One behind a pointer or a reference is erased above, an outermost one by
+    // the entries below.
     Rc(.RefineT(rf_ai, rf_ap)) => match(
       expected,
       Rc(.RefineT(rf_ei, rf_ep)) => ((rf_ap.* == rf_ep.*) && recur(&rf_ai.*, &rf_ei.*, _exact_mode(mode), visited)),

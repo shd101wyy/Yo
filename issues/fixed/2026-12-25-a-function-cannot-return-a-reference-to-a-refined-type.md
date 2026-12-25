@@ -27,4 +27,4 @@ A parameter `p : &R` is bound with the type `&i32` (`src/env.yo`: a binding eras
 
 ## Fix
 
-`projection_body_fits` (`src/evaluator/utils.yo`) also accepts the address of the plain type. That is the rule a value result already has: a body of type `i32` fits `-> R`. The three places that judge such a body use it: a concrete function, an instance of a generic one and a function value.
+Behind a pointer or a reference the refinement is erased, as it is at a binding (`_compat_impl`, `src/types/compatibility.yo`; `issues/fixed/2026-12-25-a-refinement-inside-another-type-is-not-equal-to-itself.md`). So the address of a plain place fits, as a value of the plain type already fitted a result `-> R`.

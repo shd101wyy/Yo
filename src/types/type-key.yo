@@ -9,7 +9,7 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
-{ TypeValue, TypeValueNode, no_types, no_labels, no_label_lists, SharedList, no_discriminants } :: import("./definitions.yo");
+{ TypeValue, TypeValueNode, no_types, no_labels, no_label_lists, SharedList, no_discriminants, t_refine_inner } :: import("./definitions.yo");
 { type_to_string, bump_type_key_epoch, type_key_epoch } :: import("./string.yo");
 { resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, enum_is_recursive } :: import("./creators.yo");
 { is_type_hierarchy_type, is_unit_type, is_some_type, enum_decl_identity, is_prelude_enum_decl } :: import("./guards.yo");
@@ -844,8 +844,9 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
     // corruption was the since-fixed RC leak + GC-teardown double-free. See
     // issues/fixed/yo-self-specialization-signature-type-identity.md.
     Rc(.Pointer(pointee)) => {
+      // A refinement behind a pointer is erased, as `_compat_impl` has it.
       key := String.from("*(");
-      key.push_str(recur(&pointee.*, depth + usize(1)).as_str());
+      key.push_str(recur(&t_refine_inner(&pointee.*), depth + usize(1)).as_str());
       key.push_str(")");
       key
     },
@@ -900,9 +901,11 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
     // (decision 43, N1f-2): `&(T, x)` and `&(T, y)` are one type here,
     // `&T`, `&mut T` and `T` three.
     Rc(.Reference(tk_rp, tk_rmut, _)) => cond(
-      tk_rmut.* => `&mut ${recur(&tk_rp.*, depth + usize(1))}`,
-      true => `&${recur(&tk_rp.*, depth + usize(1))}`
+      tk_rmut.* => `&mut ${recur(&t_refine_inner(&tk_rp.*), depth + usize(1))}`,
+      true => `&${recur(&t_refine_inner(&tk_rp.*), depth + usize(1))}`
     ),
+    // The predicate's whole id: `type_to_string` prints its last digits.
+    Rc(.RefineT(tk_ri, tk_rf)) => `refine(${recur(&tk_ri.*, depth + usize(1))}, ${tk_rf.*})`,
     _ => type_to_string(t)
   )
 );
@@ -1140,6 +1143,8 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
       out.push_str(")");
       out
     },
+    // A refinement has the C type of the type it refines.
+    Rc(.RefineT(sti_ri, _)) => recur(&sti_ri.*, depth),
     // A reference renders its mode and its POINTEE's identity, never through
     // `type_to_string` (the fallback below): that spells a nominal type by
     // NAME, so `Option(&MathError)` of one declaration and another's rendered

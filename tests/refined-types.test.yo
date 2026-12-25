@@ -7,37 +7,60 @@ pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ Deque } :: import("std/collections/deque");
+{ BTreeMap } :: import("std/collections/btree-map");
 { Positive } :: import("std/spec/numeric");
 Pos :: refine(i32, logic((fn(x : i32) -> bool)(x > i32(0))));
 Small :: refine(i32, logic((fn(x : i32) -> bool)(x < i32(10))));
 
 test("a list of a refined type is a parameter, and its methods are found", {
   total :: (fn(xs : &ArrayList(Pos)) -> i32)({
-    (sum : i32) = i32(0);
+    (mut(sum) : i32) = i32(0);
     for(xs.iter(), x => {
       sum = (sum + x.*);
     });
     sum
   });
   count :: (fn(xs : &ArrayList(Positive(i32))) -> usize)(xs.len());
-  xs := ArrayList(Pos).new();
+  mut(xs) := ArrayList(Pos).new();
   xs.push(i32(3));
   xs.push(i32(4));
   assert(total(&xs) == i32(7), "the sum");
   assert(xs(usize(1)) == i32(4), "an index");
-  ys := ArrayList(Positive(i32)).new();
+  mut(ys) := ArrayList(Positive(i32)).new();
   ys.push(i32(1));
   assert(count(&ys) == usize(1), "an alias of std");
 });
 test("a map with a refined value is a parameter", {
   value_of :: (fn(m : &HashMap(i32, Pos), key : i32) -> i32)(match(m.get(key), .Some(v) => v.*, .None => i32(0)));
-  m := HashMap(i32, Pos).new();
+  mut(m) := HashMap(i32, Pos).new();
   m.insert(i32(1), i32(5));
   assert(value_of(&m, i32(1)) == i32(5), "the value");
 });
+test("the other containers hold a refined type", {
+  has :: (fn(s : &HashSet(Pos), v : i32) -> bool)(s.contains(v));
+  mut(s) := HashSet(Pos).new();
+  s.insert(i32(4));
+  assert(has(&s, i32(4)) && !has(&s, i32(5)), "a set");
+  mut(q) := Deque(Pos).new();
+  q.push_back(i32(1));
+  q.push_front(i32(2));
+  assert((q.pop_back() == Option(Pos).Some(i32(1))) && (q.len() == usize(1)), "a deque");
+  mut(b) := BTreeMap(Pos, Pos).new();
+  b.insert(i32(2), i32(20));
+  b.insert(i32(1), i32(10));
+  mut(sum) := i32(0);
+  for(b.iter(), e => {
+    sum = ((sum * i32(100)) + e.1.*);
+  });
+  assert(sum == i32(1020), "a map in key order");
+  boxed := Box(Pos).new(i32(7));
+  assert(boxed.* == i32(7), "a box");
+});
 test("a raw pointer to a refined type is passed, returned and moved", {
   same :: (fn(p : *Pos) -> *Pos)(p);
-  xs := Array(Pos, usize(2)).fill(i32(8));
+  mut(xs) := Array(Pos, usize(2)).fill(i32(8));
   xs(usize(1)) = i32(9);
   p := (*Pos)(unsafe(addr_of(xs)));
   q := unsafe(same(p).add(usize(1)));

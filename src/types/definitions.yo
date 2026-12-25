@@ -684,17 +684,15 @@ TypeValueNode :: enum(
 );
 /// The Yo type universe: a shared, immutable handle to a `TypeValueNode`.
 TypeValue :: Rc(TypeValueNode);
-/// V6 task 3: unwrap ONE refinement wrapper — `refine(T, p)` reads as `T`
-/// for every runtime surface (the erasure rule). Lives HERE (not in
-/// guards.yo) because guards.yo imports creators.yo, whose
-/// `type_value_tag` needs the unwrap — the import direction forbids the
-/// reverse. Not recursive by itself; a guard on a nested
-/// `refine(refine(i32, p), q)` unwraps one level per match, which is
-/// enough for every integer/bool surface.
+/// V6 task 3: the type under every refinement wrapper — `refine(T, p)` reads
+/// as `T` for every runtime surface (the erasure rule), and so does
+/// `refine(refine(T, p), q)`. Lives HERE (not in guards.yo) because guards.yo
+/// imports creators.yo, whose `type_value_tag` needs the unwrap — the import
+/// direction forbids the reverse.
 t_refine_inner :: (fn(t : &TypeValue) -> TypeValue)(
   match(
     t,
-    Rc(.RefineT(inner, _)) => Rc.clone(inner),
+    Rc(.RefineT(inner, _)) => recur(&inner.*),
     _ => Rc.clone(t)
   )
 );
