@@ -44,7 +44,7 @@
 }
 :: import("../../src/yir/body.yo");
 { Graph, build_graph } :: import("../../src/yir/graph.yo");
-{ Facts, Loan } :: import("../../src/evaluator/loans/facts.yo");
+{ Facts, Loan, Put, Trail } :: import("../../src/evaluator/loans/facts.yo");
 { Rule, rule_name, Switches, code_text, Entry, Verdict, solve } :: import("../../src/evaluator/loans/solve.yo");
 // ---------------------------------------------------------------------------
 // Building a body and its facts
@@ -325,7 +325,7 @@ _run :: (fn(built : &_Built, switches : Switches) -> Verdict)(
     .Err(why) => {
       println(&why);
       assert(false, "the facts of a test do not fit its body");
-      Verdict(entries : ArrayList(Entry).new(), solved_twice : false)
+      Verdict(entries : ArrayList(Entry).new(), solved_twice : false, trail : Trail(class_of : ArrayList(u32).new(), puts : ArrayList(Put).new()))
     }
   )
 );
@@ -1841,7 +1841,58 @@ _lent_then_moved :: (fn() -> _Built)({
   c.ret();
   c.done()
 });
+/// `free(first(&x), inner(&mut x))`: the value of each argument is lent again
+/// to `free`, and the second call takes what the first one's value borrows.
+/// With `bound` that value is `q`, a binding made on the line before.
+///
+/// ```text
+/// 2  t0 = ref(&, x); t1 = call(first, move t0); t2 = ref(&, t1.*)       bound: q for t1, on line 1
+/// 2  t3 = ref(&mut, x)  two-phase; t4 = call(inner, move t3)
+/// 2  t5 = ref(&mut, t4.*)  two-phase; call(free, move t2, move t5)
+/// ```
+_two_call_results :: (fn(bound : bool) -> _Built)({
+  mut(c) := _C.new("two_call_results", BodyKind.Function, u32(0));
+  x := c.local(LocalKind.Named, "x", u32(0));
+  t0 := c.local(LocalKind.Temp, "t0", u32(1));
+  t1 := c.local(if(bound, LocalKind.Named, LocalKind.Temp), "t1", u32(1));
+  t2 := c.local(LocalKind.Temp, "t2", u32(1));
+  t3 := c.local(LocalKind.Temp, "t3", u32(1));
+  t4 := c.local(LocalKind.Temp, "t4", u32(1));
+  t5 := c.local(LocalKind.Temp, "t5", u32(1));
+  x_ := c.whole(x);
+  t0_ := c.whole(t0);
+  t1_ := c.whole(t1);
+  t2_ := c.whole(t2);
+  t3_ := c.whole(t3);
+  t4_ := c.whole(t4);
+  t5_ := c.whole(t5);
+  lent := c.deref(t1, false);
+  inner := c.deref(t4, true);
+  takes := c.label();
+  frees := c.label();
+  c.at(u32(1));
+  c.set(x);
+  c.at(if(bound, u32(1), u32(2)));
+  c.ref_(t0, false, x_);
+  s1 := c.call(.Some(t1_), &_l1(_mv(t0_)));
+  c.flow(s1, _p(t0, u32(0)), _p(t1, u32(0)));
+  c.at(u32(2));
+  s2 := c.ref_(t2, false, lent);
+  c.flow(s2, _p(t1, u32(0)), _p(t2, u32(0)));
+  c.ref2(t3, x_, takes);
+  c.bind(takes);
+  s3 := c.call(.Some(t4_), &_l1(_mv(t3_)));
+  c.flow(s3, _p(t3, u32(0)), _p(t4, u32(0)));
+  s4 := c.ref2(t5, inner, frees);
+  c.flow(s4, _p(t4, u32(0)), _p(t5, u32(0)));
+  c.bind(frees);
+  c.call(.None, &_l2(_mv(t2_), _mv(t5_)));
+  c.at(u32(3));
+  c.ret();
+  c.done()
+});
 /// `f(&({ z : &z }() => …), &mut z)`: a closure literal lent by `&`
+
 /// beside a `&mut` of what it captures. The literal is a temporary that a
 /// `ref` reads; when its drop reads its origins it is live to that drop.
 /// With `kept` the reference to it is a named local, read after the call.
@@ -2350,6 +2401,10 @@ test("loans solve: E0910 when only operand temporaries of the call or aggregate 
   assert(_is(&_lent_literal(false, false), Switches.all(), "E0910@2:C2"), "a closure literal lent by `&` beside a `&mut` of its capture is not E0910");
   assert(_is(&_lent_literal(true, false), Switches.all(), "E0910@2:C2"), "a closure literal that is live to its drop, lent beside a `&mut` of its capture, is not E0910");
   assert(_is(&_lent_literal(true, true), Switches.all(), "E0911@2:C2"), "a reference to a literal that is kept after the call is an operand temporary");
+});
+test("loans solve: E0910 when the loan's holder is an operand of a call still to be made", {
+  assert(_is(&_two_call_results(false), Switches.all(), "E0910@2:C2"), "`free(first(&x), inner(&mut x))` is not E0910");
+  assert(_is(&_two_call_results(true), Switches.all(), "E0911@2:C2"), "`free(q, inner(&mut x))` with `q := first(&x)` is not E0911");
 });
 test("loans solve: N1, a placeholder into a named origin needs known", {
   assert(_is(&_returns_param(false), Switches.all(), "E0923@2:N1"), "a parameter returned under an origin it is not inside is accepted");

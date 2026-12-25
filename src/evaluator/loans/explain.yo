@@ -146,7 +146,11 @@ _who :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), e
         &body.stmts(usize(s)),
         .Assign(_, rv) => match(
           rv,
-          .Ref(is_mut, place, _) => `the \`${if(is_mut.*, "&mut", "&")}\` of \`${_place(body, place.*)}\``,
+          .Ref(is_mut, place, _) => {
+            // A value with no name that was made before this one.
+            root := body.places(usize(place.*)).local;
+            if((root < l) && _name(body, root).is_none() && (local_role(body, root) == LocalRole.Owned), recur(body, root), `the \`${if(is_mut.*, "&mut", "&")}\` of \`${_place(body, place.*)}\``)
+          },
           .Aggregate(kind, _, _) => match(kind.*, .Captures => String.from("the closure"), _ => String.from("the value built here")),
           _ => String.from("this value")
         ),
@@ -707,16 +711,6 @@ _is_reference_place :: (fn(body : &Body, p : PlaceId, requires(usize(p) < body.p
   place := body.places(usize(p));
   (place.step_count > u32(0)) && match(body.steps(usize(place.first_step)), .DerefRef(_) => true, _ => false)
 });
-/// The one that keeps the borrow is a value with no name, an operand of a
-/// call or an element of a literal that is still to be made: the program sees
-/// two arguments of one call, whatever the callee is given of the first.
-_is_operands_alone :: (fn(body : &Body, graph : &Graph, holders : &ArrayList(LocalId), s : StmtId, requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())), ensures(!alone || !holders.is_empty())) -> (alone : bool))(
-  match(
-    _holder(body, graph, holders, s),
-    .Some(h) => (_name(body, h.local).is_none() && !_is_cursor(body, h.local) && match(h.use, .Some(u) => ((u.stmt >= s) && !u.by_drop), .None => false) && _operand_of(body, &h, s).is_some()),
-    .None => false
-  )
-);
 /// E0910: two operands of one call, or two elements of one literal.
 _operands :: (
   fn(body : &Body, graph : &Graph, facts : &Facts, entry : &Entry, loan : LoanId, access : &Option(Access), holders : &ArrayList(LocalId), requires((usize(entry.stmt) < body.stmts.len()) && ((usize(entry.stmt) + usize(1)) < graph.succ_first.len()) && (usize(loan) < facts.loans.len())), ensures(d.help.is_some())) -> (d : _Draft)
@@ -1427,7 +1421,6 @@ explain :: (
   fn(body : &Body, graph : &Graph, facts : &Facts, trail : &Trail, entry : &Entry, requires((usize(entry.stmt) < body.stmts.len()) && (graph.succ_first.len() == (body.stmts.len() + usize(1)))), ensures(!err.diagnostics.is_empty())) -> (err : YoError)
 )({
   mut(at) := entry.clone();
-  (mut(code) : Code) = entry.code;
   d := match(
     &entry.why,
     .Some(why) => {
@@ -1442,10 +1435,7 @@ explain :: (
           true => match(
             entry.ends,
             .Some(ends) => _outlived(body, graph, facts, trail, &at, ends, loan.*, holders),
-            .None => if(_is_operands_alone(body, graph, holders, entry.stmt), {
-              code = Code.E0910;
-              _operands(body, graph, facts, &at, loan.*, access, holders)
-            }, _conflict(body, graph, facts, trail, &at, loan.*, access, holders, named))
+            .None => _conflict(body, graph, facts, trail, &at, loan.*, access, holders, named)
           )
         ),
         .Refused(what, by) => match(
@@ -1460,6 +1450,6 @@ explain :: (
     },
     .None => _Draft.new(&_at(body, entry.stmt), String.from("The borrow checker refuses this, and says no reason: this is a fault of the compiler."))
   );
-  with_code(&format_error_messages_with_help(&d.entries, &d.help), _code_constant(code))
+  with_code(&format_error_messages_with_help(&d.entries, &d.help), _code_constant(entry.code))
 });
 export(explain);
