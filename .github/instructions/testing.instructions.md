@@ -507,13 +507,23 @@ self-test, `std/spec`, `std/collections` (every outcome a passing one), `src/ker
 `tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
 
 `verifier-lean*.test.yo` prove obligations with Yo's own kernel instead (`src/verifier/lean/`, PROOF_KERNEL KS).
-They need the slice of Lean core, named by `YO_LEAN_SLICE`; without it they say that they proved nothing.
-`scripts/lean-slice/fetch.sh <file>` downloads it (3.4 MB) and checks it against `scripts/lean-slice/lia.sha256`. CI runs
-these files in the `lean` leg of the `verify` job and nowhere else: `differential_shard.sh` leaves them out.
+They prove on `std/spec/lean-slice.ndjson`, the slice of Lean core that std ships: definitions, and the statements of
+32 theorems without their proofs. `verifier-lean-slice.test.yo` compares it with the full export, whose proofs the
+kernel checks, when `YO_LEAN_SLICE` names that; without it the test says that it compared nothing.
+`scripts/lean-slice/fetch.sh <file>` downloads the export (3.4 MB) and checks it against `scripts/lean-slice/lia.sha256`. CI
+runs these files in the `lean` leg of the `verify` job and nowhere else: `differential_shard.sh` leaves them out.
 
-After an edit of `scripts/lean-slice/Yo/Lia.lean`, `export.sh --record <file>` writes the slice and its new sha256 (it
-fetches a 685 MB Lean toolchain, or takes an unpacked one from `LEAN_HOME`). Publish the slice before the PR runs. It is
-one more asset of the release `lean-slice`; the old ones stay, since older commits name them:
+The compiler opens the slice only when it has the sha256 in `src/verifier/lean/slice.yo`, and the file is generated:
+never edit it. After a change of `CORE_NAMES` (`src/verifier/lean/emit.yo`) run
+
+```bash
+python3 -I scripts/lean-slice/reduce.py <full export> std/spec/lean-slice.ndjson
+```
+
+and copy the sha256 and the names it prints to `slice.yo`. After an edit of `scripts/lean-slice/Yo/Lia.lean` first run
+`export.sh --record <file>`, which writes the full export and its new sha256 (it fetches a 685 MB Lean toolchain, or takes
+an unpacked one from `LEAN_HOME`). Publish that export before the PR runs. It is one more asset of the release
+`lean-slice`; the old ones stay, since older commits name them:
 
 ```bash
 gz=lia-$(cut -c1-16 scripts/lean-slice/lia.sha256).ndjson.gz
