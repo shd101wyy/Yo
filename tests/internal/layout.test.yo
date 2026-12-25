@@ -1,0 +1,274 @@
+//! The layout engine (`src/layout/`): size, alignment and member offsets by
+//! the C rules of a target.
+//!
+//! Every number here was read off clang 21 with `--target=<triple>`;
+//! `scripts/check-layout.sh` puts the same questions to clang on every run,
+//! and the assertions of `YO_LAYOUT_CHECK` check the engine against the C the
+//! backend emits. This file holds the cases where a rule is easy to get wrong.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert, panic } :: import("std/assert");
+{ TypeValue, TypeValueNode, shared_list, no_types, t_reference, t_slice, SharedList } :: import("../../src/types/definitions.yo");
+{ t_unit, t_bool, t_u8, t_i16, t_i32, t_i64, t_f64, t_usize, t_str, t_c_long, t_c_longdouble, t_ptr, t_array, t_array_var, t_dyn_simple, t_extern_opaque, t_some_t, t_with_resolution } :: import("../../src/types/creators.yo");
+{ register_adopted_extern_c_type } :: import("../../src/types/guards.yo");
+{ note_gen_struct } :: import("../../src/types/utils.yo");
+{ parse_target, TargetInfo } :: import("../../src/target.yo");
+{ TypeShape, ScalarKind, RuntimeStructField, type_shape, declared_shape, dyn_box_shape, future_interface_shape, register_gen_frame_fields, tag_kind } :: import("../../src/layout/shape.yo");
+{ TypeLayout, layout_of, shape_layout } :: import("../../src/layout/layout.yo");
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+LINUX :: "x86_64-unknown-linux-gnu";
+MAC :: "aarch64-apple-darwin";
+MSVC :: "x86_64-pc-windows-msvc";
+WASI :: "wasm32-wasip1";
+EMSCRIPTEN :: "wasm32-unknown-emscripten";
+I686 :: "i686-unknown-linux-gnu";
+_target :: (fn(triple : &str) -> TargetInfo)(
+  match(parse_target(&String.from(triple)), .Ok(t) => t, .Err(why) => panic(why.as_str()))
+);
+/// `size/align` and, for an aggregate, ` @o0,o1,…`; the reason when there is
+/// no layout.
+_text :: (fn(layout : Result(TypeLayout, String)) -> String)(
+  match(
+    layout,
+    .Err(why) => why,
+    .Ok(l) => {
+      mut(out) := `${l.size}/${l.align}`;
+      for(l.offsets.indices(), i => {
+        out.push_str(cond((i == usize(0)) => " @", true => ","));
+        out.push_str(l.offsets(i).to_string().as_str());
+      });
+      out
+    }
+  )
+);
+_check :: (fn(ty : &TypeValue, triple : &str, want : &str) -> unit)({
+  got := _text(layout_of(ty, &_target(triple)));
+  assert(got == String.from(want), `${triple}: got ${got}, want ${want}`);
+});
+_check_shape :: (fn(shape : &TypeShape, triple : &str, want : &str) -> unit)({
+  got := _text(shape_layout(shape, &_target(triple)));
+  assert(got == String.from(want), `${triple}: got ${got}, want ${want}`);
+});
+_labels :: (fn(n : usize) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  for(usize(0) .. n, i => out.push(`f${i}`));
+  out
+});
+_struct_of :: (fn(id : &str, fields : ArrayList(TypeValue), is_ref : bool, is_newtype : bool) -> TypeValue)(
+  Rc.new(
+    TypeValueNode.Struct(
+      id : String.from(id),
+      name : String.from(id),
+      field_labels : shared_list(_labels(fields.len())),
+      field_types : shared_list(fields),
+      is_reference_semantics : is_ref,
+      is_atomic_rc : false,
+      is_newtype : is_newtype,
+      constructor_func_id : String.new(),
+      type_arguments : no_types(),
+      is_source_namespace : false
+    )
+  )
+);
+_types0 :: (fn() -> ArrayList(TypeValue))(ArrayList(TypeValue).new());
+_types1 :: (fn(a : TypeValue) -> ArrayList(TypeValue))({
+  mut(out) := _types0();
+  out.push(a);
+  out
+});
+_types2 :: (fn(a : TypeValue, b : TypeValue) -> ArrayList(TypeValue))({
+  mut(out) := _types1(a);
+  out.push(b);
+  out
+});
+_types3 :: (fn(a : TypeValue, b : TypeValue, c : TypeValue) -> ArrayList(TypeValue))({
+  mut(out) := _types2(a, b);
+  out.push(c);
+  out
+});
+_record :: (fn(fields : ArrayList(TypeValue)) -> TypeValue)(_struct_of("", fields, false, false));
+/// `enum(V0, V1(payload...))` with these two discriminants.
+_enum_of :: (fn(payload : ArrayList(TypeValue), d0 : i64, d1 : i64, is_ref : bool) -> TypeValue)({
+  mut(names) := ArrayList(String).new();
+  names.push(`V0`);
+  names.push(`V1`);
+  mut(labels) := ArrayList(SharedList(String)).new();
+  labels.push(shared_list(_labels(usize(0))));
+  labels.push(shared_list(_labels(payload.len())));
+  mut(fields) := ArrayList(SharedList(TypeValue)).new();
+  fields.push(shared_list(_types0()));
+  fields.push(shared_list(payload));
+  mut(discs) := ArrayList(i64).new();
+  discs.push(d0);
+  discs.push(d1);
+  Rc.new(
+    TypeValueNode.EnumT(
+      id : String.new(),
+      name : `E`,
+      variant_names : shared_list(names),
+      variant_fields : shared_list(fields),
+      selected_variant_name : .None,
+      variant_field_labels : shared_list(labels),
+      variant_discriminants : shared_list(discs),
+      is_reference_semantics : is_ref,
+      is_atomic_rc : false,
+      type_arguments : no_types()
+    )
+  )
+});
+_option :: (fn(payload : TypeValue) -> TypeValue)(_enum_of(_types1(payload), i64(0), i64(1), false));
+// ---------------------------------------------------------------------------
+// Scalars and padding
+// ---------------------------------------------------------------------------
+test("a field goes to a multiple of its alignment and the size is padded", {
+  ty := _record(_types3(t_u8(), t_i64(), t_i16()));
+  _check(&ty, LINUX, "24/8 @0,8,16");
+  _check(&ty, WASI, "24/8 @0,8,16");
+  // The 32-bit x86 System V ABI aligns 8-byte scalars to 4.
+  _check(&ty, I686, "16/4 @0,4,12");
+  _check(&ty, "i686-pc-windows-msvc", "24/8 @0,8,16");
+});
+test("pointers, usize and C long follow the target", {
+  ty := _record(_types3(t_ptr(&t_i32()), t_usize(), t_c_long()));
+  _check(&ty, LINUX, "24/8 @0,8,16");
+  _check(&ty, MSVC, "24/8 @0,8,16");
+  _check(&ty, WASI, "12/4 @0,4,8");
+  _check(&t_c_long(), MSVC, "4/4");
+  _check(&t_c_long(), MAC, "8/8");
+});
+test("long double has a size and an alignment per target", {
+  ty := _record(_types2(t_u8(), t_c_longdouble()));
+  _check(&ty, LINUX, "32/16 @0,16");
+  _check(&ty, "aarch64-unknown-linux-gnu", "32/16 @0,16");
+  _check(&ty, MAC, "16/8 @0,8");
+  _check(&ty, "x86_64-apple-darwin", "32/16 @0,16");
+  _check(&ty, MSVC, "16/8 @0,8");
+  _check(&ty, "x86_64-pc-windows-gnu", "32/16 @0,16");
+  _check(&ty, WASI, "32/16 @0,16");
+  // Emscripten: 16 bytes aligned to 8.
+  _check(&ty, EMSCRIPTEN, "24/8 @0,8");
+  _check(&ty, I686, "16/4 @0,4");
+});
+test("a pointer to an unsized type is two words", {
+  _check(&t_reference(&t_str(), false), LINUX, "16/8 @0,8");
+  _check(&t_reference(&t_slice(&t_i64()), true), WASI, "8/4 @0,4");
+  _check(&t_ptr(&t_dyn_simple(_types0())), LINUX, "16/8 @0,8");
+  _check(&t_ptr(&t_array(&t_i64(), usize(4))), LINUX, "8/8");
+});
+// ---------------------------------------------------------------------------
+// Aggregates with little or nothing in them
+// ---------------------------------------------------------------------------
+test("a member-less aggregate is one byte on every target", {
+  tys := _types3(_record(_types0()), _record(_types1(t_unit())), t_array(&t_unit(), usize(3)));
+  for(&tys, ty => {
+    _check(ty, LINUX, "1/1 @0");
+    _check(ty, MSVC, "1/1 @0");
+  });
+});
+test("a unit field has no member", {
+  _check(&_record(_types3(t_u8(), t_unit(), t_i32())), LINUX, "8/4 @0,4");
+});
+test("a zero-length array takes no room, and 4 bytes on the MSVC ABI", {
+  _check(&t_array(&t_i64(), usize(0)), LINUX, "0/8 @0");
+  _check(&t_array(&t_i64(), usize(0)), MSVC, "4/8 @0");
+  _check(&t_array(&t_u8(), usize(0)), MSVC, "4/1 @0");
+  between := _record(_types3(t_u8(), t_array(&t_i64(), usize(0)), t_u8()));
+  _check(&between, LINUX, "16/8 @0,8,8");
+  _check(&between, MSVC, "16/8 @0,8,12");
+});
+test("a tail slice adds its alignment and no bytes", {
+  _check(&_record(_types2(t_u8(), t_slice(&t_i64()))), LINUX, "8/8 @0,8");
+  _check(&_record(_types2(t_u8(), t_slice(&t_i64()))), I686, "4/4 @0,4");
+});
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+test("the tag is four bytes and the payload follows its own alignment", {
+  _check(&_option(t_bool()), LINUX, "8/4 @0,4");
+  _check(&_option(t_i64()), LINUX, "16/8 @0,8");
+  _check(&_option(t_i64()), I686, "12/4 @0,4");
+  _check(&_option(_record(_types2(t_bool(), t_i16()))), LINUX, "8/4 @0,4");
+  // An `Option(f64)` in a payload: the inner union's alignment reaches the outer.
+  _check(&_option(_record(_types2(t_u8(), _option(t_f64())))), LINUX, "32/8 @0,8");
+});
+test("an enum of unit payloads is its tag", {
+  _check(&_option(t_unit()), LINUX, "4/4 @0");
+  _check(&_option(t_unit()), MSVC, "4/4 @0");
+});
+test("an enum folded into its payload's pointer is that pointer", {
+  _check(&_option(t_ptr(&t_i32())), LINUX, "8/8");
+  _check(&_option(t_ptr(&t_i32())), WASI, "4/4");
+});
+test("a discriminant outside int and unsigned int widens the tag, not on the MSVC ABI", {
+  wide := _enum_of(_types1(t_u8()), i64(1), i64(5000000000), false);
+  _check(&wide, LINUX, "16/8 @0,8");
+  _check(&wide, WASI, "16/8 @0,8");
+  _check(&wide, I686, "12/4 @0,8");
+  _check(&wide, MSVC, "8/4 @0,4");
+  kind := (fn(a : i64, b : i64) -> ScalarKind)({
+    mut(ds) := ArrayList(i64).new();
+    ds.push(a);
+    ds.push(b);
+    tag_kind(&ds)
+  });
+  assert(kind(i64(0), i64(4294967295)) == ScalarKind.Tag(wide : false), "u32 max fits unsigned int");
+  assert(kind(i64(-1), i64(2147483647)) == ScalarKind.Tag(wide : false), "int fits");
+  assert(kind(i64(-1), i64(2147483648)) == ScalarKind.Tag(wide : true), "negative and above int");
+  assert(kind(i64(0), i64(-2147483649)) == ScalarKind.Tag(wide : true), "below int");
+});
+// ---------------------------------------------------------------------------
+// Handles, blocks and frames
+// ---------------------------------------------------------------------------
+test("a ref struct is a pointer to a block that starts with the count header", {
+  cell := _struct_of("lt_cell", _types1(t_i64()), true, false);
+  _check(&cell, LINUX, "8/8");
+  _check_shape(&declared_shape(&cell), LINUX, "16/8 @0,8");
+  small := _struct_of("lt_small", _types1(t_u8()), true, false);
+  _check_shape(&declared_shape(&small), LINUX, "12/4 @0,8");
+  node := _enum_of(_types1(t_i64()), i64(0), i64(1), true);
+  _check(&node, WASI, "4/4");
+  _check_shape(&declared_shape(&node), LINUX, "24/8 @0,8,16");
+});
+test("a newtype is its field", {
+  _check(&_struct_of("lt_nt", _types1(t_c_long()), false, true), MSVC, "4/4");
+});
+test("the future interface and the dyn box", {
+  _check_shape(&future_interface_shape(&t_unit()), LINUX, "48/8 @0,8,16,24,32,40");
+  _check_shape(&future_interface_shape(&t_i64()), WASI, "32/8 @0,8,12,16,20,24");
+  _check_shape(&dyn_box_shape(&t_i64()), LINUX, "16/8 @0,8");
+  _check_shape(&dyn_box_shape(&t_unit()), LINUX, "8/4 @0");
+});
+test("a generator's frame is known once codegen registered it", {
+  frame := _struct_of("lt_gen", _types0(), false, false);
+  note_gen_struct(&`lt_gen`);
+  _check(&frame, LINUX, "the frame of lt_gen is not laid out yet");
+  mut(fields) := ArrayList(RuntimeStructField).new();
+  fields.push(RuntimeStructField(label : `__yo_fs`, ty : t_u8()));
+  fields.push(RuntimeStructField(label : `var_1`, ty : t_i32()));
+  register_gen_frame_fields(&`lt_gen`, fields);
+  _check(&frame, LINUX, "8/4 @0,4");
+});
+// ---------------------------------------------------------------------------
+// No answer
+// ---------------------------------------------------------------------------
+test("what the C compiler lays out has no layout here", {
+  stat := t_extern_opaque(&`Stat`, &`struct stat`);
+  _check(&stat, LINUX, "struct stat is laid out by the C compiler");
+  _check(&_record(_types2(t_u8(), stat)), LINUX, "struct stat is laid out by the C compiler");
+  // A pointer to one is a pointer.
+  _check(&t_ptr(&t_extern_opaque(&`Stat`, &`struct stat`)), LINUX, "8/8");
+  adopted := _struct_of("lt_color", _types1(t_u8()), false, false);
+  register_adopted_extern_c_type(&`lt_color`, &`Color`, &`<raylib.h>`);
+  _check(&adopted, LINUX, "Color is laid out by <raylib.h>");
+});
+test("an open type has no layout, a resolved one its resolution's", {
+  t := t_some_t(&`T`, usize(0));
+  _check(&t, LINUX, "the type variable T is open");
+  _check(&t_with_resolution(&t, &t_i64()), LINUX, "8/8");
+  _check(&t_array_var(&t_i32(), &`N`), LINUX, "the length N is an open variable");
+});
+test("an array too large for the address space is an error, not a wrapped size", {
+  _check(&t_array(&t_i64(), usize(4611686018427387904)), LINUX, "4611686018427387904 elements of 8 bytes do not fit the address space");
+});

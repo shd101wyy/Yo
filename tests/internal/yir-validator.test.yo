@@ -36,8 +36,9 @@
 { println } :: import("std/fmt");
 { assert } :: import("std/assert");
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
+{ BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../src/expr.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference, some_t_bounds_empty } :: import("../../src/types/definitions.yo");
-{ t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, t_extern_opaque, generate_some_type_id } :: import("../../src/types/creators.yo");
+{ t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, t_extern_opaque, t_dyn_simple, t_trait_simple, generate_some_type_id } :: import("../../src/types/creators.yo");
 { note_gen_struct, type_needs_drop, type_contains_rc_cell_or_move_only, set_type_lacks_copy_fn, set_move_only_nominal_fn, note_move_only_possible, mark_fnmut_capture_struct } :: import("../../src/types/utils.yo");
 {
   Body,
@@ -52,6 +53,7 @@
   LocalKind,
   Label,
   Step,
+  OwnKind,
   Operand,
   Callee,
   ClosureTrait,
@@ -1379,6 +1381,62 @@ test("yir validator: under V4 a reference to a refinement is the reference to wh
   refused := validate(&_refined(true), Phase.Built);
   assert((refused.len() > usize(0)) && _only(&refused, "V4"), "a `&usize` stored where a `&refine(bool, p)` is expected is not refused under V4");
 });
+/// `take :: (fn(a : from) -> unit)`: a temporary of type `to` gets a copy of
+/// `a`, or of what `steps` reach from it.
+_copies :: (fn(from : &TypeValue, steps : &ArrayList(Step), to : &TypeValue) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("take"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(30)));
+  a := b.add_local(LocalKind.Param, from, .Some(String.from("a")), &_tok(u32(1), u32(11)));
+  r := b.add_local(LocalKind.Temp, to, .None, &_tok(u32(2), u32(3)));
+  (mut(at) : u32) = b.place_of(a);
+  (mut(i) : usize) = usize(0);
+  while(i < steps.len(), i = (i + usize(1)), {
+    at = b.project(at, steps(i));
+  });
+  r_place := b.place_of(r);
+  b.assign(r_place, Rvalue.Use(operand : Operand.Copy(place : at)), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : r), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(12), &_tok(u32(4), u32(1))));
+  b.finish()
+});
+/// `Tuple(usize, second)`, with the names `a` and `b` for its fields or none.
+_tuple_of :: (fn(named : bool, second : &TypeValue) -> TypeValue)({
+  mut(names) := ArrayList(String).new();
+  names.push(String.from(if(named, "a", "")));
+  names.push(String.from(if(named, "b", "")));
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  fields.push(Rc.clone(second));
+  Rc.new(TypeValueNode.Tuple(shared_list(names), shared_list(fields)))
+});
+test("yir validator: under V4 the labels of a tuple are names, and its fields' types are what it is", {
+  none := ArrayList(Step).new();
+  found := validate(&_copies(&_tuple_of(false, &t_bool()), &none, &_tuple_of(true, &t_bool())), Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a `Tuple(usize, bool)` stored where a `Tuple(a : usize, b : bool)` is expected is refused");
+  refused := validate(&_copies(&_tuple_of(true, &t_usize()), &none, &_tuple_of(true, &t_bool())), Phase.Built);
+  assert((refused.len() > usize(0)) && _only(&refused, "V4"), "a tuple whose second field has another type, under the same labels, is not refused under V4");
+});
+/// The bare cell primitive over a `usize`, `__yo_cell(usize)` or its atomic
+/// twin.
+_bare_cell :: (fn(is_atomic : bool) -> TypeValue)({
+  name := String.from(if(is_atomic, BK_YO_ATOMIC_CELL, BK_YO_CELL));
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("*"));
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  args := fields.clone();
+  Rc.new(TypeValueNode.Struct(name.clone(), name.clone(), shared_list(labels), shared_list(fields), true, is_atomic, false, name, shared_list(args), false))
+});
+test("yir validator: `deref-own` goes through a bare cell primitive to its payload, by the handle its count is", {
+  mut(steps) := ArrayList(Step).new();
+  steps.push(Step.DerefRef(is_mut : false));
+  steps.push(Step.DerefOwn(handle : OwnKind.Rc));
+  found := validate(&_copies(&t_reference(&_bare_cell(false), false), &steps, &t_usize()), Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "the payload of a `__yo_cell(usize)` is refused");
+  refused := validate(&_copies(&t_reference(&_bare_cell(true), false), &steps, &t_usize()), Phase.Built);
+  assert((refused.len() > usize(0)) && _only(&refused, "V3"), "an atomic cell read through a `deref-own(Rc)` is not refused under V3");
+});
 /// `safe :: (fn(d : &refine(usize, p), requires(forall …)) -> unit)`, which
 /// cites a lemma: the three facts the body assumes and does not check, as
 /// rows. `how` 0: right; 1: the refinement is recorded as one that runs; 2:
@@ -1857,6 +1915,15 @@ test("yir validator: V4 takes C's conversion between a scalar and an extern C ty
   assert(_only(&validate(&_cast_of(CastKind.Foreign, &t_usize(), &t_bool()), Phase.Built), "V4"), "a foreign cast between two types the body knows is not refused under V4");
   assert(_only(&validate(&_cast_of(CastKind.Foreign, &pid, &t_unit()), Phase.Built), "V4"), "a foreign cast to a type that is no scalar is not refused under V4");
   assert(_only(&validate(&_cast_of(CastKind.IntToInt, &pid, &t_usize()), Phase.Built), "V4"), "an extern C type is taken for an integer");
+});
+test("yir validator: V4 takes `dyn(&v)` as a reference to the `Dyn` itself, and not to a reference to one", {
+  mut(traits) := ArrayList(TypeValue).new();
+  traits.push(t_trait_simple(&String.from("Tr")));
+  lent := t_reference(&t_dyn_simple(traits), false);
+  taken := validate(&_cast_of(CastKind.DynErase, &t_reference(&t_usize(), false), &lent), Phase.Built);
+  _print(&taken);
+  assert(taken.len() == usize(0), "`&usize` erased to `&Dyn(Tr)` is refused");
+  assert(_only(&validate(&_cast_of(CastKind.DynErase, &t_reference(&t_usize(), false), &t_reference(&lent, false)), Phase.Built), "V4"), "`&usize` erased to `&&Dyn(Tr)` is not refused under V4");
 });
 /// The `Copy` question as the evaluator answers it for one type of this
 /// file: `Pair` is plain data and is not `Copy`.

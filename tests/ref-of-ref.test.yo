@@ -955,3 +955,15 @@ test("a parameter over a reference to a static reference", {
   rr_static_all(&rr_g_int, &rr_g_foo);
   assert(io.await(rr_static_task(&rr_g_int, io)) == i32(15), "in a task, and kept in a future's frame");
 });
+// issues/fixed/2026-12-26-a-returned-reference-parameter-reads-as-a-reference-to-a-reference-after-it.md
+rr_static_pick :: (fn(x : &(_RrFoo, static), early : bool) -> &(_RrFoo, static))({
+  if(early, {
+    return(x);
+  });
+  assert(x.n == i32(8), "a field, after a `return` of the parameter");
+  x
+});
+test("a static reference parameter is still what it refers to after a return of it", {
+  assert(rr_static_pick(&rr_g_foo, true).n == i32(8), "returned early");
+  assert(rr_static_pick(&rr_g_foo, false).n == i32(8), "returned last");
+});

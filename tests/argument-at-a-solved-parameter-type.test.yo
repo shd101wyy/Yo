@@ -1,0 +1,1034 @@
+//! Every argument of a call is judged at its parameter's type, whether or not
+//! that type names a binder of the callee
+//! (issues/fixed/2026-12-25-a-parameter-built-over-a-type-variable-accepts-an-argument-of-any-type.md).
+//!
+//! A row is one parameter type over a binder `A` and one argument. It is
+//! called four ways: `g_` solves `A` from a later argument, `s_` as a static
+//! function of a type, `m_` as a method, and `t_` is the non-generic twin,
+//! `A` written `i32`. All four give one verdict. `u_` is the parameter alone,
+//! where nothing but this argument could solve `A`, and `c_` passes `A` as a
+//! `comptime(A) : Type` argument.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+Meters :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+Feet :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+// `T` is in no field: only the type argument tells two instances apart.
+Tag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : i32));
+Mark :: (fn(comptime(T) : Type) -> comptime(Type))(enum(At(n : i32), Off));
+Shape :: (fn(comptime(T) : Type) -> comptime(Type))(enum(X(v : T), Y));
+Sharp :: (fn(comptime(T) : Type) -> comptime(Type))(enum(X(v : T), Z));
+Get :: (fn(comptime(X) : Type) -> comptime(Trait))(trait(get : (fn(self : &Self) -> X)));
+GetsI32 :: struct(k : i32);
+impl(GetsI32, Get(i32)(get : (fn(self : &Self) -> i32)(self.k)));
+GetsBool :: struct(k : i32);
+impl(GetsBool, Get(bool)(get : (fn(self : &Self) -> bool)(true)));
+on_feet :: (fn(m : &Feet(i32)) -> i32)(m.v);
+on_meters :: (fn(m : &Meters(i32)) -> i32)(m.v);
+Host :: struct(k : i32);
+// Array constants of untyped elements: `BIG` does not fit an `i32`. (A method
+// refuses `SMALL` before a later `s : A`:
+// issues/2026-12-25-an-argument-that-takes-its-type-from-its-parameter-is-not-solved-by-the-other-arguments.md.)
+SMALL :: [1, 2];
+BIG :: [1, 3000000000];
+host :: (fn() -> Host)(Host(k : i32(1)));
+
+g_ref :: (fn(generic(A : Type), x : &Meters(A), s : A) -> usize)(usize(1));
+u_ref :: (fn(generic(A : Type), x : &Meters(A)) -> usize)(usize(1));
+c_ref :: (fn(comptime(A) : Type, x : &Meters(A)) -> usize)(usize(1));
+t_ref :: (fn(x : &Meters(i32)) -> usize)(usize(1));
+g_mut :: (fn(generic(A : Type), x : &mut Meters(A), s : A) -> usize)(usize(1));
+u_mut :: (fn(generic(A : Type), x : &mut Meters(A)) -> usize)(usize(1));
+c_mut :: (fn(comptime(A) : Type, x : &mut Meters(A)) -> usize)(usize(1));
+t_mut :: (fn(x : &mut Meters(i32)) -> usize)(usize(1));
+g_val :: (fn(generic(A : Type), x : Meters(A), s : A) -> usize)(usize(1));
+u_val :: (fn(generic(A : Type), x : Meters(A)) -> usize)(usize(1));
+c_val :: (fn(comptime(A) : Type, x : Meters(A)) -> usize)(usize(1));
+t_val :: (fn(x : Meters(i32)) -> usize)(usize(1));
+g_opt :: (fn(generic(A : Type), x : Option(A), s : A) -> usize)(usize(1));
+u_opt :: (fn(generic(A : Type), x : Option(A)) -> usize)(usize(1));
+c_opt :: (fn(comptime(A) : Type, x : Option(A)) -> usize)(usize(1));
+t_opt :: (fn(x : Option(i32)) -> usize)(usize(1));
+g_ropt :: (fn(generic(A : Type), x : &Option(A), s : A) -> usize)(usize(1));
+u_ropt :: (fn(generic(A : Type), x : &Option(A)) -> usize)(usize(1));
+c_ropt :: (fn(comptime(A) : Type, x : &Option(A)) -> usize)(usize(1));
+t_ropt :: (fn(x : &Option(i32)) -> usize)(usize(1));
+g_nest :: (fn(generic(A : Type), x : Option(Meters(A)), s : A) -> usize)(usize(1));
+u_nest :: (fn(generic(A : Type), x : Option(Meters(A))) -> usize)(usize(1));
+c_nest :: (fn(comptime(A) : Type, x : Option(Meters(A))) -> usize)(usize(1));
+t_nest :: (fn(x : Option(Meters(i32))) -> usize)(usize(1));
+g_list :: (fn(generic(A : Type), x : ArrayList(Option(A)), s : A) -> usize)(usize(1));
+u_list :: (fn(generic(A : Type), x : ArrayList(Option(A))) -> usize)(usize(1));
+c_list :: (fn(comptime(A) : Type, x : ArrayList(Option(A))) -> usize)(usize(1));
+t_list :: (fn(x : ArrayList(Option(i32))) -> usize)(usize(1));
+g_arr :: (fn(generic(A : Type), x : &Array(A, usize(2)), s : A) -> usize)(usize(1));
+u_arr :: (fn(generic(A : Type), x : &Array(A, usize(2))) -> usize)(usize(1));
+c_arr :: (fn(comptime(A) : Type, x : &Array(A, usize(2))) -> usize)(usize(1));
+t_arr :: (fn(x : &Array(i32, usize(2))) -> usize)(usize(1));
+g_slice :: (fn(generic(A : Type), x : &[A], s : A) -> usize)(usize(1));
+u_slice :: (fn(generic(A : Type), x : &[A]) -> usize)(usize(1));
+c_slice :: (fn(comptime(A) : Type, x : &[A]) -> usize)(usize(1));
+t_slice :: (fn(x : &[i32]) -> usize)(usize(1));
+g_tup :: (fn(generic(A : Type), x : Tuple(A, A), s : A) -> usize)(usize(1));
+u_tup :: (fn(generic(A : Type), x : Tuple(A, A)) -> usize)(usize(1));
+c_tup :: (fn(comptime(A) : Type, x : Tuple(A, A)) -> usize)(usize(1));
+t_tup :: (fn(x : Tuple(i32, i32)) -> usize)(usize(1));
+g_shape :: (fn(generic(A : Type), x : &Shape(A), s : A) -> usize)(usize(1));
+u_shape :: (fn(generic(A : Type), x : &Shape(A)) -> usize)(usize(1));
+c_shape :: (fn(comptime(A) : Type, x : &Shape(A)) -> usize)(usize(1));
+t_shape :: (fn(x : &Shape(i32)) -> usize)(usize(1));
+g_tag :: (fn(generic(A : Type), x : Tag(A), s : A) -> usize)(usize(1));
+u_tag :: (fn(generic(A : Type), x : Tag(A)) -> usize)(usize(1));
+c_tag :: (fn(comptime(A) : Type, x : Tag(A)) -> usize)(usize(1));
+t_tag :: (fn(x : Tag(i32)) -> usize)(usize(1));
+g_map :: (fn(generic(A : Type), x : HashMap(A, A), s : A) -> usize)(usize(1));
+u_map :: (fn(generic(A : Type), x : HashMap(A, A)) -> usize)(usize(1));
+c_map :: (fn(comptime(A) : Type, x : HashMap(A, A)) -> usize)(usize(1));
+t_map :: (fn(x : HashMap(i32, i32)) -> usize)(usize(1));
+g_fnp :: (fn(generic(A : Type), x : (fn(m : &Meters(A)) -> i32), s : A) -> usize)(usize(1));
+u_fnp :: (fn(generic(A : Type), x : (fn(m : &Meters(A)) -> i32)) -> usize)(usize(1));
+c_fnp :: (fn(comptime(A) : Type, x : (fn(m : &Meters(A)) -> i32)) -> usize)(usize(1));
+t_fnp :: (fn(x : (fn(m : &Meters(i32)) -> i32)) -> usize)(usize(1));
+g_iter :: (fn(generic(A : Type), x : Impl(Iterator(Item := A)), s : A) -> usize)(usize(1));
+u_iter :: (fn(generic(A : Type), x : Impl(Iterator(Item := A))) -> usize)(usize(1));
+c_iter :: (fn(comptime(A) : Type, x : Impl(Iterator(Item := A))) -> usize)(usize(1));
+t_iter :: (fn(x : Impl(Iterator(Item := i32))) -> usize)(usize(1));
+g_raw :: (fn(generic(A : Type), x : *Meters(A), s : A) -> usize)(usize(1));
+u_raw :: (fn(generic(A : Type), x : *Meters(A)) -> usize)(usize(1));
+c_raw :: (fn(comptime(A) : Type, x : *Meters(A)) -> usize)(usize(1));
+t_raw :: (fn(x : *Meters(i32)) -> usize)(usize(1));
+g_topt :: (fn(generic(A : Type), x : Option(Tag(A)), s : A) -> usize)(usize(1));
+u_topt :: (fn(generic(A : Type), x : Option(Tag(A))) -> usize)(usize(1));
+c_topt :: (fn(comptime(A) : Type, x : Option(Tag(A))) -> usize)(usize(1));
+t_topt :: (fn(x : Option(Tag(i32))) -> usize)(usize(1));
+g_tsl :: (fn(generic(A : Type), x : &[Tag(A)], s : A) -> usize)(usize(1));
+u_tsl :: (fn(generic(A : Type), x : &[Tag(A)]) -> usize)(usize(1));
+c_tsl :: (fn(comptime(A) : Type, x : &[Tag(A)]) -> usize)(usize(1));
+t_tsl :: (fn(x : &[Tag(i32)]) -> usize)(usize(1));
+g_mark :: (fn(generic(A : Type), x : Mark(A), s : A) -> usize)(usize(1));
+u_mark :: (fn(generic(A : Type), x : Mark(A)) -> usize)(usize(1));
+c_mark :: (fn(comptime(A) : Type, x : Mark(A)) -> usize)(usize(1));
+t_mark :: (fn(x : Mark(i32)) -> usize)(usize(1));
+g_mopt :: (fn(generic(A : Type), x : Mark(Option(A)), s : A) -> usize)(usize(1));
+u_mopt :: (fn(generic(A : Type), x : Mark(Option(A))) -> usize)(usize(1));
+c_mopt :: (fn(comptime(A) : Type, x : Mark(Option(A))) -> usize)(usize(1));
+t_mopt :: (fn(x : Mark(Option(i32))) -> usize)(usize(1));
+g_num :: (fn(generic(A : Type), x : Array(A, usize(2)), s : A) -> usize)(usize(1));
+u_num :: (fn(generic(A : Type), x : Array(A, usize(2))) -> usize)(usize(1));
+c_num :: (fn(comptime(A) : Type, x : Array(A, usize(2))) -> usize)(usize(1));
+t_num :: (fn(x : Array(i32, usize(2))) -> usize)(usize(1));
+impl(
+  Host,
+  s_ref : (fn(generic(A : Type), x : &Meters(A), s : A) -> usize)(usize(1)),
+  s_mut : (fn(generic(A : Type), x : &mut Meters(A), s : A) -> usize)(usize(1)),
+  s_val : (fn(generic(A : Type), x : Meters(A), s : A) -> usize)(usize(1)),
+  s_opt : (fn(generic(A : Type), x : Option(A), s : A) -> usize)(usize(1)),
+  s_ropt : (fn(generic(A : Type), x : &Option(A), s : A) -> usize)(usize(1)),
+  s_nest : (fn(generic(A : Type), x : Option(Meters(A)), s : A) -> usize)(usize(1)),
+  s_list : (fn(generic(A : Type), x : ArrayList(Option(A)), s : A) -> usize)(usize(1)),
+  s_arr : (fn(generic(A : Type), x : &Array(A, usize(2)), s : A) -> usize)(usize(1)),
+  s_slice : (fn(generic(A : Type), x : &[A], s : A) -> usize)(usize(1)),
+  s_tup : (fn(generic(A : Type), x : Tuple(A, A), s : A) -> usize)(usize(1)),
+  s_shape : (fn(generic(A : Type), x : &Shape(A), s : A) -> usize)(usize(1)),
+  s_tag : (fn(generic(A : Type), x : Tag(A), s : A) -> usize)(usize(1)),
+  s_map : (fn(generic(A : Type), x : HashMap(A, A), s : A) -> usize)(usize(1)),
+  s_fnp : (fn(generic(A : Type), x : (fn(m : &Meters(A)) -> i32), s : A) -> usize)(usize(1)),
+  s_iter : (fn(generic(A : Type), x : Impl(Iterator(Item := A)), s : A) -> usize)(usize(1)),
+  s_raw : (fn(generic(A : Type), x : *Meters(A), s : A) -> usize)(usize(1)),
+  s_topt : (fn(generic(A : Type), x : Option(Tag(A)), s : A) -> usize)(usize(1)),
+  s_tsl : (fn(generic(A : Type), x : &[Tag(A)], s : A) -> usize)(usize(1)),
+  s_mark : (fn(generic(A : Type), x : Mark(A), s : A) -> usize)(usize(1)),
+  s_mopt : (fn(generic(A : Type), x : Mark(Option(A)), s : A) -> usize)(usize(1)),
+  s_num : (fn(generic(A : Type), x : Array(A, usize(2)), s : A) -> usize)(usize(1)),
+  m_ref : (fn(generic(A : Type), self : &Self, x : &Meters(A), s : A) -> usize)(usize(1)),
+  m_mut : (fn(generic(A : Type), self : &Self, x : &mut Meters(A), s : A) -> usize)(usize(1)),
+  m_val : (fn(generic(A : Type), self : &Self, x : Meters(A), s : A) -> usize)(usize(1)),
+  m_opt : (fn(generic(A : Type), self : &Self, x : Option(A), s : A) -> usize)(usize(1)),
+  m_ropt : (fn(generic(A : Type), self : &Self, x : &Option(A), s : A) -> usize)(usize(1)),
+  m_nest : (fn(generic(A : Type), self : &Self, x : Option(Meters(A)), s : A) -> usize)(usize(1)),
+  m_list : (fn(generic(A : Type), self : &Self, x : ArrayList(Option(A)), s : A) -> usize)(usize(1)),
+  m_arr : (fn(generic(A : Type), self : &Self, x : &Array(A, usize(2)), s : A) -> usize)(usize(1)),
+  m_slice : (fn(generic(A : Type), self : &Self, x : &[A], s : A) -> usize)(usize(1)),
+  m_tup : (fn(generic(A : Type), self : &Self, x : Tuple(A, A), s : A) -> usize)(usize(1)),
+  m_shape : (fn(generic(A : Type), self : &Self, x : &Shape(A), s : A) -> usize)(usize(1)),
+  m_tag : (fn(generic(A : Type), self : &Self, x : Tag(A), s : A) -> usize)(usize(1)),
+  m_map : (fn(generic(A : Type), self : &Self, x : HashMap(A, A), s : A) -> usize)(usize(1)),
+  m_fnp : (fn(generic(A : Type), self : &Self, x : (fn(m : &Meters(A)) -> i32), s : A) -> usize)(usize(1)),
+  m_iter : (fn(generic(A : Type), self : &Self, x : Impl(Iterator(Item := A)), s : A) -> usize)(usize(1)),
+  m_raw : (fn(generic(A : Type), self : &Self, x : *Meters(A), s : A) -> usize)(usize(1)),
+  m_topt : (fn(generic(A : Type), self : &Self, x : Option(Tag(A)), s : A) -> usize)(usize(1)),
+  m_tsl : (fn(generic(A : Type), self : &Self, x : &[Tag(A)], s : A) -> usize)(usize(1)),
+  m_mark : (fn(generic(A : Type), self : &Self, x : Mark(A), s : A) -> usize)(usize(1)),
+  m_mopt : (fn(generic(A : Type), self : &Self, x : Mark(Option(A)), s : A) -> usize)(usize(1)),
+  m_num : (fn(generic(A : Type), self : &Self, x : Array(A, usize(2)), s : A) -> usize)(usize(1))
+);
+// `&x` at `&Meters(A)`, `x := Feet(i32)(v : i32(3))`
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  g_ref(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  u_ref(&x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  c_ref(i32, &x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  Host.s_ref(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  host().m_ref(&x, i32(1));
+}, "Cannot unify incompatible struct types");
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  t_ref(&x);
+}, "Cannot unify incompatible types");
+// `&x` at `&Meters(A)`, `x := i32(3)`
+comptime_expect_error({
+  x := i32(3);
+  g_ref(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(3);
+  u_ref(&x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(3);
+  c_ref(i32, &x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(3);
+  Host.s_ref(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(3);
+  host().m_ref(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(3);
+  t_ref(&x);
+}, "Cannot unify incompatible types");
+// `&mut x` at `&mut Meters(A)`, `(mut(x) : Feet(i32)) = Feet(i32)(v : i32(3))`
+comptime_expect_error({
+  (mut(x) : Feet(i32)) = Feet(i32)(v : i32(3));
+  g_mut(&mut x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  (mut(x) : Feet(i32)) = Feet(i32)(v : i32(3));
+  u_mut(&mut x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  (mut(x) : Feet(i32)) = Feet(i32)(v : i32(3));
+  c_mut(i32, &mut x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  (mut(x) : Feet(i32)) = Feet(i32)(v : i32(3));
+  Host.s_mut(&mut x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  (mut(x) : Feet(i32)) = Feet(i32)(v : i32(3));
+  host().m_mut(&mut x, i32(1));
+}, "Cannot unify incompatible struct types");
+comptime_expect_error({
+  (mut(x) : Feet(i32)) = Feet(i32)(v : i32(3));
+  t_mut(&mut x);
+}, "Cannot unify incompatible types");
+// `Feet(i32)(v : i32(3))` at `Meters(A)`
+comptime_expect_error(g_val(Feet(i32)(v : i32(3)), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_val(Feet(i32)(v : i32(3))), "Cannot unify incompatible types");
+comptime_expect_error(c_val(i32, Feet(i32)(v : i32(3))), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_val(Feet(i32)(v : i32(3)), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_val(Feet(i32)(v : i32(3)), i32(1)), "Cannot unify incompatible struct types");
+comptime_expect_error(t_val(Feet(i32)(v : i32(3))), "Cannot unify incompatible types");
+// `i32(3)` at `Meters(A)`
+comptime_expect_error(g_val(i32(3), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_val(i32(3)), "Cannot unify incompatible types");
+comptime_expect_error(c_val(i32, i32(3)), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_val(i32(3), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_val(i32(3), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_val(i32(3)), "Cannot unify incompatible types");
+// `3` at `Meters(A)`
+comptime_expect_error(g_val(3, i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_val(3), "Cannot unify incompatible types");
+comptime_expect_error(c_val(i32, 3), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_val(3, i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_val(3, i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_val(3), "Cannot unify incompatible types");
+// `()` at `Meters(A)`
+comptime_expect_error(g_val((), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_val(()), "Cannot unify incompatible types");
+comptime_expect_error(c_val(i32, ()), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_val((), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_val((), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_val(()), "Cannot unify incompatible types");
+// `i32(1)` at `Option(A)`
+comptime_expect_error(g_opt(i32(1), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_opt(i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(c_opt(i32, i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_opt(i32(1), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_opt(i32(1), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_opt(i32(1)), "Cannot unify incompatible types");
+// `1` at `Option(A)`
+comptime_expect_error(g_opt(1, i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_opt(1), "Cannot unify incompatible types");
+comptime_expect_error(c_opt(i32, 1), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_opt(1, i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_opt(1, i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_opt(1), "Cannot unify incompatible types");
+// `"x"` at `Option(A)`
+comptime_expect_error(g_opt("x", i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_opt("x"), "Cannot unify incompatible types");
+comptime_expect_error(c_opt(i32, "x"), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_opt("x", i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_opt("x", i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_opt("x"), "Cannot unify incompatible types");
+// `&x` at `&Option(A)`, `x := i32(1)`
+comptime_expect_error({
+  x := i32(1);
+  g_ropt(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  u_ropt(&x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  c_ropt(i32, &x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  Host.s_ropt(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  host().m_ropt(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  t_ropt(&x);
+}, "Cannot unify incompatible types");
+// `Option(Feet(i32)).Some(Feet(i32)(v : i32(3)))` at `Option(Meters(A))`
+comptime_expect_error(g_nest(Option(Feet(i32)).Some(Feet(i32)(v : i32(3))), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_nest(Option(Feet(i32)).Some(Feet(i32)(v : i32(3)))), "Cannot unify incompatible types");
+comptime_expect_error(c_nest(i32, Option(Feet(i32)).Some(Feet(i32)(v : i32(3)))), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_nest(Option(Feet(i32)).Some(Feet(i32)(v : i32(3))), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_nest(Option(Feet(i32)).Some(Feet(i32)(v : i32(3))), i32(1)), "Cannot unify incompatible struct types");
+comptime_expect_error(t_nest(Option(Feet(i32)).Some(Feet(i32)(v : i32(3)))), "Cannot unify incompatible types");
+// `ArrayList(i32).new()` at `ArrayList(Option(A))`
+comptime_expect_error(g_list(ArrayList(i32).new(), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_list(ArrayList(i32).new()), "Cannot unify incompatible types");
+comptime_expect_error(c_list(i32, ArrayList(i32).new()), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_list(ArrayList(i32).new(), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_list(ArrayList(i32).new(), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_list(ArrayList(i32).new()), "Cannot unify incompatible types");
+// `ArrayList(Option(bool)).new()` at `ArrayList(Option(A))`
+comptime_expect_error(g_list(ArrayList(Option(bool)).new(), i32(1)), "Incompatible types for generic parameter");
+comptime_expect_error(c_list(i32, ArrayList(Option(bool)).new()), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_list(ArrayList(Option(bool)).new(), i32(1)), "Incompatible types for generic parameter");
+comptime_expect_error(host().m_list(ArrayList(Option(bool)).new(), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_list(ArrayList(Option(bool)).new()), "Cannot unify incompatible types");
+// `&x` at `&Array(A, usize(2))`, `x := i32(1)`
+comptime_expect_error({
+  x := i32(1);
+  g_arr(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  u_arr(&x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  c_arr(i32, &x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  Host.s_arr(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  host().m_arr(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  t_arr(&x);
+}, "Cannot unify incompatible types");
+// `&x` at `&Array(A, usize(2))`, `x := Array(i32, usize(3))(i32(1), i32(2), i32(3))`
+comptime_expect_error({
+  x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+  g_arr(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+  u_arr(&x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+  c_arr(i32, &x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+  Host.s_arr(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+  host().m_arr(&x, i32(1));
+}, "Type mismatch for parameter");
+comptime_expect_error({
+  x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+  t_arr(&x);
+}, "Cannot unify incompatible types");
+// `&x` at `&[A]`, `x := i32(1)`
+comptime_expect_error({
+  x := i32(1);
+  g_slice(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  u_slice(&x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  c_slice(i32, &x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  Host.s_slice(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  host().m_slice(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  t_slice(&x);
+}, "Cannot unify incompatible types");
+// `&x` at `&[A]`, `x := Array(i32, usize(3))(i32(1), i32(2), i32(3))`
+comptime_expect_error({
+  x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+  g_slice(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+  u_slice(&x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+  c_slice(i32, &x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+  Host.s_slice(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+  host().m_slice(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+  t_slice(&x);
+}, "Cannot unify incompatible types");
+// `&x` at `&[A]`, `x := ArrayList(i32).new()`
+comptime_expect_error({
+  x := ArrayList(i32).new();
+  g_slice(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := ArrayList(i32).new();
+  u_slice(&x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := ArrayList(i32).new();
+  c_slice(i32, &x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := ArrayList(i32).new();
+  Host.s_slice(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := ArrayList(i32).new();
+  host().m_slice(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := ArrayList(i32).new();
+  t_slice(&x);
+}, "Cannot unify incompatible types");
+// `"abc"` at `&[A]`
+comptime_expect_error(g_slice("abc", i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_slice("abc"), "Cannot unify incompatible types");
+comptime_expect_error(c_slice(i32, "abc"), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_slice("abc", i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_slice("abc", i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_slice("abc"), "Cannot unify incompatible types");
+// `(i32(1), true)` at `Tuple(A, A)`
+comptime_expect_error(g_tup((i32(1), true), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_tup((i32(1), true)), "Cannot unify incompatible types");
+comptime_expect_error(c_tup(i32, (i32(1), true)), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_tup((i32(1), true), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_tup((i32(1), true), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_tup((i32(1), true)), "Cannot unify incompatible types");
+// `i32(1)` at `Tuple(A, A)`
+comptime_expect_error(g_tup(i32(1), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_tup(i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(c_tup(i32, i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_tup(i32(1), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_tup(i32(1), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_tup(i32(1)), "Cannot unify incompatible types");
+// `&x` at `&Shape(A)`, `x := Sharp(i32).X(i32(1))`
+comptime_expect_error({
+  x := Sharp(i32).X(i32(1));
+  g_shape(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Sharp(i32).X(i32(1));
+  u_shape(&x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Sharp(i32).X(i32(1));
+  c_shape(i32, &x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Sharp(i32).X(i32(1));
+  Host.s_shape(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Sharp(i32).X(i32(1));
+  host().m_shape(&x, i32(1));
+}, "Cannot unify incompatible enum types");
+comptime_expect_error({
+  x := Sharp(i32).X(i32(1));
+  t_shape(&x);
+}, "Cannot unify incompatible types");
+// `&x` at `&Shape(A)`, `x := i32(1)`
+comptime_expect_error({
+  x := i32(1);
+  g_shape(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  u_shape(&x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  c_shape(i32, &x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  Host.s_shape(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  host().m_shape(&x, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := i32(1);
+  t_shape(&x);
+}, "Cannot unify incompatible types");
+// `Tag(bool)(n : i32(1))` at `Tag(A)`
+comptime_expect_error(g_tag(Tag(bool)(n : i32(1)), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(c_tag(i32, Tag(bool)(n : i32(1))), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_tag(Tag(bool)(n : i32(1)), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_tag(Tag(bool)(n : i32(1)), i32(1)), "Type mismatch for parameter");
+comptime_expect_error(t_tag(Tag(bool)(n : i32(1))), "Cannot unify incompatible types");
+// `Option(Tag(bool)).Some(Tag(bool)(n : i32(1)))` at `Option(Tag(A))`
+comptime_expect_error(g_topt(Option(Tag(bool)).Some(Tag(bool)(n : i32(1))), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(c_topt(i32, Option(Tag(bool)).Some(Tag(bool)(n : i32(1)))), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_topt(Option(Tag(bool)).Some(Tag(bool)(n : i32(1))), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_topt(Option(Tag(bool)).Some(Tag(bool)(n : i32(1))), i32(1)), "Type mismatch for parameter");
+comptime_expect_error(t_topt(Option(Tag(bool)).Some(Tag(bool)(n : i32(1)))), "Cannot unify incompatible types");
+// `x.as_slice()` at `&[Tag(A)]`, `x := ArrayList(Tag(bool)).new()`
+comptime_expect_error({
+  x := ArrayList(Tag(bool)).new();
+  g_tsl(x.as_slice(), i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := ArrayList(Tag(bool)).new();
+  c_tsl(i32, x.as_slice());
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := ArrayList(Tag(bool)).new();
+  Host.s_tsl(x.as_slice(), i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := ArrayList(Tag(bool)).new();
+  host().m_tsl(x.as_slice(), i32(1));
+}, "Type mismatch for parameter");
+comptime_expect_error({
+  x := ArrayList(Tag(bool)).new();
+  t_tsl(x.as_slice());
+}, "Cannot unify incompatible types");
+// `Mark(bool).At(i32(1))` at `Mark(A)`
+comptime_expect_error(g_mark(Mark(bool).At(i32(1)), i32(1)), "Incompatible types for generic parameter");
+comptime_expect_error(c_mark(i32, Mark(bool).At(i32(1))), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_mark(Mark(bool).At(i32(1)), i32(1)), "Incompatible types for generic parameter");
+comptime_expect_error(host().m_mark(Mark(bool).At(i32(1)), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_mark(Mark(bool).At(i32(1))), "Cannot unify incompatible types");
+// `Mark(Option(bool)).At(i32(1))` at `Mark(Option(A))`
+comptime_expect_error(g_mopt(Mark(Option(bool)).At(i32(1)), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(c_mopt(i32, Mark(Option(bool)).At(i32(1))), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_mopt(Mark(Option(bool)).At(i32(1)), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_mopt(Mark(Option(bool)).At(i32(1)), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_mopt(Mark(Option(bool)).At(i32(1))), "Cannot unify incompatible types");
+// `addr_of(x)` at `*Meters(A)`, `x := Feet(i32)(v : i32(3))`
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  unsafe(g_raw(addr_of(x), i32(1)));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  unsafe(u_raw(addr_of(x)));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  unsafe(c_raw(i32, addr_of(x)));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  unsafe(Host.s_raw(addr_of(x), i32(1)));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  unsafe(host().m_raw(addr_of(x), i32(1)));
+}, "Cannot unify incompatible struct types");
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  unsafe(t_raw(addr_of(x)));
+}, "Cannot unify incompatible types");
+// `addr_of(x)` at `*Meters(A)`, `(x : i32) = i32(3)`
+comptime_expect_error({
+  (x : i32) = i32(3);
+  unsafe(g_raw(addr_of(x), i32(1)));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  (x : i32) = i32(3);
+  unsafe(u_raw(addr_of(x)));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  (x : i32) = i32(3);
+  unsafe(c_raw(i32, addr_of(x)));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  (x : i32) = i32(3);
+  unsafe(Host.s_raw(addr_of(x), i32(1)));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  (x : i32) = i32(3);
+  unsafe(host().m_raw(addr_of(x), i32(1)));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  (x : i32) = i32(3);
+  unsafe(t_raw(addr_of(x)));
+}, "Cannot unify incompatible types");
+// `HashMap(i32, bool).new()` at `HashMap(A, A)`
+comptime_expect_error(g_map(HashMap(i32, bool).new(), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_map(HashMap(i32, bool).new()), "Cannot unify incompatible types");
+comptime_expect_error(c_map(i32, HashMap(i32, bool).new()), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_map(HashMap(i32, bool).new(), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_map(HashMap(i32, bool).new(), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_map(HashMap(i32, bool).new()), "Cannot unify incompatible types");
+// `on_feet` at `(fn(m : &Meters(A)) -> i32)`
+comptime_expect_error(g_fnp(on_feet, i32(1)), "Incompatible types");
+comptime_expect_error(u_fnp(on_feet), "Incompatible types");
+comptime_expect_error(c_fnp(i32, on_feet), "Incompatible types");
+comptime_expect_error(Host.s_fnp(on_feet, i32(1)), "Incompatible types");
+comptime_expect_error(host().m_fnp(on_feet, i32(1)), "Cannot unify incompatible struct types");
+comptime_expect_error(t_fnp(on_feet), "Incompatible types");
+// `x.into_iter()` at `Impl(Iterator(Item := A))`, `x := ArrayList(bool).new()`
+comptime_expect_error({
+  x := ArrayList(bool).new();
+  g_iter(x.into_iter(), i32(1));
+}, "does not implement required trait");
+comptime_expect_error({
+  x := ArrayList(bool).new();
+  c_iter(i32, x.into_iter());
+}, "does not implement required trait");
+comptime_expect_error({
+  x := ArrayList(bool).new();
+  Host.s_iter(x.into_iter(), i32(1));
+}, "does not implement required trait");
+comptime_expect_error({
+  x := ArrayList(bool).new();
+  host().m_iter(x.into_iter(), i32(1));
+}, "does not implement required trait");
+comptime_expect_error({
+  x := ArrayList(bool).new();
+  t_iter(x.into_iter());
+}, "does not implement required trait");
+// `.Some("x")` at `Option(A)`
+comptime_expect_error(g_opt(.Some("x"), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(c_opt(i32, .Some("x")), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_opt(.Some("x"), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_opt(.Some("x"), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(t_opt(.Some("x")), "Incompatible types for field");
+// `BIG` at `Array(A, usize(2))`
+comptime_expect_error(g_num(BIG, i32(1)), "does not fit in i32");
+comptime_expect_error(c_num(i32, BIG), "does not fit in i32");
+comptime_expect_error(Host.s_num(BIG, i32(1)), "does not fit in i32");
+comptime_expect_error(host().m_num(BIG, i32(1)), "Type mismatch for parameter");
+comptime_expect_error(t_num(BIG), "does not fit in i32");
+// `Array(i32, usize(3))(i32(1), i32(2), i32(3))` at `Array(A, usize(2))`
+comptime_expect_error(g_num(Array(i32, usize(3))(i32(1), i32(2), i32(3)), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(u_num(Array(i32, usize(3))(i32(1), i32(2), i32(3))), "Cannot unify incompatible types");
+comptime_expect_error(c_num(i32, Array(i32, usize(3))(i32(1), i32(2), i32(3))), "Cannot unify incompatible types");
+comptime_expect_error(Host.s_num(Array(i32, usize(3))(i32(1), i32(2), i32(3)), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(host().m_num(Array(i32, usize(3))(i32(1), i32(2), i32(3)), i32(1)), "Type mismatch for parameter");
+comptime_expect_error(t_num(Array(i32, usize(3))(i32(1), i32(2), i32(3))), "Cannot unify incompatible types");
+// A type passed as a value, and a binder solved by hand.
+c_bare :: (fn(comptime(A) : Type, x : A) -> usize)(usize(1));
+comptime_expect_error(c_bare(i32, true), "Cannot unify incompatible types");
+comptime_expect_error(c_bare(true, i32(1)), "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Meters(bool)(v : true);
+  u_ref(generic(i32), &x);
+}, "Incompatible types for generic parameter");
+// A compile-time result: every argument was free of a check.
+ct_len :: (fn(comptime(n) : usize) -> comptime(usize))(n);
+ct_opt :: (fn(comptime(A) : Type, comptime(x) : Option(A)) -> comptime(usize))(usize(1));
+ct_val :: (fn(generic(A : Type), comptime(x) : Meters(A)) -> comptime(usize))(usize(1));
+comptime_expect_error(ct_len(true), "Cannot unify incompatible types");
+comptime_expect_error(ct_opt(i32, i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(ct_val(Feet(i32)(v : i32(3))), "Cannot unify incompatible types");
+// The binder of the receiver's impl.
+Hold :: (fn(comptime(T) : Type) -> comptime(Type))(struct(k : T));
+impl(
+  generic(T : Type),
+  Hold(T),
+  take : (fn(self : &Self, m : &Meters(T)) -> usize)(usize(1)),
+  make : (fn(m : &Meters(T)) -> usize)(usize(1))
+);
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  Hold(i32)(k : i32(1)).take(&x);
+}, "Cannot unify incompatible struct types");
+comptime_expect_error({
+  x := Meters(bool)(v : true);
+  Hold(i32)(k : i32(1)).take(&x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  Hold(i32).make(&x);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  x := Meters(bool)(v : true);
+  Hold(i32).make(&x);
+}, "Cannot unify incompatible types");
+// A trait's generic method.
+Taker :: trait(tk : (fn(generic(A : Type), self : &Self, m : &Meters(A), s : A) -> usize));
+impl(Host, Taker(tk : (fn(generic(A : Type), self : &Self, m : &Meters(A), s : A) -> usize)(usize(1))));
+comptime_expect_error({
+  x := Feet(i32)(v : i32(3));
+  host().tk(&x, i32(1));
+}, "Cannot unify incompatible struct types");
+// `recur` is a call of the function it is in.
+count_down :: (fn(generic(A : Type), n : usize, m : &Meters(A), f : &Feet(A)) -> usize)(
+  cond((n == usize(0)) => usize(0), true => recur(n - usize(1), m, f))
+);
+comptime_expect_error({
+  swaps :: (fn(generic(A : Type), n : usize, m : &Meters(A), f : &Feet(A)) -> usize)(cond((n == usize(0)) => usize(0), true => recur(n - usize(1), f, f)));
+  m := Meters(i32)(v : i32(3));
+  f := Feet(i32)(v : i32(3));
+  swaps(usize(2), &m, &f);
+}, "Cannot unify incompatible");
+// A type constructor as a binder.
+hkt :: (fn(generic(F : (fn(comptime(T) : Type) -> comptime(Type)), A : Type), x : F(A), s : A) -> usize)(usize(1));
+comptime_expect_error(hkt(i32(3), i32(1)), "Cannot unify incompatible types");
+comptime_expect_error(hkt(Meters(bool)(v : true), i32(1)), "Incompatible types for generic parameter");
+// An associated type.
+Coll :: trait(Elem : Type);
+Bag :: struct(n : i32);
+impl(Bag, Coll(Elem : i32));
+assoc :: (fn(generic(C : Type), c : &C, x : Option(C.Elem), where(C <: Coll)) -> usize)(usize(1));
+comptime_expect_error({
+  b := Bag(n : i32(1));
+  assoc(&b, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  b := Bag(n : i32(1));
+  assoc(&b, Option(bool).Some(true));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  b := Bag(n : i32(1));
+  assoc(&b, .Some(true));
+}, "Cannot unify incompatible types");
+impl(
+  Host,
+  after : (fn(generic(C : Type), self : &Self, c : &C, x : Option(C.Elem), where(C <: Coll)) -> bool)(x.is_some()),
+  before : (fn(generic(C : Type), self : &Self, x : Option(C.Elem), c : &C, where(C <: Coll)) -> bool)(x.is_some())
+);
+Keep :: (fn(comptime(C) : Type) -> comptime(Type))(struct(c : C));
+impl(
+  generic(C : Type),
+  where(C <: Coll),
+  Keep(C),
+  put : (fn(self : &Self, x : Option(C.Elem)) -> bool)(x.is_some()),
+  put_static : (fn(x : Option(C.Elem)) -> bool)(x.is_some())
+);
+comptime_expect_error({
+  b := Bag(n : i32(1));
+  host().after(&b, i32(1));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  b := Bag(n : i32(1));
+  host().after(&b, Option(bool).Some(true));
+}, "Type mismatch for parameter");
+comptime_expect_error({
+  b := Bag(n : i32(1));
+  host().after(&b, .Some(true));
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  b := Bag(n : i32(1));
+  host().before(Option(bool).Some(true), &b);
+}, "Type mismatch for parameter");
+comptime_expect_error({
+  b := Bag(n : i32(1));
+  host().before(.Some(true), &b);
+}, "Cannot unify incompatible types");
+comptime_expect_error({
+  k := Keep(Bag)(c : Bag(n : i32(1)));
+  k.put(Option(bool).Some(true));
+}, "Type mismatch for parameter");
+comptime_expect_error({
+  k := Keep(Bag)(c : Bag(n : i32(1)));
+  k.put(.Some(true));
+}, "Cannot unify incompatible types");
+comptime_expect_error(Keep(Bag).put_static(Option(bool).Some(true)), "Cannot unify incompatible types");
+comptime_expect_error(Keep(Bag).put_static(.Some(true)), "Cannot unify incompatible types");
+// Nothing gives the binder a type.
+comptime_expect_error(u_opt(.None), "Cannot infer the type of this argument");
+// A constructor's compile-time parameter: an impl's value binder has the type
+// it declares.
+Grid :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(struct(cells : Array(T, N)));
+impl(generic(T : Type, N : usize), Grid(T, N), size : (fn(self : &Self) -> usize)(N));
+// The impl's `N : usize` says nothing of the `N : Type` it leads to.
+impl(generic(T : Type, N : usize), Grid(T, N), through : (fn(self : &Self) -> usize)(duo_of(i32(1), u8(2)).n));
+Duo :: (fn(comptime(T) : Type, comptime(N) : Type) -> comptime(Type))(struct(a : T, b : N, n : usize));
+duo_of :: (fn(generic(T : Type, N : Type), a : T, b : N) -> Duo(T, N))(Duo(T, N)(a : a, b : b, n : size_of(Duo(N, T))));
+Mode :: enum(Fast, Slow);
+Run :: (fn(comptime(T) : Type, comptime(M) : Mode) -> comptime(Type))(struct(v : T));
+impl(generic(T : Type, M : Mode), Run(T, M), one : (fn(self : &Self) -> usize)(usize(1)));
+comptime_expect_error(impl(generic(T : Type, B : bool), Grid(T, B), sized : (fn(self : &Self) -> usize)(usize(1))), "Cannot unify incompatible types");
+comptime_expect_error(impl(generic(T : Type, N : usize), Run(T, N), two : (fn(self : &Self) -> usize)(usize(1))), "Cannot unify incompatible types");
+
+test("an argument of the parameter's type is accepted", {
+  {
+    x := Meters(i32)(v : i32(3));
+    assert(g_ref(&x, i32(1)) == usize(1), "ref");
+    assert(u_ref(&x) == usize(1), "ref");
+    assert(c_ref(i32, &x) == usize(1), "ref");
+    assert(Host.s_ref(&x, i32(1)) == usize(1), "ref");
+    assert(host().m_ref(&x, i32(1)) == usize(1), "ref");
+    assert(t_ref(&x) == usize(1), "ref");
+  };
+  {
+    (mut(x) : Meters(i32)) = Meters(i32)(v : i32(3));
+    assert(g_mut(&mut x, i32(1)) == usize(1), "mut");
+    assert(u_mut(&mut x) == usize(1), "mut");
+    assert(c_mut(i32, &mut x) == usize(1), "mut");
+    assert(Host.s_mut(&mut x, i32(1)) == usize(1), "mut");
+    assert(host().m_mut(&mut x, i32(1)) == usize(1), "mut");
+    assert(t_mut(&mut x) == usize(1), "mut");
+  };
+  {
+    assert(g_val(Meters(i32)(v : i32(3)), i32(1)) == usize(1), "val");
+    assert(u_val(Meters(i32)(v : i32(3))) == usize(1), "val");
+    assert(c_val(i32, Meters(i32)(v : i32(3))) == usize(1), "val");
+    assert(Host.s_val(Meters(i32)(v : i32(3)), i32(1)) == usize(1), "val");
+    assert(host().m_val(Meters(i32)(v : i32(3)), i32(1)) == usize(1), "val");
+    assert(t_val(Meters(i32)(v : i32(3))) == usize(1), "val");
+  };
+  {
+    assert(g_opt(.Some(i32(1)), i32(1)) == usize(1), "opt");
+    assert(c_opt(i32, .Some(i32(1))) == usize(1), "opt");
+    assert(Host.s_opt(.Some(i32(1)), i32(1)) == usize(1), "opt");
+    assert(host().m_opt(.Some(i32(1)), i32(1)) == usize(1), "opt");
+    assert(t_opt(.Some(i32(1))) == usize(1), "opt");
+  };
+  {
+    assert(g_opt(.Some(1), i32(1)) == usize(1), "opt");
+    assert(c_opt(i32, .Some(1)) == usize(1), "opt");
+    assert(Host.s_opt(.Some(1), i32(1)) == usize(1), "opt");
+    assert(host().m_opt(.Some(1), i32(1)) == usize(1), "opt");
+    assert(t_opt(.Some(1)) == usize(1), "opt");
+  };
+  {
+    assert(g_opt(.None, i32(1)) == usize(1), "opt");
+    assert(c_opt(i32, .None) == usize(1), "opt");
+    assert(Host.s_opt(.None, i32(1)) == usize(1), "opt");
+    assert(host().m_opt(.None, i32(1)) == usize(1), "opt");
+    assert(t_opt(.None) == usize(1), "opt");
+  };
+  {
+    x := Option(i32).Some(i32(1));
+    assert(g_ropt(&x, i32(1)) == usize(1), "ropt");
+    assert(u_ropt(&x) == usize(1), "ropt");
+    assert(c_ropt(i32, &x) == usize(1), "ropt");
+    assert(Host.s_ropt(&x, i32(1)) == usize(1), "ropt");
+    assert(host().m_ropt(&x, i32(1)) == usize(1), "ropt");
+    assert(t_ropt(&x) == usize(1), "ropt");
+  };
+  {
+    assert(g_nest(.Some(Meters(i32)(v : i32(3))), i32(1)) == usize(1), "nest");
+    assert(c_nest(i32, .Some(Meters(i32)(v : i32(3)))) == usize(1), "nest");
+    assert(Host.s_nest(.Some(Meters(i32)(v : i32(3))), i32(1)) == usize(1), "nest");
+    assert(host().m_nest(.Some(Meters(i32)(v : i32(3))), i32(1)) == usize(1), "nest");
+    assert(t_nest(.Some(Meters(i32)(v : i32(3)))) == usize(1), "nest");
+  };
+  {
+    assert(g_list(ArrayList(Option(i32)).new(), i32(1)) == usize(1), "list");
+    assert(u_list(ArrayList(Option(i32)).new()) == usize(1), "list");
+    assert(c_list(i32, ArrayList(Option(i32)).new()) == usize(1), "list");
+    assert(Host.s_list(ArrayList(Option(i32)).new(), i32(1)) == usize(1), "list");
+    assert(host().m_list(ArrayList(Option(i32)).new(), i32(1)) == usize(1), "list");
+    assert(t_list(ArrayList(Option(i32)).new()) == usize(1), "list");
+  };
+  {
+    x := Array(i32, usize(2))(i32(1), i32(2));
+    assert(g_arr(&x, i32(1)) == usize(1), "arr");
+    assert(u_arr(&x) == usize(1), "arr");
+    assert(c_arr(i32, &x) == usize(1), "arr");
+    assert(Host.s_arr(&x, i32(1)) == usize(1), "arr");
+    assert(host().m_arr(&x, i32(1)) == usize(1), "arr");
+    assert(t_arr(&x) == usize(1), "arr");
+  };
+  {
+    x := Array(i32, usize(3))(i32(1), i32(2), i32(3));
+    assert(g_slice(unsize(&x), i32(1)) == usize(1), "slice");
+    assert(u_slice(unsize(&x)) == usize(1), "slice");
+    assert(c_slice(i32, unsize(&x)) == usize(1), "slice");
+    assert(Host.s_slice(unsize(&x), i32(1)) == usize(1), "slice");
+    assert(host().m_slice(unsize(&x), i32(1)) == usize(1), "slice");
+    assert(t_slice(unsize(&x)) == usize(1), "slice");
+  };
+  {
+    x := ArrayList(i32).new();
+    assert(g_slice(x.as_slice(), i32(1)) == usize(1), "slice");
+    assert(u_slice(x.as_slice()) == usize(1), "slice");
+    assert(c_slice(i32, x.as_slice()) == usize(1), "slice");
+    assert(Host.s_slice(x.as_slice(), i32(1)) == usize(1), "slice");
+    assert(host().m_slice(x.as_slice(), i32(1)) == usize(1), "slice");
+    assert(t_slice(x.as_slice()) == usize(1), "slice");
+  };
+  {
+    assert(g_tup((i32(1), i32(2)), i32(1)) == usize(1), "tup");
+    assert(u_tup((i32(1), i32(2))) == usize(1), "tup");
+    assert(c_tup(i32, (i32(1), i32(2))) == usize(1), "tup");
+    assert(Host.s_tup((i32(1), i32(2)), i32(1)) == usize(1), "tup");
+    assert(host().m_tup((i32(1), i32(2)), i32(1)) == usize(1), "tup");
+    assert(t_tup((i32(1), i32(2))) == usize(1), "tup");
+  };
+  {
+    x := Shape(i32).X(i32(1));
+    assert(g_shape(&x, i32(1)) == usize(1), "shape");
+    assert(u_shape(&x) == usize(1), "shape");
+    assert(c_shape(i32, &x) == usize(1), "shape");
+    assert(Host.s_shape(&x, i32(1)) == usize(1), "shape");
+    assert(host().m_shape(&x, i32(1)) == usize(1), "shape");
+    assert(t_shape(&x) == usize(1), "shape");
+  };
+  {
+    assert(g_tag(Tag(i32)(n : i32(1)), i32(1)) == usize(1), "tag");
+    assert(u_tag(Tag(i32)(n : i32(1))) == usize(1), "tag");
+    assert(c_tag(i32, Tag(i32)(n : i32(1))) == usize(1), "tag");
+    assert(Host.s_tag(Tag(i32)(n : i32(1)), i32(1)) == usize(1), "tag");
+    assert(host().m_tag(Tag(i32)(n : i32(1)), i32(1)) == usize(1), "tag");
+    assert(t_tag(Tag(i32)(n : i32(1))) == usize(1), "tag");
+  };
+  {
+    assert(g_map(HashMap(i32, i32).new(), i32(1)) == usize(1), "map");
+    assert(u_map(HashMap(i32, i32).new()) == usize(1), "map");
+    assert(c_map(i32, HashMap(i32, i32).new()) == usize(1), "map");
+    assert(Host.s_map(HashMap(i32, i32).new(), i32(1)) == usize(1), "map");
+    assert(host().m_map(HashMap(i32, i32).new(), i32(1)) == usize(1), "map");
+    assert(t_map(HashMap(i32, i32).new()) == usize(1), "map");
+  };
+  {
+    assert(g_topt(.Some(Tag(i32)(n : i32(1))), i32(1)) == usize(1), "topt");
+    assert(c_topt(i32, .Some(Tag(i32)(n : i32(1)))) == usize(1), "topt");
+    assert(Host.s_topt(.Some(Tag(i32)(n : i32(1))), i32(1)) == usize(1), "topt");
+    assert(host().m_topt(.Some(Tag(i32)(n : i32(1))), i32(1)) == usize(1), "topt");
+    assert(t_topt(.Some(Tag(i32)(n : i32(1)))) == usize(1), "topt");
+  };
+  {
+    x := ArrayList(Tag(i32)).new();
+    assert(g_tsl(x.as_slice(), i32(1)) == usize(1), "tsl");
+    assert(c_tsl(i32, x.as_slice()) == usize(1), "tsl");
+    assert(Host.s_tsl(x.as_slice(), i32(1)) == usize(1), "tsl");
+    assert(t_tsl(x.as_slice()) == usize(1), "tsl");
+  };
+  {
+    assert(g_mark(Mark(i32).At(i32(1)), i32(1)) == usize(1), "mark");
+    assert(u_mark(Mark(i32).At(i32(1))) == usize(1), "mark");
+    assert(c_mark(i32, Mark(i32).At(i32(1))) == usize(1), "mark");
+    assert(Host.s_mark(Mark(i32).At(i32(1)), i32(1)) == usize(1), "mark");
+    assert(host().m_mark(Mark(i32).At(i32(1)), i32(1)) == usize(1), "mark");
+    assert(t_mark(Mark(i32).At(i32(1))) == usize(1), "mark");
+  };
+  {
+    assert(g_mopt(Mark(Option(i32)).At(i32(1)), i32(1)) == usize(1), "mopt");
+    assert(u_mopt(Mark(Option(i32)).At(i32(1))) == usize(1), "mopt");
+    assert(c_mopt(i32, Mark(Option(i32)).At(i32(1))) == usize(1), "mopt");
+    assert(Host.s_mopt(Mark(Option(i32)).At(i32(1)), i32(1)) == usize(1), "mopt");
+    assert(host().m_mopt(Mark(Option(i32)).At(i32(1)), i32(1)) == usize(1), "mopt");
+    assert(t_mopt(Mark(Option(i32)).At(i32(1))) == usize(1), "mopt");
+  };
+  {
+    x := Meters(i32)(v : i32(3));
+    assert(unsafe(g_raw(addr_of(x), i32(1))) == usize(1), "raw");
+    assert(unsafe(u_raw(addr_of(x))) == usize(1), "raw");
+    assert(unsafe(c_raw(i32, addr_of(x))) == usize(1), "raw");
+    assert(unsafe(Host.s_raw(addr_of(x), i32(1))) == usize(1), "raw");
+    assert(unsafe(host().m_raw(addr_of(x), i32(1))) == usize(1), "raw");
+    assert(unsafe(t_raw(addr_of(x))) == usize(1), "raw");
+  };
+  {
+    assert(g_fnp(on_meters, i32(1)) == usize(1), "fnp");
+    assert(u_fnp(on_meters) == usize(1), "fnp");
+    assert(c_fnp(i32, on_meters) == usize(1), "fnp");
+    assert(Host.s_fnp(on_meters, i32(1)) == usize(1), "fnp");
+    assert(host().m_fnp(on_meters, i32(1)) == usize(1), "fnp");
+    assert(t_fnp(on_meters) == usize(1), "fnp");
+  };
+  {
+    x := ArrayList(i32).new();
+    assert(g_iter(x.into_iter(), i32(1)) == usize(1), "iter");
+  };
+  {
+    assert(g_num(SMALL, i32(1)) == usize(1), "num");
+    assert(c_num(i32, SMALL) == usize(1), "num");
+    assert(Host.s_num(SMALL, i32(1)) == usize(1), "num");
+    assert(t_num(SMALL) == usize(1), "num");
+  };
+});
+test("the other call routes accept their own types", {
+  m := Meters(i32)(v : i32(3));
+  f := Feet(i32)(v : i32(3));
+  comptime_assert(ct_len(usize(3)) == usize(3));
+  comptime_assert(ct_opt(i32, .Some(1)) == usize(1));
+  comptime_assert(ct_val(Meters(i32)(v : i32(3))) == usize(1));
+  assert(c_bare(u8, 200) == usize(1), "a literal at the type passed");
+  comptime_assert(Type.eq(Taker, Taker));
+  assert(u_ref(generic(i32), &m) == usize(1), "generic(...)");
+  h := Hold(i32)(k : i32(1));
+  assert(h.take(&m) == usize(1), "an impl's binder");
+  assert(Hold(i32).make(&m) == usize(1), "an impl's binder, static");
+  assert(host().tk(&m, i32(1)) == usize(1), "a trait's generic method");
+  assert(count_down(usize(2), &m, &f) == usize(0), "recur");
+  assert(hkt(Meters(i32)(v : i32(1)), i32(1)) == usize(1), "a constructor binder");
+  b := Bag(n : i32(1));
+  assert(assoc(&b, .Some(i32(1))) == usize(1), "an associated type");
+  assert(assoc(&b, .None) == usize(1), "an associated type, no payload");
+  assert(host().after(&b, .Some(i32(1))), "an associated type, a method");
+  assert(host().before(.Some(i32(1)), &b), "an associated type, solved by a later argument");
+  assert(!host().before(.None, &b), "an associated type, no payload, a method");
+  k := Keep(Bag)(c : Bag(n : i32(1)));
+  assert(k.put(.Some(i32(1))), "an associated type of the impl's binder");
+  assert(!k.put(.None), "an associated type of the impl's binder, no payload");
+  assert(Keep(Bag).put_static(Option(i32).Some(i32(1))), "an associated type of the impl's binder, static");
+  assert(Keep(Bag).put_static(.Some(1)), "an associated type of the impl's binder, a literal");
+  g := Grid(u8, usize(3))(cells : Array(u8, usize(3)).fill(u8(0)));
+  assert(g.size() == usize(3), "a value binder");
+  assert(g.through() == size_of(Duo(u8, i32)), "a type binder of the value binder's name");
+});

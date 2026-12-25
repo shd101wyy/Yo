@@ -67,7 +67,7 @@
 { is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
 { RefCell } :: import("std/sync/refcell");
 { Token } :: import("../../token.yo");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_transparent_node, ast_rewritten_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_transparent_node, ast_rewritten_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
 { EvalValue, is_unknown_val } :: import("../../value.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
@@ -115,7 +115,7 @@
   TypeArg
 } :: import("../../yir/body.yo");
 { place_type, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
-{ YirKind } :: import("./kinds.yo");
+{ AggregateForm, YirKind, runs_when_known, yir_kind_of_head } :: import("./kinds.yo");
 // ---------------------------------------------------------------------------
 // What a lowering is asked and what it answers
 // ---------------------------------------------------------------------------
@@ -2918,6 +2918,28 @@ lower_effect :: (
   _got := try(lower(lx, node, Want.Effect));
   .Ok(())
 });
+/// Whether `node`, whose value the evaluator knows, is code all the same: a
+/// head that runs whatever is known of it (`runs_when_known`). A closure
+/// literal is one where it captures something: its value is its function, and
+/// `{ t : &mut acc.total }() => …` lends a place. One that captures nothing
+/// touches none, and `&` of a literal is as the literal.
+_known_and_runs :: (fn(lx : &Lower, node : &AstExpr, info : &ExprInfo, ensures(!runs || !ast_expr_is_atom(node))) -> (runs : bool))({
+  (kind, args) := match(
+    node,
+    Rc(.FnCall(_, func, Rc(args), infix, _)) => (match(func, Rc(.Atom(_, tok)) => yir_kind_of_head(&tok.*.*.value.*, args.len(), infix.*).ok(), Rc(.FnCall(_, _, _, _, _)) => Option(YirKind).None), args.clone()),
+    Rc(.Atom(_, _)) => return(false)
+  );
+  match(
+    kind,
+    .Some(k) => cond(
+      // `&(literal)`: the literal is what runs.
+      (match(k, .Ref(_) => true, _ => false) && (args.len() == usize(1))) => !lowers_to_no_statement(lx, &args(usize(0))),
+      (k == YirKind.Aggregate(AggregateForm.Captures)) => match(&step_base(&info.ty()), Rc(.Struct({ field_types })) => (field_types.len() > usize(0)), _ => true),
+      true => runs_when_known(k)
+    ),
+    .None => false
+  )
+});
 /// Whether `node` lowers to no statement: a constant, an identifier, or a
 /// path of fields and dereferences from one that no record rewrote. Any
 /// other node is taken to lower to a statement. The answer is given before
@@ -2927,7 +2949,7 @@ lowers_to_no_statement :: (fn(lx : &Lower, node : &AstExpr, ensures(!free || exp
     expr_info_table_get(&lx.infos, ast_expr_id(node)),
     .Some(i) => cond(
       (expr_info_lowered_to(&i).is_some() || lookup_lowering(ast_expr_id(node)).is_some()) => false,
-      match(i.value(), .Some(v) => !is_unknown_val(&v), .None => false) => true,
+      match(i.value(), .Some(v) => !is_unknown_val(&v), .None => false) => !_known_and_runs(lx, node, &i),
       true => match(
         node,
         Rc(.Atom(_, _)) => true,

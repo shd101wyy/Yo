@@ -124,6 +124,9 @@ _ORDER :: "id :: (fn(x : i32) -> i32)({\n  x\n});\nadd :: (fn(a : i32, b : i32) 
 _METHODS :: "Counter :: struct(n : i32);\nimpl(\n  Counter,\n  peek : (fn(self : &Self) -> i32)({\n    self.n\n  }),\n  slot : (fn(self : &mut Self) -> &mut i32)({\n    &mut self.n\n  }),\n  into : (fn(self : Self) -> i32)({\n    self.n\n  })\n);\nimpl(Counter, Add(Counter)(Output : Counter, (+) : (fn(lhs : Self, rhs : Counter) -> Self)({\n  rhs\n})));\npeeked :: (fn(c : Counter) -> i32)({\n  c.peek()\n});\nthrough :: (fn(c : &Counter) -> i32)({\n  c.peek()\n});\nslotted :: (fn(c : &mut Counter) -> i32)({\n  c.slot().*\n});\nconsumed :: (fn(c : Counter) -> i32)({\n  c.into()\n});\nsum :: (fn(a : Counter, b : Counter) -> Counter)({\n  a + b\n});\n";
 /// A function value, an `Fn` closure lent, an `FnMut` closure lent two-phase, an `FnOnce` closure.
 _VALUES :: "echo :: (fn(x : i32) -> i32)({\n  x\n});\nthrough_value :: (fn(f : (fn(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nuse_value :: (fn(n : i32) -> i32)({\n  through_value(echo, n)\n});\nshared :: (fn(f : Impl(Fn(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nexclusive :: (fn(f : &mut Impl(FnMut(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nonce :: (fn(f : Impl(FnOnce(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nuse_shared :: (fn(n : i32) -> i32)({\n  shared((x) => x, n)\n});\nuse_exclusive :: (fn(n : i32) -> i32)({\n  (mut(c) : Impl(FnMut(x : i32) -> i32)) = ((x) => x);\n  exclusive(&mut c, n)\n});\nuse_once :: (fn(n : i32) -> i32)({\n  once((x) => x, n)\n});\nby_name :: (fn(n : i32) -> Impl(Fn(x : i32) -> i32))(\n  cond((n == i32(0)) => Impl(Fn(x : i32) -> i32)(x), true => by_name(n - i32(1)))\n);\nby_recur :: (fn(n : i32) -> Impl(Fn(x : i32) -> i32))(\n  cond((n == i32(0)) => Impl(Fn(x : i32) -> i32)(x), true => recur(n - i32(1)))\n);\napplied :: (fn(n : i32) -> Impl(Fn(x : i32) -> i32))({\n  if(n > i32(0), {\n    _r := applied(n - i32(1))(i32(3));\n  });\n  (x) => x\n});\nWide :: trait(width : (fn() -> usize));\nPair :: struct(a : i32);\nimpl(Pair, Wide(width : (() -> usize(4))));\nof_bound :: (fn(comptime(D) : Type, n : usize, where(D <: Wide)) -> usize)({\n  (D <: Wide).width() + n\n});\nuse_bound :: (fn(n : usize) -> usize)(of_bound(Pair, n));\n";
+/// `recur` in a closure literal: a call of the closure whose record the body
+/// is lent, `&` for an `Fn` and `&mut` for an `FnMut`.
+_OWN :: "make :: (fn(k : i32) -> Impl(Fn(n : i32) -> i32))({ k }(n : i32) => cond(\n  (n <= i32(0)) => i32(0),\n  true => (k + recur(n - i32(1)))\n));\ncounted :: (fn(n : i32) -> i32)({\n  (mut(calls) : i32) = i32(0);\n  (mut(f) : Impl(FnMut(m : i32) -> unit)) = ({ &mut calls }(m : i32) => {\n    calls.* = (calls.* + i32(1));\n    if(m > i32(0), {\n      recur(m - i32(1));\n    });\n  });\n  f(n);\n  calls\n});\n";
 /// An instance of a function that hides a closure: the call has the type of the instance's closure, not of the definition's.
 _HIDDEN :: "hidden :: (fn(comptime(U) : Type) -> Impl(Fn() -> usize))(() => size_of(U));\nuse_hidden :: (fn() -> usize)({\n  hidden(u8)()\n});\n";
 /// A method through a `Dyn`'s vtable, `&` and `&mut`, and a `Box(Dyn(Fn(...)))`.
@@ -140,6 +143,7 @@ _INSTANCES :: "same :: (fn(generic(T : Type), x : T, n : i32) -> i32)({\n  n\n})
 _EXTERNS :: "pragma(Pragma.AllowUnsafe);\nC :: c_include(\"<stdlib.h>\", abs : (fn(n : i32) -> i32));\nextern(\"c\", toupper : (fn(n : i32) -> i32));\nthrough_header :: (fn(n : i32) -> i32)(unsafe(C.abs(n)));\nthrough_symbol :: (fn(n : i32) -> i32)(unsafe(toupper(n)));\nheld :: (fn(n : i32) -> i32)({\n  mut(f) := toupper;\n  f = C.abs;\n  unsafe(f(n))\n});\nKey :: struct(code : i32);\nimpl(Key, upper : toupper);\nthrough_member :: (fn(n : i32) -> i32)(unsafe(Key.upper(n)));\nHook :: struct(run : (fn(n : i32) -> i32));\nthrough_field :: (fn(h : &Hook, n : i32) -> i32)((h.run)(n));\n";
 /// A trait's default that a member of the impl calls, so that it is registered while the impl is evaluated.
 _DEFAULTS :: "Look :: trait((has : (fn(self : &Self) -> bool)) ?= (self -> true), at : (fn(self : &Self) -> i32));\nForced :: struct(v : i32);\nimpl(Forced, Look(at : (fn(self : &Self) -> i32)(if(self.has(), self.v, i32(0)))));\nuse_forced :: (fn(f : &Forced) -> bool)(f.has());\n";
+_UNBOUND :: "Look :: trait((has : (fn(self : &Self) -> bool)) ?= (self -> true), at : (fn(self : &Self) -> i32));\nSingle :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : &(i32, p)));\nimpl(generic(p : Origin), Single(p), Look(at : (fn(self : &Self) -> i32)(if(self.has(), self.v.*, i32(0)))));\nWide :: struct(b : u64);\nimpl(Wide, type_size : (fn(self : &Self, (comptime(T) : Type) ?= Self) -> usize)({\n  self;\n  size_of(T)\n}));\nuse_type_size :: (fn(w : &Wide) -> usize)(w.type_size());\n";
 /// A trait's method: called on a concrete type, through a bound, through a bound that names an associated type, and on a local of the type the bound's variable has.
 _TRAITS :: "Holder :: struct(own : Box(i32), r : &i32);\nderive(Holder, Clone);\ncopied :: (fn(h : &Holder) -> Holder)({\n  h.clone()\n});\nSlot :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));\nimpl(generic(E : Type), Slot(E), peek : (fn(self : &Self) -> usize)({\n  usize(1)\n}));\nPull :: (fn(comptime(E) : Type) -> comptime(Trait))(trait(pull : (fn(self : &Self) -> E)));\nimpl(generic(E : Type), where(E <: Copy), Slot(E), Pull(E)(pull : (fn(self : &Self) -> E)({\n  self.v\n})));\nbound :: (fn(generic(T : Type, S : Type), s : &S, t : &T, where(T <: Copy), where(S <: Pull(T))) -> T)({\n  s.pull()\n});\nuse_bound :: (fn(n : &i32) -> i32)({\n  s := Slot(&i32)(v : n);\n  bound(&s, &n).*\n});\nbeside :: (fn(generic(T : Type, S : Type), s : &S, t : &T, n : &i32, where(T <: Copy), where(S <: Pull(T))) -> i32)({\n  local := Slot(&i32)(v : n);\n  local.pull().*\n});\nuse_beside :: (fn(n : &i32) -> i32)({\n  s := Slot(&i32)(v : n);\n  beside(&s, &n, n)\n});\nstepped :: (fn(generic(T : Type, I : Type), it : &mut I, t : &T, where(I <: Iterator(Item := T))) -> Option(T))({\n  it.next()\n});\nCount :: struct(n : i32);\nimpl(Count, Iterator(Item : i32, next : (fn(self : &mut Self) -> Option(i32))(.Some(self.n))));\nuse_stepped :: (fn(c : &mut Count) -> Option(i32))({\n  stepped(c, &i32(1))\n});\nsized :: (fn(s : &Slot(i32)) -> usize)({\n  s.peek()\n});\nPair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));\napply :: (fn(generic(T : Type), t : &Pair(i32, T), f : Impl(Fn(x : &Pair(i32, T)) -> Option(T))) -> Option(T))({\n  f(t)\n});\nuse_apply :: (fn(p : &Pair(i32, &i32)) -> Option(&i32))({\n  apply(p, x => .Some(x.b))\n});\nTag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : usize));\nimpl(generic(T : Type), Tag(T), count : (fn(self : &Self) -> usize)({\n  self.n\n}));\ncounted :: (fn(t : &Tag(i32)) -> usize)({\n  t.count()\n});\nMark :: struct(n : i32);\nderive(Mark, Copy, Clone);\nSeen :: trait(seen : (fn(self : &Self) -> i32));\nimpl(Mark, Seen(seen : (fn(self : Self) -> i32)({\n  self.n\n})));\nsee :: (fn(m : &Mark) -> i32)({\n  m.seen()\n});\nKeep :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(kept : Option(&(i64, p))));\nSink :: (fn(comptime(R) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, arg : R) -> unit)));\nimpl(generic(p : Origin), Keep(p), Sink(&(i64, p))(take : (fn(self : &mut Self, arg : &(i64, p)) -> unit)({\n  self.kept = .Some(arg);\n})));\nstores :: (fn(n : i64) -> bool)({\n  mut(c) := Keep(n)(kept : .None);\n  c.take(&n);\n  c.kept.is_some()\n});\n";
 /// Calls through a function value of a generic body: a parameter, one read before an argument that
@@ -181,6 +185,15 @@ test("yir build, calls: a function value, an `Fn` closure lent, an `FnMut` closu
   assert(run.ok, "the program has a diagnostic");
   assert(clean, "a body was refused");
   assert(same, "the dumps differ from tests/yir/dump/calls/values.yir");
+});
+test("yir build, calls: a closure's own call is a call of the record its body is lent", {
+  run := _lower("own", _OWN, YirMode.All, io);
+  same := _matches_golden("own", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(4), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/own.yir");
 });
 test("yir build, calls: a call of an instance that hides a closure, called at once", {
   run := _lower("hidden", _HIDDEN, YirMode.All, io);
@@ -261,6 +274,16 @@ test("yir build, calls: a trait's default that a sibling member forced first, wh
   assert(run.ok, "the program has a diagnostic");
   assert(clean, "a body was refused");
   assert(run.callees.contains("use_forced calls has : fn(self : &Self) -> bool, Self := Forced;"), "a default registered from inside its impl is not read as `Look.has`");
+});
+test("yir build, calls: a binder that no argument and no capture says is read off the instance or the parameter's default", {
+  run := _lower("unbound", _UNBOUND, YirMode.All, io);
+  clean := _no_fault(&run);
+  println(&run.callees);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  // The impl is generic over an origin alone, so the default captures no `Self`.
+  assert(run.callees.contains(" calls has : fn(self : &Self) -> bool, Self := Single("), "a default called from inside its impl has no `Self`");
+  assert(run.callees.contains("use_type_size calls type_size : ") && run.callees.contains("T := Wide;"), "a type parameter left to its default has no type");
 });
 test("yir build, calls: a C function says where its code is, the headers that declare it or a linker's symbol", {
   run := _lower("externs", _EXTERNS, YirMode.All, io);
