@@ -1,0 +1,119 @@
+//! A cast with `longdouble` on either side keeps the digits the type holds.
+//!
+//! `long double` has 64 bits of precision on x86-64 (x87), 113 on arm64 Linux
+//! and wasm32 (binary128), and 53 on macOS arm64 and with MSVC, where it is a
+//! `double`. The cast to an integer went through `double` on every target, so
+//! `i64(longdouble(2^53 + 1))` was 2^53
+//! (issues/fixed/2026-12-25-a-long-double-cast-to-an-integer-goes-through-double.md).
+//!
+//! `_wide()` says whether every `i64` and `u64` is a `longdouble`; where it is
+//! not, the expected value is the one an `f64` gives.
+{ assert } :: import("std/assert");
+{ LDBL_MANT_DIG } :: import("std/libc/float");
+
+_wide :: (fn() -> bool)(i32(LDBL_MANT_DIG) >= i32(64));
+/// `2^53 + 1`, the first whole number that is not an `f64`.
+_odd :: (fn() -> i64)(runtime(i64(9007199254740993)));
+/// `2^-n`, exact in every format for the exponents used here.
+_inverse_power :: (fn(n : i32) -> longdouble)({
+  mut(x) := longdouble(i32(1));
+  mut(i) := i32(0);
+  while(i < n, {
+    x = (x / longdouble(i32(2)));
+    i = (i + i32(1));
+  });
+  x
+});
+test("a whole number above 2^53 survives the cast to every 64-bit integer type", {
+  n := _odd();
+  x := longdouble(n);
+  want := if(_wide(), n, i64(9007199254740992));
+  assert(i64(x) == want, "i64");
+  assert(u64(x) == u64(want), "u64");
+  assert(i64(longlong(x)) == want, "longlong");
+  assert(u64(ulonglong(x)) == u64(want), "ulonglong");
+  if(usize.MAX > usize(4294967295), {
+    assert(i64(isize(x)) == want, "isize");
+    assert(u64(usize(x)) == u64(want), "usize");
+  });
+  assert(i64(-x) == -want, "a negative i64");
+  assert(u64(-x) == u64(0), "a negative number is 0 as a u64");
+});
+test("the extreme values of i64 and u64 come back", {
+  top := runtime(i64.MAX);
+  assert(i64(longdouble(top)) == i64.MAX, "i64.MAX");
+  bottom := runtime(i64.MIN);
+  assert(i64(longdouble(bottom)) == i64.MIN, "i64.MIN");
+  all := runtime(u64.MAX);
+  assert(u64(longdouble(all)) == u64.MAX, "u64.MAX");
+  if(_wide(), {
+    assert(i64(longdouble(top - i64(1))) == (i64.MAX - i64(1)), "the number below i64.MAX");
+    assert(i64(longdouble(bottom + i64(1))) == (i64.MIN + i64(1)), "the number above i64.MIN");
+    assert(u64(longdouble(all - u64(1))) == (u64.MAX - u64(1)), "the number below u64.MAX");
+  });
+});
+test("a longdouble outside the target's range saturates, and NaN is 0", {
+  past := (longdouble(runtime(u64.MAX)) * longdouble(i32(2)));
+  assert(i64(past) == i64.MAX, "i64 above");
+  assert(i64(-past) == i64.MIN, "i64 below");
+  assert(u64(past) == u64.MAX, "u64 above");
+  assert(u64(-past) == u64(0), "u64 below");
+  assert(i32(past) == i32.MAX, "i32 above");
+  assert(i8(-past) == i8.MIN, "i8 below");
+  assert(u8(past) == u8.MAX, "u8 above");
+  zero := longdouble(runtime(i32(0)));
+  infinity := (longdouble(i32(1)) / zero);
+  assert(i64(infinity) == i64.MAX, "infinity");
+  assert(i64(-infinity) == i64.MIN, "negative infinity");
+  assert(u64(infinity) == u64.MAX, "infinity as a u64");
+  nan := (zero / zero);
+  assert(i64(nan) == i64(0), "NaN as an i64");
+  assert(u64(nan) == u64(0), "NaN as a u64");
+  assert(u8(nan) == u8(0), "NaN as a u8");
+});
+test("the cast rounds toward zero, whatever the width of the target", {
+  half := _inverse_power(i32(1));
+  assert(i32(longdouble(runtime(i32(127))) + half) == i32(127), "127.5");
+  assert(i32(-(longdouble(runtime(i32(127))) + half)) == i32(-127), "-127.5");
+  assert(i8(longdouble(runtime(i32(127))) + half) == i8(127), "127.5 as an i8");
+  assert(u8(-half) == u8(0), "-0.5 as a u8");
+  // 1 - 2^-60 is below 1, and is 1 when a `double` holds it.
+  below := (longdouble(runtime(i32(1))) - _inverse_power(i32(60)));
+  want := if(_wide(), i32(0), i32(1));
+  assert(i32(below) == want, "i32 of 1 - 2^-60");
+  assert(i64(below) == i64(want), "i64 of 1 - 2^-60");
+  assert(i8(below) == i8(want), "i8 of 1 - 2^-60");
+  assert(u8(below) == u8(want), "u8 of 1 - 2^-60");
+  assert(u32(below) == u32(want), "u32 of 1 - 2^-60");
+  // The same just below the top of an i32.
+  close := (longdouble(runtime(i32.MAX)) - _inverse_power(i32(30)));
+  assert(i32(close) == if(_wide(), i32.MAX - i32(1), i32.MAX), "i32 of i32.MAX - 2^-30");
+});
+test("an integer and a float become the longdouble they equal", {
+  n := _odd();
+  above := (longdouble(n) - longdouble(runtime(i64(9007199254740992))));
+  assert(above == longdouble(if(_wide(), i32(1), i32(0))), "2^53 + 1 minus 2^53");
+  u := runtime(u64.MAX);
+  gap := (longdouble(u) - longdouble(u - u64(1)));
+  assert(gap == longdouble(if(_wide(), i32(1), i32(0))), "u64.MAX minus the number below it");
+  tenth := runtime(f64(0.1));
+  assert(f64(longdouble(tenth)) == tenth, "an f64 survives");
+  single := runtime(f32(0.1));
+  assert(f32(longdouble(single)) == single, "an f32 survives");
+});
+test("a longdouble becomes the nearest f64 and f32, rounded once", {
+  // 2^53 + 3 is halfway between two f64 values; the even one is above.
+  assert(f64(longdouble(runtime(i64(9007199254740995)))) == f64(runtime(i64(9007199254740996))), "f64 of 2^53 + 3");
+  // 1 + 2^-24 + 2^-60 is above the middle of two f32 values. A `double` drops
+  // the last term, and the tie then goes down to 1.
+  x := (longdouble(runtime(i32(1))) + _inverse_power(i32(24)) + _inverse_power(i32(60)));
+  up := (f32(1.0) + f32(_inverse_power(i32(23))));
+  assert(f32(x) == if(_wide(), up, f32(1.0)), "f32 of 1 + 2^-24 + 2^-60");
+});
+test("a cast in a generic function and of a literal use the same conversion", {
+  widen :: (fn(generic(T : Type), x : T) -> T)(x);
+  want := if(_wide(), i64(9007199254740993), i64(9007199254740992));
+  assert(i64(widen(longdouble(_odd()))) == want, "through a generic function");
+  assert(i64(longdouble(9007199254740993)) == want, "a literal");
+  assert(i64(longdouble(i64(9007199254740993))) == want, "a typed literal");
+});
