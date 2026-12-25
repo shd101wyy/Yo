@@ -275,7 +275,7 @@ Shape :: enum(Circle(r : i32), Rect(w : i32, h : i32), Empty);
 
 area :: (fn(s : &Shape) -> i32)(
   match(
-    s, // matching through a reference: bindings are references
+    s, // through a reference, bindings are references
     .Circle(r) => (r.* * r.* * i32(3)),
     (.Rect({ w, h }) && (w.* > i32(0))) => (w.* * h.*), // pick fields; guard
     .Rect(_, _) => i32(0),
@@ -302,10 +302,10 @@ export(main);
   ranges `(0 .. 10)`, guards `(p && (cond))`, `(whole := p)`, tuples.
 - A variant pattern has parentheses exactly when the variant has fields:
   `.Empty`, `.Rect(w, h)`, `.Rect(w : p)`, and `.Rect(..)` for "any payload"
-  (`..` alone is E0609). A bare `.Rect`, `.Rect()` or `.Empty(..)` is E0626,
-  which `yo fix` repairs.
-- Exhaustiveness is checked (E0607 names the missing case); an arm that can
-  never run is E0608. A bare name binds unless it is a `::` constant in scope.
+  (`..` alone is E0609). A bare `.Rect`, `.Rect()` or `.Empty(..)` is E0626.
+- A missing case is E0607; an arm that can never run is E0608. A bare name
+  binds unless it is a `::` constant in scope.
+- `e.field` needs a one-variant enum (E0411): `match` reaches a payload.
 
 ## Closures
 
