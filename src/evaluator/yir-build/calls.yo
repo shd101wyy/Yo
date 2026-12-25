@@ -116,7 +116,7 @@
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
 { impl_member_trait } :: import("../values/impl.yo");
-{ Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
+{ BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
 { open_variables } :: import("../loans/relate.yo");
 { place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
 { literal_function } :: import("./aggregates.yo");
@@ -1596,7 +1596,11 @@ _call_self :: (
 /// `instance`: a call of the closure whose record the body is lent, lent
 /// again as the body has it, `&` for `Fn` and `&mut` for `FnMut`. The body
 /// of an `FnOnce` owns its record and may have moved out of it: such a call
-/// is counted `unlowered: recur of a literal`.
+/// is counted `unlowered: recur of a literal`. So is one in the body of a
+/// future or a generator (`recur of a future or a generator`): it is a plain
+/// call where the body never suspends, and a body that does has no function
+/// to call
+/// (issues/2026-12-25-recur-in-an-async-lambda-that-awaits-passes-check-and-emits-c-that-does-not-compile.md).
 _call_own_closure :: (
   fn(
     lx : &mut Lower,
@@ -1609,6 +1613,9 @@ _call_own_closure :: (
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({
+  if(lx.b.body.kind != BodyKind.Closure, {
+    return(.Err(lx.unlowered_as(node, "recur of a future or a generator")));
+  });
   captures := match(lx.b.body.signature.captures, .Some(l) => l, .None => return(.Err(lx.unlowered_as(node, "recur of a literal"))));
   record := Rc.clone(lx.b.body.locals(usize(captures)).ty);
   owned := (
