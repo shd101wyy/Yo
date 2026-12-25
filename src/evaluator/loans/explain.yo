@@ -1,0 +1,1318 @@
+//! From a verdict of the loans pass to the error a user reads
+//! (plans/backlog/LOAN_FACTS_PASS.md §8.3, the row of B4).
+//!
+//! The solver says where a rule is broken and what it had in its hands
+//! (`Cause`, `facts.yo`). `explain` writes the rest from the body: which
+//! binding holds the borrow, how the borrow came to it, where it is used
+//! next, and what to change. The reader is mostly a program that repairs the
+//! source from this text alone, so each message names three places when the
+//! body has them: the access that is refused (the primary line), the borrow
+//! it breaks, and the later use that keeps the borrow alive.
+//!
+//! Names are the program's. A place is written as the source writes it
+//! (`self.items`, `h.*.x`), a value with no name by what made it (`the
+//! result of \`first\``), and an origin by the parameter it belongs to.
+//!
+//! This file reads `src/yir/`, `src/types/` and this directory, and nothing
+//! of the evaluator.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Token } :: import("../../token.yo");
+{ TokenAndError, YoError, format_error_messages_with_help, with_code } :: import("../../error.yo");
+{ is_discard_binding_name, is_hidden_local_name } :: import("../../utils.yo");
+{ E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
+{ TypeValue, t_origin_spelled_names, SharedList } :: import("../../types/definitions.yo");
+{ is_integer_type, is_float_type, is_bool_type, is_unit_type } :: import("../../types/guards.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{
+  Body,
+  BodyKind,
+  LocalId,
+  PlaceId,
+  StmtId,
+  OriginId,
+  LocalKind,
+  OriginKind,
+  Step,
+  Operand,
+  Rvalue,
+  Callee,
+  AggregateKind,
+  Stmt,
+  DropWhy,
+  SuspendKind,
+  RegionKind,
+  AccessKind,
+  Access,
+  LocalRole,
+  local_role,
+  stmt_accesses,
+  rvalue_operands
+}
+:: import("../../yir/body.yo");
+{ Bits, Graph } :: import("../../yir/graph.yo");
+{ place_type, step_base, step_type } :: import("../../yir/place-type.yo");
+{ Facts, VarId, LoanId, Atom, Fixed, Cause, Trail } :: import("./facts.yo");
+{ Rule, Code, Entry } :: import("./solve.yo");
+// ---------------------------------------------------------------------------
+// Names
+// ---------------------------------------------------------------------------
+/// The name the program gave local `l`: `_` for `_ := v`, `.None` for a
+/// local that no source name has, a `for` loop's cursor among them.
+_name :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(match(&name, .Some(n) => (n.len() > usize(0)), .None => true))) -> (name : Option(String)))(
+  match(
+    &body.locals(usize(l)).name,
+    .Some(n) => cond(
+      is_discard_binding_name(n) => .Some(String.from("_")),
+      (is_hidden_local_name(n) || n.starts_with("__yo_") || n.starts_with("for_iter_var") || n.starts_with("for_temp_var") || (n.len() == usize(0))) => .None,
+      true => .Some(n.clone())
+    ),
+    .None => .None
+  )
+);
+/// `l` is the cursor of a `for` loop: the hidden binding the loop's form
+/// makes, which holds the loop's borrow of what it walks.
+_is_cursor :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!cursor || body.locals(usize(l)).name.is_some())) -> (cursor : bool))(
+  match(&body.locals(usize(l)).name, .Some(n) => n.starts_with("for_iter_var"), .None => false)
+);
+/// The callee of statement `s` by its name, when `s` evaluates a call: `push`
+/// for `xs.push(v)`.
+_callee_name :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(&name, .Some(n) => (n.len() > usize(0)), .None => true))) -> (name : Option(String)))({
+  written := match(
+    &body.stmts(usize(s)),
+    .Assign(_, rv) => match(
+      rv,
+      .Call(callee, _) => match(
+        callee,
+        .Direct(f) => body.fns(usize(f.*)).name.clone(),
+        .Indirect(_) => String.new(),
+        .Dyn(member, _) => body.members(usize(member.*)).label.clone(),
+        .Closure(_, recv, _, _) => match(
+          recv.*,
+          .Copy(p) => _name(body, body.places(usize(p)).local).unwrap_or(String.new()),
+          .Move(p) => _name(body, body.places(usize(p)).local).unwrap_or(String.new()),
+          .Const(_) => String.new(),
+          .Func(_) => String.new(),
+          .Static(_) => String.new()
+        ),
+        .Runtime(_, _) => String.new()
+      ),
+      _ => String.new()
+    ),
+    _ => String.new()
+  );
+  if(written.len() > usize(0), Option(String).Some(written), Option(String).None)
+});
+/// The first statement that gives local `l` a whole value.
+_maker :: (fn(body : &Body, l : LocalId, ensures(match(s, .Some(at) => (usize(at) < body.stmts.len()), .None => true))) -> (s : Option(StmtId)))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.stmts.len(), i = (i + usize(1)), {
+    makes := match(&body.stmts(i), .Assign(dest, _) => match(dest, .Some(d) => ((body.places(usize(d.*)).local == l) && (body.places(usize(d.*)).step_count == u32(0))), .None => false), _ => false);
+    if(makes, {
+      return(.Some(u32(i)));
+    });
+  });
+  .None
+});
+/// Local `l` in a sentence: its name in backquotes, or what it is. A value
+/// with no name is named by the call that made it, and a reference with no
+/// name by the place it borrows.
+_who :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(who.len() > usize(0))) -> (who : String))({
+  match(
+    _name(body, l),
+    .Some(n) => {
+      return(`\`${n}\``);
+    },
+    .None => ()
+  );
+  if(_is_cursor(body, l), {
+    return(String.from("the `for` loop"));
+  });
+  match(
+    local_role(body, l),
+    .Result => {
+      return(String.from("the result"));
+    },
+    .Captures => {
+      return(String.from("the closure"));
+    },
+    _ => ()
+  );
+  match(
+    _maker(body, l),
+    .Some(s) => match(
+      _callee_name(body, s),
+      .Some(f) => `the result of \`${f}(...)\``,
+      .None => match(
+        &body.stmts(usize(s)),
+        .Assign(_, rv) => match(
+          rv,
+          .Ref(is_mut, place, _) => `the \`${if(is_mut.*, "&mut", "&")}\` of \`${_place(body, place.*)}\``,
+          .Aggregate(kind, _, _) => match(kind.*, .Captures => String.from("the closure"), _ => String.from("the value built here")),
+          _ => String.from("this value")
+        ),
+        _ => String.from("this value")
+      )
+    ),
+    .None => String.from("this value")
+  )
+});
+/// The field labels of a struct, a tuple or a union.
+_field_label :: (fn(ty : &TypeValue, i : u32, ensures(label.len() > usize(0))) -> (label : String))({
+  labels := match(
+    &step_base(ty),
+    Rc(.Struct({ field_labels : ls })) => ls.get_cloned(usize(i)),
+    Rc(.Tuple(ls, _)) => ls.get_cloned(usize(i)),
+    Rc(.Union(_, ls, _)) => ls.get_cloned(usize(i)),
+    _ => Option(String).None
+  );
+  match(labels, .Some(l) => if(l.len() > usize(0), l, `${i}`), .None => `${i}`)
+});
+/// The local an `index` step names, as the source writes the index: its
+/// name, the constant it was made from, or `...`.
+_index_text :: (fn(body : &Body, at : LocalId, requires(usize(at) < body.locals.len()), ensures(text.len() > usize(0))) -> (text : String))(
+  match(
+    _name(body, at),
+    .Some(n) => n,
+    .None => match(
+      _maker(body, at),
+      .Some(s) => match(
+        &body.stmts(usize(s)),
+        .Assign(_, rv) => match(
+          rv,
+          .Use(operand) => match(
+            operand.*,
+            .Const(c) => if(body.consts(usize(c)).text.len() > usize(0), body.consts(usize(c)).text.clone(), String.from("...")),
+            .Copy(p) => _place(body, p),
+            .Move(p) => _place(body, p),
+            .Func(_) => String.from("..."),
+            .Static(_) => String.from("...")
+          ),
+          _ => String.from("...")
+        ),
+        _ => String.from("...")
+      ),
+      .None => String.from("...")
+    )
+  )
+);
+/// Place `place` as the source writes it: a `.` goes through a reference by
+/// itself, `.*` stands where the path ends at what a reference or an owning
+/// handle points at, and a capture is written by its own name. The path of a
+/// place inside a variant's payload stops at the enum, which is what the
+/// source can name.
+_place :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(text.len() > usize(0))) -> (text : String))({
+  pl := body.places(usize(place));
+  is_record := (local_role(body, pl.local) == LocalRole.Captures);
+  mut(text) := match(
+    _name(body, pl.local),
+    .Some(n) => n,
+    .None => if(_is_cursor(body, pl.local), String.from("the loop's cursor"), if(is_record, String.new(), String.from("(temporary)")))
+  );
+  (mut(ty) : TypeValue) = Rc.clone(body.locals(usize(pl.local)).ty);
+  // A `.*` through a reference that a following `.` would write by itself.
+  (mut(pending) : bool) = false;
+  (mut(i) : u32) = u32(0);
+  (mut(going) : bool) = true;
+  while(going && (i < pl.step_count), i = (i + u32(1)), {
+    next := body.steps(usize(pl.first_step + i));
+    match(
+      next,
+      .Field(f) => {
+        label := _field_label(&ty, f);
+        if(is_record && (text.len() == usize(0)), {
+          text = label;
+        }, {
+          text.push_str(".");
+          text.push_str(label.as_str());
+        });
+        pending = false;
+      },
+      .Payload(_, _) => {
+        going = false;
+        pending = false;
+      },
+      .Index(at) => {
+        text.push_str(`(${_index_text(body, at)})`.as_str());
+        pending = false;
+      },
+      .DerefRef(_) => {
+        if(pending, {
+          text.push_str(".*");
+        });
+        pending = true;
+      },
+      .DerefOwn(_) => {
+        text.push_str(".*");
+        pending = false;
+      },
+      .DerefRaw => {
+        text.push_str(".*");
+        pending = false;
+      }
+    );
+    match(
+      step_type(body, &ty, next),
+      .Ok(t) => {
+        ty = t;
+      },
+      .Err(_) => {
+        going = false;
+      }
+    );
+  });
+  if(pending, {
+    text.push_str(".*");
+  });
+  if(text.len() == usize(0), {
+    text = String.from("(captures)");
+  });
+  text
+});
+/// Place `place` in a sentence: its source text in backquotes, or for a place
+/// of a value with no name what that value is.
+_what :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(what.len() > usize(0))) -> (what : String))({
+  l := body.places(usize(place)).local;
+  named := (_name(body, l).is_some() || (local_role(body, l) == LocalRole.Captures));
+  if(named, `\`${_place(body, place)}\``, _who(body, l))
+});
+/// Where statement `s` stands. A body written as one name has a token of
+/// code the compiler generated, which is no place of the program: its error
+/// stands at the body.
+_at :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.provenance.len()), ensures(at.*.row >= u32(0))) -> (at : Token))(
+  _in_program(body, &body.provenance(usize(s)).token)
+);
+_in_program :: (fn(body : &Body, tok : &Token, ensures(at.*.row >= u32(0))) -> (at : Token))({
+  generated := String.from("auto-generated://");
+  if(!tok.*.*.module_path.*.starts_with(generated.clone()), {
+    return(Rc.clone(tok));
+  });
+  if(!body.key.at.*.module_path.*.starts_with(generated.clone()), {
+    return(Rc.clone(body.key.at));
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < body.locals.len(), i = (i + usize(1)), {
+    if(!body.locals(i).decl.*.module_path.*.starts_with(generated.clone()), {
+      return(Rc.clone(body.locals(i).decl));
+    });
+  });
+  Rc.clone(tok)
+});
+_same_spot :: (fn(a : &Token, b : &Token, ensures(!same || (a.*.*.row == b.*.*.row))) -> (same : bool))(
+  (a.*.*.row == b.*.*.row) && (a.*.*.column == b.*.*.column) && (a.*.*.module_path.* == b.*.*.module_path.*)
+);
+// ---------------------------------------------------------------------------
+// Later uses
+// ---------------------------------------------------------------------------
+/// Where a holder is used next: the statement, and whether it is a `drop`
+/// whose glue reads what the holder's references point at.
+_Use :: struct(stmt : StmtId, by_drop : bool);
+derive(_Use, Copy, Clone);
+/// What statement `s` does with local `l`: `.Some(.Some(use))` when it uses
+/// it, `.Some(.None)` when it ends the value first (a whole assignment, the
+/// storage's end), `.None` when it does neither.
+_touches :: (fn(body : &Body, l : LocalId, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(r, .Some(.Some(u)) => (u.stmt == s), _ => true))) -> (r : Option(Option(_Use))))({
+  mut(accesses) := ArrayList(Access).new();
+  stmt_accesses(body, s, &mut accesses);
+  (mut(a) : usize) = usize(0);
+  while(a < accesses.len(), a = (a + usize(1)), {
+    access := accesses(a);
+    place := body.places(usize(access.place));
+    if(place.local == l, {
+      whole := (place.step_count == u32(0));
+      match(
+        access.kind,
+        .Assign => {
+          return(if(whole, .Some(Option(_Use).None), .Some(Option(_Use).Some(_Use(stmt : s, by_drop : false)))));
+        },
+        .StorageDead => {
+          return(.Some(Option(_Use).None));
+        },
+        .Drop(uses_origins) => if(uses_origins, {
+          return(.Some(Option(_Use).Some(_Use(stmt : s, by_drop : true))));
+        }),
+        _ => {
+          return(.Some(Option(_Use).Some(_Use(stmt : s, by_drop : false))));
+        }
+      );
+    });
+  });
+  .None
+});
+/// The next use of local `l` on a path from statement `s`: the first one
+/// after `s` in the text, or else the first one a loop's back edge reaches.
+_next_use :: (fn(body : &Body, graph : &Graph, l : LocalId, s : StmtId, requires((usize(s) + usize(1)) < graph.succ_first.len()), ensures(match(next, .Some(u) => (usize(u.stmt) < body.stmts.len()), .None => true))) -> (next : Option(_Use)))({
+  mut(seen) := Bits.new(body.stmts.len());
+  mut(work) := ArrayList(StmtId).new();
+  (mut(k) : usize) = usize(0);
+  while(k < graph.succ_count(s), k = (k + usize(1)), {
+    work.push(graph.succ_at(s, k));
+  });
+  (mut(after) : Option(_Use)) = .None;
+  (mut(round) : Option(_Use)) = .None;
+  (mut(w) : usize) = usize(0);
+  while(w < work.len(), w = (w + usize(1)), {
+    cur := work(w);
+    if(!seen.get(usize(cur)), {
+      seen.set(usize(cur));
+      found := _touches(body, l, cur);
+      match(
+        found,
+        .Some(.Some(u)) => if(cur > s, {
+          if(match(after, .Some(best) => (cur < best.stmt), .None => true), {
+            after = .Some(u);
+          });
+        }, {
+          if(match(round, .Some(best) => (cur < best.stmt), .None => true), {
+            round = .Some(u);
+          });
+        }),
+        .Some(.None) => (),
+        .None => {
+          k = usize(0);
+          while(k < graph.succ_count(cur), k = (k + usize(1)), {
+            work.push(graph.succ_at(cur, k));
+          });
+        }
+      );
+    });
+  });
+  match(after, .Some(u) => .Some(u), .None => round)
+});
+/// The binding that keeps a borrow alive, and where it is used next.
+_Holder :: struct(local : LocalId, use : Option(_Use));
+derive(_Holder, Copy, Clone);
+/// The whole local that statement `s` assigns.
+_filled :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(l, .Some(found) => (usize(found) < body.locals.len()), .None => true))) -> (l : Option(LocalId)))(
+  match(&body.stmts(usize(s)), .Assign(dest, _) => match(dest, .Some(d) => if(body.places(usize(d.*)).step_count == u32(0), Option(LocalId).Some(body.places(usize(d.*)).local), Option(LocalId).None), .None => .None), _ => .None)
+);
+/// Which of `holders` a message names at statement `s`: a binding of the
+/// program before a value with no name, and of two bindings the one used
+/// first. A value with no name that is only on its way to a binding (`h =
+/// { …; &x }`) stands for that binding.
+_holder :: (fn(body : &Body, graph : &Graph, holders : &ArrayList(LocalId), s : StmtId, requires((usize(s) + usize(1)) < graph.succ_first.len()), ensures(holder.is_none() || !holders.is_empty())) -> (holder : Option(_Holder)))({
+  (mut(best) : Option(_Holder)) = .None;
+  (mut(best_rank) : u64) = u64(0);
+  (mut(i) : usize) = usize(0);
+  while(i < holders.len(), i = (i + usize(1)), {
+    mut(l) := holders(i);
+    mut(use) := _next_use(body, graph, l, s);
+    (mut(hops) : usize) = usize(0);
+    while(_name(body, l).is_none() && !_is_cursor(body, l) && (hops < usize(8)), hops = (hops + usize(1)), {
+      onward := match(use, .Some(u) => _filled(body, u.stmt), .None => Option(LocalId).None);
+      match(
+        onward,
+        .Some(into) => {
+          carries := match(place_type(body, body.locals(usize(into)).place), .Ok(t) => _may_hold(&t), .Err(_) => false);
+          if(carries && (into != body.signature.result), {
+            from := match(use, .Some(u) => u.stmt, .None => s);
+            l = into;
+            use = match(_next_use(body, graph, into, from), .Some(u) => .Some(u), .None => use);
+          }, {
+            hops = usize(8);
+          });
+        },
+        .None => {
+          hops = usize(8);
+        }
+      );
+    });
+    named := (_name(body, l).is_some() || _is_cursor(body, l));
+    // Smaller is better: a named binding, then a use after `s`, then the
+    // nearest use.
+    rank := (((if(named, u64(0), u64(1)) << u64(40)) | (match(use, .Some(u) => if(u.stmt > s, u64(0), u64(1)), .None => u64(2)) << u64(36)) | match(use, .Some(u) => u64(u.stmt), .None => u64(0))));
+    if(best.is_none() || (rank < best_rank), {
+      best = .Some(_Holder(local : l, use : use));
+      best_rank = rank;
+    });
+  });
+  best
+});
+/// A value of type `ty` may hold a reference: it is one, or it is no plain
+/// number, `bool` or `unit`.
+_may_hold :: (fn(ty : &TypeValue, ensures(!holds || !is_bool_type(ty))) -> (holds : bool))(
+  {
+    base := step_base(ty);
+    !(is_integer_type(&base) || is_float_type(&base) || is_bool_type(&base) || is_unit_type(&base))
+  }
+);
+// ---------------------------------------------------------------------------
+// How a borrow came to its holder
+// ---------------------------------------------------------------------------
+/// One binding on a borrow's way: statement `stmt` gives the borrow to it.
+_Hop :: struct(local : LocalId, stmt : StmtId);
+derive(_Hop, Copy, Clone);
+/// The put that gave `what` to one of the classes of local `l`, as seen from
+/// statement `s`: the last one before `s`, or else the last one of all, which
+/// a loop's back edge brings.
+_put_into :: (fn(facts : &Facts, trail : &Trail, what : Atom, l : LocalId, s : StmtId, requires((usize(l) + usize(1)) < facts.first_position.len()), ensures(put.is_none() || !trail.puts.is_empty())) -> (put : Option(StmtId)))({
+  (mut(before) : Option(StmtId)) = .None;
+  (mut(round) : Option(StmtId)) = .None;
+  (mut(i) : usize) = usize(0);
+  while(i < trail.puts.len(), i = (i + usize(1)), {
+    put := trail.puts(i);
+    if((put.what == what) && _in_class(facts, trail, l, put.class), {
+      if(put.stmt < s, {
+        before = .Some(put.stmt);
+      }, {
+        round = .Some(put.stmt);
+      });
+    });
+  });
+  if(before.is_some(), before, round)
+});
+/// A position of local `l` is in class `class`.
+_in_class :: (fn(facts : &Facts, trail : &Trail, l : LocalId, class : u32, requires((usize(l) + usize(1)) < facts.first_position.len()), ensures(!inside || !facts.position_vars.is_empty())) -> (inside : bool))({
+  (mut(p) : usize) = usize(facts.first_position(usize(l)));
+  while(p < usize(facts.first_position(usize(l) + usize(1))), p = (p + usize(1)), {
+    if(trail.class_of(usize(facts.position_vars(p))) == class, {
+      return(true);
+    });
+  });
+  false
+});
+/// The locals that statement `s` reads.
+_read_by :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(locals.is_empty() || (body.locals.len() > usize(0)))) -> (locals : ArrayList(LocalId)))({
+  mut(accesses) := ArrayList(Access).new();
+  stmt_accesses(body, s, &mut accesses);
+  mut(locals) := ArrayList(LocalId).new();
+  (mut(a) : usize) = usize(0);
+  while(a < accesses.len(), a = (a + usize(1)), {
+    l := body.places(usize(accesses(a).place)).local;
+    reads := match(accesses(a).kind, .Copy => true, .Move => true, .Read => true, .Ref(_) => true, _ => false);
+    if(reads && !locals.contains(&l), {
+      locals.push(l);
+    });
+  });
+  locals
+});
+/// The bindings that `loan` went through to reach `holder` at statement
+/// `s`, from the borrow on, `holder` last. A value with no name is passed
+/// over. Empty when the borrow is made in the holder itself.
+_way :: (fn(body : &Body, facts : &Facts, trail : &Trail, loan : LoanId, holder : LocalId, s : StmtId, requires((usize(loan) < facts.loans.len()) && (usize(holder) < body.locals.len())), ensures(way.len() <= usize(4))) -> (way : ArrayList(_Hop)))({
+  made := facts.loans(usize(loan)).stmt;
+  mut(back) := ArrayList(_Hop).new();
+  mut(seen) := ArrayList(LocalId).new();
+  (mut(cur) : Option(LocalId)) = .Some(holder);
+  (mut(at) : StmtId) = s;
+  (mut(steps) : usize) = usize(0);
+  while(cur.is_some() && (steps < usize(32)), steps = (steps + usize(1)), {
+    l := cur.unwrap_or(holder);
+    cur = .None;
+    seen.push(l);
+    match(
+      _put_into(facts, trail, Atom.Loan(id : loan), l, at),
+      .Some(put) => if(put != made, {
+        if((_name(body, l).is_some() || _is_cursor(body, l)) && (back.len() < usize(4)), {
+          back.push(_Hop(local : l, stmt : put));
+        });
+        // Who had it when `put` read it.
+        from := _read_by(body, put);
+        (mut(k) : usize) = usize(0);
+        while(cur.is_none() && (k < from.len()), k = (k + usize(1)), {
+          if(!seen.contains(from.index(k)) && _put_into(facts, trail, Atom.Loan(id : loan), from(k), put).is_some(), {
+            cur = .Some(from(k));
+          });
+        });
+        at = put;
+      }),
+      .None => ()
+    );
+  });
+  mut(way) := ArrayList(_Hop).new();
+  (mut(i) : usize) = back.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    way.push(back(i));
+  });
+  way
+});
+// ---------------------------------------------------------------------------
+// The pieces of a message
+// ---------------------------------------------------------------------------
+/// A message while it is written: the refused place and its sentence, the
+/// notes in order, the repair.
+_Draft :: struct(entries : ArrayList(TokenAndError), help : Option(String));
+impl(
+  _Draft,
+  new : (fn(at : &Token, text : String, ensures(d.entries.len() == usize(1))) -> (d : Self))({
+    mut(entries) := ArrayList(TokenAndError).new();
+    entries.push(TokenAndError(token : Rc.clone(at), error_message : text));
+    Self(entries : entries, help : .None)
+  }),
+  /// A note at `at`, unless an earlier entry says the same of the same spot.
+  note : (fn(self : &mut Self, at : &Token, text : String, ensures(self.entries.len() >= old(self.entries.len()))) -> unit)({
+    (mut(i) : usize) = usize(1);
+    while(i < self.entries.len(), i = (i + usize(1)), {
+      if(_same_spot(&self.entries(i).token, at) && (self.entries(i).error_message == text), {
+        return(());
+      });
+    });
+    self.entries.push(TokenAndError(token : Rc.clone(at), error_message : text));
+  }),
+  repair : (fn(self : &mut Self, text : String, ensures(self.help.is_some())) -> unit)({
+    self.help = .Some(text);
+  })
+);
+_mode :: (fn(is_mut : bool) -> &(str, static))(if(is_mut, "`&mut`", "`&`"));
+/// The note of where `loan` was made, and one for each binding the borrow
+/// went through on its way to `holder`, as seen from statement `s`.
+_note_way :: (fn(d : &mut _Draft, body : &Body, facts : &Facts, trail : &Trail, loan : LoanId, holder : LocalId, s : StmtId, requires((usize(loan) < facts.loans.len()) && (usize(holder) < body.locals.len())), ensures(d.entries.len() > usize(0))) -> unit)({
+  l := facts.loans(usize(loan));
+  place := _what(body, l.place);
+  way := _way(body, facts, trail, loan, holder, s);
+  made := _at(body, l.stmt);
+  // One binding, on the borrow's own line: one sentence for both.
+  if((way.len() == usize(1)) && (way(usize(0)).local == holder) && (_at(body, way(usize(0)).stmt).*.row == made.*.row), {
+    d.note(&_in_program(body, &body.locals(usize(holder)).decl), `${_who(body, holder)} borrows ${place} here${_earlier(l.stmt, s)}:`);
+    return(());
+  });
+  if(way.is_empty() && _name(body, holder).is_some(), {
+    d.note(&made, `${_who(body, holder)} borrows ${place} here${_earlier(l.stmt, s)}:`);
+    return(());
+  });
+  if(way.is_empty() && _is_cursor(body, holder), {
+    d.note(&_in_program(body, &body.locals(usize(holder)).decl), `this \`for\` loop borrows ${place} for its whole extent:`);
+    return(());
+  });
+  if((way.len() == usize(1)) && _is_cursor(body, holder), {
+    d.note(&_in_program(body, &body.locals(usize(holder)).decl), `this \`for\` loop borrows ${place} for its whole extent:`);
+    return(());
+  });
+  d.note(&made, `${place} is borrowed with ${_mode(l.is_mut)} here${_earlier(l.stmt, s)}:`);
+  (mut(i) : usize) = usize(0);
+  while(i < way.len(), i = (i + usize(1)), {
+    hop := way(i);
+    from := if(i > usize(0), ` from ${_who(body, way(i - usize(1)).local)}`, String.new());
+    d.note(&_at(body, hop.stmt), `${_who(body, hop.local)} takes that borrow${from} here${_earlier(hop.stmt, s)}:`);
+  });
+});
+/// What a note adds when the statement it stands at is after the refused
+/// one: only an earlier turn of a loop runs it first.
+_earlier :: (fn(at : StmtId, s : StmtId, ensures((text.len() > usize(0)) == (at > s))) -> (text : String))(
+  if(at > s, String.from(", in the loop's earlier turn"), String.new())
+);
+/// The note of the use that keeps the borrow alive.
+_note_use :: (fn(d : &mut _Draft, body : &Body, holder : &_Holder, s : StmtId, live_at : &str, requires(usize(holder.local) < body.locals.len()), ensures(d.entries.len() >= old(d.entries.len()))) -> unit)(
+  match(
+    holder.use,
+    .Some(u) => cond(
+      _is_cursor(body, holder.local) => (),
+      u.by_drop => d.note(&_at(body, u.stmt), `and the \`drop\` of ${_who(body, holder.local)}, which reads what it holds, runs at the end of the block that starts here${live_at}:`),
+      (u.stmt < s) => d.note(&_at(body, u.stmt), `and is used again here, in the loop's next turn${live_at}:`),
+      (u.stmt == s) => (),
+      true => d.note(&_at(body, u.stmt), `and is used again here${live_at}:`)
+    ),
+    .None => ()
+  )
+);
+/// What an access does, as a verb.
+_verb :: (fn(body : &Body, s : StmtId, access : &Option(Access), rule : Rule) -> &(str, static))(
+  cond(
+    (rule == Rule.C2) => "write",
+    true => match(
+      access,
+      .Some(a) => match(
+        a.kind,
+        .Copy => "read",
+        .Move => "move",
+        .Read => "read",
+        .Index => "read",
+        .Ref(is_mut) => if(is_mut, "borrow with `&mut`", "read"),
+        .AddrOf => "read",
+        .Assign => "write",
+        .Drop(_) => match(&body.stmts(usize(s)), .Drop(_, why, _) => match(why.*, .OldValue => "write", _ => "drop"), _ => "drop"),
+        .StorageDead => "drop"
+      ),
+      .None => "use"
+    )
+  )
+);
+// ---------------------------------------------------------------------------
+// C1 and C2: a conflict of an access with a live loan
+// ---------------------------------------------------------------------------
+/// The place a rejection is reported at: where the refused `&mut` is written
+/// for an activation (C2), which is `s` in `s.push_str(…)` and not the dot,
+/// and the statement otherwise.
+_refused_at :: (fn(body : &Body, facts : &Facts, entry : &Entry, access : &Option(Access), requires(usize(entry.stmt) < body.provenance.len()), ensures(at.*.row >= u32(0))) -> (at : Token))({
+  here := _at(body, entry.stmt);
+  if(entry.rule == Rule.C2, {
+    (mut(i) : usize) = usize(0);
+    while(i < facts.loans.len(), i = (i + usize(1)), {
+      loan := facts.loans(i);
+      if((loan.activation == Option(StmtId).Some(entry.stmt)) && match(access, .Some(a) => (a.place == loan.place), .None => false), {
+        lent := _at(body, loan.stmt);
+        if((lent.*.row == here.*.row) && (lent.*.module_path.* == here.*.module_path.*), {
+          return(lent);
+        });
+      });
+    });
+  });
+  here
+});
+/// The place of the loan is below an owning handle: the loan holds the
+/// handle whole.
+_below_handle :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!below || (body.places(usize(place)).step_count > u32(0)))) -> (below : bool))({
+  pl := body.places(usize(place));
+  (mut(i) : u32) = u32(0);
+  while(i < pl.step_count, i = (i + u32(1)), {
+    if(match(body.steps(usize(pl.first_step + i)), .DerefOwn(_) => true, _ => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// The call or the literal whose operand `holder` is: the statement that
+/// reads it, when that is a call or an aggregate.
+_operand_of :: (fn(body : &Body, holder : &_Holder, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(at, .Some(c) => (usize(c) < body.stmts.len()), .None => true))) -> (at : Option(StmtId)))({
+  reader := match(holder.use, .Some(u) => u.stmt, .None => s);
+  is_one := match(&body.stmts(usize(reader)), .Assign(_, rv) => match(rv, .Call(_, _) => true, .Aggregate(_, _, _) => true, _ => false), _ => false);
+  if(is_one, Option(StmtId).Some(reader), Option(StmtId).None)
+});
+/// E0910: two operands of one call, or two elements of one literal.
+_operands :: (
+  fn(body : &Body, graph : &Graph, facts : &Facts, entry : &Entry, loan : LoanId, access : &Option(Access), holders : &ArrayList(LocalId), requires((usize(entry.stmt) < body.stmts.len()) && ((usize(entry.stmt) + usize(1)) < graph.succ_first.len()) && (usize(loan) < facts.loans.len())), ensures(d.help.is_some())) -> (d : _Draft)
+)({
+  s := entry.stmt;
+  l := facts.loans(usize(loan));
+  held := _what(body, l.place);
+  touched := match(access, .Some(a) => _what(body, a.place), .None => held.clone());
+  verb := _verb(body, s, access, entry.rule);
+  (mut(at) : Option(StmtId)) = .None;
+  (mut(i) : usize) = usize(0);
+  while(at.is_none() && (i < holders.len()), i = (i + usize(1)), {
+    use := if(_read_by(body, s).contains(holders.index(i)), Option(_Use).Some(_Use(stmt : s, by_drop : false)), _next_use(body, graph, holders(i), s));
+    at = _operand_of(body, &_Holder(local : holders(i), use : use), s);
+  });
+  literal := match(at, .Some(c) => match(&body.stmts(usize(c)), .Assign(_, rv) => match(rv, .Aggregate(kind, _, _) => (kind.* != AggregateKind.Captures), _ => false), _ => false), .None => false);
+  mut(d) := if(
+    literal,
+    _Draft.new(
+      &_refused_at(body, facts, entry, access),
+      `Cannot ${verb} ${touched} here: an earlier element of the same literal borrows ${held} with ${_mode(l.is_mut)}, and the literal holds that borrow from the moment the element is evaluated, so its value would refer to a place this element ${if(l.is_mut, "also reaches", "has changed")}.`
+    ),
+    {
+      callee := match(at, .Some(c) => match(_callee_name(body, c), .Some(f) => ` to \`${f}\``, .None => String.new()), .None => String.new());
+      _Draft.new(
+        &_refused_at(body, facts, entry, access),
+        `Cannot ${verb} ${touched} here: another argument of the same call${callee} borrows ${held} with ${_mode(l.is_mut)}, and the call holds that borrow from the moment the argument is evaluated until it returns, so the callee would reach one place through both.`
+      )
+    }
+  );
+  d.note(&_at(body, l.stmt), `${held} is borrowed for the ${if(literal, "literal", "call")} here:`);
+  what := if(literal, "literal", "call");
+  d.repair(
+    if(
+      l.is_mut || (verb == "read"),
+      `finish with ${touched} before the ${what}: bind what this ${if(literal, "element", "argument")} needs to a local first (\`k := ...;\`), then write the ${what} with \`k\``,
+      `do this before the ${what} (\`k := ...;\`, then the ${what} with \`k\`), or give the other ${if(literal, "element", "argument")} a copy of its own (\`.clone()\`), which borrows nothing`
+    )
+  );
+  d
+});
+/// The result of the call that gave `holder` its borrow names no origin and
+/// the callee takes several references: the note that says which signature
+/// would release the place.
+_note_elided_result :: (fn(d : &mut _Draft, body : &Body, facts : &Facts, trail : &Trail, loan : LoanId, holder : LocalId, s : StmtId, requires((usize(loan) < facts.loans.len()) && (usize(holder) < body.locals.len())), ensures(d.entries.len() >= old(d.entries.len()))) -> unit)({
+  put := match(
+    _put_into(facts, trail, Atom.Loan(id : loan), holder, s),
+    .Some(p) => p,
+    .None => {
+      return(());
+    }
+  );
+  match(
+    &body.stmts(usize(put)),
+    .Assign(_, rv) => match(
+      rv,
+      .Call(callee, _) => match(
+        callee,
+        .Direct(f) => {
+          def := Rc.clone(body.fns(usize(f.*)).def_sig);
+          name := body.fns(usize(f.*)).name.clone();
+          match(
+            &def,
+            Rc(.Func({ param_types : slots, result : res, meta : meta })) => {
+              elided := match(&step_base(&res.*), Rc(.Reference(_, _, origin)) => t_origin_spelled_names(&origin.*).is_none(), _ => false);
+              mut(refs) := ArrayList(String).new();
+              (mut(i) : usize) = usize(0);
+              while(i < slots.len(), i = (i + usize(1)), {
+                is_ref := match(slots.get(i), .Some(slot) => match(&step_base(&slot), Rc(.Reference(_, _, _)) => true, _ => false), .None => false);
+                if(is_ref, {
+                  refs.push(match(meta.*.*.param_labels.get_cloned(i), .Some(label) => label, .None => `${i}`));
+                });
+              });
+              if(elided && (refs.len() > usize(1)), {
+                d.note(
+                  &_at(body, put),
+                  `the result of \`${name}\` names no origin, so it borrows every reference argument of the call (\`${refs.join("`, `")}\`), ${_what(body, facts.loans(usize(loan)).place)} among them. If it points into one of them only, say so in \`${name}\`'s signature (\`-> &(T, ${refs(usize(0))})\`), and the call releases the others:`
+                );
+              });
+            },
+            _ => ()
+          );
+        },
+        _ => ()
+      ),
+      _ => ()
+    ),
+    _ => ()
+  );
+});
+/// C1 and C2 where a scope ends: the storage the loan is of is gone while
+/// `holder` may still use it. The error stands where the loan is made.
+_outlived :: (
+  fn(body : &Body, graph : &Graph, facts : &Facts, trail : &Trail, entry : &Entry, ends : StmtId, loan : LoanId, holders : &ArrayList(LocalId), requires((usize(entry.stmt) < body.stmts.len()) && ((usize(ends) + usize(1)) < graph.succ_first.len()) && (usize(loan) < facts.loans.len())), ensures(d.help.is_some())) -> (d : _Draft)
+)({
+  l := facts.loans(usize(loan));
+  root := body.places(usize(l.place)).local;
+  root_name := _name(body, root);
+  held := _what(body, l.place);
+  end_at := _at(body, ends);
+  chosen := _holder(body, graph, holders, ends);
+  at := _at(body, l.stmt);
+  holder := match(
+    chosen,
+    .Some(h) => h,
+    .None => {
+      // Only the caller holds it: a by-value parameter whose `Drop` runs
+      // while the result still points through it (Rust's E0713).
+      mut(d) := _Draft.new(&at, `Cannot return a borrow of ${held}: ${_who(body, root)} is dropped at the end of this function, and its \`Drop\` could still reach what the returned value points at.`);
+      d.repair(`take ${_who(body, root)} by reference, so that it outlives the call, or return an owned value`);
+      return(d);
+    }
+  );
+  who := _who(body, holder.local);
+  // A value with no name: it ends with the statement that made it.
+  if(root_name.is_none(), {
+    whole := `the value this borrows is a temporary`;
+    mut(d) := _Draft.new(&at, `Cannot keep a reference into ${held} in ${who}: ${whole} that ends with its statement, while ${who} is used after it.`);
+    _note_use(&mut d, body, &holder, ends, ", when the temporary is gone");
+    d.repair(`bind the temporary to a local first (\`v := ...;\`) and borrow from \`v\``);
+    return(d);
+  });
+  name := root_name.unwrap_or(String.new());
+  by_drop := match(holder.use, .Some(u) => u.by_drop, .None => false);
+  if(by_drop && match(holder.use, .Some(u) => (_at(body, u.stmt).*.character == end_at.*.character), .None => false), {
+    mut(d) := _Draft.new(&at, `Cannot keep a reference to \`${name}\` in ${who}: ${who} has a \`Drop\` that may read it, and \`${name}\`, which is declared after ${who}, is dropped first (bindings drop in reverse order of their declarations).`);
+    d.note(&_in_program(body, &body.locals(usize(holder.local)).decl), `${who} is declared here:`);
+    d.note(&_in_program(body, &body.locals(usize(root)).decl), `\`${name}\` is declared after it, here:`);
+    d.repair(`declare \`${name}\` before ${who}`);
+    return(d);
+  });
+  next_turn := match(holder.use, .Some(u) => (u.stmt < ends), .None => false);
+  why := if(
+    next_turn,
+    `\`${name}\` is declared inside the loop, so each turn ends it, while ${who} is read in the next turn`,
+    `\`${name}\` ends with its block, while ${who} ${if(by_drop, "is live to its own `drop`", "is used after it")}`
+  );
+  mut(d) := _Draft.new(&at, `Cannot keep a reference to ${held} in ${who}: ${why}, so the reference would outlive the storage it points into.`);
+  way := _way(body, facts, trail, loan, holder.local, ends);
+  (mut(i) : usize) = usize(0);
+  while(i < way.len(), i = (i + usize(1)), {
+    hop := _at(body, way(i).stmt);
+    if(hop.*.row != at.*.row, {
+      d.note(&hop, `${_who(body, way(i).local)} takes the reference here:`);
+    });
+  });
+  d.note(&end_at, `\`${name}\` lives in the block that starts here, and ends with it:`);
+  _note_use(&mut d, body, &holder, ends, `, when \`${name}\` is gone`.as_str());
+  d.repair(
+    if(
+      next_turn,
+      `declare \`${name}\` before the loop, or set ${who} again before each turn ends`,
+      `declare \`${name}\` before the block, so that it lives as long as ${who}, or keep an owned value in ${who} (\`.clone()\`)`
+    )
+  );
+  d
+});
+/// C1 and C2: the access at the entry's statement breaks a borrow that is
+/// used again later.
+_conflict :: (
+  fn(
+    body : &Body,
+    graph : &Graph,
+    facts : &Facts,
+    trail : &Trail,
+    entry : &Entry,
+    loan : LoanId,
+    access : &Option(Access),
+    holders : &ArrayList(LocalId),
+    named : &ArrayList(OriginId),
+    requires((usize(entry.stmt) < body.stmts.len()) && ((usize(entry.stmt) + usize(1)) < graph.succ_first.len()) && (usize(loan) < facts.loans.len())),
+    ensures(d.help.is_some())
+  ) -> (d : _Draft)
+)({
+  s := entry.stmt;
+  l := facts.loans(usize(loan));
+  held := _what(body, l.place);
+  touched := match(access, .Some(a) => _what(body, a.place), .None => held.clone());
+  verb := _verb(body, s, access, entry.rule);
+  taker := if(entry.rule == Rule.C2, match(_callee_name(body, s), .Some(f) => ` (\`${f}\` takes it with \`&mut\`)`, .None => String.new()), String.new());
+  at := _refused_at(body, facts, entry, access);
+  handle_note := if(_below_handle(body, l.place), String.from(" (a borrow below a `Box`, an `Rc` or an `Arc` holds the whole handle)"), String.new());
+  holder := match(
+    _holder(body, graph, holders, s),
+    .Some(h) => h,
+    .None => {
+      // Only the caller holds it.
+      through := if(named.is_empty(), String.from("the caller"), `the caller, through ${_origin(body, named(usize(0)))}`);
+      mut(d) := _Draft.new(&at, `Cannot ${verb} ${touched} here${taker}: a \`${if(l.is_mut, "&mut", "&")}\` borrow of ${held} was stored where ${through} can still use it, so ${held} stays borrowed to the end of this function${handle_note}.`);
+      d.note(&_at(body, l.stmt), `${held} is borrowed here${_earlier(l.stmt, s)}:`);
+      d.repair(`make this access before the borrow is stored, or store an owned copy (\`.clone()\`)`);
+      return(d);
+    }
+  );
+  who := _who(body, holder.local);
+  rule := if(
+    l.is_mut,
+    `a \`&mut\` borrow is exclusive: while it is live, ${held}, the places inside it and the places containing it are reached only through ${who}`,
+    `a \`&\` borrow freezes its place: while it is live, ${held}, the places inside it and the places containing it are not written or moved`
+  );
+  mut(d) := _Draft.new(&at, `Cannot ${verb} ${touched} here${taker}: ${who} borrows ${held} with ${_mode(l.is_mut)} and is still live, and ${rule}${handle_note}.`);
+  _note_way(&mut d, body, facts, trail, loan, holder.local, s);
+  _note_use(&mut d, body, &holder, s, ", so it is live at the access");
+  _note_elided_result(&mut d, body, facts, trail, loan, holder.local, s);
+  d.repair(
+    cond(
+      _is_cursor(body, holder.local) => `the borrow lasts for the whole \`for\` loop: make the access after the loop, or walk positions (\`for(${_place(body, l.place)}.indices(), i => ...)\`) and read \`${_place(body, l.place)}(i)\` where it is needed`,
+      l.is_mut => `make the access after the last use of ${who}, or make it through ${who}`,
+      (_put_into(facts, trail, Atom.Loan(id : loan), holder.local, s) == Option(StmtId).Some(l.stmt)) => `make the access after the last use of ${who}, or take ${who} with \`&mut\` and write through it`,
+      true => `make the access after the last use of ${who}, or give ${who} a value of its own (\`.clone()\`), which borrows nothing`
+    )
+  );
+  d
+});
+// ---------------------------------------------------------------------------
+// Rules 3 and 4, G6, C16: what is live across a call or a suspension
+// ---------------------------------------------------------------------------
+/// The loan `loan` is live where the statement of `entry` gives control
+/// away: rule 3 (a call or a `drop` that may reach a `mut` global), rule 4
+/// (an `await`), G6 (a `yield`).
+_across :: (
+  fn(body : &Body, graph : &Graph, facts : &Facts, trail : &Trail, entry : &Entry, loan : LoanId, holders : &ArrayList(LocalId), requires((usize(entry.stmt) < body.stmts.len()) && ((usize(entry.stmt) + usize(1)) < graph.succ_first.len()) && (usize(loan) < facts.loans.len())), ensures(d.help.is_some())) -> (d : _Draft)
+)({
+  s := entry.stmt;
+  l := facts.loans(usize(loan));
+  held := _what(body, l.place);
+  is_global := (body.locals(usize(body.places(usize(l.place)).local)).kind == LocalKind.GlobalMut);
+  chosen := _holder(body, graph, holders, s);
+  who := match(chosen, .Some(h) => _who(body, h.local), .None => String.from("this value"));
+  at := _at(body, s);
+  (d : _Draft) = cond(
+    (entry.rule == Rule.Rule3) => {
+      callee := match(_callee_name(body, s), .Some(f) => `call \`${f}\``, .None => String.from("run this `drop`"));
+      mut(r3) := _Draft.new(&at, `Cannot ${callee} while ${who} is live: ${who} borrows ${held}, a \`mut\` module-level place, and the code that runs here can reach a module-level place by its name.`);
+      r3.repair(String.from("end the borrow before the call, or copy the value into a local, work on the local, and assign it back after the call"));
+      r3
+    },
+    (entry.rule == Rule.Rule4) => {
+      why := if(is_global, "is a `mut` module-level place", "passes through a reference cell (`Rc` or `Arc`)");
+      mut(r4) := _Draft.new(&at, `${who} is live across this \`await\`, and the place it borrows, ${held}, ${why}: another task can reach that place while this one is suspended.`);
+      r4.repair(String.from("end the borrow before the `await` and borrow again after it, or borrow a place the task owns (a local value)"));
+      r4
+    },
+    true => {
+      word := if(body.kind == BodyKind.Coroutine, "coroutine", "generator");
+      place := _place(body, l.place);
+      mut(g6) := if(
+        is_global,
+        _Draft.new(&at, `${held} is a module-level place borrowed across this \`yield\`: ${who} borrows it and is used after the \`yield\`, and the consumer can run any code, which may write it, while the ${word} is suspended.`),
+        _Draft.new(&at, `${held} is borrowed across this \`yield\`: ${who} borrows it and is used after the \`yield\`, and a suspended ${word} is a value that can move, so it cannot hold a borrow of its own ${if(local_role(body, body.places(usize(l.place)).local) == LocalRole.Captures, "capture", "local")}.`)
+      );
+      g6.repair(`end the borrow before the \`yield\` and borrow again after it (\`for(${place}.indices(), i => ...)\` reads \`${place}(i)\` between yields), move the value in (\`for(${place}, x => ...)\`), or capture a reference from outside the ${word}`);
+      g6
+    }
+  );
+  mut(out) := d;
+  match(
+    chosen,
+    .Some(h) => {
+      _note_way(&mut out, body, facts, trail, loan, h.local, s);
+      _note_use(&mut out, body, &h, s, "");
+    },
+    .None => out.note(&_at(body, l.stmt), `${held} is borrowed here:`)
+  );
+  out
+});
+/// C16: a value that carries the argument of one resume is live across a
+/// `yield`.
+_carried :: (
+  fn(body : &Body, graph : &Graph, entry : &Entry, holders : &ArrayList(LocalId), requires((usize(entry.stmt) < body.stmts.len()) && ((usize(entry.stmt) + usize(1)) < graph.succ_first.len())), ensures(d.help.is_some())) -> (d : _Draft)
+)({
+  s := entry.stmt;
+  chosen := _holder(body, graph, holders, s);
+  who := match(chosen, .Some(h) => _who(body, h.local), .None => String.from("this value"));
+  by_drop := match(chosen, .Some(h) => match(h.use, .Some(u) => u.by_drop, .None => false), .None => false);
+  mut(d) := _Draft.new(&_at(body, s), `${who} is live across this \`yield\`: it carries the resume argument's origin, which is lent for one resume, and it is used after the \`yield\`${if(by_drop, " (its `drop` reads it)", "")}.`);
+  match(chosen, .Some(h) => _note_use(&mut d, body, &h, s, ""), .None => ());
+  d.repair(if(by_drop, `move ${who} into the operand, or \`drop\` it before the \`yield\``, String.from("read what you need before the `yield`, or bind the next argument and read that: `w := yield(...)`")));
+  d
+});
+// ---------------------------------------------------------------------------
+// N1 to N5: the origins a signature or a type fixes
+// ---------------------------------------------------------------------------
+/// The parameter whose type has the named origin `o`, and which of its
+/// positions it is.
+_position_of :: (fn(body : &Body, o : OriginId, ensures(match(at, .Some(p) => (usize(p.local) < body.locals.len()), .None => true))) -> (at : Option(_Position)))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.positions.len(), i = (i + usize(1)), {
+    row := body.positions(i);
+    is_it := match(row.what, .Named(origin) => (origin == o), .Bound(_) => false);
+    if(is_it && (local_role(body, row.local) == LocalRole.Param), {
+      return(.Some(_Position(local : row.local, position : row.position)));
+    });
+  });
+  .None
+});
+_Position :: struct(local : LocalId, position : u32);
+derive(_Position, Copy, Clone);
+/// The named origin `o` in a sentence. An elided `&` of a parameter is
+/// named by the parameter; the name a type variable's position has in the
+/// body (`T.0`) is not the program's, so the variable is named.
+_origin :: (fn(body : &Body, o : OriginId, requires(usize(o) < body.signature.origins.len()), ensures(text.len() > usize(0))) -> (text : String))({
+  origin := body.signature.origins.index(usize(o));
+  match(
+    origin.kind,
+    .Static => String.from("`static`"),
+    .Result => String.from("the result's origin"),
+    .Declared => match(
+      origin.name.rfind("."),
+      .Some(dot) => `what \`${origin.name.substring(usize(0), dot)}\` may hold`,
+      .None => `origin \`${origin.name}\``
+    ),
+    .Param => _param_origin(body, o),
+    .PerCall => _param_origin(body, o),
+    .Capture => String.from("the origin of a capture"),
+    .PerResume => String.from("the resume argument's origin")
+  )
+});
+_param_origin :: (fn(body : &Body, o : OriginId, requires(usize(o) < body.signature.origins.len()), ensures(text.len() > usize(0))) -> (text : String))(
+  match(
+    _position_of(body, o),
+    .Some(at) => {
+      name := _name(body, at.local).unwrap_or(String.from("_"));
+      is_ref := match(&step_base(&body.locals(usize(at.local)).ty), Rc(.Reference(_, _, _)) => true, _ => false);
+      cond(
+        ((at.position == u32(0)) && is_ref) => `the origin of \`${name}\``,
+        is_ref => `the origin inside \`${name}\`'s pointee`,
+        true => `the origin inside \`${name}\``
+      )
+    },
+    .None => `origin \`${body.signature.origins(usize(o)).name}\``
+  )
+);
+/// The parameter `at`'s declaration with the origin at its position spelled
+/// `p`: `b : &(String, p)`. Its type's `&`s are counted as `positions(T)`
+/// counts them, from the outside in.
+_declared_over :: (fn(body : &Body, at : _Position, requires(usize(at.local) < body.locals.len()), ensures(text.len() > usize(0))) -> (text : String))({
+  (mut(count) : u32) = u32(0);
+  shown := _spelled(&body.locals(usize(at.local)).ty, at.position, &mut count, u32(0));
+  `${_name(body, at.local).unwrap_or(String.from("_"))} : ${shown}`
+});
+_spelled :: (fn(ty : &TypeValue, position : u32, count : &mut u32, depth : u32, ensures(text.len() > usize(0))) -> (text : String))({
+  if(depth > u32(16), {
+    return(type_to_string_for_message(ty));
+  });
+  match(
+    ty,
+    Rc(.Reference(pointee, mutable, origin)) => {
+      mine := (count.* == position);
+      count.* = (count.* + u32(1));
+      inner := _spelled(&pointee.*, position, count, depth + u32(1));
+      sigil := if(mutable.*, "&mut", "&");
+      written := match(
+        t_origin_spelled_names(&origin.*),
+        .Some(names) => if(names.*.items.len() == usize(1), Option(String).Some(names.*.items(usize(0)).clone()), Option(String).None),
+        .None => Option(String).None
+      );
+      cond(
+        mine => `${sigil}(${inner}, p)`,
+        true => match(written, .Some(n) => `${sigil}(${inner}, ${n})`, .None => if(mutable.*, `&mut ${inner}`, `&${inner}`))
+      )
+    },
+    Rc(.Struct({ type_arguments : args })) => _spelled_args(ty, &args.*, position, count, depth),
+    Rc(.EnumT({ type_arguments : args })) => _spelled_args(ty, &args.*, position, count, depth),
+    _ => type_to_string_for_message(ty)
+  )
+});
+_spelled_args :: (fn(ty : &TypeValue, args : &SharedList(TypeValue), position : u32, count : &mut u32, depth : u32, ensures(text.len() > usize(0))) -> (text : String))({
+  shown := type_to_string_for_message(ty);
+  if(args.len() == usize(0), {
+    return(shown);
+  });
+  base := match(shown.find("("), .Some(open) => shown.substring(usize(0), open), .None => shown.clone());
+  mut(parts) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    match(args.get(i), .Some(arg) => parts.push(_spelled(&arg, position, count, depth + u32(1))), .None => ());
+  });
+  `${base}(${parts.join(", ")})`
+});
+/// Where a refused put goes: the result, a place the caller has, a capture,
+/// or a binding of the body.
+_Sink :: enum(Result, Place(place : PlaceId), Capture(place : PlaceId), Call(name : String), Binding(local : LocalId));
+derive(_Sink, Clone);
+_sink :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(&sink, .Place(p) => (usize(p.*) < body.places.len()), _ => true))) -> (sink : _Sink))({
+  dest := match(&body.stmts(usize(s)), .Assign(d, _) => d.*, .Suspend(_, _, _, d) => d.*, _ => Option(PlaceId).None);
+  callee := _callee_name(body, s);
+  match(
+    dest,
+    .Some(p) => {
+      l := body.places(usize(p)).local;
+      // A call whose value is no reference stores through its arguments.
+      plain := match(place_type(body, p), .Ok(t) => !_may_hold(&t), .Err(_) => false);
+      cond(
+        (plain && callee.is_some()) => _Sink.Call(name : callee.unwrap_or(String.new())),
+        true => match(
+          local_role(body, l),
+          .Result => _Sink.Result,
+          .Captures => _Sink.Capture(place : p),
+          .Param => _Sink.Place(place : p),
+          .Global => _Sink.Place(place : p),
+          .Owned => if(_name(body, l).is_some(), _Sink.Binding(local : l), match(callee, .Some(f) => _Sink.Call(name : f), .None => _Sink.Binding(local : l)))
+        )
+      )
+    },
+    .None => match(callee, .Some(f) => _Sink.Call(name : f), .None => _Sink.Result)
+  )
+});
+/// The refused value as a sentence names it: "a value holding a reference
+/// to `x`", or "… holding the origin of `b`".
+_held :: (fn(body : &Body, facts : &Facts, what : Atom, ensures(text.len() > usize(0))) -> (text : String))(
+  match(
+    what,
+    .Loan(id) => `a reference to ${_what(body, facts.loans(usize(id)).place)}`,
+    .Origin(id) => _origin(body, id)
+  )
+);
+/// E0912: a loan of the frame's own storage goes where it outlives the frame.
+_escapes :: (
+  fn(body : &Body, facts : &Facts, entry : &Entry, loan : LoanId, requires((usize(entry.stmt) < body.stmts.len()) && (usize(loan) < facts.loans.len())), ensures(d.help.is_some())) -> (d : _Draft)
+)({
+  l := facts.loans(usize(loan));
+  root := body.places(usize(l.place)).local;
+  held := _what(body, l.place);
+  role := local_role(body, root);
+  whole := (body.places(usize(l.place)).step_count == u32(0));
+  is_ref := match(&step_base(&body.locals(usize(root)).ty), Rc(.Reference(_, _, _)) => true, _ => false);
+  who := _who(body, root);
+  why := cond(
+    ((role == LocalRole.Param) && whole && is_ref) => `this borrows the parameter ${who} itself, the slot that holds the reference, which ends with the call, and not the place ${who} refers to`,
+    (role == LocalRole.Param) => `${who} is a by-value parameter, whose storage is this function's own and ends with the call`,
+    (role == LocalRole.Captures) => String.from("this is a by-value capture, stored in the closure, which may end before the reference does"),
+    _name(body, root).is_none() => `${who} is a temporary, dropped before the reference is read`,
+    true => `${who} is a local of this function, whose storage ends with the call`
+  );
+  sink := _sink(body, entry.stmt);
+  at := _at(body, entry.stmt);
+  mut(d) := match(
+    &sink,
+    .Result => _Draft.new(&at, `Cannot return a value holding ${_held(body, facts, Atom.Loan(id : loan))}: ${why}, and a result may point only into what the caller passed in.`),
+    .Place(p) => _Draft.new(&at, `Cannot store a reference to ${held} through \`${_place(body, p.*)}\`: that place belongs to the caller and outlives this call, while ${why}.`),
+    .Capture(p) => _Draft.new(&at, `Cannot store a reference to ${held} into \`${_place(body, p.*)}\`: the capture outlives this call, while ${why}.`),
+    .Call(f) => _Draft.new(&at, `Cannot let \`${f}\` keep a reference to ${held}: what it stores it in outlives this call, while ${why}.`),
+    .Binding(b) => _Draft.new(&at, `Cannot keep a reference to ${held} in ${_who(body, b.*)}: its type says it outlives this call, while ${why}.`)
+  );
+  made := _at(body, l.stmt);
+  if(!_same_spot(&made, &at), {
+    d.note(&made, `${held} is borrowed here:`);
+  });
+  is_result := match(&sink, .Result => true, _ => false);
+  d.repair(
+    cond(
+      ((role == LocalRole.Param) && whole && is_ref) => `return ${who} itself, the reference, or take the parameter as a reference to a reference and pass that on`,
+      ((role == LocalRole.Param) && is_result) => `take it by reference, \`${_name(body, root).unwrap_or(String.from("x"))} : &T\`, and name it in the result's origin (\`-> &(T, ${_name(body, root).unwrap_or(String.from("x"))})\`), or return an owned value`,
+      is_result => String.from("return an owned value (move it out, or `.clone()` what the reference points at), or build the result over a place that a parameter refers to"),
+      true => String.from("store an owned value instead (`.clone()`), or a reference the caller passed in")
+    )
+  );
+  d
+});
+/// The two parameters of an E0923 between two elided origins, declared over
+/// one origin.
+_one_origin :: (fn(body : &Body, a : OriginId, b : OriginId, ensures(text.is_none() || (body.signature.params.len() > usize(0)))) -> (text : Option(String)))({
+  first := match(
+    _position_of(body, a),
+    .Some(p) => p,
+    .None => {
+      return(.None);
+    }
+  );
+  second := match(
+    _position_of(body, b),
+    .Some(p) => p,
+    .None => {
+      return(.None);
+    }
+  );
+  if(first.local == second.local, {
+    return(.Some(`give the type of ${_who(body, first.local)} one origin for both references: declare it over an origin parameter (\`T :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(...))\`) and write \`&(..., p)\` in both fields`));
+  });
+  left := if(first.local < second.local, first, second);
+  right := if(first.local < second.local, second, first);
+  .Some(`declare one origin for both: \`generic(p : Origin), ${_declared_over(body, left)}, ${_declared_over(body, right)}\``)
+});
+/// E0923 of N1 to N4: `what` goes where the origin `by` does not admit it.
+_mismatch :: (
+  fn(body : &Body, facts : &Facts, entry : &Entry, what : Atom, by : Fixed, requires(usize(entry.stmt) < body.stmts.len()), ensures(d.help.is_some())) -> (d : _Draft)
+)({
+  at := _at(body, entry.stmt);
+  held := _held(body, facts, what);
+  sink := _sink(body, entry.stmt);
+  verb := match(
+    &sink,
+    .Result => String.from("return a value"),
+    .Place(p) => `store a value through \`${_place(body, p.*)}\``,
+    .Capture(p) => `store a value into \`${_place(body, p.*)}\``,
+    .Call(f) => `let \`${f}\` keep a value`,
+    .Binding(b) => `keep a value in ${_who(body, b.*)}`
+  );
+  is_result := match(&sink, .Result => true, _ => false);
+  mut(d) := match(
+    by,
+    .Static => _Draft.new(&at, `Cannot ${verb} that holds ${held}: the type there is declared over the empty origin \`static\`, which admits only values that borrow no place.`),
+    .Bound(v) => _Draft.new(&at, `Cannot ${verb} that holds ${held}: its type is declared over ${_bound(body, facts, v)}, and a holder points only into the places its origin lists.`),
+    .Named(n) => _Draft.new(&at, `Cannot ${verb} that holds ${held}: the type there is declared over ${_origin(body, n)}, and nothing says that ${held} lives as long, so the reference could outlive what it points into.`)
+  );
+  match(
+    what,
+    .Loan(id) => {
+      made := _at(body, facts.loans(usize(id)).stmt);
+      if(!_same_spot(&made, &at), {
+        d.note(&made, `${_what(body, facts.loans(usize(id)).place)} is borrowed here:`);
+      });
+    },
+    .Origin(id) => match(
+      _position_of(body, id),
+      .Some(p) => d.note(&_in_program(body, &body.locals(usize(p.local)).decl), `${_origin(body, id)} is declared here:`),
+      .None => ()
+    )
+  );
+  match(
+    by,
+    .Named(n) => match(_position_of(body, n), .Some(p) => d.note(&_in_program(body, &body.locals(usize(p.local)).decl), `${_origin(body, n)} is declared here:`), .None => ()),
+    _ => ()
+  );
+  d.repair(
+    match(
+      by,
+      .Static => String.from("use a value that borrows nothing there (a literal, an owned value, `&G` of an immutable module-level binding), or declare the type over the place it points into (`&(T, x)`) instead of `static`"),
+      .Bound(_) => String.from("add the place to the origin the holder is declared over (`&(T, (a, b))`), or store a value that points into the places it lists"),
+      .Named(n) => match(
+        what,
+        .Origin(id) => match(
+          _one_origin(body, id, n),
+          .Some(text) => `${text}; or ${if(is_result, "return", "store")} an owned value (\`.clone()\`)`,
+          .None => if(is_result, _result_union(body, id, n), String.from("declare both positions over one origin, or store an owned value (`.clone()`)"))
+        ),
+        .Loan(_) => String.from("declare both positions over one origin, or store an owned value (`.clone()`)")
+      )
+    )
+  );
+  d
+});
+/// The word a signature spells the named origin `o` with: the origin
+/// parameter's name, or the parameter whose own `&` it is.
+_origin_word :: (fn(body : &Body, o : OriginId, requires(usize(o) < body.signature.origins.len()), ensures(match(&word, .Some(w) => (w.len() > usize(0)), .None => true))) -> (word : Option(String)))(
+  match(
+    _position_of(body, o),
+    .Some(p) => if(p.position == u32(0), _name(body, p.local), Option(String).None),
+    .None => {
+      origin := body.signature.origins.index(usize(o));
+      if((origin.kind == OriginKind.Declared) && !origin.name.contains("."), Option(String).Some(origin.name.clone()), Option(String).None)
+    }
+  )
+);
+/// The result's origin written as a union of what it names and what the
+/// body returns.
+_result_union :: (fn(body : &Body, id : OriginId, n : OriginId, requires((usize(id) < body.signature.origins.len()) && (usize(n) < body.signature.origins.len())), ensures(text.len() > usize(0))) -> (text : String))({
+  match(
+    _origin_word(body, id),
+    .Some(a) => match(
+      _origin_word(body, n),
+      .Some(b) => `name both in the result's origin (\`-> &(T, (${b}, ${a}))\`), or return only what ${_origin(body, n)} covers, or an owned value (\`.clone()\`)`,
+      .None => `name \`${a}\` in the result's origin (\`-> &(T, ${a})\`), or return an owned value (\`.clone()\`)`
+    ),
+    .None => String.from("build the result over a place the declared origin names, or return an owned value (`.clone()`)")
+  )
+});
+/// The places the bound of variable `v` lists, in backquotes.
+_bound :: (fn(body : &Body, facts : &Facts, v : VarId, requires(usize(v) < facts.vars.len()), ensures(text.len() > usize(0))) -> (text : String))(
+  match(
+    facts.vars(usize(v)).bound,
+    .Some(places) => {
+      mut(names) := ArrayList(String).new();
+      (mut(i) : u32) = u32(0);
+      while(i < places.count, i = (i + u32(1)), {
+        names.push(`\`${_place(body, body.place_lists(usize(places.first + i)))}\``);
+      });
+      if(names.is_empty(), String.from("no place"), names.join(", "))
+    },
+    .None => String.from("another place")
+  )
+);
+/// One side of an equality in a sentence.
+_fixed :: (fn(body : &Body, facts : &Facts, x : Fixed, ensures(text.len() > usize(0))) -> (text : String))(
+  match(x, .Named(n) => _origin(body, n), .Static => String.from("`static`"), .Bound(v) => _bound(body, facts, v))
+);
+/// `Classes`: an invariant position makes two origins one that the signature
+/// keeps apart.
+_joined :: (
+  fn(body : &Body, facts : &Facts, entry : &Entry, a : Fixed, b : Fixed, requires(usize(entry.stmt) < body.stmts.len()), ensures(d.help.is_some())) -> (d : _Draft)
+)({
+  one := _fixed(body, facts, a);
+  other := _fixed(body, facts, b);
+  mut(d) := _Draft.new(
+    &_at(body, entry.stmt),
+    `This makes ${one} and ${other} one origin, and nothing says they are: an origin behind a \`&mut\`, or in a cell, is invariant, since a reference of one could be stored there and read as the other.`
+  );
+  repair := match(a, .Named(x) => match(b, .Named(y) => _one_origin(body, x, y), _ => Option(String).None), _ => Option(String).None);
+  d.repair(match(repair, .Some(t) => t, .None => String.from("declare both over exactly the same origin, or build a new value over the wider one instead of passing this one")));
+  d
+});
+/// N5: a place that a call lends for the call alone is handed on past it.
+_lent :: (fn(body : &Body, entry : &Entry, requires(usize(entry.stmt) < body.stmts.len()), ensures(d.help.is_some())) -> (d : _Draft))({
+  callee := match(_callee_name(body, entry.stmt), .Some(f) => `\`${f}\``, .None => String.from("this call"));
+  mut(d) := _Draft.new(
+    &_at(body, entry.stmt),
+    `The function given to ${callee} may return or keep a reference to its own parameter, which ${callee} lends it for one call only, and that reference would reach a value that lives on after the call.`
+  );
+  d.repair(String.from("give it a function whose result does not borrow its parameter: spell the result's origin over what it really points into (`-> H(p)` with `generic(p : Origin)`), or return an owned value"));
+  d
+});
+// ---------------------------------------------------------------------------
+// The entry point
+// ---------------------------------------------------------------------------
+_code_constant :: (fn(code : Code) -> &(str, static))(
+  match(code, .E0910 => E_BORROW_CONFLICT, .E0911 => E_LOCAL_BORROW_CONFLICT, .E0912 => E_LOCAL_BORROW_ESCAPES, .E0923 => E_ORIGIN_MISMATCH, .E0942 => E_LIVE_ACROSS_YIELD)
+);
+/// The error of `entry`, a rejection of `body` by the solver: `cause` is what
+/// the solver had in its hands and `trail` how the loans moved. The graph
+/// and the facts are the body's own.
+explain :: (
+  fn(body : &Body, graph : &Graph, facts : &Facts, trail : &Trail, entry : &Entry, cause : &Cause, requires((usize(entry.stmt) < body.stmts.len()) && (graph.succ_first.len() == (body.stmts.len() + usize(1)))), ensures(!err.diagnostics.is_empty())) -> (err : YoError)
+)({
+  (d : _Draft) = match(
+    cause,
+    .Conflict(loan, access, holders, named) => cond(
+      ((entry.rule == Rule.Rule3) || (entry.rule == Rule.Rule4) || (entry.rule == Rule.G6)) => _across(body, graph, facts, trail, entry, loan.*, holders),
+      (entry.code == Code.E0910) => _operands(body, graph, facts, entry, loan.*, access, holders),
+      true => match(
+        entry.ends,
+        .Some(ends) => _outlived(body, graph, facts, trail, entry, ends, loan.*, holders),
+        .None => _conflict(body, graph, facts, trail, entry, loan.*, access, holders, named)
+      )
+    ),
+    .Refused(what, by) => match(
+      what.*,
+      .Loan(id) => if(entry.code == Code.E0912, _escapes(body, facts, entry, id), _mismatch(body, facts, entry, what.*, by.*)),
+      .Origin(_) => _mismatch(body, facts, entry, what.*, by.*)
+    ),
+    .Joined(a, b) => _joined(body, facts, entry, a.*, b.*),
+    .Lent(_) => _lent(body, entry),
+    .Carried(_, holders) => _carried(body, graph, entry, holders)
+  );
+  with_code(&format_error_messages_with_help(&d.entries, &d.help), _code_constant(entry.code))
+});
+export(explain);

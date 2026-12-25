@@ -13,7 +13,7 @@
 //! Every id is a dense index of one body, so no table is shared by two bodies.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Body, LocalId, PlaceId, PlaceList, StmtId, OriginId, OriginKind, PositionOrigin } :: import("../../yir/body.yo");
+{ Body, LocalId, PlaceId, PlaceList, StmtId, OriginId, OriginKind, PositionOrigin, Access } :: import("../../yir/body.yo");
 { place_text } :: import("../../yir/dump.yo");
 // ---------------------------------------------------------------------------
 // The tables
@@ -345,5 +345,47 @@ facts_text :: (fn(body : &Body, facts : &Facts, ensures(facts.loans.is_empty() |
   });
   text
 });
+// ---------------------------------------------------------------------------
+// Why the solver refused
+// ---------------------------------------------------------------------------
+/// What a class can hold (§5.2), as a cause names it: a loan, or the
+/// placeholder of a named origin.
+Atom :: enum(Loan(id : LoanId), Origin(id : OriginId));
+derive(Atom, Copy, Clone, Eq(Atom));
+/// What N1 to N4 judge a put against, or one side of an equality: a named
+/// origin, `static`, or the variable whose bound it is.
+Fixed :: enum(Named(id : OriginId), Static, Bound(v : VarId));
+derive(Fixed, Copy, Clone, Eq(Fixed));
+/// What a rejection is about, beside its code and its place: what the solver
+/// had in its hands when it noted it, for the one who writes the message
+/// (`explain.yo`).
+///
+/// - `Conflict` (C1, C2, rules 3 and 4, G6): the loan, and the access that
+///   overlaps it (none where the rule is about a whole statement: a call, a
+///   suspension). `holders` are the live locals with a position in a class
+///   that holds the loan there, and `named` the named origins of such
+///   classes: a class with one is live whatever the locals are, since the
+///   caller may use it.
+/// - `Refused` (N1 to N4): what may not be where it was put.
+/// - `Joined` (`Classes`): the two that an equality makes one.
+/// - `Lent` (N5): the variable that hands a call's own place on.
+/// - `Carried` (C16): the per-resume origin that is held across a `yield`,
+///   and the live locals that hold it.
+Cause :: enum(
+  Conflict(loan : LoanId, access : Option(Access), holders : ArrayList(LocalId), named : ArrayList(OriginId)),
+  Refused(what : Atom, by : Fixed),
+  Joined(a : Fixed, b : Fixed),
+  Lent(v : VarId),
+  Carried(origin : OriginId, holders : ArrayList(LocalId))
+);
+derive(Cause, Clone);
+/// Statement `stmt` gives `what` to class `class`.
+Put :: struct(class : u32, what : Atom, stmt : StmtId);
+derive(Put, Copy, Clone, Eq(Put));
+/// How loans and origins moved: the class of each variable, and every put of
+/// the reporting sweep, in statement order. A body that is accepted has none.
+Trail :: struct(class_of : ArrayList(u32), puts : ArrayList(Put));
+derive(Trail, Clone);
 export(VarId, LoanId, Loan, VarOwner, OriginVar, Flow, Equality, Lent, FactsError, Facts, STATIC_VAR);
+export(Atom, Fixed, Cause, Put, Trail);
 export(known_inside, var_text, facts_text);
