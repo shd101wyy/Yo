@@ -103,6 +103,8 @@ ident :: (fn(generic(T : Type), v : T) -> T)(v);
 // The body calls a method that returns `T`.
 dup :: (fn(generic(T : Type), v : &T, where(T <: Clone)) -> T)(v.clone());
 mkc :: (fn(n : i32) -> Impl(Num, Clone))(C(n : n));
+// Its values borrow at one instance (`T := &i32`) and not at another.
+any :: (fn(generic(T : Type), v : T) -> Impl(Num, Clone))(C(n : i32(size_of(T))));
 word :: (fn(s : String) -> Impl(Display, Clone))(s);
 evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))((i32(0) .. n).filter(x => ((x.* % i32(2)) == i32(0))));
 sends :: (fn(generic(T : Type), v : &T, where(T <: Send)) -> i32)(i32(1));
@@ -118,6 +120,7 @@ sized :: (fn(comptime(T) : Type, c : bool) -> Impl(Num))({
 K :: struct(k : i32);
 impl(
   K,
+  told : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32)) -> Impl(Display))(match(self.k, i32(0) => i32(5), _ => f(self.k))),
   shown : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32)) -> Impl(Display))(if(self.k > i32(0), f(self.k), i32(5))),
   num : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32)) -> Impl(Num))({
     if(self.k > i32(0), {
@@ -257,6 +260,11 @@ test("a method in a generic body that returns the type parameter", {
   w := word(`ab`);
   v := dup(&w);
   assert(`${v}${w}` == `abab`, "with a drop");
+  a := dup(&any(true));
+  x := i32(9);
+  b := any(&x);
+  c := dup(&b);
+  assert((a.get() == i32(1)) && (c.get() == i32(size_of(&i32))), "one that borrows");
 });
 test("an adapter of an iterator that hides a closure", {
   assert(evens(i32(7)).map(x => (x * i32(2))).sum() == i32(24), "`map`");
@@ -279,6 +287,7 @@ test("an `Impl(...)` result of a generic function", {
   assert((sized(u8, true).get() == i32(1)) && (sized(i32, false).get() == i32(4)), "a `comptime` one");
   k := K(k : i32(1));
   assert(k.shown(x -> (x * i32(6))).to_string() == `6`, "a method with a closure");
+  assert(k.told(x -> (x * i32(7))).to_string() == `7`, "a `match` in it");
   assert(k.num(x -> (x * i32(6))).get() == i32(6), "a `return` in it");
 });
 test("a marker trait is judged on the hidden type", {

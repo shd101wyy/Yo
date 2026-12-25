@@ -88,7 +88,7 @@ pragma(Pragma.AllowUnsafe);
 { some_t_bounds, t_static_str_ref, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_pointee, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
-{ t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, clone_some_fresh, resolve_struct_shell } :: import("../../types/creators.yo");
+{ t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, clone_some_fresh, resolve_struct_shell, t_without_resolution } :: import("../../types/creators.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { comptime_int_value_misfit, comptime_value_at_type } :: import("../values/integer.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
@@ -97,6 +97,7 @@ pragma(Pragma.AllowUnsafe);
   type_contains_some_type,
   type_somes_all_resolve_concrete,
   is_opaque_value_type,
+  is_opaque_impl_type,
   opaque_types_text,
   is_type_variable,
   somes_all_opaque_values,
@@ -5270,7 +5271,13 @@ create_specialized_function_inline :: (
           // against `*(T)`, not the `T` the result names.
           ctx.expected_type = Option(ExpectedTypeCtx).Some(
             ExpectedTypeCtx(
-              ty : if(fn_result_is_ref(&func_type.*), t_ptr(&spec_ret_ty), spec_ret_ty.clone()),
+              ty : cond(
+                fn_result_is_ref(&func_type.*) => t_ptr(&spec_ret_ty),
+                // The signature's own `Impl(...)` is what this body yields. The
+                // type it may hide already is the definition's trial's.
+                is_opaque_impl_type(&fn_result_slot(&func_type.*)) => t_without_resolution(&spec_ret_ty),
+                true => spec_ret_ty.clone()
+              ),
               env : Rc.clone(callee_env)
             )
           );

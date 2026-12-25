@@ -6407,6 +6407,28 @@ mark_generic_independent :: (fn(err : &YoError, a : &TypeValue, b : &TypeValue) 
 });
 export(mark_generic_independent);
 export(type_identity_slot, type_identity_slot_holds, first_type_visit, spelled_origin_names);
+/// `t` carries an origin, or holds an opaque value whose function may lend one
+/// at some instance. The parameter ABI asks this and not `type_carries_origin`:
+/// an opaque type starts to carry an origin at the first call that lends it one
+/// (`note_opaque_result_origins`), and a body that was specialized before that
+/// call must agree with the prototype that is written after it.
+_abi_carries_origin :: (fn(t : &TypeValue, ensures(r || !type_carries_origin(t))) -> (r : bool))(
+  type_carries_origin(t) || (
+    g_opaque_results_may_borrow.with(m => (m.len() > usize(0))) && _holds_opaque_that_may_borrow(t)
+  )
+);
+_holds_opaque_that_may_borrow :: (fn(t : &TypeValue, ensures(!r || (opaque_types_text(t).len() > usize(0)))) -> (r : bool))({
+  ids := ArrayList(String).new();
+  met := ArrayList(TypeValue).new();
+  _opaque_result_ids(t, false, &mut ids, &mut met, u32(0));
+  (any : bool) = false;
+  for(&ids, id => {
+    any = (
+      any || g_opaque_results_may_borrow.with({ id : &id.* }(m) => m.get(id).copied()).unwrap_or(false)
+    );
+  });
+  any
+});
 /// The result slot `r` may point into a `&T` parameter: a borrow, or a
 /// type that carries an origin (`fn_param_is_ptr_borrow`). A borrowing
 /// future is not one: its origin names the caller's places, which the state
@@ -6426,7 +6448,7 @@ export(type_identity_slot, type_identity_slot_holds, first_type_visit, spelled_o
 _result_may_point_into_params :: (fn(r : &TypeValue) -> bool)(
   t_slot_is_borrow(r) || (
     !is_future_value_type(r) && (
-      type_carries_origin(r) || match(r, Rc(.SomeT({ name : rp_nm })) => (rp_nm.* == "Impl"), _ => false)
+      _abi_carries_origin(r) || match(r, Rc(.SomeT({ name : rp_nm })) => (rp_nm.* == "Impl"), _ => false)
     )
   )
 );
@@ -6461,7 +6483,7 @@ is_opaque_impl_type :: (fn(t : &TypeValue) -> bool)(_is_opaque_iterator_like_res
 _params_may_store_a_reference :: (fn(pts : &SharedList(TypeValue)) -> bool)({
   (i : usize) = usize(0);
   while(i < pts.len(), {
-    if(match(pts.get(i), .Some(s) => type_carries_origin(&t_slot_pointee(&s)), .None => false), {
+    if(match(pts.get(i), .Some(s) => _abi_carries_origin(&t_slot_pointee(&s)), .None => false), {
       return(true);
     });
     i = (i + usize(1));

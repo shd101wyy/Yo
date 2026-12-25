@@ -140,7 +140,7 @@ pragma(Pragma.AllowUnsafe);
 { is_pointer_type, is_never_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, is_type_variable, somes_all_opaque_values, resolve_cell_chain, type_needs_drop, type_is_sized, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end } :: import("../../types/utils.yo");
+{ is_drop_method_name, opaque_types_text, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, is_type_variable, somes_all_opaque_values, resolve_cell_chain, type_needs_drop, type_is_sized, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text } :: import("../values/integer.yo");
@@ -363,6 +363,18 @@ _opaque_type_of_receiver :: (fn(receiver_ty : &TypeValue, ensures(!t_slot_is_bor
   });
   cur
 });
+/// The type behind every pointer and reference of `t`, read through type
+/// variables and not through an opaque type.
+_type_behind_references :: (fn(t : &TypeValue, ensures(!is_pointer_type(&behind) && !t_slot_is_borrow(&behind))) -> (behind : TypeValue))(
+  match(
+    t,
+    Rc(.Pointer(inner)) => recur(inner),
+    Rc(.Reference(inner, _, _)) => recur(inner),
+    Rc(.ValueSlot(inner)) => recur(inner),
+    Rc(.SomeT({ resolution })) => match(if(is_type_variable(t), resolution.clone(), Option(TypeValue).None), .Some(r) => recur(&r), .None => Rc.clone(t)),
+    _ => Rc.clone(t)
+  )
+);
 /// The member behind an opaque value's bound (`_opaque_receiver_member`).
 _OpaqueMember :: struct(
   entry : MethodEntry,
@@ -10351,7 +10363,14 @@ _gbc_call_bound_type :: (
 _result_with_body_type :: (fn(result : &TypeValue, body_ty : &TypeValue, returns_ref : bool, requires(is_some_type(result)), ensures(is_some_type(&typed))) -> (typed : TypeValue))({
   if(is_opaque_value_type(result), {
     hidden := resolution_chain_end(&_opaque_type_of_receiver(body_ty));
-    if(is_never_type(&hidden) || is_unit_type(&hidden) || is_some_type(&hidden) || are_types_compatible_exact(&hidden, &resolution_chain_end(result)), {
+    known := resolution_chain_end(result);
+    if(is_never_type(&hidden) || is_unit_type(&hidden) || is_some_type(&hidden) || are_types_compatible_exact(&hidden, &known), {
+      return(Rc.clone(result.*));
+    });
+    // The body refers to the value through more than one level
+    // (`xs.index(i)`, forwarded as a `-> &T` result).
+    place := _type_behind_references(body_ty);
+    if((opaque_types_text(&place) == opaque_types_text(result)) || (returns_ref && are_types_compatible_exact(&resolution_chain_end(&place), &known)), {
       return(Rc.clone(result.*));
     });
     return(t_with_resolution(result, &hidden));
