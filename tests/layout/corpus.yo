@@ -11,16 +11,20 @@ pragma(Pragma.AllowUnsafe);
 { Mutex } :: import("std/sync/mutex");
 { Thread } :: import("std/thread");
 Padded :: struct(a : u8, b : i64, c : i16, d : f32, e : bool);
+derive(Padded, Copy, Clone);
 Interop :: struct(a : char, b : long, c : short, d : longdouble, e : longlong);
 Empty :: struct();
 Units :: struct(a : unit, b : unit);
 Holed :: struct(a : u8, u : unit, e : Empty, b : u16);
 Wide :: struct(xs : Array(i64, 3), ys : Array(u8, 5), zs : Array(Padded, 2));
 NoRoom :: struct(a : u8, z : Array(i64, 0), b : u8);
+OnlyNone :: struct(z : Array(i64, 0));
 Meters :: newtype(value : f64);
 Bits :: union(i : i64, f : f32, b : bool);
 Plain :: enum(Red, Green, Blue);
 Signed :: enum(Below = -5, Above = 7);
+Far :: enum(Near = 1, Off = 5000000000);
+FarPayload :: enum(Near(x : u8) = -1, Off = 5000000000);
 UnitPayload :: enum(A(u : unit), B);
 Mixed :: enum(None, Flag(on : bool), Big(a : u8, b : i64), Nested(inner : Option(f64)), Text(s : String));
 Node :: enum(Leaf, Branch(left : Box(Self), right : Box(Self)));
@@ -30,6 +34,7 @@ impl(Square, Area(area : (fn(self : &Self) -> f64)(self.side * self.side)));
 Holder :: struct(p : ?*i32, q : Option(i32), d : Box(Dyn(Area)), s : &(str, static), f : (fn(x : i32) -> i32));
 _double :: (fn(x : i32) -> i32)(x + x);
 _count :: (fn(n : &Node) -> usize)(match(n, .Leaf => usize(1), .Branch(l, r) => (recur(&l.*.*) + recur(&r.*.*))));
+_apply :: (fn(f : Impl(Fn(x : i64) -> i64), x : i64) -> i64)(f(x));
 _later :: (fn(io : Io, n : i64) -> Impl(Future(i64)))(io.async({ n }(_io) => (n + i64(1))));
 main :: (fn(io : Io) -> unit)({
   p := Padded(a : u8(1), b : i64(2), c : i16(3), d : f32(4.0), e : true);
@@ -44,6 +49,7 @@ main :: (fn(io : Io) -> unit)({
   _keep := us;
   z := NoRoom(a : u8(1), z : Array(i64, 0).fill(i64(0)), b : u8(2));
   assert((z.a + z.b) == u8(3), "a zero-length array between two bytes");
+  _none := OnlyNone(z : Array(i64, 0).fill(i64(0)));
   m := Meters(value : 2.5);
   assert(m.value == 2.5, "newtype");
   b := Bits(i : i64(3));
@@ -61,7 +67,10 @@ main :: (fn(io : Io) -> unit)({
   });
   assert(seen == i64(117), "payloads");
   colors := (Plain.Blue, Signed.Below, UnitPayload.A(u : ()), Plain.Red);
-  assert(match(colors.0, .Blue => true, _ => false) && match(colors.1, .Below => true, _ => false), "fieldless enums in a tuple");
+  assert(match(&colors.0, .Blue => true, _ => false) && match(&colors.1, .Below => true, _ => false), "fieldless enums in a tuple");
+  far := (Far.Off, FarPayload.Near(x : u8(3)));
+  assert(match(&far.0, .Off => true, .Near => false) && match(&far.1, .Near(x) => (x.* == u8(3)), .Off => false), "wide tags");
+  xs_len := ys.len();
   tree := Node.Branch(left : Box.new(Node.Leaf), right : Box.new(Node.Branch(left : Box.new(Node.Leaf), right : Box.new(Node.Leaf))));
   assert(_count(&tree) == usize(3), "recursive enum");
   hold := Holder(p : .None, q : .Some(i32(4)), d : dyn(Box.new(Square(side : 3.0))), s : "nine", f : _double);
@@ -71,8 +80,8 @@ main :: (fn(io : Io) -> unit)({
   assert(table.get(`k`).unwrap().1 == i64(2), "map of tuples");
   shared := Arc.new(Mutex(i64).new(i64(5)));
   other := Arc.clone(&shared);
-  t := Thread.spawn(
-    () => other.*.with_lock(v => {
+  t := Thread(unit).spawn(
+    _io => other.*.with_lock(v => {
       v.* = (v.* + i64(1));
     })
   );
@@ -81,8 +90,7 @@ main :: (fn(io : Io) -> unit)({
   cell := Rc.new(p);
   assert(Rc.clone(&cell).*.b == i64(2), "rc");
   assert(io.await(_later(io, i64(1))) == i64(2), "a future's value");
-  add := ((x : i64) => (x + seen));
-  assert(add(i64(3)) == i64(120), "a capture record");
+  assert(_apply(x => (x + seen + i64(xs_len)), i64(3)) == i64(125), "a capture record");
   println("layout corpus ok");
 });
 export(main);

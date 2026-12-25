@@ -27,7 +27,7 @@
 { TypeValue, TypeValueNode, SharedList, t_refine_inner, get_struct_field_comptime_flags, no_types, no_labels } :: import("../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
 { can_optimize_as_nullable_pointer, get_adopted_extern_c_type, is_box_future_type, is_dyn_cell_type, is_future_trait_type, is_some_type, is_unit_type } :: import("../types/guards.yo");
-{ is_gen_struct_type, resolution_chain_end, type_is_sized } :: import("../types/utils.yo");
+{ enum_tag_is_wide, is_gen_struct_type, resolution_chain_end, type_is_sized } :: import("../types/utils.yo");
 { type_key } :: import("../types/type-key.yo");
 { type_to_string } :: import("../types/string.yo");
 // ---------------------------------------------------------------------------
@@ -194,7 +194,7 @@ impl(
   )
 );
 /// A record of two scalars.
-_pair :: (fn(a : &(str, static), a_kind : ScalarKind, b : &(str, static), b_kind : ScalarKind) -> TypeShape)({
+_pair :: (fn(a : &(str, static), a_kind : ScalarKind, b : &(str, static), b_kind : ScalarKind, ensures(match(&r, .Record(names, members) => ((names.len() == usize(2)) && (members.len() == usize(2))), _ => false))) -> (r : TypeShape))({
   mut(m) := _Members.new();
   m.fixed(a, _scalar(a_kind));
   m.fixed(b, _scalar(b_kind));
@@ -271,7 +271,7 @@ _tuple_record :: (fn(field_types : &SharedList(TypeValue), ensures(match(&r, .Re
 /// The C struct wrapper of `Array(elem, count)`: a C array is not returnable
 /// by value. An erased element leaves the dummy byte (`void data[N]` is not
 /// C).
-array_shape :: (fn(elem : &TypeValue, count : usize) -> TypeShape)({
+array_shape :: (fn(elem : &TypeValue, count : usize, ensures(match(&r, .Record(names, members) => ((names.len() == usize(1)) && (members.len() == usize(1))), _ => false))) -> (r : TypeShape))({
   mut(m) := _Members.new();
   if(!is_erased_type(elem), {
     m.fixed("data", TypeShape.Elements(elem : Rc.clone(elem), count : count));
@@ -317,22 +317,8 @@ can_optimize_as_simple_enum :: (
     _ => false
   )
 );
-/// The C `enum` of these discriminants. clang and gcc give it `unsigned int`,
-/// or `int` when one is negative, and the 8-byte type when that does not hold
-/// them all.
-tag_kind :: (fn(discriminants : &ArrayList(i64)) -> ScalarKind)({
-  (mut(low) : i64) = i64(0);
-  (mut(high) : i64) = i64(0);
-  for(discriminants, d => {
-    low = low.min(d.*);
-    high = high.max(d.*);
-  });
-  fits := cond(
-    (low < i64(0)) => ((low >= i64(-2147483648)) && (high <= i64(2147483647))),
-    true => (high <= i64(4294967295))
-  );
-  ScalarKind.Tag(wide : !fits)
-});
+/// The C `enum` of these discriminants.
+tag_kind :: (fn(discriminants : &ArrayList(i64)) -> ScalarKind)(ScalarKind.Tag(wide : enum_tag_is_wide(discriminants)));
 /// The record of a tagged enum: the count header of a `ref` enum, the tag,
 /// and the variants' payloads in one place. A variant with no field that has
 /// storage is not a member of `data`, and an enum with no such variant has no
@@ -503,7 +489,7 @@ _union_shape :: (fn(field_labels : &SharedList(String), field_types : &SharedLis
   m.overlay()
 });
 /// The shape of a value of `ty`.
-type_shape :: (fn(ty : &TypeValue) -> TypeShape)({
+type_shape :: (fn(ty : &TypeValue, ensures(!is_unit_type(ty) || match(&r, .Erased => true, _ => false))) -> (r : TypeShape))({
   if(_is_extern_future(&t_refine_inner(ty)), {
     return(_scalar(.Pointer));
   });
