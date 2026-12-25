@@ -68,7 +68,7 @@ derive(_V, Copy, Clone);
 _p :: (fn(local : LocalId, position : u32) -> _V)(_V.P(local : local, position : position));
 /// A row of the facts, written when its statement is pushed and added once
 /// the body is finished.
-_Op :: enum(Loan(stmt : StmtId, into : _V), Pair(from : _V, into : _V, invariant_ : bool, stmt : StmtId), Made(stmt : StmtId));
+_Op :: enum(Loan(stmt : StmtId, into : _V), Pair(from : _V, into : _V, invariant_ : bool, stmt : StmtId), Made(stmt : StmtId), Lent(stmt : StmtId, var : _V));
 derive(_Op, Copy, Clone);
 /// A body with its graph and its facts.
 _Built :: struct(body : Body, graph : Graph, facts : Facts);
@@ -239,6 +239,10 @@ impl(
     self.made = (self.made + u32(1));
     _V.M(k : (self.made - u32(1)))
   }),
+  /// `var` holds a place that `stmt` lends for the call alone.
+  lent : (fn(self : &mut Self, stmt : StmtId, var : _V) -> unit)({
+    self.ops.push(_Op.Lent(stmt : stmt, var : var));
+  }),
   /// The body, finished, with its graph and the facts written for it.
   done : (fn(self : Self) -> _Built)({
     { b, counts, ops } := self;
@@ -273,7 +277,11 @@ impl(
           b2 := _var(&facts, &made, into);
           facts.add_pair(a, b2, invariant_, stmt);
         },
-        .Made(stmt) => made.push(facts.add_made_var(stmt))
+        .Made(stmt) => made.push(facts.add_made_var(stmt)),
+        .Lent(stmt, var) => {
+          v := _var(&facts, &made, var);
+          facts.lend(stmt, v);
+        }
       );
     });
     _Built(body : body, graph : graph, facts : facts)
@@ -355,6 +363,7 @@ _rejecting :: (fn() -> ArrayList(Rule))({
   rules.push(Rule.N2);
   rules.push(Rule.N3);
   rules.push(Rule.N4);
+  rules.push(Rule.N5);
   rules.push(Rule.Rule3);
   rules.push(Rule.Rule4);
   rules.push(Rule.G6);
@@ -2076,6 +2085,62 @@ test("loans solve: each rule's switch removes that rule's entries and no other",
   assert(_only(&_awaits(u32(0)), Rule.Rule4, "E0911@3:rule-4"), "rule 4");
   assert(_only(&_yields(u32(0), false), Rule.G6, "E0942@3:G6"), "G6");
   assert(_only(&_resumes(true), Rule.C16, "E0942@2:C16"), "C16");
+});
+/// N5. A call through a slot `Fn(x : &T) -> T`, as the caller's body has it:
+/// the slot lends `x` a place for the call alone, and what fills the slot
+/// says where that place goes.
+///
+/// ```text
+/// 2  r = call(f, move a)     made: ?0 the place lent to `x`, ?1 the slot's result
+/// ```
+///
+/// `shape` 0: what fills the slot lends its parameter (`?0 -> ?1`), and the
+/// call hands the result on (`?1 -> r`); 1: it copies what the parameter
+/// holds (`a -> ?1 -> r`); 2: it lends its parameter and the call hands the
+/// result nowhere; 3: the lent place is one variable with `r`'s (an
+/// equality); 4: the row names a position of `r`, which no statement made.
+_slot :: (fn(shape : u32) -> _Built)({
+  mut(c) := _C.new("slot", BodyKind.Function, u32(0));
+  a := c.local_ref(LocalKind.Param, "a");
+  r := c.local_ref(LocalKind.Named, "r");
+  c.at(u32(2));
+  dest := c.whole(r);
+  from := c.whole(a);
+  s := c.call(.Some(dest), &_l1(_mv(from)));
+  lent := c.fresh(s);
+  result := c.fresh(s);
+  cond(
+    (shape == u32(0)) => {
+      c.lent(s, lent);
+      c.flow(s, lent, result);
+      c.flow(s, result, _p(r, u32(0)));
+    },
+    (shape == u32(1)) => {
+      c.lent(s, lent);
+      c.flow(s, _p(a, u32(0)), result);
+      c.flow(s, result, _p(r, u32(0)));
+    },
+    (shape == u32(2)) => {
+      c.lent(s, lent);
+      c.flow(s, lent, result);
+    },
+    (shape == u32(3)) => {
+      c.lent(s, lent);
+      c.equal(s, lent, _p(r, u32(0)));
+    },
+    true => c.lent(s, _p(r, u32(0)))
+  );
+  c.at(u32(3));
+  c.ret();
+  c.done()
+});
+test("loans solve: N5, a place lent for one call may not reach a variable that outlives the call", {
+  assert(_only(&_slot(u32(0)), Rule.N5, "E0923@2:N5"), "a lent place that the call hands on to its result");
+  assert(_accepted(&_slot(u32(1))), "a slot whose result holds what the argument holds is refused");
+  assert(_accepted(&_slot(u32(2))), "a lent place that stays in the call's own variables is refused");
+  assert(_only(&_slot(u32(3)), Rule.N5, "E0923@2:N5"), "a lent place that is one variable with a local's position");
+  outside := _slot(u32(4));
+  assert(solve(&outside.body, &outside.graph, &outside.facts, Switches.all()).is_err(), "a lent row in a variable its statement did not make was judged");
 });
 test("loans solve: facts that are not the body's are an error, not an acceptance", {
   mine := _two_refs(true);

@@ -155,6 +155,7 @@ derived from a finished body.
 | **origin variable** | id, owner | owner: a position of a local's type, or a **named** origin of the body: a declared `generic(p : Origin)`, a parameter's elided position (O2: rigid), a result position, a capture's position, a closure parameter's per-call origin, a coroutine's per-resume origin, `static` |
 | **flow** | from, to, step | `from ⊆ to` holds from that step on (covariant positions) |
 | **equality** | a, b | the two variables are one for the whole body (invariant positions) |
+| **lent** | step, variable | the variable, which that step made, holds a place lent for that call alone: the own reference of a parameter of a function slot (`x` of `Fn(x : &T) -> T`), which whatever fills the slot may use during the call and no longer (N5; added 2026-12-25) |
 | **known** | named N ⊆ named M | what the signature grants: the same name, O2's result union, a spelled union `(p, q)` |
 | **bound** | variable, places | a local's spelled origin (`(ra : &(i32, x))`) or a container's declared union (O6): only loans of those places may flow in |
 | **recorded rejection** | code, token | what the checker rejected in this body (§2); not read by the solver |
@@ -576,6 +577,18 @@ Checked wherever a flow or `H2` puts something into a class with a named member 
   origin's loans and placeholders are what is judged (`put(&mut c, &xs(usize(0)))` into `c : Keep(origin(xs))`
   puts a reborrow of what `xs.index(…)` returned, whose origin holds the loan of `xs`; rows
   `spelled-holder-free-fn-store-pos`, `spelled-holder-method-store-pos`; added 2026-12-25).
+
+- **N5** (added 2026-12-25, for the slot half of the S1
+  `a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin`). A `lent`
+  variable holds a place that ends with its call. It is E0923 at the call when that variable reaches, through the
+  flows of the call's own step and through the classes, a variable the step did not make: a position of a local, a
+  named origin, `static`. So `apply(&h, lend)` is refused where `apply`'s slot is `Fn(x : &T) -> T` and `lend`'s
+  result may hold its parameter: the place lent to `x` flows into `lend`'s result, that into the slot's `T`, and
+  `T` into the call's result. A function is read by its signature, so one that only copies is refused with it when
+  both are written `fn(x : &H) -> H`; a result written over a named origin (`-> H(p)`) takes nothing of `x`. A
+  variable of the call that is handed nowhere may hold the place: nothing can carry it out. It is reachability
+  between variables, not a loan: the place has no `PlaceId`, and C1 has nothing to ask of it. It is judged with
+  the classes, before the lazy pass, and is no rule of the second solve.
 
 A local whose storage ends while a loan of it is live is C1 (E0911, Rust's E0597). The conflict is found at the
 `storage_dead`, and its entry stands at the statement that made the loan: the program wrote nothing where a scope

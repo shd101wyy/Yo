@@ -60,7 +60,7 @@ def elsewhere(key):
 # The solver's rules, in the order of LOAN_FACTS_PASS §5 (src/evaluator/loans/solve.yo).
 RULES = [
     "classes", "H1", "H2", "H3", "H4", "old-save", "C1", "C2", "N1", "N2", "N3", "N4",
-    "rule-3", "rule-4", "G6", "C16", "lazy",
+    "rule-3", "rule-4", "G6", "C16", "lazy", "N5",
 ]
 
 

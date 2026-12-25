@@ -67,11 +67,11 @@
 /// `OldSave` is the depth of the save of an assignment's old value (§5.3).
 /// `Lazy` is the lazy first pass. Adding one: add its arm to `rule_index` and
 /// `rule_name`, its entry to `all_rules`, and raise `RULE_COUNT`.
-Rule :: enum(Classes, H1, H2, H3, H4, OldSave, C1, C2, N1, N2, N3, N4, Rule3, Rule4, G6, C16, Lazy);
+Rule :: enum(Classes, H1, H2, H3, H4, OldSave, C1, C2, N1, N2, N3, N4, Rule3, Rule4, G6, C16, Lazy, N5);
 derive(Rule, Copy, Clone, Eq(Rule));
-RULE_COUNT :: usize(17);
-/// A rule's place in §5's order.
-rule_index :: (fn(rule : Rule, ensures(i < usize(17))) -> (i : usize))(
+RULE_COUNT :: usize(18);
+/// A rule's place in §5's order. `N5` came last and keeps the others' places.
+rule_index :: (fn(rule : Rule, ensures(i < usize(18))) -> (i : usize))(
   match(
     rule,
     .Classes => usize(0),
@@ -90,7 +90,8 @@ rule_index :: (fn(rule : Rule, ensures(i < usize(17))) -> (i : usize))(
     .Rule4 => usize(13),
     .G6 => usize(14),
     .C16 => usize(15),
-    .Lazy => usize(16)
+    .Lazy => usize(16),
+    .N5 => usize(17)
   )
 );
 /// A rule as a `[loan-facts]` line and the ablation run spell it.
@@ -113,7 +114,8 @@ rule_name :: (fn(rule : Rule) -> &(str, static))(
     .Rule4 => "rule-4",
     .G6 => "G6",
     .C16 => "C16",
-    .Lazy => "lazy"
+    .Lazy => "lazy",
+    .N5 => "N5"
   )
 );
 /// Every rule, in the order of `rule_index`.
@@ -136,6 +138,7 @@ all_rules :: (fn(ensures(rules.len() == RULE_COUNT)) -> (rules : ArrayList(Rule)
   rules.push(Rule.G6);
   rules.push(Rule.C16);
   rules.push(Rule.Lazy);
+  rules.push(Rule.N5);
   rules
 });
 /// Which rules are switched off: bit `rule_index(r)` of `off`.
@@ -495,6 +498,17 @@ _misfit :: (
     });
   });
   i = usize(0);
+  while(i < facts.lents.len(), i = (i + usize(1)), {
+    row := facts.lents(i);
+    if((usize(row.stmt) >= n) || (usize(row.var) >= vars), {
+      return(.Some(`lent place ${i} names a statement or a variable the body does not have`));
+    });
+    own := match(facts.vars(usize(row.var)).owner, .Static => false, .Named(_) => false, .Position(_, _) => false, .Made(stmt, _) => (stmt == row.stmt));
+    if(!own, {
+      return(.Some(`lent place ${i} is in a variable that its statement did not make`));
+    });
+  });
+  i = usize(0);
   while(i < facts.union_steps.len(), i = (i + usize(1)), {
     if(usize(facts.union_steps(i)) >= body.steps.len(), {
       return(.Some(`union step ${i} is step ${facts.union_steps(i)} of ${body.steps.len()}`));
@@ -828,6 +842,51 @@ _tables :: (
     act : act,
     in_loop : in_loop
   )
+});
+/// N5 (§5.4): a place that a call lends for the call alone. Each `lent` row
+/// names a variable its statement made, which holds such a place. The place
+/// is gone when the call returns, so the call is refused (E0923) when that
+/// variable reaches, through the flows of its statement and through the
+/// classes, a variable that is not the statement's own: a position of a
+/// local, a named origin, `static` and another statement's variable all
+/// outlive the call. The flows of the one statement are all there are to
+/// follow: no other statement names a variable this one made.
+_judge_lents :: (fn(facts : &Facts, t : &_Tables, raws : &mut ArrayList(u64), ensures(raws.len() >= old(raws.len()))) -> unit)({
+  if(!t.switches.has(Rule.N5), {
+    return(());
+  });
+  (mut(k) : usize) = usize(0);
+  while(k < facts.lents.len(), k = (k + usize(1)), {
+    row := facts.lents(k);
+    mut(reached) := Bits.new(t.class_count);
+    mut(work) := ArrayList(u32).new();
+    start := t.class_of(usize(row.var));
+    reached.set(usize(start));
+    work.push(start);
+    (mut(w) : usize) = usize(0);
+    while(w < work.len(), w = (w + usize(1)), {
+      from := work(w);
+      (mut(f) : usize) = usize(t.flow_first(usize(row.stmt)));
+      while(f < usize(t.flow_first(usize(row.stmt) + usize(1))), f = (f + usize(1)), {
+        flow := facts.flows(f);
+        into := t.class_of(usize(flow.sup));
+        if((t.class_of(usize(flow.sub)) == from) && !reached.get(usize(into)), {
+          reached.set(usize(into));
+          work.push(into);
+        });
+      });
+    });
+    (mut(handed_on) : bool) = false;
+    (mut(v) : usize) = usize(0);
+    while(!handed_on && (v < facts.vars.len()), v = (v + usize(1)), {
+      if(reached.get(usize(t.class_of(v))), {
+        handed_on = match(facts.vars(v).owner, .Static => true, .Named(_) => true, .Position(_, _) => true, .Made(stmt, _) => (stmt != row.stmt));
+      });
+    });
+    if(handed_on, {
+      _note(raws, row.stmt, Rule.N5, Code.E0923);
+    });
+  });
 });
 // ---------------------------------------------------------------------------
 // What is live (V2), and what overlaps (§5.3)
@@ -2022,6 +2081,7 @@ solve :: (
   mut(raws) := ArrayList(u64).new();
   mut(ends) := ArrayList(_End).new();
   t := _tables(body, facts, switches, &mut raws);
+  _judge_lents(facts, &t, &mut raws);
   live := liveness(body, graph, LiveMode.Origins);
   // A class rule that failed is a rejection already: the lazy pass, which
   // may only accept, has nothing to say.
