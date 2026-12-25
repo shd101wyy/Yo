@@ -3,6 +3,8 @@
 **Severity:** S2 — a program that takes the remainder of two `longdouble` values passes `yo check` and
 fails in the C compiler, on generated code.
 
+**Status:** fixed; the same bug as `issues/fixed/2026-11-26-rem-on-a-longdouble-passes-check-and-emits-c-percent.md`.
+
 **Found by:** lane v94-c-int-arith (2026-12-24), reading the `%` lowering beside the integer guards.
 
 ## Reproducer

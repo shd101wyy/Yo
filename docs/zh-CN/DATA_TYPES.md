@@ -50,7 +50,7 @@ Yo 程序用来构造数据的类型：原始类型、结构体、元组、数�
 - `ulong`（C unsigned long 类型）
 - `longlong`（C long long 类型）
 - `ulonglong`（C unsigned long long 类型）
-- `longdouble`（C long double 类型）
+- `longdouble`（C long double 类型）。精度由目标平台决定：x86-64 Linux 与 macOS 为 64 位，arm64 Linux 与 wasm32 为 113 位，arm64 macOS 与微软的 C 编译器为 53 位，即 `double`
 - `void`（C void 类型，主要用于指针，如 `*(void)`）
 
 #### 类型全域：
