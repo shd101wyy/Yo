@@ -47,6 +47,8 @@ ConstId :: u32;
 FnRefId :: u32;
 /// An index into `Body.statics`.
 StaticId :: u32;
+/// An index into `Body.data`. Printed `dN`.
+DataId :: u32;
 /// An index into `Body.members`.
 MemberId :: u32;
 /// An index into `Signature.origins`.
@@ -308,9 +310,38 @@ derive(FnRef, Clone);
 /// A static object a body takes the address of: a string literal's bytes, a
 /// compile-time constant that is addressed, a vtable. `id` is the name the
 /// evaluator gives it, `ty` the type of the operand (a pointer or a
-/// reference with the `static` origin) and `text` what the dump prints.
-Static :: struct(id : String, ty : TypeValue, text : String);
+/// reference with the `static` origin) and `text` what the dump prints in
+/// the operand. `value` is what the object holds, a row of `Body.data` whose
+/// type is `ty`'s pointee: with it a reader writes the object from the body
+/// alone. `.None` until the lowering says it (`BodyBuilder.set_static_value`);
+/// a reader that needs the bytes of such a static does not print the body.
+Static :: struct(id : String, ty : TypeValue, text : String, (value : Option(DataId)) ?= .None);
 derive(Static, Clone);
+/// A range of `Body.data_items`: the parts of one known value, in order.
+DataList :: struct(first : u32, count : u32);
+derive(DataList, Copy, Clone, Eq(DataList));
+/// What a value that is known before the program runs is, as data
+/// (LOWERED_IR §5.1; asked by the LLVM reader, 2026-12-25).
+///
+/// - `Scalar`: an integer, a float, a boolean or a raw pointer's bits.
+///   `text` is read in the row's type as a constant's text is (`Const`).
+/// - `Bytes`: the bytes of a `str`, as they are in memory: no quotes, no
+///   escapes, no terminator.
+/// - `Parts`: a struct, a tuple, an array, a variant of an enum or a field
+///   of a union, built as the `aggregate` rvalue of the same kind builds it
+///   from operands of the parts' types (`AggregateKind`); the parts are
+///   earlier rows.
+/// - `Func`: the address of a function of the body's `fns`.
+/// - `Address`: the address of static `s` of the body, in the row's type, a
+///   reference or a raw pointer. A wide one (`&str`, a slice) has the
+///   object's length as its second word: the number of bytes of a `Bytes`,
+///   of elements of an array.
+/// - `Zeroed`: every byte of the type is 0 (`prim(zeroed)`).
+DataKind :: enum(Scalar(text : String), Bytes(bytes : String), Parts(kind : AggregateKind, parts : DataList), Func(f : FnRefId), Address(s : StaticId), Zeroed);
+derive(DataKind, Clone);
+/// One known value: its type and what it is.
+Data :: struct(ty : TypeValue, kind : DataKind);
+derive(Data, Clone);
 /// A trait member called through a `Dyn`: the trait's id, the member's label
 /// and the member's signature as the trait declares it (a `Func` type whose
 /// first parameter is the receiver).
@@ -960,6 +991,10 @@ derive(Rejection, Clone);
 /// not named here is judged as now, by the literal's own body. Only the
 /// loans pass reads the table; to every other reader such a local is the
 /// record it holds.
+///
+/// `data` holds the values that are known before the program runs and that
+/// a reader must write out as an object: what a static holds
+/// (`Static.value`). `data_items` is the table `DataList` ranges over.
 Body :: struct(
   key : BodyKey,
   name : String,
@@ -990,6 +1025,8 @@ Body :: struct(
   c_objects : ArrayList(CObject),
   asms : ArrayList(AsmBlock),
   slot_literals : ArrayList(LocalId),
+  data : ArrayList(Data),
+  data_items : ArrayList(DataId),
   (externs_named : bool) ?= false
 );
 /// Whether local `l` holds the record of a literal that is judged by the
@@ -1419,7 +1456,9 @@ impl(
         headers : ArrayList(String).new(),
         c_objects : ArrayList(CObject).new(),
         asms : ArrayList(AsmBlock).new(),
-        slot_literals : ArrayList(LocalId).new()
+        slot_literals : ArrayList(LocalId).new(),
+        data : ArrayList(Data).new(),
+        data_items : ArrayList(DataId).new()
       ),
       open : ArrayList(RegionId).new(),
       interned : HashMap(String, PlaceId).new(),
@@ -1792,6 +1831,36 @@ impl(
     self.body.statics.push(Static(id : id, ty : Rc.clone(ty), text : text));
     u32(self.body.statics.len() - usize(1))
   }),
+  /// Add the parts of a known value, in order (`DataList`).
+  data_list : (
+    fn(self : &mut Self, items : &ArrayList(DataId), ensures((usize(list.count) == items.len()) && (usize(list.first + list.count) == self.body.data_items.len()))) -> (list : DataList)
+  )({
+    first := u32(self.body.data_items.len());
+    (mut(i) : usize) = usize(0);
+    while(i < items.len(), i = (i + usize(1)), {
+      self.body.data_items.push(items(i));
+    });
+    DataList(first : first, count : u32(items.len()))
+  }),
+  /// Add a known value of type `ty` (`Data`); the parts of a `Parts` are
+  /// added first.
+  add_data : (fn(self : &mut Self, ty : &TypeValue, kind : DataKind, ensures(usize(id) == old(self.body.data.len()))) -> (id : DataId))({
+    self.body.data.push(Data(ty : Rc.clone(ty), kind : kind));
+    u32(self.body.data.len() - usize(1))
+  }),
+  /// Say what static `s` holds: the known value `value`, whose type is the
+  /// pointee of the static's type.
+  set_static_value : (
+    fn(
+      self : &mut Self,
+      s : StaticId,
+      value : DataId,
+      requires((usize(s) < self.body.statics.len()) && (usize(value) < self.body.data.len())),
+      ensures(self.body.statics.len() == old(self.body.statics.len()))
+    ) -> unit
+  )({
+    self.body.statics(usize(s)).value = .Some(value);
+  }),
   /// Add a trait member a `Dyn` call names (`DynMember`).
   add_member : (
     fn(self : &mut Self, trait_id : String, label : String, sig : &TypeValue, ensures(usize(id) == old(self.body.members.len()))) -> (id : MemberId)
@@ -2114,6 +2183,7 @@ export(BodyKey, token_position, body_key, body_key_of);
 export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
 export(HeaderList, Linkage, linkage_is_extern, CObject, c_object_of, judged_by_slot);
+export(DataId, DataList, DataKind, Data);
 export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, AsmBlock, asm_pieces, asm_of);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
