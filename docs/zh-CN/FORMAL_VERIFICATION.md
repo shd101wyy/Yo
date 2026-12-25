@@ -695,11 +695,25 @@ not load`），无论是否带契约。
 
 **有没有 `--report`，程序都相同。** 已证明的检查仍然运行。
 
-```bash
-yo check src/table.yo --report
+```yo
+at_least :: (fn(n : i32, requires(n > i32(3)), ensures(r > i32(2))) -> (r : i32))(n - i32(1));
+first :: (fn(n : i32) -> i32)(at_least(n));
+second :: (fn(n : i32) -> i32)(if(n > i32(5), at_least(n), i32(0)));
+export(first, second);
 ```
 
-@@EXAMPLE@@
+```text
+$ yo check src/table.yo --report
+src/table.yo:1:36: at_least: requires: runs (it is checked at the function's entry, for every caller)
+src/table.yo:1:57: at_least: ensures: proved
+src/table.yo:1:84: at_least: overflow: proved
+src/table.yo:2:31: first: requires of at_least: runs (no proof was found)
+src/table.yo:3:47: second: requires of at_least: proved
+contracts: 5 check(s), 3 proved (set @@SET@@); every check still runs
+```
+
+`second` 在调用 `at_least` 之前检查了 `n`，所以被调用者的 `requires` 在那里成立。`first` 中没有任何东西
+说明这一点。
 
 每个检查占一行，带以下三个词之一：
 
@@ -713,12 +727,15 @@ yo check src/table.yo --report
 未知的：例如模块始终保持在 64 以下的私有字段。把这个事实写成 `requires`，或写成给出该值的函数的
 `ensures`，往往就能让检查得到证明。任何结论都不是错误，也不改变退出码。
 
+证明器通常不跟踪以下内容，每一行会指出它遇到的那些：循环改变的东西、裸指针、通过函数值的调用、
+递归的或过长的被调用者、通过引用写入过的内存，以及两个值的乘积。
+
 函数自己的 `requires` 总是 `runs`：任何调用者都可能违反它。同一子句在每次调用处是一个单独的检查，名为
 `requires of <被调用者>`，在那里它可以被证明。泛型函数的每个实例各占一行。
 
 - `--explain <function>` 只打印该函数的检查，并列出证明读取了哪些带契约函数的函数体。
 - `--format json` 打印一个对象：`summary`（`checks`、`proved`、`set`、`unchecked`、`not_proving`）与
-  `checks`，后者是一个数组，字段为 `at`、`function`、`instance`、`kind`、`callee`、`status`、`why` 与
+  `checks`，后者是一个数组，字段为 `at`、`function`、`instance`、`kind`、`callee`、`status`、`why`、`unknown` 与
   `through`。
 
 两者都是 `yo check` 的标志；`yo compile --report` 与 `yo build --report` 打印汇总行。`yo build` 为其所有

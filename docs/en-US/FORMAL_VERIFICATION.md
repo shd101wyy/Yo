@@ -816,11 +816,25 @@ narrowing cast in range).
 
 **The program is the same with and without `--report`.** A proved check still runs.
 
-```bash
-yo check src/table.yo --report
+```yo
+at_least :: (fn(n : i32, requires(n > i32(3)), ensures(r > i32(2))) -> (r : i32))(n - i32(1));
+first :: (fn(n : i32) -> i32)(at_least(n));
+second :: (fn(n : i32) -> i32)(if(n > i32(5), at_least(n), i32(0)));
+export(first, second);
 ```
 
-@@EXAMPLE@@
+```text
+$ yo check src/table.yo --report
+src/table.yo:1:36: at_least: requires: runs (it is checked at the function's entry, for every caller)
+src/table.yo:1:57: at_least: ensures: proved
+src/table.yo:1:84: at_least: overflow: proved
+src/table.yo:2:31: first: requires of at_least: runs (no proof was found)
+src/table.yo:3:47: second: requires of at_least: proved
+contracts: 5 check(s), 3 proved (set @@SET@@); every check still runs
+```
+
+`second` tests `n` before it calls `at_least`, so the callee's `requires` holds there.
+Nothing says so in `first`.
 
 Each check has one line and one of three words:
 
@@ -836,6 +850,10 @@ module always keeps below 64 is one. Writing that fact as a `requires`, or as th
 `ensures` of the function that gives the value, is often what lets the check be
 proved. No verdict is an error, and none changes the exit code.
 
+These are the common things the prover does not follow, and a row names the ones it met:
+what a loop changes, a raw pointer, a call through a function value, a recursive or a
+long callee, memory that was written through a reference, and a product of two values.
+
 A function's own `requires` is always `runs`: any caller can break it. The same
 clause is a check of its own at each call, named `requires of <callee>`, and there it
 can be proved. A generic function has a line for each instance.
@@ -844,7 +862,7 @@ can be proved. A generic function has a line for each instance.
   functions whose bodies a proof read.
 - `--format json` prints one object: `summary` (`checks`, `proved`, `set`,
   `unchecked`, `not_proving`) and `checks`, an array with the fields `at`,
-  `function`, `instance`, `kind`, `callee`, `status`, `why` and `through`.
+  `function`, `instance`, `kind`, `callee`, `status`, `why`, `unknown` and `through`.
 
 Both are flags of `yo check`; `yo compile --report` and `yo build --report` print the
 summary line. `yo build` prints one line for all its artifacts and counts a check two

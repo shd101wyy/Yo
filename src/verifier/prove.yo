@@ -23,6 +23,9 @@ json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
 { canonical_module_path } :: import("../utils.yo");
 { CheckKind } :: import("../yir/body.yo");
+{ Token } :: import("../token.yo");
+{ AstExpr, ast_expr_token } :: import("../expr.yo");
+{ parse } :: import("../parser.yo");
 { package_root } :: import("../manifest.yo");
 { Bodies, CheckAnswer, CheckObligation, body_obligations } :: import("./yir/gen.yo");
 { Graph } :: import("./lean/graph.yo");
@@ -155,6 +158,76 @@ impl(
     `${short}:${parts(n - usize(2))}:${parts(n - usize(1))}`
   })
 );
+// ---------------------------------------------------------------------------
+// The names of the functions
+// ---------------------------------------------------------------------------
+/// The row and the column of `tok` as one number.
+_spot :: (fn(tok : &Token, ensures(r >= u64(tok.*.*.column))) -> (r : u64))((u64(tok.*.*.row) * u64(4294967296)) + u64(tok.*.*.column));
+/// The text of `e` when it is one word, or that of its head: `ArrayList` for
+/// `ArrayList(T)`.
+_head_word :: (fn(e : &AstExpr, ensures((r.len() > usize(0)) || r.is_empty())) -> (r : String))(
+  match(e, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, func, _, _, _)) => match(func, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), _ => String.new()))
+);
+/// Gives each place of `into` that `e` holds the dotted name it is written
+/// under, after `prefix`: what a `::`, `:=` or `name : value` binds, and the
+/// type an `impl(T, ...)` is for. The outermost node at a place decides.
+_name_places :: (fn(e : &AstExpr, prefix : &String, into : &mut HashMap(u64, String), ensures(into.len() == old(into.len()))) -> unit)({
+  spot := _spot(&ast_expr_token(e));
+  if(!prefix.is_empty() && match(into.get(&spot), .Some(n) => n.is_empty(), .None => false), {
+    _ := into.insert(spot, prefix.clone());
+  });
+  match(
+    e,
+    Rc(.Atom(_, _)) => (),
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      head := _head_word(e);
+      binds := ((args.len() == usize(2)) && ((head == "::") || (head == ":=") || (head == ":")));
+      mut(under) := String.new();
+      if(binds, {
+        under = match(&args(usize(0)), Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new());
+      });
+      if(head == "impl", {
+        for(args, a => {
+          word := _head_word(a);
+          if(under.is_empty() && (word != "generic"), {
+            under = word;
+          });
+        });
+      });
+      inner := cond(under.is_empty() => prefix.clone(), prefix.is_empty() => under, true => `${prefix.*}.${under}`);
+      recur(func, prefix, &mut into.*);
+      for(args, a => recur(a, &inner, &mut into.*));
+    }
+  )
+});
+/// The names of the bodies `which` of `bodies`, in their order. A body that
+/// the lowering could give its position alone has the name it is written
+/// under in its file, or that position when it is written under none.
+_names_of :: (fn(bodies : &Bodies, which : &ArrayList(usize), ensures(r.len() == which.len())) -> (r : ArrayList(String)))({
+  mut(files) := HashMap(String, HashMap(u64, String)).new();
+  mut(text_of) := HashMap(String, Token).new();
+  for(which, b => {
+    at := bodies.all(b.*).key.at.clone();
+    file := at.*.module_path.*.clone();
+    mut(places) := files.remove(&file).unwrap_or(HashMap(u64, String).new());
+    _ := places.insert(_spot(&at), String.new());
+    _ := files.insert(file.clone(), places);
+    _ := text_of.insert(file, at);
+  });
+  for(&text_of, (file, at) => {
+    mut(places) := files.remove(file).unwrap_or(HashMap(u64, String).new());
+    match(parse(&at.*.*.input.*, file), .Ok(exprs) => for(&exprs, e => _name_places(e, &String.new(), &mut places)), .Err(_) => ());
+    _ := files.insert(file.clone(), places);
+  });
+  mut(names) := ArrayList(String).with_capacity(which.len());
+  for(which, b => {
+    at := bodies.all(b.*).key.at.clone();
+    found := match(files.get(&at.*.module_path.*), .Some(places) => places.get(&_spot(&at)).cloned().unwrap_or(String.new()), .None => String.new());
+    own := bodies.all(b.*).name.clone();
+    names.push(if(found.is_empty() || !own.contains(":"), own, found));
+  });
+  names
+});
 /// A verdict of this process, kept for the next obligation with that text.
 _Verdict :: struct(proved : bool, why : String);
 derive(_Verdict, Clone);
@@ -286,10 +359,11 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
   mut(places) := _Places(std_path : std_path.clone(), of : HashMap(String, String).new());
   // A body that was evaluated twice has its checks twice.
   mut(seen) := HashSet(String).new();
-  for(which, b => {
-    found := body_obligations(bodies, b.*);
+  names := _names_of(bodies, which);
+  for(which.indices(), k => {
+    found := body_obligations(bodies, which(k));
     for(found.checks.indices(), nth => {
-      row := _row_of(&mut judge, &mut places, bodies, b.*, nth, &found.name, &found.checks(nth));
+      row := _row_of(&mut judge, &mut places, bodies, which(k), nth, &names(k), &found.checks(nth));
       if(seen.insert(row.id.clone()), rows.push(row));
     });
   });
