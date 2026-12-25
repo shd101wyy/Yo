@@ -66,7 +66,7 @@
 } :: import("../../expr.yo");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
 { is_enum_type, is_primitive_type, is_unit_type, is_f32_type, is_f64_type, is_long_double_type, is_c_compatible_type } :: import("../../types/guards.yo");
-{ integer_layout } :: import("../../types/utils.yo");
+{ integer_layout, pointer_operand_pointee, get_size_of_type } :: import("../../types/utils.yo");
 { is_target_windows } :: import("../../target.yo");
 { stable_label_id } :: import("../../utils.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
@@ -408,6 +408,37 @@ _unop_narrowed :: (fn(args : &ArrayList(String), op : &(str, static), expr : &As
     .None => `(${op}(${inner}))`
   )
 });
+/// Whether a pointer operation's operand of type `ty` points at a type of
+/// size 0 (`unit`, a newtype of it, `Array(T, 0)`). C has no such element: a
+/// `void *` counts in bytes, an extension, and a distance divides by the size.
+_points_at_size_zero :: (fn(ty : &TypeValue, ensures(!zero || !is_unit_type(ty))) -> (zero : bool))(
+  match(pointer_operand_pointee(ty), .Some(p) => match(get_size_of_type(&p), .Some(bits) => (bits == usize(0)), .None => false), .None => false)
+);
+/// `p + n` and `p - n`, in elements of the pointee. An element of size 0
+/// moves the address by 0: the count is evaluated and the pointer is the
+/// answer.
+_ptr_offset :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &FunctionGenerationContext, op : &(str, static), ensures(r.len() > usize(0))) -> (r : String))(
+  // The call may be the method's own (`p.add(n)`, inlined), whose arguments
+  // leave the receiver out; its result has the pointer's type either way.
+  if(_points_at_size_zero(&ei_ty(expr, context)), `((void)(${_a(args, usize(1))}), (${_a(args, usize(0))}))`, _ptr_binop(args, op))
+);
+/// `p - q` in elements of the pointee; over a type of size 0 no count
+/// separates two addresses, and the operation panics.
+_ptr_distance :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &FunctionGenerationContext, ensures(r.len() > usize(0))) -> (r : String))({
+  // The last argument is the second pointer in `p.offset_from(q)` and in the
+  // builtin's own call, and both have one type.
+  over_zero := match(
+    expr,
+    Rc(.FnCall(_, _, Rc(pd_args), _, _)) => match(pd_args.last(), .Some(q) => _points_at_size_zero(&ei_ty(q, context)), .None => false),
+    Rc(.Atom(_, _)) => false
+  );
+  if(!over_zero, {
+    return(_ptr_binop(args, "-"));
+  });
+  tok := ast_expr_token(expr);
+  file_lit := _idx_c_string_literal(&tok.*.module_path.*);
+  `((void)(${_a(args, usize(0))}), (void)(${_a(args, usize(1))}), __yo_zero_size_distance(${file_lit}, ${(usize(tok.*.row) + usize(1)).to_string()}, ${(usize(tok.*.column) + usize(1)).to_string()}))`
+});
 /// `(a <op> b)` — pointer-style binary (no inner parens).
 _ptr_binop :: (fn(args : &ArrayList(String), op : &(str, static)) -> String)({
   out := String.from("(");
@@ -554,9 +585,9 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
         })
       }
     ),
-    (function_name.* == BF_YO_PTR_ADD) => _ptr_binop(args, "+"),
-    (function_name.* == BF_YO_PTR_SUB) => _ptr_binop(args, "-"),
-    (function_name.* == BF_YO_PTR_DIFF) => _ptr_binop(args, "-"),
+    (function_name.* == BF_YO_PTR_ADD) => _ptr_offset(args, expr, context, "+"),
+    (function_name.* == BF_YO_PTR_SUB) => _ptr_offset(args, expr, context, "-"),
+    (function_name.* == BF_YO_PTR_DIFF) => _ptr_distance(args, expr, context),
     (function_name.* == BF_YO_PTR_EQ) => _ptr_binop(args, "=="),
     (function_name.* == BF_YO_PTR_NEQ) => _ptr_binop(args, "!="),
     (function_name.* == BF_YO_PTR_LT) => _ptr_binop(args, "<"),

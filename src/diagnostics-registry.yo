@@ -75,6 +75,7 @@ json :: import("std/encoding/json");
   E_ERASED_FUTURE_RESULT,
   E_TRAIT_MEMBER_WITHOUT_CONTRACT,
   E_OBSERVER_FORM,
+  E_POINTEE_WITHOUT_SIZE,
   E_GENERIC_BOUND_MISSING,
   E_NOT_DERIVABLE,
   E_SHAPE_FORM,
@@ -2045,6 +2046,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "Counter :: trait(\n  count : (fn(self : &Self) -> i64),\n  tick : (fn(self : &mut Self, ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)\n);\nSteps :: struct(n : i64);\nimpl(\n  Steps,\n  Counter(\n    count : (fn(self : &Self) -> i64)(self.n),\n    tick : (fn(self : &mut Self) -> unit)({\n      self.n = (self.n + i64(1));\n    })\n  )\n);\n",
       "`count` returns the field that `tick` advances, so the clause reads the state directly.",
       "`count` 返回 `tick` 推进的字段，因此子句直接读取该状态。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_POINTEE_WITHOUT_SIZE,
+      "pointer arithmetic on a pointee with no size",
+      "对没有大小的指向类型做指针运算",
+      "`p.add(n)`, `p.sub(n)` and `p.offset_from(q)` count in elements of the pointee, and this pointee has no size Yo knows: `void`, an opaque extern type, or an unsized type (`[T]`, `str`, `Dyn(...)`).",
+      "`p.add(n)`、`p.sub(n)` 和 `p.offset_from(q)` 以指向类型的元素为单位计数，而这个指向类型没有 Yo 已知的大小：`void`、不透明的 extern 类型，或非定长类型（`[T]`、`str`、`Dyn(...)`）。",
+      "`p.add(n)` moves the address by `n * size_of(T)` bytes. C has no answer for `void *` either: a byte per element is an extension of some compilers, and Yo does not take its meaning from the C compiler. Cast the pointer first: `(*u8)(p).add(n)` counts bytes, and `(*T)(p).add(n)` counts elements of a type you name. A type whose size is 0 is different: `size_of(unit)` is 0, so `add` and `sub` on a `*unit` give the pointer back, with the count still evaluated, and `offset_from` panics, because no count of elements separates two addresses.",
+      "`p.add(n)` 把地址移动 `n * size_of(T)` 个字节。C 对 `void *` 也没有答案：每个元素一个字节只是某些编译器的扩展，而 Yo 的含义不取自 C 编译器。先转换指针：`(*u8)(p).add(n)` 以字节计数，`(*T)(p).add(n)` 以你写出的类型的元素计数。大小为 0 的类型则不同：`size_of(unit)` 是 0，所以 `*unit` 上的 `add` 和 `sub` 返回原指针（计数仍会求值），而 `offset_from` 会 panic，因为没有任何元素个数能分隔两个地址。",
+      "skip :: (fn(p : *void, n : usize) -> *void)(unsafe(p.add(n)));\nexport(skip);\n",
+      "skip :: (fn(p : *void, n : usize) -> *void)((*void)(unsafe((*u8)(p).add(n))));\nexport(skip);\n",
+      "`*u8` counts in bytes; the cast back names the pointee again.",
+      "`*u8` 以字节计数；转换回去时重新写出指向类型。"
     )
   );
   out.push(

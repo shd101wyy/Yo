@@ -1,0 +1,95 @@
+//! Pointer arithmetic over a type of size 0.
+//!
+//! `p.add(n)` moves by `n * size_of(T)` bytes. C gave a `*unit`, its `void *`,
+//! one byte per element, an extension of gcc and clang, while `size_of(unit)`
+//! is 0
+//! (issues/fixed/2026-12-25-pointer-arithmetic-on-a-pointer-to-unit-moves-one-byte.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+
+_Marker :: newtype(it : unit);
+_None :: Array(i32, usize(0));
+_Empty :: struct();
+_bytes_moved :: (fn(generic(T : Type), p : *T, n : usize) -> isize)(unsafe((*u8)(p.add(n)).offset_from((*u8)(p))));
+_bytes_back :: (fn(generic(T : Type), p : *T, n : usize) -> isize)(unsafe((*u8)(p).offset_from((*u8)(p.sub(n)))));
+test("add and sub move by the count times the size of the pointee", {
+  x := Array(i64, usize(4))(1, 2, 3, 4);
+  p := unsafe(addr_of(x(usize(0))));
+  assert(unsafe(_bytes_moved((*unit)(p), usize(3))) == isize(0), "unit, forward");
+  assert(unsafe(_bytes_back((*unit)(p), usize(3))) == isize(0), "unit, backward");
+  assert(unsafe(_bytes_moved((*_Marker)(p), usize(3))) == isize(size_of(_Marker) * usize(3)), "a newtype of unit");
+  assert(unsafe(_bytes_moved((*_None)(p), usize(3))) == isize(size_of(_None) * usize(3)), "an array of no elements");
+  assert(unsafe(_bytes_moved((*_Empty)(p), usize(3))) == isize(size_of(_Empty) * usize(3)), "a struct with no fields");
+  assert(unsafe(_bytes_moved((*u8)(p), usize(3))) == isize(3), "u8");
+  assert(unsafe(_bytes_moved(p, usize(3))) == isize(24), "i64");
+  assert(unsafe(_bytes_back(p, usize(3))) == isize(24), "i64, backward");
+});
+test("the direct call and the builtin agree with the generic one", {
+  x := i32(5);
+  p := (*unit)(unsafe(addr_of(x)));
+  assert(unsafe(p.add(usize(3))) == p, "p.add(n)");
+  assert(unsafe(p.sub(usize(3))) == p, "p.sub(n)");
+  assert(unsafe(__yo_ptr_add(&p, usize(3))) == p, "__yo_ptr_add");
+  assert(unsafe(__yo_ptr_sub(&p, usize(3))) == p, "__yo_ptr_sub");
+  far := runtime(usize(1000000));
+  assert(unsafe(p.add(far).sub(far)) == p, "a count known at run time");
+});
+_three :: (fn(asked : &mut i32) -> usize)({
+  asked.* = (asked.* + i32(1));
+  usize(3)
+});
+test("the count is evaluated once, though it moves nothing", {
+  x := i32(5);
+  p := (*unit)(unsafe(addr_of(x)));
+  mut(asked) := i32(0);
+  q := unsafe(p.add(_three(&mut asked)));
+  assert((q == p) && (asked == i32(1)), "add");
+  r := unsafe(p.sub(_three(&mut asked)));
+  assert((r == p) && (asked == i32(2)), "sub");
+});
+test("a list of units counts its elements", {
+  mut(xs) := ArrayList(unit).new();
+  mut(i) := usize(0);
+  while(i < usize(100), {
+    xs.push(());
+    i = (i + usize(1));
+  });
+  assert(xs.len() == usize(100), "one hundred pushed");
+  mut(seen) := usize(0);
+  for(xs.iter(), _x => {
+    seen = (seen + usize(1));
+  });
+  assert(seen == usize(100), "one hundred lent");
+  assert(xs.pop().is_some() && (xs.len() == usize(99)), "one popped");
+  xs.truncate(usize(10));
+  assert(xs.len() == usize(10), "ten left");
+  mut(owned) := usize(0);
+  for(xs, _x => {
+    owned = (owned + usize(1));
+  });
+  assert(owned == usize(10), "ten given away");
+});
+test("a set, a map to unit, holds its keys through a growth and a removal", {
+  mut(s) := HashSet(i32).new();
+  mut(i) := i32(0);
+  while(i < i32(200), {
+    s.insert(i);
+    i = (i + i32(1));
+  });
+  assert(s.len() == usize(200), "two hundred keys");
+  i = i32(0);
+  while(i < i32(200), {
+    if((i % i32(2)) == i32(0), {
+      assert(s.remove(&i), "an even key was there");
+    });
+    i = (i + i32(1));
+  });
+  assert(s.len() == usize(100), "the odd keys stay");
+  mut(total) := i32(0);
+  for(s.iter(), k => {
+    total = (total + k.*);
+  });
+  assert(total == i32(10000), "their sum");
+  assert(s.contains(&i32(199)) && !s.contains(&i32(198)), "lookups");
+});
