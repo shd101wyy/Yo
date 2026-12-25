@@ -80,7 +80,7 @@
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
-{ type_requires_explicit_copy, get_all_some_types, resolution_chain_end } :: import("../../types/utils.yo");
+{ first_type_visit, type_requires_explicit_copy, get_all_some_types, resolution_chain_end } :: import("../../types/utils.yo");
 {
   LocalId,
   PlaceId,
@@ -2702,12 +2702,14 @@ impl(
     while(l < self.b.body.locals.len(), l = (l + usize(1)), {
       work.push(Rc.clone(self.b.body.locals(l).ty));
     });
+    // Many locals share a type: each is read once.
+    mut(met) := ArrayList(TypeValue).new();
     // The variables whose hidden type is read already: it may name them.
     mut(seen) := ArrayList(String).new();
     while(work.len() > usize(0), {
       match(
         work.pop(),
-        .Some(part) => {
+        .Some(part) => if(first_type_visit(&mut met, &part), {
           somes := get_all_some_types(&part);
           (mut(i) : usize) = usize(0);
           while(i < somes.len(), i = (i + usize(1)), {
@@ -2728,7 +2730,7 @@ impl(
               _ => ()
             );
           });
-        },
+        }),
         .None => ()
       );
     });
