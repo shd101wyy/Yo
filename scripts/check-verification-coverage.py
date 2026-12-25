@@ -9,7 +9,9 @@ The page's tables have the header row HEADER. For each row:
   * a status that claims something names its evidence, and the evidence exists;
   * a row that claims `proved` names a function of a fixture that CI's Z3 test
     expects to be proved; `refused` and `assumed` are held to it the same way
-    (`expected_outcome`, the one place that reads the prover's record);
+    (`expected_outcome`, the one place that reads Z3's record);
+  * a row that says what the builds prove agrees with REPORT, the recorded output
+    of `yo check --report` over the fixtures (`reported`);
   * a status with `not tested` has a line in the table of untested claims.
 
 The page's count line is checked too. Stdlib only, well under a second.
@@ -29,10 +31,16 @@ VALID = "tests/spec/fixtures/valid/"
 # verifier-std.test.yo asserts that every function of this file is proved.
 BATTERY = "tests/spec/verify-straight-line.test.yo"
 
-HEADER = ["Id", "Answer", "What", "Example clause", "Today", "In CI, by Z3", "Planned", "Note"]
+# What `yo check --report` says of REPORTED, in the order of the source
+# (scripts/report-fixtures.sh writes it, and compares it in CI).
+REPORT = "tests/spec/report-fixtures.txt"
+REPORTED = (VALID, "tests/prove-yir/")
+
+HEADER = ["Id", "Answer", "What", "Example clause", "Today", "In a build", "In CI, by Z3", "Planned", "Note"]
 UNTESTED_HEADER = ["Id", "Column", "Seen by hand"]
 ANSWERS = {"can", "not yet", "cannot"}
 TODAY = {"runs", "guard", "unchecked", "refused", "decided", "no clause"}
+BUILD = {"proved", "runs", "none"}
 CI = {"proved", "refused", "assumed", "not tested", "none"}
 PLANNED = {"KR", "K5", "K6", "S7", "L6", "PROVEN_CORE", "no plan", "never", "done"}
 # A status that claims nothing needs no evidence.
@@ -45,6 +53,7 @@ SHORT = {
     "invalid/": "tests/spec/fixtures/invalid/",
     "cli/": "tests/cli-cases/",
     "internal/": "tests/internal/",
+    "prove-yir/": "tests/prove-yir/",
 }
 
 
@@ -103,6 +112,31 @@ def expected_outcome(root, path, name):
     return {headers.get(str(row), "ok") for row in rows}, None
 
 
+def reported(root):
+    """The statuses of each function's checks in REPORT, by path#name. A
+    function's own `requires` is left out: it always runs."""
+    out = {}
+    row = r"(tests/\S+\.yo):\d+:\d+: ([^\s:]+): (\w+)( of \S+)?(?: in .*?)?: (proved|runs)(?: \(.*)?"
+    for line in (root / REPORT).read_text(encoding="utf-8").split("\n"):
+        m = re.fullmatch(row, line)
+        if m and (m[3] != "requires" or m[4]):
+            out.setdefault(f"{m[1]}#{m[2]}", set()).add(m[5])
+    return out
+
+
+def check_build(record, status, refs):
+    for ref in refs:
+        path = ref
+        for short, full in SHORT.items():
+            if path.startswith(short):
+                path = full + path[len(short):]
+        found = record.get(path)
+        if not path.startswith(REPORTED) or found is None:
+            yield f"{ref}: {REPORT} has no check of this function"
+        elif (status == "proved") != (found == {"proved"}):
+            yield f"{ref}: the page says `{status}`, {REPORT} has {', '.join(sorted(found))}"
+
+
 def check_evidence(root, status, in_ci, refs):
     for ref in refs:
         path, _, symbol = ref.partition("#")
@@ -136,6 +170,7 @@ def check(root):
     problems, untested, seen = [], set(), {}
     counts = dict.fromkeys(["can", "not yet", "cannot"], 0)
     rows = tables(text, HEADER)
+    record = reported(root)
     if not rows:
         problems.append(f"{PAGE}: no table with the header {HEADER}")
     for number, row in rows:
@@ -145,7 +180,7 @@ def check(root):
         if len(row) != len(HEADER):
             err(f"{len(row)} cells, expected {len(HEADER)}")
             continue
-        rid, answer, _what, _example, today, ci, planned, note = row
+        rid, answer, _what, _example, today, build, ci, planned, note = row
         if rid in seen:
             err(f"the id is used on line {seen[rid]} too")
         seen[rid] = number
@@ -172,6 +207,14 @@ def check(root):
                 err(f"{column}: {problem}")
             if column == "CI" and status == "proved" and "#" not in evidence:
                 err("CI: a proof names a fixture's function")
+        status, _, evidence = build.partition(": ")
+        refs = re.findall(r"`([^`]+)`", evidence)
+        if status not in BUILD:
+            err(f"In a build: unknown status `{status}`")
+        elif (status == "none") != (not refs):
+            err("In a build: `proved` and `runs` name a function of a fixture, and `none` names nothing")
+        for problem in check_build(record, status, refs):
+            err(f"In a build: {problem}")
         shown = statuses["CI"] == "proved" or statuses["Today"] == "decided"
         if (answer == "can") != shown:
             err("the answer is `can` exactly when CI proves an example or the compiler decides it")
@@ -196,19 +239,23 @@ def check(root):
 
 def self_test():
     """Each case breaks a good page in one way and names the finding it wants."""
-    good_can = "| A-1 | can | w | `e` | runs: `cli/c` | proved: `valid/f.yo#good` | KR | |"
-    good_not = "| A-2 | not yet | w | `e` | runs: not tested | refused: `valid/f.yo#bad` | KR | |"
-    good_never = "| A-3 | cannot | w | `e` | no clause | none | never | why |"
+    good_can = "| A-1 | can | w | `e` | runs: `cli/c` | proved: `valid/f.yo#good` | proved: `valid/f.yo#good` | KR | |"
+    good_not = "| A-2 | not yet | w | `e` | runs: not tested | runs: `valid/f.yo#bad` | refused: `valid/f.yo#bad` | KR | |"
+    good_never = "| A-3 | cannot | w | `e` | no clause | none | none | never | why |"
     cases = [
         (None, None, None),
-        (good_can, good_can.replace("#good", "#bad"), "expects runtime-checked"),
-        (good_can, good_can.replace("#good", "#gone"), "defines no function gone"),
+        (good_can, good_can.replace("#good` | KR", "#bad` | KR"), "expects runtime-checked"),
+        (good_can, good_can.replace("proved: `valid/f.yo#good` | proved", "runs: `valid/f.yo#good` | proved"), "has proved"),
+        (good_can, good_can.replace("proved: `valid/f.yo#good` | proved", "proved: `valid/f.yo#bad` | proved"), "has proved, runs"),
+        (good_can, good_can.replace("proved: `valid/f.yo#good` | proved", "proved: `valid/f.yo#gone` | proved"), "no check of this function"),
+        (good_can, good_can.replace("proved: `valid/f.yo#good` | proved", "none: `valid/f.yo#good` | proved"), "`none` names nothing"),
+        (good_can, good_can.replace("#good` | KR", "#gone` | KR"), "defines no function gone"),
         (good_can, good_can.replace("cli/c", "cli/d"), "does not exist"),
         (good_can, good_can.replace("runs", "holds"), "unknown status `holds`"),
-        (good_can, good_can.replace("valid/f.yo#good", "valid/k.yo#good"), "is listed in"),
+        (good_can, good_can.replace("valid/f.yo#good` | KR", "valid/k.yo#good` | KR"), "is listed in"),
         (good_can, good_can.replace("| can |", "| not yet |"), "exactly when CI proves"),
         (good_can, good_can.replace("runs: `cli/c`", "runs"), "names no file"),
-        (good_not, good_not.replace("#bad", "#good"), "expects ok"),
+        (good_not, good_not.replace("#bad` | KR", "#good` | KR"), "expects ok"),
         (good_not, good_not.replace("A-2", "A-1"), "used on line"),
         (good_never, good_never.replace("| why |", "| |"), "needs its reason"),
         ("| A-2 | Today | x |", "", "no line in the table of untested claims"),
@@ -229,7 +276,12 @@ def self_test():
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fixture = "good :: (fn() -> unit)(());\nbad :: (\n  fn(\n    f : (fn() -> i32)\n  ) -> unit\n)(());\n// expect-outcome: 4 runtime-checked\n"
-            for path, body in ((PAGE, page), (KNOWN, "# c\nk.yo\tissue\n"), (VALID + "f.yo", fixture),
+            report = "\n".join([
+                "tests/spec/fixtures/valid/f.yo:1:9: good: requires: runs (it is checked at the entry)",
+                "tests/spec/fixtures/valid/f.yo:1:9: good: overflow in fn(x : i32) -> i32: proved",
+                "tests/spec/fixtures/valid/f.yo:5:1: bad: ensures: proved",
+                "tests/spec/fixtures/valid/f.yo:6:1: bad: requires of good: runs (no proof was found)", ""])
+            for path, body in ((PAGE, page), (REPORT, report), (KNOWN, "# c\nk.yo\tissue\n"), (VALID + "f.yo", fixture),
                                (VALID + "k.yo", fixture), ("tests/cli-cases/c/cmd", "")):
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(body, encoding="utf-8")
