@@ -1,0 +1,195 @@
+//! The header checkers of `c_include` declarations (VERDICTS-121 Q4,
+//! `MOJO_ADOPTION_CANDIDATES.MJ42`, E0638): the C compiler checks each
+//! declaration the program uses against its header.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue, TypeValueNode, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, fn_result_slot } :: import("../../types/definitions.yo");
+{ is_function_type, is_unit_type, is_never_type } :: import("../../types/guards.yo");
+{ fn_abi_param_is_ptr } :: import("../../types/utils.yo");
+{ type_to_string } :: import("../../types/string.yo");
+{ EvalValue } :: import("../../value.yo");
+{ line_directive, line_restore_marker } :: import("../../emitter.yo");
+{ coded_error_diagnostic_of_token } :: import("../../error.yo");
+{ Diagnostic, E_C_HEADER_MISMATCH } :: import("../../diagnostics.yo");
+{ generate_function_prototype } :: import("./declarations.yo");
+{ generate_comptime_value } :: import("../exprs/comptime-value.yo");
+{ CodeGenContext, FfiCheck, FfiCheckForm, get_type_string, pointer_c_type_string, get_storage_type_string, set_ffi_check_errors } :: import("../utils/index.yo");
+/// The C parameter list `a0, a1, …` of a header checker for the function
+/// type `ft`, each parameter spelled as a prototype spells it.
+_ffi_checker_params :: (
+  fn(ft : &TypeValue, context : &mut CodeGenContext, ensures(c_params.len() > usize(0))) -> (c_params : String)
+)(
+  match(
+    ft,
+    Rc(.Func({ param_types })) => {
+      param_is_ref := fn_abi_param_is_ptr(ft);
+      out := String.new();
+      (i : usize) = usize(0);
+      while(i < param_types.len(), i = (i + usize(1)), {
+        if(i > usize(0), {
+          out.push_str(", ");
+        });
+        pt := match(slot_pointee_at(&param_types.*, i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        name := `a${i.to_string()}`;
+        out.push_str(
+          cond(
+            is_function_type(&pt) => generate_function_prototype(&pt, &`(*${name})`, context, &Option(String).None, false),
+            true => {
+              is_ref := match(param_is_ref.get(i).copied(), .Some(b) => b, .None => false);
+              `${if(is_ref, pointer_c_type_string(&pt, context), get_storage_type_string(&pt, context))} ${name}`
+            }
+          ).as_str()
+        );
+      });
+      if(out.len() == usize(0), String.from("void"), out)
+    },
+    _ => String.from("void")
+  )
+);
+/// The parameter list and body of the checker of a function: it passes its
+/// parameters (the constant a call passes, for a `comptime(...)` one) and
+/// binds the result.
+_ffi_function_checker :: (
+  fn(check : &FfiCheck, context : &mut CodeGenContext, ensures(text.starts_with("(") && text.ends_with("}"))) -> (text : String)
+)({
+  args := String.new();
+  match(
+    &check.ty,
+    Rc(.Func({ param_types })) => {
+      (i : usize) = usize(0);
+      while(i < param_types.len(), i = (i + usize(1)), {
+        if(i > usize(0), {
+          args.push_str(", ");
+        });
+        constant := match(check.const_args.get(i).cloned(), .Some(c) => c, .None => Option(EvalValue).None);
+        args.push_str(
+          match(
+            constant,
+            .Some(v) => match(slot_pointee_at(&param_types.*, i), .Some(pt) => `(${get_type_string(&pt, context)})(${generate_comptime_value(&v, &pt, context)})`, .None => `a${i.to_string()}`),
+            .None => `a${i.to_string()}`
+          ).as_str()
+        );
+      });
+    },
+    _ => ()
+  );
+  callee := match(&check.form, .Value => `(${check.c_name})`, _ => check.c_name.clone());
+  call := `${callee}(${args})`;
+  slot := fn_result_slot(&check.ty);
+  res := t_slot_pointee(&slot);
+  body := cond(
+    t_slot_is_borrow(&slot) => `${pointer_c_type_string(&res, context)} r = ${call}; (void)r;`,
+    (is_unit_type(&res) || is_never_type(&res)) => `${call};`,
+    true => `${get_type_string(&res, context)} r = ${call}; (void)r;`
+  );
+  `(${_ffi_checker_params(&check.ty, context)}) { ${body} }`
+});
+/// The parameter list and body of the checker of a field of an adopted
+/// struct: it reads the field and writes it back. C has no array assignment,
+/// so an array field is checked by a pointer to its first element and by its
+/// size.
+_ffi_field_checker :: (
+  fn(check : &FfiCheck, owner : &TypeValue, context : &mut CodeGenContext, ensures(text.starts_with("(") && text.ends_with("}"))) -> (text : String)
+)({
+  owner_c := get_type_string(owner, context);
+  place := `p->${check.c_name}`;
+  match(
+    &check.ty,
+    Rc(.Array({ element, length })) => {
+      dims := String.new();
+      (elem : TypeValue) = Rc.clone(element.*);
+      (more : bool) = true;
+      while(more, {
+        inner := match(
+          &elem,
+          Rc(.Array({ element : e2, length : n2 })) => {
+            dims.push_str(`[${n2.*.to_string()}]`.as_str());
+            Option(TypeValue).Some(Rc.clone(e2.*))
+          },
+          _ => Option(TypeValue).None
+        );
+        match(
+          inner,
+          .Some(e) => {
+            elem = e;
+          },
+          .None => {
+            more = false;
+          }
+        );
+      });
+      row := if(dims.len() == usize(0), String.from("*r"), `(*r)${dims}`);
+      `(${owner_c}* p) { ${get_storage_type_string(&elem, context)} ${row} = ${place}; (void)r; _Static_assert(sizeof(${place}) == sizeof(*r) * ${length.*.to_string()}, "the array has another length in the header"); }`
+    },
+    _ => {
+      c_ty := get_storage_type_string(&check.ty, context);
+      `(${owner_c}* p, ${c_ty} a) { ${c_ty} r = ${place}; ${place} = a; (void)r; }`
+    }
+  )
+});
+/// The E0638 the driver reports when the C compiler refuses `check`.
+_ffi_check_error :: (fn(check : &FfiCheck, ensures(refusal.code.is_some())) -> (refusal : Diagnostic))({
+  headline := match(
+    &check.form,
+    .Field({ owner }) => `the field \`${check.token.*.value.*}\` of \`${type_to_string(owner)}\` does not match the C struct in ${check.header}`,
+    .Global => `\`${check.c_name}\` is not declared as ${check.header} declares it`,
+    _ => `the function \`${check.c_name}\` is not declared as ${check.header} declares it`
+  );
+  help := match(
+    &check.form,
+    .Field(_) => String.from("give the field the header's type: a value must keep its value when it is read and when it is written"),
+    .Global => String.from("give it the header's type, or one that holds every value of it"),
+    _ => String.from("each argument must keep its value in the header's parameter type, and the result in the declared one; a parameter the header needs as a constant is written `comptime(name) : T`")
+  );
+  coded_error_diagnostic_of_token(&check.token, E_C_HEADER_MISMATCH, &headline, &Option(String).Some(help))
+});
+/// Emit the checkers, after all other C: on Windows the runtimes include some
+/// of the headers and define names the headers lack. One never-called `static inline` function per
+/// declaration, `__yo_ffi_chk_<i>_<name>`, has the Yo-declared types: it
+/// calls the header's function and binds the result, reads the global
+/// (`T r = NAME;`), or reads and writes the field of an adopted struct
+/// (`T r = p->f; p->f = a;`). The pragma block raises the conversions that
+/// can change a value to errors and ignores pointee qualifiers, so the C
+/// compiler refuses exactly a declaration whose value C would change
+/// (arguments into C, results and globals out, fields both ways) or whose
+/// arity is wrong. Each checker is one line under the `#line` of its Yo
+/// declaration, so the excerpt of a C error names it, and the driver reports
+/// error `i` of `get_ffi_check_errors` (E0638) instead of the C one.
+emit_ffi_header_checkers :: (
+  fn(context : &mut CodeGenContext, ensures(context.emitter.code.len() >= old(context.emitter.code.len()))) -> unit
+)({
+  checks := context.ffi_checks.clone();
+  errors := ArrayList(Diagnostic).new();
+  if(checks.len() == usize(0), {
+    set_ffi_check_errors(errors);
+    return(());
+  });
+  out := String.from(_FFI_CHECK_PRAGMAS);
+  (i : usize) = usize(0);
+  while(i < checks.len(), i = (i + usize(1)), {
+    check := checks(i).clone();
+    rest := match(
+      &check.form,
+      .Field({ owner }) => _ffi_field_checker(&check, owner, context),
+      .Global => `(void) { ${get_type_string(&check.ty, context)} r = ${check.c_name}; (void)r; }`,
+      _ => _ffi_function_checker(&check, context)
+    );
+    out.push_str(`${line_directive(&check.token.*.module_path.*, check.token.*.row)}\nstatic inline void __yo_ffi_chk_${i.to_string()}_${check.c_name}${rest}\n`.as_str());
+    errors.push(_ffi_check_error(&check));
+  });
+  out.push_str("#pragma GCC diagnostic pop\n");
+  set_ffi_check_errors(errors);
+  if(context.chunk_mode, {
+    // Chunk 0's share of the functions follows: `assemble_chunks` numbers it.
+    out.push_str(line_restore_marker().as_str());
+    out.push_str("\"\n");
+  });
+  context.emitter.emit_string_line(&out);
+});
+/// What the C compiler refuses in a header checker. The warnings ignored at
+/// the end describe the checker or repeat what the use site reports: it
+/// passes its parameters on, so a `printf`-family format is never a literal
+/// in it.
+_FFI_CHECK_PRAGMAS ::
+  "/// Header checkers\n#pragma GCC diagnostic push\n#pragma GCC diagnostic error \"-Wconversion\"\n#pragma GCC diagnostic error \"-Wsign-conversion\"\n#pragma GCC diagnostic error \"-Wfloat-conversion\"\n#pragma GCC diagnostic error \"-Woverflow\"\n#pragma GCC diagnostic error \"-Wint-conversion\"\n#pragma GCC diagnostic error \"-Wincompatible-pointer-types\"\n#if defined(__clang__)\n#pragma GCC diagnostic ignored \"-Wincompatible-pointer-types-discards-qualifiers\"\n#else\n#pragma GCC diagnostic ignored \"-Wdiscarded-qualifiers\"\n#endif\n#pragma GCC diagnostic ignored \"-Wpointer-sign\"\n#pragma GCC diagnostic ignored \"-Wdeprecated-declarations\"\n#pragma GCC diagnostic ignored \"-Wunused-result\"\n#pragma GCC diagnostic ignored \"-Wformat-security\"\n#pragma GCC diagnostic ignored \"-Wformat-nonliteral\"\n";
+export(emit_ffi_header_checkers);

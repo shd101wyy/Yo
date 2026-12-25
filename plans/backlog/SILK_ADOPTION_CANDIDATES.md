@@ -2,7 +2,7 @@
 
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Of the candidates, SK10 (`yo test --timeout`) has landed (v0.2.93); nothing else here has. SK4's census ("count in v0.2.92") is on no roadmap row, and v0.2.92 was published with no result in the tree. SK13 and UNISON UN18 are one item (`issues/2026-12-17-an-unused-import-is-not-reported.md`).
 
-> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. The language is never frozen (`AGENTS.never-freeze`): a change that had to land "before the freeze or in 0.4" lands in any release, under the roadmap's rule for a breaking change.
 
 **Status:** BACKLOG — research (Fable, 2026-12-17); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (an audit of Silk, "especially its effect system"). Path: `plans/backlog/SILK_ADOPTION_CANDIDATES.md`.
 
@@ -15,7 +15,7 @@ The Silk member of the candidate catalogues
 [`EFFECT_TS_ADOPTION_CANDIDATES.md`](EFFECT_TS_ADOPTION_CANDIDATES.md)), with
 the same filter (§0 of the Rust document) and the same discipline: every idea
 ends with a verdict and a slot, and the catalogue is pull-only
-(`POST_VBD_PLAN.md` rule 4). Silk names its three sources as Effect, Rust and
+(`plans/README.md`). Silk names its three sources as Effect, Rust and
 Zig, so most of it has been weighed already. This study repeats none of that:
 where a Silk idea is another catalogue's, the row says "rider on" and adds
 only what Silk's version changes. The riders are K6 (a task that reaches a
@@ -34,8 +34,8 @@ is a `coro` (`LEXICAL_HANDLERS` M1 to M8). A panic ends the process. No macros
 global allocator (`ALLOCATOR_PLACEMENT.global-default`). Async is one event
 loop per thread and a started task never migrates. Explicit over implicit.
 Verification overhead does not gate a feature. No backward-compatibility
-scaffolding. The 0.3 surface freezes at v0.2.94, so a slot is 0.3.x or later
-unless the item adds no language surface. Yo does not call its design
+scaffolding. The language is never frozen (`AGENTS.never-freeze`), so a slot
+below is an order of work. Yo does not call its design
 "algebraic effects", and neither does this study.
 
 **Sources and their limits.** The list is at the end. Four limits:

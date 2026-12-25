@@ -245,13 +245,13 @@ checked — the reason every claim here carries its citation).
 
 ## 8. 2026-12-16 gap audit (Fable)
 
-**Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot in §8.1 written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change. [`ROADMAP`](../ROADMAP.md) says where each of N1 to N16 is placed, and which are unscheduled.
+**Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot in §8.1 written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. The language is never frozen (`AGENTS.never-freeze`): a change that had to land "before the freeze or in 0.4" lands in any release, under the roadmap's rule for a breaking change. [`ROADMAP`](../ROADMAP.md) says where each of N1 to N16 is placed, and which are unscheduled.
 
 **Status: BACKLOG — sixteen candidates, none adopted.** The design advisor's answer to the maintainer's 2026-12-16 question, "what other language feature not in backlog would you suggest to bring to Yo?", as an audit of the tree at `92858b5c8` (v0.2.90 release candidate): `~/Workspace/Yo-wt/v0273/fable/AUDIT-2026-12-16-language-feature-gaps.md` (the probes were `yo check` runs, not committed). Labels in that audit: *measured* (a probe or a count), *read* (a tree path), *Judgment*. Nothing here drives a phase; a candidate leaves this file only by becoming its own plan, and no separate plan doc is written for N1 to N3 until the maintainer adopts them.
 
 **The finding in brief.** The backlog is close to saturated: thirteen catalogues (Rust, Zig, Jai, Kotlin, Effect, F\*, Aeneas and Verus, Lean, goose, Anneal, Dafny, logic programming, Ada/SPARK) already cover most of what the audit would have named, and the languages not catalogued before (Swift, OCaml/F#, Haskell, Scala 3, Go, C#, Koka/Effekt/Unison, Mojo, Vale, Hylo, Austral, Pony) mostly repeat what Yo has or has refused. What survives from them: Austral's linear types and capability security, F#'s units of measure, Haskell's typed holes, and the orphan rule Rust and Haskell learned they needed. Thirteen candidates are in no plan; N9 restates a stalled backlog item, and N14 and N16 reopen something refused in passing.
 
-Rulings the audit respected: VERDICTS-120 keeps `for`; verification overhead does not gate a feature (`DEFAULT_ON_VERIFICATION.D16`); the 0.3 surface is fixed at the v0.2.94 freeze, so every slot is 0.3.x, 0.4 or later unless it adds no surface.
+Rulings the audit respected: VERDICTS-120 keeps `for`; verification overhead does not gate a feature (`DEFAULT_ON_VERIFICATION.D16`); the language is never frozen (`AGENTS.never-freeze`), so every slot is an order of work.
 
 ### 8.1 The candidates, in the audit's rank order
 

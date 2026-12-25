@@ -40,4 +40,6 @@ An extern-C function's C name is carried on its type (`FuncMeta.extern_name`), a
 
 The alias registry does not cover this case. `_record_extern_c_alias` (`src/evaluator/exprs/destructuring-assignment.yo`) records a rename when the right-hand side is a `c_include(...)` module value (`is_extern_c_module_id(sid)`) and the label is a declared global. `:: import("std/libc/stdlib")` hands over the imported module's own struct, so no alias is recorded for `c_malloc`: `extern_c_global_matches` is false, the binding is not `is_extern_c_glob`, and the name as spelled reaches the C. The registry exists for globals, whose C name "lived only in the variable name" (`plans/reference/C_INCLUDE_EXTERN_MODULE_VALUE.md` §3.4); a function's does not.
 
+A renamed C **global** has the same fault (2026-12-24, on 0.2.92): `{ INT_MAX : biggest } :: import("std/libc/limits"); m := biggest;` emits `__yo_v_biggest`, undeclared, because no alias is recorded for an imported module's member.
+
 A fix emits an extern-C function value under its `FuncMeta.extern_name` (or records the alias for a rename off an imported module too), and adds a row to `tests/c-include-module-value.test.yo` that fails today.

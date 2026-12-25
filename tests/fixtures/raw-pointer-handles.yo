@@ -9,18 +9,20 @@ _instant_sleep :: (fn(ctx : ?*void, op : *IoOp, milliseconds : u64) -> unit)({
   unsafe(c.*.sleeps = (c.*.sleeps + i32(1)));
   unsafe(IO_future.complete(op, i32(0)));
 });
-/// A Yo-written `Io`: the `Io` it hands out names its two boxes.
+/// A Yo-written `Io` over two boxes.
 Loop :: struct(_c : Box(_Counted), _vt : Box(IoVTable));
 impl(
   Loop,
   new : (fn(native : Io) -> Self)({
-    mut(vt) := unsafe(native.vtable.*);
+    mut(vt) := unsafe(native.raw_vtable().*);
     vt.sleep = _instant_sleep;
     Self(_c : Box.new(_Counted(inner : native, sleeps : i32(0))), _vt : Box.new(vt))
   }),
   sleeps : (fn(self : &Self) -> i32)(self._c.*.sleeps),
-  io : (fn(self : &Self) -> Io)(
-    unsafe(Io(ctx : .Some((*void)(addr_of(self._c.*))), vtable : addr_of(self._vt.*)))
+  /// The `Io` names the two boxes of `state`, so it takes the raw pointer: the
+  /// caller's `unsafe(...)` promises that `state` outlives every copy of it.
+  io : (fn(state : *Self) -> Io)(
+    unsafe(Io.from_raw(.Some((*void)(addr_of(state.*._c.*))), addr_of(state.*._vt.*)))
   )
 );
 /// A number in a box, and a view of it with a private pointer.

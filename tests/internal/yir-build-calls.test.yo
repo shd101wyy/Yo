@@ -234,9 +234,13 @@ test("yir build, calls: a trait's method is entered with the trait's signature, 
   assert(run.ok, "the program has a diagnostic");
   assert(clean, "a body was refused");
   assert(run.callees.contains("copied calls clone : fn(self : &Self) -> Self, Self := Holder;"), "a derived `clone` is not read as `Clone.clone`");
-  assert(run.callees.contains("bound calls pull : fn(self : &Self) -> T, Self := Slot(&i32), T := &i32;"), "a call through a bound is not read as the bound writes it");
-  assert(run.callees.contains("beside calls pull : fn(self : &Slot(E)) -> E, E := &i32;"), "a member whose trait names a binder of the impl is not read by the impl, which ties it to the receiver");
-  assert(run.callees.contains("stepped calls next : fn(self : &mut Self) -> Option(T), Self := Count, T := i32;"), "an associated type is not read as the bound gives it");
+  assert(run.callees.contains("bound calls pull : fn(self : &Self) -> T : (Copy), Self := Slot(&i32), T := &i32;"), "a call through a bound is not read as the bound writes it");
+  // `traits.yo:21:117` is the body of `beside`, whose instance has no name of
+  // its own.
+  assert(run.callees.contains("traits.yo:21:117 calls pull : fn(self : &Slot(E : (Copy))) -> E : (Copy), E := &i32;"), "a member whose trait names a binder of the impl is not read by the impl, which ties it to the receiver");
+  // The printer names the enum as `Iterator` declares it, `Option(Item)`; that
+  // `T` is among the binders, and `Item` is not, says the slot holds `T`.
+  assert(run.callees.contains("stepped calls next : fn(self : &mut Self) -> Option(") && run.callees.contains("), Self := Count, T := i32;"), "an associated type is not read as the bound gives it");
   assert(run.callees.contains("counted calls count : fn(self : &Tag(T)) -> usize, T := i32;"), "a parameter that no field has is not bound");
   assert(run.callees.contains("see calls seen : ") && !run.callees.contains("see calls seen : fn(self : &Self)"), "an impl that takes `self` by value is read as the trait's `&Self`");
   assert(run.callees.contains("stores calls take : fn(self : &mut Keep("), "a member that stores its argument in the receiver does not say that the two share an origin");

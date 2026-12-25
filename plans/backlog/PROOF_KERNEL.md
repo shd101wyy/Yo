@@ -33,7 +33,7 @@ this document, *Estimate* a figure nobody has measured, *Judgment* an assessment
 
 K-D6 corrects two answers given to the maintainer on 2026-12-19, which said that mathematical integers in a
 clause were required before the freeze. They are not. From K0 the run-time assert is what a clause means, and a
-proof has to be about that same meaning. The freeze at v0.2.94 owes this plan no surface change.
+proof has to be about that same meaning. This plan needs no change to the language.
 
 ## 2. What it reverses
 
@@ -207,10 +207,10 @@ one.*
 | K2 | The kernel passes the arena's suite: every invalid proof refused, every valid one accepted. The suite is a download of 11.9 MB (2026-12-20) and needs no Lean on the box. The export is NDJSON (`lean4export`'s `format_ndjson.md`, 3.1.0): a natural literal is `natVal`, a JSON string, read as decimal (the schema does not state the base), through `BigNat.from_str_radix`; the format "is still in flux" (its issue #3) | the suite, in CI, pinned by the tarball's hash and date: every invalid proof refused by a verdict (a crash or a timeout of Yo's kernel is a failure, not a refusal), every valid one accepted, the corner cases reported outside the gate. A nightly job follows the arena's head | v0.2.93 |
 | KS | **The spike: a thin slice of K4 and K5, before K3.** The propositions of the valid fixtures' obligations in the quantifier-free integer and bit-vector fragment, and one pass, linear integer arithmetic with a wrap read as a remainder. It answers whether the search can carry the product before more is spent on the kernel's speed | the counts below, per fragment, published, with each rule written before the run | v0.2.94, ahead of K3 |
 | K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena. The slice of Lean core that KS's propositions name is checked first, for KS | a nightly job; time and memory published beside the official kernel's on the same pinned export (its version named); the axioms the export uses, from a census, with any beyond `propext`, `Quot.sound` and `Classical.choice` reported as `assumed()` is; the kernel's evaluation speed on Lean's LRAT checker over a mid-size certificate (§8, question 2); mutants of valid exports judged as a second checker judges them | v0.2.94, after KS, beside the freeze; v0.3.1 if it slips |
-| K4 | Obligations as Lean propositions; a term written by hand closes the first ones. It starts with a table written before the encoder: each sort of the VC IR (`SeqS`, `FunS`, `ArrS` as `Set` and `Multiset`, byte strings, `Uninterpreted`), the Lean type it becomes and the lemmas the passes will need, one row per ghost collection, and the Lean operations that have C's truncating division and remainder (K-D6). While `encode.yo` can follow the walk, the fixtures' Z3 verdicts test K4's changes to it before and after. *(Amended by K-D12: the deletion that follows happens at K6, and the Lean encoder joins `encode.yo` instead of replacing it.)* **Z3 leaves CI in the change that replaces `encode.yo`:** each fixture function's last outcome is recorded in `tests/spec/z3-final-outcomes.tsv` (with `std/spec`'s and `std/collections`'), the parent commit is tagged `z3-final`, and `src/verifier/z3.yo`, `encode.yo`, the verdict code, the solver-dependent tests and the CI job's Z3 step are deleted. `yo` can write an obligation and its term in Lean's export format (`yo check --lean-export <file>`, which changes no verdict), for a second check by another checker (§4). The kernel path runs behind an internal harness, and no build's result depends on it before K6 (K-D7) | each `tests/spec` fixture has its proposition, `spec-seq`, `spec-set`, `spec-multiset` and `spec-str-bytes` included; the kernel accepts a hand proof of the simplest, and so does a second checker of its export; the record is made and no solver is left in the tree | after K2 |
-| K5 | The search passes, in the order of §6's shares: arithmetic and congruence, then bit-vectors, then quantified array facts. From the first `ok`, a function the kernel path calls proved keeps its asserts, so an assert that fires on one in a test is a fault of the walk, the encoder or the kernel | the parity count against `tests/spec/z3-final-outcomes.tsv` only rises: the share of its non-vacuous `ok` rows the kernel path proves, per fragment; no negative fixture is proved; no assert of an `ok` function fires | after K4 |
+| K4 | Obligations as Lean propositions; a term written by hand closes the first ones. It starts with a table written before the encoder: each sort of the VC IR (`SeqS`, `FunS`, `ArrS` as `Set` and `Multiset`, byte strings, `Uninterpreted`), the Lean type it becomes and the lemmas the passes will need, one row per ghost collection, and the Lean operations that have C's truncating division and remainder (K-D6). A clause that calls a function with a contract is never proved from that contract until the call is shown to return: it stays an assert ([`VERDICTS-129`](../verdicts/VERDICTS-129-written-specs-without-a-solver.md)). While `encode.yo` can follow the walk, the fixtures' Z3 verdicts test K4's changes to it before and after. *(Amended by K-D12: the deletion that follows happens at K6, and the Lean encoder joins `encode.yo` instead of replacing it.)* **Z3 leaves CI in the change that replaces `encode.yo`:** each fixture function's last outcome is recorded in `tests/spec/z3-final-outcomes.tsv` (with `std/spec`'s and `std/collections`'), the parent commit is tagged `z3-final`, and `src/verifier/z3.yo`, `encode.yo`, the verdict code, the solver-dependent tests and the CI job's Z3 step are deleted. `yo` can write an obligation and its term in Lean's export format (`yo check --lean-export <file>`, which changes no verdict), for a second check by another checker (§4). The kernel path runs behind an internal harness, and no build's result depends on it before K6 (K-D7) | each `tests/spec` fixture has its proposition, `spec-seq`, `spec-set`, `spec-multiset` and `spec-str-bytes` included; the kernel accepts a hand proof of the simplest, and so does a second checker of its export; the record is made and no solver is left in the tree | after K2 |
+| K5 | The search passes, in the order of §6's shares: arithmetic and congruence, then bit-vectors, then quantified array facts. From the first `ok`, a function the kernel path calls proved keeps its asserts, so an assert that fires on one in a test is a fault of the walk, the encoder or the kernel. K5 decides how a call inside a clause is shown to return | the parity count against `tests/spec/z3-final-outcomes.tsv` only rises: the share of its non-vacuous `ok` rows the kernel path proves, per fragment; no negative fixture is proved; no assert of an `ok` function fires | after K4 |
 | K6 | **Parity, and the builds prove.** Every `ok` fixture row of the record is proved by the kernel path, with added proof steps where the search needs them, and every `refuted` one is refused. The same change puts the kernel path in `yo check`, `yo compile` and `yo build` under S6a's rule (a clause nothing runs must be proved again, so `unchecked` ends), and `yo check` takes `--report`, `--format json` and `--explain <fn>` (K-D7). Z3 went at K4; if K4 kept `encode.yo`, it goes here at the latest | the count at 100% for a week | when it holds |
-| after K6 | Proved by default (PROVED_BY_DEFAULT S7), on the kernel path. Erase by default (DEFAULT_ON_VERIFICATION S6b) left this row on 2026-12-24: it has its own gates and does not wait for K6 (§11.2) | their own gates | not before K6 |
+| after K6 | Written specs by default (DEFAULT_ON_VERIFICATION S6d, on its conditions T1 to T3); proved by default (PROVED_BY_DEFAULT S7), on the kernel path. Erase by default (DEFAULT_ON_VERIFICATION S6b) left this row on 2026-12-24: it has its own gates and does not wait for K6 (§11.2) | their own gates | not before K6 |
 
 **K1 as built (branch `v0292/k1`, 2026-12-21).** `std/big-nat` holds `BigNat`, a natural with no width: base 2^32
 limbs, least significant first, no leading zero limb, so `==` compares limbs. The surface is the kernel's list.
@@ -307,7 +307,7 @@ reachable: the theory is fixed and documented; `nanoda_lib` and `lean4lean` are 
 checkers to read, both under the Apache License 2.0, so a port carries their notice; and the arena's suite says
 yes or no for each of 248 exports without a person judging. Two things can break the schedule: a program of this
 size and shape will meet compiler bugs, each of which is filed and fixed first; and Mathlib's size is a test of
-memory and speed that the suite is not. None of them gates the freeze or v0.3.0: the kernel adds a command and a
+memory and speed that the suite is not. None of them gates v0.3.0: the kernel adds a command and a
 std module and changes nothing that exists, so a slip moves a sentence in the release notes and no date.
 
 **The spike (KS), and why it goes before K3 (maintainer, 2026-12-19; amended 2026-12-21 after issue #2597).** K3
@@ -331,6 +331,71 @@ fixtures' share is published and decides nothing: a linear pass should close mos
 beyond KS's pass (a polynomial identity, a case split on parity, a bound on a product) and is counted as
 undecided. KS's code is kept: it is the first of K4's encoder and of K5's passes. Where KS and K3 compete for a
 release, KS goes first.
+
+**KS as built (branch `v0294/ks-spike`, 2026-12-25).** `src/verifier/lean/` takes a `VcQuery` and nothing of the walk:
+`Prover.open(slice)`, then `prove(&query, limits)`, which answers `Proved(prop, term)` or `NotProved` with "not
+encoded", "open" or "refused". Internal tests alone reach it; no command changes.
+
+- *Proof by reflection.* The search writes a certificate (case splits, cuts, and sums of facts with integer factors). A
+  checker of certificates and the proof that it is sound are a Lean file of ours, `scripts/lean-slice/Yo/Lia.lean`, which
+  the kernel checks like every other theorem (K-D4). The proof term applies that theorem, and the kernel evaluates the
+  check. The axioms are `propext`, `Classical.choice` and `Quot.sound`.
+- *The proposition* is `∀ x.., p1 = true → .. → g = true` over `BitVec w` and `Bool`, each operator the function of Lean core
+  with SMT-LIB's meaning. A datatype is taken apart into the number of its constructor and its fields. An element of an
+  array and the result of a function without a definition are variables: that loses proofs and makes none. A quantifier in
+  a goal is not encoded, and one in a premise says nothing.
+- *The premises.* An obligation over YIR has up to thousands of premises and few of them matter. The pass first takes
+  those near the goal (the definitions of what it names, and the facts about nothing else), then one step more, then
+  all, and it replaces a variable that a premise defines by its definition. What follows from fewer premises follows
+  from all, so the choice can lose a proof and makes none.
+- *The pass*: simplex over exact fractions, a wrap as an integer unknown, and cuts from the lattice of the bounds that a
+  solution meets (a parity conflict has no other end). Limits are counts of cases, pivots, nodes read, kernel steps and
+  terms.
+- *The slice* is 21.7 MB of export, 3.4 MB with gzip: 2,240 theorems, 1,202 definitions, 110 inductive types.
+  `scripts/lean-slice/export.sh` makes it from a pinned Lean 4.38.0-rc1 and compares its sha256 with the recorded one. Opening
+  it took about 13 s on a loaded machine, since every theorem is checked: lane KL's first number. `emit.yo` lists the 45
+  names of Lean core that propositions and terms name (`CORE_NAMES`).
+
+The counts, by the rules at the head of `tests/internal/verifier-lean-count.test.yo`, over the 663 obligations of the
+valid fixtures. The last column leaves out what the walk's simplifier had closed.
+
+| Fragment | Obligations | Encoded | Decided | Accepted by the kernel | Accepted, not closed by the walk |
+| --- | --- | --- | --- | --- | --- |
+| linear | 333 | 333 | 332 | 332 | 261 of 261 |
+| shifts and bitwise | 7 | 7 | 7 | 7 | 5 of 5 |
+| product of two values | 14 | 14 | 8 | 8 | 3 of 9 |
+| constructors | 148 | 148 | 148 | 148 | 115 of 115 |
+| quantifier, array or function | 161 | 121 | 102 | 102 | 99 of 158 |
+
+The one linear obligation left open does not hold (Z3: `sat`; its fixture expects that). Every accepted obligation is
+`unsat` for Z3 (N3), in the negative fixtures too.
+
+**The judgment on std: more than half, so K5 goes on as planned.** The population is KY's obligations over every lowered
+body of std, generic functions once per instance: 3,573 (2026-12-25). Three more were refused for their size and seven
+stand in suspending bodies; neither are counted here. The same graph went to the pass and to Z3 (20 s each).
+
+| Kind | Obligations | Accepted by the kernel | Open, Z3 `unsat` | Open, Z3 `sat` | Open, Z3 timeout |
+| --- | --- | --- | --- | --- | --- |
+| overflow | 2,458 | 1,480 | 19 | 907 | 52 |
+| shift | 266 | 213 | 2 | 51 | 0 |
+| bounds | 257 | 246 | 0 | 11 | 0 |
+| division by zero | 249 | 199 | 0 | 50 | 0 |
+| `ensures` | 173 | 25 | 0 | 148 | 0 |
+| `requires` at a call | 167 | 65 | 0 | 102 | 0 |
+| `assert` | 3 | 0 | 0 | 3 | 0 |
+| all | 3,573 | 2,228 (62.4%) | 21 | 1,272 | 52 |
+
+- By fragment: linear 1,477 of 2,215, shifts and bitwise 656 of 1,148, a product or quotient of two values 95 of 210. In the
+  linear fragment nothing that Z3 calls `unsat` stays open.
+- No accepted obligation is `sat` (N3). For 14 of them Z3 gave no answer in its 20 s.
+- **What stays open is mostly not the search's.** `sat` says that the obligation does not follow from its premises: a loop
+  without an invariant, memory, a callee without a clause. More facts from KY close those, not another pass. It is "not
+  proved" and never "refuted".
+- What the pass itself lacks is 21 obligations: 12 need bit patterns (`1 << n` against zero, a population count, `x & -x`) and
+  9 a product or quotient of two values. A bound on a product from the bounds of its factors is no bit pattern but one
+  more fact of the certificate, so it can come before §11.8's pass 4.
+- Time: 1,393 s of one core on a loaded machine for the 2,623 distinct texts, 0.1 s at the median, 2.2 s at the 95th
+  percentile, 33 s at most.
 
 **The ceiling (after K4's first propositions, before any K5 pass beyond KS's).** Lean's own automation (`simp`
 over a lemma set, `omega`, `grind`, `bv_decide`) is run over the obligations as an offline producer of terms,
@@ -463,7 +528,7 @@ version, time and memory on the same pinned export, measured in K3's job and pub
    performance and memory are optimized later), and a measurement there would mislead: std has 9 `ensures` and `src/` few, just
    before a spec becomes mandatory for 8,541 functions (issue #2597, finding 4). It is owed during the sweep of
    std, on a hot module specified at full density, split by kind (`requires`, `ensures`, the copies `old`
-   keeps). *Recommendation:* no setting that drops a kind of check is decided before the freeze. K-D2 stands:
+   keeps). *Recommendation:* no setting that drops a kind of check is decided before that measurement. K-D2 stands:
    every clause that can run is asserted in every build. A `requires` and the guard of a partial operation stay
    in every build whatever the numbers say, because they are what a caller's mistake meets.
 
@@ -579,7 +644,7 @@ this section is the later one; the rows it amends say so.
 | K-D10 | **Erasure is per check, and a premise counts only if something enforces it** (§11.5). A `requires` stays at its function's entry until a call site can choose an unchecked entry (KE2). No setting removes a check in a `yo test` build |
 | K-D11 | **A verdict is a function of the obligation, the compiler's version and the target.** Every limit is a count of steps and a constant of the version; no wall clock decides a verdict, so two machines print the same C. A build that erases prints how many checks it removed and the hash of that set |
 | K-D12 | **Z3 stays in CI until K6**, as tests only. The Lean encoder is added beside `encode.yo` and both read the VC IR; K4 no longer deletes `encode.yo` or `z3.yo`. It amends K-D2's "until K4" (the maintainer's option B of 2026-12-21). *Asked of the maintainer on 2026-12-24 and not answered yet: it reverses their decision, so until they answer nothing is built on it, and K4 is weeks away* |
-| K-D13 | **The freeze of v0.2.95 to v0.2.99 admits KR and KE.** Neither changes which programs are accepted or what one means, and with the default `keep` the C is unchanged. Neither holds a release of the YIR campaign |
+| K-D13 | **KR and KE land during the YIR campaign, v0.2.95 to v0.2.99.** (*Amended 2026-12-25:* it amended a feature freeze, and there is none, `AGENTS.never-freeze`.) Neither changes which programs are accepted or what one means, and with the default `keep` the C is unchanged. Neither holds a release of the YIR campaign |
 | K-D14 | **An index states its bound as a `requires`** (2026-12-24, on the coverage lane's question). `Index` gains an observer `has_index(self, idx : &Idx) -> bool` with the default `true`, `index` and `index_mut` state `requires(self.has_index(&idx), "index out of bounds")`, and `IndexMut` requires `Index`. std's positional containers define the observer and lose their `if` and panic; a map by key keeps the default. No precondition is inferred from a guard and a panic |
 
 ### 11.2 The stages

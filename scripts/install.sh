@@ -739,7 +739,7 @@ install_from_source() {
   # noise, not signal, and would bury a real error.
   info "Compiling yo.c (this takes a minute).."
   # shellcheck disable=SC2086  # CFLAGS_OVERRIDE is intentionally word-split
-  "$CC_BIN" -std=c11 -fno-strict-aliasing -fwrapv -w -O2 \
+  "$CC_BIN" -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
     "$YO_TEMP_DIR/yo.c" -o "$YO_TEMP_DIR/yo" $CFLAGS_OVERRIDE -lpthread -lm \
     || stop "Failed to compile yo.c with $CC_BIN.
 Make sure a C compiler is present and the source tarball extracted cleanly."

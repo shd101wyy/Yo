@@ -507,6 +507,20 @@ outcome its fixture's `// expect-outcome: <row> <outcome>` header names; a miss 
 self-test, `std/spec`, `std/collections` (every outcome a passing one), `src/kernel` (no function fails) and
 `tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
 
+`verifier-lean*.test.yo` prove obligations with Yo's own kernel instead (`src/verifier/lean/`, PROOF_KERNEL KS).
+They need the slice of Lean core, named by `YO_LEAN_SLICE`; without it they say that they proved nothing.
+`scripts/lean-slice/fetch.sh <file>` downloads it (3.4 MB) and checks it against `scripts/lean-slice/lia.sha256`. CI runs
+these files in the `lean` leg of the `verify` job and nowhere else: `differential_shard.sh` leaves them out.
+
+After an edit of `scripts/lean-slice/Yo/Lia.lean`, `export.sh --record <file>` writes the slice and its new sha256 (it
+fetches a 685 MB Lean toolchain, or takes an unpacked one from `LEAN_HOME`). Publish the slice before the PR runs. It is
+one more asset of the release `lean-slice`; the old ones stay, since older commits name them:
+
+```bash
+gz=lia-$(cut -c1-16 scripts/lean-slice/lia.sha256).ndjson.gz
+gzip -9nc <file> > "$gz" && gh release upload lean-slice "$gz"
+```
+
 The `prove-yir*.test.yo` files test the obligations made from lowered bodies (`src/verifier/yir/`). A program of
 `tests/prove-yir/` marks its lines: no mark means that every check of the line is proved, `// wrong` that one of
 them must not be, `// open` that the line is true and a fact is missing. `prove-yir-fixtures.test.yo` holds
