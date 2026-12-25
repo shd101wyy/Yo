@@ -223,6 +223,14 @@ _tk_seen :: (fn(id : &String) -> bool)(
   // self-emit, the #2 string-churn site).
   g_tk_visited.with({ id : &id.* }(xs) => xs.contains(id))
 );
+/// The value arguments of the instance `id` that are known, for its key: no field
+/// need mention one, and `P(u8, 4)` is not `P(u8, 5)`.
+_known_values_part :: (fn(id : &String, ensures(!id.is_empty() || r.is_empty())) -> (r : String))({
+  out := String.new();
+  values := nominal_value_args(id);
+  for(&values.*.*.items, v => if(!v.is_empty() && (v.* != OPEN_VALUE_ARGUMENT), out.push_str(`_v${v.*}`.as_str())));
+  out
+});
 /// Whether a generic instance's argument list holds a `Type` or `unit` slot:
 /// a comptime VALUE argument erased from its key's argument part (see the
 /// Struct arm of `_type_key_at`).
@@ -484,6 +492,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
               );
               tkf = (tkf + usize(1));
             });
+            key.push_str(_known_values_part(&sid).as_str());
           });
           // Record the cfid-key for this struct id so cfid-empty copies use
           // it — but ONLY while the sid maps to ONE instantiation key. When a
@@ -723,6 +732,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
             });
             pti = (pti + usize(1));
           });
+          field_part.push_str(_known_values_part(&eid).as_str());
         });
         // Full key = id-based (UNCHANGED behavior). This is what a single,
         // first-seen enum gets.

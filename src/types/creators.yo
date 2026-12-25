@@ -1074,6 +1074,10 @@ stamp_struct_final_type_arguments :: (fn(struct_id : &String, args : &SharedList
     _prev := g_struct_final_args.with_mut({ sfa_key, sfa_val : Rc.clone(sfa_val) }(m) => m.insert(sfa_key, sfa_val));
   });
 });
+/// The text recorded for a value argument that does not name one value
+/// (`register_nominal_value_args`, `register_trait_value_args`). No value's text is
+/// this one: a string's keeps its quotes.
+OPEN_VALUE_ARGUMENT :: "?";
 /// The value arguments of a generic struct's or enum's instance, by its id: one
 /// text per constructor parameter, empty at a type's position (`_Grid(u8, 4)`:
 /// "", "4"). A type's arguments hold only `unit` at a value's position.
@@ -1084,16 +1088,24 @@ register_nominal_value_args :: (fn(id : &String, values : &ArrayList(String), en
     key := id.clone();
     list := shared_list(values.clone());
     _prev := g_nominal_value_args.with_mut({ key, list }(m) => m.insert(key, Rc.clone(list)));
+    // `type_key` renders the known ones.
+    if(values.iter().any(v => (!v.is_empty() && (v.* != OPEN_VALUE_ARGUMENT))), bump_type_key_epoch());
   });
 });
 /// What `register_nominal_value_args` recorded for `id`; empty when nothing was.
 nominal_value_args :: (fn(id : &String, ensures(!id.is_empty() || (r.len() == usize(0)))) -> (r : SharedList(String)))(
   match(g_nominal_value_args.with({ id : &id.* }(m) => m.get(id).cloned()), .Some(v) => v, .None => no_labels())
 );
-/// The text recorded for a value argument that does not name one value
-/// (`register_nominal_value_args`, `register_trait_value_args`). No value's text is
-/// this one: a string's keeps its quotes.
-OPEN_VALUE_ARGUMENT :: "?";
+/// Whether two instances were recorded with the same value arguments, one that is
+/// not known being the same as another such one only. True without a record.
+nominal_values_same :: (fn(a_id : &String, b_id : &String, ensures(r || (a_id.* != b_id.*))) -> (r : bool))({
+  if(a_id.* == b_id.*, {
+    return(true);
+  });
+  a := nominal_value_args(a_id);
+  b := nominal_value_args(b_id);
+  (a.len() == usize(0)) || (b.len() == usize(0)) || (a.*.*.items == b.*.*.items)
+});
 /// Whether two instances of one constructor were made with different values:
 /// `_Grid(u8, 4)` and `_Grid(u8, 5)`, whose type arguments are the same. A value that
 /// is not known on one side does not tell them apart.
@@ -1509,7 +1521,7 @@ export(register_enum_final, resolve_enum_shell, _patch_self_shell, patch_self_sh
 export(UNFRAMED_BINDER_LEVEL);
 export(stamp_enum_final_type_arguments, enum_phantom_positions, register_ctor_phantom_positions, ctor_phantom_flags);
 export(register_struct_final, resolve_struct_shell);
-export(OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_value_args, nominal_values_differ);
+export(OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_value_args, nominal_values_same, nominal_values_differ);
 export(stamp_struct_final_type_arguments, struct_final_type_arguments, enum_final_recorded_args, enum_is_recursive, shell_subst_key, shell_subst_final, register_shell_subst_final, shell_base_final, is_substituted_shell, shell_with_list);
 export(register_type_binding_name, type_binding_name, clear_type_binding_names);
 export(builtin_type_keyword, is_env_first_c_type_name);

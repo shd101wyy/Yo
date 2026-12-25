@@ -26,11 +26,11 @@ pragma(Pragma.AllowUnsafe);
 { ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_value_args, register_trait_instance, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
 { Variable, Environment, snapshot_env, get_variables_from_env, value_cell_of } :: import("../../env.yo");
 { TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
-{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_values_differ, some_binder_kind_name, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
+{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_values_same, some_binder_kind_name, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
-{ type_contains_some_type, get_all_some_types, is_bound_closure_identity, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ, static_origin_marks_text } :: import("../../types/utils.yo");
+{ type_contains_some_type, get_all_some_types, value_parameter_names, is_bound_closure_identity, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ, static_origin_marks_text } :: import("../../types/utils.yo");
 {
   create_type_value,
   EvalValue,
@@ -275,7 +275,10 @@ _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> b
   if((a_sid.len() > usize(0)) && (b_sid.len() > usize(0)), {
     a_cf := match(lookup_struct_ctor_fid(&a_sid), .Some(f) => f, .None => String.from(""));
     b_cf := match(lookup_struct_ctor_fid(&b_sid), .Some(f) => f, .None => String.from(""));
-    if((a_cf.len() > usize(0)) && (a_cf == b_cf) && !nominal_values_differ(&a_sid, &b_sid), {
+    if((a_cf.len() > usize(0)) && (a_cf == b_cf) && !nominal_values_same(&a_sid, &b_sid), {
+      return(false);
+    });
+    if((a_cf.len() > usize(0)) && (a_cf == b_cf), {
       a_ta := match(aty, Rc(.Struct({ type_arguments : t })) => Rc.clone(t), _ => no_types());
       b_ta := match(bty, Rc(.Struct({ type_arguments : t })) => Rc.clone(t), _ => no_types());
       if((a_ta.len() == b_ta.len()) && (a_ta.len() > usize(0)), {
@@ -300,7 +303,10 @@ _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> b
   if((a_eid.len() > usize(0)) && (b_eid.len() > usize(0)), {
     a_ecf := lookup_enum_cfid(&a_eid);
     b_ecf := lookup_enum_cfid(&b_eid);
-    if((a_ecf.len() > usize(0)) && (a_ecf == b_ecf) && !nominal_values_differ(&a_eid, &b_eid), {
+    if((a_ecf.len() > usize(0)) && (a_ecf == b_ecf) && !nominal_values_same(&a_eid, &b_eid), {
+      return(false);
+    });
+    if((a_ecf.len() > usize(0)) && (a_ecf == b_ecf), {
       a_vf := match(aty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
       b_vf := match(bty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
       if(a_vf.len() == b_vf.len(), {
@@ -500,6 +506,9 @@ _ctfe_args_equal_with :: (
           // `are_types_compatible_exact` takes two of one name for one, so the
           // first module to write `Option(*T)` gave every other `T` its own.
           _ctfe_type_variables_differ(&aty, &bty) => false,
+          // Nor is an unbound length the length that a caller wrote: `Un(Array(u8, N))`
+          // in a bound was the first `Un(Array(u8, 4))` of the module.
+          (value_parameter_names(&aty, false) != value_parameter_names(&bty, false)) => false,
           // Either side contains a SomeT inside: require exact structural match
           (type_contains_some_type(&aty) || type_contains_some_type(&bty)) =>
             are_types_compatible_exact(&aty, &bty),

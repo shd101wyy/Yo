@@ -104,7 +104,7 @@ pragma(Pragma.AllowUnsafe);
 { reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
 { t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
 { type_to_string, type_key_epoch, bump_type_shape_epoch } :: import("../../types/string.yo");
-{ t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
+{ t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { unsafe_claim_gate, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
@@ -1331,8 +1331,14 @@ _root_shapes_could_match :: (fn(pattern : &TypeValue, concrete : &TypeValue) -> 
     return(
       match(
         pattern,
-        Rc(.Struct({ name : rsp_n })) => match(concrete, Rc(.Struct({ name : rsc_n })) => _root_shape_base_eq(&rsp_n.*, &rsc_n.*), _ => false),
-        Rc(.EnumT(_, rsp_en, _, _, _, _, _, _, _, _)) => match(concrete, Rc(.EnumT(_, rsc_en, _, _, _, _, _, _, _, _)) => _root_shape_base_eq(&rsp_en.*, &rsc_en.*), _ => false),
+        // An impl of `P(T, 4)` is not one of `P(u8, 5)`. Synthesis does not see it
+        // when no field mentions the value.
+        Rc(.Struct({ id : rsp_id, name : rsp_n, constructor_func_id : rsp_c })) => match(
+          concrete,
+          Rc(.Struct({ id : rsc_id, name : rsc_n, constructor_func_id : rsc_c })) => (_root_shape_base_eq(&rsp_n.*, &rsc_n.*) && !((rsp_c.* == rsc_c.*) && nominal_values_differ(rsp_id, rsc_id))),
+          _ => false
+        ),
+        Rc(.EnumT({ id : rsp_eid, name : rsp_en })) => match(concrete, Rc(.EnumT({ id : rsc_eid, name : rsc_en })) => (_root_shape_base_eq(&rsp_en.*, &rsc_en.*) && !nominal_values_differ(rsp_eid, rsc_eid)), _ => false),
         _ => false
       )
     );
