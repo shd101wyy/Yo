@@ -81,7 +81,6 @@ Open:
 
 Open fixes:
 
-- An argument is checked against a parameter type built over the function's own type variable (S1).
 - A future that a function returns holds what the function's parameters hold (S1).
 - An `Impl(Trait)` value keeps its type through every generic call (S1).
 - Two generic impls of one trait are told apart (S1), and a contracted generic function keeps its own locals (S2).
