@@ -31,4 +31,4 @@ A field that is a reference is typed as what it refers to when it is read (`_ref
 
 ## Fix
 
-In `_lower_ref_arg`, take an argument of type `str` whose value is a known string literal through `_text_at`, and let `_run_time_type` in `src/evaluator/yir-build/roots.yo` give such a node `&(str, static)`. Test: the program above, with `static "ab"` as the operand of the call.
+`_run_time_type` in `src/evaluator/yir-build/roots.yo` gives a node of type `str` whose value is a known string literal the type `&(str, static)`, and `_lower_ref_arg` takes such an argument as text (`_text_at`), so the operand is `static "ab"`. Test: the function `part` of the program `constants` in `tests/internal/yir-build-calls.test.yo`.
