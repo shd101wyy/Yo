@@ -553,9 +553,12 @@ above. The first pass may only accept.
   holds the loan live belongs to an operand temp of the `call` or `aggregate` being evaluated (decision 28). A
   temporary that only a `ref` filling an operand temporary of that call reads counts as one of its operands: a
   literal lent by `&` to the call is the same shape whether or not it has drop glue, and both report E0910; when
-  the `ref` is kept after the call it is E0911. The clause changes which code is reported and never whether a
+  the `ref` is kept after the call it is E0911. The call may still be ahead: in `free(first(x), inner(x))` the conflict
+  is at the call of `inner`, whose result is lent again to `free`, and the loan is held by the operand that `first`
+  gave, so it is E0910 (24 programs of the corpora said E0911 before 2026-12-25). An operand that carries the loan of
+  a binding (`q := first(&x); free(q, inner(&mut x))`) is not the call's alone: E0911, and the message names `q`. The clause changes which code is reported and never whether a
   body is accepted. (Ruling of 2026-12-24. Test: "E0910 when only operand temporaries of the call or aggregate
-  hold the loan".)
+  hold the loan" and "E0910 when the loan's holder is an operand of a call still to be made".)
 - **C2, two-phase** (decision 28, P9). A `&mut` operand's `ref` step is checked as a `ref(&)`, and its loan counts
   as a `&` loan until its `call` step, where its activation is a deep write of its place. The operands of that call are
   live there, so a loan an operand's value carries is live at the activation, and one whose last use was an
