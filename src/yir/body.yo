@@ -202,8 +202,12 @@ ConstKind :: enum(Value, Made, SizeOf(of : TypeValue), AlignOf(of : TypeValue), 
 derive(ConstKind, Clone);
 /// A constant: what it is, the node it came from, its type and the text the
 /// dump prints after the type (`const i32 0` has the text `0`). The builder
-/// fills the text, so a body prints from itself alone.
-Const :: struct(kind : ConstKind, node : ExprId, ty : TypeValue, text : String);
+/// fills the text, so a body prints from itself alone. `value` is the
+/// constant as data, a row of `Body.data` of the constant's own type: a
+/// reader of an aggregate or of a string writes it from there and never
+/// parses the text. A scalar has none (its text is its value), and so has a
+/// `()`. `.None` until the lowering says it (`BodyBuilder.set_const_value`).
+Const :: struct(kind : ConstKind, node : ExprId, ty : TypeValue, text : String, (value : Option(DataId)) ?= .None);
 derive(Const, Clone);
 /// One binder of a definition and the type it is bound to at a use: a
 /// `generic(T : Type)` binder, a binder of the impl the definition is in,
@@ -879,8 +883,12 @@ derive(Region, Copy, Clone, Eq(Region));
 /// What a named origin of a body is (LOAN_FACTS_PASS §3): a declared
 /// `generic(p : Origin)`, a parameter's elided position, a result position,
 /// a capture's position, a closure parameter's per-call origin, a
-/// coroutine's per-resume origin, or `static`.
-OriginKind :: enum(Declared, Param, Result, Capture, PerCall, PerResume, Static);
+/// coroutine's per-resume origin, or `static`. `Item` is a position of what
+/// the body's `yield`s hand out: one origin for the item type of the body,
+/// which every `yield`'s item has. Like a result it is the caller's for as
+/// long as it likes (LOAN_FACTS_PASS §5.4); a `coro`'s final value is a
+/// `Result`.
+OriginKind :: enum(Declared, Param, Result, Item, Capture, PerCall, PerResume, Static);
 derive(OriginKind, Copy, Clone, Eq(OriginKind));
 /// A named origin of a body. The dump prints it `'name`.
 NamedOrigin :: struct(name : String, kind : OriginKind);
@@ -996,8 +1004,12 @@ derive(Rejection, Clone);
 /// record it holds.
 ///
 /// `data` holds the values that are known before the program runs and that
-/// a reader must write out as an object: what a static holds
-/// (`Static.value`). `data_items` is the table `DataList` ranges over.
+/// a reader must write out: what a static holds (`Static.value`), and a
+/// constant that is no scalar (`Const.value`). `data_items` is the table
+/// `DataList` ranges over. `consts_valued`: every constant of kind `Value`
+/// that is an aggregate or a string has its row, the template of an asm
+/// statement apart (`BodyBuilder.value_consts`). While it is false a constant with no row
+/// says nothing.
 Body :: struct(
   key : BodyKey,
   name : String,
@@ -1030,7 +1042,8 @@ Body :: struct(
   slot_literals : ArrayList(LocalId),
   data : ArrayList(Data),
   data_items : ArrayList(DataId),
-  (externs_named : bool) ?= false
+  (externs_named : bool) ?= false,
+  (consts_valued : bool) ?= false
 );
 /// Whether local `l` holds the record of a literal that is judged by the
 /// slot it is given to (`Body.slot_literals`).
@@ -1910,6 +1923,25 @@ impl(
     ) -> unit
   )({
     self.body.statics(usize(s)).value = .Some(value);
+  }),
+  /// Say what constant `c` is: the known value `value`, of the constant's own
+  /// type.
+  set_const_value : (
+    fn(
+      self : &mut Self,
+      c : ConstId,
+      value : DataId,
+      requires((usize(c) < self.body.consts.len()) && (usize(value) < self.body.data.len())),
+      ensures(self.body.consts.len() == old(self.body.consts.len()))
+    ) -> unit
+  )({
+    self.body.consts(usize(c)).value = .Some(value);
+  }),
+  /// Every constant of kind `Value` that is an aggregate or a string has its
+  /// data (`Body.consts_valued`): the builder says so once, when the body's
+  /// last statement is lowered.
+  value_consts : (fn(self : &mut Self, ensures(self.body.consts_valued)) -> unit)({
+    self.body.consts_valued = true;
   }),
   /// Add a trait member a `Dyn` call names (`DynMember`).
   add_member : (
