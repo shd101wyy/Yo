@@ -413,20 +413,25 @@ The `Index` trait and its write half `IndexMut` are defined in the prelude and a
 ```yo
 Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
-    Output : Type,
-    index : (fn(self : &Self, idx : Idx) -> &Self.Output)
+    Output : ?Sized,
+    (has_index : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    index : (fn(self : &Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &Self.Output)
   )
 );
 IndexMut :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : Type,
-    index_mut : (fn(self : &mut Self, idx : Idx) -> &mut Self.Output)
+    index_mut : (
+      fn(self : &mut Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &mut Self.Output
+    ),
+    where(Self <: Index(Idx))
   )
 );
 ```
 
 - **`Idx`**: The index type (e.g., `usize`, or a custom key type), taken by value.
 - **`Output`**: An associated type specifying the element type. `Index` and `IndexMut` of the same index type agree on it.
+- **`has_index`**: Whether `idx` names an element. `index` and `index_mut` state it as a `requires`, so a bad index stops the program at the call with `requires failed: self.has_index(&(idx)): index out of bounds`. A function that indexes can pass the duty to its caller: `requires(c.has_index(&i))`. An impl that does not write it keeps the default, which is `true` and states no bound; what its `index` does with a bad index is then its own body's. Its body is a function of the receiver and the index alone, with no effect (E0637).
 - **`index`**: A read projection: it borrows the container shared and yields the element's place.
 - **`index_mut`**: A mutable projection: it borrows the container exclusively and yields the element's place for writing.
 
@@ -446,6 +451,7 @@ Element access is split in two, as in Rust.
 - **Which method a subscript calls.** `x(i)` read as a value calls `index`. Every write calls `index_mut`: `x(i) = v`, a field of the element (`x(i).f = v`), a nested element (`grid(i)(j) = v`), a `self : &mut Self` method on the element (`x(i).push(v)`), a `&mut` argument (`f(&mut x(i))`), `addr_of(x(i))`, and a `&mut` local borrow of it. A read-modify-write such as `x(i) = (x(i) + 1)` is a read and then a write. Yo has no compound assignment operator.
 - **Read-only elements.** A type that implements `Index` without `IndexMut` has read-only elements, and a write through `x(i)` is a compile error naming the missing `IndexMut`.
 - **A writable receiver.** `index_mut` takes `self : &mut Self`, so writing `x(i)` through a read-only borrow of `x` (a `x : &T` parameter) is E0908.
+- **`IndexMut` needs `Index`.** A type with `IndexMut(Idx)` implements `Index(Idx)` too, whose `has_index` is the bound of both.
 - **One `Output`.** `Index` and `IndexMut` of the same index type must agree on `Output`.
 - **`Deref` and `DerefMut` are chosen the same way.** `w.*` on an owner (`Array(T, N)`, a user type over a `[T]`) is the place its `deref` projection yields, and every write through it calls `deref_mut` instead; a type with `Deref` and no `DerefMut` has a read-only `.*` ([Dereference](#dereference)).
 
@@ -513,12 +519,13 @@ impl(
   MyArray,
   Index(usize)(
     Output : i32,
+    // The bound: `index` and `index_mut` check it before their bodies run.
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(3)),
     index : (fn(self : &Self, idx : usize) -> &Self.Output)(
       cond(
         (idx == usize(0)) => &self.data0,
         (idx == usize(1)) => &self.data1,
-        (idx == usize(2)) => &self.data2,
-        true => panic("MyArray: index out of bounds")
+        true => &self.data2
       )
     )
   )
@@ -532,8 +539,7 @@ impl(
       cond(
         (idx == usize(0)) => &mut self.data0,
         (idx == usize(1)) => &mut self.data1,
-        (idx == usize(2)) => &mut self.data2,
-        true => panic("MyArray: index out of bounds")
+        true => &mut self.data2
       )
     )
   )

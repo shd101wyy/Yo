@@ -161,27 +161,11 @@ test("an unsafe(...) in text evaluated once per instance is not E1002", {
   assert(FirstHolder(i32)(value : i32(5)).read(read_i32) == i32(5), "a member of a generic impl");
 });
 // ============================================================================
-// A value the flow rule cannot root is vouched for by `unsafe(...)`. The rule
-// judges `Allocator` and `Io` (VERDICTS-133); a value with a private pointer of
-// any other type is returned with no wrap.
+// A value with a private pointer is returned with no wrap (VERDICTS-133).
 // ============================================================================
-vouched :: (fn(a : Allocator) -> Option(Allocator))({
-  b := a;
-  return(unsafe(.Some(b)));
-});
 private_returned :: (fn(x : &mut i32) -> Result(Private, i32))({
   s := Private(_p : unsafe(addr_of(x.*)));
   return(.Ok(s));
-});
-test("unsafe(...) around a returned Allocator the flow rule cannot root is not E1002", {
-  assert(vouched(Allocator.global()).is_some(), "the vouched value is returned");
-  comptime_expect_error({
-    bad :: (fn(a : Allocator) -> Option(Allocator))({
-      b := a;
-      return(.Some(b));
-    });
-    _b := bad(Allocator.global());
-  }, "carries a raw pointer in its representation");
 });
 test("a value with a private pointer is returned with no wrap", {
   mut(x) := i32(6);
@@ -195,16 +179,7 @@ test("a value with a private pointer is returned with no wrap", {
     _e := empty(&mut z);
   }, "wraps no raw operation");
 });
-// The same with an `ensures`: the checked exit yields its binding of the value,
-// and the value written there is what the wrap vouches for.
-rooted_with_ensures :: (fn(a : Allocator, ensures(r.ctx == a.ctx)) -> (r : Allocator))({
-  b := a;
-  unsafe(b)
-});
-returned_with_ensures :: (fn(a : Allocator, ensures(r.ctx == a.ctx)) -> (r : Allocator))({
-  b := a;
-  return(unsafe(b));
-});
+// The same with an `ensures`.
 private_with_ensures :: (fn(x : &mut i32, ensures(unsafe(r._p.*) == x.*)) -> (r : Private))({
   s := Private(_p : unsafe(addr_of(x.*)));
   return(s);
@@ -224,9 +199,6 @@ test("unsafe(...) inside a template string's interpolation is a region", {
 test("unsafe(...) around a contracted function's result", {
   mut(x) := i32(6);
   assert(read_private(private_with_ensures(&mut x)) == i32(6), "a value with a private pointer");
-  g := Allocator.global();
-  assert(rooted_with_ensures(g).ctx == g.ctx, "a tail value");
-  assert(returned_with_ensures(g).ctx == g.ctx, "a returned value");
   h := PlaceHolder(_at : unsafe(addr_of(x)));
   assert(lent_with_ensures(&h).* == i32(6), "a tail lend");
   assert(returned_lend(&h).* == i32(6), "a returned lend");

@@ -1,0 +1,43 @@
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ args } :: import("std/env");
+Three :: struct(a : i32, b : i32, c : i32);
+impl(
+  Three,
+  Index(usize)(
+    Output : i32,
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(3)),
+    index : (fn(self : &Self, idx : usize) -> &Self.Output)(
+      cond((idx == usize(0)) => &self.a, (idx == usize(1)) => &self.b, true => &self.c)
+    )
+  )
+);
+impl(
+  Three,
+  IndexMut(usize)(
+    Output : i32,
+    index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)(
+      cond((idx == usize(0)) => &mut self.a, (idx == usize(1)) => &mut self.b, true => &mut self.c)
+    )
+  )
+);
+Unbounded :: struct(v : i32);
+impl(Unbounded, Index(usize)(Output : i32, index : (fn(self : &Self, _idx : usize) -> &Self.Output)(&self.v)));
+read :: (fn(generic(C : Type), c : &C, i : usize, where(C <: Index(usize)(Output := i32)), requires(c.has_index(&i), "the caller's index")) -> i32)(c(i));
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("ok"));
+  (mut(t) : Three) = Three(a : i32(1), b : i32(2), c : i32(3));
+  t(usize(1)) = i32(20);
+  println(&t(usize(1)));
+  println(read(&t, usize(2)));
+  println(read(&Unbounded(v : i32(7)), usize(99)));
+  cond(
+    (which == "read") => println(&t(usize(3))),
+    (which == "write") => {
+      t(usize(3)) = i32(0);
+    },
+    (which == "generic") => println(read(&t, usize(3))),
+    true => ()
+  );
+});
+export(main);

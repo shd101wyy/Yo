@@ -690,7 +690,7 @@ jobs:
     needs: [changes, tree-hygiene, stage1]
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
-    # Sixteen legs on sixteen runners (plans/CI_ONE_HOUR.md phase 1). Until 2026-11-26
+    # Seventeen legs on seventeen runners (plans/CI_ONE_HOUR.md phase 1). Until 2026-11-26
     # there were two: `harness` ran four verifier files back to back (5 + 33 +
     # 20 + 24 min) and `list-model` ran verifier-list-len alone (85-128 min,
     # the battery's slowest job). Now `harness` keeps the unit tests and the
@@ -698,7 +698,8 @@ jobs:
     # `oracle` (the fixture sweep, two of its four tests per leg) and `std` run
     # the two files that replaced the `yo verify` steps at PROOF_KERNEL K0;
     # `rest` runs every other verifier file that has a Z3 test, found by grep,
-    # so a new file is run without an edit here; and
+    # so a new file is run without an edit here; `lean` runs the files that
+    # prove with Yo's own kernel (PROOF_KERNEL KS), which no other job runs; and
     # verifier-list-len's 39 tests (each one
     # 1-4 min of in-process evaluation after a ~10 min batch compile) are
     # striped three ways by scripts/test-name-shard.sh, which checks that its
@@ -711,6 +712,7 @@ jobs:
           - part: negative
           - part: refine
           - part: std
+          - part: lean
           - { part: oracle, shard: 0, shards: 2 }
           - { part: oracle, shard: 1, shards: 2 }
           - { part: rest, shard: 0, shards: 7 }
@@ -894,7 +896,7 @@ jobs:
           # 12 min compile and a minute a test (verifier-negative: 35 tests,
           # 52 min, run 50991069346).
           files=$(grep -l YO_TEST_Z3 tests/internal/verifier*.test.yo |
-            grep -vE '/verifier(-assumed|-fixtures|-list-len|-negative|-refine|-std)?\.test\.yo$' |
+            grep -vE '/verifier(-assumed|-fixtures|-lean.*|-list-len|-negative|-refine|-std)?\.test\.yo$' |
             while read -r f; do echo "$((12 + $(grep -c '^test(' "$f"))) $f"; done |
             LC_ALL=C sort -k1,1nr -k2,2 |
             awk -v i=${{ matrix.shard }} -v n=${{ matrix.shards }} '
@@ -935,6 +937,26 @@ jobs:
           YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
         # No --bail: one failing test does not hide the others.
         run: /tmp/yo-stage1 test ./tests/internal/verifier-std.test.yo -v --compile-timeout-ms 1200000 --timeout 3600
+
+      # PROOF_KERNEL KS: obligations proved by src/verifier/lean/ and judged by Yo's
+      # own kernel, each accepted one asked of Z3 as well. The slice of Lean core they
+      # are proved on is fetched and must have the sha256 the tree records. Without it
+      # these files prove nothing, so differential_shard.sh leaves them out.
+      - name: Obligations proved by Yo's own kernel
+        if: matrix.part == 'lean'
+        env:
+          YO_TEST_LEAK_VERDICT: "0"
+          YO_LEAN_SLICE: /tmp/lia.ndjson
+        run: |
+          set -euo pipefail
+          bash scripts/lean-slice/fetch.sh "$YO_LEAN_SLICE"
+          failed=""
+          for f in tests/internal/verifier-lean*.test.yo; do
+            echo "::group::$f"
+            /tmp/yo-stage1 test "$f" -v --compile-timeout-ms 1200000 --timeout 3600 || failed="$failed $f"
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
 
   # The ubuntu-latest checks that need the tree-built STAGE 2 but not a build
   # of their own: fmt, the doc-import spelling and the build-system smoke. Until
@@ -1152,7 +1174,7 @@ jobs:
             --emit-c --skip-c-compiler -o /tmp/stage2 > /dev/null
           # std/http in the compiler closure (D6 PR-3) puts OpenSSL headers
           # into the emitted C — flags via pkg-config.
-          clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 \
+          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
             /tmp/stage2.c vendor/mimalloc/src/static.c \
             -I vendor/mimalloc/include -DMI_BUILD_RELEASE -lpthread -lm \
             $(pkg-config --cflags --libs openssl) \
@@ -1854,7 +1876,7 @@ jobs:
       - name: "Stage 2: compile the emitted C with clang"
         # $(pkg-config ... openssl): std/http in the compiler closure puts OpenSSL
         # headers into the emitted C (libssl-dev installed alongside thering above).
-        run: nice -n 10 clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 /tmp/yo-stage2.c vendor/mimalloc/src/static.c -Ivendor/mimalloc/include -DMI_BUILD_RELEASE $(pkg-config --cflags --libs openssl) -o /tmp/yo-stage2-bin
+        run: nice -n 10 clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 /tmp/yo-stage2.c vendor/mimalloc/src/static.c -Ivendor/mimalloc/include -DMI_BUILD_RELEASE $(pkg-config --cflags --libs openssl) -o /tmp/yo-stage2-bin
 
       - name: Upload stage-2 artifacts for the stage-3 job
         uses: actions/upload-artifact@v4
@@ -2032,7 +2054,7 @@ jobs:
         run: |
           # The stage-2 C is mimalloc-flavored, and a missing <mimalloc.h> is an
           # #error: the stand-in header maps the mi_* calls onto malloc/free.
-          time nice -n 10 clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 -I scripts/bootstrap/libc_mimalloc /tmp/stage2/yo-stage2.c $(pkg-config --cflags --libs openssl) -o /tmp/yo-stage2-libc
+          time nice -n 10 clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 -I scripts/bootstrap/libc_mimalloc /tmp/stage2/yo-stage2.c $(pkg-config --cflags --libs openssl) -o /tmp/yo-stage2-libc
           cc -O2 -shared -fPIC -o /tmp/alloc_count.so scripts/bootstrap/alloc_count.c
           nm -D --undefined-only /tmp/yo-stage2-libc | grep -E ' (malloc|calloc|realloc|free|aligned_alloc)(@|$)'
 

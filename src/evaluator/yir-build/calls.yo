@@ -115,9 +115,10 @@
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
 { impl_member_trait } :: import("../values/impl.yo");
-{ Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
+{ Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
 { open_variables } :: import("../loans/relate.yo");
-{ place_type, sig_is_variadic, sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
+{ place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
+{ literal_function } :: import("./aggregates.yo");
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
@@ -1388,6 +1389,65 @@ _enter_function :: (
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &def_ty, &def_flags, base.is_some()));
   .Ok(lx.b.add_fn(name, def, &_runtime_sig(&def_ty, &def_flags), sig, &type_args, Option(String).Some(fid)))
 });
+/// The function trait that `slot`, a parameter of a definition, is a function
+/// of: the one that its variable or its `Impl(...)` is bounded by. `.None` for
+/// another slot, and for a trait that spells an origin: that name is the
+/// callee's, and a body around the call has none for it.
+_trait_of_slot :: (
+  fn(
+    slot : &TypeValue,
+    ensures(match(&found, .Some(t) => match(t, Rc(.FnTraitT({ base_name : _ })) => true, _ => false), .None => true))
+  ) -> (found : Option(TypeValue))
+)({
+  // A by-value slot of a binder is a `ValueSlot` around it.
+  held := if(t_slot_is_borrow(slot), Rc.clone(slot.*), t_slot_pointee(slot));
+  bounds := match(&held, Rc(.SomeT({ bounds : b })) => b.required(), _ => return(.None));
+  (mut(only) : Option(TypeValue)) = .None;
+  (mut(i) : usize) = usize(0);
+  while(i < bounds.len(), i = (i + usize(1)), {
+    match(
+      &bounds(i),
+      Rc(.FnTraitT({ base_name : _ })) => {
+        if(only.is_some() || !spelled_origin_names(&bounds(i)).is_empty(), {
+          return(.None);
+        });
+        only = .Some(Rc.clone(bounds(i)));
+      },
+      _ => ()
+    );
+  });
+  only
+});
+/// Tell the body of each closure literal written as an argument of the call of
+/// `f` which slot it fills. The callee's definition says what the literal is
+/// called with and what its result holds, and a program writes neither in a
+/// literal; one that is bound to a name first is judged by its own type. A
+/// literal's record is a temporary of its own, which nothing else calls.
+_fill_slots :: (
+  fn(lx : &mut Lower, args : &ArrayList(AstExpr), operands : &ArrayList(Operand), f : FnRefId, requires((args.len() == operands.len()) && (usize(f) < lx.b.body.fns.len())), ensures(lx.literals.len() == old(lx.literals.len()))) -> Result(unit, Stop)
+)({
+  callee := lx.b.body.fns(usize(f)).clone();
+  slots := sig_params(&callee.def_sig);
+  mut(bound) := ArrayList(TypeArg).new();
+  (mut(a) : usize) = usize(0);
+  while(a < usize(callee.type_arg_count), a = (a + usize(1)), {
+    bound.push(lx.b.body.type_args(usize(callee.first_type_arg) + a).clone());
+  });
+  (mut(i) : usize) = usize(0);
+  while((i < args.len()) && (i < slots.len()), i = (i + usize(1)), {
+    if(!ast_expr_is_fn_call_of(&args(i), "=>", Option(usize).Some(usize(2))), {
+      continue;
+    });
+    slot := match(_trait_of_slot(&slots(i)), .Some(t) => t, .None => continue);
+    info := try(lx.info(&args(i)));
+    root := match(literal_function(&info), .Some(Rc(.FuncVal(data, _))) => Rc.clone(data.*.body), _ => continue);
+    held := match(&operands(i), .Move(at) => usize(at.*), .Copy(at) => usize(at.*), _ => continue);
+    if(lx.literal_fills(&root, &slot, &bound), {
+      lx.b.judge_by_slot(lx.b.body.places(held).local);
+    });
+  });
+  .Ok(())
+});
 /// The function `value` as an entry of the body's table where `node` names
 /// it and does not call it: the operand `fn` (the `roots` family's). `node`
 /// is any node whose known value is the function. A compile-time type
@@ -1486,6 +1546,7 @@ _call_function :: (
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
   f := try(_enter_function(lx, node, value, &declared, &sig.ty, name));
+  try(_fill_slots(lx, args, &operands, f));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
 });
 /// The call `node`, `recur(...)`, of the function whose body is lowered.
@@ -1519,6 +1580,7 @@ _call_self :: (
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &def_ty, &flags, instance != def));
   f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &flags), &sig.ty, &type_args, Option(String).Some(instance));
+  try(_fill_slots(lx, args, &operands, f));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
 });
 /// Where the code of the function of type `declared` is: an extern's
@@ -1537,8 +1599,19 @@ _linkage_of :: (fn(lx : &mut Lower, declared : &TypeValue, ensures(!linkage_is_e
   headers := get_c_includes_for_extern(&name);
   if(headers.is_empty(), Linkage.CSymbol(symbol : name), lx.b.c_header(name, &headers))
 });
-/// Whether `node` names an extern function itself: a compile-time binding or
-/// a member of a module value. A variable or a field that holds one has the
+/// Whether a value of type `of` has a field `label`.
+_has_field :: (fn(of : &TypeValue, label : &String, ensures(!has || !is_function_type(of))) -> (has : bool))(
+  match(
+    of,
+    Rc(.Struct({ field_labels : labels })) => _has_label(labels, label),
+    Rc(.Union(_, labels, _)) => _has_label(labels, label),
+    Rc(.Tuple(labels, _)) => _has_label(labels, label),
+    _ => false
+  )
+);
+/// Whether `node` names an extern function itself: a compile-time binding, a
+/// member of a module value or a member of an impl (`io.spawn_scoped`, which
+/// is no field of `Io`). A variable or a field that holds one has the
 /// extern's type too, and may hold another by the time it is read.
 _names_extern :: (fn(lx : &Lower, node : &AstExpr, declared : &TypeValue, ensures(!names || is_function_type(declared))) -> (names : bool))({
   if(match(declared, Rc(.Func({ meta : m })) => (m.*.*.is_extern.is_none() || m.*.*.extern_name.is_none()), _ => true), {
@@ -1546,7 +1619,14 @@ _names_extern :: (fn(lx : &Lower, node : &AstExpr, declared : &TypeValue, ensure
   });
   match(
     _member_of(node),
-    .Some(member) => match(lx.info_opt(&member.recv), .Some(info) => is_module_type(&step_base(&t_slot_pointee(&step_base(&info.ty())))), .None => false),
+    .Some(member) => match(
+      lx.info_opt(&member.recv),
+      .Some(info) => {
+        of := step_base(&t_slot_pointee(&step_base(&info.ty())));
+        is_module_type(&of) || !_has_field(&of, &member.label)
+      },
+      .None => false
+    ),
     .None => match(lx.info_opt(node).and_then(info => info.source_variable()), .Some(v) => (!lx.has_local(&v) && v.*.is_compile_time_only()), .None => false)
   )
 });
@@ -1777,6 +1857,27 @@ _closure_sig_of :: (fn(lx : &Lower, callee : &AstExpr, ty : &TypeValue, ensures(
     .None => .Some(declared)
   )
 });
+/// The slot of the parameter `l` is, as the definition of the body writes
+/// it: an instance's own slot has the types of the call that made it. `.None`
+/// for any other local.
+_written_slot :: (fn(lx : &Lower, l : LocalId, requires(usize(l) < lx.b.body.locals.len()), ensures(slot.is_none() || lx.spec.def_fn_ty.is_some())) -> (slot : Option(TypeValue)))({
+  local := lx.b.body.locals(usize(l)).clone();
+  if(local.kind != LocalKind.Param, {
+    return(.None);
+  });
+  (labels, slots) := match(
+    &lx.spec.def_fn_ty,
+    .Some(definition) => match(definition, Rc(.Func({ meta : m })) => (Rc.clone(m.*.*.param_labels), fn_param_slots(definition)), _ => return(.None)),
+    .None => return(.None)
+  );
+  (mut(i) : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    if(match(&local.name, .Some(name) => match(labels.get(i), .Some(l) => (l == name.*), .None => false), .None => false), {
+      return(slots.get(i));
+    });
+  });
+  .None
+});
 /// The closure trait `sig` as the definition of the body writes it: the slot
 /// of the parameter that `at` is (or that `at` is reached through, for a `&`
 /// slot), and `sig` itself for any other closure. An instance's own slot has
@@ -1784,33 +1885,57 @@ _closure_sig_of :: (fn(lx : &Lower, callee : &AstExpr, ty : &TypeValue, ensures(
 /// a parameter's `T`.
 _definition_closure_sig :: (fn(lx : &Lower, at : PlaceId, sig : &TypeValue, requires(usize(at) < lx.b.body.places.len()), ensures(sig_params(&written).len() == sig_params(sig).len())) -> (written : TypeValue))({
   place := lx.b.body.places(usize(at));
-  local := lx.b.body.locals(usize(place.local)).clone();
-  if((local.kind != LocalKind.Param) || (place.step_count > u32(1)), {
+  if(place.step_count > u32(1), {
     return(Rc.clone(sig.*));
   });
-  (labels, slots) := match(
-    &lx.spec.def_fn_ty,
-    .Some(definition) => match(definition, Rc(.Func({ meta : m })) => (Rc.clone(m.*.*.param_labels), fn_param_slots(definition)), _ => return(Rc.clone(sig.*))),
-    .None => return(Rc.clone(sig.*))
+  slot := match(_written_slot(lx, place.local), .Some(found) => found, .None => return(Rc.clone(sig.*)));
+  declared := closure_fn_trait_of(&step_base(&t_slot_pointee(&step_base(&slot))));
+  base := match(sig, Rc(.FnTraitT({ base_name : n })) => n.clone(), _ => return(Rc.clone(sig.*)));
+  match(
+    &declared,
+    .Some(Rc(.FnTraitT({ call_param_labels : names, call_param_types : params, call_result : result }))) => {
+      written := Rc.new(TypeValueNode.FnTraitT(base, Rc.clone(names), Rc.clone(params), Rc.clone(result), no_labels(), no_types()));
+      if(sig_params(&written).len() == sig_params(sig).len(), {
+        return(written);
+      });
+    },
+    _ => ()
   );
-  (mut(i) : usize) = usize(0);
-  while(i < labels.len(), i = (i + usize(1)), {
-    if(match(&local.name, .Some(name) => match(labels.get(i), .Some(l) => (l == name.*), .None => false), .None => false), {
-      declared := match(slots.get(i), .Some(slot) => closure_fn_trait_of(&step_base(&t_slot_pointee(&step_base(&slot)))), .None => Option(TypeValue).None);
-      base := match(sig, Rc(.FnTraitT({ base_name : n })) => n.clone(), _ => return(Rc.clone(sig.*)));
-      match(
-        &declared,
-        .Some(Rc(.FnTraitT({ call_param_labels : names, call_param_types : params, call_result : result }))) => {
-          written := Rc.new(TypeValueNode.FnTraitT(base, Rc.clone(names), Rc.clone(params), Rc.clone(result), no_labels(), no_types()));
-          if(sig_params(&written).len() == sig_params(sig).len(), {
-            return(written);
-          });
-        },
-        _ => ()
-      );
-    });
-  });
   Rc.clone(sig.*)
+});
+/// The type `sig` of the function value `target` as the definition of the
+/// body writes it, when the value is a parameter or is read out of one
+/// (`(o.get)(t)` with `o : &Ops(T)`): the parameter's slot with the steps of
+/// the place applied, a function type or the closure trait that the slot
+/// names or bounds its variable by (`f : Impl(Fn(x : &T) -> T)` given a
+/// function). A value read into a temporary, before the arguments run, is the
+/// place the last statement read. Any other value has the type `sig`.
+_definition_fn_sig :: (fn(lx : &Lower, target : Operand, sig : &TypeValue, ensures(sig_params(&written).len() == sig_params(sig).len())) -> (written : TypeValue))({
+  held := match(target, .Copy(p) => p, .Move(p) => p, _ => return(Rc.clone(sig.*)));
+  in_temp := (lx.b.body.locals(usize(lx.b.body.places(usize(held)).local)).kind == LocalKind.Temp);
+  last := lx.b.body.stmts.last().cloned();
+  read := match(
+    &last,
+    .Some(.Assign(.Some(dest), .Use(from))) => match(from.*, .Copy(p) => if(in_temp && (dest.* == held), p, held), .Move(p) => if(in_temp && (dest.* == held), p, held), _ => held),
+    _ => held
+  );
+  place := lx.b.body.places(usize(read));
+  (mut(written) : TypeValue) = match(_written_slot(lx, place.local), .Some(slot) => slot, .None => return(Rc.clone(sig.*)));
+  (mut(i) : u32) = u32(0);
+  while(i < place.step_count, i = (i + u32(1)), {
+    match(
+      step_type(&lx.b.body, &written, lx.b.body.steps(usize(place.first_step + i))),
+      .Ok(next) => {
+        written = next;
+      },
+      .Err(_) => return(Rc.clone(sig.*))
+    );
+  });
+  written = step_base(&written);
+  if(!is_function_type(&written), {
+    written = match(closure_fn_trait_of(&written), .Some(declared) => declared, .None => return(Rc.clone(sig.*)));
+  });
+  if(sig_params(&written).len() == sig_params(sig).len(), written, Rc.clone(sig.*))
 });
 /// The call `node` of the closure the node `callee` names, through the trait
 /// `declared`: the receiver is lent `&` for `Fn` and `&mut` for `FnMut`, and
@@ -1913,9 +2038,12 @@ _call_indirect :: (
 )({
   sig := try(_sig_at(lx, node, declared, args));
   target := try(lower_operand_before(lx, callee, args, usize(0)));
+  own := match(operand_type(&lx.b.body, target), .Ok(t) => step_base(&t), .Err(_) => step_base(declared));
+  // Read before the arguments add their statements.
+  def_sig := _definition_fn_sig(lx, target, &own);
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
-  _emit_call(lx, node, Callee.Indirect(target : target), &operands, &sig.result, &lends, want)
+  _emit_call(lx, node, Callee.Indirect(target : target, def_sig : def_sig), &operands, &sig.result, &lends, want)
 });
 /// `__yo_cell(V)(value, alloc)` and `__yo_atomic_cell(V)(value, alloc)`: the
 /// run-time call that allocates a counted cell from its payload and its

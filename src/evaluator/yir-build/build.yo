@@ -664,7 +664,12 @@ _bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.
   // The definition's function type names the binders an instance's own
   // type has already replaced (`P` of `impl(generic(P : ?Sized, …),
   // StringSplit(P, p, q), …)`).
-  match(lx.spec.def_fn_ty.clone(), .Some(definition) => _binders_into(&definition, &mut binders), .None => ());
+  // What a literal's slot names is the callee's (`BodySpec.slot_args`).
+  match(
+    lx.spec.def_fn_ty.clone(),
+    .Some(definition) => if(is_function_type(&definition), _binders_into(&definition, &mut binders)),
+    .None => ()
+  );
   // The origin parameters: `p` of `impl(forall(p : Origin), S(p), …)`.
   match(
     match(&lx.spec.fn_ty, Rc(.Func({ meta : m })) => m.*.*.origin_labels.clone(), _ => .None),
@@ -692,6 +697,19 @@ _bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.
       _ => ()
     );
   });
+  // The slot of a literal has the variables of the callee, after any of the
+  // same name in the body around it (`bind_by_name`: the later is the inner).
+  match(
+    lx.spec.slot_args.clone(),
+    .Some(args) => {
+      (mut(a) : usize) = usize(0);
+      while(a < args.len(), a = (a + usize(1)), {
+        names.push(args(a).name.clone());
+        types.push(Rc.clone(args(a).ty));
+      });
+    },
+    .None => ()
+  );
   lx.bind_instance(&names, &types)
 });
 /// Whether `t` names a type variable bound to nothing: a `SomeT` whose

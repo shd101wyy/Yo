@@ -22,6 +22,7 @@ pragma(Pragma.AllowUnsafe);
 {
   is_function_type,
   is_some_type,
+  is_trait_type,
   is_pointer_type,
   is_struct_type,
   is_array_type,
@@ -83,7 +84,7 @@ pragma(Pragma.AllowUnsafe);
   type_identity_slot_holds,
 } :: import("../types/utils.yo");
 { type_to_string, type_key_epoch } :: import("../types/string.yo");
-{ force_pending_impls_for_type_name, force_pending_copy_kind_impls_of, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
+{ force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
 { Environment, get_where_clause_constraints_for_some_type, new_environment, get_variables_from_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
@@ -2631,7 +2632,7 @@ check_self_constraints_violation_msg :: (
         // impl of the target type before rejecting.
         if(!sc_implemented, {
           match(
-            force_pending_impls_for_type_name(type_head_name_for_impl_forcing(target_type), Option(String).None),
+            force_pending_supertrait_impls(type_head_name_for_impl_forcing(target_type), &constraint),
             .Forced => {
               sc_implemented = type_implements_trait_bool(target_type, &constraint, env);
             },
@@ -2877,6 +2878,18 @@ coroutine_bound_text :: (fn(trait_type : &TypeValue) -> String)({
 // ---------------------------------------------------------------------------
 // deref_target_type
 // ---------------------------------------------------------------------------
+/// The prelude's trait `name`, looked up in `env` and then in the cached
+/// prelude environment, as `_is_prelude_marker_trait` does: a prelude body's
+/// environment is a snapshot taken where the body is written, and an impl that
+/// is forced early (`IndexMut`'s clause asks an array for `has_index`) has a
+/// snapshot without `Deref`.
+_prelude_trait :: (fn(name : &(str, static), env : &Environment, ensures(match(&r, .Some(t) => is_trait_type(t), .None => true))) -> (r : Option(TypeValue)))(
+  match(
+    get_trait_type_from_env(env, String.from(name)),
+    .Some(t) => Option(TypeValue).Some(t),
+    .None => match(g_flip_env.clone(), .Some(pe) => get_trait_type_from_env(&pe, String.from(name)), .None => Option(TypeValue).None)
+  )
+);
 /// The place type `w.*` names on a `Deref` type `ty`: `Target` of the
 /// prelude's `Deref` when `ty` implements it (`Rc(V)`, `Arc(V)` → `V`,
 /// `Array(T, N)` → `[T]`), else `.None` (plans/archive/VALUES_BY_DEFAULT.md §3.3).
@@ -2892,7 +2905,7 @@ deref_target_type :: (fn(ty : &TypeValue, env : &Environment) -> Option(TypeValu
     return(Option(TypeValue).None);
   });
   match(
-    get_trait_type_from_env(env, String.from("Deref")),
+    _prelude_trait("Deref", env),
     .None => Option(TypeValue).None,
     .Some(deref_trait) => cond(
       type_implements_trait_bool(ty, &deref_trait, env) => match(
@@ -2909,8 +2922,8 @@ deref_target_type :: (fn(ty : &TypeValue, env : &Environment) -> Option(TypeValu
 /// decision 2), so such a type has no `.*`.
 implements_deref_mut_without_deref :: (fn(ty : &TypeValue, env : &Environment) -> bool)(
   (is_struct_type(ty) || is_array_type(ty)) && match(
-    get_trait_type_from_env(env, String.from("DerefMut")),
-    .Some(dm_tt) => (type_implements_trait_bool(ty, &dm_tt, env) && match(get_trait_type_from_env(env, String.from("Deref")), .Some(d_tt) => !type_implements_trait_bool(ty, &d_tt, env), .None => true)),
+    _prelude_trait("DerefMut", env),
+    .Some(dm_tt) => (type_implements_trait_bool(ty, &dm_tt, env) && match(_prelude_trait("Deref", env), .Some(d_tt) => !type_implements_trait_bool(ty, &d_tt, env), .None => true)),
     .None => false
   )
 );

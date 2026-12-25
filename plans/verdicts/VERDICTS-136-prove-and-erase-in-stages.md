@@ -1,5 +1,8 @@
 # VERDICTS-136: contracts proved and erased at compile time, in stages
 
+> **Amended 2026-12-25 by the maintainer**: "lets not freeze the language. We should never freeze". Q6 amended a
+> feature freeze that no longer exists; the targets of KR and KE stand (`AGENTS.never-freeze`).
+
 **Status: decided by the design adviser, 2026-12-24; the maintainer may overturn any row ("What the maintainer may
 overturn" lists them).** The plan is [`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md) §11. This file holds the reasons.
 

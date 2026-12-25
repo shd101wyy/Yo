@@ -61,6 +61,7 @@ pragma(Pragma.AllowUnsafe);
   evaluated_measure_for_verify,
   is_inherited_clause,
   inherited_contract_of,
+  inherited_parameter_mismatch,
   inherited_contract_clauses,
   requires_is_runtime_checkable,
   reject_message_of_unrun_requires,
@@ -91,20 +92,8 @@ pragma(Pragma.AllowUnsafe);
 { splice_yields_checks, yields_body_ends_in_gen, coro_body_call } :: import("../builtins/gen.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, is_unknown_val, no_values, shared_values } :: import("../../value.yo");
 { type_contains_some_type_for_codegen_param, impl_param_unmet_trait, judge_function_argument_markers } :: import("../trait-checking.yo");
-{
-  is_flowable_expr,
-  unwrap_begin_blocks,
-  flow_options_default,
-  FlowOptions,
-  clear_flow_violation,
-  flow_violation_pending,
-  flow_violation_error,
-  raise_flow_violation,
-  reraise_flow_violation,
-  propagate_def_time_errors
-} :: import("../../types/flowability.yo");
+{ clear_flow_violation, flow_violation_pending, flow_violation_error, raise_flow_violation, reraise_flow_violation, propagate_def_time_errors } :: import("../../types/flowability.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ unsafe_gate } :: import("../memory-safety.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { ast_expr_to_string, ast_expr_is_fn_call_of, BK_DUCK, BK_BEGIN } :: import("../../expr.yo");
 {
@@ -127,7 +116,7 @@ pragma(Pragma.AllowUnsafe);
 { stable_func_id, display_module_path, debug_knob } :: import("../../utils.yo");
 { register_func_type, get_func_type, mark_fn_unemittable } :: import("../../function-value.yo");
 { note_opaque_result } :: import("../../lowering-records.yo");
-{ get_all_some_types, is_static_view_slot, flow_rule_judges, type_exposes_raw_pointer, fn_param_is_ptr_borrow, is_bare_callable_into_dyn_fn, reject_origin_carrying_signature } :: import("../../types/utils.yo");
+{ get_all_some_types, is_static_view_slot, fn_param_is_ptr_borrow, is_bare_callable_into_dyn_fn, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { are_types_compatible, are_types_compatible_invariant } :: import("../../types/compatibility.yo");
 { format_error_message, yo_error_from_diagnostics, YoError, with_code_carried, primary_diagnostic_code } :: import("../../error.yo");
 { Diagnostic, E_COMPTIME_RUNTIME_BINDING, E_SPEC_CONTEXT_CALL } :: import("../../diagnostics.yo");
@@ -1467,6 +1456,7 @@ try_to_implement_function_by_function_type :: (
       match(
         inherited_contract_of(&ctx.inherited_contract, expr),
         .Some(ic) => if((get_func_requires_exprs(contract_key.clone()).len() == usize(0)) && (get_func_ensures_exprs(contract_key.clone()).len() == usize(0)), {
+          match(inherited_parameter_mismatch(&ic, &param_labels.*.items, &param_types.*.*.items, &tok), .Some(mismatch) => return(.Err(dyn(Box.new(mismatch)))), .None => ());
           mut(inh) := inherited_contract_clauses(&ic, &param_labels.*.items, &get_func_return_label(contract_key.clone()));
           // A measure of its own is the literal's to state: its recursion may
           // descend on something else.
@@ -1681,8 +1671,7 @@ try_to_implement_function_by_function_type :: (
       // some-type in codegen-relevant position, or a generic `Self`. Every other
       // (concrete) function has its body evaluated UNCONDITIONALLY at definition
       // time. This is the def-time
-      // body eval; the flowability *check* (is_flowable_expr) below applies to
-      // returns whose representation carries a raw pointer.
+      // body eval.
       //
       // We still need a copy of the body for the trial eval because the evaluator
       // consumes its `expr` argument and the original `body_expr` must be moved
@@ -1991,7 +1980,13 @@ try_to_implement_function_by_function_type :: (
           // untyped, task 2's loud-failure scope).
           if(should_defer_ft && !is_assumed, {
             dg_out := ArrayList(AstExpr).new();
-            _trial_eval_fn_body(body_expr_raw.clone(), &pred_env, ctx, &mut dg_out);
+            // In a function body's context, as every trial of a body: the
+            // definition's own is in no body at the top level of a module, so
+            // a local of this body passed for a binding of the module
+            // (issues/fixed/2026-12-25-a-contracted-generic-function-makes-its-locals-globals-of-the-module.md).
+            body_ctx := create_function_body_evaluation_context(function_type, &func_val, &pred_env, ctx);
+            set_fn_def_site(&mut body_ctx, fn_def_site_at(caller_env, ctx, &fn_val_id));
+            _trial_eval_fn_body(body_expr_raw.clone(), &pred_env, &mut body_ctx, &mut dg_out);
             // GCM-4: a call of a bound's contracted member is proved
             // against the trait's clauses, typed at the body's own type
             // variables.
@@ -2066,9 +2061,7 @@ try_to_implement_function_by_function_type :: (
       info.set_value(Option(EvalValue).Some(final_func_val));
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
       // Def-time body evaluation for every non-deferred
-      // (concrete) function. The flowability *check* on the evaluated final
-      // expression runs only for returns whose representation carries a raw
-      // pointer — ordinary functions are merely evaluated, not rejected.
+      // (concrete) function.
       match(
         flow_body,
         .Some(fb) => {
@@ -2265,8 +2258,8 @@ try_to_implement_function_by_function_type :: (
             ));
           });
           // Re-raise a deliberate rejection that the trial-eval swallowed
-          // (a `name := &mut <non-flowable>` binding, an argument that does
-          // not fit its parameter, … anywhere in the body). The trial swallows
+          // (a borrow rule's, an argument that does not fit its parameter,
+          // … anywhere in the body). The trial swallows
           // the error; the raise site flagged it instead, and we re-raise that
           // same error, at its own span, to the caller, flagged again for an
           // enclosing
@@ -2477,42 +2470,6 @@ try_to_implement_function_by_function_type :: (
                 )
               )
             );
-          });
-          // (Ref-returning functions are banned at signature evaluation —
-          // see types/function.yo — so only the raw-pointer-representation
-          // rooting check remains.)
-          if(flow_rule_judges(&result_box) && (!type_exposes_raw_pointer(&result_box, &ArrayList(TypeValue).new()) && !result_is_comptime_only), {
-            seb := match(
-              flow_out.get(usize(0)).cloned(),
-              .Some(e) => e,
-              .None => Rc.clone(fb)
-            );
-            // The value the body yields: a block's final expression, which is
-            // what `unsafe(...)` wraps and what the region is read at.
-            seb_tail := unwrap_begin_blocks(&seb);
-            slice_flow_opts := FlowOptions(
-              allow_same_frame_local : false,
-              allow_parameter_source : true,
-              allow_comptime_source : true,
-              max_local_frame_level : Option(usize).None,
-              ground_local_references : true
-            );
-            // A final expression written inside `unsafe(...)` vouches for its
-            // root (VERDICTS-112).
-            if(!is_flowable_expr(&seb, &flow_ctx, &slice_flow_opts) && !unsafe_gate(&ast_expr_token(&seb_tail), &seb_tail, &String.from("returning a raw-pointer-carrying value the flow rule cannot root"), false), {
-              return(
-                .Err(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(&seb),
-                        `Function returning '${type_to_string(&result_box)}' carries a raw pointer in its representation; the returned value must be rooted in caller-owned storage. The body's final expression is not flowable:\n  ${ast_expr_to_string(&seb)}`
-                      )
-                    )
-                  )
-                )
-              );
-            });
           });
           match(
             flow_out.get(usize(0)),

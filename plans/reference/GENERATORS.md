@@ -10,7 +10,7 @@ The fact base is `origin/develop` `bab404f2e` and the released v0.2.80. The reas
 
 This plan assumes the world its prerequisites build: [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) through E-5 (`try`, no `ctl`, no `unwind`), [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) through AFA-7 (frames, static `Impl(Trait)` slots, no cell fallback), and [`REFERENCES_AND_ORIGINS`](../backlog/REFERENCES_AND_ORIGINS.md) O1–O10 with [`BORROW_CHECKER_COMPLETENESS`](../backlog/BORROW_CHECKER_COMPLETENESS.md) P4.
 
-Related: [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md) §5 (the record this started from), [`ASYNC_ITERATION_STREAM`](ASYNC_ITERATION_STREAM.md) (`Stream`), [`SPEC_AND_PROOF`](SPEC_AND_PROOF.md) and [`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md) (the contract form of §7), [`POST_VBD_PLAN`](../backlog/POST_VBD_PLAN.md) (lanes and the release map).
+Related: [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md) §5 (the record this started from), [`ASYNC_ITERATION_STREAM`](ASYNC_ITERATION_STREAM.md) (`Stream`), [`SPEC_AND_PROOF`](SPEC_AND_PROOF.md) and [`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md) (the contract form of §7), [`POST_VBD_PLAN`](../archive/POST_VBD_PLAN.md) (lanes and the release map).
 
 ## 0. Scope
 
@@ -747,7 +747,7 @@ Diagnostics by code, every round (a run that failed with no code is listed by wh
 
 ## 10. The PRs
 
-Nothing before the decision changes the compiler's language. Releases assume AFA-7 and E-5 at v0.2.86 and follow [`POST_VBD_PLAN`](../backlog/POST_VBD_PLAN.md) §4's map to v0.3.0. **The decision moved from v0.2.88 to v0.2.86 on 2026-12-01** (the maintainer asked for `gen` and `coro` in 0.3, which answers §9's condition 5) **and was taken on 2026-12-08 (VERDICTS-100): adopted.** `gen` and `coro` ship in 0.3 (maintainer, 2026-12-08): a gate miss is more repair rounds, and a slip of G-1 or C-1 moves the freeze and v0.3.0, not the features (§9, "The decision").
+Nothing before the decision changes the compiler's language. Releases assume AFA-7 and E-5 at v0.2.86 and follow [`POST_VBD_PLAN`](../archive/POST_VBD_PLAN.md) §4's map to v0.3.0. **The decision moved from v0.2.88 to v0.2.86 on 2026-12-01** (the maintainer asked for `gen` and `coro` in 0.3, which answers §9's condition 5) **and was taken on 2026-12-08 (VERDICTS-100): adopted.** `gen` and `coro` ship in 0.3 (maintainer, 2026-12-08): a gate miss is more repair rounds, and a slip of G-1 or C-1 moves the freeze and v0.3.0, not the features (§9, "The decision").
 
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |

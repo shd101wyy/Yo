@@ -2,7 +2,7 @@
 
 > **Trued 2026-12-22 (with the 0.3.x plan, against `origin/develop` `3a4b8df9ab`):** Nothing here has landed in full; AN6 has in part (the solver self-test skips the cache). AN2 (a solver finds the weakened contract) has no premise without a solver, and §6's rejection of "a proof assistant as the back end" is reversed by PROOF_KERNEL (K-D1). On [`ROADMAP`](../ROADMAP.md): AN1 is the spec page (RV-5, v0.3.3), and AN7's evidence ratchet is the strength number in the assumptions manifest.
 >
-> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. The language is never frozen (`AGENTS.never-freeze`): a change that had to land "before the freeze or in 0.4" lands in any release, under the roadmap's rule for a breaking change.
 
 **Status:** BACKLOG — research (Fable, 2026-12-09); nothing adopted until the maintainer decides each item.
 
