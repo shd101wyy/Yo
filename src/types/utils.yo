@@ -1112,6 +1112,22 @@ note_future_origins_exist :: (fn() -> unit)({
 /// (`note_opaque_result_origins`, at each call).
 (g_opaque_origin_ids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 (mut(g_opaque_origins_exist) : bool) = false;
+/// Which calls of the function that spells an `Impl(...)` result lend its value
+/// an origin.
+OpaqueLends :: enum(
+  /// No parameter takes a reference, at any instance: `mk : fn(n : i32) ->
+  /// Impl(Num)`. A call that returns such a value was given it (`v.clone()` in a
+  /// generic body, `pop`, an iterator's `next`).
+  Never,
+  /// Only an instance whose type argument borrows: `wrap : fn(generic(I : Type),
+  /// it : I) -> Impl(Iterator(Item := i32))`.
+  AtSomeInstance,
+  /// A parameter takes a reference.
+  Always
+);
+derive(OpaqueLends, Copy, Clone);
+/// `OpaqueLends` per id of an opaque value result.
+(g_opaque_lends : RefCell(HashMap(String, OpaqueLends))) = RefCell(HashMap(String, OpaqueLends)).new(HashMap(String, OpaqueLends).new());
 /// The function type `ft` takes a parameter its result's elided origin
 /// names (O2's union): a reference, or a by-value parameter whose type
 /// carries an origin.
@@ -1130,71 +1146,112 @@ _fn_has_origin_param :: (fn(ft : &TypeValue) -> bool)({
 /// `ft`: none unless `ft` takes a parameter that origin names (G7). A
 /// resolution is not walked: the opaque position is the declaration's, whatever
 /// body stands behind it.
-opaque_result_ids :: (fn(ft : &TypeValue, result_ty : &TypeValue, ensures(_fn_has_origin_param(ft) || (ids.len() == usize(0)))) -> (ids : ArrayList(String)))({
-  out := ArrayList(String).new();
+opaque_results :: (fn(ft : &TypeValue, result_ty : &TypeValue, ensures(_fn_has_origin_param(ft) || (types.len() == usize(0)))) -> (types : ArrayList(TypeValue)))({
+  out := ArrayList(TypeValue).new();
   if(_fn_has_origin_param(ft), {
     met := ArrayList(TypeValue).new();
-    _opaque_result_ids(result_ty, false, &mut out, &mut met, u32(0));
+    _opaque_types_in(result_ty, false, &mut out, &mut met, u32(0));
   });
   out
 });
-/// Per id of an opaque value result, whether a call of its function may lend it
-/// an origin: the signature that spells the `Impl(...)` has a parameter one could
-/// come through, at some instance. `mk : fn(n : i32) -> Impl(Num)` has none, so a
-/// call that returns such a value was given it (`v.clone()` in a generic body,
-/// `pop`, an iterator's `next`).
-(g_opaque_results_may_borrow : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 /// Record the opaque value results of the signature `ft`, just evaluated
-/// (`g_opaque_results_may_borrow`). The first signature to show an id spells it;
-/// one that shows it later has it for a type parameter.
+/// (`g_opaque_lends`). The first signature to show an id spells it; one that
+/// shows it later has it for a type parameter.
 note_declared_opaque_results :: (
-  fn(ft : &TypeValue, ensures(g_opaque_results_may_borrow.with(m => m.len()) >= old(g_opaque_results_may_borrow.with(m => m.len())))) -> unit
+  fn(ft : &TypeValue, ensures(g_opaque_lends.with(m => m.len()) >= old(g_opaque_lends.with(m => m.len())))) -> unit
 )({
-  ids := ArrayList(String).new();
+  spelled := ArrayList(TypeValue).new();
   met := ArrayList(TypeValue).new();
-  _opaque_result_ids(&t_slot_pointee(&fn_result_slot(ft)), false, &mut ids, &mut met, u32(0));
-  if(ids.len() == usize(0), {
+  _opaque_types_in(&t_slot_pointee(&fn_result_slot(ft)), false, &mut spelled, &mut met, u32(0));
+  if(spelled.len() == usize(0), {
     return(());
   });
   slots := fn_param_slots(ft);
-  (may : bool) = false;
+  (lends : OpaqueLends) = .Never;
   (i : usize) = usize(0);
-  while((i < slots.len()) && !may, i = (i + usize(1)), {
-    may = match(slots.get(i), .Some(s) => (t_slot_is_borrow(&s) || (type_carries_origin(&s) || (get_all_some_types(&t_slot_pointee(&s)).len() > usize(0)))), .None => false);
+  while(i < slots.len(), i = (i + usize(1)), {
+    match(
+      slots.get(i),
+      .Some(s) => cond(
+        (t_slot_is_borrow(&s) || type_carries_origin(&s)) => {
+          lends = .Always;
+          break;
+        },
+        (get_all_some_types(&t_slot_pointee(&s)).len() > usize(0)) => {
+          lends = .AtSomeInstance;
+        },
+        true => ()
+      ),
+      .None => ()
+    );
   });
-  g_opaque_results_may_borrow.with_mut({ ids, may }(m) => {
-    for(&ids, id => {
-      if(m.get(id).is_none(), {
-        m.insert(id.clone(), may);
+  g_opaque_lends.with_mut({ spelled, lends }(m) => {
+    for(&spelled, t => {
+      id := _some_id(t);
+      if(m.get(&id).is_none(), {
+        m.insert(id, lends);
       });
     });
   });
 });
-/// Record the opaque value results `ids` (`opaque_result_ids`) as carrying an
-/// origin, except those whose signature lends none
-/// (`g_opaque_results_may_borrow`) and those the call was given in `given`, the
-/// types of its arguments and the types it was passed. A given one is not the callee's:
+_some_id :: (fn(t : &TypeValue, ensures(is_some_type(t) || (id.len() == usize(0)))) -> (id : String))(match(t, Rc(.SomeT({ id : si_id })) => si_id.clone(), _ => String.new()));
+/// The opaque type of `id` with the hidden type `resolution`, where one instance
+/// may borrow and another not: the hidden type tells the instances apart (a
+/// `gen` makes a type for each). `.None` where the id alone decides.
+_opaque_instance :: (
+  fn(id : &String, resolution : &Option(TypeValue), ensures(resolution.is_some() || key.is_none())) -> (key : Option(String))
+)(
+  match(
+    g_opaque_lends.with({ id : &id.* }(m) => m.get(id).copied()),
+    .Some(.AtSomeInstance) => match(
+      resolution,
+      .Some(r) => match(
+        resolution_chain_end(r),
+        Rc(.Struct({ id : oi_sid })) => .Some(`${id.*}|${oi_sid}`),
+        Rc(.EnumT({ id : oi_eid })) => .Some(`${id.*}|${oi_eid}`),
+        _ => .None
+      ),
+      .None => .None
+    ),
+    _ => .None
+  )
+);
+/// What a recorded origin of the opaque type `t` is filed under.
+_opaque_origin_key :: (fn(t : &TypeValue, ensures(!is_opaque_impl_type(t) || (key.len() > usize(0)))) -> (key : String))(
+  match(t, Rc(.SomeT({ id : ok_id, resolution : ok_res })) => match(_opaque_instance(ok_id, ok_res), .Some(k) => k, .None => ok_id.clone()), _ => String.new())
+);
+/// Record the opaque value results `results` (`opaque_results`) as carrying an
+/// origin, except those whose signature lends none (`g_opaque_lends`) and those
+/// the call was given in `given`, the types of its arguments and the types it was
+/// passed. A given one is not the callee's:
 /// `xs.pop()` on an `ArrayList(Impl(Num))` returns the `Impl(Num)` that the call
 /// which made the element declared, and that call recorded it
 /// (issues/fixed/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
-note_opaque_result_origins :: (fn(ids : &ArrayList(String), given : &ArrayList(TypeValue)) -> unit)({
-  given_ids := ArrayList(String).new();
+note_opaque_result_origins :: (fn(results : &ArrayList(TypeValue), given : &ArrayList(TypeValue)) -> unit)({
+  given_types := ArrayList(TypeValue).new();
   met := ArrayList(TypeValue).new();
   for(given, g => {
-    _opaque_result_ids(g, true, &mut given_ids, &mut met, u32(0));
+    _opaque_types_in(g, true, &mut given_types, &mut met, u32(0));
+  });
+  given_keys := ArrayList(String).new();
+  for(&given_types, g => {
+    given_keys.push(_opaque_origin_key(g));
   });
   own := ArrayList(String).new();
-  for(ids, id => {
-    if(!given_ids.contains(id) && g_opaque_results_may_borrow.with({ id : &id.* }(m) => m.get(id).copied()).unwrap_or(true), {
-      own.push(id.clone());
+  for(results, t => {
+    id := _some_id(t);
+    key := _opaque_origin_key(t);
+    lends_none := match(g_opaque_lends.with({ &id }(m) => m.get(id).copied()), .Some(.Never) => true, _ => false);
+    if(!lends_none && !given_keys.contains(&key) && !given_keys.contains(&id), {
+      own.push(key);
     });
   });
   if(own.len() == usize(0), {
     return(());
   });
   g_opaque_origin_ids.with_mut({ own }(s) => {
-    for(&own, id => {
-      s.insert(id.clone());
+    for(&own, k => {
+      s.insert(k.clone());
     });
   });
   g_opaque_origins_exist = true;
@@ -1203,15 +1260,15 @@ note_opaque_result_origins :: (fn(ids : &ArrayList(String), given : &ArrayList(T
 /// The opaque value types `t` holds, into `out`. With `in_bounds`, also those a
 /// bound names: `Impl(Num)` of a closure `Impl(Fn(x : i32) -> Impl(Num))` or of
 /// an `Impl(Iterator(Item := Impl(Num)))`.
-_opaque_result_ids :: (fn(t : &TypeValue, in_bounds : bool, out : &mut ArrayList(String), met : &mut ArrayList(TypeValue), depth : u32) -> unit)({
+_opaque_types_in :: (fn(t : &TypeValue, in_bounds : bool, out : &mut ArrayList(TypeValue), met : &mut ArrayList(TypeValue), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
   if((depth > TYPE_WALK_MAX_DEPTH) || !first_type_visit(met, t), {
     return(());
   });
   match(
     t,
-    Rc(.SomeT({ id : or_id, bounds : or_bnd, resolution : or_res })) => {
+    Rc(.SomeT({ bounds : or_bnd, resolution : or_res })) => {
       if(_is_opaque_iterator_like_result(t), {
-        out.push(or_id.clone());
+        out.push(Rc.clone(t));
       });
       if(in_bounds, {
         // A type parameter bound to an opaque type.
@@ -1219,9 +1276,9 @@ _opaque_result_ids :: (fn(t : &TypeValue, in_bounds : bool, out : &mut ArrayList
         for(or_bnd.required(), or_b => {
           match(
             &or_b,
-            Rc(.TraitT({ assoc_constraint_types : or_ats })) => _opaque_result_ids_list(&or_ats.*, true, out, met, depth),
+            Rc(.TraitT({ assoc_constraint_types : or_ats })) => _opaque_types_of_all(&or_ats.*, true, out, met, depth),
             Rc(.FnTraitT({ call_param_types : or_pts, call_result : or_cr })) => {
-              _opaque_result_ids_list(&or_pts.*, true, out, met, depth);
+              _opaque_types_of_all(&or_pts.*, true, out, met, depth);
               recur(&or_cr.*, true, out, met, depth + u32(1));
             },
             _ => ()
@@ -1232,22 +1289,25 @@ _opaque_result_ids :: (fn(t : &TypeValue, in_bounds : bool, out : &mut ArrayList
     Rc(.Reference(or_p, _, _)) => if(in_bounds, recur(&or_p.*, true, out, met, depth + u32(1))),
     Rc(.Pointer(or_pp)) => if(in_bounds, recur(&or_pp.*, true, out, met, depth + u32(1))),
     Rc(.ValueSlot(or_vs)) => recur(&or_vs.*, in_bounds, out, met, depth + u32(1)),
-    Rc(.Struct({ type_arguments : or_tas })) => _opaque_result_ids_list(&or_tas.*, in_bounds, out, met, depth),
-    Rc(.EnumT({ type_arguments : or_etas })) => _opaque_result_ids_list(&or_etas.*, in_bounds, out, met, depth),
-    Rc(.Tuple({ field_types : or_fts })) => _opaque_result_ids_list(&or_fts.*, in_bounds, out, met, depth),
+    Rc(.Struct({ type_arguments : or_tas })) => _opaque_types_of_all(&or_tas.*, in_bounds, out, met, depth),
+    Rc(.EnumT({ type_arguments : or_etas })) => _opaque_types_of_all(&or_etas.*, in_bounds, out, met, depth),
+    Rc(.Tuple({ field_types : or_fts })) => _opaque_types_of_all(&or_fts.*, in_bounds, out, met, depth),
     _ => ()
   );
 });
-_opaque_result_ids_list :: (fn(ts : &SharedList(TypeValue), in_bounds : bool, out : &mut ArrayList(String), met : &mut ArrayList(TypeValue), depth : u32) -> unit)({
+_opaque_types_of_all :: (fn(ts : &SharedList(TypeValue), in_bounds : bool, out : &mut ArrayList(TypeValue), met : &mut ArrayList(TypeValue), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
   (i : usize) = usize(0);
   while(i < ts.len(), i = (i + usize(1)), {
-    match(ts.get(i), .Some(x) => _opaque_result_ids(&x, in_bounds, out, met, depth + u32(1)), .None => ());
+    match(ts.get(i), .Some(x) => _opaque_types_in(&x, in_bounds, out, met, depth + u32(1)), .None => ());
   });
 });
 /// The opaque value result `id` carries its callee's elided origin
 /// (`note_opaque_result_origins`).
-_opaque_carries_origin :: (fn(id : &String) -> bool)(
-  g_opaque_origins_exist && g_opaque_origin_ids.with({ id : &id.* }(s) => s.contains(id))
+_opaque_carries_origin :: (fn(id : &String, resolution : &Option(TypeValue), ensures(!r || g_opaque_origins_exist)) -> (r : bool))(
+  g_opaque_origins_exist && (
+    g_opaque_origin_ids.with({ id : &id.* }(s) => s.contains(id))
+    || match(_opaque_instance(id, resolution), .Some(k) => g_opaque_origin_ids.with({ &k }(s) => s.contains(k)), .None => false)
+  )
 );
 /// GENERATORS G7 with O-4 (REFERENCES_AND_ORIGINS O3, "Drops that use no
 /// root"): a generator's or a coroutine's `Drop` is the compiler's
@@ -1867,7 +1927,7 @@ _carries_origin_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), dep
     Rc(.SomeT({ id : co_sid, resolution : res })) => cond(
       is_future_value_type(ty) => future_origin_names(ty).is_some(),
       // G7: an opaque result of a function that takes a reference.
-      _opaque_carries_origin(co_sid) => true,
+      _opaque_carries_origin(co_sid, res) => true,
       true => match(res, .Some(r) => _carries_origin_inner(&r.*, seen, depth + u32(1)), .None => false)
     ),
     // An instance's own arguments first (an origin argument is per instance),
@@ -4618,9 +4678,13 @@ somes_all_opaque_values :: (fn(t : &TypeValue, ensures(all || (get_all_some_type
 /// types. A memo keyed by `type_key` whose answer names types appends it. Empty
 /// for a type without one.
 opaque_types_text :: (fn(t : &TypeValue, ensures(!is_opaque_impl_type(t) || (ids_text.len() > usize(0)))) -> (ids_text : String))({
-  ids := ArrayList(String).new();
+  held := ArrayList(TypeValue).new();
   met := ArrayList(TypeValue).new();
-  _opaque_result_ids(t, false, &mut ids, &mut met, u32(0));
+  _opaque_types_in(t, false, &mut held, &mut met, u32(0));
+  ids := ArrayList(String).new();
+  for(&held, h => {
+    ids.push(_some_id(h));
+  });
   ids.join(",")
 });
 /// The chain ends at a non-SomeT type with no open type variable inside
@@ -5766,7 +5830,7 @@ export(enum_phantom_type_arg_somes, enum_phantom_type_args_masked);
 export(note_codegen_layout_struct);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
-export(future_origin_names, note_future_origins_exist, opaque_result_ids, note_declared_opaque_results, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow);
+export(future_origin_names, note_future_origins_exist, opaque_results, note_declared_opaque_results, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow);
 export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
@@ -6413,18 +6477,17 @@ export(type_identity_slot, type_identity_slot_holds, first_type_visit, spelled_o
 /// (`note_opaque_result_origins`), and a body that was specialized before that
 /// call must agree with the prototype that is written after it.
 _abi_carries_origin :: (fn(t : &TypeValue, ensures(r || !type_carries_origin(t))) -> (r : bool))(
-  type_carries_origin(t) || (
-    g_opaque_results_may_borrow.with(m => (m.len() > usize(0))) && _holds_opaque_that_may_borrow(t)
-  )
+  type_carries_origin(t) || (g_opaque_lends.with(m => (m.len() > usize(0))) && _holds_opaque_that_may_borrow(t))
 );
 _holds_opaque_that_may_borrow :: (fn(t : &TypeValue, ensures(!r || (opaque_types_text(t).len() > usize(0)))) -> (r : bool))({
-  ids := ArrayList(String).new();
+  held := ArrayList(TypeValue).new();
   met := ArrayList(TypeValue).new();
-  _opaque_result_ids(t, false, &mut ids, &mut met, u32(0));
+  _opaque_types_in(t, false, &mut held, &mut met, u32(0));
   (any : bool) = false;
-  for(&ids, id => {
+  for(&held, h => {
+    id := _some_id(h);
     any = (
-      any || g_opaque_results_may_borrow.with({ id : &id.* }(m) => m.get(id).copied()).unwrap_or(false)
+      any || match(g_opaque_lends.with({ &id }(m) => m.get(id).copied()), .Some(.Always) => true, .Some(.AtSomeInstance) => true, _ => false)
     );
   });
   any
