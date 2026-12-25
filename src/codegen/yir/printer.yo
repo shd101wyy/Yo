@@ -40,7 +40,7 @@ CFrame :: struct(
 );
 derive(CFrame, Clone);
 /// Why `body` is not one this printer starts, `.None` when it is.
-_refused :: (fn(body : &Body, g : &Graph) -> Option(Unprinted))(
+_refused :: (fn(body : &Body, g : &Graph, ensures(r.is_some() || (body.closed && body.complete))) -> (r : Option(Unprinted)))(
   cond(
     !body.closed => .Some(unprinted(Why.Form, String.from("the body is open"))),
     !body.complete => .Some(unprinted(Why.Form, String.from("the body holds an opaque operator"))),
@@ -221,7 +221,7 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : Stmt
   )
 );
 /// The result local has the C type the prototype returns.
-_check_result :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &CFrame) -> Result(unit, Unprinted))({
+_check_result :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &CFrame, ensures(match(&r, .Ok(_) => true, .Err(why) => ((why.why == Why.Abi) || (why.why == Why.Layout))))) -> (r : Result(unit, Unprinted)))({
   ty := Rc.clone(body.locals.index(usize(body.signature.result)).ty);
   c_type := match(try(c_type_of(n, &ty)), .Some(t) => t, .None => String.from("void"));
   // A reference is `T const *` as a local and `T*` as a result.
