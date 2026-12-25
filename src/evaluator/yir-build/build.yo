@@ -1140,11 +1140,11 @@ _trial_by_argument :: (fn(body : &Body, ensures(!trial || (body.locals.len() > u
   });
   false
 });
-/// Lower the body `spec` describes, validate it and count it; then, when
-/// its locals are closed, the literal bodies its walk reached, each as a
-/// body of its own. Under `YO_BORROW_FACTS` the loans pass judges each
-/// (`report_body`), and `loans` says which record of the checker's takes
-/// its half (`_give_half`).
+/// Lower the body `spec` describes, validate it and count it; then, unless
+/// it is a trial, the literal bodies its walk reached, each as a body of its
+/// own. Under `YO_BORROW_FACTS` the loans pass judges each (`report_body`),
+/// and `loans` says which record of the checker's takes its half
+/// (`_give_half`).
 _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Option(String), ensures(g_counted >= old(g_counted))) -> unit)({
   // No position of an earlier body's stop is read as this one's.
   _stale := unlowered_at_take();
@@ -1162,11 +1162,13 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
           return(());
         }
       );
-      // The literals of a body that is not closed are a trial's, or wait
-      // with it: an instance's walk reaches them again with its own types.
-      trial := _trial_by_argument(&built.body);
+      // A trial's literals wait with it: an instance's walk reaches them again
+      // with its own types. No other walk reaches those of a body that is open
+      // by an unresolved `Impl(...)` alone, and each is judged by its own.
+      open_by := if(built.body.closed, String.new(), _open_reason(&built.body));
+      trial := (_trial_by_argument(&built.body) || (open_by == "skipped: abstract trial"));
       (mut(i) : usize) = usize(0);
-      while(built.body.closed && !trial && (i < built.literals.len()), i = (i + usize(1)), {
+      while(!trial && (i < built.literals.len()), i = (i + usize(1)), {
         _lower_and_count(&built.literals(i), infos, loans);
       });
       (mut(e) : usize) = usize(0);
@@ -1184,8 +1186,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
           });
         },
         !built.body.closed => {
-          reason := _open_reason(&built.body);
-          if(g_survey && (reason == "skipped: unresolved Impl"), {
+          if(g_survey, {
             eprintln(`[yir] skipped unresolved Impl: body ${_key_text(&spec.root)}`);
           });
           // A dump shows such a body as `open`, with the local whose type
@@ -1194,12 +1195,12 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
           wanted := g_dump.clone();
           match(
             wanted,
-            .Some(name) => if((reason == "skipped: unresolved Impl") && ((name.len() == usize(0)) || built.body.name.find(&name).is_some()), {
+            .Some(name) => if((name.len() == usize(0)) || built.body.name.find(&name).is_some(), {
               eprintln(dump_body(&built.body));
             }),
             .None => ()
           );
-          _count(reason);
+          _count(open_by);
           if(borrow_facts_on(), {
             _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None);
           });
