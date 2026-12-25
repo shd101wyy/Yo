@@ -246,6 +246,8 @@ Per body. Every id is a dense index of its body, as B1 has it.
 | `headers`, `c_objects`, `externs_named` | **an extern is named as one in the body** (asked by the LLVM reader, 2026-12-25, A1). A callee's `FnRef` has a `linkage`: `yo` (a body of the program), `c symbol` (`extern("c", …)`: the linker's name), `c header` (`c_include`: the spelling and the headers that declare it, a range of `headers`; it may be a macro, an inline function or an enumerator, so it is no linker symbol) or `runtime` (`extern("Yo", …)`). A C object the body names (`errno`, `stdout`, `EAGAIN`, `SIZE_MAX`) is a `global` local with a row in `c_objects` that gives its linkage; to the loans pass it stays a global. `externs_named` is the builder's word that every extern callee has its linkage and every C object its row: until it is set, a `yo` linkage and a global with no row say nothing. No reader looks a name up in the evaluator's registries to learn any of this |
 | `slot_literals` | **a literal that is judged by its slot is named in the body** (asked by the loans pass, 2026-12-25, O3-tv). The locals that hold the record of a closure literal which stands where a parameter of the callee wants a function value: the pass judges such a literal by the slot as the callee's definition writes it (LOAN_FACTS_PASS §4.6), and a record with no row by the literal's own body, as before. The lowering of the call says it (`BodyBuilder.judge_by_slot`), since only it sees that the argument is a literal; the dump prints `slot literal _N`. No other reader uses the table |
 | `data`, `data_items`, `Static.value` | **what a static holds is data in the body** (asked by the LLVM reader, 2026-12-25). A static's `text` is what the dump prints in the operand and no reader's input. Its `value` is a row of `data`, a value known before the program runs, with its type: `scalar` (an integer, a float, a boolean or a raw pointer's bits, the text read in the type as a constant's is), `bytes` (a `str`'s bytes as they are in memory), parts (a struct, a tuple, an array, a variant or a union's field, built as the `aggregate` of that kind builds it, from earlier rows), `fn` (a function's address), `address` (the address of a static of the body; a wide one carries the object's length: bytes of a `bytes`, elements of an array) and `zeroed`. The value's type is the pointee of the static's type. Until the lowering fills it a static has none, and a reader that must write the object does not print that body; the rule "every static has its value" comes when the lowering fills them all, as the `asm` rows' did. The dump prints `data dN  <type>  <what>` and `static <id>  dN` |
+| `Const.value`, `consts_valued` | **a constant that is no scalar is data in the body** (asked by the LLVM printer, 2026-12-25). A constant's `value` is a row of `data` of the constant's own type: a struct, a tuple, an array, an enum (one without fields too), a string. A scalar has none, its `text` is its value; a `()` has none. `consts_valued` is false until the lowering has given every such constant its row (V1 then refuses one without) |
+| `OriginKind.Item` | **what a body's `yield`s hand out has a named origin of its own kind** (asked for the suspend lane, 2026-12-25): one for the item type of the body, live for the rest of the body as a result's is. A `coro`'s final value has a `result` (LOAN_FACTS_PASS §5.4) |
 | `locals`, `places`, `stmts`, `regions` | the tables below |
 | `rejections` | what the checker rejected in this body under the knob. A body with one is never emitted |
 
@@ -310,7 +312,7 @@ statement  assign(place?, rvalue)            with no place: evaluated for its ef
            storage_dead(local)               not for a parameter, the result, the capture record or a global
            check(kind, operand, clause)      kind: requires | ensures | invariant | assert | bounds | overflow |
                                              div-zero | shift | narrow; false ends the process
-           suspend(kind, state?, value?, place?)
+           suspend(await(io) | yield, state?, value?, place?)
                                              kind: await | yield. value: the future, moved, or the item.
                                              place: the await's result, or the next resume's argument.
                                              The state number is the frames pass's
@@ -328,7 +330,8 @@ builtins), and a `panic` is that call followed by `diverge`; `fn(id)` names a ta
 id and signature, the type arguments, the instantiated signature and the instance; `discriminant` is the index
 and `branch` may be n-way (its operand is then a temporary that a `discriminant` assigned, with one target a
 variant, which the validator checks); `suspend` carries the value it hands over and the place that takes what
-comes back, so that an emitter and the loans pass read one statement and no pair; a table gives, for a local
+comes back, and an `await` the `io` it runs under, read before the value, so that an emitter and the loans pass read
+one statement and no pair; a table gives, for a local
 and a position of its type, the named origin or the bound that position has, so that no reader redoes the
 elision of a signature or resolves an origin by its name; `assign` may have no destination; `asm` is a statement; `array-fill` is an aggregate
 of N elements from one operand.

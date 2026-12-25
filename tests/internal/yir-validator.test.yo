@@ -82,6 +82,7 @@
   Linkage,
   CObject,
   c_object_of,
+  other_tasks_may_run,
   judged_by_slot,
   AsmDirection,
   AsmWhere,
@@ -722,6 +723,57 @@ test("yir validator: what a static holds is data in the body: bytes, scalars, pa
     assert((refused.len() > usize(0)) && cond(structural => _only(&refused, "V1"), true => _only(&refused, "V4")), `a body whose known value is wrong in way ${how} is not refused under its rule`);
   });
 });
+/// A body that only returns and has three constants: a `Pair(n : usize, s :
+/// usize)`, a number and a `()`. `how` 0: the pair has its data and the body
+/// says that its constants are valued; 1: no data, and the body does not say
+/// it; 2: no data, and it does; 3: the number has data; 4: the pair's data is
+/// a row the body does not have; 5: the pair's data is a number's.
+_valued :: (fn(how : usize) -> Body)({
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  fields.push(t_usize());
+  pair := _struct("yir_v_numbers", "Numbers", fields, false);
+  mut(b) := BodyBuilder.new(_key(), String.from("valued"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  whole := b.add_const(usize(30), &pair, String.from("Numbers(a: 7, b: 7)"));
+  number := b.add_const(usize(31), &t_usize(), String.from("7"));
+  b.add_const(usize(32), &t_unit(), String.from("()"));
+  b.push(Stmt.Return, prov(usize(10), &_tok(u32(2), u32(1))));
+  if(how != usize(1), {
+    b.value_consts();
+  });
+  if((how == usize(1)) || (how == usize(2)), {
+    return(b.finish());
+  });
+  seven := b.add_data(&t_usize(), DataKind.Scalar(text : String.from("7")));
+  mut(items) := ArrayList(u32).new();
+  items.push(seven);
+  items.push(seven);
+  parts := b.data_list(&items);
+  both := b.add_data(&pair, DataKind.Parts(kind : AggregateKind.Struct, parts : parts));
+  b.set_const_value(whole, cond((how == usize(5)) => seven, true => both));
+  if(how == usize(3), {
+    b.set_const_value(number, seven);
+  });
+  mut(body) := b.finish();
+  if(how == usize(4), {
+    body.consts(usize(whole)).value = .Some(u32(99));
+  });
+  body
+});
+test("yir validator: a constant that is no scalar is data in the body, of its own type, once the body says its constants are valued", {
+  body := _valued(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body whose pair constant has its data is refused");
+  assert(dump_body(&body).contains("  constant Numbers(a: 7, b: 7)  d1\n"), "the dump does not print what the constant is");
+  assert(validate(&_valued(usize(1)), Phase.Built).len() == usize(0), "a constant with no data is refused in a body that does not say its constants are valued");
+  (mut(how) : usize) = usize(2);
+  while(how <= usize(5), how = (how + usize(1)), {
+    refused := validate(&_valued(how), Phase.Built);
+    _print(&refused);
+    assert((refused.len() > usize(0)) && _only(&refused, if(how == usize(5), "V4", "V1")), `a body whose constant is wrong in way ${how} is not refused under its rule`);
+  });
+});
 /// `g` holds a capture record and `n` a number. `how` 0: `g` is a literal
 /// judged by its slot; 1: no local is; 2: `n` is said to be one; 3: `g` is
 /// said twice; 4: the row names a local the body does not have.
@@ -840,7 +892,8 @@ _takes :: (fn(what : Taken, moved : bool) -> Body)({
       b.assign(result_place, Rvalue.Use(operand : Operand.Copy(place : n_place)), prov(usize(11), &_tok(u32(3), u32(3))));
     },
     .Await => {
-      b.push(Stmt.Suspend(kind : SuspendKind.Await, state : Option(u32).None, value : Option(Operand).Some(taken), dest : .Some(result_place)), prov(usize(10), &_tok(u32(2), u32(3))));
+      under := b.add_const(usize(31), &t_usize(), String.from("1"));
+      b.push(Stmt.Suspend(kind : SuspendKind.Await(io : Operand.Const(id : under)), state : Option(u32).None, value : Option(Operand).Some(taken), dest : .Some(result_place)), prov(usize(10), &_tok(u32(2), u32(3))));
     }
   );
   b.push(Stmt.Return, prov(usize(12), &_tok(u32(4), u32(1))));
@@ -982,6 +1035,10 @@ _cases :: (fn() -> ArrayList(_Case))({
   _case(&mut cases, "V7", "a call through FnOnce that copies its receiver", _takes(Taken.Once, false));
   _case(&mut cases, "V7", "the start of a future that copies the future's value", _takes(Taken.Start, false));
   _case(&mut cases, "V7", "an await that copies the future it polls", _takes(Taken.Await, false));
+  // V1 again: the `io` of an await.
+  mut(no_io) := _takes(Taken.Await, true);
+  no_io.stmts(usize(0)) = Stmt.Suspend(kind : SuspendKind.Await(io : Operand.Const(id : u32(99))), state : Option(u32).None, value : Option(Operand).Some(Operand.Const(id : u32(0))), dest : .None);
+  _case(&mut cases, "V1", "an await whose io names no constant", no_io);
   // V8: dropped once (a report).
   _case(&mut cases, "V8", "a payload with drop glue that is not dropped", _walk(Break.Leak));
   _case(&mut cases, "V8", "an enum parameter whose variant nothing states", _keep());
@@ -1964,6 +2021,29 @@ test("yir validator: a body's key names its function as a caller's FnRef does, a
   blank.key.function = .Some(String.new());
   unnamed := validate(&blank, Phase.Built);
   assert((unnamed.len() > usize(0)) && _only(&unnamed, "V1"), "a function id that is empty is not refused under V1");
+});
+/// A body with one call of a function the run time names `symbol`.
+_calls_runtime :: (fn(symbol : &(str, static)) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("waits"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  sig := _extern_fn_type(.Some(String.from("Yo")), symbol);
+  f := b.add_fn(String.from("await"), String.from(symbol), &sig, &sig, &ArrayList(TypeArg).new(), .None);
+  b.set_fn_linkage(f, Linkage.Runtime(symbol : String.from(symbol)));
+  none := b.operand_list(&ArrayList(Operand).new());
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : f), args : none), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(11), &_tok(u32(3), u32(1))));
+  b.finish()
+});
+test("yir: other tasks may run during a suspending await and the three awaits that block, and during no other statement", {
+  awaited := _takes(Taken.Await, true);
+  assert(other_tasks_may_run(&awaited, u32(0)), "no other task may run during a suspend(await)");
+  text := stmt_text(&awaited, &awaited.stmts(usize(0)));
+  assert(text.contains("suspend(await, io "), `the await's io is not in its text: ${text}`);
+  assert(!other_tasks_may_run(&awaited, u32(1)), "another task may run during a return");
+  assert(other_tasks_may_run(&_calls_runtime("__yo_io_await"), u32(0)), "io.await outside a task");
+  assert(other_tasks_may_run(&_calls_runtime("__yo_join_handle_await"), u32(0)), "a join handle's await");
+  assert(other_tasks_may_run(&_calls_runtime("__yo_scoped_join_handle_await"), u32(0)), "a scoped join handle's await");
+  assert(!other_tasks_may_run(&_calls_runtime("__yo_io_spawn"), u32(0)), "a spawn");
+  assert(!other_tasks_may_run(&_takes(Taken.Start, true), u32(0)), "the start of a future");
 });
 test("yir validator: a value that merely lacks Copy has no drop glue, so no drop stands for it and V8 asks for none", {
   set_type_lacks_copy_fn(_pair_lacks_copy);

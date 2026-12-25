@@ -202,8 +202,12 @@ ConstKind :: enum(Value, Made, SizeOf(of : TypeValue), AlignOf(of : TypeValue), 
 derive(ConstKind, Clone);
 /// A constant: what it is, the node it came from, its type and the text the
 /// dump prints after the type (`const i32 0` has the text `0`). The builder
-/// fills the text, so a body prints from itself alone.
-Const :: struct(kind : ConstKind, node : ExprId, ty : TypeValue, text : String);
+/// fills the text, so a body prints from itself alone. `value` is the
+/// constant as data, a row of `Body.data` of the constant's own type: a
+/// reader of an aggregate or of a string writes it from there and never
+/// parses the text. A scalar has none (its text is its value), and so has a
+/// `()`. `.None` until the lowering says it (`BodyBuilder.set_const_value`).
+Const :: struct(kind : ConstKind, node : ExprId, ty : TypeValue, text : String, (value : Option(DataId)) ?= .None);
 derive(Const, Clone);
 /// One binder of a definition and the type it is bound to at a use: a
 /// `generic(T : Type)` binder, a binder of the impl the definition is in,
@@ -799,7 +803,9 @@ derive(CheckShown, Copy, Clone, Eq(CheckShown));
 CheckFail :: struct(clause : ExprId, message : ConstId, location : Option(Operand), shown : Option(CheckShown), (id : Option(ClauseId)) ?= .None);
 derive(CheckFail, Copy, Clone, Eq(CheckFail));
 /// Where a body gives control back and is entered again.
-SuspendKind :: enum(Await, Yield);
+/// What a `Suspend` waits for. An `await` starts the future under `io`, which
+/// it reads before the future; a `yield` has none.
+SuspendKind :: enum(Await(io : Operand), Yield);
 derive(SuspendKind, Copy, Clone, Eq(SuspendKind));
 /// One statement (LOWERED_IR §5.3). Evaluation order is statement order.
 ///
@@ -811,10 +817,11 @@ derive(SuspendKind, Copy, Clone, Eq(SuspendKind));
 /// `StorageDead` ends a local's storage. `Check` ends the process when its
 /// operand is false, with the panic its `fail` describes (`CheckFail`).
 /// `Suspend` gives control back: an `await` polls the future `value` (a
-/// move) and stores its result in `dest` (none for `unit`); a `yield` hands
+/// move) under its kind's `io` and stores its result in `dest` (none for
+/// `unit`); a `yield` hands
 /// out the item `value`, and in a `coro` `dest` is the hidden local that
-/// takes the resume argument (none in a `gen`). The value is read before
-/// the suspension and `dest` is stored after it; what is live across the
+/// takes the resume argument (none in a `gen`). The `io` and then the value
+/// are read before the suspension and `dest` is stored after it; what is live across the
 /// suspension is what is live between the two. `state` is the state number,
 /// present once the frames pass has run. `Branch` goes to `targets(0)` when
 /// its `bool` operand is true and to `targets(1)` when it is false; an
@@ -876,8 +883,12 @@ derive(Region, Copy, Clone, Eq(Region));
 /// What a named origin of a body is (LOAN_FACTS_PASS §3): a declared
 /// `generic(p : Origin)`, a parameter's elided position, a result position,
 /// a capture's position, a closure parameter's per-call origin, a
-/// coroutine's per-resume origin, or `static`.
-OriginKind :: enum(Declared, Param, Result, Capture, PerCall, PerResume, Static);
+/// coroutine's per-resume origin, or `static`. `Item` is a position of what
+/// the body's `yield`s hand out: one origin for the item type of the body,
+/// which every `yield`'s item has. Like a result it is the caller's for as
+/// long as it likes (LOAN_FACTS_PASS §5.4); a `coro`'s final value is a
+/// `Result`.
+OriginKind :: enum(Declared, Param, Result, Item, Capture, PerCall, PerResume, Static);
 derive(OriginKind, Copy, Clone, Eq(OriginKind));
 /// A named origin of a body. The dump prints it `'name`.
 NamedOrigin :: struct(name : String, kind : OriginKind);
@@ -993,8 +1004,12 @@ derive(Rejection, Clone);
 /// record it holds.
 ///
 /// `data` holds the values that are known before the program runs and that
-/// a reader must write out as an object: what a static holds
-/// (`Static.value`). `data_items` is the table `DataList` ranges over.
+/// a reader must write out: what a static holds (`Static.value`), and a
+/// constant that is no scalar (`Const.value`). `data_items` is the table
+/// `DataList` ranges over. `consts_valued`: every constant of kind `Value`
+/// that is an aggregate or a string has its row
+/// (`BodyBuilder.value_consts`). While it is false a constant with no row
+/// says nothing.
 Body :: struct(
   key : BodyKey,
   name : String,
@@ -1027,7 +1042,8 @@ Body :: struct(
   slot_literals : ArrayList(LocalId),
   data : ArrayList(Data),
   data_items : ArrayList(DataId),
-  (externs_named : bool) ?= false
+  (externs_named : bool) ?= false,
+  (consts_valued : bool) ?= false
 );
 /// Whether local `l` holds the record of a literal that is judged by the
 /// slot it is given to (`Body.slot_literals`).
@@ -1065,6 +1081,52 @@ c_object_of :: (
   });
   .None
 });
+/// Whether `symbol` is the run time's name for an await that blocks: it runs
+/// the event loop until the future is ready, and the body does not suspend.
+_is_blocking_await :: (fn(symbol : &String, ensures(!blocks || symbol.starts_with("__yo_"))) -> (blocks : bool))(
+  (symbol.* == "__yo_io_await") || (symbol.* == "__yo_join_handle_await") || (symbol.* == "__yo_scoped_join_handle_await")
+);
+/// Whether other tasks may run during statement `s`: a `suspend(await)`, or a
+/// call of the run time's that awaits without suspending the body (`io.await`
+/// outside an `io.async` body, a join handle's `await` anywhere). A task that
+/// runs meanwhile may write what is reached through a reference cell or a
+/// module-level place (LOAN_FACTS_PASS.md §5.5, rule 4). A call of a function
+/// that awaits inside is not one: the statement does not show it.
+other_tasks_may_run :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!may || match(&body.stmts(usize(s)), .Suspend(_, _, _, _) => true, .Assign(_, _) => true, _ => false))) -> (may : bool))(
+  match(
+    &body.stmts(usize(s)),
+    .Suspend(kind, _, _, _) => match(kind.*, .Await(_) => true, .Yield => false),
+    .Assign(_, rv) => match(
+      rv,
+      .Call(callee, _) => match(
+        callee,
+        .Direct(f) => match(&body.fns(usize(f.*)).linkage, .Runtime(symbol) => _is_blocking_await(symbol), .Yo => false, .CSymbol(_) => false, .CHeader(_, _) => false),
+        .Indirect(_, _) => false,
+        .Dyn(_, _) => false,
+        .Closure(_, _, _, _) => false,
+        .Runtime(_, _) => false
+      ),
+      .Use(_) => false,
+      .Ref(_, _, _) => false,
+      .AddrOf(_) => false,
+      .Aggregate(_, _, _) => false,
+      .Discriminant(_) => false,
+      .Len(_) => false,
+      .Prim(_, _, _) => false,
+      .Cast(_, _, _) => false,
+      .Opaque(_, _, _) => false
+    ),
+    .Read(_) => false,
+    .Drop(_, _, _) => false,
+    .StorageDead(_) => false,
+    .Check(_, _, _) => false,
+    .Asm(_, _, _, _) => false,
+    .Branch(_, _) => false,
+    .Jump(_) => false,
+    .Return => false,
+    .Diverge => false
+  )
+);
 /// What a local is to its body, whatever its kind has become: `Frame` keeps
 /// no trace of what the local was, and the signature does.
 LocalRole :: enum(Param, Result, Captures, Global, Owned);
@@ -1256,7 +1318,8 @@ stmt_accesses :: (
         .None => ()
       );
     },
-    .Suspend(_, _, value, dest) => {
+    .Suspend(kind, _, value, dest) => {
+      match(kind.*, .Await(io) => _push_operand_access(body, io, out), .Yield => ());
       match(value, .Some(operand) => _push_operand_access(body, operand.*, out), .None => ());
       match(dest, .Some(d) => _push_place_access(body, d.*, AccessKind.Assign, out), .None => ());
     },
@@ -1861,6 +1924,25 @@ impl(
   )({
     self.body.statics(usize(s)).value = .Some(value);
   }),
+  /// Say what constant `c` is: the known value `value`, of the constant's own
+  /// type.
+  set_const_value : (
+    fn(
+      self : &mut Self,
+      c : ConstId,
+      value : DataId,
+      requires((usize(c) < self.body.consts.len()) && (usize(value) < self.body.data.len())),
+      ensures(self.body.consts.len() == old(self.body.consts.len()))
+    ) -> unit
+  )({
+    self.body.consts(usize(c)).value = .Some(value);
+  }),
+  /// Every constant of kind `Value` that is an aggregate or a string has its
+  /// data (`Body.consts_valued`): the builder says so once, when the body's
+  /// last statement is lowered.
+  value_consts : (fn(self : &mut Self, ensures(self.body.consts_valued)) -> unit)({
+    self.body.consts_valued = true;
+  }),
   /// Add a trait member a `Dyn` call names (`DynMember`).
   add_member : (
     fn(self : &mut Self, trait_id : String, label : String, sig : &TypeValue, ensures(usize(id) == old(self.body.members.len()))) -> (id : MemberId)
@@ -2184,6 +2266,7 @@ export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
 export(HeaderList, Linkage, linkage_is_extern, CObject, c_object_of, judged_by_slot);
 export(DataId, DataList, DataKind, Data);
+export(other_tasks_may_run);
 export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, AsmBlock, asm_pieces, asm_of);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);

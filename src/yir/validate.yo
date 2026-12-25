@@ -22,7 +22,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, SharedList } :: import("../types/definitions.yo");
-{ is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
+{ is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type, is_struct_type, is_enum_type, is_array_type, is_tuple_type, is_str_type, is_comptime_string_type } :: import("../types/guards.yo");
 { type_requires_explicit_copy, is_gen_struct_type, type_mentions_some_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
@@ -44,7 +44,6 @@
   PrimOp,
   CastKind,
   CheckKind,
-  SuspendKind,
   Reason,
   RegionKind,
   LocalRole,
@@ -263,6 +262,57 @@ _asm_misfit :: (
     return(.Some(String.from("its `noreturn` option is not the statement's")));
   });
   .None
+});
+/// Whether a constant of type `ty` is one no reader can write from its text:
+/// a struct, a tuple with elements, an array, an enum, a `str`, a reference
+/// to one, or a compile-time string.
+_const_needs_data :: (fn(ty : &TypeValue, ensures(!needs || !is_unit_type(ty))) -> (needs : bool))({
+  base := step_base(ty);
+  cond(
+    (is_unit_type(&base) || is_bool_type(&base)) => false,
+    is_tuple_type(&base) => match(&base, Rc(.Tuple({ field_types : fields })) => (fields.len() > usize(0)), _ => false),
+    (is_struct_type(&base) || is_enum_type(&base) || is_array_type(&base) || is_str_type(&base) || is_comptime_string_type(&base)) => true,
+    true => match(&base, Rc(.Reference(pointee, _, _)) => is_str_type(&step_base(pointee)), _ => false)
+  )
+});
+/// V1 for what the constants are: a constant's data is a row, a scalar has
+/// none, and where the body says that its constants are valued
+/// (`Body.consts_valued`) each one that needs data has it.
+_v1_consts :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(c) : usize) = usize(0);
+  while(c < body.consts.len(), c = (c + usize(1)), {
+    constant := body.consts.index(c);
+    is_value := match(&constant.kind, .Value => true, .Made => false, .SizeOf(_) => false, .AlignOf(_) => false, .TypeId(_) => false);
+    match(
+      &constant.value,
+      .Some(v) => cond(
+        (usize(v.*) >= body.data.len()) => _report(out, Rule.V1, .None, .None, `constant ${c} (${constant.text}) is a known value the body does not have`),
+        _is_scalar(&constant.ty) => _report(out, Rule.V1, .None, .None, `constant ${c} (${constant.text}) is a scalar, whose text is its value, and has data`),
+        true => ()
+      ),
+      .None => if(body.consts_valued && is_value && _const_needs_data(&constant.ty), {
+        _report(out, Rule.V1, .None, .None, `constant ${c} (${constant.text}) of type ${type_to_string_for_message(&constant.ty)} has no data`);
+      })
+    );
+  });
+});
+/// V4 for what the constants are: a constant's data has its type. Rule V1
+/// holds.
+_v4_consts :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(c) : usize) = usize(0);
+  while(c < body.consts.len(), c = (c + usize(1)), {
+    constant := body.consts.index(c);
+    match(
+      &constant.value,
+      .Some(v) => {
+        row := body.data.index(usize(v.*));
+        if(!_same_type(&constant.ty, &row.ty), {
+          _report(out, Rule.V4, .None, .None, `constant ${c} (${constant.text}) has type ${type_to_string_for_message(&constant.ty)} and its data has type ${type_to_string_for_message(&row.ty)}`);
+        });
+      },
+      .None => ()
+    );
+  });
 });
 /// V1 for `Body.data`: the parts of a known value are in the table and are
 /// earlier rows, a function and a static it names are the body's, and what a
@@ -610,7 +660,10 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
         return(.Some(String.from("it names a clause the signature does not have")));
       });
     },
-    .Suspend(_, _, value, dest) => {
+    .Suspend(kind, _, value, dest) => {
+      if(match(kind.*, .Await(io) => !_operand_in_range(body, io), .Yield => false), {
+        return(.Some(String.from("its `io` names an id the body does not have")));
+      });
       if(match(value, .Some(operand) => !_operand_in_range(body, operand.*), .None => false), {
         return(.Some(String.from("its value names an id the body does not have")));
       });
@@ -893,6 +946,7 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
   _v1_asms(body, out);
   _v1_slot_literals(body, out);
   _v1_data(body, out);
+  _v1_consts(body, out);
   // The statements.
   (mut(s) : usize) = usize(0);
   while(s < n, s = (s + usize(1)), {
@@ -1762,7 +1816,7 @@ _v4_stmt :: (
         .None => .None
       )
     },
-    .Suspend(kind, _, value, _) => cond((value.is_none() && (kind.* == SuspendKind.Await)) => .Some(String.from("suspend(await) names no future")), true => .None),
+    .Suspend(kind, _, value, _) => cond((value.is_none() && match(kind.*, .Await(_) => true, .Yield => false)) => .Some(String.from("suspend(await) names no future")), true => .None),
     .Asm(_, _, _, _) => .None,
     .Branch(operand, targets) => match(
       operand_type(body, operand.*),
@@ -2483,9 +2537,7 @@ _v7_taken :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len(
       .Check(_, _, _) => (),
       .Suspend(kind, _, value, _) => match(
         value,
-        .Some(operand) => if(kind.* == SuspendKind.Await, {
-          _v7_must_move(body, s, operand.*, "the future an await polls", out);
-        }),
+        .Some(operand) => match(kind.*, .Await(_) => _v7_must_move(body, s, operand.*, "the future an await polls", out), .Yield => ()),
         .None => ()
       ),
       .Asm(_, _, _, _) => (),
@@ -2813,6 +2865,7 @@ validate :: (fn(body : &Body, phase : Phase, ensures((body.regions.len() > usize
   if(typed, {
     _v4(body, &cx, &mut out);
     _v4_data(body, &mut out);
+    _v4_consts(body, &mut out);
   });
   _v5(body, &mut out);
   _v6(body, &cx, &mut out);
