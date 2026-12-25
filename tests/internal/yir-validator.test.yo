@@ -81,6 +81,7 @@
   Linkage,
   CObject,
   c_object_of,
+  judged_by_slot,
   AsmDirection,
   AsmWhere,
   AsmOperand,
@@ -661,6 +662,60 @@ _makes :: (fn(how : Wrong) -> Body)({
   b.push(Stmt.Return, prov(usize(42), &_tok(u32(4), u32(1))));
   b.finish()
 });
+/// `g` holds a capture record and `n` a number. `how` 0: `g` is a literal
+/// judged by its slot; 1: no local is; 2: `n` is said to be one; 3: `g` is
+/// said twice; 4: the row names a local the body does not have.
+_slotted :: (fn(how : usize) -> Body)({
+  mut(record_fields) := ArrayList(TypeValue).new();
+  record_fields.push(t_usize());
+  record := _struct("yir_v_record", "Record", record_fields, false);
+  generated := _struct("yir_v_gen", "Gen", ArrayList(TypeValue).new(), false);
+  note_gen_struct(&String.from("yir_v_gen"));
+  mut(b) := BodyBuilder.new(_key(), String.from("slotted"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  one := b.add_const(usize(30), &t_usize(), String.from("1"));
+  g := b.add_local(LocalKind.Named, &generated, .Some(String.from("g")), &_tok(u32(2), u32(3)));
+  n := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("n")), &_tok(u32(3), u32(3)));
+  g_place := b.place_of(g);
+  n_place := b.place_of(n);
+  captured := b.operand_list(&_operands(Operand.Const(id : one), .None));
+  b.assign(g_place, Rvalue.Aggregate(kind : AggregateKind.Captures, ty : Rc.clone(record), operands : captured), prov(usize(40), &_tok(u32(2), u32(3))));
+  b.assign(n_place, Rvalue.Use(operand : Operand.Const(id : one)), prov(usize(41), &_tok(u32(3), u32(3))));
+  cond(
+    (how == usize(0)) => b.judge_by_slot(g),
+    (how == usize(2)) => b.judge_by_slot(n),
+    (how == usize(3)) => {
+      b.judge_by_slot(g);
+      b.judge_by_slot(g);
+    },
+    (how == usize(4)) => b.judge_by_slot(g),
+    true => ()
+  );
+  b.push(Stmt.StorageDead(local : n), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
+  b.push(Stmt.StorageDead(local : g), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(42), &_tok(u32(4), u32(1))));
+  mut(body) := b.finish();
+  if(how == usize(4), {
+    body.slot_literals(usize(0)) = u32(99);
+  });
+  body
+});
+test("yir validator: a literal that is judged by its slot is named in the body: the row is a local a captures record fills, once, and the dump prints it", {
+  body := _slotted(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body that names a literal judged by its slot is refused");
+  assert(dump_body(&body).contains("  slot literal _1\n"), "the dump does not print the literal that is judged by its slot");
+  assert(judged_by_slot(&body, u32(1)) && !judged_by_slot(&body, u32(2)), "the table is read as another local's");
+  plain := _slotted(usize(1));
+  assert(validate(&plain, Phase.Built).len() == usize(0), "a body with no such literal is refused");
+  assert(!dump_body(&plain).contains("slot literal") && !judged_by_slot(&plain, u32(1)), "a body with no such literal prints one");
+  (mut(how) : usize) = usize(2);
+  while(how <= usize(4), how = (how + usize(1)), {
+    refused := validate(&_slotted(how), Phase.Built);
+    _print(&refused);
+    assert((refused.len() > usize(0)) && _only(&refused, "V1"), `a body whose slot literal is wrong in way ${how} is not refused under V1`);
+  });
+});
 /// `_0 = call closure(FnOnce, recv)(copy n)` with the slot `FnOnce(n :
 /// usize) -> usize`. `written` 0: the definition writes the same slot; 1: it
 /// writes `FnOnce(n : other) -> usize`; 2: `FnOnce(n : usize, m : usize) ->
@@ -1106,6 +1161,78 @@ test("yir validator: a closure call carries its slot as the definition writes it
   _print(&refused);
   assert((refused.len() > usize(0)) && _only(&refused, "V4"), "a closure call whose definition writes another number of parameters is not refused under V4");
 });
+/// `fn(n : first) -> usize`, with a second parameter `m : usize` when `two`.
+_fn_of :: (fn(first : &TypeValue, two : bool) -> TypeValue)({
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("n"));
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(Rc.clone(first));
+  if(two, {
+    labels.push(String.from("m"));
+    slots.push(t_usize());
+  });
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      shared_list(slots),
+      no_types(),
+      no_types(),
+      t_usize(),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : shared_list(labels),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : Option(String).None,
+          extern_name : Option(String).None,
+          variadic_label : Option(String).None,
+          variadic_comptime : false
+        )
+      ),
+      no_types()
+    )
+  )
+});
+/// `through :: (fn(f : (fn(n : usize) -> usize), n : usize) -> usize)`, whose
+/// one statement is `_0 = call indirect(copy _1)(copy _2)`. `written` 0: the
+/// definition writes the type the value has; 1: it writes
+/// `fn(n : bool) -> usize`, as a generic body's `f : (fn(n : T) -> usize)`
+/// does at an instance; 2: it writes two parameters.
+_through :: (fn(written : usize) -> Body)({
+  own := _fn_of(&t_usize(), false);
+  def_sig := cond(
+    (written == usize(1)) => _fn_of(&t_bool(), false),
+    (written == usize(2)) => _fn_of(&t_usize(), true),
+    true => Rc.clone(&own)
+  );
+  mut(b) := BodyBuilder.new(_key(), String.from("through"), BodyKind.Function, &t_usize(), &_tok(u32(1), u32(30)));
+  f := b.add_local(LocalKind.Param, &own, .Some(String.from("f")), &_tok(u32(1), u32(11)));
+  n := b.add_local(LocalKind.Param, &t_usize(), .Some(String.from("n")), &_tok(u32(1), u32(20)));
+  f_place := b.place_of(f);
+  n_place := b.place_of(n);
+  result_place := b.place_of(u32(0));
+  args := b.operand_list(&_operands(Operand.Copy(place : n_place), .None));
+  b.assign(result_place, Rvalue.Call(callee : Callee.Indirect(target : Operand.Copy(place : f_place), def_sig : def_sig), args : args), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(11), &_tok(u32(3), u32(1))));
+  b.finish()
+});
+test("yir validator: a call through a function value carries its type as the definition writes it: V4 wants one number of parameters, and the dump prints the written type when it is another", {
+  same := _through(usize(0));
+  found_same := validate(&same, Phase.Built);
+  _print(&found_same);
+  assert(found_same.len() == usize(0), "an indirect call whose two types are one is refused");
+  assert(dump_body(&same).contains("call indirect(copy _1)("), "the dump prints a written type that is the value's own");
+  written := _through(usize(1));
+  found := validate(&written, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "an indirect call whose definition writes another type is refused");
+  assert(dump_body(&written).contains("call indirect(copy _1, written "), "the dump does not print the type the definition writes");
+  refused := validate(&_through(usize(2)), Phase.Built);
+  _print(&refused);
+  assert((refused.len() > usize(0)) && _only(&refused, "V4"), "an indirect call whose definition writes another number of parameters is not refused under V4");
+});
 /// `lends :: (fn(a : &usize) -> unit)`, whose one statement copies `a` into
 /// a temporary of type `&refine(usize, p)`, as the argument of a refined
 /// parameter is passed. With `other` the temporary is `&refine(bool, p)`.
@@ -1327,8 +1454,8 @@ _asm_names :: (fn() -> ArrayList(Option(String)))({
 });
 /// `sum := asm("movl {a}, {sum}", "addl ${k}, {0:e}", out("sum", reg, usize), in("a", "rax", x), const_val("k", 3), clobber("cc"), clobber_abi("C"))`
 /// as a body: the statement reads `x` and the constant and writes `sum`, and
-/// its row says the rest. `how` builds the row wrong in one way; 0 builds it
-/// right and 1 leaves the row out.
+/// its row says the rest. `how` builds the row wrong in one way (1 leaves it
+/// out); 0 builds it right.
 _asm :: (fn(how : usize) -> Body)({
   mut(b) := BodyBuilder.new(_key(), String.from("add3"), BodyKind.Function, &t_usize(), &_tok(u32(1), u32(20)));
   x := b.add_local(LocalKind.Param, &t_usize(), .Some(String.from("x")), &_tok(u32(1), u32(8)));
@@ -1413,10 +1540,7 @@ test("yir validator: an asm statement's row holds its operands, its template in 
   assert(text.contains("    operand 1 in \"a\" register rax  in 0\n"), "the dump does not print the input operand with its register");
   assert(text.contains("    operand 2 const \"k\"  in 1\n"), "the dump does not print the constant operand");
   assert(text.contains("    clobbers cc abi(C)\n") && text.contains("    options nomem\n"), "the dump does not print the clobbers and the options");
-  // A statement with no row is not refused yet: the lowering fills the rows first.
-  bare := _asm(usize(1));
-  assert((validate(&bare, Phase.Built).len() == usize(0)) && !dump_body(&bare).contains("  asm \""), "a body whose asm statement has no row yet is refused");
-  (mut(how) : usize) = usize(2);
+  (mut(how) : usize) = usize(1);
   while(how <= usize(12), how = (how + usize(1)), {
     refused := validate(&_asm(how), Phase.Built);
     _print(&refused);

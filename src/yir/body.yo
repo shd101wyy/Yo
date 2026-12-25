@@ -364,7 +364,14 @@ RuntimeFn :: enum(
 derive(RuntimeFn, Copy, Clone, Eq(RuntimeFn));
 /// What a `call` calls. `Direct` names an entry of `Body.fns`. `Indirect`
 /// calls the function value its operand holds, whose type is the exact
-/// function type. `Dyn` calls a trait member through the receiver operand's
+/// function type; `def_sig` is that type as the DEFINITION writes it when
+/// the value is, or is read out of, a parameter of a generic body
+/// (`f : (fn(x : &T) -> T)` at `T := H`: the operand's type says `H` twice
+/// and only `def_sig` says that the result is the type variable, so it holds
+/// what `T` holds and not the reference `x`). Anywhere else `def_sig` is the
+/// operand's own type. The loans pass reads the call from `def_sig`, as it
+/// reads a `Closure`'s; rule V4 wants both callable with one number of
+/// parameters. `Dyn` calls a trait member through the receiver operand's
 /// vtable. `Closure` calls a closure through its trait; `sig` is the trait's
 /// `call` member as the slot's type instantiates it (an `FnTraitT`), and
 /// `def_sig` the same member as the DEFINITION writes the slot: when the
@@ -380,7 +387,7 @@ derive(RuntimeFn, Copy, Clone, Eq(RuntimeFn));
 /// the builtin's type as the evaluator typed this call (a `Func`).
 Callee :: enum(
   Direct(f : FnRefId),
-  Indirect(target : Operand),
+  Indirect(target : Operand, def_sig : TypeValue),
   Dyn(member : MemberId, recv : Operand),
   Closure(trait_ : ClosureTrait, recv : Operand, sig : TypeValue, def_sig : TypeValue),
   Runtime(f : RuntimeFn, sig : TypeValue)
@@ -466,9 +473,22 @@ derive(AggregateKind, Copy, Clone, Eq(AggregateKind));
 ///   pointee's size. The result is inside the object the operand points
 ///   into, or one element past its end: the `unsafe(...)` that wrote the
 ///   operation promised so, and outside that the operator has no meaning.
+///   Over a pointee of size 0 (`*unit`, which generic code reaches:
+///   `HashSet(T)` is `HashMap(T, unit)`) they leave the address as it is;
+///   the count is still evaluated, and no reader moves such a pointer by a
+///   byte, as C does for `void*`.
 ///   `PtrDiff` takes two pointers into one object and is the exact count of
 ///   elements between them; two that are not a whole number of elements
-///   apart, or not of one object, have none.
+///   apart, or not of one object, have none. Over a pointee of size 0 it
+///   has no answer at all, and it is never 0 silently: the lowering guards
+///   it as it guards a division, with a `check` of kind `div-zero` (the
+///   divisor is the pointee's size) whose operand is the constant false at
+///   such an instance and whose message is "pointer difference over a
+///   zero-sized type". The `PtrDiff` after that check never runs, and a
+///   reader prints a value of its type for it without dividing.
+///   A pointee with no size at all (`*void`, an opaque extern type) reaches
+///   none of the three: the evaluator refuses the operation, whose help
+///   says to cast to `*u8`, so no body has one.
 PrimOp :: enum(
   Add,
   Sub,
@@ -931,6 +951,15 @@ derive(Rejection, Clone);
 /// row (`BodyBuilder.name_externs`). While it is false a `Yo` linkage and a
 /// `global` local with no row say nothing: the callee may be an extern and
 /// the local a C object all the same.
+///
+/// `slot_literals` names the locals that hold the record of a closure
+/// literal whose body is judged by the slot the literal is given to, as the
+/// callee's definition writes that slot (LOAN_FACTS_PASS §4.6): the literal
+/// stands where a parameter of the callee wants a function value, so what
+/// its result may hold is what the slot says and no more. A record that is
+/// not named here is judged as now, by the literal's own body. Only the
+/// loans pass reads the table; to every other reader such a local is the
+/// record it holds.
 Body :: struct(
   key : BodyKey,
   name : String,
@@ -960,8 +989,20 @@ Body :: struct(
   headers : ArrayList(String),
   c_objects : ArrayList(CObject),
   asms : ArrayList(AsmBlock),
+  slot_literals : ArrayList(LocalId),
   (externs_named : bool) ?= false
 );
+/// Whether local `l` holds the record of a literal that is judged by the
+/// slot it is given to (`Body.slot_literals`).
+judged_by_slot :: (fn(body : &Body, l : LocalId, ensures(!judged || (body.slot_literals.len() > usize(0)))) -> (judged : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.slot_literals.len(), i = (i + usize(1)), {
+    if(body.slot_literals.index(i).* == l, {
+      return(true);
+    });
+  });
+  false
+});
 derive(Body, Clone);
 /// The row of `Body.asms` of the `asm` statement whose template constant is
 /// `template`: its index, `.None` when the body has none for it.
@@ -1055,7 +1096,7 @@ call_operands :: (
   match(
     callee,
     .Direct(_) => (),
-    .Indirect(target) => out.push(target.*),
+    .Indirect(target, _) => out.push(target.*),
     .Dyn(_, recv) => out.push(recv.*),
     .Closure(_, recv, _, _) => out.push(recv.*),
     .Runtime(_, _) => ()
@@ -1377,7 +1418,8 @@ impl(
         loops : ArrayList(LoopRow).new(),
         headers : ArrayList(String).new(),
         c_objects : ArrayList(CObject).new(),
-        asms : ArrayList(AsmBlock).new()
+        asms : ArrayList(AsmBlock).new(),
+        slot_literals : ArrayList(LocalId).new()
       ),
       open : ArrayList(RegionId).new(),
       interned : HashMap(String, PlaceId).new(),
@@ -1713,6 +1755,14 @@ impl(
     fn(self : &mut Self, local : LocalId, linkage : Linkage, requires((usize(local) < self.body.locals.len()) && linkage_is_extern(&linkage)), ensures(self.body.c_objects.len() == (old(self.body.c_objects.len()) + usize(1)))) -> unit
   )({
     self.body.c_objects.push(CObject(local : local, linkage : linkage));
+  }),
+  /// The record that local `local` holds is a literal's, and the literal is
+  /// judged by the slot it is given to (`Body.slot_literals`): said once,
+  /// where the lowering gives the record to the call.
+  judge_by_slot : (
+    fn(self : &mut Self, local : LocalId, requires(usize(local) < self.body.locals.len()), ensures(self.body.slot_literals.len() == (old(self.body.slot_literals.len()) + usize(1)))) -> unit
+  )({
+    self.body.slot_literals.push(local);
   }),
   /// Say what the `asm` statement whose template constant is `template`
   /// is, beside its values and its places (`AsmBlock`): once for a
@@ -2063,7 +2113,7 @@ export(LocalId, PlaceId, StmtId, RegionId, ConstId, FnRefId, StaticId, MemberId,
 export(BodyKey, token_position, body_key, body_key_of);
 export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
-export(HeaderList, Linkage, linkage_is_extern, CObject, c_object_of);
+export(HeaderList, Linkage, linkage_is_extern, CObject, c_object_of, judged_by_slot);
 export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, AsmBlock, asm_pieces, asm_of);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);

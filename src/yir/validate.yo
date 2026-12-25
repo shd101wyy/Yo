@@ -59,7 +59,8 @@
   Linkage,
   linkage_is_extern,
   AsmDirection,
-  AsmBlock
+  AsmBlock,
+  asm_of
 }
 :: import("./body.yo");
 { step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
@@ -263,9 +264,69 @@ _asm_misfit :: (
   });
   .None
 });
-/// The `asm` rows of `body` (rule V1): a row names the template of one
-/// `asm` statement, no two rows name one, and the row fits its statement
-/// (`_asm_misfit`). The statements are in range (`_v1_stmt` ran).
+/// V1 for `Body.slot_literals`: a row names a local of the body, once, and
+/// some statement fills the whole of that local with a `captures` record.
+_v1_slot_literals :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(r) : usize) = usize(0);
+  while(r < body.slot_literals.len(), r = (r + usize(1)), {
+    l := body.slot_literals.index(r).*;
+    if(usize(l) >= body.locals.len(), {
+      _report(out, Rule.V1, .None, .None, `slot literal ${r} is a local the body does not have`);
+    }, {
+      (mut(k) : usize) = usize(0);
+      while(k < r, k = (k + usize(1)), {
+        if(body.slot_literals.index(k).* == l, {
+          _report(out, Rule.V1, .None, .Some(l), `slot literals ${k} and ${r} are both _${l}`);
+        });
+      });
+      (mut(filled) : bool) = false;
+      (mut(s) : usize) = usize(0);
+      while(s < body.stmts.len(), s = (s + usize(1)), {
+        match(
+          &body.stmts(s),
+          .Assign(dest, rv) => match(
+            dest,
+            .Some(d) => if((usize(d.*) < body.places.len()) && (body.places(usize(d.*)).local == l) && (body.places(usize(d.*)).step_count == u32(0)), {
+              match(
+                rv,
+                .Aggregate(kind, _, _) => if(kind.* == AggregateKind.Captures, {
+                  filled = true;
+                }),
+                .Use(_) => (),
+                .Ref(_, _, _) => (),
+                .AddrOf(_) => (),
+                .Call(_, _) => (),
+                .Discriminant(_) => (),
+                .Len(_) => (),
+                .Prim(_, _, _) => (),
+                .Cast(_, _, _) => (),
+                .Opaque(_, _, _) => ()
+              );
+            }),
+            .None => ()
+          ),
+          .Read(_) => (),
+          .Drop(_, _, _) => (),
+          .StorageDead(_) => (),
+          .Check(_, _, _) => (),
+          .Suspend(_, _, _, _) => (),
+          .Asm(_, _, _, _) => (),
+          .Branch(_, _) => (),
+          .Jump(_) => (),
+          .Return => (),
+          .Diverge => ()
+        );
+      });
+      if(!filled, {
+        _report(out, Rule.V1, .None, .Some(l), `slot literal ${r} is _${l}, which no statement fills with a captures record`);
+      });
+    });
+  });
+});
+/// The `asm` rows of `body` (rule V1): every `asm` statement has a row, a
+/// row names the template of one `asm` statement, no two rows name one, and
+/// the row fits its statement (`_asm_misfit`). The statements are in range
+/// (`_v1_stmt` ran).
 _v1_asms :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   (mut(r) : usize) = usize(0);
   while(r < body.asms.len(), r = (r + usize(1)), {
@@ -302,6 +363,26 @@ _v1_asms :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len()
     if(!found, {
       _report(out, Rule.V1, .None, .None, `asm row ${r} names the template of no asm statement`);
     });
+  });
+  // Every asm statement has its row: a reader has nothing else to print it from.
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    match(
+      &body.stmts(s),
+      .Asm(template, _, _, _) => if(asm_of(body, template.*).is_none(), {
+        _report(out, Rule.V1, .Some(u32(s)), .None, `s${s}: the asm statement has no row`);
+      }),
+      .Assign(_, _) => (),
+      .Read(_) => (),
+      .Drop(_, _, _) => (),
+      .StorageDead(_) => (),
+      .Check(_, _, _) => (),
+      .Suspend(_, _, _, _) => (),
+      .Branch(_, _) => (),
+      .Jump(_) => (),
+      .Return => (),
+      .Diverge => ()
+    );
   });
 });
 /// The externs of `body` (rule V1): a linkage fits the header table; an
@@ -383,7 +464,7 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
           callee_ok := match(
             callee,
             .Direct(f) => (usize(f.*) < body.fns.len()),
-            .Indirect(target) => _operand_in_range(body, target.*),
+            .Indirect(target, _) => _operand_in_range(body, target.*),
             .Dyn(member, recv) => ((usize(member.*) < body.members.len()) && _operand_in_range(body, recv.*)),
             .Closure(_, recv, _, _) => _operand_in_range(body, recv.*),
             .Runtime(_, _) => true
@@ -719,6 +800,7 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
   });
   _v1_externs(body, out);
   _v1_asms(body, out);
+  _v1_slot_literals(body, out);
   // The statements.
   (mut(s) : usize) = usize(0);
   while(s < n, s = (s + usize(1)), {
@@ -1387,7 +1469,13 @@ _v4_call :: (
   match(
     callee,
     .Direct(_) => (),
-    .Indirect(_) => (),
+    .Indirect(_, def_sig) => if(!sig_is_callable(def_sig) || (sig_params(def_sig).len() != params.len()), {
+      return(
+        .Some(
+          `an indirect call's target is written ${type_to_string_for_message(def_sig)} in the definition and is ${type_to_string_for_message(&sig)} here: both are a function type with one number of parameters`
+        )
+      );
+    }),
     .Dyn(_, recv) => operands.push(recv.*),
     .Closure(trait_, recv, slot_sig, def_sig) => {
       if(!sig_is_callable(def_sig) || (sig_params(def_sig).len() != sig_params(slot_sig).len()), {
@@ -2279,7 +2367,7 @@ _v7_taken :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len(
         .Call(callee, args) => match(
           callee,
           .Direct(_) => (),
-          .Indirect(_) => (),
+          .Indirect(_, _) => (),
           .Dyn(_, _) => (),
           .Closure(trait_, recv, _, _) => match(
             trait_.*,
@@ -3157,7 +3245,7 @@ report_v12 :: (fn(body : &Body, instances : &HashSet(String), ensures(body.compl
         .Call(callee, _) => match(
           callee,
           .Direct(_) => (),
-          .Indirect(_) => match(
+          .Indirect(_, _) => match(
             callee_sig(body, callee),
             .Ok(sig) => if(!match(&sig, Rc(.Func({ meta : _ })) => true, _ => false), {
               _report(&mut out, Rule.V12, .Some(u32(s)), .None, `s${s} calls through a value of type ${type_to_string_for_message(&sig)}, which is not an exact function type`);
