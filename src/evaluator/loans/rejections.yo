@@ -13,6 +13,12 @@
 //! pass owns that is raised even so gets a line that says where it stands, so
 //! an owned code with no `[loan-facts]` line is a raise site that was missed.
 //!
+//! `YO_BORROW_FACTS=errors` lets the pass decide: a rejection whose code it
+//! owns is dropped, whoever expects it, and the errors of the pass
+//! (`decide.yo`) end the body's evaluation in its place (`loan_errors_take`).
+//! No `[loan-facts]` line is printed. It is the switch of B4, there to compare
+//! the two sides' messages before the checker goes.
+//!
 //! This directory imports nothing of the evaluator.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -29,6 +35,29 @@
 (g_borrow_facts : bool) = env.var("YO_BORROW_FACTS").is_ok();
 /// The knob `YO_BORROW_FACTS` is set.
 borrow_facts_on :: (fn() -> bool)(g_borrow_facts);
+// Read once, as `g_borrow_facts` is.
+(g_pass_decides : bool) = (env.var("YO_BORROW_FACTS").unwrap_or(String.new()) == "errors");
+/// The knob is `errors`: the pass's rejections are the program's errors and
+/// the checker's are dropped.
+pass_decides :: (fn() -> bool)(g_pass_decides);
+// The errors the pass gave the body whose hook runs now.
+(g_loan_errors : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
+/// Keep `errors` for the body whose hook runs, a literal's inside it included.
+loan_errors_add :: (fn(errors : ArrayList(YoError)) -> unit)(
+  g_loan_errors.with_mut({ errors }(xs) => {
+    (i : usize) = usize(0);
+    while(i < errors.len(), i = (i + usize(1)), {
+      xs.push(errors(i).clone());
+    });
+  })
+);
+/// The first error kept since the last call, and forget the others: a body
+/// ends with one error, as it does under the checker.
+loan_errors_take :: (fn(ensures(g_loan_errors.with(xs => xs.is_empty()))) -> (first : Option(YoError)))({
+  first_error := g_loan_errors.with(xs => xs.get(usize(0)).cloned());
+  g_loan_errors.with_mut(xs => xs.clear());
+  first_error
+});
 /// Whether a rejection with `code` is the loan-facts pass's to judge
 /// (LOAN_FACTS_PASS.md §6.6).
 _pass_owns_code :: (fn(code : &String, ensures(!owned || code.starts_with("E09"))) -> (owned : bool))(
@@ -177,7 +206,7 @@ _set_pass_in :: (fn(bodies : &mut ArrayList(_LoanBody), root : ExprId, instance 
 /// is out gets it again when a check after its end added a rejection
 /// (`loan_body_reopen`), so the last line of a key stands.
 loan_bodies_report :: (fn() -> unit)(
-  if(g_open_bodies.with(xs => xs.is_empty()), {
+  if(!g_pass_decides && g_open_bodies.with(xs => xs.is_empty()), {
     lines := g_ended_bodies.with_mut(xs => {
       out := ArrayList(String).new();
       (i : usize) = usize(0);
@@ -267,7 +296,8 @@ rejection_goes_on :: (fn(err : &YoError, in_trial : bool, ensures(!goes_on || g_
 /// checks. Evaluation goes on when the body already recorded a rejection the
 /// pass owns, so that the body reaches its end and gets a verdict.
 unowned_rejection_goes_on :: (fn(err : &YoError, in_trial : bool, ensures(!goes_on || g_borrow_facts)) -> (goes_on : bool))({
-  if(!g_borrow_facts || !_in_recorded_body(), {
+  // When the pass decides, an error it does not own is the program's.
+  if(!g_borrow_facts || g_pass_decides || !_in_recorded_body(), {
     return(false);
   });
   after_owned := g_open_bodies.with({ in_trial }(xs) => match(xs.last(), .Some(body) => (!body.rejections.is_empty() || (in_trial && body.passed_in_trial)), .None => false));
@@ -295,10 +325,12 @@ note_signature_rejection :: (fn(err : &YoError) -> unit)(
 );
 /// The line of a rejection with an owned code that is raised.
 _report_raised :: (fn(where_raised : &str, r : &LoanRejection) -> unit)(
-  eprintln(`[loan-facts] ${where_raised} checker=${r.code} at ${_rejection_site(r)}`)
+  if(!g_pass_decides, {
+    eprintln(`[loan-facts] ${where_raised} checker=${r.code} at ${_rejection_site(r)}`);
+  })
 );
 /// A body is being evaluated whose rejections are recorded.
 _in_recorded_body :: (fn(ensures(!inside || (g_open_bodies.with(xs => xs.len()) > usize(0)))) -> (inside : bool))(
   g_open_bodies.with(xs => match(xs.last(), .Some(body) => match(body.kind, .Executed => false, _ => true), .None => false))
 );
-export(borrow_facts_on, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);
+export(borrow_facts_on, pass_decides, loan_errors_add, loan_errors_take, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);

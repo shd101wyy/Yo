@@ -14,7 +14,7 @@
 { AnyError } :: import("std/error");
 { is_type_val } :: import("../value.yo");
 { EvalContext } :: import("../evaluator/context.yo");
-{ borrow_facts_on, rejection_goes_on, unowned_rejection_goes_on } :: import("../evaluator/loans/rejections.yo");
+{ borrow_facts_on, pass_decides, loan_errors_take, rejection_goes_on, unowned_rejection_goes_on } :: import("../evaluator/loans/rejections.yo");
 { TypeValue, t_refine_inner } :: import("./definitions.yo");
 { is_counted_handle_type, is_reference_enum_type, is_weak_handle_type, unique_box_payload_type } :: import("./guards.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("./creators.yo");
@@ -132,7 +132,7 @@ propagate_def_time_errors :: (fn() -> bool)(
 /// Under `YO_BORROW_FACTS` a rejection the loan-facts pass owns is recorded
 /// instead, and this returns `.Ok` (`rejection_goes_on`).
 raise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext) -> Result(unit, AnyError))({
-  if(!propagate_def_time_errors() && rejection_goes_on(err, ctx.is_in_function_call_checking_phase), {
+  if((!propagate_def_time_errors() || pass_decides()) && rejection_goes_on(err, ctx.is_in_function_call_checking_phase), {
     return(.Ok(()));
   });
   _flag_and_raise(err, ctx)
@@ -155,10 +155,19 @@ _flag_and_raise :: (fn(err : &YoError, ctx : &EvalContext, ensures(raised.is_err
 /// Raise `err` without flagging it, or go on past it under `YO_BORROW_FACTS`
 /// as `raise_flow_violation` does.
 raise_rejection :: (fn(err : &YoError, ctx : &EvalContext, ensures(raised.is_err() || borrow_facts_on())) -> (raised : Result(unit, AnyError)))({
-  if(!propagate_def_time_errors() && rejection_goes_on(err, ctx.is_in_function_call_checking_phase), {
+  if((!propagate_def_time_errors() || pass_decides()) && rejection_goes_on(err, ctx.is_in_function_call_checking_phase), {
     return(.Ok(()));
   });
   .Err(dyn(Box.new(err.clone())))
+});
+/// Raise what the loan-facts pass says of the body that was just evaluated,
+/// when the pass is the one that decides (`YO_BORROW_FACTS=errors`). Each
+/// caller of the YIR builder's hook asks it after the hook.
+raise_pass_errors :: (fn(ctx : &EvalContext, ensures(raised.is_ok() || pass_decides())) -> (raised : Result(unit, AnyError)))({
+  if(!pass_decides(), {
+    return(.Ok(()));
+  });
+  match(loan_errors_take(), .Some(err) => _flag_and_raise(&err, ctx), .None => .Ok(()))
 });
 /// Re-raise `err`, the rejection a definition-time trial swallowed, from that
 /// trial's caller: clear the flag the trial left, then raise it again, flagged
@@ -1038,6 +1047,7 @@ export(
   raise_flow_violation,
   raise_unowned_violation,
   raise_rejection,
+  raise_pass_errors,
   reraise_flow_violation,
   alias_group_root,
   require_ref_own_argument_exclusivity,

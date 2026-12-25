@@ -98,7 +98,7 @@ pragma(Pragma.AllowUnsafe);
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
 { type_to_string } :: import("../../types/string.yo");
 { borrow_facts_on, LoanBodyKind, loan_body_begin, loan_body_end, loan_bodies_report } :: import("../loans/rejections.yo");
-{ raise_flow_violation } :: import("../../types/flowability.yo");
+{ raise_flow_violation, raise_pass_errors } :: import("../../types/flowability.yo");
 { type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -2126,6 +2126,7 @@ evaluate_begin_expression :: (
     });
     sr_r := try(sr_res);
     try(sr_used);
+    try(raise_pass_errors(ctx));
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
     scope_release_set_depth(sr_saved_depth);
     if(sr_saved_depth == usize(0), {
@@ -2164,6 +2165,9 @@ evaluate_begin_expression :: (
   });
   lb_r := try(lb_res);
   try(lb_used);
+  if(is_evaluating_function_body_begin_block, {
+    try(raise_pass_errors(ctx));
+  });
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lb_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
   local_borrows_truncate(lb_mark);
   if(is_evaluating_function_body_begin_block, {

@@ -19,7 +19,6 @@
 { ArrayList } :: import("std/collections/array-list");
 { Token } :: import("../../token.yo");
 { TokenAndError, YoError, format_error_messages_with_help, with_code } :: import("../../error.yo");
-{ is_discard_binding_name, is_hidden_local_name } :: import("../../utils.yo");
 { E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
 { TypeValue, t_origin_spelled_names, SharedList } :: import("../../types/definitions.yo");
 { is_integer_type, is_float_type, is_bool_type, is_unit_type } :: import("../../types/guards.yo");
@@ -58,23 +57,23 @@
 // Names
 // ---------------------------------------------------------------------------
 /// The name the program gave local `l`: `_` for `_ := v`, `.None` for a
-/// local that no source name has, a `for` loop's cursor among them.
-_name :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(match(&name, .Some(n) => (n.len() > usize(0)), .None => true))) -> (name : Option(String)))(
+/// local that no source name has. A binding the parser or the evaluator made
+/// has no name in the body, and its token is the source's: `_`, or the `for`
+/// of the loop it serves.
+_name :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(match(&name, .Some(n) => (n.len() > usize(0)), .None => true))) -> (name : Option(String)))({
+  local := body.locals.index(usize(l));
   match(
-    &body.locals(usize(l)).name,
-    .Some(n) => cond(
-      is_discard_binding_name(n) => .Some(String.from("_")),
-      (is_hidden_local_name(n) || n.starts_with("__yo_") || n.starts_with("for_iter_var") || n.starts_with("for_temp_var") || (n.len() == usize(0))) => .None,
-      true => .Some(n.clone())
-    ),
-    .None => .None
+    &local.name,
+    .Some(n) => cond((n.starts_with("__yo_") || (n.len() == usize(0))) => .None, true => .Some(n.clone())),
+    .None => if((local.kind == LocalKind.Named) && (local.decl.*.value.* == "_"), .Some(String.from("_")), .None)
   )
-);
-/// `l` is the cursor of a `for` loop: the hidden binding the loop's form
-/// makes, which holds the loop's borrow of what it walks.
-_is_cursor :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!cursor || body.locals(usize(l)).name.is_some())) -> (cursor : bool))(
-  match(&body.locals(usize(l)).name, .Some(n) => n.starts_with("for_iter_var"), .None => false)
-);
+});
+/// `l` is a hidden binding of a `for` loop: its cursor, which holds the
+/// loop's borrow of what it walks, or the item it has just been given.
+_is_cursor :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!cursor || body.locals(usize(l)).name.is_none())) -> (cursor : bool))({
+  local := body.locals.index(usize(l));
+  local.name.is_none() && (local.kind == LocalKind.Named) && (local.decl.*.value.* == "for")
+});
 /// The callee of statement `s` by its name, when `s` evaluates a call: `push`
 /// for `xs.push(v)`.
 _callee_name :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(&name, .Some(n) => (n.len() > usize(0)), .None => true))) -> (name : Option(String)))({
@@ -85,7 +84,7 @@ _callee_name :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len
       .Call(callee, _) => match(
         callee,
         .Direct(f) => body.fns(usize(f.*)).name.clone(),
-        .Indirect(_) => String.new(),
+        .Indirect(_, _) => String.new(),
         .Dyn(member, _) => body.members(usize(member.*)).label.clone(),
         .Closure(_, recv, _, _) => match(
           recv.*,
@@ -606,7 +605,12 @@ _note_use :: (fn(d : &mut _Draft, body : &Body, holder : &_Holder, s : StmtId, l
     .None => ()
   )
 );
-/// What an access does, as a verb.
+/// Statement `s` is the `&mut` of a call's operand (`xs` in `xs.push(v)`).
+_is_operand_ref :: (fn(body : &Body, s : StmtId, ensures(!is || (usize(s) < body.stmts.len()))) -> (is : bool))(
+  match(body.stmts.get(usize(s)), .Some(stmt) => match(stmt, .Assign(_, rv) => match(rv, .Ref(is_mut, _, activation) => (is_mut.* && activation.is_some()), _ => false), _ => false), .None => false)
+);
+/// What an access does, as a verb. The `&mut` of a call's operand is a write:
+/// it is what the callee takes it for.
 _verb :: (fn(body : &Body, s : StmtId, access : &Option(Access), rule : Rule) -> &(str, static))(
   cond(
     (rule == Rule.C2) => "write",
@@ -618,7 +622,11 @@ _verb :: (fn(body : &Body, s : StmtId, access : &Option(Access), rule : Rule) ->
         .Move => "move",
         .Read => "read",
         .Index => "read",
-        .Ref(is_mut) => if(is_mut, "borrow with `&mut`", "read"),
+        .Ref(is_mut) => cond(
+          !is_mut => "read",
+          _is_operand_ref(body, s) => "write",
+          true => "borrow with `&mut`"
+        ),
         .AddrOf => "read",
         .Assign => "write",
         .Drop(_) => match(&body.stmts(usize(s)), .Drop(_, why, _) => match(why.*, .OldValue => "write", _ => "drop"), _ => "drop"),
@@ -848,7 +856,7 @@ _conflict :: (
   held := _what(body, l.place);
   touched := match(access, .Some(a) => _what(body, a.place), .None => held.clone());
   verb := _verb(body, s, access, entry.rule);
-  taker := if(entry.rule == Rule.C2, match(_callee_name(body, s), .Some(f) => ` (\`${f}\` takes it with \`&mut\`)`, .None => String.new()), String.new());
+  taker := if(entry.rule == Rule.C2, match(_callee_name(body, s), .Some(f) => ` (\`${f}\` takes ${touched} with \`&mut\`)`, .None => String.new()), String.new());
   at := _refused_at(body, facts, entry, access);
   handle_note := if(_below_handle(body, l.place), String.from(" (a borrow below a `Box`, an `Rc` or an `Arc` holds the whole handle)"), String.new());
   holder := match(
@@ -857,7 +865,7 @@ _conflict :: (
     .None => {
       // Only the caller holds it.
       through := if(named.is_empty(), String.from("the caller"), `the caller, through ${_origin(body, named(usize(0)))}`);
-      mut(d) := _Draft.new(&at, `Cannot ${verb} ${touched} here${taker}: a \`${if(l.is_mut, "&mut", "&")}\` borrow of ${held} was stored where ${through} can still use it, so ${held} stays borrowed to the end of this function${handle_note}.`);
+      mut(d) := _Draft.new(&at, `Cannot ${verb} ${touched} here: a \`${if(l.is_mut, "&mut", "&")}\` borrow of ${held} was stored where ${through} can still use it, so ${held} stays borrowed to the end of this function${handle_note}${taker}.`);
       d.note(&_at(body, l.stmt), `${held} is borrowed here${_earlier(l.stmt, s)}:`);
       d.repair(`make this access before the borrow is stored, or store an owned copy (\`.clone()\`)`);
       return(d);
@@ -869,7 +877,7 @@ _conflict :: (
     `a \`&mut\` borrow is exclusive: while it is live, ${held}, the places inside it and the places containing it are reached only through ${who}`,
     `a \`&\` borrow freezes its place: while it is live, ${held}, the places inside it and the places containing it are not written or moved`
   );
-  mut(d) := _Draft.new(&at, `Cannot ${verb} ${touched} here${taker}: ${who} borrows ${held} with ${_mode(l.is_mut)} and is still live, and ${rule}${handle_note}.`);
+  mut(d) := _Draft.new(&at, `Cannot ${verb} ${touched} here: ${who} borrows ${held} with ${_mode(l.is_mut)} and is still live, and ${rule}${handle_note}${taker}.`);
   _note_way(&mut d, body, facts, trail, loan, holder.local, s);
   _note_use(&mut d, body, &holder, s, ", so it is live at the access");
   _note_elided_result(&mut d, body, facts, trail, loan, holder.local, s);
@@ -1287,31 +1295,41 @@ _lent :: (fn(body : &Body, entry : &Entry, requires(usize(entry.stmt) < body.stm
 _code_constant :: (fn(code : Code) -> &(str, static))(
   match(code, .E0910 => E_BORROW_CONFLICT, .E0911 => E_LOCAL_BORROW_CONFLICT, .E0912 => E_LOCAL_BORROW_ESCAPES, .E0923 => E_ORIGIN_MISMATCH, .E0942 => E_LIVE_ACROSS_YIELD)
 );
-/// The error of `entry`, a rejection of `body` by the solver: `cause` is what
-/// the solver had in its hands and `trail` how the loans moved. The graph
-/// and the facts are the body's own.
+/// The error of `entry`, a rejection of `body` by the solver, with `trail`,
+/// how the loans moved. The graph and the facts are the body's own. An entry
+/// that says no cause is one no solve of the pass reports.
 explain :: (
-  fn(body : &Body, graph : &Graph, facts : &Facts, trail : &Trail, entry : &Entry, cause : &Cause, requires((usize(entry.stmt) < body.stmts.len()) && (graph.succ_first.len() == (body.stmts.len() + usize(1)))), ensures(!err.diagnostics.is_empty())) -> (err : YoError)
+  fn(body : &Body, graph : &Graph, facts : &Facts, trail : &Trail, entry : &Entry, requires((usize(entry.stmt) < body.stmts.len()) && (graph.succ_first.len() == (body.stmts.len() + usize(1)))), ensures(!err.diagnostics.is_empty())) -> (err : YoError)
 )({
-  (d : _Draft) = match(
-    cause,
-    .Conflict(loan, access, holders, named) => cond(
-      ((entry.rule == Rule.Rule3) || (entry.rule == Rule.Rule4) || (entry.rule == Rule.G6)) => _across(body, graph, facts, trail, entry, loan.*, holders),
-      (entry.code == Code.E0910) => _operands(body, graph, facts, entry, loan.*, access, holders),
-      true => match(
-        entry.ends,
-        .Some(ends) => _outlived(body, graph, facts, trail, entry, ends, loan.*, holders),
-        .None => _conflict(body, graph, facts, trail, entry, loan.*, access, holders, named)
+  mut(at) := entry.clone();
+  d := match(
+    &entry.why,
+    .Some(why) => {
+      // The cause belongs to the statement; another statement of the line may
+      // have lent the entry its rule.
+      at.rule = why.rule;
+      match(
+        &why.cause,
+        .Conflict(loan, access, holders, named) => cond(
+          ((why.rule == Rule.Rule3) || (why.rule == Rule.Rule4) || (why.rule == Rule.G6)) => _across(body, graph, facts, trail, &at, loan.*, holders),
+          (entry.code == Code.E0910) => _operands(body, graph, facts, &at, loan.*, access, holders),
+          true => match(
+            entry.ends,
+            .Some(ends) => _outlived(body, graph, facts, trail, &at, ends, loan.*, holders),
+            .None => _conflict(body, graph, facts, trail, &at, loan.*, access, holders, named)
+          )
+        ),
+        .Refused(what, by) => match(
+          what.*,
+          .Loan(id) => if(entry.code == Code.E0912, _escapes(body, facts, &at, id), _mismatch(body, facts, &at, what.*, by.*)),
+          .Origin(_) => _mismatch(body, facts, &at, what.*, by.*)
+        ),
+        .Joined(a, b) => _joined(body, facts, &at, a.*, b.*),
+        .Lent(_) => _lent(body, &at),
+        .Carried(_, holders) => _carried(body, graph, &at, holders)
       )
-    ),
-    .Refused(what, by) => match(
-      what.*,
-      .Loan(id) => if(entry.code == Code.E0912, _escapes(body, facts, entry, id), _mismatch(body, facts, entry, what.*, by.*)),
-      .Origin(_) => _mismatch(body, facts, entry, what.*, by.*)
-    ),
-    .Joined(a, b) => _joined(body, facts, entry, a.*, b.*),
-    .Lent(_) => _lent(body, entry),
-    .Carried(_, holders) => _carried(body, graph, entry, holders)
+    },
+    .None => _Draft.new(&_at(body, entry.stmt), String.from("The borrow checker refuses this, and says no reason: this is a fault of the compiler."))
   );
   with_code(&format_error_messages_with_help(&d.entries, &d.help), _code_constant(entry.code))
 });

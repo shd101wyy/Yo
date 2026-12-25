@@ -60,7 +60,8 @@
 { validate, report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
 { report_body, drop_lines } :: import("../loans/report.yo");
-{ borrow_facts_on, loan_body_set_pass } :: import("../loans/rejections.yo");
+{ decide } :: import("../loans/decide.yo");
+{ borrow_facts_on, pass_decides, loan_errors_add, loan_body_set_pass } :: import("../loans/rejections.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
 { YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
@@ -1092,6 +1093,10 @@ _names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (get_all_so
 /// an agreement, and with no line it would read as one. `skip:open` has
 /// none: an open body is judged at each of its instances.
 _give_half :: (fn(root : &AstExpr, loans : &Option(String), text : String, rejects : bool, detail : &Option(String), ensures(g_counted > old(g_counted))) -> unit)({
+  if(pass_decides(), {
+    _no_verdict(root, &text);
+    return(());
+  });
   word := cond(
     rejects => String.from("pass: reject"),
     text.starts_with("pass=skip:") => `pass: ${text.substring(usize(5), text.len())}`,
@@ -1107,6 +1112,12 @@ _give_half :: (fn(root : &AstExpr, loans : &Option(String), text : String, rejec
       eprintln(`[loan-pass-only] ${_key_text(root)} ${text}`);
     });
   });
+});
+/// The pass decides and has no verdict on the body rooted at `root`: said on
+/// stderr, since the checker's rejections of the body were dropped.
+_no_verdict :: (fn(root : &AstExpr, why : &String, ensures(g_counted > old(g_counted))) -> unit)({
+  _count(String.from("pass: no verdict"));
+  eprintln(`[loan-facts] no verdict on ${_key_text(root)}: ${why}`);
 });
 /// Under what a built body whose locals are not closed is counted:
 /// "skipped: abstract trial" when a local's type names an open type
@@ -1199,7 +1210,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
         .Some(b) => b,
         .None => {
           _count(String.from("skipped: abstract trial"));
-          if(borrow_facts_on(), {
+          if(borrow_facts_on() && !pass_decides(), {
             _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None);
           });
           return(());
@@ -1224,7 +1235,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
       cond(
         trial => {
           _count(String.from("skipped: abstract trial"));
-          if(borrow_facts_on(), {
+          if(borrow_facts_on() && !pass_decides(), {
             _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None);
           });
         },
@@ -1259,10 +1270,18 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
             return(());
           });
           _count(String.from("lowered"));
-          if(borrow_facts_on(), {
-            half := report_body(&built.body, .Some(ctor_origin_param_names));
-            _give_half(&spec.root, loans, half.text.clone(), half.rejects, &half.detail);
-          });
+          cond(
+            pass_decides() => match(
+              decide(&built.body, .Some(ctor_origin_param_names)),
+              .Ok(errors) => loan_errors_add(errors),
+              .Err(why) => _no_verdict(&spec.root, &why)
+            ),
+            borrow_facts_on() => {
+              half := report_body(&built.body, .Some(ctor_origin_param_names));
+              _give_half(&spec.root, loans, half.text.clone(), half.rejects, &half.detail);
+            },
+            true => ()
+          );
           if(g_drop_lines, {
             eprint(&drop_lines(&built.body));
           });
@@ -1478,7 +1497,7 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   });
   // The argument of a `comptime_expect_error`: the error it expects may be
   // raised after this body ended (a body's type against its result).
-  if(propagate_def_time_errors(), {
+  if(propagate_def_time_errors() && !pass_decides(), {
     _count(String.from("skipped: expected error"));
     return(());
   });
