@@ -122,7 +122,7 @@ comptime_expect_error(
     h = Rec(s : String.from("other"), n : i32(100));
     n.* = i32(42);
   }),
-  "Cannot write `h` here"
+  "Cannot move `h` here: `n` borrows `h.n` with `&mut` and is still live"
 );
 test("inout binding through an intermediate record hop writes the innermost field", {
   mut(o) := RecOuter(inner : Rec(s : String.from("in"), n : i32(5)), tag : i32(0));
@@ -139,9 +139,9 @@ comptime_expect_error(
     mut(o) := RecOuter(inner : Rec(s : String.from("in"), n : i32(5)), tag : i32(0));
     n := &mut o.inner.n;
     o.inner = Rec(s : String.from("replaced"), n : i32(0));
-    n = i32(77);
+    n.* = i32(77);
   }),
-  "Cannot write `o.inner` here"
+  "Cannot move `o.inner` here: `n` borrows `o.inner.n` with `&mut` and is still live"
 );
 test("inout binding to a field of a module-level value", {
   n := &mut g_rec.n;
@@ -238,9 +238,9 @@ comptime_expect_error(
     mut(s) := String.from("a");
     r := &mut s;
     _h := Rec(s : s, n : i32(1));
-    r = String.from("b");
+    r.* = String.from("b");
   }),
-  "Cannot read `s` here"
+  "Cannot move `s` here: `r` borrows `s` with `&mut` and is still live"
 );
 
 // --- Rejected shapes ------------------------------------------------------
@@ -369,7 +369,7 @@ comptime_expect_error(
     y.* = i32(2);
     return(y);
   }),
-  "Cannot return the local borrow `y`"
+  "reading the value it refers to is spelled `y.*`"
 );
 comptime_expect_error(
   returning_a_struct_field_binding_rejected :: (fn() -> i32)({
@@ -378,7 +378,7 @@ comptime_expect_error(
     px.* = i32(10);
     return(px);
   }),
-  "Cannot return the local borrow `px`"
+  "reading the value it refers to is spelled `px.*`"
 );
 comptime_expect_error(
   returning_an_rc_binding_rejected :: (fn() -> String)({
@@ -387,7 +387,7 @@ comptime_expect_error(
     r.push_str("!");
     return(r);
   }),
-  "Cannot return the local borrow `r`"
+  "reading the value it refers to is spelled `r.*`"
 );
 ret_scalar :: (fn() -> i32)({
   mut(x) := i32(1);

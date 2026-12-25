@@ -161,16 +161,17 @@ test("a mut holder of a named origin struct is reassignable", {
   h = RrCounted(x)(r : g.r, n : g.n);
   assert(h.n == i32(2), "reassigned from another holder's parts");
 });
-comptime_expect_error(
-  rr_holder_still_freezes :: (fn() -> unit)({
-    mut(x) := i32(1);
-    mut(h) := RrCounted(x)(r : &x, n : i32(0));
-    rr_bump(&mut h);
-    x = i32(2);
-    h.n = i32(3);
-  }),
-  "`h` borrows `x` with `&` and is still live"
-);
+// Nothing reads `h.r` after the write of `x`: the lend is over, and `h.n` is `h`'s own.
+rr_holder_whose_lend_is_over :: (fn() -> unit)({
+  mut(x) := i32(1);
+  mut(h) := RrCounted(x)(r : &x, n : i32(0));
+  rr_bump(&mut h);
+  x = i32(2);
+  h.n = i32(3);
+});
+test("a holder's own field may be written after its lent place", {
+  rr_holder_whose_lend_is_over();
+});
 // `.*` on a projection CALL's result is the reference's deref: the call
 // itself, a place of the referent's type (decision 24), read, compared and
 // written in place. A referent that `.*` reads through (`Box`, `Rc`, a
@@ -289,7 +290,7 @@ comptime_expect_error(
     y := i32(2);
     g = RrDropG(&i32)(t : &y);
   }),
-  "is dropped first (bindings drop in reverse declaration order)"
+  "Cannot keep a reference to `y` in `g`"
 );
 comptime_expect_error(
   rr_drop_holder_inner_root :: (fn() -> unit)({
@@ -300,7 +301,7 @@ comptime_expect_error(
       g = RrDropG(&i32)(t : &y);
     };
   }),
-  "is live to its drop at the end of its own block"
+  "Cannot keep a reference to `y` in `g`: `y` ends with its block"
 );
 comptime_expect_error(
   rr_drop_holder_inner_root_maybe_back :: (fn(c : bool) -> unit)({
@@ -314,7 +315,7 @@ comptime_expect_error(
       });
     };
   }),
-  "is live to its drop at the end of its own block"
+  "Cannot keep a reference to `y` in `g`: `y` ends with its block"
 );
 test("a user-Drop holder re-pointed at an inner-block root and back before the block ends", {
   x := i32(1);
@@ -396,7 +397,7 @@ comptime_expect_error(
     h := rr_tmp_mk(&rr_tmp_make());
     _ := h.r.*;
   }),
-  "a temporary that ends with this statement, while `h` lives on"
+  "Cannot keep a reference into the result of `rr_tmp_make(...)` in `h`: the value this borrows is a temporary that ends with its statement"
 );
 comptime_expect_error(
   rr_tmp_stored :: (fn() -> unit)({
@@ -405,11 +406,11 @@ comptime_expect_error(
     h = rr_tmp_mk(&rr_tmp_make());
     _ := h.r.*;
   }),
-  "Cannot store a reference into `rr_tmp_make()` in `h` here"
+  "Cannot keep a reference into the result of `rr_tmp_make(...)` in `h`: the value this borrows is a temporary that ends with its statement"
 );
 comptime_expect_error(
   rr_tmp_returned :: (fn(y : &i32) -> RrTmpH(y))(rr_tmp_mk(&rr_tmp_make())),
-  "it is a temporary of this statement"
+  "Cannot return a value holding a reference to the result of `rr_tmp_make(...)`"
 );
 comptime_expect_error(
   rr_tmp_projection_off_guard :: (fn() -> unit)({
@@ -417,7 +418,7 @@ comptime_expect_error(
     r := c.borrow().get();
     _ := r.*;
   }),
-  "which is a temporary that ends with this statement"
+  "Cannot keep a reference into the result of `borrow(...)` in `r`: the value this borrows is a temporary that ends with its statement"
 );
 test("a temporary lent within its statement, and a bound guard's projection", {
   assert(rr_tmp_mk(&rr_tmp_make()).r.* == i32(7), "read inside the statement");
@@ -477,7 +478,7 @@ comptime_expect_error(
     mut(q) := RrPair(a : i32(1), b : i32(2));
     &mut rr_first_mut(&mut q).*
   }),
-  "`q` is a local: its storage ends with the call"
+  "Cannot return a value holding a reference to `q`: `q` is a local of this function, whose storage ends with the call"
 );
 // O-4: a holder with a user `Drop` that is MOVED out runs its drop in its new
 // owner, so its live range ends with the statement that moves it
@@ -502,17 +503,20 @@ test("a moved user-Drop holder frees its root at the move", {
   s.b = i32(7);
   assert(s.b == i32(7), "the root is writable again");
 });
-comptime_expect_error(
-  rr_drop_holder_maybe_moved :: (fn(c : bool) -> unit)({
-    mut(s) := RrSlots(a : i32(0), b : i32(0));
-    e := RrEntry(s)(m : &mut s);
-    if(c, {
-      e.rr_finish();
-    });
-    _ := s.a;
-  }),
-  "`e` borrows `s` with `&mut` and is still live"
-);
+// A holder that one arm moves is dropped at the end of the other arm, so its
+// borrow is over after the `if` on both paths.
+rr_drop_holder_maybe_moved :: (fn(c : bool) -> i32)({
+  mut(s) := RrSlots(a : i32(0), b : i32(0));
+  e := RrEntry(s)(m : &mut s);
+  if(c, {
+    e.rr_finish();
+  });
+  s.a
+});
+test("a user-Drop holder moved in one arm frees its root after the `if`", {
+  assert(rr_drop_holder_maybe_moved(true) == i32(-1), "dropped inside the call");
+  assert(rr_drop_holder_maybe_moved(false) == i32(-1), "dropped at the end of the other arm");
+});
 
 // A scalar field read through a local borrow is a copy of the field, not the
 // borrow: `{ v := r.as_ref(); v.m }` returns the `i32`
@@ -537,7 +541,7 @@ comptime_expect_error(
     v := r.as_ref();
     v
   }),
-  "Cannot return the local borrow `v`"
+  "`v` is a reference (`&RrS`)"
 );
 
 // The move can sit in a `match` scrutinee or a `cond`'s first condition: both
@@ -612,7 +616,7 @@ comptime_expect_error(
     r := &c.v;
     r
   }),
-  "`c` is a local: its storage ends with the call"
+  "Cannot return a value holding a reference to `c.v`: `c` is a local of this function, whose storage ends with the call"
 );
 // A `.*` on an OWNING handle (`Box`, `Rc`, `Arc`) is a field step, not a way
 // out of the frame (REFERENCES_AND_ORIGINS.md O3's return rule, made precise
@@ -627,44 +631,44 @@ comptime_expect_error(
     b := Box.new(String.from("b"));
     &b.*
   }),
-  "`b` is a local: its storage ends with the call"
+  "Cannot return a value holding a reference to `b.*`: `b` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   rr_owning_local_box_return :: (fn(a : &String) -> &String)({
     b := Box.new(String.from("b"));
     return(&b.*);
   }),
-  "`b` is a local: its storage ends with the call"
+  "Cannot return a value holding a reference to `b.*`: `b` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   rr_owning_local_box_mut :: (fn(a : &mut String) -> &mut String)({
     mut(b) := Box.new(String.from("b"));
     &mut b.*
   }),
-  "`b` is a local: its storage ends with the call"
+  "Cannot return a value holding a reference to `b.*`: `b` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   rr_owning_local_rc :: (fn(a : &String) -> &String)({
     h := Rc.new(RrHandled(s : String.from("h")));
     &h.*.s
   }),
-  "`h` is a local: its storage ends with the call"
+  "Cannot return a value holding a reference to `h.*.s`: `h` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   rr_owning_byvalue_rc_star :: (fn(h : Rc(RrHandled)) -> &String)(&h.*.s),
-  "`h` is a by-value parameter: its storage ends with the call"
+  "Cannot return a value holding a reference to `h.*.s`: `h` is a by-value parameter, whose storage is this function's own and ends with the call"
 );
 comptime_expect_error(
   rr_owning_byvalue_box :: (fn(b : Box(RrHandled)) -> &String)(&b.*.s),
-  "`b` is a by-value parameter: its storage ends with the call"
+  "Cannot return a value holding a reference to `b.*.s`: `b` is a by-value parameter, whose storage is this function's own and ends with the call"
 );
 comptime_expect_error(
   rr_owning_byvalue_arc :: (fn(a : Arc(i32)) -> &i32)(&a.*),
-  "`a` is a by-value parameter: its storage ends with the call"
+  "Cannot return a value holding a reference to `a.*`: `a` is a by-value parameter, whose storage is this function's own and ends with the call"
 );
 comptime_expect_error(
   impl(RrHandleW, rr_owning_self_field : (fn(self : Self) -> &String)(&self.h.*.s)),
-  "`self` is a by-value parameter: its storage ends with the call"
+  "Cannot return a value holding a reference to `self.h.*.s`: `self` is a by-value parameter, whose storage is this function's own and ends with the call"
 );
 rr_owning_ref_box :: (fn(b : &Box(String)) -> &String)(&b.*.*);
 rr_owning_ref_rc :: (fn(h : &Rc(RrHandled)) -> &String)(&h.*.*.s);
@@ -720,11 +724,11 @@ test("a bare reference binding is a result leaf", {
 // `&b.*` gives.
 comptime_expect_error(
   rr_res_origin_bare :: (fn(a : &i32, b : &i32) -> &(i32, a))(b),
-  "which that origin does not name"
+  "Cannot return a value that holds the origin of `b`"
 );
 comptime_expect_error(
   rr_res_origin_lend :: (fn(a : &i32, b : &i32) -> &(i32, a))(&b.*),
-  "which that origin does not name"
+  "Cannot return a value that holds the origin of `b`"
 );
 // The caller's loan is the parameter's: a write to the lent place while the
 // result is live is E0911.

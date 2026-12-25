@@ -495,7 +495,7 @@ comptime_expect_error(
     };
     _n := r.y;
   }),
-  "Cannot store a reference to `q` in `r` here"
+  "Cannot keep a reference to `q` in `r`: `q` ends with its block"
 );
 comptime_expect_error(
   bs_repoint_mode_mismatch :: (fn() -> unit)({
@@ -526,18 +526,19 @@ comptime_expect_error(
   }),
   "Cannot re-point `a`: it is a reference parameter"
 );
-// `m = f(m)` for `&mut` re-points to a result derived from `m`'s target: E0911,
-// as the two-statement `t := f(m); m = t;` is (BORROW_CHECKER_COMPLETENESS P1b-2).
+// `m = f(m)` for `&mut` re-points to a result derived from `m`'s target: the
+// old `m` ends with the assignment, so nothing is borrowed twice.
 bs_ra_step_mut :: (fn(n : &mut Point) -> &mut Point)(n);
-comptime_expect_error(
-  bs_repoint_mut_self_derived :: (fn() -> unit)({
-    mut(p) := Point(x : i32(1), y : i32(10));
-    mut(m) := &mut p;
-    m = bs_ra_step_mut(m);
-    m.y = i32(2);
-  }),
-  "Cannot re-point `m` to `bs_ra_step_mut(m)`"
-);
+bs_repoint_mut_self_derived :: (fn() -> i32)({
+  mut(p) := Point(x : i32(1), y : i32(10));
+  mut(m) := &mut p;
+  m = bs_ra_step_mut(m);
+  m.y = i32(2);
+  p.y
+});
+test("`m = f(m)` re-points a `&mut` binding to what `f` gives back", {
+  assert(bs_repoint_mut_self_derived() == i32(2), "the write went through the re-pointed binding");
+});
 
 // --- Capture lists ------------------------------------------------------------
 test("capture list `{ y : &y, z : &mut z }` and the puns `{ &y, &mut z }`", {
@@ -697,16 +698,16 @@ test("a `mut` holder of a `&` reference is lent `&mut`", {
   bs_store(&mut slot, &x);
   assert(match(slot, .Some(r) => (r.* == i32(4)), .None => false), "slot holds `&x`");
 });
-// O3-3: the `&mut` argument fixes `r` to `x` (an origin under a `&mut`
-// pointee is invariant), so `&y` does not widen it (E0923).
+// The written type of `slot` bounds what it may hold to places of `x`, and `&mut`
+// fixes `r` to that bound, so `&y` does not widen it (E0923).
 comptime_expect_error(
   bs_store_widen :: (fn() -> unit)({
     x := i32(1);
-    mut(slot) := Option(&(i32, x)).None;
+    (mut(slot) : Option(&(i32, x))) = .None;
     y := i32(2);
     bs_store(&mut slot, &y);
   }),
-  "an origin reached through a `&mut` pointee or under an `UnsafeCell` is invariant"
+  "Cannot let `bs_store` keep a value that holds a reference to `y`"
 );
 // A call's result type names its callee's parameter (`-> BsH(a)`): the value
 // holds what the argument lent, never a caller binding that happens to be
@@ -735,7 +736,7 @@ comptime_expect_error(
     };
     _ := slot.is_some();
   }),
-  "an origin reached through a `&mut` pointee or under an `UnsafeCell` is invariant"
+  "Cannot keep a reference to `y` in `slot`: `y` ends with its block"
 );
 // A tuple literal's element `&place` / `&mut place` is a lend, as a struct
 // constructor's reference field is (decision 43 step 3, T9): the element
@@ -831,7 +832,7 @@ comptime_expect_error(
     };
     _ := slot.is_some();
   }),
-  "Cannot store a reference to `x2` in `slot` here"
+  "Cannot keep a reference to `x2` in `slot`: `x2` ends with its block"
 );
 // A lend at a parameter typed by a binder is judged at the slot the call
 // solved before its arguments, not at the declared slot (VERDICTS-90 R3): a

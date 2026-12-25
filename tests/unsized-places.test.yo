@@ -217,7 +217,7 @@ test("a static field read through a reference is a static argument", {
 // diagnostic names the parameter and its declared type.
 comptime_expect_error(
   _up_static_len_of_param :: (fn(t : &str) -> usize)(_up_static_len(t)),
-  "Cannot keep this value in `bytes`: its type is declared over the empty origin `static` (`&(str, static)`)"
+  "Cannot let `_up_static_len` keep a value that holds the origin of `t`: the type there is declared over the empty origin `static`"
 );
 // A generic container's method types `v : T` from the argument, so the
 // receiver's type argument spelled over `static` is what judges a stored
@@ -241,7 +241,7 @@ comptime_expect_error(
     b.put(&x);
     b
   }),
-  "declared over the empty origin `static`"
+  "Cannot return a value holding a reference to `x`: `x` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   _up_static_box_put_bound_ref :: (fn() -> _UpBox1(&(_UpX, static)))({
@@ -251,7 +251,7 @@ comptime_expect_error(
     b.put(r);
     b
   }),
-  "declared over the empty origin `static`"
+  "Cannot return a value holding a reference to `x`: `x` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   _up_static_box_put_inner_block :: (fn() -> unit)({
@@ -262,7 +262,7 @@ comptime_expect_error(
     };
     _ := b;
   }),
-  "declared over the empty origin `static`"
+  "Cannot keep a reference to `x` in `b`: `x` ends with its block"
 );
 comptime_expect_error(
   _up_static_holder_field_put :: (fn() -> _UpBoxHolder)({
@@ -271,7 +271,7 @@ comptime_expect_error(
     h.inner.put(&x);
     h
   }),
-  "declared over the empty origin `static`"
+  "Cannot let `put` keep a reference to `x`: what it stores it in outlives this call, while `x` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   _up_static_list_push_local :: (fn() -> ArrayList(&(_UpX, static)))({
@@ -280,7 +280,7 @@ comptime_expect_error(
     xs.push(&x);
     xs
   }),
-  "declared over the empty origin `static`"
+  "Cannot return a value holding a reference to `x`: `x` is a local of this function, whose storage ends with the call"
 );
 // The elided-origin instance keeps its flow check when the static one
 // specialized `put` first: its `self` slot is the static instance's, which
@@ -295,7 +295,7 @@ comptime_expect_error(
     };
     _ := b;
   }),
-  "Cannot store a reference to `x` in `b` here"
+  "Cannot keep a reference to `x` in `b`: `x` ends with its block"
 );
 // A method result is typed by the receiver's own instance, not by whichever
 // instance looked the method up first: `_UpBox1(&_UpX).get()` is no static
@@ -311,7 +311,7 @@ comptime_expect_error(
     k.r = b.get();
     _ := k;
   }),
-  "declared over the empty origin `static`"
+  "Cannot keep a reference to `x` in `k`: its type says it outlives this call, while `x` is a local of this function, whose storage ends with the call"
 );
 // The instance that specializes the method first does not decide: the
 // elided-origin instance's `put` runs first here, then the static one's.
@@ -330,12 +330,12 @@ comptime_expect_error(
     x := _UpX(n : i32(1));
     mut(e) := _UpBox2(&_UpX)(v : .None);
     e.put(&x);
-    mut(b) := _UpBox2(&(_UpX, static))(v : .None);
+    (mut(b) : _UpBox2(&(_UpX, static))) = _UpBox2(&(_UpX, static))(v : .None);
     b.put(&x);
     _ := e;
     _ := b;
   }),
-  "declared over the empty origin `static`"
+  "Cannot let `put` keep a reference to `x`"
 );
 test("a generic container over a static reference stores static values", {
   mut(b) := _UpBox1(&(_UpX, static))(v : .None);

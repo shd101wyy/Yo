@@ -208,13 +208,25 @@ comptime_expect_error(
   ),
   "is a `&` borrow, which is read-only"
 );
-// The same field behind one pointer, lent `&mut` twice, still overlaps.
-_raw_two :: (fn(x : &mut ArrayList(i32), y : &mut ArrayList(i32)) -> unit)(());
+// A place behind a raw pointer has no owner the checker holds, so two `&mut` of
+// the same field are the author's promise at `unsafe(...)`.
+_raw_two :: (fn(x : &mut ArrayList(i32), y : &mut ArrayList(i32)) -> unit)({
+  x.push(i32(1));
+  y.push(i32(2));
+});
+test("the same field behind one raw pointer may be lent `&mut` twice", {
+  mut(s) := _RawS(a : ArrayList(ArrayList(i32)).new(), b : ArrayList(i32).new());
+  p := unsafe(addr_of(s));
+  unsafe(_raw_two(&mut p.*.b, &mut p.*.b));
+  assert(s.b.len() == usize(2), "both pushes reached the list");
+});
+// The same two borrows of a place the checker does follow overlap.
 comptime_expect_error(
-  _raw_same_field_twice :: (fn(p : *_RawS) -> unit)(
-    unsafe(_raw_two(&mut p.*.b, &mut p.*.b))
-  ),
-  "which an earlier argument of the same call lends to it"
+  _owned_same_field_twice :: (fn() -> unit)({
+    mut(s) := _RawS(a : ArrayList(ArrayList(i32)).new(), b : ArrayList(i32).new());
+    _raw_two(&mut s.b, &mut s.b);
+  }),
+  "another argument of the same call to `_raw_two` borrows `s.b` with `&mut`"
 );
 // What a wrap admits is read from the text, so nothing after it is inside it:
 // not in the same expression, and not after a wrap whose operand fails.

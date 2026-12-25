@@ -243,7 +243,7 @@ Its callers wrap the call too, because its signature takes raw pointers: `unsafe
 
 **The region is what is written between the parentheses.** A caller's `unsafe(...)` never admits a raw operation in the body of the function it calls, a generic one included. A function whose body contains `unsafe(...)` is an *unsafe function*: `yo unsafe-report` lists it, and its contract is checked at run time.
 
-`unsafe(...)` does not turn the borrow checker off. A reference made through a raw pointer (`x := unsafe(&mut p.*)`) is not tracked, since the pointer has no owner the checker could hold. Every other reference is checked as in any code: a reborrow through a reference (`r := &a.*`, `r := &mut a.*`, `r := &a.*.field`) borrows `a`, and a write through `a` while `r` is live is E0911.
+`unsafe(...)` does not turn the borrow checker off. A reference made through a raw pointer (`x := unsafe(&mut p.*)`) is not tracked, since the pointer has no owner the checker could hold. Two `&mut` references to one place made from one pointer, `f(unsafe(&mut p.*.b), unsafe(&mut p.*.b))`, are accepted too: that they are never used as if each were the only one is part of what `unsafe(...)` promises. Every other reference is checked as in any code: a reborrow through a reference (`r := &a.*`, `r := &mut a.*`, `r := &a.*.field`) borrows `a`, and a write through `a` while `r` is live is E0911.
 
 `pragma(Pragma.AllowUnsafe);`, which older files declare on their first line, is accepted and decides nothing.
 

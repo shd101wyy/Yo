@@ -640,7 +640,7 @@ comptime_expect_error(
     h := store.put_ref(String.from("hello").as_str());
     assert(h.r.len() > usize(0), "reads a dropped temporary");
   }),
-  "a temporary that ends with this statement"
+  "Cannot keep a reference into the result of `from(...)` in `h`: the value this borrows is a temporary that ends with its statement"
 );
 comptime_expect_error(
   uc_u_after_another_arg :: (fn() -> unit)({
@@ -680,7 +680,7 @@ comptime_expect_error(
     t := String.from("hello");
     a.put(_UcH(r : t.as_str()))
   }),
-  "points into `t`, a local: its storage ends with the call"
+  "Cannot return a value holding a reference to `t`: `t` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   uc_u_forwarder_caller :: (fn() -> unit)({
@@ -720,7 +720,7 @@ comptime_expect_error(
     a.push_str("0123456789");
     assert(b.r.len() > usize(0), "reads `a`'s old buffer");
   }),
-  "`b` borrows `a` with `&` and is still live"
+  "Cannot write `a.*` here: `b` borrows `a.*` with `&` and is still live"
 );
 test("U: a stored argument is held while the result lives, and released at its last use", {
   store := _UcStore.new();
@@ -762,7 +762,7 @@ comptime_expect_error(
     a.val = i64(99);
     match(last, .Some(r) => assert(r.val == i64(1), "a `&` observed a write"), .None => ());
   }),
-  "a `&` reborrow through `a` was stored"
+  "Cannot write `a.val` here: `last` borrows `a.*` with `&` and is still live"
 );
 comptime_expect_error(
   uc_p_stored_mut_reborrow :: (fn() -> unit)({
@@ -773,7 +773,7 @@ comptime_expect_error(
     a.val = i64(99);
     match(last, .Some(r) => assert(r.val == i64(1), "two `&mut` to one place"), .None => ());
   }),
-  "a `&mut` reborrow through `a` was stored"
+  "Cannot write `a.val` here: `last` borrows `a.*` with `&mut` and is still live"
 );
 comptime_expect_error(
   uc_p_link_in_a_second_handle :: (fn() -> unit)({
@@ -800,7 +800,7 @@ comptime_expect_error(
     a.val = i64(99);
     assert(f() == i64(1), "the capture observed a write");
   }),
-  "`f` borrows `a` with `&` and is still live"
+  "Cannot write `a.val` here: `f` borrows `a.*` with `&` and is still live"
 );
 comptime_expect_error(
   uc_p_handle_before_a_loop :: (fn() -> unit)({
@@ -815,7 +815,7 @@ comptime_expect_error(
       i = (i + i64(1));
     });
   }),
-  "a `&` reborrow through `a` was stored"
+  "Cannot write `a.val` here: `last` borrows `a.*` with `&` and is still live"
 );
 comptime_expect_error(
   uc_p_plain_mut_binding :: (fn() -> unit)({
@@ -826,7 +826,7 @@ comptime_expect_error(
     a.val = i64(99);
     match(last, .Some(r) => assert(r.val == i64(1), "a `&` observed a write"), .None => ());
   }),
-  "a `&` reborrow through `a` was stored"
+  "Cannot write `a.val` here: `last` borrows `a.*` with `&` and is still live"
 );
 comptime_expect_error(
   uc_p_plain_mut_binding_call :: (fn() -> unit)({
@@ -837,7 +837,7 @@ comptime_expect_error(
     a.push_str("0123456789");
     match(last, .Some(r) => assert(r.len() > usize(0), "reads `x`'s old buffer"), .None => ());
   }),
-  "a `&` reborrow through `a` was stored"
+  "Cannot write `a.*` here: `last` borrows `a.*` with `&` and is still live"
 );
 // Writes through a handle and a `&mut` lend of it to a storing callee were
 // judged before rules U and P: rows that keep them.

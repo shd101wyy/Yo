@@ -289,7 +289,7 @@ comptime_expect_error(
     mut(x) := i32(1);
     y := &mut x;
     _v := x;
-    y = i32(2);
+    y.* = i32(2);
   }),
   "Cannot read `x` here"
 );
@@ -298,7 +298,7 @@ comptime_expect_error(
     mut(p) := Point(x : i32(1), y : i32(2));
     a := &mut p.x;
     p = Point(x : i32(3), y : i32(4));
-    a = i32(5);
+    a.* = i32(5);
   }),
   "Cannot write `p` here"
 );
@@ -316,17 +316,17 @@ comptime_expect_error(
     mut(x) := i32(1);
     a := &mut x;
     b := &mut x;
-    b = i32(2);
-    a = i32(3);
+    b.* = i32(2);
+    a.* = i32(3);
   }),
-  "Cannot read `x` here"
+  "Cannot borrow with `&mut` `x` here: `a` borrows `x` with `&mut` and is still live"
 );
 comptime_expect_error(
   mut_borrow_under_a_live_imm_borrow_rejected :: (fn() -> unit)({
     mut(x) := i32(1);
     a := &x;
     b := &mut x;
-    b = i32(2);
+    b.* = i32(2);
     _v := a;
   }),
   "Cannot borrow with `&mut` `x` here"
@@ -334,7 +334,7 @@ comptime_expect_error(
 comptime_expect_error(
   loop_back_edge_keeps_the_borrow_live :: (fn() -> unit)({
     mut(x) := i32(1);
-    i := i32(0);
+    mut(i) := i32(0);
     y := &mut x;
     while(i < i32(3), {
       y.* = (y.* + i32(1));
@@ -361,7 +361,7 @@ comptime_expect_error(
       i = (i + i32(1));
     });
   }),
-  "Cannot write `s` here: `n` took what `last` held"
+  "Cannot write `s` here: `n` borrows `s` with `&` and is still live"
 );
 comptime_expect_error(
   a_lend_of_a_holder_at_a_loop_head_holds_the_back_edges_store :: (fn() -> unit)({
@@ -376,7 +376,7 @@ comptime_expect_error(
       i = (i + i32(1));
     });
   }),
-  "Cannot write `s` here: `r` took what `last` held"
+  "Cannot write `s` here: `r` borrows `s` with `&` and is still live"
 );
 comptime_expect_error(
   a_join_at_a_loop_head_into_an_outer_holder_holds_the_back_edges_store :: (fn() -> unit)({
@@ -392,7 +392,7 @@ comptime_expect_error(
       i = (i + i32(1));
     });
   }),
-  "Cannot write `s` here: `m` took what `last` held"
+  "Cannot write `s` here: `m` borrows `s` with `&` and is still live"
 );
 comptime_expect_error(
   a_copy_of_a_copy_at_a_loop_head_holds_the_back_edges_store :: (fn() -> unit)({
@@ -408,7 +408,7 @@ comptime_expect_error(
       i = (i + i32(1));
     });
   }),
-  "Cannot write `s` here: `k` took what `n` held"
+  "Cannot write `s` here: `k` borrows `s` with `&` and is still live"
 );
 test("a copy at a loop head used before the write that frees what the back edge brings", {
   mut(s) := String.from("hello");
@@ -430,7 +430,7 @@ comptime_expect_error(
     a := &mut p;
     b := &mut a.x;
     _v := p.y;
-    b = i32(3);
+    b.* = i32(3);
   }),
   "Cannot read `p.y` here"
 );
@@ -439,7 +439,7 @@ comptime_expect_error(
     c := &mut g_count;
     c.* = i32(1);
     noop();
-    c = i32(2);
+    c.* = i32(2);
   }),
   "Cannot call `noop` while `c` is live"
 );
@@ -456,11 +456,11 @@ comptime_expect_error(
     c := &mut g_count;
     c.* = i32(1);
     for(&mut xs, x => {
-      x = i32(2);
+      x.* = i32(2);
     });
-    c = i32(2);
+    c.* = i32(2);
   }),
-  "Cannot call `for` while `c` is live"
+  "Cannot call `into_iter` while `c` is live"
 );
 
 // --- Rejected: re-points (decision 25, plan §8; P1 of BORROW_CHECKER_COMPLETENESS.md §4) ---
@@ -495,7 +495,7 @@ comptime_expect_error(
     };
     _v := (cur.* + i32(1));
   }),
-  "Cannot store a reference to `y` in `cur` here"
+  "Cannot keep a reference to `y` in `cur`: `y` ends with its block"
 );
 comptime_expect_error(
   repoint_to_a_sibling_then_write_it_rejected :: (fn() -> unit)({
@@ -589,24 +589,37 @@ comptime_expect_error(
       cur,
       .Some(n) => {
         d := &cur.*;
-        cur = &mut n.next;
+        cur = &mut n.*.*.next;
         _b := d.is_some();
       },
       .None => ()
     );
   }),
-  "Cannot read `cur.*` here: `n` borrows `cur`"
+  "Cannot read `cur.*` here: `n` borrows `cur` with `&mut` and is still live"
 );
+// `d` borrows `l1.head`, which the re-point of `cur` does not touch.
+repoint_while_a_derived_borrow_outside_an_arm_is_live :: (fn() -> unit)({
+  mut(l1) := List(head : .None);
+  mut(l2) := List(head : .None);
+  cur := &mut l1.head;
+  d := &cur.*;
+  cur = &mut l2.head;
+  _b := d.is_some();
+});
+test("a re-point leaves a borrow taken through the old target alone", {
+  repoint_while_a_derived_borrow_outside_an_arm_is_live();
+});
 comptime_expect_error(
-  repoint_while_a_derived_borrow_outside_an_arm_is_live_rejected :: (fn() -> unit)({
+  the_old_target_stays_frozen_after_a_repoint :: (fn() -> unit)({
     mut(l1) := List(head : .None);
     mut(l2) := List(head : .None);
     cur := &mut l1.head;
     d := &cur.*;
     cur = &mut l2.head;
+    l1.head = .None;
     _b := d.is_some();
   }),
-  "Cannot re-point `cur` here"
+  "Cannot move `l1.head` here: `d` borrows `l1.head` with `&mut` and is still live"
 );
 comptime_expect_error(
   the_declared_place_stays_frozen_mid_walk :: (fn() -> unit)({
@@ -622,7 +635,7 @@ comptime_expect_error(
       );
       l1.head = .None;
     });
-    cur = .None;
+    cur.* = .None;
   }),
   "Cannot write `l1.head` here"
 );
@@ -641,7 +654,7 @@ comptime_expect_error(
     y := &x;
     return(y);
   }),
-  "Cannot return the local borrow `y`"
+  "`y` is a reference (`&i32`)"
 );
 // A FIELD read through a borrow (`y.x`) yields the field's value, a copy of
 // a scalar: it is not the borrow, so returning it is fine
@@ -666,7 +679,7 @@ comptime_expect_error(
     y := &x;
     y
   }),
-  "Cannot return the local borrow `y`"
+  "`y` is a reference (`&i32`)"
 );
 comptime_expect_error(
   a_nested_block_the_body_result_ends_in_yielding_a_borrow_rejected :: (fn() -> i32)({
@@ -677,7 +690,7 @@ comptime_expect_error(
       y
     }
   }),
-  "Cannot return the local borrow `y`"
+  "`y` is a reference (`&i32`)"
 );
 comptime_expect_error(
   a_borrow_declared_in_the_result_block_itself_is_rejected_too :: (fn() -> i32)({
@@ -687,7 +700,7 @@ comptime_expect_error(
       y
     }
   }),
-  "Cannot return the local borrow `y`"
+  "`y` is a reference (`&i32`)"
 );
 comptime_expect_error(
   a_mut_borrow_tail_is_rejected_like_an_imm_one :: (fn() -> i32)({
@@ -695,7 +708,7 @@ comptime_expect_error(
     y := &mut x;
     return(y);
   }),
-  "Cannot return the local borrow `y`"
+  "`y` is a reference (`&mut i32`)"
 );
 comptime_expect_error(
   an_inout_borrow_is_muts_synonym_so_its_return_is_rejected_too :: (fn() -> String)({
@@ -703,7 +716,7 @@ comptime_expect_error(
     r := &mut s;
     return(r);
   }),
-  "Cannot return the local borrow `r`"
+  "`r` is a reference (`&mut String`)"
 );
 // A holder is no borrow: a local bound to a value that carries an origin is
 // returned by its name under the return rule, as the same value written as
@@ -732,7 +745,7 @@ comptime_expect_error(
     h := _LbHolder(r : &mut xs);
     h
   }),
-  "Cannot return a value holding `xs`: the origin names a local of this function"
+  "Cannot return a value holding a reference to `xs`: `xs` is a local of this function, whose storage ends with the call"
 );
 // The way out (the E0912 help): read the value out into an owned local
 // first, or return the value of an operation on the borrow.
@@ -802,7 +815,7 @@ comptime_expect_error(
     (mut(o) : Option(i32)) = .Some(i32(2));
     cur := &mut o;
     probe := o.is_none();
-    f := (fn() -> bool)(cur.is_none());
+    f := (() => cur.is_none());
     f();
     probe;
     ()
@@ -815,7 +828,7 @@ comptime_expect_error(
     cur := &mut flag;
     probe := flag;
     cond(
-      (cur == true) => (),
+      (cur.* == true) => (),
       true => ()
     );
     probe;
@@ -831,7 +844,7 @@ comptime_expect_error(
     other := Option(i32).Some(i32(1));
     match(
       other,
-      (.Some(x) && (cur == true)) => (),
+      (.Some(x) && (cur.* == true)) => (),
       _ => ()
     );
     probe;
@@ -1031,7 +1044,7 @@ comptime_expect_error(
       );
       l1.head = .None;
     });
-    cur = .None;
+    cur.* = .None;
   }),
   "Cannot write `l1.head` here"
 );
@@ -1046,25 +1059,25 @@ comptime_expect_error(
       cur,
       .Some(n) => {
         d := &cur.*;
-        cur = &mut n.next;
+        cur = &mut n.*.*.next;
         _b := d.is_some();
       },
       .None => ()
     );
   }),
-  "Cannot read `cur.*` here: `n` borrows `cur`"
+  "Cannot read `cur.*` here: `n` borrows `cur.*`"
 );
-comptime_expect_error(
-  box_walk_repoint_while_a_derived_borrow_outside_an_arm_is_live_rejected :: (fn() -> unit)({
-    mut(l1) := BList(head : .None);
-    mut(l2) := BList(head : .None);
-    cur := &mut l1.head;
-    d := &cur.*;
-    cur = &mut l2.head;
-    _b := d.is_some();
-  }),
-  "Cannot re-point `cur` here"
-);
+box_walk_repoint_while_a_derived_borrow_outside_an_arm_is_live :: (fn() -> unit)({
+  mut(l1) := BList(head : .None);
+  mut(l2) := BList(head : .None);
+  cur := &mut l1.head;
+  d := &cur.*;
+  cur = &mut l2.head;
+  _b := d.is_some();
+});
+test("a re-point of a box walk leaves a borrow taken through the old target alone", {
+  box_walk_repoint_while_a_derived_borrow_outside_an_arm_is_live();
+});
 // `cur = &mut n.next` reborrows `n` mutably for `cur`'s live range, so `n`
 // is frozen after it (Rust's verdict too).
 comptime_expect_error(

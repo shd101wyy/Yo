@@ -53,7 +53,7 @@ comptime_expect_error(
     s := String.from("abc");
     _h := _SasHolder(name : s.as_str());
   }),
-  "declared over the empty origin `static`"
+  "Cannot keep a reference to `s` in `_h`: its type says it outlives this call, while `s` is a local of this function, whose storage ends with the call"
 );
 _sas_keep :: (fn(p : &(str, static)) -> _SasHolder)(_SasHolder(name : p));
 comptime_expect_error(
@@ -61,14 +61,14 @@ comptime_expect_error(
     s := String.from("abc");
     _h := _sas_keep(&s.*);
   }),
-  "declared over the empty origin `static`"
+  "Cannot keep a reference to `s` in `_h`: its type says it outlives this call, while `s` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   _sas_range_into_static_param :: (fn() -> unit)({
     s := String.from("abc");
     _h := _sas_keep(&s(usize(0) .. usize(2)));
   }),
-  "declared over the empty origin `static`"
+  "Cannot keep a reference to `s` in `_h`: its type says it outlives this call, while `s` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   _sas_deref_typed_static_local :: (fn() -> unit)({
@@ -76,7 +76,7 @@ comptime_expect_error(
     (l : &(str, static)) = &s.*;
     _n := l.len();
   }),
-  "declared over the empty origin `static`"
+  "Cannot keep a reference to `s` in `l`: its type says it outlives this call, while `s` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   _sas_range_typed_static_local :: (fn() -> unit)({
@@ -84,16 +84,35 @@ comptime_expect_error(
     (l : &(str, static)) = &s(usize(0) .. usize(2));
     _n := l.len();
   }),
-  "declared over the empty origin `static`"
+  "Cannot keep a reference to `s` in `l`: its type says it outlives this call, while `s` is a local of this function, whose storage ends with the call"
+);
+// The written origin of a binding is a bound; of the type that `new()` is
+// called on, it is not: `xs` holds the view and may not leave as a `static` list.
+test("a list with no written type holds a view of a local", {
+  s := String.from("abc");
+  mut(xs) := ArrayList(&(str, static)).new();
+  v := s.as_str();
+  xs.push(v);
+  assert(xs(usize(0)).*.len() == usize(3), "the view");
+});
+comptime_expect_error(
+  _sas_as_str_into_written_static_list :: (fn() -> unit)({
+    s := String.from("abc");
+    (mut(xs) : ArrayList(&(str, static))) = ArrayList(&(str, static)).new();
+    v := s.as_str();
+    xs.push(v);
+  }),
+  "Cannot let `push` keep a reference to `s`"
 );
 comptime_expect_error(
-  _sas_as_str_into_static_list :: (fn() -> unit)({
+  _sas_static_list_of_a_local_returned :: (fn() -> ArrayList(&(str, static)))({
     s := String.from("abc");
     mut(xs) := ArrayList(&(str, static)).new();
     v := s.as_str();
     xs.push(v);
+    xs
   }),
-  "declared over the empty origin `static`"
+  "Cannot return a value holding a reference to `s`"
 );
 comptime_expect_error(
   _sas_drop_while_viewed :: (fn() -> unit)({
