@@ -48,7 +48,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `codegen/parallelism/` | The thread runtime |
 | `codegen/c/allocator-debug.yo` | The heap behind `yo test --allocator debug` |
 | `codegen/chunk-assembly.yo` | Chunked C output |
-| `codegen/llvm/` | The LLVM backend ([`LLVM_BACKEND.md`](../plans/backlog/LLVM_BACKEND.md)), reached by `tests/internal/llvm-*.test.yo` alone: `writer.yo` (the interface a printer builds a module through; it refuses a misuse), `text.yo` (the module as IR text, and the spellings by clang version), `places.yo` (where a body's values are, by the numbers of `layout/`, and the reasons a body is left to another printer), `ops.yo` (constants, operators, conversions, aggregates, checks), `control.yo` (one body as one function) |
+| `codegen/llvm/` | The LLVM backend ([`LLVM_BACKEND.md`](../plans/backlog/LLVM_BACKEND.md)), reached by `tests/internal/llvm-*.test.yo` alone: `writer.yo` (the interface a printer builds a module through; it refuses a misuse), `text.yo` (the module as IR text, and the spellings by clang version), `places.yo` (where a body's values are, by the numbers of `layout/`, and the reasons a body is left to another printer), `data.yo` (the numbers a constant's text says, and the bytes of a static), `ops.yo` (constants, operators, conversions, aggregates, checks), `control.yo` (one body as one function) |
 
 ## Subcommands and tools
 
