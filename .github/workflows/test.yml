@@ -1118,6 +1118,49 @@ jobs:
             "$S1" test ./std --bail --verbose --c-compiler clang
           fi
 
+  # PROOF_KERNEL §11.6, net N4: a proved check is kept in every test build, and a proved check that fails is a fault of
+  # the compiler. `--prove-checks` proves the checks of each test program first, std's and the tests' own among
+  # them, and fails a test in which one of the proved places reports a failure. On develop's battery and not on a
+  # PR's: it takes about three times what `test-suite` takes.
+  proved-checks:
+    name: Proved checks hold in the test suite (N4, shard ${{ matrix.shard }}/8)
+    needs: [changes, tree-hygiene, suite-candidate]
+    if: needs.changes.outputs.code == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      YO_MAIN_STACK_MB: "4096"
+      YO_TEST_LEAK_VERDICT: "0"
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install OpenSSL dev (for std/http in the suite)
+        run: |
+          # Drop the runner image's third-party apt sources first — see APT_OPTS.
+          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
+          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+
+      - name: Download the stage-2 candidate
+        uses: actions/download-artifact@v8
+        with:
+          name: suite-candidate
+          path: /tmp/yo-test-stage2
+
+      - name: Prove the checks of each test program, then run it
+        run: |
+          chmod +x /tmp/yo-test-stage2/yo-candidate
+          export YO_STD="$PWD/std"
+          /tmp/yo-test-stage2/yo-candidate test ./tests --exclude tests/internal --exclude tests/cli-cases \
+            --prove-checks --verbose --c-compiler clang --shard ${{ matrix.shard }}/8
+
   # The STAGE-2 candidate: the tree-built stage 1 (the `stage1` job) compiles
   # the tree again, so this binary's own C was emitted by the tree's codegen.
   # Self-application paths need that generation (the 2026-09-01
@@ -3145,6 +3188,7 @@ jobs:
       - verify
       - test
       - test-suite
+      - proved-checks
       - suite-candidate
       - chunked-gate
       - chunked-gate-compare
