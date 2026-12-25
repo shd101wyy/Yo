@@ -2229,7 +2229,7 @@ _Rule :: enum(
   /// A compile-time number or string: it borrows no place.
   Literal,
   /// Into an opaque type: a closure literal's record into its `Impl(Fn)` slot
-  /// (§5.6), `dyn(p)`, a result behind `Impl(...)`. Every position into the one.
+  /// (§5.6), a `gen` or `coro` literal's into its frame's type, `dyn(p)`, a result behind `Impl(...)`. Every position into the one.
   Hide,
   /// `downcast` out of a `Dyn`: what the one position holds may be at any.
   Downcast,
@@ -2260,8 +2260,15 @@ _rule_of :: (fn(a : &Rc(_Node), b : &Rc(_Node), ensures((a.*.*.head != _Head.Nev
     .Payload => return(_Rule.Hide),
     .Type(_) => return(_Rule.Hide),
     .Implementor => return(_Rule.Hide),
-    // The type of one body's frame: that body's alone.
-    .Frame(id) => match(_hidden_by(a), .Frame(other) => return(if(id == other, _Rule.Shape, _Rule.Differ)), _ => ()),
+    // The type of one body's frame: that body's alone, and what its literal's
+    // record fills where the slot has that type itself (`c := coro(…)`).
+    .Frame(id) => match(
+      _hidden_by(a),
+      .Frame(other) => return(if(id == other, _Rule.Shape, _Rule.Differ)),
+      _ => if(a.*.*.head == _Head.Record, {
+        return(_Rule.Hide);
+      })
+    ),
     .Nothing => ()
   );
   match(
