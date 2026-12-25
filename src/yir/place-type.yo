@@ -12,7 +12,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, TypeValueNode, t_reference, fn_param_slots } :: import("../types/definitions.yo");
 { t_ptr, t_usize, t_u8, resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
-{ is_integer_type, unique_box_payload_type, cell_handle_view, is_box_type, is_arc_type } :: import("../types/guards.yo");
+{ is_integer_type, unique_box_payload_type, cell_handle_view, is_box_type, is_arc_type, is_cell_primitive_type } :: import("../types/guards.yo");
 { resolution_chain_end, type_contains_rc_cell_or_move_only, is_closure_capture_struct } :: import("../types/utils.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 { Body, PlaceId, Step, OwnKind, Operand, Callee, Rvalue, PrimOp } :: import("./body.yo");
@@ -52,7 +52,9 @@ step_base :: (fn(ty : &TypeValue, ensures(match(&base, Rc(.ValueSlot(_)) => fals
 /// The payload type a `deref-own` step of `handle` reaches from `base`, or
 /// `.None` when `base` is not that handle. `Box(V)` is the prelude's unique
 /// cell. `Rc(V)` and `Arc(V)` are a cell handle (a newtype over the cell
-/// primitive, atomic for `Arc`) or the counted cell's own struct.
+/// primitive, atomic for `Arc`), the counted cell's own struct, or the bare
+/// primitive (`__yo_cell(V)`), which is counted as they are and which a handle
+/// is one field over: its C value is the same pointer.
 _own_payload :: (fn(base : &TypeValue, handle : OwnKind, ensures(payload.is_none() || !is_integer_type(base))) -> (payload : Option(TypeValue)))(
   match(
     handle,
@@ -60,14 +62,18 @@ _own_payload :: (fn(base : &TypeValue, handle : OwnKind, ensures(payload.is_none
     .Rc => match(
       cell_handle_view(base),
       .Some(view) => cond(view.is_atomic => Option(TypeValue).None, true => Option(TypeValue).Some(Rc.clone(view.payload))),
-      .None => cond(is_box_type(base) => _first_field(base), true => Option(TypeValue).None)
+      .None => cond((is_box_type(base) || _is_cell(base, false)) => _first_field(base), true => Option(TypeValue).None)
     ),
     .Arc => match(
       cell_handle_view(base),
       .Some(view) => cond(view.is_atomic => Option(TypeValue).Some(Rc.clone(view.payload)), true => Option(TypeValue).None),
-      .None => cond(is_arc_type(base) => _first_field(base), true => Option(TypeValue).None)
+      .None => cond((is_arc_type(base) || _is_cell(base, true)) => _first_field(base), true => Option(TypeValue).None)
     )
   )
+);
+/// Whether `base` is the bare cell primitive, atomically counted or not.
+_is_cell :: (fn(base : &TypeValue, atomic : bool, ensures(!r || is_cell_primitive_type(base))) -> (r : bool))(
+  is_cell_primitive_type(base) && match(base, Rc(.Struct({ is_atomic_rc })) => (is_atomic_rc.* == atomic), _ => false)
 );
 /// The first field's type of a struct, `.None` for anything else.
 _first_field :: (

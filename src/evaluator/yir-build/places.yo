@@ -403,7 +403,8 @@ lower_path :: (
           step_type(&lx.b.body, &base, Step.DerefOwn(handle : OwnKind.Box)).is_ok() => Step.DerefOwn(handle : OwnKind.Box),
           step_type(&lx.b.body, &base, Step.DerefOwn(handle : OwnKind.Rc)).is_ok() => Step.DerefOwn(handle : OwnKind.Rc),
           step_type(&lx.b.body, &base, Step.DerefOwn(handle : OwnKind.Arc)).is_ok() => Step.DerefOwn(handle : OwnKind.Arc),
-          true => return(.Err(lx.unlowered(node)))
+          // A struct may name a field `*` (`struct((*) : T)`): `b.*` is it.
+          true => match(field_index(&base, &label), .Some(i) => Step.Field(i : i), .None => return(.Err(lx.unlowered(node))))
         )
       );
       place = lx.b.project(place, step);

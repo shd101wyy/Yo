@@ -88,7 +88,7 @@
 } :: import("../../expr-info.yo");
 { closure_param_slot_trait, fv_capture_source, fv_source_count, fv_source_name, fv_source_val } :: import("../../env.yo");
 { EvalValue, is_func_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
-{ find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
+{ find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_module_type, is_never_type, is_type_hierarchy_type, is_unit_type, is_unsized_str_type, unique_box_payload_type } :: import("../../types/guards.yo");
@@ -103,7 +103,8 @@
   type_is_typed_fnmut_closure,
   type_needs_drop,
   type_requires_explicit_copy,
-  spelled_origin_names
+  spelled_origin_names,
+  capture_struct_is_fnmut
 } :: import("../../types/utils.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { type_key } :: import("../../types/type-key.yo");
@@ -1556,7 +1557,7 @@ _call_function :: (
 });
 /// The call `node`, `recur(...)`, of the function whose body is lowered.
 /// `recorded` is the type the evaluator recorded for the call. A closure's
-/// own call needs its captures, which no `FnRef` carries: not lowered yet.
+/// own call is a closure call (`_call_own_closure`).
 _call_self :: (
   fn(
     lx : &mut Lower,
@@ -1569,7 +1570,10 @@ _call_self :: (
   ) -> Result(Lowered, Stop)
 )({
   instance := match(lx.spec.instance_fn.clone(), .Some(id) => id, .None => String.new());
-  if(instance.is_empty() || is_closure_fn(&instance), {
+  if(is_closure_fn(&instance), {
+    return(_call_own_closure(lx, node, &instance, recorded, args, want));
+  });
+  if(instance.is_empty(), {
     return(.Err(lx.unlowered_as(node, "recur of a literal")));
   });
   def := match(specialized_base_of(&instance), .Some(base) => base, .None => instance.clone());
@@ -1587,6 +1591,40 @@ _call_self :: (
   f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &flags), &sig.ty, &type_args, Option(String).Some(instance));
   try(_fill_slots(lx, args, &operands, f));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
+});
+/// The call `node`, `recur(...)`, in the body of the closure literal
+/// `instance`: a call of the closure whose record the body is lent, lent
+/// again as the body has it, `&` for `Fn` and `&mut` for `FnMut`. The body
+/// of an `FnOnce` owns its record and may have moved out of it: such a call
+/// is counted `unlowered: recur of a literal`.
+_call_own_closure :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    instance : &String,
+    recorded : Option(TypeValue),
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  captures := match(lx.b.body.signature.captures, .Some(l) => l, .None => return(.Err(lx.unlowered_as(node, "recur of a literal"))));
+  record := Rc.clone(lx.b.body.locals(usize(captures)).ty);
+  owned := (
+    is_fnonce_closure_fn(instance) || match(&record, Rc(.Struct({ id : id })) => is_fnonce_capture_struct(id), _ => false)
+  );
+  if(owned, {
+    return(.Err(lx.unlowered_as(node, "recur of a literal")));
+  });
+  at_call := _runtime_sig(&match(recorded, .Some(t) => t, .None => Rc.clone(lx.spec.fn_ty)), &get_func_param_comptime(instance));
+  sig := try(_sig_at(lx, node, &at_call, args));
+  is_mut := capture_struct_is_fnmut(&record);
+  mut(lends) := _no_lends();
+  place := lx.b.place_of(captures);
+  recv := try(_lend(lx, place, is_mut, node, &mut lends));
+  operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
+  _emit_call(lx, node, Callee.Closure(trait_ : if(is_mut, ClosureTrait.FnMut, ClosureTrait.Fn), recv : recv, sig : Rc.clone(sig.ty), def_sig : Rc.clone(sig.ty)), &operands, &sig.result, &lends, want)
 });
 /// Where the code of the function of type `declared` is: an extern's
 /// declaration says it, and any other function is the program's. A name that
