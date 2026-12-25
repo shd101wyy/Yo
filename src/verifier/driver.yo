@@ -1284,6 +1284,21 @@ verify_coverage_gap :: (fn(sum : &VerifySummary) -> Option(VerifyCoverageGap))(
 verify_registered_functions :: (fn(cfg : &VerifyRunConfig, binary : &String) -> ArrayList(VerifyFnReport))(
   verify_and_strip_tasks(cfg, binary, take_verify_tasks())
 );
+/// What the walk of one registered function's body gives, before any solver.
+WalkedFn :: struct(fn_id : String, func_id : String, body : VcBodyResult);
+/// The obligations of every function `verify_registered_functions` would walk,
+/// for a prover other than Z3 (PROOF_KERNEL's lane KS). Nothing is solved.
+walk_registered_functions :: (fn(cfg : &VerifyRunConfig, ensures(r.is_empty() || (r(usize(0)).fn_id.len() > usize(0)))) -> (r : ArrayList(WalkedFn)))({
+  tasks := take_verify_tasks();
+  register_recursion_cliques(&tasks);
+  mut(out) := ArrayList(WalkedFn).new();
+  for(&tasks, t => {
+    if(!is_fn_unemittable(t.func_id.clone()) && _task_needs_walk(t), {
+      out.push(WalkedFn(fn_id : t.fn_id.clone(), func_id : t.func_id.clone(), body : verify_function_body(&_task_input(t, cfg))));
+    });
+  });
+  out
+});
 /// The per-ensures-index table of the strip pass, parsed from the
 /// obligation names: `<fn_id>/ensures#N` for the body's value and
 /// `<fn_id>/ensures#N@row:col` for each `return` (E-1v). The `ensures#N`
@@ -4095,6 +4110,8 @@ export(
   VerifyCoverageGap,
   verify_coverage_gap,
   verify_registered_functions,
+  WalkedFn,
+  walk_registered_functions,
   verify_and_strip_tasks,
   record_elidable_guard_sites,
   unmangle_for_display,

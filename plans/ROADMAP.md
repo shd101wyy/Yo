@@ -77,7 +77,7 @@ Open fixes:
 - An `Impl(Trait)` value keeps its type through every generic call (S1).
 - Two generic impls of one trait are told apart (S1), and a contracted generic function keeps its own locals (S2).
 
-Beside the freeze, and holding nothing: more of LOWERED_IR's steps 0 and 1, off by default, and the first two proof steps, KS (the search, measured) and KY (obligations from YIR).
+Beside the freeze, and holding nothing: more of LOWERED_IR's steps 0 and 1, off by default, and the first proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KY (obligations from YIR) is open.
 
 ### Rules until v0.3.0
 

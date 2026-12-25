@@ -332,6 +332,71 @@ beyond KS's pass (a polynomial identity, a case split on parity, a bound on a pr
 undecided. KS's code is kept: it is the first of K4's encoder and of K5's passes. Where KS and K3 compete for a
 release, KS goes first.
 
+**KS as built (branch `v0294/ks-spike`, 2026-12-25).** `src/verifier/lean/` takes a `VcQuery` and nothing of the walk:
+`Prover.open(slice)`, then `prove(&query, limits)`, which answers `Proved(prop, term)` or `NotProved` with "not
+encoded", "open" or "refused". Internal tests alone reach it; no command changes.
+
+- *Proof by reflection.* The search writes a certificate (case splits, cuts, and sums of facts with integer factors). A
+  checker of certificates and the proof that it is sound are a Lean file of ours, `scripts/lean-slice/Yo/Lia.lean`, which
+  the kernel checks like every other theorem (K-D4). The proof term applies that theorem, and the kernel evaluates the
+  check. The axioms are `propext`, `Classical.choice` and `Quot.sound`.
+- *The proposition* is `∀ x.., p1 = true → .. → g = true` over `BitVec w` and `Bool`, each operator the function of Lean core
+  with SMT-LIB's meaning. A datatype is taken apart into the number of its constructor and its fields. An element of an
+  array and the result of a function without a definition are variables: that loses proofs and makes none. A quantifier in
+  a goal is not encoded, and one in a premise says nothing.
+- *The premises.* An obligation over YIR has up to thousands of premises and few of them matter. The pass first takes
+  those near the goal (the definitions of what it names, and the facts about nothing else), then one step more, then
+  all, and it replaces a variable that a premise defines by its definition. What follows from fewer premises follows
+  from all, so the choice can lose a proof and makes none.
+- *The pass*: simplex over exact fractions, a wrap as an integer unknown, and cuts from the lattice of the bounds that a
+  solution meets (a parity conflict has no other end). Limits are counts of cases, pivots, nodes read, kernel steps and
+  terms.
+- *The slice* is 21.7 MB of export, 3.4 MB with gzip: 2,240 theorems, 1,202 definitions, 110 inductive types.
+  `scripts/lean-slice/export.sh` makes it from a pinned Lean 4.38.0-rc1 and compares its sha256 with the recorded one. Opening
+  it took about 13 s on a loaded machine, since every theorem is checked: lane KL's first number. `emit.yo` lists the 45
+  names of Lean core that propositions and terms name (`CORE_NAMES`).
+
+The counts, by the rules at the head of `tests/internal/verifier-lean-count.test.yo`, over the 663 obligations of the
+valid fixtures. The last column leaves out what the walk's simplifier had closed.
+
+| Fragment | Obligations | Encoded | Decided | Accepted by the kernel | Accepted, not closed by the walk |
+| --- | --- | --- | --- | --- | --- |
+| linear | 333 | 333 | 332 | 332 | 261 of 261 |
+| shifts and bitwise | 7 | 7 | 7 | 7 | 5 of 5 |
+| product of two values | 14 | 14 | 8 | 8 | 3 of 9 |
+| constructors | 148 | 148 | 148 | 148 | 115 of 115 |
+| quantifier, array or function | 161 | 121 | 102 | 102 | 99 of 158 |
+
+The one linear obligation left open does not hold (Z3: `sat`; its fixture expects that). Every accepted obligation is
+`unsat` for Z3 (N3), in the negative fixtures too.
+
+**The judgment on std: more than half, so K5 goes on as planned.** The population is KY's obligations over every lowered
+body of std, generic functions once per instance: 3,573 (2026-12-25). Three more were refused for their size and seven
+stand in suspending bodies; neither are counted here. The same graph went to the pass and to Z3 (20 s each).
+
+| Kind | Obligations | Accepted by the kernel | Open, Z3 `unsat` | Open, Z3 `sat` | Open, Z3 timeout |
+| --- | --- | --- | --- | --- | --- |
+| overflow | 2,458 | 1,480 | 19 | 907 | 52 |
+| shift | 266 | 213 | 2 | 51 | 0 |
+| bounds | 257 | 246 | 0 | 11 | 0 |
+| division by zero | 249 | 199 | 0 | 50 | 0 |
+| `ensures` | 173 | 25 | 0 | 148 | 0 |
+| `requires` at a call | 167 | 65 | 0 | 102 | 0 |
+| `assert` | 3 | 0 | 0 | 3 | 0 |
+| all | 3,573 | 2,228 (62.4%) | 21 | 1,272 | 52 |
+
+- By fragment: linear 1,477 of 2,215, shifts and bitwise 656 of 1,148, a product or quotient of two values 95 of 210. In the
+  linear fragment nothing that Z3 calls `unsat` stays open.
+- No accepted obligation is `sat` (N3). For 14 of them Z3 gave no answer in its 20 s.
+- **What stays open is mostly not the search's.** `sat` says that the obligation does not follow from its premises: a loop
+  without an invariant, memory, a callee without a clause. More facts from KY close those, not another pass. It is "not
+  proved" and never "refuted".
+- What the pass itself lacks is 21 obligations: 12 need bit patterns (`1 << n` against zero, a population count, `x & -x`) and
+  9 a product or quotient of two values. A bound on a product from the bounds of its factors is no bit pattern but one
+  more fact of the certificate, so it can come before §11.8's pass 4.
+- Time: 1,393 s of one core on a loaded machine for the 2,623 distinct texts, 0.1 s at the median, 2.2 s at the 95th
+  percentile, 33 s at most.
+
 **The ceiling (after K4's first propositions, before any K5 pass beyond KS's).** Lean's own automation (`simp`
 over a lemma set, `omega`, `grind`, `bv_decide`) is run over the obligations as an offline producer of terms,
 and the kernel checks what it returns, refusing a term that rests on `sorryAx`. The share it closes, per
