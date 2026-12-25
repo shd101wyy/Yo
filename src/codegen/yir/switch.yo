@@ -19,7 +19,8 @@
 //!
 //! `left check: 201, alone 88`: 201 bodies hold a `check`, and 88 of them hold
 //! nothing else the printer has no text for. `YO_EMIT_REPORT=1` adds a line
-//! for each body that was printed, and for each reason of each that was not.
+//! for each body that was printed, and for each different reason of each that
+//! was not.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -84,7 +85,7 @@ _new_report :: (fn(ensures(r.functions == usize(0))) -> (r : _Report))(_Report(f
 /// The key `missing` is counted under. The bodies without a lowered form are
 /// told apart by the lowering's own reason.
 _left_key :: (fn(missing : &Unprinted, ensures(key.len() > usize(0))) -> (key : String))(
-  if(missing.why == Why.Unlowered, `unlowered (${missing.detail})`, why_name(missing.why))
+  if(missing.why == Why.Unlowered, `unlowered (${missing.detail})`, String.from(why_name(missing.why)))
 );
 /// The keys of `missing`, each once.
 _left_keys :: (fn(missing : &ArrayList(Unprinted), ensures(keys.len() <= missing.len())) -> (keys : ArrayList(String)))({
@@ -219,7 +220,7 @@ print_function_via_yir :: (fn(root : &AstExpr, func_id : &String, function_type 
             r.printed = (r.printed + usize(1));
           });
           if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
-            eprintln(`[emit] yir: printed ${c_name} at ${token_position(&ast_expr_token(root))}`);
+            eprintln(`[emit] yir: printed ${token_position(&ast_expr_token(root))}: ${c_name}`);
           });
           return(true);
         },
@@ -227,8 +228,13 @@ print_function_via_yir :: (fn(root : &AstExpr, func_id : &String, function_type 
           keys := _left_keys(&missing);
           g_report.with_mut({ keys }(r) => _count_left(r, &keys));
           if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
+            mut(said) := ArrayList(String).new();
             for(&missing, m => {
-              eprintln(`[emit] yir: left ${c_name} at ${token_position(&ast_expr_token(root))}: ${why_name(m.why)}: ${m.detail}`);
+              line := `[emit] yir: left ${token_position(&ast_expr_token(root))}: ${c_name}: ${why_name(m.why)}: ${m.detail}`;
+              if(!said.contains(&line), {
+                eprintln(&line);
+                said.push(line);
+              });
             });
           });
           if(g_via == EmitVia.Yir, {
