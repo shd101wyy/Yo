@@ -74,7 +74,7 @@
 { env } :: import("std/env");
 { eprint } :: import("std/fmt");
 { Body, Phase, LocalKind, token_position } :: import("../../yir/body.yo");
-{ build_graph } :: import("../../yir/graph.yo");
+{ Graph, build_graph } :: import("../../yir/graph.yo");
 { LiveMode, liveness, live_across } :: import("../../yir/liveness.yo");
 { place_text, local_kind_name, drop_why_name, reason_name } :: import("../../yir/dump.yo");
 { OriginParamsFn } :: import("./relate.yo");
@@ -109,34 +109,35 @@ derive(Judgement, Clone);
 /// its entry reaches: each once, in statement order. A line that also holds
 /// a reached statement is not one of them: a rejection there may be of the
 /// reached one (`return(f(x)); g(x)` on one line).
-_unreached :: (fn(body : &Body, ensures(lines.len() <= body.stmts.len())) -> (lines : ArrayList(String)))({
+_unreached :: (fn(body : &Body, graph : &Graph, ensures(lines.len() <= body.stmts.len())) -> (lines : ArrayList(String)))({
   mut(lines) := ArrayList(String).new();
-  if(body.stmts.is_empty(), {
-    return(lines);
-  });
-  graph := build_graph(body);
-  mut(reached) := ArrayList(String).new();
+  // The lines of the statements read so far that no path reaches, whether or
+  // not a reached statement stands there too.
   mut(dead) := ArrayList(String).new();
   (mut(s) : usize) = usize(0);
   while((s < body.stmts.len()) && (s < body.provenance.len()), s = (s + usize(1)), {
-    line := _line_of(&token_position(&body.provenance(s).token));
-    if(graph.reachable.get(s), {
-      if(!reached.contains(&line), {
-        reached.push(line);
-      });
-    }, {
+    if(!graph.reachable.get(s), {
+      line := _line_of(&token_position(&body.provenance(s).token));
       if(!dead.contains(&line), {
+        if(!_line_is_reached(body, graph, body.provenance(s).token.*.row, &line), {
+          lines.push(line.clone());
+        });
         dead.push(line);
       });
     });
   });
-  (mut(k) : usize) = usize(0);
-  while(k < dead.len(), k = (k + usize(1)), {
-    if(!reached.contains(dead.index(k)), {
-      lines.push(dead(k).clone());
+  lines
+});
+/// A statement that a path reaches stands on the line `line`, whose row is
+/// `row`. A position's text is made only where the row is the same.
+_line_is_reached :: (fn(body : &Body, graph : &Graph, row : u32, line : &String, ensures(!reached || !body.stmts.is_empty())) -> (reached : bool))({
+  (mut(s) : usize) = usize(0);
+  while((s < body.stmts.len()) && (s < body.provenance.len()), s = (s + usize(1)), {
+    if(graph.reachable.get(s) && (body.provenance(s).token.*.row == row) && (_line_of(&token_position(&body.provenance(s).token)) == line.*), {
+      return(true);
     });
   });
-  lines
+  false
 });
 /// `<module>:<row>` of the position `<module>:<row>:<column>`.
 _line_of :: (fn(position : &String, ensures(line.len() <= position.len())) -> (line : String))(
@@ -192,7 +193,7 @@ judge :: (
           });
         });
       });
-      .Judged(entries : verdict.entries.clone(), unreached : _unreached(body), needs : needs)
+      .Judged(entries : verdict.entries.clone(), unreached : _unreached(body, &graph), needs : needs)
     },
     .Err(why) => .Skipped(why : Skip.Misfit(why : why))
   )

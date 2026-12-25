@@ -326,7 +326,7 @@ is_minted :: (
 /// - `infos` is the table the evaluator filled for the body's nodes.
 /// - `scopes` is the region stack, outermost first; `scopes(0)` is the body.
 /// - `vars` maps a variable of the environment (its name and declaration
-///   token, `var_key`) to its local.
+///   token, `same_variable`) to its local.
 /// - `loops` are the enclosing loops, outermost first.
 /// - `reachable`: the next statement emitted can be reached. False after a
 ///   `return`, a `diverge`, a `jump` or a `branch`, until a target that some
@@ -344,7 +344,7 @@ Lower :: struct(
   infos : ExprInfoTable,
   spec : BodySpec,
   scopes : ArrayList(Scope),
-  vars : HashMap(String, LocalId),
+  vars : VarMap,
   loops : ArrayList(LoopFrame),
   reachable : bool,
   init : ArrayList(bool),
@@ -425,10 +425,80 @@ Lower :: struct(
   /// temporary at is the written one.
   as_built : Option(AstExpr)
 );
-/// The key of a variable in `Lower.vars`: its name and where it was
-/// declared. Not its `id`, which a branch that reassigns it changes.
+/// A variable as text, its name and where it was declared: the id of the
+/// static object a named constant is, which the dump prints. A lookup asks
+/// `same_variable` and makes no text.
 var_key :: (fn(v : &Variable, ensures(key.len() > v.*.*.name.len())) -> (key : String))(
   `${v.*.*.name}@${token_position(&v.*.*.token)}/${v.*.*.token.*.character}`
+);
+/// `a` and `b` are one variable: their names and where they were declared.
+/// Not their `id`, which a branch that reassigns the variable changes. One
+/// module can be spelled two ways, so two positions whose paths differ are
+/// compared as `token_position` spells them.
+same_variable :: (fn(a : &Variable, b : &Variable, ensures(!same || (a.*.*.name == b.*.*.name))) -> (same : bool))({
+  at := Rc.clone(a.*.*.token);
+  bt := Rc.clone(b.*.*.token);
+  (at.*.character == bt.*.character) && (at.*.row == bt.*.row) && (at.*.column == bt.*.column) && (a.*.*.name == b.*.*.name) && ((at.*.module_path.* == bt.*.module_path.*) || (token_position(&at) == token_position(&bt)))
+});
+/// One variable of a `VarMap`: its local, and the row before it that was
+/// declared at the same place of its module.
+_VarRow :: struct(v : Variable, l : LocalId, before : Option(usize));
+/// The local of each variable a body has met (`same_variable`), found by
+/// where the variable was declared. The evaluator's temporaries for one node
+/// share its token, so one place can have several rows.
+VarMap :: struct(rows : ArrayList(_VarRow), last_at : HashMap(u64, usize));
+_place_number :: (fn(v : &Variable, ensures((at >> u64(32)) == u64(v.*.*.token.*.row))) -> (at : u64))((u64(v.*.*.token.*.row) << u64(32)) | u64(v.*.*.token.*.character));
+impl(
+  VarMap,
+  new : (fn(ensures(m.rows.is_empty())) -> (m : Self))(Self(rows : ArrayList(_VarRow).new(), last_at : HashMap(u64, usize).new())),
+  /// How many variables have a local.
+  len : (fn(self : &Self, ensures(n == self.rows.len())) -> (n : usize))(self.rows.len()),
+  _row_of : (fn(self : &Self, v : &Variable, ensures(match(at, .Some(i) => (i < self.rows.len()), .None => true))) -> (at : Option(usize)))({
+    (mut(next) : Option(usize)) = self.last_at.get(&_place_number(v)).copied();
+    while(true, {
+      match(
+        next,
+        .Some(i) => {
+          if(same_variable(&self.rows(i).v, v), {
+            return(.Some(i));
+          });
+          next = self.rows(i).before;
+        },
+        .None => return(.None)
+      );
+    });
+  }),
+  /// The local of `v`.
+  get : (fn(self : &Self, v : &Variable, ensures(l.is_none() || (self.rows.len() > usize(0)))) -> (l : Option(LocalId)))(
+    match(self._row_of(v), .Some(i) => .Some(self.rows(i).l), .None => .None)
+  ),
+  /// Give `v` the local `l`, in place of the one it had.
+  insert : (fn(self : &mut Self, v : &Variable, l : LocalId, ensures(self.rows.len() >= old(self.rows.len()))) -> unit)(
+    match(
+      self._row_of(v),
+      .Some(i) => {
+        self.rows(i).l = l;
+      },
+      .None => {
+        place := _place_number(v);
+        fresh := self.rows.len();
+        before := self.last_at.insert(place, fresh);
+        self.rows.push(_VarRow(v : Rc.clone(v.*), l : l, before : before));
+      }
+    )
+  ),
+  /// Keep the variables whose local `stays` has set.
+  keep : (fn(self : &mut Self, stays : &ArrayList(bool), ensures(self.rows.len() <= old(self.rows.len()))) -> unit)({
+    mut(kept) := Self.new();
+    (mut(i) : usize) = usize(0);
+    while(i < self.rows.len(), i = (i + usize(1)), {
+      if(stays(usize(self.rows(i).l)), {
+        kept.insert(&self.rows(i).v, self.rows(i).l);
+      });
+    });
+    self.rows = kept.rows;
+    self.last_at = kept.last_at;
+  })
 );
 /// The id a node's record is kept under: its own, and for the transparent
 /// wrap `unsafe(e)` its operand's, as codegen's `get_expr_info` reads it.
@@ -636,7 +706,7 @@ impl(
       infos : infos.clone(),
       spec : spec,
       scopes : scopes,
-      vars : HashMap(String, LocalId).new(),
+      vars : VarMap.new(),
       loops : ArrayList(LoopFrame).new(),
       reachable : true,
       init : init,
@@ -820,13 +890,12 @@ impl(
       ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
     ) -> (r : Result(LocalId, Stop))
   )({
-    key := var_key(v);
-    if(self.vars.get(&key).is_some(), {
+    if(self.vars.get(v).is_some(), {
       return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
     });
     ty := variable_slot_type(v);
     l := self._add_declared(v, kind, &ty);
-    _old := self.vars.insert(key, l);
+    self.vars.insert(v, l);
     was := self.inferring;
     self.inferring = (was || is_minted(v));
     entered := self.enter_origins(l);
@@ -888,13 +957,12 @@ impl(
       ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
     ) -> (r : Result(LocalId, Stop))
   )({
-    key := var_key(v);
-    if(self.vars.get(&key).is_some(), {
+    if(self.vars.get(v).is_some(), {
       return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
     });
     ty := variable_slot_type(v);
     l := self._add_declared(v, LocalKind.Param, &ty);
-    _old := self.vars.insert(key, l);
+    self.vars.insert(v, l);
     self.pending_params.push(l);
     self.pending_slots.push(Rc.clone(sig.*));
     .Ok(l)
@@ -974,13 +1042,12 @@ impl(
       ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
     ) -> (r : Result(LocalId, Stop))
   )({
-    key := var_key(v);
-    if(self.vars.get(&key).is_some(), {
+    if(self.vars.get(v).is_some(), {
       return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
     });
     ty := t_reference(&variable_slot_type(v), is_mut);
     l := self._add_declared(v, kind, &ty);
-    _old := self.vars.insert(key, l);
+    self.vars.insert(v, l);
     self.inferring = true;
     entered := self.enter_origins(l);
     self.inferring = false;
@@ -1774,13 +1841,13 @@ impl(
   /// time the body names it.
   local_of : (fn(self : &Self, v : &Variable, ensures(match(&r, .Ok(l) => (usize(l.*) < self.b.body.locals.len()), .Err(_) => true))) -> (r : Result(LocalId, Stop)))(
     match(
-      self.vars.get(&var_key(v)).copied(),
+      self.vars.get(v),
       .Some(l) => .Ok(l),
       .None => .Err(Stop.Fault(rule : String.from("no-local"), what : `the variable \`${v.*.*.name}\` has no local`, at : Rc.clone(v.*.*.token)))
     )
   ),
   /// Whether `v` has a local in this body.
-  has_local : (fn(self : &Self, v : &Variable, ensures(!has || (self.vars.len() > usize(0)))) -> (has : bool))(self.vars.get(&var_key(v)).is_some()),
+  has_local : (fn(self : &Self, v : &Variable, ensures(!has || (self.vars.len() > usize(0)))) -> (has : bool))(self.vars.get(v).is_some()),
   /// A temporary of type `ty` for the sub-expression at `token`, owned by
   /// the innermost open region. Use `temp_for` when it holds a node's value.
   temp : (
@@ -1834,10 +1901,9 @@ impl(
         .Some(name) => match(
           scope_variables(ast_expr_id(node), &i.env(), &name).last().cloned(),
           .Some(v) => {
-            key := var_key(&v);
-            own := match(i.source_variable(), .Some(named) => (var_key(&named) == key), .None => false);
-            if(!own && self.vars.get(&key).is_none(), {
-              _old := self.vars.insert(key, l);
+            own := match(i.source_variable(), .Some(named) => same_variable(&named, &v), .None => false);
+            if(!own && self.vars.get(&v).is_none(), {
+              self.vars.insert(&v, l);
             });
           },
           .None => ()
@@ -1852,7 +1918,7 @@ impl(
   bind_temp : (
     fn(self : &mut Self, v : &Variable, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(self.vars.len() >= old(self.vars.len()))) -> unit
   )({
-    _old := self.vars.insert(var_key(v), l);
+    self.vars.insert(v, l);
   }),
   /// The place of the body's result, local `_0`.
   result_place : (fn(self : &Self, ensures(usize(p) < self.b.body.places.len())) -> (p : PlaceId))(self.b.place_of(u32(0))),
