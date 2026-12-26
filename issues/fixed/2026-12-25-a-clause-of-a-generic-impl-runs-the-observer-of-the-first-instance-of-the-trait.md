@@ -75,8 +75,8 @@ impl registers its members under the instance's id. The generic-impl registry is
   (`_trait_id_in_env`, `src/evaluator/calls/function.yo`).
 - An impl's value parameter is bound in the trait's arguments as the match bound it: `N` in `Eq(Self)` over
   `Array(T, N)`, in `[Array(T, N)]`, and as `Tag(N)`. `Self` is the matched receiver. An argument that still names an
-  unbound value parameter is open (`type_mentions_open_parameter`), as `Wrap(Grid(T, N))` is for a nominal `Grid`:
-  any instance answers for it.
+  unbound value parameter is open (`type_mentions_open_parameter`): any instance
+  answers for it.
 
 A value argument that is no scalar (a struct, a function) is recorded as open, and two such instances are not told
 apart. Two generic impls that differ only there are refused as duplicates (E0612,

@@ -68,6 +68,7 @@
 { type_to_string } :: import("../../types/string.yo");
 { capture_struct_borrows, is_gen_struct_type, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { is_io_async_call } :: import("../async/await-analysis.yo");
+{ is_io_async_body_literal } :: import("../../expr-traversal.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
 { GenTypeInfo, gen_type_info_of } :: import("../shared/gen-types.yo");
 { TypeField, get_struct_fields, is_capture_field_binding } :: import("../types/field.yo");
@@ -1026,14 +1027,15 @@ _lower_captures :: (
   )
 );
 /// `io.async(…)`, `gen(…)` and `coro(…)`: the closure they are made of is
-/// the component the evaluator recorded.
+/// the component the evaluator recorded. A future that holds a function or a
+/// closure value and calls it (`io.async(f)`) has no form yet.
 _lower_made_of :: (
   fn(lx : &mut Lower, node : &AstExpr, kind : BodyKind, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
   recorded := try(_recorded(lx, node));
   match(
     recorded.get(usize(0)).cloned(),
-    .Some(literal) => _lower_literal(lx, node, &literal, kind, want),
+    .Some(literal) => if((kind == BodyKind.Async) && !is_io_async_body_literal(&literal), .Err(lx.unlowered_as(node, "io.async(a function value)")), _lower_literal(lx, node, &literal, kind, want)),
     .None => .Err(lx.fault("aggregate-record", `the evaluator recorded no closure for \`${ast_expr_token(node).*.value.*}\``, node))
   )
 });

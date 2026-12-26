@@ -260,6 +260,11 @@ Arithmetic (methods, require `unsafe(...)`):
 - `p.sub(n)` : Go back by `n` elements
 - `p.offset_from(q)` : Signed element distance (`isize`)
 
+An element is `size_of(T)` bytes, on every target:
+
+- On a pointee whose size is 0, `*unit` for one, `add` and `sub` give the pointer back (the count is still evaluated), and `offset_from` panics, because no count of elements separates two addresses.
+- `*void`, a pointer to an opaque extern type (`FILE : Type` in a `c_include`) and a pointer to an unsized type (`*[T]`, `*str`) have no size to count in: all three methods are a compile-time error (E0639). Cast first: `(*u8)(p).add(n)` counts in bytes.
+
 Comparison (ordinary operators via `Eq`/`Ord` on `*(T)`, safe):
 
 - `==` / `!=` : Address equality / inequality
@@ -349,9 +354,9 @@ write_and_read :: (fn(p : *i32, v : i32) -> i32)(
 
 **What needs no wrap**: naming a pointer type, storing and returning pointers, pointer comparison (`<`, `==`, etc.), and pointer-type casts (`(*u8)(p)`).
 
-The unsafe surface is greppable: every `unsafe(` token marks a place where raw memory ops happen, and an `unsafe(...)` that wraps no raw operation is an error (E1002). `pragma(Pragma.AllowUnsafe);` at the top of a file is accepted and decides nothing.
+The unsafe surface is greppable: every `unsafe(` token marks a place where raw memory ops happen, and an `unsafe(...)` that wraps no raw operation is an error (E1002).
 
-For an at-a-glance audit, run `yo unsafe-report` (or `yo unsafe-report ./std` for stdlib alone). It lists every `unsafe(...)` site, `asm(...)` block, `extern(...)` declaration, and pragma-declaring file, with `file:line:col` jumps for editors. The `--json` flag emits machine-readable output for CI integrations. A path with no `.yo` file is an error (exit 1), not a clean "0 sites" report; `yo public-safe-report` does the same.
+For an at-a-glance audit, run `yo unsafe-report` (or `yo unsafe-report ./std` for stdlib alone). It lists every `unsafe(...)` site, `asm(...)` block and `extern(...)` declaration, with `file:line:col` jumps for editors. The `--json` flag emits machine-readable output for CI integrations. A path with no `.yo` file is an error (exit 1), not a clean "0 sites" report; `yo public-safe-report` does the same.
 
 ```yo ignore
 main :: (fn() -> unit)({

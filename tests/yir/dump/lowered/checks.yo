@@ -41,3 +41,21 @@ halved :: (fn(n : i32, ensures(match(&r, .Some(h) => (h.* < n), .None => true)))
 // An inherited clause is read in the scope it was declared in.
 Measured :: trait(size : (fn(self : &Self, ensures(r >= i32(0))) -> (r : i32)));
 impl(Pair, Measured(size : (fn(self : &Self) -> i32)(self.a)));
+// At every exit the drops of the body's locals stand before the check, and
+// those of the parameters it reads after it.
+Reset :: struct(at : &mut i32);
+impl(
+  Reset,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.at.* = i32(0);
+    })
+  )
+);
+resets :: (fn(xs : ArrayList(i32), n : &mut i32, early : bool, ensures(n.* <= i32(xs.len()))) -> (r : i32))({
+  _g := Reset(at : &mut n.*);
+  if(early, {
+    return(i32(1));
+  });
+  i32(2)
+});

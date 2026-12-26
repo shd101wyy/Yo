@@ -5,13 +5,12 @@
 //! Verbatim move of the cluster formerly in codegen/utils/index.yo:
 //! g_struct_cfid_keys / g_enum_sig_keys / _lookup_or_register_enum_sig /
 //! g_tk_visited / _tk_seen / _type_key_at / type_key.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { TypeValue, TypeValueNode, no_types, no_labels, no_label_lists, SharedList, no_discriminants } :: import("./definitions.yo");
 { type_to_string, bump_type_key_epoch, type_key_epoch } :: import("./string.yo");
-{ resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, enum_is_recursive } :: import("./creators.yo");
+{ resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, enum_is_recursive, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
 { is_type_hierarchy_type, is_unit_type, is_some_type, enum_decl_identity, is_prelude_enum_decl } :: import("./guards.yo");
 { is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type, type_mentions_open_parameter, type_identity_slot, type_identity_slot_holds } :: import("./utils.yo");
 { debug_knob, parse_raw_int } :: import("../utils.yo");
@@ -223,6 +222,14 @@ _tk_seen :: (fn(id : &String) -> bool)(
   // self-emit, the #2 string-churn site).
   g_tk_visited.with({ id : &id.* }(xs) => xs.contains(id))
 );
+/// The value arguments of the instance `id` that are known, for its key: no field
+/// need mention one, and `P(u8, 4)` is not `P(u8, 5)`.
+_known_values_part :: (fn(id : &String, ensures(!id.is_empty() || r.is_empty())) -> (r : String))({
+  out := String.new();
+  values := nominal_value_args(id);
+  for(&values.*.items, v => if(!v.is_empty() && (v.* != OPEN_VALUE_ARGUMENT), out.push_str(`_v${v.*}`.as_str())));
+  out
+});
 /// Whether a generic instance's argument list holds a `Type` or `unit` slot:
 /// a comptime VALUE argument erased from its key's argument part (see the
 /// Struct arm of `_type_key_at`).
@@ -484,6 +491,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
               );
               tkf = (tkf + usize(1));
             });
+            key.push_str(_known_values_part(&sid).as_str());
           });
           // Record the cfid-key for this struct id so cfid-empty copies use
           // it — but ONLY while the sid maps to ONE instantiation key. When a
@@ -723,6 +731,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
             });
             pti = (pti + usize(1));
           });
+          field_part.push_str(_known_values_part(&eid).as_str());
         });
         // Full key = id-based (UNCHANGED behavior). This is what a single,
         // first-seen enum gets.
@@ -1272,34 +1281,173 @@ nominal_instance_node_id :: (fn(t : &TypeValue) -> String)(
     _ => String.new()
   )
 );
-/// A value argument of a trait that does not name one value
-/// (`register_trait_value_args`). No value's text is this one: a string's keeps
-/// its quotes.
-OPEN_VALUE_ARGUMENT :: "?";
 /// The text of an integer value argument written as `raw`: its value, so that
 /// `Tag(0x10)` is `Tag(16)`. `raw` itself where it does not fit an `i64`.
 integer_argument_text :: (fn(raw : &String, ensures(parse_raw_int(raw).is_some() || (r == raw.*))) -> (r : String))(
   match(parse_raw_int(raw), .Some(n) => n.to_string(), .None => raw.clone())
 );
+/// Value parameters by name, each with the text of its value.
+ValueBindings :: struct(names : ArrayList(String), texts : ArrayList(String));
+no_value_bindings :: (fn(ensures(r.names.is_empty())) -> (r : ValueBindings))(ValueBindings(names : ArrayList(String).new(), texts : ArrayList(String).new()));
+/// The text of the value that `bound` gives the parameter `name`.
+_text_of_parameter :: (fn(name : &String, bound : &ValueBindings, ensures(!bound.names.is_empty() || r.is_none())) -> (r : Option(String)))({
+  (k : usize) = usize(0);
+  while((k < bound.names.len()) && (k < bound.texts.len()), k = (k + usize(1)), {
+    if(bound.names(k) == name.*, {
+      return(Option(String).Some(bound.texts(k).clone()));
+    });
+  });
+  Option(String).None
+});
+/// The text of the value parameter that `t` is. None when `t` is not one of `bound`.
+_bound_value_text :: (fn(t : &TypeValue, bound : &ValueBindings, ensures(is_some_type(t) || r.is_none())) -> (r : Option(String)))(
+  match(t, Rc(.SomeT({ name : n })) => _text_of_parameter(n, bound), _ => Option(String).None)
+);
+/// How a trait's argument is named in the instance's key. `Plain`: it holds no
+/// value argument, and `type_key` names it. `Open`: it mentions a parameter that is
+/// not bound.
+_ArgumentName :: enum(Plain, Named(text : String), Open);
+/// The head of a generic instance in an argument's name, empty for a type that is
+/// no instance of a constructor.
+_instance_head :: (fn(t : &TypeValue, ensures(r.is_empty() || !is_some_type(t))) -> (r : String))(
+  match(
+    t,
+    Rc(.Struct({ constructor_func_id : c, type_arguments : tas })) => if(c.is_empty() || (tas.len() == usize(0)), String.new(), `gs_${c}`),
+    Rc(.EnumT({ id : e, type_arguments : tas })) => if(tas.len() == usize(0), String.new(), match(enum_decl_identity(e), .Some(d) => `ge_${d}`, .None => String.new())),
+    _ => String.new()
+  )
+);
+/// The name of `t`. An instance of a constructor over values (`_Grid(u8, 4)`) is
+/// named by its constructor, its type arguments and its value arguments, which its
+/// type arguments do not hold (`nominal_value_args`). `bound` gives the values of
+/// the parameters that `t` still names.
+_argument_name :: (fn(t_in : &TypeValue, bound : &ValueBindings, depth : usize, ensures(!is_some_type(t_in) || !match(&r, .Named(_) => true, _ => false))) -> (r : _ArgumentName))({
+  if(depth > usize(64), {
+    return(_ArgumentName.Open);
+  });
+  t := resolve_enum_shell(resolve_struct_shell(t_in));
+  match(
+    &t,
+    Rc(.Struct({ id, type_arguments : tas }) | .EnumT({ id, type_arguments : tas })) => {
+      head := _instance_head(&t);
+      if(head.is_empty(), {
+        return(_ArgumentName.Plain);
+      });
+      values := nominal_value_args(id);
+      out := `${head}(`;
+      (named : bool) = false;
+      (i : usize) = usize(0);
+      while(i < tas.len(), i = (i + usize(1)), {
+        slot := _tk_resolve_arg_slot(&match(tas.get(i), .Some(a) => a, .None => Rc.new(TypeValueNode.Unit)));
+        value := values.get(i).unwrap_or(String.new());
+        in_slot := match(
+          _bound_value_text(&slot, bound),
+          .Some(text) => _ArgumentName.Named(`=${text}`),
+          .None => cond(
+            (value == OPEN_VALUE_ARGUMENT) => _ArgumentName.Open,
+            !value.is_empty() => _ArgumentName.Named(`=${value}`),
+            // A `unit` that no record tells from an erased value.
+            ((values.len() == usize(0)) && is_unit_type(&slot)) => _ArgumentName.Open,
+            true => recur(&slot, bound, depth + usize(1))
+          )
+        );
+        match(
+          &in_slot,
+          .Plain => {
+            if(type_mentions_open_parameter(&slot), {
+              return(_ArgumentName.Open);
+            });
+            out.push_str(type_key(&slot).as_str());
+          },
+          .Named(text) => {
+            named = true;
+            out.push_str(text.as_str());
+          },
+          .Open => return(_ArgumentName.Open)
+        );
+        out.push_byte(u8(2));
+      });
+      out.push_str(")");
+      if(named, _ArgumentName.Named(out), _ArgumentName.Plain)
+    },
+    // Always by its element and its length, so that a length bound by name and a
+    // written one give one name.
+    Rc(.Array(el, len, len_name)) => {
+      length := cond(
+        len_name.is_empty() => len.to_string(),
+        true => match(_text_of_parameter(len_name, bound), .Some(text) => text, .None => return(_ArgumentName.Open))
+      );
+      match(_named_within(el, bound, depth), .Some(name) => _ArgumentName.Named(`[${name};${length}]`), .None => _ArgumentName.Open)
+    },
+    Rc(.SliceT(el)) => _wrapped_name("slice", el, bound, depth),
+    Rc(.Pointer(el)) => _wrapped_name("*", el, bound, depth),
+    Rc(.Reference(el, is_mut, _)) => _wrapped_name(if(is_mut.*, "&mut ", "&"), el, bound, depth),
+    Rc(.Tuple(labels, types)) => {
+      out := String.from("tup(");
+      (named : bool) = false;
+      (i : usize) = usize(0);
+      while(i < types.len(), i = (i + usize(1)), {
+        field := match(types.get(i), .Some(f) => f, .None => Rc.new(TypeValueNode.Unit));
+        named = (named || match(recur(&field, bound, depth + usize(1)), .Plain => false, _ => true));
+        match(
+          _named_within(&field, bound, depth),
+          .Some(name) => {
+            out.push_str(labels.get(i).unwrap_or(String.new()).as_str());
+            out.push_str(":");
+            out.push_str(name.as_str());
+            out.push_byte(u8(2));
+          },
+          .None => return(_ArgumentName.Open)
+        );
+      });
+      out.push_str(")");
+      if(named, _ArgumentName.Named(out), _ArgumentName.Plain)
+    },
+    _ => _ArgumentName.Plain
+  )
+});
+/// The name of a part of an argument, `type_key`'s where it holds no value argument.
+/// None when it is open.
+_named_within :: (fn(t : &TypeValue, bound : &ValueBindings, depth : usize, ensures(r.is_none() || !is_some_type(t))) -> (r : Option(String)))(
+  match(
+    _argument_name(t, bound, depth + usize(1)),
+    .Named(text) => Option(String).Some(text),
+    .Plain => if(type_mentions_open_parameter(t), Option(String).None, Option(String).Some(type_key(t))),
+    .Open => Option(String).None
+  )
+);
+/// `_argument_name` of the type that `kind` makes of `inner`.
+_wrapped_name :: (fn(kind : &str, inner : &TypeValue, bound : &ValueBindings, depth : usize, ensures(!match(&r, .Named(text) => text.is_empty(), _ => false))) -> (r : _ArgumentName))(
+  match(_argument_name(inner, bound, depth + usize(1)), .Named(text) => _ArgumentName.Named(`${kind}(${text})`), .Plain => _ArgumentName.Plain, .Open => _ArgumentName.Open)
+);
 /// The identity of a trait instance: its constructor, its type arguments
 /// (`Gate(bool)`) and its value arguments (`Tag(usize(3))`; `values` is
-/// `lookup_trait_value_args`' answer). Empty when an argument mentions a
-/// parameter that is not bound, a type's or a value's (`Array(u8, N)`), or is an
-/// open value: such an instance is not told from another by its arguments.
-trait_instance_key :: (fn(ctor_fid : &String, args : &ArrayList(TypeValue), values : &ArrayList(String), ensures(!args.is_empty() || r.is_empty())) -> (r : String))({
-  if(args.is_empty() || args.iter().any(a => type_mentions_open_parameter(a)) || values.iter().any(v => (v.* == OPEN_VALUE_ARGUMENT)), {
+/// `lookup_trait_value_args`' answer), with the value parameters in `bound`
+/// replaced by their values. Empty when an argument mentions a parameter that is
+/// not bound, a type's or a value's (`Array(u8, N)`), or is an open value: such an
+/// instance is not told from another by its arguments.
+trait_instance_key :: (fn(ctor_fid : &String, args : &ArrayList(TypeValue), values : &ArrayList(String), bound : &ValueBindings, ensures(!args.is_empty() || r.is_empty())) -> (r : String))({
+  if(args.is_empty(), {
     return(String.new());
   });
   out := ctor_fid.clone();
-  for(args, a => {
+  (i : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    value := values.get(i).cloned().unwrap_or(String.new());
     out.push_byte(u8(1));
-    out.push_str(type_key(a).as_str());
-  });
-  for(values, v => {
-    out.push_byte(u8(1));
-    out.push_str(v.as_str());
+    match(
+      _bound_value_text(&args(i), bound),
+      // The trait's own value argument, `Tag(N)`, named as `Tag(4)` is below.
+      .Some(text) => out.push_str(`=${text}`.as_str()),
+      .None => cond(
+        (value == OPEN_VALUE_ARGUMENT) => return(String.new()),
+        !value.is_empty() => out.push_str(`=${value}`.as_str()),
+        true => match(_named_within(&args(i), bound, usize(0)), .Some(name) => out.push_str(name.as_str()), .None => return(String.new()))
+      )
+    );
   });
   out
 });
-export(type_key, OPEN_VALUE_ARGUMENT, integer_argument_text, trait_instance_key, stable_type_identity, _tk_resolve_arg_slot, enum_instance_node_id, nominal_instance_node_id);
+export(ValueBindings, no_value_bindings);
+export(type_key, integer_argument_text, trait_instance_key, stable_type_identity, _tk_resolve_arg_slot, enum_instance_node_id, nominal_instance_node_id);
 export(TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled);

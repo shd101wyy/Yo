@@ -20,7 +20,6 @@
 //!   stay non-optional. The `new_expr_info(env, ty)` factory initialises all
 //!   optional fields to `.None`.
 //!
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { Debug } :: import("std/fmt");
 { eprintln } :: import("std/fmt");
@@ -3000,7 +2999,7 @@ lookup_trait_ctor_head :: (fn(trait_id : &String) -> Option(String))(
 );
 /// The value arguments of a parameterized trait, by trait id: the position's
 /// text (`3` for `Tag(usize(3))`), empty where the argument is a type, and
-/// `OPEN_VALUE_ARGUMENT` (`types/type-key.yo`) where the value is not known or
+/// `OPEN_VALUE_ARGUMENT` (`types/creators.yo`) where the value is not known or
 /// has no text that tells it from another. `g_trait_type_args` holds `unit` at
 /// such a position. First stamp wins.
 (g_trait_value_args : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
@@ -3872,6 +3871,16 @@ print_spec_report_if_requested :: (fn() -> unit)({
 export(record_fid_rtcall, record_fid_spec, fid_fully_specialized, print_spec_report_if_requested, record_node_eval);
 export(note_self_lend_operand, self_lend_operand_mode, note_self_lend_forced, is_self_lend_forced, note_reference_slot_lend, is_reference_slot_lend, note_pattern_field_lend, is_pattern_field_lend, mark_reference_self_place, is_reference_self_place);
 export(mark_node_preevaluated, unmark_node_preevaluated, node_is_preevaluated, mark_fnonce_capture_drop, is_fnonce_capture_drop, mark_fnonce_post_call_release, is_fnonce_post_call_release, mark_arm_keep_drop, is_arm_keep_drop);
+/// Whether the local `name` outlives the body its function's contract is
+/// checked around: a contract's own value (an `old(...)` snapshot, an exit's
+/// value, a coroutine's result). The body's locals are dropped before its
+/// `ensures` is checked, the parameters and these after it
+/// (issues/fixed/2026-12-24-an-ensures-at-a-return-is-checked-before-the-bodys-drops-run.md).
+is_contract_value_name :: (fn(name : &String, ensures(!is_one || (name.len() > usize(0)))) -> (is_one : bool))(name.starts_with("__yo_contract_") || name.starts_with("__yo_cv_"));
+/// Whether a clause check labelled `label` is one of a body's exit: an
+/// `ensures`, or a coroutine's `completes`.
+is_exit_check_label :: (fn(label : &String, ensures(!is_one || (label.len() > usize(0)))) -> (is_one : bool))((label.* == "ensures failed") || (label.* == "completes failed"));
+export(is_contract_value_name, is_exit_check_label);
 export(record_lowering, lookup_lowering, ClauseCheck, note_clause_check, lookup_clause_check, record_bound_call_subject, bound_call_subject);
 export(note_loan_assignment, loan_assignments_mark, take_loan_assignments);
 export(HollowBodyError, record_hollow_body_error, clear_hollow_body_error, lookup_hollow_body_error);

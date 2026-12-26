@@ -29,7 +29,6 @@
 //! get_size_of_type / get_alignment_of_type (full: primitive/pointer/array
 //! plus Struct/Tuple/Union/EnumT C-layout aggregate sizing — recursion broken
 //! via the `g_size_of_type_fn` / `g_alignment_of_type_fn` slots).
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
 { eprintln } :: import("std/fmt");
@@ -62,6 +61,7 @@ pragma(Pragma.AllowUnsafe);
   is_dyn_type,
   is_unsized_str_type,
   is_unit_type,
+  is_void_type,
   type_decl_module,
   is_module_type,
   is_future_trait_type,
@@ -2567,6 +2567,18 @@ no_origin_position_error :: (fn(ty : &TypeValue, position : &String, why : &Stri
     ),
     E_BORROW_ESCAPES
   )
+);
+/// The `T` of a pointer operation's operand: the pointee of a `*T`, read
+/// through a borrow and a refinement. `.None` for anything else.
+pointer_operand_pointee :: (fn(operand : &TypeValue, ensures(r.is_none() || !is_unit_type(operand))) -> (r : Option(TypeValue)))({
+  held := t_slot_pointee(operand);
+  match(t_refine_inner(&held), Rc(.Pointer(p)) => Option(TypeValue).Some(t_refine_inner(&p)), _ => Option(TypeValue).None)
+});
+/// Whether Yo knows a size for `ty`, the pointee of a pointer operation: not
+/// `void`, not a type only C knows (`ExternOpaqueT`), not an unsized type. A
+/// size of 0 is a size.
+pointee_has_size :: (fn(ty : &TypeValue, ensures(!r || !is_void_type(ty))) -> (r : bool))(
+  match(t_refine_inner(ty), Rc(.Void) => false, Rc(.ExternOpaqueT(_, _)) => false, _ => type_is_sized(ty))
 );
 /// E0619 (decision 49): the unsized `ty` is used at `position` (a phrase
 /// such as "a local", "the argument of `Option`'s `T : Type`"), which needs a
@@ -5579,7 +5591,7 @@ export(note_codegen_layout_struct, enum_tag_is_wide, enum_tag_bytes);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
 export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow);
-export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
+export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, pointer_operand_pointee, pointee_has_size, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);
@@ -6140,6 +6152,36 @@ unknown_variant_message :: (fn(variant : &String, enum_ty : &TypeValue, variants
 });
 export(dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_type_has_vtable_slot, dyn_dispatch_receiver_type, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, dyn_upcast_note, is_bare_callable_into_dyn_fn, is_dyn_fn_slot, same_name_note, string_literal_slot_help, unknown_field_message, unknown_field_code, unknown_variant_message);
 export(deref_miss_note, unknown_field_through_deref_message);
+/// The names in `ty` that a value parameter can have: a length (`Array(u8, N)`) and,
+/// with `variables`, a type variable (the `N` of `_Grid(T, N)`, and `T` too). Not in the
+/// fields of a struct or an enum, which keep their constructor's names, nor in a
+/// function type, which can bind its own.
+value_parameter_names :: (fn(ty : &TypeValue, variables : bool, ensures(!is_some_type(ty) || (r.len() == cond(variables => usize(1), true => usize(0))))) -> (r : ArrayList(String)))({
+  out := ArrayList(String).new();
+  pending := ArrayList(TypeValue).new();
+  pending.push(Rc.clone(ty));
+  (i : usize) = usize(0);
+  while((i < pending.len()) && (i < usize(4096)), i = (i + usize(1)), {
+    t := Rc.clone(pending(i));
+    match(
+      &t,
+      Rc(.SomeT({ name })) => if(variables, out.push(name.clone())),
+      Rc(.Array(element : el, length_var : lv)) => {
+        if(!lv.is_empty(), out.push(lv.clone()));
+        pending.push(Rc.clone(el));
+      },
+      Rc(.SliceT(el)) => pending.push(Rc.clone(el)),
+      Rc(.Pointer(p)) => pending.push(Rc.clone(p)),
+      Rc(.Reference(pointee : p)) => pending.push(Rc.clone(p)),
+      Rc(.ValueSlot(p)) => pending.push(Rc.clone(p)),
+      Rc(.Tuple(_, field_types : parts)) => for(&parts.*.*.items, f => pending.push(Rc.clone(f))),
+      Rc(.Struct({ type_arguments : parts }) | .EnumT({ type_arguments : parts })) => for(&parts.*.*.items, f => pending.push(Rc.clone(f))),
+      _ => ()
+    );
+  });
+  out
+});
+export(value_parameter_names);
 /// `err` with its primary diagnostic marked `generic_independent` when
 /// neither `a` nor `b` contains a type variable: a mismatch between two such
 /// types holds under every instantiation of an enclosing generic, so a

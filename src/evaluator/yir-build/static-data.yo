@@ -28,11 +28,11 @@
 _Row :: enum(Made(id : DataId), Missing(why : &(str, static)));
 _MISFIT :: "static without data: a value that does not fit its type";
 /// How many addresses `value` is behind: a string is one, as `&str` is.
-_value_depth :: (fn(value : &EvalValue, ensures(match(value, Rc(.PtrVal(_, _, _)) => (depth > usize(0)), _ => true))) -> (depth : usize))(
+_value_depth :: (fn(value : &EvalValue, ensures(match(value, Rc(.PtrVal(..)) => (depth > usize(0)), _ => true))) -> (depth : usize))(
   match(
     value,
     Rc(.StrLit(_)) => usize(1),
-    Rc(.PtrVal(_, _, _)) => match(_target_of(value), .Some(target) => (recur(&target) + usize(1)), .None => usize(1)),
+    Rc(.PtrVal(..)) => match(_target_of(value), .Some(target) => (recur(&target) + usize(1)), .None => usize(1)),
     _ => usize(0)
   )
 );
@@ -43,10 +43,10 @@ _type_depth :: (fn(ty : &TypeValue, ensures(!is_unit_type(ty) || (depth == usize
 });
 /// What the known address `value` is of: an element or a field of the
 /// aggregate it points into, or the whole value.
-_target_of :: (fn(value : &EvalValue, ensures(target.is_none() || match(value, Rc(.PtrVal(_, _, _)) => true, _ => false))) -> (target : Option(EvalValue)))(
+_target_of :: (fn(value : &EvalValue, ensures(target.is_none() || match(value, Rc(.PtrVal(..)) => true, _ => false))) -> (target : Option(EvalValue)))(
   match(
     value,
-    Rc(.PtrVal(cell, index, into)) => match(
+    Rc(.PtrVal(cell, index, into, _)) => match(
       cell.get(usize(0)),
       .Some(whole) => if(into.is_none(), .Some(whole), match(&whole, Rc(.ArrayVal(parts)) => parts.get(index.*), _ => .None)),
       .None => .None
@@ -63,10 +63,25 @@ _object :: (fn(value : &EvalValue, ty : &TypeValue, ensures(match(value, Rc(.Uni
 _scalar :: (fn(lx : &mut Lower, text : String, ty : &TypeValue, fits : bool, ensures(match(&row, .Made(id) => (usize(id.*) < lx.b.body.data.len()), .Missing(_) => !fits))) -> (row : _Row))(
   if(fits, _Row.Made(id : lx.b.add_data(ty, DataKind.Scalar(text : text))), _Row.Missing(why : _MISFIT))
 );
-/// The values of a cell, in order.
-_values_of :: (fn(cell : &ValueCell, ensures(values.len() == cell.len())) -> (values : ArrayList(EvalValue)))(cell.*.*.with(xs => xs.clone()));
-/// The values of a list, in order.
-_values_in :: (fn(list : &SharedList(EvalValue), ensures(values.len() == list.len())) -> (values : ArrayList(EvalValue)))(list.*.*.items.clone());
+/// The values of a cell, in order. A slot that lends a constant (`LentVal`)
+/// gives what it lends, as `get` reads it.
+_values_of :: (fn(cell : &ValueCell, ensures(values.len() == cell.len())) -> (values : ArrayList(EvalValue)))({
+  mut(values) := ArrayList(EvalValue).with_capacity(cell.len());
+  (mut(i) : usize) = usize(0);
+  while(i < cell.len(), i = (i + usize(1)), {
+    match(cell.get(i), .Some(v) => values.push(v), .None => ());
+  });
+  values
+});
+/// The values of a list, in order, read as `_values_of` reads them.
+_values_in :: (fn(list : &SharedList(EvalValue), ensures(values.len() == list.len())) -> (values : ArrayList(EvalValue)))({
+  mut(values) := ArrayList(EvalValue).with_capacity(list.len());
+  (mut(i) : usize) = usize(0);
+  while(i < list.len(), i = (i + usize(1)), {
+    match(list.get(i), .Some(v) => values.push(v), .None => ());
+  });
+  values
+});
 /// The row of `kind` at `ty` whose parts are `values` at `types`.
 _parts :: (
   fn(
@@ -173,7 +188,7 @@ _datum :: (
     ),
     // The value does not say which constant it is the address of, and a
     // copy of the target would be another object.
-    Rc(.PtrVal(_, _, _)) => .Err(lx.fault("static-value", String.from("a constant holds the address of another, which has no static of the body"), &lx.spec.root)),
+    Rc(.PtrVal(..)) => .Err(lx.fault("static-value", String.from("a constant holds the address of another, which has no static of the body"), &lx.spec.root)),
     Rc(.UnknownVal(_, _)) => .Ok(.Missing(why : "static without data: a value that is not known")),
     Rc(.TraitVal(_, _, _)) => .Ok(.Missing(why : "static without data: a trait object")),
     _ => .Ok(.Missing(why : "static without data: a compile-time value"))
