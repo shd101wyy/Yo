@@ -733,10 +733,8 @@ _sm_moved_arg_temp :: (fn(arg : &AstExpr, code : &String, ei : &ExprInfo, contex
   if(!match(&slot, .Some(s) => (s.* == code.*), .None => false), {
     return(.None);
   });
-  // A name moves at its own read (`_sm_consuming_read`), and a temporary that
-  // is only lent stays its slot's: an operand of `==`, a `&Self` receiver.
-  moved := match(scope_variables(ast_expr_id(arg), &ei.env(), &temp).last(), .Some(v) => (v.*.*.consumed_at_token().is_some() || (variable_undone_moves(v).len() > usize(0))), .None => false);
-  if(!is_any_temp_variable_name(&temp) || !moved, {
+  // A name moves at its own read (`_sm_consuming_read`).
+  if(!is_any_temp_variable_name(&temp) || !match(scope_variables(ast_expr_id(arg), &ei.env(), &temp).last(), .Some(v) => _temp_is_moved(v), .None => false), {
     return(.None);
   });
   // No flag: the temporary owns nothing.
@@ -744,6 +742,22 @@ _sm_moved_arg_temp :: (fn(arg : &AstExpr, code : &String, ei : &ExprInfo, contex
   marker := `/*yo_mv:${fresh_local_name(String.from("m"), &context.base.current_function_name)}*/`;
   context.base.emitter.defer_move_zero(&marker, &`${flag} = 1;  // moved out: the slot's value is its new owner's`);
   .Some(`${code.*} ${marker}`)
+});
+/// The program moves the temporary `v`. One that is only lent (an operand of
+/// `==`, a `&Self` receiver) is moved by nothing but its scheduled drop, which
+/// is generated code.
+_temp_is_moved :: (fn(v : &Variable, ensures(!r || v.*.*.consumed_at_token().is_some() || (variable_undone_moves(v).len() > usize(0)))) -> (r : bool))({
+  if(match(v.*.*.consumed_at_token(), .Some(t) => !t.*.module_path.*.starts_with("auto-generated://"), .None => false), {
+    return(true);
+  });
+  moves := variable_undone_moves(v);
+  (mut(i) : usize) = usize(0);
+  while(i < moves.len(), i = (i + usize(1)), {
+    if(!moves(i).arm_drop && !moves(i).moved_at.*.module_path.*.starts_with("auto-generated://"), {
+      return(true);
+    });
+  });
+  false
 });
 /// A later operand than `index` holds an `await` or a `yield`.
 _later_operand_suspends :: (fn(operands : &ArrayList(AstExpr), index : usize) -> bool)({

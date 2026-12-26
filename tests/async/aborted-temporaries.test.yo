@@ -125,7 +125,7 @@ test("a temporary of plain fields is dropped only when its slot holds it", {
   // dropped once, and no slot of zeros is.
   mut(seen) := ArrayList(i32).new();
   mut(steps) := i32(0);
-  while(steps < i32(12), steps = (steps + i32(1)), {
+  while(steps < i32(18), steps = (steps + i32(1)), {
     task := io.spawn(_two_lent(io));
     mut(i) := i32(0);
     while(i < steps, i = (i + i32(1)), io.await(yield_now(io)));
@@ -142,7 +142,7 @@ test("a temporary of plain fields is dropped only when its slot holds it", {
 test("a temporary its consumer took is not dropped again", {
   mut(steps) := i32(0);
   mut(last) := i32(0);
-  while(steps < i32(12), steps = (steps + i32(1)), {
+  while(steps < i32(18), steps = (steps + i32(1)), {
     task := io.spawn(_two_taken(io));
     mut(i) := i32(0);
     while(i < steps, i = (i + i32(1)), io.await(yield_now(io)));
@@ -218,7 +218,7 @@ test("the end of the body drops only the temporary that was stored", {
   assert(seen == i32(129), "the generator's values");
   assert(_count(&live) == i32(0), "the generator's temporaries are dropped once");
 });
-/// A local that is lent beside an operand that suspends is still the body's: an
+/// A value that is lent beside an operand that suspends is still the body's: an
 /// abort after the call drops it.
 _lent_task :: (fn(live : Live, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
@@ -232,13 +232,14 @@ _lent_task :: (fn(live : Live, io : Io) -> Impl(Future(i32)))(
       }
     );
     m := Option(Counted).Some(_counted(i32(100), &live)).peek_at(io.await(_soon(i32(3), io)));
+    k := ((i32(0) + _counted(i32(1000), &live).peek(io.await(_soon(i32(1), io)))) + _counted(i32(2), &live).consume(io.await(_soon(i32(1), io))));
     io.await(yield_now(io));
-    cond(same => i32(0), true => (n + m))
+    cond(same => i32(0), true => ((n + m) + k))
   })
 );
-test("a local lent beside an awaited argument is dropped by an abort", {
+test("a value lent beside an awaited argument is dropped by an abort", {
   mut(steps) := i32(0);
-  while(steps < i32(12), steps = (steps + i32(1)), {
+  while(steps < i32(18), steps = (steps + i32(1)), {
     live := _live();
     task := io.spawn(_lent_task(live.clone(), io));
     mut(i) := i32(0);
@@ -248,7 +249,41 @@ test("a local lent beside an awaited argument is dropped by an abort", {
     assert(_count(&live) == i32(0), "each value made is dropped once");
   });
   live := _live();
-  assert(io.await(_lent_task(live.clone(), io)) == i32(5), "a normal finish");
+  assert(io.await(_lent_task(live.clone(), io)) == i32(1009), "a normal finish");
+  assert(_count(&live) == i32(0), "each value made is dropped once");
+});
+_made :: (fn(n : i32, live : Live, io : Io) -> Impl(Future(Counted)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    _counted(n, &live)
+  })
+);
+_see_joined :: (fn(c : &Option(Counted), n : i32) -> i32)(match(c, .Some(v) => (v.n + n), .None => i32(0)));
+/// The result of an await waits in the frame too, lent and by value.
+_awaited_task :: (fn(live : Live, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    a := _see(&io.await(_made(i32(1), live.clone(), io)), io.await(_soon(i32(1), io)));
+    b := _take(io.await(_made(i32(10), live.clone(), io)), io.await(_soon(i32(1), io)));
+    joined := io.spawn(_made(i32(100), live.clone(), io));
+    c := _see_joined(&joined.await(), io.await(_soon(i32(1), io)));
+    io.await(yield_now(io));
+    a + b + c
+  })
+);
+test("the result of an await is dropped once, at every step", {
+  mut(steps) := i32(0);
+  while(steps < i32(20), steps = (steps + i32(1)), {
+    live := _live();
+    task := io.spawn(_awaited_task(live.clone(), io));
+    mut(i) := i32(0);
+    while(i < steps, i = (i + i32(1)), io.await(yield_now(io)));
+    task.abort();
+    io.await(yield_now(io));
+    io.await(yield_now(io));
+    assert(_count(&live) == i32(0), "each value made is dropped once");
+  });
+  live := _live();
+  assert(io.await(_awaited_task(live.clone(), io)) == i32(114), "a normal finish");
   assert(_count(&live) == i32(0), "each value made is dropped once");
 });
 test("a string taken by value beside an awaited argument is released once", {
