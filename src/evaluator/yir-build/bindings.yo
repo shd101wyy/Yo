@@ -59,7 +59,7 @@
 :: import("../../expr-info.yo");
 { is_unknown_val } :: import("../../value.yo");
 { Variable, variable_slot_type, variable_value_type } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, no_labels, no_types, shared_list, t_origin_spelled_names, t_reference, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, no_labels, no_types, shared_list, t_origin_spelled_names, t_reference, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
 { positions, type_view } :: import("../loans/relate.yo");
 { t_ptr, t_unit, t_void } :: import("../../types/creators.yo");
 { is_atomic_counted_handle_type, is_counted_handle_type, is_unit_type } :: import("../../types/guards.yo");
@@ -73,7 +73,7 @@
 { has_drop_glue, place_type, step_base } :: import("../../yir/place-type.yo");
 { YirKind, StmtForm } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, head_of, lower_effect, lower_into, lower_operand_before, lower_place, ref_depth } :: import("./walk.yo");
-{ field_index, lower_const, place_of_variable } :: import("./places.yo");
+{ field_index, lower_const, payload_step, place_of_variable } :: import("./places.yo");
 { drop_target, place_drop } :: import("./drops.yo");
 // ---------------------------------------------------------------------------
 // What the forms share
@@ -450,35 +450,6 @@ _lower_declaration :: (
 // ---------------------------------------------------------------------------
 // Destructuring
 // ---------------------------------------------------------------------------
-/// The position of `label` in `labels`.
-_label_index :: (fn(labels : &SharedList(String), label : &String, ensures(match(index, .Some(i) => (usize(i) < labels.*.len()), .None => true))) -> (index : Option(u32)))({
-  (mut(i) : usize) = usize(0);
-  while(i < labels.*.len(), i = (i + usize(1)), {
-    if(match(labels.*.get(i), .Some(l) => (l == label.*), .None => false), {
-      return(Option(u32).Some(u32(i)));
-    });
-  });
-  .None
-});
-/// The step from a value of type `source` to its part `label`: a struct's,
-/// a union's or a tuple's field, or a field of the one variant the enum's
-/// type says the value holds. A variant's fields are named by number.
-_part_step :: (fn(source : &TypeValue, label : &String, ensures(match(step, .Some(s) => match(s, .Field(_) => true, .Payload(_, _) => true, _ => false), .None => true))) -> (step : Option(Step)))({
-  base := step_base(source);
-  match(
-    &base,
-    Rc(.EnumT(_, _, names, _, selected, _, _, _, _, _)) => match(
-      label.parse(usize),
-      .Ok(n) => match(
-        selected,
-        .Some(name) => match(_label_index(names, name), .Some(v) => .Some(Step.Payload(variant : v, i : u32(n))), .None => .None),
-        .None => .None
-      ),
-      .Err(_) => .None
-    ),
-    _ => match(field_index(&base, label), .Some(i) => .Some(Step.Field(i : i)), .None => .None)
-  )
-});
 /// The names of a destructuring and its unbound parts, one `assign` each
 /// from a part of the source `src`, in the order the evaluator recorded: a
 /// `move`, or a `copy` at a `Copy` type. A `&mut` part taken through a `&`
@@ -493,7 +464,13 @@ _bind_parts :: (
   while(i < parts.len(), i = (i + usize(1)), {
     part := parts(i).clone();
     if(part.variable_name != "_", {
-      step := match(_part_step(&src_ty, &part.label), .Some(s) => s, .None => return(.Err(lx.fault("shape", `\`${type_to_string(&src_ty)}\` has no part \`${part.label}\``, pattern))));
+      // The drop function that codegen writes for a counted cell takes its `*`.
+      payload := if(part.label == "*", payload_step(&lx.b.body, &src_ty), Option(Step).None);
+      step := match(
+        payload,
+        .Some(own) => own,
+        .None => match(field_index(&step_base(&src_ty), &part.label), .Some(i) => Step.Field(i : i), .None => return(.Err(lx.fault("shape", `\`${type_to_string(&src_ty)}\` has no part \`${part.label}\``, pattern))))
+      );
       from := lx.b.project(src, step);
       part_ty := try(_type_of_place(lx, from, pattern));
       v := try(_variable_named(lx, node, &part.variable_name));
@@ -585,12 +562,20 @@ _lower_target :: (
   .Ok(place)
 });
 /// Whether something drops the old value `name` of the assignment `node`
-/// when nothing uses it: the assignment itself (the recorded drop), or a
+/// when nothing uses it: the assignment itself (the recorded drop, or for a
+/// loop's step its own list, whose drop marks the name consumed), or a
 /// block's list. `consume(p = v)` marks it consumed and nothing drops it,
 /// since `p` held no value: the assignment only stores.
 _drops_old_value :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(bool, Stop)))({
   if(lookup_immediate_old_value_drop(ast_expr_id(node)).is_some(), {
     return(.Ok(true));
+  });
+  own := match(lx.info_opt(node), .Some(info) => info.deferred_drop_expressions().unwrap_or(ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
+  (mut(i) : usize) = usize(0);
+  while(i < own.len(), i = (i + usize(1)), {
+    if(match(drop_target(lx, &own(i)), .Some(v) => (v.*.name == name.*), .None => false), {
+      return(.Ok(true));
+    });
   });
   v := try(_variable_named(lx, node, name));
   .Ok(v.*.consumed_at_token().is_none())
@@ -598,6 +583,17 @@ _drops_old_value :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(ma
 // ---------------------------------------------------------------------------
 // Assignment
 // ---------------------------------------------------------------------------
+/// Whether `value` copies what a reference leads to.
+_reads_through :: (fn(lx : &Lower, value : Operand, ensures(!through || match(value, .Copy(_) => true, _ => false))) -> (through : bool))({
+  place := match(value, .Copy(p) => lx.b.body.places(usize(p)), _ => return(false));
+  (mut(i) : u32) = u32(0);
+  while(i < place.step_count, i = (i + u32(1)), {
+    if(match(lx.b.body.steps(usize(place.first_step + i)), .DerefRef(_) => true, _ => false), {
+      return(true);
+    });
+  });
+  false
+});
 /// `p = e` (see the module's head for the order).
 ///
 /// An assignment the evaluator gives no old value (its node has no
@@ -633,9 +629,18 @@ _lower_assignment :: (
   });
   ty := try(_type_of_place(lx, place, target));
   rhs_ty := try(lx.type_of(rhs));
-  started := try(lx.start_future(value, &rhs_ty, &ty, node));
   has_value := (!is_unit_type(&ty) && !is_unit_type(&info.ty()));
   used := (has_value && (want != Want.Effect));
+  // A value read through a reference is read before the old value is taken:
+  // the reference may be to the place itself (`p := (c.n = c.bump().*)`).
+  read := if(used && old_name.is_some() && _reads_through(lx, value), {
+    t := lx.temp(&rhs_ty, &ast_expr_token(rhs));
+    out := lx.b.place_of(t);
+    at := lx.node_prov(rhs);
+    _s := lx.assign(out, Rvalue.Use(operand : value), at);
+    Operand.Copy(place : out)
+  }, value);
+  started := try(lx.start_future(read, &rhs_ty, &ty, node));
   (mut(saved) : Option(PlaceId)) = Option(PlaceId).None;
   match(
     &old_name,

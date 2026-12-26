@@ -428,6 +428,8 @@ impl(MyHandle, !Send()); // MyHandle is NOT Send, regardless of fields
 impl(MyHandle, !Sync()); // nor Sync
 ```
 
+The impl counts wherever it stands in the module, above or below the uses of the type. A type that holds a `MyHandle` is neither `Send` nor `Sync`.
+
 This is used by the standard library for:
 
 - **`JoinHandle(T)`** — the async task handle lives on the spawner's event-loop thread

@@ -245,7 +245,7 @@ _reference_operand :: (
     // A `::` constant that is lent has one address, `&LIMIT` written or not.
     if(!is_mut, {
       match(
-        static_lend(lx, &node, &pointee),
+        try(static_lend(lx, &node, &pointee)),
         .Some(object) => {
           return(.Ok(object));
         },
@@ -524,7 +524,7 @@ _recorded :: (fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(_) => true,
 });
 /// The index of the variant `name` (with or without its leading `.`) of the
 /// enum `base`.
-_variant_index :: (fn(base : &TypeValue, name : &String, ensures(index.is_none() || is_enum_type(base))) -> (index : Option(u32)))({
+variant_index :: (fn(base : &TypeValue, name : &String, ensures(index.is_none() || is_enum_type(base))) -> (index : Option(u32)))({
   clean := if(name.starts_with("."), name.substring(usize(1), name.len()), name.clone());
   names := match(base, Rc(.EnumT({ variant_names : ns })) => Rc.clone(ns), _ => return(Option(u32).None));
   match(_index_of(&names.*.items, &clean), .Some(i) => Option(u32).Some(u32(i)), .None => Option(u32).None)
@@ -545,7 +545,7 @@ _built_variant :: (fn(lx : &Lower, node : &AstExpr, base : &TypeValue, ensures(i
     _selected(&info.ty()).is_some() => _selected(&info.ty()),
     true => by_callee
   );
-  match(&name, .Some(n) => _variant_index(base, n), .None => Option(u32).None)
+  match(&name, .Some(n) => variant_index(base, n), .None => Option(u32).None)
 });
 /// The type a constructor call builds: the call's own when it is the
 /// callee's struct over the closures its fields received, else the callee's.
@@ -1194,8 +1194,8 @@ _lower_downcast :: (
   subject := Rc.clone(&args(usize(0)));
   target := match(try(lx.info(&args(usize(1)))).value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Err(lx.fault("shape", `a \`downcast\` names no type`, node))));
   mode := downcast_reference_mode(ast_expr_id(node));
-  hit := match(_variant_index(&ty, &String.from(if(mode.is_some(), "Some", "Ok"))), .Some(v) => v, .None => return(.Err(lx.unlowered(node))));
-  miss := match(_variant_index(&ty, &String.from(if(mode.is_some(), "None", "Err"))), .Some(v) => v, .None => return(.Err(lx.unlowered(node))));
+  hit := match(variant_index(&ty, &String.from(if(mode.is_some(), "Some", "Ok"))), .Some(v) => v, .None => return(.Err(lx.unlowered(node))));
+  miss := match(variant_index(&ty, &String.from(if(mode.is_some(), "None", "Err"))), .Some(v) => v, .None => return(.Err(lx.unlowered(node))));
   payload_ty := match(
     &ty,
     Rc(.EnumT({ variant_fields : vfs })) => match(vfs.get(usize(hit)), .Some(fields) => fields.get(usize(0)), .None => Option(TypeValue).None),
@@ -1312,4 +1312,4 @@ lower_aggregate :: (
     .Await => .Err(lx.unlowered(node))
   )
 );
-export(lower_aggregate, literal_function);
+export(lower_aggregate, literal_function, variant_index);

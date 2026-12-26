@@ -13,7 +13,6 @@
 //! Deliberately not done (the swallow philosophy admits only
 //! deliberately-gated rejections):
 //!   - await analysis at this layer (the io.async path runs its own)
-pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
@@ -33,6 +32,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_capture_mode_entry,
   reject_old_mode_spelling,
   ast_expr_is_capture_list_params,
+  BK_IMM,
   BK_MUT,
   BK_BORROW_MUT,
   BF_ADDRESS_OF,
@@ -95,7 +95,7 @@ pragma(Pragma.AllowUnsafe);
   variable_set_is_imm_borrow
 } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
-{ some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot_with_pointee, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_result_is_ref, fn_result_is_mut_ref, t_slot_is_borrow, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot } :: import("../../types/definitions.yo");
+{ some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot_with_pointee, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_result_is_ref, fn_result_is_mut_ref, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot } :: import("../../types/definitions.yo");
 { t_unit, t_func_simple, t_ptr, generate_some_type_id } :: import("../../types/creators.yo");
 {
   EvalValue,
@@ -158,13 +158,13 @@ pragma(Pragma.AllowUnsafe);
   register_contract_of_fn
 } :: import("../builtins/contracts.yo");
 { splice_yields_checks, yields_body_ends_in_gen, coro_body_call } :: import("../builtins/gen.yo");
-{ get_all_some_types, is_static_view_slot, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
+{ get_all_some_types, type_mentions_some_type, is_static_view_slot, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
 { attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
 { CaptureBorrow, collect_type_borrows, register_capture_borrows, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { OriginRootPlace, origin_of, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, type_holds_closure_loans } :: import("../utils.yo");
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
 { with_code } :: import("../../error.yo");
-{ E_ORIGIN_MISMATCH, E_FN_DEFINITION_CAPTURES } :: import("../../diagnostics.yo");
+{ E_ORIGIN_MISMATCH, E_FN_DEFINITION_CAPTURES, E_INCOMPATIBLE_TYPES } :: import("../../diagnostics.yo");
 { is_some_type, is_unit_type, is_void_type, is_type_hierarchy_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_fn_trait_type, is_never_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
 { synthesize_types, SynthesizeOptions, TypePair } :: import("../types/synthesizer.yo");
@@ -640,6 +640,49 @@ _trial_eval_annotation_type :: (
     ),
     .None => ()
   );
+});
+/// A function literal's written parameter type is the type its slot gives the
+/// parameter: `(x : u8) => …` does not fill `Impl(Fn(x : i32) -> i32)`. The body
+/// is typed by the slot, so without this the annotation said nothing.
+_check_annotation_at_slot :: (
+  fn(param : &AstExpr, slot : &TypeValue, env : &Environment, ctx : &mut EvalContext, ensures(ctx.is_evaluating_function_type == old(ctx.is_evaluating_function_type))) -> Result(unit, AnyError)
+)({
+  if(!ast_expr_is_fn_call_of(param, ":", .Some(usize(2))) || type_mentions_some_type(slot), {
+    return(.Ok(()));
+  });
+  parts := match(param, Rc(.FnCall(_, _, Rc(pargs), _, _)) => pargs.clone(), _ => return(.Ok(())));
+  written := Rc.clone(parts(usize(1)));
+  out := ArrayList(TypeValue).new();
+  prev := ctx.is_evaluating_function_type;
+  _trial_eval_annotation_type(&written, env, ctx, &mut out);
+  ctx.is_evaluating_function_type = prev;
+  annotated := match(out.get(usize(0)), .Some(t) => Rc.clone(t), .None => return(.Ok(())));
+  // `(x : &T)` is parsed as `__yo_imm(x) : T`.
+  own := cond(
+    ast_expr_is_fn_call_of(&parts(usize(0)), BK_IMM, Option(usize).None) => t_reference(&annotated, false),
+    ast_expr_is_fn_call_of(&parts(usize(0)), BK_MUT, Option(usize).None) => t_reference(&annotated, true),
+    true => annotated
+  );
+  // A by-value slot of a type variable that is a reference (`Coroutine(&T)`)
+  // takes the parameter written `&T`.
+  want := match(slot, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(slot));
+  if(type_mentions_some_type(&own) || ((t_slot_is_borrow(&own) == t_slot_is_borrow(&want)) && (t_slot_is_mut_ref(&own) == t_slot_is_mut_ref(&want)) && are_types_compatible_invariant(&t_slot_pointee(&own), &t_slot_pointee(&want))), {
+    return(.Ok(()));
+  });
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            &ast_expr_token(&written),
+            `Incompatible types:\n- Expected: ${type_to_string(&want)}\n- Given   : ${type_to_string(&own)}`,
+            Option(String).Some(String.from("the slot the function literal fills gives the parameter its type: write that type, or leave the annotation out"))
+          ),
+          E_INCOMPATIBLE_TYPES
+        )
+      )
+    )
+  )
 });
 /// Post-body-eval capture checks:
 ///   - a regular function (`->`) cannot capture outer runtime
@@ -1971,6 +2014,7 @@ evaluate_anonymous_function_implementation :: (
     // Derive the actual parameter name from the user's expression.
     param_name := _get_param_name_from_expr(&rpe, exp_label.clone());
     try(_reject_reserved_param_name(&rpe, ctx));
+    try(_check_annotation_at_slot(&rpe, &t_slot_with_pointee(&match(param_types.get(rp_i), .Some(sl) => sl, .None => t_unit()), &rp_ty), env, ctx));
     // param_type_name for generic param binding at call time
     ptn := match(
       rp_ty_raw,
@@ -1992,6 +2036,13 @@ evaluate_anonymous_function_implementation :: (
       false,
       &rp_tok
     );
+    // A `->` literal is a function, and what it is given are its parameters: a
+    // future it returns may borrow the place of a reference-typed one, as a
+    // `fn(...)` literal's may
+    // (issues/fixed/2026-12-25-an-arrow-member-whose-future-captures-self-is-e0912.md).
+    if(!is_creating_closure, {
+      match(&rp_v_opt, .Some(rp_v_fn) => rp_v_fn.*.*.set_is_parameter(true), .None => ());
+    });
     if(match(param_is_owning.get(rp_i), .Some(b) => b, .None => false) && !match(param_is_ref.get(rp_i), .Some(b) => b, .None => false) && !type_is_bitwise_copy(rp_ty), {
       match(
         &rp_v_opt,

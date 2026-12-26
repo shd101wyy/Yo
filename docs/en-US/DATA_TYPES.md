@@ -392,7 +392,37 @@ For more array examples, see `tests/array.test.yo`.
 
 ADT is basically another type of Record with a hidden field `tag` that indicates the variant type.
 
-Therefore, when a value of a variant is decided, we can access the field of the value just like accessing the field of a record.
+Which variant a value holds is known only when the program runs, so a payload is reached by [`match`](./PATTERN_MATCHING.md), whose other arms say what happens when the value holds something else. `e.field` on an enum with more than one variant is error E0411, and the error's help writes the `match`. The declared type decides, not what is known of the value: `e := E.V(...)` followed by `e.field` is this error too.
+
+```yo
+{ assert } :: import("std/assert");
+Shape :: enum(Circle(radius : i32), Rect(w : i32, h : i32));
+radius_or_zero :: (fn(s : &Shape) -> i32)(
+  match(s, .Circle({ radius }) => radius.*, .Rect(..) => i32(0)) // s.radius is E0411
+);
+grow :: (fn(s : &mut Shape) -> unit)(
+  match(
+    s,
+    .Circle({ radius }) => {
+      radius.* = (radius.* + i32(1));
+    },
+    .Rect(..) => ()
+  )
+);
+// One variant: nothing else to hold, so the payload is read and written as a
+// struct's fields are.
+Point :: enum(At(x : i32, y : i32));
+
+main :: (fn() -> unit)({
+  mut(s) := Shape.Circle(radius : i32(2));
+  grow(&mut s);
+  assert(radius_or_zero(&s) == i32(3), "the payload was written in place");
+  mut(p) := Point.At(x : i32(1), y : i32(2));
+  p.x = i32(5);
+  assert((p.x + p.y) == i32(7), "one variant");
+});
+export(main);
+```
 
 There is also some optimization on the ADT. For example, if the ADT has only one variant, the `tag` field will be omitted.
 

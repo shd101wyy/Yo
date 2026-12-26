@@ -318,7 +318,8 @@ _aggregate_kind_text :: (fn(kind : AggregateKind, ensures(text.len() >= usize(5)
 );
 /// A known value as the dump prints it after its type: `scalar 1`, `bytes
 /// "a\n"` with `\`, `"`, newline, carriage return and tab escaped, `struct(d0,
-/// d1)`, `fn <name>`, `address <static's id>`, `zeroed`.
+/// d1)`, `fn <name>`, `address <static's id>` with `.<index>` for each step of a
+/// path into it, `zeroed`.
 _data_text :: (fn(body : &Body, kind : &DataKind, ensures(text.len() >= usize(4))) -> (text : String))(
   match(
     kind,
@@ -342,7 +343,11 @@ _data_text :: (fn(body : &Body, kind : &DataKind, ensures(text.len() >= usize(4)
       text
     },
     .Func(f) => match(body.fns.get(usize(f.*)), .Some(found) => `fn ${found.name}`, .None => `fn ?${f.*}`),
-    .Address(s) => match(body.statics.get(usize(s.*)), .Some(found) => `address ${found.id}`, .None => `address ?${s.*}`),
+    .Address(s, path) => {
+      mut(text) := match(body.statics.get(usize(s.*)), .Some(found) => `address ${found.id}`, .None => `address ?${s.*}`);
+      for(path.iter(), i => text.push_str(`.${i.*}`.as_str()));
+      text
+    },
     .Zeroed => String.from("zeroed")
   )
 );

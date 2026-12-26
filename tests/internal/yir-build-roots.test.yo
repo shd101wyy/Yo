@@ -141,3 +141,29 @@ test("yir build, roots: a top-level statement that never runs is refused before 
 test("yir build, roots: a constant table and the read of its element have the types they are stored with", {
   assert(_matches_golden("const-tables", io), "const-tables differs from its golden");
 });
+test("yir build, roots: what a static holds is data in the body, whichever place entered it", {
+  assert(_matches_golden("static-data", io), "static-data differs from its golden");
+});
+// A constant that holds the address of another does not say which one: no
+// object is made up for it.
+test("yir build, roots: the address of a constant inside another is refused", {
+  run := _run("static-pointer", io);
+  assert(run.ok, "the program does not evaluate");
+  assert((run.faults.len() == usize(1)) && run.faults(usize(0)).find("static-value").is_some(), "the body has a value for a pointer it cannot name");
+});
+// The golden also says that no body has the module's namespace as a static.
+test("yir build, roots: a constant of a C header is the C object, bound by an import or read off the module", {
+  assert(_matches_golden("c-constant", io), "c-constant differs from its golden");
+});
+test("yir build, roots: a static's id says which object it is", {
+  assert(_matches_golden("object-ids", io), "object-ids differs from its golden");
+});
+// No rule of the validator can see a part that was given an id of its own.
+test("yir build, roots: a constant and a part of it lent in one body are one static", {
+  run := _run("object-ids", io);
+  assert(run.ok && run.faults.is_empty(), "the program does not lower");
+  from := run.dumps.find("body together ").expect("no body `together`");
+  rest := run.dumps.substring(from + usize(1), run.dumps.len());
+  body := match(rest.find("\nbody "), .Some(end) => rest.substring(usize(0), end), .None => rest);
+  assert(body.split("\n  static ").len() == usize(2), "the body has another number of static rows than one");
+});

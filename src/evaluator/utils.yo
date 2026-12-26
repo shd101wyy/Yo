@@ -9,7 +9,6 @@
 //! `is_temp_variable_name`, `random_id`, `generate_temp_variable_name_prefix`)
 //! were relocated to `src/utils.yo` — that split was safe because those
 //! helpers have no env/value dependencies.
-pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -126,6 +125,7 @@ pragma(Pragma.AllowUnsafe);
   SourceExtent,
   variable_move_extent,
   variable_record_undone_move,
+  variable_set_constant_object,
   variable_has_undone_move,
   is_fn_capture_value_binding,
   is_capture_list_value_binding,
@@ -144,6 +144,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../env.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../types/env-lookup.yo");
 { Token, TokenKind, TokenData, tokens_of_one_source } :: import("../token.yo");
+{ constant_object_key, is_constant_data } :: import("../constant-object.yo");
 { EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, FuncOrAsyncBlockKind, copy_trait_blockers_via_hook, type_head_name_for_impl_forcing, in_ghost_context } :: import("./context.yo");
 { atof, strtof } :: import("std/libc/stdlib");
 {
@@ -3458,7 +3459,7 @@ reject_implicit_capture_write :: (fn(v : &Variable, tok : &Token, how : &String,
 /// `FnMut(...)` closure", a `&mut` lend, a field store) where `v` is a `&`
 /// reference binding no loan record judges: a `&` capture-list entry
 /// (`{ r : &f }`, or `{ r }` of a shared reference binding), or a local `&`
-/// borrow that registered no loan (`r := &xs.*` in an unsafe-capable file,
+/// borrow that registered no loan (`r := &xs.*` in unsafe code,
 /// whose place goes through a dereference); `variable_slot_type` a shared
 /// reference. E0908, as through a local `&` borrow or a `&T` parameter.
 reject_write_through_shared_reference_binding :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &EvalContext) -> Result(unit, AnyError))({
@@ -3891,7 +3892,7 @@ reject_second_class_escape :: (fn(ty : &TypeValue, how : &String, tok : &Token, 
 /// safe code. True for the prelude's `Rc` and `Arc`. Every write through an
 /// `Rc` is E0919 (decision 46, `reject_write_through_rc`), in every file, so
 /// its payload changes only through a `RefCell` inside it. For an `Arc`, D3 rejects every write
-/// through an atomic object outside a `pragma(Pragma.AllowUnsafe)` file, and
+/// through an atomic object outside `unsafe(...)`, and
 /// every call whose callee may write through one, judged by the callee's
 /// mutation mask wherever it is defined (`Option.take` included:
 /// issues/fixed/2026-10-15-d3-trusts-every-mutator-defined-in-a-pragma-file-so-std-writes-through-an-arc.md),
@@ -5520,7 +5521,7 @@ reject_write_through_shared_reference_field :: (fn(place : &AstExpr, tok : &Toke
   .Ok(())
 });
 /// Memory safety, not decision 47's marker, so every tree and every place,
-/// one through a dereference in an unsafe-capable file included: the write
+/// one through a dereference in unsafe code included: the write
 /// at `tok` of a place rooted at `root` (`place_root_binding`) is not a
 /// write of an implicit capture the closure may not write (A46), nor a write
 /// through a `&` reference binding no loan record judges (A47).
@@ -6450,6 +6451,42 @@ _keep_undone_move :: (fn(v : &Variable, before : &Option(Token), arm : &AstExpr)
 _extent_of :: (fn(e : &AstExpr, ensures(r.first.*.character <= r.last.*.character)) -> (r : SourceExtent))({
   tok := ast_expr_token(e);
   SourceExtent(first : _first_token_of(e, &tok), last : _last_token_of(e, &tok))
+});
+/// Give the constant `v`, just defined, an object of its own in each instance
+/// of the functions it is written in (src/constant-object.yo), and in each
+/// copy of a loop unrolled at compile time: the functions being specialized
+/// now whose body holds the declaration.
+note_constant_instance :: (fn(v : &Variable, ctx : &EvalContext) -> unit)({
+  if(!match(v.*.*.value().get(usize(0)), .Some(value) => is_constant_data(&value), .None => false), {
+    return(());
+  });
+  at := Rc.clone(v.*.*.token);
+  declared := constant_object_key(v);
+  mut(key) := declared.clone();
+  match(
+    &ctx.is_evaluating_loop_body,
+    .Some(loop_ctx) => key.push_str(loop_ctx.copy.as_str()),
+    .None => ()
+  );
+  match(
+    &ctx.currently_specializing_function_stack,
+    .Some(stack) => for(stack, sf => {
+      match(
+        &sf.*.original_func_value,
+        Rc(.FuncVal(data, _)) => {
+          body := _extent_of(&data.*.*.body);
+          if(tokens_of_one_source(&body.first, &at) && (body.first.*.character <= at.*.character) && (at.*.character <= body.last.*.character), {
+            key.push_str(` of ${sf.*.specialized_func_id} ${sf.*.impl_bindings_sig}`.as_str());
+          });
+        },
+        _ => ()
+      );
+    }),
+    .None => ()
+  );
+  if(key != declared, {
+    variable_set_constant_object(v, key);
+  });
 });
 /// Keep the move of `v` at `ct`, which lies in `whole` (an arm's body, a
 /// loop), along the paths of `whole` that run through it (see
@@ -8140,7 +8177,8 @@ export(
   find_rc_value_owner_relationship,
   is_valid_variable_name,
   set_expr_as_consumed,
-  adopt_never_type
+  adopt_never_type,
+  note_constant_instance
 );
 /// True when the innermost function body under evaluation belongs to a
 /// function DECLARED to return a compile-time value (`-> comptime(T)`,
@@ -8187,6 +8225,20 @@ in_compile_time_fn_body :: (fn(ctx : &EvalContext) -> bool)(
     ),
     .None => false
   )
+);
+/// Whether `value` is the address of a constant in code that runs. A store, a
+/// read or a call through it is then an operation of the program on the
+/// constant's object, never one the compiler performs on its own copy of the
+/// value: the code may not run at all, or run more than once
+/// (issues/fixed/2026-12-26-a-store-through-addr-of-a-constant-runs-at-compile-time-in-a-function-body.md).
+/// At module level, in a compile-time function and in a compile-time call it
+/// is a compile-time pointer like any other. `ctfe_depth` does not tell: a
+/// method that a type constructor's body declares is evaluated under it, and
+/// runs.
+is_run_time_constant_address :: (
+  fn(value : &EvalValue, ctx : &EvalContext, ensures(!r || ctx.is_evaluating_function_body_or_async_block.is_some())) -> (r : bool)
+)(
+  match(value, Rc(.PtrVal(_, _, _, .Some(_))) => true, _ => false) && (ctx.is_evaluating_function_body_or_async_block.is_some() && !(ctx.force_compile_time_bindings || (ctx.is_analyzing_ctfe_capability || in_compile_time_fn_body(ctx))))
 );
 /// E0619 for a `Dyn` place read, bound, moved, assigned or matched by value
 /// (`x := b.*`, `f(b.*)`, `b.* = v`, `match(b.*, ...)`; decision 49,
@@ -8456,7 +8508,7 @@ unusable_param_default_error :: (fn(d : &AstExpr, position : &(str, static)) -> 
 );
 export(is_uninstantiated_generic_fn, generic_fn_item_slot_help, generic_fn_item_help_for, generic_fn_item_uninferred_error, reject_generic_fn_item_at_slot);
 export(reject_dyn_place_by_value, legacy_box_dyn_lend);
-export(in_compile_time_fn_body);
+export(in_compile_time_fn_body, is_run_time_constant_address);
 export(first_param_default, param_default_in_type_expr, unusable_param_default_error);
 export(check_where_clause_form, check_duck_clause, witness_as_bool_note, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, bare_trait_constructor_bound_error, non_trait_bound_error, trait_as_value_type_error, source_expr_end_byte, source_matching_paren_byte, source_span_from_anchor, source_operand_after);
 export(throw_expr_is_implicit_variable_error);
@@ -10097,7 +10149,7 @@ variable_is_mut_borrow :: (fn(v : &Variable) -> bool)(
     // keeps its mode in the reference it stores, as a `&mut` parameter's
     // binding stores `&mut`: a copied reference capture (`{ r }` of a
     // reference binding, R-CAP-1), and a local borrow whose place goes
-    // through a dereference in an unsafe-capable file (`r := &xs.*`, which
+    // through a dereference in unsafe code (`r := &xs.*`, which
     // registers no loan). Only a slot that is not a reference reads `&mut`.
     .None => match(
       borrow_capture_outer(v.*.*.id()),
@@ -16439,8 +16491,12 @@ capture_borrow_origin :: (fn(capture_ty : &TypeValue, env : &Environment, out : 
 /// (issues/fixed/2026-11-09-a-call-results-type-keeps-its-callees-origin-names.md).
 /// Those origins are elided in the call's type: the value's origin is
 /// `origin_of`'s, R-CALL over the arguments, which `bind` registers and
-/// `lend_through` reads.
-elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalContext) -> unit)({
+/// `lend_through` reads. A method's result also names the binders of its impl
+/// (`impl(generic(p : Origin), Src(p), view : (fn(self : &Self) -> View(p)))`),
+/// which are the callee's scope as well: `declared` is the result type of the
+/// method's own definition, `.None` for a call of no method
+/// (`_elide_declared_origins`).
+elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, declared : &Option(TypeValue), ctx : &EvalContext) -> unit)({
   ri := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(r)), .Some(i) => i, .None => return(()));
   if(!type_carries_origin(&ri.ty()), {
     return(());
@@ -16470,11 +16526,112 @@ elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalConte
     _ => return(())
   );
   (changed : bool) = false;
-  new_ty := _elide_origin_names(&ri.ty(), &scope, &mut changed, u32(0));
+  mut(new_ty) := _elide_origin_names(&ri.ty(), &scope, &mut changed, u32(0));
+  match(
+    declared,
+    .Some(own) => {
+      new_ty = _elide_declared_origins(&new_ty, own, &mut changed, u32(0));
+    },
+    .None => ()
+  );
   if(changed, {
     ri.set_ty(new_ty);
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(r), &ri);
   });
+});
+/// `ty`, a call's result type, with each origin elided that the callee's
+/// declared result type `declared` names itself. Read by position: what the
+/// declaration leaves to a type variable (`Option(&(T, p))` at `T := Tok(p)`)
+/// came with an argument, so its origins are the caller's, whatever their
+/// names, and stay.
+_elide_declared_origins :: (
+  fn(
+    ty : &TypeValue,
+    declared : &TypeValue,
+    changed : &mut bool,
+    depth : u32,
+    // An elision is recorded, and none recorded is forgotten.
+    ensures(changed.* || !old(changed.*))
+  ) -> TypeValue
+)({
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(Rc.clone(ty));
+  });
+  match(
+    declared,
+    Rc(.ValueSlot(ed_in)) => return(recur(ty, &ed_in.*, changed, depth + u32(1))),
+    Rc(.RefineT(ed_in, _)) => return(recur(ty, &ed_in.*, changed, depth + u32(1))),
+    _ => ()
+  );
+  match(
+    ty,
+    Rc(.ValueSlot(et_in)) => Rc.new(TypeValueNode.ValueSlot(recur(&et_in.*, declared, changed, depth + u32(1)))),
+    Rc(.OriginSet(_, _)) => match(
+      t_origin_spelled_names(declared),
+      .Some(own) => if(_origin_names_any(ty, &_listed(&own)), {
+        changed.* = true;
+        t_origin_elided()
+      }, Rc.clone(ty)),
+      .None => Rc.clone(ty)
+    ),
+    Rc(.Reference(et_p, et_m, et_o)) => match(
+      declared,
+      Rc(.Reference(ed_p, _, ed_o)) => {
+        origin := recur(&et_o.*, &ed_o.*, changed, depth + u32(1));
+        inner := recur(&et_p.*, &ed_p.*, changed, depth + u32(1));
+        t_reference_with_origin(&inner, et_m.*, &origin)
+      },
+      _ => Rc.clone(ty)
+    ),
+    Rc(.Struct(es_id, es_n, es_fl, es_ft, es_rs, es_ar, es_nt, es_ctor, es_tas, es_ns)) => match(
+      declared,
+      Rc(.Struct({ type_arguments : ed_tas })) => Rc.new(TypeValueNode.Struct(es_id.clone(), es_n.clone(), Rc.clone(es_fl), Rc.clone(es_ft), es_rs.*, es_ar.*, es_nt.*, es_ctor.clone(), _elide_declared_origins_list(es_tas, ed_tas, changed, depth), es_ns.*)),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.EnumT(ee_id, ee_n, ee_vn, ee_vf, ee_sel, ee_vfl, ee_ds, ee_rs, ee_ar, ee_tas)) => match(
+      declared,
+      Rc(.EnumT({ type_arguments : ed_tas })) => Rc.new(TypeValueNode.EnumT(ee_id.clone(), ee_n.clone(), Rc.clone(ee_vn), Rc.clone(ee_vf), ee_sel.clone(), Rc.clone(ee_vfl), Rc.clone(ee_ds), ee_rs.*, ee_ar.*, _elide_declared_origins_list(ee_tas, ed_tas, changed, depth))),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.Tuple(et_fl, et_ft)) => match(
+      declared,
+      Rc(.Tuple({ field_types : ed_ft })) => Rc.new(TypeValueNode.Tuple(Rc.clone(et_fl), _elide_declared_origins_list(et_ft, ed_ft, changed, depth))),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.Array(ea_el, ea_len, ea_var)) => match(
+      declared,
+      Rc(.Array({ element : ed_el })) => Rc.new(TypeValueNode.Array(recur(&ea_el.*, &ed_el.*, changed, depth + u32(1)), ea_len.*, ea_var.clone())),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.SliceT(el_el)) => match(declared, Rc(.SliceT(ed_el)) => Rc.new(TypeValueNode.SliceT(recur(&el_el.*, &ed_el.*, changed, depth + u32(1)))), _ => Rc.clone(ty)),
+    _ => Rc.clone(ty)
+  )
+});
+/// `_elide_declared_origins` of each of `tys` against the declared type at its
+/// position; `tys` itself when the lists differ in length.
+_elide_declared_origins_list :: (fn(tys : &SharedList(TypeValue), declared : &SharedList(TypeValue), changed : &mut bool, depth : u32, ensures(r.len() <= tys.len())) -> (r : SharedList(TypeValue)))({
+  if(tys.len() != declared.len(), {
+    return(Rc.clone(tys));
+  });
+  out := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < tys.len(), i = (i + usize(1)), {
+    match(
+      tys.get(i),
+      .Some(t) => match(declared.get(i), .Some(d) => out.push(_elide_declared_origins(&t, &d, changed, depth + u32(1))), .None => out.push(t)),
+      .None => ()
+    );
+  });
+  shared_list(out)
+});
+/// The names `own` as an owned list.
+_listed :: (fn(own : &SharedList(String), ensures(r.len() <= own.len())) -> (r : ArrayList(String)))({
+  out := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < own.len(), i = (i + usize(1)), {
+    match(own.get_cloned(i), .Some(n) => out.push(n), .None => ());
+  });
+  out
 });
 /// `ty` with every origin naming one of `names` elided (`changed` records it).
 _elide_origin_names :: (fn(ty : &TypeValue, names : &ArrayList(String), changed : &mut bool, depth : u32) -> TypeValue)({

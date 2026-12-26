@@ -105,6 +105,7 @@
   BodyBuilder,
   OriginId,
   OriginKind,
+  StaticId,
   Known,
   PositionOrigin,
   Access,
@@ -351,6 +352,9 @@ Lower :: struct(
   scopes : ArrayList(Scope),
   vars : HashMap(String, LocalId),
   loops : ArrayList(LoopFrame),
+  /// The `return` whose value is being lowered, until the first contract
+  /// check in it (`drops.yo`'s `drops_before_exit_check`).
+  return_at : Option(AstExpr),
   reachable : bool,
   init : ArrayList(bool),
   /// Per field of the capture record this body owns (empty when it owns
@@ -364,6 +368,10 @@ Lower :: struct(
   label_init : ArrayList(Option(ArrayList(bool))),
   literals : ArrayList(BodySpec),
   events : ArrayList(String),
+  /// What each static of `b.body.statics` holds, by its index
+  /// (`enter_static`). `fill_statics` writes them as data when the walk is
+  /// done.
+  static_values : ArrayList(EvalValue),
   /// What `positions(T)` has learnt of the types of this body's locals.
   types : TypeWalk,
   /// The named origins that are found by name: a declared origin parameter,
@@ -649,12 +657,14 @@ impl(
       scopes : scopes,
       vars : HashMap(String, LocalId).new(),
       loops : ArrayList(LoopFrame).new(),
+      return_at : Option(AstExpr).None,
       reachable : true,
       init : init,
       capture_init : ArrayList(bool).new(),
       label_init : ArrayList(Option(ArrayList(bool))).new(),
       literals : ArrayList(BodySpec).new(),
       events : ArrayList(String).new(),
+      static_values : ArrayList(EvalValue).new(),
       types : type_walk_new(.Some(ctor_origin_param_names)),
       origin_ids : HashMap(String, OriginId).new(),
       variable_tags : HashMap(String, String).new(),
@@ -2782,6 +2792,24 @@ impl(
   lose_clause : (fn(self : &mut Self, ensures(self.lost_clause)) -> unit)({
     self.lost_clause = true;
   }),
+  /// Enter the static object `id` of the known value `value` (`Static`):
+  /// `ty` is the type of its address and `text` what the dump prints for it.
+  /// An object the body names already has its row and its value.
+  enter_static : (
+    fn(
+      self : &mut Self,
+      id : String,
+      ty : &TypeValue,
+      text : String,
+      value : &EvalValue,
+      ensures((usize(s) < self.b.body.statics.len()) && (self.static_values.len() <= (old(self.static_values.len()) + usize(1))))
+    ) -> (s : StaticId)
+  )({
+    rows := self.b.body.statics.len();
+    s := self.b.add_static(id, ty, text);
+    if(self.b.body.statics.len() > rows, self.static_values.push(Rc.clone(value.*)));
+    s
+  }),
   /// Record one event for the run's report: the builder counts it under
   /// `what` when the body is built (`[yir] <what>: <n>`).
   note : (fn(self : &mut Self, what : &(str, static), ensures(self.events.len() == (old(self.events.len()) + usize(1)))) -> unit)({
@@ -2835,7 +2863,7 @@ impl(
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
-    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, bound_flows : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _, as_built : _ } => bb.finish())
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, return_at : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, bound_flows : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _, as_built : _ } => bb.finish())
   )
 );
 // ---------------------------------------------------------------------------

@@ -4,7 +4,6 @@
 //!   - Simple atom LHS:           x = rhs
 //!   - Typed binding LHS:         (x : T) = rhs
 //!   - Property / index LHS:      x.a = rhs, arr(0) = rhs
-pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -88,7 +87,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../types/env-lookup.yo");
 { unsafe_gate, unsafe_region_admits } :: import("../memory-safety.yo");
 { type_to_string, type_display_name } :: import("../../types/string.yo");
-{ judge_function_argument_markers, function_value_slot_mismatch, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
+{ judge_function_argument_markers, function_value_slot_mismatch, is_slot_typed_literal, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { flag_flow_violation, raise_flow_violation } :: import("../../types/flowability.yo");
 { is_opaque_impl_type, type_needs_drop, dyn_upcast_note, mark_generic_independent, type_carries_origin, no_origin_position_error, type_is_sized, unsized_by_value_error, type_spells_checked_static, type_holds_scoped_handle, is_future_value_type } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, format_error_messages_with_help, TokenAndError, with_code } :: import("../../error.yo");
@@ -211,8 +210,8 @@ lower_unreached_contract_exit :: (fn(binding : &AstExpr, rhs : &AstExpr, rhs_inf
 // ---------------------------------------------------------------------------
 // rebuild_list_with_index
 // ---------------------------------------------------------------------------
-/// Return a new ArrayList(EvalValue) that is a copy of `vals` (an
-/// `ArrayList`, a `SharedList` or a `ValueCell`: anything with `len`/`get`)
+/// Return a new ArrayList(EvalValue) that is a copy of `vals` (a `SharedList`
+/// or a `ValueCell`: anything with `len`/`get_slot`)
 /// with the element at `idx` replaced by `new_val`.
 ///
 /// Used when updating compile-time struct/tuple/array/enum field values.
@@ -223,7 +222,7 @@ rebuild_list_with_index :: (
     idx : usize,
     new_val : &EvalValue,
     // `L` is each value list's own type (a field list, an array's elements,
-    // an enum's payload), read through its `len` and `get`: no trait declares
+    // an enum's payload), read through its `len` and `get_slot`: no trait declares
     // both, so the body is checked at each instantiation.
     duck(L)
   ) -> ArrayList(EvalValue)
@@ -232,7 +231,7 @@ rebuild_list_with_index :: (
   n := vals.len();
   (k : usize) = usize(0);
   while(k < n, {
-    old_v := match(vals.get(k), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
+    old_v := match(vals.get_slot(k), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
     if(k == idx, {
       result.push(Rc.clone(new_val));
     }, {
@@ -1447,8 +1446,8 @@ d3_check_pending :: (
     borrow_mask = Option(ParamMutationMask).Some(function_param_mutation_mask(callee_fid, callee_body, &ctx.expr_info_table));
   });
   // E0908 for a borrowed value passed to an `inout` parameter the callee may
-  // write. Not trusted by file: std's `String` mutators live in pragma'd
-  // files and are exactly the writes this rejects. A mask the analysis cannot
+  // write. Not trusted by file: std's `String` mutators are
+  // unsafe functions and are exactly the writes this rejects. A mask the analysis cannot
   // resolve (`all`) counts as a write, as it does for D3: `push_str` writes
   // through `ArrayList`'s raw pointers, which the analysis does not follow.
   try(_d3_judge_borrow_errors(pending, &borrow_mask, callee_fid, ctx));
@@ -3074,7 +3073,7 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   // Decision 44: a callable into a `Dyn(Fn(...))` variable is `dyn(f)`.
   try(reject_bare_callable_into_dyn_fn(&variable_value_type(&variable), &rhs_type, &rhs, `\`${variable_name}\``, ctx));
   match(
-    function_value_slot_mismatch(&variable_value_type(&variable), &rhs_type),
+    function_value_slot_mismatch(&variable_value_type(&variable), &rhs_type, is_slot_typed_literal(&rhs)),
     .Some(fvs_note) => return(
       .Err(
         dyn(

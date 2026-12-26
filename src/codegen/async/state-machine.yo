@@ -871,13 +871,14 @@ _lv_walk :: (fn(e : &AstExpr, stmt_end : u64, block_end : u64, w : &mut _LiveWal
           match(args.get(usize(0)).cloned(), .Some(c) => recur(&c, _lv_span_end(&c, w), block_end, w, context), .None => ());
           match(args.get(usize(1)).cloned(), .Some(b) => recur(&b, stmt_end, block_end, w, context), .None => ());
         },
-        // `&x` / `y := &mut x`: a pointer to the local can outlive any use
-        // of its name, so it lives to the end of its scope.
-        ast_expr_is_address_of_call(e.clone(), Option(usize).Some(usize(1))) => {
+        // `&x`, `&mut x`, `&mut x.f`, `&x(i)`: a pointer into the local can
+        // outlive any use of its name, so it lives to the end of its scope
+        // (issues/fixed/2026-12-26-a-local-lent-by-mut-to-a-value-that-lives-across-an-await-stays-on-the-dead-stack.md).
+        (ast_expr_is_address_of_call(e.clone(), Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e.clone(), BK_BORROW_MUT, Option(usize).Some(usize(1)))) => {
           match(
             args.get(usize(0)).cloned(),
             .Some(a) => {
-              _lv_mark_scope(a.clone(), w, context);
+              _lv_mark_scope(_lv_place_root(&a), w, context);
               recur(&a, stmt_end, block_end, w, context);
             },
             .None => ()
