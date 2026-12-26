@@ -12,7 +12,7 @@
 { TypeValue, TypeValueNode, t_refine_inner } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
-{ OPEN_VALUE_ARGUMENT } :: import("../../types/type-key.yo");
+{ OPEN_VALUE_ARGUMENT, nominal_values_differ } :: import("../../types/creators.yo");
 { struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../../expr-info.yo");
 { type_mentions_some_type, get_all_some_types } :: import("../../types/utils.yo");
 { is_some_type } :: import("../../types/guards.yo");
@@ -122,7 +122,7 @@ _instance_arguments :: (fn(t : &TypeValue) -> ArrayList(TypeValue))(
   )
 );
 /// Whether `t` is written with a value argument, at any depth: `Grid(T, usize(3))`.
-_has_value_argument :: (fn(t : &TypeValue) -> bool)(_instance_arguments(t).iter().any(a => (_is_unit(a) || _has_value_argument(a))));
+_has_value_argument :: (fn(t : &TypeValue, ensures(!r || !_instance_arguments(t).is_empty())) -> (r : bool))(_instance_arguments(t).iter().any(a => (_is_unit(a) || _has_value_argument(a))));
 /// Whether a value argument of `pattern`, an impl's receiver, is another one in
 /// `concrete`: `Grid(T, usize(3))` does not cover `Grid(i32, usize(4))`. The type
 /// arguments of the two have to be unified by the caller.
@@ -212,25 +212,13 @@ _unify_lists :: (fn(a : &ArrayList(TypeValue), b : &ArrayList(TypeValue), bs : &
   });
   true
 });
-/// The type arguments and the fields of two instances of one declaration. A
-/// value argument (`Array`'s length in `Grid(T, usize(3))`) is recorded as
-/// `unit`, so where both sides have `unit` the fields tell the two apart.
+/// Two instances of one declaration: their value arguments, which the mint
+/// recorded by the instance's id (`nominal_value_args`), then their type arguments.
 _unify_instances :: (
-  fn(a_args : &ArrayList(TypeValue), b_args : &ArrayList(TypeValue), a_fields : &ArrayList(TypeValue), b_fields : &ArrayList(TypeValue), bs : &mut HeaderBindings, depth : u32, ensures(bs.names.len() == bs.types.len())) -> (r : bool)
-)({
-  (has_values : bool) = false;
-  (i : usize) = usize(0);
-  while((i < a_args.len()) && (i < b_args.len()), i = (i + usize(1)), {
-    has_values = (has_values || (_is_unit(&a_args(i)) && _is_unit(&b_args(i))));
-    if(!_unify(&a_args(i), &b_args(i), bs, depth + u32(1)), {
-      return(false);
-    });
-  });
-  // A recursive type's shell has no fields.
-  !has_values || (a_fields.len() != b_fields.len()) || _unify_lists(a_fields, b_fields, bs, depth)
-});
+  fn(a_id : &String, b_id : &String, a_args : &ArrayList(TypeValue), b_args : &ArrayList(TypeValue), bs : &mut HeaderBindings, depth : u32, ensures(bs.names.len() == bs.types.len())) -> (r : bool)
+)(!nominal_values_differ(a_id, b_id) && _unify_lists(a_args, b_args, bs, depth));
 _unify :: (fn(left : &TypeValue, right : &TypeValue, bs : &mut HeaderBindings, depth : u32, ensures(bs.names.len() == bs.types.len())) -> (r : bool))({
-  // Deeper than any header is written: a recursive type's fields.
+  // Deeper than any header is written.
   if(depth > u32(24), {
     return(true);
   });
@@ -274,25 +262,19 @@ _unify :: (fn(left : &TypeValue, right : &TypeValue, bs : &mut HeaderBindings, d
   });
   match(
     &a,
-    Rc(.Struct({ id : a_id, field_types : a_fts, type_arguments : a_tas })) => match(
+    Rc(.Struct({ id : a_id, type_arguments : a_tas })) => match(
       &b,
-      Rc(.Struct({ id : b_id, field_types : b_fts, type_arguments : b_tas })) => cond(
+      Rc(.Struct({ id : b_id, type_arguments : b_tas })) => cond(
         !_same_nominal(&a, &b, a_id, b_id) => false,
-        true => _unify_instances(&a_tas.*.*.items, &b_tas.*.*.items, &a_fts.*.*.items, &b_fts.*.*.items, bs, depth)
+        true => _unify_instances(a_id, b_id, &a_tas.*.*.items, &b_tas.*.*.items, bs, depth)
       ),
       _ => false
     ),
-    Rc(.EnumT({ id : a_id, variant_fields : a_vfs, type_arguments : a_tas })) => match(
+    Rc(.EnumT({ id : a_id, type_arguments : a_tas })) => match(
       &b,
-      Rc(.EnumT({ id : b_id, variant_fields : b_vfs, type_arguments : b_tas })) => cond(
+      Rc(.EnumT({ id : b_id, type_arguments : b_tas })) => cond(
         !_same_nominal(&a, &b, a_id, b_id) => false,
-        true => {
-          a_fts := ArrayList(TypeValue).new();
-          b_fts := ArrayList(TypeValue).new();
-          for(&a_vfs.*.*.items, v => for(&v.*.*.items, t => a_fts.push(Rc.clone(t.*))));
-          for(&b_vfs.*.*.items, v => for(&v.*.*.items, t => b_fts.push(Rc.clone(t.*))));
-          _unify_instances(&a_tas.*.*.items, &b_tas.*.*.items, &a_fts, &b_fts, bs, depth)
-        }
+        true => _unify_instances(a_id, b_id, &a_tas.*.*.items, &b_tas.*.*.items, bs, depth)
       ),
       _ => false
     ),

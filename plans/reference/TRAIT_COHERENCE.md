@@ -51,8 +51,9 @@ Widened 2026-12-25 (v0.2.95). One rule decides which impl a member comes from: a
   have joined is asked again (`judge_overlaps_to_ask`); the E0612 then stands at that impl and names the two. A bound is
   asked after the pending negative impls of the type are registered. The verdict on a program therefore depends on
   neither the order of its definitions nor the order of its imports; the place of the error does.
-- **A value argument** of the receiver (`N` of `G(T, N)`) keeps two impls apart, and an impl off a type, through the
-  fields that use it. One that no field uses is not compared.
+- **A value argument** of the receiver (`N` of `G(T, N)`) keeps two impls apart, and an impl off a type, at any depth
+  of the receiver. It is read from the record of the constructor's instance (`nominal_value_args`), so a value that no
+  field uses counts too.
 - **Trait impls**: the whole impl conflicts.
 - **Inherent impls** conflict over a member name both define, and only then. Two impls over one receiver whose bounds
   differ, neither entailing the other, may both define `m` (`std`'s `Iterator` and `Stream` combinators do). The call on
