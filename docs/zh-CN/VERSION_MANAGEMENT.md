@@ -220,7 +220,7 @@ Yo 程序用 `FetchOptions.with_proxy` 得到同样的行为；`std/http` 自身
 show :: (fn(io : Io) -> Result(unit, AnyError))({
   opts := FetchOptions.new().with_proxy(ProxyConfig.from_env());
   resp := try(io.await(fetch_with("https://example.com/", &opts, io)));
-  println(resp.status);
+  println(&resp.status);
   .Ok(())
 });
 ```

@@ -234,7 +234,7 @@ reads the environment on its own:
 show :: (fn(io : Io) -> Result(unit, AnyError))({
   opts := FetchOptions.new().with_proxy(ProxyConfig.from_env());
   resp := try(io.await(fetch_with("https://example.com/", &opts, io)));
-  println(resp.status);
+  println(&resp.status);
   .Ok(())
 });
 ```
