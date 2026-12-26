@@ -13,6 +13,7 @@
 { lookup_lowering, lookup_method_callee_value, some_resolution, scope_variables, lookup_local_borrow_step_pin, is_fnonce_capture_drop, emitted_block_statements, expr_info_runtime_destructurings } :: import("../../expr-info.yo");
 { AwaitAnalysisResult, CapturedVariable, CapturedVariableKind } :: import("../../evaluator/async/await-analysis-types.yo");
 { SuspensionCapturedVariable, SuspensionKind, SuspensionKindSet, SuspensionPoint } :: import("../../evaluator/shared/suspension-analysis-types.yo");
+{ is_arg_temp_across_suspension } :: import("../../evaluator/shared/suspension-analysis.yo");
 { is_io_future_type, emit_future_store_into_slot } :: import("./state-code-gen.yo");
 { is_io_await_call } :: import("../../evaluator/async/await-analysis.yo");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_strip_unsafe, ast_expr_token, ast_expr_text, ast_expr_is_address_of_call, ast_expr_is_local_borrow_mode_call, io_call_args, ast_expr_is_capture_list_params, ast_expr_is_capture_mode_entry, BK_MATCH, BK_WHILE, BK_BEGIN, BK_MUT, BK_BORROW_MUT, BF_GEN, BF_CORO, BF_YIELD } :: import("../../expr.yo");
@@ -2062,32 +2063,40 @@ _emit_child_io_store :: (fn(child : &FrameInfo, frame : String, io_code : &Strin
 /// that does not take the value over (`(a, b) := io.await(f)` reads its
 /// fields and leaves the temp to drop it) otherwise leaves the slot empty and
 /// the value unreleased
-/// (issues/fixed/a-destructured-await-result-is-never-released.md).
+/// (issues/fixed/a-destructured-await-result-is-never-released.md). The temp is
+/// declared then too, for the same scheduled drop.
 _bind_await_result_to_temp :: (fn(expr : &AstExpr, out : &String, out_is_c_local : bool, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   if(out.len() == usize(0), {
     return(out.clone());
   });
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(out.clone()));
   vn := match(&ei.variable_name(), .Some(v) => v.clone(), .None => return(out.clone()));
+  slot := match(
+    &context.state_machine_variables,
+    .Some(smv) => sm_slot_of(ast_expr_id(expr), &ei.env(), &vn, &smv.*, &context.variable_id_remapping, &context.state_machine_field_aliases, &context.sm_capture_slot),
+    .None => Option(String).None
+  );
+  flag := match(&slot, .Some(s) => sm_move_flag_of(s), .None => Option(String).None);
   (code : String) = out.clone();
-  if(out_is_c_local && type_contains_rc_cell_or_move_only(&ei.ty()), {
+  if((out_is_c_local || flag.is_some()) && type_contains_rc_cell_or_move_only(&ei.ty()), {
     cname := get_variable_name_for_codegen_at(ast_expr_id(expr), &vn, Option(Environment).Some(ei.env()));
     if(!(cname == out.*), {
       emit_text2 := `${indent}${get_variable_type_string(&ei.ty(), &cname, &mut context.base)} = ${out};`;
       context.base.emitter.emit_string_line(&emit_text2);
-      code = cname;
+      // A result in a frame field outlives the C local, so it is read there,
+      // but for an operand that waits for a later one: its read is the slot
+      // (`_sm_arg_temp_read`), which the consumer empties.
+      if(out_is_c_local || is_arg_temp_across_suspension(&vn), {
+        code = cname;
+      });
     });
   });
   match(
-    &context.state_machine_variables,
-    .Some(smv) => match(
-      sm_slot_of(ast_expr_id(expr), &ei.env(), &vn, &smv.*, &context.variable_id_remapping, &context.state_machine_field_aliases, &context.sm_capture_slot),
-      .Some(slot) => if(!(slot == code), {
-        context.base.emitter.emit_string_line(`${indent}${slot} = ${code};`);
-        match(sm_move_flag_of(&slot), .Some(flag) => context.base.emitter.emit_string_line(`${indent}${flag} = 0;`), .None => ());
-      }),
-      .None => ()
-    ),
+    &slot,
+    .Some(s) => if(!(s.* == code), {
+      context.base.emitter.emit_string_line(`${indent}${s.*} = ${code};`);
+      match(&flag, .Some(f) => context.base.emitter.emit_string_line(`${indent}${f.*} = 0;`), .None => ());
+    }),
     .None => ()
   );
   code

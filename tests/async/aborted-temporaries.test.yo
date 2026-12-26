@@ -3,7 +3,8 @@
 //! dropped exactly when it holds a value of its own: not before the temporary
 //! is stored, not after its scope dropped it, and not after its consumer took it
 //! (issues/fixed/2026-11-05-an-aborted-task-drops-a-temporary-s-slot-before-it-is-stored.md,
-//! issues/fixed/2026-12-26-the-end-of-a-task-drops-a-temporary-that-was-never-stored.md).
+//! issues/fixed/2026-12-26-the-end-of-a-task-drops-a-temporary-that-was-never-stored.md,
+//! issues/fixed/2026-12-26-a-joined-or-awaited-result-that-is-only-lent-is-never-dropped.md).
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -285,6 +286,37 @@ test("the result of an await is dropped once, at every step", {
   live := _live();
   assert(io.await(_awaited_task(live.clone(), io)) == i32(114), "a normal finish");
   assert(_count(&live) == i32(0), "each value made is dropped once");
+});
+test("an awaited or joined result that is only lent is dropped where its block ends", {
+  live := _live();
+  io.await(
+    io.async({ live : live.clone() }(io : Io) => {
+      {
+        n := _see(&io.await(_made(i32(1), live.clone(), io)), io.await(_soon(i32(1), io)));
+        assert(n == i32(2), "beside another await");
+      };
+      assert(_count(&live) == i32(0), "the awaited value is gone");
+      {
+        joined := io.spawn(_made(i32(10), live.clone(), io));
+        assert(joined.await().is_some(), "joined in a task");
+      };
+      assert(_count(&live) == i32(0), "the joined value is gone");
+      (mut(i) : i32) = i32(0);
+      while(i < i32(3), i = (i + i32(1)), {
+        n := _see(&io.await(_made(i32(1), live.clone(), io)), {
+          if(i == i32(1), continue);
+          io.await(_soon(i32(1), io))
+        });
+        assert(n == i32(2), "in a loop");
+      });
+      assert(_count(&live) == i32(0), "each round's value is gone");
+    })
+  );
+  {
+    joined := io.spawn(_made(i32(10), live.clone(), io));
+    assert(joined.await().is_some(), "joined outside a task");
+  };
+  assert(_count(&live) == i32(0), "the joined value is gone");
 });
 test("a string taken by value beside an awaited argument is released once", {
   task := io.spawn(
