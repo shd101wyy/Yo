@@ -159,6 +159,38 @@ _later :: (fn(io : Io, digit : i64, n : i32) -> Impl(Future(i32)))(
     n
   })
 );
+// A `&str` and a `&[T]` are a pointer and a length: the field is the pair, and
+// a slot of that type takes the pair, not where it lies.
+_Named :: struct(name : &(str, static));
+_Nums :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(nums : &([i32], p)));
+_view_name :: (fn(digit : i64) -> &(str, static))({
+  _say(digit);
+  "two"
+});
+_view_lengths :: (fn(a : &str, b : &[i32], n : usize) -> usize)((a.len() * usize(100)) + (b.len() * usize(10)) + n);
+_view_through :: (fn(a : & &str, n : usize) -> usize)((a.*.len() * usize(10)) + n);
+_view_index :: (fn(digit : i64, i : usize) -> usize)({
+  _say(digit);
+  i
+});
+test("a view in a field of an element is the operand before a call", {
+  mut(xs) := ArrayList(_Named).new();
+  xs.push(_Named(name : "one"));
+  xs.push(_Named(name : "two"));
+  assert(xs(_view_index(i64(1), usize(1))).name == _view_name(i64(2)), "equal texts");
+  assert(_said() == i64(12), "equal texts, in order");
+  assert(xs(usize(0)).name != _view_name(i64(1)), "other texts");
+  assert(_said() == i64(1), "one call");
+  mut(nums) := ArrayList(i32).new();
+  nums.push(i32(1));
+  nums.push(i32(2));
+  mut(ys) := ArrayList(_Nums(nums)).new();
+  ys.push(_Nums(nums)(nums : nums.as_slice()));
+  assert(_view_lengths(xs(_view_index(i64(1), usize(0))).name, ys(_view_index(i64(2), usize(0))).nums, _view_index(i64(3), usize(4))) == usize(324), "two views and a number");
+  assert(_said() == i64(123), "two views and a number, in order");
+  assert(_view_through(&xs(_view_index(i64(1), usize(0))).name, _view_index(i64(2), usize(5))) == usize(35), "a reference to the view");
+  assert(_said() == i64(12), "a reference to the view, in order");
+});
 test("an operand that is a call runs before a later one suspends", {
   io.await(
     io.async(io => {
