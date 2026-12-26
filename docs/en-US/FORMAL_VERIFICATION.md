@@ -846,7 +846,8 @@ Each check has one line and one of four statuses:
 | `cannot run` | nothing checks the clause at run time ([What runs and what is counted](#what-runs-and-what-is-counted)), and no command proves it in this release |
 
 A panic that a function reaches by itself (`panic`, `unwrap` of `.None`) is no check
-and has no line.
+and has no line. Neither has a function whose body the compiler cannot hand to the prover
+yet, such as some that suspend: its checks run, and the summary does not count them.
 
 `runs` says nothing against the code. The search for a proof is incomplete, and a
 fact that is true but written in no clause is unknown to it: a private field that a

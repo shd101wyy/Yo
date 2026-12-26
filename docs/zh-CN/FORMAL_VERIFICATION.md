@@ -724,7 +724,8 @@ contracts: 5 check(s): 3 proved (set f1568665), 2 not proved; every check still 
 | `nothing to prove` | 无论实参是什么都成立的 `requires`，因此它对该调用没有说明任何东西。映射的 `index` 的 `requires` 就是一例：键不存在是 `index` 内部的 panic，不是检查 |
 | `cannot run` | 运行时没有任何东西检查该子句（[运行与计数](#运行与计数)），本版本中也没有命令证明它 |
 
-函数自己到达的 panic（`panic`、对 `.None` 的 `unwrap`）不是检查，没有对应的行。
+函数自己到达的 panic（`panic`、对 `.None` 的 `unwrap`）不是检查，没有对应的行。编译器还不能把
+函数体交给证明器的函数（例如某些会挂起的函数）也没有对应的行：它的检查仍然运行，汇总不计入它们。
 
 `runs` 并不说明代码有问题。对证明的搜索是不完备的，而且一个成立但没有写在任何子句中的事实，对它来说是
 未知的：例如模块始终保持在 64 以下的私有字段。把这个事实写成 `requires`，或写成给出该值的函数的
