@@ -6,7 +6,7 @@ Found on 2026-12-26 while writing the capture rows of `tests/origins/facts/revie
 
 ```yo
 { println } :: import("std/fmt");
-read :: (fn(p : &(*i32)) -> i32)(unsafe(p.*.*));
+read :: (fn(p : &*i32) -> i32)(unsafe(p.*.*));
 main :: (fn() -> unit)({
   k := i32(4);
   t := unsafe(addr_of(k));
