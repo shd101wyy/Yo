@@ -56,8 +56,9 @@ program faster (`noalias`) is switched on before it.
 2026-12-25; [`VERDICTS-138`](verdicts/VERDICTS-138-the-bundled-toolchain.md),
 [`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md)): one executable of our own
 with clang and lld, and the C library of every bundled target, as a separate
-download that the installer fetches. Its build is measured in v0.2.95; Linux
-hosts in v0.2.97, macOS in v0.2.98, Windows in v0.2.99 with `-gnullvm` as a
+download that the installer fetches. The executable is built and measured for
+Linux x86_64 (v0.2.95: 26 MB packed, two hours on a free runner); Linux hosts in
+v0.2.97, macOS in v0.2.98, Windows in v0.2.99 with `-gnullvm` as a
 Windows host's default target, and Emscripten fetched on first use in v0.2.100.
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.
