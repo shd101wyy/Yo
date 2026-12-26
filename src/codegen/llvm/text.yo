@@ -163,7 +163,7 @@ _data_symbol :: (fn(w : &Writer, id : u32, ensures(text.len() > usize(0))) -> (t
     .Extern(name) => _symbol(name),
     // `Writer` refuses a name that starts with a dot, so this is nobody's.
     .Bytes(_, _) => `@.d${id}`,
-    .Object(_, _) => `@.d${id}`
+    .Object(_, _, _) => `@.d${id}`
   )
 );
 /// `v` without its type.
@@ -198,8 +198,12 @@ _bytes_text :: (fn(bytes : &[u8], ensures(text.len() > bytes.len())) -> (text : 
   });
   if(empty && (bytes.len() > usize(0)), `[${bytes.len()} x i8] zeroinitializer`, `[${bytes.len()} x i8] c"${_quoted(bytes)}"`)
 });
-/// The parts of a constant as a packed struct: no byte is between two.
+/// The parts of an object with their type before them: a packed struct, so no
+/// byte is between two. One part of bytes alone is itself.
 _object_text :: (fn(w : &Writer, parts : &ArrayList(DataPart), ensures(text.len() > usize(0))) -> (text : String))({
+  if(parts.len() == usize(1), {
+    match(&parts.*(usize(0)), .Bytes(bytes) => return(_bytes_text(&bytes.*.*)), _ => ());
+  });
   mut(types) := String.new();
   mut(values) := String.new();
   for(parts.indices(), i => {
@@ -475,7 +479,10 @@ write_text :: (fn(w : &Writer, clang : u32, ensures(text.is_empty() == (w.fns.is
       &w.data(i),
       .Extern(_) => o.text.push_str(`${name} = external global i8\n`.as_str()),
       .Bytes(bytes, align) => o.text.push_str(`${name} = private constant ${_bytes_text(&bytes.*.*)}, align ${align}\n`.as_str()),
-      .Object(parts, align) => o.text.push_str(`${name} = private constant ${_object_text(w, parts)}, align ${align}\n`.as_str())
+      .Object(parts, align, writable) => {
+        kind := if(writable.*, "global", "constant");
+        o.text.push_str(`${name} = private ${kind} ${_object_text(w, parts)}, align ${align}\n`.as_str());
+      }
     );
   });
   for(

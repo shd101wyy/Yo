@@ -504,7 +504,8 @@ static void checks(void) {
 }
 
 typedef struct { u8 f0; Fat f1, f2; const i32 *f3, *f4, *f5; union { i64 f0; f32 f1; } f6; i32 f7; i16 f8[3]; _Bool f9; } Known;
-const i32 *known_seven(void); void known_all(Known *); void known_wide(Shape *); void known_some(const i32 **); void known_text(Fat *);
+typedef struct { const i16 *deep; Fat all; } Inside;
+const i32 *known_seven(void), *known_other(void); void known_all(Known *); void known_wide(Shape *); void known_some(const i32 **); void known_text(Fat *); void known_inside(Inside *);
 static void statics(void) {
   Known k;
   memset(&k, 0xEE, sizeof k);
@@ -515,6 +516,11 @@ static void statics(void) {
   EXPECT(k.f2.len == 3 && list[0] == -1 && list[1] == 2 && list[2] == INT32_MAX);
   // One static is one object, whichever body names it.
   EXPECT(*k.f3 == 7 && k.f3 == k.f4 && k.f3 == known_seven() && k.f5 == NULL);
+  // A program may write a static: every body sees it, and a static that
+  // started as the same bytes keeps its own.
+  *(i32 *)known_seven() = 8;
+  EXPECT(*k.f3 == 8 && *known_seven() == 8 && *known_other() == 7);
+  *(i32 *)known_seven() = 7;
   // The bytes of the union past the float are 0.
   EXPECT(k.f6.f1 == 0.5f && k.f6.f0 == 0x3F000000 && k.f7 == -1);
   Shape s;
@@ -523,6 +529,10 @@ static void statics(void) {
   known_wide(&s); known_some(&some); known_text(&text);
   EXPECT(s.tag == 3 && s.data.wide.f0 == 250 && s.data.wide.f2 == -2);
   EXPECT(some == k.f3 && text.len == 5 && !memcmp(text.ptr, "five.", 5));
+  Inside in;
+  known_inside(&in);
+  const Mixed *all = in.all.ptr;
+  EXPECT(*in.deep == 20 && in.all.len == 3 && in.deep == &all[1].f4 && all[2].f1 == 30 && all[0].f5 == 1.5f);
   EXPECT(k.f8[0] == 0 && k.f8[1] == 0 && k.f8[2] == 0);
 }
 

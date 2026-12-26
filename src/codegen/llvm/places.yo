@@ -35,6 +35,9 @@
 /// The object of a static of the body being printed.
 KnownObject :: enum(Unmade, Making, Made(at : IrValue));
 derive(KnownObject, Copy, Clone);
+/// The module's object of a static: its address, and what it starts as, which
+/// every body that names the static says the same of.
+StaticObject :: struct(at : IrValue, starts_as : String);
 /// The printer of one module: the writer it fills and what holds for each
 /// body. The target is the compiler's current one, which `integer_layout`
 /// reads too.
@@ -53,8 +56,11 @@ Printer :: struct(
   statics : ArrayList(KnownObject),
   /// The bytes of the module's texts, one object for equal ones.
   texts : HashMap(String, IrValue),
-  /// The module's objects of statics, by the static's name and its bytes.
-  objects : HashMap(String, IrValue)
+  /// The module's objects of statics, one for each `Static.id`.
+  objects : HashMap(String, StaticObject),
+  /// The module's objects of constants (`Const.value`), one for equal ones:
+  /// the program has no address of a constant's value.
+  constants : HashMap(String, IrValue)
 );
 impl(
   Printer,
@@ -69,7 +75,8 @@ impl(
       slots : ArrayList(Option(IrValue)).new(),
       statics : ArrayList(KnownObject).new(),
       texts : HashMap(String, IrValue).new(),
-      objects : HashMap(String, IrValue).new()
+      objects : HashMap(String, StaticObject).new(),
+      constants : HashMap(String, IrValue).new()
     )
   }),
   /// Forget the body before: `body` is printed next.
@@ -658,6 +665,6 @@ variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(
   p.w.start_block(joined);
   .Ok(p.w.emit_load(word, slot, usize(p.target.pointer_size_bits / u32(8))))
 });
-export(KnownObject, Printer);
+export(KnownObject, StaticObject, Printer);
 export(Hold, Kept, Held, layout_at, kept_of, load, store, offset_from);
 export(field_offset, payload_offset, Spot, slot_of, spot_of, TagBytes, tag_bytes, store_variant, variant_index);
