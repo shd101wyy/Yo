@@ -169,7 +169,7 @@
 { EvalValue, EvalValueNode, is_unknown_val, is_type_value, is_var_ref, is_func_val, lookup_type_ctor_value, lookup_enum_cfid } :: import("../value.yo");
 { t_value_slot, t_origin_of_argument, origin_argument_mark, origins_in_order, TYPE_WALK_MAX_DEPTH, is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain } :: import("../types/definitions.yo");
 { is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type, is_unsafe_cell_type, is_f32_type } :: import("../types/guards.yo");
-{ get_func_type, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
+{ get_func_type, get_func_param_comptime, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
 { type_to_string, type_to_string_for_message, type_key_epoch } :: import("../types/string.yo");
 { TYPE_IDENTITY_CACHE_CAP } :: import("../types/type-key.yo");
@@ -6297,6 +6297,10 @@ method_call_fn_type :: (
     _ => lookup_method_callee_type(ast_expr_id(call))
   )
 });
+/// Whether an argument that fills the slot `filled` is lent to the callee.
+_slot_lends :: (fn(slots : &SharedList(TypeValue), filled : Option(usize), ensures(!r || filled.is_some())) -> (r : bool))(
+  match(filled, .Some(p) => match(slots.get(p), .Some(sl) => t_slot_is_borrow(&sl), .None => false), .None => false)
+);
 /// The operands of `call` whose VALUE carries an origin into the callee: an
 /// argument (the receiver included) passed to a `&`/`&mut` parameter, or
 /// that is a lend, or whose type carries an origin (a reference, a holder
@@ -6319,7 +6323,9 @@ call_origin_operands :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(As
   if(!is_method && _operand_carries_origin(&callee, ctx), {
     out.push(callee.clone());
   });
-  slots := match(_call_binding_func_type(call, ctx), .Some(ft) => fn_param_slots(&ft), .None => no_types());
+  callee_ty := _call_binding_func_type(call, ctx);
+  slots := match(&callee_ty, .Some(ft) => fn_param_slots(ft), .None => no_types());
+  params := call_params(call, &callee_ty, ctx);
   ordered := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(call)),
     .Some(ci) => ci.runtime_arg_exprs_in_order(),
@@ -6328,11 +6334,12 @@ call_origin_operands :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(As
   match(
     ordered,
     .Some(ra) => {
+      filled := params.of_run_time(ra.len());
       (i : usize) = usize(0);
       while(i < ra.len(), {
         match(
           ra.get(i).cloned(),
-          .Some(a) => if(match(slots.get(i), .Some(sl) => t_slot_is_borrow(&sl), .None => false) || _operand_carries_origin(&a, ctx), {
+          .Some(a) => if(_slot_lends(&slots, filled(i)) || _operand_carries_origin(&a, ctx), {
             out.push(a);
           }),
           .None => ()
@@ -6354,12 +6361,12 @@ call_origin_operands :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(As
           Rc(.Atom(_, _)) => ()
         );
       });
-      (offset : usize) = if(is_method, usize(1), usize(0));
+      filled := params.of_written(&written, is_method);
       (i : usize) = usize(0);
       while(i < written.len(), {
         match(
           written.get(i).cloned(),
-          .Some(a) => if(match(slots.get(i + offset), .Some(sl) => t_slot_is_borrow(&sl), .None => false) || _operand_carries_origin(&a, ctx), {
+          .Some(a) => if(_slot_lends(&slots, filled(i)) || _operand_carries_origin(&a, ctx), {
             out.push(a);
           }),
           .None => ()
@@ -11984,6 +11991,8 @@ projection_call_root_args :: (fn(written : &AstExpr, ctx : &EvalContext) -> Arra
     .Some(ci2) => match(&ci2.runtime_arg_exprs_in_order(), .Some(ra) => ra.clone(), .None => ArrayList(AstExpr).new()),
     .None => ArrayList(AstExpr).new()
   );
+  params := call_params(call, &mc_ft, ctx);
+  arg_slots := params.of_run_time(args.len());
   // A by-value result that spells its origins (`-> Option(&(T, p))`, O3)
   // names its roots as a reference result does: a parameter whose own slot
   // lists one of them. A receiver whose POINTEE carries them (`self : &mut
@@ -12007,7 +12016,7 @@ projection_call_root_args :: (fn(written : &AstExpr, ctx : &EvalContext) -> Arra
   // `H(o)` gives `p := o`. The specialized parameter slots no longer spell
   // it (origins never specialize), so a result origin no parameter matches
   // is carried by every argument whose type carries an origin.
-  unmatched := match(&res_names, .Some(rn) => _result_names_unmatched(&meta_ty, &rn.*, args.len()), .None => false);
+  unmatched := match(&res_names, .Some(rn) => _result_names_unmatched(&meta_ty, &rn.*, params.n_slots), .None => false);
   // A generic callee's by-value result holds what every argument typed over
   // its binders holds, whatever the specialization spells (O-3).
   binder_modes := generic_result_binder_modes(call, &mc_ft, fn_param_slots(&meta_ty).len(), ctx);
@@ -12023,8 +12032,19 @@ projection_call_root_args :: (fn(written : &AstExpr, ctx : &EvalContext) -> Arra
   candidates := ArrayList(bool).new();
   (i : usize) = usize(0);
   while(i < args.len(), {
-    p_ref := match(param_is_ref.get(i), .Some(b) => b, .None => false);
-    p_own := match(param_is_owning.get(i), .Some(b) => b, .None => true);
+    // The parameter the argument fills; a `comptime` one lends nothing.
+    p := match(
+      arg_slots(i),
+      .Some(filled) => filled,
+      .None => {
+        lenders.push(false);
+        candidates.push(false);
+        i = (i + usize(1));
+        continue;
+      }
+    );
+    p_ref := match(param_is_ref.get(p), .Some(b) => b, .None => false);
+    p_own := match(param_is_owning.get(p), .Some(b) => b, .None => true);
     // A holder passed by value (an N2b composite carrying origins, N1e-2):
     // the result may point where its references do.
     p_carries := match(
@@ -12054,7 +12074,7 @@ projection_call_root_args :: (fn(written : &AstExpr, ctx : &EvalContext) -> Arra
       ),
       .None => false
     );
-    p_named := (!p_raw && !p_type_arg && (match(&res_names, .Some(rn) => fn_param_in_result_origin(&meta_ty, i, &rn.*), .None => true) || (_binder_mode_at(&binder_modes, i) == u8(1))));
+    p_named := (!p_raw && !p_type_arg && (match(&res_names, .Some(rn) => fn_param_in_result_origin(&meta_ty, p, &rn.*), .None => true) || (_binder_mode_at(&binder_modes, p) == u8(1))));
     // Carried only through the impl's origin: the result points where the
     // argument's references do, never into the argument itself, so a
     // temporary holder (`H(x)(r : &x).get()`) is no root (R-TEMP).
@@ -12086,24 +12106,24 @@ projection_call_root_args :: (fn(written : &AstExpr, ctx : &EvalContext) -> Arra
         .None => Option(bool).None
       )
     );
-    p_lend_held := (match(&res_names, .Some(rn) => (fn_param_in_result_origin(&meta_ty, i, &rn.*) || unmatched), .None => false) || (_binder_mode_at(&binder_modes, i) == u8(1)));
+    p_lend_held := (match(&res_names, .Some(rn) => (fn_param_in_result_origin(&meta_ty, p, &rn.*) || unmatched), .None => false) || (_binder_mode_at(&binder_modes, p) == u8(1)));
     (p_root : bool) = false;
     match(
       p_lend,
       .Some(lend_mut) => if(p_lend_held, {
-        match(args.get(i).cloned(), .Some(a) => out.push(ProjectionRootArg(arg : _strip_lend(&a), is_mut : lend_mut, label : _param_label_at(&meta_ty, i), by_value : false)), .None => ());
+        match(args.get(i).cloned(), .Some(a) => out.push(ProjectionRootArg(arg : _strip_lend(&a), is_mut : lend_mut, label : _param_label_at(&meta_ty, p), by_value : false)), .None => ());
         p_root = true;
       }),
       .None => if((p_ref || (!p_own || p_holder)) && p_in, {
-        p_slot := (!p_own && match(args.get(i).cloned(), .Some(sa) => match(fn_param_slots(&meta_ty).get(i), .Some(sl) => _arg_lends_slot(&sa, &sl, ctx), .None => false), .None => false));
+        p_slot := (!p_own && match(args.get(i).cloned(), .Some(sa) => match(fn_param_slots(&meta_ty).get(p), .Some(sl) => _arg_lends_slot(&sa, &sl, ctx), .None => false), .None => false));
         match(
           args.get(i).cloned(),
           .Some(a) => out.push(
             ProjectionRootArg(
               arg : _strip_lend(&a),
               is_mut : p_ref,
-              label : _param_label_at(&meta_ty, i),
-              by_value : if(p_slot, !_result_holds_param_slot(&match(_callee_declared_type(call, &Option(TypeValue).Some(Rc.clone(&meta_ty)), ctx), .Some(d) => d, .None => Rc.clone(&meta_ty)), i), p_holder || p_via_impl_origin),
+              label : _param_label_at(&meta_ty, p),
+              by_value : if(p_slot, !_result_holds_param_slot(&match(_callee_declared_type(call, &Option(TypeValue).Some(Rc.clone(&meta_ty)), ctx), .Some(d) => d, .None => Rc.clone(&meta_ty)), params.declared_of(p)), p_holder || p_via_impl_origin),
               lends_slot : p_slot
             )
           ),
@@ -12128,15 +12148,16 @@ projection_call_root_args :: (fn(written : &AstExpr, ctx : &EvalContext) -> Arra
     (si : usize) = usize(0);
     while(si < args.len(), si = (si + usize(1)), {
       if(!match(lenders.get(si).copied(), .Some(b) => b, .None => true) && match(candidates.get(si).copied(), .Some(b) => b, .None => false), {
-        s_ref := match(param_is_ref.get(si), .Some(b) => b, .None => false);
-        s_own := match(param_is_owning.get(si), .Some(b) => b, .None => true);
+        sp := arg_slots(si).unwrap_or(si);
+        s_ref := match(param_is_ref.get(sp), .Some(b) => b, .None => false);
+        s_own := match(param_is_owning.get(sp), .Some(b) => b, .None => true);
         match(
           args.get(si).cloned(),
           .Some(sa) => {
             s_by_value := (s_own && !s_ref);
             s_holds := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_strip_lend(&sa))), .Some(sai) => _type_holds_storable_loan(&sai.ty()), .None => false);
             if(!s_by_value || s_holds, {
-              out.push(ProjectionRootArg(arg : _strip_lend(&sa), is_mut : s_ref, label : _param_label_at(&meta_ty, si), by_value : s_by_value, stored : true));
+              out.push(ProjectionRootArg(arg : _strip_lend(&sa), is_mut : s_ref, label : _param_label_at(&meta_ty, sp), by_value : s_by_value, stored : true));
             });
           },
           .None => ()
@@ -12231,6 +12252,89 @@ type_var_ids_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u3
     _ => ()
   );
 });
+/// Which parameter of the callee each argument of a call fills. The origin walks
+/// read a slot, a mode and a label by that index, and they get it here only: a
+/// receiver fills the first parameter, a written `generic(...)` fills none, and a
+/// `comptime` parameter has a written argument and no place. The callee's type at
+/// the call holds the `comptime` parameters or, once it is specialized, does not
+/// (issues/fixed/2026-12-26-a-borrow-is-kept-of-the-wrong-argument-beside-a-comptime-parameter-or-a-written-type-argument.md).
+CallParams :: struct(
+  /// Per declared parameter, whether it is `comptime`; empty when none is.
+  comptime_flags : ArrayList(bool),
+  /// The parameters the callee's type at the call holds.
+  n_slots : usize,
+  /// Whether that type holds the `comptime` parameters.
+  holds_comptime : bool
+);
+call_params :: (fn(call : &AstExpr, ft : &Option(TypeValue), ctx : &EvalContext, ensures(match(ft, .Some(t) => (cp.n_slots == fn_param_slots(t).len()), .None => (cp.n_slots == usize(0))))) -> (cp : CallParams))({
+  n_slots := match(ft, .Some(t) => fn_param_slots(t).len(), .None => usize(0));
+  flags := match(
+    _callee_declared_type(call, ft, ctx),
+    .Some(Rc(.Func({ meta : m }))) => match(&m.*.origin_id, .Some(id) => get_func_param_comptime(id), .None => ArrayList(bool).new()),
+    _ => ArrayList(bool).new()
+  );
+  n_comptime := flags.iter().filter(f => f.*.*).count();
+  cond(
+    (n_slots == flags.len()) => CallParams(comptime_flags : flags, n_slots : n_slots, holds_comptime : true),
+    ((n_slots + n_comptime) == flags.len()) => CallParams(comptime_flags : flags, n_slots : n_slots, holds_comptime : false),
+    // No record, or one of another signature.
+    true => CallParams(comptime_flags : ArrayList(bool).new(), n_slots : n_slots, holds_comptime : true)
+  )
+});
+impl(
+  CallParams,
+  /// The slot of the declared parameter `declared`; `.None` for a `comptime` one.
+  slot_of_declared : (fn(self : &Self, declared : usize, ensures(match(slot, .Some(s) => (s <= declared), .None => self.comptime_flags(declared)))) -> (slot : Option(usize)))({
+    if(self.comptime_flags.get(declared).copied().unwrap_or(false), {
+      return(.None);
+    });
+    (skipped : usize) = usize(0);
+    (i : usize) = usize(0);
+    while(!self.holds_comptime && (i < declared) && (i < self.comptime_flags.len()), i = (i + usize(1)), {
+      if(self.comptime_flags(i), {
+        skipped = (skipped + usize(1));
+      });
+    });
+    .Some(declared - skipped)
+  }),
+  /// The slot of each of the written arguments `args`, whose first follows the
+  /// receiver when the call has one.
+  of_written : (fn(self : &Self, args : &ArrayList(AstExpr), has_receiver : bool, ensures(slots.len() == args.len())) -> (slots : ArrayList(Option(usize))))({
+    out := ArrayList(Option(usize)).with_capacity(args.len());
+    (declared : usize) = if(has_receiver, usize(1), usize(0));
+    for(&args.*, a => {
+      if(ast_expr_is_fn_call_of(a, "generic", .None), out.push(.None), {
+        out.push(self.slot_of_declared(declared));
+        declared = (declared + usize(1));
+      });
+    });
+    out
+  }),
+  /// The slot of each of the `n` arguments a call passes at run time, the
+  /// receiver first (`runtime_arg_exprs_in_order`). Some calls keep the
+  /// `comptime` ones in that list.
+  of_run_time : (fn(self : &Self, n : usize, ensures(slots.len() == n)) -> (slots : ArrayList(Option(usize))))({
+    out := ArrayList(Option(usize)).with_capacity(n);
+    keeps_comptime := (n == self.comptime_flags.len());
+    (declared : usize) = usize(0);
+    while(out.len() < n, declared = (declared + usize(1)), {
+      slot := self.slot_of_declared(declared);
+      if(keeps_comptime || slot.is_some(), out.push(slot));
+    });
+    out
+  }),
+  /// The declared parameter of the slot `slot`.
+  declared_of : (fn(self : &Self, slot : usize, ensures(d >= slot)) -> (d : usize))({
+    (declared : usize) = slot;
+    (i : usize) = usize(0);
+    while(!self.holds_comptime && (i <= declared) && (i < self.comptime_flags.len()), i = (i + usize(1)), {
+      if(self.comptime_flags(i), {
+        declared = (declared + usize(1));
+      });
+    });
+    declared
+  })
+);
 /// The declared (generic) type of `call`'s callee, whose slots keep the
 /// binders and origins a specialization elides; `ft` is the callee's type at
 /// the call.
@@ -12297,12 +12401,17 @@ generic_result_binder_modes :: (fn(call : &AstExpr, ft : &Option(TypeValue), n :
   res_vars := ArrayList(String).new();
   type_var_ids_of(&fn_result_slot(&decl_v), &mut res_vars, u32(0), false);
   slots := fn_param_slots(&decl_v);
-  if((res_vars.len() == usize(0)) || (slots.len() != n), {
+  params := call_params(call, ft, ctx);
+  if((res_vars.len() == usize(0)) || ((slots.len() != n) && (params.holds_comptime || (slots.len() != params.comptime_flags.len()))), {
     return(Option(ArrayList(u8)).None);
   });
   modes := ArrayList(u8).new();
   (i : usize) = usize(0);
   while(i < slots.len(), i = (i + usize(1)), {
+    // One mode per slot of `ft`.
+    if((slots.len() != n) && params.comptime_flags(i), {
+      continue;
+    });
     slot := match(slots.get(i), .Some(sl) => sl, .None => Rc.new(TypeValueNode.Unit));
     p_vars := ArrayList(String).new();
     type_var_ids_of(&slot, &mut p_vars, u32(0), true);
@@ -14488,11 +14597,12 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
   // `entry(self : &mut Self, key : K) -> HashMapEntry(K, V, self)`): the
   // place it lends is a root like a written `&mut m`, and the written
   // arguments bind the parameters after it.
-  (oc_offset : usize) = usize(0);
+  oc_params := call_params(&stripped, &oc_ft, ctx);
+  oc_receiver := _method_call_receiver(&stripped, ctx);
+  oc_has_receiver := oc_receiver.is_some();
   match(
-    _method_call_receiver(&stripped, ctx),
+    oc_receiver,
     .Some(recv) => {
-      oc_offset = usize(1);
       (recv_mode : u8) = _with_binder_mode(&oc_binder_modes, usize(0), _call_origin_mode(&oc_ft, &oc_names, usize(0)));
       recv_slot := match(&oc_ft, .Some(oc_t) => fn_param_slots(oc_t).get(usize(0)), .None => Option(TypeValue).None);
       recv_place := ast_expr_strip_borrow_marker(&recv);
@@ -14543,21 +14653,32 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
   match(
     stripped,
     Rc(.FnCall(_, _, fc_args, _, _)) => {
+      oc_slots := oc_params.of_written(&fc_args.*, oc_has_receiver);
       (i : usize) = usize(0);
       while(i < fc_args.*.len(), {
         arg := match(fc_args.*.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
+        // The parameter the argument fills; a type argument and a `comptime`
+        // one are no places.
+        oc_p := match(
+          oc_slots(i),
+          .Some(filled) => filled,
+          .None => {
+            i = (i + usize(1));
+            continue;
+          }
+        );
         oc_arg_value := _unlabeled_value(&arg);
         oc_arg_lends := (ast_expr_is_fn_call_of(&oc_arg_value, BK_BORROW_MUT, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&oc_arg_value, BF_ADDRESS_OF, Option(usize).Some(usize(1))));
         (oc_mode : u8) = cond(
-          (oc_unmatched && (oc_arg_lends && match(&oc_ft, .Some(oc_t) => fn_param_is_by_value(oc_t, i + oc_offset), .None => false))) => u8(0),
-          true => _with_binder_mode(&oc_binder_modes, i + oc_offset, _call_origin_mode(&oc_ft, &oc_names, i + oc_offset))
+          (oc_unmatched && (oc_arg_lends && match(&oc_ft, .Some(oc_t) => fn_param_is_by_value(oc_t, oc_p), .None => false))) => u8(0),
+          true => _with_binder_mode(&oc_binder_modes, oc_p, _call_origin_mode(&oc_ft, &oc_names, oc_p))
         );
         if(oc_mode == u8(1), {
           i = (i + usize(1));
           continue;
         });
         // An argument whose own slot is lent (rule O), as the receiver above.
-        if(match(&oc_ft, .Some(oc_t) => match(fn_param_slots(oc_t).get(i + oc_offset), .Some(oc_sl) => _arg_lends_slot(&oc_arg_value, &oc_sl, ctx), .None => false), .None => is_lent_slot_place(&oc_arg_value, ctx)), {
+        if(match(&oc_ft, .Some(oc_t) => match(fn_param_slots(oc_t).get(oc_p), .Some(oc_sl) => _arg_lends_slot(&oc_arg_value, &oc_sl, ctx), .None => false), .None => is_lent_slot_place(&oc_arg_value, ctx)), {
           if(oc_ft.is_some(), {
             _slot_held_into(&_strip_lend(&oc_arg_value), env, ctx, &mut out.*);
           }, {
@@ -14576,7 +14697,7 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
           // AND the loan of `m`), so the lent place is a root too, read
           // below as a mode-0 argument's
           // (issues/fixed/2026-12-18-a-generic-constructors-holder-freezes-nothing-when-its-result-holds-a-binder.md).
-          if(!_call_origin_names_own_place(&oc_ft, &oc_names, i + oc_offset), {
+          if(!_call_origin_names_own_place(&oc_ft, &oc_names, oc_p), {
             i = (i + usize(1));
             continue;
           });

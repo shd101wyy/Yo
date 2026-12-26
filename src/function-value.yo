@@ -395,6 +395,54 @@ get_func_type :: (fn(func_id : &String) -> TypeValue)(
 /// def-time body-eval wiring — the remaining multi-layer work
 /// (plans/archive/DEFTIME_BODY_EVAL.md). This is the proven storage API for that push.
 (g_func_parameters_frame : RefCell(HashMap(String, Frame))) = RefCell(HashMap(String, Frame)).new(HashMap(String, Frame).new());
+// Per-parameter `is_compile_time_only` flags (the `comptime(name) : T` param
+// modifier). `TypeValue.Func`/`FuncMeta` do NOT carry a per-param comptime bit
+// (a parameter's mode is its slot type), so — like the defaults
+// (`evaluator/types/function.yo`) — it rides a func-id-keyed side table. The call site (helper.yo) reads it for
+// the comptime→runtime argument-type conversion guard: a RUNTIME parameter
+// that receives a
+// comptime-only argument (e.g. the operator `neg`'s `self : _Self` given
+// `comptime_float`) must lower the arg to its runtime type, or the specialized
+// body dispatches to the COMPTIME impl (`__yo_comptime_float_neg`, undeclared).
+// Keyed/copied like the defaults (fn-type-expr id → FuncVal id).
+(g_func_param_comptime : RefCell(HashMap(String, ArrayList(bool)))) = RefCell(HashMap(String, ArrayList(bool))).new(HashMap(String, ArrayList(bool)).new());
+register_func_param_comptime :: (fn(func_id : &String, flags : &ArrayList(bool)) -> unit)({
+  // Keep the table sparse — only register when at least one param is comptime.
+  (any_ct : bool) = false;
+  (i : usize) = usize(0);
+  while((i < flags.len()) && !any_ct, {
+    match(
+      flags.get(i).copied(),
+      .Some(f) => if(f, {
+        any_ct = true;
+      }),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  if(any_ct, {
+    record_owned_func_id(func_id.clone());
+    func_id_owned := func_id.clone();
+    flags_owned := flags.clone();
+    g_func_param_comptime.with_mut({ func_id_owned, flags_owned }(m) => m.insert(func_id_owned.clone(), flags_owned));
+  });
+});
+copy_func_param_comptime :: (fn(from_id : &String, to_id : &String) -> unit)({
+  match(
+    g_func_param_comptime.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
+    .Some(flags) => {
+      to_id_owned := to_id.clone();
+      flags_owned := flags.clone();
+      g_func_param_comptime.with_mut({ to_id_owned, flags_owned }(m) => m.insert(to_id_owned.clone(), flags_owned));
+    },
+    .None => ()
+  );
+});
+get_func_param_comptime :: (fn(func_id : &String) -> ArrayList(bool))(
+  match(g_func_param_comptime.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()), .Some(f) => f, .None => ArrayList(bool).new())
+);
+/// How many functions have a `comptime` parameter on record (the B2 plateau test's probe).
+func_param_comptime_count :: (fn() -> usize)(g_func_param_comptime.with(m => m.len()));
 /// Drop the given function ids from this module's per-function registries
 /// (see `purge_function_side_tables`, plans/backlog/EVALUATOR_MEMORY_REDUCTION.md
 /// Phase 1 step 5).
@@ -409,6 +457,8 @@ purge_function_value_tables :: (fn(ids : &ArrayList(String)) -> unit)({
         _r0 := g_func_type_registry.with_mut({ pur_key0 }(m) => m.remove(&pur_key0));
         pur_key1 := id.clone();
         _r1 := g_func_parameters_frame.with_mut({ pur_key1 }(m) => m.remove(&pur_key1));
+        pur_key2 := id.clone();
+        _r2 := g_func_param_comptime.with_mut({ pur_key2 }(m) => m.remove(&pur_key2));
       },
       .None => ()
     );
@@ -417,6 +467,7 @@ purge_function_value_tables :: (fn(ids : &ArrayList(String)) -> unit)({
 });
 export(mark_fn_unemittable, is_fn_unemittable, mark_fn_ctfe_clone, is_fn_ctfe_clone, mark_fn_specialized, fn_has_specializations);
 export(purge_function_value_tables);
+export(register_func_param_comptime, copy_func_param_comptime, get_func_param_comptime, func_param_comptime_count);
 export(
   registered_func_type_count,
   mark_as_closure_fn,

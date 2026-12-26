@@ -1,6 +1,7 @@
 # A borrow is kept of the wrong argument beside a `comptime` parameter or a written type argument
 
 **Severity:** S1: safe code changes or frees a value while a reference into it is live, and no error is reported.
+**Status:** FIXED 2026-12-26 on `v0295/join3-opaque`
 **Found:** 2026-12-26 on `v0295/join3-opaque`; the released v0.2.94 has it too (not looked for in older releases).
 
 ## Reproducer
@@ -35,3 +36,13 @@ The origin walks count a call's arguments and the callee's slots separately. A s
 `comptime` parameter, and no signature has one for a written `generic(...)`, but the written arguments hold both, so `&d` was read
 at the slot of `b`. Where the callee is not specialized the slots hold the `comptime` parameter and the run-time arguments do
 not, and the shift goes the other way.
+
+## Fix
+
+`CallParams` (`src/evaluator/utils.yo`) says which slot each argument of a call fills, from the `comptime` flags of the declared
+signature. A receiver fills the first parameter, a written `generic(...)` none, and a `comptime` argument is no place. The three
+walks that counted for themselves ask it: `projection_call_root_args`, `_origin_carrying_roots_shallow` and
+`call_origin_operands`. `generic_result_binder_modes` gives one mode per slot of the callee's type at the call, where it gave none
+beside a `comptime` parameter.
+
+Regression tests: `tests/origins/unsound/arg-slot-*.yo`, each accepted unsound program with its valid twin.
