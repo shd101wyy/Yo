@@ -117,7 +117,7 @@ impl(
   flip : (fn(self : Self) -> Self)(Point(x : self.y, y : self.x)) // inherent
 );
 
-// A generic function: T is inferred from the argument.
+// T is inferred.
 describe :: (fn(generic(T : Type), x : &T, where(T <: Display)) -> String)(
   `<${x.to_string()}>`
 );
@@ -134,19 +134,20 @@ export(main);
 - Constructors take named fields. Variants are declared without a dot
   (`enum(Leaf, Node(v : i32))`) and built or matched with one (`.Some(v)`). A
   type names itself `Self` in its definition (`next : Option(Box(Self))`).
-- Operators are trait methods (`Eq`, `Ord`, `Add`, ...).
+- Operators are trait methods (`Eq`, `Ord`, `Add`, ...); an `Index` impl
+  states its bound in `has_index`.
 - Derivable: `Copy` (with `Clone`), `Clone`, `Eq(T)`, `Ord(T)`, `Hash`,
   `Default`, `Debug` (import `std/fmt`); other traits, `Display` (`println`,
   `${x}`) included, are written `impl`s (E0635). `to_string()` and
   `debug_string()` come with `Display` and `Debug`.
-- `impl(...)` statements end with `;`. A generic impl:
+- `impl(...)` statements end with `;`. Generic:
   `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`.
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
   `T <: (A, B)`. A name's `:` takes a type, never a trait: `where(T : Tr)` is
   E0624, `a : Tr` E0625; a value: `Impl(Tr)`, `&Dyn(Tr)` (`dyn(&x)`).
   `Tr.m(c)` is E0628 (use `(C <: Tr).m`). Use `T` only via its bounds
   (E0634); a `T` literal: `T.from_int_literal(0)`.
-- A generic type is a compile-time function, used as `Pair(i32)`:
+- A generic type is a compile-time function (`Pair(i32)`):
   `Pair :: (fn(comptime(A) : Type) -> comptime(Type))(struct(a : A, b : A));`
 - A function returning a compile-time value (`-> comptime(T)`, `-> Type`)
   declares its locals with `::` (E1104); `mut(x) :: v` makes one reassignable.
@@ -274,10 +275,10 @@ Shape :: enum(Circle(r : i32), Rect(w : i32, h : i32), Empty);
 
 area :: (fn(s : &Shape) -> i32)(
   match(
-    s, // matching through a reference: bindings are references
+    s, // through a reference, bindings are references
     .Circle(r) => (r.* * r.* * i32(3)),
     (.Rect({ w, h }) && (w.* > i32(0))) => (w.* * h.*), // pick fields; guard
-    .Rect(_, _) => i32(0),
+    .Rect(..) => i32(0),
     .Empty => i32(0)
   )
 );
@@ -300,11 +301,12 @@ export(main);
 - Forms: literals, `_`, bindings, nested variants, or-patterns `(a | b)`,
   ranges `(0 .. 10)`, guards `(p && (cond))`, `(whole := p)`, tuples.
 - A variant pattern has parentheses exactly when the variant has fields:
-  `.Empty`, `.Rect(w, h)`, `.Rect(w : p)`, and `.Rect(..)` for "any payload"
-  (`..` alone is E0609). A bare `.Rect`, `.Rect()` or `.Empty(..)` is E0626,
-  which `yo fix` repairs.
-- Exhaustiveness is checked (E0607 names the missing case); an arm that can
-  never run is E0608. A bare name binds unless it is a `::` constant in scope.
+  `.Empty`, `.Rect(w, h)`, `.Rect(w : p)`, `.Rect(..)` (any payload; not
+  `(_, _)`, see `yo fix --rest-patterns`). Other `..`: E0609. Bare `.Rect`,
+  `.Rect()`, `.Empty(..)`: E0626.
+- A missing case is E0607, an arm that never runs E0608. A bare name binds
+  unless it is a `::` constant.
+- `e.field` needs a one-variant enum (E0411); else `match`.
 
 ## Closures
 
@@ -505,25 +507,26 @@ export(main);
 
 Any file may hold a `*(T)`. A raw operation goes in `unsafe(...)`, with a
 `// SAFETY:` line, else E1001: `addr_of(x)`, `p.*`, a union read, a C call,
-a call whose parameter exposes `*(T)` (a `_` field exposes
-none). `unsafe(p.* = i32(1))`; an empty wrap is E1002 (`--doc FFI`).
-- Raw pointers are untracked: a handle to another's storage holds an
+a call whose parameter exposes `*(T)` (not a `_`
+field). `unsafe(p.* = i32(1))`; an empty wrap is E1002 (`--doc FFI`).
+- `c_include` types match the header (E0638).
+- Raw pointers are untracked: a handle to others' storage holds
   `_owner : &Owner`.
 - `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`Deque(&T)` E0909; `Box(&T)`/`ArrayList(&T)` ok).
 
 ## Modules, projects, tests
 
 - `{ a, b } :: import("std/...")` picks names, `m :: import("./m.yo")` binds
-  the module, `{ ... } :: import("m")` takes everything; a bare `import("m");`
+  the module, `{ ... } :: import("m")` takes everything; `import("m");`
   binds nothing. The prelude is implicit.
-- File, directory and package names are kebab-case
+- File, directory, package names are kebab-case
   (`std/collections/array-list`); identifiers are `snake_case`/`PascalCase`.
 - A `_x` field or method is private to its module and same-dir siblings
   (E0405); a `_x` enum variant or payload label is E0409 (opaque: a
   `newtype(_v : Repr)` over an unexported enum).
 - Dependencies live in `yo.toml` (`yo add user/repo`); `yo install` fetches
-  them, and `import("dep/...")` resolves through the nearest manifest.
-- Tests live in `*.test.yo` files. `assert` is not in the prelude:
+  them; `import("dep/...")` uses the nearest manifest.
+- Tests live in `*.test.yo`. `assert` is not in the prelude:
 
 ```yo
 { assert } :: import("std/assert");
@@ -558,8 +561,8 @@ gets a help line with the Yo spelling.
 ## Where to look next
 
 - `yo context --docs` lists manuals, `--doc INDEX` maps topics,
-  `--doc STRINGS` prints one. Contracts are checked at run time, not proved
-  (`--doc FORMAL_VERIFICATION`). One item a clause (E0957), repeated:
+  `--doc STRINGS` prints one. Contracts run as checks, not proofs;
+  E0953 wants one (`--doc FORMAL_VERIFICATION`). One item a clause (E0957):
   `requires(a, "why"), requires(b)`; so `ensures`, `invariant`, `where`,
   `duck`. A `requires` on compile-time values is decided per call (E1109).
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is

@@ -110,6 +110,19 @@ rerun once develop's stage 1 is cached.
 **Once `SEED_VERSION` carries v0.2.92 (or the release this lands in):** `src/` and `std/` may spell such literals
 and folds. Nothing to rewrite; delete this entry.
 
+## Seed-gated follow-up (2026-12-24): the words of `Io` and `Allocator` are spelled `_ctx` and `_vtable`
+
+**Generation B of VERDICTS-112 (v0.2.94):** the two words are private to std, but std still spells them `ctx` and
+`vtable`: the v0.2.93 seed builds stage 1 with the tree's std, and its codegen finds the fields by those labels
+(`io_vtable_struct_of`, "the prelude's Io is not `{ ctx : ?*void, vtable : *IoVTable }`"). So the compiler of v0.2.94
+knows the two types by name (`_is_handle_word`, `src/utils.yo`; the exemption in `_type_exposes_raw_pointer`,
+`src/types/utils.yo`), and its codegen reads both spellings (`handle_word_label`, `src/codegen/utils/index.yo`).
+
+**Once `SEED_VERSION` is v0.2.94 or later:** `std/prelude.yo` and `std/allocator.yo` rename the four fields to `_ctx`
+and `_vtable` (their uses are in those two files; everyone else calls `raw_ctx()` and `raw_vtable()`), and the
+compiler deletes `_is_handle_word`, `private_field_blocked` (its callers go back to `private_member_blocked`), the
+by-name exemption and `handle_word_label`. No program changes.
+
 ## Seed-gated follow-up (2026-12-23): `build.TestSuite` gets a `timeout` field (SK10)
 
 **Generation A (v0.2.93):** `__yo_build_test` reads an optional eighth argument, the suite's limit in seconds, and
@@ -167,6 +180,17 @@ The v0.2.90 seed rejects `UnsafeCell(T).get` with E0921 at `std/prelude.yo:10879
 
 **Once `SEED_VERSION` is v0.2.92 or later:** respell the five accessors and state each `ensures` as
 `r == self._slot.*.get()`; `raw_get` stays in the prelude.
+
+## Seed-gated follow-up (2026-12-25): eleven `has_index` lines in std say what the default says
+
+The v0.2.93 seed resolves `self.has_index(&idx)`, the `requires` of `Index` and `IndexMut`, at another instance of the
+trait when a type has several and leaves the member to its default
+(`issues/fixed/2026-12-24-a-trait-clause-that-calls-a-sibling-member-resolves-it-at-another-instance-of-the-trait.md`).
+So the range impls of `Array(T, N)`, `[T]`, `str`, `ArrayList` and `String`, and `JsonValue` by key, write
+`has_index : (…)(true)`. An `Index` impl that std adds to one of these types needs the line too: without it the seed
+refuses the prelude (E0601).
+
+**Once `SEED_VERSION` is v0.2.94 or later:** delete the lines that still say `true`.
 
 ## Seed-gated follow-up (2026-12-23): `match(&xs(i).f, …)` reads the element directly again
 

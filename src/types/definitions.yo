@@ -21,7 +21,6 @@
 //! Phase A.3.3: this file holds the TypeValue enum only. Type constructors
 //! (`t_unit`, `t_some_t`, …) and `type_value_tag` live in `creators.yo`.
 //! Variant-shape predicates (`is_int_type`, …) live in `guards.yo`.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList, ArrayListIntoIter } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -1014,7 +1013,10 @@ origin_argument_mark :: (fn(o : &TypeValue, ensures(!is_static_origin(o) || r.is
   match(o, Rc(.OriginSet(oam_places, oam_elided)) => if(oam_elided.*, oam_places.get_cloned(usize(0)), Option(String).None), _ => Option(String).None)
 );
 /// The origins of `t` in pre-order: a reference's before its pointee's, then
-/// those of a struct's or an enum's arguments, a tuple's fields, an element.
+/// those of a struct's or an enum's arguments, a tuple's fields, an element. A
+/// raw pointer's value carries none (R0), but its pointee is a type as any
+/// other: a container keeps its elements behind one (`Option(*(T))`), and its
+/// element type is read off that field.
 origins_in_order :: (fn(t : &TypeValue, out : &mut ArrayList(TypeValue), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
   if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
@@ -1027,6 +1029,7 @@ origins_in_order :: (fn(t : &TypeValue, out : &mut ArrayList(TypeValue), depth :
       recur(&oo_p.*, out, depth + u32(1));
     },
     Rc(.ValueSlot(oo_in)) => recur(&oo_in.*, out, depth + u32(1)),
+    Rc(.Pointer(oo_to)) => recur(&oo_to.*, out, depth + u32(1)),
     Rc(.Array(element : oo_el)) => recur(&oo_el.*, out, depth + u32(1)),
     Rc(.SliceT(oo_el)) => recur(&oo_el.*, out, depth + u32(1)),
     Rc(.Struct({ type_arguments : oo_ts })) => _origins_in_order_list(oo_ts, out, depth),
@@ -1040,6 +1043,13 @@ _origins_in_order_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(
   while(i < ts.len(), i = (i + usize(1)), {
     match(ts.get(i), .Some(t) => origins_in_order(&t, out, depth + u32(1)), .None => ());
   });
+});
+/// `t` has an origin somewhere, elided ones and those behind a raw pointer
+/// included (`origins_in_order`).
+type_has_origin_position :: (fn(t : &TypeValue, ensures(!is_static_origin(t) || r)) -> (r : bool))({
+  own := ArrayList(TypeValue).new();
+  origins_in_order(t, &mut own, u32(0));
+  !own.is_empty()
 });
 /// `t` with its origins, in the order of `origins_in_order`, replaced by
 /// `origins` from `next` on.
@@ -1056,6 +1066,7 @@ with_origins_in_order :: (fn(t : &TypeValue, origins : &ArrayList(TypeValue), ne
       t_reference_with_origin(&pointee, wo_m.*, &own)
     },
     Rc(.ValueSlot(wo_in)) => Rc.new(TypeValueNode.ValueSlot(recur(&wo_in.*, origins, next, depth + u32(1)))),
+    Rc(.Pointer(wo_to)) => Rc.new(TypeValueNode.Pointer(recur(&wo_to.*, origins, next, depth + u32(1)))),
     Rc(.Array(wo_el, wo_len, wo_var)) => Rc.new(TypeValueNode.Array(recur(&wo_el.*, origins, next, depth + u32(1)), wo_len.*, wo_var.clone())),
     Rc(.SliceT(wo_el)) => Rc.new(TypeValueNode.SliceT(recur(&wo_el.*, origins, next, depth + u32(1)))),
     Rc(.Struct(ws_id, ws_n, ws_fl, ws_ft, ws_rs, ws_ar, ws_nt, ws_ctor, ws_tas, ws_ns)) => Rc.new(TypeValueNode.Struct(ws_id.clone(), ws_n.clone(), Rc.clone(ws_fl), Rc.clone(ws_ft), ws_rs.*, ws_ar.*, ws_nt.*, ws_ctor.clone(), _with_origins_in_order_list(ws_tas, origins, next, depth), ws_ns.*)),
@@ -1455,4 +1466,4 @@ export(TypeValue, TypeValueNode, FuncMeta, SomeTBounds, SomeTBoundsCell, some_t_
 export(fn_trait_rank, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract);
 export(fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_origin_spelled_names, t_slot_origin_names, fn_result_origin_names, fn_result_composite_origin_names, fn_result_spells_static, TYPE_WALK_MAX_DEPTH, origin_parts, type_spells_origin, origin_names_contain, fn_param_in_result_origin, fn_param_pointee_in_result_origin);
 export(t_value_slot, t_binder_slot, t_slot_is_value_ref, t_slot_is_binder_slot, t_maybe_sized_kind, is_maybe_sized_kind, t_slice, t_origin_elided, t_origin_kind, t_origin_named, t_origin_static, t_static_str_ref, is_static_origin, t_reference_with_origin, is_origin_kind, t_reference, t_slot, t_slot_pointee, slot_pointee_at, slot_pointees, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_is_by_value, t_slot_with_pointee, t_slot_like, fn_param_slots, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_at, fn_param_by_value_at, fn_param_mut_ref_flags, fn_param_by_value_flags);
-export(t_origin_of_argument, origin_argument_mark, origins_in_order, with_origins_in_order, fields_with_instance_origins, instance_field_types, instance_payload_types);
+export(t_origin_of_argument, origin_argument_mark, origins_in_order, type_has_origin_position, with_origins_in_order, fields_with_instance_origins, instance_field_types, instance_payload_types);

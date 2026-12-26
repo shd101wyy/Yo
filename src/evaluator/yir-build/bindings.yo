@@ -63,7 +63,7 @@
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_temp_variable_name } :: import("../../utils.yo");
+{ is_temp_variable_name, is_hidden_local_name } :: import("../../utils.yo");
 { lookup_arm_entry_drops, lookup_destructure_lends } :: import("../../pattern.yo");
 { consuming_destructure_source_at, variable_is_reference_binding } :: import("../utils.yo");
 { CastKind, Callee, DropWhy, LocalId, LocalKind, Operand, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt } :: import("../../yir/body.yo");
@@ -139,7 +139,7 @@ _spells_origin :: (fn(lx : &mut Lower, rhs : &AstExpr, ensures(!spells || !ast_e
 /// program did not write (`written` false) bind nothing.
 _declare_bound :: (fn(lx : &mut Lower, node : &AstExpr, v : &Variable, written : bool, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(lx.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop)))({
   info := try(lx.info(node));
-  if(!is_temp_variable_name(&info.env().module_path().*, &v.*.*.name), {
+  if(!is_temp_variable_name(&info.env().module_path().*, &v.*.*.name) && !is_hidden_local_name(&v.*.*.name), {
     return(if(written, lx.declare(v, LocalKind.Named), lx.declare_inferred(v, LocalKind.Named)));
   });
   l := lx.hidden(LocalKind.Hidden, &variable_slot_type(v), &v.*.*.token);
@@ -398,35 +398,6 @@ _lower_declaration :: (
 // ---------------------------------------------------------------------------
 // Destructuring
 // ---------------------------------------------------------------------------
-/// The position of `label` in `labels`.
-_label_index :: (fn(labels : &SharedList(String), label : &String, ensures(match(index, .Some(i) => (usize(i) < labels.*.len()), .None => true))) -> (index : Option(u32)))({
-  (mut(i) : usize) = usize(0);
-  while(i < labels.*.len(), i = (i + usize(1)), {
-    if(match(labels.*.get(i), .Some(l) => (l == label.*), .None => false), {
-      return(Option(u32).Some(u32(i)));
-    });
-  });
-  .None
-});
-/// The step from a value of type `source` to its part `label`: a struct's,
-/// a union's or a tuple's field, or a field of the one variant the enum's
-/// type says the value holds. A variant's fields are named by number.
-_part_step :: (fn(source : &TypeValue, label : &String, ensures(match(step, .Some(s) => match(s, .Field(_) => true, .Payload(_, _) => true, _ => false), .None => true))) -> (step : Option(Step)))({
-  base := step_base(source);
-  match(
-    &base,
-    Rc(.EnumT(_, _, names, _, selected, _, _, _, _, _)) => match(
-      label.parse(usize),
-      .Ok(n) => match(
-        selected,
-        .Some(name) => match(_label_index(names, name), .Some(v) => .Some(Step.Payload(variant : v, i : u32(n))), .None => .None),
-        .None => .None
-      ),
-      .Err(_) => .None
-    ),
-    _ => match(field_index(&base, label), .Some(i) => .Some(Step.Field(i : i)), .None => .None)
-  )
-});
 /// The names of a destructuring and its unbound parts, one `assign` each
 /// from a part of the source `src`, in the order the evaluator recorded: a
 /// `move`, or a `copy` at a `Copy` type. A `&mut` part taken through a `&`
@@ -441,7 +412,7 @@ _bind_parts :: (
   while(i < parts.len(), i = (i + usize(1)), {
     part := parts(i).clone();
     if(part.variable_name != "_", {
-      step := match(_part_step(&src_ty, &part.label), .Some(s) => s, .None => return(.Err(lx.fault("shape", `\`${type_to_string(&src_ty)}\` has no part \`${part.label}\``, pattern))));
+      step := match(field_index(&step_base(&src_ty), &part.label), .Some(i) => Step.Field(i : i), .None => return(.Err(lx.fault("shape", `\`${type_to_string(&src_ty)}\` has no part \`${part.label}\``, pattern))));
       from := lx.b.project(src, step);
       part_ty := try(_type_of_place(lx, from, pattern));
       v := try(_variable_named(lx, node, &part.variable_name));

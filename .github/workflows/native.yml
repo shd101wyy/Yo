@@ -38,7 +38,7 @@ env:
   # Kept in lockstep with test.yml, release.yml, fixpoint-arm64.yml, ubsan.yml
   # and leak-verdict.yml: test.yml's `changes` job guards the six pins, and
   # release.yml's seed-bump rewrites all six.
-  SEED_VERSION: v0.2.93
+  SEED_VERSION: v0.2.94
   # See test.yml's APT_OPTS: every apt-get call needs these.
   APT_OPTS: "-o DPkg::Lock::Timeout=600 -o Acquire::Retries=3"
 
@@ -368,7 +368,7 @@ jobs:
             # Windows C arrives system-flavored, like the shipped bundles (see
             # the suite-cross-emit matrix), so nothing from vendor/mimalloc
             # joins the link line.
-            clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 \
+            clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
               --target=$CT \
               "cross/yo-${{ matrix.target }}.c" \
               -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32 \
@@ -383,7 +383,7 @@ jobs:
             # keg is not on the default search path. Hard link is fine for a
             # test binary (release.yml weak-links the SHIPPED bundle instead).
             SSL_PREFIX="$(brew --prefix openssl@3)"
-            clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 \
+            clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
               "cross/yo-${{ matrix.target }}.c" \
               -I"$SSL_PREFIX/include" -L"$SSL_PREFIX/lib" -lssl -lcrypto \
               -o yo-suite
@@ -421,6 +421,11 @@ jobs:
       # the same invocation as the Linux "Run tests" step.
       - name: Run tests
         shell: bash
+        env:
+          # Every program's C asserts the layout the engine computed for each
+          # type it declares: this target's C compiler checks it
+          # (src/codegen/types/layout-check.yo).
+          YO_LAYOUT_CHECK: "1"
         run: |
           # The macOS Intel runner is lost mid-job about 5% of the time and a lost
           # runner's log never lands (issues/2026-11-05-the-macos-26-intel-test-
@@ -545,7 +550,7 @@ jobs:
           YO_STD="$PWD/std" ./yo-stage1 compile src/main.yo \
             --optimize 2 --std-path ./std \
             --emit-c --skip-c-compiler -o /tmp/stage2 > /dev/null
-          clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 \
+          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
             /tmp/stage2.c vendor/mimalloc/src/static.c \
             -I vendor/mimalloc/include -DMI_BUILD_RELEASE -lpthread -lm \
             $(pkg-config --cflags --libs openssl) \
@@ -607,6 +612,8 @@ jobs:
           name: yo-test-stage2-ubuntu-24.04-arm
           path: /tmp/yo-test-stage2
       - name: Run tests
+        env:
+          YO_LAYOUT_CHECK: "1" # as in the test-native job
         run: |
           chmod +x /tmp/yo-test-stage2/yo-stage2
           S1=/tmp/yo-test-stage2/yo-stage2

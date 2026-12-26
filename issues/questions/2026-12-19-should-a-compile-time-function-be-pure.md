@@ -57,8 +57,8 @@ the feature.
 
 ## Recommendation
 
-Option 2, as two rules, before the freeze at v0.2.94 (it narrows what is accepted, so it cannot land between the
-freeze and 1.0).
+Option 2, as two rules, in any release: it narrows what is accepted, so it lands as a breaking change
+(`AGENTS.never-freeze`).
 
 1. **A function evaluated at compile time assigns only what its own body declares, and reads a module-level
    binding only if it is immutable.** A violation is a compile error at the read or the write, under a new

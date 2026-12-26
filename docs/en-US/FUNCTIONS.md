@@ -312,6 +312,16 @@ apply(x => (x + i32(1)), i32(3)); // 4 — the closure is checked after `v` fixe
 apply(x => true, i32(3)); // E0604: the closure's body is bool, T is i32
 ```
 
+Every argument is then checked against its parameter's type with the type parameters replaced, as if
+the type were written out:
+
+```yo
+or_else :: (fn(generic(A : Type), x : Option(A), other : A) -> A)(match(x, .Some(v) => v, .None => other));
+or_else(.Some(i32(1)), i32(2)); // 1
+or_else(.Some("a"), i32(2)); // E0601: A is i32, so `x` takes an Option(i32)
+or_else(i32(1), i32(2)); // E0601: an i32 is not an Option(i32)
+```
+
 A closure (`=>`) or function literal (`->`) argument is checked last, against the parameter type
 the other arguments solved. A type parameter that appears only in the result is fixed by the
 expected type; with none it is E0613:
@@ -322,6 +332,37 @@ mk :: (fn(generic(T : Type)) -> Option(T))(.None);
 y := mk(generic(bool)); // T = bool, explicitly
 z := mk(); // E0613: cannot infer T
 ```
+
+Written type arguments stand for the parameters in order, in a method call as in a function call, and
+`_` leaves one to be inferred. A written argument is never dropped: one that disagrees with what the
+receiver or an argument fixes is E0601, and one more than the function has parameters is E0603:
+
+```yo
+{ assert } :: import("std/assert");
+Slot :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  Slot(T),
+  sizes : (fn(generic(A : Type, B : Type), self : &Slot(A), b : B) -> usize)({
+    self;
+    b;
+    (size_of(A) * usize(100)) + size_of(B)
+  })
+);
+main :: (fn() -> unit)({
+  s := Slot(i64)(v : i64(1));
+  assert(s.sizes(true) == usize(801), "both inferred");
+  assert(s.sizes(generic(_, bool), true) == usize(801), "B written");
+  assert(s.sizes(generic(i64, bool), true) == usize(801), "both written");
+  // s.sizes(generic(bool), true) is E0601: the receiver makes A i64
+});
+export(main);
+```
+
+A `generic(...)` parameter does not take the name of a type parameter in scope (E0412): the one of the
+`impl` around a member (`T` above), of the trait or type constructor around it, or of an outer generic
+function. A type or a value defined at module level is not a type parameter, and a parameter may take its
+name.
 
 A `comptime(x) : T` parameter is specialized on its VALUE, so its argument must be known at
 compile time — a literal, a `::` constant or the result of a comptime function. A runtime value is

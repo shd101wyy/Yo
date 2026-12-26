@@ -3,7 +3,6 @@
 //! issue's repro; a hang is caught by the runner's deadline.
 pragma(Pragma.SkipWasm32Emscripten); // uses the async runtime end-to-end
 pragma(Pragma.SkipWasm32Wasi);
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { Error } :: import("std/error");
 { Display } :: import("std/fmt");
@@ -224,7 +223,7 @@ test("a JoinHandle of a raw I/O future reads its result and can abort it", {
   // `io.async` body `__yo_io_op_new()` has no frame to place it in, so it is a
   // cell, whose future is spawned raw (std/sys's operations are cold futures).
   op := unsafe(_externs.__yo_io_op_new());
-  unsafe(io.vtable.*.socket(io.ctx, op, i32(2), i32(1), i32(0)));
+  unsafe(io.raw_vtable().*.socket(io.raw_ctx(), op, i32(2), i32(1), i32(0)));
   h := io.spawn(unsafe(_externs.__yo_io_op_future(op)));
   fd := match(h.await(), .Some(v) => v, .None => i32(-99));
   assert(fd > i32(2), "the handle read the operation's fd");
@@ -442,12 +441,12 @@ test("a raw IoFuture flows into Future(T)", {
   unsafe(IO_future.complete(op, i32(3)));
   assert(io.await(_raw_as_io(unsafe(_externs.__yo_io_op_future(op)))) == i32(3), "an IoFuture viewed as Future(i32)");
 });
-// The native IoVTable's executor entries, called through `io.vtable`:
+// The native IoVTable's executor entries, called through `io.raw_vtable()`:
 // run_until drives this thread's loop until the task is terminal, spawn
 // leaves a task that is not cold alone, and now is the monotonic clock in
 // nanoseconds.
 test("the native executor entries drive and leave tasks as the table promises", {
-  t0 := unsafe(io.vtable.*.now(io.ctx));
+  t0 := unsafe(io.raw_vtable().*.now(io.raw_ctx()));
   h := io.spawn(
     io.async((io : Io) => {
       io.await(sleep(u64(2), io));
@@ -455,10 +454,10 @@ test("the native executor entries drive and leave tasks as the table promises", 
     })
   );
   assert(!h.is_finished(), "the task is parked on its timer");
-  unsafe(io.vtable.*.spawn(io.ctx, h.as_ptr()));
-  unsafe(io.vtable.*.run_until(io.ctx, h.as_ptr()));
+  unsafe(io.raw_vtable().*.spawn(io.raw_ctx(), h.as_ptr()));
+  unsafe(io.raw_vtable().*.run_until(io.raw_ctx(), h.as_ptr()));
   assert(h.is_finished(), "run_until returned with the task terminal");
-  t1 := unsafe(io.vtable.*.now(io.ctx));
+  t1 := unsafe(io.raw_vtable().*.now(io.raw_ctx()));
   assert(t1 >= (t0 + u64(1000000)), `now advanced across the 2 ms timer (${t1 - t0} ns)`);
   assert(h.await() == Option(i32).Some(i32(9)), "the task completed once, with its result");
 });
@@ -470,21 +469,21 @@ test("the native executor entries drive and leave tasks as the table promises", 
 _op_yield :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     op := unsafe(_externs.__yo_io_op_new());
-    unsafe(io.vtable.*.yield_now(io.ctx, op));
+    unsafe(io.raw_vtable().*.yield_now(io.raw_ctx(), op));
     io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
 _op_sleep :: (fn(ms : u64, io : Io) -> Impl(Future(i32)))(
   io.async({ ms }(io : Io) => {
     op := unsafe(_externs.__yo_io_op_new());
-    unsafe(io.vtable.*.sleep(io.ctx, op, ms));
+    unsafe(io.raw_vtable().*.sleep(io.raw_ctx(), op, ms));
     io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
 _op_park :: (fn(token : *u8, io : Io) -> Impl(Future(i32)))(
   io.async({ token }(io : Io) => {
     op := unsafe(_externs.__yo_io_op_new());
-    unsafe(io.vtable.*.park(io.ctx, op, token));
+    unsafe(io.raw_vtable().*.park(io.raw_ctx(), op, token));
     io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );

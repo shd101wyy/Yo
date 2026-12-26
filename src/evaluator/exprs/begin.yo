@@ -2,13 +2,13 @@
 //!
 //! Exported symbols:
 //!   is_unit_value_expression, evaluate_begin_expression
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { is_fnonce_closure_fn } :: import("../../function-value.yo");
 { ArrayList } :: import("std/collections/array-list");
 {
   AstExpr,
   ast_expr_token,
+  exit_first_token,
   brace_block_field,
   ast_expr_text,
   ast_expr_id,
@@ -81,7 +81,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr-info.yo");
 { yir_on, yir_body_evaluated } :: import("../yir-build/build.yo");
 { scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, mark_fnonce_capture_drop, record_immediate_old_value_drop, note_arg_move_region, ast_comparable_token_bounds } :: import("../../expr-info.yo");
-{ Environment, Variable, Frame, add_variable_to_env, get_variables_from_env, variable_moved_at_cleanup_point, variable_undone_moves, snapshot_env, is_fnonce_capture_frame, env_adopt, variable_value_type } :: import("../../env.yo");
+{ Environment, Variable, Frame, add_variable_to_env, get_variables_from_env, variable_moved_at_cleanup_point, variable_moved_before_exit, variable_move_extent, SourceExtent, variable_undone_moves, snapshot_env, is_fnonce_capture_frame, env_adopt, variable_value_type } :: import("../../env.yo");
 {
   EvalContext,
   ExpectedTypeCtx,
@@ -96,13 +96,11 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_flowable_expr, unwrap_begin_blocks, flow_options_default, FlowOptions, raise_flow_violation }
-:: import("../../types/flowability.yo");
-{ flow_rule_judges, type_exposes_raw_pointer, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
+{ raise_flow_violation } :: import("../../types/flowability.yo");
+{ type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { synthesized_drop_expr } :: import("../../parser.yo");
-{ unsafe_gate } :: import("../memory-safety.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
 { Severity, Diagnostic, Span, warnings_enabled, emit_warning, E_DISCARDED_MUST_USE, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
 { extract_future_trait_from_type, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
@@ -298,9 +296,6 @@ _m3_tokens_comparable :: (fn(left : &Token, right : &Token) -> bool)(
 _m3_token_is_at_or_before :: (fn(left : &Token, right : &Token) -> bool)(
   if(!_m3_tokens_comparable(left, right), false, left.*.*.character <= right.*.*.character)
 );
-_m3_token_is_before :: (fn(left : &Token, right : &Token) -> bool)(
-  if(!_m3_tokens_comparable(left, right), false, left.*.*.character < right.*.*.character)
-);
 _m3_max_comparable_token :: (fn(node : &AstExpr, reference : &Token, best : &Token) -> Token)({
   tok := ast_expr_token(node);
   best2 := if(_m3_tokens_comparable(&tok, reference) && (tok.*.character > best.*.*.character), tok, Rc.clone(best.*));
@@ -379,6 +374,8 @@ _m3_span_contains :: (fn(node : &AstExpr, t : &Token) -> bool)({
 /// (issues/fixed/2026-10-23-an-exit-in-a-later-arm-than-the-move-skips-the-drop-of-the-moved-local.md).
 _m3_consumed_for_arm :: (fn(args : &ArrayList(AstExpr), i : usize, variable : &Variable, consumed : &Option(Token)) -> Option(Token))({
   ct := match(consumed, .Some(t) => Rc.clone(t.*), .None => return(Option(Token).None));
+  // A loop that moved the variable marks it just past its last token.
+  site := match(variable_move_extent(variable, &ct), .Some(x) => Rc.clone(x.last), .None => ct.clone());
   if((i == usize(0)) || !_m3_is_flow_logged_move(variable, &ct), {
     return(consumed.*.clone());
   });
@@ -391,7 +388,7 @@ _m3_consumed_for_arm :: (fn(args : &ArrayList(AstExpr), i : usize, variable : &V
           arm,
           Rc(.FnCall(_, _, Rc(bargs), _, _)) => match(
             bargs.get(usize(1)).cloned(),
-            .Some(body) => if(_m3_span_contains(&body, &ct), {
+            .Some(body) => if(_m3_span_contains(&body, &site), {
               return(Option(Token).None);
             }),
             .None => ()
@@ -824,6 +821,10 @@ _is_fn_signature_with_result :: (fn(e : &AstExpr) -> bool)(
 _UnjoinedExit :: struct(v : Variable, exit : AstExpr);
 derive(_UnjoinedExit, Clone);
 (g_unjoined_exits : RefCell(ArrayList(_UnjoinedExit))) = RefCell(ArrayList(_UnjoinedExit)).new(ArrayList(_UnjoinedExit).new());
+/// The extent of the exit `e`, which leaves at `last`.
+_exit_extent :: (fn(e : &AstExpr, last : &Token, ensures(r.last.*.character == last.*.*.character)) -> (r : SourceExtent))(
+  SourceExtent(first : exit_first_token(e), last : Rc.clone(last.*))
+);
 /// If `variable` is still initialized at `cleanup_point` on the `expr`
 /// return path, and its init is at-or-before that point which is strictly
 /// before its consumption on that path (`consumed`; `.None` when no move lies
@@ -845,7 +846,7 @@ _attach_if_cleanup_needs_drop :: (fn(expr : &AstExpr, cleanup_point : &Token, va
       // module path the other way (`file://…`), so it cannot be ordered
       // against a body token (AGENTS.md: never compare the two spellings).
       init_ok := (latest.*.is_parameter() || _m3_token_is_at_or_before(init_tok, cleanup_point));
-      before_move := match(consumed, .Some(ct) => _m3_token_is_before(cleanup_point, &ct.*), .None => true);
+      before_move := match(consumed, .Some(ct) => (_m3_tokens_comparable(cleanup_point, &ct.*) && !variable_moved_before_exit(variable, &ct.*, &_exit_extent(expr, cleanup_point))), .None => true);
       if(init_ok && before_move, {
         // The AFA-4c ruling's D3, at this exit: reported by the driver,
         // which holds the exception (`_flush_unjoined_exits`).
@@ -972,7 +973,7 @@ _attach_early_return_only_drop_to_returns :: (fn(expr : &AstExpr, variable : &Va
 _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, consumed : &Option(Token), ctx : &EvalContext) -> unit)({
   init_tok := match(variable.*.*.initialized_at_token(), .Some(t) => t, .None => return(()));
   if(ast_expr_is_atom(expr), {
-    if(ast_expr_is_atom_of(expr, BK_RETURN) && !variable_moved_at_cleanup_point(variable, ast_expr_token(expr), true), {
+    if(ast_expr_is_atom_of(expr, BK_RETURN) && !variable_moved_at_cleanup_point(variable, &_exit_extent(expr, ast_expr_token(expr)), true), {
       _attach_if_cleanup_needs_drop(expr, ast_expr_token(expr), variable, drop_expr, &init_tok, consumed, ctx);
     });
     return(());
@@ -985,7 +986,7 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
         // undid — made earlier inside the arm this return sits in, e.g. by the
         // return's own `sink(b)` — already released the value on this path,
         // though the tail's later move is what the variable still shows.
-        if(!variable_moved_at_cleanup_point(variable, _m3_last_comparable_token_in_expr(expr, ast_expr_token(expr)), true), {
+        if(!variable_moved_at_cleanup_point(variable, &_exit_extent(expr, &_m3_last_comparable_token_in_expr(expr, ast_expr_token(expr))), true), {
           ref_tok := match(consumed, .Some(ct) => Rc.clone(ct.*), .None => ast_expr_token(expr));
           _attach_if_cleanup_needs_drop(expr, _m3_last_comparable_token_in_expr(expr, &ref_tok), variable, drop_expr, &init_tok, consumed, ctx);
         });
@@ -1078,7 +1079,7 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
   if(ast_expr_is_atom_of(expr, BK_BREAK) || ast_expr_is_atom_of(expr, "continue") || ast_expr_is_fn_call_of(expr, BK_BREAK, Option(usize).None) || ast_expr_is_fn_call_of(expr, "continue", Option(usize).None), {
     // A move the flow log undid for the paths after an arm this exit lies
     // inside (`sink(b); break;` in an `if`) already released the value here.
-    if(!variable_moved_at_cleanup_point(variable, ast_expr_token(expr), true), {
+    if(!variable_moved_at_cleanup_point(variable, &_exit_extent(expr, ast_expr_token(expr)), true), {
       _attach_if_cleanup_needs_drop(expr, ast_expr_token(expr), variable, drop_expr, &init_tok, consumed, ctx);
     });
     return(());
@@ -2427,56 +2428,6 @@ _evaluate_begin_expression_impl :: (
             .Some(ri) => env_adopt(&env, &ri.env()),
             .None => ()
           );
-          // Defense-in-depth flowability on the return ARGUMENT.
-          // (A projection's `return(&place)` is root-checked where its
-          // marker is evaluated, `evaluate_address_call`; only the
-          // raw-pointer-representation rooting check remains here.)
-          match(
-            ctx.is_evaluating_function_body_or_async_block.clone(),
-            .Some(rfb_ctx) => match(
-              rfb_ctx.kind,
-              .FunctionBody => match(
-                &rfb_ctx.func_type,
-                .Some(rft) => match(
-                  rft,
-                  Rc(.Func({ result : rfb_slot, meta : __fm1 })) => {
-                    rfb := t_slot_pointee(&rfb_slot.*);
-                    rfco := __fm1.*.*.result_is_comptime_only;
-                    if(!rfco && (flow_rule_judges(&rfb) && !type_exposes_raw_pointer(&rfb, &ArrayList(TypeValue).new())), {
-                      ret_slice_opts := FlowOptions(
-                        allow_same_frame_local : false,
-                        allow_parameter_source : true,
-                        allow_comptime_source : true,
-                        max_local_frame_level : Option(usize).None,
-                        ground_local_references : true
-                      );
-                      // A return written inside `unsafe(...)` vouches for its root
-                      // (VERDICTS-112).
-                      ret_value := unwrap_begin_blocks(&ret_arg);
-                      if(!is_flowable_expr(&evaluated_ret_arg, ctx, &ret_slice_opts) && !unsafe_gate(&ast_expr_token(&ret_value), &ret_value, &String.from("returning a raw-pointer-carrying value the flow rule cannot root"), false), {
-                        return(
-                          .Err(
-                            dyn(
-                              Box.new(
-                                format_error_message(
-                                  ast_expr_token(&ret_arg),
-                                  `'return(...)' from a function returning '${type_to_string(&rfb)}' carries a raw pointer in its representation; the returned value must be rooted in caller-owned storage. The returned expression is not flowable:\n  ${ast_expr_to_string(&ret_arg)}`
-                                )
-                              )
-                            )
-                          )
-                        );
-                      });
-                    });
-                  },
-                  _ => ()
-                ),
-                .None => ()
-              ),
-              _ => ()
-            ),
-            .None => ()
-          );
           // Validate Impl return types across multiple return statements
           // a fn whose declared return is an `Impl(...)`
           // SomeType uses STATIC dispatch, so every `return(...)` must produce
@@ -3017,8 +2968,8 @@ _evaluate_begin_expression_impl :: (
   // threading above (`env.frames = ev_info.env.frames`) aliases `env.frames` to
   // the last statement's recorded `ExprInfo` snapshot list; an in-place pop
   // would drop the begin frame from THAT snapshot too, hiding begin-local
-  // bindings from any later consumer of the recorded env (e.g. the flowability
-  // check). See issues/fixed/yo-self-recorded-env-aliasing.md.
+  // bindings from any later consumer of the recorded env (the borrow
+  // rules, codegen). See issues/fixed/yo-self-recorded-env-aliasing.md.
   // Simplified begin-tail ownership: when the
   // block's result is a bare local, an OWNING local from the CURRENT frame
   // (or an `own(...)` parameter of the enclosing function) transfers
@@ -3596,4 +3547,4 @@ attach_consumed_binding_exit_drops :: (fn(body : &AstExpr, v : &Variable, env : 
   .Ok(())
 });
 export(attach_consumed_binding_exit_drops);
-export(_scope_end_drop_eligible, _m3_token_is_at_or_before, _m3_last_comparable_token_in_expr);
+export(_scope_end_drop_eligible, _m3_token_is_at_or_before, _m3_last_comparable_token_in_expr, _exit_extent);

@@ -13,7 +13,7 @@ Usage:
   python3 scripts/bootstrap/alloc_site_census_t.py IN.c OUT.c sites_dump.txt LABEL [LABEL...]
     LABEL matches a type's struct comment (`Variable`, `ArrayList(usize)`), or
     `TypeValue` (the compiler's ref enum, found by its SomeT constructor).
-  clang -std=c11 -fno-strict-aliasing -fwrapv -w -O1 -fno-omit-frame-pointer \\
+  clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O1 -fno-omit-frame-pointer \\
         -I$(brew --prefix openssl@3)/include -o yo_sites OUT.c \\
         -L$(brew --prefix openssl@3)/lib -lssl -lcrypto -lm
   ./yo_sites check src/main.yo --std-path ./std       # writes sites_dump.txt at exit

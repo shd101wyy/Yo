@@ -39,7 +39,6 @@
 //! (`ReadDirectoryChangesW` batches renames as paired events) is the one
 //! thing most likely to move `Change`. macOS and Linux are usable today.
 //! Freezing follows Windows delivery, not a release count.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("../string");
 { ArrayList } :: import("../collections/array-list");
 { Path, ToPath } :: import("../path");
@@ -128,7 +127,7 @@ _wake_waiters :: (fn(st : &mut _WatcherState) -> unit)({
 _stop_watch :: (fn(st : &mut _WatcherState) -> unit)({
   if(st._active, {
     st._active = false;
-    io := Io(ctx : st._io_ctx, vtable : (*IoVTable)(st._io_vtable));
+    io := unsafe(Io.from_raw(st._io_ctx, (*IoVTable)(st._io_vtable)));
     unsafe(events.fs_event_stop(st._handle, io));
     unsafe(events.fs_event_close(st._handle, io));
     _wake_waiters(&mut st.*);
@@ -187,6 +186,7 @@ _on_fs_event :: (fn(path : *u8, mask : i32, user_data : *u8) -> unit)({
   });
 });
 /// Start watching `path` on `io`'s loop, which calls back as entries change.
+/// The `Watcher` keeps a copy of `io` until it is dropped.
 /// `.Err` carries the backend's `IoError` (e.g. `NotFound`).
 watch :: (fn(generic(P : ?Sized), path : &P, opts : WatchOptions, io : Io, where(P <: ToPath)) -> Result(Watcher, IoError))(
   _watch(path.to_path(), opts, io)
@@ -199,8 +199,8 @@ _watch :: (fn(path : Path, opts : WatchOptions, io : Io) -> Result(Watcher, IoEr
     _cell : Box.new(
       _WatcherState(
         _handle : events.fs_event_init(io),
-        _io_ctx : io.ctx,
-        _io_vtable : (*void)(io.vtable),
+        _io_ctx : io.raw_ctx(),
+        _io_vtable : (*void)(io.raw_vtable()),
         _root : path,
         _queue : ArrayList(FsEvent).new(),
         _head : usize(0),

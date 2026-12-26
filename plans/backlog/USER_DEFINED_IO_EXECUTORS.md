@@ -13,9 +13,11 @@ Everything else starts after v0.3.0, and EX-3 starts after
 **Amended 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** EX-3's target, v0.3.2 to v0.3.4, is withdrawn, and with it "target v0.3.3" for GI and XE (§16.9, R19 and item 8 of §16). EX-1 to EX-3, then GI and XE, are one of the ordered themes of the 0.3.x series in [`ROADMAP`](../ROADMAP.md), with no release number; the order inside the plan is unchanged.
 
 **Amended 2026-12-11 ([`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md)):**
-`Pragma.AllowUnsafe` is deleted before the 0.3 freeze (UA-A, UA-B). From UA-B a user executor
+`Pragma.AllowUnsafe` is deleted before the 0.3 freeze (UA-A, UA-B). From UA-B (v0.2.94) a user executor
 builds its `Io` with `Io.from_raw(ctx, vtable)` inside `unsafe(...)`, not with a struct literal:
-`Io`'s fields become `_ctx` and `_vtable`. Every "needs `pragma(Pragma.AllowUnsafe)`" below
+`Io`'s two words are private to std, and `io.raw_ctx()` and `io.raw_vtable()` read them (read
+`i.vtable.*.spawn(i.ctx, …)` below as `i.raw_vtable().*.spawn(i.raw_ctx(), …)`). EX-3's `from_raw(state)` over
+`IoOps` replaces the `(ctx, vtable)` form. Every "needs `pragma(Pragma.AllowUnsafe)`" below
 reads, from UA-B, as "needs `unsafe(...)` around the raw operation".
 
 **Amended 2026-12-02 (§15, with

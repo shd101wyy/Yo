@@ -62,6 +62,24 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+在接收者之后，`impl` 接受：
+
+- 类型自身的成员 `name : value`；
+- trait 及其给出的成员 `Trait(name : value)`：所有成员都有默认实现时写 `Trait()`，trait 带参数时写 `Conv(i32)(...)`；
+- 标记 trait 的否定 impl `!(Send)`；
+- 在 `generic(...)` 之后，子句 `where(...)` 和 `duck(...)`。
+
+其他任何参数都是错误 E0640，重复给出同一个成员也是。特别是，成员用 `:` 书写；`name :: value` 是在代码块或模块中定义名字，不会给 `impl` 带来任何内容。trait 没有声明的成员是 E0602。
+
+写成字面量的成员（例如 `self -> ...`）从 trait 取得参数类型。成员也可以是一个带有自己签名的函数，其签名必须与 trait 的一致。只有接收者可以不同，并且只限于通过 trait 的每次调用仍然成立的情形：
+
+| trait 的声明 | 成员可以接收 |
+| --- | --- |
+| `self : &Self` | `self : &Self`；类型是 `Copy` 时也可以是 `self : Self` |
+| `self : &mut Self` | `self : &mut Self`、`self : &Self`；类型是 `Copy` 时也可以是 `self : Self` |
+
+通过 trait 的调用传递的是 trait 所声明的借用。在那里接收 `self : Self` 的成员使用的是一份副本，因此对于不是 `Copy` 的类型是 E0602；成员写入 trait 以只读方式借出的接收者是 E0908。
+
 ### 约束
 
 `<:` 是约束运算符：`T <: Trait` 读作“`T` 实现了 `Trait`”。同一类型上的多个约束写成元组 `T <: (Clone, Hash)`，函数 trait 需要加括号分组，写作 `F <: (Fn(x : i32) -> i32)`。一个 `where(...)` 只写一个约束，第二个约束写成第二个子句：`where(T <: Clone), where(U <: Hash)`。所有 `where(...)` 都使用同一写法：函数、类型构造器、trait、impl 和 derive 的 `where`。在 trait 中，`where(Self <: Shape)` 声明超 trait，`where(Self.Item <: Clone)` 约束关联类型；impl 的 `where(...)` 只约束该 impl 自己的 `generic(...)` 绑定者。
@@ -386,20 +404,25 @@ v := list(usize(0)); // 42
 ```yo
 Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
-    Output : Type,
-    index : (fn(self : &Self, idx : Idx) -> &Self.Output)
+    Output : ?Sized,
+    (has_index : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    index : (fn(self : &Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &Self.Output)
   )
 );
 IndexMut :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : Type,
-    index_mut : (fn(self : &mut Self, idx : Idx) -> &mut Self.Output)
+    index_mut : (
+      fn(self : &mut Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &mut Self.Output
+    ),
+    where(Self <: Index(Idx))
   )
 );
 ```
 
 - **`Idx`**：索引类型（例如 `usize`，或自定义的键类型），按值传入。
 - **`Output`**：关联类型，指定元素类型。同一索引类型的 `Index` 与 `IndexMut` 的 `Output` 一致。
+- **`has_index`**：`idx` 是否指向一个元素。`index` 与 `index_mut` 以 `requires` 声明它，所以错误的索引会使程序停在调用处，并报告 `requires failed: self.has_index(&(idx)): index out of bounds`。进行索引的函数可以把这一义务交给它的调用方：`requires(c.has_index(&i))`。没有写它的 impl 保留默认值 `true`，即不声明任何边界；此时错误的索引由 `index` 自己的函数体处理。它的函数体只能是接收者与索引的函数，不能有副作用（E0637）。
 - **`index`**：读投影：以共享方式借用容器，产出元素的位置。
 - **`index_mut`**：可变投影：以独占方式借用容器，产出可写入的元素位置。
 
@@ -419,6 +442,7 @@ p := addr_of(collection(idx));
 - **下标调用哪个方法。** 作为值读取的 `x(i)` 调用 `index`。每一次写都调用 `index_mut`：`x(i) = v`、元素的字段（`x(i).f = v`）、嵌套元素（`grid(i)(j) = v`）、元素上的 `self : &mut Self` 方法（`x(i).push(v)`）、`&mut` 实参（`f(&mut x(i))`）、`addr_of(x(i))`，以及对它的 `&mut` 局部借用。`x(i) = (x(i) + 1)` 这样的读-改-写先读后写。Yo 没有复合赋值运算符。
 - **只读元素。** 只实现 `Index` 而不实现 `IndexMut` 的类型，其元素是只读的；通过 `x(i)` 写入会得到一个指出缺少 `IndexMut` 的编译错误。
 - **可写的接收者。** `index_mut` 接收 `self : &mut Self`，所以通过 `x` 的只读借用（一个 `x : &T` 参数）写 `x(i)` 是 E0908。
+- **`IndexMut` 需要 `Index`。** 实现 `IndexMut(Idx)` 的类型也要实现 `Index(Idx)`，两者的边界都是后者的 `has_index`。
 - **同一个 `Output`。** 同一索引类型的 `Index` 与 `IndexMut` 必须给出相同的 `Output`。
 - **`Deref` 与 `DerefMut` 以同样的方式选择。** 所有者（`Array(T, N)`、持有 `[T]` 的用户类型）上的 `w.*` 是其 `deref` 投影给出的位置，经由它的每一次写入改为调用 `deref_mut`；只有 `Deref` 而没有 `DerefMut` 的类型，其 `.*` 是只读的（[解引用](#解引用)）。
 
@@ -486,12 +510,13 @@ impl(
   MyArray,
   Index(usize)(
     Output : i32,
+    // 边界：`index` 与 `index_mut` 在函数体运行之前检查它。
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(3)),
     index : (fn(self : &Self, idx : usize) -> &Self.Output)(
       cond(
         (idx == usize(0)) => &self.data0,
         (idx == usize(1)) => &self.data1,
-        (idx == usize(2)) => &self.data2,
-        true => panic("MyArray: index out of bounds")
+        true => &self.data2
       )
     )
   )
@@ -505,8 +530,7 @@ impl(
       cond(
         (idx == usize(0)) => &mut self.data0,
         (idx == usize(1)) => &mut self.data1,
-        (idx == usize(2)) => &mut self.data2,
-        true => panic("MyArray: index out of bounds")
+        true => &mut self.data2
       )
     )
   )
@@ -520,7 +544,7 @@ assert(arr(usize(1)) == i32(20), "应该是 20");
 
 #### 泛型实现
 
-对于泛型类型如 `ArrayList(T)`，在 impl 中使用 `generic`。std 的缓冲区产出指向缓冲区的裸指针，其 `IndexMut` impl 以 `self : &mut Self` 和 `-> &mut Self.Output` 重复同样的函数体：
+对于泛型类型如 `ArrayList(T)`，在 impl 中使用 `generic`。std 的缓冲区产出指向缓冲区的裸指针，其 `IndexMut` impl 以 `self : &mut Self` 和 `-> &mut Self.Output` 重复同样的子句和函数体。边界写在 `has_index` 中，子句就是特征的子句，并带有自己的文本：
 
 ```yo
 impl(
@@ -528,14 +552,14 @@ impl(
   ArrayList(T),
   Index(usize)(
     Output : T,
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)({
-      assert(idx < self._length, "ArrayList: index out of bounds");
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < self._length),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "ArrayList: index out of bounds")) -> &Self.Output)(
       match(
         self._ptr,
-        .Some(_ptr) => _ptr.add(idx),
+        .Some(_ptr) => unsafe(_ptr.add(idx)),
         .None => panic("ArrayList: index on empty list")
       )
-    })
+    )
   )
 );
 ```
@@ -690,7 +714,7 @@ O(1) 随机访问，正确处理环形缓冲区回绕。
 
 #### String — 只读的 `Index(usize)`
 
-`String` 实现 `Output : u8` 的 `Index(usize)`，且不实现 `IndexMut`：`s(i)` 读取偏移 `i` 处的字节，越界时 panic，与 `byte_at(i)` 相同。
+`String` 实现 `Output : u8` 的 `Index(usize)`，且不实现 `IndexMut`：`s(i)` 读取偏移 `i` 处的字节，并要求 `i < s.len()`，与 `byte_at(i)` 相同。
 
 ```yo
 (s : String) = `Hello`;
@@ -702,7 +726,7 @@ c := s.get_byte(usize(9)); // .None — 带检查的形式
 
 ### 错误处理
 
-通过 Index 特征的越界访问会在运行时导致 **panic**。这与 Rust 的行为一致。如需返回 `Option(T)` 的安全访问，请使用 `ArrayList` 的 `get` 方法：
+`[T]`、`ArrayList`、`Deque`、`String` 和 `JsonValue`（按位置）在 `has_index` 中声明边界，因此越界索引是一个失败的 `requires`，程序以退出码 134 停止。按键索引的映射保留默认值，键不存在时 panic。如需返回 `Option(T)` 的安全访问，请使用 `ArrayList` 的 `get` 方法：
 
 ```yo
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();

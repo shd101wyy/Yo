@@ -64,6 +64,27 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+An `impl` takes, after its receiver:
+
+- a member of the type itself, `name : value`;
+- a trait with the members it gives, `Trait(name : value)`: `Trait()` when all of its members have
+  defaults, and `Conv(i32)(...)` when the trait takes an argument;
+- a negative impl of a marker trait, `!(Send)`;
+- after `generic(...)`, the clauses `where(...)` and `duck(...)`.
+
+Any other argument is error E0640, and so is a member given twice. In particular a member is
+written with `:`; `name :: value` defines a name in a block or a module and gives an `impl` nothing. A
+member the trait does not declare is E0602.
+
+A member written as a literal, such as `self -> ...`, takes its parameter types from the trait. A member may also be a function with its own signature, and that signature must be the trait's. Only the receiver may differ, and only where every call through the trait still works:
+
+| The trait declares | The member may take |
+| --- | --- |
+| `self : &Self` | `self : &Self`, or `self : Self` when the type is `Copy` |
+| `self : &mut Self` | `self : &mut Self`, `self : &Self`, or `self : Self` when the type is `Copy` |
+
+A call through the trait passes the borrow the trait declares. A member that takes `self : Self` there works on a copy, so for a type that is not `Copy` it is E0602, and a member that writes a receiver the trait lends read-only is E0908.
+
 ### Bounds
 
 `<:` is the bound operator: `T <: Trait` reads "`T` implements `Trait`". Several bounds on one type are a tuple, `T <: (Clone, Hash)`, and a function trait is grouped, `F <: (Fn(x : i32) -> i32)`. A `where(...)` holds one bound, and a second bound is a second clause: `where(T <: Clone), where(U <: Hash)`. The form is the same in every `where(...)`: a function's, a type constructor's, a trait's, an impl's and a derive's. In a trait, `where(Self <: Shape)` declares a supertrait and `where(Self.Item <: Clone)` bounds an associated type; an impl's `where(...)` bounds the impl's own `generic(...)` binders.
@@ -413,20 +434,25 @@ The `Index` trait and its write half `IndexMut` are defined in the prelude and a
 ```yo
 Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
-    Output : Type,
-    index : (fn(self : &Self, idx : Idx) -> &Self.Output)
+    Output : ?Sized,
+    (has_index : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    index : (fn(self : &Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &Self.Output)
   )
 );
 IndexMut :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : Type,
-    index_mut : (fn(self : &mut Self, idx : Idx) -> &mut Self.Output)
+    index_mut : (
+      fn(self : &mut Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &mut Self.Output
+    ),
+    where(Self <: Index(Idx))
   )
 );
 ```
 
 - **`Idx`**: The index type (e.g., `usize`, or a custom key type), taken by value.
 - **`Output`**: An associated type specifying the element type. `Index` and `IndexMut` of the same index type agree on it.
+- **`has_index`**: Whether `idx` names an element. `index` and `index_mut` state it as a `requires`, so a bad index stops the program at the call with `requires failed: self.has_index(&(idx)): index out of bounds`. A function that indexes can pass the duty to its caller: `requires(c.has_index(&i))`. An impl that does not write it keeps the default, which is `true` and states no bound; what its `index` does with a bad index is then its own body's. Its body is a function of the receiver and the index alone, with no effect (E0637).
 - **`index`**: A read projection: it borrows the container shared and yields the element's place.
 - **`index_mut`**: A mutable projection: it borrows the container exclusively and yields the element's place for writing.
 
@@ -446,6 +472,7 @@ Element access is split in two, as in Rust.
 - **Which method a subscript calls.** `x(i)` read as a value calls `index`. Every write calls `index_mut`: `x(i) = v`, a field of the element (`x(i).f = v`), a nested element (`grid(i)(j) = v`), a `self : &mut Self` method on the element (`x(i).push(v)`), a `&mut` argument (`f(&mut x(i))`), `addr_of(x(i))`, and a `&mut` local borrow of it. A read-modify-write such as `x(i) = (x(i) + 1)` is a read and then a write. Yo has no compound assignment operator.
 - **Read-only elements.** A type that implements `Index` without `IndexMut` has read-only elements, and a write through `x(i)` is a compile error naming the missing `IndexMut`.
 - **A writable receiver.** `index_mut` takes `self : &mut Self`, so writing `x(i)` through a read-only borrow of `x` (a `x : &T` parameter) is E0908.
+- **`IndexMut` needs `Index`.** A type with `IndexMut(Idx)` implements `Index(Idx)` too, whose `has_index` is the bound of both.
 - **One `Output`.** `Index` and `IndexMut` of the same index type must agree on `Output`.
 - **`Deref` and `DerefMut` are chosen the same way.** `w.*` on an owner (`Array(T, N)`, a user type over a `[T]`) is the place its `deref` projection yields, and every write through it calls `deref_mut` instead; a type with `Deref` and no `DerefMut` has a read-only `.*` ([Dereference](#dereference)).
 
@@ -513,12 +540,13 @@ impl(
   MyArray,
   Index(usize)(
     Output : i32,
+    // The bound: `index` and `index_mut` check it before their bodies run.
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(3)),
     index : (fn(self : &Self, idx : usize) -> &Self.Output)(
       cond(
         (idx == usize(0)) => &self.data0,
         (idx == usize(1)) => &self.data1,
-        (idx == usize(2)) => &self.data2,
-        true => panic("MyArray: index out of bounds")
+        true => &self.data2
       )
     )
   )
@@ -532,8 +560,7 @@ impl(
       cond(
         (idx == usize(0)) => &mut self.data0,
         (idx == usize(1)) => &mut self.data1,
-        (idx == usize(2)) => &mut self.data2,
-        true => panic("MyArray: index out of bounds")
+        true => &mut self.data2
       )
     )
   )
@@ -547,7 +574,7 @@ assert(arr(usize(1)) == i32(20), "should be 20");
 
 #### Generic Implementation
 
-For generic types like `ArrayList(T)`, use `generic` in the impl. std's buffers yield a raw pointer into the buffer, and the `IndexMut` impl repeats the body with `self : &mut Self` and `-> &mut Self.Output`:
+For generic types like `ArrayList(T)`, use `generic` in the impl. std's buffers yield a raw pointer into the buffer, and the `IndexMut` impl repeats the clause and the body with `self : &mut Self` and `-> &mut Self.Output`. The bound is in `has_index`, and the clause is the trait's, restated with a text of its own:
 
 ```yo
 impl(
@@ -555,14 +582,14 @@ impl(
   ArrayList(T),
   Index(usize)(
     Output : T,
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)({
-      assert(idx < self._length, "ArrayList: index out of bounds");
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < self._length),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "ArrayList: index out of bounds")) -> &Self.Output)(
       match(
         self._ptr,
-        .Some(_ptr) => _ptr.add(idx),
+        .Some(_ptr) => unsafe(_ptr.add(idx)),
         .None => panic("ArrayList: index on empty list")
       )
-    })
+    )
   )
 );
 ```
@@ -717,7 +744,7 @@ O(1) random access, correctly handles ring buffer wrapping.
 
 #### String — `Index(usize)`, read-only
 
-`String` implements `Index(usize)` with `Output : u8` and no `IndexMut`: `s(i)` reads the byte at offset `i` and panics past the end, like `byte_at(i)`.
+`String` implements `Index(usize)` with `Output : u8` and no `IndexMut`: `s(i)` reads the byte at offset `i` and requires `i < s.len()`, like `byte_at(i)`.
 
 ```yo
 (s : String) = `Hello`;
@@ -729,7 +756,7 @@ c := s.get_byte(usize(9)); // .None — the checked form
 
 ### Error Handling
 
-Out-of-bounds access through the Index trait causes a **panic** at runtime. This is consistent with Rust's behavior. For checked access that returns `Option(T)`, use the `get` method on `ArrayList`:
+`[T]`, `ArrayList`, `Deque`, `String` and `JsonValue` (by position) state their bound in `has_index`, so an index out of bounds is a failed `requires` and stops the program with exit code 134. A map by key keeps the default and panics on a missing key. For checked access that returns `Option(T)`, use the `get` method on `ArrayList`:
 
 ```yo
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();

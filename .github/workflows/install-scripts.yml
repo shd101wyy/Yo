@@ -93,6 +93,19 @@ jobs:
           echo "program printed: $out"
           [ "$out" = "installed ok" ] || { echo "unexpected output"; exit 1; }
 
+      # v0.2.95 is the first release that ships the slice.
+      - name: The installed std has the slice of Lean core its compiler opens
+        shell: bash
+        run: |
+          v=$("$HOME/.yo-test/bin/yo" --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+          if [ "$(printf '%s\n' "$v" 0.2.95 | sort -V | head -1)" != 0.2.95 ]; then
+            echo "v$v ships no slice"; exit 0
+          fi
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/slice.yo" \
+            "https://raw.githubusercontent.com/${{ github.repository }}/v$v/src/verifier/lean/slice.yo"
+          std=$(dirname "$(find "$HOME/.yo-test/lib/yo" -path '*/std/prelude.yo' | head -1)")
+          bash scripts/lean-slice/check-bundle.sh "$std" "$RUNNER_TEMP/slice.yo"
+
       - name: Uninstall leaves nothing behind
         shell: bash
         run: |
@@ -211,6 +224,20 @@ jobs:
           $out = (& .\hello.exe | Out-String).Trim()
           Write-Host "program printed: $out"
           if ($out -ne 'installed ok') { throw "unexpected output: $out" }
+
+      - name: The installed std has the slice of Lean core its compiler opens
+        shell: bash
+        run: |
+          v=$(cygpath -u "$RUNNER_TEMP")/yo-test
+          std=$(dirname "$(find "$v" -path '*/std/prelude.yo' | head -1)")
+          version=$(echo "$std" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | tail -1)
+          [ -n "$version" ] || { echo "::error::no version in $std"; exit 1; }
+          if [ "$(printf '%s\n' "$version" 0.2.95 | sort -V | head -1)" != 0.2.95 ]; then
+            echo "v$version ships no slice"; exit 0
+          fi
+          curl -fsSL --retry 3 -o slice.yo \
+            "https://raw.githubusercontent.com/${{ github.repository }}/v$version/src/verifier/lean/slice.yo"
+          bash scripts/lean-slice/check-bundle.sh "$std" slice.yo
 
       # The compile check above links the async I/O runtime into hello.exe and
       # never runs it: that `main` takes no `io`, so no event loop, no timer,

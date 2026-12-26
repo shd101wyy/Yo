@@ -12,16 +12,16 @@
 //!   * `synthesize_types` calls in `type_implements_trait` step 3 and
 //!     `_check_associated_type_constraints` are deferred; env binding
 //!     propagation is not yet implemented (returns original env unchanged).
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { AnyError } :: import("std/error");
 { panic } :: import("std/assert");
-{ TypeValue, TypeValueNode, FuncMeta, t_refine_inner, no_types, no_labels, SharedList, shared_list, slot_pointee_at, slot_pointees, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, fn_param_slots, TYPE_WALK_MAX_DEPTH } :: import("../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, t_refine_inner, no_types, no_labels, SharedList, shared_list, slot_pointee_at, slot_pointees, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, fn_param_slots, fn_result_slot, TYPE_WALK_MAX_DEPTH } :: import("../types/definitions.yo");
 {
   is_function_type,
   is_some_type,
+  is_trait_type,
   is_pointer_type,
   is_struct_type,
   is_array_type,
@@ -83,14 +83,14 @@ pragma(Pragma.AllowUnsafe);
   type_identity_slot_holds,
 } :: import("../types/utils.yo");
 { type_to_string, type_key_epoch } :: import("../types/string.yo");
-{ force_pending_impls_for_type_name, force_pending_copy_kind_impls_of, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
+{ force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, pending_answers_waited, negative_impls_pending, pending_impl_denies, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
 { Environment, get_where_clause_constraints_for_some_type, new_environment, get_variables_from_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
 { expr_info_table_get, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
 { result_chain_leaves_into, type_argument_is_invariant, _unlabeled_value } :: import("./utils.yo");
 { format_error_message_with_help, with_code } :: import("../error.yo");
-{ AstExpr, ast_expr_is_fn_call_of, ast_expr_strip_borrow_marker } :: import("../expr.yo");
+{ AstExpr, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_strip_borrow_marker } :: import("../expr.yo");
 { raise_flow_violation } :: import("../types/flowability.yo");
 { E_ORIGIN_MISMATCH, E_TRAIT_NOT_IMPLEMENTED } :: import("../diagnostics.yo");
 {
@@ -314,6 +314,16 @@ _marker_name_of :: (fn(trait_type : &TypeValue, env : &Environment) -> String)({
 _is_thread_marker :: (fn(trait_type : &TypeValue, env : &Environment) -> bool)({
   mn := _marker_name_of(trait_type, env);
   (mn == "Send") || (mn == "Sync")
+});
+/// Whether a negative impl says that `t` does not implement `trait_type`: a
+/// registered one, or one that stands further down in a module being evaluated.
+_is_denied :: (fn(t : &TypeValue, trait_type : &TypeValue, env : &Environment) -> bool)(
+  (negative_impls_pending() && _pending_impl_denies(t, trait_type, env)) || has_negative_impl(type_id_or_empty(t), get_trait_key(trait_type)) || find_matching_negative_generic_impl(t, trait_type, env)
+);
+_pending_impl_denies :: (fn(t : &TypeValue, trait_type : &TypeValue, env : &Environment) -> bool)({
+  // A marker trait has no name of its own.
+  marker := _marker_name_of(trait_type, env);
+  pending_impl_denies(&type_head_name_for_impl_forcing(t), &if(marker.is_empty(), type_head_name_for_impl_forcing(trait_type), marker))
 });
 /// True if the on-demand re-derivation guard currently holds `key`
 /// (`${type_id}:${trait_id}`). Used by step 4b to break cycles on
@@ -657,7 +667,7 @@ _acy_visit :: (fn(t : &TypeValue, key : &String, st : &mut _AcyWalk, at : &TypeV
     st.memo_ok = false;
   });
   cond(
-    (has_negative_impl(type_id_or_empty(t), get_trait_key(at)) || find_matching_negative_generic_impl(t, at, env)) => {
+    _is_denied(t, at, env) => {
       st.reach(v) = true;
     },
     true => {
@@ -790,6 +800,7 @@ _acyclic_by_reach :: (fn(target : &TypeValue, at : &TypeValue, env : &Environmen
       .None => ()
     );
   });
+  waited_before := pending_answers_waited();
   st := _acy_walk_new();
   (reaches : bool) = false;
   (ni : usize) = usize(0);
@@ -809,8 +820,8 @@ _acyclic_by_reach :: (fn(target : &TypeValue, at : &TypeValue, env : &Environmen
       )
     );
   });
-  // Every node a finished visit discovered is settled.
-  if(st.memo_ok, {
+  // Every node a finished visit discovered is settled, unless an impl waited.
+  if(st.memo_ok && (pending_answers_waited() == waited_before), {
     (ki : usize) = usize(0);
     while(ki < st.keys.len(), ki = (ki + usize(1)), {
       memo_key := st.keys(ki).clone();
@@ -1571,6 +1582,7 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   // A `Copy` impl or derive of the type further down the module is forced
   // first: the answer decides how this copy is evaluated, and the forcing
   // registers the impl and moves the epoch the memo below is recorded under.
+  waited_before := pending_answers_waited();
   _ := force_pending_copy_kind_impls_of(&ty);
   progress_key := key.clone();
   g_lacks_copy_in_progress.with_mut({ progress_key }(xs) => xs.push(progress_key));
@@ -1586,6 +1598,11 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
     )
   );
   _ := g_lacks_copy_in_progress.with_mut(xs => xs.pop());
+  // An impl of the type, or of a part of it, is being registered with its
+  // `Copy` derive still pending: the answer is asked again after that.
+  if(pending_answers_waited() != waited_before, {
+    return(answer);
+  });
   // The query itself may force pending impls (and bump the epoch); record
   // the answer under the epoch it was computed at.
   if(g_lacks_copy_memo_epoch != trait_impl_epoch(), {
@@ -1893,10 +1910,7 @@ type_implements_trait :: (
   // (registration site impl.yo). Generic negative impls
   // (`impl(generic(T), Pattern, !(Trait))`) are matched structurally via
   // `find_matching_negative_generic_impl`.
-  if(has_negative_impl(type_id_or_empty(&target), get_trait_key(trait_type)), {
-    return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
-  });
-  if(find_matching_negative_generic_impl(&target, trait_type, env), {
+  if(_is_denied(&target, trait_type, env), {
     return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
   });
   // 1. Comptime builtin fast path.
@@ -2631,7 +2645,7 @@ check_self_constraints_violation_msg :: (
         // impl of the target type before rejecting.
         if(!sc_implemented, {
           match(
-            force_pending_impls_for_type_name(type_head_name_for_impl_forcing(target_type), Option(String).None),
+            force_pending_supertrait_impls(type_head_name_for_impl_forcing(target_type), &constraint),
             .Forced => {
               sc_implemented = type_implements_trait_bool(target_type, &constraint, env);
             },
@@ -2877,12 +2891,24 @@ coroutine_bound_text :: (fn(trait_type : &TypeValue) -> String)({
 // ---------------------------------------------------------------------------
 // deref_target_type
 // ---------------------------------------------------------------------------
+/// The prelude's trait `name`, looked up in `env` and then in the cached
+/// prelude environment, as `_is_prelude_marker_trait` does: a prelude body's
+/// environment is a snapshot taken where the body is written, and an impl that
+/// is forced early (`IndexMut`'s clause asks an array for `has_index`) has a
+/// snapshot without `Deref`.
+_prelude_trait :: (fn(name : &(str, static), env : &Environment, ensures(match(&r, .Some(t) => is_trait_type(t), .None => true))) -> (r : Option(TypeValue)))(
+  match(
+    get_trait_type_from_env(env, String.from(name)),
+    .Some(t) => Option(TypeValue).Some(t),
+    .None => match(g_flip_env.clone(), .Some(pe) => get_trait_type_from_env(&pe, String.from(name)), .None => Option(TypeValue).None)
+  )
+);
 /// The place type `w.*` names on a `Deref` type `ty`: `Target` of the
 /// prelude's `Deref` when `ty` implements it (`Rc(V)`, `Arc(V)` → `V`,
 /// `Array(T, N)` → `[T]`), else `.None` (plans/archive/VALUES_BY_DEFAULT.md §3.3).
 /// Only a concrete struct or an array can implement it — a SomeT, pointer,
 /// Dyn or type value never auto-dereferences. A cell handle
-/// (`cell_handle_view`), which an unsafe-capable file may also give `Deref`
+/// (`cell_handle_view`), which unsafe code may also give `Deref`
 /// (V5 decision D2), forwards to its cell's payload: the payload is the
 /// place `h.*` reads. A handle's `.*` is read natively
 /// (`is_deref_handle`); every other `Deref` type is an owner, whose `.*` is
@@ -2892,7 +2918,7 @@ deref_target_type :: (fn(ty : &TypeValue, env : &Environment) -> Option(TypeValu
     return(Option(TypeValue).None);
   });
   match(
-    get_trait_type_from_env(env, String.from("Deref")),
+    _prelude_trait("Deref", env),
     .None => Option(TypeValue).None,
     .Some(deref_trait) => cond(
       type_implements_trait_bool(ty, &deref_trait, env) => match(
@@ -2909,8 +2935,8 @@ deref_target_type :: (fn(ty : &TypeValue, env : &Environment) -> Option(TypeValu
 /// decision 2), so such a type has no `.*`.
 implements_deref_mut_without_deref :: (fn(ty : &TypeValue, env : &Environment) -> bool)(
   (is_struct_type(ty) || is_array_type(ty)) && match(
-    get_trait_type_from_env(env, String.from("DerefMut")),
-    .Some(dm_tt) => (type_implements_trait_bool(ty, &dm_tt, env) && match(get_trait_type_from_env(env, String.from("Deref")), .Some(d_tt) => !type_implements_trait_bool(ty, &d_tt, env), .None => true)),
+    _prelude_trait("DerefMut", env),
+    .Some(dm_tt) => (type_implements_trait_bool(ty, &dm_tt, env) && match(_prelude_trait("Deref", env), .Some(d_tt) => !type_implements_trait_bool(ty, &d_tt, env), .None => true)),
     .None => false
   )
 );
@@ -3220,10 +3246,14 @@ _param_mode_spelling :: (fn(label : &String, ty : &Option(TypeValue), is_ref : b
 ///   * a concrete `fn(...)` slot (no type variable anywhere in it) against a
 ///     concrete argument, by `are_types_compatible`: the whole signature, so
 ///     a function returning `i32` or a non-function cannot fill a slot whose
-///     type says otherwise. Generic slots bind by synthesis and are left to it.
-/// A closure LITERAL adopts the slot's modes when it is typed against it, so
-/// it always agrees.
-function_value_slot_mismatch :: (fn(expected : &TypeValue, given : &TypeValue) -> Option(String))({
+///     type says otherwise. Generic slots bind by synthesis and are left to it;
+///   * a concrete `Fn(...)` slot (`Impl(Fn(...))`, `Dyn(Fn(...))`) against the
+///     concrete signature of a function or a closure, the same way.
+/// A closure LITERAL (`is_slot_typed_literal`) adopts the slot's modes when it
+/// is typed against it, so it always agrees; so do its parameter types, which
+/// `evaluate_anonymous_function_implementation` compares where they are
+/// written, and only its result is judged here.
+function_value_slot_mismatch :: (fn(expected : &TypeValue, given : &TypeValue, given_is_literal : bool) -> Option(String))({
   match(
     _sig_modes_of(expected),
     .Some(fm_e) => match(
@@ -3258,8 +3288,38 @@ function_value_slot_mismatch :: (fn(expected : &TypeValue, given : &TypeValue) -
   && !are_types_compatible(given, expected), {
     return(Option(String).Some(String.from("")));
   });
+  // An `Fn(...)` slot is called with ITS parameters and its result is read at
+  // ITS type, so a function value or a closure typed with another signature
+  // does not fill it.
+  if(!is_function_type(expected), {
+    match(
+      _signature_func_of(expected),
+      .Some(slot_sig) => match(
+        _signature_func_of(given),
+        .Some(own_sig) => if((get_all_some_types(&slot_sig).len() == usize(0)) && (get_all_some_types(&own_sig).len() == usize(0)), {
+          slot_result := fn_result_slot(&slot_sig);
+          own_result := fn_result_slot(&own_sig);
+          fills := if(
+            given_is_literal,
+            t_slot_is_borrow(&slot_result) || t_slot_is_borrow(&own_result) || are_types_compatible(&own_result, &slot_result),
+            are_types_compatible(&own_sig, &slot_sig)
+          );
+          if(!fills, {
+            return(Option(String).Some(String.from("")));
+          });
+        }),
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
   Option(String).None
 });
+/// Is `e` a function or closure literal (`x => …`, `x -> …`), whose parameters
+/// take their types from the slot it is written in?
+is_slot_typed_literal :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  ast_expr_is_fn_call_of(e, "=>", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, "->", Option(usize).Some(usize(2)))
+);
 /// The function type a function-typed slot or value stands for: a `fn(...)`
 /// type itself, or the call signature of the `Fn(...)` trait an
 /// `Impl(Fn(...))`, a `Dyn(Fn(...))` or a closure carries.
@@ -4083,7 +4143,7 @@ export(is_coroutine_trait, coroutine_bound_text);
 export(type_implements_fn);
 export(resolve_assoc_type_for_target);
 export(extract_fn_trait_from_type);
-export(type_is_callable_shaped, fn_constrained_param_requires_callable, fn_argument_not_callable_message, function_value_slot_mismatch, function_value_origin_mismatch, raise_function_value_origin_mismatch);
+export(type_is_callable_shaped, fn_constrained_param_requires_callable, fn_argument_not_callable_message, function_value_slot_mismatch, is_slot_typed_literal, function_value_origin_mismatch, raise_function_value_origin_mismatch);
 export(impl_param_unmet_trait, impl_argument_unmet_trait_message, bound_origin_tie_reason, FunctionArgMarkers, judge_function_argument_markers);
 export(type_implements_future);
 export(type_contains_some_type_for_codegen_param);

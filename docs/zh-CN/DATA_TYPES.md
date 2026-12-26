@@ -50,7 +50,7 @@ Yo 程序用来构造数据的类型：原始类型、结构体、元组、数�
 - `ulong`（C unsigned long 类型）
 - `longlong`（C long long 类型）
 - `ulonglong`（C unsigned long long 类型）
-- `longdouble`（C long double 类型）
+- `longdouble`（C long double 类型）。精度由目标平台决定：x86-64 Linux 与 macOS 为 64 位，arm64 Linux 与 wasm32 为 113 位，arm64 macOS 与微软的 C 编译器为 53 位，即 `double`
 - `void`（C void 类型，主要用于指针，如 `*(void)`）
 
 #### 类型全域：
@@ -100,7 +100,7 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-标准库为 `[T]` 提供 `len`、`is_empty`、`contains`、`split_at`、`split_at_mut`、`chunks`、`windows`、`to_owned`、元素下标、范围视图、`==` 与哈希。`s(i)` 读取第 `i` 个元素，通过 `&mut [T]` 时 `s(i) = v` 写入它；下标达到或超过 `len()` 会 panic。切片的范围也是一个位置：`&s(a .. b)` 与 `&s(a ..= b)` 是这些元素上的 `&[T]` 视图，以 `s` 的来源借用，超出 `len()` 的端点收敛到它，起点越过终点则为空视图——与 `str` 的范围策略一致。`s.split_at(mid)` 把前 `mid` 个元素与其余元素作为两个 `&[T]` 返回，`s.split_at_mut(mid)` 则作为两个同时存活的 `&mut [T]` 返回，因此函数可以写入其中一半，同时读取或写入另一半。只要任一半还存活，两半就都借用 `s` 的所有者（此时对列表 `push` 是 E0911，因为它需要 `&mut`）；`mid > s.len()` 会 panic：
+标准库为 `[T]` 提供 `len`、`is_empty`、`contains`、`split_at`、`split_at_mut`、`chunks`、`windows`、`to_owned`、元素下标、范围视图、`==` 与哈希。`s(i)` 读取第 `i` 个元素，通过 `&mut [T]` 时 `s(i) = v` 写入它；两者都要求 `i < len()`。切片的范围也是一个位置：`&s(a .. b)` 与 `&s(a ..= b)` 是这些元素上的 `&[T]` 视图，以 `s` 的来源借用，超出 `len()` 的端点收敛到它，起点越过终点则为空视图——与 `str` 的范围策略一致。`s.split_at(mid)` 把前 `mid` 个元素与其余元素作为两个 `&[T]` 返回，`s.split_at_mut(mid)` 则作为两个同时存活的 `&mut [T]` 返回，因此函数可以写入其中一半，同时读取或写入另一半。只要任一半还存活，两半就都借用 `s` 的所有者（此时对列表 `push` 是 E0911，因为它需要 `&mut`）；`mid > s.len()` 会 panic：
 
 ```yo
 { assert } :: import("std/assert");
@@ -378,7 +378,36 @@ assert(arr2(usize(0)) == i32(10), "arr2 已修改");
 
 ADT 本质上是另一种记录类型，带有一个隐藏的 `tag` 字段来指示变体类型。
 
-因此，当一个变体的值确定后，我们可以像访问记录字段一样访问该值的字段。
+一个值持有哪个变体，要到程序运行时才知道，所以载荷通过 [`match`](./PATTERN_MATCHING.md) 取得，它的其他分支说明值持有别的变体时怎么办。在有多个变体的枚举上写 `e.field` 是错误 E0411，错误的帮助信息会写出相应的 `match`。判断依据是声明的类型，而不是对该值已知的信息：`e := E.V(...)` 之后写 `e.field` 同样是此错误。
+
+```yo
+{ assert } :: import("std/assert");
+Shape :: enum(Circle(radius : i32), Rect(w : i32, h : i32));
+radius_or_zero :: (fn(s : &Shape) -> i32)(
+  match(s, .Circle({ radius }) => radius.*, .Rect(..) => i32(0)) // s.radius 是 E0411
+);
+grow :: (fn(s : &mut Shape) -> unit)(
+  match(
+    s,
+    .Circle({ radius }) => {
+      radius.* = (radius.* + i32(1));
+    },
+    .Rect(..) => ()
+  )
+);
+// 只有一个变体：没有别的可持有，所以像结构体字段那样读写载荷。
+Point :: enum(At(x : i32, y : i32));
+
+main :: (fn() -> unit)({
+  mut(s) := Shape.Circle(radius : i32(2));
+  grow(&mut s);
+  assert(radius_or_zero(&s) == i32(3), "the payload was written in place");
+  mut(p) := Point.At(x : i32(1), y : i32(2));
+  p.x = i32(5);
+  assert((p.x + p.y) == i32(7), "one variant");
+});
+export(main);
+```
 
 ADT 还有一些优化。例如，如果 ADT 只有一个变体，`tag` 字段将被省略。
 
@@ -557,7 +586,7 @@ Counter(_count : i32(9), label : c.label); // error[E0405]: Cannot construct Cou
 
 由此推出的规则：
 
-- 含有任何私有字段的类型需要为外部调用者提供构造函数（`Counter.new`），外部代码只能通过方法读取这种类型。`{ ... }` 展开同样会被拒绝，所以私有字段不会从中泄漏。
+- 含有任何私有字段的类型需要为外部调用者提供构造函数（`Counter.new`），外部代码只能通过方法读取这种类型。`{ ... }` 展开同样会被拒绝，`match` 模式中写出私有字段也一样，所以私有字段不会从中泄漏。
 - 要测试私有成员，把测试文件放在**模块旁边**（`counter.yo` 旁的 `counter.test.yo`）：兄弟模块可以访问它们，这正是 Rust 文件内 `#[cfg(test)] mod tests` 的对应形式；而放在其他目录的测试只能覆盖公开接口。`yo test <dir>` 会运行兄弟测试；普通构建把 `test(...)` 视为空操作。
 - 兄弟模块规则让目录成为一个单元：`std/sync/condvar.yo` 可以调用 `std/sync/mutex.yo` 声明的 `_raw_handle_ptr` 方法，而 `std/thread.yo` 不行。
 - 静态形式 `Counter._bump(c, i32(1))` 与实例调用受到完全相同的检查；泛型 `impl(generic(T), ...)` 提供的方法以该 impl 所在的模块为声明处。

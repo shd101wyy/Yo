@@ -17,12 +17,16 @@ doc.
 
 The binding decisions are rows of [`DECISIONS.tsv`](DECISIONS.tsv). A proposal (a plan or an `issues/questions/` doc) first runs `scripts/decisions-for.sh <subject>…` on its subjects, and names the rows it would change in a `Touches: <id>, <id>` line, which `scripts/check-decisions.sh` checks.
 
+A plan or verdict written before 2026-12-25 may say "the 0.3 freeze", "before the freeze" or "after the freeze". There is no freeze, at any release ([`DECISIONS.tsv`](DECISIONS.tsv), `AGENTS.never-freeze`): read such a slot as the order the work was planned in.
+
 ## Active
 
 CI_ONE_HOUR's phases are the active plan. Everything else is in `backlog/`,
-ordered by [`backlog/POST_VBD_PLAN.md`](backlog/POST_VBD_PLAN.md).
+in the order of [`ROADMAP.md`](ROADMAP.md).
 
-- [`ROADMAP.md`](ROADMAP.md) — the language and product roadmap.
+- [`ROADMAP.md`](ROADMAP.md) — the language and product roadmap, one line per
+  item. [`backlog/SERIES_0_3.md`](backlog/SERIES_0_3.md) lists the items of each
+  release and theme after v0.3.0.
 - [`OLD_NAMES.md`](OLD_NAMES.md) — names that records use and the tree no longer has, with what each is today.
 - [`CI_ONE_HOUR.md`](CI_ONE_HOUR.md) — the battery's measured critical path,
   phase 1 (identical coverage), phase 2 with the adopted decisions D1 and D2
@@ -57,20 +61,20 @@ starts with "Trued 2026-12-16". The 2026-12-22 cleanup checked every backlog
 doc against `origin/develop` `3a4b8df9ab` item by item; its notes start with
 "Trued 2026-12-22" and say what is built, what is not, and which sentences
 below them are no longer true. The notes were read again on 2026-12-23 against
-v0.2.92, and what that release changed is in them. The release order is
-[`ROADMAP.md`](ROADMAP.md); the order of work written after VBD is
-[`POST_VBD_PLAN`](backlog/POST_VBD_PLAN.md), whose lanes group the backlog:
+v0.2.92, and what that release changed is in them. The order of work is
+[`ROADMAP.md`](ROADMAP.md) and [`SERIES_0_3`](backlog/SERIES_0_3.md). The lanes
+below only group the backlog by subject; they order nothing:
 
 | Lane | Docs |
 | --- | --- |
 | A. Soundness and language | [`TYPE_SYSTEM_SOUNDNESS`](backlog/TYPE_SYSTEM_SOUNDNESS.md), [`COMPTIME_METAPROGRAMMING_AUDIT`](backlog/COMPTIME_METAPROGRAMMING_AUDIT.md), [`BORROW_CHECKER_COMPLETENESS`](backlog/BORROW_CHECKER_COMPLETENESS.md), [`LOWERED_IR`](backlog/LOWERED_IR.md) (decided 2026-12-23; L1 is the loan-facts pass's builder; scheduled v0.2.95 to v0.2.99 by its §14), [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) (the design of VERDICTS-130's pass; built in v0.2.95, the checker from v0.2.96), [`REFERENCES_AND_ORIGINS`](backlog/REFERENCES_AND_ORIGINS.md), [`OWNERSHIP_BORROWING_ORIGINS_AUDIT`](backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md), [`ASYNC_GENERATORS`](backlog/ASYNC_GENERATORS.md), [`LEXICAL_HANDLERS`](backlog/LEXICAL_HANDLERS.md), [`COMPOSABLE_EFFECTS`](backlog/COMPOSABLE_EFFECTS.md), [`COALESCING_OPERATOR`](backlog/COALESCING_OPERATOR.md) (PAUSED 2026-12-24 by the maintainer: `a ?? b` on an `Option`) |
-| B. Runtime and platform | [`USER_DEFINED_IO_EXECUTORS`](backlog/USER_DEFINED_IO_EXECUTORS.md), [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md), [`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md), [`DIRECT_WASM_BACKEND`](backlog/DIRECT_WASM_BACKEND.md) |
+| B. Runtime and platform | [`USER_DEFINED_IO_EXECUTORS`](backlog/USER_DEFINED_IO_EXECUTORS.md), [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md), [`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md), [`DIRECT_WASM_BACKEND`](backlog/DIRECT_WASM_BACKEND.md), [`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md) (decided 2026-12-25, VERDICTS-138: Yo's own clang and lld with the C library of every target, staged by host), [`LLVM_BACKEND`](backlog/LLVM_BACKEND.md) (decided 2026-12-25, VERDICTS-137: the default before v0.3.0, per target by gate, with the C backend kept; written beside the YIR campaign in v0.2.95 to v0.2.99, the flip in v0.2.100) |
 | C. Performance | [`EVALUATOR_PERFORMANCE`](backlog/EVALUATOR_PERFORMANCE.md) (adopted 2026-12-17; EP14 in v0.2.91), [`EVALUATOR_MEMORY_REDUCTION`](backlog/EVALUATOR_MEMORY_REDUCTION.md), [`CODEGEN_MEMORY_REDUCTION`](backlog/CODEGEN_MEMORY_REDUCTION.md), [`PARALLEL_COMPILATION`](backlog/PARALLEL_COMPILATION.md), [`CODEGEN_PERFORMANCE`](backlog/CODEGEN_PERFORMANCE.md) |
 | D. Docs and the agent loop | [`AGENT_ONLY_POSITION`](backlog/AGENT_ONLY_POSITION.md) (adopted 2026-12-09; A1 from v0.2.87) |
 | E. Verification | [`SAFE_MODE`](backlog/SAFE_MODE.md), [`SAFE_MODE_5B_VERIFIED_GUARD_ELISION`](backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md), [`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md), [`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md), [`PROOF_KERNEL`](backlog/PROOF_KERNEL.md), [`VERIFIED_FOR_LOOPS`](backlog/VERIFIED_FOR_LOOPS.md), [`SELF_VERIFICATION`](backlog/SELF_VERIFICATION.md), [`PROVEN_CORE`](backlog/PROVEN_CORE.md), [`FORMAL_VERIFICATION`](backlog/FORMAL_VERIFICATION.md) |
 | F. std and reach | [`STD_RUST_ALIGNMENT`](backlog/STD_RUST_ALIGNMENT.md), [`ASYNC_DEADLINE_COMBINATOR`](backlog/ASYNC_DEADLINE_COMBINATOR.md), [`RAW_AND_FENCED_STRING_LITERALS`](backlog/RAW_AND_FENCED_STRING_LITERALS.md), [`MODULE_PREFIX_STUTTER_REMAINDER`](backlog/MODULE_PREFIX_STUTTER_REMAINDER.md), [`LANGUAGE_FEATURE_CANDIDATES`](backlog/LANGUAGE_FEATURE_CANDIDATES.md), [`PACKAGE_MANAGER_DISTRIBUTION`](backlog/PACKAGE_MANAGER_DISTRIBUTION.md), [`PACKAGE_SOURCES_AND_MIRRORS`](backlog/PACKAGE_SOURCES_AND_MIRRORS.md), [`SEED_VERSION_AUTOMATION`](backlog/SEED_VERSION_AUTOMATION.md), [`GITHUB_LINGUIST_SUPPORT`](backlog/GITHUB_LINGUIST_SUPPORT.md), [`STABLE_C_ABI`](backlog/STABLE_C_ABI.md) |
 | User derivation (after [`REMOVE_MACROS`](reference/REMOVE_MACROS.md)) | [`EXTENSIBLE_DERIVE`](backlog/EXTENSIBLE_DERIVE.md) (RF-J open); [`RF2_USER_DERIVE`](backlog/RF2_USER_DERIVE.md) is a parked design record, not scheduled |
-| Candidate catalogues (pull-only) | [`KOTLIN_ADOPTION_CANDIDATES`](backlog/KOTLIN_ADOPTION_CANDIDATES.md), [`EFFECT_TS_ADOPTION_CANDIDATES`](backlog/EFFECT_TS_ADOPTION_CANDIDATES.md), [`AENEAS_VERUS_ADOPTION_CANDIDATES`](backlog/AENEAS_VERUS_ADOPTION_CANDIDATES.md), [`ANNEAL_ADOPTION_CANDIDATES`](backlog/ANNEAL_ADOPTION_CANDIDATES.md), [`DAFNY_ADOPTION_CANDIDATES`](backlog/DAFNY_ADOPTION_CANDIDATES.md), [`WHILEY_WHY3_ADOPTION_CANDIDATES`](backlog/WHILEY_WHY3_ADOPTION_CANDIDATES.md), [`HYLO_ADOPTION_CANDIDATES`](backlog/HYLO_ADOPTION_CANDIDATES.md), [`ROC_ADOPTION_CANDIDATES`](backlog/ROC_ADOPTION_CANDIDATES.md), [`AUSTRAL_ADOPTION_CANDIDATES`](backlog/AUSTRAL_ADOPTION_CANDIDATES.md), [`MOJO_ADOPTION_CANDIDATES`](backlog/MOJO_ADOPTION_CANDIDATES.md), [`UNISON_ADOPTION_CANDIDATES`](backlog/UNISON_ADOPTION_CANDIDATES.md), [`SILK_ADOPTION_CANDIDATES`](backlog/SILK_ADOPTION_CANDIDATES.md), [`RATTLE_ADOPTION_CANDIDATES`](backlog/RATTLE_ADOPTION_CANDIDATES.md), [`BLOOD_ADOPTION_CANDIDATES`](backlog/BLOOD_ADOPTION_CANDIDATES.md) |
+| Candidate catalogues (pull-only: an item enters a release when a release needs it) | [`KOTLIN_ADOPTION_CANDIDATES`](backlog/KOTLIN_ADOPTION_CANDIDATES.md), [`EFFECT_TS_ADOPTION_CANDIDATES`](backlog/EFFECT_TS_ADOPTION_CANDIDATES.md), [`AENEAS_VERUS_ADOPTION_CANDIDATES`](backlog/AENEAS_VERUS_ADOPTION_CANDIDATES.md), [`ANNEAL_ADOPTION_CANDIDATES`](backlog/ANNEAL_ADOPTION_CANDIDATES.md), [`DAFNY_ADOPTION_CANDIDATES`](backlog/DAFNY_ADOPTION_CANDIDATES.md), [`WHILEY_WHY3_ADOPTION_CANDIDATES`](backlog/WHILEY_WHY3_ADOPTION_CANDIDATES.md), [`HYLO_ADOPTION_CANDIDATES`](backlog/HYLO_ADOPTION_CANDIDATES.md), [`ROC_ADOPTION_CANDIDATES`](backlog/ROC_ADOPTION_CANDIDATES.md), [`AUSTRAL_ADOPTION_CANDIDATES`](backlog/AUSTRAL_ADOPTION_CANDIDATES.md), [`MOJO_ADOPTION_CANDIDATES`](backlog/MOJO_ADOPTION_CANDIDATES.md), [`UNISON_ADOPTION_CANDIDATES`](backlog/UNISON_ADOPTION_CANDIDATES.md), [`SILK_ADOPTION_CANDIDATES`](backlog/SILK_ADOPTION_CANDIDATES.md), [`RATTLE_ADOPTION_CANDIDATES`](backlog/RATTLE_ADOPTION_CANDIDATES.md), [`BLOOD_ADOPTION_CANDIDATES`](backlog/BLOOD_ADOPTION_CANDIDATES.md) |
 
 `archive/` holds closed records: landed campaigns, refuted or superseded
 proposals, and finished audits, each with a banner. Its numbers are frozen at
@@ -115,6 +119,10 @@ The 2026-12-16 backlog audit moved three finished plans to `reference/`
 `AGENT_LOOP_NEXT` was folded into `BEND_LAWS_AND_AGENT_LOOP_LESSONS`, and the
 backlog copy of `ASYNC_ITERATION_STREAM` was deleted in favour of the
 `reference/` copy.
+
+`POST_VBD_PLAN`, the order of work from v0.2.80, was archived on 2026-12-25.
+[`ROADMAP.md`](ROADMAP.md) has the schedule and
+[`SERIES_0_3`](backlog/SERIES_0_3.md) the items after v0.3.0.
 
 The 2026-12-22 backlog cleanup moved four landed designs to `reference/`
 (`GENERIC_CONTRACT_MODEL`, `GENERATORS`, `COROUTINES`, `ALLOCATION_FREE_ASYNC`;

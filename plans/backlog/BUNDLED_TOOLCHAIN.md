@@ -1,0 +1,479 @@
+# The bundled toolchain: Yo compiles with no C compiler installed
+
+**Status: DECIDED 2026-12-25; stage S0 is done.** `yo-cc` for Linux x86_64 is built and proved by
+`.github/workflows/toolchain.yml`, and nothing in `yo` uses it yet. The maintainer decided the goal and the shape; the
+design adviser wrote this plan and the ruling
+[`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
+Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the
+maintainer may want to overturn.
+
+> **The maintainer, 2026-12-25:** "I dont want user to install separate C compiler." "Lets work the same way [as
+> Zig]. Please note we need support all the platforms we currently supported." "Lets bundle our own clang and linker
+> like zig did."
+
+**Touches:** LLVM_BACKEND.LB-D9, LLVM_BACKEND.LB-D2, TARGET_TRIPLES.rust-triple
+
+**M** marks a figure measured for this plan or for LLVM_BACKEND on 2026-12-25 (§11 has the commands), **R** a fact
+read from the tree or from a named source, **E** an estimate. **S0** marks a figure measured by stage S0 (§11).
+Licence statements are what the texts say, not legal advice.
+
+## 1. The decisions
+
+| Id | Decision |
+| --- | --- |
+| BT-D1 | **Yo brings its own C toolchain, and it is the default driver on every host**, whether or not a system compiler is installed. `--cc clang\|gcc\|zig\|emcc\|cc` names a system compiler, and then the system's own headers and libraries are used, as today. `--cc bundled` names the default. `yo` itself links no LLVM (LB-D2 stands) |
+| BT-D2 | **One multicall executable, built by us from LLVM's source release**, with clang, lld and the archive tools over one copy of LLVM, for the targets X86, AArch64 and WebAssembly. A workflow on GitHub's free runners builds it for the six hosts. Its version is pinned in the compiler and is apart from Yo's: a Yo patch release does not change it |
+| BT-D3 | **A separate download per host**, fetched by the installer, or by `yo` on first use against a pinned SHA-256. Offline: `yo toolchain install <file>`. A missing toolchain is an error that names the remedies, never a silent switch to a system compiler |
+| BT-D4 | **The C library of every bundled target is in the download, already built**: musl; glibc as headers, start files and symbol stubs of one baseline version; mingw-w64 over UCRT; `libSystem.tbd` and the open darwin headers; wasi-libc; compiler-rt's builtins for each. MSVC's libraries and Apple's frameworks are never shipped: they come from the machine |
+| BT-D5 | **Windows: two new triples, `x86_64-pc-windows-gnullvm` and `aarch64-pc-windows-gnullvm`, which the bundle serves in full, become the default target of a Windows host** at stage S3. The `-msvc` triples stay, on request, with the machine's Visual Studio libraries |
+| BT-D6 | **Sanitizer runtimes ship for a host's own targets**: ASan, UBSan, TSan, MSan and LSan on Linux glibc; ASan, UBSan and TSan on macOS; ASan and UBSan on Windows x64. None on musl, Windows arm64 or wasm, where asking for one is an error that says so |
+| BT-D7 | **Emscripten is a second component, fetched on first use of a target that needs it**, from Emscripten's own servers at a pinned hash. It is not in the host download. `wasm32-wasip1` leaves it when the runtime is ported to wasi-libc (DIRECT_WASM_BACKEND W0) |
+| BT-D8 | **The runtime is not shipped precompiled; mimalloc is.** The runtime templates stay C that each program compiles. mimalloc's object for each target is in the download (§9) |
+
+## 2. What exists today
+
+- **Targets** (R: `SUPPORTED_TARGETS`, `src/target.yo`): Linux x86_64 and aarch64, each `-gnu` and `-musl`; macOS
+  aarch64 and x86_64; Windows `x86_64-` and `aarch64-pc-windows-msvc`, and `x86_64-pc-windows-gnu`; FreeBSD x86_64
+  and aarch64; `wasm32-wasip1`; `wasm32-unknown-emscripten`. Release bundles exist for six hosts (R:
+  `release.yml`): Linux x86_64 and arm64 (static musl), macOS arm64 and x86_64, Windows x64 and arm64.
+- **The driver** (R: `src/target.yo`, `src/cli.yo`): with no `--cc`, the first of `clang`, `cc`, `gcc`, `zig` found
+  on `PATH`. The emitted C is C11 and needs the target's libc, `-lm -pthread` on POSIX and five Win32 import
+  libraries on Windows. `std/crypto/tls` adds the system's OpenSSL through pkg-config, or Schannel on Windows.
+- **The installer** (R: `scripts/install.sh`, `docs/en-US/INSTALL.md`) installs clang with the system's package
+  manager on Linux, asks for `xcode-select --install` on macOS, and for Visual Studio or Zig on Windows.
+- **Both wasm targets go through Emscripten.** `wasm32-wasip1` is `emcc -sSTANDALONE_WASM`. The emitted C does not
+  compile against wasi-libc: `mkdtemp`, `mkstemp` and others are undeclared (M: `probe/log-wasm32-wasip1.txt`).
+- **`--cc zig` with `--target` is broken**: Yo hands Zig the Rust triple and Zig 0.16.0 refuses it (M;
+  `issues/2026-12-25-cc-zig-with-a-target-hands-zig-a-triple-it-cannot-parse.md`). On a Windows host with no
+  `--target`, `--cc zig` builds for Zig's default, `windows-gnu`, under the name of the `-msvc` triple.
+- **The host's libc is not detected**: `detect_linux_abi` returns `Gnu` on every Linux host (R: its own comment).
+- **Sizes of Yo's own download** (M): 18.3 MB (Linux x86_64 musl) and 11.4 MB (macOS arm64), as `.tar.gz`.
+
+## 3. The shape
+
+**`yo` stays free of LLVM.** `yo.c` still builds with any C compiler, the seed chain does not change, and LB-D2's
+interface (IR text to a clang process) is the one interface to LLVM. The toolchain is a second program that `yo`
+runs, as it runs `clang` today.
+
+**One multicall executable, `yo-cc`.** LLVM builds it with `LLVM_TOOL_LLVM_DRIVER_BUILD=ON`: clang, lld (its ELF,
+COFF, MinGW, Mach-O and wasm drivers), `llvm-ar`, `llvm-objcopy` and `llvm-dlltool` in one file, chosen by the
+first argument (`yo-cc clang …`, `yo-cc ld.lld …`). S0 built it, and it holds them together.
+
+**It needs the linker's names beside it.** Every tool runs by its first argument, but clang starts its linker as a file
+named `ld.lld` (`ld64.lld`, `wasm-ld`, `lld-link`), which it looks for in its own directory first. With `yo-cc` alone,
+one command that compiles and links fails: "posix_spawn failed: No such file or directory" (S0). So the tree holds
+those four names as symbolic links to `yo-cc`. On Windows they are hard links that `yo` makes when it unpacks the
+archive (E: not tried); the other way is for `yo` to compile with `-c` and write the linker's line itself.
+
+Why one file and not clang and lld side by side: each of LLVM's own release binaries carries its own copy of LLVM
+(M: clang 246.0 MB and lld 145.0 MB stripped on Linux x86_64, both all-target builds). About a quarter of clang's
+symbols belong to targets Yo does not have (M: 42.9 of 162.6 MB), and a third of lld's (M: 42.3 of 128.1).
+
+**Static, and built for the host's oldest supported system.** Linux: a static musl executable, like Yo's own Linux
+release, so it runs on glibc and musl hosts alike. LLVM's own Linux binaries need the host's glibc 2.34 and
+libstdc++ (M). macOS: links only `libSystem`, signed ad hoc. Windows: the static CRT, no redistributable.
+
+**Layout of the download:**
+
+```text
+yo-toolchain-<id>-<host triple>/
+  bin/yo-cc[.exe]
+  bin/ld.lld, ld64.lld, wasm-ld, lld-link   links to yo-cc: clang looks for a linker by file name
+  lib/clang/<llvm major>/include/           clang's own headers (0.6 MB packed, M)
+  lib/clang/<llvm major>/lib/<target>/      compiler-rt builtins of every target; sanitizer runtimes of the host's
+  sysroot/<target>/include, lib             the C library of each bundled target (§5)
+  runtime/<target>/mimalloc.o               §9
+  NOTICES/                                  every licence text (§5.8)
+  manifest.tsv                              file, SHA-256, origin, licence
+```
+
+## 4. Source, version and build
+
+**A build of our own, from LLVM's signed source release.** Repackaging LLVM's release binaries was the other
+candidate. It loses on five counts:
+
+- LLVM publishes no macOS x86_64 build after 20.1.7 (R: LLVM_BACKEND §3.9).
+- Its Linux binaries are dynamic against glibc 2.34 and libstdc++ (M), so they do not run on Alpine or on an old
+  distribution, where Yo's own binary does.
+- They are all-target builds with two copies of LLVM: 46 to 104 MB packed per host for clang and lld alone (M).
+- The Windows arm64 archive holds no sanitizer runtime (M).
+- A multicall executable cannot be made from them.
+
+**The pin.** The newest LLVM release line on which the LLVM backend's oracles have run when S0 starts. Today that is
+22.1.8 (R: LLVM_BACKEND §3.9's table: the ABI oracle on 22, mixing, sanitizers and LTO on 21.1.8). The pin is one
+file, `toolchain.lock`: the LLVM version, the SHA-256 of each source archive (LLVM, musl, glibc, the Linux headers,
+mingw-w64, wasi-libc, the darwin set) and of each built host archive.
+
+**A bump** is one PR that changes `toolchain.lock` and nothing else, at most once for an LLVM major, never for a Yo
+patch release. Its gate is G-T on every host (§10) and the LLVM backend's oracles. Old toolchain releases are never
+deleted: an older `yo` still fetches the one it pins.
+
+**Who builds it.** A workflow `toolchain.yml`, run by hand and on a change of `toolchain.lock`, on GitHub's hosted
+runners, which are free for a public repository (R: the repository is public). One job per host on the runners the
+release already uses (R: `release.yml`): `ubuntu-latest`, the arm64 Ubuntu runner, `macos-latest`,
+`macos-26-intel`, `windows-latest`, `windows-11-arm`. One more job builds the sysroots once, on Linux, with the
+driver that was just built; they do not depend on the host. The result is published as the assets of a release tag
+`toolchain-<id>` in this repository. That release is the cache: nothing is rebuilt until the pin changes.
+
+**Measured (S0, Linux x86_64):** 70, 97 and 114 minutes to compile and link in three runs on `ubuntu-latest` (3,343
+build steps). The longest whole job took 1 h 58 min, a third of the six-hour limit, so the job needs no split and no
+cache between runs. Actions' cache would not serve in any case: the repository's battery already fills its 10 GB. The
+build takes 4 GB of disk. The other five hosts are not measured. No money is spent at any step.
+
+**How the Linux build is made** (`scripts/toolchain/build-yo-cc.sh`, in the Alpine image that `toolchain.lock` pins):
+Alpine's clang and libstdc++, a static link, no LTO. Musl's malloc and its x86_64 `memcpy` are replaced by mimalloc and
+`scripts/musl-fastmem.c`, as in Yo's own release: `yo-cc` compiles `yo.c` at `-O2` in 205 s with them and in 243 s
+without, and in 268 s and 328 s on another runner (S0). Two builds of one
+day gave the same executable, byte for byte (S0). The image is pinned and Alpine's packages are not, so a later build
+can link another libstdc++, zlib or zstd; S1 pins them before anything is published.
+
+## 5. The C library of each target
+
+How Zig does each part is read from the tree of Zig 0.16.0 (R: `lib/zig/libc/`), and from its documented behaviour
+where the mechanism is in its compiler's source. The common difference: **Zig ships sources and builds each library
+on first use; Yo ships them built.** Zig's way needs a build recipe for every libc inside the compiler. Ours costs
+about 10 MB more download (E) and puts the recipes in a CI job. Zig's source form of the same eight targets is 9.6 MB
+packed (M).
+
+### 5.1 Linux, musl
+
+Zig ships musl's sources (2.8 MB) and builds `libc.a` on demand. We build musl with our clang for x86_64 and aarch64
+and ship the headers, `crt1.o`, `crti.o`, `crtn.o`, `rcrt1.o`, `Scrt1.o` and `libc.a`, and the Linux kernel's user
+headers beside them. Output is static. MIT.
+
+### 5.2 Linux, glibc
+
+Zig ships glibc's headers, the sources of its start files (`glibc/csu`) and one file, `abilists` (249 KB, M), that
+lists every exported symbol of every glibc version. For the version asked it compiles the start files and writes
+shared objects that hold the symbols, with their versions, and no code. The program links against those stubs and
+loads the machine's real glibc when it runs.
+
+We do the same with **one baseline version, glibc 2.31**, built in CI: the headers, `crt1.o`, `Scrt1.o`, `crti.o`,
+`crtn.o`, `libc_nonshared.a`, and stubs of `libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2`, `librt.so.1`
+and the loader. A program built this way runs on glibc 2.31 and newer.
+
+- Why 2.31: the runtime needs a Linux kernel of 5.6 or newer (R: INSTALL.md), and the distributions older than
+  Debian 11 and Ubuntu 20.04 do not have one. Measured: the emitted C links for `x86_64-linux-gnu.2.31` and
+  `aarch64-linux-gnu.2.31` and the x86_64 program runs on this box's glibc 2.40 (M: `probe/zc-summary.txt`).
+- A host whose glibc is older than the baseline gets an error that names the `-musl` target.
+- No glibc code is in a stub. The headers are LGPL-2.1-or-later; the start files carry glibc's exception that
+  allows linking them into any program; the kernel headers are GPL-2.0 with the syscall note.
+
+### 5.3 Libraries of the machine, for a native build
+
+`std/crypto/tls` needs OpenSSL, and a project names its own libraries (`-l`, `--extern`, pkg-config). They are the
+machine's, not the toolchain's. When the target is the host's own, and only then, the machine's include and library
+directories are searched after the sysroot's. A cross build sees only the sysroot and what `-I`, `-L` and
+`--sysroot` name.
+
+`detect_linux_abi` must tell a musl host from a glibc host (the loader `/lib/ld-musl-*.so.1`), because the default
+target of a Linux host is its own libc. S1 carries that fix.
+
+### 5.4 Windows
+
+Zig ships mingw-w64: its headers (67.6 MB, 5.4 packed, M), its CRT sources and 783 `.def` files in `lib-common`
+alone (R), from which it builds the import libraries on demand. Its default Windows target is `windows-gnu`.
+
+We ship mingw-w64 built: headers, the CRT over UCRT, the import libraries, and compiler-rt's builtins, for x86_64
+and aarch64. That is the target Rust names `*-pc-windows-gnullvm`. A program built for it needs `ucrtbase.dll`
+and the system DLLs, which Windows 10 and later have, and no redistributable.
+
+- **Measured:** the C that Yo emits for Windows compiles and links against mingw-w64 for x86_64 and for aarch64
+  (M: `probe/zc-summary.txt`; cross-built on Linux, not run), with a PDB beside each.
+- **The `-msvc` triples** keep meaning MSVC's CRT and the Windows SDK. Neither may be shipped: the SDK's `.lib`
+  files "may be distributed unmodified when built as part of your program", the headers are not on the list, and the
+  toolset's `lib` directory is not on Visual Studio's (R: LLVM_BACKEND §3.9). With the bundle, `yo-cc` compiles and
+  `lld-link` links for `-msvc` against the machine's Visual Studio, as clang does today. Without Visual Studio the
+  error names the `-gnullvm` triple and the Build Tools.
+- **The default target of a Windows host becomes `-gnullvm`** (BT-D5). The alternatives fail: keeping `-msvc` as the
+  default leaves a clean Windows machine unable to build, which is the goal; choosing by whether Visual Studio is
+  installed makes one program two different binaries on two machines, which LB-D9 forbids for the backend and BT-D1
+  forbids for the driver. Zig's default is the same.
+- What changes for a program: it links `ucrtbase.dll` and not `vcruntime140.dll`; static libraries are
+  `lib<name>.a`; a C library built by MSVC (vcpkg's `x64-windows`) is linked with `--target …-msvc`. `yo.exe`
+  itself stays an `-msvc` build until its own gate.
+- `x86_64-pc-windows-gnu` keeps meaning a system MinGW with gcc's runtime, through `--cc gcc`.
+
+### 5.5 macOS
+
+Zig ships `libSystem.tbd` (0.35 MB: the names `libSystem` exports, no code) and 553 darwin headers (6.6 MB, M). It
+has no framework and no other library of the SDK. With those two it links a C program for macOS from any host.
+
+- **Measured:** the C that Yo emits for macOS, compiled on Linux against exactly that set, runs on macOS 26.6.2 and
+  loads only `/usr/lib/libSystem.B.dylib`; the linker signed it ad hoc (M: `probe/`, §11). One header was missing,
+  `<sys/syscall.h>`, which the macOS runtime includes and does not use: S2 removes the include.
+- **We ship the same two things**, taken from Zig's tree at a pinned tag, with Zig's MIT licence and each file's own
+  notice. Of the 553 headers, 457 carry Apple's open-source licence header, 150 a BSD one, and 36 neither (M).
+- **The licence question is the maintainer's** (§12). Apple's SDK agreement forbids redistributing the SDK (R:
+  LLVM_BACKEND §3.9, section 2.7). The `.tbd` is a list of names; most headers are under the Apple Public Source
+  License, which allows redistribution with its notices. Zig has shipped both in every download since 2020, and no
+  statement about them by Zig or Apple was found.
+- **Frameworks and the rest of the SDK are the machine's.** A program that links a framework, or includes a header
+  outside the set, needs Xcode's Command Line Tools: the driver then passes the installed SDK (`xcrun`, or
+  `SDKROOT`) as the sysroot, and without it the error names `xcode-select --install`. A program that needs only
+  `libSystem` builds the same way on every Mac, from the bundle's set, whether the SDK is installed or not.
+- The linker is lld's Mach-O port, inside `yo-cc`.
+- Our own macOS executables are signed ad hoc. Notarization needs a paid account, so there is none: a download by
+  the install script runs, a download by a browser is stopped by Gatekeeper, as `yo` itself is today.
+
+### 5.6 WebAssembly
+
+- **`wasm32-wasip1`:** wasi-libc's sysroot (0.2 MB of sources in Zig's tree, M) and the wasm32 builtins are in the
+  download from S1, so the toolchain is there when W0 ports the runtime. Until W0 the target is built by Emscripten,
+  as today.
+- **`wasm32-unknown-emscripten`:** Emscripten is a compiler distribution of its own: a Python driver, its own LLVM,
+  Binaryen, system libraries it compiles on first use, and the JavaScript glue. Zig makes none of it. Its packages
+  are 264 to 348 MB for Linux and macOS and 626 to 709 MB for Windows x64, and there is none for Windows arm64 (M:
+  `em-tags.json`, releases 4.0.12 and 7.0.5), before Node and Python.
+- **So Emscripten is fetched on first use of a target that needs it** (BT-D7), by `yo`, from Emscripten's own
+  servers, with the hash of each file pinned in `toolchain.lock`, into `<cache>/toolchains/emscripten-<version>/`.
+  `yo` then runs its `emcc` as it runs a system one today. A Windows arm64 host fetches the x64 package.
+- S4 tries the smaller way: Emscripten's driver and libraries with `yo-cc` as its LLVM, pinned to the Emscripten
+  release that expects our LLVM major. It is adopted only if the wasm test legs pass on it.
+
+### 5.7 FreeBSD
+
+`x86_64-` and `aarch64-unknown-freebsd` are in `SUPPORTED_TARGETS` and have no release bundle. The download has no
+FreeBSD library. `yo-cc` targets FreeBSD with a `--sysroot` the user gives, as clang does today. A stub set like
+glibc's is a later addition with its own row.
+
+### 5.8 Licences and notices
+
+| Piece | Licence | In the download |
+| --- | --- | --- |
+| LLVM, clang, lld, compiler-rt | Apache-2.0 with the LLVM exception | the executable, clang's headers, the runtimes |
+| zlib, zstd, if linked into `yo-cc` | zlib, BSD-3-Clause | inside the executable |
+| musl | MIT | headers, start files, `libc.a` |
+| glibc | LGPL-2.1-or-later; start files with the linking exception | headers, start files, `libc_nonshared.a`; stubs hold no code |
+| Linux user headers | GPL-2.0 with the syscall note | headers |
+| mingw-w64 | ZPL-2.1, with public-domain and BSD parts | headers, CRT, import libraries |
+| darwin set | APSL-2.0 and BSD on the headers; Zig's arrangement MIT | `libSystem.tbd`, headers |
+| wasi-libc | Apache-2.0 with the LLVM exception, MIT, BSD | sysroot |
+| mimalloc | MIT | objects |
+| Emscripten | MIT and NCSA | not in the download; fetched from its own servers |
+
+`NOTICES/` holds each text, and `manifest.tsv` names the origin and licence of every file. A program that links musl
+or mingw-w64's CRT statically carries their code; the manual says so.
+
+## 6. Sanitizers
+
+compiler-rt's runtimes are built by the same workflow and shipped for the host's own targets only.
+
+| Host and target | ASan | UBSan | TSan | MSan | LSan |
+| --- | --- | --- | --- | --- | --- |
+| Linux x86_64 and arm64, `-gnu` | yes | yes | yes | yes | yes |
+| Linux, `-musl` | no | minimal runtime | no | no | no |
+| macOS arm64 and x86_64 | yes | yes | yes | no: LLVM has none | with ASan |
+| Windows x64, `-gnullvm` | yes | yes | no | no | no |
+| Windows arm64 | no: LLVM has none (M) | minimal runtime | no | no | no |
+| a cross target, the wasm targets | no | no | no | no | no |
+
+- A `--sanitize` the row does not have is an error that names the row, never a build without the flag.
+- `yo test` asks for ASan by default. On a musl host or target it runs without, and says so once.
+- Cost: 0.6 to 4.8 MB packed per host (M, from LLVM's own archives).
+- `zig cc` links TSan and neither ASan nor MSan (M: LLVM_BACKEND §3.9). That stays true of `--cc zig`.
+
+## 7. Size, download and updates
+
+| | Packed, MB | How known |
+| --- | --- | --- |
+| Yo's own download | 11 to 18 | M |
+| clang and lld from LLVM's archives, all targets, two copies of LLVM | 46 to 104 | M |
+| `yo-cc`, three targets, one copy, Linux x86_64 | 26.3 (106.3 raw) | S0, `xz -9`; 40.3 with gzip |
+| the same with clang's headers and compiler-rt's x86_64 builtins | 27.0 | S0, `tar.xz`; 41.7 as `.tar.gz`, 29.5 as `.tar.zst` |
+| The sysroots of all bundled targets, built | 15 to 25 | E; 9.6 as sources (M) |
+| Sanitizer runtimes | 0.6 to 4.8 | M |
+| `llvm-symbolizer` and `dsymutil` inside `yo-cc` | 1.0 raw | S0; S1 decides: without a symbolizer a sanitizer's stack trace has no function names or lines |
+| **One host's toolchain** | **43 to 57** | E: 27 (S0) and the two rows above, as `.tar.xz` |
+| Zig's download, for scale | 53 to 60, Windows 96 to 100 | M |
+
+- **The archive is `.tar.xz`.** gzip, which Yo's own archives use, makes it half as large again (S0).
+- **Not inside Yo's download.** The toolchain is three to four times Yo's size and changes about twice a year; Yo
+  changes every few days. `install.sh` and `install.ps1` fetch both. `--no-toolchain` skips it.
+- **Where it lives.** `<prefix>/lib/yo/toolchains/<id>/`, beside the releases in `<prefix>/lib/yo/<tag>/`, so every
+  installed version of `yo` that pins `<id>` shares it. `yo` looks in `$YO_TOOLCHAIN_DIR`, then there, then in
+  `<cache>/toolchains/<id>/`.
+- **On first use**, when it is in none of those places, `yo` fetches it into the cache: one line with the size, the
+  SHA-256 checked against the pin, an atomic rename as the package store does.
+- **Offline** (`--offline`, `YO_OFFLINE=1`): no fetch. The error names the asset, its hash and
+  `yo toolchain install <file>`, which checks the hash and unpacks. `yo toolchain path` prints the directory.
+- **`yo version install`** installs a version's toolchain with it when the cache does not hold that pin.
+  `yo cache gc` keeps every toolchain that an installed version pins.
+- **Which compiler wins.** The bundled one, always, when no `--cc` is given: the same program is built by the same
+  compiler on every machine. A system clang is used only when `--cc clang` asks. While a host has no bundle yet (the
+  stages of §10), that host keeps today's search.
+- **Zig.** `--cc zig` stays a user's choice. Zig intends to move clang out of its main executable; when it does,
+  `--cc zig` follows what Zig then ships, and nothing in the default path depends on it.
+
+## 8. The LLVM backend
+
+- **LB-D2 stands**: `yo` writes IR text and a clang process reads it. By default that process is now one pinned
+  clang. The table of spellings that differ by clang version is exercised only by `--cc clang`, whose floor stays 18.
+- **LB-D9 is amended**: the default driver, like the default backend, is the same on every machine; "no toolchain is
+  bundled before v0.3.0" is deleted. The error for a compiler that cannot read IR names `--cc bundled` first.
+- **The C unit** that every LLVM build keeps (LB-D6: the runtime templates, mimalloc, the `main` wrapper, the
+  getters of `c_include` names) is compiled by the same `yo-cc` in the same invocation. One invocation that mixes C,
+  `.ll` and `.bc` is measured on clang 21 (R: `measurements.md` section 4).
+- **The flags for IR text.** clang 22 reads the backend's plain subset, with no triple and no data layout line, and warns
+  "overriding the module target triple" once for each `.ll` file (S0); `yo` passes `-Wno-override-module`.
+- **LTO** is ThinLTO through lld on every host, where today its spelling depends on the compiler found.
+- **A bitcode serializer** (LB-D2's fallback) becomes safe on the default path, because the reader's version is known.
+- **The flip and the bundle do not share a release on one platform.** G-L counts batteries of one compiler; changing
+  the default driver restarts its count there. So on each platform the bundle becomes the default either before
+  G-L starts counting or after the flip. Neither waits for the other: if S1 is not the default on Linux when G-L
+  starts, the flip goes ahead on the system's clang and the bundle follows v0.2.100.
+- LLVM_BACKEND §3.9's paragraph "No bundle before v0.3.0" is replaced by a pointer to this plan.
+
+## 9. A precompiled runtime
+
+The question: ship the runtime templates and mimalloc compiled for each target, as Rust ships its std, so that a
+program compiles less C.
+
+**Measured** (seed v0.2.93, Linux x86_64, clang 21.1.7, one run each on a loaded box; `probe/rt-summary.txt`), for a
+program of 13 lines:
+
+| Step | Time |
+| --- | --- |
+| Yo's front end, to C | 21.0 s |
+| clang, all the emitted C of the program, runtime templates included (4,308 lines), `-O0` | 2.3 s |
+| the same, `-O2` | 3.7 s |
+| clang, mimalloc's `static.c`, `-O0` | 2.2 s |
+| the same, `-O2` | **15.5 s** |
+
+So the runtime templates are not where the time is, and mimalloc at `-O2` was. Since v0.2.95 it is compiled once for
+each C compiler and set of flags: `_mimalloc_object` (`src/cli.yo`) keeps its object in `<cache>/objects/`, keyed by the
+compiler and its version, the flags and the preprocessed source, and a later build links it.
+The 15.5 s are the loaded box's: the same compile takes 1.9 s on a free GitHub runner (S0, clang 22.1.8).
+
+**The ruling (BT-D8).**
+
+- **mimalloc: yes.** It is one C library with no option that a program sets. The download holds its object for each
+  target, built at `-O2` by the pinned `yo-cc`, with a bitcode twin for an LTO build. The object cache gives the same
+  gain to every build but the first of each compiler and flag set; what the shipped object still saves is that first
+  compile. A sanitizer, `--cflags` or a sysroot gives another object, which the cache compiles from the source.
+- **The runtime templates: no.** They cost two to four seconds inside the program's own C. Precompiled, each
+  per-program choice becomes a variant or a boundary:
+  - *Sanitizers.* MSan needs every object instrumented, TSan needs the runtime's own locks instrumented, and ASan
+    sees less without it. A sanitizer build would compile the runtime from source anyway, so both paths would have to
+    be kept the same for ever.
+  - *The allocator.* `global_allocator` chooses the heap for one program, and the templates reach it through the
+    program's own C. A precompiled runtime would call it through symbols, which puts a call boundary on allocation,
+    the hottest path, unless every build is an LTO build.
+  - *LTO.* Objects do not inline into the program. Bitcode does, and then the link compiles it again.
+  - *Chunk 0.* The shared header and chunk 0 hold what the IR functions call (LB-D3). A library would replace that
+    layout while the LLVM backend is being built on it.
+- **When to ask again:** after the LLVM backend is the default on a platform and the bundle is too, and only if a
+  measurement shows the C unit to be more than half of an ordinary build. The cost to attack first is the front end.
+
+## 10. Stages, releases and the gate
+
+A stage's release is a target, as every row of the roadmap is. No stage holds a release, the LLVM flip or v0.3.0;
+what is not ready at v0.3.0 lands in the first 0.3.x release that has it.
+
+| Stage | What | Size (*judgment*) | Target |
+| --- | --- | --- | --- |
+| S0, **done** | `toolchain.yml` builds `yo-cc` for Linux x86_64 from the pinned source. It records the build time, the size raw and packed, and what the executable needs from its host. No change to `yo` | done 2026-12-25 | v0.2.95 |
+| S1 | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T has held for ten develop batteries | one lane-week | v0.2.97 |
+| S2 | **macOS hosts**, both architectures: the darwin set, the SDK rule for frameworks, signing, the unused include | 4 to 6 days | v0.2.98 |
+| S3 | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
+| S4 | Emscripten fetched on first use; the cross matrix (every host builds for every bundled target); the smaller Emscripten of §5.6 if it passes | 3 to 5 days | v0.2.100 |
+
+Linux is first because its libraries are the simplest, its gate is a container, and it is where the installer runs a
+package manager with `sudo` today.
+
+**The gate G-T, per host.** A machine with no `cc`, `gcc`, `clang`, `ld`, `as` and no C headers; the job fails if
+any is found.
+
+| Host | The clean machine |
+| --- | --- |
+| Linux x86_64 and arm64 | `debian:stable-slim` and `alpine` containers on the hosted runners |
+| macOS arm64 and x86_64 | the hosted runner with every `Xcode*.app` and `/Library/Developer/CommandLineTools` moved away; `xcrun --show-sdk-path` must fail |
+| Windows x64 and arm64 | the hosted runner with the Visual Studio and Windows Kits directories renamed, or a Server Core container; `where cl clang link` must fail |
+
+On it, in this order:
+
+1. Install Yo with the install script. Then again with the two archives copied in and the network off.
+2. `yo compile` a program and run it; `yo init`, `yo build`, run.
+3. The language test suite and `yo test ./std`, with the host's default sanitizer. The TLS tests run where the
+   machine has OpenSSL's files, which the Linux containers install; elsewhere they are listed as skipped.
+4. Each sanitizer of the host's row in §6, on a program that has the fault it finds.
+5. A build for every other bundled target, and a run of those the leg can run (`wasmtime`, an emulator, or the
+   artifact handed to that target's leg).
+6. `yo.c` built by the bundled toolchain, and that `yo` checks `./src`.
+7. The sizes and times, written to the job's summary.
+
+G-T runs on every `toolchain.lock` change and on every release. A host's default flips after ten develop batteries
+with G-T green there.
+
+## 11. Measurements, and how to repeat them
+
+Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the tree. Machine: Linux x86_64, glibc
+2.40; Zig 0.16.0 (clang 21.1.8 inside); clang 21.1.7; the released Yo v0.2.93.
+
+- **Sizes in Zig's tree**, per target: `zig-0.16.0-libc-sizes.txt` (`du`, and `tar | xz -9`).
+- **The emitted C on each target:** `probe/hello.yo`; `yo compile … -t <triple>` wrote the C for seven triples;
+  `probe/zc.sh` compiled and linked each with `zig cc`, which stands in for a clang, an lld and the target's
+  library with no system toolchain. Results in `probe/zc-summary.txt`: the four Linux targets and the two Windows
+  ones link; the x86_64 Linux programs run here.
+- **macOS:** the same with `-target aarch64-macos` and one empty `sys/syscall.h`; the arm64 program was copied to a
+  Mac (macOS 26.6.2) and run; `otool -L` and `codesign -dv` there. The x86_64 one links and was not run (no Rosetta).
+- **Emscripten's packages:** `em-tags.json` from the emsdk repository, then a `HEAD` request for each file.
+- **Where a build's time goes:** `probe/rt.sh`.
+- **The bundle of LLVM's own binaries, the licence texts, Zig's and Rust's downloads:** measured for LLVM_BACKEND
+  (`~/Workspace/Yo-wt/coord-logs/v94/llvm/measurements.md`, section 2), not repeated.
+
+**Stage S0** (LLVM 22.1.8; runs 51737923773, 51756214344 and 51775804791 of the workflow):
+
+- `scripts/toolchain/prove-yo-cc.sh` runs `yo-cc` in containers with no C compiler, no linker, no C headers and no
+  network: `debian:stable-slim`, Alpine, and an image with no file at all. One sysroot, Alpine's musl 1.2.6 package.
+- In the first two it compiles and links C with a `.ll` file, in one command and in two, with ThinLTO and as
+  static-pie; uses `llvm-ar`, `llvm-objcopy` and `llvm-dlltool`; builds the C that yo v0.2.93 emits for a program on
+  each of the two heaps; and runs every result. In the empty image it compiles, links and runs that emitted C.
+- It builds yo v0.2.93 itself from the released `yo.c` (138 MB): 17 to 27 s at `-O0`, 205 to 268 s at `-O2`, and the yo it built
+  emits the C that the released one emits.
+- With no sysroot, it links an ELF aarch64, a WebAssembly, a PE x86_64, a PE aarch64 and a Mach-O arm64 file. The
+  Mach-O file carries an ad hoc signature without being asked. None of those five was run.
+- The executable has no `INTERP` and no `DYNAMIC` header and no undefined symbol: it needs the kernel, `/proc`
+  (mounted in every container) and, for one command that compiles and links, a directory for temporary files.
+
+**Not measured, not verified:**
+
+- `yo-cc` was built for Linux x86_64 only. Its build time and size on the five other hosts, and whether the multicall
+  build works on Windows, are S1's to S3's to measure.
+- The oldest kernel `yo-cc` runs on. The machines had 6.18 and 7.0.
+- Zig's mechanisms (the stub objects, the on-demand builds) are from its documented behaviour; only its tree was
+  read.
+- The sizes of built sysroots are estimates from Zig's sources and Alpine's and Rust's packages.
+- The Windows programs were linked and not run. Nothing was tried on a Windows host.
+- lld's Mach-O port linked a file with no library but a two-symbol `.tbd` (S0). Its output was not run on a Mac.
+- No test suite ran on any bundled target; one program did.
+- The runners' core counts, the job limit and that hosted runners are free for a public repository are from
+  GitHub's documentation, from memory. Windows containers on the arm64 runner are not checked.
+- Emscripten with `yo-cc` as its LLVM, and the x64 Emscripten package on Windows arm64, are untried.
+- mimalloc's object is not one per target for every build mode (R: `src/cli.yo`): the optimization level, `-g`, the
+  sanitizer, `-D` and `--cflags` of the program all reach `static.c`. The shipped object serves the plain optimized
+  build; the object cache serves the others.
+- The licence statements are readings of the texts.
+
+## 12. What the maintainer may want to overturn
+
+1. **Shipping `libSystem.tbd` and the darwin headers** (§5.5). It is what Zig does, and it is the one place where
+   the bundle rests on a licence reading and not on a licence's plain words. If the answer is no, macOS keeps
+   needing the Command Line Tools, and the bundle there supplies clang and lld only.
+2. **The default target of a Windows host becomes `-gnullvm`** (BT-D5). The other honest choice is to keep `-msvc`
+   as the default and accept that a clean Windows machine must pass `--target` or install the Build Tools.
+3. **glibc 2.31 as the one baseline** (§5.2), and not Zig's any-version stubs.
+4. **Built libraries and not sources** (§5): about 10 MB more download for no libc recipe inside `yo`.
+5. **Emscripten as a fetched component** of 264 to 709 MB and not a smaller one of ours (§5.6).
+6. **TLS stays on the machine's OpenSSL** (§5.3). The self-contained route is the one mimalloc took: a TLS library
+   vendored as C source and compiled per target. It is std's decision and is in no stage here.
+7. **The pin, 22.1.8**, and the rule that a bump is at most one for an LLVM major.
+
+## 13. What changes in other documents
+
+- `plans/DECISIONS.tsv`: rows `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`; `LLVM_BACKEND.LB-D9` amended.
+- `plans/ROADMAP.md`: the paragraph on the toolchain, and the list of what follows v0.3.0.
+- `plans/backlog/LLVM_BACKEND.md` §3.9: the bundle's paragraph points here.
+- When each stage lands: `docs/*/INSTALL.md`, `docs/*/BUILD_SYSTEM.md` and `docs/*/WASM.md`, the pack, `yo --help`,
+  `plans/reference/TARGET_TRIPLES.md` (the two triples), `scripts/install.sh` and `install.ps1`,
+  `.github/instructions/release.instructions.md`.

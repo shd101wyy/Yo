@@ -32,7 +32,6 @@
 //! Everything here is SYNCHRONOUS: the module resolver runs before any Io
 //! context exists, so the reads are libc calls (`read_file_sync`,
 //! `file_exists_sync` — `module-manager.yo` uses the same two).
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
@@ -96,10 +95,7 @@ read_file_sync :: (fn(path : &String) -> Result(ArrayList(u8), AnyError))({
   result := ArrayList(u8).new();
   buf := (*u8)(unsafe(malloc(usize(4096))).unwrap());
   while(true, {
-    // i64 immediately: the c_include `ssize_t` type has no constructor a
-    // body can name (`ssize_t(0)` fails def-eval, silently hollowing this
-    // fn — the C22-adjacent swallow), but casting its RESULT is fine.
-    n := i64(unsafe(unistd.read(fd, (*void)(buf), usize(4096))));
+    n := i64(unsafe(unistd.read(fd, (*void)(buf), u32(4096))));
     cond(
       (n < i64(0)) => {
         unsafe(free(.Some((*void)(buf))));

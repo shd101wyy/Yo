@@ -131,7 +131,7 @@ _DYNS :: "Shape :: trait(\n  area : (fn(self : &Self, scale : i32) -> i32),\n  g
 /// A read and the two borrows through `Index` and `IndexMut`, on a list.
 _INDEX :: "{ ArrayList } :: import(\"std/collections/array-list\");\nread_at :: (fn(xs : &ArrayList(i32), i : usize) -> i32)({\n  xs(i)\n});\nlend_at :: (fn(xs : &ArrayList(i32), i : usize) -> &i32)({\n  &xs(i)\n});\nlend_mut_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> &mut i32)({\n  &mut xs(i)\n});\n";
 /// A wrapper of a builtin operator, an array's element, a cast by another name, `!`, `~` and `-` on a primitive and `!` on a user type.
-_WRAPPERS :: "pragma(Pragma.AllowUnsafe);\nplus :: (fn(a : i32, b : i32) -> i32)({\n  a + b\n});\nless :: (fn(a : &i32, b : i32) -> bool)({\n  a.* < b\n});\nelement :: (fn(xs : &Array(i32, usize(4)), i : usize) -> i32)({\n  xs(i)\n});\nthrough_cast :: (fn(p : *u8) -> *i32)({\n  unsafe(unsafe.cast(&p, *i32))\n});\nnegate :: (fn(b : bool) -> bool)({\n  !b\n});\ndiffers :: (fn(a : i32, b : i32) -> bool)({\n  !(a == b)\n});\nFlip :: struct(b : bool);\nimpl(Flip, LogicalNot((!) : (self -> self.b)));\nflipped :: (fn(f : Flip) -> bool)({\n  !f\n});\ninverse :: (fn(n : u32) -> u32)({\n  ~n\n});\nminus :: (fn(n : i32) -> i32)({\n  -n\n});\n";
+_WRAPPERS :: "plus :: (fn(a : i32, b : i32) -> i32)({\n  a + b\n});\nless :: (fn(a : &i32, b : i32) -> bool)({\n  a.* < b\n});\nelement :: (fn(xs : &Array(i32, usize(4)), i : usize) -> i32)({\n  xs(i)\n});\nthrough_cast :: (fn(p : *u8) -> *i32)({\n  unsafe(unsafe.cast(&p, *i32))\n});\nnegate :: (fn(b : bool) -> bool)({\n  !b\n});\ndiffers :: (fn(a : i32, b : i32) -> bool)({\n  !(a == b)\n});\nFlip :: struct(b : bool);\nimpl(Flip, LogicalNot((!) : (self -> self.b)));\nflipped :: (fn(f : Flip) -> bool)({\n  !f\n});\ninverse :: (fn(n : u32) -> u32)({\n  ~n\n});\nminus :: (fn(n : i32) -> i32)({\n  -n\n});\n";
 /// A compile-time string, a `::` constant and a number at `&T` slots.
 _CONSTANTS :: "LIMIT :: i32(7);\npeek :: (fn(n : &i32) -> i32)({\n  n.*\n});\nsize :: (fn(s : &str) -> usize)({\n  usize(1)\n});\ntext :: (fn() -> usize)({\n  size(\"abc\")\n});\nnamed :: (fn() -> i32)({\n  peek(LIMIT)\n});\nborrowed :: (fn() -> i32)({\n  peek(&LIMIT)\n});\nliteral :: (fn() -> i32)({\n  peek(3)\n});\nmeasured :: (fn(generic(T : ?Sized), v : &T) -> usize)({\n  usize(1)\n});\nliteral_at_binder :: (fn() -> usize)({\n  measured(\"abc\")\n});\nreference_at_binder :: (fn(s : &str) -> usize)({\n  measured(s)\n});\n";
 /// A generic callee names its type arguments, a static method, a method of a std generic with a default.
@@ -234,9 +234,13 @@ test("yir build, calls: a trait's method is entered with the trait's signature, 
   assert(run.ok, "the program has a diagnostic");
   assert(clean, "a body was refused");
   assert(run.callees.contains("copied calls clone : fn(self : &Self) -> Self, Self := Holder;"), "a derived `clone` is not read as `Clone.clone`");
-  assert(run.callees.contains("bound calls pull : fn(self : &Self) -> T, Self := Slot(&i32), T := &i32;"), "a call through a bound is not read as the bound writes it");
-  assert(run.callees.contains("beside calls pull : fn(self : &Slot(E)) -> E, E := &i32;"), "a member whose trait names a binder of the impl is not read by the impl, which ties it to the receiver");
-  assert(run.callees.contains("stepped calls next : fn(self : &mut Self) -> Option(T), Self := Count, T := i32;"), "an associated type is not read as the bound gives it");
+  assert(run.callees.contains("bound calls pull : fn(self : &Self) -> T : (Copy), Self := Slot(&i32), T := &i32;"), "a call through a bound is not read as the bound writes it");
+  // `traits.yo:21:117` is the body of `beside`, whose instance has no name of
+  // its own.
+  assert(run.callees.contains("traits.yo:21:117 calls pull : fn(self : &Slot(E : (Copy))) -> E : (Copy), E := &i32;"), "a member whose trait names a binder of the impl is not read by the impl, which ties it to the receiver");
+  // The printer names the enum as `Iterator` declares it, `Option(Item)`; that
+  // `T` is among the binders, and `Item` is not, says the slot holds `T`.
+  assert(run.callees.contains("stepped calls next : fn(self : &mut Self) -> Option(") && run.callees.contains("), Self := Count, T := i32;"), "an associated type is not read as the bound gives it");
   assert(run.callees.contains("counted calls count : fn(self : &Tag(T)) -> usize, T := i32;"), "a parameter that no field has is not bound");
   assert(run.callees.contains("see calls seen : ") && !run.callees.contains("see calls seen : fn(self : &Self)"), "an impl that takes `self` by value is read as the trait's `&Self`");
   assert(run.callees.contains("stores calls take : fn(self : &mut Keep("), "a member that stores its argument in the receiver does not say that the two share an origin");

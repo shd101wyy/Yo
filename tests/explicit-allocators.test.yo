@@ -15,7 +15,6 @@
 //! the vtable's shape against a user-written implementation and lets every
 //! test see where a placed block lives and that its release came back.
 pragma(Pragma.SkipWasm32Wasi); // the threaded cases need pthreads
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { AllocOps, GlobalAllocator } :: import("std/allocator");
@@ -330,8 +329,8 @@ test("The owner prefix is ctx then vtable, 16 bytes before the block", {
   prefix := unsafe(p.sub(usize(16)));
   word0 := unsafe((*?*void)(prefix).*);
   word1 := unsafe((**AllocatorVTable)(prefix.add(size_of(*void))).*);
-  assert(word0 == a.ctx, "prefix word 0 is ctx");
-  assert(word1 == a.vtable, "prefix word 1 is the vtable");
+  assert(word0 == a.raw_ctx(), "prefix word 0 is ctx");
+  assert(word1 == a.raw_vtable(), "prefix word 1 is the vtable");
   unsafe(Allocator.free(.Some((*void)(p)), usize(8), usize(8)));
   assert(counts.live == usize(0), "the free was routed back through the prefix");
 });
@@ -427,10 +426,10 @@ test("Allocator.from gives one table per implementor, shared with from_raw", {
   assert(a.same(Allocator.from(&_SHARED)), "two values over one static state are the same allocator");
   p := Allocator.from(&_PLAIN);
   assert(!a.same(p), "two states are two allocators");
-  assert(a.vtable != p.vtable, "two implementors have two tables");
+  assert(a.raw_vtable() != p.raw_vtable(), "two implementors have two tables");
   mut(local) := _Plain(n : usize(1));
   r := unsafe(Allocator.from_raw(addr_of(local)));
-  assert(r.vtable == p.vtable, "from_raw uses the implementor's one table");
+  assert(r.raw_vtable() == p.raw_vtable(), "from_raw uses the implementor's one table");
   assert(!r.same(p), "a different state is a different allocator");
   blk := r.alloc(usize(16), usize(16)).unwrap();
   assert(unsafe(Allocator.owner_of(blk)).same(r), "a block from from_raw's value is owned by it");

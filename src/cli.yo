@@ -11,7 +11,6 @@
 //! test: Parses a `.test.yo` file, extracts `test("name", { body })` declarations,
 //!   compiles each test body to a standalone C program, and reports pass/fail.
 //!   Only supports pure tests (no Io effects, no struct methods).
-pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
 { AnyError, Error } :: import("std/error");
 { println, print, eprint, eprintln } :: import("std/fmt");
@@ -97,6 +96,7 @@ pragma(Pragma.AllowUnsafe);
   get_global_cache_dir,
   get_git_mirrors_dir,
   get_index_dir,
+  get_objects_dir,
   store_lock_path,
   projects_registry_path,
   get_install_versions_dir,
@@ -117,7 +117,7 @@ pragma(Pragma.AllowUnsafe);
 { generate_public_safe_report, format_public_safe_report, public_safe_report_to_json } :: import("./public-safe-report.yo");
 { HashMap } :: import("std/collections/hash-map");
 { remove_store_tree, gc_store } :: import("./fetch.yo");
-{ unchecked_clause_ids, unchecked_clauses_report, judge_written_specs } :: import("./verifier/driver.yo");
+{ unchecked_clause_ids, unchecked_clauses_report, judge_written_specs, spec_baseline_lines, read_spec_baseline, spec_baseline_reason, _spec_package_root, SPEC_BASELINE_FILENAME } :: import("./verifier/driver.yo");
 { set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
@@ -147,7 +147,7 @@ pragma(Pragma.AllowUnsafe);
   _take_load_error
 } :: import("./module-manager.yo");
 { record_input_file, reset_input_files, input_files, input_file_entries, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
-{ coded_error_diagnostic_of_token, YoError, ExitWith, render_any_error, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
+{ coded_error_diagnostic_of_token, YoError, yo_error_from_diagnostics, ExitWith, render_any_error, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
 { E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_NO_WRITTEN_SPEC } :: import("./diagnostics.yo");
 { Diagnostic, Span, Severity } :: import("./diagnostics.yo");
 { set_strict_test_bodies } :: import("./evaluator/exprs/test.yo");
@@ -192,7 +192,7 @@ pragma(Pragma.AllowUnsafe);
 { is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_prelude_join_handle_struct, is_box_future_type, box_future_output, unique_box_payload_type, type_decl_module } :: import("./types/guards.yo");
 { type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
-{ get_needs_intel_asm_syntax, get_uses_parallelism, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
+{ get_needs_intel_asm_syntax, get_uses_parallelism, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
 { ref_spill_counter_reset } :: import("./codegen/exprs/other-fn-call.yo");
 { closure_capture_counter_reset } :: import("./codegen/exprs/closures.yo");
 { panic, assert } :: import("std/assert");
@@ -893,7 +893,7 @@ _check_written_specs :: (fn(tasks : &ArrayList(VerifyTask), ensures(r || (g_spec
       modules.push(path);
     });
   });
-  judged := judge_written_specs(tasks, &generics, &modules, &resolve_std_path());
+  judged := judge_written_specs(tasks, &generics, &modules, &resolve_std_path(), &Option(String).None);
   mut(owing) := judged.owing.clone();
   owing.sort_by(&mut ((a, b) => match(a.module.cmp(&b.module), .Equal => a.token.*.row.cmp(&b.token.*.row), o => o)));
   mut(errors) := ArrayList(Diagnostic).new();
@@ -917,7 +917,7 @@ _check_written_specs :: (fn(tasks : &ArrayList(VerifyTask), ensures(r || (g_spec
         message : `the baseline line for \`${l.name}\` of ${l.module} is stale: that function is specified, owes nothing, or does not exist`,
         span : Span(path : l.path.clone(), row : l.row, col : usize(0), len : usize(0)),
         source_line : l.line.clone(),
-        help : Option(String).Some(String.from("delete the line: a line left behind would excuse the next function of that name"))
+        help : Option(String).Some(String.from("delete the line, or run `yo fix <path> --spec-baseline`: a line left behind would excuse the next function of that name"))
       )
     )
   );
@@ -1588,6 +1588,127 @@ _run_fix_unsafe_wraps :: (
   });
   .Ok(rewritten)
 });
+/// The comment that opens a `spec-baseline.tsv` this compiler writes.
+_SPEC_BASELINE_HEADER :: "# The functions of this package that have no written spec.\n# One line per function: <module>\\t<name>[\\t<reason>]; <name> `*` covers every function of the\n# module, and a <module> ending in `/` every module under it.\n# A line with a reason is a waiver; one without is debt. The file may only shrink:\n# `yo fix <path> --spec-baseline` removes the lines that name no such function, and adds none.\n";
+/// The package `path` is in, by its root (`_spec_package_root`): a directory
+/// that holds the `yo.toml` is in that package.
+_package_of_path :: (fn(path : &String, std_path : &String, io : Io, ensures(match(&r, .Ok(root) => !root.is_empty(), .Err(_) => true))) -> (r : Result(String, AnyError)))({
+  full := canonical_module_path(&_resolve_for_match(path));
+  meta := try(io.await(metadata(Path.new(path.as_str()), io)));
+  probe := if(meta.is_dir(), `${full}/_`, full);
+  match(
+    _spec_package_root(&probe, &Option(String).Some(std_path.clone())),
+    .Some(root) => .Ok(root),
+    .None => .Err(dyn(Box.new(`fix: ${path} is in no package: a ${SPEC_BASELINE_FILENAME} stands beside a yo.toml, and there is none above it`)))
+  )
+});
+/// `yo fix <path> --spec-baseline`: the `spec-baseline.tsv` of the package
+/// `path` is in (plans/backlog/DEFAULT_ON_VERIFICATION.md §2.4 item 9). A
+/// package that has none gets one, which lists every function that owes a
+/// written spec, sorted. In a file that exists, the lines that name no such
+/// function are removed; none is added, and every reason, comment and
+/// wildcard line stays. Every module of the package is evaluated, except
+/// those of `excludes`, the test files and what a wildcard line covers; when
+/// one fails, nothing is written.
+_run_fix_spec_baseline :: (fn(paths : &ArrayList(String), excludes : &ArrayList(String), dry_run : bool, io : Io) -> Result(unit, AnyError))({
+  prefer_entry_std_root(&try(collect_check_files(&paths(usize(0)), &ArrayList(String).new(), io)));
+  std_path := resolve_std_path();
+  root := try(_package_of_path(&paths(usize(0)), &std_path, io));
+  for(paths, p => {
+    other := try(_package_of_path(p, &std_path, io));
+    if(other != root, {
+      return(.Err(dyn(Box.new(`fix: --spec-baseline takes one package, and ${root} and ${other} are two`))));
+    });
+  });
+  baseline_path := `${root}/${SPEC_BASELINE_FILENAME}`;
+  present := spec_baseline_lines(&baseline_path);
+  waived := match(read_spec_baseline(&baseline_path), .Some(m) => m, .None => HashMap(String, String).new());
+  mut(files) := ArrayList(String).new();
+  mut(modules) := ArrayList(String).new();
+  mut(read_modules) := HashSet(String).new();
+  for(&try(collect_check_files(&root, excludes, io)), f => {
+    path := canonical_module_path(f);
+    rel := match(Path.new(path.as_str()).strip_prefix(Path.new(root.as_str())), .Some(r) => r.to_string(), .None => path.clone());
+    own := match(_spec_package_root(&path, &Option(String).Some(std_path.clone())), .Some(of) => (of == root), .None => false);
+    if(own && !f.ends_with(".test.yo") && spec_baseline_reason(&waived, &rel, &String.from("*")).is_none(), {
+      files.push(f.clone());
+      modules.push(path);
+      _ := read_modules.insert(rel);
+    });
+  });
+  set_verify_target_paths(&check_verify_targets(&files, &std_path));
+  if(!try(mm_preload_prelude(&std_path, false, io)), {
+    return(.Err(dyn(Box.new(`fix: could not load the prelude from ${std_path}`))));
+  });
+  (failed : usize) = usize(0);
+  for(&files, f => {
+    outcome := try(mm_load_file(f, &std_path, false, io));
+    if(!outcome.ok, {
+      failed = (failed + usize(1));
+      println(`fix: spec-baseline: ${f} does not evaluate; run \`yo check ${f}\` first, or \`--exclude\` it`);
+      _drop := _take_load_error();
+    });
+  });
+  loaded := (failed == usize(0));
+  tasks := take_verify_tasks();
+  for(&tasks, t => {
+    if(loaded && verify_task_def_eval_failure(t.fn_id.clone()).is_some() && !is_fn_unemittable(t.func_id.clone()), {
+      failed = (failed + usize(1));
+      println(`fix: spec-baseline: the body of ${t.fn_id} does not evaluate; run \`yo check\` on its file first`);
+    });
+  });
+  if(failed > usize(0), {
+    return(.Err(dyn(Box.new(`fix: ${failed.to_string()} module(s) or function(s) do not evaluate; nothing is written to ${baseline_path}`))));
+  });
+  judged := judge_written_specs(&tasks, &take_spec_only_fns(), &modules, &std_path, &Option(String).Some(root.clone()));
+  (text : String) = String.new();
+  (report : String) = String.new();
+  match(
+    &present,
+    .None => {
+      mut(lines) := ArrayList(String).new();
+      for(&judged.owing, f => lines.push(`${f.module}\t${f.name}\n`));
+      lines.sort();
+      text = `${_SPEC_BASELINE_HEADER}${lines.join("")}`;
+      report = `lists ${lines.len().to_string()} function(s) that have no written spec`;
+    },
+    .Some(ls) => {
+      // A line is dropped when the rule calls it stale, or its module is gone.
+      mut(dropped) := HashSet(usize).new();
+      for(&judged.stale, l => {
+        _ := dropped.insert(l.row);
+      });
+      for(ls, l => {
+        if((l.name != "*") && !read_modules.contains(&l.module), {
+          there := io.await(exists(Path.new(`${root}/${l.module}`.as_str()), io));
+          if(!there, {
+            _ := dropped.insert(l.row);
+          });
+        });
+      });
+      old_text := try(io.await(read_to_string(Path.new(baseline_path.as_str()), io)));
+      mut(kept) := ArrayList(String).new();
+      (row : usize) = usize(0);
+      for(old_text.split("\n"), line => {
+        if(!dropped.contains(&row), kept.push(line.to_string()));
+        row = (row + usize(1));
+      });
+      text = kept.join("\n");
+      report = `loses ${dropped.len().to_string()} line(s) that name no unspecified function`;
+      if(judged.owing.len() > usize(0), {
+        report.push_str(`; ${judged.owing.len().to_string()} function(s) owe a written spec and have no line, which \`yo check\` names and this command does not add`.as_str());
+      });
+    }
+  );
+  if(dry_run, {
+    println(&text.trim_end().to_string());
+    println(`fix: dry run — nothing written; ${baseline_path} ${report}`);
+  }, {
+    try(io.await(write_string(Path.new(baseline_path.as_str()), text.as_str(), io)));
+    println(`fix: ${baseline_path} ${report}`);
+  });
+  .Ok(())
+});
 /// `yo fix <path>... --sink`: rewrite every `sink(x) : T` parameter to the
 /// by-value `x : T` (`VALUES_AND_OWNERSHIP.30-sink-deleted`; the deleted word
 /// is E0009). It reads tokens and evaluates nothing, so it rewrites a tree
@@ -2117,6 +2238,210 @@ _run_fix_one_clause :: (fn(files : &ArrayList(String), dry_run : bool, io : Io, 
   if(n_invalid > usize(0), {
     return(.Err(dyn(Box.new(`fix: ${n_invalid.to_string()} clause(s) need a hand edit; see above`))));
   });
+  .Ok(())
+});
+// ── A variant's ignored payload, `.V(..)` (VERDICTS-88) ──
+/// A variant pattern `yo fix --rest-patterns` rewrites: the byte its variant
+/// name starts at, the name, and how many `_` it lists.
+_RpSite :: struct(start : usize, name : String, fields : usize);
+derive(_RpSite, Clone);
+/// Whether `args` are two or more `_`.
+_rp_all_wildcards :: (fn(args : &ArrayList(AstExpr), ensures(!r || (args.len() >= usize(2)))) -> (r : bool))({
+  if(args.len() < usize(2), {
+    return(false);
+  });
+  (all : bool) = true;
+  for(args, a => {
+    if(!ast_expr_is_atom_of(a, "_"), {
+      all = false;
+    });
+  });
+  all
+});
+/// The sites in `p`, which stands where a pattern does: a variant pattern
+/// whose sub-patterns are all `_`, at any depth. A guard, `(p && (g))`, is a
+/// pattern and then an expression.
+_rp_pattern :: (fn(p : &AstExpr, sites : &mut ArrayList(_RpSite), ensures(sites.len() >= old(sites.len()))) -> unit)(
+  match(
+    p,
+    Rc(.FnCall(_, head, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(p, "&&", Option(usize).Some(usize(2))) => {
+        recur(&args(usize(0)), sites);
+        _rp_walk(&args(usize(1)), sites);
+      },
+      (ast_expr_is_fn_call_of(&head.*, BF_DOT, Option(usize).Some(usize(1))) && _rp_all_wildcards(args)) => match(
+        &head.*,
+        Rc(.FnCall(_, _, Rc(dot_args), _, _)) => {
+          name := ast_expr_token(&dot_args(usize(0)));
+          sites.push(_RpSite(start : usize(name.*.byte_offset), name : name.*.value.*.clone(), fields : args.len()));
+        },
+        Rc(.Atom(..)) => ()
+      ),
+      true => for(args, a => {
+        recur(a, sites);
+      })
+    ),
+    Rc(.Atom(..)) => ()
+  )
+);
+/// The sites in the expression `e`: in the arm patterns of every `match` it
+/// holds. A `.V(_, _)` outside a pattern is not one.
+_rp_walk :: (fn(e : &AstExpr, sites : &mut ArrayList(_RpSite), ensures(sites.len() >= old(sites.len()))) -> unit)(
+  match(
+    e,
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      is_match := ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None);
+      recur(&head.*, sites);
+      // The first argument of a `match` is its scrutinee, the others arms.
+      (i : usize) = usize(0);
+      for(args, a => {
+        match(
+          a,
+          Rc(.FnCall(_, _, Rc(arm), _, _)) => cond(
+            (is_match && (i > usize(0)) && ast_expr_is_fn_call_of(a, "=>", Option(usize).Some(usize(2)))) => {
+              _rp_pattern(&arm(usize(0)), sites);
+              recur(&arm(usize(1)), sites);
+            },
+            true => recur(a, sites)
+          ),
+          Rc(.Atom(..)) => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    Rc(.Atom(..)) => ()
+  )
+);
+/// Whether the group opened at token `open` holds nothing but `_`, commas and
+/// parentheses.
+_rp_only_wildcards :: (
+  fn(toks : &ArrayList(_GbTok), open : usize, ensures(!r || (toks(open).close > open))) -> (r : bool)
+)({
+  close := toks(open).close;
+  if((close == _GB_NONE) || (close <= open), {
+    return(false);
+  });
+  (i : usize) = (open + usize(1));
+  while(i < close, i = (i + usize(1)), {
+    k := toks(i).kind;
+    if(!((toks(i).text == "_") || (k == TokenKind.Comma) || (k == TokenKind.LParen) || (k == TokenKind.RParen)), {
+      return(false);
+    });
+  });
+  true
+});
+/// The edits that write each of `sites` as `.V(..)`, each announced in
+/// `notes`, in the order of the source. A group that holds a comment is left
+/// as it is and reported in `left`: the rewrite would delete the comment.
+_rp_edits :: (
+  fn(
+    src : &String,
+    toks : &ArrayList(_GbTok),
+    sites : &ArrayList(_RpSite),
+    file : &String,
+    edits : &mut ArrayList(_LcEdit),
+    notes : &mut ArrayList(String),
+    left : &mut ArrayList(String),
+    ensures(
+      (edits.len() >= old(edits.len()))
+      && (left.len() >= old(left.len()))
+      && ((notes.len() == old(notes.len())) || (edits.len() > old(edits.len())))
+    )
+  ) -> unit
+)({
+  by_start := HashMap(usize, _RpSite).new();
+  for(sites, s => {
+    _old := by_start.insert(s.start, s.clone());
+  });
+  (i : usize) = usize(1);
+  while((i + usize(1)) < toks.len(), i = (i + usize(1)), {
+    name := toks(i).clone();
+    open := (i + usize(1));
+    match(
+      by_start.get(&name.start),
+      .Some(s) => if((s.name == name.text) && (toks(i - usize(1)).kind == TokenKind.Dot) && (toks(open).kind == TokenKind.LParen) && _rp_only_wildcards(toks, open), {
+        dot := toks(i - usize(1)).clone();
+        where_ := `${file.*}:${(dot.row + u32(1)).to_string()}:${(dot.col + u32(1)).to_string()}`;
+        from := (toks(open).start + usize(1));
+        to := toks(toks(open).close).start;
+        written := String.from("_");
+        (n : usize) = usize(1);
+        while(n < s.fields, n = (n + usize(1)), {
+          written.push_str(", _");
+        });
+        // Only `_`, commas, parentheses and white space are left, so a `/`
+        // opens a comment.
+        if(src.substring(from, to).contains("/"), {
+          left.push(`fix: ${where_}: \`.${s.name}(${written})\` holds a comment; left as it is, write \`.${s.name}(..)\` by hand`);
+        }, {
+          edits.push(_LcEdit(start : from, end : to, text : String.from("..")));
+          notes.push(`fix: ${where_}: \`.${s.name}(${written})\` becomes \`.${s.name}(..)\``);
+        });
+      }),
+      .None => ()
+    );
+  });
+});
+/// `yo fix <path>... --rest-patterns`: a variant pattern whose sub-patterns
+/// are all `_`, two or more, becomes `.V(..)`, which does not stop compiling
+/// when the variant gains a field. The patterns are found by the parser, in
+/// the arms of every `match`, and evaluation is not needed, so a file that
+/// does not evaluate is rewritten too. Nothing else changes: not `.V(_)`, a
+/// pattern that names or binds a field, a tuple, a struct or `Box(_)`. Every
+/// rewritten file is formatted.
+_run_fix_rest_patterns :: (fn(files : &ArrayList(String), dry_run : bool, io : Io, ensures(r.is_ok() || !files.is_empty())) -> (r : Result(unit, AnyError)))({
+  (total : usize) = usize(0);
+  (n_files : usize) = usize(0);
+  for(files, file_ref => {
+    file := file_ref.*.clone();
+    src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
+    // Not `parse`: its desugaring rewrites calls, and the positions are the
+    // source's.
+    parsed := match(
+      Parser.new(&src, &file),
+      .Ok(p) => match(p.get_program(), .Ok(prog) => Option(ArrayList(AstExpr)).Some(prog), .Err(_) => Option(ArrayList(AstExpr)).None),
+      .Err(_) => Option(ArrayList(AstExpr)).None
+    );
+    // The tokens a template's interpolations hold are read as code.
+    lexed := match(tokenize_with_interpolations(&src, &file), .Ok(all) => gb_tokens(&all), .Err(_) => Option(ArrayList(_GbTok)).None);
+    match(
+      parsed,
+      .None => println(`fix: ${file} does not parse; left as it is`),
+      .Some(prog) => match(
+        lexed,
+        .None => println(`fix: ${file} does not lex; left as it is`),
+        .Some(toks) => {
+          sites := ArrayList(_RpSite).new();
+          for(&prog, e => {
+            _rp_walk(e, &mut sites);
+          });
+          edits := ArrayList(_LcEdit).new();
+          notes := ArrayList(String).new();
+          left := ArrayList(String).new();
+          _rp_edits(&src, &toks, &sites, &file, &mut edits, &mut notes, &mut left);
+          for(&notes, n => println(n));
+          for(&left, l => println(l));
+          if(notes.len() > usize(0), {
+            total = (total + notes.len());
+            n_files = (n_files + usize(1));
+            if(!dry_run, {
+              try(io.await(rewrite_file(file.as_str(), _lc_apply(&src, &mut edits).as_str(), io)));
+              fmt_argv := ArrayList(String).new();
+              fmt_argv.push(String.from("yo"));
+              fmt_argv.push(String.from("fmt"));
+              fmt_argv.push(file.clone());
+              try(run_fmt(&fmt_argv, io));
+            });
+          });
+        }
+      )
+    );
+  });
+  cond(
+    (total == usize(0)) => println(`fix: no repairs applied`),
+    dry_run => println(`fix: dry run — would rewrite ${total.to_string()} variant pattern(s) in ${n_files.to_string()} file(s)`),
+    true => println(`fix: rewrote ${total.to_string()} variant pattern(s) to \`.V(..)\` in ${n_files.to_string()} file(s)`)
+  );
   .Ok(())
 });
 /// `parse`, or `.None` when the file does not parse.
@@ -2884,7 +3209,7 @@ run_fix :: (
   ) -> Result(unit, AnyError)
 )({
   if(argv.len() < usize(3), {
-    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--one-clause]`))));
+    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--one-clause] [--spec-baseline] [--rest-patterns]`))));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
@@ -2894,6 +3219,8 @@ run_fix :: (
   (sink_params : bool) = false;
   (loop_clauses : bool) = false;
   (one_clause : bool) = false;
+  (spec_baseline : bool) = false;
+  (rest_patterns : bool) = false;
   (target_triple : String) = String.new();
   excludes := ArrayList(String).new();
   (ai : usize) = usize(2);
@@ -2936,6 +3263,14 @@ run_fix :: (
         one_clause = true;
         ai = (ai + usize(1));
       },
+      (a == "--spec-baseline") => {
+        spec_baseline = true;
+        ai = (ai + usize(1));
+      },
+      (a == "--rest-patterns") => {
+        rest_patterns = true;
+        ai = (ai + usize(1));
+      },
       (a == "--exclude") => {
         next_i := (ai + usize(1));
         if(next_i < argv.len(), {
@@ -2946,7 +3281,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--one-clause]`))));
+        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--one-clause] [--spec-baseline] [--rest-patterns]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -2975,6 +3310,12 @@ run_fix :: (
       },
       .Err(e) => return(.Err(dyn(Box.new(`fix: ${e}`))))
     );
+  });
+  // `--spec-baseline` writes the file of the package the path is in, so it
+  // reads that package's modules and not only the path's.
+  if(spec_baseline, {
+    try(_run_fix_spec_baseline(&target_paths, &excludes, dry_run, io));
+    return(.Ok(()));
   });
   // Several paths are evaluated in ONE session.
   files := ArrayList(String).new();
@@ -3030,6 +3371,12 @@ run_fix :: (
   // several, by their tokens too.
   if(one_clause, {
     try(_run_fix_one_clause(&files, dry_run, io));
+    return(.Ok(()));
+  });
+  // `--rest-patterns` writes `.V(..)` for a variant pattern whose
+  // sub-patterns are all `_` (VERDICTS-88).
+  if(rest_patterns, {
+    try(_run_fix_rest_patterns(&files, dry_run, io));
     return(.Ok(()));
   });
   // `--generic-bounds` writes the bounds E0634 asks for
@@ -3887,9 +4234,10 @@ _chunk_write_stamp :: (fn(path : &String, stamp : &String, io : Io) -> unit)({
 /// `.o` cache still applies.
 ///
 /// Cache key per chunk: sha256(text hash of `shared.h ++ chunk.c` computed at
-/// emission time, the compile flags, and the compiler version) — so a flag
-/// change or a type renumbering invalidates every chunk, which is the
-/// intended behaviour. `YO_BUILD_NO_CACHE=1` disables it.
+/// emission time, the compile flags, the C compiler with its version
+/// (`_cc_identity`), and Yo's version) — so a flag change, another C compiler
+/// or a type renumbering invalidates every chunk, which is the intended
+/// behaviour. `YO_BUILD_NO_CACHE=1` disables it.
 /// A chunk's object file: `<chunk>.c` → `<chunk>.o`.
 _chunk_obj_path :: (fn(cf : &String) -> String)(
   `${cf.substring(usize(0), cf.len() - usize(2))}.o`
@@ -4011,6 +4359,98 @@ _cc_probe_lto_family :: (
 // Exported for tests/internal/chunk-lto-arg.test.yo, which pins the pure
 // argument and version-output tables.
 export(_chunk_lto_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMILY_GCC, _CC_LTO_FAMILY_CLANG);
+/// `YO_BUILD_NO_CACHE=1`: no object file is taken from a cache.
+_object_cache_off :: (fn() -> bool)(
+  match(proc_env.var("YO_BUILD_NO_CACHE"), .Ok(v) => (v == "1"), .Err(_) => false)
+);
+/// What an object cache's key says about the C compiler: the name it is run by
+/// and what `--version` prints (its version, target and, for clang, its
+/// directory). The name alone when the command cannot be run; the compile that
+/// follows then fails and stores nothing.
+_cc_identity :: (fn(cc : &String, io : Io, ensures(r.starts_with(cc))) -> (r : String))({
+  mut(probe) := Command.new(cc.as_str());
+  // zig's C compiler is its `cc` subcommand.
+  if(cc.* == "zig", {
+    probe = probe.arg("cc");
+  });
+  probe = probe.arg("--version");
+  match(
+    io.await(probe.output(io)),
+    .Ok(out) => `${cc}\n${String.from_bytes(out.stdout.clone())}`,
+    .Err(_) => cc.clone()
+  )
+});
+/// Is `flag` read by the linker alone? The mimalloc object is compiled with
+/// the program's own flags less these, which a `cc -c` only warns about.
+_is_link_only_flag :: (fn(flag : &String, ensures(!r || flag.starts_with("-"))) -> (r : bool))(
+  (flag.* == "-s") || (flag.* == "-shared") || flag.starts_with("-L") || flag.starts_with("-l") || flag.starts_with("-Wl,")
+);
+/// The object cache's name for the bundled mimalloc: the hash of the C
+/// compiler (`_cc_identity`), the flags, the current directory when the
+/// object records it (`-g`), and `preprocessed`, the text `cc -E -dD` prints.
+/// That text holds every header the source read, whatever directory it came
+/// from, and every macro the target, the processor and the flags define.
+_mimalloc_object_key :: (
+  fn(cc_identity : &String, flags : &ArrayList(String), cwd : &String, preprocessed : &ArrayList(u8), ensures(r.len() == usize(64))) -> (r : String)
+)({
+  debug_info := flags.iter().any(f => f.starts_with("-g"));
+  material := `${cc_identity}\n${flags.join("\n")}\n${if(debug_info, cwd.clone(), String.new())}\n`.to_bytes();
+  material.extend_from_slice(preprocessed.as_slice());
+  sha256_hex(&material)
+});
+/// The bundled mimalloc compiled for this plan's compiler and flags:
+/// `<cache>/objects/<key>.o`, compiled on a miss. mimalloc is one C file that
+/// no program changes and that takes clang seconds at `-O2`, so every program
+/// shares the object (issues/fixed/2026-12-25-every-build-that-links-mimalloc-compiles-it-again.md).
+/// `.None` when the preprocessor, the cache directory or the compile fails: the
+/// link line then compiles the source itself, and reports what is wrong with it.
+_mimalloc_object :: (
+  fn(plan : &CcPlan, io : Io, ensures(match(&r, .Ok(.Some(obj)) => obj.ends_with(".o"), _ => true))) -> (r : Result(Option(String), AnyError))
+)({
+  (pre_argv : ArrayList(String)) = plan.mimalloc_flags.clone();
+  pre_argv.push(String.from("-E"));
+  pre_argv.push(String.from("-dD"));
+  pre_argv.push(plan.mimalloc_source.clone());
+  pre := match(
+    io.await(_cc_command(plan.cc.clone(), &pre_argv).output(io)),
+    .Ok(out) => out,
+    .Err(_) => return(.Ok(.None))
+  );
+  dir := get_objects_dir(get_global_cache_dir());
+  if((pre.status.raw != i32(0)) || io.await(create_dir_all(Path.new(dir.as_str()), io)).is_err(), {
+    return(.Ok(.None));
+  });
+  cwd := match(current_dir(), .Ok(p) => p.to_string(), .Err(_) => String.new());
+  obj := `${dir}/${_mimalloc_object_key(_cc_identity(&plan.cc, io), &plan.mimalloc_flags, &cwd, &pre.stdout)}.o`;
+  if(io.await(exists(Path.new(obj.as_str()), io)), {
+    if(plan.verbose, {
+      println(`mimalloc: cached ${obj}`);
+    });
+    return(.Ok(.Some(obj)));
+  });
+  // Written under a name of this process and renamed: another build never
+  // links half an object.
+  partial := `${obj}.${process_id().to_string()}.tmp`;
+  (argv : ArrayList(String)) = plan.mimalloc_flags.clone();
+  argv.push(String.from("-c"));
+  argv.push(plan.mimalloc_source.clone());
+  argv.push(String.from("-o"));
+  argv.push(partial.clone());
+  if(plan.verbose, {
+    _print_cc_argv(plan.cc.clone(), &argv);
+  });
+  // Captured, not shown: a failure is reported by the link line's own compile.
+  done := try(io.await(_cc_command(plan.cc.clone(), &argv).output(io)));
+  if((done.status.raw != i32(0)) || io.await(rename(Path.new(partial.as_str()), Path.new(obj.as_str()), io)).is_err(), {
+    return(.Ok(.None));
+  });
+  if(plan.verbose, {
+    println(`mimalloc: compiled ${obj}`);
+  });
+  .Ok(.Some(obj))
+});
+// Exported for tests/internal/mimalloc-object-key.test.yo.
+export(_is_link_only_flag, _mimalloc_object_key);
 _compile_chunks_parallel :: (
   fn(
     cc : &String,
@@ -4022,12 +4462,14 @@ _compile_chunks_parallel :: (
     force_recompile : bool,
     hits_out : &mut ArrayList(usize),
     verbose : bool,
+    ffi_checks : &ArrayList(Diagnostic),
     io : Io
   ) -> Result(ArrayList(String), AnyError)
 )({
   objs := ArrayList(String).new();
-  no_cache := (force_recompile || match(proc_env.var("YO_BUILD_NO_CACHE"), .Ok(v) => (v == "1"), .Err(_) => false));
+  no_cache := (force_recompile || _object_cache_off());
   flags_key := flags.join(" ");
+  cc_key := _cc_identity(cc, io);
   // Per-chunk decision: reuse the cached `.o`, or add a compile line.
   lines := ArrayList(String).new();
   stamps := ArrayList(String).new();
@@ -4039,7 +4481,7 @@ _compile_chunks_parallel :: (
     objs.push(obj.clone());
     text_hash := match(chunk_text_hashes.get(i).cloned(), .Some(h) => h, .None => String.new());
     stamp_src := ArrayList(u8).new();
-    sb := `${text_hash}\n${flags_key}\n${CURRENT_YO_VERSION}`;
+    sb := `${text_hash}\n${flags_key}\n${cc_key}\n${CURRENT_YO_VERSION}`;
     (si : usize) = usize(0);
     while(si < sb.len(), {
       stamp_src.push(match(sb.get_byte(si), .Some(x) => x, .None => u8(0)));
@@ -4092,7 +4534,7 @@ _compile_chunks_parallel :: (
         seq = seq.arg(cf.as_str());
         seq = seq.arg("-o");
         seq = seq.arg(obj.as_str());
-        sst := try(io.await(seq.status(io)));
+        sst := try(_run_c_compiler(&seq, ffi_checks, false, io));
         if(sst.raw != i32(0), {
           return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${sst.code().unwrap_or(i32(-1)).to_string()}) on ${cf}`))))
         });
@@ -4120,7 +4562,7 @@ _compile_chunks_parallel :: (
       try(io.await(write_string(Path.new(script_path.as_str()), script.as_str(), io)));
       mut(shcmd) := Command.new("sh");
       shcmd = shcmd.arg(script_path.as_str());
-      shst := try(io.await(shcmd.status(io)));
+      shst := try(_run_c_compiler(&shcmd, ffi_checks, false, io));
       if(shst.raw != i32(0), {
         return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${shst.code().unwrap_or(i32(-1)).to_string()}) compiling chunks — see ${script_path}`))))
       });
@@ -4509,18 +4951,26 @@ CcPlan :: struct(
   /// (`_chunk_jobs_for_memory`); an explicit `--jobs` is kept as given.
   chunk_max_bytes : usize,
   jobs_memory_capped : bool,
-  /// [`--line-directives`] Capture the link/compile leg's stderr instead of
-  /// letting it stream, so a failure can be re-rendered as structured
-  /// diagnostics (the `#line` directives make the C compiler report `.yo`
-  /// positions). Set for the whole plan because the exec handoff
+  /// [`--line-directives`] Render a failure of the link/compile leg as
+  /// structured diagnostics (the `#line` directives make the C compiler
+  /// report `.yo` positions). Set for the whole plan because the exec handoff
   /// (`__cc-plan`) re-runs it in a fresh image.
   capture_cc : bool,
+  /// The E0638 of each header checker in the emitted C, in checker order
+  /// (`get_ffi_check_errors`): what `_run_c_compiler` reports when the C
+  /// compiler refuses one.
+  ffi_checks : ArrayList(Diagnostic),
   /// [`-v/--verbose`] Print every C-compiler invocation ("Compiling with: …")
   /// before it runs, so a flag's presence in the argv (a sanitizer, an
   /// include path) is assertable from any log. Serialized like `capture_cc`:
   /// the exec-handoff child re-runs the plan in a fresh image where the CLI
   /// flag is gone.
   verbose : bool,
+  /// EXE / CHUNKED, when a module links the bundled mimalloc: the source as
+  /// `argv` names it, and the flags its object is compiled with
+  /// (`_mimalloc_object`). Empty otherwise.
+  mimalloc_source : String,
+  mimalloc_flags : ArrayList(String),
   /// STATIC_LIB: the object `argv` writes and the archive it goes into.
   obj_path : String,
   ar_out : String
@@ -4542,7 +4992,10 @@ _new_cc_plan :: (fn(mode : u8, cc : &String, c_path : &String, output : &String)
     chunk_max_bytes : usize(0),
     jobs_memory_capped : false,
     capture_cc : false,
+    ffi_checks : get_ffi_check_errors(),
     verbose : false,
+    mimalloc_source : String.new(),
+    mimalloc_flags : ArrayList(String).new(),
     obj_path : String.new(),
     ar_out : String.new()
   )
@@ -4588,6 +5041,33 @@ _cc_plan_push_list :: (fn(out : &mut String, key : &(str, static), items : &Arra
     i = (i + usize(1));
   });
 });
+/// One header checker's E0638 as a plan value: its fields split by tabs, the
+/// source line (the only one that may hold a tab) last.
+_ffi_check_serialize :: (fn(d : &Diagnostic, ensures(text.ends_with(&d.source_line))) -> (text : String))(
+  `${d.code.clone().unwrap_or(String.new())}\t${d.span.row.to_string()}\t${d.span.col.to_string()}\t${d.span.len.to_string()}\t${d.span.path}\t${d.message}\t${d.help.clone().unwrap_or(String.new())}\t${d.source_line}`
+);
+_ffi_check_parse :: (fn(text : &String, ensures(refusal.code.is_some() && text.ends_with(&refusal.source_line))) -> (refusal : Diagnostic))({
+  parts := text.split("\t").map(piece => piece.to_string()).collect(ArrayList(String));
+  source_line := parts(usize(7)).clone();
+  (i : usize) = usize(8);
+  while(i < parts.len(), i = (i + usize(1)), {
+    source_line.push_str("\t");
+    source_line.push_str(parts(i).as_str());
+  });
+  Diagnostic(
+    code : Option(String).Some(parts(usize(0)).clone()),
+    severity : Severity.Error,
+    message : parts(usize(5)).clone(),
+    span : Span(
+      path : parts(usize(4)).clone(),
+      row : usize(parts(usize(1)).parse(u64).unwrap_or(u64(0))),
+      col : usize(parts(usize(2)).parse(u64).unwrap_or(u64(0))),
+      len : usize(parts(usize(3)).parse(u64).unwrap_or(u64(0)))
+    ),
+    source_line : source_line,
+    help : Option(String).Some(parts(usize(6)).clone())
+  )
+});
 /// Serialize a plan: a version line, then one `<key> <escaped value>` line per
 /// scalar and per list item.
 _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
@@ -4601,16 +5081,25 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
   out.push_str(`cc ${_cc_plan_escape(&plan.cc)}\n`.as_str());
   out.push_str(`c_path ${_cc_plan_escape(&plan.c_path)}\n`.as_str());
   out.push_str(`output ${_cc_plan_escape(&plan.output)}\n`.as_str());
+  out.push_str(`mimalloc_source ${_cc_plan_escape(&plan.mimalloc_source)}\n`.as_str());
   out.push_str(`obj_path ${_cc_plan_escape(&plan.obj_path)}\n`.as_str());
   out.push_str(`ar_out ${_cc_plan_escape(&plan.ar_out)}\n`.as_str());
   _cc_plan_push_list(&mut out, "argv", &plan.argv);
+  _cc_plan_push_list(&mut out, "mimalloc_flag", &plan.mimalloc_flags);
   _cc_plan_push_list(&mut out, "chunk_flag", &plan.chunk_flags);
   _cc_plan_push_list(&mut out, "chunk_file", &plan.chunk_files);
   _cc_plan_push_list(&mut out, "chunk_hash", &plan.chunk_hashes);
+  checks := ArrayList(String).new();
+  (fi : usize) = usize(0);
+  while(fi < plan.ffi_checks.len(), fi = (fi + usize(1)), {
+    checks.push(_ffi_check_serialize(&plan.ffi_checks(fi)));
+  });
+  _cc_plan_push_list(&mut out, "ffi_check", &checks);
   out
 });
 _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
   plan := _new_cc_plan(_CC_PLAN_EXE, String.new(), String.new(), String.new());
+  plan.ffi_checks = ArrayList(Diagnostic).new();
   lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   if(match(lines.get(usize(0)).cloned(), .Some(l) => (l != "yo-cc-plan 1"), .None => true), {
     return(.Err(dyn(Box.new(String.from("compile: not a yo-cc-plan 1 file")))));
@@ -4652,6 +5141,12 @@ _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
           (key == "output") => {
             plan.output = val;
           },
+          (key == "mimalloc_source") => {
+            plan.mimalloc_source = val;
+          },
+          (key == "mimalloc_flag") => {
+            plan.mimalloc_flags.push(val);
+          },
           (key == "obj_path") => {
             plan.obj_path = val;
           },
@@ -4669,6 +5164,9 @@ _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
           },
           (key == "chunk_hash") => {
             plan.chunk_hashes.push(val);
+          },
+          (key == "ffi_check") => {
+            plan.ffi_checks.push(_ffi_check_parse(&val));
           },
           true => {
             return(.Err(dyn(Box.new(`compile: unknown yo-cc-plan key "${key}"`))));
@@ -4942,6 +5440,116 @@ _report_captured_cc_stderr :: (fn(captured_err : &ArrayList(u8)) -> unit)({
     emit_rendered_text(render_diagnostics_for_mode(&diags));
   });
 });
+/// The index in the name of the header checker (`__yo_ffi_chk_<i>_<name>`)
+/// that `line` mentions.
+_ffi_checker_index :: (fn(line : &String, ensures(index.is_none() || line.contains("__yo_ffi_chk_"))) -> (index : Option(usize)))({
+  marker := String.from("__yo_ffi_chk_");
+  at := match(line.find(marker.clone()), .Some(i) => (i + marker.len()), .None => return(Option(usize).None));
+  (end : usize) = at;
+  while((end < line.len()) && (line.byte_at(end) >= u8(48)) && (line.byte_at(end) <= u8(57)), {
+    end = (end + usize(1));
+  });
+  match(line.substring(at, end).parse(u64).ok(), .Some(n) => Option(usize).Some(usize(n)), .None => Option(usize).None)
+});
+/// The header checkers a failed C compile refused (VERDICTS-121 Q4): the
+/// E0638 of each, at the Yo declaration, followed by a note per sentence of
+/// the C compiler. clang and the compilers built on it name the checker in
+/// the excerpt under the error; gcc names it in the `In function '…':` line
+/// above. Empty when the C failed for another reason.
+_ffi_check_failures :: (
+  fn(cc_stderr : &String, ffi_checks : &ArrayList(Diagnostic), ensures(!ffi_checks.is_empty() || errors.is_empty())) -> (errors : ArrayList(Diagnostic))
+)({
+  sentences := ArrayList(ArrayList(String)).new();
+  (fi : usize) = usize(0);
+  while(fi < ffi_checks.len(), fi = (fi + usize(1)), {
+    sentences.push(ArrayList(String).new());
+  });
+  lines := cc_stderr.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
+  // gcc's current function, and the error whose excerpt is being read.
+  (in_checker : Option(usize)) = Option(usize).None;
+  (pending : Option(String)) = Option(String).None;
+  (li : usize) = usize(0);
+  while(li < lines.len(), li = (li + usize(1)), {
+    // A C compiler on Windows ends its lines with CRLF.
+    line := lines(li).trim_end().to_string();
+    index := _ffi_checker_index(&line);
+    (refused : Option(usize)) = Option(usize).None;
+    match(
+      _parse_cc_diagnostic_line(&line),
+      .Some(d) => {
+        pending = match(d.severity, .Error => Option(String).Some(d.message.clone()), _ => Option(String).None);
+        refused = in_checker;
+      },
+      .None => cond(
+        (line.contains(": In function ") || line.contains(": At top level:")) => {
+          in_checker = index;
+        },
+        true => {
+          refused = index;
+        }
+      )
+    );
+    match(
+      refused,
+      .Some(k) => match(
+        pending.take(),
+        .Some(message) => if(k < sentences.len(), {
+          // The flag that makes it an error is the checker's own.
+          said := match(message.rfind(" [-W"), .Some(at) => message.substring(usize(0), at), .None => message);
+          if(!sentences(k).contains(&said), {
+            sentences(k).push(said);
+          });
+        }),
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  errors := ArrayList(Diagnostic).new();
+  (ci : usize) = usize(0);
+  while(ci < ffi_checks.len(), ci = (ci + usize(1)), {
+    if(!sentences(ci).is_empty(), {
+      errors.push(ffi_checks(ci).clone());
+      (si : usize) = usize(0);
+      while(si < sentences(ci).len(), si = (si + usize(1)), {
+        errors.push(Diagnostic(code : Option(String).None, severity : Severity.Note, message : `the C compiler says: ${sentences(ci)(si)}`, span : ffi_checks(ci).span.clone(), source_line : String.new()));
+      });
+    });
+  });
+  errors
+});
+/// Run a C-compiler command and give its status. Its stderr is captured: when
+/// it refuses a header checker, the error is that declaration's E0638 and no
+/// generated C is shown; otherwise the output is printed as it was written,
+/// or, with `mapped` (`--line-directives`), a failure's is rendered as
+/// diagnostics.
+_run_c_compiler :: (
+  fn(
+    cmd : &Command,
+    ffi_checks : &ArrayList(Diagnostic),
+    mapped : bool,
+    io : Io,
+    ensures(match(&run, .Ok(status) => (status.success() || (status.raw != i32(0))), .Err(_) => true))
+  ) -> (run : Result(ExitStatus, AnyError))
+)({
+  out := try(io.await(cmd.output(io)));
+  failed := (out.status.raw != i32(0));
+  if(failed, {
+    errors := _ffi_check_failures(&String.from_bytes(out.stderr.clone()), ffi_checks);
+    if(!errors.is_empty(), {
+      return(.Err(dyn(Box.new(yo_error_from_diagnostics(&errors)))));
+    });
+  });
+  if(out.stdout.len() > usize(0), {
+    print(String.from_bytes(out.stdout.clone()));
+  });
+  cond(
+    (failed && mapped) => _report_captured_cc_stderr(&out.stderr),
+    (out.stderr.len() > usize(0)) => eprint(String.from_bytes(out.stderr.clone())),
+    true => ()
+  );
+  .Ok(out.status)
+});
 /// Run a plan: the C-compiler half of `run_compile`, unchanged in behaviour
 /// wherever it runs.
 _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
@@ -4950,7 +5558,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     if(plan.verbose, {
       _print_cc_argv(cc.clone(), &plan.argv);
     });
-    cst := try(io.await(_cc_command(cc.clone(), &plan.argv).status(io)));
+    cst := try(_run_c_compiler(&_cc_command(cc.clone(), &plan.argv), &plan.ffi_checks, false, io));
     if(cst.raw != i32(0), {
       return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${cst.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))))
     });
@@ -4971,6 +5579,23 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     });
     return(.Ok(()))
   });
+  // The bundled mimalloc: its object from the cache stands where `argv` names
+  // the source. Without an object the link line compiles the source.
+  argv := plan.argv.clone();
+  if((plan.mimalloc_source.len() > usize(0)) && !_object_cache_off(), {
+    prof_mim_t0 := Instant.now();
+    match(
+      try(_mimalloc_object(plan, io)),
+      .Some(obj) => {
+        argv = ArrayList(String).new();
+        for(&plan.argv, a => {
+          argv.push(if(a.* == plan.mimalloc_source, obj.clone(), a.clone()));
+        });
+      },
+      .None => ()
+    );
+    profile_record_phase(String.from("mimalloc object"), prof_mim_t0.elapsed().as_nanos());
+  });
   chunked := (plan.mode == _CC_PLAN_CHUNKED);
   chunk_jobs := if(plan.jobs_memory_capped, _chunk_jobs_for_memory(plan.jobs, plan.chunk_max_bytes), plan.jobs);
   (chunk_used_cache : bool) = false;
@@ -4990,6 +5615,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
         false,
         &mut chunk_hits,
         plan.verbose,
+        &plan.ffi_checks,
         io
       )
     );
@@ -4997,29 +5623,10 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     chunk_used_cache = match(chunk_hits.get(usize(0)).copied(), .Some(h) => (h > usize(0)), .None => false);
   });
   prof_link_t0 := Instant.now();
-  // [`--line-directives`] capture the leg's stderr so a failure re-renders as
-  // structured diagnostics (`_report_captured_cc_stderr`); a success keeps C
-  // warnings visible by printing what was captured.
-  (link_st : ExitStatus) = ExitStatus(raw : i32(0));
   if(plan.verbose, {
-    _print_cc_argv(cc.clone(), &plan.argv);
+    _print_cc_argv(cc.clone(), &argv);
   });
-  if(plan.capture_cc, {
-    cap := try(io.await(_cc_command(cc.clone(), &plan.argv).output(io)));
-    link_st = cap.status;
-    if(link_st.raw != i32(0), {
-      _report_captured_cc_stderr(cap.stderr.clone());
-    }, {
-      if(cap.stderr.len() > usize(0), {
-        emit_chatter(String.from_bytes(cap.stderr.clone()));
-      });
-      if(cap.stdout.len() > usize(0), {
-        print(String.from_bytes(cap.stdout.clone()));
-      });
-    });
-  }, {
-    link_st = try(io.await(_cc_command(cc.clone(), &plan.argv).status(io)));
-  });
+  link_st := try(_run_c_compiler(&_cc_command(cc.clone(), &argv), &plan.ffi_checks, plan.capture_cc, io));
   profile_record_phase(
     if(chunked, String.from("link"), String.from("cc compile+link")),
     prof_link_t0.elapsed().as_nanos()
@@ -5044,13 +5651,14 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
           true,
           &mut retry_hits,
           plan.verbose,
+          &plan.ffi_checks,
           io
         )
       );
       if(plan.verbose, {
-        _print_cc_argv(cc.clone(), &plan.argv);
+        _print_cc_argv(cc.clone(), &argv);
       });
-      st2 := try(io.await(_cc_command(cc.clone(), &plan.argv).status(io)));
+      st2 := try(_run_c_compiler(&_cc_command(cc.clone(), &argv), &plan.ffi_checks, false, io));
       if(st2.raw != i32(0), {
         return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${st2.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))));
       });
@@ -5084,6 +5692,11 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
         exec_cstrs.push(exe.to_string().to_cstr());
         exec_cstrs.push(String.from("__cc-plan").to_cstr());
         exec_cstrs.push(plan_path.to_cstr());
+        // The two global flags that decide how a refusal of the C is rendered.
+        exec_cstrs.push(String.from("--error-format").to_cstr());
+        exec_cstrs.push(error_format().to_cstr());
+        exec_cstrs.push(String.from("--color").to_cstr());
+        exec_cstrs.push(String.from(if(color_enabled(), "always", "never")).to_cstr());
         _exec_argv(&exec_cstrs);
       },
       // No executable path to re-exec: keep the step in this process.
@@ -6203,6 +6816,12 @@ run_compile :: (
   // -fwrapv: define signed overflow as two's-complement wrap (MEMORY_SAFETY.md
   // Limitation #6); without it the optimizer may exploit overflow-UB.
   cmd.arg("-fwrapv");
+  // -ffp-contract=off: each float operator rounds once, on every target. By
+  // default clang fuses `(a * b) + c` written as one C expression into one
+  // rounding where the target has FMA (arm64, `-mfma`), so a result depended on
+  // the target and on where codegen puts a temporary. `mul_add` is the fused form
+  // (issues/fixed/2026-12-25-a-float-result-depends-on-the-c-compilers-contraction.md).
+  cmd.arg("-ffp-contract=off");
   // Inline assembly with intel_syntax needs the C compiler in Intel mode
   // (skipped for wasm targets).
   if(get_needs_intel_asm_syntax() && !is_target_wasm(&target), {
@@ -6562,6 +7181,17 @@ run_compile :: (
     try(_finish_cc_plan(&lib_plan, profile_json.clone(), io));
     return(.Ok(()))
   });
+  // The flags of the bundled mimalloc's own object: everything recorded so
+  // far but the source itself and what only the linker reads.
+  mimalloc_source := match(link_only_sources.get(usize(0)).cloned(), .Some(src) => src, .None => String.new());
+  mimalloc_flags := ArrayList(String).new();
+  if(mimalloc_source.len() > usize(0), {
+    for(&cmd.recorded, a => {
+      if((a.* != mimalloc_source) && !_is_link_only_flag(a), {
+        mimalloc_flags.push(a.clone());
+      });
+    });
+  });
   // The OpenSSL probe's INCLUDE flags must precede the chunk compiles below —
   // a chunk that pulls `openssl/ssl.h` is compiled with `cmd.recorded` as it
   // stands here, and the probe used to run only for the link step, so
@@ -6688,6 +7318,8 @@ run_compile :: (
   plan.jobs_memory_capped = jobs_defaulted;
   plan.capture_cc = line_directives;
   plan.verbose = verbose;
+  plan.mimalloc_source = mimalloc_source;
+  plan.mimalloc_flags = mimalloc_flags;
   try(_finish_cc_plan(&plan, profile_json.clone(), io));
   .Ok(())
 });
@@ -7210,6 +7842,20 @@ _current_rss_mb_windows :: (fn() -> usize)({
     .None => usize(0)
   )
 });
+/// The environment block a child or a new image inherits. Apple's <unistd.h>
+/// does not declare `environ`.
+_environ_block :: (fn(ensures(cond((platform == Platform.Macos) => true, true => (block == (*void)(environ))))) -> (block : *void))(
+  (*void)(
+    cond(
+      (platform == Platform.Macos) => {
+        { _NSGetEnviron } :: import("std/libc/darwin");
+        // SAFETY: the C library returns the address of its environment pointer.
+        unsafe(_NSGetEnviron().*)
+      },
+      true => environ
+    )
+  )
+);
 /// §7 item 4: replace THIS process's image with `argv` via execve — the
 /// clean generation boundary (a waiting parent RETAINS its evaluator
 /// universe; only a fresh image releases it). Same pid, stdio inherited,
@@ -7241,7 +7887,7 @@ _exec_argv :: (fn(exec_cstrs : &ArrayList(ArrayList(u8))) -> unit)({
       // is a hard -Werror there, while `void*` converts to any object
       // pointer implicitly on every platform
       // (issues/fixed/windows-ucrt-execve-const-qualifiers-break-self-build.md).
-      status := unsafe(execve((*char)(prog), (*void)(exec_buf), (*void)(environ)));
+      status := unsafe(execve((*char)(prog), (*void)(exec_buf), _environ_block()));
       eprintln(`exec-restart: execve failed rc=${status.to_string()} — exiting instead`);
       unsafe(exit(int(1)));
     },
@@ -7584,7 +8230,7 @@ _run_test_posix :: (
     posix_spawn_file_actions_init : (fn(actions : *void) -> int),
     posix_spawn_file_actions_destroy : (fn(actions : *void) -> int),
     posix_spawn_file_actions_adddup2 : (fn(actions : *void, fd : int, new_fd : int) -> int),
-    posix_spawn_file_actions_addopen : (fn(actions : *void, fd : int, path : *char, flags : int, mode : int) -> int),
+    posix_spawn_file_actions_addopen : (fn(actions : *void, fd : int, path : *char, flags : int, mode : u16) -> int),
     posix_spawnattr_init : (fn(attr : *void) -> int),
     posix_spawnattr_destroy : (fn(attr : *void) -> int),
     posix_spawnattr_setflags : (fn(attr : *void, flags : i16) -> int),
@@ -7654,7 +8300,7 @@ _run_test_posix :: (
   // a test gets /dev/null there, and keeps a piped or redirected stdin.
   dev_null := String.from("/dev/null").to_cstr();
   if(is_terminal(&Stream.Stdin), {
-    _f1 := unsafe(posix_spawn_file_actions_addopen(actions, int(0), (*char)(dev_null.ptr().unwrap()), int(0), int(0)));
+    _f1 := unsafe(posix_spawn_file_actions_addopen(actions, int(0), (*char)(dev_null.ptr().unwrap()), int(0), u16(0)));
   });
   _f2 := unsafe(posix_spawn_file_actions_adddup2(actions, int(fds(usize(1))), int(1)));
   _f3 := unsafe(posix_spawn_file_actions_adddup2(actions, int(fds(usize(3))), int(2)));
@@ -7672,7 +8318,7 @@ _run_test_posix :: (
       actions,
       attr,
       (*void)(argv.ptr().unwrap()),
-      (*void)(environ)
+      _environ_block()
     )
   );
   _f4 := unsafe(posix_spawn_file_actions_destroy(actions));
@@ -10415,8 +11061,8 @@ run_cache :: (
   .Ok(())
 });
 /// `yo cache clean`: remove the dependency store — `store/`, `git/`, `index/`,
-/// the store lock and the projects registry — and nothing else; `versions/`
-/// belongs to `yo version clean`.
+/// the store lock and the projects registry — and the compiled objects in
+/// `objects/`, and nothing else; `versions/` belongs to `yo version clean`.
 _cache_clean :: (
   fn(
     cache_dir : &String,
@@ -10433,6 +11079,7 @@ _cache_clean :: (
   dirs.push(cache_dir.concat("/store"));
   dirs.push(get_git_mirrors_dir(cache_dir.clone()));
   dirs.push(get_index_dir(cache_dir.clone()));
+  dirs.push(get_objects_dir(cache_dir.clone()));
   (i : usize) = usize(0);
   while(i < dirs.len(), {
     d := dirs(i).clone();
@@ -10455,11 +11102,11 @@ _cache_clean :: (
       try(io.await(remove_file(Path.new(f.as_str()), io)));
     });
   });
-  println(`Removed the dependency store under ${cache_dir} (store/, git/, index/). versions/ is kept — 'yo version clean' removes it.`);
+  println(`Removed the dependency store under ${cache_dir} (store/, git/, index/) and objects/. versions/ is kept — 'yo version clean' removes it.`);
   .Ok(())
 });
 /// `yo cache gc`: drop every store tree, mirror and tag list no recorded
-/// project's `yo.lock` references.
+/// project's `yo.lock` references, and the caches a command rebuilds.
 _cache_gc :: (
   fn(
     cache_dir : &String,
@@ -10481,7 +11128,7 @@ _cache_gc :: (
   context_keep.push(try(context_tree_key(resolve_std_path(), String.new(), io)));
   report := try(io.await(gc_store(cache_dir.clone(), &context_keep, io)));
   context_unlock(&ctx_lock);
-  println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
+  println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es), ${report.objects_removed.to_string()} compiled object(s); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
   .Ok(())
 });
 /// Run the `add` subcommand — declare a dependency in `yo.toml`, resolve and
@@ -12447,6 +13094,19 @@ Options:
                             ensures(a), ensures(b). A message stays with
                             its condition. Reads tokens only, so a file
                             that does not evaluate is rewritten too
+  --spec-baseline           Write the spec-baseline.tsv of the package the
+                            path is in, the file that turns on the
+                            written-spec rule (E0953). No file yet: list
+                            every function that has no written spec. A file:
+                            remove the lines that name no such function; a
+                            line is never added
+  --rest-patterns           Write .V(..) for a variant pattern whose
+                            sub-patterns are all _, two or more, so a new
+                            field of V leaves it compiling. .V(_), a
+                            pattern that names or binds a field, and one
+                            with a comment inside (which is reported) stay.
+                            Evaluates nothing, so a file that does not
+                            evaluate is rewritten too
   --target <triple>         Evaluate for this target, as compile --target
                             does, so the target's platform arms are
                             repaired (default: the host)
@@ -12459,7 +13119,9 @@ Examples:
   $ yo fix ./src --generic-bounds
   $ yo fix . --sink
   $ yo fix ./tests --loop-clauses
-  $ yo fix . --one-clause`,
+  $ yo fix . --one-clause
+  $ yo fix . --spec-baseline
+  $ yo fix ./src --rest-patterns`,
         `用法：yo fix <file-or-dir>... [options]
 
 应用编译器已经算出的机械修复。只有当恰好存在唯一一种修改能修复该诊断时，
@@ -12499,6 +13161,15 @@ Examples:
                             duck 的每一项各写一个子句：ensures(a, b) 变为
                             ensures(a), ensures(b)。消息留在它的条件旁。只读取
                             词法单元，因此不能求值的文件也会被改写
+  --spec-baseline           写出该路径所在包的 spec-baseline.tsv，即开启书面
+                            规约检查（E0953）的文件。尚无该文件：列出每个
+                            没有书面规约的函数。已有该文件：删除不指向这类
+                            函数的行；从不添加行
+  --rest-patterns           子模式全是 _ 且不少于两个的变体模式写成
+                            .V(..)，这样 V 增加字段后仍能编译。.V(_)、
+                            指名或绑定了字段的模式，以及内部带注释的模式
+                            （会报告）保持原样。不做任何求值，因此不能求值
+                            的文件也会被改写
   --target <triple>         按该目标求值（同 compile --target），从而修复
                             该目标的平台分支（默认：宿主平台）
   --std-path <dir>          覆盖 std 库目录
@@ -12510,7 +13181,9 @@ Examples:
   $ yo fix ./src --generic-bounds
   $ yo fix . --sink
   $ yo fix ./tests --loop-clauses
-  $ yo fix . --one-clause`
+  $ yo fix . --one-clause
+  $ yo fix . --spec-baseline
+  $ yo fix ./src --rest-patterns`
       )
     ),
     "check" => Option(String).Some(
@@ -12816,9 +13489,11 @@ Manage the global dependency store (~/.cache/yo: store/, git/, index/).
 Actions:
   path                      Print the global cache directory
   clean                     Remove the dependency store (every package tree,
-                            mirror and tag list); cached Yo versions are kept
+                            mirror and tag list) and the compiled objects;
+                            cached Yo versions are kept
   gc                        Remove the trees, mirrors and tag lists no recorded
-                            project's yo.lock references
+                            project's yo.lock references, and the compiled
+                            objects
 
 Examples:
   $ yo cache path
@@ -12830,8 +13505,8 @@ Examples:
 
 动作：
   path                      打印全局缓存目录
-  clean                     删除依赖存储（所有包树、镜像和标签列表）；已缓存的 Yo 版本保留
-  gc                        删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表
+  clean                     删除依赖存储（所有包树、镜像和标签列表）和已编译的目标文件；已缓存的 Yo 版本保留
+  gc                        删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表，以及已编译的目标文件
 
 示例：
   $ yo cache path

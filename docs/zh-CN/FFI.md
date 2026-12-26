@@ -96,10 +96,48 @@ fcntl :: import("std/libc/fcntl"); // fcntl.open、fcntl.O_RDONLY
 
 如果你只是要把自己分配的缓冲区（例如按结构体大小开的 `ArrayList(u64)`）交给 C 函数，把参数
 拼写为 `*void`，并用 `(*void)(ptr)` 转换缓冲区指针：C 会把 `void *` 隐式转换为任意对象指针。
-不要把它拼写成缓冲区元素类型的指针。Yo 不会为 `c_include` 函数生成自己的原型——头文件里的
-原型是唯一的——所以与头文件不一致的参数类型在调用处就是不兼容的指针类型，C 编译步骤会在
-所有平台上用 `-Werror=incompatible-pointer-types` 拒绝它。用 `c_type` 拼写采纳 Yo 结构体（`Point : c_type("struct point")`，其中
+不要把它拼写成缓冲区元素类型的指针：指向的类型与头文件不同的指针会被拒绝（见下一节）。用 `c_type` 拼写采纳 Yo 结构体（`Point : c_type("struct point")`，其中
 `Point` 是一个 Yo `struct`）会把该 Yo 类型降低为该拼写。
+
+## 头文件检查声明
+
+Yo 不会为 `c_include` 成员生成自己的原型：头文件里的原型是唯一的。C 编译器会用它检查程序
+用到的每个声明，与头文件不一致的声明是错误 E0638，位置就在声明所在的行：
+
+```yo ignore
+{ abs : c_abs } :: c_include("<stdlib.h>", abs : (fn(x : f64) -> f64));
+//                                         ^^^ error[E0638]: the function `abs` is not declared as <stdlib.h> declares it
+//                                             note: the C compiler says: implicit conversion turns floating-point number into integer: 'double' to 'int'
+```
+
+规则是**值在传递时保持不变**，而不是类型完全相同：
+
+| 声明的成员 | 检查什么 |
+| --- | --- |
+| 函数 | 参数个数（可变参数函数的固定参数）、每个传入 C 的参数、从 C 传出的结果 |
+| 全局量或常量（`EOF : int`） | 从 C 传出的值 |
+| 由 `Name : Type` 采纳的 Yo 结构体 | 每个字段，双向；数组字段检查元素类型和大小 |
+
+- 更宽的结果可以通过：C 的 `int` 声明为 `i64` 或 `f64`。`-> unit` 可以用于任何结果；`bool` 可以
+  用于 `int`，读取的是 C 的真假值。
+- 更窄的结果（`size_t` 声明为 `i32`）、改变的符号性（`ssize_t` 声明为 `usize`）以及给整数参数用
+  浮点类型都会被拒绝。
+- 指针必须指向兼容的类型；所指类型上的 `const` 等限定符被忽略，因此 `const char *` 声明为 `*char`
+  可以通过。函数指针必须完全匹配，而接受 `const` 指针的 C 回调（如 `qsort` 的）没有 Yo 写法：
+  绑定你自己头文件中的一个包装函数，让它的回调接受 `void *`。
+- 头文件要求为常量的参数（例如 intrinsic 的立即数操作数）写作 `comptime(name) : T`：
+
+  ```yo
+  { _mm_shuffle_epi32 } :: c_include(
+    "<emmintrin.h>",
+    __m128i : Type,
+    _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
+  );
+  ```
+
+检查在 C 编译器运行的地方进行，即 `yo compile`、`yo build` 和 `yo test`；`yo check` 从不打开头文件。
+未使用的声明不受检查。不透明的 `Name : Type` 和 `c_type` 拼写没有值可检查。`extern("c", ...)`
+没有头文件，因此没有任何东西检查它：它的类型由作者负责。
 
 ## 字符串字面量与 C 字符串
 
@@ -197,6 +235,11 @@ test("Pointer arithmetic", {
 - `p.sub(n)` ：后退 `n` 个元素
 - `p.offset_from(q)` ：带符号的元素距离（`isize`）
 
+在每个目标平台上，一个元素都是 `size_of(T)` 个字节：
+
+- 指向类型的大小为 0 时（例如 `*unit`），`add` 和 `sub` 返回原指针（计数仍会求值），`offset_from` 会 panic，因为没有任何元素个数能分隔两个地址。
+- `*void`、指向不透明 extern 类型的指针（`c_include` 中的 `FILE : Type`）以及指向非定长类型的指针（`*[T]`、`*str`）没有可用来计数的大小：三个方法都是编译期错误（E0639）。先转换：`(*u8)(p).add(n)` 以字节计数。
+
 比较（普通运算符，经由 `*(T)` 上的 `Eq`/`Ord` impl，安全）：
 
 - `==` / `!=` ：地址相等 / 不等
@@ -286,9 +329,9 @@ write_and_read :: (fn(p : *i32, v : i32) -> i32)(
 
 **不需要包装的操作**：书写指针类型、存储和返回指针、指针比较（`<`、`==` 等）、指针类型转换（`(*u8)(p)`）。
 
-不安全表面是可 grep 的：每个 `unsafe(` token 都标记了一处原始内存操作。没有包住任何原始操作的 `unsafe(...)` 是错误（E1002）。文件顶部的 `pragma(Pragma.AllowUnsafe);` 仍被接受，但不起任何作用。
+不安全表面是可 grep 的：每个 `unsafe(` token 都标记了一处原始内存操作。没有包住任何原始操作的 `unsafe(...)` 是错误（E1002）。
 
-如需一目了然地审计，运行 `yo unsafe-report`（或 `yo unsafe-report ./std` 仅扫描标准库）。它列出每一处 `unsafe(...)` 站点、`asm(...)` 块、`extern(...)` 声明以及声明 pragma 的文件，带 `file:line:col` 跳转格式以方便编辑器查看。`--json` 标志输出机器可读格式，便于 CI 集成。路径下没有 `.yo` 文件是错误（退出码 1），而不是一份“0 处”的干净报告；`yo public-safe-report` 同样如此。
+如需一目了然地审计，运行 `yo unsafe-report`（或 `yo unsafe-report ./std` 仅扫描标准库）。它列出每一处 `unsafe(...)` 站点、`asm(...)` 块和 `extern(...)` 声明，带 `file:line:col` 跳转格式以方便编辑器查看。`--json` 标志输出机器可读格式，便于 CI 集成。路径下没有 `.yo` 文件是错误（退出码 1），而不是一份“0 处”的干净报告；`yo public-safe-report` 同样如此。
 
 ```yo ignore
 main :: (fn() -> unit)({

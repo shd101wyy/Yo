@@ -9,10 +9,9 @@
 //! `struct stat` is not bound at all, because its layout is per-OS and
 //! per-`_FILE_OFFSET_BITS` — so a caller here cannot read the result
 //! portably and should be using `std/fs/metadata` instead. `mode_t` is
-//! opaque for the same reason, while `chmod`'s mode is bound as `u32`.
+//! opaque for the same reason, while `chmod`'s mode is bound as `u16`.
 //! Freezing would require a portable stat buffer, which is what `std/fs`
 //! provides in Yo.
-pragma(Pragma.AllowUnsafe);
 c_include(
   "<sys/stat.h>",
   // Types
@@ -30,74 +29,81 @@ c_include(
   lstat :
     (fn(pathname : *char, statbuf : *void) -> int),
   // Directory creation
+  // A mode is bound as `u16` here and below, not as the opaque
+  // `mode_t : Type`: an opaque extern type has NO Yo-side constructor
+  // (`mode_t(384)` is a SomeT-callee error), so a caller could never produce a
+  // value for it, and Windows has no `mode_t`. `u16` keeps its value in every
+  // platform's mode type (16 bits on macOS, `int` on Windows, 32 bits
+  // elsewhere) and holds every permission and file type bit.
   mkdir :
-    (fn(pathname : *char, mode : &mode_t) -> int),
-  // File mode operations. The mode parameter is bound as `u32`, not the
-  // opaque `mode_t : Type`: an opaque extern type has NO Yo-side
-  // constructor (`mode_t(384)` is a SomeT-callee error), so a caller could
-  // never produce a value for it — C implicitly converts the integer.
+    // The Windows CRT's takes no mode.
+    cond(
+      (__yo_process_platform() == "windows") => (fn(pathname : *char) -> int),
+      true => (fn(pathname : *char, mode : u16) -> int)
+    ),
+  // File mode operations
   chmod :
-    (fn(pathname : *char, mode : u32) -> int),
+    (fn(pathname : *char, mode : u16) -> int),
   fchmod :
-    (fn(fd : int, mode : u32) -> int),
+    (fn(fd : int, mode : u16) -> int),
   // File creation mask
   umask :
-    (fn(mask : &mode_t) -> mode_t),
+    (fn(mask : u16) -> cond((__yo_process_platform() == "windows") => int, true => mode_t)),
   // Create special files (POSIX)
   mkfifo :
-    (fn(pathname : *char, mode : &mode_t) -> int),
+    (fn(pathname : *char, mode : u16) -> int),
   // File type macros (applied to st_mode)
   // These are typically implemented as macros, but we expose the constants
-  S_IFMT : mode_t,
+  S_IFMT : u16,
   // Bit mask for the file type bit field
-  S_IFSOCK : mode_t,
+  S_IFSOCK : u16,
   // Socket
-  S_IFLNK : mode_t,
+  S_IFLNK : u16,
   // Symbolic link
-  S_IFREG : mode_t,
+  S_IFREG : u16,
   // Regular file
-  S_IFBLK : mode_t,
+  S_IFBLK : u16,
   // Block device
-  S_IFDIR : mode_t,
+  S_IFDIR : u16,
   // Directory
-  S_IFCHR : mode_t,
+  S_IFCHR : u16,
   // Character device
-  S_IFIFO : mode_t,
+  S_IFIFO : u16,
   // FIFO
   // File mode bits (permissions)
   // Owner permissions
-  S_IRWXU : mode_t,
+  S_IRWXU : u16,
   // Owner has read, write, and execute permission
-  S_IRUSR : mode_t,
+  S_IRUSR : u16,
   // Owner has read permission
-  S_IWUSR : mode_t,
+  S_IWUSR : u16,
   // Owner has write permission
-  S_IXUSR : mode_t,
+  S_IXUSR : u16,
   // Owner has execute permission
   // Group permissions
-  S_IRWXG : mode_t,
+  S_IRWXG : u16,
   // Group has read, write, and execute permission
-  S_IRGRP : mode_t,
+  S_IRGRP : u16,
   // Group has read permission
-  S_IWGRP : mode_t,
+  S_IWGRP : u16,
   // Group has write permission
-  S_IXGRP : mode_t,
+  S_IXGRP : u16,
   // Group has execute permission
   // Others permissions
-  S_IRWXO : mode_t,
+  S_IRWXO : u16,
   // Others have read, write, and execute permission
-  S_IROTH : mode_t,
+  S_IROTH : u16,
   // Others have read permission
-  S_IWOTH : mode_t,
+  S_IWOTH : u16,
   // Others have write permission
-  S_IXOTH : mode_t,
+  S_IXOTH : u16,
   // Others have execute permission
   // Special mode bits
-  S_ISUID : mode_t,
+  S_ISUID : u16,
   // Set-user-ID bit
-  S_ISGID : mode_t,
+  S_ISGID : u16,
   // Set-group-ID bit
-  S_ISVTX : mode_t // Sticky bit
+  S_ISVTX : u16 // Sticky bit
 );
 // Export all sys/stat functionality
 export(

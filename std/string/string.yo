@@ -29,7 +29,6 @@
 //! unstable — the surface is Rust-shaped and settled, and the D12
 //! `parse_*() -> Option(T)` spellings are gone (`s.parse(T)` is the one way),
 //! so no pending deletion blocks it; it awaits a freeze review.
-pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list.yo");
 { rune } :: import("./rune.yo");
 // The shared UTF-8 primitives (std/encoding/utf8) — one decoder for the whole
@@ -521,13 +520,12 @@ impl(
     match(self, String(_bytes : b) => b)
   ),
   /// Get a str view into the string's UTF-8 bytes
-  /// PRIVILEGED raw pointer to the heap buffer for C interop and pragma'd
-  /// std internals — `ArrayList.ptr()`'s shape: `.None` before the first
+  /// The raw pointer to the heap buffer, for C interop and std's own
+  /// internals — `ArrayList.ptr()`'s shape: `.None` before the first
   /// allocation. The POINTER result (not a ptr+len struct) is what gates it:
-  /// a raw pointer value is a compile error in safe code, so a safe file
-  /// cannot hold the buffer at all — a `RawSlice` handout was measured
-  /// passing through safe code and into `random_bytes`, a use-after-free
-  /// WRITE after the string reallocated
+  /// every use of a raw pointer is written inside `unsafe(...)` — a
+  /// `RawSlice` handout was measured passing through safe code and into
+  /// `random_bytes`, a use-after-free WRITE after the string reallocated
   /// (issues/fixed/safe-code-holds-a-use-after-free-through-rawslice.md).
   /// The pointer dangles if the String mutates or dies — callers must not
   /// let it escape the borrow site; pair it with `.len()` at the same
@@ -652,17 +650,11 @@ impl(
   // (Inherent `clone` removed; the Clone trait impl below provides
   // the same semantics via `self : &mut Self` after the Phase D
   // migration. Calling `s.clone()` resolves to the trait method.)
-  /// Get the byte at the given index. Panics if the index is out of
-  /// bounds (mirrors `str`'s byte indexing). Use `len()` for the
-  /// valid range and `bytes()` for sequential iteration.
-  byte_at : (fn(self : &Self, index : usize) -> u8)({
-    b := &self._bytes;
-    match(
-      b.get(index).copied(),
-      .Some(v) => v,
-      .None => __yo_panic("String.byte_at: index out of bounds")
-    )
-  }),
+  /// The byte at `index`, which must be below `len()`. `bytes()` walks them
+  /// all.
+  byte_at : (fn(self : &Self, index : usize, requires(index < self.len(), "String.byte_at: index out of bounds")) -> u8)(
+    self._bytes(index)
+  ),
   /// Owned copy of the bytes in `[start, end)`.
   ///
   /// **BYTE basis** (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4 PR 3 — these were
@@ -753,6 +745,7 @@ impl(
   String,
   Index(Range(usize))(
     Output : str,
+    has_index : (fn(self : &Self, _idx : &Range(usize)) -> bool)(true),
     index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)(
       &self._str_view(r.start, r.end)
     )
@@ -764,6 +757,7 @@ impl(
   String,
   Index(RangeInclusive(usize))(
     Output : str,
+    has_index : (fn(self : &Self, _idx : &RangeInclusive(usize)) -> bool)(true),
     index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)(
       &self._str_view(r.start, r.end + usize(1))
     )
@@ -2805,7 +2799,7 @@ impl(
     _parse_u64_radix_res(s, radix)
   )
 );
-/// Byte index: `s(i)` reads the byte at offset `i` and panics out of bounds,
+/// Byte index: `s(i)` reads the byte at offset `i` and requires `i < len()`,
 /// like `byte_at(i)`. There is deliberately no `IndexMut`: a write through
 /// `s(i)` would reach every string sharing the buffer and could break UTF-8
 /// (issues/fixed/a-string-byte-index-is-a-writable-place.md), so `s(i) = b`
@@ -2814,12 +2808,10 @@ impl(
   String,
   Index(usize)(
     Output : u8,
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < self._bytes.len()),
     index : (fn(self : &Self, idx : usize) -> &Self.Output)({
       b := &self._bytes;
-      if(idx >= b.len(), {
-        __yo_panic("String: byte index out of bounds");
-      });
-      // SAFETY: `idx` is in bounds, so the buffer is allocated, and the
+      // SAFETY: the clause puts `idx` in bounds, so the buffer is allocated, and the
       // list `b` shares it with `self._bytes`, which the `&Self` receiver
       // keeps alive. (A raw step: a match binding is not yet a projection
       // root, plans/archive/VALUES_BY_DEFAULT.md V2b.)

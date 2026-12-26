@@ -37,7 +37,7 @@ env:
   # lockstep by the auto-bump in publish-release below and the consistency
   # guard in test.yml's `changes` job
   # (plans/backlog/SEED_VERSION_AUTOMATION.md).
-  SEED_VERSION: v0.2.93
+  SEED_VERSION: v0.2.94
 
   # apt-get waits on /var/lib/dpkg/lock-frontend FOREVER by default, and the
   # runner images run unattended-upgrades / apt-daily timers in the background.
@@ -797,7 +797,7 @@ jobs:
             echo "::error::pkg-config could not resolve brew openssl@3 — cannot weak-link the bundle"
             exit 1
           fi
-          clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 \
+          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
             "cross/yo-${{ matrix.target }}.c" \
             $SSL_FLAGS \
             -Wl,-weak_library,"$SSL_LIBDIR/libssl.3.dylib" \
@@ -836,7 +836,7 @@ jobs:
           else
             ALLOC_ARGS=()
           fi
-          clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 \
+          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
             --target=${{ matrix.clang_target }} \
             "cross/yo-${{ matrix.target }}.c" "${ALLOC_ARGS[@]}" \
             -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32 \
@@ -881,6 +881,7 @@ jobs:
           cp -R std "$BUNDLE/std"
           # Sibling tests (`std/**/*.test.yo`) are for `yo test ./std`, not for users.
           find "$BUNDLE/std" -name "*.test.yo" -delete
+          bash scripts/lean-slice/check-bundle.sh "$BUNDLE/std"
           # vendor/mimalloc must ship as a SIBLING of std (see the native
           # legs' comment).
           mkdir -p "$BUNDLE/vendor"
@@ -1165,6 +1166,7 @@ jobs:
           cp -R std "$BUNDLE/std"
           # Sibling tests (`std/**/*.test.yo`) are for `yo test ./std`, not for users.
           find "$BUNDLE/std" -name "*.test.yo" -delete
+          bash scripts/lean-slice/check-bundle.sh "$BUNDLE/std"
           # vendor/mimalloc must ship as a SIBLING of std: both compilers
           # resolve it as dirname(std)/vendor, and mimalloc is the DEFAULT
           # allocator, so a bundle without it cannot compile anything.

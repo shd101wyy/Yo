@@ -2,7 +2,6 @@
 //! The Yo AST uses only two node kinds: Atom and FnCall.
 //!
 //! Note: Named `AstExpr`, the compiler's AST node.
-pragma(Pragma.AllowUnsafe);
 { String, StringBuilder } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -259,9 +258,8 @@ BF_YO_STEP_TYPE :: "__yo_step_type";
 /// Phase A of plans/reference/MEMORY_SAFETY.md — the `unsafe(expr)` builtin
 /// marks an expression whose raw-pointer operations are permitted.
 BF_UNSAFE :: "unsafe";
-/// Phase C of plans/reference/MEMORY_SAFETY.md — the `pragma(Pragma.X);`
-/// builtin records a file-level flag (e.g. AllowUnsafe, SkipPrelude,
-/// SkipWasm*). The pre-scan looks for `Pragma.SkipPrelude`
+/// Phase G of plans/reference/MEMORY_SAFETY.md — the `pragma(Pragma.X);`
+/// builtin records a file-level flag (e.g. SkipPrelude, SkipWasm*). The pre-scan looks for `Pragma.SkipPrelude`
 /// before the prelude loads.
 BF_PRAGMA :: "pragma";
 /// `__yo_drop(name)`: the drop the compiler schedules where an owner's life
@@ -581,8 +579,8 @@ BK_REF :: "ref";
 /// The private heap-cell primitives (plans/archive/VALUES_BY_DEFAULT.md §3.5):
 /// `__yo_cell(V)` is one counted allocation holding `V` behind the RC header,
 /// with plain `++`/`--`, and `__yo_atomic_cell(V)` is its atomically counted
-/// twin. Each is a type builtin usable only in a
-/// `pragma(Pragma.AllowUnsafe)` file; `__yo_cell(V)(v, alloc)` constructs one.
+/// twin. Each is a type builtin usable only inside
+/// `unsafe(...)`; `__yo_cell(V)(v, alloc)` constructs one.
 /// The names double as the `constructor_func_id` the builtin stamps on the
 /// type (`is_cell_primitive_type`, types/guards.yo).
 BK_YO_CELL :: "__yo_cell";
@@ -772,9 +770,8 @@ AstExprNode :: enum(
 /// V5 part B, batch 3d): a copy is `Rc.clone(e)`, one count bump.
 AstExpr :: Rc(AstExprNode);
 // An AstExpr tree has no back edges. Nothing in src/ writes a payload
-// of a built node: the language admits a variant-field write (`e.func = e`
-// closes a cycle), and an audit of src/ (2026-10-21) found no `.func =` or
-// `.args =` assignment. Every `args` list is filled before its FnCall is
+// of a built node: a `match` over a `&mut` node could (`func.* = e` closes a
+// cycle), and an audit of src/ (2026-10-21) found no such write. Every `args` list is filled before its FnCall is
 // built: the audit (2026-10-20) found no push, insert or set into the `args`
 // of a node that already exists, through a destructured binder, an alias of
 // one, or a `&mut` pass. The one in-place rewrite,
@@ -1921,6 +1918,30 @@ is_function_boundary_arrow :: (fn(e : &AstExpr) -> bool)(
       (iv == BK_FN) || (iv == BK_UNSAFE_FN) || (iv == BK_FN_TRAIT) || (iv == BK_FN_ONCE_TRAIT) || (iv == BK_FN_MUT_TRAIT)
     },
     Rc(.FnCall(_, _, _, _, _)) => false
+  )
+);
+/// A function or closure literal, whose `return`s are its own:
+/// `x => e`, `x -> e` (`is_function_boundary_arrow`), and an applied literal
+/// `(fn(...) -> R)(body)`, whose callee is the infix `->` over the head
+/// `fn(...)` (also `unsafe_fn`, `Fn`, `FnMut`, `FnOnce`).
+is_function_literal :: (fn(e : &AstExpr, ensures(!literal || ast_expr_is_fn_call(e))) -> (literal : bool))(
+  is_function_boundary_arrow(e) || match(
+    e,
+    Rc(.FnCall(_, lit_f, _, _, _)) => (
+      ast_expr_is_fn_call_of(&lit_f.*, "->", Option(usize).Some(usize(2))) && match(
+        &lit_f.*,
+        Rc(.FnCall(_, _, Rc(lit_fa), _, _)) => match(
+          lit_fa.get(usize(0)).cloned(),
+          .Some(Rc(.FnCall(_, Rc(.Atom(_, lit_ht)), _, _, _))) => {
+            hv := lit_ht.*.value.*.clone();
+            (hv == BK_FN) || (hv == BK_UNSAFE_FN) || (hv == BK_FN_TRAIT) || (hv == BK_FN_ONCE_TRAIT) || (hv == BK_FN_MUT_TRAIT)
+          },
+          _ => false
+        ),
+        Rc(.Atom(..)) => false
+      )
+    ),
+    Rc(.Atom(..)) => false
   )
 );
 // `expr_tree_contains_return` lives in `./expr-traversal.yo`.
@@ -3784,7 +3805,7 @@ export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_
 export(desugar_if_calls, desugar_program_if_calls);
 
 export(expect_expr_to_be_fn_call_of);
-export(is_function_boundary_arrow);
+export(is_function_boundary_arrow, is_function_literal);
 export(alloc_global_expr_id, next_global_expr_id, clone_expr_fresh_ids, cloned_expr_node_count, note_rewritten_node, note_rewritten_node_as, note_transparent_node, transparent_operand_id, ast_transparent_node, ast_call_is_deref_read, note_owner_deref, owner_deref_object, make_owner_deref_call, ast_rewritten_node, ast_rewritten_view);
 /// Wrap `body` in a synthetic `begin(body)` call when it is not already a
 /// `begin(...)` node. The wrap gives even a bare-atom body the begin
@@ -4034,8 +4055,8 @@ _is_arm :: (fn(e : &AstExpr) -> bool)(
 /// (`_projection_read_tail`: a reference binding read where the `&T` result
 /// expects a reference, R1); a block, `cond`, `match` or `return` passes the
 /// position to its own results; a call becomes the marked `addr_of(call)`
-/// (`_projection_call_tail`, P8b); any other expression stays (in a
-/// `pragma(AllowUnsafe)` file a raw `*(T)` to the place) and is searched
+/// (`_projection_call_tail`, P8b); any other expression stays (inside
+/// `unsafe(...)` a raw `*(T)` to the place) and is searched
 /// for a nested `return(...)`. A sigil whose mode differs from
 /// the declared result's is recorded in `mismatches`.
 _projection_tail :: (fn(e : &AstExpr, is_mut : bool, value : bool, mismatches : &mut ArrayList(Token)) -> AstExpr)(
@@ -4203,23 +4224,24 @@ is_maybe_sized_kind_spelling :: (fn(e : &AstExpr) -> bool)(
 export(is_maybe_sized_kind_spelling);
 /// The `return` nodes `try(...)` expands to, by id: an exit there is spelled
 /// `try` in a diagnostic (the AFA-4c ruling's D3), since the node itself is
-/// a `return` placed at the operand's end.
-(g_try_returns : RefCell(HashMap(usize, bool))) = RefCell(HashMap(usize, bool)).new(HashMap(usize, bool).new());
-/// Record every `return` in the expansion `e` of a `try(...)`.
-note_try_returns :: (fn(e : &AstExpr) -> unit)(
+/// a `return` placed at the operand's end. Each maps to the token of its
+/// `try` call, where the exit starts (`exit_first_token`).
+(g_try_returns : RefCell(HashMap(usize, Token))) = RefCell(HashMap(usize, Token)).new(HashMap(usize, Token).new());
+/// Record every `return` in the expansion `e` of the `try(...)` at `tok`.
+note_try_returns :: (fn(e : &AstExpr, tok : &Token) -> unit)(
   match(
     e,
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None), {
         id := ast_expr_id(e);
-        g_try_returns.with_mut({ id }(m) => {
-          _old := m.insert(id, true);
+        g_try_returns.with_mut({ id, tok : Rc.clone(tok.*) }(m) => {
+          _old := m.insert(id, tok);
         });
       });
-      recur(&f.*);
+      recur(&f.*, tok);
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
-        match(args.get(i).cloned(), .Some(a) => recur(&a), .None => ());
+        match(args.get(i).cloned(), .Some(a) => recur(&a, tok), .None => ());
       });
     },
     Rc(.Atom(_, _)) => ()
@@ -4230,7 +4252,14 @@ is_try_return :: (fn(e : &AstExpr) -> bool)({
   id := ast_expr_id(e);
   g_try_returns.with({ id }(m) => m.contains_key(&id))
 });
-export(note_try_returns, is_try_return);
+/// The token where the exit `e` (a `return`, `break` or `continue`) starts:
+/// its own, or that of the `try(...)` it was expanded from, whose nodes all
+/// sit at the end of the operand.
+exit_first_token :: (fn(e : &AstExpr, ensures(is_try_return(e) || (r.*.character == ast_expr_token(e).*.character))) -> (r : Token))({
+  id := ast_expr_id(e);
+  match(g_try_returns.with({ id }(m) => m.get(&id).cloned()), .Some(t) => t, .None => ast_expr_token(e))
+});
+export(note_try_returns, is_try_return, exit_first_token);
 /// Is `e` the parameter default `caller_location()`?
 is_caller_location_default :: (fn(e : &AstExpr) -> bool)(ast_expr_is_fn_call_of(e, BF_CALLER_LOCATION, .Some(usize(0))));
 /// E1108 at a `caller_location()` that is not the whole `?=` default of a

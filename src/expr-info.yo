@@ -20,7 +20,6 @@
 //!   stay non-optional. The `new_expr_info(env, ty)` factory initialises all
 //!   optional fields to `.None`.
 //!
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { Debug } :: import("std/fmt");
 { eprintln } :: import("std/fmt");
@@ -30,17 +29,21 @@ pragma(Pragma.AllowUnsafe);
 { RefCell } :: import("std/sync/refcell");
 { hash_one } :: import("std/hash");
 { current_dir } :: import("std/env");
-{ TypeValue, TypeValueNode, no_types } :: import("./types/definitions.yo");
+{ TypeValue, TypeValueNode, no_types, t_refine_inner, t_slot_pointee } :: import("./types/definitions.yo");
 { type_intern_probe_record, type_intern_probe_report } :: import("./types/intern.yo");
-{ get_all_some_types } :: import("./types/utils.yo");
+{ get_all_some_types, resolution_chain_end } :: import("./types/utils.yo");
 { is_some_type } :: import("./types/guards.yo");
 { type_to_string } :: import("./types/string.yo");
-{ EvalValue, ValueCell } :: import("./value.yo");
+{ EvalValue, ValueCell, is_unknown_val } :: import("./value.yo");
 {
   AstExpr,
   ExprId,
   ast_expr_id,
-  transparent_operand_id
+  ast_expr_text,
+  ast_expr_is_fn_call_of,
+  transparent_operand_id,
+  BF_DOT,
+  BF_UNSAFE
 } :: import("./expr.yo");
 { cloned_expr_node_count, ast_expr_token, ast_expr_strip_borrow_marker } :: import("./expr.yo");
 { Environment, Variable, expr_info_env_snapshot, snapshot_env, snapshot_ring_stats, get_variables_from_env, get_variables_from_env_after, env_common_prefix_len, get_variables_from_env_before, copy_env_frames, make_environment } :: import("./env.yo");
@@ -1889,8 +1892,7 @@ expr_info_table_retain_keys :: (fn(table : &ExprInfoTable, keep : &HashSet(usize
 //
 // Maps a method-CALL expr id → the resolved method's `Func` type. Populated
 // during method dispatch (evaluator/calls/function.yo, where the resolved
-// `method_info.method_ty` is known) and read by the flowability R3 check
-// (types/flowability.yo) as a FALLBACK when the `.`/2 method-callee sub-expr
+// `method_info.method_ty` is known) and read as a FALLBACK when the `.`/2 method-callee sub-expr
 // has no ExprInfo of its own. The callee node is never annotated with the
 // method Func type, and writing it INTO that node's ExprInfo is destructive
 // (the node's ExprInfo means property/field-access info — doing so regressed
@@ -2995,6 +2997,48 @@ register_trait_ctor_head :: (fn(trait_id : &String, head : &String) -> unit)({
 lookup_trait_ctor_head :: (fn(trait_id : &String) -> Option(String))(
   g_trait_ctor_heads.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned())
 );
+/// The value arguments of a parameterized trait, by trait id: the position's
+/// text (`3` for `Tag(usize(3))`), empty where the argument is a type, and
+/// `OPEN_VALUE_ARGUMENT` (`types/creators.yo`) where the value is not known or
+/// has no text that tells it from another. `g_trait_type_args` holds `unit` at
+/// such a position. First stamp wins.
+(g_trait_value_args : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
+/// Record the value arguments of the trait with `trait_id` (first wins).
+register_trait_value_args :: (fn(trait_id : &String, values : &ArrayList(String)) -> unit)({
+  if(!g_trait_value_args.with({ trait_id : &trait_id.* }(m) => m.contains_key(trait_id)), {
+    trait_id_owned := trait_id.clone();
+    values_owned := values.clone();
+    g_trait_value_args.with_mut({ trait_id_owned, values_owned }(m) => m.insert(trait_id_owned, values_owned));
+  });
+});
+/// The value arguments of the trait `trait_id` (`register_trait_value_args`);
+/// none when it is no parameterized trait's mint.
+lookup_trait_value_args :: (
+  fn(
+    trait_id : &String,
+    ensures(r.is_empty() || g_trait_value_args.with({ trait_id : &trait_id.* }(m) => m.contains_key(trait_id)))
+  ) -> (r : ArrayList(String))
+)(
+  g_trait_value_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned()).unwrap_or(ArrayList(String).new())
+);
+/// The id of each trait instance over concrete arguments, by
+/// `trait_instance_key` (`types/type-key.yo`): `Conv(u8)`'s id, which an
+/// `impl(generic(T : Type), P(T), Conv(T)(…))` implements at `T := u8`. The last mint wins:
+/// a constructor evaluated again mints anew.
+(g_trait_instances : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// Record that the instance `key` is the trait `trait_id`.
+register_trait_instance :: (fn(key : &String, trait_id : &String) -> unit)({
+  key_owned := key.clone();
+  id_owned := trait_id.clone();
+  g_trait_instances.with_mut({ key_owned, id_owned }(m) => m.insert(key_owned, id_owned));
+});
+/// The id of the trait instance `key`, if the program names that instance.
+lookup_trait_instance :: (fn(key : &String, ensures(r.is_none() || !key.is_empty())) -> (r : Option(String)))(
+  cond(
+    key.is_empty() => Option(String).None,
+    true => g_trait_instances.with({ key : &key.* }(m) => m.get(key).cloned())
+  )
+);
 /// Forget every recorded instantiation. Called where a COLD compile resets
 /// the id counters (`stable_occurrence_reset`, `run_compile`): trait ids are
 /// occurrence-shaped, so a later compile in the same process (the LSP,
@@ -3004,6 +3048,8 @@ lookup_trait_ctor_head :: (fn(trait_id : &String) -> Option(String))(
 /// keeps a duplicate bound (`_wcc_same_instantiation` answers false).
 reset_trait_type_args :: (fn() -> unit)({
   g_trait_type_args.with_mut(m => m.clear());
+  g_trait_value_args.with_mut(m => m.clear());
+  g_trait_instances.with_mut(m => m.clear());
   g_trait_ctor_heads.with_mut(m => m.clear());
   ()
 });
@@ -3395,6 +3441,71 @@ scope_variables :: (fn(key : ExprId, env : &Environment, name : &String) -> Arra
   )
 );
 export(scope_variables);
+/// Does `callee`, whose type carries an extern function's C name, name that
+/// function itself? The name on the type is the one of the function a value
+/// was made from, so a call by it is right only where the callee names the
+/// function: a compile-time binding (`extern`, `::`, a destructured module),
+/// a member of a module, of a type or of a compile-time value, or a method.
+/// A variable, a parameter, a data field, an element, a call's result and a
+/// branch's value hold a function pointer, and the type says which function
+/// the evaluator met, not which one the value is at run time
+/// (issues/fixed/2026-12-25-a-call-through-a-variable-that-holds-a-c-function-calls-the-function-by-name.md).
+callee_names_extern :: (
+  fn(
+    callee : &AstExpr,
+    function_type : &TypeValue,
+    table : &ExprInfoTable,
+    ensures(!r || match(function_type, Rc(.Func({ meta : m })) => m.*.*.extern_name.is_some(), _ => false))
+  ) -> (r : bool)
+)({
+  (has_name, is_runtime_symbol) := match(
+    function_type,
+    Rc(.Func({ meta : m })) => match(
+      &m.*.*.extern_name,
+      .Some(en) => (true, en.starts_with("__yo_") && match(&m.*.*.is_extern, .Some(lang) => (lang.* == "yo"), .None => false)),
+      .None => (false, false)
+    ),
+    _ => (false, false)
+  );
+  // A runtime symbol of the compiler is a builtin the call site lowers: most
+  // have no C function to point at, and no program holds one in a variable.
+  if(is_runtime_symbol || !has_name, {
+    return(has_name);
+  });
+  match(
+    callee,
+    Rc(.Atom(_, tok)) => match(
+      expr_info_table_get(table, ast_expr_id(callee)),
+      .Some(ci) => match(scope_variables(ast_expr_id(callee), &ci.env(), &tok.*.*.value.*).last().cloned(), .Some(v) => v.*.is_compile_time_only(), .None => true),
+      .None => true
+    ),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(callee, BF_UNSAFE, Option(usize).Some(usize(1))) => recur(&args(usize(0)), function_type, table),
+      ast_expr_is_fn_call_of(callee, BF_DOT, Option(usize).Some(usize(2))) => {
+        label := ast_expr_text(&args(usize(1))).*.clone();
+        base := match(expr_info_table_get(table, ast_expr_id(&args(usize(0)))), .Some(bi) => bi, .None => return(true));
+        if(match(base.value(), .Some(v) => !is_unknown_val(&v), .None => false), {
+          return(true);
+        });
+        _names_no_data(&base.ty(), &label)
+      },
+      true => false
+    )
+  )
+});
+/// `label` of a value of type `ty` is no place that holds data: a member of a
+/// module, or a method.
+_names_no_data :: (fn(ty : &TypeValue, label : &String, ensures(!r || (label.* != "*"))) -> (r : bool))(
+  (label.* != "*") && match(
+    &resolution_chain_end(&t_refine_inner(&t_slot_pointee(ty))),
+    Rc(.Struct({ field_labels, is_source_namespace : sns })) => (sns.* || !field_labels.*.*.items.contains(label)),
+    Rc(.Union({ field_labels })) => !field_labels.*.*.items.contains(label),
+    Rc(.Tuple(_, _)) => false,
+    Rc(.Pointer(inner)) => recur(inner, label),
+    _ => true
+  )
+);
+export(callee_names_extern);
 export(note_stripped_statement, is_stripped_statement, emitted_block_statements, note_mut_lend_value, is_mut_lend_value);
 export(note_function_body_result, function_body_result, purge_function_body_results, function_body_result_count);
 export(Path, PathCollection, path_collection_new, path_collection_of_name, set_name_path_sharing);
@@ -3513,6 +3624,10 @@ export(
   register_trait_ctor_fid,
   lookup_trait_ctor_fid,
   register_trait_type_args,
+  register_trait_value_args,
+  lookup_trait_value_args,
+  register_trait_instance,
+  lookup_trait_instance,
   lookup_trait_type_args,
   register_trait_ctor_head,
   lookup_trait_ctor_head,
@@ -3756,6 +3871,16 @@ print_spec_report_if_requested :: (fn() -> unit)({
 export(record_fid_rtcall, record_fid_spec, fid_fully_specialized, print_spec_report_if_requested, record_node_eval);
 export(note_self_lend_operand, self_lend_operand_mode, note_self_lend_forced, is_self_lend_forced, note_reference_slot_lend, is_reference_slot_lend, note_pattern_field_lend, is_pattern_field_lend, mark_reference_self_place, is_reference_self_place);
 export(mark_node_preevaluated, unmark_node_preevaluated, node_is_preevaluated, mark_fnonce_capture_drop, is_fnonce_capture_drop, mark_fnonce_post_call_release, is_fnonce_post_call_release, mark_arm_keep_drop, is_arm_keep_drop);
+/// Whether the local `name` outlives the body its function's contract is
+/// checked around: a contract's own value (an `old(...)` snapshot, an exit's
+/// value, a coroutine's result). The body's locals are dropped before its
+/// `ensures` is checked, the parameters and these after it
+/// (issues/fixed/2026-12-24-an-ensures-at-a-return-is-checked-before-the-bodys-drops-run.md).
+is_contract_value_name :: (fn(name : &String, ensures(!is_one || (name.len() > usize(0)))) -> (is_one : bool))(name.starts_with("__yo_contract_") || name.starts_with("__yo_cv_"));
+/// Whether a clause check labelled `label` is one of a body's exit: an
+/// `ensures`, or a coroutine's `completes`.
+is_exit_check_label :: (fn(label : &String, ensures(!is_one || (label.len() > usize(0)))) -> (is_one : bool))((label.* == "ensures failed") || (label.* == "completes failed"));
+export(is_contract_value_name, is_exit_check_label);
 export(record_lowering, lookup_lowering, ClauseCheck, note_clause_check, lookup_clause_check, record_bound_call_subject, bound_call_subject);
 export(note_loan_assignment, loan_assignments_mark, take_loan_assignments);
 export(HollowBodyError, record_hollow_body_error, clear_hollow_body_error, lookup_hollow_body_error);

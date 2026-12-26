@@ -1,0 +1,94 @@
+//! The corpus of `scripts/check-layout.sh`: one declaration per rule of the
+//! layout engine (`src/layout/`), each used at run time so that the C backend
+//! declares it. The language suite, which CI runs with `YO_LAYOUT_CHECK` set,
+//! covers the common shapes; this file has the rare ones beside each other.
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ Mutex } :: import("std/sync/mutex");
+{ Thread } :: import("std/thread");
+Padded :: struct(a : u8, b : i64, c : i16, d : f32, e : bool);
+derive(Padded, Copy, Clone);
+Interop :: struct(a : char, b : long, c : short, d : longdouble, e : longlong);
+Empty :: struct();
+Units :: struct(a : unit, b : unit);
+Holed :: struct(a : u8, u : unit, e : Empty, b : u16);
+Wide :: struct(xs : Array(i64, 3), ys : Array(u8, 5), zs : Array(Padded, 2));
+NoRoom :: struct(a : u8, z : Array(i64, 0), b : u8);
+OnlyNone :: struct(z : Array(i64, 0));
+Meters :: newtype(value : f64);
+Bits :: union(i : i64, f : f32, b : bool);
+Plain :: enum(Red, Green, Blue);
+Signed :: enum(Below = -5, Above = 7);
+Far :: enum(Near = 1, Off = 5000000000);
+FarPayload :: enum(Near(x : u8) = -1, Off = 5000000000);
+UnitPayload :: enum(A(u : unit), B);
+Mixed :: enum(None, Flag(on : bool), Big(a : u8, b : i64), Nested(inner : Option(f64)), Text(s : String));
+Node :: enum(Leaf, Branch(left : Box(Self), right : Box(Self)));
+Area :: trait(area : (fn(self : &Self) -> f64));
+Square :: struct(side : f64);
+impl(Square, Area(area : (fn(self : &Self) -> f64)(self.side * self.side)));
+Holder :: struct(p : ?*i32, q : Option(i32), d : Box(Dyn(Area)), s : &(str, static), f : (fn(x : i32) -> i32));
+_double :: (fn(x : i32) -> i32)(x + x);
+_count :: (fn(n : &Node) -> usize)(match(n, .Leaf => usize(1), .Branch(l, r) => (recur(&l.*.*) + recur(&r.*.*))));
+_apply :: (fn(f : Impl(Fn(x : i64) -> i64), x : i64) -> i64)(f(x));
+_later :: (fn(io : Io, n : i64) -> Impl(Future(i64)))(io.async({ n }(_io) => (n + i64(1))));
+main :: (fn(io : Io) -> unit)({
+  p := Padded(a : u8(1), b : i64(2), c : i16(3), d : f32(4.0), e : true);
+  assert((p.b == i64(2)) && p.e, "padded");
+  w := Wide(xs : [i64(1), i64(2), i64(3)], ys : [u8(1), u8(2), u8(3), u8(4), u8(5)], zs : [Padded(a : u8(1), b : i64(2), c : i16(3), d : f32(4.0), e : true), p]);
+  assert((w.xs(usize(2)) == i64(3)) && (w.ys(usize(4)) == u8(5)) && (w.zs(usize(1)).c == i16(3)), "arrays");
+  (c : Interop) = Interop(a : char(1), b : long(2), c : short(3), d : longdouble(4.0), e : longlong(5));
+  assert(c.b == long(2), "interop");
+  h := Holed(a : u8(1), u : (), e : Empty(), b : u16(9));
+  assert(h.b == u16(9), "units have no member");
+  us := Units(a : (), b : ());
+  _keep := us;
+  z := NoRoom(a : u8(1), z : Array(i64, 0).fill(i64(0)), b : u8(2));
+  assert((z.a + z.b) == u8(3), "a zero-length array between two bytes");
+  _none := OnlyNone(z : Array(i64, 0).fill(i64(0)));
+  m := Meters(value : 2.5);
+  assert(m.value == 2.5, "newtype");
+  _bits := Bits(i : i64(3)); // reading a member is unsafe code; the declaration is what counts
+  xs := ArrayList(Mixed).new();
+  mut(ys) := xs;
+  ys.push(.None);
+  ys.push(.Flag(on : true));
+  ys.push(.Big(a : u8(1), b : i64(2)));
+  ys.push(.Nested(inner : .Some(1.5)));
+  ys.push(.Text(s : `text`));
+  (mut(seen) : i64) = i64(0);
+  for(&ys, y => {
+    seen = (seen + match(y, .None => i64(1), .Flag(on) => cond(on.* => i64(10), true => i64(0)), .Big(_, v) => v.*, .Nested(_) => i64(100), .Text(s) => i64(s.len())));
+  });
+  assert(seen == i64(117), "payloads");
+  colors := (Plain.Blue, Signed.Below, UnitPayload.A(u : ()), Plain.Red);
+  assert(match(&colors.0, .Blue => true, _ => false) && match(&colors.1, .Below => true, _ => false), "fieldless enums in a tuple");
+  far := (Far.Off, FarPayload.Near(x : u8(3)));
+  assert(match(&far.0, .Off => true, .Near => false) && match(&far.1, .Near(x) => (x.* == u8(3)), .Off => false), "wide tags");
+  xs_len := ys.len();
+  tree := Node.Branch(left : Box.new(Node.Leaf), right : Box.new(Node.Branch(left : Box.new(Node.Leaf), right : Box.new(Node.Leaf))));
+  assert(_count(&tree) == usize(3), "recursive enum");
+  hold := Holder(p : .None, q : .Some(i32(4)), d : dyn(Box.new(Square(side : 3.0))), s : "nine", f : _double);
+  assert((hold.d.*.area() == 9.0) && (hold.s.len() == usize(4)) && ((hold.f)(i32(4)) == i32(8)) && hold.p.is_none(), "pointers");
+  mut(table) := HashMap(String, Tuple(u8, i64)).new();
+  table.insert(`k`, (u8(1), i64(2)));
+  assert(table.get(`k`).unwrap().1 == i64(2), "map of tuples");
+  shared := Arc.new(Mutex(i64).new(i64(5)));
+  other := Arc.clone(&shared);
+  t := Thread(unit).spawn(
+    _io => other.*.with_lock(v => {
+      v.* = (v.* + i64(1));
+    })
+  );
+  t.join();
+  assert(shared.*.with_lock(v => v.*) == i64(6), "arc and mutex");
+  cell := Rc.new(p);
+  assert(Rc.clone(&cell).*.b == i64(2), "rc");
+  assert(io.await(_later(io, i64(1))) == i64(2), "a future's value");
+  assert(_apply(x => (x + seen + i64(xs_len)), i64(3)) == i64(125), "a capture record");
+  println("layout corpus ok");
+});
+export(main);

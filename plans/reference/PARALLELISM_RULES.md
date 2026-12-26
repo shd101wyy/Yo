@@ -9,7 +9,7 @@ with its reason.
 
 These rules are what makes the user-facing guarantee in `docs/en-US/THREAD_SAFETY.md` true:
 
-> For every program that compiles without `pragma(Pragma.AllowUnsafe)` and uses only primitives
+> For every program that compiles without `unsafe(...)` and uses only primitives
 > from `std/`, every shared cross-thread mutable access is mediated by a synchronization
 > primitive. The program is data-race-free under the C11 memory model.
 
@@ -259,10 +259,9 @@ gate.
 Naming or importing an extern (its type flows through `std`'s wrappers) stays legal. CALLING a
 runtime extern — any `extern` whose language is not `"c"`, i.e. the `__yo_*` entry points
 `std/sys/externs.yo` exports — BY NAME (the callee is a bare identifier, as a destructured import
-binds it, or a field of a module value) from a file without `pragma(Pragma.AllowUnsafe)` is an error. Declaring one already
-requires the pragma; this closes the re-export route
-(`issues/fixed/safe-code-reaches-pragmad-runtime-externs-through-std-sys-externs.md`). An
-extern `"c"` call already needs `unsafe(...)`, which needs the pragma.
+binds it, or a field of a module value) outside `unsafe(...)` is an error (E1001), as an
+extern `"c"` call is; this closes the re-export route
+(`issues/fixed/safe-code-reaches-pragmad-runtime-externs-through-std-sys-externs.md`).
 
 A dot-access callee stays legal: `io.await`, `io.async`, `io.spawn` are extern-bound FIELDS of
 the `Io` value, std's sanctioned async surface. Rejected: "every extern call" — it rejects every

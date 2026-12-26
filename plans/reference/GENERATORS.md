@@ -10,7 +10,7 @@ The fact base is `origin/develop` `bab404f2e` and the released v0.2.80. The reas
 
 This plan assumes the world its prerequisites build: [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) through E-5 (`try`, no `ctl`, no `unwind`), [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) through AFA-7 (frames, static `Impl(Trait)` slots, no cell fallback), and [`REFERENCES_AND_ORIGINS`](../backlog/REFERENCES_AND_ORIGINS.md) O1–O10 with [`BORROW_CHECKER_COMPLETENESS`](../backlog/BORROW_CHECKER_COMPLETENESS.md) P4.
 
-Related: [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md) §5 (the record this started from), [`ASYNC_ITERATION_STREAM`](ASYNC_ITERATION_STREAM.md) (`Stream`), [`SPEC_AND_PROOF`](SPEC_AND_PROOF.md) and [`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md) (the contract form of §7), [`POST_VBD_PLAN`](../backlog/POST_VBD_PLAN.md) (lanes and the release map).
+Related: [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md) §5 (the record this started from), [`ASYNC_ITERATION_STREAM`](ASYNC_ITERATION_STREAM.md) (`Stream`), [`SPEC_AND_PROOF`](SPEC_AND_PROOF.md) and [`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md) (the contract form of §7), [`POST_VBD_PLAN`](../archive/POST_VBD_PLAN.md) (lanes and the release map).
 
 ## 0. Scope
 
@@ -64,7 +64,7 @@ That is O5 applied to a struct the compiler writes: no `Pin`, no immovable type,
 | Rule | Statement |
 | --- | --- |
 | **G1, form** | `gen(c)`: `c` is a closure literal with no parameters. Each `gen` expression has its own anonymous type `G` |
-| **G2, type** | `G <: Iterator(Item := T)`. `T` comes from the expected type when the slot gives one, otherwise from the first `yield`; every `yield(e)` checks `e : T`. Every origin `T` names is one `G` carries (G7): an item may not name a place inside the body, so `yield(&local)`, `yield(&capture.field)` of a by-value capture and `yield(x)` from `for(&local, x => …)` are errors. G6 is a liveness rule and does not catch them (the borrow's last use in the body is the `yield`). A yielded `&mut` keeps its origin live in the consumer, so holding it across the next `next()` is E0911 |
+| **G2, type** | `G <: Iterator(Item := T)`. `T` comes from the expected type when the slot gives one, otherwise from the first `yield`; every `yield(e)` checks `e : T`. `yield(&mut place)` asks for a place that may be written, as `y := &mut place` does (E0908 behind a `&`, E0919 behind an `Rc`), and its element accesses are `index_mut` (added 2026-12-26). Every origin `T` names is one `G` carries (G7): an item may not name a place inside the body, so `yield(&local)`, `yield(&capture.field)` of a by-value capture and `yield(x)` from `for(&local, x => …)` are errors. G6 is a liveness rule and does not catch them (the borrow's last use in the body is the `yield`). A yielded `&mut` keeps its origin live in the consumer, so holding it across the next `next()` is E0911 |
 | **G3, body** | The body has type `unit`. `return()` ends the generator; `return(v)` with a value is an error. `yield(e)` has type `unit` |
 | **G4, placement** | `yield` is legal only lexically inside a `gen` body and belongs to the innermost one. The body's `while`, `for`, `cond`, `match` and blocks are part of it; a nested closure or `fn` literal is another body |
 | **G5, only the body suspends** | A function the body calls cannot yield for it. A callee returns a generator and the body walks it |
@@ -747,7 +747,7 @@ Diagnostics by code, every round (a run that failed with no code is listed by wh
 
 ## 10. The PRs
 
-Nothing before the decision changes the compiler's language. Releases assume AFA-7 and E-5 at v0.2.86 and follow [`POST_VBD_PLAN`](../backlog/POST_VBD_PLAN.md) §4's map to v0.3.0. **The decision moved from v0.2.88 to v0.2.86 on 2026-12-01** (the maintainer asked for `gen` and `coro` in 0.3, which answers §9's condition 5) **and was taken on 2026-12-08 (VERDICTS-100): adopted.** `gen` and `coro` ship in 0.3 (maintainer, 2026-12-08): a gate miss is more repair rounds, and a slip of G-1 or C-1 moves the freeze and v0.3.0, not the features (§9, "The decision").
+Nothing before the decision changes the compiler's language. Releases assume AFA-7 and E-5 at v0.2.86 and follow [`POST_VBD_PLAN`](../archive/POST_VBD_PLAN.md) §4's map to v0.3.0. **The decision moved from v0.2.88 to v0.2.86 on 2026-12-01** (the maintainer asked for `gen` and `coro` in 0.3, which answers §9's condition 5) **and was taken on 2026-12-08 (VERDICTS-100): adopted.** `gen` and `coro` ship in 0.3 (maintainer, 2026-12-08): a gate miss is more repair rounds, and a slip of G-1 or C-1 moves the freeze and v0.3.0, not the features (§9, "The decision").
 
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |

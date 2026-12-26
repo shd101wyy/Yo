@@ -66,7 +66,7 @@ main :: (fn() -> unit)({
 
 原则：**`unsafe(...)` 之外的代码可以持有指针，但不能透过它去看。** 因此从指针的产生到一次读取，每条路径都要经过一个被标记的位置，而它所在的函数能够为这个指针担保。
 
-**一个类型是否暴露 `*(T)`，取决于调用者能写出什么，而不是它的内存布局。** 指针暴露它自己；载荷是指针的 `Option`、元组、数组或枚举也暴露，字段名不以 `_` 开头且字段类型如此的 struct 也暴露。指针字段全部私有的 struct 什么也不暴露，因为只有它自己的模块能把指针放进去：`ArrayList(T)`、`JoinHandle(T)` 和你自己的句柄类型可以不加包装地出现在任何签名中。prelude 的 `Io` 和 `Allocator` 也是如此。以类型参数为类型的参数什么也不暴露，无论它被实例化成什么。
+**一个类型是否暴露 `*(T)`，取决于调用者能写出什么，而不是它的内存布局。** 指针暴露它自己；载荷是指针的 `Option`、元组、数组或枚举也暴露，字段名不以 `_` 开头且字段类型如此的 struct 也暴露。指针字段全部私有的 struct 什么也不暴露，因为只有它自己的模块能把指针放进去：`ArrayList(T)`、`JoinHandle(T)`、prelude 的 `Io` 和 `Allocator`，以及你自己的句柄类型，都可以不加包装地出现在任何签名中。以类型参数为类型的参数什么也不暴露，无论它被实例化成什么。
 
 **编译器不跟踪原始指针，无论它是否私有。** 写下 `unsafe(...)` 的模块承诺：不含 `unsafe(...)` 的代码无论以什么顺序调用它的公开 API，都不会让它透过一个目标已经消失的指针去读、写或释放。因此，指向不属于自己的存储的值要做到以下三点之一：
 
@@ -98,7 +98,7 @@ impl(
 
 ## `unwrap` 和 `expect` 写明了它们的前提
 
-`Option` 或 `Result` 上的 `.unwrap()` 和 `.expect(...)` 带有前置条件 `requires(self.is_some())`（或 `is_ok()`），`.unwrap_err()` 和 `.expect_err(...)` 带有 `requires(self.is_err())`。接收者不满足前置条件的调用会在调用者所在的行 panic，在每种构建中都是如此。报告给出的是失败的前置条件；传给 `expect` 的消息是写给阅读这个调用的人的说明，不会被打印。接收者的类型已经说明"这可能失败"，所以在你无法说明失败不会发生的地方，请处理失败情形：
+`Option` 或 `Result` 上的 `.unwrap()` 和 `.expect(...)` 带有前置条件 `requires(self.is_some())`（或 `is_ok()`），`.unwrap_err()` 和 `.expect_err(...)` 带有 `requires(self.is_err())`。接收者不满足前置条件的调用会在调用者所在的行 panic，在每种构建中都是如此。报告给出失败的前置条件，`expect` 和 `expect_err` 会在它后面打印自己的消息：`requires failed: self.is_some(): no scores (at app.yo:7:22)`。接收者的类型已经说明"这可能失败"，所以在你无法说明失败不会发生的地方，请处理失败情形：
 
 ```yo
 // `scores` 为空时 panic：
@@ -175,7 +175,7 @@ ys := ArrayList(i32).new(); // 没有参数：全局分配器
 - **默认全局，放置靠参数。** 不带分配器参数的创建使用全局分配器，所以一个调用做什么从不取决于它的调用者。`Box.new`、`Rc.new` 和 `Arc.new` 接受 `alloc : .Some(a)`，容器的 `new` / `with_capacity` 也一样；`clone_in(a)` 放置一个副本。缓冲区之后的每次增长都留在创建它的分配器里。插值字符串、闭包环境以及运行时自己的簿记都使用全局分配器；任务的状态机也是，除非 `io.spawn(f, alloc : .Some(a))` 放置它。
 - **传递放置是安全代码。** `Allocator`、`Option(Allocator)` 以及持有它的结构体都是不透明句柄：任何代码都可以声明 `(alloc : Option(Allocator)) ?= .None` 并把它传下去。释放一个块（`a.free(p, align)`）会传递原始指针，因此写在 `unsafe(...)` 里。
 - **跨线程共享通过 `Allocator` 值。** `Allocator` 是两个字、实现 `Send`，所以只要它自己的回调是线程安全的，一个分配器就可以服务多个线程。
-- **分配器必须比它的块和它的 `Allocator` 值活得更久。** 用户编写的分配器的状态一直有效，直到它分配出去的每个块都被释放。`Allocator.from(&STATE)` 只接受模块级状态，因此编译器会检查这一点；对 `Allocator.from_raw(p)`，编译器不检查这项承诺（块仍存活时会 panic 的 `Drop` 是兜底）。`ctx` 指向自身状态的分配器模块还承诺：这个状态比由它构造的每个 `Allocator` 值活得更久。在 `unsafe(...)` 之外，编译器检查这样的值可能比构造它的绑定活得更久的四条途径，并在那里拒绝它：赋值、经引用存储、可以经 `&mut` 参数存储它的调用（`xs.push(a)`、`set(&mut dst, a)`）以及返回。经共享接收者的存储（`Cell.set`）不检查。用它放置一个块（`Box.new(v, alloc : .Some(c.allocator()))`）不写入任何位置，因此被接受。状态在由它构造的 `Allocator` 仍被使用时发生移动，这一点不检查。
+- **分配器必须比它的块和它的 `Allocator` 值活得更久。** 用户编写的分配器的状态一直有效，直到它分配出去的每个块都被释放。`Allocator.from(&STATE)` 只接受模块级状态，因此编译器会检查这一点；对 `Allocator.from_raw(p)`，编译器不检查这项承诺（块仍存活时会 panic 的 `Drop` 是兜底）。这个状态还必须比由它构造的每个 `Allocator` 值活得更久，并且在其中任何一个仍被使用时不移动。`Allocator` 和其他值一样可以存储、放进列表和返回，因此编译器也不检查这一点：在自身存储之上给出 `Allocator` 的类型，用一个接受原始指针的函数来给出它（`allocator : (fn(state : *Self) -> Allocator)(unsafe(Allocator.from_raw(state)))`），由调用者的 `unsafe(...)` 作出承诺。`Io` 遵循同样的规则：在手写的执行器之上构造 `Io` 的唯一方式是 `Io.from_raw(ctx, vtable)`。
 
 std 的 `FixedBufferAllocator`（`std/heap/fixed-buffer`）把块放在你借给它的缓冲区里；在仍有块存活时被 drop 或 reset，或者某个 `Allocator` 值比它活得更久时，它会 panic。`StackFallbackAllocator`（`std/heap/stack-fallback`）在一个缓冲区加一个后备分配器之上做同样的事，并统计它放置的每一个块，无论由两者中的哪一个提供。`FailingAllocator` 和 `LoggingAllocator`（`std/heap/failing`、`std/heap/logging`）包在另一个分配器外层，有同样的两种 panic。`CAllocator` 和 `PageAllocator`（`std/heap/system`、`std/heap/page`）没有状态，所以没有什么能比它们活得更久；在 wasm 目标上导入 `std/heap/page` 是编译错误。`std/heap/pool` 的 `MemoryPool(T)` 以裸指针形式为同一类型分发等大的槽位，因此对元素的使用要写在 `unsafe(...)` 里；在仍有元素存活时析构池会 panic。其他分配器可以基于 `Allocator` 接口自行编写（[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)）。
 
@@ -236,8 +236,6 @@ copy_bytes :: (fn(dst : *u8, src : *u8, n : usize) -> unit)({
 **区域就是括号之间写下的代码。** 调用者的 `unsafe(...)` 从不放行被调用函数体内的原始操作，泛型函数也不例外。函数体包含 `unsafe(...)` 的函数是*不安全函数*：`yo unsafe-report` 会列出它，它的契约在运行时检查。
 
 `unsafe(...)` 不会关闭借用检查。经由原始指针得到的引用（`x := unsafe(&mut p.*)`）不被跟踪，因为指针没有可供检查器持有的所有者。其他所有引用都按同样的规则检查：经由引用的重新借用（`r := &a.*`、`r := &mut a.*`、`r := &a.*.field`）借用 `a`，在 `r` 存活期间经由 `a` 写入是 E0911。
-
-较早的文件在第一行声明的 `pragma(Pragma.AllowUnsafe);` 仍被接受，但不起任何作用。
 
 ## `unsafe(...)`：哪些操作写在里面
 
@@ -328,7 +326,7 @@ export(main);
 ```yo
 match(
   self._ptr,
-  // SAFETY: idx has been bounds-checked above (idx < self._length);
+  // SAFETY: the clause `requires(self.has_index(&idx))` is idx < self._length;
   // _ptr points at the Rc-managed heap buffer, alive while self
   // holds the Rc.
   .Some(_ptr) => _ptr.add(idx),
@@ -349,7 +347,7 @@ $ yo unsafe-report ./std
 Unsafe surface report
 =====================
 
-Scanned 148 .yo file(s); 99 declare pragma(Pragma.AllowUnsafe);.
+Scanned 148 .yo file(s).
   unsafe(...) sites: 78
     extern-call: 64
     deref:       4

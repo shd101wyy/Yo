@@ -1,0 +1,114 @@
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+/// What `unsafe(...)` admits beside the plain dereferences of
+/// `tests/unsafe.test.yo` (pointer arithmetic, a `Send` claim), and what it
+/// does not turn off: the ban on a hand-written `Acyclic`, and the borrow
+/// check of a reborrow through a reference.
+test("unsafe(pointer arith) walks an array", {
+  arr := [i32(10), i32(20), i32(30)];
+  mut(count) := usize(0);
+  mut(sum) := i32(0);
+  while(count < usize(3), {
+    // Synthesize the raw pointer to the current element from the
+    // array base + offset, then round-trip through `&-` / `&+` to
+    // prove pointer arithmetic walks element-by-element.
+    ptr := unsafe(addr_of(arr(count)));
+    if(count > usize(0), {
+      base := unsafe(ptr.sub(count));
+      via_arith := unsafe(base.add(count));
+      assert(unsafe(via_arith.*) == unsafe(ptr.*), "&+ and &- round-trip to the same element");
+    });
+    sum = (sum + unsafe(ptr.*));
+    count = (count + usize(1));
+  });
+  assert(sum == i32(60), "iterated through all three elements");
+});
+// ============================================================================
+// Phase A (THREAD_SAFETY): a manual impl(T, Send()).
+// Derived Acyclic is withheld from a node that reaches itself through an Arc
+// (correctly — the compiler can't prove no cycles form). Nothing lets
+// code declare it instead: `Acyclic` is never implemented by hand, a
+// generic impl included (decision 48 W6b).
+// ============================================================================
+test("a manual generic impl(T, Acyclic()) is rejected", {
+  ImmNode :: (fn(comptime(T) : Type) -> comptime(Type))(struct(_value : T, _next : Option(Arc(Self))));
+  comptime_assert(!Type.impls(ImmNode(i32), Acyclic), "a node that reaches itself through an Arc is not Acyclic");
+  comptime_expect_error(impl(generic(T : Type), ImmNode(T), Acyclic()), "never implemented by hand");
+});
+test("manual impl(T, Send()) for a wrapper type", {
+  Wrapper :: newtype(inner : i32);
+  // SAFETY: Wrapper is a newtype over i32 with no heap allocations.
+  unsafe(impl(Wrapper, Send()));
+  comptime_assert(Type.impls(Wrapper, Send), "manual Send impl should work");
+});
+// ============================================================================
+// Phase F (THREAD_SAFETY): Atomic object field re-verification.
+// When a manual impl(T, Send()) is registered against an atomic object type,
+// Phase F re-verifies that all fields are truly Send transitively. This is
+// the safety belt: even though Phase A allows the impl (it is written inside `unsafe(...)`),
+// the actual field contents must match the Send claim.
+// ============================================================================
+test("Phase F: manual Send impl on valid atomic object passes re-verification", {
+  // i32 and u32 are both Send, so this atomic payload is valid
+  _PairPayload :: struct(a : i32, b : u32);
+  Pair :: Arc(_PairPayload);
+  // SAFETY: the payload's fields (i32, u32) are trivially Send value types.
+  unsafe(impl(_PairPayload, Send()));
+  comptime_assert(Type.impls(Pair, Send), "Pair should impl Send");
+});
+// Phase F catches a manual Send impl on an atomic object whose fields
+// were Send at definition time but whose impl is a lie. This is tested
+// via comptime_expect_error in the structural gates test file.
+// The struct-definition-time check (struct.ts) catches the common case
+// of a non-Send field at type creation time.
+// ============================================================================
+// A reborrow through a reference binding (`&a.*`, `&mut a.*`, `&a.*.s`)
+// registers a borrow of `a`; only a `*` hop over a raw pointer is exempt
+// (issues/fixed/2026-12-21-in-an-allow-unsafe-file-a-reborrow-of-a-reference-binding-registers-no-borrow.md).
+// ============================================================================
+_PpPair :: struct(s : String, n : i64);
+comptime_expect_error(
+  _pp_reborrow_of_a_reference_binding_is_a_borrow :: (fn() -> unit)({
+    mut(x) := Option(String).Some(String.from("hello"));
+    a := &mut x;
+    r := &a.*;
+    match(
+      r,
+      .Some(s) => {
+        a.* = .None;
+        _n := s.len();
+      },
+      .None => ()
+    );
+  }),
+  "Cannot write `a` here"
+);
+comptime_expect_error(
+  _pp_mut_reborrow_of_a_reference_binding_is_a_borrow :: (fn() -> unit)({
+    mut(x) := String.from("hello");
+    a := &mut x;
+    r := &mut a.*;
+    a.push_str("!");
+    r.push_str("?");
+  }),
+  "`r` borrows `a` with `&mut` and is still live"
+);
+comptime_expect_error(
+  _pp_reborrow_of_a_field_through_a_reference_is_a_borrow :: (fn() -> unit)({
+    mut(x) := _PpPair(s : String.from("hello"), n : i64(1));
+    a := &mut x;
+    r := &a.*.s;
+    a.s.push_str("!");
+    _n := r.len();
+  }),
+  "Cannot write `a.s` here: `r` borrows `a.s`"
+);
+test("a reborrow through a reference binding is free after its last use", {
+  mut(x) := Option(String).Some(String.from("hello"));
+  a := &mut x;
+  r := &a.*;
+  n := match(r, .Some(s) => s.len(), .None => usize(0));
+  a.* = .None;
+  assert(n == usize(5), "read through the reborrow before the write");
+  assert(x.is_none(), "the write through `a` landed");
+});

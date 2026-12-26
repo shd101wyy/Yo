@@ -1,12 +1,14 @@
 # Generated-code performance: closing the gap to Rust
 
+> **Amended 2026-12-25 ([`LLVM_BACKEND`](LLVM_BACKEND.md), [`VERDICTS-137`](../verdicts/VERDICTS-137-llvm-is-the-default-backend-and-c-stays.md)):** the maintainer decided that an LLVM backend becomes the default before v0.3.0 and that the C backend stays. So the "Non-goals" paragraph of §0 no longer holds: its reopen conditions were not met, the decision was made on other grounds, and the costs it names (the ABI per triple, debug information, a second set of gates) are that plan's §3.4, §3.8 and §7. CP1a (`restrict` in the emitted C) is replaced by `noalias` in the IR, after v0.3.0 and behind its own gate (that plan's §3.7; measured there: 3.1x on a struct updated through `&mut`, and the same from `restrict`); the C backend is not given `restrict`. CP0 measures both backends. CP2f is unchanged: it is a pass over YIR, before either printer. Also measured there: the overflow helper of today costs 1.5x to 2.0x over `llvm.sadd.with.overflow`, which the LLVM printer writes from its first day.
+
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** One status: backlog and unscheduled; the "Status: ACTIVE" line below is old. Since the 2026-12-16 note one piece landed: CP1b's per-compiler LTO flag (#2577); the reason for `-fno-strict-aliasing` is still unrecorded. CP2g (erase proved std contracts in every build) and CP2a's Phase 3 need proofs in the build, so both wait for PROOF_KERNEL K6. Not built: CP0, CP1a, CP1c, CP2b, CP2f, CP2h, CP3a, CP3b. Text about the cycle collector (§0 cause 3, CP2e, CP0's counters) is history, and `mut(x) : T` is `x : &mut T`.
 >
 > **Amended 2026-12-23 ([`LOWERED_IR.md`](LOWERED_IR.md) §9.4):** CP2f is a pass over the lowered form's `check` statements and its control-flow graph, so it follows that plan's L7 (the C emitter prints the form; v0.2.98 and v0.2.99 since that plan's §14). CP0, the counters, does not wait.
 >
 > **Placed 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** CP0 and then CP2f are one of the ordered themes of the 0.3.x series in [`ROADMAP`](../ROADMAP.md) ("Fast programs"), with no release number.
 
-> **Trued 2026-12-16:** VBD closed in v0.2.82 and still no CP item has landed (no commit since 2026-10-10 names one). Unscheduled: [`POST_VBD_PLAN`](POST_VBD_PLAN.md) lane C, with no release in the roadmap.
+> **Trued 2026-12-16:** VBD closed in v0.2.82 and still no CP item has landed (no commit since 2026-10-10 names one). Unscheduled then; placed 2026-12-22 (the note above).
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: deferred until VBD completes (maintainer: no perf work during VBD); nothing landed. Superseded in part 2026-11-07: CP2c and CP2e are void (decision 46 `Rc` read-only; decision 48 no collector), CP2d is built (`RefCell`), CP2b retargets to G2's `impl(&C, IntoIterator)` cursors, CP1a builds on `&mut T` (decision 43). Entry points after VBD: CP0, then CP2f.
 
@@ -195,6 +197,9 @@ the instruction that stopped the vectorizer.
   GC fields is 8 bytes (`ref_count u32, type_id u16, borrow_count u16`).
   CP2e's tax appears only with `Rc`-recursive payload types; it is the
   compiler's own cost, not a general one.
+
+*Amended 2026-12-25: the paragraph below is the record of 2026-10-08. The maintainer decided for an LLVM backend on
+2026-12-25 ([`LLVM_BACKEND`](LLVM_BACKEND.md)); the portable `yo.c` and the bootstrap stay on the C backend.*
 
 **Non-goals.** No direct LLVM backend: the portable-C identity is
 load-bearing ([`PORTABLE_C_DISTRIBUTION.md`](../reference/PORTABLE_C_DISTRIBUTION.md),

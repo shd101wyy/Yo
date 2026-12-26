@@ -9,7 +9,6 @@
 //! `is_temp_variable_name`, `random_id`, `generate_temp_variable_name_prefix`)
 //! were relocated to `src/utils.yo` — that split was safe because those
 //! helpers have no env/value dependencies.
-pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -123,7 +122,10 @@ pragma(Pragma.AllowUnsafe);
   find_live_inout_borrowers,
   snapshot_env,
   UndoneMove,
+  SourceExtent,
+  variable_move_extent,
   variable_record_undone_move,
+  variable_set_constant_object,
   variable_has_undone_move,
   is_fn_capture_value_binding,
   is_capture_list_value_binding,
@@ -142,6 +144,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../env.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../types/env-lookup.yo");
 { Token, TokenKind, TokenData, tokens_of_one_source } :: import("../token.yo");
+{ constant_object_key, is_constant_data } :: import("../constant-object.yo");
 { EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, FuncOrAsyncBlockKind, copy_trait_blockers_via_hook, type_head_name_for_impl_forcing, in_ghost_context } :: import("./context.yo");
 { atof, strtof } :: import("std/libc/stdlib");
 {
@@ -3455,7 +3458,7 @@ reject_implicit_capture_write :: (fn(v : &Variable, tok : &Token, how : &String,
 /// `FnMut(...)` closure", a `&mut` lend, a field store) where `v` is a `&`
 /// reference binding no loan record judges: a `&` capture-list entry
 /// (`{ r : &f }`, or `{ r }` of a shared reference binding), or a local `&`
-/// borrow that registered no loan (`r := &xs.*` in an unsafe-capable file,
+/// borrow that registered no loan (`r := &xs.*` in unsafe code,
 /// whose place goes through a dereference); `variable_slot_type` a shared
 /// reference. E0908, as through a local `&` borrow or a `&T` parameter.
 reject_write_through_shared_reference_binding :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &EvalContext) -> Result(unit, AnyError))({
@@ -3888,7 +3891,7 @@ reject_second_class_escape :: (fn(ty : &TypeValue, how : &String, tok : &Token, 
 /// safe code. True for the prelude's `Rc` and `Arc`. Every write through an
 /// `Rc` is E0919 (decision 46, `reject_write_through_rc`), in every file, so
 /// its payload changes only through a `RefCell` inside it. For an `Arc`, D3 rejects every write
-/// through an atomic object outside a `pragma(Pragma.AllowUnsafe)` file, and
+/// through an atomic object outside `unsafe(...)`, and
 /// every call whose callee may write through one, judged by the callee's
 /// mutation mask wherever it is defined (`Option.take` included:
 /// issues/fixed/2026-10-15-d3-trusts-every-mutator-defined-in-a-pragma-file-so-std-writes-through-an-arc.md),
@@ -5517,7 +5520,7 @@ reject_write_through_shared_reference_field :: (fn(place : &AstExpr, tok : &Toke
   .Ok(())
 });
 /// Memory safety, not decision 47's marker, so every tree and every place,
-/// one through a dereference in an unsafe-capable file included: the write
+/// one through a dereference in unsafe code included: the write
 /// at `tok` of a place rooted at `root` (`place_root_binding`) is not a
 /// write of an implicit capture the closure may not write (A46), nor a write
 /// through a `&` reference binding no loan record judges (A47).
@@ -6437,33 +6440,88 @@ _keep_undone_move :: (fn(v : &Variable, before : &Option(Token), arm : &AstExpr)
     .Some(ct) => {
       same := match(before, .Some(b) => ((b.*.*.module_path == ct.*.module_path) && (b.*.*.character == ct.*.character)), .None => false);
       if(!same, {
-        (region : AstExpr) = Rc.clone(arm.*);
-        (walking : bool) = true;
-        while(walking, {
-          match(
-            _outer_branch_holding(&region, &ct),
-            .Some(nb) => match(
-              _arm_body_holding(&nb, &ct),
-              .Some(inner) => {
-                nb_tok := ast_expr_token(&nb);
-                _record_kept_move(v, UndoneMove(moved_at : _last_token_of(&nb, &nb_tok), until : _last_token_of(&region, &ct), inclusive : true, after : true));
-                region = inner;
-              },
-              .None => {
-                walking = false;
-              }
-            ),
-            .None => {
-              walking = false;
-            }
-          );
-        });
-        _record_kept_move(v, UndoneMove(moved_at : ct.clone(), until : _last_token_of(&region, &ct), inclusive : true));
+        _keep_move_within(v, &ct, arm);
       });
     },
     .None => ()
   )
 );
+/// The extent of `e`'s own source (`_first_token_of`, `_last_token_of`).
+_extent_of :: (fn(e : &AstExpr, ensures(r.first.*.character <= r.last.*.character)) -> (r : SourceExtent))({
+  tok := ast_expr_token(e);
+  SourceExtent(first : _first_token_of(e, &tok), last : _last_token_of(e, &tok))
+});
+/// Give the constant `v`, just defined, an object of its own in each instance
+/// of the functions it is written in (src/constant-object.yo), and in each
+/// copy of a loop unrolled at compile time: the functions being specialized
+/// now whose body holds the declaration.
+note_constant_instance :: (fn(v : &Variable, ctx : &EvalContext) -> unit)({
+  if(!match(v.*.*.value().get(usize(0)), .Some(value) => is_constant_data(&value), .None => false), {
+    return(());
+  });
+  at := Rc.clone(v.*.*.token);
+  declared := constant_object_key(v);
+  mut(key) := declared.clone();
+  match(
+    &ctx.is_evaluating_loop_body,
+    .Some(loop_ctx) => key.push_str(loop_ctx.copy.as_str()),
+    .None => ()
+  );
+  match(
+    &ctx.currently_specializing_function_stack,
+    .Some(stack) => for(stack, sf => {
+      match(
+        &sf.*.original_func_value,
+        Rc(.FuncVal(data, _)) => {
+          body := _extent_of(&data.*.*.body);
+          if(tokens_of_one_source(&body.first, &at) && (body.first.*.character <= at.*.character) && (at.*.character <= body.last.*.character), {
+            key.push_str(` of ${sf.*.specialized_func_id} ${sf.*.impl_bindings_sig}`.as_str());
+          });
+        },
+        _ => ()
+      );
+    }),
+    .None => ()
+  );
+  if(key != declared, {
+    variable_set_constant_object(v, key);
+  });
+});
+/// Keep the move of `v` at `ct`, which lies in `whole` (an arm's body, a
+/// loop), along the paths of `whole` that run through it (see
+/// `_keep_undone_move`). When `ct` is the end of a branch or loop in `whole`
+/// that moved `v` inside (`variable_move_extent`), the move is in effect where
+/// that one ends, and the walk stops there: its own arms were recorded when
+/// they were joined. An extent that is not inside `whole` is an older pass's
+/// over the same loop body, and `ct` is a move of its own.
+_keep_move_within :: (fn(v : &Variable, ct : &Token, whole : &AstExpr) -> unit)({
+  start := _extent_of(whole).first.*.character;
+  (joined : Option(SourceExtent)) = match(variable_move_extent(v, ct), .Some(x) => if(x.first.*.character >= start, Option(SourceExtent).Some(x), Option(SourceExtent).None), .None => Option(SourceExtent).None);
+  loc := match(&joined, .Some(x) => Rc.clone(x.last), .None => Rc.clone(ct.*));
+  (region : AstExpr) = Rc.clone(whole.*);
+  (walking : bool) = true;
+  while(walking, {
+    walking = false;
+    match(
+      _outer_branch_holding(&region, &loc),
+      .Some(nb) => {
+        nb_extent := _extent_of(&nb);
+        around := match(&joined, .Some(x) => (nb_extent.first.*.character < x.first.*.character), .None => true);
+        match(
+          if(around, _arm_body_holding(&nb, &loc), Option(AstExpr).None),
+          .Some(inner) => {
+            _record_kept_move(v, UndoneMove(moved_at : nb_extent.last.clone(), within : _extent_of(&region), joined : Option(SourceExtent).Some(nb_extent)));
+            region = inner;
+            walking = true;
+          },
+          .None => ()
+        );
+      },
+      .None => ()
+    );
+  });
+  _record_kept_move(v, UndoneMove(moved_at : ct.clone(), within : _extent_of(&region), joined : joined));
+});
 /// Record the kept move `m` once (a loop body is evaluated more than once).
 _record_kept_move :: (fn(v : &Variable, m : UndoneMove) -> unit)(
   if(!variable_has_undone_move(v, &m), {
@@ -6575,7 +6633,7 @@ snapshot_loop_flow :: (fn(lc : &LoopBodyCtx, env : &Environment, site : &Token) 
 /// inside the body (an early `return`) then
 /// still owns the value, except after a move on its own path: inside the arm
 /// that made it (the branch joins keep those) or after a move the body's end
-/// still shows (`_keep_body_end_move`). The move a user wrote stays the
+/// still shows (`_keep_move_within`). The move a user wrote stays the
 /// "value moved here" note (`variable_note_arm_move`): `site` is itself the
 /// end of an inner loop or branch when the move sits inside one, so the note
 /// is the site that one recorded (`variable_move_note`).
@@ -6595,45 +6653,7 @@ _mark_moved_at_loop_end :: (fn(v : &Variable, site : &Token, loop_expr : &AstExp
     )
   );
   v.*.set_consumed_at_token(Option(Token).Some(end.clone()));
-  variable_note_arm_move(v, &end, &Option(Token).Some(note));
-});
-/// Keep the move `ct` the loop body's end still shows (the body never
-/// completes: each path after the move leaves the loop) as moved from `ct`
-/// to the end of `body`, along the paths after it only: like
-/// `_keep_undone_move`, the window enters each `cond`/`match` that holds the
-/// move and extends past `ct`, covers the arm holding it, and the code after
-/// the branch from its end. A join stands for a move in its arms at its end
-/// token (`after`: moved only past it), so the walk locates the move by the
-/// site a user wrote (`loc`, `variable_move_note`) and stops at a branch
-/// that ends at or before `ct`: nothing of it runs after the join. A move it
-/// cannot locate stops the walk early, which covers more of the body, never
-/// less.
-_keep_body_end_move :: (fn(v : &Variable, ct : &Token, loc : &Token, after : bool, body : &AstExpr) -> unit)({
-  (region : AstExpr) = Rc.clone(body.*);
-  (walking : bool) = true;
-  while(walking, {
-    match(
-      _outer_branch_holding(&region, loc),
-      .Some(nb) => {
-        nb_tok := ast_expr_token(&nb);
-        nb_end := _last_token_of(&nb, &nb_tok);
-        match(
-          if((nb_end.*.module_path == ct.*.*.module_path) && (nb_end.*.character > ct.*.*.character), _arm_body_holding(&nb, loc), Option(AstExpr).None),
-          .Some(inner) => {
-            _record_kept_move(v, UndoneMove(moved_at : nb_end, until : _last_token_of(&region, ct), inclusive : true, after : true));
-            region = inner;
-          },
-          .None => {
-            walking = false;
-          }
-        );
-      },
-      .None => {
-        walking = false;
-      }
-    );
-  });
-  _record_kept_move(v, UndoneMove(moved_at : ct.clone(), until : _last_token_of(&region, ct), inclusive : true, after : after));
+  variable_note_arm_move(v, &end, &_extent_of(loop_expr), &Option(Token).Some(note));
 });
 /// Whether a loop-flow snapshot carries the variable `id`'s state.
 _snapshot_holds :: (fn(snap : &LoopFlowSnapshot, id : usize) -> bool)({
@@ -6765,15 +6785,7 @@ check_loop_flow :: (
         if(pre.is_none() && (exit_live.len() == usize(0)) && final.is_some(), {
           match(
             body_end,
-            .Some(be) => {
-              note := variable_move_note(&v, &be);
-              joined := ((note.*.row != be.*.row) || (note.*.column != be.*.column));
-              loc := cond(
-                (joined && (note.*.module_path == be.*.module_path)) => note,
-                true => be.clone()
-              );
-              _keep_body_end_move(&v, &be, &loc, joined, loop_expr);
-            },
+            .Some(be) => _keep_move_within(&v, &be, loop_expr),
             .None => ()
           );
           match(final, .Some(ft) => _mark_moved_at_loop_end(&v, &ft, loop_expr), .None => ());
@@ -7000,8 +7012,8 @@ _drop_in_arms_that_keep :: (
             // drops (they ride the pending list codegen keeps for the arm),
             // so the early-return pass must not add a second drop there:
             // record the arm as a window in which the value counts as gone.
-            arm_tok := ast_expr_token(&body);
-            variable_record_undone_move(v, UndoneMove(moved_at : _first_token_of(&body, &arm_tok), until : _last_token_of(&body, &arm_tok), inclusive : true, arm_drop : true));
+            arm_extent := _extent_of(&body);
+            variable_record_undone_move(v, UndoneMove(moved_at : arm_extent.first.clone(), within : arm_extent, arm_drop : true));
           },
           .None => ()
         ),
@@ -7812,7 +7824,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
                 end_tok,
                 .Some(t) => {
                   base_var.set_consumed_at_token(Option(Token).Some(t.clone()));
-                  variable_note_arm_move(&base_var, &t, &first_tok);
+                  variable_note_arm_move(&base_var, &t, &match(branch_expr, .Some(be) => _extent_of(&be.*), .None => SourceExtent(first : t.clone(), last : t.clone())), &first_tok);
                 },
                 .None => ()
               );
@@ -7840,7 +7852,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
                 end_ct,
                 .Some(t) => {
                   base_var.set_consumed_at_token(Option(Token).Some(t.clone()));
-                  variable_note_arm_move(&base_var, &t, &first_ct);
+                  variable_note_arm_move(&base_var, &t, &match(branch_expr, .Some(be) => _extent_of(&be.*), .None => SourceExtent(first : t.clone(), last : t.clone())), &first_ct);
                 },
                 .None => ()
               );
@@ -8164,7 +8176,8 @@ export(
   find_rc_value_owner_relationship,
   is_valid_variable_name,
   set_expr_as_consumed,
-  adopt_never_type
+  adopt_never_type,
+  note_constant_instance
 );
 /// True when the innermost function body under evaluation belongs to a
 /// function DECLARED to return a compile-time value (`-> comptime(T)`,
@@ -8211,6 +8224,20 @@ in_compile_time_fn_body :: (fn(ctx : &EvalContext) -> bool)(
     ),
     .None => false
   )
+);
+/// Whether `value` is the address of a constant in code that runs. A store, a
+/// read or a call through it is then an operation of the program on the
+/// constant's object, never one the compiler performs on its own copy of the
+/// value: the code may not run at all, or run more than once
+/// (issues/fixed/2026-12-26-a-store-through-addr-of-a-constant-runs-at-compile-time-in-a-function-body.md).
+/// At module level, in a compile-time function and in a compile-time call it
+/// is a compile-time pointer like any other. `ctfe_depth` does not tell: a
+/// method that a type constructor's body declares is evaluated under it, and
+/// runs.
+is_run_time_constant_address :: (
+  fn(value : &EvalValue, ctx : &EvalContext, ensures(!r || ctx.is_evaluating_function_body_or_async_block.is_some())) -> (r : bool)
+)(
+  match(value, Rc(.PtrVal(_, _, _, .Some(_))) => true, _ => false) && (ctx.is_evaluating_function_body_or_async_block.is_some() && !(ctx.force_compile_time_bindings || (ctx.is_analyzing_ctfe_capability || in_compile_time_fn_body(ctx))))
 );
 /// E0619 for a `Dyn` place read, bound, moved, assigned or matched by value
 /// (`x := b.*`, `f(b.*)`, `b.* = v`, `match(b.*, ...)`; decision 49,
@@ -8480,7 +8507,7 @@ unusable_param_default_error :: (fn(d : &AstExpr, position : &(str, static)) -> 
 );
 export(is_uninstantiated_generic_fn, generic_fn_item_slot_help, generic_fn_item_help_for, generic_fn_item_uninferred_error, reject_generic_fn_item_at_slot);
 export(reject_dyn_place_by_value, legacy_box_dyn_lend);
-export(in_compile_time_fn_body);
+export(in_compile_time_fn_body, is_run_time_constant_address);
 export(first_param_default, param_default_in_type_expr, unusable_param_default_error);
 export(check_where_clause_form, check_duck_clause, witness_as_bool_note, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, bare_trait_constructor_bound_error, non_trait_bound_error, trait_as_value_type_error, source_expr_end_byte, source_matching_paren_byte, source_span_from_anchor, source_operand_after);
 export(throw_expr_is_implicit_variable_error);
@@ -10121,7 +10148,7 @@ variable_is_mut_borrow :: (fn(v : &Variable) -> bool)(
     // keeps its mode in the reference it stores, as a `&mut` parameter's
     // binding stores `&mut`: a copied reference capture (`{ r }` of a
     // reference binding, R-CAP-1), and a local borrow whose place goes
-    // through a dereference in an unsafe-capable file (`r := &xs.*`, which
+    // through a dereference in unsafe code (`r := &xs.*`, which
     // registers no loan). Only a slot that is not a reference reads `&mut`.
     .None => match(
       borrow_capture_outer(v.*.*.id()),
@@ -13949,6 +13976,30 @@ _slot_held_into :: (
     true => _origin_of_into(s, env, ctx, out)
   )
 );
+/// What the lent place `place` holds: its holder's roots, or for a reference
+/// binding those of the place it refers to. Empty for a place whose type
+/// carries no origin.
+lent_place_held_roots :: (
+  fn(
+    place : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    ensures((r.len() == usize(0)) || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(place)).is_some())
+  ) -> (r : ArrayList(OriginRootPlace))
+)({
+  (mut(out) : ArrayList(OriginRootPlace)) = ArrayList(OriginRootPlace).new();
+  carries := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(place)), .Some(pi) => type_carries_origin(&pi.ty()), .None => false);
+  if(!carries, {
+    return(out);
+  });
+  is_binding := (ast_expr_is_atom(place) && match(get_variables_from_env(env, ast_expr_token(place).*.value.*.clone()).last().cloned(), .Some(v) => variable_is_reference_binding(&v), .None => false));
+  if(is_binding, {
+    _known := _deref_read_held_into(place, env, ctx, &mut out);
+    return(out);
+  });
+  _origin_of_into(place, env, ctx, &mut out);
+  out
+});
 /// What an element of the collection `base` holds: what `base` holds, never
 /// `base` itself. Through a local reference to the collection (`r := &xs`,
 /// `r(i)`) it is what the collection it refers to holds.
@@ -16439,8 +16490,12 @@ capture_borrow_origin :: (fn(capture_ty : &TypeValue, env : &Environment, out : 
 /// (issues/fixed/2026-11-09-a-call-results-type-keeps-its-callees-origin-names.md).
 /// Those origins are elided in the call's type: the value's origin is
 /// `origin_of`'s, R-CALL over the arguments, which `bind` registers and
-/// `lend_through` reads.
-elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalContext) -> unit)({
+/// `lend_through` reads. A method's result also names the binders of its impl
+/// (`impl(generic(p : Origin), Src(p), view : (fn(self : &Self) -> View(p)))`),
+/// which are the callee's scope as well: `declared` is the result type of the
+/// method's own definition, `.None` for a call of no method
+/// (`_elide_declared_origins`).
+elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, declared : &Option(TypeValue), ctx : &EvalContext) -> unit)({
   ri := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(r)), .Some(i) => i, .None => return(()));
   if(!type_carries_origin(&ri.ty()), {
     return(());
@@ -16470,11 +16525,112 @@ elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalConte
     _ => return(())
   );
   (changed : bool) = false;
-  new_ty := _elide_origin_names(&ri.ty(), &scope, &mut changed, u32(0));
+  mut(new_ty) := _elide_origin_names(&ri.ty(), &scope, &mut changed, u32(0));
+  match(
+    declared,
+    .Some(own) => {
+      new_ty = _elide_declared_origins(&new_ty, own, &mut changed, u32(0));
+    },
+    .None => ()
+  );
   if(changed, {
     ri.set_ty(new_ty);
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(r), &ri);
   });
+});
+/// `ty`, a call's result type, with each origin elided that the callee's
+/// declared result type `declared` names itself. Read by position: what the
+/// declaration leaves to a type variable (`Option(&(T, p))` at `T := Tok(p)`)
+/// came with an argument, so its origins are the caller's, whatever their
+/// names, and stay.
+_elide_declared_origins :: (
+  fn(
+    ty : &TypeValue,
+    declared : &TypeValue,
+    changed : &mut bool,
+    depth : u32,
+    // An elision is recorded, and none recorded is forgotten.
+    ensures(changed.* || !old(changed.*))
+  ) -> TypeValue
+)({
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(Rc.clone(ty));
+  });
+  match(
+    declared,
+    Rc(.ValueSlot(ed_in)) => return(recur(ty, &ed_in.*, changed, depth + u32(1))),
+    Rc(.RefineT(ed_in, _)) => return(recur(ty, &ed_in.*, changed, depth + u32(1))),
+    _ => ()
+  );
+  match(
+    ty,
+    Rc(.ValueSlot(et_in)) => Rc.new(TypeValueNode.ValueSlot(recur(&et_in.*, declared, changed, depth + u32(1)))),
+    Rc(.OriginSet(_, _)) => match(
+      t_origin_spelled_names(declared),
+      .Some(own) => if(_origin_names_any(ty, &_listed(&own)), {
+        changed.* = true;
+        t_origin_elided()
+      }, Rc.clone(ty)),
+      .None => Rc.clone(ty)
+    ),
+    Rc(.Reference(et_p, et_m, et_o)) => match(
+      declared,
+      Rc(.Reference(ed_p, _, ed_o)) => {
+        origin := recur(&et_o.*, &ed_o.*, changed, depth + u32(1));
+        inner := recur(&et_p.*, &ed_p.*, changed, depth + u32(1));
+        t_reference_with_origin(&inner, et_m.*, &origin)
+      },
+      _ => Rc.clone(ty)
+    ),
+    Rc(.Struct(es_id, es_n, es_fl, es_ft, es_rs, es_ar, es_nt, es_ctor, es_tas, es_ns)) => match(
+      declared,
+      Rc(.Struct({ type_arguments : ed_tas })) => Rc.new(TypeValueNode.Struct(es_id.clone(), es_n.clone(), Rc.clone(es_fl), Rc.clone(es_ft), es_rs.*, es_ar.*, es_nt.*, es_ctor.clone(), _elide_declared_origins_list(es_tas, ed_tas, changed, depth), es_ns.*)),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.EnumT(ee_id, ee_n, ee_vn, ee_vf, ee_sel, ee_vfl, ee_ds, ee_rs, ee_ar, ee_tas)) => match(
+      declared,
+      Rc(.EnumT({ type_arguments : ed_tas })) => Rc.new(TypeValueNode.EnumT(ee_id.clone(), ee_n.clone(), Rc.clone(ee_vn), Rc.clone(ee_vf), ee_sel.clone(), Rc.clone(ee_vfl), Rc.clone(ee_ds), ee_rs.*, ee_ar.*, _elide_declared_origins_list(ee_tas, ed_tas, changed, depth))),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.Tuple(et_fl, et_ft)) => match(
+      declared,
+      Rc(.Tuple({ field_types : ed_ft })) => Rc.new(TypeValueNode.Tuple(Rc.clone(et_fl), _elide_declared_origins_list(et_ft, ed_ft, changed, depth))),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.Array(ea_el, ea_len, ea_var)) => match(
+      declared,
+      Rc(.Array({ element : ed_el })) => Rc.new(TypeValueNode.Array(recur(&ea_el.*, &ed_el.*, changed, depth + u32(1)), ea_len.*, ea_var.clone())),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.SliceT(el_el)) => match(declared, Rc(.SliceT(ed_el)) => Rc.new(TypeValueNode.SliceT(recur(&el_el.*, &ed_el.*, changed, depth + u32(1)))), _ => Rc.clone(ty)),
+    _ => Rc.clone(ty)
+  )
+});
+/// `_elide_declared_origins` of each of `tys` against the declared type at its
+/// position; `tys` itself when the lists differ in length.
+_elide_declared_origins_list :: (fn(tys : &SharedList(TypeValue), declared : &SharedList(TypeValue), changed : &mut bool, depth : u32, ensures(r.len() <= tys.len())) -> (r : SharedList(TypeValue)))({
+  if(tys.len() != declared.len(), {
+    return(Rc.clone(tys));
+  });
+  out := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < tys.len(), i = (i + usize(1)), {
+    match(
+      tys.get(i),
+      .Some(t) => match(declared.get(i), .Some(d) => out.push(_elide_declared_origins(&t, &d, changed, depth + u32(1))), .None => out.push(t)),
+      .None => ()
+    );
+  });
+  shared_list(out)
+});
+/// The names `own` as an owned list.
+_listed :: (fn(own : &SharedList(String), ensures(r.len() <= own.len())) -> (r : ArrayList(String)))({
+  out := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < own.len(), i = (i + usize(1)), {
+    match(own.get_cloned(i), .Some(n) => out.push(n), .None => ());
+  });
+  out
 });
 /// `ty` with every origin naming one of `names` elided (`changed` records it).
 _elide_origin_names :: (fn(ty : &TypeValue, names : &ArrayList(String), changed : &mut bool, depth : u32) -> TypeValue)({
@@ -19525,7 +19681,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
       // A returned borrowing future names the parameters its places are
       // rooted at (R-CALL for `Impl(Future)` results, decision 43 step 4):
       // recorded for the call sites, which map them to their arguments.
-      if(is_future_value_type(&ri.ty()), {
+      if(is_future_value_type(&ri.ty()) && type_carries_origin(&ri.ty()), {
         _note_fn_future_result_roots(&roots, env, ctx);
       });
       match(&rc_ft, .Some(cr_t) => try(_return_check_invariant_origins(e, &fn_result_slot(&cr_t.*), &ri.ty(), ctx)), .None => ());
@@ -19535,9 +19691,46 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
   try(_return_check_drop_param(e, env, ctx));
   .Ok(())
 });
+/// The value of the body's parameter `v` holds references of the caller: its
+/// type, or its referent's for a `&` or `&mut` parameter, carries an origin.
+_parameter_holds_origins :: (fn(v : &Variable, ensures(!r || v.*.*.is_parameter())) -> (r : bool))({
+  held := variable_value_type(v);
+  v.*.*.is_parameter() && !v.*.*.is_compile_time_only() && (type_carries_origin(&held) || type_holds_closure_loans(&held))
+});
+/// The parameters of the function whose body is being evaluated that hold
+/// references of the caller. `origin_of` gives such a reference no root when
+/// the body reads it out (`h.r`, `t.0`, `xs(i)`, `self.r`, a local bound to
+/// one), so the roots of a future the body makes cannot show which of these
+/// parameters it holds. The signature decides: a borrowing future holds what
+/// every one of them holds (O2's union; G7).
+origin_holding_parameters :: (
+  fn(env : &Environment, ctx : &EvalContext, ensures(ctx.is_evaluating_function_body_or_async_block.is_some() || (r.len() == usize(0)))) -> (r : ArrayList(String))
+)({
+  out := ArrayList(String).new();
+  ft := match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(fb) => match(&fb.func_type, .Some(t) => Rc.clone(t), .None => return(out)),
+    .None => return(out)
+  );
+  labels := _body_param_labels(&ft, ctx);
+  (i : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    name := match(labels.get_cloned(i), .Some(l) => l, .None => continue);
+    match(
+      get_variables_from_env(env, name.clone()).last().cloned(),
+      .Some(v) => if(_parameter_holds_origins(&v), {
+        out.push(name);
+      }),
+      .None => ()
+    );
+  });
+  out
+});
 /// Record the parameters among `roots` (the returned future's roots, judged
-/// by `return_check`) for the function whose body is being evaluated. Every
-/// `return` and the tail add theirs: the result may be any of them.
+/// by `return_check`) for the function whose body is being evaluated, and
+/// with them the parameters that hold references
+/// (`origin_holding_parameters`). Every `return` and the tail add theirs: the
+/// result may be any of them.
 _note_fn_future_result_roots :: (fn(roots : &ArrayList(OriginRootPlace), env : &Environment, ctx : &EvalContext) -> unit)({
   fid := match(
     &ctx.is_evaluating_function_body_or_async_block,
@@ -19566,7 +19759,7 @@ _note_fn_future_result_roots :: (fn(roots : &ArrayList(OriginRootPlace), env : &
   if(keys.len() == usize(0), {
     return(());
   });
-  names := ArrayList(String).new();
+  names := origin_holding_parameters(env, ctx);
   (ri : usize) = usize(0);
   while(ri < roots.len(), ri = (ri + usize(1)), {
     rn := roots(ri).place.root_name.clone();
@@ -20355,7 +20548,7 @@ _origin_name_sets_equal :: (fn(a : &SharedList(String), b : &SharedList(String))
   });
   true
 });
-export(FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, invariant_origin_names);
+export(FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, origin_holding_parameters, lent_place_held_roots, invariant_origin_names);
 /// Record that the pattern binding `var_id` binds a reference payload of
 /// `scrutinee`'s value.
 note_ref_payload_source :: (fn(var_id : usize, scrutinee : &AstExpr) -> unit)({

@@ -483,6 +483,14 @@ that borrows:
   Future's type is `Future(T, p)`, with `p` the origin of what it borrows). A function may also return a Future that another
   call made over its own parameters (`f(c : &mut C, io)` returning
   `bump(&mut c.*, io)`);
+- a Future that borrows also holds what its lent places and the function's
+  parameters hold. With `H :: struct(r : &String)`, `h := H(r : &y)` and a
+  method `go : (fn(self : &Self, io : Io) -> Impl(Future(unit)))`,
+  `f := h.go(io);` keeps `y` borrowed until `f`'s last use (E0911 on a write of
+  `y`). When a function returns a Future that borrows, every parameter that
+  holds references counts (a struct with a reference field, an `Option(&T)`, a
+  list of references), whichever of them the body uses. A Future that captures
+  only owned values borrows nothing: copy or clone what it needs first;
 - it is never bound by a `match` arm's pattern or re-assigned with `=`,
   discarded with `_ := ...`, stored, captured by an escaping closure or
   spawned (E0909), and a Future that borrows a local of the function is not

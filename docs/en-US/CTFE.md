@@ -290,6 +290,10 @@ When the compiler evaluates a call at compile time, it:
    was already folded to its value. Declare such a binding with `:=` (at
    module level, `mut(G) := v`: a written global needs `mut`); a
    body's own `mut(a) :: 1; a = 2;` with a compile-time value works (a compile-time binding that is written is declared `mut(a) ::` or `comptime(mut(a)) :=`; an unmarked one is E0917).
+   A store through the address, `unsafe(addr_of(a).* = v)`, is a run-time store
+   in code that runs, wherever the constant is declared: a read through the
+   address sees it and the constant's name does not. A store the compiler
+   performs belongs in a function with a `comptime(...)` result.
 2. Preserves function argument values for compile-time evaluation
 3. Marks parameters as compile-time only
 

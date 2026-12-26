@@ -17,7 +17,6 @@
 //! rely on the hardcoded platform includes; `<mach-o/dyld.h>` was the first
 //! header not covered, see
 //! issues/fixed/yo-self-extern-c-include-never-registered.md).
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 {
   AstExpr,
@@ -33,7 +32,9 @@ pragma(Pragma.AllowUnsafe);
 { Environment, Frame, new_frame, add_variable_to_env, get_variables_from_env, frame_truncate_variables, env_adopt } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val_with_name, create_runtime_unknown_val_with_name, value_cell_new } :: import("../../value.yo");
-{ is_function_type } :: import("../../types/guards.yo");
+{ is_function_type, is_struct_type } :: import("../../types/guards.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ Token } :: import("../../token.yo");
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types } :: import("../../types/definitions.yo");
 { t_unit, t_extern_opaque, t_type } :: import("../../types/creators.yo");
 { type_needs_drop } :: import("../../types/utils.yo");
@@ -43,6 +44,8 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw } :: import("./expr.yo");
 { reject_reserved_ffi_member, reject_ffi_member_contract } :: import("./extern.yo");
 { EvalModuleFieldResult, evaluate_module_field } :: import("../types/record.yo");
+{ get_struct_fields } :: import("../types/field.yo");
+{ get_func_param_comptime } :: import("../types/function.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
@@ -95,29 +98,109 @@ record_c_include_for_extern :: (fn(name : &String, header : &String) -> unit)({
   );
 });
 // ---------------------------------------------------------------------------
-// The header-checker census (VERDICTS-121 Q4, `MOJO_ADOPTION_CANDIDATES.MJ42`):
-// with `YO_DEBUG_FFI_CHECK=all`, every `c_include` function and global of every
-// module the program loads is recorded here, and codegen emits a header
-// checker for each (`emit_ffi_header_checkers`,
-// src/codegen/functions/declarations.yo), used or not. With `=used` only the
-// declarations the program calls or reads are checked, which is the rule
-// v0.2.93 turns on. Unset, nothing is recorded or emitted.
+// The declarations the C compiler checks against their header (VERDICTS-121
+// Q4, `MOJO_ADOPTION_CANDIDATES.MJ42`, E0638). A use knows a member's C name
+// and type and not where it was declared, so each member is recorded here.
+// Codegen finds the declaration of a use (`find_ffi_decl`,
+// `ffi_field_token`) and emits one header checker for it
+// (`emit_ffi_header_checkers`, src/codegen/functions/ffi-checkers.yo).
+// `YO_DEBUG_FFI_CHECK=all` checks every recorded declaration, used or not.
 // ---------------------------------------------------------------------------
-/// One `c_include` member for the census: `kind` is `fn`, `global` or
-/// `struct` (a Yo struct the block adopts), then its C name, its declared
-/// type (a function's carries the FFI marker) and the header it was declared
-/// under.
-FfiCensusEntry :: struct(kind : String, name : String, ty : TypeValue, header : String);
-derive(FfiCensusEntry, Clone);
-(g_ffi_census : RefCell(ArrayList(FfiCensusEntry))) = RefCell(ArrayList(FfiCensusEntry)).new(ArrayList(FfiCensusEntry).new());
-/// Whether `YO_DEBUG_FFI_CHECK` asks for a checker per declaration (`all`).
-ffi_census_all :: (fn(ensures(!census_all || debug_knob(`YO_DEBUG_FFI_CHECK`).is_some())) -> (census_all : bool))(match(debug_knob(`YO_DEBUG_FFI_CHECK`), .Some(v) => (v == "all"), .None => false));
-/// Whether `YO_DEBUG_FFI_CHECK` asks for header checkers at all (`all` or `used`).
-ffi_check_on :: (fn(ensures(!check_on || debug_knob(`YO_DEBUG_FFI_CHECK`).is_some())) -> (check_on : bool))(match(debug_knob(`YO_DEBUG_FFI_CHECK`), .Some(v) => ((v == "all") || (v == "used")), .None => false));
-/// Every census entry recorded so far.
-ffi_census_entries :: (
-  fn(ensures((census.len() == usize(0)) || debug_knob(`YO_DEBUG_FFI_CHECK`).is_some())) -> (census : ArrayList(FfiCensusEntry))
-)(g_ffi_census.with(xs => xs.clone()));
+/// One `c_include` member: its C name, its label's token, its declared type
+/// (a function's carries the FFI marker), its header, and which parameters
+/// of a function are written `comptime(...)` (a constant operand in C).
+/// `adopts` marks `Name : Type` over a Yo struct; `ty` is then that struct.
+FfiDecl :: struct(name : String, token : Token, ty : TypeValue, header : String, comptime_params : ArrayList(bool), adopts : bool);
+derive(FfiDecl, Clone);
+/// C name → its declarations, the latest last.
+(g_ffi_decls : RefCell(HashMap(String, ArrayList(FfiDecl)))) = RefCell(HashMap(String, ArrayList(FfiDecl))).new(HashMap(String, ArrayList(FfiDecl)).new());
+/// The token E0638 points at for a field of an adopted struct,
+/// `<struct id>.<label>` → the field's label token.
+(g_ffi_field_tokens : RefCell(HashMap(String, Token))) = RefCell(HashMap(String, Token)).new(HashMap(String, Token).new());
+/// Every declaration of the C name `name`, the latest last.
+_ffi_decls_named :: (
+  fn(name : &String, ensures((decls.len() == usize(0)) || (decls(usize(0)).name == name.*))) -> (decls : ArrayList(FfiDecl))
+)(
+  match(g_ffi_decls.with({ name : &name.* }(m) => m.get(name).cloned()), .Some(l) => l, .None => ArrayList(FfiDecl).new())
+);
+/// Record a declaration; evaluating it again replaces its entry.
+_record_ffi_decl :: (fn(decl : FfiDecl) -> unit)({
+  earlier := _ffi_decls_named(&decl.name);
+  kept := ArrayList(FfiDecl).new();
+  (i : usize) = usize(0);
+  while(i < earlier.len(), i = (i + usize(1)), {
+    d := earlier(i).clone();
+    same_site := ((d.token.*.row == decl.token.*.row) && (d.token.*.column == decl.token.*.column) && (d.token.*.module_path.* == decl.token.*.module_path.*));
+    if(!same_site, {
+      kept.push(d);
+    });
+  });
+  name_own := decl.name.clone();
+  kept.push(decl);
+  g_ffi_decls.with_mut({ name_own, kept }(m) => m.insert(name_own, kept));
+});
+/// Record where the fields of the adopted struct `ty` are written; `at` is
+/// the adoption, for a field with no label of its own.
+_record_ffi_fields :: (fn(ty : &TypeValue, at : &Token) -> unit)({
+  sid := match(type_decl_id(ty), .Some(d) => d, .None => return(()));
+  fields := match(get_struct_fields(&sid), .Some(l) => l, .None => return(()));
+  (i : usize) = usize(0);
+  while(i < fields.len(), i = (i + usize(1)), {
+    f := fields(i).clone();
+    key := `${sid}.${f.label}`;
+    tok := match(&f.label_token, .Some(t) => Rc.clone(t), .None => Rc.clone(at));
+    g_ffi_field_tokens.with_mut({ key, tok }(m) => m.insert(key, tok));
+  });
+});
+/// The declaration a use of the C name `name` at type `ty` comes from: the
+/// one of that type, else the latest one. `.None` when no `c_include`
+/// declares the name.
+find_ffi_decl :: (
+  fn(name : &String, ty : &TypeValue, ensures(match(&found, .Some(d) => (d.name == name.*), .None => true))) -> (found : Option(FfiDecl))
+)({
+  decls := _ffi_decls_named(name);
+  if(decls.len() == usize(0), {
+    return(Option(FfiDecl).None);
+  });
+  want := type_key(ty);
+  (i : usize) = decls.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    d := decls(i).clone();
+    if(type_key(&d.ty) == want, {
+      return(Option(FfiDecl).Some(d));
+    });
+  });
+  Option(FfiDecl).Some(decls(decls.len() - usize(1)).clone())
+});
+/// Where the field `label` of the adopted struct `owner` is written.
+/// `.None` when no `c_include` adopts `owner`.
+ffi_field_token :: (
+  fn(owner : &TypeValue, label : &String, ensures(type_decl_id(owner).is_some() || at.is_none())) -> (at : Option(Token))
+)(
+  match(
+    type_decl_id(owner),
+    .Some(sid) => {
+      key := `${sid}.${label.*}`;
+      g_ffi_field_tokens.with({ key : &key }(m) => m.get(key).cloned())
+    },
+    .None => Option(Token).None
+  )
+);
+/// Whether `YO_DEBUG_FFI_CHECK=all` asks for a checker per declaration.
+ffi_check_all :: (fn(ensures(!check_all || debug_knob(`YO_DEBUG_FFI_CHECK`).is_some())) -> (check_all : bool))(match(debug_knob(`YO_DEBUG_FFI_CHECK`), .Some(v) => (v == "all"), .None => false));
+/// Every recorded declaration, for `YO_DEBUG_FFI_CHECK=all`.
+all_ffi_decls :: (fn(ensures((decls.len() == usize(0)) || (decls(usize(0)).name.len() > usize(0)))) -> (decls : ArrayList(FfiDecl)))({
+  out := ArrayList(FfiDecl).new();
+  lists := g_ffi_decls.with(m => m.clone());
+  for(&lists, (_name, l) => {
+    (i : usize) = usize(0);
+    while(i < l.len(), i = (i + usize(1)), {
+      out.push(l(i).clone());
+    });
+  });
+  out
+});
 /// The FIRST C header a `c_include`d extern symbol was declared under, if any
 /// (the registration slot of `register_extern_function` holds one header).
 get_c_include_for_extern :: (fn(name : &String) -> Option(String))(
@@ -184,6 +267,23 @@ _c_type_field_spelling :: (fn(arg : &AstExpr) -> Result(Option(String), AnyError
   });
   .Ok(Option(String).Some(spelling))
 });
+/// The label token of the member `label : Type`.
+_member_label_token :: (fn(arg : &AstExpr, ensures(tok.*.row <= ast_expr_token(arg).*.row)) -> (tok : Token))(
+  match(
+    arg,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => match(parts.get(usize(0)), .Some(l) => ast_expr_token(l), .None => ast_expr_token(arg)),
+    Rc(.Atom(_, _)) => ast_expr_token(arg)
+  )
+);
+/// Which parameters of the function member `label : (fn(...) -> ...)` are
+/// written `comptime(...)`; empty for any other member.
+_member_comptime_params :: (fn(arg : &AstExpr, ensures(ast_expr_is_fn_call(arg) || (flags.len() == usize(0)))) -> (flags : ArrayList(bool)))(
+  match(
+    arg,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => match(parts.get(usize(1)), .Some(t) => get_func_param_comptime(&ast_expr_id(t).to_string()), .None => ArrayList(bool).new()),
+    Rc(.Atom(_, _)) => ArrayList(bool).new()
+  )
+);
 evaluate_c_include :: (
   fn(
     expr : &AstExpr,
@@ -403,16 +503,19 @@ evaluate_c_include :: (
       ),
       _ => Rc.clone(result.field_type)
     );
-    // The census records each function and global; a `Type` field
-    // declares a C type and has nothing to convert.
-    if(ffi_census_all() && !match(&result.field_type, Rc(.TypeUni(_)) => true, _ => false), {
-      entry := FfiCensusEntry(
-        kind : if(is_function_type(&field_ty_with_extern), String.from("fn"), String.from("global")),
-        name : result.label.clone(),
-        ty : Rc.clone(field_ty_with_extern),
-        header : c_header_file.clone()
+    decl_token := _member_label_token(&arg);
+    // A `Type` member declares a C type: there is no value to check.
+    if(!match(&result.field_type, Rc(.TypeUni(_)) => true, _ => false), {
+      _record_ffi_decl(
+        FfiDecl(
+          name : result.label.clone(),
+          token : Rc.clone(decl_token),
+          ty : Rc.clone(field_ty_with_extern),
+          header : c_header_file.clone(),
+          comptime_params : _member_comptime_params(&arg),
+          adopts : false
+        )
       );
-      g_ffi_census.with_mut({ entry }(xs) => xs.push(entry));
     });
     field_labels.push(result.label.clone());
     field_types.push(Rc.clone(field_ty_with_extern));
@@ -446,9 +549,18 @@ evaluate_c_include :: (
                 &c_spelling,
                 c_header_file.clone()
               );
-              if(ffi_census_all(), {
-                entry := FfiCensusEntry(kind : String.from("struct"), name : c_spelling.clone(), ty : Rc.clone(existing_ty), header : c_header_file.clone());
-                g_ffi_census.with_mut({ entry }(xs) => xs.push(entry));
+              if(is_struct_type(&existing_ty), {
+                _record_ffi_fields(&existing_ty, &decl_token);
+                _record_ffi_decl(
+                  FfiDecl(
+                    name : c_spelling.clone(),
+                    token : Rc.clone(decl_token),
+                    ty : Rc.clone(existing_ty),
+                    header : c_header_file.clone(),
+                    comptime_params : ArrayList(bool).new(),
+                    adopts : true
+                  )
+                );
               });
               Rc.new(EvalValueNode.TypeVal(existing_ty))
             },
@@ -548,4 +660,4 @@ evaluate_c_include :: (
 });
 export(evaluate_c_include);
 export(get_c_include_for_extern, get_c_includes_for_extern);
-export(FfiCensusEntry, ffi_census_all, ffi_check_on, ffi_census_entries);
+export(FfiDecl, find_ffi_decl, ffi_field_token, ffi_check_all, all_ffi_decls);

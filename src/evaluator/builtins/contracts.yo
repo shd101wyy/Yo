@@ -47,9 +47,6 @@
   BK_TUPLE,
   BK_FN,
   BK_UNSAFE_FN,
-  BK_FN_TRAIT,
-  BK_FN_ONCE_TRAIT,
-  BK_FN_MUT_TRAIT,
   BF_COMPTIME_ASSERT,
   BF_PANIC,
   BF_RUNTIME,
@@ -64,7 +61,7 @@
   ast_expr_is_atom_and_operator,
   is_builtin_call_head_name,
   BF_UNSAFE,
-  is_function_boundary_arrow,
+  is_function_literal,
   BF_ADDRESS_OF,
   BK_BORROW_MUT,
   alloc_global_expr_id,
@@ -80,9 +77,10 @@
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_reference_with_origin, fn_result_slot, is_static_origin, t_origin_kind, t_origin_named, shared_list } :: import("../../types/definitions.yo");
 { is_static_view_slot, get_all_some_types } :: import("../../types/utils.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
 { type_intern_key } :: import("../../types/intern.yo");
 { get_func_type } :: import("../../function-value.yo");
-{ type_display_name } :: import("../../types/string.yo");
+{ type_display_name, type_to_string } :: import("../../types/string.yo");
 { is_function_type, is_type_0, is_type_kind } :: import("../../types/guards.yo");
 { t_type, t_some_t, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
@@ -2923,10 +2921,10 @@ inherited_contract_for :: (
   if((reqs.len() == usize(0)) && (enss.len() == usize(0)) && measure.is_none(), {
     return(Option(InheritedContract).None);
   });
-  labels := match(
+  (labels, slots) := match(
     member_ty,
-    .Some(Rc(.Func({ meta : ic_m }))) => ic_m.*.*.param_labels.*.items.clone(),
-    _ => ArrayList(String).new()
+    .Some(Rc(.Func({ meta : ic_m, param_types : ic_pts }))) => (ic_m.*.*.param_labels.*.items.clone(), ic_pts.*.*.items.clone()),
+    _ => (ArrayList(String).new(), ArrayList(TypeValue).new())
   );
   Option(InheritedContract).Some(
     InheritedContract(
@@ -2936,6 +2934,7 @@ inherited_contract_for :: (
       decreases : measure,
       return_label : trait_method_return_label(trait_id.clone(), label.clone()),
       param_labels : labels,
+      param_slots : slots,
       scope_id : trait_clause_scope_id(trait_id, label)
     )
   )
@@ -2952,6 +2951,26 @@ inherited_contract_of :: (fn(ic : &Option(InheritedContract), expr : &AstExpr) -
     .None => Option(InheritedContract).None
   )
 );
+/// The error of a literal whose parameters are not those of the member whose
+/// contract `ic` it would take, `own_labels` at the slots `own_slots`: the
+/// clauses are written for the member's parameters, and read over another type
+/// they raise an error about the trait's text. The receiver's mode is the
+/// conformance check's (`values/impl.yo`), and a slot that holds a type variable
+/// is compared at the calls.
+inherited_parameter_mismatch :: (
+  fn(ic : &InheritedContract, own_labels : &ArrayList(String), own_slots : &ArrayList(TypeValue), tok : &Token, ensures(r.is_none() || (own_slots.len() > usize(1)))) -> (r : Option(YoError))
+)({
+  (i : usize) = usize(1);
+  while((i < own_slots.len()) && (i < ic.param_slots.len()), i = (i + usize(1)), {
+    own := own_slots(i).clone();
+    wanted := ic.param_slots(i).clone();
+    if((get_all_some_types(&own).len() == usize(0)) && (get_all_some_types(&wanted).len() == usize(0)) && ((t_slot_is_borrow(&own) != t_slot_is_borrow(&wanted)) || !are_types_compatible(&own, &wanted)), {
+      name := match(own_labels.get(i).cloned(), .Some(l) => l, .None => i.to_string());
+      return(Option(YoError).Some(format_error_message(tok, `Parameter "${name}" has type ${type_to_string(&own)}, but the trait requires ${type_to_string(&wanted)}`)));
+    });
+  });
+  Option(YoError).None
+});
 /// The clauses and the return label an inheriting literal checks and proves.
 InheritedClauses :: struct(
   requires : ArrayList(AstExpr),
@@ -5358,7 +5377,7 @@ _strip_return_site_asserts :: (fn(e : &AstExpr, proved : &ArrayList(bool)) -> us
     e,
     Rc(.Atom(_, _)) => usize(0),
     Rc(.FnCall(_, sr_f, Rc(sr_args), _, _)) => {
-      if(_is_function_literal(e), {
+      if(is_function_literal(e), {
         return(usize(0));
       });
       (stripped : usize) = recur(&sr_f.*, proved);
@@ -5832,30 +5851,6 @@ ensures_spliced_flags :: (fn(enss : &ArrayList(AstExpr), in_erased_fn : bool, ta
 // `ensures`. The tail is checked by the wrapper's binding; each `return(v)`
 // becomes `return({ (__yo_contract_ret_K : T) = v; assert(E1); ...; __yo_contract_ret_K })`.
 // ---------------------------------------------------------------------------
-/// A function or closure literal, whose `return`s are its own:
-/// `x => e`, `x -> e` (`is_function_boundary_arrow`), and an applied literal
-/// `(fn(...) -> R)(body)`, whose callee is the infix `->` over the head
-/// `fn(...)` (also `unsafe_fn`, `Fn`, `FnMut`, `FnOnce`).
-_is_function_literal :: (fn(e : &AstExpr) -> bool)(
-  is_function_boundary_arrow(e) || match(
-    e,
-    Rc(.FnCall(_, lit_f, _, _, _)) => (
-      ast_expr_is_fn_call_of(&lit_f.*, "->", Option(usize).Some(usize(2))) && match(
-        &lit_f.*,
-        Rc(.FnCall(_, _, Rc(lit_fa), _, _)) => match(
-          lit_fa.get(usize(0)).cloned(),
-          .Some(Rc(.FnCall(_, Rc(.Atom(_, lit_ht)), _, _, _))) => {
-            hv := lit_ht.*.value.*.clone();
-            (hv == BK_FN) || (hv == BK_UNSAFE_FN) || (hv == BK_FN_TRAIT) || (hv == BK_FN_ONCE_TRAIT) || (hv == BK_FN_MUT_TRAIT)
-          },
-          _ => false
-        ),
-        Rc(.Atom(_, _)) => false
-      )
-    ),
-    Rc(.Atom(_, _)) => false
-  )
-);
 /// `e`, a part of a contract clause spliced into a body, evaluated there in the
 /// scope the clause was declared in: `__yo_clause_scope("<id>", e)`
 /// (`evaluate_clause_scope`). `e` itself when `scope` is `.None`.
@@ -6236,7 +6231,7 @@ _check_returns_in :: (fn(e : &AstExpr, s : &_ReturnEnsures, by_id : bool) -> Opt
       );
       Option(AstExpr).Some(_checked_return(e, checked_arg, s))
     },
-    _is_function_literal(e) => Option(AstExpr).None,
+    is_function_literal(e) => Option(AstExpr).None,
     true => match(
       e,
       Rc(.FnCall(cr_id, cr_f, Rc(cr_args), cr_infix, cr_tok)) => {
@@ -6911,7 +6906,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   .Ok(Rc.clone(expr.*))
 });
 export(evaluate_law, evaluate_logic, evaluate_lemma, evaluate_old, evaluate_forall, evaluate_exists, evaluate_implies);
-export(inherited_contract_for, inherited_contract_of, InheritedClauses, inherited_contract_clauses, register_inherited_literal_verify_task);
+export(inherited_contract_for, inherited_contract_of, inherited_parameter_mismatch, InheritedClauses, inherited_contract_clauses, register_inherited_literal_verify_task);
 export(evaluated_measure_for_verify, is_inherited_clause, wrap_function_body_with_contracts, check_contracted_lowering, inherit_contracted_site, _is_contract_assert_call);
 export(
   VerifyTask,

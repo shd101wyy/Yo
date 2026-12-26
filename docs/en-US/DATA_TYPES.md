@@ -52,7 +52,7 @@ A type can have the following **Kind**:
 - `ulong` (C unsigned long type)
 - `longlong` (C long long type)
 - `ulonglong` (C unsigned long long type)
-- `longdouble` (C long double type)
+- `longdouble` (C long double type). Its precision is the target's: 64 bits on x86-64 Linux and macOS, 113 on arm64 Linux and wasm32, and 53, a `double`, on arm64 macOS and with Microsoft's C compiler
 - `void` (C void type, mainly used for pointers like `*(void)`)
 
 #### Type universes:
@@ -102,7 +102,7 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `chunks`, `windows`, `to_owned`, element subscripts, range views, `==` and hashing. `s(i)` reads element `i` and, through a `&mut [T]`, `s(i) = v` writes it; an index at or past `len()` panics. A RANGE of a slice is a place too: `&s(a .. b)` and `&s(a ..= b)` are `&[T]` views over those elements, borrowed with `s`'s origin, an end past `len()` clamped to it and a start past the end empty — `str`'s range policy. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner for as long as either lives (a `push` on the list meanwhile is E0911, because it needs `&mut`), and `mid > s.len()` panics:
+On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `chunks`, `windows`, `to_owned`, element subscripts, range views, `==` and hashing. `s(i)` reads element `i` and, through a `&mut [T]`, `s(i) = v` writes it; both require `i < len()`. A RANGE of a slice is a place too: `&s(a .. b)` and `&s(a ..= b)` are `&[T]` views over those elements, borrowed with `s`'s origin, an end past `len()` clamped to it and a start past the end empty — `str`'s range policy. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner for as long as either lives (a `push` on the list meanwhile is E0911, because it needs `&mut`), and `mid > s.len()` panics:
 
 ```yo
 { assert } :: import("std/assert");
@@ -392,7 +392,37 @@ For more array examples, see `tests/array.test.yo`.
 
 ADT is basically another type of Record with a hidden field `tag` that indicates the variant type.
 
-Therefore, when a value of a variant is decided, we can access the field of the value just like accessing the field of a record.
+Which variant a value holds is known only when the program runs, so a payload is reached by [`match`](./PATTERN_MATCHING.md), whose other arms say what happens when the value holds something else. `e.field` on an enum with more than one variant is error E0411, and the error's help writes the `match`. The declared type decides, not what is known of the value: `e := E.V(...)` followed by `e.field` is this error too.
+
+```yo
+{ assert } :: import("std/assert");
+Shape :: enum(Circle(radius : i32), Rect(w : i32, h : i32));
+radius_or_zero :: (fn(s : &Shape) -> i32)(
+  match(s, .Circle({ radius }) => radius.*, .Rect(..) => i32(0)) // s.radius is E0411
+);
+grow :: (fn(s : &mut Shape) -> unit)(
+  match(
+    s,
+    .Circle({ radius }) => {
+      radius.* = (radius.* + i32(1));
+    },
+    .Rect(..) => ()
+  )
+);
+// One variant: nothing else to hold, so the payload is read and written as a
+// struct's fields are.
+Point :: enum(At(x : i32, y : i32));
+
+main :: (fn() -> unit)({
+  mut(s) := Shape.Circle(radius : i32(2));
+  grow(&mut s);
+  assert(radius_or_zero(&s) == i32(3), "the payload was written in place");
+  mut(p) := Point.At(x : i32(1), y : i32(2));
+  p.x = i32(5);
+  assert((p.x + p.y) == i32(7), "one variant");
+});
+export(main);
+```
 
 There is also some optimization on the ADT. For example, if the ADT has only one variant, the `tag` field will be omitted.
 
@@ -571,7 +601,7 @@ Counter(_count : i32(9), label : c.label); // error[E0405]: Cannot construct Cou
 
 The rules that follow from this:
 
-- A type with any private field needs a constructor function (`Counter.new`) for outside callers, and outside code reads such a type only through its methods. The `{ ... }` spread is rejected too, so a private field never leaks through it.
+- A type with any private field needs a constructor function (`Counter.new`) for outside callers, and outside code reads such a type only through its methods. The `{ ... }` spread is rejected too, and so is a `match` pattern that names a private field, so one never leaks through either.
 - To test private members, put the test file **next to the module** (`counter.test.yo` beside `counter.yo`): a sibling may reach them, exactly like Rust's in-file `#[cfg(test)] mod tests`, while tests in another directory exercise the public surface. `yo test <dir>` runs sibling tests; a normal build treats `test(...)` as a no-op.
 - The sibling rule makes a directory a unit: `std/sync/condvar.yo` may call the `_raw_handle_ptr` method that `std/sync/mutex.yo` declares, while `std/thread.yo` may not.
 - The static form `Counter._bump(c, i32(1))` is checked exactly like the instance call, and methods provided by a generic `impl(generic(T), ...)` count as declared where that impl is written.

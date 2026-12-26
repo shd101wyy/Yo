@@ -8,11 +8,10 @@
 //!   are_types_compatible(actual, expected) -> bool
 //!   are_types_compatible_exact(actual, expected) -> bool
 //!   are_function_types_compatible(actual, expected) -> bool
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, fn_trait_base_serves } :: import("./definitions.yo");
-{ type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name } :: import("./creators.yo");
+{ type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name, nominal_values_differ } :: import("./creators.yo");
 { is_int_type, is_float_type, is_some_type, is_dyn_type, is_never_type, is_numeric_type, is_bool_type } :: import("./guards.yo");
 { type_to_string } :: import("./string.yo");
 { type_contains_some_type, get_all_some_types, resolve_cell_chain, is_bound_closure_identity } :: import("./utils.yo");
@@ -313,6 +312,14 @@ derive(_CompatMode, Copy, Clone);
 _is_identity_mode :: (fn(mode : _CompatMode) -> bool)(
   match(mode, .Identity => true, _ => false)
 );
+/// `source` as a value of it reaches `target` through a function's signature: a
+/// refined value is a value of the type it refines, so a function over `&i32`
+/// takes what a slot over `&NonZero(i32)` passes. A `target` with a refinement
+/// of its own is compared as written, and so is identity.
+_flow_erased :: (fn(source : &TypeValue, target : &TypeValue, mode : _CompatMode, ensures(!_is_refined(&r) || _is_identity_mode(mode) || _is_refined(target))) -> (r : TypeValue))(
+  if(_is_identity_mode(mode) || _is_refined(target), Rc.clone(source), t_refine_inner(source))
+);
+_is_refined :: (fn(t : &TypeValue, ensures(!r || !match(t, Rc(.Unit) => true, _ => false))) -> (r : bool))(match(t, Rc(.RefineT(_, _)) => true, _ => false));
 /// The mode a position that compares exactly (a pointee, a variant payload)
 /// uses: identity stays identity, flow becomes invariant.
 _exact_mode :: (fn(mode : _CompatMode) -> _CompatMode)(
@@ -898,14 +905,14 @@ _compat_impl :: (
         i = usize(0);
         while((i < apts.len()) && func_ok, {
           at := match(apts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit));
-          et := match(epts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit));
+          et := _flow_erased(&match(epts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit)), &at, mode);
           if(!recur(&at, &et, mode, visited), {
             func_ok = false;
           });
           i = (i + usize(1));
         });
         if(func_ok, {
-          func_ok = recur(&t_slot_pointee(&aret.*), &t_slot_pointee(&eret.*), mode, visited);
+          func_ok = recur(&_flow_erased(&t_slot_pointee(&aret.*), &t_slot_pointee(&eret.*), mode), &t_slot_pointee(&eret.*), mode, visited);
         });
         _pop_alpha_pairs(n_alpha);
         func_ok
@@ -924,6 +931,9 @@ _compat_impl :: (
     Rc(.Struct({ id : aid, name : aname, field_labels : alabels, field_types : atypes, is_reference_semantics : aref, is_atomic_rc : aatomic, is_newtype : anew, constructor_func_id : acfid, type_arguments : ata })) => match(
       expected,
       Rc(.Struct({ id : eid, name : ename, field_labels : elabels, field_types : etypes, is_reference_semantics : eref, is_atomic_rc : eatomic, is_newtype : enew, constructor_func_id : ecfid, type_arguments : eta })) => cond(
+      // `_Grid(u8, 4)` is not `_Grid(u8, 5)`. Their type arguments, compared below,
+      // do not hold the value, and a field need not mention it.
+      ((acfid.len() > usize(0)) && (acfid.* == ecfid.*) && nominal_values_differ(aid, eid)) => false, 
       // Lenient: name equality, with EMPTY names as wildcards — types
       // reconstructed from values (type_of_eval_value) and pre-stamping
       // instantiations carry "" while `::`-bound types are now STAMPED
@@ -1248,6 +1258,8 @@ _compat_impl :: (
         // spelling: a module-level and a CTFE-minted rendition of ONE
         // declaration carry different ids and must keep comparing equal.
         enum_decls_differ(&aid, &eid) => false, 
+        // Nor is an enum over the value 4 one over 5.
+        nominal_values_differ(&aid, &eid) => false, 
         // Lenient mode: equal (or empty) names, EXCEPT when the variant
         // payloads disagree concretely — `Result(i32, AErr)` and
         // `Result(i32, BErr)` are both "Result" but carry different error
@@ -1672,13 +1684,13 @@ _compat_impl :: (
         i := usize(0);
         while(i < apts.len(), {
           at := match(apts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit));
-          et := match(epts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit));
+          et := _flow_erased(&match(epts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit)), &at, mode);
           if(!recur(&at, &et, mode, visited), {
             return(false);
           });
           i = (i + usize(1));
         });
-        recur(&aret.*, &eret.*, mode, visited)
+        recur(&_flow_erased(&aret.*, &eret.*, mode), &eret.*, mode, visited)
       },
       _ => false
     ),

@@ -761,6 +761,9 @@ value and on each `return(...)` that leaves the function (a `return` inside a
 nested function or closure literal leaves that literal and is not one of
 them). A `return(...)` that `try(...)` puts in the body counts as written
 there. These are all of a function's exits ([One kind of exit](#one-kind-of-exit)).
+The check runs after the drops of the body's own locals and before those of the
+parameters, so a clause holds of what the caller finds, whatever a local's
+`Drop` writes. A coroutine's `completes` is checked in the same order.
 A body whose every path returns never reaches its end, so it has no value to
 check: its `return`s are its only exits. A function that returns a reference
 (`-> (r : &T)`, `-> (r : &mut T)`) is checked the same way: `r` is the
@@ -804,6 +807,70 @@ that run and counts none. A test file (`*.test.yo`) is run: under `check`,
 `compile` and `build` only its `law`, `lemma` and `logic` definitions are
 counted. A function whose body did not type-check when its module loaded
 fails the run (`the body did not load`), contracted or not.
+
+## Written specs
+
+A package can ask every function for a written spec: what it returns, or what it
+writes through a `&mut` parameter. The package turns the rule on by holding a
+file, `spec-baseline.tsv`, beside its `yo.toml`:
+
+```bash
+yo fix . --spec-baseline
+```
+
+writes the file, with one line for every function that has no written spec yet.
+From then on `yo check`, `yo compile` and `yo build` report E0953 for a function
+that has none and that no line names. There is no flag. A package with no
+baseline file, and a file with no `yo.toml` above it, owe nothing.
+
+A function with a body is specified in one of three ways:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+// By its definition: the body is one expression.
+square :: (fn(x : i32) -> i32)(x * x);
+// By a contract: an `ensures` that names the result and is asserted at run time.
+count_even :: (fn(xs : &ArrayList(i32), ensures(r <= xs.len())) -> (r : usize))({
+  mut(n) := usize(0);
+  for(xs, x => {
+    if((x.* % i32(2)) == i32(0), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+// By its trait: the clause on the trait's method is every `impl`'s.
+Sized :: trait(
+  size : (fn(self : &Self, ensures(r <= usize(100))) -> (r : usize))
+);
+```
+
+- **A contract** counts when one `ensures` clause is asserted at run time and
+  names the result, or a `&mut` parameter outside `old(...)`. A clause about the
+  inputs alone (`ensures(old(n.*) > i32(0))`) does not say what the function did.
+- **A definition** counts when the function has no contract clause and no `&mut`
+  parameter, and its body is one expression, with `:=` bindings if it needs
+  them: no `mut(...)` binding, loop, assignment, `return`, `try`, `panic`, `assert` or `unsafe(...)`,
+  and no call of itself without a `decreases`.
+- **A trait method** is specified on the trait. The trait owes the clause, and an
+  `impl` owes nothing.
+
+These owe nothing: a function with no value to state (a `unit`,
+`Result(unit, E)` or `Option(unit)` result and no `&mut` parameter), one that does
+not return (`never`), one whose result is suspended (a future, a generator, a
+coroutine), a closure or a function bound inside a body, `main`, a `*.test.yo`
+file, and an `extern(...)` or `c_include(...)` declaration.
+
+Each line of the file is `<module><TAB><name><TAB><reason>`; a method's name is
+`Type.method`, and the reason may be left out. A line with a reason is a waiver,
+for a function with nothing to state; a line without one is debt. The name `*`
+covers every function of the module, and a module that ends in `/` every module
+under it. The file may only shrink: a line whose function is specified, owes
+nothing or does not exist is E0953 too. `yo fix <path> --spec-baseline` removes
+such lines and never adds one; `--dry-run` prints the file it would write.
+
+The rule reads the form of a function. It does not judge whether a clause says
+enough, and no command proves the clause in this release.
 
 ## One kind of exit
 

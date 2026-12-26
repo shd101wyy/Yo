@@ -95,8 +95,8 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | Id | Answer | What | Example clause | Today | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | BND-1 | can | An index into an `Array(T, N)` is in bounds | `requires(i >= i32(2)), requires(i <= i32(9))` | guard: `cli/fixed-array-oob-panics` | proved: `valid/worked-example-array-index.yo#pick` | KR | |
-| BND-2 | can | An index into an `ArrayList` is in bounds | `requires(i < xs.len())` | guard: not tested | proved: `valid/dml-list-get.yo#get`, `valid/dml-list-get.yo#sum2` | no plan | The check is an `if` and a panic inside std, which the builds' prover will not see as a check ([decided 2026-12-24](../../issues/fixed/2026-12-24-a-list-index-check-is-a-panic-and-no-step-proves-it.md): `Index` states `requires(self.has_index(&idx))`, PROOF_KERNEL K-D14; until std's bodies change this row stands) |
-| BND-3 | can | A byte read of a string is in bounds | `requires(!s.is_empty())` | guard: `cli/str-bytes-oob-panics` | proved: `valid/verify-strings.yo#last_byte` | no plan | As BND-2 |
+| BND-2 | can | An index into an `ArrayList` is in bounds | `requires(i < xs.len())` | guard: `cli/std-containers-state-their-bound` | proved: `valid/dml-list-get.yo#get`, `valid/dml-list-get.yo#sum2` | KR | The bound is the `requires` of `index`, through the observer `has_index` (PROOF_KERNEL K-D14). `[T]`, `Deque`, `String` and `JsonValue` by position state theirs the same way; a map by key does not |
+| BND-3 | can | A byte read of a string is in bounds | `requires(!s.is_empty())` | guard: `cli/std-containers-state-their-bound` | proved: `valid/verify-strings.yo#last_byte` | KR | As BND-2; `byte_at` states `requires(index < self.len())` |
 | STR-1 | can | Length, equality and joining of strings | `ensures(r.len() == (usize(7) + name.len()))` | runs: `cli/a-requires-reports-its-message` | proved: `valid/verify-strings.yo#greeting`, `valid/verify-strings.yo#same_bytes` | K5 | |
 | STR-2 | not yet | Order (`<`), searching, `starts_with` | `ensures(r.starts_with("a"))` | runs: not tested | refused: `internal/verifier-list-len.test.yo#strings: an unchecked byte read` | S7 | |
 
@@ -204,9 +204,9 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | Id | Answer | What | Example clause | Today | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | SPC-1 | can | A claim about code, stated outside it | `law(fn(x : i64, ensures(abs_value(x) >= i64(0))) -> unit)` | unchecked: `cli/check-counts-a-test-files-law-unchecked` | proved: `valid/law-abs-nonneg.yo#abs_doubles_nonneg` | K6 | |
-| SPC-2 | can | A lemma by induction | `lemma(...)` with `decreases(n)` | unchecked: not tested | proved: `valid/lemma-member-frame.yo#member_frame` | K6 | You write the induction as a recursive call |
+| SPC-2 | can | A lemma by induction | `lemma(...)` with `decreases(n)` | unchecked: not tested | proved: `valid/lemma-member-frame.yo#member_frame`, `valid/lemma-member-frame-bounded.yo#member_frame` | K6 | You write the induction as a recursive call |
 | SPC-3 | can | A refined parameter type | `denom : refine(i32, non_zero)` | unchecked: `cli/check-counts-each-call-and-refinement-unchecked` | proved: `valid/refine-nonzero.yo#caller_ok`, `valid/spec-alias-generic.yo#band_caller` | K6 | It never runs. Use `requires` where you need the check today |
-| SPC-4 | can | A recursive `logic` function | `ensures(!r \|\| all_pos(n))` | unchecked: not tested | proved: `valid/dml-member.yo#contains`, `valid/ghost-fn-recursive.yo#check_all` | K6 | |
+| SPC-4 | can | A recursive `logic` function | `ensures(!r \|\| all_pos(n))` | unchecked: not tested | proved: `valid/dml-member.yo#contains`, `valid/ghost-fn-recursive.yo#check_all`, `valid/ghost-fn-recursive-bounded.yo#check_all` | K6 | It takes no `requires`, so an index in its body is proved to be in bounds only when the body guards it (`n > xs.len()`): `valid/ghost-fn-recursive-bounded.yo` does, `valid/ghost-fn-recursive.yo` does not |
 | LIM-1 | cannot | The contract says what you meant | none | no clause | none | never | In principle: only a reader can tell. A contract that claims nothing is accepted in silence today ([the issue](../../issues/2026-12-22-a-contract-that-claims-nothing-is-accepted-in-silence.md)) |
 | LIM-2 | cannot | A proof is found for every true clause | none | no clause | none | never | In principle. What is not proved stays a check |
 
@@ -229,7 +229,6 @@ uses. A line leaves this table when a file in the tree shows it.
 | BIT-3 | Today, CI | CI: `&`, bitwise or and `^` were each proved |
 | FLT-1 | Today, CI | CI: refused, a float parameter is outside its subset |
 | FLT-2 | CI | Refused, as FLT-1 |
-| BND-2 | Today | `ArrayList: index out of bounds` stopped the program |
 | STR-2 | Today | `starts_with` and `<` as expected |
 | OPT-5 | CI | Not settled: that release refused the program for another reason (E0611) |
 | OPT-6 | Today, CI | CI: refused, a struct parameter is outside its subset |

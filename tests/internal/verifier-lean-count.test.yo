@@ -1,0 +1,269 @@
+//! What Yo's own kernel proves of the obligations of `tests/spec/fixtures/valid`
+//! (PROOF_KERNEL §5, KS). The rules below were written before the first count.
+//!
+//! 1. Population: every obligation that the walk emits with the default
+//!    configuration for a function inside the subset. A feasibility probe asks
+//!    whether a path can be reached, so its goal is `false` and it must stay
+//!    unproved: probes are counted apart. An obligation that the walk's simplifier
+//!    has closed already (`folded`) is in the population, and has its own column.
+//! 2. Fragment, by the syntax of the whole query, the first that applies:
+//!    `array` (a quantifier, an array or a sequence, an uninterpreted function or
+//!    sort, an axiom), `data` (a constructor, a test, a field), `product` (a
+//!    product, a quotient or a remainder of two values that are not literals),
+//!    `bits` (a shift, a bitwise operator, a concatenation), `linear`.
+//! 3. An obligation is `encoded` when its goal has a proposition; `decided` when
+//!    the search gives a certificate; `accepted` when the kernel accepts the term.
+//!    A share is out of the fragment's population, so an obligation that is not
+//!    encoded counts against it.
+//! 4. Time is the wall time of encoding, search and check, without opening the
+//!    slice, which is given apart. The limits are `default_limits`, steps only.
+//! 5. Under `YO_TEST_Z3=1` Z3 must answer `unsat` for every accepted obligation.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ env } :: import("std/env");
+{ println } :: import("std/fmt");
+{ Path } :: import("std/path");
+{ Instant } :: import("std/time/instant");
+{ read_dir } :: import("std/fs/dir");
+{
+  mm_invalidate_document,
+  mm_load_file,
+  mm_preload_prelude,
+  mm_resolve_entry_abs,
+  resolve_std_path,
+  _take_load_error
+} :: import("../../src/module-manager.yo");
+{ module_cache_keys } :: import("../../src/evaluator/module-loader.yo");
+{
+  set_verify_prove_test_files,
+  set_verify_target_paths,
+  take_verify_tasks
+} :: import("../../src/evaluator/builtins/contracts.yo");
+{
+  default_verify_run_config,
+  resolve_solver_sync,
+  walk_registered_functions,
+  WalkedFn
+} :: import("../../src/verifier/driver.yo");
+{ VcQuery, VcTerm } :: import("../../src/verifier/terms.yo");
+{ encode_content } :: import("../../src/verifier/encode.yo");
+{ parse_z3_sexprs, run_z3_script, z3_check_sat_of } :: import("../../src/verifier/z3.yo");
+{ Prover, Outcome, Reason, default_limits } :: import("../../src/verifier/lean/prove.yo");
+{ slice_file } :: import("../../src/verifier/lean/slice.yo");
+
+/// The fragments in the order of rule 2: the least one that a query needs is the
+/// greatest of its terms'.
+LINEAR :: usize(0);
+BITS :: usize(1);
+PRODUCT :: usize(2);
+DATA :: usize(3);
+ARRAY :: usize(4);
+FRAGMENTS :: ["linear", "bits", "product", "data", "array"];
+/// What the kernel accepted of each fragment's obligations when this was last
+/// written. A run that accepts fewer fails; one that accepts more says so.
+ACCEPTED :: [usize(332), usize(7), usize(8), usize(148), usize(102)];
+_have_z3 :: (fn() -> bool)(match(env.var("YO_TEST_Z3"), .Ok(v) => (v == "1"), .Err(_) => false));
+_is_literal :: (fn(t : &VcTerm) -> bool)(match(t, Rc(.BvLit(_, _)) => true, _ => false));
+_greater :: (fn(a : usize, b : usize) -> usize)(if(a > b, a, b));
+_of_term :: (fn(q : &VcQuery, t : &VcTerm) -> usize)(
+  match(
+    t,
+    Rc(.BvLit(_, _)) => LINEAR,
+    Rc(.BoolLit(_)) => LINEAR,
+    Rc(.Var(_, sort)) => match(sort, Rc(.BoolS | .BvS(_)) => LINEAR, Rc(.DataS(_)) => DATA, _ => ARRAY),
+    Rc(.Test(_, x)) => _greater(DATA, _of_term(q, x)),
+    Rc(.Proj(_, _, x, _)) => _greater(DATA, _of_term(q, x)),
+    // A constructor, or the application of a function: one with a definition is
+    // read as its body.
+    Rc(.Ctor(name, args)) => {
+      own := match(
+        q.fun_decls.iter().find({ name }(d) => (d.name == name.*)),
+        .Some(d) => match(&d.definition, .Some(b) => _of_term(q, &b.body), .None => ARRAY),
+        .None => if(name.starts_with("__yo_msof"), ARRAY, DATA)
+      );
+      args.iter().fold(own, { q }(m, a) => _greater(m, _of_term(q, a)))
+    },
+    Rc(.Quant(_, _, _, _, _)) => ARRAY,
+    Rc(.ArrConst(_, _)) => ARRAY,
+    Rc(.App(op, args)) => {
+      own := match(
+        op,
+        (.SeqUnit | .SeqConcat | .SeqLen | .SeqNth | .StoreOp | .SelectOp | .IntToBvOp(_) | .Bv2NatOp) => ARRAY,
+        (.BvShl | .BvLshr | .BvAshr | .BvNotOp | .BvAndOp | .BvOrOp | .BvXorOp | .ConcatOp) => BITS,
+        .BvMul => if(_is_literal(&args(usize(0))) || _is_literal(&args(usize(1))), LINEAR, PRODUCT),
+        (.BvSdiv | .BvUdiv | .BvSrem | .BvUrem) => if(_is_literal(&args(usize(1))), LINEAR, PRODUCT),
+        _ => LINEAR
+      );
+      args.iter().fold(own, { q }(m, a) => _greater(m, _of_term(q, a)))
+    }
+  )
+);
+_fragment :: (fn(q : &VcQuery) -> usize)({
+  (mut(f) : usize) = _of_term(q, &q.goal);
+  for(&q.assumptions, a => {
+    f = _greater(f, _of_term(q, &a.term));
+  });
+  f
+});
+Count :: struct(
+  population : usize,
+  folded : usize,
+  encoded : usize,
+  decided : usize,
+  accepted : usize,
+  accepted_folded : usize,
+  ms : i64
+);
+derive(Count, Copy, Clone);
+Totals :: struct(of : ArrayList(Count), probes : usize, unreachable : usize, asked : usize);
+_totals :: (fn() -> Totals)({
+  mut(of) := ArrayList(Count).new();
+  of.resize(usize(5), &Count(population : usize(0), folded : usize(0), encoded : usize(0), decided : usize(0), accepted : usize(0), accepted_folded : usize(0), ms : i64(0)));
+  Totals(of : of, probes : usize(0), unreachable : usize(0), asked : usize(0))
+});
+_drop_state :: (fn(std_path : &String) -> unit)({
+  std_prefix := `${std_path.replace(String.from("file://"), "")}/`;
+  keys := module_cache_keys();
+  for(&keys, key => {
+    file := key.replace(String.from("file://"), "");
+    if(!file.starts_with(std_prefix.clone()), {
+      _ := mm_invalidate_document(&file);
+    });
+  });
+  _ := take_verify_tasks();
+  _ := _take_load_error();
+});
+/// The walked functions of the file `path`, or none when it does not load.
+_walk :: (fn(path : &String, io : Io) -> ArrayList(WalkedFn))({
+  std_path := resolve_std_path();
+  mut(targets) := ArrayList(String).new();
+  targets.push(path.clone());
+  targets.push(mm_resolve_entry_abs(path.clone(), std_path.clone()));
+  _drop_state(&std_path);
+  set_verify_target_paths(&targets);
+  mm_preload_prelude(std_path.clone(), true, io).expect("the prelude must load");
+  outcome := mm_load_file(path.clone(), std_path.clone(), true, io).expect("the loader must answer an outcome");
+  if(!outcome.ok, {
+    _ := take_verify_tasks();
+    return(ArrayList(WalkedFn).new());
+  });
+  walk_registered_functions(&default_verify_run_config())
+});
+/// Proves what it can of the files of `dir` and adds it up. Fails when Z3 does not
+/// agree with an accepted obligation.
+_count :: (fn(dir : &str, p : &mut Prover, io : Io) -> Totals)({
+  mut(names) := ArrayList(String).new();
+  entries := io.await(read_dir(Path.new(dir), io)).expect("the directory must be readable");
+  for(&entries, e => if(e.file_name.ends_with(".yo"), names.push(e.file_name.clone())));
+  names.sort();
+  (mut(solver) : Option(String)) = .None;
+  if(_have_z3(), {
+    match(
+      resolve_solver_sync(&default_verify_run_config()),
+      .Resolved(b) => {
+        solver = .Some(b);
+      },
+      _ => assert(false, "YO_TEST_Z3=1 needs a solver: set YO_Z3_PATH or install the pinned z3 into the solver cache")
+    );
+  });
+  mut(t) := _totals();
+  set_verify_prove_test_files(true);
+  for(&names, name => {
+    fns := _walk(&`${dir}/${name}`, io);
+    for(
+      &fns,
+      f => if(
+        f.body.error.is_none(),
+        for(&f.body.obligations, o => {
+          start := Instant.now();
+          outcome := p.prove(&o.query, default_limits());
+          ms := start.elapsed().as_millis();
+          proved := match(&outcome, .Proved(_, _, _) => true, .NotProved(_, _) => false);
+          if(o.probe.is_some(), {
+            t.probes = (t.probes + usize(1));
+            if(proved, {
+              t.unreachable = (t.unreachable + usize(1));
+            });
+          }, {
+            k := _fragment(&o.query);
+            (mut(c) : Count) = t.of(k);
+            c.population = (c.population + usize(1));
+            c.ms = (c.ms + ms);
+            folded := o.pre.is_some();
+            if(folded, {
+              c.folded = (c.folded + usize(1));
+            });
+            match(
+              &outcome,
+              .Proved(_, _, _) => {
+                c.encoded = (c.encoded + usize(1));
+                c.decided = (c.decided + usize(1));
+                c.accepted = (c.accepted + usize(1));
+                if(folded, {
+                  c.accepted_folded = (c.accepted_folded + usize(1));
+                });
+              },
+              .NotProved(.NotEncoded(why), _) => println(`  not encoded, ${FRAGMENTS(k)}: ${o.name}: ${why}`),
+              .NotProved(.Open(why), _) => {
+                println(`  open, ${FRAGMENTS(k)}: ${o.name}: ${why}`);
+                c.encoded = (c.encoded + usize(1));
+              },
+              .NotProved(.Refused(e), _) => {
+                c.encoded = (c.encoded + usize(1));
+                c.decided = (c.decided + usize(1));
+                println(`  REFUSED ${o.name}: ${e}`);
+              }
+            );
+            t.of(k) = c;
+          });
+          match(
+            &solver,
+            .Some(z3) => if(proved, {
+              t.asked = (t.asked + usize(1));
+              said := run_z3_script(z3, &encode_content(&o.query)).unwrap_or(String.new());
+              assert(z3_check_sat_of(&parse_z3_sexprs(&said)).unwrap_or(String.new()) == "unsat", `${o.name} is accepted, and Z3 says ${said}`);
+            }),
+            .None => ()
+          );
+        })
+      )
+    );
+  });
+  set_verify_prove_test_files(false);
+  println(`  ${dir}: fragment, obligations (folded by the walk), encoded, decided, accepted, accepted of those not folded, ms`);
+  (mut(k) : usize) = usize(0);
+  while(k < FRAGMENTS.len(), k = (k + usize(1)), {
+    c := t.of(k);
+    println(`    ${FRAGMENTS(k)}: ${c.population} (${c.folded}), ${c.encoded}, ${c.decided}, ${c.accepted}, ${c.accepted - c.accepted_folded} of ${c.population - c.folded}, ${c.ms}`);
+  });
+  println(`    probes: ${t.probes}, unreachable: ${t.unreachable}; Z3 agrees with all ${t.asked} accepted it was asked about`);
+  t
+});
+_prover :: (fn(io : Io) -> Prover)({
+  start := Instant.now();
+  p := Prover.shipped(&slice_file(resolve_std_path().as_str()), io).expect("std ships the slice");
+  println(`  the slice opened in ${start.elapsed().as_millis()} ms`);
+  p
+});
+_valid :: (fn(io : Io) -> unit)({
+  mut(p) := _prover(io);
+  t := _count("./tests/spec/fixtures/valid", &mut p, io);
+  (mut(k) : usize) = usize(0);
+  while(k < FRAGMENTS.len(), k = (k + usize(1)), {
+    now := t.of(k).accepted;
+    assert(now >= ACCEPTED(k), `${FRAGMENTS(k)}: ${now} accepted, ${ACCEPTED(k)} were`);
+    if(now > ACCEPTED(k), println(`  ${FRAGMENTS(k)}: ${now} accepted, more than the ${ACCEPTED(k)} that ACCEPTED records: raise it`));
+  });
+});
+_negative :: (fn(io : Io) -> unit)({
+  if(!_have_z3(), {
+    println("  NOT COMPARED: YO_TEST_Z3=1 is not set, so this pass says nothing");
+    return();
+  });
+  mut(p) := _prover(io);
+  t := _count("./tests/spec/fixtures/negative", &mut p, io);
+  assert(t.asked > usize(0), "the negative fixtures have obligations that hold too");
+});
+test("the kernel accepts no fewer obligations of the valid fixtures than were counted", _valid(io));
+test("nothing that Z3 refutes in a negative fixture is accepted (YO_TEST_Z3=1)", _negative(io));

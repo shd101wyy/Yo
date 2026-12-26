@@ -78,7 +78,6 @@
 //! raw signal NUMBER where Rust's takes none — deliberate, since the whole
 //! POSIX signal set is reachable and Windows has no equivalent to narrow it
 //! to.
-pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 { String } :: import("../string");
 { Path, ToPath } :: import("../path");
@@ -331,7 +330,21 @@ _build_cstr_storage :: (fn(self : &Command) -> ArrayList(ArrayList(u8)))({
 // the parent's `environ` (unless env_clear), with `env()` overrides replacing
 // same-KEY entries and appending new ones.
 _build_env_storage :: (fn(self : &Command) -> ArrayList(ArrayList(u8)))({
-  { environ } :: import("../libc/unistd");
+  // Each platform's header declares the block under its own name.
+  inherited := cond(
+    (__yo_process_platform() == "windows") => {
+      { _environ } :: import("../libc/windows");
+      _environ
+    },
+    (__yo_process_platform() == "macos") => {
+      { _NSGetEnviron } :: import("../libc/darwin");
+      unsafe(_NSGetEnviron().*)
+    },
+    true => {
+      { environ } :: import("../libc/unistd");
+      environ
+    }
+  );
   mut(storage) := ArrayList(ArrayList(u8)).new();
   mut(keys) := ArrayList(String).new();
   // Overrides FIRST so an inherited same-key entry is skipped below.
@@ -356,7 +369,7 @@ _build_env_storage :: (fn(self : &Command) -> ArrayList(ArrayList(u8)))({
     (mut(ei) : usize) = usize(0);
     (mut(env_done) : bool) = false;
     while(!env_done, {
-      slot := unsafe((environ.add(ei)).*);
+      slot := unsafe((inherited.add(ei)).*);
       match(
         slot,
         .None => {

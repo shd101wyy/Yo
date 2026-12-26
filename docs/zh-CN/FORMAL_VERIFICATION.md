@@ -649,7 +649,9 @@ NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refin
 每个 `requires` 在入口处断言，每个 `ensures` 在每个出口处断言，在每次构建中都是如此。运行时
 的 `ensures` 在每个出口检查：函数体的值，以及离开该函数的每个 `return(...)`（嵌套函数或
 闭包字面量中的 `return` 离开的是那个字面量，不算其中之一）。`try(...)` 放进函数体的
-`return(...)` 视同写在那里。这些就是函数的全部出口（[只有一种退出](#只有一种退出)）。每条
+`return(...)` 视同写在那里。这些就是函数的全部出口（[只有一种退出](#只有一种退出)）。检查
+在函数体自己的局部变量被 drop 之后、参数被 drop 之前运行，因此无论局部变量的 `Drop` 写了什么，
+子句说的都是调用者看到的状态。协程的 `completes` 按同样的顺序检查。每条
 路径都返回的函数体永远到不了结尾，因此没有要检查的值：它的 `return` 是它仅有的出口。返回
 引用的函数（`-> (r : &T)`、`-> (r : &mut T)`）以同样方式检查：`r` 是它返回的引用，所以
 子句通过它读取值（`r.* > 0`），并且子句可以读取结果所指向的参数。
@@ -685,6 +687,59 @@ contracts: 3 clause(s) unchecked — nothing checks them at run time, and no com
 （`*.test.yo`）是被运行的：在 `check`、`compile` 和 `build` 下只计数它的 `law`、`lemma`
 与 `logic` 定义。函数体在其模块加载时没有通过类型检查的函数会让本次运行失败（`the body did
 not load`），无论是否带契约。
+
+## 书面规约
+
+一个包可以要求每个函数都有书面规约：说明它返回什么，或者通过 `&mut` 参数写入什么。包在
+`yo.toml` 旁放一个文件 `spec-baseline.tsv`，即开启该规则：
+
+```bash
+yo fix . --spec-baseline
+```
+
+写出该文件，为每个尚无书面规约的函数列一行。此后，对于没有规约且没有任何一行指名的函数，
+`yo check`、`yo compile` 与 `yo build` 会报告 E0953。没有任何标志。没有基线文件的包，以及
+上方没有 `yo.toml` 的文件，都不需要规约。
+
+有函数体的函数由以下三种方式之一给出规约：
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+// 由其定义：函数体是一个表达式。
+square :: (fn(x : i32) -> i32)(x * x);
+// 由契约：一条提到结果、并在运行时断言的 `ensures`。
+count_even :: (fn(xs : &ArrayList(i32), ensures(r <= xs.len())) -> (r : usize))({
+  mut(n) := usize(0);
+  for(xs, x => {
+    if((x.* % i32(2)) == i32(0), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+// 由其 trait：trait 方法上的子句属于每个 `impl`。
+Sized :: trait(
+  size : (fn(self : &Self, ensures(r <= usize(100))) -> (r : usize))
+);
+```
+
+- **契约**：有一条 `ensures` 子句在运行时断言，并且提到结果，或在 `old(...)` 之外提到某个
+  `&mut` 参数时，才算数。只涉及输入的子句（`ensures(old(n.*) > i32(0))`）没有说明函数做了什么。
+- **定义**：函数没有契约子句，也没有 `&mut` 参数，并且函数体是一个表达式（需要时可带 `:=`
+  绑定）时，才算数：不含 `mut(...)` 绑定、循环、赋值、`return`、`try`、`panic`、`assert` 或 `unsafe(...)`，也不在
+  没有 `decreases` 的情况下调用自身。
+- **trait 方法**在 trait 上给出规约。子句由 trait 承担，`impl` 不需要。
+
+以下函数不需要规约：没有值可陈述的函数（结果为 `unit`、`Result(unit, E)` 或 `Option(unit)`，且
+没有 `&mut` 参数）、不返回的函数（`never`）、结果被挂起的函数（future、生成器、协程）、闭包或
+在函数体内绑定的函数、`main`、`*.test.yo` 文件，以及 `extern(...)` 或 `c_include(...)` 声明。
+
+文件的每一行是 `<模块><TAB><名称><TAB><理由>`；方法的名称是 `Type.method`，理由可以省略。带理由
+的行是豁免，用于无可陈述的函数；不带理由的行是欠缺。名称 `*` 覆盖该模块的每个函数，以 `/` 结尾
+的模块覆盖其下的每个模块。文件只能缩短：若某行的函数已有规约、不需要规约或并不存在，同样是
+E0953。`yo fix <path> --spec-baseline` 删除这样的行，从不添加行；`--dry-run` 打印它将写出的文件。
+
+该规则只看函数的形式。它不判断子句是否说得足够，而且本版本中没有命令证明该子句。
 
 ## 只有一种退出
 

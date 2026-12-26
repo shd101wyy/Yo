@@ -45,7 +45,6 @@
 //!   placed here may be freed on another thread, and several threads may
 //!   allocate through copies of one `Allocator`. The fallback allocator is
 //!   called under that lock.
-pragma(Pragma.AllowUnsafe);
 { AllocOps, GlobalAllocator } :: import("../allocator");
 { panic } :: import("../assert");
 { memcpy } :: import("../libc/string");
@@ -105,7 +104,7 @@ _reclaim :: (fn(r : *_Record, p : *void, size : usize) -> unit)({
 // holds the slot.
 _from_fallback :: (fn(r : *_Record, size : usize, align : usize) -> ?*void)({
   child := unsafe(r.*.fallback);
-  unsafe(child.vtable.*.alloc(child.ctx, size, align))
+  unsafe(child.raw_vtable().*.alloc(child.raw_ctx(), size, align))
 });
 // A block of `size` bytes aligned to `align`: the buffer when it fits, the
 // fallback allocator otherwise. Caller holds the slot.
@@ -139,7 +138,7 @@ _sfa_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) -> u
         unsafe(_in_buffer(r, p)) => unsafe(_reclaim(r, p, size)),
         true => {
           child := unsafe(r.*.fallback);
-          unsafe(child.vtable.*.free(child.ctx, .Some(p), size, align));
+          unsafe(child.raw_vtable().*.free(child.raw_ctx(), .Some(p), size, align));
         }
       );
       unsafe(registry.count_free(s, size));
@@ -195,7 +194,7 @@ _sfa_realloc :: (fn(ticket : usize, ptr : ?*void, old_size : usize, new_size : u
           child := unsafe(r.*.fallback);
           unsafe(
             match(
-              child.vtable.*.realloc(child.ctx, .Some(p), old_size, new_size, align),
+              child.raw_vtable().*.realloc(child.raw_ctx(), .Some(p), old_size, new_size, align),
               .Some(q) => {
                 registry.count_resize(s, old_size, new_size);
                 Option(*void).Some(q)

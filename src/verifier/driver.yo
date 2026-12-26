@@ -11,7 +11,6 @@
 //! set, solver binary, mode, options — invalidates the key. Only
 //! reproducible verdicts are stored: sat, unsat, and an `unknown` whose
 //! deterministic `:rlimit` ran out; a wall-clock timeout is asked again.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { StringBuilder } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -1284,6 +1283,21 @@ verify_coverage_gap :: (fn(sum : &VerifySummary) -> Option(VerifyCoverageGap))(
 verify_registered_functions :: (fn(cfg : &VerifyRunConfig, binary : &String) -> ArrayList(VerifyFnReport))(
   verify_and_strip_tasks(cfg, binary, take_verify_tasks())
 );
+/// What the walk of one registered function's body gives, before any solver.
+WalkedFn :: struct(fn_id : String, func_id : String, body : VcBodyResult);
+/// The obligations of every function `verify_registered_functions` would walk,
+/// for a prover other than Z3 (PROOF_KERNEL's lane KS). Nothing is solved.
+walk_registered_functions :: (fn(cfg : &VerifyRunConfig, ensures(r.is_empty() || (r(usize(0)).fn_id.len() > usize(0)))) -> (r : ArrayList(WalkedFn)))({
+  tasks := take_verify_tasks();
+  register_recursion_cliques(&tasks);
+  mut(out) := ArrayList(WalkedFn).new();
+  for(&tasks, t => {
+    if(!is_fn_unemittable(t.func_id.clone()) && _task_needs_walk(t), {
+      out.push(WalkedFn(fn_id : t.fn_id.clone(), func_id : t.func_id.clone(), body : verify_function_body(&_task_input(t, cfg))));
+    });
+  });
+  out
+});
 /// The per-ensures-index table of the strip pass, parsed from the
 /// obligation names: `<fn_id>/ensures#N` for the body's value and
 /// `<fn_id>/ensures#N@row:col` for each `return` (E-1v). The `ensures#N`
@@ -2699,13 +2713,15 @@ _is_read_by_a_clause :: (fn(name : &String, members : &ArrayList(AstExpr), ensur
 /// The written-spec rule over the modules `modules` a command read as its
 /// own, whose functions are `tasks` and the generic `generics`
 /// (`SpecOnlyFn`). It applies in a package that has a baseline file
-/// (`SPEC_BASELINE_FILENAME`); a file in no package owes nothing.
+/// (`SPEC_BASELINE_FILENAME`), and in the package at `adopted`, which is about
+/// to get one; a file in no package owes nothing.
 judge_written_specs :: (
   fn(
     tasks : &ArrayList(VerifyTask),
     generics : &ArrayList(SpecOnlyFn),
     modules : &ArrayList(String),
     std_root : &String,
+    adopted : &Option(String),
     ensures((modules.len() > usize(0)) || (r.stale.len() == usize(0)))
   ) -> (r : SpecJudgement)
 )({
@@ -2729,7 +2745,9 @@ judge_written_specs :: (
     if(!root.is_empty() && !path.ends_with(".test.yo"), {
       if(lines_of.get(&root).is_none(), {
         baseline_path := `${root}/${SPEC_BASELINE_FILENAME}`;
-        lines := spec_baseline_lines(&baseline_path);
+        adopts := match(adopted, .Some(a) => (a.* == root), .None => false);
+        read := spec_baseline_lines(&baseline_path);
+        lines := if(read.is_none() && adopts, Option(ArrayList(SpecBaselineLine)).Some(ArrayList(SpecBaselineLine).new()), read);
         _ := lines_of.insert(root.clone(), match(&lines, .Some(ls) => Option(HashMap(String, ArrayList(SpecBaselineLine))).Some(_lines_by_module(ls)), .None => Option(HashMap(String, ArrayList(SpecBaselineLine))).None));
         _ := st.baselines.insert(root.clone(), read_spec_baseline(&baseline_path));
       });
@@ -4086,6 +4104,7 @@ export(
   SpecBaselineLine,
   SpecJudgement,
   judge_written_specs,
+  _spec_package_root,
   spec_baseline_lines,
   VerifySummary,
   summarize_verify_reports,
@@ -4095,6 +4114,8 @@ export(
   VerifyCoverageGap,
   verify_coverage_gap,
   verify_registered_functions,
+  WalkedFn,
+  walk_registered_functions,
   verify_and_strip_tasks,
   record_elidable_guard_sites,
   unmangle_for_display,

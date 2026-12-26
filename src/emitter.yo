@@ -6,8 +6,6 @@
 //!   headers      — #include directives and forward declarations
 //!   declarations — struct/enum/typedef declarations
 //!   code         — function definitions and other body code
-// The code spill writes raw buffers (`write_sync`).
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
@@ -274,6 +272,12 @@ _emitter_quote_c_filename :: (fn(p : &String) -> String)({
     i = (i + usize(1));
   });
   out
+});
+/// `#line` naming `path`:`row` (a 0-based token row) as the position of the
+/// next line; a `file://` path is written as the plain path.
+line_directive :: (fn(path : &String, row : u32, ensures(line.starts_with("#line ") && line.ends_with("\""))) -> (line : String))({
+  plain := if(path.starts_with("file://"), path.substring(usize(7), path.len()), path.clone());
+  `#line ${(usize(row) + usize(1)).to_string()} "${_emitter_quote_c_filename(&plain)}"`
 });
 /// The restore-marker prefix: 8 placeholder zeros never occur in a real line
 /// number, so the patch passes (here and in chunk-assembly.yo) can recognize
@@ -597,17 +601,8 @@ impl(
       }),
       .None => ()
     );
-    norm := path.clone();
-    if(norm.starts_with(String.from("file://")), {
-      norm = norm.substring(usize(7), norm.len());
-    });
     self._ensure_code_line_start();
-    line := String.from("#line ");
-    line.push_str((usize(row) + usize(1)).to_string().as_str());
-    line.push_str(" \"");
-    line.push_str(_emitter_quote_c_filename(norm.clone()).as_str());
-    line.push_str("\"");
-    self.emit_string_line(&line);
+    self.emit_string_line(line_directive(path, row));
     self.line_last_path = Option(String).Some(path.clone());
     self.line_last_row = usize(row);
   }),
@@ -741,4 +736,4 @@ impl(
     result
   })
 );
-export(Emitter, line_restore_marker);
+export(Emitter, line_restore_marker, line_directive);

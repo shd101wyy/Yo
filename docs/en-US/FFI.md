@@ -109,10 +109,55 @@ When you only need to hand the C function a buffer you allocated yourself
 (an `ArrayList(u64)` sized to the struct, say), spell the parameter `*void`
 and cast the buffer pointer with `(*void)(ptr)`: C converts `void *` to any
 object pointer implicitly. Do not spell it as a pointer to the buffer's
-element type. Yo emits no prototype for a `c_include` function — the header's
-is the only one — so a parameter type that disagrees with the header is an
-incompatible pointer type at the call, and the C compile step rejects it
-with `-Werror=incompatible-pointer-types` on every platform.
+element type: a pointer to another type than the header's is refused (next
+section).
+
+## The header checks the declaration
+
+Yo emits no prototype for a `c_include` member: the header's is the only one.
+The C compiler checks every declaration a program uses against it, and a
+declaration that does not agree is error E0638 at its own line:
+
+```yo ignore
+{ abs : c_abs } :: c_include("<stdlib.h>", abs : (fn(x : f64) -> f64));
+//                                         ^^^ error[E0638]: the function `abs` is not declared as <stdlib.h> declares it
+//                                             note: the C compiler says: implicit conversion turns floating-point number into integer: 'double' to 'int'
+```
+
+The rule is that **a value keeps its value** where it moves, not that the types
+are the same:
+
+| Declared member | What is checked |
+| --- | --- |
+| A function | Its number of parameters (the fixed ones of a variadic), each argument on its way into C, the result on its way out |
+| A global or a constant (`EOF : int`) | Its value on the way out of C |
+| A Yo struct adopted by `Name : Type` | Each field, both ways; an array field by its element type and its size |
+
+- A wider result passes: `i64` or `f64` for a C `int`. So does `-> unit` for any
+  result, and `bool` for an `int`, which reads C's truth value.
+- A narrower result (`i32` for `size_t`), a changed signedness (`usize` for
+  `ssize_t`) and a floating type for an integer parameter are refused.
+- Pointers must point to compatible types; `const` and the other qualifiers of
+  the pointee are ignored, so `*char` passes for `const char *`. A function
+  pointer must match in full, and a C callback that takes a `const` pointer
+  (`qsort`'s) has no Yo spelling: bind a wrapper from a header of your own,
+  whose callback takes `void *`.
+- A parameter that the header needs as a constant, such as the immediate operand
+  of an intrinsic, is written `comptime(name) : T`:
+
+  ```yo
+  { _mm_shuffle_epi32 } :: c_include(
+    "<emmintrin.h>",
+    __m128i : Type,
+    _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
+  );
+  ```
+
+The check runs where the C compiler does, in `yo compile`, `yo build` and
+`yo test`; `yo check` never opens the header. An unused declaration is not
+checked. An opaque `Name : Type` and a `c_type` spelling hold no value to check.
+`extern("c", ...)` has no header, so nothing checks it: its types are its
+author's responsibility.
 
 ## String literals and C strings
 
@@ -215,6 +260,11 @@ Arithmetic (methods, require `unsafe(...)`):
 - `p.sub(n)` : Go back by `n` elements
 - `p.offset_from(q)` : Signed element distance (`isize`)
 
+An element is `size_of(T)` bytes, on every target:
+
+- On a pointee whose size is 0, `*unit` for one, `add` and `sub` give the pointer back (the count is still evaluated), and `offset_from` panics, because no count of elements separates two addresses.
+- `*void`, a pointer to an opaque extern type (`FILE : Type` in a `c_include`) and a pointer to an unsized type (`*[T]`, `*str`) have no size to count in: all three methods are a compile-time error (E0639). Cast first: `(*u8)(p).add(n)` counts in bytes.
+
 Comparison (ordinary operators via `Eq`/`Ord` on `*(T)`, safe):
 
 - `==` / `!=` : Address equality / inequality
@@ -304,9 +354,9 @@ write_and_read :: (fn(p : *i32, v : i32) -> i32)(
 
 **What needs no wrap**: naming a pointer type, storing and returning pointers, pointer comparison (`<`, `==`, etc.), and pointer-type casts (`(*u8)(p)`).
 
-The unsafe surface is greppable: every `unsafe(` token marks a place where raw memory ops happen, and an `unsafe(...)` that wraps no raw operation is an error (E1002). `pragma(Pragma.AllowUnsafe);` at the top of a file is accepted and decides nothing.
+The unsafe surface is greppable: every `unsafe(` token marks a place where raw memory ops happen, and an `unsafe(...)` that wraps no raw operation is an error (E1002).
 
-For an at-a-glance audit, run `yo unsafe-report` (or `yo unsafe-report ./std` for stdlib alone). It lists every `unsafe(...)` site, `asm(...)` block, `extern(...)` declaration, and pragma-declaring file, with `file:line:col` jumps for editors. The `--json` flag emits machine-readable output for CI integrations. A path with no `.yo` file is an error (exit 1), not a clean "0 sites" report; `yo public-safe-report` does the same.
+For an at-a-glance audit, run `yo unsafe-report` (or `yo unsafe-report ./std` for stdlib alone). It lists every `unsafe(...)` site, `asm(...)` block and `extern(...)` declaration, with `file:line:col` jumps for editors. The `--json` flag emits machine-readable output for CI integrations. A path with no `.yo` file is an error (exit 1), not a clean "0 sites" report; `yo public-safe-report` does the same.
 
 ```yo ignore
 main :: (fn() -> unit)({

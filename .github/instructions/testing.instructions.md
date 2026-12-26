@@ -34,6 +34,11 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
 - `scripts/test-name-shard.sh <yo> <file> <i> <n>` prints a `--test-name-pattern` for stripe `i` of `n` of one
   file's tests (escaped, anchored, checked against `--list`); CI splits `verifier-list-len.test.yo` with it.
 - Tests run under AddressSanitizer by default (leak detection on Linux).
+- **Look for a double free or a leak at `-O0`** (`yo test` does; `yo compile --optimize 0 --sanitize address`).
+  From `-O1` on clang removes a `malloc` whose block nobody reads, with its `free`s, before ASan is
+  added: `String.from("a literal")` dropped twice then runs clean, and a string built at run time does
+  not. A test that counts the runs of a `Drop` sees both at every level.
+  (`issues/2026-12-25-sanitize-address-misses-a-double-free-of-a-block-clang-removes.md`)
 - **The test binaries are compiled by whichever `yo` runs `yo test`.** Under the installed seed a test
   gets the SEED's codegen, and LeakSanitizer reports leaks the tree already fixed. Judge a leak or a
   codegen change with the tree's stage-1: `YO_STD=$PWD/std <stage-1> test <file> --parallel 1`.
@@ -372,7 +377,7 @@ baseline); `--max-rss-mb N` re-execs at a round boundary above N MB.
 
 **Chunked C emission** (`yo compile src/main.yo --emit-chunks auto --jobs 8 --profile`; also
 `--chunk-by module`, `--no-chunk-lto`) splits the C into translation units behind a per-unit `.o` cache
-(`<obj>.inputs-sha256`; `YO_BUILD_NO_CACHE=1` disables it) and reports
+(`<obj>.inputs-sha256`: the unit's C, the flags, the C compiler and its version; `YO_BUILD_NO_CACHE=1` disables it) and reports
 `chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)`. The C leg is the small part of a self-build;
 the evaluator dominates. Fids embed source positions, so an INSERTION above a definition dirties every
 caller's unit below it; a body-only edit dirties one unit. `--chunk-by module` keeps a module in one unit.
@@ -506,6 +511,30 @@ outcome its fixture's `// expect-outcome: <row> <outcome>` header names; a miss 
 `tests/spec/verify-fixtures-known.tsv` names its open issue. `verifier-std.test.yo` runs the harness
 self-test, `std/spec`, `std/collections` (every outcome a passing one), `src/kernel` (no function fails) and
 `tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
+
+`verifier-lean*.test.yo` prove obligations with Yo's own kernel instead (`src/verifier/lean/`, PROOF_KERNEL KS).
+They prove on `std/spec/lean-slice.ndjson`, the slice of Lean core that std ships: definitions, and the statements of
+32 theorems without their proofs. `verifier-lean-slice.test.yo` compares it with the full export, whose proofs the
+kernel checks, when `YO_LEAN_SLICE` names that; without it the test says that it compared nothing.
+`scripts/lean-slice/fetch.sh <file>` downloads the export (3.4 MB) and checks it against `scripts/lean-slice/lia.sha256`. CI
+runs these files in the `lean` leg of the `verify` job and nowhere else: `differential_shard.sh` leaves them out.
+
+The compiler opens the slice only when it has the sha256 in `src/verifier/lean/slice.yo`, and the file is generated:
+never edit it. After a change of `CORE_NAMES` (`src/verifier/lean/emit.yo`) run
+
+```bash
+python3 -I scripts/lean-slice/reduce.py <full export> std/spec/lean-slice.ndjson
+```
+
+and copy the sha256 and the names it prints to `slice.yo`. After an edit of `scripts/lean-slice/Yo/Lia.lean` first run
+`export.sh --record <file>`, which writes the full export and its new sha256 (it fetches a 685 MB Lean toolchain, or takes
+an unpacked one from `LEAN_HOME`). Publish that export before the PR runs. It is one more asset of the release
+`lean-slice`; the old ones stay, since older commits name them:
+
+```bash
+gz=lia-$(cut -c1-16 scripts/lean-slice/lia.sha256).ndjson.gz
+gzip -9nc <file> > "$gz" && gh release upload lean-slice "$gz"
+```
 
 The `prove-yir*.test.yo` files test the obligations made from lowered bodies (`src/verifier/yir/`). A program of
 `tests/prove-yir/` marks its lines: no mark means that every check of the line is proved, `// wrong` that one of

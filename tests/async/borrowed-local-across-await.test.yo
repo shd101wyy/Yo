@@ -1,0 +1,96 @@
+//! A local whose address a value holds across an `await` is in the task's
+//! frame, whether its name is read again or not, and whichever of `&` and
+//! `&mut` lends it, whole or in part
+//! (issues/fixed/2026-12-26-a-local-lent-by-mut-to-a-value-that-lives-across-an-await-stays-on-the-dead-stack.md).
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+Slot :: struct(at : &mut i32);
+Seen :: struct(at : &i32);
+Pair :: struct(x : i32, y : i32);
+Adds :: struct(at : &mut i32, into : &mut i32);
+impl(
+  Adds,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.into.* = (self.into.* + self.at.*);
+    })
+  )
+);
+test("a local lent by `&mut` to a record", {
+  got := io.await(
+    io.async((io : Io) => {
+      mut(n) := i32(7);
+      a := Slot(at : &mut n);
+      io.await(yield_now(io));
+      a.at.* = (a.at.* + i32(1));
+      io.await(yield_now(io));
+      a.at.*
+    })
+  );
+  assert(got == i32(8), "the local");
+});
+test("a local lent by `&mut` to an enum's payload", {
+  got := io.await(
+    io.async((io : Io) => {
+      mut(n) := i32(7);
+      a := Option(&mut i32).Some(&mut n);
+      io.await(yield_now(io));
+      match(a, .Some(p) => p.*, .None => i32(0))
+    })
+  );
+  assert(got == i32(7), "the local");
+});
+test("a field and an element lent to a record", {
+  got := io.await(
+    io.async((io : Io) => {
+      mut(p) := Pair(x : i32(1), y : i32(2));
+      mut(q) := Pair(x : i32(3), y : i32(4));
+      mut(arr) := Array(i32, usize(2))(i32(5), i32(6));
+      a := Slot(at : &mut p.y);
+      b := Seen(at : &q.x);
+      c := Slot(at : &mut arr(usize(1)));
+      io.await(yield_now(io));
+      (a.at.* * i32(100)) + (b.at.* * i32(10)) + c.at.*
+    })
+  );
+  assert(got == i32(236), "each place");
+});
+test("a local lent by a store into a record", {
+  got := io.await(
+    io.async((io : Io) => {
+      mut(n) := i32(1);
+      mut(k) := i32(2);
+      mut(a) := Slot(at : &mut n);
+      a.at = &mut k;
+      io.await(yield_now(io));
+      a.at.*
+    })
+  );
+  assert(got == i32(2), "the second local");
+});
+test("a drop after the await reads the local", {
+  mut(sum) := i32(0);
+  io.await(
+    io.async({ sum : &mut sum }(io : Io) => {
+      mut(n) := i32(5);
+      _a := Adds(at : &mut n, into : &mut sum.*);
+      io.await(yield_now(io));
+    })
+  );
+  assert(sum == i32(5), "the local, at the drop");
+});
+test("a local a future captures by `&mut` and that is awaited later", {
+  got := io.await(
+    io.async((io : Io) => {
+      mut(n) := i32(7);
+      later := io.async({ z : &mut n }(io : Io) => {
+        io.await(yield_now(io));
+        z.* = (z.* + i32(1));
+        z.*
+      });
+      io.await(yield_now(io));
+      io.await(later)
+    })
+  );
+  assert(got == i32(8), "the local");
+});

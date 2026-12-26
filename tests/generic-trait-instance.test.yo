@@ -1,0 +1,247 @@
+//! Two impls of one trait over different arguments, whose members have one
+//! signature: the instance that a clause, a bound or a `<:` names is the one
+//! that runs, and a call that names none is E0616. The generic impls
+//! (`_Generic(T)`) have a concrete control (`_Plain`), and `Look` has its
+//! argument in the member's parameters, where the argument chooses
+//! (issues/fixed/2026-12-25-a-clause-of-a-generic-impl-runs-the-observer-of-the-first-instance-of-the-trait.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+Gate :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    (open : (fn(self : &Self) -> bool)) ?= (self -> true),
+    pass : (fn(self : &Self, idx : Idx, requires(self.open(), "the gate is closed")) -> i32)
+  )
+);
+_Generic :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T, n : i32));
+/// The closed gate is registered first, so it is the one a lookup that knows
+/// only the trait's constructor finds.
+impl(
+  generic(T : Type),
+  _Generic(T),
+  Gate(bool)(
+    open : (fn(self : &Self) -> bool)(self.n > i32(100)),
+    pass : (fn(self : &Self, idx : bool) -> i32)(i32(0))
+  )
+);
+impl(generic(T : Type), _Generic(T), Gate(usize)(pass : (fn(self : &Self, idx : usize) -> i32)(self.n + i32(idx))));
+_Plain :: struct(n : i32);
+impl(
+  _Plain,
+  Gate(bool)(
+    open : (fn(self : &Self) -> bool)(self.n > i32(100)),
+    pass : (fn(self : &Self, idx : bool) -> i32)(i32(0))
+  )
+);
+impl(_Plain, Gate(usize)(pass : (fn(self : &Self, idx : usize) -> i32)(self.n + i32(idx))));
+_open_for_bool :: (fn(generic(X : Type), x : &X, where(X <: Gate(bool))) -> bool)(x.open());
+_open_for_usize :: (fn(generic(X : Type), x : &X, where(X <: Gate(usize))) -> bool)(x.open());
+_open_for :: (fn(generic(X : Type, I : Type), x : &X, _idx : I, where(X <: Gate(I))) -> bool)(x.open());
+test("an inherited clause calls its own instance's observer", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  assert(g.pass(usize(2)) == i32(9), "Gate(usize) is open, though Gate(bool) is closed");
+  p := _Plain(n : i32(7));
+  assert(p.pass(usize(2)) == i32(9), "concrete");
+});
+test("`(R <: Tr(A)).m` is the member of the instance it names", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  assert((_Generic(u8) <: Gate(bool)).open(&g) == false, "Gate(bool)");
+  assert((_Generic(u8) <: Gate(usize)).open(&g), "Gate(usize)");
+  p := _Plain(n : i32(7));
+  assert((_Plain <: Gate(bool)).open(&p) == false, "concrete, Gate(bool)");
+  assert((_Plain <: Gate(usize)).open(&p), "concrete, Gate(usize)");
+});
+test("a call through a bound is the member of the bound's instance", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  assert(!_open_for_bool(&g), "Gate(bool)");
+  assert(_open_for_usize(&g), "Gate(usize)");
+  assert(!_open_for(&g, true), "Gate(I) at bool");
+  assert(_open_for(&g, usize(0)), "Gate(I) at usize");
+  p := _Plain(n : i32(7));
+  assert(!_open_for_bool(&p), "concrete, Gate(bool)");
+  assert(_open_for_usize(&p), "concrete, Gate(usize)");
+  assert(!_open_for(&p, true), "concrete, Gate(I) at bool");
+  assert(_open_for(&p, usize(0)), "concrete, Gate(I) at usize");
+});
+test("a call that names no instance is ambiguous", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  comptime_expect_error(g.open(), "is ambiguous");
+  p := _Plain(n : i32(7));
+  comptime_expect_error(p.open(), "is ambiguous");
+});
+test("a bound that no impl meets is refused", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  comptime_expect_error(_open_for(&g, i32(0)), "does not implement");
+  p := _Plain(n : i32(7));
+  comptime_expect_error(_open_for(&p, i32(0)), "does not implement");
+});
+/// An impl whose trait argument is the impl's own binder, beside one that names
+/// a type: the instance is known where the binder is bound.
+_Mixed :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T, n : i32));
+impl(generic(T : Type), _Mixed(T), Gate(ArrayList(T))(open : (fn(self : &Self) -> bool)(false), pass : (fn(self : &Self, idx : ArrayList(T)) -> i32)(i32(0))));
+impl(generic(T : Type), _Mixed(T), Gate(usize)(pass : (fn(self : &Self, idx : usize) -> i32)(self.n)));
+test("the trait's argument is the impl's binder", {
+  m := _Mixed(u8)(a : u8(1), n : i32(7));
+  assert(m.pass(usize(0)) == i32(7), "the clause");
+  assert((_Mixed(u8) <: Gate(ArrayList(u8))).open(&m) == false, "named, over the binder");
+  assert((_Mixed(u8) <: Gate(usize)).open(&m), "named, over a type");
+  assert(_open_for_usize(&m), "a bound");
+  comptime_expect_error((_Mixed(u8) <: Gate(ArrayList(i32))).open(&m), "does not implement");
+});
+/// The trait's argument is in the observer's parameters.
+Look :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    (has : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    at : (fn(self : &Self, idx : Idx, requires(self.has(&idx), "no such element")) -> i32)
+  )
+);
+impl(
+  generic(T : Type),
+  _Generic(T),
+  Look(bool)(
+    has : (fn(self : &Self, idx : &bool) -> bool)(idx.*),
+    at : (fn(self : &Self, idx : bool) -> i32)(self.n)
+  )
+);
+impl(generic(T : Type), _Generic(T), Look(usize)(at : (fn(self : &Self, idx : usize) -> i32)(self.n + i32(idx))));
+_has :: (fn(generic(X : Type), x : &X, where(X <: Look(bool))) -> bool)(x.has(&false));
+test("the argument in the parameters still chooses", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  assert(g.at(true) == i32(7), "Look(bool)");
+  assert(g.at(usize(1)) == i32(8), "Look(usize)");
+  assert(!g.has(&false), "a call that names no instance");
+  assert(!_has(&g), "a bound");
+  assert((_Generic(u8) <: Look(bool)).has(&g, &false) == false, "named");
+});
+/// An inner function's own parameter does not change the instance the bound names.
+_open_beside :: (fn(generic(X : Type, I : Type), x : &X, _idx : I, where(X <: Gate(I))) -> bool)({
+  inner :: (fn(generic(J : Type), _i : J) -> usize)(usize(1));
+  (inner(true) == usize(1)) && x.open()
+});
+test("the bound's argument beside an inner function's own parameter", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  assert(!_open_beside(&g, true), "Gate(I) at bool");
+  assert(_open_beside(&g, usize(0)), "Gate(I) at usize");
+});
+/// A trait over a value, and over a type and a value: the value is part of the
+/// instance too.
+Tag :: (fn(comptime(N) : usize) -> comptime(Trait))(trait(tag : (fn(self : &Self) -> i32)));
+Mix :: (fn(comptime(A) : Type, comptime(N) : usize) -> comptime(Trait))(trait(mix : (fn(self : &Self) -> i32)));
+Un :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(un : (fn(self : &Self) -> i32)));
+impl(generic(T : Type), _Generic(T), Tag(usize(3))(tag : (fn(self : &Self) -> i32)(i32(3))));
+impl(generic(T : Type), _Generic(T), Mix(T, usize(3))(mix : (fn(self : &Self) -> i32)(i32(3))));
+impl(generic(T : Type), _Generic(T), Un(unit)(un : (fn(self : &Self) -> i32)(i32(1))));
+impl(_Plain, Tag(usize(3))(tag : (fn(self : &Self) -> i32)(i32(3))));
+_tag_3 :: (fn(generic(X : Type), x : &X, where(X <: Tag(usize(3)))) -> i32)(x.tag());
+_tag_4 :: (fn(generic(X : Type), x : &X, where(X <: Tag(usize(4)))) -> i32)(x.tag());
+_mix_u8_3 :: (fn(generic(X : Type), x : &X, where(X <: Mix(u8, usize(3)))) -> i32)(x.mix());
+_mix_u8_4 :: (fn(generic(X : Type), x : &X, where(X <: Mix(u8, usize(4)))) -> i32)(x.mix());
+_mix_bool_3 :: (fn(generic(X : Type), x : &X, where(X <: Mix(bool, usize(3)))) -> i32)(x.mix());
+_un_unit :: (fn(generic(X : Type), x : &X, where(X <: Un(unit))) -> i32)(x.un());
+_un_bool :: (fn(generic(X : Type), x : &X, where(X <: Un(bool))) -> i32)(x.un());
+test("a value argument, and a `unit` one, are part of the instance", {
+  g := _Generic(u8)(a : u8(1), n : i32(7));
+  assert(_tag_3(&g) == i32(3), "Tag(3)");
+  comptime_expect_error(_tag_4(&g), "does not implement");
+  assert(_mix_u8_3(&g) == i32(3), "Mix(u8, 3)");
+  assert((_Generic(u8) <: Mix(u8, usize(3))).mix(&g) == i32(3), "Mix(u8, 3), named");
+  comptime_expect_error(_mix_u8_4(&g), "does not implement");
+  comptime_expect_error(_mix_bool_3(&g), "does not implement");
+  comptime_expect_error((_Generic(u8) <: Mix(u8, usize(4))).mix(&g), "does not implement");
+  assert(_un_unit(&g) == i32(1), "Un(unit)");
+  comptime_expect_error(_un_bool(&g), "does not implement");
+  p := _Plain(n : i32(7));
+  assert(_tag_3(&p) == i32(3), "concrete, Tag(3)");
+  comptime_expect_error(_tag_4(&p), "does not implement");
+});
+/// The receiver's value parameter in the trait's argument: a length (`Array(T, N)`),
+/// through `Self`, alone and inside another type, in a nominal type, and as the
+/// trait's own value argument.
+/// A trait over a slice and a value.
+Run :: (fn(comptime(A) : ?Sized, comptime(N) : usize) -> comptime(Trait))(trait(run : (fn(self : &Self) -> i32)));
+_Grid :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(struct(cells : Array(T, N)));
+_Row :: (fn(comptime(N) : usize) -> comptime(Type))(struct(cells : Array(u8, N)));
+impl(generic(T : Type, N : usize), Array(T, N), Un(Self)(un : (fn(self : &Self) -> i32)(i32(1))));
+impl(generic(T : Type, N : usize), Array(T, N), Run([Array(T, N)], N)(run : (fn(self : &Self) -> i32)(i32(2))));
+impl(generic(T : Type, N : usize), Array(T, N), Tag(N)(tag : (fn(self : &Self) -> i32)(i32(N))));
+impl(generic(T : Type, N : usize), _Grid(T, N), Un(Self)(un : (fn(self : &Self) -> i32)(i32(3))));
+impl(generic(T : Type, N : usize), _Grid(T, N), Mix(Array(T, N), usize(0))(mix : (fn(self : &Self) -> i32)(i32(4))));
+impl(generic(T : Type, N : usize), _Grid(T, N), Tag(N)(tag : (fn(self : &Self) -> i32)(i32(N))));
+impl(generic(N : usize), _Row(N), Un(Self)(un : (fn(self : &Self) -> i32)(i32(5))));
+Wrap :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(wrap : (fn(self : &Self) -> i32)));
+impl(generic(T : Type, N : usize), Array(T, N), Wrap(_Grid(T, N))(wrap : (fn(self : &Self) -> i32)(i32(6))));
+_un_self :: (fn(generic(X : Type), x : &X, where(X <: Un(X))) -> i32)(x.un());
+_un_of :: (fn(generic(X : Type, A : Type), x : &X, _a : &A, where(X <: Un(A))) -> i32)(x.un());
+_run_4 :: (fn(generic(X : Type), x : &X, where(X <: Run([Array(u8, 4)], usize(4)))) -> i32)(x.run());
+_run_5 :: (fn(generic(X : Type), x : &X, where(X <: Run([Array(u8, 5)], usize(4)))) -> i32)(x.run());
+_run_at_5 :: (fn(generic(X : Type), x : &X, where(X <: Run([Array(u8, 4)], usize(5)))) -> i32)(x.run());
+_mix_array_4 :: (fn(generic(X : Type), x : &X, where(X <: Mix(Array(u8, 4), usize(0)))) -> i32)(x.mix());
+_mix_array_5 :: (fn(generic(X : Type), x : &X, where(X <: Mix(Array(u8, 5), usize(0)))) -> i32)(x.mix());
+_tag_0x4 :: (fn(generic(X : Type), x : &X, where(X <: Tag(usize(0x4)))) -> i32)(x.tag());
+_wrap_grid :: (fn(generic(X : Type), x : &X, where(X <: Wrap(_Grid(u8, usize(4))))) -> i32)(x.wrap());
+_wrap_grid_5 :: (fn(generic(X : Type), x : &X, where(X <: Wrap(_Grid(u8, usize(5))))) -> i32)(x.wrap());
+_wrap_u8 :: (fn(generic(X : Type), x : &X, where(X <: Wrap(u8))) -> i32)(x.wrap());
+test("the receiver's length is in the trait's argument", {
+  a := Array(u8, 4)(u8(1), u8(2), u8(3), u8(4));
+  b := Array(u8, 5)(u8(1), u8(2), u8(3), u8(4), u8(5));
+  assert(_un_self(&a) == i32(1), "Un(Self)");
+  assert(_un_of(&a, &a) == i32(1), "Un(Array(u8, 4))");
+  comptime_expect_error(_un_of(&a, &b), "does not implement");
+  comptime_expect_error(_un_of(&b, &a), "does not implement");
+  assert(_run_4(&a) == i32(2), "Run([Array(u8, 4)], 4)");
+  comptime_expect_error(_run_4(&b), "does not implement");
+  comptime_expect_error(_run_5(&a), "does not implement");
+  comptime_expect_error(_run_at_5(&a), "does not implement");
+  assert(_tag_4(&a) == i32(4), "Tag(4)");
+  assert(_tag_0x4(&a) == i32(4), "Tag(0x4)");
+  assert((Array(u8, 4) <: Tag(usize(4))).tag(&a) == i32(4), "Tag(4), named");
+  comptime_expect_error(_tag_3(&a), "does not implement");
+  comptime_expect_error((Array(u8, 4) <: Tag(usize(5))).tag(&a), "does not implement");
+  assert(_wrap_grid(&a) == i32(6), "Wrap(_Grid(u8, 4))");
+  comptime_expect_error(_wrap_grid(&b), "does not implement");
+  assert(_wrap_grid_5(&b) == i32(6), "Wrap(_Grid(u8, 5))");
+  comptime_expect_error(_wrap_grid_5(&a), "does not implement");
+  comptime_expect_error(_wrap_u8(&a), "does not implement");
+});
+test("the value parameter of a nominal receiver is in the trait's argument", {
+  g := _Grid(u8, usize(4))(cells : Array(u8, 4)(u8(1), u8(2), u8(3), u8(4)));
+  h := _Grid(u8, usize(5))(cells : Array(u8, 5)(u8(1), u8(2), u8(3), u8(4), u8(5)));
+  assert(_un_self(&g) == i32(3), "Un(Self)");
+  assert(_un_self(&h) == i32(3), "Un(Self), of the other length");
+  comptime_expect_error(_un_of(&g, &h), "does not implement");
+  assert(_mix_array_4(&g) == i32(4), "Mix(Array(u8, 4), 0)");
+  comptime_expect_error(_mix_array_4(&h), "does not implement");
+  comptime_expect_error(_mix_array_5(&g), "does not implement");
+  assert(_tag_4(&g) == i32(4), "Tag(4)");
+  comptime_expect_error(_tag_4(&h), "does not implement");
+  r := _Row(usize(4))(cells : Array(u8, 4)(u8(1), u8(2), u8(3), u8(4)));
+  q := _Row(usize(5))(cells : Array(u8, 5)(u8(1), u8(2), u8(3), u8(4), u8(5)));
+  assert(_un_self(&r) == i32(5), "one value parameter, Un(Self)");
+  assert(_un_self(&q) == i32(5), "one value parameter, Un(Self), of the other length");
+  comptime_expect_error(_un_of(&r, &q), "does not implement");
+});
+/// The bound's argument is over the function's own value parameter. The members of
+/// `Over` name the argument, or the two impls are one (E0612).
+Over :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(over : (fn(self : &Self) -> i32), with : (fn(self : &Self, a : &A) -> unit)));
+impl(_Plain, Over(Array(u8, 4))(over : (fn(self : &Self) -> i32)(i32(4)), with : (fn(self : &Self, a : &Array(u8, 4)) -> unit)(())));
+impl(_Plain, Over(Array(u8, 5))(over : (fn(self : &Self) -> i32)(i32(5)), with : (fn(self : &Self, a : &Array(u8, 5)) -> unit)(())));
+impl(_Plain, Over(_Grid(u8, usize(4)))(over : (fn(self : &Self) -> i32)(i32(14)), with : (fn(self : &Self, a : &_Grid(u8, usize(4))) -> unit)(())));
+impl(_Plain, Over(_Grid(u8, usize(5)))(over : (fn(self : &Self) -> i32)(i32(15)), with : (fn(self : &Self, a : &_Grid(u8, usize(5))) -> unit)(())));
+_over_grid :: (fn(generic(X : Type, N : usize), x : &X, _a : &Array(u8, N), where(X <: Over(_Grid(u8, N)))) -> i32)((X <: Over(_Grid(u8, N))).over(x));
+_over :: (fn(generic(X : Type, N : usize), x : &X, _a : &Array(u8, N), where(X <: Over(Array(u8, N)))) -> i32)(x.over());
+_over_t :: (fn(generic(X : Type, T : Type, N : usize), x : &X, _a : &Array(T, N), where(X <: Over(Array(T, N)))) -> i32)(x.over());
+_over_beside :: (fn(generic(X : Type, N : usize), x : &X, _a : &Array(u8, N), where(X <: Over(Array(u8, N)))) -> i32)({
+  inner :: (fn(generic(M : usize), _b : &Array(bool, M)) -> usize)(M);
+  cond((inner(&Array(bool, 1)(true)) == usize(1)) => x.over(), true => i32(0))
+});
+test("the bound's argument is over the function's value parameter", {
+  p := _Plain(n : i32(7));
+  a := Array(u8, 4)(u8(1), u8(2), u8(3), u8(4));
+  b := Array(u8, 5)(u8(1), u8(2), u8(3), u8(4), u8(5));
+  assert(_over(&p, &a) == i32(4), "Over(Array(u8, 4))");
+  assert(_over(&p, &b) == i32(5), "Over(Array(u8, 5))");
+  assert(_over_t(&p, &a) == i32(4), "Over(Array(T, 4))");
+  assert(_over_t(&p, &b) == i32(5), "Over(Array(T, 5))");
+  assert(_over_grid(&p, &a) == i32(14), "Over(_Grid(u8, 4))");
+  assert(_over_grid(&p, &b) == i32(15), "Over(_Grid(u8, 5))");
+  assert(_over_beside(&p, &b) == i32(5), "beside an inner function that has a value parameter too");
+});

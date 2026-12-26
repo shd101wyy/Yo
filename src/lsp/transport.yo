@@ -11,7 +11,6 @@
 //! which BLOCK-buffers on a pipe, so every outgoing message is followed by
 //! an `fflush(stdout)` — without it the client waits forever on a reply
 //! that sits in the buffer.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { platform, Platform } :: import("std/process");
@@ -183,22 +182,22 @@ stdin_has_input :: (fn() -> bool)(
 _stdin_has_input_windows :: (fn() -> bool)({
   { GetStdHandle, PeekNamedPipe, WaitForSingleObject } :: c_include(
     "<windows.h>",
-    // STD_INPUT_HANDLE = ((DWORD)-10); the handle is NULL when the process
-    // was spawned without one, hence the optional return. `avail` is
-    // `*(ulong)` because LPDWORD is C `unsigned long` — a distinct type from
-    // uint32_t even where both are 32 bits wide.
-    GetStdHandle : (fn(which : int) -> ?*void),
+    // The handle is NULL when the process was spawned without one, hence the
+    // optional return. A `DWORD` is C's `unsigned long`, a distinct type from
+    // `uint32_t` even where both are 32 bits wide.
+    GetStdHandle : (fn(which : ulong) -> ?*void),
     PeekNamedPipe : (
-      fn(pipe : *void, buf : ?*void, size : u32, read : ?*u32, avail : *ulong, left : ?*u32) -> int
+      fn(pipe : *void, buf : ?*void, size : u32, read : ?*ulong, avail : *ulong, left : ?*ulong) -> int
     ),
     WaitForSingleObject : (fn(handle : *void, millis : u32) -> u32)
   );
   match(
-    unsafe(GetStdHandle(int(-10))),
+    // STD_INPUT_HANDLE = ((DWORD)-10).
+    unsafe(GetStdHandle(ulong(4294967286))),
     .None => true,
     .Some(h) => {
       (avail : ulong) = ulong(0);
-      peeked := unsafe(PeekNamedPipe(h, Option(*void).None, u32(0), Option(*u32).None, addr_of(avail), Option(*u32).None));
+      peeked := unsafe(PeekNamedPipe(h, Option(*void).None, u32(0), Option(*ulong).None, addr_of(avail), Option(*ulong).None));
       cond(
         (peeked != int(0)) => (avail > ulong(0)),
         // Not a pipe (console, disk file): WAIT_OBJECT_0 = 0 means signaled.

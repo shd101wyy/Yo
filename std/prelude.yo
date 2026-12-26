@@ -54,30 +54,17 @@ Runtime :: trait(
 );
 export(Runtime);
 
-// === Pragma — file-level privilege flags ===
-//
-// `Pragma` is defined here (right after the foundational traits and
-// BEFORE any extern/asm/pointer-op site) so the prelude can declare
-// its own `pragma(Pragma.AllowUnsafe);` via ordinary evaluation. The
-// prelude is the foundation of Yo's unsafe-capable machinery
-// (raw-pointer impls, FFI declarations, the async runtime, …); the
-// pragma must be registered before the first extern/asm/pointer-op
-// declaration fires the Phase C gates.
+// === Pragma — file-level flags ===
 //
 // `SkipPrelude` is recognized via a separate AST-level pre-scan that
 // runs before the prelude loads (chicken-and-egg: a file with
 // `pragma(Pragma.SkipPrelude);` doesn't have the prelude in scope).
 // All other pragma variants are validated by ordinary evaluation
-// against this enum. See plans/reference/MEMORY_SAFETY.md.
-/// File-level privilege flag for the `pragma(...)` builtin. Declared
-/// at the top of a Yo file (e.g. `pragma(Pragma.AllowUnsafe);`) to
-/// opt the file into compiler-recognized behaviors. See
-/// plans/reference/MEMORY_SAFETY.md.
+// against this enum.
+/// File-level flag for the `pragma(...)` builtin: a directive to the module
+/// loader or the test runner, declared at the top of a Yo file (e.g.
+/// `pragma(Pragma.SkipWasm);`).
 Pragma :: enum(
-  /// File is permitted to use raw pointer ops, `unsafe(...)`,
-  /// `asm(...)`, and `extern(...)`. Without this, those constructs
-  /// produce compile errors.
-  AllowUnsafe,
   /// Disable the auto-import of `std/prelude`. Used by the prelude
   /// itself, and by any tool/test that wants to bootstrap manually.
   /// Recognized at the AST level before the prelude loads.
@@ -106,11 +93,9 @@ Pragma :: enum(
 );
 export(Pragma);
 
-// Prelude opts itself out of the implicit self-prelude import and into
-// unsafe-capable mode. The calls evaluate normally against the `Pragma`
-// enum defined just above.
+// Prelude opts itself out of the implicit self-prelude import. The call
+// evaluates normally against the `Pragma` enum defined just above.
 pragma(Pragma.SkipPrelude);
-pragma(Pragma.AllowUnsafe);
 // === Builtin Yo functions ===
 extern(
   "Yo",
@@ -228,8 +213,7 @@ export(unsafe);
 /// `Weak`), every component is `Send`, and it holds no raw pointer and no
 /// borrow. An `Arc` is `Send` iff its payload is `Send` and `Sync`, because
 /// its copies share one payload. Raw pointers are neither `Send` nor `Sync`
-/// unless a type opts in, with `impl(T, Send())` under
-/// `pragma(Pragma.AllowUnsafe)`.
+/// unless a type that holds one opts in, with `unsafe(impl(T, Send()))`.
 Send :: trait(
   id := "Send"
 );
@@ -240,8 +224,7 @@ export(Send);
 /// Derived like `Send`, over shared reads instead of a move: plain data,
 /// atomic cells (`Arc`, `Atomic*`, `Mutex`) and values composed of them are
 /// `Sync`; a non-atomic reference cell is not, and neither is a raw pointer
-/// unless a type opts in with `impl(T, Sync())` under
-/// `pragma(Pragma.AllowUnsafe)`. A closure is `Sync` iff its captured state
+/// unless a type that holds one opts in with `unsafe(impl(T, Sync()))`. A closure is `Sync` iff its captured state
 /// is. `Dyn(Trait)` is `Sync` only as `Dyn(Trait, Sync)`.
 Sync :: trait(
   id := "Sync"
@@ -295,7 +278,7 @@ export(drop);
 /// treat it as uninitialized: not read it, not drop it again, only overwrite
 /// it (`consume(p.* = v)`) or free it. This is how a collection destroys an
 /// element it owns through a raw pointer. Like every raw-pointer operation it
-/// needs `pragma(Pragma.AllowUnsafe)`; safe code ends a value with `drop(x)`.
+/// is written inside `unsafe(...)`; safe code ends a value with `drop(x)`.
 drop_in_place :: (fn(generic(T : ?Sized), p : *T) -> unit)(
   // SAFETY: the caller owns the live value at `p` and gives it up here.
   unsafe(__yo_drop_in_place(p))
@@ -308,8 +291,8 @@ export(drop_in_place);
 // global vtable (plans/archive/VALUES_BY_DEFAULT.md §3.11). A block is placed by an
 // `alloc` argument at its creation site, else it is global
 // (plans/reference/ALLOCATOR_PLACEMENT.md).
-/// The functions behind an `Allocator`. Implementing one needs
-/// `pragma(Pragma.AllowUnsafe)`.
+/// The functions behind an `Allocator`. Implementing one is unsafe code:
+/// each function works on the raw block it is given.
 ///
 /// Allocator interface version 2, Zig's `std.mem.Allocator` calls:
 ///
@@ -335,7 +318,8 @@ AllocatorVTable :: struct(
 );
 /// An allocator value: an opaque context plus an immortal vtable. Two words,
 /// copied freely; it is not reference counted, because an allocator must not
-/// itself need an allocator.
+/// itself need an allocator. The words are private to std: `Allocator.from` and
+/// `Allocator.from_raw` (`std/allocator`) build one over an `AllocOps` state.
 Allocator :: struct(
   ctx : ?*void,
   vtable : *AllocatorVTable
@@ -344,7 +328,7 @@ Allocator :: struct(
 // field is never `Send` on its own, so without this no allocator could cross
 // into a spawn body. Every std vtable function reaches no thread-affine
 // global and every std implementor guards its `ctx`; a user implementor is
-// under `AllowUnsafe` and carries the same obligation.
+// unsafe code and carries the same obligation.
 unsafe(impl(Allocator, Send()));
 unsafe(impl(Allocator, Sync()));
 export(AllocatorVTable, Allocator);
@@ -357,7 +341,9 @@ export(AllocatorVTable, Allocator);
 Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : ?Sized,
-    index : (fn(self : &Self, idx : Idx) -> &Self.Output)
+    /// Whether `idx` names an element. The default says the contract states no bound.
+    (has_index : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    index : (fn(self : &Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &Self.Output)
   )
 );
 /// IndexMut trait — the write half of `Index`: `container(idx) = v`, a field
@@ -367,7 +353,10 @@ Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
 IndexMut :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : Type,
-    index_mut : (fn(self : &mut Self, idx : Idx) -> &mut Self.Output)
+    index_mut : (
+      fn(self : &mut Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &mut Self.Output
+    ),
+    where(Self <: Index(Idx))
   )
 );
 export(Index, IndexMut);
@@ -7399,8 +7388,8 @@ export(longdouble : _longdouble);
 /// Ptr
 // A raw pointer *(T) is neither Send nor Sync (plans/reference/VALUES_AND_OWNERSHIP.md
 // decision 38 E): nothing says who owns the pointee or who else reads it. A
-// type that holds one opts in with `impl(T, Send())` / `impl(T, Sync())`
-// under pragma(Pragma.AllowUnsafe), with a SAFETY comment. Its `Acyclic` is
+// type that holds one opts in with `unsafe(impl(T, Send()))` /
+// `unsafe(impl(T, Sync()))`, with a SAFETY comment. Its `Acyclic` is
 // its pointee's: the strong-cycle reach walk follows a raw pointer, since an
 // owned buffer (`?*E`, `Box`'s `*V`) is one.
 impl(generic(T : Type), where(T <: Comptime), *T, Comptime());
@@ -7612,7 +7601,8 @@ impl(
   Array(T, N),
   Index(usize)(
     Output : T,
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)(
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(N > idx.*),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "array: index out of bounds")) -> &Self.Output)(
       unsafe(__yo_array_index(addr_of(self.*), idx))
     )
   )
@@ -7622,7 +7612,9 @@ impl(
   Array(T, N),
   IndexMut(usize)(
     Output : T,
-    index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)(
+    index_mut : (
+      fn(self : &mut Self, idx : usize, requires(self.has_index(&idx), "array: index out of bounds")) -> &mut Self.Output
+    )(
       unsafe(__yo_array_index(addr_of(self.*), idx))
     )
   )
@@ -7998,37 +7990,34 @@ impl(
     unsafe((&mut a.*, &mut b.*))
   })
 );
-/// `xs(i)` reads element `i` of a slice; an index at or past `len()` panics
-/// (safe mode checks every subscript), as on `ArrayList`.
+/// `xs(i)` reads element `i` of a slice, and requires `i < len()`, as on
+/// `ArrayList`.
 impl(
   generic(T : Type),
   [T],
   Index(usize)(
     Output : T,
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)({
-      if(idx >= __yo_slice_len(self), {
-        __yo_panic("slice: index out of bounds");
-      });
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < __yo_slice_len(self)),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "slice: index out of bounds")) -> &Self.Output)({
       p := __yo_slice_ptr(self);
-      // SAFETY: `idx < len`, so the element is inside the slice, which the
+      // SAFETY: the clause is `idx < len`, so the element is inside the slice, which the
       // `&Self` receiver keeps alive.
       __yo_ptr_add(&p, idx)
     })
   )
 );
-/// `xs(i) = v` writes element `i` of a `&mut [T]`; an index at or past
-/// `len()` panics, as `Index`'s does.
+/// `xs(i) = v` writes element `i` of a `&mut [T]`, and requires `i < len()`,
+/// as `Index` does.
 impl(
   generic(T : Type),
   [T],
   IndexMut(usize)(
     Output : T,
-    index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)({
-      if(idx >= __yo_slice_len(self), {
-        __yo_panic("slice: index out of bounds");
-      });
+    index_mut : (
+      fn(self : &mut Self, idx : usize, requires(self.has_index(&idx), "slice: index out of bounds")) -> &mut Self.Output
+    )({
       p := __yo_slice_ptr(self);
-      // SAFETY: `idx < len`, so the element is inside the slice, which the
+      // SAFETY: the clause is `idx < len`, so the element is inside the slice, which the
       // `&mut Self` receiver lends exclusively.
       __yo_ptr_add(&p, idx)
     })
@@ -8138,6 +8127,7 @@ impl(
   [T],
   Index(Range(usize))(
     Output : [T],
+    has_index : (fn(self : &Self, _idx : &Range(usize)) -> bool)(true),
     index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)({
       n := __yo_slice_len(self);
       e := cond((r.end > n) => n, true => r.end);
@@ -8151,6 +8141,7 @@ impl(
   ),
   Index(RangeInclusive(usize))(
     Output : [T],
+    has_index : (fn(self : &Self, _idx : &RangeInclusive(usize)) -> bool)(true),
     index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)({
       n := __yo_slice_len(self);
       e := cond(((r.end + usize(1)) > n) => n, true => (r.end + usize(1)));
@@ -8314,6 +8305,7 @@ impl(
   str,
   Index(Range(usize))(
     Output : str,
+    has_index : (fn(self : &Self, _idx : &Range(usize)) -> bool)(true),
     index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)({
       e := cond((r.end > self.len()) => self.len(), true => r.end);
       st := cond((r.start > e) => e, true => r.start);
@@ -8326,6 +8318,7 @@ impl(
   str,
   Index(RangeInclusive(usize))(
     Output : str,
+    has_index : (fn(self : &Self, _idx : &RangeInclusive(usize)) -> bool)(true),
     index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)({
       e := cond(((r.end + usize(1)) > self.len()) => self.len(), true => (r.end + usize(1)));
       st := cond((r.start > e) => e, true => r.start);
@@ -9101,9 +9094,9 @@ impl(
     )
   ),
   /// Extract the contained value. The caller keeps `self.is_some()`. `msg`
-  /// says why the value is there, for the reader of the call: on a `None` the
-  /// failed check names the clause and the caller's site, not `msg`.
-  expect : (fn(self : Self, msg : &str, (loc : SourceLocation) ?= caller_location(), requires(self.is_some())) -> T)(
+  /// says why the value is there: on a `None` the failed check prints it after
+  /// the clause, with the caller's site.
+  expect : (fn(self : Self, msg : &str, (loc : SourceLocation) ?= caller_location(), requires(self.is_some(), msg)) -> T)(
     match(
       self,
       .Some(value) => value,
@@ -9509,9 +9502,9 @@ impl(
     )
   ),
   /// Extract the `Ok` value. The caller keeps `self.is_ok()`. `msg` says why
-  /// the value is there, for the reader of the call: on an `Err` the failed
-  /// check names the clause and the caller's site, not `msg`.
-  expect : (fn(self : Self, msg : &str, (loc : SourceLocation) ?= caller_location(), requires(self.is_ok())) -> OkType)(
+  /// the value is there: on an `Err` the failed check prints it after the
+  /// clause, with the caller's site.
+  expect : (fn(self : Self, msg : &str, (loc : SourceLocation) ?= caller_location(), requires(self.is_ok(), msg)) -> OkType)(
     match(
       self,
       .Ok(value) => value,
@@ -9519,9 +9512,9 @@ impl(
     )
   ),
   /// Extract the `Err` value. The caller keeps `self.is_err()`. `msg` says why
-  /// the error is there, for the reader of the call: on an `Ok` the failed
-  /// check names the clause and the caller's site, not `msg`.
-  expect_err : (fn(self : Self, msg : &str, (loc : SourceLocation) ?= caller_location(), requires(self.is_err())) -> ErrorType)(
+  /// the error is there: on an `Ok` the failed check prints it after the
+  /// clause, with the caller's site.
+  expect_err : (fn(self : Self, msg : &str, (loc : SourceLocation) ?= caller_location(), requires(self.is_err(), msg)) -> ErrorType)(
     match(
       self,
       .Err(error) => error,
@@ -10373,8 +10366,8 @@ impl(
   /// counts: Rust's `Rc::from_raw`. `p` is the address of a live `Rc` cell
   /// (what `unsafe.cast(&h, *T)` reads from a handle `h`), and the caller
   /// gives up one count it holds on that cell: the handle returned releases
-  /// it when it is dropped. Taking `*T`, it is called only from a
-  /// `pragma(Pragma.AllowUnsafe)` file.
+  /// it when it is dropped. Taking `*T`, it is called inside
+  /// `unsafe(...)`.
   from_raw : (fn(p : *T) -> Self)(
     // SAFETY: an `Rc` handle is its cell's address, so the handle's bytes
     // are `p`'s.
@@ -11158,7 +11151,7 @@ export(Box);
 ///   as the caller's address, never a copy, so `get` reaches the caller's
 ///   cell;
 /// - it is not `Sync`: a type holding one is `Sync` only by declaring its
-///   own synchronization, `impl(T, Sync())` under `pragma(Pragma.AllowUnsafe)`.
+///   own synchronization, `unsafe(impl(T, Sync()))`.
 ///
 /// `get` and `raw_get` hand out a raw pointer; reading or writing through it
 /// is unsafe code, which keeps the cell's accesses exclusive. `get_mut` and
@@ -11166,7 +11159,6 @@ export(Box);
 /// other access.
 ///
 /// ```yo
-/// pragma(Pragma.AllowUnsafe);
 /// c := UnsafeCell.new(i32(1));
 /// p := c.get();
 /// unsafe(consume(p.* = i32(2)));
@@ -11279,8 +11271,8 @@ impl(
   /// The handle to the cell `p` addresses, taking over one of its strong
   /// counts: Rust's `Arc::from_raw`. `p` is the address of a live `Arc`
   /// cell, and the caller gives up one count it holds on that cell, as for
-  /// `Rc.from_raw`. Taking `*T`, it is called only from a
-  /// `pragma(Pragma.AllowUnsafe)` file.
+  /// `Rc.from_raw`. Taking `*T`, it is called inside
+  /// `unsafe(...)`.
   from_raw : (fn(p : *T) -> Self)(
     // SAFETY: an `Arc` handle is its cell's address, so the handle's bytes
     // are `p`'s.
@@ -11728,6 +11720,7 @@ impl(
   Array(T, N),
   Index(Range(usize))(
     Output : [T],
+    has_index : (fn(self : &Self, _idx : &Range(usize)) -> bool)(true),
     index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)(& (self.*.*)(r))
   )
 );
@@ -11736,6 +11729,7 @@ impl(
   Array(T, N),
   Index(RangeInclusive(usize))(
     Output : [T],
+    has_index : (fn(self : &Self, _idx : &RangeInclusive(usize)) -> bool)(true),
     index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)(& (self.*.*)(r))
   )
 );
@@ -11759,7 +11753,7 @@ extern(
 /// Useful for FFI or low-level patterns where a value must be
 /// allocated first and initialized later (e.g., by a C function).
 /// `assume_init` takes the `as_ptr()` result as a witness — a pointer only
-/// unsafe-capable code can hold — so safe code cannot read the uninitialized
+/// unsafe code can hold — so safe code cannot read the uninitialized
 /// slot (issues/fixed/safe-code-reads-uninitialized-memory-through-maybeuninit-assume-init.md).
 ///
 /// ## Example
@@ -11800,7 +11794,7 @@ impl(
   ),
   /// Assume the value is initialized and extract it. **Undefined behavior if
   /// not initialized.** The `written` witness is the `as_ptr()` result you
-  /// initialized through: a raw pointer only unsafe-capable code can hold, so
+  /// initialized through: a raw pointer only unsafe code can hold, so
   /// safe code cannot reach the uninitialized read. It is not inspected.
   assume_init : (fn(self : Self, written : &*BaseType) -> BaseType)(
     unsafe(__yo_maybe_uninit_assume_init(Self, BaseType, &self, written))
@@ -15136,8 +15130,8 @@ export(IoVTable);
 /// (`println`, `Instant.now`, `sleep_blocking`).
 ///
 /// An `Io` is valid only on the thread whose loop `ctx` names, which is what
-/// `!Send` and `!Sync` enforce. In safe code it is an opaque handle: it is
-/// passed and copied, never constructed.
+/// `!Send` and `!Sync` enforce. It is an opaque handle: its two words are
+/// private to std, and `Io.from_raw` is the one way to build one from them.
 Io :: struct(
   /// The loop this `Io` names, opaque to everyone but its table.
   ctx : ?*void,
@@ -15161,6 +15155,20 @@ extern(
 );
 impl(
   Io,
+  /// The `Io` over a hand-made executor: `vtable` with `ctx` as the first
+  /// argument of each of its operations. Nothing is checked: the table and
+  /// what `ctx` points at must outlive every copy of the value and every task
+  /// started under it, and must not move while either exists. It takes raw
+  /// pointers, so a call is written inside `unsafe(...)`.
+  from_raw : (
+    fn(ctx : ?*void, vtable : *IoVTable, ensures(r.ctx == ctx, r.vtable == vtable)) -> (r : Io)
+  )(Io(ctx : ctx, vtable : vtable)),
+  /// The loop this `Io` names: the first argument of every operation of
+  /// `raw_vtable()`.
+  raw_ctx : (fn(self : Self, ensures(r == self.ctx)) -> (r : ?*void))(self.ctx),
+  /// The operations of this `Io`:
+  /// `unsafe(io.raw_vtable().*.now(io.raw_ctx()))`.
+  raw_vtable : (fn(self : Self, ensures(r == self.vtable)) -> (r : *IoVTable))(self.vtable),
   /// Create a `Future` from an async closure. Nothing runs until the future
   /// is awaited or spawned. The closure takes the `Io` the task runs under,
   /// the one that awaits or spawns it (`io : Io`, by value).
@@ -15188,8 +15196,8 @@ impl(
   /// The calling thread's native `Io`: its loop and the compiler's native
   /// table. It is what `main`, a `Thread` and a pool worker are handed, and
   /// what a program that drives async code from a sync `main` builds. It is a
-  /// runtime entry point: a file that calls it declares
-  /// `pragma(Pragma.AllowUnsafe)`; everything else takes `io` as an argument.
+  /// runtime entry point: a call is written
+  /// `unsafe(Io.native())`; everything else takes `io` as an argument.
   native : __yo_io_native
 );
 // The erased future's builtin (plans/backlog/ALLOCATION_FREE_ASYNC.md §2):

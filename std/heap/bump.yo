@@ -46,7 +46,6 @@
 //!   settles on one chunk.
 //! - **One thread.** The arena is not `Sync` and its handles are not `Send`:
 //!   a per-thread arena is one arena per thread.
-pragma(Pragma.AllowUnsafe);
 { panic } :: import("../assert");
 { SIZE_MAX } :: import("../libc/stdint");
 registry :: import("./registry");
@@ -106,7 +105,7 @@ _grow :: (fn(backing : Allocator, s : *_State, size : usize, align : usize) -> u
   cap := cond((need > want) => need, true => want);
   unsafe(
     match(
-      backing.vtable.*.alloc(backing.ctx, cap, _CHUNK_ALIGN),
+      backing.raw_vtable().*.alloc(backing.raw_ctx(), cap, _CHUNK_ALIGN),
       .Some(m) => {
         unsafe((*_Chunk)(m).* = _Chunk(next : head, cap : cap, top : _HDR));
         unsafe(s.*.head = registry.address_of(m));
@@ -146,7 +145,7 @@ _free_chunks :: (fn(backing : Allocator, from : usize) -> unit)({
     c := unsafe.cast(&at, *_Chunk);
     cap := unsafe(c.*.cap);
     at = unsafe(c.*.next);
-    unsafe(backing.vtable.*.free(backing.ctx, .Some((*void)(c)), cap, _CHUNK_ALIGN));
+    unsafe(backing.raw_vtable().*.free(backing.raw_ctx(), .Some((*void)(c)), cap, _CHUNK_ALIGN));
   });
 });
 // Run every recorded destructor, newest first, and forget the records.
@@ -311,7 +310,7 @@ impl(
           s.total = usize(0);
           unsafe(
             match(
-              self._backing.vtable.*.alloc(self._backing.ctx, total, _CHUNK_ALIGN),
+              self._backing.raw_vtable().*.alloc(self._backing.raw_ctx(), total, _CHUNK_ALIGN),
               .Some(m) => {
                 unsafe((*_Chunk)(m).* = _Chunk(next : usize(0), cap : total, top : _HDR));
                 s.head = registry.address_of(m);

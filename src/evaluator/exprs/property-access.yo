@@ -1,7 +1,6 @@
 //! evaluate_property_access — evaluates `.(object, property)` expressions.
 //!
 //! Exported symbols: evaluate_property_access
-pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
@@ -28,6 +27,7 @@ pragma(Pragma.AllowUnsafe);
   make_owner_deref_call
 } :: import("../../expr.yo");
 {
+  ExprInfo,
   new_expr_info,
   expr_info_table_get,
   expr_info_table_set,
@@ -45,7 +45,7 @@ pragma(Pragma.AllowUnsafe);
   is_pattern_field_lend,
   mark_reference_self_place
 } :: import("../../expr-info.yo");
-{ Environment, Variable, get_variables_from_env, get_receiver_methods_by_name_from_env, env_adopt } :: import("../../env.yo");
+{ Environment, Variable, get_variables_from_env, get_receiver_methods_by_name_from_env, in_flight_member_of_trait, env_adopt } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_name_for_impl_forcing, PendingImplOutcome } :: import("../context.yo");
 { get_struct_fields } :: import("../types/field.yo");
 {
@@ -58,17 +58,17 @@ pragma(Pragma.AllowUnsafe);
   is_type_value,
   no_values
 } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, instance_field_types, no_types, no_labels, SharedList, t_slot_is_borrow, t_slot_pointee, t_refine_inner } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, instance_field_types, no_types, no_labels, no_type_lists, SharedList, t_slot_is_borrow, t_slot_pointee, t_refine_inner } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_some_t_of_kind, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { is_pointer_type, is_enum_type, is_reference_enum_type, is_struct_type, is_union_type, is_module_type, is_trait_type, is_tuple_type, is_some_type, is_type_kind, is_function_type, type_decl_module, unique_box_payload_type, cell_handle_view, is_dyn_type, is_str_reference_type, is_prelude_io_struct } :: import("../../types/guards.yo");
-{ private_member_blocked, is_private_member_name, debug_knob } :: import("../../utils.yo");
+{ private_member_blocked, private_field_blocked, is_private_member_name, debug_knob } :: import("../../utils.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { type_to_string } :: import("../../types/string.yo");
 { unknown_field_message, unknown_field_code, unknown_variant_message, unknown_field_through_deref_message, origin_beyond_n2b, origin_beyond_n2b_error, get_all_some_types } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
-{ suggest_name, E_DEREF_OF_BORROW, E_DEREF_OF_VALUE, E_TRAIT_NOT_IMPLEMENTED, E_MEMBER_BEHIND_DEREF, E_FIELD_NOT_FOUND, float_constant_import_hint, Span } :: import("../../diagnostics.yo");
+{ suggest_name, E_DEREF_OF_BORROW, E_DEREF_OF_VALUE, E_TRAIT_NOT_IMPLEMENTED, E_MEMBER_BEHIND_DEREF, E_FIELD_NOT_FOUND, E_PAYLOAD_BY_FIELD, float_constant_import_hint, Span } :: import("../../diagnostics.yo");
 { attach_temp_variable_to_expr, local_borrow_take_receiver, local_borrow_mark_receiver, local_borrow_clear_receiver, local_borrows_active, local_borrow_access_expr, LocalBorrowAccess, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, deref_rule_applies, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, is_ctfe_reference_param, deref_reads_through_pointee, deref_exempt_take, projection_call_mode_of, forget_reference_field_read, note_reference_field_read, reference_field_read_type, reject_reference_field_without_deref, local_borrow_place_text, reference_read_wanted, is_reference_field_store_target } :: import("../utils.yo");
-{ is_valid_variable_name, generic_bounds_check_on, gbc_member_site } :: import("../utils.yo");
+{ is_valid_variable_name, generic_bounds_check_on, gbc_member_site, is_run_time_constant_address } :: import("../utils.yo");
 { unsafe_gate, raw_operation_error, union_member_read_why, is_std_module_path } :: import("../memory-safety.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
@@ -77,7 +77,7 @@ pragma(Pragma.AllowUnsafe);
 { get_gadt_variant_args } :: import("../types/gadt-registry.yo");
 { AnyError } :: import("std/error");
 { raise_flow_violation } :: import("../../types/flowability.yo");
-{ find_methods_from_generic_impls, find_trait_methods_from_generic_impls, MethodCandidate, get_base_trait_key, _substitute_self_in_method_ty }
+{ find_methods_from_generic_impls, find_trait_methods_from_generic_impls, MethodCandidate, candidate_of_trait, get_base_trait_key, _substitute_self_in_method_ty }
 :: import("../values/impl.yo");
 { get_type_trait_methods_by_name, type_id_or_empty, get_assoc_type_entries }
 :: import("../values/type-trait-methods.yo");
@@ -437,6 +437,85 @@ strip_for_borrow_marker :: (fn(e : &AstExpr) -> Option(Tuple(AstExpr, String)))(
       ),
       Rc(.Atom(_, _)) => Option(Tuple(AstExpr, String)).None
     )
+  )
+});
+/// The variants of the enum `ty` whose payload has a field labelled `label`,
+/// by name, in declaration order.
+_variants_declaring :: (fn(ty : &TypeValue, label : &String, ensures((names.len() == usize(0)) || is_enum_type(ty))) -> (names : ArrayList(String)))({
+  names := ArrayList(String).new();
+  match(
+    ty,
+    Rc(.EnumT({ variant_names, variant_field_labels })) => {
+      (mut(i) : usize) = usize(0);
+      while(i < variant_field_labels.len(), i = (i + usize(1)), {
+        match(
+          (variant_field_labels.get(i), variant_names.get_cloned(i)),
+          (.Some(labels), .Some(name)) => if(find_first_field_index(&labels.*.items, label.clone()).is_some(), names.push(name)),
+          _ => ()
+        );
+      });
+    },
+    _ => ()
+  );
+  names
+});
+/// E0411: `e.field`, a payload field named on an enum that has another
+/// variant to hold. The help writes the `match` that reaches it: over the
+/// name itself when that is a reference or a compile-time value, over a `&` of
+/// the place otherwise (`&mut` for a write), with the other variant named when
+/// there is one.
+_payload_by_field_error :: (
+  fn(
+    object_expr : &AstExpr,
+    enum_ty : &TypeValue,
+    property_expr : &AstExpr,
+    declaring : &ArrayList(String),
+    is_write : bool,
+    env : &Environment,
+    requires(declaring.len() > usize(0)),
+    ensures((r.diagnostics.len() > usize(0)) && r.diagnostics(usize(0)).help.is_some())
+  ) -> (r : YoError)
+)({
+  (object, _synth) := strip_synthesized_stars(object_expr);
+  object_s := ast_expr_to_string(&object);
+  field := ast_expr_text(property_expr);
+  (names, fields) := match(enum_ty, Rc(.EnumT({ variant_names, variant_fields })) => (Rc.clone(variant_names), Rc.clone(variant_fields)), _ => (no_labels(), no_type_lists()));
+  mut(owners) := String.new();
+  mut(others) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    name := names.*.items(i).clone();
+    if(declaring.contains(&name), {
+      owners.push_str(cond(owners.is_empty() => "`", true => "` and `"));
+      owners.push_str(name.as_str());
+    }, {
+      has_payload := match(fields.get(i), .Some(f) => (f.len() > usize(0)), .None => false);
+      others.push(cond(has_payload => `.${name}(..)`, true => `.${name}`));
+    });
+  });
+  owners.push_str("`");
+  variable := if(ast_expr_is_atom(&object), get_variables_from_env(env, &object_s).last().cloned(), Option(Variable).None);
+  is_reference := match(&variable, .Some(v) => variable_is_reference_binding(v), .None => false);
+  is_compile_time := match(&variable, .Some(v) => v.*.*.is_compile_time_only(), .None => false);
+  scrutinee := cond(
+    (is_reference || is_compile_time) => object_s.clone(),
+    is_write => `&mut ${object_s}`,
+    true => `&${object_s}`
+  );
+  bound := if(is_compile_time, String.new(), `, where \`${field.*}\` is a reference to the field`);
+  body := cond(is_write => `{ ${field.*}.* = v; }`, true => String.from("{}"));
+  rest := cond(((others.len() == usize(1)) && (declaring.len() == usize(1))) => others(usize(0)).clone(), true => String.from("_"));
+  help := cond(
+    (is_compile_time && is_write) => `a compile-time value of an enum is assigned whole: \`${object_s} = .${declaring(usize(0))}(...)\``,
+    true => `a payload is reached by \`match\`, whose other arm says what happens when the value is not \`${declaring(usize(0))}\`: \`match(${scrutinee}, .${declaring(usize(0))}({ ${field.*} }) => ${body}, ${rest} => {})\`${bound}`
+  );
+  with_code(
+    format_error_message_with_help(
+      ast_expr_token(property_expr),
+      &`\`${object_s}.${field.*}\` names a payload field of the variant${cond((declaring.len() == usize(1)) => "", true => "s")} ${owners}, and a value of type ${type_to_string(enum_ty)} may hold another variant.`,
+      Option(String).Some(help)
+    ),
+    E_PAYLOAD_BY_FIELD
   )
 });
 member_behind_deref_error :: (
@@ -859,6 +938,21 @@ _evaluate_owner_deref :: (fn(deref : &AstExpr, object : &AstExpr, star_tok : &To
   note_projection_call_deref(deref, &evaluated_call, env, ctx);
   .Ok(deref.clone())
 });
+/// The compile-time value a member access may read through; the address of a
+/// constant is none in code that runs.
+_value_read_through :: (
+  fn(
+    object : &Option(ExprInfo),
+    ctx : &EvalContext,
+    ensures(match(&r, .Some(v) => !is_run_time_constant_address(v, ctx), .None => true))
+  ) -> (r : Option(EvalValue))
+)(
+  match(
+    object,
+    .Some(info) => match(info.value(), .Some(value) => if(is_run_time_constant_address(&value, ctx), .None, .Some(value)), .None => .None),
+    .None => .None
+  )
+);
 _evaluate_property_access_node :: (
   fn(
     expr : &AstExpr,
@@ -1444,13 +1538,13 @@ _evaluate_property_access_node :: (
             is_some_type(&base_ty_deref) => get_value_of_some_type_from_env(&env, &base_ty_deref),
             true => base_ty_deref
           );
-          obj_val_deref := match(&obj_info_opt, .Some(oi) => oi.value(), .None => Option(EvalValue).None);
+          obj_val_deref := _value_read_through(&obj_info_opt, ctx);
           match(
             obj_val_deref,
             .Some(ov_deref) => {
               match(
                 ov_deref,
-                Rc(.PtrVal(target_cell, ptr_tgt_idx, _)) => {
+                Rc(.PtrVal(target_cell, ptr_tgt_idx, _, _)) => {
                   // Compile-time pointer: dereference to the pointed-to value.
                   // Index the target when it is an aggregate —
                   // `dereferencedValue = target.elements[objectValue.targetIndex]`
@@ -2221,34 +2315,39 @@ _evaluate_property_access_node :: (
               tt_ki = (tt_ki + usize(1));
             });
           });
+          // Not registered yet: a member of the impl being evaluated, its
+          // default or one written below.
+          match(
+            in_flight_member_of_trait(&tt_recv_ty, &prop_name_tt, &tt_trait_id),
+            .Some(tt_fm) => {
+              out_fm := new_expr_info(&env, &tt_fm.ty);
+              out_fm.set_value(tt_fm.value.clone());
+              out_fm.set_is_accessing_property(Option(bool).Some(true));
+              expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_fm);
+              expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_fm);
+              return(.Ok(Rc.clone(expr.*)));
+            },
+            .None => ()
+          );
           // The witness names the whole trait application, so the scan can
           // bind a binder only the impl's trait arguments names (`From(E)` on
           // a concrete receiver): the blanket-impl case the name-only scan
           // cannot match.
           tt_cands := find_trait_methods_from_generic_impls(&tt_recv_ty, &prop_name_tt, &type_val_inner, &env);
-          (tt_ci : usize) = usize(0);
-          while(tt_ci < tt_cands.len(), {
-            tt_cand := match(
-              tt_cands.get(tt_ci).cloned(),
-              .Some(c) => c,
-              .None => {
-                tt_ci = (tt_ci + usize(1));
-                continue;
-              }
-            );
-            // Trait-filtered (look up
-            // ONLY the trait's registry bucket): a same-named method on an
-            // unrelated trait must not match this witness.
-            if(tt_cand.source_trait_id == tt_trait_key, {
+          // The candidate of the instance the witness names: another instance
+          // of the same trait has a member of that name too.
+          match(
+            candidate_of_trait(&tt_cands, &type_val_inner),
+            .Some(tt_cand) => {
               out_w := new_expr_info(&env, &tt_cand.method_type);
               out_w.set_value(tt_cand.method_value.clone());
               out_w.set_is_accessing_property(Option(bool).Some(true));
               expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_w);
               expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_w);
               return(.Ok(Rc.clone(expr.*)));
-            });
-            tt_ci = (tt_ci + usize(1));
-          });
+            },
+            .None => ()
+          );
         },
         .None => ()
       );
@@ -2468,7 +2567,7 @@ _evaluate_property_access_node :: (
       base_ty = resolve_struct_shell(&resolved_recv);
     });
   });
-  obj_val_main := match(&obj_info_opt, .Some(oi) => oi.value(), .None => Option(EvalValue).None);
+  obj_val_main := _value_read_through(&obj_info_opt, ctx);
   // -------------------------------------------------------------------------
   // Struct / Tuple / Union field access
   // -------------------------------------------------------------------------
@@ -2713,7 +2812,7 @@ _evaluate_property_access_node :: (
             // The access site is the label TOKEN's module (lexical) — never
             // `env.module_path`, which inside a generic impl body evaluated at
             // call time is the CALLER's module.
-            if(private_member_blocked(label_str.clone(), type_decl_module(pa_vis_type_id.clone()), &ast_expr_token(&property_expr).*.module_path.*), {
+            if(private_field_blocked(&match(&base_ty, Rc(.Struct({ name : vis_name })) => vis_name.clone(), _ => String.new()), &label_str, type_decl_module(pa_vis_type_id.clone()), &ast_expr_token(&property_expr).*.module_path.*), {
               return(
                 .Err(
                   dyn(
@@ -2789,7 +2888,7 @@ _evaluate_property_access_node :: (
                       // "optional faithfulness completion" noted in
                       // issues/fixed/yo-self-comptime-pointer-place.md — index
                       // first.
-                      Rc(.PtrVal(tgt_cell_l, tgt_idx_l, _)) => {
+                      Rc(.PtrVal(tgt_cell_l, tgt_idx_l, _, _)) => {
                         resolved_lbl = match(
                           tgt_cell_l.get(usize(0)),
                           .Some(t0l) => match(
@@ -3020,7 +3119,7 @@ _evaluate_property_access_node :: (
     });
   });
   // -------------------------------------------------------------------------
-  // Enum selected-variant field access
+  // Enum payload access
   // -------------------------------------------------------------------------
   if(is_enum_type(&base_ty), {
     if(ast_expr_is_atom(&property_expr), {
@@ -3039,152 +3138,54 @@ _evaluate_property_access_node :: (
         )
       });
       prop_name_ev := ast_expr_text(&property_expr).*.clone();
-      match(
-        base_ty,
-        Rc(.EnumT(_, _, ev_vnames, ev_vfields, ev_sel, ev_vflabels, _, _, _, _)) => {
+      declaring := _variants_declaring(&base_ty, &prop_name_ev);
+      n_variants := match(&base_ty, Rc(.EnumT({ variant_names : ev_names })) => ev_names.len(), _ => usize(0));
+      // A payload is reached by `match`: which variant a value holds is not
+      // in its type, so with another variant to hold the access is refused,
+      // whatever is known of the value (E0411). In callee position a method
+      // of that name is the call.
+      if((declaring.len() > usize(0)) && (n_variants > usize(1)), {
+        if(is_dot_callee(ast_expr_id(expr)) && (get_receiver_methods_by_name_from_env(&env, &prop_name_ev, &base_ty, false).len() > usize(0)), {
+          return(.Ok(Rc.clone(expr.*)));
+        });
+        return(.Err(dyn(Box.new(_payload_by_field_error(&object_expr, &base_ty, &property_expr, &declaring, ctx.is_lhs_of_assignment, &env)))));
+      });
+      // The payload of an enum's one variant: nothing else can be there.
+      if(declaring.len() == usize(1), {
+        ev_labels := match(&base_ty, Rc(.EnumT({ variant_field_labels : vfl })) => match(vfl.get(usize(0)), .Some(fl) => fl, .None => no_labels()), _ => no_labels());
+        ev_types := match(&base_ty, Rc(.EnumT({ variant_fields : vfs })) => match(vfs.get(usize(0)), .Some(ft) => ft, .None => no_types()), _ => no_types());
+        ev_index := match(find_first_field_index(&ev_labels.*.items, prop_name_ev.clone()), .Some(i) => i, .None => usize(0));
+        ev_ty := match(ev_types.get(ev_index), .Some(t) => t, .None => t_unit());
+        ev_pc := ArrayList(ArrayList(String)).new();
+        ev_path := ArrayList(String).new();
+        ev_path.push(
           match(
-            ev_sel,
-            .Some(sel_vname) => {
-              sel_vi_opt := find_first_field_index(&ev_vnames.*.items, sel_vname.clone());
-              match(
-                sel_vi_opt,
-                .Some(sel_vi) => {
-                  vfl := match(
-                    ev_vflabels.get(sel_vi),
-                    .Some(fl) => fl,
-                    .None => no_labels()
-                  );
-                  vft := match(
-                    ev_vfields.get(sel_vi),
-                    .Some(ft) => ft,
-                    .None => no_types()
-                  );
-                  prop_fidx_ev := find_first_field_index(&vfl.*.items, prop_name_ev.clone());
-                  match(
-                    prop_fidx_ev,
-                    // Could be an enum method call.
-                    .None => (),
-                    .Some(pfi) => {
-                      ft_ev := match(vft.get(pfi), .Some(t) => t, .None => t_unit());
-                      enum_pc := ArrayList(ArrayList(String)).new();
-                      ep_path := ArrayList(String).new();
-                      ep_obj_vname := match(
-                        obj_info_opt,
-                        .Some(oi) => match(&oi.variable_name(), .Some(n) => n.clone(), .None => String.from("?")),
-                        .None => String.from("?")
-                      );
-                      ep_path.push(ep_obj_vname);
-                      ep_path.push(prop_name_ev);
-                      enum_pc.push(ep_path);
-                      out_ev := new_expr_info(&env, &ft_ev);
-                      out_ev.set_path_collection(enum_pc);
-                      out_ev.set_is_accessing_property(Option(bool).Some(true));
-                      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_ev);
-                      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_ev);
-                      // Propagate compile-time enum value.
-                      match(
-                        obj_val_main,
-                        .Some(eov) => {
-                          match(
-                            eov,
-                            Rc(.EnumVal(ev_vn, ev_flds)) => {
-                              dot_sel := `.${ sel_vname }`;
-                              if(ev_vn == dot_sel, {
-                                match(
-                                  ev_flds.get(pfi),
-                                  .Some(efv) => {
-                                    out_ev.set_value(Option(EvalValue).Some(efv));
-                                  },
-                                  .None => ()
-                                );
-                              });
-                            },
-                            _ => ()
-                          );
-                        },
-                        .None => ()
-                      );
-                      return(.Ok(Rc.clone(expr.*)));
-                    }
-                  );
-                },
-                .None => ()
-              );
+            obj_info_opt,
+            .Some(oi) => match(&oi.variable_name(), .Some(n) => n.clone(), .None => String.from("?")),
+            .None => String.from("?")
+          )
+        );
+        ev_path.push(prop_name_ev);
+        ev_pc.push(ev_path);
+        out_ev := new_expr_info(&env, &ev_ty);
+        out_ev.set_path_collection(ev_pc);
+        out_ev.set_is_accessing_property(Option(bool).Some(true));
+        expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_ev);
+        expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_ev);
+        // Propagate the compile-time value.
+        match(
+          obj_val_main,
+          .Some(Rc(.EnumVal(_, ev_flds))) => match(
+            ev_flds.get(ev_index),
+            .Some(efv) => {
+              out_ev.set_value(Option(EvalValue).Some(efv));
             },
-            .None => {
-              // No selected variant — the enum isn't narrowed to a variant
-              // (e.g. a bare `fn(e : E)` parameter, whose runtime variant is
-              // not statically known). Resolve the property against the variant
-              // that declares it, when exactly one does, so `e.field` /
-              // `e.field = x` works like struct-field access — a `ref(struct)`
-              // parameter already supports in-place field mutation; a
-              // `ref(enum)` parameter must too (reference semantics). The
-              // programmer asserts the active variant; codegen emits the
-              // unchecked field access (resolve against the declaring
-              // variants).
-              (n_dv : usize) = usize(0);
-              (dv_idx : usize) = usize(0);
-              (dv_i : usize) = usize(0);
-              while(dv_i < ev_vflabels.len(), {
-                dv_fl := match(ev_vflabels.get(dv_i), .Some(fl) => fl, .None => no_labels());
-                match(
-                  find_first_field_index(&dv_fl.*.items, prop_name_ev.clone()),
-                  .Some(_) => {
-                    n_dv = (n_dv + usize(1));
-                    dv_idx = dv_i;
-                  },
-                  .None => ()
-                );
-                dv_i = (dv_i + usize(1));
-              });
-              if(n_dv == usize(1), {
-                dv_vfl := match(ev_vflabels.get(dv_idx), .Some(fl) => fl, .None => no_labels());
-                dv_vft := match(ev_vfields.get(dv_idx), .Some(ft) => ft, .None => no_types());
-                dv_pfi := match(find_first_field_index(&dv_vfl.*.items, prop_name_ev.clone()), .Some(i) => i, .None => usize(0));
-                dv_ft := match(dv_vft.get(dv_pfi), .Some(t) => t, .None => t_unit());
-                dv_pc := ArrayList(ArrayList(String)).new();
-                dv_path := ArrayList(String).new();
-                dv_obj_vname := match(
-                  obj_info_opt,
-                  .Some(oi) => match(&oi.variable_name(), .Some(n) => n.clone(), .None => String.from("?")),
-                  .None => String.from("?")
-                );
-                dv_path.push(dv_obj_vname);
-                dv_path.push(prop_name_ev);
-                dv_pc.push(dv_path);
-                dv_out := new_expr_info(&env, &dv_ft);
-                dv_out.set_path_collection(dv_pc);
-                dv_out.set_is_accessing_property(Option(bool).Some(true));
-                expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &dv_out);
-                expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &dv_out);
-                match(
-                  obj_val_main,
-                  .Some(eov) => match(
-                    eov,
-                    Rc(.EnumVal(ev_vn, ev_flds)) => {
-                      dv_name := match(ev_vnames.get_cloned(dv_idx), .Some(nm) => nm, .None => String.from(""));
-                      dv_dot_sel := `.${ dv_name }`;
-                      if(ev_vn == dv_dot_sel, {
-                        match(
-                          ev_flds.get(dv_pfi),
-                          .Some(efv) => {
-                            dv_out.set_value(Option(EvalValue).Some(efv));
-                          },
-                          .None => ()
-                        );
-                      });
-                    },
-                    _ => ()
-                  ),
-                  .None => ()
-                );
-                return(.Ok(Rc.clone(expr.*)));
-              });
-            }
-          );
-        },
-        _ => ()
-      );
+            .None => ()
+          ),
+          _ => ()
+        );
+        return(.Ok(Rc.clone(expr.*)));
+      });
     });
   });
   // A member is named by an atom: a field or method name, a tuple index, `*`
