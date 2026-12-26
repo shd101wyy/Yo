@@ -415,7 +415,8 @@ _any_refers :: (fn(body : &Body, vs : &ArrayList(EvalValue), base : &TypeValue, 
 /// constant: what it refers to is a temporary of this body, which a
 /// constant cannot say. A construction (`.Some(&C)`, `W(r : &F)`) says it: it
 /// is lowered as one whose value nobody knows, and each `&` in it is the
-/// address its own node records. In any other form the body is counted
+/// address its own node records. So is a block, a `cond` or a `match`, whose
+/// value one of its parts makes. In any other form the body is counted
 /// `unlowered: (known value that holds a reference)`.
 _lower_known :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
   info := try(lx.info(node));
@@ -428,7 +429,9 @@ _lower_known :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want
   if(refers && _holds_borrow(lx, &ty), {
     match(
       reach,
-      .Head(kind) => match(kind, .Aggregate(_) => return(_route(lx, node, kind, want)), _ => ()),
+      .Head(kind) => if(match(kind, .Aggregate(_) => true, .Stmt(form) => ((form == StmtForm.Match) || (form == StmtForm.Cond) || (form == StmtForm.Block)), _ => false), {
+        return(_route(lx, node, kind, want));
+      }),
       .ValueCallee => if(_constructs(lx, node), {
         return(lower_aggregate(lx, node, Reach.TypeCallee, want));
       }),

@@ -22,7 +22,7 @@
 //!   that made it, not the block whose list names it. `Lower.close_region`
 //!   and `Lower.leave_scopes` end it.
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_DROP } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_DROP, BK_ASSIGN } :: import("../../expr.yo");
 {
   is_stripped_statement,
   expr_info_early_return_only_deferred_drop_expressions,
@@ -382,7 +382,10 @@ _home_of :: (
     // A value nothing uses for which the evaluator minted a temporary of
     // this node and scheduled its drop (`{ s = b };` with a value that has
     // drop glue): the value goes to that temporary.
+    // An assignment's temporary is the old value, which the assignment itself
+    // saves in the region (the step `s = f(s)` of a loop).
     .Effect => cond(
+      ast_expr_is_fn_call_of(node, BK_ASSIGN, Option(usize).Some(usize(2))) => .Ok(Option(PlaceId).None),
       (!no_value && match(lx.info_opt(node), .Some(i) => (i.variable_name().is_some() && has_drop_glue(&i.ty())), .None => false)) => {
         t := try(lx.temp_for(node));
         .Ok(Option(PlaceId).Some(lx.b.place_of(t)))
