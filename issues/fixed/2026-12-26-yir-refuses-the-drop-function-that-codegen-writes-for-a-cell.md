@@ -1,6 +1,6 @@
 # YIR refuses the drop function that codegen writes for a counted cell
 
-**Severity:** S3 — a body has no lowered form: under `YO_YIR=all` a compile of a program that has a `Box` or an `Rc` of a value with something to drop ends with a fault, and a printer over YIR leaves the function to the old emitter. Without the knob nothing changes.
+**Severity:** S3 — a body has no lowered form: under `YO_YIR=all` a compile of a program that has an `Rc` of a value with something to drop ends with a fault, and a printer over YIR leaves the function to the old emitter. Without the knob nothing changes.
 
 **Status:** fixed (v0.2.95, YIR families-20). Found by the C printer's count over `src/main.yo`: 49 bodies refused at `auto-generated:1:28`.
 
@@ -11,16 +11,16 @@
 { ArrayList } :: import("std/collections/array-list");
 { println } :: import("std/fmt");
 main :: (fn() -> unit)({
-  names := Box.new(ArrayList(String).new());
+  names := Rc.new(ArrayList(String).new());
   println(`${names.*.len()}`);
 });
 export(main);
 ```
 
-`YO_YIR=survey yo compile main.yo --skip-c-compiler`, with a cell of a struct `P`:
+`YO_YIR=survey yo compile main.yo --skip-c-compiler`:
 
 ```
-[yir] fault place-type: body auto-generated:1:28#306974: a step of the place does not fit: field(0) is applied to the counted cell __yo_cell(P), whose payload is reached by deref-own at auto-generated:1:30
+[yir] fault place-type: body auto-generated:1:28#306464: a step of the place does not fit: field(0) is applied to the counted cell __yo_cell(ArrayList(String)), whose payload is reached by deref-own at auto-generated:1:30
 [yir] refused: 1
 ```
 
