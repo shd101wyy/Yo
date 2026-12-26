@@ -55,7 +55,8 @@
   BK_BORROW_MUT,
   BF_DERIVE,
   BF_LOGIC,
-  BF_LEMMA
+  BF_LEMMA,
+  ast_expr_strip_unsafe
 } :: import("../expr.yo");
 { PathCollection, path_collection_new, ExprInfoTable, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo } :: import("../expr-info.yo");
 { Token } :: import("../token.yo");
@@ -3130,6 +3131,25 @@ is_dot_callee :: (fn(id : usize) -> bool)({
   });
   false
 });
+/// The expressions being evaluated right now that name a function without
+/// making a value of it, by AST id: a call's callee, the right-hand side of a
+/// `::` alias and the operand of `type_of`. A C function named anywhere else
+/// is a function value, which is a raw operation
+/// (`judge_extern_function_value`, evaluator/exprs/dispatch.yo). An `unsafe(...)`
+/// around the name is looked through.
+(g_function_name_ids : RefCell(ArrayList(usize))) = RefCell(ArrayList(usize)).new(ArrayList(usize).new());
+mark_function_name :: (fn(e : &AstExpr, ensures(is_function_name(ast_expr_id(&ast_expr_strip_unsafe(e))))) -> unit)({
+  id := ast_expr_id(&ast_expr_strip_unsafe(e));
+  g_function_name_ids.with_mut({ id }(xs) => xs.push(id));
+});
+unmark_function_name :: (
+  fn(ensures(g_function_name_ids.with(xs => xs.len()) <= old(g_function_name_ids.with(xs => xs.len())))) -> unit
+)({
+  _ := g_function_name_ids.with_mut(xs => xs.pop());
+});
+is_function_name :: (
+  fn(id : usize, ensures(!r || (g_function_name_ids.with(xs => xs.len()) > usize(0)))) -> (r : bool)
+)(g_function_name_ids.with({ id }(xs) => xs.iter().any({ id }(x) => (x.* == id))));
 /// The function types being evaluated right now that say what one body or one
 /// trait member owes, by AST id: the signature of a literal
 /// `(fn(...) -> R)(body)`, a trait member's type, a law's. A contract clause
@@ -4935,6 +4955,9 @@ export(
   module_walk_key,
   register_module_anchors,
   mark_dot_callee,
+  mark_function_name,
+  unmark_function_name,
+  is_function_name,
   mark_contract_signature,
   unmark_contract_signature,
   is_contract_signature,

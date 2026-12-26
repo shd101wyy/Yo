@@ -60,7 +60,7 @@
 } :: import("../../expr.yo");
 { is_auto_generated_expansion, unsafe_gate, raw_operation_error, is_trait_impl_member_body, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
-{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, record_type_qualified_call, is_type_qualified_call, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, lookup_trait_type_args, lookup_trait_value_args, lookup_trait_instance, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, function_body_result, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, note_reference_slot_lend, path_collection_new } :: import("../../expr-info.yo");
+{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, record_type_qualified_call, is_type_qualified_call, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, lookup_trait_type_args, lookup_trait_value_args, lookup_trait_instance, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, function_body_result, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, note_reference_slot_lend, path_collection_new, callee_names_extern } :: import("../../expr-info.yo");
 {
   Variable,
   Environment,
@@ -133,6 +133,9 @@
   flag_pending_impl_force_error,
   take_pending_impl_force_error,
   mark_dot_callee,
+  mark_function_name,
+  unmark_function_name,
+  is_function_name,
   mark_contract_signature,
   unmark_contract_signature,
   unmark_dot_callee,
@@ -1334,6 +1337,91 @@ reject_destructor_member_read :: (fn(dot : &AstExpr, env : &Environment, ctx : &
   try(_reject_explicit_destructor_call(dot, Option(ArrayList(AstExpr)).None, env, ctx));
   try(reject_bare_trait_member(dot, Option(ArrayList(AstExpr)).None, &Option(TypeValue).None, ctx));
   .Ok(())
+});
+/// The FFI language (`"c"`, `"yo"`) of the extern function that `e`, of type
+/// `ty`, names. `.None` where `e` only holds a function value, one made from
+/// an extern function (`FuncMeta.extern_is_held`) included.
+_named_extern_language :: (
+  fn(
+    e : &AstExpr,
+    ty : &TypeValue,
+    ctx : &EvalContext,
+    ensures(r.is_none() || is_function_type(ty))
+  ) -> (r : Option(String))
+)(
+  match(
+    ty,
+    Rc(.Func({ meta : m })) => match(
+      &m.*.*.is_extern,
+      .Some(lang) => if(!m.*.*.extern_is_held && callee_names_extern(e, ty, &ctx.expr_info_table), Option(String).Some(lang.clone()), Option(String).None),
+      .None => .None
+    ),
+    _ => .None
+  )
+);
+/// `ty`, the type of an extern function, as the type of a value made from it
+/// (`FuncMeta.extern_is_held`).
+_held_extern_type :: (
+  fn(
+    ty : &TypeValue,
+    ensures(is_function_type(&r) == is_function_type(ty))
+  ) -> (r : TypeValue)
+)(
+  match(
+    ty,
+    Rc(.Func({ forall_types : fts, param_types : pts, implicit_types : its, where_types : wts, result : ret, meta : m, variadic_types : vts })) => {
+      (meta : FuncMeta) = m.*.*.clone();
+      meta.extern_is_held = true;
+      Rc.new(TypeValueNode.Func(Rc.clone(fts), Rc.clone(pts), Rc.clone(its), Rc.clone(wts), Rc.clone(ret), Rc.new(meta), Rc.clone(vts)))
+    },
+    _ => Rc.clone(ty)
+  )
+);
+/// The name of an extern function made into a function value: `C.f` evaluated
+/// anywhere but as a call's callee, a `::` alias's right-hand side or
+/// `type_of`'s operand (`is_function_name`). A call through the value needs no
+/// `unsafe(...)` (only rule P asks for one), so making it is the raw operation:
+/// E1001 outside `unsafe(...)`. A runtime extern is judged outside std (rule
+/// D6). Called on every evaluated name and `.` access.
+judge_extern_function_value :: (
+  fn(
+    named : &AstExpr,
+    ctx : &EvalContext,
+    // Only the name of a function is judged.
+    ensures(r.is_ok() || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(named)), .Some(info) => is_function_type(&info.ty()), .None => false))
+  ) -> (r : Result(unit, AnyError))
+)({
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(named)), .Some(i) => i, .None => return(.Ok(())));
+  ty := info.ty();
+  lang := match(_named_extern_language(named, &ty, ctx), .Some(l) => l, .None => return(.Ok(())));
+  if(is_function_name(ast_expr_id(named)), {
+    return(.Ok(()));
+  });
+  tok := ast_expr_token(named);
+  is_c := (lang == "c");
+  if(!is_c && (is_std_module_path(&tok.*.module_path.*, &ctx.std_path) || _d6_is_builtin_static_member(&ty, named, ctx) || !_d6_callee_is_by_name(named, ctx)), {
+    return(.Ok(()));
+  });
+  if(is_auto_generated_expansion(Option(String).Some(tok.*.module_path.*.clone())) || unsafe_gate(&tok, named, &String.from("making a function value of an extern function"), false), {
+    info.set_ty(_held_extern_type(&ty));
+    if(match(info.value(), .Some(v) => is_unknown_val(&v), .None => false), {
+      info.set_value(Option(EvalValue).Some(create_unknown_val(&info.ty())));
+    });
+    expr_info_table_set(&ctx.expr_info_table, ast_expr_id(named), &info);
+    return(.Ok(()));
+  });
+  name := match(&ty, Rc(.Func({ meta : m })) => match(&m.*.*.extern_name, .Some(n) => n.clone(), .None => ast_expr_to_string(named)), _ => ast_expr_to_string(named));
+  .Err(
+    dyn(
+      Box.new(
+        raw_operation_error(
+          &tok,
+          &`Making a function value of ${if(is_c, `the extern "c" function`, `the runtime extern`)} '${name}'`,
+          &`A call through a function value needs no \`unsafe(...)\`, so the code that names '${name}' answers for every call: write \`unsafe(${ast_place_text(named)})\`, or pass a Yo function that checks its arguments and calls '${name}'.`
+        )
+      )
+    )
+  )
 });
 /// E0628 (cg3 ruling 2): a requirement read off a BARE trait value —
 /// `View.view(c)`, `f := View.view`, `Default.default()` — names no
@@ -15786,7 +15874,9 @@ _evaluate_function_call_unanchored :: (
       // clauses its body checks.
       is_signature := ast_expr_is_fn_call_of(&func_expr, "->", Option(usize).Some(usize(2)));
       if(is_signature, mark_contract_signature(ast_expr_id(&func_expr)));
+      mark_function_name(&func_expr);
       callee_result := evaluate_expression_raw(&func_expr, env, ctx);
+      unmark_function_name();
       if(is_signature, unmark_contract_signature());
       ev_callee := try(callee_result);
       deref_exempt_clear();
@@ -16014,13 +16104,12 @@ _evaluate_function_call_unanchored :: (
   //
   // The callee's TYPE carries the FFI marker (extern symbols bind as an
   // `UnknownVal` of the extern `Func` type, not a `FuncVal`), so the gate
-  // reads `callee_info_opt.ty`, not the value.
+  // reads `callee_info_opt.ty`, not the value. A callee that holds a function
+  // value is judged by rule P alone: the C function in it was made a value
+  // inside `unsafe(...)` (`judge_extern_function_value`).
   callee_ty_for_gate := match(&callee_info_opt, .Some(ci) => Rc.clone(ci.ty()), .None => t_unit());
-  gate_is_extern_c := match(
-    &callee_ty_for_gate,
-    Rc(.Func({ meta : __fm3 })) => match(&__fm3.*.*.is_extern, .Some(lang) => (lang.* == "c"), .None => false),
-    _ => false
-  );
+  named_extern_language := _named_extern_language(&func_expr, &callee_ty_for_gate, ctx);
+  gate_is_extern_c := match(&named_extern_language, .Some(lang) => (lang.* == "c"), .None => false);
   gate_in_autogen := is_auto_generated_expansion(Option(String).Some(tok.*.module_path.*.clone()));
   // Rule D6 (`plans/reference/PARALLELISM_RULES.md`): a runtime extern (an
   // `extern` other than "c" — the `__yo_*` entry points `std/sys/externs.yo`
@@ -16031,11 +16120,7 @@ _evaluate_function_call_unanchored :: (
   // field of a MODULE (`X := import("std/sys/externs.yo"); X.__yo_...()`)
   // is a by-name call (`_d6_callee_is_by_name`). An extern "c" callee is
   // gated by the `unsafe(...)` rule below.
-  gate_is_extern_runtime := match(
-    &callee_ty_for_gate,
-    Rc(.Func({ meta : __fm_d6 })) => match(&__fm_d6.*.*.is_extern, .Some(lang) => (lang.* != "c"), .None => false),
-    _ => false
-  );
+  gate_is_extern_runtime := match(&named_extern_language, .Some(lang) => (lang.* != "c"), .None => false);
   // A runtime extern named outside std is a raw operation (VERDICTS-112): the
   // `__yo_` entry points are std's own vocabulary, judged there by their
   // signatures (rule P below).
@@ -20088,5 +20173,5 @@ _evaluate_function_call_unanchored :: (
     }
   )
 });
-export(argument_origin_type, _field_own_type, _lent_roots_moved_before, check_recur_call_loans, evaluate_function_call, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
+export(argument_origin_type, _field_own_type, _lent_roots_moved_before, check_recur_call_loans, evaluate_function_call, reject_destructor_member_read, judge_extern_function_value, check_tuple_element_lends, check_literal_element_loans);
 export(TypeParameterReceiver, TypeParameterSelf, type_parameter_self_of);
