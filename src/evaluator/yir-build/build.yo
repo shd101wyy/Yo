@@ -49,7 +49,7 @@
 { get_func_type } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
-{ EvalValue, is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
+{ EvalValue, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
@@ -299,7 +299,8 @@ yir_print_report :: (fn(ensures(g_counted == old(g_counted))) -> unit)({
 /// a constant: a known value that is not `()`, on a node with no control
 /// flow that is not a constructor with run-time arguments (a `StructVal` or
 /// `EnumVal` shell whose fields the arguments fill). The same test as
-/// `generate_func_call`'s "already-computed comptime value".
+/// `generate_func_call`'s "already-computed comptime value". Nor is a value
+/// with a part that is not known (`Pair(a : addr_of(C), b : f())`) one.
 node_is_constant :: (fn(lx : &Lower, node : &AstExpr, ensures(!is_const || !ast_expr_is_atom(node) || expr_info_table_get(&lx.infos, ast_expr_id(node)).is_some())) -> (is_const : bool))(
   match(
     lx.info_opt(node),
@@ -307,7 +308,7 @@ node_is_constant :: (fn(lx : &Lower, node : &AstExpr, ensures(!is_const || !ast_
       info.value(),
       .Some(v) => {
         has_runtime_args := match(&info.runtime_arg_exprs_in_order(), .Some(ra) => (ra.len() > usize(0)), .None => false);
-        !is_unknown_val(&v) && !is_unit_type(&info.ty()) && !has_any_control_flow(info.control_flow()) && !((is_struct_val(&v) || is_enum_val(&v)) && has_runtime_args)
+        !value_contains_unknown(&v) && !is_unit_type(&info.ty()) && !has_any_control_flow(info.control_flow()) && !((is_struct_val(&v) || is_enum_val(&v)) && has_runtime_args)
       },
       .None => false
     ),

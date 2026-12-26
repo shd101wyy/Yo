@@ -67,9 +67,10 @@ _target_of :: (fn(value : &EvalValue, ensures(target.is_none() || match(value, R
 _object :: (fn(value : &EvalValue, ty : &TypeValue, ensures(match(value, Rc(.UnitVal) => match(&object, Rc(.UnitVal) => true, _ => false), _ => true))) -> (object : EvalValue))(
   match(_target_of(value), .Some(target) => if(_value_depth(value) > _type_depth(ty), target, Rc.clone(value.*)), .None => Rc.clone(value.*))
 );
-/// The scalar `text` at `ty`, when `fits`.
+/// The scalar `text` at `ty`, when `fits`, or when `ty` is a type of a C
+/// header (`atomic_size_t(usize(0))`), whose object starts as that number.
 _scalar :: (fn(lx : &mut Lower, text : String, ty : &TypeValue, fits : bool, ensures(match(&row, .Made(id) => (usize(id.*) < lx.b.body.data.len()), .Missing(_) => !fits))) -> (row : _Row))(
-  if(fits, _Row.Made(id : lx.b.add_data(ty, DataKind.Scalar(text : text))), _Row.Missing(why : _MISFIT))
+  if(fits || match(&step_base(ty), Rc(.ExternOpaqueT(_, _)) => true, _ => false), _Row.Made(id : lx.b.add_data(ty, DataKind.Scalar(text : text))), _Row.Missing(why : _MISFIT))
 );
 /// What the slots of a cell hold, in order. A slot that lends a constant keeps
 /// its `LentVal`, which says whose address it is (`get` would read through it).
