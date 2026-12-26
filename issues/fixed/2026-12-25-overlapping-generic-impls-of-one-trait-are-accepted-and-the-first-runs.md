@@ -45,3 +45,11 @@ a lookup takes the first entry that matches.
 The same text is too coarse in the other direction:
 [a trait argument no member mentions](2026-12-25-two-generic-impls-of-a-trait-are-duplicates-when-no-member-mentions-the-argument.md),
 and [a value argument of the receiver](2026-12-25-generic-impls-for-two-values-of-a-type-constructors-argument-are-refused.md).
+
+## Fix
+
+Fixed 2026-12-25 (v0.2.95): each second impl is E0612, in either order
+([`plans/reference/TRAIT_COHERENCE.md`](../../plans/reference/TRAIT_COHERENCE.md), "Overlap"). Where a bound alone keeps two
+impls apart, the claim it rests on is recorded, and the impl that makes it true is the error. Tests:
+`tests/impl-overlap.test.yo` and the `check-coherence-two-modules-overlap-*` and `check-coherence-a-bound-met-*` cases in
+`tests/cli-cases/`.

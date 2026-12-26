@@ -1,10 +1,13 @@
 # A `yo fix` batch over `tests/` rejects later files' std `clone()` of a `mut` global after `copy_trait.test.yo`
 
-**Severity:** S3: a migration tool misreports files it never changes. In one
+**Severity:** S2: a plain `yo check` over several files refuses a valid one
+(update 2026-12-26; filed as S3, for `yo fix` alone: a migration tool misreports
+files it never changes). In one
 `yo fix ./tests --migrate rc-clone` run, every file evaluated after
 `tests/copy_trait.test.yo` that reads a `mut` global through std's
 `clone()` "does not evaluate" (E0916), so its copies are not migrated. Each
-file alone evaluates, and `yo check` over the same file list is clean.
+file alone evaluates. A plain `yo check` over several files is affected too
+(update 2026-12-26).
 
 > Found 2026-10-28 by the V2c rc-clone sweep of `tests/`: all 88
 > `tests/internal` files that import `src/utils.yo` (`g_current_owner.clone()`)
@@ -69,3 +72,34 @@ yo check tests/copy_trait.test.yo tmp/zz_probe.yo --std-path ./std              
 
 So the leak is in how `yo fix` evaluates a batch, not in a migration's
 recorder.
+
+## Update 2026-12-26: a plain `yo check` is affected too
+
+The two commands above that end in "clean" for `yo check` no longer do. The
+test file is called `tests/copy-trait.test.yo` now. The released v0.2.94, with
+its own std, and the tree's compiler of 65cefd10ab both refuse the probe:
+
+```bash
+yo check tests/copy-trait.test.yo tmp/zz_probe.yo   # E0916 on `g_s.clone()`, 1/2 file(s) passed
+yo check tmp/zz_probe.yo                            # clean
+```
+
+It was found by checking all the test files in one process, with the compiler
+of 65cefd10ab:
+
+```bash
+yo check $(ls tests/*.test.yo) --std-path ./std     # 288/289 file(s) passed
+```
+
+The one failure is `tests/package-tree-hash.test.yo`, which imports
+`src/diagnostics.yo` through `src/fetch.yo` and `src/manifest.yo`:
+
+```text
+error[E0916]: Cannot lend `g_error_format` to `g_error_format.clone` (the receiver of a `self : &Self` method): ...
+   --> src/diagnostics.yo:37:34
+```
+
+The same trigger file and the same message suggest one cause, but that is a
+guess: neither the cause suspected above nor the date from which `yo check`
+fails has been looked into. The sentence above that `yo check` leaves nothing
+behind no longer holds.

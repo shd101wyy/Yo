@@ -44,3 +44,16 @@ Beside it, the reader of a pending impl's receiver (`src/evaluator/context.yo`, 
 `duck(...)` between `generic(...)` and the receiver and does not skip a `where(...)`, so
 `impl(generic(T : Type), where(T <: Clone), P(T), …)` is pending under the name `where` (read in the code,
 not measured apart: the case above hides it).
+
+## Fix
+
+Fixed 2026-12-25 (v0.2.95). Three causes, all in `src/evaluator/context.yo`:
+
+- An instance of a type constructor answered with no name. `type_head_name_for_impl_forcing` now answers with the name
+  the constructor is bound to.
+- `impl(generic(T : Type), where(…), P(T), …)` was pending under the name `where`. The clauses before the receiver are
+  skipped.
+- A receiver written through an alias (`Q :: P; impl(Q, …)`) was pending under the alias. The aliases of a module are
+  read when its walk starts (`_alias_targets`), for a declared type as for a constructor. This one was found here.
+
+Test: `tests/impl-after-use.test.yo`.

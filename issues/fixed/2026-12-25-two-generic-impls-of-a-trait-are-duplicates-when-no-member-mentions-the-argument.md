@@ -32,3 +32,9 @@ the two impls are accepted.
 The shape has to hold the trait's arguments: `lookup_trait_type_args`, each
 under the same canonical substitution as the receiver, and
 `lookup_trait_value_args`.
+
+## Fix
+
+Fixed 2026-12-25 (v0.2.95): two impls are compared by unifying their headers, which hold the trait's type and value
+arguments ([`plans/reference/TRAIT_COHERENCE.md`](../../plans/reference/TRAIT_COHERENCE.md), "Overlap"). Test:
+`tests/impl-overlap.test.yo`.
